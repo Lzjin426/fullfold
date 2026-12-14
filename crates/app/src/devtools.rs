@@ -21,9 +21,9 @@
 //! 真实交互 E2E 额外能力（`--profile real`，见 `scripts/smoke_gui.py`）：
 //! - 状态文件扩展 `counts` / `folders` / `reader_view` / `snapshot_state` /
 //!   `scale_factor` / `viewport` / `search` / `search_open` / `welcome_open` /
-//!   `welcome_can_cancel` / `rects`（逻辑 px 的 `inspector_toggle`、
+//!   `welcome_can_cancel` / `always_on_top` / `rects`（逻辑 px 的 `inspector_toggle`、
 //!   `inspector_panel`、`sidebar_inbox_row`、`sidebar_title`、
-//!   `sidebar_add_btn`、`reader_header`、`reader_pane`、`reader_seg`、`clip_card_first`、
+//!   `sidebar_add_btn`、`toolbar_pin`、`reader_header`、`reader_pane`、`reader_seg`、`clip_card_first`、
 //!   `drag_ghost`）；
 //! - 任意状态变化后 80ms 节流重写 `phase="live"`，供 Python 轮询点击后的最新状态；
 //! - `FULLFOLD_DEVTOOLS_CMD` 指定命令文件，脚本写 `seq=<递增>;move=first:<文件夹>`
@@ -66,6 +66,8 @@ pub(crate) struct RectSlots {
     pub chip_clear_all: RectSlot,
     /// 顶栏全局搜索入口；悬停气泡层级截图与真机悬停证据用。
     pub toolbar_search: RectSlot,
+    /// 图库 / 剪藏顶栏的小图钉按钮；真机点击切换窗口置顶用。
+    pub toolbar_pin: RectSlot,
     /// 侧栏左上角图库名称文字节点；长库名应在此节点内省略截断。
     pub sidebar_title: RectSlot,
     /// 侧栏左上角 `+` 导入按钮；与标题之间必须保持间距、绝不重叠。

@@ -79,6 +79,8 @@ pub struct AppSettings {
     pub sort: String,
     /// 左侧栏是否收起（默认关闭）。
     pub sidebar_collapsed: bool,
+    /// 主窗口是否始终置顶（默认关闭；仅桌面端生效）。
+    pub always_on_top: bool,
     /// 上次窗口左上角 X（逻辑像素）。
     pub window_x: Option<i32>,
     /// 上次窗口左上角 Y（逻辑像素）。
@@ -127,6 +129,7 @@ impl Default for AppSettings {
             clips_inspector_open: false,
             sort: Sort::AddedDesc.as_str().to_string(),
             sidebar_collapsed: false,
+            always_on_top: false,
             window_x: None,
             window_y: None,
             window_w: None,
@@ -267,6 +270,7 @@ mod io_impl {
         clips_inspector_open: bool,
         sort: String,
         sidebar_collapsed: bool,
+        always_on_top: bool,
         window_x: Option<i32>,
         window_y: Option<i32>,
         window_w: Option<u32>,
@@ -308,6 +312,7 @@ mod io_impl {
                 clips_inspector_open: d.clips_inspector_open,
                 sort: d.sort,
                 sidebar_collapsed: d.sidebar_collapsed,
+                always_on_top: d.always_on_top,
                 window_x: d.window_x,
                 window_y: d.window_y,
                 window_w: d.window_w,
@@ -393,6 +398,7 @@ mod io_impl {
         if let Some(v) = get_bool("clips_inspector_open") { s.clips_inspector_open = v; }
         if let Some(v) = get_str("sort") { s.sort = v; }
         if let Some(v) = get_bool("sidebar_collapsed") { s.sidebar_collapsed = v; }
+        if let Some(v) = get_bool("always_on_top") { s.always_on_top = v; }
         s.window_x = get_i32("window_x");
         s.window_y = get_i32("window_y");
         s.window_w = get_u32("window_w");
@@ -445,6 +451,7 @@ mod io_impl {
                 clips_inspector_open: raw.clips_inspector_open,
                 sort: raw.sort,
                 sidebar_collapsed: raw.sidebar_collapsed,
+                always_on_top: raw.always_on_top,
                 window_x: raw.window_x,
                 window_y: raw.window_y,
                 window_w: raw.window_w,
@@ -535,6 +542,7 @@ mod tests {
         assert!(s.auto_check_updates);
         assert!(s.gallery_inspector_open);
         assert!(!s.clips_inspector_open);
+        assert!(!s.always_on_top);
         assert_eq!(s.reader_font, "system");
         assert!(!s.reader_indent);
         assert_eq!(s.last.as_deref(), Some("/tmp/lib"));
@@ -546,6 +554,7 @@ mod tests {
         custom.reader_font = "kai".into();
         custom.reader_indent = true;
         custom.cli_enabled = true;
+        custom.always_on_top = true;
         custom.window_x = Some(-1920);
         custom.window_y = Some(-40);
         custom.window_w = Some(1360);
@@ -555,6 +564,26 @@ mod tests {
         assert!(!raw.contains("quiet_gallery_path"));
         assert!(raw.contains("\"cli_enabled\":true"));
         assert_eq!(load_from(&file), custom);
+    }
+
+    #[test]
+    fn always_on_top_defaults_off_and_persists_across_reload() {
+        // 默认值：旧配置没有该字段时必须关闭，绝不因缺字段误置顶。
+        assert!(!AppSettings::default().always_on_top);
+        let old = parse_settings_json(r#"{"theme":"dark"}"#);
+        assert!(!old.always_on_top);
+
+        // 正常读写：true 写入后原样读回。
+        let mut on = AppSettings::default();
+        on.always_on_top = true;
+        let text = serde_json::to_string(&on).unwrap();
+        assert!(text.contains("\"always_on_top\":true"));
+        assert!(parse_settings_json(&text).always_on_top);
+
+        // 单字段类型损坏时走宽容解析，其余字段保留、置顶开关回退关闭。
+        let mistyped = parse_settings_json(r#"{"always_on_top":"yes","theme":"dark"}"#);
+        assert!(!mistyped.always_on_top);
+        assert_eq!(mistyped.theme, "dark");
     }
 
     #[test]

@@ -384,6 +384,12 @@ impl AppView {
             async {}
         }));
         app.subscriptions = subs;
+        // 启动恢复「始终置顶」：偏好为 true 时立刻交给原生窗口层级；
+        // 失败（如 Linux no-op）时把偏好拉回关闭，避免按钮点亮但窗口没置顶。
+        #[cfg(not(target_family = "wasm"))]
+        if app.settings.always_on_top && !crate::platform::always_on_top::apply(window, true) {
+            app.settings.always_on_top = false;
+        }
         // 关闭窗口前把最终位置/尺寸落盘（最大化/全屏时保留上一次窗口态）。
         {
             let entity = cx.entity();
