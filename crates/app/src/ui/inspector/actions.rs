@@ -565,6 +565,8 @@ impl AppView {
                 self.trash_items(ids, cx);
             }
             DialogKind::ConfirmEmptyTrash { .. } => {
+                // 回收站整仓清空：任何挂起的自动续下都已失去对象，一并清掉。
+                self.video.clear_pending();
                 // 永久清空后，栈里针对回收站条目的撤销都会失效：一次性清掉。
                 self.undo_stack.clear();
                 self.bg.send(Job::EmptyTrash);
@@ -572,6 +574,8 @@ impl AppView {
             }
             DialogKind::ConfirmPurge { ids, .. } => {
                 let n = ids.len();
+                // 彻底删除命中挂起条目时，自动续下的意图同步作废。
+                self.video.clear_pending_if_in(&ids);
                 self.undo_stack.clear();
                 self.bg.send(Job::Purge(ids));
                 self.show_notice(format!("已彻底删除 {n} 项素材"));

@@ -105,10 +105,12 @@ impl AppView {
         image_overrides: HashMap<String, PathBuf>,
         error: Option<String>,
         video: Option<crate::bg::ReaderVideoState>,
+        cx: &mut Context<Self>,
     ) -> bool {
         if self.clip_reader.as_ref().map(|c| &c.id) != Some(&id) {
             return false;
         }
+        let is_article = item.kind == ItemKind::Article;
         self.queue_reader_image_releases();
         let Some(clip) = self.clip_reader.as_mut() else {
             return false;
@@ -137,11 +139,21 @@ impl AppView {
             0
         };
         crate::boot_perf::article_open_content_ready(body_bytes);
+        // 异步切到非文章（图片 / 视频）时页内查找已不适用：立即收口，
+        // 避免正文换了、查找态还挂着，回到文章时旧词突然复活。
+        if !is_article {
+            self.close_reader_find_silent(cx);
+        }
         true
     }
 
     /// 加载失败：清空展示内容并落到错误态。
-    pub(super) fn fail_reader_article(&mut self, id: ItemId, message: String) -> bool {
+    pub(super) fn fail_reader_article(
+        &mut self,
+        id: ItemId,
+        message: String,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if self.clip_reader.as_ref().map(|c| &c.id) != Some(&id) {
             return false;
         }
@@ -163,6 +175,8 @@ impl AppView {
         clip.loading = false;
         clip.view_mode = ReaderViewMode::Clean;
         self.presentation.reader_seg_slide.jump(0.0);
+        // 整页加载失败：正文已不可用，查找条连同命中状态一并收口。
+        self.close_reader_find_silent(cx);
         true
     }
 
@@ -182,7 +196,7 @@ impl AppView {
         let mut item = match item_res {
             Ok(item) => item,
             Err(e) => {
-                if self.fail_reader_article(id, e) {
+                if self.fail_reader_article(id, e, cx) {
                     cx.notify();
                 }
                 return;
@@ -197,7 +211,17 @@ impl AppView {
         }
 
         if item.kind != ItemKind::Article {
-            if self.commit_reader_article(id.clone(), item, dir, snapshot, None, HashMap::new(), None, video) {
+            if self.commit_reader_article(
+                id.clone(),
+                item,
+                dir,
+                snapshot,
+                None,
+                HashMap::new(),
+                None,
+                video,
+                cx,
+            ) {
                 cx.notify();
             }
             return;
@@ -215,6 +239,7 @@ impl AppView {
                     HashMap::new(),
                     Some(e),
                     video,
+                    cx,
                 ) {
                     cx.notify();
                 }
@@ -222,8 +247,17 @@ impl AppView {
             }
             None => {
                 // 正常流程总会带正文；缺失时按「无正文」提交，绝不沿用上一篇正文。
-                if self.commit_reader_article(id, item, dir, snapshot, None, HashMap::new(), None, video)
-                {
+                if self.commit_reader_article(
+                    id,
+                    item,
+                    dir,
+                    snapshot,
+                    None,
+                    HashMap::new(),
+                    None,
+                    video,
+                    cx,
+                ) {
                     cx.notify();
                 }
                 return;
@@ -257,6 +291,7 @@ impl AppView {
                         overrides,
                         None,
                         video,
+                        cx,
                     ) {
                         self.rebuild_clip_text_view(cx);
                     }
@@ -273,6 +308,7 @@ impl AppView {
                     HashMap::new(),
                     None,
                     video,
+                    cx,
                 ) {
                     self.rebuild_clip_text_view(cx);
                 }
@@ -325,6 +361,7 @@ impl AppView {
                     frames,
                     None,
                     video,
+                    cx,
                 ) {
                     app.rebuild_clip_text_view(cx);
                 }

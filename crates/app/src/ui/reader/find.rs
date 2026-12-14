@@ -5,11 +5,48 @@
 
 use super::*;
 
+use gpui_kit::component::input::{Enter, Escape};
+
 /// 查找条悬浮位置：顶栏（52px）下方 10px，距阅读区右缘 16px。
 const FIND_BAR_TOP: f32 = 62.0;
 const FIND_BAR_RIGHT: f32 = 16.0;
 const FIND_BAR_W: f32 = 332.0;
 const FIND_BAR_H: f32 = 36.0;
+/// 窄于此宽度（含信息栏并排展开后的 300 下限）时右边距收窄、条宽跟着压。
+const FIND_NARROW_PANE_W: f32 = 360.0;
+const FIND_NARROW_RIGHT: f32 = 8.0;
+/// 查找条最窄宽度：仍放得下搜索图标 + 输入框 + 命中计数 + 两个导航按钮。
+const FIND_BAR_MIN_W: f32 = 220.0;
+
+/// 查找条几何：(宽度, 右边距)。
+///
+/// 宽窗保持 332 / 16；窄窗把右边距收到 8，宽度按可用空间收紧。
+/// 在阅读面板最小宽 300（见 `reader_find_pane_width`）以上恒满足
+/// `width + right * 2 <= pane_w`，左缘绝不被面板裁切。
+pub(crate) fn reader_find_bar_layout(pane_w: f32) -> (f32, f32) {
+    let right = if pane_w < FIND_NARROW_PANE_W {
+        FIND_NARROW_RIGHT
+    } else {
+        FIND_BAR_RIGHT
+    };
+    let width = FIND_BAR_W.min(pane_w - right * 2.0).max(FIND_BAR_MIN_W);
+    (width, right)
+}
+
+/// 阅读面板的实时宽度（与 `window_render` 的三栏 flex 布局同源）：
+/// 扣掉侧栏 / 剪藏列表 / 信息栏后的剩余宽度，但不低于面板自身 min_w——
+/// 信息栏并排展开时为 300，否则 360（`pane.rs` 的 `min_w`）。
+/// 不能用 `reader_pane_base_width`：它的 `pane_width` 兜底把下限钳在 360，
+/// 会把信息栏展开后的 300 窄窗算宽 60px，查找条左缘因此仍被裁切。
+pub(crate) fn reader_find_pane_width(
+    viewport_w: f32,
+    sidebar: f32,
+    feed: f32,
+    inspector: f32,
+) -> f32 {
+    let min_w = if inspector > 0.5 { 300.0 } else { 360.0 };
+    (viewport_w - sidebar - feed - inspector).max(min_w)
+}
 
 /// 次级命中底色：柔和琥珀，只做定位提示。
 pub(crate) fn find_soft_hsla(is_dark: bool) -> Hsla {
@@ -157,6 +194,9 @@ pub(crate) struct ReaderFind {
     pub(crate) focused: bool,
     /// 当前悬停按钮的说明气泡文案。
     pub(crate) tip: Option<&'static str>,
+    /// 本次 Esc/Enter 是否属于输入法组字（action capture 阶段记标记，
+    /// key_down 阶段只消费标记）：与弹窗输入框同一套已验证做法。
+    pub(crate) ime_key_consumed: std::rc::Rc<std::cell::Cell<bool>>,
 }
 
 impl ReaderFind {
@@ -232,7 +272,8 @@ impl AppView {
                 cx.notify();
             }
             InputEvent::PressEnter { .. } => {
-                // Enter 统一由主键盘处理器按「是否组字」分流，这里不重复处理。
+                // Enter 的输入法分流在查找条 action capture 阶段完成，
+                // 非组字态由主键盘处理器跳命中；这里不重复处理。
             }
             InputEvent::Change => {
                 // 文本变化以实体观察为准（部分输入路径不派发 Change）。
@@ -449,7 +490,9 @@ impl AppView {
     pub(super) fn render_reader_find_bar(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let p = self.palette;
         let clip = self.clip_reader.as_ref()?;
-        if !clip.find.open {
+        // 异步切条目 / 加载失败后可能留下半截状态：当前已不是「纯净阅读文章」时
+        // 一律不渲染，绝不把查找条挂在图片、视频或错误页上。
+        if !clip.find.open || !self.reader_find_available() {
             return None;
         }
         let input = clip.find.input.clone()?;
@@ -457,6 +500,24 @@ impl AppView {
         let tip = clip.find.tip;
         let total = clip.find.run.matches.len();
         let enabled = total > 0;
+        let ime_consumed = clip.find.ime_key_consumed.clone();
+        // 窄窗（信息栏并排展开时阅读区可窄至 300）按实时面板宽度收紧，左缘零裁切。
+        let sidebar = if self.clip_focus_mode {
+            0.0
+        } else {
+            self.chrome.sidebar_spring.value.max(0.0)
+        };
+        let feed = if self.clip_focus_mode {
+            0.0
+        } else {
+            self.collection.content_w
+        };
+        let (bar_w, bar_right) = reader_find_bar_layout(reader_find_pane_width(
+            self.viewport_w,
+            sidebar,
+            feed,
+            self.chrome.inspector_spring.value.max(0.0),
+        ));
 
         let prev = self.find_nav_btn(
             "rfind:prev",
@@ -507,8 +568,8 @@ impl AppView {
             .id("rfind:bar")
             .absolute()
             .top(px(FIND_BAR_TOP))
-            .right(px(FIND_BAR_RIGHT))
-            .w(px(FIND_BAR_W))
+            .right(px(bar_right))
+            .w(px(bar_w))
             .h(px(FIND_BAR_H))
             .px(px(10.))
             .gap(px(5.))
@@ -525,6 +586,50 @@ impl AppView {
                 this.focus_reader_find_input(false, window, cx);
             }))
             .on_scroll(|_, _, cx| cx.stop_propagation())
+            // GPUI 先派发 KeyBinding Action，再派发 capture_key_down：输入框组字态
+            // 下的 Esc 会先被 InputState unmark，到 key_down 时 is_composing 已变 false。
+            // 因此在 action capture 阶段先记下「本次 Esc/Enter 属于输入法」，
+            // key_down 只消费标记——组字期间绝不关条、清词或跳下一条（弹窗同款做法）。
+            .capture_action::<Escape>({
+                let input = input.clone();
+                let consumed = ime_consumed.clone();
+                move |_, _, cx| {
+                    if input.read(cx).is_composing() {
+                        consumed.set(true);
+                    }
+                }
+            })
+            .capture_action::<Enter>({
+                let input = input.clone();
+                let consumed = ime_consumed.clone();
+                move |_, _, cx| {
+                    if input.read(cx).is_composing() {
+                        consumed.set(true);
+                    }
+                }
+            })
+            .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, _window, cx| {
+                let key = ev.keystroke.key.as_str();
+                if !matches!(key, "escape" | "enter" | "return") {
+                    return;
+                }
+                let consumed = this
+                    .clip_reader
+                    .as_ref()
+                    .map(|clip| clip.find.ime_key_consumed.replace(false))
+                    .unwrap_or(false);
+                let composing = this
+                    .clip_reader
+                    .as_ref()
+                    .and_then(|clip| clip.find.input.as_ref())
+                    .map(|input| input.read(cx).is_composing())
+                    .unwrap_or(false);
+                // 组字中的 Esc/Enter 属于输入法（取消候选 / 上屏候选）：只吞键。
+                // 非组字态一律放行，冒泡给主键盘处理器照旧关条 / 上下循环；长按重复同理。
+                if consumed || composing || ev.is_held {
+                    cx.stop_propagation();
+                }
+            }))
             .child(icon_el(IconName::Search, 14., p.accent))
             .child(
                 div()
