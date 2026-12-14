@@ -60,11 +60,17 @@ impl AppView {
                                 .text_ellipsis()
                                 .text_size(px(11.))
                                 .text_color(p.text_tertiary)
-                                .child(if QUIET_TWO_WAY_SYNC_ENABLED {
-                                    "嵌入正文对应段落，未匹配项汇总在文首；导出后仍保持关联同步"
-                                } else {
+                                .child(match (target, QUIET_TWO_WAY_SYNC_ENABLED) {
+                                    (ExportTarget::Obsidian, _) => {
+                                        "在文首汇总四色高亮引用与批注（Obsidian callout）"
+                                    }
+                                    (ExportTarget::Quiet, true) => {
+                                        "嵌入正文对应段落，未匹配项汇总在文首；导出后仍保持关联同步"
+                                    }
                                     // 单向导出：导出后不再保持任何同步关系。
-                                    "嵌入正文对应段落，未匹配项汇总在文首"
+                                    (ExportTarget::Quiet, false) => {
+                                        "嵌入正文对应段落，未匹配项汇总在文首"
+                                    }
                                 }),
                         ),
                 )

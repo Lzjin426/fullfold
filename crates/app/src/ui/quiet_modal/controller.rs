@@ -183,78 +183,6 @@ impl AppView {
         cx.notify();
     }
 
-    /// 顶部极轻目标切换：Quiet ↔ Obsidian 共享同一个弹窗与导出内容。
-    pub fn switch_export_target(&mut self, target: ExportTarget, cx: &mut Context<Self>) {
-        let mut send_quiet = false;
-        let mut send_vaults = false;
-        let mut folders_root: Option<PathBuf> = None;
-        {
-            let Some(q) = &mut self.quiet_integration.quiet_dialog else {
-                return;
-            };
-            if q.exporting || q.target == target {
-                return;
-            }
-            q.target = target;
-            q.obsidian.folder_picker_open = false;
-            q.obsidian.vault_menu_open = false;
-            q.obsidian.new_folder_input = None;
-            q.obsidian.creating_folder = false;
-            q.lib_menu_open = false;
-            q.new_folder_input = None;
-            q.error = None;
-            match target {
-                ExportTarget::Quiet => {
-                    if q.cli_bin.is_none() {
-                        q.cli_bin = crate::quiet_cli::find_quiet_bin();
-                    }
-                    if q.libraries.is_empty() && !q.loading_libs {
-                        q.loading_libs = true;
-                        send_quiet = true;
-                    }
-                }
-                ExportTarget::Obsidian => {
-                    if q.obsidian.vaults.is_empty() && !q.obsidian.loading_vaults {
-                        q.obsidian.loading_vaults = true;
-                        send_vaults = true;
-                    } else if !q.obsidian.selected_vault_root.is_empty()
-                        && q.obsidian.folders.is_empty()
-                        && !q.obsidian.loading_folders
-                    {
-                        q.obsidian.loading_folders = true;
-                        folders_root = Some(PathBuf::from(q.obsidian.selected_vault_root.clone()));
-                    }
-                }
-            }
-        }
-        self.settings.export_target = Some(target.as_str().to_string());
-        self.save_preferences();
-        if send_quiet {
-            self.bg.send(Job::QuietLoadLibraries);
-        }
-        if send_vaults {
-            self.bg.send(Job::ObsidianLoadVaults);
-        }
-        if let Some(vault_root) = folders_root {
-            self.bg.send(Job::ObsidianLoadFolders { vault_root });
-        }
-        cx.notify();
-    }
-
-    /// 统一提交入口：按当前目标路由到 Quiet 或 Obsidian。
-    pub fn submit_active_export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let target = self
-            .quiet_integration
-            .quiet_dialog
-            .as_ref()
-            .map(|q| q.target);
-        match target {
-            Some(ExportTarget::Quiet) => self.submit_quiet_export(window, cx),
-            Some(ExportTarget::Obsidian) => self.submit_obsidian_export(window, cx),
-            None => {}
-        }
-    }
-
     /// 在 Quiet 中打开已关联文档。
     pub fn open_linked_quiet_doc(&mut self, cx: &mut Context<Self>) {
         let Some(q) = &self.quiet_integration.quiet_dialog else {
@@ -334,13 +262,21 @@ impl AppView {
             vault_menu_open,
             input_focused,
         )) = self.quiet_integration.quiet_dialog.as_ref().map(|q| {
+            let quiet_new_folder_open = q.new_folder_input.is_some();
+            let obsidian_new_folder_open = q.obsidian.new_folder_input.is_some();
             (
                 q.exporting,
-                q.new_folder_input.is_some() || q.obsidian.new_folder_input.is_some(),
+                quiet_new_folder_open || obsidian_new_folder_open,
                 q.lib_menu_open,
                 q.obsidian.folder_picker_open,
                 q.obsidian.vault_menu_open,
-                q.title_focused || q.search_focused || q.obsidian.search_focused,
+                dialog_key_input_focused(
+                    q.title_focused,
+                    q.search_focused,
+                    q.obsidian.search_focused,
+                    quiet_new_folder_open,
+                    obsidian_new_folder_open,
+                ),
             )
         })
         else {

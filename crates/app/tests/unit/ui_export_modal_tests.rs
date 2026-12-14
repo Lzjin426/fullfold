@@ -1,6 +1,35 @@
 //! 统一导出弹窗的模态按键拦截与目标切换单测。
 
-use crate::ui::quiet_modal::{esc_action_full, should_swallow_key, EscAction, ExportTarget};
+use crate::ui::quiet_modal::{
+    dialog_key_input_focused, esc_action_full, should_swallow_key, EscAction, ExportTarget,
+};
+
+#[::core::prelude::v1::test]
+fn new_folder_inputs_count_as_focused_in_both_modes() {
+    for (quiet_nf, obsidian_nf, label) in [
+        (true, false, "quiet"),
+        (false, true, "obsidian"),
+    ] {
+        let focused =
+            dialog_key_input_focused(false, false, false, quiet_nf, obsidian_nf);
+        assert!(focused, "{label} 新建子文件夹输入框必须视为聚焦");
+        for key in ["delete", "backspace", "space"] {
+            assert!(
+                !should_swallow_key(key, focused),
+                "{label} 模式下 {key} 不能吞掉，否则输入框无法删字/打空格"
+            );
+        }
+    }
+    let unfocused = dialog_key_input_focused(false, false, false, false, false);
+    assert!(!unfocused);
+    for key in ["delete", "backspace", "space"] {
+        assert!(should_swallow_key(key, unfocused), "{key}");
+    }
+    // 标题/搜索框聚焦仍按聚焦处理。
+    assert!(dialog_key_input_focused(true, false, false, false, false));
+    assert!(dialog_key_input_focused(false, true, false, false, false));
+    assert!(dialog_key_input_focused(false, false, true, false, false));
+}
 
 #[::core::prelude::v1::test]
 fn modal_swallows_delete_backspace_space_without_input_focus() {

@@ -49,6 +49,21 @@ pub(crate) fn find_obsidian_cli() -> Option<PathBuf> {
     }
     #[cfg(target_os = "windows")]
     {
+        // 用户级安装（%LOCALAPPDATA%\Obsidian 或 \Programs\Obsidian）常不在 PATH。
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            let local = PathBuf::from(local);
+            for candidate in [
+                local.join("Obsidian").join("Obsidian.com"),
+                local
+                    .join("Programs")
+                    .join("Obsidian")
+                    .join("Obsidian.com"),
+            ] {
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
         for base in ["ProgramFiles", "ProgramFiles(x86)"] {
             if let Some(dir) = std::env::var_os(base) {
                 let candidate = PathBuf::from(dir).join("Obsidian").join("Obsidian.com");

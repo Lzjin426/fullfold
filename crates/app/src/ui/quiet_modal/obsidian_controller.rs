@@ -315,7 +315,9 @@ impl AppView {
             }
             let single = qd.ids.len() == 1;
             let title_override = if single {
-                Some(sanitize_export_title(title_val.trim()))
+                let trimmed = title_val.trim();
+                // 标题原文用于 frontmatter；非法文件名字符由核心落盘时单独清洗。
+                (!trimmed.is_empty()).then(|| trimmed.to_string())
             } else {
                 None
             };
@@ -376,6 +378,80 @@ impl AppView {
                     );
                 }
             }
+        }
+    }
+}
+
+impl AppView {
+    /// 顶部极轻目标切换：Quiet ↔ Obsidian 共享同一个弹窗与导出内容。
+    pub fn switch_export_target(&mut self, target: ExportTarget, cx: &mut Context<Self>) {
+        let mut send_quiet = false;
+        let mut send_vaults = false;
+        let mut folders_root: Option<PathBuf> = None;
+        {
+            let Some(q) = &mut self.quiet_integration.quiet_dialog else {
+                return;
+            };
+            if q.exporting || q.target == target {
+                return;
+            }
+            q.target = target;
+            q.obsidian.folder_picker_open = false;
+            q.obsidian.vault_menu_open = false;
+            q.obsidian.new_folder_input = None;
+            q.obsidian.creating_folder = false;
+            q.lib_menu_open = false;
+            q.new_folder_input = None;
+            q.error = None;
+            match target {
+                ExportTarget::Quiet => {
+                    if q.cli_bin.is_none() {
+                        q.cli_bin = crate::quiet_cli::find_quiet_bin();
+                    }
+                    if q.libraries.is_empty() && !q.loading_libs {
+                        q.loading_libs = true;
+                        send_quiet = true;
+                    }
+                }
+                ExportTarget::Obsidian => {
+                    if q.obsidian.vaults.is_empty() && !q.obsidian.loading_vaults {
+                        q.obsidian.loading_vaults = true;
+                        send_vaults = true;
+                    } else if !q.obsidian.selected_vault_root.is_empty()
+                        && q.obsidian.folders.is_empty()
+                        && !q.obsidian.loading_folders
+                    {
+                        q.obsidian.loading_folders = true;
+                        folders_root = Some(PathBuf::from(q.obsidian.selected_vault_root.clone()));
+                    }
+                }
+            }
+        }
+        self.settings.export_target = Some(target.as_str().to_string());
+        self.save_preferences();
+        if send_quiet {
+            self.bg.send(Job::QuietLoadLibraries);
+        }
+        if send_vaults {
+            self.bg.send(Job::ObsidianLoadVaults);
+        }
+        if let Some(vault_root) = folders_root {
+            self.bg.send(Job::ObsidianLoadFolders { vault_root });
+        }
+        cx.notify();
+    }
+
+    /// 统一提交入口：按当前目标路由到 Quiet 或 Obsidian。
+    pub fn submit_active_export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let target = self
+            .quiet_integration
+            .quiet_dialog
+            .as_ref()
+            .map(|q| q.target);
+        match target {
+            Some(ExportTarget::Quiet) => self.submit_quiet_export(window, cx),
+            Some(ExportTarget::Obsidian) => self.submit_obsidian_export(window, cx),
+            None => {}
         }
     }
 }

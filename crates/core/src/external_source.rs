@@ -31,6 +31,8 @@ pub struct ObsidianVault {
     pub scan_root: PathBuf,
     /// `app.json` 里配置的原始 `attachmentFolderPath`（仅用于展示）。
     pub attachment_folder: Option<String>,
+    /// `app.json` 里原始 `attachmentFolderPath` 原文（含 `./` 相对写法，供导出解析）。
+    pub attachment_raw: Option<String>,
     /// 配置了明确子目录但目录不存在：展示「未找到，扫描整个库」。
     pub attachment_missing: bool,
 }
@@ -154,7 +156,8 @@ pub fn vault_from_parts(root: PathBuf, app_json: Option<&str>) -> ObsidianVault 
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| "Obsidian".to_string()),
         attachment_missing: configured_subdir && resolved.is_none(),
-        attachment_folder: raw.filter(|_| configured_subdir),
+        attachment_folder: raw.clone().filter(|_| configured_subdir),
+        attachment_raw: raw,
         root,
         scan_root,
     }
@@ -187,6 +190,7 @@ pub fn vault_from_root(root: PathBuf) -> ObsidianVault {
         scan_root: root.clone(),
         root,
         attachment_folder: None,
+        attachment_raw: None,
         attachment_missing: false,
     }
 }

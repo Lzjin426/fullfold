@@ -442,11 +442,26 @@ mod options;
 mod dialog;
 mod obsidian;
 mod obsidian_controller;
-pub(crate) use obsidian::{sanitize_export_title, ExportTarget, ObsidianExportState};
+pub(crate) use obsidian::{ExportTarget, ObsidianExportState};
 
 #[cfg(test)]
 #[path = "../../../tests/unit/ui_export_modal_tests.rs"]
 mod extra_tests;
+
+/// 当前是否有输入框持有焦点（含 Quiet / Obsidian 弹出的内联新建子文件夹输入框）。
+pub(crate) fn dialog_key_input_focused(
+    title_focused: bool,
+    search_focused: bool,
+    obsidian_search_focused: bool,
+    quiet_new_folder_open: bool,
+    obsidian_new_folder_open: bool,
+) -> bool {
+    title_focused
+        || search_focused
+        || obsidian_search_focused
+        || quiet_new_folder_open
+        || obsidian_new_folder_open
+}
 
 /// 模态弹窗内禁止穿透到背后列表/阅读器的按键判定（无输入框聚焦时吞掉）。
 pub(crate) fn should_swallow_key(key: &str, input_focused: bool) -> bool {

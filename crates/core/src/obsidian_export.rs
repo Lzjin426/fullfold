@@ -835,6 +835,7 @@ mod tests {
         let n = note("![x](files/inline/pic.png)", &[]);
         let plan = plan_export(&vault, "Inbox", Some("assets"), &n, &sources).unwrap();
         assert!(plan.note_path.ends_with("A B 标题-2.md"));
+        assert!(plan.markdown.contains("title: \"A/B: 标题?\""));
         assert_eq!(plan.assets[0].name, "pic-2.png");
         assert!(plan.markdown.contains("../assets/pic-2.png"));
     }

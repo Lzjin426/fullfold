@@ -85,18 +85,6 @@ impl ObsidianExportState {
     }
 }
 
-/// 清洗标题为安全文件名（网页演示没有文件系统，仅做去空白兜底）。
-pub(crate) fn sanitize_export_title(text: &str) -> String {
-    #[cfg(not(target_family = "wasm"))]
-    {
-        fullfold_core::obsidian_export::sanitize_note_title(text)
-    }
-    #[cfg(target_family = "wasm")]
-    {
-        text.trim().to_string()
-    }
-}
-
 /// 库内子文件夹搜索：大小写不敏感，空词返回全量。
 pub(crate) fn filtered_folders(folders: &[String], query: &str) -> Vec<usize> {
     let q = query.trim().to_lowercase();
@@ -108,22 +96,42 @@ pub(crate) fn filtered_folders(folders: &[String], query: &str) -> Vec<usize> {
         .collect()
 }
 
-/// 附件目录提示文案（弹窗内展示解析结果与回退策略）。
-pub(crate) fn attachment_hint(vault: Option<&ObsidianVault>) -> String {
+/// 附件目录提示文案：直接复用核心解析，保证与实际落盘目录一致。
+pub(crate) fn attachment_hint(vault: Option<&ObsidianVault>, note_folder: &str) -> String {
     let Some(vault) = vault else {
         return "选择库后将自动解析默认附件目录".to_string();
     };
-    if vault.attachment_missing {
-        return vault
-            .attachment_folder
-            .as_deref()
-            .map(|raw| format!("附件目录「{raw}」未找到，将使用 attachments/"))
-            .unwrap_or_else(|| "将使用库内 attachments/ 存放配图".to_string());
+    #[cfg(not(target_family = "wasm"))]
+    {
+        let note_dir = fullfold_core::obsidian_export::safe_vault_subdir(&vault.root, note_folder)
+            .unwrap_or_else(|_| vault.root.clone());
+        let dest = fullfold_core::obsidian_export::resolve_attachment_dir(
+            &vault.root,
+            &note_dir,
+            vault.attachment_raw.as_deref(),
+        );
+        let rel = dest
+            .strip_prefix(&vault.root)
+            .map(|p| p.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_default();
+        if rel.is_empty() {
+            "配图将放入库根目录".to_string()
+        } else if vault.attachment_missing
+            && vault.attachment_folder.as_deref() == Some(rel.as_str())
+        {
+            format!("配图将放入默认附件目录：{rel}/（尚未创建，导出时自动创建）")
+        } else {
+            format!("配图将自动放入默认附件目录：{rel}/")
+        }
     }
-    if let Some(rel) = vault.attachment_rel() {
-        format!("配图将自动放入默认附件目录：{rel}/")
-    } else {
-        "未配置附件目录，配图将放入库内 attachments/".to_string()
+    #[cfg(target_family = "wasm")]
+    {
+        let _ = note_folder;
+        if let Some(rel) = vault.attachment_rel() {
+            format!("配图将自动放入默认附件目录：{rel}/")
+        } else {
+            "配图将放入库内默认附件位置".to_string()
+        }
     }
 }
 
@@ -756,7 +764,10 @@ impl AppView {
             div()
                 .text_size(px(11.))
                 .text_color(p.text_tertiary)
-                .child(attachment_hint(selected_vault.as_ref())),
+                .child(attachment_hint(
+                    selected_vault.as_ref(),
+                    &selected_folder,
+                )),
         );
 
         Some(card)

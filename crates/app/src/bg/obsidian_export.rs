@@ -174,12 +174,54 @@ pub(crate) fn export_obsidian_items(
     title_override: Option<&str>,
     progress: &mut dyn FnMut(usize, usize, &str),
 ) -> Result<String, String> {
+    let cli_bin = crate::obsidian_cli::find_obsidian_cli()
+        .filter(|bin| crate::obsidian_cli::cli_live(bin));
+    let vault_name = vault_root
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "Obsidian".to_string());
+    let mut opener = |note_rel: &str, used_cli: bool| {
+        if used_cli {
+            if let Some(bin) = cli_bin.as_deref() {
+                let _ = crate::obsidian_cli::open_note(bin, vault_root, note_rel);
+            }
+        } else {
+            let uri = crate::obsidian_cli::obsidian_open_uri(&vault_name, note_rel);
+            let _ = crate::platform::shell::open_obsidian_uri(&uri);
+        }
+    };
+    export_obsidian_items_with(
+        backend,
+        ids,
+        vault_root,
+        note_folder,
+        include_highlights,
+        open_after,
+        title_override,
+        cli_bin.as_deref(),
+        progress,
+        &mut opener,
+    )
+}
+
+/// 可注入 CLI 与打开回调的批量导出实现（便于单测断言批量只打开一次）。
+#[allow(clippy::too_many_arguments)]
+fn export_obsidian_items_with(
+    backend: &SharedBackend,
+    ids: &[ItemId],
+    vault_root: &Path,
+    note_folder: &str,
+    include_highlights: bool,
+    open_after: bool,
+    title_override: Option<&str>,
+    cli_bin: Option<&Path>,
+    progress: &mut dyn FnMut(usize, usize, &str),
+    open_note: &mut dyn FnMut(&str, bool),
+) -> Result<String, String> {
     if !vault_root.is_dir() {
         return Err(format!("Obsidian 库目录不存在：{}", vault_root.display()));
     }
     let attachment_raw = read_attachment_setting(vault_root);
-    let cli_bin = crate::obsidian_cli::find_obsidian_cli()
-        .filter(|bin| crate::obsidian_cli::cli_live(bin));
     let vault_name = vault_root
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -235,27 +277,12 @@ pub(crate) fn export_obsidian_items(
             attachment_raw.as_deref(),
             &note,
             &sources,
-            cli_bin.as_deref(),
+            cli_bin,
         ) {
             Ok((plan, used_cli)) => {
                 ok += 1;
-                last_rel = plan.note_rel.clone();
+                last_rel = plan.note_rel;
                 last_used_cli = used_cli;
-                if open_after {
-                    if used_cli {
-                        if let Some(bin) = cli_bin.as_deref() {
-                            let _ = crate::obsidian_cli::open_note(
-                                bin,
-                                vault_root,
-                                &plan.note_rel,
-                            );
-                        }
-                    }
-                    if !used_cli {
-                        let uri = crate::obsidian_cli::obsidian_open_uri(&vault_name, &plan.note_rel);
-                        let _ = crate::platform::shell::open_obsidian_uri(&uri);
-                    }
-                }
             }
             Err(e) => failures.push(format!("{}：{e}", item.title)),
         }
@@ -267,6 +294,10 @@ pub(crate) fn export_obsidian_items(
             .cloned()
             .unwrap_or_else(|| "没有可导出的条目".to_string());
         return Err(detail);
+    }
+    // 批量导出只在全部结束后打开最后成功的一篇，绝不逐篇弹窗。
+    if open_after && !last_rel.is_empty() {
+        open_note(&last_rel, last_used_cli);
     }
     let mut msg = if total == 1 {
         format!("已导出到 Obsidian（{last_rel}）")
@@ -414,7 +445,10 @@ pub(crate) fn create_vault_folder(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fullfold_core::Highlight;
+    use fullfold_core::{
+        Backend, CaptureArticle, CaptureKind, CapturePayload, CaptureSource, Fullfold, Highlight,
+    };
+    use std::sync::Arc;
 
     fn setup_vault() -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
@@ -487,6 +521,92 @@ mod tests {
         assert_ne!(plan.note_path, again.note_path);
         assert!(again.assets[0].name.starts_with("pic-2"));
         assert!(plan.note_path.is_file());
+    }
+
+    #[test]
+    fn frontmatter_keeps_original_title_punctuation() {
+        let (_dir, vault) = setup_vault();
+        let note = ObsidianNote {
+            title: "A/B: 标题?",
+            body: "正文",
+            source_url: None,
+            author: None,
+            published_at: None,
+            tags: &[],
+            added_at: Some("2026-01-03"),
+            note: "",
+            cover: None,
+            highlights: &[],
+            include_highlights: true,
+        };
+        let (plan, _) = write_one_obsidian(&vault, "", None, &note, &[], None).unwrap();
+        assert!(
+            plan.note_path.ends_with("A B 标题.md"),
+            "文件名应清洗非法字符：{}",
+            plan.note_path.display()
+        );
+        let md = std::fs::read_to_string(&plan.note_path).unwrap();
+        assert!(
+            md.contains("title: \"A/B: 标题?\""),
+            "frontmatter 应保留原始标点：{md}"
+        );
+    }
+
+    fn seed_article(backend: &SharedBackend, title: &str) -> ItemId {
+        let payload = CapturePayload {
+            kind: CaptureKind::Article,
+            source: CaptureSource {
+                url: format!("https://example.com/{title}"),
+                title: title.to_string(),
+                site: "example.com".to_string(),
+                ..Default::default()
+            },
+            article: Some(CaptureArticle {
+                markdown: format!("# {title}\n\n正文内容"),
+                html: format!("<article><h1>{title}</h1></article>"),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let report = backend.save_capture(&payload, &mut |_| {}).unwrap();
+        report.items.into_iter().next().unwrap()
+    }
+
+    #[test]
+    fn batch_export_opens_last_note_only_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = dir.path().join("lib");
+        let backend: SharedBackend = Arc::new(Fullfold::open(&lib).unwrap());
+        let ids = vec![
+            seed_article(&backend, "第一篇"),
+            seed_article(&backend, "第二篇"),
+        ];
+        let vault = dir.path().join("Vault");
+        std::fs::create_dir_all(&vault).unwrap();
+        let mut opens: Vec<(String, bool)> = Vec::new();
+        let mut opener = |note_rel: &str, used_cli: bool| {
+            opens.push((note_rel.to_string(), used_cli));
+        };
+        let mut progress = |_: usize, _: usize, _: &str| {};
+        let msg = export_obsidian_items_with(
+            &backend,
+            &ids,
+            &vault,
+            "",
+            true,
+            true,
+            None,
+            None,
+            &mut progress,
+            &mut opener,
+        )
+        .unwrap();
+        assert_eq!(opens.len(), 1, "批量导出只应打开一次，实际：{opens:?}");
+        assert!(opens[0].0.contains("第二篇"), "{opens:?}");
+        assert!(!opens[0].1);
+        assert!(vault.join("第一篇.md").is_file());
+        assert!(vault.join("第二篇.md").is_file());
+        assert!(msg.contains("已导出 2 篇"), "{msg}");
     }
 
     #[test]
