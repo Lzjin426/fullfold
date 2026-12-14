@@ -1,4 +1,4 @@
-//! 网页演示内置资料库：8 张真实图片 + 4 篇示范剪藏文章，全部驻留内存，刷新即复位。
+//! 网页演示内置资料库：24 张 Unsplash 精选摄影 + 4 篇示范剪藏文章，全部驻留内存，刷新即复位。
 //!
 //! 资源以 `demo-assets/<相对路径>` 的伪路径标识，`asset_url` 在运行时把它们
 //! 映射到静态演示包里的同源 URL（`img()` 在 wasm 下经 [`asset_img`] 走这层映射）。
@@ -123,8 +123,21 @@ fn color_near(a: &str, b: &str) -> bool {
     }
 }
 
-/// 从调色板取主色：图库卡片的占位底色也用它。
-fn palette(stem: &str) -> Vec<String> {
+/// 文章封面与插图仍引用官网原有的示范素材：文件继续随演示包分发，
+/// 只是不再作为图库条目展示。
+fn cover_file(stem: &str) -> &'static str {
+    match stem {
+        "cover_ocean_glass" => "cover_ocean_glass.jpg",
+        "gallery_vertical_arch" => "gallery_vertical_arch.jpg",
+        "gallery_pixel_lighthouse" => "gallery_pixel_lighthouse.jpg",
+        "cover_typography_grid" => "cover_typography_grid.jpg",
+        "cover_architecture" => "cover_architecture.jpg",
+        _ => "gallery_botanical.jpg",
+    }
+}
+
+/// 从调色板取主色：文章封面的占位底色也用它。
+fn cover_palette(stem: &str) -> Vec<String> {
     let list: &[&str] = match stem {
         "gallery_botanical" => &[
             "#F8F0DD", "#A9A79B", "#6A6D7A", "#C7C5BB", "#F0E4CB", "#929494", "#DBD8CB", "#D7CFB6",
@@ -141,22 +154,12 @@ fn palette(stem: &str) -> Vec<String> {
         "cover_typography_grid" => &[
             "#F7F2E6", "#3D5AA7", "#C35C41", "#E8E3DB", "#C6C5D0", "#7C8BB9", "#6F5575", "#C99B96",
         ],
-        "cover_architecture" => &[
-            "#F0ECE2", "#E3DDD1", "#574E3C", "#CFC3B0", "#8F8777", "#6E6757", "#ABA79B", "#9BCDD9",
-        ],
-        "gallery_amber_dune" => &[
-            "#FBC98F", "#8C482A", "#F9BC7D", "#F8B471", "#B9693A", "#F7AD67", "#F4A761", "#FEECCB",
-        ],
-        "gallery_neon_grid" => &[
-            "#241840", "#0F0F29", "#191336", "#0C0F25", "#141232", "#0B0E23", "#0A0E22", "#302D56",
-        ],
         _ => &["#888888"],
     };
     list.iter().map(|c| c.to_string()).collect()
 }
 
 struct ImageSeed {
-    stem: &'static str,
     file: &'static str,
     ext: &'static str,
     width: u32,
@@ -166,131 +169,206 @@ struct ImageSeed {
     note: &'static str,
     folder: &'static str,
     tags: &'static [&'static str],
+    palette: &'static [&'static str],
+    author: &'static str,
     favorite: bool,
     source_url: Option<&'static str>,
     age_min: i64,
 }
 
+/// 24 张 Unsplash 精选摄影：构图干净、横竖错落，覆盖 12 色筛选的每个色系。
 const IMAGES: &[ImageSeed] = &[
     ImageSeed {
-        stem: "gallery_botanical",
-        file: "gallery_botanical.jpg",
-        ext: "jpg",
-        width: 896,
-        height: 1200,
-        bytes: 360_522,
-        title: "海螺与海藻 · 博物插画",
-        note: "复古铜版画质感，米白纸底上的低饱和蓝绿，适合做书封与品牌插画参考。",
-        folder: "fld_web_1",
-        tags: &["插画", "植物", "复古"],
-        favorite: true,
-        source_url: None,
-        age_min: 35,
+        file: "web_01_cobalt_fold.webp", ext: "webp", width: 1150, height: 862, bytes: 58370,
+        title: "钴蓝天空下的混凝土折面", note: "仰拍的混凝土折面把天空切成锐利三角，钴蓝与暖灰的撞色干净得像色卡。",
+        folder: "fld_web_1", tags: &["建筑", "极简", "蓝调", "光影"],
+        palette: &["#131B21", "#4B88CC", "#629CDF", "#3575B9", "#A89C87", "#B9AD98", "#41484E", "#83837E"],
+        author: "Serhii Tyaglovsky", source_url: Some("https://unsplash.com/photos/low-angle-photography-of-gray-concrete-building-under-calm-blue-sky-2IDFHqBvUm4"),
+        favorite: true, age_min: 12,
     },
     ImageSeed {
-        stem: "cover_ocean_glass",
-        file: "cover_ocean_glass.jpg",
-        ext: "jpg",
-        width: 1200,
-        height: 896,
-        bytes: 134_036,
-        title: "蓝色玻璃 · 光影习作",
-        note: "洞石台面上的蓝色玻璃，折射的青色投影很干净，留给产品页做质感参考。",
-        folder: "fld_web_3",
-        tags: &["摄影", "蓝色", "极简"],
-        favorite: false,
-        source_url: None,
-        age_min: 3 * 60 + 20,
+        file: "web_02_clay_sunlight.webp", ext: "webp", width: 746, height: 1150, bytes: 223684,
+        title: "米棕墙面上的斜阳切片", note: "米棕墙面上的一斜暖阳，材质颗粒被光磨得很软，适合做空间底色参考。",
+        folder: "fld_web_1", tags: &["建筑", "光影", "极简", "陶土"],
+        palette: &["#DAC9B3", "#6F5F49", "#E2D3C1", "#5A4A38", "#CEBAA1", "#8A7960", "#43372A", "#AD9B81"],
+        author: "Vino Li", source_url: Some("https://unsplash.com/photos/brown-concrete-wall-55nuS2rUYmQ"),
+        favorite: false, age_min: 38,
     },
     ImageSeed {
-        stem: "gallery_vertical_arch",
-        file: "gallery_vertical_arch.jpg",
-        ext: "jpg",
-        width: 896,
-        height: 1200,
-        bytes: 104_842,
-        title: "白色拱门与海",
-        note: "基克拉泽斯式的白墙与拱门，海天一线；配色只有白、灰与海蓝。",
-        folder: "fld_web_3",
-        tags: &["建筑", "旅行", "极简"],
-        favorite: true,
-        source_url: None,
-        age_min: 9 * 60,
+        file: "web_03_three_windows.webp", ext: "webp", width: 1150, height: 767, bytes: 40888,
+        title: "白墙与三扇窗的光影默片", note: "白墙与三扇窗，光影像默片一样安静；留白比例几乎可以直接照搬到版式里。",
+        folder: "fld_web_1", tags: &["建筑", "黑白", "极简", "光影"],
+        palette: &["#9C999B", "#908B8D", "#E4E8EA", "#A5A4A6", "#D2D6D9", "#B3B4B7", "#C1C4C7"],
+        author: "Bernard Hermant", source_url: Some("https://unsplash.com/photos/white-painted-wall-PrZw3_3xUxI"),
+        favorite: true, age_min: 64,
     },
     ImageSeed {
-        stem: "gallery_pixel_lighthouse",
-        file: "gallery_pixel_lighthouse.jpg",
-        ext: "jpg",
-        width: 1024,
-        height: 1024,
-        bytes: 295_097,
-        title: "像素灯塔",
-        note: "像素画的空气感示范：远山、灯塔与云层的色彩层次。",
-        folder: "fld_web_1",
-        tags: &["像素", "插画", "蓝色"],
-        favorite: false,
-        source_url: None,
-        age_min: 26 * 60,
+        file: "web_04_aegean_arches.webp", ext: "webp", width: 1150, height: 767, bytes: 41452,
+        title: "爱琴海白拱门与湛蓝海平线", note: "爱琴海的白拱门框住一线湛蓝，白与蓝的纯度都极高，度假感扑面而来。",
+        folder: "fld_web_1", tags: &["建筑", "蓝调", "极简", "海岸"],
+        palette: &["#E3E1E7", "#BFC7DC", "#BEADA6", "#8F8278", "#5B8BAF", "#6F6053", "#7EA6C7", "#4E3A24"],
+        author: "Sebastian Frederik Jacobsen", source_url: Some("https://unsplash.com/photos/minimalist-white-building-with-arched-entry-and-ocean-view-1njwyeX3epc"),
+        favorite: false, age_min: 95,
     },
     ImageSeed {
-        stem: "cover_typography_grid",
-        file: "cover_typography_grid.jpg",
-        ext: "jpg",
-        width: 1280,
-        height: 714,
-        bytes: 171_560,
-        title: "包豪斯圆与网格",
-        note: "蓝橙撞色 + 四分之一圆，经典包豪斯构成，适合做海报排版练习。",
-        folder: "fld_web_2",
-        tags: &["海报", "排版", "包豪斯"],
-        favorite: true,
-        source_url: None,
-        age_min: 2 * 24 * 60,
+        file: "web_07_tatami_morning.webp", ext: "webp", width: 1150, height: 767, bytes: 76530,
+        title: "日式明室：榻榻米上的晨光", note: "榻榻米上的晨光把木格影子拉长，暖米色里的秩序感特别适合日式空间提案。",
+        folder: "fld_web_1", tags: &["建筑", "日式", "光影", "暖米"],
+        palette: &["#11191A", "#2D3123", "#464F33", "#6E6B41", "#52744B", "#939057", "#6F9361", "#A0B377"],
+        author: "ayumi kubo", source_url: Some("https://unsplash.com/photos/an-empty-room-with-a-sliding-glass-door-IAgczbi1B-M"),
+        favorite: false, age_min: 200,
     },
     ImageSeed {
-        stem: "cover_architecture",
-        file: "cover_architecture.jpg",
-        ext: "jpg",
-        width: 1280,
-        height: 714,
-        bytes: 113_638,
-        title: "暖光混凝土",
-        note: "午后斜光切过混凝土墙面，暖灰与冷蓝的对比值得记录。",
-        folder: "fld_web_3",
-        tags: &["建筑", "摄影", "暖色"],
-        favorite: false,
-        source_url: None,
-        age_min: 3 * 24 * 60,
+        file: "web_10_museum_grid.webp", ext: "webp", width: 1150, height: 767, bytes: 205044,
+        title: "美术馆天窗的格栅韵律", note: "美术馆天窗的格栅把光切成均匀的条带，黑白灰的节奏克制又高级。",
+        folder: "fld_web_1", tags: &["建筑", "几何", "黑白", "极简"],
+        palette: &["#708082", "#819091", "#94A2A2", "#5E6D71", "#4D5B60", "#3D494F", "#DFE7E2", "#AEBBB9"],
+        author: "Claudio Mezzasalma", source_url: Some("https://unsplash.com/photos/gray-ceiling-1qZ94JesPi4"),
+        favorite: true, age_min: 310,
     },
     ImageSeed {
-        stem: "gallery_amber_dune",
-        file: "gallery_amber_dune.png",
-        ext: "png",
-        width: 1100,
-        height: 1380,
-        bytes: 39_382,
-        title: "琥珀沙丘 · 渐变海报",
-        note: "从奶油到琥珀的垂直渐变，日落与沙丘剪影，做落地页头图很稳。",
-        folder: "fld_web_1",
-        tags: &["海报", "渐变", "暖色"],
-        favorite: false,
-        source_url: None,
-        age_min: 4 * 24 * 60,
+        file: "web_11_white_gallery.webp", ext: "webp", width: 1150, height: 767, bytes: 21636,
+        title: "白色天光画廊的呼吸感", note: "白色天光画廊的呼吸感：没有一件多余的东西，光本身成了展品。",
+        folder: "fld_web_1", tags: &["建筑", "极简", "光影", "暖米"],
+        palette: &["#AFB1B0", "#BDBFBF", "#CED0D1", "#A0A2A0", "#F2F3F4", "#DDDEE0", "#868784", "#5F6062"],
+        author: "Felipe Barradas", source_url: Some("https://unsplash.com/photos/a-group-of-people-standing-inside-of-a-white-building-yWeFhJVcJtA"),
+        favorite: false, age_min: 520,
     },
     ImageSeed {
-        stem: "gallery_neon_grid",
-        file: "gallery_neon_grid.png",
-        ext: "png",
-        width: 1280,
-        height: 800,
-        bytes: 12_365,
-        title: "霓虹透视网格",
-        note: "深底上的青与品红透视网格，赛博氛围的科技向背景。",
-        folder: "fld_web_2",
-        tags: &["海报", "霓虹", "科技"],
-        favorite: false,
-        source_url: Some("https://example.com/inspiration/neon-grid"),
-        age_min: 5 * 24 * 60,
+        file: "web_14_golden_arcade.webp", ext: "webp", width: 733, height: 1150, bytes: 27908,
+        title: "金色拱廊的幽深回声", note: "金色拱廊层层退进，暖光在拱券之间回响，纵向构图特别有电影场景感。",
+        folder: "fld_web_1", tags: &["建筑", "陶土", "光影", "电影感"],
+        palette: &["#C45F01", "#AA5101", "#141703", "#F99802", "#FEC904", "#433F06", "#FAF05F", "#FBFAD1"],
+        author: "Ilker Ozmen", source_url: Some("https://unsplash.com/photos/golden-arches-illuminate-a-dark-green-patterned-hallway-fYMfECgxOkg"),
+        favorite: true, age_min: 660,
+    },
+    ImageSeed {
+        file: "web_12_wood_spiral.webp", ext: "webp", width: 1150, height: 767, bytes: 53134,
+        title: "木质螺旋梯的温柔曲线", note: "木质螺旋梯的曲线温柔地收进画面中心，暖橙木色配冷灰墙，安静又有力量。",
+        folder: "fld_web_3", tags: &["建筑", "曲线", "暖光", "电影感"],
+        palette: &["#716864", "#532711", "#93837A", "#AF643A", "#924010", "#C78A65", "#514744", "#E5AA7E"],
+        author: "Declan Sun", source_url: Some("https://unsplash.com/photos/modern-spiral-staircase-with-wooden-accents-and-lighting-CHzZ86gcaSc"),
+        favorite: false, age_min: 1560,
+    },
+    ImageSeed {
+        file: "web_17_green_glass.webp", ext: "webp", width: 1150, height: 767, bytes: 71832,
+        title: "青绿玻璃的漩涡切片", note: "青绿玻璃的漩涡切片像一块凝固的海水，通透的绿在暗底上格外清凉。",
+        folder: "fld_web_3", tags: &["静物", "玻璃", "绿调", "抽象"],
+        palette: &["#314C55", "#45676A", "#618282", "#1B2A3C", "#849E9D", "#A7BBB9", "#C7DCD9", "#309185"],
+        author: "Rick Rothenberg", source_url: Some("https://unsplash.com/photos/a-computer-generated-image-of-an-abstract-design-QpPdRQEe8VI"),
+        favorite: false, age_min: 1815,
+    },
+    ImageSeed {
+        file: "web_20_glazed_pots.webp", ext: "webp", width: 1150, height: 1150, bytes: 43224,
+        title: "彩釉陶罐的色彩三重奏", note: "彩釉陶罐的色彩三重奏：赭红、芥黄与陶白排成一列，静物摆拍的范本。",
+        folder: "fld_web_3", tags: &["静物", "陶瓷", "色彩", "陶土"],
+        palette: &["#BBA78D", "#3E2616", "#61452E", "#0C0F10", "#8A7258", "#D8CCB9", "#456E88", "#C2582F"],
+        author: "OMK", source_url: Some("https://unsplash.com/photos/a-stack-of-bowls-and-a-vase-Uo2W75MB8uU"),
+        favorite: true, age_min: 2880,
+    },
+    ImageSeed {
+        file: "web_25_brick_seam.webp", ext: "webp", width: 862, height: 1150, bytes: 162882,
+        title: "橙砖与蓝缝的工业切片", note: "橙砖与蓝缝的工业切片，两个互补色被砌进同一面墙，粗粝里透着精确。",
+        folder: "fld_web_3", tags: &["材质", "工业", "陶土", "肌理"],
+        palette: &["#C67B26", "#9F622D", "#0E0C0C", "#233A48", "#744E2A", "#336381", "#A87B4F", "#402914"],
+        author: "Irfan Erika", source_url: Some("https://unsplash.com/photos/rough-orange-brick-with-blue-mortar-ufTZBg6-PJg"),
+        favorite: false, age_min: 2930,
+    },
+    ImageSeed {
+        file: "web_53_balcony_rhythm.webp", ext: "webp", width: 920, height: 1150, bytes: 54292,
+        title: "黑白阳台的重复韵律", note: "黑白阳台的重复韵律，一层层叠上去的几何秩序，极简建筑摄影的教科书。",
+        folder: "fld_web_3", tags: &["城市", "建筑", "黑白", "几何"],
+        palette: &["#5F5F5F", "#F9F9F9", "#898989", "#3C3C3C", "#191919", "#E6E6E6", "#9F9F9F", "#C9C9C9"],
+        author: "Jimmy Jin", source_url: Some("https://unsplash.com/photos/a-black-and-white-photo-of-a-building-with-balconies-E2xCn_24c4w"),
+        favorite: false, age_min: 4325,
+    },
+    ImageSeed {
+        file: "web_38_green_surge.webp", ext: "webp", width: 647, height: 1150, bytes: 152382,
+        title: "青绿涌浪的呼吸", note: "青绿涌浪的呼吸：浪脊被光勾亮，整片海像一块正在翻面的丝绸。",
+        folder: "fld_web_2", tags: &["自然", "海洋", "绿调", "电影感"],
+        palette: &["#182225", "#15343C", "#376C7B", "#538596", "#779EAD", "#274A56", "#9DB4C0", "#135764"],
+        author: "Ivan Bandura", source_url: Some("https://unsplash.com/photos/blue-sea-water-2FEE6BR343k"),
+        favorite: true, age_min: 4355,
+    },
+    ImageSeed {
+        file: "web_41_fog_firs.webp", ext: "webp", width: 767, height: 1150, bytes: 31870,
+        title: "雾中冷杉的层次", note: "雾中冷杉的层次一层淡过一层，绿色被雾洗成灰调，安静得能听见空气。",
+        folder: "fld_web_2", tags: &["自然", "森林", "雾", "电影感"],
+        palette: &["#2F3832", "#222A26", "#A9B2B5", "#98A1A4", "#474F4D", "#889194", "#778082", "#636B6B"],
+        author: "Žan Janžekovič", source_url: Some("https://unsplash.com/photos/green-trees-covered-by-fog-fttE1wlvPZ4"),
+        favorite: false, age_min: 5760,
+    },
+    ImageSeed {
+        file: "web_45_dune_wanderer.webp", ext: "webp", width: 1150, height: 821, bytes: 32528,
+        title: "暮色沙丘上的孤影", note: "暮色沙丘上的孤影：橙红沙脊与深色人影的比例刚好，孤独感拉满。",
+        folder: "fld_web_2", tags: &["自然", "沙漠", "电影感", "陶土"],
+        palette: &["#824639", "#FC8D67", "#FFA369", "#EE7B62", "#FEB86B", "#6A3B33", "#D7995F", "#AF7650"],
+        author: "Alexander Psiuk", source_url: Some("https://unsplash.com/photos/a-lone-person-standing-in-the-middle-of-a-desert-iyyFvbwmDPk"),
+        favorite: false, age_min: 5805,
+    },
+    ImageSeed {
+        file: "web_47_indigo_sea.webp", ext: "webp", width: 862, height: 1150, bytes: 37918,
+        title: "靛蓝暮色下的静海", note: "靛蓝暮色下的静海，海平线几乎消失，只剩一整块深蓝在呼吸。",
+        folder: "fld_web_2", tags: &["自然", "海岸", "暮紫", "极简"],
+        palette: &["#323DB1", "#4D55C7", "#7272D4", "#9E8BD0", "#654B8F", "#C6A2CE", "#1B1A4A", "#3D3476"],
+        author: "Sude Soyluturk", source_url: Some("https://unsplash.com/photos/body-of-water-during-sunset-01-B0-u5oj4"),
+        favorite: true, age_min: 7200,
+    },
+    ImageSeed {
+        file: "web_48_violet_dusk.webp", ext: "webp", width: 1150, height: 767, bytes: 31238,
+        title: "暮紫海面的余晖", note: "暮紫海面的余晖，粉紫渐变从海面一直烧到天边，适合做黄昏色调参考。",
+        folder: "fld_web_2", tags: &["自然", "海岸", "暮紫", "电影感"],
+        palette: &["#CBA8C9", "#E4BED1", "#A88EB9", "#79709D", "#4B5578", "#25384D", "#F3B5AD", "#BA8094"],
+        author: "Guilherme Bustamante", source_url: Some("https://unsplash.com/photos/ocean-under-cloudy-sky-during-daytime-8Q05io-222M"),
+        favorite: false, age_min: 7240,
+    },
+    ImageSeed {
+        file: "web_27_green_orange_wall.webp", ext: "webp", width: 767, height: 1150, bytes: 33154,
+        title: "绿墙橙窗的色彩对位", note: "绿墙橙窗的色彩对位，大面积饱和色被窗框切成规整色块，撞得漂亮又不吵。",
+        folder: "fld_web_4", tags: &["几何", "色彩", "绿调", "建筑"],
+        palette: &["#1E221C", "#373825", "#5982B4", "#575F54", "#B22909", "#8F8F7F", "#E37410", "#F2A63F"],
+        author: "Darya Jum", source_url: Some("https://unsplash.com/photos/a-tall-building-with-a-red-light-on-its-windows-hmh-8IG1yNQ"),
+        favorite: false, age_min: 8640,
+    },
+    ImageSeed {
+        file: "web_28_stripe_facade.webp", ext: "webp", width: 1150, height: 862, bytes: 47440,
+        title: "彩条立面的节奏练习", note: "彩条立面的节奏练习，蓝绿青紫被压成等宽条纹，像一张可以听的谱子。",
+        folder: "fld_web_4", tags: &["几何", "色彩", "竖线", "建筑"],
+        palette: &["#B4C8CC", "#980C5F", "#749AE1", "#082E85", "#281654", "#905E8D", "#076AA2", "#276CD4"],
+        author: "Mateusz Derks", source_url: Some("https://unsplash.com/photos/multicolored-abstract-art-AREtip90zGM"),
+        favorite: true, age_min: 8670,
+    },
+    ImageSeed {
+        file: "web_31_mono_blocks.webp", ext: "webp", width: 1150, height: 767, bytes: 4878,
+        title: "黑白块影的极简构成", note: "黑白块影的极简构成，明暗被切成几块纯色，构图干净到只剩几何。",
+        folder: "fld_web_4", tags: &["几何", "光影", "黑白", "极简"],
+        palette: &["#12161C", "#DDD4CC", "#C6C1BC", "#2C3135", "#454A4E", "#676B6D", "#AAA8A7", "#8A8A8A"],
+        author: "Jr Korpa", source_url: Some("https://unsplash.com/photos/a-black-and-white-photo-of-a-light-coming-through-a-window-XeeT24EWsZk"),
+        favorite: false, age_min: 10080,
+    },
+    ImageSeed {
+        file: "web_33_pink_cyan_split.webp", ext: "webp", width: 1150, height: 647, bytes: 50990,
+        title: "粉青墙面的清晨分割", note: "粉青墙面的清晨分割，两种低饱和色在墙角相遇，温柔得像一层薄雾。",
+        folder: "fld_web_4", tags: &["几何", "色彩", "粉调", "极简"],
+        palette: &["#DEAEC6", "#7FCFC8", "#CF99B4", "#67C3BA", "#50AEA4", "#D0CCC8", "#E8DEDB", "#B7829F"],
+        author: "Nayeli Leal", source_url: Some("https://unsplash.com/photos/white-leather-strap-on-green-wall-RyJJV0fN_KA"),
+        favorite: false, age_min: 10105,
+    },
+    ImageSeed {
+        file: "web_37_cobalt_window.webp", ext: "webp", width: 862, height: 1150, bytes: 19464,
+        title: "钴蓝木墙上的白窗", note: "钴蓝木墙上的白窗，深蓝被阳光晒出木纹，白窗像一枚干净的取景框。",
+        folder: "fld_web_4", tags: &["几何", "色彩", "钴蓝", "极简"],
+        palette: &["#0236D5", "#D4DAE6", "#0C85F5", "#546FD5", "#ADAEB8", "#0E1117", "#68696E", "#2D48AF"],
+        author: "Khashayar Kouchpeydeh", source_url: Some("https://unsplash.com/photos/white-and-blue-wooden-wall-9-KMlivWeSA"),
+        favorite: true, age_min: 11520,
+    },
+    ImageSeed {
+        file: "web_61_blue_night_road.webp", ext: "webp", width: 767, height: 1150, bytes: 64852,
+        title: "蓝调夜路的反光", note: "蓝调夜路的反光把街灯拉成长线，冷蓝夜里的一点暖光，赛博又克制。",
+        folder: "fld_web_4", tags: &["城市", "夜", "雨", "蓝调"],
+        palette: &["#101214", "#051E27", "#053141", "#055169", "#410B15", "#067592", "#16A3C1", "#890D1B"],
+        author: "Platon Matakaev", source_url: Some("https://unsplash.com/photos/a-city-street-at-night-with-cars-parked-on-the-side-of-the-road-oRJsHUlm63I"),
+        favorite: false, age_min: 11560,
     },
 ];
 
@@ -463,8 +541,8 @@ impl ArticleSeed {
 
     fn folder(self) -> &'static str {
         match self {
-            ArticleSeed::LocalFirst | ArticleSeed::PixelAir | ArticleSeed::Snapshot => "fld_web_4",
-            ArticleSeed::ColorSystem => "fld_web_5",
+            ArticleSeed::LocalFirst | ArticleSeed::PixelAir | ArticleSeed::Snapshot => "fld_web_5",
+            ArticleSeed::ColorSystem => "fld_web_6",
         }
     }
 
@@ -541,10 +619,10 @@ fn build_image_items(now: i64) -> Vec<Item> {
             width: seed.width,
             height: seed.height,
             sha256: format!("{:064x}", 0x5EED_0000u64 + i as u64),
-            palette: palette(seed.stem),
+            palette: seed.palette.iter().map(|c| c.to_string()).collect(),
             source_path: Some(format!("演示包内置素材 · {}", seed.file)),
             source_url: seed.source_url.map(str::to_string),
-            author: None,
+            author: Some(seed.author.to_string()),
             published_at: None,
             excerpt: None,
             reading_min: 0,
@@ -592,11 +670,7 @@ fn build_article_items(now: i64, base: &str, markdown: &mut HashMap<ItemId, Stri
                 .inline_images()
                 .iter()
                 .map(|(stem, w, h)| {
-                    let file = IMAGES
-                        .iter()
-                        .find(|s| s.stem == *stem)
-                        .map(|s| s.file)
-                        .unwrap_or("gallery_botanical.jpg");
+                    let file = cover_file(stem);
                     InlineImage {
                         path: format!("{base}demo-assets/showcase/{file}"),
                         width: *w,
@@ -604,11 +678,7 @@ fn build_article_items(now: i64, base: &str, markdown: &mut HashMap<ItemId, Stri
                     }
                 })
                 .collect();
-            let cover_file = IMAGES
-                .iter()
-                .find(|s| s.stem == cover)
-                .map(|s| s.file)
-                .unwrap_or("gallery_botanical.jpg");
+            let cover_name = cover_file(cover);
             let body_bytes = body.len() as u64;
             markdown.insert(id.clone(), body);
             Item {
@@ -627,7 +697,7 @@ fn build_article_items(now: i64, base: &str, markdown: &mut HashMap<ItemId, Stri
                 width: 0,
                 height: 0,
                 sha256: format!("{:064x}", 0xA27_0000u64 + i as u64),
-                palette: palette(cover),
+                palette: cover_palette(cover),
                 source_path: Some(format!("演示文章 · {}.md", seed.file_stem())),
                 source_url: Some(source_url.to_string()),
                 author: Some(author.to_string()),
@@ -635,7 +705,7 @@ fn build_article_items(now: i64, base: &str, markdown: &mut HashMap<ItemId, Stri
                 excerpt: Some(excerpt.to_string()),
                 reading_min: 4 + i as u32,
                 duration_ms: 0,
-                cover: Some(format!("{PREFIX}showcase/{cover_file}")),
+                cover: Some(format!("{PREFIX}showcase/{cover_name}")),
                 // 外链图片未本地化的提示对演示没有意义，直接标记为已关闭。
                 inline_images,
                 site_icon: None,
@@ -653,11 +723,12 @@ fn build_article_items(now: i64, base: &str, markdown: &mut HashMap<ItemId, Stri
 
 fn build_folders() -> Vec<DemoFolder> {
     let raw = [
-        ("fld_web_1", "灵感", None, ScopeFilter::Gallery),
-        ("fld_web_2", "设计参考", None, ScopeFilter::Gallery),
-        ("fld_web_3", "摄影", None, ScopeFilter::Gallery),
-        ("fld_web_4", "深度阅读", None, ScopeFilter::Clips),
-        ("fld_web_5", "设计系统", None, ScopeFilter::Clips),
+        ("fld_web_1", "建筑与光影", None, ScopeFilter::Gallery),
+        ("fld_web_2", "自然与海岸", None, ScopeFilter::Gallery),
+        ("fld_web_3", "空间与质感", None, ScopeFilter::Gallery),
+        ("fld_web_4", "色彩灵感", None, ScopeFilter::Gallery),
+        ("fld_web_5", "深度阅读", None, ScopeFilter::Clips),
+        ("fld_web_6", "设计系统", None, ScopeFilter::Clips),
     ];
     raw.iter()
         .map(|(id, name, parent, scope)| DemoFolder {
@@ -694,7 +765,7 @@ impl DemoBackend {
                 folders: build_folders(),
                 markdown,
                 extra_tags,
-                next_folder: 6,
+                next_folder: 7,
             }),
         }
     }

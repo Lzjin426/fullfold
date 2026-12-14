@@ -226,15 +226,15 @@ pub fn glass_base_left(sidebar_w: f32) -> f32 {
     (sidebar_w - 1.0).max(0.0)
 }
 
-/// 网页演示版侧栏的真半透明玻璃雾面色：浅色冷白雾、深色深炭雾。
+/// 网页演示版侧栏的真半透明玻璃雾面色：浅色通透瓷白、深色深炭雾。
 /// 画布本身透明（见 patches/gpui-pre-web），这里的 alpha 直接决定
-/// 宿主页毛玻璃背板透出的比例。
+/// 宿主页毛玻璃背板透出的比例；取值对齐 Mac 真机 `NSGlassEffectView`。
 #[cfg(target_family = "wasm")]
 pub fn web_glass_panel(p: &Palette) -> Hsla {
     if p.is_dark {
-        with_alpha(0x181A20, 0.58)
+        with_alpha(0x161618, 0.66)
     } else {
-        with_alpha(0xF8FAFD, 0.56)
+        with_alpha(0xFFFFFF, 0.24)
     }
 }
 
@@ -244,31 +244,32 @@ pub fn web_glass_rim(p: &Palette) -> gpui_kit::Background {
     if p.is_dark {
         gpui_kit::linear_gradient(
             180.0,
-            gpui_kit::linear_color_stop(with_alpha(0xFFFFFF, 0.12), 0.0),
+            gpui_kit::linear_color_stop(with_alpha(0xFFFFFF, 0.14), 0.0),
             gpui_kit::linear_color_stop(with_alpha(0xFFFFFF, 0.0), 1.0),
         )
     } else {
         gpui_kit::linear_gradient(
             180.0,
-            gpui_kit::linear_color_stop(with_alpha(0xFFFFFF, 0.70), 0.0),
+            gpui_kit::linear_color_stop(with_alpha(0xFFFFFF, 0.55), 0.0),
             gpui_kit::linear_color_stop(with_alpha(0xFFFFFF, 0.0), 1.0),
         )
     }
 }
 
 /// 网页演示版侧栏顶部的玻璃高光（自上而下淡出），模拟弯折面的反光。
+/// 保持克制：只留一层很薄的柔光，避免把玻璃糊成白雾。
 #[cfg(target_family = "wasm")]
 pub fn web_glass_sheen(p: &Palette) -> gpui_kit::Background {
     if p.is_dark {
         gpui_kit::linear_gradient(
             180.0,
-            gpui_kit::linear_color_stop(with_alpha(0xFFFFFF, 0.08), 0.0),
+            gpui_kit::linear_color_stop(with_alpha(0xFFFFFF, 0.06), 0.0),
             gpui_kit::linear_color_stop(with_alpha(0xFFFFFF, 0.0), 1.0),
         )
     } else {
         gpui_kit::linear_gradient(
             180.0,
-            gpui_kit::linear_color_stop(with_alpha(0xFFFFFF, 0.24), 0.0),
+            gpui_kit::linear_color_stop(with_alpha(0xFFFFFF, 0.16), 0.0),
             gpui_kit::linear_color_stop(with_alpha(0xFFFFFF, 0.0), 1.0),
         )
     }
@@ -324,8 +325,19 @@ pub fn glass_panel(p: &Palette, fullscreen: bool) -> Hsla {
 }
 
 /// 侧栏选中项药丸底：浅色液态玻璃态采用微暗中性透明叠层（对齐 Quiet / macOS 原生侧栏，避免发白糊掉玻璃层次），
-/// 深色玻璃态采用轻柔亮透叠层。
+/// 深色玻璃态采用轻柔亮透叠层。网页演示版没有原生玻璃开关，直接走同一组玻璃取值，
+/// 彻底告别实心灰块选中条。
 pub fn sidebar_active(p: &Palette, fullscreen: bool) -> Hsla {
+    #[cfg(target_family = "wasm")]
+    {
+        let _ = fullscreen;
+        if p.is_dark {
+            with_alpha(0xFFFFFF, 0.14)
+        } else {
+            with_alpha(0x000000, 0.085)
+        }
+    }
+    #[cfg(not(target_family = "wasm"))]
     if glass_enabled() && !fullscreen {
         if p.is_dark {
             with_alpha(0xFFFFFF, 0.14)

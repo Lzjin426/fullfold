@@ -63,6 +63,7 @@ def copy_fonts(repo: pathlib.Path, out: pathlib.Path) -> int:
 
 
 def copy_demo_images(repo: pathlib.Path, out: pathlib.Path) -> int:
+    # 官网其他区域仍在引用的 8 张原有示范素材（文章封面/插图也继续用它们）。
     names = [
         "gallery_botanical.jpg",
         "cover_ocean_glass.jpg",
@@ -80,7 +81,15 @@ def copy_demo_images(repo: pathlib.Path, out: pathlib.Path) -> int:
         if not src.is_file():
             sys.exit(f"缺少演示素材：{src}")
         shutil.copy2(src, dest / name)
-    return len(names)
+    # 图库精选的 24 张 Unsplash 摄影：源文件放在 assets/showcase/web/，
+    # 演示包里拍平到 showcase/ 根目录（与 web_demo.rs 登记的原始文件名一致）。
+    web = sorted((repo / "assets" / "showcase" / "web").glob("*.webp"))
+    if len(web) < 24:
+        sys.exit(f"assets/showcase/web 下只有 {len(web)} 张 WebP，网页演示图库需要 24 张")
+    for src in web:
+        shutil.copy2(src, dest / src.name)
+    return len(names) + len(web)
+
 
 
 def main() -> None:

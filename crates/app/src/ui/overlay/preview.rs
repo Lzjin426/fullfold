@@ -167,11 +167,29 @@ impl AppView {
                     ),
             );
 
-        let body_bg = if p.is_dark {
-            mix(p.canvas, p.raised, 0.55)
+        // 网页演示版没有原生虚化/定格背景：主体与卡片改用半透明玻璃雾，
+        // 让背后的瀑布流隐约透出，贴近真机空格快看的透明毛玻璃手感。
+        #[cfg(target_family = "wasm")]
+        let (body_bg, card_bg) = if p.is_dark {
+            (
+                crate::palette::transparent(),
+                crate::palette::with_alpha(0x161618, 0.86),
+            )
         } else {
-            p.canvas
+            (
+                crate::palette::transparent(),
+                crate::palette::with_alpha(0xFFFFFF, 0.84),
+            )
         };
+        #[cfg(not(target_family = "wasm"))]
+        let (body_bg, card_bg) = (
+            if p.is_dark {
+                mix(p.canvas, p.raised, 0.55)
+            } else {
+                p.canvas
+            },
+            p.raised,
+        );
         // 只有图片放大溢出时才允许拖拽。
         let can_pan = {
             let scale = if actual { zoom } else { fit * zoom };
@@ -320,7 +338,7 @@ impl AppView {
             .h(px(card_h))
             .rounded(px(RADIUS_DIALOG))
             .overflow_hidden()
-            .bg(p.raised)
+            .bg(card_bg)
             .border_1()
             .border_color(p.border)
             .shadow(popup_shadow(p.is_dark))
@@ -344,6 +362,14 @@ impl AppView {
         let native_blur = crate::quicklook_glass::supported() && crate::palette::glass_enabled();
         let has_backdrop = backdrop.is_some() || native_blur;
         let (scrim_alpha, tint_alpha) = scrim_alphas(has_backdrop, p.is_dark, alpha);
+        // 网页版把遮罩收薄成一层通透暗雾：瀑布流仍能隐约看见，
+        // 焦点交给卡片本身，而不是压成一块实心黑。
+        #[cfg(target_family = "wasm")]
+        let (scrim_alpha, tint_alpha) = if p.is_dark {
+            (scrim_alpha * 0.68, tint_alpha)
+        } else {
+            (scrim_alpha * 0.78, tint_alpha)
+        };
         let scrim_bg = hsla(0., 0., 0.02, scrim_alpha);
         let tint = hsla(0., 0., 0.02, tint_alpha);
         let mut scrim = crate::ui::shared::modal_shell::backdrop(scrim_bg)
