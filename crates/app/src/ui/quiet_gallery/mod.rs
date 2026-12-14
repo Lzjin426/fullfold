@@ -456,7 +456,7 @@ pub(crate) fn external_repo_icon(
 ) -> AnyElement {
     match kind {
         ExternalRepoKind::Quiet => quiet_row_icon_el(size, color, upright).into_any_element(),
-        ExternalRepoKind::Obsidian => icon_el(IconName::Gem, size, color).into_any_element(),
+        ExternalRepoKind::Obsidian => obsidian_icon(size, color).into_any_element(),
         ExternalRepoKind::Folder => icon_el(IconName::Folder, size, color).into_any_element(),
     }
 }

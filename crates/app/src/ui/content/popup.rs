@@ -385,7 +385,7 @@ impl AppView {
                             .items_center()
                             .gap(px(menu_metrics::ROW_PAD_X))
                             .cursor_pointer()
-                            .child(icon_el(IconName::Gem, menu_metrics::ICON, obsidian_color))
+                            .child(obsidian_icon(menu_metrics::ICON, obsidian_color))
                             .child(
                                 v_flex()
                                     .gap(px(metrics::SPACE_2))

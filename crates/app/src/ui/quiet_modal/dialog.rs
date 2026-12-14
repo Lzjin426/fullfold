@@ -31,7 +31,7 @@ pub(crate) fn target_switch_button(
     };
     let icon: AnyElement = match target {
         ExportTarget::Quiet => quiet_icon_el(14., color).into_any_element(),
-        ExportTarget::Obsidian => icon_el(IconName::Gem, 13., color).into_any_element(),
+        ExportTarget::Obsidian => obsidian_icon(13., color).into_any_element(),
     };
     let bg = if active {
         p.accent_soft

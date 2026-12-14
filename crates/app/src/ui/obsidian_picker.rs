@@ -141,7 +141,7 @@ impl AppView {
                     .items_center()
                     .justify_center()
                     .gap(px(8.))
-                    .child(icon_el(IconName::Gem, 26., p.text_tertiary))
+                    .child(obsidian_icon(26., p.text_tertiary))
                     .child(
                         div()
                             .text_size(px(metrics::TEXT_BODY))
@@ -197,8 +197,7 @@ impl AppView {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(icon_el(
-                                IconName::Gem,
+                            .child(obsidian_icon(
                                 16.,
                                 crate::ui::quiet_gallery_view::external_repo_color(
                                     ExternalRepoKind::Obsidian,
