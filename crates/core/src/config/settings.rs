@@ -119,7 +119,8 @@ pub struct AppSettings {
     pub translucent_glass: bool,
     /// 命令行总开关（与 `fullfold-cli` 共用，默认关闭）。
     pub cli_enabled: bool,
-    /// 启动时自动检查更新（默认开启；开发版运行期禁用）。
+    /// 兼容旧版 `settings.json` 的历史字段（设置页已不暴露开关）；
+    /// 启动时仍静默检查一次新版本，仅在软件内温和提醒。
     pub auto_check_updates: bool,
     /// 全局捕获热键（Ctrl+Alt+V / ⌥⌘V）开关（默认开启；下次启动生效）。
     pub global_capture_hotkey: bool,

@@ -41,8 +41,8 @@ impl AppView {
             {
                 self.dev_dirty = true;
             }
-            let entering_ext =
-                tab == SettingsTab::Extension && self.window_controls.settings_tab != Some(SettingsTab::Extension);
+            let entering_ext = tab == SettingsTab::Extension
+                && self.window_controls.settings_tab != Some(SettingsTab::Extension);
             if tab == SettingsTab::Connections
                 && self.window_controls.settings_tab != Some(SettingsTab::Connections)
             {
@@ -78,6 +78,96 @@ impl AppView {
         self.window_controls.settings_tab = None;
     }
 
+    fn settings_nav_item(
+        &mut self,
+        p: Palette,
+        tab: SettingsTab,
+        active: SettingsTab,
+        connected: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let is_active = tab == active;
+        let key = match tab {
+            SettingsTab::General => "set:tab:gen",
+            SettingsTab::Reader => "set:tab:reader",
+            SettingsTab::Extension => "set:tab:ext",
+            SettingsTab::Storage => "set:tab:storage",
+            SettingsTab::Connections => "set:tab:conn",
+            SettingsTab::Advanced => "set:tab:adv",
+            SettingsTab::About => "set:tab:about",
+        };
+        let hover = self.hover_value(key);
+        let bg = if is_active {
+            p.active
+        } else {
+            alpha_mul(p.hover, hover)
+        };
+        let fg = if is_active { p.text } else { p.text_secondary };
+        let ic = if is_active { p.accent } else { p.text_tertiary };
+
+        let mut row = h_flex()
+            .id(key)
+            .h(px(34.))
+            .px(px(10.))
+            .rounded(px(8.))
+            .bg(bg)
+            .items_center()
+            .gap(px(9.))
+            .cursor_pointer()
+            .child(icon_el(tab.icon(), 15., ic))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_size(px(13.))
+                    .font_weight(if is_active {
+                        FontWeight::MEDIUM
+                    } else {
+                        FontWeight::NORMAL
+                    })
+                    .text_color(fg)
+                    .child(tab.label()),
+            );
+
+        match tab {
+            SettingsTab::Extension => {
+                row = row.child(
+                    div()
+                        .flex_shrink_0()
+                        .w(px(6.))
+                        .h(px(6.))
+                        .rounded(px(3.))
+                        .bg(if connected {
+                            hsla(142. / 360., 0.65, 0.45, 1.)
+                        } else {
+                            p.border
+                        }),
+                );
+            }
+            SettingsTab::About => {
+                row = row.child(
+                    div()
+                        .flex_shrink_0()
+                        .text_size(px(10.5))
+                        .text_color(p.text_tertiary)
+                        .child(env!("CARGO_PKG_VERSION")),
+                );
+            }
+            _ => {}
+        }
+
+        row.on_hover(cx.listener(move |this, h: &bool, _, cx| {
+            this.set_hover_target(key, if *h { 1. } else { 0. });
+            cx.notify();
+        }))
+        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            this.open_settings(tab, cx);
+        }))
+    }
+
     pub fn render_settings_modal(
         &mut self,
         window: &mut Window,
@@ -98,110 +188,61 @@ impl AppView {
         }
         let connected = self.pair_connected;
 
-        // 左侧导航栏
-        let mut nav_col = v_flex()
-            .w(px(172.))
+        // 左侧导航栏：上段 6 页，底部以极淡横线分隔独立「关于与更新」。
+        let mut nav_list = v_flex().gap(px(2.));
+        for tab in SETTINGS_TABS {
+            nav_list = nav_list.child(self.settings_nav_item(p, tab, active_tab, connected, cx));
+        }
+        let about_row = self.settings_nav_item(p, SettingsTab::About, active_tab, connected, cx);
+        let nav_col = v_flex()
+            .w(px(168.))
             .h_full()
             .flex_shrink_0()
+            .justify_between()
             .bg(p.sidebar)
             .border_r_1()
             .border_color(p.divider)
             .rounded_l(px(inner_border_radius(crate::palette::RADIUS_DIALOG, 1.0)))
-            .p(px(14.))
-            .gap(px(4.))
+            .px(px(10.))
+            .pt(px(16.))
+            .pb(px(12.))
             .child(
-                h_flex()
-                    .h(px(30.))
-                    .px(px(8.))
-                    .mb(px(6.))
-                    .items_center()
-                    .justify_between()
-                    .gap(px(12.))
+                v_flex()
                     .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .text_size(px(14.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.text)
-                            .child("设置"),
+                        h_flex()
+                            .px(px(10.))
+                            .pt(px(2.))
+                            .pb(px(12.))
+                            .items_center()
+                            .justify_between()
+                            .gap(px(12.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .text_size(px(13.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(p.text)
+                                    .child("设置"),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_size(px(11.))
+                                    .text_color(p.text_tertiary)
+                                    .child(current_combo_label(",")),
+                            ),
                     )
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .text_size(px(11.))
-                            .text_color(p.text_tertiary)
-                            .child(current_combo_label(",")),
-                    ),
+                    .child(nav_list),
+            )
+            .child(
+                v_flex()
+                    .pt(px(10.))
+                    .mt(px(10.))
+                    .border_t_1()
+                    .border_color(alpha_mul(p.divider, 0.62))
+                    .child(about_row),
             );
-
-        for tab in SETTINGS_TABS {
-            let is_active = tab == active_tab;
-            let key = match tab {
-                SettingsTab::Extension => "set:tab:ext",
-                SettingsTab::General => "set:tab:gen",
-                SettingsTab::Reader => "set:tab:reader",
-                SettingsTab::Storage => "set:tab:storage",
-                SettingsTab::Connections => "set:tab:conn",
-                SettingsTab::Advanced => "set:tab:adv",
-            };
-            let hover = self.hover_value(key);
-            let bg = if is_active {
-                p.active
-            } else {
-                alpha_mul(p.hover, hover)
-            };
-            let fg = if is_active { p.text } else { p.text_secondary };
-            let ic = if is_active { p.accent } else { p.text_tertiary };
-
-            let mut row = h_flex()
-                .id(key)
-                .h(px(32.))
-                .px(px(10.))
-                .rounded(px(8.))
-                .bg(bg)
-                .items_center()
-                .gap(px(8.))
-                .cursor_pointer()
-                .child(icon_el(tab.icon(), 14., ic))
-                .child(
-                    div()
-                        .flex_1()
-                        .text_size(px(12.5))
-                        .font_weight(if is_active {
-                            FontWeight::MEDIUM
-                        } else {
-                            FontWeight::NORMAL
-                        })
-                        .text_color(fg)
-                        .child(tab.label()),
-                );
-
-            if tab == SettingsTab::Extension {
-                row = row.child(
-                    div()
-                        .w(px(7.))
-                        .h(px(7.))
-                        .rounded(px(4.))
-                        .bg(if connected {
-                            hsla(142. / 360., 0.65, 0.45, 1.)
-                        } else {
-                            p.border
-                        }),
-                );
-            }
-
-            row = row
-                .on_hover(cx.listener(move |this, h: &bool, _, cx| {
-                    this.set_hover_target(key, if *h { 1. } else { 0. });
-                    cx.notify();
-                }))
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.open_settings(tab, cx);
-                }));
-
-            nav_col = nav_col.child(row);
-        }
 
         // 右侧正文区
         let body = match active_tab {
@@ -211,6 +252,7 @@ impl AppView {
             SettingsTab::Storage => self.render_settings_storage(cx),
             SettingsTab::Connections => self.render_settings_connections(cx),
             SettingsTab::Advanced => self.render_settings_advanced(window, cx),
+            SettingsTab::About => self.render_settings_about(cx),
         };
 
         let close_hover = self.hover_value("set:close");
@@ -220,32 +262,22 @@ impl AppView {
             .h_full()
             .child(
                 h_flex()
-                    .px(px(24.))
+                    .px(px(26.))
                     .pt(px(18.))
-                    .pb(px(12.))
+                    .pb(px(14.))
                     .border_b_1()
-                    .border_color(p.divider)
-                    .items_start()
+                    .border_color(alpha_mul(p.divider, 0.62))
+                    .items_center()
                     .justify_between()
                     .gap(px(12.))
                     .child(
-                        v_flex()
+                        div()
                             .flex_1()
                             .min_w(px(0.))
-                            .gap(px(3.))
-                            .child(
-                                div()
-                                    .text_size(px(15.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(p.text)
-                                    .child(active_tab.label()),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.5))
-                                    .text_color(p.text_tertiary)
-                                    .child(active_tab.subtitle()),
-                            ),
+                            .text_size(px(15.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(p.text)
+                            .child(active_tab.label()),
                     )
                     .child(
                         div()
@@ -276,9 +308,9 @@ impl AppView {
                     .flex_1()
                     .min_h(px(0.))
                     .overflow_y_scrollbar()
-                    .px(px(24.))
-                    .py(px(14.))
-                    .gap(px(14.))
+                    .px(px(26.))
+                    .pt(px(18.))
+                    .pb(px(24.))
                     .child(body),
             );
 
@@ -300,7 +332,7 @@ impl AppView {
                         .child(
                             h_flex()
                                 .relative()
-                                .w(px(668.0f32.min((self.viewport_w - 32.0).max(320.0))))
+                                .w(px(760.0f32.min((self.viewport_w - 32.0).max(320.0))))
                                 .h(px(600.0f32.min((self.viewport_h - 32.0).max(320.0))))
                                 .rounded(px(crate::palette::RADIUS_DIALOG))
                                 .overflow_hidden()
@@ -315,6 +347,4 @@ impl AppView {
                 ),
         )
     }
-
-    // ---------- Tab 1: 浏览器扩展 ----------
 }

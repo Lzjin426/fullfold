@@ -304,7 +304,6 @@ impl AppView {
             bridge_error: None,
             window_controls: state::window_controls::WindowControlsState {
             settings_tab: None,
-            settings_dev_tools_open: false,
             shortcuts_open: false,
             shortcut_query: String::new(),
             shortcut_search,
@@ -348,7 +347,6 @@ impl AppView {
             updates: state::update::UpdateState::new(demo_update.unwrap_or(update::State::Idle)),
             cache_usage: None,
             cache_pending: false,
-            conn_quiet_open: false,
             quiet_bin_cache: None,
             cli_bin_cache: None,
             proxy_input: None,
@@ -417,7 +415,7 @@ impl AppView {
                         update_install::PendingOutcome::Installed { version } => {
                             update_install::clear_install_state();
                             app.updates.status = update::State::Current;
-                            app.show_notice(format!("已自动更新到 v{version}"));
+                            app.show_notice(format!("已更新到 v{version}"));
                         }
                         update_install::PendingOutcome::Failed {
                             version,
