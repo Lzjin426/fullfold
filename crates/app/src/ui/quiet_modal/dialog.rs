@@ -9,8 +9,16 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         // 已关联：状态卡（在 Quiet 打开 / 解除关联 / 失联时重新关联）。
-        if let Some(doc) = self.quiet_integration.quiet_dialog.as_ref().and_then(|q| q.linked.clone()) {
-            return Some(self.render_quiet_linked_dialog(doc, cx));
+        // 双向同步关闭时状态卡整体隐藏，直接走下面的普通单向导出表单。
+        let linked_doc = self
+            .quiet_integration
+            .quiet_dialog
+            .as_ref()
+            .and_then(|q| q.linked.clone());
+        if quiet_linked_status_visible(QUIET_TWO_WAY_SYNC_ENABLED, linked_doc.is_some()) {
+            if let Some(doc) = linked_doc {
+                return Some(self.render_quiet_linked_dialog(doc, cx));
+            }
         }
         let q = self.quiet_integration.quiet_dialog.as_ref()?;
         let p = self.palette;

@@ -21,6 +21,7 @@ use crate::palette::{
     alpha_mul, Palette, RADIUS_CARD, RADIUS_CHIP, RADIUS_CONTROL, RADIUS_DIALOG,
 };
 use crate::quiet_cli::{QuietFolder, QuietLibrary};
+use crate::state::quiet_integration::QUIET_TWO_WAY_SYNC_ENABLED;
 use crate::ui::widgets::*;
 use crate::AppView;
 
@@ -81,6 +82,11 @@ pub(crate) struct QuietExportDialog {
     pub export_done: usize,
     pub export_total: usize,
     pub export_current: String,
+}
+
+/// 「已关联」状态卡只属于双向同步；单向导出模式下一律走普通导出表单。
+pub(crate) fn quiet_linked_status_visible(two_way_sync: bool, linked: bool) -> bool {
+    two_way_sync && linked
 }
 
 // ---------- 纯状态机（可单测，不依赖 GPUI 上下文） ----------

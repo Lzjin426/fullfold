@@ -359,8 +359,11 @@ impl AppView {
         }));
         // 窗口激活事件：切回前台立即核对当前关联文章。
         // 帧回路（tick_animations）在静止窗口会停转，不能只靠它轮询焦点。
+        // 双向同步关闭时窗口激活不再触发任何 Quiet 核对。
         subs.push(cx.observe_window_activation(window, |this, window, cx| {
-            this.check_quiet_on_focus(window, cx);
+            if crate::state::quiet_integration::QUIET_TWO_WAY_SYNC_ENABLED {
+                this.check_quiet_on_focus(window, cx);
+            }
         }));
         // 退出应用（如 macOS ⌘Q）不一定走关窗回调：这里做最后一次兜底。
         subs.push(cx.on_app_quit(|this, _cx| {

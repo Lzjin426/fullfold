@@ -105,7 +105,8 @@ impl AppView {
             export_current: String::new(),
         });
         // 单篇「已关联」文章：直接进状态卡，不需要库列表；失联状态显示「重新关联」。
-        if ids.len() == 1 {
+        // 双向同步关闭时不走状态卡：历史关联指针不拦截单向导出，后续按新建文档导出。
+        if ids.len() == 1 && QUIET_TWO_WAY_SYNC_ENABLED {
             let item = self
                 .clip_reader
                 .as_ref()
@@ -242,6 +243,10 @@ impl AppView {
 
     /// 所选条目里已关联 Quiet 的篇数（批量导出会自动跳过）。
     pub(crate) fn quiet_selection_linked_count(&self) -> usize {
+        // 双向同步关闭：不在导出弹窗暴露任何「已关联」信息。
+        if !QUIET_TWO_WAY_SYNC_ENABLED {
+            return 0;
+        }
         let Some(q) = &self.quiet_integration.quiet_dialog else {
             return 0;
         };
@@ -594,7 +599,9 @@ impl AppView {
                 open_after: qd.open_after,
                 library_root,
                 cli_library,
-                relink: qd.relink,
+                // 单向导出模式：不展示「已关联」状态，历史关联指针也不得静默跳过导出；
+                // 每次都按新建文档导出并覆盖旧指针（底层导入逻辑保持原样）。
+                relink: qd.relink || !QUIET_TWO_WAY_SYNC_ENABLED,
             })
         });
         if let Some(j) = job {

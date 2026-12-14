@@ -33,6 +33,9 @@ pub(crate) const HL_COLORS: [(&str, &str, u32); 5] = [
 
 mod quiet_banner;
 
+#[cfg(test)]
+pub(crate) use quiet_banner::{quiet_banner_kind, QuietBannerKind};
+
 pub(crate) fn highlight_hsla(name: &str, is_dark: bool) -> Hsla {
     let hex = HL_COLORS
         .iter()
