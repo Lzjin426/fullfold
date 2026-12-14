@@ -519,11 +519,8 @@ pub fn hex_to_hsla(hex: &str) -> Hsla {
 }
 
 fn parse_hex_rgb(hex: &str) -> Option<Hsla> {
-    let h = hex.trim().trim_start_matches('#');
-    if h.len() != 6 || !h.chars().all(|c| c.is_ascii_hexdigit()) {
-        return None;
-    }
-    u32::from_str_radix(h, 16).ok().map(c)
+    crate::color_space::parse_hex(hex)
+        .map(|[r, g, b]| c(((r as u32) << 16) | ((g as u32) << 8) | b as u32))
 }
 
 /// 文件夹图标颜色：统一默认石板灰。

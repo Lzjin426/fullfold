@@ -35,6 +35,7 @@ mod math;
 mod media_sniff;
 mod motion;
 mod native_glass;
+mod color_space;
 mod overlay_pos;
 mod palette;
 mod pick;

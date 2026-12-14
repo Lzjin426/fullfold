@@ -1,6 +1,71 @@
 //! Navigation, filtering, search, and popup state.
 
+use crate::color_space::Hsv;
 use crate::*;
+
+/// 筛选浮层里二维调色板的拖拽目标。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FilterPickerDrag {
+    /// 饱和度 × 明度面板。
+    Sv,
+    /// 彩虹色相条。
+    Hue,
+}
+
+/// 筛选浮层「主色」调色板的纯 UI 状态（不持久化，关闭浮层即收起）。
+pub(crate) struct FilterPickerState {
+    pub(crate) open: bool,
+    /// 当前调色板 HSV；第一次展开时从已选颜色继承。
+    pub(crate) hsv: Option<Hsv>,
+    /// 调色板最近写入条件条的自定义色，用于「替换」而不是无限叠加。
+    pub(crate) custom_hex: Option<String>,
+    pub(crate) drag: Option<FilterPickerDrag>,
+    /// 拖拽节流：两次查询之间的最小间隔。
+    pub(crate) last_query_at: Option<Instant>,
+    /// 色号输入框与它的 Change 订阅（打开调色板时惰性创建）。
+    pub(crate) hex_input: Option<(Entity<InputState>, Subscription)>,
+    /// 程序回写输入框时置位，避免 Change 回调自我循环。
+    pub(crate) hex_syncing: bool,
+    /// 当前悬停色名（标题行右侧的安静提示）。
+    pub(crate) hover_name: Option<String>,
+    /// 二维调色面 / 色相条在窗口坐标里的矩形，由 canvas 探针在 prepaint 回填。
+    pub(crate) sv_rect: Rc<Cell<Option<[f32; 4]>>>,
+    pub(crate) hue_rect: Rc<Cell<Option<[f32; 4]>>>,
+}
+
+impl Default for FilterPickerState {
+    fn default() -> Self {
+        Self {
+            open: false,
+            hsv: None,
+            custom_hex: None,
+            drag: None,
+            last_query_at: None,
+            hex_input: None,
+            hex_syncing: false,
+            hover_name: None,
+            sv_rect: Rc::new(Cell::new(None)),
+            hue_rect: Rc::new(Cell::new(None)),
+        }
+    }
+}
+
+impl FilterPickerState {
+    pub(crate) fn hsv(&self) -> Hsv {
+        self.hsv.unwrap_or(Hsv::DEFAULT)
+    }
+
+    pub(crate) fn current_hex(&self) -> String {
+        self.hsv().to_hex()
+    }
+
+    /// 收起调色板并清掉瞬时交互状态（输入框保留，下次展开复用）。
+    pub(crate) fn collapse(&mut self) {
+        self.open = false;
+        self.drag = None;
+        self.hover_name = None;
+    }
+}
 
 pub(crate) struct NavFilterState {
     pub(crate) nav: NavSel,
@@ -11,6 +76,8 @@ pub(crate) struct NavFilterState {
     pub(crate) popup_anchor_left: bool,
     pub(crate) popup_anim: Tween,
     pub(crate) context_menu: Option<ContextMenu>,
+    /// 筛选与排序浮层里主色调色板的交互状态。
+    pub(crate) filter_picker: FilterPickerState,
 
     pub(crate) search: Entity<InputState>,
     pub(crate) search_focused: bool,

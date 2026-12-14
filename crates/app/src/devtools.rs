@@ -589,6 +589,17 @@ pub(crate) fn apply_after_list(
         }
     }
 
+    // 筛选浮层主色调色板：截图证据需要展开态 + 自定义色。
+    if value(&spec, "picker").as_deref().map(truthy) == Some(true)
+        && app.navigation.popup == Some(PopupKind::Filter)
+    {
+        app.open_filter_picker_for_shot(window, cx);
+        if let Some(hex) = value(&spec, "picker_color") {
+            app.set_filter_picker_hex_for_shot(&hex, window, cx);
+        }
+        cx.notify();
+    }
+
     // 设置弹窗：直接打开指定页签（多浏览器插件列表等截图证据）。
     if let Some(tab) = value(&spec, "settings").and_then(|name| settings_tab(&name)) {
         app.open_settings(tab, cx);

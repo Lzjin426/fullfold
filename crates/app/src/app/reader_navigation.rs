@@ -180,6 +180,18 @@ impl AppView {
         self.navigation.context_menu = None;
         self.navigation.popup = Some(kind);
         self.navigation.popup_anchor_left = anchor_left;
+        if kind == PopupKind::Filter {
+            // 每次打开都回到默认收起态；剪藏空间没有「大小」排序，
+            // 旧偏好残留时安全回落到时间倒序，避免浮层出现空选分段。
+            self.navigation.filter_picker.collapse();
+            if self.space == AppSpace::Clips
+                && matches!(self.navigation.sort, Sort::SizeAsc | Sort::SizeDesc)
+            {
+                self.navigation.sort = Sort::AddedDesc;
+                self.save_preferences();
+                self.request_query(true);
+            }
+        }
         // 弹层展开时收起所有悬停说明与悬停底色，避免气泡压住菜单首项。
         self.hover_intent.reset();
         for value in self.presentation.hover.values_mut() {
@@ -193,6 +205,8 @@ impl AppView {
     }
 
     pub fn close_popup(&mut self) {
+        self.navigation.filter_picker.collapse();
+        self.navigation.filter_picker.hex_syncing = false;
         let now = Instant::now();
         self.navigation.popup_anim
             .retarget(0.0, OVERLAY_OUT_MS, Curve::EaseIn, now);

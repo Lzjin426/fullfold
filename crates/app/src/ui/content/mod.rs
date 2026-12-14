@@ -30,73 +30,43 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use web_time::Instant;
 
+/// 主色快捷色带：9 段柔和彩色 + 白 / 灰 / 黑 3 段中性色。
+///
+/// 色值刻意避开荧光感（比 Tailwind 500 更柔），连续拼接后仍耐看；
+/// 顺序固定为红橙黄绿青蓝紫粉棕，色带与条件芯片共用同一份真相源。
 const POPUP_COLORS: [(&str, &str); 12] = [
-    ("#EF4444", "红"),
-    ("#F97316", "橙"),
-    ("#EAB308", "黄"),
-    ("#10B981", "绿"),
-    ("#06B6D4", "青"),
-    ("#3B82F6", "蓝"),
+    ("#E5484D", "红"),
+    ("#F76B15", "橙"),
+    ("#E5B516", "黄"),
+    ("#26A66C", "绿"),
+    ("#12A8C4", "青"),
+    ("#2563EB", "蓝"),
     ("#8B5CF6", "紫"),
-    ("#EC4899", "粉"),
-    ("#92400E", "棕"),
+    ("#E94898", "粉"),
+    ("#8D491F", "棕"),
     ("#F5F5F5", "白"),
-    ("#737373", "灰"),
-    ("#171717", "黑"),
+    ("#737378", "灰"),
+    ("#1C1C1E", "黑"),
 ];
+
+/// 彩色段数量（前 9 段），其余 3 段是中性色带。
+const POPUP_CHROMA_COLORS: usize = 9;
 
 const POPUP_EXTS: [&str; 8] = ["jpg", "png", "webp", "gif", "bmp", "tiff", "ico", "svg"];
 
-/// 颜色条件芯片的中文名：已知调色板给出「红色 / 蓝色」等，未知色值温和回退。
+/// 颜色条件芯片的名称：已知调色板给出「红色 / 蓝色」等；
+/// 自定义色直接显示大写色号（与浮层调色板、条件芯片保持同一语义）。
 pub(crate) fn color_filter_label(hex: &str) -> String {
     let needle = hex.trim();
     POPUP_COLORS
         .iter()
         .find(|(value, _)| value.eq_ignore_ascii_case(needle))
         .map(|(_, name)| format!("{name}色"))
-        .unwrap_or_else(|| "自定义颜色".to_string())
-}
-
-/// 主色网格固定列数：12 色排成整齐对称的 6 × 2 两行。
-const POPUP_COLOR_COLS: usize = 6;
-
-/// 筛选弹层统一胶囊芯片外壳：未选中浅灰微边，选中墨黑实底（深色模式自动反转为近白）。
-///
-/// 标签与格式两套筛选都从这一个入口出皮肤，避免再出现「实心灰胶囊」与
-/// 「白底细边框方框」两种方言。
-fn filter_chip_shell(
-    key: &str,
-    selected: bool,
-    hover: f32,
-    p: &crate::palette::Palette,
-) -> Stateful<Div> {
-    let bg = if selected {
-        p.text
-    } else {
-        mix(p.subtle, p.hover, hover)
-    };
-    div()
-        .id(key.to_string())
-        .h(px(24.))
-        .px(px(metrics::SPACE_8))
-        .rounded(px(crate::palette::RADIUS_PILL))
-        .bg(bg)
-        .border_1()
-        .border_color(if selected {
-            p.text
-        } else {
-            alpha_mul(p.border, 0.8)
+        .unwrap_or_else(|| {
+            crate::color_space::parse_hex(needle)
+                .map(crate::color_space::rgb_to_hex)
+                .unwrap_or_else(|| "自定义颜色".to_string())
         })
-        .flex()
-        .items_center()
-        .cursor_pointer()
-        .text_size(px(11.5))
-        .text_color(if selected { p.canvas } else { p.text_secondary })
-}
-
-/// 主色网格每格宽度：可用宽度六等分，色块在格内居中，两行严格对齐。
-fn color_cell_width(avail_w: f32) -> f32 {
-    (avail_w / POPUP_COLOR_COLS as f32).max(24.0)
 }
 
 /// 阅读区「更多」菜单条目。
@@ -202,11 +172,13 @@ fn site_row_icon_el(icon: SiteRowIcon, p: &crate::palette::Palette) -> AnyElemen
     }
 }
 
-mod workspace;
 mod banners;
+mod filter_color;
+mod filter_popup;
+mod popup;
 mod rows;
 mod tiles;
-mod popup;
+mod workspace;
 
 /// 中栏内容区的叠加层。GPUI 按子元素顺序绘制，靠后者盖住靠前者。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -244,7 +216,6 @@ pub(crate) fn content_layer_order(is_clips: bool, search_open: bool) -> Vec<Cont
     order.push(ContentLayer::ViewDock);
     order
 }
-
 
 fn fmt_relative_date(ms: i64) -> String {
     use chrono::{Local, TimeZone};
@@ -317,27 +288,26 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
-    fn popup_color_grid_is_six_by_two() {
+    fn popup_color_ribbon_keeps_nine_chroma_and_three_neutrals() {
         assert_eq!(POPUP_COLORS.len(), 12);
-        assert_eq!(POPUP_COLOR_COLS, 6, "12 色必须排成 6 列");
-        let rows: Vec<_> = POPUP_COLORS.chunks(POPUP_COLOR_COLS).collect();
-        assert_eq!(rows.len(), 2, "12 色必须正好两行");
-        assert!(rows.iter().all(|row| row.len() == 6), "两行都要排满 6 格");
+        assert_eq!(POPUP_CHROMA_COLORS, 9, "彩色段 9 段（红橙黄绿青蓝紫粉棕）");
+        assert_eq!(
+            POPUP_COLORS.len() - POPUP_CHROMA_COLORS,
+            3,
+            "右侧中性色带固定白 / 灰 / 黑 3 段"
+        );
+        assert_eq!(POPUP_COLORS[9].1, "白");
+        assert_eq!(POPUP_COLORS[10].1, "灰");
+        assert_eq!(POPUP_COLORS[11].1, "黑");
     }
 
     #[::core::prelude::v1::test]
-    fn color_cells_divide_available_width_evenly() {
-        let cell = color_cell_width(248.0);
-        assert!((cell * 6.0 - 248.0).abs() < 0.01, "六格等宽铺满可用宽度");
-        assert!(cell >= 24.0, "格子不能小于色块本身");
-        assert_eq!(color_cell_width(60.0), 24.0, "极窄窗口仍保证色块放得下");
-    }
-
-    #[::core::prelude::v1::test]
-    fn color_chip_labels_use_chinese_names_and_soft_fallback() {
-        assert_eq!(color_filter_label("#EF4444"), "红色");
-        assert_eq!(color_filter_label("#3b82f6"), "蓝色", "大小写不敏感");
-        assert_eq!(color_filter_label("#123456"), "自定义颜色");
+    fn color_chip_labels_use_chinese_names_and_hex_fallback() {
+        assert_eq!(color_filter_label("#E5484D"), "红色");
+        assert_eq!(color_filter_label("#2563eb"), "蓝色", "大小写不敏感");
+        assert_eq!(color_filter_label("#123456"), "#123456");
+        assert_eq!(color_filter_label("123456"), "#123456");
+        assert_eq!(color_filter_label("#12"), "自定义颜色");
         assert_eq!(color_filter_label(""), "自定义颜色");
     }
 
@@ -450,7 +420,14 @@ mod tests {
             top_h: TOP_SAFE_H,
         };
         // 列表每行 48px：框第 0..2 行。
-        let hits = marquee_index_hits(&layout, 5, 0.0, TOP_SAFE_H + 10.0, 624.0, TOP_SAFE_H + 100.0);
+        let hits = marquee_index_hits(
+            &layout,
+            5,
+            0.0,
+            TOP_SAFE_H + 10.0,
+            624.0,
+            TOP_SAFE_H + 100.0,
+        );
         assert_eq!(hits, vec![0, 1, 2]);
         // 越过尾部不越界。
         let hits = marquee_index_hits(&layout, 2, 0.0, TOP_SAFE_H, 624.0, 9999.0);
@@ -571,13 +548,12 @@ impl AppView {
         let y1 = sy.max(py) + scroll_top;
 
         let hits = self.marquee_hit_ids(x0, y0, x1, y1);
-        let base_set: std::collections::HashSet<&str> =
-            base.iter().map(String::as_str).collect();
-        let hit_set: std::collections::HashSet<&str> =
-            hits.iter().map(String::as_str).collect();
+        let base_set: std::collections::HashSet<&str> = base.iter().map(String::as_str).collect();
+        let hit_set: std::collections::HashSet<&str> = hits.iter().map(String::as_str).collect();
         // 按条目顺序生成选区，工具条与检查器等既有逻辑拿到的顺序保持稳定。
         let next: Vec<ItemId> = self
-            .collection.items
+            .collection
+            .items
             .iter()
             .filter(|item| {
                 base_set.contains(item.id.as_str()) || hit_set.contains(item.id.as_str())
@@ -603,7 +579,12 @@ impl AppView {
 
     /// 结束框选：把实时选区同步给检查器/工具条等下游，只发一次后台 Job。
     pub(crate) fn finish_marquee(&mut self, cx: &mut Context<Self>) {
-        let was_active = self.collection.marquee.as_ref().map(|m| m.active).unwrap_or(false);
+        let was_active = self
+            .collection
+            .marquee
+            .as_ref()
+            .map(|m| m.active)
+            .unwrap_or(false);
         self.collection.marquee = None;
         self.collection.marquee_anchor = None;
         if was_active {
@@ -632,10 +613,20 @@ impl AppView {
         };
         let indices = match self.navigation.view_mode {
             ViewMode::Waterfall => self
-                .collection.mason
+                .collection
+                .mason
                 .iter()
                 .filter(|card| {
-                    rect_intersects(card.x, card.y, self.collection.tile_w, card.h, x0, y0, x1, y1)
+                    rect_intersects(
+                        card.x,
+                        card.y,
+                        self.collection.tile_w,
+                        card.h,
+                        x0,
+                        y0,
+                        x1,
+                        y1,
+                    )
                 })
                 .map(|card| card.ix)
                 .collect(),

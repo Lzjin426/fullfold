@@ -155,6 +155,7 @@ impl AppView {
             popup_anchor_left: false,
             popup_anim: Tween::new(0.0),
             context_menu: None,
+            filter_picker: state::nav_filter::FilterPickerState::default(),
             search,
             search_focused: false,
             search_text: String::new(),
