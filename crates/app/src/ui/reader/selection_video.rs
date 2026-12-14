@@ -362,14 +362,13 @@ impl AppView {
         }
         if !embedded { col = col.child(head); }
 
-        // ---------- 播放区 ----------
+        // ---------- 播放区：封面 / 下载中 / 播放中统一干脆直角 ----------
         let mut player = div()
             .id("rp:video-player")
             .w_full()
             .max_w(px(900.))
             .h(px(player_h))
             .relative()
-            .rounded(px(crate::snapshot_webview::PLAYER_CORNER_RADIUS))
             .bg(hsla(0., 0., 0.03, 1.))
             .border_1()
             .border_color(p.card_border)
@@ -382,7 +381,6 @@ impl AppView {
                     .absolute()
                     .inset_0()
                     .size_full()
-                    .rounded(px(crate::snapshot_webview::PLAYER_INNER_RADIUS))
                     .object_fit(ObjectFit::Cover),
             );
         } else {

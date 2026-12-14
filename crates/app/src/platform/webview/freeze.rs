@@ -459,28 +459,3 @@ pub(super) fn physical_rect(rect: (f64, f64, f64, f64), scale: f32) -> (i32, i32
         (rect.3 * scale).round().max(0.0) as u32,
     )
 }
-
-/// 逻辑圆角 → 物理像素：Windows `CreateRoundRectRgn` 以物理像素计。
-///
-/// 同一个值也用作 `AppliedState` 的圆角差分键：显示器 scale 变化时必须重新下发。
-pub(super) fn physical_corner_radius(radius: Option<f32>, scale: f32) -> Option<u32> {
-    let scale = if scale.is_finite() && scale > 0.0 {
-        scale
-    } else {
-        1.0
-    };
-    radius
-        .filter(|radius| radius.is_finite())
-        .map(|radius| (radius.max(0.0) * scale).round() as u32)
-}
-
-/// 逻辑圆角 → `CALayer.cornerRadius` 逻辑点。
-///
-/// 关键：macOS 的 `cornerRadius` 用逻辑点（point），**绝不乘 scale**，
-/// 否则 2x 屏上圆角会比 GPUI 播放框大一倍。
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub(super) fn macos_layer_radius(radius: Option<f32>) -> Option<f64> {
-    radius
-        .filter(|radius| radius.is_finite())
-        .map(|radius| radius.max(0.0) as f64)
-}

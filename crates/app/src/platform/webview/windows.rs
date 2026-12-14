@@ -30,12 +30,8 @@ impl NativeWebView for Live {
             .map_err(|e| e.to_string())
     }
 
-    fn set_corner_radius(&self, radius: Option<f32>, scale: f32) -> Result<(), String> {
-        // 逻辑圆角 → 物理像素：CreateRoundRectRgn 的直径单位是物理像素。
-        set_child_round_region(
-            self.child_hwnd,
-            super::freeze::physical_corner_radius(radius, scale),
-        )
+    fn set_corner_radius(&self, radius: Option<u32>) -> Result<(), String> {
+        set_child_round_region(self.child_hwnd, radius)
     }
 
     fn set_visible(&self, visible: bool) -> Result<(), String> {

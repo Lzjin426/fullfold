@@ -25,7 +25,7 @@ impl NativeWebView for Live {
         Ok(())
     }
 
-    fn set_corner_radius(&self, _radius: Option<f32>, _scale: f32) -> Result<(), String> {
+    fn set_corner_radius(&self, _radius: Option<u32>) -> Result<(), String> {
         Ok(())
     }
 
