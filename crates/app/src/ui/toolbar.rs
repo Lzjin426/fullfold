@@ -299,7 +299,13 @@ impl AppView {
                 NavSel::Tag(_) => (IconName::Hash, p.accent),
                 NavSel::Folder(id) => (IconName::Folder, crate::folder_tint_for(&self.collection.folders, id)),
                 NavSel::Trash => (IconName::Trash, p.text_secondary),
-                NavSel::QuietRepo(_) => (IconName::Moon, p.text_secondary),
+                NavSel::QuietRepo(id) => (
+                    IconName::Moon,
+                    crate::palette::folder_tint(
+                        self.quiet.repos.iter().find(|r| &r.id == id).and_then(|r| r.color.as_deref()),
+                        id,
+                    ),
+                ),
             };
             let icon_el: AnyElement = if is_quiet {
                 quiet_icon_el(metrics::ICON_TOOLBAR, title_icon_color).into_any_element()

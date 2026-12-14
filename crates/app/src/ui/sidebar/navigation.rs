@@ -138,11 +138,7 @@ impl AppView {
                     crate::ui::quiet_gallery_view::quiet_icon_upright(selected, hover_progress);
                 let hover = self.hover_value(&key);
                 let fg = if selected { p.text } else { row_text_default };
-                let icon_fg = if selected {
-                    p.text
-                } else {
-                    p.text_secondary
-                };
+                let icon_fg = crate::palette::folder_tint(repo.color.as_deref(), &repo.id);
                 let count = self.quiet.repo_counts.get(&repo.id).copied();
                 let browsing = selected
                     && (self.quiet.pending
@@ -150,17 +146,31 @@ impl AppView {
                             self.quiet.phase,
                             crate::ui::quiet_gallery_view::QuietGalleryPhase::Loading
                         ));
+                let id_for_icon = repo.id.clone();
                 let id_for_nav = repo.id.clone();
                 let id_for_rclick = repo.id.clone();
                 let name_for_rclick = repo.name.clone();
                 let path_for_rclick = repo.path.clone();
                 let mut row = self
                     .row_shell(&key, 0., selected, hover, fullscreen)
-                    .child(quiet_row_icon_el(
-                        metrics::ICON_TOOLBAR,
-                        icon_fg,
-                        quiet_motion,
-                    ))
+                    .child(
+                        div().id(format!("nav:quiet-icon:{}", repo.id))
+                            .w(px(SIDEBAR_ICON_SLOT)).h(px(22.)).flex_shrink_0()
+                            .flex().items_center().justify_center().cursor_pointer()
+                            .child(quiet_row_icon_el(metrics::ICON_TOOLBAR, icon_fg, quiet_motion))
+                            .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.navigation.context_menu = Some(ContextMenu {
+                                    kind: ContextMenuKind::QuietRepo {
+                                        id: id_for_icon.clone(),
+                                        name: crate::ui::overlay::FOLDER_COLOR_POPOVER_MARKER.to_string(),
+                                        path: String::new(),
+                                    },
+                                    pos: point(ev.position().x + px(8.), ev.position().y - px(32.)),
+                                });
+                                cx.notify();
+                            })),
+                    )
                     .child(
                         div()
                             .flex_1()

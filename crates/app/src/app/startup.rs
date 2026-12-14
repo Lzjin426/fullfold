@@ -266,6 +266,7 @@ impl AppView {
                         id,
                         name: repo.name.clone(),
                         path: repo.path.clone(),
+                        color: repo.color.clone(),
                     });
                 }
                 repos

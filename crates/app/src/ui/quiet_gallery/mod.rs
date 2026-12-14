@@ -31,6 +31,8 @@ pub(crate) struct QuietRepo {
     pub name: String,
     /// 库根路径（原样保留，供展示与启动校验）。
     pub path: String,
+    /// 用户选择的图标颜色。
+    pub color: Option<String>,
     /// 目录当前是否存在（启动 / 导入 / 扫描后校验；失效行可右键移除）。
     pub available: bool,
 }
@@ -81,6 +83,7 @@ pub(crate) fn push_quiet_repo(
         id,
         name,
         path,
+        color: None,
     });
     (repos.len() - 1, true)
 }

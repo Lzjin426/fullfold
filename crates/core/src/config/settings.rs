@@ -20,6 +20,9 @@ pub struct QuietRepoSettings {
     pub name: String,
     /// Quiet 库根绝对路径。
     pub path: String,
+    /// 用户选择的图标颜色，缺省沿用默认颜色。
+    #[serde(default)]
+    pub color: Option<String>,
 }
 
 /// Fullfold 应用全局持久化设置（桌面端与 CLI 共用）。
@@ -184,6 +187,7 @@ impl AppSettings {
         self.quiet_repos.retain_mut(|repo| {
             repo.name = repo.name.trim().to_string();
             repo.path = repo.path.trim().to_string();
+            repo.color = crate::api::normalize_folder_color(repo.color.as_deref()).unwrap_or(None);
             !repo.name.is_empty() && !repo.path.is_empty()
         });
         if Sort::from_str(&self.sort).is_none() {
@@ -230,6 +234,7 @@ mod io_impl {
     struct RawQuietRepo {
         name: Option<String>,
         path: Option<String>,
+        color: Option<String>,
     }
 
     #[derive(Deserialize)]
@@ -329,7 +334,7 @@ mod io_impl {
                 .map(|n| n.to_string_lossy().into_owned())
                 .filter(|n| !n.is_empty())
                 .unwrap_or_else(|| "Quiet".to_string());
-            repos.push(QuietRepoSettings { name, path });
+            repos.push(QuietRepoSettings { name, path, color: None });
         }
     }
 
@@ -373,6 +378,7 @@ mod io_impl {
                     s.quiet_repos.push(QuietRepoSettings {
                         name: name.to_string(),
                         path: path.to_string(),
+                        color: item.get("color").and_then(Value::as_str).map(str::to_string),
                     });
                 }
             }
@@ -409,7 +415,7 @@ mod io_impl {
                 .filter_map(|r| {
                     let name = r.name?.trim().to_string();
                     let path = r.path?.trim().to_string();
-                    (!name.is_empty() && !path.is_empty()).then_some(QuietRepoSettings { name, path })
+                    (!name.is_empty() && !path.is_empty()).then_some(QuietRepoSettings { name, path, color: r.color })
                 })
                 .collect();
             migrate_legacy_quiet_path(&mut repos, raw.quiet_gallery_path);
@@ -565,6 +571,18 @@ mod tests {
         assert_eq!(s.last.as_deref(), Some("/tmp/ok"));
         assert_eq!(s.reader_font, "system");
         assert_eq!(s.reader_font_size, 22);
+    }
+
+    #[test]
+    fn quiet_repo_color_survives_reload_and_old_settings_default_to_none() {
+        let old = parse_settings_json(r#"{"quiet_repos":[{"name":"Quiet","path":"/tmp/quiet"}]}"#);
+        assert_eq!(old.quiet_repos[0].color, None);
+        let colored = parse_settings_json(r##"{"quiet_repos":[{"name":"Quiet","path":"/tmp/quiet","color":"#aabbcc"}]}"##);
+        assert_eq!(colored.quiet_repos[0].color.as_deref(), Some("#AABBCC"));
+        let raw = serde_json::to_string(&colored).unwrap();
+        assert_eq!(parse_settings_json(&raw).quiet_repos, colored.quiet_repos);
+        let fallback = parse_settings_json(r##"{"cli_enabled":"bad","quiet_repos":[{"name":"Quiet","path":"/tmp/quiet","color":"#123456"}]}"##);
+        assert_eq!(fallback.quiet_repos[0].color.as_deref(), Some("#123456"));
     }
 
     #[test]
