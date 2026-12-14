@@ -247,10 +247,16 @@ impl AppView {
                                     this.start_video_engine_install(tool, cx);
                                 })),
                         );
-                        let import_hover = self.hover_value("set:conn:vg-import");
+                        // 两个引擎行同帧渲染：导入按钮的 ID 必须按工具区分，
+                        // 否则同帧 ID 冲突会让悬停态在两行之间联动。
+                        let import_key = match tool {
+                            EngineTool::YtDlp => "set:conn:vg-import-yt",
+                            EngineTool::Ffmpeg => "set:conn:vg-import-ff",
+                        };
+                        let import_hover = self.hover_value(import_key);
                         action = action.child(
                             div()
-                                .id("set:conn:vg-import")
+                                .id(import_key)
                                 .h(px(24.))
                                 .px(px(9.))
                                 .rounded(px(6.))
@@ -269,11 +275,8 @@ impl AppView {
                                 } else {
                                     "从本地文件导入"
                                 })
-                                .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                                    this.set_hover_target(
-                                        "set:conn:vg-import",
-                                        if *h { 1. } else { 0. },
-                                    );
+                                .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                                    this.set_hover_target(import_key, if *h { 1. } else { 0. });
                                     cx.notify();
                                 }))
                                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {

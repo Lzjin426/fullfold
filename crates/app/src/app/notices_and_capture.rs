@@ -569,6 +569,9 @@ impl AppView {
 
     /// 取消正在进行的引擎安装（后台轮询取消旗标后尽快中止）。
     pub(crate) fn cancel_video_engine_install(&mut self, cx: &mut Context<Self>) {
+        // 用户主动取消安装：此前「装好引擎自动续下」的挂起一并作废，
+        // 避免下一次任意安装成功时把这条早已放弃的视频重新拉起来。
+        self.video.clear_pending();
         if let Some(install) = &mut self.video.install
             && !install.cancelling
         {

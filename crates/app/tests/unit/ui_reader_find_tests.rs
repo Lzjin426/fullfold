@@ -112,6 +112,66 @@ fn find_closes_only_when_article_changes() {
 }
 
 #[::core::prelude::v1::test]
+fn find_all_matches_handles_dotted_i_and_sharp_s_without_panic() {
+    // İ（U+0130）的小写展开是 "i + 组合点" 两个字符，ß（U+00DF）的大写展开是 "SS"。
+    // 逐字符比较只认「单字符小写展开」：多字符展开必须安全跳过，不 panic、不越界，
+    // 也不把 İ 误当成普通 i、把 ß 误当成 SS。
+    let hay = "İstanbul 的 ß 与 Straße 都在";
+    assert_eq!(slices(hay, &find_all_matches(hay, "İ")), vec!["İ"]);
+    assert!(
+        find_all_matches(hay, "istanbul").is_empty(),
+        "İ 不能折成 i 误命中"
+    );
+    assert_eq!(find_all_matches(hay, "ß").len(), 2, "ß 与 Straße 各命中一次");
+    assert!(
+        find_all_matches(hay, "SS").is_empty(),
+        "ß 不能大写展开成 SS 误命中"
+    );
+    // 各种含特殊字符的查询词都不得 panic，命中区间必须落在字符边界内。
+    for query in ["İ", "i̇", "istanbul", "ß", "SS", "straße", "都在"] {
+        for range in find_all_matches(hay, query) {
+            assert!(hay.is_char_boundary(range.start), "{query}: 起点越界");
+            assert!(hay.is_char_boundary(range.end), "{query}: 终点越界");
+            assert!(range.start < range.end);
+        }
+    }
+}
+
+#[::core::prelude::v1::test]
+fn find_bar_layout_keeps_narrow_pane_inside_bounds() {
+    // 窄窗（信息栏并排展开后阅读区可窄至 300）：宽度 + 左右边距必须落在面板内，
+    // 查找条左缘零裁切；宽窗保持 332 / 16 的既有观感。
+    for pane_w in [300.0_f32, 340.0, 360.0, 600.0] {
+        let (width, right) = reader_find_bar_layout(pane_w);
+        assert!(width >= 220.0, "pane {pane_w}: 条宽 {width} 低于可用下限");
+        assert!(
+            width + right * 2.0 <= pane_w + 0.01,
+            "pane {pane_w}: 宽度 {width} + 2×右边距 {right} 超出面板"
+        );
+    }
+    assert_eq!(reader_find_bar_layout(600.0), (332.0, 16.0), "宽窗几何不变");
+    assert_eq!(reader_find_bar_layout(300.0), (284.0, 8.0), "300 窗零裁切");
+    assert_eq!(reader_find_bar_layout(340.0), (324.0, 8.0), "340 窗零裁切");
+    // 再窄也不能把条宽压到放不下图标、计数与导航按钮。
+    let (width, _) = reader_find_bar_layout(200.0);
+    assert!(width >= 220.0);
+}
+
+#[::core::prelude::v1::test]
+fn find_bar_pane_width_matches_three_column_layout() {
+    // 信息栏并排展开：面板下限放宽到 300，剩余宽度不足时按 300 算，查找条随之内收。
+    let pane_w = reader_find_pane_width(1100.0, 220.0, 380.0, 300.0);
+    assert_eq!(pane_w, 300.0);
+    let (width, right) = reader_find_bar_layout(pane_w);
+    assert!(width + right * 2.0 <= pane_w + 0.01);
+    // 信息栏收起：面板下限 360。
+    assert_eq!(reader_find_pane_width(700.0, 220.0, 380.0, 0.0), 360.0);
+    assert_eq!(reader_find_pane_width(700.0, 220.0, 380.0, 0.4), 360.0);
+    // 宽窗按真实剩余宽度算，保持宽窗几何。
+    assert_eq!(reader_find_pane_width(1600.0, 240.0, 380.0, 0.0), 980.0);
+}
+
+#[::core::prelude::v1::test]
 fn dismiss_find_clears_open_query_and_matches() {
     // 切文章 / 切空间 / 进快照都走同一个 dismiss_find：关闭并清空全部运行态。
     let mut clip = ClipReaderState::loading("cap_find".to_string());

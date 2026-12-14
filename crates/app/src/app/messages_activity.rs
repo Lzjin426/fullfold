@@ -285,6 +285,9 @@ impl AppView {
                         self.resume_pending_video_download(cx);
                     }
                     Err(message) => {
+                        // 安装取消 / 失败：挂起的自动续下随本次意图一起作废，
+                        // 之后任意一次安装成功都不该把旧视频重新拉起来。
+                        self.video.clear_pending();
                         // 取消不算失败；其余错误持久留在卡片下方，可一键重试。
                         if message.contains("已取消") {
                             self.show_notice(message);

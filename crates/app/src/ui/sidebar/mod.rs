@@ -33,6 +33,19 @@ const SIDEBAR_ROW_PAD: f32 = 10.0;
 const SIDEBAR_ICON_SLOT: f32 = 16.0;
 const SIDEBAR_ROW_GAP: f32 = 8.0;
 
+/// 底部极简栏几何：左右内边距、右侧「主题 / 设置」按钮尺寸与间距。
+const BOTTOM_BAR_PAD_X: f32 = 10.0;
+const BOTTOM_BAR_ACTION_SIZE: f32 = 28.0;
+const BOTTOM_BAR_ACTION_GAP: f32 = 2.0;
+const BOTTOM_BAR_GAP: f32 = 4.0;
+
+/// 底部极简栏左侧「库切换」按钮可用的最大宽度：
+/// 侧栏宽 − 左右内边距 − 右侧两枚按钮及其间距 − 栏内 gap，窄侧栏下限为 0。
+fn bottom_bar_library_width(sidebar_width: f32) -> f32 {
+    let actions = BOTTOM_BAR_ACTION_SIZE * 2.0 + BOTTOM_BAR_ACTION_GAP;
+    (sidebar_width - BOTTOM_BAR_PAD_X * 2.0 - BOTTOM_BAR_GAP - actions).max(0.0)
+}
+
 const GALLERY_SYSTEM_NAVS: [(&str, IconName, NavSel); 3] = [
     ("收件箱", IconName::Inbox, NavSel::Inbox),
     ("全部", IconName::Images, NavSel::All),
@@ -469,59 +482,86 @@ impl AppView {
                 h_flex()
                     .h(px(44.))
                     .flex_shrink_0()
-                    .px(px(10.))
+                    .px(px(BOTTOM_BAR_PAD_X))
                     .items_center()
                     .justify_between()
-                    .gap(px(4.))
+                    .gap(px(BOTTOM_BAR_GAP))
                     .child(
+                        // 左侧占满剩余宽度：短库名保持紧凑胶囊，长库名精确收缩，
+                        // 右侧主题/设置按钮永远贴齐右缘并保住 10px 留白。
                         div()
-                            .id(key)
-                            .relative()
-                            .h(px(30.))
-                            .px(px(8.))
-                            .rounded(px(8.))
-                            .bg(alpha_mul(p.hover, hover))
+                            .flex_1()
+                            .min_w(px(0.))
+                            .max_w(px(bottom_bar_library_width(self.chrome.sidebar_w)))
                             .flex()
                             .items_center()
-                            .gap(px(6.))
-                            .cursor_pointer()
-                            .child(icon_el(
-                                IconName::Folders,
-                                metrics::ICON_TOOLBAR,
-                                p.text_secondary,
-                            ))
                             .child(
                                 div()
-                                    .max_w(px(108.))
-                                    .text_size(px(metrics::TEXT_BODY))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(p.text_secondary)
-                                    .text_ellipsis()
-                                    .child(name),
-                            )
-                            .child(icon_el(IconName::ChevronDown, 12., p.text_tertiary))
-                            .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                                this.set_hover_target("nav:library", if *h { 1. } else { 0. });
-                                cx.notify();
-                            }))
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.open_welcome(true);
-                                cx.notify();
-                            }))
-                            .when(hover > 0.001, |d| {
-                                d.child(icon_hover_tip(&p, "切换或新建储存库", None))
-                            }),
+                                    .id(key)
+                                    .relative()
+                                    .h(px(30.))
+                                    .max_w_full()
+                                    .min_w(px(0.))
+                                    .px(px(8.))
+                                    .rounded(px(8.))
+                                    .bg(alpha_mul(p.hover, hover))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .cursor_pointer()
+                                    .child(
+                                        div().flex_shrink_0().child(icon_el(
+                                            IconName::Folders,
+                                            metrics::ICON_TOOLBAR,
+                                            p.text_secondary,
+                                        )),
+                                    )
+                                    .child(
+                                        div()
+                                            .min_w(px(0.))
+                                            .flex_shrink(1.)
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .text_ellipsis()
+                                            .text_size(px(metrics::TEXT_BODY))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(p.text_secondary)
+                                            .child(name),
+                                    )
+                                    .child(
+                                        div().flex_shrink_0().child(icon_el(
+                                            IconName::ChevronDown,
+                                            12.,
+                                            p.text_tertiary,
+                                        )),
+                                    )
+                                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                        this.set_hover_target(
+                                            "nav:library",
+                                            if *h { 1. } else { 0. },
+                                        );
+                                        cx.notify();
+                                    }))
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        this.open_welcome(true);
+                                        cx.notify();
+                                    }))
+                                    .when(hover > 0.001, |d| {
+                                        d.child(icon_hover_tip(&p, "切换或新建储存库", None))
+                                    }),
+                            ),
                     )
                     .child(
                         h_flex()
-                            .gap(px(2.))
+                            .gap(px(BOTTOM_BAR_ACTION_GAP))
                             .items_center()
+                            .flex_shrink_0()
                             .child(
                                 div()
                                     .id(theme_key)
                                     .relative()
-                                    .w(px(28.))
-                                    .h(px(28.))
+                                    .w(px(BOTTOM_BAR_ACTION_SIZE))
+                                    .h(px(BOTTOM_BAR_ACTION_SIZE))
                                     .rounded(px(8.))
                                     .bg(alpha_mul(p.hover, theme_hover))
                                     .flex()
@@ -554,8 +594,8 @@ impl AppView {
                                 div()
                                     .id(settings_key)
                                     .relative()
-                                    .w(px(28.))
-                                    .h(px(28.))
+                                    .w(px(BOTTOM_BAR_ACTION_SIZE))
+                                    .h(px(BOTTOM_BAR_ACTION_SIZE))
                                     .rounded(px(8.))
                                     .bg(alpha_mul(p.hover, settings_hover))
                                     .flex()
@@ -624,7 +664,7 @@ impl AppView {
 
 #[cfg(test)]
 mod tests {
-    use super::{SIDEBAR_ICON_SLOT, SIDEBAR_ROW_GAP, SIDEBAR_ROW_PAD};
+    use super::{bottom_bar_library_width, SIDEBAR_ICON_SLOT, SIDEBAR_ROW_GAP, SIDEBAR_ROW_PAD};
 
     fn text_left(indent: f32) -> f32 {
         SIDEBAR_ROW_PAD + indent + SIDEBAR_ICON_SLOT + SIDEBAR_ROW_GAP
@@ -643,6 +683,16 @@ mod tests {
         assert_eq!(text_left(14.0), 48.0);
         assert_eq!(text_left(28.0), 62.0);
         assert!(text_left(14.0) > text_left(0.0));
+    }
+
+    #[::core::prelude::v1::test]
+    fn bottom_bar_library_width_keeps_actions_inside_sidebar() {
+        // 220px 侧栏：内边距 20 + 栏内间距 4 + 右侧两枚 28px 按钮与 2px 间距。
+        assert_eq!(bottom_bar_library_width(220.0), 138.0);
+        // 最窄 180px 侧栏仍有 98px 给库按钮，右侧按钮不会被挤出。
+        assert_eq!(bottom_bar_library_width(180.0), 98.0);
+        // 极窄时下限为 0，不产生负宽度。
+        assert_eq!(bottom_bar_library_width(40.0), 0.0);
     }
 }
 
