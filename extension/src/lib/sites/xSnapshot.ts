@@ -6,7 +6,8 @@
  * 在被卸载前同步切片（保留原类名、图片升级成 orig），滚完后按 statusId 去重、按原序
  * 拼进居中主栏，再套上原页 CSSOM，产出完整不缺前半段的离线快照。
  *
- * 播放器是 blob/MSE 流，离线不可播，整段移除，视频位置直接留空。
+ * 播放器是 blob/MSE 流，离线不可播：换成封面占位卡（复用 `.fullfold-video-poster`），
+ * 视频位置不删成空白，封面图也进入快照下载清单。
  */
 
 import type { SnapshotDocument } from '../snapshot';
@@ -17,8 +18,10 @@ import {
   absolutizeSnapshotImages,
   buildSnapshotShell,
   escapeSnapshotHtml,
+  posterFromMedia,
   removeSnapshotNodes,
   safeSnapshotUrl,
+  videoPosterFigure,
 } from './socialSnapshot';
 
 /** 滚动过程中捕获的一条推文 DOM 切片。 */
@@ -112,13 +115,19 @@ function upgradeXBackgrounds(root: ParentNode, base: string): void {
   }
 }
 
-/** 播放器是 blob/MSE 流，离线不可播：整段移除，视频位置直接留空。 */
-function removeVideoPlayers(root: ParentNode): void {
+/** 播放器是 blob/MSE 流，离线不可播：换成封面占位卡，说明原视频可回原站看。 */
+const X_VIDEO_CAPTION = '原网页视频（可在纯净阅读中下载播放）';
+
+function replaceVideoPlayers(root: ParentNode, base: string): void {
   for (const player of topmost(Array.from(root.querySelectorAll(X_VIDEO_SELECTORS)))) {
-    player.remove();
+    const poster = posterFromMedia(player, base, upgradeXImageUrl);
+    player.outerHTML = videoPosterFigure(poster, { caption: X_VIDEO_CAPTION });
   }
-  // GIF / 文章内嵌视频不走 videoPlayer 容器：把残余 <video> 一并移除。
-  for (const video of Array.from(root.querySelectorAll('video'))) video.remove();
+  // GIF / 文章内嵌视频不走 videoPlayer 容器：同样换成封面占位，别留空。
+  for (const video of topmost(Array.from(root.querySelectorAll('video')))) {
+    const poster = posterFromMedia(video, base, upgradeXImageUrl);
+    video.outerHTML = videoPosterFigure(poster, { caption: X_VIDEO_CAPTION });
+  }
 }
 
 /** 去掉互动条后剩下的空壳分组（没有文字也没有图）一并清掉。 */
@@ -151,7 +160,7 @@ export function captureXTweetSlice(article: Element, baseUrl: string): XTweetSli
   if (!tweet) return null;
   const clone = article.cloneNode(true) as Element;
   removeSnapshotNodes(clone, X_SLICE_SELECTORS);
-  removeVideoPlayers(clone);
+  replaceVideoPlayers(clone, baseUrl);
   dropEmptyActionGroups(clone);
   dropNonContentImages(clone);
   upgradeXBackgrounds(clone, baseUrl);
@@ -181,7 +190,7 @@ export function captureXArticleSlice(doc: Document, baseUrl: string): string | n
     root;
   const clone = scope.cloneNode(true) as Element;
   removeSnapshotNodes(clone, X_SLICE_SELECTORS);
-  removeVideoPlayers(clone);
+  replaceVideoPlayers(clone, baseUrl);
   dropNonContentImages(clone);
   upgradeXBackgrounds(clone, baseUrl);
   absolutizeSnapshotImages(clone, baseUrl, upgradeXImageUrl);

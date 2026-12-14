@@ -118,6 +118,11 @@ export interface PageVideoInfo {
 /**
  * 在页面里执行（chrome.scripting.executeScript）：挑面积最大的 `<video>`，
  * 直链只认 http(s)；封面依次取 video.poster → og:image / twitter:image。
+ *
+ * X 推文详情页例外：主帖下方紧跟评论与推荐推文，它们里的竖屏/方屏视频渲染面积
+ * 常大于主帖横屏视频，按全页取最大会把封面与时长串到无关推文上。详情页只认
+ * 「包含当前 /status/<id> 链接的主帖 + 紧邻的同作者长串」，主帖没有视频就判无视频。
+ *
  * 必须自包含：函数体内不能引用模块作用域的运行时变量。
  */
 export function collectPageVideo(): PageVideoInfo {
@@ -128,9 +133,91 @@ export function collectPageVideo(): PageVideoInfo {
     const rendered = Math.max(0, rect.width) * Math.max(0, rect.height);
     return rendered || (video.videoWidth || 0) * (video.videoHeight || 0);
   };
-  const videos = Array.from(document.querySelectorAll('video')).sort((a, b) => area(b) - area(a));
+  const metaContent = (selector: string): string | null => {
+    const content = document.querySelector(selector)?.getAttribute('content') ?? '';
+    return isHttp(content) ? content.trim() : null;
+  };
+
+  const host = location.hostname.toLowerCase();
+  const rootHost = host.split('.').slice(-2).join('.');
+  const xHost = rootHost === 'x.com' || rootHost === 'twitter.com';
+  const statusId = xHost ? location.pathname.match(/\/status\/(\d+)/)?.[1] ?? null : null;
+  const xDetail = statusId !== null;
+  let scopedVideos: HTMLVideoElement[] = [];
+  let scopedPoster: string | null = null;
+  let scopedPlayer = false;
+  if (statusId) {
+    const articles = Array.from(document.querySelectorAll('article[data-testid="tweet"]'));
+    // 引用推也在主帖 article 里；匹配 status 链接时先排除引用块，避免把引用当成主帖。
+    const quoteOf = (article: Element): Element | null => {
+      const mainName = article.querySelector('[data-testid="User-Name"]');
+      for (const candidate of Array.from(article.querySelectorAll('[data-testid="quoteTweet"]'))) {
+        if (!candidate.querySelector('[data-testid="User-Name"]')) continue;
+        if (mainName && candidate.contains(mainName)) continue;
+        return candidate;
+      }
+      return null;
+    };
+    const statusPattern = new RegExp(`/status/${statusId}(?:[?#/]|$)`);
+    const matchesStatus = (article: Element): boolean => {
+      const quote = quoteOf(article);
+      return Array.from(article.querySelectorAll('a[href*="/status/"]')).some((anchor) => {
+        if (quote && quote.contains(anchor)) return false;
+        return statusPattern.test(anchor.getAttribute('href') ?? '');
+      });
+    };
+    // 主帖链接还没渲染时退回页面顶部焦点主帖；绝不向推荐区下探。
+    let mainIndex = articles.findIndex(matchesStatus);
+    if (mainIndex < 0) mainIndex = 0;
+    const handleOf = (article: Element): string | null => {
+      const raw = article.querySelector('[data-testid="User-Name"]')?.textContent ?? '';
+      const match = raw.match(/@([A-Za-z0-9_]{1,20})/);
+      return match ? match[1].toLowerCase() : null;
+    };
+    const main = articles[mainIndex];
+    if (main) {
+      const scope: Element[] = [main];
+      const handle = handleOf(main);
+      for (let i = mainIndex - 1; i >= 0; i -= 1) {
+        if (!handle || handleOf(articles[i]) !== handle) break;
+        scope.unshift(articles[i]);
+      }
+      for (let i = mainIndex + 1; i < articles.length; i += 1) {
+        if (!handle || handleOf(articles[i]) !== handle) break;
+        scope.push(articles[i]);
+      }
+      scopedVideos = scope
+        .flatMap((article) => Array.from(article.querySelectorAll('video')))
+        .sort((a, b) => area(b) - area(a));
+      // 播放器还没起播时没有 <video>，封面仍挂在播放器内的缩略图 <img> 上。
+      for (const article of scope) {
+        const players = Array.from(
+          article.querySelectorAll('[data-testid="videoPlayer"], [data-testid="videoComponent"]'),
+        );
+        if (players.length > 0) scopedPlayer = true;
+        for (const player of players) {
+          const images = Array.from(player.querySelectorAll('img')).filter((img) =>
+            isHttp(img.getAttribute('src')),
+          );
+          const thumb =
+            images.find((img) => /(?:amplify|ext_tw)_video_thumb/i.test(img.getAttribute('src') ?? '')) ??
+            images[0];
+          const src = thumb?.getAttribute('src') ?? '';
+          if (isHttp(src)) {
+            scopedPoster = src.trim();
+            break;
+          }
+        }
+        if (scopedPoster) break;
+      }
+    }
+  }
+
+  const videos = xDetail
+    ? scopedVideos
+    : Array.from(document.querySelectorAll('video')).sort((a, b) => area(b) - area(a));
   let mediaUrl: string | null = null;
-  let poster: string | null = null;
+  let poster: string | null = scopedPoster;
   for (const video of videos) {
     const current = video.currentSrc || video.src || '';
     if (isHttp(current)) {
@@ -161,20 +248,20 @@ export function collectPageVideo(): PageVideoInfo {
       }
     }
   }
-  const metaContent = (selector: string): string | null => {
-    const content = document.querySelector(selector)?.getAttribute('content') ?? '';
-    return isHttp(content) ? content.trim() : null;
-  };
-  if (!mediaUrl) {
+  // X 详情页没有视频时，页面级 og:video / og:image 属于别的推文或卡片，不能兜底。
+  const pageFallback = !xDetail || videos.length > 0 || scopedPlayer;
+  if (!mediaUrl && pageFallback) {
     mediaUrl = metaContent(
       'meta[property="og:video"],meta[property="og:video:url"],meta[property="og:video:secure_url"],meta[name="twitter:player:stream"]',
     );
   }
-  if (!poster) {
+  if (!poster && pageFallback) {
     poster = metaContent('meta[property="og:image"],meta[name="twitter:image"]');
   }
   return {
-    hasVideo: videos.length > 0 || Boolean(mediaUrl) || Boolean(document.querySelector('[data-testid="videoPlayer"], [class*="video-player"], [class*="videoPlayer"], meta[property="og:type"][content^="video"]')),
+    hasVideo: xDetail
+      ? videos.length > 0 || scopedPlayer
+      : videos.length > 0 || Boolean(mediaUrl) || Boolean(document.querySelector('[data-testid="videoPlayer"], [class*="video-player"], [class*="videoPlayer"], meta[property="og:type"][content^="video"]')),
     durationMs: Number.isFinite(videos[0]?.duration) && videos[0].duration > 0
       ? Math.round(videos[0].duration * 1000) : null,
     mediaUrl,

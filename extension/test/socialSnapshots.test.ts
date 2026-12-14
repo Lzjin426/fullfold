@@ -123,7 +123,7 @@ describe('X 单帖离线快照', () => {
     expectImagesListed(html, page.article.inlineImages);
   });
 
-  it('视频播放器整段移除直接留空，不生成占位图卡片与提示', async () => {
+  it('视频播放器换成封面占位卡，封面图进入下载清单，不把视频位置删成空白', async () => {
     const doc = xPage(`
       <main>${tweetMarkup({
         id: '100',
@@ -140,13 +140,16 @@ describe('X 单帖离线快照', () => {
     if (!page.ok) return;
     const html = page.article.snapshotHtml ?? '';
     expect(html).toContain('一条带视频的推文');
-    expect(html).not.toContain('data-fullfold-video="1"');
-    expect(html).not.toContain('原视频');
+    expect(html).toContain('data-fullfold-video="1"');
+    expect(html).toContain('class="fullfold-video-poster"');
+    expect(html).toContain('alt="视频封面"');
+    expect(html).toContain('原网页视频（可在纯净阅读中下载播放）');
+    expect(html).toContain('https://pbs.twimg.com/amplify_video_thumb/9/img/cover.jpg');
     expect(html).not.toContain('<video');
     expect(html).not.toContain('data-testid="videoPlayer"');
-    expect(html).not.toContain('ext_tw_video_thumb');
-    expect(html).not.toContain('amplify_video_thumb');
-    expect(page.article.inlineImages.some((url) => url.includes('_video_thumb'))).toBe(false);
+    expect(page.article.inlineImages).toContain(
+      'https://pbs.twimg.com/amplify_video_thumb/9/img/cover.jpg',
+    );
     expect(page.article.markdown).not.toContain('_video_thumb');
     expectImagesListed(html, page.article.inlineImages);
   });

@@ -279,7 +279,7 @@ describe('M2 配图后加载也触发重切片', () => {
   });
 });
 
-describe('M3 静态切片上限 / 视频切片留空', () => {
+describe('M3 静态切片上限 / 视频切片保留封面', () => {
   it('不滚动路径也按 30 条截断，与 Markdown 对齐', async () => {
     const tweets = Array.from({ length: 35 }, (_, index) =>
       tweetMarkup({ id: String(index + 1), text: `第 ${index + 1} 条正文` }),
@@ -299,7 +299,7 @@ describe('M3 静态切片上限 / 视频切片留空', () => {
     expect(parse(html).querySelector('title')?.textContent).toContain('第 1 条正文');
   });
 
-  it('切片里的视频整段移除直接留空，不生成占位图与回跳提示', () => {
+  it('切片里的视频换成封面占位卡，保留封面与说明', () => {
     const doc = loadPage(`<!doctype html><html><head><title>X</title></head><body>
       ${tweetMarkup({
         id: '2',
@@ -313,9 +313,9 @@ describe('M3 静态切片上限 / 视频切片留空', () => {
     expect(slice).not.toBeNull();
     expect(slice!.html).toContain('第二条带视频');
     expect(slice!.html).not.toContain('<video');
-    expect(slice!.html).not.toContain('data-fullfold-video');
-    expect(slice!.html).not.toContain('原视频');
-    expect(slice!.html).not.toContain('Poster2');
+    expect(slice!.html).toContain('data-fullfold-video="1"');
+    expect(slice!.html).toContain('原网页视频（可在纯净阅读中下载播放）');
+    expect(slice!.html).toContain('Poster2?format=jpg&amp;name=orig');
   });
 });
 
