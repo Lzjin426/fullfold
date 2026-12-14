@@ -41,6 +41,34 @@ fn err(e: CoreError) -> String {
     e.to_string()
 }
 
+/// 网页演示版应静默忽略的后台任务：旧库正文回填、扫描 / 探测 / 自动同步等
+/// 非用户主动触发的任务。浏览器里没有对应执行环境，但绝不能把「不可用」当
+/// 提示弹给用户（进入网页演示版后库挂载会自动发 BodyBackfill，误报即源于此）。
+///
+/// `SeedDevSamples` 在 wasm 目标下本身被编译期裁掉（只在桌面开发版构造），
+/// 这里在它存在的桌面构建里也显式归入静默任务，防止未来放开 wasm 时回退。
+pub(crate) fn web_silent_job(job: &Job) -> bool {
+    if matches!(
+        job,
+        Job::BodyBackfill
+            | Job::Rescan
+            | Job::VideoEnginesStatus
+            | Job::QuietSyncScan { .. }
+            | Job::QuietSyncDoc { .. }
+            | Job::QuietGalleryScan { .. }
+            | Job::QuietThumb { .. }
+            | Job::QuietApplyRemote { .. }
+            | Job::QuietPushNotes { .. }
+    ) {
+        return true;
+    }
+    #[cfg(all(fullfold_dev_edition, not(target_family = "wasm")))]
+    if matches!(job, Job::SeedDevSamples { .. }) {
+        return true;
+    }
+    false
+}
+
 #[cfg(not(target_family = "wasm"))]
 fn unique_dest(dir: &std::path::Path, filename: &str) -> PathBuf {
     let base = std::path::Path::new(filename);
@@ -401,6 +429,10 @@ impl Bg {
 impl Worker {
     fn run_web(&mut self, job: &Job) -> bool {
         const WEB_QUIET: &str = "网页演示版不支持导出到 Quiet（演示专注图库与阅读体验）";
+        // 后台静默任务直接 no-op：绝不能落到下面的兜底分支弹「该操作不可用」。
+        if web_silent_job(job) {
+            return true;
+        }
         match job {
             Job::Open { .. } => {
                 let _ = self
@@ -503,6 +535,67 @@ mod tests {
         assert!(wake.is_ok(), "收到 Msg 后必须唤醒 UI");
         while bg.rx.try_recv().is_ok() {}
         assert!(!bg.has_pending_msgs(), "消费完消息后应回到空闲");
+    }
+
+    #[test]
+    fn web_silent_jobs_never_emit_unavailable_notice() {
+        // 网页演示版 wasm 分支的 `_ => Notice("该操作在网页演示版不可用")` 绝不能
+        // 接住这些自动/探测类后台任务：它们在 run_web 最前面被显式 no-op。
+        let silent = [
+            Job::BodyBackfill,
+            Job::Rescan,
+            Job::VideoEnginesStatus,
+            Job::QuietSyncScan { sync_gen: 1 },
+            Job::QuietSyncDoc {
+                id: "item-1".into(),
+                manual: false,
+                sync_gen: 1,
+            },
+            Job::QuietGalleryScan {
+                repo_id: "repo-1".into(),
+                root: PathBuf::from("/tmp/quiet"),
+                cache: PathBuf::from("/tmp/cache"),
+                cancel: Arc::new(AtomicBool::new(false)),
+            },
+            Job::QuietThumb {
+                source: PathBuf::from("/tmp/a.png"),
+                px: 256,
+            },
+            Job::QuietApplyRemote {
+                id: "item-1".into(),
+            },
+            Job::QuietPushNotes {
+                id: "item-1".into(),
+                enqueue: Vec::new(),
+            },
+        ];
+        for (index, job) in silent.iter().enumerate() {
+            assert!(
+                web_silent_job(job),
+                "后台静默任务 #{index} 不应弹「该操作在网页演示版不可用」"
+            );
+        }
+        #[cfg(fullfold_dev_edition)]
+        assert!(
+            web_silent_job(&Job::SeedDevSamples { ffmpeg: None }),
+            "开发版样例播种在网页版也必须静默"
+        );
+
+        // 用户显式触发的桌面动作仍走各自的「不支持」提示，不被误吞成 no-op。
+        assert!(!web_silent_job(&Job::RevealInFinder("item-1".into())));
+        assert!(!web_silent_job(&Job::Export {
+            ids: vec!["item-1".into()],
+            dest_dir: PathBuf::from("/tmp/out"),
+        }));
+        assert!(!web_silent_job(&Job::VideoDownload {
+            id: "item-1".into(),
+            video_id: None,
+            key_video_id: String::new(),
+            cancel: Arc::new(AtomicBool::new(false)),
+            cookie: None,
+            cookies: Vec::new(),
+            force: false,
+        }));
     }
 
 }

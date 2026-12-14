@@ -82,6 +82,8 @@ impl AppView {
         self.request_query(true);
         // 后台检查已关联的 Quiet 文档（不阻塞 UI）；只有假后端不参与。
         // 双向同步关闭时 begin_auto_sync 返回 None：不分配代次、不发扫描任务。
+        // 网页演示版没有本地 Quiet / 磁盘，不在挂载链路发这类后台任务。
+        #[cfg(not(target_family = "wasm"))]
         if !self.fake_backend {
             if let Some(sync_gen) = self.quiet_integration.begin_auto_sync() {
                 self.bg.send(Job::QuietSyncScan { sync_gen });
@@ -95,6 +97,8 @@ impl AppView {
         }
         self.start_bridge(&info.root, &info.id);
         // 正文副表：旧库升级后后台分批回填（可中断续跑），完成前正文组为空。
+        // 网页演示版是内存演示库，没有旧库正文副表需要回填。
+        #[cfg(not(target_family = "wasm"))]
         if !self.fake_backend {
             self.bg.send(Job::BodyBackfill);
         }
