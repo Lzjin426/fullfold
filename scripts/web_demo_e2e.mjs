@@ -74,6 +74,8 @@ let nextId = 1;
 const pending = new Map();
 const consoleErrors = [];
 const pageErrors = [];
+const failedRequests = [];
+const requestUrls = new Map();
 const benign = [/Wasm assets loading, will be available soon/];
 
 function send(ws, method, params = {}) {
@@ -124,11 +126,30 @@ async function main() {
           message.params.exceptionDetails?.text ||
           "unknown exception"
       );
+    } else if (message.method === "Network.requestWillBeSent") {
+      requestUrls.set(message.params.requestId, message.params.request.url);
+    } else if (message.method === "Network.responseReceived") {
+      const { response, requestId } = message.params;
+      if (response.status >= 400) {
+        failedRequests.push({
+          url: response.url || requestUrls.get(requestId) || "?",
+          status: response.status,
+        });
+      }
+    } else if (message.method === "Network.loadingFailed") {
+      const { requestId, errorText, canceled } = message.params;
+      if (!canceled) {
+        failedRequests.push({
+          url: requestUrls.get(requestId) || "?",
+          error: errorText,
+        });
+      }
     }
   };
 
   await send(ws, "Page.enable");
   await send(ws, "Runtime.enable");
+  await send(ws, "Network.enable");
   await send(ws, "Page.navigate", { url });
   await sleep(500);
 
@@ -164,6 +185,17 @@ async function main() {
       });
       await sleep(step.after || 400);
     }
+    if (step.wheel) {
+      const [x, y, deltaY] = step.wheel;
+      await send(ws, "Input.dispatchMouseEvent", {
+        type: "mouseWheel",
+        x,
+        y,
+        deltaX: 0,
+        deltaY,
+      });
+      await sleep(step.after || 700);
+    }
     if (step.resize) {
       const [width, height] = step.resize;
       await send(ws, "Emulation.setDeviceMetricsOverride", {
@@ -176,7 +208,17 @@ async function main() {
     }
     if (step.key) {
       const keyCode =
-        { Escape: 27, ",": 188 }[step.key] ?? 0;
+        {
+          Escape: 27,
+          Enter: 13,
+          Space: 32,
+          " ": 32,
+          ArrowUp: 38,
+          ArrowDown: 40,
+          Home: 36,
+          End: 35,
+          ",": 188,
+        }[step.key] ?? 0;
       const params = {
         key: step.key,
         code: step.code || step.key,
@@ -207,13 +249,14 @@ async function main() {
 
   writeFileSync(
     path.join(outDir, "console.json"),
-    JSON.stringify({ consoleErrors, pageErrors }, null, 2)
+    JSON.stringify({ consoleErrors, pageErrors, failedRequests }, null, 2)
   );
   console.log(
-    `[result] console errors=${consoleErrors.length} page errors=${pageErrors.length}`
+    `[result] console errors=${consoleErrors.length} page errors=${pageErrors.length} failed requests=${failedRequests.length}`
   );
   for (const error of consoleErrors) console.error("[console.error]", error);
   for (const error of pageErrors) console.error("[pageerror]", error);
+  for (const request of failedRequests) console.error("[request]", JSON.stringify(request));
 
   ws.close();
   chrome.kill("SIGKILL");
@@ -221,7 +264,7 @@ async function main() {
   try {
     rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   } catch {}
-  if (consoleErrors.length || pageErrors.length) process.exitCode = 1;
+  if (consoleErrors.length || pageErrors.length || failedRequests.length) process.exitCode = 1;
 }
 
 main().catch((error) => {

@@ -631,6 +631,13 @@ impl Backend for DemoBackend {
             .iter()
             .find(|i| &i.id == id)
             .ok_or_else(|| CoreError::NotFound(id.clone()))?;
+        if let Some(file) = data
+            .thumb_files
+            .get(&item.id)
+            .or_else(|| data.asset_files.get(&item.id))
+        {
+            return Ok(file.clone());
+        }
         if let Some(cover) = &item.cover {
             return Ok(PathBuf::from(cover));
         }
@@ -656,6 +663,9 @@ impl Backend for DemoBackend {
             .iter()
             .find(|i| &i.id == id)
             .ok_or_else(|| CoreError::NotFound(id.clone()))?;
+        if let Some(file) = data.asset_files.get(&item.id) {
+            return Ok(file.clone());
+        }
         if let Some(cover) = &item.cover {
             return Ok(PathBuf::from(cover));
         }

@@ -31,14 +31,14 @@ def copy_icons(repo: pathlib.Path, out: pathlib.Path) -> int:
     mapping = {variant(f.stem): f for f in icons_dir.glob("*.svg")}
     used = set()
     for f in (repo / "crates" / "app" / "src").rglob("*.rs"):
-        for m in re.finditer(r"IconName::(\w+)", f.read_text()):
+        for m in re.finditer(r"IconName::(\w+)", f.read_text(encoding="utf-8")):
             used.add(m.group(1))
     missing = sorted(v for v in used if v not in mapping)
     if missing:
         sys.exit(f"图标名未在 gpui-kit-assets 中注册：{missing}")
     defaults = [
         line.strip().split("/", 1)[-1]
-        for line in (ga / "default-icons.txt").read_text().splitlines()
+        for line in (ga / "default-icons.txt").read_text(encoding="utf-8").splitlines()
         if line.strip()
     ]
     dest = out / "assets" / "icons"
@@ -94,7 +94,7 @@ def copy_demo_images(repo: pathlib.Path, out: pathlib.Path) -> int:
 
 def main() -> None:
     if len(sys.argv) != 2:
-        sys.exit("用法：web_demo_assets.py <dist/web-demo>")
+        sys.exit("用法：web_demo_assets.py <website/demo>")
     repo = pathlib.Path(__file__).resolve().parent.parent
     out = pathlib.Path(sys.argv[1]).resolve()
     icons = copy_icons(repo, out)

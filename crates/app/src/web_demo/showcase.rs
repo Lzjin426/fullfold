@@ -1,0 +1,415 @@
+//! 网页试玩的外置精选演示库：运行时按需加载 `demo-assets/showcase/manifest.json`。
+//!
+//! 构建脚本把本机 Fullfold 演示库（63 图 + 精选剪藏）转成 WebP 与清单，放在
+//! `website/demo/demo-assets/showcase/`；wasm 二进制本身不内嵌任何图片。
+//! 清单缺失或标记为 `builtin` 时（普通开发机 / CI 没有外置素材），
+//! `DemoBackend::new` 回退到 `web_demo.rs` 内置的 24 图精简样本，
+//! 首屏与门禁都不受影响。
+//!
+//! 清单只描述「条目 + 文件夹 + 正文 + 批注」，图片以同源 URL 异步加载；
+//! 正文里的相对图片目标会在装载时补成页面绝对 URL，批注偏移随正文重排重算。
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use serde_json::Value;
+
+use super::*;
+
+thread_local! {
+    /// 页面启动时 fetch 到的演示清单；`DemoBackend::new` 取走一次后清空。
+    static MANIFEST: RefCell<Option<Rc<Manifest>>> = const { RefCell::new(None) };
+}
+
+pub(crate) struct Manifest {
+    folders: Vec<MFolder>,
+    items: Vec<MItem>,
+}
+
+struct MFolder {
+    id: String,
+    name: String,
+    parent: Option<String>,
+    scope: ScopeFilter,
+}
+
+struct MItem {
+    id: String,
+    kind: ItemKind,
+    title: String,
+    note: String,
+    tags: Vec<String>,
+    folders: Vec<String>,
+    favorite: bool,
+    status: ItemStatus,
+    added_at: i64,
+    original_filename: String,
+    ext: String,
+    bytes: u64,
+    width: u32,
+    height: u32,
+    sha256: String,
+    palette: Vec<String>,
+    source_url: Option<String>,
+    author: Option<String>,
+    published_at: Option<String>,
+    excerpt: Option<String>,
+    reading_min: u32,
+    duration_ms: u64,
+    read: bool,
+    read_progress: f32,
+    cover: Option<String>,
+    inline_images: Vec<InlineImage>,
+    asset: Option<String>,
+    thumb: Option<String>,
+    markdown: Option<String>,
+    highlights: Vec<Highlight>,
+}
+
+/// 解析并暂存清单；启动流程在网络层拿到字节后调用。
+pub(crate) fn install(bytes: &[u8]) -> std::result::Result<(), String> {
+    let value: Value =
+        serde_json::from_slice(bytes).map_err(|e| format!("演示清单不是有效 JSON：{e}"))?;
+    // 无外置素材库的构建会输出 `{"mode":"builtin"}` 标记：走内置样本，
+    // 既不报错也不在浏览器网络面板留下 404。
+    if value.get("mode").and_then(Value::as_str) == Some("builtin") {
+        MANIFEST.with(|slot| *slot.borrow_mut() = None);
+        return Ok(());
+    }
+    let manifest = parse_manifest(&value)?;
+    MANIFEST.with(|slot| *slot.borrow_mut() = Some(Rc::new(manifest)));
+    Ok(())
+}
+
+/// 取走清单；没有外置清单时返回 `None`，调用方走内置样本。
+pub(super) fn take() -> Option<Rc<Manifest>> {
+    MANIFEST.with(|slot| slot.borrow_mut().take())
+}
+
+fn parse_manifest(value: &Value) -> std::result::Result<Manifest, String> {
+    let version = value.get("version").and_then(Value::as_u64).unwrap_or(0);
+    if version != 1 {
+        return Err(format!("不支持的演示清单版本：{version}"));
+    }
+    let folders = value
+        .get("folders")
+        .and_then(Value::as_array)
+        .ok_or("演示清单缺少 folders")?
+        .iter()
+        .filter_map(parse_folder)
+        .collect::<Vec<_>>();
+    let items = value
+        .get("items")
+        .and_then(Value::as_array)
+        .ok_or("演示清单缺少 items")?
+        .iter()
+        .filter_map(parse_item)
+        .collect::<Vec<_>>();
+    if items.is_empty() {
+        return Err("演示清单没有任何条目".to_string());
+    }
+    Ok(Manifest { folders, items })
+}
+
+fn parse_folder(value: &Value) -> Option<MFolder> {
+    let id = text(value, "id");
+    if id.is_empty() {
+        return None;
+    }
+    Some(MFolder {
+        id,
+        name: text(value, "name"),
+        parent: opt_text(value, "parent"),
+        scope: if text(value, "scope") == "clips" {
+            ScopeFilter::Clips
+        } else {
+            ScopeFilter::Gallery
+        },
+    })
+}
+
+fn parse_item(value: &Value) -> Option<MItem> {
+    let id = text(value, "id");
+    if id.is_empty() {
+        return None;
+    }
+    Some(MItem {
+        id,
+        kind: match text(value, "kind").as_str() {
+            "article" => ItemKind::Article,
+            "video" => ItemKind::Video,
+            _ => ItemKind::Image,
+        },
+        title: text(value, "title"),
+        note: text(value, "note"),
+        tags: texts(value, "tags"),
+        folders: texts(value, "folders"),
+        favorite: boolean(value, "favorite"),
+        status: match text(value, "status").as_str() {
+            "inbox" => ItemStatus::Inbox,
+            "archived" => ItemStatus::Archived,
+            _ => ItemStatus::Filed,
+        },
+        added_at: integer(value, "added_at"),
+        original_filename: text(value, "original_filename"),
+        ext: text(value, "ext"),
+        bytes: unsigned(value, "bytes"),
+        width: unsigned(value, "width").min(u64::from(u32::MAX)) as u32,
+        height: unsigned(value, "height").min(u64::from(u32::MAX)) as u32,
+        sha256: text(value, "sha256"),
+        palette: texts(value, "palette"),
+        source_url: opt_text(value, "source_url"),
+        author: opt_text(value, "author"),
+        published_at: opt_text(value, "published_at"),
+        excerpt: opt_text(value, "excerpt"),
+        reading_min: unsigned(value, "reading_min").min(u64::from(u32::MAX)) as u32,
+        duration_ms: unsigned(value, "duration_ms"),
+        read: boolean(value, "read"),
+        read_progress: value
+            .get("read_progress")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0) as f32,
+        cover: opt_text(value, "cover"),
+        inline_images: parse_inline_images(value),
+        asset: opt_text(value, "asset"),
+        thumb: opt_text(value, "thumb"),
+        markdown: opt_text(value, "markdown"),
+        highlights: parse_highlights(value),
+    })
+}
+
+fn parse_inline_images(value: &Value) -> Vec<InlineImage> {
+    value
+        .get("inline_images")
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .filter_map(|entry| serde_json::from_value::<InlineImage>(entry.clone()).ok())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn parse_highlights(value: &Value) -> Vec<Highlight> {
+    value
+        .get("highlights")
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .filter_map(|entry| serde_json::from_value::<Highlight>(entry.clone()).ok())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn text(value: &Value, key: &str) -> String {
+    value
+        .get(key)
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string()
+}
+
+fn opt_text(value: &Value, key: &str) -> Option<String> {
+    value
+        .get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_string)
+}
+
+fn texts(value: &Value, key: &str) -> Vec<String> {
+    value
+        .get(key)
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn boolean(value: &Value, key: &str) -> bool {
+    value.get(key).and_then(Value::as_bool).unwrap_or(false)
+}
+
+fn integer(value: &Value, key: &str) -> i64 {
+    value
+        .get(key)
+        .and_then(Value::as_i64)
+        .or_else(|| {
+            value
+                .get(key)
+                .and_then(Value::as_f64)
+                .map(|v| v as i64)
+        })
+        .unwrap_or(0)
+}
+
+fn unsigned(value: &Value, key: &str) -> u64 {
+    value
+        .get(key)
+        .and_then(Value::as_u64)
+        .or_else(|| value.get(key).and_then(Value::as_f64).map(|v| v.max(0.0) as u64))
+        .unwrap_or(0)
+}
+
+/// 正文与内联图片路径补成同源绝对 URL：GPUI 的图片源只把绝对 URL 当远程资源，
+/// 相对路径会被当作内嵌资源而加载失败。
+fn qualify(markdown: &str, base: &str) -> String {
+    markdown
+        .replace("](demo-assets/", &format!("]({base}demo-assets/"))
+        .replace("](<demo-assets/", &format!("](<{base}demo-assets/"))
+        .replace("src=\"demo-assets/", &format!("src=\"{base}demo-assets/"))
+        .replace("src='demo-assets/", &format!("src='{base}demo-assets/"))
+}
+
+fn qualify_path(path: &str, base: &str) -> String {
+    if path.starts_with("demo-assets/") {
+        format!("{base}{path}")
+    } else {
+        path.to_string()
+    }
+}
+
+/// 正文补全 URL 后长度会变，批注偏移按引文重新定位。
+fn relocate_highlights(markdown: &str, highlights: &[Highlight]) -> Vec<Highlight> {
+    highlights
+        .iter()
+        .map(|highlight| {
+            let mut next = highlight.clone();
+            if !highlight.quote.is_empty() {
+                let nearest = markdown
+                    .match_indices(&highlight.quote)
+                    .map(|(offset, _)| offset)
+                    .min_by_key(|offset| offset.abs_diff(highlight.start));
+                if let Some(start) = nearest {
+                    next.start = start;
+                    next.end = start + highlight.quote.len();
+                }
+            }
+            next
+        })
+        .collect()
+}
+
+/// 用清单组装演示库数据。`base` 是页面目录绝对 URL（以 `/` 结尾）。
+pub(super) fn backend(manifest: &Manifest, base: &str, now: i64) -> DemoBackend {
+    DemoBackend {
+        info: LibraryInfo {
+            root: PathBuf::from("demo://fullfold-example-library"),
+            id: "lib_web_demo".to_string(),
+            name: "Fullfold 官方演示库".to_string(),
+        },
+        data: Mutex::new(build(manifest, base, now)),
+    }
+}
+
+fn build(manifest: &Manifest, base: &str, now: i64) -> DemoData {
+    let mut markdown = HashMap::new();
+    let mut asset_files = HashMap::new();
+    let mut thumb_files = HashMap::new();
+    let mut items = Vec::with_capacity(manifest.items.len());
+    for (index, seed) in manifest.items.iter().enumerate() {
+        let body = seed.markdown.as_deref().map(|md| qualify(md, base));
+        let highlights = match &body {
+            Some(md) => relocate_highlights(md, &seed.highlights),
+            None => seed.highlights.clone(),
+        };
+        if let Some(md) = &body {
+            markdown.insert(seed.id.clone(), md.clone());
+        }
+        if let Some(asset) = &seed.asset {
+            asset_files.insert(seed.id.clone(), PathBuf::from(asset));
+        }
+        if let Some(thumb) = &seed.thumb {
+            thumb_files.insert(seed.id.clone(), PathBuf::from(thumb));
+        }
+        let inline_images = seed
+            .inline_images
+            .iter()
+            .map(|image| InlineImage {
+                path: qualify_path(&image.path, base),
+                width: image.width,
+                height: image.height,
+            })
+            .collect();
+        let added_at = if seed.added_at > 0 {
+            seed.added_at
+        } else {
+            now - (index as i64 + 1) * 60_000
+        };
+        items.push(Item {
+            id: seed.id.clone(),
+            title: seed.title.clone(),
+            note: seed.note.clone(),
+            tags: seed
+                .tags
+                .iter()
+                .map(|tag| tag.to_lowercase())
+                .collect::<Vec<_>>(),
+            folders: seed.folders.clone(),
+            favorite: seed.favorite,
+            kind: seed.kind,
+            status: seed.status,
+            added_at,
+            original_filename: seed.original_filename.clone(),
+            ext: seed.ext.to_lowercase(),
+            bytes: seed.bytes,
+            width: seed.width,
+            height: seed.height,
+            sha256: seed.sha256.clone(),
+            palette: seed.palette.clone(),
+            source_path: Some("演示素材库".to_string()),
+            source_url: seed.source_url.clone(),
+            author: seed.author.clone(),
+            published_at: seed.published_at.clone(),
+            excerpt: seed.excerpt.clone(),
+            reading_min: seed.reading_min,
+            duration_ms: seed.duration_ms,
+            expected_bytes: None,
+            platform: None,
+            video_file: None,
+            videos: Vec::new(),
+            cover: seed.cover.clone(),
+            inline_images,
+            site_icon: None,
+            render: None,
+            read: seed.read,
+            read_progress: seed.read_progress.clamp(0.0, 1.0),
+            highlights,
+            failed_images: Vec::new(),
+            failed_images_dismissed: true,
+            deleted_at: None,
+            quiet_doc: None,
+        });
+    }
+    let folders = manifest
+        .folders
+        .iter()
+        .map(|seed| DemoFolder {
+            folder: Folder {
+                id: seed.id.clone(),
+                name: seed.name.clone(),
+                parent: seed.parent.clone(),
+                color: None,
+                item_count: 0,
+            },
+            scope: seed.scope,
+        })
+        .collect();
+    DemoData {
+        items,
+        folders,
+        markdown,
+        extra_tags: [Vec::new(), Vec::new()],
+        next_folder: 10_000,
+        asset_files,
+        thumb_files,
+    }
+}

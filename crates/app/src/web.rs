@@ -88,6 +88,18 @@ pub fn start() {
             console_warn("字体全部加载失败：界面文字会退化为方框");
         }
 
+        // 外置精选演示库：构建脚本按需生成 `demo-assets/showcase/manifest.json`
+        //（无外置库时写 `mode=builtin` 标记）。缺文件或标记为内置样本时静默回退
+        // 内置 24 图样本，wasm 体积不受影响。
+        match fetch_bytes(&format!("{base}demo-assets/showcase/manifest.json")).await {
+            Ok(bytes) => {
+                if let Err(error) = crate::web_demo::showcase::install(&bytes) {
+                    console_warn(&error);
+                }
+            }
+            Err(_) => {}
+        }
+
         let platform = WebPlatform::new_with_backend_and_font_fallback(
             false,
             WebBackendPreference::Auto,
