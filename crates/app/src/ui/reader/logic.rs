@@ -11,10 +11,13 @@ pub(super) fn now_unix_ms() -> i64 {
 
 /// 阅读顶栏右侧实际渲染的图标按钮（从左到右）；tooltip 槽位据此动态倒序计算。
 /// 「纯净阅读 / 网页快照」是带文字的分段控件，不参与图标槽位；
-/// 「在浏览器打开原网页」已收进「更多」。
-pub(super) fn visible_reader_tools(is_article: bool) -> Vec<&'static str> {
-    let mut tools = Vec::with_capacity(5);
+/// 「在浏览器打开原网页」已收进「更多」。页内查找只在纯净阅读时渲染。
+pub(super) fn visible_reader_tools(is_article: bool, find_visible: bool) -> Vec<&'static str> {
+    let mut tools = Vec::with_capacity(6);
     if is_article {
+        if find_visible {
+            tools.push("rp:find");
+        }
         tools.push("rp:typo");
         tools.push("rp:anno");
     }

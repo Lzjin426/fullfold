@@ -77,11 +77,23 @@ impl AppView {
             .as_ref()
             .map(|c| c.snapshot.is_some())
             .unwrap_or(false);
+        let snapshot_mode = is_article
+            && has_snapshot
+            && self
+                .clip_reader
+                .as_ref()
+                .map(|c| c.view_mode == ReaderViewMode::Snapshot)
+                .unwrap_or(false);
+        let find_open = self
+            .clip_reader
+            .as_ref()
+            .is_some_and(|c| c.find.open);
         let more_open = self.navigation.popup == Some(crate::PopupKind::ReaderMore);
         let platform = crate::platform::caps();
         let mac = platform.is_macos;
         let k = platform.mod_key_prefix;
         let focus_tip = format!("专注阅读（{k}⇧F）");
+        let find_tip = format!("在文章中查找（{k}F）");
         let typo_tip = format!("排版与字号（{k}= / {k}-）");
         let anno_tip = format!("批注与高亮（{k}⇧H）");
         // `E` 是全软件统一的归档 / 取消归档；`⌘⇧A` 保留为兼容快捷键。
@@ -156,10 +168,45 @@ impl AppView {
                 .window_control_area(WindowControlArea::Drag),
         );
 
-        // 右：高频入口 —— 视图切换 / 排版 / 批注 / 归档 / 更多 / 信息面板。
+        // 右：高频入口 —— 视图切换 / 页内查找 / 排版 / 批注 / 归档 / 更多 / 信息面板。
         // 原文、复制、分享导出一律收进「更多」，每种功能与快捷键保持原样。
         if is_article && has_snapshot {
             header = header.child(self.reader_view_mode_toggle(cx));
+        }
+
+        // 页内查找入口：仅纯净阅读显示；网页快照由内嵌 WebView 接管，不给入口。
+        // 打开查找条时按钮保持柔和激活态，点击再次关闭。
+        if is_article && !snapshot_mode {
+            header = header.child(
+                self.reader_tool_btn(
+                    "rp:find",
+                    IconName::Search,
+                    &find_tip,
+                    find_open,
+                    None,
+                    None,
+                )
+                .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                    this.set_hover_target("rp:find", if *h { 1. } else { 0. });
+                    if *h {
+                        this.tip_enter("reader-top", "rp:find");
+                    } else {
+                        this.tip_leave("reader-top", "rp:find");
+                    }
+                    cx.notify();
+                }))
+                .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                    this.tip_press("reader-top", "rp:find");
+                    cx.notify();
+                }))
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    if this.clip_reader.as_ref().is_some_and(|c| c.find.open) {
+                        this.close_reader_find(window, cx);
+                    } else {
+                        this.open_reader_find(window, cx);
+                    }
+                })),
+            );
         }
 
         if is_article {
@@ -354,13 +401,6 @@ impl AppView {
         }
         outer = outer.child(header);
 
-        let snapshot_mode = is_article
-            && has_snapshot
-            && self
-                .clip_reader
-                .as_ref()
-                .map(|c| c.view_mode == ReaderViewMode::Snapshot)
-                .unwrap_or(false);
         // 视频播放模式下原生播放器盖住正文区：顶栏气泡同样必须抑制。
         let video_mode = item_opt
             .as_ref()
@@ -392,9 +432,13 @@ impl AppView {
                     hover_tip = Some((focus_tip.clone(), 10.0, true));
                 } else {
                     // 按当前实际渲染的右侧按钮倒序算槽位：单图剪藏没有排版/批注时不会错位。
-                    let tools: Vec<(&str, &String)> = visible_reader_tools(is_article)
+                    let tools: Vec<(&str, &String)> = visible_reader_tools(
+                        is_article,
+                        is_article && !snapshot_mode,
+                    )
                         .into_iter()
                         .map(|key| match key {
+                            "rp:find" => (key, &find_tip),
                             "rp:typo" => (key, &typo_tip),
                             "rp:anno" => (key, &anno_tip),
                             "rp:archive" => (key, &archive_tip),
@@ -562,6 +606,7 @@ impl AppView {
             // 快照 / 视频模式气泡收在顶栏带内：原生 WebView 从 52px 起盖住正文区，
             // 向下伸出的气泡会被遮住，上移到顶栏带里仍然可见。
             let tip_top = if snapshot_mode || video_mode { 12.0 } else { 54.0 };
+            let est_w = reader_hover_tip_est_width(&text);
             let mut bubble = div()
                 .absolute()
                 .top(px(tip_top))
@@ -579,14 +624,21 @@ impl AppView {
             bubble = if left_side {
                 bubble.left(px(offset))
             } else {
-                bubble.right(px(offset))
+                // 右簇按钮的说明按右缘对齐；窄窗里左缘会出界时改为左缘定位，
+                // 保证「在文章中查找（⌘F）」这类长文案完整可见、不被面板裁切。
+                let pane_w = self.reader_pane_base_width();
+                if pane_w - offset >= est_w + 8.0 {
+                    bubble.right(px(offset))
+                } else {
+                    bubble.left(px((pane_w - offset - est_w).max(8.0)))
+                }
             };
             outer = outer.child(bubble);
         }
 
         // ---------- 归档二次确认气泡（锚定顶栏归档按钮） ----------
         if archive_confirm_open && !is_archived {
-            let tools = visible_reader_tools(is_article);
+            let tools = visible_reader_tools(is_article, is_article && !snapshot_mode);
             let slot = tools.len().saturating_sub(1)
                 - tools
                     .iter()
@@ -699,4 +751,13 @@ impl AppView {
 
         outer
     }
+}
+
+/// 顶栏悬停气泡的保守宽度估算（11.5px 字号）：ASCII 按 6.5px、其余按 12px，
+/// 加上左右内边距；只用于窄窗时选择左缘定位，避免气泡被阅读面板裁切。
+fn reader_hover_tip_est_width(text: &str) -> f32 {
+    text.chars()
+        .map(|c| if c.is_ascii() { 6.5 } else { 12.0 })
+        .sum::<f32>()
+        + 16.0
 }
