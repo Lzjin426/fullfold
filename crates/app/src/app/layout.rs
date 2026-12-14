@@ -28,17 +28,30 @@ impl AppView {
     }
 
     pub fn thumb_for(&mut self, id: &str, px: u32) -> Option<PathBuf> {
-        if let Some(p) = self.library.thumbs.get(id, px) {
-            return Some(p);
+        // 官网 iframe 已滚出视口：离屏休眠期间不再发起新解码，回屏后按可见卡片补载。
+        #[cfg(target_family = "wasm")]
+        if !self.web_demo_visible {
+            return None;
         }
+        let cached = self.library.thumbs.get(id, px);
         let key = (id.to_string(), px);
-        if !self.library.thumbs.pending.contains(&key) && !self.library.thumbs.failed.contains(&key) {
-            self.library.thumbs.pending.insert(key);
-            self.bg.send(Job::Thumb {
-                id: id.to_string(),
-                px,
-            });
+        let new_request = cached.is_none()
+            && !self.library.thumbs.pending.contains(&key)
+            && !self.library.thumbs.failed.contains(&key);
+        if !new_request {
+            return cached;
         }
+        // 网页版每帧最多发起 3 张新缩略图（360px）：快滚跨过几十张时，其余卡片
+        // 本帧保留骨架，渲染结束处会再要一帧继续按可见顺序加载；命中缓存零延迟。
+        // 桌面端配额为 usize::MAX，行为与旧版完全一致。
+        if !self.library.thumbs.gate.admit(false, THUMB_LOADS_PER_FRAME) {
+            return None;
+        }
+        self.library.thumbs.pending.insert(key);
+        self.bg.send(Job::Thumb {
+            id: id.to_string(),
+            px,
+        });
         None
     }
 

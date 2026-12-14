@@ -136,7 +136,7 @@
 
   function buildDemoUrl(view, embed) {
     const p = new URLSearchParams();
-    p.set('v', '5a02ebb8e5');
+    p.set('v', 'd9804bd2c2de');
     if (embed) p.set('embed', '1');
     p.set('theme', root.dataset.theme === 'dark' ? 'dark' : 'light');
     if (view === 'clips') p.set('scene', 'article');
@@ -227,10 +227,45 @@
 
   let demoFallbackTimer = null;
 
+  /* 首屏试玩离屏休眠：iframe 滚出视口或页面切到后台时，通知 wasm 暂停动画帧回路，
+     滚回首屏/回到前台立即唤醒。只发变化，静止时零消息、零主线程占用。 */
+  let demoInView = !("IntersectionObserver" in window);
+  let demoVisibleSent = null;
+  const demoOrigin =
+    location.origin && location.origin !== "null" ? location.origin : "*";
+
+  function postDemoVisibility(force) {
+    if (!liveDemoFrame || demoState === "idle" || demoState === "static") return;
+    const visible = demoInView && document.visibilityState !== "hidden";
+    if (!force && visible === demoVisibleSent) return;
+    demoVisibleSent = visible;
+    try {
+      liveDemoFrame.contentWindow?.postMessage(
+        { type: "fullfold-demo-visibility", visible },
+        demoOrigin
+      );
+    } catch {}
+  }
+
+  if (liveDemoFrame && "IntersectionObserver" in window) {
+    const demoObserver = new IntersectionObserver(
+      entries => {
+        for (const entry of entries) {
+          demoInView = entry.isIntersecting && entry.intersectionRatio > 0;
+        }
+        postDemoVisibility(false);
+      },
+      { threshold: [0, 0.01] }
+    );
+    demoObserver.observe(liveDemoFrame);
+  }
+  document.addEventListener("visibilitychange", () => postDemoVisibility(false));
+
   function startLiveDemo(view) {
     if (!liveDemoFrame || !supportsLiveDemo()) return;
     clearTimeout(demoFallbackTimer);
     demoState = 'loading';
+    demoVisibleSent = null;
     syncDemoUi();
     liveDemoFrame.src = buildDemoUrl(view || currentHeroView, true);
     demoFallbackTimer = setTimeout(() => {
@@ -255,6 +290,8 @@
       clearTimeout(demoFallbackTimer);
       demoState = 'ready';
       syncDemoUi();
+      // 首帧刚就绪，按当前视口状态补发一次：离屏加载的 iframe 立刻休眠。
+      postDemoVisibility(true);
     } else if (e.data.type === 'fullfold-demo-error') {
       clearTimeout(demoFallbackTimer);
       demoState = 'static';

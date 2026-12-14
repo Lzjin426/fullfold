@@ -139,6 +139,9 @@ pub(crate) struct AppView {
     pub is_fake: bool,
     /// 仅 `FULLFOLD_FAKE=1` 的 FakeBackend；`FULLFOLD_DEMO_LIB` 打开真实库时仍为 false。
     pub fake_backend: bool,
+    /// 官网首屏 iframe 是否在视口内（IntersectionObserver 经 postMessage 传入）。
+    /// `false` 时暂停动画帧回路与新缩略图加载；桌面端恒为 `true`。
+    pub web_demo_visible: bool,
     /// 自动化宣发场景（由 `FULLFOLD_SHOWCASE_SCENE` 指定），触发一次后清空。
     pub showcase_scene: Option<String>,
     pub lib: Option<LibraryInfo>,

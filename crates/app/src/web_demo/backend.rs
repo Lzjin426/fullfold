@@ -18,6 +18,15 @@ fn descendants(folders: &[DemoFolder], root: &str) -> Vec<String> {
     out
 }
 
+/// 内置回退样本的列表缩略图伪路径：构建期把 1150px 原图缩到 <=360px WebP，
+/// 列表卡片只解码轻量缩略图，快看/详情仍走 `original_path` 的原图。
+/// `rel` 可以是 `showcase/xxx.webp` 或裸文件名，统一取 basename 换成 `.webp`。
+fn builtin_thumb(rel: &str) -> PathBuf {
+    let file = rel.rsplit('/').next().unwrap_or(rel);
+    let stem = file.rsplit_once('.').map(|(stem, _)| stem).unwrap_or(file);
+    asset(&format!("showcase/thumbs/{stem}.webp"))
+}
+
 fn scope_ix(scope: ScopeFilter) -> usize {
     match scope {
         ScopeFilter::Gallery => 0,
@@ -640,6 +649,14 @@ impl Backend for DemoBackend {
             return Ok(file.clone());
         }
         if let Some(cover) = &item.cover {
+            // 内置文章封面同样走构建期 360px 缩略图；外置素材库的封面已在
+            // `thumb_files` 命中，这里只处理 `showcase/` 根目录的内置封面/插图。
+            if let Some(rel) = cover.strip_prefix(PREFIX)
+                && rel.starts_with("showcase/")
+                && !rel.starts_with("showcase/clips/")
+            {
+                return Ok(builtin_thumb(rel));
+            }
             return Ok(PathBuf::from(cover));
         }
         let file = IMAGES
@@ -654,7 +671,7 @@ impl Backend for DemoBackend {
                     .map(|s| s.file)
             })
             .ok_or_else(|| CoreError::Unsupported("演示条目没有缩略图".to_string()))?;
-        Ok(asset(&format!("showcase/{file}")))
+        Ok(builtin_thumb(&format!("showcase/{file}")))
     }
 
     fn original_path(&self, id: &ItemId) -> Result<PathBuf> {

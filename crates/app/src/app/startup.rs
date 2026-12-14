@@ -121,12 +121,18 @@ impl AppView {
         let seg_proxy = ui::settings_modal::proxy_mode_phase(
             fullfold_core::net::ProxyMode::from_setting(&settings.proxy_mode),
         );
+        // 网页演示若在官网首屏加载时已滚出视口，首帧即按离屏休眠处理。
+        #[cfg(target_family = "wasm")]
+        let web_demo_visible = crate::web::demo_visible();
+        #[cfg(not(target_family = "wasm"))]
+        let web_demo_visible = true;
         let mut app = Self {
             palette,
             theme_pref,
             bg,
             is_fake: is_demo,
             fake_backend: fake,
+            web_demo_visible,
             showcase_scene: showcase_scene.clone(),
             lib: None,
             welcome: None,
@@ -561,12 +567,48 @@ impl AppView {
             let wake = app.bg.wake_rx.clone();
             cx.spawn(async move |this: gpui_kit::WeakEntity<AppView>, cx: &mut gpui_kit::AsyncApp| {
                 while wake.recv().await.is_ok() {
-                    let alive = this.update(cx, |_, cx| cx.notify()).is_ok();
+                    let alive = this
+                        .update(cx, |this, cx| {
+                            // 官网 iframe 离屏休眠时不重绘：消息留在通道里，
+                            // 回屏由可见性消息统一补一帧消费，避免后台空转。
+                            if this.web_demo_visible {
+                                cx.notify();
+                            }
+                        })
+                        .is_ok();
                     if !alive {
                         break;
                     }
                 }
             })
+            .detach();
+        }
+
+        // 官网首屏 iframe 离屏休眠：IntersectionObserver → postMessage → wasm 导出函数。
+        // 只有可见性变化才入队；离屏不销毁任何状态，回屏立即补一帧（零黑屏）。
+        #[cfg(target_family = "wasm")]
+        {
+            let visible_rx = crate::web::take_visibility_rx();
+            cx.spawn(
+                async move |this: gpui_kit::WeakEntity<AppView>,
+                            cx: &mut gpui_kit::AsyncApp| {
+                    while let Ok(visible) = visible_rx.recv().await {
+                        let alive = this
+                            .update(cx, |this, cx| {
+                                this.web_demo_visible = visible;
+                                if visible {
+                                    // 休眠期间 dt 可能跨越数秒：唤醒时重置帧时钟。
+                                    this.presentation.last_frame = Instant::now();
+                                }
+                                cx.notify();
+                            })
+                            .is_ok();
+                        if !alive {
+                            break;
+                        }
+                    }
+                },
+            )
             .detach();
         }
 

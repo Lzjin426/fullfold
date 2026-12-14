@@ -364,6 +364,16 @@ impl Render for AppView {
             .children(sb_splitter)
             .child(content);
 
+        // 网页版快滚：本帧有缩略图因单帧配额被推迟，补一帧让骨架卡片依次平滑加载。
+        // 离屏休眠时绝不补帧，避免 iframe 在后台空转。
+        #[cfg(target_family = "wasm")]
+        let thumb_deferred = self.web_demo_visible && self.library.thumbs.gate.deferred;
+        #[cfg(not(target_family = "wasm"))]
+        let thumb_deferred = self.library.thumbs.gate.deferred;
+        if thumb_deferred {
+            window.request_animation_frame();
+        }
+
         if let Some(rp) = reader_pane {
             // 剪藏三栏：列表 | 阅读区 | 信息栏（并排分栏，展开时把阅读区挤窄，绝不遮挡正文）。
             root = root.children(feed_splitter).child(rp).child(inspector);

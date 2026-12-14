@@ -83,7 +83,7 @@ struct DemoData {
     markdown: HashMap<ItemId, String>,
     /// 外置精选素材库的图片伪路径（`demo-assets/…`）；内置样本走 `IMAGES`。
     asset_files: HashMap<ItemId, PathBuf>,
-    /// 外置素材库的 512px 缩略图伪路径；列表只解码小图，原图留给快看/详情。
+    /// 外置素材库的 360px 列表缩略图伪路径；列表只解码小图，原图留给快看/详情。
     thumb_files: HashMap<ItemId, PathBuf>,
     /// 已本地化的离线快照伪路径；网页端没有内嵌 WebView 时退回浏览器新标签页。
     snapshots: HashMap<ItemId, PathBuf>,
