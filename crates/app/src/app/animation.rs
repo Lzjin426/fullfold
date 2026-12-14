@@ -162,6 +162,8 @@ impl AppView {
             || !self.presentation.settings_space_slide.done(now)
             || !self.presentation.settings_lh_slide.done(now)
             || !self.presentation.settings_rw_slide.done(now)
+            || !self.presentation.settings_font_slide.done(now)
+            || !self.presentation.settings_proxy_slide.done(now)
         {
             active = true;
         }

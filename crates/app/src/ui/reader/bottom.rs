@@ -297,195 +297,311 @@ impl AppView {
             inspector,
         );
         let controls = crate::platform::caps::topbar_right_inset(14.0);
-        let desired_x = (pane_w - controls - 90.0 - 236.0).max(16.0);
+        const TYPO_POPOVER_W: f32 = 248.0;
+        let desired_x = (pane_w - controls - 90.0 - TYPO_POPOVER_W).max(16.0);
         let view = crate::overlay_pos::Rect::new(
             0.0,
             52.0,
             pane_w,
             (vh - 52.0 - 72.0).max(120.0),
         );
-        let placed = crate::overlay_pos::clamp_into((desired_x, 56.0), (236.0, 340.0), view);
+        let placed = crate::overlay_pos::clamp_into((desired_x, 56.0), (TYPO_POPOVER_W, 340.0), view);
         let max_h = placed.max_height.unwrap_or_else(|| {
             crate::overlay_pos::height_from(view, placed.y).max(120.0)
         });
+
+        let now = Instant::now();
+        let lh_slide = self.presentation.settings_lh_slide.value(now);
+        let rw_slide = self.presentation.settings_rw_slide.value(now);
+        let font_slide = self.presentation.settings_font_slide.value(now);
+        let inner_r = crate::palette::concentric_radius(crate::palette::RADIUS_TROUGH, 2.0);
 
         // 圆角壳只负责外壳（圆角 / 边框 / 阴影 / 内边距）；内容超高时由内层视口滚动。
         // 直接把 `overflow_y_scrollbar` 挂在圆角壳上会让 Scrollable 的矩形视口
         // 把外壳自身的底边圆角与阴影裁平（menu_panel 同款修法）。
         let inner_max = (max_h - 24.0).max(120.0);
         let mut rows = v_flex().w_full().gap(px(10.)).child(
+            h_flex()
+                .justify_between()
+                .items_center()
+                .gap(px(10.))
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .text_size(px(12.))
+                        .text_color(p.text_secondary)
+                        .child("字号"),
+                )
+                .child(
+                    seg_trough_shell(&p)
+                        .items_center()
+                        .child(
+                            div()
+                                .id("rp:fs-dec")
+                                .w(px(30.))
+                                .h(px(24.))
+                                .rounded(px(inner_r))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .text_size(px(11.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(p.text_secondary)
+                                .hover(|s| {
+                                    s.bg(crate::palette::seg_thumb(&p))
+                                        .text_color(p.text)
+                                        .shadow(seg_thumb_shadow(p.is_dark))
+                                })
+                                .child("A-")
+                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    this.settings.reader_font_size = this
+                                        .settings
+                                        .reader_font_size
+                                        .saturating_sub(1)
+                                        .max(fullfold_core::config::typography::READER_FONT_SIZE_MIN);
+                                    this.save_preferences();
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            div()
+                                .w(px(30.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(px(11.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(p.text)
+                                .child(fs.to_string()),
+                        )
+                        .child(
+                            div()
+                                .id("rp:fs-inc")
+                                .w(px(30.))
+                                .h(px(24.))
+                                .rounded(px(inner_r))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .text_size(px(11.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(p.text_secondary)
+                                .hover(|s| {
+                                    s.bg(crate::palette::seg_thumb(&p))
+                                        .text_color(p.text)
+                                        .shadow(seg_thumb_shadow(p.is_dark))
+                                })
+                                .child("A+")
+                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    this.settings.reader_font_size = (this.settings.reader_font_size + 1)
+                                        .min(fullfold_core::config::typography::READER_FONT_SIZE_MAX);
+                                    this.save_preferences();
+                                    cx.notify();
+                                })),
+                        ),
+                ),
+        );
+
+        // 行距（紧凑 / 舒适 / 宽松）：统一凹槽瓷片分段滑块。
+        {
+            let presets = fullfold_core::config::typography::READER_LINE_HEIGHT_PRESETS;
+            let count = presets.len();
+            let mut seg = seg_trough_shell(&p).w(px(156.));
+            for (ix, (v, lbl)) in presets.into_iter().enumerate() {
+                let active = (lh as i32 - v as i32).abs() <= 10;
+                let mut tab = div()
+                    .id(format!("rp:lh:{v}"))
+                    .relative()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .h(px(24.))
+                    .rounded(px(inner_r))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .text_size(px(11.5))
+                    .font_weight(if active {
+                        FontWeight::MEDIUM
+                    } else {
+                        FontWeight::NORMAL
+                    })
+                    .text_color(seg_label_tint(
+                        p.text,
+                        p.text_secondary,
+                        ix,
+                        lh_slide,
+                        count,
+                    ));
+                if ix == 0 {
+                    tab = tab.child(seg_slide_thumb(
+                        &p,
+                        lh_slide,
+                        count,
+                        2.0,
+                        crate::palette::RADIUS_TROUGH,
+                    ));
+                }
+                tab = tab.child(lbl).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.settings.reader_line_height = v;
+                    this.presentation.settings_lh_slide.set(
+                        ix as f32 / count.saturating_sub(1).max(1) as f32,
+                        cx.reduce_motion(),
+                        Instant::now(),
+                    );
+                    this.save_preferences();
+                    cx.notify();
+                }));
+                seg = seg.child(tab);
+            }
+            rows = rows.child(
                 h_flex()
                     .justify_between()
                     .items_center()
+                    .gap(px(10.))
                     .child(
                         div()
-                            .text_size(px(12.))
-                            .text_color(p.text_secondary)
-                            .child(format!("字号 {fs}px")),
-                    )
-                    .child(
-                        h_flex()
-                            .gap(px(4.))
-                            .child(
-                                div()
-                                    .id("rp:fs-dec")
-                                    .w(px(28.))
-                                    .h(px(24.))
-                                    .rounded(px(crate::palette::RADIUS_CONTROL))
-                                    .bg(p.subtle)
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .cursor_pointer()
-                                    .child("A-")
-                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                        this.settings.reader_font_size =
-                                            this.settings.reader_font_size.saturating_sub(1).max(fullfold_core::config::typography::READER_FONT_SIZE_MIN);
-                                        this.save_preferences();
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                div()
-                                    .id("rp:fs-inc")
-                                    .w(px(28.))
-                                    .h(px(24.))
-                                    .rounded(px(crate::palette::RADIUS_CONTROL))
-                                    .bg(p.subtle)
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .cursor_pointer()
-                                    .child("A+")
-                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                        this.settings.reader_font_size =
-                                            (this.settings.reader_font_size + 1).min(fullfold_core::config::typography::READER_FONT_SIZE_MAX);
-                                        this.save_preferences();
-                                        cx.notify();
-                                    })),
-                            ),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .justify_between()
-                    .items_center()
-                    .child(
-                        div()
+                            .flex_shrink_0()
                             .text_size(px(12.))
                             .text_color(p.text_secondary)
                             .child("行距"),
                     )
-                    .child(
-                        h_flex().gap(px(4.)).children(
-                            fullfold_core::config::typography::READER_LINE_HEIGHT_PRESETS.into_iter().map(
-                                |(v, lbl)| {
-                                    let active = lh == v;
-                                    div()
-                                        .id(format!("rp:lh:{v}"))
-                                        .px(px(7.))
-                                        .h(px(24.))
-                                        .rounded(px(crate::palette::RADIUS_CONTROL))
-                                        .bg(if active { p.accent_soft } else { p.subtle })
-                                        .text_size(px(11.5))
-                                        .text_color(if active {
-                                            p.accent
-                                        } else {
-                                            p.text_secondary
-                                        })
-                                        .flex()
-                                        .items_center()
-                                        .cursor_pointer()
-                                        .child(lbl)
-                                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                            this.settings.reader_line_height = v;
-                                            this.save_preferences();
-                                            cx.notify();
-                                        }))
-                                },
-                            ),
-                        ),
-                    ),
-            )
-            .child(
+                    .child(seg),
+            );
+        }
+
+        // 版宽（窄 / 中 / 宽）：统一凹槽瓷片分段滑块。
+        {
+            let presets = [("narrow", "窄"), ("medium", "中"), ("wide", "宽")];
+            let count = presets.len();
+            let mut seg = seg_trough_shell(&p).w(px(156.));
+            for (ix, (v, lbl)) in presets.into_iter().enumerate() {
+                let active = rw == v;
+                let mut tab = div()
+                    .id(format!("rp:rw:{v}"))
+                    .relative()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .h(px(24.))
+                    .rounded(px(inner_r))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .text_size(px(11.5))
+                    .font_weight(if active {
+                        FontWeight::MEDIUM
+                    } else {
+                        FontWeight::NORMAL
+                    })
+                    .text_color(seg_label_tint(
+                        p.text,
+                        p.text_secondary,
+                        ix,
+                        rw_slide,
+                        count,
+                    ));
+                if ix == 0 {
+                    tab = tab.child(seg_slide_thumb(
+                        &p,
+                        rw_slide,
+                        count,
+                        2.0,
+                        crate::palette::RADIUS_TROUGH,
+                    ));
+                }
+                tab = tab.child(lbl).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.settings.reader_width = v.to_string();
+                    this.presentation.settings_rw_slide.set(
+                        ix as f32 / count.saturating_sub(1).max(1) as f32,
+                        cx.reduce_motion(),
+                        Instant::now(),
+                    );
+                    this.save_preferences();
+                    cx.notify();
+                }));
+                seg = seg.child(tab);
+            }
+            rows = rows.child(
                 h_flex()
                     .justify_between()
                     .items_center()
+                    .gap(px(10.))
                     .child(
                         div()
+                            .flex_shrink_0()
                             .text_size(px(12.))
                             .text_color(p.text_secondary)
                             .child("版宽"),
                     )
-                    .child(
-                        h_flex().gap(px(4.)).children(
-                            [("narrow", "窄"), ("medium", "中"), ("wide", "宽")]
-                                .into_iter()
-                                .map(|(v, lbl)| {
-                                    let active = rw == v;
-                                    div()
-                                        .id(format!("rp:rw:{v}"))
-                                        .px(px(9.))
-                                        .h(px(24.))
-                                        .rounded(px(6.))
-                                        .bg(if active { p.accent_soft } else { p.subtle })
-                                        .text_size(px(11.5))
-                                        .text_color(if active {
-                                            p.accent
-                                        } else {
-                                            p.text_secondary
-                                        })
-                                        .flex()
-                                        .items_center()
-                                        .cursor_pointer()
-                                        .child(lbl)
-                                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                            this.settings.reader_width = v.to_string();
-                                            this.save_preferences();
-                                            cx.notify();
-                                        }))
-                                }),
-                        ),
-                    ),
+                    .child(seg),
             );
+        }
 
-        // 字体预设：点选立即预览；选中态按预设记，平台缺字时由渲染侧静默回退。
-        rows = rows.child(
-            h_flex()
-                .justify_between()
-                .items_center()
-                .child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(p.text_secondary)
-                        .child("字体"),
-                )
-                .child(
-                    h_flex().gap(px(4.)).children(
-                        READER_FONT_PRESETS.into_iter().map(|(v, lbl)| {
-                            let active = font == v;
-                            div()
-                                .id(format!("rp:font:{v}"))
-                                .px(px(7.))
-                                .h(px(24.))
-                                .rounded(px(crate::palette::RADIUS_CONTROL))
-                                .bg(if active { p.accent_soft } else { p.subtle })
-                                .text_size(px(11.5))
-                                .text_color(if active { p.accent } else { p.text_secondary })
-                                .flex()
-                                .items_center()
-                                .cursor_pointer()
-                                .child(lbl)
-                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                    this.set_reader_font(v, cx);
-                                }))
-                        }),
-                    ),
-                ),
-        );
+        // 字体预设（黑体 / 宋体 / 楷体 / 圆体）：统一四段凹槽瓷片滑块。
+        {
+            let count = READER_FONT_PRESETS.len();
+            let mut seg = seg_trough_shell(&p).w(px(180.));
+            for (ix, (v, lbl)) in READER_FONT_PRESETS.into_iter().enumerate() {
+                let active = font == v;
+                let mut tab = div()
+                    .id(format!("rp:font:{v}"))
+                    .relative()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .h(px(24.))
+                    .rounded(px(inner_r))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .text_size(px(11.5))
+                    .font_weight(if active {
+                        FontWeight::MEDIUM
+                    } else {
+                        FontWeight::NORMAL
+                    })
+                    .text_color(seg_label_tint(
+                        p.text,
+                        p.text_secondary,
+                        ix,
+                        font_slide,
+                        count,
+                    ));
+                if ix == 0 {
+                    tab = tab.child(seg_slide_thumb(
+                        &p,
+                        font_slide,
+                        count,
+                        2.0,
+                        crate::palette::RADIUS_TROUGH,
+                    ));
+                }
+                tab = tab.child(lbl).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.set_reader_font(v, cx);
+                }));
+                seg = seg.child(tab);
+            }
+            rows = rows.child(
+                h_flex()
+                    .justify_between()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_size(px(12.))
+                            .text_color(p.text_secondary)
+                            .child("字体"),
+                    )
+                    .child(seg),
+            );
+        }
 
-        // 首行缩进开关：默认关；开启后正文段首缩进两字，与字号/行距/版宽/字体同组持久化。
-        rows = rows.child(
+        // 首行缩进开关：顶部极细分隔线拉开呼吸感；默认关，与排版配置同组持久化。
+        rows = rows.child(sep(&p)).child(
             h_flex()
                 .id("rp:indent")
                 .justify_between()
@@ -527,7 +643,7 @@ impl AppView {
             .absolute()
             .left(px(placed.x))
             .top(px(placed.y))
-            .w(px(236.))
+            .w(px(TYPO_POPOVER_W))
             .child(panel)
     }
 }

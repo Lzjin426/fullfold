@@ -125,16 +125,9 @@ impl AppView {
                             ),
                     )
                     .child({
-                        // 共享滑块（accent 实底，等宽三段）。
+                        // 统一凹槽 + 瓷片共享滑块（等宽三段）。
                         let lh_slide = self.presentation.settings_lh_slide.value(Instant::now());
-                        let mut seg = h_flex()
-                            .relative()
-                            .p(px(2.))
-                            .rounded(px(10.))
-                            .bg(p.raised)
-                            .border_1()
-                            .border_color(p.divider)
-                            .gap(px(3.));
+                        let mut seg = seg_trough_shell(&p);
                         #[cfg(feature = "devtools")]
                         {
                             seg = seg.child(crate::devtools::rect_probe(
@@ -155,7 +148,10 @@ impl AppView {
                                 .relative()
                                 .w(px(48.))
                                 .h(px(26.))
-                                .rounded(px(crate::palette::concentric_radius(10.0, 2.0)))
+                                .rounded(px(crate::palette::concentric_radius(
+                                    crate::palette::RADIUS_TROUGH,
+                                    2.0,
+                                )))
                                 .flex()
                                 .items_center()
                                 .justify_center()
@@ -167,20 +163,19 @@ impl AppView {
                                     FontWeight::NORMAL
                                 })
                                 .text_color(seg_label_tint(
-                                    hsla(0., 0., 1., 1.),
+                                    p.text,
                                     p.text_secondary,
                                     ix,
                                     lh_slide,
                                     3,
                                 ));
                             if ix == 0 {
-                                tab = tab.child(seg_slide_thumb_styled(
+                                tab = tab.child(seg_slide_thumb(
                                     &p,
-                                    SegThumbStyle::Accent,
                                     lh_slide,
                                     3,
-                                    3.0,
-                                    10.0,
+                                    2.0,
+                                    crate::palette::RADIUS_TROUGH,
                                 ));
                             }
                             tab = tab.child(label).on_click(cx.listener(
@@ -228,16 +223,9 @@ impl AppView {
                             ),
                     )
                     .child({
-                        // 共享滑块（accent 实底，等宽三段）。
+                        // 统一凹槽 + 瓷片共享滑块（等宽三段）。
                         let rw_slide = self.presentation.settings_rw_slide.value(Instant::now());
-                        let mut seg = h_flex()
-                            .relative()
-                            .p(px(2.))
-                            .rounded(px(10.))
-                            .bg(p.raised)
-                            .border_1()
-                            .border_color(p.divider)
-                            .gap(px(3.));
+                        let mut seg = seg_trough_shell(&p);
                         #[cfg(feature = "devtools")]
                         {
                             seg = seg.child(crate::devtools::rect_probe(
@@ -258,7 +246,10 @@ impl AppView {
                                 .relative()
                                 .w(px(48.))
                                 .h(px(26.))
-                                .rounded(px(crate::palette::concentric_radius(10.0, 2.0)))
+                                .rounded(px(crate::palette::concentric_radius(
+                                    crate::palette::RADIUS_TROUGH,
+                                    2.0,
+                                )))
                                 .flex()
                                 .items_center()
                                 .justify_center()
@@ -270,20 +261,19 @@ impl AppView {
                                     FontWeight::NORMAL
                                 })
                                 .text_color(seg_label_tint(
-                                    hsla(0., 0., 1., 1.),
+                                    p.text,
                                     p.text_secondary,
                                     ix,
                                     rw_slide,
                                     3,
                                 ));
                             if ix == 0 {
-                                tab = tab.child(seg_slide_thumb_styled(
+                                tab = tab.child(seg_slide_thumb(
                                     &p,
-                                    SegThumbStyle::Accent,
                                     rw_slide,
                                     3,
-                                    3.0,
-                                    10.0,
+                                    2.0,
+                                    crate::palette::RADIUS_TROUGH,
                                 ));
                             }
                             tab = tab.child(label).on_click(cx.listener(
@@ -313,8 +303,11 @@ impl AppView {
                 h_flex()
                     .items_center()
                     .justify_between()
+                    .gap(px(12.))
                     .child(
                         v_flex()
+                            .flex_1()
+                            .min_w(px(0.))
                             .gap(px(2.))
                             .child(
                                 div()
@@ -332,28 +325,54 @@ impl AppView {
                     )
                     .child({
                         let current_font = self.settings.reader_font.clone();
-                        h_flex()
-                            .gap(px(4.))
-                            .children(READER_FONT_PRESETS.into_iter().map(|(v, lbl)| {
-                                let active = current_font == v;
-                                div()
-                                    .id(format!("set:rd:font:{v}"))
-                                    .px(px(8.))
-                                    .h(px(26.))
-                                    .rounded(px(crate::palette::RADIUS_CONTROL))
-                                    .bg(if active { p.accent_soft } else { p.raised })
-                                    .border_1()
-                                    .border_color(if active { p.accent_soft } else { p.border })
-                                    .text_size(px(12.))
-                                    .text_color(if active { p.accent } else { p.text_secondary })
-                                    .flex()
-                                    .items_center()
-                                    .cursor_pointer()
-                                    .child(lbl)
-                                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                        this.set_reader_font(v, cx);
-                                    }))
-                            }))
+                        let font_slide = self.presentation.settings_font_slide.value(Instant::now());
+                        let count = READER_FONT_PRESETS.len();
+                        let mut seg = seg_trough_shell(&p).flex_shrink_0();
+                        for (ix, (v, lbl)) in READER_FONT_PRESETS.into_iter().enumerate() {
+                            let active = current_font == v;
+                            let mut tab = div()
+                                .id(format!("set:rd:font:{v}"))
+                                .relative()
+                                .w(px(42.))
+                                .h(px(26.))
+                                .rounded(px(crate::palette::concentric_radius(
+                                    crate::palette::RADIUS_TROUGH,
+                                    2.0,
+                                )))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .text_size(px(12.))
+                                .font_weight(if active {
+                                    FontWeight::MEDIUM
+                                } else {
+                                    FontWeight::NORMAL
+                                })
+                                .text_color(seg_label_tint(
+                                    p.text,
+                                    p.text_secondary,
+                                    ix,
+                                    font_slide,
+                                    count,
+                                ));
+                            if ix == 0 {
+                                tab = tab.child(seg_slide_thumb(
+                                    &p,
+                                    font_slide,
+                                    count,
+                                    2.0,
+                                    crate::palette::RADIUS_TROUGH,
+                                ));
+                            }
+                            tab = tab.child(lbl).on_click(cx.listener(
+                                move |this, _: &ClickEvent, _, cx| {
+                                    this.set_reader_font(v, cx);
+                                },
+                            ));
+                            seg = seg.child(tab);
+                        }
+                        seg
                     }),
             )
             .child(sep(&p))

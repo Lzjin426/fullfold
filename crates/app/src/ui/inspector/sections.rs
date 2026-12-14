@@ -226,12 +226,13 @@ impl AppView {
 
         if self.interaction.tag_picker_open {
             let mut picker = v_flex()
-                .p(px(6.))
-                .gap(px(2.))
-                .rounded(px(crate::palette::RADIUS_CARD))
+                .p(px(metrics::menu::PANEL_PAD))
+                .gap(px(metrics::menu::ITEM_GAP))
+                .rounded(px(metrics::menu::PANEL_RADIUS))
                 .bg(p.raised)
                 .border_1()
-                .border_color(p.border);
+                .border_color(p.divider)
+                .shadow(pill_shadow(p.is_dark));
 
             let tag_editing =
                 matches!(self.interaction.editing.as_ref().map(|e| e.field), Some(EditField::Tag));
@@ -242,18 +243,30 @@ impl AppView {
                     }
                 }
             } else {
+                let new_hover = self.hover_value("pick:tag:new");
                 picker = picker.child(
                     div()
                         .id("pick:tag:new")
-                        .h(px(28.))
-                        .px(px(6.))
-                        .rounded(px(crate::palette::RADIUS_CONTROL))
+                        .flex_shrink_0()
+                        .h(px(metrics::menu::ROW_H))
+                        .px(px(metrics::menu::ROW_PAD_X))
+                        .rounded(px(metrics::menu::ROW_RADIUS))
+                        .bg(if new_hover > 0.001 {
+                            alpha_mul(p.accent_soft, new_hover)
+                        } else {
+                            transparent()
+                        })
                         .flex()
                         .items_center()
-                        .cursor_text()
-                        .text_size(px(metrics::TEXT_BODY))
+                        .cursor_pointer()
+                        .text_size(px(metrics::menu::FONT))
+                        .font_weight(FontWeight::MEDIUM)
                         .text_color(p.accent)
                         .child("＋ 新建标签…")
+                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                            this.set_hover_target("pick:tag:new", if *h { 1. } else { 0. });
+                            cx.notify();
+                        }))
                         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                             this.begin_edit(EditField::Tag, window, cx);
                             cx.notify();
@@ -262,60 +275,97 @@ impl AppView {
             }
 
             let tags = self.collection.tags.clone();
-            let mut list = v_flex().id("pick-scroll").gap(px(1.));
-            for tc in &tags {
-                let key = format!("pick:tag:{}", tc.name);
-                let hover = self.hover_value(&key);
-                let checked = current.iter().any(|t| t == &tc.name);
-                let name = tc.name.clone();
-                let p2 = self.palette;
-                list = list.child(
-                    h_flex()
-                        .id(key.clone())
-                        .h(px(28.))
-                        .px(px(6.))
-                        .rounded(px(crate::palette::RADIUS_CONTROL))
-                        .gap(px(6.))
-                        .items_center()
-                        .bg(if hover > 0.001 {
-                            alpha_mul(p2.hover, hover)
-                        } else {
-                            transparent()
-                        })
-                        .cursor_pointer()
-                        .text_size(px(metrics::TEXT_BODY))
-                        .text_color(if checked { p2.text } else { p2.text_secondary })
-                        .child(format!("#{}", tc.name))
-                        .child(
-                            div()
-                                .flex_1()
-                                .text_size(px(metrics::TEXT_CAPTION))
-                                .text_color(p2.text_tertiary)
-                                .child(fmt_num(tc.count)),
-                        )
-                        .when(checked, |d| {
-                            d.child(icon_el(IconName::Check, metrics::ICON_ROW, p2.accent))
-                        })
-                        .on_hover(cx.listener(move |this, h: &bool, _, cx| {
-                            this.set_hover_target(&key, if *h { 1. } else { 0. });
-                            cx.notify();
-                        }))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            if batch {
-                                this.batch_toggle_tag(&name, cx);
-                            } else {
-                                this.toggle_tag(&name, cx);
-                            }
-                        })),
+            if !tags.is_empty() {
+                picker = picker.child(
+                    div()
+                        .px(px(2.))
+                        .py(px(metrics::menu::SEP_PAD_Y))
+                        .child(sep(&p)),
                 );
+                let mut list = v_flex()
+                    .id("pick-scroll")
+                    .gap(px(metrics::menu::ITEM_GAP));
+                for tc in &tags {
+                    let key = format!("pick:tag:{}", tc.name);
+                    let hover = self.hover_value(&key);
+                    let checked = current.iter().any(|t| t == &tc.name);
+                    let name = tc.name.clone();
+                    let p2 = self.palette;
+                    list = list.child(
+                        h_flex()
+                            .id(key.clone())
+                            .flex_shrink_0()
+                            .h(px(metrics::menu::ROW_H))
+                            .px(px(metrics::menu::ROW_PAD_X))
+                            .rounded(px(metrics::menu::ROW_RADIUS))
+                            .gap(px(metrics::SPACE_6))
+                            .items_center()
+                            .bg(if hover > 0.001 {
+                                alpha_mul(p2.hover, hover)
+                            } else {
+                                transparent()
+                            })
+                            .cursor_pointer()
+                            .text_size(px(metrics::menu::FONT))
+                            .font_weight(if checked {
+                                FontWeight::MEDIUM
+                            } else {
+                                FontWeight::NORMAL
+                            })
+                            .text_color(if checked {
+                                p2.text
+                            } else {
+                                mix(p2.text_secondary, p2.text, hover)
+                            })
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .child(format!("#{}", tc.name)),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_size(px(metrics::TEXT_BADGE))
+                                    .text_color(p2.text_tertiary)
+                                    .child(fmt_num(tc.count)),
+                            )
+                            .child(
+                                div()
+                                    .w(px(metrics::ICON_ROW))
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .when(checked, |d| {
+                                        d.child(icon_el(IconName::Check, metrics::ICON_ROW, p2.accent))
+                                    }),
+                            )
+                            .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                                this.set_hover_target(&key, if *h { 1. } else { 0. });
+                                cx.notify();
+                            }))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                if batch {
+                                    this.batch_toggle_tag(&name, cx);
+                                } else {
+                                    this.toggle_tag(&name, cx);
+                                }
+                            })),
+                    );
+                }
+                // 短列表不挂滚动：Scrollable 的外壳会把列表撑到 max_h 留白。
+                let natural =
+                    list_natural_height(tags.len(), metrics::menu::ROW_H, metrics::menu::ITEM_GAP);
+                picker = picker.child(if natural > 210.0 {
+                    list.max_h(px(210.)).overflow_y_scrollbar().into_any_element()
+                } else {
+                    list.into_any_element()
+                });
             }
-            // 短列表不挂滚动：Scrollable 的外壳会把列表撑到 max_h 留白。
-            let natural = list_natural_height(tags.len(), 28.0, 1.0);
-            picker = picker.child(if natural > 192.0 {
-                list.max_h(px(192.)).overflow_y_scrollbar().into_any_element()
-            } else {
-                list.into_any_element()
-            });
             sec = sec.child(picker);
         }
         // 标签组是「归属」块的起点：比组内间距多 4px，形成组间呼吸。
@@ -485,72 +535,116 @@ impl AppView {
             }
             walk(&folders, None, 0, &mut tree);
 
-            // 短列表不挂滚动：列表内边距 6 上下共 12px，超过 180 才限高。
             let folder_rows = tree.len();
-            let mut list = v_flex()
-                .id("pick-folder-scroll")
-                .p(px(6.))
-                .gap(px(1.))
-                .rounded(px(crate::palette::RADIUS_CARD))
+            let mut picker = v_flex()
+                .p(px(metrics::menu::PANEL_PAD))
+                .gap(px(metrics::menu::ITEM_GAP))
+                .rounded(px(metrics::menu::PANEL_RADIUS))
                 .bg(p.raised)
                 .border_1()
-                .border_color(p.border);
-            for (fid, name, depth, count) in tree {
-                let key = format!("pick:folder:{fid}");
-                let hover = self.hover_value(&key);
-                let checked = current.contains(&fid);
-                let tint = crate::folder_tint_for(&folders, &fid);
-                let p2 = self.palette;
-                let pad_left = 6.0 + depth as f32 * 14.0;
-                list = list.child(
-                    h_flex()
-                        .id(key.clone())
-                        .h(px(28.))
-                        .pl(px(pad_left))
-                        .pr(px(6.))
-                        .rounded(px(crate::palette::RADIUS_CONTROL))
-                        .gap(px(6.))
-                        .items_center()
-                        .bg(if hover > 0.001 {
-                            alpha_mul(p2.hover, hover)
-                        } else {
-                            transparent()
-                        })
-                        .cursor_pointer()
-                        .text_size(px(metrics::TEXT_BODY))
-                        .text_color(if checked { p2.text } else { p2.text_secondary })
-                        .child(icon_el(IconName::Folder, metrics::ICON_ROW, tint))
-                        .child(div().flex_1().min_w(px(0.)).text_ellipsis().child(name))
-                        .when(count > 0, |d| {
-                            d.child(
-                                div()
-                                    .text_size(px(metrics::TEXT_CAPTION))
-                                    .text_color(p2.text_tertiary)
-                                    .child(fmt_num(count)),
-                            )
-                        })
-                        .when(checked, |d| {
-                            d.child(icon_el(IconName::Check, metrics::ICON_ROW, p2.accent))
-                        })
-                        .on_hover(cx.listener(move |this, h: &bool, _, cx| {
-                            this.set_hover_target(&key, if *h { 1. } else { 0. });
-                            cx.notify();
-                        }))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            if batch {
-                                this.batch_toggle_folder(&fid, cx);
-                            } else {
-                                this.toggle_folder(&fid, cx);
-                            }
-                        })),
+                .border_color(p.divider)
+                .shadow(pill_shadow(p.is_dark));
+
+            if tree.is_empty() {
+                picker = picker.child(
+                    div()
+                        .px(px(metrics::menu::ROW_PAD_X))
+                        .py(px(metrics::SPACE_6))
+                        .text_size(px(metrics::TEXT_CAPTION))
+                        .text_color(p.text_tertiary)
+                        .child("暂无文件夹，可在左侧栏新建"),
                 );
-            }
-            let natural = 12.0 + list_natural_height(folder_rows, 28.0, 1.0);
-            sec = sec.child(if natural > 192.0 {
-                list.max_h(px(192.)).overflow_y_scrollbar().into_any_element()
             } else {
-                list.into_any_element()
-            });
+                let mut list = v_flex()
+                    .id("pick-folder-scroll")
+                    .gap(px(metrics::menu::ITEM_GAP));
+                for (fid, name, depth, count) in tree {
+                    let key = format!("pick:folder:{fid}");
+                    let hover = self.hover_value(&key);
+                    let checked = current.contains(&fid);
+                    let tint = crate::folder_tint_for(&folders, &fid);
+                    let p2 = self.palette;
+                    let pad_left = metrics::menu::ROW_PAD_X + depth as f32 * 14.0;
+                    list = list.child(
+                        h_flex()
+                            .id(key.clone())
+                            .flex_shrink_0()
+                            .h(px(metrics::menu::ROW_H))
+                            .pl(px(pad_left))
+                            .pr(px(metrics::menu::ROW_PAD_X))
+                            .rounded(px(metrics::menu::ROW_RADIUS))
+                            .gap(px(metrics::SPACE_6))
+                            .items_center()
+                            .bg(if hover > 0.001 {
+                                alpha_mul(p2.hover, hover)
+                            } else {
+                                transparent()
+                            })
+                            .cursor_pointer()
+                            .text_size(px(metrics::menu::FONT))
+                            .font_weight(if checked {
+                                FontWeight::MEDIUM
+                            } else {
+                                FontWeight::NORMAL
+                            })
+                            .text_color(if checked {
+                                p2.text
+                            } else {
+                                mix(p2.text_secondary, p2.text, hover)
+                            })
+                            .child(icon_el(IconName::Folder, metrics::ICON_ROW, tint))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .child(name),
+                            )
+                            .when(count > 0, |d| {
+                                d.child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .text_size(px(metrics::TEXT_BADGE))
+                                        .text_color(p2.text_tertiary)
+                                        .child(fmt_num(count)),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .w(px(metrics::ICON_ROW))
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .when(checked, |d| {
+                                        d.child(icon_el(IconName::Check, metrics::ICON_ROW, p2.accent))
+                                    }),
+                            )
+                            .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                                this.set_hover_target(&key, if *h { 1. } else { 0. });
+                                cx.notify();
+                            }))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                if batch {
+                                    this.batch_toggle_folder(&fid, cx);
+                                } else {
+                                    this.toggle_folder(&fid, cx);
+                                }
+                            })),
+                    );
+                }
+                // 短列表不挂滚动；长列表由内层滚动，避免裁切外层圆角与阴影。
+                let natural =
+                    list_natural_height(folder_rows, metrics::menu::ROW_H, metrics::menu::ITEM_GAP);
+                picker = picker.child(if natural > 210.0 {
+                    list.max_h(px(210.)).overflow_y_scrollbar().into_any_element()
+                } else {
+                    list.into_any_element()
+                });
+            }
+            sec = sec.child(picker);
         }
         sec
     }

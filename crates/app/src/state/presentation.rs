@@ -22,12 +22,15 @@ pub(crate) struct PresentationState {
     pub(crate) reader_seg_slide: SegSlide,
     /// 快照页最近报告的滚动百分比（0..1），切回纯净阅读时按它接力位置。
     pub(crate) snapshot_scroll_frac: f32,
-    /// 设置弹窗四处分段共享滑块相位（段单位：idx/(N-1)）：
-    /// 主题外观（3 段）、默认打开空间（2 段）、行距（3 段）、版心宽度（3 段）。
+    /// 设置弹窗与阅读器排版分段共享滑块相位（段单位：idx/(N-1)）：
+    /// 主题外观（3 段）、默认打开空间（2 段）、行距（3 段）、版心宽度（3 段）、
+    /// 正文字体（4 段）、网络代理模式（3 段）。
     pub(crate) settings_theme_slide: SegSlide,
     pub(crate) settings_space_slide: SegSlide,
     pub(crate) settings_lh_slide: SegSlide,
     pub(crate) settings_rw_slide: SegSlide,
+    pub(crate) settings_font_slide: SegSlide,
+    pub(crate) settings_proxy_slide: SegSlide,
     /// 017 防闪烁加载状态机（300ms 延时 / 500ms 最短展示）。
     pub(crate) loading: DelayedLoading,
     /// 014 卡片离场状态机（最多 3 张标准动画，超出快速淡出）。

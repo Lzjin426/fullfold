@@ -228,12 +228,49 @@ pub(super) fn apply_command(
                     acted = true;
                 }
             }
-            // 打开设置页签（`seq=<n>;settings=extension`），供真实点击前后的截图核对。
+            // 打开或关闭设置页签（`seq=<n>;settings=general|reader|advanced|close`）。
             "settings" => {
-                if let Some(tab) = settings_tab(value) {
+                if matches!(value.to_ascii_lowercase().as_str(), "close" | "0" | "false") {
+                    app.close_settings();
+                    cx.notify();
+                    acted = true;
+                } else if let Some(tab) = settings_tab(value) {
                     app.open_settings(tab, cx);
                     acted = true;
                 }
+            }
+            // 阅读器排版浮层开合（`typography=open|close|toggle`）。
+            "typography" => {
+                if let Some(clip) = &mut app.clip_reader {
+                    let next = match value.to_ascii_lowercase().as_str() {
+                        "open" | "1" | "true" => true,
+                        "close" | "0" | "false" => false,
+                        "toggle" => !clip.typography_open,
+                        _ => continue,
+                    };
+                    clip.typography_open = next;
+                    cx.notify();
+                    acted = true;
+                }
+            }
+            // 信息栏选标签 / 选文件夹小框开合（`tag_picker=open|close`、`folder_picker=open|close`）。
+            "tag_picker" => {
+                let next = matches!(value.to_ascii_lowercase().as_str(), "open" | "1" | "true");
+                app.interaction.tag_picker_open = next;
+                if next {
+                    app.interaction.folder_picker_open = false;
+                }
+                cx.notify();
+                acted = true;
+            }
+            "folder_picker" => {
+                let next = matches!(value.to_ascii_lowercase().as_str(), "open" | "1" | "true");
+                app.interaction.folder_picker_open = next;
+                if next {
+                    app.interaction.tag_picker_open = false;
+                }
+                cx.notify();
+                acted = true;
             }
             // 打开「设置 → 连接」并展开 Quiet 卡片（截图导出目标与命令行入口）。
             "conn_quiet" => {

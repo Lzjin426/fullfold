@@ -3,7 +3,7 @@
 use super::*;
 
 impl AppView {
-    /// 打开设置弹窗时把四处分段滑块无动画对齐到当前偏好（跨界面改动也能跟上）。
+    /// 打开设置弹窗时把全部分段滑块无动画对齐到当前偏好（跨界面改动也能跟上）。
     pub(crate) fn sync_settings_seg_slides(&mut self) {
         let (theme, space, lh, rw) = settings_seg_phases(
             self.theme_pref,
@@ -11,10 +11,16 @@ impl AppView {
             self.settings.reader_line_height,
             &self.settings.reader_width,
         );
+        let font = reader_font_phase(&self.settings.reader_font);
+        let proxy = proxy_mode_phase(fullfold_core::net::ProxyMode::from_setting(
+            &self.settings.proxy_mode,
+        ));
         self.presentation.settings_theme_slide.jump(theme);
         self.presentation.settings_space_slide.jump(space);
         self.presentation.settings_lh_slide.jump(lh);
         self.presentation.settings_rw_slide.jump(rw);
+        self.presentation.settings_font_slide.jump(font);
+        self.presentation.settings_proxy_slide.jump(proxy);
     }
 
     pub fn open_settings(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {

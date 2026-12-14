@@ -32,6 +32,11 @@ impl AppView {
         if mode != ProxyMode::Manual {
             self.settings.proxy_url.clear();
         }
+        self.presentation.settings_proxy_slide.set(
+            proxy_mode_phase(mode),
+            cx.reduce_motion(),
+            Instant::now(),
+        );
         self.video.proxy_result = None;
         self.save_preferences();
         cx.notify();
@@ -73,46 +78,64 @@ impl AppView {
                     ),
             );
 
-        let mut modes = h_flex().gap(px(6.));
-        for (value, label) in [
+        let proxy_slide = self.presentation.settings_proxy_slide.value(Instant::now());
+        let mut modes = seg_trough_shell(&p).w_full();
+        for (ix, (value, label)) in [
             (ProxyMode::System, "跟随系统"),
             (ProxyMode::Manual, "手动"),
             (ProxyMode::Direct, "直连"),
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
             let active = mode == value;
             let key = match value {
                 ProxyMode::System => "set:proxy:system",
                 ProxyMode::Manual => "set:proxy:manual",
                 ProxyMode::Direct => "set:proxy:direct",
             };
-            let hover = self.hover_value(key);
-            modes = modes.child(
-                div()
-                    .id(key)
-                    .h(px(26.))
-                    .px(px(10.))
-                    .rounded(px(crate::palette::RADIUS_PILL))
-                    .bg(if active {
-                        p.active
-                    } else {
-                        alpha_mul(p.hover, hover)
-                    })
-                    .border_1()
-                    .border_color(if active { p.accent } else { p.border })
-                    .flex()
-                    .items_center()
-                    .cursor_pointer()
-                    .text_size(px(11.5))
-                    .text_color(if active { p.text } else { p.text_secondary })
-                    .child(label)
-                    .on_hover(cx.listener(move |this, h: &bool, _, cx| {
-                        this.set_hover_target(key, if *h { 1. } else { 0. });
-                        cx.notify();
-                    }))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.apply_proxy_mode(value, cx);
-                    })),
-            );
+            let mut tab = div()
+                .id(key)
+                .relative()
+                .flex_1()
+                .min_w(px(0.))
+                .h(px(26.))
+                .rounded(px(crate::palette::concentric_radius(
+                    crate::palette::RADIUS_TROUGH,
+                    2.0,
+                )))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .text_size(px(12.))
+                .font_weight(if active {
+                    FontWeight::MEDIUM
+                } else {
+                    FontWeight::NORMAL
+                })
+                .text_color(seg_label_tint(
+                    p.text,
+                    p.text_secondary,
+                    ix,
+                    proxy_slide,
+                    3,
+                ));
+            if ix == 0 {
+                tab = tab.child(seg_slide_thumb(
+                    &p,
+                    proxy_slide,
+                    3,
+                    2.0,
+                    crate::palette::RADIUS_TROUGH,
+                ));
+            }
+            tab = tab
+                .child(label)
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.apply_proxy_mode(value, cx);
+                }));
+            modes = modes.child(tab);
         }
         card = card.child(modes);
 

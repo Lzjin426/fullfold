@@ -8,16 +8,9 @@ impl AppView {
         let current_theme = self.theme_pref;
         let current_space = self.space;
 
-        // 1. 主题模式（共享滑块，accent 实底，等宽三段）
+        // 1. 主题模式（统一凹槽 + 瓷片共享滑块，等宽三段）
         let theme_slide = self.presentation.settings_theme_slide.value(Instant::now());
-        let mut theme_seg = h_flex()
-            .relative()
-            .p(px(2.))
-            .rounded(px(10.))
-            .bg(p.raised)
-            .border_1()
-            .border_color(p.divider)
-            .gap(px(3.));
+        let mut theme_seg = seg_trough_shell(&p);
         #[cfg(feature = "devtools")]
         {
             theme_seg = theme_seg.child(crate::devtools::rect_probe(
@@ -40,7 +33,10 @@ impl AppView {
                 .relative()
                 .w(px(72.))
                 .h(px(26.))
-                .rounded(px(crate::palette::concentric_radius(10.0, 2.0)))
+                .rounded(px(crate::palette::concentric_radius(
+                    crate::palette::RADIUS_TROUGH,
+                    2.0,
+                )))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -52,20 +48,19 @@ impl AppView {
                     FontWeight::NORMAL
                 })
                 .text_color(seg_label_tint(
-                    hsla(0., 0., 1., 1.),
+                    p.text,
                     p.text_secondary,
                     ix,
                     theme_slide,
                     3,
                 ));
             if ix == 0 {
-                tab = tab.child(seg_slide_thumb_styled(
+                tab = tab.child(seg_slide_thumb(
                     &p,
-                    SegThumbStyle::Accent,
                     theme_slide,
                     3,
-                    3.0,
-                    10.0,
+                    2.0,
+                    crate::palette::RADIUS_TROUGH,
                 ));
             }
             tab = tab.child(label).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -162,16 +157,9 @@ impl AppView {
                             ),
                     )
                     .child({
-                        // 共享滑块（accent 实底，等宽两段）：与侧栏空间切换同源。
+                        // 统一凹槽 + 瓷片共享滑块（等宽两段）：与侧栏空间切换同源。
                         let space_slide = self.presentation.settings_space_slide.value(Instant::now());
-                        let mut seg = h_flex()
-                            .relative()
-                            .p(px(2.))
-                            .rounded(px(10.))
-                            .bg(p.raised)
-                            .border_1()
-                            .border_color(p.divider)
-                            .gap(px(3.));
+                        let mut seg = seg_trough_shell(&p);
                         #[cfg(feature = "devtools")]
                         {
                             seg = seg.child(crate::devtools::rect_probe(
@@ -191,7 +179,10 @@ impl AppView {
                                 .relative()
                                 .w(px(52.))
                                 .h(px(26.))
-                                .rounded(px(crate::palette::concentric_radius(10.0, 2.0)))
+                                .rounded(px(crate::palette::concentric_radius(
+                                    crate::palette::RADIUS_TROUGH,
+                                    2.0,
+                                )))
                                 .flex()
                                 .items_center()
                                 .justify_center()
@@ -203,20 +194,19 @@ impl AppView {
                                     FontWeight::NORMAL
                                 })
                                 .text_color(seg_label_tint(
-                                    hsla(0., 0., 1., 1.),
+                                    p.text,
                                     p.text_secondary,
                                     ix,
                                     space_slide,
                                     2,
                                 ));
                             if ix == 0 {
-                                tab = tab.child(seg_slide_thumb_styled(
+                                tab = tab.child(seg_slide_thumb(
                                     &p,
-                                    SegThumbStyle::Accent,
                                     space_slide,
                                     2,
-                                    3.0,
-                                    10.0,
+                                    2.0,
+                                    crate::palette::RADIUS_TROUGH,
                                 ));
                             }
                             tab = tab.child(label).on_click(cx.listener(

@@ -105,6 +105,25 @@ pub(crate) fn settings_seg_phases(
     (theme, space, lh_ix as f32 / 2.0, rw_ix as f32 / 2.0)
 }
 
+/// 阅读器正文字体预设的四段滑块相位（0..=1）：黑体/宋体/楷体/圆体 → 0 / 1/3 / 2/3 / 1。
+pub(crate) fn reader_font_phase(font: &str) -> f32 {
+    let presets = crate::ui::reader_pane::READER_FONT_PRESETS;
+    let ix = presets
+        .iter()
+        .position(|(id, _)| *id == font)
+        .unwrap_or(0);
+    ix as f32 / presets.len().saturating_sub(1).max(1) as f32
+}
+
+/// 网络代理模式的三段滑块相位（0..=1）：跟随系统 / 手动 / 直连 → 0 / 0.5 / 1。
+pub(crate) fn proxy_mode_phase(mode: fullfold_core::net::ProxyMode) -> f32 {
+    match mode {
+        fullfold_core::net::ProxyMode::System => 0.0,
+        fullfold_core::net::ProxyMode::Manual => 0.5,
+        fullfold_core::net::ProxyMode::Direct => 1.0,
+    }
+}
+
 fn reveal_in_file_manager(path: &Path) {
     let _ = crate::platform::shell::open_path(path);
 }
@@ -162,8 +181,9 @@ mod proxy;
 
 #[cfg(test)]
 mod tests {
-    use super::settings_seg_phases;
+    use super::{proxy_mode_phase, reader_font_phase, settings_seg_phases};
     use crate::{AppSpace, ThemePref};
+    use fullfold_core::net::ProxyMode;
 
     #[test]
     fn settings_seg_phases_map_preferences() {
@@ -192,5 +212,18 @@ mod tests {
             settings_seg_phases(ThemePref::Light, AppSpace::Clips, 175, "").3,
             0.5
         );
+    }
+
+    #[test]
+    fn reader_font_and_proxy_mode_phases_map_all_presets() {
+        assert!((reader_font_phase("system") - 0.0).abs() < 1e-6);
+        assert!((reader_font_phase("serif") - (1.0 / 3.0)).abs() < 1e-6);
+        assert!((reader_font_phase("kai") - (2.0 / 3.0)).abs() < 1e-6);
+        assert!((reader_font_phase("round") - 1.0).abs() < 1e-6);
+        assert!((reader_font_phase("unknown") - 0.0).abs() < 1e-6);
+
+        assert_eq!(proxy_mode_phase(ProxyMode::System), 0.0);
+        assert_eq!(proxy_mode_phase(ProxyMode::Manual), 0.5);
+        assert_eq!(proxy_mode_phase(ProxyMode::Direct), 1.0);
     }
 }

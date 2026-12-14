@@ -110,12 +110,16 @@ impl AppView {
         #[cfg(not(feature = "devtools"))]
         let demo_update: Option<update::State> = None;
         let demo_update_active = demo_update.is_some();
-        // 设置弹窗四处分段滑块的初始相位与当前偏好一致（不播动画）。
+        // 设置弹窗与阅读器排版分段滑块的初始相位与当前偏好一致（不播动画）。
         let (seg_theme, seg_space, seg_lh, seg_rw) = ui::settings_modal::settings_seg_phases(
             theme_pref,
             space,
             settings.reader_line_height,
             &settings.reader_width,
+        );
+        let seg_font = ui::settings_modal::reader_font_phase(&settings.reader_font);
+        let seg_proxy = ui::settings_modal::proxy_mode_phase(
+            fullfold_core::net::ProxyMode::from_setting(&settings.proxy_mode),
         );
         let mut app = Self {
             palette,
@@ -231,6 +235,8 @@ impl AppView {
             settings_space_slide: SegSlide::new(seg_space),
             settings_lh_slide: SegSlide::new(seg_lh),
             settings_rw_slide: SegSlide::new(seg_rw),
+            settings_font_slide: SegSlide::new(seg_font),
+            settings_proxy_slide: SegSlide::new(seg_proxy),
             loading: DelayedLoading::new(),
             card_exit: CardExitTracker::new(),
             deferred_query: None,

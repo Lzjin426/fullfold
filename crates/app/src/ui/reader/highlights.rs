@@ -558,6 +558,11 @@ impl AppView {
             return;
         }
         self.settings.reader_font = preset.to_string();
+        self.presentation.settings_font_slide.set(
+            crate::ui::settings_modal::reader_font_phase(preset),
+            cx.reduce_motion(),
+            Instant::now(),
+        );
         self.save_preferences();
         cx.notify();
     }

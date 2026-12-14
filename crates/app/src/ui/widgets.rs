@@ -229,17 +229,30 @@ pub(crate) fn seg_thumb_offset(slide: f32, segments: usize, gap_px: f32) -> (f32
     (k, gap_px * k)
 }
 
-/// 共享滑块的材质形态。
+/// 统一分段控件凹槽外壳：浅灰凹槽 + 细描边 + 内阴影 + `RADIUS_TROUGH(10)` + 2px 内边距与段间距。
+///
+/// 配合 `seg_slide_thumb`（`SegThumbStyle::Tile`）构成全软件唯一瓷片分段滑块语言。
+pub(crate) fn seg_trough_shell(p: &Palette) -> Div {
+    h_flex()
+        .relative()
+        .p(px(2.))
+        .gap(px(2.))
+        .rounded(px(crate::palette::RADIUS_TROUGH))
+        .bg(crate::palette::seg_trough(p))
+        .border_1()
+        .border_color(crate::palette::seg_trough_border(p))
+        .shadow(seg_trough_shadow(p.is_dark))
+}
+
+/// 共享滑块的材质形态（全软件统一为瓷片材质）。
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SegThumbStyle {
-    /// 瓷片（侧栏空间切换、阅读器模式切换）：seg_thumb 底 + 细描边 + 投影。
+    /// 瓷片（侧栏空间切换、阅读器模式与排版、设置页全部分段）：seg_thumb 底 + 细描边 + 投影。
     Tile,
-    /// accent 实底（设置弹窗分段）：纯 accent 填充，白字压上。
-    Accent,
 }
 
 /// 分段槽共享滑块（材质 + 百分比定位）。调用方把它作为**第一个分段**的子层：
-/// 其父分段必须是等宽 `flex_1` 且 `relative`，滑块才按百分比精确覆盖当前选中段；
+/// 其父分段必须是等宽 `flex_1`（或显式同宽）且 `relative`，滑块才按百分比精确覆盖当前选中段；
 /// 也必须先于标签挂载（绘制顺序=树序，排在文字后会把标签盖成水洗色）。
 pub(crate) fn seg_slide_thumb_styled(
     p: &Palette,
@@ -264,7 +277,6 @@ pub(crate) fn seg_slide_thumb_styled(
             .border_1()
             .border_color(crate::palette::seg_thumb_border(p))
             .shadow(seg_thumb_shadow(p.is_dark)),
-        SegThumbStyle::Accent => base.bg(p.accent),
     }
 }
 
