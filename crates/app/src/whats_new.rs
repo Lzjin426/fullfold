@@ -26,6 +26,35 @@ pub const RELEASES_URL: &str = "https://github.com/Lzjin426/fullfold/releases";
 /// `scripts/release_checklist.py` 与 `sh scripts/check.sh` 会自动核对。
 pub const RELEASES: &[Release] = &[
     Release {
+        version: "0.1.0",
+        highlights: &[
+            Highlight {
+                title: "正文原位视频剪藏与播放",
+                detail: "剪藏网页自动在正文原位保留单条或多条视频，阅读时点一下原位极速下载，下完自动开播。",
+            },
+            Highlight {
+                title: "X 与多平台剪藏加固",
+                detail: "修复全站首图白边，X 短推文去重复大标题、长串不再混入评论，离线快照完整保留视频封面。",
+            },
+            Highlight {
+                title: "纯净阅读页内查找",
+                detail: "顶栏新增查找入口（Cmd/Ctrl+F），支持中文输入法与双色高亮跳转，长文定位更顺手。",
+            },
+            Highlight {
+                title: "触控板捏合缩放看图",
+                detail: "空格快看、大图详情与外部仓库图库统一支持双指捏合缩放与拖拽平移，直接快速出原图。",
+            },
+            Highlight {
+                title: "更新断点续传与减负",
+                detail: "自动更新支持断点续传；阅读顶栏与设置页精简瘦身，长库名不再挤压侧栏底部按钮。",
+            },
+            Highlight {
+                title: "Quiet 导出与外部仓库",
+                detail: "支持一键将剪藏正文、配图与四色高亮导出到 Quiet，并在侧栏直接按色板浏览外部仓库图库。",
+            },
+        ],
+    },
+    Release {
         version: "0.0.5",
         highlights: &[
             Highlight {

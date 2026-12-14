@@ -2118,7 +2118,7 @@ dependencies = [
 
 [[package]]
 name = "fullfold-app"
-version = "0.0.5"
+version = "0.1.0"
 dependencies = [
  "async-channel",
  "block2 0.6.2",
@@ -2156,7 +2156,7 @@ dependencies = [
 
 [[package]]
 name = "fullfold-bridge"
-version = "0.0.5"
+version = "0.1.0"
 dependencies = [
  "fullfold-core",
  "getrandom 0.3.4",
@@ -2169,7 +2169,7 @@ dependencies = [
 
 [[package]]
 name = "fullfold-cli"
-version = "0.0.5"
+version = "0.1.0"
 dependencies = [
  "chrono",
  "fullfold-core",
@@ -2180,7 +2180,7 @@ dependencies = [
 
 [[package]]
 name = "fullfold-core"
-version = "0.0.5"
+version = "0.1.0"
 dependencies = [
  "ammonia",
  "chrono",
@@ -2202,7 +2202,7 @@ dependencies = [
 
 [[package]]
 name = "fullfold-web"
-version = "0.0.5"
+version = "0.1.0"
 dependencies = [
  "fullfold-app",
  "wasm-bindgen",

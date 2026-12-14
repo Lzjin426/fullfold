@@ -164,15 +164,16 @@ scripts/      # Self-check gates, real-window smoke, dual-platform packaging (se
 
 ## Recent updates
 
+- **0.1.0** (Dec 14, 2026): in-flow video clipping & playback, X and multi-site clipping hardening, in-reader find, trackpad pinch-to-zoom, and a UI polish pass.
+  - **In-flow video clipping & playback**: clipping a page keeps videos right where they appear in the article (supporting multi-video posts, quotes and long articles) in a cleaner two-tab extension popup; click any video to download fast with live speed progress and auto-play in place, with X / Xiaohongshu / Weibo / Bilibili session support.
+  - **X & multi-site clipping**: eliminates the tall top-image whitespace and generic alt captions across sites; hides duplicate titles on short X posts, stops X threads from pulling in replies, preserves video poster frames in offline snapshots, and improves Zhihu math rendering.
+  - **Find in reader**: added a visible find button and `Cmd/Ctrl+F` bar in clean reader mode with IME composition safety, two-level match highlighting, and responsive narrow-window sizing.
+  - **Trackpad zoom & pan**: Quick Look, detail view, and external-vault image viewing all support smooth trackpad pinch-to-zoom and pan, loading crisp originals directly.
+  - **Resumable updates & UI polish**: auto-update downloads resume after interruption; trimmed the reader toolbar and settings page, fixed long library names crowding the sidebar settings button, and kept one-way Quiet export (with highlights) plus the read-only external-vault gallery.
+  - **Website & live demo**: upgraded the browser demo with a 24-photo curated color gallery, desktop-matched frosted glass sidebar, and aligned toolbar controls.
 - **0.0.5** (Dec 12, 2026): seven-site deep clipping, site icons, broader image formats, and a clipping-quality pass for marketing pages.
-  - **More sites**: Zhihu questions / answers / columns, Weibo posts, Pinterest pins & boards, Sspai, Juejin, CSDN and Feishu docs now clip full text, original images and complete offline snapshots.
-  - **Site icons**: the icon of each clipped site is captured and shown on cards and in the inspector.
-  - **Formats**: inline SVG is rasterized on capture; SVG / TIFF / BMP / ICO originals are stored with PNG derivatives (AVIF / HEIC are rejected with a clear message).
-  - **Long-form scrolling**: the reader reserves exact image space up front, so images never shift text or scroll position while loading.
-  - **Image limit**: up to 500 images per article, with a clear notice when a page exceeds it.
-  - **Clipping quality**: large CSS hero backgrounds are promoted into the article body, image-less articles get their hero back, and promo-page fake-UI mockups and transparent placeholder images no longer leak into the text.
-  - **Inspector & lightbox**: portrait covers display in full, and previews no longer flicker while opening the lightbox or switching items.
-  - **Typography**: a unified type scale across the gallery, inspector and sidebar, with better contrast for secondary text.
+  - Added Zhihu, Weibo, Pinterest, Sspai, Juejin, CSDN and Feishu clipping with site icons, SVG / TIFF / BMP / ICO support, and up to 500 images per article.
+  - Reserved image layout up front to prevent scroll jumps, restored hero images on marketing pages, and unified the app typography scale.
 - **0.0.4** (Dec 11, 2026): auto-update with a sidebar capsule, an in-reader outline rail, card drag ghosts, redesigned Quiet export and extension popups, plus gallery box-selection.
   - The update entry becomes a sidebar capsule: downloads verify, install silently and restart, and failures persist; a Notion-style outline rail tracks your place in long articles.
   - Drag a box to multi-select gallery cards, Unsplash pages store camera metadata, and the extension popup gets a calmer neutral-gray redesign alongside the new Quiet export dialog.
