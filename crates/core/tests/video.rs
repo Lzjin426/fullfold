@@ -15,13 +15,17 @@ use fullfold_core::video::{
 use fullfold_core::{Backend, Filter, Fullfold, ItemKind, ScopeFilter, Sort};
 use image::ImageEncoder;
 
-fn png_data_url() -> String {
+fn png_bytes() -> Vec<u8> {
     let mut bytes = Vec::new();
     let pixels = [200u8, 50, 50, 255];
     image::codecs::png::PngEncoder::new(&mut bytes)
         .write_image(&pixels, 1, 1, image::ExtendedColorType::Rgba8)
         .unwrap();
-    format!("data:image/png;base64,{}", base64(&bytes))
+    bytes
+}
+
+fn png_data_url() -> String {
+    format!("data:image/png;base64,{}", base64(&png_bytes()))
 }
 
 fn base64(data: &[u8]) -> String {
@@ -236,8 +240,12 @@ fn main() {
         println!("{{\"title\":\"fake clip\",\"duration\":10.0,\"thumbnail\":\"https://example.com/t.jpg\",\"webpage_url\":\"{url}\",\"extractor_key\":\"Generic\",\"is_live\":false,\"availability\":\"public\",\"width\":1280,\"height\":720,\"formats\":[{{\"vcodec\":\"avc1\",\"acodec\":\"none\",\"ext\":\"mp4\",\"width\":1280,\"height\":720,\"filesize\":60000,\"has_drm\":false}},{{\"vcodec\":\"none\",\"acodec\":\"mp4a\",\"ext\":\"m4a\",\"filesize\":4000}}]}}");
         return;
     }
-    if url.contains("faildrm") {
+    if url.contains("faildrm") || url.contains("/drm/") {
         eprintln!("ERROR: This video is DRM protected");
+        std::process::exit(1);
+    }
+    if url.contains("/vip/") {
+        eprintln!("ERROR: Join this channel to get access to members-only content");
         std::process::exit(1);
     }
     if url.contains("failnet") {
@@ -264,9 +272,13 @@ fn main() {
         vec![7u8; 65536]
     };
     std::fs::write(&path, data).unwrap();
+    // 模拟 `--write-info-json`：一次冷启动拿齐元数据（真源优先于探测兜底）。
+    let info_path = path.replace(".mp4", ".info.json");
+    let info_json = "{\"duration\": 10.0, \"width\": 1280, \"height\": 720, \"filesize\": 65536}";
+    std::fs::write(&info_path, info_json).unwrap();
     // 模拟 yt-dlp 应用 --progress-template 后的真实输出：类型前缀被吞、哨兵保留。
-    println!("FULLFOLD_PROG 32768 NA NA");
-    println!("FULLFOLD_PROG 65536 65536 65536");
+    println!("FULLFOLD_PROG 32768 NA NA 2048.0");
+    println!("FULLFOLD_PROG 65536 65536 65536 3000.5");
 }
 "#;
 
@@ -287,10 +299,12 @@ fn main() {
     if !args.iter().any(|a| a == "-y") {
         if av1 {
             eprintln!("Input #0, matroska,webm, from '{}':", input);
+            eprintln!("  Duration: 00:00:10.00, start: 0.000000, bitrate: 100 kb/s");
             eprintln!("  Stream #0:0: Video: av1 (libdav1d), yuv420p, 640x360, 25 fps");
             eprintln!("  Stream #0:1: Audio: opus, 48000 Hz, stereo");
         } else {
             eprintln!("Input #0, mov,mp4,m4a,3gp,3g2,mj2, from '{}':", input);
+            eprintln!("  Duration: 00:00:10.00, start: 0.000000, bitrate: 1200 kb/s");
             eprintln!("  Stream #0:0[0x1](und): Video: h264 (High) (avc1 / 0x31637661), yuv420p, 1280x720, 30 fps");
             eprintln!("  Stream #0:1[0x2](und): Audio: aac (LC) (mp4a / 0x6134706d), 48000 Hz, stereo");
         }
@@ -300,8 +314,9 @@ fn main() {
     let Some(output) = args.last() else { std::process::exit(2) };
     let transcode = args.iter().any(|a| a == "libx264");
     if transcode && data.starts_with(b"AV1-BAD") {
-        // 模拟转码失败：产物仍是 AV1，必须被最终校验拦下。
-        std::fs::write(output, b"AV1-BAD-TRANSCODE-FAILED").unwrap();
+        // 模拟转码失败：ffmpeg 非零退出，条目必须保持不可播放。
+        eprintln!("ERROR: cannot transcode this stream");
+        std::process::exit(1);
     } else if transcode {
         std::fs::write(output, b"H264-AAC-FIXED").unwrap();
     } else {
@@ -353,10 +368,10 @@ fn video_download_upgrades_entry_to_playable() {
 
     // 事件流覆盖两个阶段与真实进度。
     assert!(events.iter().any(|event| matches!(event, VideoDownloadEvent::Phase(VideoPhase::Downloading))));
-    assert!(events.iter().any(|event| matches!(event, VideoDownloadEvent::Phase(VideoPhase::Remuxing))));
+    assert!(events.iter().any(|event| matches!(event, VideoDownloadEvent::Phase(VideoPhase::Finalizing))));
     assert!(events.iter().any(|event| matches!(
         event,
-        VideoDownloadEvent::Progress { downloaded: 65_536, total: Some(65_536) }
+        VideoDownloadEvent::Progress { downloaded: 65_536, total: Some(65_536), .. }
     )));
 
     // item.json 原地升级。
@@ -421,7 +436,7 @@ fn video_download_transcodes_av1_source_to_h264_aac() {
     assert!(backend.video_state(&outcome.id).unwrap().ready);
     assert!(events
         .iter()
-        .any(|event| matches!(event, VideoDownloadEvent::Phase(VideoPhase::Remuxing))));
+        .any(|event| matches!(event, VideoDownloadEvent::Phase(VideoPhase::Finalizing))));
 }
 
 #[test]
@@ -443,8 +458,8 @@ fn video_download_fails_and_stays_not_ready_when_transcode_is_non_compliant() {
         )
         .unwrap_err();
     assert!(
-        matches!(error, VideoError::Other(ref message) if message.contains("编码校验失败")),
-        "转码后仍不合规必须明确失败：{error}"
+        matches!(error, VideoError::Other(ref message) if message.contains("转码失败")),
+        "转码失败必须明确报错：{error}"
     );
     let files = item_files_dir(&backend, &outcome.id);
     assert!(!files.join("original.mp4").exists(), "不得留下可播放文件");
@@ -586,7 +601,7 @@ fn article_video_keeps_markdown_and_upgrades_without_changing_article_identity()
         source: CaptureSource { url: "https://example.com/post".into(), title: "文章".into(), ..Default::default() },
         article: Some(CaptureArticle { markdown: "# 标题\n\n正文".into(), text: "正文".into(), ..Default::default() }),
         images: vec![CaptureImage { url: png_data_url(), role: "cover".into(), ..Default::default() }],
-        video: Some(AttachedVideoPayload { page_url: "https://example.com/post".into(), media_url: Some("https://example.com/movie".into()), platform: Some("generic".into()), duration_ms: Some(12000), ..Default::default() }),
+        video: Some(AttachedVideoPayload { page_url: "https://example.com/post".into(), media_url: None, platform: Some("generic".into()), duration_ms: Some(12000), ..Default::default() }),
         ..Default::default()
     };
     let report = backend.save_capture(&payload, &mut |_| {}).unwrap();
@@ -682,12 +697,12 @@ fn direct_media_link_downloads_without_ytdlp_and_reports_real_bytes() {
     assert_eq!(summary.bytes, media.len() as u64);
     assert_eq!(summary.duration_ms, 8_000, "直链路径沿用剪藏时抓到的时长");
     assert!(
-        events.iter().any(|event| matches!(event, VideoDownloadEvent::Progress { downloaded, total }
+        events.iter().any(|event| matches!(event, VideoDownloadEvent::Progress { downloaded, total, .. }
             if *downloaded == media.len() as u64 && *total == Some(media.len() as u64))),
         "必须按真实响应字节汇报进度：{events:?}"
     );
     assert!(events.iter().any(|event| matches!(event, VideoDownloadEvent::Phase(VideoPhase::Downloading))));
-    assert!(events.iter().any(|event| matches!(event, VideoDownloadEvent::Phase(VideoPhase::Remuxing))));
+    assert!(events.iter().any(|event| matches!(event, VideoDownloadEvent::Phase(VideoPhase::Finalizing))));
 
     let files = item_files_dir(&backend, &id);
     assert_eq!(fs::read(files.join("original.mp4")).unwrap(), media);
@@ -724,7 +739,7 @@ fn known_platform_direct_failure_falls_back_to_ytdlp() {
     assert_eq!(summary.bytes, 65_536);
     assert!(backend.video_state(&id).unwrap().ready);
     assert!(
-        events.iter().any(|event| matches!(event, VideoDownloadEvent::Phase(VideoPhase::Remuxing))),
+        events.iter().any(|event| matches!(event, VideoDownloadEvent::Phase(VideoPhase::Finalizing))),
         "回退后同样要走封装校验：{events:?}"
     );
 }
@@ -733,7 +748,11 @@ fn known_platform_direct_failure_falls_back_to_ytdlp() {
 fn direct_media_auth_failure_maps_to_login_required_and_stays_retryable() {
     let tmp = tempfile::tempdir().unwrap();
     let backend = Fullfold::open(&tmp.path().join("library")).unwrap();
-    let tools = fake_tools();
+    // 没有 yt-dlp 兜底时，直链 403 的分类才会直接呈现给用户。
+    let tools = VideoToolset {
+        yt_dlp: tmp.path().join("missing-yt-dlp"),
+        ffmpeg: fake_tools().ffmpeg.clone(),
+    };
     let (addr, server) = spawn_fixed_http(403, "text/plain", Vec::new());
     let url = format!("{addr}/clip.mp4");
 
@@ -755,4 +774,197 @@ fn direct_media_auth_failure_maps_to_login_required_and_stays_retryable() {
 
     // 失败后条目原地保留、可重试：没有播放文件、卡片不消失。
     assert!(!backend.video_state(&id).unwrap().ready);
+}
+
+
+/// 工单 #78 §2：多视频文章入库——截帧与借道 images[] 的 http 封面分别落盘，
+/// 正文 `<video data-ff-id>` 的 poster 改成相对路径，文章自己的封面不被覆盖。
+#[test]
+fn multi_video_article_persists_posters_and_rewrites_markdown() {
+    use fullfold_core::{
+        AttachedVideoPayload, CaptureArticle, CaptureImage, CaptureKind, CapturePayload,
+        CaptureSource,
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let backend = Fullfold::open(tmp.path().join("library")).unwrap();
+
+    // 第二个视频的封面由浏览器借道 images[] 抓取：只服务一个连接，
+    // 若 core 二次下载会失败，从而证明复用了已抓到的字节。
+    let (addr, server) = spawn_fixed_http(200, "image/png", png_bytes());
+    let borrowed_poster = format!("{addr}/borrowed.png");
+    let markdown = "# 多视频\n\n<video data-ff-id=\"v1\" src=\"https://example.com/a.mp4\" controls></video>\n\
+<video data-ff-id=\"v2\" src=\"https://example.com/b.mp4\" poster=\"https://example.com/remote.jpg\"></video>\n";
+    let payload = CapturePayload {
+        kind: CaptureKind::Article,
+        source: CaptureSource {
+            url: "https://x.com/alice/status/1".into(),
+            title: "多视频文章".into(),
+            ..Default::default()
+        },
+        article: Some(CaptureArticle {
+            markdown: markdown.into(),
+            text: "多视频".into(),
+            ..Default::default()
+        }),
+        images: vec![
+            // 文章自己的配图封面：绝不能被视频封面覆盖。
+            CaptureImage {
+                url: png_data_url(),
+                role: "cover".into(),
+                ..Default::default()
+            },
+            // 视频 2 的封面借道浏览器抓取（正文没有 ![]() 引用它）。
+            CaptureImage {
+                url: borrowed_poster.clone(),
+                role: "poster".into(),
+                ..Default::default()
+            },
+        ],
+        videos: vec![
+            AttachedVideoPayload {
+                id: Some("v1".into()),
+                page_url: "https://x.com/alice/status/2".into(),
+                media_url: Some("https://video.twimg.com/a.mp4".into()),
+                poster_data_base64: Some(png_data_url()),
+                platform: Some("x".into()),
+                duration_ms: Some(3_000),
+                width: Some(720),
+                height: Some(1280),
+                ..Default::default()
+            },
+            AttachedVideoPayload {
+                id: Some("v2".into()),
+                page_url: "https://x.com/alice/status/3".into(),
+                poster: Some(borrowed_poster.clone()),
+                platform: Some("x".into()),
+                is_gif: true,
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    let report = backend.save_capture(&payload, &mut |_| {}).unwrap();
+    server.join().unwrap();
+    let id = &report.items[0];
+    let item = backend.item(id).unwrap();
+    assert_eq!(item.videos.len(), 2, "两条视频都要落进 item.videos");
+    assert_eq!(item.videos[0].id, "v1");
+    assert_eq!(item.videos[1].id, "v2");
+    assert_eq!(item.videos[0].poster.as_deref(), Some("files/videos/v1.png"));
+    assert_eq!(item.videos[1].poster.as_deref(), Some("files/videos/v2.png"));
+    assert_eq!(item.videos[0].duration_ms, 3_000);
+    assert_eq!((item.videos[0].width, item.videos[0].height), (720, 1280));
+    assert!(item.videos[1].is_gif);
+    assert_eq!(item.platform.as_deref(), Some("x"));
+    assert_eq!(item.duration_ms, 3_000, "兼容字段同步首条视频时长");
+
+    // 文章配图封面优先：视频封面只落在 files/videos/，不得改写 item.cover。
+    let cover = item.cover.clone().expect("payload 有 cover");
+    assert!(cover.starts_with("files/cover."), "文章封面保持自己的配图：{cover}");
+    let dir = backend.article(id).unwrap().markdown_path.parent().unwrap().parent().unwrap().to_path_buf();
+    assert!(dir.join(&cover).is_file());
+    assert!(dir.join("files/videos/v1.png").is_file());
+    assert!(dir.join("files/videos/v2.png").is_file());
+    assert!(
+        !dir.join("files/inline").exists(),
+        "视频专属封面不得残留 files/inline 冗余文件"
+    );
+
+    let content = fs::read_to_string(dir.join("files/content.md")).unwrap();
+    assert!(content.contains("poster=\"files/videos/v1.png\""), "{content}");
+    assert!(content.contains("poster=\"files/videos/v2.png\""), "{content}");
+    assert!(!content.contains("https://example.com/remote.jpg"), "{content}");
+    assert!(content.contains("data-ff-id=\"v1\""), "标签结构必须保留：{content}");
+    assert!(backend.video_state(id).unwrap().ready == false);
+}
+
+/// 工单 #78 §2：旧条目零迁移——没有 `videos` 数组时自动合成 `v0`。
+#[test]
+fn legacy_items_synthesize_v0_effective_videos() {
+    let tmp = tempfile::tempdir().unwrap();
+    let backend = Fullfold::open(tmp.path().join("library")).unwrap();
+    let outcome = backend
+        .save_video_clipping(&sample_request("https://x.com/example/status/legacy"))
+        .unwrap();
+    let id = outcome.id.clone();
+    let dir = item_files_dir(&backend, &id).parent().unwrap().to_path_buf();
+
+    // 模拟旧版 item.json：删掉 videos 数组（旧版本没有该字段）。
+    let item_path = dir.join("item.json");
+    let mut json: serde_json::Value =
+        serde_json::from_slice(&fs::read(&item_path).unwrap()).unwrap();
+    json.as_object_mut().unwrap().remove("videos");
+    fs::write(&item_path, serde_json::to_vec_pretty(&json).unwrap()).unwrap();
+
+    let item = backend.item(&id).unwrap();
+    assert!(item.videos.is_empty(), "磁盘上确实没有 videos");
+    let videos = item.effective_videos();
+    assert_eq!(videos.len(), 1);
+    assert_eq!(videos[0].id, "v0", "旧条目自动合成 v0");
+    assert_eq!(videos[0].page_url, "https://x.com/example/status/legacy");
+    assert_eq!(videos[0].platform, "x");
+    assert_eq!(videos[0].poster.as_deref(), Some("files/poster.png"));
+    assert_eq!(videos[0].duration_ms, 12_500);
+    assert!(backend.video_state(&id).unwrap().ready == false);
+
+    // 下载仍沿用 files/original.mp4 兼容槽，并回填单槽字段。
+    let cancel = AtomicBool::new(false);
+    backend
+        .download_video(&id, fake_tools(), &VideoDownloadOptions::default(), &cancel, &mut |_| {})
+        .unwrap();
+    let files = item_files_dir(&backend, &id);
+    assert!(files.join("original.mp4").is_file(), "旧条目继续用兼容槽");
+    assert!(!files.join("videos/v0.mp4").exists());
+    let item = backend.item(&id).unwrap();
+    assert_eq!(item.video_file.as_deref(), Some("files/original.mp4"));
+    assert_eq!(item.duration_ms, 10_000);
+
+    // 旧文章（带 video.json、无 videos 数组）同样合成 v0。
+    use fullfold_core::{
+        AttachedVideoPayload, CaptureArticle, CaptureKind, CapturePayload, CaptureSource,
+    };
+    let article = CapturePayload {
+        kind: CaptureKind::Article,
+        source: CaptureSource {
+            url: "https://example.com/legacy-article".into(),
+            title: "旧带视频文章".into(),
+            ..Default::default()
+        },
+        article: Some(CaptureArticle {
+            markdown: "# 旧文章\n\n正文".into(),
+            text: "正文".into(),
+            ..Default::default()
+        }),
+        video: Some(AttachedVideoPayload {
+            page_url: "https://example.com/legacy-article".into(),
+            platform: Some("generic".into()),
+            duration_ms: Some(9_000),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let report = backend.save_capture(&article, &mut |_| {}).unwrap();
+    let article_id = report.items[0].clone();
+    let article_dir = backend
+        .article(&article_id)
+        .unwrap()
+        .markdown_path
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    assert!(article_dir.join("video.json").is_file());
+    let article_json = article_dir.join("item.json");
+    let mut json: serde_json::Value =
+        serde_json::from_slice(&fs::read(&article_json).unwrap()).unwrap();
+    json.as_object_mut().unwrap().remove("videos");
+    fs::write(&article_json, serde_json::to_vec_pretty(&json).unwrap()).unwrap();
+    let old_article = backend.item(&article_id).unwrap();
+    assert!(old_article.videos.is_empty());
+    let videos = old_article.effective_videos();
+    assert_eq!(videos.len(), 1);
+    assert_eq!(videos[0].id, "v0");
+    assert_eq!(videos[0].page_url, "https://example.com/legacy-article");
+    assert_eq!(videos[0].duration_ms, 9_000);
 }

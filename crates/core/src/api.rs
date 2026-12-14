@@ -344,6 +344,64 @@ pub struct ItemSummary {
     pub site_icon: Option<PathBuf>,
 }
 
+/// 单条视频上限：一条剪藏最多携带 24 个视频（多图/多推文帖子）。
+pub const MAX_ATTACHED_VIDEOS: usize = 24;
+/// 视频封面 base64 原串上限（约 512 KiB 图片编码后的长度）。
+pub const MAX_VIDEO_POSTER_DATA_CHARS: usize = 720 * 1024;
+/// 视频封面解码后的字节上限。
+pub const MAX_VIDEO_POSTER_BYTES: usize = 512 * 1024;
+
+/// 条目内的一条视频（多视频条目的最小单元）。
+///
+/// 真相源是 `item.json` 的 `videos` 数组；旧条目没有该字段时由
+/// [`Item::effective_videos`] 按单槽字段自动合成 `v0`，零迁移兼容。
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct ItemVideo {
+    /// 条目内稳定 ID：`v1`、`v2`…；旧条目自动合成 `v0`。
+    pub id: String,
+    /// 该视频原页（X 长串可精确到子推文 status URL）。
+    pub page_url: String,
+    /// 可选直链（支持无后缀直链，如 GitHub user-attachments）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_url: Option<String>,
+    /// 平台标识：`x` / `weibo` / `xiaohongshu` / `bilibili` / `generic`。
+    #[serde(default)]
+    pub platform: String,
+    /// 视频专属本地封面（如 `files/videos/v1.jpg`），与 `item.cover` 彻底解耦。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub poster: Option<String>,
+    /// 已下载的本地视频（如 `files/videos/v1.mp4`）；旧条目为 `files/original.mp4`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    /// 时长（毫秒）。
+    #[serde(default)]
+    pub duration_ms: u64,
+    /// 视频宽；未知为 0。
+    #[serde(default)]
+    pub width: u32,
+    /// 视频高；未知为 0。
+    #[serde(default)]
+    pub height: u32,
+    /// 已下载文件的字节数；未下载为 0。
+    #[serde(default)]
+    pub bytes: u64,
+    /// 站点元数据给出的预计体积（字节）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_bytes: Option<u64>,
+    /// 是否为 GIF 转视频（X 的 `tweet_video` 等）。
+    #[serde(default)]
+    pub is_gif: bool,
+}
+
+/// 视频 ID 合法性：1–32 个 ASCII 字母 / 数字 / `_` / `-`（用于本地路径片段）。
+pub fn valid_video_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 32
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+}
+
 /// 文章内联图片的本地文件与像素尺寸；阅读器用它预留版位，避免图片解码后跳页。
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct InlineImage {
@@ -406,6 +464,12 @@ pub struct Item {
     pub duration_ms: u64,
     /// 视频预计文件体积（站点元数据，字节）；未知或非视频为 `None`。
     pub expected_bytes: Option<u64>,
+    /// 视频剪藏来源平台（`x` / `weibo` / `xiaohongshu` 等）；非视频为 `None`。
+    pub platform: Option<String>,
+    /// 旧单槽播放文件相对路径（如 `files/original.mp4`）；新条目以下方 `videos` 为准。
+    pub video_file: Option<String>,
+    /// 条目内全部视频；旧条目为空，用 [`Item::effective_videos`] 取兼容视图。
+    pub videos: Vec<ItemVideo>,
     /// 文章封面相对路径，例如 `files/cover.jpg`；视频为封面帧。
     pub cover: Option<String>,
     /// 文章内联图片的本地路径与像素尺寸，供阅读器预留版位。
@@ -429,6 +493,32 @@ pub struct Item {
     pub deleted_at: Option<i64>,
     /// 与本地 Quiet 文档的关联；未关联为 `None`。
     pub quiet_doc: Option<QuietDoc>,
+}
+
+impl Item {
+    /// 统一视频视图：新条目直接返回 `videos`；旧单槽条目自动合成 `v0`。
+    pub fn effective_videos(&self) -> Vec<ItemVideo> {
+        if !self.videos.is_empty() {
+            return self.videos.clone();
+        }
+        if self.kind != ItemKind::Video && self.platform.is_none() && self.video_file.is_none() {
+            return Vec::new();
+        }
+        vec![ItemVideo {
+            id: "v0".to_string(),
+            page_url: self.source_url.clone().unwrap_or_default(),
+            media_url: None,
+            platform: self.platform.clone().unwrap_or_default(),
+            poster: self.cover.clone(),
+            file: self.video_file.clone(),
+            duration_ms: self.duration_ms,
+            width: self.width,
+            height: self.height,
+            bytes: self.bytes,
+            expected_bytes: self.expected_bytes,
+            is_gif: false,
+        }]
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -694,23 +784,50 @@ pub enum CaptureKind {
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 /// 网页中随文章保存的视频元数据，不包含视频文件。
 pub struct AttachedVideoPayload {
-    /// 视频所在网页。
+    /// 条目内稳定 ID（`v1`、`v2`…）；旧载荷缺省，由捕获侧补齐。
+    #[serde(default)]
+    pub id: Option<String>,
+    /// 视频所在网页（X 长串可精确到子推文 status URL）。
     pub page_url: String,
-    /// 页面中可直接访问的视频地址。
+    /// 页面中可直接访问的视频地址（允许无后缀直链）。
     #[serde(default)]
     pub media_url: Option<String>,
     /// 视频封面地址。
     #[serde(default)]
     pub poster: Option<String>,
+    /// 浏览器 canvas 截帧：`data:image/...;base64,...` 或裸 base64（单张解码上限 512 KiB）。
+    #[serde(default)]
+    pub poster_data_base64: Option<String>,
     /// 来源平台。
     #[serde(default)]
     pub platform: Option<String>,
     /// 时长（毫秒）。
     #[serde(default)]
     pub duration_ms: Option<u64>,
+    /// 视频宽。
+    #[serde(default)]
+    pub width: Option<u32>,
+    /// 视频高。
+    #[serde(default)]
+    pub height: Option<u32>,
     /// 预估视频字节数。
     #[serde(default)]
     pub expected_bytes: Option<u64>,
+    /// 是否为 GIF 转视频。
+    #[serde(default)]
+    pub is_gif: bool,
+}
+
+impl AttachedVideoPayload {
+    /// 该载荷在条目内的视频 ID：显式给出且合法时用它，否则按序号补 `v1`、`v2`…
+    pub fn normalized_id(&self, index: usize) -> String {
+        self.id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| valid_video_id(id))
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| format!("v{}", index + 1))
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -726,6 +843,8 @@ pub struct CapturePayload {
     pub article: Option<CaptureArticle>,
     /// 文章附带的视频信息；旧载荷默认为无。
     pub video: Option<AttachedVideoPayload>,
+    /// 多视频载荷（新首选）；非空时以它为准，旧单槽 `video` 仅在为空时兜底。
+    pub videos: Vec<AttachedVideoPayload>,
     /// 可选：剪藏时顺手打上的标签。
     pub tags: Vec<String>,
     /// 可选：剪藏时顺手归入的文件夹 ID。
@@ -736,6 +855,35 @@ pub struct CapturePayload {
     pub site_icon: Option<String>,
     /// 强制重抓：命中重复时仍按本次载荷补齐缺失图片/快照，并更新分类标签。
     pub refresh: bool,
+}
+
+impl CapturePayload {
+    /// 归一化后的视频清单：`videos` 优先，空时把旧单槽 `video` 当作 `v1`。
+    ///
+    /// ID 去重（保留首个）、上限 [`MAX_ATTACHED_VIDEOS`]、缺失 ID 按序号补 `v1`、`v2`…
+    pub fn effective_videos(&self) -> Vec<AttachedVideoPayload> {
+        let source: Vec<&AttachedVideoPayload> = if self.videos.is_empty() {
+            self.video.iter().collect()
+        } else {
+            self.videos.iter().collect()
+        };
+        let mut out: Vec<AttachedVideoPayload> = Vec::new();
+        let mut seen: Vec<String> = Vec::new();
+        for (index, payload) in source.into_iter().enumerate() {
+            if out.len() >= MAX_ATTACHED_VIDEOS {
+                break;
+            }
+            let id = payload.normalized_id(index);
+            if seen.contains(&id) {
+                continue;
+            }
+            seen.push(id.clone());
+            let mut payload = payload.clone();
+            payload.id = Some(id);
+            out.push(payload);
+        }
+        out
+    }
 }
 
 /// 捕获结果。
@@ -973,7 +1121,7 @@ pub trait Backend {
     }
 
     /// 开发版测试样例：播种（清单齐全时零写入）。仅开发版构建存在。
-    #[cfg(fullfold_dev_edition)]
+    #[cfg(all(fullfold_dev_edition, not(target_family = "wasm")))]
     fn dev_samples_seed(
         &self,
         ffmpeg: Option<&std::path::Path>,
@@ -982,12 +1130,12 @@ pub trait Backend {
         Err(CoreError::Unsupported("当前后端不支持开发样例种子".to_string()))
     }
     /// 开发版测试样例：按清单精确清理。仅开发版构建存在。
-    #[cfg(fullfold_dev_edition)]
+    #[cfg(all(fullfold_dev_edition, not(target_family = "wasm")))]
     fn dev_samples_reset(&self) -> Result<usize> {
         Err(CoreError::Unsupported("当前后端不支持开发样例种子".to_string()))
     }
     /// 开发版测试样例：读取清单（状态展示用）。仅开发版构建存在。
-    #[cfg(fullfold_dev_edition)]
+    #[cfg(all(fullfold_dev_edition, not(target_family = "wasm")))]
     fn dev_samples_manifest(&self) -> Option<crate::dev_samples::DevSamplesManifest> {
         None
     }
@@ -999,6 +1147,7 @@ pub trait Backend {
     ) -> Result<CaptureReport>;
     /// 秒存视频剪藏：只写封面与元数据，绝不触发视频下载。
     /// 同来源 URL 已有视频条目时不重复入库，返回其 ID（`duplicate = true`）。
+    #[cfg(not(target_family = "wasm"))]
     fn save_video_clipping(
         &self,
         request: &crate::video::VideoClippingRequest,
@@ -1009,6 +1158,7 @@ pub trait Backend {
         ))
     }
     /// 手动下载单条视频（需要已安装引擎），完成后原地升级为可离线播放。
+    #[cfg(not(target_family = "wasm"))]
     fn download_video(
         &self,
         id: &ItemId,
@@ -1022,7 +1172,24 @@ pub trait Backend {
             "当前后端不支持视频下载".to_string(),
         ))
     }
+    /// 按条目内视频 ID 下载（多视频条目）；默认后端不支持，由核心库实现。
+    #[cfg(not(target_family = "wasm"))]
+    fn download_video_at(
+        &self,
+        id: &ItemId,
+        video_id: &str,
+        tools: &crate::video::VideoToolset,
+        options: &crate::video::VideoDownloadOptions,
+        cancel: &std::sync::atomic::AtomicBool,
+        progress: &mut dyn FnMut(crate::video::VideoDownloadEvent),
+    ) -> std::result::Result<crate::video::VideoDownloadSummary, crate::video::VideoError> {
+        let _ = (id, video_id, tools, options, cancel, progress);
+        Err(crate::video::VideoError::Unsupported(
+            "当前后端不支持视频下载".to_string(),
+        ))
+    }
     /// 读取视频剪藏的可播放状态所需信息（长度 / 尺寸 / 已下载字节）。
+    #[cfg(not(target_family = "wasm"))]
     fn video_state(&self, id: &ItemId) -> Result<crate::video::VideoState> {
         let _ = id;
         Err(CoreError::Unsupported("当前后端不支持视频".to_string()))

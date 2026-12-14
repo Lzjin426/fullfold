@@ -163,6 +163,7 @@ impl Worker {
                 id,
                 cancel,
                 cookie,
+                cookies,
                 force,
             } => match &self.backend {
                 Some(b) => {
@@ -181,6 +182,7 @@ impl Worker {
                                     })?;
                                 let options = fullfold_core::video::VideoDownloadOptions {
                                     cookie_header: cookie,
+                                    cookies,
                                     force,
                                 };
                                 let mut last_sent = 0u64;
@@ -191,15 +193,19 @@ impl Worker {
                                             VideoDownloadEvent, VideoPhase,
                                         };
                                         let (phase, downloaded, total) = match event {
+                                            VideoDownloadEvent::Phase(VideoPhase::Resolving) => {
+                                                ("resolve", last_sent, None)
+                                            }
                                             VideoDownloadEvent::Phase(VideoPhase::Downloading) => {
                                                 ("download", last_sent, None)
                                             }
-                                            VideoDownloadEvent::Phase(VideoPhase::Remuxing) => {
-                                                ("remux", last_sent, None)
+                                            VideoDownloadEvent::Phase(VideoPhase::Finalizing) => {
+                                                ("finalize", last_sent, None)
                                             }
                                             VideoDownloadEvent::Progress {
                                                 downloaded,
                                                 total,
+                                                ..
                                             } => ("download", downloaded, total),
                                             VideoDownloadEvent::Retry { .. } => {
                                                 ("retry", last_sent, None)

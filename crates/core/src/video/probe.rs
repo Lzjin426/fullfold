@@ -46,8 +46,11 @@ pub fn probe_url(
     if let Some(proxy) = crate::net::ytdlp_proxy() {
         command.args(["--proxy", &proxy]);
     }
-    if let Some(cookie) = cookie_header.map(str::trim).filter(|value| !value.is_empty()) {
-        command.args(["--add-header", &format!("Cookie: {cookie}")]);
+    // 登录态只以 0600 临时 cookies.txt 交给 yt-dlp，禁止 --add-header 泄露到命令行。
+    let cookie_file = super::cookies::TempCookieFile::create(&[], cookie_header, Some(url))
+        .map_err(|error| VideoError::Other(format!("创建临时 cookies 文件失败：{error}")))?;
+    if let Some(path) = cookie_file.as_ref().and_then(super::cookies::TempCookieFile::path) {
+        command.arg("--cookies").arg(path);
     }
     command.arg(url);
     let output = command
@@ -244,17 +247,29 @@ fn platform_from_extractor(key: &str) -> String {
 }
 
 /// 把 yt-dlp 的报错归入可重试 / 不可重试类别。
+///
+/// 只从 `ERROR:` 开头的行里识别错误类型：`WARNING: ... cookies ...` 之类的提示
+/// 不代表需要登录，混进来会把普通网络错误误报成 `LoginRequired`。
 pub(crate) fn classify_stderr(stderr: &str) -> VideoError {
-    let lower = stderr.to_ascii_lowercase();
-    let first_line = stderr
+    let error_lines: Vec<&str> = stderr
         .lines()
-        .find(|line| {
-            let line = line.trim();
-            !line.is_empty() && !line.starts_with("[debug]") && !line.starts_with("WARNING:")
+        .map(str::trim)
+        .filter(|line| line.starts_with("ERROR:"))
+        .collect();
+    let lower = error_lines.join("\n").to_ascii_lowercase();
+    let first_line = error_lines
+        .first()
+        .map(|line| line.trim_start_matches("ERROR:").trim().to_string())
+        .or_else(|| {
+            stderr
+                .lines()
+                .map(str::trim)
+                .find(|line| {
+                    !line.is_empty() && !line.starts_with("[debug]") && !line.starts_with("WARNING:")
+                })
+                .map(ToOwned::to_owned)
         })
-        .unwrap_or("yt-dlp 执行失败")
-        .trim()
-        .to_string();
+        .unwrap_or_else(|| "yt-dlp 执行失败".to_string());
     let snippet = || {
         let mut text = first_line.clone();
         if text.len() > 200 {
@@ -294,8 +309,11 @@ pub(crate) fn classify_stderr(stderr: &str) -> VideoError {
         || lower.contains("no such format")
         || lower.contains("is not a valid url")
         || lower.contains("http error 410")
+        || lower.contains("does not pass filter")
+        || lower.contains("is_live")
+        || lower.contains("is_upcoming")
     {
-        // 410 Gone 是永久失效，重试没有意义。
+        // 410 Gone 是永久失效；match-filter 拒绝代表直播 / 未开播，重试没有意义。
         VideoError::Unsupported(snippet())
     } else if lower.contains("timed out")
         || lower.contains("timeout")
@@ -429,5 +447,32 @@ mod tests {
             classify_stderr("ERROR: something odd"),
             VideoError::Other(_)
         ));
+    }
+
+    #[test]
+    fn warning_lines_about_cookies_do_not_force_login_required() {
+        // 回归：yt-dlp 常见 `WARNING: ... cookies ...` 提示；旧实现把整段 stderr
+        // 一起小写匹配，普通网络错误会被误报成需要登录。
+        let stderr = "\
+WARNING: [x] Falling back on generic information extractor; cookies may be needed
+[debug] Command-line config: ['--cookies', '/tmp/x']
+ERROR: Unable to download video data: HTTP Error 503";
+        assert!(
+            matches!(classify_stderr(stderr), VideoError::Network(_)),
+            "仅有 WARNING 提到 cookies 时仍应按网络错误处理：{:?}",
+            classify_stderr(stderr)
+        );
+
+        // 真正的登录错误（ERROR 行里提到 cookies）仍要识别。
+        let login = "WARNING: some noise\nERROR: Sign in to confirm you're not a bot. Use --cookies";
+        assert!(matches!(classify_stderr(login), VideoError::LoginRequired(_)));
+
+        // match-filter 拒绝直播 / 未开播：不可重试。
+        let live = "ERROR: [generic] Skipping: does not pass filter (!is_live & !is_upcoming)";
+        assert!(matches!(classify_stderr(live), VideoError::Unsupported(_)));
+
+        // 只有 WARNING 时不做类型猜测，避免误报。
+        let only_warning = "WARNING: cookies are recommended for this site";
+        assert!(matches!(classify_stderr(only_warning), VideoError::Other(_)));
     }
 }

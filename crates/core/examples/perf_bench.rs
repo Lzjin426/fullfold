@@ -595,6 +595,7 @@ fn ingest_bench(backend: &Fullfold, images: usize) -> serde_json::Value {
     let markdown = big_markdown(1000 * 1024, 900_001);
     let payload = CapturePayload {
         video: None,
+        videos: Vec::new(),
         refresh: false,
         kind: CaptureKind::Article,
         source: CaptureSource {
@@ -1188,6 +1189,7 @@ fn trash_bench(dir: &Path, images: usize, articles: usize) -> serde_json::Value 
         let (markdown, _, excerpt) = build_article(&mut rng, 40 * 1024, 700_000 + i);
         let payload = CapturePayload {
             video: None,
+            videos: Vec::new(),
             refresh: false,
             kind: CaptureKind::Article,
             source: CaptureSource {

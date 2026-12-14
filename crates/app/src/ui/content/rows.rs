@@ -312,8 +312,10 @@ impl AppView {
                     // 下载中：百分比胶囊，点击取消（不打开卡片）。
                     let label = if cancelling {
                         "取消中".to_string()
-                    } else if phase == "remux" {
-                        "转码".to_string()
+                    } else if phase == "resolve" {
+                        "解析地址…".to_string()
+                    } else if phase == "finalize" || phase == "remux" {
+                        "整理中".to_string()
                     } else if phase == "retry" {
                         "重试中…".to_string()
                     } else {

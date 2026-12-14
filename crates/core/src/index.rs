@@ -513,6 +513,9 @@ impl Index {
             .as_deref()
             .map(|c| !c.trim().is_empty())
             .unwrap_or(false) as i64;
+        let video_file = effective_video_file(item);
+        let duration_ms = effective_duration_ms(item) as i64;
+        let platform = effective_platform(item);
         let tx = self.conn.unchecked_transaction()?;
         tx.execute(
             "UPDATE items SET title=?2, note=?3, ext=?4, width=?5, height=?6, bytes=?7,
@@ -547,10 +550,10 @@ impl Index {
                 item.read as i64,
                 item.highlights.len() as i64,
                 has_cover,
-                item.duration_ms as i64,
+                duration_ms,
                 item.site_icon,
-                item.platform,
-                item.video_file,
+                platform,
+                video_file,
                 item.sha256.to_lowercase(),
                 item.quiet_doc.as_ref().map(|q| q.path.as_str()).unwrap_or(""),
                 item.expected_bytes.unwrap_or(0) as i64,
@@ -1224,6 +1227,53 @@ impl Index {
     }
 }
 
+/// 列表摘要的播放文件：新条目读 `videos[]`，旧条目回退单槽 `video_file`。
+fn effective_video_file(item: &ItemJson) -> Option<String> {
+    item.video_file
+        .as_deref()
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+        .map(ToOwned::to_owned)
+        .or_else(|| {
+            item.videos.iter().find_map(|video| {
+                video
+                    .file
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|path| !path.is_empty())
+                    .map(ToOwned::to_owned)
+            })
+        })
+}
+
+/// 列表摘要的视频时长：新条目读 `videos[]`，旧条目回退单槽 `duration_ms`。
+fn effective_duration_ms(item: &ItemJson) -> u64 {
+    if item.duration_ms > 0 {
+        return item.duration_ms;
+    }
+    item.videos
+        .iter()
+        .map(|video| video.duration_ms)
+        .find(|duration| *duration > 0)
+        .unwrap_or(0)
+}
+
+/// 列表摘要的平台：新条目读 `videos[]`，旧条目回退单槽 `platform`。
+fn effective_platform(item: &ItemJson) -> Option<String> {
+    item.platform
+        .as_deref()
+        .map(str::trim)
+        .filter(|platform| !platform.is_empty())
+        .map(ToOwned::to_owned)
+        .or_else(|| {
+            item.videos
+                .iter()
+                .map(|video| video.platform.trim())
+                .find(|platform| !platform.is_empty())
+                .map(ToOwned::to_owned)
+        })
+}
+
 /// 网格/面板摘要的统一取列顺序，与 `summary_from_row` 一一对应。
 const SUMMARY_COLUMNS: &str = "i.id, i.title, i.kind, i.ext, i.width, i.height, i.bytes, i.added_at,
     i.favorite, i.palette, i.source_url, i.author, i.excerpt,
@@ -1375,6 +1425,9 @@ impl<'a> ItemInserter<'a> {
             .as_deref()
             .map(|c| !c.trim().is_empty())
             .unwrap_or(false) as i64;
+        let video_file = effective_video_file(item);
+        let duration_ms = effective_duration_ms(item) as i64;
+        let platform = effective_platform(item);
 
         self.conn
             .execute("DELETE FROM items WHERE id=?1", params![item.id])?;
@@ -1415,10 +1468,10 @@ impl<'a> ItemInserter<'a> {
                 palette,
                 search,
                 truncate_text(article_text),
-                item.duration_ms as i64,
+                duration_ms,
                 item.site_icon,
-                item.platform,
-                item.video_file,
+                platform,
+                video_file,
                 item.quiet_doc.as_ref().map(|q| q.path.as_str()).unwrap_or(""),
                 item.expected_bytes.unwrap_or(0) as i64,
             ],

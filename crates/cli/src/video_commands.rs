@@ -190,20 +190,26 @@ pub fn video_download(backend: &Fullfold, json: bool, rest: Rest) -> Result<()> 
     let tools = require_toolset(&engines, true)?;
     let options = VideoDownloadOptions {
         cookie_header: cookie,
+        cookies: Vec::new(),
         force: false,
     };
     let cancel = std::sync::atomic::AtomicBool::new(false);
     let mut logged_step = 0u64;
     let summary = backend
         .download_video(&id, &tools, &options, &cancel, &mut |event| match event {
+            VideoDownloadEvent::Phase(VideoPhase::Resolving) => {
+                if !json {
+                    eprintln!("解析视频地址…");
+                }
+            }
             VideoDownloadEvent::Phase(VideoPhase::Downloading) => {
                 if !json {
                     eprintln!("开始下载…");
                 }
             }
-            VideoDownloadEvent::Phase(VideoPhase::Remuxing) => {
+            VideoDownloadEvent::Phase(VideoPhase::Finalizing) => {
                 if !json {
-                    eprintln!("封装 / 转码中（ffmpeg remux faststart）…");
+                    eprintln!("整理视频（必要时转码）…");
                 }
             }
             VideoDownloadEvent::Retry { attempt, reason } => {
@@ -211,7 +217,9 @@ pub fn video_download(backend: &Fullfold, json: bool, rest: Rest) -> Result<()> 
                     eprintln!("  {reason}，开始第 {attempt} 次尝试（.part 续传）");
                 }
             }
-            VideoDownloadEvent::Progress { downloaded, total } => {
+            VideoDownloadEvent::Progress {
+                downloaded, total, ..
+            } => {
                 let percent = total
                     .filter(|total| *total > 0)
                     .map(|total| downloaded.saturating_mul(100) / total);
@@ -234,6 +242,7 @@ pub fn video_download(backend: &Fullfold, json: bool, rest: Rest) -> Result<()> 
     if json {
         let payload = json!({
             "ok": true,
+            "video_id": summary.video_id,
             "already_ready": summary.already_ready,
             "bytes": summary.bytes,
             "sha256": summary.sha256,
@@ -253,7 +262,9 @@ pub fn video_download(backend: &Fullfold, json: bool, rest: Rest) -> Result<()> 
             summary.width,
             summary.height
         );
-        println!("  sha256：{}", summary.sha256);
+        if !summary.sha256.is_empty() {
+            println!("  sha256：{}", summary.sha256);
+        }
     }
     Ok(())
 }

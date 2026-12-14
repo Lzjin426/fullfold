@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::api::{
-    CoreError, Folder, FolderId, Highlight, InlineImage, Item, ItemId, ItemKind, ItemStatus, Result,
-    ScopeFilter,
+    CoreError, Folder, FolderId, Highlight, InlineImage, Item, ItemId, ItemKind, ItemStatus,
+    ItemVideo, Result, ScopeFilter,
 };
 use crate::util::{atomic_write_json, ms_to_rfc3339, new_id, normalize_tags, rfc3339_to_ms};
 
@@ -74,6 +74,9 @@ pub(crate) struct ItemJson {
     /// 视频播放文件相对路径（如 `files/original.mp4`）；下载完成后写入。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub video_file: Option<String>,
+    /// 条目内全部视频；旧条目缺省为空，读取时由 [`effective_videos`] 合成兼容视图。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub videos: Vec<ItemVideo>,
     #[serde(default)]
     pub cover: Option<String>,
     /// 文章内联图片的本地路径与像素尺寸；旧条目没有该字段时按空表读取。
@@ -321,6 +324,9 @@ impl ItemJson {
             reading_min: self.reading_min,
             duration_ms: self.duration_ms,
             expected_bytes: self.expected_bytes,
+            platform: self.platform.clone(),
+            video_file: self.video_file.clone(),
+            videos: self.videos.clone(),
             cover: self.cover.clone(),
             inline_images: self.inline_images.iter().map(ItemInlineImage::to_api).collect(),
             site_icon: self.site_icon.clone(),
@@ -365,6 +371,36 @@ fn dedupe(mut values: Vec<String>) -> Vec<String> {
     let mut seen = std::collections::BTreeSet::new();
     values.retain(|value| seen.insert(value.clone()));
     values
+}
+
+/// 统一视频视图（磁盘真源版）：`videos` 优先；旧单槽条目自动合成 `v0`。
+///
+/// `video_json_present` 表示条目目录里是否存在历史 `video.json`（旧带视频文章的判据）。
+pub(crate) fn effective_videos(item: &ItemJson, video_json_present: bool) -> Vec<ItemVideo> {
+    if !item.videos.is_empty() {
+        return item.videos.clone();
+    }
+    if item.kind != ItemKind::Video
+        && item.platform.is_none()
+        && item.video_file.is_none()
+        && !video_json_present
+    {
+        return Vec::new();
+    }
+    vec![ItemVideo {
+        id: "v0".to_string(),
+        page_url: item.source_url.clone().unwrap_or_default(),
+        media_url: item.media_url.clone(),
+        platform: item.platform.clone().unwrap_or_default(),
+        poster: item.cover.clone(),
+        file: item.video_file.clone(),
+        duration_ms: item.duration_ms,
+        width: item.width,
+        height: item.height,
+        bytes: item.bytes,
+        expected_bytes: item.expected_bytes,
+        is_gif: false,
+    }]
 }
 
 /// 从磁盘读取并解析 `item.json`。

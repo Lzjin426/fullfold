@@ -792,6 +792,18 @@ impl Backend for Fullfold {
         self.download_video_file(id, tools, options, cancel, progress)
     }
 
+    fn download_video_at(
+        &self,
+        id: &ItemId,
+        video_id: &str,
+        tools: &crate::video::VideoToolset,
+        options: &crate::video::VideoDownloadOptions,
+        cancel: &std::sync::atomic::AtomicBool,
+        progress: &mut dyn FnMut(crate::video::VideoDownloadEvent),
+    ) -> std::result::Result<crate::video::VideoDownloadSummary, crate::video::VideoError> {
+        self.download_item_video(id, video_id, tools, options, cancel, progress)
+    }
+
     fn video_state(&self, id: &ItemId) -> Result<crate::video::VideoState> {
         self.video_state_of(id)
     }
@@ -1646,6 +1658,7 @@ impl Fullfold {
             media_url: None,
             expected_bytes: None,
             video_file: None,
+            videos: Vec::new(),
             cover: None,
             inline_images: Vec::new(),
             site_icon: None,
@@ -1816,6 +1829,7 @@ impl Fullfold {
             media_url: None,
             expected_bytes: None,
             video_file: None,
+            videos: Vec::new(),
             cover: None,
             inline_images: Vec::new(),
             site_icon: None,
@@ -1875,7 +1889,12 @@ impl Fullfold {
         let tags = normalize_tags(&payload.tags);
         let folders = self.valid_capture_folders(&payload.folders)?;
         let note = payload.note.trim();
-        if tags.is_empty() && folders.is_empty() && note.is_empty() && payload.video.is_none() {
+        if tags.is_empty()
+            && folders.is_empty()
+            && note.is_empty()
+            && payload.video.is_none()
+            && payload.videos.is_empty()
+        {
             return Ok(());
         }
         let located = self.locate(id)?;
@@ -1884,7 +1903,7 @@ impl Fullfold {
         }
         let mut item = read_item_json(&located.dir)?;
         let mut changed = false;
-        changed |= payload.video.is_some();
+        changed |= payload.video.is_some() || !payload.videos.is_empty();
         for tag in tags {
             if !item.tags.contains(&tag) {
                 item.tags.push(tag);
@@ -1910,9 +1929,7 @@ impl Fullfold {
         }
         let _guard = self.write_guard()?;
         let was_dirty = self.mark_dirty()?;
-        if let Some(video) = &payload.video {
-            attach_video_metadata(&located.dir, &mut item, video)?;
-        }
+        attach_video_metadata(&located.dir, &mut item, &payload.effective_videos())?;
         write_item_json(&located.dir, &item)?;
         self.db()?.update_fields(&item, false)?;
         self.finish_mutation(was_dirty)?;
@@ -1951,6 +1968,14 @@ impl Fullfold {
         let mut inline_images: Vec<crate::model::ItemInlineImage> = Vec::new();
         let mut inline_data_count = 0usize;
         let mut dropped_images: HashSet<String> = HashSet::new();
+        let video_payloads = payload.effective_videos();
+        let poster_urls: HashSet<String> = video_payloads
+            .iter()
+            .filter_map(|video| video.poster.as_deref())
+            .map(|poster| poster.trim().to_string())
+            .filter(|poster| !poster.is_empty())
+            .collect();
+        let mut poster_bytes: HashMap<String, capture::DownloadedImage> = HashMap::new();
         for (idx, image) in payload.images.iter().enumerate() {
             let key = capture_image_key(idx, image);
             let outcome = resolved
@@ -1981,6 +2006,16 @@ impl Fullfold {
                             continue;
                         }
                         inline_data_count += 1;
+                    }
+                    // 视频专属封面借道浏览器取字节：正文没以图片语法引用时不留冗余文件。
+                    let poster_url = image.url.trim();
+                    if poster_urls.contains(poster_url) {
+                        poster_bytes.insert(poster_url.to_string(), downloaded.clone());
+                        if !image.role.eq_ignore_ascii_case("cover")
+                            && !markdown_references_image(&article.markdown, poster_url)
+                        {
+                            continue;
+                        }
                     }
                     let is_cover = image.role.eq_ignore_ascii_case("cover") && cover.is_none();
                     let (relative, display_w, display_h, payload_bytes) = match &downloaded.render {
@@ -2015,9 +2050,9 @@ impl Fullfold {
                         atomic_write(&path, payload_bytes)?;
                     }
                     add_capture_mapping(&mut mapping, source_url, &image.url, &relative);
-                    if relative.starts_with("files/inline/")
-                        && !inline_images.iter().any(|saved| saved.path == relative)
-                    {
+                    // 凡是落盘并进入 mapping 的图片都有真实宽高：首图去重后落成
+                    // `files/cover.*`，同样必须写入尺寸表，否则阅读器会给它留巨型白边。
+                    if !inline_images.iter().any(|saved| saved.path == relative) {
                         inline_images.push(crate::model::ItemInlineImage {
                             path: relative.clone(),
                             width: display_w,
@@ -2035,6 +2070,14 @@ impl Fullfold {
 
         let rewritten = article::rewrite_markdown_urls(&article.markdown, &mapping);
         let rewritten = article::strip_markdown_image_urls(&rewritten, &dropped_images);
+        let prepared = prepare_videos(
+            &located.dir,
+            &video_payloads,
+            source_url,
+            &poster_bytes,
+            &rewritten,
+        )?;
+        let rewritten = prepared.markdown.clone();
         atomic_write(&files.join("content.md"), rewritten.as_bytes())?;
         if !article.html.trim().is_empty() {
             let raw = article.html.clone();
@@ -2080,6 +2123,15 @@ impl Fullfold {
             item.width = width;
             item.height = height;
             item.palette = palette;
+        } else if item.cover.is_none()
+            && let Some(poster) = &prepared.first_poster
+        {
+            // 文章本身没有配图封面：用第 1 个视频封面补列表卡片，视频封面仍独立。
+            let (relative, width, height, palette) = poster_as_cover(&located.dir, poster)?;
+            item.cover = Some(relative);
+            item.width = width;
+            item.height = height;
+            item.palette = palette;
         }
         item.failed_images = report
             .failed
@@ -2105,8 +2157,51 @@ impl Fullfold {
         if let Some(published) = clean_option(payload.source.published_at.as_deref()) {
             item.published_at = Some(published);
         }
-        if let Some(video) = &payload.video {
-            attach_video_metadata(&located.dir, &mut item, video)?;
+        let mut videos = prepared.videos;
+        for video in &mut videos {
+            if let Some(existing) = item.videos.iter().find(|existing| existing.id == video.id) {
+                // 强制重抓不能丢掉已下载的播放文件。
+                if video.file.is_none() {
+                    video.file = existing.file.clone();
+                }
+                if video.bytes == 0 {
+                    video.bytes = existing.bytes;
+                }
+                if video.duration_ms == 0 {
+                    video.duration_ms = existing.duration_ms;
+                }
+                if video.width == 0 {
+                    video.width = existing.width;
+                }
+                if video.height == 0 {
+                    video.height = existing.height;
+                }
+                if video.poster.is_none() {
+                    video.poster = existing.poster.clone();
+                }
+            }
+        }
+        if !videos.is_empty() {
+            let first = &videos[0];
+            if item
+                .platform
+                .as_deref()
+                .map(str::trim)
+                .filter(|platform| !platform.is_empty())
+                .is_none()
+            {
+                item.platform = Some(first.platform.clone()).filter(|p| !p.trim().is_empty());
+            }
+            if item.media_url.is_none() {
+                item.media_url = first.media_url.clone();
+            }
+            if item.duration_ms == 0 && first.duration_ms > 0 {
+                item.duration_ms = first.duration_ms;
+            }
+            if item.expected_bytes.is_none() {
+                item.expected_bytes = first.expected_bytes;
+            }
+            item.videos = videos;
         }
         // 调用方 save_capture 已持有写锁：这里不能再取一次（同进程互斥锁会死锁）。
         let was_dirty = self.mark_dirty()?;
@@ -2209,6 +2304,14 @@ impl Fullfold {
             let mut inline_data_count = 0usize;
             // 全透明占位图：不落盘、不进映射，正文里的引用也要删掉，避免留下空框。
             let mut dropped_images: HashSet<String> = HashSet::new();
+            let video_payloads = payload.effective_videos();
+            let poster_urls: HashSet<String> = video_payloads
+                .iter()
+                .filter_map(|video| video.poster.as_deref())
+                .map(|poster| poster.trim().to_string())
+                .filter(|poster| !poster.is_empty())
+                .collect();
+            let mut poster_bytes: HashMap<String, capture::DownloadedImage> = HashMap::new();
             for (idx, image) in payload.images.iter().enumerate() {
                 let key = capture_image_key(idx, image);
                 let outcome = resolved
@@ -2244,6 +2347,16 @@ impl Fullfold {
                                 continue;
                             }
                             inline_data_count += 1;
+                        }
+                        // 视频专属封面借道浏览器取字节：正文没以图片语法引用时不留冗余文件。
+                        let poster_url = image.url.trim();
+                        if poster_urls.contains(poster_url) {
+                            poster_bytes.insert(poster_url.to_string(), downloaded.clone());
+                            if !image.role.eq_ignore_ascii_case("cover")
+                                && !markdown_references_image(&article_for_closure.markdown, poster_url)
+                            {
+                                continue;
+                            }
                         }
                         let is_cover = image.role.eq_ignore_ascii_case("cover") && cover.is_none();
                         let (relative, display_w, display_h) = match &downloaded.render {
@@ -2292,9 +2405,9 @@ impl Fullfold {
                             atomic_write(&path, bytes)?;
                         }
                         add_capture_mapping(&mut mapping, source_url, &image.url, &relative);
-                        if relative.starts_with("files/inline/")
-                            && !inline_images.iter().any(|saved| saved.path == relative)
-                        {
+                        // 凡是落盘并进入 mapping 的图片都有真实宽高：首图去重后落成
+                        // `files/cover.*`，同样必须写入尺寸表，否则阅读器会给它留巨型白边。
+                        if !inline_images.iter().any(|saved| saved.path == relative) {
                             inline_images.push(crate::model::ItemInlineImage {
                                 path: relative.clone(),
                                 width: display_w,
@@ -2319,6 +2432,14 @@ impl Fullfold {
             let rewritten = article::rewrite_markdown_urls(&article_for_closure.markdown, &mapping);
             // 被拒的全透明占位图没有本地映射，对应的正文图片引用直接删除。
             let rewritten = article::strip_markdown_image_urls(&rewritten, &dropped_images);
+            let prepared = prepare_videos(
+                &staging,
+                &video_payloads,
+                source_url,
+                &poster_bytes,
+                &rewritten,
+            )?;
+            let rewritten = prepared.markdown.clone();
             // 来源没有正文 HTML（提取失败、旧版扩展或平台未生成快照）时，
             // 不再把 Markdown 临时转成的替身页冒充网页快照，直接不落盘 snapshot.html，
             // 桌面端会自动只呈现「纯净阅读」。带完整 HTML 的网页照常落盘，行为不变。
@@ -2353,7 +2474,15 @@ impl Fullfold {
                 Some((relative, width, height, palette)) => {
                     (*width, *height, palette.clone(), Some(relative.clone()))
                 }
-                None => (0, 0, Vec::new(), None),
+                None => match &prepared.first_poster {
+                    // 文章本身没有配图封面：用第 1 个视频封面补列表卡片，视频封面仍独立。
+                    Some(poster) => {
+                        let (relative, width, height, palette) =
+                            poster_as_cover(&staging, poster)?;
+                        (width, height, palette, Some(relative))
+                    }
+                    None => (0, 0, Vec::new(), None),
+                },
             };
             // 内联 data 图的超限跳过只留在捕获报告里，不当成「外链图片未本地化」。
             let failed_images: Vec<String> = report
@@ -2363,7 +2492,7 @@ impl Fullfold {
                 .filter(|url| !url.starts_with("data:"))
                 .collect();
 
-            let mut item = ItemJson {
+            let item = ItemJson {
                 schema_version: crate::model::ITEM_SCHEMA_VERSION,
                 id: id.clone(),
                 title: title.clone(),
@@ -2387,11 +2516,26 @@ impl Fullfold {
                 published_at: clean_option(payload.source.published_at.as_deref()),
                 excerpt,
                 reading_min,
-                duration_ms: 0,
-                platform: None,
-                media_url: None,
-                expected_bytes: None,
+                duration_ms: prepared
+                    .videos
+                    .first()
+                    .map(|video| video.duration_ms)
+                    .unwrap_or(0),
+                platform: prepared
+                    .videos
+                    .first()
+                    .map(|video| video.platform.clone())
+                    .filter(|platform| !platform.trim().is_empty()),
+                media_url: prepared
+                    .videos
+                    .first()
+                    .and_then(|video| video.media_url.clone()),
+                expected_bytes: prepared
+                    .videos
+                    .first()
+                    .and_then(|video| video.expected_bytes),
                 video_file: None,
+                videos: prepared.videos,
                 cover: cover_rel,
                 inline_images,
                 site_icon,
@@ -2406,9 +2550,6 @@ impl Fullfold {
                 quiet_doc: None,
             };
 
-            if let Some(video) = &payload.video {
-                attach_video_metadata(&staging, &mut item, video)?;
-            }
             atomic_write(
                 &staging.join("files").join("content.md"),
                 rewritten.as_bytes(),
@@ -2457,15 +2598,252 @@ impl Fullfold {
     }
 }
 
-fn attach_video_metadata(dir: &Path, item: &mut ItemJson, video: &crate::api::AttachedVideoPayload) -> Result<()> {
-    crate::util::atomic_write_json(&dir.join("video.json"), video)?;
-    item.platform = Some(video.platform.clone().filter(|s| !s.trim().is_empty())
-        .or_else(|| crate::video::detect_platform(&video.page_url))
-        .unwrap_or_else(|| "generic".to_string()));
-    item.media_url = video.media_url.clone();
-    if let Some(duration) = video.duration_ms { item.duration_ms = duration; }
-    if video.expected_bytes.is_some() { item.expected_bytes = video.expected_bytes; }
+/// 视频专属封面的落盘结果。
+struct VideoPoster {
+    relative: String,
+    width: u32,
+    height: u32,
+    palette: Vec<String>,
+}
+
+/// 视频载荷处理结果：本地封面、`ItemVideo` 列表与重写后的正文。
+struct PreparedVideos {
+    videos: Vec<crate::api::ItemVideo>,
+    first_poster: Option<VideoPoster>,
+    markdown: String,
+}
+
+/// 解码 canvas 截帧 base64（`data:image/...;base64,` 或裸串）；超限或非图片返回 `None`。
+fn decode_video_poster_data(raw: &str) -> Option<capture::DownloadedImage> {
+    let raw = raw.trim();
+    if raw.is_empty() || raw.len() > crate::api::MAX_VIDEO_POSTER_DATA_CHARS {
+        return None;
+    }
+    let decoded = capture::decode_inline_base64(raw).ok()?;
+    (decoded.bytes.len() <= crate::api::MAX_VIDEO_POSTER_BYTES && !decoded.fully_transparent)
+        .then_some(decoded)
+}
+
+/// 按优先级取视频封面：canvas 截帧 → 本次 `images[]` 借道抓到的字节 → 直连下载。
+fn resolve_video_poster(
+    payload: &crate::api::AttachedVideoPayload,
+    source_url: &str,
+    poster_bytes: &HashMap<String, capture::DownloadedImage>,
+) -> Option<capture::DownloadedImage> {
+    if let Some(image) = payload
+        .poster_data_base64
+        .as_deref()
+        .and_then(decode_video_poster_data)
+    {
+        return Some(image);
+    }
+    let poster_url = payload
+        .poster
+        .as_deref()
+        .map(str::trim)
+        .filter(|url| !url.is_empty())?;
+    if let Some(image) = poster_bytes.get(poster_url) {
+        return Some(image.clone());
+    }
+    let normalized = article::normalize_url(Some(poster_url));
+    if let Some(image) = poster_bytes.get(&normalized) {
+        return Some(image.clone());
+    }
+    // 只有公网 http(s) 才允许直连下载（SSRF 防线）；失败不影响入库。
+    if !crate::net::is_public_http_url(poster_url) {
+        return None;
+    }
+    let referer = capture::effective_referer(poster_url, Some(source_url));
+    capture::download_image(poster_url, referer.as_deref()).ok()
+}
+
+/// 把视频封面写进 `files/videos/<vid>.<ext>`，并把正文里的 `<video>` poster 改成本地路径。
+fn prepare_videos(
+    dir: &Path,
+    payloads: &[crate::api::AttachedVideoPayload],
+    source_url: &str,
+    poster_bytes: &HashMap<String, capture::DownloadedImage>,
+    markdown: &str,
+) -> Result<PreparedVideos> {
+    let mut videos = Vec::new();
+    let mut first_poster: Option<VideoPoster> = None;
+    let mut markdown = markdown.to_string();
+    for (index, payload) in payloads.iter().enumerate() {
+        let id = payload.normalized_id(index);
+        let page_url = {
+            let page = payload.page_url.trim();
+            if page.is_empty() { source_url } else { page }
+        }
+        .to_string();
+        let poster = resolve_video_poster(payload, source_url, poster_bytes).map(|image| {
+            let (relative, bytes, width, height) = match &image.render {
+                Some(render) => (
+                    format!("files/videos/{id}.png"),
+                    render.png.as_slice(),
+                    render.width,
+                    render.height,
+                ),
+                None => (
+                    format!("files/videos/{id}.{}", image.ext),
+                    image.bytes.as_slice(),
+                    image.width,
+                    image.height,
+                ),
+            };
+            (VideoPoster { relative, width, height, palette: image.palette.clone() }, bytes.to_vec())
+        });
+        let poster = match poster {
+            Some((poster, bytes)) => {
+                let path = dir.join(&poster.relative);
+                if !path.is_file() {
+                    if let Some(parent) = path.parent() {
+                        fs::create_dir_all(parent)?;
+                    }
+                    atomic_write(&path, &bytes)?;
+                }
+                markdown = article::rewrite_video_poster(&markdown, &id, &poster.relative);
+                Some(poster)
+            }
+            None => None,
+        };
+        let platform = payload
+            .platform
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(ToOwned::to_owned)
+            .or_else(|| crate::video::detect_platform(&page_url))
+            .unwrap_or_else(|| "generic".to_string());
+        let width = payload.width.filter(|value| *value > 0).unwrap_or_else(|| poster.as_ref().map(|p| p.width).unwrap_or(0));
+        let height = payload.height.filter(|value| *value > 0).unwrap_or_else(|| poster.as_ref().map(|p| p.height).unwrap_or(0));
+        if first_poster.is_none()
+            && let Some(poster) = &poster
+        {
+            first_poster = Some(VideoPoster {
+                relative: poster.relative.clone(),
+                width: poster.width,
+                height: poster.height,
+                palette: poster.palette.clone(),
+            });
+        }
+        videos.push(crate::api::ItemVideo {
+            id,
+            page_url,
+            media_url: payload.media_url.clone(),
+            platform,
+            poster: poster.as_ref().map(|p| p.relative.clone()),
+            file: None,
+            duration_ms: payload.duration_ms.unwrap_or(0),
+            width,
+            height,
+            bytes: 0,
+            expected_bytes: payload.expected_bytes,
+            is_gif: payload.is_gif,
+        });
+    }
+    // 旧版本仍读 video.json：保留首条视频的原始载荷。
+    if let Some(first) = payloads.first() {
+        crate::util::atomic_write_json(&dir.join("video.json"), first)?;
+    }
+    Ok(PreparedVideos {
+        videos,
+        first_poster,
+        markdown,
+    })
+}
+
+/// 文章无配图封面时，把第 1 个视频的封面复制一份到 `files/cover.<ext>` 供列表卡片。
+fn poster_as_cover(dir: &Path, poster: &VideoPoster) -> Result<(String, u32, u32, Vec<String>)> {
+    let ext = poster
+        .relative
+        .rsplit_once('.')
+        .map(|(_, ext)| ext)
+        .filter(|ext| !ext.is_empty())
+        .unwrap_or("jpg");
+    let relative = format!("files/cover.{ext}");
+    let source = dir.join(&poster.relative);
+    let target = dir.join(&relative);
+    if !target.is_file() {
+        let bytes = fs::read(&source)?;
+        atomic_write(&target, &bytes)?;
+    }
+    Ok((relative, poster.width, poster.height, poster.palette.clone()))
+}
+
+/// 重复剪藏（非强制重抓）时只补视频元数据；不联网、不重抓封面。
+fn attach_video_metadata(
+    dir: &Path,
+    item: &mut ItemJson,
+    payloads: &[crate::api::AttachedVideoPayload],
+) -> Result<()> {
+    if payloads.is_empty() {
+        return Ok(());
+    }
+    crate::util::atomic_write_json(&dir.join("video.json"), &payloads[0])?;
+    let first = &payloads[0];
+    if item
+        .platform
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .is_none()
+    {
+        item.platform = Some(
+            first
+                .platform
+                .clone()
+                .filter(|value| !value.trim().is_empty())
+                .or_else(|| crate::video::detect_platform(&first.page_url))
+                .unwrap_or_else(|| "generic".to_string()),
+        );
+    }
+    if item.media_url.is_none() {
+        item.media_url = first.media_url.clone();
+    }
+    if item.duration_ms == 0
+        && let Some(duration) = first.duration_ms
+    {
+        item.duration_ms = duration;
+    }
+    if item.expected_bytes.is_none() && first.expected_bytes.is_some() {
+        item.expected_bytes = first.expected_bytes;
+    }
+    if item.videos.is_empty() {
+        item.videos = payloads
+            .iter()
+            .enumerate()
+            .map(|(index, payload)| crate::api::ItemVideo {
+                id: payload.normalized_id(index),
+                page_url: payload.page_url.trim().to_string(),
+                media_url: payload.media_url.clone(),
+                platform: payload
+                    .platform
+                    .clone()
+                    .unwrap_or_else(|| "generic".to_string()),
+                poster: None,
+                file: None,
+                duration_ms: payload.duration_ms.unwrap_or(0),
+                width: payload.width.unwrap_or(0),
+                height: payload.height.unwrap_or(0),
+                bytes: 0,
+                expected_bytes: payload.expected_bytes,
+                is_gif: payload.is_gif,
+            })
+            .collect();
+    }
     Ok(())
+}
+
+/// 正文是否以 Markdown 图片语法引用了该 URL（原样或规范化后全等）。
+fn markdown_references_image(markdown: &str, url: &str) -> bool {
+    if url.is_empty() {
+        return false;
+    }
+    if markdown.contains(url) {
+        return true;
+    }
+    let normalized = article::normalize_url(Some(url));
+    !normalized.is_empty() && markdown.contains(&normalized)
 }
 
 fn valid_folder_name(name: &str) -> Result<String> {

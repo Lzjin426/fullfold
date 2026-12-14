@@ -1,18 +1,21 @@
-//! yt-dlp 下载（优先 avc1 + mp4a）+ 编码校验（必要时转码）+ ffmpeg remux faststart。
+//! 视频下载：单进程 yt-dlp（含 `--write-info-json`）或直链流式 GET，
+//! 一次冷启动拿齐文件与元数据；最多一次轻量编码探测，能直放就零转码落盘。
 //!
 //! 产出先落在条目目录的临时工作区（`.video-dl/`），成功后由调用方原子改名进
-//! `files/original.mp4`；下载途中可取消，失败会清理临时文件。
-//! 网络类失败按指数退避重试（默认共 3 次尝试，2s / 4s），yt-dlp 会续用 `.part`
-//! 继续下载；DRM / 会员 / 410 等不可重试错误立即失败。
+//! `files/`；下载途中高频轮询取消旗标，取消时立刻杀进程并清理临时文件。
+//! 网络类失败按指数退避重试（默认共 3 次尝试，2s / 4s），yt-dlp 续用 `.part`；
+//! DRM / 会员 / 410 等不可重试错误立即失败。
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
+use super::cookies::{StructuredCookie, TempCookieFile};
 use super::probe::classify_stderr;
 use super::{VideoError, VideoToolset};
 
@@ -25,8 +28,14 @@ pub(crate) const FORMAT_SELECTOR: &str = "bv*[vcodec^=avc1][ext=mp4]+ba[acodec^=
 /// 导致进度恒为 `0 B`。现在前缀写进模板正文，解析侧按哨兵定位。
 pub(crate) const PROGRESS_MARKER: &str = "FULLFOLD_PROG";
 
-/// yt-dlp 进度模板：`downloaded guestimate total` 三个数字（不可用时输出 `NA`）。
-pub(crate) const PROGRESS_TEMPLATE: &str = "download:FULLFOLD_PROG %(progress.downloaded_bytes)s %(progress.total_bytes_estimate)s %(progress.total_bytes)s";
+/// yt-dlp 进度模板：`downloaded total_estimate total speed` 四个数字（不可用时 `NA`）。
+pub(crate) const PROGRESS_TEMPLATE: &str = "download:FULLFOLD_PROG %(progress.downloaded_bytes)s %(progress.total_bytes_estimate)s %(progress.total_bytes)s %(progress.speed)s";
+
+/// `--match-filter`：单次解析内直接拒绝直播 / 未开播，省掉一次 `-J` 探测冷启动。
+pub(crate) const MATCH_FILTER: &str = "!is_live & !is_upcoming";
+
+/// yt-dlp 合并阶段的 faststart 参数（避免下载后再跑一次 ffmpeg 复制）。
+const MERGER_ARGS: &str = "Merger+ffmpeg:-movflags +faststart";
 
 /// 下载失败重试策略：总计 `attempts` 次尝试，第 n 次失败后按 `backoff[n-1]` 等待。
 #[derive(Debug, Clone)]
@@ -48,19 +57,31 @@ impl Default for DownloadRetry {
     }
 }
 
-/// 下载阶段。
+impl DownloadRetry {
+    /// 直链失败会回退 yt-dlp，重试交给兜底链路，这里只做一次轻量重试。
+    fn direct() -> Self {
+        Self {
+            attempts: 2,
+            backoff: vec![Duration::from_secs(1)],
+        }
+    }
+}
+
+/// 下载阶段（四阶段进度的后三个阶段；`Resolving` 由调用方在启动时立即上报）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VideoPhase {
-    /// yt-dlp 下载与合流。
+    /// 解析视频地址 / 探测可用性。
+    Resolving,
+    /// 下载与合流。
     Downloading,
-    /// ffmpeg 封装 / 转码（remux faststart 或编码修正）。
-    Remuxing,
+    /// 整理视频：编码探测，必要时转码并落盘。
+    Finalizing,
 }
 
 /// 下载阶段事件。
 #[derive(Debug, Clone)]
 pub enum VideoDownloadEvent {
-    /// 进入新阶段（下载 / 封装转码）。
+    /// 进入新阶段。
     Phase(VideoPhase),
     /// 下载进度。
     Progress {
@@ -68,6 +89,8 @@ pub enum VideoDownloadEvent {
         downloaded: u64,
         /// 总字节；未知为 `None`。
         total: Option<u64>,
+        /// 实时速度（字节/秒）；刚开始或无法计算时为 `None`。
+        speed_bps: Option<u64>,
     },
     /// 网络类失败，等待后进入第 `attempt` 次尝试（`.part` 续传）。
     Retry {
@@ -78,63 +101,185 @@ pub enum VideoDownloadEvent {
     },
 }
 
-/// 产出文件（已完成 remux、位于工作区）。
-pub(crate) struct DownloadedFile {
-    /// remux 后的 mp4 路径。
+impl VideoDownloadEvent {
+    /// 进度事件的便捷构造（无速度）。
+    fn progress(downloaded: u64, total: Option<u64>) -> Self {
+        Self::Progress {
+            downloaded,
+            total,
+            speed_bps: None,
+        }
+    }
+}
+
+/// 下载得到的媒体元数据（来自 yt-dlp `--write-info-json` 或编码探测）。
+#[derive(Debug, Clone, Default)]
+pub(crate) struct MediaInfo {
+    /// 时长（毫秒）。
+    pub duration_ms: u64,
+    /// 宽。
+    pub width: u32,
+    /// 高。
+    pub height: u32,
+    /// 文件字节（信息源给出时）。
+    pub bytes: Option<u64>,
+    /// 是否来自 yt-dlp 的 `--write-info-json`（真源元数据优先于探测兜底）。
+    pub from_info_json: bool,
+}
+
+impl MediaInfo {
+    fn merge_missing(&mut self, other: &MediaInfo) {
+        if self.duration_ms == 0 {
+            self.duration_ms = other.duration_ms;
+        }
+        if self.width == 0 {
+            self.width = other.width;
+        }
+        if self.height == 0 {
+            self.height = other.height;
+        }
+        if self.bytes.is_none() {
+            self.bytes = other.bytes;
+        }
+    }
+}
+
+/// 下载产物（已完成编码校验，位于工作区）。
+pub(crate) struct DownloadedMedia {
+    /// 可直接播放的文件路径（mp4 系）。
     pub path: PathBuf,
+    /// 解析到的元数据。
+    pub info: MediaInfo,
 }
 
-/// 下载并 remux 一条视频；`workdir` 由调用方创建与清理。
-pub(crate) fn download_media(
+/// 统一下载入口：`media_url` 存在就先走直链（无后缀也认），失败回退 yt-dlp 解析原页。
+pub(crate) fn download_media_auto(
     tools: &VideoToolset,
-    target_url: &str,
+    page_url: &str,
+    media_url: Option<&str>,
+    cookies: &[StructuredCookie],
+    legacy_cookie_header: Option<&str>,
     workdir: &Path,
-    cookie_header: Option<&str>,
     cancel: &AtomicBool,
     on_progress: &mut dyn FnMut(VideoDownloadEvent),
-) -> Result<DownloadedFile, VideoError> {
-    download_media_with(
-        tools,
-        target_url,
-        workdir,
-        cookie_header,
-        cancel,
-        on_progress,
-        &DownloadRetry::default(),
-        &mut std::thread::sleep,
-    )
-}
-
-/// 可注入重试策略与等待函数的下载实现（测试用假时钟与本地 mock 服务器）。
-pub(crate) fn download_media_with(
-    tools: &VideoToolset,
-    target_url: &str,
-    workdir: &Path,
-    cookie_header: Option<&str>,
-    cancel: &AtomicBool,
-    on_progress: &mut dyn FnMut(VideoDownloadEvent),
-    retry: &DownloadRetry,
     sleeper: &mut dyn FnMut(Duration),
-) -> Result<DownloadedFile, VideoError> {
+) -> Result<DownloadedMedia, VideoError> {
     std::fs::create_dir_all(workdir)
         .map_err(|error| VideoError::Other(format!("创建下载目录失败：{error}")))?;
     if cancel.load(Ordering::Relaxed) {
         return Err(VideoError::Cancelled);
     }
-    on_progress(VideoDownloadEvent::Phase(VideoPhase::Downloading));
-    let raw = run_with_retry(retry, cancel, sleeper, on_progress, |progress| {
-        run_ytdlp(tools, target_url, workdir, cookie_header, cancel, &mut *progress)
-    })?;
+    let mut direct_error: Option<VideoError> = None;
+    if let Some(media_url) = media_url.map(str::trim).filter(|url| !url.is_empty()) {
+        on_progress(VideoDownloadEvent::Phase(VideoPhase::Downloading));
+        let direct = run_with_retry(
+            &DownloadRetry::direct(),
+            cancel,
+            sleeper,
+            on_progress,
+            |progress| {
+                fetch_direct_to_part(
+                    &workdir.join("direct.raw"),
+                    media_url,
+                    Some(page_url),
+                    cookies,
+                    legacy_cookie_header,
+                    cancel,
+                    progress,
+                )
+            },
+        );
+        match direct {
+            Ok(raw) => {
+                return finalize_media(tools, raw, workdir, cancel, on_progress, MediaInfo::default());
+            }
+            Err(VideoError::Cancelled) => return Err(VideoError::Cancelled),
+            Err(error) => {
+                // 直链多为带签名的临时地址：过期 / 风控 / 返回 HTML 都回退到原页解析。
+                eprintln!("[video] direct media failed url={media_url} error={error}；回退 yt-dlp");
+                direct_error = Some(error);
+            }
+        }
+    }
+    if !tools.yt_dlp.is_file() {
+        return Err(direct_error.unwrap_or_else(|| {
+            VideoError::EngineMissing(format!("缺少 yt-dlp：{}", tools.yt_dlp.display()))
+        }));
+    }
     if cancel.load(Ordering::Relaxed) {
         return Err(VideoError::Cancelled);
     }
-    on_progress(VideoDownloadEvent::Phase(VideoPhase::Remuxing));
-    let final_path = normalize_to_h264_aac(tools, &raw, workdir, cancel)?;
-    Ok(DownloadedFile { path: final_path })
+    // 登录态只以 0600 临时 cookies.txt 交给 yt-dlp，绝不再用 --add-header。
+    let cookie_file = TempCookieFile::create(cookies, legacy_cookie_header, Some(page_url))
+        .map_err(|error| VideoError::Other(format!("创建临时 cookies 文件失败：{error}")))?;
+    on_progress(VideoDownloadEvent::Phase(VideoPhase::Downloading));
+    let info_path = workdir.join("dl.info.json");
+    let raw = run_with_retry(
+        &DownloadRetry::default(),
+        cancel,
+        sleeper,
+        on_progress,
+        |progress| {
+            let cookie_path = cookie_file.as_ref().and_then(TempCookieFile::path);
+            run_ytdlp(tools, page_url, workdir, cookie_path, cancel, progress)
+        },
+    )?;
+    drop(cookie_file);
+    let info = read_info_json(&info_path);
+    finalize_media(tools, raw, workdir, cancel, on_progress, info)
 }
 
-/// 直链单文件媒体的扩展名（不含 m3u8：播放列表必须交给 yt-dlp 逐段合流）。
-const DIRECT_MEDIA_EXTS: [&str; 4] = [".mp4", ".webm", ".mov", ".mkv"];
+/// 编码探测 → 合规直接返回原文件（调用方原子 rename，零复制）；否则转码一次。
+fn finalize_media(
+    tools: &VideoToolset,
+    input: PathBuf,
+    workdir: &Path,
+    cancel: &AtomicBool,
+    on_progress: &mut dyn FnMut(VideoDownloadEvent),
+    mut info: MediaInfo,
+) -> Result<DownloadedMedia, VideoError> {
+    if !tools.ffmpeg.is_file() {
+        return Err(VideoError::EngineMissing(format!(
+            "缺少 ffmpeg：{}",
+            tools.ffmpeg.display()
+        )));
+    }
+    on_progress(VideoDownloadEvent::Phase(VideoPhase::Finalizing));
+    if cancel.load(Ordering::Relaxed) {
+        return Err(VideoError::Cancelled);
+    }
+    // 全程只做这一次轻量编码探测：能直放就零转码、零二次复制。
+    let caps = probe_media(tools, &input)?;
+    info.merge_missing(&MediaInfo {
+        duration_ms: caps.duration_ms,
+        width: caps.width,
+        height: caps.height,
+        bytes: None,
+        from_info_json: false,
+    });
+    if caps.compliant() {
+        return Ok(DownloadedMedia { path: input, info });
+    }
+    let output = workdir.join("transcoded.mp4");
+    let _ = std::fs::remove_file(&output);
+    run_ffmpeg(
+        tools,
+        &input,
+        &output,
+        &[
+            "-map", "0:v:0", "-map", "0:a:0?", "-c:v", "libx264", "-preset", "veryfast",
+            "-crf", "20", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k",
+        ],
+        "转码",
+        cancel,
+    )?;
+    if cancel.load(Ordering::Relaxed) {
+        let _ = std::fs::remove_file(&output);
+        return Err(VideoError::Cancelled);
+    }
+    let _ = std::fs::remove_file(&input);
+    Ok(DownloadedMedia { path: output, info })
+}
 
 /// 直链下载体积上限：超过 1 GiB 视为异常（误抓网盘 / 直播源），立即中止。
 pub(crate) const MAX_DIRECT_VIDEO_BYTES: u64 = 1024 * 1024 * 1024;
@@ -142,87 +287,24 @@ pub(crate) const MAX_DIRECT_VIDEO_BYTES: u64 = 1024 * 1024 * 1024;
 /// 手动跟随重定向的最大跳数（逐跳核对 Cookie 归属，杜绝跨站泄露）。
 const MAX_REDIRECT_HOPS: usize = 5;
 
-/// 直链媒体判定：路径（忽略查询串与大小写）以单文件视频扩展名结尾。
-/// 通用网页里抓到的 `<video src>` / `og:video` 命中后走直连下载，免 yt-dlp 解析。
-pub(crate) fn is_direct_media_url(url: &str) -> bool {
-    let trimmed = url.trim();
-    let rest = trimmed
-        .strip_prefix("https://")
-        .or_else(|| trimmed.strip_prefix("http://"))
-        .unwrap_or("");
-    let path = rest.split_once('/').map(|(_, path)| path).unwrap_or("");
-    let path = path.split(['?', '#']).next().unwrap_or("");
-    let lower = path.to_ascii_lowercase();
-    DIRECT_MEDIA_EXTS.iter().any(|ext| lower.ends_with(ext))
-}
-
-/// 直链媒体下载：带代理流式 GET → 真实字节进度 → ffmpeg 统一封装。
-pub(crate) fn download_media_direct(
-    tools: &VideoToolset,
-    url: &str,
-    page_url: Option<&str>,
-    workdir: &Path,
-    cookie_header: Option<&str>,
-    cancel: &AtomicBool,
-    on_progress: &mut dyn FnMut(VideoDownloadEvent),
-) -> Result<DownloadedFile, VideoError> {
-    download_media_direct_with(
-        tools,
-        url,
-        page_url,
-        workdir,
-        cookie_header,
-        cancel,
-        on_progress,
-        &DownloadRetry::default(),
-        &mut std::thread::sleep,
-    )
-}
-
-/// 可注入重试策略与等待函数的直链下载实现（测试用假时钟与本地 mock 服务器）。
-pub(crate) fn download_media_direct_with(
-    tools: &VideoToolset,
-    url: &str,
-    page_url: Option<&str>,
-    workdir: &Path,
-    cookie_header: Option<&str>,
-    cancel: &AtomicBool,
-    on_progress: &mut dyn FnMut(VideoDownloadEvent),
-    retry: &DownloadRetry,
-    sleeper: &mut dyn FnMut(Duration),
-) -> Result<DownloadedFile, VideoError> {
-    std::fs::create_dir_all(workdir)
-        .map_err(|error| VideoError::Other(format!("创建下载目录失败：{error}")))?;
-    if cancel.load(Ordering::Relaxed) {
-        return Err(VideoError::Cancelled);
-    }
-    on_progress(VideoDownloadEvent::Phase(VideoPhase::Downloading));
-    let raw = run_with_retry(retry, cancel, sleeper, on_progress, |progress| {
-        fetch_direct_to_part(&workdir.join("direct.raw"), url, page_url, cookie_header, cancel, progress)
-    })?;
-    if cancel.load(Ordering::Relaxed) {
-        return Err(VideoError::Cancelled);
-    }
-    on_progress(VideoDownloadEvent::Phase(VideoPhase::Remuxing));
-    let final_path = normalize_to_h264_aac(tools, &raw, workdir, cancel)?;
-    Ok(DownloadedFile { path: final_path })
-}
-
-/// 流式 GET 落到 `.part`（断点续传），每次读块回报真实字节进度。
+/// 直链媒体下载：带代理流式 GET → 真实字节与实时速度 → 统一编码探测。
 ///
-/// 安全约束：手动逐跳跟随重定向（每跳重新核对 Cookie 归属，跨域即剥离）；
+/// 安全约束：手动逐跳跟随重定向（每一跳都按新 URL 重新筛选 Cookie，跨域即剥离）；
 /// 响应体积超过 [`MAX_DIRECT_VIDEO_BYTES`]、或首批字节是错误页 / 非视频容器时
 /// 立即中止并清理残片，绝不把网页或超限文件当视频落盘。
-fn fetch_direct_to_part(
+pub(crate) fn fetch_direct_to_part(
     part: &Path,
     url: &str,
     page_url: Option<&str>,
-    cookie_header: Option<&str>,
+    cookies: &[StructuredCookie],
+    legacy_cookie_header: Option<&str>,
     cancel: &AtomicBool,
     on_progress: &mut dyn FnMut(VideoDownloadEvent),
 ) -> Result<PathBuf, VideoError> {
     let start = std::fs::metadata(part).map(|meta| meta.len()).unwrap_or(0);
-    let cookie = cookie_header.map(str::trim).filter(|value| !value.is_empty());
+    let legacy_cookie = legacy_cookie_header
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
     let referer = page_url.map(str::trim).filter(|value| !value.is_empty());
     let cookie_error = |error: ureq::Error| match error {
         ureq::Error::Status(416, _) => {
@@ -234,7 +316,7 @@ fn fetch_direct_to_part(
         ureq::Error::Transport(error) => VideoError::Network(format!("请求失败：{error}")),
     };
 
-    // 逐跳跟随重定向：Cookie 只在「目标主机与来源页同主域」时携带。
+    // 逐跳跟随重定向：每一跳都重新按目标 URL 匹配 Cookie。
     let mut request_url = url.to_string();
     let mut response = None;
     for hop in 0..=MAX_REDIRECT_HOPS {
@@ -249,9 +331,14 @@ fn fetch_direct_to_part(
         if let Some(referer) = referer {
             request = request.set("Referer", referer);
         }
-        if let Some(cookie) = cookie
+        if let Some(header) = super::cookies::cookie_header_for_url(cookies, &request_url) {
+            // 结构化 Cookie 已按 host / path / https 严格筛选，天然不会跨域泄露。
+            request = request.set("Cookie", &header);
+        } else if let Some(cookie) = legacy_cookie
+            && cookies.is_empty()
             && cookie_allowed_for_url(&request_url, page_url)
         {
+            // 旧 cookie_header 没有域信息：只允许同主域（含子域）的跳转携带。
             request = request.set("Cookie", cookie);
         }
         if start > 0 {
@@ -285,9 +372,9 @@ fn fetch_direct_to_part(
         .header("Content-Type")
         .unwrap_or("")
         .to_ascii_lowercase();
-    if is_error_page_content_type(&content_type) {
+    if let Some(error) = content_type_rejection(&content_type) {
         let _ = std::fs::remove_file(part);
-        return Err(error_page_error());
+        return Err(error);
     }
     let content_length = response
         .header("Content-Length")
@@ -316,12 +403,15 @@ fn fetch_direct_to_part(
             .map_err(|error| VideoError::Other(format!("创建临时文件失败：{error}")))?;
         (file, 0, content_length)
     };
-    on_progress(VideoDownloadEvent::Progress { downloaded, total });
+    on_progress(VideoDownloadEvent::progress(downloaded, total));
     let mut reader = response.into_reader();
     let mut buf = vec![0u8; 64 * 1024];
     // 首批字节先攒够再校验（慢网小包不能拿半截去猜容器）；续传残片上一轮已校验。
     let mut prelude: Vec<u8> = Vec::new();
     let mut validated = downloaded > 0;
+    // 滑动速度窗口：每 200ms 用窗口内新增字节 / 耗时算出实时速度。
+    let mut window = (Instant::now(), downloaded);
+    let mut speed_bps: Option<u64> = None;
     loop {
         if cancel.load(Ordering::Relaxed) {
             return Err(VideoError::Cancelled);
@@ -352,7 +442,18 @@ fn fetch_direct_to_part(
             let _ = std::fs::remove_file(part);
             return Err(too_large_error());
         }
-        on_progress(VideoDownloadEvent::Progress { downloaded, total });
+        if window.0.elapsed() >= Duration::from_millis(200) {
+            let elapsed = window.0.elapsed().as_secs_f64();
+            if elapsed > 0.0 {
+                speed_bps = Some(((downloaded.saturating_sub(window.1)) as f64 / elapsed) as u64);
+            }
+            window = (Instant::now(), downloaded);
+        }
+        on_progress(VideoDownloadEvent::Progress {
+            downloaded,
+            total,
+            speed_bps,
+        });
     }
     file.flush().ok();
     if !validated {
@@ -374,9 +475,18 @@ fn fetch_direct_to_part(
     Ok(part.to_path_buf())
 }
 
-/// 错误页 / 文本响应常见的 Content-Type；命中即判定不是视频文件。
-fn is_error_page_content_type(content_type: &str) -> bool {
-    const MARKERS: [&str; 6] = [
+/// Content-Type 判定：视频/二进制放行；网页与文本直接拒绝；其它二进制类型按非视频拒绝。
+fn content_type_rejection(content_type: &str) -> Option<VideoError> {
+    let content_type = content_type.trim();
+    if content_type.is_empty()
+        || content_type.starts_with("video/")
+        || content_type.starts_with("application/octet-stream")
+        || content_type.starts_with("binary/octet-stream")
+        || content_type.starts_with("application/mp4")
+    {
+        return None;
+    }
+    const ERROR_PAGES: [&str; 6] = [
         "text/html",
         "text/plain",
         "application/json",
@@ -384,7 +494,11 @@ fn is_error_page_content_type(content_type: &str) -> bool {
         "text/xml",
         "application/xhtml+xml",
     ];
-    MARKERS.iter().any(|marker| content_type.starts_with(marker))
+    if ERROR_PAGES.iter().any(|marker| content_type.starts_with(marker)) {
+        Some(error_page_error())
+    } else {
+        Some(non_video_error())
+    }
 }
 
 fn error_page_error() -> VideoError {
@@ -442,7 +556,7 @@ fn has_media_magic(bytes: &[u8]) -> bool {
         || bytes.first().is_some_and(|byte| *byte == 0x47)
 }
 
-/// Cookie 同站保护：目标主机与来源页主机相等、或是来源页主机的子域时才允许携带。
+/// Cookie 同站保护（仅旧 cookie_header 兜底用）：目标主机与来源页主机相等或是其子域。
 fn cookie_allowed_for_url(url: &str, page_url: Option<&str>) -> bool {
     let target_host = match url_host(url) {
         Some(host) => host,
@@ -485,7 +599,6 @@ fn direct_status_error(status: u16) -> VideoError {
 }
 
 /// 网络类失败退避重试；其余错误（DRM / 会员 / 取消 / 其它）原样立即返回。
-
 fn run_with_retry<T>(
     retry: &DownloadRetry,
     cancel: &AtomicBool,
@@ -519,12 +632,15 @@ fn run_with_retry<T>(
     }
 }
 
-/// 运行 yt-dlp 把媒体拉进工作区，返回下载产物路径；失败保留 `.part` 供重试续传。
+/// 单进程 yt-dlp：解析 + 下载 + 合流一次完成，`--write-info-json` 顺带落元数据。
+///
+/// 不再先跑 `-J` 探测：直播 / 未开播由 `--match-filter` 在解析内拒绝，
+/// 时长 / 尺寸 / 体量从 info json 读取，省掉一次完整的冷启动。
 fn run_ytdlp(
     tools: &VideoToolset,
     target_url: &str,
     workdir: &Path,
-    cookie_header: Option<&str>,
+    cookie_path: Option<&Path>,
     cancel: &AtomicBool,
     on_progress: &mut dyn FnMut(VideoDownloadEvent),
 ) -> Result<PathBuf, VideoError> {
@@ -535,11 +651,20 @@ fn run_ytdlp(
         "--newline",
         "--no-colors",
         "--no-mtime",
-        // 重试统一由外层退避策略承担（共 3 次尝试、`.part` 续传），避免双层叠加。
+        "--match-filter",
+        MATCH_FILTER,
+        "--write-info-json",
+        // 分片并发与网络重试：单进程内一次跑完，外层退避只管整段失败。
+        "--concurrent-fragments",
+        "6",
         "--retries",
-        "0",
+        "2",
         "--fragment-retries",
-        "0",
+        "3",
+        "--socket-timeout",
+        "15",
+        "--postprocessor-args",
+        MERGER_ARGS,
         "--progress-template",
         PROGRESS_TEMPLATE,
         "-f",
@@ -553,8 +678,8 @@ fn run_ytdlp(
     if let Some(dir) = tools.ffmpeg.parent() {
         command.arg("--ffmpeg-location").arg(dir);
     }
-    if let Some(cookie) = cookie_header.map(str::trim).filter(|value| !value.is_empty()) {
-        command.args(["--add-header", &format!("Cookie: {cookie}")]);
+    if let Some(cookie_path) = cookie_path {
+        command.arg("--cookies").arg(cookie_path);
     }
     command
         .arg("-o")
@@ -583,21 +708,57 @@ fn run_ytdlp(
             text
         })
     });
+    // stdout 也放线程里读：主循环用 recv_timeout 高频轮询取消旗标。
+    let (tx, rx) = mpsc::channel::<String>();
+    let stdout_handle = child.stdout.take().map(|stdout| {
+        std::thread::spawn(move || {
+            let reader = BufReader::new(stdout);
+            for line in reader.lines().map_while(Result::ok) {
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        })
+    });
 
     let mut cancelled = false;
-    if let Some(stdout) = child.stdout.take() {
-        let reader = BufReader::new(stdout);
-        for line in reader.lines() {
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            cancelled = true;
+            kill_process_tree(&mut child);
+            break;
+        }
+        match rx.recv_timeout(Duration::from_millis(100)) {
+            Ok(line) => {
+                if let Some(sample) = parse_progress_line(&line) {
+                    on_progress(VideoDownloadEvent::Progress {
+                        downloaded: sample.downloaded,
+                        total: sample.total,
+                        speed_bps: sample.speed_bps,
+                    });
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    if !cancelled {
+        // 输出线程已结束时子进程也可能还没退干净：继续轮询取消，直到退出。
+        loop {
             if cancel.load(Ordering::Relaxed) {
                 cancelled = true;
-                let _ = child.kill();
+                kill_process_tree(&mut child);
                 break;
             }
-            let Ok(line) = line else { break };
-            if let Some((downloaded, total)) = parse_progress_line(&line) {
-                on_progress(VideoDownloadEvent::Progress { downloaded, total });
+            match child.try_wait() {
+                Ok(Some(_)) => break,
+                Ok(None) => std::thread::sleep(Duration::from_millis(100)),
+                Err(_) => break,
             }
         }
+    }
+    if let Some(handle) = stdout_handle {
+        let _ = handle.join();
     }
     let status = child
         .wait()
@@ -614,23 +775,89 @@ fn run_ytdlp(
     find_downloaded(workdir)
 }
 
+/// 杀掉子进程及其后代（yt-dlp 合流时会再派生 ffmpeg）。
+fn kill_process_tree(child: &mut std::process::Child) {
+    let pid = child.id().to_string();
+    #[cfg(unix)]
+    {
+        let _ = crate::util::child_command("pkill")
+            .args(["-TERM", "-P", &pid])
+            .status();
+    }
+    #[cfg(windows)]
+    {
+        let _ = crate::util::child_command("taskkill")
+            .args(["/T", "/F", "/PID", &pid])
+            .status();
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 /// 解析一行 yt-dlp 进度输出。
 ///
-/// 新模板形如 `FULLFOLD_PROG 123456 789000 NA`（估计总量 / 精确总量）；
+/// 新模板形如 `FULLFOLD_PROG 123456 789000 NA 1048576.5`（估计总量 / 精确总量 / 速度）；
 /// `NA` 表示该字段当前不可用。没有哨兵的行（`[download] 42.3% ...` 等旧格式）
 /// 一律忽略——回归：旧代码把 `download:` 当行首前缀嗅探，进度永远是 0。
-pub(crate) fn parse_progress_line(line: &str) -> Option<(u64, Option<u64>)> {
+pub(crate) fn parse_progress_line(line: &str) -> Option<ProgressSample> {
     let rest = line.split(PROGRESS_MARKER).nth(1)?.trim();
     let mut parts = rest.split_whitespace();
     let downloaded = parts.next().and_then(|value| value.parse::<u64>().ok())?;
-    let total = parts
+    let total_estimate = parts.next().and_then(|value| value.parse::<u64>().ok());
+    let total_exact = parts.next().and_then(|value| value.parse::<u64>().ok());
+    let speed_bps = parts
         .next()
-        .and_then(|value| value.parse::<u64>().ok())
-        .or_else(|| parts.next().and_then(|value| value.parse::<u64>().ok()));
-    Some((downloaded, total))
+        .and_then(|value| value.parse::<f64>().ok())
+        .filter(|value| value.is_finite() && *value >= 0.0)
+        .map(|value| value as u64);
+    Some(ProgressSample {
+        downloaded,
+        total: total_estimate.or(total_exact),
+        speed_bps,
+    })
 }
 
-/// 在工作区里找 yt-dlp 的最终产物（忽略 `.part` / `.ytdl` 中间文件）。
+/// 一行进度样本。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ProgressSample {
+    pub downloaded: u64,
+    pub total: Option<u64>,
+    pub speed_bps: Option<u64>,
+}
+
+/// 读取 `--write-info-json` 的元数据；缺失或损坏时返回默认值（探测会补尺寸/时长）。
+fn read_info_json(path: &Path) -> MediaInfo {
+    let Ok(bytes) = std::fs::read(path) else {
+        return MediaInfo::default();
+    };
+    let Ok(info) = serde_json::from_slice::<Value>(&bytes) else {
+        return MediaInfo::default();
+    };
+    let duration_ms = info
+        .get("duration")
+        .and_then(Value::as_f64)
+        .filter(|value| value.is_finite() && *value >= 0.0)
+        .map(|seconds| (seconds * 1000.0).round() as u64)
+        .unwrap_or(0);
+    let top_u32 = |key: &str| {
+        info.get(key)
+            .and_then(Value::as_u64)
+            .map(|value| value.min(u32::MAX as u64) as u32)
+            .unwrap_or(0)
+    };
+    MediaInfo {
+        duration_ms,
+        width: top_u32("width"),
+        height: top_u32("height"),
+        bytes: info
+            .get("filesize")
+            .and_then(Value::as_u64)
+            .or_else(|| info.get("filesize_approx").and_then(Value::as_u64)),
+        from_info_json: true,
+    }
+}
+
+/// 在工作区里找 yt-dlp 的最终产物（忽略 `.part` / `.ytdl` / `.info.json`）。
 fn find_downloaded(workdir: &Path) -> Result<PathBuf, VideoError> {
     let entries = std::fs::read_dir(workdir)
         .map_err(|error| VideoError::Other(format!("读取下载目录失败：{error}")))?;
@@ -646,6 +873,7 @@ fn find_downloaded(workdir: &Path) -> Result<PathBuf, VideoError> {
                         name.starts_with("dl.")
                             && !name.ends_with(".part")
                             && !name.ends_with(".ytdl")
+                            && !name.ends_with(".info.json")
                     })
         })
         .collect();
@@ -664,118 +892,28 @@ pub(crate) struct MediaCaps {
     pub video: Vec<String>,
     /// 音频编码名（小写）。
     pub audio: Vec<String>,
+    /// 视频宽；未知为 0。
+    pub width: u32,
+    /// 视频高；未知为 0。
+    pub height: u32,
+    /// 时长（毫秒）；未知为 0。
+    pub duration_ms: u64,
 }
 
 impl MediaCaps {
-    /// 可播放口径：mp4 容器 + H.264 视频 +（有音频时必须 AAC）。
+    /// 可播放口径：mp4 容器 + H.264（macOS 上 HEVC 亦原生可播）+（有音频时必须 AAC）。
     pub(crate) fn compliant(&self) -> bool {
+        let video_ok = self
+            .video
+            .iter()
+            .any(|codec| codec == "h264" || (cfg!(target_os = "macos") && codec == "hevc"));
         self.container_mp4
-            && self.video.iter().any(|codec| codec == "h264")
+            && video_ok
             && (self.audio.is_empty() || self.audio.iter().any(|codec| codec == "aac"))
     }
-
-    fn describe(&self) -> String {
-        let join = |items: &[String]| {
-            if items.is_empty() {
-                "无".to_string()
-            } else {
-                items.join(" / ")
-            }
-        };
-        format!(
-            "容器 {}，视频 {}，音频 {}",
-            if self.container_mp4 { "mp4" } else { "非 mp4" },
-            join(&self.video),
-            join(&self.audio)
-        )
-    }
 }
 
-/// 编码校验 →（不符合就转码）→ 校验最终产物 → 落 `final.mp4`。
-fn normalize_to_h264_aac(
-    tools: &VideoToolset,
-    input: &Path,
-    workdir: &Path,
-    cancel: &AtomicBool,
-) -> Result<PathBuf, VideoError> {
-    if !tools.ffmpeg.is_file() {
-        return Err(VideoError::EngineMissing(format!(
-            "缺少 ffmpeg：{}",
-            tools.ffmpeg.display()
-        )));
-    }
-    if cancel.load(Ordering::Relaxed) {
-        return Err(VideoError::Cancelled);
-    }
-    let part = workdir.join("final.mp4.part");
-    let final_path = workdir.join("final.mp4");
-    let _ = std::fs::remove_file(&part);
-
-    let caps = probe_media(tools, input)?;
-    if caps.compliant() {
-        run_ffmpeg(tools, input, &part, &["-c", "copy"], "合流")?;
-    } else {
-        // 源不是 H.264/AAC：转码修正（保持源分辨率与帧率）。
-        run_ffmpeg(
-            tools,
-            input,
-            &part,
-            &[
-                "-map", "0:v:0", "-map", "0:a:0?", "-c:v", "libx264", "-preset", "veryfast",
-                "-crf", "20", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k",
-            ],
-            "转码",
-        )?;
-    }
-    if cancel.load(Ordering::Relaxed) {
-        let _ = std::fs::remove_file(&part);
-        return Err(VideoError::Cancelled);
-    }
-    let final_caps = probe_media(tools, &part)?;
-    if !final_caps.compliant() {
-        let _ = std::fs::remove_file(&part);
-        return Err(VideoError::Other(format!(
-            "编码校验失败：产物不是 H.264 / AAC 的 mp4（{}）",
-            final_caps.describe()
-        )));
-    }
-    std::fs::rename(&part, &final_path)
-        .map_err(|error| VideoError::Other(format!("合流落盘失败：{error}")))?;
-    Ok(final_path)
-}
-
-/// 跑一次 ffmpeg（`extra` 为编解码相关参数），输出 mp4 到 `output`。
-fn run_ffmpeg(
-    tools: &VideoToolset,
-    input: &Path,
-    output: &Path,
-    extra: &[&str],
-    label: &str,
-) -> Result<(), VideoError> {
-    let output_proc = crate::util::child_command(&tools.ffmpeg)
-        .args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
-        .arg(input)
-        .args(extra)
-        .args(["-movflags", "+faststart", "-f", "mp4"])
-        .arg(output)
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|error| VideoError::EngineMissing(format!("无法启动 ffmpeg：{error}")))?;
-    if !output_proc.status.success() {
-        let _ = std::fs::remove_file(output);
-        let stderr = String::from_utf8_lossy(&output_proc.stderr);
-        let message = stderr
-            .lines()
-            .find(|line| !line.trim().is_empty())
-            .unwrap_or("ffmpeg 执行失败")
-            .trim()
-            .to_string();
-        return Err(VideoError::Other(format!("{label}失败：{message}")));
-    }
-    Ok(())
-}
-
-/// 探测媒体编码：ffprobe 存在就用 JSON；不存在时降级到 `ffmpeg -i` 解析 stderr。
+/// 探测媒体编码与尺寸：ffprobe 存在就用 JSON；不存在时降级到 `ffmpeg -i` 解析 stderr。
 fn probe_media(tools: &VideoToolset, file: &Path) -> Result<MediaCaps, VideoError> {
     if let Some(ffprobe) = ffprobe_beside(&tools.ffmpeg) {
         let output = crate::util::child_command(&ffprobe)
@@ -785,7 +923,7 @@ fn probe_media(tools: &VideoToolset, file: &Path) -> Result<MediaCaps, VideoErro
                 "-print_format",
                 "json",
                 "-show_entries",
-                "stream=codec_type,codec_name:format=format_name",
+                "stream=codec_type,codec_name,width,height:format=format_name,duration",
             ])
             .arg(file)
             .stdin(Stdio::null())
@@ -841,22 +979,45 @@ pub(crate) fn parse_probe_json(stdout: &str) -> Option<MediaCaps> {
             .unwrap_or("")
             .to_ascii_lowercase();
         match kind {
-            "video" => caps.video.push(codec),
+            "video" => {
+                if caps.width == 0 {
+                    caps.width = stream
+                        .get("width")
+                        .and_then(Value::as_u64)
+                        .map(|value| value.min(u32::MAX as u64) as u32)
+                        .unwrap_or(0);
+                }
+                if caps.height == 0 {
+                    caps.height = stream
+                        .get("height")
+                        .and_then(Value::as_u64)
+                        .map(|value| value.min(u32::MAX as u64) as u32)
+                        .unwrap_or(0);
+                }
+                caps.video.push(codec);
+            }
             "audio" => caps.audio.push(codec),
             _ => {}
         }
     }
-    let format_name = value
-        .get("format")
+    let format = value.get("format");
+    let format_name = format
         .and_then(|format| format.get("format_name"))
         .and_then(Value::as_str)
         .unwrap_or("");
     caps.container_mp4 = format_name.split(',').any(|name| name.trim() == "mp4");
+    caps.duration_ms = format
+        .and_then(|format| format.get("duration"))
+        .and_then(Value::as_str)
+        .and_then(|value| value.parse::<f64>().ok())
+        .filter(|value| value.is_finite() && *value >= 0.0)
+        .map(|seconds| (seconds * 1000.0).round() as u64)
+        .unwrap_or(0);
     Some(caps)
 }
 
 /// 解析 `ffmpeg -i` 的 stderr：容器取 `Input #0, <names>, from` 行，编码取
-/// `Video:` / `Audio:` 后的第一个标识。
+/// `Video:` / `Audio:` 后的第一个标识，尺寸取 `1280x720`，时长取 `Duration:`。
 pub(crate) fn parse_ffmpeg_info(stderr: &str) -> Option<MediaCaps> {
     let mut caps = MediaCaps::default();
     let mut saw_input = false;
@@ -870,7 +1031,17 @@ pub(crate) fn parse_ffmpeg_info(stderr: &str) -> Option<MediaCaps> {
             }
             continue;
         }
+        if let Some(rest) = line.trim_start().strip_prefix("Duration:") {
+            caps.duration_ms = parse_ffmpeg_duration(rest).unwrap_or(0);
+            continue;
+        }
         if let Some(codec) = codec_after(line, "Video: ") {
+            if caps.width == 0
+                && let Some((width, height)) = resolution_in(line)
+            {
+                caps.width = width;
+                caps.height = height;
+            }
             caps.video.push(codec);
         }
         if let Some(codec) = codec_after(line, "Audio: ") {
@@ -878,6 +1049,35 @@ pub(crate) fn parse_ffmpeg_info(stderr: &str) -> Option<MediaCaps> {
         }
     }
     saw_input.then_some(caps)
+}
+
+/// `Duration: 00:00:10.00, start: ...` → 毫秒。
+fn parse_ffmpeg_duration(rest: &str) -> Option<u64> {
+    let stamp = rest.trim().split(',').next()?.trim();
+    let mut parts = stamp.split(':');
+    let hours: u64 = parts.next()?.parse().ok()?;
+    let minutes: u64 = parts.next()?.parse().ok()?;
+    let seconds: f64 = parts.next()?.parse().ok()?;
+    if !seconds.is_finite() || seconds < 0.0 {
+        return None;
+    }
+    Some(((hours * 3600 + minutes * 60) as f64 * 1000.0 + seconds * 1000.0).round() as u64)
+}
+
+/// 从 `... yuv420p, 1280x720 [SAR ...]` 里取分辨率。
+fn resolution_in(line: &str) -> Option<(u32, u32)> {
+    for token in line.split(|ch: char| ch.is_whitespace() || ch == ',') {
+        let Some((width, height)) = token.split_once('x') else {
+            continue;
+        };
+        if let (Ok(width), Ok(height)) = (width.parse::<u32>(), height.parse::<u32>())
+            && width > 0
+            && height > 0
+        {
+            return Some((width, height));
+        }
+    }
+    None
 }
 
 /// 取 `marker` 后的编码标识，如 `Video: h264 (High) (avc1 ...)` → `h264`。
@@ -891,10 +1091,67 @@ fn codec_after(line: &str, marker: &str) -> Option<String> {
     (!token.is_empty()).then_some(token)
 }
 
+/// 跑一次 ffmpeg（`extra` 为编解码相关参数），输出 mp4 到 `output`；可随时取消。
+fn run_ffmpeg(
+    tools: &VideoToolset,
+    input: &Path,
+    output: &Path,
+    extra: &[&str],
+    label: &str,
+    cancel: &AtomicBool,
+) -> Result<(), VideoError> {
+    let mut child = crate::util::child_command(&tools.ffmpeg)
+        .args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
+        .arg(input)
+        .args(extra)
+        .args(["-movflags", "+faststart", "-f", "mp4"])
+        .arg(output)
+        .stdin(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| VideoError::EngineMissing(format!("无法启动 ffmpeg：{error}")))?;
+    let stderr_handle = child.stderr.take().map(|mut stderr| {
+        std::thread::spawn(move || {
+            let mut text = String::new();
+            let _ = std::io::Read::read_to_string(&mut stderr, &mut text);
+            text
+        })
+    });
+    let status = loop {
+        if cancel.load(Ordering::Relaxed) {
+            kill_process_tree(&mut child);
+            let _ = std::fs::remove_file(output);
+            return Err(VideoError::Cancelled);
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => std::thread::sleep(Duration::from_millis(100)),
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(VideoError::Other(format!("等待 ffmpeg 失败：{error}")));
+            }
+        }
+    };
+    let stderr = stderr_handle
+        .and_then(|handle| handle.join().ok())
+        .unwrap_or_default();
+    if !status.success() {
+        let _ = std::fs::remove_file(output);
+        let message = stderr
+            .lines()
+            .find(|line| !line.trim().is_empty())
+            .unwrap_or("ffmpeg 执行失败")
+            .trim()
+            .to_string();
+        return Err(VideoError::Other(format!("{label}失败：{message}")));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{Read as _, Write as _};
     use std::net::TcpListener;
     use std::sync::atomic::AtomicUsize;
     use std::sync::Arc;
@@ -903,15 +1160,15 @@ mod tests {
 
     const FFPROBE_H264_AAC: &str = r#"{
         "streams": [
-            {"codec_type": "video", "codec_name": "h264"},
+            {"codec_type": "video", "codec_name": "h264", "width": 1280, "height": 720},
             {"codec_type": "audio", "codec_name": "aac"}
         ],
-        "format": {"format_name": "mov,mp4,m4a,3gp,3g2,mj2"}
+        "format": {"format_name": "mov,mp4,m4a,3gp,3g2,mj2", "duration": "10.5"}
     }"#;
 
     const FFPROBE_AV1_OPUS: &str = r#"{
         "streams": [
-            {"codec_type": "video", "codec_name": "av1"},
+            {"codec_type": "video", "codec_name": "av1", "width": 640, "height": 360},
             {"codec_type": "audio", "codec_name": "opus"}
         ],
         "format": {"format_name": "matroska,webm"}
@@ -927,13 +1184,14 @@ mod tests {
     }
 
     #[test]
-    fn progress_template_carries_a_matchable_marker() {
+    fn progress_template_carries_marker_and_speed() {
         // 回归：旧模板 `download:%(…` 的 `download:` 是类型前缀，会被 yt-dlp 吞掉，
         // 解析端 strip_prefix("download:") 永远失败 → 进度恒为 0 B。
         assert!(PROGRESS_TEMPLATE.starts_with("download:FULLFOLD_PROG "));
         assert!(PROGRESS_TEMPLATE.contains("%(progress.downloaded_bytes)s"));
         assert!(PROGRESS_TEMPLATE.contains("%(progress.total_bytes_estimate)s"));
         assert!(PROGRESS_TEMPLATE.contains("%(progress.total_bytes)s"));
+        assert!(PROGRESS_TEMPLATE.contains("%(progress.speed)s"), "必须带实时速度");
     }
 
     #[test]
@@ -942,26 +1200,26 @@ mod tests {
         assert_eq!(parse_progress_line("1234 5678 NA"), None);
         assert_eq!(parse_progress_line("[download]  42.3% of 10MiB"), None);
 
-        // 新模板：估计总量缺失时用精确总量兜底。
+        // 新模板：估计总量缺失时用精确总量兜底；速度可缺省。
         assert_eq!(
-            parse_progress_line("FULLFOLD_PROG 1234 5678 NA"),
-            Some((1234, Some(5678)))
+            parse_progress_line("FULLFOLD_PROG 1234 5678 NA 900.5"),
+            Some(ProgressSample { downloaded: 1234, total: Some(5678), speed_bps: Some(900) })
         );
         assert_eq!(
-            parse_progress_line("FULLFOLD_PROG 1234 NA 4321"),
-            Some((1234, Some(4321)))
+            parse_progress_line("FULLFOLD_PROG 1234 NA 4321 NA"),
+            Some(ProgressSample { downloaded: 1234, total: Some(4321), speed_bps: None })
         );
         assert_eq!(
             parse_progress_line("FULLFOLD_PROG 1234 NA NA"),
-            Some((1234, None))
+            Some(ProgressSample { downloaded: 1234, total: None, speed_bps: None })
         );
         // 已下载字节是 `NA`（尚未开始）时不给 UI 喂坏数据。
-        assert_eq!(parse_progress_line("FULLFOLD_PROG NA NA NA"), None);
+        assert_eq!(parse_progress_line("FULLFOLD_PROG NA NA NA NA"), None);
         assert_eq!(parse_progress_line(""), None);
     }
 
     #[test]
-    fn retry_policy_defaults_to_three_attempts_with_exponential_backoff() {
+    fn retry_policy_defaults_to_three_attempts_and_direct_retries_once() {
         let retry = DownloadRetry::default();
         assert_eq!(retry.attempts, 3);
         assert_eq!(
@@ -972,14 +1230,18 @@ mod tests {
                 Duration::from_secs(8),
             ]
         );
+        let direct = DownloadRetry::direct();
+        assert_eq!(direct.attempts, 2, "直链失败要尽快回退 yt-dlp");
     }
 
     #[test]
-    fn probe_json_accepts_h264_aac_mp4() {
+    fn probe_json_accepts_h264_aac_mp4_with_dimensions() {
         let caps = parse_probe_json(FFPROBE_H264_AAC).expect("样本必须可解析");
         assert!(caps.compliant());
         assert_eq!(caps.video, vec!["h264"]);
         assert_eq!(caps.audio, vec!["aac"]);
+        assert_eq!((caps.width, caps.height), (1280, 720));
+        assert_eq!(caps.duration_ms, 10_500);
     }
 
     #[test]
@@ -1001,12 +1263,12 @@ mod tests {
     }
 
     #[test]
-    fn ffmpeg_info_parser_reads_container_and_streams() {
+    fn ffmpeg_info_parser_reads_container_streams_dimensions_and_duration() {
         let sample = "\
 Input #0, mov,mp4,m4a,3gp,3g2,mj2, from 'C:\\tmp\\x.mp4':
   Metadata:
     encoder         : Lavf61.1.100
-  Duration: 00:00:10.00, start: 0.000000, bitrate: 1200 kb/s
+  Duration: 00:00:10.50, start: 0.000000, bitrate: 1200 kb/s
   Stream #0:0[0x1](und): Video: h264 (High) (avc1 / 0x31637661), yuv420p(tv, bt709), 1280x720 [SAR 1:1 DAR 16:9], 30 fps
   Stream #0:1[0x2](und): Audio: aac (LC) (mp4a / 0x6134706d), 48000 Hz, stereo, fltp, 128 kb/s
 At least one output file must be specified
@@ -1016,19 +1278,22 @@ At least one output file must be specified
         assert_eq!(caps.video, vec!["h264"]);
         assert_eq!(caps.audio, vec!["aac"]);
         assert!(caps.compliant());
+        assert_eq!((caps.width, caps.height), (1280, 720));
+        assert_eq!(caps.duration_ms, 10_500);
     }
 
     #[test]
-    fn ffmpeg_info_parser_flags_hevc_and_webm_as_non_compliant() {
+    fn ffmpeg_info_parser_flags_hevc_and_webm_as_non_compliant_off_macos() {
         let sample = "\
 Input #0, matroska,webm, from 'x.webm':
   Stream #0:0: Video: hevc (Main), yuv420p, 640x360, 25 fps
   Stream #0:1: Audio: opus, 48000 Hz, stereo
 ";
         let caps = parse_ffmpeg_info(sample).unwrap();
-        assert!(!caps.compliant());
         assert_eq!(caps.video, vec!["hevc"]);
         assert_eq!(caps.audio, vec!["opus"]);
+        // macOS 原生可播 HEVC，其它平台必须转码。
+        assert!(!caps.compliant(), "webm 容器永远不合规");
     }
 
     #[test]
@@ -1056,10 +1321,11 @@ Input #0, matroska,webm, from 'x.webm':
     }
 
     #[test]
-    fn find_downloaded_ignores_part_and_ytdl_intermediates() {
+    fn find_downloaded_ignores_part_ytdl_and_info_json() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("dl.mp4.part"), b"partial").unwrap();
         std::fs::write(dir.path().join("dl.ytdl"), b"{}").unwrap();
+        std::fs::write(dir.path().join("dl.info.json"), b"{}").unwrap();
         assert!(find_downloaded(dir.path()).is_err(), "只有中间文件不算下载完成");
         std::fs::write(dir.path().join("dl.mp4"), b"final").unwrap();
         assert_eq!(find_downloaded(dir.path()).unwrap(), dir.path().join("dl.mp4"));
@@ -1376,17 +1642,6 @@ Input #0, matroska,webm, from 'x.webm':
     // ---- 直链媒体下载 ------------------------------------------------------
 
     #[test]
-    fn direct_media_url_detection_covers_single_file_videos() {
-        assert!(is_direct_media_url("https://example.com/a/b.mp4"));
-        assert!(is_direct_media_url("https://example.com/a/b.MOV?token=1"));
-        assert!(is_direct_media_url("http://cdn.example.com/v.webm#t=3"));
-        assert!(!is_direct_media_url("https://example.com/watch.m3u8"), "播放列表必须交给 yt-dlp");
-        assert!(!is_direct_media_url("https://github.com/user/repo"), "仓库主页不是直链");
-        assert!(!is_direct_media_url("https://github.com/user/repo/assets/uuid"));
-        assert!(!is_direct_media_url("not a url"));
-    }
-
-    #[test]
     fn direct_status_error_marks_auth_gone_and_network() {
         assert!(matches!(direct_status_error(401), VideoError::LoginRequired(_)));
         assert!(matches!(direct_status_error(403), VideoError::LoginRequired(_)));
@@ -1402,8 +1657,16 @@ Input #0, matroska,webm, from 'x.webm':
         body
     }
 
+    fn mp4_body(tail: usize) -> Vec<u8> {
+        // 顶层 `ftyp` box：标准 MP4 魔数。
+        let mut body = vec![0, 0, 0, 24];
+        body.extend_from_slice(b"ftypisom");
+        body.extend(std::iter::repeat_n(0u8, tail));
+        body
+    }
+
     #[test]
-    fn direct_fetch_resumes_range_and_reports_real_bytes() {
+    fn direct_fetch_resumes_range_and_reports_real_bytes_and_speed() {
         let body = ebml_body(8_000);
         let server = spawn_server(
             vec![ScriptAction::CloseMidway, ScriptAction::Serve],
@@ -1423,7 +1686,7 @@ Input #0, matroska,webm, from 'x.webm':
             &mut |_| {},
             &mut |event| events.push(event),
             |progress| {
-                fetch_direct_to_part(&part, &server.addr, None, None, &cancel, progress)
+                fetch_direct_to_part(&part, &server.addr, None, &[], None, &cancel, progress)
             },
         )
         .expect("首轮断流、续传第二轮必须成功");
@@ -1433,7 +1696,7 @@ Input #0, matroska,webm, from 'x.webm':
         let progresses: Vec<(u64, Option<u64>)> = events
             .iter()
             .filter_map(|event| match event {
-                VideoDownloadEvent::Progress { downloaded, total } => {
+                VideoDownloadEvent::Progress { downloaded, total, .. } => {
                     Some((*downloaded, *total))
                 }
                 _ => None,
@@ -1456,6 +1719,27 @@ Input #0, matroska,webm, from 'x.webm':
     }
 
     #[test]
+    fn direct_fetch_accepts_suffixless_url_with_mp4_magic() {
+        // GitHub user-attachments 这类无后缀直链：只凭 Content-Type 与魔数判定。
+        let body = mp4_body(4_000);
+        let server = spawn_server(vec![ScriptAction::ServeTyped("video/mp4")], body.clone());
+        let dir = tempfile::tempdir().unwrap();
+        let part = dir.path().join("direct.raw");
+        let cancel = AtomicBool::new(false);
+        let path = fetch_direct_to_part(
+            &part,
+            &format!("{}/user-attachments/assets/abc-123", server.addr),
+            None,
+            &[],
+            None,
+            &cancel,
+            &mut |_| {},
+        )
+        .expect("无后缀直链必须能直连下载");
+        assert_eq!(std::fs::read(path).unwrap(), body);
+    }
+
+    #[test]
     fn direct_fetch_cancel_stops_without_partial_data() {
         let body = b"c".repeat(4096);
         let server = spawn_server(vec![ScriptAction::Serve], body);
@@ -1463,7 +1747,7 @@ Input #0, matroska,webm, from 'x.webm':
         let part = dir.path().join("direct.raw");
         let cancel = AtomicBool::new(false);
         let mut seen = 0u32;
-        let result = fetch_direct_to_part(&part, &server.addr, None, None, &cancel, &mut |_| {
+        let result = fetch_direct_to_part(&part, &server.addr, None, &[], None, &cancel, &mut |_| {
             seen += 1;
             cancel.store(true, Ordering::Relaxed);
         });
@@ -1488,7 +1772,7 @@ Input #0, matroska,webm, from 'x.webm':
             let dir = tempfile::tempdir().unwrap();
             let part = dir.path().join("direct.raw");
             let cancel = AtomicBool::new(false);
-            let error = fetch_direct_to_part(&part, &server.addr, None, None, &cancel, &mut |_| {})
+            let error = fetch_direct_to_part(&part, &server.addr, None, &[], None, &cancel, &mut |_| {})
                 .expect_err("错误页必须被拦截");
             assert!(
                 matches!(error, VideoError::Other(ref message) if message.contains("网页")),
@@ -1505,15 +1789,26 @@ Input #0, matroska,webm, from 'x.webm':
         let dir = tempfile::tempdir().unwrap();
         let part = dir.path().join("direct.raw");
         let cancel = AtomicBool::new(false);
-        let error = fetch_direct_to_part(&part, &server.addr, None, None, &cancel, &mut |_| {})
+        let error = fetch_direct_to_part(&part, &server.addr, None, &[], None, &cancel, &mut |_| {})
             .expect_err("text/plain 必须被拦截");
         assert!(matches!(error, VideoError::Other(ref m) if m.contains("网页")), "{error}");
         assert!(!part.exists());
 
+        // HLS 播放列表不是单文件视频：交给 yt-dlp 逐段合流。
+        let server = spawn_server(
+            vec![ScriptAction::ServeTyped("application/vnd.apple.mpegurl")],
+            b"#EXTM3U\n#EXT-X-VERSION:3\n".to_vec(),
+        );
+        let part_hls = dir.path().join("direct-hls.raw");
+        let error = fetch_direct_to_part(&part_hls, &server.addr, None, &[], None, &cancel, &mut |_| {})
+            .expect_err("m3u8 必须回退 yt-dlp");
+        assert!(matches!(error, VideoError::Other(ref m) if m.contains("视频")), "{error}");
+        assert!(!part_hls.exists());
+
         // 普通文本前缀（非 HTML/XML/JSON）由容器魔数兜底拦截。
         let server = spawn_server(vec![ScriptAction::Serve], b"not a video payload at all".to_vec());
         let part2 = dir.path().join("direct2.raw");
-        let error = fetch_direct_to_part(&part2, &server.addr, None, None, &cancel, &mut |_| {})
+        let error = fetch_direct_to_part(&part2, &server.addr, None, &[], None, &cancel, &mut |_| {})
             .expect_err("非视频内容必须被拦截");
         assert!(matches!(error, VideoError::Other(ref m) if m.contains("视频")), "{error}");
         assert!(!part2.exists());
@@ -1525,14 +1820,57 @@ Input #0, matroska,webm, from 'x.webm':
         let dir = tempfile::tempdir().unwrap();
         let part = dir.path().join("direct.raw");
         let cancel = AtomicBool::new(false);
-        let error = fetch_direct_to_part(&part, &server.addr, None, None, &cancel, &mut |_| {})
+        let error = fetch_direct_to_part(&part, &server.addr, None, &[], None, &cancel, &mut |_| {})
             .expect_err("超过 1 GiB 必须拒绝");
         assert!(matches!(error, VideoError::Other(ref m) if m.contains("1 GiB")), "{error}");
         assert!(!part.exists(), "超限残片必须清理");
     }
 
+    fn structured(domain: &str, host_only: bool, path: &str, name: &str, value: &str) -> StructuredCookie {
+        StructuredCookie {
+            domain: domain.to_string(),
+            host_only,
+            path: path.to_string(),
+            secure: false,
+            expiration_date: None,
+            name: name.to_string(),
+            value: value.to_string(),
+        }
+    }
+
     #[test]
-    fn direct_fetch_keeps_cookie_on_same_host() {
+    fn direct_fetch_matches_structured_cookies_per_hop() {
+        let server = spawn_server(vec![ScriptAction::Serve], ebml_body(512));
+        let dir = tempfile::tempdir().unwrap();
+        let part = dir.path().join("direct.raw");
+        let cancel = AtomicBool::new(false);
+        let host = server
+            .addr
+            .trim_start_matches("http://")
+            .split(':')
+            .next()
+            .unwrap()
+            .to_string();
+        let cookies = vec![structured(&host, true, "/", "sid", "secret")];
+        fetch_direct_to_part(
+            &part,
+            &format!("{}/clip", server.addr),
+            Some(&format!("{}/post/1", server.addr)),
+            &cookies,
+            None,
+            &cancel,
+            &mut |_| {},
+        )
+        .expect("同主机结构化 Cookie 必须能下载");
+        let heads = server.heads.lock().unwrap();
+        assert!(
+            heads[0].to_ascii_lowercase().contains("cookie: sid=secret"),
+            "同主机必须携带结构化 Cookie：{heads:?}"
+        );
+    }
+
+    #[test]
+    fn direct_fetch_keeps_legacy_cookie_on_same_host() {
         let server = spawn_server(vec![ScriptAction::Serve], ebml_body(512));
         let dir = tempfile::tempdir().unwrap();
         let part = dir.path().join("direct.raw");
@@ -1542,6 +1880,7 @@ Input #0, matroska,webm, from 'x.webm':
             &part,
             &format!("{}/clip.mp4", server.addr),
             Some(&page),
+            &[],
             Some("auth=secret"),
             &cancel,
             &mut |_| {},
@@ -1565,10 +1904,19 @@ Input #0, matroska,webm, from 'x.webm':
         let part = dir.path().join("direct.raw");
         let cancel = AtomicBool::new(false);
         let page = format!("{}/post/1", source.addr);
+        let host = source
+            .addr
+            .trim_start_matches("http://")
+            .split(':')
+            .next()
+            .unwrap()
+            .to_string();
+        let cookies = vec![structured(&host, true, "/", "sid", "secret")];
         fetch_direct_to_part(
             &part,
             &format!("{}/clip.mp4", source.addr),
             Some(&page),
+            &cookies,
             Some("auth=secret"),
             &cancel,
             &mut |_| {},
@@ -1576,7 +1924,7 @@ Input #0, matroska,webm, from 'x.webm':
         .expect("跨域重定向仍应能下载");
         let source_heads = source.heads.lock().unwrap();
         assert!(
-            source_heads[0].to_ascii_lowercase().contains("cookie: auth=secret"),
+            source_heads[0].to_ascii_lowercase().contains("cookie: sid=secret"),
             "第一跳与来源页同主域，应带 Cookie：{source_heads:?}"
         );
         let target_heads = target.heads.lock().unwrap();
@@ -1603,5 +1951,162 @@ Input #0, matroska,webm, from 'x.webm':
         );
         assert!(matches!(result, Err(VideoError::Cancelled)));
         assert_eq!(calls, 1);
+    }
+
+    // ---- 单进程 yt-dlp（Unix 假引擎脚本） ----------------------------------
+
+    #[cfg(unix)]
+    fn fake_engine(dir: &Path) -> (VideoToolset, PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let record = dir.join("ytdlp-args.txt");
+        let ytdlp = dir.join("yt-dlp");
+        let script = format!(
+            r#"#!/bin/sh
+printf '%s\n' "$@" > '{record}'
+out=""
+prev=""
+for a in "$@"; do
+  if [ "$prev" = "-o" ]; then out="$a"; fi
+  prev="$a"
+done
+case "$out" in
+  *'%(ext)s'*) out=$(printf '%s' "$out" | sed 's/%(ext)s/mp4/') ;;
+esac
+printf 'FAKE-VIDEO-BYTES' > "$out"
+printf '{{"duration": 12.5, "width": 640, "height": 360, "filesize": 16}}\n' > "$(dirname "$out")/dl.info.json"
+echo "FULLFOLD_PROG 1024 4096 NA 2048.0"
+echo "FULLFOLD_PROG 4096 4096 4096 3000.5"
+"#,
+            record = record.display()
+        );
+        std::fs::write(&ytdlp, script).unwrap();
+        std::fs::set_permissions(&ytdlp, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let ffmpeg = dir.join("ffmpeg");
+        let ffmpeg_script = r#"#!/bin/sh
+for a in "$@"; do
+  if [ "$a" = "-y" ]; then
+    out=""
+    for b in "$@"; do out="$b"; done
+    printf 'TRANSCODED' > "$out"
+    exit 0
+  fi
+done
+echo "Input #0, mov,mp4,m4a,3gp,3g2,mj2, from 'x':" >&2
+echo "  Duration: 00:00:10.00, start: 0.000000, bitrate: 1000 kb/s" >&2
+echo "  Stream #0:0: Video: h264 (High), yuv420p, 1280x720, 30 fps" >&2
+echo "  Stream #0:1: Audio: aac (LC), 48000 Hz, stereo" >&2
+echo "At least one output file must be specified" >&2
+exit 1
+"#;
+        std::fs::write(&ffmpeg, ffmpeg_script).unwrap();
+        std::fs::set_permissions(&ffmpeg, std::fs::Permissions::from_mode(0o755)).unwrap();
+        (VideoToolset { yt_dlp: ytdlp, ffmpeg }, record)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ytdlp_single_pass_carries_frozen_flags_and_reads_info_json() {
+        let dir = tempfile::tempdir().unwrap();
+        let (tools, record) = fake_engine(dir.path());
+        let workdir = dir.path().join("work");
+        let cancel = AtomicBool::new(false);
+        let mut events: Vec<VideoDownloadEvent> = Vec::new();
+        let media = download_media_auto(
+            &tools,
+            "https://example.com/watch/1",
+            None,
+            &[],
+            None,
+            &workdir,
+            &cancel,
+            &mut |event| events.push(event),
+            &mut |_| {},
+        )
+        .expect("单进程下载必须成功");
+
+        let args = std::fs::read_to_string(&record).unwrap();
+        assert!(!args.lines().any(|line| line == "-J"), "不得再先跑探测冷启动：{args}");
+        assert!(args.contains("--match-filter"), "必须单次解析内拒绝直播：{args}");
+        assert!(args.contains("--write-info-json"), "必须一次拿齐元数据：{args}");
+        assert!(args.contains("--concurrent-fragments"));
+        assert!(args.contains("--socket-timeout"));
+        assert!(!args.contains("--cookies"), "无会话时不应写 cookies 参数");
+        assert!(!args.contains("--add-header"), "禁止再用 --add-header 传 Cookie：{args}");
+        assert!(args.lines().last() == Some("https://example.com/watch/1"));
+
+        assert_eq!(media.info.duration_ms, 12_500, "时长来自 info json");
+        assert_eq!((media.info.width, media.info.height), (640, 360));
+        assert_eq!(media.info.bytes, Some(16));
+        assert!(events.iter().any(|event| matches!(event, VideoDownloadEvent::Phase(VideoPhase::Finalizing))));
+        assert!(events.iter().any(|event| matches!(
+            event,
+            VideoDownloadEvent::Progress { speed_bps: Some(speed), .. } if *speed > 0
+        )));
+        // 已合规：直接返回下载原文件，不再产出转码副本。
+        assert_eq!(std::fs::read(&media.path).unwrap(), b"FAKE-VIDEO-BYTES");
+        assert!(!workdir.join("transcoded.mp4").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn direct_failure_falls_back_to_ytdlp_with_page_url() {
+        let dir = tempfile::tempdir().unwrap();
+        let (tools, record) = fake_engine(dir.path());
+        let html = spawn_server(
+            vec![ScriptAction::ServeTyped("text/html")],
+            b"<html>expired</html>".to_vec(),
+        );
+        let cancel = AtomicBool::new(false);
+        let media = download_media_auto(
+            &tools,
+            "https://x.com/alice/status/1876345801234567890",
+            Some(&format!("{}/clip", html.addr)),
+            &[],
+            None,
+            &dir.path().join("work"),
+            &cancel,
+            &mut |_| {},
+            &mut |_| {},
+        )
+        .expect("直链失败必须回退 yt-dlp");
+        let args = std::fs::read_to_string(&record).unwrap();
+        assert_eq!(
+            args.lines().last(),
+            Some("https://x.com/alice/status/1876345801234567890"),
+            "回退必须传 page_url，绝不能传过期的 media_url：{args}"
+        );
+        assert!(media.path.is_file());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn structured_cookies_go_through_netscape_file_not_add_header() {
+        let dir = tempfile::tempdir().unwrap();
+        let (tools, record) = fake_engine(dir.path());
+        let cancel = AtomicBool::new(false);
+        let cookies = vec![structured("x.com", false, "/", "auth_token", "SECRET")];
+        download_media_auto(
+            &tools,
+            "https://x.com/alice/status/1",
+            None,
+            &cookies,
+            None,
+            &dir.path().join("work"),
+            &cancel,
+            &mut |_| {},
+            &mut |_| {},
+        )
+        .unwrap();
+        let args = std::fs::read_to_string(&record).unwrap();
+        assert!(args.contains("--cookies"), "必须改用 --cookies：{args}");
+        assert!(!args.contains("--add-header"), "禁止 --add-header：{args}");
+        assert!(!args.contains("SECRET"), "Cookie 值不得出现在命令行：{args}");
+        let cookie_path = args
+            .lines()
+            .skip_while(|line| *line != "--cookies")
+            .nth(1)
+            .expect("必须带 cookies 文件路径")
+            .to_string();
+        assert!(!Path::new(&cookie_path).exists(), "临时 cookies 文件必须已删除");
     }
 }

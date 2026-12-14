@@ -18,6 +18,15 @@ const MAX_TITLE_BYTES: usize = 1024;
 const MAX_TIMESTAMP_CHARS: usize = 64;
 /// 一次性 Cookie header 上限：小红书登录态通常只有几百字节。
 const MAX_COOKIE_HEADER_BYTES: usize = 8 * 1024;
+/// 结构化 Cookie 条数上限。
+const MAX_SESSION_COOKIES: usize = 128;
+/// 会话请求体上限：结构化 Cookie 列表比旧 header 更宽，单独放宽到 64 KiB。
+const MAX_SESSION_BODY_BYTES: usize = 64 * 1024;
+/// 单条 Cookie 各字段上限。
+const MAX_COOKIE_DOMAIN_CHARS: usize = 253;
+const MAX_COOKIE_NAME_CHARS: usize = 256;
+const MAX_COOKIE_VALUE_CHARS: usize = 4096;
+const MAX_COOKIE_PATH_CHARS: usize = 1024;
 
 /// 视频来源平台。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -97,22 +106,39 @@ pub trait VideoCaptureSink: Send + Sync {
 
 /// 转交的登录状态只保存在内存：按平台暂存 30 分钟（可重试复用），
 /// 过期、下载用完或进程退出即清空，桥不落盘、不回显。
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq)]
 pub struct VideoSessionCookies {
     /// 平台名（`x` / `weibo` / `xiaohongshu` / `bilibili`）。
     pub platform: String,
-    /// 组装好的 Cookie header（`name=value; name=value`），绝不打印。
-    pub cookie_header: String,
+    /// 结构化 Cookie（新首选）：保留域 / 路径 / HTTPS 信息，下载时逐跳精确匹配。
+    pub cookies: Vec<fullfold_core::video::StructuredCookie>,
+    /// 旧客户端的一次性 Cookie header（`name=value; name=value`）；仍兼容。
+    pub cookie_header: Option<String>,
     /// 建议使用的截止时间（ISO-8601，由扩展给出）。
     pub expires_at: String,
 }
 
+impl VideoSessionCookies {
+    /// 是否携带任何可用凭据。
+    pub fn has_credentials(&self) -> bool {
+        !self.cookies.is_empty()
+            || self
+                .cookie_header
+                .as_deref()
+                .is_some_and(|header| !header.trim().is_empty())
+    }
+}
+
 impl std::fmt::Debug for VideoSessionCookies {
-    /// 手写 Debug：cookie_header 一律脱敏，避免日志 / panic 信息泄露登录态。
+    /// 手写 Debug：cookie_header 与每个 Cookie 值一律脱敏，避免日志泄露登录态。
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("VideoSessionCookies")
             .field("platform", &self.platform)
-            .field("cookie_header", &"[REDACTED]")
+            .field("cookies", &self.cookies)
+            .field(
+                "cookie_header",
+                &self.cookie_header.as_ref().map(|_| "[REDACTED]"),
+            )
             .field("expires_at", &self.expires_at)
             .finish()
     }
@@ -293,14 +319,20 @@ fn normalize_meta_list(items: Vec<String>, max_items: usize, max_chars: usize) -
 }
 
 /// 解析并校验 `POST /v1/video/session-cookies` 的请求体。
+///
+/// 新客户端首选结构化 `cookies`（按域/路径/HTTPS 精确匹配），旧客户端仍可只传
+/// `cookie_header`；两者至少其一非空。
 pub(crate) fn parse_video_session(bytes: &[u8]) -> Result<VideoSessionCookies, VideoWireError> {
-    if bytes.len() > MAX_VIDEO_BYTES {
+    if bytes.len() > MAX_SESSION_BODY_BYTES {
         return Err(VideoWireError::TooLarge);
     }
     #[derive(Deserialize)]
     struct SessionBody {
         platform: String,
-        cookie_header: String,
+        #[serde(default)]
+        cookie_header: Option<String>,
+        #[serde(default)]
+        cookies: Vec<fullfold_core::video::StructuredCookie>,
         expires_at: String,
     }
     let body: SessionBody =
@@ -309,26 +341,81 @@ pub(crate) fn parse_video_session(bytes: &[u8]) -> Result<VideoSessionCookies, V
     if !fullfold_core::sites::video_platform_needs_session(&body.platform) {
         return Err(VideoWireError::BadRequest("unsupported_platform"));
     }
-    if body.cookie_header.is_empty() {
+    let cookie_header = match body.cookie_header.map(|header| header.trim().to_string()) {
+        Some(header) if header.is_empty() => None,
+        Some(header) => {
+            if header.len() > MAX_COOKIE_HEADER_BYTES {
+                return Err(VideoWireError::BadRequest("cookie_header_too_large"));
+            }
+            if header
+                .chars()
+                .any(|ch| ch == '\r' || ch == '\n' || ch == '\0' || (ch.is_control() && ch != '\t'))
+            {
+                // header 注入防线：Cookie header 里不允许任何换行与控制字符。
+                return Err(VideoWireError::BadRequest("bad_cookie_header"));
+            }
+            Some(header)
+        }
+        None => None,
+    };
+    if body.cookies.len() > MAX_SESSION_COOKIES {
+        return Err(VideoWireError::BadRequest("too_many_cookies"));
+    }
+    let mut cookies = Vec::with_capacity(body.cookies.len());
+    for cookie in body.cookies {
+        cookies.push(validate_structured_cookie(cookie)?);
+    }
+    if cookies.is_empty() && cookie_header.is_none() {
         return Err(VideoWireError::BadRequest("missing_cookie_header"));
-    }
-    if body.cookie_header.len() > MAX_COOKIE_HEADER_BYTES {
-        return Err(VideoWireError::BadRequest("cookie_header_too_large"));
-    }
-    if body
-        .cookie_header
-        .chars()
-        .any(|ch| ch == '\r' || ch == '\n' || ch == '\0' || (ch.is_control() && ch != '\t'))
-    {
-        // header 注入防线：Cookie header 里不允许任何换行与控制字符。
-        return Err(VideoWireError::BadRequest("bad_cookie_header"));
     }
     let expires_at = normalize_timestamp("bad_expires_at", body.expires_at)?;
     Ok(VideoSessionCookies {
         platform: body.platform,
-        cookie_header: body.cookie_header,
+        cookies,
+        cookie_header,
         expires_at,
     })
+}
+
+/// 校验一条结构化 Cookie：字段长度、控制字符与过期时间。
+fn validate_structured_cookie(
+    mut cookie: fullfold_core::video::StructuredCookie,
+) -> Result<fullfold_core::video::StructuredCookie, VideoWireError> {
+    cookie.domain = cookie.domain.trim().to_string();
+    cookie.name = cookie.name.trim().to_string();
+    cookie.path = cookie.path.trim().to_string();
+    if cookie.path.is_empty() {
+        cookie.path = "/".to_string();
+    }
+    if cookie.domain.is_empty()
+        || cookie.domain.chars().count() > MAX_COOKIE_DOMAIN_CHARS
+        || cookie.domain.chars().any(char::is_control)
+    {
+        return Err(VideoWireError::BadRequest("bad_cookie_domain"));
+    }
+    if cookie.name.is_empty()
+        || cookie.name.chars().count() > MAX_COOKIE_NAME_CHARS
+        || cookie.name.chars().any(char::is_control)
+    {
+        return Err(VideoWireError::BadRequest("bad_cookie_name"));
+    }
+    if cookie.value.chars().count() > MAX_COOKIE_VALUE_CHARS
+        || cookie.value.chars().any(|ch| ch == '\r' || ch == '\n' || ch == '\0')
+    {
+        return Err(VideoWireError::BadRequest("bad_cookie_value"));
+    }
+    if cookie.path.chars().count() > MAX_COOKIE_PATH_CHARS
+        || cookie.path.chars().any(char::is_control)
+    {
+        return Err(VideoWireError::BadRequest("bad_cookie_path"));
+    }
+    if cookie
+        .expiration_date
+        .is_some_and(|value| !value.is_finite() || value < 0.0)
+    {
+        return Err(VideoWireError::BadRequest("bad_cookie_expiration"));
+    }
+    Ok(cookie)
 }
 
 pub(crate) fn validate_url(error: &'static str, value: &str) -> Result<(), VideoWireError> {
@@ -448,6 +535,7 @@ mod tests {
         let bytes = serde_json::to_vec(&base).unwrap();
         let session = parse_video_session(&bytes).unwrap();
         assert_eq!(session.platform, "xiaohongshu");
+        assert_eq!(session.cookie_header.as_deref(), Some("a=1; b=2"));
 
         let mut injected = base.clone();
         injected["cookie_header"] = serde_json::json!("a=1\r\nSet-Cookie: evil=1");
@@ -482,22 +570,77 @@ mod tests {
     }
 
     #[test]
+    fn session_accepts_structured_cookies_and_rejects_bad_ones() {
+        let body = serde_json::json!({
+            "platform": "xiaohongshu",
+            "cookies": [
+                {"domain": ".xiaohongshu.com", "path": "/", "secure": true, "name": "web_session", "value": "SECRET", "expiration_date": 1900000000.0},
+                {"domain": "www.xiaohongshu.com", "host_only": true, "name": "a1", "value": "v1"}
+            ],
+            "expires_at": "2026-12-12T20:10:00.000Z",
+        });
+        let session = parse_video_session(&serde_json::to_vec(&body).unwrap()).unwrap();
+        assert_eq!(session.cookies.len(), 2);
+        assert_eq!(session.cookies[1].path, "/", "缺省 path 归一化为 /");
+        assert!(session.cookie_header.is_none());
+        let debug = format!("{session:?}");
+        assert!(!debug.contains("SECRET"), "Debug 必须脱敏：{debug}");
+        assert!(debug.contains("[REDACTED]"));
+
+        // 空凭据必须拒绝。
+        let empty = serde_json::json!({"platform": "x", "cookies": [], "cookie_header": "  ", "expires_at": "2026-12-12T20:10:00Z"});
+        assert_eq!(
+            parse_video_session(&serde_json::to_vec(&empty).unwrap()),
+            Err(VideoWireError::BadRequest("missing_cookie_header"))
+        );
+        // 控制字符注入必须拒绝。
+        let injected = serde_json::json!({
+            "platform": "x",
+            "cookies": [{"domain": "x.com", "name": "a", "value": "v\r\nSet-Cookie: evil=1"}],
+            "expires_at": "2026-12-12T20:10:00Z"
+        });
+        assert_eq!(
+            parse_video_session(&serde_json::to_vec(&injected).unwrap()),
+            Err(VideoWireError::BadRequest("bad_cookie_value"))
+        );
+        // 超过 128 条拒绝。
+        let cookies: Vec<serde_json::Value> = (0..129)
+            .map(|index| serde_json::json!({"domain": "x.com", "name": format!("c{index}"), "value": "v"}))
+            .collect();
+        let too_many = serde_json::json!({
+            "platform": "x",
+            "cookies": cookies,
+            "expires_at": "2026-12-12T20:10:00Z"
+        });
+        assert_eq!(
+            parse_video_session(&serde_json::to_vec(&too_many).unwrap()),
+            Err(VideoWireError::BadRequest("too_many_cookies"))
+        );
+        // 请求体上限放宽到 64 KiB，但仍必须拒绝超大载荷。
+        let mut huge = serde_json::to_vec(&body).unwrap();
+        huge.extend(vec![b' '; MAX_SESSION_BODY_BYTES]);
+        assert_eq!(parse_video_session(&huge), Err(VideoWireError::TooLarge));
+    }
+
+    #[test]
     fn session_slot_is_per_platform_reusable_and_expires() {
         let slot = VideoSessionSlot::default();
         slot.store(VideoSessionCookies {
             platform: "xiaohongshu".to_string(),
-            cookie_header: "a=1".to_string(),
+            cookies: Vec::new(),
+            cookie_header: Some("a=1".to_string()),
             expires_at: "2026-12-12T20:10:00.000Z".to_string(),
         });
         slot.store(VideoSessionCookies {
             platform: "weibo".to_string(),
-            cookie_header: "b=2".to_string(),
+            cookies: Vec::new(),
+            cookie_header: Some("b=2".to_string()),
             expires_at: "2026-12-12T20:10:00.000Z".to_string(),
         });
         // 按平台隔离，读取不消费（30 分钟内可重试复用）。
-        assert_eq!(slot.get("xiaohongshu").map(|s| s.cookie_header), Some("a=1".into()));
-        assert_eq!(slot.get("xiaohongshu").map(|s| s.cookie_header), Some("a=1".into()));
-        assert_eq!(slot.get("weibo").map(|s| s.cookie_header), Some("b=2".into()));
+        assert_eq!(slot.get("xiaohongshu").and_then(|s| s.cookie_header), Some("a=1".into()));
+        assert_eq!(slot.get("xiaohongshu").and_then(|s| s.cookie_header), Some("a=1".into()));
+        assert_eq!(slot.get("weibo").and_then(|s| s.cookie_header), Some("b=2".into()));
         assert!(slot.get("bilibili").is_none());
         slot.clear("xiaohongshu");
         assert!(!slot.has("xiaohongshu"));
@@ -507,7 +650,8 @@ mod tests {
         let expired = VideoSessionSlot::with_ttl(Duration::ZERO);
         expired.store(VideoSessionCookies {
             platform: "x".to_string(),
-            cookie_header: "c=3".to_string(),
+            cookies: Vec::new(),
+            cookie_header: Some("c=3".to_string()),
             expires_at: "2026-12-12T20:10:00.000Z".to_string(),
         });
         assert!(!expired.has("x"), "过期会话必须自动清空");
@@ -518,7 +662,16 @@ mod tests {
     fn session_debug_redacts_cookie_header() {
         let cookies = VideoSessionCookies {
             platform: "x".into(),
-            cookie_header: "auth_token=super-secret".into(),
+            cookies: vec![fullfold_core::video::StructuredCookie {
+                domain: ".x.com".into(),
+                host_only: false,
+                path: "/".into(),
+                secure: true,
+                expiration_date: None,
+                name: "auth_token".into(),
+                value: "super-secret".into(),
+            }],
+            cookie_header: Some("auth_token=super-secret".into()),
             expires_at: "2026-12-14T12:00:00Z".into(),
         };
         let text = format!("{cookies:?}");
@@ -531,7 +684,7 @@ mod tests {
     fn expired_session_is_removed_without_another_request() {
         let slot = VideoSessionSlot::with_ttl(Duration::from_millis(20));
         slot.store(VideoSessionCookies {
-            platform: "x".into(), cookie_header: "session=example".into(), expires_at: "2026-12-12T20:10:00Z".into(),
+            platform: "x".into(), cookies: Vec::new(), cookie_header: Some("session=example".into()), expires_at: "2026-12-12T20:10:00Z".into(),
         });
         let deadline = Instant::now() + Duration::from_secs(2);
         while !slot.lock().is_empty() && Instant::now() < deadline {

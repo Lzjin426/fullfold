@@ -204,6 +204,118 @@ pub(crate) fn rewrite_markdown_urls(markdown: &str, mapping: &HashMap<String, St
     out
 }
 
+/// 把 `<video data-ff-id="<id>" …>` 的 `poster` 属性改写成本地相对路径。
+///
+/// 只改带匹配 `data-ff-id` 的标签；原本没有 `poster` 时补上，其它属性原样保留。
+pub(crate) fn rewrite_video_poster(markdown: &str, video_id: &str, poster: &str) -> String {
+    if video_id.is_empty() || poster.is_empty() {
+        return markdown.to_string();
+    }
+    let mut out = String::with_capacity(markdown.len() + 32);
+    let mut rest = markdown;
+    while let Some(start) = find_video_tag(rest) {
+        out.push_str(&rest[..start]);
+        let body = &rest[start..];
+        let Some(end) = body.find('>') else {
+            out.push_str(body);
+            return out;
+        };
+        out.push_str(&rewrite_tag_poster(&body[..=end], video_id, poster));
+        rest = &body[end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// 找 `<video` 起始位置（大小写不敏感，且后面必须是空白 / `>` / `/`）。
+fn find_video_tag(text: &str) -> Option<usize> {
+    let lower = text.to_ascii_lowercase();
+    let mut from = 0usize;
+    while let Some(index) = lower[from..].find("<video") {
+        let start = from + index;
+        let after = start + "<video".len();
+        match lower[after..].chars().next() {
+            None => return Some(start),
+            Some(ch) if ch.is_whitespace() || ch == '>' || ch == '/' => return Some(start),
+            Some(_) => from = after,
+        }
+    }
+    None
+}
+
+fn rewrite_tag_poster(tag: &str, video_id: &str, poster: &str) -> String {
+    let Some(id) = attr_value(tag, "data-ff-id") else {
+        return tag.to_string();
+    };
+    if id != video_id {
+        return tag.to_string();
+    }
+    let escaped = poster.replace('"', "%22");
+    if let Some((start, end, _quote)) = attr_span(tag, "poster") {
+        let mut out = String::with_capacity(tag.len() + 32);
+        out.push_str(&tag[..start]);
+        out.push_str(&escaped);
+        out.push_str(&tag[end..]);
+        return out;
+    }
+    let insert = if tag.ends_with("/>") {
+        tag.len() - 2
+    } else {
+        tag.len() - 1
+    };
+    let mut out = String::with_capacity(tag.len() + 32);
+    out.push_str(&tag[..insert]);
+    out.push_str(&format!(" poster=\"{escaped}\""));
+    out.push_str(&tag[insert..]);
+    out
+}
+
+fn attr_value<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+    let (start, end, _quote) = attr_span(tag, name)?;
+    Some(&tag[start..end])
+}
+
+/// 属性值的字节范围与引号；属性名大小写不敏感，必须整词匹配。
+fn attr_span(tag: &str, name: &str) -> Option<(usize, usize, char)> {
+    let lower = tag.to_ascii_lowercase();
+    let needle = name.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    let mut from = 0usize;
+    while let Some(index) = lower[from..].find(&needle) {
+        let start = from + index;
+        let before_ok = start == 0
+            || bytes[start - 1].is_ascii_whitespace()
+            || bytes[start - 1] == b'<';
+        let mut cursor = start + needle.len();
+        let after_ok = cursor >= bytes.len()
+            || bytes[cursor].is_ascii_whitespace()
+            || bytes[cursor] == b'=';
+        if !(before_ok && after_ok) {
+            from = start + needle.len();
+            continue;
+        }
+        while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
+            cursor += 1;
+        }
+        if cursor >= bytes.len() || bytes[cursor] != b'=' {
+            from = start + needle.len();
+            continue;
+        }
+        cursor += 1;
+        while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
+            cursor += 1;
+        }
+        let quote = *bytes.get(cursor)? as char;
+        if quote != '"' && quote != '\'' {
+            return None;
+        }
+        let value_start = cursor + 1;
+        let value_end = lower[value_start..].find(quote)? + value_start;
+        return Some((value_start, value_end, quote));
+    }
+    None
+}
+
 fn rewrite_image_dests(line: &str, mapping: &HashMap<String, String>) -> String {
     let code = quiet_md::code_ranges(line);
     let mut out = String::with_capacity(line.len());
@@ -2052,5 +2164,31 @@ mod tests {
             got,
             "![图1](/Users/alice/My Library/pic (1).jpg)\n\n![图2](/Users/alice/My Library/pic (2).png)"
         );
+    }
+
+    #[test]
+    fn video_poster_rewrite_targets_only_matching_data_ff_id() {
+        let markdown = "before\n<video data-ff-id=\"v1\" src=\"a.mp4\" poster=\"https://x/p1.jpg\" controls></video>\n<video controls data-ff-id='v2' src=\"b.mp4\"></video>\n<video data-ff-id=\"v3\" poster=\"https://x/p3.jpg\" />\nafter";
+        let out = rewrite_video_poster(markdown, "v1", "files/videos/v1.jpg");
+        assert!(out.contains("poster=\"files/videos/v1.jpg\""), "{out}");
+        assert!(!out.contains("https://x/p1.jpg"), "远程封面必须被替换：{out}");
+        // 其它视频原样保留（含无 poster 的 v2 不被补）。
+        assert!(out.contains("<video controls data-ff-id='v2' src=\"b.mp4\"></video>"), "{out}");
+        assert!(out.contains("poster=\"https://x/p3.jpg\" />"), "{out}");
+
+        // 无 poster 时补上，自闭合标签保持结构完整。
+        let with_poster = rewrite_video_poster(markdown, "v2", "files/videos/v2.jpg");
+        assert!(
+            with_poster.contains("<video controls data-ff-id='v2' src=\"b.mp4\" poster=\"files/videos/v2.jpg\"></video>"),
+            "{with_poster}"
+        );
+        let self_closing = rewrite_video_poster(markdown, "v3", "files/videos/v3.jpg");
+        assert!(self_closing.contains("poster=\"files/videos/v3.jpg\" />"), "{self_closing}");
+
+        // 大小写不敏感的标签名，但不误伤 <videoplayer>。
+        let noisy = "<VIDEO DATA-FF-ID=\"v9\"></VIDEO>\n<videoplayer data-ff-id=\"v9\"></videoplayer>";
+        let rewritten = rewrite_video_poster(noisy, "v9", "files/videos/v9.jpg");
+        assert!(rewritten.contains("<VIDEO DATA-FF-ID=\"v9\" poster=\"files/videos/v9.jpg\"></VIDEO>"), "{rewritten}");
+        assert!(rewritten.contains("<videoplayer data-ff-id=\"v9\"></videoplayer>"), "{rewritten}");
     }
 }

@@ -459,12 +459,11 @@ impl AppView {
             .as_deref()
             .filter(|p| fullfold_core::sites::video_platform_needs_session(p))
             .map(ToOwned::to_owned);
-        let cookie = session_platform.as_deref().and_then(|p| {
-            self.bridge
-                .as_ref()
-                .and_then(|bridge| bridge.video_session_for(p))
-                .map(|session| session.cookie_header)
-        });
+        let session = session_platform
+            .as_deref()
+            .and_then(|p| self.bridge.as_ref().and_then(|bridge| bridge.video_session_for(p)));
+        let cookie = session.as_ref().and_then(|session| session.cookie_header.clone());
+        let cookies = session.map(|session| session.cookies).unwrap_or_default();
         let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
         if self.video.pending_download.as_deref() == Some(id.as_str()) {
             // 用户已在引擎就绪后手动重试：挂起随之消费，避免之后重复续下。
@@ -486,6 +485,7 @@ impl AppView {
             id,
             cancel,
             cookie,
+            cookies,
             force,
         });
         cx.notify();

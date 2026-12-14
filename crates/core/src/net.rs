@@ -12,7 +12,8 @@
 //!
 //! 读取超时固定 30s：弱网下连接能建立但数据不来时，绝不会假死到用户以为软件卡住。
 
-use std::sync::{OnceLock, RwLock};
+use std::sync::{Mutex, OnceLock, RwLock};
+use std::time::{Duration, Instant};
 
 /// 代理模式（与 `AppSettings.proxy_mode` 的字符串一一对应）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -102,6 +103,8 @@ pub fn set_proxy_config(config: ProxyConfig) {
     *config_lock()
         .write()
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = config;
+    // 用户刚改过设置：系统代理缓存立即作废，下一次请求按新配置探测。
+    invalidate_system_proxy_cache();
 }
 
 /// 当前进程级代理配置。
@@ -117,7 +120,93 @@ pub fn resolve(config: &ProxyConfig) -> ResolvedProxy {
     match config.mode {
         ProxyMode::Direct => ResolvedProxy::default(),
         ProxyMode::Manual => resolve_manual(&config.manual_url),
-        ProxyMode::System => detect_system_proxy(),
+        ProxyMode::System => detect_system_proxy_cached(),
+    }
+}
+
+/// 系统代理探测结果的进程内缓存时长。
+///
+/// 探测要派生 `scutil` / `reg` 子进程；流式下载每跳重定向都重新探测会明显拖慢
+/// 首字节。8 秒足够短，用户切换代理后几乎立刻生效（设置保存还会显式失效）。
+pub const SYSTEM_PROXY_CACHE_TTL: Duration = Duration::from_secs(8);
+
+#[derive(Default)]
+struct ProxyCache {
+    entry: Option<(Instant, ResolvedProxy)>,
+}
+
+impl ProxyCache {
+    /// 命中且未过期时直接复用；否则重新探测并写入。
+    fn get(&mut self, now: Instant, detect: impl FnOnce() -> ResolvedProxy) -> ResolvedProxy {
+        if let Some((stored_at, proxy)) = &self.entry
+            && now.saturating_duration_since(*stored_at) < SYSTEM_PROXY_CACHE_TTL
+        {
+            return proxy.clone();
+        }
+        let proxy = detect();
+        self.entry = Some((now, proxy.clone()));
+        proxy
+    }
+
+    fn invalidate(&mut self) {
+        self.entry = None;
+    }
+}
+
+static SYSTEM_PROXY_CACHE: Mutex<ProxyCache> = Mutex::new(ProxyCache { entry: None });
+
+fn detect_system_proxy_cached() -> ResolvedProxy {
+    SYSTEM_PROXY_CACHE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(Instant::now(), detect_system_proxy)
+}
+
+/// 显式失效系统代理缓存（设置保存、网络切换后调用）。
+pub fn invalidate_system_proxy_cache() {
+    SYSTEM_PROXY_CACHE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .invalidate();
+}
+
+/// 海报等次要资源的 SSRF 防线：只接受公网 http(s) 主机。
+///
+/// 只在原生端使用（浏览器演示没有网络栈，也不依赖 `url` crate）。
+///
+/// 拒绝 localhost、回环 / 私有 / 链路本地 / 未指定 / 组播地址；DNS 名称在连接时
+/// 由解析器决定，这里不做解析（避免额外阻塞），但字面量 IP 一律按网段判定。
+#[cfg(not(target_family = "wasm"))]
+pub fn is_public_http_url(url: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(url.trim()) else {
+        return false;
+    };
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return false;
+    }
+    match parsed.host() {
+        Some(url::Host::Domain(host)) => {
+            let host = host.to_ascii_lowercase();
+            host != "localhost" && !host.ends_with(".localhost")
+        }
+        Some(url::Host::Ipv4(ip)) => {
+            !(ip.is_loopback()
+                || ip.is_private()
+                || ip.is_link_local()
+                || ip.is_unspecified()
+                || ip.is_broadcast()
+                || ip.is_multicast()
+                || ip.is_documentation())
+        }
+        Some(url::Host::Ipv6(ip)) => {
+            !(ip.is_loopback()
+                || ip.is_unspecified()
+                || ip.is_multicast()
+                // 唯一本地地址 fc00::/7 与链路本地 fe80::/10。
+                || (ip.segments()[0] & 0xfe00) == 0xfc00
+                || (ip.segments()[0] & 0xffc0) == 0xfe80)
+        }
+        None => false,
     }
 }
 
@@ -513,5 +602,61 @@ mod tests {
         assert_eq!(current.mode, ProxyMode::Manual);
         assert_eq!(current.manual_url, "http://127.0.0.1:7890");
         set_proxy_config(original);
+    }
+
+    #[test]
+    fn system_proxy_cache_reuses_within_ttl_and_reprobes_after_expiry() {
+        let mut cache = ProxyCache::default();
+        let start = Instant::now();
+        let hit = ProxyConfig::from_settings("manual", "http://127.0.0.1:7890");
+        let detected = ResolvedProxy::both(hit.manual_url.clone());
+        let calls = std::cell::Cell::new(0u32);
+        let mut detect = || {
+            calls.set(calls.get() + 1);
+            detected.clone()
+        };
+        // 首次探测 → 写缓存。
+        assert_eq!(cache.get(start, &mut detect), detected);
+        assert_eq!(calls.get(), 1);
+        // TTL 内不重复派生系统子进程。
+        let within = start + SYSTEM_PROXY_CACHE_TTL / 2;
+        assert_eq!(cache.get(within, &mut detect), detected);
+        assert_eq!(calls.get(), 1, "缓存期内必须复用");
+        // 超过 TTL 重新探测。
+        let after = start + SYSTEM_PROXY_CACHE_TTL + Duration::from_millis(1);
+        cache.get(after, &mut detect);
+        assert_eq!(calls.get(), 2, "TTL 到期必须重新探测");
+        // 显式失效后立即重读。
+        cache.invalidate();
+        cache.get(after, &mut detect);
+        assert_eq!(calls.get(), 3, "显式失效后必须重新探测");
+        // 全局入口可安全调用（不校验探测结果，只验证不 panic）。
+        invalidate_system_proxy_cache();
+    }
+
+    #[test]
+    fn poster_ssrf_guard_rejects_local_and_private_hosts() {
+        for url in [
+            "http://127.0.0.1/poster.jpg",
+            "http://localhost:8080/p.jpg",
+            "https://10.0.0.8/p.jpg",
+            "https://172.16.3.4/p.jpg",
+            "https://192.168.1.2/p.jpg",
+            "https://169.254.1.1/p.jpg",
+            "http://[::1]/p.jpg",
+            "https://[fe80::1]/p.jpg",
+            "https://[fc00::1]/p.jpg",
+            "file:///etc/passwd",
+            "not a url",
+        ] {
+            assert!(!is_public_http_url(url), "{url} 必须被拒绝");
+        }
+        for url in [
+            "https://i0.hdslb.com/bfs/archive/a.jpg",
+            "https://pbs.twimg.com/media/x.jpg",
+            "https://example.com/p.jpg",
+        ] {
+            assert!(is_public_http_url(url), "{url} 必须允许");
+        }
     }
 }
