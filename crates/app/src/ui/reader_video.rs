@@ -276,6 +276,7 @@ struct LiveVideoSnapshot {
     ready_file: Option<PathBuf>,
     download: Option<(Option<u64>, &'static str, bool, u64, Option<u64>, Option<u64>)>,
     failure: Option<String>,
+    play_error: Option<String>,
     is_first_video: bool,
     is_active: bool,
     block_h: f32,
@@ -356,6 +357,10 @@ impl MarkdownPlugin for VideoBlockPlugin {
                 .video
                 .failure_for(&item_id, &video.id, is_first_video)
                 .map(str::to_string);
+            let play_error = app
+                .video
+                .inline_play_error_for(&item_id, &video.id)
+                .map(str::to_string);
             let is_active = app
                 .video
                 .active_video
@@ -381,6 +386,7 @@ impl MarkdownPlugin for VideoBlockPlugin {
                 ready_file,
                 download,
                 failure,
+                play_error,
                 is_first_video,
                 is_active,
                 block_h,
@@ -415,7 +421,7 @@ fn render_video_block(
         .border_color(p.card_border)
         .overflow_hidden();
 
-    // 底层：该视频专属高清封面（无封面时用优雅深色渐变底）。
+    // 底层：该视频专属高清封面；无封面时用纯深色底（绝对定位且不画居中摄像机图标，避免与播放圆圈重叠或挤飞探针）。
     if let Some(poster) = snap.poster_path.clone() {
         stage = stage.child(
             img(poster)
@@ -425,18 +431,11 @@ fn render_video_block(
                 .object_fit(ObjectFit::Contain),
         );
     } else {
-        stage = stage.child(
-            v_flex()
-                .size_full()
-                .bg(rgb(0x14161B))
-                .items_center()
-                .justify_center()
-                .child(icon_el(IconName::Video, 34., hsla(0., 0., 1., 0.20))),
-        );
+        stage = stage.child(div().absolute().inset_0().size_full().bg(rgb(0x14161B)));
     }
 
     if snap.is_active && ready && crate::snapshot_webview::video_webview_supported() {
-        // 播放态：canvas 探针每帧上报活跃视频矩形 + 帧号，宿主原位对齐原生 WebView。
+        // 播放态：绝对定位 canvas 探针每帧上报活跃视频矩形 + 帧号，宿主原位对齐原生 WebView。
         let probe_sink = snap.video_probe;
         let paint_gen = snap.paint_gen;
         let scale = window.scale_factor();
@@ -460,17 +459,35 @@ fn render_video_block(
             },
             |_, _, _, _| {},
         )
+        .absolute()
+        .inset_0()
         .size_full();
         stage = stage.child(probe);
         match snap.webview_state {
             SnapshotState::Ready => {}
             SnapshotState::Creating | SnapshotState::Idle => {
-                stage = stage.child(scrim_pill(crate::i18n::t("正在准备播放器…"), false));
+                stage = stage.child(scrim_pill(crate::i18n::t("正在准备播放器…")));
             }
             SnapshotState::Failed(msg) => {
-                stage = stage.child(scrim_pill(&crate::i18n::tf("无法内嵌播放：{msg}", &[("msg", format!("{}", msg))]), true));
+                stage = stage.child(inline_error_overlay(
+                    &crate::i18n::tf("无法内嵌播放：{msg}", &[("msg", format!("{}", msg))]),
+                    snap.ready_file.clone(),
+                    &item_id,
+                    &vid,
+                    p.accent,
+                    weak.clone(),
+                ));
             }
         }
+    } else if let Some(msg) = snap.play_error.clone() {
+        stage = stage.child(inline_error_overlay(
+            &crate::i18n::tf("无法内嵌播放：{msg}", &[("msg", msg)]),
+            snap.ready_file.clone(),
+            &item_id,
+            &vid,
+            p.accent,
+            weak.clone(),
+        ));
     } else if let Some((pct, phase, cancelling, downloaded, total, speed_bps)) = snap.download {
         // 下载态：原位封面叠加平滑进度条 + 四阶段/网速文案 + 取消按钮。
         let status = crate::video_intake::video_download_status_text(
@@ -485,72 +502,35 @@ fn render_video_block(
             None => 44.0,
         };
         let mut card = v_flex()
-            .px(px(18.))
-            .py(px(14.))
-            .bg(hsla(0., 0., 0., 0.72))
-            .items_center()
-            .justify_center()
-            .gap(px(10.))
-            .child(
-                div()
-                    .text_size(px(12.5))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(hsla(0., 0., 1., 0.95))
-                    .child(status),
-            )
-            .child(
-                div()
-                    .w(px(220.))
-                    .h(px(4.))
-                    .bg(hsla(0., 0., 1., 0.22))
-                    .overflow_hidden()
-                    .child(div().h_full().w(px(fill_w)).bg(p.accent)),
-            );
+            .px(px(18.)).py(px(14.)).bg(hsla(0., 0., 0., 0.72))
+            .items_center().justify_center().gap(px(10.))
+            .child(div().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(hsla(0., 0., 1., 0.95)).child(status))
+            .child(div().w(px(220.)).h(px(4.)).bg(hsla(0., 0., 1., 0.22)).overflow_hidden()
+                .child(div().h_full().w(px(fill_w)).bg(p.accent)));
         if !cancelling {
-            let weak_cancel = weak.clone();
-            let cid = item_id.clone();
-            let cvid = vid.clone();
-            let is_first = snap.is_first_video;
+            let (weak_cancel, cid, cvid, is_first) = (weak.clone(), item_id.clone(), vid.clone(), snap.is_first_video);
             card = card.child(
-                div()
-                    .id(ElementId::Name(format!("rv:cancel:{cid}:{cvid}").into()))
-                    .px(px(12.))
-                    .h(px(26.))
-                    .rounded(px(RADIUS_CONTROL))
-                    .bg(hsla(0., 0., 1., 0.14))
-                    .border_1()
-                    .border_color(hsla(0., 0., 1., 0.22))
+                div().id(ElementId::Name(format!("rv:cancel:{cid}:{cvid}").into()))
+                    .px(px(12.)).h(px(26.)).rounded(px(RADIUS_CONTROL))
+                    .bg(hsla(0., 0., 1., 0.14)).border_1().border_color(hsla(0., 0., 1., 0.22))
                     .hover(|s| s.bg(hsla(0., 0., 1., 0.24)))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .text_size(px(11.5))
-                    .text_color(hsla(0., 0., 1., 0.92))
-                    .child(crate::i18n::t("取消"))
+                    .flex().items_center().justify_center().cursor_pointer()
+                    .text_size(px(11.5)).text_color(hsla(0., 0., 1., 0.92)).child(crate::i18n::t("取消"))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(move |_, _, cx| {
-                        let _ = weak_cancel.update(cx, |app, cx| {
-                            app.cancel_video_download_at(&cid, &cvid, is_first, cx);
-                        });
+                        let _ = weak_cancel.update(cx, |app, cx| app.cancel_video_download_at(&cid, &cvid, is_first, cx));
                     }),
             );
         }
-        stage = stage.child(
-            v_flex()
-                .absolute()
-                .inset_0()
-                .items_center()
-                .justify_center()
-                .child(card),
-        );
+        stage = stage.child(v_flex().absolute().inset_0().items_center().justify_center().child(card));
     } else {
-        // 静息态：居中清晰圆形操作按钮 + 右下角时长/GIF 角标。
+        // 静息态：点击居中播放圆圈或整个视频画面均可激活；悬停整块时圆圈联动高亮。
         let weak_act = weak.clone();
         let aid = item_id.clone();
         let avid = vid.clone();
         let ready_file_for_fallback = snap.ready_file.clone();
+        let stage_group: SharedString = format!("rv:grp:{aid}:{avid}").into();
         let hint_text = if ready {
             None
         } else {
@@ -563,32 +543,40 @@ fn render_video_block(
             Some(crate::i18n::tf("下载并播放{size_part}", &[("size_part", format!("{}", size_part))]))
         };
         let circle_btn = div()
-            .id(ElementId::Name(format!("rv:act:{aid}:{avid}").into()))
-            .w(px(56.))
-            .h(px(56.))
-            .rounded(px(28.))
-            .bg(hsla(0., 0., 0., 0.64))
-            .border_1()
-            .border_color(hsla(0., 0., 1., 0.24))
-            .hover(|s| s.bg(hsla(0., 0., 0., 0.80)))
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_pointer()
+            .w(px(56.)).h(px(56.)).rounded(px(28.))
+            .bg(hsla(0., 0., 0., 0.64)).border_1().border_color(hsla(0., 0., 1., 0.24))
+            .group_hover(stage_group.clone(), |s| s.bg(hsla(0., 0., 0., 0.82)))
+            .flex().items_center().justify_center()
             .child(if ready {
-                div()
-                    .pl(px(2.))
-                    .child(icon_el(IconName::Play, 22., hsla(0., 0., 1., 0.96)))
+                div().pl(px(2.)).child(icon_el(IconName::Play, 22., hsla(0., 0., 1., 0.96)))
             } else {
                 div().child(icon_el(IconName::Download, 21., hsla(0., 0., 1., 0.96)))
-            })
+            });
+        let mut center = v_flex().absolute().inset_0().items_center().justify_center().gap(px(8.)).child(circle_btn);
+        if let Some(hint) = hint_text {
+            center = center.child(
+                div().px(px(10.)).py(px(3.)).bg(hsla(0., 0., 0., 0.60))
+                    .text_size(px(11.5)).text_color(hsla(0., 0., 1., 0.92)).child(hint),
+            );
+        }
+        stage = stage
+            .cursor_pointer()
+            .group(stage_group)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(move |_, _, cx| {
+                cx.stop_propagation();
                 let _ = weak_act.update(cx, |app, cx| {
                     if ready {
                         if crate::snapshot_webview::video_webview_supported() {
+                            if let Some(clip) = &mut app.clip_reader {
+                                clip.pending_sel = None;
+                                clip.sel_popover_pos = None;
+                                clip.toc_pinned = false;
+                                clip.toc_hovered = false;
+                            }
                             app.video.activate_video(aid.clone(), avid.clone());
+                            app.notify_reader_text_view(cx);
                             cx.notify();
                         } else if let Some(path) = ready_file_for_fallback.clone() {
                             app.bg.send(Job::OpenPath(path));
@@ -598,39 +586,13 @@ fn render_video_block(
                         app.start_video_download_at(aid.clone(), Some(avid.clone()), false, true, cx);
                     }
                 });
-            });
-        let mut center = v_flex()
-            .absolute()
-            .inset_0()
-            .items_center()
-            .justify_center()
-            .gap(px(8.))
-            .child(circle_btn);
-        if let Some(hint) = hint_text {
-            center = center.child(
-                div()
-                    .px(px(10.))
-                    .py(px(3.))
-                    .bg(hsla(0., 0., 0., 0.60))
-                    .text_size(px(11.5))
-                    .text_color(hsla(0., 0., 1., 0.92))
-                    .child(hint),
-            );
-        }
-        stage = stage.child(center);
+            })
+            .child(center);
         if let Some(badge_text) = badge {
             stage = stage.child(
-                div()
-                    .absolute()
-                    .right(px(8.))
-                    .bottom(px(8.))
-                    .px(px(6.))
-                    .py(px(2.))
-                    .bg(hsla(0., 0., 0., 0.68))
-                    .text_size(px(11.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(hsla(0., 0., 1., 0.94))
-                    .child(badge_text),
+                div().absolute().right(px(8.)).bottom(px(8.)).px(px(6.)).py(px(2.))
+                    .bg(hsla(0., 0., 0., 0.68)).text_size(px(11.)).font_weight(FontWeight::MEDIUM)
+                    .text_color(hsla(0., 0., 1., 0.94)).child(badge_text),
             );
         }
     }
@@ -665,6 +627,7 @@ fn render_video_block(
                     .on_click(move |_, _, cx| {
                         let _ = weak_close.update(cx, |app, cx| {
                             app.video.deactivate_video();
+                            app.notify_reader_text_view(cx);
                             cx.notify();
                         });
                     }),
@@ -696,24 +659,14 @@ fn render_video_block(
         let rid = item_id.clone();
         let rvid = vid.clone();
         let mut err_row = h_flex()
-            .w_full()
-            .px(px(10.))
-            .py(px(7.))
-            .gap(px(8.))
-            .items_center()
-            .justify_between()
+            .w_full().px(px(10.)).py(px(7.)).gap(px(8.)).items_center().justify_between()
             .bg(alpha_mul(p.danger, if p.is_dark { 0.14 } else { 0.08 }))
-            .text_size(px(12.))
-            .text_color(p.danger)
+            .text_size(px(12.)).text_color(p.danger)
             .child(div().flex_1().min_w(px(0.)).child(reason.clone()))
             .child(
-                div()
-                    .id(ElementId::Name(format!("rv:retry:{rid}:{rvid}").into()))
-                    .flex_shrink_0()
-                    .cursor_pointer()
-                    .font_weight(FontWeight::MEDIUM)
-                    .hover(|s| s.underline())
-                    .child(crate::i18n::t("重试"))
+                div().id(ElementId::Name(format!("rv:retry:{rid}:{rvid}").into()))
+                    .flex_shrink_0().cursor_pointer().font_weight(FontWeight::MEDIUM)
+                    .hover(|s| s.underline()).child(crate::i18n::t("重试"))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(move |_, _, cx| {
@@ -727,12 +680,8 @@ fn render_video_block(
         {
             let weak_open = weak;
             err_row = err_row.child(
-                div()
-                    .id(ElementId::Name(format!("rv:src:{item_id}:{vid}").into()))
-                    .flex_shrink_0()
-                    .cursor_pointer()
-                    .hover(|s| s.underline())
-                    .child(crate::i18n::t("打开原网页"))
+                div().id(ElementId::Name(format!("rv:src:{item_id}:{vid}").into()))
+                    .flex_shrink_0().cursor_pointer().hover(|s| s.underline()).child(crate::i18n::t("打开原网页"))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(move |_, _, cx| {
@@ -749,22 +698,68 @@ fn render_video_block(
     wrapper.into_any_element()
 }
 
-fn scrim_pill(text: &str, strong: bool) -> Div {
+fn scrim_pill(text: &str) -> Div {
     div()
-        .absolute()
-        .inset_0()
-        .flex()
-        .items_center()
-        .justify_center()
-        .p(px(16.))
+        .absolute().inset_0().flex().items_center().justify_center().p(px(16.))
         .child(
+            div().px(px(12.)).py(px(6.)).bg(hsla(0., 0., 0., 0.56))
+                .text_size(px(12.5)).text_color(hsla(0., 0., 1., 0.94)).child(text.to_string()),
+        )
+}
+
+fn inline_error_overlay(
+    text: &str,
+    file_path: Option<PathBuf>,
+    item_id: &str,
+    vid: &str,
+    accent: Hsla,
+    weak: WeakEntity<AppView>,
+) -> Div {
+    let mut actions = h_flex().items_center().gap(px(8.));
+    if let Some(path) = file_path {
+        let weak_sys = weak.clone();
+        actions = actions.child(
             div()
-                .px(px(12.))
-                .py(px(6.))
-                .bg(hsla(0., 0., 0., if strong { 0.68 } else { 0.54 }))
-                .text_size(px(12.5))
-                .text_color(hsla(0., 0., 1., 0.94))
-                .child(text.to_string()),
+                .id(ElementId::Name(format!("rv:errsys:{item_id}:{vid}").into()))
+                .px(px(12.)).h(px(28.)).rounded(px(RADIUS_CONTROL)).bg(accent)
+                .hover(|s| s.opacity(0.9)).flex().items_center().justify_center()
+                .cursor_pointer().text_size(px(12.)).font_weight(FontWeight::MEDIUM)
+                .text_color(white()).child(crate::i18n::t("用系统播放器打开"))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(move |_, _, cx| {
+                    let _ = weak_sys.update(cx, |app, cx| {
+                        app.bg.send(Job::OpenPath(path.clone()));
+                        cx.notify();
+                    });
+                }),
+        );
+    }
+    actions = actions.child(
+        div()
+            .id(ElementId::Name(format!("rv:errclose:{item_id}:{vid}").into()))
+            .px(px(10.)).h(px(28.)).rounded(px(RADIUS_CONTROL))
+            .bg(hsla(0., 0., 1., 0.14)).hover(|s| s.bg(hsla(0., 0., 1., 0.24)))
+            .flex().items_center().justify_center().cursor_pointer()
+            .text_size(px(12.)).text_color(hsla(0., 0., 1., 0.90)).child(crate::i18n::t("关闭"))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(move |_, _, cx| {
+                let _ = weak.update(cx, |app, cx| {
+                    app.video.deactivate_video();
+                    app.video.clear_inline_play_error();
+                    app.notify_reader_text_view(cx);
+                    cx.notify();
+                });
+            }),
+    );
+    v_flex()
+        .absolute().inset_0().items_center().justify_center().p(px(16.))
+        .child(
+            v_flex().max_w(px(360.)).px(px(16.)).py(px(12.)).gap(px(10.))
+                .items_center().bg(hsla(0., 0., 0., 0.78))
+                .child(div().text_size(px(12.5)).text_color(hsla(0., 0., 1., 0.95)).child(text.to_string()))
+                .child(actions),
         )
 }
 

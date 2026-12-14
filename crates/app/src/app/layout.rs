@@ -370,6 +370,13 @@ impl AppView {
         crate::snapshot_webview::should_show_webview(&input)
     }
 
+    /// 通知阅读器 `TextViewState` 立即重绘（确保原位视频块在 `gpui-fast` 保留子树下立刻刷新）。
+    pub(crate) fn notify_reader_text_view(&self, cx: &mut Context<Self>) {
+        if let Some(tv) = self.clip_reader.as_ref().and_then(|c| c.tv_state.clone()) {
+            tv.update(cx, |_, cx| cx.notify());
+        }
+    }
+
     /// 把阅读区当前状态推给内嵌快照/原位视频宿主：懒创建、跟随 bounds、视口越界卸载、遮挡隐藏与销毁。
     /// 返回是否需要紧接着请求下一帧动画（用于「先画 1 帧冻结图，再隐藏 WebView」的无缝切换）。
     pub(crate) fn sync_snapshot_webview(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -413,6 +420,7 @@ impl AppView {
                 || !crate::snapshot_webview::video_webview_supported()
             {
                 self.video.deactivate_video();
+                self.notify_reader_text_view(cx);
                 cx.notify();
             } else {
                 let v_probe = self.video.video_rect_probe.get();
@@ -424,13 +432,35 @@ impl AppView {
                     self.video.paint_gen,
                 ) {
                     crate::snapshot_webview::InlineVideoGuard::UnloadOutOfBounds => {
-                        self.video.deactivate_video();
-                        cx.notify();
+                        if self.video.active_video_autoscroll_pending
+                            && let Some(dy) =
+                                crate::snapshot_webview::inline_video_reveal_scroll_delta(
+                                    v_probe,
+                                    s_probe,
+                                )
+                            && let Some(tv) =
+                                self.clip_reader.as_ref().and_then(|c| c.tv_state.clone())
+                        {
+                            self.video.active_video_autoscroll_pending = false;
+                            self.video.active_video_activated_gen = self.video.paint_gen;
+                            self.video
+                                .video_rect_probe
+                                .set(crate::platform::webview::VideoViewportProbe::default());
+                            tv.read(cx).list_state().scroll_by(px(dy));
+                            tv.update(cx, |_, cx| cx.notify());
+                            video_waiting_paint = true;
+                            cx.notify();
+                        } else {
+                            self.video.deactivate_video();
+                            self.notify_reader_text_view(cx);
+                            cx.notify();
+                        }
                     }
                     crate::snapshot_webview::InlineVideoGuard::WaitingFirstPaint => {
                         video_waiting_paint = true;
                     }
                     crate::snapshot_webview::InlineVideoGuard::Visible => {
+                        self.video.active_video_autoscroll_pending = false;
                         if let Some(item) = item.as_ref()
                             && let Some(video) = item
                                 .effective_videos()
@@ -473,11 +503,21 @@ impl AppView {
                                     v_probe.scale,
                                 ));
                             } else {
-                                self.video.deactivate_video();
+                                self.video.set_inline_play_error(
+                                    active_item_id,
+                                    active_vid,
+                                    crate::i18n::t("本地视频路径不在条目目录内，无法内嵌加载").to_string(),
+                                );
+                                self.notify_reader_text_view(cx);
                                 cx.notify();
                             }
                         } else {
-                            self.video.deactivate_video();
+                            self.video.set_inline_play_error(
+                                active_item_id,
+                                active_vid,
+                                crate::i18n::t("未找到本地视频文件，可能已被移动或删除").to_string(),
+                            );
+                            self.notify_reader_text_view(cx);
                             cx.notify();
                         }
                     }
@@ -523,11 +563,20 @@ impl AppView {
                 async move |this: gpui_kit::WeakEntity<AppView>,
                             cx: &mut gpui_kit::AsyncWindowContext| {
                     // 1) 创建前最后确认：宿主仍要这次创建，且窗口还在（句柄现取，避免悬垂）。
-                    let prepared = this.update_in(cx, |this, window, _cx| {
-                        this.snapshot_webview
-                            .create_is_current(generation, &job.item_id)
-                            .then(|| crate::snapshot_webview::current_raw(window))
-                            .flatten()
+                    let prepared = this.update_in(cx, |this, window, cx| {
+                        if !this.snapshot_webview.create_is_current(generation, &job.item_id) {
+                            return None;
+                        }
+                        match crate::snapshot_webview::current_raw(window) {
+                            Some(raw) => Some(raw),
+                            None => {
+                                this.snapshot_webview
+                                    .fail(generation, crate::i18n::t("无法获取原生窗口句柄").to_string());
+                                this.notify_reader_text_view(cx);
+                                cx.notify();
+                                None
+                            }
+                        }
                     });
                     let Ok(Some(raw)) = prepared else {
                         return;
@@ -542,6 +591,7 @@ impl AppView {
                                 .install(generation, live, &job.item_id),
                             Err(err) => this.snapshot_webview.fail(generation, err),
                         }
+                        this.notify_reader_text_view(cx);
                         cx.notify();
                     });
                 },

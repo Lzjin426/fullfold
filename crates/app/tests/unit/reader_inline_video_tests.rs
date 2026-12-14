@@ -788,3 +788,128 @@ fn b8_coverless_pure_video_derives_dir_and_falls_back_to_clip_video_file() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[::core::prelude::v1::test]
+fn item55_reveal_scroll_delta_brings_partially_clipped_video_into_viewport() {
+    use crate::platform::webview::inline_video_reveal_scroll_delta;
+
+    let scroll = ScrollViewportProbe {
+        origin: (560.0, 147.5),
+        size: (800.0, 646.5),
+        scale: 2.0,
+        paint_gen: 12,
+    };
+    // 1) 完整落在视口内：不需要滚动。
+    let inside = VideoViewportProbe {
+        origin: (619.0, 193.0),
+        size: (682.0, 383.0),
+        scale: 2.0,
+        paint_gen: 12,
+    };
+    assert_eq!(inline_video_reveal_scroll_delta(inside, scroll), None);
+
+    // 2) 底边露出视口下缘（794.0）外 80px：应返回正增量把整块视频滚进可视区且不顶出上缘。
+    let bottom_clipped = VideoViewportProbe {
+        origin: (619.0, 491.0),
+        size: (682.0, 383.0),
+        scale: 2.0,
+        paint_gen: 12,
+    };
+    let dy_down = inline_video_reveal_scroll_delta(bottom_clipped, scroll)
+        .expect("底边裁切时应计算向下滚动增量");
+    assert!(dy_down >= 80.0, "dy_down={dy_down}");
+    let shifted_top = bottom_clipped.origin.1 - dy_down;
+    let shifted_bottom = shifted_top + bottom_clipped.size.1;
+    assert!(shifted_top >= scroll.origin.1);
+    assert!(shifted_bottom <= scroll.origin.1 + scroll.size.1);
+
+    // 3) 顶边裁切在视口上缘之上 40px：应返回负增量把整块视频滚下来且不顶出下缘。
+    let top_clipped = VideoViewportProbe {
+        origin: (619.0, 107.5),
+        size: (682.0, 383.0),
+        scale: 2.0,
+        paint_gen: 12,
+    };
+    let dy_up = inline_video_reveal_scroll_delta(top_clipped, scroll)
+        .expect("顶边裁切时应计算向上滚动增量");
+    assert!(dy_up <= -40.0, "dy_up={dy_up}");
+    let shifted_top = top_clipped.origin.1 - dy_up;
+    let shifted_bottom = shifted_top + top_clipped.size.1;
+    assert!(shifted_top >= scroll.origin.1);
+    assert!(shifted_bottom <= scroll.origin.1 + scroll.size.1);
+
+    // 4) 视频本身高于视口或零尺寸探针：返回 None，绝不误滚。
+    let too_tall = VideoViewportProbe {
+        origin: (619.0, 140.0),
+        size: (682.0, 700.0),
+        scale: 2.0,
+        paint_gen: 12,
+    };
+    assert_eq!(inline_video_reveal_scroll_delta(too_tall, scroll), None);
+    assert_eq!(
+        inline_video_reveal_scroll_delta(VideoViewportProbe::default(), scroll),
+        None
+    );
+}
+
+#[::core::prelude::v1::test]
+fn item55_inline_play_error_and_autoscroll_state_lifecycle() {
+    let mut state = crate::state::video::VideoState::default();
+    state.paint_gen = 5;
+    state.activate_video("cap_1".into(), "v1".into());
+    assert!(state.active_video_autoscroll_pending);
+    assert_eq!(state.inline_play_error_for("cap_1", "v1"), None);
+
+    // 写入内嵌播放错误：自动卸载活跃槽位，保留对应槽位错误文案，不串污染其它槽位。
+    state.set_inline_play_error("cap_1".into(), "v1".into(), "无法初始化播放器".into());
+    assert!(state.active_video.is_none());
+    assert!(!state.active_video_autoscroll_pending);
+    assert_eq!(
+        state.inline_play_error_for("cap_1", "v1"),
+        Some("无法初始化播放器")
+    );
+    assert_eq!(state.inline_play_error_for("cap_1", "v2"), None);
+
+    // 再次激活或显式清除时必须清空旧错误并重新武装首帧滚入标记。
+    state.activate_video("cap_1".into(), "v1".into());
+    assert_eq!(state.inline_play_error_for("cap_1", "v1"), None);
+    assert!(state.active_video_autoscroll_pending);
+
+    state.set_inline_play_error("cap_1".into(), "v1".into(), "路径无效".into());
+    state.clear_inline_play_error();
+    assert_eq!(state.inline_play_error_for("cap_1", "v1"), None);
+}
+
+#[cfg(unix)]
+#[::core::prelude::v1::test]
+fn item55_video_page_for_handles_symlinked_files_root() {
+    use std::os::unix::fs::symlink;
+
+    let base = std::env::temp_dir().join(format!("fullfold-item55-sym-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let real_files = base.join("real/files");
+    let videos = real_files.join("videos");
+    std::fs::create_dir_all(&videos).unwrap();
+    let mp4 = videos.join("v1.mp4");
+    std::fs::write(&mp4, b"fake-mp4").unwrap();
+    let link_dir = base.join("link_files");
+    symlink(&real_files, &link_dir).unwrap();
+
+    // 符号链接路径与规范路径混用（如 macOS /var vs /private/var）仍必须解析出合法 VideoPage。
+    let linked_mp4 = link_dir.join("videos/v1.mp4");
+    let page = crate::platform::webview::video_page_for(
+        "v1",
+        "测试视频",
+        None,
+        &linked_mp4,
+        &real_files,
+        true,
+        None,
+        false,
+    )
+    .expect("应通过 canonicalize 回退解析相对路径");
+    assert_eq!(page.file, "videos/v1.mp4");
+    assert_eq!(page.video_id, "v1");
+
+    let _ = std::fs::remove_dir_all(&base);
+}

@@ -260,6 +260,22 @@ pub(super) fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fal
             crate::ui::reader_pane::ReaderViewMode::Snapshot => "snapshot",
         }),
         "snapshot_state": snapshot_state_name(&app.snapshot_webview.state()),
+        "inline_video": {
+            "active": app.video.active_video.as_ref().map(|(i, v)| serde_json::json!([i, v])),
+            "error": app.video.inline_play_error.as_ref().map(|((i, v), m)| serde_json::json!({"item": i, "vid": v, "msg": m})),
+            "resume_sec": app.video.resume_sec.iter().map(|((i, v), s)| (format!("{i}:{v}"), serde_json::json!(s))).collect::<serde_json::Map<String, serde_json::Value>>(),
+            "video_probe": {
+                "origin": [app.video.video_rect_probe.get().origin.0, app.video.video_rect_probe.get().origin.1],
+                "size": [app.video.video_rect_probe.get().size.0, app.video.video_rect_probe.get().size.1],
+                "paint_gen": app.video.video_rect_probe.get().paint_gen,
+            },
+            "scroll_probe": {
+                "origin": [app.video.scroll_rect_probe.get().origin.0, app.video.scroll_rect_probe.get().origin.1],
+                "size": [app.video.scroll_rect_probe.get().size.0, app.video.scroll_rect_probe.get().size.1],
+                "paint_gen": app.video.scroll_rect_probe.get().paint_gen,
+            },
+            "paint_gen": app.video.paint_gen,
+        },
         "scale_factor": app.dev_scale,
         "viewport": { "w": app.viewport_w, "h": app.viewport_h },
         "selection": app.collection.selection.len(),

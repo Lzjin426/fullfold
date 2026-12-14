@@ -557,10 +557,10 @@ pub(crate) fn video_page_for(
     resume_sec: Option<f64>,
     is_gif: bool,
 ) -> Option<VideoPage> {
-    let rel = file.strip_prefix(files_root).ok()?;
-    if rel.as_os_str().is_empty() {
-        return None;
-    }
+    let rel = file.strip_prefix(files_root).map(Path::to_path_buf).ok().or_else(|| {
+        file.canonicalize().ok()?.strip_prefix(files_root.canonicalize().ok()?).ok().map(Path::to_path_buf)
+    })?;
+    if rel.as_os_str().is_empty() { return None; }
     let rel = rel.to_string_lossy().replace('\\', "/");
     let poster = cover
         .and_then(|cover| {
@@ -736,20 +736,20 @@ fn serve_file(
         None if !is_media || len <= MAX_FULL_BODY => (0, len - 1, 200),
         None => (0, (MAX_RANGE_CHUNK - 1).min(len - 1), 206),
     };
-    let body = if len == 0 {
-        Vec::new()
-    } else {
+    let is_head = request.method() == wry::http::Method::HEAD;
+    let body = if len == 0 || is_head { Vec::new() } else {
         match read_file_range(path, start, end.saturating_sub(start) + 1) {
             Ok(bytes) => bytes,
             Err(_) => return plain(404, "not found"),
         }
     };
+    let content_len = if is_head && len > 0 { end.saturating_sub(start) + 1 } else { body.len() as u64 };
     let mut builder = wry::http::Response::builder()
         .status(status)
         .header("Content-Type", mime)
         .header("Accept-Ranges", "bytes")
         .header("Cache-Control", "no-store")
-        .header("Content-Length", body.len().to_string());
+        .header("Content-Length", content_len.to_string());
     if status == 206 && len > 0 {
         builder = builder.header("Content-Range", format!("bytes {start}-{end}/{len}"));
     }

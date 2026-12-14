@@ -319,6 +319,7 @@ impl AppView {
                             && crate::snapshot_webview::video_webview_supported()
                         {
                             self.video.activate_video(id.clone(), actual_vid);
+                            self.notify_reader_text_view(cx);
                         }
                         self.show_notice(if summary.already_ready {
                             crate::i18n::t("视频已可离线播放").to_string()

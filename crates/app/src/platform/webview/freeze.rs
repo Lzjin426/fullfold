@@ -206,6 +206,39 @@ pub fn inline_video_needs_followup_frame(
         || video.origin.0 + video.size.0 > next_scroll.origin.0 + next_scroll.size.0 + eps
 }
 
+/// 激活原位视频首帧若仅部分露出可视区（例如底边略超出滚动视口下缘），
+/// 返回把该视频块完整滚入视口所需的垂直滚动增量（正值向下滚、负值向上滚）；
+/// 已在视口内、视频高于视口或矩形无效时返回 `None`。
+#[doc(hidden)]
+pub fn inline_video_reveal_scroll_delta(
+    video: VideoViewportProbe,
+    scroll: ScrollViewportProbe,
+) -> Option<f32> {
+    if video.size.0 < 2.0 || video.size.1 < 2.0 || scroll.size.0 < 2.0 || scroll.size.1 < 2.0 {
+        return None;
+    }
+    if video.size.1 > scroll.size.1 - 1.0 {
+        return None;
+    }
+    let eps = 0.5;
+    let margin = 8.0_f32.min((scroll.size.1 - video.size.1) * 0.5);
+    let v_top = video.origin.1;
+    let v_bottom = video.origin.1 + video.size.1;
+    let s_top = scroll.origin.1;
+    let s_bottom = scroll.origin.1 + scroll.size.1;
+    if v_bottom > s_bottom + eps {
+        let max_dy = (v_top - s_top).max(0.0);
+        let need = (v_bottom - s_bottom) + margin;
+        Some(need.min(max_dy).max(v_bottom - s_bottom))
+    } else if v_top < s_top - eps {
+        let max_up = (s_bottom - v_bottom).max(0.0);
+        let need = (s_top - v_top) + margin;
+        Some(-(need.min(max_up).max(s_top - v_top)))
+    } else {
+        None
+    }
+}
+
 /// 顶栏纯图标按钮的悬停气泡是否应当渲染（单一真相源，同时供 `reader_pane` 与遮挡判定复用）。
 /// 气泡收在 52px 顶栏带内，网页快照 / 视频播放模式同样可以显示。
 #[doc(hidden)]

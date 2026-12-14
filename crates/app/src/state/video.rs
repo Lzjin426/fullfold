@@ -32,6 +32,10 @@ pub(crate) struct VideoState {
     pub active_video_resume_sec: Option<f64>,
     /// 激活当帧的 `paint_gen`，用于区分「尚未首帧绘制」与「已滚出虚拟列表」。
     pub active_video_activated_gen: u64,
+    /// 激活后若视频块仅部分露出可视区，首帧自动滚动进视口一次（避免点击后立刻被越界守卫卸载）。
+    pub active_video_autoscroll_pending: bool,
+    /// 内嵌播放启动前/启动期的错误提示（如本地文件失联或原生播放器初始化失败），供原位卡片展示兜底入口。
+    pub inline_play_error: Option<(VideoKey, String)>,
     /// 最近一次活跃视频键（接收卸载瞬间晚到的 `pagehide` 进度回传）。
     pub last_active_video: Option<VideoKey>,
     /// 每条视频的内存态续播进度（秒），滚出卸载后再次点击直接续播。
@@ -59,6 +63,8 @@ impl Default for VideoState {
             active_video: None,
             active_video_resume_sec: None,
             active_video_activated_gen: 0,
+            active_video_autoscroll_pending: false,
+            inline_play_error: None,
             last_active_video: None,
             resume_sec: HashMap::new(),
             paint_gen: 0,
@@ -87,6 +93,8 @@ impl VideoState {
         self.last_active_video = Some(key);
         self.active_video_resume_sec = resume;
         self.active_video_activated_gen = self.paint_gen;
+        self.active_video_autoscroll_pending = true;
+        self.inline_play_error = None;
         self.video_rect_probe.set(VideoViewportProbe::default());
     }
 
@@ -94,7 +102,28 @@ impl VideoState {
     pub(crate) fn deactivate_video(&mut self) {
         self.active_video = None;
         self.active_video_resume_sec = None;
+        self.active_video_autoscroll_pending = false;
+        self.inline_play_error = None;
         self.video_rect_probe.set(VideoViewportProbe::default());
+    }
+
+    /// 记录原位内嵌播放失败原因（同时卸载活跃槽位，保留错误卡片供用户点「用系统播放器打开」）。
+    pub(crate) fn set_inline_play_error(&mut self, item_id: ItemId, video_id: String, reason: String) {
+        self.deactivate_video();
+        self.inline_play_error = Some(((item_id, video_id), reason));
+    }
+
+    /// 查询指定视频块的内嵌播放错误原因。
+    pub(crate) fn inline_play_error_for(&self, item_id: &str, video_id: &str) -> Option<&str> {
+        self.inline_play_error
+            .as_ref()
+            .filter(|((aid, avid), _)| aid == item_id && avid == video_id)
+            .map(|(_, msg)| msg.as_str())
+    }
+
+    /// 清除指定视频块的内嵌播放错误提示。
+    pub(crate) fn clear_inline_play_error(&mut self) {
+        self.inline_play_error = None;
     }
 
     /// 记录播放页回传的当前秒数（收到 `ended` 传 0 会清掉缓存）。

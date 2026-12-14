@@ -32,10 +32,11 @@ use web_time::Instant;
 
 #[allow(unused_imports)]
 pub use freeze::{
-    evaluate_inline_video_guard, idle_expired, inline_video_needs_followup_frame, install_verdict,
-    should_render_reader_hover_tip, should_show_webview, AppliedState, FreezeController, FreezeJob,
-    FreezeOutcome, FreezeStep, FrozenBackdrop, InlineVideoGuard, InstallVerdict, OcclusionInput,
-    ScrollViewportProbe, SyncActions, VideoViewportProbe,
+    evaluate_inline_video_guard, idle_expired, inline_video_needs_followup_frame,
+    inline_video_reveal_scroll_delta, install_verdict, should_render_reader_hover_tip,
+    should_show_webview, AppliedState, FreezeController, FreezeJob, FreezeOutcome, FreezeStep,
+    FrozenBackdrop, InlineVideoGuard, InstallVerdict, OcclusionInput, ScrollViewportProbe,
+    SyncActions, VideoViewportProbe,
 };
 #[allow(unused_imports)]
 pub(crate) use freeze::{FREEZE_CAPTURE_TIMEOUT, IDLE_REAP_AFTER};
