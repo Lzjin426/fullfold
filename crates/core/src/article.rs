@@ -204,6 +204,165 @@ pub(crate) fn rewrite_markdown_urls(markdown: &str, mapping: &HashMap<String, St
     out
 }
 
+/// 把 `<video data-ff-id="<id>" …>` 的 `poster` 属性改写成本地相对路径。
+///
+/// 只改带匹配 `data-ff-id` 的标签；原本没有 `poster` 时补上，其它属性原样保留。
+pub(crate) fn rewrite_video_poster(markdown: &str, video_id: &str, poster: &str) -> String {
+    if video_id.is_empty() || poster.is_empty() {
+        return markdown.to_string();
+    }
+    // 逐行处理并跳过围栏代码块：示例代码里的 <video> 标签绝不能改。
+    let mut lines: Vec<String> = Vec::new();
+    let mut fence: Option<(char, usize)> = None;
+    for raw_line in markdown.lines() {
+        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        if let Some((fch, flen)) = fence {
+            lines.push(line.to_string());
+            if is_closing_fence(line, fch, flen) {
+                fence = None;
+            }
+            continue;
+        }
+        if let Some(opened) = opening_fence(line) {
+            fence = Some(opened);
+            lines.push(line.to_string());
+            continue;
+        }
+        lines.push(rewrite_video_tags_in_line(line, video_id, poster));
+    }
+    let mut out = lines.join("\n");
+    if markdown.ends_with('\n') {
+        out.push('\n');
+    }
+    out
+}
+
+fn rewrite_video_tags_in_line(line: &str, video_id: &str, poster: &str) -> String {
+    let mut out = String::with_capacity(line.len() + 32);
+    let mut rest = line;
+    while let Some(start) = find_video_tag(rest) {
+        out.push_str(&rest[..start]);
+        let body = &rest[start..];
+        let Some(end) = body.find('>') else {
+            out.push_str(body);
+            return out;
+        };
+        out.push_str(&rewrite_tag_poster(&body[..=end], video_id, poster));
+        rest = &body[end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// 找 `<video` 起始位置（大小写不敏感，且后面必须是空白 / `>` / `/`）。
+fn find_video_tag(text: &str) -> Option<usize> {
+    let lower = text.to_ascii_lowercase();
+    let mut from = 0usize;
+    while let Some(index) = lower[from..].find("<video") {
+        let start = from + index;
+        let after = start + "<video".len();
+        match lower[after..].chars().next() {
+            None => return Some(start),
+            Some(ch) if ch.is_whitespace() || ch == '>' || ch == '/' => return Some(start),
+            Some(_) => from = after,
+        }
+    }
+    None
+}
+
+fn rewrite_tag_poster(tag: &str, video_id: &str, poster: &str) -> String {
+    let Some(id) = attr_value(tag, "data-ff-id") else {
+        return tag.to_string();
+    };
+    if id != video_id {
+        return tag.to_string();
+    }
+    if let Some((start, end, quote)) = attr_span(tag, "poster") {
+        // 保留原有引号状态：双引号 / 单引号 / 无引号各自原样替换。
+        let value = match quote {
+            '"' => poster.replace('"', "%22"),
+            '\'' => poster.replace('\'', "%27"),
+            _ => poster.to_string(),
+        };
+        let mut out = String::with_capacity(tag.len() + 32);
+        out.push_str(&tag[..start]);
+        out.push_str(&value);
+        out.push_str(&tag[end..]);
+        return out;
+    }
+    let insert = if tag.ends_with("/>") {
+        tag.len() - 2
+    } else {
+        tag.len() - 1
+    };
+    let mut out = String::with_capacity(tag.len() + 32);
+    out.push_str(&tag[..insert]);
+    out.push_str(&format!(" poster=\"{}\"", poster.replace('"', "%22")));
+    out.push_str(&tag[insert..]);
+    out
+}
+
+fn attr_value<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+    let (start, end, _quote) = attr_span(tag, name)?;
+    Some(&tag[start..end])
+}
+
+/// 属性值的字节范围与引号（`'\\0'` 表示无引号）；属性名大小写不敏感，必须整词匹配。
+fn attr_span(tag: &str, name: &str) -> Option<(usize, usize, char)> {
+    let lower = tag.to_ascii_lowercase();
+    let needle = name.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    let mut from = 0usize;
+    while let Some(index) = lower[from..].find(&needle) {
+        let start = from + index;
+        let before_ok = start == 0
+            || bytes[start - 1].is_ascii_whitespace()
+            || bytes[start - 1] == b'<';
+        let mut cursor = start + needle.len();
+        let after_ok = cursor >= bytes.len()
+            || bytes[cursor].is_ascii_whitespace()
+            || bytes[cursor] == b'=';
+        if !(before_ok && after_ok) {
+            from = start + needle.len();
+            continue;
+        }
+        while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
+            cursor += 1;
+        }
+        if cursor >= bytes.len() || bytes[cursor] != b'=' {
+            from = start + needle.len();
+            continue;
+        }
+        cursor += 1;
+        while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
+            cursor += 1;
+        }
+        let first = *bytes.get(cursor)?;
+        if first == b'"' || first == b'\'' {
+            let quote = first as char;
+            let value_start = cursor + 1;
+            let value_end = lower[value_start..].find(quote)? + value_start;
+            return Some((value_start, value_end, quote));
+        }
+        // 无引号属性值：到空白或标签结束为止（URL 里的 `/` 不能当终止符）。
+        let value_start = cursor;
+        let mut value_end = bytes[value_start..]
+            .iter()
+            .position(|byte| byte.is_ascii_whitespace() || *byte == b'>')
+            .map(|offset| value_start + offset)
+            .unwrap_or(bytes.len());
+        // `<video poster=x/>`：末尾 `/` 属于自闭合标记，不属于属性值。
+        if value_end > value_start
+            && bytes[value_end - 1] == b'/'
+            && bytes.get(value_end) == Some(&b'>')
+        {
+            value_end -= 1;
+        }
+        return Some((value_start, value_end, '\0'));
+    }
+    None
+}
+
 fn rewrite_image_dests(line: &str, mapping: &HashMap<String, String>) -> String {
     let code = quiet_md::code_ranges(line);
     let mut out = String::with_capacity(line.len());
@@ -1873,7 +2032,7 @@ fn extract_image_dest(inner: &str) -> Option<String> {
     Some(inner.to_string())
 }
 
-fn image_destinations(markdown: &str) -> Vec<String> {
+pub(crate) fn image_destinations(markdown: &str) -> Vec<String> {
     let mut out = Vec::new();
     for event in Parser::new_ext(markdown, Options::all()) {
         if let Event::Start(Tag::Image { dest_url, .. }) = event {
@@ -2052,5 +2211,48 @@ mod tests {
             got,
             "![图1](/Users/alice/My Library/pic (1).jpg)\n\n![图2](/Users/alice/My Library/pic (2).png)"
         );
+    }
+
+    #[test]
+    fn video_poster_rewrite_targets_only_matching_data_ff_id() {
+        let markdown = "before\n<video data-ff-id=\"v1\" src=\"a.mp4\" poster=\"https://x/p1.jpg\" controls></video>\n<video controls data-ff-id='v2' src=\"b.mp4\"></video>\n<video data-ff-id=\"v3\" poster=\"https://x/p3.jpg\" />\nafter";
+        let out = rewrite_video_poster(markdown, "v1", "files/videos/v1.jpg");
+        assert!(out.contains("poster=\"files/videos/v1.jpg\""), "{out}");
+        assert!(!out.contains("https://x/p1.jpg"), "远程封面必须被替换：{out}");
+        // 其它视频原样保留（含无 poster 的 v2 不被补）。
+        assert!(out.contains("<video controls data-ff-id='v2' src=\"b.mp4\"></video>"), "{out}");
+        assert!(out.contains("poster=\"https://x/p3.jpg\" />"), "{out}");
+
+        // 无 poster 时补上，自闭合标签保持结构完整。
+        let with_poster = rewrite_video_poster(markdown, "v2", "files/videos/v2.jpg");
+        assert!(
+            with_poster.contains("<video controls data-ff-id='v2' src=\"b.mp4\" poster=\"files/videos/v2.jpg\"></video>"),
+            "{with_poster}"
+        );
+        let self_closing = rewrite_video_poster(markdown, "v3", "files/videos/v3.jpg");
+        assert!(self_closing.contains("poster=\"files/videos/v3.jpg\" />"), "{self_closing}");
+
+        // 围栏代码块里的示例标签绝不改写。
+        let fenced = "```html\n<video data-ff-id=\"v1\" poster=\"https://x/p1.jpg\"></video>\n```\n<video data-ff-id=\"v1\"></video>";
+        let rewritten = rewrite_video_poster(fenced, "v1", "files/videos/v1.jpg");
+        assert!(rewritten.contains("<video data-ff-id=\"v1\" poster=\"https://x/p1.jpg\"></video>\n```"), "代码块必须原样：{rewritten}");
+        assert!(rewritten.ends_with("<video data-ff-id=\"v1\" poster=\"files/videos/v1.jpg\"></video>"), "{rewritten}");
+
+        // 保留原有引号状态：单引号仍单引号，无引号仍无引号。
+        let single = "<video data-ff-id=\"v4\" poster='https://x/p4.jpg'></video>";
+        let rewritten = rewrite_video_poster(single, "v4", "files/videos/v4.jpg");
+        assert!(rewritten.contains("poster='files/videos/v4.jpg'"), "{rewritten}");
+        // 单引号属性值里的单引号必须转义，防止截断标签。
+        let escaped_value = rewrite_video_poster(single, "v4", "files/a'b.jpg");
+        assert!(escaped_value.contains("poster='files/a%27b.jpg'"), "{escaped_value}");
+        let unquoted = "<video data-ff-id=\"v5\" poster=https://x/p5.jpg></video>";
+        let rewritten = rewrite_video_poster(unquoted, "v5", "files/videos/v5.jpg");
+        assert!(rewritten.contains("poster=files/videos/v5.jpg>"), "{rewritten}");
+
+        // 大小写不敏感的标签名，但不误伤 <videoplayer>。
+        let noisy = "<VIDEO DATA-FF-ID=\"v9\"></VIDEO>\n<videoplayer data-ff-id=\"v9\"></videoplayer>";
+        let rewritten = rewrite_video_poster(noisy, "v9", "files/videos/v9.jpg");
+        assert!(rewritten.contains("<VIDEO DATA-FF-ID=\"v9\" poster=\"files/videos/v9.jpg\"></VIDEO>"), "{rewritten}");
+        assert!(rewritten.contains("<videoplayer data-ff-id=\"v9\"></videoplayer>"), "{rewritten}");
     }
 }

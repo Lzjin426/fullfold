@@ -7,7 +7,11 @@ mod download;
 mod extras;
 mod manifest;
 mod probe;
+pub mod cookies;
 
+pub use cookies::StructuredCookie;
+#[cfg(debug_assertions)]
+pub use download::allow_loopback_media_for_tests;
 pub use download::{VideoDownloadEvent, VideoPhase};
 pub use extras::{
     engine_preview, ensure_engine, ensure_engine_with_cancel, install_from_file, installed_engine,
@@ -22,9 +26,9 @@ use std::sync::atomic::AtomicBool;
 
 use serde::{Deserialize, Serialize};
 
-use crate::api::ItemId;
+use crate::api::{ItemId, ItemVideo};
 use crate::backend::Fullfold;
-use crate::model::{ItemJson, read_item_json, write_item_json};
+use crate::model::{ItemJson, effective_videos, read_item_json, write_item_json};
 use crate::util::{atomic_write, hex_lower, item_dir, move_dir, ms_to_rfc3339, new_id, now_ms, rfc3339_to_ms, STAGING_DIR};
 use crate::{article, capture};
 use sha2::{Digest, Sha256};
@@ -99,20 +103,23 @@ pub struct VideoToolset {
 #[derive(Clone, Default)]
 pub struct VideoDownloadOptions {
     /// 一次性 Cookie 请求头（如 `name=value; name2=value2`）。
-    /// 只在本次进程内传给 yt-dlp，绝不落盘。
+    /// 旧客户端兼容字段；只在本次进程内使用，绝不落盘。
     pub cookie_header: Option<String>,
+    /// 结构化 Cookie（桥侧新会话首选）：按域/路径/HTTPS 精确匹配，逐跳重定向不泄露。
+    pub cookies: Vec<StructuredCookie>,
     /// 强制重新下载：已存在播放文件时也重新抓取（「重新下载视频」菜单）。
     pub force: bool,
 }
 
 impl std::fmt::Debug for VideoDownloadOptions {
-    /// 手写 Debug：cookie_header 一律脱敏，避免日志 / panic 信息泄露登录态。
+    /// 手写 Debug：cookie_header 与结构化 Cookie 的值一律脱敏，避免日志泄露登录态。
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("VideoDownloadOptions")
             .field(
                 "cookie_header",
                 &self.cookie_header.as_ref().map(|_| "[REDACTED]"),
             )
+            .field("cookies", &format!("[{} 条已脱敏]", self.cookies.len()))
             .field("force", &self.force)
             .finish()
     }
@@ -121,6 +128,8 @@ impl std::fmt::Debug for VideoDownloadOptions {
 /// 下载完成摘要。
 #[derive(Debug, Clone)]
 pub struct VideoDownloadSummary {
+    /// 本次下载的条目内视频 ID（`v0` 为旧单槽兼容条目）。
+    pub video_id: String,
     /// 是否本来就已可播放（未重复下载）。
     pub already_ready: bool,
     /// 文件字节数。
@@ -246,6 +255,21 @@ impl Fullfold {
             ),
             None => (None, 0, 0, Vec::new()),
         };
+        // 秒存条目固定是单视频：`v0` 沿用 `files/original.mp4` 兼容槽。
+        let videos = vec![ItemVideo {
+            id: "v0".to_string(),
+            page_url: page_url.to_string(),
+            media_url: media_url.clone(),
+            platform: platform.clone().unwrap_or_default(),
+            poster: cover.clone(),
+            file: None,
+            duration_ms: request.duration_ms.unwrap_or(0),
+            width,
+            height,
+            bytes: 0,
+            expected_bytes: request.expected_bytes,
+            is_gif: false,
+        }];
         let item = ItemJson {
             schema_version: crate::model::VIDEO_ITEM_SCHEMA_VERSION,
             id: id.clone(),
@@ -279,6 +303,7 @@ impl Fullfold {
             media_url,
             expected_bytes: request.expected_bytes,
             video_file: None,
+            videos,
             cover,
             inline_images: Vec::new(),
             site_icon: None,
@@ -374,20 +399,26 @@ impl Fullfold {
         Ok(())
     }
 
-    /// 读取视频条目的可播放状态。
+    /// 读取视频条目的可播放状态（多视频条目取第一条已下载的文件）。
     pub(crate) fn video_state_of(&self, id: &ItemId) -> crate::api::Result<VideoState> {
         let located = self.locate(id)?;
         let item = read_item_json(&located.dir)?;
-        if item.kind != crate::api::ItemKind::Video && !(item.kind == crate::api::ItemKind::Article && item.platform.is_some()) {
+        let videos = effective_videos(&item, located.dir.join("video.json").is_file());
+        if videos.is_empty() {
             return Err(crate::api::CoreError::Unsupported(format!(
                 "条目 {id} 不是视频"
             )));
         }
-        let file = item
-            .video_file
-            .as_deref()
+        let file = videos
+            .iter()
+            .filter_map(|video| video.file.as_deref())
             .map(|relative| located.dir.join(relative))
-            .filter(|path| path.is_file());
+            .find(|path| path.is_file())
+            .or_else(|| {
+                // 历史条目可能只有 files/original.mp4 而没有 video_file 指针。
+                let legacy = located.dir.join("files").join("original.mp4");
+                legacy.is_file().then_some(legacy)
+            });
         let bytes = file.as_ref().and_then(|path| std::fs::metadata(path).ok()).map(|meta| meta.len()).unwrap_or(0);
         Ok(VideoState {
             ready: file.is_some(),
@@ -396,11 +427,33 @@ impl Fullfold {
         })
     }
 
-    /// 手动下载单条视频：探测元数据 → yt-dlp 下载 → ffmpeg remux faststart →
-    /// 原子落盘并原地升级条目。失败保留卡片，可再次触发重试。
+    /// 手动下载单条视频（兼容入口）：默认处理条目里的第一个视频。
     pub(crate) fn download_video_file(
         &self,
         id: &ItemId,
+        tools: &VideoToolset,
+        options: &VideoDownloadOptions,
+        cancel: &AtomicBool,
+        progress: &mut dyn FnMut(VideoDownloadEvent),
+    ) -> std::result::Result<VideoDownloadSummary, VideoError> {
+        let located = self.locate(id)?;
+        let item = read_item_json(&located.dir)?;
+        let videos = effective_videos(&item, located.dir.join("video.json").is_file());
+        let video_id = videos
+            .first()
+            .map(|video| video.id.clone())
+            .unwrap_or_else(|| "v0".to_string());
+        self.download_item_video(id, &video_id, tools, options, cancel, progress)
+    }
+
+    /// 按 `video_id` 下载条目内的一条视频：直链优先（无后缀也认），失败回退原页解析。
+    ///
+    /// 新条目落 `files/videos/<vid>.mp4`；旧单槽条目（`v0` / 无 `videos` 数组）沿用
+    /// `files/original.mp4`。完成后原子更新 `item.json` 中对应 `ItemVideo`。
+    pub(crate) fn download_item_video(
+        &self,
+        id: &str,
+        video_id: &str,
         tools: &VideoToolset,
         options: &VideoDownloadOptions,
         cancel: &AtomicBool,
@@ -411,199 +464,249 @@ impl Fullfold {
             return Err(VideoError::Other("条目在回收站，先恢复再下载".to_string()));
         }
         let mut item = read_item_json(&located.dir)?;
-        if item.kind != crate::api::ItemKind::Video && !(item.kind == crate::api::ItemKind::Article && item.platform.is_some()) {
+        let videos = effective_videos(&item, located.dir.join("video.json").is_file());
+        if videos.is_empty() {
             return Err(VideoError::Unsupported(format!("条目 {id} 不是视频")));
         }
-        // 通用网页抓到的单文件直链（如 GitHub README 的 <video src>）：免 yt-dlp
-        // 解析、直接走代理流式下载并回报真实字节。
-        let media_url = item
-            .media_url
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty());
-        let direct_media = media_url.is_some_and(download::is_direct_media_url);
-        // 已知平台（x / 微博 / 小红书 / B 站 …）的直链是带签名的临时地址，失败要能
-        // 回退 yt-dlp 解析原页面；只有 generic 网页的直链失败没有更可靠的兜底。
-        let known_platform = item
-            .platform
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty() && !value.eq_ignore_ascii_case("generic"))
-            .is_some();
-        // 直链链路本身不需要 yt-dlp；但已知平台要保留回退通道，因此仍要求引擎在位。
-        if (!direct_media || known_platform) && !tools.yt_dlp.is_file() {
-            return Err(VideoError::EngineMissing(format!(
-                "缺少 yt-dlp：{}",
-                tools.yt_dlp.display()
-            )));
+        let target = videos
+            .iter()
+            .find(|video| video.id == video_id)
+            .cloned()
+            .ok_or_else(|| VideoError::Unsupported(format!("条目 {id} 没有视频 {video_id}")))?;
+        if target.id != "v0" && !crate::api::valid_video_id(&target.id) {
+            return Err(VideoError::Unsupported(format!("视频 ID 非法：{}", target.id)));
         }
-        if !tools.ffmpeg.is_file() {
-            return Err(VideoError::EngineMissing(format!(
-                "缺少 ffmpeg：{}",
-                tools.ffmpeg.display()
-            )));
-        }
-        if !options.force
-            && let Some(relative) = &item.video_file
-        {
-            let path = located.dir.join(relative);
-            if path.is_file() {
-                let (bytes, sha256) = if item.kind == crate::api::ItemKind::Video {
-                    (item.bytes, item.sha256.clone())
+        // 0ms 反馈：先把「正在解析/下载」推给界面，再开始磁盘与网络工作。
+        progress(VideoDownloadEvent::Phase(VideoPhase::Resolving));
+        let legacy_slot = target.id == "v0";
+        let target_rel = if legacy_slot {
+            "files/original.mp4".to_string()
+        } else {
+            format!("files/videos/{}.mp4", target.id)
+        };
+        let target_path = located.dir.join(&target_rel);
+        if !options.force && target_path.is_file() {
+            let bytes = std::fs::metadata(&target_path)
+                .map(|meta| meta.len())
+                .unwrap_or(target.bytes);
+            let sha256 = if item.kind == crate::api::ItemKind::Video {
+                if !item.sha256.is_empty() && bytes == item.bytes {
+                    item.sha256.clone()
                 } else {
-                    sha256_file(&path)?
-                };
-                return Ok(VideoDownloadSummary {
-                    already_ready: true,
-                    bytes,
-                    sha256,
-                    duration_ms: item.duration_ms,
-                    width: item.width,
-                    height: item.height,
-                    path,
-                });
-            }
+                    sha256_file(&target_path)?.1
+                }
+            } else {
+                String::new()
+            };
+            return Ok(VideoDownloadSummary {
+                video_id: target.id.clone(),
+                already_ready: true,
+                bytes,
+                sha256,
+                duration_ms: if target.duration_ms > 0 {
+                    target.duration_ms
+                } else {
+                    item.duration_ms
+                },
+                width: target.width,
+                height: target.height,
+                path: target_path,
+            });
         }
-
-        let attached = std::fs::read(located.dir.join("video.json")).ok()
-            .and_then(|bytes| serde_json::from_slice::<crate::api::AttachedVideoPayload>(&bytes).ok());
-        let page_url = attached.as_ref().map(|video| video.page_url.as_str()).or(item
-            .source_url
-            .as_deref())
+        let page_url = target.page_url.trim().to_string();
+        let page_url = if page_url.is_empty() {
+            item.source_url.clone().unwrap_or_default()
+        } else {
+            page_url
+        };
+        if page_url.is_empty() {
+            return Err(VideoError::Unsupported("条目缺少来源链接".to_string()));
+        }
+        // 只有旧单槽条目才回退顶层 media_url：多视频条目下载 v2 时若借用
+        // 顶层（捕获时来自 v1）的直链，会把 v1 的内容存成 v2.mp4。
+        let media_url = if legacy_slot {
+            target.media_url.clone().or_else(|| item.media_url.clone())
+        } else {
+            target.media_url.clone()
+        };
+        let media_url = media_url
+            .as_deref()
             .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(ToOwned::to_owned)
-            .ok_or_else(|| VideoError::Unsupported("条目缺少来源链接".to_string()))?;
-        let target_url = media_url.unwrap_or(&page_url).to_string();
+            .filter(|url| !url.is_empty())
+            .map(ToOwned::to_owned);
 
         // 同一条目同时只允许一个下载：哨兵文件防并发，崩溃遗留超过两小时自动失效。
-        let lock_path = located.dir.join("files").join(".download.lock");
+        let files_dir = located.dir.join("files");
+        let lock_path = files_dir.join(".download.lock");
+        std::fs::create_dir_all(&files_dir)
+            .map_err(|error| VideoError::Other(format!("创建 files 目录失败：{error}")))?;
         acquire_download_lock(&lock_path)?;
         let _guard = DownloadLockGuard {
             path: lock_path.clone(),
         };
-
-        let files_dir = located.dir.join("files");
         let workdir = files_dir.join(".video-dl");
         let _ = std::fs::remove_dir_all(&workdir);
 
         let result = (|| -> std::result::Result<VideoDownloadSummary, VideoError> {
-            // 元数据探测只为 yt-dlp 链路服务（校验登录 / 地区 / DRM / 直播并拿时长体量）。
-            let mut probe: Option<VideoProbe> = None;
-            let downloaded = if direct_media {
-                match download::download_media_direct(
-                    tools,
-                    &target_url,
-                    Some(&page_url),
-                    &workdir,
-                    options.cookie_header.as_deref(),
-                    cancel,
-                    progress,
-                ) {
-                    Ok(downloaded) => downloaded,
-                    // 已知平台直链多为带签名的临时地址：过期或被风控（403/404/410 等）
-                    // 时自动回退 yt-dlp 解析原页面；generic 站点没有更可靠的兜底，直接报错。
-                    Err(error) if known_platform && !matches!(error, VideoError::Cancelled) => {
-                        eprintln!(
-                            "[video] direct media failed platform={:?} url={target_url} error={error}；回退 yt-dlp",
-                            item.platform.as_deref()
-                        );
-                        let probed = probe_url(tools, &page_url, options.cookie_header.as_deref())?;
-                        if probed.is_live {
-                            return Err(VideoError::Unsupported("直播视频暂不支持下载".to_string()));
-                        }
-                        probe = Some(probed);
-                        download::download_media(
-                            tools,
-                            &page_url,
-                            &workdir,
-                            options.cookie_header.as_deref(),
-                            cancel,
-                            progress,
-                        )?
-                    }
-                    Err(error) => return Err(error),
-                }
-            } else {
-                let probe_url_value = if item.platform.as_deref() == Some("generic") {
-                    &target_url
-                } else {
-                    &page_url
-                };
-                let probed = probe_url(tools, probe_url_value, options.cookie_header.as_deref())?;
-                if probed.is_live {
-                    return Err(VideoError::Unsupported("直播视频暂不支持下载".to_string()));
-                }
-                probe = Some(probed);
-                download::download_media(
-                    tools,
-                    &target_url,
-                    &workdir,
-                    options.cookie_header.as_deref(),
-                    cancel,
-                    progress,
-                )?
-            };
-            let final_path = files_dir.join("original.mp4");
-            let part = files_dir.join("original.mp4.part");
+            let downloaded = download::download_media_auto(
+                tools,
+                &page_url,
+                media_url.as_deref(),
+                &options.cookies,
+                options.cookie_header.as_deref(),
+                &workdir,
+                cancel,
+                progress,
+                &mut std::thread::sleep,
+            )?;
+            // 原子落盘：同卷先写 .part 再改名；新视频目录按需创建。
+            if let Some(parent) = target_path.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|error| VideoError::Other(format!("创建视频目录失败：{error}")))?;
+            }
+            let part = target_path.with_extension("mp4.part");
             let _ = std::fs::remove_file(&part);
-            std::fs::rename(&downloaded.path, &part).map_err(|error| {
-                VideoError::Other(format!("移动下载文件失败：{error}"))
-            })?;
-            // 原子落盘：同卷 rename 覆盖不存在的目标；先写 .part 再改名为正式文件。
-            let _ = std::fs::remove_file(&final_path);
-            std::fs::rename(&part, &final_path).map_err(|error| {
-                // 原子改名失败时立刻清掉 .part：不留半成品占位，下次下载从干净状态开始。
+            // 复用原子替换：跨子目录 rename 遇到 EXDEV/EDEADLK（云同步目录）时
+            // 自动回退同目录复制，避免把已下载好的文件丢在半路。
+            replace_file_atomic_with(&downloaded.path, &part, |from, to| std::fs::rename(from, to))
+                .map_err(|error| VideoError::Other(format!("移动下载文件失败：{error}")))?;
+            let replaced = replace_file_atomic_with(&part, &target_path, |from, to| {
+                std::fs::rename(from, to)
+            });
+            if let Err(error) = replaced {
+                // 落盘失败时清掉 .part，旧播放文件保持不动。
                 let _ = std::fs::remove_file(&part);
-                VideoError::Other(format!("落盘失败：{error}"))
-            })?;
+                return Err(VideoError::Other(format!("落盘失败：{error}")));
+            }
 
-            let (bytes, sha256) = sha256_file(&final_path)?;
-            let extracted_cover = item.cover.is_none() && extract_video_cover(tools, &final_path, &files_dir);
-            let duration_ms = match &probe {
-                Some(probe) if probe.duration_ms > 0 => probe.duration_ms,
-                _ => item.duration_ms,
+            let bytes = std::fs::metadata(&target_path)
+                .map(|meta| meta.len())
+                .unwrap_or(0);
+            // 文章内嵌视频跳过整文件 SHA-256 扫描；视频剪藏条目保留校验和。
+            let sha256 = if item.kind == crate::api::ItemKind::Video {
+                sha256_file(&target_path)?.1
+            } else {
+                String::new()
             };
-            let width = probe.as_ref().map(|probe| probe.width).unwrap_or(0);
-            let height = probe.as_ref().map(|probe| probe.height).unwrap_or(0);
-            let expected_bytes = probe.as_ref().and_then(|probe| probe.expected_bytes);
+            // info json 是真源；没有它时，剪藏时已知的时长优先于探测兜底。
+            let duration_ms = if downloaded.info.from_info_json && downloaded.info.duration_ms > 0 {
+                downloaded.info.duration_ms
+            } else if target.duration_ms > 0 {
+                target.duration_ms
+            } else if downloaded.info.duration_ms > 0 {
+                downloaded.info.duration_ms
+            } else {
+                item.duration_ms
+            };
+            let width = if downloaded.info.width > 0 {
+                downloaded.info.width
+            } else {
+                target.width
+            };
+            let height = if downloaded.info.height > 0 {
+                downloaded.info.height
+            } else {
+                target.height
+            };
+            // 封面只在缺失时补抽一帧；已有 item.cover 绝不覆盖。
+            let poster_missing = target
+                .poster
+                .as_deref()
+                .map(|poster| !located.dir.join(poster).is_file())
+                .unwrap_or(true);
+            let poster = if poster_missing {
+                extract_video_poster(tools, &target_path, &files_dir, &target.id)
+            } else {
+                None
+            };
 
             let _guard = self.write_guard()?;
             let was_dirty = self.mark_dirty()?;
             // 下载可能持续很久；重新读取，保留期间修改的文章、高亮和标签。
             item = read_item_json(&located.dir)?;
-            if extracted_cover && item.cover.is_none() {
-                item.cover = Some("files/cover.jpg".to_string());
-            }
             item.schema_version = crate::model::VIDEO_ITEM_SCHEMA_VERSION.max(item.schema_version);
-            if item.kind == crate::api::ItemKind::Video {
-                item.bytes = bytes;
-                item.sha256 = sha256.clone();
-                item.ext = "mp4".to_string();
+            let mut compat_platform: Option<String> = None;
+            if item.videos.is_empty() {
+                // 零迁移：旧单槽条目继续只走兼容字段。
+                if item.kind == crate::api::ItemKind::Video {
+                    item.bytes = bytes;
+                    item.sha256 = sha256.clone();
+                    item.ext = "mp4".to_string();
+                }
+                item.video_file = Some(target_rel.clone());
+                item.duration_ms = duration_ms;
+                if width > 0 && item.kind == crate::api::ItemKind::Video {
+                    item.width = width;
+                }
+                if height > 0 && item.kind == crate::api::ItemKind::Video {
+                    item.height = height;
+                }
+                if item.cover.is_none()
+                    && let Some((poster_rel, _, _)) = &poster
+                {
+                    item.cover = Some(poster_rel.clone());
+                }
+            } else if let Some(video) = item.videos.iter_mut().find(|video| video.id == target.id) {
+                video.file = Some(target_rel.clone());
+                if duration_ms > 0 {
+                    video.duration_ms = duration_ms;
+                }
+                if width > 0 {
+                    video.width = width;
+                }
+                if height > 0 {
+                    video.height = height;
+                }
+                video.bytes = bytes;
+                if let Some((poster_rel, _, _)) = &poster {
+                    video.poster = Some(poster_rel.clone());
+                }
+                compat_platform = Some(video.platform.clone());
+                // 仅旧单槽（v0 / 无 videos 数组）同步顶层兼容字段；
+                // 多视频条目下载 v2 时绝不能覆盖顶层单槽，否则列表摘要会串成 v2。
+                if legacy_slot {
+                    item.video_file = Some(target_rel.clone());
+                    item.duration_ms = duration_ms;
+                    if item.kind == crate::api::ItemKind::Video {
+                        item.bytes = bytes;
+                        item.sha256 = sha256.clone();
+                        item.ext = "mp4".to_string();
+                        if width > 0 {
+                            item.width = width;
+                        }
+                        if height > 0 {
+                            item.height = height;
+                        }
+                    }
+                    if item.cover.is_none()
+                        && let Some((poster_rel, _, _)) = &poster
+                    {
+                        item.cover = Some(poster_rel.clone());
+                    }
+                }
             }
-            item.video_file = Some("files/original.mp4".to_string());
-            item.duration_ms = duration_ms;
-            if expected_bytes.is_some() {
-                item.expected_bytes = expected_bytes;
-            }
-            if width > 0 && item.kind == crate::api::ItemKind::Video {
-                item.width = width;
-            }
-            if height > 0 && item.kind == crate::api::ItemKind::Video {
-                item.height = height;
+            if item
+                .platform
+                .as_deref()
+                .map(str::trim)
+                .filter(|platform| !platform.is_empty())
+                .is_none()
+            {
+                item.platform = compat_platform.filter(|platform| !platform.trim().is_empty());
             }
             write_item_json(&located.dir, &item)?;
             self.db()?.update_fields(&item, false)?;
             self.finish_mutation(was_dirty)?;
 
             Ok(VideoDownloadSummary {
+                video_id: target.id.clone(),
                 already_ready: false,
                 bytes,
                 sha256,
                 duration_ms,
                 width,
                 height,
-                path: final_path,
+                path: target_path.clone(),
             })
         })();
 
@@ -612,10 +715,115 @@ impl Fullfold {
     }
 }
 
-/// 无封面时尽力抽取一帧；失败不影响视频下载结果。
-fn extract_video_cover(tools: &VideoToolset, input: &std::path::Path, files: &std::path::Path) -> bool {
-    let temp = files.join(".video-cover.tmp.jpg");
-    let cover = files.join("cover.jpg");
+/// 按 `video_id` 下载某个库里的视频（无界面调用入口，供 CLI / 后续 UI 使用）。
+///
+/// 与 [`Backend::download_video_at`](crate::api::Backend::download_video_at) 等价，
+/// 区别是直接以图库目录为入参，内部临时打开库。
+pub fn download_item_video(
+    library_dir: impl AsRef<std::path::Path>,
+    item_id: &str,
+    video_id: &str,
+    tools: &VideoToolset,
+    options: &VideoDownloadOptions,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(VideoDownloadEvent),
+) -> std::result::Result<VideoDownloadSummary, VideoError> {
+    let backend = Fullfold::open(library_dir)?;
+    backend.download_item_video(item_id, video_id, tools, options, cancel, progress)
+}
+
+/// 原子替换目标文件：绝不先删旧文件，失败时旧文件保持可用。
+///
+/// - Unix：直接 `rename`（同目录覆盖是原子的）；EXDEV / EDEADLK 时退化为
+///   同目录复制到临时名再原子改名。
+/// - Windows：目标已存在时先把旧文件改成备份再换入，失败恢复旧文件。
+fn replace_file_atomic_with(
+    part: &std::path::Path,
+    target: &std::path::Path,
+    rename: impl Fn(&std::path::Path, &std::path::Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        if target.exists() {
+            let backup = target.with_extension("replace.bak");
+            let _ = std::fs::remove_file(&backup);
+            rename(target, &backup)?;
+            match rename(part, target) {
+                Ok(()) => {
+                    let _ = std::fs::remove_file(&backup);
+                    Ok(())
+                }
+                Err(error) => {
+                    // 换入失败：把旧文件恢复原位，绝不留下半替换状态。
+                    let _ = rename(&backup, target);
+                    Err(error)
+                }
+            }
+        } else {
+            rename(part, target)
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        match rename(part, target) {
+            Ok(()) => Ok(()),
+            Err(error) if is_cross_device(&error) || is_deadlock(&error) => {
+                let tmp = target.with_extension("replace.tmp");
+                let _ = std::fs::remove_file(&tmp);
+                std::fs::copy(part, &tmp)?;
+                match rename(&tmp, target) {
+                    Ok(()) => {
+                        let _ = std::fs::remove_file(part);
+                        Ok(())
+                    }
+                    Err(error) => {
+                        let _ = std::fs::remove_file(&tmp);
+                        Err(error)
+                    }
+                }
+            }
+            Err(error) => Err(error),
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn is_cross_device(error: &std::io::Error) -> bool {
+    // EXDEV 在三端 Unix 都是 18。
+    error.raw_os_error() == Some(18)
+}
+
+#[cfg(not(windows))]
+fn is_deadlock(error: &std::io::Error) -> bool {
+    // 云同步目录（File Provider）偶发 EDEADLK：Linux 35，macOS 11。
+    #[cfg(target_os = "linux")]
+    {
+        error.raw_os_error() == Some(35)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        error.raw_os_error() == Some(11)
+    }
+}
+
+/// 视频专属封面缺失时补抽一帧到 `files/videos/<vid>.jpg`；失败不影响下载结果。
+///
+/// 只在 `item.cover` 为空时由调用方回填列表封面，绝不覆盖文章已有配图。
+fn extract_video_poster(
+    tools: &VideoToolset,
+    input: &std::path::Path,
+    files: &std::path::Path,
+    video_id: &str,
+) -> Option<(String, u32, u32)> {
+    if video_id != "v0" && !crate::api::valid_video_id(video_id) {
+        return None;
+    }
+    let dir = files.join("videos");
+    if std::fs::create_dir_all(&dir).is_err() {
+        return None;
+    }
+    let temp = files.join(".video-poster.tmp.jpg");
+    let target = dir.join(format!("{video_id}.jpg"));
     for position in ["1", "0"] {
         let result = crate::util::child_command(&tools.ffmpeg)
             .args(["-loglevel", "error", "-y", "-ss", position, "-i"])
@@ -624,12 +832,16 @@ fn extract_video_cover(tools: &VideoToolset, input: &std::path::Path, files: &st
             .arg(&temp)
             .output()
             .is_ok_and(|output| output.status.success());
-        if result && image::open(&temp).is_ok() && std::fs::rename(&temp, &cover).is_ok() {
-            return true;
+        let size = image::open(&temp).ok().map(|image| (image.width(), image.height()));
+        if result
+            && let Some((width, height)) = size
+            && std::fs::rename(&temp, &target).is_ok()
+        {
+            return Some((format!("files/videos/{video_id}.jpg"), width, height));
         }
         let _ = std::fs::remove_file(&temp);
     }
-    false
+    None
 }
 
 /// 抓封面：`data:` 内联图就地解码，`http(s)` 带来源页 Referer 下载。
@@ -703,6 +915,7 @@ mod tests {
     fn download_options_debug_redacts_cookie_header() {
         let options = super::VideoDownloadOptions {
             cookie_header: Some("auth_token=super-secret".into()),
+            cookies: Vec::new(),
             force: true,
         };
         let text = format!("{options:?}");
@@ -711,6 +924,55 @@ mod tests {
         assert!(text.contains("force: true"));
         let empty = super::VideoDownloadOptions::default();
         assert!(!format!("{empty:?}").contains("REDACTED"), "无 Cookie 时保持 None");
+    }
+
+    #[test]
+    fn replace_file_atomic_replaces_without_deleting_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("v1.mp4");
+        let part = dir.path().join("v1.mp4.part");
+        std::fs::write(&target, b"old").unwrap();
+        std::fs::write(&part, b"new").unwrap();
+        super::replace_file_atomic_with(&part, &target, |from, to| std::fs::rename(from, to))
+            .unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"new");
+        assert!(!part.exists());
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn replace_file_atomic_falls_back_to_same_dir_copy_on_exdev() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("v1.mp4");
+        let part = dir.path().join("v1.mp4.part");
+        std::fs::write(&target, b"old").unwrap();
+        std::fs::write(&part, b"new").unwrap();
+        let result = super::replace_file_atomic_with(&part, &target, |from, to| {
+            if from == part {
+                Err(std::io::Error::from_raw_os_error(18))
+            } else {
+                std::fs::rename(from, to)
+            }
+        });
+        result.expect("EXDEV 必须回退同目录复制");
+        assert_eq!(std::fs::read(&target).unwrap(), b"new");
+        assert!(!part.exists(), "回退成功后临时 part 必须清理");
+    }
+
+    #[test]
+    fn replace_file_atomic_failure_keeps_old_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("v1.mp4");
+        let part = dir.path().join("v1.mp4.part");
+        std::fs::write(&target, b"old").unwrap();
+        std::fs::write(&part, b"new").unwrap();
+        let error = super::replace_file_atomic_with(&part, &target, |_, _| {
+            Err(std::io::Error::from_raw_os_error(5))
+        })
+        .expect_err("改名失败必须报错");
+        assert_eq!(error.raw_os_error(), Some(5));
+        assert_eq!(std::fs::read(&target).unwrap(), b"old", "旧播放文件必须保留");
+        assert!(part.exists());
     }
 
     #[test]

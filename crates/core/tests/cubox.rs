@@ -63,6 +63,7 @@ fn inline_base64_capture_tags_folders_and_scope_separation() {
     let inline_b64 = to_base64(&png_bytes([40, 200, 90, 255]));
     let payload = CapturePayload {
         video: None,
+        videos: Vec::new(),
         refresh: false,
         kind: CaptureKind::Article,
         source: CaptureSource {

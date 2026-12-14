@@ -16,7 +16,8 @@ pub mod sites;
 pub use api::*;
 
 /// 开发版测试样例播种（FULLFOLD_DEV_EDITION=1 编译期启用，正式版完全剔除）。
-#[cfg(fullfold_dev_edition)]
+/// 依赖文件系统与图片编码，浏览器演示（wasm）永不编译。
+#[cfg(all(fullfold_dev_edition, not(target_family = "wasm")))]
 pub mod dev_samples;
 
 // 本地批次 9–12 新增（文件系统/进程能力，浏览器演示不编译）：

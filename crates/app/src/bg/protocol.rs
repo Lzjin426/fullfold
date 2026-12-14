@@ -230,7 +230,10 @@ pub enum Job {
     VideoDownload {
         id: ItemId,
         cancel: Arc<AtomicBool>,
+        /// 旧客户端兼容的一次性 Cookie header。
         cookie: Option<String>,
+        /// 结构化 Cookie（桥侧新会话首选）。
+        cookies: Vec<fullfold_core::video::StructuredCookie>,
         /// 已下载时也重新抓取（「重新下载视频」）。
         force: bool,
     },

@@ -296,12 +296,21 @@ fn article_capture_cleans_searches_and_exports_quiet() {
     );
     assert_eq!(
         item.inline_images,
-        vec![InlineImage {
-            path: inline_rel.clone(),
-            width: 12,
-            height: 12,
-        }],
-        "内联图片尺寸应写进 item.json 的可选字段"
+        vec![
+            // 首图去重后落成 files/cover.*：它同样是正文图片，必须带真实宽高，
+            // 否则阅读器会给它预留巨型白边（工单 #78 P0）。
+            InlineImage {
+                path: "files/cover.png".to_string(),
+                width: 24,
+                height: 18,
+            },
+            InlineImage {
+                path: inline_rel.clone(),
+                width: 12,
+                height: 12,
+            },
+        ],
+        "首图与内联图的尺寸都要写进 item.json"
     );
     assert!(
         markdown.contains(&inline_rel),
@@ -310,10 +319,13 @@ fn article_capture_cleans_searches_and_exports_quiet() {
     let stored_inline = json["inline_images"]
         .as_array()
         .expect("item.json 应含 inline_images");
-    assert_eq!(stored_inline.len(), 1);
-    assert_eq!(stored_inline[0]["path"], inline_rel);
-    assert_eq!(stored_inline[0]["width"], 12);
-    assert_eq!(stored_inline[0]["height"], 12);
+    assert_eq!(stored_inline.len(), 2, "cover 与 inline 都要进尺寸表");
+    assert_eq!(stored_inline[0]["path"], "files/cover.png");
+    assert_eq!(stored_inline[0]["width"], 24);
+    assert_eq!(stored_inline[0]["height"], 18);
+    assert_eq!(stored_inline[1]["path"], inline_rel);
+    assert_eq!(stored_inline[1]["width"], 12);
+    assert_eq!(stored_inline[1]["height"], 12);
 
     let mut search = filter();
     search.text = "独特正文短语".to_string();

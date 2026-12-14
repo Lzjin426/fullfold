@@ -388,11 +388,12 @@ fn handle_video_session(
             return write_json(stream, 413, &json!({"error": "too_large"}));
         }
     };
-    // 只记平台与字节数；Cookie 内容绝不进日志、不落盘，等待 video-core 取走。
+    // 只记平台与条目数；Cookie 内容绝不进日志、不落盘，等待 video-core 取走。
     eprintln!(
-        "[bridge] video session accepted platform={} bytes={}",
+        "[bridge] video session accepted platform={} cookies={} header_bytes={}",
         session.platform,
-        session.cookie_header.len()
+        session.cookies.len(),
+        session.cookie_header.as_deref().map(str::len).unwrap_or(0)
     );
     state.video_session.store(session);
     write_no_content(stream)

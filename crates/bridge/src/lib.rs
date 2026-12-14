@@ -39,6 +39,7 @@ pub use extension_reports::{
     load_extension_reports, reports_path, ExtensionBrowserReport, ExtensionInfo,
 };
 pub use pairing::PairCodeState;
+#[cfg(not(target_family = "wasm"))]
 pub use video::{
     VideoCaptureRequest, VideoCaptureSink, VideoPlatform, VideoSessionCookies, VideoSubmitOutcome,
 };
@@ -292,18 +293,8 @@ impl BridgeHandle {
         ExtensionInfo::default()
     }
 
-    /// 网页演示没有视频登录态会话。
-    pub fn video_session_for(&self, _platform: &str) -> Option<VideoSessionCookies> {
-        None
-    }
-
-    /// 网页演示没有视频登录态会话。
-    pub fn clear_video_session(&self, _platform: &str) {}
-
-    /// 网页演示没有视频登录态会话。
-    pub fn has_video_session(&self, _platform: &str) -> bool {
-        false
-    }
+    // 网页演示没有视频登录态会话：`/v1/video/session-cookies` 与 `video` 模块
+    // 都是原生端能力，wasm 下不暴露这三个方法。
 
     /// 网页演示没有已配对浏览器。
     pub fn revoke_all_tokens(&self) -> Result<(), String> {
@@ -877,12 +868,15 @@ mod tests {
             .video_session_for("xiaohongshu")
             .expect("会话必须进入内存槽");
         assert_eq!(session.platform, "xiaohongshu");
-        assert_eq!(session.cookie_header, "web_session=SECRET123; a1=SECRET456");
+        assert_eq!(
+            session.cookie_header.as_deref(),
+            Some("web_session=SECRET123; a1=SECRET456")
+        );
         // TTL 内可重试复用：读取不消费，第二次仍能拿到同样的会话。
         assert_eq!(
             handle
                 .video_session_for("xiaohongshu")
-                .map(|s| s.cookie_header),
+                .and_then(|s| s.cookie_header),
             Some("web_session=SECRET123; a1=SECRET456".to_string())
         );
         assert!(handle.has_video_session("xiaohongshu"));
