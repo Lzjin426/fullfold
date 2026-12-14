@@ -31,6 +31,7 @@ fn quiet_gallery_json(app: &crate::AppView) -> serde_json::Value {
                 "name": repo.name,
                 "path": repo.path,
                 "available": repo.available,
+                "kind": repo.kind.as_str(),
                 "count": app.quiet.repo_counts.get(&repo.id),
             })
         })
@@ -91,6 +92,10 @@ fn quiet_gallery_json(app: &crate::AppView) -> serde_json::Value {
         obj.insert(
             "picker_open".into(),
             serde_json::json!(app.quiet.repo_picker.is_some()),
+        );
+        obj.insert(
+            "obsidian_picker_open".into(),
+            serde_json::json!(app.quiet.obsidian_picker.is_some()),
         );
         obj.insert(
             "preview".into(),

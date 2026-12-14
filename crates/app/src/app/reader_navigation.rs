@@ -180,6 +180,7 @@ impl AppView {
         self.navigation.context_menu = None;
         self.navigation.popup = Some(kind);
         self.navigation.popup_anchor_left = anchor_left;
+        self.navigation.popup_anchor = None;
         if kind == PopupKind::Filter {
             // 每次打开都回到默认收起态；剪藏空间只在展示层把 Size* 回落到时间维度，
             // 绝不在这里改写 / 落盘用户图库的排序偏好（只有用户点选排序才保存）。

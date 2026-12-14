@@ -69,6 +69,8 @@ pub(crate) struct RectSlots {
     pub sidebar_title: RectSlot,
     /// 侧栏左上角 `+` 导入按钮；与标题之间必须保持间距、绝不重叠。
     pub sidebar_add_btn: RectSlot,
+    /// 侧栏「外部仓库」右侧 `+` 按钮（贴按钮下方弹三选一菜单）。
+    pub sidebar_external_add: RectSlot,
     pub reader_header: RectSlot,
     pub reader_pane: RectSlot,
     /// 阅读器「纯净 / 快照」分段槽（含内边距）；共享滑块逐帧取证用。
@@ -107,6 +109,8 @@ pub(crate) struct RectSlots {
     /// Quiet 仓库选择器外壳与第一个库行；E2E 真点选库导入。
     pub quiet_repo_picker: RectSlot,
     pub quiet_repo_picker_first: RectSlot,
+    /// Obsidian 自动发现弹窗首行（真实点击挂载证据用）。
+    pub obsidian_picker_first: RectSlot,
     /// 侧栏第一个 Quiet 仓库条目；E2E 右键「移除此仓库」用。
     pub sidebar_quiet_repo_first: RectSlot,
     /// Quiet 仓库右键菜单「移除此仓库」行。
@@ -327,6 +331,7 @@ fn popup_name(kind: PopupKind) -> &'static str {
     match kind {
         PopupKind::Filter => "filter",
         PopupKind::ImportMenu => "import",
+        PopupKind::ExternalRepoAdd => "external-add",
         PopupKind::ReaderMore => "more",
     }
 }

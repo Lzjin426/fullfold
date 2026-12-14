@@ -31,6 +31,53 @@ pub(super) fn apply_command(
                     }
                 }
             }
+            // 视觉巡检：切到已挂载的外部仓库（`repo=SecondBrain` 或 `repo=2`）。
+            "repo" => {
+                let needle = value.trim();
+                let found = app
+                    .quiet
+                    .repos
+                    .iter()
+                    .position(|repo| repo.name.eq_ignore_ascii_case(needle))
+                    .or_else(|| {
+                        needle
+                            .parse::<usize>()
+                            .ok()
+                            .filter(|ix| *ix >= 1)
+                            .map(|ix| ix - 1)
+                            .filter(|ix| *ix < app.quiet.repos.len())
+                    });
+                if let Some(ix) = found {
+                    let id = app.quiet.repos[ix].id.clone();
+                    if app.space != AppSpace::Gallery {
+                        app.set_space(AppSpace::Gallery, window, cx);
+                    }
+                    app.set_nav(crate::NavSel::QuietRepo(id), window, cx);
+                    acted = true;
+                } else {
+                    app.devtools_hub.action_error = Some(format!("repo-not-found:{needle}"));
+                }
+            }
+            // 视觉巡检：外部仓库 `+` 三选一浮层开关（`ext_menu=open|close`）。
+            "ext_menu" => {
+                let open = matches!(
+                    value.trim().to_ascii_lowercase().as_str(),
+                    "open" | "1" | "true" | "show"
+                );
+                if open {
+                    let anchor = app
+                        .devtools_hub
+                        .rects
+                        .sidebar_external_add
+                        .get()
+                        .map(|[x, y, w, h]| (x + w, y + h));
+                    app.open_external_add_menu_at(anchor, cx);
+                } else {
+                    app.close_popup();
+                }
+                cx.notify();
+                acted = true;
+            }
             // 视觉巡检：切空间（`space=gallery|clips`），与侧栏分段同一路径。
             "space" => {
                 let next = match value.to_ascii_lowercase().as_str() {
@@ -322,6 +369,16 @@ pub(super) fn apply_command(
             "quiet_refresh" => {
                 if let crate::NavSel::QuietRepo(id) = app.navigation.nav.clone() {
                     app.request_quiet_repo_scan(&id);
+                }
+                acted = true;
+            }
+            // 视觉巡检：选中外部仓库第一张图（刷新右侧信息栏，无需真实鼠标抢焦点）。
+            "quiet_select" => {
+                if let Some(image) = app.quiet.flat.first() {
+                    let rel = image.rel.clone();
+                    app.quiet.selection = vec![rel.clone()];
+                    app.quiet.anchor_rel = Some(rel);
+                    cx.notify();
                 }
                 acted = true;
             }

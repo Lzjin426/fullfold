@@ -90,6 +90,8 @@ pub(crate) struct NavFilterState {
     pub(crate) tile_scale: f32,
     pub(crate) popup: Option<PopupKind>,
     pub(crate) popup_anchor_left: bool,
+    /// 外部仓库 `+` 菜单的点击锚点（窗口逻辑像素）；None 时退回默认左上定位。
+    pub(crate) popup_anchor: Option<(f32, f32)>,
     pub(crate) popup_anim: Tween,
     pub(crate) context_menu: Option<ContextMenu>,
     /// 筛选与排序浮层里主色调色板的交互状态。

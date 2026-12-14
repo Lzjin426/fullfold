@@ -325,6 +325,7 @@ impl AppView {
                 Msg::ArticleFull { .. }) => self.handle_library_message(msg, window, cx),
             msg @ (Msg::QuietDone(..) |
                 Msg::QuietLibraries(..) |
+                Msg::ObsidianVaults(..) |
                 Msg::QuietGalleryScanned { .. } |
                 Msg::QuietGalleryProgress { .. } |
                 Msg::QuietGalleryCanceled { .. } |

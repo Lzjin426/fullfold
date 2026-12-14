@@ -175,6 +175,7 @@ impl Render for AppView {
         let quiet_dlg = self.render_quiet_export_dialog(window, cx);
         let quiet_versions_dlg = self.render_quiet_versions_dialog(window, cx);
         let quiet_repo_picker = self.render_quiet_repo_picker(window, cx);
+        let obsidian_picker = self.render_obsidian_picker(window, cx);
         let dialog = self.render_dialog(window, cx);
         let search_panel = self.render_search_panel(window, cx);
         let welcome = self.render_welcome(window, cx);
@@ -383,6 +384,7 @@ impl Render for AppView {
                 .children(quiet_dlg)
                 .children(quiet_versions_dlg)
                 .children(quiet_repo_picker)
+                .children(obsidian_picker)
                 .children(welcome)
                 .children(notice_layers)
                 .children(window_controls);
@@ -406,6 +408,7 @@ impl Render for AppView {
             .children(quiet_dlg)
             .children(quiet_versions_dlg)
             .children(quiet_repo_picker)
+            .children(obsidian_picker)
             .children(welcome)
             .children(notice_layers)
             .children(window_controls)

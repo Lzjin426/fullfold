@@ -3,7 +3,7 @@
 //! 保持与既有 `settings.json` 100% 字段名、默认值与旧字段迁移兼容
 //! （包括旧版 `quiet_gallery_path` → `quiet_repos` 与正式版 `tuxia` 目录一次性迁移）。
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::typography::{
     clamp_clip_feed_width, clamp_reader_font_size, clamp_reader_line_height, clamp_sidebar_width,
@@ -13,16 +13,68 @@ use super::typography::{
 };
 use crate::api::Sort;
 
-/// 已导入的 Quiet 仓库（只读图库来源）：quiet 库名 + 库根路径，顺序即侧栏顺序。
+/// 外部只读图库来源的类型。
+///
+/// 旧版本设置没有 `kind` 字段：缺省一律按 `Quiet` 反序列化，绝不丢已有挂载记录。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ExternalRepoKind {
+    /// Quiet 笔记库：扫描 `.assets/` 并映射文档引用。
+    #[default]
+    Quiet,
+    /// Obsidian 库：优先扫描默认素材/附件目录，解析不到时回退整个库。
+    Obsidian,
+    /// 本机任意文件夹：递归只读浏览图片。
+    Folder,
+}
+
+impl ExternalRepoKind {
+    /// 持久化与协议里的稳定短名。
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            ExternalRepoKind::Quiet => "quiet",
+            ExternalRepoKind::Obsidian => "obsidian",
+            ExternalRepoKind::Folder => "folder",
+        }
+    }
+
+    /// 宽容解析：未知/缺失一律回退 `Quiet`（旧配置兼容）。
+    pub fn from_wire(value: &str) -> Self {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "obsidian" | "ob" | "vault" => ExternalRepoKind::Obsidian,
+            "folder" | "local" | "local-folder" | "local_folder" | "directory" => {
+                ExternalRepoKind::Folder
+            }
+            _ => ExternalRepoKind::Quiet,
+        }
+    }
+}
+
+impl Serialize for ExternalRepoKind {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for ExternalRepoKind {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = Option::<String>::deserialize(deserializer)?;
+        Ok(Self::from_wire(raw.as_deref().unwrap_or("")))
+    }
+}
+
+/// 已导入的外部仓库（只读图库来源）：名称 + 根路径，顺序即侧栏顺序。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QuietRepoSettings {
-    /// Quiet 库名称。
+    /// 仓库名称（Quiet 库名 / Obsidian 库名 / 文件夹名）。
     pub name: String,
-    /// Quiet 库根绝对路径。
+    /// 仓库根绝对路径（Obsidian 为库根，不写死具体附件目录）。
     pub path: String,
     /// 用户选择的图标颜色，缺省沿用默认颜色。
     #[serde(default)]
     pub color: Option<String>,
+    /// 外部仓库类型；缺失时按 Quiet 兼容旧配置。
+    #[serde(default)]
+    pub kind: ExternalRepoKind,
 }
 
 /// Fullfold 应用全局持久化设置（桌面端与 CLI 共用）。
@@ -225,7 +277,7 @@ mod io_impl {
     use serde::Deserialize;
     use serde_json::Value;
 
-    use super::{AppSettings, QuietRepoSettings};
+    use super::{AppSettings, ExternalRepoKind, QuietRepoSettings};
     use crate::config::edition::Edition;
     use crate::config::paths::{legacy_settings_path, settings_path_for};
 
@@ -235,6 +287,7 @@ mod io_impl {
         name: Option<String>,
         path: Option<String>,
         color: Option<String>,
+        kind: Option<String>,
     }
 
     #[derive(Deserialize)]
@@ -334,7 +387,12 @@ mod io_impl {
                 .map(|n| n.to_string_lossy().into_owned())
                 .filter(|n| !n.is_empty())
                 .unwrap_or_else(|| "Quiet".to_string());
-            repos.push(QuietRepoSettings { name, path, color: None });
+            repos.push(QuietRepoSettings {
+                name,
+                path,
+                color: None,
+                kind: ExternalRepoKind::Quiet,
+            });
         }
     }
 
@@ -379,6 +437,9 @@ mod io_impl {
                         name: name.to_string(),
                         path: path.to_string(),
                         color: item.get("color").and_then(Value::as_str).map(str::to_string),
+                        kind: ExternalRepoKind::from_wire(
+                            item.get("kind").and_then(Value::as_str).unwrap_or(""),
+                        ),
                     });
                 }
             }
@@ -415,7 +476,12 @@ mod io_impl {
                 .filter_map(|r| {
                     let name = r.name?.trim().to_string();
                     let path = r.path?.trim().to_string();
-                    (!name.is_empty() && !path.is_empty()).then_some(QuietRepoSettings { name, path, color: r.color })
+                    (!name.is_empty() && !path.is_empty()).then_some(QuietRepoSettings {
+                        name,
+                        path,
+                        color: r.color,
+                        kind: ExternalRepoKind::from_wire(r.kind.as_deref().unwrap_or("")),
+                    })
                 })
                 .collect();
             migrate_legacy_quiet_path(&mut repos, raw.quiet_gallery_path);
@@ -583,6 +649,43 @@ mod tests {
         assert_eq!(parse_settings_json(&raw).quiet_repos, colored.quiet_repos);
         let fallback = parse_settings_json(r##"{"cli_enabled":"bad","quiet_repos":[{"name":"Quiet","path":"/tmp/quiet","color":"#123456"}]}"##);
         assert_eq!(fallback.quiet_repos[0].color.as_deref(), Some("#123456"));
+    }
+
+    #[test]
+    fn external_repo_kind_defaults_to_quiet_and_round_trips_all_kinds() {
+        // 旧配置没有 kind：必须仍按 Quiet 读出，已有挂载记录不丢。
+        let old = parse_settings_json(r#"{"quiet_repos":[{"name":"Quiet.md","path":"/tmp/quiet"}]}"#);
+        assert_eq!(old.quiet_repos.len(), 1);
+        assert_eq!(old.quiet_repos[0].kind, ExternalRepoKind::Quiet);
+
+        let all = parse_settings_json(
+            r#"{"quiet_repos":[
+                {"name":"Quiet.md","path":"/tmp/q","kind":"quiet"},
+                {"name":"SecondBrain","path":"/tmp/ob","kind":"obsidian"},
+                {"name":"PhotoRefs","path":"/tmp/pics","kind":"local-folder"}
+            ]}"#,
+        );
+        let kinds: Vec<_> = all.quiet_repos.iter().map(|r| r.kind).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                ExternalRepoKind::Quiet,
+                ExternalRepoKind::Obsidian,
+                ExternalRepoKind::Folder
+            ]
+        );
+
+        // 序列化后重新解析，三种类型都不漂移。
+        let raw = serde_json::to_string(&all).unwrap();
+        assert!(raw.contains("\"kind\":\"obsidian\""));
+        assert!(raw.contains("\"kind\":\"folder\""));
+        assert_eq!(parse_settings_json(&raw).quiet_repos, all.quiet_repos);
+
+        // 未知类型不报错、优雅回退 Quiet；宽容解析路径同样生效。
+        let unknown = parse_settings_json(
+            r##"{"cli_enabled":"bad","quiet_repos":[{"name":"X","path":"/tmp/x","kind":"dropbox"}]}"##,
+        );
+        assert_eq!(unknown.quiet_repos[0].kind, ExternalRepoKind::Quiet);
     }
 
     #[test]

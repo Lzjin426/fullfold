@@ -54,11 +54,13 @@ fn save_and_load_roundtrip_with_preferences() {
             name: "doc".into(),
             path: "/Users/alice/Documents/Quiet.md".into(),
             color: Some("#3B82F6".into()),
+            kind: fullfold_core::config::settings::ExternalRepoKind::Quiet,
         },
         QuietRepoSettings {
             name: "work".into(),
             path: "/Users/alice/Documents/工作 库".into(),
             color: None,
+            kind: fullfold_core::config::settings::ExternalRepoKind::Obsidian,
         },
     ];
     save_to(&file, &s).expect("写入 settings.json 失败");

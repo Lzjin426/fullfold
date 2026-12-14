@@ -165,6 +165,8 @@ impl Worker {
             #[cfg(not(target_family = "wasm"))]
             job @ Job::QuietLoadLibraries => self.run_desktop_ops(job),
             #[cfg(not(target_family = "wasm"))]
+            job @ Job::ObsidianLoadVaults => self.run_desktop_ops(job),
+            #[cfg(not(target_family = "wasm"))]
             job @ Job::QuietGalleryScan { .. } => self.run_desktop_ops(job),
             #[cfg(not(target_family = "wasm"))]
             job @ Job::QuietThumb { .. } => self.run_desktop_ops(job),

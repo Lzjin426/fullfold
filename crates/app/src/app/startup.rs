@@ -153,6 +153,7 @@ impl AppView {
             tile_scale,
             popup: None,
             popup_anchor_left: false,
+            popup_anchor: None,
             popup_anim: Tween::new(0.0),
             context_menu: None,
             filter_picker: state::nav_filter::FilterPickerState::default(),
@@ -266,6 +267,7 @@ impl AppView {
                         name: repo.name.clone(),
                         path: repo.path.clone(),
                         color: repo.color.clone(),
+                        kind: repo.kind,
                     });
                 }
                 repos
@@ -274,6 +276,7 @@ impl AppView {
                 loaded_repo: None,
                 flat: Rc::new(Vec::new()),
                 repo_picker: None,
+                obsidian_picker: None,
                 scan_ms: 0,
                 cache_used: false,
                 scan_cancel: None,

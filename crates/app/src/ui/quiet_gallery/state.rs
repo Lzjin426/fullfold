@@ -64,10 +64,19 @@ impl AppView {
         self.cancel_quiet_scan();
         let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         self.quiet.scan_cancel = Some((repo_id.to_string(), cancel.clone()));
+        // Obsidian 每次扫描前重新解析默认附件目录：目录被移动/删除时自动回退整库，
+        // 不把过期子目录写进设置，也不碰库里的任何文件。
+        let scan_root = match repo.kind {
+            fullfold_core::config::settings::ExternalRepoKind::Obsidian => {
+                fullfold_core::external_source::obsidian_scan_root(Path::new(&repo.path))
+            }
+            _ => PathBuf::from(&repo.path),
+        };
         self.bg.send(Job::QuietGalleryScan {
             repo_id: repo_id.to_string(),
-            root: PathBuf::from(&repo.path),
+            root: scan_root,
             cache,
+            kind: repo.kind,
             cancel,
         });
     }

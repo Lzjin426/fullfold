@@ -364,7 +364,7 @@ impl AppView {
                     menu.push(reveal, menu_metrics::ROW_H);
                     menu.block();
                     let key = "ctx:quiet-repo:remove";
-                    let mut remove_item = menu_item(key, IconName::Trash, "移除此仓库", None, true, &p, self.hover_value(key), cx)
+                    let mut remove_item = menu_item(key, IconName::Trash, "移除外部仓库", None, true, &p, self.hover_value(key), cx)
                         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                             this.navigation.context_menu = None;
                             this.remove_quiet_repo(&id, window, cx);

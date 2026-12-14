@@ -337,38 +337,58 @@ impl Worker {
                 let _ = self.tx.send(Msg::QuietLibraries(result));
             }
             #[cfg(not(target_family = "wasm"))]
+            Job::ObsidianLoadVaults => {
+                let vaults = fullfold_core::external_source::discover_vaults();
+                let _ = self.tx.send(Msg::ObsidianVaults(vaults));
+            }
+            #[cfg(not(target_family = "wasm"))]
             Job::QuietGalleryScan {
                 repo_id,
                 root,
                 cache,
+                kind,
                 cancel,
             } => {
                 let started = std::time::Instant::now();
                 let mut last_report = started - std::time::Duration::from_secs(1);
-                let outcome = fullfold_core::quiet_gallery::scan_with_progress(
-                    &root,
-                    Some(&cache),
-                    |progress| {
-                        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
-                            return false;
-                        }
-                        if last_report.elapsed() >= std::time::Duration::from_millis(150) {
-                            last_report = std::time::Instant::now();
-                            let _ = self.tx.send(Msg::QuietGalleryProgress {
-                                repo_id: repo_id.clone(),
-                                progress: *progress,
-                            });
-                        }
-                        true
-                    },
-                );
+                let mut report = |progress: &fullfold_core::quiet_gallery::ScanProgress| {
+                    if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                        return false;
+                    }
+                    if last_report.elapsed() >= std::time::Duration::from_millis(150) {
+                        last_report = std::time::Instant::now();
+                        let _ = self.tx.send(Msg::QuietGalleryProgress {
+                            repo_id: repo_id.clone(),
+                            progress: *progress,
+                        });
+                    }
+                    true
+                };
+                let outcome = match kind {
+                    fullfold_core::config::settings::ExternalRepoKind::Quiet => {
+                        fullfold_core::quiet_gallery::scan_with_progress(
+                            &root,
+                            Some(&cache),
+                            &mut report,
+                        )
+                        .map(|scan| (scan.gallery, scan.stats.cache_loaded))
+                    }
+                    fullfold_core::config::settings::ExternalRepoKind::Obsidian
+                    | fullfold_core::config::settings::ExternalRepoKind::Folder => {
+                        fullfold_core::external_source::scan_images_with_progress(
+                            &root,
+                            &mut report,
+                        )
+                        .map(|gallery| (gallery, false))
+                    }
+                };
                 match outcome {
-                    Ok(scan) => {
+                    Ok((gallery, cache_used)) => {
                         let result = Ok(QuietGalleryOutcome {
                             root,
-                            gallery: scan.gallery,
+                            gallery,
                             scan_ms: started.elapsed().as_millis() as u64,
-                            cache_used: scan.stats.cache_loaded,
+                            cache_used,
                         });
                         let _ = self.tx.send(Msg::QuietGalleryScanned { repo_id, result });
                     }

@@ -95,7 +95,8 @@ impl AppView {
         if self.space == AppSpace::Gallery {
             let add_key = "nav:quiet-add";
             let add_hover = self.hover_value(add_key);
-            let add_btn = div()
+            #[allow(unused_mut)]
+            let mut add_btn = div()
                 .id(add_key)
                 .w(px(22.))
                 .h(px(22.))
@@ -114,9 +115,19 @@ impl AppView {
                     this.set_hover_target("nav:quiet-add", if *h { 1. } else { 0. });
                     cx.notify();
                 }))
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.open_quiet_repo_picker(cx);
+                .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
+                    let pos = ev.position();
+                    this.open_external_add_menu_at(
+                        Some((pos.x.as_f32(), pos.y.as_f32())),
+                        cx,
+                    );
                 }));
+            #[cfg(feature = "devtools")]
+            {
+                add_btn = add_btn.relative().child(crate::devtools::rect_probe(
+                    self.devtools_hub.rects.sidebar_external_add.clone(),
+                ));
+            }
             let header = h_flex()
                 .id("nav:quiet-repos-header")
                 .mt(px(16.))
@@ -138,7 +149,11 @@ impl AppView {
                     crate::ui::quiet_gallery_view::quiet_icon_upright(selected, hover_progress);
                 let hover = self.hover_value(&key);
                 let fg = if selected { p.text } else { row_text_default };
-                let icon_fg = crate::palette::folder_tint(repo.color.as_deref(), &repo.id);
+                let icon_fg = crate::ui::quiet_gallery_view::external_repo_color(
+                    repo.kind,
+                    repo.color.as_deref(),
+                    &repo.id,
+                );
                 let count = self.quiet.repo_counts.get(&repo.id).copied();
                 let browsing = selected
                     && (self.quiet.pending
@@ -157,7 +172,12 @@ impl AppView {
                         div().id(format!("nav:quiet-icon:{}", repo.id))
                             .w(px(SIDEBAR_ICON_SLOT)).h(px(22.)).flex_shrink_0()
                             .flex().items_center().justify_center().cursor_pointer()
-                            .child(quiet_row_icon_el(metrics::ICON_SIDEBAR_BRAND, icon_fg, quiet_motion))
+                            .child(crate::ui::quiet_gallery_view::external_repo_icon(
+                                repo.kind,
+                                metrics::ICON_SIDEBAR_BRAND,
+                                icon_fg,
+                                quiet_motion,
+                            ))
                             .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                                 cx.stop_propagation();
                                 this.navigation.context_menu = Some(ContextMenu {

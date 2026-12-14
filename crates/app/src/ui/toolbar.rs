@@ -307,19 +307,30 @@ impl AppView {
                 NavSel::Tag(_) => (IconName::Hash, p.accent),
                 NavSel::Folder(id) => (IconName::Folder, crate::folder_tint_for(&self.collection.folders, id)),
                 NavSel::Trash => (IconName::Trash, p.text_secondary),
-                NavSel::QuietRepo(id) => (
-                    IconName::Moon,
-                    crate::palette::folder_tint(
-                        self.quiet.repos.iter().find(|r| &r.id == id).and_then(|r| r.color.as_deref()),
-                        id,
-                    ),
+                NavSel::QuietRepo(_) => (
+                    IconName::Folder,
+                    self.active_quiet_repo()
+                        .map(|repo| {
+                            crate::ui::quiet_gallery_view::external_repo_color(
+                                repo.kind,
+                                repo.color.as_deref(),
+                                &repo.id,
+                            )
+                        })
+                        .unwrap_or(p.text_secondary),
                 ),
             };
-            let icon_el: AnyElement = if is_quiet {
-                quiet_icon_el(metrics::ICON_TOOLBAR, title_icon_color).into_any_element()
-            } else {
-                crate::ui::widgets::icon_el(title_icon, metrics::ICON_TOOLBAR, title_icon_color)
-                    .into_any_element()
+            let icon_el: AnyElement = match self.active_quiet_repo().filter(|_| is_quiet) {
+                Some(repo) => crate::ui::quiet_gallery_view::external_repo_icon(
+                    repo.kind,
+                    metrics::ICON_TOOLBAR,
+                    title_icon_color,
+                    1.0,
+                ),
+                None => {
+                    crate::ui::widgets::icon_el(title_icon, metrics::ICON_TOOLBAR, title_icon_color)
+                        .into_any_element()
+                }
             };
             let total_label = if is_quiet {
                 format!("· {total}")

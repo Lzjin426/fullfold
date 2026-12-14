@@ -21,7 +21,7 @@ use crate::ui::quiet_gallery_view::{
     quiet_repo_available, quiet_repo_id, QuietGalleryPhase,
 };
 use crate::ui::widgets::*;
-use crate::{AppSpace, AppView, NavSel};
+use crate::{AppSpace, AppView, NavSel, PopupKind};
 
 const PICKER_W: f32 = 480.0;
 const ROW_H: f32 = 48.0;
@@ -104,12 +104,37 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (ix, added) =
-            crate::ui::quiet_gallery_view::push_quiet_repo(&mut self.quiet.repos, &name, &path);
+        self.import_external_repo(
+            fullfold_core::config::settings::ExternalRepoKind::Quiet,
+            name,
+            path,
+            window,
+            cx,
+        );
+        self.quiet.repo_picker = None;
+    }
+
+    /// 三类外部仓库共用的挂载入口：只按路径去重，只存引用，不写入源目录。
+    pub fn import_external_repo(
+        &mut self,
+        kind: fullfold_core::config::settings::ExternalRepoKind,
+        name: String,
+        path: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (ix, added) = crate::ui::quiet_gallery_view::push_quiet_repo(
+            &mut self.quiet.repos,
+            kind,
+            &name,
+            &path,
+        );
         self.persist_quiet_repos();
         let id = self.quiet.repos[ix].id.clone();
         let label = self.quiet.repos[ix].name.clone();
         self.quiet.repo_picker = None;
+        self.quiet.obsidian_picker = None;
+        self.close_popup();
         if added {
             // 首次导入：新仓库行做一次性的淡入 + 轻位移入场（减少动态效果时静置）。
             self.start_quiet_row_entrance(&id, cx);
@@ -119,7 +144,7 @@ impl AppView {
         }
         self.set_nav(NavSel::QuietRepo(id), window, cx);
         self.show_notice(if added {
-            format!("已导入外部仓库「{label}」")
+            format!("已接入外部仓库「{label}」（只读，不改原文件）")
         } else {
             format!("「{label}」已在侧栏")
         });
@@ -128,6 +153,53 @@ impl AppView {
             self.dev_dirty = true;
         }
         cx.notify();
+    }
+
+    /// 外部仓库 `+` 菜单：不再直接弹 Quiet 选择，先让用户选来源类型。
+    /// `anchor` 是点击处的窗口逻辑坐标，菜单会贴在该按钮下方；None 时退回默认位置。
+    pub fn open_external_add_menu_at(
+        &mut self,
+        anchor: Option<(f32, f32)>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.navigation.popup == Some(PopupKind::ExternalRepoAdd)
+            && self.navigation.popup_anchor_left
+        {
+            self.close_popup();
+        } else {
+            self.open_popup(PopupKind::ExternalRepoAdd, true);
+            self.navigation.popup_anchor = anchor;
+        }
+        cx.notify();
+    }
+
+    /// 无点击坐标时的兜底入口。
+    pub fn open_external_add_menu(&mut self, cx: &mut Context<Self>) {
+        self.open_external_add_menu_at(None, cx);
+    }
+
+    /// 「本机文件夹」：系统目录对话框 → 挂载为只读外部仓库。
+    pub fn pick_local_folder_and_mount(&mut self, cx: &mut Context<Self>) {
+        self.close_popup();
+        cx.spawn(async move |this, cx| {
+            let Some(path) = crate::pick::folder("选择要只读浏览的文件夹").await else {
+                return;
+            };
+            let _ = this.update_in(cx, |this, window, cx| {
+                let name = path
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "本机文件夹".to_string());
+                this.import_external_repo(
+                    fullfold_core::config::settings::ExternalRepoKind::Folder,
+                    name,
+                    path.display().to_string(),
+                    window,
+                    cx,
+                );
+            });
+        })
+        .detach();
     }
 
     /// 右键「移除此仓库」：只移除引用、计数与缓存入口，绝不改动 Quiet 库文件。
@@ -159,7 +231,7 @@ impl AppView {
             cx.notify();
         }
         self.show_notice(format!(
-            "已移除外部仓库「{}」（仅移除引用，Quiet 文件未改动）",
+            "已移除外部仓库「{}」（仅断开挂载，磁盘原文件未改动）",
             repo.name
         ));
         #[cfg(feature = "devtools")]

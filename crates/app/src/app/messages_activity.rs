@@ -24,6 +24,10 @@ impl AppView {
                     cx.notify();
                 }
             }
+            Msg::ObsidianVaults(vaults) => {
+                self.handle_obsidian_vaults(vaults);
+                cx.notify();
+            }
             Msg::QuietGalleryScanned { repo_id, result } => {
                 self.apply_quiet_gallery_scan(repo_id, result, window, cx);
             }
