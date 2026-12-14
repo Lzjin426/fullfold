@@ -640,7 +640,7 @@ pub(crate) struct VideoDlUi {
     pub cancel: Arc<std::sync::atomic::AtomicBool>,
     pub downloaded: u64,
     pub total: Option<u64>,
-    /// `download` / `remux`。
+    /// `download` / `retry` / `remux`。
     pub phase: &'static str,
     /// 用户已点取消，等待后台确认。
     pub cancelling: bool,

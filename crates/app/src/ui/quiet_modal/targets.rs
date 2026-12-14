@@ -237,7 +237,7 @@ impl AppView {
                                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                         this.close_quiet_export_dialog();
                                         this.open_settings(
-                                            crate::ui::settings_modal::SettingsTab::Advanced,
+                                            crate::ui::settings_modal::SettingsTab::Connections,
                                             cx,
                                         );
                                         cx.notify();

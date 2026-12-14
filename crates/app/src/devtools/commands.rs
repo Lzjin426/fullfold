@@ -149,7 +149,7 @@ pub(super) fn apply_command(app: &mut AppView, pairs: &[(String, String)], cx: &
                     value.to_ascii_lowercase().as_str(),
                     "open" | "1" | "true"
                 ) {
-                    app.open_settings(crate::ui::settings_modal::SettingsTab::Advanced, cx);
+                    app.open_settings(crate::ui::settings_modal::SettingsTab::Connections, cx);
                     app.conn_quiet_open = true;
                     acted = true;
                 }

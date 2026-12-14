@@ -1,4 +1,4 @@
-//! 设置 → 连接：网络代理卡片。
+//! 设置 → 高级：网络代理卡片。
 
 use super::*;
 
@@ -37,7 +37,7 @@ impl AppView {
         cx.notify();
     }
 
-    /// 设置 → 连接：「网络代理」卡（跟随系统 / 手动地址 / 直连 + 连通测试）。
+    /// 设置 → 高级：「网络代理」卡（跟随系统 / 手动地址 / 直连 + 连通测试）。
     pub(super) fn render_proxy_card(
         &mut self,
         window: &mut Window,

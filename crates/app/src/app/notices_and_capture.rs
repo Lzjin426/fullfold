@@ -399,7 +399,7 @@ impl AppView {
         }
         if crate::video_extras::resolved_toolset().is_err() {
             self.show_notice(
-                "视频下载引擎未安装：先在 设置 → 扩展与高级 → 视频下载引擎 安装或从本地导入"
+                "视频下载引擎未安装：先在 设置 → 高级 → 视频下载引擎 安装或从本地导入"
                     .into(),
             );
             self.open_settings(ui::settings_modal::SettingsTab::Advanced, cx);

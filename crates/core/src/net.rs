@@ -338,7 +338,8 @@ pub(crate) fn parse_scutil(text: &str) -> ResolvedProxy {
         Some(format!("{host}:{port}"))
     };
     if let Some(addr) = pick("HTTPS", 443) {
-        return ResolvedProxy::both(format!("https://{addr}"));
+        // HTTPSProxy 用 HTTP CONNECT 转发 HTTPS 流量。
+        return ResolvedProxy::both(format!("http://{addr}"));
     }
     if let Some(addr) = pick("HTTP", 8080) {
         return ResolvedProxy::both(format!("http://{addr}"));
@@ -450,8 +451,11 @@ mod tests {
   SOCKSProxy : 127.0.0.1
 }";
         let parsed = parse_scutil(https);
-        assert_eq!(parsed.http.as_deref(), Some("https://127.0.0.1:7891"));
-        assert_eq!(parsed.ytdlp.as_deref(), Some("https://127.0.0.1:7891"));
+        assert_eq!(parsed.http.as_deref(), Some("http://127.0.0.1:7891"));
+        assert_eq!(parsed.ytdlp.as_deref(), Some("http://127.0.0.1:7891"));
+
+        assert!(!parsed.http.as_deref().unwrap().starts_with("https://"));
+        assert!(!parsed.ytdlp.as_deref().unwrap().starts_with("https://"));
 
         let socks = "\
 <dictionary> {
@@ -469,7 +473,7 @@ mod tests {
             parse_scutil("<dictionary> {\n  HTTPEnable : 0\n}"),
             ResolvedProxy::default()
         );
-        // 残缺输出（代理开着但主机缺失）按无代理处理，不构造 `https://:443`。
+        // 残缺输出（代理开着但主机缺失）按无代理处理，不构造无主机的代理地址。
         assert_eq!(
             parse_scutil("<dictionary> {\n  HTTPSEnable : 1\n  HTTPSPort : 7890\n}"),
             ResolvedProxy::default()

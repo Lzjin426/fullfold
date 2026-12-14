@@ -19,12 +19,8 @@ impl AppView {
         self.cli_bin_cache.clone().flatten()
     }
 
-    /// 设置 → 扩展与高级：视频引擎、网络代理、Quiet 联动与开发者工具。
-    pub(super) fn render_settings_advanced(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Div {
+    /// 设置 → 连接：Quiet 联动与 AI 工具接入。
+    pub(super) fn render_settings_connections(&mut self, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
         let green = hsla(142. / 360., 0.65, 0.45, 1.);
         let green_text = if p.is_dark {
@@ -410,10 +406,8 @@ impl AppView {
                 div()
                     .text_size(px(10.5))
                     .text_color(p.text_tertiary)
-                    .child("把指令粘贴给 Agent 即可安装技能；开关与 fullfold-cli 共用同一份 settings.json。"),
+                    .child("开启后，授权的工具可以读写本地储存库，请只交给信任的工具使用。"),
             );
-
-        let engines_card = self.render_video_engines_card(window, cx);
 
         // 开发者与 AI 工具接入：默认折叠，关闭时只显示一行「未开启」。
         let dev_open = self.window_controls.settings_dev_tools_open;
@@ -442,7 +436,7 @@ impl AppView {
                                     .text_size(px(12.5))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(p.text)
-                                    .child("开发者与 AI 工具接入"),
+                                    .child("AI 与命令行工具接入"),
                             )
                             .child(
                                 div()
@@ -475,13 +469,23 @@ impl AppView {
 
         v_flex()
             .gap(px(6.))
+            .child(section_label("第三方联动（可选）", &p))
+            .child(quiet_card)
+            .child(section_label("AI 与命令行工具接入", &p))
+            .child(dev_section)
+    }
+
+    pub(super) fn render_settings_advanced(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let p = self.palette;
+        v_flex()
+            .gap(px(6.))
             .child(section_label("网络代理", &p))
             .child(self.render_proxy_card(window, cx))
             .child(section_label("视频下载引擎", &p))
-            .child(engines_card)
-            .child(section_label("第三方联动（可选）", &p))
-            .child(quiet_card)
-            .child(section_label("开发者与 AI 工具接入", &p))
-            .child(dev_section)
+            .child(self.render_video_engines_card(window, cx))
     }
 }

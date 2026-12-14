@@ -269,14 +269,13 @@ impl AppView {
                                         this.show_notice("正在重新扫描储存库…".into());
                                     }
                                     Some(NoticeAction::OpenConnections) => {
-                                        this.open_settings(SettingsTab::Advanced, cx);
+                                        this.open_settings(SettingsTab::Connections, cx);
                                     }
                                     Some(NoticeAction::OpenExtension) => {
                                         this.open_settings(SettingsTab::Extension, cx);
                                     }
                                     Some(NoticeAction::OpenVideoSettings) => {
                                         this.open_settings(SettingsTab::Advanced, cx);
-                                        this.request_video_engines_status();
                                     }
                                     Some(NoticeAction::OpenUpdates) => {
                                         this.open_settings(SettingsTab::General, cx);

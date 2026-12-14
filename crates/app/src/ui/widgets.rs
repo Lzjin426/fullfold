@@ -360,10 +360,19 @@ pub(crate) fn pill_group(p: &Palette) -> Div {
 /// 纯图标按钮的向下悬停提示气泡（图标按钮自身必须 `relative`）。
 /// 只做「是什么 + 快捷键」，不承载动作；`shortcut` 为平台化组合键文案。
 pub(crate) fn icon_hover_tip(p: &Palette, label: &str, shortcut: Option<&str>) -> Div {
+    icon_hover_tip_aligned(p, label, shortcut, false)
+}
+
+pub(crate) fn icon_hover_tip_right(p: &Palette, label: &str, shortcut: Option<&str>) -> Div {
+    icon_hover_tip_aligned(p, label, shortcut, true)
+}
+
+fn icon_hover_tip_aligned(p: &Palette, label: &str, shortcut: Option<&str>, right: bool) -> Div {
     let mut tip = div()
         .absolute()
         .top(px(32.))
-        .left(px(-4.))
+        .when(right, |d| d.right(px(0.)))
+        .when(!right, |d| d.left(px(-4.)))
         .occlude()
         .flex()
         .items_center()

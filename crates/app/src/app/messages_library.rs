@@ -222,7 +222,10 @@ impl AppView {
                                             Some("reader") => {
                                                 ui::settings_modal::SettingsTab::Reader
                                             }
-                                            Some("advanced") | Some("connections") => {
+                                            Some("connections") => {
+                                                ui::settings_modal::SettingsTab::Connections
+                                            }
+                                            Some("advanced") => {
                                                 ui::settings_modal::SettingsTab::Advanced
                                             }
                                             Some("storage") => {

@@ -184,6 +184,7 @@ impl Worker {
                                     force,
                                 };
                                 let mut last_sent = 0u64;
+                                let mut last_phase = "download";
                                 backend
                                     .download_video(&id, &tools, &options, &cancel, &mut |event| {
                                         use fullfold_core::video::{
@@ -200,15 +201,18 @@ impl Worker {
                                                 downloaded,
                                                 total,
                                             } => ("download", downloaded, total),
-                                            // 重试提示走 CLI / 日志；卡片进度不因重试刷新。
-                                            VideoDownloadEvent::Retry { .. } => return,
+                                            VideoDownloadEvent::Retry { .. } => {
+                                                ("retry", last_sent, None)
+                                            }
                                         };
                                         // 进度回执节流到 128KB 粒度：弱网下也足够丝滑。
                                         let big_step =
                                             downloaded.saturating_sub(last_sent) >= 128 * 1024;
-                                        let phase_change = matches!(phase, "remux");
-                                        if big_step || phase_change {
+                                        let phase_change = phase != last_phase;
+                                        if big_step || phase_change || (last_sent == 0 && downloaded > 0)
+                                        {
                                             last_sent = downloaded;
+                                            last_phase = phase;
                                             let _ = tx.send(Msg::VideoDownloadProgress {
                                                 id: id.clone(),
                                                 phase,

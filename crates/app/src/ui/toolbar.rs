@@ -87,13 +87,14 @@ impl AppView {
         shortcut: Option<&str>,
     ) -> Stateful<Div> {
         let hover = if enabled { self.hover_value(key) } else { 0.0 };
-        with_icon_tip(
-            self.pill_inner_btn(key, icon, active, enabled, dot),
-            &self.palette,
-            hover,
-            label,
-            shortcut,
-        )
+        let btn = self.pill_inner_btn(key, icon, active, enabled, dot);
+        if hover <= 0.001 {
+            btn
+        } else if matches!(key, "tb:back" | "tb:forward") {
+            btn.child(icon_hover_tip(&self.palette, label, shortcut))
+        } else {
+            btn.child(icon_hover_tip_right(&self.palette, label, shortcut))
+        }
     }
 
     /// 顶栏全局搜索入口（⌘K / Ctrl+K）：图标 + 搜索 + 键帽，一眼能看见。
@@ -153,9 +154,9 @@ impl AppView {
             this.open_search_panel(window, cx);
         }))
         .when(hover > 0.001, |d| {
-            d.child(icon_hover_tip(
+            d.child(icon_hover_tip_right(
                 &p,
-                "全局搜索（标题与正文）",
+                "搜索",
                 Some(&combo),
             ))
         })
@@ -375,7 +376,7 @@ impl AppView {
         );
 
         // 右侧按钮组：
-        // - 剪藏模式合并为紧凑三合一胶囊（筛选 | 搜索 | 检查器开关），窄栏绝不挤压裁切；
+        // - 剪藏模式为紧凑的搜索与筛选胶囊；
         // - 图库模式保持两组轻胶囊（筛选+搜索 / 导入+检查器开关）。
         let filter_active = self.navigation.popup == Some(PopupKind::Filter);
         let has_filters = !self.navigation.conds.is_empty();
@@ -386,7 +387,7 @@ impl AppView {
                 filter_active,
                 true,
                 has_filters,
-                "筛选与排序",
+                "筛选",
                 None,
             )
             .on_hover(cx.listener(|this, h: &bool, _, cx| {
@@ -398,30 +399,6 @@ impl AppView {
                     this.close_popup();
                 } else {
                     this.open_popup(PopupKind::Filter, false);
-                }
-                cx.notify();
-            }));
-        let search_btn = self
-            .pill_inner_btn_tipped(
-                "tb:search",
-                IconName::Search,
-                self.navigation.search_open,
-                true,
-                !self.navigation.search_text.trim().is_empty(),
-                "在当前视图里搜索",
-                Some(&crate::ui::shortcuts::current_combo_label("F")),
-            )
-            .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                this.set_hover_target("tb:search", if *h { 1. } else { 0. });
-                cx.notify();
-            }))
-            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                if this.navigation.search_open {
-                    this.dismiss_search_bar(window, cx);
-                } else {
-                    this.navigation.search_open = true;
-                    let fh = this.navigation.search.read(cx).focus_handle(cx);
-                    fh.focus(window, cx);
                 }
                 cx.notify();
             }));
@@ -467,8 +444,7 @@ impl AppView {
                 let group1 = pill_group(&p)
                     .flex_shrink_0()
                     .child(self.global_search_btn(false, cx))
-                    .child(filter_btn)
-                    .child(search_btn);
+                    .child(filter_btn);
                 let group2 = pill_group(&p)
                     .flex_shrink_0()
                     .child(
@@ -478,7 +454,7 @@ impl AppView {
                             self.navigation.popup == Some(PopupKind::ImportMenu) && !self.navigation.popup_anchor_left,
                             self.lib.is_some() && self.interaction.import.is_none(),
                             false,
-                            "导入图片或文件夹",
+                            "导入",
                             Some(&crate::ui::shortcuts::current_combo_label("V")),
                         )
                         .on_hover(cx.listener(|this, h: &bool, _, cx| {
@@ -503,8 +479,7 @@ impl AppView {
             let merged = pill_group(&p)
                 .flex_shrink_0()
                 .child(self.global_search_btn(true, cx))
-                .child(filter_btn)
-                .child(search_btn);
+                .child(filter_btn);
             bar = bar.child(merged);
         }
 
