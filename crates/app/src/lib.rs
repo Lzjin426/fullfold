@@ -31,6 +31,7 @@ mod image_cache;
 mod inspector_pref;
 mod logging;
 mod macos_reopen;
+mod masonry;
 mod math;
 mod media_sniff;
 mod motion;

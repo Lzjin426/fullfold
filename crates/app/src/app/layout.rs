@@ -1,6 +1,7 @@
 //! Main-window coordination.
 
 use crate::*;
+use crate::masonry::{band_buckets, band_count, reset_offset};
 
 impl AppView {
     pub fn reset_pane_widths(&mut self, cx: &mut Context<Self>) {
@@ -136,17 +137,10 @@ impl AppView {
             self.collection.tile_w = ((avail - gap * (cols as f32 - 1.0)) / cols as f32).max(110.0);
             self.rebuild_rows();
             if self.collection.reset_scroll_pending {
-                match self.collection.pending_scroll_restore.take() {
-                    Some(offset) if offset > 1.0 => {
-                        self.collection
-                            .list_handle
-                            .set_offset(point(px(0.), px(-offset)));
-                    }
-                    _ => self
-                        .collection
-                        .list_handle
-                        .scroll_to_item(0, ScrollStrategy::Top),
-                }
+                // 直接归零，绝不走 `scroll_to_item(Top)`：首帧 0×0 视口会把
+                // Top 算成 Nearest 并留下 -800 的永久偏移（网页 iframe 尤甚）。
+                let offset = reset_offset(self.collection.pending_scroll_restore.take());
+                self.collection.list_handle.set_offset(offset);
                 self.collection.reset_scroll_pending = false;
             }
         }
@@ -219,12 +213,8 @@ impl AppView {
                     heights[c] += h + gap;
                 }
                 let total = heights.iter().cloned().fold(top_h, f32::max) + BOTTOM_SAFE_H;
-                let count = ((total / MASONRY_BAND).ceil() as usize).max(1);
-                let mut bands: Vec<Vec<CardPos>> = vec![Vec::new(); count];
-                for card in &cards {
-                    let b = ((card.y / MASONRY_BAND).floor() as usize).min(count - 1);
-                    bands[b].push(*card);
-                }
+                let count = band_count(total);
+                let bands = band_buckets(&cards, count);
                 self.collection.mason_h = total;
                 self.collection.mason = Rc::new(cards);
                 self.collection.mason_bands = Rc::new(bands);
@@ -370,6 +360,12 @@ impl AppView {
     /// 把阅读区当前状态推给内嵌快照/原位视频宿主：懒创建、跟随 bounds、视口越界卸载、遮挡隐藏与销毁。
     /// 返回是否需要紧接着请求下一帧动画（用于「先画 1 帧冻结图，再隐藏 WebView」的无缝切换）。
     pub(crate) fn sync_snapshot_webview(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        // 网页演示/Linux 没有内嵌 WebView：不尝试挂载原生子窗口，阅读器改用
+        // 「在浏览器打开离线快照」的温和降级（快照文件仍然被消费，不是死文件）。
+        if !crate::snapshot_webview::supported() {
+            self.snapshot_webview.destroy();
+            return false;
+        }
         let clip = self.clip_reader.as_ref();
         let item = clip.and_then(|c| c.item.clone());
         let item_dir = clip.and_then(|c| c.dir.clone());

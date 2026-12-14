@@ -314,10 +314,11 @@ impl Backend for DemoBackend {
             .get(id)
             .cloned()
             .ok_or_else(|| CoreError::NotFound(id.clone()))?;
+        let snapshot = data.snapshots.get(id).cloned();
         Ok(ArticleDoc {
             // 网页演示没有磁盘文件；正文随 `text` 一起送达（wasm 后台据此读取）。
             markdown_path: PathBuf::from(format!("demo-assets/articles/{id}.md")),
-            html_path: None,
+            html_path: snapshot,
             text: markdown,
         })
     }
@@ -631,6 +632,13 @@ impl Backend for DemoBackend {
             .iter()
             .find(|i| &i.id == id)
             .ok_or_else(|| CoreError::NotFound(id.clone()))?;
+        if let Some(file) = data
+            .thumb_files
+            .get(&item.id)
+            .or_else(|| data.asset_files.get(&item.id))
+        {
+            return Ok(file.clone());
+        }
         if let Some(cover) = &item.cover {
             return Ok(PathBuf::from(cover));
         }
@@ -656,6 +664,9 @@ impl Backend for DemoBackend {
             .iter()
             .find(|i| &i.id == id)
             .ok_or_else(|| CoreError::NotFound(id.clone()))?;
+        if let Some(file) = data.asset_files.get(&item.id) {
+            return Ok(file.clone());
+        }
         if let Some(cover) = &item.cover {
             return Ok(PathBuf::from(cover));
         }

@@ -94,6 +94,36 @@ impl AppView {
             .bg(p.canvas)
             .overflow_hidden();
 
+        // 网页演示 / Linux 没有内嵌 WebView：直接展示温和降级，把已经本地化的
+        // snapshot.html 交给浏览器新标签页，避免停在无意义的「准备中」。
+        if !supported {
+            return host.child(
+                v_flex()
+                    .absolute()
+                    .inset_0()
+                    .items_center()
+                    .justify_center()
+                    .child(icon_el(IconName::Globe, 30., p.text_tertiary))
+                    .child(
+                        div()
+                            .mt(px(8.))
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(p.text_secondary)
+                            .child("当前平台未启用内嵌快照"),
+                    )
+                    .child(
+                        div()
+                            .mt(px(4.))
+                            .max_w(px(420.))
+                            .text_size(px(11.5))
+                            .text_color(p.text_tertiary)
+                            .child("本地化快照已随演示包分发，可在浏览器新标签页原样阅读"),
+                    )
+                    .child(self.snapshot_open_external_button(cx)),
+            );
+        }
+
         let probe_sink = sink.clone();
         let probe = canvas(
             move |bounds, window, _cx| {
@@ -244,8 +274,22 @@ impl AppView {
                     .as_ref()
                     .and_then(|c| c.snapshot.clone())
                 {
-                    this.bg.send(Job::OpenPath(path));
-                    this.show_notice("已在浏览器打开离线快照".into());
+                    #[cfg(target_family = "wasm")]
+                    {
+                        // 演示包的快照伪路径映射成同源 URL，在浏览器新标签页原样打开。
+                        match crate::web_demo::asset_url(&path) {
+                            Some(url) => {
+                                this.bg.send(Job::OpenUrl(url));
+                                this.show_notice("已在新标签页打开离线快照".into());
+                            }
+                            None => this.show_notice("无法打开离线快照".into()),
+                        }
+                    }
+                    #[cfg(not(target_family = "wasm"))]
+                    {
+                        this.bg.send(Job::OpenPath(path));
+                        this.show_notice("已在浏览器打开离线快照".into());
+                    }
                 }
                 cx.notify();
             }))

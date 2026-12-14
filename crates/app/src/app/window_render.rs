@@ -149,6 +149,8 @@ impl Render for AppView {
             window.on_next_frame(move |_, _| boot_perf::article_open_emit(started, bytes));
         }
         self.sync_layout();
+        #[cfg(target_family = "wasm")]
+        crate::web_scene::publish_layout_probe(self);
 
         let is_clips = self.space == AppSpace::Clips;
         let sidebar = if is_clips && self.clip_focus_mode {
