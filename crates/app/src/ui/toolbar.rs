@@ -99,6 +99,36 @@ impl AppView {
         }
     }
 
+    /// 顶栏小图钉：系统级窗口置顶开关（未置顶低调、置顶时淡蓝底 + 蓝色图钉）。
+    /// 网页演示没有系统窗口，整枚按钮在 wasm 下不渲染。
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn always_on_top_btn(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let on = self.settings.always_on_top;
+        let key = "tb:pin";
+        let btn = self
+            .pill_inner_btn_tipped(
+                key,
+                IconName::Pin,
+                on,
+                true,
+                false,
+                crate::platform::always_on_top::label(on),
+                None,
+            )
+            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                this.set_hover_target("tb:pin", if *h { 1. } else { 0. });
+                cx.notify();
+            }))
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.toggle_always_on_top(window, cx);
+            }));
+        #[cfg(feature = "devtools")]
+        let btn = btn.child(crate::devtools::rect_probe(
+            self.devtools_hub.rects.toolbar_pin.clone(),
+        ));
+        btn
+    }
+
     /// 顶栏全局搜索入口（⌘K / Ctrl+K）：图标 + 搜索 + 键帽，一眼能看见。
     fn global_search_btn(&self, compact: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let p = self.palette;
@@ -470,34 +500,35 @@ impl AppView {
                     .flex_shrink_0()
                     .child(self.global_search_btn(false, cx))
                     .child(filter_btn);
-                let group2 = pill_group(&p)
-                    .flex_shrink_0()
-                    .child(
-                        self.pill_inner_btn_tipped(
-                            "tb:import",
-                            IconName::Plus,
-                            self.navigation.popup == Some(PopupKind::ImportMenu) && !self.navigation.popup_anchor_left,
-                            self.lib.is_some() && self.interaction.import.is_none(),
-                            false,
-                            "导入",
-                            Some(&crate::ui::shortcuts::current_combo_label("V")),
-                        )
-                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                            this.set_hover_target("tb:import", if *h { 1. } else { 0. });
-                            cx.notify();
-                        }))
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            if this.lib.is_some() && this.interaction.import.is_none() {
-                                if this.navigation.popup == Some(PopupKind::ImportMenu) && !this.navigation.popup_anchor_left {
-                                    this.close_popup();
-                                } else {
-                                    this.open_popup(PopupKind::ImportMenu, false);
-                                }
-                            }
-                            cx.notify();
-                        })),
+                let group2 = pill_group(&p).flex_shrink_0().child(
+                    self.pill_inner_btn_tipped(
+                        "tb:import",
+                        IconName::Plus,
+                        self.navigation.popup == Some(PopupKind::ImportMenu) && !self.navigation.popup_anchor_left,
+                        self.lib.is_some() && self.interaction.import.is_none(),
+                        false,
+                        "导入",
+                        Some(&crate::ui::shortcuts::current_combo_label("V")),
                     )
-                    .child(inspector_btn);
+                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                        this.set_hover_target("tb:import", if *h { 1. } else { 0. });
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        if this.lib.is_some() && this.interaction.import.is_none() {
+                            if this.navigation.popup == Some(PopupKind::ImportMenu) && !this.navigation.popup_anchor_left {
+                                this.close_popup();
+                            } else {
+                                this.open_popup(PopupKind::ImportMenu, false);
+                            }
+                        }
+                        cx.notify();
+                    })),
+                );
+                // 小图钉插在「导入」与「信息栏」之间：既有按钮顺序与位置语义不变。
+                #[cfg(not(target_family = "wasm"))]
+                let group2 = group2.child(self.always_on_top_btn(cx));
+                let group2 = group2.child(inspector_btn);
                 bar = bar.child(group1).child(group2);
             }
         } else {
@@ -505,6 +536,8 @@ impl AppView {
                 .flex_shrink_0()
                 .child(self.global_search_btn(true, cx))
                 .child(filter_btn);
+            #[cfg(not(target_family = "wasm"))]
+            let merged = merged.child(self.always_on_top_btn(cx));
             bar = bar.child(merged);
         }
 

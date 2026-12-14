@@ -1,32 +1,39 @@
-//! Ctrl+K 全局搜索面板。
+//! Ctrl+K 全局搜索浮层：极简 Spotlight / Raycast 风格。
 //!
-//! - 一个输入框、分组单流：「标题命中」（图像与剪藏混合，时间倒序）、
-//!   「正文命中」（文章正文，摘要+高亮+相关度排序），不做 tab；
-//! - 前缀作用域：「图:」「集:」（兼容全角冒号），无前缀时搜两个空间；
-//! - 键盘流：↑↓ 选择、Enter 打开、Esc 关闭；末行为「查看全部」；
-//! - 「查看全部」把面板词落到就地过滤（条件芯片保留在同一空间时）；
+//! - 顶行 52px 纯净输入栏：放大镜、`搜索...` 占位、圆形清除按钮、
+//!   右侧无底槽范围开关「全部｜图像｜剪藏」；Esc 直接关闭并归还焦点；
+//! - 空态自动收成单行，不渲染说明区与底栏；有命中才展开结果列表与极简底栏；
+//! - 兼容「图:」「集:」前缀（全角冒号亦可），前缀与右侧开关共用同一套范围语义；
+//! - 键盘流：↑↓ 选择、Enter 打开、Tab / Shift+Tab 切换范围、Esc 关闭；
+//! - 底栏「在列表中筛选全部」把面板词落到就地过滤，并保留条件芯片语义；
 //! - 正文命中点击后打开剪藏并定位到匹配位置；拼音联想属 P3，这里不造假控件。
 //!
 //! 查询走 `shared_backend` 的同步小查询（LIMIT 小、走索引），结果不写入主列表。
 
 use std::cell::Cell;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
 use web_time::Instant;
 
 use gpui_kit::assets::IconName;
+use gpui_kit::component::input::{Enter, Escape, Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{h_flex, v_flex};
-use gpui_kit::component::input::{Enter, Escape, Input, InputEvent, InputState};
 use gpui_kit::*;
 
-use crate::api::{BodyHit, ItemKind, ItemSummary, ScopeFilter};
-use crate::motion::{overlay_frame, Spring};
-use crate::palette::{alpha_mul, RADIUS_DIALOG};
-use crate::ui::metrics;
+use crate::api::{BodyHit, ItemKind, ItemSummary};
+use crate::motion::{Spring, overlay_frame};
+use crate::palette::{alpha_mul, inner_border_radius, mix};
 use crate::ui::widgets::*;
 use crate::{AppSpace, AppView, NavSel};
+
+mod model;
+pub use model::{
+    PanelScope, PanelViewState, effective_panel_query, ordered_title_indices, panel_view_state,
+    parse_panel_query, scope_switch_query, title_highlight_spans,
+};
 
 /// 面板输入去抖；芯片点击等显式动作不等去抖。
 pub const PANEL_DEBOUNCE_MS: u64 = 140;
@@ -36,82 +43,6 @@ const PANEL_LIMIT: usize = 40;
 pub const PANEL_GROUP_CAP: usize = 6;
 /// 会话内最近搜索的保留条数。
 const PANEL_RECENT_MAX: usize = 6;
-
-/// 面板作用域：无前缀 / 图像 / 剪藏。
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub enum PanelScope {
-    #[default]
-    All,
-    Images,
-    Clips,
-}
-
-impl PanelScope {
-    pub fn scope_filter(self) -> Option<ScopeFilter> {
-        match self {
-            PanelScope::All => None,
-            PanelScope::Images => Some(ScopeFilter::Gallery),
-            PanelScope::Clips => Some(ScopeFilter::Clips),
-        }
-    }
-
-    pub fn label(self) -> Option<&'static str> {
-        match self {
-            PanelScope::All => None,
-            PanelScope::Images => Some("图像"),
-            PanelScope::Clips => Some("剪藏"),
-        }
-    }
-}
-
-/// 解析「图: / 集:」前缀（兼容全角冒号与首尾空白）。返回作用域与去掉前缀的词。
-pub fn parse_panel_query(raw: &str) -> (PanelScope, &str) {
-    let trimmed = raw.trim_start();
-    for (prefix, scope) in [("图:", PanelScope::Images), ("图：", PanelScope::Images)] {
-        if let Some(rest) = trimmed.strip_prefix(prefix) {
-            return (scope, rest.trim());
-        }
-    }
-    for (prefix, scope) in [("集:", PanelScope::Clips), ("集：", PanelScope::Clips)] {
-        if let Some(rest) = trimmed.strip_prefix(prefix) {
-            return (scope, rest.trim());
-        }
-    }
-    (PanelScope::All, raw.trim())
-}
-
-/// 标题命中高亮：把查询按空白分词，返回忽略大小写匹配的字节区间（已合并重叠）。
-pub fn title_highlight_spans(title: &str, query: &str) -> Vec<(usize, usize)> {
-    let lower = title.to_lowercase();
-    // 忽略大小写的匹配用同字节长度的 lower 视图；ASCII 逐字节小写，长度一致。
-    let hay = if lower.len() == title.len() { lower.as_str() } else { title };
-    let mut spans: Vec<(usize, usize)> = Vec::new();
-    for token in query.split_whitespace() {
-        let token = token.to_lowercase();
-        if token.is_empty() {
-            continue;
-        }
-        let mut start = 0;
-        while let Some(pos) = hay[start..].find(&token) {
-            let begin = start + pos;
-            let end = begin + token.len();
-            spans.push((begin, end));
-            start = end;
-            if start >= hay.len() {
-                break;
-            }
-        }
-    }
-    spans.sort_unstable();
-    let mut merged: Vec<(usize, usize)> = Vec::new();
-    for (b, e) in spans {
-        match merged.last_mut() {
-            Some((_, pe)) if b <= *pe => *pe = (*pe).max(e),
-            _ => merged.push((b, e)),
-        }
-    }
-    merged
-}
 
 /// 面板子状态。
 pub struct SearchPanel {
@@ -127,7 +58,7 @@ pub struct SearchPanel {
     /// 仅正文命中，相关度排序；`snippet` 内词用 `\u{1}`…`\u{2}` 标记。
     pub body_hits: Vec<BodyHit>,
     pub body_total: usize,
-    /// 平铺选择下标：先标题行，再正文行，末位为「查看全部」。
+    /// 平铺选择下标：按展示顺序落在可见命中行上。
     pub selected: usize,
     pub debounce_at: Option<Instant>,
     /// 最近一次真正执行查询时的去前缀词；渲染期间与新输入不一致视为「搜索中」。
@@ -140,14 +71,9 @@ pub struct SearchPanel {
     pub _sub: Subscription,
 }
 
-/// 平铺行数（不含组标题）：命中行 + 末尾「查看全部」；无命中时为空。
+/// 平铺结果行数（不含组标题）；无命中时为空。
 pub fn flat_row_count(title: usize, body: usize) -> usize {
-    let hits = title + body;
-    if hits > 0 {
-        hits + 1
-    } else {
-        0
-    }
+    title + body
 }
 
 /// 面板里命中的一行。
@@ -172,16 +98,23 @@ impl SearchPanel {
         flat_row_count(self.title_shown(), self.body_shown())
     }
 
-    pub fn hit_at(&self, flat: usize) -> Option<PanelHit<'_>> {
-        let title = self.title_shown();
-        if flat < title {
-            return self.title_hits.get(flat).map(PanelHit::Title);
-        }
-        self.body_hits.get(flat - title).map(PanelHit::Body)
+    /// 结果行的稳定展示顺序：图像标题命中在前，剪藏标题命中在后。
+    pub fn ordered_title_indices(&self) -> Vec<usize> {
+        let kinds: Vec<ItemKind> = self
+            .title_hits
+            .iter()
+            .take(self.title_shown())
+            .map(|item| item.kind)
+            .collect();
+        ordered_title_indices(&kinds, kinds.len())
     }
 
-    pub fn is_view_all_row(&self, flat: usize) -> bool {
-        flat == self.title_shown() + self.body_shown() && self.flat_rows() > 0
+    pub fn hit_at(&self, flat: usize) -> Option<PanelHit<'_>> {
+        let order = self.ordered_title_indices();
+        if flat < order.len() {
+            return self.title_hits.get(*order.get(flat)?).map(PanelHit::Title);
+        }
+        self.body_hits.get(flat - order.len()).map(PanelHit::Body)
     }
 }
 
@@ -200,9 +133,7 @@ impl AppView {
         {
             return;
         }
-        let input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("搜索图像与剪藏…（支持 图: / 集: 前缀）")
-        });
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("搜索..."));
         let sub = cx.subscribe_in(&input, window, {
             let input = input.clone();
             move |this, _, ev: &InputEvent, _, cx| {
@@ -286,9 +217,10 @@ impl AppView {
         let Some(panel) = &mut self.navigation.search_panel else {
             return;
         };
-        let (scope, text) = parse_panel_query(&panel.query);
+        // 前缀优先，其次右侧范围开关；不要把前缀范围写回开关状态，
+        // 否则用户删掉「图:」后范围会诡异地留在图像空间。
+        let (scope, text) = effective_panel_query(&panel.query, panel.scope);
         let text = text.trim().to_string();
-        panel.scope = scope;
         panel.text = text.clone();
         panel.queried_text = text.clone();
         panel.selected = 0;
@@ -304,7 +236,11 @@ impl AppView {
         let backend = self.bg.shared_backend.lock().ok().and_then(|g| g.clone());
         let result: Result<_, String> = match backend {
             Some(b) => b
-                .search_groups(&text, scope.scope_filter(), PANEL_LIMIT.min(PANEL_GROUP_CAP * 4))
+                .search_groups(
+                    &text,
+                    scope.scope_filter(),
+                    PANEL_LIMIT.min(PANEL_GROUP_CAP * 4),
+                )
                 .map_err(|e| e.to_string()),
             None => Err("尚未打开储存库".to_string()),
         };
@@ -346,6 +282,67 @@ impl AppView {
         cx.notify();
     }
 
+    /// 点击右侧范围开关：清掉冲突前缀、切换范围并立即重查（不等去抖）。
+    pub fn set_search_panel_scope(
+        &mut self,
+        scope: PanelScope,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(panel) = self.navigation.search_panel.as_mut() else {
+            return;
+        };
+        let next_query = if parse_panel_query(&panel.query).0 == PanelScope::All {
+            panel.query.clone()
+        } else {
+            scope_switch_query(&panel.query).trim().to_string()
+        };
+        panel.scope = scope;
+        panel.query = next_query.clone();
+        panel.debounce_at = None;
+        let input = panel.input.clone();
+        input.update(cx, |state, cx| state.set_value(next_query, window, cx));
+        let fh = input.read(cx).focus_handle(cx);
+        fh.focus(window, cx);
+        self.run_search_panel_query(cx);
+    }
+
+    /// Tab / Shift+Tab 循环范围；若当前由前缀驱动，则一并清理前缀。
+    pub fn cycle_search_panel_scope(
+        &mut self,
+        dir: i32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(panel) = self.navigation.search_panel.as_ref() else {
+            return;
+        };
+        let current = effective_panel_query(&panel.query, panel.scope).0;
+        self.set_search_panel_scope(current.cycle(dir), window, cx);
+    }
+
+    /// 清空输入但保持焦点；范围开关保持不变，空态立即收成单行。
+    pub fn clear_search_panel_query(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(panel) = self.navigation.search_panel.as_mut() else {
+            return;
+        };
+        panel.query.clear();
+        panel.text.clear();
+        panel.queried_text.clear();
+        panel.debounce_at = None;
+        panel.selected = 0;
+        panel.title_hits.clear();
+        panel.title_total = 0;
+        panel.body_hits.clear();
+        panel.body_total = 0;
+        panel.error = None;
+        let input = panel.input.clone();
+        input.update(cx, |state, cx| state.set_value("", window, cx));
+        let fh = input.read(cx).focus_handle(cx);
+        fh.focus(window, cx);
+        cx.notify();
+    }
+
     /// 面板按键统一入口（shell capture 与全局兜底共用）。返回 true 表示已消费。
     pub fn handle_search_panel_key(
         &mut self,
@@ -363,12 +360,27 @@ impl AppView {
             self.close_search_panel(window, cx);
             return true;
         }
-        if !matches!(key, "escape" | "enter" | "return" | "up" | "down") {
-            return false;
-        }
         let consumed = panel.ime_key_consumed.replace(false);
         let composing = panel.input.read(cx).is_composing();
         let closing = panel.closing;
+        // Tab / Shift+Tab：无修饰键时循环「全部 → 图像 → 剪藏」。
+        if key == "tab" {
+            if consumed
+                || composing
+                || closing
+                || ev.is_held
+                || mods.control
+                || mods.platform
+                || mods.alt
+            {
+                return true;
+            }
+            self.cycle_search_panel_scope(if mods.shift { -1 } else { 1 }, window, cx);
+            return true;
+        }
+        if !matches!(key, "escape" | "enter" | "return" | "up" | "down") {
+            return false;
+        }
         if consumed
             || composing
             || closing
@@ -390,12 +402,8 @@ impl AppView {
         true
     }
 
-    /// Enter / 点击「查看全部」以外的行。
-    pub(crate) fn activate_search_panel(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    /// Enter / 点击一条命中：打开对应条目。
+    pub(crate) fn activate_search_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(panel) = &self.navigation.search_panel else {
             return;
         };
@@ -403,11 +411,7 @@ impl AppView {
             return;
         }
         let flat = panel.selected.min(panel.flat_rows() - 1);
-        if panel.is_view_all_row(flat) {
-            self.panel_view_all(window, cx);
-        } else {
-            self.panel_open_hit(flat, window, cx);
-        }
+        self.panel_open_hit(flat, window, cx);
     }
 
     /// 打开一条命中：标题命中按原逻辑直接开/挂起；正文命中打开剪藏并定位。
@@ -517,7 +521,7 @@ impl AppView {
         let Some(panel) = &self.navigation.search_panel else {
             return;
         };
-        let (scope, text) = parse_panel_query(&panel.query);
+        let (scope, text) = effective_panel_query(&panel.query, panel.scope);
         let text = text.trim().to_string();
         if text.is_empty() {
             self.close_search_panel(window, cx);
@@ -569,8 +573,13 @@ impl AppView {
         self.navigation.panel_recents.truncate(PANEL_RECENT_MAX);
     }
 
-    /// 最近搜索点击：写回输入框并立即查询。
-    pub fn search_panel_set_query(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+    /// 外部写回输入框并立即查询（devtools / 后续最近搜索入口共用）。
+    pub fn search_panel_set_query(
+        &mut self,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(panel) = self.navigation.search_panel.as_mut() else {
             return;
         };
@@ -587,47 +596,18 @@ impl AppView {
 }
 
 mod render;
-pub use render::split_snippet;
 
 #[cfg(test)]
 mod tests {
     // 不用 `use super::*`：会把 gpui_kit 的同名测试宏带进来，遮蔽标准 `#[test]`。
-    use super::{
-        flat_row_count, parse_panel_query, split_snippet, title_highlight_spans, PanelScope,
-    };
-    use crate::api::ScopeFilter;
+    use super::{flat_row_count, render::split_snippet};
 
     #[test]
-    fn prefix_parses_scope_and_strips() {
-        assert_eq!(parse_panel_query("图:猫"), (PanelScope::Images, "猫"));
-        assert_eq!(parse_panel_query("集： 设计"), (PanelScope::Clips, "设计"));
-        assert_eq!(parse_panel_query("  猫 "), (PanelScope::All, "猫"));
-        assert_eq!(parse_panel_query("猫 图:"), (PanelScope::All, "猫 图:"));
-        assert_eq!(parse_panel_query(""), (PanelScope::All, ""));
-    }
-
-    #[test]
-    fn prefix_scope_maps_to_core_scope() {
-        assert_eq!(PanelScope::All.scope_filter(), None);
-        assert_eq!(PanelScope::Images.scope_filter(), Some(ScopeFilter::Gallery));
-        assert_eq!(PanelScope::Clips.scope_filter(), Some(ScopeFilter::Clips));
-    }
-
-    #[test]
-    fn highlight_spans_find_tokens_case_insensitive_and_merge() {
-        let spans = title_highlight_spans("Sunset 海边 Sunset", "sunset 海");
-        assert_eq!(spans, vec![(0, 6), (7, 10), (14, 20)]);
-        // 重叠 tokens 合并。
-        let spans = title_highlight_spans("abcde", "ab bc");
-        assert_eq!(spans, vec![(0, 3)]);
-        assert!(title_highlight_spans("标题", "").is_empty());
-    }
-
-    #[test]
-    fn flat_rows_include_view_all_only_with_hits() {
+    fn flat_rows_count_only_visible_hits() {
+        // 底栏「在列表中筛选全部」不再占键盘行，空命中就是 0 行。
         assert_eq!(flat_row_count(0, 0), 0);
-        assert_eq!(flat_row_count(2, 0), 3);
-        assert_eq!(flat_row_count(2, 3), 6);
+        assert_eq!(flat_row_count(2, 0), 2);
+        assert_eq!(flat_row_count(2, 3), 5);
     }
 
     #[test]
