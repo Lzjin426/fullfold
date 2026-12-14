@@ -223,7 +223,7 @@ fn split_summary(inner: &str) -> (String, String) {
 }
 
 /// 标签之外是否只剩空白（认领整块 HTML 前的防吞守卫）。
-fn outside_text_empty(html: &str) -> bool {
+pub(crate) fn outside_text_empty(html: &str) -> bool {
     let mut rest = html;
     while let Some(open) = rest.find('<') {
         if !rest[..open].trim().is_empty() {
@@ -253,7 +253,7 @@ pub(crate) fn parse_embed_tag(html: &str) -> Option<EmbedData> {
 }
 
 /// 在标签串里找属性值（大小写不敏感，支持单双引号与无引号）。
-fn attr_value(tag: &str, name: &str) -> Option<String> {
+pub(crate) fn attr_value(tag: &str, name: &str) -> Option<String> {
     let lower = tag.to_ascii_lowercase();
     let mut from = 0usize;
     while let Some(rel) = lower[from..].find(name) {
@@ -306,6 +306,9 @@ fn parse_reader_block(
         if !(lower.starts_with("<iframe") || lower.starts_with("<video")) {
             return None;
         }
+        if crate::ui::reader_video::parse_video_block_node(node).is_some() {
+            return None;
+        }
         if !outside_text_empty(&source) {
             return None;
         }
@@ -330,6 +333,9 @@ fn parse_reader_block(
         }
     }
     if !(lower.starts_with("<iframe") || lower.starts_with("<video")) {
+        return None;
+    }
+    if crate::ui::reader_video::parse_video_block_html(&val.value).is_some() {
         return None;
     }
     // 同一 HTML 块里如果夹着标签外文字，认领会吞内容：整块让出，保持摊平。
@@ -616,7 +622,7 @@ impl MarkdownPlugin for EmbedInlinePlugin {
 
 // ---------- 组合注册 ----------
 
-/// 提示块 + details + iframe/video + 行内标签全部挂到同一份扩展上。
+/// 提示块 + details + 原位视频块 + iframe/video + 行内标签全部挂到同一份扩展上。
 ///
 /// `item_key` 区分文章：details 折叠状态按 (文章, 块位置) 缓存，换文章不串。
 /// `resolver` 供 details 内部的图片解析（与正文同一份目录与预处理映射）。
@@ -624,8 +630,14 @@ pub(crate) fn register_reader_blocks(
     ext: MarkdownExtensions,
     item_key: &str,
     resolver: ReaderImageResolver,
+    weak: WeakEntity<crate::AppView>,
+    content_w: f32,
 ) -> MarkdownExtensions {
     let ext = register_callouts(ext)
+        .plugin(crate::ui::reader_video::VideoBlockPlugin::new(
+            weak,
+            content_w,
+        ))
         .block_parser(parse_reader_block)
         .block_renderer(EMBED_BLOCK_NAME, |node, _window, cx| {
             render_embed_block(node, cx)

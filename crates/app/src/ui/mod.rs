@@ -20,6 +20,7 @@ pub mod reader_blocks;
 pub mod reader_inline_html;
 #[path = "reader/mod.rs"]
 pub mod reader_pane;
+pub mod reader_video;
 pub mod search_panel;
 pub mod shared;
 #[path = "settings/mod.rs"]

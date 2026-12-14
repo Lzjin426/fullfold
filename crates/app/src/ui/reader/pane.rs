@@ -106,7 +106,7 @@ impl AppView {
         let more_tip = "更多（⇧E）".to_string();
         // 窗口控制区连续避让：信息栏并排展开后阅读栏不再贴窗右缘，
         // 右簇按钮随之收回，与图库顶栏 window_controls_avoid 同一规则。
-        let controls_avoid = if mac {
+        let controls_avoid = if !platform.window_controls_on_right {
             0.0
         } else {
             (crate::WINDOW_CONTROLS_W - self.chrome.inspector_spring.value.max(0.0)).max(0.0)
@@ -403,18 +403,11 @@ impl AppView {
         }
         outer = outer.child(header);
 
-        // 视频播放模式下原生播放器盖住正文区：顶栏气泡同样必须抑制。
-        let video_mode = item_opt
-            .as_ref()
-            .map(|item| {
-                item.kind == ItemKind::Video
-                    && self
-                        .clip_reader
-                        .as_ref()
-                        .and_then(|c| c.video.as_ref())
-                        .is_some_and(|video| video.ready)
-            })
-            .unwrap_or(false);
+        // 活跃原位视频播放期原生子窗口存在：顶栏气泡同样收在 52px 顶栏带内。
+        let video_mode = !snapshot_mode
+            && self.video.active_video.as_ref().is_some_and(|(aid, _)| {
+                item_opt.as_ref().is_some_and(|item| item.id == *aid)
+            });
 
         // 抽屉布局模式先于正文几何定稿：并排仅在正文不破可读下限时成立（带滞回）。
         self.resolve_anno_drawer_mode(is_article && anno_open, snapshot_mode);
@@ -544,14 +537,12 @@ impl AppView {
                 .child(actions)
                 .into_any_element()
         } else if let Some(item) = item_opt.clone() {
-            if item.kind == ItemKind::Article {
-                if snapshot_mode {
+            if item.kind == ItemKind::Article || item.kind == ItemKind::Video {
+                if item.kind == ItemKind::Article && snapshot_mode {
                     self.render_snapshot_body(&item, window, cx).into_any_element()
                 } else {
                     self.render_article_body(&item, window, cx).into_any_element()
                 }
-            } else if item.kind == ItemKind::Video {
-                self.render_video_body(&item, window, cx).into_any_element()
             } else {
                 self.render_clipped_image_body(&item, cx)
             }

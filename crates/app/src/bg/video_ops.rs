@@ -161,6 +161,8 @@ impl Worker {
             },
             Job::VideoDownload {
                 id,
+                video_id,
+                key_video_id,
                 cancel,
                 cookie,
                 cookies,
@@ -186,61 +188,93 @@ impl Worker {
                                     force,
                                 };
                                 let mut last_sent = 0u64;
-                                let mut last_phase = "download";
-                                backend
-                                    .download_video(&id, &tools, &options, &cancel, &mut |event| {
-                                        use fullfold_core::video::{
-                                            VideoDownloadEvent, VideoPhase,
-                                        };
-                                        let (phase, downloaded, total) = match event {
-                                            VideoDownloadEvent::Phase(VideoPhase::Resolving) => {
-                                                ("resolve", last_sent, None)
-                                            }
-                                            VideoDownloadEvent::Phase(VideoPhase::Downloading) => {
-                                                ("download", last_sent, None)
-                                            }
-                                            VideoDownloadEvent::Phase(VideoPhase::Finalizing) => {
-                                                ("finalize", last_sent, None)
-                                            }
-                                            VideoDownloadEvent::Progress {
-                                                downloaded,
-                                                total,
-                                                ..
-                                            } => ("download", downloaded, total),
-                                            VideoDownloadEvent::Retry { .. } => {
-                                                ("retry", last_sent, None)
-                                            }
-                                        };
-                                        // 进度回执节流到 128KB 粒度：弱网下也足够丝滑。
-                                        let big_step =
-                                            downloaded.saturating_sub(last_sent) >= 128 * 1024;
-                                        let phase_change = phase != last_phase;
-                                        if big_step || phase_change || (last_sent == 0 && downloaded > 0)
-                                        {
-                                            last_sent = downloaded;
-                                            last_phase = phase;
-                                            let _ = tx.send(Msg::VideoDownloadProgress {
-                                                id: id.clone(),
-                                                phase,
-                                                downloaded,
-                                                total,
-                                            });
+                                let mut last_phase = "";
+                                let mut last_emit = std::time::Instant::now()
+                                    - std::time::Duration::from_secs(1);
+                                let mut on_event = |event: fullfold_core::video::VideoDownloadEvent| {
+                                    use fullfold_core::video::{
+                                        VideoDownloadEvent, VideoPhase,
+                                    };
+                                    let (phase, downloaded, total, speed_bps) = match event {
+                                        VideoDownloadEvent::Phase(VideoPhase::Resolving) => {
+                                            ("resolve", last_sent, None, None)
                                         }
-                                    })
-                                    .map_err(|error| {
-                                        // 原始错误只进日志；界面给中文人话与重试指引。
-                                        eprintln!(
-                                            "[video] download failed id={id}: {error}"
-                                        );
-                                        crate::video_intake::download_error_text(&error)
-                                    })
+                                        VideoDownloadEvent::Phase(VideoPhase::Downloading) => {
+                                            ("download", last_sent, None, None)
+                                        }
+                                        VideoDownloadEvent::Phase(VideoPhase::Finalizing) => {
+                                            ("finalize", last_sent, None, None)
+                                        }
+                                        VideoDownloadEvent::Progress {
+                                            downloaded,
+                                            total,
+                                            speed_bps,
+                                        } => ("download", downloaded, total, speed_bps),
+                                        VideoDownloadEvent::Retry { .. } => {
+                                            ("retry", last_sent, None, None)
+                                        }
+                                    };
+                                    // 进度回执节流：每 128KB、每 200ms 或阶段切换立刻推送。
+                                    let big_step =
+                                        downloaded.saturating_sub(last_sent) >= 128 * 1024;
+                                    let phase_change = phase != last_phase;
+                                    let time_step = last_emit.elapsed()
+                                        >= std::time::Duration::from_millis(200);
+                                    if big_step
+                                        || phase_change
+                                        || time_step
+                                        || (last_sent == 0 && downloaded > 0)
+                                    {
+                                        last_sent = downloaded;
+                                        last_phase = phase;
+                                        last_emit = std::time::Instant::now();
+                                        let _ = tx.send(Msg::VideoDownloadProgress {
+                                            id: id.clone(),
+                                            video_id: key_video_id.clone(),
+                                            phase,
+                                            downloaded,
+                                            total,
+                                            speed_bps,
+                                        });
+                                    }
+                                };
+                                let download_res = match video_id.as_deref() {
+                                    Some(vid) if !vid.is_empty() => backend.download_video_at(
+                                        &id,
+                                        vid,
+                                        &tools,
+                                        &options,
+                                        &cancel,
+                                        &mut on_event,
+                                    ),
+                                    _ => backend.download_video(
+                                        &id,
+                                        &tools,
+                                        &options,
+                                        &cancel,
+                                        &mut on_event,
+                                    ),
+                                };
+                                download_res.map_err(|error| {
+                                    // 原始错误只进日志；界面给中文人话与重试指引。
+                                    eprintln!(
+                                        "[video] download failed id={id} vid={:?}: {error}",
+                                        video_id
+                                    );
+                                    crate::video_intake::download_error_text(&error)
+                                })
                             })();
-                            let _ = tx.send(Msg::VideoDownloadDone { id, result });
+                            let _ = tx.send(Msg::VideoDownloadDone {
+                                id,
+                                video_id: key_video_id,
+                                result,
+                            });
                         });
                 }
                 None => {
                     let _ = self.tx.send(Msg::VideoDownloadDone {
                         id,
+                        video_id: key_video_id,
                         result: Err("尚未打开图库".into()),
                     });
                 }

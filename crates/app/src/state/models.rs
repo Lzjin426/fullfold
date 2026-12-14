@@ -653,10 +653,14 @@ pub(crate) struct VideoDlUi {
     pub cancel: Arc<std::sync::atomic::AtomicBool>,
     pub downloaded: u64,
     pub total: Option<u64>,
-    /// `download` / `retry` / `remux`。
+    /// 实时下载速度（字节/秒）；刚开始或无法计算时为 `None`。
+    pub speed_bps: Option<u64>,
+    /// `"resolve"` / `"download"` / `"finalize"` / `"retry"`。
     pub phase: &'static str,
     /// 用户已点取消，等待后台确认。
     pub cancelling: bool,
+    /// 下载完成后若用户仍停留在该条目，自动就地开播。
+    pub auto_play: bool,
 }
 
 impl VideoDlUi {

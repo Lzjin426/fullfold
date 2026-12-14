@@ -136,12 +136,20 @@ pub struct MountedSnapshot {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[doc(hidden)]
 pub struct VideoPage {
-    /// 相对 `files_root` 的视频文件，例如 `original.mp4`。
+    /// 条目内视频 ID（`v1`、`v2`…；旧单槽条目为 `v0`）。
+    pub video_id: String,
+    /// 相对 `files_root` 的视频文件，例如 `videos/v1.mp4` 或 `original.mp4`。
     pub file: String,
     /// 相对 `files_root` 的封面帧；没有封面时为 `None`。
     pub poster: Option<String>,
     /// 窗口标题（页面 `<title>`）。
     pub title: String,
+    /// 打开后是否自动开播。
+    pub autoplay: bool,
+    /// 续播时间点（毫秒）；`None` 或 0 表示从头播放。
+    pub resume_ms: Option<u64>,
+    /// 是否为 GIF 循环短片。
+    pub is_gif: bool,
 }
 
 /// 播放页虚拟路径（不是磁盘文件，由自定义协议动态生成）。
@@ -178,15 +186,16 @@ pub(crate) fn load_url(item_id: &str) -> String {
     }
 }
 
-/// 视频播放页 URL：`<id>/__player__`，与快照共用同一套自定义协议与挂载根。
-pub(crate) fn video_load_url(item_id: &str) -> String {
+/// 视频播放页 URL：`<id>/__player__?v=<video_id>`，与快照共用同一套自定义协议与挂载根。
+pub(crate) fn video_load_url(item_id: &str, video_id: &str) -> String {
+    let q = url_path_encode(video_id);
     #[cfg(target_os = "windows")]
     {
-        format!("http://{CUSTOM_PROTOCOL}.localhost/{item_id}/{PLAYER_PATH}")
+        format!("http://{CUSTOM_PROTOCOL}.localhost/{item_id}/{PLAYER_PATH}?v={q}")
     }
     #[cfg(not(target_os = "windows"))]
     {
-        format!("{CUSTOM_PROTOCOL}://localhost/{item_id}/{PLAYER_PATH}")
+        format!("{CUSTOM_PROTOCOL}://localhost/{item_id}/{PLAYER_PATH}?v={q}")
     }
 }
 
@@ -350,7 +359,7 @@ fn escape_html(value: &str) -> String {
     out
 }
 
-/// 本地视频播放页（自定义协议动态返回）：原生 `<video controls>`。
+/// 本地视频播放页（自定义协议动态返回）：支持 `autoplay`、`resume_sec` 续播与播放进度 IPC 回传。
 #[doc(hidden)]
 pub fn player_html(video: &VideoPage) -> String {
     let title = escape_html(&video.title);
@@ -361,6 +370,15 @@ pub fn player_html(video: &VideoPage) -> String {
         .map(url_path_encode)
         .map(|path| format!(" poster=\"{path}\""))
         .unwrap_or_default();
+    let attrs = format!(
+        "{}{}{}",
+        if video.autoplay { " autoplay" } else { "" },
+        if video.is_gif { " loop" } else { "" },
+        if video.autoplay { " preload=\"auto\"" } else { " preload=\"metadata\"" }
+    );
+    let resume_sec = video.resume_ms.unwrap_or(0) as f64 / 1000.0;
+    let vid_json = serde_json::to_string(&video.video_id).unwrap_or_else(|_| "\"v0\"".into());
+    let want_play = if video.autoplay { "true" } else { "false" };
     format!(
         r#"<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
@@ -372,11 +390,22 @@ html,body{{margin:0;height:100%;background:#0b0b0c;overflow:hidden}}
 video{{width:100%;height:100%;max-width:100%;max-height:100%;object-fit:contain;background:#000;outline:none}}
 #err{{position:fixed;left:0;right:0;bottom:18px;text-align:center;font:12px/1.4 system-ui,sans-serif;color:#9b9b9f;display:none}}
 </style></head>
-<body><div id="wrap"><video id="v" controls playsinline preload="metadata"{poster} src="{src}"></video></div>
+<body><div id="wrap"><video id="v" controls playsinline{attrs}{poster} src="{src}"></video></div>
 <div id="err">本地视频加载失败：文件可能已被移动或删除</div>
 <script>
-var v=document.getElementById('v'),err=document.getElementById('err');
+var v=document.getElementById('v'),err=document.getElementById('err'),vid={vid_json},resumeSec={resume_sec:.3},sought=false,lastSent=-1;
+function postSec(t){{try{{if(window.ipc&&window.ipc.postMessage){{window.ipc.postMessage(JSON.stringify({{type:'video-progress',video_id:vid,sec:t}}));}}}}catch(e){{}}}}
+function send(force){{var t=v.currentTime;if(!isFinite(t)||t<0)return;if(!force&&Math.abs(t-lastSent)<0.5)return;lastSent=t;postSec(t);}}
+function applyResume(){{if(sought||!(resumeSec>0.05))return;sought=true;try{{if(!isFinite(v.duration)||resumeSec<Math.max(0,v.duration-0.5))v.currentTime=resumeSec;}}catch(e){{}}}}
 v.addEventListener('error',function(){{err.style.display='block'}});
+v.addEventListener('loadedmetadata',function(){{applyResume();if({want_play})v.play().catch(function(){{}});}},{{once:true}});
+if(v.readyState>=1)applyResume();
+if({want_play})v.play().catch(function(){{}});
+v.addEventListener('timeupdate',function(){{send(false)}});
+v.addEventListener('pause',function(){{send(true)}});
+v.addEventListener('ended',function(){{lastSent=0;postSec(0)}});
+window.addEventListener('pagehide',function(){{send(true)}});
+window.addEventListener('beforeunload',function(){{send(true)}});
 </script></body></html>"#
     )
 }
@@ -498,12 +527,28 @@ pub fn parse_scroll_message(message: &str) -> Option<f32> {
     f.is_finite().then(|| f.clamp(0.0, 1.0))
 }
 
+/// 视频播放页进度回报 `(video_id, seconds)`；非法值直接忽略。
+#[doc(hidden)]
+pub fn parse_video_progress_message(message: &str) -> Option<(String, f64)> {
+    let value: serde_json::Value = serde_json::from_str(message).ok()?;
+    if value.get("type")?.as_str()? != "video-progress" {
+        return None;
+    }
+    let vid = value.get("video_id")?.as_str()?.trim();
+    let sec = value.get("sec")?.as_f64()?;
+    (!vid.is_empty() && sec.is_finite() && sec >= 0.0).then(|| (vid.to_string(), sec))
+}
+
 /// 由条目封面与可播放文件推导播放页规格；文件必须真实落在 `files/` 内。
 pub(crate) fn video_page_for(
+    video_id: &str,
     title: &str,
     cover: Option<&str>,
     file: &Path,
     files_root: &Path,
+    autoplay: bool,
+    resume_sec: Option<f64>,
+    is_gif: bool,
 ) -> Option<VideoPage> {
     let rel = file.strip_prefix(files_root).ok()?;
     if rel.as_os_str().is_empty() {
@@ -518,10 +563,17 @@ pub(crate) fn video_page_for(
         })
         .map(|path| path.replace('\\', "/"))
         .filter(|path| files_root.join(path).is_file());
+    let resume_ms = resume_sec
+        .filter(|s| s.is_finite() && *s > 0.0)
+        .map(|s| (s * 1000.0).round() as u64);
     Some(VideoPage {
+        video_id: video_id.to_string(),
         file: rel,
         poster,
         title: title.to_string(),
+        autoplay,
+        resume_ms,
+        is_gif,
     })
 }
 

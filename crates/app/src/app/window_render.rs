@@ -127,6 +127,8 @@ impl Render for AppView {
         let vp = window.viewport_size();
         self.viewport_w = vp.width.as_f32();
         self.viewport_h = vp.height.as_f32();
+        // 递增原位视频帧号：与上一帧 canvas 探针配对判断视频块是否已滚出虚拟列表。
+        self.video.paint_gen = self.video.paint_gen.wrapping_add(1);
         #[cfg(feature = "devtools")]
         {
             self.dev_scale = window.scale_factor();

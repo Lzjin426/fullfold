@@ -261,9 +261,15 @@ impl AppView {
         let is_article = item
             .map(|i| i.kind == ItemKind::Article)
             .unwrap_or(false);
-        let is_video = item.map(|i| i.kind == ItemKind::Video).unwrap_or(false);
         let typography = clip.map(|c| c.typography_open).unwrap_or(false);
-        let mode_video = is_video && clip.is_some_and(|c| c.video.as_ref().is_some_and(|v| v.ready));
+        let active_inline_video = !mode_snapshot
+            && self
+                .video
+                .active_video
+                .as_ref()
+                .is_some_and(|(aid, _)| item.is_some_and(|i| i.id == *aid));
+        let mode_video = active_inline_video;
+        let is_video = active_inline_video;
         let hover_tip = crate::snapshot_webview::should_render_reader_hover_tip(
             mode_snapshot || mode_video,
             typography,
@@ -302,61 +308,118 @@ impl AppView {
             search_panel: self.navigation.search_panel.is_some(),
             archive_confirm: clip.map(|c| c.archive_confirm_open).unwrap_or(false),
             quiet_versions: self.quiet_integration.quiet_versions.is_some(),
+            find_bar: clip.is_some_and(|c| c.find.open),
+            toc_open: clip.is_some_and(|c| c.toc_open()),
+            anno_overlay: clip.is_some_and(|c| {
+                c.annotations_open && c.anno_mode == Some(ui::reader_pane::AnnoDrawerMode::Overlay)
+            }),
         };
         crate::snapshot_webview::should_show_webview(&input)
     }
 
-    /// 把阅读区当前状态推给内嵌快照宿主：懒创建、跟随 bounds、遮挡冻结/隐藏、销毁。
+    /// 把阅读区当前状态推给内嵌快照/原位视频宿主：懒创建、跟随 bounds、视口越界卸载、遮挡隐藏与销毁。
     /// 返回是否需要紧接着请求下一帧动画（用于「先画 1 帧冻结图，再隐藏 WebView」的无缝切换）。
     pub(crate) fn sync_snapshot_webview(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let clip = self.clip_reader.as_ref();
         let item = clip.and_then(|c| c.item.clone());
+        let item_dir = clip.and_then(|c| c.dir.clone());
         let item_article = item
             .as_ref()
             .map(|i| i.kind == ItemKind::Article)
             .unwrap_or(false);
-        let item_video = item
-            .as_ref()
-            .map(|i| i.kind == ItemKind::Video)
-            .unwrap_or(false);
         // 挂载根就是条目目录里的 `files/`（阅读器加载时已缓存到 clip.dir）。
-        let background = clip
-            .and_then(|c| c.dir.as_ref())
+        let background = item_dir
+            .as_ref()
             .map(|dir| dir.join("files"))
             .filter(|files| files.is_dir())
             .unwrap_or_default();
-        let (x, y, w, h, scale) = self.snapshot_webview.viewport_sink().get();
         let mode_snapshot = clip
             .map(|c| c.view_mode == ui::reader_pane::ReaderViewMode::Snapshot)
             .unwrap_or(false);
         let has_snapshot = clip.map(|c| c.snapshot.is_some()).unwrap_or(false);
-        // 视频已下载且确实落盘：播放页规格；macOS 暂不走内嵌播放（AVPlayer 桩）。
-        let video_page = if item_video && crate::snapshot_webview::video_webview_supported() {
-            item.as_ref().and_then(|item| {
-                let file = clip
-                    .and_then(|c| c.video.as_ref())
-                    .filter(|video| video.ready)
-                    .and_then(|video| video.file.as_deref())
-                    .filter(|file| file.is_file())?;
-                crate::snapshot_webview::video_page_for(
-                    &item.title,
-                    item.cover.as_deref(),
-                    file,
-                    &background,
-                )
-            })
-        } else {
-            None
-        };
+        let occluded = !self.should_show_webview();
 
-        // 没有快照 / 未打开阅读器 / 离开剪藏空间：立即销毁子进程。
+        // 单例原位视频裁决：切文章 / 切空间 / 切快照 / 触发遮挡 / 滚出可视区任一成立，
+        // 立即卸载原生 WebView 退回 GPUI 高清封面（已缓存 resume_sec 供再次点击续播）。
+        let mut video_page = None;
+        let mut active_bounds: Option<(f32, f32, f32, f32, f32)> = None;
+        if let Some((active_item_id, active_vid)) = self.video.active_video.clone() {
+            let still_same_item = self.space == AppSpace::Clips
+                && !mode_snapshot
+                && item.as_ref().is_some_and(|i| i.id == active_item_id);
+            if !still_same_item
+                || occluded
+                || !crate::snapshot_webview::video_webview_supported()
+            {
+                self.video.deactivate_video();
+                cx.notify();
+            } else {
+                let v_probe = self.video.video_rect_probe.get();
+                let s_probe = self.video.scroll_rect_probe.get();
+                match crate::snapshot_webview::evaluate_inline_video_guard(
+                    v_probe,
+                    s_probe,
+                    self.video.active_video_activated_gen,
+                    self.video.paint_gen,
+                ) {
+                    crate::snapshot_webview::InlineVideoGuard::UnloadOutOfBounds => {
+                        self.video.deactivate_video();
+                        cx.notify();
+                    }
+                    crate::snapshot_webview::InlineVideoGuard::WaitingFirstPaint => {}
+                    crate::snapshot_webview::InlineVideoGuard::Visible => {
+                        if let (Some(item), Some(dir)) = (item.as_ref(), item_dir.as_ref())
+                            && let Some(video) = item
+                                .effective_videos()
+                                .into_iter()
+                                .find(|v| v.id == active_vid)
+                            && let Some(rel_file) = video.file.as_deref()
+                            && let Some(abs_file) =
+                                crate::reader_frames::safe_local_join(dir, rel_file)
+                            && abs_file.is_file()
+                        {
+                            video_page = crate::snapshot_webview::video_page_for(
+                                &video.id,
+                                &item.title,
+                                video.poster.as_deref(),
+                                &abs_file,
+                                &background,
+                                true,
+                                self.video.active_video_resume_sec,
+                                video.is_gif,
+                            );
+                            if video_page.is_some() {
+                                active_bounds = Some((
+                                    v_probe.origin.0,
+                                    v_probe.origin.1,
+                                    v_probe.size.0,
+                                    v_probe.size.1,
+                                    v_probe.scale,
+                                ));
+                            } else {
+                                self.video.deactivate_video();
+                                cx.notify();
+                            }
+                        } else {
+                            self.video.deactivate_video();
+                            cx.notify();
+                        }
+                    }
+                }
+            }
+        }
+
+        let (x, y, w, h, scale) = active_bounds
+            .unwrap_or_else(|| self.snapshot_webview.viewport_sink().get());
+
+        // 没有快照且无活跃原位视频 / 未打开阅读器 / 离开剪藏空间：立即销毁子进程。
         let destroy = !(self.space == AppSpace::Clips
             && self.clip_reader.is_some()
             && ((item_article && has_snapshot) || video_page.is_some()));
         let frame = crate::snapshot_webview::SnapshotFrame {
             mode_snapshot,
             video: video_page,
-            occluded: !self.should_show_webview(),
+            occluded,
             release_focus: self.modal.image_preview.is_some(),
             destroy: destroy || background.as_os_str().is_empty(),
             // 与 files_root 同源：都以正在展示的条目为准，切条目过渡期不会拿

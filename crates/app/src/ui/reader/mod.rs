@@ -270,6 +270,8 @@ pub(crate) struct ClipReaderState {
     pub hl_sync_pending: bool,
     /// 正文本地动图 URI -> 静态首帧缓存路径（避免 GPUI 全帧解码）。
     pub image_overrides: HashMap<String, PathBuf>,
+    /// 正文图片缺失尺寸的文件头探测兜底（本地图片真实像素 + 远程占位图 640×360）。
+    pub image_dimensions: HashMap<String, (u32, u32)>,
     /// 当前文章的正文 Markdown 扩展（公式 + 图片版位），随 TextView 一起重建。
     pub tv_extensions: Option<MarkdownExtensions>,
     /// 版位扩展固化的内容列宽；None 表示当前文章没有可预留版位的图片。
@@ -311,40 +313,6 @@ fn duration_label(ms: u64) -> String {
     } else {
         format!("{m}:{s:02}")
     }
-}
-
-/// 视频平台展示名：已知平台走 `fullfold_core::sites` 统一映射，其余按来源站点。
-fn video_platform_label(item: &Item) -> Option<String> {
-    let platform = item
-        .source_url
-        .as_deref()
-        .and_then(fullfold_core::sites::detect_video_platform);
-    platform
-        .and_then(fullfold_core::sites::video_platform_display_name)
-        .map(str::to_string)
-        .or_else(|| item.source_url.as_deref().and_then(|url| site_name(Some(url))))
-}
-
-/// 播放区中央的半透明提示（加载 / 下载中 / 降级说明）。
-fn video_scrim_text(p: &crate::palette::Palette, text: &str, strong: bool) -> Div {
-    div()
-        .absolute()
-        .inset_0()
-        .flex()
-        .items_center()
-        .justify_center()
-        .p(px(20.))
-        .child(
-            div()
-                .px(px(12.))
-                .py(px(6.))
-                .rounded(px(8.))
-                .bg(hsla(0., 0., 0., if strong { 0.62 } else { 0.5 }))
-                .text_size(px(12.5))
-                .line_height(relative(1.4))
-                .text_color(hsla(0., 0., 1., 0.94))
-                .child(text.to_string()),
-        )
 }
 
 /// 划词高亮与批注的轻量撤销/重做栈。
@@ -429,6 +397,7 @@ impl ClipReaderState {
             hl_history: HighlightHistory::default(),
             hl_sync_pending: false,
             image_overrides: HashMap::new(),
+            image_dimensions: HashMap::new(),
             tv_extensions: None,
             ext_width: None,
             width_rebuild_gen: 0,
@@ -456,7 +425,11 @@ mod logic;
 use logic::*;
 mod find;
 use find::*;
-pub(crate) use logic::{preferred_reader_image, resolve_reader_font, strip_render_indent, IndentMap, CenteredImagePlugin, CENTER_IMAGE_NAME, READER_FONT_PRESETS};
+pub(crate) use logic::{
+    image_caption, is_generic_image_alt, preferred_reader_image, resolve_reader_font,
+    should_hide_duplicate_title, strip_render_indent, CenteredImagePlugin, IndentMap,
+    CENTER_IMAGE_NAME, READER_FONT_PRESETS,
+};
 
 /// 行内代码芯片的内边距/圆角/底色：沿用 palette 的 hover 底与 RADIUS_CHIP，
 /// 等宽字形由渲染器默认取主题 mono 族。

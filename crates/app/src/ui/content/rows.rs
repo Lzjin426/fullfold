@@ -139,10 +139,19 @@ impl AppView {
         let is_video = item.kind == ItemKind::Video || (item.kind == ItemKind::Article && item.platform.is_some());
         let video_ready = item.video_ready;
         let video_dl = self
-            .video.downloads
-            .get(&id)
-            .map(|dl| (dl.percent(), dl.phase, dl.cancelling, dl.downloaded, dl.total));
-        let video_fail = self.video.failures.contains_key(&id);
+            .video
+            .item_download(&id)
+            .map(|(_, dl)| {
+                (
+                    dl.percent(),
+                    dl.phase,
+                    dl.cancelling,
+                    dl.downloaded,
+                    dl.total,
+                    dl.speed_bps,
+                )
+            });
+        let video_fail = self.video.item_failure(&id).is_some();
         let cover_bg = item
             .palette
             .first()
@@ -278,7 +287,7 @@ impl AppView {
 
             if is_video {
                 // 下载进度线：紧贴封面底边，不挤压布局。
-                if let Some((Some(percent), _, _, _, _)) = video_dl {
+                if let Some((Some(percent), _, _, _, _, _)) = video_dl {
                     cover = cover.child(
                         div()
                             .absolute()
@@ -308,19 +317,17 @@ impl AppView {
                 let stop_down = cx.listener(|_, _: &MouseDownEvent, _, cx| {
                     cx.stop_propagation();
                 });
-                let badge = if let Some((_, phase, cancelling, downloaded, total)) = video_dl {
+                let badge = if let Some((_, phase, cancelling, downloaded, total, speed_bps)) =
+                    video_dl
+                {
                     // 下载中：百分比胶囊，点击取消（不打开卡片）。
-                    let label = if cancelling {
-                        "取消中".to_string()
-                    } else if phase == "resolve" {
-                        "解析地址…".to_string()
-                    } else if phase == "finalize" || phase == "remux" {
-                        "整理中".to_string()
-                    } else if phase == "retry" {
-                        "重试中…".to_string()
-                    } else {
-                        crate::video_intake::download_progress_label(downloaded, total)
-                    };
+                    let label = crate::video_intake::video_download_status_text(
+                        phase,
+                        cancelling,
+                        downloaded,
+                        total,
+                        speed_bps,
+                    );
                     let cancel_id = id.clone();
                     badge_base()
                         .id("clipvid:cancel")

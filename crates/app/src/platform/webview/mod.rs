@@ -32,9 +32,10 @@ use web_time::Instant;
 
 #[allow(unused_imports)]
 pub use freeze::{
-    idle_expired, install_verdict, should_render_reader_hover_tip, should_show_webview,
-    AppliedState, FreezeController, FreezeJob, FreezeOutcome, FreezeStep, FrozenBackdrop,
-    InstallVerdict, OcclusionInput, SyncActions,
+    evaluate_inline_video_guard, idle_expired, install_verdict, should_render_reader_hover_tip,
+    should_show_webview, AppliedState, FreezeController, FreezeJob, FreezeOutcome, FreezeStep,
+    FrozenBackdrop, InlineVideoGuard, InstallVerdict, OcclusionInput, ScrollViewportProbe,
+    SyncActions, VideoViewportProbe,
 };
 #[allow(unused_imports)]
 pub(crate) use freeze::{FREEZE_CAPTURE_TIMEOUT, IDLE_REAP_AFTER};
@@ -42,8 +43,9 @@ pub(crate) use freeze::{FREEZE_CAPTURE_TIMEOUT, IDLE_REAP_AFTER};
 pub use protocol::{
     external_link, image_preview_js, is_local_lightbox_src, mime_for_path, navigation_allowed,
     new_window_action, parse_image_preview_message, parse_range, parse_scroll_message,
-    percent_decode, player_html, preview_path_for, resolve_request, snapshot_url, split_request,
-    MountedSnapshot, NewWindowAction, SnapshotMount, VideoPage, LOCAL_SRC_PREFIXES,
+    parse_video_progress_message, percent_decode, player_html, preview_path_for, resolve_request,
+    snapshot_url, split_request, MountedSnapshot, NewWindowAction, SnapshotMount, VideoPage,
+    LOCAL_SRC_PREFIXES,
 };
 #[allow(unused_imports)]
 pub(crate) use protocol::{load_url, trace, video_load_url, video_page_for};
@@ -290,10 +292,9 @@ impl SnapshotHost {
             files_root: frame.files_root.clone(),
             video: frame.video.clone(),
         };
-        let url = if video_mode {
-            video_load_url(&frame.item_id)
-        } else {
-            load_url(&frame.item_id)
+        let url = match frame.video.as_ref() {
+            Some(video) => video_load_url(&frame.item_id, &video.video_id),
+            None => load_url(&frame.item_id),
         };
         let item_changed = self.mounted_item.as_deref() != Some(frame.item_id.as_str())
             || self.mounted_video.as_ref() != frame.video.as_ref();

@@ -54,6 +54,8 @@ impl AppView {
         crate::boot_perf::article_open_begin();
         // 切文章会条件卸载顶栏按钮，复位悬停意图，避免旧气泡残留。
         self.hover_intent.reset();
+        // 切文章立刻卸载原位活跃视频（缓存的 resume_sec 保留）。
+        self.video.deactivate_video();
         // 换文章必须关闭并清空页内查找；同一篇的重复点击保持查找条不动。
         if find_closes_on_open(self.clip_reader.as_ref().map(|c| &c.id), &id) {
             self.close_reader_find_silent(cx);
@@ -103,6 +105,7 @@ impl AppView {
         snapshot: Option<PathBuf>,
         markdown: Option<String>,
         image_overrides: HashMap<String, PathBuf>,
+        image_dimensions: HashMap<String, (u32, u32)>,
         error: Option<String>,
         video: Option<crate::bg::ReaderVideoState>,
         cx: &mut Context<Self>,
@@ -112,6 +115,7 @@ impl AppView {
         }
         let is_article = item.kind == ItemKind::Article;
         self.queue_reader_image_releases();
+        self.video.deactivate_video();
         let Some(clip) = self.clip_reader.as_mut() else {
             return false;
         };
@@ -121,6 +125,7 @@ impl AppView {
         clip.markdown = markdown;
         clip.video = video;
         clip.image_overrides = image_overrides;
+        clip.image_dimensions = image_dimensions;
         clip.tv_extensions = None;
         clip.ext_width = None;
         clip.error = error;
@@ -158,6 +163,7 @@ impl AppView {
             return false;
         }
         self.queue_reader_image_releases();
+        self.video.deactivate_video();
         let Some(clip) = self.clip_reader.as_mut() else {
             return false;
         };
@@ -167,6 +173,7 @@ impl AppView {
         clip.markdown = None;
         clip.video = None;
         clip.image_overrides.clear();
+        clip.image_dimensions.clear();
         clip.tv_extensions = None;
         clip.ext_width = None;
         clip.tv_state = None;
@@ -210,6 +217,27 @@ impl AppView {
             self.set_read_for(vec![id.clone()], true, false, cx);
         }
 
+        if item.kind == ItemKind::Video {
+            // 纯视频条目与图文文章统一走正文流原位视频块：备注作为正文，v0 自动前置。
+            let note_md = item.note.trim().to_string();
+            if self.commit_reader_article(
+                id.clone(),
+                item,
+                dir,
+                snapshot,
+                Some(note_md),
+                HashMap::new(),
+                HashMap::new(),
+                None,
+                video,
+                cx,
+            ) {
+                self.rebuild_clip_text_view(cx);
+                cx.notify();
+            }
+            return;
+        }
+
         if item.kind != ItemKind::Article {
             if self.commit_reader_article(
                 id.clone(),
@@ -217,6 +245,7 @@ impl AppView {
                 dir,
                 snapshot,
                 None,
+                HashMap::new(),
                 HashMap::new(),
                 None,
                 video,
@@ -237,6 +266,7 @@ impl AppView {
                     snapshot,
                     None,
                     HashMap::new(),
+                    HashMap::new(),
                     Some(e),
                     video,
                     cx,
@@ -253,6 +283,7 @@ impl AppView {
                     dir,
                     snapshot,
                     None,
+                    HashMap::new(),
                     HashMap::new(),
                     None,
                     video,
@@ -271,6 +302,7 @@ impl AppView {
             record_remote_images(&mut item.failed_images, &markdown);
         }
 
+        let known_image_paths = known_item_image_paths(&item);
         let cache = self
             .lib
             .as_ref()
@@ -280,8 +312,23 @@ impl AppView {
                 let plan = crate::reader_frames::plan(&markdown, &dir, &cache);
                 if reader_wait_frames(&plan) {
                     // 有动图首帧 / 超大静态图要解码：保留上一篇展示，后台处理完再原子切换。
-                    self.start_reader_frames(id, item, dir, cache, markdown, snapshot, video, cx);
+                    self.start_reader_frames(
+                        id,
+                        item,
+                        dir,
+                        cache,
+                        markdown,
+                        known_image_paths,
+                        snapshot,
+                        video,
+                        cx,
+                    );
                 } else if let crate::reader_frames::HydratePlan::Ready(overrides) = plan {
+                    let dims = crate::reader_frames::probe_missing_image_dimensions(
+                        &markdown,
+                        Some(&dir),
+                        &known_image_paths,
+                    );
                     if self.commit_reader_article(
                         id,
                         item,
@@ -289,6 +336,7 @@ impl AppView {
                         snapshot,
                         Some(markdown),
                         overrides,
+                        dims,
                         None,
                         video,
                         cx,
@@ -299,6 +347,11 @@ impl AppView {
                 cx.notify();
             }
             _ => {
+                let dims = crate::reader_frames::probe_missing_image_dimensions(
+                    &markdown,
+                    dir.as_deref(),
+                    &known_image_paths,
+                );
                 if self.commit_reader_article(
                     id,
                     item,
@@ -306,6 +359,7 @@ impl AppView {
                     snapshot,
                     Some(markdown),
                     HashMap::new(),
+                    dims,
                     None,
                     video,
                     cx,
@@ -327,6 +381,7 @@ impl AppView {
     }
 
     /// 后台生成正文图片预处理映射，完成后回到 UI 线程原子提交并重建 TextView。
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn start_reader_frames(
         &mut self,
         id: ItemId,
@@ -334,6 +389,7 @@ impl AppView {
         dir: PathBuf,
         cache: PathBuf,
         markdown: String,
+        known_image_paths: std::collections::HashSet<String>,
         snapshot: Option<PathBuf>,
         video: Option<crate::bg::ReaderVideoState>,
         cx: &mut Context<Self>,
@@ -343,9 +399,16 @@ impl AppView {
             let md_for_bg = markdown.clone();
             let dir_for_bg = dir.clone();
             let cache_for_bg = cache.clone();
-            let frames = bg
+            let (frames, dims) = bg
                 .spawn(async move {
-                    crate::reader_frames::hydrate(&md_for_bg, &dir_for_bg, &cache_for_bg)
+                    let frames =
+                        crate::reader_frames::hydrate(&md_for_bg, &dir_for_bg, &cache_for_bg);
+                    let dims = crate::reader_frames::probe_missing_image_dimensions(
+                        &md_for_bg,
+                        Some(&dir_for_bg),
+                        &known_image_paths,
+                    );
+                    (frames, dims)
                 })
                 .await;
             let _ = this.update(cx, |app, cx| {
@@ -359,6 +422,7 @@ impl AppView {
                     snapshot,
                     Some(markdown),
                     frames,
+                    dims,
                     None,
                     video,
                     cx,
@@ -372,4 +436,22 @@ impl AppView {
         });
         task.detach();
     }
+}
+
+/// 收集条目 `item.json` 里已带有效像素尺寸的图片路径，避免文件头重复探测。
+fn known_item_image_paths(item: &Item) -> std::collections::HashSet<String> {
+    let mut known = std::collections::HashSet::new();
+    for img in &item.inline_images {
+        let p = img.path.trim();
+        if !p.is_empty() && img.width > 0 && img.height > 0 {
+            known.insert(p.to_string());
+        }
+    }
+    if let Some(cover) = item.cover.as_deref().map(str::trim).filter(|c| !c.is_empty())
+        && item.width > 0
+        && item.height > 0
+    {
+        known.insert(cover.to_string());
+    }
+    known
 }

@@ -21,7 +21,7 @@ use gpui_kit::component::text::{
 };
 use gpui_kit::*;
 
-use crate::api::InlineImage;
+use crate::api::{InlineImage, Item};
 
 /// 预留版位图片节点的扩展名。
 pub(crate) const SIZED_IMAGE_NAME: &str = "fullfold-sized-image";
@@ -127,6 +127,40 @@ pub(crate) fn reserved_sizes(
         }
         if let Some(size) = reserved_display_size(image.width, image.height, content_w) {
             sizes.insert(dest.to_string(), size);
+        }
+    }
+    sizes
+}
+
+/// 构造文章完整的图片显示版位表（三重来源兜底，杜绝旧条目与首图漏尺寸）：
+/// 1) `item.inline_images`；
+/// 2) `(item.cover, item.width, item.height)`（首图在正文里以封面路径引用时）；
+/// 3) 阅读器文件头探测与远程占位图兜底尺寸 `extra_dims`。
+pub(crate) fn reserved_sizes_for_item(
+    item: Option<&Item>,
+    extra_dims: &HashMap<String, (u32, u32)>,
+    content_w: f32,
+) -> HashMap<String, (f32, f32)> {
+    let mut sizes = match item {
+        Some(item) => reserved_sizes(&item.inline_images, content_w),
+        None => HashMap::new(),
+    };
+    if let Some(item) = item
+        && let Some(cover) = item.cover.as_deref().map(str::trim).filter(|c| !c.is_empty())
+        && item.width > 0
+        && item.height > 0
+        && !sizes.contains_key(cover)
+        && let Some(size) = reserved_display_size(item.width, item.height, content_w)
+    {
+        sizes.insert(cover.to_string(), size);
+    }
+    for (dest, &(width, height)) in extra_dims {
+        let key = dest.trim();
+        if key.is_empty() || sizes.contains_key(key) {
+            continue;
+        }
+        if let Some(size) = reserved_display_size(width, height, content_w) {
+            sizes.insert(key.to_string(), size);
         }
     }
     sizes

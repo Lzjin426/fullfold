@@ -151,7 +151,8 @@ impl AppView {
         {
             self.dev_dirty = true;
         }
-        // 切空间立刻释放网页快照 WebView，不等待空闲计时。
+        // 切空间立刻卸载活跃原位视频并释放 WebView，不等待空闲计时。
+        self.video.deactivate_video();
         self.snapshot_webview.destroy();
         self.clip_focus_mode = false;
         self.navigation.context_menu = None;

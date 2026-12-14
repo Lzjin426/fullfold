@@ -387,19 +387,41 @@ impl AppView {
         cx.notify();
     }
 
-    /// 手动下载单条视频剪藏：引擎缺失先去设置引导；已下载/下载中不重复触发。
+    /// 手动下载单条视频剪藏（默认首条视频）：引擎缺失先去设置引导；已下载/下载中不重复触发。
     pub fn start_video_download(&mut self, id: ItemId, cx: &mut Context<Self>) {
         self.start_video_download_force(id, false, cx);
     }
 
-    /// 下载或「重新下载」视频（`force` 时忽略已有播放文件）。
+    /// 下载或「重新下载」默认首条视频（`force` 时忽略已有播放文件）。
     pub fn start_video_download_force(&mut self, id: ItemId, force: bool, cx: &mut Context<Self>) {
-        if self.video.downloads.contains_key(&id) {
+        // 若当前正在阅读该条目，优先解析其首个有效视频 ID，保证下载键与原位块精确对齐。
+        let video_id = self
+            .clip_reader
+            .as_ref()
+            .filter(|clip| clip.id == id)
+            .and_then(|clip| clip.item.as_ref())
+            .and_then(|item| item.effective_videos().into_iter().next())
+            .map(|v| v.id);
+        self.start_video_download_at(id, video_id, force, false, cx);
+    }
+
+    /// 按条目内视频 ID 下载（原位视频块直接传 `Some(video_id)` 且 `auto_play=true`）。
+    pub fn start_video_download_at(
+        &mut self,
+        id: ItemId,
+        video_id: Option<String>,
+        force: bool,
+        auto_play: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let key_video_id = video_id.clone().unwrap_or_default();
+        let key = (id.clone(), key_video_id.clone());
+        if self.video.downloads.contains_key(&key) {
             return;
         }
         if crate::video_extras::resolved_toolset().is_err() {
-            // 记住这条待下载：用户去设置装好组件后自动续下，不必回来重点一次。
-            self.video.pending_download = Some(id.clone());
+            // 记住这条待下载 `(item_id, video_id)`：装好组件后自动续下。
+            self.video.pending_download = Some(key);
             self.show_notice(
                 "视频下载引擎未安装：先在 设置 → 高级 → 视频下载引擎 安装或从本地导入".into(),
             );
@@ -408,7 +430,7 @@ impl AppView {
             cx.notify();
             return;
         }
-        // 平台与预计体量：卡片摘要优先，回退到已打开的详情条目。
+        // 平台与预计体量：优先从指定视频槽位读取，再回退到条目摘要。
         let mut platform = None;
         let mut expected: Option<u64> = None;
         if let Some(item) = self.collection.items.iter().find(|item| item.id == id) {
@@ -421,6 +443,18 @@ impl AppView {
             .and_then(|clip| clip.item.as_ref())
             .filter(|item| item.id == id)
         {
+            if let Some(vid) = video_id.as_deref()
+                && let Some(v) = item.effective_videos().into_iter().find(|v| v.id == vid)
+            {
+                if !v.platform.trim().is_empty() {
+                    platform = Some(v.platform);
+                } else if !v.page_url.trim().is_empty() {
+                    platform = fullfold_core::video::detect_platform(&v.page_url);
+                }
+                if v.expected_bytes.is_some() {
+                    expected = v.expected_bytes;
+                }
+            }
             if platform.is_none() {
                 platform = item
                     .source_url
@@ -465,24 +499,26 @@ impl AppView {
         let cookie = session.as_ref().and_then(|session| session.cookie_header.clone());
         let cookies = session.map(|session| session.cookies).unwrap_or_default();
         let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        if self.video.pending_download.as_deref() == Some(id.as_str()) {
-            // 用户已在引擎就绪后手动重试：挂起随之消费，避免之后重复续下。
+        if self.video.pending_download.as_ref() == Some(&key) {
             self.video.pending_download = None;
         }
-        self.video.failures.remove(&id);
+        self.video.failures.remove(&key);
         self.video.downloads.insert(
-            id.clone(),
+            key,
             VideoDlUi {
                 cancel: cancel.clone(),
                 downloaded: 0,
                 total: expected,
-                phase: "download",
+                speed_bps: None,
+                phase: "resolve",
                 cancelling: false,
+                auto_play,
             },
         );
-        self.show_notice("开始下载视频…".into());
         self.bg.send(Job::VideoDownload {
             id,
+            video_id,
+            key_video_id,
             cancel,
             cookie,
             cookies,
@@ -491,13 +527,40 @@ impl AppView {
         cx.notify();
     }
 
-    /// 取消正在进行的视频下载：置旗标后等后台回包确认，界面显示「取消中」。
+    /// 取消条目下正在进行的默认视频下载（列表卡用）。
     pub fn cancel_video_download(&mut self, id: &ItemId, cx: &mut Context<Self>) {
-        if self.video.pending_download.as_deref() == Some(id.as_str()) {
-            // 用户手动取消：挂起的自动续下不再保留。
+        if let Some(vid) = self
+            .video
+            .item_download(id)
+            .map(|(vid, _)| vid.to_string())
+        {
+            self.cancel_video_download_at(id, &vid, cx);
+        } else if self
+            .video
+            .pending_download
+            .as_ref()
+            .is_some_and(|(pid, _)| pid == id)
+        {
+            self.video.pending_download = None;
+            cx.notify();
+        }
+    }
+
+    /// 按 `(item_id, video_id)` 取消正在进行的视频下载：置旗标后等后台回包确认。
+    pub fn cancel_video_download_at(&mut self, id: &ItemId, video_id: &str, cx: &mut Context<Self>) {
+        let key = (id.clone(), video_id.to_string());
+        if self.video.pending_download.as_ref() == Some(&key) {
             self.video.pending_download = None;
         }
-        if let Some(dl) = self.video.downloads.get_mut(id) {
+        let target = if self.video.downloads.contains_key(&key) {
+            Some(key)
+        } else {
+            let fallback = (id.clone(), String::new());
+            self.video.downloads.contains_key(&fallback).then_some(fallback)
+        };
+        if let Some(k) = target
+            && let Some(dl) = self.video.downloads.get_mut(&k)
+        {
             dl.cancel
                 .store(true, std::sync::atomic::Ordering::Relaxed);
             dl.cancelling = true;
@@ -505,35 +568,52 @@ impl AppView {
         }
     }
 
-    /// 引擎组件安装成功后的收尾：若此前有被缺失引擎挡下的下载且引擎已齐备，
-    /// 自动续下那一条，并给一条温和提示；条目已下载完成则只清挂起。
+    /// 引擎组件安装成功后的收尾：若此前有被缺失引擎挡下的 `(item_id, video_id)` 且引擎已齐备，
+    /// 自动续下那一条并保留自动开播意图；已下载完成则只清挂起。
     pub(crate) fn resume_pending_video_download(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self.video.pending_download.clone() else {
+        let Some((id, vid)) = self.video.pending_download.clone() else {
             return;
         };
         let item_ready = self
-            .collection
-            .items
-            .iter()
-            .find(|item| item.id == id)
-            .map(|item| item.video_ready)
+            .clip_reader
+            .as_ref()
+            .filter(|clip| clip.id == id)
+            .and_then(|clip| {
+                let dir = clip.dir.as_deref()?;
+                let item = clip.item.as_ref()?;
+                let videos = item.effective_videos();
+                let target = if vid.is_empty() {
+                    videos.first()
+                } else {
+                    videos.iter().find(|v| v.id == vid)
+                }?;
+                target
+                    .file
+                    .as_deref()
+                    .and_then(|rel| crate::reader_frames::safe_local_join(dir, rel))
+                    .map(|p| p.is_file())
+            })
             .or_else(|| {
-                self.clip_reader
-                    .as_ref()
-                    .filter(|clip| clip.id == id)
-                    .and_then(|clip| clip.video.as_ref().map(|video| video.ready))
+                vid.is_empty().then(|| {
+                    self.collection
+                        .items
+                        .iter()
+                        .find(|item| item.id == id)
+                        .is_some_and(|item| item.video_ready)
+                })
             })
             .unwrap_or(false);
         let engines_ready = crate::video_extras::resolved_toolset().is_ok();
-        let Some(id) = self
+        let Some((id, vid)) = self
             .video
             .resume_after_engine_install(true, engines_ready, item_ready)
         else {
             return;
         };
-        self.start_video_download(id.clone(), cx);
-        // 真正开跑了才报「自动续下」；磁盘不足等前置失败保留各自的原提示。
-        if self.video.downloads.contains_key(&id) {
+        let video_id = (!vid.is_empty()).then_some(vid.clone());
+        let auto_play = video_id.is_some();
+        self.start_video_download_at(id.clone(), video_id, false, auto_play, cx);
+        if self.video.downloads.contains_key(&(id, vid)) {
             self.show_notice("视频组件已就绪，正在自动继续下载刚才的视频".into());
         }
     }

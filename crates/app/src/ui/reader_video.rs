@@ -1,0 +1,710 @@
+//! 阅读器正文原位交互视频块（`VideoBlockPlugin`）。
+//!
+//! 支持顶层与引用块内（`> <video data-ff-id="vN"></video>`）的视频占位升级为原位交互块：
+//! - 静息态：100% 纯 GPUI 绘制，用该视频专属封面（绝不串用文章配图 `item.cover`）、居中操作钮、右下角时长/GIF 角标；
+//! - 下载态：原位叠加平滑进度条 + 四阶段/网速文案 + 取消按钮，完成后停留本篇自动就地开播；
+//! - 播放态：全局单例原生 WebView 原位贴合（全平台干脆直角、零圆角），带每帧 `canvas` 探针防越界穿透。
+
+use std::path::{Path, PathBuf};
+
+use gpui_kit::assets::IconName;
+use gpui_kit::component::text::{MarkdownNode, MarkdownParseContext, MarkdownPlugin, markdown_ast};
+use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::*;
+
+use crate::AppView;
+use crate::api::{Item, ItemId, ItemVideo};
+use crate::bg::Job;
+use crate::palette::{RADIUS_CONTROL, alpha_mul};
+use crate::platform::webview::{SnapshotState, VideoViewportProbe};
+use crate::ui::reader_blocks::{attr_value, outside_text_empty};
+use crate::ui::widgets::icon_el;
+
+/// 原位视频块的 Markdown 扩展名。
+pub(crate) const VIDEO_BLOCK_NAME: &str = "fullfold-video-block";
+
+/// 解析自 `<video data-ff-id="…">` 的静态块载荷；动态状态在 render 期实时读取 `AppView`。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct VideoBlockData {
+    pub video_id: String,
+    pub poster_attr: Option<String>,
+    pub src_attr: Option<String>,
+}
+
+/// 判断一段 HTML 片段是否是以 `<video` 开头的合法原位视频块（排除 `<videoplayer>` 等伪标签）。
+pub(crate) fn parse_video_block_html(html: &str) -> Option<VideoBlockData> {
+    let trimmed = html.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let after = lower.strip_prefix("<video")?;
+    let next_ch = after.chars().next()?;
+    if !(next_ch.is_whitespace() || next_ch == '>' || next_ch == '/') {
+        return None;
+    }
+    if !outside_text_empty(trimmed) {
+        return None;
+    }
+    let video_id = attr_value(trimmed, "data-ff-id")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())?;
+    let poster_attr = attr_value(trimmed, "poster")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let src_attr = attr_value(trimmed, "src")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    Some(VideoBlockData {
+        video_id,
+        poster_attr,
+        src_attr,
+    })
+}
+
+/// 从 mdast 节点识别顶层或引用块内的 `<video data-ff-id="…">`（`mdast` 对引用块内 HTML 已剥掉 `> `）。
+pub(crate) fn parse_video_block_node(node: &markdown_ast::Node) -> Option<VideoBlockData> {
+    match node {
+        markdown_ast::Node::Html(val) => parse_video_block_html(&val.value),
+        markdown_ast::Node::Paragraph(para) => {
+            let mut combined = String::new();
+            let mut has_html = false;
+            for child in &para.children {
+                match child {
+                    markdown_ast::Node::Html(h) => {
+                        has_html = true;
+                        combined.push_str(&h.value);
+                    }
+                    markdown_ast::Node::Text(t) if t.value.trim().is_empty() => {
+                        combined.push_str(&t.value);
+                    }
+                    markdown_ast::Node::Break(_) => combined.push('\n'),
+                    _ => return None,
+                }
+            }
+            if !has_html {
+                return None;
+            }
+            parse_video_block_html(&combined)
+        }
+        _ => None,
+    }
+}
+
+/// 正文是否已包含带 `data-ff-id` 的 `<video>` 标签（忽略围栏代码块内的示例代码）。
+pub(crate) fn has_inline_ff_video(markdown: &str) -> bool {
+    let mut fence: Option<(char, usize)> = None;
+    for raw in markdown.lines() {
+        let line = raw.strip_suffix('\r').unwrap_or(raw).trim_start();
+        if let Some((fch, flen)) = fence {
+            let trimmed = line.trim_end();
+            if trimmed.len() >= flen && trimmed.chars().all(|c| c == fch) {
+                fence = None;
+            }
+            continue;
+        }
+        if let Some(ch) = line.chars().next().filter(|c| *c == '`' || *c == '~') {
+            let count = line.chars().take_while(|c| *c == ch).count();
+            if count >= 3 {
+                fence = Some((ch, count));
+                continue;
+            }
+        }
+        let body = line.trim_start_matches(['>', ' ', '\t']);
+        let lower = body.to_ascii_lowercase();
+        if let Some(at) = lower.find("<video") {
+            let rest = &body[at..];
+            let next_ok = rest
+                .as_bytes()
+                .get(6)
+                .is_some_and(|b| b.is_ascii_whitespace() || *b == b'>' || *b == b'/');
+            if next_ok && attr_value(rest, "data-ff-id").is_some_and(|v| !v.trim().is_empty()) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// 旧条目零迁移兼容：当条目有 `effective_videos()` 但正文未包含 `<video data-ff-id=` 时，
+/// 生成自动前置的 `<video data-ff-id="v0"></video>\n\n`（仅用于展示串，不改动磁盘正文）。
+pub(crate) fn legacy_video_prefix(item: &Item, markdown: &str) -> String {
+    let videos = item.effective_videos();
+    if videos.is_empty() || has_inline_ff_video(markdown) {
+        return String::new();
+    }
+    let mut out = String::new();
+    for video in &videos {
+        out.push_str("<video data-ff-id=\"");
+        out.push_str(&video.id);
+        out.push_str("\"></video>\n\n");
+    }
+    out
+}
+
+/// 计算原位视频块固定高度（防跳动 + 竖屏视频装进一屏）。
+pub(crate) fn video_block_height(
+    width: u32,
+    height: u32,
+    content_w: f32,
+    viewport_h: f32,
+    scroll_h: Option<f32>,
+) -> f32 {
+    let max_w = content_w.max(160.0);
+    let mut max_h = (viewport_h - 140.0).clamp(240.0, 560.0);
+    if let Some(sh) = scroll_h.filter(|v| v.is_finite() && *v > 220.0) {
+        max_h = max_h.min((sh - 24.0).max(200.0));
+    }
+    let (w, h) = if width > 0 && height > 0 {
+        (width as f32, height as f32)
+    } else {
+        (16.0, 9.0)
+    };
+    (max_w * h / w).round().clamp(180.0, max_h)
+}
+
+/// 解析视频专属本地封面（绝不串用文章配图 `item.cover`；旧单槽 `v0` 由 `effective_videos()` 自带 `poster`）。
+pub(crate) fn resolve_video_poster_path(
+    dir: Option<&Path>,
+    video: Option<&ItemVideo>,
+    poster_attr: Option<&str>,
+) -> Option<PathBuf> {
+    let dir = dir?;
+    let rel = video
+        .and_then(|v| v.poster.as_deref())
+        .or(poster_attr)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.contains("://") && !s.starts_with("//"))?;
+    let path = crate::reader_frames::safe_local_join(dir, rel)?;
+    if !path.is_file() {
+        return None;
+    }
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+    if crate::is_animated_ext(ext) {
+        return None;
+    }
+    Some(path)
+}
+
+/// 视频右下角时长 / GIF 角标文案。
+pub(crate) fn video_duration_badge(video: &ItemVideo) -> Option<String> {
+    if video.is_gif {
+        return Some("GIF".to_string());
+    }
+    if video.duration_ms == 0 {
+        return None;
+    }
+    let total = video.duration_ms / 1000;
+    let (h, m, s) = (total / 3600, (total % 3600) / 60, total % 60);
+    if h > 0 {
+        Some(format!("{h}:{m:02}:{s:02}"))
+    } else {
+        Some(format!("{m}:{s:02}"))
+    }
+}
+
+/// 正文原位交互视频块插件：静态解析 `<video data-ff-id="…">`，渲染期读取实时 `AppView` 状态。
+pub(crate) struct VideoBlockPlugin {
+    weak: WeakEntity<AppView>,
+    content_w: f32,
+}
+
+impl VideoBlockPlugin {
+    pub(crate) fn new(weak: WeakEntity<AppView>, content_w: f32) -> Self {
+        Self { weak, content_w }
+    }
+}
+
+struct LiveVideoSnapshot {
+    palette: crate::palette::Palette,
+    item_id: ItemId,
+    video: ItemVideo,
+    source_url: Option<String>,
+    poster_path: Option<PathBuf>,
+    ready_file: Option<PathBuf>,
+    download: Option<(Option<u64>, &'static str, bool, u64, Option<u64>, Option<u64>)>,
+    failure: Option<String>,
+    is_active: bool,
+    block_h: f32,
+    webview_state: SnapshotState,
+    video_probe: std::rc::Rc<std::cell::Cell<VideoViewportProbe>>,
+    paint_gen: u64,
+}
+
+impl MarkdownPlugin for VideoBlockPlugin {
+    fn name(&self) -> &str {
+        VIDEO_BLOCK_NAME
+    }
+
+    fn is_block(&self) -> bool {
+        true
+    }
+
+    fn parse(
+        &self,
+        node: &markdown_ast::Node,
+        cx: &MarkdownParseContext<'_>,
+    ) -> Option<MarkdownNode> {
+        let data = parse_video_block_node(node)?;
+        let source = cx.node_source(node)?.to_string();
+        Some(
+            MarkdownNode::new(VIDEO_BLOCK_NAME, data)
+                .text("[视频]".to_string())
+                .markdown(source),
+        )
+    }
+
+    fn render(&self, node: &MarkdownNode, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let Some(data) = node.data::<VideoBlockData>() else {
+            return div().into_any_element();
+        };
+        let Some(app_entity) = self.weak.upgrade() else {
+            return div().into_any_element();
+        };
+        let snap = {
+            let app = app_entity.read(cx);
+            let Some(clip) = app.clip_reader.as_ref() else {
+                return div().into_any_element();
+            };
+            let Some(item) = clip.item.as_ref() else {
+                return div().into_any_element();
+            };
+            let item_id = item.id.clone();
+            let dir = clip.dir.as_deref();
+            let video = item
+                .effective_videos()
+                .into_iter()
+                .find(|v| v.id == data.video_id)
+                .unwrap_or_else(|| ItemVideo {
+                    id: data.video_id.clone(),
+                    page_url: item.source_url.clone().unwrap_or_default(),
+                    ..Default::default()
+                });
+            let poster_path =
+                resolve_video_poster_path(dir, Some(&video), data.poster_attr.as_deref());
+            let ready_file = dir
+                .and_then(|d| {
+                    video
+                        .file
+                        .as_deref()
+                        .and_then(|rel| crate::reader_frames::safe_local_join(d, rel))
+                })
+                .filter(|p| p.is_file());
+            let download = app.video.download_for(&item_id, &video.id).map(|dl| {
+                (
+                    dl.percent(),
+                    dl.phase,
+                    dl.cancelling,
+                    dl.downloaded,
+                    dl.total,
+                    dl.speed_bps,
+                )
+            });
+            let failure = app
+                .video
+                .failure_for(&item_id, &video.id)
+                .map(str::to_string);
+            let is_active = app
+                .video
+                .active_video
+                .as_ref()
+                .is_some_and(|(aid, vid)| aid == &item_id && vid == &video.id);
+            let scroll_h = {
+                let s = app.video.scroll_rect_probe.get();
+                (s.size.1 > 220.0).then_some(s.size.1)
+            };
+            let block_h = video_block_height(
+                video.width,
+                video.height,
+                self.content_w,
+                app.viewport_h,
+                scroll_h,
+            );
+            LiveVideoSnapshot {
+                palette: app.palette,
+                item_id,
+                video,
+                source_url: item.source_url.clone(),
+                poster_path,
+                ready_file,
+                download,
+                failure,
+                is_active,
+                block_h,
+                webview_state: app.snapshot_webview.state(),
+                video_probe: app.video.video_rect_probe.clone(),
+                paint_gen: app.video.paint_gen,
+            }
+        };
+        render_video_block(snap, self.weak.clone(), window)
+    }
+}
+
+fn render_video_block(
+    snap: LiveVideoSnapshot,
+    weak: WeakEntity<AppView>,
+    window: &mut Window,
+) -> AnyElement {
+    let p = snap.palette;
+    let item_id = snap.item_id;
+    let vid = snap.video.id.clone();
+    let ready = snap.ready_file.is_some();
+    let badge = video_duration_badge(&snap.video);
+
+    // 全平台干脆直角（零圆角、零原生圆角裁切），不干扰正文普通插图。
+    let mut stage = div()
+        .id(ElementId::Name(format!("rv:stage:{item_id}:{vid}").into()))
+        .w_full()
+        .h(px(snap.block_h))
+        .relative()
+        .bg(rgb(0x0B0B0C))
+        .border_1()
+        .border_color(p.card_border)
+        .overflow_hidden();
+
+    // 底层：该视频专属高清封面（无封面时用优雅深色渐变底）。
+    if let Some(poster) = snap.poster_path.clone() {
+        stage = stage.child(
+            img(poster)
+                .absolute()
+                .inset_0()
+                .size_full()
+                .object_fit(ObjectFit::Contain),
+        );
+    } else {
+        stage = stage.child(
+            v_flex()
+                .size_full()
+                .bg(rgb(0x14161B))
+                .items_center()
+                .justify_center()
+                .child(icon_el(IconName::Video, 34., hsla(0., 0., 1., 0.20))),
+        );
+    }
+
+    if snap.is_active && ready && crate::snapshot_webview::video_webview_supported() {
+        // 播放态：canvas 探针每帧上报活跃视频矩形 + 帧号，宿主原位对齐原生 WebView。
+        let probe_sink = snap.video_probe;
+        let paint_gen = snap.paint_gen;
+        let scale = window.scale_factor();
+        let probe = canvas(
+            move |bounds, window, _cx| {
+                let prev = probe_sink.get();
+                let next = VideoViewportProbe {
+                    origin: (bounds.origin.x.as_f32(), bounds.origin.y.as_f32()),
+                    size: (bounds.size.width.as_f32(), bounds.size.height.as_f32()),
+                    scale,
+                    paint_gen,
+                };
+                let geom_changed = prev.origin != next.origin
+                    || prev.size != next.size
+                    || prev.scale != next.scale
+                    || prev.paint_gen == 0;
+                probe_sink.set(next);
+                if geom_changed {
+                    window.request_animation_frame();
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .size_full();
+        stage = stage.child(probe);
+        match snap.webview_state {
+            SnapshotState::Ready => {}
+            SnapshotState::Creating | SnapshotState::Idle => {
+                stage = stage.child(scrim_pill("正在准备播放器…", false));
+            }
+            SnapshotState::Failed(msg) => {
+                stage = stage.child(scrim_pill(&format!("无法内嵌播放：{msg}"), true));
+            }
+        }
+    } else if let Some((pct, phase, cancelling, downloaded, total, speed_bps)) = snap.download {
+        // 下载态：原位封面叠加平滑进度条 + 四阶段/网速文案 + 取消按钮。
+        let status = crate::video_intake::video_download_status_text(
+            phase,
+            cancelling,
+            downloaded,
+            total,
+            speed_bps,
+        );
+        let fill_w = match pct {
+            Some(v) => (220.0 * (v as f32 / 100.0)).clamp(6.0, 220.0),
+            None => 44.0,
+        };
+        let mut card = v_flex()
+            .px(px(18.))
+            .py(px(14.))
+            .bg(hsla(0., 0., 0., 0.72))
+            .items_center()
+            .justify_center()
+            .gap(px(10.))
+            .child(
+                div()
+                    .text_size(px(12.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(hsla(0., 0., 1., 0.95))
+                    .child(status),
+            )
+            .child(
+                div()
+                    .w(px(220.))
+                    .h(px(4.))
+                    .bg(hsla(0., 0., 1., 0.22))
+                    .overflow_hidden()
+                    .child(div().h_full().w(px(fill_w)).bg(p.accent)),
+            );
+        if !cancelling {
+            let weak_cancel = weak.clone();
+            let cid = item_id.clone();
+            let cvid = vid.clone();
+            card = card.child(
+                div()
+                    .id(ElementId::Name(format!("rv:cancel:{cid}:{cvid}").into()))
+                    .px(px(12.))
+                    .h(px(26.))
+                    .rounded(px(RADIUS_CONTROL))
+                    .bg(hsla(0., 0., 1., 0.14))
+                    .border_1()
+                    .border_color(hsla(0., 0., 1., 0.22))
+                    .hover(|s| s.bg(hsla(0., 0., 1., 0.24)))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .text_size(px(11.5))
+                    .text_color(hsla(0., 0., 1., 0.92))
+                    .child("取消")
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(move |_, _, cx| {
+                        let _ = weak_cancel.update(cx, |app, cx| {
+                            app.cancel_video_download_at(&cid, &cvid, cx);
+                        });
+                    }),
+            );
+        }
+        stage = stage.child(
+            v_flex()
+                .absolute()
+                .inset_0()
+                .items_center()
+                .justify_center()
+                .child(card),
+        );
+    } else {
+        // 静息态：居中清晰圆形操作按钮 + 右下角时长/GIF 角标。
+        let weak_act = weak.clone();
+        let aid = item_id.clone();
+        let avid = vid.clone();
+        let ready_file_for_fallback = snap.ready_file.clone();
+        let hint_text = if ready {
+            None
+        } else {
+            let size_part = snap
+                .video
+                .expected_bytes
+                .filter(|b| *b > 0)
+                .map(|b| format!(" · {}", crate::video_intake::bytes_label(b)))
+                .unwrap_or_default();
+            Some(format!("下载并播放{size_part}"))
+        };
+        let circle_btn = div()
+            .id(ElementId::Name(format!("rv:act:{aid}:{avid}").into()))
+            .w(px(56.))
+            .h(px(56.))
+            .rounded(px(28.))
+            .bg(hsla(0., 0., 0., 0.64))
+            .border_1()
+            .border_color(hsla(0., 0., 1., 0.24))
+            .hover(|s| s.bg(hsla(0., 0., 0., 0.80)))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .child(if ready {
+                div()
+                    .pl(px(2.))
+                    .child(icon_el(IconName::Play, 22., hsla(0., 0., 1., 0.96)))
+            } else {
+                div().child(icon_el(IconName::Download, 21., hsla(0., 0., 1., 0.96)))
+            })
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(move |_, _, cx| {
+                let _ = weak_act.update(cx, |app, cx| {
+                    if ready {
+                        if crate::snapshot_webview::video_webview_supported() {
+                            app.video.activate_video(aid.clone(), avid.clone());
+                            cx.notify();
+                        } else if let Some(path) = ready_file_for_fallback.clone() {
+                            app.bg.send(Job::OpenPath(path));
+                            cx.notify();
+                        }
+                    } else {
+                        app.start_video_download_at(aid.clone(), Some(avid.clone()), false, true, cx);
+                    }
+                });
+            });
+        let mut center = v_flex()
+            .absolute()
+            .inset_0()
+            .items_center()
+            .justify_center()
+            .gap(px(8.))
+            .child(circle_btn);
+        if let Some(hint) = hint_text {
+            center = center.child(
+                div()
+                    .px(px(10.))
+                    .py(px(3.))
+                    .bg(hsla(0., 0., 0., 0.60))
+                    .text_size(px(11.5))
+                    .text_color(hsla(0., 0., 1., 0.92))
+                    .child(hint),
+            );
+        }
+        stage = stage.child(center);
+        if let Some(badge_text) = badge {
+            stage = stage.child(
+                div()
+                    .absolute()
+                    .right(px(8.))
+                    .bottom(px(8.))
+                    .px(px(6.))
+                    .py(px(2.))
+                    .bg(hsla(0., 0., 0., 0.68))
+                    .text_size(px(11.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(hsla(0., 0., 1., 0.94))
+                    .child(badge_text),
+            );
+        }
+    }
+
+    let mut wrapper = v_flex().w_full().my(px(6.)).gap(px(6.)).child(stage);
+
+    // 已下载时在视频下方提供轻量控制行（位于原生 WebView 矩形之外，不穿透、不抢戏）。
+    if let Some(file_path) = snap.ready_file {
+        let meta = if snap.video.bytes > 0 {
+            format!("已下载 · {}", crate::video_intake::bytes_label(snap.video.bytes))
+        } else {
+            "已下载，可离线播放".to_string()
+        };
+        let mut bar = h_flex()
+            .w_full()
+            .items_center()
+            .justify_between()
+            .text_size(px(11.5))
+            .text_color(p.text_tertiary)
+            .child(div().child(meta));
+        let mut actions = h_flex().items_center().gap(px(10.));
+        if snap.is_active {
+            let weak_close = weak.clone();
+            actions = actions.child(
+                div()
+                    .id(ElementId::Name(format!("rv:stop:{item_id}:{vid}").into()))
+                    .cursor_pointer()
+                    .hover(|s| s.text_color(p.text))
+                    .child("收起播放器")
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(move |_, _, cx| {
+                        let _ = weak_close.update(cx, |app, cx| {
+                            app.video.deactivate_video();
+                            cx.notify();
+                        });
+                    }),
+            );
+        }
+        let weak_sys = weak.clone();
+        actions = actions.child(
+            div()
+                .id(ElementId::Name(format!("rv:sys:{item_id}:{vid}").into()))
+                .cursor_pointer()
+                .hover(|s| s.text_color(p.accent))
+                .child("用系统播放器打开")
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(move |_, _, cx| {
+                    let _ = weak_sys.update(cx, |app, cx| {
+                        app.bg.send(Job::OpenPath(file_path.clone()));
+                        cx.notify();
+                    });
+                }),
+        );
+        bar = bar.child(actions);
+        wrapper = wrapper.child(bar);
+    }
+
+    // 失败提示留在视频块下方并附带一键重试。
+    if let Some(reason) = snap.failure {
+        let weak_retry = weak.clone();
+        let rid = item_id.clone();
+        let rvid = vid.clone();
+        let mut err_row = h_flex()
+            .w_full()
+            .px(px(10.))
+            .py(px(7.))
+            .gap(px(8.))
+            .items_center()
+            .justify_between()
+            .bg(alpha_mul(p.danger, if p.is_dark { 0.14 } else { 0.08 }))
+            .text_size(px(12.))
+            .text_color(p.danger)
+            .child(div().flex_1().min_w(px(0.)).child(reason.clone()))
+            .child(
+                div()
+                    .id(ElementId::Name(format!("rv:retry:{rid}:{rvid}").into()))
+                    .flex_shrink_0()
+                    .cursor_pointer()
+                    .font_weight(FontWeight::MEDIUM)
+                    .hover(|s| s.underline())
+                    .child("重试")
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(move |_, _, cx| {
+                        let _ = weak_retry.update(cx, |app, cx| {
+                            app.start_video_download_at(rid.clone(), Some(rvid.clone()), false, true, cx);
+                        });
+                    }),
+            );
+        if reason == crate::video_intake::VIDEO_LOGIN_REQUIRED_HINT
+            && let Some(url) = snap.source_url
+        {
+            let weak_open = weak;
+            err_row = err_row.child(
+                div()
+                    .id(ElementId::Name(format!("rv:src:{item_id}:{vid}").into()))
+                    .flex_shrink_0()
+                    .cursor_pointer()
+                    .hover(|s| s.underline())
+                    .child("打开原网页")
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(move |_, _, cx| {
+                        let _ = weak_open.update(cx, |app, cx| {
+                            app.bg.send(Job::OpenUrl(url.clone()));
+                            cx.notify();
+                        });
+                    }),
+            );
+        }
+        wrapper = wrapper.child(err_row);
+    }
+
+    wrapper.into_any_element()
+}
+
+fn scrim_pill(text: &str, strong: bool) -> Div {
+    div()
+        .absolute()
+        .inset_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .p(px(16.))
+        .child(
+            div()
+                .px(px(12.))
+                .py(px(6.))
+                .bg(hsla(0., 0., 0., if strong { 0.68 } else { 0.54 }))
+                .text_size(px(12.5))
+                .text_color(hsla(0., 0., 1., 0.94))
+                .child(text.to_string()),
+        )
+}
+
+#[cfg(test)]
+#[path = "../../tests/unit/reader_inline_video_tests.rs"]
+mod tests;

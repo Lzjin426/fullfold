@@ -480,6 +480,15 @@ impl AppView {
                     });
                     continue;
                 }
+                // 视频播放页进度回报：缓存续播秒数，滚出卸载后再次点击无缝续播。
+                if let Some((video_id, sec)) =
+                    crate::snapshot_webview::parse_video_progress_message(&message)
+                {
+                    let _ = this.update(cx, |this, _cx| {
+                        this.video.record_progress(&video_id, sec);
+                    });
+                    continue;
+                }
                 let Some(src) =
                     crate::snapshot_webview::parse_image_preview_message(&message)
                 else {

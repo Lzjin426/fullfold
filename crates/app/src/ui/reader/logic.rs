@@ -175,6 +175,8 @@ struct MapEdit {
     dst: std::ops::Range<usize>,
     /// 插入类编辑：恰落在插入点时与旧版一致映射到插入之后。
     insertion: bool,
+    /// 是否是首行全角缩进（用于区分复制时需剥离的缩进空格与前置视频标签）。
+    is_indent: bool,
 }
 
 /// 区间边界的方向：落入改写内部时，起点贴改写头、终点贴改写尾。
@@ -185,36 +187,57 @@ enum Edge {
 }
 
 impl IndentMap {
-    /// 生成展示用 Markdown 与偏移表。
+    /// 生成展示用 Markdown 与偏移表（无前置前缀）。
     pub(crate) fn build_display(orig: &str, indent: bool) -> (String, Self) {
+        Self::build_display_with_prefix(orig, indent, "")
+    }
+
+    /// 生成展示用 Markdown 与偏移表，并在段首支持自动前置展示前缀（如旧单槽 `<video data-ff-id="v0">`）。
+    /// 前置前缀作为偏移 0 处的非缩进插入记入偏移表，原文与划词高亮偏移一字不改。
+    pub(crate) fn build_display_with_prefix(orig: &str, indent: bool, prefix: &str) -> (String, Self) {
         let rewrites = crate::ui::reader_inline_html::inline_html_rewrites(orig);
         let points = if indent {
             body_paragraph_starts(orig)
         } else {
             Vec::new()
         };
-        if rewrites.is_empty() && points.is_empty() {
+        if prefix.is_empty() && rewrites.is_empty() && points.is_empty() {
             return (orig.to_string(), Self::default());
         }
-        // 事件按原文位置合并：同一位置先插缩进、再换行内标签。
+        // 事件按原文位置合并：同一位置先插前缀、再插缩进、再换行内标签。
         enum Ev<'a> {
+            Prefix(&'a str),
             Indent(usize),
             Rewrite(&'a crate::ui::reader_inline_html::InlineHtmlRewrite),
         }
-        let mut events: Vec<(usize, u8, Ev)> = Vec::with_capacity(points.len() + rewrites.len());
+        let mut events: Vec<(usize, u8, Ev)> =
+            Vec::with_capacity(points.len() + rewrites.len() + usize::from(!prefix.is_empty()));
+        if !prefix.is_empty() {
+            events.push((0, 0, Ev::Prefix(prefix)));
+        }
         for p in points {
-            events.push((p, 0, Ev::Indent(p)));
+            events.push((p, 1, Ev::Indent(p)));
         }
         for r in &rewrites {
-            events.push((r.src.start, 1, Ev::Rewrite(r)));
+            events.push((r.src.start, 2, Ev::Rewrite(r)));
         }
         events.sort_by_key(|(pos, order, _)| (*pos, *order));
 
-        let mut out = String::with_capacity(orig.len() + 64);
+        let mut out = String::with_capacity(orig.len() + prefix.len() + 64);
         let mut last = 0usize;
         let mut edits = Vec::with_capacity(events.len());
         for (_, _, ev) in events {
             match ev {
+                Ev::Prefix(pref) => {
+                    let dst_start = out.len();
+                    out.push_str(pref);
+                    edits.push(MapEdit {
+                        src: 0..0,
+                        dst: dst_start..out.len(),
+                        insertion: true,
+                        is_indent: false,
+                    });
+                }
                 Ev::Indent(p) => {
                     if p < last || p > orig.len() {
                         continue;
@@ -226,6 +249,7 @@ impl IndentMap {
                         src: p..p,
                         dst: dst_start..out.len(),
                         insertion: true,
+                        is_indent: true,
                     });
                     last = p;
                 }
@@ -240,6 +264,7 @@ impl IndentMap {
                         src: r.src.clone(),
                         dst: dst_start..out.len(),
                         insertion: false,
+                        is_indent: false,
                     });
                     last = r.src.end;
                 }
@@ -251,7 +276,7 @@ impl IndentMap {
 
     /// 是否存在首行缩进插入（复制时据此剥离行首全角空格）。
     pub(crate) fn has_indent(&self) -> bool {
-        self.edits.iter().any(|e| e.insertion)
+        self.edits.iter().any(|e| e.is_indent)
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -422,6 +447,149 @@ pub(super) fn image_paragraph_image<'a>(
     Some((image, link))
 }
 
+/// 判断图片 `alt` 是否属于无意义通用占位词（不渲染为灰字图注）。
+pub(crate) fn is_generic_image_alt(alt: &str) -> bool {
+    let trimmed = alt.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    matches!(
+        trimmed.to_ascii_lowercase().as_str(),
+        "image" | "img" | "photo" | "picture" | "图像" | "图片" | "封面" | "视频封面"
+    )
+}
+
+/// 图片图注裁决：显式 `title` 优先；缺省时仅当 `alt` 确有描述意义才显示。
+pub(crate) fn image_caption(title: Option<&str>, alt: &str) -> Option<String> {
+    if let Some(t) = title.map(str::trim).filter(|t| !t.is_empty()) {
+        return Some(t.to_string());
+    }
+    let a = alt.trim();
+    (!is_generic_image_alt(a)).then(|| a.to_string())
+}
+
+// ---------- X 短推文头部重复标题去重 ----------
+
+fn normalize_title_match_chars(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        if ch.is_alphanumeric() {
+            for lower in ch.to_lowercase() {
+                out.push(lower);
+            }
+        }
+    }
+    out
+}
+
+fn strip_trailing_ellipsis(text: &str) -> (&str, bool) {
+    let mut s = text.trim();
+    let mut had = false;
+    loop {
+        if let Some(rest) = s.strip_suffix('…') {
+            s = rest.trim_end();
+            had = true;
+        } else if let Some(rest) = s.strip_suffix("...") {
+            s = rest.trim_end();
+            had = true;
+        } else if let Some(rest) = s.strip_suffix('⋯') {
+            s = rest.trim_end();
+            had = true;
+        } else {
+            break;
+        }
+    }
+    (s, had)
+}
+
+fn is_x_tweet_source(item: &Item) -> bool {
+    let is_x_site = fullfold_core::sites::display_site_name(item.source_url.as_deref())
+        .as_deref()
+        == Some("X");
+    let is_x_platform = item
+        .platform
+        .as_deref()
+        .is_some_and(|p| p.eq_ignore_ascii_case("x") || p.eq_ignore_ascii_case("twitter"));
+    if !is_x_site && !is_x_platform {
+        return false;
+    }
+    if let Some(url) = item.source_url.as_deref() {
+        let lower = url.to_ascii_lowercase();
+        if lower.contains("/article/") || lower.contains("/articles/") {
+            return false;
+        }
+    }
+    true
+}
+
+/// 提取正文首个文本段落的纯文本（跳过前置图片/视频块；若正文以 Markdown 标题开头说明是独立文章，返回 `None`）。
+fn first_body_paragraph_text(markdown: &str) -> Option<String> {
+    use gpui_kit::component::text::markdown_ast::Node;
+    let mut options = markdown::ParseOptions::gfm();
+    options.constructs.math_text = true;
+    options.constructs.math_flow = true;
+    let parsed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        markdown::to_mdast(markdown, &options)
+    }))
+    .ok()
+    .and_then(|res| res.ok())?;
+    let Node::Root(root) = parsed else {
+        return None;
+    };
+    for node in &root.children {
+        match node {
+            Node::Heading(_) => return None,
+            Node::Html(_) | Node::ThematicBreak(_) => continue,
+            Node::Paragraph(para) => {
+                if image_paragraph_image(para).is_some()
+                    || crate::ui::reader_video::parse_video_block_node(node).is_some()
+                {
+                    continue;
+                }
+                let text = heading_text(&para.children);
+                if !text.trim().is_empty() {
+                    return Some(text);
+                }
+            }
+            _ => continue,
+        }
+    }
+    None
+}
+
+/// 判断阅读器顶部是否应隐藏与正文首段重复的 X 短推文大标题。
+///
+/// 仅当来源属于 X/Twitter（非 X Articles 独立文章），且去掉省略号规整后的 `item.title`
+/// 与正文首段纯文本前缀高度重合时返回 `true`；其余文章与 X Articles 独立标题一律保留大标题。
+pub(crate) fn should_hide_duplicate_title(item: &Item, markdown: &str) -> bool {
+    if !is_x_tweet_source(item) {
+        return false;
+    }
+    let (core_title, had_ellipsis) = strip_trailing_ellipsis(&item.title);
+    let title_norm = normalize_title_match_chars(core_title);
+    let title_chars = title_norm.chars().count();
+    if title_chars == 0 {
+        return false;
+    }
+    let Some(first_para) = first_body_paragraph_text(markdown) else {
+        return false;
+    };
+    let para_norm = normalize_title_match_chars(&first_para);
+    if !para_norm.starts_with(&title_norm) {
+        return false;
+    }
+    let para_chars = para_norm.chars().count();
+    if para_norm == title_norm {
+        return true;
+    }
+    if had_ellipsis {
+        return title_chars >= 4;
+    }
+    // 无省略号但正文首段以完整 title 开头：要求 title 长度足够代表首句或占首段主体，
+    // 防止极短独立标题恰好与首段前两字相同被误杀。
+    title_chars >= 12 || title_chars * 10 >= para_chars * 6
+}
+
 pub(super) fn centered_image_data(
     sizes: &HashMap<String, (f32, f32)>,
     node: &gpui_kit::component::text::markdown_ast::Node,
@@ -438,16 +606,7 @@ pub(super) fn centered_image_data(
         Some(&(w, h)) => (Some(w), Some(h)),
         None => (None, None),
     };
-    // 图注：title 优先，缺省回退到 alt（主流阅读器都展示 alt）。
-    let title = image
-        .title
-        .clone()
-        .map(|t| t.trim().to_string())
-        .filter(|t| !t.is_empty())
-        .or_else(|| {
-            let alt = image.alt.trim();
-            (!alt.is_empty()).then(|| alt.to_string())
-        });
+    let title = image_caption(image.title.as_deref(), &image.alt);
     Some(CenteredImage {
         dest,
         alt: image.alt.clone(),
@@ -469,6 +628,7 @@ pub(super) fn interactive_image_id(prefix: &str, node: &MarkdownNode) -> Element
 /// 未包链接的本地静态图点击打开单图灯箱（动图不接管）。
 pub(crate) struct CenteredImagePlugin {
     sizes: HashMap<String, (f32, f32)>,
+    content_w: f32,
     resolver: crate::reader_images::ReaderImageResolver,
     base_url: Option<String>,
     on_click: Option<crate::reader_images::ImageClickFn>,
@@ -477,12 +637,14 @@ pub(crate) struct CenteredImagePlugin {
 impl CenteredImagePlugin {
     pub(crate) fn new(
         sizes: HashMap<String, (f32, f32)>,
+        content_w: f32,
         resolver: crate::reader_images::ReaderImageResolver,
         base_url: Option<String>,
         on_click: Option<crate::reader_images::ImageClickFn>,
     ) -> Self {
         Self {
             sizes,
+            content_w,
             resolver,
             base_url,
             on_click,
@@ -517,11 +679,15 @@ impl MarkdownPlugin for CenteredImagePlugin {
             return div().into_any_element();
         };
         let build_image = || {
-            let mut image = img(self.resolver.source(&data.dest)).object_fit(ObjectFit::Contain);
+            let image = img(self.resolver.source(&data.dest)).object_fit(ObjectFit::Contain);
             match (data.width, data.height) {
                 (Some(width), Some(height)) => image.w(px(width)).h(px(height)),
-                // 旧条目没有版位记录：与原生图片同样的策略，解码后按固有尺寸限制在列宽内。
-                _ => image.max_w(relative(1.)),
+                // 极端无尺寸兜底：给绝对列宽（height=Auto），让 GPUI 在 request_layout 按
+                // 原图纵横比精确反算高度，绝不把高撑成原始像素高度制造上下白边。
+                _ if self.content_w.is_finite() && self.content_w >= 1.0 => {
+                    image.w(px(self.content_w.floor())).max_w(relative(1.))
+                }
+                _ => image.max_w(relative(1.)).max_h(px(480.)),
             }
         };
         let image: AnyElement = if let Some(link) = data.link.as_deref() {

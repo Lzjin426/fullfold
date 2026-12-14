@@ -53,6 +53,12 @@ pub struct OcclusionInput {
     pub archive_confirm: bool,
     /// Quiet 版本历史弹窗。
     pub quiet_versions: bool,
+    /// 阅读器页内查找悬浮条（纯净阅读 ⌘/Ctrl+F）。
+    pub find_bar: bool,
+    /// 阅读器左缘目录展开卡片。
+    pub toc_open: bool,
+    /// 阅读器批注抽屉处于悬浮覆盖模式。
+    pub anno_overlay: bool,
 }
 
 /// 纯函数版本的「是否显示内嵌快照」：任一遮挡成立立即 false。
@@ -87,7 +93,87 @@ pub fn should_show_webview(input: &OcclusionInput) -> bool {
         || input.image_preview
         || input.search_panel
         || input.archive_confirm
-        || input.quiet_versions)
+        || input.quiet_versions
+        || input.find_bar
+        || input.toc_open
+        || input.anno_overlay)
+}
+
+/// 活跃原位视频块的每帧几何探针（带渲染帧号 `paint_gen`）。
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[doc(hidden)]
+pub struct VideoViewportProbe {
+    pub origin: (f32, f32),
+    pub size: (f32, f32),
+    pub scale: f32,
+    pub paint_gen: u64,
+}
+
+/// 阅读正文滚动容器的每帧几何探针（带渲染帧号 `paint_gen`）。
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[doc(hidden)]
+pub struct ScrollViewportProbe {
+    pub origin: (f32, f32),
+    pub size: (f32, f32),
+    pub paint_gen: u64,
+}
+
+/// 原位视频块的视口越界裁决：任何越界或滚出虚拟列表都必须立即退回封面。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[doc(hidden)]
+pub enum InlineVideoGuard {
+    /// 刚刚激活，等待首帧 canvas 探针上报真实位置。
+    WaitingFirstPaint,
+    /// 完整落在阅读滚动容器可视区内，允许挂载与对齐原生 WebView。
+    Visible,
+    /// 本帧未绘制（已滚出虚拟列表）或任一边越出滚动视口：立即卸载退回封面。
+    UnloadOutOfBounds,
+}
+
+/// 纯函数裁决原位视频块是否可继续持有原生 WebView。
+///
+/// 触发 `UnloadOutOfBounds` 的条件：
+/// 1) 激活后超过 2 帧仍未绘制；
+/// 2) 滚动容器已进入更新一帧，但视频块本帧未绘制（已滚出虚拟列表）；
+/// 3) 视频块或滚动容器尺寸无效；
+/// 4) 视频块任一边越出 `scroll` 可视区（`top < scroll.top` 或 `bottom > scroll.bottom` 等），
+///    彻底杜绝原生子窗口覆盖顶部 52px 工具栏或底部标签栏。
+#[doc(hidden)]
+pub fn evaluate_inline_video_guard(
+    video: VideoViewportProbe,
+    scroll: ScrollViewportProbe,
+    activated_gen: u64,
+    current_gen: u64,
+) -> InlineVideoGuard {
+    if video.paint_gen <= activated_gen {
+        if current_gen >= activated_gen.saturating_add(3) {
+            return InlineVideoGuard::UnloadOutOfBounds;
+        }
+        return InlineVideoGuard::WaitingFirstPaint;
+    }
+    if scroll.paint_gen > video.paint_gen {
+        return InlineVideoGuard::UnloadOutOfBounds;
+    }
+    if video.size.0 < 2.0 || video.size.1 < 2.0 || scroll.size.0 < 2.0 || scroll.size.1 < 2.0 {
+        return InlineVideoGuard::UnloadOutOfBounds;
+    }
+    let eps = 0.5;
+    let v_left = video.origin.0;
+    let v_top = video.origin.1;
+    let v_right = video.origin.0 + video.size.0;
+    let v_bottom = video.origin.1 + video.size.1;
+    let s_left = scroll.origin.0;
+    let s_top = scroll.origin.1;
+    let s_right = scroll.origin.0 + scroll.size.0;
+    let s_bottom = scroll.origin.1 + scroll.size.1;
+    if v_top < s_top - eps
+        || v_bottom > s_bottom + eps
+        || v_left < s_left - eps
+        || v_right > s_right + eps
+    {
+        return InlineVideoGuard::UnloadOutOfBounds;
+    }
+    InlineVideoGuard::Visible
 }
 
 /// 顶栏纯图标按钮的悬停气泡是否应当渲染（单一真相源，同时供 `reader_pane` 与遮挡判定复用）。

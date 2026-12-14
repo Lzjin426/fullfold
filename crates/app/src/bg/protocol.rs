@@ -227,8 +227,12 @@ pub enum Job {
         job_id: String,
     },
     /// 手动下载单条视频剪藏并原地升级为可播放；`cancel` 由界面持有用于取消。
+    /// `video_id` 为 `Some` 时按多视频 ID 调用 `download_video_at`；`None` 默认下载首条视频。
     VideoDownload {
         id: ItemId,
+        video_id: Option<String>,
+        /// 界面侧 `downloads` 映射键里的 video_id（空串表示列表卡触发的默认首条）。
+        key_video_id: String,
         cancel: Arc<AtomicBool>,
         /// 旧客户端兼容的一次性 Cookie header。
         cookie: Option<String>,
@@ -483,16 +487,19 @@ pub enum Msg {
     VideoEngineRequired {
         message: String,
     },
-    /// 视频下载进度；`phase` 为 `download` / `remux`。
+    /// 视频下载进度；`phase` 为 `resolve` / `download` / `finalize` / `retry`。
     VideoDownloadProgress {
         id: ItemId,
+        video_id: String,
         phase: &'static str,
         downloaded: u64,
         total: Option<u64>,
+        speed_bps: Option<u64>,
     },
     /// 视频下载结束（成功或失败）。
     VideoDownloadDone {
         id: ItemId,
+        video_id: String,
         result: std::result::Result<fullfold_core::video::VideoDownloadSummary, String>,
     },
     /// 视频引擎检测结果（进入设置页或安装完成后各查一次）。

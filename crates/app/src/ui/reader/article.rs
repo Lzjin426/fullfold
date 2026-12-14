@@ -94,9 +94,17 @@ impl AppView {
             }
         }
 
+        let md_for_head = self
+            .clip_reader
+            .as_ref()
+            .and_then(|c| c.markdown.as_deref())
+            .unwrap_or("");
+        let hide_dup_title = should_hide_duplicate_title(item, md_for_head);
         let mut source_line = clip_source_line(item);
-        if item.duration_ms > 0 && self.clip_reader.as_ref().and_then(|reader| reader.video.as_ref()).is_some() {
-            if !source_line.is_empty() { source_line.push_str(" · "); }
+        if item.duration_ms > 0 && !item.effective_videos().is_empty() {
+            if !source_line.is_empty() {
+                source_line.push_str(" · ");
+            }
             source_line.push_str(&duration_label(item.duration_ms));
         }
         let source_url_for_click = item.source_url.clone();
@@ -112,15 +120,75 @@ impl AppView {
             .overflow_hidden();
 
         // 标题与元信息区（不随滚动丢弃层级，紧凑置顶）；宽度与正文共用 pad_l/pad_r。
+        // X 普通短推文去掉与首段重复的大号 H1，改为清爽的「作者 + 站点 + 时间 + 原文外链」抬头。
         let mut head_box = v_flex()
             .w_full()
             .pl(px(pad_l))
             .pr(px(pad_r))
-            .pt(px(22.))
-            .pb(px(12.))
+            .pt(px(if hide_dup_title { 16. } else { 22. }))
+            .pb(px(if hide_dup_title { 8. } else { 12. }))
             .gap(px(6.))
-            .flex_shrink_0()
-            .child(
+            .flex_shrink_0();
+
+        if hide_dup_title {
+            let author = item
+                .author
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let mut meta_parts: Vec<String> = Vec::new();
+            if let Some(site) = clip_source_site(item.source_url.as_deref()) {
+                meta_parts.push(site);
+            }
+            if let Some(date) = clip_source_date(item.published_at.as_deref()) {
+                meta_parts.push(date);
+            }
+            let meta_text = meta_parts.join(" · ");
+            let mut row = h_flex()
+                .id("rp:tweet-head")
+                .gap(px(8.))
+                .items_center()
+                .flex_wrap();
+            if let Some(author_name) = author {
+                row = row.child(
+                    div()
+                        .text_size(px(14.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(p.text)
+                        .child(author_name),
+                );
+            }
+            let tail_text = if !meta_text.is_empty() {
+                meta_text
+            } else {
+                source_line.clone()
+            };
+            if !tail_text.is_empty() || source_url_for_click.is_some() {
+                let mut src_el = h_flex()
+                    .id("rp:source-line")
+                    .gap(px(5.))
+                    .items_center()
+                    .text_size(px(12.5))
+                    .text_color(p.text_tertiary);
+                if !tail_text.is_empty() {
+                    src_el = src_el.child(tail_text);
+                }
+                if let Some(u) = source_url_for_click.clone() {
+                    src_el = src_el
+                        .cursor_pointer()
+                        .hover(|s| s.text_color(p.accent))
+                        .child(icon_el(IconName::ExternalLink, 11.5, p.text_tertiary))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.bg.send(Job::OpenUrl(u.clone()));
+                            cx.notify();
+                        }));
+                }
+                row = row.child(src_el);
+            }
+            head_box = head_box.child(row);
+        } else {
+            head_box = head_box.child(
                 div()
                     .text_size(px((font_size + 7.0).min(26.0)))
                     .line_height(relative(1.35))
@@ -129,25 +197,26 @@ impl AppView {
                     .child(item.title.clone()),
             );
 
-        if !source_line.is_empty() {
-            let mut src_el = h_flex()
-                .id("rp:source-line")
-                .gap(px(6.))
-                .items_center()
-                .text_size(px(12.5))
-                .text_color(p.text_tertiary)
-                .child(source_line);
-            if let Some(u) = source_url_for_click.clone() {
-                src_el = src_el
-                    .cursor_pointer()
-                    .hover(|s| s.text_color(p.accent))
-                    .child(icon_el(IconName::ExternalLink, 11., p.text_tertiary))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.bg.send(Job::OpenUrl(u.clone()));
-                        cx.notify();
-                    }));
+            if !source_line.is_empty() {
+                let mut src_el = h_flex()
+                    .id("rp:source-line")
+                    .gap(px(6.))
+                    .items_center()
+                    .text_size(px(12.5))
+                    .text_color(p.text_tertiary)
+                    .child(source_line);
+                if let Some(u) = source_url_for_click.clone() {
+                    src_el = src_el
+                        .cursor_pointer()
+                        .hover(|s| s.text_color(p.accent))
+                        .child(icon_el(IconName::ExternalLink, 11., p.text_tertiary))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.bg.send(Job::OpenUrl(u.clone()));
+                            cx.notify();
+                        }));
+                }
+                head_box = head_box.child(src_el);
             }
-            head_box = head_box.child(src_el);
         }
 
         if failed_count > 0 && !item.failed_images_dismissed {
@@ -236,18 +305,32 @@ impl AppView {
         }
 
         col = col.child(head_box);
-        if self.clip_reader.as_ref().and_then(|reader| reader.video.as_ref()).is_some() {
-            col = col.child(self.render_video_body(item, window, cx));
-        }
 
-        // 正文舞台：目录刻度条覆盖在阅读区左缘，不随正文滚动。
+        // 正文舞台：目录刻度条覆盖在阅读区左缘，不随正文滚动；
+        // 附带透明 canvas 探针每帧上报滚动视口矩形，供原位视频块做越界防穿透裁决。
+        let scroll_sink = self.video.scroll_rect_probe.clone();
+        let paint_gen = self.video.paint_gen;
+        let scroll_probe = canvas(
+            move |bounds, _window, _cx| {
+                scroll_sink.set(crate::snapshot_webview::ScrollViewportProbe {
+                    origin: (bounds.origin.x.as_f32(), bounds.origin.y.as_f32()),
+                    size: (bounds.size.width.as_f32(), bounds.size.height.as_f32()),
+                    paint_gen,
+                });
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0()
+        .size_full();
         let mut body = v_flex()
             .relative()
             .flex_1()
             .min_h(px(0.))
             .w_full()
             .items_center()
-            .overflow_hidden();
+            .overflow_hidden()
+            .child(scroll_probe);
 
         // 状态化虚拟滚动 Markdown 正文（高亮条已移至窗口根层 absolute 悬浮，彻底零抖动）
         if let Some(state) = tv_state {
@@ -312,13 +395,17 @@ impl AppView {
                     }),
                 )
                 .on_scroll(cx.listener(|this, _: &ScrollEvent, _, cx| {
-                    // 正文滚动时自动收起悬浮标注条，避免与选区错位漂移
+                    // 正文滚动时自动收起悬浮标注条，并在有活跃原位视频时立即唤醒越界裁决。
+                    let mut dirty = this.video.active_video.is_some();
                     if let Some(c) = &mut this.clip_reader {
                         if c.pending_sel.is_some() {
                             c.pending_sel = None;
                             c.sel_popover_pos = None;
-                            cx.notify();
+                            dirty = true;
                         }
+                    }
+                    if dirty {
+                        cx.notify();
                     }
                 }))
                 .child({

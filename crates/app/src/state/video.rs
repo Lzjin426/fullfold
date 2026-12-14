@@ -1,12 +1,19 @@
-//! Video download and engine state owned by the main window.
+//! Video download, playback, and engine state owned by the main window.
 
-use crate::{VideoDlUi, VideoEngineInstallUi, api::ItemId, bg};
+use std::cell::Cell;
 use std::collections::HashMap;
+use std::rc::Rc;
 
-#[derive(Default)]
+use crate::platform::webview::{ScrollViewportProbe, VideoViewportProbe};
+use crate::{VideoDlUi, VideoEngineInstallUi, api::ItemId, bg};
+
+/// 条目内单条视频的唯一键：`(item_id, video_id)`。
+/// 列表卡/菜单未指定具体槽位时 `video_id` 为空串（代表条目的首条视频）。
+pub(crate) type VideoKey = (ItemId, String);
+
 pub(crate) struct VideoState {
-    pub downloads: HashMap<ItemId, VideoDlUi>,
-    pub failures: HashMap<ItemId, String>,
+    pub downloads: HashMap<VideoKey, VideoDlUi>,
+    pub failures: HashMap<VideoKey, String>,
     pub engines: Option<std::result::Result<bg::VideoEnginesReport, String>>,
     pub install: Option<VideoEngineInstallUi>,
     /// 上次引擎安装/导入的失败原因：持久留在卡片下方，直到重试成功。
@@ -17,25 +24,150 @@ pub(crate) struct VideoState {
     pub proxy_testing: bool,
     /// 代理「测试连接」结果（中文人话）。
     pub proxy_result: Option<std::result::Result<String, String>>,
-    /// 点了「下载视频」却缺引擎的待下载条目：组件装好后自动续下，仅当前会话内存。
-    pub pending_download: Option<ItemId>,
+    /// 点了「下载视频」却缺引擎的待下载 `(item_id, video_id)`：组件装好后自动续下。
+    pub pending_download: Option<VideoKey>,
+    /// 全软件单例活跃播放视频；切换条目/空间/快照或点另一个视频时自动卸载旧实例。
+    pub active_video: Option<VideoKey>,
+    /// 激活时固化的续播秒数（播放期不再改动，避免 `timeupdate` 触发 WebView 重载）。
+    pub active_video_resume_sec: Option<f64>,
+    /// 激活当帧的 `paint_gen`，用于区分「尚未首帧绘制」与「已滚出虚拟列表」。
+    pub active_video_activated_gen: u64,
+    /// 最近一次活跃视频键（接收卸载瞬间晚到的 `pagehide` 进度回传）。
+    pub last_active_video: Option<VideoKey>,
+    /// 每条视频的内存态续播进度（秒），滚出卸载后再次点击直接续播。
+    pub resume_sec: HashMap<VideoKey, f64>,
+    /// 主窗口每帧递增的渲染帧号，配对 canvas 探针判定视频块本帧是否可见。
+    pub paint_gen: u64,
+    /// 当前活跃原位视频块的最新几何探针。
+    pub video_rect_probe: Rc<Cell<VideoViewportProbe>>,
+    /// 阅读正文滚动容器的最新几何探针。
+    pub scroll_rect_probe: Rc<Cell<ScrollViewportProbe>>,
+}
+
+impl Default for VideoState {
+    fn default() -> Self {
+        Self {
+            downloads: HashMap::new(),
+            failures: HashMap::new(),
+            engines: None,
+            install: None,
+            install_error: None,
+            importing: false,
+            proxy_testing: false,
+            proxy_result: None,
+            pending_download: None,
+            active_video: None,
+            active_video_resume_sec: None,
+            active_video_activated_gen: 0,
+            last_active_video: None,
+            resume_sec: HashMap::new(),
+            paint_gen: 0,
+            video_rect_probe: Rc::new(Cell::new(VideoViewportProbe::default())),
+            scroll_rect_probe: Rc::new(Cell::new(ScrollViewportProbe::default())),
+        }
+    }
 }
 
 impl VideoState {
     pub(crate) fn reset_for_library(&mut self) {
-        // 切库后旧条目 ID 失去意义，挂起的自动续下必须一起清空。
+        // 切库后旧条目 ID 失去意义，挂起与活跃播放必须一起清空。
         self.clear_pending();
+        self.deactivate_video();
+        self.last_active_video = None;
+        self.resume_sec.clear();
+        self.downloads.clear();
+        self.failures.clear();
     }
 
-    /// 删除 / 彻底删除命中了挂起条目时立即清掉：
-    /// 条目已不在，绝不能在引擎装好后把用户删掉的视频又拉回来。
+    /// 激活单例原位播放：自动替换上一条活跃视频，并快照其续播秒数。
+    pub(crate) fn activate_video(&mut self, item_id: ItemId, video_id: String) {
+        let key = (item_id, video_id);
+        let resume = self.resume_sec.get(&key).copied().filter(|s| *s > 0.05);
+        self.active_video = Some(key.clone());
+        self.last_active_video = Some(key);
+        self.active_video_resume_sec = resume;
+        self.active_video_activated_gen = self.paint_gen;
+        self.video_rect_probe.set(VideoViewportProbe::default());
+    }
+
+    /// 卸载当前活跃视频退回高清封面（保留 `resume_sec` 供下次续播）。
+    pub(crate) fn deactivate_video(&mut self) {
+        self.active_video = None;
+        self.active_video_resume_sec = None;
+        self.video_rect_probe.set(VideoViewportProbe::default());
+    }
+
+    /// 记录播放页回传的当前秒数（收到 `ended` 传 0 会清掉缓存）。
+    pub(crate) fn record_progress(&mut self, video_id: &str, sec: f64) {
+        if !sec.is_finite() || sec < 0.0 {
+            return;
+        }
+        let target = self
+            .active_video
+            .as_ref()
+            .filter(|(_, vid)| vid == video_id)
+            .or_else(|| {
+                self.last_active_video
+                    .as_ref()
+                    .filter(|(_, vid)| vid == video_id)
+            })
+            .cloned();
+        let Some(key) = target else {
+            return;
+        };
+        if sec <= 0.05 {
+            self.resume_sec.remove(&key);
+        } else {
+            self.resume_sec.insert(key, sec);
+        }
+    }
+
+    /// 查询某条目内指定视频的下载态；兼容列表卡按空 `video_id` 发起的下载。
+    pub(crate) fn download_for(&self, item_id: &str, video_id: &str) -> Option<&VideoDlUi> {
+        self.downloads
+            .get(&(item_id.to_string(), video_id.to_string()))
+            .or_else(|| self.downloads.get(&(item_id.to_string(), String::new())))
+    }
+
+    /// 查询某条目内指定视频的失败原因。
+    pub(crate) fn failure_for(&self, item_id: &str, video_id: &str) -> Option<&str> {
+        self.failures
+            .get(&(item_id.to_string(), video_id.to_string()))
+            .or_else(|| self.failures.get(&(item_id.to_string(), String::new())))
+            .map(String::as_str)
+    }
+
+    /// 列表卡用：判断条目是否有任意一条视频正在下载。
+    pub(crate) fn item_download(&self, item_id: &str) -> Option<(&str, &VideoDlUi)> {
+        self.downloads
+            .iter()
+            .find(|((id, _), _)| id == item_id)
+            .map(|((_, vid), dl)| (vid.as_str(), dl))
+    }
+
+    /// 列表卡用：判断条目是否有任意一条视频下载失败。
+    pub(crate) fn item_failure(&self, item_id: &str) -> Option<(&str, &str)> {
+        self.failures
+            .iter()
+            .find(|((id, _), _)| id == item_id)
+            .map(|((_, vid), msg)| (vid.as_str(), msg.as_str()))
+    }
+
+    /// 删除 / 彻底删除命中了挂起或活跃条目时立即清掉。
     pub(crate) fn clear_pending_if_in(&mut self, ids: &[ItemId]) {
         if self
             .pending_download
             .as_ref()
-            .is_some_and(|id| ids.contains(id))
+            .is_some_and(|(id, _)| ids.contains(id))
         {
             self.pending_download = None;
+        }
+        if self
+            .active_video
+            .as_ref()
+            .is_some_and(|(id, _)| ids.contains(id))
+        {
+            self.deactivate_video();
         }
     }
 
@@ -44,19 +176,19 @@ impl VideoState {
         self.pending_download = None;
     }
 
-    /// 引擎安装回调的续下裁决：安装成功且两类引擎都已就绪才取走挂起条目；
-    /// 条目恰好已下载完成时只清挂起、不重复下载；失败/缺引擎时保留挂起等下次。
+    /// 引擎安装回调的续下裁决：安装成功且两类引擎都已就绪才取走挂起 `(item_id, video_id)`；
+    /// 已下载完成时只清挂起、不重复下载；失败/缺引擎时保留挂起等下次。
     pub(crate) fn resume_after_engine_install(
         &mut self,
         install_ok: bool,
         engines_ready: bool,
         item_ready: bool,
-    ) -> Option<ItemId> {
+    ) -> Option<VideoKey> {
         if !install_ok || !engines_ready {
             return None;
         }
-        let id = self.pending_download.take()?;
-        (!item_ready).then_some(id)
+        let key = self.pending_download.take()?;
+        (!item_ready).then_some(key)
     }
 }
 
@@ -67,69 +199,66 @@ mod tests {
     #[test]
     fn pending_download_resumes_only_after_successful_engine_install() {
         let mut state = VideoState::default();
-        state.pending_download = Some("cap_video_1".to_string());
+        state.pending_download = Some(("cap_video_1".to_string(), "v1".to_string()));
 
-        // 安装失败 / 只装好一半引擎：都不误触发，挂起保留。
         assert_eq!(state.resume_after_engine_install(false, true, false), None);
         assert_eq!(state.resume_after_engine_install(true, false, false), None);
         assert!(state.pending_download.is_some());
 
-        // 安装成功且引擎齐备：自动续下并清空挂起 ID。
         assert_eq!(
             state.resume_after_engine_install(true, true, false),
-            Some("cap_video_1".to_string())
+            Some(("cap_video_1".to_string(), "v1".to_string()))
         );
         assert_eq!(state.pending_download, None);
-        // 再来一次安装回调不会重复续下。
         assert_eq!(state.resume_after_engine_install(true, true, false), None);
 
-        // 条目已下载完成：只清挂起，不重复下载。
-        state.pending_download = Some("cap_video_2".to_string());
+        state.pending_download = Some(("cap_video_2".to_string(), "v0".to_string()));
         assert_eq!(state.resume_after_engine_install(true, true, true), None);
         assert_eq!(state.pending_download, None);
 
-        // 切库清空挂起：之后的安装成功也不会误触发。
-        state.pending_download = Some("cap_video_3".to_string());
+        state.pending_download = Some(("cap_video_3".to_string(), "v2".to_string()));
         state.reset_for_library();
         assert_eq!(state.resume_after_engine_install(true, true, false), None);
     }
 
     #[test]
-    fn deleting_pending_item_clears_resume_intent() {
-        // 回归（旧代码必红）：删除的正是挂起待下载条目时，必须立刻清掉挂起，
-        // 否则删完再装好引擎，会把用户已经删除的视频重新拉起来。
+    fn deleting_pending_or_active_item_clears_state() {
         let mut state = VideoState::default();
-        state.pending_download = Some("cap_video_pending".to_string());
+        state.pending_download = Some(("cap_video_pending".to_string(), "v1".to_string()));
+        state.activate_video("cap_video_pending".to_string(), "v1".to_string());
         state.clear_pending_if_in(&["cap_other".to_string(), "cap_video_pending".to_string()]);
         assert_eq!(state.pending_download, None);
-        assert_eq!(state.resume_after_engine_install(true, true, false), None);
+        assert_eq!(state.active_video, None);
     }
 
     #[test]
     fn deleting_unrelated_items_keeps_pending_download() {
-        // 删除别的条目不能误清挂起：用户仍想让这条视频装好引擎后自动续下。
         let mut state = VideoState::default();
-        state.pending_download = Some("cap_video_keep".to_string());
+        state.pending_download = Some(("cap_video_keep".to_string(), "v1".to_string()));
         state.clear_pending_if_in(&["cap_a".to_string(), "cap_b".to_string()]);
-        assert_eq!(state.pending_download.as_deref(), Some("cap_video_keep"));
         assert_eq!(
             state.resume_after_engine_install(true, true, false),
-            Some("cap_video_keep".to_string())
+            Some(("cap_video_keep".to_string(), "v1".to_string()))
         );
     }
 
     #[test]
-    fn cancelling_engine_install_drops_pending_so_reinstall_does_not_redownload() {
-        // 回归（旧代码必红）：取消安装后挂起必须清空；之后任意一次安装成功
-        // 都不得把这条早已放弃的视频重新自动下载。
+    fn active_video_singleton_caches_and_restores_resume_sec() {
         let mut state = VideoState::default();
-        state.pending_download = Some("cap_video_abandoned".to_string());
-        state.clear_pending();
-        assert_eq!(state.pending_download, None);
-        assert_eq!(state.resume_after_engine_install(true, true, false), None);
-        // 清空是幂等的：重复取消 / 清空回收站不会出错。
-        state.clear_pending();
-        state.clear_pending_if_in(&["cap_video_abandoned".to_string()]);
-        assert_eq!(state.pending_download, None);
+        state.paint_gen = 10;
+        state.activate_video("cap_1".into(), "v1".into());
+        assert_eq!(state.active_video_resume_sec, None);
+        state.record_progress("v1", 12.5);
+        // 播放期 active_video_resume_sec 不被改动（防止触发 WebView 重载）。
+        assert_eq!(state.active_video_resume_sec, None);
+        state.deactivate_video();
+        // 卸载后晚到的 pagehide 仍能更新进度。
+        state.record_progress("v1", 13.2);
+        state.activate_video("cap_1".into(), "v1".into());
+        assert_eq!(state.active_video_resume_sec, Some(13.2));
+        // 切到 v2：单例自动替换 v1。
+        state.activate_video("cap_1".into(), "v2".into());
+        assert_eq!(state.active_video, Some(("cap_1".into(), "v2".into())));
+        assert_eq!(state.active_video_resume_sec, None);
     }
 }

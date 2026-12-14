@@ -280,8 +280,9 @@ impl AppView {
         if mode == ReaderViewMode::Snapshot && clip.snapshot.is_none() {
             return;
         }
-        // 网页快照没有页内查找语义：切过去时关闭并清空查找条。
+        // 网页快照没有页内查找与原位视频播放语义：切过去时立即收口并卸载原位视频。
         if mode == ReaderViewMode::Snapshot {
+            self.video.deactivate_video();
             self.close_reader_find_silent(cx);
         }
         let Some(clip) = &mut self.clip_reader else {

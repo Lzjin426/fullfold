@@ -86,6 +86,61 @@ pub(crate) fn download_progress_label(downloaded: u64, total: Option<u64>) -> St
     }
 }
 
+/// 紧凑体积对：单位一致时拼成 `8.4/20.0 MB`，否则 `850.0 KB/2.0 MB`。
+fn compact_bytes_pair(downloaded: u64, total: u64) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = KB * KB;
+    const GB: f64 = MB * KB;
+    let (d, t) = (downloaded as f64, total as f64);
+    if t >= GB && d >= GB {
+        format!("{:.1}/{:.1} GB", d / GB, t / GB)
+    } else if t >= MB && d >= MB {
+        format!("{:.1}/{:.1} MB", d / MB, t / MB)
+    } else if t >= KB && d >= KB {
+        format!("{:.1}/{:.1} KB", d / KB, t / KB)
+    } else if t < KB && d < KB {
+        format!("{d:.0}/{t:.0} B")
+    } else {
+        format!("{}/{}", bytes_label(downloaded), bytes_label(total))
+    }
+}
+
+/// 四阶段 + 实时网速下载文案（原位视频块与剪藏列表共用）：
+/// `解析视频地址…` → `下载中 42% · 8.4/20.0 MB · 6.2 MB/s` → `整理视频…`。
+pub(crate) fn video_download_status_text(
+    phase: &str,
+    cancelling: bool,
+    downloaded: u64,
+    total: Option<u64>,
+    speed_bps: Option<u64>,
+) -> String {
+    if cancelling {
+        return "正在取消…".to_string();
+    }
+    match phase {
+        "resolve" => "解析视频地址…".to_string(),
+        "finalize" | "remux" => "整理视频…".to_string(),
+        "retry" => "重试中…".to_string(),
+        _ => {
+            if downloaded == 0 {
+                return "解析视频地址…".to_string();
+            }
+            let mut text = match total.filter(|value| *value > 0) {
+                Some(total) => format!(
+                    "下载中 {}% · {}",
+                    (downloaded.saturating_mul(100) / total).min(100),
+                    compact_bytes_pair(downloaded, total)
+                ),
+                None => format!("下载中 · {}", bytes_label(downloaded)),
+            };
+            if let Some(speed) = speed_bps.filter(|bps| *bps > 0) {
+                text.push_str(&format!(" · {}/s", bytes_label(speed)));
+            }
+            text
+        }
+    }
+}
+
 /// 下载失败的用户可读文案：中文人话 + 下一步动作，不把 yt-dlp 原始报错直接抛给界面。
 pub fn download_error_text(error: &fullfold_core::video::VideoError) -> String {
     use fullfold_core::video::VideoError as E;

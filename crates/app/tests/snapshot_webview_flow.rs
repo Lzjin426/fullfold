@@ -351,9 +351,13 @@ fn video_mode_visibility_and_player_page() {
     let frame = SnapshotFrame {
         mode_snapshot: false,
         video: Some(VideoPage {
+            video_id: "v0".to_string(),
             file: "original.mp4".to_string(),
             poster: Some("poster.jpg".to_string()),
             title: "示例视频".to_string(),
+            autoplay: true,
+            resume_ms: None,
+            is_gif: false,
         }),
         occluded: false,
         destroy: false,
@@ -366,7 +370,7 @@ fn video_mode_visibility_and_player_page() {
     };
     let job = host.sync(&frame).create.expect("视频模式应请求创建");
     assert!(
-        job.url.ends_with("/cap_v1/__player__"),
+        job.url.contains("/cap_v1/__player__"),
         "视频必须加载播放页：{}",
         job.url
     );
@@ -393,9 +397,13 @@ fn range_parsing_covers_media_requests() {
 #[test]
 fn player_html_escapes_and_encodes() {
     let html = player_html(&VideoPage {
+        video_id: "v1".to_string(),
         file: "files or 目录/视频 1.mp4".to_string(),
         poster: Some("封面.jpg".to_string()),
         title: "<script>alert('x')</script>".to_string(),
+        autoplay: true,
+        resume_ms: Some(12_500),
+        is_gif: false,
     });
     assert!(!html.contains("<script>alert"), "标题必须转义");
     assert!(html.contains("&lt;script&gt;"), "标题必须转义为实体");
@@ -406,6 +414,40 @@ fn player_html_escapes_and_encodes() {
     assert!(html.contains("poster=\"%E5%B0%81%E9%9D%A2.jpg\""));
     assert!(html.contains("<video"), "播放页必须是原生 video 元素");
     assert!(html.contains("controls"), "必须带系统原生控制条");
+    assert!(html.contains("autoplay"), "autoplay=true 必须输出 autoplay 属性");
+    assert!(html.contains("resumeSec=12.500"), "resume_ms 必须注入续播秒数");
+    assert!(html.contains("video-progress"), "播放页必须回传播放进度 IPC");
+}
+
+#[test]
+fn video_progress_ipc_parser_and_occlusion_find_bar() {
+    assert_eq!(
+        parse_video_progress_message(r#"{"type":"video-progress","video_id":"v1","sec":14.25}"#),
+        Some(("v1".to_string(), 14.25))
+    );
+    assert_eq!(
+        parse_video_progress_message(r#"{"type":"video-progress","video_id":"","sec":1.0}"#),
+        None
+    );
+    assert_eq!(
+        parse_video_progress_message(r#"{"type":"video-progress","video_id":"v1","sec":-2.0}"#),
+        None
+    );
+    let mut input = OcclusionInput {
+        space_clips: true,
+        mode_video: true,
+        is_video: true,
+        ..Default::default()
+    };
+    assert!(should_show_webview(&input));
+    input.find_bar = true;
+    assert!(!should_show_webview(&input), "页内查找条打开时必须隐藏原生视频");
+    input.find_bar = false;
+    input.toc_open = true;
+    assert!(!should_show_webview(&input), "目录浮卡展开时必须隐藏原生视频");
+    input.toc_open = false;
+    input.anno_overlay = true;
+    assert!(!should_show_webview(&input), "批注浮层抽屉展开时必须隐藏原生视频");
 }
 
 #[test]

@@ -26,6 +26,8 @@ const STATIC_DISPLAY_THRESHOLD: u32 = 2048;
 const DISPLAY_MAX_EDGE: u32 = 1600;
 /// 远程图片占位图（浅灰卡片）的文件名。
 const REMOTE_PLACEHOLDER: &str = "remote-placeholder.jpg";
+/// 远程图片占位图的固定像素尺寸（与 `ensure_remote_placeholder` 保持一致）。
+pub(crate) const REMOTE_PLACEHOLDER_SIZE: (u32, u32) = (640, 360);
 
 /// 首帧缓存目录：`<库根>/.fullfold/cache/reader-frames`。
 #[cfg(not(target_family = "wasm"))]
@@ -142,10 +144,68 @@ pub(crate) fn collect_remote_image_targets(markdown: &str) -> Vec<String> {
 
 /// 图片文件头部记录的像素尺寸；只读头部，不解码像素。
 #[cfg(not(target_family = "wasm"))]
-fn image_max_edge(source: &Path) -> Option<u32> {
+pub(crate) fn image_dimensions(source: &Path) -> Option<(u32, u32)> {
     let reader = ImageReader::open(source).ok()?.with_guessed_format().ok()?;
     let (width, height) = reader.into_dimensions().ok()?;
+    (width > 0 && height > 0).then_some((width, height))
+}
+
+/// 图片文件头部记录的最大边；只读头部，不解码像素。
+#[cfg(not(target_family = "wasm"))]
+fn image_max_edge(source: &Path) -> Option<u32> {
+    let (width, height) = image_dimensions(source)?;
     Some(width.max(height))
+}
+
+/// 补齐正文 Markdown 中缺失尺寸的图片宽高：
+/// - 本地图片仅读文件头（零像素解码开销）；
+/// - 远程图片占位图统一补 640×360。
+/// 已在 `known` 中记录过的路径直接跳过，避免重复 I/O。
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn probe_missing_image_dimensions(
+    markdown: &str,
+    dir: Option<&Path>,
+    known: &std::collections::HashSet<String>,
+) -> HashMap<String, (u32, u32)> {
+    let mut out = HashMap::new();
+    if let Some(dir) = dir {
+        for dest in collect_local_image_targets(markdown) {
+            if known.contains(&dest) || out.contains_key(&dest) {
+                continue;
+            }
+            let Some(source) = safe_local_image_path(dir, &dest) else {
+                continue;
+            };
+            if !source.is_file() {
+                continue;
+            }
+            if let Some(dims) = image_dimensions(&source) {
+                out.insert(dest, dims);
+            }
+        }
+    }
+    for dest in collect_remote_image_targets(markdown) {
+        if !known.contains(&dest) && !out.contains_key(&dest) {
+            out.insert(dest, REMOTE_PLACEHOLDER_SIZE);
+        }
+    }
+    out
+}
+
+/// 网页演示没有本地磁盘文件，仅对远程占位图返回固定尺寸。
+#[cfg(target_family = "wasm")]
+pub(crate) fn probe_missing_image_dimensions(
+    markdown: &str,
+    _dir: Option<&Path>,
+    known: &std::collections::HashSet<String>,
+) -> HashMap<String, (u32, u32)> {
+    let mut out = HashMap::new();
+    for dest in collect_remote_image_targets(markdown) {
+        if !known.contains(&dest) && !out.contains_key(&dest) {
+            out.insert(dest, REMOTE_PLACEHOLDER_SIZE);
+        }
+    }
+    out
 }
 
 /// 静态图是否需要生成 ≤1600px 的阅读副本。

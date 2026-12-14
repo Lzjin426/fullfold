@@ -100,13 +100,16 @@ impl AppView {
         let Some(clip) = &self.clip_reader else {
             return (base, None);
         };
-        let inline = clip
+        let sizes = crate::reader_images::reserved_sizes_for_item(
+            clip.item.as_ref(),
+            &clip.image_dimensions,
+            content_w,
+        );
+        let has_sizes = !sizes.is_empty();
+        let has_videos = clip
             .item
             .as_ref()
-            .map(|item| item.inline_images.as_slice())
-            .unwrap_or(&[]);
-        let sizes = crate::reader_images::reserved_sizes(inline, content_w);
-        let has_sizes = !sizes.is_empty();
+            .is_some_and(|item| !item.effective_videos().is_empty());
         let resolver = crate::reader_images::ReaderImageResolver::new(
             clip.dir.clone(),
             clip.image_overrides.clone(),
@@ -117,12 +120,13 @@ impl AppView {
             .as_ref()
             .map(|item| item.id.clone())
             .unwrap_or_default();
-        let on_click = reader_image_click_handler(weak, resolver.clone());
+        let on_click = reader_image_click_handler(weak.clone(), resolver.clone());
         // 两个图片插件始终注册（块级居中 + 行内固定版位），保证扩展配置在
-        // 宽度重建前后保持一致；纯居中不依赖列宽，只有版位表需要列宽。
+        // 宽度重建前后保持一致；纯居中也吃列宽用于无尺寸兜底。
         let extensions = base
             .plugin(CenteredImagePlugin::new(
                 sizes.clone(),
+                content_w,
                 resolver.clone(),
                 base_url,
                 Some(on_click.clone()),
@@ -133,12 +137,21 @@ impl AppView {
                 Some(on_click),
             ))
             .plugin(crate::ui::reader_inline_html::InlineHtmlPlugin);
-        let extensions =
-            crate::ui::reader_blocks::register_reader_blocks(extensions, &item_key, resolver)
-                // 版位随内容列宽变化：TextView 只有在 parser_revision 变化时
-                // 才会对同名插件重新解析（否则沿用旧图片版位）。
-                .parser_revision(content_w.to_bits() as u64);
-        let ext_width = if has_sizes { Some(content_w) } else { None };
+        let extensions = crate::ui::reader_blocks::register_reader_blocks(
+            extensions,
+            &item_key,
+            resolver,
+            weak,
+            content_w,
+        )
+        // 版位随内容列宽变化：TextView 只有在 parser_revision 变化时
+        // 才会对同名插件重新解析（否则沿用旧图片/视频版位）。
+        .parser_revision(content_w.to_bits() as u64);
+        let ext_width = if has_sizes || has_videos {
+            Some(content_w)
+        } else {
+            None
+        };
         (extensions, ext_width)
     }
 
@@ -208,11 +221,23 @@ impl AppView {
         let weak = cx.weak_entity();
         let (extensions, ext_width) =
             self.reader_markdown_extensions(self.reader_content_width(), weak);
+        // 旧单槽条目（无 `<video data-ff-id=`）零迁移自动前置 `<video data-ff-id="v0">` 进正文流；
+        // 前缀作为偏移 0 插入记入 IndentMap，原文与划词高亮字节偏移一字不改。
+        let video_prefix = self
+            .clip_reader
+            .as_ref()
+            .and_then(|c| c.item.as_ref())
+            .map(|item| crate::ui::reader_video::legacy_video_prefix(item, &md))
+            .unwrap_or_default();
         // 展示用 Markdown：首行缩进开启时在正文段首插入全角空格，原文一字不改。
-        let (display, indent_map) = IndentMap::build_display(&md, self.settings.reader_indent);
+        let (display, indent_map) = IndentMap::build_display_with_prefix(
+            &md,
+            self.settings.reader_indent,
+            &video_prefix,
+        );
         let tv = cx.new(|cx| TextViewState::markdown(&display, cx));
-        // 目录条目与 TextView 共用同一解析器；滚动时用列表首行块下标反推当前章节。
-        let toc = extract_toc(&md);
+        // 目录条目与 TextView 共用同一展示串与解析器；滚动时用列表首行块下标反推当前章节。
+        let toc = extract_toc(&display);
         if let Some(clip) = &mut self.clip_reader {
             clip.toc = toc;
             clip.toc_current = None;
@@ -222,6 +247,7 @@ impl AppView {
             tv.read(cx).list_state().set_scroll_handler(
                 move |event: &gpui_kit::ListScrollEvent, _window, cx: &mut gpui_kit::App| {
                     let _ = weak.update(cx, |this: &mut AppView, cx| {
+                        let has_active_video = this.video.active_video.is_some();
                         let Some(clip) = &mut this.clip_reader else {
                             return;
                         };
@@ -239,6 +265,9 @@ impl AppView {
                             {
                                 this.dev_dirty = true;
                             }
+                            cx.notify();
+                        } else if has_active_video {
+                            // 活跃视频随滚动条拖拽 / 键盘滚页移动时立即唤醒视口裁决。
                             cx.notify();
                         }
                     });
