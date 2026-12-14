@@ -225,11 +225,20 @@
     resetSizeBtn.addEventListener('click', resetHeroWindowSize);
   }
 
+  let demoFallbackTimer = null;
+
   function startLiveDemo(view) {
     if (!liveDemoFrame || !supportsLiveDemo()) return;
+    clearTimeout(demoFallbackTimer);
     demoState = 'loading';
     syncDemoUi();
     liveDemoFrame.src = buildDemoUrl(view || currentHeroView, true);
+    demoFallbackTimer = setTimeout(() => {
+      if (demoState === 'loading') {
+        demoState = 'static';
+        syncDemoUi();
+      }
+    }, 18000);
   }
 
   reloadLiveDemoForTheme = () => {
@@ -243,9 +252,11 @@
   window.addEventListener('message', e => {
     if (!e || !e.data) return;
     if (e.data.type === 'fullfold-demo-ready' && (demoState === 'loading' || demoState === 'ready')) {
+      clearTimeout(demoFallbackTimer);
       demoState = 'ready';
       syncDemoUi();
     } else if (e.data.type === 'fullfold-demo-error') {
+      clearTimeout(demoFallbackTimer);
       demoState = 'static';
       syncDemoUi();
     }
@@ -283,12 +294,11 @@
     });
   });
 
-  /* 桌面端首帧绘制后静默启动在线试玩，就绪即丝滑淡入 */
+  /* 桌面端零延迟立即启动在线试玩；小屏或不支持 WebGL 时回退静态截图 */
   if (supportsLiveDemo()) {
-    setTimeout(() => {
-      if (demoState === 'idle') startLiveDemo(currentHeroView);
-    }, 260);
+    startLiveDemo(currentHeroView);
   } else {
+    demoState = 'static';
     syncDemoUi();
   }
 
