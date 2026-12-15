@@ -1,4 +1,4 @@
-//! 快照与视频内嵌 WebView 的自定义协议、路径安全解析、播放页生成与 wry 协议应答。
+//! 快照与视频内嵌 WebView 的自定义协议、路径解析与应答。
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
@@ -7,9 +7,7 @@ use std::sync::{Arc, RwLock};
 pub(crate) const CUSTOM_PROTOCOL: &str = "fullfold";
 
 /// 图片地址的本地灯箱协议前缀（JS 归属判定与宿主闸门共用这一份清单）。
-///
-/// Windows 上 WebView2 把自定义协议映射成 `http://fullfold.localhost/…`，
-/// macOS 的 WKWebView 直接用 `fullfold://localhost/…`。
+/// Windows 映射成 `http://fullfold.localhost/…`，macOS 直接用 `fullfold://localhost/…`。
 #[doc(hidden)]
 pub const LOCAL_SRC_PREFIXES: [&str; 3] = [
     "fullfold://localhost/",
@@ -128,6 +126,8 @@ pub struct MountedSnapshot {
     pub item_id: String,
     /// `<item_dir>/files`，所有请求只能落在这个目录之下。
     pub files_root: PathBuf,
+    /// 剪藏来源页地址：注入快照 HTML 用于相对链接补全与按钮兜底。
+    pub source_url: Option<String>,
     /// 视频播放页规格；`None` 表示当前挂载的是文章快照。
     pub video: Option<VideoPage>,
 }
@@ -539,7 +539,6 @@ pub(crate) fn trace(message: impl AsRef<str>) {
     }
 }
 
-/// macOS 与 Windows 共用的 wry 构造与自定义协议文件应答。
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn build_wry_webview(
@@ -603,8 +602,7 @@ pub(super) fn build_wry_webview(
         .with_navigation_handler(navigation)
         .with_new_window_req_handler(new_window);
 
-    // SAFETY: `raw` 由调用方取自当前仍然存活的 GPUI 窗口，且 `window` 只在本函数内使用、
-    // `build_as_child` 同步返回，窗口不会在此期间被销毁。
+    // SAFETY: `raw` 取自当前存活的 GPUI 窗口，`build_as_child` 同步返回。
     let window = unsafe { raw_window_handle::WindowHandle::borrow_raw(raw) };
     let webview = builder
         .build_as_child(&window)
@@ -655,6 +653,9 @@ fn respond(
         trace(format!("req404 {uri}"));
         return plain(404, "not found");
     };
+    if super::links::is_snapshot_html(&path) {
+        return super::links::respond_snapshot_html(&path, current.source_url.as_deref());
+    }
     serve_file(&path, &request)
 }
 

@@ -590,6 +590,23 @@ impl AppView {
                     }
                     continue;
                 }
+                // 快照页链接 / 平台按钮：宿主再次校验协议白名单后交系统默认浏览器。
+                if let Some(open) =
+                    crate::snapshot_webview::parse_open_external_message(&message)
+                {
+                    crate::snapshot_webview::trace(format!("open external {}", open.url));
+                    let alive = this.update(cx, |this, cx| {
+                        this.bg.send(Job::OpenUrl(open.url.clone()));
+                        if open.fallback {
+                            this.show_notice(crate::i18n::t("已在浏览器打开原网页").into());
+                        }
+                        cx.notify();
+                    });
+                    if alive.is_err() {
+                        break;
+                    }
+                    continue;
+                }
                 let Some(src) =
                     crate::snapshot_webview::parse_image_preview_message(&message)
                 else {

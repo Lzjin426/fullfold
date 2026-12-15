@@ -384,7 +384,7 @@ fn export_xml_for(markdown: &str) -> String {
 fn quiet_xml_unwraps_image_links_to_block_images() {
     // 链接包图：`<a>` 不能包住块级 `<img/>`
     let xml = export_xml_for("[![封面](https://cdn.example.com/a.png)](https://example.com/post)\n");
-    assert!(xml.contains("<img src=\"https://cdn.example.com/a.png\"/>"), "{xml}");
+    assert!(xml.contains("<img src=\"https://cdn.example.com/a.png\" align=\"center\"/>"), "{xml}");
     // 包住图片的链接被解包，不产生任何 `<a>` 包裹或交叉标签
     assert!(!xml.contains("https://example.com/post"), "包图链接应被解包：{xml}");
     assert!(!xml.contains("<p><img"), "图片不能嵌在段落里：{xml}");
@@ -401,7 +401,7 @@ fn quiet_xml_reopens_paragraph_after_inline_image() {
     let xml = export_xml_for("段落文字 ![图](https://cdn.example.com/b.png) 收尾\n");
     assert!(xml.contains("<p>段落文字"), "{xml}");
     assert!(xml.contains("</p><img"), "图片前必须先把段落收尾：{xml}");
-    assert!(xml.contains("<img src=\"https://cdn.example.com/b.png\"/>"), "{xml}");
+    assert!(xml.contains("<img src=\"https://cdn.example.com/b.png\" align=\"center\"/>"), "{xml}");
     assert!(
         xml.contains("<p> 收尾</p>") || xml.contains("<p>收尾</p>"),
         "图片后的文字必须重新包进段落：{xml}"
@@ -489,7 +489,7 @@ fn quiet_xml_keeps_inline_tags_nested_legally() {
 #[test]
 fn quiet_xml_breaks_link_around_block_image_legally() {
     let xml = export_xml_for("[前缀 ![图](https://cdn.example.com/a.png) 后缀](https://example.com/d)\n");
-    assert!(xml.contains("<img src=\"https://cdn.example.com/a.png\"/>"), "{xml}");
+    assert!(xml.contains("<img src=\"https://cdn.example.com/a.png\" align=\"center\"/>"), "{xml}");
     assert!(!xml.contains("<p><img"), "{xml}");
     assert!(
         xml.contains("<a href=\"https://example.com/d\">前缀 </a>")
@@ -507,7 +507,7 @@ fn quiet_xml_breaks_link_around_block_image_legally() {
 #[test]
 fn quiet_xml_breaks_style_around_block_image_legally() {
     let xml = export_xml_for("**前 ![图](https://cdn.example.com/b.png) 后**\n");
-    assert!(xml.contains("<img src=\"https://cdn.example.com/b.png\"/>"), "{xml}");
+    assert!(xml.contains("<img src=\"https://cdn.example.com/b.png\" align=\"center\"/>"), "{xml}");
     assert!(xml.contains("<p><strong>前 </strong></p>"), "{xml}");
     assert!(
         xml.contains("<p><strong> 后</strong></p>") || xml.contains("<p><strong>后</strong></p>"),
@@ -515,7 +515,7 @@ fn quiet_xml_breaks_style_around_block_image_legally() {
     );
     // 纯图片包裹不该留下空标签
     let pure = export_xml_for("[**![图](https://cdn.example.com/c.png)**](https://example.com/e)\n");
-    assert!(pure.contains("<img src=\"https://cdn.example.com/c.png\"/>"), "{pure}");
+    assert!(pure.contains("<img src=\"https://cdn.example.com/c.png\" align=\"center\"/>"), "{pure}");
     assert!(!pure.contains("<strong></strong>"), "{pure}");
     assert!(!pure.contains("<em></em>"), "{pure}");
     assert!(!pure.contains("<p></p>"), "{pure}");
@@ -547,7 +547,7 @@ fn quiet_xml_never_opens_paragraph_outside_paragraphs() {
     }
     // 行内图片后面还有文字，也要留在原来的块里
     let xml = export_xml_for("## 前 ![图](https://cdn.example.com/h2.png) 后\n");
-    assert!(xml.contains("<h2>前 <img src=\"https://cdn.example.com/h2.png\"/> 后</h2>"), "{xml}");
+    assert!(xml.contains("<h2>前 <img src=\"https://cdn.example.com/h2.png\" align=\"center\"/> 后</h2>"), "{xml}");
 }
 
 #[test]

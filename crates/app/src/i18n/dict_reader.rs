@@ -1,5 +1,7 @@
 pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("加批注", "Add note"),
+    ("恢复默认宽度", "Reset width to default"),
+    ("已在浏览器打开原网页", "Opened source page in browser"),
     ("收起边注 · {n}", "Collapse notes · {n}"),
     ("展开边注 · {n}", "Expand notes · {n}"),
     ("边注 · {n}", "Notes · {n}"),

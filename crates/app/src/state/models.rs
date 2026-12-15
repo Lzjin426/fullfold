@@ -28,6 +28,8 @@ pub(crate) enum ContextMenuKind {
         source_url: Option<String>,
         bytes: u64,
     },
+    /// 纯净阅读正文图片：恢复默认宽度。
+    ReaderImageWidth { item_id: ItemId, dest: String },
 }
 
 #[derive(Clone)]

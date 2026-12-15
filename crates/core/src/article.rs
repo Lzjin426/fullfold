@@ -1,7 +1,7 @@
 //! 文章正文：纯文本、HTML 清洗、URL 重写与 Quiet DocxXML 导出。
 
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -614,12 +614,81 @@ pub(crate) struct QuietXmlExport {
     pub unplaced: Vec<usize>,
 }
 
+/// Quiet DocxXML 图片标签：图片块一律居中（Quiet 原生 `align="center"`），
+/// 有用户调整过的宽度比例且知道像素尺寸时透传 `width`（px）。
+fn quiet_xml_image_tag(src: &str, width_px: Option<u32>) -> String {
+    let mut out = format!("<img src=\"{}\"", escape_attr(src));
+    if let Some(width) = width_px {
+        out.push_str(&format!(" width=\"{width}\""));
+    }
+    out.push_str(" align=\"center\"/>");
+    out
+}
+
+/// 导出到 Quiet 时按比例换算的图片宽度像素（100% 或尺寸缺失时返回 `None`）。
+pub(crate) fn quiet_image_width_px(natural_w: u32, pct: u8) -> Option<u32> {
+    let pct = crate::config::typography::clamp_image_width_pct_u8(pct);
+    if natural_w == 0 || pct >= crate::config::typography::IMAGE_WIDTH_PCT_MAX {
+        return None;
+    }
+    let base = (natural_w as f32).min(crate::config::typography::QUIET_IMAGE_BASE_WIDTH);
+    Some((base * pct as f32 / 100.0).round().max(1.0) as u32)
+}
+
+fn quiet_image_width_px_for(
+    dest: &str,
+    image_widths: &BTreeMap<String, u8>,
+    image_dims: &HashMap<String, (u32, u32)>,
+) -> Option<u32> {
+    let key = dest.trim();
+    let (w, _) = image_dims.get(key)?;
+    let pct = *image_widths.get(key)?;
+    quiet_image_width_px(*w, pct)
+}
+
+/// Quiet Markdown 单行图片：块级段落由 Quiet 默认居中；带比例时用其原生
+/// `![alt|宽度px](src)` 语法透传宽度。
+fn quiet_markdown_image_block(
+    alt: &str,
+    dest: &str,
+    image_widths: &BTreeMap<String, u8>,
+    image_dims: &HashMap<String, (u32, u32)>,
+) -> String {
+    let clean_alt = sanitize_image_alt(alt);
+    match quiet_image_width_px_for(dest, image_widths, image_dims) {
+        Some(width) => {
+            let base_alt = strip_obsidian_size_suffix(&clean_alt);
+            format!("![{base_alt}|{width}]({dest})")
+        }
+        None => format!("![{clean_alt}]({dest})"),
+    }
+}
+
+fn strip_obsidian_size_suffix(alt: &str) -> &str {
+    let Some((head, size)) = alt.rsplit_once('|') else {
+        return alt;
+    };
+    let width = size.split_once('x').map_or(size, |(w, _)| w);
+    let valid = !width.is_empty()
+        && width.bytes().all(|b| b.is_ascii_digit())
+        && size
+            .split_once('x')
+            .is_none_or(|(_, h)| !h.is_empty() && h.bytes().all(|b| b.is_ascii_digit()));
+    if valid {
+        head.trim_end()
+    } else {
+        alt
+    }
+}
+
 /// 带「未原位」报告的 XML 导出；旧调用方仍用上面的二元组包装。
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn quiet_export_report(
     item_dir: &Path,
     title: &str,
     markdown: &str,
+    image_widths: &BTreeMap<String, u8>,
+    image_dims: &HashMap<String, (u32, u32)>,
     source_url: Option<&str>,
     author: Option<&str>,
     published_at: Option<&str>,
@@ -746,7 +815,10 @@ pub(crate) fn quiet_export_report(
     if let Some(cover) = cover {
         if !referenced.contains(cover) {
             if let Some(name) = asset_map.get(&cover.replace('\\', "/")) {
-                out.push_str(&format!("<img src=\".assets/{}\"/>", escape_attr(name)));
+                out.push_str(&quiet_xml_image_tag(
+                    &format!(".assets/{name}"),
+                    quiet_image_width_px_for(cover, image_widths, image_dims),
+                ));
             }
         }
     }
@@ -987,7 +1059,10 @@ pub(crate) fn quiet_export_report(
                 close_hl_span(&mut out, &mut hl_state);
                 in_image = true;
                 let src = image_src(&dest_url, &asset_map);
-                let img = format!("<img src=\"{}\"/>", escape_attr(&src));
+                let img = quiet_xml_image_tag(
+                    &src,
+                    quiet_image_width_px_for(dest_url.trim(), image_widths, image_dims),
+                );
                 // 图片一律作块级元素：先逆序关掉已打开的行内标签，再关段落，
                 // 绝不产生 `<p><a><strong>…</p><img/></a></strong>` 这种交叉标签。
                 suspend_inline(&mut out, &mut inline, &mut hl_state);
@@ -1422,6 +1497,8 @@ pub(crate) fn quiet_markdown_article(
     item_dir: &Path,
     title: &str,
     markdown: &str,
+    image_widths: &BTreeMap<String, u8>,
+    image_dims: &HashMap<String, (u32, u32)>,
     source_url: Option<&str>,
     author: Option<&str>,
     published_at: Option<&str>,
@@ -1533,9 +1610,23 @@ pub(crate) fn quiet_markdown_article(
     }
 
 
+    let mut rewritten_widths: BTreeMap<String, u8> = image_widths.clone();
+    let mut rewritten_dims: HashMap<String, (u32, u32)> = image_dims.clone();
+    for (rel, abs) in &mapping {
+        if let Some(pct) = image_widths.get(rel) {
+            rewritten_widths.insert(abs.clone(), *pct);
+        }
+        if let Some(&dims) = image_dims.get(rel) {
+            rewritten_dims.insert(abs.clone(), dims);
+        }
+    }
     let cleaned = {
         let rewritten = rewrite_markdown_urls(markdown, &mapping);
-        let normalized = normalize_markdown_images_for_quiet(&rewritten);
+        let normalized = normalize_markdown_images_for_quiet_with_widths(
+            &rewritten,
+            &rewritten_widths,
+            &rewritten_dims,
+        );
         quiet_md::prepare_quiet_markdown(&normalized)
     };
     let body_empty = cleaned.trim().is_empty();
@@ -1543,7 +1634,12 @@ pub(crate) fn quiet_markdown_article(
     let cover_block = match cover {
         Some(cover) if !referenced.contains(cover) => mapping
             .get(&cover.replace('\\', "/"))
-            .map(|local| format!("![{}]({})\n\n", sanitize_image_alt(title), local)),
+            .map(|local| {
+                format!(
+                    "{}\n\n",
+                    quiet_markdown_image_block(title, local, &rewritten_widths, &rewritten_dims)
+                )
+            }),
         _ => None,
     };
     if let Some(block) = &cover_block {
@@ -1656,6 +1752,16 @@ pub(crate) fn quiet_markdown_image(
 /// - 与文字同行或位于列表项里的图片提升为独立块级图片（避免 Quiet 把它当纯文本）；
 /// - 去掉图片目标外层的 `<...>` 和可选标题，保留代码块与行内代码不变。
 pub(crate) fn normalize_markdown_images_for_quiet(markdown: &str) -> String {
+    normalize_markdown_images_for_quiet_with_widths(markdown, &BTreeMap::new(), &HashMap::new())
+}
+
+/// 同 [`normalize_markdown_images_for_quiet`]，并给带缩放比例的图片补 Quiet
+/// 原生 `![alt|宽度px](src)` 宽度后缀；`widths` / `dims` 的键与图片目标一致。
+pub(crate) fn normalize_markdown_images_for_quiet_with_widths(
+    markdown: &str,
+    image_widths: &BTreeMap<String, u8>,
+    image_dims: &HashMap<String, (u32, u32)>,
+) -> String {
     let mut blocks: Vec<String> = Vec::new();
     let mut fence: Option<(char, usize)> = None;
 
@@ -1702,8 +1808,8 @@ pub(crate) fn normalize_markdown_images_for_quiet(markdown: &str) -> String {
                     push_separated_block(&mut blocks, piece);
                 }
                 LineSegment::Image { alt, dest } => {
-                    let clean_alt = sanitize_image_alt(&alt);
-                    push_separated_block(&mut blocks, &format!("![{clean_alt}]({dest})"));
+                    let block = quiet_markdown_image_block(&alt, &dest, image_widths, image_dims);
+                    push_separated_block(&mut blocks, &block);
                 }
             }
         }
@@ -2119,6 +2225,115 @@ mod tests {
         assert_eq!(cover, "cover.png");
         assert_ne!(inline, cover);
         assert!(inline.ends_with("-cover.png"), "{inline}");
+    }
+
+    #[test]
+    fn quiet_image_width_px_uses_reader_column_as_100_percent_base() {
+        assert_eq!(quiet_image_width_px(1600, 60), Some(444));
+        assert_eq!(quiet_image_width_px(320, 50), Some(160));
+        assert_eq!(quiet_image_width_px(1600, 100), None, "100% 不写 width 属性");
+        assert_eq!(quiet_image_width_px(1600, 10), Some(185), "低于 25% 要夹紧");
+        assert_eq!(quiet_image_width_px(0, 60), None);
+        assert_eq!(quiet_image_width_px(1600, 200), None);
+    }
+
+    #[test]
+    fn quiet_export_centers_images_and_passes_adjusted_width() {
+        let tmp = tempfile::tempdir().unwrap();
+        let item_dir = tmp.path();
+        let inline = item_dir.join("files").join("inline");
+        std::fs::create_dir_all(&inline).unwrap();
+        std::fs::write(inline.join("a.png"), b"png").unwrap();
+        let markdown = "正文\n\n![图](files/inline/a.png)\n";
+        let widths = BTreeMap::from([("files/inline/a.png".to_string(), 60u8)]);
+        let dims = HashMap::from([("files/inline/a.png".to_string(), (1600u32, 900u32))]);
+        let report = quiet_export_report(
+            item_dir,
+            "标题",
+            markdown,
+            &widths,
+            &dims,
+            None,
+            None,
+            None,
+            &[],
+            None,
+            "",
+            None,
+            &[],
+            None,
+        );
+        assert!(
+            report
+                .xml
+                .contains("<img src=\".assets/a.png\" width=\"444\" align=\"center\"/>"),
+            "{}",
+            report.xml
+        );
+        let (md, _) = quiet_markdown_article(
+            item_dir,
+            "标题",
+            markdown,
+            &widths,
+            &dims,
+            None,
+            None,
+            None,
+            &[],
+            None,
+            None,
+            None,
+            "",
+            &[],
+            false,
+        );
+        assert!(md.contains("![图|444]("), "Markdown 宽度透传：{md}");
+        assert!(md.contains("files/inline/a.png"), "{md}");
+
+        // 未调整宽度的图片：XML 仍然显式居中，Markdown 不带宽度后缀。
+        let empty = BTreeMap::new();
+        let report = quiet_export_report(
+            item_dir,
+            "标题",
+            markdown,
+            &empty,
+            &dims,
+            None,
+            None,
+            None,
+            &[],
+            None,
+            "",
+            None,
+            &[],
+            None,
+        );
+        assert!(
+            report
+                .xml
+                .contains("<img src=\".assets/a.png\" align=\"center\"/>"),
+            "{}",
+            report.xml
+        );
+        let (md, _) = quiet_markdown_article(
+            item_dir,
+            "标题",
+            markdown,
+            &empty,
+            &dims,
+            None,
+            None,
+            None,
+            &[],
+            None,
+            None,
+            None,
+            "",
+            &[],
+            false,
+        );
+        assert!(md.contains("![图]("), "{md}");
+        assert!(!md.contains("![图|"), "{md}");
     }
 
     #[test]

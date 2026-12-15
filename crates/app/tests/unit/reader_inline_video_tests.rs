@@ -53,6 +53,7 @@ fn base_article(id: &str, title: &str, url: Option<&str>) -> Item {
         videos: Vec::new(),
         cover: None,
         inline_images: Vec::new(),
+            image_widths: Default::default(),
         site_icon: None,
         render: None,
         read: false,

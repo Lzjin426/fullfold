@@ -294,6 +294,9 @@ impl Render for AppView {
             .text_color(self.palette.text)
             .text_size(px(13.))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                if this.update_image_width_drag(ev.position.x.as_f32(), cx) {
+                    return;
+                }
                 let Some(drag) = this.chrome.pane_drag else {
                     return;
                 };
@@ -318,6 +321,9 @@ impl Render for AppView {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, ev: &MouseUpEvent, _, cx| {
+                    if this.finish_image_width_drag(cx) {
+                        return;
+                    }
                     if this.chrome.pane_drag.take().is_some() {
                         this.save_preferences();
                         cx.notify();

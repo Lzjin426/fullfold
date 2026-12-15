@@ -222,6 +222,20 @@ impl Backend for FakeBackend {
                 Some(trimmed.to_string())
             };
         }
+        if let Some(widths) = &patch.image_widths {
+            item.image_widths = widths
+                .iter()
+                .map(|(dest, pct)| {
+                    (
+                        dest.trim().to_string(),
+                        fullfold_core::config::typography::clamp_image_width_pct_u8(*pct),
+                    )
+                })
+                .filter(|(dest, pct)| {
+                    !dest.is_empty() && *pct < fullfold_core::config::typography::IMAGE_WIDTH_PCT_MAX
+                })
+                .collect();
+        }
         if patch.clear_failed_images {
             item.failed_images.clear();
             item.failed_images_dismissed = true;

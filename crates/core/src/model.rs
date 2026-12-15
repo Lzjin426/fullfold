@@ -82,6 +82,9 @@ pub(crate) struct ItemJson {
     /// 文章内联图片的本地路径与像素尺寸；旧条目没有该字段时按空表读取。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inline_images: Vec<ItemInlineImage>,
+    /// 正文图片宽度比例（%）；旧条目缺省为空表。
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub image_widths: std::collections::BTreeMap<String, u8>,
     /// 站点图标相对路径（如 `files/site-icon.png`）；采集失败或旧条目为 `None`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub site_icon: Option<String>,
@@ -329,6 +332,14 @@ impl ItemJson {
             videos: self.videos.clone(),
             cover: self.cover.clone(),
             inline_images: self.inline_images.iter().map(ItemInlineImage::to_api).collect(),
+            image_widths: self
+                .image_widths
+                .iter()
+                .filter_map(|(dest, pct)| {
+                    let pct = crate::config::typography::clamp_image_width_pct_u8(*pct);
+                    (pct < crate::config::typography::IMAGE_WIDTH_PCT_MAX).then(|| (dest.clone(), pct))
+                })
+                .collect(),
             site_icon: self.site_icon.clone(),
             render: self.render.clone(),
             read: self.read,

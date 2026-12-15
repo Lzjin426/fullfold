@@ -384,6 +384,7 @@ fn build(manifest: &Manifest, base: &str, now: i64) -> DemoData {
             videos: Vec::new(),
             cover: seed.cover.clone(),
             inline_images,
+            image_widths: Default::default(),
             site_icon: None,
             render: None,
             read: seed.read,

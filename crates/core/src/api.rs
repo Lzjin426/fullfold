@@ -485,6 +485,9 @@ pub struct Item {
     pub cover: Option<String>,
     /// 文章内联图片的本地路径与像素尺寸，供阅读器预留版位。
     pub inline_images: Vec<InlineImage>,
+    /// 正文图片宽度比例（%）：键为正文图片目标（与 `inline_images.path` 一致），
+    /// 值为 25–100；缺省空表表示全部 100% 适配宽度。
+    pub image_widths: std::collections::BTreeMap<String, u8>,
     /// 站点图标相对路径，例如 `files/site-icon.png`；旧条目或采集失败为 `None`。
     pub site_icon: Option<String>,
     /// 派生显示图相对路径，例如 `files/render.png`；SVG/TIFF/BMP/ICO 入库时生成。
@@ -1073,6 +1076,8 @@ pub struct Patch {
     pub read_progress: Option<f32>,
     /// 整体替换划词高亮列表。
     pub highlights: Option<Vec<Highlight>>,
+    /// 整体替换正文图片宽度比例表；空表即全部恢复默认 100%。
+    pub image_widths: Option<std::collections::BTreeMap<String, u8>>,
     /// 清空失败外链图片记录，并持久记住用户已关闭提示（写入 `item.json`）。
     pub clear_failed_images: bool,
 }

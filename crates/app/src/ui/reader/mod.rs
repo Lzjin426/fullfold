@@ -281,6 +281,10 @@ pub(crate) struct ClipReaderState {
     pub image_overrides: HashMap<String, PathBuf>,
     /// 正文图片缺失尺寸的文件头探测兜底（本地图片真实像素 + 远程占位图 640×360）。
     pub image_dimensions: HashMap<String, (u32, u32)>,
+    /// 正在拖拽调宽的正文图片（根层鼠标事件驱动、即时预览）。
+    pub image_width_drag: Option<ImageWidthDrag>,
+    /// 调宽松手后的百分比轻提示（短暂淡出）。
+    pub image_width_hint: Option<ImageWidthHint>,
     /// 当前文章的正文 Markdown 扩展（公式 + 图片版位），随 TextView 一起重建。
     pub tv_extensions: Option<MarkdownExtensions>,
     /// 版位扩展固化的内容列宽；None 表示当前文章没有可预留版位的图片。
@@ -417,6 +421,8 @@ impl ClipReaderState {
             hl_sync_pending: false,
             image_overrides: HashMap::new(),
             image_dimensions: HashMap::new(),
+            image_width_drag: None,
+            image_width_hint: None,
             tv_extensions: None,
             ext_width: None,
             width_rebuild_gen: 0,
@@ -444,6 +450,8 @@ impl ClipReaderState {
         self.peek_hl_id = None;
         self.hovered_hl_id = None;
         self.hover_gen = self.hover_gen.wrapping_add(1);
+        self.image_width_drag = None;
+        self.image_width_hint = None;
     }
 
     /// item 数据（高亮/标签等）写回的目标 ID：一律取正在展示的条目。
@@ -460,9 +468,14 @@ use logic::*;
 mod find;
 use find::*;
 pub(crate) use logic::{
-    image_caption, is_generic_image_alt, is_reader_top_tip_key, preferred_reader_image,
-    resolve_reader_font, should_hide_duplicate_title, strip_render_indent, CenteredImagePlugin,
-    IndentMap, CENTER_IMAGE_NAME, READER_FONT_PRESETS,
+    is_reader_top_tip_key, preferred_reader_image, resolve_reader_font,
+    should_hide_duplicate_title, strip_render_indent, IndentMap, READER_FONT_PRESETS,
+};
+mod image_resize;
+use image_resize::{ImageWidthDrag, ImageWidthHint};
+pub(crate) use image_resize::{
+    centered_image_data, image_caption, is_generic_image_alt, CenteredImagePlugin,
+    CENTER_IMAGE_NAME,
 };
 
 /// 行内代码芯片的内边距/圆角/底色：沿用 palette 的 hover 底与 RADIUS_CHIP，

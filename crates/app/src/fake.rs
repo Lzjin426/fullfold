@@ -311,6 +311,7 @@ impl FakeBackend {
                 videos: Vec::new(),
                 cover: None,
                 inline_images: Vec::new(),
+            image_widths: Default::default(),
                 // 约三分之一素材带站点图标，用于界面两态演示；图标指向仓库内的占位资源。
                 site_icon: rng
                     .chance(35)
@@ -382,6 +383,7 @@ impl FakeBackend {
                 videos: Vec::new(),
                 cover: None,
                 inline_images: Vec::new(),
+            image_widths: Default::default(),
                 site_icon: None,
                 render: None,
                 read: false,

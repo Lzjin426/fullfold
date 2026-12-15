@@ -68,6 +68,16 @@ impl AppView {
         ) {
             active = true;
         }
+        // 正文图片宽度松手后百分比轻提示淡出：到期回收，未到期维持帧回路。
+        if let Some(clip) = &mut self.clip_reader {
+            if let Some(hint) = &clip.image_width_hint {
+                if now >= hint.until {
+                    clip.image_width_hint = None;
+                } else {
+                    active = true;
+                }
+            }
+        }
 
         // 搜索输入去抖（~160ms）：连续击键只在停顿时发一次查询。
         if let Some(at) = self.navigation.search_debounce_at {

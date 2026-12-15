@@ -422,6 +422,7 @@ impl Fullfold {
             videos,
             cover,
             inline_images: Vec::new(),
+            image_widths: std::collections::BTreeMap::new(),
             site_icon: None,
             render: None,
             read: false,

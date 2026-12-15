@@ -840,10 +840,13 @@ impl Backend for Fullfold {
         }
         let markdown_path = located.dir.join("files").join("content.md");
         let markdown = fs::read_to_string(&markdown_path)?;
+        let (image_widths, image_dims) = quiet_image_export_meta(&item);
         let report = article::quiet_export_report(
             &located.dir,
             &item.title,
             &markdown,
+            &image_widths,
+            &image_dims,
             item.source_url.as_deref(),
             item.author.as_deref(),
             item.published_at.as_deref(),
@@ -881,10 +884,13 @@ impl Backend for Fullfold {
         } else {
             &empty
         };
+        let (image_widths, image_dims) = quiet_image_export_meta(&item);
         let report = article::quiet_export_report(
             &located.dir,
             &item.title,
             &markdown,
+            &image_widths,
+            &image_dims,
             item.source_url.as_deref(),
             item.author.as_deref(),
             item.published_at.as_deref(),
@@ -914,10 +920,13 @@ impl Backend for Fullfold {
         let (markdown, assets) = if item.kind == ItemKind::Article {
             let markdown_path = located.dir.join("files").join("content.md");
             let markdown = fs::read_to_string(&markdown_path)?;
+            let (image_widths, image_dims) = quiet_image_export_meta(&item);
             article::quiet_markdown_article(
                 &located.dir,
                 &item.title,
                 &markdown,
+                &image_widths,
+                &image_dims,
                 item.source_url.as_deref(),
                 item.author.as_deref(),
                 item.published_at.as_deref(),
@@ -1665,6 +1674,7 @@ impl Fullfold {
             videos: Vec::new(),
             cover: None,
             inline_images: Vec::new(),
+            image_widths: std::collections::BTreeMap::new(),
             site_icon: None,
             render: render_png.as_ref().map(|_| "files/render.png".to_string()),
             read: true,
@@ -1836,6 +1846,7 @@ impl Fullfold {
             videos: Vec::new(),
             cover: None,
             inline_images: Vec::new(),
+            image_widths: std::collections::BTreeMap::new(),
             site_icon: None,
             render: downloaded.render.as_ref().map(|_| "files/render.png".to_string()),
             read: false,
@@ -2528,6 +2539,7 @@ impl Fullfold {
                 videos: prepared.videos,
                 cover: cover_rel,
                 inline_images,
+                image_widths: std::collections::BTreeMap::new(),
                 site_icon,
                 render: None,
                 read: false,
@@ -3014,11 +3026,55 @@ fn apply_patch(item: &mut ItemJson, patch: &Patch, library: &LibraryJson) -> Res
     if let Some(highlights) = &patch.highlights {
         item.highlights = highlights.clone();
     }
+    if let Some(widths) = &patch.image_widths {
+        item.image_widths = widths
+            .iter()
+            .map(|(dest, pct)| {
+                (
+                    dest.trim().to_string(),
+                    crate::config::typography::clamp_image_width_pct_u8(*pct),
+                )
+            })
+            .filter(|(dest, pct)| {
+                !dest.is_empty() && *pct < crate::config::typography::IMAGE_WIDTH_PCT_MAX
+            })
+            .collect();
+    }
     if patch.clear_failed_images {
         item.failed_images.clear();
         item.failed_images_dismissed = true;
     }
     Ok(())
+}
+
+/// 导出 Quiet 时使用的图片宽度比例与像素尺寸表：正文内联图 + 封面兜底。
+fn quiet_image_export_meta(
+    item: &crate::model::ItemJson,
+) -> (
+    std::collections::BTreeMap<String, u8>,
+    std::collections::HashMap<String, (u32, u32)>,
+) {
+    let mut dims = std::collections::HashMap::new();
+    for img in &item.inline_images {
+        let key = img.path.trim();
+        if !key.is_empty() {
+            dims.entry(key.to_string()).or_insert((img.width, img.height));
+        }
+    }
+    if let Some(cover) = item.cover.as_deref().map(str::trim).filter(|c| !c.is_empty())
+        && item.width > 0
+        && item.height > 0
+    {
+        dims.entry(cover.replace('\\', "/"))
+            .or_insert((item.width, item.height));
+    }
+    let widths = item
+        .image_widths
+        .iter()
+        .filter(|(dest, _)| !dest.trim().is_empty())
+        .map(|(dest, pct)| (dest.trim().to_string(), *pct))
+        .collect();
+    (widths, dims)
 }
 
 fn format_ext(format: ImageFormat) -> Option<&'static str> {

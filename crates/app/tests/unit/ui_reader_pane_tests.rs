@@ -70,6 +70,7 @@ fn bare_item(id: &str) -> Item {
         videos: Vec::new(),
         cover: None,
         inline_images: Vec::new(),
+            image_widths: Default::default(),
         site_icon: None,
         render: None,
         read: false,

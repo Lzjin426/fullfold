@@ -39,6 +39,35 @@ pub const SETTINGS_LINE_HEIGHT_PRESETS: [u32; 3] = [155, 175, 195];
 /// 阅读器排版弹层三档行距预设。
 pub const READER_LINE_HEIGHT_PRESETS: [(u32, &str); 3] = [(155, "紧凑"), (175, "舒适"), (195, "宽松")];
 
+/// 正文图片宽度比例下限（%，相对 100% 适配宽度）。
+pub const IMAGE_WIDTH_PCT_MIN: u8 = 25;
+/// 正文图片宽度比例上限（%，即默认适配宽度）。
+pub const IMAGE_WIDTH_PCT_MAX: u8 = 100;
+/// 导出 Quiet 时换算图片缩放宽度所用的参考正文列宽（px）。
+pub const QUIET_IMAGE_BASE_WIDTH: f32 = 740.0;
+
+/// 钳制正文图片宽度比例（%）；非法值回落到默认 100。
+pub const fn clamp_image_width_pct(value: i32) -> u8 {
+    if value < IMAGE_WIDTH_PCT_MIN as i32 {
+        IMAGE_WIDTH_PCT_MIN
+    } else if value > IMAGE_WIDTH_PCT_MAX as i32 {
+        IMAGE_WIDTH_PCT_MAX
+    } else {
+        value as u8
+    }
+}
+
+/// 钳制 u8 宽度比例到合法区间。
+pub const fn clamp_image_width_pct_u8(value: u8) -> u8 {
+    if value < IMAGE_WIDTH_PCT_MIN {
+        IMAGE_WIDTH_PCT_MIN
+    } else if value > IMAGE_WIDTH_PCT_MAX {
+        IMAGE_WIDTH_PCT_MAX
+    } else {
+        value
+    }
+}
+
 /// 阅读区默认版宽档位。
 pub const READER_WIDTH_DEFAULT: &str = "medium";
 /// 阅读区合法版宽档位。

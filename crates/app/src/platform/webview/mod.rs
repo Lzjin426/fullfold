@@ -9,6 +9,7 @@
 pub(crate) mod annotations_js;
 mod annotations_js_script;
 pub(crate) mod freeze;
+mod links;
 pub(crate) mod protocol;
 pub(crate) mod video_player;
 
@@ -61,6 +62,11 @@ pub(crate) use protocol::{load_url, trace, video_load_url, video_page_for};
 #[allow(unused_imports)]
 pub use video_player::{
     parse_video_ipc_message, VideoIpcEvent, VideoPlayerMode, VideoPlayerOptions,
+};
+pub use links::{
+    inject_snapshot_bridge_html, parse_open_external_message, resolve_snapshot_url,
+    safe_snapshot_external, snapshot_button_action, snapshot_link_action, snapshot_links_js,
+    SnapshotOpenAction, SnapshotOpenMessage,
 };
 
 use freeze::physical_rect;
@@ -132,6 +138,7 @@ pub struct SnapshotFrame {
     pub destroy: bool,
     pub item_id: String,
     pub files_root: PathBuf,
+    pub source_url: Option<String>,
     pub origin: (f64, f64),
     pub size: (f64, f64),
     pub scale: f32,
@@ -147,6 +154,7 @@ impl Default for SnapshotFrame {
             destroy: true,
             item_id: String::new(),
             files_root: PathBuf::new(),
+            source_url: None,
             origin: (0.0, 0.0),
             size: (0.0, 0.0),
             scale: 1.0,
@@ -186,6 +194,7 @@ pub struct SnapshotHost {
     live: Option<active::Live>,
     state: SnapshotState,
     mounted_item: Option<String>,
+    mounted_source_url: Option<String>,
     mounted_video: Option<VideoPage>,
     applied: AppliedState,
     freeze: FreezeController,
@@ -222,6 +231,7 @@ impl SnapshotHost {
             live: None,
             state: SnapshotState::Idle,
             mounted_item: None,
+            mounted_source_url: None,
             mounted_video: None,
             applied: AppliedState::default(),
             freeze: FreezeController::default(),
@@ -348,6 +358,7 @@ impl SnapshotHost {
         let mount = MountedSnapshot {
             item_id: frame.item_id.clone(),
             files_root: frame.files_root.clone(),
+            source_url: frame.source_url.clone(),
             video: frame.video.clone(),
         };
         let url = match frame.video.as_ref() {
@@ -362,6 +373,7 @@ impl SnapshotHost {
         let mode_changed = video_mode && self.applied_video_mode != cur_mode;
         let item_changed = self.mounted_item.as_deref() != Some(frame.item_id.as_str())
             || self.mounted_video.as_ref() != frame.video.as_ref()
+            || self.mounted_source_url != frame.source_url
             || mode_changed;
         if item_changed {
             self.freeze.clear();
@@ -378,6 +390,7 @@ impl SnapshotHost {
             }
         }
         self.mounted_item = Some(frame.item_id.clone());
+        self.mounted_source_url = frame.source_url.clone();
         self.mounted_video = frame.video.clone();
 
         let rect = (
@@ -601,6 +614,7 @@ impl SnapshotHost {
         self.create_gen += 1;
         self.state = SnapshotState::Idle;
         self.mounted_item = None;
+        self.mounted_source_url = None;
         self.mounted_video = None;
         self.applied.reset();
         self.freeze.clear();

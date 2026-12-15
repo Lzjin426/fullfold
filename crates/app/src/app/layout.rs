@@ -563,6 +563,7 @@ impl AppView {
             // 新 item_id 配旧 files_root。
             item_id: item.as_ref().map(|i| i.id.clone()).unwrap_or_default(),
             files_root: background,
+            source_url: item.as_ref().and_then(|i| i.source_url.clone()),
             origin: (x as f64, y as f64),
             size: (w as f64, h as f64),
             scale: if scale > 0.0 { scale } else { 1.0 },

@@ -17,6 +17,7 @@ fn mount() -> (tempfile::TempDir, MountedSnapshot) {
     let mount = MountedSnapshot {
         item_id: "cap_123".to_string(),
         files_root: files,
+        source_url: Some("https://example.com/post".to_string()),
         video: None,
     };
     (dir, mount)
@@ -83,6 +84,7 @@ fn serves_libraries_whose_path_has_spaces() {
     let mount = MountedSnapshot {
         item_id: "cap_space_9".to_string(),
         files_root: files.clone(),
+        source_url: None,
         video: None,
     };
     let html = resolve_request(&mount, "fullfold://localhost/cap_space_9/snapshot.html")
@@ -362,6 +364,7 @@ fn video_mode_visibility_and_player_page() {
         destroy: false,
         item_id: "cap_v1".to_string(),
         files_root: PathBuf::from("C:/tmp/files"),
+        source_url: None,
         origin: (0.0, 0.0),
         size: (640.0, 360.0),
         scale: 1.0,
@@ -488,6 +491,7 @@ fn frame_snapshot(item: &str) -> SnapshotFrame {
         destroy: false,
         item_id: item.to_string(),
         files_root: PathBuf::from("C:/tmp/files"),
+        source_url: Some("https://example.com/post".to_string()),
         origin: (0.0, 0.0),
         size: (640.0, 480.0),
         scale: 1.0,
@@ -600,6 +604,7 @@ fn host_never_creates_before_measuring() {
         destroy: false,
         item_id: "cap_1".to_string(),
         files_root: PathBuf::from("C:/tmp/files"),
+        source_url: None,
         origin: (0.0, 0.0),
         size: (0.0, 0.0),
         scale: 1.0,

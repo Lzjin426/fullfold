@@ -130,13 +130,16 @@ impl AppView {
         // 两个图片插件始终注册（块级居中 + 行内固定版位），保证扩展配置在
         // 宽度重建前后保持一致；纯居中也吃列宽用于无尺寸兜底。
         let extensions = base
-            .plugin(CenteredImagePlugin::new(
-                sizes.clone(),
-                content_w,
-                resolver.clone(),
-                base_url,
-                Some(on_click.clone()),
-            ))
+            .plugin(
+                CenteredImagePlugin::new(
+                    sizes.clone(),
+                    content_w,
+                    resolver.clone(),
+                    base_url,
+                    Some(on_click.clone()),
+                )
+                .with_weak(weak.clone()),
+            )
             .plugin(crate::reader_images::SizedImagePlugin::new(
                 sizes,
                 resolver.clone(),

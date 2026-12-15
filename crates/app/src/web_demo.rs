@@ -638,7 +638,7 @@ fn build_image_items(now: i64) -> Vec<Item> {
             video_file: None,
             videos: Vec::new(),
             cover: None,
-            inline_images: Vec::new(),
+            image_widths: Default::default(), inline_images: Vec::new(),
             site_icon: None,
             render: None,
             read: true,
@@ -722,7 +722,7 @@ fn build_article_items(now: i64, base: &str, markdown: &mut HashMap<ItemId, Stri
                 videos: Vec::new(),
                 cover: Some(format!("{PREFIX}showcase/{cover_name}")),
                 // 外链图片未本地化的提示对演示没有意义，直接标记为已关闭。
-                inline_images,
+                image_widths: Default::default(), inline_images,
                 site_icon: None,
                 render: None,
                 read: i != 0,

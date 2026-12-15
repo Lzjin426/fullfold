@@ -846,6 +846,55 @@ fn legacy_item_json_without_inline_images_stays_readable() {
     );
 }
 
+#[test]
+fn legacy_item_json_without_image_widths_stays_readable_and_patch_persists() {
+    let server = spawn_http_server();
+    let tmp = tempfile::tempdir().unwrap();
+    let library = tmp.path().join("library");
+    let backend = Fullfold::open(&library).unwrap();
+    let report = backend
+        .save_capture(&article_payload(&server), &mut |_| {})
+        .unwrap();
+    let id = report.items[0].clone();
+    let dir = dir_of(&library, &id);
+
+    // 旧文章条目的 item.json 没有 image_widths：读取为空表，全部图片默认 100%。
+    let mut json = read_json(&dir);
+    json.as_object_mut().unwrap().remove("image_widths");
+    fs::write(dir.join("item.json"), serde_json::to_vec_pretty(&json).unwrap()).unwrap();
+    let legacy = Fullfold::open(&library).unwrap().item(&id).unwrap();
+    assert!(legacy.image_widths.is_empty(), "缺少 image_widths 的旧文章必须兼容为空表");
+
+    // 调宽后写回：脏值夹紧到 25–100，100% 不落库；重启后精确保持。
+    let widths = std::collections::BTreeMap::from([
+        ("files/inline/a.png".to_string(), 62u8),
+        ("files/inline/b.png".to_string(), 100u8),
+        ("files/inline/c.png".to_string(), 5u8),
+        ("files/inline/d.png".to_string(), 240u8),
+    ]);
+    let backend = Fullfold::open(&library).unwrap();
+    let updated = backend
+        .patch(
+            &id,
+            &Patch {
+                image_widths: Some(widths),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(updated.image_widths.get("files/inline/a.png"), Some(&62));
+    assert_eq!(updated.image_widths.get("files/inline/b.png"), None, "100% 不落库");
+    assert_eq!(updated.image_widths.get("files/inline/c.png"), Some(&25));
+    assert!(!updated.image_widths.contains_key("files/inline/d.png"), "夹紧到 100% 后不落库");
+
+    drop(backend);
+    let reopened = Fullfold::open(&library).unwrap().item(&id).unwrap();
+    assert_eq!(reopened.image_widths.get("files/inline/a.png"), Some(&62));
+    let json = read_json(&dir);
+    assert_eq!(json["image_widths"]["files/inline/a.png"], serde_json::json!(62));
+    assert!(json["image_widths"].get("files/inline/b.png").is_none());
+}
+
 fn to_base64(bytes: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);

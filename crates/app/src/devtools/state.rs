@@ -13,6 +13,7 @@ fn context_menu_name(menu: &ContextMenu) -> &'static str {
         ContextMenuKind::QuietImage { .. } => "quiet-image",
         ContextMenuKind::QuietBatch { .. } => "quiet-batch",
         ContextMenuKind::InlineVideo { .. } => "inline-video",
+        ContextMenuKind::ReaderImageWidth { .. } => "reader-image-width",
     }
 }
 

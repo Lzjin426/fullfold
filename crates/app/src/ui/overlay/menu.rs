@@ -222,6 +222,26 @@ impl AppView {
                     );
                 }
             }
+            ContextMenuKind::ReaderImageWidth { item_id, dest } => {
+                menu.block();
+                let key = "ctx:reader-img-reset";
+                let item = menu_item(
+                    key,
+                    IconName::RotateCcw,
+                    crate::i18n::t("恢复默认宽度"),
+                    None,
+                    false,
+                    &p,
+                    self.hover_value(key),
+                    cx,
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.navigation.context_menu = None;
+                    this.reset_reader_image_width(&item_id, &dest, cx);
+                    cx.notify();
+                }));
+                menu.push(item, menu_metrics::ROW_H);
+            }
             ContextMenuKind::FolderAdd => {
                 // 「文件夹 +」：新建文件夹恒可用；导入 Quiet 仓库需本机 CLI。
                 let has_cli = match &self.quiet_bin_cache {

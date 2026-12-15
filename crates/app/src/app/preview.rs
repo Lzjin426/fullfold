@@ -110,6 +110,7 @@ impl AppView {
         let mount = crate::snapshot_webview::MountedSnapshot {
             item_id: item.id.clone(),
             files_root,
+            source_url: item.source_url.clone(),
             video: None,
         };
         let Some(path) = crate::snapshot_webview::preview_path_for(&mount, src) else {
