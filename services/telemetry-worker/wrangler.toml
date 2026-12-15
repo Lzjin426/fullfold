@@ -24,5 +24,4 @@ routes = [
 [[d1_databases]]
 binding = "DB"
 database_name = "fullfold-telemetry"
-# 占位：执行 `wrangler d1 create fullfold-telemetry` 后替换为真实 database_id。
-database_id = "00000000-0000-0000-0000-000000000000"
+database_id = "3ec4df70-1cb9-441b-a8e3-fb1bd113ba9f"
