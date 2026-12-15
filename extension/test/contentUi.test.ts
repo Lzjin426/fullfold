@@ -122,6 +122,56 @@ describe('挑图画廊（页面内浮层）', () => {
   });
 });
 
+describe('区域截图（页面内浮层）', () => {
+  it('纯自由拉框：无智能吸附与悬停高亮，尺寸标干净，底栏仅取消/复制/存到 Fullfold，Esc 退出', async () => {
+    const { startRegionCapture } = await import('../src/content/screenshot');
+    const handle = startRegionCapture();
+    const root = shadow();
+    const overlay = root.querySelector<HTMLElement>('.ff-shot-overlay')!;
+    const label = root.querySelector<HTMLElement>('.ff-size-label')!;
+    const bar = root.querySelector<HTMLElement>('.ff-crop-bar')!;
+    expect(overlay).not.toBeNull();
+    expect(root.querySelector('.ff-shot-hover')).toBeNull();
+    expect(root.textContent).not.toContain('智能吸附');
+    expect(Array.from(bar.querySelectorAll('button')).map((btn) => btn.textContent)).toEqual([
+      '取消',
+      '复制',
+      '存到 Fullfold',
+    ]);
+
+    // 悬停不再产生吸附高亮或尺寸徽章。
+    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 120, clientY: 90, bubbles: true }));
+    expect(label.style.display).toBe('none');
+    expect(bar.style.display).toBe('none');
+
+    // 按住拖拽自由拉框：从左下拖到右上同样归一化，尺寸徽章只显示像素尺寸。
+    overlay.dispatchEvent(
+      new MouseEvent('mousedown', {
+        clientX: 720,
+        clientY: 480,
+        button: 0,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 220, clientY: 160, bubbles: true }));
+    document.dispatchEvent(
+      new MouseEvent('mouseup', { clientX: 220, clientY: 160, button: 0, bubbles: true }),
+    );
+    expect(label.textContent).toBe('500 × 320');
+    expect(label.textContent).not.toContain('智能吸附');
+    expect(bar.style.display).toBe('inline-flex');
+    const selection = root.querySelector<HTMLElement>('.ff-shot-selection')!;
+    expect(selection.style.width).toBe('500px');
+    expect(selection.style.height).toBe('320px');
+
+    // Esc 退出并零残留。
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(document.getElementById('fullfold-content-root')).toBeNull();
+    handle.close();
+  });
+});
+
 describe('拖拽存原图与 Alt+右键（页面内浮层）', () => {
   it('只有图片拖拽才浮出胶囊，取消拖拽后零残留；Alt+右键图片解密原图并请求保存', async () => {
     document.body.innerHTML =

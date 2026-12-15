@@ -39,7 +39,6 @@ import {
   normalizeRect,
   nudgeRect,
   outputScaleFor,
-  pickSmartSnapRect,
   placeFullPageSegment,
   planFullPageCapture,
   resizeRectByHandle,
@@ -323,18 +322,25 @@ describe('截图裁剪与整页拼接几何', () => {
     expect(nudgeRect(rect, 1, 0, bounds)).toEqual({ x: 1, y: 0, width: 100, height: 100 });
   });
 
-  it('智能吸附跳过行内与碎小节点，优先非行内且够大的内容块', () => {
-    const picked = pickSmartSnapRect(
-      [
-        { rect: { x: 10, y: 10, width: 60, height: 14 }, inline: true },
-        { rect: { x: 10, y: 10, width: 12, height: 12 } },
-        { rect: { x: 20, y: 30, width: 420, height: 180 } },
-        { rect: { x: 0, y: 0, width: 1200, height: 800 } },
-      ],
-      bounds,
-    );
-    expect(picked).toEqual({ x: 20, y: 30, width: 420, height: 180 });
-    expect(pickSmartSnapRect([], bounds)).toEqual(bounds);
+  it('纯自由框选：任意方向拖拽归一化并裁切在视口内', () => {
+    expect(normalizeRect(720, 480, 220, 160, bounds)).toEqual({
+      x: 220,
+      y: 160,
+      width: 500,
+      height: 320,
+    });
+    expect(normalizeRect(1150, 760, 1250, 860, bounds)).toEqual({
+      x: 1150,
+      y: 760,
+      width: 50,
+      height: 40,
+    });
+    expect(normalizeRect(-40, -30, 300, 200, bounds)).toEqual({
+      x: 0,
+      y: 0,
+      width: 300,
+      height: 200,
+    });
   });
 
   it('CSS 选区映射到设备像素截图并裁切（含 2x 屏幕）', () => {

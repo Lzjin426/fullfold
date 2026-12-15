@@ -1924,7 +1924,7 @@
         "description": "UI text"
     },
     "u0476": {
-        "message": "Hover to snap page elements, drag to select freely · Press {0} to exit",
+        "message": "Press and drag to select freely · Press {0} to exit",
         "description": "UI text"
     },
     "u0477": {
@@ -1933,14 +1933,6 @@
     },
     "u0478": {
         "message": "Save to Fullfold",
-        "description": "UI text"
-    },
-    "u0479": {
-        "message": "Smart snap ✓",
-        "description": "UI text"
-    },
-    "u0480": {
-        "message": "Smart snap",
         "description": "UI text"
     },
     "u0481": {

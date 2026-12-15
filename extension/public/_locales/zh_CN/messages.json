@@ -1924,7 +1924,7 @@
         "description": "UI text"
     },
     "u0476": {
-        "message": "悬停自动吸附网页元素块，拖动自由框选 · {0} 退出",
+        "message": "按住拖拽自由框选 · {0} 退出",
         "description": "UI text"
     },
     "u0477": {
@@ -1933,14 +1933,6 @@
     },
     "u0478": {
         "message": "存到 Fullfold",
-        "description": "UI text"
-    },
-    "u0479": {
-        "message": "智能吸附 ✓",
-        "description": "UI text"
-    },
-    "u0480": {
-        "message": "智能吸附",
         "description": "UI text"
     },
     "u0481": {
