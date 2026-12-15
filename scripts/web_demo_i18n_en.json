@@ -1,0 +1,508 @@
+{
+ "folders": {
+  "建筑与光影": "Architecture & Light",
+  "器物与工业设计": "Objects & Industry",
+  "平面与几何色彩": "Graphics & Color",
+  "自然与电影色调": "Nature & Film Tones",
+  "胶片与城市瞬间": "Film & City Moments",
+  "深度阅读": "Deep Reading",
+  "设计美学": "Design Aesthetics",
+  "技术工程": "Engineering",
+  "灵感摘录": "Inspiration Notes"
+ },
+ "tags": {
+  "english": "English",
+  "gpu": "GPU",
+  "local-first": "Local-first",
+  "rust": "Rust",
+  "sqlite": "SQLite",
+  "x": "X",
+  "专注": "Focus",
+  "东京": "Tokyo",
+  "中文": "Chinese",
+  "信号": "Signals",
+  "光影": "Light & Shadow",
+  "公式": "Formulas",
+  "几何": "Geometry",
+  "剪藏": "Web Clipping",
+  "包豪斯": "Bauhaus",
+  "咖啡馆": "Café",
+  "图库": "Gallery",
+  "城市": "City",
+  "墙面": "Walls",
+  "复古": "Retro",
+  "夜": "Night",
+  "家居": "Home",
+  "展览": "Exhibition",
+  "工业": "Industrial",
+  "工作流": "Workflow",
+  "工程": "Engineering",
+  "延时": "Time-lapse",
+  "建筑": "Architecture",
+  "微信公众号": "WeChat Official Account",
+  "快照": "Snapshot",
+  "性能": "Performance",
+  "抽象": "Abstract",
+  "拱门": "Arches",
+  "排版": "Typography",
+  "摄影": "Photography",
+  "效率": "Productivity",
+  "数字工具": "Digital Tools",
+  "数字记忆": "Digital Memory",
+  "数学": "Mathematics",
+  "数据主权": "Data Sovereignty",
+  "文件": "Files",
+  "方法": "Method",
+  "日式": "Japanese",
+  "暖光": "Warm Light",
+  "暖米": "Warm Beige",
+  "暮紫": "Dusk Violet",
+  "曲线": "Curves",
+  "本地优先": "Local-first",
+  "材质": "Material",
+  "极简": "Minimal",
+  "构图": "Composition",
+  "检索": "Search",
+  "森林": "Forest",
+  "植物": "Botanical",
+  "沙漠": "Desert",
+  "海岸": "Coast",
+  "海洋": "Ocean",
+  "深度阅读": "Deep Reading",
+  "渲染": "Rendering",
+  "灵感": "Inspiration",
+  "玻璃": "Glass",
+  "电影感": "Cinematic",
+  "界面": "Interface",
+  "留白": "Negative Space",
+  "直觉": "Intuition",
+  "知乎": "Zhihu",
+  "空间": "Space",
+  "竖线": "Vertical Lines",
+  "粉调": "Pink Tones",
+  "绿调": "Green Tones",
+  "网页": "Web Page",
+  "肌理": "Texture",
+  "胶片": "Film",
+  "自然": "Nature",
+  "色彩": "Color",
+  "蓝调": "Blue Tones",
+  "街角": "Street Corner",
+  "装置": "Installation",
+  "视频": "Video",
+  "设计": "Design",
+  "设计笔记": "Design Notes",
+  "调色": "Color Grading",
+  "采集": "Capture",
+  "钴蓝": "Cobalt Blue",
+  "阅读": "Reading",
+  "陶土": "Terracotta",
+  "陶瓷": "Ceramics",
+  "雨": "Rain",
+  "雪": "Snow",
+  "雾": "Fog",
+  "霓虹": "Neon",
+  "静物": "Still Life",
+  "黑白": "Black & White"
+ },
+ "items": {
+  "cap_01M9SGN9G61Y31QR19RMT9FHEF": {
+   "title": "The End of a Foggy Pier"
+  },
+  "cap_01M9SGN9FB2BWG4D6TQYNYD034": {
+   "title": "Concrete Folds under a Cobalt Sky"
+  },
+  "cap_01M9SGN9FBKDQK8VXH5HXW8QE6": {
+   "title": "Cool Refraction in a Blue Glass Bead"
+  },
+  "cap_01M9SGN9FCD37FMP40SYGE8XFQ": {
+   "title": "Breathing of a Teal Swell"
+  },
+  "cap_01M9SGN9FCN4DT7DH6H4ZPGQGJ": {
+   "title": "A Corner of a Bauhaus Color Block"
+  },
+  "cap_01M9SGN9FD0B3403HC1J1CJ1FP": {
+   "title": "Concrete Tower in Stark Monochrome"
+  },
+  "cap_01M9SGN9FDXJ078XPY574YR9FC": {
+   "title": "Slant of Sunlight on a Beige Wall"
+  },
+  "cap_01M9SGN9FEWGY4363AF2B1VXS5": {
+   "title": "Green Wall, Orange Window"
+  },
+  "cap_01M9SGN9FEX3RZBCNA7ZRAWS1Q": {
+   "title": "Slow Time in Amber Glass"
+  },
+  "cap_01M9SGN9FF0EF42CZ4QRW9QWE7": {
+   "title": "Repetition of Black-and-White Balconies"
+  },
+  "cap_01M9SGN9FF1WVCMJ57KKSAHJZE": {
+   "title": "Undertow of the Deep Sea"
+  },
+  "cap_01M9SGN9FGG6P9585X4SM7RHN9": {
+   "title": "Teal Glass Vortex"
+  },
+  "cap_01M9SGN9FGQJ3JXMQA0FP9BTQ0": {
+   "title": "White Wall and Three Windows"
+  },
+  "cap_01M9SGN9FH4BTN7WSZ3QCJZR7N": {
+   "title": "Silken Ripples on a Deep Blue Sea"
+  },
+  "cap_01M9SGN9FH87F1V34RKT8XA8Z7": {
+   "title": "Rhythm Study of a Striped Facade"
+  },
+  "cap_01M9SGN9FJ8CHB40JBQ5DDPMYN": {
+   "title": "Lone Walker on a White Dune"
+  },
+  "cap_01M9SGN9FJD1V2DAGXMFZMHCE0": {
+   "title": "White Aegean Arch and Azure Horizon"
+  },
+  "cap_01M9SGN9FK5YBM2EP9MJP1Q4VB": {
+   "title": "Vertical Rhythm of Violet and Teal Stripes"
+  },
+  "cap_01M9SGN9FKD4V4Q0BH1KB71GXX": {
+   "title": "Glass Droplet on a Lake"
+  },
+  "cap_01M9SGN9FMBAES0TH4EDXHTNP2": {
+   "title": "First Night of Tokyo Neon"
+  },
+  "cap_01M9SGN9FMEWXA6DTBWH1HC7XD": {
+   "title": "Layers of Firs in Fog"
+  },
+  "cap_01M9SGN9FNV8ZGZZVDS97Z1DRQ": {
+   "title": "White Arcade with Climbing Greens"
+  },
+  "cap_01M9SGN9FP61SS54DCCZ4V4RKD": {
+   "title": "Geometric Tension of Orange and Black Folds"
+  },
+  "cap_01M9SGN9FP674NXFQ1XNQBMJR7": {
+   "title": "White Porcelain Duo"
+  },
+  "cap_01M9SGN9FQKBHSS8WNKEVQ3BW3": {
+   "title": "Blue Breath of a Rainy Crossing"
+  },
+  "cap_01M9SGN9FQWAM45BCYPPNYK089": {
+   "title": "Path through a Misty Pine Forest"
+  },
+  "cap_01M9SGN9FR3G7ER77YN4EJAR9W": {
+   "title": "Glazed Pottery Trio"
+  },
+  "cap_01M9SGN9FRFK0GF2VGYC5MF1MG": {
+   "title": "Deep Blue Sky Framed by a Stone Arch"
+  },
+  "cap_01M9SGN9FS4R449F6G8WFZH1Q5": {
+   "title": "Minimal Black-and-White Light Blocks"
+  },
+  "cap_01M9SGN9FSPKN1D4CJQCW4QYEH": {
+   "title": "Violet Reflections of Neon on a Rainy Street"
+  },
+  "cap_01M9SGN9FSVSRARN9FEPMQS6TJ": {
+   "title": "Golden Dune and Blue Sky"
+  },
+  "cap_01M9SGN9FTSVE72DJKHA2NSPVZ": {
+   "title": "Beige Ceramics and Linen Still Life"
+  },
+  "cap_01M9SGN9FTYFH57KQ4RNK9CHPR": {
+   "title": "Japanese Morning Light on Tatami"
+  },
+  "cap_01M9SGN9FV0935ZM4W86GKVFFM": {
+   "title": "Rolling Red Dunes"
+  },
+  "cap_01M9SGN9FV4ATK943E3VCRWXR3": {
+   "title": "Sliver of Light in a Dark Room"
+  },
+  "cap_01M9SGN9FW2XX9W2S9BTB2J52C": {
+   "title": "Bicycle beneath a Yellow Wall"
+  },
+  "cap_01M9SGN9FWTG8QAWCFEW0S5KDT": {
+   "title": "Quiet Corner of a Teal Washitsu"
+  },
+  "cap_01M9SGN9FWVANNVJTJBX8DPNK0": {
+   "title": "Night Reading Table under a Red Lamp"
+  },
+  "cap_01M9SGN9FX0WF85YSX1RBBR816": {
+   "title": "Morning Split of Pink and Teal Walls"
+  },
+  "cap_01M9SGN9FXKZJ6S4KY4YMS6HA9": {
+   "title": "Solitary Figure on a Dusk Dune"
+  },
+  "cap_01M9SGN9FYK7TK2YRZGYAKWK7J": {
+   "title": "Warm Dusk in a Timber Hall"
+  },
+  "cap_01M9SGN9FYQEEBTA7ECWYTEY6V": {
+   "title": "Morning with a Red Wall and Bicycle"
+  },
+  "cap_01M9SGN9FZ0TYMWZ54WS9G16SM": {
+   "title": "Mustard and Terracotta Wall Collage"
+  },
+  "cap_01M9SGN9FZMQVPYM97J58YP2D4": {
+   "title": "Twin-Lens Camera and Old Times"
+  },
+  "cap_01M9SGN9G0BJTAHPPEKRM0BT0X": {
+   "title": "Black-and-White Silhouette of a Snow Ridge"
+  },
+  "cap_01M9SGN9G0JT3FH5GYMNFN5PFB": {
+   "title": "Skylight Grid Rhythm in an Art Museum"
+  },
+  "cap_01M9SGN9G0S73Q1RKR1GCW5EZX": {
+   "title": "Warm Light in a Brick-Wall Café"
+  },
+  "cap_01M9SGN9G1K536QX2DKDJBWFC3": {
+   "title": "Soft Clash at a Pink and Teal Corner"
+  },
+  "cap_01M9SGN9G1Q35Q9V6A3EMNKMT4": {
+   "title": "Patina of Blue Rusted Metal"
+  },
+  "cap_01M9SGN9G22MA0DQA9W1026ZX1": {
+   "title": "Reflections on a Blue Night Road"
+  },
+  "cap_01M9SGN9G2PP4ES152GDTMGYWV": {
+   "title": "Airy White Skylight Gallery"
+  },
+  "cap_01M9SGN9G2WAWPARY5GQGJX3ZM": {
+   "title": "Calm Sea at Indigo Dusk"
+  },
+  "cap_01M9SGN9G3BT3EFN19MFRC74XJ": {
+   "title": "Orange Brick and Blue Seams"
+  },
+  "cap_01M9SGN9G3M2NHSW5Q8CE78RQY": {
+   "title": "Terracotta Round Window and Blue Sky"
+  },
+  "cap_01M9SGN9G41BNCVEZ7RQD5RXTJ": {
+   "title": "Pink Neon Bokeh"
+  },
+  "cap_01M9SGN9G47RWZ8H840AX92J9Z": {
+   "title": "Gentle Curves of a Wooden Spiral Stair"
+  },
+  "cap_01M9SGN9G4N3B20HTDKC1NC6XQ": {
+   "title": "Afterglow on a Violet Sea"
+  },
+  "cap_01M9SGN9G5MRT0GGM50M02PTE7": {
+   "title": "White Window on a Cobalt Wooden Wall"
+  },
+  "cap_01M9SGN9G5AHXB0HVY0VAQC03B": {
+   "title": "Morning on a Pink Mist Sea"
+  },
+  "cap_01M9SGN9G6E3FX1WQG6FZJ6JMF": {
+   "title": "Light between Blue and White Steps"
+  },
+  "cap_01M9SGN9G782V4D6A4KMS88Y0S": {
+   "title": "Leaf Specimen on Rice Paper"
+  },
+  "cap_01M9SGN9G7AZZVYJJR9KD1GVNT": {
+   "title": "Deep Echoes of a Golden Arcade"
+  },
+  "cap_01M9SGN9G7N4VQD1G4ERWKV1RV": {
+   "title": "Light in Deep Green and Brown Shadows"
+  },
+  "cap_01M9SGN9Z554EDJP32VVFJ8RD9": {
+   "title": "How to Build Your Own Reading Rhythm in an Age of Information Overload",
+   "excerpt": "Reading fast is not a skill; finishing is. Three practices for input rhythm, output anchors, and giving yourself permission not to finish.",
+   "markdown": "I used to be someone who treated \"saved\" as \"read.\"\n\nUntil one day I realized that out of the 800 long articles I had saved over the past year, I had finished fewer than 40. The problem was not time; it was **having no rhythm**: input was random, and output did not exist.\n\n## Rhythm one: put a cap on input\n\nInformation will not stop by itself. My approach is to set a hard cap for every channel:\n\n- At most 5 new long articles saved per day;\n- At most 3 close reads per week;\n- Re-read at least 1 old article per month.\n\nThe benefit of a cap is that it forces choices. When I can only save 5, I think carefully: is this piece worth 40 minutes of my life?\n\n## Rhythm two: use output as an anchor\n\nReading that only takes input and produces no output leaves few traces. My anchor is tiny: after finishing an article, write three lines—what it said, what I believe, and what I want to do.\n\nThree lines are enough. If I cannot write them, I have not finished reading yet.\n\n> Allowing a book to remain unfinished is the first step toward adult reading freedom.\n\n## Rhythm three: allow yourself to quit\n\nThis is the hardest one. A book you bought a year ago and cannot get into—exit it. A long article that has sat in your saved list for three months—delete it.\n\nLetting go is not giving up; it simply admits that, right now, I do not need it.\n\n## Coda\n\nThe enemy of reading rhythm is never the volume of information, but **having no beat**. Set a comfortable beat for yourself, then allow yourself to go off-key now and then—that is probably the whole secret of long-termism.",
+   "highlights": [
+    {
+     "quote": "Allowing a book to remain unfinished is the first step toward adult reading freedom.",
+     "note": "Letting go ≠ giving up; it is loosening the grip on your attention."
+    }
+   ],
+   "author": "Chen Yubai"
+  },
+  "cap_01M9SGN9J262M150M03AFDAJXB": {
+   "title": "Local-First Software: You Own Your Data, in spite of the Cloud",
+   "excerpt": "Cloud software taught us to rent our own memories. Local-first asks a simpler question: what if the copy on your desk were the real one?",
+   "markdown": "There is a quiet assumption buried in almost every app we use today: the canonical copy of your work lives on someone else's computer.\n\nIt is an odd arrangement when you say it out loud. You wrote the note. You took the photo. Yet you are asking a server for permission to see it again.\n\n## The three promises of cloud software\n\nCloud software made three promises, and kept maybe one and a half of them.\n\n1. **Your data will be everywhere.** This part is true — as long as there is a network, a login, and a company.\n2. **Your data will be safe.** Backups, replication, and disaster recovery are genuinely hard to do alone.\n3. **Your data will be yours.** This is the promise that quietly expired. Ownership turned into access, and access turned into a monthly line item.\n\n> A file you cannot open without permission is not a memory. It is a subscription.\n\n## What local-first actually means\n\nLocal-first software inverts the arrangement. The primary copy lives where you are. Sync is an enhancement, not a precondition.\n\nThe idea is often summarized with a single sentence:\n\n> The copy on your desk should be the real one; the cloud should be the reunion, not the residence.\n\n(Chinese marginal note: the copy on your desk is the real one; the cloud is only for long-awaited reunions, not long-term residence.)\n\nIn practice, local-first software tends to share four properties:\n\n- **Offline by default.** Every feature works with the network unplugged.\n- **Instant interaction.** Reads and writes hit local storage first; nothing waits for a round trip.\n- **Multi-device, eventually.** Sync happens when it can, converges when it must.\n- **Longevity.** The data outlives the application that created it.\n\n## The hard part is convergence, not storage\n\nStoring data locally is easy. The interesting engineering is in reconciliation: two devices edit the same paragraph on a plane and a train, and both come home. CRDTs and operational transforms are the usual answers. They are genuinely difficult — but notice what they are difficult *for*: preserving the user's intent without a central referee.\n\nThat difficulty is a feature, not a bug. A system that can merge offline edits is a system that never holds your work hostage for a connection.\n\n## A practical test\n\nHere is how I evaluate any tool that claims to be local-first:\n\n1. Turn off Wi-Fi. Can I still create, edit, search, and export?\n2. Quit the app. Is the data still readable by a plain text editor or a standard image viewer?\n3. Delete my account. Does anything I care about remain on disk?\n4. Come back in ten years. Which of these files will still open?\n\nIf the answer to the fourth question is \"I hope so\", the tool is renting you your memory.\n\n## Why this matters beyond software\n\nWe are entering an era where personal archives — photos, notes, reading, research — are larger than they have ever been, and more fragile. The average person's digital life is now a portfolio of subscriptions.\n\nLocal-first is not nostalgia for the desktop era. It is a way to make memory compound instead of evaporate. It asks for engineering discipline, not ideology: boundaries, formats, and an honest file on disk.\n\nThe cloud is wonderful for what it is: a reunion service for copies. Keep the original at home.",
+   "highlights": [
+    {
+     "quote": "The copy on your desk should be the real one; the cloud should be the reunion, not the residence.",
+     "note": "The core line of the essay: the cloud handles reunions, not residence."
+    },
+    {
+     "quote": "A file you cannot open without permission is not a memory. It is a subscription.",
+     "note": "Put another way: a file you can open locally is an asset."
+    }
+   ]
+  },
+  "cap_01M9SGN9MXWGZCZPV50BKF8BHM": {
+   "title": "An Intuitive Guide to the Fourier Transform and Signal Spectra",
+   "excerpt": "The Fourier transform is not magic; it is just a different pair of glasses: seeing ups and downs in time as circles spinning at different frequencies.",
+   "markdown": "If I could keep only one picture to remember the Fourier transform by, I would choose this one:\n\nImagine standing in a dark room with a disk spinning at a constant speed in front of you, a pen attached to its edge. The pen moves back and forth on paper and draws a sine curve. Add a second disk spinning faster, then a third, then a fourth… and you get a complex waveform.\n\nThe Fourier transform does the reverse: **given a waveform, find those disks**.\n\n## From superposition to decomposition\n\nAny \"good enough\" signal can be written as a weighted sum of sines and cosines:\n\n$$\nf(t) = a_0 + \\sum_{n=1}^{\\infty} \\left( a_n \\cos \\frac{2\\pi n t}{T} + b_n \\sin \\frac{2\\pi n t}{T} \\right)\n$$\n\nThese coefficients $a_n, b_n$ are the signal's \"ingredient list\": how much weight each frequency carries.\n\n## Complex form and the transform definition\n\nMerging sines and cosines with Euler's formula makes the notation much cleaner:\n\n$$\ne^{i\\theta} = \\cos\\theta + i\\sin\\theta\n$$\n\nThe continuous Fourier transform is written:\n\n$$\n\\hat{f}(\\omega) = \\int_{-\\infty}^{\\infty} f(t)\\, e^{-i\\omega t}\\, dt\n$$\n\nThe inverse transform reassembles the frequency components back into the time domain:\n\n$$\nf(t) = \\frac{1}{2\\pi} \\int_{-\\infty}^{\\infty} \\hat{f}(\\omega)\\, e^{i\\omega t}\\, d\\omega\n$$\n\n> The essence of the Fourier transform is changing the basis to look at the same signal.\n\nThese two formulas look intimidating, but split apart they are only two steps: **multiply by a rotating factor, then sum over all time**. When a frequency's rotating factor is in step with the signal, the integral grows large; when it is out of step, positive and negative cancel and the result approaches zero.\n\n## Friends in the discrete world: DFT and FFT\n\nComputers work with discrete samples. Take $N$ sample points; the discrete Fourier transform is:\n\n$$\nX_k = \\sum_{n=0}^{N-1} x_n\\, e^{-i 2\\pi k n / N}, \\qquad k = 0, 1, \\dots, N-1\n$$\n\nComputing it directly costs $O(N^2)$. The fast Fourier transform uses symmetry to bring it down to:\n\n$$\nO(N \\log N)\n$$\n\nThat is why real-time spectrum analyzers, audio compression, and image filtering all run effortlessly on today's machines.\n\n> A spectrum is not what a signal looks like; it is the signal's ingredient list.\n\n## Three intuitions you can use right away\n\n1. **Convolution in time = multiplication in frequency.** Noise-reduction filters are often just \"transform, trim, transform back\";\n2. **Narrow in time means wide in frequency.** A short tap spreads across the spectrum; conversely, a steady long tone stays concentrated;\n3. **Phase determines shape.** Magnitude alone tells you \"which frequencies exist\", but only with phase can you reconstruct \"what it looks like\".\n\n## Closing\n\nThe Fourier transform's real cleverness is not inventing an algorithm but offering a perspective: **all ups and downs can be understood as a group of circles dancing**.\n\nOnce you see that, an ECG, an audio plug-in, or JPEG compression all feel familiar—\"oh, you are using the same pair of glasses too.\"\n",
+   "highlights": [
+    {
+     "quote": "The essence of the Fourier transform is changing the basis to look at the same signal.",
+     "note": "The linear-algebra view is always the steadiest anchor."
+    },
+    {
+     "quote": "A spectrum is not what a signal looks like; it is the signal's ingredient list.",
+     "note": "The ingredient-list metaphor works every single time."
+    }
+   ],
+   "author": "Gu Sheng"
+  },
+  "cap_01M9SGN9G8NN9B2JWNG0A2FXYE": {
+   "title": "Why Your Digital Memories Should Live in Ordinary Files",
+   "excerpt": "Photos from ten years ago, notes from five years ago, inspiration screenshots from last year—they should not be locked in the servers of a subscription app. Ordinary files are the plainest form of long-term thinking for digital memory.",
+   "markdown": "Our generation is experiencing a peculiar kind of amnesia: we have more photos than ever, yet we revisit fewer and fewer of them.\n\nThey are scattered across a dozen apps: cloud photo backups, paid note-app spaces, read-later queues, and inspiration tools whose names we can no longer remember. Every phone upgrade and every cancelled subscription peels off another layer of memory.\n\nSo the question becomes concrete: **are you willing to hand your ten years to accounts that may stop renewing at any moment?**\n\n## The real enemy of memory is not forgetting; it is unreadability\n\nAnthropology has an observation: civilization persists not through memory but through externalized records. Clay tablets, bamboo slips, paper, photographs—the medium kept changing, but one baseline never did: a record must be directly readable by whoever comes later.\n\nThe digital age broke that baseline. A 2013 cloud-drive link is probably dead today; a proprietary export from a discontinued note app cannot be opened by ordinary software. The files are still there, but the memory has become unreadable.\n\n> Forgetting is gentle—it happens slowly. Unreadability is violent—it wipes everything at once.\n\nWhen I finally took stock of my own archives, more than 80% of the content depended on some specific app to open. They were not \"my\" memories; they were caches \"I rented\".\n\n## What actually makes an ordinary file ordinary\n\nAn ordinary file means something that opens without any proprietary software: JPEG, PNG, Markdown, plain text, MP4, PDF. Their common trait is not technical sophistication but **zero exit cost**.\n\n- Any computer, any operating system, can open a JPEG;\n- An editor twenty years from now will most likely still understand Markdown;\n- Video containers and codecs are backed by standards committees, not one company's goodwill.\n\nPutting memory into ordinary files is essentially a plain hedge: you are not betting that any company will outlive your remaining years.\n\n![Archive boxes and index cards](files/inline/archive-boxes.jpg)\n\nThe photo above shows real archive boxes on my bookshelf. People in the paper era managed memory with boxes, and the digital age has not changed the essence—boxes became directories, index cards became filenames.\n\n## A directory is a letter to your future self\n\nMany people resist folders, believing tags and search are the future. I am not against search, but search has a precondition: you have to remember the keyword first.\n\nA directory solves a different problem—**when you can remember nothing, you can still find things by location**.\n\nMy gallery is organized in two layers, \"theme + year\": Architecture & Light, Objects & Industrial Design, Nature & Cinematic Tones, each filed by year underneath. It sounds old-fashioned, but it guarantees one thing: even if I forget everything about a photo, I can still dig it out by walking the path.\n\n> A directory is not decoration for tidiness; it is an index between you and your future self.\n\n## A minimal practice you can copy\n\n1. **Pick an ordinary folder as your root**, and never use a cloud client's \"sync space\" as the only copy;\n2. **Keep the original file for every item**; derived formats (thumbnails, previews) are always caches—deletable and rebuildable at any time;\n3. **Describe content with an index**—title, tags, source link, one-line summary—placed next to the file, not inside some database;\n4. **Run a \"network unplugged drill\" regularly**: pull the cable and see whether your memories still open.\n\nNone of these four costs money.\n\n## In the end\n\nWe often talk about \"digital immortality\", but immortality is never a technical problem; it is a problem of **readability**. A stone that can last ten thousand years is no different from sand if it is carved with characters nobody can read.\n\nFiles will not decide for you what matters, but files will always wait for you to come back.\n\nTruly reliable digital memory does not depend on any company's renewal reminder. It sits quietly on your hard drive like rows of unlocked drawers—you can pull them open anytime, and carry them away anytime.",
+   "highlights": [
+    {
+     "quote": "Files will not decide for you what matters, but files will always wait for you to come back.",
+     "note": "Leave the judgment to your future self."
+    },
+    {
+     "quote": "Truly reliable digital memory does not depend on any company's renewal reminder.",
+     "note": "Renewal reminders are the most fragile link in digital memory."
+    },
+    {
+     "quote": "A directory is not decoration for tidiness; it is an index between you and your future self.",
+     "note": "This line has been taped to my desk for a long time."
+    }
+   ],
+   "author": "Lin Yu"
+  },
+  "cap_01M9SGN9H4KBRZAHS84EPMN6PZ": {
+   "title": "Liquid Glass and the Breathing of Desktop Software: From Dieter Rams to Modern macOS Materials",
+   "excerpt": "Material is never decoration. It is the right distance between interface and person: light you can see, order you can touch, and no weight of technology.",
+   "markdown": "The first time I noticed the existence of \"material\" was in front of an old Braun radio.\n\nThe plastic shell had not a trace of excess reflection, the knob's damping was just right, and sound came out from behind a pure black grille. Dieter Rams said \"Less, but better\"; many read that as minimalism, but what he meant was **every material must answer for its own existence**.\n\n## From aluminum and frosted glass to liquid glass\n\nDesktop visual language has traveled through three clear migrations.\n\nThe first was skeuomorphism: leather stitching, wooden bookshelves, glass buttons. It tried to teach people unfamiliar machines using familiar objects.\n\nThe second was flat design: color blocks, solid icons, no shadows. It cleaned up the visual noise of skeuomorphism, but it also made interfaces thin—so thin they lost touch.\n\nThe third is today's liquid glass: translucent layers, refraction that responds to its surroundings, highlights along edges. It is not a return to skeuomorphism; it is a return to **light**.\n\n> Material is not decoration; it is the sense of distance between the interface and the person.\n\nThat sentence is my deepest takeaway from years of design. Skeuomorphism collapses the distance to zero—\"this is a real notebook\"; flat design pushes it far away—\"this is a functional canvas\"; liquid glass sits right in between: you can feel there is a world beneath the interface, but it never steals the scene.\n\n## Breath comes from restraint, not filters\n\nMany teams respond to glass effects by cranking Gaussian blur to the maximum. The result looks like a layer of fog has settled over the interface, with all content reduced to silhouettes.\n\nWhat really lets glass \"breathe\" is three things:\n\n1. **Limited translucency.** The background can show through, but text must keep a sufficient contrast budget;\n2. **Highlights with a consistent direction.** There can be only one light source, or the material instantly becomes a sticker;\n3. **Deliberate pauses.** Not every panel should be glass; solid colors for static content make dynamic elements feel lighter.\n\n![Light and shadow like blue silk](files/inline/blue-silk.jpg)\n\nThe image above gave me a lot of inspiration: silk folds look beautiful because highlights appear only at the turns. Interfaces are the same.\n\n## Three working notes for interface designers\n\n- Confirm hierarchy in grayscale first, then introduce material. **A design that holds up without light will be restrained when light is added**;\n- Define a \"refraction budget\" for every material layer: blur amount of the content below, tint saturation, edge-light intensity—the same three parameters across the team;\n- Redesign once in dark mode. Glass is most likely to falter on dark backgrounds—turning gray, chalky, or dirty at the edges.\n\n> Light should be like breathing: it comes from somewhere, goes somewhere, and never intrudes.\n\n## Postscript\n\nLiquid glass is not another cycle of visual style; it is a renegotiation of \"how quiet an interface should be\". The more powerful the technology, the more the interface should step back.\n\nGood material is like good architecture: you walk into the room and simply feel comfortable, without being able to say why.",
+   "highlights": [
+    {
+     "quote": "Material is not decoration; it is the sense of distance between the interface and the person.",
+     "note": "The word 'distance' is worth chewing on for anyone who designs interfaces."
+    },
+    {
+     "quote": "Light should be like breathing: it comes from somewhere, goes somewhere, and never intrudes.",
+     "note": "A good highlight is always a supporting player."
+    }
+   ],
+   "author": "Shen Kuozhi"
+  },
+  "cap_01M9SGN9K1JN51TY7RJVTHXMSJ": {
+   "title": "Less Is More: How a Restrained Color System Reduces Reading Fatigue",
+   "excerpt": "More colors do not mean richer color. A truly refined reading interface depends on restraint among three to five hues: what should stand out, what should recede, and where to leave space.",
+   "markdown": "Last year I ran an experiment: put the same long article into three readers and asked twelve people to read each for fifteen minutes.\n\nThe first reader used seven accent colors; the second had only black, white, and gray; the third used one primary, one secondary, plus two grayscale steps.\n\nThe result was unsurprising: the third was rated \"the one I most want to keep reading\". Feedback on the first was \"my eyes are tired\", even though its typographic parameters were nearly identical to the third.\n\n## A color budget: every interface has an invisible ledger\n\nDesigners talk a lot about layout grids but rarely about a **color budget**. My approach is to keep accounts for every page:\n\n- 1 background color (it may have a hue, but saturation must stay low);\n- 2–3 grayscale steps for text;\n- 1 accent color, covering no more than 5% of the screen;\n- at most 2 decorative colors, allowed only where they do not compete with content.\n\n> The refinement of a reading interface comes from restraint in hues, not abundance of color blocks.\n\nOnce you exceed this budget, users' attention starts paying for color instead of content.\n\n## High saturation is not the problem; adjacency is\n\nMany blame reading fatigue on high saturation, but the more common cause is **the lack of breathing room between adjacent colors**.\n\nPut two highly saturated colors side by side and the eye's focusing muscles pull back and forth; pair a saturated color with generous negative space and it instead feels crisp.\n\n![Layers of pastel walls](files/inline/pastel-planes.jpg)\n\nThe photo above is a good example: pink, yellow, and blue are not low-saturation, but they are separated by large areas of off-white, so each color feels at ease.\n\n> What really hurts is not high saturation, but the lack of breathing room between adjacent colors.\n\n## A color workflow you can copy\n\n1. **Set text colors first, then background.** Do it the other way around and you will almost certainly darken the body text;\n2. **Run a readability check in grayscale.** If every hierarchy holds in black and white, color will not steal the show;\n3. **Reserve the accent for \"places that truly need action\".** At most three per article;\n4. **Write one usage note per hue.** For example, \"terracotta orange only for quotes and data\";\n5. **Recolor for dark mode separately**—never mechanically invert.\n\n## Coda\n\nA color system is, at heart, attention management. The more colors you let speak, the less the content gets to say.\n\nLess is not empty; it is **giving the page back to what deserves to be read to the end**.",
+   "highlights": [
+    {
+     "quote": "The refinement of a reading interface comes from restraint in hues, not abundance of color blocks.",
+     "note": "Less is not empty; it gives attention back to the content."
+    },
+    {
+     "quote": "What really hurts is not high saturation, but the lack of breathing room between adjacent colors.",
+     "note": "A contrast budget is every interface's invisible ledger."
+    }
+   ],
+   "author": "Su Wan"
+  },
+  "cap_01M9SGN9KGTT0SHZ31F0G7QHCY": {
+   "title": "How to Build a Personal Visual Inspiration Library: Finding Forgotten References by Color and Theme",
+   "excerpt": "Inspiration is not the number of things you save; it is how fast you find them again. A living inspiration library needs themes, color, and a little deliberate forgetting.",
+   "markdown": "Every designer's hard drive contains a graveyard of \"read later\".\n\nThousands of screenshots, hundreds of bookmarks, and fewer than twenty you actually use. The problem is not that you saved too little; it is that **you left no clues for your future self when saving**.\n\n## The three jobs of an inspiration library\n\nWhen I break down the library I have used for five years, it really does only three things:\n\n1. **Capture**: when you see something good, save it within three seconds without interrupting browsing;\n2. **File**: move it into a theme folder automatically or semi-automatically, with color and tags attached;\n3. **Revisit**: when no keyword comes to mind, you can still dig it out.\n\n> Saving is cheap; finding again is expensive.\n\nMost tools only do the first job well.\n\n## Theme is the skeleton; color is the index\n\nThemes answer \"what is it roughly about\": architecture, objects, graphics, nature, city. This layer should stay stable—ideally unchanged for two or three years.\n\nColor answers \"what feeling do I need right now\": when I am making an autumn poster, I do not need \"more posters\"—I need \"images leaning terracotta orange with a slant of sunlight\".\n\nSo every asset I save records:\n\n- 2–4 semantic tags (architecture, minimal, fog…);\n- a palette extracted automatically from the image;\n- one note on why I saved it at that moment.\n\nThat last one is most easily skipped and most valuable. Three months later I often forget why I saved an image, but the note takes me back to the judgment I made then.\n\n## Deliberate forgetting makes remembering work\n\nAn inspiration library needs some courage to be \"unorganized\".\n\nI do not rate images, and I do not build complex hierarchies. Over-organization turns capture into a chore, and you simply stop saving.\n\nMy practice is a ten-minute \"wander\" once a month: no search, just scroll through a theme, open images that look unfamiliar. Many new project ideas emerge during those wanders.\n\n## A minimal viable setup\n\n- One local folder as the gallery root; originals are kept forever;\n- Five theme folders—no more, no fewer;\n- Add one note and a few tags at intake, done within thirty seconds;\n- Clear caches and duplicates quarterly, but never clear inspiration that is \"not useful for now\".\n\nAn inspiration library is not a warehouse; it is a garden you walk through often.",
+   "highlights": [
+    {
+     "quote": "Saving is cheap; finding again is expensive.",
+     "note": "The KPI of an inspiration library is how often it helps you 'see again'."
+    }
+   ],
+   "author": "Chen Yubai"
+  },
+  "cap_01M9SGN9MM8Y1TXZPH7JZ1GJMA": {
+   "title": "Rust and the GPU Rendering Pipeline: How a Native 120Hz Interface Hits 8ms per Frame",
+   "excerpt": "Breaking a frame into a budget is the first principle of a fluid native interface: 120Hz leaves only 8.33ms, and often less than 4ms for layout and drawing.",
+   "markdown": "Few people describe an interface with the word \"budget\".\n\nWe prefer to say \"optimize\": optimize whatever is slow. But optimization is a strategy of scarcity—you never know whether it is enough. A rendering pipeline needs an allocated, fixed budget first, so each stage learns to deliver within it.\n\n## A frame is only 8.33 milliseconds\n\nThe 120Hz interval is fixed. If the display asks you for a new picture every 8.33ms, all the work for a frame must finish within it:\n\n$$\nT_{\\text{frame}} = \\frac{1000}{120} \\approx 8.33\\,\\text{ms}\n$$\n\nAfter reserving time for system compositing and vertical sync, the real application-side budget is tighter still:\n\n$$\nT_{\\text{app}} = T_{\\text{frame}} - T_{\\text{compositor}} - T_{\\text{vsync}} \\approx 8.33 - 1.2 - 0.6 \\approx 6.5\\,\\text{ms}\n$$\n\nWithin 6.5ms you must handle input, layout, command generation, and GPU submission. This is not a number you can \"roughly\" hit.\n\n> Set the budget first, then talk about optimization: rendering optimization without a frame budget is just changing code by feel.\n\n## How to split the budget\n\nIn Fullfold's desktop app, we divide 6.5ms into four parts:\n\n| Stage | Budget | Notes |\n|---|---:|---|\n| Input and state update | 1.0 ms | Event polling + state machine changes |\n| Layout | 1.5 ms | Reflow only dirty nodes inside the virtual list viewport |\n| Draw command generation | 2.0 ms | Primitive batching, avoiding per-element submission |\n| GPU submit and present | 2.0 ms | Double buffering + pre-recorded command buffers |\n\nThese numbers are not guesses: each has a corresponding benchmark and regression threshold in CI.\n\n## Three structures that make the budget stick\n\n**First, dirty-region propagation.** Layout cost should depend not on tree size, but on \"the nodes that actually changed this frame\". During scrolling, nodes outside the viewport should not participate in any computation.\n\n**Second, primitive batching.** Merge primitives sharing the same shader and texture into one draw call. A typical three-pane interface drops from four-digit draw calls to two digits.\n\n**Third, decouple the GPU timeline from the CPU.** The CPU records commands one or two frames ahead, and the GPU consumes them at its own pace. This pipeline keeps an occasional CPU jitter from dropping a frame directly.\n\n```rust\npub fn build_frame(&mut self, dirty: DirtySet) -> FrameCommands {\n    let mut batch = PrimitiveBatch::with_capacity(self.estimate(&dirty));\n\n    for node in self.tree.iter_dirty_visible(&dirty) {\n        let layout = self.layout.recompute(node, &self.viewport);\n        batch.push(layout, self.style.resolve(node));\n    }\n\n    // Merge identical textures and shaders: one submission instead of per-element submits\n    let commands = batch.coalesce(self.atlas);\n    debug_assert!(commands.estimated_gpu_us() <= self.budget.gpu_us);\n    commands\n}\n```\n\n## Measure instead of trusting intuition\n\nA budget is not enough; you also need measurements you can inspect at any time. We record timestamps for the four stages of every frame and sample continuously while scrolling:\n\n```rust\nlet t0 = Instant::now();\nself.update_input();\nlet t1 = Instant::now();\nself.relayout(&dirty);\nlet t2 = Instant::now();\nlet cmds = self.build_frame(&dirty);\nlet t3 = Instant::now();\nself.gpu.submit(cmds);\nlet t4 = Instant::now();\n\nmetrics.record(t1 - t0, t2 - t1, t3 - t2, t4 - t3);\n```\n\nWhen a frame exceeds its budget, the metrics panel turns red and keeps that frame's node count, draw calls, and texture bindings. Without this data, performance discussions stay at \"it feels faster\".\n\n> True 120Hz is not the monitor refresh rate; it is the certainty that every frame is delivered on time.\n\n## Postscript\n\nThe value of a frame budget is not squeezing every stage to the limit, but **knowing immediately which stage spent those milliseconds when a frame slows down**.\n\nA deterministic 8ms is far better than an average of 4ms with an occasional 30ms that \"looks fast\".",
+   "highlights": [
+    {
+     "quote": "Set the budget first, then talk about optimization: rendering optimization without a frame budget is just changing code by feel.",
+     "note": "The first rule of performance work."
+    },
+    {
+     "quote": "True 120Hz is not the monitor refresh rate; it is the certainty that every frame is delivered on time.",
+     "note": "Stability matters more than peak performance."
+    }
+   ],
+   "author": "Zhou Yi"
+  },
+  "cap_01M9SGN9PK1043S85EFHTVY870": {
+   "title": "SQLite FTS5 Full-Text Search for Chinese in Practice: Designing an Index for Millisecond Queries",
+   "excerpt": "For Chinese full-text search, the expensive part is not querying but tokenization and index maintenance. With FTS5's trigram tokenizer, a single machine can keep 100,000 documents in the millisecond range.",
+   "markdown": "Local-first software inevitably reaches this point: the data is all on the machine, and users start complaining they \"cannot find anything\".\n\nFor Chinese full-text search, the first reflex is often \"bring in Elasticsearch\". But that means a background service, extra memory use, and an index that can fall out of sync at any moment.\n\nOn a single machine, SQLite's FTS5 is often enough—provided the index is designed properly.\n\n## Why not the default tokenizer\n\nFTS5 splits words on spaces by default, which is almost useless for Chinese: the phrase for \"design system\" is treated as one word, and searching for \"design\" returns nothing.\n\nTwo common approaches:\n\n- **External tokenizer + unicode61**: use a library like jieba to split text into space-separated words before writing;\n- **trigram tokenizer**: index consecutive three-character sequences and match substrings at query time.\n\nI chose trigram for a practical reason: it needs no user dictionary, and it matches the way people search for fuzzy substrings.\n\n```sql\nCREATE VIRTUAL TABLE docs_fts USING fts5(\n  title, body,\n  tokenize = 'trigram',\n  content = 'docs',\n  content_rowid = 'id'\n);\n```\n\n`trigram` requires query terms of at least three characters. Two-character Chinese queries fall back to a full table scan, so I short-circuit in the application layer: two-character terms use `LIKE`, three or more use FTS.\n\n## The index is a side table; the truth is in the files\n\nTreating FTS as the \"primary table\" is the source of many accidents. My structure is always:\n\n1. Source of truth: files and metadata on disk (for example `item.json` and the body in each document folder);\n2. Index database: SQLite + FTS5, only for query acceleration;\n3. Consistency: the index can be deleted and rebuilt at any time; detect a dirty marker at startup and rebuild in the background.\n\n```sql\n-- The index stores only columns needed for search and row id mapping\nCREATE TABLE body_rows (\n  item_id TEXT PRIMARY KEY,\n  rowid   INTEGER NOT NULL           -- points to docs_fts rowid\n);\n\n-- Delete directly by rowid, avoiding a full table scan\nDELETE FROM docs_fts WHERE rowid = (\n  SELECT rowid FROM body_rows WHERE item_id = ?\n);\n```\n\n## Performance numbers\n\nMeasured on an M1 laptop with 100,000 Chinese documents (about 3.2GB of body text):\n\n| Scenario | Time |\n|---|---:|\n| Build index (full) | 142 s |\n| Incremental write of 1 doc (with index) | 6 ms |\n| Three-character query (300 hits) | 4.1 ms |\n| Four-character query (12 hits) | 1.8 ms |\n| Two-character fallback LIKE (100,000 rows) | 62 ms |\n\nQueries are ranked with `bm25()` and only the top 20 are returned. Note the last row: the two-character fallback is an obvious weak spot, but it matches the product trade-off that \"being able to find it matters more than being fast\".\n\n> A good index design makes 90% of queries finish within 10 milliseconds, rather than making the worst query 10% faster.\n\n## Three disciplines for maintaining the index\n\n1. **Wrap batch writes in a transaction.** A thousand inserts in a thousand transactions is two orders of magnitude slower than in one;\n2. **Run `optimize` regularly.** FTS5 segment merging strongly affects query latency; running it once while idle is enough;\n3. **Make rebuilding normal.** The first option for crash recovery is \"delete the index and rebuild\", not \"rescue the index\".\n\n```sql\nINSERT INTO docs_fts(docs_fts, rank) VALUES('optimize', 0);\n```\n\n## Postscript\n\nThe hard part of Chinese search is not querying; it is the trade-off between tokenization and index size. Once you settle that trade-off, SQLite can keep millisecond search safely on the user's own computer.",
+   "highlights": [
+    {
+     "quote": "The hard part of Chinese search is not querying; it is the trade-off between tokenization and index size.",
+     "note": "Decide the trade-off early and you save six months of detours."
+    },
+    {
+     "quote": "A good index design makes 90% of queries finish within 10 milliseconds, rather than making the worst query 10% faster.",
+     "note": "Tail latency is the real experience."
+    }
+   ],
+   "author": "He Shu"
+  },
+  "cap_01M9SGN9Q6KA8K5YSAHQMV428Y": {
+   "title": "From Live DOM Extraction to Offline Snapshots: Keeping Good Articles Alive Beyond 404s",
+   "excerpt": "Links expire, layouts change, comment sections close. The real value of clipping is that an article still exists ten years later the way you read it.",
+   "markdown": "Every heavy reader has had this experience: save a good article, open it six months later, and get a 404.\n\nThe subtler case is no 404 at all, but the content has been quietly rewritten: the title changed, illustrations disappeared, half the references were deleted. The link still works, but the article is no longer the one you read.\n\n## Two clipping philosophies\n\nClipping tools roughly split into two camps:\n\n- **Body camp**: extract only the article body and convert it to clean Markdown. Pros: light, searchable, cross-platform; cons: layout, charts, and image context are almost all lost;\n- **Snapshot camp**: save the whole HTML page and its assets. Pros: faithful to the original; cons: large, dependency-heavy, and often messy offline.\n\nMy approach is to keep both: **Markdown as the long-term readable skeleton, the snapshot as the original negative**.\n\n> The point of a snapshot is not to copy a web page; it is to freeze the reading experience.\n\n## What is in the live DOM, and what the snapshot needs\n\nGoing from the browser's live DOM to a clean offline snapshot involves a resource-localization pipeline:\n\n1. **Capture**: while the page is still alive, take `document.documentElement.outerHTML` along with stylesheets, images, and font references;\n2. **Clean**: strip scripts, tracking pixels, and ad slots; keep `<head>` and `<style>` so the layout still stands;\n3. **Localize**: download external images, background images, and video posters locally and rewrite references to relative paths;\n4. **Fallback**: a failed download never blocks the whole page; record it on the item and let the reader show a gentle notice.\n\nStep three is the most underrated. If a key product screenshot still points at the original site, the offline snapshot is only an \"offline skeleton\".\n\n## Why keeping `<head>` matters\n\nMany cleaners crudely rebuild a blank page and stuff the body back in. The result: heading levels survive, but fonts, line height, and spacing are all deformed.\n\nOur cleaning strategy is the opposite: **keep the original stylesheets as much as possible, removing only executable scripts and tracking resources**. That way, when the snapshot opens, it still looks like the article you read—including its narrow column, its leading, and the color of its block quotes.\n\nLayout is not packaging; layout is the reading experience itself.\n\n## Which negative to use, and when\n\n- Need to search, excerpt, or export: use Markdown;\n- Need to quote original context, verify charts, or show a friend: use the snapshot;\n- Need both: both live in the item library; switch with one click.\n\n## Postscript\n\nLinks expire, layouts change, comment sections close.\n\nPreserving an article is essentially resisting a slow evaporation. A snapshot lets the article you once read carefully still exist ten years later, exactly the way you read it.",
+   "highlights": [
+    {
+     "quote": "The point of a snapshot is not to copy a web page; it is to freeze the reading experience.",
+     "note": "Layout itself is part of the content."
+    }
+   ],
+   "author": "Lin Yu"
+  },
+  "cap_01M9SGN9QZJWC9R1ZDNGY6RSK3": {
+   "title": "Twelve Design Notes on Space, Negative Space, and Rhythm",
+   "excerpt": "If I could steal only one thing from architecture for interfaces, it would be its breathing rhythm: the pause between walls matters more than the walls themselves.",
+   "markdown": "(Archived long post · collected as an article for line-by-line annotation)\n\nRecently, while sorting through architectural photos from these past years, I wrote down some notes about a \"sense of space\". They were originally for interface design, but the more I wrote, the more I realized architecture had already put the answers there. 🧵\n\n**1.** Space is not empty; space is shaped by boundaries. The same is true in interfaces: negative space works because surrounding elements define it.\n\n**2.** If you do not know how to leave negative space, go look at the nave of a church. The narrow side aisles exist to make the nave feel taller.\n\n![White building and blue sky](files/inline/white-building.jpg)\n\n**3.** Spacing does not need to be equal everywhere. Repeated rhythm is for lists; rare large gaps are for transitions.\n\n**4.** Good rhythm is not uniform spacing; it is spacing hierarchy with a reason.\n\n**5.** Light and shadow are the cheapest way to look refined. A 1px highlight beats three layers of shadow.\n\n**6.** But light can have only one source. Point it the wrong way and the material instantly becomes a sticker.\n\n**7.** Print an interface screenshot and tape it to a wall; look at it from three meters away. Structural problems jump out on their own.\n\n**8.** Architectural photography taught me one thing: find the horizon first, then the subject. Interfaces are the same—align the baseline first, then talk about decoration.\n\n![White corridor](files/inline/white-corridor.jpg)\n\n**9.** Negative space is not \"taking it easy\"; it is the most expensive material. It demands complete confidence in your content.\n\n**10.** Symmetry gives ceremony; asymmetry gives vitality. Do not want both on one screen.\n\n**11.** Every material should answer one question: whose light is it absorbing?\n\n**12.** The last note, and the one taped to my monitor: **users should not notice the interface; they should only notice that they have become stronger.**\n\nThat is all. The photos were taken over the past two years in Abu Dhabi and Kyoto.",
+   "highlights": [
+    {
+     "quote": "If you do not know how to leave negative space, go look at the nave of a church.",
+     "note": "The ultimate reference for a sense of space is often not on a screen."
+    },
+    {
+     "quote": "Good rhythm is not uniform spacing; it is spacing hierarchy with a reason.",
+     "note": "Uniformity is order; hierarchy is emphasis."
+    }
+   ]
+  },
+  "cap_01M9SGN9RP4XWTFJGR9MSAHVMV": {
+   "title": "Turn Your Home into a Gallery: A Negative-Space Exercise for One Wall",
+   "excerpt": "This issue we do just one thing: clear a wall, then decide to leave only one object on it. Negative space is not emptiness; it returns attention to the thing you really love.",
+   "markdown": "This is issue 47 of \"Folded Space\".\n\nLast month we started a small experiment: ask 30 readers to photograph the messiest wall in their home, then do just one thing—clear it, wait a week, and put back only one object.\n\nThe photos that came back were more moving than expected.\n\n## Why start with a wall\n\nMost home-decor content teaches you \"what to buy\": buy a cabinet, buy a painting, buy a floor lamp. But the first step toward a sense of space is never addition; it is subtraction.\n\nA cleared wall makes a room suddenly go quiet. That quiet is not emptiness; it is a kind of **organized order**.\n\n> When a wall tells only one story, the home gains a subject.\n\nChoosing that \"one thing\" is often more interesting than buying it: someone put back a grandmother's blue-and-white porcelain plate; someone hung their child's scribble from age three; someone kept only a wall sconce and let light become the protagonist.\n\n## Three negative-space exercises you can start now\n\n**Exercise one: the end of the gaze.** Where does your eye land when you walk in? That wall deserves care; let the others step back.\n\n**Exercise two: one large, a few small.** If you must hang several pieces, follow \"one large + two or three small\", and keep them on the same eye-level band.\n\n**Exercise three: leave room for light.** Negative space belongs not only to walls but to a moment of the day. The slanting sun at four in the afternoon is the best decorative painting.\n\n## What is on the editorial office wall\n\nOn the white wall of our office, only one A2 architectural photograph remains: the eave of a tea room in Kyoto, with its shadow falling right along the frame's diagonal.\n\nNo picture frame—just fastened with damage-free pins. Every afternoon when the light moves across it, the whole room goes quiet for a few seconds.\n\nIf you try this exercise too, send your photo to the back office. Next issue we will choose 10 walls and talk seriously about their subjects.",
+   "highlights": [
+    {
+     "quote": "When a wall tells only one story, the home gains a subject.",
+     "note": "The one line to remember before renovating."
+    }
+   ],
+   "author": "Folded Space Editorial",
+   "source_url": "https://example.com/notes/gallery-wall"
+  },
+  "cap_01M9SGN9SGJ0ME5P9K4EAMMEHN": {
+   "title": "After Three Years of Local-First Tools, This Is What My Information Workflow Looks Like",
+   "excerpt": "From dozens of subscriptions to one set of folders: a heavy information hoarder's three-year practice of subtraction, with a complete capture, organize, and revisit flow.",
+   "markdown": "The conclusion first: after three years, my information workflow has only three moves—**capture it, file it in the right place, put it to use**. Most of the fancy automation in between has been deleted.\n\n## Starting point: confessions of a hoarder\n\nIn 2023 I had 47 extensions in my browser, four note apps installed, and over 6,000 bookmarks. Whenever I found a link that \"might be useful later\", my method was—save everything.\n\nThe result, of course: I never opened them again.\n\nWhat really made me rebuild was a failed search: I remembered saving an excellent distributed-systems lecture, but after half an hour of searching across four apps, I could not find it. In that moment I realized **I was not managing information; I was managing anxiety**.\n\n## Rebuild: three moves, one directory\n\n### Move one: capture it — lower the friction\n\nCapture must finish within three seconds, or people give up. My setup is a browser right-click clip that takes the body, images, and an offline snapshot together into a local library folder.\n\nNo picking a category, no tagging, no internet connection—save it first and ask questions later.\n\n### Move two: file it — ten minutes once a week\n\nOn Friday afternoons I spend ten minutes on the week's inbox:\n\n- Worth keeping: add a note on \"why I saved it\" and drag it into the matching theme folder;\n- Unsure: delete it. **If you cannot remember it three months later, you do not need it**;\n- Duplicates: merge, keeping the more complete copy.\n\nThere is no automation in this step. I tried AI auto-classification; it worked decently, but without the moment of making the judgment myself, the material no longer \"belonged\" to me.\n\n### Move three: use it — put old material back to work\n\nThe real value of a library shows up when you bring a new question to it. Before writing an article or drafting a proposal, I spend ten minutes flipping through the gallery by color and theme.\n\n> Revisiting is not rereading; it is putting old material back to work on a new question.\n\n## Tool list (2026 edition)\n\n| Stage | Tool | Notes |\n|---|---|---|\n| Capture | Browser extension + local bridge | Images, body, and snapshot enter in one pass |\n| Storage | Plain folders + index database | Index can be deleted and rebuilt; originals stay readable |\n| Search | Title / tags / full text / dominant color | Chinese searches mix characters and words |\n| Revisit | Ten minutes weekly + monthly wander | No reminders; habits do the work |\n\n> Tools get replaced round after round; what remains is not the strongest one, but the one with the lowest exit cost.\n\n## Looking back after three years\n\nThe biggest change is my attitude toward \"missing out\". I used to fear missing any good article; now I am calmer: what truly matters will show up again in many ways, and what deserves to appear only once was not worth saving anyway.\n\nThe library shrank from 6,000 items to 1,100, yet search hit rate rose by an order of magnitude.\n\nIf your own bookmarks are chasing you too, start by deleting.",
+   "highlights": [
+    {
+     "quote": "Tools get replaced round after round; what remains is not the strongest one, but the one with the lowest exit cost.",
+     "note": "This line cured me of three years of membership fees."
+    },
+    {
+     "quote": "Revisiting is not rereading; it is putting old material back to work on a new question.",
+     "note": "Treat your library as a sparring partner, not a warehouse."
+    }
+   ],
+   "author": "Gu Yu",
+   "source_url": "https://example.com/notes/local-first-workflow"
+  },
+  "cap_01M9SGN9TA894274Z6TJSBZR7A": {
+   "title": "Architectural Photography Composition and Color Notes: Six Lessons from White Walls to Misty Blue",
+   "excerpt": "Three years of shooting architecture, distilled into six practical composition and color tips: find the diagonal, wait for shadow, keep white white, and pull blues down a touch.",
+   "markdown": "While organizing my hard drive last week, I realized I had shot over 4,000 architectural photos in three years. I picked a set I liked best and wrote down the pitfalls as notes, sharing with you who also love shooting white walls 📷\n\n**01 Find the diagonal first, then the subject.**\nThe most captivating thing in architecture is the diagonal cut by light and shadow. Find that line and place the subject right on its edge, and the picture gains direction immediately.\n\n**02 Waiting for shadows matters more than waiting for light.**\nThe same white wall is flat at noon and only gains layers at four in the afternoon. I usually wait at one viewpoint until the shadow climbs to a third of the frame before pressing the shutter.\n\n![White house and brown wall](files/inline/white-house.jpg)\n\n**03 Do not blow out white.**\nWhite is not graded in; it is left open: preserve highlight detail and the white wall can breathe. Always leave a little room at the right edge of the histogram.\n\n**04 Pull the blues down a touch and the sky looks refined.**\nWhen processing city and coastal photos, I lower blue luminance by about 5% and add a touch of contrast; the sky looks deeper without going black.\n\n![A corner of a building facade](files/inline/facade-edge.jpg)\n\n**05 People are the best scale reference.**\nPut a distant figure in a clean architectural shot and the sense of scale arrives at once. Do not be afraid to wait; passersby are often more natural than models.\n\n**06 No more than three moves in grading.**\nExposure, white balance, curves—basically enough. The more filters you stack, the further the photo drifts from \"what you saw\".\n\nOne last habit: after each shoot, pick 3 photos on your phone that day and write one line on why you like them. Looking back a year later, it is worth more than any tutorial.\n\n#architecturephotography #compositionnotes #colorgrading #minimalistliving",
+   "highlights": [
+    {
+     "quote": "White is not graded in; it is left open: preserve highlight detail and the white wall can breathe.",
+     "note": "In color grading, pulling highlights back first is ten times more effective than adding a filter."
+    }
+   ],
+   "author": "Aran",
+   "source_url": "https://example.com/notes/architectural-photography"
+  }
+ }
+}

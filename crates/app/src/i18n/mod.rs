@@ -88,7 +88,13 @@ pub(crate) fn apply_pref(pref: &str) -> Lang {
 
 /// 直接锁定生效语言（测试、启动覆盖与偏好切换共用）。
 pub(crate) fn set_lang(lang: Lang) {
+    let previous = self::lang();
     ACTIVE.store(if lang == Lang::En { 1 } else { 0 }, Ordering::Relaxed);
+    // 网页演示：设置页手动切语言与官网联动共用同一刷新通道，避免界面与演示内容不同步。
+    #[cfg(target_family = "wasm")]
+    if previous != lang {
+        crate::web::notify_locale_changed(lang);
+    }
 }
 
 /// 按指定语言翻译静态源文案；未知键回退中文源文案。

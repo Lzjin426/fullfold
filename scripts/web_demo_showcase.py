@@ -25,6 +25,7 @@ from datetime import datetime
 from pathlib import Path
 
 PREFIX = "demo-assets/showcase"
+EN_TRANSLATIONS = Path(__file__).resolve().parent / "web_demo_i18n_en.json"
 DEFAULT_WIN_KIT = Path(os.environ.get("SystemDrive", "C:") + "\\temp") / "fullfold-showcase-kit"
 COLOR_CENTERS = [
     ("#EF4444", "红"),
@@ -87,6 +88,18 @@ def load_json(path: Path) -> dict:
         return json.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise SystemExit(f"无法读取 JSON {path}: {exc}") from exc
+
+
+def load_en_translations() -> dict:
+    """读取随仓库维护的英文演示内容映射（文件夹 / 标签 / 条目标题与正文）。"""
+    if not EN_TRANSLATIONS.is_file():
+        raise SystemExit(f"缺少英文演示映射：{EN_TRANSLATIONS}")
+    data = load_json(EN_TRANSLATIONS)
+    return {
+        "folders": data.get("folders") or {},
+        "tags": data.get("tags") or {},
+        "items": data.get("items") or {},
+    }
 
 
 def epoch_ms(value: str | None) -> int:
@@ -317,6 +330,8 @@ def build(out: Path, kit: Path) -> None:
             if entry.get("folder"):
                 gallery_folders[entry["id"]] = entry["folder"]
 
+    translations = load_en_translations()
+    tag_en = {str(k).lower(): str(v) for k, v in translations["tags"].items()}
     image_count = 0
     article_count = 0
     video_count = 0
@@ -380,6 +395,22 @@ def build(out: Path, kit: Path) -> None:
             "read_progress": float(raw.get("read_progress") or 0.0),
             "sha256": str(raw.get("sha256") or ""),
         }
+        en_item = translations["items"].get(item_id) or {}
+        entry["tags_en"] = sorted(
+            {
+                tag_en.get(str(tag).lower(), str(tag))
+                for tag in raw_tags
+                if isinstance(tag, str)
+            }
+        )
+        if en_item.get("title"):
+            entry["title_en"] = str(en_item["title"])
+        if en_item.get("note"):
+            entry["note_en"] = str(en_item["note"])
+        if en_item.get("author"):
+            entry["author_en"] = str(en_item["author"])
+        if en_item.get("source_url"):
+            entry["source_url_en"] = str(en_item["source_url"])
 
         if kind == "image":
             originals = sorted((item_dir / "files").glob("original.*"))
@@ -462,6 +493,28 @@ def build(out: Path, kit: Path) -> None:
                 "snapshot": snapshot,
             }
         )
+        if en_item.get("excerpt"):
+            entry["excerpt_en"] = str(en_item["excerpt"])
+        if en_item.get("markdown"):
+            en_markdown, _ = rewrite_markdown(
+                str(en_item["markdown"]), item_id, item_dir, out, cache
+            )
+            translated_highlights = en_item.get("highlights") or []
+            en_highlights = []
+            for index, raw_highlight in enumerate(raw_highlights):
+                if not isinstance(raw_highlight, dict):
+                    continue
+                highlight = dict(raw_highlight)
+                if index < len(translated_highlights):
+                    translated = translated_highlights[index] or {}
+                    if translated.get("quote"):
+                        highlight["quote"] = str(translated["quote"])
+                    if translated.get("note"):
+                        highlight["note"] = str(translated["note"])
+                en_highlights.append(highlight)
+            en_highlights = relocate_highlights(en_markdown, en_highlights)
+            entry["markdown_en"] = en_markdown
+            entry["highlights_en"] = en_highlights
         article_count += 1
         items.append(entry)
 
@@ -478,6 +531,11 @@ def build(out: Path, kit: Path) -> None:
         {
             "id": folder["id"],
             "name": str(folder.get("name") or ""),
+            "name_en": str(
+                translations["folders"].get(
+                    str(folder.get("name") or ""), str(folder.get("name") or "")
+                )
+            ),
             "parent": folder.get("parent"),
             "scope": folder.get("scope", "gallery"),
         }

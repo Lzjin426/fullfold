@@ -1,6 +1,9 @@
 //! Demo library query and mutation operations.
 
+use std::collections::{BTreeMap, HashSet};
+
 use super::*;
+use super::builtin::IMAGES;
 
 // ------------------------------------------------------------------ 查询语义
 
@@ -173,7 +176,7 @@ impl Default for DemoBackend {
 
 impl Backend for DemoBackend {
     fn info(&self) -> LibraryInfo {
-        self.info.clone()
+        self.info()
     }
 
     fn counts(&self) -> Result<Counts> {
@@ -181,7 +184,7 @@ impl Backend for DemoBackend {
     }
 
     fn counts_for(&self, scope: Option<ScopeFilter>) -> Result<Counts> {
-        let data = self.data.lock().unwrap();
+        let data = self.lock_data();
         let mut c = Counts::default();
         for item in data.items.iter().filter(|i| in_scope(i, scope)) {
             if item.deleted_at.is_some() {
@@ -217,7 +220,7 @@ impl Backend for DemoBackend {
     }
 
     fn query(&self, filter: &Filter, sort: Sort, offset: usize, limit: usize) -> Result<Page> {
-        let data = self.data.lock().unwrap();
+        let data = self.lock_data();
         let mut matched: Vec<&Item> = data
             .items
             .iter()
@@ -242,9 +245,7 @@ impl Backend for DemoBackend {
     }
 
     fn item(&self, id: &ItemId) -> Result<Item> {
-        self.data
-            .lock()
-            .unwrap()
+        self.lock_data()
             .items
             .iter()
             .find(|i| &i.id == id)
@@ -253,7 +254,7 @@ impl Backend for DemoBackend {
     }
 
     fn exif(&self, id: &ItemId) -> Result<Exif> {
-        let data = self.data.lock().unwrap();
+        let data = self.lock_data();
         let Some(item) = data.items.iter().find(|i| &i.id == id) else {
             return Err(CoreError::NotFound(id.clone()));
         };
@@ -317,7 +318,7 @@ impl Backend for DemoBackend {
     }
 
     fn article(&self, id: &ItemId) -> Result<ArticleDoc> {
-        let data = self.data.lock().unwrap();
+        let data = self.lock_data();
         let markdown = data
             .markdown
             .get(id)
@@ -339,7 +340,7 @@ impl Backend for DemoBackend {
     }
 
     fn patch(&self, id: &ItemId, patch: &Patch) -> Result<Item> {
-        let mut data = self.data.lock().unwrap();
+        let mut data = self.lock_data();
         let item = data
             .items
             .iter_mut()
@@ -429,7 +430,7 @@ impl Backend for DemoBackend {
     }
 
     fn trash(&self, ids: &[ItemId]) -> Result<()> {
-        let mut data = self.data.lock().unwrap();
+        let mut data = self.lock_data();
         let now = now_ms();
         for id in ids {
             if let Some(item) = data.items.iter_mut().find(|i| &i.id == id) {
@@ -440,7 +441,7 @@ impl Backend for DemoBackend {
     }
 
     fn restore(&self, ids: &[ItemId]) -> Result<()> {
-        let mut data = self.data.lock().unwrap();
+        let mut data = self.lock_data();
         for id in ids {
             if let Some(item) = data.items.iter_mut().find(|i| &i.id == id) {
                 item.deleted_at = None;
@@ -450,7 +451,7 @@ impl Backend for DemoBackend {
     }
 
     fn purge(&self, ids: &[ItemId]) -> Result<usize> {
-        let mut data = self.data.lock().unwrap();
+        let mut data = self.lock_data();
         let before = data.items.len();
         data.items
             .retain(|i| !(ids.contains(&i.id) && i.deleted_at.is_some()));
@@ -462,7 +463,7 @@ impl Backend for DemoBackend {
     }
 
     fn empty_trash(&self) -> Result<usize> {
-        let mut data = self.data.lock().unwrap();
+        let mut data = self.lock_data();
         let before = data.items.len();
         data.items.retain(|i| i.deleted_at.is_none());
         let removed = before - data.items.len();
@@ -476,7 +477,7 @@ impl Backend for DemoBackend {
     }
 
     fn tags_for(&self, scope: Option<ScopeFilter>) -> Result<Vec<TagCount>> {
-        let data = self.data.lock().unwrap();
+        let data = self.lock_data();
         let mut map: BTreeMap<String, usize> = BTreeMap::new();
         for item in data
             .items
@@ -505,7 +506,7 @@ impl Backend for DemoBackend {
         if normalized.is_empty() {
             return Err(CoreError::Unsupported(crate::i18n::t("标签名不能为空").to_string()));
         }
-        let mut data = self.data.lock().unwrap();
+        let mut data = self.lock_data();
         let list = &mut data.extra_tags[scope_ix(scope)];
         if !list.contains(&normalized) {
             list.push(normalized.clone());
@@ -515,7 +516,7 @@ impl Backend for DemoBackend {
 
     fn delete_tag(&self, name: &str, scope: ScopeFilter) -> Result<()> {
         let low = name.to_lowercase();
-        let mut data = self.data.lock().unwrap();
+        let mut data = self.lock_data();
         data.extra_tags[scope_ix(scope)].retain(|t| t != &low);
         for item in data.items.iter_mut().filter(|i| in_scope(i, Some(scope))) {
             item.tags.retain(|t| t != &low);
@@ -528,7 +529,7 @@ impl Backend for DemoBackend {
     }
 
     fn folders_for(&self, scope: Option<ScopeFilter>) -> Result<Vec<Folder>> {
-        let data = self.data.lock().unwrap();
+        let data = self.lock_data();
         let mut out: Vec<Folder> = data
             .folders
             .iter()
@@ -573,7 +574,7 @@ impl Backend for DemoBackend {
         if name.is_empty() {
             return Err(CoreError::Unsupported("文件夹名不能为空".to_string()));
         }
-        let mut data = self.data.lock().unwrap();
+        let mut data = self.lock_data();
         let scope = parent
             .and_then(|pid| data.folders.iter().find(|f| &f.folder.id == pid))
             .map(|f| f.scope)
@@ -595,7 +596,7 @@ impl Backend for DemoBackend {
     }
 
     fn rename_folder(&self, id: &FolderId, name: &str) -> Result<Folder> {
-        let mut data = self.data.lock().unwrap();
+        let mut data = self.lock_data();
         let folder = data
             .folders
             .iter_mut()
@@ -607,7 +608,7 @@ impl Backend for DemoBackend {
 
     fn set_folder_color(&self, id: &FolderId, color: Option<&str>) -> Result<Folder> {
         let color = normalize_folder_color(color)?;
-        let mut data = self.data.lock().unwrap();
+        let mut data = self.lock_data();
         let folder = data
             .folders
             .iter_mut()
@@ -618,7 +619,7 @@ impl Backend for DemoBackend {
     }
 
     fn delete_folder(&self, id: &FolderId) -> Result<()> {
-        let mut data = self.data.lock().unwrap();
+        let mut data = self.lock_data();
         // 只删文件夹本身及其空子文件夹；条目保留，只解除归属。
         let mut doomed = vec![id.clone()];
         let mut frontier = vec![id.clone()];
@@ -638,7 +639,7 @@ impl Backend for DemoBackend {
     }
 
     fn move_folder(&self, id: &FolderId, new_parent: Option<&FolderId>) -> Result<Folder> {
-        let mut data = self.data.lock().unwrap();
+        let mut data = self.lock_data();
         let folder = data
             .folders
             .iter_mut()
@@ -649,7 +650,7 @@ impl Backend for DemoBackend {
     }
 
     fn thumbnail(&self, id: &ItemId, _px: u32) -> Result<PathBuf> {
-        let data = self.data.lock().unwrap();
+        let data = self.lock_data();
         let item = data
             .items
             .iter()
@@ -689,7 +690,7 @@ impl Backend for DemoBackend {
     }
 
     fn original_path(&self, id: &ItemId) -> Result<PathBuf> {
-        let data = self.data.lock().unwrap();
+        let data = self.lock_data();
         let item = data
             .items
             .iter()
@@ -710,7 +711,7 @@ impl Backend for DemoBackend {
     }
 
     fn rescan(&self, progress: &mut dyn FnMut(ImportProgress)) -> Result<()> {
-        let data = self.data.lock().unwrap();
+        let data = self.lock_data();
         let total = data.items.len();
         progress(ImportProgress {
             done: total,

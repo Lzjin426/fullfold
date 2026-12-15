@@ -157,19 +157,29 @@
     const loader = document.getElementById('fullfold-loader');
     const errorBox = document.getElementById('fullfold-error');
     const queryLang = new URLSearchParams(location.search).get('lang');
-    const isEnglish = queryLang
-      ? !queryLang.toLowerCase().startsWith('zh')
-      : !(navigator.language || '').toLowerCase().startsWith('zh');
-    if (isEnglish) {
-      document.documentElement.lang = 'en';
-      document.title = 'Fullfold Online Demo';
+    const normalizeLocale = (value) =>
+      String(value || '').toLowerCase().startsWith('zh') ? 'zh' : 'en';
+    let currentLocale = queryLang
+      ? normalizeLocale(queryLang)
+      : ((navigator.language || '').toLowerCase().startsWith('zh') ? 'zh' : 'en');
+    function applyDocumentLocale(locale) {
+      currentLocale = normalizeLocale(locale);
+      const en = currentLocale === 'en';
+      document.documentElement.lang = en ? 'en' : 'zh-CN';
+      document.title = en ? 'Fullfold Online Demo' : 'Fullfold 在线演示';
       const titleNode = loader.querySelector('.title');
       const hintNode = loader.querySelector('.hint');
       const badgeNode = document.getElementById('fullfold-badge');
-      if (titleNode) titleNode.textContent = 'Fullfold Online Demo';
-      if (hintNode) hintNode.textContent = 'Loading demo library…';
-      if (badgeNode) badgeNode.textContent = 'Live demo · data lives in memory and resets on reload';
+      if (titleNode) titleNode.textContent = en ? 'Fullfold Online Demo' : 'Fullfold 在线演示';
+      if (hintNode) hintNode.textContent = en ? 'Loading demo library…' : '正在装载演示资料库…';
+      if (badgeNode) {
+        badgeNode.textContent = en
+          ? 'Live demo · data lives in memory and resets on reload'
+          : '在线演示 · 数据仅存于内存，刷新即重置';
+      }
     }
+    applyDocumentLocale(currentLocale);
+    const isEnglish = () => currentLocale === 'en';
 
     function showError(message) {
       errorBox.style.display = 'block';
@@ -189,22 +199,38 @@
 
     try {
       // 官网首屏 iframe 的 IntersectionObserver 通过 postMessage 通知离屏/回屏；
-      // 这里只转发同源消息给 wasm 的动画帧回路，单独打开本页时永不收到。
+      // 官网语言切换通过 postMessage 通知 wasm 原地切换 Locale（不刷新页面）。
       let setDemoVisible = null;
+      let setDemoLocale = null;
       window.addEventListener('message', (event) => {
-        if (event.origin !== location.origin) return;
         const data = event.data;
-        if (!data || data.type !== 'fullfold-demo-visibility') return;
+        if (!data) return;
+        if (data.type === 'fullfold:set-locale') {
+          const locale = normalizeLocale(data.locale);
+          applyDocumentLocale(locale);
+          try {
+            if (typeof setDemoLocale === 'function') setDemoLocale(locale);
+          } catch (error) {
+            console.warn('[fullfold] locale switch failed', error);
+          }
+          return;
+        }
+        if (event.origin !== location.origin) return;
+        if (data.type !== 'fullfold-demo-visibility') return;
         try {
           if (typeof setDemoVisible === 'function') setDemoVisible(!!data.visible);
         } catch {}
       });
       const mod = await import('./pkg/fullfold_web.js?v=__FULLFOLD_WEB_VERSION__');
       setDemoVisible = mod.set_demo_visible || null;
+      setDemoLocale = mod.set_demo_locale || null;
       const { default: init } = mod;
       const wasm = await init({
         module_or_path: './pkg/fullfold_web_bg.wasm?v=__FULLFOLD_WEB_VERSION__',
       });
+      if (typeof setDemoLocale === 'function') {
+        try { setDemoLocale(currentLocale); } catch {}
+      }
       // 真浏览器验收（?perf=1）：暴露 wasm 线性内存大小——解码后的位图与素材
       // 主要驻留在这里，用来核对 28 MB 轻预算下的峰值是否被封顶。
       if (new URLSearchParams(location.search).get('perf') === '1' && wasm?.memory) {
