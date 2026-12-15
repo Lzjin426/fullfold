@@ -208,6 +208,12 @@ impl AppView {
             } => {
                 self.handle_video_file_deleted(id, video_id, result, cx);
             }
+            Msg::VideoCloseCleanupDone {
+                all_stopped,
+                cleaned,
+            } => {
+                self.handle_video_close_cleanup_done(all_stopped, cleaned, window, cx);
+            }
             Msg::VideoEnginesReport { result } => {
                 self.video.engines = Some(result);
                 cx.notify();

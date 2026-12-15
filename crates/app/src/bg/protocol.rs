@@ -303,7 +303,7 @@ pub enum Job {
         id: ItemId,
         video_id: Option<String>,
     },
-    /// 退出前清理被中断下载的条目残余 `.video-dl/` 与 `.part` 临时文件。
+    /// 退出前有界等待在飞下载线程终止并同步清理残余临时文件；完成后回包放行关窗。
     CleanupVideoPartials(Vec<ItemId>),
     /// 本地桥收到自动配对请求：转发给界面顶部确认条。
     #[cfg(not(target_family = "wasm"))]
@@ -582,6 +582,11 @@ pub enum Msg {
         id: ItemId,
         video_id: Option<String>,
         result: std::result::Result<u64, String>,
+    },
+    /// 「中断并退出」后台等待 + 清理完成，界面据此放行关窗。
+    VideoCloseCleanupDone {
+        all_stopped: bool,
+        cleaned: usize,
     },
     /// 视频引擎检测结果（进入设置页或安装完成后各查一次）。
     VideoEnginesReport {

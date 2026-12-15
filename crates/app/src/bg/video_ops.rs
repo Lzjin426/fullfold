@@ -1,6 +1,80 @@
 //! Background video ops.
 
 use super::*;
+use std::sync::Condvar;
+use std::time::{Duration, Instant};
+
+/// 「中断并退出」在后台等待活跃下载线程收尾与清理临时文件的上限。
+pub(crate) const VIDEO_ABORT_CLEANUP_TIMEOUT: Duration = Duration::from_millis(1500);
+
+/// 跟踪后台视频下载线程：线程启动前登记 guard，退出时 Drop 递减并唤醒等待方。
+#[derive(Default)]
+pub(crate) struct VideoDownloadTracker {
+    active: Mutex<usize>,
+    idle: Condvar,
+}
+
+pub(crate) struct VideoDownloadGuard(Arc<VideoDownloadTracker>);
+
+impl VideoDownloadTracker {
+    pub(crate) fn begin(self: &Arc<Self>) -> VideoDownloadGuard {
+        let mut active = self
+            .active
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *active += 1;
+        VideoDownloadGuard(Arc::clone(self))
+    }
+
+    /// 有界等待全部下载线程退出；返回 `true` 表示在时限内已全部停止。
+    pub(crate) fn wait_idle(&self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        let mut active = self
+            .active
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        while *active > 0 {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return false;
+            }
+            let (guard, wait) = self
+                .idle
+                .wait_timeout(active, remaining)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            active = guard;
+            if wait.timed_out() && *active > 0 {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+impl Drop for VideoDownloadGuard {
+    fn drop(&mut self) {
+        let mut active = self
+            .0
+            .active
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *active = (*active).saturating_sub(1);
+        if *active == 0 {
+            self.0.idle.notify_all();
+        }
+    }
+}
+
+/// 先有界等待下载线程停稳，再同步执行临时文件清理（超时也会兜底清理一次）。
+pub(crate) fn wait_for_video_downloads_and_cleanup(
+    tracker: &VideoDownloadTracker,
+    timeout: Duration,
+    cleanup: impl FnOnce() -> usize,
+) -> (bool, usize) {
+    let all_stopped = tracker.wait_idle(timeout);
+    let cleaned = cleanup();
+    (all_stopped, cleaned)
+}
 
 impl Worker {
     pub(super) fn run_video_ops(&mut self, job: Job) {
@@ -172,9 +246,11 @@ impl Worker {
                 Some(b) => {
                     let backend = b.clone();
                     let tx = self.tx.clone();
+                    let tracker_guard = self.video_downloads.begin();
                     let _ = thread::Builder::new()
                         .name("fullfold-video-download".into())
                         .spawn(move || {
+                            let _tracker_guard = tracker_guard;
                             let result = (|| -> std::result::Result<
                                 fullfold_core::video::VideoDownloadSummary,
                                 String,
@@ -408,9 +484,21 @@ impl Worker {
                 });
             }
             Job::CleanupVideoPartials(ids) => {
-                if let Some(b) = &self.backend {
-                    let _ = b.cleanup_video_partials(&ids);
-                }
+                let backend = self.backend.clone();
+                let (all_stopped, cleaned) = wait_for_video_downloads_and_cleanup(
+                    &self.video_downloads,
+                    VIDEO_ABORT_CLEANUP_TIMEOUT,
+                    || {
+                        backend
+                            .as_ref()
+                            .map(|b| b.cleanup_video_partials(&ids))
+                            .unwrap_or(0)
+                    },
+                );
+                let _ = self.tx.send(Msg::VideoCloseCleanupDone {
+                    all_stopped,
+                    cleaned,
+                });
             }
             Job::BridgePairRequest { request } => {
                 let _ = self.tx.send(Msg::BridgePairRequest { request });
@@ -475,5 +563,78 @@ impl Worker {
             }
             _ => unreachable!("job dispatched to wrong worker"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn abort_waits_for_active_download_to_stop_then_cleans_partials() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = dir.path().join("files");
+        std::fs::create_dir_all(files.join(".video-dl")).unwrap();
+        std::fs::write(files.join(".video-dl/dl.mp4.part"), b"partial").unwrap();
+        std::fs::write(files.join(".download.lock"), b"lock").unwrap();
+        std::fs::write(files.join("v1.mp4.part"), b"partial").unwrap();
+
+        let tracker = Arc::new(VideoDownloadTracker::default());
+        let guard = tracker.begin();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let events = Arc::new(Mutex::new(Vec::<&'static str>::new()));
+        let cancel_thread = cancel.clone();
+        let events_thread = events.clone();
+        let handle = thread::spawn(move || {
+            // 模拟在飞下载线程：取消旗标置位前后都持有 guard，直到收尾完成才释放。
+            while !cancel_thread.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            std::thread::sleep(Duration::from_millis(30));
+            events_thread.lock().unwrap().push("download-stopped");
+            drop(guard);
+        });
+
+        cancel.store(true, Ordering::Relaxed);
+        let started = Instant::now();
+        let events_cleanup = events.clone();
+        let (all_stopped, cleaned) = wait_for_video_downloads_and_cleanup(
+            &tracker,
+            Duration::from_millis(1000),
+            || {
+                events_cleanup.lock().unwrap().push("cleanup");
+                fullfold_core::video::cleanup_partials_in_files_dir(&files)
+            },
+        );
+        let elapsed = started.elapsed();
+        handle.join().unwrap();
+
+        assert!(all_stopped, "活跃下载线程必须在时限内停稳");
+        assert_eq!(cleaned, 3);
+        assert!(!files.join(".video-dl").exists());
+        assert!(!files.join(".download.lock").exists());
+        assert!(!files.join("v1.mp4.part").exists());
+        assert_eq!(&*events.lock().unwrap(), &["download-stopped", "cleanup"]);
+        assert!(
+            elapsed >= Duration::from_millis(25),
+            "必须等下载线程停稳后才执行清理：{elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn abort_timeout_still_cleans_as_bounded_fallback() {
+        let tracker = Arc::new(VideoDownloadTracker::default());
+        let _guard = tracker.begin();
+        let started = Instant::now();
+        let (all_stopped, cleaned) =
+            wait_for_video_downloads_and_cleanup(&tracker, Duration::from_millis(30), || 0);
+        let elapsed = started.elapsed();
+        assert!(!all_stopped, "超时应明确回报未全部停稳");
+        assert_eq!(cleaned, 0);
+        assert!(elapsed >= Duration::from_millis(25), "等待必须受超时约束：{elapsed:?}");
+        assert!(
+            elapsed < Duration::from_millis(500),
+            "超时兜底不得无限阻塞退出：{elapsed:?}"
+        );
     }
 }

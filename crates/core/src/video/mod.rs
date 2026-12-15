@@ -664,6 +664,18 @@ impl Fullfold {
         let _ = std::fs::remove_dir_all(&workdir);
 
         let result = (|| -> std::result::Result<VideoDownloadSummary, VideoError> {
+            let mut sleeper = |duration: std::time::Duration| {
+                let deadline = std::time::Instant::now() + duration;
+                while !cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                    let now = std::time::Instant::now();
+                    if now >= deadline {
+                        break;
+                    }
+                    std::thread::sleep(
+                        (deadline - now).min(std::time::Duration::from_millis(20)),
+                    );
+                }
+            };
             let downloaded = download::download_media_auto(
                 tools,
                 &page_url,
@@ -673,8 +685,11 @@ impl Fullfold {
                 &workdir,
                 cancel,
                 progress,
-                &mut std::thread::sleep,
+                &mut sleeper,
             )?;
+            if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err(VideoError::Cancelled);
+            }
             // 原子落盘：同卷先写 .part 再改名；新视频目录按需创建。
             if let Some(parent) = target_path.parent() {
                 std::fs::create_dir_all(parent)
@@ -704,6 +719,9 @@ impl Fullfold {
             } else {
                 String::new()
             };
+            if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err(VideoError::Cancelled);
+            }
             // info json 是真源；没有它时，剪藏时已知的时长优先于探测兜底。
             let duration_ms = if downloaded.info.from_info_json && downloaded.info.duration_ms > 0 {
                 downloaded.info.duration_ms
@@ -861,19 +879,24 @@ impl Fullfold {
                     wanted
                 )));
             };
-            let rel_opt = item.videos[ix].file.take().or_else(|| {
-                (ix == 0 || wanted == Some("v0")).then(|| item.video_file.take()).flatten()
-            });
+            let slot_file = item.videos[ix].file.clone();
+            let fallback_file = if slot_file.is_none() && (ix == 0 || wanted == Some("v0")) {
+                item.video_file.clone()
+            } else {
+                None
+            };
+            let rel_opt = slot_file.or(fallback_file);
             if let Some(rel) = rel_opt {
                 removed_rel = Some(rel.clone());
-                let abs = located.dir.join(&rel);
-                if abs.is_file() {
-                    freed = std::fs::metadata(&abs).map(|m| m.len()).unwrap_or(0);
-                    std::fs::remove_file(&abs)?;
+                match remove_safe_video_file(&located.dir, &rel) {
+                    Ok(bytes) => freed = bytes,
+                    Err(error) => {
+                        let _ = self.finish_mutation(was_dirty);
+                        return Err(error);
+                    }
                 }
-                let part = abs.with_extension("mp4.part");
-                let _ = std::fs::remove_file(&part);
             }
+            item.videos[ix].file = None;
             item.videos[ix].bytes = 0;
             // 同步旧单槽兼容指针：若指向刚删掉的文件则切换到其余已下载槽位或置空。
             if item.video_file.as_deref() == removed_rel.as_deref() || wanted.is_none() {
@@ -891,15 +914,16 @@ impl Fullfold {
         } else {
             let rel = item
                 .video_file
-                .take()
+                .clone()
                 .unwrap_or_else(|| "files/original.mp4".to_string());
-            let abs = located.dir.join(&rel);
-            if abs.is_file() {
-                freed = std::fs::metadata(&abs).map(|m| m.len()).unwrap_or(0);
-                std::fs::remove_file(&abs)?;
+            match remove_safe_video_file(&located.dir, &rel) {
+                Ok(bytes) => freed = bytes,
+                Err(error) => {
+                    let _ = self.finish_mutation(was_dirty);
+                    return Err(error);
+                }
             }
-            let part = abs.with_extension("mp4.part");
-            let _ = std::fs::remove_file(&part);
+            item.video_file = None;
             if item.kind == crate::api::ItemKind::Video {
                 item.bytes = 0;
                 item.sha256.clear();
@@ -924,6 +948,131 @@ impl Fullfold {
         }
         cleaned
     }
+}
+
+/// 允许通过「删除本地视频」清理的媒体扩展名（大小写不敏感）。
+#[cfg(not(target_family = "wasm"))]
+const DELETABLE_VIDEO_EXTENSIONS: &[&str] = &[
+    "mp4", "m4v", "mov", "webm", "mkv", "ts", "m2ts", "mts", "avi", "flv", "wmv", "3gp", "ogv",
+    "mpg", "mpeg",
+];
+
+#[cfg(not(target_family = "wasm"))]
+fn is_deletable_video_extension(ext: &std::ffi::OsStr) -> bool {
+    ext.to_str().is_some_and(|ext| {
+        DELETABLE_VIDEO_EXTENSIONS
+            .iter()
+            .any(|allowed| ext.eq_ignore_ascii_case(allowed))
+    })
+}
+
+/// 严格校验 `item.json` 中记录的相对视频路径：仅允许 `Component::Normal`，
+/// 拒绝绝对路径、`..`、`.`、盘符前缀、反斜杠与空路径，且扩展名必须是视频媒体。
+#[cfg(not(target_family = "wasm"))]
+fn validate_video_relative_path(rel: &str) -> crate::api::Result<PathBuf> {
+    use crate::api::CoreError;
+    use std::path::Component;
+    let trimmed = rel.trim();
+    if trimmed.is_empty() {
+        return Err(CoreError::Unsupported("拒绝删除空视频路径".to_string()));
+    }
+    let bytes = trimmed.as_bytes();
+    // Unix 上 Path 不会把 `C:/x.mp4` 识别为 Prefix，这里跨端统一拒绝盘符前缀。
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return Err(CoreError::Unsupported(format!(
+            "拒绝删除带盘符的视频路径：{rel}"
+        )));
+    }
+    // 统一拒绝反斜杠，避免不同平台的分隔符解析差异绕过组件白名单。
+    if trimmed.contains('\\') {
+        return Err(CoreError::Unsupported(format!(
+            "拒绝删除非法视频路径：{rel}"
+        )));
+    }
+    let path = std::path::Path::new(trimmed);
+    if path.is_absolute() {
+        return Err(CoreError::Unsupported(format!(
+            "拒绝删除绝对视频路径：{rel}"
+        )));
+    }
+    let mut has_normal = false;
+    for component in path.components() {
+        match component {
+            Component::Normal(part) if !part.is_empty() => has_normal = true,
+            _ => {
+                return Err(CoreError::Unsupported(format!(
+                    "拒绝删除非法视频路径：{rel}"
+                )));
+            }
+        }
+    }
+    if !has_normal {
+        return Err(CoreError::Unsupported(format!(
+            "拒绝删除非法视频路径：{rel}"
+        )));
+    }
+    if !path
+        .extension()
+        .is_some_and(is_deletable_video_extension)
+    {
+        return Err(CoreError::Unsupported(format!(
+            "拒绝删除非视频文件：{rel}"
+        )));
+    }
+    Ok(path.to_path_buf())
+}
+
+/// 安全删除条目目录内的本地视频文件，返回释放的字节数。
+///
+/// 校验顺序：相对路径组件白名单 → 扩展名白名单 → `canonicalize` 真实路径必须严格
+/// 位于条目目录（规范化后）内且同样为视频媒体文件 → 最后才 `remove_file`。
+#[cfg(not(target_family = "wasm"))]
+fn remove_safe_video_file(
+    item_dir: &std::path::Path,
+    rel: &str,
+) -> crate::api::Result<u64> {
+    use crate::api::CoreError;
+    let rel_path = validate_video_relative_path(rel)?;
+    let base = item_dir.canonicalize()?;
+    let candidate = base.join(&rel_path);
+    match std::fs::symlink_metadata(&candidate) {
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            // 陈旧元数据指向已不存在的文件：路径与扩展名已通过校验，不报错。
+            return Ok(0);
+        }
+        Err(error) => return Err(error.into()),
+    }
+    let real = std::fs::canonicalize(&candidate).map_err(|error| {
+        CoreError::Unsupported(format!("拒绝删除无法解析的视频路径 {rel}：{error}"))
+    })?;
+    if real == base || !real.starts_with(&base) {
+        return Err(CoreError::Unsupported(format!(
+            "拒绝删除越界视频路径：{rel}"
+        )));
+    }
+    if !real
+        .extension()
+        .is_some_and(is_deletable_video_extension)
+    {
+        return Err(CoreError::Unsupported(format!(
+            "拒绝删除非视频文件：{rel}"
+        )));
+    }
+    let metadata = std::fs::metadata(&real)?;
+    if !metadata.is_file() {
+        return Err(CoreError::Unsupported(format!(
+            "拒绝删除非视频文件：{rel}"
+        )));
+    }
+    let freed = metadata.len();
+    std::fs::remove_file(&candidate)?;
+    // 同步清掉同一目录下的半成品 `.part`（由已校验的相对路径派生，绝不越界）。
+    let part = candidate.with_extension("mp4.part");
+    if part != candidate && part.starts_with(&base) {
+        let _ = std::fs::remove_file(&part);
+    }
+    Ok(freed)
 }
 
 /// 清理单个条目 `files/` 目录下的临时下载工作区与 `.part` 残片（纯文件系统操作，可单测）。
@@ -1305,6 +1454,131 @@ mod tests {
         assert_eq!(after.tags, vec!["motion".to_string()]);
         let state = backend.video_state_of(&saved.id).unwrap();
         assert!(!state.ready);
+    }
+
+    fn open_video_item(
+        name: &str,
+    ) -> (tempfile::TempDir, crate::backend::Fullfold, crate::api::ItemId) {
+        use crate::api::Backend;
+        let dir = tempfile::tempdir().unwrap();
+        let backend = crate::backend::Fullfold::open_named(dir.path(), Some(name)).unwrap();
+        let saved = backend
+            .save_video_clipping(&super::VideoClippingRequest {
+                page_url: format!("https://x.com/alice/status/{name}"),
+                media_url: None,
+                title: name.to_string(),
+                poster: None,
+                platform: Some("x".to_string()),
+                captured_at: None,
+                duration_ms: Some(5_000),
+                expected_bytes: None,
+                tags: Vec::new(),
+                folders: Vec::new(),
+            })
+            .unwrap();
+        (dir, backend, saved.id)
+    }
+
+    fn set_video_rel(backend: &crate::backend::Fullfold, id: &crate::api::ItemId, rel: &str) {
+        let located = backend.locate(id).unwrap();
+        let mut item = crate::model::read_item_json(&located.dir).unwrap();
+        item.video_file = Some(rel.to_string());
+        if let Some(first) = item.videos.first_mut() {
+            first.file = None;
+        }
+        crate::model::write_item_json(&located.dir, &item).unwrap();
+    }
+
+    #[test]
+    fn delete_video_file_rejects_parent_dir_and_absolute_paths() {
+        use crate::api::Backend;
+        let (dir, backend, id) = open_video_item("path-guard");
+        let located = backend.locate(&id).unwrap();
+        std::fs::create_dir_all(located.dir.join("files")).unwrap();
+
+        let outside_rel = located.dir.parent().unwrap().join("outside.mp4");
+        std::fs::write(&outside_rel, b"outside").unwrap();
+        set_video_rel(&backend, &id, "../outside.mp4");
+        let error = backend
+            .delete_item_video_file(&id, None)
+            .expect_err("../ 越界必须拒绝");
+        assert!(error.to_string().contains("拒绝"), "{error}");
+        assert_eq!(std::fs::read(&outside_rel).unwrap(), b"outside");
+
+        let outside_abs = dir.path().join("absolute-outside.mp4");
+        std::fs::write(&outside_abs, b"outside-abs").unwrap();
+        let abs_rel = outside_abs.to_string_lossy().to_string();
+        set_video_rel(&backend, &id, &abs_rel);
+        let error = backend
+            .delete_item_video_file(&id, None)
+            .expect_err("绝对路径必须拒绝");
+        assert!(error.to_string().contains("拒绝"), "{error}");
+        assert_eq!(std::fs::read(&outside_abs).unwrap(), b"outside-abs");
+        let after = backend.item(&id).unwrap();
+        assert_eq!(after.video_file.as_deref(), Some(abs_rel.as_str()));
+    }
+
+    #[test]
+    fn delete_video_file_rejects_symlink_escape() {
+        let (dir, backend, id) = open_video_item("symlink-guard");
+        let located = backend.locate(&id).unwrap();
+        let files = located.dir.join("files");
+        std::fs::create_dir_all(&files).unwrap();
+        let outside = dir.path().join("outside-target.mp4");
+        std::fs::write(&outside, b"secret-video").unwrap();
+        let link = files.join("original.mp4");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        #[cfg(windows)]
+        if std::os::windows::fs::symlink_file(&outside, &link).is_err() {
+            eprintln!("跳过：当前 Windows 环境无创建符号链接权限");
+            return;
+        }
+        set_video_rel(&backend, &id, "files/original.mp4");
+        let error = backend
+            .delete_item_video_file(&id, None)
+            .expect_err("符号链接逃逸必须拒绝");
+        assert!(error.to_string().contains("拒绝"), "{error}");
+        assert_eq!(std::fs::read(&outside).unwrap(), b"secret-video");
+        assert!(link.symlink_metadata().is_ok(), "逃逸符号链接本身不得被清理");
+    }
+
+    #[test]
+    fn delete_video_file_rejects_non_video_files() {
+        let (_dir, backend, id) = open_video_item("nonvideo-guard");
+        let located = backend.locate(&id).unwrap();
+        let files = located.dir.join("files");
+        std::fs::create_dir_all(&files).unwrap();
+        let cover = files.join("cover.png");
+        let content = files.join("content.md");
+        std::fs::write(&cover, b"png").unwrap();
+        std::fs::write(&content, b"# keep").unwrap();
+        let item_json = located.dir.join("item.json");
+        for rel in ["item.json", "files/cover.png", "files/content.md"] {
+            set_video_rel(&backend, &id, rel);
+            let error = backend
+                .delete_item_video_file(&id, None)
+                .expect_err("非视频文件必须拒绝");
+            assert!(error.to_string().contains("拒绝"), "{rel}: {error}");
+            assert!(item_json.is_file(), "item.json 必须保留");
+            assert!(cover.is_file(), "封面必须保留");
+            assert!(content.is_file(), "正文必须保留");
+        }
+    }
+
+    #[test]
+    fn delete_video_file_accepts_uppercase_video_extension() {
+        use crate::api::Backend;
+        let (_dir, backend, id) = open_video_item("upper-ext-guard");
+        let located = backend.locate(&id).unwrap();
+        let files = located.dir.join("files");
+        std::fs::create_dir_all(&files).unwrap();
+        let mp4 = files.join("CLIP.MP4");
+        std::fs::write(&mp4, b"video-bytes").unwrap();
+        set_video_rel(&backend, &id, "files/CLIP.MP4");
+        let freed = backend.delete_item_video_file(&id, None).unwrap();
+        assert_eq!(freed, 11);
+        assert!(!mp4.exists());
     }
 
     #[test]

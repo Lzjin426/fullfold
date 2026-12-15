@@ -192,6 +192,8 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("还有 1 个视频正在后台下载", "1 video is still downloading"),
     ("还有 {n} 个视频正在后台下载", "{n} videos are still downloading"),
     ("现在退出会中断正在拉取的进度并清理未完成临时文件，下次需要重新下载。", "Quitting now will stop active downloads and clean up incomplete temp files."),
+    ("正在清理退出…", "Cleaning up before exit…"),
+    ("正在中止后台下载并清理未完成的临时文件，完成后会自动退出。", "Stopping active downloads and cleaning up incomplete temp files. The app will exit when done."),
     ("中断并退出", "Abort and quit"),
     ("继续留在软件下载", "Keep downloading"),
     ("正在悬浮窗中播放", "Playing in floating window"),

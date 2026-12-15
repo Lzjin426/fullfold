@@ -250,29 +250,50 @@ impl AppView {
         match result {
             Ok(freed) => {
                 let mut any_left_in_clip = false;
+                let mut clip_remaining_bytes: Option<u64> = None;
                 if let Some(clip) = self.clip_reader.as_mut()
                     && Self::clip_matches_loaded_item(clip, &id)
                 {
                     if let Some(item) = clip.item.as_mut() {
                         if !item.videos.is_empty() {
                             let target = video_id.as_deref().filter(|s| !s.is_empty());
-                            for v in item.videos.iter_mut() {
-                                if target.is_none() || target == Some(v.id.as_str()) {
-                                    v.file = None;
-                                    v.bytes = 0;
-                                    if target.is_some() {
-                                        break;
-                                    }
-                                }
+                            let slot_ix = match target {
+                                Some(tid) => item.videos.iter().position(|v| v.id == tid),
+                                None => item
+                                    .videos
+                                    .iter()
+                                    .position(|v| {
+                                        v.file
+                                            .as_deref()
+                                            .is_some_and(|f| !f.trim().is_empty())
+                                    })
+                                    .or(Some(0)),
+                            };
+                            if let Some(v) = slot_ix.and_then(|ix| item.videos.get_mut(ix)) {
+                                v.file = None;
+                                v.bytes = 0;
                             }
-                            any_left_in_clip = item.videos.iter().any(|v| v.file.is_some());
+                            any_left_in_clip = item
+                                .videos
+                                .iter()
+                                .any(|v| v.file.as_deref().is_some_and(|f| !f.trim().is_empty()));
                             if !any_left_in_clip {
                                 item.video_file = None;
+                            }
+                            if item.kind == ItemKind::Video {
+                                let remaining: u64 = item.videos.iter().map(|v| v.bytes).sum();
+                                item.bytes = remaining;
+                                if !any_left_in_clip {
+                                    item.sha256.clear();
+                                }
+                                clip_remaining_bytes = Some(remaining);
                             }
                         } else {
                             item.video_file = None;
                             if item.kind == ItemKind::Video {
                                 item.bytes = 0;
+                                item.sha256.clear();
+                                clip_remaining_bytes = Some(0);
                             }
                         }
                     }
@@ -283,15 +304,24 @@ impl AppView {
                         });
                     }
                 }
-                if !any_left_in_clip
-                    && let Some(slot) = Rc::make_mut(&mut self.collection.items)
-                        .iter_mut()
-                        .find(|item| item.id == id)
+                if let Some(slot) = Rc::make_mut(&mut self.collection.items)
+                    .iter_mut()
+                    .find(|item| item.id == id)
                 {
-                    slot.video_ready = false;
-                    if slot.kind == ItemKind::Video {
-                        slot.bytes = 0;
+                    if !any_left_in_clip {
+                        slot.video_ready = false;
                     }
+                    if slot.kind == ItemKind::Video {
+                        slot.bytes = clip_remaining_bytes
+                            .unwrap_or_else(|| slot.bytes.saturating_sub(freed));
+                    }
+                }
+                if let Some((sel_id, item, _)) = self.collection.sel_item.as_mut()
+                    && *sel_id == id
+                    && item.kind == ItemKind::Video
+                {
+                    item.bytes = clip_remaining_bytes
+                        .unwrap_or_else(|| item.bytes.saturating_sub(freed));
                 }
                 self.notify_reader_text_view(cx);
                 let msg = if freed > 0 {

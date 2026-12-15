@@ -24,25 +24,59 @@ impl AppView {
 
     /// 留在软件继续下载（安全默认：Esc / Enter / 点击主按钮均走此路径）。
     pub(crate) fn dismiss_video_close_guard(&mut self, cx: &mut Context<Self>) {
+        if self.video.close_guard_aborting {
+            return;
+        }
         self.video.close_guard_open = false;
         cx.notify();
     }
 
-    /// 中断全部在飞视频下载、清理 `.video-dl` 与 `.part` 残片，然后正常关闭主窗口。
+    /// 中断全部在飞视频下载，进入「正在清理退出…」防重入状态；
+    /// 由后台有界等待下载线程停稳并同步清理 `.video-dl` / `.download.lock` / `.part` 后放行关窗。
     pub(crate) fn abort_video_downloads_and_close(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let active_ids = self.video.cancel_all_active_downloads();
-        self.video.orb.clear();
-        self.video.close_guard_open = false;
-        self.video.allow_close_with_downloads = true;
-        if !active_ids.is_empty() {
-            self.bg.send(crate::bg::Job::CleanupVideoPartials(active_ids));
-        }
+        let Some(active_ids) = self.video.begin_close_abort() else {
+            return;
+        };
         #[cfg(not(target_family = "wasm"))]
         self.close_video_pip_window(cx);
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let _ = window;
+            self.bg.send(crate::bg::Job::CleanupVideoPartials(active_ids));
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            let _ = active_ids;
+            self.handle_video_close_cleanup_done(true, 0, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// 后台清理完成（或超时兜底）后解除拦截并真正移除主窗口。
+    pub(crate) fn handle_video_close_cleanup_done(
+        &mut self,
+        all_stopped: bool,
+        cleaned: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.video.close_guard_aborting {
+            return;
+        }
+        if !all_stopped {
+            crate::logging::line(
+                "warn",
+                &format!("video close cleanup timed out; cleaned={cleaned}"),
+            );
+        }
+        self.video.finish_close_abort();
+        #[cfg(not(target_family = "wasm"))]
+        self.close_video_pip_window(cx);
+        cx.notify();
         window.remove_window();
     }
 
@@ -52,6 +86,7 @@ impl AppView {
             return None;
         }
         let p = self.palette;
+        let aborting = self.video.close_guard_aborting;
         let count = self
             .video
             .active_download_count()
@@ -62,7 +97,9 @@ impl AppView {
         let stay_hover = self.hover_value(stay_key);
         let quit_hover = self.hover_value(quit_key);
 
-        let title = if count == 1 {
+        let title: String = if aborting {
+            crate::i18n::t("正在清理退出…").to_string()
+        } else if count == 1 {
             crate::i18n::t("还有 1 个视频正在后台下载").to_string()
         } else {
             crate::i18n::tf(
@@ -70,49 +107,73 @@ impl AppView {
                 &[("n", count.to_string())],
             )
         };
-        let body_text = crate::i18n::t(
-            "现在退出会中断正在拉取的进度并清理未完成临时文件，下次需要重新下载。",
-        );
+        let body_text: String = if aborting {
+            crate::i18n::t("正在中止后台下载并清理未完成的临时文件，完成后会自动退出。")
+                .to_string()
+        } else {
+            crate::i18n::t("现在退出会中断正在拉取的进度并清理未完成临时文件，下次需要重新下载。")
+                .to_string()
+        };
 
-        let quit_btn = text_button(&p, quit_key, TextButtonKind::Secondary, quit_hover)
-            .h(px(30.))
-            .px(px(12.))
-            .cursor_pointer()
-            .child(crate::i18n::t("中断并退出"))
-            .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                this.set_hover_target(quit_key, if *h { 1. } else { 0. });
-                cx.notify();
-            }))
-            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                this.abort_video_downloads_and_close(window, cx);
-            }));
+        let footer = if aborting {
+            h_flex()
+                .w_full()
+                .px(px(18.))
+                .py(px(11.))
+                .gap(px(8.))
+                .items_center()
+                .justify_end()
+                .bg(p.subtle)
+                .border_t_1()
+                .border_color(p.divider)
+                .rounded_b(px(inner_border_radius(RADIUS_DIALOG, 1.0)))
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(p.text_secondary)
+                        .child(crate::i18n::t("正在清理退出…")),
+                )
+        } else {
+            let quit_btn = text_button(&p, quit_key, TextButtonKind::Secondary, quit_hover)
+                .h(px(30.))
+                .px(px(12.))
+                .cursor_pointer()
+                .child(crate::i18n::t("中断并退出"))
+                .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                    this.set_hover_target(quit_key, if *h { 1. } else { 0. });
+                    cx.notify();
+                }))
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.abort_video_downloads_and_close(window, cx);
+                }));
 
-        let stay_btn = text_button(&p, stay_key, TextButtonKind::Primary, stay_hover)
-            .h(px(30.))
-            .px(px(14.))
-            .cursor_pointer()
-            .child(crate::i18n::t("继续留在软件下载"))
-            .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                this.set_hover_target(stay_key, if *h { 1. } else { 0. });
-                cx.notify();
-            }))
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.dismiss_video_close_guard(cx);
-            }));
+            let stay_btn = text_button(&p, stay_key, TextButtonKind::Primary, stay_hover)
+                .h(px(30.))
+                .px(px(14.))
+                .cursor_pointer()
+                .child(crate::i18n::t("继续留在软件下载"))
+                .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                    this.set_hover_target(stay_key, if *h { 1. } else { 0. });
+                    cx.notify();
+                }))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.dismiss_video_close_guard(cx);
+                }));
 
-        let footer = h_flex()
-            .w_full()
-            .px(px(18.))
-            .py(px(11.))
-            .gap(px(8.))
-            .items_center()
-            .justify_end()
-            .bg(p.subtle)
-            .border_t_1()
-            .border_color(p.divider)
-            .rounded_b(px(inner_border_radius(RADIUS_DIALOG, 1.0)))
-            .child(quit_btn)
-            .child(stay_btn);
+            h_flex()
+                .w_full()
+                .px(px(18.))
+                .py(px(11.))
+                .gap(px(8.))
+                .items_center()
+                .justify_end()
+                .bg(p.subtle)
+                .border_t_1()
+                .border_color(p.divider)
+                .rounded_b(px(inner_border_radius(RADIUS_DIALOG, 1.0)))
+                .child(quit_btn)
+                .child(stay_btn)
+        };
 
         let card = v_flex()
             .id("vguard:card")

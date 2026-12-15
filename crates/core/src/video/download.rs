@@ -38,6 +38,9 @@ pub(crate) const MATCH_FILTER: &str = "!is_live & !is_upcoming";
 /// yt-dlp 合并阶段的 faststart 参数（避免下载后再跑一次 ffmpeg 复制）。
 const MERGER_ARGS: &str = "Merger+ffmpeg:-movflags +faststart";
 
+/// 取消旗标轮询间隔：子进程运行期间高频检查，保证退出前能及时杀掉转码 / 下载进程。
+const CANCEL_POLL_INTERVAL: Duration = Duration::from_millis(20);
+
 /// 下载失败重试策略：总计 `attempts` 次尝试，第 n 次失败后按 `backoff[n-1]` 等待。
 #[derive(Debug, Clone)]
 pub(crate) struct DownloadRetry {
@@ -796,7 +799,7 @@ fn run_ytdlp(
             kill_process_tree(&mut child);
             break;
         }
-        match rx.recv_timeout(Duration::from_millis(100)) {
+        match rx.recv_timeout(CANCEL_POLL_INTERVAL) {
             Ok(line) => {
                 if line.to_ascii_lowercase().contains("does not pass filter") {
                     filter_rejected = true;
@@ -823,7 +826,7 @@ fn run_ytdlp(
             }
             match child.try_wait() {
                 Ok(Some(_)) => break,
-                Ok(None) => std::thread::sleep(Duration::from_millis(100)),
+                Ok(None) => std::thread::sleep(CANCEL_POLL_INTERVAL),
                 Err(_) => break,
             }
         }
@@ -1202,6 +1205,9 @@ fn run_ffmpeg(
     label: &str,
     cancel: &AtomicBool,
 ) -> Result<(), VideoError> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(VideoError::Cancelled);
+    }
     let mut child = crate::util::child_command(&tools.ffmpeg)
         .args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
         .arg(input)
@@ -1227,7 +1233,7 @@ fn run_ffmpeg(
         }
         match child.try_wait() {
             Ok(Some(status)) => break status,
-            Ok(None) => std::thread::sleep(Duration::from_millis(100)),
+            Ok(None) => std::thread::sleep(CANCEL_POLL_INTERVAL),
             Err(error) => {
                 let _ = child.kill();
                 let _ = child.wait();

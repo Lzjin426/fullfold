@@ -129,6 +129,8 @@ struct Worker {
     backend: Option<SharedBackend>,
     shared: Arc<Mutex<Option<SharedBackend>>>,
     tx: MsgSink,
+    #[cfg(not(target_family = "wasm"))]
+    video_downloads: Arc<video_ops::VideoDownloadTracker>,
 }
 
 impl Worker {
@@ -351,6 +353,7 @@ impl Bg {
                     backend: None,
                     shared: shared2,
                     tx: msg_tx,
+                    video_downloads: Arc::new(video_ops::VideoDownloadTracker::default()),
                 };
                 while let Ok(job) = job_rx.recv() {
                     worker.run(job);

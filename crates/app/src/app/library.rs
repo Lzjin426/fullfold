@@ -47,7 +47,12 @@ impl AppView {
         self.reader = None;
         self.clip_reader = None;
         self.quiet_integration.reset_for_library();
-        self.video.reset_for_library();
+        #[cfg(not(target_family = "wasm"))]
+        self.video.reset_for_library(|handle| {
+            let _ = handle.window.update(cx, |_, win, _| win.remove_window());
+        });
+        #[cfg(target_family = "wasm")]
+        self.video.reset_for_library(|_| {});
         self.window_controls.reset_for_library();
         self.article_meta.clear();
         self.article_meta_pending.clear();

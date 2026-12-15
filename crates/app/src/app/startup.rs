@@ -423,6 +423,10 @@ impl AppView {
                 let mut should_close = true;
                 let saved = saved_window_bounds(window);
                 let _ = entity.update(cx, |this, cx| {
+                    if this.video.close_guard_aborting {
+                        should_close = false;
+                        return;
+                    }
                     if this.video.has_active_downloads() && !this.video.allow_close_with_downloads {
                         this.open_video_close_guard(cx);
                         should_close = false;
