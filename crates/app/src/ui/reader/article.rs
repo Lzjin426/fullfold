@@ -314,6 +314,69 @@ impl AppView {
             ));
         }
 
+        // 单帖多视频：存在 ≥2 条视频且尚有未下载视频时，在抬头下方提供极简「一键下载本帖全部视频」入口。
+        let videos = item.effective_videos();
+        if videos.len() >= 2 {
+            let clip_video = self.clip_reader.as_ref().and_then(|c| c.video.as_ref());
+            let pending_count = videos
+                .iter()
+                .filter(|v| {
+                    crate::ui::reader_video::resolve_playable_video_file(
+                        dir.as_deref(),
+                        item,
+                        v,
+                        clip_video,
+                    )
+                    .is_none()
+                })
+                .count();
+            if pending_count > 0 {
+                head_box = head_box.child(
+                    h_flex()
+                        .mt(px(4.))
+                        .items_center()
+                        .justify_between()
+                        .px(px(10.))
+                        .py(px(6.))
+                        .rounded(px(8.))
+                        .bg(p.subtle)
+                        .border_1()
+                        .border_color(p.divider)
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(p.text_secondary)
+                                .child(crate::i18n::tf(
+                                    "本帖包含 {total} 个视频（{pending} 个尚未存本地）",
+                                    &[
+                                        ("total", videos.len().to_string()),
+                                        ("pending", pending_count.to_string()),
+                                    ],
+                                )),
+                        )
+                        .child(
+                            div()
+                                .id("rp:video-dl-all")
+                                .h(px(24.))
+                                .px(px(10.))
+                                .rounded(px(6.))
+                                .bg(p.text)
+                                .hover(|s| s.opacity(0.88))
+                                .flex()
+                                .items_center()
+                                .cursor_pointer()
+                                .text_size(px(11.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(p.canvas)
+                                .child(crate::i18n::t("一键下载全部视频"))
+                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    this.download_all_videos_in_current_clip(cx);
+                                })),
+                        ),
+                );
+            }
+        }
+
         // Quiet 提示条：默认隐藏；双向同步关闭时恒不渲染，开启后也只在失联 / 推送失败 / 有新改动时浮出。
         if let Some(banner) = self.render_quiet_banner(item, cx) {
             head_box = head_box.child(banner);

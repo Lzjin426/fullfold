@@ -10,6 +10,7 @@ pub(crate) mod annotations_js;
 mod annotations_js_script;
 pub(crate) mod freeze;
 pub(crate) mod protocol;
+pub(crate) mod video_player;
 
 #[cfg(target_os = "macos")]
 mod macos;
@@ -57,6 +58,10 @@ pub use protocol::{
 };
 #[allow(unused_imports)]
 pub(crate) use protocol::{load_url, trace, video_load_url, video_page_for};
+#[allow(unused_imports)]
+pub use video_player::{
+    parse_video_ipc_message, VideoIpcEvent, VideoPlayerMode, VideoPlayerOptions,
+};
 
 use freeze::physical_rect;
 
@@ -156,6 +161,7 @@ pub struct CreateJob {
     pub generation: u64,
     pub item_id: String,
     pub mount: SnapshotMount,
+    pub video_options: Arc<RwLock<VideoPlayerOptions>>,
     pub url: String,
     pub origin: (f64, f64),
     pub size: (f64, f64),
@@ -170,6 +176,8 @@ pub struct CreateJob {
 #[doc(hidden)]
 pub struct SnapshotHost {
     mount: SnapshotMount,
+    video_options: Arc<RwLock<VideoPlayerOptions>>,
+    applied_video_mode: VideoPlayerMode,
     links_tx: async_channel::Sender<String>,
     links_rx: async_channel::Receiver<String>,
     ipc_tx: async_channel::Sender<String>,
@@ -204,6 +212,8 @@ impl SnapshotHost {
         let (ipc_tx, ipc_rx) = async_channel::unbounded();
         Self {
             mount: Arc::new(RwLock::new(None)),
+            video_options: Arc::new(RwLock::new(VideoPlayerOptions::default())),
+            applied_video_mode: VideoPlayerMode::Inline,
             links_tx,
             links_rx,
             ipc_tx,
@@ -344,8 +354,15 @@ impl SnapshotHost {
             Some(video) => video_load_url(&frame.item_id, &video.video_id),
             None => load_url(&frame.item_id),
         };
+        let cur_mode = self
+            .video_options
+            .read()
+            .map(|o| o.mode)
+            .unwrap_or_default();
+        let mode_changed = video_mode && self.applied_video_mode != cur_mode;
         let item_changed = self.mounted_item.as_deref() != Some(frame.item_id.as_str())
-            || self.mounted_video.as_ref() != frame.video.as_ref();
+            || self.mounted_video.as_ref() != frame.video.as_ref()
+            || mode_changed;
         if item_changed {
             self.freeze.clear();
             self.create_gen += 1;
@@ -353,6 +370,7 @@ impl SnapshotHost {
                 self.state = SnapshotState::Idle;
             }
         }
+        self.applied_video_mode = cur_mode;
         if let Ok(mut guard) = self.mount.write() {
             let needs_write = guard.as_ref() != Some(&mount);
             if needs_write {
@@ -386,6 +404,7 @@ impl SnapshotHost {
                 generation: self.create_gen,
                 item_id: frame.item_id.clone(),
                 mount: self.mount.clone(),
+                video_options: self.video_options.clone(),
                 url,
                 origin: (rect.0, rect.1),
                 size: (rect.2, rect.3),
@@ -477,6 +496,28 @@ impl SnapshotHost {
     /// 存档页内容渲染后即还原页面自身配色，不改变快照保真度。
     pub fn set_backdrop_color(&mut self, bg: (u8, u8, u8)) {
         self.backdrop = bg;
+    }
+
+    /// 注入最新视频播放页参数（呈现模式、记忆音量/静音与倍速）。
+    pub(crate) fn set_video_options(&mut self, opts: VideoPlayerOptions) {
+        if let Ok(mut guard) = self.video_options.write() {
+            *guard = opts;
+        }
+    }
+
+    /// 向当前视频播放页派发轻量控制命令（仅限固定白名单命令名，不含外部输入）。
+    pub(crate) fn eval_video_cmd(&self, cmd: &str) {
+        let Some(live) = &self.live else {
+            return;
+        };
+        if !matches!(
+            cmd,
+            "toggle" | "pause" | "seek:-5" | "seek:+5" | "vol:+5" | "vol:-5" | "mute" | "speed"
+        ) {
+            return;
+        }
+        let js = format!("window.__ffVideoCmd&&window.__ffVideoCmd('{cmd}');");
+        let _ = live.eval(&js);
     }
 
     /// 把快照页滚到相对位置（0..1）；尚未创建/已释放时静默忽略。
@@ -590,6 +631,7 @@ pub(crate) fn create(
     active::create(
         raw,
         job.mount.clone(),
+        job.video_options.clone(),
         &job.url,
         job.origin,
         job.size,
@@ -649,6 +691,7 @@ mod tests {
             generation: 1,
             item_id: "item-1".to_string(),
             mount: Arc::new(RwLock::new(None)),
+            video_options: Arc::new(RwLock::new(super::VideoPlayerOptions::default())),
             url: "fullfold://localhost/item-1/snapshot.html".to_string(),
             origin: (0.0, 0.0),
             size: (640.0, 480.0),

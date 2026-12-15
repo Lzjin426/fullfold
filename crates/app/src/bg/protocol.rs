@@ -298,6 +298,13 @@ pub enum Job {
     OpenItemFromBridge {
         id: ItemId,
     },
+    /// 删除已下载的本地视频文件但保留封面与文章正文（省空间）。
+    DeleteVideoFile {
+        id: ItemId,
+        video_id: Option<String>,
+    },
+    /// 退出前有界等待在飞下载线程终止并同步清理残余临时文件；完成后回包放行关窗。
+    CleanupVideoPartials(Vec<ItemId>),
     /// 本地桥收到自动配对请求：转发给界面顶部确认条。
     #[cfg(not(target_family = "wasm"))]
     BridgePairRequest {
@@ -569,6 +576,17 @@ pub enum Msg {
         id: ItemId,
         video_id: String,
         result: std::result::Result<fullfold_core::video::VideoDownloadSummary, String>,
+    },
+    /// 删除本地视频仅留封面完成（返回释放字节数）。
+    VideoFileDeleted {
+        id: ItemId,
+        video_id: Option<String>,
+        result: std::result::Result<u64, String>,
+    },
+    /// 「中断并退出」后台等待 + 清理完成，界面据此放行关窗。
+    VideoCloseCleanupDone {
+        all_stopped: bool,
+        cleaned: usize,
     },
     /// 视频引擎检测结果（进入设置页或安装完成后各查一次）。
     VideoEnginesReport {

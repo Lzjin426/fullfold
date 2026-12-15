@@ -46,6 +46,23 @@ pub(crate) struct VideoState {
     pub video_rect_probe: Rc<Cell<VideoViewportProbe>>,
     /// 阅读正文滚动容器的最新几何探针。
     pub scroll_rect_probe: Rc<Cell<ScrollViewportProbe>>,
+    /// 右下角 38px 磨砂安静进度小球 & 跨页完成轻提示状态机。
+    pub orb: crate::ui::video::DownloadOrbState,
+    /// 下载中关闭窗口温和拦截弹窗开关与快照计数。
+    pub close_guard_open: bool,
+    pub close_guard_count: usize,
+    /// 用户在拦截弹窗中明确点「中断并退出」后置 true，放行本次关窗。
+    pub allow_close_with_downloads: bool,
+    /// 已点「中断并退出」，正在后台等待活跃下载停止并清理临时文件（防重入）。
+    pub close_guard_aborting: bool,
+    /// 居中高清视频放大灯箱（开启时 WebView 脱离正文滚动区，贴合灯箱居中矩形）。
+    pub lightbox: Option<VideoKey>,
+    /// 独立置顶悬浮小窗（PiP）句柄；开启时与正文内联播放器严格互斥。
+    pub pip: Option<crate::platform::video_pip::PipHandle>,
+    /// 播放期由 `<video>` `loadedmetadata` 实测回报的真实像素宽高（用于缺尺寸元数据零黑边贴合）。
+    pub probed_dims: HashMap<VideoKey, (u32, u32)>,
+    /// 跨页点「直达播放」或悬浮窗点「回原文」等待正文加载完成后自动激活的目标 `(item_id, video_id, autoplay)`。
+    pub pending_jump_play: Option<(ItemId, String, bool)>,
 }
 
 impl Default for VideoState {
@@ -70,12 +87,24 @@ impl Default for VideoState {
             paint_gen: 0,
             video_rect_probe: Rc::new(Cell::new(VideoViewportProbe::default())),
             scroll_rect_probe: Rc::new(Cell::new(ScrollViewportProbe::default())),
+            orb: crate::ui::video::DownloadOrbState::default(),
+            close_guard_open: false,
+            close_guard_count: 0,
+            allow_close_with_downloads: false,
+            close_guard_aborting: false,
+            lightbox: None,
+            pip: None,
+            probed_dims: HashMap::new(),
+            pending_jump_play: None,
         }
     }
 }
 
 impl VideoState {
-    pub(crate) fn reset_for_library(&mut self) {
+    pub(crate) fn reset_for_library(
+        &mut self,
+        close_pip: impl FnOnce(crate::platform::video_pip::PipHandle),
+    ) {
         // 切库后旧条目 ID 失去意义，挂起与活跃播放必须一起清空。
         self.clear_pending();
         self.deactivate_video();
@@ -83,6 +112,88 @@ impl VideoState {
         self.resume_sec.clear();
         self.downloads.clear();
         self.failures.clear();
+        self.orb.clear();
+        self.close_guard_open = false;
+        self.close_guard_count = 0;
+        self.allow_close_with_downloads = false;
+        self.close_guard_aborting = false;
+        self.lightbox = None;
+        // 顺手关闭现有 PiP 浮窗句柄，避免切库后留下无主孤窗。
+        if let Some(handle) = self.pip.take() {
+            close_pip(handle);
+        }
+        self.probed_dims.clear();
+        self.pending_jump_play = None;
+    }
+
+    /// 进入「中断并退出」清理态：取消全部在飞下载并返回涉及的条目 ID；重入返回 `None`。
+    pub(crate) fn begin_close_abort(&mut self) -> Option<Vec<ItemId>> {
+        if self.close_guard_aborting {
+            return None;
+        }
+        let ids = self.cancel_all_active_downloads();
+        self.orb.clear();
+        self.close_guard_aborting = true;
+        Some(ids)
+    }
+
+    /// 后台清理完成后放行关窗：退出清理态并解除关窗拦截。
+    pub(crate) fn finish_close_abort(&mut self) {
+        self.close_guard_aborting = false;
+        self.close_guard_open = false;
+        self.allow_close_with_downloads = true;
+    }
+
+    /// 是否有活跃的视频下载任务（主窗口关窗拦截与小球显隐共用）。
+    pub(crate) fn has_active_downloads(&self) -> bool {
+        !self.downloads.is_empty() || self.orb.active_count() > 0
+    }
+
+    /// 活跃视频下载数量。
+    pub(crate) fn active_download_count(&self) -> usize {
+        self.downloads.len().max(self.orb.active_count())
+    }
+
+    /// 强制中止全部在飞视频下载，返回涉及的条目 ID（供后台清理 `.video-dl` 与 `.part` 残片）。
+    pub(crate) fn cancel_all_active_downloads(&mut self) -> Vec<ItemId> {
+        self.pending_download = None;
+        let mut ids: Vec<ItemId> = Vec::new();
+        for ((id, _), dl) in self.downloads.iter_mut() {
+            dl.cancel
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+            dl.cancelling = true;
+            dl.auto_play = false;
+            if !ids.contains(id) {
+                ids.push(id.clone());
+            }
+        }
+        for task in &self.orb.tasks {
+            if task.is_active() && !ids.contains(&task.item_id) {
+                ids.push(task.item_id.clone());
+            }
+        }
+        self.downloads.clear();
+        ids
+    }
+
+    /// 按显式 `(item_id, video_id)` 写入续播秒数（独立悬浮窗与灯箱回传使用）。
+    pub(crate) fn record_progress_for(&mut self, item_id: &str, video_id: &str, sec: f64) {
+        if !sec.is_finite() || sec < 0.0 {
+            return;
+        }
+        let key = (item_id.to_string(), video_id.to_string());
+        if sec <= 0.05 {
+            self.resume_sec.remove(&key);
+        } else {
+            self.resume_sec.insert(key, sec);
+        }
+    }
+
+    /// 判断指定视频当前是否在独立悬浮小窗中播放。
+    pub(crate) fn is_in_pip(&self, item_id: &str, video_id: &str) -> bool {
+        self.pip
+            .as_ref()
+            .is_some_and(|p| p.item_id == item_id && p.video_id == video_id)
     }
 
     /// 激活单例原位播放：自动替换上一条活跃视频，并快照其续播秒数。
@@ -281,6 +392,7 @@ impl VideoState {
         {
             self.deactivate_video();
         }
+        self.orb.remove_items(ids, web_time::Instant::now());
         for ((id, _), dl) in self.downloads.iter_mut() {
             if ids.contains(id) {
                 dl.cancel
@@ -356,7 +468,7 @@ mod tests {
         assert_eq!(state.pending_download, None);
 
         state.pending_download = Some(("cap_video_3".to_string(), "v2".to_string()));
-        state.reset_for_library();
+        state.reset_for_library(|_| {});
         assert_eq!(state.resume_after_engine_install(true, true, false), None);
     }
 
@@ -379,6 +491,44 @@ mod tests {
             state.resume_after_engine_install(true, true, false),
             Some(("cap_video_keep".to_string(), "v1".to_string()))
         );
+    }
+
+    #[test]
+    fn close_abort_is_reentrant_safe_and_permits_close_only_after_cleanup() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+
+        let mut state = VideoState::default();
+        state.close_guard_open = true;
+        let cancel = Arc::new(AtomicBool::new(false));
+        state.downloads.insert(
+            ("cap_video_1".to_string(), String::new()),
+            crate::VideoDlUi {
+                cancel: cancel.clone(),
+                downloaded: 10,
+                total: Some(100),
+                speed_bps: None,
+                phase: "download",
+                cancelling: false,
+                auto_play: true,
+            },
+        );
+
+        let ids = state.begin_close_abort().expect("首次中断应进入清理态");
+        assert_eq!(ids, vec!["cap_video_1".to_string()]);
+        assert!(cancel.load(Ordering::Relaxed), "必须置取消旗标");
+        assert!(state.close_guard_aborting);
+        assert!(state.close_guard_open, "清理期间继续展示拦截弹窗");
+        assert!(!state.allow_close_with_downloads, "清理完成前不得放行关窗");
+        assert!(
+            state.begin_close_abort().is_none(),
+            "清理期间重复点击必须被防重入拦截"
+        );
+
+        state.finish_close_abort();
+        assert!(!state.close_guard_aborting);
+        assert!(!state.close_guard_open);
+        assert!(state.allow_close_with_downloads);
     }
 
     #[test]

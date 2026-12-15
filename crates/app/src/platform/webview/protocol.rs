@@ -344,76 +344,10 @@ pub(crate) fn url_path_encode(rel: &str) -> String {
     out
 }
 
-fn escape_html(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    for ch in value.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#39;"),
-            _ => out.push(ch),
-        }
-    }
-    out
-}
-
 /// 本地视频播放页（自定义协议动态返回）：支持 `autoplay`、`resume_sec` 续播与播放进度 IPC 回传。
 #[doc(hidden)]
 pub fn player_html(video: &VideoPage) -> String {
-    let title = escape_html(&video.title);
-    let src = url_path_encode(&video.file);
-    let poster = video
-        .poster
-        .as_deref()
-        .map(url_path_encode)
-        .map(|path| format!(" poster=\"{path}\""))
-        .unwrap_or_default();
-    let attrs = format!(
-        "{}{}{}",
-        if video.autoplay { " autoplay" } else { "" },
-        if video.is_gif { " loop" } else { "" },
-        if video.autoplay { " preload=\"auto\"" } else { " preload=\"metadata\"" }
-    );
-    let resume_sec = video.resume_ms.unwrap_or(0) as f64 / 1000.0;
-    let vid_json = serde_json::to_string(&video.video_id)
-        .unwrap_or_else(|_| "\"v0\"".into())
-        .replace('&', "\\u0026")
-        .replace('<', "\\u003c")
-        .replace('>', "\\u003e")
-        .replace('\u{2028}', "\\u2028")
-        .replace('\u{2029}', "\\u2029");
-    let want_play = if video.autoplay { "true" } else { "false" };
-    format!(
-        r#"<!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>{title}</title>
-<style>
-html,body{{margin:0;height:100%;background:#0b0b0c;overflow:hidden}}
-#wrap{{position:fixed;inset:0;display:flex;align-items:center;justify-content:center}}
-video{{width:100%;height:100%;max-width:100%;max-height:100%;object-fit:contain;background:#000;outline:none}}
-#err{{position:fixed;left:0;right:0;bottom:18px;text-align:center;font:12px/1.4 system-ui,sans-serif;color:#9b9b9f;display:none}}
-</style></head>
-<body><div id="wrap"><video id="v" controls playsinline{attrs}{poster} src="{src}"></video></div>
-<div id="err">本地视频加载失败：文件可能已被移动或删除</div>
-<script>
-var v=document.getElementById('v'),err=document.getElementById('err'),vid={vid_json},resumeSec={resume_sec:.3},sought=false,lastSent=-1;
-function postSec(t){{try{{if(window.ipc&&window.ipc.postMessage){{window.ipc.postMessage(JSON.stringify({{type:'video-progress',video_id:vid,sec:t}}));}}}}catch(e){{}}}}
-function send(force){{var t=v.currentTime;if(!isFinite(t)||t<0)return;if(!force&&Math.abs(t-lastSent)<0.5)return;lastSent=t;postSec(t);}}
-function applyResume(){{if(sought||!(resumeSec>0.05))return;sought=true;try{{if(!isFinite(v.duration)||resumeSec<Math.max(0,v.duration-0.5))v.currentTime=resumeSec;}}catch(e){{}}}}
-v.addEventListener('error',function(){{err.style.display='block'}});
-v.addEventListener('loadedmetadata',function(){{applyResume();if({want_play})v.play().catch(function(){{}});}},{{once:true}});
-if(v.readyState>=1)applyResume();
-if({want_play})v.play().catch(function(){{}});
-v.addEventListener('timeupdate',function(){{send(false)}});
-v.addEventListener('pause',function(){{send(true)}});
-v.addEventListener('ended',function(){{lastSent=0;postSec(0)}});
-window.addEventListener('pagehide',function(){{send(true)}});
-window.addEventListener('beforeunload',function(){{send(true)}});
-</script></body></html>"#
-    )
+    super::video_player::render_player_html(video, &super::video_player::VideoPlayerOptions::default())
 }
 
 /// 解析 `Range: bytes=…`（单段）；非法或无法满足时返回 `None`（按整段处理）。
@@ -607,10 +541,12 @@ pub(crate) fn trace(message: impl AsRef<str>) {
 
 /// macOS 与 Windows 共用的 wry 构造与自定义协议文件应答。
 #[cfg(any(target_os = "windows", target_os = "macos"))]
+#[allow(clippy::too_many_arguments)]
 pub(super) fn build_wry_webview(
     raw: raw_window_handle::RawWindowHandle,
     data_dir: PathBuf,
     mount: SnapshotMount,
+    video_options: Arc<RwLock<super::video_player::VideoPlayerOptions>>,
     url: &str,
     bounds: wry::Rect,
     visible: bool,
@@ -623,6 +559,7 @@ pub(super) fn build_wry_webview(
 
     let mut context = wry::WebContext::new(Some(data_dir));
     let mount_for_protocol = mount.clone();
+    let video_opts_for_protocol = video_options;
     let links_nav = links.clone();
     let links_new = links;
 
@@ -661,7 +598,7 @@ pub(super) fn build_wry_webview(
             let _ = ipc.try_send(request.body().clone());
         })
         .with_custom_protocol(CUSTOM_PROTOCOL.to_string(), move |_id, request| {
-            respond(&mount_for_protocol, request)
+            respond(&mount_for_protocol, &video_opts_for_protocol, request)
         })
         .with_navigation_handler(navigation)
         .with_new_window_req_handler(new_window);
@@ -688,6 +625,7 @@ pub(super) fn verify_writable_dir(dir: PathBuf) -> Option<PathBuf> {
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 fn respond(
     mount: &SnapshotMount,
+    video_options: &Arc<RwLock<super::video_player::VideoPlayerOptions>>,
     request: wry::http::Request<Vec<u8>>,
 ) -> wry::http::Response<std::borrow::Cow<'static, [u8]>> {
     let uri = request.uri().to_string();
@@ -705,7 +643,11 @@ fn respond(
         && percent_decode(&rel).trim_matches('/') == PLAYER_PATH
     {
         if let Some(video) = current.video.as_ref() {
-            return html_response(player_html(video));
+            let opts = video_options
+                .read()
+                .map(|g| g.clone())
+                .unwrap_or_default();
+            return html_response(super::video_player::render_player_html(video, &opts));
         }
         return plain(404, "not found");
     }

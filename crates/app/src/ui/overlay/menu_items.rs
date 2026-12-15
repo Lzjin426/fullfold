@@ -58,8 +58,15 @@ impl AppView {
         );
         if n == 1 && !in_trash && primary.as_ref().is_some_and(|item| item.kind == ItemKind::Article && item.platform.is_some()) {
             let mut video_actions = vec![MenuEntry::DownloadVideo];
-            if primary_video_ready { video_actions.push(MenuEntry::OpenSystemPlayer); }
+            if primary_video_ready {
+                video_actions.push(MenuEntry::OpenSystemPlayer);
+                video_actions.push(MenuEntry::TrimVideoFile);
+            }
             plan.insert(1, video_actions);
+        } else if n == 1 && !in_trash && primary_kind == Some(ItemKind::Video) && primary_video_ready {
+            if let Some(last) = plan.last_mut() {
+                last.insert(0, MenuEntry::TrimVideoFile);
+            }
         }
 
         for block in plan {
@@ -134,6 +141,25 @@ impl AppView {
                             this.navigation.context_menu = None;
                             this.bg.send(Job::OpenVideo(pid.clone()));
                             cx.notify();
+                        }));
+                        panel.push(item, menu_metrics::ROW_H);
+                    }
+                    MenuEntry::TrimVideoFile => {
+                        let pid = primary_id.clone();
+                        let key = "ctx:video-trim";
+                        let item = menu_item(
+                            key,
+                            IconName::Trash,
+                            crate::i18n::t("删除本地视频（仅保留封面）"),
+                            None,
+                            true,
+                            &p,
+                            self.hover_value(key),
+                            cx,
+                        )
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.navigation.context_menu = None;
+                            this.delete_local_video_keep_poster(pid.clone(), None, cx);
                         }));
                         panel.push(item, menu_metrics::ROW_H);
                     }

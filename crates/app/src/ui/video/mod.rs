@@ -1,0 +1,26 @@
+//! 视频全旅程体验 UI 模块：
+//! - `geometry`：16:9 / 9:16 / 21:9 全比例零黑边几何计算；
+//! - `orb_state` / `orb_render`：右下角 38px 磨砂安静进度小球、悬停明细浮卡与跨页完成轻提示；
+//! - `close_guard`：下载中关闭窗口温和拦截弹窗；
+//! - `lightbox`：居中高清无黑边视频放大灯箱。
+
+pub(crate) mod close_guard;
+pub(crate) mod geometry;
+pub(crate) mod inline_chrome;
+pub(crate) mod lightbox;
+pub(crate) mod orb_render;
+pub(crate) mod orb_state;
+
+#[allow(unused_imports)]
+pub(crate) use geometry::{
+    aspect_label, effective_aspect_ratio, inline_video_box, lightbox_video_box, pip_video_box,
+    probe_poster_dimensions,
+};
+#[allow(unused_imports)]
+pub(crate) use orb_state::{
+    DownloadOrbState, DownloadOrbTask, DownloadOrbTaskStatus, OrbVisualPhase, QuietCompleteToast,
+};
+
+#[cfg(test)]
+#[path = "../../../tests/unit/video_journey_tests.rs"]
+mod tests;

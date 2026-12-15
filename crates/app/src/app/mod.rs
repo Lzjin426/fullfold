@@ -8,6 +8,7 @@ mod messages_activity;
 mod messages_library;
 mod messages_obsidian;
 mod messages_quiet;
+mod messages_video;
 mod notices_and_capture;
 mod preview;
 mod preview_keyboard;
@@ -17,6 +18,7 @@ mod reader_navigation;
 mod startup;
 mod undo_actions;
 mod update;
+mod video_actions;
 mod window_render;
 mod window_state;
 #[cfg(not(target_family = "wasm"))]

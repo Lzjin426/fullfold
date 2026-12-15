@@ -12,6 +12,7 @@ fn context_menu_name(menu: &ContextMenu) -> &'static str {
         ContextMenuKind::QuietRepo { .. } => "quiet-repo",
         ContextMenuKind::QuietImage { .. } => "quiet-image",
         ContextMenuKind::QuietBatch { .. } => "quiet-batch",
+        ContextMenuKind::InlineVideo { .. } => "inline-video",
     }
 }
 

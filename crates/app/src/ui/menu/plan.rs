@@ -41,6 +41,8 @@ pub(crate) enum MenuEntry {
     DownloadVideo,
     /// 用系统播放器打开已下载的视频。
     OpenSystemPlayer,
+    /// 删除已下载的本地视频文件但保留封面与正文（释放磁盘空间）。
+    TrimVideoFile,
 }
 
 /// 打开类菜单项文案：文章打开阅读、图片预览、视频进播放面板。

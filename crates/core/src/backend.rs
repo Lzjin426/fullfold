@@ -804,6 +804,14 @@ impl Backend for Fullfold {
         self.video_state_of(id)
     }
 
+    fn delete_video_file(&self, id: &ItemId, video_id: Option<&str>) -> Result<u64> {
+        self.delete_item_video_file(id, video_id)
+    }
+
+    fn cleanup_video_partials(&self, ids: &[ItemId]) -> usize {
+        self.cleanup_item_video_partials(ids)
+    }
+
     fn article(&self, id: &ItemId) -> Result<ArticleDoc> {
         let located = self.locate(id)?;
         let item = read_item_json(&located.dir)?;

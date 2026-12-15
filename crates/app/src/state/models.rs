@@ -18,6 +18,16 @@ pub(crate) enum ContextMenuKind {
     QuietImage { abs: PathBuf, name: String },
     /// Quiet 图库多选：批量导入所选图片到目标文件夹。
     QuietBatch { rels: Vec<String> },
+    /// 阅读器原位视频块右键 / `···` 轻菜单：定位文件 / 重下 / 复制原链 / 删视频仅留封面。
+    InlineVideo {
+        item_id: ItemId,
+        video_id: String,
+        is_first_video: bool,
+        ready: bool,
+        file_path: Option<PathBuf>,
+        source_url: Option<String>,
+        bytes: u64,
+    },
 }
 
 #[derive(Clone)]

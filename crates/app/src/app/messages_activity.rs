@@ -190,171 +190,29 @@ impl AppView {
                 total,
                 speed_bps,
             } => {
-                if let Some(dl) = self.video.downloads.get_mut(&(id, video_id)) {
-                    dl.phase = phase;
-                    dl.downloaded = downloaded;
-                    // 引擎没回报总量时沿用此前的估计，避免进度条从头再来。
-                    dl.total = total.or(dl.total);
-                    if speed_bps.is_some() || phase != "download" {
-                        dl.speed_bps = speed_bps;
-                    }
-                    cx.notify();
-                }
+                self.handle_video_download_progress(
+                    id, video_id, phase, downloaded, total, speed_bps, cx,
+                );
             }
             Msg::VideoDownloadDone {
                 id,
                 video_id,
                 result,
             } => {
-                let key = (id.clone(), video_id.clone());
-                let auto_play = self
-                    .video
-                    .downloads
-                    .remove(&key)
-                    .is_some_and(|dl| dl.auto_play);
-                match result {
-                    Ok(summary) => {
-                        let actual_vid = summary.video_id.clone();
-                        self.video.failures.remove(&key);
-                        self.video.failures.remove(&(id.clone(), actual_vid.clone()));
-                        // 下载后 ffmpeg 可能补抽了首帧封面：清掉该条目的缩略图缓存
-                        // （含历史「无封面」负缓存），让列表与阅读器当场换上新封面。
-                        let cover_ready = summary.path.with_file_name("cover.jpg").is_file();
-                        if cover_ready {
-                            self.library.thumbs.evict_item(&id);
-                        }
-                        if let Some(slot) = Rc::make_mut(&mut self.collection.items)
-                            .iter_mut()
-                            .find(|item| item.id == id)
-                        {
-                            slot.video_ready = true;
-                            if cover_ready {
-                                slot.has_cover = true;
-                            }
-                            if slot.kind == ItemKind::Video {
-                                slot.bytes = summary.bytes;
-                            }
-                            if summary.duration_ms > 0 {
-                                slot.duration_ms = summary.duration_ms;
-                            }
-                            if summary.width > 0 && slot.kind == ItemKind::Video {
-                                slot.width = summary.width;
-                            }
-                            if summary.height > 0 && slot.kind == ItemKind::Video {
-                                slot.height = summary.height;
-                            }
-                        }
-                        // 正在阅读该条目：必须严格校验已加载完成且 `clip.item.id == id`，
-                        // 杜绝切条目过渡期把新条目的视频元数据脏写到旧条目上。
-                        if let Some(clip) = self.clip_reader.as_mut()
-                            && Self::clip_matches_loaded_item(clip, &id)
-                        {
-                            if clip.dir.is_none() {
-                                clip.dir = crate::ui::reader_video::item_dir_from_file(&summary.path);
-                            }
-                            let rel_file = clip
-                                .dir
-                                .as_deref()
-                                .and_then(|dir| summary.path.strip_prefix(dir).ok())
-                                .map(|p| p.to_string_lossy().replace('\\', "/"))
-                                .unwrap_or_else(|| {
-                                    if actual_vid == "v0" {
-                                        "files/original.mp4".to_string()
-                                    } else {
-                                        format!("files/videos/{actual_vid}.mp4")
-                                    }
-                                });
-                            clip.video = Some(bg::ReaderVideoState {
-                                ready: true,
-                                file: Some(summary.path.clone()),
-                            });
-                            if let Some(item) = clip.item.as_mut() {
-                                if let Some(v) =
-                                    item.videos.iter_mut().find(|v| v.id == actual_vid)
-                                {
-                                    v.file = Some(rel_file.clone());
-                                    v.bytes = summary.bytes;
-                                    if summary.duration_ms > 0 {
-                                        v.duration_ms = summary.duration_ms;
-                                    }
-                                    if summary.width > 0 {
-                                        v.width = summary.width;
-                                    }
-                                    if summary.height > 0 {
-                                        v.height = summary.height;
-                                    }
-                                    if v.poster.is_none()
-                                        && let Some(dir) = clip.dir.as_deref()
-                                    {
-                                        let poster_rel = format!("files/videos/{actual_vid}.jpg");
-                                        if dir.join(&poster_rel).is_file() {
-                                            v.poster = Some(poster_rel);
-                                        }
-                                    }
-                                } else {
-                                    item.video_file = Some(rel_file);
-                                    if cover_ready && item.cover.is_none() {
-                                        item.cover = Some("files/cover.jpg".to_string());
-                                    }
-                                    if item.kind == ItemKind::Video {
-                                        item.bytes = summary.bytes;
-                                    }
-                                    if summary.duration_ms > 0 {
-                                        item.duration_ms = summary.duration_ms;
-                                    }
-                                    if summary.width > 0 && item.kind == ItemKind::Video {
-                                        item.width = summary.width;
-                                    }
-                                    if summary.height > 0 && item.kind == ItemKind::Video {
-                                        item.height = summary.height;
-                                    }
-                                }
-                            }
-                        }
-                        // 信息栏/详情持有同一份已加载条目：封面字段同步补上。
-                        if cover_ready
-                            && let Some((sel_id, item, _)) = self.collection.sel_item.as_mut()
-                            && *sel_id == id
-                            && item.cover.is_none()
-                        {
-                            item.cover = Some("files/cover.jpg".to_string());
-                        }
-                        // 原位视频块触发的下载：仅当用户仍停留在该未删、未离场条目的无遮挡纯净阅读页时自动开播。
-                        let still_on_clean_item = self.space == AppSpace::Clips
-                            && !self.presentation.card_exit.is_active(&id)
-                            && self.clip_reader.as_ref().is_some_and(|clip| {
-                                Self::clip_matches_loaded_item(clip, &id)
-                                    && clip.view_mode == ui::reader_pane::ReaderViewMode::Clean
-                                    && clip.item.as_ref().is_some_and(|i| i.deleted_at.is_none())
-                            })
-                            && self.can_auto_play_inline_video();
-                        if auto_play
-                            && still_on_clean_item
-                            && crate::snapshot_webview::video_webview_supported()
-                        {
-                            self.video.activate_video(id.clone(), actual_vid);
-                            self.notify_reader_text_view(cx);
-                        }
-                        self.show_notice(if summary.already_ready {
-                            crate::i18n::t("视频已可离线播放").to_string()
-                        } else {
-                            crate::i18n::tf("视频下载完成：{}", &[("0", format!("{}", video_intake::bytes_label(summary.bytes)))])
-                        });
-                        self.refresh_stats();
-                        self.request_query(false);
-                        cx.notify();
-                    }
-                    Err(message) => {
-                        // 取消是用户主动行为：清干净状态，不落「失败」。
-                        if message.contains(crate::i18n::t("已取消")) {
-                            self.show_notice(crate::i18n::t("已取消视频下载").into());
-                        } else {
-                            self.video.failures.insert(key, message.clone());
-                            self.show_notice(crate::i18n::tf("视频下载失败：{message}", &[("message", format!("{}", message))]));
-                        }
-                        cx.notify();
-                    }
-                }
+                self.handle_video_download_done(id, video_id, result, cx);
+            }
+            Msg::VideoFileDeleted {
+                id,
+                video_id,
+                result,
+            } => {
+                self.handle_video_file_deleted(id, video_id, result, cx);
+            }
+            Msg::VideoCloseCleanupDone {
+                all_stopped,
+                cleaned,
+            } => {
+                self.handle_video_close_cleanup_done(all_stopped, cleaned, window, cx);
             }
             Msg::VideoEnginesReport { result } => {
                 self.video.engines = Some(result);

@@ -61,6 +61,7 @@ pub(crate) fn web_silent_job(job: &Job) -> bool {
             | Job::QuietThumb { .. }
             | Job::QuietApplyRemote { .. }
             | Job::QuietPushNotes { .. }
+            | Job::CleanupVideoPartials(_)
     ) {
         return true;
     }
@@ -128,6 +129,8 @@ struct Worker {
     backend: Option<SharedBackend>,
     shared: Arc<Mutex<Option<SharedBackend>>>,
     tx: MsgSink,
+    #[cfg(not(target_family = "wasm"))]
+    video_downloads: Arc<video_ops::VideoDownloadTracker>,
 }
 
 impl Worker {
@@ -245,6 +248,10 @@ impl Worker {
             #[cfg(not(target_family = "wasm"))]
             job @ Job::VideoDownload { .. } => self.run_video_ops(job),
             #[cfg(not(target_family = "wasm"))]
+            job @ Job::DeleteVideoFile { .. } => self.run_video_ops(job),
+            #[cfg(not(target_family = "wasm"))]
+            job @ Job::CleanupVideoPartials(_) => self.run_video_ops(job),
+            #[cfg(not(target_family = "wasm"))]
             job @ Job::VideoEnginesStatus => self.run_video_ops(job),
             #[cfg(not(target_family = "wasm"))]
             job @ Job::VideoEnginesInstall { .. } => self.run_video_ops(job),
@@ -346,6 +353,7 @@ impl Bg {
                     backend: None,
                     shared: shared2,
                     tx: msg_tx,
+                    video_downloads: Arc::new(video_ops::VideoDownloadTracker::default()),
                 };
                 while let Ok(job) = job_rx.recv() {
                     worker.run(job);
