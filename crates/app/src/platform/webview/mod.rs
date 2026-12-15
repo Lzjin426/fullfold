@@ -61,7 +61,7 @@ pub use protocol::{
 pub(crate) use protocol::{load_url, trace, video_load_url, video_page_for};
 #[allow(unused_imports)]
 pub use video_player::{
-    parse_video_ipc_message, VideoIpcEvent, VideoPlayerMode, VideoPlayerOptions,
+    parse_video_ipc_message, pause_video_js, VideoIpcEvent, VideoPlayerMode, VideoPlayerOptions,
 };
 pub use links::{
     inject_snapshot_bridge_html, parse_open_external_message, resolve_snapshot_url,
@@ -139,6 +139,8 @@ pub struct SnapshotFrame {
     pub item_id: String,
     pub files_root: PathBuf,
     pub source_url: Option<String>,
+    /// 独立/外部视频单文件白名单：只允许协议读取该精确文件。
+    pub allowed_file: Option<PathBuf>,
     pub origin: (f64, f64),
     pub size: (f64, f64),
     pub scale: f32,
@@ -155,6 +157,7 @@ impl Default for SnapshotFrame {
             item_id: String::new(),
             files_root: PathBuf::new(),
             source_url: None,
+            allowed_file: None,
             origin: (0.0, 0.0),
             size: (0.0, 0.0),
             scale: 1.0,
@@ -338,6 +341,9 @@ impl SnapshotHost {
             if !self.sheltered {
                 trace("suspend (mode=clean)");
                 if let Some(live) = &self.live {
+                    if self.mounted_video.is_some() {
+                        let _ = live.eval(pause_video_js());
+                    }
                     let _ = live.set_visible(false);
                     let _ = live.load("about:blank");
                     self.idle_since = Some(Instant::now());
@@ -360,6 +366,7 @@ impl SnapshotHost {
             files_root: frame.files_root.clone(),
             source_url: frame.source_url.clone(),
             video: frame.video.clone(),
+            allowed_file: frame.allowed_file.clone(),
         };
         let url = match frame.video.as_ref() {
             Some(video) => video_load_url(&frame.item_id, &video.video_id),
@@ -436,6 +443,9 @@ impl SnapshotHost {
                     "load {url} item_changed={item_changed} sheltered={}",
                     self.sheltered
                 ));
+                if self.mounted_video.is_some() {
+                    let _ = live.eval(pause_video_js());
+                }
                 let _ = live.load(&url);
                 self.freeze.clear();
             }
@@ -452,6 +462,10 @@ impl SnapshotHost {
             );
             let mut effective_visible = step.effective_visible;
             actions.request_next_frame = step.request_next_frame;
+            if step.pause_video && frame.video.is_some() {
+                // 遮挡浮层出现的首帧立刻暂停视频，隐藏原生窗口后绝不允许声音继续泄漏。
+                let _ = live.eval(pause_video_js());
+            }
 
             if let Some(generation) = step.start_capture {
                 if let Some((timeout_tx, rx)) = live.capture_snapshot() {
@@ -519,6 +533,13 @@ impl SnapshotHost {
     }
 
     /// 向当前视频播放页派发轻量控制命令（仅限固定白名单命令名，不含外部输入）。
+    /// 同步暂停当前内嵌视频（遮挡冻结 / 关闭卸载前调用）。
+    pub(crate) fn pause_video(&self) {
+        if let Some(live) = &self.live {
+            let _ = live.eval(pause_video_js());
+        }
+    }
+
     pub(crate) fn eval_video_cmd(&self, cmd: &str) {
         let Some(live) = &self.live else {
             return;
@@ -605,6 +626,11 @@ impl SnapshotHost {
 
     #[doc(hidden)]
     pub fn destroy(&mut self) {
+        if let Some(live) = &self.live {
+            if self.mounted_video.is_some() {
+                let _ = live.eval(pause_video_js());
+            }
+        }
         if let Some(live) = self.live.take() {
             drop(live);
         }

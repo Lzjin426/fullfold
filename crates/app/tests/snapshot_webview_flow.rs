@@ -19,6 +19,7 @@ fn mount() -> (tempfile::TempDir, MountedSnapshot) {
         files_root: files,
         source_url: Some("https://example.com/post".to_string()),
         video: None,
+        allowed_file: None,
     };
     (dir, mount)
 }
@@ -86,6 +87,7 @@ fn serves_libraries_whose_path_has_spaces() {
         files_root: files.clone(),
         source_url: None,
         video: None,
+        allowed_file: None,
     };
     let html = resolve_request(&mount, "fullfold://localhost/cap_space_9/snapshot.html")
         .expect("含空格的库路径应解析成功");
@@ -365,6 +367,7 @@ fn video_mode_visibility_and_player_page() {
         item_id: "cap_v1".to_string(),
         files_root: PathBuf::from("C:/tmp/files"),
         source_url: None,
+        allowed_file: None,
         origin: (0.0, 0.0),
         size: (640.0, 360.0),
         scale: 1.0,
@@ -492,6 +495,7 @@ fn frame_snapshot(item: &str) -> SnapshotFrame {
         item_id: item.to_string(),
         files_root: PathBuf::from("C:/tmp/files"),
         source_url: Some("https://example.com/post".to_string()),
+        allowed_file: None,
         origin: (0.0, 0.0),
         size: (640.0, 480.0),
         scale: 1.0,
@@ -605,6 +609,7 @@ fn host_never_creates_before_measuring() {
         item_id: "cap_1".to_string(),
         files_root: PathBuf::from("C:/tmp/files"),
         source_url: None,
+        allowed_file: None,
         origin: (0.0, 0.0),
         size: (0.0, 0.0),
         scale: 1.0,
@@ -659,6 +664,7 @@ fn freeze_lifecycle_paints_before_hiding_and_restores_on_unocclude() {
             effective_visible: true,
             start_capture: None,
             request_next_frame: false,
+            pause_video: false,
         }
     );
     assert!(matches!(fc.backdrop(), FrozenBackdrop::None));
@@ -801,3 +807,20 @@ fn clearing_freeze_on_item_switch_or_destroy_retires_texture_and_invalidates_gen
     assert!(!fc.finish(generation, "cap_a", FreezeOutcome::Ready(late)));
 }
 
+
+#[test]
+fn occlusion_freeze_pauses_video_once_and_pause_script_is_valid() {
+    let mut fc = FreezeController::default();
+    let sz = (640.0, 360.0);
+    // 首次进入遮挡：状态机发出暂停视频指令。
+    let enter = fc.step(true, true, "pv_1", sz);
+    assert!(enter.pause_video, "遮挡首帧必须触发暂停指令");
+    // 同一遮挡期后续抓图/隐藏帧不重复刷暂停脚本。
+    let next = fc.step(true, true, "pv_1", sz);
+    assert!(!next.pause_video);
+    let _ = fc.step(false, true, "pv_1", sz);
+    assert!(fc.step(true, false, "pv_1", sz).pause_video);
+    let script = pause_video_js();
+    assert!(script.contains("pause()"), "暂停脚本必须直接调用 video.pause()：{script}");
+    assert!(script.contains("__ffVideoCmd"), "暂停脚本需同步播放页进度：{script}");
+}

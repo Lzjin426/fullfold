@@ -13,7 +13,7 @@ impl AppView {
             PhotoPermission::NotDetermined => (
                 IconName::Images,
                 crate::i18n::t("只读浏览你的 Apple / iCloud 照片"),
-                crate::i18n::t("连接后可在 Fullfold 里快速浏览照片与视频；Fullfold 只读取内容，不会修改或删除系统相册。"),
+                crate::i18n::t("连接后可在 Fullfold 里快速浏览照片与视频。"),
             ),
             PhotoPermission::Denied | PhotoPermission::Restricted => (
                 IconName::TriangleAlert,
@@ -23,7 +23,7 @@ impl AppView {
             _ => (
                 IconName::Images,
                 crate::i18n::t("只读浏览你的 Apple / iCloud 照片"),
-                crate::i18n::t("Fullfold 只会读取系统照片库，不会修改或删除原相册。"),
+                crate::i18n::t("连接后可在 Fullfold 里快速浏览照片与视频。"),
             ),
         };
         let mut card = v_flex()

@@ -2,8 +2,9 @@
 
 use std::ffi::{CStr, c_char, c_void};
 use std::path::Path;
-use std::sync::mpsc;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
 
 use block2::RcBlock;
 use fullfold_core::apple_photos::{ApplePhotoAsset, PhotoPermission};
@@ -12,8 +13,8 @@ use objc::{class, msg_send, sel, sel_impl};
 use objc2_app_kit::NSImage;
 use objc2_foundation::{NSDictionary, NSError, NSString, NSURL};
 
-use super::ThumbOutcome;
-use crate::platform::macos_cg::encode_cg_image_jpeg;
+use super::{FETCH_CANCELED_ERROR, ThumbOutcome};
+use crate::platform::macos_cg::encode_cg_image_jpeg_quality;
 
 #[link(name = "Photos", kind = "framework")]
 unsafe extern "C" {}
@@ -39,6 +40,26 @@ const DELIVERY_HIGH_QUALITY: i64 = 1;
 const RESIZE_FAST: i64 = 1;
 const RESIZE_EXACT: i64 = 2;
 
+/// 主资源类型：优先完整尺寸（编辑后）照片/视频，其次原始 Photo/Video；绝不盲取 firstObject
+/// （Live Photo 的伴生视频、AdjustmentData 等都不是主资源）。
+const RESOURCE_TYPE_VIDEO: isize = 2;
+const RESOURCE_TYPE_FULL_SIZE_PHOTO: isize = 5;
+const RESOURCE_TYPE_FULL_SIZE_VIDEO: isize = 6;
+const RESOURCE_TYPE_PHOTO: isize = 1;
+
+/// 在 autoreleasepool drain 之前显式 `retain`，把裸指针以确定所有权带出池外，离开作用域自动 release。
+struct RetainedObject(*mut Object);
+
+impl Drop for RetainedObject {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                let _: () = msg_send![self.0, release];
+            }
+        }
+    }
+}
+
 pub(super) fn authorization_status() -> PhotoPermission {
     objc::rc::autoreleasepool(|| unsafe {
         let raw: i64 = msg_send![class!(PHPhotoLibrary), authorizationStatusForAccessLevel: ACCESS_LEVEL_READ_WRITE];
@@ -48,16 +69,13 @@ pub(super) fn authorization_status() -> PhotoPermission {
 
 pub(super) fn request_authorization(callback: impl FnOnce(PhotoPermission) + Send + 'static) {
     let callback = std::sync::Mutex::new(Some(callback));
-    let block = RcBlock::new(move |granted: i8| {
-        let status = authorization_status();
-        let resolved = if status == PhotoPermission::NotDetermined {
-            if granted != 0 {
-                PhotoPermission::Authorized
-            } else {
-                PhotoPermission::Denied
-            }
+    // handler 参数是 PHAuthorizationStatus（NSInteger），不是 BOOL。
+    let block = RcBlock::new(move |raw_status: isize| {
+        let resolved = PhotoPermission::from_raw(raw_status as i64);
+        let resolved = if resolved == PhotoPermission::NotDetermined {
+            authorization_status()
         } else {
-            status
+            resolved
         };
         if let Ok(mut slot) = callback.lock() {
             if let Some(cb) = slot.take() {
@@ -105,10 +123,43 @@ unsafe fn asset_from_id(local_id: &str) -> *mut Object {
     unsafe { msg_send![result, objectAtIndex: 0usize] }
 }
 
-pub(super) fn fetch_assets() -> Result<Vec<ApplePhotoAsset>, String> {
-    if authorization_status() == PhotoPermission::NotDetermined
-        || authorization_status().is_blocked()
-    {
+unsafe fn resource_type(resource: *mut Object) -> isize {
+    unsafe { msg_send![resource, type] }
+}
+
+/// 从 PHAssetResource 列表中筛选主照片（FullSizePhoto > Photo）或主视频（FullSizeVideo > Video）。
+unsafe fn main_resource(resources: *mut Object, is_video: bool) -> *mut Object {
+    if resources.is_null() {
+        return std::ptr::null_mut();
+    }
+    let count: usize = unsafe { msg_send![resources, count] };
+    if count == 0 {
+        return std::ptr::null_mut();
+    }
+    let wanted: &[isize] = if is_video {
+        &[RESOURCE_TYPE_FULL_SIZE_VIDEO, RESOURCE_TYPE_VIDEO]
+    } else {
+        &[RESOURCE_TYPE_FULL_SIZE_PHOTO, RESOURCE_TYPE_PHOTO]
+    };
+    for &kind in wanted {
+        for index in 0..count {
+            let resource: *mut Object = unsafe { msg_send![resources, objectAtIndex: index] };
+            if !resource.is_null() && unsafe { resource_type(resource) } == kind {
+                return resource;
+            }
+        }
+    }
+    std::ptr::null_mut()
+}
+
+fn asset_is_video(asset: *mut Object) -> bool {
+    let media_type: i64 = unsafe { msg_send![asset, mediaType] };
+    media_type == 2
+}
+
+pub(super) fn fetch_assets(cancel: Option<&AtomicBool>) -> Result<Vec<ApplePhotoAsset>, String> {
+    let status = authorization_status();
+    if status == PhotoPermission::NotDetermined || status.is_blocked() {
         return Err("尚未获得照片库读取权限".to_string());
     }
     objc::rc::autoreleasepool(|| unsafe {
@@ -120,6 +171,9 @@ pub(super) fn fetch_assets() -> Result<Vec<ApplePhotoAsset>, String> {
         let count: usize = msg_send![result, count];
         let mut out = Vec::with_capacity(count.min(200_000));
         for index in 0..count {
+            if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+                return Err(FETCH_CANCELED_ERROR.to_string());
+            }
             let asset: *mut Object = msg_send![result, objectAtIndex: index];
             if asset.is_null() {
                 continue;
@@ -128,8 +182,7 @@ pub(super) fn fetch_assets() -> Result<Vec<ApplePhotoAsset>, String> {
             if local_id.is_empty() {
                 continue;
             }
-            let media_type: i64 = msg_send![asset, mediaType];
-            let is_video = media_type == 2;
+            let is_video = asset_is_video(asset);
             let width: i64 = msg_send![asset, pixelWidth];
             let height: i64 = msg_send![asset, pixelHeight];
             let duration_sec: f64 = msg_send![asset, duration];
@@ -149,20 +202,11 @@ pub(super) fn fetch_assets() -> Result<Vec<ApplePhotoAsset>, String> {
             };
             let resources: *mut Object =
                 msg_send![class!(PHAssetResource), assetResourcesForAsset: asset];
-            let filename = if !resources.is_null() {
-                let rcount: usize = msg_send![resources, count];
-                if rcount > 0 {
-                    let resource: *mut Object = msg_send![resources, firstObject];
-                    if !resource.is_null() {
-                        nsstring_to_string(msg_send![resource, originalFilename])
-                    } else {
-                        String::new()
-                    }
-                } else {
-                    String::new()
-                }
-            } else {
+            let resource = main_resource(resources, is_video);
+            let filename = if resource.is_null() {
                 String::new()
+            } else {
+                nsstring_to_string(msg_send![resource, originalFilename])
             };
             let filename = if filename.trim().is_empty() {
                 if is_video {
@@ -193,6 +237,33 @@ pub(super) fn fetch_assets() -> Result<Vec<ApplePhotoAsset>, String> {
     })
 }
 
+/// 轻量 O(1) 计数：仅读 PHFetchResult.count，不遍历任何 asset 元数据。
+pub(super) fn fetch_asset_count() -> Option<usize> {
+    objc::rc::autoreleasepool(|| unsafe {
+        let result: *mut Object =
+            msg_send![class!(PHAsset), fetchAssetsWithOptions: std::ptr::null_mut::<Object>()];
+        if result.is_null() {
+            None
+        } else {
+            let count: usize = msg_send![result, count];
+            Some(count)
+        }
+    })
+}
+
+fn cancel_image_request(request_id: i32) {
+    if request_id == 0 {
+        return;
+    }
+    unsafe {
+        let manager: *mut Object = msg_send![class!(PHImageManager), defaultManager];
+        if !manager.is_null() {
+            let _: () = msg_send![manager, cancelImageRequest: request_id];
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn request_image(
     local_id: &str,
     target_px: f64,
@@ -201,16 +272,52 @@ fn request_image(
     resize_mode: i64,
     network_allowed: bool,
     timeout: Duration,
+    cancel: Option<Arc<AtomicBool>>,
+    jpeg_quality: f64,
 ) -> ThumbOutcome {
+    if cancel
+        .as_ref()
+        .is_some_and(|flag| flag.load(Ordering::Relaxed))
+    {
+        return ThumbOutcome::Canceled;
+    }
     let (tx, rx) = mpsc::channel();
-    let (asset_info, request_ok) = objc::rc::autoreleasepool(|| unsafe {
+    let block = RcBlock::new(move |image: *mut NSImage, _info: *mut NSDictionary| {
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if image.is_null() {
+                return ThumbOutcome::CloudOnly;
+            }
+            let ns_image = unsafe { &*image };
+            let cg = unsafe {
+                ns_image.CGImageForProposedRect_context_hints(
+                    std::ptr::null_mut(),
+                    None,
+                    None,
+                )
+            };
+            let Some(cg) = cg else {
+                return ThumbOutcome::Failed("无法读取照片图像".to_string());
+            };
+            let ptr = &*cg as *const objc2_core_graphics::CGImage as *mut c_void;
+            match encode_cg_image_jpeg_quality(ptr, jpeg_quality) {
+                Ok(bytes) => ThumbOutcome::Ready(bytes),
+                Err(err) => ThumbOutcome::Failed(err),
+            }
+        }))
+        .unwrap_or_else(|_| ThumbOutcome::Failed("照片读取回调异常".to_string()));
+        let _ = tx.send(outcome);
+    });
+    let (asset_guard, request_id) = objc::rc::autoreleasepool(|| unsafe {
         let asset = asset_from_id(local_id);
         if asset.is_null() {
-            return (None, false);
+            return (None, 0i32);
         }
+        // 在池 drain 前显式 retain，让 PHAsset 在异步回调期间保持有效所有权。
+        let _: () = msg_send![asset, retain];
+        let guard = RetainedObject(asset);
         let opts: *mut Object = msg_send![class!(PHImageRequestOptions), new];
         if opts.is_null() {
-            return (None, false);
+            return (Some(guard), 0i32);
         }
         let network: BOOL = if network_allowed { YES } else { NO };
         let _: () = msg_send![opts, setNetworkAccessAllowed: network];
@@ -220,42 +327,14 @@ fn request_image(
         let manager: *mut Object = msg_send![class!(PHImageManager), defaultManager];
         if manager.is_null() {
             let _: () = msg_send![opts, release];
-            return (None, false);
+            return (Some(guard), 0i32);
         }
-        let tx_block = tx.clone();
-        let block = RcBlock::new(
-            move |image: *mut NSImage, _info: *mut NSDictionary| {
-                let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    if image.is_null() {
-                        return ThumbOutcome::CloudOnly;
-                    }
-                    let ns_image = unsafe { &*image };
-                    let cg = unsafe {
-                        ns_image.CGImageForProposedRect_context_hints(
-                            std::ptr::null_mut(),
-                            None,
-                            None,
-                        )
-                    };
-                    let Some(cg) = cg else {
-                        return ThumbOutcome::Failed("无法读取照片图像".to_string());
-                    };
-                    let ptr = &*cg as *const objc2_core_graphics::CGImage as *mut c_void;
-                    match encode_cg_image_jpeg(ptr) {
-                        Ok(bytes) => ThumbOutcome::Ready(bytes),
-                        Err(err) => ThumbOutcome::Failed(err),
-                    }
-                }))
-                .unwrap_or_else(|_| ThumbOutcome::Failed("照片读取回调异常".to_string()));
-                let _ = tx_block.send(outcome);
-            },
-        );
         let size = CGSize {
             width: target_px.max(16.0),
             height: target_px.max(16.0),
         };
         let block_ptr = RcBlock::as_ptr(&block) as *mut Object;
-        let _: () = msg_send![manager,
+        let request_id: i32 = msg_send![manager,
             requestImageForAsset: asset
             targetSize: size
             contentMode: content_mode
@@ -263,19 +342,42 @@ fn request_image(
             resultHandler: block_ptr
         ];
         let _: () = msg_send![opts, release];
-        (Some(asset), true)
+        (Some(guard), request_id)
     });
-    let _ = asset_info;
-    if !request_ok {
+    if asset_guard.is_none() || request_id == 0 {
         return ThumbOutcome::Failed("无法创建照片请求".to_string());
     }
-    match rx.recv_timeout(timeout) {
-        Ok(outcome) => outcome,
-        Err(_) => ThumbOutcome::CloudOnly,
+    let deadline = Instant::now() + timeout;
+    loop {
+        if cancel
+            .as_ref()
+            .is_some_and(|flag| flag.load(Ordering::Relaxed))
+        {
+            cancel_image_request(request_id);
+            return ThumbOutcome::Canceled;
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            cancel_image_request(request_id);
+            return ThumbOutcome::CloudOnly;
+        }
+        let wait = remaining.min(Duration::from_millis(40));
+        match rx.recv_timeout(wait) {
+            Ok(outcome) => return outcome,
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                return ThumbOutcome::Failed("照片读取回调异常".to_string());
+            }
+        }
     }
+    // asset_guard / block 在返回后释放：PHAsset 保持 retain 直到回调结束或取消完成。
 }
 
-pub(super) fn thumbnail_jpeg(local_id: &str, px: u32) -> ThumbOutcome {
+pub(super) fn thumbnail_jpeg(
+    local_id: &str,
+    px: u32,
+    cancel: Option<Arc<AtomicBool>>,
+) -> ThumbOutcome {
     request_image(
         local_id,
         px as f64,
@@ -284,10 +386,17 @@ pub(super) fn thumbnail_jpeg(local_id: &str, px: u32) -> ThumbOutcome {
         RESIZE_FAST,
         false,
         Duration::from_secs(12),
+        cancel,
+        0.85,
     )
 }
 
-pub(super) fn preview_jpeg(local_id: &str, width: u32, height: u32) -> ThumbOutcome {
+pub(super) fn preview_jpeg(
+    local_id: &str,
+    width: u32,
+    height: u32,
+    cancel: Option<Arc<AtomicBool>>,
+) -> ThumbOutcome {
     let max_dim = width.max(height).max(1024).min(4096) as f64;
     request_image(
         local_id,
@@ -297,51 +406,100 @@ pub(super) fn preview_jpeg(local_id: &str, width: u32, height: u32) -> ThumbOutc
         RESIZE_EXACT,
         true,
         Duration::from_secs(60),
+        cancel,
+        0.92,
     )
 }
 
-pub(super) fn export_original(local_id: &str, dest: &Path) -> ThumbOutcome {
-    let _ = std::fs::remove_file(dest);
-    let dest_url = NSURL::fileURLWithPath(&NSString::from_str(&dest.to_string_lossy()));
-    let url_ptr = &*dest_url as *const NSURL as *mut Object;
-    let (tx, rx) = mpsc::channel();
-    let request_ok = objc::rc::autoreleasepool(|| unsafe {
+fn asset_max_edge(local_id: &str) -> f64 {
+    objc::rc::autoreleasepool(|| unsafe {
         let asset = asset_from_id(local_id);
         if asset.is_null() {
-            return false;
+            return 0.0;
         }
+        let width: i64 = msg_send![asset, pixelWidth];
+        let height: i64 = msg_send![asset, pixelHeight];
+        width.max(height).max(0) as f64
+    })
+}
+
+/// 转出最大像素分辨率的高质量 JPEG（HEIC/HEIF/AVIF 导入用；不缩到 4096）。
+pub(super) fn transcode_photo_jpeg(
+    local_id: &str,
+    cancel: Option<Arc<AtomicBool>>,
+) -> ThumbOutcome {
+    let edge = asset_max_edge(local_id);
+    let target = if edge >= 16.0 { edge } else { 8192.0 };
+    request_image(
+        local_id,
+        target,
+        IMAGE_CONTENT_MODE_ASPECT_FIT,
+        DELIVERY_HIGH_QUALITY,
+        RESIZE_EXACT,
+        true,
+        Duration::from_secs(120),
+        cancel,
+        1.0,
+    )
+}
+
+pub(super) fn export_original(
+    local_id: &str,
+    dest: &Path,
+    cancel: Option<Arc<AtomicBool>>,
+) -> ThumbOutcome {
+    let _ = std::fs::remove_file(dest);
+    if cancel
+        .as_ref()
+        .is_some_and(|flag| flag.load(Ordering::Relaxed))
+    {
+        return ThumbOutcome::Canceled;
+    }
+    let dest_url = NSURL::fileURLWithPath(&NSString::from_str(&dest.to_string_lossy()));
+    let (tx, rx) = mpsc::channel();
+    let cancel_for_block = cancel.clone();
+    let dest_for_block = dest.to_path_buf();
+    let block = RcBlock::new(move |error: *mut NSError| {
+        if cancel_for_block
+            .as_ref()
+            .is_some_and(|flag| flag.load(Ordering::Relaxed))
+        {
+            let _ = std::fs::remove_file(&dest_for_block);
+            return;
+        }
+        let outcome = if error.is_null() {
+            ThumbOutcome::Ready(Vec::new())
+        } else {
+            ThumbOutcome::CloudOnly
+        };
+        let _ = tx.send(outcome);
+    });
+    let (request_ok, resource_guard) = objc::rc::autoreleasepool(|| unsafe {
+        let asset = asset_from_id(local_id);
+        if asset.is_null() {
+            return (false, None);
+        }
+        let is_video = asset_is_video(asset);
         let resources: *mut Object =
             msg_send![class!(PHAssetResource), assetResourcesForAsset: asset];
-        if resources.is_null() {
-            return false;
-        }
-        let count: usize = msg_send![resources, count];
-        if count == 0 {
-            return false;
-        }
-        let resource: *mut Object = msg_send![resources, firstObject];
+        let resource = main_resource(resources, is_video);
         if resource.is_null() {
-            return false;
+            return (false, None);
         }
+        // 异步写入期间显式持有主资源对象，避免 autoreleasepool drain 后悬垂。
+        let _: () = msg_send![resource, retain];
+        let guard = RetainedObject(resource);
         let opts: *mut Object = msg_send![class!(PHAssetResourceRequestOptions), new];
         if opts.is_null() {
-            return false;
+            return (false, Some(guard));
         }
         let _: () = msg_send![opts, setNetworkAccessAllowed: YES];
         let manager: *mut Object = msg_send![class!(PHAssetResourceManager), defaultManager];
         if manager.is_null() {
             let _: () = msg_send![opts, release];
-            return false;
+            return (false, Some(guard));
         }
-        let tx_block = tx.clone();
-        let block = RcBlock::new(move |error: *mut NSError| {
-            let outcome = if error.is_null() {
-                ThumbOutcome::Ready(Vec::new())
-            } else {
-                ThumbOutcome::CloudOnly
-            };
-            let _ = tx_block.send(outcome);
-        });
+        let url_ptr = &*dest_url as *const NSURL as *mut Object;
         let block_ptr = RcBlock::as_ptr(&block) as *mut Object;
         let _: () = msg_send![manager,
             writeDataForAssetResource: resource
@@ -350,15 +508,35 @@ pub(super) fn export_original(local_id: &str, dest: &Path) -> ThumbOutcome {
             completionHandler: block_ptr
         ];
         let _: () = msg_send![opts, release];
-        true
+        (true, Some(guard))
     });
+    let _resource_guard = resource_guard;
     if !request_ok {
         return ThumbOutcome::Failed("无法请求照片原件".to_string());
     }
-    match rx.recv_timeout(Duration::from_secs(120)) {
-        Ok(ThumbOutcome::Ready(_)) if dest.is_file() => ThumbOutcome::Ready(Vec::new()),
-        Ok(ThumbOutcome::Ready(_)) => ThumbOutcome::Failed("原件写入失败".to_string()),
-        Ok(other) => other,
-        Err(_) => ThumbOutcome::CloudOnly,
+    let deadline = Instant::now() + Duration::from_secs(120);
+    loop {
+        if cancel
+            .as_ref()
+            .is_some_and(|flag| flag.load(Ordering::Relaxed))
+        {
+            let _ = std::fs::remove_file(dest);
+            return ThumbOutcome::Canceled;
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            let _ = std::fs::remove_file(dest);
+            return ThumbOutcome::CloudOnly;
+        }
+        let wait = remaining.min(Duration::from_millis(40));
+        match rx.recv_timeout(wait) {
+            Ok(ThumbOutcome::Ready(_)) if dest.is_file() => return ThumbOutcome::Ready(Vec::new()),
+            Ok(ThumbOutcome::Ready(_)) => return ThumbOutcome::Failed("原件写入失败".to_string()),
+            Ok(other) => return other,
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                return ThumbOutcome::Failed("原件写入回调异常".to_string());
+            }
+        }
     }
 }

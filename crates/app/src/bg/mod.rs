@@ -29,6 +29,8 @@ mod library_ops;
 #[cfg(not(target_family = "wasm"))]
 mod apple_ops;
 #[cfg(not(target_family = "wasm"))]
+mod apple_worker;
+#[cfg(not(target_family = "wasm"))]
 mod quiet_export_ops;
 mod desktop_ops;
 #[cfg(not(target_family = "wasm"))]
@@ -143,6 +145,8 @@ struct Worker {
     tx: MsgSink,
     #[cfg(not(target_family = "wasm"))]
     video_downloads: Arc<video_ops::VideoDownloadTracker>,
+    #[cfg(not(target_family = "wasm"))]
+    apple: apple_worker::ApplePool,
 }
 
 impl Worker {
@@ -218,15 +222,13 @@ impl Worker {
             #[cfg(not(target_family = "wasm"))]
             job @ Job::QuietThumb { .. } => self.run_desktop_ops(job),
             #[cfg(not(target_family = "wasm"))]
-            job @ Job::ApplePhotosStatus => self.run_desktop_ops(job),
-            #[cfg(not(target_family = "wasm"))]
-            job @ Job::ApplePhotosRequestPermission => self.run_desktop_ops(job),
-            #[cfg(not(target_family = "wasm"))]
-            job @ Job::ApplePhotosPreview { .. } => self.run_desktop_ops(job),
-            #[cfg(not(target_family = "wasm"))]
-            job @ Job::ApplePhotosVideoPrepare { .. } => self.run_desktop_ops(job),
-            #[cfg(not(target_family = "wasm"))]
-            job @ Job::ApplePhotosImport { .. } => self.run_desktop_ops(job),
+            job @ (Job::ApplePhotosStatus
+            | Job::ApplePhotosRequestPermission
+            | Job::ApplePhotosPreview { .. }
+            | Job::ApplePhotosVideoPrepare { .. }
+            | Job::ApplePhotosImport { .. }) => {
+                apple_ops::run_job(&self.tx, self.backend.as_ref(), job);
+            }
             #[cfg(not(target_family = "wasm"))]
             job @ Job::QuietLoadFolders { .. } => self.run_desktop_ops(job),
             #[cfg(not(target_family = "wasm"))]
@@ -370,6 +372,11 @@ impl Bg {
         let pending2 = pending.clone();
         let shared_backend: Arc<Mutex<Option<SharedBackend>>> = Arc::new(Mutex::new(None));
         let shared2 = shared_backend.clone();
+        let apple_pool = apple_worker::ApplePool::new(
+            msg_tx.clone(),
+            shared_backend.clone(),
+            pending.clone(),
+        );
         thread::Builder::new()
             .name("fullfold-bg".into())
             .spawn(move || {
@@ -378,8 +385,13 @@ impl Bg {
                     shared: shared2,
                     tx: msg_tx,
                     video_downloads: Arc::new(video_ops::VideoDownloadTracker::default()),
+                    apple: apple_pool,
                 };
                 while let Ok(job) = job_rx.recv() {
+                    if apple_worker::should_offload(&job) {
+                        worker.apple.submit(job);
+                        continue;
+                    }
                     worker.run(job);
                     pending2.fetch_sub(1, Ordering::Relaxed);
                 }
@@ -614,6 +626,7 @@ mod tests {
             },
             Job::QuietGalleryScan {
                 repo_id: "repo-1".into(),
+                generation: 1,
                 root: PathBuf::from("/tmp/quiet"),
                 cache: PathBuf::from("/tmp/cache"),
                 kind: fullfold_core::config::settings::ExternalRepoKind::Quiet,
@@ -623,6 +636,8 @@ mod tests {
                 source: PathBuf::from("/tmp/a.png"),
                 px: 256,
                 cache_root: PathBuf::from("/tmp/cache"),
+                generation: 1,
+                cancel: Arc::new(AtomicBool::new(false)),
             },
             Job::QuietApplyRemote {
                 id: "item-1".into(),

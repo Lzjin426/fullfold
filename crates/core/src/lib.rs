@@ -25,6 +25,8 @@ pub mod dev_samples;
 
 // 本地批次 9–12 新增（文件系统/进程能力，浏览器演示不编译）：
 pub mod apple_photos;
+#[cfg(not(target_family = "wasm"))]
+pub mod cache;
 pub mod external_source;
 pub mod quiet_gallery;
 #[cfg(not(target_family = "wasm"))]

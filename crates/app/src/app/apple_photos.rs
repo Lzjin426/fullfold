@@ -55,6 +55,69 @@ impl AppView {
         )
     }
 
+    /// 取消当前 Apple 照片高清预览请求（切图 / 关预览 / 切仓库）。
+    pub(crate) fn cancel_apple_preview_tasks(&mut self) {
+        self.quiet.apple.cancel_preview_requests();
+    }
+
+    /// 取消当前 Apple 视频按需下载请求。
+    pub(crate) fn cancel_apple_video_task(&mut self) {
+        self.quiet.apple.cancel_video_request();
+    }
+
+    /// 同时取消 Apple 预览与视频后台任务（关闭预览 / 切换仓库）。
+    pub(crate) fn cancel_apple_tasks(&mut self) {
+        self.cancel_apple_preview_tasks();
+        self.cancel_apple_video_task();
+    }
+
+    /// 预览切换后同步取消不再是当前 Apple 照片的旧高清请求。
+    pub(crate) fn sync_apple_preview_cancel(&mut self, index: usize) {
+        let active = if self.preview_source() == PreviewSource::Quiet {
+            self.quiet
+                .flat
+                .get(index)
+                .filter(|image| image.is_apple_photo() && !image.is_video)
+                .map(|image| image.source_id.clone())
+        } else {
+            None
+        };
+        if self.quiet.apple.preview_active_local_id != active {
+            self.quiet.apple.cancel_preview_requests();
+            self.quiet.apple.preview_active_local_id = active;
+        }
+    }
+
+    /// 记录当前待准备播放的 Apple 视频 localIdentifier；切走时取消旧下载。
+    pub(crate) fn focus_apple_video_request(&mut self, local_id: Option<&str>) {
+        if self.quiet.apple.video_active_local_id.as_deref() != local_id {
+            self.quiet.apple.cancel_video_request();
+            self.quiet.apple.video_active_local_id = local_id.map(str::to_string);
+        }
+    }
+
+    /// 发起 Apple 视频按需原件下载（带代际号和取消开关）。
+    pub(crate) fn start_apple_video_prepare(
+        &mut self,
+        local_id: String,
+        filename: String,
+        dest: PathBuf,
+    ) {
+        let (generation, cancel) = self.quiet.apple.begin_video_request();
+        self.quiet.apple.video_active_local_id = Some(local_id.clone());
+        self.quiet
+            .apple
+            .videos
+            .insert(local_id.clone(), AppleVideoPhase::Preparing);
+        self.bg.send(Job::ApplePhotosVideoPrepare {
+            local_id,
+            filename,
+            dest,
+            generation,
+            cancel,
+        });
+    }
+
     // ---------- 外部仓库接入与权限 ----------
 
     /// 侧栏「external +」→ Apple / iCloud 照片：已挂载则聚焦现有条目并轻提示。
@@ -149,6 +212,7 @@ impl AppView {
                 }
             } else {
                 self.quiet.cancel_auto = false;
+                self.cancel_apple_tasks();
                 self.cancel_quiet_scan();
                 self.quiet.pending = false;
                 self.quiet.flat = Rc::new(Vec::new());
@@ -176,7 +240,6 @@ impl AppView {
         }
         if self.modal.overlay.is_some() {
             self.dismiss_preview_immediately();
-            self.video.deactivate_standalone();
         }
         cx.notify();
     }
@@ -321,6 +384,10 @@ impl AppView {
                 .insert(local_id.to_string(), ApplePreviewPhase::Ready(dest));
             return;
         }
+        if self.quiet.apple.preview_active_local_id.as_deref() != Some(local_id) {
+            self.quiet.apple.cancel_preview_requests();
+            self.quiet.apple.preview_active_local_id = Some(local_id.to_string());
+        }
         if matches!(
             self.quiet.apple.previews.get(local_id),
             Some(ApplePreviewPhase::Loading)
@@ -329,6 +396,8 @@ impl AppView {
         ) {
             return;
         }
+        let (generation, cancel) = self.quiet.apple.begin_preview_request();
+        self.quiet.apple.preview_active_local_id = Some(local_id.to_string());
         self.quiet
             .apple
             .previews
@@ -338,6 +407,8 @@ impl AppView {
             width: width.max(1),
             height: height.max(1),
             dest,
+            generation,
+            cancel,
         });
     }
 
@@ -397,31 +468,31 @@ impl AppView {
     pub(crate) fn apply_apple_preview_result(
         &mut self,
         local_id: String,
+        generation: u64,
         result: AppleFetchOutcome,
         cx: &mut Context<Self>,
     ) {
-        let phase = match result {
-            AppleFetchOutcome::Ready(path) => ApplePreviewPhase::Ready(path),
-            AppleFetchOutcome::CloudOnly => ApplePreviewPhase::CloudOnly,
-            AppleFetchOutcome::Failed(message) => ApplePreviewPhase::Failed(message),
-        };
-        self.quiet.apple.previews.insert(local_id, phase);
+        if !self.quiet.apple.apply_preview_result(local_id, generation, result) {
+            return;
+        }
         cx.notify();
     }
 
     pub(crate) fn apply_apple_video_prepared(
         &mut self,
         local_id: String,
+        generation: u64,
         result: AppleFetchOutcome,
         cx: &mut Context<Self>,
     ) {
-        let phase = match result {
-            AppleFetchOutcome::Ready(path) => AppleVideoPhase::Ready(path),
-            AppleFetchOutcome::CloudOnly => AppleVideoPhase::CloudOnly,
-            AppleFetchOutcome::Failed(message) => AppleVideoPhase::Failed(message),
-        };
-        self.quiet.apple.videos.insert(local_id.clone(), phase.clone());
-        if let AppleVideoPhase::Ready(path) = phase {
+        if !self
+            .quiet
+            .apple
+            .apply_video_result(local_id.clone(), generation, result)
+        {
+            return;
+        }
+        if let Some(AppleVideoPhase::Ready(path)) = self.quiet.apple.videos.get(&local_id).cloned() {
             if let Some(index) = self
                 .modal
                 .overlay
@@ -458,6 +529,7 @@ impl AppView {
         if let Some(dest) = self.apple_preview_cache_path(&local_id.0) {
             let _ = std::fs::remove_file(dest);
         }
+        self.quiet.apple.cancel_preview_requests();
         self.quiet.apple.previews.remove(&local_id.0);
         self.request_apple_preview(&local_id.0, local_id.1, local_id.2);
         cx.notify();
@@ -471,7 +543,8 @@ impl AppView {
         else {
             return;
         };
-        self.video.deactivate_standalone();
+        self.stop_standalone_playback();
+        self.quiet.apple.cancel_video_request();
         self.quiet.apple.videos.remove(&local_id);
         if let Some(PreviewVideoTarget::Apple { filename, .. }) = self.preview_video_target(index) {
             if let Some(dest) = self.apple_video_cache_path(&local_id, &filename) {

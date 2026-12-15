@@ -197,6 +197,7 @@ impl AppView {
             }))
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                 if let crate::NavSel::QuietRepo(id) = this.navigation.nav.clone() {
+                    this.quiet.thumbs.clear_cloud();
                     this.request_quiet_repo_scan(&id);
                 }
                 cx.notify();

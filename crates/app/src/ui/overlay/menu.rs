@@ -482,6 +482,7 @@ impl AppView {
                                 this.set_nav(NavSel::QuietRepo(scan_id.clone()), window, cx);
                             }
                             if this.quiet.loaded_repo.as_deref() != Some(scan_id.as_str()) || !this.quiet.pending {
+                                this.quiet.thumbs.clear_cloud();
                                 this.request_quiet_repo_scan(&scan_id);
                             }
                             this.show_notice(crate::i18n::t("正在刷新外部仓库…").into());

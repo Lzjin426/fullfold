@@ -401,7 +401,7 @@ impl AppView {
             {
                 return self.sync_standalone_webview(window, cx);
             }
-            self.video.deactivate_standalone();
+            self.stop_standalone_playback();
         }
         let clip = self.clip_reader.as_ref();
         let item = clip.and_then(|c| c.item.clone());
@@ -573,6 +573,7 @@ impl AppView {
             item_id: item.as_ref().map(|i| i.id.clone()).unwrap_or_default(),
             files_root: background,
             source_url: item.as_ref().and_then(|i| i.source_url.clone()),
+            allowed_file: None,
             origin: (x as f64, y as f64),
             size: (w as f64, h as f64),
             scale: if scale > 0.0 { scale } else { 1.0 },

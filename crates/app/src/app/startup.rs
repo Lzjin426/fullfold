@@ -298,6 +298,7 @@ impl AppView {
                 repo_counts: state::quiet::persisted_repo_counts(&settings.quiet_repos),
                 count_scans_inflight: HashSet::new(),
                 loaded_repo: None,
+                scan_generation: 0,
                 flat: Rc::new(Vec::new()),
                 repo_picker: None,
                 obsidian_picker: None,

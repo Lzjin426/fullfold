@@ -648,21 +648,30 @@ impl Backend for Fullfold {
     }
 
     fn cache_usage(&self) -> Result<CacheUsage> {
-        let thumbs = self.meta_dir.join("cache").join("thumbs");
+        let cache = self.meta_dir.join("cache");
         let index = fs::metadata(self.meta_dir.join("index.db"))
             .map(|m| m.len())
             .unwrap_or(0);
+        let thumbs_bytes = crate::cache::tracked_cache_subdirs(&cache)
+            .iter()
+            .map(|dir| dir_size_bytes(dir))
+            .fold(0u64, u64::saturating_add);
         Ok(CacheUsage {
-            thumbs_bytes: dir_size_bytes(&thumbs),
+            thumbs_bytes,
             index_bytes: index,
         })
     }
 
     fn clear_cache(&self) -> Result<u64> {
-        let thumbs = self.meta_dir.join("cache").join("thumbs");
-        let freed = dir_size_bytes(&thumbs);
-        let _ = fs::remove_dir_all(&thumbs);
-        fs::create_dir_all(&thumbs)?;
+        let cache = self.meta_dir.join("cache");
+        let freed = crate::cache::tracked_cache_subdirs(&cache)
+            .iter()
+            .map(|dir| dir_size_bytes(dir))
+            .fold(0u64, u64::saturating_add);
+        for dir in crate::cache::tracked_cache_subdirs(&cache) {
+            let _ = fs::remove_dir_all(&dir);
+        }
+        fs::create_dir_all(cache.join("thumbs"))?;
         Ok(freed)
     }
 

@@ -53,6 +53,12 @@ impl AppView {
                 {
                     continue;
                 }
+                if repo.kind == fullfold_core::config::settings::ExternalRepoKind::ApplePhotos
+                    && self.quiet.apple.permission_checked
+                    && !self.quiet.apple.permission.can_read()
+                {
+                    continue;
+                }
                 let scan_root = match repo.kind {
                     fullfold_core::config::settings::ExternalRepoKind::Obsidian => {
                         fullfold_core::external_source::obsidian_scan_root(Path::new(&repo.path))
@@ -79,11 +85,11 @@ impl AppView {
     pub(crate) fn apply_external_repo_count_scan(
         &mut self,
         repo_id: String,
-        result: std::result::Result<usize, String>,
+        result: std::result::Result<Option<usize>, String>,
         cx: &mut Context<Self>,
     ) {
         self.quiet.count_scans_inflight.remove(&repo_id);
-        let Ok(count) = result else {
+        let Ok(Some(count)) = result else {
             cx.notify();
             return;
         };

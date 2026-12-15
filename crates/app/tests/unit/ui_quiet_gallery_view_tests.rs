@@ -171,6 +171,63 @@ fn visible_request_promotes_queued_prefetch_without_duplicates() {
 }
 
 #[::core::prelude::v1::test]
+fn cloud_thumb_is_deduped_from_request_and_pump_until_explicit_refresh() {
+    let bg = crate::bg::Bg::start();
+    let mut cache = QuietThumbCache::new();
+    cache.set_cache_root(PathBuf::from("/tmp/fullfold-cache-test"));
+    let cloud = QuietImage {
+        rel: "cloud.png".into(),
+        name: "cloud.png".into(),
+        mtime: 0,
+        size: 1,
+        width: 0,
+        height: 0,
+        is_video: false,
+        duration_ms: 0,
+        favorite: false,
+        source_id: String::new(),
+    };
+    let root = std::path::Path::new("/tmp");
+    let key = (cloud.thumb_source(root), 512u32);
+    cache.mark_cloud(key.clone());
+    assert!(cache.cloud(&key));
+
+    // 已标 cloud：request 绝不入队/派发。
+    cache.request(&key, 0, &bg, QuietThumbPriority::Visible);
+    assert!(cache.queue.is_empty(), "cloud 键不能重新入队");
+    assert!(cache.pending.is_empty(), "cloud 键不能重新派发");
+    assert!(!bg.busy(), "cloud 去重后不应发送后台任务");
+
+    // 即使队列里残留同键旧项，pump 也必须跳过，绝不重复请求。
+    cache.queue.push_back((key.0.clone(), key.1, 0));
+    cache.pump(&bg);
+    assert!(cache.queue.is_empty());
+    assert!(cache.pending.is_empty());
+    assert!(!bg.busy());
+
+    // 卡片渲染路径（thumb）同样不会因 cloud 状态每帧重复请求。
+    for _ in 0..5 {
+        assert!(cache.thumb(&cloud, 0, root, &bg, 512).is_none());
+    }
+    assert!(cache.queue.is_empty());
+    assert!(cache.pending.is_empty());
+    assert!(!bg.busy());
+
+    // 显式刷新/失效后 cloud 状态清除，允许重新请求一次。
+    let mut invalidated = std::collections::HashSet::new();
+    invalidated.insert(key.0.clone());
+    cache.invalidate_paths(&invalidated);
+    assert!(!cache.cloud(&key));
+    cache.request(&key, 0, &bg, QuietThumbPriority::Visible);
+    assert_eq!(cache.pending.len(), 1, "显式刷新后应重新派发一次");
+    // 切仓库取消并推进代际：旧结果即使到达也不被接受。
+    let generation = cache.generation();
+    cache.cancel_inflight();
+    assert!(!cache.accept_result(&key.0, key.1, generation));
+    assert!(cache.pending.is_empty());
+}
+
+#[::core::prelude::v1::test]
 fn observe_visible_tracks_scroll_direction_and_resets_on_clear() {
     let mut cache = QuietThumbCache::new();
     assert_eq!(cache.observe_visible(10), 1, "首次进入按向下预取");
@@ -393,6 +450,7 @@ fn quiet_state_for_test() -> crate::state::quiet::QuietState {
         repo_counts: HashMap::new(),
         count_scans_inflight: std::collections::HashSet::new(),
         loaded_repo: None,
+        scan_generation: 0,
         flat: Rc::new(Vec::new()),
         repo_picker: None,
         obsidian_picker: None,

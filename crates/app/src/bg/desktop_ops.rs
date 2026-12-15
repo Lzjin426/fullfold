@@ -344,6 +344,7 @@ impl Worker {
             #[cfg(not(target_family = "wasm"))]
             Job::QuietGalleryScan {
                 repo_id,
+                generation,
                 root,
                 cache,
                 kind,
@@ -359,6 +360,7 @@ impl Worker {
                         last_report = std::time::Instant::now();
                         let _ = self.tx.send(Msg::QuietGalleryProgress {
                             repo_id: repo_id.clone(),
+                            generation,
                             progress: *progress,
                         });
                     }
@@ -385,20 +387,10 @@ impl Worker {
                         })
                     }
                     fullfold_core::config::settings::ExternalRepoKind::ApplePhotos => {
-                        if !crate::platform::apple_photos::supported()
-                            || !crate::platform::apple_photos::authorization_status().can_read()
-                        {
-                            Ok((fullfold_core::quiet_gallery::QuietGallery::default(), false))
-                        } else {
-                            crate::platform::apple_photos::fetch_assets()
-                                .map(|assets| {
-                                    (
-                                        fullfold_core::apple_photos::gallery_from_assets(assets),
-                                        false,
-                                    )
-                                })
-                                .map_err(fullfold_core::CoreError::Unsupported)
-                        }
+                        // Apple 照片扫描统一在独立 ApplePool 工作线程执行，主 bg 循环已分流。
+                        Err(fullfold_core::CoreError::Unsupported(
+                            "Apple 照片扫描应由独立工作线程执行".to_string(),
+                        ))
                     }
                 };
                 match outcome {
@@ -409,15 +401,21 @@ impl Worker {
                             scan_ms: started.elapsed().as_millis() as u64,
                             cache_used,
                         });
-                        let _ = self.tx.send(Msg::QuietGalleryScanned { repo_id, result });
+                        let _ = self.tx.send(Msg::QuietGalleryScanned {
+                            repo_id,
+                            generation,
+                            result,
+                        });
                     }
                     Err(fullfold_core::CoreError::Canceled) => {
-                        let _ = self.tx.send(Msg::QuietGalleryCanceled { repo_id });
+                        let _ = self.tx.send(Msg::QuietGalleryCanceled { repo_id, generation });
                     }
                     Err(e) => {
-                        let _ = self
-                            .tx
-                            .send(Msg::QuietGalleryScanned { repo_id, result: Err(e.to_string()) });
+                        let _ = self.tx.send(Msg::QuietGalleryScanned {
+                            repo_id,
+                            generation,
+                            result: Err(e.to_string()),
+                        });
                     }
                 }
             }
@@ -437,23 +435,21 @@ impl Worker {
             Job::QuietThumb {
                 source,
                 px,
-                cache_root,
+                cache_root: _,
+                generation,
+                cancel: _,
             } => {
-                let result = super::apple_ops::quiet_thumb_result(
-                    self.backend.as_ref(),
-                    &source,
+                // Apple 合成源与视频封面已分流到独立 ApplePool；这里只处理普通文件缩略图。
+                let result = match self.backend.as_ref() {
+                    Some(backend) => backend.quiet_thumbnail(&source, px).map_err(err),
+                    None => Err(crate::i18n::t("尚未打开图库").into()),
+                };
+                let _ = self.tx.send(Msg::QuietThumb {
+                    source,
                     px,
-                    &cache_root,
-                );
-                let _ = self.tx.send(Msg::QuietThumb { source, px, path: result });
-            }
-            #[cfg(not(target_family = "wasm"))]
-            job @ (Job::ApplePhotosStatus
-            | Job::ApplePhotosRequestPermission
-            | Job::ApplePhotosPreview { .. }
-            | Job::ApplePhotosVideoPrepare { .. }
-            | Job::ApplePhotosImport { .. }) => {
-                super::apple_ops::run_job(&self.tx, self.backend.as_ref(), job);
+                    generation,
+                    path: result,
+                });
             }
             #[cfg(not(target_family = "wasm"))]
             Job::QuietLoadFolders {

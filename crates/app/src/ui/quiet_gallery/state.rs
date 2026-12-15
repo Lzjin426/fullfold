@@ -29,19 +29,26 @@ impl AppView {
             .find(|repo| repo.id == repo_id)
             .cloned()
         else {
+            self.cancel_quiet_scan();
             self.quiet.phase = QuietGalleryPhase::Hidden;
             self.quiet.root = None;
             self.quiet.pending = false;
             self.quiet.loaded_repo = None;
+            self.quiet.apple.active = false;
+            self.quiet.scan_generation = self.quiet.scan_generation.wrapping_add(1);
             self.quiet.flat = Rc::new(Vec::new());
             self.quiet.owners = Rc::new(HashMap::new());
             self.quiet.memory.remove(repo_id);
             return;
         };
         if self.lib.is_none() || self.is_fake {
+            self.cancel_quiet_scan();
             self.quiet.phase = QuietGalleryPhase::Hidden;
             self.quiet.root = None;
             self.quiet.pending = false;
+            self.quiet.loaded_repo = None;
+            self.quiet.apple.active = false;
+            self.quiet.scan_generation = self.quiet.scan_generation.wrapping_add(1);
             return;
         }
         let Some(lib) = &self.lib else {
@@ -49,36 +56,38 @@ impl AppView {
         };
         let is_apple = repo.kind
             == fullfold_core::config::settings::ExternalRepoKind::ApplePhotos;
-        self.quiet.apple.active = is_apple;
+        let switching_repo = self.quiet.loaded_repo.as_deref() != Some(repo_id);
         let cache = fullfold_core::meta_dir(&lib.root)
             .join("cache")
             .join(quiet_repo_cache_name(repo_id));
+        if switching_repo {
+            self.quiet.thumbs.cancel_inflight();
+            self.quiet.apple.cancel_preview_requests();
+            self.quiet.apple.cancel_video_request();
+        }
+        // 立刻把活跃源切到目标仓，避免旧仓迟到结果按旧 apple.active 串台过滤。
+        self.quiet.apple.active = is_apple;
         if is_apple {
             self.quiet.cancel_auto = false;
             self.cancel_quiet_scan();
-            if !self.quiet.apple.permission_checked {
-                self.quiet.loaded_repo = Some(repo_id.to_string());
+            if !self.quiet.apple.permission_checked || !self.quiet.apple.permission.can_read() {
                 self.quiet.root = Some(PathBuf::from(&repo.path));
                 self.quiet.flat = Rc::new(Vec::new());
                 self.quiet.owners = Rc::new(HashMap::new());
                 self.quiet.phase = QuietGalleryPhase::Ready(Rc::new(
                     fullfold_core::quiet_gallery::QuietGallery::default(),
                 ));
-                self.quiet.pending = true;
-                self.quiet.bump_layout();
-                self.bg.send(Job::ApplePhotosStatus);
-                return;
-            }
-            if !self.quiet.apple.permission.can_read() {
-                self.quiet.loaded_repo = Some(repo_id.to_string());
-                self.quiet.root = Some(PathBuf::from(&repo.path));
-                self.quiet.flat = Rc::new(Vec::new());
-                self.quiet.owners = Rc::new(HashMap::new());
-                self.quiet.phase = QuietGalleryPhase::Ready(Rc::new(
-                    fullfold_core::quiet_gallery::QuietGallery::default(),
-                ));
-                self.quiet.pending = false;
-                self.quiet.bump_layout();
+                let _ = self.quiet.begin_scan_target(repo_id, true);
+                self.quiet.scan_cancel = None;
+                self.quiet.scan_progress = None;
+                if !self.quiet.apple.permission_checked {
+                    self.quiet.pending = true;
+                    self.quiet.bump_layout();
+                    self.bg.send(Job::ApplePhotosStatus);
+                } else {
+                    self.quiet.pending = false;
+                    self.quiet.bump_layout();
+                }
                 return;
             }
         }
@@ -113,14 +122,15 @@ impl AppView {
             self.quiet.pending = true;
             self.quiet.scan_progress = None;
         }
-        self.quiet.loaded_repo = Some(repo_id.to_string());
-        // 同一时刻只保留一条扫描：新请求先取消还在跑的旧任务。
+        // 同一时刻只保留一条扫描：新请求先取消还在跑的旧任务并推进代际。
         self.quiet.cancel_auto = false;
         self.cancel_quiet_scan();
+        let generation = self.quiet.begin_scan_target(repo_id, is_apple);
         let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         self.quiet.scan_cancel = Some((repo_id.to_string(), cancel.clone()));
         self.bg.send(Job::QuietGalleryScan {
             repo_id: repo_id.to_string(),
+            generation,
             root: scan_root,
             cache,
             kind: repo.kind,
@@ -133,7 +143,9 @@ impl AppView {
         if let Some((_, flag)) = self.quiet.scan_cancel.take() {
             flag.store(true, std::sync::atomic::Ordering::Relaxed);
         }
+        self.quiet.scan_generation = self.quiet.scan_generation.wrapping_add(1);
         self.quiet.scan_progress = None;
+        self.quiet.pending = false;
     }
 
     /// 用户手动点「取消扫描」：进入专属「已暂停」态，而不是误报没有仓库。
@@ -149,12 +161,24 @@ impl AppView {
     pub(crate) fn apply_quiet_gallery_scan(
         &mut self,
         repo_id: String,
+        generation: u64,
         result: std::result::Result<crate::bg::QuietGalleryOutcome, String>,
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // 用户已切到别的仓库：旧结果直接丢弃，避免串库。
-        if self.quiet.loaded_repo.as_deref() != Some(repo_id.as_str()) {
+        // 代际号 / 目标仓任一不匹配：切仓库前的迟到结果静默丢弃，绝不串台。
+        if !self.quiet.scan_result_is_current(&repo_id, generation) {
+            return;
+        }
+        let target_is_apple = self
+            .quiet
+            .repos
+            .iter()
+            .find(|repo| repo.id == repo_id)
+            .is_some_and(|repo| {
+                repo.kind == fullfold_core::config::settings::ExternalRepoKind::ApplePhotos
+            });
+        if target_is_apple != self.quiet.apple.active {
             return;
         }
         self.quiet.pending = false;
@@ -210,9 +234,13 @@ impl AppView {
         &mut self,
         source: PathBuf,
         px: u32,
+        generation: u64,
         path: std::result::Result<PathBuf, String>,
         cx: &mut Context<Self>,
     ) {
+        if !self.quiet.thumbs.accept_result(&source, px, generation) {
+            return;
+        }
         let source_for_compare = source.clone();
         match path {
             Ok(p) => {
@@ -222,6 +250,7 @@ impl AppView {
             Err(message) if message == crate::platform::apple_photos::CLOUD_ONLY_ERROR => {
                 self.quiet.thumbs.mark_cloud((source, px));
             }
+            Err(message) if message == crate::platform::apple_photos::CANCELED_ERROR => {}
             Err(_) => self.quiet.thumbs.mark_failed((source, px)),
         }
         self.sync_compare_quiet_thumb(&source_for_compare, cx);

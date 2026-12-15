@@ -50,13 +50,23 @@ impl AppView {
         crate::snapshot_webview::should_show_webview(&input)
     }
 
+    /// 彻底停止并卸载预览层独立视频：先暂停内嵌播放器停声，再销毁 WebView、清空状态。
+    pub(crate) fn stop_standalone_playback(&mut self) {
+        if self.video.standalone.is_none() {
+            return;
+        }
+        self.snapshot_webview.pause_video();
+        self.snapshot_webview.destroy();
+        self.video.deactivate_standalone();
+    }
+
     /// 预览层独立视频（Gallery / 外部仓库文件夹 / Apple 照片）复用同一个原生 WebView 单例。
     pub(super) fn sync_standalone_webview(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(standalone) = self.video.standalone.clone() else {
             return false;
         };
         if self.current_preview_video_key().as_deref() != Some(standalone.key.as_str()) {
-            self.video.deactivate_standalone();
+            self.stop_standalone_playback();
             return false;
         }
         let probe = self.video.video_rect_probe.get();
@@ -69,7 +79,9 @@ impl AppView {
                 standalone.poster_cover.as_deref(),
                 &standalone.file,
                 &standalone.files_root,
-                standalone.autoplay,
+                // 初始挂载即被浮层遮挡时先不自动开播，避免页面加载完成时在后台出声；
+                // 遮挡消失后由下方同步重载恢复自动播放。
+                standalone.autoplay && !occluded,
                 standalone.resume_sec,
                 false,
             )
@@ -97,6 +109,7 @@ impl AppView {
             item_id: standalone.mount_id.clone(),
             files_root: standalone.files_root.clone(),
             source_url: None,
+            allowed_file: Some(standalone.file.clone()),
             origin: (x as f64, y as f64),
             size: (w as f64, h as f64),
             scale: if scale > 0.0 { scale } else { 1.0 },

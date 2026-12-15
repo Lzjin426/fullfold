@@ -70,7 +70,8 @@ impl AppView {
     /// 立即关闭任何预览层级（切空间/切导航用，不走关闭动画）。
     pub(crate) fn dismiss_preview_immediately(&mut self) {
         self.collection.space_hold_opened_at = None;
-        self.video.deactivate_standalone();
+        self.cancel_apple_tasks();
+        self.stop_standalone_playback();
         // 立即关闭也必须归还当前图片资源；QuickLook 的动画关闭在 tick 里单独释放。
         // 先清 overlay 再释放：释放判定必须看到关闭后的状态（信息栏将重新展示该项）。
         let release = self.modal.overlay.take().map(|ov| ov.index);
@@ -565,7 +566,8 @@ impl AppView {
 
     pub fn close_preview(&mut self) {
         self.collection.space_hold_opened_at = None;
-        self.video.deactivate_standalone();
+        self.cancel_apple_tasks();
+        self.stop_standalone_playback();
         let detail = self
             .modal.overlay
             .as_ref()

@@ -407,6 +407,8 @@ pub struct FreezeStep {
     pub start_capture: Option<u64>,
     /// 需要请求紧接着的下一帧以完成隐藏切换。
     pub request_next_frame: bool,
+    /// 刚进入遮挡冻结：必须同步暂停内嵌视频（防止隐藏后声音继续播放）。
+    pub pause_video: bool,
 }
 
 /// 与平台无关的冻结帧状态机（可完全脱离真实 WebView 单测）。
@@ -434,6 +436,7 @@ impl FreezeController {
                 effective_visible: true,
                 start_capture: None,
                 request_next_frame: false,
+                pause_video: false,
             };
         }
 
@@ -451,6 +454,7 @@ impl FreezeController {
                         effective_visible: true,
                         start_capture: Some(generation),
                         request_next_frame: false,
+                        pause_video: true,
                     }
                 } else {
                     self.state = FreezeState::Frozen { frame: None };
@@ -458,6 +462,7 @@ impl FreezeController {
                         effective_visible: false,
                         start_capture: None,
                         request_next_frame: false,
+                        pause_video: true,
                     }
                 }
             }
@@ -475,6 +480,7 @@ impl FreezeController {
                     effective_visible: true,
                     start_capture: None,
                     request_next_frame: false,
+                    pause_video: false,
                 }
             }
             FreezeState::ReadyToPaint { frame } => {
@@ -483,6 +489,7 @@ impl FreezeController {
                     effective_visible: true,
                     start_capture: None,
                     request_next_frame: true,
+                    pause_video: false,
                 }
             }
             FreezeState::PaintedPendingHide { frame } => {
@@ -491,6 +498,7 @@ impl FreezeController {
                     effective_visible: false,
                     start_capture: None,
                     request_next_frame: false,
+                    pause_video: false,
                 }
             }
             FreezeState::Frozen { frame } => {
@@ -499,6 +507,7 @@ impl FreezeController {
                     effective_visible: false,
                     start_capture: None,
                     request_next_frame: false,
+                    pause_video: false,
                 }
             }
         }

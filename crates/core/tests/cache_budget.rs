@@ -1,0 +1,135 @@
+//! 派生缓存上界与存储页统计/清理的集成回归：Apple/视频缓存也必须被统计、裁剪、清空。
+
+use std::fs::FileTimes;
+use std::path::Path;
+use std::time::{Duration, SystemTime};
+
+use fullfold_core::cache::{
+    trim_after_cache_write, trim_cache_root, PREVIEW_CACHE_MAX_BYTES, THUMB_CACHE_MAX_BYTES,
+};
+use fullfold_core::{Backend, Fullfold};
+
+fn write_bytes(path: &Path, bytes: &[u8]) {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).unwrap();
+    }
+    std::fs::write(path, bytes).unwrap();
+}
+
+fn sparse(path: &Path, len: u64, age_secs: u64) {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).unwrap();
+    }
+    let file = std::fs::File::create(path).unwrap();
+    file.set_len(len).unwrap();
+    let time = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000 - age_secs);
+    file.set_times(FileTimes::new().set_modified(time)).unwrap();
+}
+
+fn dir_total(dir: &Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .map(|entry| {
+            let path = entry.path();
+            if path.is_dir() {
+                dir_total(&path)
+            } else {
+                entry.metadata().map(|m| m.len()).unwrap_or(0)
+            }
+        })
+        .sum()
+}
+
+#[test]
+fn cache_usage_and_clear_cover_apple_and_video_subdirectories() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("lib");
+    let backend = Fullfold::open(&root).unwrap();
+    let cache = fullfold_core::meta_dir(&root).join("cache");
+    let expected = 100u64 + 200 + 300 + 400 + 500;
+    write_bytes(&cache.join("thumbs/core.jpg"), &vec![1u8; 100]);
+    write_bytes(&cache.join("apple-photos/thumbs/a.jpg"), &vec![2u8; 200]);
+    write_bytes(&cache.join("apple-photos/previews/p.jpg"), &vec![3u8; 300]);
+    write_bytes(&cache.join("apple-photos/videos/v.mov"), &vec![4u8; 400]);
+    write_bytes(&cache.join("video-thumbs/v.jpg"), &vec![5u8; 500]);
+
+    let usage = backend.cache_usage().unwrap();
+    assert!(
+        usage.thumbs_bytes >= expected,
+        "Apple 缩略图/预览/视频与视频封面缓存必须计入 cache_usage：{} < {expected}",
+        usage.thumbs_bytes
+    );
+    let freed = backend.clear_cache().unwrap();
+    assert!(freed >= expected, "clear_cache 必须释放全部派生缓存：{freed}");
+    assert_eq!(backend.cache_usage().unwrap().thumbs_bytes, 0, "清理后归零");
+    assert!(!cache.join("apple-photos").exists());
+    assert!(!cache.join("video-thumbs").exists());
+}
+
+#[test]
+fn trim_cache_root_enforces_thumb_and_preview_budgets() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cache = tmp.path().join("cache");
+    let thumbs = cache.join("apple-photos/thumbs");
+    let old_thumb = thumbs.join("old.jpg");
+    let mid_thumb = thumbs.join("mid.jpg");
+    let new_thumb = thumbs.join("new.jpg");
+    let chunk = 40 * 1024 * 1024; // 三份 120 MB + 视频封面 10 MB = 130 MB > 128 MB
+    sparse(&old_thumb, chunk, 300);
+    sparse(&mid_thumb, chunk, 200);
+    sparse(&new_thumb, chunk, 100);
+    sparse(&cache.join("video-thumbs/v.jpg"), 10 * 1024 * 1024, 50);
+
+    trim_cache_root(&cache);
+    assert!(!old_thumb.exists(), "超限时必须按 mtime 淘汰最旧缩略图");
+    assert!(mid_thumb.exists() && new_thumb.exists());
+    let thumb_total = dir_total(&thumbs) + dir_total(&cache.join("video-thumbs"));
+    assert!(
+        thumb_total <= THUMB_CACHE_MAX_BYTES,
+        "缩略图缓存合计必须 ≤ 128 MB：{thumb_total}"
+    );
+
+    let old_preview = cache.join("apple-photos/previews/old.jpg");
+    let old_video = cache.join("apple-photos/videos/old.mov");
+    let new_video = cache.join("apple-photos/videos/new.mov");
+    // 三份各 200 MB 共 600 MB > 512 MB：淘汰最旧一份后剩 400 MB。
+    let preview_chunk = 200 * 1024 * 1024;
+    sparse(&old_preview, preview_chunk, 300);
+    sparse(&old_video, preview_chunk, 200);
+    sparse(&new_video, preview_chunk, 100);
+    trim_cache_root(&cache);
+    assert!(!old_preview.exists(), "预览/视频临时缓存超限必须淘汰最旧文件");
+    assert!(old_video.exists() && new_video.exists());
+    let preview_total = dir_total(&cache.join("apple-photos/previews"))
+        + dir_total(&cache.join("apple-photos/videos"));
+    assert!(
+        preview_total <= PREVIEW_CACHE_MAX_BYTES,
+        "预览/视频缓存合计必须 ≤ 512 MB：{preview_total}"
+    );
+}
+
+#[test]
+fn trim_after_cache_write_trims_only_apple_and_video_trees() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cache = tmp.path().join("cache");
+    let thumbs = cache.join("apple-photos/thumbs");
+    let old = thumbs.join("old.jpg");
+    sparse(&old, THUMB_CACHE_MAX_BYTES / 2, 300);
+    let mid = thumbs.join("mid.jpg");
+    sparse(&mid, THUMB_CACHE_MAX_BYTES / 2, 200);
+    let fresh = thumbs.join("fresh.jpg");
+    sparse(&fresh, THUMB_CACHE_MAX_BYTES / 2, 0);
+    // 写入新缓存后触发裁剪：新写入的文件保留，最旧文件被淘汰。
+    trim_after_cache_write(&fresh);
+    assert!(fresh.exists());
+    assert!(!old.exists());
+    assert!(dir_total(&thumbs) <= THUMB_CACHE_MAX_BYTES);
+    // 非目标缓存目录（核心 thumbs）不受影响。
+    let core_thumb = cache.join("thumbs/core.jpg");
+    write_bytes(&core_thumb, b"keep");
+    trim_after_cache_write(&core_thumb);
+    assert!(core_thumb.exists());
+}

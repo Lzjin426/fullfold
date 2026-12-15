@@ -8,6 +8,12 @@
 
 use super::protocol::{VideoPage, url_path_encode};
 
+/// 遮挡冻结 / 卸载时下发给内嵌播放器的暂停脚本：先走页面命令保存进度，再直接暂停 `<video>`。
+#[doc(hidden)]
+pub fn pause_video_js() -> &'static str {
+    "try{if(window.__ffVideoCmd){window.__ffVideoCmd('pause');}}catch(e){}var video=document.querySelector('video');if(video){video.pause();}"
+}
+
 /// 视频播放页呈现模式。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[doc(hidden)]

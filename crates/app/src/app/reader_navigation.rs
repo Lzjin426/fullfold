@@ -323,7 +323,12 @@ impl AppView {
             self.collection.sel_items.clear();
             // 每次进入都走一次增量扫描：库可能在别处被改过，缓存命中时几乎无感，
             // 避免后退回 Quiet 仓库时继续显示离开前的旧图（串库旧图 Bug）。
-            if !self.quiet.pending {
+            // 切到不同仓库时必须抢占旧仓的 pending 扫描（代际隔离迟到结果）。
+            let current_repo = match &self.navigation.nav {
+                NavSel::QuietRepo(current) => Some(current.as_str()),
+                _ => None,
+            };
+            if crate::state::quiet::repo_nav_needs_scan(current_repo, id, self.quiet.pending) {
                 self.request_quiet_repo_scan(&id.clone());
             }
         }
@@ -338,9 +343,12 @@ impl AppView {
             crate::telemetry::increment("external_vault_open");
         }
         if !matches!(self.navigation.nav, NavSel::QuietRepo(_)) {
-            // 离开视图触发的取消标记为「自动」：马上回来看不到 Ready 时应自动重扫。
+            // 离开外部仓库视图：立刻取消扫描与 Apple 任务，并让活跃源状态归零。
             self.quiet.cancel_auto = self.quiet.scan_cancel.is_some();
             self.cancel_quiet_scan();
+            self.cancel_apple_tasks();
+            self.quiet.apple.active = false;
+            self.quiet.thumbs.cancel_inflight();
         }
         self.collection.reset_scroll_pending = true;
         self.prepare_scroll_restore();

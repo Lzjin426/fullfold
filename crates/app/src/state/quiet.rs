@@ -1,6 +1,8 @@
 //! Quiet gallery state scoped to the main window.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use fullfold_core::apple_photos::{ApplePhotosView, PhotoPermission};
 use fullfold_core::quiet_gallery::{QuietGallery, QuietImage};
@@ -9,6 +11,16 @@ use crate::ui::quiet_gallery_view::{
     flatten_quiet_images, quiet_owners, quiet_repo_id, QuietGalleryPhase, QuietRepo,
 };
 use crate::*;
+
+/// 切到 `target_repo` 是否必须发起扫描：切到不同仓库即使旧仓仍 pending 也必须抢占，
+/// 只有「仍停留在同一仓库且已有扫描在跑」才跳过。
+pub(crate) fn repo_nav_needs_scan(
+    current_nav_repo: Option<&str>,
+    target_repo: &str,
+    pending: bool,
+) -> bool {
+    !(current_nav_repo == Some(target_repo) && pending)
+}
 
 /// 冷启动时把设置里持久化的外部仓库图片数装载成侧栏即时计数。
 /// 旧配置没有 `cached_item_count` 时自然缺省为空，等后台静默快刷补齐。
@@ -121,6 +133,15 @@ pub(crate) struct ApplePhotosState {
     pub(crate) previews: HashMap<String, ApplePreviewPhase>,
     /// Apple 视频按需准备状态（key = localIdentifier）。
     pub(crate) videos: HashMap<String, AppleVideoPhase>,
+    /// 预览请求代际：每次切换/重试/取消递增，旧任务结果按代际丢弃。
+    pub(crate) preview_generation: u64,
+    pub(crate) preview_cancel: Option<Arc<AtomicBool>>,
+    /// 当前预览正在请求的 Apple 照片 localIdentifier。
+    pub(crate) preview_active_local_id: Option<String>,
+    /// 视频按需下载代际与取消开关。
+    pub(crate) video_generation: u64,
+    pub(crate) video_cancel: Option<Arc<AtomicBool>>,
+    pub(crate) video_active_local_id: Option<String>,
 }
 
 impl Default for ApplePhotosState {
@@ -133,7 +154,108 @@ impl Default for ApplePhotosState {
             active: false,
             previews: HashMap::new(),
             videos: HashMap::new(),
+            preview_generation: 0,
+            preview_cancel: None,
+            preview_active_local_id: None,
+            video_generation: 0,
+            video_cancel: None,
+            video_active_local_id: None,
         }
+    }
+}
+
+impl ApplePhotosState {
+    /// 发起新的高清预览请求：取消旧任务并推进代际，返回 `(代际, 取消开关)`。
+    pub(crate) fn begin_preview_request(&mut self) -> (u64, Arc<AtomicBool>) {
+        if let Some(cancel) = self.preview_cancel.take() {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        self.preview_generation = self.preview_generation.wrapping_add(1);
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.preview_cancel = Some(cancel.clone());
+        (self.preview_generation, cancel)
+    }
+
+    /// 取消预览高清请求（切图 / 关预览 / 切仓库）：旧结果到达时按代际丢弃。
+    pub(crate) fn cancel_preview_requests(&mut self) {
+        if let Some(cancel) = self.preview_cancel.take() {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        self.preview_generation = self.preview_generation.wrapping_add(1);
+        self.preview_active_local_id = None;
+        for phase in self.previews.values_mut() {
+            if matches!(phase, ApplePreviewPhase::Loading) {
+                *phase = ApplePreviewPhase::Idle;
+            }
+        }
+    }
+
+    pub(crate) fn preview_result_current(&self, generation: u64) -> bool {
+        generation == self.preview_generation
+    }
+
+    /// 落地高清预览结果；代际过期或已取消返回 `false`（调用方静默丢弃）。
+    pub(crate) fn apply_preview_result(
+        &mut self,
+        local_id: String,
+        generation: u64,
+        result: crate::bg::AppleFetchOutcome,
+    ) -> bool {
+        if !self.preview_result_current(generation) {
+            return false;
+        }
+        let phase = match result {
+            crate::bg::AppleFetchOutcome::Ready(path) => ApplePreviewPhase::Ready(path),
+            crate::bg::AppleFetchOutcome::CloudOnly => ApplePreviewPhase::CloudOnly,
+            crate::bg::AppleFetchOutcome::Failed(message) => ApplePreviewPhase::Failed(message),
+        };
+        self.previews.insert(local_id, phase);
+        true
+    }
+
+    /// 发起新的 Apple 视频按需下载：取消旧任务并推进代际。
+    pub(crate) fn begin_video_request(&mut self) -> (u64, Arc<AtomicBool>) {
+        if let Some(cancel) = self.video_cancel.take() {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        self.video_generation = self.video_generation.wrapping_add(1);
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.video_cancel = Some(cancel.clone());
+        (self.video_generation, cancel)
+    }
+
+    /// 取消视频按需下载（切图 / 关预览 / 切仓库 / 重试）；清掉 Preparing 占位允许重试。
+    pub(crate) fn cancel_video_request(&mut self) {
+        if let Some(cancel) = self.video_cancel.take() {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        self.video_generation = self.video_generation.wrapping_add(1);
+        self.video_active_local_id = None;
+        self.videos
+            .retain(|_, phase| !matches!(phase, AppleVideoPhase::Preparing));
+    }
+
+    pub(crate) fn video_result_current(&self, generation: u64) -> bool {
+        generation == self.video_generation
+    }
+
+    /// 落地视频准备结果；代际过期返回 `false`（调用方静默丢弃）。
+    pub(crate) fn apply_video_result(
+        &mut self,
+        local_id: String,
+        generation: u64,
+        result: crate::bg::AppleFetchOutcome,
+    ) -> bool {
+        if !self.video_result_current(generation) {
+            return false;
+        }
+        let phase = match result {
+            crate::bg::AppleFetchOutcome::Ready(path) => AppleVideoPhase::Ready(path),
+            crate::bg::AppleFetchOutcome::CloudOnly => AppleVideoPhase::CloudOnly,
+            crate::bg::AppleFetchOutcome::Failed(message) => AppleVideoPhase::Failed(message),
+        };
+        self.videos.insert(local_id, phase);
+        true
     }
 }
 
@@ -151,6 +273,8 @@ pub(crate) struct QuietState {
     pub(crate) count_scans_inflight: HashSet<String>,
     /// 当前扫描结果对应的仓库 id；切仓库后旧结果据此丢弃。
     pub(crate) loaded_repo: Option<String>,
+    /// 扫描代际号：切仓库 / 重扫 / 取消都会递增，迟到结果按代际静默丢弃。
+    pub(crate) scan_generation: u64,
     /// 平铺视图的图片序列（跨文档去重后按文件名/路径稳定排序）。
     pub(crate) flat: Rc<Vec<fullfold_core::quiet_gallery::QuietImage>>,
     /// 仓库选择器弹窗（+ 菜单 → 导入 Quiet 仓库…）。
@@ -206,6 +330,7 @@ impl QuietState {
         self.root = None;
         self.pending = false;
         self.loaded_repo = None;
+        self.scan_generation = self.scan_generation.wrapping_add(1);
         self.flat = Rc::new(Vec::new());
         self.obsidian_picker = None;
         self.owners = Rc::new(HashMap::new());
@@ -220,6 +345,24 @@ impl QuietState {
         self.marquee = None;
         self.marquee_anchor = None;
         self.apple = ApplePhotosState::default();
+    }
+
+    /// 切换/重扫目标仓库：递增代际号、立即对齐当前活跃源状态并标记 pending。
+    pub(crate) fn begin_scan_target(&mut self, repo_id: &str, is_apple: bool) -> u64 {
+        self.scan_generation = self.scan_generation.wrapping_add(1);
+        self.loaded_repo = Some(repo_id.to_string());
+        self.apple.active = is_apple;
+        if !is_apple {
+            self.apple.cancel_preview_requests();
+            self.apple.cancel_video_request();
+        }
+        self.pending = true;
+        self.scan_generation
+    }
+
+    /// 扫描/进度/取消回调的代际与目标仓校验：任一不匹配即静默丢弃。
+    pub(crate) fn scan_result_is_current(&self, repo_id: &str, generation: u64) -> bool {
+        generation == self.scan_generation && self.loaded_repo.as_deref() == Some(repo_id)
     }
 
     /// 当前仓库的平铺序列：Apple 照片源按视图（全部/收藏）过滤，其它源保持原样。

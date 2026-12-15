@@ -2,7 +2,6 @@
 //!
 //! 视觉舞台在 `ui/video/preview_stage.rs`；原生 WebView 同步在 `app/standalone_video.rs`。
 
-use crate::bg::AppleFetchOutcome;
 use crate::state::quiet::AppleVideoPhase;
 use crate::state::video::StandaloneVideo;
 use crate::*;
@@ -121,8 +120,15 @@ impl AppView {
 
     /// 预览打开 / 切换时按目标准备好播放器（本地视频直接激活；Apple 云端视频按需下载）。
     pub(crate) fn prepare_preview_media(&mut self, index: usize) {
-        let Some(target) = self.preview_video_target(index) else {
-            self.video.deactivate_standalone();
+        self.sync_apple_preview_cancel(index);
+        let target = self.preview_video_target(index);
+        let apple_video_id = match &target {
+            Some(PreviewVideoTarget::Apple { local_id, .. }) => Some(local_id.as_str()),
+            _ => None,
+        };
+        self.focus_apple_video_request(apple_video_id);
+        let Some(target) = target else {
+            self.stop_standalone_playback();
             return;
         };
         let key = target.key();
@@ -134,7 +140,7 @@ impl AppView {
         {
             return;
         }
-        self.video.deactivate_standalone();
+        self.stop_standalone_playback();
         match target {
             PreviewVideoTarget::Gallery { item_id } => {
                 let Some(item) = self
@@ -229,15 +235,7 @@ impl AppView {
                                 .insert(local_id.clone(), AppleVideoPhase::Ready(dest.clone()));
                             self.activate_apple_preview_video(&local_id, &filename, &dest);
                         } else {
-                            self.quiet
-                                .apple
-                                .videos
-                                .insert(local_id.clone(), AppleVideoPhase::Preparing);
-                            self.bg.send(Job::ApplePhotosVideoPrepare {
-                                local_id,
-                                filename,
-                                dest,
-                            });
+                            self.start_apple_video_prepare(local_id, filename, dest);
                         }
                     }
                 }

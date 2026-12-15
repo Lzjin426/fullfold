@@ -130,6 +130,8 @@ pub struct MountedSnapshot {
     pub source_url: Option<String>,
     /// 视频播放页规格；`None` 表示当前挂载的是文章快照。
     pub video: Option<VideoPage>,
+    /// 单文件白名单（独立/外部视频播放）：只允许访问该精确 canonicalize 后的文件。
+    pub allowed_file: Option<PathBuf>,
 }
 
 /// 视频播放页规格：由阅读器在「条目已下载可播放」时提供。
@@ -275,7 +277,17 @@ pub fn resolve_request(mount: &MountedSnapshot, uri: &str) -> Option<PathBuf> {
     let joined = mount.files_root.join(rel);
     let canonical = joined.canonicalize().ok()?;
     let root = mount.files_root.canonicalize().ok()?;
-    canonical.starts_with(&root).then_some(canonical)
+    if !canonical.starts_with(&root) {
+        return None;
+    }
+    if let Some(allowed) = &mount.allowed_file {
+        let allowed = allowed.canonicalize().ok()?;
+        // 单文件白名单：只放行精确到正在播放的那个文件，同目录其他文件/相对路径全部拒绝。
+        if !allowed.starts_with(&root) || canonical != allowed {
+            return None;
+        }
+    }
+    Some(canonical)
 }
 
 /// 扩展名 → MIME（快照里可能出现的一切静态资源）。
@@ -743,3 +755,7 @@ fn plain(status: u16, text: &'static str) -> wry::http::Response<std::borrow::Co
         .body(std::borrow::Cow::Borrowed(text.as_bytes()))
         .expect("静态应答构造")
 }
+
+#[cfg(test)]
+#[path = "../../../tests/unit/webview_whitelist_tests.rs"]
+mod whitelist_tests;

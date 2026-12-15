@@ -12,7 +12,9 @@ use fullfold_core::config::settings::{
 };
 use fullfold_core::quiet_gallery::{QuietGallery, QuietImage};
 
-use crate::platform::apple_photos::{source_local_id, CLOUD_ONLY_ERROR};
+use crate::platform::apple_photos::{
+    align_import_filename_with_bytes, asset_count_if_readable, source_local_id, CLOUD_ONLY_ERROR,
+};
 use crate::state::quiet::{ApplePhotosState, QuietEntry, QuietState};
 use crate::state::video::{StandaloneVideo, VideoState};
 use crate::ui::quiet_gallery_view::{QuietGalleryPhase, QuietThumbCache};
@@ -26,6 +28,7 @@ fn quiet_state_for_test() -> QuietState {
         repo_counts: HashMap::new(),
         count_scans_inflight: HashSet::new(),
         loaded_repo: None,
+        scan_generation: 0,
         flat: Rc::new(Vec::new()),
         repo_picker: None,
         obsidian_picker: None,
@@ -265,4 +268,205 @@ fn quiet_gallery_image_defaults_keep_old_serialized_cache_compatible() {
     assert!(parsed.source_id.is_empty());
     let gallery = QuietGallery::default();
     assert_eq!(gallery.total_images, 0);
+}
+
+
+fn sample_jpeg_bytes() -> Vec<u8> {
+    use image::ImageEncoder;
+    let mut bytes = Vec::new();
+    let pixels = [10u8, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120];
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 90)
+        .write_image(&pixels, 2, 2, image::ExtendedColorType::Rgb8)
+        .unwrap();
+    bytes
+}
+
+#[test]
+fn heic_filename_with_converted_jpeg_bytes_imports_through_backend() {
+    use fullfold_core::{Backend, Fullfold, ImportSource};
+    let jpeg = sample_jpeg_bytes();
+    // 扩展名必须对齐真实字节格式：HEIC 名称 → jpg。
+    assert_eq!(
+        align_import_filename_with_bytes("IMG_0001.HEIC", &jpeg).as_deref(),
+        Some("IMG_0001.jpg")
+    );
+    assert_eq!(
+        align_import_filename_with_bytes("IMG_0002.jpeg", &jpeg).as_deref(),
+        Some("IMG_0002.jpeg"),
+        "已是兼容 JPEG 扩展名时保持原名"
+    );
+    assert!(align_import_filename_with_bytes("notes.txt", b"not an image").is_none());
+
+    let tmp = tempfile::tempdir().unwrap();
+    let backend = Fullfold::open(tmp.path().join("lib")).unwrap();
+    // 旧缺陷复现：把转换后的 JPEG 字节配 .HEIC 文件名会被核心按扩展名直接拒绝。
+    let raw_heic = backend
+        .import(
+            vec![ImportSource::Bytes {
+                bytes: jpeg.clone(),
+                filename: "IMG_0001.HEIC".to_string(),
+            }],
+            &mut |_| {},
+        )
+        .unwrap();
+    assert_eq!(raw_heic.imported, 0);
+    assert_eq!(raw_heic.failed.len(), 1, "未对齐扩展名必须失败（回归保护）");
+
+    // 修复后：文件名对齐 .jpg，一键导入 100% 成功落盘且可读取显示。
+    let filename = align_import_filename_with_bytes("IMG_0001.HEIC", &jpeg).unwrap();
+    let report = backend
+        .import(
+            vec![ImportSource::Bytes {
+                bytes: jpeg,
+                filename,
+            }],
+            &mut |_| {},
+        )
+        .unwrap();
+    assert_eq!(report.imported, 1, "对齐后的 JPEG 必须成功导入：{:?}", report.failed);
+    let id = report.imported_ids.first().cloned().unwrap();
+    let item = backend.item(&id).unwrap();
+    assert_eq!(item.kind, fullfold_core::ItemKind::Image);
+    assert_eq!(item.ext, "jpg");
+    assert_eq!(item.original_filename, "IMG_0001.jpg");
+    let original = backend.original_path(&id).unwrap();
+    assert!(original.is_file());
+    assert!(image::open(&original).is_ok(), "落盘原件必须可解码显示");
+    let thumb = backend.thumbnail(&id, 256).unwrap();
+    assert!(thumb.is_file(), "缩略图必须可生成");
+    assert!(image::open(&thumb).is_ok(), "缩略图必须可显示");
+}
+
+#[test]
+fn startup_lightweight_count_never_enumerates_when_unauthorized() {
+    let mut called = 0usize;
+    for status in [
+        PhotoPermission::NotDetermined,
+        PhotoPermission::Denied,
+        PhotoPermission::Restricted,
+    ] {
+        let value = asset_count_if_readable(status, true, || {
+            called += 1;
+            Some(999)
+        });
+        assert_eq!(value, None, "{status:?} 未授权必须返回 None");
+    }
+    assert_eq!(called, 0, "未授权路径绝不能触发全库枚举/计数");
+    // 平台不支持时即使状态显示已授权也不能调用。
+    assert_eq!(
+        asset_count_if_readable(PhotoPermission::Authorized, false, || {
+            called += 1;
+            Some(1)
+        }),
+        None
+    );
+    assert_eq!(called, 0);
+    // 已授权 / 部分授权：只调用一次 O(1) 计数，不枚举 asset 元数据。
+    for status in [PhotoPermission::Authorized, PhotoPermission::Limited] {
+        assert_eq!(
+            asset_count_if_readable(status, true, || {
+                called += 1;
+                Some(42)
+            }),
+            Some(42)
+        );
+    }
+    assert_eq!(called, 2);
+}
+
+#[test]
+fn stale_apple_preview_and_video_generations_are_discarded() {
+    let mut state = ApplePhotosState::default();
+    let (gen1, cancel1) = state.begin_preview_request();
+    assert!(state.preview_result_current(gen1));
+    let (gen2, cancel2) = state.begin_preview_request();
+    assert_ne!(gen1, gen2);
+    assert!(cancel1.load(std::sync::atomic::Ordering::Relaxed), "旧请求必须被取消");
+    assert!(!cancel2.load(std::sync::atomic::Ordering::Relaxed));
+    assert!(!state.preview_result_current(gen1));
+    assert!(
+        !state.apply_preview_result(
+            "A/L0/001".into(),
+            gen1,
+            crate::bg::AppleFetchOutcome::Ready(PathBuf::from("/tmp/stale.jpg")),
+        ),
+        "过期代际的预览结果必须丢弃"
+    );
+    assert!(state.previews.is_empty());
+    assert!(state.apply_preview_result(
+        "A/L0/004".into(),
+        gen2,
+        crate::bg::AppleFetchOutcome::CloudOnly,
+    ));
+    state.cancel_preview_requests();
+    assert!(!state.preview_result_current(gen2));
+    assert!(cancel2.load(std::sync::atomic::Ordering::Relaxed));
+
+    let (vgen1, vcancel1) = state.begin_video_request();
+    let (vgen2, vcancel2) = state.begin_video_request();
+    assert_ne!(vgen1, vgen2);
+    assert!(vcancel1.load(std::sync::atomic::Ordering::Relaxed));
+    assert!(!vcancel2.load(std::sync::atomic::Ordering::Relaxed));
+    assert!(
+        !state.apply_video_result(
+            "A/L0/002".into(),
+            vgen1,
+            crate::bg::AppleFetchOutcome::Failed("stale".into()),
+        ),
+        "过期代际的视频准备结果必须丢弃"
+    );
+    assert!(state.videos.is_empty());
+    state.video_active_local_id = Some("A/L0/002".into());
+    state
+        .videos
+        .insert("A/L0/002".into(), crate::state::quiet::AppleVideoPhase::Preparing);
+    state.cancel_video_request();
+    assert!(state.videos.is_empty(), "取消后清掉 Preparing 允许重试");
+    assert!(!state.video_result_current(vgen2));
+}
+
+#[test]
+fn switching_repo_while_old_scan_pending_advances_generation_and_drops_stale_result() {
+    // 旧仓 pending 时切新仓：必须照常发起扫描，不能因 !pending 跳过。
+    assert!(crate::state::quiet::repo_nav_needs_scan(
+        Some("old-repo"),
+        "new-repo",
+        true
+    ));
+    // 仍停留同一仓且已有扫描在跑才跳过。
+    assert!(!crate::state::quiet::repo_nav_needs_scan(
+        Some("old-repo"),
+        "old-repo",
+        true
+    ));
+    assert!(crate::state::quiet::repo_nav_needs_scan(
+        Some("old-repo"),
+        "old-repo",
+        false
+    ));
+
+    let mut state = quiet_state_for_test();
+    state.apple.active = true;
+    state.loaded_repo = Some("old-apple".into());
+    state.pending = true;
+    let old_gen = state.begin_scan_target("old-apple", true);
+    assert!(state.pending);
+    assert!(state.apple.active);
+    assert!(state.scan_result_is_current("old-apple", old_gen));
+
+    // 模拟旧仓仍在 pending 中切换到新仓：立刻对齐 apple.active 并递增代际。
+    state.begin_repo("new-folder", None);
+    let new_gen = state.begin_scan_target("new-folder", false);
+    assert_ne!(old_gen, new_gen);
+    assert!(new_gen > old_gen);
+    assert_eq!(state.loaded_repo.as_deref(), Some("new-folder"));
+    assert!(!state.apple.active, "切到非 Apple 仓后 apple.active 必须立刻为 false");
+    assert!(state.pending, "新仓必须照常进入待扫描态");
+    assert!(state.scan_result_is_current("new-folder", new_gen));
+    assert!(
+        !state.scan_result_is_current("old-apple", old_gen),
+        "旧仓迟到扫描结果必须按代际丢弃"
+    );
+    assert!(!state.scan_result_is_current("new-folder", old_gen));
+    assert!(!state.scan_result_is_current("old-apple", new_gen));
 }

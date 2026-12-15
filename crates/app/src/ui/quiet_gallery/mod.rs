@@ -8,6 +8,8 @@
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use fullfold_core::config::settings::ExternalRepoKind;
 use fullfold_core::quiet_gallery::{QuietGallery, QuietImage};
@@ -214,6 +216,10 @@ pub(crate) struct QuietThumbCache {
     dir: i8,
     /// 当前图库缓存根（Apple 照片缩略图 / 文件夹视频封面落盘目录）。
     cache_root: PathBuf,
+    /// 在途任务 → (请求代际, 取消开关)：切仓库/换库时通知独立工作线程取消。
+    in_flight: HashMap<(PathBuf, u32), (u64, Arc<AtomicBool>)>,
+    /// 缩略图缓存代际：换库 / 清空 / 切仓库后旧结果按代际静默丢弃。
+    generation: u64,
 }
 
 pub(crate) const QUIET_THUMB_CAP: usize = 1500;
@@ -236,16 +242,22 @@ impl QuietThumbCache {
             last_first_row: None,
             dir: 1,
             cache_root: PathBuf::new(),
+            in_flight: HashMap::new(),
+            generation: 0,
         }
     }
 
     /// 设置当前图库缓存根（打开图库 / 换库时由 AppView 调用）。
     pub(crate) fn set_cache_root(&mut self, cache_root: PathBuf) {
+        self.cancel_inflight();
         self.cache_root = cache_root;
         self.cloud.clear();
     }
 
     pub(crate) fn clear(&mut self) {
+        for (_, (_, cancel)) in self.in_flight.drain() {
+            cancel.store(true, Ordering::Relaxed);
+        }
         self.entries.clear();
         self.order.clear();
         self.pending.clear();
@@ -254,6 +266,32 @@ impl QuietThumbCache {
         self.queue.clear();
         self.last_first_row = None;
         self.dir = 1;
+        self.generation = self.generation.wrapping_add(1);
+    }
+
+    /// 取消全部在途与排队中的缩略图请求：立即释放 UI 侧槽位并推进代际。
+    pub(crate) fn cancel_inflight(&mut self) {
+        for (_, (_, cancel)) in self.in_flight.drain() {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        self.pending.clear();
+        self.queue.clear();
+        self.generation = self.generation.wrapping_add(1);
+    }
+
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// 接收后台缩略图结果前校验代际；过期结果静默丢弃且不污染新请求状态。
+    pub(crate) fn accept_result(&mut self, source: &Path, px: u32, generation: u64) -> bool {
+        if generation != self.generation {
+            return false;
+        }
+        let key = (source.to_path_buf(), px);
+        self.in_flight.remove(&key);
+        self.pending.remove(&key);
+        true
     }
 
     /// 只淘汰指定图片的缩略图（文件被替换 / 删除时）。其余图片的缩略图原样保留，
@@ -316,6 +354,11 @@ impl QuietThumbCache {
         self.cloud.insert(key);
     }
 
+    /// 用户显式刷新 / 重试：清除云端占位去重状态，允许下次请求重新尝试本地缩略图。
+    pub(crate) fn clear_cloud(&mut self) {
+        self.cloud.clear();
+    }
+
     /// 观察当前可见首行，返回滚动方向；位置不变（停住）时沿用上次方向。
     pub(crate) fn observe_visible(&mut self, first_row: usize) -> i8 {
         match self.last_first_row {
@@ -343,7 +386,12 @@ impl QuietThumbCache {
         bg: &crate::bg::Bg,
         priority: QuietThumbPriority,
     ) {
-        if self.entries.contains_key(key) || self.failed.contains(key) || self.pending.contains(key)
+        // cloud 与 entries/failed/pending 同等去重：已标云端占位的键绝不重复入队/重发，
+        // 直到用户显式刷新/重试（切库或 invalidate 会清理该状态）。
+        if self.entries.contains_key(key)
+            || self.failed.contains(key)
+            || self.pending.contains(key)
+            || self.cloud.contains(key)
         {
             return;
         }
@@ -375,14 +423,20 @@ impl QuietThumbCache {
             if self.pending.contains(&key)
                 || self.entries.contains_key(&key)
                 || self.failed.contains(&key)
+                || self.cloud.contains(&key)
             {
                 continue;
             }
+            let generation = self.generation;
+            let cancel = Arc::new(AtomicBool::new(false));
             self.pending.insert(key.clone());
+            self.in_flight.insert(key.clone(), (generation, cancel.clone()));
             bg.send(crate::bg::Job::QuietThumb {
                 source: key.0,
                 px: key.1,
                 cache_root: self.cache_root.clone(),
+                generation,
+                cancel,
             });
         }
     }
@@ -409,6 +463,9 @@ impl QuietThumbCache {
         let key = (abs, px);
         if let Some(path) = self.get(&key) {
             return Some(path);
+        }
+        if self.cloud.contains(&key) {
+            return None;
         }
         self.request(&key, flat_ix, bg, QuietThumbPriority::Visible);
         None
@@ -540,6 +597,7 @@ pub(crate) fn quiet_refresh_button(
         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
             if !this.quiet.pending {
                 if let crate::NavSel::QuietRepo(id) = this.navigation.nav.clone() {
+                    this.quiet.thumbs.clear_cloud();
                     this.request_quiet_repo_scan(&id);
                     this.show_notice(crate::i18n::t("正在刷新外部仓库…").into());
                 }

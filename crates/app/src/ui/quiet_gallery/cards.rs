@@ -81,10 +81,13 @@ impl AppView {
         let is_apple = image.is_apple_photo();
         let is_video = image.is_video;
         let cloud = self.quiet.thumbs.cloud(&(thumb_key.clone(), 512));
-        let thumb = self
-            .quiet
-            .thumbs
-            .thumb(image, flat_ix, &root, &self.bg, 512);
+        let thumb = if cloud {
+            None
+        } else {
+            self.quiet
+                .thumbs
+                .thumb(image, flat_ix, &root, &self.bg, 512)
+        };
         let has_thumb = thumb.is_some();
         let failed = self.quiet.thumbs.failed(&(thumb_key.clone(), 512));
         let name = image.name.clone();
@@ -385,10 +388,13 @@ impl AppView {
         let is_apple = image.is_apple_photo();
         let is_video = image.is_video;
         let cloud = self.quiet.thumbs.cloud(&(thumb_key.clone(), 256));
-        let thumb = self
-            .quiet
-            .thumbs
-            .thumb(&image, flat_ix, &root, &self.bg, 256);
+        let thumb = if cloud {
+            None
+        } else {
+            self.quiet
+                .thumbs
+                .thumb(&image, flat_ix, &root, &self.bg, 256)
+        };
         let has_thumb = thumb.is_some();
         let failed = self.quiet.thumbs.failed(&(thumb_key.clone(), 256));
         let name = image.name.clone();

@@ -34,23 +34,34 @@ impl AppView {
                 }
                 cx.notify();
             }
-            Msg::QuietGalleryScanned { repo_id, result } => {
-                self.apply_quiet_gallery_scan(repo_id, result, window, cx);
+            Msg::QuietGalleryScanned {
+                repo_id,
+                generation,
+                result,
+            } => {
+                self.apply_quiet_gallery_scan(repo_id, generation, result, window, cx);
             }
             Msg::ExternalRepoCountScanned { repo_id, result } => {
                 self.apply_external_repo_count_scan(repo_id, result, cx);
             }
-            Msg::QuietGalleryProgress { repo_id, progress } => {
+            Msg::QuietGalleryProgress {
+                repo_id,
+                generation,
+                progress,
+            } => {
                 if self.quiet.pending
-                    && self.quiet.loaded_repo.as_deref() == Some(repo_id.as_str())
+                    && self.quiet.scan_result_is_current(&repo_id, generation)
                     && self.quiet_gallery_active()
                 {
                     self.quiet.scan_progress = Some(progress);
                     cx.notify();
                 }
             }
-            Msg::QuietGalleryCanceled { repo_id } => {
-                if self.quiet.loaded_repo.as_deref() == Some(repo_id.as_str()) {
+            Msg::QuietGalleryCanceled {
+                repo_id,
+                generation,
+            } => {
+                if self.quiet.scan_result_is_current(&repo_id, generation) {
                     let auto = std::mem::take(&mut self.quiet.cancel_auto);
                     self.quiet.pending = false;
                     self.quiet.scan_progress = None;
@@ -74,17 +85,30 @@ impl AppView {
                     cx.notify();
                 }
             }
-            Msg::QuietThumb { source, px, path } => {
-                self.apply_quiet_thumb(source, px, path, cx);
+            Msg::QuietThumb {
+                source,
+                px,
+                generation,
+                path,
+            } => {
+                self.apply_quiet_thumb(source, px, generation, path, cx);
             }
             Msg::ApplePhotosStatus(status) => {
                 self.apply_apple_photos_status(status, cx);
             }
-            Msg::ApplePhotosPreview { local_id, result } => {
-                self.apply_apple_preview_result(local_id, result, cx);
+            Msg::ApplePhotosPreview {
+                local_id,
+                generation,
+                result,
+            } => {
+                self.apply_apple_preview_result(local_id, generation, result, cx);
             }
-            Msg::ApplePhotosVideoPrepared { local_id, result } => {
-                self.apply_apple_video_prepared(local_id, result, cx);
+            Msg::ApplePhotosVideoPrepared {
+                local_id,
+                generation,
+                result,
+            } => {
+                self.apply_apple_video_prepared(local_id, generation, result, cx);
             }
             Msg::QuietFolders {
                 library_key,
@@ -577,6 +601,12 @@ impl AppView {
                     Ok(freed) => {
                         self.show_notice(crate::i18n::tf("已清理缩略图缓存，释放 {}", &[("0", format!("{}", video_intake::bytes_label(freed)))]));
                         self.request_cache_usage(cx);
+                        // 清掉界面侧内存缓存记录，让缩略图与 Apple 预览/视频按需重建。
+                        self.quiet.thumbs.clear();
+                        self.quiet.apple.previews.clear();
+                        self.quiet.apple.videos.clear();
+                        self.quiet.apple.cancel_preview_requests();
+                        self.quiet.apple.cancel_video_request();
                         // 列表缩略图会按需重建：请求一次刷新让当前视图自然回填。
                         self.request_query(false);
                     }

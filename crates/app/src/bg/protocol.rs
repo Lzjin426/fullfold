@@ -141,6 +141,8 @@ pub enum Job {
     /// 外部图库：扫描指定仓库根（只读；结果按仓库 id 归属）。
     QuietGalleryScan {
         repo_id: String,
+        /// 扫描代际号：切仓库 / 重扫都会递增，迟到结果按代际丢弃。
+        generation: u64,
         root: PathBuf,
         cache: PathBuf,
         /// 仓库类型：Quiet 走文档映射，Obsidian / 本机文件夹走通用图片目录扫描。
@@ -169,6 +171,10 @@ pub enum Job {
         px: u32,
         /// 当前图库缓存根（Apple 照片 / 视频封面的落盘目录）。
         cache_root: PathBuf,
+        /// 缩略图缓存代际号：换库 / 清空后旧结果直接丢弃。
+        generation: u64,
+        /// 取消标志：切仓库 / 换窗口时通知独立 Apple 工作线程尽快取消。
+        cancel: Arc<AtomicBool>,
     },
     /// Quiet CLI：列出指定库下所有多级子文件夹。
     QuietLoadFolders {
@@ -353,12 +359,17 @@ pub enum Job {
         width: u32,
         height: u32,
         dest: PathBuf,
+        /// 预览请求代际：切图 / 关闭预览后旧结果丢弃。
+        generation: u64,
+        cancel: Arc<AtomicBool>,
     },
     /// Apple 照片视频：按需联网导出原件到本地缓存文件后播放。
     ApplePhotosVideoPrepare {
         local_id: String,
         filename: String,
         dest: PathBuf,
+        generation: u64,
+        cancel: Arc<AtomicBool>,
     },
     /// Apple 照片一键导入本地图库（照片转高清 JPEG，视频复制原件并生成封面）。
     ApplePhotosImport {
@@ -481,26 +492,30 @@ pub enum Msg {
     /// Quiet 图库扫描结果：携带仓库 id，界面侧据此丢弃切走后返回的旧结果。
     QuietGalleryScanned {
         repo_id: String,
+        generation: u64,
         result: std::result::Result<QuietGalleryOutcome, String>,
     },
     /// Quiet 图库扫描进度（后台节流后上报）。
     QuietGalleryProgress {
         repo_id: String,
+        generation: u64,
         progress: fullfold_core::quiet_gallery::ScanProgress,
     },
     /// Quiet 图库扫描被取消（不落错误态，保留已有结果）。
     QuietGalleryCanceled {
         repo_id: String,
+        generation: u64,
     },
-    /// 外部仓库计数快刷结果：只更新侧栏计数与持久化缓存。
+    /// 外部仓库计数快刷结果：只更新侧栏计数与持久化缓存；`None` 表示跳过（如未授权 Apple 照片）。
     ExternalRepoCountScanned {
         repo_id: String,
-        result: std::result::Result<usize, String>,
+        result: std::result::Result<Option<usize>, String>,
     },
     /// Quiet 图库缩略图生成结果。
     QuietThumb {
         source: PathBuf,
         px: u32,
+        generation: u64,
         path: std::result::Result<PathBuf, String>,
     },
     /// Apple 照片授权状态更新。
@@ -508,11 +523,13 @@ pub enum Msg {
     /// Apple 照片高清预览结果。
     ApplePhotosPreview {
         local_id: String,
+        generation: u64,
         result: AppleFetchOutcome,
     },
     /// Apple 照片视频按需准备结果。
     ApplePhotosVideoPrepared {
         local_id: String,
+        generation: u64,
         result: AppleFetchOutcome,
     },
     QuietFolders {

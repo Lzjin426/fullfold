@@ -5,7 +5,7 @@ pub(super) fn scan_repo_count(
     root: &std::path::Path,
     cache: &std::path::Path,
     kind: fullfold_core::config::settings::ExternalRepoKind,
-) -> Result<usize, String> {
+) -> Result<Option<usize>, String> {
     let outcome = match kind {
         fullfold_core::config::settings::ExternalRepoKind::Quiet => {
             fullfold_core::quiet_gallery::scan_with_progress(
@@ -13,7 +13,7 @@ pub(super) fn scan_repo_count(
                 Some(cache),
                 &mut |_: &fullfold_core::quiet_gallery::ScanProgress| true,
             )
-            .map(|scan| scan.gallery.total_images)
+            .map(|scan| Some(scan.gallery.total_images))
             .map_err(|e| e.to_string())
         }
         fullfold_core::config::settings::ExternalRepoKind::Obsidian
@@ -22,18 +22,12 @@ pub(super) fn scan_repo_count(
                 root,
                 &mut |_: &fullfold_core::quiet_gallery::ScanProgress| true,
             )
-            .map(|gallery| gallery.total_images)
+            .map(|gallery| Some(gallery.total_images))
             .map_err(|e| e.to_string())
         }
+        // 启动 1.2s 静默快刷：只做 O(1) PHFetchResult.count；未授权直接跳过，绝不枚举全库。
         fullfold_core::config::settings::ExternalRepoKind::ApplePhotos => {
-            if !crate::platform::apple_photos::supported()
-                || !crate::platform::apple_photos::authorization_status().can_read()
-            {
-                Err("需要 Apple 照片访问权限".to_string())
-            } else {
-                crate::platform::apple_photos::fetch_assets()
-                    .map(|assets| assets.len())
-            }
+            Ok(crate::platform::apple_photos::asset_count_lightweight())
         }
     };
     outcome

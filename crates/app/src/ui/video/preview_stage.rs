@@ -249,7 +249,7 @@ impl AppView {
                 }));
             } else {
                 retry = retry.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.video.deactivate_standalone();
+                    this.stop_standalone_playback();
                     this.prepare_preview_media(index);
                     cx.notify();
                 }));
