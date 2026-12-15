@@ -6,7 +6,10 @@ impl AppView {
     pub(crate) fn handle_activity_message(&mut self, msg: Msg, window: &mut Window, cx: &mut Context<Self>) {
         match msg {
             Msg::QuietDone(result) => match result {
-                Ok(path) => self.show_notice(crate::i18n::tf("已导出 {}", &[("0", format!("{}", path.display()))])),
+                Ok(path) => {
+                    crate::telemetry::increment("export_quiet");
+                    self.show_notice(crate::i18n::tf("已导出 {}", &[("0", format!("{}", path.display()))]));
+                }
                 Err(e) => self.notify_important(
                     "quiet-export",
                     crate::i18n::t("导出失败"),
@@ -88,6 +91,7 @@ impl AppView {
                 self.handle_quiet_cli_done(res);
                 // 导出成功后刷新当前阅读器条目；单向导出模式下 Share 菜单始终只显示「导出到 Quiet」。
                 if ok {
+                    crate::telemetry::increment("export_quiet");
                     if let Some(id) = self.clip_reader.as_ref().map(|clip| clip.id.clone()) {
                         self.bg.send(Job::Item {
                             id,
@@ -129,7 +133,14 @@ impl AppView {
             Msg::CaptureSaved {
                 accepted,
                 duplicates,
+                kind,
             } => {
+                if accepted > 0 {
+                    crate::telemetry::increment(match kind {
+                        CaptureKind::Article => "clip_save",
+                        CaptureKind::Images => "image_save",
+                    });
+                }
                 let msg = if duplicates > 0 {
                     crate::i18n::tf("已收入收件箱 {accepted} 项，重复 {duplicates} 项", &[("accepted", format!("{}", accepted)), ("duplicates", format!("{}", duplicates))])
                 } else {
@@ -141,6 +152,9 @@ impl AppView {
             }
             Msg::VideoIntakeDone { result } => match result {
                 Ok(notice) => {
+                    if !notice.duplicate {
+                        crate::telemetry::increment("clip_save");
+                    }
                     let suffix = notice
                         .expected_bytes
                         .map(|bytes| crate::i18n::tf("，预计 {}", &[("0", format!("{}", video_intake::bytes_label(bytes)))]))
@@ -617,9 +631,15 @@ impl AppView {
                 self.notices.remove_card("import-progress");
                 match result {
                     Ok(report) if cancelled => {
+                        if report.imported > 0 {
+                            crate::telemetry::increment("image_save");
+                        }
                         self.show_notice(crate::i18n::tf("已取消导入，保存了已完成的 {} 项", &[("0", format!("{}", report.imported))]));
                     }
                     Ok(report) => {
+                        if report.imported > 0 {
+                            crate::telemetry::increment("image_save");
+                        }
                         for (name, reason) in &report.failed {
                             eprintln!("IMPORT failed {name}: {reason}");
                         }

@@ -53,6 +53,7 @@ mod reader_frames;
 mod reader_images;
 mod settings;
 mod state;
+mod telemetry;
 #[doc(hidden)]
 pub use platform::webview as snapshot_webview;
 #[doc(hidden)]

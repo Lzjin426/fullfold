@@ -162,6 +162,17 @@ tools/perf/   # Reproducible 10k-library benchmark suite (macOS & Windows)
 scripts/      # Self-check gates, real-window smoke, dual-platform packaging (see CONTRIBUTING.md)
 ```
 
+## Privacy & anonymous usage statistics
+
+Fullfold is local-first: your clips, images, notes, highlights, history, and vault paths never leave your computer, and there is no account or cloud sync. To understand whether the app is actually useful and where to spend effort, release builds send a tiny anonymous daily summary:
+
+- **What is sent**: a random UUID v4 generated locally (not tied to your hardware, account, email, or license), the UTC date (`YYYY-MM-DD`), app version, operating system, CPU architecture, UI language, and a fixed whitelist of daily counts for basic actions: app open, clip saved, image saved, export to Quiet, export to Obsidian, external vault opened, and global search opened.
+- **What is never sent**: page content, titles, notes, highlights, file paths, URLs, search queries, image data, IP addresses (the server does not read or store them), device IDs, usernames, or anything that identifies you. Update checks use `api.fullfold.xyz/v1/latest.json` (an edge cache of GitHub Releases) with only version / OS / arch headers; it never includes your random ID.
+- **Dev / test builds never report**: debug builds, Fullfold Dev, unit tests, the wasm web demo, CI, and devtools/isolated test environments are hard-blocked before any local ID is generated or any request is made.
+- **How to turn it off**: open **Settings → Advanced → Anonymous usage statistics** and switch it off. Turning it off immediately deletes `telemetry.json` (the local random ID and any unsent counts) and cancels pending sends. You can also set `DO_NOT_TRACK=1` or `FULLFOLD_NO_TELEMETRY=1` before launching the app. Turned off means zero telemetry requests, permanently.
+
+The server code, schema, and tests are open source in [`services/telemetry-worker/`](services/telemetry-worker/) — inspect exactly what is accepted and stored.
+
 ## Recent updates
 
 - **0.1.1** (Dec 14, 2026): redesigned filter & color picker popup, lighter UI controls across settings and the inspector, plus Windows GUI & layout polish.

@@ -1,0 +1,28 @@
+# Fullfold 匿名统计与更新中转 Worker（Cloudflare 免费套餐）
+#
+# 部署前准备（本次代码只落在仓库，不自动部署线上）：
+#   1. wrangler d1 create fullfold-telemetry
+#      把输出里的 database_id 填到下面的 [[d1_databases]]，替换占位值；
+#   2. wrangler d1 execute fullfold-telemetry --remote --file=./schema.sql
+#   3. wrangler secret put STATS_READ_TOKEN
+#      （强烈建议至少 32 位随机串；只存在于 Worker Secret，严禁写进本文件或仓库）；
+#   4. 确认 api.fullfold.xyz 已托管在同一个 Cloudflare 账号后 wrangler deploy。
+#
+# 隐私约定：Worker 不记录、不存储用户 IP；不请求 CF-Connecting-IP / X-Forwarded-For；
+# 匿名统计只含随机 UUID、日期、版本、系统、架构、语言与白名单功能计数。
+
+name = "fullfold-telemetry"
+main = "src/index.ts"
+compatibility_date = "2026-12-01"
+workers_dev = false
+
+# 自有域名（避免大陆无法访问 workers.dev）。域名托管好之后再按需取消注释。
+routes = [
+  { pattern = "api.fullfold.xyz", custom_domain = true }
+]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "fullfold-telemetry"
+# 占位：执行 `wrangler d1 create fullfold-telemetry` 后替换为真实 database_id。
+database_id = "00000000-0000-0000-0000-000000000000"

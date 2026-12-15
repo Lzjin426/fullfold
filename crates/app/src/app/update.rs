@@ -109,13 +109,18 @@ impl AppView {
         self.save_preferences();
         cx.notify();
 
-        let api = update::api_url();
+        let (primary_api, fallback_api) = update::api_urls();
         let current = env!("CARGO_PKG_VERSION").to_string();
         // 发现新版本只在软件内温和提醒；下载与安装必须由用户点击才触发。
         // 仅用户显式「重试安装」且安装包已被清理时（force_download）才自动续下。
         let (tx, rx) = async_channel::bounded(1);
         std::thread::spawn(move || {
-            let _ = tx.send_blocking(update::check(&api, &current, target));
+            let _ = tx.send_blocking(update::check_with_fallback(
+                &primary_api,
+                &fallback_api,
+                &current,
+                target,
+            ));
         });
         cx.spawn(async move |this, cx| {
             let Ok(result) = rx.recv().await else {

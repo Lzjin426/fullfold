@@ -486,6 +486,8 @@ impl AppView {
         }
         // 启动时自动检查更新：12h 节流、离线静默、性能基准模式跳过。
         app.schedule_auto_update_check(cx);
+        // 匿名每日使用统计：硬拦截开发版/测试/CI/devtools 等隔离环境，全链路静默。
+        crate::telemetry::start_on_launch(app.settings.telemetry_enabled);
         // 浏览器插件版本：任一浏览器落后就安静提示一次（同一批版本只提示一次）。
         app.maybe_show_extension_update_hint();
 

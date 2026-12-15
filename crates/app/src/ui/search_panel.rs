@@ -134,6 +134,7 @@ impl AppView {
             return;
         }
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(crate::i18n::t("搜索...")));
+        crate::telemetry::increment("search_open");
         let sub = cx.subscribe_in(&input, window, {
             let input = input.clone();
             move |this, _, ev: &InputEvent, _, cx| {

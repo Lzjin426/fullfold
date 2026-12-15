@@ -291,6 +291,13 @@ impl AppView {
     pub fn set_nav(&mut self, nav: NavSel, window: &mut Window, cx: &mut Context<Self>) {
         // 切导航前先把未提交的标题 / 备注写回绑定条目，绝不丢字。
         self.flush_editing(cx);
+        let opening_external_vault = match &nav {
+            NavSel::QuietRepo(next) => !matches!(
+                &self.navigation.nav,
+                NavSel::QuietRepo(current) if current == next
+            ),
+            _ => false,
+        };
         // 记下旧视图的滚动位置，新视图落地后自动恢复上次位置。
         self.remember_current_scroll();
         self.dismiss_preview_immediately();
@@ -332,6 +339,9 @@ impl AppView {
             self.quiet.remember_active_snapshot();
         }
         self.navigation.nav = nav;
+        if opening_external_vault {
+            crate::telemetry::increment("external_vault_open");
+        }
         if !matches!(self.navigation.nav, NavSel::QuietRepo(_)) {
             // 离开视图触发的取消标记为「自动」：马上回来看不到 Ready 时应自动重扫。
             self.quiet.cancel_auto = self.quiet.scan_cancel.is_some();

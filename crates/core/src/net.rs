@@ -489,10 +489,19 @@ mod transport {
     /// 统一代理感知 Agent；`redirects` 为 0 时由调用方手动跟随并逐跳校验协议
     ///（软件更新器必须保留这一安全语义）。
     pub fn agent_with_redirects(redirects: u32) -> ureq::Agent {
+        agent_with_timeouts(CONNECT_TIMEOUT, READ_TIMEOUT, redirects)
+    }
+
+    /// 自定义连接/读取超时的代理感知 Agent（匿名统计等低频上报用短超时，绝不拖慢退出）。
+    pub fn agent_with_timeouts(
+        connect: Duration,
+        read: Duration,
+        redirects: u32,
+    ) -> ureq::Agent {
         let resolved = super::resolve(&super::proxy_config());
         let mut builder = ureq::AgentBuilder::new()
-            .timeout_connect(CONNECT_TIMEOUT)
-            .timeout_read(READ_TIMEOUT)
+            .timeout_connect(connect)
+            .timeout_read(read)
             .redirects(redirects);
         if let Some(proxy) = resolved.http.as_deref() {
             if let Ok(parsed) = ureq::Proxy::new(proxy) {
@@ -520,7 +529,8 @@ mod transport {
 
 #[cfg(not(target_family = "wasm"))]
 pub use transport::{
-    agent, agent_with_redirects, probe_connectivity, ytdlp_proxy, CONNECT_TIMEOUT, READ_TIMEOUT,
+    agent, agent_with_redirects, agent_with_timeouts, probe_connectivity, ytdlp_proxy,
+    CONNECT_TIMEOUT, READ_TIMEOUT,
 };
 
 #[cfg(test)]

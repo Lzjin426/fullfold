@@ -1,0 +1,10 @@
+{
+  "name": "fullfold-telemetry-worker",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Fullfold 匿名每日使用统计与更新检查边缘中转（Cloudflare Worker + D1）",
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/worker.test.ts"
+  }
+}

@@ -130,6 +130,9 @@ pub struct AppSettings {
     /// 兼容旧版 `settings.json` 的历史字段（设置页已不暴露开关）；
     /// 启动时仍静默检查一次新版本，仅在软件内温和提醒。
     pub auto_check_updates: bool,
+    /// 匿名每日使用统计开关（默认开启；开发版/测试隔离环境永远不上报，
+    /// 关闭会立即删除本地 `telemetry.json` 与未发计数）。
+    pub telemetry_enabled: bool,
     /// 全局捕获热键（Ctrl+Alt+V / ⌥⌘V）开关（默认开启；下次启动生效）。
     pub global_capture_hotkey: bool,
     /// 图库空间默认展开右侧检查器（默认开启）。
@@ -189,6 +192,7 @@ impl Default for AppSettings {
             translucent_glass: true,
             cli_enabled: false,
             auto_check_updates: true,
+            telemetry_enabled: true,
             global_capture_hotkey: true,
             gallery_inspector_open: true,
             clips_inspector_open: false,
@@ -344,6 +348,7 @@ mod io_impl {
         translucent_glass: bool,
         cli_enabled: bool,
         auto_check_updates: bool,
+        telemetry_enabled: bool,
         global_capture_hotkey: bool,
         gallery_inspector_open: bool,
         clips_inspector_open: bool,
@@ -390,6 +395,7 @@ mod io_impl {
                 translucent_glass: d.translucent_glass,
                 cli_enabled: d.cli_enabled,
                 auto_check_updates: d.auto_check_updates,
+                telemetry_enabled: d.telemetry_enabled,
                 global_capture_hotkey: d.global_capture_hotkey,
                 gallery_inspector_open: d.gallery_inspector_open,
                 clips_inspector_open: d.clips_inspector_open,
@@ -488,6 +494,7 @@ mod io_impl {
         if let Some(v) = get_bool("translucent_glass") { s.translucent_glass = v; }
         if let Some(v) = get_bool("cli_enabled") { s.cli_enabled = v; }
         if let Some(v) = get_bool("auto_check_updates") { s.auto_check_updates = v; }
+        if let Some(v) = get_bool("telemetry_enabled") { s.telemetry_enabled = v; }
         if let Some(v) = get_bool("global_capture_hotkey") { s.global_capture_hotkey = v; }
         if let Some(v) = get_bool("gallery_inspector_open") { s.gallery_inspector_open = v; }
         if let Some(v) = get_bool("clips_inspector_open") { s.clips_inspector_open = v; }
@@ -550,6 +557,7 @@ mod io_impl {
                 translucent_glass: raw.translucent_glass,
                 cli_enabled: raw.cli_enabled,
                 auto_check_updates: raw.auto_check_updates,
+                telemetry_enabled: raw.telemetry_enabled,
                 global_capture_hotkey: raw.global_capture_hotkey,
                 gallery_inspector_open: raw.gallery_inspector_open,
                 clips_inspector_open: raw.clips_inspector_open,
@@ -644,6 +652,9 @@ mod tests {
         assert!(s.translucent_glass);
         assert!(!s.cli_enabled);
         assert!(s.auto_check_updates);
+        assert!(s.telemetry_enabled, "旧配置缺省必须默认开启匿名统计");
+        let off = parse_settings_json(r#"{"telemetry_enabled":false}"#);
+        assert!(!off.telemetry_enabled);
         assert!(s.gallery_inspector_open);
         assert!(!s.clips_inspector_open);
         assert!(!s.always_on_top);
