@@ -1,84 +1,59 @@
 //! Quiet export options.
 
+use super::fields::{mono_switch, tag_muted};
+use super::theme::ExportStyle;
 use super::*;
 
 impl AppView {
     pub(super) fn render_quiet_options_card(
         &mut self,
         show_highlights: bool,
-        batch: bool,
+        highlight_count: usize,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let q = self.quiet_integration.quiet_dialog.as_ref()?;
-        let p = self.palette;
+        let s = ExportStyle::for_palette(self.palette.is_dark);
         let exporting = q.exporting;
         let include_hl = q.include_highlights;
         let open_after = q.open_after;
         let target = q.target;
 
-        let mut section = v_flex().flex_shrink_0();
-        section = section.child(
-            div()
-                .pb(px(2.))
-                .text_size(px(11.))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(p.text_tertiary)
-                .child(crate::i18n::t("导出选项")),
-        );
+        let mut section = v_flex().w_full().flex_shrink_0();
 
         if show_highlights {
-            let hl_h = self.hover_value("qd:opt-hl");
-            let row = h_flex()
+            let mut row = h_flex()
                 .id("qd:opt-hl")
                 .relative()
-                .h(px(34.))
+                .w_full()
+                .min_h(px(40.))
                 .justify_between()
                 .items_center()
                 .gap(px(12.))
-                .rounded(px(RADIUS_CONTROL))
-                .bg(alpha_mul(p.hover, hl_h))
                 .when(!exporting, |d| d.cursor_pointer())
                 .child(
                     h_flex()
                         .flex_1()
                         .min_w(px(0.))
-                        .items_baseline()
-                        .gap(px(10.))
+                        .items_center()
+                        .gap(px(7.))
                         .child(
                             div()
                                 .flex_shrink_0()
-                                .text_size(px(12.5))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(p.text)
-                                .child(crate::i18n::t("附带划词高亮与批注")),
+                                .text_size(px(13.))
+                                .text_color(s.text)
+                                .child(crate::i18n::t("附带高亮与批注")),
                         )
-                        .child(
-                            div()
-                                .min_w(px(0.))
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .text_size(px(11.))
-                                .text_color(p.text_tertiary)
-                                .child(match (target, QUIET_TWO_WAY_SYNC_ENABLED) {
-                                    (ExportTarget::Obsidian, _) => {
-                                        crate::i18n::t("在文首汇总四色高亮引用与批注（Obsidian callout）")
-                                    }
-                                    (ExportTarget::Quiet, true) => {
-                                        crate::i18n::t("嵌入正文对应段落，未匹配项汇总在文首；导出后仍保持关联同步")
-                                    }
-                                    // 单向导出：导出后不再保持任何同步关系。
-                                    (ExportTarget::Quiet, false) => {
-                                        crate::i18n::t("嵌入正文对应段落，未匹配项汇总在文首")
-                                    }
-                                }),
-                        ),
+                        .when(highlight_count > 0, |d| {
+                            d.child(tag_muted(
+                                &s,
+                                &crate::i18n::tf(
+                                    "{count} 条",
+                                    &[("count", format!("{}", highlight_count))],
+                                ),
+                            ))
+                        }),
                 )
-                .child(toggle_switch(&p, include_hl))
-                .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                    this.set_hover_target("qd:opt-hl", if *h { 1. } else { 0. });
-                    cx.notify();
-                }))
+                .child(mono_switch(&s, include_hl))
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                     if let Some(qd) = &mut this.quiet_integration.quiet_dialog {
                         if qd.exporting {
@@ -89,62 +64,41 @@ impl AppView {
                     cx.notify();
                 }));
             #[cfg(feature = "devtools")]
-            let row = row.child(crate::devtools::rect_probe(
-                self.devtools_hub.rects.quiet_opt_hl.clone(),
-            ));
-            section = section.child(row).child(sep(&p));
+            {
+                row = row.child(crate::devtools::rect_probe(
+                    self.devtools_hub.rects.quiet_opt_hl.clone(),
+                ));
+            }
+            section = section.child(row);
         }
 
-        let open_h = self.hover_value("qd:opt-open");
-        let open_sub = match (batch, target) {
-            (true, ExportTarget::Quiet) => crate::i18n::t("批量导出时自动打开最后成功的一篇").to_string(),
-            (false, ExportTarget::Quiet) => crate::i18n::t("导入完成后自动打开").to_string(),
-            (true, ExportTarget::Obsidian) => crate::i18n::t("批量导出时自动打开最后成功的一篇").to_string(),
-            (false, ExportTarget::Obsidian) => crate::i18n::t("写入后自动打开该笔记").to_string(),
-        };
-        let row = h_flex()
+        let mut open_row = h_flex()
             .id("qd:opt-open")
             .relative()
-            .h(px(34.))
+            .w_full()
+            .min_h(px(40.))
             .justify_between()
             .items_center()
             .gap(px(12.))
-            .rounded(px(RADIUS_CONTROL))
-            .bg(alpha_mul(p.hover, open_h))
+            .when(show_highlights, |d| {
+                d.border_t_1().border_color(s.divider)
+            })
             .when(!exporting, |d| d.cursor_pointer())
             .child(
-                h_flex()
+                div()
                     .flex_1()
                     .min_w(px(0.))
-                    .items_baseline()
-                    .gap(px(10.))
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .text_size(px(12.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(p.text)
-                            .child(match target {
-                                ExportTarget::Quiet => crate::i18n::t("导出后在 Quiet 中打开"),
-                                ExportTarget::Obsidian => crate::i18n::t("导出后在 Obsidian 中打开"),
-                            }),
-                    )
-                    .child(
-                        div()
-                            .min_w(px(0.))
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .text_size(px(11.))
-                            .text_color(p.text_tertiary)
-                            .child(open_sub),
-                    ),
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_size(px(13.))
+                    .text_color(s.text)
+                    .child(match target {
+                        ExportTarget::Quiet => crate::i18n::t("导出后在 Quiet 中打开"),
+                        ExportTarget::Obsidian => crate::i18n::t("导出后在 Obsidian 中打开"),
+                    }),
             )
-            .child(toggle_switch(&p, open_after))
-            .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                this.set_hover_target("qd:opt-open", if *h { 1. } else { 0. });
-                cx.notify();
-            }))
+            .child(mono_switch(&s, open_after))
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                 if let Some(qd) = &mut this.quiet_integration.quiet_dialog {
                     if qd.exporting {
@@ -155,10 +109,12 @@ impl AppView {
                 cx.notify();
             }));
         #[cfg(feature = "devtools")]
-        let row = row.child(crate::devtools::rect_probe(
-            self.devtools_hub.rects.quiet_opt_open.clone(),
-        ));
-        section = section.child(row);
+        {
+            open_row = open_row.child(crate::devtools::rect_probe(
+                self.devtools_hub.rects.quiet_opt_open.clone(),
+            ));
+        }
+        section = section.child(open_row);
 
         Some(section)
     }

@@ -280,12 +280,14 @@ pub(crate) fn show_xml_fallback(ids_len: usize, kinds: &[ItemKind]) -> bool {
     ids_len == 1 && !selection_all_images(kinds)
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn count_kinds(kinds: &[ItemKind]) -> (usize, usize) {
     let articles = kinds.iter().filter(|k| **k == ItemKind::Article).count();
     (articles, kinds.len() - articles)
 }
 
 /// 批量导出的条目统计徽章文案。
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn batch_summary(kinds: &[ItemKind]) -> String {
     let (articles, images) = count_kinds(kinds);
     let mut parts: Vec<String> = Vec::new();
@@ -358,7 +360,7 @@ fn quiet_button(
     .child(label.to_string())
 }
 
-/// 导出内容行右侧的弱化信息：来源域名 · 类型 · 预计阅读时间（均为真实字段）。
+/// 导出内容行右侧的弱化信息：来源域名 · 预计阅读时间（紧凑单行，均为真实字段）。
 fn source_label(url: Option<&str>, kind: ItemKind, reading_min: u32) -> String {
     let host = url.and_then(source_host);
     let kind_label = if kind == ItemKind::Article {
@@ -368,9 +370,18 @@ fn source_label(url: Option<&str>, kind: ItemKind, reading_min: u32) -> String {
     };
     let minutes = reading_min > 0 && kind == ItemKind::Article;
     match (host, minutes) {
-        (Some(host), true) => crate::i18n::tf("{host} · {kind_label} · 约 {reading_min} 分钟", &[("host", format!("{}", host)), ("kind_label", format!("{}", kind_label)), ("reading_min", format!("{}", reading_min))]),
-        (Some(host), false) => format!("{host} · {kind_label}"),
-        (None, true) => crate::i18n::tf("{kind_label} · 约 {reading_min} 分钟", &[("kind_label", format!("{}", kind_label)), ("reading_min", format!("{}", reading_min))]),
+        (Some(host), true) => crate::i18n::tf(
+            "{host} · 约 {reading_min} 分钟",
+            &[
+                ("host", format!("{}", host)),
+                ("reading_min", format!("{}", reading_min)),
+            ],
+        ),
+        (Some(host), false) => host,
+        (None, true) => crate::i18n::tf(
+            "约 {reading_min} 分钟",
+            &[("reading_min", format!("{}", reading_min))],
+        ),
         (None, false) => kind_label.to_string(),
     }
 }
@@ -391,6 +402,8 @@ mod dialog;
 mod obsidian;
 mod obsidian_controller;
 mod fields;
+mod theme;
+use theme::ExportStyle;
 pub(crate) use obsidian::{ExportTarget, ObsidianExportState};
 
 #[cfg(test)]
@@ -543,23 +556,25 @@ mod tests {
                 ItemKind::Article,
                 6
             ),
-            "example.com · 文章 · 约 6 分钟"
+            "example.com · 约 6 分钟"
         );
         // 带用户信息与端口的来源只保留域名。
         assert_eq!(
             source_label(Some("https://alice@example.com:8443/x"), ItemKind::Article, 0),
-            "example.com · 文章"
+            "example.com"
         );
         // 本地相对路径不是域名：只显示类型。
         assert_eq!(
             source_label(Some("files/local/cover.jpg"), ItemKind::Image, 0),
             "图片"
         );
-        // 图片没有阅读时长。
+        // 图片来源域名同样只显示紧凑摘要（不展示类型字样）；无时长文章回退为「文章」。
         assert_eq!(
             source_label(Some("https://cdn.example.org/pic"), ItemKind::Image, 5),
-            "cdn.example.org · 图片"
+            "cdn.example.org"
         );
+        assert_eq!(source_label(Some("https://cdn.example.org/x"), ItemKind::Article, 0), "cdn.example.org");
+        assert_eq!(source_label(None, ItemKind::Article, 0), "文章");
         assert_eq!(source_label(None, ItemKind::Image, 0), "图片");
     }
 

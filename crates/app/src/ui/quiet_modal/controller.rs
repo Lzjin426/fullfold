@@ -57,9 +57,9 @@ impl AppView {
             st
         });
         let search_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder(crate::i18n::t("搜索库内文件夹（支持关键词）…")));
+            cx.new(|cx| InputState::new(window, cx).placeholder(crate::i18n::t("搜索文件夹…")));
         let obsidian_search_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(crate::i18n::t("搜索库内子文件夹（支持关键词）…"))
+            InputState::new(window, cx).placeholder(crate::i18n::t("搜索文件夹…"))
         });
         let title_sub = cx.subscribe_in(&title_input, window, |this, _ent, ev: &InputEvent, _, cx| {
             let focused = match ev {
@@ -329,6 +329,7 @@ impl AppView {
     }
 
     /// 所选条目里已关联 Quiet 的篇数（批量导出会自动跳过）。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn quiet_selection_linked_count(&self) -> usize {
         // 双向同步关闭：不在导出弹窗暴露任何「已关联」信息。
         if !QUIET_TWO_WAY_SYNC_ENABLED {
@@ -552,7 +553,7 @@ impl AppView {
     }
 
     pub(crate) fn start_quiet_new_folder_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder(crate::i18n::t("新子文件夹名，Enter 创建")));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(crate::i18n::t("输入子文件夹名，回车创建")));
         let fh = input.read(cx).focus_handle(cx);
         fh.focus(window, cx);
         let sub = cx.subscribe_in(&input, window, |this, ent, ev: &InputEvent, _, cx| {

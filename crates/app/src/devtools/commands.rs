@@ -1,6 +1,7 @@
 //! Development command execution.
 
 use super::*;
+use crate::ui::quiet_modal::ExportTarget;
 
 pub(super) fn apply_command(
     app: &mut AppView,
@@ -497,9 +498,60 @@ pub(super) fn apply_command(
                             app.open_quiet_export_dialog(ids, window, cx);
                             acted = true;
                         }
+                        "close" | "off" | "0" | "false" => {
+                            app.close_quiet_export_dialog();
+                            cx.notify();
+                            acted = true;
+                        }
                         _ => {}
                     }
                 }
+            }
+            // 统一导出弹窗验证：`export_target=obsidian|quiet` 走真实目标切换路径。
+            "export_target" => {
+                if let Some(target) = ExportTarget::from_str(value) {
+                    app.switch_export_target(target, cx);
+                    acted = true;
+                }
+            }
+            // 统一导出弹窗验证：`export_folder=open|close|toggle` 展开当前目标的存放目录浮层。
+            "export_folder" => {
+                let Some(q) = &mut app.quiet_integration.quiet_dialog else {
+                    continue;
+                };
+                let current = match q.target {
+                    ExportTarget::Quiet => q.folder_picker_open,
+                    ExportTarget::Obsidian => q.obsidian.folder_picker_open,
+                };
+                let want = match value.trim().to_ascii_lowercase().as_str() {
+                    "open" | "1" | "true" => Some(true),
+                    "close" | "0" | "false" => Some(false),
+                    "toggle" => Some(!current),
+                    _ => None,
+                };
+                let Some(want) = want else {
+                    continue;
+                };
+                match q.target {
+                    ExportTarget::Quiet => {
+                        q.folder_picker_open = want;
+                        q.lib_menu_open = false;
+                        if !want {
+                            q.new_folder_input = None;
+                            q.creating_folder = false;
+                        }
+                    }
+                    ExportTarget::Obsidian => {
+                        q.obsidian.folder_picker_open = want;
+                        q.obsidian.vault_menu_open = false;
+                        if !want {
+                            q.obsidian.new_folder_input = None;
+                            q.obsidian.creating_folder = false;
+                        }
+                    }
+                }
+                cx.notify();
+                acted = true;
             }
             // 统一导出弹窗验证：`export_submit=1` 走真实提交入口（隔离环境可关掉打开后）。
             "export_submit" => {

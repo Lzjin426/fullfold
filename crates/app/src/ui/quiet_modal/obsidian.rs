@@ -1,6 +1,7 @@
 //! 统一导出弹窗的 Obsidian 目标：库列表、子文件夹选择/搜索/新建与导出控制。
 
 use super::fields::*;
+use super::theme::ExportStyle;
 use super::*;
 use fullfold_core::external_source::ObsidianVault;
 
@@ -97,10 +98,10 @@ pub(crate) fn filtered_folders(folders: &[String], query: &str) -> Vec<usize> {
         .collect()
 }
 
-/// 附件目录提示文案：直接复用核心解析，保证与实际落盘目录一致。
+/// 附件目录提示文案：直接复用核心解析，保证与实际落盘目录一致（紧凑单行）。
 pub(crate) fn attachment_hint(vault: Option<&ObsidianVault>, note_folder: &str) -> String {
     let Some(vault) = vault else {
-        return crate::i18n::t("选择库后将自动解析默认附件目录").to_string();
+        return crate::i18n::t("配图自动存入附件目录/").to_string();
     };
     #[cfg(not(target_family = "wasm"))]
     {
@@ -116,31 +117,27 @@ pub(crate) fn attachment_hint(vault: Option<&ObsidianVault>, note_folder: &str) 
             .map(|p| p.to_string_lossy().replace('\\', "/"))
             .unwrap_or_default();
         if rel.is_empty() {
-            crate::i18n::t("配图将放入库根目录").to_string()
-        } else if vault.attachment_missing
-            && vault.attachment_folder.as_deref() == Some(rel.as_str())
-        {
-            crate::i18n::tf("配图将放入默认附件目录：{rel}/（尚未创建，导出时自动创建）", &[("rel", format!("{}", rel))])
+            crate::i18n::t("配图自动存入库根目录").to_string()
         } else {
-            crate::i18n::tf("配图将自动放入默认附件目录：{rel}/", &[("rel", format!("{}", rel))])
+            crate::i18n::tf("配图自动存入 {rel}/", &[("rel", format!("{}", rel))])
         }
     }
     #[cfg(target_family = "wasm")]
     {
         let _ = note_folder;
         if let Some(rel) = vault.attachment_rel() {
-            crate::i18n::tf("配图将自动放入默认附件目录：{rel}/", &[("rel", format!("{}", rel))])
+            crate::i18n::tf("配图自动存入 {rel}/", &[("rel", format!("{}", rel))])
         } else {
-            crate::i18n::t("配图将放入库内默认附件位置").to_string()
+            crate::i18n::t("配图自动存入附件目录/").to_string()
         }
     }
 }
-
 
 impl AppView {
     pub(super) fn render_obsidian_target_card(&mut self, cx: &mut Context<Self>) -> Option<Div> {
         let q = self.quiet_integration.quiet_dialog.as_ref()?;
         let p = self.palette;
+        let s = ExportStyle::for_palette(p.is_dark);
         let loading_vaults = q.obsidian.loading_vaults;
         let vaults = q.obsidian.vaults.clone();
         let selected_root = q.obsidian.selected_vault_root.clone();
@@ -167,10 +164,10 @@ impl AppView {
         let search_kw = normalize_query(&search_text);
         let indices = filtered_folders(&folders, &search_kw);
 
-        let mut card = target_card(&p);
+        let mut rows = v_flex().w_full().flex_shrink_0().gap(px(9.));
 
         if let Some(err) = ob_error {
-            card = card.child(
+            rows = rows.child(
                 div()
                     .text_size(px(11.5))
                     .line_height(relative(1.5))
@@ -179,7 +176,7 @@ impl AppView {
             );
         }
 
-        // ---- 目标仓库行 ----
+        // ---- 第 1 行：目标仓库 ----
         let vault_hover = self.hover_value("oe:vault-select");
         let vault_label = if loading_vaults {
             crate::i18n::t("正在读取本机 Obsidian 库…").to_string()
@@ -189,213 +186,153 @@ impl AppView {
             selected_name.clone()
         };
         let can_open_vault = !loading_vaults && !vaults.is_empty() && !exporting;
-        #[allow(unused_mut)]
-        let mut select = target_select_box(&p, "oe:vault-select", can_open_vault, vault_hover)
-            .child(obsidian_icon(
-                13.,
-                if selected_vault.is_some() {
-                    gpui_kit::rgb(0x8b5cf6).into()
+        let vault_open = vault_menu_open && !exporting;
+        let mut select = trigger_shell(
+            &s,
+            "oe:vault-select",
+            vault_open,
+            can_open_vault,
+            vault_hover,
+        )
+        .child(trigger_main(
+            &s,
+            brand_icon(
+                ExportTarget::Obsidian,
+                if selected_vault.is_some() && !loading_vaults {
+                    s.obsidian
                 } else {
-                    p.text_tertiary
+                    s.text3
                 },
-            ))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .text_size(px(12.5))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(if selected_vault.is_some() && !loading_vaults {
-                        p.text
-                    } else {
-                        p.text_tertiary
-                    })
-                    .child(vault_label),
-            )
-            .child(icon_el(IconName::ChevronDown, 12., p.text_tertiary))
-            .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                this.set_hover_target("oe:vault-select", if *h { 1. } else { 0. });
+            ),
+            vault_label,
+            !(selected_vault.is_some() && !loading_vaults),
+        ))
+        .child(trigger_side().child(trigger_chevron(&s, vault_open)))
+        .on_hover(cx.listener(|this, h: &bool, _, cx| {
+            this.set_hover_target("oe:vault-select", if *h { 1. } else { 0. });
+            cx.notify();
+        }))
+        .when(can_open_vault, |d| {
+            d.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                if let Some(qd) = &mut this.quiet_integration.quiet_dialog {
+                    if qd.exporting {
+                        return;
+                    }
+                    qd.obsidian.vault_menu_open = !qd.obsidian.vault_menu_open;
+                    qd.obsidian.folder_picker_open = false;
+                }
                 cx.notify();
             }))
-            .when(can_open_vault, |d| {
-                d.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    if let Some(q) = &mut this.quiet_integration.quiet_dialog {
-                        if q.exporting {
-                            return;
-                        }
-                        q.obsidian.vault_menu_open = !q.obsidian.vault_menu_open;
-                        q.obsidian.folder_picker_open = false;
-                    }
-                    cx.notify();
-                }))
-            });
+        });
         #[cfg(feature = "devtools")]
         {
             select = select.child(crate::devtools::rect_probe(
                 self.devtools_hub.rects.quiet_lib_select.clone(),
             ));
         }
-        card = card.child(field_row(&p, crate::i18n::t("目标仓库"), select));
+        let mut row1 = form_row(&s, crate::i18n::t("目标仓库"), select);
 
-        if vault_menu_open && can_open_vault {
-            let mut menu = menu_panel(&p);
+        if vault_open && can_open_vault {
+            let mut list = popover_list();
             for (ix, vault) in vaults.iter().enumerate() {
                 let root = vault.root.to_string_lossy().into_owned();
                 let active = root == selected_root;
                 let key = format!("oe:vault:{ix}");
                 let hover = self.hover_value(&key);
                 let root2 = root.clone();
-                let row = menu_row(&p, &key, active, hover)
-                    .cursor_pointer()
-                    .child(icon_el(IconName::Folder, 13., p.text_secondary))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .text_size(px(12.5))
-                            .text_color(p.text)
-                            .child(format!("{} · {}", vault.name, root)),
-                    )
-                    .when(active, |d| d.child(icon_el(IconName::Check, 12., p.accent)))
+                let display = format!("{} · {}", vault.name, root);
+                let key2 = key.clone();
+                let row = popover_row(&s, &key, active, hover, false)
+                    .child(popover_item_left(
+                        &s,
+                        icon_el(IconName::Folder, 13., s.text2),
+                        display,
+                        active,
+                    ))
+                    .when(active, |d| d.child(popover_check(&s)))
                     .on_hover(cx.listener(move |this, h: &bool, _, cx| {
-                        this.set_hover_target(&key, if *h { 1. } else { 0. });
+                        this.set_hover_target(&key2, if *h { 1. } else { 0. });
                         cx.notify();
                     }))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.select_export_obsidian_vault(root2.clone(), cx);
                     }));
-                menu = menu.child(row);
+                list = list.child(row);
             }
-            card = card.child(menu);
+            row1 = row1.child(deferred(popover_shell(&s).child(list)));
         }
+        rows = rows.child(row1);
 
-        if loading_vaults {
-            card = card.child(
-                h_flex()
-                    .gap(px(6.))
-                    .items_center()
-                    .child(icon_el(IconName::LoaderCircle, 13., p.text_tertiary))
-                    .child(
-                        div()
-                            .text_size(px(11.5))
-                            .text_color(p.text_tertiary)
-                            .child(crate::i18n::t("正在读取本机 Obsidian 库…")),
-                    ),
-            );
-        } else if vaults.is_empty() {
-            let manual_h = self.hover_value("oe:manual");
-            let retry_h = self.hover_value("oe:retry");
-            card = card.child(
-                v_flex()
-                    .w_full()
-                    .gap(px(6.))
-                    .child(
-                        div()
-                            .text_size(px(11.5))
-                            .line_height(relative(1.5))
-                            .text_color(p.text_tertiary)
-                            .child(crate::i18n::t("没有发现本机 Obsidian 库，可先在 Obsidian 打开一个库，或手动选择库文件夹。")),
-                    )
-                    .child(
-                        h_flex()
-                            .gap(px(6.))
-                            .child(
-                                text_button(&p, "oe:manual", TextButtonKind::Secondary, manual_h)
-                                    .h(px(28.))
-                                    .px(px(10.))
-                                    .cursor_pointer()
-                                    .child(crate::i18n::t("手动选择文件夹…"))
-                                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                                        this.set_hover_target("oe:manual", if *h { 1. } else { 0. });
-                                        cx.notify();
-                                    }))
-                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                        this.pick_obsidian_vault_for_export(cx);
-                                    })),
-                            )
-                            .child(
-                                text_button(&p, "oe:retry", TextButtonKind::Secondary, retry_h)
-                                    .h(px(28.))
-                                    .px(px(10.))
-                                    .cursor_pointer()
-                                    .child(crate::i18n::t("重新检测"))
-                                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                                        this.set_hover_target("oe:retry", if *h { 1. } else { 0. });
-                                        cx.notify();
-                                    }))
-                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                        this.reload_obsidian_vaults(cx);
-                                    })),
-                            ),
-                    ),
-            );
-        }
-
-        // ---- 存放目录行 ----
+        // ---- 第 2 行：存放目录 ----
         let folder_hover = self.hover_value("oe:folder-select");
-        let can_pick_folder =
-            selected_vault.is_some() && !loading_vaults && !exporting;
+        let can_pick_folder = selected_vault.is_some() && !loading_vaults && !exporting;
         let folder_text = if selected_folder.trim().is_empty() {
             crate::i18n::t("库根目录").to_string()
         } else {
             selected_folder.clone()
         };
-        #[allow(unused_mut)]
-        let mut folder_select = target_select_box(&p, "oe:folder-select", can_pick_folder, folder_hover)
-            .child(icon_el(IconName::Folder, 13., p.text_secondary))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .text_size(px(12.5))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(if can_pick_folder { p.text } else { p.text_tertiary })
-                    .child(folder_text),
-            )
-            .child(icon_el(IconName::ChevronDown, 12., p.text_tertiary))
-            .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                this.set_hover_target("oe:folder-select", if *h { 1. } else { 0. });
+        let folder_open = picker_open && !exporting;
+        let mut folder_select = trigger_shell(
+            &s,
+            "oe:folder-select",
+            folder_open && can_pick_folder,
+            can_pick_folder,
+            folder_hover,
+        )
+        .child(trigger_main(
+            &s,
+            icon_el(IconName::Folder, 14., s.text2),
+            folder_text,
+            !can_pick_folder,
+        ))
+        .child(trigger_side().child(trigger_chevron(&s, folder_open)))
+        .on_hover(cx.listener(|this, h: &bool, _, cx| {
+            this.set_hover_target("oe:folder-select", if *h { 1. } else { 0. });
+            cx.notify();
+        }))
+        .when(can_pick_folder, |d| {
+            d.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                if let Some(qd) = &mut this.quiet_integration.quiet_dialog {
+                    if qd.exporting {
+                        return;
+                    }
+                    qd.obsidian.folder_picker_open = !qd.obsidian.folder_picker_open;
+                    qd.obsidian.vault_menu_open = false;
+                    if !qd.obsidian.folder_picker_open {
+                        qd.obsidian.new_folder_input = None;
+                        qd.obsidian.creating_folder = false;
+                    }
+                }
                 cx.notify();
             }))
-            .when(can_pick_folder, |d| {
-                d.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    if let Some(q) = &mut this.quiet_integration.quiet_dialog {
-                        if q.exporting {
-                            return;
-                        }
-                        q.obsidian.folder_picker_open = !q.obsidian.folder_picker_open;
-                        q.obsidian.vault_menu_open = false;
-                    }
-                    cx.notify();
-                }))
-            });
+        });
         #[cfg(feature = "devtools")]
         {
             folder_select = folder_select.child(crate::devtools::rect_probe(
                 self.devtools_hub.rects.quiet_search.clone(),
             ));
         }
-        card = card.child(field_row(&p, crate::i18n::t("存放目录"), folder_select));
+        let mut row2 = form_row(&s, crate::i18n::t("存放目录"), folder_select);
 
-        // ---- 展开的存放目录选择 / 搜索 / 新建 ----
         if picker_open && can_pick_folder {
-            let mut panel = picker_panel(&p);
+            let mut pop = popover_shell(&s);
 
             let clear_h = self.hover_value("oe:search-clear");
             let new_h = self.hover_value("oe:new-folder");
-            let mut search_row = picker_search_row(&p, &search_input);
-            if !search_kw.is_empty() {
-                search_row = search_row.child(
-                    search_clear_button(&p, "oe:search-clear", clear_h)
+            let mut search_wrap = pop_search_wrap(&s, &search_input);
+            if !search_kw.is_empty() && !exporting {
+                search_wrap = search_wrap.child(
+                    div()
+                        .id("oe:search-clear")
+                        .w(px(18.))
+                        .h(px(18.))
+                        .rounded(px(6.))
+                        .bg(alpha_mul(s.hover, clear_h))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .child(icon_el(IconName::X, 10., s.text3))
                         .on_hover(cx.listener(|this, h: &bool, _, cx| {
                             this.set_hover_target("oe:search-clear", if *h { 1. } else { 0. });
                             cx.notify();
@@ -413,143 +350,206 @@ impl AppView {
                         })),
                 );
             }
-            let new_btn = new_folder_button(&p, "oe:new-folder", new_h, true)
+            let mut new_btn = pop_new_button(&s, "oe:new-folder", new_h, !exporting)
                 .on_hover(cx.listener(|this, h: &bool, _, cx| {
                     this.set_hover_target("oe:new-folder", if *h { 1. } else { 0. });
                     cx.notify();
-                }))
-                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                    this.start_obsidian_new_folder_input(window, cx);
                 }));
-            panel = panel.child(
+            #[cfg(feature = "devtools")]
+            {
+                new_btn = new_btn.child(crate::devtools::rect_probe(
+                    self.devtools_hub.rects.quiet_new_folder.clone(),
+                ));
+            }
+            if !exporting {
+                new_btn = new_btn.on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    let has_input = this
+                        .quiet_integration
+                        .quiet_dialog
+                        .as_ref()
+                        .is_some_and(|q| q.obsidian.new_folder_input.is_some());
+                    if has_input {
+                        this.cancel_obsidian_new_folder();
+                        cx.notify();
+                    } else {
+                        this.start_obsidian_new_folder_input(window, cx);
+                    }
+                }));
+            }
+            pop = pop.child(
                 h_flex()
+                    .w_full()
                     .gap(px(6.))
                     .items_center()
-                    .child(search_row)
+                    .mb(px(6.))
+                    .child(search_wrap)
                     .child(new_btn),
             );
 
             if let Some(nf_inp) = new_folder_inp {
-                let parent_ctx = if selected_folder.trim().is_empty() {
-                    crate::i18n::t("在库根目录新建子文件夹").to_string()
-                } else {
-                    crate::i18n::tf("在「{}」下新建子文件夹", &[("0", format!("{}", selected_folder))])
-                };
                 let confirm_h = self.hover_value("oe:nf-confirm");
-                let cancel_h = self.hover_value("oe:nf-cancel");
-                let confirm_label = if creating { crate::i18n::t("创建中…") } else { crate::i18n::t("确认") };
-                let confirm = text_button(&p, "oe:nf-confirm", TextButtonKind::Secondary, confirm_h)
-                    .h(px(28.))
-                    .px(px(10.))
-                    .when(!creating && !exporting, |d| d.cursor_pointer())
-                    .when(creating || exporting, |d| {
-                        d.bg(p.hover).border_color(p.border).text_color(p.text_tertiary)
-                    })
-                    .child(confirm_label)
-                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                        this.set_hover_target("oe:nf-confirm", if *h { 1. } else { 0. });
-                        cx.notify();
-                    }))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.submit_obsidian_new_folder(cx);
-                    }));
-                let cancel = text_button(&p, "oe:nf-cancel", TextButtonKind::Secondary, cancel_h)
-                    .h(px(28.))
-                    .px(px(10.))
-                    .cursor_pointer()
-                    .child(crate::i18n::t("取消"))
-                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                        this.set_hover_target("oe:nf-cancel", if *h { 1. } else { 0. });
-                        cx.notify();
-                    }))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.cancel_obsidian_new_folder();
-                        cx.notify();
-                    }));
-                panel = panel.child(
-                    new_folder_form(&p, parent_ctx).child(
-                        h_flex()
-                            .gap(px(6.))
-                            .items_center()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(0.))
-                                    .child(Input::new(&nf_inp).small()),
-                            )
-                            .child(confirm)
-                            .child(cancel),
-                    ),
+                let confirm_label = if creating {
+                    crate::i18n::t("创建中…")
+                } else {
+                    crate::i18n::t("创建")
+                };
+                let confirm = pop_create_button(
+                    &s,
+                    "oe:nf-confirm",
+                    confirm_label,
+                    confirm_h,
+                    !creating && !exporting,
+                )
+                .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                    this.set_hover_target("oe:nf-confirm", if *h { 1. } else { 0. });
+                    cx.notify();
+                }))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.submit_obsidian_new_folder(cx);
+                }));
+                pop = pop.child(
+                    h_flex()
+                        .w_full()
+                        .gap(px(6.))
+                        .items_center()
+                        .mb(px(6.))
+                        .child(pop_new_input_shell(&s, &nf_inp))
+                        .child(confirm),
                 );
             }
 
             if loading_folders {
-                panel = panel.child(picker_loading(
-                    &p,
+                pop = pop.child(pop_loading(
+                    &s,
                     crate::i18n::t("正在读取库内文件夹…"),
                 ));
             } else {
-                let mut list = v_flex()
-                    .w_full()
-                    .max_h(px(168.))
-                    .gap(px(1.))
-                    .overflow_y_scrollbar();
+                let mut list = popover_list();
                 let root_active = selected_folder.trim().is_empty();
-                let root_key = "oe:fld:root".to_string();
-                let root_h = self.hover_value(&root_key);
+                let root_key = "oe:fld:root";
+                let root_h = self.hover_value(root_key);
                 list = list.child(
-                    picker_row(
-                        &p,
-                        &root_key,
+                    folder_row(
+                        &s,
+                        root_key,
                         crate::i18n::t("库根目录"),
-                        8.0,
+                        9.0,
                         root_active,
                         root_h,
-                        true,
-                        false,
+                        exporting,
                     )
-                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                            this.set_hover_target("oe:fld:root", if *h { 1. } else { 0. });
-                            cx.notify();
-                        }))
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                        this.set_hover_target(root_key, if *h { 1. } else { 0. });
+                        cx.notify();
+                    }))
+                    .when(!exporting, |d| {
+                        d.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                             this.pick_obsidian_folder(String::new(), cx);
-                        })),
+                        }))
+                    }),
                 );
                 if indices.is_empty() {
-                    list = list.child(picker_empty(
-                        &p,
-                        crate::i18n::t("未找到匹配的子文件夹"),
-                    ));
+                    list = list.child(pop_empty(&s, crate::i18n::t("没有匹配的文件夹")));
                 }
                 for ix in indices {
                     let path = folders[ix].clone();
                     let active = selected_folder == path;
                     let key = format!("oe:fld:{path}");
                     let h = self.hover_value(&key);
+                    let key2 = key.clone();
                     let path2 = path.clone();
                     list = list.child(
-                        picker_row(&p, &key, &path, 8.0, active, h, false, false)
+                        folder_row(&s, &key, &path, 9.0, active, h, exporting)
                             .on_hover(cx.listener(move |this, h: &bool, _, cx| {
-                                this.set_hover_target(&key, if *h { 1. } else { 0. });
+                                this.set_hover_target(&key2, if *h { 1. } else { 0. });
                                 cx.notify();
                             }))
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                this.pick_obsidian_folder(path2.clone(), cx);
-                            })),
+                            .when(!exporting, |d| {
+                                d.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    this.pick_obsidian_folder(path2.clone(), cx);
+                                }))
+                            }),
                     );
                 }
-                panel = panel.child(list);
+                let mut list_wrap = div().relative().w_full().child(list);
+                #[cfg(feature = "devtools")]
+                {
+                    list_wrap = list_wrap.child(crate::devtools::rect_probe(
+                        self.devtools_hub.rects.quiet_folder_list.clone(),
+                    ));
+                }
+                pop = pop.child(list_wrap);
             }
-            card = card.child(panel);
+            row2 = row2.child(deferred(pop));
+        }
+        rows = rows.child(row2);
+
+        // ---- 加载 / 空库引导（紧凑内联，不再使用卡片嵌套） ----
+        if loading_vaults {
+            rows = rows.child(
+                h_flex()
+                    .w_full()
+                    .gap(px(6.))
+                    .items_center()
+                    .child(icon_el(IconName::LoaderCircle, 13., s.text3))
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(s.text3)
+                            .child(crate::i18n::t("正在读取本机 Obsidian 库…")),
+                    ),
+            );
+        } else if vaults.is_empty() {
+            let manual_h = self.hover_value("oe:manual");
+            let retry_h = self.hover_value("oe:retry");
+            rows = rows.child(
+                v_flex()
+                    .w_full()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .line_height(relative(1.5))
+                            .text_color(s.text3)
+                            .child(crate::i18n::t(
+                                "没有发现本机 Obsidian 库，可先在 Obsidian 打开一个库，或手动选择库文件夹。",
+                            )),
+                    )
+                    .child(
+                        h_flex()
+                            .gap(px(6.))
+                            .child(
+                                secondary_button(&s, "oe:manual", manual_h, true)
+                                    .h(px(28.))
+                                    .px(px(10.))
+                                    .text_size(px(12.))
+                                    .child(crate::i18n::t("手动选择文件夹…"))
+                                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                        this.set_hover_target("oe:manual", if *h { 1. } else { 0. });
+                                        cx.notify();
+                                    }))
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        this.pick_obsidian_vault_for_export(cx);
+                                    })),
+                            )
+                            .child(
+                                secondary_button(&s, "oe:retry", retry_h, true)
+                                    .h(px(28.))
+                                    .px(px(10.))
+                                    .text_size(px(12.))
+                                    .child(crate::i18n::t("重新检测"))
+                                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                        this.set_hover_target("oe:retry", if *h { 1. } else { 0. });
+                                        cx.notify();
+                                    }))
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        this.reload_obsidian_vaults(cx);
+                                    })),
+                            ),
+                    ),
+            );
         }
 
-        // ---- 附件目录提示 ----
-        card = card.child(card_hint(
-            &p,
-            attachment_hint(selected_vault.as_ref(), &selected_folder),
-        ));
-
-        Some(card)
+        Some(rows)
     }
 }

@@ -186,7 +186,7 @@ impl AppView {
         if q.exporting || q.obsidian.creating_folder {
             return;
         }
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder(crate::i18n::t("新子文件夹名，Enter 创建")));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(crate::i18n::t("输入子文件夹名，回车创建")));
         let fh = input.read(cx).focus_handle(cx);
         fh.focus(window, cx);
         let sub = cx.subscribe_in(&input, window, |this, ent, ev: &InputEvent, _, cx| {
