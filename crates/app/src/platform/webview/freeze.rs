@@ -30,8 +30,6 @@ pub struct OcclusionInput {
     pub is_video: bool,
     pub welcome: bool,
     pub settings: bool,
-    /// 「?」键盘快捷键速查浮层。
-    pub shortcuts: bool,
     pub quiet_dialog: bool,
     pub dialog: bool,
     pub overlay: bool,
@@ -77,7 +75,6 @@ pub fn should_show_webview(input: &OcclusionInput) -> bool {
     }
     !(input.welcome
         || input.settings
-        || input.shortcuts
         || input.quiet_dialog
         || input.dialog
         || input.overlay

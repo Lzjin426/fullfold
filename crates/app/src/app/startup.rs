@@ -326,7 +326,6 @@ impl AppView {
             window_controls: state::window_controls::WindowControlsState {
             settings_tab: None,
             settings_language_open: false,
-            shortcuts_open: false,
             shortcut_query: String::new(),
             shortcut_search,
             bounds_saved: saved_window_bounds(window),

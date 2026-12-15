@@ -1,4 +1,5 @@
 pub(super) const ENTRIES: &[(&str, &str)] = &[
+    ("全局热键", "Global hotkeys"),
     ("隐私", "Privacy"),
     ("匿名使用统计", "Anonymous usage statistics"),
     ("仅统计每日打开与基础功能次数，绝不上传内容、网址、路径或 IP；关闭立即清除本地随机编号", "Counts only daily launches and basic feature usage. Never uploads content, URLs, paths, or IP addresses. Turning it off immediately deletes the local random ID."),

@@ -1,19 +1,13 @@
-//! 「?」键盘快捷键速查浮层：声明式 `CommandSpec` 表、搜索过滤与渲染。
+//! 键盘快捷键唯一声明表（`COMMANDS`）、跨平台键帽文案、搜索过滤与入口跳转。
 //!
-//! 视觉沿用设置弹窗的容器语言（同款圆角 / 阴影 / 边框 / 遮罩），
-//! 双列分组 + 键帽；搜索按「操作名 + 按键」实时过滤，无匹配时显示空态。
+//! 展示界面统一收口在「设置 → 快捷键」（`ui/settings/shortcuts.rs`），
+//! 按 `?` 直接打开设置并切到 `SettingsTab::Shortcuts`。
 //! 跨平台键帽文案经 `platform::caps()` 统一渲染，不在此文件内写 `target_os` 分支。
 
-use gpui_kit::assets::IconName;
-use gpui_kit::component::input::Input;
-use gpui_kit::component::scroll::ScrollableElement;
-use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::*;
 
-use crate::palette::{alpha_mul, inner_border_radius};
 use crate::platform::{caps, PlatformCaps};
-use crate::ui::widgets::icon_el;
-use crate::ui::widgets::popup_shadow;
+use crate::ui::settings_modal::SettingsTab;
 use crate::{AppSpace, AppView};
 
 /// 一个键帽。
@@ -21,7 +15,10 @@ use crate::{AppSpace, AppView};
 pub(crate) enum Key {
     /// 平台主修饰键：Windows/Linux 显示 Ctrl，macOS 显示 ⌘。
     Mod,
+    /// Shift 键：macOS 显示 ⇧，Windows/Linux 显示 Shift。
     Shift,
+    /// Alt / Option 键：macOS 显示 ⌥，Windows/Linux 显示 Alt。
+    Alt,
     /// 删除键：macOS 显示 ⌫，Windows/Linux 显示 Del。
     Delete,
     /// 普通字符键（字母、符号、方向键等）。
@@ -141,13 +138,14 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
 pub(crate) fn key_label_for_caps(key: Key, platform: PlatformCaps) -> &'static str {
     match key {
         Key::Mod => platform.mod_key_cap,
-        Key::Shift => "Shift",
+        Key::Shift => platform.shift_key_cap,
+        Key::Alt => platform.alt_key_cap,
         Key::Delete => platform.delete_key_cap,
         Key::Char(c) => c,
     }
 }
 
-/// 键帽文字：平台主修饰键按平台显示。
+/// 键帽文字：平台修饰键与删除键按平台显示。
 pub(crate) fn key_label(key: Key, mac: bool) -> &'static str {
     key_label_for_caps(key, PlatformCaps::for_platform(mac, !mac))
 }
@@ -158,6 +156,7 @@ pub(crate) fn combo_label_for_caps(key: &str, platform: PlatformCaps) -> String 
 }
 
 /// 组合键提示文案（菜单行、弹窗角标等）：macOS「⌘C」/ 其他「Ctrl+C」。
+#[cfg(test)]
 pub(crate) fn combo_label(key: &str, mac: bool) -> String {
     combo_label_for_caps(key, PlatformCaps::for_platform(mac, !mac))
 }
@@ -169,14 +168,18 @@ pub(crate) fn current_combo_label(key: &str) -> String {
 
 /// Alt/Option + Shift + 字母的组合提示：macOS「⌥⇧S」/ 其他「Alt+Shift+S」。
 pub(crate) fn alt_shift_label(key: &str) -> String {
-    if caps().is_macos {
-        format!("⌥⇧{key}")
+    let platform = caps();
+    let alt = key_label_for_caps(Key::Alt, platform);
+    let shift = key_label_for_caps(Key::Shift, platform);
+    if platform.is_macos {
+        format!("{alt}{shift}{key}")
     } else {
-        format!("Alt+Shift+{key}")
+        format!("{alt}+{shift}+{key}")
     }
 }
 
 /// 删除键提示文案：macOS「⌫」/ 其他「Del」。
+#[cfg(test)]
 pub(crate) fn delete_label(mac: bool) -> &'static str {
     PlatformCaps::for_platform(mac, !mac).delete_key_cap
 }
@@ -241,322 +244,33 @@ pub(crate) fn is_current_space(tag: SpaceTag, space: AppSpace) -> bool {
     }
 }
 
+/// `?` 快捷键入口的目标设置页签与初始筛选清理（生产路径与单测共用）。
+pub(crate) fn open_shortcuts_target(
+    shortcut_query: &mut String,
+    language_open: &mut bool,
+) -> SettingsTab {
+    shortcut_query.clear();
+    *language_open = false;
+    SettingsTab::Shortcuts
+}
+
 impl AppView {
+    /// 按 `?` 直接打开设置弹窗并切到「快捷键」页，清空旧词并聚焦搜索框。
     pub(crate) fn open_shortcuts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.window_controls.shortcuts_open = true;
-        self.window_controls.shortcut_query.clear();
-        // 速查卡是模态：打开时先收起同一层的菜单/选择器，避免叠层。
-        self.dismiss_transient_overlays();
         self.interaction.tag_picker_open = false;
         self.interaction.folder_picker_open = false;
-        self.window_controls.shortcut_search
-            .update(cx, |state, cx| state.set_value("", window, cx));
-        // 从设置页入口打开时焦点可能悬空：先把焦点交给列表，
-        // 保证 Esc 立刻可用（搜索框仍可点击聚焦）。
-        self.grid_focus.focus(window, cx);
-        cx.notify();
-    }
-
-    pub(crate) fn close_shortcuts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.window_controls.shortcuts_open {
-            return;
-        }
-        self.window_controls.shortcuts_open = false;
-        self.window_controls.shortcut_query.clear();
-        // 浮层关闭后把焦点交还列表，单键快捷键立刻恢复可用。
-        self.grid_focus.focus(window, cx);
-        cx.notify();
-    }
-
-    fn sc_kbd(&self, key: Key) -> Div {
-        let p = self.palette;
-        div()
-            .min_w(px(22.))
-            .h(px(22.))
-            .px(px(6.))
-            .rounded(px(6.))
-            .bg(p.subtle)
-            .border_1()
-            .border_color(p.border)
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_size(px(11.))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(p.text)
-            .child(key_label_for_caps(key, caps()))
-    }
-
-    fn sc_keys_row(&self, item: &CommandSpec) -> Div {
-        let p = self.palette;
-        let mut row = h_flex().items_center().gap(px(4.)).flex_shrink_0();
-        for key in item.keys {
-            row = row.child(self.sc_kbd(*key));
-        }
-        if !item.alt.is_empty() {
-            row = row.child(
-                div()
-                    .text_size(px(11.))
-                    .text_color(p.text_tertiary)
-                    .child("/"),
-            );
-            for key in item.alt {
-                row = row.child(self.sc_kbd(*key));
-            }
-        }
-        row
-    }
-
-    fn sc_row(&self, item: &'static CommandSpec) -> Div {
-        let p = self.palette;
-        let label = h_flex().items_center().child(
-            div()
-                .text_size(px(12.5))
-                .text_color(p.text_secondary)
-                .child(crate::i18n::t(item.label)),
+        let tab = open_shortcuts_target(
+            &mut self.window_controls.shortcut_query,
+            &mut self.window_controls.settings_language_open,
         );
-        h_flex()
-            .items_center()
-            .justify_between()
-            .gap(px(10.))
-            .px(px(8.))
-            .py(px(6.))
-            .rounded(px(8.))
-            .child(label)
-            .child(self.sc_keys_row(item))
-    }
-
-    fn sc_group_cell(
-        &self,
-        group: ShortcutGroupId,
-        items: &[&'static CommandSpec],
-    ) -> Div {
-        let p = self.palette;
-        let mut title = h_flex()
-            .items_center()
-            .justify_between()
-            .px(px(6.))
-            .pb(px(4.))
-            .child(
-                div()
-                    .text_size(px(11.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(p.text_tertiary)
-                    .child(group.title()),
-            );
-        if is_current_space(group.space(), self.space) {
-            title = title.child(
-                div()
-                    .px(px(6.))
-                    .py(px(1.))
-                    .rounded(px(crate::palette::RADIUS_PILL))
-                    .bg(p.accent_soft)
-                    .text_size(px(10.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(p.accent)
-                    .child(crate::i18n::t("当前空间")),
-            );
+        self.window_controls
+            .shortcut_search
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        self.open_settings(tab, cx);
+        if self.window_controls.settings_tab == Some(SettingsTab::Shortcuts) {
+            let handle = self.window_controls.shortcut_search.read(cx).focus_handle(cx);
+            handle.focus(window, cx);
         }
-        let mut cell = v_flex().flex_1().min_w(px(0.)).gap(px(4.)).child(title);
-        for item in items {
-            cell = cell.child(self.sc_row(item));
-        }
-        cell
-    }
-
-    fn sc_body(
-        &self,
-        groups: Vec<(ShortcutGroupId, Vec<&'static CommandSpec>)>,
-    ) -> AnyElement {
-        let p = self.palette;
-        if groups.is_empty() {
-            return v_flex()
-                .flex_1()
-                .items_center()
-                .justify_center()
-                .gap(px(8.))
-                .child(
-                    div()
-                        .text_size(px(14.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(p.text)
-                        .child(crate::i18n::t("没有找到匹配的快捷键")),
-                )
-                .child(
-                    div()
-                        .text_size(px(12.5))
-                        .text_color(p.text_tertiary)
-                        .child(crate::i18n::t("试试搜「归档」「标签」「侧栏」或按键名，按 Esc 清空搜索。")),
-                )
-                .into_any_element();
-        }
-        let mut rows = v_flex().gap(px(16.));
-        for pair in groups.chunks(2) {
-            let mut row = h_flex().items_start().gap(px(24.));
-            row = row.child(self.sc_group_cell(pair[0].0, &pair[0].1));
-            if pair.len() > 1 {
-                row = row.child(self.sc_group_cell(pair[1].0, &pair[1].1));
-            } else {
-                row = row.child(div().flex_1());
-            }
-            rows = rows.child(row);
-        }
-        v_flex()
-            .id("sc:body-scroll")
-            .flex_1()
-            .min_h(px(0.))
-            .overflow_y_scrollbar()
-            .px(px(20.))
-            .py(px(16.))
-            .child(rows)
-            .into_any_element()
-    }
-
-    fn sc_header(&mut self, cx: &mut Context<Self>) -> Div {
-        let p = self.palette;
-        let close_hover = self.hover_value("sc:close");
-        let space_hint = match self.space {
-            AppSpace::Clips => crate::i18n::t("当前在「剪藏」空间"),
-            AppSpace::Gallery => crate::i18n::t("当前在「图像」空间"),
-        };
-        let search_box = h_flex()
-            .w(px(196.))
-            .h(px(30.))
-            .px(px(9.))
-            .rounded(px(8.))
-            .bg(p.subtle)
-            .border_1()
-            .border_color(p.border)
-            .items_center()
-            .child(Input::new(&self.window_controls.shortcut_search).appearance(false));
-        let close_btn = div()
-            .id("sc:close")
-            .w(px(28.))
-            .h(px(28.))
-            .rounded(px(7.))
-            .bg(alpha_mul(p.hover, close_hover))
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_pointer()
-            .child(icon_el(IconName::X, 14., p.text_secondary))
-            .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                this.set_hover_target("sc:close", if *h { 1. } else { 0. });
-                cx.notify();
-            }))
-            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                this.close_shortcuts(window, cx);
-            }));
-        h_flex()
-            .px(px(20.))
-            .pt(px(16.))
-            .pb(px(12.))
-            .border_b_1()
-            .border_color(p.divider)
-            .items_center()
-            .justify_between()
-            .gap(px(12.))
-            .child(
-                h_flex()
-                    .items_baseline()
-                    .gap(px(10.))
-                    .child(
-                        div()
-                            .text_size(px(15.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.text)
-                            .child(crate::i18n::t("键盘快捷键")),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(p.text_tertiary)
-                            .child(space_hint),
-                    ),
-            )
-            .child(h_flex().items_center().gap(px(8.)).child(search_box).child(close_btn))
-    }
-
-    fn sc_footer(&self) -> Div {
-        let p = self.palette;
-        h_flex()
-            .px(px(20.))
-            .py(px(11.))
-            .border_t_1()
-            .border_color(p.divider)
-            .bg(p.subtle)
-            .rounded_b(px(inner_border_radius(crate::palette::RADIUS_DIALOG, 1.0)))
-            .items_center()
-            .child(
-                div()
-                    .text_size(px(11.5))
-                    .text_color(p.text_tertiary)
-                    .child(crate::i18n::t("输入框聚焦时不会抢占单键快捷键 · 按 Esc 关闭")),
-            )
-    }
-
-    pub(crate) fn render_shortcuts_overlay(&mut self, cx: &mut Context<Self>) -> Option<Div> {
-        if !self.window_controls.shortcuts_open {
-            return None;
-        }
-        let p = self.palette;
-        let groups = filtered_groups(&self.window_controls.shortcut_query);
-        let header = self.sc_header(cx);
-        let body = self.sc_body(groups);
-        let footer = self.sc_footer();
-        let card = v_flex()
-            .relative()
-            .w(px(680.0f32.min((self.viewport_w - 32.0).max(320.0))))
-            // 640 恰好容下两行分组（6 / 5 行）加页眉页脚，不出现半截行；
-            // 窗口更矮时退回内部滚动。
-            .h(px(640.0f32.min((self.viewport_h - 32.0).max(320.0))))
-            .rounded(px(crate::palette::RADIUS_DIALOG))
-            .overflow_hidden()
-            .bg(p.raised)
-            .border_1()
-            .border_color(p.border)
-            .shadow(popup_shadow(p.is_dark))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(header)
-            .child(body)
-            .child(footer);
-        Some(
-            crate::ui::shared::modal_shell::frame()
-                // 搜索框拿到焦点后，按键沿焦点链上浮到这一层：
-                // Esc 先清空搜索词，再按一次关闭浮层（与列表态同一套规则）。
-                .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-                    if ev.keystroke.key != "escape" {
-                        return;
-                    }
-                    // 必须吞掉这次 Esc：否则清空搜索词后事件继续冒泡到根 handle_key，
-                    // 根 handler 看到空词会立刻把浮层关掉（一次 Esc 直接关窗）。
-                    cx.stop_propagation();
-                    // 以输入框实际文本为准，别被尚未同步的镜像字段骗到。
-                    let typed = this.window_controls.shortcut_search.read(cx).value().to_string();
-                    if typed.trim().is_empty() {
-                        this.close_shortcuts(window, cx);
-                    } else {
-                        this.window_controls.shortcut_query.clear();
-                        this.window_controls.shortcut_search
-                            .update(cx, |state, cx| state.set_value("", window, cx));
-                        cx.notify();
-                    }
-                }))
-                .on_scroll(|_, _, cx| cx.stop_propagation())
-                .on_mouse_move(|_, _, cx| cx.stop_propagation())
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _: &MouseDownEvent, window, cx| {
-                        cx.stop_propagation();
-                        this.close_shortcuts(window, cx);
-                    }),
-                )
-                .child(crate::ui::shared::modal_shell::backdrop(hsla(0., 0., 0.04, 0.48)))
-                .child(
-                    crate::ui::shared::modal_shell::centered()
-                        .child(card),
-                ),
-        )
     }
 }
 
@@ -568,9 +282,11 @@ mod tests {
 
     use super::{
         combo_label, delete_label, filtered_groups, is_current_space, key_label,
-        key_label_for_caps, CommandSpec, Key, ShortcutGroupId, SpaceTag, COMMANDS,
+        key_label_for_caps, open_shortcuts_target, CommandSpec, Key, ShortcutGroupId, SpaceTag,
+        COMMANDS,
     };
     use crate::platform::PlatformCaps;
+    use crate::ui::settings_modal::SettingsTab;
     use crate::AppSpace;
 
     #[test]
@@ -631,20 +347,41 @@ mod tests {
 
     #[test]
     fn platform_modifier_label_switches() {
+        let mac = PlatformCaps::for_platform(true, false);
+        let win = PlatformCaps::for_platform(false, true);
+        let linux = PlatformCaps::for_platform(false, false);
+
         assert_eq!(key_label(Key::Mod, false), "Ctrl");
         assert_eq!(key_label(Key::Mod, true), "⌘");
         assert_eq!(key_label(Key::Shift, false), "Shift");
+        assert_eq!(key_label(Key::Shift, true), "⇧");
+        assert_eq!(key_label(Key::Alt, false), "Alt");
+        assert_eq!(key_label(Key::Alt, true), "⌥");
         assert_eq!(key_label(Key::Delete, false), "Del");
         assert_eq!(key_label(Key::Delete, true), "⌫");
         assert_eq!(key_label(Key::Char("E"), true), "E");
-        assert_eq!(
-            key_label_for_caps(Key::Mod, PlatformCaps::for_platform(true, false)),
-            "⌘"
-        );
-        assert_eq!(
-            key_label_for_caps(Key::Mod, PlatformCaps::for_platform(false, true)),
-            "Ctrl"
-        );
+
+        assert_eq!(key_label_for_caps(Key::Mod, mac), "⌘");
+        assert_eq!(key_label_for_caps(Key::Shift, mac), "⇧");
+        assert_eq!(key_label_for_caps(Key::Alt, mac), "⌥");
+        assert_eq!(key_label_for_caps(Key::Delete, mac), "⌫");
+
+        for non_mac in [win, linux] {
+            assert_eq!(key_label_for_caps(Key::Mod, non_mac), "Ctrl");
+            assert_eq!(key_label_for_caps(Key::Shift, non_mac), "Shift");
+            assert_eq!(key_label_for_caps(Key::Alt, non_mac), "Alt");
+            assert_eq!(key_label_for_caps(Key::Delete, non_mac), "Del");
+        }
+    }
+
+    #[test]
+    fn open_shortcuts_switches_to_settings_shortcuts_tab() {
+        let mut query = String::from("shift");
+        let mut lang_open = true;
+        let tab = open_shortcuts_target(&mut query, &mut lang_open);
+        assert_eq!(tab, SettingsTab::Shortcuts);
+        assert!(query.is_empty());
+        assert!(!lang_open);
     }
 
     #[test]

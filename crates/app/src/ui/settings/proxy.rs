@@ -139,20 +139,12 @@ impl AppView {
             let manual_row = h_flex()
                 .items_center()
                 .gap(px(8.))
-                .px(px(14.))
-                .py(px(9.))
+                .px(px(12.))
+                .py(px(6.))
                 .child(
-                    div()
+                    input_shell(&s, ControlWidth::Auto)
                         .flex_1()
-                        .min_w(px(0.))
-                        .h(px(30.))
-                        .px(px(9.))
-                        .rounded(px(crate::palette::RADIUS_CONTROL))
-                        .bg(s.control_bg)
-                        .border_1()
-                        .border_color(s.border_soft)
-                        .flex()
-                        .items_center()
+                        .min_w(px(ControlWidth::Wide.px_value().unwrap_or(236.0)))
                         .child(Input::new(&input).appearance(false)),
                 )
                 .child(save_btn)
@@ -195,8 +187,8 @@ impl AppView {
             };
             rows.push(
                 div()
-                    .px(px(14.))
-                    .py(px(10.))
+                    .px(px(12.))
+                    .py(px(8.))
                     .child(
                         div()
                             .text_size(px(11.5))

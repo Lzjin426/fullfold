@@ -63,43 +63,13 @@ impl AppView {
             return;
         }
 
-        // 0. 快捷键速查浮层：模态吞掉其余按键；Esc 先清搜索词，再按一次关闭。
-        if self.window_controls.shortcuts_open {
-            if key == "escape" {
-                // 以输入框里的实际文本为准，避免观察尚未同步时误判为「空」而直接关窗。
-                let typed = self.window_controls.shortcut_search.read(cx).value().to_string();
-                if typed.trim().is_empty() {
-                    self.close_shortcuts(window, cx);
-                } else {
-                    self.window_controls.shortcut_query.clear();
-                    self.window_controls.shortcut_search
-                        .update(cx, |state, cx| state.set_value("", window, cx));
-                    cx.notify();
-                }
-            }
-            return;
-        }
-
-        // 0. 设置弹窗（含 ⌘, 切换关闭）；语言下拉展开时 Esc 先只收起下拉。
+        // 0. 设置弹窗（含 ⌘, 切换关闭）；语言下拉展开或快捷键搜索非空时 Esc 逐层收起。
         if self.window_controls.settings_tab.is_some() {
             if key == "escape" {
-                match ui::settings_modal::settings_esc_action(
-                    self.window_controls.settings_language_open,
-                ) {
-                    ui::settings_modal::SettingsEscAction::CloseLanguageDropdown => {
-                        self.window_controls.settings_language_open = false;
-                    }
-                    ui::settings_modal::SettingsEscAction::CloseSettings => {
-                        self.close_settings();
-                    }
-                }
-                #[cfg(feature = "devtools")]
-                {
-                    self.dev_dirty = true;
-                }
-                cx.notify();
+                self.handle_settings_escape(window, cx);
             } else if key == "," && cmd {
                 self.close_settings();
+                self.grid_focus.focus(window, cx);
                 cx.notify();
             }
             return;

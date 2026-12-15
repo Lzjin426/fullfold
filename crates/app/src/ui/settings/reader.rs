@@ -18,6 +18,7 @@ impl AppView {
         // 1. 正文字号步进器
         let stepper = h_flex()
             .flex_shrink_0()
+            .h(px(CONTROL_H))
             .items_center()
             .gap(px(2.))
             .child(
@@ -167,7 +168,7 @@ impl AppView {
         let preview = section(
             crate::i18n::t("预览"),
             &s,
-            vec![div().px(px(14.)).py(px(12.)).child(
+            vec![div().px(px(12.)).py(px(10.)).child(
                 div()
                     .text_size(px(fs as f32))
                     .line_height(relative((lh as f32) / 100.0))
@@ -176,6 +177,6 @@ impl AppView {
             )],
         );
 
-        v_flex().gap(px(22.)).child(typography).child(preview)
+        v_flex().gap(px(SECTION_GAP)).child(typography).child(preview)
     }
 }

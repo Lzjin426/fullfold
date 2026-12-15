@@ -282,7 +282,7 @@ impl AppView {
                 .items_center()
                 .justify_between()
                 .gap(px(8.))
-                .py(px(10.))
+                .py(px(8.))
                 .cursor_pointer()
                 .child(
                     h_flex()
@@ -327,13 +327,13 @@ impl AppView {
                 }));
             let mut item = v_flex()
                 .id(format!("set:ver:{}", release.version))
-                .px(px(14.));
+                .px(px(12.));
             item = item.child(header);
             if expanded {
                 item = item.child(
                     v_flex()
-                        .pb(px(12.))
-                        .gap(px(7.))
+                        .pb(px(10.))
+                        .gap(px(6.))
                         .children(release.highlights.iter().map(|highlight| {
                             v_flex()
                                 .gap(px(1.))
@@ -359,7 +359,7 @@ impl AppView {
         let history_section = section(crate::i18n::t("版本历史"), &s, history_items);
 
         v_flex()
-            .gap(px(22.))
+            .gap(px(SECTION_GAP))
             .child(version_section)
             .child(history_section)
     }

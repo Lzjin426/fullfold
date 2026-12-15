@@ -3,16 +3,24 @@
 use super::*;
 use crate::palette::{alpha_mul, mix};
 
-/// 设置弹窗的 Esc 分层：语言下拉展开时先收起下拉，再次 Esc 才关闭设置弹窗。
+/// 设置弹窗的 Esc 分层：语言下拉展开时先收起下拉；快捷键页有搜索词时先清搜索词；
+/// 其余情况直接关闭设置弹窗。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SettingsEscAction {
     CloseLanguageDropdown,
+    ClearShortcutQuery,
     CloseSettings,
 }
 
-pub(crate) fn settings_esc_action(language_dropdown_open: bool) -> SettingsEscAction {
+pub(crate) fn settings_esc_action(
+    language_dropdown_open: bool,
+    in_shortcuts_tab: bool,
+    shortcut_query_non_empty: bool,
+) -> SettingsEscAction {
     if language_dropdown_open {
         SettingsEscAction::CloseLanguageDropdown
+    } else if in_shortcuts_tab && shortcut_query_non_empty {
+        SettingsEscAction::ClearShortcutQuery
     } else {
         SettingsEscAction::CloseSettings
     }
@@ -93,6 +101,46 @@ impl AppView {
         // 一开一关就让浏览器里还没填的码失效，是过去配对反复失败的主因。
         self.window_controls.settings_tab = None;
         self.window_controls.settings_language_open = false;
+        self.window_controls.shortcut_query.clear();
+    }
+
+    /// 设置弹窗内统一处理 Esc：供弹窗焦点链（如快捷键搜索框）与根 `handle_key` 共用。
+    pub(crate) fn handle_settings_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let in_shortcuts = self.window_controls.settings_tab == Some(SettingsTab::Shortcuts);
+        let typed = self
+            .window_controls
+            .shortcut_search
+            .read(cx)
+            .value()
+            .to_string();
+        match settings_esc_action(
+            self.window_controls.settings_language_open,
+            in_shortcuts,
+            !typed.trim().is_empty(),
+        ) {
+            SettingsEscAction::CloseLanguageDropdown => {
+                self.window_controls.settings_language_open = false;
+            }
+            SettingsEscAction::ClearShortcutQuery => {
+                self.window_controls.shortcut_query.clear();
+                self.window_controls
+                    .shortcut_search
+                    .update(cx, |state, cx| state.set_value("", window, cx));
+            }
+            SettingsEscAction::CloseSettings => {
+                self.close_settings();
+                self.window_controls
+                    .shortcut_search
+                    .update(cx, |state, cx| state.set_value("", window, cx));
+                // 从设置内输入框关闭后把焦点交还主列表，单键快捷键立刻恢复可用。
+                self.grid_focus.focus(window, cx);
+            }
+        }
+        #[cfg(feature = "devtools")]
+        {
+            self.dev_dirty = true;
+        }
+        cx.notify();
     }
 
     fn settings_nav_item(
@@ -106,6 +154,7 @@ impl AppView {
         let is_active = tab == active;
         let key = match tab {
             SettingsTab::General => "set:tab:gen",
+            SettingsTab::Shortcuts => "set:tab:shortcuts",
             SettingsTab::Reader => "set:tab:reader",
             SettingsTab::Extension => "set:tab:ext",
             SettingsTab::Storage => "set:tab:storage",
@@ -134,9 +183,9 @@ impl AppView {
         let mut row = h_flex()
             .id(key)
             .relative()
-            .h(px(33.))
-            .px(px(10.))
-            .rounded(px(8.))
+            .h(px(30.))
+            .px(px(9.))
+            .rounded(px(7.5))
             .bg(bg)
             .when(is_active, |d| d.shadow(s.nav_shadow.clone()))
             .items_center()
@@ -213,7 +262,7 @@ impl AppView {
         }
         let connected = self.pair_connected;
 
-        // 左侧导航栏：上段 6 页，底部以极淡横线分隔独立「关于与更新」。
+        // 左侧导航栏：上段 7 页，底部以极淡横线分隔独立「关于与更新」。
         let mut nav_list = v_flex().gap(px(2.));
         for tab in SETTINGS_TABS {
             nav_list = nav_list.child(self.settings_nav_item(&s, tab, active_tab, connected, cx));
@@ -221,7 +270,7 @@ impl AppView {
         let about_row =
             self.settings_nav_item(&s, SettingsTab::About, active_tab, connected, cx);
         let nav_col = v_flex()
-            .w(px(176.))
+            .w(px(168.))
             .h_full()
             .flex_shrink_0()
             .justify_between()
@@ -229,19 +278,19 @@ impl AppView {
             .border_r_1()
             .border_color(s.divider)
             .rounded_l(px(14.))
-            .px(px(10.))
-            .pt(px(16.))
-            .pb(px(12.))
+            .px(px(8.))
+            .pt(px(12.))
+            .pb(px(10.))
             .child(
                 v_flex()
                     .child(
                         h_flex()
-                            .px(px(10.))
+                            .px(px(9.))
                             .pt(px(2.))
-                            .pb(px(12.))
+                            .pb(px(9.))
                             .items_center()
                             .justify_between()
-                            .gap(px(12.))
+                            .gap(px(10.))
                             .child(
                                 div()
                                     .flex_1()
@@ -274,6 +323,7 @@ impl AppView {
         let body = match active_tab {
             SettingsTab::Extension => self.render_settings_extension(cx),
             SettingsTab::General => self.render_settings_general(window, cx),
+            SettingsTab::Shortcuts => self.render_settings_shortcuts(cx),
             SettingsTab::Reader => self.render_settings_reader(cx),
             SettingsTab::Storage => self.render_settings_storage(cx),
             SettingsTab::Connections => self.render_settings_connections(cx),
@@ -288,9 +338,9 @@ impl AppView {
             .h_full()
             .child(
                 h_flex()
-                    .h(px(54.))
+                    .h(px(46.))
                     .flex_shrink_0()
-                    .px(px(24.))
+                    .px(px(20.))
                     .border_b_1()
                     .border_color(s.divider)
                     .items_center()
@@ -341,9 +391,9 @@ impl AppView {
                     .flex_1()
                     .min_h(px(0.))
                     .overflow_y_scrollbar()
-                    .px(px(24.))
-                    .pt(px(20.))
-                    .pb(px(26.))
+                    .px(px(20.))
+                    .pt(px(14.))
+                    .pb(px(20.))
                     .child(body),
             );
 
@@ -361,6 +411,21 @@ impl AppView {
             .child(right_pane);
 
         let mut overlay = crate::ui::shared::modal_shell::frame()
+            // 设置内搜索框或代理输入框拿到焦点时，Esc / ⌘, 沿焦点链先到这一层：
+            // 吞掉事件避免与根 handle_key 双重触发，并复用同一套关闭逻辑。
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                let key = ev.keystroke.key.as_str();
+                let cmd = ev.keystroke.modifiers.control || ev.keystroke.modifiers.platform;
+                if key == "escape" {
+                    cx.stop_propagation();
+                    this.handle_settings_escape(window, cx);
+                } else if key == "," && cmd {
+                    cx.stop_propagation();
+                    this.close_settings();
+                    this.grid_focus.focus(window, cx);
+                    cx.notify();
+                }
+            }))
             .on_scroll(|_, _, cx| cx.stop_propagation())
             .on_mouse_move(|_, _, cx| cx.stop_propagation())
             .on_mouse_down(

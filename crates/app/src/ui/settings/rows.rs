@@ -1,9 +1,61 @@
-//! 设置页 oil-ui-pro 原语：深墨分组标题、无边框微明度整组面块、
-//! 中性分段、墨黑开关与成对按钮（与统一导出弹窗同一视觉语言）。
+//! 设置页 oil-ui-pro 原语：紧凑 Quiet 节奏（行高 40px / 分组间距 15px / 控件统一 28px）、
+//! 深墨分组标题、无边框微明度整组面块、贴字下拉触发与自适应浮层、中性分段、墨黑开关与成对按钮。
 
 use super::style::SettingsStyle;
 use super::*;
 use crate::palette::{alpha_mul, mix, transparent};
+
+/// 设置页行尾交互控件统一视觉高度（按钮 / 下拉触发器 / 分段槽总高 / 单行输入框）。
+pub(crate) const CONTROL_H: f32 = 28.0;
+/// 按钮、下拉触发器与单行输入框统一圆角。
+pub(crate) const CONTROL_RADIUS: f32 = 7.0;
+/// 行尾交互控件统一字号。
+pub(crate) const CONTROL_FONT_SIZE: f32 = 12.5;
+/// 分段槽外圆角。
+pub(crate) const SEG_RADIUS: f32 = 7.5;
+/// 分段槽内边距（上下各 2px + 滑块 24px = 总高 28px）。
+pub(crate) const SEG_PAD: f32 = 2.0;
+/// 分段槽内部滑块高度。
+pub(crate) const SEG_THUMB_H: f32 = 24.0;
+/// 分段槽内部滑块圆角。
+pub(crate) const SEG_THUMB_RADIUS: f32 = 5.5;
+/// 设置页普通单行最小高度（紧凑节奏，约 40px）。
+pub(crate) const ROW_MIN_H: f32 = 40.0;
+/// 设置页分组之间纵向间距（15px）。
+pub(crate) const SECTION_GAP: f32 = 15.0;
+
+/// 设置页控件宽度分档（单一真相源，杜绝各子页手写散落宽度）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ControlWidth {
+    /// 贴合内容自动宽：短操作按钮、贴字下拉框、分段切换。
+    Auto,
+    /// `124px`：需要固定紧凑宽度的下拉/输入（预留分档）。
+    #[allow(dead_code)]
+    Compact,
+    /// `176px`：中等选项下拉或短输入（预留分档）。
+    #[allow(dead_code)]
+    Medium,
+    /// `236px`：代理地址/路径/筛选类较长输入。
+    Wide,
+}
+
+impl ControlWidth {
+    pub(crate) const fn px_value(self) -> Option<f32> {
+        match self {
+            Self::Auto => None,
+            Self::Compact => Some(124.0),
+            Self::Medium => Some(176.0),
+            Self::Wide => Some(236.0),
+        }
+    }
+
+    pub(super) fn apply(self, el: Div) -> Div {
+        match self.px_value() {
+            Some(w) => el.w(px(w)),
+            None => el,
+        }
+    }
+}
 
 /// 分组标题：深墨/亮白半粗体 13px，紧贴面块正上方 8px。
 pub(super) fn group_label(text: &str, s: &SettingsStyle) -> Div {
@@ -15,16 +67,16 @@ pub(super) fn group_label(text: &str, s: &SettingsStyle) -> Div {
         .child(text.to_string())
 }
 
-/// 无边框、11px 大圆角、微明度平涂的整组面块。
+/// 无边框、10px 大圆角、微明度平涂的整组面块。
 pub(super) fn group_surface(s: &SettingsStyle) -> Div {
     v_flex()
-        .rounded(px(11.))
+        .rounded(px(10.))
         .bg(s.group_bg)
-        .py(px(2.))
+        .py(px(1.))
 }
 
-/// 设置分组：深墨标题 + 微明度整组面块；组内各行以左右内缩 14px 的极淡 1px 线隔开。
-pub(super) fn section(label: &str, s: &SettingsStyle, rows: Vec<Div>) -> Div {
+/// 设置分组（支持自定义标题行，例如快捷键页的「当前空间」胶囊标记）。
+pub(super) fn section_with_header(header: Div, s: &SettingsStyle, rows: Vec<Div>) -> Div {
     let mut surface = group_surface(s);
     let mut iter = rows.into_iter();
     if let Some(first) = iter.next() {
@@ -34,14 +86,19 @@ pub(super) fn section(label: &str, s: &SettingsStyle, rows: Vec<Div>) -> Div {
                 .child(
                     div()
                         .flex_shrink_0()
-                        .mx(px(14.))
+                        .mx(px(12.))
                         .h(px(1.))
                         .bg(s.divider),
                 )
                 .child(row);
         }
     }
-    v_flex().gap(px(8.)).child(group_label(label, s)).child(surface)
+    v_flex().gap(px(6.)).child(header).child(surface)
+}
+
+/// 设置分组：深墨标题 + 微明度整组面块；组内各行以左右内缩 14px 的极淡 1px 线隔开。
+pub(super) fn section(label: &str, s: &SettingsStyle, rows: Vec<Div>) -> Div {
+    section_with_header(group_label(label, s), s, rows)
 }
 
 /// 设置项左侧信息：标题 13px + 可选单行说明（11.5px，超长省略不溢出）。
@@ -102,10 +159,10 @@ pub(super) fn setting_row_custom(
         .relative()
         .items_center()
         .justify_between()
-        .gap(px(16.))
-        .min_h(px(46.))
-        .px(px(14.))
-        .py(px(9.))
+        .gap(px(14.))
+        .min_h(px(ROW_MIN_H))
+        .px(px(12.))
+        .py(px(6.))
         .child(info)
         .child(row_control(ctl))
 }
@@ -123,10 +180,10 @@ pub(super) fn setting_row_clickable_custom(
         .cursor_pointer()
         .items_center()
         .justify_between()
-        .gap(px(16.))
-        .min_h(px(46.))
-        .px(px(14.))
-        .py(px(9.))
+        .gap(px(14.))
+        .min_h(px(ROW_MIN_H))
+        .px(px(12.))
+        .py(px(6.))
         .child(info)
         .child(row_control(ctl))
 }
@@ -196,14 +253,14 @@ pub(super) fn button_shell(
     let mut btn = h_flex()
         .id(id.to_string())
         .relative()
-        .h(px(30.))
-        .px(px(12.))
-        .rounded(px(7.5))
+        .h(px(CONTROL_H))
+        .px(px(10.))
+        .rounded(px(CONTROL_RADIUS))
         .bg(bg)
         .items_center()
         .justify_center()
-        .gap(px(6.))
-        .text_size(px(12.5))
+        .gap(px(5.))
+        .text_size(px(CONTROL_FONT_SIZE))
         .font_weight(FontWeight::MEDIUM)
         .text_color(fg);
     if let Some(border) = border {
@@ -230,19 +287,90 @@ pub(super) fn ghost_button(
     button_shell(s, id, SettingsButtonKind::Ghost, hover, true).child(label.into())
 }
 
-/// 中性分段槽：浅灰槽底 + 2.5px 内边距 + 8px 圆角。
+/// 单行输入外壳：统一 28px 高、7px 圆角、12.5px 字号与宽度分档。
+pub(super) fn input_shell(s: &SettingsStyle, width: ControlWidth) -> Div {
+    width.apply(
+        h_flex()
+            .h(px(CONTROL_H))
+            .px(px(9.))
+            .gap(px(6.))
+            .rounded(px(CONTROL_RADIUS))
+            .bg(s.control_bg)
+            .border_1()
+            .border_color(s.border_soft)
+            .items_center()
+            .text_size(px(CONTROL_FONT_SIZE)),
+    )
+}
+
+/// 贴字下拉触发器（28px 高 / 7px 圆角 / 12.5px 字号，文字与箭头间隔 6px，无多余中间留白）。
+pub(super) fn select_trigger(
+    s: &SettingsStyle,
+    id: &str,
+    label: impl Into<String>,
+    hover: f32,
+) -> Stateful<Div> {
+    crate::ui::select::select_box(s, id, true, hover)
+        .child(
+            div()
+                .whitespace_nowrap()
+                .text_size(px(CONTROL_FONT_SIZE))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(s.text_strong)
+                .child(label.into()),
+        )
+        .child(icon_el(IconName::ChevronDown, 12., s.text3))
+}
+
+/// 统一下拉选项行（28px 高 / 12.5px 字号，选项单行自适应撑宽，选中项右侧带勾）。
+pub(super) fn select_option_row(
+    s: &SettingsStyle,
+    key: &str,
+    label: impl Into<String>,
+    active: bool,
+    hover: f32,
+) -> Stateful<Div> {
+    crate::ui::select::select_menu_row(s, key, active, hover)
+        .cursor_pointer()
+        .text_size(px(CONTROL_FONT_SIZE))
+        .font_weight(if active {
+            FontWeight::SEMIBOLD
+        } else {
+            FontWeight::NORMAL
+        })
+        .text_color(if active { s.text_strong } else { s.text })
+        .child(div().flex_1().whitespace_nowrap().child(label.into()))
+        .when(active, |d| d.child(icon_el(IconName::Check, 12., s.text_strong)))
+}
+
+/// 统一悬浮下拉面板（脱离文档流 + deferred 顶层渲染，不推开下方设置行）。
+pub(super) fn select_popover(
+    s: &SettingsStyle,
+    rows: impl IntoIterator<Item = Stateful<Div>>,
+) -> AnyElement {
+    let mut panel = crate::ui::select::select_menu_panel(s);
+    for row in rows {
+        panel = panel.child(row);
+    }
+    deferred(crate::ui::select::select_menu_overlay(s, panel))
+        .with_priority(2)
+        .into_any_element()
+}
+
+/// 中性分段槽：浅灰槽底 + 2.5px 内边距 + 8px 圆角（内部 25px 滑块 → 总高 30px）。
 pub(super) fn neutral_seg(s: &SettingsStyle) -> Div {
     h_flex()
         .relative()
         .flex_shrink_0()
+        .h(px(CONTROL_H))
         .items_center()
         .gap(px(2.))
-        .p(px(2.5))
-        .rounded(px(8.))
+        .p(px(SEG_PAD))
+        .rounded(px(SEG_RADIUS))
         .bg(s.seg_bg)
 }
 
-/// 中性分段选项：选中为白底微投影滑块 + 深色文字，未选中透明、悬停提亮文字。
+/// 中性分段选项：高 25px / 圆角 5.5px / 字号 12.5px；选中为白底微投影滑块。
 pub(super) fn neutral_seg_option(
     s: &SettingsStyle,
     key: impl Into<String>,
@@ -253,16 +381,16 @@ pub(super) fn neutral_seg_option(
     let h = hover.clamp(0., 1.);
     div()
         .id(key.into())
-        .h(px(26.))
+        .h(px(SEG_THUMB_H))
         .px(px(10.))
-        .rounded(px(6.))
+        .rounded(px(SEG_THUMB_RADIUS))
         .flex()
         .items_center()
         .justify_center()
         .cursor_pointer()
         .bg(if active { s.seg_active } else { transparent() })
         .when(active, |d| d.shadow(s.seg_thumb_shadow.clone()))
-        .text_size(px(12.))
+        .text_size(px(CONTROL_FONT_SIZE))
         .font_weight(FontWeight::MEDIUM)
         .text_color(if active {
             s.text_strong
@@ -294,20 +422,20 @@ pub(super) fn ink_switch(s: &SettingsStyle, on: bool) -> Div {
         )
 }
 
-/// 数字步进器按钮（正文字号 ±）：无边框方钮，悬停浮淡底。
+/// 数字步进器按钮（正文字号 ±）：无边框方钮，与 24px 分段滑块同高，悬停浮淡底。
 pub(super) fn step_button(s: &SettingsStyle, key: &str, label: &str) -> Stateful<Div> {
     let hover_bg = s.hover;
     let hover_fg = s.text_strong;
     div()
         .id(key.to_string())
-        .w(px(26.))
-        .h(px(26.))
-        .rounded(px(6.))
+        .w(px(SEG_THUMB_H))
+        .h(px(SEG_THUMB_H))
+        .rounded(px(SEG_THUMB_RADIUS))
         .flex()
         .items_center()
         .justify_center()
         .cursor_pointer()
-        .text_size(px(12.5))
+        .text_size(px(CONTROL_FONT_SIZE))
         .font_weight(FontWeight::MEDIUM)
         .text_color(s.text2)
         .hover(move |d| d.bg(hover_bg).text_color(hover_fg))

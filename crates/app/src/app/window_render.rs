@@ -173,7 +173,6 @@ impl Render for AppView {
         let snapshot_image = self.render_image_preview(cx);
         let reader = self.render_reader(window, cx);
         let settings_dlg = self.render_settings_modal(window, cx);
-        let shortcuts = self.render_shortcuts_overlay(cx);
         let quiet_dlg = self.render_quiet_export_dialog(window, cx);
         let quiet_versions_dlg = self.render_quiet_versions_dialog(window, cx);
         let quiet_repo_picker = self.render_quiet_repo_picker(window, cx);
@@ -392,7 +391,6 @@ impl Render for AppView {
                 .children(ctx_menu)
                 .children(reader)
                 .children(settings_dlg)
-                .children(shortcuts)
                 .children(quiet_dlg)
                 .children(quiet_versions_dlg)
                 .children(quiet_repo_picker)
@@ -416,7 +414,6 @@ impl Render for AppView {
             .children(ctx_menu)
             .children(reader)
             .children(settings_dlg)
-            .children(shortcuts)
             .children(quiet_dlg)
             .children(quiet_versions_dlg)
             .children(quiet_repo_picker)

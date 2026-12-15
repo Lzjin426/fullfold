@@ -2,7 +2,6 @@
 
 use super::rows::*;
 use super::*;
-use crate::ui::select::{select_box, select_menu_overlay, select_menu_panel, select_menu_row};
 
 /// 设置 → 通用「界面语言」下拉项：值、当前语言下的显示名（三项均可扩展）。
 pub(super) fn language_options() -> [(&'static str, &'static str); 3] {
@@ -67,34 +66,28 @@ impl AppView {
         } else {
             self.hover_value("set:lang:select")
         };
-        let lang_select = select_box(&s, "set:lang:select", true, lang_select_hover)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .text_size(px(12.5))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(s.text_strong)
-                    .child(language_label(&current_lang)),
-            )
-            .child(icon_el(IconName::ChevronDown, 12., s.text3))
-            .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                this.set_hover_target("set:lang:select", if *h { 1. } else { 0. });
-                cx.notify();
-            }))
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.window_controls.settings_language_open =
-                    !this.window_controls.settings_language_open;
-                #[cfg(feature = "devtools")]
-                {
-                    this.dev_dirty = true;
-                }
-                cx.notify();
-            }));
-        let mut lang_control = div().relative().w(px(176.)).child(lang_select);
+        let lang_select = select_trigger(
+            &s,
+            "set:lang:select",
+            language_label(&current_lang),
+            lang_select_hover,
+        )
+        .on_hover(cx.listener(|this, h: &bool, _, cx| {
+            this.set_hover_target("set:lang:select", if *h { 1. } else { 0. });
+            cx.notify();
+        }))
+        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+            this.window_controls.settings_language_open =
+                !this.window_controls.settings_language_open;
+            #[cfg(feature = "devtools")]
+            {
+                this.dev_dirty = true;
+            }
+            cx.notify();
+        }));
+        let mut lang_control = ControlWidth::Auto
+            .apply(div().relative())
+            .child(lang_select);
         #[cfg(feature = "devtools")]
         {
             lang_control = lang_control.child(crate::devtools::rect_probe(
@@ -102,23 +95,13 @@ impl AppView {
             ));
         }
         if lang_open {
-            let mut menu = select_menu_panel(&s);
+            let mut rows = Vec::new();
             for (pref, label) in language_options() {
                 let active = current_lang == pref;
                 let key = format!("set:lang:opt:{pref}");
                 let hover = self.hover_value(&key);
                 let key_for_hover = key.clone();
-                let row = select_menu_row(&s, &key, active, hover)
-                    .cursor_pointer()
-                    .text_size(px(12.5))
-                    .font_weight(if active {
-                        FontWeight::SEMIBOLD
-                    } else {
-                        FontWeight::NORMAL
-                    })
-                    .text_color(if active { s.text_strong } else { s.text })
-                    .child(div().flex_1().min_w(px(0.)).child(label))
-                    .when(active, |d| d.child(icon_el(IconName::Check, 12., s.text_strong)))
+                let row = select_option_row(&s, &key, label, active, hover)
                     .on_hover(cx.listener(move |this, h: &bool, _, cx| {
                         this.set_hover_target(&key_for_hover, if *h { 1. } else { 0. });
                         cx.notify();
@@ -127,13 +110,9 @@ impl AppView {
                         this.window_controls.settings_language_open = false;
                         this.set_language_pref(pref, window, cx);
                     }));
-                menu = menu.child(row);
+                rows.push(row);
             }
-            // 真正的悬浮浮层：绝对定位脱离文档流 + deferred 顶层渲染，
-            // 展开前后下方设置行 y 坐标严格不变，也不会被滚动容器裁切。
-            // 优先级高于设置页的点击收起遮罩，选项点击不会被遮罩吞掉。
-            lang_control = lang_control
-                .child(deferred(select_menu_overlay(&s, menu)).with_priority(2));
+            lang_control = lang_control.child(select_popover(&s, rows));
         }
         let lang_dropdown = lang_control.id("set:lang:dropdown");
 
@@ -155,22 +134,7 @@ impl AppView {
             ));
         }
 
-        let lang_info = h_flex()
-            .flex_1()
-            .min_w(px(0.))
-            .h(px(30.))
-            .items_center()
-            .child(
-                div()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .text_size(px(13.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(s.text)
-                    .child(crate::i18n::t("界面语言")),
-            );
-        let lang_row = setting_row_custom(&s, lang_info, lang_dropdown);
+        let lang_row = setting_row(&s, crate::i18n::t("界面语言"), None, lang_dropdown);
 
         let appearance = section(
             crate::i18n::t("外观"),
@@ -227,101 +191,14 @@ impl AppView {
             ],
         );
 
-        // 3. 全局快捷粘贴：仅保留必要的短提示与冲突告警
-        let on = self.settings.global_capture_hotkey;
-        let ok = self.interaction.capture_hotkey_ok;
-        let windows = crate::platform::caps().is_windows;
-        let warn = wins_hotkey_warning(windows, ok, on);
-        let desc = if !windows {
-            crate::i18n::t("当前系统不支持全局热键").to_string()
-        } else if !ok {
-            crate::i18n::t("Ctrl+Alt+V 已被占用，关闭占用应用后重启恢复").to_string()
-        } else if on {
-            crate::i18n::t("任意应用按 Ctrl+Alt+V 收图进收件箱").to_string()
-        } else {
-            crate::i18n::t("已关闭，仍可在软件内直接粘贴导入").to_string()
-        };
-        let mut info = row_info(&s, crate::i18n::t("全局快捷粘贴"), Some(desc));
-        if warn {
-            let color = warn_text(&s);
-            info = v_flex()
-                .flex_1()
-                .min_w(px(0.))
-                .gap(px(2.))
-                .child(
-                    div()
-                        .text_size(px(13.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(s.text)
-                        .child(crate::i18n::t("全局快捷粘贴")),
-                )
-                .child(
-                    div()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .text_size(px(11.5))
-                        .text_color(color)
-                        .child(crate::i18n::t("Ctrl+Alt+V 已被占用，关闭占用应用后重启恢复")),
-                );
-        }
-        let hotkey_row = setting_row_clickable_custom(
-            &s,
-            "set:general:hotkey",
-            info,
-            ink_switch(&s, on && windows),
-        )
-        .when(windows, |d| {
-            d.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.settings.global_capture_hotkey = !this.settings.global_capture_hotkey;
-                this.save_preferences();
-                this.show_notice(crate::i18n::t("全局快捷粘贴设置已保存，下次启动生效").into());
-                cx.notify();
-            }))
-        });
-
-        let shortcuts_hover = self.hover_value("set:shortcuts:open");
-        let shortcuts_button =
-            small_button(&s, "set:shortcuts:open", crate::i18n::t("查看（?）"), shortcuts_hover)
-                .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                    this.set_hover_target("set:shortcuts:open", if *h { 1. } else { 0. });
-                    cx.notify();
-                }))
-                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                    this.close_settings();
-                    this.open_shortcuts(window, cx);
-                }));
-
-        let shortcuts = section(
-            crate::i18n::t("快捷键"),
-            &s,
-            vec![
-                div().child(hotkey_row),
-                setting_row(&s, crate::i18n::t("全部快捷键"), None, shortcuts_button),
-            ],
-        );
-
         let _ = window;
-        v_flex().gap(px(22.)).child(appearance).child(workspace).child(shortcuts)
+        v_flex().gap(px(SECTION_GAP)).child(appearance).child(workspace)
     }
-}
-
-/// 全局热键提示是否需要警示色：Windows 且已开启但注册失败（被占用）。
-fn wins_hotkey_warning(windows: bool, registered_ok: bool, enabled: bool) -> bool {
-    windows && enabled && !registered_ok
 }
 
 #[cfg(test)]
-mod hotkey_hint_tests {
-    use super::{language_label, language_options, wins_hotkey_warning};
-
-    #[test]
-    fn conflict_warning_only_when_enabled_and_failed_on_windows() {
-        assert!(wins_hotkey_warning(true, false, true));
-        assert!(!wins_hotkey_warning(true, true, true));
-        assert!(!wins_hotkey_warning(true, false, false));
-        assert!(!wins_hotkey_warning(false, false, true));
-    }
+mod language_dropdown_tests {
+    use super::{language_label, language_options};
 
     #[test]
     fn language_dropdown_lists_all_supported_prefs() {

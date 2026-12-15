@@ -173,7 +173,7 @@ impl AppView {
         );
 
         v_flex()
-            .gap(px(22.))
+            .gap(px(SECTION_GAP))
             .child(lib_section)
             .child(cache_section)
             .child(promise)

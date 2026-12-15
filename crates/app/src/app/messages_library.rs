@@ -216,6 +216,9 @@ impl AppView {
                                             Some("general") => {
                                                 ui::settings_modal::SettingsTab::General
                                             }
+                                            Some("shortcuts") => {
+                                                ui::settings_modal::SettingsTab::Shortcuts
+                                            }
                                             Some("reader") => {
                                                 ui::settings_modal::SettingsTab::Reader
                                             }

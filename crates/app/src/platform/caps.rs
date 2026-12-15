@@ -19,8 +19,14 @@ pub(crate) struct PlatformCaps {
     pub mod_key_cap: &'static str,
     /// 平台主修饰键组合前缀（macOS `"⌘"` / 其他 `"Ctrl+"`）。
     pub mod_key_prefix: &'static str,
+    /// Shift 键帽文字（macOS `"⇧"` / 其他 `"Shift"`）。
+    pub shift_key_cap: &'static str,
+    /// Alt / Option 键帽文字（macOS `"⌥"` / 其他 `"Alt"`）。
+    pub alt_key_cap: &'static str,
     /// 删除键键帽文字（macOS `"⌫"` / 其他 `"Del"`）。
     pub delete_key_cap: &'static str,
+    /// 是否支持系统级全局捕获热键（目前仅 Windows 支持）。
+    pub supports_global_hotkey: bool,
     /// 文件系统路径是否按大小写不敏感做键值归一化。
     pub case_insensitive_fs: bool,
     /// `PATH` 环境变量分隔符。
@@ -68,7 +74,10 @@ impl PlatformCaps {
             window_controls_on_right: !is_macos && !is_wasm,
             mod_key_cap: if is_macos { "⌘" } else { "Ctrl" },
             mod_key_prefix: if is_macos { "⌘" } else { "Ctrl+" },
+            shift_key_cap: if is_macos { "⇧" } else { "Shift" },
+            alt_key_cap: if is_macos { "⌥" } else { "Alt" },
             delete_key_cap: if is_macos { "⌫" } else { "Del" },
+            supports_global_hotkey: is_windows,
             case_insensitive_fs: is_windows,
             path_env_sep: if is_windows { ';' } else { ':' },
             fullfold_cli_exe: if is_windows {
@@ -303,7 +312,10 @@ mod tests {
         assert!(!mac.window_controls_on_right);
         assert_eq!(mac.mod_key_cap, "⌘");
         assert_eq!(mac.mod_key_prefix, "⌘");
+        assert_eq!(mac.shift_key_cap, "⇧");
+        assert_eq!(mac.alt_key_cap, "⌥");
         assert_eq!(mac.delete_key_cap, "⌫");
+        assert!(!mac.supports_global_hotkey);
         assert_eq!(mac.reveal_in_file_manager_label, "在访达中显示");
         assert_eq!(mac.fullfold_cli_exe, "fullfold-cli");
         assert_eq!(mac.path_env_sep, ':');
@@ -313,7 +325,10 @@ mod tests {
         assert!(win.window_controls_on_right);
         assert_eq!(win.mod_key_cap, "Ctrl");
         assert_eq!(win.mod_key_prefix, "Ctrl+");
+        assert_eq!(win.shift_key_cap, "Shift");
+        assert_eq!(win.alt_key_cap, "Alt");
         assert_eq!(win.delete_key_cap, "Del");
+        assert!(win.supports_global_hotkey);
         assert_eq!(win.reveal_in_file_manager_label, "在资源管理器中显示");
         assert_eq!(win.fullfold_cli_exe, "fullfold-cli.exe");
         assert_eq!(win.path_env_sep, ';');

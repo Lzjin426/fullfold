@@ -127,7 +127,6 @@ impl AppView {
         if self.modal.dialog.is_some()
             || self.window_controls.settings_tab.is_some()
             || self.welcome.is_some()
-            || self.window_controls.shortcuts_open
             || self.reader.is_some()
             || self.modal.overlay.is_some()
             || self.modal.image_preview.is_some()

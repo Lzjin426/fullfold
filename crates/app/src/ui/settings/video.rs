@@ -228,8 +228,8 @@ impl AppView {
                     {
                         rows.push(
                             div()
-                                .px(px(14.))
-                                .py(px(8.))
+                                .px(px(12.))
+                                .py(px(6.))
                                 .child(
                                     div()
                                         .w_full()
@@ -294,8 +294,8 @@ impl AppView {
                     }));
                     rows.push(div().child(
                         v_flex()
-                            .px(px(14.))
-                            .py(px(10.))
+                            .px(px(12.))
+                            .py(px(8.))
                             .gap(px(6.))
                             .child(
                                 div()

@@ -189,8 +189,8 @@ impl AppView {
         );
 
         let cli_note = div()
-            .px(px(14.))
-            .py(px(10.))
+            .px(px(12.))
+            .py(px(8.))
             .child(muted_note(
                 &s,
                 crate::i18n::t("开启后，授权的工具可以读写本地储存库，请只交给信任的工具使用。"),
@@ -201,7 +201,7 @@ impl AppView {
             vec![div().child(cli_toggle_row), cli_status_row, skill_row, cli_note],
         );
 
-        v_flex().gap(px(22.)).child(quiet_section).child(cli_section)
+        v_flex().gap(px(SECTION_GAP)).child(quiet_section).child(cli_section)
     }
 
     pub(super) fn render_settings_advanced(
@@ -250,7 +250,7 @@ impl AppView {
             )],
         );
         v_flex()
-            .gap(px(22.))
+            .gap(px(SECTION_GAP))
             .child(privacy)
             .child(self.render_proxy_section(window, cx))
             .child(self.render_video_section(cx))

@@ -285,10 +285,9 @@ fn occlusion_matrix_hides_on_any_overlay() {
     };
     assert!(should_show_webview(&base));
     // 每个遮挡开关单独打开都必须隐藏
-    let toggles: [(&str, fn(&mut OcclusionInput)); 19] = [
+    let toggles: [(&str, fn(&mut OcclusionInput)); 18] = [
         ("welcome", |i| i.welcome = true),
         ("settings", |i| i.settings = true),
-        ("shortcuts", |i| i.shortcuts = true),
         ("quiet_dialog", |i| i.quiet_dialog = true),
         ("dialog", |i| i.dialog = true),
         ("overlay", |i| i.overlay = true),

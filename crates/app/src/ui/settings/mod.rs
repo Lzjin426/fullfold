@@ -1,10 +1,11 @@
-//! Fullfold 统一「设置」弹窗（`⌘,` 或侧栏左下角 ⚙ 按钮打开），分为 7 页：
-//! - 通用：外观（主题 / 侧栏透明玻璃）、工作区（启动默认进入 / 分栏宽度）、快捷键
+//! Fullfold 统一「设置」弹窗（`⌘,` 或侧栏左下角 ⚙ 按钮打开），分为 8 页：
+//! - 通用：外观（主题 / 界面语言 / 侧栏透明玻璃）、工作区（启动默认进入 / 分栏宽度）
+//! - 快捷键：实时过滤速查与跨平台键帽（支持平台含全局热键开关；按 `?` 直达）
 //! - 阅读器：排版（字号 / 行距 / 版心宽度 / 字体 / 首行缩进）与预览
 //! - 浏览器插件：连接状态、6 位配对码、安装步骤与管理
 //! - 存储与数据：当前储存库、缓存占用与清理、日志
 //! - 连接：笔记软件导出（Quiet.md）与 AI / 命令行接入
-//! - 高级：网络代理与视频离线组件
+//! - 高级：隐私、网络代理与视频离线组件
 //! - 关于与更新：当前版本、手动更新与版本历史
 
 use std::path::{Path, PathBuf};
@@ -24,6 +25,7 @@ use crate::{AppSpace, AppView, ThemePref};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SettingsTab {
     General,
+    Shortcuts,
     Reader,
     Extension,
     Storage,
@@ -36,6 +38,7 @@ impl SettingsTab {
     fn label(self) -> &'static str {
         match self {
             SettingsTab::General => crate::i18n::t("通用"),
+            SettingsTab::Shortcuts => crate::i18n::t("快捷键"),
             SettingsTab::Reader => crate::i18n::t("阅读器"),
             SettingsTab::Extension => crate::i18n::t("浏览器插件"),
             SettingsTab::Storage => crate::i18n::t("存储与数据"),
@@ -48,6 +51,7 @@ impl SettingsTab {
     fn icon(self) -> IconName {
         match self {
             SettingsTab::General => IconName::SlidersHorizontal,
+            SettingsTab::Shortcuts => IconName::Keyboard,
             SettingsTab::Reader => IconName::BookOpen,
             SettingsTab::Extension => IconName::Globe,
             SettingsTab::Storage => IconName::HardDrive,
@@ -58,8 +62,9 @@ impl SettingsTab {
     }
 }
 
-const SETTINGS_TABS: [SettingsTab; 6] = [
+const SETTINGS_TABS: [SettingsTab; 7] = [
     SettingsTab::General,
+    SettingsTab::Shortcuts,
     SettingsTab::Reader,
     SettingsTab::Extension,
     SettingsTab::Storage,
@@ -168,18 +173,23 @@ mod proxy;
 mod reader;
 mod rows;
 mod shell;
+mod shortcuts;
 mod storage;
 mod style;
 mod video;
 
-pub(crate) use shell::{settings_esc_action, SettingsEscAction};
+pub(crate) use rows::{CONTROL_H, CONTROL_RADIUS};
 pub(crate) use style::SettingsStyle;
 
 #[cfg(test)]
 mod tests {
+    use super::rows::{
+        ControlWidth, CONTROL_FONT_SIZE, CONTROL_H, CONTROL_RADIUS, ROW_MIN_H, SECTION_GAP,
+        SEG_PAD, SEG_RADIUS, SEG_THUMB_H, SEG_THUMB_RADIUS,
+    };
+    use super::shell::{settings_esc_action, SettingsEscAction};
     use super::{
-        proxy_mode_phase, reader_font_phase, settings_esc_action, settings_seg_phases,
-        SettingsEscAction,
+        proxy_mode_phase, reader_font_phase, settings_seg_phases, SettingsTab, SETTINGS_TABS,
     };
     use crate::{AppSpace, ThemePref};
     use fullfold_core::net::ProxyMode;
@@ -214,12 +224,65 @@ mod tests {
     }
 
     #[test]
-    fn settings_escape_layers_language_dropdown_before_dialog() {
+    fn settings_escape_layers_dropdown_and_shortcut_search_before_dialog() {
         assert_eq!(
-            settings_esc_action(true),
+            settings_esc_action(true, false, false),
             SettingsEscAction::CloseLanguageDropdown
         );
-        assert_eq!(settings_esc_action(false), SettingsEscAction::CloseSettings);
+        assert_eq!(
+            settings_esc_action(true, true, true),
+            SettingsEscAction::CloseLanguageDropdown
+        );
+        assert_eq!(
+            settings_esc_action(false, true, true),
+            SettingsEscAction::ClearShortcutQuery
+        );
+        assert_eq!(
+            settings_esc_action(false, true, false),
+            SettingsEscAction::CloseSettings
+        );
+        assert_eq!(
+            settings_esc_action(false, false, true),
+            SettingsEscAction::CloseSettings
+        );
+    }
+
+    #[test]
+    fn control_width_tiers_and_visual_metrics_are_unified() {
+        assert_eq!(ControlWidth::Auto.px_value(), None);
+        assert_eq!(ControlWidth::Compact.px_value(), Some(124.0));
+        assert_eq!(ControlWidth::Medium.px_value(), Some(176.0));
+        assert_eq!(ControlWidth::Wide.px_value(), Some(236.0));
+        assert_eq!(CONTROL_H, 28.0);
+        assert_eq!(CONTROL_RADIUS, 7.0);
+        assert_eq!(CONTROL_FONT_SIZE, 12.5);
+        assert_eq!(SEG_RADIUS, 7.5);
+        assert_eq!(SEG_THUMB_RADIUS, 5.5);
+        assert_eq!(SEG_THUMB_H, 24.0);
+        assert_eq!(SEG_PAD, 2.0);
+        assert_eq!(SEG_THUMB_H + SEG_PAD * 2.0, CONTROL_H);
+        assert_eq!(ROW_MIN_H, 40.0);
+        assert_eq!(SECTION_GAP, 15.0);
+    }
+
+    #[test]
+    fn shortcuts_tab_sits_between_general_and_reader_with_bilingual_labels() {
+        assert_eq!(SETTINGS_TABS[0], SettingsTab::General);
+        assert_eq!(SETTINGS_TABS[1], SettingsTab::Shortcuts);
+        assert_eq!(SETTINGS_TABS[2], SettingsTab::Reader);
+
+        assert_eq!(
+            crate::i18n::translate_for(crate::i18n::Lang::ZhCn, "快捷键"),
+            "快捷键"
+        );
+        assert_eq!(
+            crate::i18n::translate_for(crate::i18n::Lang::En, "快捷键"),
+            "Shortcuts"
+        );
+        assert_eq!(
+            crate::i18n::translate_for(crate::i18n::Lang::En, "全局热键"),
+            "Global hotkeys"
+        );
     }
 
     #[test]

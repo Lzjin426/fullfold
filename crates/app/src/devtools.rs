@@ -175,6 +175,7 @@ fn settings_tab(name: &str) -> Option<crate::ui::settings_modal::SettingsTab> {
     match name.to_ascii_lowercase().as_str() {
         "extension" | "ext" | "browser" | "browsers" => Some(SettingsTab::Extension),
         "general" | "appearance" => Some(SettingsTab::General),
+        "shortcuts" | "shortcut" | "keys" => Some(SettingsTab::Shortcuts),
         "reader" | "reading" => Some(SettingsTab::Reader),
         "connections" | "conn" | "quiet" => Some(SettingsTab::Connections),
         "advanced" | "adv" => Some(SettingsTab::Advanced),
@@ -189,6 +190,7 @@ fn settings_tab_name(tab: crate::ui::settings_modal::SettingsTab) -> &'static st
     match tab {
         SettingsTab::Extension => "extension",
         SettingsTab::General => "general",
+        SettingsTab::Shortcuts => "shortcuts",
         SettingsTab::Reader => "reader",
         SettingsTab::Storage => "storage",
         SettingsTab::Connections => "connections",

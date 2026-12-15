@@ -322,7 +322,6 @@ impl AppView {
             is_video: mode_video,
             welcome: self.welcome.is_some(),
             settings: self.window_controls.settings_tab.is_some(),
-            shortcuts: self.window_controls.shortcuts_open,
             quiet_dialog: self.quiet_integration.quiet_dialog.is_some(),
             dialog: self.modal.dialog.is_some(),
             overlay: self.modal.overlay.is_some(),

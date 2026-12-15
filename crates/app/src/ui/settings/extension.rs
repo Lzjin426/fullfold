@@ -158,8 +158,8 @@ impl AppView {
         if has_browser_note {
             status_rows.push(
                 v_flex()
-                    .px(px(14.))
-                    .py(px(10.))
+                    .px(px(12.))
+                    .py(px(8.))
                     .child(
                         div()
                             .text_size(px(11.5))
@@ -171,8 +171,8 @@ impl AppView {
         if let Some(err) = bridge_error {
             status_rows.push(
                 v_flex()
-                    .px(px(14.))
-                    .py(px(10.))
+                    .px(px(12.))
+                    .py(px(8.))
                     .child(
                         div()
                             .text_size(px(11.5))
@@ -184,8 +184,8 @@ impl AppView {
         if has_hotkey_warn {
             status_rows.push(
                 v_flex()
-                    .px(px(14.))
-                    .py(px(10.))
+                    .px(px(12.))
+                    .py(px(8.))
                     .child(
                         div()
                             .text_size(px(11.5))
@@ -215,8 +215,8 @@ impl AppView {
             let link_color = crate::palette::mix(s.text3, s.text_strong, link_hover);
             status_rows.push(div().child(
                 v_flex()
-                    .px(px(14.))
-                    .py(px(10.))
+                    .px(px(12.))
+                    .py(px(8.))
                     .gap(px(6.))
                     .child(
                         h_flex()
@@ -341,9 +341,9 @@ impl AppView {
                 }))
         };
         let pair_surface = v_flex()
-            .px(px(14.))
-            .py(px(12.))
-            .gap(px(8.))
+            .px(px(12.))
+            .py(px(10.))
+            .gap(px(6.))
             .child(
                 h_flex()
                     .items_center()
@@ -436,7 +436,6 @@ impl AppView {
                     chrome_copy_hover,
                     true,
                 )
-                .text_size(px(11.5))
                 .child(icon_el(IconName::Copy, 11.5, fg))
                 .child("Chrome")
                 .on_hover(cx.listener(|this, h: &bool, _, cx| {
@@ -462,7 +461,6 @@ impl AppView {
                     edge_copy_hover,
                     true,
                 )
-                .text_size(px(11.5))
                 .child(icon_el(IconName::Copy, 11.5, fg))
                 .child("Edge")
                 .on_hover(cx.listener(|this, h: &bool, _, cx| {
@@ -510,8 +508,8 @@ impl AppView {
                 }))
         };
         let steps = v_flex()
-            .px(px(14.))
-            .py(px(10.))
+            .px(px(12.))
+            .py(px(8.))
             .gap(px(3.))
             .text_size(px(11.5))
             .line_height(relative(1.5))
@@ -548,7 +546,7 @@ impl AppView {
         let install_section = section(crate::i18n::t("安装与管理"), &s, install_rows);
 
         v_flex()
-            .gap(px(22.))
+            .gap(px(SECTION_GAP))
             .child(status_section)
             .child(pair_section)
             .child(install_section)
