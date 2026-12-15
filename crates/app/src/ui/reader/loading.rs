@@ -233,6 +233,7 @@ impl AppView {
                 cx,
             ) {
                 self.rebuild_clip_text_view(cx);
+                self.consume_pending_video_jump(&id, cx);
                 cx.notify();
             }
             return;
@@ -428,6 +429,7 @@ impl AppView {
                     cx,
                 ) {
                     app.rebuild_clip_text_view(cx);
+                    app.consume_pending_video_jump(&id, cx);
                 }
                 // 首帧解码完成是「载入态 → 正文」的唯一时机，必须显式唤醒；
                 // 只靠子 TextView 的观察回调会在静止窗口里漏掉这一帧。

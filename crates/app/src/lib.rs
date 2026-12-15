@@ -366,6 +366,7 @@ impl AppView {
                 Msg::VideoEngineRequired { .. } |
                 Msg::VideoDownloadProgress { .. } |
                 Msg::VideoDownloadDone { .. } |
+                Msg::VideoFileDeleted { .. } |
                 Msg::VideoEnginesReport { .. } |
                 Msg::VideoEngineProgress { .. } |
                 Msg::VideoEngineInstalled { .. } |

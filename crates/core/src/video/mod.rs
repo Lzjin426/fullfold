@@ -829,6 +829,130 @@ impl Fullfold {
         let _ = std::fs::remove_dir_all(&workdir);
         result
     }
+
+    /// 删除指定条目的本地视频文件但完整保留封面、正文、高亮与来源链接，返回释放的字节数。
+    pub(crate) fn delete_item_video_file(
+        &self,
+        id: &ItemId,
+        video_id: Option<&str>,
+    ) -> crate::api::Result<u64> {
+        let located = self.locate(id)?;
+        let _guard = self.write_guard()?;
+        let was_dirty = self.mark_dirty()?;
+        let mut item = read_item_json(&located.dir)?;
+        let wanted = video_id.map(str::trim).filter(|s| !s.is_empty());
+
+        let mut removed_rel: Option<String> = None;
+        let mut freed: u64 = 0;
+
+        if !item.videos.is_empty() {
+            let slot_ix = match wanted {
+                Some(vid) => item.videos.iter().position(|v| v.id == vid),
+                None => item
+                    .videos
+                    .iter()
+                    .position(|v| v.file.as_deref().is_some_and(|f| !f.trim().is_empty()))
+                    .or(Some(0)),
+            };
+            let Some(ix) = slot_ix else {
+                let _ = self.finish_mutation(was_dirty);
+                return Err(crate::api::CoreError::NotFound(format!(
+                    "条目 {id} 没有视频 {:?}",
+                    wanted
+                )));
+            };
+            let rel_opt = item.videos[ix].file.take().or_else(|| {
+                (ix == 0 || wanted == Some("v0")).then(|| item.video_file.take()).flatten()
+            });
+            if let Some(rel) = rel_opt {
+                removed_rel = Some(rel.clone());
+                let abs = located.dir.join(&rel);
+                if abs.is_file() {
+                    freed = std::fs::metadata(&abs).map(|m| m.len()).unwrap_or(0);
+                    std::fs::remove_file(&abs)?;
+                }
+                let part = abs.with_extension("mp4.part");
+                let _ = std::fs::remove_file(&part);
+            }
+            item.videos[ix].bytes = 0;
+            // 同步旧单槽兼容指针：若指向刚删掉的文件则切换到其余已下载槽位或置空。
+            if item.video_file.as_deref() == removed_rel.as_deref() || wanted.is_none() {
+                item.video_file = item
+                    .videos
+                    .iter()
+                    .find_map(|v| v.file.as_deref().filter(|f| !f.trim().is_empty()).map(str::to_string));
+            }
+            if item.kind == crate::api::ItemKind::Video {
+                item.bytes = item.videos.iter().map(|v| v.bytes).sum();
+                if item.video_file.is_none() {
+                    item.sha256.clear();
+                }
+            }
+        } else {
+            let rel = item
+                .video_file
+                .take()
+                .unwrap_or_else(|| "files/original.mp4".to_string());
+            let abs = located.dir.join(&rel);
+            if abs.is_file() {
+                freed = std::fs::metadata(&abs).map(|m| m.len()).unwrap_or(0);
+                std::fs::remove_file(&abs)?;
+            }
+            let part = abs.with_extension("mp4.part");
+            let _ = std::fs::remove_file(&part);
+            if item.kind == crate::api::ItemKind::Video {
+                item.bytes = 0;
+                item.sha256.clear();
+            }
+        }
+
+        write_item_json(&located.dir, &item)?;
+        self.db()?.update_fields(&item, located.trashed)?;
+        self.finish_mutation(was_dirty)?;
+        Ok(freed)
+    }
+
+    /// 清理指定条目在中断下载后残留的 `.video-dl/`、`.download.lock` 与 `.part` 临时文件。
+    pub(crate) fn cleanup_item_video_partials(&self, ids: &[ItemId]) -> usize {
+        let mut cleaned = 0usize;
+        for id in ids {
+            let Ok(located) = self.locate(id) else {
+                continue;
+            };
+            let files_dir = located.dir.join("files");
+            cleaned += cleanup_partials_in_files_dir(&files_dir);
+        }
+        cleaned
+    }
+}
+
+/// 清理单个条目 `files/` 目录下的临时下载工作区与 `.part` 残片（纯文件系统操作，可单测）。
+pub fn cleanup_partials_in_files_dir(files_dir: &std::path::Path) -> usize {
+    let mut cleaned = 0usize;
+    let workdir = files_dir.join(".video-dl");
+    if workdir.exists() && std::fs::remove_dir_all(&workdir).is_ok() {
+        cleaned += 1;
+    }
+    let lock = files_dir.join(".download.lock");
+    if lock.is_file() && std::fs::remove_file(&lock).is_ok() {
+        cleaned += 1;
+    }
+    for dir in [files_dir.to_path_buf(), files_dir.join("videos")] {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let is_part = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.ends_with(".part") || n.ends_with(".ytdl"));
+            if is_part && path.is_file() && std::fs::remove_file(&path).is_ok() {
+                cleaned += 1;
+            }
+        }
+    }
+    cleaned
 }
 
 /// 按 `video_id` 下载某个库里的视频（无界面调用入口，供 CLI / 后续 UI 使用）。
@@ -1126,5 +1250,85 @@ mod tests {
         assert_eq!(detect_platform("https://example.com/page"), None);
         assert_eq!(detect_platform("https://eviltwitter.com/x"), None);
         assert_eq!(detect_platform("not a url"), None);
+    }
+
+    #[test]
+    fn delete_video_file_frees_mp4_while_keeping_poster_and_content() {
+        use crate::api::Backend;
+        let dir = tempfile::tempdir().unwrap();
+        let backend = crate::backend::Fullfold::open_named(dir.path(), Some("vid-trim")).unwrap();
+        let saved = backend
+            .save_video_clipping(&super::VideoClippingRequest {
+                page_url: "https://x.com/alice/status/777".to_string(),
+                media_url: None,
+                title: "保留封面测试视频".to_string(),
+                poster: None,
+                platform: Some("x".to_string()),
+                captured_at: None,
+                duration_ms: Some(15_000),
+                expected_bytes: Some(2048),
+                tags: vec!["motion".to_string()],
+                folders: Vec::new(),
+            })
+            .unwrap();
+        let located = backend.locate(&saved.id).unwrap();
+        let files = located.dir.join("files");
+        std::fs::create_dir_all(&files).unwrap();
+        let poster = files.join("cover.jpg");
+        std::fs::write(&poster, b"poster-bytes").unwrap();
+        let mp4 = files.join("original.mp4");
+        let payload = vec![0xABu8; 4096];
+        std::fs::write(&mp4, &payload).unwrap();
+
+        let mut item_json = crate::model::read_item_json(&located.dir).unwrap();
+        item_json.cover = Some("files/cover.jpg".to_string());
+        item_json.video_file = Some("files/original.mp4".to_string());
+        item_json.bytes = payload.len() as u64;
+        crate::model::write_item_json(&located.dir, &item_json).unwrap();
+        backend.db().unwrap().update_fields(&item_json, false).unwrap();
+
+        let freed = backend
+            .delete_item_video_file(&saved.id, None)
+            .expect("删视频留封面应成功");
+        assert_eq!(freed, 4096);
+        assert!(!mp4.exists(), "本地视频本体必须被删除");
+        assert!(poster.is_file(), "封面图必须完整保留");
+
+        let after = backend.item(&saved.id).unwrap();
+        assert_eq!(after.cover.as_deref(), Some("files/cover.jpg"));
+        assert_eq!(after.video_file, None);
+        assert_eq!(after.bytes, 0);
+        assert_eq!(
+            after.source_url.as_deref(),
+            Some("https://x.com/alice/status/777")
+        );
+        assert_eq!(after.tags, vec!["motion".to_string()]);
+        let state = backend.video_state_of(&saved.id).unwrap();
+        assert!(!state.ready);
+    }
+
+    #[test]
+    fn cleanup_partials_removes_workdir_lock_and_part_files_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = dir.path().join("files");
+        let videos = files.join("videos");
+        let work = files.join(".video-dl");
+        std::fs::create_dir_all(&videos).unwrap();
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::write(work.join("dl.mp4.part"), b"partial").unwrap();
+        std::fs::write(files.join(".download.lock"), b"123").unwrap();
+        std::fs::write(files.join("original.mp4.part"), b"partial").unwrap();
+        std::fs::write(videos.join("v1.mp4.part"), b"partial").unwrap();
+        std::fs::write(videos.join("v1.mp4"), b"complete").unwrap();
+        std::fs::write(files.join("cover.jpg"), b"cover").unwrap();
+
+        let removed = super::cleanup_partials_in_files_dir(&files);
+        assert_eq!(removed, 4);
+        assert!(!work.exists());
+        assert!(!files.join(".download.lock").exists());
+        assert!(!files.join("original.mp4.part").exists());
+        assert!(!videos.join("v1.mp4.part").exists());
+        assert!(videos.join("v1.mp4").is_file(), "已完成的视频不能误删");
+        assert!(files.join("cover.jpg").is_file(), "封面不能误删");
     }
 }

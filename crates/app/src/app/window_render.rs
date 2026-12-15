@@ -178,6 +178,9 @@ impl Render for AppView {
         let quiet_repo_picker = self.render_quiet_repo_picker(window, cx);
         let obsidian_picker = self.render_obsidian_picker(window, cx);
         let dialog = self.render_dialog(window, cx);
+        let video_lightbox = self.render_video_lightbox(window, cx);
+        let video_close_guard = self.render_video_close_guard(cx);
+        let video_orb = self.render_video_download_orb(cx);
         let search_panel = self.render_search_panel(window, cx);
         let welcome = self.render_welcome(window, cx);
         let window_controls = self.render_window_controls(window, cx);
@@ -397,6 +400,9 @@ impl Render for AppView {
                 .children(obsidian_picker)
                 .children(welcome)
                 .children(notice_layers)
+                .children(video_orb)
+                .children(video_lightbox)
+                .children(video_close_guard)
                 .children(window_controls);
         }
 
@@ -420,6 +426,9 @@ impl Render for AppView {
             .children(obsidian_picker)
             .children(welcome)
             .children(notice_layers)
+            .children(video_orb)
+            .children(video_lightbox)
+            .children(video_close_guard)
             .children(window_controls)
     }
 }

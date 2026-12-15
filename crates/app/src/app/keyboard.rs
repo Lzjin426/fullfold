@@ -56,6 +56,31 @@ impl AppView {
         let mods = ev.keystroke.modifiers;
         let cmd = mods.control || mods.platform;
 
+        // 0.0 下载中关闭窗口拦截弹窗：Esc / Enter 均安全留在软件继续下载，吞掉其余按键。
+        if self.video.close_guard_open {
+            if matches!(key, "escape" | "enter" | "return") && !ev.is_held {
+                self.dismiss_video_close_guard(cx);
+            }
+            return;
+        }
+
+        // 0.05 视频放大灯箱：Esc / F 退回正文原位续播；播放控制键直接转发到播放器。
+        if self.video.lightbox.is_some() {
+            if !cmd && !mods.alt {
+                match key {
+                    "escape" | "f" | "F" => self.close_video_lightbox(None, cx),
+                    "space" => self.snapshot_webview.eval_video_cmd("toggle"),
+                    "left" => self.snapshot_webview.eval_video_cmd("seek:-5"),
+                    "right" => self.snapshot_webview.eval_video_cmd("seek:+5"),
+                    "up" => self.snapshot_webview.eval_video_cmd("vol:+5"),
+                    "down" => self.snapshot_webview.eval_video_cmd("vol:-5"),
+                    "m" | "M" => self.snapshot_webview.eval_video_cmd("mute"),
+                    _ => {}
+                }
+            }
+            return;
+        }
+
         // 0. Ctrl+K 全局搜索面板：模态吞掉其余按键；shell 的 capture 已先处理导航键，
         // 这里兜底防止漏键触发主界面快捷键。
         if self.navigation.search_panel.is_some() {
@@ -363,6 +388,46 @@ impl AppView {
                     }
                     _ => {}
                 }
+            }
+        }
+
+        // 5.65 正文原位活跃视频播放快捷键（已在全部输入框与模态之后，绝不劫持搜索/批注打字）。
+        if !cmd
+            && !mods.alt
+            && !mods.shift
+            && self.space == AppSpace::Clips
+            && let Some((active_item, active_vid)) = self.video.active_video.clone()
+        {
+            match key {
+                "space" => {
+                    self.snapshot_webview.eval_video_cmd("toggle");
+                    return;
+                }
+                "left" => {
+                    self.snapshot_webview.eval_video_cmd("seek:-5");
+                    return;
+                }
+                "right" => {
+                    self.snapshot_webview.eval_video_cmd("seek:+5");
+                    return;
+                }
+                "up" => {
+                    self.snapshot_webview.eval_video_cmd("vol:+5");
+                    return;
+                }
+                "down" => {
+                    self.snapshot_webview.eval_video_cmd("vol:-5");
+                    return;
+                }
+                "m" | "M" => {
+                    self.snapshot_webview.eval_video_cmd("mute");
+                    return;
+                }
+                "f" | "F" => {
+                    self.open_video_lightbox(active_item, active_vid, None, cx);
+                    return;
+                }
+                _ => {}
             }
         }
 

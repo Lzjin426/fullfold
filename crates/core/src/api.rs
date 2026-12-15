@@ -1226,6 +1226,19 @@ pub trait Backend {
         let _ = id;
         Err(CoreError::Unsupported("当前后端不支持视频".to_string()))
     }
+    /// 删除已下载的本地视频文件但保留封面、正文与来源链接，返回释放字节数。
+    /// `video_id` 为 `None` 或空串时默认删除首条已下载视频（兼容单槽 `v0`）。
+    #[cfg(not(target_family = "wasm"))]
+    fn delete_video_file(&self, id: &ItemId, video_id: Option<&str>) -> Result<u64> {
+        let _ = (id, video_id);
+        Err(CoreError::Unsupported("当前后端不支持视频清理".to_string()))
+    }
+    /// 清理指定条目在中断下载后残留的 `.video-dl/`、`.download.lock` 与 `.part` 临时文件。
+    #[cfg(not(target_family = "wasm"))]
+    fn cleanup_video_partials(&self, ids: &[ItemId]) -> usize {
+        let _ = ids;
+        0
+    }
     /// 读取文章正文路径与纯文本。
     fn article(&self, id: &ItemId) -> Result<ArticleDoc>;
     /// 导出 Quiet DocxXML 与资源清单。

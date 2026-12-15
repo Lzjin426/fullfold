@@ -378,6 +378,158 @@ impl AppView {
                     menu.push(remove_item, menu_metrics::ROW_H);
                 }
             }
+            ContextMenuKind::InlineVideo {
+                item_id,
+                video_id,
+                is_first_video: _,
+                ready,
+                file_path,
+                source_url,
+                bytes,
+            } => {
+                menu.block();
+                if ready {
+                    if let Some(path) = file_path.clone() {
+                        let key = "ctx:iv:reveal";
+                        let reveal = menu_item(
+                            key,
+                            IconName::FolderOpen,
+                            crate::i18n::t("定位本地视频文件"),
+                            None,
+                            false,
+                            &p,
+                            self.hover_value(key),
+                            cx,
+                        )
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.navigation.context_menu = None;
+                            this.bg.send(Job::RevealPath { path: path.clone() });
+                            cx.notify();
+                        }));
+                        menu.push(reveal, menu_metrics::ROW_H);
+
+                        let key = "ctx:iv:sys";
+                        let open_path = file_path.clone().unwrap();
+                        let sys = menu_item(
+                            key,
+                            IconName::Video,
+                            crate::i18n::t("用系统播放器打开"),
+                            None,
+                            false,
+                            &p,
+                            self.hover_value(key),
+                            cx,
+                        )
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.navigation.context_menu = None;
+                            this.bg.send(Job::OpenPath(open_path.clone()));
+                            cx.notify();
+                        }));
+                        menu.push(sys, menu_metrics::ROW_H);
+                    }
+
+                    let (rid, rvid) = (item_id.clone(), video_id.clone());
+                    let key = "ctx:iv:redl";
+                    let redl = menu_item(
+                        key,
+                        IconName::Download,
+                        crate::i18n::t("重新下载高清原片"),
+                        None,
+                        false,
+                        &p,
+                        self.hover_value(key),
+                        cx,
+                    )
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.navigation.context_menu = None;
+                        this.start_video_download_at(
+                            rid.clone(),
+                            Some(rvid.clone()),
+                            true,
+                            false,
+                            cx,
+                        );
+                    }));
+                    menu.push(redl, menu_metrics::ROW_H);
+                } else {
+                    let (did, dvid) = (item_id.clone(), video_id.clone());
+                    let key = "ctx:iv:dl";
+                    let dl = menu_item(
+                        key,
+                        IconName::Download,
+                        crate::i18n::t("下载到本地"),
+                        None,
+                        false,
+                        &p,
+                        self.hover_value(key),
+                        cx,
+                    )
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.navigation.context_menu = None;
+                        this.start_video_download_at(
+                            did.clone(),
+                            Some(dvid.clone()),
+                            false,
+                            true,
+                            cx,
+                        );
+                    }));
+                    menu.push(dl, menu_metrics::ROW_H);
+                }
+
+                if let Some(url) = source_url {
+                    let key = "ctx:iv:copy";
+                    let copy = menu_item(
+                        key,
+                        IconName::Link,
+                        crate::i18n::t("复制原视频链接"),
+                        None,
+                        false,
+                        &p,
+                        self.hover_value(key),
+                        cx,
+                    )
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.navigation.context_menu = None;
+                        cx.write_to_clipboard(ClipboardItem::new_string(url.clone()));
+                        this.show_notice(crate::i18n::t("已复制原视频链接").into());
+                        cx.notify();
+                    }));
+                    menu.push(copy, menu_metrics::ROW_H);
+                }
+
+                if ready {
+                    menu.block();
+                    let label = if bytes > 0 {
+                        crate::i18n::tf(
+                            "删除本地视频仅留封面（{}）",
+                            &[("0", crate::video_intake::bytes_label(bytes))],
+                        )
+                    } else {
+                        crate::i18n::t("删除本地视频（仅保留封面）").to_string()
+                    };
+                    let key = "ctx:iv:trim";
+                    let trim = menu_item(
+                        key,
+                        IconName::Trash,
+                        label,
+                        None,
+                        true,
+                        &p,
+                        self.hover_value(key),
+                        cx,
+                    )
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.navigation.context_menu = None;
+                        this.delete_local_video_keep_poster(
+                            item_id.clone(),
+                            Some(video_id.clone()),
+                            cx,
+                        );
+                    }));
+                    menu.push(trim, menu_metrics::ROW_H);
+                }
+            }
         }
 
         let est_h = menu.est_height();

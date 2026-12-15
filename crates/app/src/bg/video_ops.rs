@@ -394,6 +394,24 @@ impl Worker {
             Job::OpenItemFromBridge { id } => {
                 let _ = self.tx.send(Msg::BridgeOpenItem { id });
             }
+            Job::DeleteVideoFile { id, video_id } => {
+                let result = match &self.backend {
+                    Some(b) => b
+                        .delete_video_file(&id, video_id.as_deref())
+                        .map_err(err),
+                    None => Err(crate::i18n::t("尚未打开图库").into()),
+                };
+                let _ = self.tx.send(Msg::VideoFileDeleted {
+                    id,
+                    video_id,
+                    result,
+                });
+            }
+            Job::CleanupVideoPartials(ids) => {
+                if let Some(b) = &self.backend {
+                    let _ = b.cleanup_video_partials(&ids);
+                }
+            }
             Job::BridgePairRequest { request } => {
                 let _ = self.tx.send(Msg::BridgePairRequest { request });
             }

@@ -46,6 +46,21 @@ pub(crate) struct VideoState {
     pub video_rect_probe: Rc<Cell<VideoViewportProbe>>,
     /// 阅读正文滚动容器的最新几何探针。
     pub scroll_rect_probe: Rc<Cell<ScrollViewportProbe>>,
+    /// 右下角 38px 磨砂安静进度小球 & 跨页完成轻提示状态机。
+    pub orb: crate::ui::video::DownloadOrbState,
+    /// 下载中关闭窗口温和拦截弹窗开关与快照计数。
+    pub close_guard_open: bool,
+    pub close_guard_count: usize,
+    /// 用户在拦截弹窗中明确点「中断并退出」后置 true，放行本次关窗。
+    pub allow_close_with_downloads: bool,
+    /// 居中高清视频放大灯箱（开启时 WebView 脱离正文滚动区，贴合灯箱居中矩形）。
+    pub lightbox: Option<VideoKey>,
+    /// 独立置顶悬浮小窗（PiP）句柄；开启时与正文内联播放器严格互斥。
+    pub pip: Option<crate::platform::video_pip::PipHandle>,
+    /// 播放期由 `<video>` `loadedmetadata` 实测回报的真实像素宽高（用于缺尺寸元数据零黑边贴合）。
+    pub probed_dims: HashMap<VideoKey, (u32, u32)>,
+    /// 跨页点「直达播放」或悬浮窗点「回原文」等待正文加载完成后自动激活的目标 `(item_id, video_id, autoplay)`。
+    pub pending_jump_play: Option<(ItemId, String, bool)>,
 }
 
 impl Default for VideoState {
@@ -70,6 +85,14 @@ impl Default for VideoState {
             paint_gen: 0,
             video_rect_probe: Rc::new(Cell::new(VideoViewportProbe::default())),
             scroll_rect_probe: Rc::new(Cell::new(ScrollViewportProbe::default())),
+            orb: crate::ui::video::DownloadOrbState::default(),
+            close_guard_open: false,
+            close_guard_count: 0,
+            allow_close_with_downloads: false,
+            lightbox: None,
+            pip: None,
+            probed_dims: HashMap::new(),
+            pending_jump_play: None,
         }
     }
 }
@@ -83,6 +106,66 @@ impl VideoState {
         self.resume_sec.clear();
         self.downloads.clear();
         self.failures.clear();
+        self.orb.clear();
+        self.close_guard_open = false;
+        self.close_guard_count = 0;
+        self.allow_close_with_downloads = false;
+        self.lightbox = None;
+        self.pip = None;
+        self.probed_dims.clear();
+        self.pending_jump_play = None;
+    }
+
+    /// 是否有活跃的视频下载任务（主窗口关窗拦截与小球显隐共用）。
+    pub(crate) fn has_active_downloads(&self) -> bool {
+        !self.downloads.is_empty() || self.orb.active_count() > 0
+    }
+
+    /// 活跃视频下载数量。
+    pub(crate) fn active_download_count(&self) -> usize {
+        self.downloads.len().max(self.orb.active_count())
+    }
+
+    /// 强制中止全部在飞视频下载，返回涉及的条目 ID（供后台清理 `.video-dl` 与 `.part` 残片）。
+    pub(crate) fn cancel_all_active_downloads(&mut self) -> Vec<ItemId> {
+        self.pending_download = None;
+        let mut ids: Vec<ItemId> = Vec::new();
+        for ((id, _), dl) in self.downloads.iter_mut() {
+            dl.cancel
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+            dl.cancelling = true;
+            dl.auto_play = false;
+            if !ids.contains(id) {
+                ids.push(id.clone());
+            }
+        }
+        for task in &self.orb.tasks {
+            if task.is_active() && !ids.contains(&task.item_id) {
+                ids.push(task.item_id.clone());
+            }
+        }
+        self.downloads.clear();
+        ids
+    }
+
+    /// 按显式 `(item_id, video_id)` 写入续播秒数（独立悬浮窗与灯箱回传使用）。
+    pub(crate) fn record_progress_for(&mut self, item_id: &str, video_id: &str, sec: f64) {
+        if !sec.is_finite() || sec < 0.0 {
+            return;
+        }
+        let key = (item_id.to_string(), video_id.to_string());
+        if sec <= 0.05 {
+            self.resume_sec.remove(&key);
+        } else {
+            self.resume_sec.insert(key, sec);
+        }
+    }
+
+    /// 判断指定视频当前是否在独立悬浮小窗中播放。
+    pub(crate) fn is_in_pip(&self, item_id: &str, video_id: &str) -> bool {
+        self.pip
+            .as_ref()
+            .is_some_and(|p| p.item_id == item_id && p.video_id == video_id)
     }
 
     /// 激活单例原位播放：自动替换上一条活跃视频，并快照其续播秒数。
@@ -281,6 +364,7 @@ impl VideoState {
         {
             self.deactivate_video();
         }
+        self.orb.remove_items(ids, web_time::Instant::now());
         for ((id, _), dl) in self.downloads.iter_mut() {
             if ids.contains(id) {
                 dl.cancel

@@ -143,6 +143,7 @@ fn set_child_round_region(hwnd: isize, radius: Option<u32>) -> Result<(), String
 pub(super) fn create(
     raw: raw_window_handle::RawWindowHandle,
     mount: SnapshotMount,
+    video_options: std::sync::Arc<std::sync::RwLock<super::video_player::VideoPlayerOptions>>,
     url: &str,
     origin: (f64, f64),
     size: (f64, f64),
@@ -163,6 +164,7 @@ pub(super) fn create(
         raw,
         data_dir,
         mount,
+        video_options,
         url,
         wry_rect(origin, size, scale),
         visible,

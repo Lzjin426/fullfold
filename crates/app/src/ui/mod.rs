@@ -31,4 +31,5 @@ pub mod shortcuts;
 pub mod sidebar;
 pub mod toolbar;
 mod tooltip;
+pub mod video;
 pub mod widgets;

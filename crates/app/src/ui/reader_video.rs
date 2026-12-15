@@ -139,7 +139,8 @@ pub(crate) fn legacy_video_prefix(item: &Item, markdown: &str) -> String {
     out
 }
 
-/// 计算原位视频块固定高度（防跳动 + 竖屏视频装进一屏）。
+/// 计算原位视频块固定高度（防跳动 + 竖屏视频装进一屏 + 全比例零黑边）。
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn video_block_height(
     width: u32,
     height: u32,
@@ -147,17 +148,7 @@ pub(crate) fn video_block_height(
     viewport_h: f32,
     scroll_h: Option<f32>,
 ) -> f32 {
-    let max_w = content_w.max(160.0);
-    let mut max_h = (viewport_h - 140.0).clamp(240.0, 560.0);
-    if let Some(sh) = scroll_h.filter(|v| v.is_finite() && *v > 220.0) {
-        max_h = max_h.min((sh - 24.0).max(200.0));
-    }
-    let (w, h) = if width > 0 && height > 0 {
-        (width as f32, height as f32)
-    } else {
-        (16.0, 9.0)
-    };
-    (max_w * h / w).round().clamp(180.0, max_h)
+    crate::ui::video::inline_video_box(width, height, content_w, viewport_h, scroll_h).1
 }
 
 /// 解析视频专属本地封面（绝不串用文章配图 `item.cover`；旧单槽 `v0` 由 `effective_videos()` 自带 `poster`）。
@@ -279,7 +270,10 @@ struct LiveVideoSnapshot {
     play_error: Option<String>,
     is_first_video: bool,
     is_active: bool,
+    in_pip: bool,
+    block_w: f32,
     block_h: f32,
+    ratio_tag: &'static str,
     webview_state: SnapshotState,
     video_probe: std::rc::Rc<std::cell::Cell<VideoViewportProbe>>,
     paint_gen: u64,
@@ -361,22 +355,38 @@ impl MarkdownPlugin for VideoBlockPlugin {
                 .video
                 .inline_play_error_for(&item_id, &video.id)
                 .map(str::to_string);
-            let is_active = app
-                .video
-                .active_video
-                .as_ref()
-                .is_some_and(|(aid, vid)| aid == &item_id && vid == &video.id);
+            let is_active = app.video.lightbox.is_none()
+                && app
+                    .video
+                    .active_video
+                    .as_ref()
+                    .is_some_and(|(aid, vid)| aid == &item_id && vid == &video.id);
+            let in_pip = app.video.is_in_pip(&item_id, &video.id);
             let scroll_h = {
                 let s = app.video.scroll_rect_probe.get();
                 (s.size.1 > 220.0).then_some(s.size.1)
             };
-            let block_h = video_block_height(
-                video.width,
-                video.height,
+            let (mut eff_w, mut eff_h) = app
+                .video
+                .probed_dims
+                .get(&(item_id.clone(), video.id.clone()))
+                .copied()
+                .unwrap_or((video.width, video.height));
+            if (eff_w == 0 || eff_h == 0)
+                && let Some(p_path) = poster_path.as_deref()
+                && let Some((pw, ph)) = crate::ui::video::probe_poster_dimensions(p_path)
+            {
+                eff_w = pw;
+                eff_h = ph;
+            }
+            let (block_w, block_h) = crate::ui::video::inline_video_box(
+                eff_w,
+                eff_h,
                 self.content_w,
                 app.viewport_h,
                 scroll_h,
             );
+            let ratio_tag = crate::ui::video::aspect_label(eff_w, eff_h);
             LiveVideoSnapshot {
                 palette: app.palette,
                 item_id,
@@ -389,7 +399,10 @@ impl MarkdownPlugin for VideoBlockPlugin {
                 play_error,
                 is_first_video,
                 is_active,
+                in_pip,
+                block_w,
                 block_h,
+                ratio_tag,
                 webview_state: app.snapshot_webview.state(),
                 video_probe: app.video.video_rect_probe.clone(),
                 paint_gen: app.video.paint_gen,
@@ -410,16 +423,32 @@ fn render_video_block(
     let ready = snap.ready_file.is_some();
     let badge = video_duration_badge(&snap.video);
 
-    // 全平台干脆直角（零圆角、零原生圆角裁切），不干扰正文普通插图。
+    // 全比例严格贴合容器（零黑边：16:9 / 21:9 贴满列宽，9:16 竖屏限高居中），全平台干脆直角。
+    let (weak_rclick, rcid, rcvid, rc_first) =
+        (weak.clone(), item_id.clone(), vid.clone(), snap.is_first_video);
     let mut stage = div()
         .id(ElementId::Name(format!("rv:stage:{item_id}:{vid}").into()))
-        .w_full()
+        .w(px(snap.block_w))
+        .max_w_full()
         .h(px(snap.block_h))
         .relative()
-        .bg(rgb(0x0B0B0C))
+        .bg(rgb(0x0E1014))
         .border_1()
         .border_color(p.card_border)
-        .overflow_hidden();
+        .overflow_hidden()
+        .on_mouse_down(MouseButton::Right, move |ev: &MouseDownEvent, _, cx| {
+            cx.stop_propagation();
+            let pos = ev.position;
+            let _ = weak_rclick.update(cx, |app, cx| {
+                app.open_inline_video_context_menu(
+                    rcid.clone(),
+                    rcvid.clone(),
+                    rc_first,
+                    pos,
+                    cx,
+                );
+            });
+        });
 
     // 底层：该视频专属高清封面；无封面时用纯深色底（绝对定位且不画居中摄像机图标，避免与播放圆圈重叠或挤飞探针）。
     if let Some(poster) = snap.poster_path.clone() {
@@ -434,7 +463,13 @@ fn render_video_block(
         stage = stage.child(div().absolute().inset_0().size_full().bg(rgb(0x14161B)));
     }
 
-    if snap.is_active && ready && crate::snapshot_webview::video_webview_supported() {
+    if snap.in_pip {
+        stage = stage.child(crate::ui::video::inline_chrome::pip_hold_overlay(
+            &item_id,
+            &vid,
+            weak.clone(),
+        ));
+    } else if snap.is_active && ready && crate::snapshot_webview::video_webview_supported() {
         // 播放态：绝对定位 canvas 探针每帧上报活跃视频矩形 + 帧号，宿主原位对齐原生 WebView。
         let probe_sink = snap.video_probe;
         let paint_gen = snap.paint_gen;
@@ -569,15 +604,7 @@ fn render_video_block(
                 let _ = weak_act.update(cx, |app, cx| {
                     if ready {
                         if crate::snapshot_webview::video_webview_supported() {
-                            if let Some(clip) = &mut app.clip_reader {
-                                clip.pending_sel = None;
-                                clip.sel_popover_pos = None;
-                                clip.toc_pinned = false;
-                                clip.toc_hovered = false;
-                            }
-                            app.video.activate_video(aid.clone(), avid.clone());
-                            app.notify_reader_text_view(cx);
-                            cx.notify();
+                            app.activate_inline_video(aid.clone(), avid.clone(), cx);
                         } else if let Some(path) = ready_file_for_fallback.clone() {
                             app.bg.send(Job::OpenPath(path));
                             cx.notify();
@@ -597,60 +624,23 @@ fn render_video_block(
         }
     }
 
-    let mut wrapper = v_flex().w_full().my(px(6.)).gap(px(6.)).child(stage);
+    let mut wrapper = v_flex().w_full().my(px(6.)).gap(px(6.)).items_center().child(stage);
 
-    // 已下载时在视频下方提供轻量控制行（位于原生 WebView 矩形之外，不穿透、不抢戏）。
+    // 已下载时在视频下方提供轻量控制行（浮窗 / 放大 / 菜单，位于原生 WebView 矩形之外，不穿透、不抢戏）。
     if let Some(file_path) = snap.ready_file {
-        let meta = if snap.video.bytes > 0 {
-            crate::i18n::tf("已下载 · {}", &[("0", format!("{}", crate::video_intake::bytes_label(snap.video.bytes)))])
-        } else {
-            crate::i18n::t("已下载，可离线播放").to_string()
-        };
-        let mut bar = h_flex()
-            .w_full()
-            .items_center()
-            .justify_between()
-            .text_size(px(11.5))
-            .text_color(p.text_tertiary)
-            .child(div().child(meta));
-        let mut actions = h_flex().items_center().gap(px(10.));
-        if snap.is_active {
-            let weak_close = weak.clone();
-            actions = actions.child(
-                div()
-                    .id(ElementId::Name(format!("rv:stop:{item_id}:{vid}").into()))
-                    .cursor_pointer()
-                    .hover(|s| s.text_color(p.text))
-                    .child(crate::i18n::t("收起播放器"))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(move |_, _, cx| {
-                        let _ = weak_close.update(cx, |app, cx| {
-                            app.video.deactivate_video();
-                            app.notify_reader_text_view(cx);
-                            cx.notify();
-                        });
-                    }),
-            );
-        }
-        let weak_sys = weak.clone();
-        actions = actions.child(
-            div()
-                .id(ElementId::Name(format!("rv:sys:{item_id}:{vid}").into()))
-                .cursor_pointer()
-                .hover(|s| s.text_color(p.accent))
-                .child(crate::i18n::t("用系统播放器打开"))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(move |_, _, cx| {
-                    let _ = weak_sys.update(cx, |app, cx| {
-                        app.bg.send(Job::OpenPath(file_path.clone()));
-                        cx.notify();
-                    });
-                }),
-        );
-        bar = bar.child(actions);
-        wrapper = wrapper.child(bar);
+        wrapper = wrapper.child(crate::ui::video::inline_chrome::render_ready_bar(
+            p,
+            &item_id,
+            &vid,
+            snap.is_first_video,
+            snap.video.bytes,
+            snap.ratio_tag,
+            snap.is_active,
+            snap.in_pip,
+            snap.block_w,
+            file_path,
+            weak.clone(),
+        ));
     }
 
     // 失败提示留在视频块下方并附带一键重试。

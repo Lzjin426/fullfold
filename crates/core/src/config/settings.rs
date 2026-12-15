@@ -161,6 +161,12 @@ pub struct AppSettings {
     pub proxy_mode: String,
     /// 手动代理地址（如 `http://127.0.0.1:7890`）；`manual` 模式使用。
     pub proxy_url: String,
+    /// 视频播放器记忆音量（0..=100，默认 75）。
+    pub video_volume: u8,
+    /// 视频播放器记忆静音状态（默认关闭）。
+    pub video_muted: bool,
+    /// 视频播放器记忆倍速（百分比整数：75 / 100 / 125 / 150 / 200，默认 100）。
+    pub video_playback_rate_x100: u16,
 }
 
 impl Default for AppSettings {
@@ -205,6 +211,9 @@ impl Default for AppSettings {
             extension_prompted: None,
             proxy_mode: "system".to_string(),
             proxy_url: String::new(),
+            video_volume: 75,
+            video_muted: false,
+            video_playback_rate_x100: 100,
         }
     }
 }
@@ -286,12 +295,31 @@ impl AppSettings {
         if self.proxy_mode != "manual" {
             self.proxy_url = String::new();
         }
+        self.video_volume = self.video_volume.min(100);
+        self.video_playback_rate_x100 = normalize_video_playback_rate(self.video_playback_rate_x100);
     }
 
     /// 当前设置对应的网络代理配置（进程启动与保存设置后注入 `net`）。
     pub fn proxy_config(&self) -> crate::net::ProxyConfig {
         crate::net::ProxyConfig::from_settings(&self.proxy_mode, &self.proxy_url)
     }
+}
+
+/// 支持的视频播放倍速挡位（×100 整数：0.75x / 1.0x / 1.25x / 1.5x / 2.0x）。
+pub const VIDEO_PLAYBACK_RATES_X100: [u16; 5] = [75, 100, 125, 150, 200];
+
+/// 将任意倍速值归一化到最近的合法挡位（0 或非法值回退 100 = 1.0x）。
+pub fn normalize_video_playback_rate(rate_x100: u16) -> u16 {
+    if rate_x100 == 0 {
+        return 100;
+    }
+    if VIDEO_PLAYBACK_RATES_X100.contains(&rate_x100) {
+        return rate_x100;
+    }
+    VIDEO_PLAYBACK_RATES_X100
+        .into_iter()
+        .min_by_key(|cand| cand.abs_diff(rate_x100))
+        .unwrap_or(100)
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -360,6 +388,9 @@ mod io_impl {
         extension_prompted: Option<String>,
         proxy_mode: String,
         proxy_url: String,
+        video_volume: u8,
+        video_muted: bool,
+        video_playback_rate_x100: u16,
     }
 
     impl Default for RawAppSettings {
@@ -406,6 +437,9 @@ mod io_impl {
                 extension_prompted: d.extension_prompted,
                 proxy_mode: d.proxy_mode,
                 proxy_url: d.proxy_url,
+                video_volume: d.video_volume,
+                video_muted: d.video_muted,
+                video_playback_rate_x100: d.video_playback_rate_x100,
             }
         }
     }
@@ -504,6 +538,11 @@ mod io_impl {
         s.extension_prompted = get_str("extension_prompted");
         if let Some(v) = get_str("proxy_mode") { s.proxy_mode = v; }
         if let Some(v) = get_str("proxy_url") { s.proxy_url = v; }
+        if let Some(v) = get_u32("video_volume") { s.video_volume = v.min(100) as u8; }
+        if let Some(v) = get_bool("video_muted") { s.video_muted = v; }
+        if let Some(v) = get_u32("video_playback_rate_x100") {
+            s.video_playback_rate_x100 = v.min(u16::MAX as u32) as u16;
+        }
         s.normalize();
         s
     }
@@ -566,6 +605,9 @@ mod io_impl {
                 extension_prompted: raw.extension_prompted,
                 proxy_mode: raw.proxy_mode,
                 proxy_url: raw.proxy_url,
+                video_volume: raw.video_volume,
+                video_muted: raw.video_muted,
+                video_playback_rate_x100: raw.video_playback_rate_x100,
             };
             s.normalize();
             return s;
@@ -788,5 +830,40 @@ mod tests {
         let s = parse_settings_json(bogus);
         assert_eq!(s.proxy_mode, "system");
         assert_eq!(s.proxy_url, "");
+    }
+
+    #[test]
+    fn video_playback_prefs_persist_and_normalize_safely() {
+        let old = parse_settings_json(r#"{"theme":"light"}"#);
+        assert_eq!(old.video_volume, 75);
+        assert!(!old.video_muted);
+        assert_eq!(old.video_playback_rate_x100, 100);
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        let mut custom = AppSettings::default();
+        custom.video_volume = 42;
+        custom.video_muted = true;
+        custom.video_playback_rate_x100 = 150;
+        save_to(&file, &custom).unwrap();
+        let loaded = load_from(&file);
+        assert_eq!(loaded.video_volume, 42);
+        assert!(loaded.video_muted);
+        assert_eq!(loaded.video_playback_rate_x100, 150);
+
+        // 越界与非法值自动钳制/就近归档；字段损坏走宽容路径。
+        let clamped = parse_settings_json(
+            r#"{"video_volume":250,"video_muted":true,"video_playback_rate_x100":140}"#,
+        );
+        assert_eq!(clamped.video_volume, 100);
+        assert!(clamped.video_muted);
+        assert_eq!(clamped.video_playback_rate_x100, 150);
+
+        let lenient = parse_settings_json(
+            r#"{"cli_enabled":"bad","video_volume":60,"video_muted":true,"video_playback_rate_x100":125}"#,
+        );
+        assert_eq!(lenient.video_volume, 60);
+        assert!(lenient.video_muted);
+        assert_eq!(lenient.video_playback_rate_x100, 125);
     }
 }

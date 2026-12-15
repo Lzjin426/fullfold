@@ -420,14 +420,22 @@ impl AppView {
         {
             let entity = cx.weak_entity();
             window.on_window_should_close(cx, move |window, cx| {
+                let mut should_close = true;
                 let saved = saved_window_bounds(window);
-                let _ = entity.update(cx, |this, _| {
+                let _ = entity.update(cx, |this, cx| {
+                    if this.video.has_active_downloads() && !this.video.allow_close_with_downloads {
+                        this.open_video_close_guard(cx);
+                        should_close = false;
+                        return;
+                    }
                     this.window_controls.bounds_pending = None;
                     if let Some(saved) = saved {
                         this.persist_window_bounds(saved);
                     }
+                    #[cfg(not(target_family = "wasm"))]
+                    this.close_video_pip_window(cx);
                 });
-                true
+                should_close
             });
         }
         #[cfg(not(target_family = "wasm"))]
@@ -506,7 +514,7 @@ impl AppView {
         // 内嵌快照里的正文图片点击：同样常驻等待，收到即尝试打开单图灯箱。
         // 解析/越权/动图闸门全部在 UI 线程完成，IPC 线程只负责转发原始消息。
         let snapshot_previews = app.snapshot_webview.image_previews();
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             while let Ok(message) = snapshot_previews.recv().await {
                 // 快照页滚动百分比：记下来供切回纯净阅读时接力位置。
                 if let Some(f) = crate::snapshot_webview::parse_scroll_message(&message) {
@@ -515,13 +523,16 @@ impl AppView {
                     });
                     continue;
                 }
-                // 视频播放页进度回报：缓存续播秒数，滚出卸载后再次点击无缝续播。
-                if let Some((video_id, sec)) =
-                    crate::snapshot_webview::parse_video_progress_message(&message)
+                // 视频播放页全部 IPC（进度 / 实测尺寸 / 音量倍速记忆 / 灯箱 / 浮窗 / 右键菜单）。
+                if let Some(event) =
+                    crate::snapshot_webview::parse_video_ipc_message(&message)
                 {
-                    let _ = this.update(cx, |this, _cx| {
-                        this.video.record_progress(&video_id, sec);
+                    let alive = this.update_in(cx, |this, window, cx| {
+                        this.handle_video_ipc_event(event, window, cx);
                     });
+                    if alive.is_err() {
+                        break;
+                    }
                     continue;
                 }
                 let Some(src) =

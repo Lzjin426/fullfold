@@ -57,6 +57,10 @@ impl AppView {
         if self.notices.tick(now) {
             active = true;
         }
+        // 右下角 38px 视频下载小球（离开防抖 / 全部完成 3.2s 淡出 / 跨页轻提示倒计时）。
+        if self.video.orb.tick(now) {
+            active = true;
+        }
 
         // 搜索输入去抖（~160ms）：连续击键只在停顿时发一次查询。
         if let Some(at) = self.navigation.search_debounce_at {

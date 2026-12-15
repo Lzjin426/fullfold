@@ -61,6 +61,7 @@ pub(crate) fn web_silent_job(job: &Job) -> bool {
             | Job::QuietThumb { .. }
             | Job::QuietApplyRemote { .. }
             | Job::QuietPushNotes { .. }
+            | Job::CleanupVideoPartials(_)
     ) {
         return true;
     }
@@ -244,6 +245,10 @@ impl Worker {
             job @ Job::VideoBridgeIntake { .. } => self.run_video_ops(job),
             #[cfg(not(target_family = "wasm"))]
             job @ Job::VideoDownload { .. } => self.run_video_ops(job),
+            #[cfg(not(target_family = "wasm"))]
+            job @ Job::DeleteVideoFile { .. } => self.run_video_ops(job),
+            #[cfg(not(target_family = "wasm"))]
+            job @ Job::CleanupVideoPartials(_) => self.run_video_ops(job),
             #[cfg(not(target_family = "wasm"))]
             job @ Job::VideoEnginesStatus => self.run_video_ops(job),
             #[cfg(not(target_family = "wasm"))]

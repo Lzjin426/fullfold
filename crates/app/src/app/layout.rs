@@ -323,7 +323,7 @@ impl AppView {
             welcome: self.welcome.is_some(),
             settings: self.window_controls.settings_tab.is_some(),
             quiet_dialog: self.quiet_integration.quiet_dialog.is_some(),
-            dialog: self.modal.dialog.is_some(),
+            dialog: self.modal.dialog.is_some() || self.video.close_guard_open,
             overlay: self.modal.overlay.is_some(),
             reader: self.reader.is_some(),
             drag: self.interaction.drag_count > 0,
@@ -413,6 +413,7 @@ impl AppView {
         let mut video_page = None;
         let mut active_bounds: Option<(f32, f32, f32, f32, f32)> = None;
         let mut video_waiting_paint = false;
+        let in_lightbox = self.video.lightbox.is_some();
         if let Some((active_item_id, active_vid)) = self.video.active_video.clone() {
             let still_same_item = self.space == AppSpace::Clips
                 && !mode_snapshot
@@ -422,17 +423,29 @@ impl AppView {
                 || !crate::snapshot_webview::video_webview_supported()
             {
                 self.video.deactivate_video();
+                self.video.lightbox = None;
                 self.notify_reader_text_view(cx);
                 cx.notify();
             } else {
                 let v_probe = self.video.video_rect_probe.get();
                 let s_probe = self.video.scroll_rect_probe.get();
-                match crate::snapshot_webview::evaluate_inline_video_guard(
-                    v_probe,
-                    s_probe,
-                    self.video.active_video_activated_gen,
-                    self.video.paint_gen,
-                ) {
+                let guard = if in_lightbox {
+                    if v_probe.paint_gen <= self.video.active_video_activated_gen {
+                        crate::snapshot_webview::InlineVideoGuard::WaitingFirstPaint
+                    } else if v_probe.size.0 >= 2.0 && v_probe.size.1 >= 2.0 {
+                        crate::snapshot_webview::InlineVideoGuard::Visible
+                    } else {
+                        crate::snapshot_webview::InlineVideoGuard::WaitingFirstPaint
+                    }
+                } else {
+                    crate::snapshot_webview::evaluate_inline_video_guard(
+                        v_probe,
+                        s_probe,
+                        self.video.active_video_activated_gen,
+                        self.video.paint_gen,
+                    )
+                };
+                match guard {
                     crate::snapshot_webview::InlineVideoGuard::UnloadOutOfBounds => {
                         if self.video.active_video_autoscroll_pending
                             && let Some(dy) =
@@ -555,6 +568,13 @@ impl AppView {
             (canvas.g * 255.0).round() as u8,
             (canvas.b * 255.0).round() as u8,
         ));
+        let player_mode = if in_lightbox {
+            crate::snapshot_webview::VideoPlayerMode::Lightbox
+        } else {
+            crate::snapshot_webview::VideoPlayerMode::Inline
+        };
+        self.snapshot_webview
+            .set_video_options(self.video_player_options(player_mode));
         let actions = self.snapshot_webview.sync(&frame);
         if let Some(job) = actions.create {
             let generation = job.generation;

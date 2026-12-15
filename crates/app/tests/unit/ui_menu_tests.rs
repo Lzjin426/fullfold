@@ -36,6 +36,7 @@ fn labels(plan: &[Vec<MenuEntry>]) -> Vec<String> {
             MenuEntry::EmptyTrash => "清空回收站…".into(),
             MenuEntry::DownloadVideo => "下载视频".into(),
             MenuEntry::OpenSystemPlayer => "用系统播放器打开".into(),
+            MenuEntry::TrimVideoFile => "删除本地视频（仅保留封面）".into(),
         })
         .collect()
 }
