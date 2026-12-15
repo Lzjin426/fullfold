@@ -1,8 +1,10 @@
 //! 软件更新（检查 + 应用内下载 + SHA-256 校验 + 静默安装）。
 //!
 //! 流程：
-//! 1. 通过 GitHub Releases API（`FULLFOLD_UPDATE_API` 可覆盖，便于本地 mock 服务器实测）
-//!    读取最新 release 的版本号、平台安装包与 `SHA256SUMS.txt`；
+//! 1. 默认优先请求自有域名边缘中转 `https://api.fullfold.xyz/v1/latest.json`
+//!    （附带轻量版本/系统/架构请求头，不含任何用户隐私或 install_id），失败、超时、
+//!    非 2xx 或返回非法 JSON 时自动静默回退 GitHub Releases API；`FULLFOLD_UPDATE_API`
+//!    / `FULLFOLD_UPDATE_RELAY` 与 `FULLFOLD_UPDATE_FALLBACK` 可覆盖地址便于本地 mock 实测；
 //! 2. 语义化版本比较，只有严格更新才提示；
 //! 3. 后台把安装包下载到临时缓存目录（可取消，胶囊上显示细进度），按 `SHA256SUMS.txt`
 //!    核对 SHA-256；校验失败会删除损坏文件并报告原因；
@@ -26,10 +28,16 @@ use web_time::{Instant, SystemTime, UNIX_EPOCH};
 #[cfg(not(target_family = "wasm"))]
 use sha2::{Digest, Sha256};
 
-/// 默认更新检查地址（GitHub Releases API）。
+/// 默认更新检查地址：自有域名边缘中转（优先，规避 GitHub API 限流与大陆直连不稳定）。
+pub const RELAY_API: &str = "https://api.fullfold.xyz/v1/latest.json";
+/// 直连 GitHub Releases API（中转失败后的自动静默回退地址）。
 pub const DEFAULT_API: &str = "https://api.github.com/repos/Lzjin426/fullfold/releases/latest";
-/// 覆盖检查地址的环境变量（本地 mock 服务器、内网镜像）。
+/// 覆盖中转地址的环境变量（本地 mock 服务器、内网镜像；兼容旧名 `FULLFOLD_UPDATE_API`）。
 pub const API_ENV: &str = "FULLFOLD_UPDATE_API";
+/// 中转地址的专用覆盖环境变量（与 `API_ENV` 二选一，`API_ENV` 优先）。
+pub const RELAY_API_ENV: &str = "FULLFOLD_UPDATE_RELAY";
+/// 覆盖回退地址的环境变量（mock 测试回退链路用；默认直连 GitHub）。
+pub const FALLBACK_API_ENV: &str = "FULLFOLD_UPDATE_FALLBACK";
 /// 自动检查的最小间隔：10 分钟防抖。
 ///
 /// 用户每次重开应用都会走到自动检查，正常的打开节奏不会被拦住；这 10 分钟只用来
@@ -253,13 +261,27 @@ pub fn pill_model(state: &State) -> Option<PillModel> {
 
 // ---------- 环境 ----------
 
-/// 检查地址：`FULLFOLD_UPDATE_API` 优先。
+/// 检查地址（主用的中转接口）：环境变量覆盖优先，默认自有域名中转。
 pub fn api_url() -> String {
-    std::env::var(API_ENV)
-        .ok()
-        .map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| DEFAULT_API.to_string())
+    api_urls().0
+}
+
+/// 更新检查的两个地址：`(优先中转地址, 失败回退地址)`。
+///
+/// 默认中转 `api.fullfold.xyz/v1/latest.json`，失败自动静默回退 GitHub Releases API；
+/// 两个地址都可被环境变量覆盖，便于本地 mock 服务器与离线单测。
+pub fn api_urls() -> (String, String) {
+    let env_url = |name: &str| {
+        std::env::var(name)
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+    };
+    let primary = env_url(API_ENV)
+        .or_else(|| env_url(RELAY_API_ENV))
+        .unwrap_or_else(|| RELAY_API.to_string());
+    let fallback = env_url(FALLBACK_API_ENV).unwrap_or_else(|| DEFAULT_API.to_string());
+    (primary, fallback)
 }
 
 /// 性能基准模式（自动检查必须跳过联网，避免影响帧率数据）。
@@ -399,6 +421,10 @@ pub fn download_dir() -> PathBuf {
 /// 网页演示没有本地安装包可定位。
 #[cfg(target_family = "wasm")]
 pub fn reveal_installer(_path: &Path) {}
+
+#[cfg(test)]
+#[path = "../tests/unit/update_relay_tests.rs"]
+mod relay_tests;
 
 #[cfg(test)]
 mod tests {

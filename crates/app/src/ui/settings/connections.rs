@@ -218,8 +218,49 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
+        let p = self.palette;
+        let telemetry_on = self.settings.telemetry_enabled;
+        let telemetry_info = v_flex()
+            .flex_1()
+            .min_w(px(0.))
+            .gap(px(2.))
+            .child(
+                div()
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(p.text)
+                    .child(crate::i18n::t("匿名使用统计")),
+            )
+            .child(
+                div()
+                    .text_size(px(11.5))
+                    .line_height(relative(1.45))
+                    .text_color(p.text_tertiary)
+                    .child(crate::i18n::t("仅统计每日打开与基础功能次数，绝不上传内容、网址、路径或 IP；关闭立即清除本地随机编号")),
+            );
+        let privacy = section(
+            crate::i18n::t("隐私"),
+            &p,
+            vec![div().child(
+                setting_row_clickable_custom(
+                    &p,
+                    "set:adv:telemetry",
+                    telemetry_info,
+                    toggle_switch(&p, telemetry_on),
+                    true,
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    let next = !this.settings.telemetry_enabled;
+                    this.settings.telemetry_enabled = next;
+                    crate::telemetry::set_enabled(next);
+                    this.save_preferences();
+                    cx.notify();
+                })),
+            )],
+        );
         v_flex()
             .gap(px(22.))
+            .child(privacy)
             .child(self.render_proxy_section(window, cx))
             .child(self.render_video_section(cx))
     }

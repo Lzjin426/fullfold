@@ -12,6 +12,8 @@ mod api;
 pub mod config;
 pub mod net;
 pub mod sites;
+#[cfg(not(target_family = "wasm"))]
+pub mod telemetry;
 
 pub use api::*;
 

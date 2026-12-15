@@ -21,6 +21,7 @@ impl Worker {
                                     let _ = tx.send(Msg::CaptureSaved {
                                         accepted: report.accepted,
                                         duplicates: report.duplicates,
+                                        kind: payload.kind,
                                     });
                                 }
                                 let _ = reply.send(result);

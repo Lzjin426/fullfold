@@ -353,6 +353,7 @@ impl AppView {
         }
         match result {
             Ok(msg) => {
+                crate::telemetry::increment("export_obsidian");
                 if let Some(q) = &self.quiet_integration.quiet_dialog {
                     self.settings.obsidian_vault = Some(q.obsidian.selected_vault_root.clone());
                     self.settings.obsidian_folder = Some(q.obsidian.selected_folder.clone());

@@ -540,6 +540,7 @@ pub enum Msg {
     CaptureSaved {
         accepted: usize,
         duplicates: usize,
+        kind: CaptureKind,
     },
     /// 粘贴链接秒存完成。
     VideoIntakeDone {

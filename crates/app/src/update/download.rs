@@ -4,7 +4,17 @@ use super::*;
 
 #[cfg(not(target_family = "wasm"))]
 fn call_following(url: &str, agent: &ureq::Agent, accept_json: bool) -> Result<ureq::Response, String> {
-    call_following_ranged(url, agent, accept_json, None)
+    call_following_with_headers(url, agent, accept_json, &[])
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn call_following_with_headers(
+    url: &str,
+    agent: &ureq::Agent,
+    accept_json: bool,
+    headers: &[(&str, &str)],
+) -> Result<ureq::Response, String> {
+    call_following_ranged(url, agent, accept_json, None, headers)
 }
 
 /// 带 `Range` 请求头的手动重定向跟随（断点续传）。
@@ -14,6 +24,7 @@ fn call_following_ranged(
     agent: &ureq::Agent,
     accept_json: bool,
     range_from: Option<u64>,
+    extra_headers: &[(&str, &str)],
 ) -> Result<ureq::Response, String> {
     let mut current = url.to_string();
     for _ in 0..=MAX_REDIRECTS {
@@ -21,6 +32,9 @@ fn call_following_ranged(
         let mut req = agent.get(&current).set("User-Agent", USER_AGENT);
         if accept_json {
             req = req.set("Accept", "application/vnd.github+json");
+        }
+        for (name, value) in extra_headers {
+            req = req.set(name, value);
         }
         if let Some(offset) = range_from {
             req = req.set("Range", &format!("bytes={offset}-"));
@@ -122,22 +136,37 @@ fn resolve_location(base: &str, location: &str) -> String {
 
 #[cfg(not(target_family = "wasm"))]
 fn http_get_text(url: &str) -> Result<String, String> {
-    let resp = call_following(url, &api_agent(), true)?;
+    http_get_text_with_headers(url, &[])
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn http_get_text_with_headers(url: &str, headers: &[(&str, &str)]) -> Result<String, String> {
+    let resp = call_following_with_headers(url, &api_agent(), true, headers)?;
     resp.into_string()
         .map_err(|_| crate::i18n::t("读取更新信息失败，请稍后重试").to_string())
 }
 
-/// 检查最新版本；无更新返回 `Ok(None)`，网络/解析问题返回 `Err`（调用方决定是否静默）。
 #[cfg(not(target_family = "wasm"))]
-pub fn check(api: &str, current: &str, target: Target) -> Result<Option<Offer>, String> {
-    let current_version =
-        Version::parse(current).ok_or_else(|| crate::i18n::tf("当前版本号无法解析：{current}", &[("current", format!("{}", current))]))?;
-    let body = http_get_text(api)?;
+fn fetch_release(
+    url: &str,
+    headers: &[(&str, &str)],
+) -> Result<(Release, Version), String> {
+    let body = http_get_text_with_headers(url, headers)?;
     let release = parse_release(&body)?;
     let Some(latest) = Version::parse(&release.tag) else {
         return Err(crate::i18n::t("更新服务器返回了无法识别的版本信息，请稍后重试").to_string());
     };
-    if latest <= current_version {
+    Ok((release, latest))
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn offer_from_release(
+    release: Release,
+    latest: Version,
+    current_version: &Version,
+    target: Target,
+) -> Result<Option<Offer>, String> {
+    if latest <= *current_version {
         return Ok(None);
     }
     let asset = target
@@ -161,6 +190,56 @@ pub fn check(api: &str, current: &str, target: Target) -> Result<Option<Offer>, 
         notes: release.notes,
         page_url: release.page_url,
     }))
+}
+
+/// 中转请求附带的最小环境头：只有版本、系统与架构，不含 install_id 或任何隐私。
+pub fn relay_headers(current: &str, target: Target) -> Vec<(&'static str, String)> {
+    let os = match target {
+        Target::MacosArm64 | Target::MacosX86_64 => "macos",
+        Target::WindowsX64 => "windows",
+        Target::LinuxX86_64 => "linux",
+    };
+    let arch = match target {
+        Target::MacosArm64 => "aarch64",
+        Target::MacosX86_64 | Target::WindowsX64 | Target::LinuxX86_64 => "x86_64",
+    };
+    vec![
+        ("X-Fullfold-Version", current.to_string()),
+        ("X-Fullfold-OS", os.to_string()),
+        ("X-Fullfold-Arch", arch.to_string()),
+    ]
+}
+
+/// 优先请求自有域名中转；请求失败、超时、非 2xx 或返回非法 JSON 时自动静默回退
+/// 直连 GitHub Releases API，确保更新检查没有单点风险。
+#[cfg(not(target_family = "wasm"))]
+pub fn check_with_fallback(
+    primary: &str,
+    fallback: &str,
+    current: &str,
+    target: Target,
+) -> Result<Option<Offer>, String> {
+    let current_version =
+        Version::parse(current).ok_or_else(|| crate::i18n::tf("当前版本号无法解析：{current}", &[("current", format!("{}", current))]))?;
+    let headers = relay_headers(current, target);
+    let header_refs: Vec<(&str, &str)> = headers
+        .iter()
+        .map(|(name, value)| (*name, value.as_str()))
+        .collect();
+    let (release, latest) = match fetch_release(primary, &header_refs) {
+        Ok(found) => found,
+        Err(_) => fetch_release(fallback, &[])?,
+    };
+    offer_from_release(release, latest, &current_version, target)
+}
+
+/// 检查最新版本；无更新返回 `Ok(None)`，网络/解析问题返回 `Err`（调用方决定是否静默）。
+#[cfg(not(target_family = "wasm"))]
+pub fn check(api: &str, current: &str, target: Target) -> Result<Option<Offer>, String> {
+    let current_version =
+        Version::parse(current).ok_or_else(|| crate::i18n::tf("当前版本号无法解析：{current}", &[("current", format!("{}", current))]))?;
+    let (release, latest) = fetch_release(api, &[])?;
+    offer_from_release(release, latest, &current_version, target)
 }
 
 // ---------- 下载与校验 ----------
@@ -320,7 +399,7 @@ fn download_inner(
     }
     if !matches!(plan, ResumePlan::Complete) {
         let range_from = if append { Some(received) } else { None };
-        let fetched = call_following_ranged(&offer.asset.url, &download_agent(), false, range_from);
+        let fetched = call_following_ranged(&offer.asset.url, &download_agent(), false, range_from, &[]);
         match fetched {
             Ok(resp) => {
                 if cancel.is_cancelled() {
