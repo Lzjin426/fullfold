@@ -50,7 +50,7 @@ pub(crate) fn write_one_obsidian(
                 let _ = std::fs::remove_file(asset);
             }
             return Err(match cli_error {
-                Some(cli) => format!("{e}（CLI 回退原因：{cli}）"),
+                Some(cli) => crate::i18n::tf("{e}（CLI 回退原因：{cli}）", &[("e", format!("{}", e)), ("cli", format!("{}", cli))]),
                 None => e,
             });
         }
@@ -71,9 +71,9 @@ fn load_item_document(
                 .parent()
                 .and_then(|p| p.parent())
                 .map(Path::to_path_buf)
-                .ok_or_else(|| "无法定位条目目录".to_string())?;
+                .ok_or_else(|| crate::i18n::t("无法定位条目目录").to_string())?;
             let markdown = std::fs::read_to_string(&article.markdown_path)
-                .map_err(|e| format!("读取正文失败：{e}"))?;
+                .map_err(|e| crate::i18n::tf("读取正文失败：{e}", &[("e", format!("{}", e))]))?;
             let sources =
                 obsidian_export::note_asset_sources(&item_dir, &markdown, item.cover.as_deref());
             Ok((markdown, item_dir, sources))
@@ -96,7 +96,7 @@ fn load_item_document(
             }];
             Ok((markdown, dir, sources))
         }
-        ItemKind::Video => Err("视频暂不支持导出到 Obsidian".to_string()),
+        ItemKind::Video => Err(crate::i18n::t("视频暂不支持导出到 Obsidian").to_string()),
     }
 }
 
@@ -137,7 +137,7 @@ pub(crate) fn run_job(backend: Option<&SharedBackend>, tx: &MsgSink, job: Job) {
                     });
             }
             None => {
-                let _ = tx.send(Msg::ObsidianExportDone(Err("尚未打开图库".into())));
+                let _ = tx.send(Msg::ObsidianExportDone(Err(crate::i18n::t("尚未打开图库").into())));
             }
         },
         Job::ObsidianLoadFolders { vault_root } => {
@@ -219,7 +219,7 @@ fn export_obsidian_items_with(
     open_note: &mut dyn FnMut(&str, bool),
 ) -> Result<String, String> {
     if !vault_root.is_dir() {
-        return Err(format!("Obsidian 库目录不存在：{}", vault_root.display()));
+        return Err(crate::i18n::tf("Obsidian 库目录不存在：{}", &[("0", format!("{}", vault_root.display()))]));
     }
     let attachment_raw = read_attachment_setting(vault_root);
     let vault_name = vault_root
@@ -292,7 +292,7 @@ fn export_obsidian_items_with(
         let detail = failures
             .first()
             .cloned()
-            .unwrap_or_else(|| "没有可导出的条目".to_string());
+            .unwrap_or_else(|| crate::i18n::t("没有可导出的条目").to_string());
         return Err(detail);
     }
     // 批量导出只在全部结束后打开最后成功的一篇，绝不逐篇弹窗。
@@ -300,18 +300,14 @@ fn export_obsidian_items_with(
         open_note(&last_rel, last_used_cli);
     }
     let mut msg = if total == 1 {
-        format!("已导出到 Obsidian（{last_rel}）")
+        crate::i18n::tf("已导出到 Obsidian（{last_rel}）", &[("last_rel", format!("{}", last_rel))])
     } else if failures.is_empty() {
-        format!("已导出 {ok} 篇到 Obsidian（{vault_name}）")
+        crate::i18n::tf("已导出 {ok} 篇到 Obsidian（{vault_name}）", &[("ok", format!("{}", ok)), ("vault_name", format!("{}", vault_name))])
     } else {
-        format!(
-            "已导出 {ok} 篇到 Obsidian（{vault_name}），{} 篇失败：{}",
-            failures.len(),
-            failures.first().cloned().unwrap_or_default()
-        )
+        crate::i18n::tf("已导出 {ok} 篇到 Obsidian（{vault_name}），{} 篇失败：{}", &[("ok", format!("{}", ok)), ("vault_name", format!("{}", vault_name)), ("0", format!("{}", failures.len())), ("1", format!("{}", failures.first().cloned().unwrap_or_default()))])
     };
     if last_used_cli && total == 1 {
-        msg.push_str(" · 官方 CLI");
+        msg.push_str(crate::i18n::t(" · 官方 CLI"));
     }
     Ok(msg)
 }
@@ -354,10 +350,10 @@ pub(crate) fn run_obsidian_export_job(
 pub(crate) fn list_vault_folders(vault_root: &Path) -> Result<Vec<String>, String> {
     let root = fullfold_core::quiet_gallery::strip_verbatim_path(
         &std::fs::canonicalize(vault_root)
-            .map_err(|e| format!("Obsidian 库目录不可用：{e}"))?,
+            .map_err(|e| crate::i18n::tf("Obsidian 库目录不可用：{e}", &[("e", format!("{}", e))]))?,
     );
     if !root.is_dir() {
-        return Err(format!("Obsidian 库目录不存在：{}", root.display()));
+        return Err(crate::i18n::tf("Obsidian 库目录不存在：{}", &[("0", format!("{}", root.display()))]));
     }
     let mut out: Vec<String> = Vec::new();
     collect_folders(&root, &root, 1, &mut out);
@@ -413,27 +409,27 @@ pub(crate) fn create_vault_folder(
 ) -> Result<String, String> {
     let clean = name.trim();
     if clean.is_empty() {
-        return Err("文件夹名不能为空".to_string());
+        return Err(crate::i18n::t("文件夹名不能为空").to_string());
     }
     if clean.contains(['/', '\\']) || clean == "." || clean == ".." {
-        return Err("文件夹名不能包含路径分隔符".to_string());
+        return Err(crate::i18n::t("文件夹名不能包含路径分隔符").to_string());
     }
     let vault = fullfold_core::quiet_gallery::strip_verbatim_path(
         &std::fs::canonicalize(vault_root)
-            .map_err(|e| format!("Obsidian 库目录不可用：{e}"))?,
+            .map_err(|e| crate::i18n::tf("Obsidian 库目录不可用：{e}", &[("e", format!("{}", e))]))?,
     );
     let parent_path = obsidian_export::safe_vault_subdir(&vault, parent)?;
     let dir = parent_path.join(obsidian_export::sanitize_note_title(clean));
     if dir.exists() {
-        return Err("同名文件夹已存在".to_string());
+        return Err(crate::i18n::t("同名文件夹已存在").to_string());
     }
-    std::fs::create_dir_all(&dir).map_err(|e| format!("创建文件夹失败：{e}"))?;
+    std::fs::create_dir_all(&dir).map_err(|e| crate::i18n::tf("创建文件夹失败：{e}", &[("e", format!("{}", e))]))?;
     let canonical = fullfold_core::quiet_gallery::strip_verbatim_path(
-        &std::fs::canonicalize(&dir).map_err(|e| format!("定位新文件夹失败：{e}"))?,
+        &std::fs::canonicalize(&dir).map_err(|e| crate::i18n::tf("定位新文件夹失败：{e}", &[("e", format!("{}", e))]))?,
     );
     if !canonical.starts_with(&vault) {
         let _ = std::fs::remove_dir(&dir);
-        return Err("新文件夹越出库根".to_string());
+        return Err(crate::i18n::t("新文件夹越出库根").to_string());
     }
     let rel = dir
         .strip_prefix(&vault)

@@ -53,12 +53,12 @@ impl ShortcutGroupId {
         Self::Gallery,
     ];
 
-    pub(crate) const fn title(self) -> &'static str {
+    pub(crate) fn title(self) -> &'static str {
         match self {
-            Self::Workflow => "高频整理流",
-            Self::View => "视图与面板",
-            Self::Reader => "剪藏阅读区",
-            Self::Gallery => "图像与预览",
+            Self::Workflow => crate::i18n::t("高频整理流"),
+            Self::View => crate::i18n::t("视图与面板"),
+            Self::Reader => crate::i18n::t("剪藏阅读区"),
+            Self::Gallery => crate::i18n::t("图像与预览"),
         }
     }
 
@@ -192,7 +192,9 @@ pub(crate) fn item_matches(item: &CommandSpec, query: &str) -> bool {
     if query.is_empty() {
         return true;
     }
-    if item.label.to_lowercase().contains(&query) {
+    if item.label.to_lowercase().contains(&query)
+        || crate::i18n::t(item.label).to_lowercase().contains(&query)
+    {
         return true;
     }
     let mut keys = String::new();
@@ -312,7 +314,7 @@ impl AppView {
             div()
                 .text_size(px(12.5))
                 .text_color(p.text_secondary)
-                .child(item.label),
+                .child(crate::i18n::t(item.label)),
         );
         h_flex()
             .items_center()
@@ -353,7 +355,7 @@ impl AppView {
                     .text_size(px(10.))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(p.accent)
-                    .child("当前空间"),
+                    .child(crate::i18n::t("当前空间")),
             );
         }
         let mut cell = v_flex().flex_1().min_w(px(0.)).gap(px(4.)).child(title);
@@ -379,13 +381,13 @@ impl AppView {
                         .text_size(px(14.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(p.text)
-                        .child("没有找到匹配的快捷键"),
+                        .child(crate::i18n::t("没有找到匹配的快捷键")),
                 )
                 .child(
                     div()
                         .text_size(px(12.5))
                         .text_color(p.text_tertiary)
-                        .child("试试搜「归档」「标签」「侧栏」或按键名，按 Esc 清空搜索。"),
+                        .child(crate::i18n::t("试试搜「归档」「标签」「侧栏」或按键名，按 Esc 清空搜索。")),
                 )
                 .into_any_element();
         }
@@ -415,8 +417,8 @@ impl AppView {
         let p = self.palette;
         let close_hover = self.hover_value("sc:close");
         let space_hint = match self.space {
-            AppSpace::Clips => "当前在「剪藏」空间",
-            AppSpace::Gallery => "当前在「图像」空间",
+            AppSpace::Clips => crate::i18n::t("当前在「剪藏」空间"),
+            AppSpace::Gallery => crate::i18n::t("当前在「图像」空间"),
         };
         let search_box = h_flex()
             .w(px(196.))
@@ -464,7 +466,7 @@ impl AppView {
                             .text_size(px(15.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(p.text)
-                            .child("键盘快捷键"),
+                            .child(crate::i18n::t("键盘快捷键")),
                     )
                     .child(
                         div()
@@ -490,7 +492,7 @@ impl AppView {
                 div()
                     .text_size(px(11.5))
                     .text_color(p.text_tertiary)
-                    .child("输入框聚焦时不会抢占单键快捷键 · 按 Esc 关闭"),
+                    .child(crate::i18n::t("输入框聚焦时不会抢占单键快捷键 · 按 Esc 关闭")),
             )
     }
 

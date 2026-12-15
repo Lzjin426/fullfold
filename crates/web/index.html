@@ -156,11 +156,29 @@
   <script type="module">
     const loader = document.getElementById('fullfold-loader');
     const errorBox = document.getElementById('fullfold-error');
+    const queryLang = new URLSearchParams(location.search).get('lang');
+    const isEnglish = queryLang
+      ? !queryLang.toLowerCase().startsWith('zh')
+      : !(navigator.language || '').toLowerCase().startsWith('zh');
+    if (isEnglish) {
+      document.documentElement.lang = 'en';
+      document.title = 'Fullfold Online Demo';
+      const titleNode = loader.querySelector('.title');
+      const hintNode = loader.querySelector('.hint');
+      const badgeNode = document.getElementById('fullfold-badge');
+      if (titleNode) titleNode.textContent = 'Fullfold Online Demo';
+      if (hintNode) hintNode.textContent = 'Loading demo library…';
+      if (badgeNode) badgeNode.textContent = 'Live demo · data lives in memory and resets on reload';
+    }
 
     function showError(message) {
       errorBox.style.display = 'block';
-      errorBox.textContent = '演示加载失败：\n' + message +
-        '\n\n请确认通过 HTTP 服务访问本页面（直接打开 index.html 无法加载 WebAssembly）。';
+      errorBox.textContent = (isEnglish
+        ? 'Demo failed to load:\n'
+        : '演示加载失败：\n') + message +
+        (isEnglish
+          ? '\n\nMake sure this page is served over HTTP (opening index.html directly cannot load WebAssembly).'
+          : '\n\n请确认通过 HTTP 服务访问本页面（直接打开 index.html 无法加载 WebAssembly）。');
     }
 
     // 首帧画布内容就绪后告知宿主页面（官网首屏据此结束自己的骨架/入场动画）。

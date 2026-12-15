@@ -44,7 +44,7 @@ impl AppView {
         .text_size(px(12.))
         .cursor_pointer()
         .child(icon_el(IconName::RefreshCw, 11.5, check_fg))
-        .child("检测")
+        .child(crate::i18n::t("检测"))
         .on_hover(cx.listener(|this, h: &bool, _, cx| {
             this.set_hover_target("set:ext:check", if *h { 1. } else { 0. });
             cx.notify();
@@ -53,22 +53,22 @@ impl AppView {
             this.pair_conn_at = None;
             this.pair_connected = this.pair_connected_now();
             if this.pair_connected {
-                this.show_notice("插件连接正常".into());
+                this.show_notice(crate::i18n::t("插件连接正常").into());
             } else {
-                this.show_notice("还没有收到插件连接：确认浏览器已安装插件并完成配对".into());
+                this.show_notice(crate::i18n::t("还没有收到插件连接：确认浏览器已安装插件并完成配对").into());
             }
             cx.notify();
         }));
 
         // ---- 1. 连接状态 ----
         let status_title = match bundled_extension_version {
-            Some(v) => format!("浏览器插件 v{v}"),
-            None => "浏览器插件".to_string(),
+            Some(v) => crate::i18n::tf("浏览器插件 v{v}", &[("v", format!("{}", v))]),
+            None => crate::i18n::t("浏览器插件").to_string(),
         };
         let service_desc = if bridge_addr.is_some() {
-            "连接服务正常（仅本机通信）"
+            crate::i18n::t("连接服务正常（仅本机通信）")
         } else {
-            "插件连接服务未启动"
+            crate::i18n::t("插件连接服务未启动")
         };
         let status_ctl = h_flex()
             .items_center()
@@ -78,7 +78,7 @@ impl AppView {
                     .text_size(px(12.))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(status_color)
-                    .child(if connected { "已连接" } else { "待配对" }),
+                    .child(if connected { crate::i18n::t("已连接") } else { crate::i18n::t("待配对") }),
             )
             .child(check_button);
 
@@ -112,7 +112,7 @@ impl AppView {
             let stale = older || unknown;
             let version_text = match report.version.as_deref() {
                 Some(version) => format!("v{version}"),
-                None => "版本未知".to_string(),
+                None => crate::i18n::t("版本未知").to_string(),
             };
             let age = crate::extension_version::seen_age(now, report.seen_at);
             let dot = if stale {
@@ -155,7 +155,7 @@ impl AppView {
                         .text_size(px(10.))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(stale_text)
-                        .child(if older { "需更新" } else { "可能是旧版" }),
+                        .child(if older { crate::i18n::t("需更新") } else { crate::i18n::t("可能是旧版") }),
                 );
             }
             let info = v_flex()
@@ -167,7 +167,7 @@ impl AppView {
                     div()
                         .text_size(px(11.5))
                         .text_color(p.text_tertiary)
-                        .child(format!("最近连接 {age}")),
+                        .child(crate::i18n::tf("最近连接 {age}", &[("age", format!("{}", age))])),
                 );
             let is_last_report = report_index + 1 == report_count && !has_notes_after_reports;
             status_rows.push(setting_row_custom(&p, info, div(), is_last_report));
@@ -179,7 +179,7 @@ impl AppView {
                     div()
                         .text_size(px(11.5))
                         .text_color(p.text_secondary)
-                        .child("还没有收到插件版本（旧插件可能不带版本信息）"),
+                        .child(crate::i18n::t("还没有收到插件版本（旧插件可能不带版本信息）")),
                 ),
             ));
         }
@@ -200,7 +200,7 @@ impl AppView {
                         .text_size(px(11.5))
                         .line_height(relative(1.5))
                         .text_color(warn_text())
-                        .child("全局捕获快捷键暂不可用：Ctrl+Alt+V 被其他应用占用；关闭占用它的应用后重启 Fullfold 即可恢复。"),
+                        .child(crate::i18n::t("全局捕获快捷键暂不可用：Ctrl+Alt+V 被其他应用占用；关闭占用它的应用后重启 Fullfold 即可恢复。")),
                 ),
             ));
         }
@@ -213,15 +213,12 @@ impl AppView {
                     let label = crate::extension_version::browser_label(&browser.browser);
                     match &browser.version {
                         Some(version) => {
-                            format!("{label} 插件有新版本（v{version} → v{bundled}）")
+                            crate::i18n::tf("{label} 插件有新版本（v{version} → v{bundled}）", &[("label", format!("{}", label)), ("version", format!("{}", version)), ("bundled", format!("{}", bundled))])
                         }
-                        None => format!("{label} 里的插件可能是旧版（最新 v{bundled}）"),
+                        None => crate::i18n::tf("{label} 里的插件可能是旧版（最新 v{bundled}）", &[("label", format!("{}", label)), ("bundled", format!("{}", bundled))]),
                     }
                 }
-                browsers => format!(
-                    "有 {} 个浏览器的插件需要更新（最新 v{bundled}）",
-                    browsers.len()
-                ),
+                browsers => crate::i18n::tf("有 {} 个浏览器的插件需要更新（最新 v{bundled}）", &[("0", format!("{}", browsers.len())), ("bundled", format!("{}", bundled))]),
             };
             let link_hover = self.hover_value("set:ext:update-link");
             let link_color = if link_hover > 0.01 {
@@ -259,9 +256,9 @@ impl AppView {
                             .gap(px(3.))
                             .text_size(px(11.5))
                             .text_color(p.text_secondary)
-                            .child("1. 去 GitHub Releases 下载 fullfold-extension-chromium-*.zip")
-                            .child("2. 解压并覆盖原来加载的插件文件夹")
-                            .child("3. 打开 chrome://extensions，点插件卡片上的刷新"),
+                            .child(crate::i18n::t("1. 去 GitHub Releases 下载 fullfold-extension-chromium-*.zip"))
+                            .child(crate::i18n::t("2. 解压并覆盖原来加载的插件文件夹"))
+                            .child(crate::i18n::t("3. 打开 chrome://extensions，点插件卡片上的刷新")),
                     )
                     .child(
                         h_flex()
@@ -272,7 +269,7 @@ impl AppView {
                             .text_size(px(11.5))
                             .text_color(link_color)
                             .child(icon_el(IconName::ExternalLink, 12., link_color))
-                            .child("打开 Releases 页面")
+                            .child(crate::i18n::t("打开 Releases 页面"))
                             .on_hover(cx.listener(|this, h: &bool, _, cx| {
                                 this.set_hover_target(
                                     "set:ext:update-link",
@@ -290,7 +287,7 @@ impl AppView {
             ));
         }
 
-        let status_section = section("连接状态", &p, status_rows);
+        let status_section = section(crate::i18n::t("连接状态"), &p, status_rows);
 
         // ---- 2. 配对码（柔和无描边浅底块） ----
         let (code, expires_left, used) = match &self.bridge {
@@ -311,11 +308,11 @@ impl AppView {
             })
             .unwrap_or_else(|| "------".to_string());
         let countdown = if used {
-            "配对码已使用，重新生成可配对其他浏览器".to_string()
+            crate::i18n::t("配对码已使用，重新生成可配对其他浏览器").to_string()
         } else if expires_left == 0 {
-            "配对码已过期，请重新生成".to_string()
+            crate::i18n::t("配对码已过期，请重新生成").to_string()
         } else {
-            format!("有效期剩余 {}:{:02}", expires_left / 60, expires_left % 60)
+            crate::i18n::tf("有效期剩余 {}:{:02}", &[("0", format!("{}", expires_left / 60)), ("1", format!("{:02}", expires_left % 60))])
         };
         let copy_hover = self.hover_value("set:pair:copy");
         let regen_hover = self.hover_value("set:pair:regen");
@@ -329,7 +326,7 @@ impl AppView {
                 .text_size(px(12.))
                 .cursor_pointer()
                 .child(icon_el(IconName::Copy, 12.5, fg))
-                .child("复制")
+                .child(crate::i18n::t("复制"))
                 .on_hover(cx.listener(|this, h: &bool, _, cx| {
                     this.set_hover_target("set:pair:copy", if *h { 1. } else { 0. });
                     cx.notify();
@@ -337,7 +334,7 @@ impl AppView {
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     if let Some(c) = &code_for_copy {
                         cx.write_to_clipboard(ClipboardItem::new_string(c.clone()));
-                        this.show_notice("已复制 6 位配对码".into());
+                        this.show_notice(crate::i18n::t("已复制 6 位配对码").into());
                         cx.notify();
                     }
                 }))
@@ -351,7 +348,7 @@ impl AppView {
                 .text_size(px(12.))
                 .cursor_pointer()
                 .child(icon_el(IconName::RotateCcw, 12.5, fg))
-                .child("重新生成")
+                .child(crate::i18n::t("重新生成"))
                 .on_hover(cx.listener(|this, h: &bool, _, cx| {
                     this.set_hover_target("set:pair:regen", if *h { 1. } else { 0. });
                     cx.notify();
@@ -360,7 +357,7 @@ impl AppView {
                     if let Some(handle) = &this.bridge {
                         handle.refresh_pair_code();
                         this.pair_conn_at = None;
-                        this.show_notice("已刷新配对码".into());
+                        this.show_notice(crate::i18n::t("已刷新配对码").into());
                         cx.notify();
                     }
                 }))
@@ -395,7 +392,7 @@ impl AppView {
                     .child(countdown),
             );
         let pair_section = v_flex()
-            .child(group_label("配对码", &p))
+            .child(group_label(crate::i18n::t("配对码"), &p))
             .child(pair_surface);
 
         // ---- 3. 安装与管理 ----
@@ -424,7 +421,7 @@ impl AppView {
                 .text_size(px(12.))
                 .cursor_pointer()
                 .child(icon_el(IconName::FolderOpen, 12., fg))
-                .child("打开文件夹")
+                .child(crate::i18n::t("打开文件夹"))
                 .on_hover(cx.listener(|this, h: &bool, _, cx| {
                     this.set_hover_target("set:ext:open-dir", if *h { 1. } else { 0. });
                     cx.notify();
@@ -446,7 +443,7 @@ impl AppView {
                     .text_size(px(12.))
                     .cursor_pointer()
                     .child(icon_el(IconName::ExternalLink, 12., fg))
-                    .child("下载最新包")
+                    .child(crate::i18n::t("下载最新包"))
                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
                         this.set_hover_target("set:ext:download", if *h { 1. } else { 0. });
                         cx.notify();
@@ -486,7 +483,7 @@ impl AppView {
                     cx.write_to_clipboard(ClipboardItem::new_string(
                         "chrome://extensions".to_string(),
                     ));
-                    this.show_notice("已复制 chrome://extensions".into());
+                    this.show_notice(crate::i18n::t("已复制 chrome://extensions").into());
                     cx.notify();
                 })),
             );
@@ -515,7 +512,7 @@ impl AppView {
                     cx.write_to_clipboard(ClipboardItem::new_string(
                         "edge://extensions".to_string(),
                     ));
-                    this.show_notice("已复制 edge://extensions".into());
+                    this.show_notice(crate::i18n::t("已复制 edge://extensions").into());
                     cx.notify();
                 })),
             );
@@ -530,7 +527,7 @@ impl AppView {
                 .cursor_pointer()
                 .text_color(p.danger)
                 .child(icon_el(IconName::Trash, 11.5, p.danger))
-                .child("清除全部")
+                .child(crate::i18n::t("清除全部"))
                 .on_hover(cx.listener(|this, h: &bool, _, cx| {
                     this.set_hover_target("set:ext:clear", if *h { 1. } else { 0. });
                     cx.notify();
@@ -540,17 +537,17 @@ impl AppView {
                         .bridge
                         .as_ref()
                         .map(|handle| handle.revoke_all_tokens())
-                        .unwrap_or(Err("连接服务未启动".to_string()));
+                        .unwrap_or(Err(crate::i18n::t("连接服务未启动").to_string()));
                     match result {
                         Ok(()) => {
                             this.pair_connected = false;
                             this.pair_conn_at = None;
                             this.show_notice(
-                                "已清除全部已配对浏览器，请用新的配对码重新连接".into(),
+                                crate::i18n::t("已清除全部已配对浏览器，请用新的配对码重新连接").into(),
                             );
                         }
                         Err(error) => {
-                            this.show_notice(format!("清除配对失败：{error}"));
+                            this.show_notice(crate::i18n::tf("清除配对失败：{error}", &[("error", format!("{}", error))]));
                         }
                     }
                     cx.notify();
@@ -564,21 +561,21 @@ impl AppView {
             .text_size(px(11.5))
             .line_height(relative(1.5))
             .text_color(p.text_secondary)
-            .child("1. 打开 Chrome / Edge 扩展管理页并开启「开发者模式」")
-            .child("2. 点「加载已解压的扩展程序」，选择 Fullfold 扩展文件夹")
-            .child("3. 点工具栏 Fullfold 图标，点「请求连接桌面端」并在顶部点「允许」，或填入上方 6 位配对码");
+            .child(crate::i18n::t("1. 打开 Chrome / Edge 扩展管理页并开启「开发者模式」"))
+            .child(crate::i18n::t("2. 点「加载已解压的扩展程序」，选择 Fullfold 扩展文件夹"))
+            .child(crate::i18n::t("3. 点工具栏 Fullfold 图标，点「请求连接桌面端」并在顶部点「允许」，或填入上方 6 位配对码"));
 
         let install_rows = vec![
             setting_row(
                 &p,
-                "扩展文件夹与安装指引",
+                crate::i18n::t("扩展文件夹与安装指引"),
                 None,
                 open_ctl,
                 false,
             ),
             setting_row(
                 &p,
-                "扩展管理页地址",
+                crate::i18n::t("扩展管理页地址"),
                 None,
                 page_copy_ctl,
                 false,
@@ -586,17 +583,17 @@ impl AppView {
             steps,
             setting_row(
                 &p,
-                "已配对浏览器",
+                crate::i18n::t("已配对浏览器"),
                 Some(if reports.is_empty() {
-                    "暂无浏览器上报版本".to_string()
+                    crate::i18n::t("暂无浏览器上报版本").to_string()
                 } else {
-                    format!("{} 个浏览器上报过版本", reports.len())
+                    crate::i18n::tf("{} 个浏览器上报过版本", &[("0", format!("{}", reports.len()))])
                 }),
                 clear_button,
                 true,
             ),
         ];
-        let install_section = section("安装与管理", &p, install_rows);
+        let install_section = section(crate::i18n::t("安装与管理"), &p, install_rows);
 
         v_flex()
             .gap(px(22.))

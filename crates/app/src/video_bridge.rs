@@ -47,7 +47,7 @@ impl VideoCaptureSink for AppVideoSink {
             .map(|status| status.library.is_none())
             .unwrap_or(true)
         {
-            return Err("桌面端尚未打开图库".to_string());
+            return Err(crate::i18n::t("桌面端尚未打开图库").to_string());
         }
         let millis = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -71,7 +71,7 @@ impl VideoCaptureSink for AppVideoSink {
             .is_err()
         {
             self.pending.fetch_sub(1, Ordering::Relaxed);
-            return Err("后台任务通道已关闭".to_string());
+            return Err(crate::i18n::t("后台任务通道已关闭").to_string());
         }
         Ok(VideoSubmitOutcome {
             job_id,

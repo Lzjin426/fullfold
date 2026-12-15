@@ -1,3 +1,4 @@
+import { t, tf } from './lib/i18n';
 import { isCapturablePage } from './lib/tabExtract';
 import { X_THREAD_PREF_KEY } from './lib/x';
 import { openItem, probeBridge, sendCapture, sendVideoCapture, sendVideoSession } from './lib/bridge';
@@ -36,7 +37,7 @@ import { buildPrioritizedCookieHeader, buildStructuredCookies, collectPlatformCo
 import { isPermanentFailure, isRetryLater } from './lib/offlinePolicy';
 
 const OFFLINE_ALARM = 'fullfold-flush-offline';
-const UNSUPPORTED_PAGE_ERROR = '当前页面不支持保存文章（仅支持 http/https 网页）。';
+const UNSUPPORTED_PAGE_ERROR = t('当前页面不支持保存文章（仅支持 http/https 网页）。');
 
 let menuChain: Promise<void> = Promise.resolve();
 
@@ -171,7 +172,7 @@ function isSaveTask(value: unknown): value is SaveTask {
 /** 后台执行保存任务：进度/结果回传弹窗（关着就丢弃），角标与通知始终更新。 */
 async function executeSaveTask(task: SaveTask): Promise<void> {
   const state = runningTasks.get(task.taskId);
-  const saving = savingNotice(task.kind === 'video' ? '正在登记视频…' : '正在保存到 Fullfold…');
+  const saving = savingNotice(task.kind === 'video' ? t('正在登记视频…') : t('正在保存到 Fullfold…'));
   const savingBadge = noticeBadge(saving.kind);
   setBadge(savingBadge.text, savingBadge.color);
   void notifyCapture(saving, { tabId: task.tabId });
@@ -202,8 +203,8 @@ async function openSavedItem(id: string): Promise<void> {
   const probe = await probeBridge();
   if (!probe.ok) {
     const notice = offlineQueuedNotice(1);
-    notice.title = '暂时连不上 Fullfold 桌面端';
-    notice.sub = '请先打开软件，再回来点一次「在 Fullfold 中打开」。';
+    notice.title = t('暂时连不上 Fullfold 桌面端');
+    notice.sub = t('请先打开软件，再回来点一次「在 Fullfold 中打开」。');
     await announce(notice, `${notice.title}：${notice.sub}`, false, null);
     return;
   }
@@ -279,8 +280,8 @@ export async function flushOfflineQueue(
   if (!probe.ok) {
     if (options.manual) {
       const notice = offlineQueuedNotice(queue.length);
-      notice.title = '暂时还连不上 Fullfold 桌面端';
-      await announce(notice, `${notice.title}：内容会继续留在离线队列。`, false, null);
+      notice.title = t('暂时还连不上 Fullfold 桌面端');
+      await announce(notice, tf('{0}：内容会继续留在离线队列。', notice.title), false, null);
     }
     return { synced: 0, remaining: queue.length, failed: 0 };
   }
@@ -327,10 +328,10 @@ export async function flushOfflineQueue(
   if (permanent.length > 0) {
     const total = await recordOfflineFailures(permanent);
     const notice = captureFailureNotice(
-      `有 ${permanent.length} 条内容无法自动同步，已移到离线失败列表（共 ${total} 条）。`,
+      tf('有 {0} 条内容无法自动同步，已移到离线失败列表（共 {1} 条）。', permanent.length, total),
     );
-    notice.title = '部分内容需要重新保存';
-    await announce(notice, `离线失败 ${permanent.length} 条`, false, null);
+    notice.title = t('部分内容需要重新保存');
+    await announce(notice, tf('离线失败 {0} 条', permanent.length), false, null);
   }
   if (remaining.length === 0) {
     await chrome.alarms.clear(OFFLINE_ALARM);
@@ -340,14 +341,14 @@ export async function flushOfflineQueue(
     await chrome.action.setBadgeText({ text: '!' });
     if (options.manual) {
       const notice = offlineQueuedNotice(remaining.length);
-      notice.title = '桌面端尚未打开储存库';
-      notice.sub = `桌面端还没有选择储存库，这 ${remaining.length} 条继续安全暂存；打开库后会自动补存。`;
+      notice.title = t('桌面端尚未打开储存库');
+      notice.sub = tf('桌面端还没有选择储存库，这 {0} 条继续安全暂存；打开库后会自动补存。', remaining.length);
       await announce(notice, `${notice.title}：${notice.sub}`, false, null);
     }
   }
   if (synced > 0) {
-    const detail = `${synced} 条${remaining.length > 0 ? `（剩余 ${remaining.length} 条待同步）` : ''}`;
-    await succeed(captureSuccessNotice('离线队列已同步', `已补存入 Fullfold ${detail}。`), `离线队列已同步 ${synced} 条`);
+    const detail = tf('{0} 条{1}', synced, remaining.length > 0 ? tf('（剩余 {0} 条待同步）', remaining.length) : '');
+    await succeed(captureSuccessNotice(t('离线队列已同步'), tf('已补存入 Fullfold {0}。', detail)), tf('离线队列已同步 {0} 条', synced));
   }
   return { synced, remaining: remaining.length, failed: permanent.length };
 }
@@ -417,13 +418,13 @@ async function sendOrQueue(
 async function handleSaveImage(srcUrl: string, tab: chrome.tabs.Tab): Promise<void> {
   const tabId = tab.id ?? null;
   try {
-    await showSaving('正在下载这张图片并写入 Fullfold…', tabId);
+    await showSaving(t('正在下载这张图片并写入 Fullfold…'), tabId);
     const details = await lookupImage(tab.id as number, srcUrl);
     const pageUrl = tab.url || details?.pageUrl || '';
     const pageTitle = tab.title || details?.pageTitle || '';
     if (!pageUrl) {
-      const reason = '无法获取页面地址，请刷新网页后再试。';
-      await fail(captureFailureNotice(reason), `存图失败：${reason}`, tabId);
+      const reason = t('无法获取页面地址，请刷新网页后再试。');
+      await fail(captureFailureNotice(reason), tf('存图失败：{0}', reason), tabId);
       return;
     }
 
@@ -443,10 +444,10 @@ async function handleSaveImage(srcUrl: string, tab: chrome.tabs.Tab): Promise<vo
       'cover',
     );
     const { payload } = await enrichPayloadWithImageBytes(rawPayload, pageUrl);
-    await sendOrQueue(payload, '已存入 Fullfold', tabId);
+    await sendOrQueue(payload, t('已存入 Fullfold'), tabId);
   } catch (error) {
     const reason = describeFailure(error).message;
-    await fail(captureFailureNotice(reason), `存图失败：${reason}`, tabId);
+    await fail(captureFailureNotice(reason), tf('存图失败：{0}', reason), tabId);
   }
 }
 
@@ -474,13 +475,13 @@ async function handleSaveArticle(tab: chrome.tabs.Tab): Promise<void> {
     tabId: tab.id,
     pageUrl,
     pageTitle: tab.title || '',
-    label: '已保存文章',
+    label: t('已保存文章'),
     options: {},
     expandThread,
     prefs: { [X_THREAD_PREF_KEY]: expandThread },
   };
   runningTasks.set(task.taskId, { cancelled: false });
-  void executeSaveTask(task).catch((error) => failWith(error, tab.id ?? null, '保存文章失败：'));
+  void executeSaveTask(task).catch((error) => failWith(error, tab.id ?? null, t('保存文章失败：')));
 }
 
 // ---------- 视频登记（后台任务：只存信息与封面，视频字节由桌面端下载） ----------
@@ -501,7 +502,7 @@ async function handleSaveVideo(
     tabId: tab.id,
     pageUrl,
     pageTitle: tab.title || '',
-    label: '已存视频',
+    label: t('已存视频'),
     options: {},
     platform: platformFromUrl(pageUrl),
     mediaUrl: info.srcUrl,

@@ -1,3 +1,4 @@
+import { t, tf } from '../i18n';
 /**
  * 小红书专项适配：
  * - 主数据源是主世界实时 __INITIAL_STATE__.note.noteDetailMap[noteId]，必须校验 ID 防 SPA 串页；
@@ -352,7 +353,7 @@ function renderNote(note: XhsNote, sourceUrl: string): ExtractedArticle {
       ]
     : undefined;
   return {
-    title: note.title || note.desc.slice(0, 40) || '小红书笔记',
+    title: note.title || note.desc.slice(0, 40) || t('小红书笔记'),
     author: note.author,
     published_at: note.publishedAt,
     excerpt: note.desc.slice(0, 120) || null,
@@ -371,7 +372,7 @@ function renderNote(note: XhsNote, sourceUrl: string): ExtractedArticle {
 
 export const xiaohongshuSiteAdapter: SiteAdapter = {
   id: 'xiaohongshu',
-  siteLabel: '小红书',
+  siteLabel: t('小红书'),
   matchUrl: isXhsUrl,
   needsMainWorldState: (url) => xhsNoteId(url) !== null,
   probe: (doc, url, mainWorld): SiteProbeResult | null => {
@@ -380,10 +381,10 @@ export const xiaohongshuSiteAdapter: SiteAdapter = {
     if (!noteId) {
       return {
         siteId: 'xiaohongshu',
-        siteLabel: '小红书',
+        siteLabel: t('小红书'),
         pageKind: 'list',
-        badgeText: '已识别：小红书列表页',
-        description: '请点开具体笔记后再保存，才能收齐正文与全套无水印轮播图。',
+        badgeText: t('已识别：小红书列表页'),
+        description: t('请点开具体笔记后再保存，才能收齐正文与全套无水印轮播图。'),
         preferredTab: 'article',
       };
     }
@@ -391,19 +392,19 @@ export const xiaohongshuSiteAdapter: SiteAdapter = {
     if (!note) {
       return {
         siteId: 'xiaohongshu',
-        siteLabel: '小红书',
+        siteLabel: t('小红书'),
         pageKind: 'note',
-        badgeText: '已识别：小红书笔记',
-        description: '还没读取到笔记正文，请先登录并等待笔记加载完成后再剪藏。',
+        badgeText: t('已识别：小红书笔记'),
+        description: t('还没读取到笔记正文，请先登录并等待笔记加载完成后再剪藏。'),
         preferredTab: 'article',
       };
     }
     return {
       siteId: 'xiaohongshu',
-      siteLabel: '小红书',
+      siteLabel: t('小红书'),
       pageKind: 'note',
-      badgeText: note.isVideo ? '已识别：小红书视频笔记' : '已识别：小红书图文笔记',
-      description: '正文、话题与全套无水印轮播图一起保存；切到「页面图片」可单独收图。',
+      badgeText: note.isVideo ? t('已识别：小红书视频笔记') : t('已识别：小红书图文笔记'),
+      description: t('正文、话题与全套无水印轮播图一起保存；切到「页面图片」可单独收图。'),
       preferredTab: 'article',
       imageCountHint: note.images.length,
     };
@@ -412,9 +413,9 @@ export const xiaohongshuSiteAdapter: SiteAdapter = {
     const note = parseXhsNote(doc, url, options.mainWorld);
     if (!note) {
       if (!xhsNoteId(url)) {
-        return { ok: false, error: '请点开具体笔记后再保存，才能收齐正文与全套无水印轮播图。' };
+        return { ok: false, error: t('请点开具体笔记后再保存，才能收齐正文与全套无水印轮播图。') };
       }
-      return { ok: false, error: '请先登录小红书并打开具体笔记后再剪藏。' };
+      return { ok: false, error: t('请先登录小红书并打开具体笔记后再剪藏。') };
     }
     const article = renderNote(note, url);
     try {
@@ -422,7 +423,7 @@ export const xiaohongshuSiteAdapter: SiteAdapter = {
     } catch (error) {
       // 快照失败只影响「网页快照」视图，纯净阅读与存图照旧。
       const detail = error instanceof Error ? error.message : String(error);
-      console.warn(`[fullfold] 小红书快照生成失败，仅保留纯净阅读：${detail}`);
+      console.warn(tf('[fullfold] 小红书快照生成失败，仅保留纯净阅读：{0}', detail));
     }
     return { ok: true, article };
   },
@@ -433,7 +434,7 @@ export const xiaohongshuSiteAdapter: SiteAdapter = {
     const images: CollectedPageImage[] = note.images.map((imageUrl) => ({
       url: imageUrl,
       alt: note.title,
-      caption: note.author ? `作者：${note.author}` : '',
+      caption: note.author ? tf('作者：{0}', note.author) : '',
       width: 0,
       height: 0,
       author: note.author ?? undefined,

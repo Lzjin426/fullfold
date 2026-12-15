@@ -10,8 +10,9 @@ impl AppView {
             .items_start()
             .child(
                 div()
-                    .w(px(56.))
+                    .w(px(76.))
                     .flex_shrink_0()
+                    .whitespace_nowrap()
                     .text_size(px(metrics::TEXT_CAPTION))
                     .text_color(p.text_tertiary)
                     .child(label.to_string()),
@@ -83,11 +84,7 @@ impl AppView {
                 div()
                     .text_size(px(metrics::TEXT_CAPTION))
                     .text_color(p.text_tertiary)
-                    .child(format!(
-                        "共 {} 项 · 总大小 {}",
-                        self.collection.selection.len(),
-                        fmt_size(total_bytes)
-                    )),
+                    .child(crate::i18n::tf("共 {} 项 · 总大小 {}", &[("0", format!("{}", self.collection.selection.len())), ("1", format!("{}", fmt_size(total_bytes)))])),
             )
     }
 
@@ -99,7 +96,7 @@ impl AppView {
     ) -> Div {
         let p = self.palette;
         let mut sec =
-            v_flex().gap(px(metrics::SPACE_8)).child(section_label("标签", &p));
+            v_flex().gap(px(metrics::SPACE_8)).child(section_label(crate::i18n::t("标签"), &p));
 
         let mut current: Vec<String> = Vec::new();
         if batch {
@@ -120,7 +117,7 @@ impl AppView {
                 div()
                     .text_size(px(12.))
                     .text_color(p.text_tertiary)
-                    .child("无标签"),
+                    .child(crate::i18n::t("无标签")),
             );
         }
         for tag in &current {
@@ -263,7 +260,7 @@ impl AppView {
                         .text_size(px(metrics::menu::FONT))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(p.accent)
-                        .child("＋ 新建标签…")
+                        .child(crate::i18n::t("＋ 新建标签…"))
                         .on_hover(cx.listener(|this, h: &bool, _, cx| {
                             this.set_hover_target("pick:tag:new", if *h { 1. } else { 0. });
                             cx.notify();
@@ -381,7 +378,7 @@ impl AppView {
     ) -> Div {
         let p = self.palette;
         let mut sec =
-            v_flex().gap(px(metrics::SPACE_8)).child(section_label("文件夹", &p));
+            v_flex().gap(px(metrics::SPACE_8)).child(section_label(crate::i18n::t("文件夹"), &p));
 
         let mut current: Vec<String> = Vec::new();
         if batch {
@@ -402,7 +399,7 @@ impl AppView {
                 div()
                     .text_size(px(12.))
                     .text_color(p.text_tertiary)
-                    .child("未分类"),
+                    .child(crate::i18n::t("未分类")),
             );
         }
         for fid in &current {
@@ -554,7 +551,7 @@ impl AppView {
                         .py(px(metrics::SPACE_6))
                         .text_size(px(metrics::TEXT_CAPTION))
                         .text_color(p.text_tertiary)
-                        .child("暂无文件夹，可在左侧栏新建"),
+                        .child(crate::i18n::t("暂无文件夹，可在左侧栏新建")),
                 );
             } else {
                 let mut list = v_flex()

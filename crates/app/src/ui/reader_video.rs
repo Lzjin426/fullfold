@@ -302,7 +302,7 @@ impl MarkdownPlugin for VideoBlockPlugin {
         let source = cx.node_source(node)?.to_string();
         Some(
             MarkdownNode::new(VIDEO_BLOCK_NAME, data)
-                .text("[视频]".to_string())
+                .text(crate::i18n::t("[视频]").to_string())
                 .markdown(source),
         )
     }
@@ -465,10 +465,10 @@ fn render_video_block(
         match snap.webview_state {
             SnapshotState::Ready => {}
             SnapshotState::Creating | SnapshotState::Idle => {
-                stage = stage.child(scrim_pill("正在准备播放器…", false));
+                stage = stage.child(scrim_pill(crate::i18n::t("正在准备播放器…"), false));
             }
             SnapshotState::Failed(msg) => {
-                stage = stage.child(scrim_pill(&format!("无法内嵌播放：{msg}"), true));
+                stage = stage.child(scrim_pill(&crate::i18n::tf("无法内嵌播放：{msg}", &[("msg", format!("{}", msg))]), true));
             }
         }
     } else if let Some((pct, phase, cancelling, downloaded, total, speed_bps)) = snap.download {
@@ -527,7 +527,7 @@ fn render_video_block(
                     .cursor_pointer()
                     .text_size(px(11.5))
                     .text_color(hsla(0., 0., 1., 0.92))
-                    .child("取消")
+                    .child(crate::i18n::t("取消"))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(move |_, _, cx| {
@@ -560,7 +560,7 @@ fn render_video_block(
                 .filter(|b| *b > 0)
                 .map(|b| format!(" · {}", crate::video_intake::bytes_label(b)))
                 .unwrap_or_default();
-            Some(format!("下载并播放{size_part}"))
+            Some(crate::i18n::tf("下载并播放{size_part}", &[("size_part", format!("{}", size_part))]))
         };
         let circle_btn = div()
             .id(ElementId::Name(format!("rv:act:{aid}:{avid}").into()))
@@ -640,9 +640,9 @@ fn render_video_block(
     // 已下载时在视频下方提供轻量控制行（位于原生 WebView 矩形之外，不穿透、不抢戏）。
     if let Some(file_path) = snap.ready_file {
         let meta = if snap.video.bytes > 0 {
-            format!("已下载 · {}", crate::video_intake::bytes_label(snap.video.bytes))
+            crate::i18n::tf("已下载 · {}", &[("0", format!("{}", crate::video_intake::bytes_label(snap.video.bytes)))])
         } else {
-            "已下载，可离线播放".to_string()
+            crate::i18n::t("已下载，可离线播放").to_string()
         };
         let mut bar = h_flex()
             .w_full()
@@ -659,7 +659,7 @@ fn render_video_block(
                     .id(ElementId::Name(format!("rv:stop:{item_id}:{vid}").into()))
                     .cursor_pointer()
                     .hover(|s| s.text_color(p.text))
-                    .child("收起播放器")
+                    .child(crate::i18n::t("收起播放器"))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(move |_, _, cx| {
@@ -676,7 +676,7 @@ fn render_video_block(
                 .id(ElementId::Name(format!("rv:sys:{item_id}:{vid}").into()))
                 .cursor_pointer()
                 .hover(|s| s.text_color(p.accent))
-                .child("用系统播放器打开")
+                .child(crate::i18n::t("用系统播放器打开"))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(move |_, _, cx| {
@@ -713,7 +713,7 @@ fn render_video_block(
                     .cursor_pointer()
                     .font_weight(FontWeight::MEDIUM)
                     .hover(|s| s.underline())
-                    .child("重试")
+                    .child(crate::i18n::t("重试"))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(move |_, _, cx| {
@@ -722,7 +722,7 @@ fn render_video_block(
                         });
                     }),
             );
-        if reason == crate::video_intake::VIDEO_LOGIN_REQUIRED_HINT
+        if reason == crate::i18n::t(crate::video_intake::VIDEO_LOGIN_REQUIRED_HINT)
             && let Some(url) = snap.source_url
         {
             let weak_open = weak;
@@ -732,7 +732,7 @@ fn render_video_block(
                     .flex_shrink_0()
                     .cursor_pointer()
                     .hover(|s| s.underline())
-                    .child("打开原网页")
+                    .child(crate::i18n::t("打开原网页"))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(move |_, _, cx| {

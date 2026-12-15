@@ -146,6 +146,6 @@ pub fn run_desktop() {
             boot_perf::mark("window");
             cx.new(|cx| AppView::new(window, cx))
         })
-        .expect("无法打开窗口");
+        .expect(crate::i18n::t("无法打开窗口"));
     });
 }

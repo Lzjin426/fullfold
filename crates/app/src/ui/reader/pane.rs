@@ -32,16 +32,13 @@ impl AppView {
                                 .text_size(px(14.))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(p.text_secondary)
-                                .child("选择一篇剪藏开始阅读"),
+                                .child(crate::i18n::t("选择一篇剪藏开始阅读")),
                         )
                         .child(
                             div()
                                 .text_size(px(12.))
                                 .text_color(p.text_tertiary)
-                                .child(format!(
-                                    "点击中间列表即点即读 · 浏览器按 {} 一键剪藏",
-                                    crate::ui::shortcuts::alt_shift_label("S")
-                                )),
+                                .child(crate::i18n::tf("点击中间列表即点即读 · 浏览器按 {} 一键剪藏", &[("0", format!("{}", crate::ui::shortcuts::alt_shift_label("S")))])),
                         ),
                 );
         };
@@ -92,18 +89,18 @@ impl AppView {
         let platform = crate::platform::caps();
         let mac = platform.is_macos;
         let k = platform.mod_key_prefix;
-        let focus_tip = format!("专注阅读（{k}⇧F）");
-        let find_tip = format!("在文章中查找（{k}F）");
-        let typo_tip = format!("排版与字号（{k}= / {k}-）");
-        let anno_tip = format!("批注与高亮（{k}⇧H）");
+        let focus_tip = crate::i18n::tf("专注阅读（{k}⇧F）", &[("k", format!("{}", k))]);
+        let find_tip = crate::i18n::tf("在文章中查找（{k}F）", &[("k", format!("{}", k))]);
+        let typo_tip = crate::i18n::tf("排版与字号（{k}= / {k}-）", &[("k", format!("{}", k))]);
+        let anno_tip = crate::i18n::tf("批注与高亮（{k}⇧H）", &[("k", format!("{}", k))]);
         // `E` 是全软件统一的归档 / 取消归档；`⌘⇧A` 保留为兼容快捷键。
         let archive_tip = if is_archived {
-            "取消归档（E）".to_string()
+            crate::i18n::t("取消归档（E）").to_string()
         } else {
-            "归档（E）".to_string()
+            crate::i18n::t("归档（E）").to_string()
         };
-        let inspector_tip = format!("信息面板（{k}I）");
-        let more_tip = "更多（⇧E）".to_string();
+        let inspector_tip = crate::i18n::tf("信息面板（{k}I）", &[("k", format!("{}", k))]);
+        let more_tip = crate::i18n::t("更多（⇧E）").to_string();
         #[cfg(not(target_family = "wasm"))]
         let pin_on = self.settings.always_on_top;
         #[cfg(not(target_family = "wasm"))]
@@ -494,7 +491,7 @@ impl AppView {
                 .justify_center()
                 .text_size(px(13.))
                 .text_color(p.text_tertiary)
-                .child("正在载入内容…")
+                .child(crate::i18n::t("正在载入内容…"))
                 .into_any_element()
         } else if let Some(err) = self.clip_reader.as_ref().and_then(|c| c.error.clone()) {
             let retry_hover = self.hover_value("rp:error-retry");
@@ -505,7 +502,7 @@ impl AppView {
                     .px(px(12.))
                     .text_size(px(12.))
                     .cursor_pointer()
-                    .child("重试")
+                    .child(crate::i18n::t("重试"))
                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
                         this.set_hover_target("rp:error-retry", if *h { 1. } else { 0. });
                         cx.notify();
@@ -521,7 +518,7 @@ impl AppView {
                         .px(px(12.))
                         .text_size(px(12.))
                         .cursor_pointer()
-                        .child("在浏览器中打开原网页")
+                        .child(crate::i18n::t("在浏览器中打开原网页"))
                         .on_hover(cx.listener(|this, h: &bool, _, cx| {
                             this.set_hover_target("rp:error-origin", if *h { 1. } else { 0. });
                             cx.notify();
@@ -544,7 +541,7 @@ impl AppView {
                         .text_size(px(13.))
                         .line_height(relative(1.5))
                         .text_color(p.danger)
-                        .child(format!("加载失败：{err}")),
+                        .child(crate::i18n::tf("加载失败：{err}", &[("err", format!("{}", err))])),
                 )
                 .child(actions)
                 .into_any_element()
@@ -701,7 +698,7 @@ impl AppView {
                     div()
                         .text_size(px(12.5))
                         .text_color(p.text)
-                        .child("归档这篇？"),
+                        .child(crate::i18n::t("归档这篇？")),
                 )
                 .child(
                     h_flex()
@@ -723,7 +720,7 @@ impl AppView {
                                     }
                                     cx.notify();
                                 }))
-                                .child("取消"),
+                                .child(crate::i18n::t("取消")),
                         )
                         .child(
                             text_button(&p, "rp:archive-ok", TextButtonKind::Primary, ok_hover)
@@ -738,7 +735,7 @@ impl AppView {
                                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                     this.toggle_clip_archive(cx);
                                 }))
-                                .child("归档"),
+                                .child(crate::i18n::t("归档")),
                         ),
                 );
             outer = outer.child(bubble);

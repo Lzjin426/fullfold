@@ -69,7 +69,7 @@ impl AppView {
                 error,
             } => {
                 self.quiet_integration.quiet_cli_missing =
-                    error.as_deref().is_some_and(|e| e.contains("未找到 Quiet 连接组件"));
+                    error.as_deref().is_some_and(|e| e.contains(crate::i18n::t("未找到 Quiet 连接组件")));
                 // 版本历史弹窗：只响应对应手动同步代次，并发自动扫描绝不提前收掉 loading。
                 if let Some(dlg) = &mut self.quiet_integration.quiet_versions {
                     dlg.settle_sync_for(sync_gen, manual, error.as_deref());
@@ -78,7 +78,7 @@ impl AppView {
                 match error {
                     Some(e) => self.notify_important(
                         "quiet-sync",
-                        "Quiet 同步失败",
+                        crate::i18n::t("Quiet 同步失败"),
                         e,
                         true,
                         Some(crate::ui::notifications::NoticeAction::OpenConnections),
@@ -87,7 +87,7 @@ impl AppView {
                         let first = run.failures.first().cloned().unwrap_or_default();
                         self.notify_important(
                             "quiet-sync-partial",
-                            format!("{} 项 Quiet 同步未完成", run.failures.len()),
+                            crate::i18n::tf("{} 项 Quiet 同步未完成", &[("0", format!("{}", run.failures.len()))]),
                             first,
                             true,
                             Some(crate::ui::notifications::NoticeAction::OpenConnections),
@@ -97,15 +97,15 @@ impl AppView {
                         if run.remote > 0 {
                             if active_manual {
                                 self.show_notice(
-                                    "Quiet 中有新改动，点「更新到本文」应用".to_string(),
+                                    crate::i18n::t("Quiet 中有新改动，点「更新到本文」应用").to_string(),
                                 );
                             }
                         } else if run.versions > 0 {
-                            self.show_notice(format!("已发现 {} 篇有 Quiet 新改动", run.versions));
+                            self.show_notice(crate::i18n::tf("已发现 {} 篇有 Quiet 新改动", &[("0", format!("{}", run.versions))]));
                         } else if active_manual && run.pushed > 0 {
-                            self.show_notice(format!("已推送 {} 条批注到 Quiet", run.pushed));
+                            self.show_notice(crate::i18n::tf("已推送 {} 条批注到 Quiet", &[("0", format!("{}", run.pushed))]));
                         } else if active_manual {
-                            self.show_notice("Quiet 已是最新".to_string());
+                            self.show_notice(crate::i18n::t("Quiet 已是最新").to_string());
                         }
                     }
                 }
@@ -124,23 +124,23 @@ impl AppView {
                     Some(err) => {
                         // 批注没推上不能静默：明确告诉用户原因，并保留待推队列。
                         let detail = if pending > 0 {
-                            format!("{err}（{pending} 条批注已保存，下次可重试）")
+                            crate::i18n::tf("{err}（{pending} 条批注已保存，下次可重试）", &[("err", format!("{}", err)), ("pending", format!("{}", pending))])
                         } else {
                             err
                         };
                         self.notify_important(
                             "quiet-push-notes",
-                            "批注推送失败",
+                            crate::i18n::t("批注推送失败"),
                             detail,
                             true,
                             Some(crate::ui::notifications::NoticeAction::OpenConnections),
                         );
                     }
                     None if pushed > 0 => {
-                        self.show_notice(format!("已同步 {pushed} 条批注到 Quiet"));
+                        self.show_notice(crate::i18n::tf("已同步 {pushed} 条批注到 Quiet", &[("pushed", format!("{}", pushed))]));
                     }
                     None if pending > 0 => {
-                        self.show_notice(format!("还有 {pending} 条批注待同步"));
+                        self.show_notice(crate::i18n::tf("还有 {pending} 条批注待同步", &[("pending", format!("{}", pending))]));
                     }
                     None => {}
                 }
@@ -150,9 +150,9 @@ impl AppView {
                     self.apply_quiet_doc(&id, None);
                     self.quiet_integration.quiet_lost.remove(&id);
                     self.quiet_integration.quiet_remote_dismissed.remove(&id);
-                    self.show_notice("已解除 Quiet 关联（Quiet 文档与已存版本保留）".into());
+                    self.show_notice(crate::i18n::t("已解除 Quiet 关联（Quiet 文档与已存版本保留）").into());
                 }
-                Err(e) => self.notify_important("quiet-unlink", "解除关联失败", e, true, None),
+                Err(e) => self.notify_important("quiet-unlink", crate::i18n::t("解除关联失败"), e, true, None),
             },
             Msg::QuietVersions { id, result } => self.handle_quiet_versions(id, result),
             Msg::QuietVersionContent { id, file, result } => {
@@ -175,7 +175,7 @@ impl AppView {
                         }
                     }
                     self.show_notice(
-                        "已用该版本恢复 Quiet 与本文正文（旧正文已备份到版本历史）".to_string(),
+                        crate::i18n::t("已用该版本恢复 Quiet 与本文正文（旧正文已备份到版本历史）").to_string(),
                     );
                     if self
                         .quiet_integration
@@ -203,7 +203,7 @@ impl AppView {
                     }
                     self.notify_important(
                         "quiet-version-restore",
-                        "恢复正文失败",
+                        crate::i18n::t("恢复正文失败"),
                         e,
                         true,
                         Some(crate::ui::notifications::NoticeAction::OpenConnections),
@@ -225,7 +225,7 @@ impl AppView {
                             }
                         }
                         self.show_notice(
-                            "已将 Quiet 最新内容更新到本文（旧正文已备份到版本历史）".to_string(),
+                            crate::i18n::t("已将 Quiet 最新内容更新到本文（旧正文已备份到版本历史）").to_string(),
                         );
                         if self
                             .quiet_integration
@@ -247,7 +247,7 @@ impl AppView {
                     }
                     Err(e) => self.notify_important(
                         "quiet-apply-remote",
-                        "更新到本文失败",
+                        crate::i18n::t("更新到本文失败"),
                         e,
                         true,
                         Some(crate::ui::notifications::NoticeAction::OpenConnections),

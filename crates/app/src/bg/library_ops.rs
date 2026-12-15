@@ -22,7 +22,7 @@ impl Worker {
                     Some(backend) => backend
                         .dev_samples_seed(ffmpeg.as_deref())
                         .map_err(err),
-                    None => Err("尚未打开储存库".into()),
+                    None => Err(crate::i18n::t("尚未打开储存库").into()),
                 };
                 let _ = self.tx.send(Msg::DevSamples(result));
             }
@@ -41,28 +41,28 @@ impl Worker {
             } => {
                 let page = match &self.backend {
                     Some(b) => b.query(&filter, sort, 0, 50_000).map_err(err),
-                    None => Err("尚未打开储存库".into()),
+                    None => Err(crate::i18n::t("尚未打开储存库").into()),
                 };
                 let _ = self.tx.send(Msg::Query { generation, page });
             }
             Job::Counts(scope) => {
                 let r = match &self.backend {
                     Some(b) => b.counts_for(scope).map_err(err),
-                    None => Err("尚未打开储存库".into()),
+                    None => Err(crate::i18n::t("尚未打开储存库").into()),
                 };
                 let _ = self.tx.send(Msg::Counts(r));
             }
             Job::Tags(scope) => {
                 let r = match &self.backend {
                     Some(b) => b.tags_for(scope).map_err(err),
-                    None => Err("尚未打开储存库".into()),
+                    None => Err(crate::i18n::t("尚未打开储存库").into()),
                 };
                 let _ = self.tx.send(Msg::Tags(r));
             }
             Job::Folders(scope) => {
                 let r = match &self.backend {
                     Some(b) => b.folders_for(scope).map_err(err),
-                    None => Err("尚未打开储存库".into()),
+                    None => Err(crate::i18n::t("尚未打开储存库").into()),
                 };
                 let _ = self.tx.send(Msg::Folders(r));
             }
@@ -79,7 +79,7 @@ impl Worker {
                 None => {
                     let _ = self.tx.send(Msg::Item {
                         id,
-                        item: Err("尚未打开储存库".into()),
+                        item: Err(crate::i18n::t("尚未打开储存库").into()),
                         exif: None,
                     });
                 }
@@ -105,7 +105,7 @@ impl Worker {
                     .unwrap_or_default();
                 let result = match &self.backend {
                     Some(b) => b.patch(&id, &patch).map_err(err),
-                    None => Err("尚未打开储存库".into()),
+                    None => Err(crate::i18n::t("尚未打开储存库").into()),
                 };
                 let _ = self.tx.send(Msg::Patched {
                     id,
@@ -116,7 +116,7 @@ impl Worker {
             Job::PatchMany { ids, patch } => {
                 let result = match &self.backend {
                     Some(b) => b.patch_many(&ids, &patch).map_err(err),
-                    None => Err("尚未打开储存库".into()),
+                    None => Err(crate::i18n::t("尚未打开储存库").into()),
                 };
                 let _ = self.tx.send(Msg::OpDone {
                     what: "patch_many",
@@ -126,7 +126,7 @@ impl Worker {
             Job::Trash(ids) => {
                 let result = match &self.backend {
                     Some(b) => b.trash(&ids).map_err(err),
-                    None => Err("尚未打开储存库".into()),
+                    None => Err(crate::i18n::t("尚未打开储存库").into()),
                 };
                 let _ = self.tx.send(Msg::OpDone {
                     what: "trash",
@@ -136,7 +136,7 @@ impl Worker {
             Job::Restore(ids) => {
                 let result = match &self.backend {
                     Some(b) => b.restore(&ids).map_err(err),
-                    None => Err("尚未打开储存库".into()),
+                    None => Err(crate::i18n::t("尚未打开储存库").into()),
                 };
                 let _ = self.tx.send(Msg::OpDone {
                     what: "restore",
@@ -146,7 +146,7 @@ impl Worker {
             Job::Purge(ids) => {
                 let result = match &self.backend {
                     Some(b) => b.purge(&ids).map(|_| ()).map_err(err),
-                    None => Err("尚未打开储存库".into()),
+                    None => Err(crate::i18n::t("尚未打开储存库").into()),
                 };
                 let _ = self.tx.send(Msg::OpDone {
                     what: "purge",
@@ -156,7 +156,7 @@ impl Worker {
             Job::EmptyTrash => {
                 let result = match &self.backend {
                     Some(b) => b.empty_trash().map(|_| ()).map_err(err),
-                    None => Err("尚未打开储存库".into()),
+                    None => Err(crate::i18n::t("尚未打开储存库").into()),
                 };
                 let _ = self.tx.send(Msg::OpDone {
                     what: "empty_trash",
@@ -173,7 +173,7 @@ impl Worker {
                         .create_folder_in(&name, parent.as_ref(), scope)
                         .map(|_| ())
                         .map_err(err),
-                    None => Err("尚未打开库".into()),
+                    None => Err(crate::i18n::t("尚未打开库").into()),
                 };
                 let _ = self.tx.send(Msg::OpDone {
                     what: "create_folder",
@@ -183,7 +183,7 @@ impl Worker {
             Job::CreateTag { name, scope } => {
                 let result = match &self.backend {
                     Some(b) => b.create_tag(&name, scope).map(|_| ()).map_err(err),
-                    None => Err("尚未打开库".into()),
+                    None => Err(crate::i18n::t("尚未打开库").into()),
                 };
                 let _ = self.tx.send(Msg::OpDone {
                     what: "create_tag",
@@ -193,7 +193,7 @@ impl Worker {
             Job::DeleteTag { name, scope } => {
                 let result = match &self.backend {
                     Some(b) => b.delete_tag(&name, scope).map_err(err),
-                    None => Err("尚未打开库".into()),
+                    None => Err(crate::i18n::t("尚未打开库").into()),
                 };
                 let _ = self.tx.send(Msg::OpDone {
                     what: "delete_tag",
@@ -203,7 +203,7 @@ impl Worker {
             Job::RenameFolder { id, name } => {
                 let result = match &self.backend {
                     Some(b) => b.rename_folder(&id, &name).map(|_| ()).map_err(err),
-                    None => Err("尚未打开储存库".into()),
+                    None => Err(crate::i18n::t("尚未打开储存库").into()),
                 };
                 let _ = self.tx.send(Msg::OpDone {
                     what: "rename_folder",
@@ -216,7 +216,7 @@ impl Worker {
                         .set_folder_color(&id, color.as_deref())
                         .map(|_| ())
                         .map_err(err),
-                    None => Err("尚未打开储存库".into()),
+                    None => Err(crate::i18n::t("尚未打开储存库").into()),
                 };
                 let _ = self.tx.send(Msg::OpDone {
                     what: "set_folder_color",
@@ -226,7 +226,7 @@ impl Worker {
             Job::DeleteFolder(id) => {
                 let result = match &self.backend {
                     Some(b) => b.delete_folder(&id).map_err(err),
-                    None => Err("尚未打开储存库".into()),
+                    None => Err(crate::i18n::t("尚未打开储存库").into()),
                 };
                 let _ = self.tx.send(Msg::OpDone {
                     what: "delete_folder",
@@ -239,7 +239,7 @@ impl Worker {
                         .move_folder(&id, new_parent.as_ref())
                         .map(|_| ())
                         .map_err(err),
-                    None => Err("尚未打开储存库".into()),
+                    None => Err(crate::i18n::t("尚未打开储存库").into()),
                 };
                 let _ = self.tx.send(Msg::OpDone {
                     what: "move_folder",
@@ -271,20 +271,20 @@ impl Worker {
                     let _ = self.tx.send(Msg::ImportDone(result));
                 }
                 None => {
-                    let _ = self.tx.send(Msg::ImportDone(Err("尚未打开储存库".into())));
+                    let _ = self.tx.send(Msg::ImportDone(Err(crate::i18n::t("尚未打开储存库").into())));
                 }
             },
             Job::CacheUsage => {
                 let result = match &self.backend {
                     Some(b) => b.cache_usage().map_err(err),
-                    None => Err("尚未打开储存库".to_string()),
+                    None => Err(crate::i18n::t("尚未打开储存库").to_string()),
                 };
                 let _ = self.tx.send(Msg::CacheUsage(result));
             }
             Job::ClearCache => {
                 let result = match &self.backend {
                     Some(b) => b.clear_cache().map_err(err),
-                    None => Err("尚未打开储存库".to_string()),
+                    None => Err(crate::i18n::t("尚未打开储存库").to_string()),
                 };
                 let _ = self.tx.send(Msg::CacheCleared(result));
             }
@@ -296,7 +296,7 @@ impl Worker {
                         let thumb = thumb.map(|path| article_card_cover(b, &id, px, &path));
                         thumb
                     }
-                    None => Err("尚未打开储存库".into()),
+                    None => Err(crate::i18n::t("尚未打开储存库").into()),
                 };
                 let _ = self.tx.send(Msg::Thumb {
                     id,
@@ -308,7 +308,7 @@ impl Worker {
                 let result = match &self.backend {
                     // 灯箱展示派生 PNG（SVG/TIFF/BMP/ICO）；复制/导出仍走 original_path。
                     Some(b) => b.preview_path(&id).map_err(err),
-                    None => Err("尚未打开储存库".into()),
+                    None => Err(crate::i18n::t("尚未打开储存库").into()),
                 };
                 let _ = self.tx.send(Msg::OriginalPath { id, path: result });
             }

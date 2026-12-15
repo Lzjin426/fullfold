@@ -257,7 +257,7 @@ impl AppView {
             self.focus_reader_find_input(true, window, cx);
             return;
         }
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("在文章中查找…"));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(crate::i18n::t("在文章中查找…")));
         let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, _, cx| match ev {
             InputEvent::Focus => {
                 if let Some(clip) = &mut this.clip_reader {
@@ -522,7 +522,7 @@ impl AppView {
         let prev = self.find_nav_btn(
             "rfind:prev",
             IconName::ChevronUp,
-            "上一条（Shift+Enter）",
+            crate::i18n::t("上一条（Shift+Enter）"),
             -1,
             enabled,
             cx,
@@ -530,7 +530,7 @@ impl AppView {
         let next = self.find_nav_btn(
             "rfind:next",
             IconName::ChevronDown,
-            "下一条（Enter）",
+            crate::i18n::t("下一条（Enter）"),
             1,
             enabled,
             cx,
@@ -556,7 +556,7 @@ impl AppView {
             .on_hover(cx.listener(|this, h: &bool, _, cx| {
                 this.set_hover_target("rfind:close", if *h { 1. } else { 0. });
                 if let Some(find) = this.clip_reader.as_mut().map(|clip| &mut clip.find) {
-                    find.tip = if *h { Some("关闭（Esc）") } else { None };
+                    find.tip = if *h { Some(crate::i18n::t("关闭（Esc）")) } else { None };
                 }
                 cx.notify();
             }))

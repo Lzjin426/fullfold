@@ -36,13 +36,13 @@ pub(crate) enum SettingsTab {
 impl SettingsTab {
     fn label(self) -> &'static str {
         match self {
-            SettingsTab::General => "通用",
-            SettingsTab::Reader => "阅读器",
-            SettingsTab::Extension => "浏览器插件",
-            SettingsTab::Storage => "存储与数据",
-            SettingsTab::Connections => "连接",
-            SettingsTab::Advanced => "高级",
-            SettingsTab::About => "关于与更新",
+            SettingsTab::General => crate::i18n::t("通用"),
+            SettingsTab::Reader => crate::i18n::t("阅读器"),
+            SettingsTab::Extension => crate::i18n::t("浏览器插件"),
+            SettingsTab::Storage => crate::i18n::t("存储与数据"),
+            SettingsTab::Connections => crate::i18n::t("连接"),
+            SettingsTab::Advanced => crate::i18n::t("高级"),
+            SettingsTab::About => crate::i18n::t("关于与更新"),
         }
     }
 

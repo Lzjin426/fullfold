@@ -127,22 +127,34 @@ pub fn civil_from_ms(ms: i64) -> (i32, u32, u32, u32, u32) {
 
 pub fn fmt_date_cn(ms: i64) -> String {
     use chrono::{Local, TimeZone};
+    let english = crate::i18n::lang() == crate::i18n::Lang::En;
     match Local.timestamp_millis_opt(ms).single() {
+        Some(dt) if english => dt.format("%Y-%m-%d").to_string(),
         Some(dt) => dt.format("%Y年%-m月%-d日").to_string(),
         None => {
             let (y, m, d, _, _) = civil_from_ms(ms);
-            format!("{y}年{m}月{d}日")
+            if english {
+                format!("{y:04}-{m:02}-{d:02}")
+            } else {
+                format!("{y}年{m}月{d}日")
+            }
         }
     }
 }
 
 pub fn fmt_datetime_cn(ms: i64) -> String {
     use chrono::{Local, TimeZone};
+    let english = crate::i18n::lang() == crate::i18n::Lang::En;
     match Local.timestamp_millis_opt(ms).single() {
+        Some(dt) if english => dt.format("%Y-%m-%d %H:%M").to_string(),
         Some(dt) => dt.format("%Y年%-m月%-d日 %H:%M").to_string(),
         None => {
             let (y, m, d, hh, mm) = civil_from_ms(ms);
-            format!("{y}年{m}月{d}日 {hh:02}:{mm:02}")
+            if english {
+                format!("{y:04}-{m:02}-{d:02} {hh:02}:{mm:02}")
+            } else {
+                format!("{y}年{m}月{d}日 {hh:02}:{mm:02}")
+            }
         }
     }
 }

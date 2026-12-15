@@ -1,3 +1,4 @@
+import { currentLang, t, tf } from '../lib/i18n';
 import './popup.css';
 
 import {
@@ -162,7 +163,7 @@ const state: State = {
 const MAX_SHOWN = 80;
 const PAIR_POLL_MS = 500;
 const PAIR_TIMEOUT_MS = 65_000;
-const DEFAULT_QUICK_TAGS = ['设计', '灵感', '技术', '稍后读'];
+const DEFAULT_QUICK_TAGS = [t('设计'), t('灵感'), t('技术'), t('稍后读')];
 
 function el<T extends HTMLElement>(id: string): T {
   const node = document.getElementById(id);
@@ -218,6 +219,27 @@ const els = {
   ctaKbd: el<HTMLSpanElement>('cta-kbd'),
   saveImagesBtn: el<HTMLButtonElement>('save-images-btn'),
 };
+
+/** 把静态 HTML 上的 data-i18n* 文案切到当前语言（英文模式同样保持单行不换行错位）。 */
+function applyStaticI18n(): void {
+  document.documentElement.lang = currentLang() === 'en' ? 'en' : 'zh-CN';
+  for (const node of Array.from(document.querySelectorAll<HTMLElement>('[data-i18n]'))) {
+    const key = node.dataset.i18n;
+    if (key) node.textContent = t(key);
+  }
+  for (const node of Array.from(document.querySelectorAll<HTMLElement>('[data-i18n-placeholder]'))) {
+    const key = node.dataset.i18nPlaceholder;
+    if (key) node.setAttribute('placeholder', t(key));
+  }
+  for (const node of Array.from(document.querySelectorAll<HTMLElement>('[data-i18n-title]'))) {
+    const key = node.dataset.i18nTitle;
+    if (key) node.setAttribute('title', t(key));
+  }
+  for (const node of Array.from(document.querySelectorAll<HTMLElement>('[data-i18n-aria-label]'))) {
+    const key = node.dataset.i18nAriaLabel;
+    if (key) node.setAttribute('aria-label', t(key));
+  }
+}
 
 let opTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -324,7 +346,7 @@ function alertCard(
     const close = document.createElement('button');
     close.type = 'button';
     close.className = 'alert-close';
-    close.setAttribute('aria-label', '关闭提示');
+    close.setAttribute('aria-label', t('关闭提示'));
     close.textContent = '×';
     close.addEventListener('click', () => setOp(null));
     card.append(close);
@@ -338,19 +360,19 @@ function connectionCard(): HTMLElement | null {
     case 'no_library':
       return alertCard(
         'warn',
-        '桌面端还没有选择储存库',
-        '请先在 Fullfold 窗口里新建或打开一个储存库，再点击右上角状态点重新检测。',
-        [{ label: '重新检测', onClick: () => void recheck() }],
+        t('桌面端还没有选择储存库'),
+        t('请先在 Fullfold 窗口里新建或打开一个储存库，再点击右上角状态点重新检测。'),
+        [{ label: t('重新检测'), onClick: () => void recheck() }],
       );
     case 'unsupported':
       return alertCard(
         'warn',
-        '当前页面不支持剪藏',
-        '浏览器内置页、扩展商店、PDF 或空白页受系统限制无法读取，请切换到普通网页再试。',
+        t('当前页面不支持剪藏'),
+        t('浏览器内置页、扩展商店、PDF 或空白页受系统限制无法读取，请切换到普通网页再试。'),
       );
     case 'error':
-      return alertCard('err', '连接 Fullfold 出错', state.connNote || '请重新检测，或确认桌面端正在运行。', [
-        { label: '重新检测', onClick: () => void recheck() },
+      return alertCard('err', t('连接 Fullfold 出错'), state.connNote || t('请重新检测，或确认桌面端正在运行。'), [
+        { label: t('重新检测'), onClick: () => void recheck() },
       ]);
     default:
       return null;
@@ -362,12 +384,12 @@ function opCard(op: OpState): HTMLElement {
     const actions: CardAction[] = [];
     if (state.runningTaskId) {
       actions.push({
-        label: '取消保存',
+        label: t('取消保存'),
         onClick: () => {
           const taskId = state.runningTaskId;
           if (!taskId) return;
           void chrome.runtime.sendMessage({ type: 'cancel-save-task', taskId }).catch(() => undefined);
-          setOp({ type: 'info', title: '正在取消…', detail: '已经停下这次保存，不会写入内容。' }, 4000);
+          setOp({ type: 'info', title: t('正在取消…'), detail: t('已经停下这次保存，不会写入内容。') }, 4000);
         },
       });
     }
@@ -377,7 +399,7 @@ function opCard(op: OpState): HTMLElement {
     const actions: CardAction[] = [];
     if (state.retry) {
       actions.push({
-        label: '立即重试',
+        label: t('立即重试'),
         onClick: () => {
           const retry = state.retry;
           setOp(null);
@@ -387,7 +409,7 @@ function opCard(op: OpState): HTMLElement {
     }
     if (op.suggestImages && capturable() && state.tabView !== 'images') {
       actions.push({
-        label: '改存精选图片',
+        label: t('改存精选图片'),
         onClick: () => {
           setOp(null);
           void switchTab('images');
@@ -402,11 +424,11 @@ function opCard(op: OpState): HTMLElement {
   if (op.type === 'warn') {
     const actions: CardAction[] = [];
     if (state.offlineCount > 0) {
-      actions.push({ label: `立即同步（${state.offlineCount}）`, onClick: () => void handleFlushOffline() });
+      actions.push({ label: tf('立即同步（{0}）', state.offlineCount), onClick: () => void handleFlushOffline() });
     }
     if (op.retryable && state.retry) {
       actions.push({
-        label: '重试',
+        label: t('重试'),
         onClick: () => {
           const retry = state.retry;
           setOp(null);
@@ -443,13 +465,13 @@ function extensionUpdateCard(): HTMLElement | null {
   if (!current || !latest || !isOlder(current, latest)) return null;
   const card = alertCard(
     'info',
-    `插件有新版本 v${latest}`,
-    `当前 v${current}。去桌面端「设置 → 浏览器扩展」按步骤更新，再回到扩展管理页点刷新。`,
+    tf('插件有新版本 v{0}', latest),
+    tf('当前 v{0}。去桌面端「设置 → 浏览器扩展」按步骤更新，再回到扩展管理页点刷新。', current),
   );
   const close = document.createElement('button');
   close.type = 'button';
   close.className = 'alert-close';
-  close.setAttribute('aria-label', '关闭提示');
+  close.setAttribute('aria-label', t('关闭提示'));
   close.textContent = '×';
   close.addEventListener('click', () => {
     state.updateHintDismissed = true;
@@ -465,13 +487,13 @@ function extensionUpdateCard(): HTMLElement | null {
 
 function setConnBadge(): void {
   const map: Record<ConnState, { text: string; cls: string }> = {
-    checking: { text: '检测中', cls: 'checking' },
+    checking: { text: t('检测中'), cls: 'checking' },
     ready: { text: '', cls: 'ok' },
-    not_running: { text: '未开', cls: 'err' },
-    unpaired: { text: '待连接', cls: 'wait' },
-    no_library: { text: '未选库', cls: 'wait' },
-    unsupported: { text: '不可剪藏', cls: '' },
-    error: { text: '异常', cls: 'err' },
+    not_running: { text: t('未开'), cls: 'err' },
+    unpaired: { text: t('待连接'), cls: 'wait' },
+    no_library: { text: t('未选库'), cls: 'wait' },
+    unsupported: { text: t('不可剪藏'), cls: '' },
+    error: { text: t('异常'), cls: 'err' },
   };
   const item = map[state.conn];
   els.badgeText.textContent = item.text;
@@ -482,22 +504,22 @@ function setConnBadge(): void {
   const plugin = manifestVersion();
   let title: string;
   if (state.conn === 'ready') {
-    title = `已连接 ${label}`;
-    if (state.library) title += ` · 图库「${state.library}」· 收件箱 ${state.inbox}`;
-    if (plugin) title += ` · 插件 v${plugin}`;
-    title += '（点击重新检测）';
+    title = tf('已连接 {0}', label);
+    if (state.library) title += tf(' · 图库「{0}」· 收件箱 {1}', state.library, state.inbox);
+    if (plugin) title += tf(' · 插件 v{0}', plugin);
+    title += t('（点击重新检测）');
   } else if (state.conn === 'unpaired') {
-    title = `已找到 ${label}，点击重新检测`;
+    title = tf('已找到 {0}，点击重新检测', label);
   } else if (state.conn === 'not_running') {
-    title = '未检测到 Fullfold 桌面端，点击重新检测';
+    title = t('未检测到 Fullfold 桌面端，点击重新检测');
   } else if (state.conn === 'no_library') {
-    title = `${label} 尚未打开储存库，点击重新检测`;
+    title = tf('{0} 尚未打开储存库，点击重新检测', label);
   } else if (state.conn === 'unsupported') {
-    title = '当前页面不支持捕获';
+    title = t('当前页面不支持捕获');
   } else if (state.conn === 'error') {
-    title = state.connNote || '连接状态异常，点击重新检测';
+    title = state.connNote || t('连接状态异常，点击重新检测');
   } else {
-    title = '正在检测 Fullfold 桌面端…';
+    title = t('正在检测 Fullfold 桌面端…');
   }
   els.recheckBtn.title = title;
   els.recheckBtn.setAttribute('aria-label', title);
@@ -505,7 +527,7 @@ function setConnBadge(): void {
 
 function renderPageCard(): void {
   const host = state.pageUrl ? pageHost(state.pageUrl) : '';
-  const title = state.pageTitle || host || '当前页面';
+  const title = state.pageTitle || host || t('当前页面');
   els.pageTitle.textContent = title;
   els.pageTitle.title = title;
   els.pageDomain.textContent = host || '—';
@@ -515,7 +537,7 @@ function renderPageCard(): void {
 
 function siteBadgeText(site: SiteProbeResult): string {
   if (site.siteId === 'x') {
-    const kind = site.pageKind === 'thread' || site.pageKind === 'article' ? '长帖' : '推文';
+    const kind = site.pageKind === 'thread' || site.pageKind === 'article' ? t('长帖') : t('推文');
     return `X ${kind}`;
   }
   return site.badgeText.replace(/^已识别：/, '');
@@ -614,32 +636,32 @@ function renderTabs(): void {
 }
 
 function pairCtaLabel(): string {
-  if (state.pairPhase === 'requesting' || state.pairPhase === 'waiting') return '等待确认…';
-  if (state.pairPhase === 'rejected' || state.pairPhase === 'expired') return '重新发送请求';
-  return '请求连接桌面端';
+  if (state.pairPhase === 'requesting' || state.pairPhase === 'waiting') return t('等待确认…');
+  if (state.pairPhase === 'rejected' || state.pairPhase === 'expired') return t('重新发送请求');
+  return t('请求连接桌面端');
 }
 
 function renderPairPanel(): void {
   if (state.conn !== 'unpaired') return;
   const label = editionLabel(state.edition);
-  const baseTitle = `检测到运行中的 ${label}`;
+  const baseTitle = tf('检测到运行中的 {0}', label);
   let title = baseTitle;
-  let desc = '发送请求后，在桌面端顶部点一次「允许」即可永久连接。';
+  let desc = t('发送请求后，在桌面端顶部点一次「允许」即可永久连接。');
   if (state.pairPhase === 'waiting') {
-    title = '等待桌面端允许…';
-    desc = '请在 Fullfold 桌面端顶部点一次「允许」，弹窗会自动完成连接。';
+    title = t('等待桌面端允许…');
+    desc = t('请在 Fullfold 桌面端顶部点一次「允许」，弹窗会自动完成连接。');
   } else if (state.pairPhase === 'rejected') {
-    title = '桌面端已拒绝连接';
-    desc = '可以重新发送请求，或改用 6 位配对码。';
+    title = t('桌面端已拒绝连接');
+    desc = t('可以重新发送请求，或改用 6 位配对码。');
   } else if (state.pairPhase === 'expired') {
-    title = '连接请求已超时';
-    desc = '可以重新发送请求，或改用 6 位配对码。';
+    title = t('连接请求已超时');
+    desc = t('可以重新发送请求，或改用 6 位配对码。');
   }
   els.pairTitle.textContent = title;
   els.pairDesc.textContent = desc;
   els.pairStatus.textContent = state.pairMessage;
   els.pairStatus.classList.toggle('hidden', state.pairMessage.trim().length === 0);
-  els.pairLink.textContent = state.showPairCode ? '收起 6 位配对码' : '改用 6 位配对码';
+  els.pairLink.textContent = state.showPairCode ? t('收起 6 位配对码') : t('改用 6 位配对码');
   els.pairCodeWrap.classList.toggle('show', state.showPairCode);
   els.pairCode.disabled = state.busy;
   els.pairBtn.disabled = state.busy;
@@ -651,17 +673,17 @@ function renderImageSummary(): void {
   const total = state.images.length;
   const shown = Math.min(total, MAX_SHOWN);
   if (state.scanning) {
-    els.imageSummary.textContent = '正在读取页面图片…';
+    els.imageSummary.textContent = t('正在读取页面图片…');
   } else if (state.scanError) {
-    els.imageSummary.textContent = '没能读取页面图片';
+    els.imageSummary.textContent = t('没能读取页面图片');
   } else if (!state.scanned) {
-    els.imageSummary.textContent = '还没有扫描这个页面';
+    els.imageSummary.textContent = t('还没有扫描这个页面');
   } else if (total === 0) {
-    els.imageSummary.textContent = '没有找到可保存的素材';
+    els.imageSummary.textContent = t('没有找到可保存的素材');
   } else if (state.selected.size === 0) {
-    els.imageSummary.textContent = `已选 0 / ${shown}`;
+    els.imageSummary.textContent = tf('已选 0 / {0}', shown);
   } else {
-    els.imageSummary.textContent = `已选 ${state.selected.size} / ${shown}`;
+    els.imageSummary.textContent = tf('已选 {0} / {1}', state.selected.size, shown);
   }
   els.imageCount.textContent = String(total);
   els.imageCount.classList.toggle('hidden', total === 0);
@@ -669,20 +691,20 @@ function renderImageSummary(): void {
 
 function articleLabel(): string {
   const site = state.site;
-  if (!site) return '剪藏网页';
-  if (site.siteId === 'xiaohongshu') return '保存小红书笔记';
-  if (site.siteId === 'bilibili') return '剪藏网页';
-  if (site.siteId === 'unsplash') return '保存作品卡';
-  if (site.siteId === 'zhihu') return '保存知乎内容';
-  if (site.siteId === 'weibo') return '保存微博';
-  if (site.siteId === 'pinterest') return '保存 Pinterest 图片';
-  if (site.siteId === 'sspai') return '保存少数派文章';
-  if (site.siteId === 'juejin') return '保存掘金文章';
-  if (site.siteId === 'csdn') return '保存 CSDN 文章';
+  if (!site) return t('剪藏网页');
+  if (site.siteId === 'xiaohongshu') return t('保存小红书笔记');
+  if (site.siteId === 'bilibili') return t('剪藏网页');
+  if (site.siteId === 'unsplash') return t('保存作品卡');
+  if (site.siteId === 'zhihu') return t('保存知乎内容');
+  if (site.siteId === 'weibo') return t('保存微博');
+  if (site.siteId === 'pinterest') return t('保存 Pinterest 图片');
+  if (site.siteId === 'sspai') return t('保存少数派文章');
+  if (site.siteId === 'juejin') return t('保存掘金文章');
+  if (site.siteId === 'csdn') return t('保存 CSDN 文章');
   if (site.siteId === 'wechat') {
-    return site.pageKind === 'picture' ? '保存公众号图片帖' : '保存公众号文章';
+    return site.pageKind === 'picture' ? t('保存公众号图片帖') : t('保存公众号文章');
   }
-  return '保存文章';
+  return t('保存文章');
 }
 
 function updateControls(): void {
@@ -718,9 +740,9 @@ function updateControls(): void {
     const photoOnly = state.site?.siteId === 'unsplash' && state.site.pageKind === 'photo';
     let imagesLabel: string;
     if (selectedCount > 0) {
-      imagesLabel = photoOnly ? `保存 ${selectedCount} 张高清原图` : `保存 ${selectedCount} 张图片`;
+      imagesLabel = photoOnly ? tf('保存 {0} 张高清原图', selectedCount) : tf('保存 {0} 张图片', selectedCount);
     } else {
-      imagesLabel = '请选择图片';
+      imagesLabel = t('请选择图片');
     }
     els.saveImagesBtn.textContent = imagesLabel;
     els.saveImagesBtn.disabled = blocked || selectedCount === 0;
@@ -730,7 +752,7 @@ function updateControls(): void {
   const hasAny = shownImages.length > 0;
   const allImagesSelected =
     shownImages.length === 0 || shownImages.every((img) => state.selected.has(img.url));
-  els.toggleAllBtn.textContent = hasAny && allImagesSelected ? '全不选' : '全选';
+  els.toggleAllBtn.textContent = hasAny && allImagesSelected ? t('全不选') : t('全选');
 
   renderImageSummary();
   renderVideoHint();
@@ -795,7 +817,7 @@ function fillFolderSelect(select: HTMLSelectElement): void {
   select.replaceChildren();
   const defOpt = document.createElement('option');
   defOpt.value = '';
-  defOpt.textContent = '默认（未分类）';
+  defOpt.textContent = t('默认（未分类）');
   select.append(defOpt);
 
   const byId = new Map(state.folders.map((f) => [f.id, f]));
@@ -918,7 +940,7 @@ function imageTile(img: CollectedPageImage): HTMLElement {
   item.dataset.kind = 'image';
   item.setAttribute('role', 'checkbox');
   item.setAttribute('aria-checked', String(selected));
-  const label = img.alt || img.caption || '页面图片';
+  const label = img.alt || img.caption || t('页面图片');
   item.setAttribute('aria-label', label);
   item.title = [img.caption || img.alt || '', img.url].filter(Boolean).join('\n');
 
@@ -951,9 +973,9 @@ function imageTile(img: CollectedPageImage): HTMLElement {
   const meta = document.createElement('span');
   meta.className = 'media-foot';
   const format = document.createElement('span');
-  format.textContent = '原图';
+  format.textContent = t('原图');
   const size = document.createElement('span');
-  size.textContent = img.width > 0 && img.height > 0 ? `${img.width}×${img.height}` : '尺寸未知';
+  size.textContent = img.width > 0 && img.height > 0 ? `${img.width}×${img.height}` : t('尺寸未知');
   meta.append(format, size);
 
   item.append(thumbWrap, meta);
@@ -974,10 +996,10 @@ function renderGrid(): void {
   if (state.images.length === 0) {
     showEmptyGrid(
       state.scanError
-        ? '没能读取这个页面的图片，点提示里的「立即重试」再试一次。'
+        ? t('没能读取这个页面的图片，点提示里的「立即重试」再试一次。')
         : state.scanned
-          ? '没有发现可保存的图片（页面临时媒体与跟踪像素已忽略）。'
-          : '切换到「页面图片」时才会扫描，不会自动滚动网页。',
+          ? t('没有发现可保存的图片（页面临时媒体与跟踪像素已忽略）。')
+          : t('切换到「页面图片」时才会扫描，不会自动滚动网页。'),
     );
     updateControls();
     return;
@@ -989,7 +1011,7 @@ function renderGrid(): void {
   if (state.images.length > MAX_SHOWN) {
     const note = document.createElement('p');
     note.className = 'empty';
-    note.textContent = `仅显示前 ${MAX_SHOWN} 项（共 ${state.images.length} 项）。`;
+    note.textContent = tf('仅显示前 {0} 项（共 {1} 项）。', MAX_SHOWN, state.images.length);
     fragment.append(note);
   }
 
@@ -1049,11 +1071,11 @@ function newPairRequestId(): string {
 }
 
 function pairErrorText(code: string, fallback: string): string {
-  if (code === 'unsupported') return '当前桌面端版本不支持自动连接，请改用 6 位配对码。';
-  if (code === 'pair_pending') return '桌面端已有一条待确认的连接请求，请先在桌面端处理或稍后再试。';
-  if (code === 'rate_limited') return '请求太频繁，请稍等几秒再试。';
-  if (code === 'forbidden') return '桌面端拒绝了这次自动连接请求。';
-  if (code === 'network_error' || code === 'not_running') return '与桌面端的连接中断，请确认 Fullfold 仍在运行。';
+  if (code === 'unsupported') return t('当前桌面端版本不支持自动连接，请改用 6 位配对码。');
+  if (code === 'pair_pending') return t('桌面端已有一条待确认的连接请求，请先在桌面端处理或稍后再试。');
+  if (code === 'rate_limited') return t('请求太频繁，请稍等几秒再试。');
+  if (code === 'forbidden') return t('桌面端拒绝了这次自动连接请求。');
+  if (code === 'network_error' || code === 'not_running') return t('与桌面端的连接中断，请确认 Fullfold 仍在运行。');
   return fallback;
 }
 
@@ -1069,7 +1091,7 @@ function startPairPolling(port: number, requestId: string): void {
       stopPairPolling();
       state.pairPhase = 'expired';
       state.pairRequestId = null;
-      state.pairMessage = '连接请求已超时，请重新发送或改用 6 位配对码。';
+      state.pairMessage = t('连接请求已超时，请重新发送或改用 6 位配对码。');
       renderAll();
       return;
     }
@@ -1095,7 +1117,7 @@ function startPairPolling(port: number, requestId: string): void {
       state.connNote = '';
       // 配对完成后自动切回「剪藏网页」主界面。
       state.tabView = 'article';
-      setOp({ type: 'success', title: '已连接 Fullfold', detail: pairedMessage(state.edition) }, 5000);
+      setOp({ type: 'success', title: t('已连接 Fullfold'), detail: pairedMessage(state.edition) }, 5000);
       await refreshBridgeState();
       return;
     }
@@ -1103,7 +1125,7 @@ function startPairPolling(port: number, requestId: string): void {
       stopPairPolling();
       state.pairPhase = 'rejected';
       state.pairRequestId = null;
-      state.pairMessage = '桌面端已拒绝连接，可以重新发送请求或改用 6 位配对码。';
+      state.pairMessage = t('桌面端已拒绝连接，可以重新发送请求或改用 6 位配对码。');
       renderAll();
       return;
     }
@@ -1111,7 +1133,7 @@ function startPairPolling(port: number, requestId: string): void {
       stopPairPolling();
       state.pairPhase = 'expired';
       state.pairRequestId = null;
-      state.pairMessage = '连接请求已超时，请重新发送或改用 6 位配对码。';
+      state.pairMessage = t('连接请求已超时，请重新发送或改用 6 位配对码。');
       renderAll();
     }
   };
@@ -1124,7 +1146,7 @@ async function handlePairRequest(): Promise<void> {
   setBusy(true);
   setOp(null);
   state.pairPhase = 'requesting';
-  state.pairMessage = '正在向桌面端发送连接请求…';
+  state.pairMessage = t('正在向桌面端发送连接请求…');
   renderAll();
   try {
     const probe = await probeBridge();
@@ -1153,7 +1175,7 @@ async function handlePairRequest(): Promise<void> {
     }
     state.pairRequestId = res.requestId;
     state.pairPhase = 'waiting';
-    state.pairMessage = '等待桌面端允许…';
+    state.pairMessage = t('等待桌面端允许…');
     renderAll();
     startPairPolling(probe.port, res.requestId);
   } finally {
@@ -1223,7 +1245,7 @@ async function refreshBridgeState(): Promise<void> {
       await clearToken(state.edition);
       state.token = null;
       state.conn = 'unpaired';
-      state.connNote = `配对已失效，请重新输入 ${editionLabel(state.edition)} 设置里的 6 位配对码。`;
+      state.connNote = tf('配对已失效，请重新输入 {0} 设置里的 6 位配对码。', editionLabel(state.edition));
       state.op = null;
       resetPairFlow();
       state.pairMessage = state.connNote;
@@ -1306,7 +1328,7 @@ async function handlePair(): Promise<void> {
   if (state.busy) return;
   const code = els.pairCode.value.trim();
   if (!/^\d{6}$/.test(code)) {
-    setOp({ type: 'warn', title: '配对码格式不对', detail: '配对码是桌面端生成的 6 位数字，请重新输入。' });
+    setOp({ type: 'warn', title: t('配对码格式不对'), detail: t('配对码是桌面端生成的 6 位数字，请重新输入。') });
     return;
   }
 
@@ -1314,7 +1336,7 @@ async function handlePair(): Promise<void> {
   try {
     const probe = await probeBridge();
     if (!probe.ok) {
-      setOp({ type: 'warn', title: '还没检测到桌面端', detail: '先打开 Fullfold 桌面端，再点右上角状态点重新检测。' });
+      setOp({ type: 'warn', title: t('还没检测到桌面端'), detail: t('先打开 Fullfold 桌面端，再点右上角状态点重新检测。') });
       return;
     }
     state.port = probe.port;
@@ -1324,7 +1346,7 @@ async function handlePair(): Promise<void> {
     if (!result.ok) {
       const detail =
         result.code === 'bad_code' ? badCodeMessage(state.edition) : describeFailure(result.message).message;
-      setOp({ type: 'warn', title: '配对没有成功', detail });
+      setOp({ type: 'warn', title: t('配对没有成功'), detail });
       return;
     }
     await saveToken(result.token, state.edition);
@@ -1332,7 +1354,7 @@ async function handlePair(): Promise<void> {
     state.connNote = '';
     els.pairCode.value = '';
     resetPairFlow();
-    setOp({ type: 'success', title: '配对成功', detail: pairedMessage(state.edition) }, 6000);
+    setOp({ type: 'success', title: t('配对成功'), detail: pairedMessage(state.edition) }, 6000);
     await refreshBridgeState();
   } finally {
     setBusy(false);
@@ -1354,7 +1376,7 @@ async function handleUnpair(): Promise<void> {
 async function handleFlushOffline(): Promise<void> {
   if (state.busy) return;
   setBusy(true);
-  setOp({ type: 'saving', title: '正在同步离线队列…', detail: '把之前暂存的内容补存进 Fullfold。', progress: 0.4 });
+  setOp({ type: 'saving', title: t('正在同步离线队列…'), detail: t('把之前暂存的内容补存进 Fullfold。'), progress: 0.4 });
   try {
     const res = (await chrome.runtime.sendMessage({ type: 'flush-offline' })) as
       | { synced: number; remaining: number }
@@ -1364,8 +1386,8 @@ async function handleFlushOffline(): Promise<void> {
       setOp(
         {
           type: 'success',
-          title: `已同步 ${res.synced} 条离线记录`,
-          detail: res.remaining > 0 ? `还有 ${res.remaining} 条待同步。` : '离线队列已清空。',
+          title: tf('已同步 {0} 条离线记录', res.synced),
+          detail: res.remaining > 0 ? tf('还有 {0} 条待同步。', res.remaining) : t('离线队列已清空。'),
         },
         6000,
       );
@@ -1373,15 +1395,15 @@ async function handleFlushOffline(): Promise<void> {
     } else {
       setOp({
         type: 'warn',
-        title: '现在还不能同步',
-        detail: '桌面端仍未运行或尚未配对，内容会继续留在离线队列里。',
+        title: t('现在还不能同步'),
+        detail: t('桌面端仍未运行或尚未配对，内容会继续留在离线队列里。'),
       });
     }
   } catch {
     setOp({
       type: 'warn',
-      title: '同步没有完成',
-      detail: '与后台的连接中断了，稍后再点一次「立即同步」即可。',
+      title: t('同步没有完成'),
+      detail: t('与后台的连接中断了，稍后再点一次「立即同步」即可。'),
     });
   } finally {
     setBusy(false);
@@ -1409,15 +1431,15 @@ async function scanImages(options: { scroll: boolean }): Promise<void> {
   if (state.busy) return;
   const tab = state.tab;
   if (!tab?.id || !isCapturablePage(tab.url)) {
-    showEmptyGrid('当前页面不支持捕获（仅支持 http/https 网页）。');
+    showEmptyGrid(t('当前页面不支持捕获（仅支持 http/https 网页）。'));
     return;
   }
 
   if (options.scroll) {
     setOp({
       type: 'saving',
-      title: '正在滚动页面加载更多图片…',
-      detail: '只滚动这一次，扫完会回到你原来的阅读位置。',
+      title: t('正在滚动页面加载更多图片…'),
+      detail: t('只滚动这一次，扫完会回到你原来的阅读位置。'),
       progress: null,
     });
   }
@@ -1433,7 +1455,7 @@ async function scanImages(options: { scroll: boolean }): Promise<void> {
     const result = await collectImagesFromTab(tab.id, tab.url, {
       scroll: options.scroll,
     });
-    if (!result) throw new Error('无法读取页面图片，请刷新后重试。');
+    if (!result) throw new Error(t('无法读取页面图片，请刷新后重试。'));
     state.images = result.images;
     if (result?.pageUrl) state.pageUrl = result.pageUrl;
     if (result?.pageTitle) state.pageTitle = result.pageTitle;
@@ -1450,7 +1472,7 @@ async function scanImages(options: { scroll: boolean }): Promise<void> {
     state.retry = () => scanImages(options);
     setOp({
       type: 'failed',
-      title: '无法读取这个页面的图片',
+      title: t('无法读取这个页面的图片'),
       detail: describeFailure(error).message,
       suggestImages: false,
     });
@@ -1472,8 +1494,8 @@ async function dispatchSaveTask(task: SaveTask): Promise<void> {
   state.lastTask = task;
   setOp({
     type: 'saving',
-    title: task.kind === 'video' ? '正在保存视频…' : '正在保存到 Fullfold…',
-    detail: '可以关闭弹窗，保存会在后台继续。',
+    title: task.kind === 'video' ? t('正在保存视频…') : t('正在保存到 Fullfold…'),
+    detail: t('可以关闭弹窗，保存会在后台继续。'),
     progress: null,
   });
   updateControls();
@@ -1481,14 +1503,14 @@ async function dispatchSaveTask(task: SaveTask): Promise<void> {
     const res = (await chrome.runtime.sendMessage({ type: 'save-task', task })) as
       | { ok?: boolean }
       | undefined;
-    if (res && res.ok === false) throw new Error('后台没有接收这次任务');
+    if (res && res.ok === false) throw new Error(t('后台没有接收这次任务'));
   } catch {
     if (state.runningTaskId !== task.taskId) return;
     state.runningTaskId = null;
     setOp({
       type: 'failed',
-      title: '没能开始保存',
-      detail: '后台暂时不可用，请再点一次保存。',
+      title: t('没能开始保存'),
+      detail: t('后台暂时不可用，请再点一次保存。'),
       suggestImages: false,
     });
     updateControls();
@@ -1513,7 +1535,7 @@ function handleSaveFinish(msg: SaveFinish): void {
   state.runningTaskId = null;
   const task = state.lastTask;
   if (msg.outcome === 'cancelled') {
-    setOp({ type: 'info', title: '已取消保存', detail: '这次没有写入任何内容。' }, 5000);
+    setOp({ type: 'info', title: t('已取消保存'), detail: t('这次没有写入任何内容。') }, 5000);
     updateControls();
     return;
   }
@@ -1544,7 +1566,7 @@ function handleSaveFinish(msg: SaveFinish): void {
   const savedId = msg.savedIds?.[0];
   if (savedId) {
     actions.push({
-      label: '在 Fullfold 中打开',
+      label: t('在 Fullfold 中打开'),
       onClick: () => {
         void chrome.runtime.sendMessage({ type: 'open-item', id: savedId }).catch(() => undefined);
       },
@@ -1552,13 +1574,13 @@ function handleSaveFinish(msg: SaveFinish): void {
   }
   if (msg.duplicate && task) {
     actions.push({
-      label: '更新标签/文件夹',
+      label: t('更新标签/文件夹'),
       onClick: () => {
         void dispatchSaveTask({ ...task, taskId: newTaskId() });
       },
     });
     actions.push({
-      label: '强制重新抓取',
+      label: t('强制重新抓取'),
       onClick: () => {
         void dispatchSaveTask({ ...task, taskId: newTaskId(), refresh: true });
       },
@@ -1575,7 +1597,7 @@ async function handleSaveImages(): Promise<void> {
   if (state.busy) return;
   const selected = state.images.filter((img) => state.selected.has(img.url));
   if (selected.length === 0) {
-    setOp({ type: 'warn', title: '还没有选中素材', detail: '点一下图格右上角的圆形勾选，再保存。' });
+    setOp({ type: 'warn', title: t('还没有选中素材'), detail: t('点一下图格右上角的圆形勾选，再保存。') });
     return;
   }
   const tab = state.tab;
@@ -1585,7 +1607,7 @@ async function handleSaveImages(): Promise<void> {
   let truncationNote: string | undefined;
   if (images.length > MAX_PAGE_IMAGES) {
     images = images.slice(0, MAX_PAGE_IMAGES);
-    truncationNote = `单次最多 ${MAX_PAGE_IMAGES} 张，超出的图片未发送。`;
+    truncationNote = tf('单次最多 {0} 张，超出的图片未发送。', MAX_PAGE_IMAGES);
   }
   const pageUrl = state.pageUrl || tab.url || '';
   await dispatchSaveTask({
@@ -1594,7 +1616,7 @@ async function handleSaveImages(): Promise<void> {
     tabId: tab.id,
     pageUrl,
     pageTitle: state.pageTitle || tab.title || '',
-    label: `已保存 ${images.length} 张图片`,
+    label: tf('已保存 {0} 张图片', images.length),
     options: captureOptionsFrom(els.folderSelect, els.tagsInput),
     images,
     truncationNote,
@@ -1603,23 +1625,23 @@ async function handleSaveImages(): Promise<void> {
 
 function siteSavedLabel(): string {
   const site = state.site;
-  if (site?.siteId === 'xiaohongshu') return '已保存小红书笔记';
-  if (site?.siteId === 'bilibili') return '已保存哔哩哔哩文章';
-  if (site?.siteId === 'unsplash') return '已保存 Unsplash 作品';
-  if (site?.siteId === 'zhihu') return '已保存知乎内容';
-  if (site?.siteId === 'weibo') return '已保存微博';
-  if (site?.siteId === 'pinterest') return '已保存 Pinterest';
-  if (site?.siteId === 'sspai') return '已保存少数派文章';
-  if (site?.siteId === 'juejin') return '已保存掘金文章';
-  if (site?.siteId === 'csdn') return '已保存 CSDN 文章';
+  if (site?.siteId === 'xiaohongshu') return t('已保存小红书笔记');
+  if (site?.siteId === 'bilibili') return t('已保存哔哩哔哩文章');
+  if (site?.siteId === 'unsplash') return t('已保存 Unsplash 作品');
+  if (site?.siteId === 'zhihu') return t('已保存知乎内容');
+  if (site?.siteId === 'weibo') return t('已保存微博');
+  if (site?.siteId === 'pinterest') return t('已保存 Pinterest');
+  if (site?.siteId === 'sspai') return t('已保存少数派文章');
+  if (site?.siteId === 'juejin') return t('已保存掘金文章');
+  if (site?.siteId === 'csdn') return t('已保存 CSDN 文章');
   if (site?.siteId === 'wechat') {
-    return site.pageKind === 'picture' ? '已保存公众号图片帖' : '已保存公众号文章';
+    return site.pageKind === 'picture' ? t('已保存公众号图片帖') : t('已保存公众号文章');
   }
-  return '已保存文章';
+  return t('已保存文章');
 }
 
 function warnUnsupportedPage(): void {
-  setOp({ type: 'warn', title: '当前页面不支持剪藏', detail: '请切换到普通网页（http/https）再试。' });
+  setOp({ type: 'warn', title: t('当前页面不支持剪藏'), detail: t('请切换到普通网页（http/https）再试。') });
 }
 
 async function handleSaveArticle(): Promise<void> {
@@ -1752,6 +1774,7 @@ function bindEvents(): void {
 }
 
 async function init(): Promise<void> {
+  applyStaticI18n();
   bindEvents();
   chrome.runtime.onMessage.addListener((msg: unknown) => {
     if (typeof msg !== 'object' || msg === null) return false;
@@ -1776,7 +1799,7 @@ async function init(): Promise<void> {
   await Promise.all([detectSitePage(), detectPageVideo(), refreshBridgeState()]);
   if (!capturable()) {
     if (state.conn === 'unpaired') {
-      state.pairMessage = '当前页面不能剪藏，但可以先完成配对；配好后去普通网页使用。';
+      state.pairMessage = t('当前页面不能剪藏，但可以先完成配对；配好后去普通网页使用。');
     } else if (state.conn !== 'not_running' && state.conn !== 'no_library' && state.conn !== 'error') {
       state.conn = 'unsupported';
     }

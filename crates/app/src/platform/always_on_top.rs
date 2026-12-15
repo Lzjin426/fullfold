@@ -13,9 +13,9 @@ use gpui_kit::Window;
 /// 顶栏小图钉的悬停文案：未置顶给动作名，已置顶给取消动作名。
 pub(crate) fn label(on: bool) -> &'static str {
     if on {
-        "取消置顶"
+        crate::i18n::t("取消置顶")
     } else {
-        "窗口始终置顶"
+        crate::i18n::t("窗口始终置顶")
     }
 }
 

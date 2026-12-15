@@ -161,17 +161,17 @@ pub(crate) fn folder_add_menu_items(quiet_cli_present: bool) -> Vec<FolderAddIte
     vec![
         FolderAddItem {
             entry: FolderAddEntry::NewFolder,
-            label: "新建文件夹",
+            label: crate::i18n::t("新建文件夹"),
             hint: None,
             enabled: true,
         },
         FolderAddItem {
             entry: FolderAddEntry::ImportQuiet,
-            label: "导入外部仓库…",
+            label: crate::i18n::t("导入外部仓库…"),
             hint: Some(if quiet_cli_present {
-                "把本机 Quiet 库作为只读图库来源"
+                crate::i18n::t("把本机 Quiet 库作为只读图库来源")
             } else {
-                "未找到 Quiet 连接组件 · 装好后可用"
+                crate::i18n::t("未找到 Quiet 连接组件 · 装好后可用")
             }),
             enabled: quiet_cli_present,
         },

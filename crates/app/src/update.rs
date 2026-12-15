@@ -69,7 +69,7 @@ impl Offer {
             }
             Some(size) if size >= 1024 => format!("{:.0} KB", size as f64 / 1024.0),
             Some(size) => format!("{size} B"),
-            None => "未知大小".to_string(),
+            None => crate::i18n::t("未知大小").to_string(),
         }
     }
 }
@@ -189,9 +189,9 @@ pub fn progress_percent(received: u64, total: Option<u64>) -> Option<u32> {
 pub fn pill_model(state: &State) -> Option<PillModel> {
     match state {
         State::Available(offer) => Some(PillModel {
-            text: format!("发现新版本 v{}", offer.version),
+            text: crate::i18n::tf("发现新版本 v{}", &[("0", format!("{}", offer.version))]),
             progress: None,
-            trailing: Some("更新".to_string()),
+            trailing: Some(crate::i18n::t("更新").to_string()),
             action: PillAction::Download,
         }),
         State::Downloading {
@@ -199,52 +199,52 @@ pub fn pill_model(state: &State) -> Option<PillModel> {
             received,
             total,
         } => Some(PillModel {
-            text: format!("正在下载 v{}（可随时取消）", offer.version),
+            text: crate::i18n::tf("正在下载 v{}（可随时取消）", &[("0", format!("{}", offer.version))]),
             progress: Some(download_progress(*received, *total).unwrap_or(0.0)),
-            trailing: Some("取消".to_string()),
+            trailing: Some(crate::i18n::t("取消").to_string()),
             action: PillAction::CancelDownload,
         }),
         State::Verifying { offer } => Some(PillModel {
-            text: format!("正在核对 v{} 的更新包…", offer.version),
+            text: crate::i18n::tf("正在核对 v{} 的更新包…", &[("0", format!("{}", offer.version))]),
             // 校验阶段已下载完毕：细线整条点亮。
             progress: Some(1.0),
             trailing: None,
             action: PillAction::OpenSettings,
         }),
         State::Installing { version, .. } => Some(PillModel {
-            text: format!("正在安装 v{version}…"),
+            text: crate::i18n::tf("正在安装 v{version}…", &[("version", format!("{}", version))]),
             progress: None,
             trailing: None,
             action: PillAction::OpenSettings,
         }),
         State::Restarting { .. } => Some(PillModel {
-            text: "正在重启完成更新…".to_string(),
+            text: crate::i18n::t("正在重启完成更新…").to_string(),
             progress: None,
             trailing: None,
             action: PillAction::OpenSettings,
         }),
         State::Staged { version, .. } => Some(PillModel {
-            text: format!("v{version} 已就绪，重启即可更新"),
+            text: crate::i18n::tf("v{version} 已就绪，重启即可更新", &[("version", format!("{}", version))]),
             progress: None,
-            trailing: Some("立即重启".to_string()),
+            trailing: Some(crate::i18n::t("立即重启").to_string()),
             action: PillAction::RestartNow,
         }),
         State::Ready { version, path } => Some(PillModel {
-            text: format!("v{version} 已下载"),
+            text: crate::i18n::tf("v{version} 已下载", &[("version", format!("{}", version))]),
             progress: None,
-            trailing: Some("打开安装包".to_string()),
+            trailing: Some(crate::i18n::t("打开安装包").to_string()),
             action: PillAction::Reveal(path.clone()),
         }),
         State::InstallFailed { version, path, .. } => Some(PillModel {
-            text: format!("v{version} 更新未完成"),
+            text: crate::i18n::tf("v{version} 更新未完成", &[("version", format!("{}", version))]),
             progress: None,
-            trailing: Some("打开安装包".to_string()),
+            trailing: Some(crate::i18n::t("打开安装包").to_string()),
             action: PillAction::Reveal(path.clone()),
         }),
         State::Failed(_) => Some(PillModel {
-            text: "更新失败".to_string(),
+            text: crate::i18n::t("更新失败").to_string(),
             progress: None,
-            trailing: Some("查看详情".to_string()),
+            trailing: Some(crate::i18n::t("查看详情").to_string()),
             action: PillAction::OpenSettings,
         }),
         State::Idle | State::Checking | State::Current => None,
@@ -306,7 +306,7 @@ pub fn download_dir() -> PathBuf {
 /// 更新源协议校验：默认只允许 HTTPS；仅本地回环（mock 测试）允许 HTTP。
 pub fn validate_url(url: &str) -> Result<(), String> {
     let Some((scheme, rest)) = url.split_once("://") else {
-        return Err(format!("更新地址缺少协议：{url}"));
+        return Err(crate::i18n::tf("更新地址缺少协议：{url}", &[("url", format!("{}", url))]));
     };
     match scheme.to_ascii_lowercase().as_str() {
         "https" => Ok(()),
@@ -314,12 +314,10 @@ pub fn validate_url(url: &str) -> Result<(), String> {
             if is_loopback_host(url_host(rest)) {
                 Ok(())
             } else {
-                Err(format!(
-                    "更新地址必须使用 HTTPS（仅本地回环调试允许 HTTP）：{url}"
-                ))
+                Err(crate::i18n::tf("更新地址必须使用 HTTPS（仅本地回环调试允许 HTTP）：{url}", &[("url", format!("{}", url))]))
             }
         }
-        other => Err(format!("不支持的更新地址协议：{other}")),
+        other => Err(crate::i18n::tf("不支持的更新地址协议：{other}", &[("other", format!("{}", other))])),
     }
 }
 
@@ -341,27 +339,27 @@ fn is_loopback_host(host: &str) -> bool {
 /// 资产名必须是纯单段文件名：拒绝路径分隔符、盘符、`..`、控制字符与 Windows 非法字符。
 pub fn validate_asset_name(name: &str) -> Result<(), String> {
     if name.is_empty() || name.len() > 255 {
-        return Err(format!("安装包文件名非法：{name:?}"));
+        return Err(crate::i18n::tf("安装包文件名非法：{name:?}", &[("name", format!("{:?}", name))]));
     }
     if name.chars().any(|c| c.is_control()) {
-        return Err(format!("安装包文件名包含控制字符：{name:?}"));
+        return Err(crate::i18n::tf("安装包文件名包含控制字符：{name:?}", &[("name", format!("{:?}", name))]));
     }
     if name.contains(['/', '\\', ':']) || name.contains("..") {
-        return Err(format!("安装包文件名包含路径片段：{name:?}"));
+        return Err(crate::i18n::tf("安装包文件名包含路径片段：{name:?}", &[("name", format!("{:?}", name))]));
     }
     if name
         .chars()
         .any(|c| matches!(c, '<' | '>' | '"' | '|' | '?' | '*'))
     {
-        return Err(format!("安装包文件名包含 Windows 非法字符：{name:?}"));
+        return Err(crate::i18n::tf("安装包文件名包含 Windows 非法字符：{name:?}", &[("name", format!("{:?}", name))]));
     }
     if name.ends_with(' ') || name.ends_with('.') {
-        return Err(format!("安装包文件名以空格或点结尾：{name:?}"));
+        return Err(crate::i18n::tf("安装包文件名以空格或点结尾：{name:?}", &[("name", format!("{:?}", name))]));
     }
     let mut comps = Path::new(name).components();
     match (comps.next(), comps.next()) {
         (Some(std::path::Component::Normal(_)), None) => Ok(()),
-        _ => Err(format!("安装包文件名不是单一文件名：{name:?}")),
+        _ => Err(crate::i18n::tf("安装包文件名不是单一文件名：{name:?}", &[("name", format!("{:?}", name))])),
     }
 }
 
@@ -389,7 +387,7 @@ pub fn reveal_installer(path: &Path) {
 /// 网页演示不连更新服务器。
 #[cfg(target_family = "wasm")]
 pub fn check(_api: &str, _current: &str, _target: Target) -> Result<Option<Offer>, String> {
-    Err("网页演示版不检查更新".to_string())
+    Err(crate::i18n::t("网页演示版不检查更新").to_string())
 }
 
 /// 网页演示没有安装包下载。

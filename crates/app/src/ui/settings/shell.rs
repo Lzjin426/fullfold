@@ -27,7 +27,7 @@ impl AppView {
         #[cfg(target_family = "wasm")]
         {
             let _ = (tab, cx);
-            self.show_notice("在线试玩暂不开放设置，下载桌面端体验完整功能".to_string());
+            self.show_notice(crate::i18n::t("在线试玩暂不开放设置，下载桌面端体验完整功能").to_string());
         }
         #[cfg(not(target_family = "wasm"))]
         {
@@ -223,7 +223,7 @@ impl AppView {
                                     .text_size(px(13.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(p.text)
-                                    .child("设置"),
+                                    .child(crate::i18n::t("设置")),
                             )
                             .child(
                                 div()

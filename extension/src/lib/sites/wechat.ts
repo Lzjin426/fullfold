@@ -1,3 +1,4 @@
+import { t, tf } from '../i18n';
 /**
  * 微信公众号专项适配（长文 + 小绿书图片帖）。
  *
@@ -324,7 +325,7 @@ export function wechatArticleMeta(
     '';
   const cover = coverRaw ? normalizeWechatImageUrl(absoluteUrl(coverRaw, baseOf(doc, pageUrl))) : null;
   return {
-    title: title || '微信公众号文章',
+    title: title || t('微信公众号文章'),
     account,
     author,
     publishedAt,
@@ -508,16 +509,16 @@ function mediaKindOf(el: Element): MediaKind | null {
   const classes = el.getAttribute('class') ?? '';
   const src = `${el.getAttribute('data-src') ?? ''} ${el.getAttribute('src') ?? ''}`;
   if (tag === 'mpvoice' || tag === 'mp-common-mpaudio' || /(^|\s)js_audio(\s|$)/.test(classes)) {
-    return { label: '微信音频', emoji: '🎧' };
+    return { label: t('微信音频'), emoji: '🎧' };
   }
   if (tag === 'qqmusic' || /(^|\s)js_qqmusic(\s|$)/.test(classes)) {
-    return { label: 'QQ 音乐', emoji: '🎵' };
+    return { label: t('QQ 音乐'), emoji: '🎵' };
   }
   if (tag === 'weapp_card' || tag === 'mp-miniprogram' || /weapp_card|mp_card/.test(classes)) {
-    return { label: '小程序卡片', emoji: '🧩' };
+    return { label: t('小程序卡片'), emoji: '🧩' };
   }
   if (/js_tx_video|tx_video/i.test(classes) || /v\.qq\.com/i.test(src)) {
-    return { label: '腾讯视频', emoji: '🎬' };
+    return { label: t('腾讯视频'), emoji: '🎬' };
   }
   if (
     tag === 'mp-common-videosnap' ||
@@ -525,7 +526,7 @@ function mediaKindOf(el: Element): MediaKind | null {
     /video_iframe/i.test(classes) ||
     /videosnap|mpvideosnap/i.test(src)
   ) {
-    return { label: '微信视频号', emoji: '🎬' };
+    return { label: t('微信视频号'), emoji: '🎬' };
   }
   return null;
 }
@@ -574,19 +575,19 @@ function replaceMediaCards(root: Element, pageUrl: string): void {
     label.textContent = `${kind.emoji} ${kind.label}`;
     card.appendChild(label);
     if (title) parts.push(`《${title}》`);
-    if (duration) parts.push(`时长 ${duration}`);
+    if (duration) parts.push(tf('时长 {0}', duration));
     if (parts.length > 0) card.appendChild(doc.createTextNode(`（${parts.join(' · ')}）`));
-    card.appendChild(doc.createTextNode('：内嵌内容无法离线保存，'));
+    card.appendChild(doc.createTextNode(t('：内嵌内容无法离线保存，')));
     const link = doc.createElement('a');
     link.setAttribute('href', pageUrl);
-    link.textContent = '在原网页查看';
+    link.textContent = t('在原网页查看');
     card.appendChild(link);
     const cover = coverRaw ? normalizeWechatImageUrl(absoluteUrl(coverRaw, pageUrl)) : '';
     if (cover && !cover.startsWith('data:')) {
       const figure = doc.createElement('p');
       const img = doc.createElement('img');
       img.setAttribute('src', cover);
-      img.setAttribute('alt', `${kind.label}封面`);
+      img.setAttribute('alt', tf('{0}封面', kind.label));
       figure.appendChild(img);
       el.replaceWith(figure);
       figure.after(card);
@@ -597,7 +598,7 @@ function replaceMediaCards(root: Element, pageUrl: string): void {
   // 兜底：没识别出类型的嵌入框也不能留空白（快照里另有 iframe 清理）。
   for (const frame of Array.from(root.querySelectorAll('iframe'))) {
     const replacement = root.ownerDocument.createElement('p');
-    replacement.textContent = `内嵌内容无法离线保存，请前往原网页查看：${pageUrl}`;
+    replacement.textContent = tf('内嵌内容无法离线保存，请前往原网页查看：{0}', pageUrl);
     frame.replaceWith(replacement);
   }
 }
@@ -909,7 +910,7 @@ function renderPicturePost(post: WechatPicturePost, sourceUrl: string): Extracte
   if (post.tags.length > 0) parts.push(post.tags.map((tag) => `#${tag}`).join(' '));
   const markdown = parts.join('\n').trim();
   return {
-    title: post.title || post.desc.slice(0, 40) || '微信公众号图片帖',
+    title: post.title || post.desc.slice(0, 40) || t('微信公众号图片帖'),
     author: post.author,
     published_at: post.publishedAt,
     excerpt: post.desc.slice(0, 120) || null,
@@ -978,7 +979,7 @@ function collectContentImages(doc: Document, pageUrl: string): string[] {
 
 export const wechatSiteAdapter: SiteAdapter = {
   id: 'wechat',
-  siteLabel: '微信公众号',
+  siteLabel: t('微信公众号'),
   matchUrl: isWechatUrl,
   needsMainWorldState: (url) => isWechatUrl(url),
   probe: (doc, url, mainWorld): SiteProbeResult | null => {
@@ -997,26 +998,26 @@ export const wechatSiteAdapter: SiteAdapter = {
       const post = wechatPicturePost(doc, url, safeWorld);
       return {
         siteId: 'wechat',
-        siteLabel: '微信公众号',
+        siteLabel: t('微信公众号'),
         pageKind: 'picture',
-        badgeText: `已识别：微信公众号 · 图片帖（${post.images.length} 张）`,
-        description: '全套高清轮播图可一键收齐，标题、描述与话题一起保存。',
+        badgeText: tf('已识别：微信公众号 · 图片帖（{0} 张）', post.images.length),
+        description: t('全套高清轮播图可一键收齐，标题、描述与话题一起保存。'),
         preferredTab: 'images',
         imageCountHint: post.images.length,
       };
     }
     return {
       siteId: 'wechat',
-      siteLabel: '微信公众号',
+      siteLabel: t('微信公众号'),
       pageKind: 'article',
-      badgeText: '已识别：微信公众号 · 长文',
-      description: '保存干净正文、高清配图与离线原排版快照；切到「页面图片」可单独收图。',
+      badgeText: t('已识别：微信公众号 · 长文'),
+      description: t('保存干净正文、高清配图与离线原排版快照；切到「页面图片」可单独收图。'),
       preferredTab: 'article',
     };
   },
   extractArticle: async (doc, _win, url, options): Promise<ArticleExtraction> => {
     if (!isWechatUrl(url)) {
-      return { ok: false, error: '请打开公众号文章或图片帖后再保存。' };
+      return { ok: false, error: t('请打开公众号文章或图片帖后再保存。') };
     }
     const world = options.mainWorld ?? null;
     const safeWorld = wechatIdentityMismatch(
@@ -1031,16 +1032,16 @@ export const wechatSiteAdapter: SiteAdapter = {
     if (kind === 'picture') {
       const post = wechatPicturePost(doc, url, safeWorld);
       if (post.images.length === 0 && !post.desc) {
-        return { ok: false, error: '没能读取到图片帖内容，请等页面加载完成后再试。' };
+        return { ok: false, error: t('没能读取到图片帖内容，请等页面加载完成后再试。') };
       }
       return { ok: true, article: renderPicturePost(post, meta.sourceUrl) };
     }
     if (!doc.querySelector('#js_content')) {
-      return { ok: false, error: '没能读取到公众号正文，请等页面加载完成后再试。' };
+      return { ok: false, error: t('没能读取到公众号正文，请等页面加载完成后再试。') };
     }
     const content = wechatLongContent(doc, url);
     if (!content.markdown && !content.images.length) {
-      return { ok: false, error: '没能读取到公众号正文，请等页面加载完成后再试。' };
+      return { ok: false, error: t('没能读取到公众号正文，请等页面加载完成后再试。') };
     }
     let snapshotHtml = '';
     let snapshotImages: string[] = [];
@@ -1071,7 +1072,7 @@ export const wechatSiteAdapter: SiteAdapter = {
     const collected: CollectedPageImage[] = images.map((imageUrl) => ({
       url: imageUrl,
       alt: meta.title,
-      caption: meta.account ? `公众号：${meta.account}` : '',
+      caption: meta.account ? tf('公众号：{0}', meta.account) : '',
       width: 0,
       height: 0,
       author: meta.account || undefined,

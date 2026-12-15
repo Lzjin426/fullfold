@@ -135,7 +135,7 @@ pub(crate) fn create_note(
     #[cfg(target_family = "wasm")]
     {
         let _ = (bin, vault_root, note_rel_no_ext, markdown);
-        Err("网页演示版不支持 Obsidian CLI".to_string())
+        Err(crate::i18n::t("网页演示版不支持 Obsidian CLI").to_string())
     }
 }
 
@@ -150,7 +150,7 @@ pub(crate) fn create_note_with(
 ) -> Result<(), String> {
     let note_path = vault_root.join(format!("{note_rel_no_ext}.md"));
     if note_path.exists() {
-        return Err("目标笔记已存在".to_string());
+        return Err(crate::i18n::t("目标笔记已存在").to_string());
     }
     let chunks = chunk_markdown(markdown, CONTENT_CHUNK_CHARS);
     if chunks.is_empty() {
@@ -183,10 +183,10 @@ pub(crate) fn create_note_with(
         }
     }
     let written = std::fs::read_to_string(&note_path)
-        .map_err(|e| format!("CLI 未生成目标笔记：{e}"))?;
+        .map_err(|e| crate::i18n::tf("CLI 未生成目标笔记：{e}", &[("e", format!("{}", e))]))?;
     if normalize_newlines(&written) != normalize_newlines(markdown) {
         cleanup_partial(&note_path);
-        return Err("CLI 写入内容与预期不一致".to_string());
+        return Err(crate::i18n::t("CLI 写入内容与预期不一致").to_string());
     }
     Ok(())
 }
@@ -210,7 +210,7 @@ pub(crate) fn open_note(
     #[cfg(target_family = "wasm")]
     {
         let _ = (bin, vault_root, note_rel);
-        Err("网页演示版不支持 Obsidian CLI".to_string())
+        Err(crate::i18n::t("网页演示版不支持 Obsidian CLI").to_string())
     }
 }
 
@@ -274,12 +274,12 @@ fn run_cli(
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
     let captured = crate::platform::process::run_capture_in(cwd, bin, &refs, None, timeout)
         .map_err(|err| match err {
-            crate::platform::process::CaptureError::Spawn(e) => format!("无法启动 Obsidian CLI：{e}"),
+            crate::platform::process::CaptureError::Spawn(e) => crate::i18n::tf("无法启动 Obsidian CLI：{e}", &[("e", format!("{}", e))]),
             crate::platform::process::CaptureError::Timeout(t) => {
-                format!("Obsidian CLI 响应超时（{} 秒）", t.as_secs())
+                crate::i18n::tf("Obsidian CLI 响应超时（{} 秒）", &[("0", format!("{}", t.as_secs()))])
             }
             crate::platform::process::CaptureError::Wait(e) => {
-                format!("等待 Obsidian CLI 结束失败：{e}")
+                crate::i18n::tf("等待 Obsidian CLI 结束失败：{e}", &[("e", format!("{}", e))])
             }
         })?;
     let stdout = String::from_utf8_lossy(&captured.stdout).trim().to_string();
@@ -287,7 +287,7 @@ fn run_cli(
     if !captured.status.success() {
         let msg = if !stderr.is_empty() { stderr } else { stdout };
         return Err(if msg.is_empty() {
-            "Obsidian CLI 返回非零退出码".to_string()
+            crate::i18n::t("Obsidian CLI 返回非零退出码").to_string()
         } else {
             msg
         });

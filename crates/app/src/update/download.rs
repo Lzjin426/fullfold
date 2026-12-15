@@ -32,7 +32,7 @@ fn call_following_ranged(
                 if (300..400).contains(&status) {
                     let location = resp
                         .header("Location")
-                        .ok_or_else(|| "更新服务器重定向缺少 Location".to_string())?;
+                        .ok_or_else(|| crate::i18n::t("更新服务器重定向缺少 Location").to_string())?;
                     current = resolve_location(&current, location);
                     continue;
                 }
@@ -43,7 +43,7 @@ fn call_following_ranged(
             Err(ureq::Error::Status(code, resp)) if (300..400).contains(&code) => {
                 let location = resp
                     .header("Location")
-                    .ok_or_else(|| "更新服务器重定向缺少 Location".to_string())?;
+                    .ok_or_else(|| crate::i18n::t("更新服务器重定向缺少 Location").to_string())?;
                 current = resolve_location(&current, location);
                 continue;
             }
@@ -54,7 +54,7 @@ fn call_following_ranged(
             Err(e) => return Err(friendly_network_error(&e.to_string())),
         }
     }
-    Err("更新服务器跳转次数过多，请稍后重试".to_string())
+    Err(crate::i18n::t("更新服务器跳转次数过多，请稍后重试").to_string())
 }
 
 /// 续传遇到 416 时的内部标记（`download_inner` 据此跳过下载直接校验）。
@@ -64,18 +64,18 @@ const RANGE_ALREADY_COMPLETE: &str = "__fullfold_range_complete__";
 pub fn friendly_network_error(raw: &str) -> String {
     let lower = raw.to_ascii_lowercase();
     if lower.contains("timeout") || lower.contains("timed out") {
-        return "连接更新服务器超时，请检查网络后重试".to_string();
+        return crate::i18n::t("连接更新服务器超时，请检查网络后重试").to_string();
     }
     if lower.contains("dns") || lower.contains("resolve") {
-        return "找不到更新服务器，请检查网络连接后重试".to_string();
+        return crate::i18n::t("找不到更新服务器，请检查网络连接后重试").to_string();
     }
     if lower.contains("certificate") || lower.contains("tls") || lower.contains("ssl") {
-        return "更新服务器的安全连接失败，请稍后重试".to_string();
+        return crate::i18n::t("更新服务器的安全连接失败，请稍后重试").to_string();
     }
     if lower.contains("connection") || lower.contains("network") || lower.contains("disconnected") {
-        return "网络连接中断，请检查网络后重试".to_string();
+        return crate::i18n::t("网络连接中断，请检查网络后重试").to_string();
     }
-    "暂时连不上更新服务器，请稍后重试".to_string()
+    crate::i18n::t("暂时连不上更新服务器，请稍后重试").to_string()
 }
 
 /// 断点续传决策：已有 `.part` 与声明总大小的关系（纯函数，便于单测）。
@@ -124,18 +124,18 @@ fn resolve_location(base: &str, location: &str) -> String {
 fn http_get_text(url: &str) -> Result<String, String> {
     let resp = call_following(url, &api_agent(), true)?;
     resp.into_string()
-        .map_err(|_| "读取更新信息失败，请稍后重试".to_string())
+        .map_err(|_| crate::i18n::t("读取更新信息失败，请稍后重试").to_string())
 }
 
 /// 检查最新版本；无更新返回 `Ok(None)`，网络/解析问题返回 `Err`（调用方决定是否静默）。
 #[cfg(not(target_family = "wasm"))]
 pub fn check(api: &str, current: &str, target: Target) -> Result<Option<Offer>, String> {
     let current_version =
-        Version::parse(current).ok_or_else(|| format!("当前版本号无法解析：{current}"))?;
+        Version::parse(current).ok_or_else(|| crate::i18n::tf("当前版本号无法解析：{current}", &[("current", format!("{}", current))]))?;
     let body = http_get_text(api)?;
     let release = parse_release(&body)?;
     let Some(latest) = Version::parse(&release.tag) else {
-        return Err("更新服务器返回了无法识别的版本信息，请稍后重试".to_string());
+        return Err(crate::i18n::t("更新服务器返回了无法识别的版本信息，请稍后重试").to_string());
     };
     if latest <= current_version {
         return Ok(None);
@@ -143,7 +143,7 @@ pub fn check(api: &str, current: &str, target: Target) -> Result<Option<Offer>, 
     let asset = target
         .select_asset(&release.assets)
         .cloned()
-        .ok_or_else(|| "这个新版本暂时没有提供当前系统的安装包，请稍后重试".to_string())?;
+        .ok_or_else(|| crate::i18n::t("这个新版本暂时没有提供当前系统的安装包，请稍后重试").to_string())?;
     // 下载前就拒绝带路径的资产名，避免后续落盘阶段才暴露问题。
     validate_asset_name(&asset.name)?;
     validate_url(&asset.url)?;
@@ -151,7 +151,7 @@ pub fn check(api: &str, current: &str, target: Target) -> Result<Option<Offer>, 
         .assets
         .iter()
         .find(|a| a.name == SHA256SUMS)
-        .ok_or_else(|| "更新信息不完整（缺少校验文件），请稍后重试".to_string())?;
+        .ok_or_else(|| crate::i18n::t("更新信息不完整（缺少校验文件），请稍后重试").to_string())?;
     validate_url(&sums.url)?;
     Ok(Some(Offer {
         version: latest.to_string(),
@@ -191,11 +191,11 @@ pub fn find_sha256(sums: &str, name: &str) -> Option<String> {
 /// 计算文件 SHA-256（小写十六进制）。
 #[cfg(not(target_family = "wasm"))]
 pub fn sha256_file(path: &Path) -> Result<String, String> {
-    let mut f = fs::File::open(path).map_err(|e| format!("打开文件失败：{e}"))?;
+    let mut f = fs::File::open(path).map_err(|e| crate::i18n::tf("打开文件失败：{e}", &[("e", format!("{}", e))]))?;
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 64 * 1024];
     loop {
-        let n = f.read(&mut buf).map_err(|e| format!("读取文件失败：{e}"))?;
+        let n = f.read(&mut buf).map_err(|e| crate::i18n::tf("读取文件失败：{e}", &[("e", format!("{}", e))]))?;
         if n == 0 {
             break;
         }
@@ -225,6 +225,11 @@ impl CancelFlag {
 
 /// 用户主动取消下载时的错误文案；调用方据此回到「稍后」而不是失败。
 pub const CANCELLED: &str = "更新已取消，已下载的部分已保留，可随时继续";
+
+/// 当前语言下的用户取消下载文案。
+pub fn cancelled() -> &'static str {
+    crate::i18n::t(CANCELLED)
+}
 
 /// 下载过程中的事件：进度（含总大小，未知为 None）与开始校验。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -319,7 +324,7 @@ fn download_inner(
         match fetched {
             Ok(resp) => {
                 if cancel.is_cancelled() {
-                    return Err(DownloadFailure::retryable(CANCELLED));
+                    return Err(DownloadFailure::retryable(cancelled()));
                 }
                 let status = resp.status();
                 // 服务器忽略 Range 返回 200：只能从头写，避免把整包追加到旧分片后面。
@@ -337,9 +342,7 @@ fn download_inner(
                 };
                 if let Some(declared) = total {
                     if exceeds_download_cap(declared) {
-                        return Err(DownloadFailure::fatal(format!(
-                            "更新包体积（{declared} 字节）超过下载上限（{MAX_DOWNLOAD_BYTES} 字节），已取消下载"
-                        )));
+                        return Err(DownloadFailure::fatal(crate::i18n::tf("更新包体积（{declared} 字节）超过下载上限（{MAX_DOWNLOAD_BYTES} 字节），已取消下载", &[("declared", format!("{}", declared)), ("MAX_DOWNLOAD_BYTES", format!("{}", MAX_DOWNLOAD_BYTES))])));
                     }
                 }
                 on_event(DownloadEvent::Progress { received, total });
@@ -353,20 +356,20 @@ fn download_inner(
                     }
                     options
                         .open(tmp)
-                        .map_err(|_| DownloadFailure::retryable("无法创建下载文件，请检查磁盘空间"))?
+                        .map_err(|_| DownloadFailure::retryable(crate::i18n::t("无法创建下载文件，请检查磁盘空间")))?
                 };
                 let mut reader = resp.into_reader().take(MAX_DOWNLOAD_BYTES + 1);
                 let mut buf = [0u8; 64 * 1024];
                 let mut last_emit = Instant::now();
                 loop {
                     if cancel.is_cancelled() {
-                        return Err(DownloadFailure::retryable(CANCELLED));
+                        return Err(DownloadFailure::retryable(cancelled()));
                     }
                     let n = match reader.read(&mut buf) {
                         Ok(n) => n,
                         Err(_) => {
                             return Err(DownloadFailure::retryable(
-                                "下载过程中网络中断，已保留已下载部分，可断点续传",
+                                crate::i18n::t("下载过程中网络中断，已保留已下载部分，可断点续传"),
                             ))
                         }
                     };
@@ -376,7 +379,7 @@ fn download_inner(
                     received += n as u64;
                     if file.write_all(&buf[..n]).is_err() {
                         return Err(DownloadFailure::retryable(
-                            "无法写入下载文件，请检查磁盘空间后重试",
+                            crate::i18n::t("无法写入下载文件，请检查磁盘空间后重试"),
                         ));
                     }
                     // 界面只需要约 20Hz 的进度：分片事件按 50ms 节流，收尾再补一次。
@@ -387,7 +390,7 @@ fn download_inner(
                 }
                 if file.flush().and_then(|_| file.sync_all()).is_err() {
                     return Err(DownloadFailure::retryable(
-                        "无法写入下载文件，请检查磁盘空间后重试",
+                        crate::i18n::t("无法写入下载文件，请检查磁盘空间后重试"),
                     ));
                 }
                 on_event(DownloadEvent::Progress { received, total });
@@ -396,37 +399,35 @@ fn download_inner(
                 // 分片已完整：直接进入校验。
             }
             Err(error) => {
-                return Err(DownloadFailure::retryable(format!("下载更新包失败：{error}")));
+                return Err(DownloadFailure::retryable(crate::i18n::tf("下载更新包失败：{error}", &[("error", format!("{}", error))])));
             }
         }
     }
     let written = fs::metadata(tmp).map(|m| m.len()).unwrap_or(0);
     if exceeds_download_cap(written) {
-        return Err(DownloadFailure::fatal(format!(
-            "更新包下载超过上限（{written} > {MAX_DOWNLOAD_BYTES} 字节），已删除不完整文件"
-        )));
+        return Err(DownloadFailure::fatal(crate::i18n::tf("更新包下载超过上限（{written} > {MAX_DOWNLOAD_BYTES} 字节），已删除不完整文件", &[("written", format!("{}", written)), ("MAX_DOWNLOAD_BYTES", format!("{}", MAX_DOWNLOAD_BYTES))])));
     }
     if cancel.is_cancelled() {
-        return Err(DownloadFailure::retryable(CANCELLED));
+        return Err(DownloadFailure::retryable(cancelled()));
     }
     let sums = http_get_text(&offer.sums_url)
-        .map_err(|e| DownloadFailure::retryable(format!("读取更新校验信息失败：{e}")))?;
+        .map_err(|e| DownloadFailure::retryable(crate::i18n::tf("读取更新校验信息失败：{e}", &[("e", format!("{}", e))])))?;
     let expected = find_sha256(&sums, name).ok_or_else(|| {
-        DownloadFailure::fatal("更新信息不完整（缺少校验文件），请稍后重试")
+        DownloadFailure::fatal(crate::i18n::t("更新信息不完整（缺少校验文件），请稍后重试"))
     })?;
     if cancel.is_cancelled() {
-        return Err(DownloadFailure::retryable(CANCELLED));
+        return Err(DownloadFailure::retryable(cancelled()));
     }
     on_event(DownloadEvent::Verifying);
     let actual =
-        sha256_file(tmp).map_err(|_| DownloadFailure::fatal("读取更新包失败，请稍后重试"))?;
+        sha256_file(tmp).map_err(|_| DownloadFailure::fatal(crate::i18n::t("读取更新包失败，请稍后重试")))?;
     if actual != expected {
         return Err(DownloadFailure::fatal(
-            "更新包下载不完整或已损坏，请重试",
+            crate::i18n::t("更新包下载不完整或已损坏，请重试"),
         ));
     }
     fs::rename(tmp, dest).map_err(|_| {
-        DownloadFailure::retryable("保存更新包失败，请检查磁盘空间后重试")
+        DownloadFailure::retryable(crate::i18n::t("保存更新包失败，请检查磁盘空间后重试"))
     })?;
     Ok(())
 }
@@ -439,6 +440,6 @@ pub fn download_with_progress(
     _cancel: &CancelFlag,
     _on_event: &mut dyn FnMut(DownloadEvent),
 ) -> Result<PathBuf, DownloadFailure> {
-    Err(DownloadFailure::fatal("网页演示版不支持下载更新"))
+    Err(DownloadFailure::fatal(crate::i18n::t("网页演示版不支持下载更新")))
 }
 

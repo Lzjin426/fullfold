@@ -248,7 +248,7 @@ impl AppView {
 
     pub(crate) fn overlay_zoom_text(&self) -> String {
         let Some(vp) = self.viewer_viewport(ViewerSurface::Overlay) else {
-            return "适应".to_string();
+            return crate::i18n::t("适应").to_string();
         };
         zoom_label(&vp, self.viewer_scale(ViewerSurface::Overlay, &vp))
     }
@@ -308,7 +308,7 @@ impl AppView {
 
     pub(crate) fn image_preview_zoom_text(&self) -> String {
         let Some(vp) = self.viewer_viewport(ViewerSurface::ImagePreview) else {
-            return "适应".to_string();
+            return crate::i18n::t("适应").to_string();
         };
         zoom_label(&vp, self.viewer_scale(ViewerSurface::ImagePreview, &vp))
     }

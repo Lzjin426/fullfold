@@ -1,3 +1,4 @@
+import { t, tf } from './i18n';
 /**
  * X（x.com / twitter.com）专精提取模块。
  *
@@ -63,7 +64,7 @@ export function isXNonContentImageUrl(raw: string): boolean {
 }
 const SHOW_MORE_TEXT_RE = /^(?:显示更多|展示更多|show\s+more|read\s+more)$/i;
 const NON_DETAIL_MESSAGE =
-  '当前是 X 的列表页（首页 / 搜索 / 个人主页），请点进具体帖子或长文章后再剪藏，才能收齐正文与配图。';
+  t('当前是 X 的列表页（首页 / 搜索 / 个人主页），请点进具体帖子或长文章后再剪藏，才能收齐正文与配图。');
 
 export interface XImage {
   url: string;
@@ -991,11 +992,11 @@ function formatQuoteTime(raw: string | null): string {
 
 function renderQuote(quote: XQuotedTweet, state: XVideoRenderState): string {
   const lines: string[] = [];
-  const meta = [formatQuoteTime(quote.publishedAt), quote.url ? `[查看原帖](${quote.url})` : '']
+  const meta = [formatQuoteTime(quote.publishedAt), quote.url ? tf('[查看原帖]({0})', quote.url) : '']
     .filter(Boolean)
     .join(' · ');
   const original = meta ? ` · ${meta}` : '';
-  lines.push(`> **引用${quote.author ? ` ${quote.author}` : '推文'}**${original}`);
+  lines.push(tf('> **引用{0}**{1}', quote.author ? ` ${quote.author}` : t('推文'), original));
   if (quote.text) {
     lines.push('>');
     for (const line of quote.text.split('\n')) lines.push(`> ${line}`.trimEnd());
@@ -1326,7 +1327,7 @@ export function parseXArticle(doc: Document, pageUrl: string): XArticleBody | nu
   const publishedAt = timeEl?.getAttribute('datetime') ?? null;
 
   return {
-    title: title || 'X 长文章',
+    title: title || t('X 长文章'),
     markdown: markdown.trim(),
     images,
     videos: videoState.videos,
@@ -1359,7 +1360,7 @@ function titleFromTweets(tweets: XTweet[], pageTitle: string): string {
   const plain = markdownToPlain(line).replace(/\s+/g, ' ').trim();
   if (plain) return plain.length > 80 ? `${plain.slice(0, 78)}…` : plain;
   const fallback = pageTitle.replace(/\s*\/\s*X\s*$/i, '').trim();
-  return fallback || 'X 推文';
+  return fallback || t('X 推文');
 }
 
 /** 正文 Markdown 里残留的非内容图片（头像 / 表情）也一并删掉，绝不写进剪藏。 */
@@ -1433,7 +1434,7 @@ function threadMeta(
     count: tweets.length,
     truncated,
     notice: truncated
-      ? `该长串超过 ${max} 条上限，已保存前 ${max} 条同作者推文，其余可在原帖继续查看。`
+      ? tf('该长串超过 {0} 条上限，已保存前 {1} 条同作者推文，其余可在原帖继续查看。', max, max)
       : undefined,
     handle: tweets[0]?.handle ?? null,
   };
@@ -1536,15 +1537,15 @@ export function xEmptyStateMessage(doc: Document, pageUrl: string): string {
     doc.querySelector('[data-testid="loginButton"], [data-testid="LoginForm_Login_Button"]'),
   );
   if (loginWall) {
-    return '当前页面需要先登录 X 才能读取完整推文，登录后再点一次剪藏即可。';
+    return t('当前页面需要先登录 X 才能读取完整推文，登录后再点一次剪藏即可。');
   }
   if (isXUrl(pageUrl) && !isXDetailUrl(pageUrl)) {
     return NON_DETAIL_MESSAGE;
   }
   if (isXArticleUrl(pageUrl)) {
-    return '当前页面未加载完整 X 长文章，请先在浏览器打开原文并等正文出现后重试。';
+    return t('当前页面未加载完整 X 长文章，请先在浏览器打开原文并等正文出现后重试。');
   }
-  return '当前页面未加载完整推文，请先在浏览器打开原帖或登录 X 后重试。';
+  return t('当前页面未加载完整推文，请先在浏览器打开原帖或登录 X 后重试。');
 }
 
 /* ------------------------------------------------------------------ */
@@ -1863,7 +1864,7 @@ export function detectXPageKind(doc: Document, pageUrl: string): XPageKind | nul
 }
 
 export const X_KIND_LABELS: Record<XPageKind, string> = {
-  article: 'X 长文章',
-  thread: 'X 连续长串',
-  post: 'X 推文',
+  article: t('X 长文章'),
+  thread: t('X 连续长串'),
+  post: t('X 推文'),
 };

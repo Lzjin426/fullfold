@@ -10,6 +10,37 @@ impl AppView {
         cx.notify();
     }
 
+    /// 切换界面语言：解析并立即生效、持久化到设置，同步更新常驻输入框占位文案。
+    pub fn set_language_pref(
+        &mut self,
+        pref: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let normalized = fullfold_core::config::language::normalize_pref(pref);
+        self.settings.language = normalized.clone();
+        crate::i18n::apply_pref(&normalized);
+        self.navigation
+            .search
+            .update(cx, |state, cx| {
+                state.set_placeholder(crate::i18n::t(crate::i18n::t("搜索标题、备注、标签、文件名…")), window, cx);
+            });
+        self.window_controls.shortcut_search.update(cx, |state, cx| {
+            state.set_placeholder(crate::i18n::t(crate::i18n::t("搜索操作或按键…")), window, cx);
+        });
+        if let Some(panel) = &self.navigation.search_panel {
+            panel.input.update(cx, |state, cx| {
+                state.set_placeholder(crate::i18n::t(crate::i18n::t("搜索...")), window, cx);
+            });
+        }
+        self.save_preferences();
+        #[cfg(feature = "devtools")]
+        {
+            self.dev_dirty = true;
+        }
+        cx.notify();
+    }
+
     pub fn save_preferences(&mut self) {
         if self.is_fake {
             return;
@@ -44,7 +75,7 @@ impl AppView {
         use crate::platform::always_on_top;
         let next = always_on_top::next_state(self.settings.always_on_top);
         if !always_on_top::apply(window, next) {
-            self.show_notice("当前系统不支持窗口置顶".to_string());
+            self.show_notice(crate::i18n::t("当前系统不支持窗口置顶").to_string());
             cx.notify();
             return;
         }

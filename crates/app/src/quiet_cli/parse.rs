@@ -53,11 +53,11 @@ pub fn extract_created_path(stdout: &str) -> Option<String> {
 #[doc(hidden)]
 pub fn parse_libraries_json(text: &str) -> Result<Vec<QuietLibrary>, String> {
     let v: serde_json::Value =
-        serde_json::from_str(text).map_err(|e| format!("解析 quiet folders JSON 失败：{e}"))?;
+        serde_json::from_str(text).map_err(|e| crate::i18n::tf("解析 quiet folders JSON 失败：{e}", &[("e", format!("{}", e))]))?;
     let arr = v
         .get("folders")
         .and_then(|f| f.as_array())
-        .ok_or_else(|| "quiet folders 输出缺少 folders 数组".to_string())?;
+        .ok_or_else(|| crate::i18n::t("quiet folders 输出缺少 folders 数组").to_string())?;
     let mut out = Vec::new();
     for item in arr {
         let name = item
@@ -93,10 +93,10 @@ pub fn parse_libraries_json(text: &str) -> Result<Vec<QuietLibrary>, String> {
 #[doc(hidden)]
 pub fn parse_folders_json(text: &str, library_name: &str) -> Result<Vec<QuietFolder>, String> {
     let v: serde_json::Value =
-        serde_json::from_str(text).map_err(|e| format!("解析 quiet ls JSON 失败：{e}"))?;
+        serde_json::from_str(text).map_err(|e| crate::i18n::tf("解析 quiet ls JSON 失败：{e}", &[("e", format!("{}", e))]))?;
     let arr = v
         .as_array()
-        .ok_or_else(|| "quiet ls 输出不是数组".to_string())?;
+        .ok_or_else(|| crate::i18n::t("quiet ls 输出不是数组").to_string())?;
     let prefix = format!("{library_name}/");
     let mut out = Vec::new();
     for item in arr {

@@ -27,7 +27,7 @@ impl Worker {
                             });
                     }
                     None => {
-                        let _ = reply.send(Err("尚未打开图库".into()));
+                        let _ = reply.send(Err(crate::i18n::t("尚未打开图库").into()));
                     }
                 }
             }
@@ -91,7 +91,7 @@ impl Worker {
                                 }
                                 Err(ProbeFailure::EngineMissing) => {
                                     let _ = tx.send(Msg::VideoEngineRequired {
-                                        message: "粘贴视频链接需要视频引擎：安装后即可自动解析标题、封面并入库。".to_string(),
+                                        message: crate::i18n::t("粘贴视频链接需要视频引擎：安装后即可自动解析标题、封面并入库。").to_string(),
                                     });
                                 }
                                 Err(ProbeFailure::Failed(reason)) => {
@@ -102,7 +102,7 @@ impl Worker {
                 }
                 None => {
                     let _ = self.tx.send(Msg::VideoIntakeDone {
-                        result: Err("尚未打开图库".into()),
+                        result: Err(crate::i18n::t("尚未打开图库").into()),
                     });
                 }
             },
@@ -153,8 +153,8 @@ impl Worker {
                 None => {
                     eprintln!("[bridge] video intake skipped job={job_id}: 尚未打开图库");
                     let _ = self.tx.send(Msg::VideoIntakeFailed {
-                        title: "浏览器「存视频」".to_string(),
-                        reason: "桌面端尚未打开图库：先在 Fullfold 里打开或新建图库，再从浏览器重试。"
+                        title: crate::i18n::t("浏览器「存视频」").to_string(),
+                        reason: crate::i18n::t("桌面端尚未打开图库：先在 Fullfold 里打开或新建图库，再从浏览器重试。")
                             .to_string(),
                     });
                 }
@@ -275,7 +275,7 @@ impl Worker {
                     let _ = self.tx.send(Msg::VideoDownloadDone {
                         id,
                         video_id: key_video_id,
-                        result: Err("尚未打开图库".into()),
+                        result: Err(crate::i18n::t("尚未打开图库").into()),
                     });
                 }
             },
@@ -319,14 +319,9 @@ impl Worker {
                     if free < bytes.saturating_add(margin) {
                         let _ = tx.send(Msg::VideoEngineInstalled {
                             tool,
-                            result: Err(format!(
-                                "磁盘空间不足：安装{}约需 {}，当前可用 {}。清理磁盘后重试。",
-                                tool.label(),
-                                crate::video_intake::bytes_label(
+                            result: Err(crate::i18n::tf("磁盘空间不足：安装{}约需 {}，当前可用 {}。清理磁盘后重试。", &[("0", format!("{}", tool.label())), ("1", format!("{}", crate::video_intake::bytes_label(
                                     bytes.saturating_add(margin)
-                                ),
-                                crate::video_intake::bytes_label(free)
-                            )),
+                                ))), ("2", format!("{}", crate::video_intake::bytes_label(free)))])),
                         });
                         return;
                     }
@@ -390,7 +385,7 @@ impl Worker {
                         fullfold_core::net::set_proxy_config(config);
                         let result =
                             fullfold_core::net::probe_connectivity().map(|status| {
-                                format!("网络连接正常（HTTP {status}）")
+                                crate::i18n::tf("网络连接正常（HTTP {status}）", &[("status", format!("{}", status))])
                             });
                         let _ = tx.send(Msg::ProxyTestResult { result });
                     });
@@ -455,7 +450,7 @@ impl Worker {
                         let mut noop = |_: ImportProgress| {};
                         b.rescan(&mut noop).map_err(err)
                     }
-                    None => Err("尚未打开图库".into()),
+                    None => Err(crate::i18n::t("尚未打开图库").into()),
                 };
                 let _ = self.tx.send(Msg::Rescanned(result));
             }

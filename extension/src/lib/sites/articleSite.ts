@@ -1,3 +1,4 @@
+import { t, tf } from '../i18n';
 /**
  * 中文文章站（少数派 / 掘金 / CSDN）共用的正文剪藏框架。
  *
@@ -368,8 +369,8 @@ export function makeArticleSiteAdapter(
           siteId: config.id,
           siteLabel: config.siteLabel,
           pageKind: 'article',
-          badgeText: `已识别：${config.siteLabel}`,
-          description: '还没读取到正文，请等页面加载完成后再剪藏。',
+          badgeText: tf('已识别：{0}', config.siteLabel),
+          description: t('还没读取到正文，请等页面加载完成后再剪藏。'),
           preferredTab: 'article',
         };
       }
@@ -377,8 +378,8 @@ export function makeArticleSiteAdapter(
         siteId: config.id,
         siteLabel: config.siteLabel,
         pageKind: 'article',
-        badgeText: `已识别：${config.siteLabel}文章`,
-        description: '保存干净正文、原图与离线原排版快照；切到「页面图片」可单独收图。',
+        badgeText: tf('已识别：{0}文章', config.siteLabel),
+        description: t('保存干净正文、原图与离线原排版快照；切到「页面图片」可单独收图。'),
         preferredTab: 'article',
         imageCountHint: parsed.images.length,
       };
@@ -386,7 +387,7 @@ export function makeArticleSiteAdapter(
     extractArticle: async (doc, _win, url): Promise<ArticleExtraction> => {
       const parsed = parseArticleSiteContent(doc, url, config);
       if (!parsed) {
-        return { ok: false, error: `没能读取到${config.siteLabel}正文，请等页面加载完成后再试。` };
+        return { ok: false, error: tf('没能读取到{0}正文，请等页面加载完成后再试。', config.siteLabel) };
       }
       const article = renderArticleSiteArticle(doc, url, config, parsed);
       try {
@@ -394,7 +395,7 @@ export function makeArticleSiteAdapter(
       } catch (error) {
         // 快照失败只影响「网页快照」视图，纯净阅读与存图照旧。
         const detail = error instanceof Error ? error.message : String(error);
-        console.warn(`[fullfold] ${config.siteLabel}快照生成失败，仅保留纯净阅读：${detail}`);
+        console.warn(tf('[fullfold] {0}快照生成失败，仅保留纯净阅读：{1}', config.siteLabel, detail));
       }
       return { ok: true, article };
     },
@@ -404,7 +405,7 @@ export function makeArticleSiteAdapter(
       const images: CollectedPageImage[] = parsed.images.map((imageUrl) => ({
         url: imageUrl,
         alt: parsed.title,
-        caption: parsed.author ? `作者：${parsed.author}` : '',
+        caption: parsed.author ? tf('作者：{0}', parsed.author) : '',
         width: 0,
         height: 0,
         author: parsed.author ?? undefined,

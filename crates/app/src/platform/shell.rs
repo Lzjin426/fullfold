@@ -10,7 +10,7 @@ use super::process;
 pub(crate) fn validate_http_url(raw: &str) -> io::Result<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "链接为空"));
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, crate::i18n::t("链接为空")));
     }
     let lower = trimmed.to_ascii_lowercase();
     let rest = if let Some(r) = lower.strip_prefix("https://") {
@@ -20,13 +20,13 @@ pub(crate) fn validate_http_url(raw: &str) -> io::Result<String> {
     } else {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "仅允许打开 http:// 或 https:// 链接",
+            crate::i18n::t("仅允许打开 http:// 或 https:// 链接"),
         ));
     };
     if rest.is_empty() || rest.starts_with('/') {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "链接缺少有效主机名",
+            crate::i18n::t("链接缺少有效主机名"),
         ));
     }
     if trimmed.chars().any(|c| {
@@ -36,7 +36,7 @@ pub(crate) fn validate_http_url(raw: &str) -> io::Result<String> {
     }) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "链接包含非法控制或壳层字符",
+            crate::i18n::t("链接包含非法控制或壳层字符"),
         ));
     }
     Ok(trimmed.to_string())
@@ -46,7 +46,7 @@ pub(crate) fn validate_http_url(raw: &str) -> io::Result<String> {
 pub(crate) fn normalize_user_http_url(raw: &str) -> io::Result<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "链接为空"));
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, crate::i18n::t("链接为空")));
     }
     let lower = trimmed.to_ascii_lowercase();
     if lower.starts_with("http://") || lower.starts_with("https://") {
@@ -135,7 +135,7 @@ fn validate_obsidian_uri(raw: &str) -> io::Result<String> {
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "仅允许打开 obsidian:// 链接",
+            crate::i18n::t("仅允许打开 obsidian:// 链接"),
         ));
     }
     if trimmed.chars().any(|c| {

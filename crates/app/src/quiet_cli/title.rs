@@ -12,7 +12,7 @@ pub fn sanitize_quiet_title(raw: &str) -> String {
     let truncated = truncate_graphemes(&collapsed, 80);
     let trimmed = truncated.trim();
     if trimmed.is_empty() {
-        "未命名剪藏".to_string()
+        crate::i18n::t("未命名剪藏").to_string()
     } else {
         trimmed.to_string()
     }

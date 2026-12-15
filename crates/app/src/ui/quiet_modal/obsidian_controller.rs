@@ -67,7 +67,7 @@ impl AppView {
 
     pub(crate) fn pick_obsidian_vault_for_export(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
-            let Some(path) = crate::pick::folder("选择 Obsidian 库文件夹").await else {
+            let Some(path) = crate::pick::folder(crate::i18n::t("选择 Obsidian 库文件夹")).await else {
                 return;
             };
             let _ = this.update_in(cx, |this, _window, cx| {
@@ -186,7 +186,7 @@ impl AppView {
         if q.exporting || q.obsidian.creating_folder {
             return;
         }
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("新子文件夹名，Enter 创建"));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(crate::i18n::t("新子文件夹名，Enter 创建")));
         let fh = input.read(cx).focus_handle(cx);
         fh.focus(window, cx);
         let sub = cx.subscribe_in(&input, window, |this, ent, ev: &InputEvent, _, cx| {
@@ -310,7 +310,7 @@ impl AppView {
             }
             let root = qd.obsidian.selected_vault_root.clone();
             if root.is_empty() {
-                qd.obsidian.error = Some("请先选择 Obsidian 目标仓库".to_string());
+                qd.obsidian.error = Some(crate::i18n::t("请先选择 Obsidian 目标仓库").to_string());
                 return None;
             }
             let single = qd.ids.len() == 1;
@@ -371,7 +371,7 @@ impl AppView {
                 } else {
                     self.notify_important(
                         "obsidian-export",
-                        "导出到 Obsidian 失败",
+                        crate::i18n::t("导出到 Obsidian 失败"),
                         e,
                         true,
                         None,

@@ -133,7 +133,7 @@ impl AppView {
         {
             return;
         }
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("搜索..."));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(crate::i18n::t("搜索...")));
         let sub = cx.subscribe_in(&input, window, {
             let input = input.clone();
             move |this, _, ev: &InputEvent, _, cx| {
@@ -242,7 +242,7 @@ impl AppView {
                     PANEL_LIMIT.min(PANEL_GROUP_CAP * 4),
                 )
                 .map_err(|e| e.to_string()),
-            None => Err("尚未打开储存库".to_string()),
+            None => Err(crate::i18n::t("尚未打开储存库").to_string()),
         };
         let Some(panel) = &mut self.navigation.search_panel else {
             return;

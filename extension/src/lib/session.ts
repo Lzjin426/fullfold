@@ -1,3 +1,4 @@
+import { t, tf } from './i18n';
 import type { CapturePayload, VideoCapturePayload } from './types';
 import type { BridgeEdition } from './edition';
 
@@ -177,7 +178,7 @@ export async function clearOfflineFailures(): Promise<void> {
 /** 队列压力提示：接近上限时返回一句提醒，未接近时为 null。 */
 export function offlineQueuePressure(count: number): string | null {
   if (count < OFFLINE_QUEUE_PRESSURE) return null;
-  return `离线队列已有 ${count}/${MAX_OFFLINE_ITEMS} 条，快满了；请尽快打开桌面端同步，满后最旧的记录会移到失败列表。`;
+  return tf('离线队列已有 {0}/{1} 条，快满了；请尽快打开桌面端同步，满后最旧的记录会移到失败列表。', count, MAX_OFFLINE_ITEMS);
 }
 
 /**
@@ -205,7 +206,7 @@ export async function enqueueOffline(
     await recordOfflineFailures(
       overflow.map((item) => ({
         label: item.label,
-        reason: '离线队列已满（最多 20 条），这条没有自动同步；请打开桌面端后重新保存。',
+        reason: t('离线队列已满（最多 20 条），这条没有自动同步；请打开桌面端后重新保存。'),
       })),
     );
   }

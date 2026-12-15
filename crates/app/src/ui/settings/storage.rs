@@ -32,12 +32,12 @@ impl AppView {
             .lib
             .as_ref()
             .map(|l| l.name.clone())
-            .unwrap_or_else(|| "未打开储存库".to_string());
+            .unwrap_or_else(|| crate::i18n::t("未打开储存库").to_string());
         let lib_root = self.lib.as_ref().map(|l| l.root.clone());
         let lib_root_display = lib_root
             .as_ref()
             .map(|r| r.display().to_string())
-            .unwrap_or_else(|| "请选择或新建一个本地储存库".to_string());
+            .unwrap_or_else(|| crate::i18n::t("请选择或新建一个本地储存库").to_string());
         let open_lib_hover = self.hover_value("set:store:open-lib");
         let switch_hover = self.hover_value("set:store:switch");
         let rescan_hover = self.hover_value("set:store:rescan");
@@ -49,7 +49,7 @@ impl AppView {
         let mut lib_ctl = h_flex().items_center().gap(px(6.));
         if lib_root.is_some() {
             lib_ctl = lib_ctl.child(
-                small_button(&p, "set:store:open-lib", "打开位置", open_lib_hover)
+                small_button(&p, "set:store:open-lib", crate::i18n::t("打开位置"), open_lib_hover)
                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
                         this.set_hover_target("set:store:open-lib", if *h { 1. } else { 0. });
                         cx.notify();
@@ -63,19 +63,19 @@ impl AppView {
         }
         lib_ctl = lib_ctl
             .child(
-                ghost_button(&p, "set:store:rescan", "重新扫描", rescan_hover)
+                ghost_button(&p, "set:store:rescan", crate::i18n::t("重新扫描"), rescan_hover)
                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
                         this.set_hover_target("set:store:rescan", if *h { 1. } else { 0. });
                         cx.notify();
                     }))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.show_notice("正在重新扫描储存库…".into());
+                        this.show_notice(crate::i18n::t("正在重新扫描储存库…").into());
                         this.bg.send(Job::Rescan);
                         cx.notify();
                     })),
             )
             .child(
-                ghost_button(&p, "set:store:switch", "切换", switch_hover)
+                ghost_button(&p, "set:store:switch", crate::i18n::t("切换"), switch_hover)
                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
                         this.set_hover_target("set:store:switch", if *h { 1. } else { 0. });
                         cx.notify();
@@ -93,39 +93,35 @@ impl AppView {
             lib_ctl,
             true,
         );
-        let lib_section = section("当前储存库", &p, vec![lib_row]);
+        let lib_section = section(crate::i18n::t("当前储存库"), &p, vec![lib_row]);
 
         // ---- 2. 缓存与日志 ----
         let usage = self.cache_usage;
         let (usage_text, usage_detail) = match usage {
             Some(usage) if usage.total_bytes() > 0 => (
                 video_intake::bytes_label(usage.total_bytes()),
-                format!(
-                    "缩略图 {} · 索引 {}",
-                    video_intake::bytes_label(usage.thumbs_bytes),
-                    video_intake::bytes_label(usage.index_bytes)
-                ),
+                crate::i18n::tf("缩略图 {} · 索引 {}", &[("0", format!("{}", video_intake::bytes_label(usage.thumbs_bytes))), ("1", format!("{}", video_intake::bytes_label(usage.index_bytes)))]),
             ),
             Some(_) => (
-                "暂无缓存".to_string(),
-                "缩略图会随浏览自动重建，无需手动维护".to_string(),
+                crate::i18n::t("暂无缓存").to_string(),
+                crate::i18n::t("缩略图会随浏览自动重建，无需手动维护").to_string(),
             ),
             None => (
                 if self.cache_pending {
-                    "统计中…".to_string()
+                    crate::i18n::t("统计中…").to_string()
                 } else {
-                    "未统计".to_string()
+                    crate::i18n::t("未统计").to_string()
                 },
-                "缩略图与索引都可以随时删掉重建".to_string(),
+                crate::i18n::t("缩略图与索引都可以随时删掉重建").to_string(),
             ),
         };
         let clear_btn = if self.cache_pending {
-            small_button(&p, "set:store:clear", "清理中…", 0.)
+            small_button(&p, "set:store:clear", crate::i18n::t("清理中…"), 0.)
         } else {
             small_button(
                 &p,
                 "set:store:clear",
-                "清理",
+                crate::i18n::t("清理"),
                 clear_hover,
             )
             .on_hover(cx.listener(|this, h: &bool, _, cx| {
@@ -151,17 +147,17 @@ impl AppView {
             &p,
             row_info_lines(
                 &p,
-                "缩略图缓存",
+                crate::i18n::t("缩略图缓存"),
                 [
                     usage_detail,
-                    "仅清理可重建缩略图，绝不动原图与文章".to_string(),
+                    crate::i18n::t("仅清理可重建缩略图，绝不动原图与文章").to_string(),
                 ],
             ),
             cache_ctl,
             false,
         );
 
-        let logs_btn = ghost_button(&p, "set:store:logs", "打开日志文件夹", logs_hover)
+        let logs_btn = ghost_button(&p, "set:store:logs", crate::i18n::t("打开日志文件夹"), logs_hover)
             .on_hover(cx.listener(|this, h: &bool, _, cx| {
                 this.set_hover_target("set:store:logs", if *h { 1. } else { 0. });
                 cx.notify();
@@ -169,12 +165,12 @@ impl AppView {
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                 this.open_log_folder(cx);
             }));
-        let logs_row = setting_row(&p, "诊断日志", None, logs_btn, true);
-        let cache_section = section("缓存与日志", &p, vec![cache_row, logs_row]);
+        let logs_row = setting_row(&p, crate::i18n::t("诊断日志"), None, logs_btn, true);
+        let cache_section = section(crate::i18n::t("缓存与日志"), &p, vec![cache_row, logs_row]);
 
         let promise = muted_note(
             &p,
-            "剪藏文章、图片与批注都以普通文件保存在储存库文件夹里，随时可复制备份或整体带走。",
+            crate::i18n::t("剪藏文章、图片与批注都以普通文件保存在储存库文件夹里，随时可复制备份或整体带走。"),
         );
 
         v_flex()

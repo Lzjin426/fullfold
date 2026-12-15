@@ -99,7 +99,7 @@ pub(crate) fn filtered_folders(folders: &[String], query: &str) -> Vec<usize> {
 /// 附件目录提示文案：直接复用核心解析，保证与实际落盘目录一致。
 pub(crate) fn attachment_hint(vault: Option<&ObsidianVault>, note_folder: &str) -> String {
     let Some(vault) = vault else {
-        return "选择库后将自动解析默认附件目录".to_string();
+        return crate::i18n::t("选择库后将自动解析默认附件目录").to_string();
     };
     #[cfg(not(target_family = "wasm"))]
     {
@@ -115,22 +115,22 @@ pub(crate) fn attachment_hint(vault: Option<&ObsidianVault>, note_folder: &str) 
             .map(|p| p.to_string_lossy().replace('\\', "/"))
             .unwrap_or_default();
         if rel.is_empty() {
-            "配图将放入库根目录".to_string()
+            crate::i18n::t("配图将放入库根目录").to_string()
         } else if vault.attachment_missing
             && vault.attachment_folder.as_deref() == Some(rel.as_str())
         {
-            format!("配图将放入默认附件目录：{rel}/（尚未创建，导出时自动创建）")
+            crate::i18n::tf("配图将放入默认附件目录：{rel}/（尚未创建，导出时自动创建）", &[("rel", format!("{}", rel))])
         } else {
-            format!("配图将自动放入默认附件目录：{rel}/")
+            crate::i18n::tf("配图将自动放入默认附件目录：{rel}/", &[("rel", format!("{}", rel))])
         }
     }
     #[cfg(target_family = "wasm")]
     {
         let _ = note_folder;
         if let Some(rel) = vault.attachment_rel() {
-            format!("配图将自动放入默认附件目录：{rel}/")
+            crate::i18n::tf("配图将自动放入默认附件目录：{rel}/", &[("rel", format!("{}", rel))])
         } else {
-            "配图将放入库内默认附件位置".to_string()
+            crate::i18n::t("配图将放入库内默认附件位置").to_string()
         }
     }
 }
@@ -188,9 +188,9 @@ impl AppView {
         // ---- 目标仓库行 ----
         let vault_hover = self.hover_value("oe:vault-select");
         let vault_label = if loading_vaults {
-            "正在读取本机 Obsidian 库…".to_string()
+            crate::i18n::t("正在读取本机 Obsidian 库…").to_string()
         } else if selected_name.is_empty() {
-            "选择 Obsidian 库".to_string()
+            crate::i18n::t("选择 Obsidian 库").to_string()
         } else {
             selected_name.clone()
         };
@@ -204,7 +204,7 @@ impl AppView {
                     .w(px(62.))
                     .text_size(px(12.))
                     .text_color(p.text_secondary)
-                    .child("目标仓库"),
+                    .child(crate::i18n::t("目标仓库")),
             );
         #[allow(unused_mut)]
         let mut select = h_flex()
@@ -339,7 +339,7 @@ impl AppView {
                         div()
                             .text_size(px(11.5))
                             .text_color(p.text_tertiary)
-                            .child("正在读取本机 Obsidian 库…"),
+                            .child(crate::i18n::t("正在读取本机 Obsidian 库…")),
                     ),
             );
         } else if vaults.is_empty() {
@@ -354,7 +354,7 @@ impl AppView {
                             .text_size(px(11.5))
                             .line_height(relative(1.5))
                             .text_color(p.text_tertiary)
-                            .child("没有发现本机 Obsidian 库，可先在 Obsidian 打开一个库，或手动选择库文件夹。"),
+                            .child(crate::i18n::t("没有发现本机 Obsidian 库，可先在 Obsidian 打开一个库，或手动选择库文件夹。")),
                     )
                     .child(
                         h_flex()
@@ -364,7 +364,7 @@ impl AppView {
                                     .h(px(28.))
                                     .px(px(10.))
                                     .cursor_pointer()
-                                    .child("手动选择文件夹…")
+                                    .child(crate::i18n::t("手动选择文件夹…"))
                                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
                                         this.set_hover_target("oe:manual", if *h { 1. } else { 0. });
                                         cx.notify();
@@ -378,7 +378,7 @@ impl AppView {
                                     .h(px(28.))
                                     .px(px(10.))
                                     .cursor_pointer()
-                                    .child("重新检测")
+                                    .child(crate::i18n::t("重新检测"))
                                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
                                         this.set_hover_target("oe:retry", if *h { 1. } else { 0. });
                                         cx.notify();
@@ -396,7 +396,7 @@ impl AppView {
         let can_pick_folder =
             selected_vault.is_some() && !loading_vaults && !exporting;
         let folder_text = if selected_folder.trim().is_empty() {
-            "库根目录".to_string()
+            crate::i18n::t("库根目录").to_string()
         } else {
             selected_folder.clone()
         };
@@ -464,7 +464,7 @@ impl AppView {
                         .w(px(62.))
                         .text_size(px(12.))
                         .text_color(p.text_secondary)
-                        .child("存放目录"),
+                        .child(crate::i18n::t("存放目录")),
                 )
                 .child(folder_select),
         );
@@ -546,7 +546,7 @@ impl AppView {
                 .text_size(px(11.5))
                 .text_color(p.text_secondary)
                 .child(icon_el(IconName::FolderPlus, 12., p.text_secondary))
-                .child("新建子文件夹")
+                .child(crate::i18n::t("新建子文件夹"))
                 .on_hover(cx.listener(|this, h: &bool, _, cx| {
                     this.set_hover_target("oe:new-folder", if *h { 1. } else { 0. });
                     cx.notify();
@@ -564,13 +564,13 @@ impl AppView {
 
             if let Some(nf_inp) = new_folder_inp {
                 let parent_ctx = if selected_folder.trim().is_empty() {
-                    "在库根目录新建子文件夹".to_string()
+                    crate::i18n::t("在库根目录新建子文件夹").to_string()
                 } else {
-                    format!("在「{}」下新建子文件夹", selected_folder)
+                    crate::i18n::tf("在「{}」下新建子文件夹", &[("0", format!("{}", selected_folder))])
                 };
                 let confirm_h = self.hover_value("oe:nf-confirm");
                 let cancel_h = self.hover_value("oe:nf-cancel");
-                let confirm_label = if creating { "创建中…" } else { "确认" };
+                let confirm_label = if creating { crate::i18n::t("创建中…") } else { crate::i18n::t("确认") };
                 let confirm = text_button(&p, "oe:nf-confirm", TextButtonKind::Secondary, confirm_h)
                     .h(px(28.))
                     .px(px(10.))
@@ -590,7 +590,7 @@ impl AppView {
                     .h(px(28.))
                     .px(px(10.))
                     .cursor_pointer()
-                    .child("取消")
+                    .child(crate::i18n::t("取消"))
                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
                         this.set_hover_target("oe:nf-cancel", if *h { 1. } else { 0. });
                         cx.notify();
@@ -646,7 +646,7 @@ impl AppView {
                             div()
                                 .text_size(px(11.5))
                                 .text_color(p.text_tertiary)
-                                .child("正在读取库内文件夹…"),
+                                .child(crate::i18n::t("正在读取库内文件夹…")),
                         ),
                 );
             } else {
@@ -683,7 +683,7 @@ impl AppView {
                                 .min_w(px(0.))
                                 .text_size(px(12.))
                                 .text_color(p.text)
-                                .child("库根目录"),
+                                .child(crate::i18n::t("库根目录")),
                         )
                         .when(root_active, |d| d.child(icon_el(IconName::Check, 12., p.accent)))
                         .on_hover(cx.listener(|this, h: &bool, _, cx| {
@@ -704,7 +704,7 @@ impl AppView {
                             .justify_center()
                             .text_size(px(11.5))
                             .text_color(p.text_tertiary)
-                            .child("未找到匹配的子文件夹"),
+                            .child(crate::i18n::t("未找到匹配的子文件夹")),
                     );
                 }
                 for ix in indices {

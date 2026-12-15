@@ -268,7 +268,7 @@ impl AppView {
             .child(enter_keycap)
             .child(meta.confirm_label)
             .child(keycap("Esc"))
-            .child("取消");
+            .child(crate::i18n::t("取消"));
 
         let cancel = text_button(
             &p,
@@ -277,7 +277,7 @@ impl AppView {
             cancel_hover,
         )
         .cursor_pointer()
-        .child("取消")
+        .child(crate::i18n::t("取消"))
         .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
             this.set_hover_target(cancel_key, if *hovered { 1. } else { 0. });
             cx.notify();
@@ -470,10 +470,10 @@ impl AppView {
                 .iter()
                 .find(|f| f.id == fid)
                 .map(|f| f.name.clone())
-                .unwrap_or_else(|| "当前文件夹".into());
-            format!("松开以导入 {n} 个项目到「{fname}」")
+                .unwrap_or_else(|| crate::i18n::t("当前文件夹").into());
+            crate::i18n::tf("松开以导入 {n} 个项目到「{fname}」", &[("n", format!("{}", n)), ("fname", format!("{}", fname))])
         } else {
-            format!("松开以导入 {n} 个项目到图库（或直接拖到左侧任意文件夹）")
+            crate::i18n::tf("松开以导入 {n} 个项目到图库（或直接拖到左侧任意文件夹）", &[("n", format!("{}", n))])
         };
         Some(
             div()

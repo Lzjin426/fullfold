@@ -32,11 +32,11 @@ pub(crate) fn onboarding_can_dismiss(can_cancel: bool) -> bool {
 /// 两种模式的标签与主标题：首次建库是建档引导，切换模式只做换库。
 pub(crate) fn onboarding_heading(can_cancel: bool) -> (&'static str, &'static str) {
     if can_cancel {
-        ("切换或新建储存库", "切换储存库")
+        (crate::i18n::t("切换或新建储存库"), crate::i18n::t("切换储存库"))
     } else {
         (
-            "首次使用 · 选择储存位置",
-            "一键开始，或自选位置\n建立你的储存库（内含剪藏与图库）",
+            crate::i18n::t("首次使用 · 选择储存位置"),
+            crate::i18n::t("一键开始，或自选位置\n建立你的储存库（内含剪藏与图库）"),
         )
     }
 }
@@ -104,7 +104,7 @@ impl AppView {
         let Some(root) = crate::platform::caps::default_library_root() else {
             if let Some(w) = &mut self.welcome {
                 w.error = Some(
-                    "没能定位到「文稿」文件夹，请点「自定义位置」手动选择一个文件夹".into(),
+                    crate::i18n::t("没能定位到「文稿」文件夹，请点「自定义位置」手动选择一个文件夹").into(),
                 );
             }
             cx.notify();
@@ -211,7 +211,7 @@ impl AppView {
             .text_size(px(11.5))
             .text_color(p.text_secondary)
             .child(icon_el(IconName::ArrowLeft, 12., p.text_secondary))
-            .child("返回")
+            .child(crate::i18n::t("返回"))
             .on_hover(cx.listener(|this, h: &bool, _, cx| {
                 this.set_hover_target("onb:back", if *h { 1. } else { 0. });
                 cx.notify();
@@ -246,12 +246,12 @@ impl AppView {
                     .text_size(px(13.))
                     .text_color(p.text_secondary)
                     .child(icon_el(IconName::LoaderCircle, 15., p.text_secondary))
-                    .child("正在打开储存库…（大库首次建索引需要几秒）"),
+                    .child(crate::i18n::t("正在打开储存库…（大库首次建索引需要几秒）")),
             );
         } else {
             let default_path = crate::platform::caps::default_library_root()
                 .map(|path| path.display().to_string())
-                .unwrap_or_else(|| format!("文稿/{DEFAULT_LIBRARY_FOLDER}"));
+                .unwrap_or_else(|| crate::i18n::tf("文稿/{DEFAULT_LIBRARY_FOLDER}", &[("DEFAULT_LIBRARY_FOLDER", format!("{}", DEFAULT_LIBRARY_FOLDER))]));
             let mut buttons = v_flex()
                 .w_full()
                 .items_center()
@@ -263,7 +263,7 @@ impl AppView {
                         .child(
                             self.onboarding_action_button(
                                 "onb:default",
-                                "一键使用默认位置开始",
+                                crate::i18n::t("一键使用默认位置开始"),
                                 IconName::FolderPlus,
                                 true,
                                 cx,
@@ -278,7 +278,7 @@ impl AppView {
                                 .text_size(px(10.5))
                                 .text_color(p.text_tertiary)
                                 .text_center()
-                                .child(format!("将建在：{default_path}")),
+                                .child(crate::i18n::tf("将建在：{default_path}", &[("default_path", format!("{}", default_path))])),
                         ),
                 )
                 .child(
@@ -288,25 +288,25 @@ impl AppView {
                         .child(
                             self.onboarding_action_button(
                                 "onb:new-custom",
-                                "自定义位置…",
+                                crate::i18n::t("自定义位置…"),
                                 IconName::FolderOpen,
                                 false,
                                 cx,
                             )
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.onboarding_open_picker("选择新储存库文件夹", true, cx);
+                                this.onboarding_open_picker(crate::i18n::t("选择新储存库文件夹"), true, cx);
                             })),
                         )
                         .child(
                             self.onboarding_action_button(
                                 "onb:open",
-                                "打开已有储存库…",
+                                crate::i18n::t("打开已有储存库…"),
                                 IconName::FolderOpen,
                                 false,
                                 cx,
                             )
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.onboarding_open_picker("选择已有储存库文件夹", false, cx);
+                                this.onboarding_open_picker(crate::i18n::t("选择已有储存库文件夹"), false, cx);
                             })),
                         ),
                 );
@@ -314,13 +314,13 @@ impl AppView {
                 buttons = buttons.child(
                     self.onboarding_text_button(
                         "onb:rescan",
-                        "重新扫描当前储存库",
+                        crate::i18n::t("重新扫描当前储存库"),
                         IconName::RotateCcw,
                         cx,
                     )
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.close_welcome();
-                        this.show_notice("正在重新扫描储存库…".into());
+                        this.show_notice(crate::i18n::t("正在重新扫描储存库…").into());
                         this.bg.send(Job::Rescan);
                         cx.notify();
                     })),
@@ -400,7 +400,7 @@ impl AppView {
                             .text_size(px(9.5))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(p.accent)
-                            .child("当前"),
+                            .child(crate::i18n::t("当前")),
                     );
                 }
                 list = list.child(
@@ -422,7 +422,7 @@ impl AppView {
                             .text_size(px(11.))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(p.text_tertiary)
-                            .child("最近打开过的储存库"),
+                            .child(crate::i18n::t("最近打开过的储存库")),
                     )
                     .child(list),
             );
@@ -434,7 +434,7 @@ impl AppView {
                 .pt(px(2.))
                 .text_size(px(11.5))
                 .text_color(p.text_tertiary)
-                .child("随时可在主界面左下角切换或新建多个储存库 · 随时可导出或整体带走"),
+                .child(crate::i18n::t("随时可在主界面左下角切换或新建多个储存库 · 随时可导出或整体带走")),
         );
 
         let mut header = v_flex().w_full().items_start().gap(px(10.)).child(
@@ -473,7 +473,7 @@ impl AppView {
                             div()
                                 .text_size(px(11.))
                                 .text_color(p.text_secondary)
-                                .child(format!("当前 · {name}")),
+                                .child(crate::i18n::tf("当前 · {name}", &[("name", format!("{}", name))])),
                         ),
                 );
             }
@@ -494,9 +494,9 @@ impl AppView {
                     .line_height(relative(1.6))
                     .text_color(p.text_secondary)
                     .child(if can_cancel {
-                        "选择另一个文件夹作为储存库，或新建一个；当前储存库会原样保留在你的磁盘上。"
+                        crate::i18n::t("选择另一个文件夹作为储存库，或新建一个；当前储存库会原样保留在你的磁盘上。")
                     } else {
-                        "所有图片和文章都以普通文件保存在本地电脑，随时可复制、备份或带走，不绑定云账号。"
+                        crate::i18n::t("所有图片和文章都以普通文件保存在本地电脑，随时可复制、备份或带走，不绑定云账号。")
                     }),
             );
 

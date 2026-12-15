@@ -146,7 +146,7 @@ impl AppView {
                 // 目录仍在时，手动刷新失败保留正在看的画面，只给柔和提示；
                 // 目录本身已失联或首帧失败才落错误态，绝不把已删除仓库的旧画面留在屏上。
                 if available && matches!(self.quiet.phase, QuietGalleryPhase::Ready(_)) {
-                    self.show_notice(format!("刷新外部仓库失败：{message}"));
+                    self.show_notice(crate::i18n::tf("刷新外部仓库失败：{message}", &[("message", format!("{}", message))]));
                 } else {
                     self.quiet.root = None;
                     self.quiet.flat = Rc::new(Vec::new());
@@ -221,7 +221,7 @@ impl AppView {
         }
         let count = paths.len();
         self.start_import_into(vec![crate::api::ImportSource::Paths(paths)], folder);
-        self.show_notice(format!("正在导入所选 {count} 张图片到图库…"));
+        self.show_notice(crate::i18n::tf("正在导入所选 {count} 张图片到图库…", &[("count", format!("{}", count))]));
         #[cfg(feature = "devtools")]
         {
             self.dev_dirty = true;

@@ -23,7 +23,7 @@ impl AppView {
                 .text_size(px(11.))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(p.text_tertiary)
-                .child("导出选项"),
+                .child(crate::i18n::t("导出选项")),
         );
 
         if show_highlights {
@@ -50,7 +50,7 @@ impl AppView {
                                 .text_size(px(12.5))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(p.text)
-                                .child("附带划词高亮与批注"),
+                                .child(crate::i18n::t("附带划词高亮与批注")),
                         )
                         .child(
                             div()
@@ -62,14 +62,14 @@ impl AppView {
                                 .text_color(p.text_tertiary)
                                 .child(match (target, QUIET_TWO_WAY_SYNC_ENABLED) {
                                     (ExportTarget::Obsidian, _) => {
-                                        "在文首汇总四色高亮引用与批注（Obsidian callout）"
+                                        crate::i18n::t("在文首汇总四色高亮引用与批注（Obsidian callout）")
                                     }
                                     (ExportTarget::Quiet, true) => {
-                                        "嵌入正文对应段落，未匹配项汇总在文首；导出后仍保持关联同步"
+                                        crate::i18n::t("嵌入正文对应段落，未匹配项汇总在文首；导出后仍保持关联同步")
                                     }
                                     // 单向导出：导出后不再保持任何同步关系。
                                     (ExportTarget::Quiet, false) => {
-                                        "嵌入正文对应段落，未匹配项汇总在文首"
+                                        crate::i18n::t("嵌入正文对应段落，未匹配项汇总在文首")
                                     }
                                 }),
                         ),
@@ -97,10 +97,10 @@ impl AppView {
 
         let open_h = self.hover_value("qd:opt-open");
         let open_sub = match (batch, target) {
-            (true, ExportTarget::Quiet) => "批量导出时自动打开最后成功的一篇".to_string(),
-            (false, ExportTarget::Quiet) => "导入完成后自动打开".to_string(),
-            (true, ExportTarget::Obsidian) => "批量导出时自动打开最后成功的一篇".to_string(),
-            (false, ExportTarget::Obsidian) => "写入后自动打开该笔记".to_string(),
+            (true, ExportTarget::Quiet) => crate::i18n::t("批量导出时自动打开最后成功的一篇").to_string(),
+            (false, ExportTarget::Quiet) => crate::i18n::t("导入完成后自动打开").to_string(),
+            (true, ExportTarget::Obsidian) => crate::i18n::t("批量导出时自动打开最后成功的一篇").to_string(),
+            (false, ExportTarget::Obsidian) => crate::i18n::t("写入后自动打开该笔记").to_string(),
         };
         let row = h_flex()
             .id("qd:opt-open")
@@ -125,8 +125,8 @@ impl AppView {
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(p.text)
                             .child(match target {
-                                ExportTarget::Quiet => "导出后在 Quiet 中打开",
-                                ExportTarget::Obsidian => "导出后在 Obsidian 中打开",
+                                ExportTarget::Quiet => crate::i18n::t("导出后在 Quiet 中打开"),
+                                ExportTarget::Obsidian => crate::i18n::t("导出后在 Obsidian 中打开"),
                             }),
                     )
                     .child(
@@ -246,9 +246,9 @@ impl AppView {
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(p.text)
                             .child(if lost {
-                                "Quiet 文档已失联"
+                                crate::i18n::t("Quiet 文档已失联")
                             } else {
-                                "已在 Quiet 中"
+                                crate::i18n::t("已在 Quiet 中")
                             }),
                     )
                     .child(
@@ -310,7 +310,7 @@ impl AppView {
                             .text_size(px(11.5))
                             .line_height(relative(1.5))
                             .text_color(p.danger)
-                            .child("Quiet 里的这篇文档已被删除或改名。你可以找回已有文档重新指定，或新建一份副本再关联。"),
+                            .child(crate::i18n::t("Quiet 里的这篇文档已被删除或改名。你可以找回已有文档重新指定，或新建一份副本再关联。")),
                     ),
             );
         }
@@ -329,14 +329,14 @@ impl AppView {
                         .text_size(px(12.5))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(p.text)
-                        .child("搜索并指定已有 Quiet 文档"),
+                        .child(crate::i18n::t("搜索并指定已有 Quiet 文档")),
                 )
                 .child(
                     div()
                         .text_size(px(11.))
                         .line_height(relative(1.5))
                         .text_color(p.text_tertiary)
-                        .child("输入标题或正文关键词，按回车搜索；选中后只把本条剪藏重新关联过去，不改文档内容。"),
+                        .child(crate::i18n::t("输入标题或正文关键词，按回车搜索；选中后只把本条剪藏重新关联过去，不改文档内容。")),
                 );
             if let Some(input) = &link_input {
                 panel = panel.child(
@@ -345,7 +345,7 @@ impl AppView {
                         .items_center()
                         .child(div().flex_1().min_w(px(0.)).child(Input::new(input).small()))
                         .child(
-                            quiet_button(&p, "ql:link-search", "搜索", false, search_h)
+                            quiet_button(&p, "ql:link-search", crate::i18n::t("搜索"), false, search_h)
                                 .h(px(28.))
                                 .px(px(11.))
                                 .when(!link_loading, |d| d.cursor_pointer())
@@ -369,7 +369,7 @@ impl AppView {
                             div()
                                 .text_size(px(11.5))
                                 .text_color(p.text_tertiary)
-                                .child("正在搜索…"),
+                                .child(crate::i18n::t("正在搜索…")),
                         ),
                 );
             } else if let Some((hit, candidates)) = link_ambiguous {
@@ -504,7 +504,7 @@ impl AppView {
                     div()
                         .text_size(px(11.5))
                         .text_color(p.text_tertiary)
-                        .child("没有找到匹配的文档"),
+                        .child(crate::i18n::t("没有找到匹配的文档")),
                 );
             }
             body = body.child(panel);
@@ -537,12 +537,9 @@ impl AppView {
                             .text_size(px(11.))
                             .text_color(p.text_tertiary)
                             .child(if doc.last_synced_at > 0 {
-                                format!(
-                                    "上次同步 {}",
-                                    crate::ui::quiet_versions_modal::fmt_stamp(doc.last_synced_at)
-                                )
+                                crate::i18n::tf("上次同步 {}", &[("0", format!("{}", crate::ui::quiet_versions_modal::fmt_stamp(doc.last_synced_at)))])
                             } else {
-                                "尚未存档版本".to_string()
+                                crate::i18n::t("尚未存档版本").to_string()
                             }),
                     ),
             )
@@ -552,9 +549,9 @@ impl AppView {
                     .line_height(relative(1.5))
                     .text_color(p.text_tertiary)
                     .child(if has_cli {
-                        "Quiet 是正文编辑场：在 Quiet 里改正文或批注后，回到 Fullfold 会提示「Quiet 中有新改动」，由你把最新内容更新到本文。"
+                        crate::i18n::t("Quiet 是正文编辑场：在 Quiet 里改正文或批注后，回到 Fullfold 会提示「Quiet 中有新改动」，由你把最新内容更新到本文。")
                     } else {
-                        CLI_MISSING_HELP
+                        cli_missing_help()
                     }),
             );
         if pending > 0 {
@@ -567,7 +564,7 @@ impl AppView {
                         div()
                             .text_size(px(11.))
                             .text_color(amber)
-                            .child(format!("{pending} 条批注待推送，点「立即同步」会重试")),
+                            .child(crate::i18n::tf("{pending} 条批注待推送，点「立即同步」会重试", &[("pending", format!("{}", pending))])),
                     ),
             );
         }
@@ -590,7 +587,7 @@ impl AppView {
             .items_center()
             .gap(px(10.))
             .child(
-                quiet_button(&p, "ql:unlink", "解除关联", false, unlink_hover)
+                quiet_button(&p, "ql:unlink", crate::i18n::t("解除关联"), false, unlink_hover)
                     .text_color(p.danger)
                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
                         this.set_hover_target("ql:unlink", if *h { 1. } else { 0. });
@@ -605,7 +602,7 @@ impl AppView {
                     .gap(px(8.))
                     .items_center()
                     .child(
-                        quiet_button(&p, "ql:cancel", "关闭", false, cancel_hover)
+                        quiet_button(&p, "ql:cancel", crate::i18n::t("关闭"), false, cancel_hover)
                             .on_hover(cx.listener(|this, h: &bool, _, cx| {
                                 this.set_hover_target("ql:cancel", if *h { 1. } else { 0. });
                                 cx.notify();
@@ -620,7 +617,7 @@ impl AppView {
                             .gap(px(8.))
                             .items_center()
                             .child(
-                                quiet_button(&p, "ql:relink-copy", "新建副本并重新关联", false, relink_hover)
+                                quiet_button(&p, "ql:relink-copy", crate::i18n::t("新建副本并重新关联"), false, relink_hover)
                                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
                                         this.set_hover_target("ql:relink-copy", if *h { 1. } else { 0. });
                                         cx.notify();
@@ -631,7 +628,7 @@ impl AppView {
                             )
                             .child({
                                 let h = self.hover_value("ql:relink");
-                                quiet_button(&p, "ql:relink", "重新指定已有文档", true, h)
+                                quiet_button(&p, "ql:relink", crate::i18n::t("重新指定已有文档"), true, h)
                                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
                                         this.set_hover_target("ql:relink", if *h { 1. } else { 0. });
                                         cx.notify();
@@ -648,7 +645,7 @@ impl AppView {
                                 .quiet_dialog
                                 .as_ref()
                                 .and_then(|q| q.ids.first().cloned());
-                            let sync = quiet_button(&p, "ql:sync", "立即同步", false, sync_hover)
+                            let sync = quiet_button(&p, "ql:sync", crate::i18n::t("立即同步"), false, sync_hover)
                                 .when(sync_id.is_none() || !has_cli, |d| {
                                     d.bg(p.hover).border_color(p.hover).text_color(p.text_tertiary)
                                 })
@@ -664,14 +661,14 @@ impl AppView {
                                         manual: true,
                                         sync_gen,
                                     });
-                                    this.show_notice("正在与 Quiet 同步…".to_string());
+                                    this.show_notice(crate::i18n::t("正在与 Quiet 同步…").to_string());
                                     cx.notify();
                                 }))
                             } else {
                                 sync
                             }
                         }).child({
-                            let open = quiet_button(&p, "ql:open", "在 Quiet 打开", true, open_hover)
+                            let open = quiet_button(&p, "ql:open", crate::i18n::t("在 Quiet 打开"), true, open_hover)
                                 .when(!has_cli, |d| {
                                     d.bg(p.hover).border_color(p.hover).text_color(p.text_tertiary)
                                 })

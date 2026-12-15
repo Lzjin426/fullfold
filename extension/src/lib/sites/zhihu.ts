@@ -1,3 +1,4 @@
+import { t, tf } from '../i18n';
 /**
  * 知乎专项适配：问题页 / 回答页（zhihu.com/question/…）与专栏（zhuanlan.zhihu.com/p/…）。
  *
@@ -435,7 +436,7 @@ export function parseZhihuContent(doc: Document, pageUrl: string): ZhihuContent 
     const publishedAt = zhihuDate(textOf(doc.querySelector('.ContentItem-time')));
     return {
       kind,
-      title: title || '知乎专栏',
+      title: title || t('知乎专栏'),
       author,
       publishedAt,
       detail: null,
@@ -472,7 +473,7 @@ export function parseZhihuContent(doc: Document, pageUrl: string): ZhihuContent 
   if (!title && answers.length === 0) return null;
   return {
     kind,
-    title: title || '知乎',
+    title: title || t('知乎'),
     author: answers[0]?.author ?? null,
     publishedAt: answers[0]?.publishedAt ?? null,
     detail: doc.querySelector('.QuestionRichText .RichText, .QuestionRichText'),
@@ -604,7 +605,7 @@ function renderZhihuArticle(
   const publishedAt =
     content.kind === 'column' ? content.publishedAt : content.answers[0]?.publishedAt ?? null;
   return {
-    title: content.title || '知乎',
+    title: content.title || t('知乎'),
     author: content.author,
     published_at: publishedAt ?? null,
     excerpt: text.slice(0, 120) || null,
@@ -635,7 +636,7 @@ function collectZhihuImageUrls(doc: Document, pageUrl: string, content: ZhihuCon
 
 export const zhihuSiteAdapter: SiteAdapter = {
   id: 'zhihu',
-  siteLabel: '知乎',
+  siteLabel: t('知乎'),
   matchUrl: (url) => zhihuPageKind(url) !== null,
   probe: (doc, url): SiteProbeResult | null => {
     const kind = zhihuPageKind(url);
@@ -644,35 +645,35 @@ export const zhihuSiteAdapter: SiteAdapter = {
     if (!content || content.answers.length === 0) {
       return {
         siteId: 'zhihu',
-        siteLabel: '知乎',
+        siteLabel: t('知乎'),
         pageKind: kind,
-        badgeText: '已识别：知乎',
-        description: '还没读取到正文，请等页面加载完成后再剪藏。',
+        badgeText: t('已识别：知乎'),
+        description: t('还没读取到正文，请等页面加载完成后再剪藏。'),
         preferredTab: 'article',
       };
     }
     const badge =
       kind === 'column'
-        ? '已识别：知乎专栏文章'
+        ? t('已识别：知乎专栏文章')
         : kind === 'answer'
-          ? '已识别：知乎回答'
-          : `已识别：知乎问题（${content.answers.length} 个回答）`;
+          ? t('已识别：知乎回答')
+          : tf('已识别：知乎问题（{0} 个回答）', content.answers.length);
     return {
       siteId: 'zhihu',
-      siteLabel: '知乎',
+      siteLabel: t('知乎'),
       pageKind: kind,
       badgeText: badge,
-      description: '正文原图与公式一起保存，头像与推荐流不进正文；切到「页面图片」可单独收图。',
+      description: t('正文原图与公式一起保存，头像与推荐流不进正文；切到「页面图片」可单独收图。'),
       preferredTab: 'article',
       imageCountHint: collectZhihuImageUrls(doc, url, content).length,
     };
   },
   extractArticle: async (doc, _win, url): Promise<ArticleExtraction> => {
     const kind = zhihuPageKind(url);
-    if (!kind) return { ok: false, error: '不是可识别的知乎内容页。' };
+    if (!kind) return { ok: false, error: t('不是可识别的知乎内容页。') };
     const content = parseZhihuContent(doc, url);
     if (!content || content.answers.length === 0) {
-      return { ok: false, error: '没能读取到知乎正文，请等页面加载完成后再试。' };
+      return { ok: false, error: t('没能读取到知乎正文，请等页面加载完成后再试。') };
     }
     const article = renderZhihuArticle(doc, url, content);
     try {
@@ -680,7 +681,7 @@ export const zhihuSiteAdapter: SiteAdapter = {
     } catch (error) {
       // 快照失败只影响「网页快照」视图，纯净阅读与存图照旧。
       const detail = error instanceof Error ? error.message : String(error);
-      console.warn(`[fullfold] 知乎快照生成失败，仅保留纯净阅读：${detail}`);
+      console.warn(tf('[fullfold] 知乎快照生成失败，仅保留纯净阅读：{0}', detail));
     }
     return { ok: true, article };
   },
@@ -692,7 +693,7 @@ export const zhihuSiteAdapter: SiteAdapter = {
     const collected: CollectedPageImage[] = images.map((imageUrl) => ({
       url: imageUrl,
       alt: content.title,
-      caption: content.author ? `作者：${content.author}` : '',
+      caption: content.author ? tf('作者：{0}', content.author) : '',
       width: 0,
       height: 0,
       author: content.author ?? undefined,

@@ -30,8 +30,8 @@ impl AppView {
             ));
         }
         for (ix, (id, label, value)) in [
-            ("rvm:clean", "纯净阅读", ReaderViewMode::Clean),
-            ("rvm:snapshot", "网页快照", ReaderViewMode::Snapshot),
+            ("rvm:clean", crate::i18n::t("纯净阅读"), ReaderViewMode::Clean),
+            ("rvm:snapshot", crate::i18n::t("网页快照"), ReaderViewMode::Snapshot),
         ]
         .into_iter()
         .enumerate()
@@ -110,7 +110,7 @@ impl AppView {
                             .text_size(px(13.))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(p.text_secondary)
-                            .child("当前平台未启用内嵌快照"),
+                            .child(crate::i18n::t("当前平台未启用内嵌快照")),
                     )
                     .child(
                         div()
@@ -118,7 +118,7 @@ impl AppView {
                             .max_w(px(420.))
                             .text_size(px(11.5))
                             .text_color(p.text_tertiary)
-                            .child("本地化快照已随演示包分发，可在浏览器新标签页原样阅读"),
+                            .child(crate::i18n::t("本地化快照已随演示包分发，可在浏览器新标签页原样阅读")),
                     )
                     .child(self.snapshot_open_external_button(cx)),
             );
@@ -174,7 +174,7 @@ impl AppView {
                                 div()
                                     .text_size(px(12.5))
                                     .text_color(p.text_tertiary)
-                                    .child("浮层展开中，关闭后恢复网页快照"),
+                                    .child(crate::i18n::t("浮层展开中，关闭后恢复网页快照")),
                             ),
                     ),
                 }
@@ -192,20 +192,20 @@ impl AppView {
                         div()
                             .text_size(px(13.))
                             .text_color(p.text_secondary)
-                            .child("正在加载离线网页快照…"),
+                            .child(crate::i18n::t("正在加载离线网页快照…")),
                     )
                     .child(
                         div()
                             .text_size(px(11.5))
                             .text_color(p.text_tertiary)
-                            .child("首次打开需要几秒钟准备时间"),
+                            .child(crate::i18n::t("首次打开需要几秒钟准备时间")),
                     ),
             ),
             crate::snapshot_webview::SnapshotState::Failed(message) => {
                 let reason = if supported {
                     message.clone()
                 } else {
-                    "当前平台未启用内嵌快照，可用系统浏览器查看".to_string()
+                    crate::i18n::t("当前平台未启用内嵌快照，可用系统浏览器查看").to_string()
                 };
                 host.child(
                     v_flex()
@@ -220,7 +220,7 @@ impl AppView {
                                 .text_size(px(13.))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(p.text_secondary)
-                                .child("无法内嵌显示这篇网页快照"),
+                                .child(crate::i18n::t("无法内嵌显示这篇网页快照")),
                         )
                         .child(
                             div()
@@ -242,7 +242,7 @@ impl AppView {
                     .justify_center()
                     .text_size(px(12.5))
                     .text_color(p.text_tertiary)
-                    .child("准备离线快照…"),
+                    .child(crate::i18n::t("准备离线快照…")),
             ),
         }
     }
@@ -267,7 +267,7 @@ impl AppView {
             .text_color(p.text)
             .cursor_pointer()
             .child(icon_el(IconName::ExternalLink, 14., p.text_secondary))
-            .child("在浏览器打开离线快照")
+            .child(crate::i18n::t("在浏览器打开离线快照"))
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                 if let Some(path) = this
                     .clip_reader
@@ -280,15 +280,15 @@ impl AppView {
                         match crate::web_demo::asset_url(&path) {
                             Some(url) => {
                                 this.bg.send(Job::OpenUrl(url));
-                                this.show_notice("已在新标签页打开离线快照".into());
+                                this.show_notice(crate::i18n::t("已在新标签页打开离线快照").into());
                             }
-                            None => this.show_notice("无法打开离线快照".into()),
+                            None => this.show_notice(crate::i18n::t("无法打开离线快照").into()),
                         }
                     }
                     #[cfg(not(target_family = "wasm"))]
                     {
                         this.bg.send(Job::OpenPath(path));
-                        this.show_notice("已在浏览器打开离线快照".into());
+                        this.show_notice(crate::i18n::t("已在浏览器打开离线快照").into());
                     }
                 }
                 cx.notify();

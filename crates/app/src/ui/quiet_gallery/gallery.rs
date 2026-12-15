@@ -26,15 +26,15 @@ impl AppView {
         let mut body = v_flex().flex_1().min_h(px(0.)).child(match &self.quiet.phase {
             QuietGalleryPhase::Hidden => quiet_center_state(
                 IconName::FolderSearch,
-                "还没有挂载外部仓库",
-                "点侧栏「外部仓库」右侧的 +，选择 Quiet 仓库、Obsidian 仓库或本机文件夹。",
+                crate::i18n::t("还没有挂载外部仓库"),
+                crate::i18n::t("点侧栏「外部仓库」右侧的 +，选择 Quiet 仓库、Obsidian 仓库或本机文件夹。"),
                 &p,
             ),
             QuietGalleryPhase::Loading => self.render_quiet_loading(cx),
             QuietGalleryPhase::Paused => self.render_quiet_paused(cx),
             QuietGalleryPhase::Error(message) => quiet_center_state(
                 IconName::TriangleAlert,
-                "这个外部仓库暂时不可用",
+                crate::i18n::t("这个外部仓库暂时不可用"),
                 message.as_str(),
                 &p,
             ),
@@ -42,16 +42,16 @@ impl AppView {
                 if self.quiet.flat.is_empty() {
                     let (hint, detail) = match self.active_quiet_repo().map(|repo| repo.kind) {
                         Some(fullfold_core::config::settings::ExternalRepoKind::Quiet) => (
-                            "这个外部仓库里还没有图片",
-                            "在 Quiet 文档里插入图片后，点右上角刷新。",
+                            crate::i18n::t("这个外部仓库里还没有图片"),
+                            crate::i18n::t("在 Quiet 文档里插入图片后，点右上角刷新。"),
                         ),
                         Some(fullfold_core::config::settings::ExternalRepoKind::Obsidian) => (
-                            "这个 Obsidian 库里还没有图片",
-                            "素材/附件目录或库内暂未发现图片；换一个库或点右上角刷新。",
+                            crate::i18n::t("这个 Obsidian 库里还没有图片"),
+                            crate::i18n::t("素材/附件目录或库内暂未发现图片；换一个库或点右上角刷新。"),
                         ),
                         _ => (
-                            "这个文件夹里还没有图片",
-                            "换一个含图片的目录，或点右上角刷新重新扫描。",
+                            crate::i18n::t("这个文件夹里还没有图片"),
+                            crate::i18n::t("换一个含图片的目录，或点右上角刷新重新扫描。"),
                         ),
                     };
                     quiet_center_state(IconName::Images, hint, detail, &p)
@@ -107,31 +107,28 @@ impl AppView {
             Some(progress)
                 if progress.phase == fullfold_core::quiet_gallery::ScanPhase::Walking =>
             {
-                format!("正在遍历文件 · 已发现 {} 张图片", progress.images)
+                crate::i18n::tf("正在遍历文件 · 已发现 {} 张图片", &[("0", format!("{}", progress.images))])
             }
             Some(progress)
                 if progress.phase == fullfold_core::quiet_gallery::ScanPhase::ParsingDocs =>
             {
-                format!(
-                    "正在解析文档 {}/{} · 已发现 {} 张图片",
-                    progress.docs_done, progress.docs_total, progress.images
-                )
+                crate::i18n::tf("正在解析文档 {}/{} · 已发现 {} 张图片", &[("0", format!("{}", progress.docs_done)), ("1", format!("{}", progress.docs_total)), ("2", format!("{}", progress.images))])
             }
-            Some(_) => "正在整理结果…".to_string(),
+            Some(_) => crate::i18n::t("正在整理结果…").to_string(),
             None => match self.active_quiet_repo().map(|repo| repo.kind) {
                 Some(fullfold_core::config::settings::ExternalRepoKind::Quiet) => {
-                    "只读取 Quiet 库里的文档与图片，不会写入 Quiet 库。".to_string()
+                    crate::i18n::t("只读取 Quiet 库里的文档与图片，不会写入 Quiet 库。").to_string()
                 }
                 Some(fullfold_core::config::settings::ExternalRepoKind::Obsidian) => {
-                    "只读取库内图片（优先默认素材/附件目录），不会写入或修改库文件。".to_string()
+                    crate::i18n::t("只读取库内图片（优先默认素材/附件目录），不会写入或修改库文件。").to_string()
                 }
-                _ => "只读取目录里的图片，不会写入、修改或删除原文件。".to_string(),
+                _ => crate::i18n::t("只读取目录里的图片，不会写入、修改或删除原文件。").to_string(),
             },
         };
         let cancel_hover = self.hover_value("qg:cancel-scan");
         let cancel = text_button(&p, "qg:cancel-scan", TextButtonKind::Secondary, cancel_hover)
             .cursor_pointer()
-            .child("取消扫描")
+            .child(crate::i18n::t("取消扫描"))
             .on_hover(cx.listener(|this, h: &bool, _, cx| {
                 this.set_hover_target("qg:cancel-scan", if *h { 1. } else { 0. });
                 cx.notify();
@@ -203,7 +200,7 @@ impl AppView {
         let retry_hover = self.hover_value("qg:resume-scan");
         let retry = text_button(&p, "qg:resume-scan", TextButtonKind::Primary, retry_hover)
             .cursor_pointer()
-            .child("重新扫描")
+            .child(crate::i18n::t("重新扫描"))
             .on_hover(cx.listener(|this, h: &bool, _, cx| {
                 this.set_hover_target("qg:resume-scan", if *h { 1. } else { 0. });
                 cx.notify();
@@ -225,7 +222,7 @@ impl AppView {
                     .text_size(px(metrics::TEXT_TITLE_M))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(p.text)
-                    .child("已暂停扫描"),
+                    .child(crate::i18n::t("已暂停扫描")),
             )
             .child(
                 div()
@@ -234,7 +231,7 @@ impl AppView {
                     .text_size(px(metrics::TEXT_CAPTION))
                     .line_height(relative(metrics::LH_BODY))
                     .text_color(p.text_tertiary)
-                    .child("这个外部仓库很大，扫描已按你的操作暂停；随时可以继续。"),
+                    .child(crate::i18n::t("这个外部仓库很大，扫描已按你的操作暂停；随时可以继续。")),
             )
             .child(retry)
     }
@@ -355,7 +352,7 @@ impl AppView {
                     .pl(px(6.))
                     .text_size(px(metrics::TEXT_CAPTION))
                     .text_color(p.text_secondary)
-                    .child(format!("已选 {count} 张")),
+                    .child(crate::i18n::tf("已选 {count} 张", &[("count", format!("{}", count))])),
             )
             .child(
                 div()
@@ -378,7 +375,7 @@ impl AppView {
                             .text_size(px(12.))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(white())
-                            .child(format!("导入所选 {count} 张")),
+                            .child(crate::i18n::tf("导入所选 {count} 张", &[("count", format!("{}", count))])),
                     )
                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
                         this.set_hover_target("qg:batch-import", if *h { 1. } else { 0. });

@@ -143,38 +143,38 @@ fn short_query(text: &str) -> String {
 impl EmptyStateSpec {
     pub fn for_context(scene: EmptyScene, size: EmptyStateSize, ctx: &EmptyContext<'_>) -> Self {
         let kind_label = if ctx.space == AppSpace::Clips {
-            "剪藏"
+            crate::i18n::t("剪藏")
         } else {
-            "图片"
+            crate::i18n::t("图片")
         };
         let (glyph, title, description, primary, secondary, primary_imports, primary_connect) = match scene {
             EmptyScene::FirstRun => {
                 let clips = ctx.space == AppSpace::Clips;
                 (
                     EmptyGlyph::MiniCards,
-                    format!("还没有{kind_label}"),
+                    crate::i18n::tf("还没有{kind_label}", &[("kind_label", format!("{}", kind_label))]),
                     if clips {
-                        "从浏览器插件收进来，剪藏会按时间排列。".to_string()
+                        crate::i18n::t("从浏览器插件收进来，剪藏会按时间排列。").to_string()
                     } else {
-                        "把图片拖进来，或导入本地文件夹，随时找回每一张素材。".to_string()
+                        crate::i18n::t("把图片拖进来，或导入本地文件夹，随时找回每一张素材。").to_string()
                     },
                     if clips {
-                        Some("连接浏览器插件")
+                        Some(crate::i18n::t("连接浏览器插件"))
                     } else {
-                        Some("导入本地图片")
+                        Some(crate::i18n::t("导入本地图片"))
                     },
-                    if clips { None } else { Some("连接浏览器插件") },
+                    if clips { None } else { Some(crate::i18n::t("连接浏览器插件")) },
                     !clips,
                     clips,
                 )
             }
             EmptyScene::InboxClear => (
                 EmptyGlyph::Check,
-                "收件箱已全部清空".to_string(),
+                crate::i18n::t("收件箱已全部清空").to_string(),
                 if ctx.space == AppSpace::Clips {
-                    "新剪藏的文章会先落在这里，处理完就回到干净状态。".to_string()
+                    crate::i18n::t("新剪藏的文章会先落在这里，处理完就回到干净状态。").to_string()
                 } else {
-                    "新导入的图片会先落在这里，处理完就回到干净状态。".to_string()
+                    crate::i18n::t("新导入的图片会先落在这里，处理完就回到干净状态。").to_string()
                 },
                 None,
                 None,
@@ -183,8 +183,8 @@ impl EmptyStateSpec {
             ),
             EmptyScene::TrashEmpty => (
                 EmptyGlyph::Trash,
-                "回收站是空的".to_string(),
-                "删除的素材会暂存在这里，需要时可以随时恢复。".to_string(),
+                crate::i18n::t("回收站是空的").to_string(),
+                crate::i18n::t("删除的素材会暂存在这里，需要时可以随时恢复。").to_string(),
                 None,
                 None,
                 false,
@@ -193,31 +193,31 @@ impl EmptyStateSpec {
             EmptyScene::NoResults => {
                 let searched = !ctx.search_text.trim().is_empty();
                 let title = if searched {
-                    format!("没有找到“{}”", short_query(ctx.search_text))
+                    crate::i18n::tf("没有找到“{}”", &[("0", format!("{}", short_query(ctx.search_text)))])
                 } else {
-                    "没有符合筛选条件的内容".to_string()
+                    crate::i18n::t("没有符合筛选条件的内容").to_string()
                 };
                 let description = if searched && ctx.filter_count > 0 {
-                    "换个关键词，或清空筛选后再看看。".to_string()
+                    crate::i18n::t("换个关键词，或清空筛选后再看看。").to_string()
                 } else if searched {
-                    "换个关键词试试，或清空搜索回到全部内容。".to_string()
+                    crate::i18n::t("换个关键词试试，或清空搜索回到全部内容。").to_string()
                 } else {
-                    "把筛选条件放宽一些，或清空筛选回到全部内容。".to_string()
+                    crate::i18n::t("把筛选条件放宽一些，或清空筛选回到全部内容。").to_string()
                 };
                 (
                     EmptyGlyph::Search,
                     title,
                     description,
                     None,
-                    Some("清空筛选"),
+                    Some(crate::i18n::t("清空筛选")),
                     false,
                     false,
                 )
             }
             EmptyScene::EmptyFolder => (
                 EmptyGlyph::Folder,
-                "这个文件夹还是空的".to_string(),
-                "把素材拖到这里，或从其他位置移动进来。".to_string(),
+                crate::i18n::t("这个文件夹还是空的").to_string(),
+                crate::i18n::t("把素材拖到这里，或从其他位置移动进来。").to_string(),
                 None,
                 None,
                 false,
@@ -225,8 +225,8 @@ impl EmptyStateSpec {
             ),
             EmptyScene::EmptyTag => (
                 EmptyGlyph::Tag,
-                "还没有带这个标签的素材".to_string(),
-                "在素材上添加这个标签后，就会出现在这里。".to_string(),
+                crate::i18n::t("还没有带这个标签的素材").to_string(),
+                crate::i18n::t("在素材上添加这个标签后，就会出现在这里。").to_string(),
                 None,
                 None,
                 false,
@@ -234,8 +234,8 @@ impl EmptyStateSpec {
             ),
             EmptyScene::EmptyArchive => (
                 EmptyGlyph::Archive,
-                "归档里还没有内容".to_string(),
-                "把暂时不用的素材归档，之后随时可以找回。".to_string(),
+                crate::i18n::t("归档里还没有内容").to_string(),
+                crate::i18n::t("把暂时不用的素材归档，之后随时可以找回。").to_string(),
                 None,
                 None,
                 false,
@@ -243,17 +243,17 @@ impl EmptyStateSpec {
             ),
             EmptyScene::LoadError => (
                 EmptyGlyph::Warning,
-                "没能加载这个视图".to_string(),
-                "你的文件没有丢失。确认储存库位置可访问后，重新加载即可。".to_string(),
+                crate::i18n::t("没能加载这个视图").to_string(),
+                crate::i18n::t("你的文件没有丢失。确认储存库位置可访问后，重新加载即可。").to_string(),
                 None,
-                Some("重新加载"),
+                Some(crate::i18n::t("重新加载")),
                 false,
                 false,
             ),
             EmptyScene::Generic => (
                 EmptyGlyph::Sparkle,
-                "这里还没有内容".to_string(),
-                "换一个位置看看，或导入新的素材。".to_string(),
+                crate::i18n::t("这里还没有内容").to_string(),
+                crate::i18n::t("换一个位置看看，或导入新的素材。").to_string(),
                 None,
                 None,
                 false,

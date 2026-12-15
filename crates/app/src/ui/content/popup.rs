@@ -45,13 +45,13 @@ impl AppView {
                                 .text_size(px(menu_metrics::FONT))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(p.text)
-                                .child("接入外部图库"),
+                                .child(crate::i18n::t("接入外部图库")),
                         )
                         .child(
                             div()
                                 .text_size(px(10.5))
                                 .text_color(p.text_tertiary)
-                                .child("只读，不动原文件"),
+                                .child(crate::i18n::t("只读，不动原文件")),
                         ),
                     34.0,
                 );
@@ -60,20 +60,20 @@ impl AppView {
                     (
                         "ext:add:quiet",
                         ExternalRepoKind::Quiet,
-                        "Quiet 仓库",
-                        "自动发现或选择本机 Quiet 笔记库",
+                        crate::i18n::t("Quiet 仓库"),
+                        crate::i18n::t("自动发现或选择本机 Quiet 笔记库"),
                     ),
                     (
                         "ext:add:obsidian",
                         ExternalRepoKind::Obsidian,
-                        "Obsidian 仓库",
-                        "自动定位库内默认素材/附件目录",
+                        crate::i18n::t("Obsidian 仓库"),
+                        crate::i18n::t("自动定位库内默认素材/附件目录"),
                     ),
                     (
                         "ext:add:folder",
                         ExternalRepoKind::Folder,
-                        "本机文件夹",
-                        "任选电脑目录直接浏览里面的图片",
+                        crate::i18n::t("本机文件夹"),
+                        crate::i18n::t("任选电脑目录直接浏览里面的图片"),
                     ),
                 ];
                 for (key, kind, title, subtitle) in options {
@@ -150,7 +150,7 @@ impl AppView {
                         .pt(px(2.))
                         .text_size(px(10.5))
                         .text_color(p.text_tertiary)
-                        .child("挂载后只读浏览，绝不写入或删除源文件"),
+                        .child(crate::i18n::t("挂载后只读浏览，绝不写入或删除源文件")),
                     22.0,
                 );
             }
@@ -168,7 +168,7 @@ impl AppView {
                         .unwrap_or_default();
                     if !fname.is_empty() {
                         menu.push(
-                            menu_section(format!("将自动归入「{fname}」"), &p),
+                            menu_section(crate::i18n::tf("将自动归入「{fname}」", &[("fname", format!("{}", fname))]), &p),
                             menu_metrics::SECTION_H,
                         );
                     }
@@ -179,7 +179,7 @@ impl AppView {
                     let row = menu_item(
                         &key,
                         IconName::ClipboardPaste,
-                        "从剪贴板粘贴",
+                        crate::i18n::t("从剪贴板粘贴"),
                         None,
                         false,
                         &p,
@@ -199,7 +199,7 @@ impl AppView {
                     }));
                     menu.push(row, menu_metrics::ROW_H);
                 }
-                let items = [("导入图片文件…", true), ("导入文件夹…", false)];
+                let items = [(crate::i18n::t("导入图片文件…"), true), (crate::i18n::t("导入文件夹…"), false)];
                 for (label, files) in items {
                     let key = format!("pop:import:{files}");
                     let hover = self.hover_value(&key);
@@ -253,19 +253,19 @@ impl AppView {
                         ReaderMoreEntry::OpenOrigin => (
                             "pop:reader:origin",
                             IconName::ExternalLink,
-                            "在浏览器打开原网页",
+                            crate::i18n::t("在浏览器打开原网页"),
                             Some(origin_shortcut.as_str()),
                         ),
                         ReaderMoreEntry::Snapshot => {
-                            ("pop:reader:snapshot", IconName::Globe, "打开离线网页快照", None)
+                            ("pop:reader:snapshot", IconName::Globe, crate::i18n::t("打开离线网页快照"), None)
                         }
                         ReaderMoreEntry::CopyMarkdown => {
-                            ("pop:reader:copy-md", IconName::Copy, "复制 Markdown", None)
+                            ("pop:reader:copy-md", IconName::Copy, crate::i18n::t("复制 Markdown"), None)
                         }
                         ReaderMoreEntry::CopyHtml => (
                             "pop:reader:copy-html",
                             IconName::ClipboardPaste,
-                            "复制 HTML",
+                            crate::i18n::t("复制 HTML"),
                             None,
                         ),
                     };
@@ -289,7 +289,7 @@ impl AppView {
                             row.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 this.close_popup();
                                 this.bg.send(Job::OpenPath(path.clone()));
-                                this.show_notice("已在浏览器打开离线快照".into());
+                                this.show_notice(crate::i18n::t("已在浏览器打开离线快照").into());
                                 cx.notify();
                             }))
                         }
@@ -310,7 +310,7 @@ impl AppView {
                 }
                 // 分享 / 导出并入「更多」：Quiet 富文本目标 + 已关联时的版本历史。
                 menu.block();
-                menu.push(menu_section("导出与分享", &p), menu_metrics::SECTION_H);
+                menu.push(menu_section(crate::i18n::t("导出与分享"), &p), menu_metrics::SECTION_H);
                 {
                     let key = String::from("pop:share:quiet");
                     let hover = self.hover_value(&key);
@@ -393,13 +393,13 @@ impl AppView {
                                         div()
                                             .text_size(px(menu_metrics::FONT))
                                             .text_color(p.text)
-                                            .child("导出到 Obsidian"),
+                                            .child(crate::i18n::t("导出到 Obsidian")),
                                     )
                                     .child(
                                         div()
                                             .text_size(px(10.5))
                                             .text_color(p.text_tertiary)
-                                            .child("Markdown · 写入 Obsidian 仓库"),
+                                            .child(crate::i18n::t("Markdown · 写入 Obsidian 仓库")),
                                     ),
                             )
                             .on_hover(cx.listener(move |this, h: &bool, _, cx| {
@@ -445,13 +445,13 @@ impl AppView {
                                             div()
                                                 .text_size(px(menu_metrics::FONT))
                                                 .text_color(p.text)
-                                                .child("Quiet 版本历史"),
+                                                .child(crate::i18n::t("Quiet 版本历史")),
                                         )
                                         .child(
                                             div()
                                                 .text_size(px(10.5))
                                                 .text_color(p.text_tertiary)
-                                                .child("查看 Quiet 正文快照"),
+                                                .child(crate::i18n::t("查看 Quiet 正文快照")),
                                         ),
                                 )
                                 .on_hover(cx.listener(move |this, h: &bool, _, cx| {

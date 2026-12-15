@@ -58,12 +58,12 @@ pub(crate) fn sort_with(axis: SortAxis, desc: bool) -> Sort {
 /// 方向按钮的自然语义文案（时间 / 标题 / 大小三套方言）。
 pub(crate) fn sort_dir_label(axis: SortAxis, desc: bool) -> &'static str {
     match (axis, desc) {
-        (SortAxis::Time, true) => "新→旧",
-        (SortAxis::Time, false) => "旧→新",
+        (SortAxis::Time, true) => crate::i18n::t("新→旧"),
+        (SortAxis::Time, false) => crate::i18n::t("旧→新"),
         (SortAxis::Title, true) => "Z→A",
         (SortAxis::Title, false) => "A→Z",
-        (SortAxis::Size, true) => "大→小",
-        (SortAxis::Size, false) => "小→大",
+        (SortAxis::Size, true) => crate::i18n::t("大→小"),
+        (SortAxis::Size, false) => crate::i18n::t("小→大"),
     }
 }
 
@@ -221,7 +221,7 @@ impl AppView {
         is_gallery: bool,
     ) {
         menu.block();
-        let mut head = section_head("排序", p);
+        let mut head = section_head(crate::i18n::t("排序"), p);
         if !self.navigation.conds.is_empty() {
             let key = "pop:clear-filters";
             let hover = self.hover_value(key);
@@ -238,7 +238,7 @@ impl AppView {
                     .text_size(px(11.))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(p.accent)
-                    .child("清空筛选")
+                    .child(crate::i18n::t("清空筛选"))
                     .on_hover(cx.listener(move |this, h: &bool, _, cx| {
                         this.set_hover_target(key, if *h { 1. } else { 0. });
                         cx.notify();
@@ -256,12 +256,12 @@ impl AppView {
 
         let axes: &[(SortAxis, &str)] = if is_gallery {
             &[
-                (SortAxis::Time, "时间"),
-                (SortAxis::Title, "标题"),
-                (SortAxis::Size, "大小"),
+                (SortAxis::Time, crate::i18n::t("时间")),
+                (SortAxis::Title, crate::i18n::t("标题")),
+                (SortAxis::Size, crate::i18n::t("大小")),
             ]
         } else {
-            &[(SortAxis::Time, "时间"), (SortAxis::Title, "标题")]
+            &[(SortAxis::Time, crate::i18n::t("时间")), (SortAxis::Title, crate::i18n::t("标题"))]
         };
         let (current, desc) = popup_sort_view(self.navigation.sort, is_gallery);
 
@@ -393,16 +393,16 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         menu.block();
-        menu.push(section_head("整理状态", p), SEC_HEAD_TOTAL);
+        menu.push(section_head(crate::i18n::t("整理状态"), p), SEC_HEAD_TOTAL);
         let mut row = h_flex().gap(px(metrics::SPACE_4)).flex_shrink_0();
         for (suffix, label, selected, is_untagged) in [
             (
                 "uncategorized",
-                "未分类",
+                crate::i18n::t("未分类"),
                 self.navigation.conds.uncategorized,
                 false,
             ),
-            ("untagged", "未标签", self.navigation.conds.untagged, true),
+            ("untagged", crate::i18n::t("未标签"), self.navigation.conds.untagged, true),
         ] {
             let key = format!("pop:state:{suffix}");
             let hover = self.hover_value(&key);
@@ -445,7 +445,7 @@ impl AppView {
             return;
         }
         menu.block();
-        menu.push(section_head("类型", p), SEC_HEAD_TOTAL);
+        menu.push(section_head(crate::i18n::t("类型"), p), SEC_HEAD_TOTAL);
         let mut row = h_flex()
             .px(px(metrics::SPACE_4))
             .gap(px(metrics::SPACE_4))
@@ -453,9 +453,9 @@ impl AppView {
             .flex_shrink_0();
         let mut widths = Vec::new();
         for (kind, label) in [
-            (ItemKind::Image, "图像"),
-            (ItemKind::Article, "剪藏"),
-            (ItemKind::Video, "视频"),
+            (ItemKind::Image, crate::i18n::t("图像")),
+            (ItemKind::Article, crate::i18n::t("剪藏")),
+            (ItemKind::Video, crate::i18n::t("视频")),
         ] {
             let selected = self.navigation.conds.kinds.contains(&kind);
             let key = format!("pop:kind:{label}");
@@ -495,12 +495,12 @@ impl AppView {
         let selected_n = self.navigation.conds.tags.len();
         menu.push(
             section_head_with(
-                "标签",
+                crate::i18n::t("标签"),
                 div()
                     .text_size(px(11.))
                     .text_color(p.text_tertiary)
                     .child(if selected_n > 0 {
-                        format!("已选 {selected_n}")
+                        crate::i18n::tf("已选 {selected_n}", &[("selected_n", format!("{}", selected_n))])
                     } else {
                         String::new()
                     }),
@@ -560,12 +560,12 @@ impl AppView {
         let selected_n = self.navigation.conds.exts.len();
         menu.push(
             section_head_with(
-                "格式",
+                crate::i18n::t("格式"),
                 div()
                     .text_size(px(11.))
                     .text_color(p.text_tertiary)
                     .child(if selected_n > 0 {
-                        format!("已选 {selected_n}")
+                        crate::i18n::tf("已选 {selected_n}", &[("selected_n", format!("{}", selected_n))])
                     } else {
                         String::new()
                     }),

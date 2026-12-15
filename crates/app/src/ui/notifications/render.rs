@@ -95,7 +95,7 @@ impl AppView {
                             .h(px(26.))
                             .px(px(10.))
                             .cursor_pointer()
-                            .child("拒绝")
+                            .child(crate::i18n::t("拒绝"))
                             .on_hover(cx.listener(|this, h: &bool, _, cx| {
                                 this.set_hover_target(
                                     "pair-request:reject",
@@ -108,7 +108,7 @@ impl AppView {
                                     let _ = handle.reject_pair_request(&reject_id);
                                 }
                                 this.pair_prompt = None;
-                                this.show_notice("已拒绝插件连接请求".into());
+                                this.show_notice(crate::i18n::t("已拒绝插件连接请求").into());
                                 cx.notify();
                             })),
                         )
@@ -122,7 +122,7 @@ impl AppView {
                             .h(px(26.))
                             .px(px(12.))
                             .cursor_pointer()
-                            .child("允许")
+                            .child(crate::i18n::t("允许"))
                             .on_hover(cx.listener(|this, h: &bool, _, cx| {
                                 this.set_hover_target(
                                     "pair-request:accept",
@@ -133,7 +133,7 @@ impl AppView {
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 let result = match &this.bridge {
                                     Some(handle) => handle.approve_pair_request(&accept_id),
-                                    None => Err("本地桥未启动".to_string()),
+                                    None => Err(crate::i18n::t("本地桥未启动").to_string()),
                                 };
                                 this.pair_prompt = None;
                                 match result {
@@ -141,11 +141,11 @@ impl AppView {
                                         this.pair_connected = true;
                                         this.pair_conn_at = None;
                                         this.show_notice(
-                                            "已允许插件连接，之后会自动记住本浏览器".into(),
+                                            crate::i18n::t("已允许插件连接，之后会自动记住本浏览器").into(),
                                         );
                                     }
                                     Err(error) => {
-                                        this.show_notice(format!("允许插件连接失败：{error}"));
+                                        this.show_notice(crate::i18n::tf("允许插件连接失败：{error}", &[("error", format!("{}", error))]));
                                     }
                                 }
                                 cx.notify();
@@ -229,7 +229,7 @@ impl AppView {
                         .h(px(28.))
                         .px(px(10.))
                         .cursor_pointer()
-                        .child("撤销")
+                        .child(crate::i18n::t("撤销"))
                         .on_hover(cx.listener(|this, h: &bool, _, cx| {
                             this.set_hover_target(
                                 "notice:toast:undo",
@@ -275,13 +275,13 @@ impl AppView {
                     Tone::Neutral => (IconName::Info, p.accent, p.accent_soft),
                 };
                 let action_label = match card.action {
-                    Some(NoticeAction::RetryRescan) => Some("重试扫描"),
-                    Some(NoticeAction::OpenConnections) => Some("连接设置"),
-                    Some(NoticeAction::OpenExtension) => Some("插件设置"),
-                    Some(NoticeAction::OpenVideoSettings) => Some("一键去安装"),
-                    Some(NoticeAction::OpenUpdates) => Some("更新设置"),
-                    Some(NoticeAction::OpenLogFolder) => Some("打开日志文件夹"),
-                    Some(NoticeAction::CancelImport) => Some("取消导入"),
+                    Some(NoticeAction::RetryRescan) => Some(crate::i18n::t("重试扫描")),
+                    Some(NoticeAction::OpenConnections) => Some(crate::i18n::t("连接设置")),
+                    Some(NoticeAction::OpenExtension) => Some(crate::i18n::t("插件设置")),
+                    Some(NoticeAction::OpenVideoSettings) => Some(crate::i18n::t("一键去安装")),
+                    Some(NoticeAction::OpenUpdates) => Some(crate::i18n::t("更新设置")),
+                    Some(NoticeAction::OpenLogFolder) => Some(crate::i18n::t("打开日志文件夹")),
+                    Some(NoticeAction::CancelImport) => Some(crate::i18n::t("取消导入")),
                     None => None,
                 };
                 let card_id = card.id;
@@ -396,7 +396,7 @@ impl AppView {
                                 match action {
                                     Some(NoticeAction::RetryRescan) => {
                                         this.bg.send(Job::Rescan);
-                                        this.show_notice("正在重新扫描储存库…".into());
+                                        this.show_notice(crate::i18n::t("正在重新扫描储存库…").into());
                                     }
                                     Some(NoticeAction::OpenConnections) => {
                                         this.open_settings(SettingsTab::Connections, cx);

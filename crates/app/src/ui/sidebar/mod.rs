@@ -209,7 +209,7 @@ impl AppView {
                     cx.notify();
                 }))
                 .when(import_hover > 0.001, |d| {
-                    d.child(icon_hover_tip(&p, "导入素材", None))
+                    d.child(icon_hover_tip(&p, crate::i18n::t("导入素材"), None))
                 });
 
             let header_pill = h_flex()
@@ -237,7 +237,7 @@ impl AppView {
                         .when(self.hover_value("side:collapse") > 0.001, |d| {
                             d.child(icon_hover_tip(
                                 &p,
-                                "收起侧栏",
+                                crate::i18n::t("收起侧栏"),
                                 Some(&crate::ui::shortcuts::current_combo_label("\\")),
                             ))
                         }),
@@ -343,7 +343,7 @@ impl AppView {
                                     FontWeight::NORMAL
                                 })
                                 .text_color(mix(p.text, muted, slide))
-                                .child("剪藏"),
+                                .child(crate::i18n::t("剪藏")),
                         )
                         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                             this.set_space(AppSpace::Clips, window, cx);
@@ -372,7 +372,7 @@ impl AppView {
                                     FontWeight::NORMAL
                                 })
                                 .text_color(mix(muted, p.text, slide))
-                                .child("图像"),
+                                .child(crate::i18n::t("图像")),
                         )
                         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                             this.set_space(AppSpace::Gallery, window, cx);
@@ -406,7 +406,7 @@ impl AppView {
                         .text_size(px(13.))
                         .when(selected, |d| d.font_weight(FontWeight::MEDIUM))
                         .text_color(fg)
-                        .child("回收站"),
+                        .child(crate::i18n::t("回收站")),
                 )
                 .child(
                     div()
@@ -467,7 +467,7 @@ impl AppView {
                 .lib
                 .as_ref()
                 .map(|l| l.name.clone())
-                .unwrap_or_else(|| "打开储存库".to_string());
+                .unwrap_or_else(|| crate::i18n::t("打开储存库").to_string());
             let theme_key = "nav:theme";
             let theme_hover = self.hover_value(theme_key);
             let theme_icon = if p.is_dark {
@@ -549,7 +549,7 @@ impl AppView {
                                     .when(hover > 0.001, |d| {
                                         d.child(icon_hover_tip_at(
                                             &p,
-                                            "切换或新建储存库",
+                                            crate::i18n::t("切换或新建储存库"),
                                             None,
                                             TipPlacement::AboveLeft,
                                         ))
@@ -594,7 +594,7 @@ impl AppView {
                                     .when(theme_hover > 0.001, |d| {
                                         d.child(icon_hover_tip_at(
                                             &p,
-                                            "切换主题",
+                                            crate::i18n::t("切换主题"),
                                             None,
                                             TipPlacement::AboveRight,
                                         ))
@@ -633,7 +633,7 @@ impl AppView {
                                     .when(settings_hover > 0.001, |d| {
                                         d.child(icon_hover_tip_at(
                                             &p,
-                                            "设置",
+                                            crate::i18n::t("设置"),
                                             Some(&crate::ui::shortcuts::current_combo_label(",")),
                                             TipPlacement::AboveRight,
                                         ))

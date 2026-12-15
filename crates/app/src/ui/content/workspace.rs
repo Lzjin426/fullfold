@@ -52,9 +52,9 @@ impl AppView {
                 .shadow(pill_shadow(p.is_dark));
 
             for (mode, icon, key, label) in [
-                (ViewMode::Waterfall, IconName::LayoutGrid, "fg:view:waterfall", "瀑布流"),
-                (ViewMode::Rows, IconName::Rows3, "fg:view:rows", "行视图"),
-                (ViewMode::List, IconName::List, "fg:view:list", "列表视图"),
+                (ViewMode::Waterfall, IconName::LayoutGrid, "fg:view:waterfall", crate::i18n::t("瀑布流")),
+                (ViewMode::Rows, IconName::Rows3, "fg:view:rows", crate::i18n::t("行视图")),
+                (ViewMode::List, IconName::List, "fg:view:list", crate::i18n::t("列表视图")),
             ] {
                 #[cfg(feature = "devtools")]
                 let probe = match key {
@@ -180,7 +180,7 @@ impl AppView {
                             }
                         }))
                         .when(zoom_out_h > 0.01, |d| {
-                            d.child(dock_hover_tip(&p, "缩小缩略图"))
+                            d.child(dock_hover_tip(&p, crate::i18n::t("缩小缩略图")))
                         }),
                 )
                 .child(
@@ -234,7 +234,7 @@ impl AppView {
                             }
                         }))
                         .when(zoom_in_h > 0.01, |d| {
-                            d.child(dock_hover_tip(&p, "放大缩略图"))
+                            d.child(dock_hover_tip(&p, crate::i18n::t("放大缩略图")))
                         }),
                 );
 

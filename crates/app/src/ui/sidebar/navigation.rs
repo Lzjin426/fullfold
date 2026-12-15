@@ -60,7 +60,7 @@ impl AppView {
                         .text_size(px(13.))
                         .when(selected, |d| d.font_weight(FontWeight::MEDIUM))
                         .text_color(fg)
-                        .child(label),
+                        .child(crate::i18n::t(label)),
                 )
                 .children(count.filter(|c| *c > 0 || always_count).map(|c| {
                     div()
@@ -137,7 +137,7 @@ impl AppView {
                 .h(px(24.))
                 .items_center()
                 .justify_between()
-                .child(sidebar_section_label("外部仓库", &p))
+                .child(sidebar_section_label(crate::i18n::t("外部仓库"), &p))
                 .child(add_btn);
             scroll = scroll.child(header);
             let repos = self.quiet.repos.clone();
@@ -207,7 +207,7 @@ impl AppView {
                                 .flex_shrink_0()
                                 .text_size(px(11.))
                                 .text_color(p.danger)
-                                .child("失联"),
+                                .child(crate::i18n::t("失联")),
                         )
                     })
                     .when(repo.available && count.is_some(), |d| {
@@ -305,10 +305,10 @@ impl AppView {
                             id: drag.id.clone(),
                             new_parent: None,
                         });
-                        this.show_notice(format!("已将「{}」移至根目录", drag.name));
+                        this.show_notice(crate::i18n::tf("已将「{}」移至根目录", &[("0", format!("{}", drag.name))]));
                         cx.notify();
                     }))
-                    .child(sidebar_section_label("文件夹", &p))
+                    .child(sidebar_section_label(crate::i18n::t("文件夹"), &p))
                     .child({
                         #[allow(unused_mut)]
                         let mut add_btn = div()
@@ -617,7 +617,7 @@ impl AppView {
                     .h(px(24.))
                     .items_center()
                     .justify_between()
-                    .child(sidebar_section_label("标签", &p))
+                    .child(sidebar_section_label(crate::i18n::t("标签"), &p))
                     .child(
                         div()
                             .id(add_tag_key)
@@ -742,9 +742,9 @@ impl AppView {
             let more_hover = self.hover_value(more_key);
             let expanded = self.navigation.tags_expanded;
             let label = if expanded {
-                "收起标签".to_string()
+                crate::i18n::t("收起标签").to_string()
             } else {
-                format!("展开其余 {} 个标签…", tags.len() - shown)
+                crate::i18n::tf("展开其余 {} 个标签…", &[("0", format!("{}", tags.len() - shown))])
             };
             scroll = scroll.child(
                 div()

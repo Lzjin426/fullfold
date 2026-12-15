@@ -117,6 +117,8 @@ pub fn start() {
             .and_then(|w| w.location().search().ok())
             .unwrap_or_default();
         crate::web_scene::set(crate::web_scene::parse(&query));
+        // 首帧前按浏览器语言锁定界面语言（auto 探测 navigator.language）。
+        crate::i18n::apply_pref(&crate::settings::load().language);
         crate::web_scene::set_layout_probe(query.contains("layoutProbe=1"));
 
         let mut fonts: Vec<Vec<u8>> = Vec::with_capacity(FONTS.len());
@@ -127,7 +129,7 @@ pub fn start() {
             }
         }
         if fonts.is_empty() {
-            console_warn("字体全部加载失败：界面文字会退化为方框");
+            console_warn(crate::i18n::t("字体全部加载失败：界面文字会退化为方框"));
         }
 
         // 外置精选演示库：构建脚本按需生成 `demo-assets/showcase/manifest.json`
@@ -170,7 +172,7 @@ pub fn start() {
                     size: size(px(1360.), px(860.)),
                 })),
                 titlebar: Some(TitlebarOptions {
-                    title: Some("Fullfold 在线演示".into()),
+                    title: Some(crate::i18n::t("Fullfold 在线演示").into()),
                     appears_transparent: true,
                     traffic_light_position: None,
                 }),
@@ -189,7 +191,7 @@ pub fn start() {
                 view
             });
             if let Err(error) = opened {
-                console_warn(&format!("无法打开窗口：{error}"));
+                console_warn(&crate::i18n::tf("无法打开窗口：{error}", &[("error", error.to_string())]));
             }
         });
     });

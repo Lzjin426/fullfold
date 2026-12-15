@@ -4,7 +4,7 @@ use super::*;
 
 impl AppView {
     pub(super) fn start_bottom_tag_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("输入标签名，Enter 添加"));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(crate::i18n::t("输入标签名，Enter 添加")));
         let fh = input.read(cx).focus_handle(cx);
         fh.focus(window, cx);
         let sub = cx.subscribe_in(&input, window, |this, ent, ev: &InputEvent, _, cx| {

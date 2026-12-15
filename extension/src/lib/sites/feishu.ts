@@ -1,3 +1,4 @@
+import { t, tf } from '../i18n';
 /**
  * 飞书云文档（docx）专项适配：feishu.cn / *.feishu.cn 的云文档页面。
  *
@@ -25,14 +26,14 @@ export type FeishuPageKind =
   | 'file';
 
 export const FEISHU_KIND_LABEL: Record<FeishuPageKind, string> = {
-  docx: '文档',
-  docs: '旧版文档',
-  wiki: '知识库',
-  base: '多维表格',
-  sheets: '电子表格',
-  mindnotes: '思维笔记',
-  slides: '幻灯片',
-  file: '云空间文件',
+  docx: t('文档'),
+  docs: t('旧版文档'),
+  wiki: t('知识库'),
+  base: t('多维表格'),
+  sheets: t('电子表格'),
+  mindnotes: t('思维笔记'),
+  slides: t('幻灯片'),
+  file: t('云空间文件'),
 };
 
 /** 云文档路径前缀；token 是字母数字串（doxcn… / wikcn… / bascn… 等）。 */
@@ -272,19 +273,19 @@ const RECURSE_TYPES = new Set(['grid', 'grid_column', 'synced_source', 'synced_r
 
 /** 非 docx 语义块 → 一行占位符；内容型嵌入在快照里仍可见。 */
 const PLACEHOLDER_LABEL: Record<string, string> = {
-  table: '表格',
-  whiteboard: '画板',
-  diagram: '画板',
-  sheet: '电子表格',
-  bitable: '多维表格',
-  mindnote: '思维笔记',
-  file: '附件',
-  view: '附件',
-  bookmark: '链接卡片',
-  iframe: '嵌入网页',
-  isv: '小程序卡片',
-  chat_card: '群名片',
-  fallback: '嵌入内容',
+  table: t('表格'),
+  whiteboard: t('画板'),
+  diagram: t('画板'),
+  sheet: t('电子表格'),
+  bitable: t('多维表格'),
+  mindnote: t('思维笔记'),
+  file: t('附件'),
+  view: t('附件'),
+  bookmark: t('链接卡片'),
+  iframe: t('嵌入网页'),
+  isv: t('小程序卡片'),
+  chat_card: t('群名片'),
+  fallback: t('嵌入内容'),
 };
 
 function listItemLine(block: Element, type: string, depth: number, base: string): string {
@@ -396,7 +397,7 @@ export function feishuDocTitle(doc: Document): string {
   const fromHeader = textOf(header);
   if (fromHeader) return fromHeader;
   const fallback = doc.title.replace(/\s*[-–—]\s*飞书云文档\s*$/, '').trim();
-  return fallback || '飞书文档';
+  return fallback || t('飞书文档');
 }
 
 export interface FeishuDocModel {
@@ -458,7 +459,7 @@ function renderFeishuArticle(model: FeishuDocModel, pageUrl: string): ExtractedA
 
 export const feishuSiteAdapter: SiteAdapter = {
   id: 'feishu',
-  siteLabel: '飞书',
+  siteLabel: t('飞书'),
   matchUrl: (url) => feishuPageKind(url) !== null,
   probe: (doc, url): SiteProbeResult | null => {
     const kind = feishuPageKind(url);
@@ -467,10 +468,10 @@ export const feishuSiteAdapter: SiteAdapter = {
       const label = FEISHU_KIND_LABEL[kind];
       return {
         siteId: 'feishu',
-        siteLabel: '飞书',
+        siteLabel: t('飞书'),
         pageKind: kind,
-        badgeText: `已识别：飞书${label}`,
-        description: `当前是飞书${label}页面，暂不支持正文剪藏；支持飞书文档（/docx/）页面。`,
+        badgeText: tf('已识别：飞书{0}', label),
+        description: tf('当前是飞书{0}页面，暂不支持正文剪藏；支持飞书文档（/docx/）页面。', label),
         preferredTab: 'article',
       };
     }
@@ -478,35 +479,35 @@ export const feishuSiteAdapter: SiteAdapter = {
     if (!model || model.blockCount === 0) {
       return {
         siteId: 'feishu',
-        siteLabel: '飞书',
+        siteLabel: t('飞书'),
         pageKind: kind,
-        badgeText: '已识别：飞书文档',
-        description: '还没读取到飞书文档正文，请等页面加载完成后再剪藏。',
+        badgeText: t('已识别：飞书文档'),
+        description: t('还没读取到飞书文档正文，请等页面加载完成后再剪藏。'),
         preferredTab: 'article',
       };
     }
     return {
       siteId: 'feishu',
-      siteLabel: '飞书',
+      siteLabel: t('飞书'),
       pageKind: kind,
-      badgeText: '已识别：飞书文档',
-      description: '保存正文、代码块与原图，离线快照保留排版；图片在浏览器内带登录态抓取。',
+      badgeText: t('已识别：飞书文档'),
+      description: t('保存正文、代码块与原图，离线快照保留排版；图片在浏览器内带登录态抓取。'),
       preferredTab: 'article',
       imageCountHint: model.images.length,
     };
   },
   extractArticle: async (doc, _win, url): Promise<ArticleExtraction> => {
     const kind = feishuPageKind(url);
-    if (!kind) return { ok: false, error: '不是可识别的飞书云文档页面。' };
+    if (!kind) return { ok: false, error: t('不是可识别的飞书云文档页面。') };
     if (!feishuDocxSupported(kind, doc)) {
       return {
         ok: false,
-        error: `飞书${FEISHU_KIND_LABEL[kind]}页面暂不支持正文剪藏，请打开 docx 文档页后再试。`,
+        error: tf('飞书{0}页面暂不支持正文剪藏，请打开 docx 文档页后再试。', FEISHU_KIND_LABEL[kind]),
       };
     }
     const model = parseFeishuDoc(doc, url);
     if (!model || model.blockCount === 0) {
-      return { ok: false, error: '没能读取到飞书文档正文，请等页面加载完成后再试。' };
+      return { ok: false, error: t('没能读取到飞书文档正文，请等页面加载完成后再试。') };
     }
     const article = renderFeishuArticle(model, url);
     try {
@@ -514,7 +515,7 @@ export const feishuSiteAdapter: SiteAdapter = {
     } catch (error) {
       // 快照失败只影响「网页快照」视图，纯净阅读与存图照旧。
       const detail = error instanceof Error ? error.message : String(error);
-      console.warn(`[fullfold] 飞书快照生成失败，仅保留纯净阅读：${detail}`);
+      console.warn(tf('[fullfold] 飞书快照生成失败，仅保留纯净阅读：{0}', detail));
     }
     return { ok: true, article };
   },

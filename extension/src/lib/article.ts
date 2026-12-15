@@ -1,3 +1,4 @@
+import { t, tf } from './i18n';
 /**
  * 整页文章提取（对齐 Obsidian Web Clipper 的活 DOM 架构）：
  * 1. 在目标标签页内直接基于真实渲染的 `document` + `window.getComputedStyle` 构造无副作用克隆 DOM：
@@ -692,7 +693,7 @@ function attachXSnapshot(
     }
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
-    console.warn(`[fullfold] X 离线快照生成失败，仅保留纯净阅读：${detail}`);
+    console.warn(tf('[fullfold] X 离线快照生成失败，仅保留纯净阅读：{0}', detail));
   }
 }
 
@@ -707,7 +708,7 @@ function attachStaticXSnapshot(article: ExtractedArticle, liveDoc: Document, pag
     attachXSnapshot(article, liveDoc, pageUrl, slices, kind);
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
-    console.warn(`[fullfold] X 静态快照生成失败，仅保留纯净阅读：${detail}`);
+    console.warn(tf('[fullfold] X 静态快照生成失败，仅保留纯净阅读：{0}', detail));
   }
 }
 
@@ -767,7 +768,7 @@ export async function extractArticleFromLiveDocumentAsync(
   if (!isXUrl(pageUrl)) {
     const contentType = liveDoc.contentType || '';
     if (contentType && !/^text\/html|application\/xhtml/i.test(contentType)) {
-      return { ok: false, error: `不支持的内容类型：${contentType}` };
+      return { ok: false, error: tf('不支持的内容类型：{0}', contentType) };
     }
     await warmPageForSnapshot(liveDoc, win);
     const prepared = prepareLiveDocument(liveDoc, win, pageUrl);
@@ -782,7 +783,7 @@ export async function extractArticleFromLiveDocumentAsync(
       );
       if (stats.replaced > 0 || stats.skipped > 0) {
         console.info(
-          `[fullfold] 内联 SVG 栅格化：替换 ${stats.replaced}，跳过 ${stats.skipped}`,
+          tf('[fullfold] 内联 SVG 栅格化：替换 {0}，跳过 {1}', stats.replaced, stats.skipped),
         );
       }
       replacements = stats.replacements;
@@ -802,7 +803,7 @@ export async function extractArticleFromLiveDocumentAsync(
       );
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
-      return { ok: false, error: `正文提取失败：${detail}` };
+      return { ok: false, error: tf('正文提取失败：{0}', detail) };
     }
   }
 
@@ -883,7 +884,7 @@ export async function extractArticleFromLiveDocumentAsync(
     }
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
-    console.warn(`[fullfold] X 长串增强提取失败，回退静态解析：${detail}`);
+    console.warn(tf('[fullfold] X 长串增强提取失败，回退静态解析：{0}', detail));
   }
   return staticResult();
 }
@@ -1267,7 +1268,7 @@ export function extractArticleFromLiveDocument(
   try {
     const contentType = liveDoc.contentType || '';
     if (contentType && !/^text\/html|application\/xhtml/i.test(contentType)) {
-      return { ok: false, error: `不支持的内容类型：${contentType}` };
+      return { ok: false, error: tf('不支持的内容类型：{0}', contentType) };
     }
 
     const pageUrl = win.location?.href || liveDoc.URL || '';
@@ -1296,7 +1297,7 @@ export function extractArticleFromLiveDocument(
     );
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
-    return { ok: false, error: `正文提取失败：${detail}` };
+    return { ok: false, error: tf('正文提取失败：{0}', detail) };
   }
 }
 
@@ -1355,7 +1356,7 @@ export async function extractArticleFromHtml(
     return result;
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
-    return { ok: false, error: `正文提取失败：${detail}` };
+    return { ok: false, error: tf('正文提取失败：{0}', detail) };
   }
 }
 
@@ -1370,7 +1371,7 @@ function attachSnapshot(article: ExtractedArticle, liveDoc: Document, pageUrl: s
     attachSnapshotDocument(article, snapshot.html, snapshot.images, snapshot.backgroundImages);
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
-    console.warn(`[fullfold] 离线快照生成失败，回退正文 HTML：${detail}`);
+    console.warn(tf('[fullfold] 离线快照生成失败，回退正文 HTML：{0}', detail));
   }
   return article;
 }
@@ -1657,7 +1658,7 @@ function runDefuddleOnDocument(
 
   let html = (result.content ?? '').trim();
   if (!html) {
-    return { ok: false, error: '未能提取正文（可能是动态页面或不受支持的页面类型）。' };
+    return { ok: false, error: t('未能提取正文（可能是动态页面或不受支持的页面类型）。') };
   }
   let text = htmlToText(html);
   const rawMarkdown = (result.contentMarkdown ?? '').trim() || text;

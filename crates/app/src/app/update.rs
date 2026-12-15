@@ -30,7 +30,7 @@ impl AppView {
     #[cfg(target_family = "wasm")]
     pub fn check_updates(&mut self, manual: bool, _force_download: bool, cx: &mut Context<Self>) {
         self.updates.status = if manual {
-            update::State::Failed("网页演示版不检查更新".to_string())
+            update::State::Failed(crate::i18n::t("网页演示版不检查更新").to_string())
         } else {
             update::State::Idle
         };
@@ -55,7 +55,7 @@ impl AppView {
         let Some(target) = update::Target::current() else {
             // 自动检查遇到不支持的平台保持 Idle，不打扰；仅手动检查给出原因。
             if manual {
-                self.updates.status = update::State::Failed("当前平台暂不支持应用内更新".into());
+                self.updates.status = update::State::Failed(crate::i18n::t("当前平台暂不支持应用内更新").into());
                 cx.notify();
             }
             return;
@@ -251,7 +251,7 @@ impl AppView {
             self.updates.status = update::State::Available(offer);
         }
         self.updates.cancel = None;
-        self.show_notice("已暂停下载，下次点「更新」会从断点继续".into());
+        self.show_notice(crate::i18n::t("已暂停下载，下次点「更新」会从断点继续").into());
         cx.notify();
     }
 
@@ -291,7 +291,7 @@ impl AppView {
         match result {
             Ok(path) => self.mark_update_ready(offer.version, path, cx),
             Err(failure) => {
-                if failure.message.contains(update::CANCELLED) {
+                if failure.message.contains(crate::i18n::t(update::CANCELLED)) {
                     // 用户动作本身已完成（状态已回到「可更新」），不弹失败。
                     cx.notify();
                     return;
@@ -310,7 +310,7 @@ impl AppView {
             .map(|exe| update_install::plan_auto_install(&path, &exe))
             .unwrap_or_else(|| {
                 update_install::AutoInstallPlan::Unsupported(
-                    "无法定位当前可执行文件，请打开安装包位置手动完成安装".to_string(),
+                    crate::i18n::t("无法定位当前可执行文件，请打开安装包位置手动完成安装").to_string(),
                 )
             });
         match plan {
@@ -324,10 +324,8 @@ impl AppView {
                 update_install::record_ready_install(&version, &path);
                 self.notify_important(
                     "update-ready",
-                    "新版本已就绪",
-                    format!(
-                        "v{version} 已下载并通过校验。重启即可更新，你的本地储存库数据完全不受影响；也可以继续手头的事，想更新时再说。"
-                    ),
+                    crate::i18n::t("新版本已就绪"),
+                    crate::i18n::tf("v{version} 已下载并通过校验。重启即可更新，你的本地储存库数据完全不受影响；也可以继续手头的事，想更新时再说。", &[("version", format!("{}", version))]),
                     false,
                     Some(ui::notifications::NoticeAction::OpenUpdates),
                 );
@@ -373,9 +371,7 @@ impl AppView {
         update_install::record_ready_install(&version, &path);
         self.updates.install_on_quit = Some((version.clone(), path));
         self.notices.remove_card("update-ready");
-        self.show_notice(format!(
-            "好的，v{version} 会尽量在你下次退出 Fullfold 时完成更新"
-        ));
+        self.show_notice(crate::i18n::tf("好的，v{version} 会尽量在你下次退出 Fullfold 时完成更新", &[("version", format!("{}", version))]));
         cx.notify();
     }
 
@@ -418,7 +414,7 @@ impl AppView {
             .map(|exe| update_install::plan_auto_install(&path, &exe))
             .unwrap_or_else(|| {
                 update_install::AutoInstallPlan::Unsupported(
-                    "无法定位当前可执行文件，请打开安装包位置手动完成安装".to_string(),
+                    crate::i18n::t("无法定位当前可执行文件，请打开安装包位置手动完成安装").to_string(),
                 )
             });
         match plan {

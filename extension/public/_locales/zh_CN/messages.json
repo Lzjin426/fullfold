@@ -1,0 +1,1702 @@
+{
+  "appName": {
+    "message": "Fullfold捕获",
+    "description": "扩展名称"
+  },
+  "appDesc": {
+    "message": "把网页图片、整页文章与视频封面稳定存入本地 Fullfold：浏览器内直拉防盗链图片、X/微信/知乎专项提取、快捷键剪藏与离线队列。",
+    "description": "扩展描述"
+  },
+  "actionTitle": {
+    "message": "Fullfold捕获",
+    "description": "工具栏按钮标题"
+  },
+  "cmdSaveArticle": {
+    "message": "一键保存整页文章与快照到 Fullfold",
+    "description": "快捷键描述"
+  },
+  "menuSaveImage": {
+    "message": "存入 Fullfold（保存图片）",
+    "description": "右键菜单：保存图片"
+  },
+  "menuSaveArticle": {
+    "message": "存入 Fullfold（剪藏网页）",
+    "description": "右键菜单：剪藏网页"
+  },
+  "u0001": {
+    "message": " · 图库「{0}」· 收件箱 {1}",
+    "description": "UI text"
+  },
+  "u0002": {
+    "message": " · 插件 v{0}",
+    "description": "UI text"
+  },
+  "u0003": {
+    "message": " 队列快满了，请尽快打开软件同步；满后最旧的记录会移到失败列表。",
+    "description": "UI text"
+  },
+  "u0004": {
+    "message": "6 位配对码",
+    "description": "UI text"
+  },
+  "u0005": {
+    "message": "<button type=\"button\" class=\"ff-btn ff-agree\" data-action=\"agree\">同意并继续</button>",
+    "description": "UI text"
+  },
+  "u0006": {
+    "message": "<button type=\"button\" class=\"ff-btn ff-cancel\" data-action=\"cancel\">取消</button>",
+    "description": "UI text"
+  },
+  "u0007": {
+    "message": "<button type=\"button\" class=\"ff-close\" aria-label=\"关闭\">×</button>",
+    "description": "UI text"
+  },
+  "u0008": {
+    "message": "<div class=\"ff-card\" role=\"dialog\" aria-modal=\"true\" aria-label=\"Fullfold 视频登录态说明\">",
+    "description": "UI text"
+  },
+  "u0009": {
+    "message": "<p class=\"ff-body\">部分网站的视频只有趁登录状态才能下载。点「同意并继续」后，扩展只读取<b>当前网站</b>的登录标记，",
+    "description": "UI text"
+  },
+  "u0010": {
+    "message": "<p class=\"ff-title\">把当前网站的登录状态借给 Fullfold？</p>",
+    "description": "UI text"
+  },
+  "u0011": {
+    "message": "> **引用{0}**{1}",
+    "description": "UI text"
+  },
+  "u0012": {
+    "message": "> 摄影师：{0}",
+    "description": "UI text"
+  },
+  "u0013": {
+    "message": "Fullfold Dev（开发版）",
+    "description": "UI text"
+  },
+  "u0014": {
+    "message": "Fullfold 不支持这种捕获类型。",
+    "description": "UI text"
+  },
+  "u0015": {
+    "message": "Fullfold 内部错误，请稍后重试。",
+    "description": "UI text"
+  },
+  "u0016": {
+    "message": "Fullfold 捕获",
+    "description": "UI text"
+  },
+  "u0017": {
+    "message": "Fullfold 桌面端未打开",
+    "description": "UI text"
+  },
+  "u0018": {
+    "message": "Fullfold（正式版）",
+    "description": "UI text"
+  },
+  "u0019": {
+    "message": "Pinterest 图板",
+    "description": "UI text"
+  },
+  "u0020": {
+    "message": "Pinterest 图片",
+    "description": "UI text"
+  },
+  "u0021": {
+    "message": "QQ 音乐",
+    "description": "UI text"
+  },
+  "u0022": {
+    "message": "Unsplash 照片",
+    "description": "UI text"
+  },
+  "u0023": {
+    "message": "X 推文",
+    "description": "UI text"
+  },
+  "u0024": {
+    "message": "X 连续长串",
+    "description": "UI text"
+  },
+  "u0025": {
+    "message": "X 长文章",
+    "description": "UI text"
+  },
+  "u0026": {
+    "message": "[fullfold] B 站快照生成失败，仅保留纯净阅读：{0}",
+    "description": "UI text"
+  },
+  "u0027": {
+    "message": "[fullfold] Pinterest 快照生成失败，仅保留纯净阅读：{0}",
+    "description": "UI text"
+  },
+  "u0028": {
+    "message": "[fullfold] X 离线快照生成失败，仅保留纯净阅读：{0}",
+    "description": "UI text"
+  },
+  "u0029": {
+    "message": "[fullfold] X 长串增强提取失败，回退静态解析：{0}",
+    "description": "UI text"
+  },
+  "u0030": {
+    "message": "[fullfold] X 静态快照生成失败，仅保留纯净阅读：{0}",
+    "description": "UI text"
+  },
+  "u0031": {
+    "message": "[fullfold] {0}快照生成失败，仅保留纯净阅读：{1}",
+    "description": "UI text"
+  },
+  "u0032": {
+    "message": "[fullfold] 内联 SVG 栅格化：替换 {0}，跳过 {1}",
+    "description": "UI text"
+  },
+  "u0033": {
+    "message": "[fullfold] 小红书快照生成失败，仅保留纯净阅读：{0}",
+    "description": "UI text"
+  },
+  "u0034": {
+    "message": "[fullfold] 微博快照生成失败，仅保留纯净阅读：{0}",
+    "description": "UI text"
+  },
+  "u0035": {
+    "message": "[fullfold] 知乎快照生成失败，仅保留纯净阅读：{0}",
+    "description": "UI text"
+  },
+  "u0036": {
+    "message": "[fullfold] 离线快照生成失败，回退正文 HTML：{0}",
+    "description": "UI text"
+  },
+  "u0037": {
+    "message": "[fullfold] 飞书快照生成失败，仅保留纯净阅读：{0}",
+    "description": "UI text"
+  },
+  "u0038": {
+    "message": "[在 Unsplash 查看原页]({0})",
+    "description": "UI text"
+  },
+  "u0039": {
+    "message": "[查看原帖]({0})",
+    "description": "UI text"
+  },
+  "u0040": {
+    "message": "{0} 尚未打开储存库，点击重新检测",
+    "description": "UI text"
+  },
+  "u0041": {
+    "message": "{0} 条{1}",
+    "description": "UI text"
+  },
+  "u0042": {
+    "message": "{0} 视频只暂存信息，打开桌面端后自动登记。",
+    "description": "UI text"
+  },
+  "u0043": {
+    "message": "{0}封面",
+    "description": "UI text"
+  },
+  "u0044": {
+    "message": "{0}，可在桌面端收件箱查看。",
+    "description": "UI text"
+  },
+  "u0045": {
+    "message": "{0}，已写入 Fullfold。",
+    "description": "UI text"
+  },
+  "u0046": {
+    "message": "{0}：内容会继续留在离线队列。",
+    "description": "UI text"
+  },
+  "u0047": {
+    "message": "{0}：文章已存在",
+    "description": "UI text"
+  },
+  "u0048": {
+    "message": "一次性交给桌面端并在内存中使用：不写入磁盘、不上传网络、不记录日志。",
+    "description": "UI text"
+  },
+  "u0049": {
+    "message": "不可剪藏",
+    "description": "UI text"
+  },
+  "u0050": {
+    "message": "不支持的内容类型：{0}",
+    "description": "UI text"
+  },
+  "u0051": {
+    "message": "不是可识别的哔哩哔哩页面。",
+    "description": "UI text"
+  },
+  "u0052": {
+    "message": "不是可识别的知乎内容页。",
+    "description": "UI text"
+  },
+  "u0053": {
+    "message": "不是可识别的飞书云文档页面。",
+    "description": "UI text"
+  },
+  "u0054": {
+    "message": "与 Fullfold 的连接中断，请确认桌面端仍在运行。",
+    "description": "UI text"
+  },
+  "u0055": {
+    "message": "与后台的连接中断了，稍后再点一次「立即同步」即可。",
+    "description": "UI text"
+  },
+  "u0056": {
+    "message": "与桌面端的连接中断，请确认 Fullfold 仍在运行。",
+    "description": "UI text"
+  },
+  "u0057": {
+    "message": "云空间文件",
+    "description": "UI text"
+  },
+  "u0058": {
+    "message": "仅显示前 {0} 项（共 {1} 项）。",
+    "description": "UI text"
+  },
+  "u0059": {
+    "message": "会短暂滚动整个页面以加载懒加载图片，扫完会回到你原来的位置",
+    "description": "UI text"
+  },
+  "u0060": {
+    "message": "作者：{0}",
+    "description": "UI text"
+  },
+  "u0061": {
+    "message": "你可以随时取消；桌面端仍会保存视频条目，但下载可能失败。</p>",
+    "description": "UI text"
+  },
+  "u0062": {
+    "message": "保存 CSDN 文章",
+    "description": "UI text"
+  },
+  "u0063": {
+    "message": "保存 Pinterest 图片",
+    "description": "UI text"
+  },
+  "u0064": {
+    "message": "保存 {0} 张图片",
+    "description": "UI text"
+  },
+  "u0065": {
+    "message": "保存 {0} 张高清原图",
+    "description": "UI text"
+  },
+  "u0066": {
+    "message": "保存为标准 Markdown，正文、引用、卡片与配图完整保留。",
+    "description": "UI text"
+  },
+  "u0067": {
+    "message": "保存作品卡",
+    "description": "UI text"
+  },
+  "u0068": {
+    "message": "保存公众号图片帖",
+    "description": "UI text"
+  },
+  "u0069": {
+    "message": "保存公众号文章",
+    "description": "UI text"
+  },
+  "u0070": {
+    "message": "保存原图与描述；切到「页面图片」可单独收图。",
+    "description": "UI text"
+  },
+  "u0071": {
+    "message": "保存图片",
+    "description": "UI text"
+  },
+  "u0072": {
+    "message": "保存失败",
+    "description": "UI text"
+  },
+  "u0073": {
+    "message": "保存小红书笔记",
+    "description": "UI text"
+  },
+  "u0074": {
+    "message": "保存少数派文章",
+    "description": "UI text"
+  },
+  "u0075": {
+    "message": "保存干净正文、原图与离线原排版快照；切到「页面图片」可单独收图。",
+    "description": "UI text"
+  },
+  "u0076": {
+    "message": "保存干净正文、高清配图与离线原排版快照；切到「页面图片」可单独收图。",
+    "description": "UI text"
+  },
+  "u0077": {
+    "message": "保存微博",
+    "description": "UI text"
+  },
+  "u0078": {
+    "message": "保存掘金文章",
+    "description": "UI text"
+  },
+  "u0079": {
+    "message": "保存文章",
+    "description": "UI text"
+  },
+  "u0080": {
+    "message": "保存文章失败：",
+    "description": "UI text"
+  },
+  "u0081": {
+    "message": "保存方式",
+    "description": "UI text"
+  },
+  "u0082": {
+    "message": "保存正文、代码块与原图，离线快照保留排版；图片在浏览器内带登录态抓取。",
+    "description": "UI text"
+  },
+  "u0083": {
+    "message": "保存正文与 {0} 张原图（评论与推荐不读取）。",
+    "description": "UI text"
+  },
+  "u0084": {
+    "message": "保存知乎内容",
+    "description": "UI text"
+  },
+  "u0085": {
+    "message": "保存视频失败",
+    "description": "UI text"
+  },
+  "u0086": {
+    "message": "保存视频封面、标题与简介，视频在桌面端按需下载。",
+    "description": "UI text"
+  },
+  "u0087": {
+    "message": "先打开 Fullfold 桌面端，再点右上角状态点重新检测。",
+    "description": "UI text"
+  },
+  "u0088": {
+    "message": "全不选",
+    "description": "UI text"
+  },
+  "u0089": {
+    "message": "全套高清轮播图可一键收齐，标题、描述与话题一起保存。",
+    "description": "UI text"
+  },
+  "u0090": {
+    "message": "全选",
+    "description": "UI text"
+  },
+  "u0091": {
+    "message": "公众号：{0}",
+    "description": "UI text"
+  },
+  "u0092": {
+    "message": "共 {0} 条待同步，桌面端恢复后会自动登记视频。",
+    "description": "UI text"
+  },
+  "u0093": {
+    "message": "共 {0} 条待同步，桌面端恢复后会自动补存。",
+    "description": "UI text"
+  },
+  "u0094": {
+    "message": "关闭提示",
+    "description": "UI text"
+  },
+  "u0095": {
+    "message": "内容正在写入本地图库。",
+    "description": "UI text"
+  },
+  "u0096": {
+    "message": "内容没有发出去，请稍后重试。",
+    "description": "UI text"
+  },
+  "u0097": {
+    "message": "内容超过大小限制，请减少图片数量或换更短的页面。",
+    "description": "UI text"
+  },
+  "u0098": {
+    "message": "内嵌内容无法离线保存，请前往原网页查看：{0}",
+    "description": "UI text"
+  },
+  "u0099": {
+    "message": "切换到「页面图片」时才会扫描，不会自动滚动网页。",
+    "description": "UI text"
+  },
+  "u0100": {
+    "message": "剪藏时顺手轻滚到底（上限 30 条）",
+    "description": "UI text"
+  },
+  "u0101": {
+    "message": "剪藏网页",
+    "description": "UI text"
+  },
+  "u0102": {
+    "message": "单次最多 {0} 张图片。",
+    "description": "UI text"
+  },
+  "u0103": {
+    "message": "单次最多 {0} 张，超出的图片未发送。",
+    "description": "UI text"
+  },
+  "u0104": {
+    "message": "单篇最多 {0} 个视频。",
+    "description": "UI text"
+  },
+  "u0105": {
+    "message": "单篇最多 {0} 张图片。",
+    "description": "UI text"
+  },
+  "u0106": {
+    "message": "原图",
+    "description": "UI text"
+  },
+  "u0107": {
+    "message": "原网页拒绝了这次图片访问（可能需要登录或稍后再试），可以稍后重试或只保存其中几张。",
+    "description": "UI text"
+  },
+  "u0108": {
+    "message": "发送请求后，在桌面端顶部点一次「允许」即可永久连接。",
+    "description": "UI text"
+  },
+  "u0109": {
+    "message": "取消保存",
+    "description": "UI text"
+  },
+  "u0110": {
+    "message": "只在本机解析页面，滚完会自动回到原来的阅读位置。",
+    "description": "UI text"
+  },
+  "u0111": {
+    "message": "只存视频信息和封面，视频下载由桌面端完成。",
+    "description": "UI text"
+  },
+  "u0112": {
+    "message": "只滚动这一次，扫完会回到你原来的阅读位置。",
+    "description": "UI text"
+  },
+  "u0113": {
+    "message": "可以关闭弹窗，保存会在后台继续。",
+    "description": "UI text"
+  },
+  "u0114": {
+    "message": "可以重新发送请求，或改用 6 位配对码。",
+    "description": "UI text"
+  },
+  "u0115": {
+    "message": "同步没有完成",
+    "description": "UI text"
+  },
+  "u0116": {
+    "message": "后台暂时不可用，请再点一次保存。",
+    "description": "UI text"
+  },
+  "u0117": {
+    "message": "后台没有接收这次任务",
+    "description": "UI text"
+  },
+  "u0118": {
+    "message": "含视频",
+    "description": "UI text"
+  },
+  "u0119": {
+    "message": "哔哩哔哩",
+    "description": "UI text"
+  },
+  "u0120": {
+    "message": "哔哩哔哩视频",
+    "description": "UI text"
+  },
+  "u0121": {
+    "message": "图片 {0}",
+    "description": "UI text"
+  },
+  "u0122": {
+    "message": "图片失败 {0}",
+    "description": "UI text"
+  },
+  "u0123": {
+    "message": "图片已写入 Fullfold。",
+    "description": "UI text"
+  },
+  "u0124": {
+    "message": "在 Fullfold 中打开",
+    "description": "UI text"
+  },
+  "u0125": {
+    "message": "在原网页查看",
+    "description": "UI text"
+  },
+  "u0126": {
+    "message": "在本机内直接读取原图，需要时沿用当前的登录状态。",
+    "description": "UI text"
+  },
+  "u0127": {
+    "message": "多维表格",
+    "description": "UI text"
+  },
+  "u0128": {
+    "message": "失败 {0}",
+    "description": "UI text"
+  },
+  "u0129": {
+    "message": "存入 Fullfold（保存图片）",
+    "description": "UI text"
+  },
+  "u0130": {
+    "message": "存入 Fullfold（剪藏网页）",
+    "description": "UI text"
+  },
+  "u0131": {
+    "message": "存图失败：{0}",
+    "description": "UI text"
+  },
+  "u0132": {
+    "message": "完整离线保存正文与高清配图，已屏蔽评论区与推荐。",
+    "description": "UI text"
+  },
+  "u0133": {
+    "message": "小程序卡片",
+    "description": "UI text"
+  },
+  "u0134": {
+    "message": "小红书",
+    "description": "UI text"
+  },
+  "u0135": {
+    "message": "小红书笔记",
+    "description": "UI text"
+  },
+  "u0136": {
+    "message": "少数派",
+    "description": "UI text"
+  },
+  "u0137": {
+    "message": "尺寸未知",
+    "description": "UI text"
+  },
+  "u0138": {
+    "message": "嵌入内容",
+    "description": "UI text"
+  },
+  "u0139": {
+    "message": "嵌入网页",
+    "description": "UI text"
+  },
+  "u0140": {
+    "message": "已保存 CSDN 文章",
+    "description": "UI text"
+  },
+  "u0141": {
+    "message": "已保存 Pinterest",
+    "description": "UI text"
+  },
+  "u0142": {
+    "message": "已保存 Unsplash 作品",
+    "description": "UI text"
+  },
+  "u0143": {
+    "message": "已保存 {0} 张图片",
+    "description": "UI text"
+  },
+  "u0144": {
+    "message": "已保存公众号图片帖",
+    "description": "UI text"
+  },
+  "u0145": {
+    "message": "已保存公众号文章",
+    "description": "UI text"
+  },
+  "u0146": {
+    "message": "已保存哔哩哔哩文章",
+    "description": "UI text"
+  },
+  "u0147": {
+    "message": "已保存小红书笔记",
+    "description": "UI text"
+  },
+  "u0148": {
+    "message": "已保存少数派文章",
+    "description": "UI text"
+  },
+  "u0149": {
+    "message": "已保存微博",
+    "description": "UI text"
+  },
+  "u0150": {
+    "message": "已保存掘金文章",
+    "description": "UI text"
+  },
+  "u0151": {
+    "message": "已保存文章",
+    "description": "UI text"
+  },
+  "u0152": {
+    "message": "已保存知乎内容",
+    "description": "UI text"
+  },
+  "u0153": {
+    "message": "已保存过",
+    "description": "UI text"
+  },
+  "u0154": {
+    "message": "已先暂存到离线队列",
+    "description": "UI text"
+  },
+  "u0155": {
+    "message": "已先暂存到离线队列（共 {0} 条，队列上限 20 条），打开桌面软件后会自动同步入库。{1}",
+    "description": "UI text"
+  },
+  "u0156": {
+    "message": "已写入 Fullfold。{0}",
+    "description": "UI text"
+  },
+  "u0157": {
+    "message": "已取消保存",
+    "description": "UI text"
+  },
+  "u0158": {
+    "message": "已同步 {0} 条离线记录",
+    "description": "UI text"
+  },
+  "u0159": {
+    "message": "已存入 Fullfold",
+    "description": "UI text"
+  },
+  "u0160": {
+    "message": "已存视频",
+    "description": "UI text"
+  },
+  "u0161": {
+    "message": "已找到 Fullfold 桌面端，完成配对即可开始剪藏",
+    "description": "UI text"
+  },
+  "u0162": {
+    "message": "已找到 {0}，完成配对即可开始剪藏",
+    "description": "UI text"
+  },
+  "u0163": {
+    "message": "已找到 {0}，点击重新检测",
+    "description": "UI text"
+  },
+  "u0164": {
+    "message": "已换取无裁切高清原图，保留摄影师与原页链接。",
+    "description": "UI text"
+  },
+  "u0165": {
+    "message": "已登记到剪藏栏，可在桌面端下载或播放。",
+    "description": "UI text"
+  },
+  "u0166": {
+    "message": "已登记视频 {0}",
+    "description": "UI text"
+  },
+  "u0167": {
+    "message": "已经停下这次保存，不会写入内容。",
+    "description": "UI text"
+  },
+  "u0168": {
+    "message": "已绑定 {0}，可以开始剪藏了。",
+    "description": "UI text"
+  },
+  "u0169": {
+    "message": "已绑定这台电脑上的 Fullfold，可以开始剪藏了。",
+    "description": "UI text"
+  },
+  "u0170": {
+    "message": "已补存入 Fullfold {0}。",
+    "description": "UI text"
+  },
+  "u0171": {
+    "message": "已识别：Pinterest",
+    "description": "UI text"
+  },
+  "u0172": {
+    "message": "已识别：Pinterest 图板（{0} 张）",
+    "description": "UI text"
+  },
+  "u0173": {
+    "message": "已识别：Pinterest 图片",
+    "description": "UI text"
+  },
+  "u0174": {
+    "message": "已识别：Unsplash 图集",
+    "description": "UI text"
+  },
+  "u0175": {
+    "message": "已识别：Unsplash 照片",
+    "description": "UI text"
+  },
+  "u0176": {
+    "message": "已识别：{0}",
+    "description": "UI text"
+  },
+  "u0177": {
+    "message": "已识别：{0}文章",
+    "description": "UI text"
+  },
+  "u0178": {
+    "message": "已识别：哔哩哔哩专栏 / 动态",
+    "description": "UI text"
+  },
+  "u0179": {
+    "message": "已识别：哔哩哔哩视频",
+    "description": "UI text"
+  },
+  "u0180": {
+    "message": "已识别：小红书列表页",
+    "description": "UI text"
+  },
+  "u0181": {
+    "message": "已识别：小红书图文笔记",
+    "description": "UI text"
+  },
+  "u0182": {
+    "message": "已识别：小红书笔记",
+    "description": "UI text"
+  },
+  "u0183": {
+    "message": "已识别：小红书视频笔记",
+    "description": "UI text"
+  },
+  "u0184": {
+    "message": "已识别：微信公众号 · 图片帖（{0} 张）",
+    "description": "UI text"
+  },
+  "u0185": {
+    "message": "已识别：微信公众号 · 长文",
+    "description": "UI text"
+  },
+  "u0186": {
+    "message": "已识别：微博",
+    "description": "UI text"
+  },
+  "u0187": {
+    "message": "已识别：微博视频帖",
+    "description": "UI text"
+  },
+  "u0188": {
+    "message": "已识别：知乎",
+    "description": "UI text"
+  },
+  "u0189": {
+    "message": "已识别：知乎专栏文章",
+    "description": "UI text"
+  },
+  "u0190": {
+    "message": "已识别：知乎回答",
+    "description": "UI text"
+  },
+  "u0191": {
+    "message": "已识别：知乎问题（{0} 个回答）",
+    "description": "UI text"
+  },
+  "u0192": {
+    "message": "已识别：飞书{0}",
+    "description": "UI text"
+  },
+  "u0193": {
+    "message": "已识别：飞书文档",
+    "description": "UI text"
+  },
+  "u0194": {
+    "message": "已过滤头像与推荐杂图，按无裁切原图保存。",
+    "description": "UI text"
+  },
+  "u0195": {
+    "message": "已连接 Fullfold",
+    "description": "UI text"
+  },
+  "u0196": {
+    "message": "已连接 {0}",
+    "description": "UI text"
+  },
+  "u0197": {
+    "message": "已选 0 / {0}",
+    "description": "UI text"
+  },
+  "u0198": {
+    "message": "已选 {0} / {1}",
+    "description": "UI text"
+  },
+  "u0199": {
+    "message": "常用标签",
+    "description": "UI text"
+  },
+  "u0200": {
+    "message": "幻灯片",
+    "description": "UI text"
+  },
+  "u0201": {
+    "message": "异常",
+    "description": "UI text"
+  },
+  "u0202": {
+    "message": "强制重新抓取",
+    "description": "UI text"
+  },
+  "u0203": {
+    "message": "当前 v{0}。去桌面端「设置 → 浏览器扩展」按步骤更新，再回到扩展管理页点刷新。",
+    "description": "UI text"
+  },
+  "u0204": {
+    "message": "当前是 X 的列表页（首页 / 搜索 / 个人主页），请点进具体帖子或长文章后再剪藏，才能收齐正文与配图。",
+    "description": "UI text"
+  },
+  "u0205": {
+    "message": "当前是飞书{0}页面，暂不支持正文剪藏；支持飞书文档（/docx/）页面。",
+    "description": "UI text"
+  },
+  "u0206": {
+    "message": "当前桌面端版本不支持自动连接，请改用 6 位配对码。",
+    "description": "UI text"
+  },
+  "u0207": {
+    "message": "当前页面",
+    "description": "UI text"
+  },
+  "u0208": {
+    "message": "当前页面不支持保存文章（仅支持 http/https 网页）。",
+    "description": "UI text"
+  },
+  "u0209": {
+    "message": "当前页面不支持剪藏",
+    "description": "UI text"
+  },
+  "u0210": {
+    "message": "当前页面不支持捕获",
+    "description": "UI text"
+  },
+  "u0211": {
+    "message": "当前页面不支持捕获（仅支持 http/https 网页）。",
+    "description": "UI text"
+  },
+  "u0212": {
+    "message": "当前页面不能剪藏，但可以先完成配对；配好后去普通网页使用。",
+    "description": "UI text"
+  },
+  "u0213": {
+    "message": "当前页面未加载完整 X 长文章，请先在浏览器打开原文并等正文出现后重试。",
+    "description": "UI text"
+  },
+  "u0214": {
+    "message": "当前页面未加载完整推文，请先在浏览器打开原帖或登录 X 后重试。",
+    "description": "UI text"
+  },
+  "u0215": {
+    "message": "当前页面需要先登录 X 才能读取完整推文，登录后再点一次剪藏即可。",
+    "description": "UI text"
+  },
+  "u0216": {
+    "message": "待连接",
+    "description": "UI text"
+  },
+  "u0217": {
+    "message": "微信公众号",
+    "description": "UI text"
+  },
+  "u0218": {
+    "message": "微信公众号图片帖",
+    "description": "UI text"
+  },
+  "u0219": {
+    "message": "微信公众号文章",
+    "description": "UI text"
+  },
+  "u0220": {
+    "message": "微信视频号",
+    "description": "UI text"
+  },
+  "u0221": {
+    "message": "微信音频",
+    "description": "UI text"
+  },
+  "u0222": {
+    "message": "微博",
+    "description": "UI text"
+  },
+  "u0223": {
+    "message": "思维笔记",
+    "description": "UI text"
+  },
+  "u0224": {
+    "message": "扩展尚未配对或令牌已失效，请重新输入配对码。",
+    "description": "UI text"
+  },
+  "u0225": {
+    "message": "扫更多",
+    "description": "UI text"
+  },
+  "u0226": {
+    "message": "技术",
+    "description": "UI text"
+  },
+  "u0227": {
+    "message": "把之前暂存的内容补存进 Fullfold。",
+    "description": "UI text"
+  },
+  "u0228": {
+    "message": "按图板顺序收齐全部 pin 原图，适合批量入库视觉素材。",
+    "description": "UI text"
+  },
+  "u0229": {
+    "message": "掘金",
+    "description": "UI text"
+  },
+  "u0230": {
+    "message": "推文",
+    "description": "UI text"
+  },
+  "u0231": {
+    "message": "插件尚未与桌面端配对",
+    "description": "UI text"
+  },
+  "u0232": {
+    "message": "插件有新版本 v{0}",
+    "description": "UI text"
+  },
+  "u0233": {
+    "message": "摄影师：{0}",
+    "description": "UI text"
+  },
+  "u0234": {
+    "message": "操作没能完成，请再试一次。",
+    "description": "UI text"
+  },
+  "u0235": {
+    "message": "操作没能完成，请再试一次；若一直失败，可以先把需要的图片单独保存。",
+    "description": "UI text"
+  },
+  "u0236": {
+    "message": "收起 6 位配对码",
+    "description": "UI text"
+  },
+  "u0237": {
+    "message": "改存精选图片",
+    "description": "UI text"
+  },
+  "u0238": {
+    "message": "改用 6 位配对码",
+    "description": "UI text"
+  },
+  "u0239": {
+    "message": "整页内容会先在本机解析，不会上传到任何服务器。",
+    "description": "UI text"
+  },
+  "u0240": {
+    "message": "文件夹",
+    "description": "UI text"
+  },
+  "u0241": {
+    "message": "文档",
+    "description": "UI text"
+  },
+  "u0242": {
+    "message": "文章 HTML 超过 16MB，已停止发送。",
+    "description": "UI text"
+  },
+  "u0243": {
+    "message": "文章 Markdown 超过 1MB，已停止发送。",
+    "description": "UI text"
+  },
+  "u0244": {
+    "message": "文章已存在。可以「更新标签/文件夹」，或「强制重新抓取」覆盖正文。",
+    "description": "UI text"
+  },
+  "u0245": {
+    "message": "新增 {0}",
+    "description": "UI text"
+  },
+  "u0246": {
+    "message": "无法在当前页面运行提取脚本（可能是受保护页面）。",
+    "description": "UI text"
+  },
+  "u0247": {
+    "message": "无法获取页面地址，请刷新网页后再试。",
+    "description": "UI text"
+  },
+  "u0248": {
+    "message": "无法读取这个页面的图片",
+    "description": "UI text"
+  },
+  "u0249": {
+    "message": "无法读取页面图片，请刷新后重试。",
+    "description": "UI text"
+  },
+  "u0250": {
+    "message": "旧版文档",
+    "description": "UI text"
+  },
+  "u0251": {
+    "message": "时长 {0}",
+    "description": "UI text"
+  },
+  "u0252": {
+    "message": "暂时还连不上 Fullfold 桌面端",
+    "description": "UI text"
+  },
+  "u0253": {
+    "message": "暂时连不上 Fullfold 桌面端",
+    "description": "UI text"
+  },
+  "u0254": {
+    "message": "更新标签/文件夹",
+    "description": "UI text"
+  },
+  "u0255": {
+    "message": "有 {0} 条内容无法自动同步，已移到离线失败列表（共 {1} 条）。",
+    "description": "UI text"
+  },
+  "u0256": {
+    "message": "未开",
+    "description": "UI text"
+  },
+  "u0257": {
+    "message": "未检测到 Fullfold 桌面端，点击重新检测",
+    "description": "UI text"
+  },
+  "u0258": {
+    "message": "未检测到 Fullfold 桌面端，请先启动软件。",
+    "description": "UI text"
+  },
+  "u0259": {
+    "message": "未能提取正文（可能是动态页面或不受支持的页面类型）。",
+    "description": "UI text"
+  },
+  "u0260": {
+    "message": "未选库",
+    "description": "UI text"
+  },
+  "u0261": {
+    "message": "本页共 {0} 张图片，超出单篇 {1} 张上限，仅前 {2} 张进入待同步队列",
+    "description": "UI text"
+  },
+  "u0262": {
+    "message": "本页共 {0} 张图片，超出单篇 {1} 张上限，已保存 {2} 张",
+    "description": "UI text"
+  },
+  "u0263": {
+    "message": "标签",
+    "description": "UI text"
+  },
+  "u0264": {
+    "message": "桌面端仍未运行或尚未配对，内容会继续留在离线队列里。",
+    "description": "UI text"
+  },
+  "u0265": {
+    "message": "桌面端尚未打开储存库",
+    "description": "UI text"
+  },
+  "u0266": {
+    "message": "桌面端尚未打开储存库，请先在 Fullfold 窗口里新建或打开一个库。",
+    "description": "UI text"
+  },
+  "u0267": {
+    "message": "桌面端已拒绝连接",
+    "description": "UI text"
+  },
+  "u0268": {
+    "message": "桌面端已拒绝连接，可以重新发送请求或改用 6 位配对码。",
+    "description": "UI text"
+  },
+  "u0269": {
+    "message": "桌面端已有一条待确认的连接请求，请先在桌面端处理或稍后再试。",
+    "description": "UI text"
+  },
+  "u0270": {
+    "message": "桌面端找不到这个接口，可能是版本过旧。更新 Fullfold 后重试。",
+    "description": "UI text"
+  },
+  "u0271": {
+    "message": "桌面端拒绝了这次自动连接请求。",
+    "description": "UI text"
+  },
+  "u0272": {
+    "message": "桌面端拒绝了这次连接请求。",
+    "description": "UI text"
+  },
+  "u0273": {
+    "message": "桌面端视频模块尚未就绪，请稍后重试。",
+    "description": "UI text"
+  },
+  "u0274": {
+    "message": "桌面端还没有选择储存库",
+    "description": "UI text"
+  },
+  "u0275": {
+    "message": "桌面端还没有选择储存库，这 {0} 条继续安全暂存；打开库后会自动补存。",
+    "description": "UI text"
+  },
+  "u0276": {
+    "message": "检测中",
+    "description": "UI text"
+  },
+  "u0277": {
+    "message": "检测到运行中的 Fullfold",
+    "description": "UI text"
+  },
+  "u0278": {
+    "message": "检测到运行中的 {0}",
+    "description": "UI text"
+  },
+  "u0279": {
+    "message": "正在下载这张图片并写入 Fullfold…",
+    "description": "UI text"
+  },
+  "u0280": {
+    "message": "正在保存到 Fullfold…",
+    "description": "UI text"
+  },
+  "u0281": {
+    "message": "正在保存视频…",
+    "description": "UI text"
+  },
+  "u0282": {
+    "message": "正在准备图片 0 / {0}…",
+    "description": "UI text"
+  },
+  "u0283": {
+    "message": "正在准备图片 {0} / {1}…",
+    "description": "UI text"
+  },
+  "u0284": {
+    "message": "正在发送到 Fullfold…",
+    "description": "UI text"
+  },
+  "u0285": {
+    "message": "正在取消…",
+    "description": "UI text"
+  },
+  "u0286": {
+    "message": "正在同步离线队列…",
+    "description": "UI text"
+  },
+  "u0287": {
+    "message": "正在向桌面端发送连接请求…",
+    "description": "UI text"
+  },
+  "u0288": {
+    "message": "正在展开折叠的长帖…",
+    "description": "UI text"
+  },
+  "u0289": {
+    "message": "正在提取正文与高保真快照…",
+    "description": "UI text"
+  },
+  "u0290": {
+    "message": "正在提取正文并本地化配图，请稍候片刻。",
+    "description": "UI text"
+  },
+  "u0291": {
+    "message": "正在本地化配图 0 / {0}…",
+    "description": "UI text"
+  },
+  "u0292": {
+    "message": "正在本地化配图 {0} / {1}…",
+    "description": "UI text"
+  },
+  "u0293": {
+    "message": "正在检测 Fullfold 桌面端…",
+    "description": "UI text"
+  },
+  "u0294": {
+    "message": "正在滚动页面加载更多图片…",
+    "description": "UI text"
+  },
+  "u0295": {
+    "message": "正在登记视频…",
+    "description": "UI text"
+  },
+  "u0296": {
+    "message": "正在补齐同作者长串…已收 {0} 条",
+    "description": "UI text"
+  },
+  "u0297": {
+    "message": "正在读取当前网页…",
+    "description": "UI text"
+  },
+  "u0298": {
+    "message": "正在读取页面图片…",
+    "description": "UI text"
+  },
+  "u0299": {
+    "message": "正文、话题与全套无水印轮播图一起保存；切到「页面图片」可单独收图。",
+    "description": "UI text"
+  },
+  "u0300": {
+    "message": "正文与图片会一起保存，视频在桌面端按需下载。",
+    "description": "UI text"
+  },
+  "u0301": {
+    "message": "正文原图与公式一起保存，头像与推荐流不进正文；切到「页面图片」可单独收图。",
+    "description": "UI text"
+  },
+  "u0302": {
+    "message": "正文提取失败：{0}",
+    "description": "UI text"
+  },
+  "u0303": {
+    "message": "没有发现可保存的图片（页面临时媒体与跟踪像素已忽略）。",
+    "description": "UI text"
+  },
+  "u0304": {
+    "message": "没有找到 Unsplash 作品图，请打开具体照片或图集后重试。",
+    "description": "UI text"
+  },
+  "u0305": {
+    "message": "没有找到可保存的素材",
+    "description": "UI text"
+  },
+  "u0306": {
+    "message": "没有找到正文，请等待页面加载完成后再保存。",
+    "description": "UI text"
+  },
+  "u0307": {
+    "message": "没有转交登录状态，部分视频可能下载失败。",
+    "description": "UI text"
+  },
+  "u0308": {
+    "message": "没能从这个页面识别出正文，可以换一篇普通文章页再试，或改用「页面图片」保存。",
+    "description": "UI text"
+  },
+  "u0309": {
+    "message": "没能开始保存",
+    "description": "UI text"
+  },
+  "u0310": {
+    "message": "没能提取这篇文章",
+    "description": "UI text"
+  },
+  "u0311": {
+    "message": "没能读取到 Pinterest 图片，请等页面加载完成后再试。",
+    "description": "UI text"
+  },
+  "u0312": {
+    "message": "没能读取到{0}正文，请等页面加载完成后再试。",
+    "description": "UI text"
+  },
+  "u0313": {
+    "message": "没能读取到公众号正文，请等页面加载完成后再试。",
+    "description": "UI text"
+  },
+  "u0314": {
+    "message": "没能读取到图片帖内容，请等页面加载完成后再试。",
+    "description": "UI text"
+  },
+  "u0315": {
+    "message": "没能读取到知乎正文，请等页面加载完成后再试。",
+    "description": "UI text"
+  },
+  "u0316": {
+    "message": "没能读取到这条微博，请等页面加载完成后再试。",
+    "description": "UI text"
+  },
+  "u0317": {
+    "message": "没能读取到飞书文档正文，请等页面加载完成后再试。",
+    "description": "UI text"
+  },
+  "u0318": {
+    "message": "没能读取这个页面的图片，点提示里的「立即重试」再试一次。",
+    "description": "UI text"
+  },
+  "u0319": {
+    "message": "没能读取页面图片",
+    "description": "UI text"
+  },
+  "u0320": {
+    "message": "浏览器内置页、扩展商店、PDF 或空白页受系统限制无法读取，请切换到普通网页再试。",
+    "description": "UI text"
+  },
+  "u0321": {
+    "message": "浏览器本地存储空间不足，先同步或清理离线队列再重试。",
+    "description": "UI text"
+  },
+  "u0322": {
+    "message": "灵感",
+    "description": "UI text"
+  },
+  "u0323": {
+    "message": "点一下图格右上角的圆形勾选，再保存。",
+    "description": "UI text"
+  },
+  "u0324": {
+    "message": "点击浏览器工具栏的 Fullfold 图标，点「请求连接桌面端」并在桌面端顶部允许（或输入 6 位配对码）后再保存。",
+    "description": "UI text"
+  },
+  "u0325": {
+    "message": "现在还不能同步",
+    "description": "UI text"
+  },
+  "u0326": {
+    "message": "电子表格",
+    "description": "UI text"
+  },
+  "u0327": {
+    "message": "画板",
+    "description": "UI text"
+  },
+  "u0328": {
+    "message": "登录状态已一次性转交，可以下载了。",
+    "description": "UI text"
+  },
+  "u0329": {
+    "message": "知乎",
+    "description": "UI text"
+  },
+  "u0330": {
+    "message": "知乎专栏",
+    "description": "UI text"
+  },
+  "u0331": {
+    "message": "知识库",
+    "description": "UI text"
+  },
+  "u0332": {
+    "message": "离线失败 {0} 条",
+    "description": "UI text"
+  },
+  "u0333": {
+    "message": "离线队列已同步",
+    "description": "UI text"
+  },
+  "u0334": {
+    "message": "离线队列已同步 {0} 条",
+    "description": "UI text"
+  },
+  "u0335": {
+    "message": "离线队列已有 {0}/{1} 条，快满了；请尽快打开桌面端同步，满后最旧的记录会移到失败列表。",
+    "description": "UI text"
+  },
+  "u0336": {
+    "message": "离线队列已清空。",
+    "description": "UI text"
+  },
+  "u0337": {
+    "message": "离线队列已满（最多 20 条），这条没有自动同步；请打开桌面端后重新保存。",
+    "description": "UI text"
+  },
+  "u0338": {
+    "message": "稍后读",
+    "description": "UI text"
+  },
+  "u0339": {
+    "message": "空格分隔",
+    "description": "UI text"
+  },
+  "u0340": {
+    "message": "立即同步（{0}）",
+    "description": "UI text"
+  },
+  "u0341": {
+    "message": "立即重试",
+    "description": "UI text"
+  },
+  "u0342": {
+    "message": "站点专项剪藏",
+    "description": "UI text"
+  },
+  "u0343": {
+    "message": "等待桌面端允许…",
+    "description": "UI text"
+  },
+  "u0344": {
+    "message": "等待确认…",
+    "description": "UI text"
+  },
+  "u0345": {
+    "message": "网络连接中断，内容没有发出去。请确认网络或桌面端状态后重试。",
+    "description": "UI text"
+  },
+  "u0346": {
+    "message": "群名片",
+    "description": "UI text"
+  },
+  "u0347": {
+    "message": "腾讯视频",
+    "description": "UI text"
+  },
+  "u0348": {
+    "message": "自动展开长串（最多 30 条）",
+    "description": "UI text"
+  },
+  "u0349": {
+    "message": "自动展开长帖并补全长串，保存为标准 Markdown 与高清配图。",
+    "description": "UI text"
+  },
+  "u0350": {
+    "message": "表格",
+    "description": "UI text"
+  },
+  "u0351": {
+    "message": "视频会出现在剪藏栏，可随时下载或播放。",
+    "description": "UI text"
+  },
+  "u0352": {
+    "message": "视频元数据超过 {0}KB，已停止发送。",
+    "description": "UI text"
+  },
+  "u0353": {
+    "message": "解除当前扩展与图库的配对",
+    "description": "UI text"
+  },
+  "u0354": {
+    "message": "解除连接",
+    "description": "UI text"
+  },
+  "u0355": {
+    "message": "设计",
+    "description": "UI text"
+  },
+  "u0356": {
+    "message": "该长串超过 {0} 条上限，已保存前 {1} 条同作者推文，其余可在原帖继续查看。",
+    "description": "UI text"
+  },
+  "u0357": {
+    "message": "请先在 Fullfold 窗口里新建或打开一个储存库，再点击右上角状态点重新检测。",
+    "description": "UI text"
+  },
+  "u0358": {
+    "message": "请先打开软件，再回来点一次「在 Fullfold 中打开」。",
+    "description": "UI text"
+  },
+  "u0359": {
+    "message": "请先登录小红书并打开具体笔记后再剪藏。",
+    "description": "UI text"
+  },
+  "u0360": {
+    "message": "请切换到普通网页（http/https）再试。",
+    "description": "UI text"
+  },
+  "u0361": {
+    "message": "请在 Fullfold 桌面端顶部点一次「允许」，弹窗会自动完成连接。",
+    "description": "UI text"
+  },
+  "u0362": {
+    "message": "请打开公众号文章或图片帖后再保存。",
+    "description": "UI text"
+  },
+  "u0363": {
+    "message": "请求体超过 64MB，已停止发送。",
+    "description": "UI text"
+  },
+  "u0364": {
+    "message": "请求太频繁，请稍等几秒再试。",
+    "description": "UI text"
+  },
+  "u0365": {
+    "message": "请求格式有误。",
+    "description": "UI text"
+  },
+  "u0366": {
+    "message": "请求连接桌面端",
+    "description": "UI text"
+  },
+  "u0367": {
+    "message": "请点开具体笔记后再保存，才能收齐正文与全套无水印轮播图。",
+    "description": "UI text"
+  },
+  "u0368": {
+    "message": "请选择图片",
+    "description": "UI text"
+  },
+  "u0369": {
+    "message": "请重新检测，或确认桌面端正在运行。",
+    "description": "UI text"
+  },
+  "u0370": {
+    "message": "还有 {0} 条待同步。",
+    "description": "UI text"
+  },
+  "u0371": {
+    "message": "还没有扫描这个页面",
+    "description": "UI text"
+  },
+  "u0372": {
+    "message": "还没有选中素材",
+    "description": "UI text"
+  },
+  "u0373": {
+    "message": "还没检测到桌面端",
+    "description": "UI text"
+  },
+  "u0374": {
+    "message": "还没读取到图片，请等待页面加载完成后再剪藏。",
+    "description": "UI text"
+  },
+  "u0375": {
+    "message": "还没读取到正文，请等页面加载完成后再剪藏。",
+    "description": "UI text"
+  },
+  "u0376": {
+    "message": "还没读取到笔记正文，请先登录并等待笔记加载完成后再剪藏。",
+    "description": "UI text"
+  },
+  "u0377": {
+    "message": "还没读取到这条微博，请等页面加载完成后再剪藏。",
+    "description": "UI text"
+  },
+  "u0378": {
+    "message": "还没读取到飞书文档正文，请等页面加载完成后再剪藏。",
+    "description": "UI text"
+  },
+  "u0379": {
+    "message": "这些图片已经在库里。",
+    "description": "UI text"
+  },
+  "u0380": {
+    "message": "这次保存等待超时，桌面端可能正忙。稍等几秒后可以重试。",
+    "description": "UI text"
+  },
+  "u0381": {
+    "message": "这次没有写入任何内容。",
+    "description": "UI text"
+  },
+  "u0382": {
+    "message": "这页内容超过单次上限，本次没有保存；可以切到「页面图片」挑选部分图片保存。",
+    "description": "UI text"
+  },
+  "u0383": {
+    "message": "连接 Fullfold 出错",
+    "description": "UI text"
+  },
+  "u0384": {
+    "message": "连接 Fullfold 桌面端",
+    "description": "UI text"
+  },
+  "u0385": {
+    "message": "连接中断，已先暂存到离线队列",
+    "description": "UI text"
+  },
+  "u0386": {
+    "message": "连接状态",
+    "description": "UI text"
+  },
+  "u0387": {
+    "message": "连接状态异常，点击重新检测",
+    "description": "UI text"
+  },
+  "u0388": {
+    "message": "连接状态，点击重新检测",
+    "description": "UI text"
+  },
+  "u0389": {
+    "message": "连接请求已超时",
+    "description": "UI text"
+  },
+  "u0390": {
+    "message": "连接请求已超时，请重新发送或改用 6 位配对码。",
+    "description": "UI text"
+  },
+  "u0391": {
+    "message": "连接请求过于频繁，请稍等几秒再试。",
+    "description": "UI text"
+  },
+  "u0392": {
+    "message": "部分内容需要重新保存",
+    "description": "UI text"
+  },
+  "u0393": {
+    "message": "配图会和文章一起存进本地图库。",
+    "description": "UI text"
+  },
+  "u0394": {
+    "message": "配对",
+    "description": "UI text"
+  },
+  "u0395": {
+    "message": "配对已失效，请重新输入 {0} 设置里的 6 位配对码。",
+    "description": "UI text"
+  },
+  "u0396": {
+    "message": "配对成功",
+    "description": "UI text"
+  },
+  "u0397": {
+    "message": "配对没有成功",
+    "description": "UI text"
+  },
+  "u0398": {
+    "message": "配对码不对。现在连到的是正式版；如果这是开发版的配对码，先退出正式版再试。",
+    "description": "UI text"
+  },
+  "u0399": {
+    "message": "配对码不对或已过期，请在开发版设置里重新生成。",
+    "description": "UI text"
+  },
+  "u0400": {
+    "message": "配对码是桌面端生成的 6 位数字，请重新输入。",
+    "description": "UI text"
+  },
+  "u0401": {
+    "message": "配对码格式不对",
+    "description": "UI text"
+  },
+  "u0402": {
+    "message": "配对码错误或已过期，请在 Fullfold 设置里重新生成。",
+    "description": "UI text"
+  },
+  "u0403": {
+    "message": "重复 {0}",
+    "description": "UI text"
+  },
+  "u0404": {
+    "message": "重新发送请求",
+    "description": "UI text"
+  },
+  "u0405": {
+    "message": "重新检测",
+    "description": "UI text"
+  },
+  "u0406": {
+    "message": "重试",
+    "description": "UI text"
+  },
+  "u0407": {
+    "message": "链接卡片",
+    "description": "UI text"
+  },
+  "u0408": {
+    "message": "长帖",
+    "description": "UI text"
+  },
+  "u0409": {
+    "message": "附件",
+    "description": "UI text"
+  },
+  "u0410": {
+    "message": "附带视频并暂借登录态（仅内存 30 分钟）",
+    "description": "UI text"
+  },
+  "u0411": {
+    "message": "页面图片",
+    "description": "UI text"
+  },
+  "u0412": {
+    "message": "页面提取脚本未能初始化，请刷新页面后重试。",
+    "description": "UI text"
+  },
+  "u0413": {
+    "message": "飞书",
+    "description": "UI text"
+  },
+  "u0414": {
+    "message": "飞书{0}页面暂不支持正文剪藏，请打开 docx 文档页后再试。",
+    "description": "UI text"
+  },
+  "u0415": {
+    "message": "飞书文档",
+    "description": "UI text"
+  },
+  "u0416": {
+    "message": "默认（未分类）",
+    "description": "UI text"
+  },
+  "u0417": {
+    "message": "（剩余 {0} 条待同步）",
+    "description": "UI text"
+  },
+  "u0418": {
+    "message": "（点击重新检测）",
+    "description": "UI text"
+  },
+  "u0419": {
+    "message": "：内嵌内容无法离线保存，",
+    "description": "UI text"
+  }
+}

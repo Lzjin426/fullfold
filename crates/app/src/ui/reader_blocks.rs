@@ -54,11 +54,11 @@ impl CalloutKind {
 
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Self::Note => "注意",
-            Self::Tip => "提示",
-            Self::Important => "重要",
-            Self::Warning => "警告",
-            Self::Caution => "当心",
+            Self::Note => crate::i18n::t("注意"),
+            Self::Tip => crate::i18n::t("提示"),
+            Self::Important => crate::i18n::t("重要"),
+            Self::Warning => crate::i18n::t("警告"),
+            Self::Caution => crate::i18n::t("当心"),
         }
     }
 
@@ -164,12 +164,12 @@ impl EmbedData {
 
     fn label(&self) -> String {
         let kind = match self.kind {
-            EmbedKind::Iframe => "嵌入内容",
-            EmbedKind::Video => "视频",
+            EmbedKind::Iframe => crate::i18n::t("嵌入内容"),
+            EmbedKind::Video => crate::i18n::t("视频"),
         };
         match self.host() {
             Some(host) => format!("{kind} · {host}"),
-            None => format!("{kind}（未加载）"),
+            None => crate::i18n::tf("{kind}（未加载）", &[("kind", format!("{}", kind))]),
         }
     }
 }
@@ -363,7 +363,7 @@ impl DetailsBlockView {
         let body = data.body_html.clone();
         let tv = cx.new(move |cx| TextViewState::html(&body, cx));
         let summary = if data.summary.is_empty() {
-            "详情".to_string()
+            crate::i18n::t("详情").to_string()
         } else {
             data.summary.clone()
         };

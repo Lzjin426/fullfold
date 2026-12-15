@@ -123,7 +123,7 @@ pub fn quiet_import(
         }
         if let Err(e) = std::fs::write(&xml_path, xml.as_bytes()) {
             cleanup_assets();
-            failed.push((title, format!("写入临时 XML 失败：{e}")));
+            failed.push((title, crate::i18n::tf("写入临时 XML 失败：{e}", &[("e", format!("{}", e))])));
             continue;
         }
         let import = quiet_cli::import_docxml(bin, cli_library, &xml_path, target_in, false);
@@ -186,7 +186,7 @@ pub fn quiet_import(
                 excluded_note_ids,
             },
         ) {
-            failed.push((title, format!("保存 Quiet 关联状态失败：{}", err(e))));
+            failed.push((title, crate::i18n::tf("保存 Quiet 关联状态失败：{}", &[("0", format!("{}", err(e)))])));
             ok = ok.saturating_sub(1);
             continue;
         }
@@ -249,7 +249,7 @@ pub fn quiet_import(
                             .ok()
                             .map(|info| info.rev)
                             .filter(|r| !r.is_empty() && r != &rev);
-                        let mut detail = format!("批注兜底写入失败：{e}");
+                        let mut detail = crate::i18n::tf("批注兜底写入失败：{e}", &[("e", format!("{}", e))]);
                         if !queued.is_empty()
                             || !comment_links.is_empty()
                             || !synced_ids.is_empty()
@@ -265,7 +265,7 @@ pub fn quiet_import(
                                     ..Default::default()
                                 },
                             ) {
-                                detail.push_str(&format!("；且回写待推队列失败：{}", err(pe)));
+                                detail.push_str(&crate::i18n::tf("；且回写待推队列失败：{}", &[("0", format!("{}", err(pe)))]));
                             }
                         }
                         failed.push((title, detail));
@@ -299,7 +299,7 @@ pub fn quiet_import(
                         ..Default::default()
                     },
                 ) {
-                    failed.push((title, format!("回写 Quiet 批注状态失败：{}", err(e))));
+                    failed.push((title, crate::i18n::tf("回写 Quiet 批注状态失败：{}", &[("0", format!("{}", err(e)))])));
                     ok = ok.saturating_sub(1);
                     continue;
                 }
@@ -376,11 +376,11 @@ pub fn stage_xml_assets(
         return Ok((xml.to_string(), Vec::new()));
     }
     let Some(root) = library_root else {
-        return Err("导出包含本地资源，但未找到目标 Quiet 库路径".to_string());
+        return Err(crate::i18n::t("导出包含本地资源，但未找到目标 Quiet 库路径").to_string());
     };
     let assets_dir = root.join(".assets");
     std::fs::create_dir_all(&assets_dir)
-        .map_err(|e| format!("创建 Quiet 资产目录失败：{e}"))?;
+        .map_err(|e| crate::i18n::tf("创建 Quiet 资产目录失败：{e}", &[("e", format!("{}", e))]))?;
     let stamp = web_time::SystemTime::now()
         .duration_since(web_time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
@@ -421,7 +421,7 @@ pub fn stage_xml_assets(
             for path in &created {
                 let _ = std::fs::remove_file(path);
             }
-            return Err(format!("复制图片资产失败：{}", path.display()));
+            return Err(crate::i18n::tf("复制图片资产失败：{}", &[("0", format!("{}", path.display()))]));
         }
         created.push(dest);
         out = out.replace(
@@ -457,11 +457,11 @@ fn summary_anchor(blocks: &[quiet_cli::QuietBlock], title: &str) -> Option<Strin
         .iter()
         .find(|block| {
             let text = block.text.trim_start();
-            text.starts_with("作者：")
-                || text.starts_with("日期：")
-                || text.starts_with("剪藏：")
-                || text.starts_with("标签：")
-                || text.contains("原文：http")
+            text.starts_with(crate::i18n::t("作者："))
+                || text.starts_with(crate::i18n::t("日期："))
+                || text.starts_with(crate::i18n::t("剪藏："))
+                || text.starts_with(crate::i18n::t("标签："))
+                || text.contains(crate::i18n::t("原文：http"))
         })
         .map(|block| block.root.clone());
     // 插在元信息引用块之后、备注/正文之前，不抢标题层级。
@@ -615,13 +615,13 @@ fn annotation_summary(highlights: &[crate::api::Highlight], failed: &[usize]) ->
             body.push_str(&format!("> {}\n\n", crate::api::quiet_defuse_callout(&quote)));
         }
         if !note.is_empty() {
-            body.push_str(&format!("批注：{note}\n\n"));
+            body.push_str(&crate::i18n::tf("批注：{note}\n\n", &[("note", format!("{}", note))]));
         }
     }
     if body.is_empty() {
         return String::new();
     }
-    format!("**划词高亮与批注（未能原位标注）**\n\n{body}---\n")
+    crate::i18n::tf("**划词高亮与批注（未能原位标注）**\n\n{body}---\n", &[("body", format!("{}", body))])
 }
 
 /// 批量导出结果：部分失败绝不静默当成功，必须给出成功数与首条失败明细。
@@ -638,34 +638,27 @@ pub fn summarize_quiet_import(
     let failed_count = failed.len();
     if ok == 0 {
         if failed.is_empty() && skipped > 0 {
-            return Ok(format!("所选 {skipped} 篇已在 Quiet 中，未重复创建"));
+            return Ok(crate::i18n::tf("所选 {skipped} 篇已在 Quiet 中，未重复创建", &[("skipped", format!("{}", skipped))]));
         }
         let detail = failed
             .first()
             .map(|(title, e)| format!("「{title}」：{e}"))
-            .unwrap_or_else(|| "导出失败".into());
+            .unwrap_or_else(|| crate::i18n::t("导出失败").into());
         return Err(detail);
     }
     let skipped_note = if skipped > 0 {
-        format!("，跳过 {skipped} 篇已关联")
+        crate::i18n::tf("，跳过 {skipped} 篇已关联", &[("skipped", format!("{}", skipped))])
     } else {
         String::new()
     };
     if failed_count > 0 {
         let (first_title, first_err) = &failed[0];
-        return Err(format!(
-            "已导出 {ok} 篇{skipped_note}，{failed_count} 篇失败（首条「{first_title}」：{first_err}）"
-        ));
+        return Err(crate::i18n::tf("已导出 {ok} 篇{skipped_note}，{failed_count} 篇失败（首条「{first_title}」：{first_err}）", &[("ok", format!("{}", ok)), ("skipped_note", format!("{}", skipped_note)), ("failed_count", format!("{}", failed_count)), ("first_title", format!("{}", first_title)), ("first_err", format!("{}", first_err))]));
     }
     if multi {
-        Ok(format!(
-            "已导出 {ok} 篇富文本文档到 Quiet：{target_in}{skipped_note}"
-        ))
+        Ok(crate::i18n::tf("已导出 {ok} 篇富文本文档到 Quiet：{target_in}{skipped_note}", &[("ok", format!("{}", ok)), ("target_in", format!("{}", target_in)), ("skipped_note", format!("{}", skipped_note))]))
     } else {
-        Ok(format!(
-            "已导出到 Quiet：{}{skipped_note}",
-            last_ok.unwrap_or_default()
-        ))
+        Ok(crate::i18n::tf("已导出到 Quiet：{}{skipped_note}", &[("0", format!("{}", last_ok.unwrap_or_default())), ("skipped_note", format!("{}", skipped_note))]))
     }
 }
 

@@ -1,3 +1,4 @@
+import { t, tf } from './i18n';
 /**
  * 后台保存任务编排（文章 / 图片 / 视频）。
  *
@@ -193,7 +194,7 @@ async function deliverCapture(
   }
 
   if (hooks.isCancelled()) return { outcome: 'cancelled' };
-  progress(hooks, task, '正在发送到 Fullfold…', '内容正在写入本地图库。', 0.9);
+  progress(hooks, task, t('正在发送到 Fullfold…'), t('内容正在写入本地图库。'), 0.9);
   const result = await sendCapture(probe.port, token, payload);
   if (!result.ok) {
     if (result.code === 'network_error' || result.code === 'not_running') {
@@ -225,8 +226,8 @@ async function runArticleTask(task: ArticleSaveTask, hooks: SaveTaskHooks): Prom
   progress(
     hooks,
     task,
-    '正在提取正文与高保真快照…',
-    '整页内容会先在本机解析，不会上传到任何服务器。',
+    t('正在提取正文与高保真快照…'),
+    t('整页内容会先在本机解析，不会上传到任何服务器。'),
   );
   // 视频采集与正文提取合二为一：不再在提取前盲跑全页 collectPageVideo，
   // 视频（含纯视频推文）由各站点在正文作用域内原位产出 `extracted.videos`。
@@ -235,21 +236,21 @@ async function runArticleTask(task: ArticleSaveTask, hooks: SaveTaskHooks): Prom
     { expandThread: task.expandThread, pageUrl: task.pageUrl, prefs: task.prefs },
     (stage) => {
       if (stage.stage === 'expand') {
-        progress(hooks, task, '正在展开折叠的长帖…', '只在本机解析页面，滚完会自动回到原来的阅读位置。');
+        progress(hooks, task, t('正在展开折叠的长帖…'), t('只在本机解析页面，滚完会自动回到原来的阅读位置。'));
       } else if (stage.stage === 'collect') {
-        progress(hooks, task, `正在补齐同作者长串…已收 ${stage.count} 条`);
+        progress(hooks, task, tf('正在补齐同作者长串…已收 {0} 条', stage.count));
       }
     },
   );
   if (!page.extraction.ok) {
     return finish(hooks, task, {
       outcome: 'failed',
-      title: '没能提取这篇文章',
+      title: t('没能提取这篇文章'),
       detail: page.extraction.error,
       suggestImages: true,
     });
   }
-  if (hooks.isCancelled()) return finish(hooks, task, { outcome: 'cancelled', title: '已取消保存', detail: '' });
+  if (hooks.isCancelled()) return finish(hooks, task, { outcome: 'cancelled', title: t('已取消保存'), detail: '' });
 
   const article = page.extraction.article;
   const siteUrl = page.url || task.pageUrl;
@@ -268,37 +269,37 @@ async function runArticleTask(task: ArticleSaveTask, hooks: SaveTaskHooks): Prom
 
   let payload = rawPayload;
   if (payload.images.length > 0) {
-    const detail = '配图会和文章一起存进本地图库。';
-    progress(hooks, task, `正在本地化配图 0 / ${payload.images.length}…`, detail, 0);
+    const detail = t('配图会和文章一起存进本地图库。');
+    progress(hooks, task, tf('正在本地化配图 0 / {0}…', payload.images.length), detail, 0);
     const enriched = await enrichPayloadWithImageBytes(payload, payload.source.url, (done, total) => {
       progress(
         hooks,
         task,
-        `正在本地化配图 ${done} / ${total}…`,
+        tf('正在本地化配图 {0} / {1}…', done, total),
         detail,
         total > 0 ? done / total : null,
       );
     });
     payload = enriched.payload;
   }
-  if (hooks.isCancelled()) return finish(hooks, task, { outcome: 'cancelled', title: '已取消保存', detail: '' });
+  if (hooks.isCancelled()) return finish(hooks, task, { outcome: 'cancelled', title: t('已取消保存'), detail: '' });
 
   const queuedNote = articleImageQueuedNotice(stats.total, payload.images.length) || undefined;
   const delivered = await deliverCapture(task, payload, hooks, queuedNote);
   if (delivered.outcome === 'cancelled') {
-    return finish(hooks, task, { outcome: 'cancelled', title: '已取消保存', detail: '' });
+    return finish(hooks, task, { outcome: 'cancelled', title: t('已取消保存'), detail: '' });
   }
   if (delivered.outcome === 'queued') {
     const detail =
-      `共 ${delivered.queuedCount ?? 0} 条待同步，桌面端恢复后会自动补存。` +
+      tf('共 {0} 条待同步，桌面端恢复后会自动补存。', delivered.queuedCount ?? 0) +
       (queuedNote ? ` ${queuedNote}` : '');
-    return finish(hooks, task, { outcome: 'queued', title: '连接中断，已先暂存到离线队列', detail });
+    return finish(hooks, task, { outcome: 'queued', title: t('连接中断，已先暂存到离线队列'), detail });
   }
   if (delivered.outcome === 'failed' || !delivered.report) {
     return finish(hooks, task, {
       outcome: 'failed',
-      title: '保存失败',
-      detail: delivered.error ?? '内容没有发出去，请稍后重试。',
+      title: t('保存失败'),
+      detail: delivered.error ?? t('内容没有发出去，请稍后重试。'),
       suggestImages: true,
     });
   }
@@ -324,8 +325,8 @@ async function runArticleTask(task: ArticleSaveTask, hooks: SaveTaskHooks): Prom
   }
   const duplicate = report.accepted === 0 && report.duplicates > 0;
   if (duplicate) {
-    const detail = '文章已存在。可以「更新标签/文件夹」，或「强制重新抓取」覆盖正文。';
-    await hooks.announce(captureSuccessNotice(task.label, detail), `${task.label}：文章已存在`, true, task.tabId);
+    const detail = t('文章已存在。可以「更新标签/文件夹」，或「强制重新抓取」覆盖正文。');
+    await hooks.announce(captureSuccessNotice(task.label, detail), tf('{0}：文章已存在', task.label), true, task.tabId);
     return finish(hooks, task, {
       outcome: 'saved',
       title: task.label,
@@ -337,12 +338,12 @@ async function runArticleTask(task: ArticleSaveTask, hooks: SaveTaskHooks): Prom
   }
   const imagesFailed = report.failed.length;
   const imagesSaved = Math.max(0, payload.images.length - imagesFailed);
-  const parts = [`新增 ${report.accepted}`];
-  if (report.duplicates > 0) parts.push(`重复 ${report.duplicates}`);
-  if (imagesSaved > 0) parts.push(`图片 ${imagesSaved}`);
-  if (imagesFailed > 0) parts.push(`图片失败 ${imagesFailed}`);
+  const parts = [tf('新增 {0}', report.accepted)];
+  if (report.duplicates > 0) parts.push(tf('重复 {0}', report.duplicates));
+  if (imagesSaved > 0) parts.push(tf('图片 {0}', imagesSaved));
+  if (imagesFailed > 0) parts.push(tf('图片失败 {0}', imagesFailed));
   if (overflow) parts.push(overflow);
-  const detail = `${parts.join('，')}，已写入 Fullfold。`;
+  const detail = tf('{0}，已写入 Fullfold。', parts.join('，'));
   await hooks.announce(captureSuccessNotice(task.label, detail), `${task.label}：${parts.join('，')}`, true, task.tabId);
   return finish(hooks, task, {
     outcome: 'saved',
@@ -364,46 +365,46 @@ async function runImagesTask(task: ImagesSaveTask, hooks: SaveTaskHooks): Promis
   progress(
     hooks,
     task,
-    `正在准备图片 0 / ${task.images.length}…`,
-    '在本机内直接读取原图，需要时沿用当前的登录状态。',
+    tf('正在准备图片 0 / {0}…', task.images.length),
+    t('在本机内直接读取原图，需要时沿用当前的登录状态。'),
     0,
   );
   const enriched = await enrichPayloadWithImageBytes(rawPayload, task.pageUrl, (done, total) => {
     progress(
       hooks,
       task,
-      `正在准备图片 ${done} / ${total}…`,
-      '在本机内直接读取原图，需要时沿用当前的登录状态。',
+      tf('正在准备图片 {0} / {1}…', done, total),
+      t('在本机内直接读取原图，需要时沿用当前的登录状态。'),
       total > 0 ? done / total : null,
     );
   });
-  if (hooks.isCancelled()) return finish(hooks, task, { outcome: 'cancelled', title: '已取消保存', detail: '' });
+  if (hooks.isCancelled()) return finish(hooks, task, { outcome: 'cancelled', title: t('已取消保存'), detail: '' });
 
   const delivered = await deliverCapture(task, enriched.payload, hooks, task.truncationNote);
   if (delivered.outcome === 'cancelled') {
-    return finish(hooks, task, { outcome: 'cancelled', title: '已取消保存', detail: '' });
+    return finish(hooks, task, { outcome: 'cancelled', title: t('已取消保存'), detail: '' });
   }
   if (delivered.outcome === 'queued') {
     const detail =
-      `共 ${delivered.queuedCount ?? 0} 条待同步，桌面端恢复后会自动补存。` +
+      tf('共 {0} 条待同步，桌面端恢复后会自动补存。', delivered.queuedCount ?? 0) +
       (task.truncationNote ? ` ${task.truncationNote}` : '');
-    return finish(hooks, task, { outcome: 'queued', title: '已先暂存到离线队列', detail });
+    return finish(hooks, task, { outcome: 'queued', title: t('已先暂存到离线队列'), detail });
   }
   if (delivered.outcome === 'failed' || !delivered.report) {
     return finish(hooks, task, {
       outcome: 'failed',
-      title: '保存失败',
-      detail: delivered.error ?? '内容没有发出去，请稍后重试。',
+      title: t('保存失败'),
+      detail: delivered.error ?? t('内容没有发出去，请稍后重试。'),
       suggestImages: true,
     });
   }
   const report = delivered.report;
   const detail =
     report.accepted > 0
-      ? `已写入 Fullfold。${task.truncationNote ? task.truncationNote : ''}`.trim()
+      ? tf('已写入 Fullfold。{0}', task.truncationNote ? task.truncationNote : '').trim()
       : `${task.truncationNote ?? '桌面端没有新增内容。'}`;
   await hooks.announce(
-    captureSuccessNotice(task.label, report.accepted > 0 ? '图片已写入 Fullfold。' : '这些图片已经在库里。'),
+    captureSuccessNotice(task.label, report.accepted > 0 ? t('图片已写入 Fullfold。') : t('这些图片已经在库里。')),
     task.label,
     true,
     task.tabId,
@@ -473,9 +474,9 @@ async function transferVideoSession(
 }
 
 async function runVideoTask(task: VideoSaveTask, hooks: SaveTaskHooks): Promise<SaveFinish> {
-  progress(hooks, task, '正在登记视频…', '只存视频信息和封面，视频下载由桌面端完成。');
+  progress(hooks, task, t('正在登记视频…'), t('只存视频信息和封面，视频下载由桌面端完成。'));
   const details = await collectVideo(task.tabId);
-  if (hooks.isCancelled()) return finish(hooks, task, { outcome: 'cancelled', title: '已取消保存', detail: '' });
+  if (hooks.isCancelled()) return finish(hooks, task, { outcome: 'cancelled', title: t('已取消保存'), detail: '' });
 
   const payload = buildVideoPayload({
     pageUrl: task.pageUrl,
@@ -490,7 +491,7 @@ async function runVideoTask(task: VideoSaveTask, hooks: SaveTaskHooks): Promise<
   if (limitIssue) {
     const reason = describeFailure(limitIssue).message;
     await hooks.announce(captureFailureNotice(reason), reason, false, task.tabId);
-    return finish(hooks, task, { outcome: 'failed', title: '保存视频失败', detail: reason });
+    return finish(hooks, task, { outcome: 'failed', title: t('保存视频失败'), detail: reason });
   }
 
   const probe = await probeBridge();
@@ -499,17 +500,17 @@ async function runVideoTask(task: VideoSaveTask, hooks: SaveTaskHooks): Promise<
     if (!anyToken) {
       const notice = unpairedNotice();
       await hooks.announce(notice, `${notice.title}：${notice.sub ?? ''}`, false, task.tabId);
-      return finish(hooks, task, { outcome: 'failed', title: '保存视频失败', detail: notice.sub ?? '' });
+      return finish(hooks, task, { outcome: 'failed', title: t('保存视频失败'), detail: notice.sub ?? '' });
     }
     const count = await enqueueOffline(payload, task.label, 'video');
     await hooks.afterQueue();
     const notice = offlineQueuedNotice(count);
-    notice.sub = `${notice.sub} 视频只暂存信息，打开桌面端后自动登记。`;
+    notice.sub = tf('{0} 视频只暂存信息，打开桌面端后自动登记。', notice.sub);
     await hooks.announce(notice, `${notice.title}：${notice.sub ?? ''}`, false, task.tabId);
     return finish(hooks, task, {
       outcome: 'queued',
-      title: '已先暂存到离线队列',
-      detail: `共 ${count} 条待同步，桌面端恢复后会自动登记视频。`,
+      title: t('已先暂存到离线队列'),
+      detail: tf('共 {0} 条待同步，桌面端恢复后会自动登记视频。', count),
     });
   }
 
@@ -518,33 +519,33 @@ async function runVideoTask(task: VideoSaveTask, hooks: SaveTaskHooks): Promise<
   if (!token) {
     const notice = unpairedNotice();
     await hooks.announce(notice, `${notice.title}：${notice.sub ?? ''}`, false, task.tabId);
-    return finish(hooks, task, { outcome: 'failed', title: '保存视频失败', detail: notice.sub ?? '' });
+    return finish(hooks, task, { outcome: 'failed', title: t('保存视频失败'), detail: notice.sub ?? '' });
   }
 
-  progress(hooks, task, '正在发送到 Fullfold…', '视频会出现在剪藏栏，可随时下载或播放。', 0.9);
+  progress(hooks, task, t('正在发送到 Fullfold…'), t('视频会出现在剪藏栏，可随时下载或播放。'), 0.9);
   const result = await sendVideoCapture(probe.port, token, payload);
   if (!result.ok) {
     if (result.code === 'network_error' || result.code === 'not_running') {
       const count = await enqueueOffline(payload, task.label, 'video');
       await hooks.afterQueue();
       const notice = offlineQueuedNotice(count);
-      notice.sub = `${notice.sub} 视频只暂存信息，打开桌面端后自动登记。`;
+      notice.sub = tf('{0} 视频只暂存信息，打开桌面端后自动登记。', notice.sub);
       await hooks.announce(notice, `${notice.title}：${notice.sub ?? ''}`, false, task.tabId);
       return finish(hooks, task, {
         outcome: 'queued',
-        title: '连接中断，已先暂存到离线队列',
-        detail: `共 ${count} 条待同步，桌面端恢复后会自动登记视频。`,
+        title: t('连接中断，已先暂存到离线队列'),
+        detail: tf('共 {0} 条待同步，桌面端恢复后会自动登记视频。', count),
       });
     }
     if (result.code === 'unauthorized') {
       await clearToken(edition);
       const notice = unpairedNotice();
       await hooks.announce(notice, `${notice.title}：${notice.sub ?? ''}`, false, task.tabId);
-      return finish(hooks, task, { outcome: 'failed', title: '保存视频失败', detail: notice.sub ?? '' });
+      return finish(hooks, task, { outcome: 'failed', title: t('保存视频失败'), detail: notice.sub ?? '' });
     }
     const reason = describeFailure(result.message).message;
     await hooks.announce(captureFailureNotice(reason), reason, false, task.tabId);
-    return finish(hooks, task, { outcome: 'failed', title: '保存视频失败', detail: reason });
+    return finish(hooks, task, { outcome: 'failed', title: t('保存视频失败'), detail: reason });
   }
 
   let sessionNote = '';
@@ -552,19 +553,19 @@ async function runVideoTask(task: VideoSaveTask, hooks: SaveTaskHooks): Promise<
     const agreed = (await loadVideoCookieConsent()) || (await askVideoCookieConsent(task.tabId));
     if (agreed) {
       const transferred = await transferVideoSession(probe.port, token, payload.page_url, payload.platform);
-      if (transferred) sessionNote = '登录状态已一次性转交，可以下载了。';
+      if (transferred) sessionNote = t('登录状态已一次性转交，可以下载了。');
     } else {
-      sessionNote = '没有转交登录状态，部分视频可能下载失败。';
+      sessionNote = t('没有转交登录状态，部分视频可能下载失败。');
     }
   }
-  const detailText = sessionNote || '已登记到剪藏栏，可在桌面端下载或播放。';
+  const detailText = sessionNote || t('已登记到剪藏栏，可在桌面端下载或播放。');
   await hooks.announce(
-    captureSuccessNotice('已存视频', detailText),
-    `已登记视频 ${result.jobId}`,
+    captureSuccessNotice(t('已存视频'), detailText),
+    tf('已登记视频 {0}', result.jobId),
     true,
     task.tabId,
   );
-  return finish(hooks, task, { outcome: 'saved', title: '已存视频', detail: detailText });
+  return finish(hooks, task, { outcome: 'saved', title: t('已存视频'), detail: detailText });
 }
 
 /** 统一入口：按任务类型跑完整流程并返回结束消息（同时已通过 hooks.send 发送过）。 */
@@ -578,7 +579,7 @@ export async function runSaveTask(task: SaveTask, hooks: SaveTaskHooks): Promise
     await hooks.announce(captureFailureNotice(copy.message), copy.message, false, task.tabId);
     return finish(hooks, task, {
       outcome: 'failed',
-      title: task.kind === 'article' ? '没能提取这篇文章' : '保存失败',
+      title: task.kind === 'article' ? t('没能提取这篇文章') : t('保存失败'),
       detail: copy.message,
       suggestImages: copy.suggestImages,
     });

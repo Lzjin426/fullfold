@@ -178,7 +178,7 @@ impl AppView {
             };
         }
         if self.library.thumbs.failed(id, 1024) {
-            return PreviewAssetState::Missing("动图首帧缩略图生成失败".into());
+            return PreviewAssetState::Missing(crate::i18n::t("动图首帧缩略图生成失败").into());
         }
         PreviewAssetState::Loading
     }
@@ -223,14 +223,11 @@ impl AppView {
             return PreviewAssetState::Placeholder;
         };
         let Some(root) = self.quiet.root.clone() else {
-            return PreviewAssetState::Missing("外部仓库目录当前不可用".into());
+            return PreviewAssetState::Missing(crate::i18n::t("外部仓库目录当前不可用").into());
         };
         let abs = image.abs_path(&root);
         if !abs.is_file() {
-            return PreviewAssetState::Missing(format!(
-                "图片文件不存在：{}",
-                abs.display()
-            ));
+            return PreviewAssetState::Missing(crate::i18n::tf("图片文件不存在：{}", &[("0", format!("{}", abs.display()))]));
         }
         if !quiet_needs_static_thumb(&image.ext()) {
             let underlay = self.quiet.thumbs.get(&(abs.clone(), 512));
@@ -254,7 +251,7 @@ impl AppView {
         if self.quiet.thumbs.failed(&(abs.clone(), 512))
             && self.quiet.thumbs.failed(&key1024)
         {
-            return PreviewAssetState::Missing("这张 Quiet 图片暂时无法解码".into());
+            return PreviewAssetState::Missing(crate::i18n::t("这张 Quiet 图片暂时无法解码").into());
         }
         self.quiet.thumbs.request_pinned(&key1024, &self.bg);
         PreviewAssetState::Loading

@@ -97,7 +97,7 @@ impl AppView {
                 .pt(px(24.))
                 .text_size(px(13.))
                 .text_color(p.danger)
-                .child(format!("正文加载失败：{err}"))
+                .child(crate::i18n::tf("正文加载失败：{err}", &[("err", format!("{}", err))]))
                 .into_any_element()
         } else {
             div()
@@ -106,7 +106,7 @@ impl AppView {
                 .pt(px(24.))
                 .text_size(px(13.))
                 .text_color(p.text_tertiary)
-                .child("正在载入正文…")
+                .child(crate::i18n::t("正在载入正文…"))
                 .into_any_element()
         };
 
@@ -234,7 +234,7 @@ impl AppView {
                                                     div()
                                                         .text_size(px(12.))
                                                         .text_color(p.text_secondary)
-                                                        .child("复制"),
+                                                        .child(crate::i18n::t("复制")),
                                                 ),
                                         )
                                         .child(
@@ -274,7 +274,7 @@ impl AppView {
                                                     div()
                                                         .text_size(px(12.))
                                                         .text_color(p.text_secondary)
-                                                        .child("导出到 Quiet"),
+                                                        .child(crate::i18n::t("导出到 Quiet")),
                                                 ),
                                         ),
                                 )

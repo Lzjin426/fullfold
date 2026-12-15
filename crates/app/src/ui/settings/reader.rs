@@ -62,9 +62,9 @@ impl AppView {
             ));
         }
         for (label, val, id) in [
-            ("紧凑", 155u32, "set:rd:lh-155"),
-            ("舒适", 175u32, "set:rd:lh-175"),
-            ("宽松", 195u32, "set:rd:lh-195"),
+            (crate::i18n::t("紧凑"), 155u32, "set:rd:lh-155"),
+            (crate::i18n::t("舒适"), 175u32, "set:rd:lh-175"),
+            (crate::i18n::t("宽松"), 195u32, "set:rd:lh-195"),
         ] {
             let active = (lh as i32 - val as i32).abs() <= 10;
             let hover = self.hover_value(id);
@@ -95,9 +95,9 @@ impl AppView {
             ));
         }
         for (label, val, id) in [
-            ("窄", "narrow", "set:rd:w-narrow"),
-            ("适中", "medium", "set:rd:w-medium"),
-            ("宽", "wide", "set:rd:w-wide"),
+            (crate::i18n::t("窄"), "narrow", "set:rd:w-narrow"),
+            (crate::i18n::t("适中"), "medium", "set:rd:w-medium"),
+            (crate::i18n::t("宽"), "wide", "set:rd:w-wide"),
         ] {
             let active = rw == val;
             let hover = self.hover_value(id);
@@ -127,7 +127,7 @@ impl AppView {
             let key = format!("set:rd:font:{v}");
             let hover = self.hover_value(&key);
             font_seg = font_seg.child(
-                ghost_seg_option(&p, key.clone(), lbl, active, hover)
+                ghost_seg_option(&p, key.clone(), crate::i18n::t(lbl), active, hover)
                     .on_hover(cx.listener(move |this, h: &bool, _, cx| {
                         this.set_hover_target(&key, if *h { 1. } else { 0. });
                         cx.notify();
@@ -142,8 +142,8 @@ impl AppView {
         let indent_row = setting_row_clickable(
             &p,
             "set:rd:indent",
-            "首行缩进两字",
-            Some("仅影响阅读排版，复制不带空格".to_string()),
+            crate::i18n::t("首行缩进两字"),
+            Some(crate::i18n::t("仅影响阅读排版，复制不带空格").to_string()),
             toggle_switch(&p, self.settings.reader_indent),
             true,
         )
@@ -153,26 +153,26 @@ impl AppView {
         }));
 
         let typography = section(
-            "排版",
+            crate::i18n::t("排版"),
             &p,
             vec![
-                setting_row(&p, "正文字号", None, stepper, false),
-                setting_row(&p, "行距", None, lh_seg, false),
-                setting_row(&p, "版心宽度", None, rw_seg, false),
-                setting_row(&p, "正文字体", None, font_seg, false),
+                setting_row(&p, crate::i18n::t("正文字号"), None, stepper, false),
+                setting_row(&p, crate::i18n::t("行距"), None, lh_seg, false),
+                setting_row(&p, crate::i18n::t("版心宽度"), None, rw_seg, false),
+                setting_row(&p, crate::i18n::t("正文字体"), None, font_seg, false),
                 div().child(indent_row),
             ],
         );
 
         let preview = soft_surface(&p)
             .gap(px(8.))
-            .child(group_label("预览", &p))
+            .child(group_label(crate::i18n::t("预览"), &p))
             .child(
                 div()
                     .text_size(px(fs as f32))
                     .line_height(relative((lh as f32) / 100.0))
                     .text_color(p.text)
-                    .child("本地优先的知识剪藏，把散落的网页文章、划词批注与视觉灵感沉淀到可控的本地文件夹中，随时检索并离线重读。"),
+                    .child(crate::i18n::t("本地优先的知识剪藏，把散落的网页文章、划词批注与视觉灵感沉淀到可控的本地文件夹中，随时检索并离线重读。")),
             );
 
         v_flex().gap(px(22.)).child(typography).child(preview)

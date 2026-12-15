@@ -80,7 +80,7 @@ impl AppView {
                         div()
                             .text_size(px(11.5))
                             .text_color(amber)
-                            .child("Quiet 文档已失联（被删除或改名）"),
+                            .child(crate::i18n::t("Quiet 文档已失联（被删除或改名）")),
                     )
                     .child(
                         text_button(
@@ -92,7 +92,7 @@ impl AppView {
                         .h(px(22.))
                         .px(px(8.))
                         .cursor_pointer()
-                        .child("重新关联")
+                        .child(crate::i18n::t("重新关联"))
                         .on_hover(cx.listener(|this, h: &bool, _, cx| {
                             this.set_hover_target("rp:quiet-relink", if *h { 1. } else { 0. });
                             cx.notify();
@@ -113,7 +113,7 @@ impl AppView {
                         .h(px(22.))
                         .px(px(8.))
                         .cursor_pointer()
-                        .child("解除关联")
+                        .child(crate::i18n::t("解除关联"))
                         .on_hover(cx.listener(|this, h: &bool, _, cx| {
                             this.set_hover_target("rp:quiet-unlink", if *h { 1. } else { 0. });
                             cx.notify();
@@ -146,14 +146,14 @@ impl AppView {
                         div()
                             .text_size(px(11.5))
                             .text_color(amber)
-                            .child(format!("{pending} 条批注未能同步到 Quiet")),
+                            .child(crate::i18n::tf("{pending} 条批注未能同步到 Quiet", &[("pending", format!("{}", pending))])),
                     )
                     .child(
                         text_button(&p, "rp:quiet-retry", TextButtonKind::Secondary, retry_h)
                             .h(px(22.))
                             .px(px(8.))
                             .cursor_pointer()
-                            .child("重试")
+                            .child(crate::i18n::t("重试"))
                             .on_hover(cx.listener(|this, h: &bool, _, cx| {
                                 this.set_hover_target("rp:quiet-retry", if *h { 1. } else { 0. });
                                 cx.notify();
@@ -163,7 +163,7 @@ impl AppView {
                                     id: retry_id.clone(),
                                     enqueue: Vec::new(),
                                 });
-                                this.show_notice("正在重试推送批注…".into());
+                                this.show_notice(crate::i18n::t("正在重试推送批注…").into());
                                 cx.notify();
                             })),
                     )
@@ -177,7 +177,7 @@ impl AppView {
                         .h(px(22.))
                         .px(px(8.))
                         .cursor_pointer()
-                        .child("版本历史")
+                        .child(crate::i18n::t("版本历史"))
                         .on_hover(cx.listener(|this, h: &bool, _, cx| {
                             this.set_hover_target("rp:quiet-versions", if *h { 1. } else { 0. });
                             cx.notify();
@@ -209,7 +209,7 @@ impl AppView {
         let mut apply_btn = text_button(&p, "rp:quiet-apply", TextButtonKind::Primary, apply_h)
             .h(px(22.))
             .px(px(8.))
-            .child(if applying { "更新中…" } else { "更新到本文" });
+            .child(if applying { crate::i18n::t("更新中…") } else { crate::i18n::t("更新到本文") });
         if applying {
             apply_btn = apply_btn
                 .bg(p.hover)
@@ -230,7 +230,7 @@ impl AppView {
                     this.bg.send(Job::QuietApplyRemote {
                         id: apply_id.clone(),
                     });
-                    this.show_notice("正在把 Quiet 最新内容更新到本文…".into());
+                    this.show_notice(crate::i18n::t("正在把 Quiet 最新内容更新到本文…").into());
                     cx.notify();
                 }));
         }
@@ -247,7 +247,7 @@ impl AppView {
                     div()
                         .text_size(px(11.5))
                         .text_color(p.accent)
-                        .child("Quiet 中有新改动"),
+                        .child(crate::i18n::t("Quiet 中有新改动")),
                 )
                 .child(apply_btn)
                 .child(
@@ -260,7 +260,7 @@ impl AppView {
                     .h(px(22.))
                     .px(px(8.))
                     .cursor_pointer()
-                    .child("查看版本")
+                    .child(crate::i18n::t("查看版本"))
                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
                         this.set_hover_target(
                             "rp:quiet-remote-versions",
@@ -283,7 +283,7 @@ impl AppView {
                     .h(px(22.))
                     .px(px(8.))
                     .cursor_pointer()
-                    .child("忽略/稍后")
+                    .child(crate::i18n::t("忽略/稍后"))
                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
                         this.set_hover_target("rp:quiet-dismiss", if *h { 1. } else { 0. });
                         cx.notify();

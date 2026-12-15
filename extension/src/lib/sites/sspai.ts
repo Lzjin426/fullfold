@@ -1,3 +1,4 @@
+import { t } from '../i18n';
 /**
  * 少数派专项适配：`sspai.com/post/<id>` 文章页。
  *
@@ -20,7 +21,7 @@ export function isSspaiArticleUrl(url: string): boolean {
 
 const sspaiConfig: ArticleSiteConfig = {
   id: 'sspai',
-  siteLabel: '少数派',
+  siteLabel: t('少数派'),
   siteName: 'sspai.com',
   contentSelectors: ['.article__main__content', '.article-body'],
   titleSelectors: ['#article-title', 'h1.article__header__title'],

@@ -34,7 +34,7 @@ impl AppView {
                             let item = menu_item(
                                 key,
                                 IconName::Trash,
-                                "删除标签…",
+                                crate::i18n::t("删除标签…"),
                                 None,
                                 true,
                                 &p,
@@ -58,7 +58,7 @@ impl AppView {
                             let item = menu_item(
                                 key,
                                 IconName::Trash,
-                                "清空回收站…",
+                                crate::i18n::t("清空回收站…"),
                                 None,
                                 true,
                                 &p,
@@ -94,12 +94,12 @@ impl AppView {
                     menu_metrics::SECTION_H,
                 );
                 menu.block();
-                menu.push(menu_section("导入到图库", &p), menu_metrics::SECTION_H);
+                menu.push(menu_section(crate::i18n::t("导入到图库"), &p), menu_metrics::SECTION_H);
                 let key = "ctx:qg-inbox";
                 let mut inbox = menu_item(
                     key,
                     IconName::Inbox,
-                    "收件箱（默认）",
+                    crate::i18n::t("收件箱（默认）"),
                     None,
                     false,
                     &p,
@@ -165,18 +165,18 @@ impl AppView {
                                 .text_ellipsis()
                                 .text_size(px(metrics::TEXT_CAPTION))
                                 .text_color(p.text_tertiary)
-                                .child(format!("已选 {} 张", rels.len())),
+                                .child(crate::i18n::tf("已选 {} 张", &[("0", format!("{}", rels.len()))])),
                         ),
                     menu_metrics::SECTION_H,
                 );
                 menu.block();
-                menu.push(menu_section("批量导入到图库", &p), menu_metrics::SECTION_H);
+                menu.push(menu_section(crate::i18n::t("批量导入到图库"), &p), menu_metrics::SECTION_H);
                 let key = "ctx:qg-batch-inbox";
                 menu.push(
                     menu_item(
                         key,
                         IconName::Inbox,
-                        "收件箱（默认）",
+                        crate::i18n::t("收件箱（默认）"),
                         None,
                         false,
                         &p,
@@ -327,7 +327,7 @@ impl AppView {
                             .text_ellipsis()
                             .text_size(px(10.5))
                             .text_color(p.text_tertiary)
-                            .child("在 Quiet 的「设置 → 连接 Agent」里安装连接组件后即可导入"),
+                            .child(crate::i18n::t("在 Quiet 的「设置 → 连接 Agent」里安装连接组件后即可导入")),
                         26.0,
                     );
                 }
@@ -339,7 +339,7 @@ impl AppView {
                     menu.block();
                     let scan_id = id.clone();
                     let key = "ctx:quiet-repo:scan";
-                    let scan = menu_item(key, IconName::RefreshCw, "重新扫描", None, false, &p, self.hover_value(key), cx)
+                    let scan = menu_item(key, IconName::RefreshCw, crate::i18n::t("重新扫描"), None, false, &p, self.hover_value(key), cx)
                         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                             this.navigation.context_menu = None;
                             if !matches!(&this.navigation.nav, NavSel::QuietRepo(active) if active == &scan_id) {
@@ -348,23 +348,23 @@ impl AppView {
                             if this.quiet.loaded_repo.as_deref() != Some(scan_id.as_str()) || !this.quiet.pending {
                                 this.request_quiet_repo_scan(&scan_id);
                             }
-                            this.show_notice("正在刷新外部仓库…".into());
+                            this.show_notice(crate::i18n::t("正在刷新外部仓库…").into());
                             cx.notify();
                         }));
                     menu.push(scan, menu_metrics::ROW_H);
                     let key = "ctx:quiet-repo:reveal";
-                    let reveal = menu_item(key, IconName::FolderOpen, crate::platform::caps().reveal_in_file_manager_label, None, false, &p, self.hover_value(key), cx)
+                    let reveal = menu_item(key, IconName::FolderOpen, crate::i18n::t(crate::platform::caps().reveal_in_file_manager_label), None, false, &p, self.hover_value(key), cx)
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.navigation.context_menu = None;
                             if crate::platform::shell::reveal_in_file_manager(std::path::Path::new(&path)).is_err() {
-                                this.show_notice("无法在文件管理器中显示仓库".into());
+                                this.show_notice(crate::i18n::t("无法在文件管理器中显示仓库").into());
                             }
                             cx.notify();
                         }));
                     menu.push(reveal, menu_metrics::ROW_H);
                     menu.block();
                     let key = "ctx:quiet-repo:remove";
-                    let mut remove_item = menu_item(key, IconName::Trash, "移除外部仓库", None, true, &p, self.hover_value(key), cx)
+                    let mut remove_item = menu_item(key, IconName::Trash, crate::i18n::t("移除外部仓库"), None, true, &p, self.hover_value(key), cx)
                         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                             this.navigation.context_menu = None;
                             this.remove_quiet_repo(&id, window, cx);

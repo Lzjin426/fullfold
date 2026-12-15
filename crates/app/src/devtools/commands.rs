@@ -327,6 +327,30 @@ pub(super) fn apply_command(
                     acted = true;
                 }
             }
+            // 小弹窗开关（`popup=filter|more|import|close`），供双语截屏切换浮层。
+            "popup" => match value.to_ascii_lowercase().as_str() {
+                "filter" | "filters" => {
+                    app.open_popup(crate::PopupKind::Filter, false);
+                    cx.notify();
+                    acted = true;
+                }
+                "more" | "share" | "reader_more" => {
+                    app.open_popup(crate::PopupKind::ReaderMore, false);
+                    cx.notify();
+                    acted = true;
+                }
+                "import" | "import_menu" => {
+                    app.open_popup(crate::PopupKind::ImportMenu, false);
+                    cx.notify();
+                    acted = true;
+                }
+                "close" | "none" | "off" => {
+                    app.close_popup();
+                    cx.notify();
+                    acted = true;
+                }
+                _ => {}
+            },
             // 打开或关闭设置页签（`seq=<n>;settings=general|reader|advanced|close`）。
             "settings" => {
                 if matches!(value.to_ascii_lowercase().as_str(), "close" | "0" | "false") {

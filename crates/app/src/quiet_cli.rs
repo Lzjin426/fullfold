@@ -139,7 +139,7 @@ pub fn create_folder_in(
 ) -> Result<String, String> {
     let clean = name.trim();
     if clean.is_empty() {
-        return Err("文件夹名不能为空".to_string());
+        return Err(crate::i18n::t("文件夹名不能为空").to_string());
     }
     let mut args: Vec<String> = Vec::new();
     if let Some(root) = library_root {
@@ -307,7 +307,7 @@ pub fn import_docxml(
         let stem = xml_path
             .file_stem()
             .and_then(|s| s.to_str())
-            .unwrap_or("未命名");
+            .unwrap_or(crate::i18n::t("未命名"));
         if target_in.is_empty() {
             stem.to_string()
         } else {
@@ -352,7 +352,7 @@ pub fn list_blocks(bin: &Path, doc: &str, library: Option<&Path>) -> Result<Vec<
     ]);
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
     let out = run_quiet(bin, &refs, None)?;
-    let v = parse_quiet_json(&out).ok_or_else(|| format!("解析 Quiet blocks 失败：{out}"))?;
+    let v = parse_quiet_json(&out).ok_or_else(|| crate::i18n::tf("解析 Quiet blocks 失败：{out}", &[("out", format!("{}", out))]))?;
     let mut blocks = Vec::new();
     if let Some(list) = v.get("blocks").and_then(|b| b.as_array()) {
         let mut root = String::new();
@@ -457,12 +457,12 @@ pub enum QuietErrorKind {
 #[cfg(not(target_family = "wasm"))]
 pub fn classify_error(error: &str) -> QuietErrorKind {
     let lower = error.to_ascii_lowercase();
-    if lower.contains("无法启动 quiet 连接组件")
-        || lower.contains("无法启动 quiet cli")
-        || lower.contains("未找到 quiet 连接组件")
+    if lower.contains(crate::i18n::t("无法启动 quiet 连接组件"))
+        || lower.contains(crate::i18n::t("无法启动 quiet cli"))
+        || lower.contains(crate::i18n::t("未找到 quiet 连接组件"))
     {
         QuietErrorKind::NotInstalled
-    } else if lower.contains("超时") {
+    } else if lower.contains(crate::i18n::t("超时")) {
         QuietErrorKind::Timeout
     } else if lower.contains("no document")
         || lower.contains("no such document")
@@ -501,7 +501,7 @@ pub fn info(bin: &Path, library: Option<&Path>, doc: &str) -> Result<QuietDocInf
     ]);
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
     let out = run_quiet(bin, &refs, None)?;
-    let v = parse_quiet_json(&out).ok_or_else(|| format!("解析 Quiet info 失败：{out}"))?;
+    let v = parse_quiet_json(&out).ok_or_else(|| crate::i18n::tf("解析 Quiet info 失败：{out}", &[("out", format!("{}", out))]))?;
     Ok(QuietDocInfo {
         rev: v
             .get("rev")
@@ -591,13 +591,13 @@ fn run_quiet_timeout(
     let captured = crate::platform::process::run_capture(bin, args, stdin_data, timeout).map_err(
         |err| match err {
             crate::platform::process::CaptureError::Spawn(e) => {
-                format!("无法启动 Quiet 连接组件（{}）：{e}", bin.display())
+                crate::i18n::tf("无法启动 Quiet 连接组件（{}）：{e}", &[("0", format!("{}", bin.display())), ("e", format!("{}", e))])
             }
             crate::platform::process::CaptureError::Timeout(t) => {
-                format!("Quiet 连接组件响应超时（{} 秒）", t.as_secs())
+                crate::i18n::tf("Quiet 连接组件响应超时（{} 秒）", &[("0", format!("{}", t.as_secs()))])
             }
             crate::platform::process::CaptureError::Wait(e) => {
-                format!("等待 Quiet 连接组件结束失败：{e}")
+                crate::i18n::tf("等待 Quiet 连接组件结束失败：{e}", &[("e", format!("{}", e))])
             }
         },
     )?;
@@ -606,13 +606,13 @@ fn run_quiet_timeout(
     if !captured.status.success() {
         // Quiet 的 `--json` 报错写在 stderr：优先抽人类可读的 message。
         if let Some(msg) = quiet_error_message(&stderr).or_else(|| quiet_error_message(&stdout)) {
-            return Err(format!("Quiet 连接组件报错：{msg}"));
+            return Err(crate::i18n::tf("Quiet 连接组件报错：{msg}", &[("msg", format!("{}", msg))]));
         }
         let detail = if !stderr.is_empty() { stderr } else { stdout };
-        return Err(format!("Quiet 连接组件执行失败：{detail}"));
+        return Err(crate::i18n::tf("Quiet 连接组件执行失败：{detail}", &[("detail", format!("{}", detail))]));
     }
     if let Some(e) = captured.stdin_write_error {
-        return Err(format!("向 Quiet 连接组件发送内容失败：{e}"));
+        return Err(crate::i18n::tf("向 Quiet 连接组件发送内容失败：{e}", &[("e", format!("{}", e))]));
     }
     Ok(stdout)
 }

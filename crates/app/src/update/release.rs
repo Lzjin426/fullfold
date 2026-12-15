@@ -262,13 +262,13 @@ pub struct Release {
 /// 解析 GitHub `releases/latest` JSON（只取更新需要的字段）。
 pub fn parse_release(json: &str) -> Result<Release, String> {
     let v: serde_json::Value =
-        serde_json::from_str(json).map_err(|e| format!("更新信息解析失败：{e}"))?;
+        serde_json::from_str(json).map_err(|e| crate::i18n::tf("更新信息解析失败：{e}", &[("e", format!("{}", e))]))?;
     let tag = v
         .get("tag_name")
         .and_then(|x| x.as_str())
         .map(str::trim)
         .filter(|t| !t.is_empty())
-        .ok_or_else(|| "更新信息缺少 tag_name".to_string())?
+        .ok_or_else(|| crate::i18n::t("更新信息缺少 tag_name").to_string())?
         .to_string();
     let notes = v
         .get("body")

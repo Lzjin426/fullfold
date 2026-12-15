@@ -45,8 +45,8 @@ impl AppView {
         settings::save(&self.settings);
         self.notify_important(
             "extension-update",
-            "浏览器插件有新版本",
-            format!("{summary} 低于内置 v{bundled}，点击「插件设置」查看升级步骤。"),
+            crate::i18n::t("浏览器插件有新版本"),
+            crate::i18n::tf("{summary} 低于内置 v{bundled}，点击「插件设置」查看升级步骤。", &[("summary", format!("{}", summary)), ("bundled", format!("{}", bundled))]),
             false,
             Some(ui::notifications::NoticeAction::OpenExtension),
         );
@@ -95,7 +95,7 @@ impl AppView {
         let title = title.into();
         let body = crate::error_copy::humanize(&body.into());
         // 凡提及「日志」的失败提示，动作换成可直接定位问题的日志文件夹。
-        let action = if body.contains("日志") || title.contains("日志") {
+        let action = if body.contains(crate::i18n::t("日志")) || title.contains(crate::i18n::t("日志")) {
             ui::notifications::NoticeAction::OpenLogFolder
         } else {
             ui::notifications::NoticeAction::RetryRescan
@@ -116,7 +116,7 @@ impl AppView {
             return;
         };
         self.apply_undo_action(action, cx);
-        self.notices.resolve_undo("已恢复", now);
+        self.notices.resolve_undo(crate::i18n::t("已恢复"), now);
         cx.notify();
     }
 
@@ -130,7 +130,7 @@ impl AppView {
             UndoAction::Status { entries } => entries.len(),
         };
         self.apply_undo_action(action, cx);
-        self.show_notice(format!("已恢复 {count} 项"));
+        self.show_notice(crate::i18n::tf("已恢复 {count} 项", &[("count", format!("{}", count))]));
         cx.notify();
         true
     }
@@ -244,8 +244,8 @@ impl AppView {
         }
         self.notices.push_card(
             "import-progress",
-            "正在导入素材",
-            "正在取消导入，已导入的素材会保留…",
+            crate::i18n::t("正在导入素材"),
+            crate::i18n::t("正在取消导入，已导入的素材会保留…"),
             ui::notifications::Tone::Neutral,
             Some(ui::notifications::NoticeAction::CancelImport),
             Instant::now(),
@@ -255,7 +255,7 @@ impl AppView {
 
     pub fn import_from_clipboard(&mut self, folder: Option<FolderId>, cx: &mut Context<Self>) {
         let Some(item) = cx.read_from_clipboard() else {
-            self.show_notice("剪贴板是空的：复制一张图片或图片链接后再试".into());
+            self.show_notice(crate::i18n::t("剪贴板是空的：复制一张图片或图片链接后再试").into());
             return;
         };
         let stamp = Local::now().format("%Y%m%d-%H%M%S");
@@ -276,7 +276,7 @@ impl AppView {
                     };
                     sources.push(ImportSource::Bytes {
                         bytes: img.bytes().to_vec(),
-                        filename: format!("剪贴板_{stamp}{suffix}.{ext}"),
+                        filename: crate::i18n::tf("剪贴板_{stamp}{suffix}.{ext}", &[("stamp", format!("{}", stamp)), ("suffix", format!("{}", suffix)), ("ext", format!("{}", ext))]),
                     });
                 }
                 ClipboardEntry::ExternalPaths(paths) => {
@@ -297,10 +297,10 @@ impl AppView {
         match classify_clipboard_text(&text) {
             ClipboardText::ImageUrl(url) => self.download_pasted_image(url, folder, cx),
             ClipboardText::WebUrl(_) => {
-                self.show_notice("暂不支持直接粘贴文章链接，请用浏览器插件剪藏".into());
+                self.show_notice(crate::i18n::t("暂不支持直接粘贴文章链接，请用浏览器插件剪藏").into());
             }
             ClipboardText::Other => {
-                self.show_notice("剪贴板里没有可导入的图片或文件".into());
+                self.show_notice(crate::i18n::t("剪贴板里没有可导入的图片或文件").into());
             }
         }
     }
@@ -315,12 +315,12 @@ impl AppView {
         #[cfg(target_family = "wasm")]
         {
             let _ = (url, folder, cx);
-            self.show_notice("网页演示版不支持下载图片链接".into());
+            self.show_notice(crate::i18n::t("网页演示版不支持下载图片链接").into());
         }
         #[cfg(not(target_family = "wasm"))]
         {
             let filename = image_filename_from_url(&url);
-            self.show_notice("已识别图片链接，正在下载…".into());
+            self.show_notice(crate::i18n::t("已识别图片链接，正在下载…").into());
             cx.notify();
             let (tx, rx) = async_channel::bounded(1);
             std::thread::spawn(move || {
@@ -339,8 +339,8 @@ impl AppView {
                     }
                     Err(_) => this.notify_important(
                         "paste-image-failed",
-                        "没能下载这张图片",
-                        "链接可能需要登录或已经失效。可以打开网页后右键另存图片，再拖进 Fullfold。",
+                        crate::i18n::t("没能下载这张图片"),
+                        crate::i18n::t("链接可能需要登录或已经失效。可以打开网页后右键另存图片，再拖进 Fullfold。"),
                         true,
                         None,
                     ),
@@ -378,11 +378,11 @@ impl AppView {
     /// 粘贴链接秒存：后台探测元数据（需要已安装 yt-dlp），完成后落入剪藏栏。
     pub fn start_video_intake(&mut self, url: String, cx: &mut Context<Self>) {
         if self.lib.is_none() {
-            self.show_notice("先打开一个图库".into());
+            self.show_notice(crate::i18n::t("先打开一个图库").into());
             cx.notify();
             return;
         }
-        self.show_notice("已识别视频链接，正在解析元数据…".into());
+        self.show_notice(crate::i18n::t("已识别视频链接，正在解析元数据…").into());
         self.bg.send(Job::VideoProbeAndSave { url });
         cx.notify();
     }
@@ -434,7 +434,7 @@ impl AppView {
             // 记住这条待下载 `(item_id, video_id)`：装好组件后自动续下。
             self.video.pending_download = Some(key);
             self.show_notice(
-                "视频下载引擎未安装：先在 设置 → 高级 → 视频下载引擎 安装或从本地导入".into(),
+                crate::i18n::t("视频下载引擎未安装：先在 设置 → 高级 → 视频下载引擎 安装或从本地导入").into(),
             );
             self.open_settings(ui::settings_modal::SettingsTab::Advanced, cx);
             self.request_video_engines_status();
@@ -487,18 +487,11 @@ impl AppView {
             const MARGIN: u64 = 256 * 1024 * 1024;
             let needed = expected.map(|bytes| bytes.saturating_add(MARGIN));
             let required_text = match needed {
-                Some(bytes) => format!("预计需要 {} 以上", video_intake::bytes_label(bytes)),
-                None => format!(
-                    "视频大小未知，至少需预留 {}",
-                    video_intake::bytes_label(MARGIN * 2)
-                ),
+                Some(bytes) => crate::i18n::tf("预计需要 {} 以上", &[("0", format!("{}", video_intake::bytes_label(bytes)))]),
+                None => crate::i18n::tf("视频大小未知，至少需预留 {}", &[("0", format!("{}", video_intake::bytes_label(MARGIN * 2)))]),
             };
             if free < needed.unwrap_or(MARGIN * 2) {
-                self.show_notice(format!(
-                    "磁盘空间不足：当前可用 {}，{}。清理磁盘后重试。",
-                    video_intake::bytes_label(free),
-                    required_text
-                ));
+                self.show_notice(crate::i18n::tf("磁盘空间不足：当前可用 {}，{}。清理磁盘后重试。", &[("0", format!("{}", video_intake::bytes_label(free))), ("1", format!("{}", required_text))]));
                 cx.notify();
                 return;
             }
@@ -641,7 +634,7 @@ impl AppView {
         let auto_play = video_id.is_some();
         self.start_video_download_at(id.clone(), video_id, false, auto_play, cx);
         if self.video.downloads.contains_key(&(id, vid)) {
-            self.show_notice("视频组件已就绪，正在自动继续下载刚才的视频".into());
+            self.show_notice(crate::i18n::t("视频组件已就绪，正在自动继续下载刚才的视频").into());
         }
     }
 
@@ -703,12 +696,12 @@ impl AppView {
         self.video.install_error = None;
         let label = tool.label();
         cx.spawn(async move |this, cx| {
-            let picked = crate::pick::executable(&format!("选择本机已下载的 {label}")).await;
+            let picked = crate::pick::executable(&crate::i18n::tf("选择本机已下载的 {label}", &[("label", format!("{}", label))])).await;
             let _ = this.update(cx, |this, cx| {
                 this.video.importing = false;
                 if let Some(path) = picked {
                     this.bg.send(Job::VideoEngineImport { tool, path });
-                    this.show_notice(format!("正在导入 {label}…"));
+                    this.show_notice(crate::i18n::tf("正在导入 {label}…", &[("label", format!("{}", label))]));
                 }
                 cx.notify();
             });
@@ -733,7 +726,7 @@ impl AppView {
     /// 文本 / 空剪贴板只提示；不改窗口焦点、不前置。
     pub fn handle_global_capture(&mut self, cx: &mut Context<Self>) {
         if self.lib.is_none() {
-            self.show_notice("先打开一个图库".into());
+            self.show_notice(crate::i18n::t("先打开一个图库").into());
             cx.notify();
             return;
         }
@@ -742,7 +735,7 @@ impl AppView {
             return;
         }
         let Some(item) = cx.read_from_clipboard() else {
-            self.show_notice("剪贴板里没有图片".into());
+            self.show_notice(crate::i18n::t("剪贴板里没有图片").into());
             cx.notify();
             return;
         };
@@ -763,7 +756,7 @@ impl AppView {
                     };
                     sources.push(ImportSource::Bytes {
                         bytes: img.bytes().to_vec(),
-                        filename: format!("剪贴板_{stamp}{suffix}.{ext}"),
+                        filename: crate::i18n::tf("剪贴板_{stamp}{suffix}.{ext}", &[("stamp", format!("{}", stamp)), ("suffix", format!("{}", suffix)), ("ext", format!("{}", ext))]),
                     });
                 }
                 ClipboardEntry::ExternalPaths(paths) => {
@@ -773,7 +766,7 @@ impl AppView {
             }
         }
         if sources.is_empty() {
-            self.show_notice("剪贴板里没有图片".into());
+            self.show_notice(crate::i18n::t("剪贴板里没有图片").into());
             cx.notify();
             return;
         }

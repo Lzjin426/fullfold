@@ -91,11 +91,11 @@ pub fn result_path() -> Option<PathBuf> {
 
 /// 写入待办标记（覆盖旧值），供安装器拉起的新实例消费。
 pub fn write_pending(pending: &PendingUpdate) -> Result<(), String> {
-    let path = pending_path().ok_or_else(|| "无法定位设置目录，不能记录更新进度".to_string())?;
+    let path = pending_path().ok_or_else(|| crate::i18n::t("无法定位设置目录，不能记录更新进度").to_string())?;
     if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir).map_err(|e| format!("创建设置目录失败：{e}"))?;
+        fs::create_dir_all(dir).map_err(|e| crate::i18n::tf("创建设置目录失败：{e}", &[("e", format!("{}", e))]))?;
     }
-    fs::write(&path, pending.to_json()).map_err(|e| format!("写入更新标记失败：{e}"))
+    fs::write(&path, pending.to_json()).map_err(|e| crate::i18n::tf("写入更新标记失败：{e}", &[("e", format!("{}", e))]))
 }
 
 /// 清理待办标记与结果文件（成功消费、取消或失败兜底后调用）。
@@ -264,11 +264,11 @@ pub fn write_result_failure(exit_code: i32) -> Result<(), String> {
 }
 
 fn write_result(text: &str) -> Result<(), String> {
-    let path = result_path().ok_or_else(|| "无法定位设置目录，不能记录安装结果".to_string())?;
+    let path = result_path().ok_or_else(|| crate::i18n::t("无法定位设置目录，不能记录安装结果").to_string())?;
     if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir).map_err(|e| format!("创建设置目录失败：{e}"))?;
+        fs::create_dir_all(dir).map_err(|e| crate::i18n::tf("创建设置目录失败：{e}", &[("e", format!("{}", e))]))?;
     }
-    fs::write(&path, text).map_err(|e| format!("写入安装结果失败：{e}"))
+    fs::write(&path, text).map_err(|e| crate::i18n::tf("写入安装结果失败：{e}", &[("e", format!("{}", e))]))
 }
 
 /// 读取并清理待办标记；返回这次启动应展示的更新结果。
@@ -297,23 +297,23 @@ pub fn classify_pending(pending: PendingUpdate, result: Option<&str>) -> Pending
 /// 把结果文件里的失败信息翻译成用户能理解的原因。
 pub fn failure_message(result: Option<&str>) -> String {
     let Some(raw) = result.map(str::trim) else {
-        return "安装没有完成（可能被系统拦截、文件被占用或安装包已失效），可打开安装包位置手动完成更新".to_string();
+        return crate::i18n::t("安装没有完成（可能被系统拦截、文件被占用或安装包已失效），可打开安装包位置手动完成更新").to_string();
     };
     // 助手启动安装器失败时携带的原始系统错误必须透出，否则用户只能看到泛化文案。
     if let Some(detail) = raw.strip_prefix("failed spawn:") {
         let detail = detail.trim();
         if detail.is_empty() {
-            return "无法启动安装程序（可能被系统拦截），可打开安装包位置手动完成更新".to_string();
+            return crate::i18n::t("无法启动安装程序（可能被系统拦截），可打开安装包位置手动完成更新").to_string();
         }
-        return format!("无法启动安装程序：{detail}");
+        return crate::i18n::tf("无法启动安装程序：{detail}", &[("detail", format!("{}", detail))]);
     }
     let code = raw
         .strip_prefix("failed exit=")
         .and_then(|raw| raw.parse::<i32>().ok());
     match code {
-        Some(_) => "安装没有完成（可能被系统拦截或文件被占用），可打开安装包位置手动完成更新"
+        Some(_) => crate::i18n::t("安装没有完成（可能被系统拦截或文件被占用），可打开安装包位置手动完成更新")
             .to_string(),
-        None => "安装没有完成（可能被系统拦截、文件被占用或安装包已失效），可打开安装包位置手动完成更新"
+        None => crate::i18n::t("安装没有完成（可能被系统拦截、文件被占用或安装包已失效），可打开安装包位置手动完成更新")
             .to_string(),
     }
 }
@@ -338,12 +338,12 @@ pub fn plan_auto_install(installer: &Path, current_exe: &Path) -> AutoInstallPla
         .unwrap_or(false)
     {
         return AutoInstallPlan::Unsupported(
-            "新版本只提供便携压缩包，已下载；请打开安装包位置手动覆盖".to_string(),
+            crate::i18n::t("新版本只提供便携压缩包，已下载；请打开安装包位置手动覆盖").to_string(),
         );
     }
     if !windows_is_installed_copy(current_exe) {
         return AutoInstallPlan::Unsupported(
-            "当前运行位置不是安装版（可能是便携版），已下载安装包，请手动完成安装".to_string(),
+            crate::i18n::t("当前运行位置不是安装版（可能是便携版），已下载安装包，请手动完成安装").to_string(),
         );
     }
     AutoInstallPlan::WindowsInstaller
@@ -366,12 +366,12 @@ pub fn plan_auto_install(installer: &Path, current_exe: &Path) -> AutoInstallPla
         .unwrap_or(false)
     {
         return AutoInstallPlan::Unsupported(
-            "新版本安装包不是 .dmg，已下载；请打开安装包位置手动完成安装".to_string(),
+            crate::i18n::t("新版本安装包不是 .dmg，已下载；请打开安装包位置手动完成安装").to_string(),
         );
     }
     if app_bundle_from_exe(current_exe).is_none() {
         return AutoInstallPlan::Unsupported(
-            "当前运行位置不是 .app 安装包，已下载安装包，请手动完成安装".to_string(),
+            crate::i18n::t("当前运行位置不是 .app 安装包，已下载安装包，请手动完成安装").to_string(),
         );
     }
     AutoInstallPlan::MacDmg
@@ -379,7 +379,7 @@ pub fn plan_auto_install(installer: &Path, current_exe: &Path) -> AutoInstallPla
 
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
 pub fn plan_auto_install(_installer: &Path, _current_exe: &Path) -> AutoInstallPlan {
-    AutoInstallPlan::Unsupported("当前平台暂不支持静默安装，请打开安装包位置手动更新".to_string())
+    AutoInstallPlan::Unsupported(crate::i18n::t("当前平台暂不支持静默安装，请打开安装包位置手动更新").to_string())
 }
 
 // ---------- Windows：安装命令与更新助手 ----------
@@ -565,7 +565,7 @@ pub fn run_windows_helper(job: &HelperJob) -> i32 {
 /// 非 Windows 平台不会走到这里：`plan_auto_install` 只在 Windows 返回 `WindowsInstaller`。
 #[cfg(not(target_os = "windows"))]
 pub fn start_windows_install(_version: &str, _installer: &Path) -> Result<(), String> {
-    Err("当前平台不支持 Windows 安装器".to_string())
+    Err(crate::i18n::t("当前平台不支持 Windows 安装器").to_string())
 }
 
 /// 把当前可执行文件复制成临时目录里的更新助手并启动；返回后调用方应展示
@@ -573,17 +573,17 @@ pub fn start_windows_install(_version: &str, _installer: &Path) -> Result<(), St
 #[cfg(target_os = "windows")]
 pub fn start_windows_install(version: &str, installer: &Path) -> Result<(), String> {
     let current_exe =
-        std::env::current_exe().map_err(|e| format!("无法定位当前可执行文件：{e}"))?;
+        std::env::current_exe().map_err(|e| crate::i18n::tf("无法定位当前可执行文件：{e}", &[("e", format!("{}", e))]))?;
     let install_dir = current_exe
         .parent()
-        .ok_or_else(|| "无法定位当前安装目录".to_string())?
+        .ok_or_else(|| crate::i18n::t("无法定位当前安装目录").to_string())?
         .to_path_buf();
     let dir = update::download_dir();
-    fs::create_dir_all(&dir).map_err(|e| format!("准备更新目录失败：{e}"))?;
+    fs::create_dir_all(&dir).map_err(|e| crate::i18n::tf("准备更新目录失败：{e}", &[("e", format!("{}", e))]))?;
     cleanup_old_helpers(&dir);
     let helper = dir.join(format!("fullfold-update-helper-{}.exe", std::process::id()));
-    fs::copy(&current_exe, &helper).map_err(|e| format!("准备更新助手失败：{e}"))?;
-    let result = result_path().ok_or_else(|| "无法定位设置目录，不能记录安装结果".to_string())?;
+    fs::copy(&current_exe, &helper).map_err(|e| crate::i18n::tf("准备更新助手失败：{e}", &[("e", format!("{}", e))]))?;
+    let result = result_path().ok_or_else(|| crate::i18n::t("无法定位设置目录，不能记录安装结果").to_string())?;
     let _ = fs::remove_file(&result);
     let pending = PendingUpdate {
         version: version.to_string(),
@@ -604,7 +604,7 @@ pub fn start_windows_install(version: &str, installer: &Path) -> Result<(), Stri
         .spawn();
     if let Err(error) = spawned {
         clear_pending();
-        return Err(format!("启动更新助手失败：{error}"));
+        return Err(crate::i18n::tf("启动更新助手失败：{error}", &[("error", format!("{}", error))]));
     }
     Ok(())
 }

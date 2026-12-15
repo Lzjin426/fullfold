@@ -12,7 +12,7 @@ impl AppView {
         }
         self.sync_layout();
         self.save_preferences();
-        self.show_notice("已恢复默认分栏宽度".into());
+        self.show_notice(crate::i18n::t("已恢复默认分栏宽度").into());
         cx.notify();
     }
 

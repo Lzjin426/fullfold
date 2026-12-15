@@ -302,7 +302,7 @@ impl Backend for DemoBackend {
             failed: total,
         });
         Err(CoreError::Unsupported(
-            "网页演示版不支持导入本地文件".to_string(),
+            crate::i18n::t("网页演示版不支持导入本地文件").to_string(),
         ))
     }
 
@@ -489,7 +489,7 @@ impl Backend for DemoBackend {
     fn create_tag(&self, name: &str, scope: ScopeFilter) -> Result<String> {
         let normalized = name.trim_start_matches('#').trim().to_lowercase();
         if normalized.is_empty() {
-            return Err(CoreError::Unsupported("标签名不能为空".to_string()));
+            return Err(CoreError::Unsupported(crate::i18n::t("标签名不能为空").to_string()));
         }
         let mut data = self.data.lock().unwrap();
         let list = &mut data.extra_tags[scope_ix(scope)];
@@ -670,7 +670,7 @@ impl Backend for DemoBackend {
                     .find(|s| s.file == item.original_filename)
                     .map(|s| s.file)
             })
-            .ok_or_else(|| CoreError::Unsupported("演示条目没有缩略图".to_string()))?;
+            .ok_or_else(|| CoreError::Unsupported(crate::i18n::t("演示条目没有缩略图").to_string()))?;
         Ok(builtin_thumb(&format!("showcase/{file}")))
     }
 
@@ -691,7 +691,7 @@ impl Backend for DemoBackend {
             .iter()
             .find(|s| s.file == item.original_filename)
             .map(|s| s.file)
-            .ok_or_else(|| CoreError::Unsupported("演示条目没有原图".to_string()))?;
+            .ok_or_else(|| CoreError::Unsupported(crate::i18n::t("演示条目没有原图").to_string()))?;
         Ok(asset(&format!("showcase/{file}")))
     }
 

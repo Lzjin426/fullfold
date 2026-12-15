@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "Fullfold捕获",
+  "name": "__MSG_appName__",
   "version": "0.2.7",
-  "description": "把网页图片、整页文章与视频封面稳定存入本地 Fullfold：浏览器内直拉防盗链图片、X/微信/知乎专项提取、快捷键剪藏与离线队列。",
+  "description": "__MSG_appDesc__",
   "icons": {
     "16": "icons/16.png",
     "32": "icons/32.png",
@@ -30,7 +30,7 @@
   },
   "action": {
     "default_popup": "popup.html",
-    "default_title": "Fullfold捕获",
+    "default_title": "__MSG_actionTitle__",
     "default_icon": {
       "16": "icons/16.png",
       "32": "icons/32.png",
@@ -44,7 +44,8 @@
         "default": "Alt+Shift+S",
         "mac": "Alt+Shift+S"
       },
-      "description": "一键保存整页文章与快照到 Fullfold"
+      "description": "__MSG_cmdSaveArticle__"
     }
-  }
+  },
+  "default_locale": "zh_CN"
 }

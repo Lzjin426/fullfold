@@ -98,7 +98,7 @@ impl AppView {
                             .flex_shrink_0()
                             .text_size(px(10.5))
                             .text_color(p.text_tertiary)
-                            .child("默认"),
+                            .child(crate::i18n::t("默认")),
                     )
                 })
                 .when(!available, |d| {
@@ -107,7 +107,7 @@ impl AppView {
                             .flex_shrink_0()
                             .text_size(px(10.5))
                             .text_color(p.text_tertiary)
-                            .child("目录不可用"),
+                            .child(crate::i18n::t("目录不可用")),
                     )
                 })
                 .when(active, |d| d.child(icon_el(IconName::Check, 12., p.accent)));
@@ -183,14 +183,14 @@ impl AppView {
                                             .text_size(px(12.5))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(p.text)
-                                            .child("未找到 Quiet 连接组件"),
+                                            .child(crate::i18n::t("未找到 Quiet 连接组件")),
                                     )
                                     .child(
                                         div()
                                             .text_size(px(11.5))
                                             .line_height(relative(1.5))
                                             .text_color(p.text_tertiary)
-                                            .child(CLI_MISSING_HELP),
+                                            .child(cli_missing_help()),
                                     ),
                             ),
                     )
@@ -200,7 +200,7 @@ impl AppView {
                             .gap(px(8.))
                             .child({
                                 let pick_h = self.hover_value("qd:pick-bin");
-                                quiet_button(&p, "qd:pick-bin", "手动选择 quiet 程序", false, pick_h)
+                                quiet_button(&p, "qd:pick-bin", crate::i18n::t("手动选择 quiet 程序"), false, pick_h)
                                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
                                         this.set_hover_target("qd:pick-bin", if *h { 1. } else { 0. });
                                         cx.notify();
@@ -229,7 +229,7 @@ impl AppView {
                                     }))
                             })
                             .child(
-                                quiet_button(&p, "qd:retry", "重新检测", false, retry_h)
+                                quiet_button(&p, "qd:retry", crate::i18n::t("重新检测"), false, retry_h)
                                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
                                         this.set_hover_target("qd:retry", if *h { 1. } else { 0. });
                                         cx.notify();
@@ -246,7 +246,7 @@ impl AppView {
                                     })),
                             )
                             .child(
-                                quiet_button(&p, "qd:open-settings", "前往设置 → 连接", true, open_h)
+                                quiet_button(&p, "qd:open-settings", crate::i18n::t("前往设置 → 连接"), true, open_h)
                                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
                                         this.set_hover_target(
                                             "qd:open-settings",
@@ -273,7 +273,7 @@ impl AppView {
                 .text_size(px(11.))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(p.text_tertiary)
-                .child("目标位置"),
+                .child(crate::i18n::t("目标位置")),
         );
 
         // 库选择：一行下拉，按唯一路径键匹配并在同名库时展示简短路径尾段区分。
@@ -286,9 +286,9 @@ impl AppView {
         let selected_suffix = selected_meta.and_then(|l| short_library_suffix(&libraries, l));
         let lib_hover = self.hover_value("qd:lib-select");
         let lib_label = if loading_libs {
-            "正在连接 Quiet…".to_string()
+            crate::i18n::t("正在连接 Quiet…").to_string()
         } else if selected_lib.is_empty() {
-            "选择 Quiet 库".to_string()
+            crate::i18n::t("选择 Quiet 库").to_string()
         } else if let Some(tail) = selected_suffix {
             format!("{selected_lib} · {tail}")
         } else {
@@ -336,7 +336,7 @@ impl AppView {
                         .flex_shrink_0()
                         .text_size(px(11.))
                         .text_color(p.text_tertiary)
-                        .child("默认库"),
+                        .child(crate::i18n::t("默认库")),
                 )
             })
             .when(!loading_libs && !selected_available, |d| {
@@ -345,7 +345,7 @@ impl AppView {
                         .flex_shrink_0()
                         .text_size(px(11.))
                         .text_color(p.text_tertiary)
-                        .child("目录不可用"),
+                        .child(crate::i18n::t("目录不可用")),
                 )
             })
             .child(icon_el(IconName::ChevronDown, 12., p.text_tertiary))
@@ -387,7 +387,7 @@ impl AppView {
                         div()
                             .text_size(px(12.))
                             .text_color(p.text_tertiary)
-                            .child("正在连接 Quiet…"),
+                            .child(crate::i18n::t("正在连接 Quiet…")),
                     ),
             );
             return Some(section);
@@ -416,7 +416,7 @@ impl AppView {
         if exporting {
             let empty = search_text.trim().is_empty();
             let shown = if empty {
-                "筛选 Quiet 文件夹（支持关键词）…".to_string()
+                crate::i18n::t("筛选 Quiet 文件夹（支持关键词）…").to_string()
             } else {
                 search_text.clone()
             };
@@ -492,7 +492,7 @@ impl AppView {
                 p.text_secondary
             })
             .child(icon_el(IconName::FolderPlus, 13., p.text_secondary))
-            .child("新建子文件夹")
+            .child(crate::i18n::t("新建子文件夹"))
             .on_hover(cx.listener(|this, h: &bool, _, cx| {
                 this.set_hover_target("qd:new-folder", if *h { 1. } else { 0. });
                 cx.notify();
@@ -522,16 +522,13 @@ impl AppView {
         // 内联新建子文件夹：明确父目录上下文 + 确认 / 取消
         if let Some(nf_inp) = new_folder_inp {
             let parent_ctx = if selected_folder.is_empty() || selected_folder == selected_lib {
-                "在库根目录新建子文件夹".to_string()
+                crate::i18n::t("在库根目录新建子文件夹").to_string()
             } else {
-                format!(
-                    "在「{}」下新建子文件夹",
-                    relative_folder(&selected_lib, &selected_folder)
-                )
+                crate::i18n::tf("在「{}」下新建子文件夹", &[("0", format!("{}", relative_folder(&selected_lib, &selected_folder)))])
             };
             let confirm_h = self.hover_value("qd:nf-confirm");
             let cancel_h = self.hover_value("qd:nf-cancel");
-            let confirm_label = if creating { "创建中…" } else { "确认" };
+            let confirm_label = if creating { crate::i18n::t("创建中…") } else { crate::i18n::t("确认") };
             // 内联新建是次级流程：确认/取消保持中性按钮，主操作只留给底部「导出到 Quiet」。
             let mut confirm = quiet_button(&p, "qd:nf-confirm", confirm_label, false, confirm_h);
             if !creating && !exporting {
@@ -574,7 +571,7 @@ impl AppView {
                             .child(div().flex_1().min_w(px(0.)).child(Input::new(&nf_inp).small()))
                             .child(confirm.h(px(28.)).px(px(11.)))
                             .child(
-                                quiet_button(&p, "qd:nf-cancel", "取消", false, cancel_h)
+                                quiet_button(&p, "qd:nf-cancel", crate::i18n::t("取消"), false, cancel_h)
                                     .h(px(28.))
                                     .px(px(11.))
                                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
@@ -622,7 +619,7 @@ impl AppView {
                     div()
                         .text_size(px(12.))
                         .text_color(p.text_tertiary)
-                        .child("正在读取 Quiet 文件夹…"),
+                        .child(crate::i18n::t("正在读取 Quiet 文件夹…")),
                 );
             #[cfg(feature = "devtools")]
             let loading = loading.child(crate::devtools::rect_probe(
@@ -647,10 +644,10 @@ impl AppView {
                     div()
                         .text_size(px(11.5))
                         .text_color(p.text_tertiary)
-                        .child("未找到匹配的文件夹"),
+                        .child(crate::i18n::t("未找到匹配的文件夹")),
                 )
                 .child(
-                    quiet_button(&p, "qd:empty-clear", "清空筛选", false, empty_clear_h)
+                    quiet_button(&p, "qd:empty-clear", crate::i18n::t("清空筛选"), false, empty_clear_h)
                         .h(px(26.))
                         .px(px(10.))
                         .on_hover(cx.listener(|this, h: &bool, _, cx| {
@@ -690,7 +687,7 @@ impl AppView {
                     folder_row(
                         &p,
                         "qd:fld:root",
-                        &format!("{lib}（库根目录）"),
+                        &crate::i18n::tf("{lib}（库根目录）", &[("lib", format!("{}", lib))]),
                         8.0,
                         active,
                         h,

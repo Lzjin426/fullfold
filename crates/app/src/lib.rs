@@ -26,6 +26,8 @@ mod edition;
 mod extension_version;
 mod fake;
 mod hover_intent;
+#[doc(hidden)]
+pub mod i18n;
 mod hotkey;
 mod image_cache;
 mod inspector_pref;
@@ -302,7 +304,7 @@ fn demo_update_state() -> Option<update::State> {
         "failed" => Some(update::State::InstallFailed {
             version: "0.0.4".to_string(),
             path: PathBuf::from("C:/Users/alice/AppData/Local/Temp/fullfold-updates/Fullfold-v0.0.4-windows-x64-setup.exe"),
-            message: "安装程序返回错误（代码 5），可能被系统拦截或文件被占用".to_string(),
+            message: crate::i18n::t("安装程序返回错误（代码 5），可能被系统拦截或文件被占用").to_string(),
         }),
         _ => None,
     }

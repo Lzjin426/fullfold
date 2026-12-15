@@ -159,7 +159,7 @@ impl AppView {
                         .text_size(px(12.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(p.text)
-                        .child(format!("划词标注（{}）", item.highlights.len())),
+                        .child(crate::i18n::tf("划词标注（{}）", &[("0", format!("{}", item.highlights.len()))])),
                 )
                 .child(
                     div()
@@ -173,7 +173,7 @@ impl AppView {
                         .cursor_pointer()
                         .text_size(px(11.))
                         .text_color(p.text_secondary)
-                        .child("复制全部")
+                        .child(crate::i18n::t("复制全部"))
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                             this.copy_all_highlights_md(cx);
                         })),
@@ -195,7 +195,7 @@ impl AppView {
                     .px(px(8.))
                     .text_size(px(12.))
                     .text_color(p.text_tertiary)
-                    .child("在左侧正文中拖动选中任意文字，松手即可选择颜色高亮并添加批注。"),
+                    .child(crate::i18n::t("在左侧正文中拖动选中任意文字，松手即可选择颜色高亮并添加批注。")),
             );
         } else {
             for hl in &item.highlights {
@@ -292,7 +292,7 @@ impl AppView {
                                 .text_color(p.text_tertiary)
                                 .hover(|s| s.text_color(p.accent))
                                 .cursor_pointer()
-                                .child(if hl.note.is_empty() { "批注" } else { "改批注" })
+                                .child(if hl.note.is_empty() { crate::i18n::t("批注") } else { crate::i18n::t("改批注") })
                                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                                     this.start_edit_highlight_note(
                                         hl_id_edit.clone(),
@@ -309,7 +309,7 @@ impl AppView {
                                 .text_color(p.text_tertiary)
                                 .hover(|s| s.text_color(p.danger))
                                 .cursor_pointer()
-                                .child("删除")
+                                .child(crate::i18n::t("删除"))
                                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                     this.delete_highlight(&hl_id_del, cx);
                                 })),

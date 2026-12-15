@@ -22,7 +22,7 @@ impl AppView {
             .unwrap_or(false);
 
         let folder_label = if item.folders.is_empty() {
-            "未分类".to_string()
+            crate::i18n::t("未分类").to_string()
         } else {
             item.folders
                 .iter()
@@ -94,7 +94,7 @@ impl AppView {
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(p.text_secondary)
                     .child(if tags_expanded {
-                        "收起".to_string()
+                        crate::i18n::t("收起").to_string()
                     } else {
                         format!("+{hidden}")
                     })
@@ -190,7 +190,7 @@ impl AppView {
                         .p(px(8.))
                         .text_size(px(12.))
                         .text_color(p.text_tertiary)
-                        .child("暂无文件夹，可在左侧栏新建"),
+                        .child(crate::i18n::t("暂无文件夹，可在左侧栏新建")),
                 );
             } else {
                 for f in folders {
@@ -326,7 +326,7 @@ impl AppView {
                         .flex_shrink_0()
                         .text_size(px(12.))
                         .text_color(p.text_secondary)
-                        .child("字号"),
+                        .child(crate::i18n::t("字号")),
                 )
                 .child(
                     h_flex()
@@ -376,7 +376,7 @@ impl AppView {
                 let key = format!("rp:lh:{v}");
                 let hover = self.hover_value(&key);
                 seg = seg.child(
-                    ghost_seg_option(&p, key.clone(), lbl, active, hover)
+                    ghost_seg_option(&p, key.clone(), crate::i18n::t(lbl), active, hover)
                         .on_hover(cx.listener(move |this, h: &bool, _, cx| {
                             this.set_hover_target(&key, if *h { 1. } else { 0. });
                             cx.notify();
@@ -398,7 +398,7 @@ impl AppView {
                             .flex_shrink_0()
                             .text_size(px(12.))
                             .text_color(p.text_secondary)
-                            .child("行距"),
+                            .child(crate::i18n::t("行距")),
                     )
                     .child(seg),
             );
@@ -406,7 +406,7 @@ impl AppView {
 
         // 版宽（窄 / 中 / 宽）：极轻无槽文字轻选。
         {
-            let presets = [("narrow", "窄"), ("medium", "中"), ("wide", "宽")];
+            let presets = [("narrow", crate::i18n::t("窄")), ("medium", crate::i18n::t("中")), ("wide", crate::i18n::t("宽"))];
             let mut seg = ghost_seg();
             for (v, lbl) in presets.into_iter() {
                 let active = rw == v;
@@ -435,7 +435,7 @@ impl AppView {
                             .flex_shrink_0()
                             .text_size(px(12.))
                             .text_color(p.text_secondary)
-                            .child("版宽"),
+                            .child(crate::i18n::t("版宽")),
                     )
                     .child(seg),
             );
@@ -449,7 +449,7 @@ impl AppView {
                 let key = format!("rp:font:{v}");
                 let hover = self.hover_value(&key);
                 seg = seg.child(
-                    ghost_seg_option(&p, key.clone(), lbl, active, hover)
+                    ghost_seg_option(&p, key.clone(), crate::i18n::t(lbl), active, hover)
                         .on_hover(cx.listener(move |this, h: &bool, _, cx| {
                             this.set_hover_target(&key, if *h { 1. } else { 0. });
                             cx.notify();
@@ -469,7 +469,7 @@ impl AppView {
                             .flex_shrink_0()
                             .text_size(px(12.))
                             .text_color(p.text_secondary)
-                            .child("字体"),
+                            .child(crate::i18n::t("字体")),
                     )
                     .child(seg),
             );
@@ -489,7 +489,7 @@ impl AppView {
                     div()
                         .text_size(px(12.))
                         .text_color(p.text_secondary)
-                        .child("首行缩进"),
+                        .child(crate::i18n::t("首行缩进")),
                 )
                 .child(toggle_switch(&p, indent)),
         );

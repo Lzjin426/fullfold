@@ -1,3 +1,4 @@
+import { t } from '../i18n';
 /**
  * 掘金专项适配：`juejin.cn/post/<id>` 文章页。
  *
@@ -47,7 +48,7 @@ export function normalizeJuejinCodeBlock(pre: Element): void {
 
 const juejinConfig: ArticleSiteConfig = {
   id: 'juejin',
-  siteLabel: '掘金',
+  siteLabel: t('掘金'),
   siteName: 'juejin.cn',
   contentSelectors: ['.article-viewer', '.markdown-body'],
   titleSelectors: ['h1.article-title'],

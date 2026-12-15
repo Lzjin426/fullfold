@@ -1,3 +1,4 @@
+import { t, tf } from '../i18n';
 /**
  * 哔哩哔哩适配：专栏（column）、图文动态（opus）与视频页（video）。
  * 视频页从主世界 `__INITIAL_STATE__.videoData` 精准取标题、UP 主、简介与高清封面，
@@ -326,7 +327,7 @@ function renderVideoPage(
   };
   const markdown = [videoTag({ id: 'v1', poster }), desc].filter(Boolean).join('\n\n').trim();
   return {
-    title: title || '哔哩哔哩视频',
+    title: title || t('哔哩哔哩视频'),
     author,
     published_at: publishedAt,
     excerpt: desc.slice(0, 120) || null,
@@ -382,20 +383,20 @@ export function renderBiliArticle(
     kind === 'video'
       ? renderVideoPage(doc, url, mainWorld)
       : renderArticlePage(doc, url, kind, mainWorld);
-  if (!article) return { ok: false, error: '没有找到正文，请等待页面加载完成后再保存。' };
+  if (!article) return { ok: false, error: t('没有找到正文，请等待页面加载完成后再保存。') };
   // 快照失败只影响「网页快照」视图，纯净阅读与封面图照旧保存。
   try {
     attachSiteSnapshot(article, buildBiliSnapshotDocument(doc, url));
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
-    console.warn(`[fullfold] B 站快照生成失败，仅保留纯净阅读：${detail}`);
+    console.warn(tf('[fullfold] B 站快照生成失败，仅保留纯净阅读：{0}', detail));
   }
   return { ok: true, article };
 }
 
 export const bilibiliSiteAdapter: SiteAdapter = {
   id: 'bilibili',
-  siteLabel: '哔哩哔哩',
+  siteLabel: t('哔哩哔哩'),
   matchUrl: (url) => biliPageKind(url) !== null,
   // 专栏/动态/视频页都取主世界状态（发布时间戳、videoData）。
   needsMainWorldState: (url) => biliPageKind(url) !== null,
@@ -405,25 +406,25 @@ export const bilibiliSiteAdapter: SiteAdapter = {
     if (kind === 'video') {
       return {
         siteId: 'bilibili',
-        siteLabel: '哔哩哔哩',
+        siteLabel: t('哔哩哔哩'),
         pageKind: kind,
-        badgeText: '已识别：哔哩哔哩视频',
-        description: '保存视频封面、标题与简介，视频在桌面端按需下载。',
+        badgeText: t('已识别：哔哩哔哩视频'),
+        description: t('保存视频封面、标题与简介，视频在桌面端按需下载。'),
         preferredTab: 'article',
       };
     }
     return {
       siteId: 'bilibili',
-      siteLabel: '哔哩哔哩',
+      siteLabel: t('哔哩哔哩'),
       pageKind: kind,
-      badgeText: '已识别：哔哩哔哩专栏 / 动态',
-      description: '完整离线保存正文与高清配图，已屏蔽评论区与推荐。',
+      badgeText: t('已识别：哔哩哔哩专栏 / 动态'),
+      description: t('完整离线保存正文与高清配图，已屏蔽评论区与推荐。'),
       preferredTab: 'article',
     };
   },
   extractArticle: async (doc, _win, url, options): Promise<ArticleExtraction> => {
     const kind = biliPageKind(url);
-    if (!kind) return { ok: false, error: '不是可识别的哔哩哔哩页面。' };
+    if (!kind) return { ok: false, error: t('不是可识别的哔哩哔哩页面。') };
     return renderBiliArticle(doc, url, kind, options.mainWorld);
   },
   collectImages: async (doc, _win, url): Promise<SiteCollectedImages | null> => {
@@ -434,7 +435,7 @@ export const bilibiliSiteAdapter: SiteAdapter = {
     const images: CollectedPageImage[] = articleImages(doc, kind).map((imageUrl) => ({
       url: imageUrl,
       alt: doc.title,
-      caption: author ? `作者：${author}` : '',
+      caption: author ? tf('作者：{0}', author) : '',
       width: 0,
       height: 0,
       author: author ?? undefined,

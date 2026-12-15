@@ -85,7 +85,7 @@ pub(crate) fn fmt_stamp(ms: i64) -> String {
 
 /// 版本序号文案：1 = 最早一版；列表与查看页统一格式。
 pub(crate) fn version_label(number: usize) -> String {
-    format!("版本 #{number}")
+    crate::i18n::tf("版本 #{number}", &[("number", format!("{}", number))])
 }
 
 fn version_action_button(
@@ -126,7 +126,7 @@ impl AppView {
                     .find(|item| item.id == id)
                     .map(|item| item.title.clone())
             })
-            .unwrap_or_else(|| "Quiet 版本".to_string());
+            .unwrap_or_else(|| crate::i18n::t("Quiet 版本").to_string());
         self.quiet_integration.quiet_versions = Some(QuietVersionsDialog {
             id: id.clone(),
             title,
@@ -266,9 +266,9 @@ impl AppView {
 
         // ---- 顶栏 ----
         let subtitle = if selected.is_some() {
-            "版本快照 · 只读查看".to_string()
+            crate::i18n::t("版本快照 · 只读查看").to_string()
         } else {
-            "每次 Quiet 正文或批注变化都会存一份快照".to_string()
+            crate::i18n::t("每次 Quiet 正文或批注变化都会存一份快照").to_string()
         };
         let header = h_flex()
             .flex_shrink_0()
@@ -290,7 +290,7 @@ impl AppView {
                             .text_size(px(15.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(p.text)
-                            .child("Quiet 版本历史"),
+                            .child(crate::i18n::t("Quiet 版本历史")),
                     )
                     .child(
                         div()
@@ -308,7 +308,7 @@ impl AppView {
                     .items_center()
                     .child({
                         let hover = self.hover_value("qv:sync");
-                        version_action_button(&p, "qv:sync", "立即同步", false, hover)
+                        version_action_button(&p, "qv:sync", crate::i18n::t("立即同步"), false, hover)
                             .h(px(26.))
                             .px(px(10.))
                             .on_hover(cx.listener(|this, h: &bool, _, cx| {
@@ -330,7 +330,7 @@ impl AppView {
                                         manual: true,
                                         sync_gen,
                                     });
-                                    this.show_notice("正在与 Quiet 同步…".to_string());
+                                    this.show_notice(crate::i18n::t("正在与 Quiet 同步…").to_string());
                                     cx.notify();
                                 }
                             }))
@@ -409,7 +409,7 @@ impl AppView {
                     .text_size(px(12.))
                     .text_color(p.text_secondary)
                     .child(icon_el(IconName::ChevronLeft, 13., p.text_secondary))
-                    .child("返回版本列表")
+                    .child(crate::i18n::t("返回版本列表"))
                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
                         this.set_hover_target("qv:back", if *h { 1. } else { 0. });
                         cx.notify();
@@ -442,7 +442,7 @@ impl AppView {
             let restore_h = self.hover_value("qv:restore");
             let restore_file = file.clone();
             let mut actions = h_flex().gap(px(8.)).items_center().child(
-                version_action_button(&p, "qv:copy", "复制全文", false, copy_h)
+                version_action_button(&p, "qv:copy", crate::i18n::t("复制全文"), false, copy_h)
                     .h(px(26.))
                     .px(px(10.))
                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
@@ -460,7 +460,7 @@ impl AppView {
                             return;
                         }
                         cx.write_to_clipboard(ClipboardItem::new_string(view.content.clone()));
-                        this.show_notice("已复制版本全文".to_string());
+                        this.show_notice(crate::i18n::t("已复制版本全文").to_string());
                         cx.notify();
                     })),
             );
@@ -475,12 +475,12 @@ impl AppView {
                                 div()
                                     .text_size(px(11.5))
                                     .text_color(p.text_tertiary)
-                                    .child("正在恢复 Quiet 正文…"),
+                                    .child(crate::i18n::t("正在恢复 Quiet 正文…")),
                             ),
                     );
                 } else {
                     actions = actions.child(
-                        version_action_button(&p, "qv:restore", "用此版本恢复正文", false, restore_h)
+                        version_action_button(&p, "qv:restore", crate::i18n::t("用此版本恢复正文"), false, restore_h)
                             .h(px(26.))
                             .px(px(10.))
                             .on_hover(cx.listener(|this, h: &bool, _, cx| {
@@ -514,14 +514,14 @@ impl AppView {
                                 .text_size(px(11.5))
                                 .line_height(relative(1.5))
                                 .text_color(p.text_secondary)
-                                .child("将把 Quiet 里的正文整体替换为这个版本；Quiet 会保留当前内容的历史记录，可再从「版本历史」找回。"),
+                                .child(crate::i18n::t("将把 Quiet 里的正文整体替换为这个版本；Quiet 会保留当前内容的历史记录，可再从「版本历史」找回。")),
                         )
                         .child(
                             h_flex()
                                 .justify_end()
                                 .gap(px(8.))
                                 .child(
-                                    version_action_button(&p, "qv:restore-cancel", "取消", false, cancel_h)
+                                    version_action_button(&p, "qv:restore-cancel", crate::i18n::t("取消"), false, cancel_h)
                                         .h(px(26.))
                                         .px(px(10.))
                                         .on_hover(cx.listener(|this, h: &bool, _, cx| {
@@ -536,7 +536,7 @@ impl AppView {
                                         })),
                                 )
                                 .child(
-                                    version_action_button(&p, "qv:restore-confirm", "确认恢复", true, confirm_h)
+                                    version_action_button(&p, "qv:restore-confirm", crate::i18n::t("确认恢复"), true, confirm_h)
                                         .h(px(26.))
                                         .px(px(10.))
                                         .on_hover(cx.listener(|this, h: &bool, _, cx| {
@@ -581,7 +581,7 @@ impl AppView {
                         div()
                             .text_size(px(12.))
                             .text_color(p.text_tertiary)
-                            .child("正在读取快照…"),
+                            .child(crate::i18n::t("正在读取快照…")),
                     )
             } else if let Some(err) = view_error {
                 view_box.child(
@@ -617,7 +617,7 @@ impl AppView {
                         div()
                             .text_size(px(12.))
                             .text_color(p.text_tertiary)
-                            .child("正在读取版本列表…"),
+                            .child(crate::i18n::t("正在读取版本列表…")),
                     ),
             );
         } else if versions.is_empty() {
@@ -625,11 +625,11 @@ impl AppView {
                 v_flex()
                     .w_full().h(px(160.)).items_center().justify_center().gap(px(6.))
                     .child(icon_el(IconName::FileClock, 16., p.text_tertiary))
-                    .child(div().text_size(px(12.)).text_color(p.text_tertiary).child("还没有版本快照"))
+                    .child(div().text_size(px(12.)).text_color(p.text_tertiary).child(crate::i18n::t("还没有版本快照")))
                     .child(
                         div()
                             .text_size(px(11.)).text_color(p.text_tertiary)
-                            .child("点「立即同步」检查 Quiet 新改动；更新到本文前会自动备份旧正文"),
+                            .child(crate::i18n::t("点「立即同步」检查 Quiet 新改动；更新到本文前会自动备份旧正文")),
                     ),
             );
         } else {

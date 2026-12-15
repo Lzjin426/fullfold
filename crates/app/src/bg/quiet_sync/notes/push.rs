@@ -20,13 +20,13 @@ fn quiet_summary_markdown(comments: &[QuietPendingComment]) -> String {
             ));
         }
         if !note.is_empty() {
-            body.push_str(&format!("批注：{note}\n\n"));
+            body.push_str(&crate::i18n::tf("批注：{note}\n\n", &[("note", format!("{}", note))]));
         }
     }
     if body.is_empty() {
         return String::new();
     }
-    format!("**批注汇总**\n\n{body}---\n")
+    crate::i18n::tf("**批注汇总**\n\n{body}---\n", &[("body", format!("{}", body))])
 }
 
 pub(super) struct PushOutcome {
@@ -181,7 +181,7 @@ pub(super) fn push_pending_quiet_comments(
             ) {
                 Ok(()) => true,
                 Err(e) => {
-                    error = Some(format!("清理待推批注队列失败：{}", err(e)));
+                    error = Some(crate::i18n::tf("清理待推批注队列失败：{}", &[("0", format!("{}", err(e)))]));
                     false
                 }
             }
@@ -204,7 +204,7 @@ pub(super) fn push_pending_quiet_comments(
     ) {
         Ok(()) => true,
         Err(e) => {
-            errors.push(format!("暂存待推批注失败：{}", err(e)));
+            errors.push(crate::i18n::tf("暂存待推批注失败：{}", &[("0", format!("{}", err(e)))]));
             false
         }
     };
@@ -213,7 +213,7 @@ pub(super) fn push_pending_quiet_comments(
     let blocks = match quiet_cli::list_blocks(bin, &path, library) {
         Ok(blocks) => blocks,
         Err(e) => {
-            errors.push(format!("读取 Quiet 文档块失败：{e}"));
+            errors.push(crate::i18n::tf("读取 Quiet 文档块失败：{e}", &[("e", format!("{}", e))]));
             return PushOutcome {
                 pushed: 0,
                 remaining: queue.len(),
@@ -315,7 +315,7 @@ pub(super) fn push_pending_quiet_comments(
                         ) {
                             Ok(added) => added,
                             Err(e2) => {
-                                errors.push(format!("「{}」批注写入失败：{e2}", quote));
+                                errors.push(crate::i18n::tf("「{}」批注写入失败：{e2}", &[("0", format!("{}", quote)), ("e2", format!("{}", e2))]));
                                 fallback.push(comment);
                                 continue;
                             }
@@ -327,13 +327,13 @@ pub(super) fn push_pending_quiet_comments(
                         continue;
                     }
                     Err(e) => {
-                        errors.push(format!("「{}」批注写入失败：{e}", quote));
+                        errors.push(crate::i18n::tf("「{}」批注写入失败：{e}", &[("0", format!("{}", quote)), ("e", format!("{}", e))]));
                         remaining.push(comment);
                         continue;
                     }
                 };
                 if added.comment_id.trim().is_empty() {
-                    errors.push(format!("「{}」批注同步异常：Quiet 未返回批注 ID", quote));
+                    errors.push(crate::i18n::tf("「{}」批注同步异常：Quiet 未返回批注 ID", &[("0", format!("{}", quote))]));
                     remaining.push(comment);
                     continue;
                 }
@@ -362,7 +362,7 @@ pub(super) fn push_pending_quiet_comments(
                             }
                         }
                         Err(del_err) => {
-                            errors.push(format!("清理已删除批注失败：{del_err}"));
+                            errors.push(crate::i18n::tf("清理已删除批注失败：{del_err}", &[("del_err", format!("{}", del_err))]));
                             links.push((
                                 comment.highlight_id.clone(),
                                 QuietCommentSync {
@@ -396,7 +396,7 @@ pub(super) fn push_pending_quiet_comments(
             }
             QuietNoteOp::Update => {
                 if unsupported {
-                    errors.push("当前 Quiet 版本不支持修改批注，请升级 Quiet".to_string());
+                    errors.push(crate::i18n::t("当前 Quiet 版本不支持修改批注，请升级 Quiet").to_string());
                     remaining.push(comment);
                     continue;
                 }
@@ -415,14 +415,14 @@ pub(super) fn push_pending_quiet_comments(
                                 .unwrap_or_default();
                         }
                         Err(e) => {
-                            errors.push(format!("读取 Quiet 批注线程失败：{e}"));
+                            errors.push(crate::i18n::tf("读取 Quiet 批注线程失败：{e}", &[("e", format!("{}", e))]));
                             remaining.push(comment);
                             continue;
                         }
                     }
                 }
                 if reply_id.is_empty() {
-                    errors.push("Quiet 批注线程缺少首条回复，无法修改".to_string());
+                    errors.push(crate::i18n::t("Quiet 批注线程缺少首条回复，无法修改").to_string());
                     remaining.push(comment);
                     continue;
                 }
@@ -450,14 +450,14 @@ pub(super) fn push_pending_quiet_comments(
                         }
                     }
                     Err(e) => {
-                        errors.push(format!("修改 Quiet 批注失败：{e}"));
+                        errors.push(crate::i18n::tf("修改 Quiet 批注失败：{e}", &[("e", format!("{}", e))]));
                         remaining.push(comment);
                     }
                 }
             }
             QuietNoteOp::Delete => {
                 if unsupported {
-                    errors.push("当前 Quiet 版本不支持删除批注，请升级 Quiet".to_string());
+                    errors.push(crate::i18n::t("当前 Quiet 版本不支持删除批注，请升级 Quiet").to_string());
                     remaining.push(comment);
                     continue;
                 }
@@ -471,7 +471,7 @@ pub(super) fn push_pending_quiet_comments(
                         }
                     }
                     Err(e) => {
-                        errors.push(format!("删除 Quiet 批注失败：{e}"));
+                        errors.push(crate::i18n::tf("删除 Quiet 批注失败：{e}", &[("e", format!("{}", e))]));
                         remaining.push(comment);
                     }
                 }
@@ -509,7 +509,7 @@ pub(super) fn push_pending_quiet_comments(
                     }
                 }
                 Err(e) => {
-                    errors.push(format!("批注汇总写入失败：{e}"));
+                    errors.push(crate::i18n::tf("批注汇总写入失败：{e}", &[("e", format!("{}", e))]));
                     remaining.extend(fallback);
                 }
             }
@@ -529,7 +529,7 @@ pub(super) fn push_pending_quiet_comments(
     ) {
         Ok(()) => true,
         Err(e) => {
-            errors.push(format!("保存 Quiet 批注状态失败：{}", err(e)));
+            errors.push(crate::i18n::tf("保存 Quiet 批注状态失败：{}", &[("0", format!("{}", err(e)))]));
             persisted
         }
     };
@@ -555,7 +555,7 @@ pub(in crate::bg) fn quiet_push_notes(
     let Some(bin) = quiet_cli::find_quiet_bin() else {
         // CLI 不在：新批注也必须先落盘进待推队列，绝不因启动环境而丢。
         let pending = persist_enqueue(backend, id, &enqueue).unwrap_or(enqueue.len());
-        return (None, 0, pending, Some("未找到 Quiet 连接组件".into()));
+        return (None, 0, pending, Some(crate::i18n::t("未找到 Quiet 连接组件").into()));
     };
     quiet_push_notes_with_bin(backend, &bin, id, enqueue)
 }
@@ -593,7 +593,7 @@ pub fn quiet_push_notes_with_bin(
     enqueue: Vec<QuietPendingComment>,
 ) -> (Option<Item>, usize, usize, Option<String>) {
     let Ok(item) = backend.item(id) else {
-        return (None, 0, enqueue.len(), Some("条目读取失败".into()));
+        return (None, 0, enqueue.len(), Some(crate::i18n::t("条目读取失败").into()));
     };
     let Some(doc) = item.quiet_doc.clone() else {
         return (Some(item), 0, 0, None);

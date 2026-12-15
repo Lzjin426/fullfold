@@ -44,7 +44,7 @@ impl AppView {
         if matches!(field, EditField::Note) {
             let ta = cx.new(|cx| {
                 TextareaState::new(window, cx)
-                    .placeholder("输入多行备注…")
+                    .placeholder(crate::i18n::t("输入多行备注…"))
                     .auto_grow(3, 8)
             });
             ta.update(cx, |state, cx| {
@@ -220,9 +220,9 @@ impl AppView {
     ) {
         self.navigation.context_menu = None;
         let placeholder = if parent.is_some() {
-            "输入子文件夹名称…"
+            crate::i18n::t("输入子文件夹名称…")
         } else {
-            "输入文件夹名称…"
+            crate::i18n::t("输入文件夹名称…")
         };
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
         let fh = input.read(cx).focus_handle(cx);
@@ -271,7 +271,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         self.navigation.context_menu = None;
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("输入新名称…"));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(crate::i18n::t("输入新名称…")));
         input.update(cx, |state, cx| {
             state.set_value(old_name.clone(), window, cx);
         });
@@ -338,7 +338,7 @@ impl AppView {
     pub fn open_new_tag_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.navigation.context_menu = None;
         let input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("输入标签名（无需 #）…")
+            InputState::new(window, cx).placeholder(crate::i18n::t("输入标签名（无需 #）…"))
         });
         let fh = input.read(cx).focus_handle(cx);
         fh.focus(window, cx);
@@ -538,7 +538,7 @@ impl AppView {
                         name: text.clone(),
                         scope,
                     });
-                    self.show_notice(format!("已新建标签 #{text}"));
+                    self.show_notice(crate::i18n::tf("已新建标签 #{text}", &[("text", format!("{}", text))]));
                 }
             }
             DialogKind::ConfirmDeleteTag { name } => {
@@ -551,7 +551,7 @@ impl AppView {
                     name: name.clone(),
                     scope,
                 });
-                self.show_notice(format!("已删除标签 #{name}"));
+                self.show_notice(crate::i18n::tf("已删除标签 #{name}", &[("name", format!("{}", name))]));
             }
             DialogKind::RenameFolder { id, .. } => {
                 self.bg.send(Job::RenameFolder { id, name: text });
@@ -559,7 +559,7 @@ impl AppView {
             DialogKind::ConfirmDeleteFolder { id, name } => {
                 self.pending_deleted_folder = Some(id.clone());
                 self.bg.send(Job::DeleteFolder(id));
-                self.show_notice(format!("已删除文件夹「{name}」（图片保留在图库中）"));
+                self.show_notice(crate::i18n::tf("已删除文件夹「{name}」（图片保留在图库中）", &[("name", format!("{}", name))]));
             }
             DialogKind::ConfirmTrash { ids, .. } => {
                 self.trash_items(ids, cx);
@@ -589,7 +589,7 @@ impl AppView {
                 // 永久清空后，栈里针对回收站条目的撤销都会失效：一次性清掉。
                 self.undo_stack.clear();
                 self.bg.send(Job::EmptyTrash);
-                self.show_notice("已清空回收站".into());
+                self.show_notice(crate::i18n::t("已清空回收站").into());
             }
             DialogKind::ConfirmPurge { ids, .. } => {
                 let n = ids.len();
@@ -597,7 +597,7 @@ impl AppView {
                 self.video.clear_pending_if_in(&ids);
                 self.undo_stack.clear();
                 self.bg.send(Job::Purge(ids));
-                self.show_notice(format!("已彻底删除 {n} 项素材"));
+                self.show_notice(crate::i18n::tf("已彻底删除 {n} 项素材", &[("n", format!("{}", n))]));
             }
         }
         self.close_dialog();
