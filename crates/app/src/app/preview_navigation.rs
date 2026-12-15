@@ -414,6 +414,7 @@ impl AppView {
         mode: PreviewMode,
         image: &fullfold_core::quiet_gallery::QuietImage,
     ) {
+        self.dismiss_transient_overlays();
         self.clear_quicklook_backdrop();
         let (w, h) = crate::quiet_preview_dims(image);
         let mut st = PreviewState {

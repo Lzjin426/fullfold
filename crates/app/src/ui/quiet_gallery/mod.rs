@@ -489,6 +489,15 @@ pub(crate) fn quiet_refresh_button(
         ))
         .on_hover(cx.listener(|this, h: &bool, _, cx| {
             this.set_hover_target("qg:refresh", if *h { 1. } else { 0. });
+            if *h {
+                this.tip_enter("toolbar", "qg:refresh");
+            } else {
+                this.tip_leave("toolbar", "qg:refresh");
+            }
+            cx.notify();
+        }))
+        .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| {
+            this.tip_press("toolbar", "qg:refresh");
             cx.notify();
         }))
         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {

@@ -194,10 +194,18 @@ impl AppView {
                     self.devtools_hub.rects.sidebar_add_btn.clone(),
                 ));
             }
-            let import_hover = self.hover_value("side:import");
             let import_btn = import_btn
                 .on_hover(cx.listener(|this, h: &bool, _, cx| {
                     this.set_hover_target("side:import", if *h { 1. } else { 0. });
+                    if *h {
+                        this.tip_enter("sidebar", "side:import");
+                    } else {
+                        this.tip_leave("sidebar", "side:import");
+                    }
+                    cx.notify();
+                }))
+                .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                    this.tip_press("sidebar", "side:import");
                     cx.notify();
                 }))
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -207,10 +215,44 @@ impl AppView {
                         this.open_popup(PopupKind::ImportMenu, true);
                     }
                     cx.notify();
+                }));
+            let import_btn = with_icon_tip(
+                import_btn,
+                &p,
+                self.active_tip(),
+                "side:import",
+                TipPlacement::BelowLeft,
+                crate::i18n::t("导入素材"),
+                None,
+            );
+            let collapse_shortcut = crate::ui::shortcuts::current_combo_label("\\");
+            let collapse_btn = self.capsule_icon_btn("side:collapse", IconName::PanelLeft, false)
+                .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                    this.set_hover_target("side:collapse", if *h { 1. } else { 0. });
+                    if *h {
+                        this.tip_enter("sidebar", "side:collapse");
+                    } else {
+                        this.tip_leave("sidebar", "side:collapse");
+                    }
+                    cx.notify();
                 }))
-                .when(import_hover > 0.001, |d| {
-                    d.child(icon_hover_tip(&p, crate::i18n::t("导入素材"), None))
-                });
+                .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                    this.tip_press("sidebar", "side:collapse");
+                    cx.notify();
+                }))
+                .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                    this.set_sidebar_collapsed(true);
+                    cx.notify();
+                }));
+            let collapse_btn = with_icon_tip(
+                collapse_btn,
+                &p,
+                self.active_tip(),
+                "side:collapse",
+                TipPlacement::BelowLeft,
+                crate::i18n::t("收起侧栏"),
+                Some(&collapse_shortcut),
+            );
 
             let header_pill = h_flex()
                 .h(px(28.))
@@ -224,24 +266,7 @@ impl AppView {
                 .items_center()
                 .shadow(pill_shadow(p.is_dark))
                 .child(import_btn)
-                .child(
-                    self.capsule_icon_btn("side:collapse", IconName::PanelLeft, false)
-                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                            this.set_hover_target("side:collapse", if *h { 1. } else { 0. });
-                            cx.notify();
-                        }))
-                        .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
-                            this.set_sidebar_collapsed(true);
-                            cx.notify();
-                        }))
-                        .when(self.hover_value("side:collapse") > 0.001, |d| {
-                            d.child(icon_hover_tip(
-                                &p,
-                                crate::i18n::t("收起侧栏"),
-                                Some(&crate::ui::shortcuts::current_combo_label("\\")),
-                            ))
-                        }),
-                );
+                .child(collapse_btn);
 
             let mut header = h_flex()
                 .h(px(52.))
@@ -426,7 +451,7 @@ impl AppView {
                     MouseButton::Right,
                     cx.listener(|this, ev: &MouseDownEvent, _, cx| {
                         cx.stop_propagation();
-                        this.navigation.context_menu = Some(ContextMenu {
+                        this.show_context_menu(ContextMenu {
                             kind: ContextMenuKind::TrashNav,
                             pos: ev.position,
                         });
@@ -540,19 +565,31 @@ impl AppView {
                                             "nav:library",
                                             if *h { 1. } else { 0. },
                                         );
+                                        if *h {
+                                            this.tip_enter("sidebar", "nav:library");
+                                        } else {
+                                            this.tip_leave("sidebar", "nav:library");
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                                        this.tip_press("sidebar", "nav:library");
                                         cx.notify();
                                     }))
                                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                         this.open_welcome(true);
                                         cx.notify();
                                     }))
-                                    .when(hover > 0.001, |d| {
-                                        d.child(icon_hover_tip_at(
+                                    .map(|btn| {
+                                        with_icon_tip(
+                                            btn,
                                             &p,
+                                            self.active_tip(),
+                                            key,
+                                            TipPlacement::AboveLeft,
                                             crate::i18n::t("切换或新建储存库"),
                                             None,
-                                            TipPlacement::AboveLeft,
-                                        ))
+                                        )
                                     }),
                             ),
                     )
@@ -580,6 +617,11 @@ impl AppView {
                                     ))
                                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
                                         this.set_hover_target("nav:theme", if *h { 1. } else { 0. });
+                                        if *h {
+                                            this.tip_enter("sidebar", "nav:theme");
+                                        } else {
+                                            this.tip_leave("sidebar", "nav:theme");
+                                        }
                                         cx.notify();
                                     }))
                                     // macOS 把「激活非前台窗口」的首次点击标记为聚焦点击
@@ -588,16 +630,21 @@ impl AppView {
                                     .on_mouse_down(
                                         MouseButton::Left,
                                         cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                                            this.tip_press("sidebar", "nav:theme");
                                             this.cycle_theme(cx);
+                                            cx.notify();
                                         }),
                                     )
-                                    .when(theme_hover > 0.001, |d| {
-                                        d.child(icon_hover_tip_at(
+                                    .map(|btn| {
+                                        with_icon_tip(
+                                            btn,
                                             &p,
+                                            self.active_tip(),
+                                            theme_key,
+                                            TipPlacement::AboveRight,
                                             crate::i18n::t("切换主题"),
                                             None,
-                                            TipPlacement::AboveRight,
-                                        ))
+                                        )
                                     }),
                             )
                             .child(
@@ -622,6 +669,15 @@ impl AppView {
                                             "nav:settings",
                                             if *h { 1. } else { 0. },
                                         );
+                                        if *h {
+                                            this.tip_enter("sidebar", "nav:settings");
+                                        } else {
+                                            this.tip_leave("sidebar", "nav:settings");
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                                        this.tip_press("sidebar", "nav:settings");
                                         cx.notify();
                                     }))
                                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -630,13 +686,16 @@ impl AppView {
                                             cx,
                                         );
                                     }))
-                                    .when(settings_hover > 0.001, |d| {
-                                        d.child(icon_hover_tip_at(
+                                    .map(|btn| {
+                                        with_icon_tip(
+                                            btn,
                                             &p,
+                                            self.active_tip(),
+                                            settings_key,
+                                            TipPlacement::AboveRight,
                                             crate::i18n::t("设置"),
                                             Some(&crate::ui::shortcuts::current_combo_label(",")),
-                                            TipPlacement::AboveRight,
-                                        ))
+                                        )
                                     }),
                             ),
                     ),

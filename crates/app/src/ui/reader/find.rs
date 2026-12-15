@@ -192,8 +192,6 @@ pub(crate) struct ReaderFind {
     pub(crate) run: FindRun,
     /// 输入框是否聚焦（决定主快捷键处理器是否让键）。
     pub(crate) focused: bool,
-    /// 当前悬停按钮的说明气泡文案。
-    pub(crate) tip: Option<&'static str>,
     /// 本次 Esc/Enter 是否属于输入法组字（action capture 阶段记标记，
     /// key_down 阶段只消费标记）：与弹窗输入框同一套已验证做法。
     pub(crate) ime_key_consumed: std::rc::Rc<std::cell::Cell<bool>>,
@@ -297,7 +295,7 @@ impl AppView {
                 ..Default::default()
             };
         }
-        self.close_popup();
+        self.dismiss_transient_overlays();
         self.focus_reader_find_input(false, window, cx);
         #[cfg(feature = "devtools")]
         {
@@ -320,6 +318,7 @@ impl AppView {
         if !had {
             return false;
         }
+        self.hover_intent.reset();
         self.sync_clip_highlights(cx);
         #[cfg(feature = "devtools")]
         {
@@ -440,7 +439,6 @@ impl AppView {
         &self,
         id: &'static str,
         icon: IconName,
-        tip: &'static str,
         delta: i32,
         enabled: bool,
         cx: &mut Context<Self>,
@@ -472,9 +470,15 @@ impl AppView {
                 .cursor_pointer()
                 .on_hover(cx.listener(move |this, h: &bool, _, cx| {
                     this.set_hover_target(id, if *h { 1. } else { 0. });
-                    if let Some(find) = this.clip_reader.as_mut().map(|clip| &mut clip.find) {
-                        find.tip = if *h { Some(tip) } else { None };
+                    if *h {
+                        this.tip_enter("reader-find", id);
+                    } else {
+                        this.tip_leave("reader-find", id);
                     }
+                    cx.notify();
+                }))
+                .on_mouse_down(MouseButton::Left, cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                    this.tip_press("reader-find", id);
                     cx.notify();
                 }))
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
@@ -497,7 +501,16 @@ impl AppView {
         }
         let input = clip.find.input.clone()?;
         let count_label = clip.find.run.count_label();
-        let tip = clip.find.tip;
+        let active_tip = self.active_tip();
+        let tip = if active_tip.is("rfind:prev") {
+            Some(crate::i18n::t("上一条（Shift+Enter）"))
+        } else if active_tip.is("rfind:next") {
+            Some(crate::i18n::t("下一条（Enter）"))
+        } else if active_tip.is("rfind:close") {
+            Some(crate::i18n::t("关闭（Esc）"))
+        } else {
+            None
+        };
         let total = clip.find.run.matches.len();
         let enabled = total > 0;
         let ime_consumed = clip.find.ime_key_consumed.clone();
@@ -519,22 +532,8 @@ impl AppView {
             self.chrome.inspector_spring.value.max(0.0),
         ));
 
-        let prev = self.find_nav_btn(
-            "rfind:prev",
-            IconName::ChevronUp,
-            crate::i18n::t("上一条（Shift+Enter）"),
-            -1,
-            enabled,
-            cx,
-        );
-        let next = self.find_nav_btn(
-            "rfind:next",
-            IconName::ChevronDown,
-            crate::i18n::t("下一条（Enter）"),
-            1,
-            enabled,
-            cx,
-        );
+        let prev = self.find_nav_btn("rfind:prev", IconName::ChevronUp, -1, enabled, cx);
+        let next = self.find_nav_btn("rfind:next", IconName::ChevronDown, 1, enabled, cx);
 
         let close_hover = self.hover_value("rfind:close");
         let close = div()
@@ -555,9 +554,15 @@ impl AppView {
             .child(icon_el(IconName::X, 14., p.text_secondary))
             .on_hover(cx.listener(|this, h: &bool, _, cx| {
                 this.set_hover_target("rfind:close", if *h { 1. } else { 0. });
-                if let Some(find) = this.clip_reader.as_mut().map(|clip| &mut clip.find) {
-                    find.tip = if *h { Some(crate::i18n::t("关闭（Esc）")) } else { None };
+                if *h {
+                    this.tip_enter("reader-find", "rfind:close");
+                } else {
+                    this.tip_leave("reader-find", "rfind:close");
                 }
+                cx.notify();
+            }))
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                this.tip_press("reader-find", "rfind:close");
                 cx.notify();
             }))
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {

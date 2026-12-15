@@ -29,8 +29,7 @@ pub(crate) struct ObsidianPicker {
 impl AppView {
     /// `+` 菜单 →「Obsidian 仓库」：打开选择器并后台发现本机库。
     pub fn open_obsidian_picker(&mut self, cx: &mut Context<Self>) {
-        self.close_popup();
-        self.navigation.context_menu = None;
+        self.dismiss_transient_overlays();
         self.quiet.repo_picker = None;
         self.quiet.obsidian_picker = Some(ObsidianPicker {
             loading: true,

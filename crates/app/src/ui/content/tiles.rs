@@ -2,6 +2,11 @@
 
 use super::*;
 
+/// 卡片尺寸角标是离散悬停层：只看当前真实悬停卡片，绝不随 hover 淡出浮点延迟残留。
+pub(crate) fn tile_size_badge_visible(hovered: bool, is_article: bool) -> bool {
+    hovered && !is_article
+}
+
 impl AppView {
     pub(super) fn tile(
         &mut self,
@@ -56,6 +61,8 @@ impl AppView {
             inner_border_radius(crate::palette::RADIUS_CARD, 1.0)
         };
         let is_article = item.kind == ItemKind::Article;
+        let badge_visible =
+            tile_size_badge_visible(self.collection.hovered_gallery_item == Some(ix), is_article);
         let article_meta = if is_article {
             self.article_meta_for(&id)
         } else {
@@ -173,7 +180,7 @@ impl AppView {
                         .child(icon_el(IconName::Check, metrics::ICON_INLINE, white())),
                 )
             })
-            .when(hover > 0.02 && !is_article, |d| {
+            .when(badge_visible, |d| {
                 d.child(
                     div()
                         .absolute()
@@ -183,7 +190,7 @@ impl AppView {
                         .px(px(6.))
                         .rounded(px(6.))
                         .bg(p.badge)
-                        .opacity(hover * 0.92)
+                        .opacity(hover.min(1.0) * 0.92)
                         .flex()
                         .items_center()
                         .child(
@@ -435,4 +442,16 @@ impl AppView {
     }
 
     // ---------- 窗口根层弹层（绝不被窄栏 overflow_hidden 裁切） ----------
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tile_size_badge_visible;
+
+    #[test]
+    fn tile_size_badge_only_shows_on_real_hover_for_media_tiles() {
+        assert!(tile_size_badge_visible(true, false));
+        assert!(!tile_size_badge_visible(false, false));
+        assert!(!tile_size_badge_visible(true, true));
+    }
 }

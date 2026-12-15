@@ -218,7 +218,7 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.navigation.context_menu = None;
+        self.dismiss_transient_overlays();
         let placeholder = if parent.is_some() {
             crate::i18n::t("输入子文件夹名称…")
         } else {
@@ -270,7 +270,7 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.navigation.context_menu = None;
+        self.dismiss_transient_overlays();
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(crate::i18n::t("输入新名称…")));
         input.update(cx, |state, cx| {
             state.set_value(old_name.clone(), window, cx);
@@ -319,7 +319,7 @@ impl AppView {
         name: String,
         cx: &mut Context<Self>,
     ) {
-        self.navigation.context_menu = None;
+        self.dismiss_transient_overlays();
         let mut anim = Spring::new(0.0);
         anim.set(1.0);
         self.modal.dialog = Some(DialogState {
@@ -336,7 +336,7 @@ impl AppView {
     }
 
     pub fn open_new_tag_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.navigation.context_menu = None;
+        self.dismiss_transient_overlays();
         let input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(crate::i18n::t("输入标签名（无需 #）…"))
         });
@@ -376,7 +376,7 @@ impl AppView {
     }
 
     pub fn open_confirm_delete_tag_dialog(&mut self, name: String, cx: &mut Context<Self>) {
-        self.navigation.context_menu = None;
+        self.dismiss_transient_overlays();
         let mut anim = Spring::new(0.0);
         anim.set(1.0);
         self.modal.dialog = Some(DialogState {
@@ -393,7 +393,7 @@ impl AppView {
     }
 
     pub fn open_confirm_empty_trash_dialog(&mut self, cx: &mut Context<Self>) {
-        self.navigation.context_menu = None;
+        self.dismiss_transient_overlays();
         // 当前视图就是回收站时，列表里每一条都是即将永久删除的条目，按真实类型汇总；
         // 其他入口（菜单）拿不到完整清单时退化为通用文案。
         let summary = if self.navigation.nav == NavSel::Trash {
@@ -423,7 +423,7 @@ impl AppView {
         }
         self.flush_editing(cx);
         let noted_highlights = self.selection_has_noted_highlights(&ids);
-        self.navigation.context_menu = None;
+        self.dismiss_transient_overlays();
         let mut anim = Spring::new(0.0);
         anim.set(1.0);
         self.modal.dialog = Some(DialogState {
@@ -447,7 +447,7 @@ impl AppView {
             return;
         }
         let summary = self.purge_summary_for(&ids);
-        self.navigation.context_menu = None;
+        self.dismiss_transient_overlays();
         let mut anim = Spring::new(0.0);
         anim.set(1.0);
         self.modal.dialog = Some(DialogState {

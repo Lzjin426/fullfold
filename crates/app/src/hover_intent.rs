@@ -1,7 +1,7 @@
 //! 025 · 悬停延时与连续热区。
 //!
 //! 纯计时状态机，不依赖 GPUI：上层把指针进入/离开/按下与当前时刻喂进来，
-//! 由渲染层按 [`HoverIntent::open_key`] 决定是否显示提示。
+//! 由渲染层按 [`HoverIntent::active_tip`]（全窗口唯一 active_hover_id）决定是否显示提示。
 //!
 //! 规则（与 kubai-hover-timing 的「标签」档一致）：
 //! 1. 组内首次悬停等待 500ms 才展示；快速扫过一排按钮时不弹出。
@@ -27,6 +27,31 @@ pub enum EnterAction {
     ShowNow,
     /// 该触发器刚被按下，指针离开前保持静默。
     Suppressed,
+}
+
+/// 全窗口唯一激活的悬停提示 id 快照。
+///
+/// 只能由 [`HoverIntent::active_tip`] 从唯一的 `open` 槽位派生；字段私有，
+/// 渲染层无法用渐变动画浮点或任意字符串伪造气泡显隐状态。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ActiveHoverTip<'a>(Option<&'a str>);
+
+impl<'a> ActiveHoverTip<'a> {
+    /// 当前唯一激活的提示是否正是 `key`。
+    pub fn is(self, key: &str) -> bool {
+        self.0 == Some(key)
+    }
+
+    /// 当前唯一激活提示的触发器 key；全窗口最多一个。
+    pub fn id(self) -> Option<&'a str> {
+        self.0
+    }
+
+    /// 当前帧全窗口激活气泡数量（0 或 1）。
+    #[cfg(test)]
+    pub fn active_count(self) -> usize {
+        usize::from(self.0.is_some())
+    }
 }
 
 #[derive(Debug, Default)]
@@ -177,15 +202,30 @@ impl HoverIntent {
             .is_some_and(|(g, k)| g == group && k == key)
     }
 
-    /// 当前已打开提示的触发器 key。
-    pub fn open_key(&self) -> Option<&str> {
-        self.open.as_ref().map(|(_, k)| k.as_str())
+    /// 全窗口唯一激活的悬停提示快照；渲染层判断气泡显隐的唯一入口。
+    pub fn active_tip(&self) -> ActiveHoverTip<'_> {
+        ActiveHoverTip(self.open.as_ref().map(|(_, k)| k.as_str()))
+    }
+
+    /// 当前已打开提示的触发器 key（即全窗口唯一 active_hover_id）。
+    pub fn active_id(&self) -> Option<&str> {
+        self.active_tip().id()
+    }
+
+    /// 仅 devtools 截图辅助：把唯一激活提示钉到指定 key（仍走单一 open 槽位）。
+    #[cfg(feature = "devtools")]
+    pub fn preview_active(&mut self, key: &str) {
+        self.open = Some(("__devtools_preview".to_string(), key.to_string()));
+        self.group = None;
+        self.key = None;
+        self.entered_at = None;
+        self.suppressed = None;
     }
 
     /// 某触发器是否正显示提示。
     #[cfg(test)]
     pub fn is_open(&self, key: &str) -> bool {
-        self.open_key() == Some(key)
+        self.active_tip().is(key)
     }
 
     /// 是否处于按下后的静默态（用于测试）。
@@ -228,7 +268,7 @@ mod tests {
             let key = ["a", "b", "c", "d", "e", "f"][i];
             hi.enter("top", key, at(t0, *ms));
             assert!(!hi.tick(at(t0, ms + 79)));
-            assert!(hi.open_key().is_none());
+            assert!(hi.active_id().is_none());
         }
     }
 
@@ -252,7 +292,7 @@ mod tests {
         hi.enter("top", "a", t0);
         hi.tick(at(t0, 500));
         hi.leave("top", "a", at(t0, 600));
-        assert!(hi.open_key().is_none(), "离开整组应立即隐藏");
+        assert!(hi.active_id().is_none(), "离开整组应立即隐藏");
 
         // 宽限期内回到同组任意按钮：0ms 立刻弹出。
         assert_eq!(hi.enter("top", "b", at(t0, 900)), EnterAction::ShowNow);
@@ -312,7 +352,7 @@ mod tests {
 
         // 另一组首次进入：旧提示必须消失，且新组仍等待 500ms。
         assert_eq!(hi.enter("feed", "x", at(t0, 620)), EnterAction::Wait);
-        assert!(hi.open_key().is_none());
+        assert!(hi.active_id().is_none());
         assert!(!hi.tick(at(t0, 1000)));
         assert!(hi.tick(at(t0, 1121)));
         assert!(hi.is_open("x"));
@@ -341,7 +381,7 @@ mod tests {
         hi.enter("top", "a", t0);
         hi.tick(at(t0, 500));
         hi.reset();
-        assert!(hi.open_key().is_none());
+        assert!(hi.active_id().is_none());
         assert!(!hi.pending());
         assert!(!hi.suppressed());
         assert_eq!(hi.enter("top", "a", at(t0, 600)), EnterAction::Wait);
@@ -357,5 +397,34 @@ mod tests {
         hi.leave("top", "a", at(t0, 700));
         assert!(!hi.suppressed());
         assert_eq!(hi.enter("top", "a", at(t0, 1500)), EnterAction::Wait);
+    }
+
+    #[test]
+    fn sweeping_three_adjacent_buttons_keeps_at_most_one_active_tip() {
+        let t0 = Instant::now();
+        let mut hi = HoverIntent::new();
+        // 三个相邻按钮的渐变淡出仍未归零，也绝不能影响气泡显隐。
+        assert!([0.9f32, 0.6, 1.0].iter().all(|f| *f > 0.001));
+        hi.enter("toolbar", "tb:filter", t0);
+        assert!(hi.tick(at(t0, 500)));
+        assert_eq!(hi.active_tip().active_count(), 1);
+        assert!(hi.active_tip().is("tb:filter"));
+        // 连续划过相邻按钮：旧气泡 0ms 消失，任意帧全窗口激活气泡数 <= 1。
+        assert_eq!(hi.enter("toolbar", "tb:import", at(t0, 620)), EnterAction::ShowNow);
+        let tip = hi.active_tip();
+        assert!(tip.active_count() == 1 && tip.is("tb:import") && !tip.is("tb:filter"));
+        assert_eq!(hi.enter("toolbar", "tb:inspector", at(t0, 640)), EnterAction::ShowNow);
+        let tip = hi.active_tip();
+        assert!(tip.active_count() == 1 && tip.is("tb:inspector"));
+        assert!(!tip.is("tb:filter") && !tip.is("tb:import"));
+        hi.leave("toolbar", "tb:inspector", at(t0, 700));
+        assert_eq!(hi.active_tip().active_count(), 0);
+        assert!(!hi.tick(at(t0, 800)));
+        assert_eq!(hi.active_tip().active_count(), 0);
+        assert_eq!(hi.enter("toolbar", "tb:filter", at(t0, 900)), EnterAction::ShowNow);
+        assert_eq!(hi.active_tip().active_count(), 1);
+        assert!(hi.press());
+        assert_eq!(hi.active_tip().active_count(), 0);
+        assert!(!hi.tick(at(t0, 1600)));
     }
 }

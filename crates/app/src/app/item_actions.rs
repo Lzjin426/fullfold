@@ -682,7 +682,7 @@ impl AppView {
             self.collection.anchor_ix = Some(ix);
             self.load_selection();
         }
-        self.navigation.context_menu = Some(ContextMenu {
+        self.show_context_menu(ContextMenu {
             kind: ContextMenuKind::Item(id),
             pos,
         });

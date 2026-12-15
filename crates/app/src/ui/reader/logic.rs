@@ -9,6 +9,14 @@ pub(super) fn now_unix_ms() -> i64 {
         .unwrap_or(0)
 }
 
+/// 阅读顶栏纯图标按钮的悬停提示 key（含专注阅读与所有工具按钮）。
+pub(crate) fn is_reader_top_tip_key(key: &str) -> bool {
+    matches!(
+        key,
+        "rp:focus" | "rp:find" | "rp:typo" | "rp:anno" | "rp:archive" | "rp:more" | "rp:inspector"
+    )
+}
+
 /// 阅读顶栏右侧实际渲染的图标按钮（从左到右）；tooltip 槽位据此动态倒序计算。
 /// 「纯净阅读 / 网页快照」是带文字的分段控件，不参与图标槽位；
 /// 「在浏览器打开原网页」已收进「更多」。页内查找只在纯净阅读时渲染。

@@ -88,15 +88,24 @@ impl AppView {
         label: &str,
         shortcut: Option<&str>,
     ) -> Stateful<Div> {
-        let hover = if enabled { self.hover_value(key) } else { 0.0 };
         let btn = self.pill_inner_btn(key, icon, active, enabled, dot);
-        if hover <= 0.001 {
-            btn
-        } else if matches!(key, "tb:back" | "tb:forward") {
-            btn.child(icon_hover_tip(&self.palette, label, shortcut))
-        } else {
-            btn.child(icon_hover_tip_right(&self.palette, label, shortcut))
+        if !enabled {
+            return btn;
         }
+        let placement = if matches!(key, "tb:back" | "tb:forward") {
+            TipPlacement::BelowLeft
+        } else {
+            TipPlacement::BelowRight
+        };
+        with_icon_tip(
+            btn,
+            &self.palette,
+            self.active_tip(),
+            key,
+            placement,
+            label,
+            shortcut,
+        )
     }
 
     /// 顶栏全局搜索入口（⌘K / Ctrl+K）：图标 + 搜索 + 键帽，一眼能看见。
@@ -154,20 +163,31 @@ impl AppView {
                 self.devtools_hub.rects.toolbar_search.clone(),
             ));
         }
-        btn.on_hover(cx.listener(|this, h: &bool, _, cx| {
+        let btn = btn.on_hover(cx.listener(|this, h: &bool, _, cx| {
             this.set_hover_target("tb:global-search", if *h { 1. } else { 0. });
+            if *h {
+                this.tip_enter("toolbar", "tb:global-search");
+            } else {
+                this.tip_leave("toolbar", "tb:global-search");
+            }
+            cx.notify();
+        }))
+        .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| {
+            this.tip_press("toolbar", "tb:global-search");
             cx.notify();
         }))
         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
             this.open_search_panel(window, cx);
-        }))
-        .when(hover > 0.001, |d| {
-            d.child(icon_hover_tip_right(
-                &p,
-                crate::i18n::t("搜索"),
-                Some(&combo),
-            ))
-        })
+        }));
+        with_icon_tip(
+            btn,
+            &p,
+            self.active_tip(),
+            key,
+            TipPlacement::BelowRight,
+            crate::i18n::t("搜索"),
+            Some(&combo),
+        )
     }
 
     pub fn render_toolbar(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -239,6 +259,15 @@ impl AppView {
                     self.pill_inner_btn_tipped("tb:back", IconName::ChevronLeft, false, back_on, false, crate::i18n::t("后退"), Some(&crate::ui::shortcuts::current_combo_label("[")))
                         .on_hover(cx.listener(|this, h: &bool, _, cx| {
                             this.set_hover_target("tb:back", if *h { 1. } else { 0. });
+                            if *h {
+                                this.tip_enter("toolbar", "tb:back");
+                            } else {
+                                this.tip_leave("toolbar", "tb:back");
+                            }
+                            cx.notify();
+                        }))
+                        .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                            this.tip_press("toolbar", "tb:back");
                             cx.notify();
                         }))
                         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
@@ -249,6 +278,15 @@ impl AppView {
                     self.pill_inner_btn_tipped("tb:forward", IconName::ChevronRight, false, fwd_on, false, crate::i18n::t("前进"), Some(&crate::ui::shortcuts::current_combo_label("]")))
                         .on_hover(cx.listener(|this, h: &bool, _, cx| {
                             this.set_hover_target("tb:forward", if *h { 1. } else { 0. });
+                            if *h {
+                                this.tip_enter("toolbar", "tb:forward");
+                            } else {
+                                this.tip_leave("toolbar", "tb:forward");
+                            }
+                            cx.notify();
+                        }))
+                        .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                            this.tip_press("toolbar", "tb:forward");
                             cx.notify();
                         }))
                         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
@@ -483,6 +521,15 @@ impl AppView {
             )
             .on_hover(cx.listener(|this, h: &bool, _, cx| {
                 this.set_hover_target("tb:filter", if *h { 1. } else { 0. });
+                if *h {
+                    this.tip_enter("toolbar", "tb:filter");
+                } else {
+                    this.tip_leave("toolbar", "tb:filter");
+                }
+                cx.notify();
+            }))
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                this.tip_press("toolbar", "tb:filter");
                 cx.notify();
             }))
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -509,6 +556,15 @@ impl AppView {
                 )
                 .on_hover(cx.listener(|this, h: &bool, _, cx| {
                     this.set_hover_target("tb:inspector", if *h { 1. } else { 0. });
+                    if *h {
+                        this.tip_enter("toolbar", "tb:inspector");
+                    } else {
+                        this.tip_leave("toolbar", "tb:inspector");
+                    }
+                    cx.notify();
+                }))
+                .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                    this.tip_press("toolbar", "tb:inspector");
                     cx.notify();
                 }))
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -518,11 +574,11 @@ impl AppView {
             if self.quiet_gallery_active() {
                 // Quiet 是只读源：只保留真正有效的刷新 + 信息栏开关；
                 // 筛选/搜索/导入都会抢焦点或改主图库，这里一律不出现。
-                let refresh_hover = self.hover_value("qg:refresh");
                 let refresh = with_icon_tip(
                     crate::ui::quiet_gallery_view::quiet_refresh_button(self, cx),
                     &p,
-                    refresh_hover,
+                    self.active_tip(),
+                    "qg:refresh",
                     TipPlacement::BelowRight,
                     crate::i18n::t("刷新外部仓库"),
                     None,
@@ -549,6 +605,15 @@ impl AppView {
                     )
                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
                         this.set_hover_target("tb:import", if *h { 1. } else { 0. });
+                        if *h {
+                            this.tip_enter("toolbar", "tb:import");
+                        } else {
+                            this.tip_leave("toolbar", "tb:import");
+                        }
+                        cx.notify();
+                    }))
+                    .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                        this.tip_press("toolbar", "tb:import");
                         cx.notify();
                     }))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {

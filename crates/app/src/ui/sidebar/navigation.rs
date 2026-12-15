@@ -180,7 +180,7 @@ impl AppView {
                             ))
                             .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                                 cx.stop_propagation();
-                                this.navigation.context_menu = Some(ContextMenu {
+                                this.show_context_menu(ContextMenu {
                                     kind: ContextMenuKind::QuietRepo {
                                         id: id_for_icon.clone(),
                                         name: crate::ui::overlay::FOLDER_COLOR_POPOVER_MARKER.to_string(),
@@ -241,7 +241,7 @@ impl AppView {
                         MouseButton::Right,
                         cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                             cx.stop_propagation();
-                            this.navigation.context_menu = Some(ContextMenu {
+                            this.show_context_menu(ContextMenu {
                                 kind: ContextMenuKind::QuietRepo {
                                     id: id_for_rclick.clone(),
                                     name: name_for_rclick.clone(),
@@ -333,10 +333,9 @@ impl AppView {
                             // 「+」不再直接新建：弹出菜单（新建文件夹 / 导入 Quiet 仓库…），
                             // 菜单在点击位置打开，与右键菜单同一套定位与关闭机制。
                             .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
-                                this.close_popup();
                                 this.quiet_bin_cache =
                                     Some(crate::quiet_cli::find_quiet_bin());
-                                this.navigation.context_menu = Some(ContextMenu {
+                                this.show_context_menu(ContextMenu {
                                     kind: ContextMenuKind::FolderAdd,
                                     pos: ev.position(),
                                 });
@@ -481,7 +480,7 @@ impl AppView {
                                     cx.stop_propagation();
                                     // 复用右键菜单槽位弹「只含色板」的浮层：
                                     // Esc / 点外关闭 / 单键不穿透全部继承既有机制。
-                                    this.navigation.context_menu = Some(
+                                    this.show_context_menu(
                                         crate::ui::overlay::folder_color_popover_menu(
                                             id_for_icon.clone(),
                                             ev.position,
@@ -584,7 +583,7 @@ impl AppView {
                         MouseButton::Right,
                         cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                             cx.stop_propagation();
-                            this.navigation.context_menu = Some(ContextMenu {
+                            this.show_context_menu(ContextMenu {
                                 kind: ContextMenuKind::Folder {
                                     id: id_for_rclick.clone(),
                                     name: name_for_rclick.clone(),
@@ -713,7 +712,7 @@ impl AppView {
                         MouseButton::Right,
                         cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                             cx.stop_propagation();
-                            this.navigation.context_menu = Some(ContextMenu {
+                            this.show_context_menu(ContextMenu {
                                 kind: ContextMenuKind::Tag(name_for_rclick.clone()),
                                 pos: ev.position,
                             });

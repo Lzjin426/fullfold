@@ -130,9 +130,17 @@ impl AppView {
             || self.window_controls.shortcuts_open
             || self.reader.is_some()
             || self.modal.overlay.is_some()
+            || self.modal.image_preview.is_some()
+            || self.navigation.popup.is_some()
+            || self.navigation.context_menu.is_some()
+            || self.quiet_integration.quiet_dialog.is_some()
+            || self.quiet_integration.quiet_versions.is_some()
+            || self.quiet.repo_picker.is_some()
+            || self.quiet.obsidian_picker.is_some()
         {
             return;
         }
+        self.dismiss_transient_overlays();
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(crate::i18n::t("搜索...")));
         crate::telemetry::increment("search_open");
         let sub = cx.subscribe_in(&input, window, {

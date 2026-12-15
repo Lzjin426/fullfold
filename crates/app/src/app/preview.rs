@@ -57,6 +57,7 @@ impl AppView {
         if self.collection.items.is_empty() {
             return;
         }
+        self.dismiss_transient_overlays();
         self.collection.space_hold_opened_at = None;
         let idx = ix.min(self.collection.items.len() - 1);
         let mut st = PreviewState {
@@ -138,6 +139,7 @@ impl AppView {
             anim: Tween::new(0.0),
             closing: false,
         };
+        self.dismiss_transient_overlays();
         st.anim
             .retarget(1.0, OVERLAY_IN_MS, Curve::EaseOut, Instant::now());
         self.modal.image_preview = Some(st);

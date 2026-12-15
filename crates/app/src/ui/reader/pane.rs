@@ -244,7 +244,7 @@ impl AppView {
                     if let Some(c) = &mut this.clip_reader {
                         c.typography_open = !c.typography_open;
                     }
-                    this.close_popup();
+                    this.dismiss_transient_overlays();
                     cx.notify();
                 })),
             );
@@ -278,7 +278,7 @@ impl AppView {
                     if let Some(c) = &mut this.clip_reader {
                         c.annotations_open = !c.annotations_open;
                     }
-                    this.close_popup();
+                    this.dismiss_transient_overlays();
                     cx.notify();
                 })),
             );
@@ -322,7 +322,7 @@ impl AppView {
                     if let Some(clip) = &mut this.clip_reader {
                         clip.archive_confirm_open = true;
                     }
-                    this.close_popup();
+                    this.dismiss_transient_overlays();
                     cx.notify();
                 }
             })),
@@ -418,33 +418,32 @@ impl AppView {
             typo_open,
             self.navigation.popup.is_some(),
         ) {
-            // 025：由 HoverIntent 决定何时显示。首次 500ms，相邻 0ms，离开 400ms 宽限。
-            if let Some(open_key) = self.hover_intent.open_key().map(str::to_string) {
-                if open_key == "rp:focus" {
-                    hover_tip = Some((focus_tip.clone(), 10.0, true));
-                } else {
-                    // 按当前实际渲染的右侧按钮倒序算槽位：单图剪藏没有排版/批注时不会错位。
-                    let tools: Vec<(&str, &String)> = visible_reader_tools(
-                        is_article,
-                        is_article && !snapshot_mode,
-                    )
-                        .into_iter()
-                        .map(|key| match key {
-                            "rp:find" => (key, &find_tip),
-                            "rp:typo" => (key, &typo_tip),
-                            "rp:anno" => (key, &anno_tip),
-                            "rp:archive" => (key, &archive_tip),
-                            "rp:inspector" => (key, &inspector_tip),
-                            _ => (key, &more_tip),
-                        })
-                        .collect();
-                    let last = tools.len().saturating_sub(1);
-                    if let Some((idx, (_, text))) =
-                        tools.iter().enumerate().find(|(_, (key, _))| *key == open_key)
-                    {
-                        let slot = last.saturating_sub(idx);
-                        hover_tip = Some(((*text).clone(), tip_base + slot as f32 * 34.0, false));
-                    }
+            // 025：由 HoverIntent 的唯一 active_hover_id 决定显示；绝不看 hover 浮点。
+            let active_tip = self.active_tip();
+            if active_tip.is("rp:focus") {
+                hover_tip = Some((focus_tip.clone(), 10.0, true));
+            } else if let Some(open_key) = active_tip.id().map(str::to_string) {
+                // 按当前实际渲染的右侧按钮倒序算槽位：单图剪藏没有排版/批注时不会错位。
+                let tools: Vec<(&str, &String)> = visible_reader_tools(
+                    is_article,
+                    is_article && !snapshot_mode,
+                )
+                    .into_iter()
+                    .map(|key| match key {
+                        "rp:find" => (key, &find_tip),
+                        "rp:typo" => (key, &typo_tip),
+                        "rp:anno" => (key, &anno_tip),
+                        "rp:archive" => (key, &archive_tip),
+                        "rp:inspector" => (key, &inspector_tip),
+                        _ => (key, &more_tip),
+                    })
+                    .collect();
+                let last = tools.len().saturating_sub(1);
+                if let Some((idx, (_, text))) =
+                    tools.iter().enumerate().find(|(_, (key, _))| *key == open_key)
+                {
+                    let slot = last.saturating_sub(idx);
+                    hover_tip = Some(((*text).clone(), tip_base + slot as f32 * 34.0, false));
                 }
             }
         }

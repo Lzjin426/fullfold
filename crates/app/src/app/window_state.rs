@@ -304,6 +304,8 @@ impl AppView {
     // ---------- 库与欢迎层 ----------
 
     pub fn open_welcome(&mut self, can_cancel: bool) {
+        // 欢迎页是模态层：先清悬停气泡并关闭同层菜单/弹层。
+        self.dismiss_transient_overlays();
         // 欢迎页/换库都要立刻释放内嵌快照子进程。
         self.snapshot_webview.destroy();
         if self.welcome.is_some() {

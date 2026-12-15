@@ -2,8 +2,13 @@
 //!
 //! 全软件所有轻量悬停说明（顶栏、侧栏顶/底、阅读器顶栏、底部浮岛、查找条）
 //! 都经本模块构造：几何锚定在这里收口，绘制统一提升到 GPUI 的 deferred 根层。
+//!
+//! 显隐只认 [`ActiveHoverTip`]（由 `HoverIntent` 的唯一 active_hover_id 派生），
+//! 绝不接受渐变动画浮点：同一时刻全窗口严格最多一个气泡。
+//! 提示气泡是纯展示层，不加 `.occlude()`，不吞鼠标事件、不阻断开/离事件。
 
 use super::widgets::popup_shadow;
+use crate::hover_intent::ActiveHoverTip;
 use crate::palette::Palette;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -48,24 +53,13 @@ pub(crate) fn hover_tip_layer(child: impl IntoElement) -> Deferred {
     deferred(child).with_priority(HOVER_TIP_PRIORITY)
 }
 
-/// 纯图标按钮的向下悬停提示气泡（图标按钮自身必须 `relative`）。
+/// 纯图标按钮的悬停提示气泡（图标按钮自身必须 `relative`）。
 /// 只做「是什么 + 快捷键」，不承载动作；`shortcut` 为平台化组合键文案。
 ///
 /// 气泡本体是 `deferred` 绘制：即便向下伸出顶栏带、落进横幅 / 搜索条 / 分段
 /// 胶囊区域，也永远画在它们之上，且不被父容器 `overflow_hidden` 裁切。
-pub(crate) fn icon_hover_tip(p: &Palette, label: &str, shortcut: Option<&str>) -> Deferred {
-    icon_hover_tip_at(p, label, shortcut, TipPlacement::BelowLeft)
-}
-
-pub(crate) fn icon_hover_tip_right(
-    p: &Palette,
-    label: &str,
-    shortcut: Option<&str>,
-) -> Deferred {
-    icon_hover_tip_at(p, label, shortcut, TipPlacement::BelowRight)
-}
-
-pub(crate) fn icon_hover_tip_at(
+/// 纯展示层绝不 `.occlude()`：鼠标事件必须穿透，避免吞掉源按钮的 leave。
+fn icon_hover_tip_at(
     p: &Palette,
     label: &str,
     shortcut: Option<&str>,
@@ -78,7 +72,6 @@ pub(crate) fn icon_hover_tip_at(
         .when(!anchor.above, |d| d.top(px(32.)))
         .when(anchor.right_aligned, |d| d.right(px(0.)))
         .when(!anchor.right_aligned, |d| d.left(px(-4.)))
-        .occlude()
         .flex()
         .items_center()
         .gap(px(6.))
@@ -104,19 +97,23 @@ pub(crate) fn icon_hover_tip_at(
     hover_tip_layer(tip)
 }
 
-/// 悬停中的图标按钮补一个提示气泡；未悬停原样返回。
+/// 仅当 `key` 是全窗口唯一激活悬停源时，给图标按钮补一个提示气泡。
+///
+/// 显隐状态只接受 [`ActiveHoverTip`]（来自 `HoverIntent`），任何 `hover: f32`
+/// 渐变动画都不再能参与气泡显隐。
 pub(crate) fn with_icon_tip(
     btn: Stateful<Div>,
     p: &Palette,
-    hover: f32,
+    active: ActiveHoverTip<'_>,
+    key: &str,
     placement: TipPlacement,
     label: &str,
     shortcut: Option<&str>,
 ) -> Stateful<Div> {
-    if hover <= 0.001 {
-        btn
-    } else {
+    if active.is(key) {
         btn.child(icon_hover_tip_at(p, label, shortcut, placement))
+    } else {
+        btn
     }
 }
 

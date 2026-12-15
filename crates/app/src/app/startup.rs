@@ -398,6 +398,8 @@ impl AppView {
             }
             // 图片查看器：拖拽/手势状态随失活全量清理，回来绝不粘手。
             if !window.is_window_active() {
+                // 窗口失活时收不到鼠标 leave：立刻清空唯一悬停气泡，避免残留。
+                this.hover_intent.reset();
                 this.cancel_viewer_interactions();
             }
             if crate::state::quiet_integration::QUIET_TWO_WAY_SYNC_ENABLED {

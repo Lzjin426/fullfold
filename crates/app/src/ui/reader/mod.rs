@@ -429,9 +429,9 @@ use logic::*;
 mod find;
 use find::*;
 pub(crate) use logic::{
-    image_caption, is_generic_image_alt, preferred_reader_image, resolve_reader_font,
-    should_hide_duplicate_title, strip_render_indent, CenteredImagePlugin, IndentMap,
-    CENTER_IMAGE_NAME, READER_FONT_PRESETS,
+    image_caption, is_generic_image_alt, is_reader_top_tip_key, preferred_reader_image,
+    resolve_reader_font, should_hide_duplicate_title, strip_render_indent, CenteredImagePlugin,
+    IndentMap, CENTER_IMAGE_NAME, READER_FONT_PRESETS,
 };
 
 /// 行内代码芯片的内边距/圆角/底色：沿用 palette 的 hover 底与 RADIUS_CHIP，

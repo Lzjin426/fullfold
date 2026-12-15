@@ -2,29 +2,6 @@
 
 use super::*;
 
-/// 底部浮岛按钮的向上悬停说明（浮岛自身 `occlude`，气泡锚在按钮上方并
-/// 提升到 deferred 根绘制层，不被中栏 `overflow_hidden` 或相邻层遮挡）。
-fn dock_hover_tip(p: &crate::palette::Palette, label: &str) -> Deferred {
-    hover_tip_layer(
-        div()
-            .absolute()
-            .bottom(px(32.))
-            .left(px(-6.))
-            .occlude()
-            .px(px(8.))
-            .py(px(4.))
-            .rounded(px(6.))
-            .bg(p.raised)
-            .border_1()
-            .border_color(p.border)
-            .shadow(pill_shadow(p.is_dark))
-            .whitespace_nowrap()
-            .text_size(px(11.))
-            .text_color(p.text_secondary)
-            .child(label.to_string()),
-    )
-}
-
 impl AppView {
     /// 底部浮岛：视图模式（瀑布流/行/列表）+ 密度缩放。图库与 Quiet 仓库视图共用。
     pub(crate) fn render_view_dock(&mut self, cx: &mut Context<Self>) -> Div {
@@ -86,6 +63,11 @@ impl AppView {
                     .child(icon_el(icon, metrics::ICON_TOOLBAR, fg))
                     .on_hover(cx.listener(move |this, h: &bool, _, cx| {
                         this.set_hover_target(key, if *h { 1. } else { 0. });
+                        if *h {
+                            this.tip_enter("view-dock", key);
+                        } else {
+                            this.tip_leave("view-dock", key);
+                        }
                         cx.notify();
                     }))
                     .when(cfg!(feature = "devtools"), |d| {
@@ -97,6 +79,10 @@ impl AppView {
                         }
                         d
                     })
+                    .on_mouse_down(MouseButton::Left, cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                        this.tip_press("view-dock", key);
+                        cx.notify();
+                    }))
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         if this.navigation.view_mode != mode {
                             this.navigation.view_mode = mode;
@@ -116,9 +102,15 @@ impl AppView {
                         }
                         cx.notify();
                     }));
-                if hover > 0.01 {
-                    btn = btn.child(dock_hover_tip(&p, label));
-                }
+                btn = with_icon_tip(
+                    btn,
+                    &p,
+                    self.active_tip(),
+                    key,
+                    TipPlacement::AboveLeft,
+                    label,
+                    None,
+                );
                 vp = vp.child(btn);
             }
 
@@ -127,116 +119,144 @@ impl AppView {
             let zoom_in_h = self.hover_value("fg:zoom:in");
             let can_zoom_out = self.navigation.tile_scale > 145.0 && self.navigation.view_mode != ViewMode::List;
             let can_zoom_in = self.navigation.tile_scale < 355.0 && self.navigation.view_mode != ViewMode::List;
+            let zoom_out = div()
+                .relative()
+                .id("fg:zoom:out")
+                .when(cfg!(feature = "devtools"), |d| {
+                    #[cfg(feature = "devtools")]
+                    {
+                        return d.child(crate::devtools::rect_probe(
+                            self.devtools_hub.rects.dock_zoom_out.clone(),
+                        ));
+                    }
+                    #[allow(unreachable_code)]
+                    d
+                })
+                .w(px(24.))
+                .h(px(24.))
+                .rounded(px(crate::palette::RADIUS_PILL))
+                .bg(if can_zoom_out {
+                    alpha_mul(p.hover, zoom_out_h)
+                } else {
+                    transparent()
+                })
+                .flex()
+                .items_center()
+                .justify_center()
+                .when(can_zoom_out, |d| d.cursor_pointer())
+                .text_size(px(metrics::ICON_TOOLBAR))
+                .text_color(if can_zoom_out {
+                    p.text_secondary
+                } else {
+                    alpha_mul(p.text_tertiary, 0.4)
+                })
+                .child("−")
+                .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                    this.set_hover_target("fg:zoom:out", if *h { 1. } else { 0. });
+                    if *h {
+                        this.tip_enter("view-dock", "fg:zoom:out");
+                    } else {
+                        this.tip_leave("view-dock", "fg:zoom:out");
+                    }
+                    cx.notify();
+                }))
+                .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                    this.tip_press("view-dock", "fg:zoom:out");
+                    cx.notify();
+                }))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    if can_zoom_out {
+                        this.adjust_tile_scale(-28.0);
+                        if this.quiet_gallery_active() {
+                            this.quiet.epoch += 1;
+                        }
+                        #[cfg(feature = "devtools")]
+                        {
+                            this.dev_dirty = true;
+                        }
+                        cx.notify();
+                    }
+                }));
+            let zoom_out = with_icon_tip(
+                zoom_out,
+                &p,
+                self.active_tip(),
+                "fg:zoom:out",
+                TipPlacement::AboveLeft,
+                crate::i18n::t("缩小缩略图"),
+                None,
+            );
+            let zoom_in = div()
+                .relative()
+                .id("fg:zoom:in")
+                .when(cfg!(feature = "devtools"), |d| {
+                    #[cfg(feature = "devtools")]
+                    {
+                        return d.child(crate::devtools::rect_probe(
+                            self.devtools_hub.rects.dock_zoom_in.clone(),
+                        ));
+                    }
+                    #[allow(unreachable_code)]
+                    d
+                })
+                .w(px(24.))
+                .h(px(24.))
+                .rounded(px(crate::palette::RADIUS_PILL))
+                .bg(if can_zoom_in {
+                    alpha_mul(p.hover, zoom_in_h)
+                } else {
+                    transparent()
+                })
+                .flex()
+                .items_center()
+                .justify_center()
+                .when(can_zoom_in, |d| d.cursor_pointer())
+                .text_size(px(metrics::ICON_TOOLBAR))
+                .text_color(if can_zoom_in {
+                    p.text_secondary
+                } else {
+                    alpha_mul(p.text_tertiary, 0.4)
+                })
+                .child("+")
+                .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                    this.set_hover_target("fg:zoom:in", if *h { 1. } else { 0. });
+                    if *h {
+                        this.tip_enter("view-dock", "fg:zoom:in");
+                    } else {
+                        this.tip_leave("view-dock", "fg:zoom:in");
+                    }
+                    cx.notify();
+                }))
+                .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                    this.tip_press("view-dock", "fg:zoom:in");
+                    cx.notify();
+                }))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    if can_zoom_in {
+                        this.adjust_tile_scale(28.0);
+                        if this.quiet_gallery_active() {
+                            this.quiet.epoch += 1;
+                        }
+                        #[cfg(feature = "devtools")]
+                        {
+                            this.dev_dirty = true;
+                        }
+                        cx.notify();
+                    }
+                }));
+            let zoom_in = with_icon_tip(
+                zoom_in,
+                &p,
+                self.active_tip(),
+                "fg:zoom:in",
+                TipPlacement::AboveLeft,
+                crate::i18n::t("放大缩略图"),
+                None,
+            );
             vp = vp
                 .child(div().w(px(1.)).h(px(16.)).mx(px(3.)).bg(p.divider))
-                .child(
-                    div()
-                        .relative()
-                        .id("fg:zoom:out")
-                        .when(cfg!(feature = "devtools"), |d| {
-                            #[cfg(feature = "devtools")]
-                            {
-                                return d.child(crate::devtools::rect_probe(
-                                    self.devtools_hub.rects.dock_zoom_out.clone(),
-                                ));
-                            }
-                            #[allow(unreachable_code)]
-                            d
-                        })
-                        .w(px(24.))
-                        .h(px(24.))
-                        .rounded(px(crate::palette::RADIUS_PILL))
-                        .bg(if can_zoom_out {
-                            alpha_mul(p.hover, zoom_out_h)
-                        } else {
-                            transparent()
-                        })
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .when(can_zoom_out, |d| d.cursor_pointer())
-                        .text_size(px(metrics::ICON_TOOLBAR))
-                        .text_color(if can_zoom_out {
-                            p.text_secondary
-                        } else {
-                            alpha_mul(p.text_tertiary, 0.4)
-                        })
-                        .child("−")
-                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                            this.set_hover_target("fg:zoom:out", if *h { 1. } else { 0. });
-                            cx.notify();
-                        }))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            if can_zoom_out {
-                                this.adjust_tile_scale(-28.0);
-                                if this.quiet_gallery_active() {
-                                    this.quiet.epoch += 1;
-                                }
-                                #[cfg(feature = "devtools")]
-                                {
-                                    this.dev_dirty = true;
-                                }
-                                cx.notify();
-                            }
-                        }))
-                        .when(zoom_out_h > 0.01, |d| {
-                            d.child(dock_hover_tip(&p, crate::i18n::t("缩小缩略图")))
-                        }),
-                )
-                .child(
-                    div()
-                        .relative()
-                        .id("fg:zoom:in")
-                        .when(cfg!(feature = "devtools"), |d| {
-                            #[cfg(feature = "devtools")]
-                            {
-                                return d.child(crate::devtools::rect_probe(
-                                    self.devtools_hub.rects.dock_zoom_in.clone(),
-                                ));
-                            }
-                            #[allow(unreachable_code)]
-                            d
-                        })
-                        .w(px(24.))
-                        .h(px(24.))
-                        .rounded(px(crate::palette::RADIUS_PILL))
-                        .bg(if can_zoom_in {
-                            alpha_mul(p.hover, zoom_in_h)
-                        } else {
-                            transparent()
-                        })
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .when(can_zoom_in, |d| d.cursor_pointer())
-                        .text_size(px(metrics::ICON_TOOLBAR))
-                        .text_color(if can_zoom_in {
-                            p.text_secondary
-                        } else {
-                            alpha_mul(p.text_tertiary, 0.4)
-                        })
-                        .child("+")
-                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                            this.set_hover_target("fg:zoom:in", if *h { 1. } else { 0. });
-                            cx.notify();
-                        }))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            if can_zoom_in {
-                                this.adjust_tile_scale(28.0);
-                                if this.quiet_gallery_active() {
-                                    this.quiet.epoch += 1;
-                                }
-                                #[cfg(feature = "devtools")]
-                                {
-                                    this.dev_dirty = true;
-                                }
-                                cx.notify();
-                            }
-                        }))
-                        .when(zoom_in_h > 0.01, |d| {
-                            d.child(dock_hover_tip(&p, crate::i18n::t("放大缩略图")))
-                        }),
-                );
+                .child(zoom_out)
+                .child(zoom_in);
 
             vp
         }
