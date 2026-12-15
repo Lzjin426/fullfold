@@ -385,6 +385,100 @@ fn video_mode_visibility_and_player_page() {
 }
 
 #[test]
+fn occluded_video_first_mount_and_reload_defer_autoplay_until_unoccluded() {
+    // 纯判定：遮挡态首次挂载 / 切换视频重载均延迟；解除遮挡后恢复加载。
+    assert_eq!(
+        video_load_gate(true, true, false, false),
+        VideoLoadGate::DeferCreate,
+        "遮挡态首次挂载必须延迟创建/加载 autoplay 页面"
+    );
+    assert_eq!(
+        video_load_gate(true, true, true, true),
+        VideoLoadGate::DeferReload,
+        "遮挡态切换视频重载必须延迟，不得立刻 live.load autoplay 新页"
+    );
+    assert_eq!(
+        video_load_gate(true, false, false, false),
+        VideoLoadGate::Allow,
+        "解除遮挡后首次挂载应正常创建加载"
+    );
+    assert_eq!(
+        video_load_gate(true, false, true, true),
+        VideoLoadGate::Allow,
+        "解除遮挡后切换视频应正常重载"
+    );
+    assert_eq!(
+        video_load_gate(true, true, true, false),
+        VideoLoadGate::Allow,
+        "同视频进入遮挡只暂停隐藏，不触发重载"
+    );
+    assert_eq!(
+        video_load_gate(false, true, false, true),
+        VideoLoadGate::Allow,
+        "快照模式遮挡行为保持原流程"
+    );
+
+    let make_frame = |video_id: &str, occluded: bool| SnapshotFrame {
+        mode_snapshot: false,
+        video: Some(VideoPage {
+            video_id: video_id.to_string(),
+            file: "original.mp4".to_string(),
+            poster: Some("poster.jpg".to_string()),
+            title: "遮挡视频".to_string(),
+            autoplay: true,
+            resume_ms: None,
+            is_gif: false,
+        }),
+        occluded,
+        destroy: false,
+        item_id: "cap_occ".to_string(),
+        files_root: PathBuf::from("C:/tmp/files"),
+        source_url: None,
+        allowed_file: None,
+        origin: (0.0, 0.0),
+        size: (640.0, 360.0),
+        scale: 1.0,
+        release_focus: false,
+    };
+
+    // 宿主实跑：遮挡态首次挂载完全不创建 WebView；解除遮挡后才下发播放页创建任务。
+    let mut host = SnapshotHost::new();
+    let mut frame = make_frame("v0", true);
+    assert!(
+        host.sync(&frame).create.is_none(),
+        "遮挡态首次挂载不得创建/加载 WebView"
+    );
+    assert_eq!(host.state(), SnapshotState::Idle);
+    frame.occluded = false;
+    let job = host.sync(&frame).create.expect("解除遮挡后应正常创建播放页");
+    assert!(job.url.contains("/cap_occ/__player__"), "应加载视频播放页：{}", job.url);
+    assert!(host.create_is_current(job.generation, "cap_occ"));
+
+    // 创建在飞时进入遮挡：必须作废在飞创建，防旧任务晚到安装后漏声。
+    let mut racing = SnapshotHost::new();
+    let mut racing_frame = make_frame("v0", false);
+    let initial = racing.sync(&racing_frame).create.expect("未遮挡首次挂载应创建");
+    racing_frame.occluded = true;
+    assert!(racing.sync(&racing_frame).create.is_none());
+    assert_eq!(racing.state(), SnapshotState::Idle);
+    assert!(
+        !racing.create_is_current(initial.generation, "cap_occ"),
+        "进入遮挡必须作废在飞创建任务"
+    );
+
+    // 遮挡态切换视频（item_changed）走 DeferReload 销毁分支；解除遮挡后按新视频重建。
+    let mut switched = make_frame("v1", true);
+    assert_eq!(
+        video_load_gate(true, switched.occluded, true, true),
+        VideoLoadGate::DeferReload
+    );
+    switched.occluded = false;
+    let mut fresh = SnapshotHost::new();
+    let new_job = fresh.sync(&switched).create.expect("解除遮挡后切换视频应正常加载");
+    assert!(new_job.url.contains("/cap_occ/__player__"));
+}
+
+#[test]
 fn range_parsing_covers_media_requests() {
     assert_eq!(parse_range("bytes=0-", 100), Some((0, 99)));
     assert_eq!(parse_range("bytes=10-19", 100), Some((10, 19)));

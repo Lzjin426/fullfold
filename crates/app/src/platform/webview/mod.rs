@@ -38,9 +38,9 @@ use web_time::Instant;
 pub use freeze::{
     evaluate_inline_video_guard, idle_expired, inline_video_needs_followup_frame,
     inline_video_reveal_scroll_delta, install_verdict, should_render_reader_hover_tip,
-    should_show_webview, AppliedState, FreezeController, FreezeJob, FreezeOutcome, FreezeStep,
-    FrozenBackdrop, InlineVideoGuard, InstallVerdict, OcclusionInput, ScrollViewportProbe,
-    SyncActions, VideoViewportProbe,
+    should_show_webview, video_load_gate, video_mount_changed, AppliedState, FreezeController,
+    FreezeJob, FreezeOutcome, FreezeStep, FrozenBackdrop, InlineVideoGuard, InstallVerdict,
+    OcclusionInput, ScrollViewportProbe, SyncActions, VideoLoadGate, VideoViewportProbe,
 };
 #[allow(unused_imports)]
 pub(crate) use freeze::{FREEZE_CAPTURE_TIMEOUT, IDLE_REAP_AFTER};
@@ -217,36 +217,6 @@ impl Default for SnapshotHost {
     }
 }
 
-/// 仅当条目/挂载视频身份真的变化时才需要 `live.load` 整页重载。
-///
-/// `resume_ms` 只在首次加载页面时用于定位；播放中进度回传更新 `resume_sec` 不应触发重载。
-/// 其它字段（视频文件、自动播放、封面、标题、GIF 标记）变化仍按原样重载。
-pub(crate) fn video_mount_changed(
-    mounted_item: Option<&str>,
-    mounted_video: Option<&VideoPage>,
-    mounted_source_url: Option<&str>,
-    frame_item: &str,
-    frame_video: Option<&VideoPage>,
-    frame_source_url: Option<&str>,
-) -> bool {
-    if mounted_item != Some(frame_item) || mounted_source_url != frame_source_url {
-        return true;
-    }
-    match (mounted_video, frame_video) {
-        (None, None) => false,
-        (Some(a), Some(b)) => {
-            !(a == b
-                || (a.video_id == b.video_id
-                    && a.file == b.file
-                    && a.poster == b.poster
-                    && a.title == b.title
-                    && a.autoplay == b.autoplay
-                    && a.is_gif == b.is_gif))
-        }
-        _ => true,
-    }
-}
-
 impl SnapshotHost {
     #[doc(hidden)]
     pub fn new() -> Self {
@@ -416,6 +386,31 @@ impl SnapshotHost {
             frame.video.as_ref(),
             frame.source_url.as_deref(),
         ) || mode_changed;
+        let reload_needed = item_changed || self.sheltered;
+        match video_load_gate(
+            frame.video.is_some(),
+            frame.occluded,
+            self.live.is_some(),
+            reload_needed,
+        ) {
+            VideoLoadGate::DeferCreate => {
+                // 遮挡态下首次挂载或创建在飞：跳过创建/加载并作废在飞任务，
+                // 等解除遮挡的那一帧再创建，避免 autoplay 新页抢跑出声。
+                self.freeze.clear();
+                if matches!(self.state, SnapshotState::Creating) {
+                    self.create_gen += 1;
+                    self.state = SnapshotState::Idle;
+                }
+                return actions;
+            }
+            VideoLoadGate::DeferReload => {
+                // 遮挡态下切换视频/从挂起恢复：先暂停销毁旧 live，不加载 autoplay 新页，
+                // 等解除遮挡后按最新 VideoPage 重建。
+                self.destroy();
+                return actions;
+            }
+            VideoLoadGate::Allow => {}
+        }
         if item_changed {
             self.freeze.clear();
             self.create_gen += 1;
@@ -471,7 +466,7 @@ impl SnapshotHost {
         }
 
         if let Some(live) = &self.live {
-            let reload = item_changed || self.sheltered;
+            let reload = reload_needed;
             if reload {
                 trace(format!(
                     "load {url} item_changed={item_changed} sheltered={}",

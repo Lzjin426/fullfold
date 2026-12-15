@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use web_time::Instant;
 
-use super::protocol::trace;
+use super::protocol::{trace, VideoPage};
 use super::CreateJob;
 
 /// 切回「纯净阅读」后，空闲多久彻底释放 WebView 子进程。
@@ -325,6 +325,69 @@ pub fn install_verdict(
         InstallVerdict::Abandoned
     } else {
         InstallVerdict::Accept
+    }
+}
+
+/// 遮挡态视频页加载裁决：遮挡期间绝不在首挂/重载路径创建或加载 autoplay 视频页。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[doc(hidden)]
+pub enum VideoLoadGate {
+    /// 不触发遮挡门控（未遮挡、非视频快照或同视频已有 live 仅需暂停隐藏）。
+    Allow,
+    /// 遮挡态首次挂载或创建在飞：跳过创建并作废在飞任务，解除遮挡后再创建。
+    DeferCreate,
+    /// 遮挡态需要重载视频页（切换视频/从挂起恢复）：先销毁旧 live，解除遮挡后再创建。
+    DeferReload,
+}
+
+/// 纯函数判定当前帧是否需要因遮挡而延迟创建/重载视频页。
+#[doc(hidden)]
+pub fn video_load_gate(
+    has_video: bool,
+    occluded: bool,
+    has_live: bool,
+    reload_needed: bool,
+) -> VideoLoadGate {
+    if !has_video || !occluded {
+        return VideoLoadGate::Allow;
+    }
+    if !has_live {
+        VideoLoadGate::DeferCreate
+    } else if reload_needed {
+        VideoLoadGate::DeferReload
+    } else {
+        VideoLoadGate::Allow
+    }
+}
+
+/// 仅当条目/挂载视频身份真的变化时才需要 `live.load` 整页重载。
+///
+/// `resume_ms` 只在首次加载页面时用于定位；播放中进度回传更新 `resume_sec` 不应触发重载。
+/// 其它字段（视频文件、自动播放、封面、标题、GIF 标记）变化仍按原样重载。
+#[doc(hidden)]
+pub fn video_mount_changed(
+    mounted_item: Option<&str>,
+    mounted_video: Option<&VideoPage>,
+    mounted_source_url: Option<&str>,
+    frame_item: &str,
+    frame_video: Option<&VideoPage>,
+    frame_source_url: Option<&str>,
+) -> bool {
+    if mounted_item != Some(frame_item) || mounted_source_url != frame_source_url {
+        return true;
+    }
+    match (mounted_video, frame_video) {
+        (None, None) => false,
+        (Some(a), Some(b)) => {
+            !(a == b
+                || (a.video_id == b.video_id
+                    && a.file == b.file
+                    && a.poster == b.poster
+                    && a.title == b.title
+                    && a.autoplay == b.autoplay
+                    && a.is_gif == b.is_gif))
+        }
+        _ => true,
     }
 }
 
