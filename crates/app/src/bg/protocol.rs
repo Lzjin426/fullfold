@@ -126,6 +126,13 @@ pub enum Job {
         /// 取消标志：置 true 后扫描尽快返回 `CoreError::Canceled`。
         cancel: Arc<std::sync::atomic::AtomicBool>,
     },
+    /// 启动后低优先级静默快刷外部仓库图片数：只回报数量，不切换/打断当前视图。
+    ExternalRepoCountScan {
+        repo_id: String,
+        root: PathBuf,
+        cache: PathBuf,
+        kind: fullfold_core::config::settings::ExternalRepoKind,
+    },
     /// 在系统文件管理器中定位任意本地文件（Quiet 只读菜单用，不依赖图库条目）。
     RevealPath {
         path: PathBuf,
@@ -437,6 +444,11 @@ pub enum Msg {
     /// Quiet 图库扫描被取消（不落错误态，保留已有结果）。
     QuietGalleryCanceled {
         repo_id: String,
+    },
+    /// 外部仓库计数快刷结果：只更新侧栏计数与持久化缓存。
+    ExternalRepoCountScanned {
+        repo_id: String,
+        result: std::result::Result<usize, String>,
     },
     /// Quiet 图库缩略图生成结果。
     QuietThumb {

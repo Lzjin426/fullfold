@@ -159,6 +159,7 @@ impl AppView {
             orig_cache: HashMap::new(),
             orig_pending: HashSet::new(),
             orig_failed: HashMap::new(),
+            cold_shrink: state::library::ColdShrinkState::new(),
             },
             space,
             clip_focus_mode: false,
@@ -293,7 +294,8 @@ impl AppView {
                 }
                 repos
             },
-                repo_counts: HashMap::new(),
+                repo_counts: state::quiet::persisted_repo_counts(&settings.quiet_repos),
+                count_scans_inflight: HashSet::new(),
                 loaded_repo: None,
                 flat: Rc::new(Vec::new()),
                 repo_picker: None,
@@ -394,6 +396,8 @@ impl AppView {
         // 帧回路（tick_animations）在静止窗口会停转，不能只靠它轮询焦点。
         // 双向同步关闭时窗口激活不再触发任何 Quiet 核对。
         subs.push(cx.observe_window_activation(window, |this, window, cx| {
+            // 桌面端：切后台 / 最小化满 30 秒后温和收缩冷图片缓存；回前台立即取消定时。
+            this.handle_window_activation_change(window, cx);
             // 窗口失活时鼠标抬起事件可能丢失：兜底结束调色板拖拽，避免卡在拖动态。
             if this.navigation.filter_picker.drag.is_some() {
                 this.filter_picker_end_drag(window, cx);
@@ -411,8 +415,6 @@ impl AppView {
         // 退出应用（如 macOS ⌘Q）不一定走关窗回调：这里做最后一次兜底。
         subs.push(cx.on_app_quit(|this, _cx| {
             this.flush_pending_window_bounds();
-            // 用户明确选过「下次退出时更新」：Windows 交给独立更新助手进程。
-            this.run_deferred_update_on_quit();
             async {}
         }));
         app.subscriptions = subs;

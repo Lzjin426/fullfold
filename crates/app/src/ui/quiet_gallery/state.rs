@@ -122,14 +122,19 @@ impl AppView {
         self.quiet.pending = false;
         self.quiet.scan_cancel = None;
         self.quiet.scan_progress = None;
+        self.quiet.count_scans_inflight.remove(&repo_id);
         match result {
             Ok(outcome) => {
                 if let Some(repo) = self.quiet.repos.iter_mut().find(|r| r.id == repo_id) {
                     repo.available = true;
                 }
-                self.quiet
-                    .repo_counts
-                    .insert(repo_id.clone(), outcome.gallery.total_images);
+                if crate::state::quiet::apply_repo_count(
+                    &mut self.quiet.repo_counts,
+                    &repo_id,
+                    outcome.gallery.total_images,
+                ) {
+                    self.persist_quiet_repos();
+                }
                 self.quiet.scan_ms = outcome.scan_ms;
                 self.quiet.cache_used = outcome.cache_used;
                 // 无真实差异：不重排、不重建布局、不重置滚动（后台静默核对的关键）。

@@ -5,9 +5,50 @@ use std::collections::{HashMap, HashSet};
 use fullfold_core::quiet_gallery::{QuietGallery, QuietImage};
 
 use crate::ui::quiet_gallery_view::{
-    flatten_quiet_images, quiet_owners, QuietGalleryPhase,
+    flatten_quiet_images, quiet_owners, quiet_repo_id, QuietGalleryPhase, QuietRepo,
 };
 use crate::*;
+
+/// 冷启动时把设置里持久化的外部仓库图片数装载成侧栏即时计数。
+/// 旧配置没有 `cached_item_count` 时自然缺省为空，等后台静默快刷补齐。
+pub(crate) fn persisted_repo_counts(
+    repos: &[crate::settings::QuietRepoSettings],
+) -> HashMap<String, usize> {
+    repos
+        .iter()
+        .filter_map(|repo| {
+            repo.cached_item_count
+                .map(|count| (quiet_repo_id(&repo.path), count))
+        })
+        .collect()
+}
+
+/// 外部仓库列表 → 设置持久化结构（同时保留当前已知的 `cached_item_count`）。
+pub(crate) fn repos_to_settings(
+    repos: &[QuietRepo],
+    counts: &HashMap<String, usize>,
+) -> Vec<crate::settings::QuietRepoSettings> {
+    repos
+        .iter()
+        .map(|repo| crate::settings::QuietRepoSettings {
+            name: repo.name.clone(),
+            path: repo.path.clone(),
+            color: repo.color.clone(),
+            kind: repo.kind,
+            cached_item_count: counts.get(&repo.id).copied(),
+        })
+        .collect()
+}
+
+/// 写入一次扫描计数；返回计数是否相对缓存值发生变化（决定是否落盘）。
+pub(crate) fn apply_repo_count(
+    counts: &mut HashMap<String, usize>,
+    repo_id: &str,
+    count: usize,
+) -> bool {
+    let previous = counts.insert(repo_id.to_string(), count);
+    previous != Some(count)
+}
 
 /// 外部仓库常驻内存快照：切回该仓库时 0ms 恢复原画面与上次滚动位置。
 ///
@@ -43,7 +84,10 @@ pub(crate) struct QuietState {
     /// 已导入侧栏的 Quiet 仓库（与 settings.quiet_repos 同步持久化）。
     pub(crate) repos: Vec<ui::quiet_gallery_view::QuietRepo>,
     /// 已扫描过仓库的图片计数（侧栏行用；切走不丢，换库时重建）。
+    /// 启动时先从设置里的 `cached_item_count` 预填，随后后台静默快刷更新。
     pub(crate) repo_counts: HashMap<String, usize>,
+    /// 启动后静默快刷计数正在进行的仓库 id（避免重复派发与重复落盘）。
+    pub(crate) count_scans_inflight: HashSet<String>,
     /// 当前扫描结果对应的仓库 id；切仓库后旧结果据此丢弃。
     pub(crate) loaded_repo: Option<String>,
     /// 平铺视图的图片序列（跨文档去重后按文件名/路径稳定排序）。
@@ -105,6 +149,7 @@ impl QuietState {
         self.memory.clear();
         self.pending_scroll_y = None;
         self.repo_counts.clear();
+        self.count_scans_inflight.clear();
         self.cancel_auto = false;
         self.selection.clear();
         self.anchor_rel = None;
@@ -339,3 +384,7 @@ fn quiet_abs_path(root: &std::path::Path, rel: &str) -> std::path::PathBuf {
     }
     path
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/quiet_repo_count_tests.rs"]
+mod repo_count_tests;

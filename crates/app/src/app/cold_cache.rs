@@ -1,0 +1,55 @@
+//! Background cold image-cache shrink (desktop only): when the window stays
+//! inactive / minimized for 30 seconds, gently trim off-screen decoded images.
+
+use crate::*;
+
+impl AppView {
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn handle_window_activation_change(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if window.is_window_active() {
+            self.library.cold_shrink.on_active();
+            return;
+        }
+        let Some(generation) = self.library.cold_shrink.on_inactive(Instant::now()) else {
+            return;
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor()
+                .timer(crate::state::library::COLD_SHRINK_DELAY)
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if !this
+                    .library
+                    .cold_shrink
+                    .complete_if_due(generation, Instant::now())
+                {
+                    return;
+                }
+                let cache = this.library.image_cache.clone();
+                cache.update(cx, |cache, cx| {
+                    let freed = cache.shrink_cold(window, cx);
+                    if freed > 0 {
+                        crate::logging::line(
+                            "info",
+                            &format!("cold image cache shrunk freed_entries={freed}"),
+                        );
+                    }
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    #[cfg(target_family = "wasm")]
+    pub(crate) fn handle_window_activation_change(
+        &mut self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) {
+    }
+}

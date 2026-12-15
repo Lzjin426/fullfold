@@ -109,12 +109,14 @@ impl AppView {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
 
         if let Some(poster) = poster_path {
+            // 高清视频封面同样走主图片缓存，避免大原图滞留在无界全局资产缓存里。
             stage = stage.child(
                 img(poster)
                     .absolute()
                     .inset_0()
                     .size_full()
-                    .object_fit(ObjectFit::Contain),
+                    .object_fit(ObjectFit::Contain)
+                    .image_cache(&self.library.image_cache),
             );
         }
         stage = stage.child(probe);

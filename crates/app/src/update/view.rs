@@ -149,20 +149,47 @@ pub fn failure_reason(raw: &str) -> String {
     failure_reason_in(raw, crate::i18n::lang())
 }
 
+// ---------- 关于页相关链接 ----------
+
+/// 设置-关于页「相关链接」单行模型（文案键 + 展示域名 + 实际打开地址）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AboutLink {
+    /// 中文源文案键（经 i18n 翻译）。
+    pub title: &'static str,
+    /// 行内展示的域名/路径。
+    pub host: &'static str,
+    /// 实际打开的系统浏览器地址（与 [`WEBSITE_URL`] / [`PROJECT_URL`] 同源）。
+    pub url: &'static str,
+}
+
+/// 关于页两条官方链接：官网与 GitHub 项目主页（单一真相源，便于单测校验）。
+pub const ABOUT_LINKS: [AboutLink; 2] = [
+    AboutLink {
+        title: "官网",
+        host: "fullfold.xyz",
+        url: WEBSITE_URL,
+    },
+    AboutLink {
+        title: "项目主页",
+        host: "github.com/Lzjin426/fullfold",
+        url: PROJECT_URL,
+    },
+];
+
 // ---------- 20px 圆徽模型 ----------
 
-/// 圆徽的视觉形态。
+/// 圆徽的视觉形态（v3：20×20 坐标、统一 1.8px 线宽与柔和绿/红细线稿）。
 #[derive(Clone, Debug, PartialEq)]
 pub enum BadgeVisual {
-    /// 发现新版本：柔和绿圆 + 白色下箭头。
+    /// 发现新版本：柔和绿细环 + 极淡绿底 + 中心下箭头。
     Available,
-    /// 下载 / 校验中：柔和绿细进度圆环 + 中心微缩箭头。
+    /// 下载 / 校验中：浅绿底轨 + 顺时针进度弧 + 中心下箭头。
     Downloading { fraction: f32, percent: Option<u32> },
-    /// 已下载并校验通过（自动安装或手动打开安装包）：同款柔和绿圆。
+    /// 已下载并校验通过（待重启 / 便携版待打开安装包）：绿色开口圆弧 + 弧端箭头。
     Staged,
-    /// 正在安装 / 重启：柔绿半透明圆 + 白色旋转弧。
+    /// 正在安装 / 重启：绿细旋转弧（无实心大色块）。
     Installing,
-    /// 失败：柔和红圆 + 白色感叹号。
+    /// 失败：柔和红细环 + 极淡红底 + 中心感叹号。
     Failed,
 }
 
@@ -173,9 +200,11 @@ pub enum BadgeAction {
     Download,
     /// 取消正在进行的下载（保留断点）。
     CancelDownload,
-    /// 打开下载完成后的安装确认轻卡。
-    ShowInstallPrompt,
-    /// 打开失败原因轻卡。
+    /// 已就绪待重启：点击立刻静默替换并重启。
+    RestartNow,
+    /// 便携 / 非安装版：点击打开已下载的安装包。
+    OpenInstaller,
+    /// 失败：跳到设置-关于页并展开失败原因与技术详情。
     ShowFailure,
     /// 安装 / 重启中，不可点击。
     None,
@@ -196,7 +225,7 @@ pub fn badge_model(state: &State) -> Option<BadgeModel> {
         State::Available(offer) => Some(BadgeModel {
             visual: BadgeVisual::Available,
             tooltip: crate::i18n::tf(
-                "发现新版本 v{version} · 点击更新",
+                "发现 v{version} · 点击下载",
                 &[("version", offer.version.clone())],
             ),
             action: BadgeAction::Download,
@@ -210,14 +239,14 @@ pub fn badge_model(state: &State) -> Option<BadgeModel> {
             let percent = progress_percent(*received, *total);
             let tooltip = match percent {
                 Some(p) => crate::i18n::tf(
-                    "正在下载 v{version}（{percent}%）· 点击取消",
+                    "正在下载 v{version} · {percent}%",
                     &[
                         ("version", offer.version.clone()),
                         ("percent", p.to_string()),
                     ],
                 ),
                 None => crate::i18n::tf(
-                    "正在下载 v{version} · 点击取消",
+                    "正在下载 v{version}",
                     &[("version", offer.version.clone())],
                 ),
             };
@@ -241,18 +270,18 @@ pub fn badge_model(state: &State) -> Option<BadgeModel> {
         State::Staged { version, .. } => Some(BadgeModel {
             visual: BadgeVisual::Staged,
             tooltip: crate::i18n::tf(
-                "v{version} 已准备好 · 点击安装并重启",
+                "v{version} 已就绪 · 点击立即重启",
                 &[("version", version.clone())],
             ),
-            action: BadgeAction::ShowInstallPrompt,
+            action: BadgeAction::RestartNow,
         }),
         State::Ready { version, .. } => Some(BadgeModel {
             visual: BadgeVisual::Staged,
             tooltip: crate::i18n::tf(
-                "v{version} 已准备好 · 点击打开安装包",
+                "v{version} 已就绪 · 点击打开安装包",
                 &[("version", version.clone())],
             ),
-            action: BadgeAction::ShowInstallPrompt,
+            action: BadgeAction::OpenInstaller,
         }),
         State::Installing { version, .. } => Some(BadgeModel {
             visual: BadgeVisual::Installing,
@@ -270,79 +299,13 @@ pub fn badge_model(state: &State) -> Option<BadgeModel> {
             ),
             action: BadgeAction::None,
         }),
-        State::InstallFailed { message, .. } | State::Failed(message) => {
-            let reason = failure_reason(message);
+        State::InstallFailed { .. } | State::Failed(_) => {
             Some(BadgeModel {
                 visual: BadgeVisual::Failed,
-                tooltip: crate::i18n::tf("更新失败：{reason}", &[("reason", reason)]),
+                tooltip: crate::i18n::t("更新失败 · 点击查看原因与重试").to_string(),
                 action: BadgeAction::ShowFailure,
             })
         }
-    }
-}
-
-// ---------- 安装确认轻卡模型 ----------
-
-/// 安装确认轻卡的主按钮动作。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AskPrimaryAction {
-    /// 确认后立即安装并重启（唯一会退出应用的路径）。
-    InstallAndRestart,
-    /// 当前形态不支持自动安装：打开安装包手动完成。
-    OpenInstaller,
-}
-
-/// 下载完成后的轻问询卡片模型。
-#[derive(Clone, Debug, PartialEq)]
-pub struct AskCardModel {
-    pub version: String,
-    pub title: String,
-    pub body: String,
-    pub primary_label: String,
-    pub primary_action: AskPrimaryAction,
-    pub secondary_label: String,
-    /// 仅 Windows 安装版显示「下次退出时更新」。
-    pub show_defer: bool,
-    pub installer_path: Option<PathBuf>,
-}
-
-/// 已下载并校验通过时生成轻问询卡片；其他状态不展示。
-///
-/// `defer_available` 由平台能力决定：macOS / Linux 恒为 false，
-/// 卡片彻底隐藏「下次退出时更新」入口。
-pub fn install_ask_card(state: &State, defer_available: bool) -> Option<AskCardModel> {
-    match state {
-        State::Staged { version, path } => Some(AskCardModel {
-            version: version.clone(),
-            title: crate::i18n::tf(
-                "v{version} 已下载完成，是否立即安装？",
-                &[("version", version.clone())],
-            ),
-            body: crate::i18n::t("安装包已通过校验，安装并重启不会影响你的本地资料库。")
-                .to_string(),
-            primary_label: crate::i18n::t("立即安装并重启").to_string(),
-            primary_action: AskPrimaryAction::InstallAndRestart,
-            secondary_label: crate::i18n::t("稍后再说").to_string(),
-            show_defer: defer_available,
-            installer_path: Some(path.clone()),
-        }),
-        State::Ready { version, path } => Some(AskCardModel {
-            version: version.clone(),
-            title: crate::i18n::tf(
-                "v{version} 已下载完成",
-                &[("version", version.clone())],
-            ),
-            body: crate::i18n::t(
-                "安装包已通过校验，打开安装包完成安装不会影响你的本地资料库。",
-            )
-            .to_string(),
-            primary_label: crate::i18n::t("打开安装包").to_string(),
-            primary_action: AskPrimaryAction::OpenInstaller,
-            secondary_label: crate::i18n::t("稍后再说").to_string(),
-            show_defer: false,
-            installer_path: Some(path.clone()),
-        }),
-        _ => None,
     }
 }
 

@@ -2,6 +2,56 @@
 
 use crate::*;
 
+/// 窗口失焦 / 最小化持续多久后触发一次温和冷缓存收缩。
+pub(crate) const COLD_SHRINK_DELAY: Duration = Duration::from_secs(30);
+
+/// 后台冷缓存收缩计时器（纯状态机，便于单测覆盖 30s 触发、回前台取消与重复触发）。
+#[derive(Default)]
+pub(crate) struct ColdShrinkState {
+    inactive_since: Option<Instant>,
+    generation: u64,
+}
+
+impl ColdShrinkState {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    /// 窗口回到前台：取消未到期的收缩计时。
+    pub(crate) fn on_active(&mut self) {
+        if self.inactive_since.take().is_some() {
+            self.generation = self.generation.wrapping_add(1);
+        }
+    }
+
+    /// 窗口失焦 / 最小化：首次进入后台时启动 30 秒计时，返回本次计时代际。
+    /// 已处于后台时重复事件不重置计时，也不重复派发任务。
+    pub(crate) fn on_inactive(&mut self, now: Instant) -> Option<u64> {
+        if self.inactive_since.is_some() {
+            return None;
+        }
+        self.inactive_since = Some(now);
+        self.generation = self.generation.wrapping_add(1);
+        Some(self.generation)
+    }
+
+    /// 当前后台时长是否已满 30 秒。
+    pub(crate) fn should_shrink(&self, now: Instant) -> bool {
+        self.inactive_since
+            .is_some_and(|since| now.saturating_duration_since(since) >= COLD_SHRINK_DELAY)
+    }
+
+    /// 定时器到期：代际仍匹配且确已满 30 秒才允许执行一次，执行后消费本次后台态。
+    pub(crate) fn complete_if_due(&mut self, generation: u64, now: Instant) -> bool {
+        if generation != self.generation || !self.should_shrink(now) {
+            return false;
+        }
+        self.inactive_since = None;
+        self.generation = self.generation.wrapping_add(1);
+        true
+    }
+}
+
 pub(crate) struct LibraryState {
     pub(crate) thumbs: ThumbCache,
     /// 图库/预览共用的有界图片缓存（按字节 LRU，淘汰时释放纹理）。
@@ -14,6 +64,8 @@ pub(crate) struct LibraryState {
     pub(crate) orig_pending: HashSet<ItemId>,
     /// 原图取回失败的条目与原因；命中后不再每帧重发后台任务。
     pub(crate) orig_failed: HashMap<ItemId, String>,
+    /// 切后台 / 最小化 30 秒后的温和冷缓存收缩计时状态。
+    pub(crate) cold_shrink: ColdShrinkState,
 }
 
 impl LibraryState {
@@ -26,5 +78,10 @@ impl LibraryState {
         self.orig_cache.clear();
         self.orig_pending.clear();
         self.orig_failed.clear();
+        self.cold_shrink = ColdShrinkState::new();
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/cold_cache_tests.rs"]
+mod tests;

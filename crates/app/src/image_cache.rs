@@ -20,24 +20,33 @@ pub(crate) const WEB_IMAGE_ENTRY_CAP: usize = 96;
 
 /// 图片缓存默认字节预算：图库/预览共用。
 ///
-/// 解码后的 RGBA 位图与 GPU 图集常驻各占一份，因此预算按「一屏缩略图像素」的
-/// 两倍估算：112 MB ≈ 160 张 512 px 缩略图，实测图库 4,884 张连续滚动峰值约 0.5 GB。
+/// 桌面端收紧到 72 MB ≈ 72 张 512 px RGBA 缩略图，配 360 条上限；解码后的 RGBA
+/// 位图与 GPU 图集常驻各占一份，稳妥档位在保持滚动顺滑的同时显著压住峰值内存。
 /// 网页演示版是浏览器单线程 + 单标签页：360 px 列表缩略图 + 28 MB 预算即可覆盖
 /// 首屏与相邻带，淘汰时同样立刻 `drop_image`，内存峰值不再随滚动无限上涨。
 #[cfg(target_family = "wasm")]
 pub(crate) const IMAGE_BUDGET_BYTES: usize = WEB_IMAGE_BUDGET_BYTES;
 #[cfg(not(target_family = "wasm"))]
-pub(crate) const IMAGE_BUDGET_BYTES: usize = 112 * 1024 * 1024;
-/// 条目上限兜底：极小缩略图也不允许无限增长；网页版 96，桌面端保持 640。
+pub(crate) const IMAGE_BUDGET_BYTES: usize = 72 * 1024 * 1024;
+/// 条目上限兜底：极小缩略图也不允许无限增长；网页版 96，桌面端 360。
 #[cfg(target_family = "wasm")]
 pub(crate) const IMAGE_ENTRY_CAP: usize = WEB_IMAGE_ENTRY_CAP;
 #[cfg(not(target_family = "wasm"))]
-pub(crate) const IMAGE_ENTRY_CAP: usize = 640;
+pub(crate) const IMAGE_ENTRY_CAP: usize = 360;
+
+/// 切后台 / 最小化超过 30 秒后的冷缓存收缩目标：按最近最少使用压到低水位，
+/// 保留近期可见条目与钉住的大图，释放离屏冷图片占用的位图与纹理。
+pub(crate) const COLD_SHRINK_BUDGET_BYTES: usize = 24 * 1024 * 1024;
+/// 冷缓存收缩后的条目上限（与低水位配合，防止极小图撑满条数）。
+pub(crate) const COLD_SHRINK_ENTRY_CAP: usize = 120;
 
 struct Entry {
     /// 仅测试构造的假条目为 `None`（不持有 GPUI 图片句柄）。
     item: Option<ImageCacheItem>,
     bytes: usize,
+    /// 测试专用：模拟异步解码完成后的真实字节数（`None` 表示仍在解码）。
+    #[cfg(test)]
+    test_decoded_bytes: Option<usize>,
 }
 
 fn drop_entry_image(entry: Entry, window: &mut Window, cx: &mut App) {
@@ -58,6 +67,9 @@ pub(crate) struct BudgetedImageCache {
     /// 每帧都触发整图重新解码，预览大图时主图反复消失、整页闪动。这里把它钉住，
     /// 预算只约束其余条目；显式 `release`（关闭预览/切图）或更新的大图到来时替换。
     pinned: Option<Resource>,
+    /// 已插入但尚未完成异步解码（`bytes == 0`）的资源；每次加载/淘汰前核对完成态并补记账，
+    /// 避免滚走后解码完成却始终按 0 字节计入预算。
+    pending_bytes: Vec<Resource>,
     bytes: usize,
     budget: usize,
     entry_cap: usize,
@@ -73,6 +85,7 @@ impl BudgetedImageCache {
             entries: HashMap::new(),
             order: VecDeque::new(),
             pinned: None,
+            pending_bytes: Vec::new(),
             bytes: 0,
             budget,
             entry_cap: entry_cap.max(1),
@@ -86,6 +99,7 @@ impl BudgetedImageCache {
         }
         self.order.clear();
         self.pinned = None;
+        self.pending_bytes.clear();
         self.bytes = 0;
     }
 
@@ -105,6 +119,7 @@ impl BudgetedImageCache {
             self.pinned = None;
         }
         self.order.retain(|key| key != resource);
+        self.pending_bytes.retain(|key| key != resource);
         let entry = self.entries.remove(resource)?;
         self.bytes = self.bytes.saturating_sub(entry.bytes);
         Some(entry)
@@ -134,6 +149,7 @@ impl BudgetedImageCache {
             .map_or(0, |entry| entry.bytes)
     }
 
+    #[cfg(test)]
     fn should_evict(&self) -> bool {
         let evictable = self.bytes.saturating_sub(self.pinned_bytes());
         should_evict(evictable, self.order.len(), self.budget, self.entry_cap)
@@ -163,13 +179,72 @@ impl BudgetedImageCache {
         true
     }
 
-    /// 按预算淘汰普通条目（钉住的大图不参与），返回被移除的条目交给调用方释放。
-    fn take_evictions(&mut self) -> Vec<Entry> {
+    /// 核对尚未完成异步解码的条目：一旦解码完成就按真实位图字节数补记账。
+    ///
+    /// 图片滚出视口后可能再也没有下一次 `load`，若只在 `load` 命中时补记，
+    /// 这些已解码的 `RenderImage` 会永久停在 `bytes == 0`，使预算形同虚设。
+    fn reconcile_pending(&mut self) {
+        if self.pending_bytes.is_empty() {
+            return;
+        }
+        let mut still_loading = Vec::new();
+        for resource in self.pending_bytes.drain(..) {
+            let Some(entry) = self.entries.get(&resource) else {
+                continue;
+            };
+            if entry.bytes > 0 {
+                continue;
+            }
+            let decoded = if let Some(bytes) = Self::poll_decoded(entry) {
+                Some(bytes)
+            } else {
+                None
+            };
+            match decoded {
+                Some(Some(bytes)) => {
+                    if bytes > 0 {
+                        if let Some(entry) = self.entries.get_mut(&resource) {
+                            entry.bytes = bytes;
+                        }
+                        self.bytes = self.bytes.saturating_add(bytes);
+                    }
+                }
+                Some(None) => {
+                    // 解码失败：没有可记账的位图字节。
+                }
+                None => still_loading.push(resource),
+            }
+        }
+        self.pending_bytes = still_loading;
+    }
+
+    /// 读取条目当前的解码完成状态：
+    /// `None` 表示仍在解码，`Some(None)` 表示解码失败，`Some(Some(bytes))` 表示已完成。
+    fn poll_decoded(entry: &Entry) -> Option<Option<usize>> {
+        #[cfg(test)]
+        if let Some(bytes) = entry.test_decoded_bytes {
+            return Some(Some(bytes));
+        }
+        let item = entry.item.as_ref()?;
+        match item.get() {
+            None => None,
+            Some(Err(_)) => Some(None),
+            Some(Ok(image)) => Some(Some(Self::estimate(&image))),
+        }
+    }
+
+    /// 在指定水位下按 LRU 淘汰普通条目（钉住的大图不参与）。
+    fn take_evictions_to(&mut self, budget: usize, entry_cap: usize) -> Vec<Entry> {
         let mut evicted = Vec::new();
         // 正常滚动时每次淘汰都是常数级；上限保护避免异常输入下的长时间循环。
         let mut guard = self.entries.len().saturating_mul(2) + 8;
-        while self.should_evict() && guard > 0 {
+        while guard > 0 {
             guard -= 1;
+            let evictable_bytes = self.bytes.saturating_sub(self.pinned_bytes());
+            let evictable_len = self.order.len();
+            if !should_evict(evictable_bytes, evictable_len, budget, entry_cap) {
+                break;
+            }
             let Some(resource) = self.order.pop_front() else {
                 break;
             };
@@ -178,6 +253,30 @@ impl BudgetedImageCache {
             }
         }
         evicted
+    }
+
+    /// 按预算淘汰普通条目（钉住的大图不参与），返回被移除的条目交给调用方释放。
+    fn take_evictions(&mut self) -> Vec<Entry> {
+        self.reconcile_pending();
+        self.take_evictions_to(self.budget, self.entry_cap)
+    }
+
+    /// 温和平滑收缩冷缓存（切后台 / 最小化 30 秒后调用）：保留钉住的大图与最近使用的
+    /// 视口条目，把其余冷条目压到低水位。返回释放的条目数。
+    pub(crate) fn shrink_cold(&mut self, window: &mut Window, cx: &mut App) -> usize {
+        let evicted = self.take_cold_evictions();
+        let count = evicted.len();
+        for entry in evicted {
+            drop_entry_image(entry, window, cx);
+        }
+        count
+    }
+
+    fn take_cold_evictions(&mut self) -> Vec<Entry> {
+        self.reconcile_pending();
+        let budget = COLD_SHRINK_BUDGET_BYTES.min(self.budget);
+        let cap = COLD_SHRINK_ENTRY_CAP.min(self.entry_cap);
+        self.take_evictions_to(budget, cap)
     }
 
     fn trim(&mut self, window: &mut Window, cx: &mut App) {
@@ -194,6 +293,7 @@ impl ImageCache for BudgetedImageCache {
         window: &mut Window,
         cx: &mut App,
     ) -> Option<Result<Arc<RenderImage>, ImageCacheError>> {
+        self.reconcile_pending();
         let mut replaced = Vec::new();
         let loaded = if let Some(entry) = self.entries.get_mut(resource) {
             let loaded = entry.item.as_ref().and_then(|item| item.use_image(window));
@@ -217,8 +317,13 @@ impl ImageCache for BudgetedImageCache {
                 Entry {
                     item: Some(item),
                     bytes,
+                    #[cfg(test)]
+                    test_decoded_bytes: None,
                 },
             );
+            if bytes == 0 {
+                self.pending_bytes.push(resource.clone());
+            }
             loaded
         };
 
@@ -249,142 +354,5 @@ fn should_evict(
 }
 
 #[cfg(test)]
-mod tests {
-    use std::path::PathBuf;
-
-    use gpui_kit::Resource;
-
-    impl super::BudgetedImageCache {
-        /// 测试专用：跳过 GPUI 图片句柄，直接按已知解码字节数插入一个条目，
-        /// 走与 `load` 相同的钉住/淘汰规则。
-        fn insert_fake(&mut self, path: &str, bytes: usize) -> Resource {
-            let resource = Resource::from(PathBuf::from(path));
-            self.entries
-                .insert(resource.clone(), super::Entry { item: None, bytes });
-            self.bytes = self.bytes.saturating_add(bytes);
-            if self.is_oversize_entry(&resource) {
-                self.pin(&resource);
-            } else {
-                self.touch(&resource);
-            }
-            self.take_evictions();
-            resource
-        }
-
-        fn contains(&self, resource: &Resource) -> bool {
-            self.entries.contains_key(resource)
-        }
-
-        fn pinned_resource(&self) -> Option<&Resource> {
-            self.pinned.as_ref()
-        }
-    }
-
-    // 注意：父模块 `use gpui_kit::*` 会引入 gpui 的 `test` 宏，遮蔽内置 `#[test]`。
-    // 因此测试模块不使用 `use super::*`，全部走 `super::` 限定路径。
-    #[test]
-    fn byte_budget_keeps_at_least_one_entry() {
-        assert!(!super::should_evict(0, 0, 8, 16));
-        assert!(!super::should_evict(8, 1, 8, 16));
-        assert!(super::should_evict(9, 2, 8, 16));
-        // 单张超过预算的大图会被钉住、不进入可淘汰集合，由专门的用例覆盖。
-        assert!(!super::should_evict(0, 0, 8, 16));
-    }
-
-    #[test]
-    fn entry_cap_is_enforced() {
-        assert!(super::should_evict(0, 3, usize::MAX, 2));
-        assert!(!super::should_evict(0, 2, usize::MAX, 2));
-        let cache = super::BudgetedImageCache::with_limits(usize::MAX, 2);
-        assert_eq!(cache.entry_cap, 2);
-        assert!(cache.entries.is_empty());
-    }
-
-    #[test]
-    fn oversize_original_survives_later_thumbnail_loads() {
-        // 46 MP 原图解码约 178 MB，超过 112 MB 整体预算：必须钉住。
-        // 否则每来一张缩略图都会把它挤出缓存，预览大图时反复重解码（主图不显示）。
-        let mut cache = super::BudgetedImageCache::with_limits(112 * 1024 * 1024, 640);
-        let original = cache.insert_fake("/lib/original.jpg", 178 * 1024 * 1024);
-        assert_eq!(cache.pinned_resource(), Some(&original));
-
-        let thumb = cache.insert_fake("/lib/thumb-128.jpg", 64 * 1024);
-        assert!(
-            cache.contains(&original),
-            "超大原图被缩略图挤出缓存，会导致预览每帧重新解码"
-        );
-        assert!(cache.contains(&thumb));
-    }
-
-    #[test]
-    fn newer_oversize_replaces_older_one() {
-        let mut cache = super::BudgetedImageCache::with_limits(112 * 1024 * 1024, 640);
-        let first = cache.insert_fake("/lib/a.jpg", 178 * 1024 * 1024);
-        let second = cache.insert_fake("/lib/b.jpg", 200 * 1024 * 1024);
-        assert!(!cache.contains(&first));
-        assert!(cache.contains(&second));
-        assert_eq!(cache.pinned_resource(), Some(&second));
-    }
-
-    #[test]
-    fn normal_entries_still_evicted_by_budget() {
-        let mut cache = super::BudgetedImageCache::with_limits(100, 640);
-        let a = cache.insert_fake("/lib/a.jpg", 60);
-        let b = cache.insert_fake("/lib/b.jpg", 60);
-        assert!(!cache.contains(&a), "普通条目仍须按 LRU 压回预算");
-        assert!(cache.contains(&b));
-        assert_eq!(cache.bytes, 60);
-    }
-
-    #[test]
-    fn removing_pinned_entry_clears_pin() {
-        let mut cache = super::BudgetedImageCache::with_limits(100, 8);
-        let big = cache.insert_fake("/lib/big.jpg", 200);
-        assert!(cache.remove_entry(&big).is_some());
-        assert_eq!(cache.pinned_resource(), None);
-        assert_eq!(cache.bytes, 0);
-        assert!(!cache.should_evict());
-    }
-
-    #[test]
-    fn platform_default_limits_match_target() {
-        assert_eq!(super::WEB_IMAGE_BUDGET_BYTES, 28 * 1024 * 1024);
-        assert_eq!(super::WEB_IMAGE_ENTRY_CAP, 96);
-        #[cfg(target_family = "wasm")]
-        {
-            assert_eq!(super::IMAGE_BUDGET_BYTES, super::WEB_IMAGE_BUDGET_BYTES);
-            assert_eq!(super::IMAGE_ENTRY_CAP, super::WEB_IMAGE_ENTRY_CAP);
-        }
-        #[cfg(not(target_family = "wasm"))]
-        {
-            assert_eq!(super::IMAGE_BUDGET_BYTES, 112 * 1024 * 1024);
-            assert_eq!(super::IMAGE_ENTRY_CAP, 640);
-        }
-        let cache = super::BudgetedImageCache::new(super::IMAGE_BUDGET_BYTES);
-        assert_eq!(cache.budget, super::IMAGE_BUDGET_BYTES);
-        assert_eq!(cache.entry_cap, super::IMAGE_ENTRY_CAP);
-    }
-
-    #[test]
-    fn web_budget_and_entry_cap_evict_immediately() {
-        let web_budget = super::WEB_IMAGE_BUDGET_BYTES;
-        let web_cap = super::WEB_IMAGE_ENTRY_CAP;
-        // 条目上限 96：每张 32 KB，120 张总字节远小于 28 MB，只能靠条数淘汰。
-        let mut cache = super::BudgetedImageCache::with_limits(web_budget, web_cap);
-        for i in 0..120 {
-            cache.insert_fake(&format!("/lib/thumb-{i}.jpg"), 32 * 1024);
-        }
-        assert_eq!(cache.entries.len(), web_cap);
-        assert_eq!(cache.order.len(), web_cap);
-        assert!(cache.bytes <= web_budget);
-
-        // 字节预算 28 MB：96 × 384 KB = 36 MB，必须立刻淘汰到预算内。
-        let mut cache = super::BudgetedImageCache::with_limits(web_budget, web_cap);
-        for i in 0..web_cap {
-            cache.insert_fake(&format!("/lib/full-{i}.jpg"), 384 * 1024);
-        }
-        assert!(cache.bytes <= web_budget);
-        assert!(cache.entries.len() <= 74);
-        assert_eq!(cache.entries.len(), cache.order.len());
-    }
-}
+#[path = "../tests/unit/image_cache_tests.rs"]
+mod tests;

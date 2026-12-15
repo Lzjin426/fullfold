@@ -91,10 +91,15 @@ impl AppView {
         }
         // Quiet 图库：换库后重置扫描结果；仓库引用来自设置，无需重扫（进入仓库时才扫）。
         self.quiet.reset_for_library();
+        // 外部仓库计数：重置后立刻从持久化缓存恢复，冷启动首帧即可显示右侧数字。
+        self.quiet.repo_counts =
+            state::quiet::persisted_repo_counts(&self.settings.quiet_repos);
         self.cancel_quiet_scan();
         for repo in &mut self.quiet.repos {
             repo.available = ui::quiet_gallery_view::quiet_repo_available(&repo.path);
         }
+        // 库挂载完成后稍延迟后台低优先级快刷已接入外部仓库的图片数。
+        self.schedule_external_repo_count_refresh(cx);
         self.start_bridge(&info.root, &info.id);
         // 正文副表：旧库升级后后台分批回填（可中断续跑），完成前正文组为空。
         // 网页演示版是内存演示库，没有旧库正文副表需要回填。

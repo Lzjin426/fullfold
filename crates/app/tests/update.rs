@@ -380,7 +380,7 @@ fn missing_checksum_entry_is_rejected() {
 }
 
 #[test]
-fn badge_and_ask_models_cover_every_installer_state() {
+fn badge_model_covers_every_installer_state_without_ask_card() {
     let offer = Offer {
         version: "0.1.3".to_string(),
         tag: "v0.1.3".to_string(),
@@ -402,7 +402,7 @@ fn badge_and_ask_models_cover_every_installer_state() {
     let model = badge_model(&available).unwrap();
     assert_eq!(model.visual, BadgeVisual::Available);
     assert_eq!(model.action, BadgeAction::Download);
-    assert_eq!(model.tooltip, "发现新版本 v0.1.3 · 点击更新");
+    assert_eq!(model.tooltip, "发现 v0.1.3 · 点击下载");
 
     let downloading = State::Downloading {
         offer: offer.clone(),
@@ -411,7 +411,7 @@ fn badge_and_ask_models_cover_every_installer_state() {
     };
     let model = badge_model(&downloading).unwrap();
     assert_eq!(model.action, BadgeAction::CancelDownload);
-    assert_eq!(model.tooltip, "正在下载 v0.1.3（64%）· 点击取消");
+    assert_eq!(model.tooltip, "正在下载 v0.1.3 · 64%");
     match model.visual {
         BadgeVisual::Downloading { fraction, percent } => {
             assert!((fraction - 0.64).abs() < 0.001);
@@ -433,19 +433,10 @@ fn badge_and_ask_models_cover_every_installer_state() {
         path: installer.clone(),
     };
     let model = badge_model(&staged).unwrap();
-    // 统一柔和绿圆：不再区分蓝/绿或单独的「就绪待装」配色。
+    // 下完待重启：绿色开口重启弧，点一下立即静默替换并重启（不再有询问大卡片）。
     assert_eq!(model.visual, BadgeVisual::Staged);
-    assert_eq!(model.action, BadgeAction::ShowInstallPrompt);
-    assert_eq!(model.tooltip, "v0.1.3 已准备好 · 点击安装并重启");
-    let ask = install_ask_card(&staged, true).unwrap();
-    assert_eq!(ask.primary_action, AskPrimaryAction::InstallAndRestart);
-    assert_eq!(ask.primary_label, "立即安装并重启");
-    assert_eq!(ask.secondary_label, "稍后再说");
-    assert!(ask.show_defer);
-    assert!(ask.title.contains("是否立即安装"));
-    assert!(ask.body.contains("本地资料库"));
-    // macOS / Linux：彻底隐藏退出时更新入口。
-    assert!(!install_ask_card(&staged, false).unwrap().show_defer);
+    assert_eq!(model.action, BadgeAction::RestartNow);
+    assert_eq!(model.tooltip, "v0.1.3 已就绪 · 点击立即重启");
 
     let ready = State::Ready {
         version: "0.1.3".to_string(),
@@ -453,10 +444,8 @@ fn badge_and_ask_models_cover_every_installer_state() {
     };
     let model = badge_model(&ready).unwrap();
     assert_eq!(model.visual, BadgeVisual::Staged);
-    let ask = install_ask_card(&ready, true).unwrap();
-    assert_eq!(ask.primary_action, AskPrimaryAction::OpenInstaller);
-    assert_eq!(ask.primary_label, "打开安装包");
-    assert!(!ask.show_defer);
+    assert_eq!(model.action, BadgeAction::OpenInstaller);
+    assert_eq!(model.tooltip, "v0.1.3 已就绪 · 点击打开安装包");
 
     let installing = State::Installing {
         version: "0.1.3".to_string(),
@@ -492,6 +481,16 @@ fn badge_and_ask_models_cover_every_installer_state() {
     assert!(installing.is_busy());
     assert!(!available.is_busy());
     assert!(!staged.is_busy());
+    assert_eq!(WEBSITE_URL, "https://fullfold.xyz");
+    assert_eq!(PROJECT_URL, "https://github.com/Lzjin426/fullfold");
+    // 关于页两条链接与官方地址同源，杜绝文案/域名漂移。
+    assert_eq!(ABOUT_LINKS.len(), 2);
+    assert_eq!(ABOUT_LINKS[0].title, "官网");
+    assert_eq!(ABOUT_LINKS[0].host, "fullfold.xyz");
+    assert_eq!(ABOUT_LINKS[0].url, WEBSITE_URL);
+    assert_eq!(ABOUT_LINKS[1].title, "项目主页");
+    assert_eq!(ABOUT_LINKS[1].host, "github.com/Lzjin426/fullfold");
+    assert_eq!(ABOUT_LINKS[1].url, PROJECT_URL);
 }
 
 #[test]

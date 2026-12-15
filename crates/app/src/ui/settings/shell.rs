@@ -308,15 +308,6 @@ impl AppView {
                         .bg(if connected { s.ok_dot } else { s.text3 }),
                 );
             }
-            SettingsTab::About => {
-                row = row.child(
-                    div()
-                        .flex_shrink_0()
-                        .text_size(px(11.))
-                        .text_color(s.text3)
-                        .child(env!("CARGO_PKG_VERSION")),
-                );
-            }
             _ => {}
         }
 
@@ -435,16 +426,31 @@ impl AppView {
                     .justify_between()
                     .gap(px(12.))
                     .child(
-                        div()
+                        v_flex()
                             .flex_1()
                             .min_w(px(0.))
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .text_size(px(15.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(s.text_strong)
-                            .child(active_tab.label()),
+                            .gap(px(1.))
+                            .child(
+                                div()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .text_size(px(15.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(s.text_strong)
+                                    .child(active_tab.label()),
+                            )
+                            .when(active_tab == SettingsTab::About, |d| {
+                                d.child(
+                                    div()
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .text_ellipsis()
+                                        .text_size(px(11.5))
+                                        .text_color(s.text2)
+                                        .child(crate::i18n::t("版本更新、项目主页与更新记录")),
+                                )
+                            }),
                     )
                     .child(
                         div()
