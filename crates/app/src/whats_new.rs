@@ -26,6 +26,43 @@ pub const RELEASES_URL: &str = "https://github.com/Lzjin426/fullfold/releases";
 /// `scripts/release_checklist.py` 与 `sh scripts/check.sh` 会自动核对。
 pub const RELEASES: &[Release] = &[
     Release {
+        version: "0.1.2",
+        highlights: &[
+            Highlight {
+                title: "中英文双语界面",
+                detail: "桌面端与浏览器插件完整支持简体中文和英文，支持跟随系统或手动切换。",
+            },
+            Highlight {
+                title: "外部仓库只读看图",
+                detail: "侧栏直接按色板浏览 Quiet、Obsidian 或本机文件夹里的图片，秒开不闪白，点所在文档直达原笔记。",
+            },
+            Highlight {
+                title: "一键导出到 Obsidian",
+                detail: "全新统一导出弹窗，同时支持导出到 Quiet 与 Obsidian，并支持就地新建子文件夹。",
+            },
+            Highlight {
+                title: "全局搜索与设置页重做",
+                detail: "全新极简全局搜索浮层，设置全页清爽重构、控件统一对齐，新增独立「快捷键」页并适配各平台键位。",
+            },
+            Highlight {
+                title: "浏览器插件焕新与自动配对",
+                detail: "插件弹窗全新设计，打开自动匹配本机客户端，剪藏一步到位。",
+            },
+            Highlight {
+                title: "看图与触控板手感升级",
+                detail: "重做空格快看和大图查看交互，缩放、拖拽与切图复位更跟手顺滑。",
+            },
+            Highlight {
+                title: "macOS 窗口与视频修复",
+                detail: "修复切后台/最小化后出现透明空框、点程序坞唤不回、正文已下载视频点不动，以及悬停提示叠在一起的问题。",
+            },
+            Highlight {
+                title: "更新更稳与透明匿名统计",
+                detail: "检查更新改经官网中转加速（失败自动兜底），新增可在设置里一键关闭的匿名使用统计。",
+            },
+        ],
+    },
+    Release {
         version: "0.1.1",
         highlights: &[
             Highlight {

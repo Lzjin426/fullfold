@@ -310,6 +310,9 @@ pub fn resolve_attachment_dir(vault_root: &Path, note_dir: &Path, raw: Option<&s
         lexical_normalize(&note_dir.join(&normalized))
     } else {
         let rel = normalized.trim_start_matches('/');
+        if crate::util::has_windows_drive_prefix(rel) {
+            return fallback;
+        }
         let path = Path::new(rel);
         if path
             .components()

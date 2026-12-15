@@ -1606,19 +1606,23 @@ box_el = box_el.children(img(p));
 
     real_reverts = [
         (
-            "settings right_pane",
-            "crates/app/src/ui/settings/shell.rs",
-            """        let right_pane = v_flex()
-            .flex_1()
-            .min_w(px(0.))
-            .h_full()
-            .child(""",
-            """        let right_pane = v_flex()
-            .flex_1()
-            .min_w(px(0.))
-            .h_full()
+            "obsidian picker footer",
+            "crates/app/src/ui/obsidian_picker.rs",
+            """        let footer = h_flex()
+            .flex_shrink_0()
+            .h(px(56.))
+            .px(px(20.))
+            .gap(px(10.))
+            .items_center()
+            .border_t_1()""",
+            """        let footer = h_flex()
+            .flex_shrink_0()
+            .h(px(56.))
+            .px(px(20.))
+            .gap(px(10.))
+            .items_center()
             .bg(p.raised)
-            .child(""",
+            .border_t_1()""",
             check_gpui_modal_edges,
         ),
         (
@@ -1634,9 +1638,9 @@ box_el = box_el.children(img(p));
             check_gpui_modal_edges,
         ),
         (
-            "shortcuts fn sc_footer",
-            "crates/app/src/ui/shortcuts.rs",
-            "            .rounded_b(px(inner_border_radius(crate::palette::RADIUS_DIALOG, 1.0)))\n",
+            "dialog footer",
+            "crates/app/src/ui/overlay/dialog.rs",
+            "            .rounded_b(px(inner_border_radius(RADIUS_DIALOG, 1.0)))\n",
             "",
             check_gpui_modal_edges,
         ),
@@ -1737,7 +1741,7 @@ box_el = box_el.children(img(p));
     )
 
     expect(
-        "真实文件模拟回退 7 项全部拦截",
+        "真实文件模拟回退 6 项全部拦截",
         not failed_reverts,
         ",".join(failed_reverts),
     )

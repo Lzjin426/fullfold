@@ -82,6 +82,9 @@ pub fn attachment_target(raw: Option<&str>) -> AttachmentTarget {
         return AttachmentTarget::VaultRoot;
     }
     let rel = trimmed.trim_start_matches('/');
+    if crate::util::has_windows_drive_prefix(rel) {
+        return AttachmentTarget::VaultRoot;
+    }
     let mut out = PathBuf::new();
     for comp in Path::new(rel).components() {
         match comp {
@@ -499,8 +502,8 @@ mod tests {
     fn obsidian_json_parses_map_and_array_and_dedupes() {
         let map = r#"{
             "vaults": {
-                "aaa": {"path": "C:\\Users\\alice\\Vault", "ts": 1, "open": true},
-                "bbb": {"path": "C:\\Users\\alice\\Vault", "ts": 2},
+                "aaa": {"path": "/tmp/Vault", "ts": 1, "open": true},
+                "bbb": {"path": "/tmp/Vault", "ts": 2},
                 "ccc": {"path": "  "},
                 "ddd": {"ts": 3}
             }

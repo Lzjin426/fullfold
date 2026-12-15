@@ -1,0 +1,18 @@
+pub(super) const ENTRIES: &[(&str, &str)] = &[
+    ("一键导出到 Obsidian", "One-click export to Obsidian"),
+    ("全新统一导出弹窗，同时支持导出到 Quiet 与 Obsidian，并支持就地新建子文件夹。", "A new unified export dialog supports both Quiet and Obsidian, and lets you create subfolders on the spot."),
+    ("全新极简全局搜索浮层，设置全页清爽重构、控件统一对齐，新增独立「快捷键」页并适配各平台键位。", "A new minimalist global search overlay, cleanly rebuilt settings pages with aligned controls, and a dedicated Shortcuts page with platform-specific key labels."),
+    ("全局搜索与设置页重做", "Redesigned global search & settings"),
+    ("中英文双语界面", "Bilingual Chinese & English UI"),
+    ("修复切后台/最小化后出现透明空框、点程序坞唤不回、正文已下载视频点不动，以及悬停提示叠在一起的问题。", "Fixed transparent empty frames after switching apps or minimizing, Dock clicks not restoring the window, downloaded in-article videos not responding, and overlapping hover tooltips."),
+    ("侧栏直接按色板浏览 Quiet、Obsidian 或本机文件夹里的图片，秒开不闪白，点所在文档直达原笔记。", "Browse images in Quiet, Obsidian, or local folders by color right in the sidebar—opening instantly with no white flash—and click the source document to jump to the original note."),
+    ("外部仓库只读看图", "Read-only external vault browsing"),
+    ("插件弹窗全新设计，打开自动匹配本机客户端，剪藏一步到位。", "A brand-new extension popup pairs with the desktop app automatically on open, making clipping a single step."),
+    ("浏览器插件焕新与自动配对", "Refreshed extension & auto-pairing"),
+    ("桌面端与浏览器插件完整支持简体中文和英文，支持跟随系统或手动切换。", "The desktop app and browser extension fully support Simplified Chinese and English, following the system language or switching manually."),
+    ("检查更新改经官网中转加速（失败自动兜底），新增可在设置里一键关闭的匿名使用统计。", "Update checks now go through an official relay for faster responses with automatic fallback, and anonymous usage statistics can be turned off with one click in Settings."),
+    ("更新更稳与透明匿名统计", "More reliable updates & transparent anonymous stats"),
+    ("看图与触控板手感升级", "Smoother image viewing & trackpad feel"),
+    ("重做空格快看和大图查看交互，缩放、拖拽与切图复位更跟手顺滑。", "Reworked Space quick look and full-image viewer interactions for more responsive zoom, dragging, and resetting between images."),
+    ("macOS 窗口与视频修复", "macOS window & video fixes"),
+];

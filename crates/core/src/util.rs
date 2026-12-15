@@ -15,6 +15,15 @@ use crate::api::{CoreError, Result};
 const ULID_ALPHABET: &[u8; 32] = b"0123456789abcdefghjkmnpqrstvwxyz";
 static ULID_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+/// 路径是否以 Windows 盘符开头（如 `C:` / `C:/` / `C:\`）。
+///
+/// Rust 的 `Path::components()` 只在 Windows 平台识别盘符；在 macOS/Linux 上
+/// `C:/photos` 会被当成普通相对目录名，因此这里显式跨平台判断。
+pub(crate) fn has_windows_drive_prefix(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+}
+
 /// 生成 26 位小写 ULID。
 pub(crate) fn new_ulid() -> String {
     let ms = SystemTime::now()

@@ -364,7 +364,7 @@ def link_asset_problems(rel: str, text: str, expected: str) -> list[str]:
 def set_link_versions(text: str, current: str, version: str) -> str:
     """把直链里的 v{current} 全部改写为 v{version}（不动其它版本号）。"""
     return re.sub(
-        r"v" + re.escape(current) + r"(?![\d.])", f"v{version}", text
+        r"v" + re.escape(current) + r"(?!\d)(?!\.\d)", f"v{version}", text
     )
 
 
@@ -789,6 +789,16 @@ def self_test() -> int:
     expect(
         "官网直链同步后通过检查",
         link_asset_problems("w", web_updated, "0.0.6") == [],
+    )
+    web_zip = (
+        'href="https://github.com/o/r/releases/download/v0.0.5/'
+        'fullfold-extension-chromium-v0.0.5.zip"'
+    )
+    web_zip_updated = set_link_versions(web_zip, "0.0.5", "0.0.6")
+    expect(
+        "官网直链同步替换带 .zip 文件名的版本",
+        "v0.0.5" not in web_zip_updated
+        and link_asset_problems("w", web_zip_updated, "0.0.6") == [],
     )
 
     pattern = version_literal_re("0.0.5")

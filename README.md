@@ -175,10 +175,16 @@ The server code, schema, and tests are open source in [`services/telemetry-worke
 
 ## Recent updates
 
+- **0.1.2** (Dec 15, 2026): bilingual Chinese and English UI, read-only viewing for external vaults, one-click export to Obsidian, redesigned global search and settings, a refreshed extension with auto-pairing, smoother image viewing and trackpad controls, macOS window and video fixes, and more reliable updates with transparent anonymous statistics.
+  - **Chinese and English UI**: the desktop app and browser extension fully support Simplified Chinese and English, following your system language or switching manually.
+  - **Read-only external vault viewing**: browse images in Quiet, Obsidian, or local folders by color right from the sidebar—they open instantly with no white flash, and clicking the source document takes you straight to the original note.
+  - **One-click export to Obsidian**: a brand-new unified export dialog supports both Quiet and Obsidian, and lets you create subfolders on the spot.
+  - **Redesigned global search and settings**: a fresh, minimalist global search overlay; all settings pages are cleanly rebuilt with neatly aligned controls, plus a dedicated Shortcuts page that shows the right keys for each platform.
+  - **Refreshed extension and auto-pairing**: the extension popup has a brand-new design and automatically finds the desktop app when opened, so clipping takes one step.
+  - **Smoother image viewing and trackpad controls**: reworked Space quick look and full-image viewing for more responsive zooming, dragging, and resetting when switching images.
+  - **macOS window and video fixes**: fixed transparent empty frames after switching apps or minimizing, Dock clicks failing to bring the window back, downloaded in-article videos not responding to clicks, and overlapping hover tooltips.
+  - **More reliable updates and transparent anonymous statistics**: update checks now go through an official relay for faster responses with automatic fallback, and a new anonymous usage statistics option can be turned off with one click in Settings. The web demo is faster too, and the showcase library now includes 63 images.
 - **0.1.1** (Dec 14, 2026): redesigned filter & color picker popup, lighter UI controls across settings and the inspector, plus Windows GUI & layout polish.
-  - **Filter popup & 2D color picker**: compact segmented sort with directional toggle, a 9-chroma + neutral color ribbon, an expandable 2D SV + Hue color picker with HEX input, and a cleaner 4×2 format grid.
-  - **Lighter controls & sunken inspector pickers**: replaced heavy slotted sliders in settings and the reader typography popup with borderless lightweight selectors, and matched inspector tag/folder pickers to the sidebar's recessed surface in both light and dark themes.
-  - **Windows GUI & layout fixes**: fixed Windows release builds opening a console window, elevated toolbar tooltips above active filter chips and trash banners, and prevented long settings labels/version strings from pushing switches or buttons off-card.
 - **0.1.0** (Dec 14, 2026): in-flow video clipping & playback, global search, Quiet external-vault gallery, major reader and settings upgrades, plus the new website and live browser demo.
   - Added in-flow multi-video clipping with one-click download and auto-play, `Cmd/Ctrl+K` global search, in-reader find (`Cmd/Ctrl+F`), and read-only Quiet external-vault browsing with one-way export.
   - Hardened X and multi-site clipping, unified direct-original trackpad zoom, rebuilt five-tab settings with proxy & video engine setup, shipped extension 0.2.6 with offline queue, and launched [fullfold.xyz](https://fullfold.xyz).
