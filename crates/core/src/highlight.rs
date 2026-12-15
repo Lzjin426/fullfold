@@ -269,8 +269,10 @@ pub fn obsidian_color_label(color: &str) -> &'static str {
 
 /// 取 `start..end` 前后各 32 个字符的纯文本语境，供跨视图重锚。
 pub fn context_around(markdown: &str, start: usize, end: usize) -> (String, String) {
-    let start = start.min(markdown.len());
-    let end = end.min(markdown.len()).max(start);
+    let len = markdown.len();
+    // 异常偏移可能落在多字节字符中间：向下/向上夹到最近字符边界，绝不切片 panic。
+    let start = markdown.floor_char_boundary(start.min(len));
+    let end = markdown.ceil_char_boundary(end.min(len)).max(start);
     let prefix: String = markdown[..start]
         .chars()
         .rev()
@@ -472,4 +474,24 @@ mod tests {
         let (prefix, _) = context_around(md, 0, 0);
         assert!(prefix.is_empty());
     }
+    #[test]
+    fn context_around_clamps_mid_character_offsets_without_panicking() {
+        let md = "开头😀中间文字结尾";
+        let emoji_start = md.find('😀').unwrap();
+        let inside = emoji_start + 1; // 落在 4 字节 emoji 中间
+        let (prefix, suffix) = context_around(md, inside, inside);
+        assert_eq!(prefix, "开头");
+        // 区间两端被夹到合法字符边界，恰好覆盖整枚 emoji。
+        let safe_start = md.floor_char_boundary(inside);
+        let safe_end = md.ceil_char_boundary(inside);
+        assert_eq!(&md[safe_start..safe_end], "😀");
+        assert_eq!(suffix, "中间文字结尾");
+        let (prefix, suffix) = context_around(md, usize::MAX, usize::MAX);
+        assert_eq!(prefix, "开头😀中间文字结尾");
+        assert!(suffix.is_empty());
+        let (prefix, suffix) = context_around(md, inside + 2, inside + 1);
+        assert!(md.starts_with(&prefix));
+        assert!(md.ends_with(&suffix));
+    }
+
 }

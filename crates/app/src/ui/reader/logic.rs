@@ -13,7 +13,7 @@ pub(super) fn now_unix_ms() -> i64 {
 pub(crate) fn is_reader_top_tip_key(key: &str) -> bool {
     matches!(
         key,
-        "rp:focus" | "rp:find" | "rp:typo" | "rp:anno" | "rp:archive" | "rp:more" | "rp:inspector"
+        "rp:focus" | "rp:find" | "rp:typo" | "rp:archive" | "rp:more" | "rp:inspector"
     )
 }
 
@@ -27,7 +27,6 @@ pub(super) fn visible_reader_tools(is_article: bool, find_visible: bool) -> Vec<
             tools.push("rp:find");
         }
         tools.push("rp:typo");
-        tools.push("rp:anno");
     }
     tools.push("rp:archive");
     tools.push("rp:more");
@@ -114,6 +113,14 @@ fn plain_inline_text(text: &str) -> String {
         out.push(ch);
     }
     out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// 把字节区间夹到 UTF-8 字符边界（异常选区/映射偏移也不能让后续切片 panic）。
+pub(super) fn clamp_byte_range(text: &str, range: std::ops::Range<usize>) -> std::ops::Range<usize> {
+    let len = text.len();
+    let start = text.floor_char_boundary(range.start.min(len));
+    let end = text.ceil_char_boundary(range.end.min(len)).max(start);
+    start..end
 }
 
 pub(super) fn resolve_highlight_source_range(markdown: &str, hl: &Highlight) -> Option<std::ops::Range<usize>> {

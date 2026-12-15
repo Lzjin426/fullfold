@@ -35,12 +35,6 @@ pub(crate) struct AnnotationView {
     pub snapshot_only: bool,
 }
 
-impl AnnotationView {
-    pub(crate) fn is_empty_note(&self) -> bool {
-        self.note.trim().is_empty()
-    }
-}
-
 /// 当前展示文本里所有标注的视图快照（保持数据顺序）。
 pub(crate) fn annotation_views(clip: &ClipReaderState) -> Vec<AnnotationView> {
     let Some(item) = clip.item.as_ref() else {
@@ -76,6 +70,31 @@ pub(crate) fn annotation_views(clip: &ClipReaderState) -> Vec<AnnotationView> {
         .collect()
 }
 
+/// 把视图拆成可贴行锚定与仅快照降级两组；后者进边注底部安静收纳区，绝不丢弃。
+pub(crate) fn split_unanchored_views(
+    views: Vec<AnnotationView>,
+) -> (Vec<AnnotationView>, Vec<AnnotationView>) {
+    let mut anchored = Vec::new();
+    let mut unanchored = Vec::new();
+    for view in views {
+        if view.display.is_none() {
+            unanchored.push(view);
+        } else {
+            anchored.push(view);
+        }
+    }
+    (anchored, unanchored)
+}
+
+/// 删除撤回只能恢复当前真正打开的那篇文章，跨文章时绝不静默改写旧文章。
+pub(crate) fn highlight_restore_targets_article(
+    open_clip_id: Option<&str>,
+    loaded_item_id: Option<&str>,
+    action_item_id: &str,
+) -> bool {
+    open_clip_id == Some(action_item_id) && loaded_item_id == Some(action_item_id)
+}
+
 /// 命中测试：`offset` 是点击处的源码 caret 偏移，`upstream` 表示 caret 位于
 /// 点中字符的前一侧。重叠标注取跨度更窄者，与「后画者在上」的视觉顺序一致。
 pub(crate) fn hit_annotation(
@@ -83,32 +102,21 @@ pub(crate) fn hit_annotation(
     offset: usize,
     upstream: bool,
 ) -> Option<String> {
-    // caret 在前一字（Upstream）时先看 offset-1；否则先看 offset 本身。
-    // 主探针一旦命中便停止，避免「点在窄标注左边一个字」被右邻窄标注抢走。
-    let mut probes = [Some(offset), None];
-    if upstream {
-        probes[0] = offset.checked_sub(1);
-        probes[1] = Some(offset);
+    // caret 在前一字（Upstream）看 offset-1，否则看 offset 本身；命中即定格，
+    // 绝不再向后探一格，避免点击标注左侧紧邻字符的左半边误命中。
+    let probe = if upstream {
+        offset.checked_sub(1)?
     } else {
-        probes[1] = offset.checked_add(1);
-    }
+        offset
+    };
     let mut best: Option<(usize, &str)> = None;
-    for probe in probes.into_iter().flatten() {
-        for (id, range) in ranges {
-            if range.start >= range.end {
-                continue;
-            }
-            let inside = probe >= range.start && probe < range.end;
-            if !inside {
-                continue;
-            }
-            let width = range.end - range.start;
-            if best.is_none_or(|(best_width, _)| width <= best_width) {
-                best = Some((width, id.as_str()));
-            }
+    for (id, range) in ranges {
+        if range.start >= range.end || probe < range.start || probe >= range.end {
+            continue;
         }
-        if best.is_some() {
-            break;
+        let width = range.end - range.start;
+        if best.is_none_or(|(best_width, _)| width <= best_width) {
+            best = Some((width, id.as_str()));
         }
     }
     best.map(|(_, id)| id.to_string())

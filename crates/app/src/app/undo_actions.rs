@@ -6,6 +6,13 @@ impl AppView {
     /// Toast 上的「撤销」：回滚最近一步删除或状态变更。
     pub fn undo_from_toast(&mut self, cx: &mut Context<Self>) {
         let now = Instant::now();
+        if let Some(UndoAction::HighlightsRestore { item_id, .. }) = self.undo_stack.last()
+            && !self.highlight_restore_matches_current(item_id)
+        {
+            self.show_notice(crate::i18n::t("已切换到其他文章，无法撤销该标注").into());
+            cx.notify();
+            return;
+        }
         let Some(action) = self.undo_stack.pop() else {
             return;
         };
@@ -16,6 +23,11 @@ impl AppView {
 
     /// Cmd/Ctrl+Z：多步撤销（删除 / 归档均可撤回）。返回是否消费了这次按键。
     pub fn undo_last_action(&mut self, cx: &mut Context<Self>) -> bool {
+        if let Some(UndoAction::HighlightsRestore { item_id, .. }) = self.undo_stack.last()
+            && !self.highlight_restore_matches_current(item_id)
+        {
+            return false;
+        }
         let Some(action) = self.undo_stack.pop() else {
             return false;
         };
@@ -40,7 +52,9 @@ impl AppView {
             UndoAction::HighlightsRestore {
                 item_id,
                 highlights,
-            } => self.apply_highlight_restore(item_id, highlights, cx),
+            } => {
+                let _ = self.apply_highlight_restore(item_id, highlights, cx);
+            }
             UndoAction::Status { entries } => {
                 let restored_ids: Vec<ItemId> =
                     entries.iter().map(|(id, _)| id.clone()).collect();

@@ -7,6 +7,7 @@
 //!   `stub.rs` 在测试模式下强制参与编译并由单测覆盖，杜绝 Linux/Wasm 契约漂移断编。
 
 pub(crate) mod annotations_js;
+mod annotations_js_script;
 pub(crate) mod freeze;
 pub(crate) mod protocol;
 

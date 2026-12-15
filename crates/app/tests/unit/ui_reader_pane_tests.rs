@@ -370,13 +370,12 @@ fn reader_tool_slots_skip_absent_typography_buttons() {
         vec!["rp:archive", "rp:more", "rp:inspector"]
     );
     let full = visible_reader_tools(true, true);
-    assert_eq!(full.len(), 6);
+    assert_eq!(full.len(), 5);
     assert_eq!(full[0], "rp:find");
     assert_eq!(full[1], "rp:typo");
-    assert_eq!(full[2], "rp:anno");
-    assert_eq!(full[3], "rp:archive");
-    assert_eq!(full[4], "rp:more");
-    assert_eq!(full[5], "rp:inspector");
+    assert_eq!(full[2], "rp:archive");
+    assert_eq!(full[3], "rp:more");
+    assert_eq!(full[4], "rp:inspector");
     // 网页快照：查找入口隐藏，其余图标相对顺序不变。
     let snapshot = visible_reader_tools(true, false);
     assert!(!snapshot.contains(&"rp:find"));

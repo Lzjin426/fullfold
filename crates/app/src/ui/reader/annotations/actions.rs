@@ -459,7 +459,7 @@ impl AppView {
                 return;
             };
             let prev = item.highlights.clone();
-            clip.hl_history.record(&prev);
+            // 删除撤回只走全局 undo_stack + Toast（单一路径），不再双写本地历史。
             let removed = item
                 .highlights
                 .iter()
@@ -546,22 +546,34 @@ impl AppView {
     }
 
 
+    pub(crate) fn highlight_restore_matches_current(&self, item_id: &str) -> bool {
+        let clip = self.clip_reader.as_ref();
+        let open = clip.map(|c| c.id.as_str());
+        let loaded = clip.and_then(|c| c.item.as_ref()).map(|i| i.id.as_str());
+        super::highlight_restore_targets_article(open, loaded, item_id)
+    }
+
     /// UndoAction 恢复入口（由 `apply_undo_action` 调用，避免通知模块膨胀）。
+    ///
+    /// 返回 `false` 表示当前打开的不是目标文章：不改内存、不落盘旧文章。
     pub(crate) fn apply_highlight_restore(
         &mut self,
         item_id: ItemId,
         highlights: Vec<Highlight>,
         cx: &mut Context<Self>,
-    ) {
-        if let Some(clip) = &mut self.clip_reader {
-            if clip.item.as_ref().is_some_and(|item| item.id == item_id) {
-                if let Some(item) = clip.item.as_mut() {
-                    let current = item.highlights.clone();
-                    clip.hl_history.record(&current);
-                    item.highlights = highlights.clone();
-                }
-            }
+    ) -> bool {
+        if !self.highlight_restore_matches_current(&item_id) {
+            return false;
         }
+        let Some(item) = self
+            .clip_reader
+            .as_mut()
+            .and_then(|clip| clip.item.as_mut())
+            .filter(|item| item.id == item_id)
+        else {
+            return false;
+        };
+        item.highlights = highlights.clone();
         self.sync_clip_highlights(cx);
         self.bg.send(Job::Patch {
             id: item_id,
@@ -570,5 +582,29 @@ impl AppView {
                 ..Default::default()
             },
         });
+        cx.notify();
+        true
+    }
+
+    /// 快照页点击已有标注：只联动激活状态，绝不打开纯净页的悬浮工具条。
+    pub fn focus_annotation_from_snapshot(&mut self, hl_id: &str, cx: &mut Context<Self>) {
+        if let Some(clip) = &mut self.clip_reader {
+            clip.active_hl_id = Some(hl_id.to_string());
+            clip.active_hl_pill_open = false;
+            clip.active_hl_pill_anchor = None;
+            clip.pending_sel = None;
+            clip.sel_popover_pos = None;
+            clip.peek_hl_id = None;
+            if let Some(hl) = clip
+                .item
+                .as_ref()
+                .and_then(|item| item.highlights.iter().find(|h| h.id == hl_id))
+            {
+                clip.active_hl_color = hl.color.clone();
+                clip.active_hl_style = hl.style;
+            }
+        }
+        self.sync_clip_highlights(cx);
+        cx.notify();
     }
 }

@@ -74,8 +74,14 @@ impl AppView {
                 if let Some(range) = src_range {
                     if range.start < range.end {
                         if let Some(clip) = &mut self.clip_reader {
-                            // 选区源偏移是展示串坐标系（含缩进前缀），存高亮前映射回正文偏移。
-                            let source_range = clip.indent_map.to_source(range.clone());
+                            // 选区源偏移是展示串坐标系（含缩进前缀），存高亮前映射回正文偏移；
+                            // 再夹到字符边界，避免异常偏移进入后续切片。
+                            let mapped = clip.indent_map.to_source(range.clone());
+                            let source_range = clip
+                                .markdown
+                                .as_deref()
+                                .map(|md| clamp_byte_range(md, mapped.clone()))
+                                .unwrap_or(mapped);
                             let fallback = clip
                                 .markdown
                                 .as_deref()

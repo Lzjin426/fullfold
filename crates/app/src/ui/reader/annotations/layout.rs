@@ -13,8 +13,6 @@ pub(crate) const MARGIN_GAP: f32 = 24.0;
 pub(crate) const SCROLLBAR_GUTTER: f32 = 16.0;
 /// 目录刻度条贴左缘（10 + 28），正文最多左移到这里。
 pub(crate) const LEFT_TOC_SAFE: f32 = 48.0;
-/// 宽窄切换滞回带：避免拖窗/信息栏动画在阈值附近闪烁。
-pub(crate) const MARGIN_HYSTERESIS: f32 = 32.0;
 /// 卡片间距。
 pub(crate) const MARGIN_CARD_GAP: f32 = 10.0;
 /// 卡片距阅读区上下安全线。

@@ -19,15 +19,6 @@ pub(crate) struct UnderlineSegment {
     pub right: f32,
 }
 
-/// 一条标注的横线绘制规格。
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct UnderlineSpec {
-    pub segments: Vec<UnderlineSegment>,
-    pub color: Hsla,
-    pub wavy: bool,
-    pub thickness: f32,
-}
-
 fn next_char_boundary(source: &str, offset: usize, end: usize) -> usize {
     if offset >= end {
         return end;

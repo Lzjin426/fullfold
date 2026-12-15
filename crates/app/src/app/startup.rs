@@ -559,7 +559,7 @@ impl AppView {
                             this.delete_highlight(&id, cx);
                         }
                         AnnoMsg::Focus { id } => {
-                            this.activate_annotation(&id, None, cx);
+                            this.focus_annotation_from_snapshot(&id, cx);
                         }
                     });
                     if alive.is_err() {

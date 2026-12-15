@@ -196,7 +196,7 @@ impl AppView {
         // 网页快照模式：原生子窗口盖在 GPUI 上，必须把滚动命令送进 WebView。
         if clip.view_mode == ReaderViewMode::Snapshot {
             self.snapshot_webview.reveal_annotation(hl_id);
-            self.activate_annotation(hl_id, None, cx);
+            self.focus_annotation_from_snapshot(hl_id, cx);
             return;
         }
         let (Some(tv), Some(md), Some(item)) = (&clip.tv_state, &clip.markdown, &clip.item) else {

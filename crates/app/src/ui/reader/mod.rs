@@ -431,6 +431,21 @@ impl ClipReaderState {
         }
     }
 
+    /// 清空全部临时标注交互态：切文章 / 切纯净↔快照前先 flush 草稿再调用，
+    /// 彻底避免幽灵浮条、焦点残留与快捷键被旧编辑态吞掉。
+    pub(crate) fn clear_annotation_transients(&mut self) {
+        self.pending_sel = None;
+        self.sel_popover_pos = None;
+        self.editing_hl = None;
+        self.hl_note_cancel = false;
+        self.active_hl_id = None;
+        self.active_hl_pill_open = false;
+        self.active_hl_pill_anchor = None;
+        self.peek_hl_id = None;
+        self.hovered_hl_id = None;
+        self.hover_gen = self.hover_gen.wrapping_add(1);
+    }
+
     /// item 数据（高亮/标签等）写回的目标 ID：一律取正在展示的条目。
     ///
     /// 切条目过渡期 `id` 已指向新条目 B，而 `item` 仍是屏幕上正在展示的
