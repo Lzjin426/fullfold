@@ -256,8 +256,12 @@ pub(super) fn run_job(tx: &MsgSink, backend: Option<&SharedBackend>, job: Job) {
             }
             let result = match outcome {
                 ThumbOutcome::Ready(_) if dest.is_file() => {
-                    fullfold_core::cache::trim_after_cache_write(&dest);
-                    AppleFetchOutcome::Ready(dest)
+                    fullfold_core::cache::trim_after_cache_write(&dest, Some(&dest));
+                    if dest.is_file() {
+                        AppleFetchOutcome::Ready(dest)
+                    } else {
+                        AppleFetchOutcome::Failed(crate::i18n::t("视频原件写入失败").to_string())
+                    }
                 }
                 ThumbOutcome::Ready(_) => {
                     AppleFetchOutcome::Failed(crate::i18n::t("视频原件写入失败").to_string())
@@ -337,7 +341,8 @@ pub(super) fn run_job(tx: &MsgSink, backend: Option<&SharedBackend>, job: Job) {
     }
 }
 
-enum PrepFailure {
+#[derive(Debug)]
+pub(crate) enum PrepFailure {
     CloudOnly,
     Canceled,
     Failed(String),
@@ -363,7 +368,9 @@ fn outcome_failure(outcome: crate::platform::apple_photos::ThumbOutcome) -> Prep
         ThumbOutcome::CloudOnly => PrepFailure::CloudOnly,
         ThumbOutcome::Canceled => PrepFailure::Canceled,
         ThumbOutcome::Failed(message) => PrepFailure::Failed(message),
-        ThumbOutcome::Ready(_) => PrepFailure::Failed("照片数据为空".to_string()),
+        ThumbOutcome::Ready(_) => {
+            PrepFailure::Failed(crate::i18n::t("照片数据为空").to_string())
+        }
     }
 }
 
@@ -373,6 +380,29 @@ fn prepare_apple_photo_source(
     item: &AppleImportItem,
     cancel: Arc<AtomicBool>,
 ) -> std::result::Result<ImportSource, PrepFailure> {
+    prepare_apple_photo_source_with(
+        item,
+        cancel,
+        |local_id, dest, cancel| {
+            crate::platform::apple_photos::export_original(local_id, dest, cancel)
+        },
+        |local_id, cancel| {
+            crate::platform::apple_photos::transcode_photo_jpeg(local_id, cancel)
+        },
+    )
+}
+
+/// 与 `prepare_apple_photo_source` 相同，但可注入原件导出 / 转码实现（回归测试用）。
+pub(crate) fn prepare_apple_photo_source_with<F, G>(
+    item: &AppleImportItem,
+    cancel: Arc<AtomicBool>,
+    export: F,
+    transcode: G,
+) -> std::result::Result<ImportSource, PrepFailure>
+where
+    F: FnOnce(&str, &Path, Option<Arc<AtomicBool>>) -> crate::platform::apple_photos::ThumbOutcome,
+    G: FnOnce(&str, Option<Arc<AtomicBool>>) -> crate::platform::apple_photos::ThumbOutcome,
+{
     use crate::platform::apple_photos::ThumbOutcome;
     if canceled(Some(cancel.as_ref())) {
         return Err(PrepFailure::Canceled);
@@ -380,14 +410,16 @@ fn prepare_apple_photo_source(
     let ext = filename_ext(&item.filename);
     if is_direct_photo_ext(&ext) {
         let tmp_dir = unique_temp_dir("photo");
+        // 先创建临时目录再导出原件，避免 PhotoKit 因父目录不存在直接失败。
+        let _ = std::fs::create_dir_all(&tmp_dir);
         let tmp_file = tmp_dir.join(format!("original.{ext}"));
-        let outcome = crate::platform::apple_photos::export_original(
-            &item.local_id,
-            &tmp_file,
-            Some(cancel.clone()),
-        );
+        let outcome = export(&item.local_id, &tmp_file, Some(cancel.clone()));
         match outcome {
             ThumbOutcome::Ready(_) if tmp_file.is_file() => {
+                if canceled(Some(cancel.as_ref())) {
+                    let _ = std::fs::remove_dir_all(&tmp_dir);
+                    return Err(PrepFailure::Canceled);
+                }
                 let bytes = std::fs::read(&tmp_file).ok().filter(|bytes| !bytes.is_empty());
                 let _ = std::fs::remove_dir_all(&tmp_dir);
                 if let Some(bytes) = bytes {
@@ -406,11 +438,10 @@ fn prepare_apple_photo_source(
                 let _ = std::fs::remove_dir_all(&tmp_dir);
                 return Err(PrepFailure::Canceled);
             }
-            ThumbOutcome::CloudOnly => {
-                let _ = std::fs::remove_dir_all(&tmp_dir);
-                return Err(PrepFailure::CloudOnly);
-            }
-            ThumbOutcome::Failed(_) | ThumbOutcome::Ready(_) => {
+            // 原件导出云端/本地失败或未落盘：一律安全回退到转码路径。
+            ThumbOutcome::CloudOnly
+            | ThumbOutcome::Failed(_)
+            | ThumbOutcome::Ready(_) => {
                 let _ = std::fs::remove_dir_all(&tmp_dir);
             }
         }
@@ -418,7 +449,7 @@ fn prepare_apple_photo_source(
     if canceled(Some(cancel.as_ref())) {
         return Err(PrepFailure::Canceled);
     }
-    match crate::platform::apple_photos::transcode_photo_jpeg(&item.local_id, Some(cancel.clone())) {
+    match transcode(&item.local_id, Some(cancel.clone())) {
         ThumbOutcome::Ready(bytes) => {
             if canceled(Some(cancel.as_ref())) {
                 return Err(PrepFailure::Canceled);
@@ -595,18 +626,26 @@ fn run_apple_import(
 /// 写入缓存文件（先写同目录临时文件再改名，避免半截文件被 UI 读取），写后按需轻量裁剪。
 pub(super) fn write_cache_file(dest: &Path, bytes: &[u8]) -> std::result::Result<(), String> {
     if let Some(parent) = dest.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("创建缓存目录失败：{e}"))?;
+        std::fs::create_dir_all(parent).map_err(|e| {
+            crate::i18n::tf("创建缓存目录失败：{}", &[("0", e.to_string())])
+        })?;
     }
     let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let mut tmp = dest.as_os_str().to_os_string();
     tmp.push(format!(".{seq}.tmp"));
     let tmp = PathBuf::from(tmp);
-    std::fs::write(&tmp, bytes).map_err(|e| format!("写入缓存失败：{e}"))?;
+    std::fs::write(&tmp, bytes).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        crate::i18n::tf("写入缓存失败：{}", &[("0", e.to_string())])
+    })?;
     std::fs::rename(&tmp, dest).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
-        format!("替换缓存失败：{e}")
+        crate::i18n::tf("替换缓存失败：{}", &[("0", e.to_string())])
     })?;
-    fullfold_core::cache::trim_after_cache_write(dest);
+    fullfold_core::cache::trim_after_cache_write(dest, Some(dest));
+    if !dest.is_file() {
+        return Err(crate::i18n::t("缓存文件写入后丢失").to_string());
+    }
     Ok(())
 }
 

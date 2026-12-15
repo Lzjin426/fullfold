@@ -27,7 +27,7 @@ mod protocol;
 pub use protocol::*;
 mod library_ops;
 #[cfg(not(target_family = "wasm"))]
-mod apple_ops;
+pub(crate) mod apple_ops;
 #[cfg(not(target_family = "wasm"))]
 mod apple_worker;
 #[cfg(not(target_family = "wasm"))]

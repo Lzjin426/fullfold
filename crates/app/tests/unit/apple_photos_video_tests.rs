@@ -470,3 +470,229 @@ fn switching_repo_while_old_scan_pending_advances_generation_and_drops_stale_res
     assert!(!state.scan_result_is_current("new-folder", old_gen));
     assert!(!state.scan_result_is_current("old-apple", new_gen));
 }
+
+#[test]
+fn direct_photo_export_creates_parent_dir_before_export_and_keeps_aligned_name() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use fullfold_core::ImportSource;
+
+    let jpeg = sample_jpeg_bytes();
+    let item = crate::bg::AppleImportItem {
+        local_id: "A/L0/photo-direct".into(),
+        filename: "IMG_1001.PNG".into(),
+        is_video: false,
+        duration_ms: 0,
+        width: 10,
+        height: 10,
+    };
+    let parent_ready = Arc::new(AtomicBool::new(false));
+    let fallback_called = Arc::new(AtomicBool::new(false));
+    let parent_flag = parent_ready.clone();
+    let fallback_flag = fallback_called.clone();
+    let exported = jpeg.clone();
+    let outcome = crate::bg::apple_ops::prepare_apple_photo_source_with(
+        &item,
+        Arc::new(AtomicBool::new(false)),
+        |local_id, dest, _cancel| {
+            assert_eq!(local_id, "A/L0/photo-direct");
+            parent_flag.store(
+                dest.parent().is_some_and(|parent| parent.is_dir()),
+                Ordering::Relaxed,
+            );
+            std::fs::write(dest, &exported).expect("prepare 必须先创建临时导出父目录");
+            crate::platform::apple_photos::ThumbOutcome::Ready(Vec::new())
+        },
+        |_, _| {
+            fallback_flag.store(true, Ordering::Relaxed);
+            crate::platform::apple_photos::ThumbOutcome::Failed("unexpected".into())
+        },
+    );
+    assert!(
+        parent_ready.load(Ordering::Relaxed),
+        "直接导出分支必须在调用 export_original 前创建临时父目录"
+    );
+    assert!(!fallback_called.load(Ordering::Relaxed), "原件成功时不应回退转码");
+    match outcome.expect("原件导出应成功") {
+        ImportSource::Bytes { bytes, filename } => {
+            assert_eq!(bytes, jpeg);
+            assert_eq!(filename, "IMG_1001.jpg", "扩展名必须对齐真实 JPEG 字节");
+        }
+        _ => panic!("照片导入必须返回字节源"),
+    }
+}
+
+#[test]
+fn direct_photo_export_failure_falls_back_to_transcode_and_preserves_alignment() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use fullfold_core::ImportSource;
+
+    let jpeg = sample_jpeg_bytes();
+    let failures = [
+        crate::platform::apple_photos::ThumbOutcome::CloudOnly,
+        crate::platform::apple_photos::ThumbOutcome::Failed("local write failed".into()),
+        crate::platform::apple_photos::ThumbOutcome::Ready(Vec::new()),
+    ];
+    for failure in failures {
+        let item = crate::bg::AppleImportItem {
+            local_id: "A/L0/photo-fallback".into(),
+            filename: "IMG_2001.PNG".into(),
+            is_video: false,
+            duration_ms: 0,
+            width: 10,
+            height: 10,
+        };
+        let transcode_called = Arc::new(AtomicBool::new(false));
+        let transcode_flag = transcode_called.clone();
+        let bytes = jpeg.clone();
+        let outcome = crate::bg::apple_ops::prepare_apple_photo_source_with(
+            &item,
+            Arc::new(AtomicBool::new(false)),
+            move |_, _, _| failure,
+            move |_, _| {
+                transcode_flag.store(true, Ordering::Relaxed);
+                crate::platform::apple_photos::ThumbOutcome::Ready(bytes.clone())
+            },
+        );
+        assert!(
+            transcode_called.load(Ordering::Relaxed),
+            "任一非取消的直接导出失败都必须回退到 transcode_photo_jpeg"
+        );
+        match outcome.expect("转码回退应成功") {
+            ImportSource::Bytes { bytes, filename } => {
+                assert_eq!(bytes, jpeg);
+                assert_eq!(filename, "IMG_2001.jpg", "回退转码后仍需对齐扩展名");
+            }
+            _ => panic!("回退转码必须返回字节源"),
+        }
+    }
+
+    // 取消是例外：不得回退转码，直接返回 Canceled。
+    let item = crate::bg::AppleImportItem {
+        local_id: "A/L0/photo-canceled".into(),
+        filename: "IMG_3001.PNG".into(),
+        is_video: false,
+        duration_ms: 0,
+        width: 10,
+        height: 10,
+    };
+    let transcode_called = Arc::new(AtomicBool::new(false));
+    let transcode_flag = transcode_called.clone();
+    let outcome = crate::bg::apple_ops::prepare_apple_photo_source_with(
+        &item,
+        Arc::new(AtomicBool::new(false)),
+        |_, _, _| crate::platform::apple_photos::ThumbOutcome::Canceled,
+        move |_, _| {
+            transcode_flag.store(true, Ordering::Relaxed);
+            crate::platform::apple_photos::ThumbOutcome::Ready(sample_jpeg_bytes())
+        },
+    );
+    assert!(matches!(
+        outcome,
+        Err(crate::bg::apple_ops::PrepFailure::Canceled)
+    ));
+    assert!(!transcode_called.load(Ordering::Relaxed), "取消失败不应回退转码");
+}
+
+#[test]
+fn export_errors_distinguish_cloud_network_from_local_io() {
+    use crate::platform::apple_photos::export_error_is_cloud;
+    assert!(export_error_is_cloud("PHPhotosErrorDomain", 3164));
+    assert!(export_error_is_cloud("PHPhotosErrorDomain", 3169));
+    assert!(export_error_is_cloud("NSURLErrorDomain", -1009));
+    assert!(export_error_is_cloud("CloudPhotoLibraryErrorDomain", 1));
+    assert!(!export_error_is_cloud("PHPhotosErrorDomain", -1));
+    assert!(!export_error_is_cloud("PHPhotosErrorDomain", 3302));
+    assert!(!export_error_is_cloud("PHPhotosErrorDomain", 3305));
+    assert!(!export_error_is_cloud("NSCocoaErrorDomain", 513));
+    assert!(!export_error_is_cloud("NSPOSIXErrorDomain", 28));
+}
+
+#[test]
+fn occlusion_toggle_keeps_video_page_mount_key_and_progress_syncs_resume_sec() {
+    let mut video = VideoState::default();
+    video.paint_gen = 7;
+    video
+        .standalone_resume
+        .insert("gallery:item-occ".into(), 4.5);
+    video.activate_standalone(StandaloneVideo {
+        key: "gallery:item-occ".into(),
+        mount_id: "pv-occ".into(),
+        video_id: "v0".into(),
+        title: "遮挡回归视频".into(),
+        file: PathBuf::from("/tmp/demo-occ.mp4"),
+        files_root: PathBuf::from("/tmp"),
+        poster_cover: None,
+        autoplay: true,
+        resume_sec: None,
+        activated_gen: 0,
+        width: 1920,
+        height: 1080,
+    });
+    let standalone = video.standalone.as_ref().expect("应已激活独立视频").clone();
+    // occluded: false -> true -> false 的页面规格与挂载键必须完全一致。
+    let pages: Vec<_> = [false, true, false]
+        .into_iter()
+        .map(|occluded| {
+            crate::app::standalone_video_page(&standalone, occluded, true)
+                .expect("探针就绪应生成播放页")
+        })
+        .collect();
+    assert_eq!(pages[0], pages[1], "进入遮挡不得改变 VideoPage");
+    assert_eq!(pages[1], pages[2], "解除遮挡不得改变 VideoPage");
+    assert!(pages[0].autoplay, "遮挡态不得关闭 autoplay");
+    assert_eq!(pages[0].resume_ms, Some(4500));
+    let mount_id = standalone.mount_id.as_str();
+    for page in &pages[1..] {
+        assert!(
+            !crate::snapshot_webview::video_mount_changed(
+                Some(mount_id),
+                Some(&pages[0]),
+                None,
+                mount_id,
+                Some(page),
+                None,
+            ),
+            "遮挡切换不得触发 item_changed 整页重载"
+        );
+    }
+
+    // video-progress 必须同步最新进度到 standalone.resume_sec 与 standalone_resume。
+    crate::app::record_standalone_progress(&mut video, "v0", 18.75);
+    assert_eq!(
+        video.standalone.as_ref().and_then(|video| video.resume_sec),
+        Some(18.75)
+    );
+    assert_eq!(video.standalone_resume.get("gallery:item-occ"), Some(&18.75));
+    let page_after = crate::app::standalone_video_page(
+        video.standalone.as_ref().unwrap(),
+        true,
+        true,
+    )
+    .unwrap();
+    assert_eq!(page_after.resume_ms, Some(18750));
+    assert!(
+        !crate::snapshot_webview::video_mount_changed(
+            Some(mount_id),
+            Some(&pages[0]),
+            None,
+            mount_id,
+            Some(&page_after),
+            None,
+        ),
+        "进度同步更新 resume_ms 也不得触发整页重载"
+    );
+    // 过期 video_id 不污染当前进度；播放结束（0 秒）清空续播。
+    crate::app::record_standalone_progress(&mut video, "other", 99.0);
+    assert_eq!(
+        video.standalone.as_ref().and_then(|video| video.resume_sec),
+        Some(18.75)
+    );
+    crate::app::record_standalone_progress(&mut video, "v0", 0.0);
+    assert_eq!(
+        video.standalone.as_ref().and_then(|video| video.resume_sec),
+        None
+    );
+    assert!(!video.standalone_resume.contains_key("gallery:item-occ"));
+}

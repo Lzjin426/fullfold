@@ -39,6 +39,14 @@ fn collect_files(dir: &Path, out: &mut Vec<CacheFile>) -> u64 {
         if file_type.is_dir() {
             total = total.saturating_add(collect_files(&path, out));
         } else if file_type.is_file() {
+            // 临时写入文件（`<dest>.<seq>.tmp`）仍在写盘，既不参与预算统计也不允许被裁剪。
+            if path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("tmp"))
+            {
+                continue;
+            }
             let Ok(meta) = entry.metadata() else {
                 continue;
             };
@@ -57,8 +65,10 @@ fn collect_files(dir: &Path, out: &mut Vec<CacheFile>) -> u64 {
 
 /// 按 mtime（旧的优先）+ 路径字典序确定性淘汰，直到所有目录合计不超过 `max_bytes`。
 ///
+/// `protected` 指向刚写入/刚下载的文件：即使该单文件本身已超过预算也绝不删除它，
+/// 只删光其它旧文件后返回（下一轮继续保留当前刚写入结果）。
 /// 返回实际释放的字节数。目录不存在或未超限时不做任何删除。
-pub fn trim_dirs_to_budget(dirs: &[PathBuf], max_bytes: u64) -> u64 {
+pub fn trim_dirs_to_budget(dirs: &[PathBuf], max_bytes: u64, protected: Option<&Path>) -> u64 {
     let mut files = Vec::new();
     let mut total = 0u64;
     for dir in dirs {
@@ -72,10 +82,19 @@ pub fn trim_dirs_to_budget(dirs: &[PathBuf], max_bytes: u64) -> u64 {
             .cmp(&b.modified)
             .then_with(|| a.path.cmp(&b.path))
     });
+    let protected_canon = protected.and_then(|path| path.canonicalize().ok());
     let mut removed = 0u64;
     for file in files {
         if total <= max_bytes {
             break;
+        }
+        if protected.is_some_and(|path| {
+            file.path == path
+                || protected_canon.as_deref().is_some_and(|canon| {
+                    file.path.canonicalize().ok().as_deref() == Some(canon)
+                })
+        }) {
+            continue;
         }
         if std::fs::remove_file(&file.path).is_ok() {
             total = total.saturating_sub(file.len);
@@ -86,20 +105,22 @@ pub fn trim_dirs_to_budget(dirs: &[PathBuf], max_bytes: u64) -> u64 {
 }
 
 /// 按两组预算裁剪整个库缓存：缩略图 ≤128 MB，预览/视频临时拉取 ≤512 MB。
-pub fn trim_cache_root(cache_root: &Path) {
+pub fn trim_cache_root(cache_root: &Path, protected: Option<&Path>) {
     let apple = cache_root.join("apple-photos");
     trim_dirs_to_budget(
         &[apple.join("thumbs"), cache_root.join("video-thumbs")],
         THUMB_CACHE_MAX_BYTES,
+        protected,
     );
     trim_dirs_to_budget(
         &[apple.join("previews"), apple.join("videos")],
         PREVIEW_CACHE_MAX_BYTES,
+        protected,
     );
 }
 
 /// 写入新缓存文件后调用：只对 Apple / 视频缓存目录按需触发轻量裁剪。
-pub fn trim_after_cache_write(dest: &Path) {
+pub fn trim_after_cache_write(dest: &Path, protected: Option<&Path>) {
     let mut cache_root = None;
     for ancestor in dest.ancestors() {
         let Some(name) = ancestor.file_name().and_then(|name| name.to_str()) else {
@@ -111,7 +132,7 @@ pub fn trim_after_cache_write(dest: &Path) {
         }
     }
     if let Some(root) = cache_root {
-        trim_cache_root(&root);
+        trim_cache_root(&root, protected);
     }
 }
 
@@ -144,12 +165,12 @@ mod tests {
         touch(&a, 60, 300);
         touch(&b, 60, 200);
         touch(&c, 60, 100);
-        let removed = trim_dirs_to_budget(&[dir.clone()], 130);
+        let removed = trim_dirs_to_budget(&[dir.clone()], 130, None);
         assert_eq!(removed, 60);
         assert!(!a.exists(), "最旧的 a 必须被淘汰");
         assert!(b.exists() && c.exists());
         // 再裁剪到 60：只剩最新的 c。
-        let removed2 = trim_dirs_to_budget(&[dir.clone()], 60);
+        let removed2 = trim_dirs_to_budget(&[dir.clone()], 60, None);
         assert_eq!(removed2, 60);
         assert!(!b.exists() && c.exists());
         let _ = std::fs::remove_dir_all(&dir);

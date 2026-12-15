@@ -82,7 +82,7 @@ pub(crate) fn fetch_assets_cancellable(
     #[cfg(not(target_os = "macos"))]
     {
         let _ = cancel;
-        Err("当前平台不支持 Apple 照片".to_string())
+        Err(crate::i18n::t("当前平台不支持 Apple 照片").to_string())
     }
 }
 
@@ -199,6 +199,19 @@ fn is_canceled(cancel: Option<&AtomicBool>) -> bool {
     cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))
 }
 
+/// 判断 PhotoKit 原件导出回调的 NSError 是否属于真实云端/网络不可用。
+///
+/// 只有网络/云端域（或 PhotoKit 明确要求联网/网络失败码）才映射为 `CloudOnly`；
+/// 本地磁盘写入、空间不足、资源非法等错误必须返回 `Failed`，避免误导用户重试网络。
+pub(crate) fn export_error_is_cloud(domain: &str, code: i64) -> bool {
+    match domain {
+        "NSURLErrorDomain" | "CloudPhotoLibraryErrorDomain" => true,
+        // PHPhotosErrorNetworkAccessRequired(3164) / PHPhotosErrorNetworkError(3169)
+        "PHPhotosErrorDomain" => matches!(code, 3164 | 3169),
+        _ => false,
+    }
+}
+
 /// 把传入 `ImportSource::Bytes` 的文件名对齐到实际字节格式，保证扩展名与魔数一致。
 ///
 /// 例如 `.HEIC` 文件名配转码后的 JPEG 字节 → 返回 `stem.jpg`。无法识别为 core 可直接
@@ -216,7 +229,11 @@ pub(crate) fn align_import_filename_with_bytes(filename: &str, bytes: &[u8]) -> 
         _ => return None,
     };
     let trimmed = filename.trim();
-    let fallback = if trimmed.is_empty() { "照片" } else { trimmed };
+    let fallback = if trimmed.is_empty() {
+        crate::i18n::t("照片")
+    } else {
+        trimmed
+    };
     let (stem, current_ext) = match fallback.rsplit_once('.') {
         Some((stem, ext)) if !stem.is_empty() && !stem.ends_with('/') && !stem.ends_with('\\') => {
             (stem, Some(ext.to_ascii_lowercase()))

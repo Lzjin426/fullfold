@@ -175,11 +175,12 @@ fn reject_job(tx: &MsgSink, job: Job) {
             generation,
             ..
         } => {
+            // 队列满属于暂时拥塞：返回可重试的取消哨兵，避免缩略图缓存被永久标失败。
             let _ = tx.send(Msg::QuietThumb {
                 source,
                 px,
                 generation,
-                path: Err(busy),
+                path: Err(crate::platform::apple_photos::CANCELED_ERROR.to_string()),
             });
         }
         Job::ApplePhotosPreview {
@@ -265,5 +266,38 @@ mod tests {
             generation: 1,
             cancel: cancel(),
         }));
+    }
+
+    #[test]
+    fn queue_full_quiet_thumb_rejects_with_retryable_canceled_sentinel() {
+        let (msgs_tx, msgs_rx) = async_channel::unbounded();
+        let (wake_tx, _wake_rx) = async_channel::unbounded();
+        let tx = MsgSink {
+            msgs: msgs_tx,
+            wake: wake_tx,
+        };
+        reject_job(
+            &tx,
+            Job::QuietThumb {
+                source: PathBuf::from("apple-photo://A/L0/1"),
+                px: 512,
+                cache_root: PathBuf::from("/tmp/cache"),
+                generation: 9,
+                cancel: cancel(),
+            },
+        );
+        match msgs_rx.recv_blocking().unwrap() {
+            Msg::QuietThumb {
+                generation, path, ..
+            } => {
+                assert_eq!(generation, 9);
+                assert_eq!(
+                    path,
+                    Err(crate::platform::apple_photos::CANCELED_ERROR.to_string()),
+                    "队列满应返回可重试取消哨兵而不是永久失败"
+                );
+            }
+            _ => panic!("必须回发 QuietThumb 消息"),
+        }
     }
 }

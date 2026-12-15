@@ -22,6 +22,8 @@ impl AppView {
             return;
         }
         self.cache_pending = true;
+        // 删磁盘缓存前先停掉可能正在播放的独立/Apple 缓存视频，避免文件被抽走。
+        self.stop_standalone_playback();
         self.bg.send(Job::ClearCache);
         cx.notify();
     }

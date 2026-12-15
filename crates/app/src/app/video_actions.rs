@@ -6,7 +6,29 @@
 //! - 原位视频右键菜单与 WebView IPC 事件分发。
 
 use crate::platform::webview::{VideoIpcEvent, VideoPlayerMode, VideoPlayerOptions};
+use crate::state::video::VideoState;
 use crate::*;
+
+/// 记录预览层独立视频的播放进度：同步更新 `standalone_resume` 与当前挂载态的
+/// `StandaloneVideo.resume_sec`，确保万一发生真实重建挂载也不会退回旧起点。
+pub(crate) fn record_standalone_progress(video_state: &mut VideoState, video_id: &str, sec: f64) {
+    if !sec.is_finite() || sec < 0.0 {
+        return;
+    }
+    let Some(video) = video_state.standalone.as_mut() else {
+        return;
+    };
+    if video.video_id != video_id {
+        return;
+    }
+    let key = video.key.clone();
+    video.resume_sec = (sec > 0.05).then_some(sec);
+    if sec <= 0.05 {
+        video_state.standalone_resume.remove(&key);
+    } else {
+        video_state.standalone_resume.insert(key, sec);
+    }
+}
 
 impl AppView {
     /// 读取持久化视频播放偏好，构造注入 HTML5 播放器的参数包。
@@ -268,12 +290,8 @@ impl AppView {
         if standalone_match {
             match event {
                 VideoIpcEvent::Progress { video_id, sec } => {
-                    if let Some(video) = self.video.standalone.as_ref() {
-                        if video.video_id == video_id && sec.is_finite() && sec >= 0.0 {
-                            let key = video.key.clone();
-                            self.video.standalone_resume.insert(key, sec);
-                        }
-                    }
+                    // 同步更新 `standalone.resume_sec` 与 `standalone_resume`，确保真正重建时从最新进度续播。
+                    record_standalone_progress(&mut self.video, &video_id, sec);
                     return;
                 }
                 VideoIpcEvent::Meta { width, height, .. } => {

@@ -3,7 +3,32 @@
 //! 与阅读器原位视频共用同一个 WebView 单例与播放页；这里只负责遮挡判定、
 //! 视频页组装与创建/冻结回调。UI 舞台与状态机在 `ui/video/preview_stage.rs`。
 
+use crate::state::video::StandaloneVideo;
 use crate::*;
+
+/// 组装预览层独立视频的 `VideoPage`。
+///
+/// 遮挡状态只影响原生宿主显隐与 `pause_video_js` 暂停脚本，绝不进入页面规格
+/// （尤其不能改 `autoplay`），否则 `SnapshotHost` 的 `mounted_video` 比较会触发整页重载并丢失进度。
+pub(crate) fn standalone_video_page(
+    standalone: &StandaloneVideo,
+    _occluded: bool,
+    probe_ready: bool,
+) -> Option<crate::snapshot_webview::VideoPage> {
+    if !probe_ready {
+        return None;
+    }
+    crate::snapshot_webview::video_page_for(
+        &standalone.video_id,
+        &standalone.title,
+        standalone.poster_cover.as_deref(),
+        &standalone.file,
+        &standalone.files_root,
+        standalone.autoplay,
+        standalone.resume_sec,
+        false,
+    )
+}
 
 impl AppView {
     /// 预览层独立视频的遮挡判定：只有预览本身可见且无弹窗/菜单/搜索/提示遮挡时才显示。
@@ -72,22 +97,8 @@ impl AppView {
         let probe = self.video.video_rect_probe.get();
         let probe_ready = probe.size.0 >= 2.0 && probe.size.1 >= 2.0 && probe.paint_gen > 0;
         let occluded = !self.should_show_standalone_webview();
-        let page = if probe_ready {
-            crate::snapshot_webview::video_page_for(
-                &standalone.video_id,
-                &standalone.title,
-                standalone.poster_cover.as_deref(),
-                &standalone.file,
-                &standalone.files_root,
-                // 初始挂载即被浮层遮挡时先不自动开播，避免页面加载完成时在后台出声；
-                // 遮挡消失后由下方同步重载恢复自动播放。
-                standalone.autoplay && !occluded,
-                standalone.resume_sec,
-                false,
-            )
-        } else {
-            None
-        };
+        // 遮挡只走宿主暂停脚本，不改 VideoPage；遮挡消失后保持已挂载/当前进度，不整页重载。
+        let page = standalone_video_page(&standalone, occluded, probe_ready);
         let (x, y, w, h, scale) = if let Some((ox, oy, sw, sh, sc)) = page.as_ref().map(|_| {
             (
                 probe.origin.0,

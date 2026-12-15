@@ -599,6 +599,8 @@ impl AppView {
                 self.cache_pending = false;
                 match result {
                     Ok(freed) => {
+                        // 正在播放的独立/Apple 缓存视频必须先停声并卸载，再清空缓存引用。
+                        self.stop_standalone_playback();
                         self.show_notice(crate::i18n::tf("已清理缩略图缓存，释放 {}", &[("0", format!("{}", video_intake::bytes_label(freed)))]));
                         self.request_cache_usage(cx);
                         // 清掉界面侧内存缓存记录，让缩略图与 Apple 预览/视频按需重建。

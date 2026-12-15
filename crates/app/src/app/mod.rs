@@ -32,3 +32,7 @@ mod window_state;
 pub(crate) mod run;
 
 pub(crate) use apple_photos::{CLOUD_OFFLINE_MESSAGE, PreviewImageNotice};
+#[cfg(test)]
+pub(crate) use standalone_video::standalone_video_page;
+#[cfg(test)]
+pub(crate) use video_actions::record_standalone_progress;

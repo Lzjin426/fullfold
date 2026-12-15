@@ -217,6 +217,36 @@ impl Default for SnapshotHost {
     }
 }
 
+/// 仅当条目/挂载视频身份真的变化时才需要 `live.load` 整页重载。
+///
+/// `resume_ms` 只在首次加载页面时用于定位；播放中进度回传更新 `resume_sec` 不应触发重载。
+/// 其它字段（视频文件、自动播放、封面、标题、GIF 标记）变化仍按原样重载。
+pub(crate) fn video_mount_changed(
+    mounted_item: Option<&str>,
+    mounted_video: Option<&VideoPage>,
+    mounted_source_url: Option<&str>,
+    frame_item: &str,
+    frame_video: Option<&VideoPage>,
+    frame_source_url: Option<&str>,
+) -> bool {
+    if mounted_item != Some(frame_item) || mounted_source_url != frame_source_url {
+        return true;
+    }
+    match (mounted_video, frame_video) {
+        (None, None) => false,
+        (Some(a), Some(b)) => {
+            !(a == b
+                || (a.video_id == b.video_id
+                    && a.file == b.file
+                    && a.poster == b.poster
+                    && a.title == b.title
+                    && a.autoplay == b.autoplay
+                    && a.is_gif == b.is_gif))
+        }
+        _ => true,
+    }
+}
+
 impl SnapshotHost {
     #[doc(hidden)]
     pub fn new() -> Self {
@@ -378,10 +408,14 @@ impl SnapshotHost {
             .map(|o| o.mode)
             .unwrap_or_default();
         let mode_changed = video_mode && self.applied_video_mode != cur_mode;
-        let item_changed = self.mounted_item.as_deref() != Some(frame.item_id.as_str())
-            || self.mounted_video.as_ref() != frame.video.as_ref()
-            || self.mounted_source_url != frame.source_url
-            || mode_changed;
+        let item_changed = video_mount_changed(
+            self.mounted_item.as_deref(),
+            self.mounted_video.as_ref(),
+            self.mounted_source_url.as_deref(),
+            &frame.item_id,
+            frame.video.as_ref(),
+            frame.source_url.as_deref(),
+        ) || mode_changed;
         if item_changed {
             self.freeze.clear();
             self.create_gen += 1;

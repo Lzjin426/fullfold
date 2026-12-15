@@ -13,7 +13,7 @@ use objc::{class, msg_send, sel, sel_impl};
 use objc2_app_kit::NSImage;
 use objc2_foundation::{NSDictionary, NSError, NSString, NSURL};
 
-use super::{FETCH_CANCELED_ERROR, ThumbOutcome};
+use super::{export_error_is_cloud, FETCH_CANCELED_ERROR, ThumbOutcome};
 use crate::platform::macos_cg::encode_cg_image_jpeg_quality;
 
 #[link(name = "Photos", kind = "framework")]
@@ -160,13 +160,13 @@ fn asset_is_video(asset: *mut Object) -> bool {
 pub(super) fn fetch_assets(cancel: Option<&AtomicBool>) -> Result<Vec<ApplePhotoAsset>, String> {
     let status = authorization_status();
     if status == PhotoPermission::NotDetermined || status.is_blocked() {
-        return Err("尚未获得照片库读取权限".to_string());
+        return Err(crate::i18n::t("尚未获得照片库读取权限").to_string());
     }
     objc::rc::autoreleasepool(|| unsafe {
         let result: *mut Object =
             msg_send![class!(PHAsset), fetchAssetsWithOptions: std::ptr::null_mut::<Object>()];
         if result.is_null() {
-            return Err("无法读取照片库".to_string());
+            return Err(crate::i18n::t("无法读取照片库").to_string());
         }
         let count: usize = msg_send![result, count];
         let mut out = Vec::with_capacity(count.min(200_000));
@@ -210,9 +210,9 @@ pub(super) fn fetch_assets(cancel: Option<&AtomicBool>) -> Result<Vec<ApplePhoto
             };
             let filename = if filename.trim().is_empty() {
                 if is_video {
-                    "Apple 视频.mov".to_string()
+                    crate::i18n::t("Apple 视频.mov").to_string()
                 } else {
-                    "Apple 照片.jpg".to_string()
+                    crate::i18n::t("Apple 照片.jpg").to_string()
                 }
             } else {
                 filename
@@ -296,7 +296,7 @@ fn request_image(
                 )
             };
             let Some(cg) = cg else {
-                return ThumbOutcome::Failed("无法读取照片图像".to_string());
+                return ThumbOutcome::Failed(crate::i18n::t("无法读取照片图像").to_string());
             };
             let ptr = &*cg as *const objc2_core_graphics::CGImage as *mut c_void;
             match encode_cg_image_jpeg_quality(ptr, jpeg_quality) {
@@ -304,7 +304,7 @@ fn request_image(
                 Err(err) => ThumbOutcome::Failed(err),
             }
         }))
-        .unwrap_or_else(|_| ThumbOutcome::Failed("照片读取回调异常".to_string()));
+        .unwrap_or_else(|_| ThumbOutcome::Failed(crate::i18n::t("照片读取回调异常").to_string()));
         let _ = tx.send(outcome);
     });
     let (asset_guard, request_id) = objc::rc::autoreleasepool(|| unsafe {
@@ -345,7 +345,7 @@ fn request_image(
         (Some(guard), request_id)
     });
     if asset_guard.is_none() || request_id == 0 {
-        return ThumbOutcome::Failed("无法创建照片请求".to_string());
+        return ThumbOutcome::Failed(crate::i18n::t("无法创建照片请求").to_string());
     }
     let deadline = Instant::now() + timeout;
     loop {
@@ -366,7 +366,7 @@ fn request_image(
             Ok(outcome) => return outcome,
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => {
-                return ThumbOutcome::Failed("照片读取回调异常".to_string());
+                return ThumbOutcome::Failed(crate::i18n::t("照片读取回调异常").to_string());
             }
         }
     }
@@ -455,6 +455,15 @@ pub(super) fn export_original(
     {
         return ThumbOutcome::Canceled;
     }
+    // 防御性创建目标父目录：即使调用方遗漏创建，也交给明确的本地 IO 失败路径。
+    if let Some(parent) = dest.parent() {
+        if let Err(err) = std::fs::create_dir_all(parent) {
+            return ThumbOutcome::Failed(crate::i18n::tf(
+                "创建原件导出目录失败：{}",
+                &[("0", err.to_string())],
+            ));
+        }
+    }
     let dest_url = NSURL::fileURLWithPath(&NSString::from_str(&dest.to_string_lossy()));
     let (tx, rx) = mpsc::channel();
     let cancel_for_block = cancel.clone();
@@ -470,7 +479,31 @@ pub(super) fn export_original(
         let outcome = if error.is_null() {
             ThumbOutcome::Ready(Vec::new())
         } else {
-            ThumbOutcome::CloudOnly
+            // SAFETY: 完成回调返回的 NSError 对象在回调栈上有效，仅在当前作用域读取属性。
+            let (domain, code, detail) = unsafe {
+                let err_obj = error as *mut Object;
+                let domain_obj: *mut Object = msg_send![err_obj, domain];
+                let code: isize = msg_send![err_obj, code];
+                let detail_obj: *mut Object = msg_send![err_obj, localizedDescription];
+                (
+                    nsstring_to_string(domain_obj),
+                    code as i64,
+                    nsstring_to_string(detail_obj),
+                )
+            };
+            if export_error_is_cloud(&domain, code) {
+                ThumbOutcome::CloudOnly
+            } else {
+                let detail = if detail.trim().is_empty() {
+                    format!("{domain} ({code})")
+                } else {
+                    detail
+                };
+                ThumbOutcome::Failed(crate::i18n::tf(
+                    "原件导出失败：{}",
+                    &[("0", detail)],
+                ))
+            }
         };
         let _ = tx.send(outcome);
     });
@@ -512,7 +545,7 @@ pub(super) fn export_original(
     });
     let _resource_guard = resource_guard;
     if !request_ok {
-        return ThumbOutcome::Failed("无法请求照片原件".to_string());
+        return ThumbOutcome::Failed(crate::i18n::t("无法请求照片原件").to_string());
     }
     let deadline = Instant::now() + Duration::from_secs(120);
     loop {
@@ -531,11 +564,13 @@ pub(super) fn export_original(
         let wait = remaining.min(Duration::from_millis(40));
         match rx.recv_timeout(wait) {
             Ok(ThumbOutcome::Ready(_)) if dest.is_file() => return ThumbOutcome::Ready(Vec::new()),
-            Ok(ThumbOutcome::Ready(_)) => return ThumbOutcome::Failed("原件写入失败".to_string()),
+            Ok(ThumbOutcome::Ready(_)) => {
+                return ThumbOutcome::Failed(crate::i18n::t("原件写入失败").to_string())
+            }
             Ok(other) => return other,
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => {
-                return ThumbOutcome::Failed("原件写入回调异常".to_string());
+                return ThumbOutcome::Failed(crate::i18n::t("原件写入回调异常").to_string());
             }
         }
     }
