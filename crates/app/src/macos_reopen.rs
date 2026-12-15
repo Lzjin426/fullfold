@@ -1,5 +1,5 @@
 //! macOS Dock 重开恢复：最小化、⌘H 隐藏或关窗（红叉 / ⌘W）后点击 Dock 图标 /
-//! 再次双击 .app 时，把既有 GPUI 窗口搬回桌面并置前，或在无窗口时重建主窗口。
+//! 再次双击 .app 时，把既有 GPUI 窗口搬回桌面并置前，或在无可用主窗时重建主窗口。
 //!
 //! gpui-pre 0.3.15 已在 macOS delegate 上实现
 //! `applicationShouldHandleReopen:hasVisibleWindows:`（gpui-pre-macos `platform.rs`
@@ -8,27 +8,37 @@
 //! 时触发；delegate 随后只返回 YES，不会替应用恢复窗口，而 AppKit 对非文档型
 //! 应用也不会自动 `deminiaturize`。
 //!
-//! 关键约束：**严禁直接遍历 `[NSApplication sharedApplication].windows`**！
-//! AppKit/TextInputUI 会在该数组中维护隐藏的内部 `NSWindow`（如 `500×500` 的
-//! 透明无名窗与菜单栏辅助窗）；对它们调用 `makeKeyAndOrderFront:` 会把透明空窗
-//! 强行拉上屏幕，随后永久令 `hasVisibleWindows=YES` 毒化 `on_reopen`，导致
-//! 最小化的主窗口再也无法恢复。这里只通过 GPUI 自身登记的 `cx.windows()` 定位
-//! 目标窗口，并在原生侧叠加 `isKindOfClass: GPUIWindow` 防御校验。
+//! 两条核心约束：
+//! 1. **严禁直接遍历 `[NSApplication sharedApplication].windows`**：AppKit/TextInputUI
+//!    会在该数组中维护隐藏的内部 `NSWindow`（如 `500×500` 的透明无名窗与菜单栏辅助窗）；
+//!    对它们调用 `makeKeyAndOrderFront:` 会把透明空窗强行拉上屏幕，继而永久令
+//!    `hasVisibleWindows=YES` 毒化 `on_reopen`，导致最小化的主窗口再也无法恢复。
+//!    这里只通过 GPUI 自身登记的 `cx.windows()` 定位目标窗口，并叠加
+//!    `isKindOfClass: GPUIWindow` 防御校验。
+//! 2. **严禁在 `on_reopen` 的 `&mut App` / `handle.update` 借用内同步发 AppKit 恢复或激活**：
+//!    `unhide:` / `deminiaturize:` / `makeKeyAndOrderFront:` / `activateIgnoringOtherApps:`
+//!    会同步触发 `windowDidBecomeKey` / `display_layer` 等 delegate 回调重入 GPUI
+//!    `AppCell::try_borrow_mut()` 导致 `already mutably borrowed` 与丢帧。必须仅在借用内
+//!    `retain` 目标 `NSWindow`，脱离借用后由 `foreground_executor().spawn(...)` 在下一拍主线程
+//!    无 `App` 借用状态下执行 AppKit 恢复与激活。
 
 /// Dock 重开时的整体分流策略。
 #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ReopenPlan {
-    /// 至少存在一个已登记的 GPUI 窗口：解除隐藏并恢复既有窗口。
+    /// 至少存在一个有效的 `GPUIWindow`：脱离 `App` 借用后解除隐藏并恢复既有主窗。
     RestoreExisting,
-    /// 当前没有任何 GPUI 窗口（例如用户点击红叉 / ⌘W 关窗后进程驻留）：重建主窗口。
+    /// 没有任何可恢复的有效 `GPUIWindow`（无窗口，或过滤后有效主窗为 0）：重建主窗口。
     OpenNewMainWindow,
 }
 
-/// 根据 GPUI 自身登记的窗口数判定 Dock 重开策略。
+/// 根据过滤后实际可恢复的有效 `GPUIWindow` 数量判定 Dock 重开策略。
+///
+/// 即使 `cx.windows()` 非空（例如仅剩非主窗的 `GPUIPanel`），只要过滤后有效
+/// `GPUIWindow` 为 0，也必须回退到 `OpenNewMainWindow`，避免点 Dock 无反应。
 #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
-pub(crate) fn plan_reopen(gpui_window_count: usize) -> ReopenPlan {
-    if gpui_window_count == 0 {
+pub(crate) fn plan_reopen(valid_gpui_window_count: usize) -> ReopenPlan {
+    if valid_gpui_window_count == 0 {
         ReopenPlan::OpenNewMainWindow
     } else {
         ReopenPlan::RestoreExisting
@@ -68,10 +78,40 @@ pub(crate) fn window_restore_action(is_gpui_window: bool, minimized: bool) -> Wi
 #[allow(unexpected_cfgs)] // objc 宏内部的 `cfg(feature = "cargo-clippy")` 不是本 crate 的 feature
 mod native {
     use super::{plan_reopen, window_restore_action, ReopenPlan};
-    use gpui_kit::{App, Application, Window};
+    use gpui_kit::{AnyWindowHandle, App, Application, Window};
+    use objc::rc::autoreleasepool;
     use objc::runtime::{Class, Object, BOOL, YES};
     use objc::{class, msg_send, sel, sel_impl};
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    /// 主线程独占的已 `retain` 原生 `NSWindow` 句柄，离开作用域自动 `release`。
+    struct RetainedWindow(*mut Object);
+
+    impl RetainedWindow {
+        unsafe fn retain(ptr: *mut Object) -> Option<Self> {
+            if ptr.is_null() {
+                return None;
+            }
+            let retained: *mut Object = msg_send![ptr, retain];
+            if retained.is_null() {
+                None
+            } else {
+                Some(Self(retained))
+            }
+        }
+
+        fn as_ptr(&self) -> *mut Object {
+            self.0
+        }
+    }
+
+    impl Drop for RetainedWindow {
+        fn drop(&mut self) {
+            unsafe {
+                let _: () = msg_send![self.0, release];
+            }
+        }
+    }
 
     /// 在应用启动时注册 Dock 重开处理器（不替换 gpui-pre 已安装的
     /// `NSApplicationDelegate`，只挂接通告回调，不破坏原 delegate 链）。
@@ -82,24 +122,111 @@ mod native {
     }
 
     fn handle_reopen(cx: &mut App) {
-        let handles = cx.windows();
-        match plan_reopen(handles.len()) {
+        // 仅在 App 借用内做只读收集并 retain 有效 GPUIWindow，不发任何会触发
+        // AppKit delegate 同步重入 GPUI 的消息。
+        let mut targets: Vec<(AnyWindowHandle, RetainedWindow)> = Vec::new();
+        for handle in cx.windows() {
+            let retained = handle
+                .update(cx, |_, window, _| retain_gpui_window(window))
+                .ok()
+                .flatten();
+            if let Some(win) = retained {
+                targets.push((handle, win));
+            }
+        }
+
+        match plan_reopen(targets.len()) {
             ReopenPlan::OpenNewMainWindow => {
-                unhide_app();
                 if let Err(err) = crate::app::run::open_main_window(cx) {
                     crate::logging::line("ERROR", &format!("macos reopen: 打开主窗口失败：{err}"));
                 }
-                cx.activate(true);
+                // 推迟到离开 `&mut App` 借用后的主线程下一拍再解除隐藏并激活应用，避免重入。
+                cx.foreground_executor()
+                    .spawn(async move {
+                        autoreleasepool(|| {
+                            unhide_app();
+                            activate_app();
+                        });
+                    })
+                    .detach();
             }
             ReopenPlan::RestoreExisting => {
-                unhide_app();
-                for handle in handles {
-                    let _ = handle.update(cx, |_, window, _| {
-                        restore_gpui_window(window);
-                    });
-                }
-                cx.activate(true);
+                let async_app = cx.to_async();
+                // 脱离 `on_reopen` 的 `AppCell` 可变借用后，在下一拍主线程上执行所有 AppKit 恢复与激活。
+                cx.foreground_executor()
+                    .spawn(async move {
+                        // 先短借用核对哪些句柄仍存活，防止这 1 拍内窗口刚好关闭；
+                        // `update` 返回后 `AppCell` 借用即释放。
+                        let alive = async_app.update(|cx| cx.windows());
+                        let mut live_targets: Vec<RetainedWindow> = Vec::new();
+                        let mut stale_targets: Vec<RetainedWindow> = Vec::new();
+                        for (handle, win) in targets {
+                            if alive.contains(&handle) {
+                                live_targets.push(win);
+                            } else {
+                                stale_targets.push(win);
+                            }
+                        }
+                        if !stale_targets.is_empty() {
+                            autoreleasepool(|| drop(stale_targets));
+                        }
+
+                        match plan_reopen(live_targets.len()) {
+                            ReopenPlan::OpenNewMainWindow => {
+                                async_app.update(|cx| {
+                                    if cx.windows().is_empty() {
+                                        if let Err(err) = crate::app::run::open_main_window(cx) {
+                                            crate::logging::line(
+                                                "ERROR",
+                                                &format!("macos reopen: 打开主窗口失败：{err}"),
+                                            );
+                                        }
+                                    }
+                                });
+                                autoreleasepool(|| {
+                                    unhide_app();
+                                    activate_app();
+                                });
+                            }
+                            ReopenPlan::RestoreExisting => {
+                                autoreleasepool(|| {
+                                    unhide_app();
+                                    for target in &live_targets {
+                                        restore_retained_window(target.as_ptr());
+                                    }
+                                    activate_app();
+                                    drop(live_targets);
+                                });
+                            }
+                        }
+                    })
+                    .detach();
             }
+        }
+    }
+
+    /// 经由 GPUI `Window` 的 `HasWindowHandle` 精准取出所属 `NSWindow` 并校验其属于
+    /// `GPUIWindow`，通过后返回已 `retain` 的句柄（不做任何状态变更）。
+    fn retain_gpui_window(window: &Window) -> Option<RetainedWindow> {
+        let handle = HasWindowHandle::window_handle(window).ok()?;
+        let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+            return None;
+        };
+        let gpui_window_class = Class::get("GPUIWindow")?;
+        unsafe {
+            let ns_view = handle.ns_view.as_ptr() as *mut Object;
+            if ns_view.is_null() {
+                return None;
+            }
+            let ns_window: *mut Object = msg_send![ns_view, window];
+            if ns_window.is_null() {
+                return None;
+            }
+            let is_gpui: BOOL = msg_send![ns_window, isKindOfClass: gpui_window_class];
+            if is_gpui != YES {
+                return None;
+            }
+            RetainedWindow::retain(ns_window)
         }
     }
 
@@ -115,24 +242,23 @@ mod native {
         }
     }
 
-    /// 经由 GPUI `Window` 的 `HasWindowHandle` 精准拿到对应的 `NSWindow`，
-    /// 校验其属于 `GPUIWindow` 后再按需 `deminiaturize:` + `makeKeyAndOrderFront:`。
-    fn restore_gpui_window(window: &Window) {
-        let Ok(handle) = HasWindowHandle::window_handle(window) else {
-            return;
-        };
-        let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
-            return;
-        };
+    /// 直接在无 `AppCell` 借用的主线程上置前应用（与 `gpui-pre-macos` `activate(true)` 等价）。
+    fn activate_app() {
+        unsafe {
+            let ns_app: *mut Object = msg_send![class!(NSApplication), sharedApplication];
+            if ns_app.is_null() {
+                return;
+            }
+            let _: () = msg_send![ns_app, activateIgnoringOtherApps: YES];
+        }
+    }
+
+    /// 在无 `AppCell` 借用的主线程上恢复单个已校验的 `GPUIWindow`。
+    fn restore_retained_window(ns_window: *mut Object) {
         let Some(gpui_window_class) = Class::get("GPUIWindow") else {
             return;
         };
         unsafe {
-            let ns_view = handle.ns_view.as_ptr() as *mut Object;
-            if ns_view.is_null() {
-                return;
-            }
-            let ns_window: *mut Object = msg_send![ns_view, window];
             if ns_window.is_null() {
                 return;
             }
@@ -188,9 +314,30 @@ mod tests {
     }
 
     #[test]
-    fn empty_window_list_triggers_new_main_window() {
+    fn zero_valid_gpui_windows_falls_back_to_opening_new_main_window() {
+        // 包含「cx.windows() 为空」「过滤非 GPUIWindow 后有效数为 0（如仅剩 GPUIPanel）」
+        // 与「延后一拍期间所有窗口刚好关闭」三种回退场景。
         assert_eq!(plan_reopen(0), ReopenPlan::OpenNewMainWindow);
         assert_eq!(plan_reopen(1), ReopenPlan::RestoreExisting);
         assert_eq!(plan_reopen(2), ReopenPlan::RestoreExisting);
+    }
+
+    #[test]
+    fn close_callback_uses_weak_entity_so_appview_can_drop() {
+        let startup = include_str!("app/startup.rs");
+        let idx = startup
+            .find("on_window_should_close")
+            .expect("startup.rs 应注册 on_window_should_close");
+        let head = &startup[..idx];
+        let recent: Vec<&str> = head.lines().rev().take(6).collect();
+        let snippet = recent.join("\n");
+        assert!(
+            snippet.contains("cx.weak_entity()"),
+            "on_window_should_close 前必须使用 cx.weak_entity()，避免强引用滞留 AppView 与僵尸桥"
+        );
+        assert!(
+            !snippet.contains("cx.entity()"),
+            "on_window_should_close 严禁捕获强引用 cx.entity()"
+        );
     }
 }

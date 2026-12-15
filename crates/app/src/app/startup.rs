@@ -413,11 +413,13 @@ impl AppView {
         }));
         app.subscriptions = subs;
         // 关闭窗口前把最终位置/尺寸落盘（最大化/全屏时保留上一次窗口态）。
+        // 必须捕获弱引用：gpui-pre-macos 在 close_window 后不会立即清空 should_close_callback，
+        // 若捕获强引用 Entity<AppView>，关窗后旧 AppView 无法释放，BridgeHandle 会长期占着 47800 端口。
         {
-            let entity = cx.entity();
+            let entity = cx.weak_entity();
             window.on_window_should_close(cx, move |window, cx| {
                 let saved = saved_window_bounds(window);
-                entity.update(cx, |this, _| {
+                let _ = entity.update(cx, |this, _| {
                     this.window_controls.bounds_pending = None;
                     if let Some(saved) = saved {
                         this.persist_window_bounds(saved);
