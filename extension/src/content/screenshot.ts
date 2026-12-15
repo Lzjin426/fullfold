@@ -1,8 +1,8 @@
 /**
- * 场景 3：网页截图（区域智能吸附 / 可视区域 / 整页长截图）。
+ * 场景 3：网页截图（区域自由框选 / 可视区域 / 整页长截图）。
  *
- * - 区域截图：半透明遮罩 + 悬停自动吸附 DOM 元素块，按住拖拽自由框选，四角微调与方向键微调，
- *   底部操作条（智能吸附 / 取消 / 复制 / 存到 Fullfold），Esc 退出；
+ * - 区域截图：半透明遮罩 + 按住拖拽自由框选，四角微调与方向键微调，
+ *   底部操作条（取消 / 复制 / 存到 Fullfold），Esc 退出；
  * - 可视区域：一键截取当前视口并存入 Fullfold 图库；
  * - 整页长图：分段滚动 + 拼接，固定/吸顶元素不重复，带高度上限保护与温和进度反馈。
  */
@@ -10,12 +10,10 @@ import { t, tf } from '../lib/i18n';
 import {
   computeCropRect,
   nudgeRect,
-  pickSmartSnapRect,
   resizeRectByHandle,
   normalizeRect,
   type Rect,
   type ResizeHandle,
-  type SnapCandidate,
 } from '../lib/screenshotGeometry';
 import {
   captureWithThrottle,
@@ -228,48 +226,8 @@ export async function captureViewportScreenshot(): Promise<ActionResult> {
 }
 
 /* ------------------------------------------------------------------ */
-/* 区域 / 元素截图                                                      */
+/* 区域截图                                                             */
 /* ------------------------------------------------------------------ */
-
-const INLINE_TAGS = new Set(['SPAN', 'A', 'B', 'EM', 'STRONG', 'I', 'CODE', 'SMALL', 'SUB', 'SUP', 'MARK']);
-
-function isInlineCandidate(el: Element, display: string): boolean {
-  if (el instanceof HTMLImageElement) return false;
-  if (display === 'inline') return true;
-  return INLINE_TAGS.has(el.tagName) && el.children.length === 0;
-}
-
-function buildSnapCandidates(target: Element, bounds: Rect): SnapCandidate[] {
-  const out: SnapCandidate[] = [];
-  let current: Element | null = target;
-  let guard = 0;
-  while (current && guard < 12) {
-    guard += 1;
-    if (current.id === 'fullfold-content-root') break;
-    const rect = current.getBoundingClientRect();
-    if (rect.width > 0 && rect.height > 0) {
-      let display = '';
-      try {
-        display = getComputedStyle(current).display;
-      } catch {
-        display = '';
-      }
-      out.push({
-        rect: {
-          x: rect.left,
-          y: rect.top,
-          width: rect.width,
-          height: rect.height,
-        },
-        inline: isInlineCandidate(current, display),
-      });
-    }
-    if (current === document.body || current === document.documentElement) break;
-    current = current.parentElement;
-  }
-  if (out.length === 0) out.push({ rect: bounds });
-  return out;
-}
 
 export interface RegionCaptureHandle {
   close: () => void;
@@ -288,12 +246,8 @@ export function startRegionCapture(): RegionCaptureHandle {
   hint.className = 'ff-shot-hint';
   hint.append(createBrandIcon(18));
   const hintText = document.createElement('span');
-  hintText.textContent = tf('悬停自动吸附网页元素块，拖动自由框选 · {0} 退出', 'Esc');
+  hintText.textContent = tf('按住拖拽自由框选 · {0} 退出', 'Esc');
   hint.append(hintText);
-
-  const hoverEl = document.createElement('div');
-  hoverEl.className = 'ff-shot-hover';
-  hoverEl.style.display = 'none';
 
   const selectionEl = document.createElement('div');
   selectionEl.className = 'ff-shot-selection';
@@ -315,9 +269,6 @@ export function startRegionCapture(): RegionCaptureHandle {
   const bar = document.createElement('div');
   bar.className = 'ff-crop-bar';
   bar.style.display = 'none';
-  const smartBtn = document.createElement('button');
-  smartBtn.type = 'button';
-  smartBtn.className = 'ff-btn-sec';
   const cancelBtn = document.createElement('button');
   cancelBtn.type = 'button';
   cancelBtn.className = 'ff-btn-sec';
@@ -330,47 +281,17 @@ export function startRegionCapture(): RegionCaptureHandle {
   saveBtn.type = 'button';
   saveBtn.className = 'ff-btn-ink';
   saveBtn.textContent = t('存到 Fullfold');
-  bar.append(smartBtn, cancelBtn, copyBtn, saveBtn);
+  bar.append(cancelBtn, copyBtn, saveBtn);
 
-  overlay.append(hint, hoverEl, selectionEl, sizeLabel, bar);
+  overlay.append(hint, selectionEl, sizeLabel, bar);
   container.append(overlay);
 
   let selection: Rect | null = null;
-  let hover: Rect | null = null;
-  let selectionSnapped = true;
-  let snapEnabled = true;
   let dragMode: 'idle' | 'pending' | 'dragging' | 'resizing' = 'idle';
   let dragStart = { x: 0, y: 0 };
-  let pendingHover: Rect | null = null;
   let resizeStart: { x: number; y: number; rect: Rect; handle: ResizeHandle } | null = null;
   let busy = false;
   let closed = false;
-
-  const updateSmartButton = (): void => {
-    smartBtn.textContent = snapEnabled ? t('智能吸附 ✓') : t('智能吸附');
-    smartBtn.classList.toggle('active', snapEnabled);
-  };
-  updateSmartButton();
-
-  const elementAtPoint = (x: number, y: number): Element | null => {
-    const prevPointer = overlay.style.pointerEvents;
-    const prevBar = bar.style.pointerEvents;
-    // 暂时让遮罩不参与命中测试，拿到页面真实元素；同步恢复不产生闪烁。
-    overlay.style.pointerEvents = 'none';
-    bar.style.pointerEvents = 'none';
-    try {
-      return document.elementFromPoint(x, y);
-    } finally {
-      overlay.style.pointerEvents = prevPointer;
-      bar.style.pointerEvents = prevBar;
-    }
-  };
-
-  const snapAtPoint = (x: number, y: number): Rect => {
-    const target = elementAtPoint(x, y);
-    if (!target) return bounds;
-    return pickSmartSnapRect(buildSnapCandidates(target, bounds), bounds);
-  };
 
   const placeLabel = (rect: Rect, text: string): void => {
     sizeLabel.textContent = text;
@@ -394,24 +315,6 @@ export function startRegionCapture(): RegionCaptureHandle {
     bar.style.top = `${Math.round(top)}px`;
   };
 
-  const renderHover = (): void => {
-    if (selection || !hover || dragMode === 'dragging' || dragMode === 'resizing') {
-      hoverEl.style.display = 'none';
-      if (!selection) {
-        sizeLabel.style.display = 'none';
-        bar.style.display = 'none';
-      }
-      return;
-    }
-    hoverEl.style.display = 'block';
-    hoverEl.style.left = `${Math.round(hover.x)}px`;
-    hoverEl.style.top = `${Math.round(hover.y)}px`;
-    hoverEl.style.width = `${Math.round(hover.width)}px`;
-    hoverEl.style.height = `${Math.round(hover.height)}px`;
-    placeLabel(hover, `${Math.round(hover.width)} × ${Math.round(hover.height)} · ${t('智能吸附')}`);
-    bar.style.display = 'none';
-  };
-
   const renderSelection = (): void => {
     if (!selection) {
       selectionEl.style.display = 'none';
@@ -419,23 +322,19 @@ export function startRegionCapture(): RegionCaptureHandle {
       sizeLabel.style.display = 'none';
       return;
     }
-    hoverEl.style.display = 'none';
     selectionEl.style.display = 'block';
     selectionEl.style.left = `${Math.round(selection.x)}px`;
     selectionEl.style.top = `${Math.round(selection.y)}px`;
     selectionEl.style.width = `${Math.round(selection.width)}px`;
     selectionEl.style.height = `${Math.round(selection.height)}px`;
     for (const { el } of handles) el.style.display = '';
-    const text = `${Math.round(selection.width)} × ${Math.round(selection.height)}${
-      selectionSnapped ? ` · ${t('智能吸附')}` : ''
-    }`;
-    placeLabel(selection, text);
+    placeLabel(selection, `${Math.round(selection.width)} × ${Math.round(selection.height)}`);
     placeBar(selection);
   };
 
   const setBusy = (next: boolean): void => {
     busy = next;
-    for (const btn of [smartBtn, cancelBtn, copyBtn, saveBtn]) {
+    for (const btn of [cancelBtn, copyBtn, saveBtn]) {
       (btn as HTMLButtonElement).disabled = next;
     }
   };
@@ -463,7 +362,6 @@ export function startRegionCapture(): RegionCaptureHandle {
         bounds,
       );
       selection = rect;
-      selectionSnapped = false;
       renderSelection();
       return;
     }
@@ -475,16 +373,8 @@ export function startRegionCapture(): RegionCaptureHandle {
       }
       if (dragMode === 'dragging') {
         selection = normalizeRect(dragStart.x, dragStart.y, x, y, bounds);
-        selectionSnapped = false;
         renderSelection();
-        return;
       }
-    }
-    if (selection) return;
-    if (snapEnabled) {
-      hover = snapAtPoint(x, y);
-      hint.style.display = 'none';
-      renderHover();
     }
   };
 
@@ -510,13 +400,13 @@ export function startRegionCapture(): RegionCaptureHandle {
     event.preventDefault();
     dragMode = 'pending';
     dragStart = { x: event.clientX, y: event.clientY };
-    pendingHover = snapEnabled ? snapAtPoint(event.clientX, event.clientY) : null;
     selection = null;
     resizeStart = null;
-    renderHover();
+    hint.style.display = 'none';
+    renderSelection();
   };
 
-  const onMouseUp = (event: MouseEvent): void => {
+  const onMouseUp = (): void => {
     if (busy || closed) return;
     if (dragMode === 'resizing') {
       dragMode = 'idle';
@@ -526,7 +416,6 @@ export function startRegionCapture(): RegionCaptureHandle {
     if (dragMode === 'dragging') {
       dragMode = 'idle';
       if (selection && selection.width >= 4 && selection.height >= 4) {
-        selectionSnapped = false;
         renderSelection();
       } else {
         selection = null;
@@ -536,15 +425,7 @@ export function startRegionCapture(): RegionCaptureHandle {
     }
     if (dragMode === 'pending') {
       dragMode = 'idle';
-      const rect =
-        pendingHover ??
-        (snapEnabled
-          ? snapAtPoint(event.clientX, event.clientY)
-          : normalizeRect(event.clientX - 60, event.clientY - 40, event.clientX + 60, event.clientY + 40, bounds));
-      selection = normalizeRect(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height, bounds);
-      selectionSnapped = snapEnabled && pendingHover !== null;
-      hover = null;
-      pendingHover = null;
+      selection = null;
       renderSelection();
     }
   };
@@ -568,7 +449,6 @@ export function startRegionCapture(): RegionCaptureHandle {
     event.preventDefault();
     event.stopPropagation();
     selection = nudgeRect(selection, dx, dy, bounds);
-    selectionSnapped = false;
     renderSelection();
   };
 
@@ -637,10 +517,6 @@ export function startRegionCapture(): RegionCaptureHandle {
     }
   };
 
-  smartBtn.addEventListener('click', () => {
-    snapEnabled = !snapEnabled;
-    updateSmartButton();
-  });
   cancelBtn.addEventListener('click', () => {
     if (!busy) close();
   });

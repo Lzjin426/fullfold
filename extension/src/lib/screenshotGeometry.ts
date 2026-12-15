@@ -82,39 +82,6 @@ export function nudgeRect(rect: Rect, dx: number, dy: number, bounds: Rect): Rec
   return { ...rect, x, y };
 }
 
-export interface SnapCandidate {
-  rect: Rect;
-  /** 行内元素（span/a 等）通常太碎，优先吸附到外层块级节点。 */
-  inline?: boolean;
-}
-
-/**
- * 智能吸附：从最内层元素链向外挑第一个「像内容块」的矩形：
- * 非行内、宽高均 ≥ minEdge；都不满足时退回链上面积最大的矩形；最后退回视口。
- */
-export function pickSmartSnapRect(
-  candidates: SnapCandidate[],
-  bounds: Rect,
-  minEdge = 24,
-): Rect {
-  for (const candidate of candidates) {
-    if (candidate.inline) continue;
-    if (candidate.rect.width >= minEdge && candidate.rect.height >= minEdge) {
-      return clampRectToBounds(candidate.rect, bounds);
-    }
-  }
-  let best: Rect | null = null;
-  let bestArea = 0;
-  for (const candidate of candidates) {
-    const area = candidate.rect.width * candidate.rect.height;
-    if (area > bestArea) {
-      bestArea = area;
-      best = candidate.rect;
-    }
-  }
-  return best ? clampRectToBounds(best, bounds) : bounds;
-}
-
 export interface CropScaleInput {
   /** CSS 像素矩形（相对视口左上角）。 */
   rect: Rect;

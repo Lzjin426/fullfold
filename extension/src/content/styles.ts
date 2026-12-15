@@ -332,7 +332,7 @@ export const CONTENT_CSS = `
 .ff-gallery-actions { display: flex; align-items: center; gap: 8px; }
 .ff-gallery-status { font-size: 11.5px; color: var(--ff-t2); }
 
-/* ---------------- 区域 / 元素截图 ---------------- */
+/* ---------------- 区域截图 ---------------- */
 .ff-shot-overlay {
   position: fixed;
   inset: 0;
@@ -340,17 +340,10 @@ export const CONTENT_CSS = `
   cursor: crosshair;
   z-index: 2147483646;
 }
-.ff-shot-hover, .ff-shot-selection {
+.ff-shot-selection {
   position: fixed;
   border-radius: 4px;
-  pointer-events: none;
-}
-.ff-shot-hover {
-  border: 1.5px solid rgba(255, 255, 255, 0.95);
-  box-shadow: 0 0 0 9999px rgba(15, 23, 42, 0.42), 0 0 0 1.5px rgba(24, 24, 27, 0.75);
-  background: transparent;
-}
-.ff-shot-selection {
+  pointer-events: auto;
   border: 2px solid #ffffff;
   box-shadow: 0 0 0 9999px rgba(15, 23, 42, 0.42), 0 10px 34px rgba(0, 0, 0, 0.28);
   background: transparent;
