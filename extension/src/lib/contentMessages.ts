@@ -1,0 +1,76 @@
+/**
+ * content script ↔ background ↔ popup 的消息契约（避免多处手写字符串漂移）。
+ */
+import type { CollectedPageImage } from './collect';
+import type { CaptureOptions } from './payload';
+
+/** popup → content：ping 判断内容脚本是否已就绪。 */
+export const MSG_CONTENT_PING = 'fullfold-content-ping';
+/** popup → content：启动截图/画廊/开关。 */
+export const MSG_FULLFOLD_CAPTURE = 'fullfold-start-capture';
+export const MSG_OPEN_GALLERY = 'fullfold-open-gallery';
+export const MSG_SET_DRAG_SAVE = 'fullfold-set-drag-save';
+/** content → background：抓取当前可见视口截图（返回 dataUrl）。 */
+export const MSG_CAPTURE_VISIBLE = 'fullfold-capture-visible';
+/** content → background：保存单张网页原图（拖拽 / Alt+右键）。 */
+export const MSG_SAVE_PAGE_IMAGE = 'fullfold-save-page-image';
+/** content → background：批量保存画廊勾选原图（走统一 save-task）。 */
+export const MSG_GALLERY_SAVE = 'fullfold-gallery-save';
+/** content → background：保存截图 data URL 到图库。 */
+export const MSG_SAVE_SCREENSHOT = 'fullfold-save-screenshot';
+
+export type ScreenshotMode = 'region' | 'viewport' | 'fullpage';
+
+export interface SavePageImageMessage {
+  type: typeof MSG_SAVE_PAGE_IMAGE;
+  url: string;
+  pageUrl: string;
+  pageTitle: string;
+  alt?: string;
+  caption?: string;
+  width?: number;
+  height?: number;
+}
+
+export interface GallerySaveMessage {
+  type: typeof MSG_GALLERY_SAVE;
+  pageUrl: string;
+  pageTitle: string;
+  images: CollectedPageImage[];
+  options?: CaptureOptions;
+}
+
+export interface SaveScreenshotMessage {
+  type: typeof MSG_SAVE_SCREENSHOT;
+  dataUrl: string;
+  pageUrl: string;
+  pageTitle: string;
+  alt: string;
+  width: number;
+  height: number;
+}
+
+export interface OpenGalleryMessage {
+  type: typeof MSG_OPEN_GALLERY;
+  images: CollectedPageImage[];
+  pageUrl: string;
+  pageTitle: string;
+}
+
+export interface StartCaptureMessage {
+  type: typeof MSG_FULLFOLD_CAPTURE;
+  mode: ScreenshotMode;
+}
+
+export interface SetDragSaveMessage {
+  type: typeof MSG_SET_DRAG_SAVE;
+  enabled: boolean;
+}
+
+export interface ActionResult {
+  ok: boolean;
+  outcome?: 'saved' | 'queued' | 'failed' | 'cancelled';
+  title?: string;
+  detail?: string;
+  message?: string;
+}

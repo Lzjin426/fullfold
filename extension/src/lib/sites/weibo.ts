@@ -14,6 +14,9 @@ import { isHttpMediaUrl, videoTag } from '../inlineVideo';
 import { attachSiteSnapshot } from './socialSnapshot';
 import { buildWeiboSnapshotDocument } from './weiboSnapshot';
 import type { SiteAdapter, SiteCollectedImages, SiteProbeResult } from './types';
+import { upgradeWeiboImageUrl } from '../imageResolve';
+
+export { upgradeWeiboImageUrl };
 
 export type WeiboPageKind = 'post' | 'video';
 
@@ -57,10 +60,6 @@ export function weiboStatusId(url: string): string | null {
   }
 }
 
-/** 微博图床尺寸段：命中这些 token 时替换为 `orj` 原图。 */
-const WEIBO_SIZE_TOKEN_RE =
-  /^(?:thumb(?:nail)?|square|small|bmiddle|mw\d{2,4}|orj\d{2,4}|waps?\d{3}|crop\.[\d.]+(?:\.\d+)?)$/i;
-
 export function isWeiboImageHost(rawUrl: string): boolean {
   try {
     const u = new URL(rawUrl.startsWith('//') ? `https:${rawUrl}` : rawUrl);
@@ -79,28 +78,6 @@ export function isWeiboAvatarUrl(rawUrl: string): boolean {
     return /\/crop\.[\d.]+(?:\.\d+)?\//i.test(u.pathname);
   } catch {
     return false;
-  }
-}
-
-/**
- * 微博图床升级：`/thumbnail/` `/orj360/` `/mw690/` 等尺寸段统一换成 `/orj/` 原图；
- * `large` / `original` 本身就是原图，保持不动。
- */
-export function upgradeWeiboImageUrl(raw: string): string {
-  try {
-    const normalized = raw.startsWith('//') ? `https:${raw}` : raw;
-    const u = new URL(normalized);
-    if (!/(^|\.)sinaimg\.cn$/i.test(u.hostname)) return u.href;
-    u.protocol = 'https:';
-    const parts = u.pathname.split('/');
-    if (parts.length >= 3) {
-      const size = parts[1] ?? '';
-      if (size && WEIBO_SIZE_TOKEN_RE.test(size)) parts[1] = 'orj';
-      u.pathname = parts.join('/');
-    }
-    return u.href;
-  } catch {
-    return raw;
   }
 }
 

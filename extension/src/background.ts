@@ -3,11 +3,20 @@ import { isCapturablePage } from './lib/tabExtract';
 import { X_THREAD_PREF_KEY } from './lib/x';
 import { openItem, probeBridge, sendCapture, sendVideoCapture, sendVideoSession } from './lib/bridge';
 import { enrichPayloadWithImageBytes, installPreviewRefererRules, upgradeImageUrl } from './lib/imageFetch';
+import { resolveOriginalImageUrl } from './lib/imageResolve';
 import {
   buildImagesPayload,
   checkPayloadLimits,
   sourceFromPage,
 } from './lib/payload';
+import { MAX_PAGE_IMAGES } from './lib/payload';
+import {
+  buildScreenshotPayload,
+  cleanDimension,
+  cleanText,
+  collectGalleryImages,
+  sanitizeCaptureOptions,
+} from './lib/contentPayload';
 import {
   clearToken,
   enqueueOffline,
@@ -20,10 +29,21 @@ import {
 } from './lib/session';
 import type { CapturePayload, CaptureReport, VideoCapturePayload, VideoPlatform } from './lib/types';
 import { SESSION_TTL_SECONDS, runSaveTask } from './lib/saveTasks';
-import type { ArticleSaveTask, SaveFinish, SaveTask } from './lib/saveTasks';
+import type { ArticleSaveTask, ImagesSaveTask, SaveFinish, SaveTask } from './lib/saveTasks';
 import { captureFailureNotice, captureSuccessNotice, noticeBadge, notifyCapture, offlineQueuedNotice, savingNotice, unpairedNotice } from './lib/notify';
 import type { Notice } from './lib/notify';
 import { deliverCaptureWithReport } from './lib/captureFlow';
+import type { DeliverResult } from './lib/captureFlow';
+import {
+  MSG_CAPTURE_VISIBLE,
+  MSG_GALLERY_SAVE,
+  MSG_SAVE_PAGE_IMAGE,
+  MSG_SAVE_SCREENSHOT,
+  type ActionResult,
+  type GallerySaveMessage,
+  type SavePageImageMessage,
+  type SaveScreenshotMessage,
+} from './lib/contentMessages';
 import { describeFailure } from './lib/errors';
 import { editionOf } from './lib/edition';
 import { SWEEP_OVERLAY_MESSAGE } from './lib/snapshotSweep';
@@ -110,9 +130,40 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
   if (
     typeof msg === 'object' &&
     msg !== null &&
-    (msg as { type?: string }).type === SWEEP_OVERLAY_MESSAGE
+    ((msg as { type?: string }).type === SWEEP_OVERLAY_MESSAGE ||
+      (msg as { type?: string }).type === MSG_CAPTURE_VISIBLE)
   ) {
     void captureVisibleFrame(sender)
+      .then((res) => sendResponse(res))
+      .catch(() => sendResponse({ ok: false }));
+    return true;
+  }
+  if (
+    typeof msg === 'object' &&
+    msg !== null &&
+    (msg as { type?: string }).type === MSG_SAVE_PAGE_IMAGE
+  ) {
+    void handleSavePageImageMessage(msg as SavePageImageMessage, sender)
+      .then((res) => sendResponse(res))
+      .catch(() => sendResponse({ ok: false }));
+    return true;
+  }
+  if (
+    typeof msg === 'object' &&
+    msg !== null &&
+    (msg as { type?: string }).type === MSG_GALLERY_SAVE
+  ) {
+    void handleGallerySave(msg as GallerySaveMessage, sender)
+      .then((res) => sendResponse(res))
+      .catch(() => sendResponse({ ok: false }));
+    return true;
+  }
+  if (
+    typeof msg === 'object' &&
+    msg !== null &&
+    (msg as { type?: string }).type === MSG_SAVE_SCREENSHOT
+  ) {
+    void handleSaveScreenshot(msg as SaveScreenshotMessage, sender)
       .then((res) => sendResponse(res))
       .catch(() => sendResponse({ ok: false }));
     return true;
@@ -170,7 +221,7 @@ function isSaveTask(value: unknown): value is SaveTask {
 }
 
 /** 后台执行保存任务：进度/结果回传弹窗（关着就丢弃），角标与通知始终更新。 */
-async function executeSaveTask(task: SaveTask): Promise<void> {
+async function executeSaveTask(task: SaveTask): Promise<SaveFinish | null> {
   const state = runningTasks.get(task.taskId);
   const saving = savingNotice(task.kind === 'video' ? t('正在登记视频…') : t('正在保存到 Fullfold…'));
   const savingBadge = noticeBadge(saving.kind);
@@ -193,6 +244,7 @@ async function executeSaveTask(task: SaveTask): Promise<void> {
         .set({ [LAST_SAVED_KEY]: { id: savedId, at: Date.now(), label: task.label } })
         .catch(() => undefined);
     }
+    return result;
   } finally {
     runningTasks.delete(task.taskId);
   }
@@ -396,13 +448,13 @@ async function lookupImage(tabId: number, srcUrl: string): Promise<ImageLookup |
   }
 }
 
-async function sendOrQueue(
+async function deliverPayload(
   payload: CapturePayload,
   label: string,
   tabId: number | null,
   options: { deferSuccess?: boolean; note?: string } = {},
-): Promise<CaptureReport | null> {
-  const delivered = await deliverCaptureWithReport(payload, label, tabId, {
+): Promise<DeliverResult> {
+  return deliverCaptureWithReport(payload, label, tabId, {
     loadToken,
     probeBridge,
     sendCapture,
@@ -412,7 +464,120 @@ async function sendOrQueue(
     checkLimits: checkPayloadLimits,
     announce,
   }, options);
+}
+
+async function sendOrQueue(
+  payload: CapturePayload,
+  label: string,
+  tabId: number | null,
+  options: { deferSuccess?: boolean; note?: string } = {},
+): Promise<CaptureReport | null> {
+  const delivered = await deliverPayload(payload, label, tabId, options);
   return delivered.report ?? null;
+}
+
+/** content script 拖拽 / Alt+右键：解析原图并经统一反防盗链链路保存。 */
+async function handleSavePageImageMessage(
+  msg: SavePageImageMessage,
+  sender: chrome.runtime.MessageSender,
+): Promise<ActionResult> {
+  const pageUrl = sender.tab?.url || msg.pageUrl || '';
+  const pageTitle = sender.tab?.title || msg.pageTitle || '';
+  if (!isCapturablePage(pageUrl)) return { ok: false, message: t('当前页面不支持保存图片') };
+  const rawUrl = typeof msg.url === 'string' ? msg.url.trim() : '';
+  const upgraded = resolveOriginalImageUrl(rawUrl, pageUrl);
+  if (!/^https?:\/\//i.test(upgraded)) return { ok: false, message: t('没有找到可保存的图片地址') };
+  const tabId = sender.tab?.id ?? null;
+  try {
+    const rawPayload = buildImagesPayload(
+      sourceFromPage(pageUrl, pageTitle),
+      [
+        {
+          url: upgraded,
+          alt: cleanText(msg.alt, 300),
+          caption: cleanText(msg.caption, 500),
+          width: cleanDimension(msg.width),
+          height: cleanDimension(msg.height),
+        },
+      ],
+      'cover',
+    );
+    const { payload } = await enrichPayloadWithImageBytes(rawPayload, pageUrl);
+    const delivered = await deliverPayload(payload, t('已存入 Fullfold'), tabId);
+    return {
+      ok: delivered.outcome === 'saved' || delivered.outcome === 'queued',
+      outcome: delivered.outcome,
+      detail: delivered.outcome === 'failed' ? t('保存失败，请重试') : undefined,
+    };
+  } catch (error) {
+    const reason = describeFailure(error).message;
+    await fail(captureFailureNotice(reason), tf('存图失败：{0}', reason), tabId);
+    return { ok: false, outcome: 'failed', message: reason };
+  }
+}
+
+/** content script 画廊：把用户勾选的原图批量交给统一后台图片任务。 */
+async function handleGallerySave(
+  msg: GallerySaveMessage,
+  sender: chrome.runtime.MessageSender,
+): Promise<ActionResult> {
+  const pageUrl = sender.tab?.url || msg.pageUrl || '';
+  const pageTitle = sender.tab?.title || msg.pageTitle || '';
+  if (!isCapturablePage(pageUrl)) return { ok: false, message: t('当前页面不支持保存图片') };
+  let images = collectGalleryImages(Array.isArray(msg.images) ? msg.images : [], pageUrl);
+  if (images.length === 0) return { ok: false, message: t('还没有选中可保存的图片') };
+  let truncationNote: string | undefined;
+  if (images.length > MAX_PAGE_IMAGES) {
+    images = images.slice(0, MAX_PAGE_IMAGES);
+    truncationNote = tf('单次最多 {0} 张，超出的图片未发送。', MAX_PAGE_IMAGES);
+  }
+  const task: ImagesSaveTask = {
+    taskId: `gallery-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    kind: 'images',
+    tabId: sender.tab?.id ?? 0,
+    pageUrl,
+    pageTitle,
+    label: tf('已保存 {0} 张图片', images.length),
+    options: sanitizeCaptureOptions(msg.options),
+    images,
+    truncationNote,
+  };
+  runningTasks.set(task.taskId, { cancelled: false });
+  const finish = await executeSaveTask(task);
+  if (!finish) return { ok: false, message: t('保存失败，请重试') };
+  return {
+    ok: finish.outcome === 'saved' || finish.outcome === 'queued',
+    outcome: finish.outcome,
+    title: finish.title,
+    detail: finish.detail,
+  };
+}
+
+/** content script 截图：把 data URL 直接写入图像库（走同一桥与离线队列）。 */
+async function handleSaveScreenshot(
+  msg: SaveScreenshotMessage,
+  sender: chrome.runtime.MessageSender,
+): Promise<ActionResult> {
+  const pageUrl = sender.tab?.url || msg.pageUrl || '';
+  const pageTitle = sender.tab?.title || msg.pageTitle || '';
+  if (!isCapturablePage(pageUrl)) return { ok: false, message: t('当前页面不支持保存图片') };
+  const built = buildScreenshotPayload({
+    dataUrl: msg.dataUrl,
+    pageUrl,
+    pageTitle,
+    alt: msg.alt,
+    width: msg.width,
+    height: msg.height,
+  });
+  if (!built.payload) return { ok: false, message: built.error };
+  const limitIssue = checkPayloadLimits(built.payload);
+  if (limitIssue) return { ok: false, message: describeFailure(limitIssue).message };
+  const delivered = await deliverPayload(built.payload, t('已存入截图'), sender.tab?.id ?? null);
+  return {
+    ok: delivered.outcome === 'saved' || delivered.outcome === 'queued',
+    outcome: delivered.outcome,
+    detail: delivered.outcome === 'failed' ? t('保存失败，请重试') : undefined,
+  };
 }
 
 async function handleSaveImage(srcUrl: string, tab: chrome.tabs.Tab): Promise<void> {
@@ -429,7 +594,7 @@ async function handleSaveImage(srcUrl: string, tab: chrome.tabs.Tab): Promise<vo
     }
 
     const source = sourceFromPage(pageUrl, pageTitle);
-    const upgraded = upgradeImageUrl(srcUrl);
+    const upgraded = resolveOriginalImageUrl(srcUrl, pageUrl) || upgradeImageUrl(srcUrl);
     const rawPayload = buildImagesPayload(
       source,
       [

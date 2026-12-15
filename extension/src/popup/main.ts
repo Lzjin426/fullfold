@@ -12,11 +12,8 @@ import {
 } from '../lib/bridge';
 import { isOlder } from '../lib/version';
 import type { BridgeFolder } from '../lib/types';
-import { MAX_PAGE_IMAGES } from '../lib/payload';
 import type { CaptureOptions } from '../lib/payload';
-import type { CollectedPageImage } from '../lib/collect';
 import { collectImagesFromTab, isCapturablePage, probeSiteInTab } from '../lib/tabExtract';
-import { fetchPreviewThumbnails, upgradeImageUrl } from '../lib/imageFetch';
 import {
   clearToken,
   loadOfflineFailures,
@@ -41,9 +38,15 @@ import type { BridgeEdition } from '../lib/edition';
 import { shouldShowSiteToggle } from '../lib/selection';
 import type { SiteProbeResult } from '../lib/sites/types';
 import { X_THREAD_PREF_KEY, type XPageKind } from '../lib/x';
+import { DRAG_SAVE_ENABLED_KEY, dragSaveEnabledFrom } from '../lib/contentSettings';
+import {
+  MSG_FULLFOLD_CAPTURE,
+  MSG_OPEN_GALLERY,
+  type ActionResult,
+  type ScreenshotMode,
+} from '../lib/contentMessages';
 
 type ConnState = 'checking' | 'ready' | 'not_running' | 'unpaired' | 'no_library' | 'unsupported' | 'error';
-type TabView = 'article' | 'images';
 type CardKind = 'ok' | 'warn' | 'err' | 'info';
 type PairPhase = 'idle' | 'requesting' | 'waiting' | 'rejected' | 'expired' | 'error';
 
@@ -60,18 +63,11 @@ interface State {
   port: number | null;
   pageUrl: string;
   pageTitle: string;
-  images: CollectedPageImage[];
-  scanned: boolean;
-  scanning: boolean;
-  scanError: boolean;
-  pendingScan: boolean;
   checking: boolean;
   saved: boolean;
-  selected: Set<string>;
   folders: BridgeFolder[];
   tags: string[];
   busy: boolean;
-  tabView: TabView;
   conn: ConnState;
   connNote: string;
   /** 当前探测到的桌面端版本（正式版 / 开发版 / 老桌面端未知）。 */
@@ -98,8 +94,6 @@ interface State {
   videoInfo: PageVideoInfo | null;
   /** 视频平台（按页面域名判定）。 */
   videoPlatform: VideoPlatform | null;
-  /** 是否由用户手动切过页签。 */
-  tabPicked: boolean;
   /** 后台正在跑的任务 ID；用于取消与结果过滤。 */
   runningTaskId: string | null;
   /** 最近一次任务（重试 / 重复文章更新与强制刷新用）。 */
@@ -112,6 +106,8 @@ interface State {
   pairMessage: string;
   pairPollTimer: ReturnType<typeof setInterval> | null;
   showPairCode: boolean;
+  /** 网页内拖拽存原图 / Alt+右键秒存开关。 */
+  dragSaveEnabled: boolean;
 }
 
 const state: State = {
@@ -120,18 +116,11 @@ const state: State = {
   port: null,
   pageUrl: '',
   pageTitle: '',
-  images: [],
-  scanned: false,
-  scanning: false,
-  scanError: false,
-  pendingScan: false,
   checking: false,
   saved: false,
-  selected: new Set(),
   folders: [],
   tags: [],
   busy: false,
-  tabView: 'article',
   conn: 'checking',
   connNote: '',
   edition: 'unknown',
@@ -149,7 +138,6 @@ const state: State = {
   xExpand: true,
   videoInfo: null,
   videoPlatform: null,
-  tabPicked: false,
   runningTaskId: null,
   lastTask: null,
   opActions: null,
@@ -158,9 +146,9 @@ const state: State = {
   pairMessage: '',
   pairPollTimer: null,
   showPairCode: false,
+  dragSaveEnabled: true,
 };
 
-const MAX_SHOWN = 80;
 const PAIR_POLL_MS = 500;
 const PAIR_TIMEOUT_MS = 65_000;
 const DEFAULT_QUICK_TAGS = [t('设计'), t('灵感'), t('技术'), t('稍后读')];
@@ -172,11 +160,6 @@ function el<T extends HTMLElement>(id: string): T {
 }
 
 const els = {
-  tabRow: el<HTMLDivElement>('tab-row'),
-  tabArticle: el<HTMLButtonElement>('tab-article'),
-  tabImages: el<HTMLButtonElement>('tab-images'),
-  tabImagesLabel: el<HTMLSpanElement>('tab-images-label'),
-  imageCount: el<HTMLSpanElement>('image-count'),
   recheckBtn: el<HTMLButtonElement>('recheck-btn'),
   badge: el<HTMLSpanElement>('bridge-badge'),
   badgeText: el<HTMLSpanElement>('bridge-badge-text'),
@@ -190,6 +173,7 @@ const els = {
   pairCode: el<HTMLInputElement>('pair-code'),
   pairBtn: el<HTMLButtonElement>('pair-btn'),
   mainContent: el<HTMLDivElement>('main-content'),
+  articlePane: el<HTMLElement>('article-pane'),
   sitePanel: el<HTMLElement>('site-panel'),
   siteProgress: el<HTMLDivElement>('site-progress'),
   siteProgressFill: el<HTMLDivElement>('site-progress-fill'),
@@ -198,8 +182,6 @@ const els = {
   siteToggleLabel: el<HTMLSpanElement>('site-toggle-label'),
   videoSessionSetting: el<HTMLLabelElement>('video-session-setting'),
   videoSessionEnabled: el<HTMLInputElement>('video-session-enabled'),
-  articlePane: el<HTMLElement>('article-pane'),
-  imagesPane: el<HTMLElement>('images-pane'),
   pageTitle: el<HTMLDivElement>('page-title'),
   pageDomain: el<HTMLSpanElement>('page-domain'),
   savedBadge: el<HTMLSpanElement>('saved-badge'),
@@ -210,14 +192,16 @@ const els = {
   tagsInput: el<HTMLInputElement>('tags-input'),
   tagChips: el<HTMLDivElement>('tag-chips'),
   unpairBtn: el<HTMLButtonElement>('unpair-btn'),
-  imageSummary: el<HTMLSpanElement>('image-summary'),
-  scanMoreBtn: el<HTMLButtonElement>('scan-more-btn'),
-  toggleAllBtn: el<HTMLButtonElement>('toggle-all'),
-  grid: el<HTMLDivElement>('image-grid'),
   saveArticleBtn: el<HTMLButtonElement>('save-article-btn'),
   saveArticleLabel: el<HTMLSpanElement>('save-article-label'),
   ctaKbd: el<HTMLSpanElement>('cta-kbd'),
-  saveImagesBtn: el<HTMLButtonElement>('save-images-btn'),
+  shotRegion: el<HTMLButtonElement>('shot-region'),
+  shotViewport: el<HTMLButtonElement>('shot-viewport'),
+  shotFullpage: el<HTMLButtonElement>('shot-fullpage'),
+  openGallery: el<HTMLButtonElement>('open-gallery'),
+  galleryHint: el<HTMLSpanElement>('gallery-hint'),
+  dragSaveToggle: el<HTMLButtonElement>('drag-save-toggle'),
+  versionLabel: el<HTMLSpanElement>('version-label'),
 };
 
 /** 把静态 HTML 上的 data-i18n* 文案切到当前语言（英文模式同样保持单行不换行错位）。 */
@@ -252,6 +236,14 @@ function pageHost(url: string): string {
     return new URL(url).host;
   } catch {
     return url;
+  }
+}
+
+function closePopup(): void {
+  try {
+    window.close();
+  } catch {
+    // 测试/受限环境忽略
   }
 }
 
@@ -370,6 +362,13 @@ function connectionCard(): HTMLElement | null {
         t('当前页面不支持剪藏'),
         t('浏览器内置页、扩展商店、PDF 或空白页受系统限制无法读取，请切换到普通网页再试。'),
       );
+    case 'not_running':
+      return alertCard(
+        'info',
+        t('Fullfold 桌面端未运行'),
+        t('仍可照常剪藏，内容会先安全暂存在离线队列，打开桌面端后自动补存。'),
+        [{ label: t('重新检测'), onClick: () => void recheck() }],
+      );
     case 'error':
       return alertCard('err', t('连接 Fullfold 出错'), state.connNote || t('请重新检测，或确认桌面端正在运行。'), [
         { label: t('重新检测'), onClick: () => void recheck() },
@@ -407,12 +406,12 @@ function opCard(op: OpState): HTMLElement {
         },
       });
     }
-    if (op.suggestImages && capturable() && state.tabView !== 'images') {
+    if (op.suggestImages && capturable()) {
       actions.push({
         label: t('改存精选图片'),
         onClick: () => {
           setOp(null);
-          void switchTab('images');
+          void handleOpenGallery();
         },
       });
     }
@@ -488,12 +487,12 @@ function extensionUpdateCard(): HTMLElement | null {
 function setConnBadge(): void {
   const map: Record<ConnState, { text: string; cls: string }> = {
     checking: { text: t('检测中'), cls: 'checking' },
-    ready: { text: '', cls: 'ok' },
-    not_running: { text: t('未开'), cls: 'err' },
+    ready: { text: t('已连接桌面端'), cls: 'ok' },
+    not_running: { text: t('桌面端未运行'), cls: 'wait' },
     unpaired: { text: t('待连接'), cls: 'wait' },
     no_library: { text: t('未选库'), cls: 'wait' },
     unsupported: { text: t('不可剪藏'), cls: '' },
-    error: { text: t('异常'), cls: 'err' },
+    error: { text: t('连接异常'), cls: 'err' },
   };
   const item = map[state.conn];
   els.badgeText.textContent = item.text;
@@ -550,16 +549,21 @@ function renderSitePanel(): void {
     els.siteBadge.title = state.site.description;
     const count = state.site.imageCountHint ?? 0;
     els.siteCount.textContent = count > 0 ? (state.site.siteId === 'x' ? tf('{0} 条', count) : tf('{0} 图', count)) : '';
+    els.galleryHint.textContent =
+      count > 0 && state.site.siteId !== 'x'
+        ? tf('已过滤小图标 · {0} 张', count)
+        : t('已过滤小图标');
+  } else {
+    els.galleryHint.textContent = t('已过滤小图标');
   }
   els.siteBadge.classList.toggle('hidden', !showBadge);
   els.siteCount.classList.toggle('hidden', !showBadge || !els.siteCount.textContent);
 
   const toggle = state.site?.toggle;
-  const showToggle = shouldShowSiteToggle({ hasToggle: Boolean(toggle), tabView: state.tabView });
+  const showToggle = shouldShowSiteToggle({ hasToggle: Boolean(toggle), tabView: 'article' });
   const showSession =
     Boolean(state.videoInfo?.hasVideo) &&
-    Boolean(state.videoPlatform && VIDEO_SESSION_PLATFORMS.includes(state.videoPlatform)) &&
-    state.tabView === 'article';
+    Boolean(state.videoPlatform && VIDEO_SESSION_PLATFORMS.includes(state.videoPlatform));
   els.sitePanel.classList.toggle('hidden', !showToggle && !showSession);
   if (toggle) {
     els.siteToggleLabel.textContent = toggle.label;
@@ -615,24 +619,13 @@ async function detectSitePage(): Promise<void> {
   updateControls();
 }
 
-function renderTabs(): void {
+function renderLayout(): void {
   const pairMode = state.conn === 'unpaired';
-  const showTabs = !pairMode && state.conn !== 'unsupported';
+  const showMain = !pairMode && state.conn !== 'unsupported';
   document.body.classList.toggle('unsupported-page', state.conn === 'unsupported');
   document.body.classList.toggle('pair-mode', pairMode);
-  els.tabRow.classList.toggle('hidden', !showTabs);
-  els.mainContent.classList.toggle('hidden', !showTabs);
+  els.mainContent.classList.toggle('hidden', !showMain);
   els.pairPanel.classList.toggle('hidden', !pairMode);
-  const tabs: Array<[HTMLButtonElement, HTMLElement, TabView]> = [
-    [els.tabArticle, els.articlePane, 'article'],
-    [els.tabImages, els.imagesPane, 'images'],
-  ];
-  for (const [button, pane, view] of tabs) {
-    const active = state.tabView === view;
-    button.classList.toggle('active', active);
-    button.setAttribute('aria-selected', String(active));
-    pane.classList.toggle('hidden', !active);
-  }
 }
 
 function pairCtaLabel(): string {
@@ -669,29 +662,9 @@ function renderPairPanel(): void {
   els.pairLink.disabled = state.busy || waiting;
 }
 
-function renderImageSummary(): void {
-  const total = state.images.length;
-  const shown = Math.min(total, MAX_SHOWN);
-  if (state.scanning) {
-    els.imageSummary.textContent = t('正在读取页面图片…');
-  } else if (state.scanError) {
-    els.imageSummary.textContent = t('没能读取页面图片');
-  } else if (!state.scanned) {
-    els.imageSummary.textContent = t('还没有扫描这个页面');
-  } else if (total === 0) {
-    els.imageSummary.textContent = t('没有找到可保存的素材');
-  } else if (state.selected.size === 0) {
-    els.imageSummary.textContent = tf('已选 0 / {0}', shown);
-  } else {
-    els.imageSummary.textContent = tf('已选 {0} / {1}', state.selected.size, shown);
-  }
-  els.imageCount.textContent = String(total);
-  els.imageCount.classList.toggle('hidden', total === 0);
-}
-
 function articleLabel(): string {
   const site = state.site;
-  if (!site) return t('剪藏网页');
+  if (!site) return t('剪藏当前网页');
   if (site.siteId === 'xiaohongshu') return t('保存小红书笔记');
   if (site.siteId === 'bilibili') return t('剪藏网页');
   if (site.siteId === 'unsplash') return t('保存作品卡');
@@ -717,44 +690,28 @@ function updateControls(): void {
   els.recheckBtn.disabled = state.busy || state.checking;
   els.unpairBtn.classList.toggle('hidden', !state.token || pairMode);
   els.unpairBtn.disabled = state.busy;
-  els.scanMoreBtn.disabled = blocked || pairMode;
-  els.toggleAllBtn.disabled = blocked || pairMode || state.images.length === 0;
 
-  // 主操作按钮：永久钉底，按当前视图与连接态切换显示与语义。
+  els.shotRegion.disabled = blocked || pairMode;
+  els.shotViewport.disabled = blocked || pairMode;
+  els.shotFullpage.disabled = blocked || pairMode;
+  els.openGallery.disabled = blocked || pairMode;
+  els.dragSaveToggle.disabled = pairMode;
+  els.dragSaveToggle.classList.toggle('on', state.dragSaveEnabled);
+  els.dragSaveToggle.setAttribute('aria-checked', String(state.dragSaveEnabled));
+
+  // 主操作按钮：永久钉底，按连接态切换语义。
+  els.saveArticleBtn.classList.remove('hidden');
   if (pairMode) {
-    els.saveArticleBtn.classList.remove('hidden');
-    els.saveImagesBtn.classList.add('hidden');
     const waiting = state.pairPhase === 'requesting' || state.pairPhase === 'waiting';
     els.saveArticleBtn.disabled = state.busy || waiting;
     els.saveArticleLabel.textContent = pairCtaLabel();
     els.ctaKbd.classList.add('hidden');
   } else {
-    const articleView = state.tabView === 'article';
-    els.saveArticleBtn.classList.toggle('hidden', !articleView);
-    els.saveImagesBtn.classList.toggle('hidden', articleView);
     els.saveArticleBtn.disabled = blocked;
     els.saveArticleLabel.textContent = articleLabel();
-    els.ctaKbd.classList.toggle('hidden', !articleView);
-
-    const selectedCount = state.selected.size;
-    const photoOnly = state.site?.siteId === 'unsplash' && state.site.pageKind === 'photo';
-    let imagesLabel: string;
-    if (selectedCount > 0) {
-      imagesLabel = photoOnly ? tf('保存 {0} 张高清原图', selectedCount) : tf('保存 {0} 张图片', selectedCount);
-    } else {
-      imagesLabel = t('请选择图片');
-    }
-    els.saveImagesBtn.textContent = imagesLabel;
-    els.saveImagesBtn.disabled = blocked || selectedCount === 0;
+    els.ctaKbd.classList.toggle('hidden', false);
   }
 
-  const shownImages = state.images.slice(0, MAX_SHOWN);
-  const hasAny = shownImages.length > 0;
-  const allImagesSelected =
-    shownImages.length === 0 || shownImages.every((img) => state.selected.has(img.url));
-  els.toggleAllBtn.textContent = hasAny && allImagesSelected ? t('全不选') : t('全选');
-
-  renderImageSummary();
   renderVideoHint();
   renderSitePanel();
   syncChipStates();
@@ -762,7 +719,7 @@ function updateControls(): void {
 
 function renderAll(): void {
   setConnBadge();
-  renderTabs();
+  renderLayout();
   renderPairPanel();
   renderPageCard();
   renderSitePanel();
@@ -774,19 +731,6 @@ function renderAll(): void {
 function setBusy(busy: boolean): void {
   state.busy = busy;
   updateControls();
-  if (
-    !busy &&
-    state.pendingScan &&
-    state.tabView === 'images' &&
-    !state.scanned &&
-    !state.scanning &&
-    capturable() &&
-    state.conn !== 'unpaired' &&
-    state.conn !== 'unsupported'
-  ) {
-    state.pendingScan = false;
-    void scanImages({ scroll: false });
-  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -872,152 +816,6 @@ function renderTagChips(container: HTMLDivElement, input: HTMLInputElement): voi
 function renderFoldersAndTags(): void {
   fillFolderSelect(els.folderSelect);
   renderTagChips(els.tagChips, els.tagsInput);
-}
-
-/* ------------------------------------------------------------------ */
-/* 图片网格                                                             */
-/* ------------------------------------------------------------------ */
-
-function showEmptyGrid(text: string): void {
-  const p = document.createElement('p');
-  p.className = 'empty';
-  p.textContent = text;
-  els.grid.replaceChildren(p);
-}
-
-/** 缩略图缓存：url → objectURL；null 表示抓取失败（中性占位）。 */
-const previewCache = new Map<string, string | null>();
-/** 正在抓取的缩略图地址，避免重渲染时重复请求。 */
-const previewPending = new Set<string>();
-
-function previewUrlOf(img: CollectedPageImage): string {
-  return img.previewUrl ?? img.url;
-}
-
-/** 缩略图抓取完成后把结果贴到同地址的卡片上。 */
-function applyPreviewThumbnail(url: string, objectUrl: string | null): void {
-  for (const thumb of document.querySelectorAll<HTMLImageElement>('.media-thumb img')) {
-    if (thumb.dataset.previewUrl !== url) continue;
-    if (objectUrl) {
-      thumb.src = objectUrl;
-      thumb.classList.remove('broken');
-      thumb.parentElement?.classList.remove('failed');
-    } else {
-      thumb.removeAttribute('src');
-      thumb.classList.add('broken');
-      thumb.parentElement?.classList.add('failed');
-    }
-  }
-}
-
-/**
- * 经扩展上下文带 Referer 抓取缩略图再转 objectURL：
- * 直接拿原图地址当 img.src 会被防盗链拦成破图，且无法携带页面 Referer。
- */
-function ensurePreviewThumbnails(images: CollectedPageImage[]): void {
-  const missing: string[] = [];
-  for (const img of images) {
-    const url = previewUrlOf(img);
-    if (/^data:image\//i.test(url)) continue;
-    if (previewCache.has(url) || previewPending.has(url)) continue;
-    previewPending.add(url);
-    missing.push(url);
-  }
-  if (missing.length === 0) return;
-  const pageUrl = state.pageUrl || state.tab?.url || '';
-  void fetchPreviewThumbnails(missing, pageUrl, {}, (url, objectUrl) => {
-    previewCache.set(url, objectUrl);
-    previewPending.delete(url);
-    applyPreviewThumbnail(url, objectUrl);
-  });
-}
-
-function imageTile(img: CollectedPageImage): HTMLElement {
-  const selected = state.selected.has(img.url);
-  const item = document.createElement('button');
-  item.type = 'button';
-  item.className = `img-card media-tile${selected ? ' selected' : ''}`;
-  item.dataset.kind = 'image';
-  item.setAttribute('role', 'checkbox');
-  item.setAttribute('aria-checked', String(selected));
-  const label = img.alt || img.caption || t('页面图片');
-  item.setAttribute('aria-label', label);
-  item.title = [img.caption || img.alt || '', img.url].filter(Boolean).join('\n');
-
-  const thumbWrap = document.createElement('span');
-  thumbWrap.className = 'media-thumb';
-  const thumb = document.createElement('img');
-  thumb.loading = 'lazy';
-  thumb.alt = '';
-  const previewUrl = previewUrlOf(img);
-  thumb.dataset.previewUrl = previewUrl;
-  const cached = previewCache.get(previewUrl);
-  if (/^data:image\//i.test(previewUrl)) {
-    thumb.src = previewUrl;
-  } else if (cached) {
-    thumb.src = cached;
-  } else if (cached === null) {
-    thumb.classList.add('broken');
-    thumbWrap.classList.add('failed');
-  }
-  thumb.addEventListener('error', () => {
-    thumb.removeAttribute('src');
-    thumb.classList.add('broken');
-    thumbWrap.classList.add('failed');
-  });
-  const check = document.createElement('span');
-  check.className = 'check-dot';
-  check.textContent = selected ? '✓' : '';
-  thumbWrap.append(thumb, check);
-
-  const meta = document.createElement('span');
-  meta.className = 'media-foot';
-  const format = document.createElement('span');
-  format.textContent = t('原图');
-  const size = document.createElement('span');
-  size.textContent = img.width > 0 && img.height > 0 ? `${img.width}×${img.height}` : t('尺寸未知');
-  meta.append(format, size);
-
-  item.append(thumbWrap, meta);
-  item.addEventListener('click', () => {
-    const nowSelected = !state.selected.has(img.url);
-    if (nowSelected) state.selected.add(img.url);
-    else state.selected.delete(img.url);
-    item.classList.toggle('selected', nowSelected);
-    item.setAttribute('aria-checked', String(nowSelected));
-    check.textContent = nowSelected ? '✓' : '';
-    updateControls();
-  });
-  return item;
-}
-
-function renderGrid(): void {
-  const shownImages = state.images.slice(0, MAX_SHOWN);
-  if (state.images.length === 0) {
-    showEmptyGrid(
-      state.scanError
-        ? t('没能读取这个页面的图片，点提示里的「立即重试」再试一次。')
-        : state.scanned
-          ? t('没有发现可保存的图片（页面临时媒体与跟踪像素已忽略）。')
-          : t('切换到「页面图片」时才会扫描，不会自动滚动网页。'),
-    );
-    updateControls();
-    return;
-  }
-
-  const fragment = document.createDocumentFragment();
-  for (const img of shownImages) fragment.append(imageTile(img));
-
-  if (state.images.length > MAX_SHOWN) {
-    const note = document.createElement('p');
-    note.className = 'empty';
-    note.textContent = tf('仅显示前 {0} 项（共 {1} 项）。', MAX_SHOWN, state.images.length);
-    fragment.append(note);
-  }
-
-  els.grid.replaceChildren(fragment);
-  ensurePreviewThumbnails(shownImages);
-  updateControls();
 }
 
 /* ------------------------------------------------------------------ */
@@ -1115,8 +913,6 @@ function startPairPolling(port: number, requestId: string): void {
       state.pairMessage = '';
       state.showPairCode = false;
       state.connNote = '';
-      // 配对完成后自动切回「剪藏网页」主界面。
-      state.tabView = 'article';
       setOp({ type: 'success', title: t('已连接 Fullfold'), detail: pairedMessage(state.edition) }, 5000);
       await refreshBridgeState();
       return;
@@ -1411,78 +1207,138 @@ async function handleFlushOffline(): Promise<void> {
 }
 
 /* ------------------------------------------------------------------ */
-/* 扫描与保存                                                           */
+/* 网页截图 / 挑图画廊 / 拖拽开关                                       */
 /* ------------------------------------------------------------------ */
 
-async function switchTab(tab: TabView): Promise<void> {
-  if (state.tabView === tab) return;
-  state.tabView = tab;
-  renderTabs();
-  renderSitePanel();
-  renderBanners();
-  updateControls();
-  if (tab === 'images' && !state.scanned && !state.scanning) {
-    if (state.busy) state.pendingScan = true;
-    else await scanImages({ scroll: false });
+async function messageContentTab<T>(tabId: number, message: unknown): Promise<T | undefined> {
+  try {
+    return (await chrome.tabs.sendMessage(tabId, message)) as T | undefined;
+  } catch {
+    // 扩展重载前打开的旧标签页没有 content script：按需补注入一次再重试。
+    await chrome.scripting.executeScript({ target: { tabId }, files: ['content.js'] });
+    return (await chrome.tabs.sendMessage(tabId, message)) as T | undefined;
   }
 }
 
-async function scanImages(options: { scroll: boolean }): Promise<void> {
+async function handleScreenshot(mode: ScreenshotMode): Promise<void> {
   if (state.busy) return;
   const tab = state.tab;
   if (!tab?.id || !isCapturablePage(tab.url)) {
-    showEmptyGrid(t('当前页面不支持捕获（仅支持 http/https 网页）。'));
+    warnUnsupportedPage();
     return;
   }
-
-  if (options.scroll) {
-    setOp({
-      type: 'saving',
-      title: t('正在滚动页面加载更多图片…'),
-      detail: t('只滚动这一次，扫完会回到你原来的阅读位置。'),
-      progress: null,
-    });
-  }
-
-  state.images = [];
-  state.selected.clear();
-  state.scanning = true;
-  state.scanError = false;
-  state.pendingScan = false;
-  renderGrid();
+  setOp(null);
   setBusy(true);
   try {
-    const result = await collectImagesFromTab(tab.id, tab.url, {
-      scroll: options.scroll,
+    const result = await messageContentTab<ActionResult>(tab.id, {
+      type: MSG_FULLFOLD_CAPTURE,
+      mode,
     });
-    if (!result) throw new Error(t('无法读取页面图片，请刷新后重试。'));
-    state.images = result.images;
-    if (result?.pageUrl) state.pageUrl = result.pageUrl;
-    if (result?.pageTitle) state.pageTitle = result.pageTitle;
-    state.scanned = true;
-    state.scanError = false;
-    state.selected = new Set(state.images.slice(0, MAX_PAGE_IMAGES).map((img) => img.url));
-    if (state.op?.type === 'saving') setOp(null);
-    renderPageCard();
-    renderGrid();
+    if (result && result.ok === false) {
+      setOp({
+        type: 'failed',
+        title: t('截图没有完成'),
+        detail: result.detail || result.message || t('保存失败，请重试'),
+        suggestImages: false,
+      });
+      return;
+    }
+    if (mode === 'viewport') {
+      setOp(
+        {
+          type: 'success',
+          title: t('可视区域截图已存入 Fullfold'),
+          detail: t('截图已保存到本地图库，可在桌面端收件箱查看。'),
+        },
+        5000,
+      );
+    } else {
+      // 区域框选与整页拼接都在页面里进行，关掉弹窗让页面立即可操作。
+      closePopup();
+    }
   } catch (error) {
-    // 扫描失败不标记为「已扫描」，切回图片页或点「立即重试」都会重新尝试。
-    state.scanned = false;
-    state.scanError = true;
-    state.retry = () => scanImages(options);
     setOp({
       type: 'failed',
-      title: t('无法读取这个页面的图片'),
+      title: t('截图没有完成'),
       detail: describeFailure(error).message,
       suggestImages: false,
     });
-    renderGrid();
   } finally {
-    state.scanning = false;
     setBusy(false);
-    renderGrid();
   }
 }
+
+async function handleOpenGallery(): Promise<void> {
+  if (state.busy) return;
+  const tab = state.tab;
+  if (!tab?.id || !isCapturablePage(tab.url)) {
+    warnUnsupportedPage();
+    return;
+  }
+  setOp({
+    type: 'saving',
+    title: t('正在扫描页面图片…'),
+    detail: t('只读取当前页面，不会自动滚动网页。'),
+    progress: null,
+  });
+  setBusy(true);
+  try {
+    const result = await collectImagesFromTab(tab.id, tab.url, { scroll: false });
+    if (!result) throw new Error(t('无法读取页面图片，请刷新后重试。'));
+    if (result.images.length === 0) {
+      setOp({
+        type: 'warn',
+        title: t('没有找到可保存的图片'),
+        detail: t('页面临时媒体与跟踪像素已忽略，可以换一个图文页面再试。'),
+      });
+      return;
+    }
+    if (result.pageUrl) state.pageUrl = result.pageUrl;
+    if (result.pageTitle) state.pageTitle = result.pageTitle;
+    renderPageCard();
+    const opened = await messageContentTab<ActionResult>(tab.id, {
+      type: MSG_OPEN_GALLERY,
+      images: result.images,
+      pageUrl: result.pageUrl || state.pageUrl,
+      pageTitle: result.pageTitle || state.pageTitle,
+    });
+    if (opened && opened.ok === false) {
+      setOp({
+        type: 'failed',
+        title: t('没能打开挑图画廊'),
+        detail: opened.detail || opened.message || t('请刷新页面后重试。'),
+        suggestImages: false,
+      });
+      return;
+    }
+    setOp(null);
+    closePopup();
+  } catch (error) {
+    const message = describeFailure(error).message;
+    state.retry = () => handleOpenGallery();
+    setOp({
+      type: 'failed',
+      title: t('无法读取这个页面的图片'),
+      detail: message,
+      suggestImages: false,
+    });
+  } finally {
+    setBusy(false);
+  }
+}
+
+function toggleDragSave(): void {
+  state.dragSaveEnabled = !state.dragSaveEnabled;
+  els.dragSaveToggle.classList.toggle('on', state.dragSaveEnabled);
+  els.dragSaveToggle.setAttribute('aria-checked', String(state.dragSaveEnabled));
+  void chrome.storage.local
+    .set({ [DRAG_SAVE_ENABLED_KEY]: state.dragSaveEnabled })
+    .catch(() => undefined);
+}
+
+/* ------------------------------------------------------------------ */
+/* 文章保存任务                                                         */
+/* ------------------------------------------------------------------ */
 
 function newTaskId(): string {
   return `task-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -1593,36 +1449,6 @@ function handleSaveFinish(msg: SaveFinish): void {
   void refreshBridgeState();
 }
 
-async function handleSaveImages(): Promise<void> {
-  if (state.busy) return;
-  const selected = state.images.filter((img) => state.selected.has(img.url));
-  if (selected.length === 0) {
-    setOp({ type: 'warn', title: t('还没有选中素材'), detail: t('点一下图格右上角的圆形勾选，再保存。') });
-    return;
-  }
-  const tab = state.tab;
-  if (!tab?.id) return;
-
-  let images = selected.map((img) => ({ ...img, url: upgradeImageUrl(img.url) }));
-  let truncationNote: string | undefined;
-  if (images.length > MAX_PAGE_IMAGES) {
-    images = images.slice(0, MAX_PAGE_IMAGES);
-    truncationNote = tf('单次最多 {0} 张，超出的图片未发送。', MAX_PAGE_IMAGES);
-  }
-  const pageUrl = state.pageUrl || tab.url || '';
-  await dispatchSaveTask({
-    taskId: newTaskId(),
-    kind: 'images',
-    tabId: tab.id,
-    pageUrl,
-    pageTitle: state.pageTitle || tab.title || '',
-    label: tf('已保存 {0} 张图片', images.length),
-    options: captureOptionsFrom(els.folderSelect, els.tagsInput),
-    images,
-    truncationNote,
-  });
-}
-
 function siteSavedLabel(): string {
   const site = state.site;
   if (site?.siteId === 'xiaohongshu') return t('已保存小红书笔记');
@@ -1685,18 +1511,6 @@ async function detectPageVideo(): Promise<void> {
   renderSitePanel();
 }
 
-function handleToggleAll(): void {
-  const images = state.images.slice(0, MAX_SHOWN);
-  const hasAny = images.length > 0;
-  const allSelected = hasAny && images.every((img) => state.selected.has(img.url));
-  if (allSelected) {
-    for (const img of images) state.selected.delete(img.url);
-  } else {
-    for (const img of images) state.selected.add(img.url);
-  }
-  renderGrid();
-}
-
 function onGlobalKeydown(event: KeyboardEvent): void {
   if (event.key !== 'Enter') return;
   if (event.isComposing || event.keyCode === 229) return;
@@ -1716,15 +1530,8 @@ function onGlobalKeydown(event: KeyboardEvent): void {
     return;
   }
   if (state.conn !== 'ready') return;
-  if (state.tabView === 'article') {
-    event.preventDefault();
-    if (!els.saveArticleBtn.disabled) void handleSaveArticle();
-    return;
-  }
-  if (state.tabView === 'images' && !els.saveImagesBtn.disabled) {
-    event.preventDefault();
-    void handleSaveImages();
-  }
+  event.preventDefault();
+  if (!els.saveArticleBtn.disabled) void handleSaveArticle();
 }
 
 function bindEvents(): void {
@@ -1746,17 +1553,11 @@ function bindEvents(): void {
   });
   els.unpairBtn.addEventListener('click', () => void handleUnpair());
   els.recheckBtn.addEventListener('click', () => void recheck());
-  els.tabArticle.addEventListener('click', () => {
-    state.tabPicked = true;
-    void switchTab('article');
-  });
-  els.tabImages.addEventListener('click', () => {
-    state.tabPicked = true;
-    void switchTab('images');
-  });
-  els.scanMoreBtn.addEventListener('click', () => void scanImages({ scroll: true }));
-  els.toggleAllBtn.addEventListener('click', handleToggleAll);
-  els.saveImagesBtn.addEventListener('click', () => void handleSaveImages());
+  els.shotRegion.addEventListener('click', () => void handleScreenshot('region'));
+  els.shotViewport.addEventListener('click', () => void handleScreenshot('viewport'));
+  els.shotFullpage.addEventListener('click', () => void handleScreenshot('fullpage'));
+  els.openGallery.addEventListener('click', () => void handleOpenGallery());
+  els.dragSaveToggle.addEventListener('click', toggleDragSave);
   els.saveArticleBtn.addEventListener('click', () => {
     if (state.conn === 'unpaired') void handlePairRequest();
     else void handleSaveArticle();
@@ -1776,6 +1577,8 @@ function bindEvents(): void {
 async function init(): Promise<void> {
   applyStaticI18n();
   bindEvents();
+  const pluginVersion = manifestVersion();
+  if (pluginVersion) els.versionLabel.textContent = `v${pluginVersion}`;
   chrome.runtime.onMessage.addListener((msg: unknown) => {
     if (typeof msg !== 'object' || msg === null) return false;
     const type = (msg as { type?: string }).type;
@@ -1786,13 +1589,15 @@ async function init(): Promise<void> {
   state.tab = await getActiveTab();
   state.pageUrl = state.tab?.url ?? '';
   state.pageTitle = state.tab?.title ?? '';
-  const sessionSettings = await chrome.storage.local.get(VIDEO_AUTO_SESSION_KEY).catch(() => ({}));
-  els.videoSessionEnabled.checked = (sessionSettings as Record<string, unknown>)[VIDEO_AUTO_SESSION_KEY] !== false;
+  const storedSettings = await chrome.storage.local
+    .get([VIDEO_AUTO_SESSION_KEY, DRAG_SAVE_ENABLED_KEY])
+    .catch(() => ({}));
+  const settingsRecord = storedSettings as Record<string, unknown>;
+  els.videoSessionEnabled.checked = settingsRecord[VIDEO_AUTO_SESSION_KEY] !== false;
+  state.dragSaveEnabled = dragSaveEnabledFrom(settingsRecord[DRAG_SAVE_ENABLED_KEY]);
 
-  // 默认落在「剪藏文章」，绝不自动扫图、绝不滚动用户正在阅读的网页。
-  state.tabView = 'article';
   renderPageCard();
-  renderTabs();
+  renderLayout();
   renderAll();
 
   // 配对入口优先：即使当前是浏览器内置页，也先探测桌面端并把配对框露出来。
@@ -1806,11 +1611,7 @@ async function init(): Promise<void> {
     renderAll();
     return;
   }
-
-  // Unsplash 照片/图集：用户没手动切页签时自动切到「页面图片」，触发一次不滚动扫描。
-  if (state.site?.preferredTab === 'images' && !state.tabPicked) {
-    await switchTab('images');
-  }
+  renderAll();
 }
 
 void init();

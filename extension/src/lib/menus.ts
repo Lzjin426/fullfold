@@ -22,7 +22,7 @@ export interface MenuSpec {
 /** 菜单项集合；顺序即右键菜单里的展示顺序。 */
 export function menuSpecs(_videoCapture: boolean): MenuSpec[] {
   return [
-    { id: MENU_SAVE_IMAGE, title: t('存入 Fullfold（保存图片）'), contexts: ['image'] },
+    { id: MENU_SAVE_IMAGE, title: t('保存原图到 Fullfold'), contexts: ['image'] },
     { id: MENU_SAVE_ARTICLE, title: t('存入 Fullfold（剪藏网页）'), contexts: ['page', 'video'] },
   ];
 }

@@ -11,6 +11,7 @@ import { t, tf } from './i18n';
  */
 import type { ExtractedArticle } from './article';
 import { MAX_ARTICLE_VIDEOS, videoTag, type ExtractedVideo } from './inlineVideo';
+import { X_MEDIA_HOSTS, upgradeXImageUrl } from './imageResolve';
 
 /** 同作者长串一次最多收多少条（含主帖）。 */
 export const X_MAX_THREAD = 30;
@@ -27,7 +28,6 @@ const X_HOSTS = new Set([
   'www.twitter.com',
   'mobile.twitter.com',
 ]);
-const X_MEDIA_HOSTS = new Set(['pbs.twimg.com', 'video.twimg.com']);
 // 视频缩略图（*_video_thumb）不算正文配图：视频内容一律留空，不生成占位图。
 const X_IMAGE_PATH_RE = /^\/(?:media|card_img)\//;
 /**
@@ -247,19 +247,8 @@ function absolutize(raw: string | null | undefined, base: string): string | null
   }
 }
 
-/** X 配图统一升级成原图（`name=orig`），下载层本来就会尊重已有的 orig 参数。 */
-export function upgradeXImageUrl(raw: string): string {
-  try {
-    const url = new URL(raw);
-    const upgradable = url.pathname.startsWith('/media/') || url.pathname.startsWith('/card_img/');
-    if (!X_MEDIA_HOSTS.has(url.hostname) || !upgradable) return raw;
-    if (url.searchParams.get('name') === 'orig') return raw;
-    url.searchParams.set('name', 'orig');
-    return url.href;
-  } catch {
-    return raw;
-  }
-}
+/** X 配图统一升级成原图（`name=orig`）；实现位于 `imageResolve` 供多上下文共用。 */
+export { upgradeXImageUrl };
 
 /** 只认推文正文里的媒体图：滤掉头像、纯表情与站点图标。 */
 function isTweetMediaImage(img: Element): boolean {

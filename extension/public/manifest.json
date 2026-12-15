@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "__MSG_appName__",
-  "version": "0.2.7",
+  "version": "0.2.8",
   "description": "__MSG_appDesc__",
   "icons": {
     "16": "icons/16.png",
@@ -17,7 +17,8 @@
     "cookies",
     "declarativeNetRequest",
     "alarms",
-    "notifications"
+    "notifications",
+    "clipboardWrite"
   ],
   "host_permissions": [
     "http://127.0.0.1/*",
@@ -47,5 +48,31 @@
       "description": "__MSG_cmdSaveArticle__"
     }
   },
-  "default_locale": "zh_CN"
+  "default_locale": "zh_CN",
+  "content_scripts": [
+    {
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "icons/16.png",
+        "icons/32.png",
+        "icons/48.png",
+        "icons/128.png"
+      ],
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ]
+    }
+  ]
 }
