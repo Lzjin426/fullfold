@@ -328,6 +328,7 @@ impl AppView {
             settings_language_open: false,
             shortcut_query: String::new(),
             shortcut_search,
+            settings_ime_esc_consumed: std::rc::Rc::new(std::cell::Cell::new(false)),
             bounds_saved: saved_window_bounds(window),
             bounds_pending: None,
             bounds_debounce_active: false,

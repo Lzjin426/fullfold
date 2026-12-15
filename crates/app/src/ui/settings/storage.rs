@@ -81,8 +81,8 @@ impl AppView {
                         this.set_hover_target("set:store:switch", if *h { 1. } else { 0. });
                         cx.notify();
                     }))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.close_settings();
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.close_settings(window, cx);
                         this.open_welcome(true);
                         cx.notify();
                     })),

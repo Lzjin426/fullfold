@@ -68,7 +68,6 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("查看 Quiet 正文快照", "View Quiet text snapshot"),
     ("查看版本", "View versions"),
     ("查看详情", "View details"),
-    ("查看（?）", "View (?)"),
     ("标注", "Highlighted"),
     ("标签", "Tags"),
     ("标签「#{name}」已存在", "Tag “#{name}” already exists"),

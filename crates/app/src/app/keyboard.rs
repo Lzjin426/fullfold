@@ -66,10 +66,12 @@ impl AppView {
         // 0. 设置弹窗（含 ⌘, 切换关闭）；语言下拉展开或快捷键搜索非空时 Esc 逐层收起。
         if self.window_controls.settings_tab.is_some() {
             if key == "escape" {
-                self.handle_settings_escape(window, cx);
+                let ime_consumed = self.window_controls.settings_ime_esc_consumed.replace(false);
+                if !ev.is_held {
+                    self.handle_settings_escape(ime_consumed, window, cx);
+                }
             } else if key == "," && cmd {
-                self.close_settings();
-                self.grid_focus.focus(window, cx);
+                self.close_settings(window, cx);
                 cx.notify();
             }
             return;

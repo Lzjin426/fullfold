@@ -127,7 +127,7 @@ impl AppView {
         let query = self.window_controls.shortcut_query.clone();
         let has_query = !query.trim().is_empty();
 
-        // 1. 顶部栏：左侧当前空间提示，右侧实时过滤输入框（Wide 236px / 高 30px / 圆角 7.5px）
+        // 1. 顶部栏：左侧当前空间提示，右侧实时过滤输入框（Wide 236px / 高 28px / 圆角 7px）
         let space_hint = match self.space {
             AppSpace::Clips => crate::i18n::t("当前在「剪藏」空间"),
             AppSpace::Gallery => crate::i18n::t("当前在「图像」空间"),

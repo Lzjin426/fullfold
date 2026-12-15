@@ -266,11 +266,7 @@ impl AppView {
         self.window_controls
             .shortcut_search
             .update(cx, |state, cx| state.set_value("", window, cx));
-        self.open_settings(tab, cx);
-        if self.window_controls.settings_tab == Some(SettingsTab::Shortcuts) {
-            let handle = self.window_controls.shortcut_search.read(cx).focus_handle(cx);
-            handle.focus(window, cx);
-        }
+        self.switch_settings_tab(tab, window, cx);
     }
 }
 

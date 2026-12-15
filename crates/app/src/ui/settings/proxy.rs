@@ -28,10 +28,17 @@ impl AppView {
             .expect(crate::i18n::t("刚创建过的输入框必然存在"))
     }
 
-    fn apply_proxy_mode(&mut self, mode: ProxyMode, cx: &mut Context<Self>) {
+    fn apply_proxy_mode(
+        &mut self,
+        mode: ProxyMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.settings.proxy_mode = mode.as_setting().to_string();
         if mode != ProxyMode::Manual {
             self.settings.proxy_url.clear();
+            // 代理输入框从渲染树卸载时归还主列表焦点，避免弹窗内 Esc / ⌘, 失灵。
+            self.grid_focus.focus(window, cx);
         }
         self.presentation.settings_proxy_slide.set(
             proxy_mode_phase(mode),
@@ -84,8 +91,8 @@ impl AppView {
                         this.set_hover_target(key, if *h { 1. } else { 0. });
                         cx.notify();
                     }))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.apply_proxy_mode(value, cx);
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.apply_proxy_mode(value, window, cx);
                     })),
             );
         }

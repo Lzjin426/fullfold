@@ -215,7 +215,7 @@ pub(super) enum SettingsButtonKind {
     Ghost,
 }
 
-/// 设置页按钮外壳：高 30 / 左右 12 / 7.5px 圆角。
+/// 设置页按钮外壳：高 28 / 左右 10 / 7px 圆角。
 /// 次按钮白底/暗灰底轻描边，主按钮纯墨黑（暗色纯白），悬停仅微调描边与文字。
 pub(super) fn button_shell(
     s: &SettingsStyle,
@@ -357,7 +357,7 @@ pub(super) fn select_popover(
         .into_any_element()
 }
 
-/// 中性分段槽：浅灰槽底 + 2.5px 内边距 + 8px 圆角（内部 25px 滑块 → 总高 30px）。
+/// 中性分段槽：浅灰槽底 + 2px 内边距 + 7.5px 圆角（内部 24px 滑块 → 总高 28px）。
 pub(super) fn neutral_seg(s: &SettingsStyle) -> Div {
     h_flex()
         .relative()
@@ -370,7 +370,7 @@ pub(super) fn neutral_seg(s: &SettingsStyle) -> Div {
         .bg(s.seg_bg)
 }
 
-/// 中性分段选项：高 25px / 圆角 5.5px / 字号 12.5px；选中为白底微投影滑块。
+/// 中性分段选项：高 24px / 圆角 5.5px / 字号 12.5px；选中为白底微投影滑块。
 pub(super) fn neutral_seg_option(
     s: &SettingsStyle,
     key: impl Into<String>,

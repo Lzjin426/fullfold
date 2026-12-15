@@ -187,7 +187,10 @@ mod tests {
         ControlWidth, CONTROL_FONT_SIZE, CONTROL_H, CONTROL_RADIUS, ROW_MIN_H, SECTION_GAP,
         SEG_PAD, SEG_RADIUS, SEG_THUMB_H, SEG_THUMB_RADIUS,
     };
-    use super::shell::{settings_esc_action, SettingsEscAction};
+    use super::shell::{
+        clear_settings_close_state, settings_esc_action, settings_tab_focus_action,
+        SettingsEscAction, SettingsTabFocusAction,
+    };
     use super::{
         proxy_mode_phase, reader_font_phase, settings_seg_phases, SettingsTab, SETTINGS_TABS,
     };
@@ -226,25 +229,64 @@ mod tests {
     #[test]
     fn settings_escape_layers_dropdown_and_shortcut_search_before_dialog() {
         assert_eq!(
-            settings_esc_action(true, false, false),
+            settings_esc_action(true, true, true, true),
+            SettingsEscAction::IgnoreIme
+        );
+        assert_eq!(
+            settings_esc_action(true, false, true, false),
+            SettingsEscAction::IgnoreIme
+        );
+        assert_eq!(
+            settings_esc_action(false, true, false, false),
             SettingsEscAction::CloseLanguageDropdown
         );
         assert_eq!(
-            settings_esc_action(true, true, true),
+            settings_esc_action(false, true, true, true),
             SettingsEscAction::CloseLanguageDropdown
         );
         assert_eq!(
-            settings_esc_action(false, true, true),
+            settings_esc_action(false, false, true, true),
             SettingsEscAction::ClearShortcutQuery
         );
         assert_eq!(
-            settings_esc_action(false, true, false),
+            settings_esc_action(false, false, true, false),
             SettingsEscAction::CloseSettings
         );
         assert_eq!(
-            settings_esc_action(false, false, true),
+            settings_esc_action(false, false, false, true),
             SettingsEscAction::CloseSettings
         );
+    }
+
+    #[test]
+    fn settings_tab_switch_restores_focus_when_leaving_input_tabs() {
+        assert_eq!(
+            settings_tab_focus_action(Some(SettingsTab::General), SettingsTab::Shortcuts),
+            SettingsTabFocusAction::FocusShortcutSearch
+        );
+        assert_eq!(
+            settings_tab_focus_action(Some(SettingsTab::Shortcuts), SettingsTab::General),
+            SettingsTabFocusAction::RestoreGridFocus
+        );
+        assert_eq!(
+            settings_tab_focus_action(Some(SettingsTab::Advanced), SettingsTab::About),
+            SettingsTabFocusAction::RestoreGridFocus
+        );
+        assert_eq!(
+            settings_tab_focus_action(Some(SettingsTab::General), SettingsTab::Reader),
+            SettingsTabFocusAction::KeepCurrent
+        );
+    }
+
+    #[test]
+    fn close_settings_state_clears_tab_dropdown_and_shortcut_query() {
+        let mut tab = Some(SettingsTab::Shortcuts);
+        let mut lang_open = true;
+        let mut query = String::from("archive");
+        clear_settings_close_state(&mut tab, &mut lang_open, &mut query);
+        assert_eq!(tab, None);
+        assert!(!lang_open);
+        assert!(query.is_empty());
     }
 
     #[test]

@@ -369,11 +369,11 @@ pub(super) fn apply_command(
             // 打开或关闭设置页签（`seq=<n>;settings=general|reader|advanced|close`）。
             "settings" => {
                 if matches!(value.to_ascii_lowercase().as_str(), "close" | "0" | "false") {
-                    app.close_settings();
+                    app.close_settings(window, cx);
                     cx.notify();
                     acted = true;
                 } else if let Some(tab) = settings_tab(value) {
-                    app.open_settings(tab, cx);
+                    app.switch_settings_tab(tab, window, cx);
                     acted = true;
                 }
             }

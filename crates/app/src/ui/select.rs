@@ -57,6 +57,7 @@ pub(crate) fn select_menu_overlay(s: &SettingsStyle, panel: impl IntoElement) ->
         .top(px(CONTROL_H + 4.))
         .right(px(0.))
         .min_w_full()
+        .rounded(px(9.5))
         .occlude()
         .shadow(s.popover_shadow.clone())
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -75,6 +76,7 @@ pub(crate) fn select_menu_row(
     let h = hover.clamp(0., 1.);
     h_flex()
         .id(key.to_string())
+        .flex_shrink_0()
         .h(px(CONTROL_H))
         .px(px(8.))
         .gap(px(8.))

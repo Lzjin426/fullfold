@@ -1,29 +1,68 @@
 //! Settings shell.
 
+use gpui_kit::component::input::Escape;
+
 use super::*;
 use crate::palette::{alpha_mul, mix};
 
-/// 设置弹窗的 Esc 分层：语言下拉展开时先收起下拉；快捷键页有搜索词时先清搜索词；
-/// 其余情况直接关闭设置弹窗。
+/// 设置弹窗的 Esc 分层：IME 组字中优先放过输入法；语言下拉展开时先收起下拉；
+/// 快捷键页有搜索词时先清搜索词；其余情况直接关闭设置弹窗。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SettingsEscAction {
+    IgnoreIme,
     CloseLanguageDropdown,
     ClearShortcutQuery,
     CloseSettings,
 }
 
 pub(crate) fn settings_esc_action(
+    ime_composing: bool,
     language_dropdown_open: bool,
     in_shortcuts_tab: bool,
     shortcut_query_non_empty: bool,
 ) -> SettingsEscAction {
-    if language_dropdown_open {
+    if ime_composing {
+        SettingsEscAction::IgnoreIme
+    } else if language_dropdown_open {
         SettingsEscAction::CloseLanguageDropdown
     } else if in_shortcuts_tab && shortcut_query_non_empty {
         SettingsEscAction::ClearShortcutQuery
     } else {
         SettingsEscAction::CloseSettings
     }
+}
+
+/// 切换设置页签时的焦点衔接：切入快捷键页聚焦搜索框；离开带输入框的页签（快捷键 / 高级）
+/// 时立刻交还 `grid_focus`，防止卸载输入框后焦点悬空导致 Esc / ⌘, 失灵。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SettingsTabFocusAction {
+    FocusShortcutSearch,
+    RestoreGridFocus,
+    KeepCurrent,
+}
+
+pub(crate) fn settings_tab_focus_action(
+    prev: Option<SettingsTab>,
+    next: SettingsTab,
+) -> SettingsTabFocusAction {
+    if next == SettingsTab::Shortcuts {
+        SettingsTabFocusAction::FocusShortcutSearch
+    } else if matches!(prev, Some(SettingsTab::Shortcuts | SettingsTab::Advanced)) {
+        SettingsTabFocusAction::RestoreGridFocus
+    } else {
+        SettingsTabFocusAction::KeepCurrent
+    }
+}
+
+/// 关闭设置时的纯状态复位（与 `InputState` 清空及 `grid_focus` 归还共同构成唯一关闭路径）。
+pub(crate) fn clear_settings_close_state(
+    settings_tab: &mut Option<SettingsTab>,
+    language_open: &mut bool,
+    shortcut_query: &mut String,
+) {
+    *settings_tab = None;
+    *language_open = false;
+    shortcut_query.clear();
 }
 
 impl AppView {
@@ -96,16 +135,68 @@ impl AppView {
         }
     }
 
-    pub fn close_settings(&mut self) {
+    /// 设置弹窗内切换页签，并同步衔接输入框与主列表焦点。
+    pub(crate) fn switch_settings_tab(
+        &mut self,
+        tab: SettingsTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let prev = self.window_controls.settings_tab;
+        self.open_settings(tab, cx);
+        if self.window_controls.settings_tab != Some(tab) {
+            return;
+        }
+        match settings_tab_focus_action(prev, tab) {
+            SettingsTabFocusAction::FocusShortcutSearch => {
+                let handle = self
+                    .window_controls
+                    .shortcut_search
+                    .read(cx)
+                    .focus_handle(cx);
+                handle.focus(window, cx);
+            }
+            SettingsTabFocusAction::RestoreGridFocus => {
+                self.grid_focus.focus(window, cx);
+            }
+            SettingsTabFocusAction::KeepCurrent => {}
+        }
+    }
+
+    /// 唯一关闭设置入口：同步清空快捷键搜索框 `InputState` 与镜像词，并归还 `grid_focus`。
+    pub fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // 关闭设置绝不能刷新配对码：用户常常只是回来拿一次码/看一眼状态，
         // 一开一关就让浏览器里还没填的码失效，是过去配对反复失败的主因。
-        self.window_controls.settings_tab = None;
-        self.window_controls.settings_language_open = false;
-        self.window_controls.shortcut_query.clear();
+        clear_settings_close_state(
+            &mut self.window_controls.settings_tab,
+            &mut self.window_controls.settings_language_open,
+            &mut self.window_controls.shortcut_query,
+        );
+        self.window_controls.settings_ime_esc_consumed.set(false);
+        self.window_controls
+            .shortcut_search
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        // 统一归还主列表焦点，避免关闭后主界面快捷键失灵直到鼠标再点窗口。
+        self.grid_focus.focus(window, cx);
+    }
+
+    /// 设置内任一输入框是否正在 IME 组字。
+    fn settings_input_composing(&self, cx: &App) -> bool {
+        self.window_controls.shortcut_search.read(cx).is_composing()
+            || self
+                .proxy_input
+                .as_ref()
+                .is_some_and(|input| input.read(cx).is_composing())
     }
 
     /// 设置弹窗内统一处理 Esc：供弹窗焦点链（如快捷键搜索框）与根 `handle_key` 共用。
-    pub(crate) fn handle_settings_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn handle_settings_escape(
+        &mut self,
+        ime_consumed: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let composing = ime_consumed || self.settings_input_composing(cx);
         let in_shortcuts = self.window_controls.settings_tab == Some(SettingsTab::Shortcuts);
         let typed = self
             .window_controls
@@ -114,10 +205,12 @@ impl AppView {
             .value()
             .to_string();
         match settings_esc_action(
+            composing,
             self.window_controls.settings_language_open,
             in_shortcuts,
             !typed.trim().is_empty(),
         ) {
+            SettingsEscAction::IgnoreIme => return,
             SettingsEscAction::CloseLanguageDropdown => {
                 self.window_controls.settings_language_open = false;
             }
@@ -128,12 +221,7 @@ impl AppView {
                     .update(cx, |state, cx| state.set_value("", window, cx));
             }
             SettingsEscAction::CloseSettings => {
-                self.close_settings();
-                self.window_controls
-                    .shortcut_search
-                    .update(cx, |state, cx| state.set_value("", window, cx));
-                // 从设置内输入框关闭后把焦点交还主列表，单键快捷键立刻恢复可用。
-                self.grid_focus.focus(window, cx);
+                self.close_settings(window, cx);
             }
         }
         #[cfg(feature = "devtools")]
@@ -236,8 +324,8 @@ impl AppView {
             this.set_hover_target(key, if *h { 1. } else { 0. });
             cx.notify();
         }))
-        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-            this.open_settings(tab, cx);
+        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+            this.switch_settings_tab(tab, window, cx);
         }))
     }
 
@@ -379,8 +467,8 @@ impl AppView {
                                 this.set_hover_target("set:close", if *h { 1. } else { 0. });
                                 cx.notify();
                             }))
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.close_settings();
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.close_settings(window, cx);
                                 cx.notify();
                             })),
                     ),
@@ -410,7 +498,22 @@ impl AppView {
             .child(nav_col)
             .child(right_pane);
 
+        let shortcut_input = self.window_controls.shortcut_search.clone();
+        let proxy_input = self.proxy_input.clone();
+        let ime_esc_consumed = self.window_controls.settings_ime_esc_consumed.clone();
         let mut overlay = crate::ui::shared::modal_shell::frame()
+            // GPUI 先派发 Escape action，再派发 key_down：输入框组字态下的 Esc
+            // 会先被 InputState unmark，到 key_down 时 is_composing 已变 false，
+            // 因此在 action capture 阶段提前记下，避免误清搜索词或误关设置。
+            .capture_action::<Escape>(move |_, _, cx| {
+                let composing = shortcut_input.read(cx).is_composing()
+                    || proxy_input
+                        .as_ref()
+                        .is_some_and(|input| input.read(cx).is_composing());
+                if composing {
+                    ime_esc_consumed.set(true);
+                }
+            })
             // 设置内搜索框或代理输入框拿到焦点时，Esc / ⌘, 沿焦点链先到这一层：
             // 吞掉事件避免与根 handle_key 双重触发，并复用同一套关闭逻辑。
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
@@ -418,11 +521,13 @@ impl AppView {
                 let cmd = ev.keystroke.modifiers.control || ev.keystroke.modifiers.platform;
                 if key == "escape" {
                     cx.stop_propagation();
-                    this.handle_settings_escape(window, cx);
+                    let ime_consumed = this.window_controls.settings_ime_esc_consumed.replace(false);
+                    if !ev.is_held {
+                        this.handle_settings_escape(ime_consumed, window, cx);
+                    }
                 } else if key == "," && cmd {
                     cx.stop_propagation();
-                    this.close_settings();
-                    this.grid_focus.focus(window, cx);
+                    this.close_settings(window, cx);
                     cx.notify();
                 }
             }))
@@ -430,13 +535,13 @@ impl AppView {
             .on_mouse_move(|_, _, cx| cx.stop_propagation())
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                cx.listener(|this, _: &MouseDownEvent, window, cx| {
                     cx.stop_propagation();
                     // 语言下拉展开时，点弹窗外侧先只收起下拉，不误关整个设置弹窗。
                     if this.window_controls.settings_language_open {
                         this.window_controls.settings_language_open = false;
                     } else {
-                        this.close_settings();
+                        this.close_settings(window, cx);
                     }
                     cx.notify();
                 }),

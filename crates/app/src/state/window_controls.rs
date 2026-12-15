@@ -11,6 +11,9 @@ pub(crate) struct WindowControlsState {
     pub(crate) shortcut_query: String,
     /// 设置 → 快捷键：搜索输入框。
     pub(crate) shortcut_search: Entity<InputState>,
+    /// 设置内输入框处于 IME 组字态时，Action capture 阶段记下本次 Esc 属于输入法，
+    /// 供后续 key_down 消费并放过，避免拼音选词按 Esc 误清搜索词或关闭设置。
+    pub(crate) settings_ime_esc_consumed: std::rc::Rc<std::cell::Cell<bool>>,
     /// 上次落盘的窗口矩形；`bounds_pending` 是最近一次观察到、等待 2s 防抖写盘的矩形。
     /// 只记录「窗口态 + 可见」的窗口：最小化（Windows 会报 -32000）与最大化/全屏不覆盖。
     pub(crate) bounds_saved: Option<window_state::SavedBounds>,
