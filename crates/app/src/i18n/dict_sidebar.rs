@@ -44,7 +44,7 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("界面语言", "Language"),
     ("白", "White"),
     ("目录不可用", "Folder unavailable"),
-    ("目标仓库", "Target vault"),
+    ("目标仓库", "Vault"),
     ("目标位置", "Destination"),
     ("目标笔记已存在", "Target note already exists"),
     ("直连", "Direct"),

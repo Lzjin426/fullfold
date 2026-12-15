@@ -3,6 +3,25 @@
 use crate::ui::quiet_modal::{
     dialog_key_input_focused, esc_action_full, should_swallow_key, EscAction, ExportTarget,
 };
+use super::fields::{FORM_KEY_FONT, FORM_KEY_W};
+use crate::i18n::{translate_for, Lang};
+use crate::ui::menu::est_text_width;
+
+#[::core::prelude::v1::test]
+fn export_form_row_labels_fit_key_column_in_both_languages() {
+    for key in ["目标仓库", "存放目录"] {
+        for lang in [Lang::ZhCn, Lang::En] {
+            let label = translate_for(lang, key);
+            let width = est_text_width(label, FORM_KEY_FONT);
+            assert!(
+                width <= FORM_KEY_W,
+                "export form label {label:?} ({lang:?}) estimated width {width:.1}px exceeds key column {FORM_KEY_W}px"
+            );
+        }
+    }
+    assert_eq!(translate_for(Lang::En, "目标仓库"), "Vault");
+    assert_eq!(translate_for(Lang::En, "存放目录"), "Folder");
+}
 
 #[::core::prelude::v1::test]
 fn new_folder_inputs_count_as_focused_in_both_modes() {

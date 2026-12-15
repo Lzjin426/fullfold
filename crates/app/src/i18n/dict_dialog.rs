@@ -37,7 +37,7 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("字体全部加载失败：界面文字会退化为方框", "All fonts failed to load; UI text will fall back to boxes"),
     ("字号", "Font size"),
     ("存储与数据", "Storage & data"),
-    ("存放目录", "Destination folder"),
+    ("存放目录", "Folder"),
     ("安装", "Install"),
     ("安装与管理", "Install & manage"),
     ("安装包文件名不是单一文件名：{name}", "Package filename is not a single file name: {name}"),

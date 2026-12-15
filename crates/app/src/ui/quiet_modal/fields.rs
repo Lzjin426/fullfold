@@ -9,6 +9,7 @@ use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::scroll::{Scrollable, ScrollableElement};
 
 pub(super) const FORM_KEY_W: f32 = 74.0;
+pub(super) const FORM_KEY_FONT: f32 = 12.5;
 pub(super) const TRIGGER_H: f32 = 36.0;
 
 /// Blueprint icon brand helper (Quiet hippo line-art / Simple Icons Obsidian).
@@ -92,7 +93,7 @@ pub(super) fn batch_bar(s: &ExportStyle) -> Div {
         .bg(s.surface)
 }
 
-/// Horizontal form row: 74px fixed key column + control.
+/// Horizontal form row: 74px fixed key column (ellipsis fallback) + control.
 pub(super) fn form_row(s: &ExportStyle, label: &str, control: impl IntoElement) -> Div {
     h_flex()
         .relative()
@@ -104,8 +105,10 @@ pub(super) fn form_row(s: &ExportStyle, label: &str, control: impl IntoElement) 
             div()
                 .flex_shrink_0()
                 .w(px(FORM_KEY_W))
+                .overflow_hidden()
                 .whitespace_nowrap()
-                .text_size(px(12.5))
+                .text_ellipsis()
+                .text_size(px(FORM_KEY_FONT))
                 .text_color(s.text2)
                 .child(label.to_string()),
         )
@@ -145,7 +148,10 @@ pub(super) fn trigger_shell(
         } else {
             s.surface
         })
-        .when(enabled, |d| d.cursor_pointer())
+        .when(enabled, |d| {
+            d.cursor_pointer()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        })
 }
 
 pub(super) fn trigger_main(
@@ -215,6 +221,7 @@ pub(super) fn popover_shell(s: &ExportStyle) -> Div {
         .bg(s.modal_bg)
         .shadow(s.popover_shadow.clone())
         .occlude()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
 }
 
 pub(super) fn popover_list() -> Scrollable<Div> {

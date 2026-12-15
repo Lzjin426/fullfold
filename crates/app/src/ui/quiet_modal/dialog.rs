@@ -221,7 +221,7 @@ impl AppView {
             .pt(px(16.))
             .pb(px(8.));
 
-        let show_error = if target == ExportTarget::Obsidian || has_cli {
+        let show_error = if target == ExportTarget::Quiet && has_cli {
             error
         } else {
             None
@@ -519,7 +519,15 @@ impl AppView {
             .rounded(px(14.))
             .bg(s.modal_bg)
             .shadow(s.dialog_shadow.clone())
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    if this.close_export_popovers() {
+                        cx.notify();
+                    }
+                }),
+            )
             .on_mouse_move(|_, _, cx| cx.stop_propagation())
             .on_scroll(|_, _, cx| cx.stop_propagation())
             // 捕获阶段：输入框会吞掉 Esc/Enter，这里先于输入框拿到按键。

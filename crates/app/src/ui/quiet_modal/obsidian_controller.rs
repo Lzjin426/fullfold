@@ -366,8 +366,8 @@ impl AppView {
             Err(e) => {
                 if let Some(q) = &mut self.quiet_integration.quiet_dialog {
                     q.exporting = false;
-                    q.obsidian.error = Some(e.clone());
-                    q.error = Some(e);
+                    q.obsidian.error = Some(e);
+                    q.error = None;
                 } else {
                     self.notify_important(
                         "obsidian-export",
@@ -405,6 +405,7 @@ impl AppView {
             q.new_folder_input = None;
             q.creating_folder = false;
             q.error = None;
+            q.obsidian.error = None;
             match target {
                 ExportTarget::Quiet => {
                     if q.cli_bin.is_none() {
@@ -441,6 +442,49 @@ impl AppView {
             self.bg.send(Job::ObsidianLoadFolders { vault_root });
         }
         cx.notify();
+    }
+
+    /// 点击浮层外侧空白区域时收起当前展开的仓库 / 目录浮层（与设置页语言下拉一致）。
+    pub(super) fn close_export_popovers(&mut self) -> bool {
+        let Some(q) = &mut self.quiet_integration.quiet_dialog else {
+            return false;
+        };
+        if q.exporting {
+            return false;
+        }
+        let mut changed = false;
+        if q.lib_menu_open {
+            q.lib_menu_open = false;
+            changed = true;
+        }
+        if q.folder_picker_open {
+            q.folder_picker_open = false;
+            changed = true;
+        }
+        if q.new_folder_input.is_some() {
+            q.new_folder_input = None;
+            q.creating_folder = false;
+            changed = true;
+        }
+        if q.obsidian.vault_menu_open {
+            q.obsidian.vault_menu_open = false;
+            changed = true;
+        }
+        if q.obsidian.folder_picker_open {
+            q.obsidian.folder_picker_open = false;
+            changed = true;
+        }
+        if q.obsidian.new_folder_input.is_some() {
+            q.obsidian.new_folder_input = None;
+            q.obsidian.creating_folder = false;
+            q.obsidian.pending_new_folder_name = None;
+            changed = true;
+        }
+        if changed {
+            q.search_focused = false;
+            q.obsidian.search_focused = false;
+        }
+        changed
     }
 
     /// 统一提交入口：按当前目标路由到 Quiet 或 Obsidian。
