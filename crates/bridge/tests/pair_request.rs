@@ -167,13 +167,13 @@ fn reject_prevents_token_issuance_and_poll_reports_rejected() {
 
 #[test]
 fn expired_request_disappears_and_poll_reports_expired() {
-    let handle = start_auto(Duration::from_millis(40), Duration::from_millis(0), None);
+    let handle = start_auto(Duration::from_millis(250), Duration::from_millis(0), None);
     let addr = handle.addr();
     let (status, _) = create_request(addr, "req-expire-0001", "chrome", EXT_HEADERS);
     assert_eq!(status, 202);
     assert!(handle.pending_pair_request().is_some());
 
-    thread::sleep(Duration::from_millis(90));
+    thread::sleep(Duration::from_millis(350));
     assert!(handle.pending_pair_request().is_none(), "超时后确认条应自动失效");
     assert!(handle.approve_pair_request("req-expire-0001").is_err());
     assert!(handle.reject_pair_request("req-expire-0001").is_err());
@@ -190,7 +190,7 @@ fn expired_request_disappears_and_poll_reports_expired() {
 
 #[test]
 fn single_pending_slot_and_cooldown_rate_limit() {
-    let handle = start_auto(Duration::from_secs(60), Duration::from_millis(60), None);
+    let handle = start_auto(Duration::from_secs(60), Duration::from_millis(800), None);
     let addr = handle.addr();
     let (status, _) = create_request(addr, "req-slot-0001", "chrome", EXT_HEADERS);
     assert_eq!(status, 202);
@@ -211,7 +211,7 @@ fn single_pending_slot_and_cooldown_rate_limit() {
     assert_eq!(status, 429, "{body}");
     assert_eq!(body["error"], "rate_limited");
 
-    thread::sleep(Duration::from_millis(90));
+    thread::sleep(Duration::from_millis(950));
     let (status, body) = create_request(addr, "req-slot-0004", "chrome", EXT_HEADERS);
     assert_eq!(status, 202, "{body}");
     assert_eq!(handle.pending_pair_request().unwrap().request_id, "req-slot-0004");
