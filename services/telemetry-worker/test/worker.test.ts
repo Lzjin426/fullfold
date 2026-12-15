@@ -102,6 +102,10 @@ class FakeCache implements CacheLike {
     this.puts += 1;
     this.entries.set(this.key(request), response.clone());
   }
+
+  async delete(request: Request | string): Promise<boolean> {
+    return this.entries.delete(this.key(request));
+  }
 }
 
 class FakeCtx implements ExecutionContext {
@@ -169,6 +173,22 @@ async function postTelemetry(
     body: typeof payload === "string" ? payload : JSON.stringify(payload),
   });
   const response = await handleRequest(request, env, ctx, runtime);
+  await ctx.flush();
+  return response;
+}
+
+async function getLatest(
+  env: Env,
+  runtime: Runtime,
+  init: RequestInit = {},
+): Promise<Response> {
+  const ctx = new FakeCtx();
+  const response = await handleRequest(
+    new Request("https://api.fullfold.xyz/v1/latest.json", init),
+    env,
+    ctx,
+    runtime,
+  );
   await ctx.flush();
   return response;
 }
@@ -651,6 +671,92 @@ test("stats endpoint reports DAU/WAU/MAU, retention, distributions and update ch
   for (const id of [idA, idB, idC]) {
     assert.ok(!serialized.includes(id), "统计接口绝不能返回 install_id");
   }
+});
+
+test("latest relay returns fresh D1 cache without calling GitHub", async () => {
+  const db = new FakeD1();
+  const payload = JSON.stringify({ tag_name: "v0.2.0", html_url: "h", body: "b", published_at: "p", assets: [] });
+  const fetchedAt = new Date(TODAY.getTime() - 60_000).toISOString();
+  db.raw.prepare("INSERT INTO latest_release_cache (id, payload_json, fetched_at) VALUES (1, ?, ?)")
+    .run(payload, fetchedAt);
+  const cache = new FakeCache();
+  const { runtime, calls } = makeRuntime({ cache });
+  const response = await getLatest({ DB: db }, runtime);
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("X-Fullfold-Cache"), "D1-HIT");
+  assert.equal((await response.json() as any).tag_name, "v0.2.0");
+  assert.equal(calls.length, 0, "D1 新鲜命中不得回源 GitHub");
+  assert.equal(cache.puts, 1);
+});
+
+test("latest relay serves stale D1 cache on GitHub 403 or network failure", async () => {
+  const scenarios: Array<() => Promise<Response>> = [
+    async () => new Response("rate limited", { status: 403 }),
+    async () => { throw new Error("network down"); },
+  ];
+  for (const upstream of scenarios) {
+    const db = new FakeD1();
+    const payload = JSON.stringify({ tag_name: "v0.1.9", html_url: null, body: null, published_at: null, assets: [] });
+    const fetchedAt = new Date(TODAY.getTime() - 3_600_000).toISOString();
+    db.raw.prepare("INSERT INTO latest_release_cache (id, payload_json, fetched_at) VALUES (1, ?, ?)")
+      .run(payload, fetchedAt);
+    const cache = new FakeCache();
+    const { runtime, calls } = makeRuntime({ cache, upstream });
+    const response = await getLatest({ DB: db }, runtime);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("X-Fullfold-Cache"), "STALE");
+    assert.equal((await response.json() as any).tag_name, "v0.1.9");
+    assert.equal(calls.length, 1);
+    assert.equal(cache.puts, 0);
+  }
+});
+
+test("PUT /v1/latest.json requires token and updates D1 cache for immediate GET", async () => {
+  const db = new FakeD1();
+  const token = "unit-test-read-token";
+  const env: Env = { DB: db, STATS_READ_TOKEN: token };
+  const cache = new FakeCache();
+  const { runtime, calls } = makeRuntime({
+    cache,
+    upstream: async () => new Response(releaseJson(), { status: 200 }),
+  });
+  assert.equal((await getLatest(env, runtime)).status, 200);
+  assert.equal(cache.entries.size, 1);
+  const put = (body: string, headers: Record<string, string> = {}) =>
+    handleRequest(
+      new Request("https://api.fullfold.xyz/v1/latest.json", { method: "PUT", headers, body }),
+      env,
+      new FakeCtx(),
+      runtime,
+    );
+  const denied = await put(releaseJson({ tag_name: "v0.3.0" }));
+  assert.equal(denied.status, 401);
+  assert.equal(denied.headers.get("WWW-Authenticate"), "Bearer");
+  assert.equal((await put(releaseJson({ tag_name: "v0.3.0" }), { Authorization: "Bearer nope" })).status, 401);
+  assert.equal((await put("{bad", { Authorization: `Bearer ${token}` })).status, 400);
+  assert.equal((await put(JSON.stringify({ assets: [] }), { Authorization: `Bearer ${token}` })).status, 400);
+  const written = await put(releaseJson({ tag_name: "v0.3.0" }), { Authorization: `Bearer ${token}` });
+  assert.equal(written.status, 200);
+  assert.equal(cache.entries.size, 0, "PUT 必须清掉 Edge Cache");
+  const after = await getLatest(env, runtime);
+  assert.equal(after.status, 200);
+  assert.equal(after.headers.get("X-Fullfold-Cache"), "D1-HIT");
+  assert.equal((await after.json() as any).tag_name, "v0.3.0");
+  assert.equal(calls.length, 1, "PUT 写入后不应再回源 GitHub");
+});
+
+test("latest relay forwards GITHUB_TOKEN as Authorization header when configured", async () => {
+  const { runtime, calls } = makeRuntime({
+    upstream: async () => new Response(releaseJson(), { status: 200 }),
+  });
+  await getLatest({ DB: new FakeD1(), GITHUB_TOKEN: "ghp_unit_test" }, runtime);
+  const headers = calls[0].init?.headers as Record<string, string>;
+  assert.equal(headers.Authorization, "Bearer ghp_unit_test");
+  const second = makeRuntime({
+    upstream: async () => new Response(releaseJson(), { status: 200 }),
+  });
+  await getLatest({ DB: new FakeD1(), GITHUB_TOKEN: "   " }, second.runtime);
+  assert.equal("Authorization" in (second.calls[0].init?.headers as object), false);
 });
 
 test("routing rejects unknown paths and wrong methods", async () => {

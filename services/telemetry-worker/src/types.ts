@@ -24,6 +24,7 @@ export interface D1Database {
 export interface Env {
   DB: D1Database;
   STATS_READ_TOKEN?: string;
+  GITHUB_TOKEN?: string;
 }
 
 export interface ExecutionContext {
@@ -33,6 +34,7 @@ export interface ExecutionContext {
 export interface CacheLike {
   match(request: Request | string): Promise<Response | undefined>;
   put(request: Request | string, response: Response): Promise<void>;
+  delete?(request: Request | string): Promise<boolean>;
 }
 
 export interface Runtime {

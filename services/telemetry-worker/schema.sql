@@ -35,3 +35,10 @@ CREATE TABLE IF NOT EXISTS daily_update_checks (
 );
 
 CREATE INDEX IF NOT EXISTS idx_daily_update_checks_day ON daily_update_checks (day);
+
+-- 跨机房共享的 latest.json 缓存：仅存已过滤的公开 release 清单，可删重建。
+CREATE TABLE IF NOT EXISTS latest_release_cache (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  payload_json TEXT NOT NULL,
+  fetched_at TEXT NOT NULL
+);
