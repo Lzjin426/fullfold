@@ -211,7 +211,7 @@ impl AppView {
             std::sync::Arc::new(move |id: &str| {
                 open_jobs
                     .send(Job::OpenItemFromBridge { id: id.to_string() })
-                    .map_err(|_| "后台任务通道已关闭".to_string())
+                    .map_err(|_| crate::i18n::t("后台任务通道已关闭").to_string())
             });
         // 方案 A：自动配对请求到达时经后台通道推给主窗口顶部确认条。
         let (pair_jobs, _pair_pending) = self.bg.forwarder();
@@ -242,11 +242,11 @@ impl AppView {
                 self.bridge = Some(handle);
             }
             Err(error) => {
-                self.bridge_error = Some(format!("本地桥启动失败：{error}"));
+                self.bridge_error = Some(crate::i18n::tf("本地桥启动失败：{error}", &[("error", format!("{}", error))]));
                 self.notify_important(
                     "bridge-start",
-                    "本地桥启动失败",
-                    format!("浏览器扩展暂时无法连接：{error}"),
+                    crate::i18n::t("本地桥启动失败"),
+                    crate::i18n::tf("浏览器扩展暂时无法连接：{error}", &[("error", format!("{}", error))]),
                     true,
                     // 插件连不上时直接落到「浏览器扩展」页，而不是让用户去连接页找。
                     Some(ui::notifications::NoticeAction::OpenExtension),
@@ -342,9 +342,9 @@ impl AppView {
         }
         let all_archived = selection_all_archived(&ids, &known, self.navigation.nav == NavSel::Archived);
         if all_archived {
-            self.set_status_for(ids, ItemStatus::Filed, format!("已取消归档 {n} 项"), cx);
+            self.set_status_for(ids, ItemStatus::Filed, crate::i18n::tf("已取消归档 {n} 项", &[("n", format!("{}", n))]), cx);
         } else {
-            self.set_status_for(ids, ItemStatus::Archived, format!("已归档 {n} 项"), cx);
+            self.set_status_for(ids, ItemStatus::Archived, crate::i18n::tf("已归档 {n} 项", &[("n", format!("{}", n))]), cx);
         }
     }
 

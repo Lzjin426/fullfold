@@ -1,3 +1,4 @@
+import { t, tf } from './i18n';
 /**
  * 后台保存（右键菜单 / Alt+Shift+S / 离线队列同步）时的用户提示。
  *
@@ -36,26 +37,26 @@ const NOTIFICATION_ID = 'fullfold-capture-status';
 /* 文案：统一在这里生成，页面内 Toast 与系统通知共用                     */
 /* ------------------------------------------------------------------ */
 
-export function savingNotice(sub = '正在提取正文并本地化配图，请稍候片刻。'): Notice {
-  return { kind: 'info', title: '正在保存到 Fullfold…', sub, sticky: true };
+export function savingNotice(sub = t('正在提取正文并本地化配图，请稍候片刻。')): Notice {
+  return { kind: 'info', title: t('正在保存到 Fullfold…'), sub, sticky: true };
 }
 
 /** 桌面端未打开 / 连接中断 → 暂存离线队列。必须是警告态，绝不能伪装成成功。 */
 export function offlineQueuedNotice(count: number): Notice {
   const pressure =
-    count >= 18 ? ' 队列快满了，请尽快打开软件同步；满后最旧的记录会移到失败列表。' : '';
+    count >= 18 ? t(' 队列快满了，请尽快打开软件同步；满后最旧的记录会移到失败列表。') : '';
   return {
     kind: 'warn',
-    title: 'Fullfold 桌面端未打开',
-    sub: `已先暂存到离线队列（共 ${count} 条，队列上限 20 条），打开桌面软件后会自动同步入库。${pressure}`,
+    title: t('Fullfold 桌面端未打开'),
+    sub: tf('已先暂存到离线队列（共 {0} 条，队列上限 20 条），打开桌面软件后会自动同步入库。{1}', count, pressure),
   };
 }
 
 export function unpairedNotice(): Notice {
   return {
     kind: 'warn',
-    title: '插件尚未与桌面端配对',
-    sub: '点击浏览器工具栏的 Fullfold 图标，点「请求连接桌面端」并在桌面端顶部允许（或输入 6 位配对码）后再保存。',
+    title: t('插件尚未与桌面端配对'),
+    sub: t('点击浏览器工具栏的 Fullfold 图标，点「请求连接桌面端」并在桌面端顶部允许（或输入 6 位配对码）后再保存。'),
   };
 }
 
@@ -64,7 +65,7 @@ export function captureSuccessNotice(title: string, detail: string): Notice {
 }
 
 export function captureFailureNotice(reason: string): Notice {
-  return { kind: 'err', title: '保存失败', sub: reason };
+  return { kind: 'err', title: t('保存失败'), sub: reason };
 }
 
 /** 工具栏小角标：只有真正成功才给绿色 ✓。 */
@@ -176,7 +177,7 @@ export function showInPageToast(payload: ToastPayload): void {
     (dotIcon[kind] ?? dotIcon.info) +
     '</span>' +
     '<div class="ff-body"><div class="ff-title"></div><div class="ff-sub"></div></div>' +
-    '<button type="button" class="ff-close" aria-label="关闭">×</button>' +
+    t('<button type="button" class="ff-close" aria-label="关闭">×</button>') +
     '</div>';
 
   const toast = root.querySelector('.ff-toast');

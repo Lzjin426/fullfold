@@ -1,0 +1,1766 @@
+{
+    "appName": {
+        "message": "Fullfold Capture",
+        "description": "Extension name"
+    },
+    "appDesc": {
+        "message": "Clip web articles, hotlink-protected images, and video covers into your local Fullfold gallery in one click.",
+        "description": "Extension description"
+    },
+    "actionTitle": {
+        "message": "Fullfold Capture",
+        "description": "Toolbar button title"
+    },
+    "cmdSaveArticle": {
+        "message": "Save the full page and snapshot to Fullfold in one click",
+        "description": "Keyboard shortcut description"
+    },
+    "menuSaveImage": {
+        "message": "Save to Fullfold (image)",
+        "description": "Context menu: save image"
+    },
+    "menuSaveArticle": {
+        "message": "Save to Fullfold (clip page)",
+        "description": "Context menu: clip page"
+    },
+    "u0001": {
+        "message": " · Library “{0}” · Inbox {1}",
+        "description": "UI text"
+    },
+    "u0002": {
+        "message": " · Extension v{0}",
+        "description": "UI text"
+    },
+    "u0003": {
+        "message": " The queue is nearly full. Open the app to sync soon; the oldest item moves to Failed when full.",
+        "description": "UI text"
+    },
+    "u0004": {
+        "message": "6-digit pairing code",
+        "description": "UI text"
+    },
+    "u0005": {
+        "message": "<button type=\"button\" class=\"ff-btn ff-agree\" data-action=\"agree\">Agree & continue</button>",
+        "description": "UI text"
+    },
+    "u0006": {
+        "message": "<button type=\"button\" class=\"ff-btn ff-cancel\" data-action=\"cancel\">Cancel</button>",
+        "description": "UI text"
+    },
+    "u0007": {
+        "message": "<button type=\"button\" class=\"ff-close\" aria-label=\"Close\">×</button>",
+        "description": "UI text"
+    },
+    "u0008": {
+        "message": "<div class=\"ff-card\" role=\"dialog\" aria-modal=\"true\" aria-label=\"Fullfold video session explanation\">",
+        "description": "UI text"
+    },
+    "u0009": {
+        "message": "<p class=\"ff-body\">Some sites only allow video downloads while signed in. After “Agree & continue”, the extension reads only <b>this site’s</b> sign-in cookies,",
+        "description": "UI text"
+    },
+    "u0010": {
+        "message": "<p class=\"ff-title\">Lend this site’s sign-in session to Fullfold?</p>",
+        "description": "UI text"
+    },
+    "u0011": {
+        "message": "> **Quoted {0}**{1}",
+        "description": "UI text"
+    },
+    "u0012": {
+        "message": "> Photo by {0}",
+        "description": "UI text"
+    },
+    "u0013": {
+        "message": "Fullfold Dev",
+        "description": "UI text"
+    },
+    "u0014": {
+        "message": "Fullfold does not support this capture type.",
+        "description": "UI text"
+    },
+    "u0015": {
+        "message": "Fullfold internal error. Try again later.",
+        "description": "UI text"
+    },
+    "u0016": {
+        "message": "Fullfold Capture",
+        "description": "UI text"
+    },
+    "u0017": {
+        "message": "Fullfold desktop app is not open",
+        "description": "UI text"
+    },
+    "u0018": {
+        "message": "Fullfold",
+        "description": "UI text"
+    },
+    "u0019": {
+        "message": "Pinterest board",
+        "description": "UI text"
+    },
+    "u0020": {
+        "message": "Pinterest image",
+        "description": "UI text"
+    },
+    "u0021": {
+        "message": "QQ Music",
+        "description": "UI text"
+    },
+    "u0022": {
+        "message": "Unsplash photo",
+        "description": "UI text"
+    },
+    "u0023": {
+        "message": "X post",
+        "description": "UI text"
+    },
+    "u0024": {
+        "message": "X thread",
+        "description": "UI text"
+    },
+    "u0025": {
+        "message": "X article",
+        "description": "UI text"
+    },
+    "u0026": {
+        "message": "[fullfold] Bilibili snapshot failed; keeping clean reader only: {0}",
+        "description": "UI text"
+    },
+    "u0027": {
+        "message": "[fullfold] Pinterest snapshot failed; keeping clean reader only: {0}",
+        "description": "UI text"
+    },
+    "u0028": {
+        "message": "[fullfold] X offline snapshot failed; keeping clean reader only: {0}",
+        "description": "UI text"
+    },
+    "u0029": {
+        "message": "[fullfold] X thread enhancement failed; falling back to static parse: {0}",
+        "description": "UI text"
+    },
+    "u0030": {
+        "message": "[fullfold] X static snapshot failed; keeping clean reader only: {0}",
+        "description": "UI text"
+    },
+    "u0031": {
+        "message": "[fullfold] {0} snapshot failed; keeping clean reader only: {1}",
+        "description": "UI text"
+    },
+    "u0032": {
+        "message": "[fullfold] Inline SVG rasterization: replaced {0}, skipped {1}",
+        "description": "UI text"
+    },
+    "u0033": {
+        "message": "[fullfold] Xiaohongshu snapshot failed; keeping clean reader only: {0}",
+        "description": "UI text"
+    },
+    "u0034": {
+        "message": "[fullfold] Weibo snapshot failed; keeping clean reader only: {0}",
+        "description": "UI text"
+    },
+    "u0035": {
+        "message": "[fullfold] Zhihu snapshot failed; keeping clean reader only: {0}",
+        "description": "UI text"
+    },
+    "u0036": {
+        "message": "[fullfold] Offline snapshot failed; falling back to article HTML: {0}",
+        "description": "UI text"
+    },
+    "u0037": {
+        "message": "[fullfold] Feishu snapshot failed; keeping clean reader only: {0}",
+        "description": "UI text"
+    },
+    "u0038": {
+        "message": "[View on Unsplash]({0})",
+        "description": "UI text"
+    },
+    "u0039": {
+        "message": "[View original post]({0})",
+        "description": "UI text"
+    },
+    "u0040": {
+        "message": "{0} has no library open; click to recheck",
+        "description": "UI text"
+    },
+    "u0041": {
+        "message": "{0} items{1}",
+        "description": "UI text"
+    },
+    "u0042": {
+        "message": "{0} video metadata only is queued; it registers when the desktop app opens.",
+        "description": "UI text"
+    },
+    "u0043": {
+        "message": "{0} cover",
+        "description": "UI text"
+    },
+    "u0044": {
+        "message": "{0}. Check Inbox in the desktop app.",
+        "description": "UI text"
+    },
+    "u0045": {
+        "message": "{0}. Saved to Fullfold.",
+        "description": "UI text"
+    },
+    "u0046": {
+        "message": "{0}: content stays in the offline queue.",
+        "description": "UI text"
+    },
+    "u0047": {
+        "message": "{0}: article already exists",
+        "description": "UI text"
+    },
+    "u0048": {
+        "message": "handed once to the desktop app in memory: not written to disk, uploaded, or logged.",
+        "description": "UI text"
+    },
+    "u0049": {
+        "message": "Can’t clip",
+        "description": "UI text"
+    },
+    "u0050": {
+        "message": "Unsupported content type: {0}",
+        "description": "UI text"
+    },
+    "u0051": {
+        "message": "Not a recognized Bilibili page.",
+        "description": "UI text"
+    },
+    "u0052": {
+        "message": "Not a recognized Zhihu content page.",
+        "description": "UI text"
+    },
+    "u0053": {
+        "message": "Not a recognized Feishu cloud document page.",
+        "description": "UI text"
+    },
+    "u0054": {
+        "message": "Connection to Fullfold was lost. Make sure the desktop app is still running.",
+        "description": "UI text"
+    },
+    "u0055": {
+        "message": "Lost connection to the background worker. Click “Sync now” again shortly.",
+        "description": "UI text"
+    },
+    "u0056": {
+        "message": "Connection to the desktop app was lost. Make sure Fullfold is still running.",
+        "description": "UI text"
+    },
+    "u0057": {
+        "message": "Cloud drive file",
+        "description": "UI text"
+    },
+    "u0058": {
+        "message": "Showing first {0} items (of {1}).",
+        "description": "UI text"
+    },
+    "u0059": {
+        "message": "Briefly scrolls the page to load lazy images, then returns to your position",
+        "description": "UI text"
+    },
+    "u0060": {
+        "message": "By {0}",
+        "description": "UI text"
+    },
+    "u0061": {
+        "message": "You can cancel anytime; the desktop app still saves the video item, but download may fail.</p>",
+        "description": "UI text"
+    },
+    "u0062": {
+        "message": "Save CSDN article",
+        "description": "UI text"
+    },
+    "u0063": {
+        "message": "Save Pinterest image",
+        "description": "UI text"
+    },
+    "u0064": {
+        "message": "Save {0} images",
+        "description": "UI text"
+    },
+    "u0065": {
+        "message": "Save {0} HD originals",
+        "description": "UI text"
+    },
+    "u0066": {
+        "message": "Save as standard Markdown with text, quotes, cards, and images intact.",
+        "description": "UI text"
+    },
+    "u0067": {
+        "message": "Save photo",
+        "description": "UI text"
+    },
+    "u0068": {
+        "message": "Save WeChat image post",
+        "description": "UI text"
+    },
+    "u0069": {
+        "message": "Save WeChat article",
+        "description": "UI text"
+    },
+    "u0070": {
+        "message": "Save originals and description; switch to Page images to pick individually.",
+        "description": "UI text"
+    },
+    "u0071": {
+        "message": "Save images",
+        "description": "UI text"
+    },
+    "u0072": {
+        "message": "Save failed",
+        "description": "UI text"
+    },
+    "u0073": {
+        "message": "Save Xiaohongshu note",
+        "description": "UI text"
+    },
+    "u0074": {
+        "message": "Save SSPAI article",
+        "description": "UI text"
+    },
+    "u0075": {
+        "message": "Save clean text, originals, and an offline layout snapshot; switch to Page images to pick images.",
+        "description": "UI text"
+    },
+    "u0076": {
+        "message": "Save clean text, HD images, and an offline layout snapshot; switch to Page images to pick images.",
+        "description": "UI text"
+    },
+    "u0077": {
+        "message": "Save Weibo post",
+        "description": "UI text"
+    },
+    "u0078": {
+        "message": "Save Juejin article",
+        "description": "UI text"
+    },
+    "u0079": {
+        "message": "Save article",
+        "description": "UI text"
+    },
+    "u0080": {
+        "message": "Save article failed:",
+        "description": "UI text"
+    },
+    "u0081": {
+        "message": "Save mode",
+        "description": "UI text"
+    },
+    "u0082": {
+        "message": "Save text, code blocks, and originals with a layout-preserving snapshot; images are fetched with your sign-in.",
+        "description": "UI text"
+    },
+    "u0083": {
+        "message": "Save text and {0} originals (comments and recommendations skipped).",
+        "description": "UI text"
+    },
+    "u0084": {
+        "message": "Save Zhihu content",
+        "description": "UI text"
+    },
+    "u0085": {
+        "message": "Save video failed",
+        "description": "UI text"
+    },
+    "u0086": {
+        "message": "Save video cover, title, and description; download the video on demand in the desktop app.",
+        "description": "UI text"
+    },
+    "u0087": {
+        "message": "Open the Fullfold desktop app, then click the status dot at the top right to recheck.",
+        "description": "UI text"
+    },
+    "u0088": {
+        "message": "Clear all",
+        "description": "UI text"
+    },
+    "u0089": {
+        "message": "Grab the full HD carousel in one click, with title, description, and topics.",
+        "description": "UI text"
+    },
+    "u0090": {
+        "message": "Select all",
+        "description": "UI text"
+    },
+    "u0091": {
+        "message": "Account: {0}",
+        "description": "UI text"
+    },
+    "u0092": {
+        "message": "{0} items waiting to sync; videos register automatically when the desktop app is back.",
+        "description": "UI text"
+    },
+    "u0093": {
+        "message": "{0} items waiting to sync; they save automatically when the desktop app is back.",
+        "description": "UI text"
+    },
+    "u0094": {
+        "message": "Dismiss",
+        "description": "UI text"
+    },
+    "u0095": {
+        "message": "Content is being written to your local library.",
+        "description": "UI text"
+    },
+    "u0096": {
+        "message": "Content was not sent. Try again later.",
+        "description": "UI text"
+    },
+    "u0097": {
+        "message": "Content exceeds the size limit. Use fewer images or a shorter page.",
+        "description": "UI text"
+    },
+    "u0098": {
+        "message": "Embedded content cannot be saved offline. View it on the original page: {0}",
+        "description": "UI text"
+    },
+    "u0099": {
+        "message": "Pages are only scanned when you switch to Page images; the page is never scrolled automatically.",
+        "description": "UI text"
+    },
+    "u0100": {
+        "message": "Scroll gently to the bottom while clipping (up to 30 posts)",
+        "description": "UI text"
+    },
+    "u0101": {
+        "message": "Clip page",
+        "description": "UI text"
+    },
+    "u0102": {
+        "message": "Up to {0} images per save.",
+        "description": "UI text"
+    },
+    "u0103": {
+        "message": "Up to {0} per save; extra images were not sent.",
+        "description": "UI text"
+    },
+    "u0104": {
+        "message": "Up to {0} videos per article.",
+        "description": "UI text"
+    },
+    "u0105": {
+        "message": "Up to {0} images per article.",
+        "description": "UI text"
+    },
+    "u0106": {
+        "message": "Original",
+        "description": "UI text"
+    },
+    "u0107": {
+        "message": "The page refused this image request (login may be required or try later). Retry later or save just a few images.",
+        "description": "UI text"
+    },
+    "u0108": {
+        "message": "After sending the request, click “Allow” once at the top of the desktop app to connect permanently.",
+        "description": "UI text"
+    },
+    "u0109": {
+        "message": "Cancel save",
+        "description": "UI text"
+    },
+    "u0110": {
+        "message": "Parsing happens locally; the page returns to your reading position after scrolling.",
+        "description": "UI text"
+    },
+    "u0111": {
+        "message": "Only video info and cover are saved; the desktop app handles downloads.",
+        "description": "UI text"
+    },
+    "u0112": {
+        "message": "This scrolls once and returns to your original reading position.",
+        "description": "UI text"
+    },
+    "u0113": {
+        "message": "You can close the popup; saving continues in the background.",
+        "description": "UI text"
+    },
+    "u0114": {
+        "message": "Send the request again, or use the 6-digit pairing code.",
+        "description": "UI text"
+    },
+    "u0115": {
+        "message": "Sync did not finish",
+        "description": "UI text"
+    },
+    "u0116": {
+        "message": "Background worker is temporarily unavailable. Click Save again.",
+        "description": "UI text"
+    },
+    "u0117": {
+        "message": "Background worker did not accept the task",
+        "description": "UI text"
+    },
+    "u0118": {
+        "message": "Has video",
+        "description": "UI text"
+    },
+    "u0119": {
+        "message": "Bilibili",
+        "description": "UI text"
+    },
+    "u0120": {
+        "message": "Bilibili video",
+        "description": "UI text"
+    },
+    "u0121": {
+        "message": "Images {0}",
+        "description": "UI text"
+    },
+    "u0122": {
+        "message": "Images failed {0}",
+        "description": "UI text"
+    },
+    "u0123": {
+        "message": "Images saved to Fullfold.",
+        "description": "UI text"
+    },
+    "u0124": {
+        "message": "Open in Fullfold",
+        "description": "UI text"
+    },
+    "u0125": {
+        "message": "View on original page",
+        "description": "UI text"
+    },
+    "u0126": {
+        "message": "Originals are read locally, reusing your current sign-in when needed.",
+        "description": "UI text"
+    },
+    "u0127": {
+        "message": "Base",
+        "description": "UI text"
+    },
+    "u0128": {
+        "message": "Failed {0}",
+        "description": "UI text"
+    },
+    "u0129": {
+        "message": "Save to Fullfold (image)",
+        "description": "UI text"
+    },
+    "u0130": {
+        "message": "Save to Fullfold (clip page)",
+        "description": "UI text"
+    },
+    "u0131": {
+        "message": "Save image failed: {0}",
+        "description": "UI text"
+    },
+    "u0132": {
+        "message": "Save full text and HD images offline; comments and recommendations are removed.",
+        "description": "UI text"
+    },
+    "u0133": {
+        "message": "Mini program card",
+        "description": "UI text"
+    },
+    "u0134": {
+        "message": "Xiaohongshu",
+        "description": "UI text"
+    },
+    "u0135": {
+        "message": "Xiaohongshu note",
+        "description": "UI text"
+    },
+    "u0136": {
+        "message": "SSPAI",
+        "description": "UI text"
+    },
+    "u0137": {
+        "message": "Unknown size",
+        "description": "UI text"
+    },
+    "u0138": {
+        "message": "Embedded content",
+        "description": "UI text"
+    },
+    "u0139": {
+        "message": "Embedded page",
+        "description": "UI text"
+    },
+    "u0140": {
+        "message": "Saved CSDN article",
+        "description": "UI text"
+    },
+    "u0141": {
+        "message": "Saved Pinterest",
+        "description": "UI text"
+    },
+    "u0142": {
+        "message": "Saved Unsplash photo",
+        "description": "UI text"
+    },
+    "u0143": {
+        "message": "Saved {0} images",
+        "description": "UI text"
+    },
+    "u0144": {
+        "message": "Saved WeChat image post",
+        "description": "UI text"
+    },
+    "u0145": {
+        "message": "Saved WeChat article",
+        "description": "UI text"
+    },
+    "u0146": {
+        "message": "Saved Bilibili article",
+        "description": "UI text"
+    },
+    "u0147": {
+        "message": "Saved Xiaohongshu note",
+        "description": "UI text"
+    },
+    "u0148": {
+        "message": "Saved SSPAI article",
+        "description": "UI text"
+    },
+    "u0149": {
+        "message": "Saved Weibo post",
+        "description": "UI text"
+    },
+    "u0150": {
+        "message": "Saved Juejin article",
+        "description": "UI text"
+    },
+    "u0151": {
+        "message": "Saved article",
+        "description": "UI text"
+    },
+    "u0152": {
+        "message": "Saved Zhihu content",
+        "description": "UI text"
+    },
+    "u0153": {
+        "message": "Already saved",
+        "description": "UI text"
+    },
+    "u0154": {
+        "message": "Queued offline",
+        "description": "UI text"
+    },
+    "u0155": {
+        "message": "Saved to the offline queue ({0} items, limit 20). It syncs when the desktop app opens.{1}",
+        "description": "UI text"
+    },
+    "u0156": {
+        "message": "Saved to Fullfold.{0}",
+        "description": "UI text"
+    },
+    "u0157": {
+        "message": "Save cancelled",
+        "description": "UI text"
+    },
+    "u0158": {
+        "message": "Synced {0} offline items",
+        "description": "UI text"
+    },
+    "u0159": {
+        "message": "Saved to Fullfold",
+        "description": "UI text"
+    },
+    "u0160": {
+        "message": "Video saved",
+        "description": "UI text"
+    },
+    "u0161": {
+        "message": "Found Fullfold desktop app. Pair to start clipping.",
+        "description": "UI text"
+    },
+    "u0162": {
+        "message": "Found {0}. Pair to start clipping.",
+        "description": "UI text"
+    },
+    "u0163": {
+        "message": "Found {0}; click to recheck",
+        "description": "UI text"
+    },
+    "u0164": {
+        "message": "Uncropped HD originals fetched with photographer and source link preserved.",
+        "description": "UI text"
+    },
+    "u0165": {
+        "message": "Registered in Clips; download or play in the desktop app.",
+        "description": "UI text"
+    },
+    "u0166": {
+        "message": "Registered video {0}",
+        "description": "UI text"
+    },
+    "u0167": {
+        "message": "This save was stopped; nothing was written.",
+        "description": "UI text"
+    },
+    "u0168": {
+        "message": "Connected to {0}. Ready to clip.",
+        "description": "UI text"
+    },
+    "u0169": {
+        "message": "Connected to Fullfold on this computer. Ready to clip.",
+        "description": "UI text"
+    },
+    "u0170": {
+        "message": "Saved {0} to Fullfold.",
+        "description": "UI text"
+    },
+    "u0171": {
+        "message": "Detected: Pinterest",
+        "description": "UI text"
+    },
+    "u0172": {
+        "message": "Detected: Pinterest board ({0} images)",
+        "description": "UI text"
+    },
+    "u0173": {
+        "message": "Detected: Pinterest image",
+        "description": "UI text"
+    },
+    "u0174": {
+        "message": "Detected: Unsplash gallery",
+        "description": "UI text"
+    },
+    "u0175": {
+        "message": "Detected: Unsplash photo",
+        "description": "UI text"
+    },
+    "u0176": {
+        "message": "Detected: {0}",
+        "description": "UI text"
+    },
+    "u0177": {
+        "message": "Detected: {0} article",
+        "description": "UI text"
+    },
+    "u0178": {
+        "message": "Detected: Bilibili article / post",
+        "description": "UI text"
+    },
+    "u0179": {
+        "message": "Detected: Bilibili video",
+        "description": "UI text"
+    },
+    "u0180": {
+        "message": "Detected: Xiaohongshu list page",
+        "description": "UI text"
+    },
+    "u0181": {
+        "message": "Detected: Xiaohongshu image note",
+        "description": "UI text"
+    },
+    "u0182": {
+        "message": "Detected: Xiaohongshu note",
+        "description": "UI text"
+    },
+    "u0183": {
+        "message": "Detected: Xiaohongshu video note",
+        "description": "UI text"
+    },
+    "u0184": {
+        "message": "Detected: WeChat image post ({0} images)",
+        "description": "UI text"
+    },
+    "u0185": {
+        "message": "Detected: WeChat article",
+        "description": "UI text"
+    },
+    "u0186": {
+        "message": "Detected: Weibo",
+        "description": "UI text"
+    },
+    "u0187": {
+        "message": "Detected: Weibo video post",
+        "description": "UI text"
+    },
+    "u0188": {
+        "message": "Detected: Zhihu",
+        "description": "UI text"
+    },
+    "u0189": {
+        "message": "Detected: Zhihu column article",
+        "description": "UI text"
+    },
+    "u0190": {
+        "message": "Detected: Zhihu answer",
+        "description": "UI text"
+    },
+    "u0191": {
+        "message": "Detected: Zhihu question ({0} answers)",
+        "description": "UI text"
+    },
+    "u0192": {
+        "message": "Detected: Feishu {0}",
+        "description": "UI text"
+    },
+    "u0193": {
+        "message": "Detected: Feishu document",
+        "description": "UI text"
+    },
+    "u0194": {
+        "message": "Avatars and recommended images filtered out; uncropped originals are saved.",
+        "description": "UI text"
+    },
+    "u0195": {
+        "message": "Connected to Fullfold",
+        "description": "UI text"
+    },
+    "u0196": {
+        "message": "Connected to {0}",
+        "description": "UI text"
+    },
+    "u0197": {
+        "message": "0 / {0} selected",
+        "description": "UI text"
+    },
+    "u0198": {
+        "message": "{0} / {1} selected",
+        "description": "UI text"
+    },
+    "u0199": {
+        "message": "Quick tags",
+        "description": "UI text"
+    },
+    "u0200": {
+        "message": "Slides",
+        "description": "UI text"
+    },
+    "u0201": {
+        "message": "Error",
+        "description": "UI text"
+    },
+    "u0202": {
+        "message": "Refetch",
+        "description": "UI text"
+    },
+    "u0203": {
+        "message": "Current v{0}. Update via Settings → Browser extension in the desktop app, then reload on the extensions page.",
+        "description": "UI text"
+    },
+    "u0204": {
+        "message": "This is an X list page (home / search / profile). Open a specific post or article to clip full text and images.",
+        "description": "UI text"
+    },
+    "u0205": {
+        "message": "This is a Feishu {0} page; text clipping is unsupported. Feishu documents (/docx/) are supported.",
+        "description": "UI text"
+    },
+    "u0206": {
+        "message": "This desktop version does not support auto-connect; use the 6-digit pairing code.",
+        "description": "UI text"
+    },
+    "u0207": {
+        "message": "Current page",
+        "description": "UI text"
+    },
+    "u0208": {
+        "message": "This page cannot be saved as an article (only http/https pages are supported).",
+        "description": "UI text"
+    },
+    "u0209": {
+        "message": "Clipping is not supported on this page",
+        "description": "UI text"
+    },
+    "u0210": {
+        "message": "Capture is not supported on this page",
+        "description": "UI text"
+    },
+    "u0211": {
+        "message": "Capture is not supported on this page (only http/https pages are supported).",
+        "description": "UI text"
+    },
+    "u0212": {
+        "message": "This page cannot be clipped, but you can pair now and use the extension on regular pages.",
+        "description": "UI text"
+    },
+    "u0213": {
+        "message": "This X article is not fully loaded. Open it in the browser, wait for the text, and retry.",
+        "description": "UI text"
+    },
+    "u0214": {
+        "message": "This post is not fully loaded. Open the post in the browser or sign in to X and retry.",
+        "description": "UI text"
+    },
+    "u0215": {
+        "message": "Sign in to X to read the full post, then clip again.",
+        "description": "UI text"
+    },
+    "u0216": {
+        "message": "Pair",
+        "description": "UI text"
+    },
+    "u0217": {
+        "message": "WeChat article",
+        "description": "UI text"
+    },
+    "u0218": {
+        "message": "WeChat image post",
+        "description": "UI text"
+    },
+    "u0219": {
+        "message": "WeChat article",
+        "description": "UI text"
+    },
+    "u0220": {
+        "message": "WeChat Channels",
+        "description": "UI text"
+    },
+    "u0221": {
+        "message": "WeChat audio",
+        "description": "UI text"
+    },
+    "u0222": {
+        "message": "Weibo",
+        "description": "UI text"
+    },
+    "u0223": {
+        "message": "Mind notes",
+        "description": "UI text"
+    },
+    "u0224": {
+        "message": "The extension is unpaired or the token expired. Enter the pairing code again.",
+        "description": "UI text"
+    },
+    "u0225": {
+        "message": "Scan more",
+        "description": "UI text"
+    },
+    "u0226": {
+        "message": "Tech",
+        "description": "UI text"
+    },
+    "u0227": {
+        "message": "Save previously queued items into Fullfold.",
+        "description": "UI text"
+    },
+    "u0228": {
+        "message": "Collect all pin originals in board order for batch importing visual assets.",
+        "description": "UI text"
+    },
+    "u0229": {
+        "message": "Juejin",
+        "description": "UI text"
+    },
+    "u0230": {
+        "message": "post",
+        "description": "UI text"
+    },
+    "u0231": {
+        "message": "Extension is not paired with the desktop app",
+        "description": "UI text"
+    },
+    "u0232": {
+        "message": "Extension update available: v{0}",
+        "description": "UI text"
+    },
+    "u0233": {
+        "message": "Photo by {0}",
+        "description": "UI text"
+    },
+    "u0234": {
+        "message": "Action did not finish. Try again.",
+        "description": "UI text"
+    },
+    "u0235": {
+        "message": "Action did not finish. Try again; if it keeps failing, save the images you need individually.",
+        "description": "UI text"
+    },
+    "u0236": {
+        "message": "Hide 6-digit code",
+        "description": "UI text"
+    },
+    "u0237": {
+        "message": "Save selected images",
+        "description": "UI text"
+    },
+    "u0238": {
+        "message": "Use 6-digit code",
+        "description": "UI text"
+    },
+    "u0239": {
+        "message": "The page is parsed locally and is never uploaded to any server.",
+        "description": "UI text"
+    },
+    "u0240": {
+        "message": "Folder",
+        "description": "UI text"
+    },
+    "u0241": {
+        "message": "Document",
+        "description": "UI text"
+    },
+    "u0242": {
+        "message": "Article HTML exceeds 16MB; sending stopped.",
+        "description": "UI text"
+    },
+    "u0243": {
+        "message": "Article Markdown exceeds 1MB; sending stopped.",
+        "description": "UI text"
+    },
+    "u0244": {
+        "message": "Article already exists. Update tags/folders, or Refetch to overwrite the text.",
+        "description": "UI text"
+    },
+    "u0245": {
+        "message": "New {0}",
+        "description": "UI text"
+    },
+    "u0246": {
+        "message": "Cannot run the extractor on this page (it may be protected).",
+        "description": "UI text"
+    },
+    "u0247": {
+        "message": "Cannot get the page URL. Refresh the page and retry.",
+        "description": "UI text"
+    },
+    "u0248": {
+        "message": "Cannot read images on this page",
+        "description": "UI text"
+    },
+    "u0249": {
+        "message": "Cannot read page images. Refresh and retry.",
+        "description": "UI text"
+    },
+    "u0250": {
+        "message": "Legacy document",
+        "description": "UI text"
+    },
+    "u0251": {
+        "message": "Duration {0}",
+        "description": "UI text"
+    },
+    "u0252": {
+        "message": "Cannot reach the Fullfold desktop app yet",
+        "description": "UI text"
+    },
+    "u0253": {
+        "message": "Cannot reach the Fullfold desktop app",
+        "description": "UI text"
+    },
+    "u0254": {
+        "message": "Update tags/folders",
+        "description": "UI text"
+    },
+    "u0255": {
+        "message": "{0} items could not sync automatically and moved to Failed ({1} total).",
+        "description": "UI text"
+    },
+    "u0256": {
+        "message": "Off",
+        "description": "UI text"
+    },
+    "u0257": {
+        "message": "Fullfold desktop app not detected; click to recheck",
+        "description": "UI text"
+    },
+    "u0258": {
+        "message": "Fullfold desktop app not detected. Start the app first.",
+        "description": "UI text"
+    },
+    "u0259": {
+        "message": "Could not extract the article (dynamic or unsupported page).",
+        "description": "UI text"
+    },
+    "u0260": {
+        "message": "No library",
+        "description": "UI text"
+    },
+    "u0261": {
+        "message": "This page has {0} images, above the {1}-per-article limit; only the first {2} are queued",
+        "description": "UI text"
+    },
+    "u0262": {
+        "message": "This page has {0} images, above the {1}-per-article limit; {2} were saved",
+        "description": "UI text"
+    },
+    "u0263": {
+        "message": "Tags",
+        "description": "UI text"
+    },
+    "u0264": {
+        "message": "The desktop app is not running or not paired; content stays in the offline queue.",
+        "description": "UI text"
+    },
+    "u0265": {
+        "message": "No library open in the desktop app",
+        "description": "UI text"
+    },
+    "u0266": {
+        "message": "The desktop app has no library open. Create or open one in Fullfold first.",
+        "description": "UI text"
+    },
+    "u0267": {
+        "message": "Desktop app declined the connection",
+        "description": "UI text"
+    },
+    "u0268": {
+        "message": "The desktop app declined. Send the request again or use the 6-digit pairing code.",
+        "description": "UI text"
+    },
+    "u0269": {
+        "message": "The desktop app already has a pending request. Handle it there or try again later.",
+        "description": "UI text"
+    },
+    "u0270": {
+        "message": "The desktop app cannot find this endpoint (possibly outdated). Update Fullfold and retry.",
+        "description": "UI text"
+    },
+    "u0271": {
+        "message": "The desktop app declined this auto-connect request.",
+        "description": "UI text"
+    },
+    "u0272": {
+        "message": "The desktop app declined this connection request.",
+        "description": "UI text"
+    },
+    "u0273": {
+        "message": "The desktop video module is not ready. Try again later.",
+        "description": "UI text"
+    },
+    "u0274": {
+        "message": "No library selected in the desktop app",
+        "description": "UI text"
+    },
+    "u0275": {
+        "message": "No library selected in the desktop app. These {0} items stay safely queued and save after a library opens.",
+        "description": "UI text"
+    },
+    "u0276": {
+        "message": "Checking",
+        "description": "UI text"
+    },
+    "u0277": {
+        "message": "Found running Fullfold",
+        "description": "UI text"
+    },
+    "u0278": {
+        "message": "Found running {0}",
+        "description": "UI text"
+    },
+    "u0279": {
+        "message": "Downloading this image and saving to Fullfold…",
+        "description": "UI text"
+    },
+    "u0280": {
+        "message": "Saving to Fullfold…",
+        "description": "UI text"
+    },
+    "u0281": {
+        "message": "Saving video…",
+        "description": "UI text"
+    },
+    "u0282": {
+        "message": "Preparing images 0 / {0}…",
+        "description": "UI text"
+    },
+    "u0283": {
+        "message": "Preparing images {0} / {1}…",
+        "description": "UI text"
+    },
+    "u0284": {
+        "message": "Sending to Fullfold…",
+        "description": "UI text"
+    },
+    "u0285": {
+        "message": "Cancelling…",
+        "description": "UI text"
+    },
+    "u0286": {
+        "message": "Syncing offline queue…",
+        "description": "UI text"
+    },
+    "u0287": {
+        "message": "Sending connection request to the desktop app…",
+        "description": "UI text"
+    },
+    "u0288": {
+        "message": "Expanding long threads…",
+        "description": "UI text"
+    },
+    "u0289": {
+        "message": "Extracting text and high-fidelity snapshot…",
+        "description": "UI text"
+    },
+    "u0290": {
+        "message": "Extracting text and localizing images, please wait.",
+        "description": "UI text"
+    },
+    "u0291": {
+        "message": "Localizing images 0 / {0}…",
+        "description": "UI text"
+    },
+    "u0292": {
+        "message": "Localizing images {0} / {1}…",
+        "description": "UI text"
+    },
+    "u0293": {
+        "message": "Checking for the Fullfold desktop app…",
+        "description": "UI text"
+    },
+    "u0294": {
+        "message": "Scrolling the page to load more images…",
+        "description": "UI text"
+    },
+    "u0295": {
+        "message": "Registering video…",
+        "description": "UI text"
+    },
+    "u0296": {
+        "message": "Completing the author’s thread… {0} posts collected",
+        "description": "UI text"
+    },
+    "u0297": {
+        "message": "Reading current page…",
+        "description": "UI text"
+    },
+    "u0298": {
+        "message": "Reading page images…",
+        "description": "UI text"
+    },
+    "u0299": {
+        "message": "Save text, topics, and the full watermark-free carousel; switch to Page images to pick images.",
+        "description": "UI text"
+    },
+    "u0300": {
+        "message": "Text and images are saved together; videos download on demand in the desktop app.",
+        "description": "UI text"
+    },
+    "u0301": {
+        "message": "Save originals and formulas together; avatars and recommendations are excluded. Switch to Page images to pick images.",
+        "description": "UI text"
+    },
+    "u0302": {
+        "message": "Article extraction failed: {0}",
+        "description": "UI text"
+    },
+    "u0303": {
+        "message": "No saveable images found (temporary media and tracking pixels ignored).",
+        "description": "UI text"
+    },
+    "u0304": {
+        "message": "No Unsplash photo found. Open a specific photo or gallery and retry.",
+        "description": "UI text"
+    },
+    "u0305": {
+        "message": "No saveable items found",
+        "description": "UI text"
+    },
+    "u0306": {
+        "message": "No article text found. Wait for the page to finish loading, then save.",
+        "description": "UI text"
+    },
+    "u0307": {
+        "message": "Sign-in session was not shared; some videos may fail to download.",
+        "description": "UI text"
+    },
+    "u0308": {
+        "message": "Could not find an article here. Try a regular article page or save via Page images.",
+        "description": "UI text"
+    },
+    "u0309": {
+        "message": "Could not start saving",
+        "description": "UI text"
+    },
+    "u0310": {
+        "message": "Could not extract this article",
+        "description": "UI text"
+    },
+    "u0311": {
+        "message": "Could not read Pinterest images. Wait for the page to finish loading and retry.",
+        "description": "UI text"
+    },
+    "u0312": {
+        "message": "Could not read the {0} article. Wait for the page to finish loading and retry.",
+        "description": "UI text"
+    },
+    "u0313": {
+        "message": "Could not read the WeChat article. Wait for the page to finish loading and retry.",
+        "description": "UI text"
+    },
+    "u0314": {
+        "message": "Could not read the image post. Wait for the page to finish loading and retry.",
+        "description": "UI text"
+    },
+    "u0315": {
+        "message": "Could not read the Zhihu text. Wait for the page to finish loading and retry.",
+        "description": "UI text"
+    },
+    "u0316": {
+        "message": "Could not read this Weibo post. Wait for the page to finish loading and retry.",
+        "description": "UI text"
+    },
+    "u0317": {
+        "message": "Could not read the Feishu document. Wait for the page to finish loading and retry.",
+        "description": "UI text"
+    },
+    "u0318": {
+        "message": "Could not read images on this page. Click “Retry now” in the notice.",
+        "description": "UI text"
+    },
+    "u0319": {
+        "message": "Could not read page images",
+        "description": "UI text"
+    },
+    "u0320": {
+        "message": "Browser pages, extension stores, PDFs, and blank pages cannot be read due to browser limits. Switch to a regular page.",
+        "description": "UI text"
+    },
+    "u0321": {
+        "message": "Browser storage is full. Sync or clear the offline queue and retry.",
+        "description": "UI text"
+    },
+    "u0322": {
+        "message": "Inspiration",
+        "description": "UI text"
+    },
+    "u0323": {
+        "message": "Click the circle check at the top right of a tile, then save.",
+        "description": "UI text"
+    },
+    "u0324": {
+        "message": "Click the Fullfold icon in the toolbar, click “Request desktop connection” and Allow at the top of the desktop app (or enter the 6-digit code), then save.",
+        "description": "UI text"
+    },
+    "u0325": {
+        "message": "Cannot sync yet",
+        "description": "UI text"
+    },
+    "u0326": {
+        "message": "Spreadsheet",
+        "description": "UI text"
+    },
+    "u0327": {
+        "message": "Whiteboard",
+        "description": "UI text"
+    },
+    "u0328": {
+        "message": "Sign-in session shared once; download can begin.",
+        "description": "UI text"
+    },
+    "u0329": {
+        "message": "Zhihu",
+        "description": "UI text"
+    },
+    "u0330": {
+        "message": "Zhihu column",
+        "description": "UI text"
+    },
+    "u0331": {
+        "message": "Wiki",
+        "description": "UI text"
+    },
+    "u0332": {
+        "message": "Failed offline {0}",
+        "description": "UI text"
+    },
+    "u0333": {
+        "message": "Offline queue synced",
+        "description": "UI text"
+    },
+    "u0334": {
+        "message": "Synced {0} offline items",
+        "description": "UI text"
+    },
+    "u0335": {
+        "message": "Offline queue has {0}/{1} items and is nearly full. Open the desktop app to sync soon; the oldest moves to Failed when full.",
+        "description": "UI text"
+    },
+    "u0336": {
+        "message": "Offline queue cleared.",
+        "description": "UI text"
+    },
+    "u0337": {
+        "message": "Offline queue is full (max 20). This item was not queued; open the desktop app and save again.",
+        "description": "UI text"
+    },
+    "u0338": {
+        "message": "Read later",
+        "description": "UI text"
+    },
+    "u0339": {
+        "message": "Space-separated",
+        "description": "UI text"
+    },
+    "u0340": {
+        "message": "Sync now ({0})",
+        "description": "UI text"
+    },
+    "u0341": {
+        "message": "Retry now",
+        "description": "UI text"
+    },
+    "u0342": {
+        "message": "Site-specific clipping",
+        "description": "UI text"
+    },
+    "u0343": {
+        "message": "Waiting for desktop approval…",
+        "description": "UI text"
+    },
+    "u0344": {
+        "message": "Waiting for approval…",
+        "description": "UI text"
+    },
+    "u0345": {
+        "message": "Network connection lost; content was not sent. Check your network or the desktop app and retry.",
+        "description": "UI text"
+    },
+    "u0346": {
+        "message": "Group card",
+        "description": "UI text"
+    },
+    "u0347": {
+        "message": "Tencent Video",
+        "description": "UI text"
+    },
+    "u0348": {
+        "message": "Auto-expand threads (up to 30 posts)",
+        "description": "UI text"
+    },
+    "u0349": {
+        "message": "Auto-expand long threads and save standard Markdown with HD images.",
+        "description": "UI text"
+    },
+    "u0350": {
+        "message": "Table",
+        "description": "UI text"
+    },
+    "u0351": {
+        "message": "The video appears in Clips; download or play anytime.",
+        "description": "UI text"
+    },
+    "u0352": {
+        "message": "Video metadata exceeds {0}KB; sending stopped.",
+        "description": "UI text"
+    },
+    "u0353": {
+        "message": "Unpair this extension from the library",
+        "description": "UI text"
+    },
+    "u0354": {
+        "message": "Unpair",
+        "description": "UI text"
+    },
+    "u0355": {
+        "message": "Design",
+        "description": "UI text"
+    },
+    "u0356": {
+        "message": "This thread exceeds the {0}-post limit; the first {1} posts by the author were saved. View the rest on the original post.",
+        "description": "UI text"
+    },
+    "u0357": {
+        "message": "Create or open a library in Fullfold, then click the status dot at the top right to recheck.",
+        "description": "UI text"
+    },
+    "u0358": {
+        "message": "Open the desktop app, then click “Open in Fullfold” again.",
+        "description": "UI text"
+    },
+    "u0359": {
+        "message": "Sign in to Xiaohongshu and open a specific note, then clip.",
+        "description": "UI text"
+    },
+    "u0360": {
+        "message": "Switch to a regular page (http/https) and retry.",
+        "description": "UI text"
+    },
+    "u0361": {
+        "message": "Click “Allow” once at the top of the Fullfold desktop app; pairing completes automatically.",
+        "description": "UI text"
+    },
+    "u0362": {
+        "message": "Open a WeChat article or image post, then save.",
+        "description": "UI text"
+    },
+    "u0363": {
+        "message": "Request body exceeds 64MB; sending stopped.",
+        "description": "UI text"
+    },
+    "u0364": {
+        "message": "Too many requests. Wait a few seconds and try again.",
+        "description": "UI text"
+    },
+    "u0365": {
+        "message": "Malformed request.",
+        "description": "UI text"
+    },
+    "u0366": {
+        "message": "Connect desktop app",
+        "description": "UI text"
+    },
+    "u0367": {
+        "message": "Open a specific note to save full text and the complete watermark-free carousel.",
+        "description": "UI text"
+    },
+    "u0368": {
+        "message": "Select images",
+        "description": "UI text"
+    },
+    "u0369": {
+        "message": "Recheck, or make sure the desktop app is running.",
+        "description": "UI text"
+    },
+    "u0370": {
+        "message": "{0} items left to sync.",
+        "description": "UI text"
+    },
+    "u0371": {
+        "message": "This page has not been scanned yet",
+        "description": "UI text"
+    },
+    "u0372": {
+        "message": "No items selected yet",
+        "description": "UI text"
+    },
+    "u0373": {
+        "message": "Desktop app not detected yet",
+        "description": "UI text"
+    },
+    "u0374": {
+        "message": "Images not loaded yet. Wait for the page to finish loading, then clip.",
+        "description": "UI text"
+    },
+    "u0375": {
+        "message": "Article text not loaded yet. Wait for the page to finish loading, then clip.",
+        "description": "UI text"
+    },
+    "u0376": {
+        "message": "Note text not loaded yet. Sign in, wait for the note to load, then clip.",
+        "description": "UI text"
+    },
+    "u0377": {
+        "message": "This post is not loaded yet. Wait for the page to finish loading, then clip.",
+        "description": "UI text"
+    },
+    "u0378": {
+        "message": "Feishu document not loaded yet. Wait for the page to finish loading, then clip.",
+        "description": "UI text"
+    },
+    "u0379": {
+        "message": "These images are already in the library.",
+        "description": "UI text"
+    },
+    "u0380": {
+        "message": "Save timed out; the desktop app may be busy. Wait a few seconds and retry.",
+        "description": "UI text"
+    },
+    "u0381": {
+        "message": "Nothing was written this time.",
+        "description": "UI text"
+    },
+    "u0382": {
+        "message": "This page exceeds the per-save limit and was not saved. Switch to Page images and pick some images to save.",
+        "description": "UI text"
+    },
+    "u0383": {
+        "message": "Error connecting to Fullfold",
+        "description": "UI text"
+    },
+    "u0384": {
+        "message": "Connect to Fullfold desktop app",
+        "description": "UI text"
+    },
+    "u0385": {
+        "message": "Connection lost; saved to the offline queue",
+        "description": "UI text"
+    },
+    "u0386": {
+        "message": "Connection status",
+        "description": "UI text"
+    },
+    "u0387": {
+        "message": "Connection error; click to recheck",
+        "description": "UI text"
+    },
+    "u0388": {
+        "message": "Connection status; click to recheck",
+        "description": "UI text"
+    },
+    "u0389": {
+        "message": "Connection request timed out",
+        "description": "UI text"
+    },
+    "u0390": {
+        "message": "Connection request timed out. Send again or use the 6-digit pairing code.",
+        "description": "UI text"
+    },
+    "u0391": {
+        "message": "Too many connection requests. Wait a few seconds and try again.",
+        "description": "UI text"
+    },
+    "u0392": {
+        "message": "Some items need to be saved again",
+        "description": "UI text"
+    },
+    "u0393": {
+        "message": "Images are saved to the local library with the article.",
+        "description": "UI text"
+    },
+    "u0394": {
+        "message": "Pair",
+        "description": "UI text"
+    },
+    "u0395": {
+        "message": "Pairing expired. Enter the 6-digit pairing code from {0} settings again.",
+        "description": "UI text"
+    },
+    "u0396": {
+        "message": "Paired",
+        "description": "UI text"
+    },
+    "u0397": {
+        "message": "Pairing failed",
+        "description": "UI text"
+    },
+    "u0398": {
+        "message": "Wrong pairing code. You are connected to the release build; if this code is for the dev build, quit the release app and retry.",
+        "description": "UI text"
+    },
+    "u0399": {
+        "message": "Wrong or expired pairing code. Regenerate it in the dev build settings.",
+        "description": "UI text"
+    },
+    "u0400": {
+        "message": "The pairing code is the 6-digit number generated by the desktop app. Enter it again.",
+        "description": "UI text"
+    },
+    "u0401": {
+        "message": "Invalid pairing code format",
+        "description": "UI text"
+    },
+    "u0402": {
+        "message": "Wrong or expired pairing code. Regenerate it in Fullfold settings.",
+        "description": "UI text"
+    },
+    "u0403": {
+        "message": "Duplicates {0}",
+        "description": "UI text"
+    },
+    "u0404": {
+        "message": "Send request again",
+        "description": "UI text"
+    },
+    "u0405": {
+        "message": "Recheck",
+        "description": "UI text"
+    },
+    "u0406": {
+        "message": "Retry",
+        "description": "UI text"
+    },
+    "u0407": {
+        "message": "Link card",
+        "description": "UI text"
+    },
+    "u0408": {
+        "message": "Thread",
+        "description": "UI text"
+    },
+    "u0409": {
+        "message": "Attachment",
+        "description": "UI text"
+    },
+    "u0410": {
+        "message": "Include video and borrow sign-in (memory only, 30 min)",
+        "description": "UI text"
+    },
+    "u0411": {
+        "message": "Page images",
+        "description": "UI text"
+    },
+    "u0412": {
+        "message": "The page extractor failed to initialize. Refresh the page and retry.",
+        "description": "UI text"
+    },
+    "u0413": {
+        "message": "Feishu",
+        "description": "UI text"
+    },
+    "u0414": {
+        "message": "Feishu {0} pages do not support article clipping. Open a docx document page and retry.",
+        "description": "UI text"
+    },
+    "u0415": {
+        "message": "Feishu document",
+        "description": "UI text"
+    },
+    "u0416": {
+        "message": "Uncategorized",
+        "description": "UI text"
+    },
+    "u0417": {
+        "message": " ({0} left to sync)",
+        "description": "UI text"
+    },
+    "u0418": {
+        "message": " (click to recheck)",
+        "description": "UI text"
+    },
+    "u0419": {
+        "message": ": embedded content cannot be saved offline,",
+        "description": "UI text"
+    },
+    "u0420": {
+        "message": "{0} posts",
+        "description": "UI text"
+    },
+    "u0421": {
+        "message": "{0} images",
+        "description": "UI text"
+    },
+    "u0422": {
+        "message": "No new items were added on desktop.",
+        "description": "UI text"
+    },
+    "u0423": {
+        "message": "{0}: {1}",
+        "description": "UI text"
+    },
+    "u0424": {
+        "message": ", ",
+        "description": "UI text"
+    },
+    "u0425": {
+        "message": "Embedded video plays online; open the original link to watch",
+        "description": "UI text"
+    },
+    "u0426": {
+        "message": "Board",
+        "description": "UI text"
+    },
+    "u0427": {
+        "message": "Offline web snapshot saved by Fullfold · Content copyright belongs to the original author",
+        "description": "UI text"
+    },
+    "u0428": {
+        "message": "Open original link",
+        "description": "UI text"
+    },
+    "u0429": {
+        "message": "Video cover",
+        "description": "UI text"
+    },
+    "u0430": {
+        "message": "Open on original site",
+        "description": "UI text"
+    },
+    "u0431": {
+        "message": "{0} · Offline web snapshot",
+        "description": "UI text"
+    },
+    "u0432": {
+        "message": "Original Weibo video (download or play in Clean Reader)",
+        "description": "UI text"
+    },
+    "u0433": {
+        "message": "Image {0} / {1}",
+        "description": "UI text"
+    },
+    "u0434": {
+        "message": "Original web video (download or play in Clean Reader)",
+        "description": "UI text"
+    },
+    "u0435": {
+        "message": "Video note plays online; open the original link to watch",
+        "description": "UI text"
+    }
+}

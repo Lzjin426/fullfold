@@ -35,14 +35,14 @@ impl AppView {
 
         // ---- 1. 笔记软件导出（Quiet.md 可选联动，不安装也能完整使用 Fullfold） ----
         let quiet_desc = match &quiet_bin {
-            Some(bin) => format!("连接组件已就绪 · {}", bin.display()),
-            None => "未找到 Quiet 连接组件，可在 Quiet 设置中安装".to_string(),
+            Some(bin) => crate::i18n::tf("连接组件已就绪 · {}", &[("0", format!("{}", bin.display()))]),
+            None => crate::i18n::t("未找到 Quiet 连接组件，可在 Quiet 设置中安装").to_string(),
         };
         let quiet_status = div()
             .text_size(px(12.))
             .font_weight(FontWeight::MEDIUM)
             .text_color(if quiet_ok { ok_text(&p) } else { p.text_tertiary })
-            .child(if quiet_ok { "可用" } else { "未安装" });
+            .child(if quiet_ok { crate::i18n::t("可用") } else { crate::i18n::t("未安装") });
         let quiet_row = setting_row(
             &p,
             "Quiet.md",
@@ -54,7 +54,7 @@ impl AppView {
         let mut clear_ctl = h_flex().items_center();
         if quiet_target.is_some() {
             clear_ctl = clear_ctl.child(
-                ghost_button(&p, "set:conn:clear-quiet", "清除记忆", clear_hover)
+                ghost_button(&p, "set:conn:clear-quiet", crate::i18n::t("清除记忆"), clear_hover)
                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
                         this.set_hover_target(
                             "set:conn:clear-quiet",
@@ -66,17 +66,17 @@ impl AppView {
                         this.settings.quiet_library = None;
                         this.settings.quiet_folder = None;
                         this.save_preferences();
-                        this.show_notice("已清除默认 Quiet 导出目标".into());
+                        this.show_notice(crate::i18n::t("已清除默认 Quiet 导出目标").into());
                         cx.notify();
                     })),
             );
         }
         let target_row = setting_row(
             &p,
-            "默认导出目标",
+            crate::i18n::t("默认导出目标"),
             Some(
                 quiet_target
-                    .unwrap_or_else(|| "将在下次导出到 Quiet 时自动记住".to_string()),
+                    .unwrap_or_else(|| crate::i18n::t("将在下次导出到 Quiet 时自动记住").to_string()),
             ),
             clear_ctl,
             false,
@@ -85,7 +85,7 @@ impl AppView {
         let hl_row = setting_row_clickable(
             &p,
             "set:conn:quiet-hl",
-            "导出附带高亮与批注",
+            crate::i18n::t("导出附带高亮与批注"),
             None,
             toggle_switch(&p, include_hl),
             true,
@@ -98,7 +98,7 @@ impl AppView {
         }));
 
         let quiet_section = section(
-            "笔记软件导出",
+            crate::i18n::t("笔记软件导出"),
             &p,
             vec![quiet_row, target_row, div().child(hl_row)],
         );
@@ -112,8 +112,8 @@ impl AppView {
         let cli_toggle_row = setting_row_clickable(
             &p,
             "set:conn:cli-toggle",
-            "命令行工具接入",
-            Some("允许授权的 AI 助手读写本地库".to_string()),
+            crate::i18n::t("命令行工具接入"),
+            Some(crate::i18n::t("允许授权的 AI 助手读写本地库").to_string()),
             toggle_switch(&p, cli_on),
             false,
         )
@@ -123,8 +123,8 @@ impl AppView {
         }));
 
         let cli_path = match &cli_bin {
-            Some(bin) => format!("自带命令：{}", bin.display()),
-            None => "自带命令：未检测到（随安装包分发）".to_string(),
+            Some(bin) => crate::i18n::tf("自带命令：{}", &[("0", format!("{}", bin.display()))]),
+            None => crate::i18n::t("自带命令：未检测到（随安装包分发）").to_string(),
         };
         let cli_info = v_flex()
             .flex_1()
@@ -135,16 +135,16 @@ impl AppView {
                     .text_size(px(13.))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(p.text)
-                    .child("命令行状态"),
+                    .child(crate::i18n::t("命令行状态")),
             )
             .child(
                 div()
                     .text_size(px(11.5))
                     .text_color(if cli_on { ok_text(&p) } else { p.text_secondary })
                     .child(if cli_on {
-                        "已开启，fullfold-cli 可用"
+                        crate::i18n::t("已开启，fullfold-cli 可用")
                     } else {
-                        "未开启"
+                        crate::i18n::t("未开启")
                     }),
             )
             .child(
@@ -156,7 +156,7 @@ impl AppView {
                     .text_color(p.text_tertiary)
                     .child(cli_path),
             );
-        let recheck_btn = ghost_button(&p, "set:conn:recheck", "重新检测", recheck_hover)
+        let recheck_btn = ghost_button(&p, "set:conn:recheck", crate::i18n::t("重新检测"), recheck_hover)
             .on_hover(cx.listener(|this, h: &bool, _, cx| {
                 this.set_hover_target("set:conn:recheck", if *h { 1. } else { 0. });
                 cx.notify();
@@ -167,7 +167,7 @@ impl AppView {
                 // 重新检测后立即解除「Quiet CLI 不可用」的旧结论，
                 // 让单向导出与外部仓库入口按真实探测结果恢复。
                 this.quiet_integration.quiet_cli_missing = false;
-                this.show_notice("已重新检测 Quiet 连接组件".to_string());
+                this.show_notice(crate::i18n::t("已重新检测 Quiet 连接组件").to_string());
                 cx.notify();
             }));
         let cli_status_row =
@@ -176,7 +176,7 @@ impl AppView {
         let copy_btn = small_button(
             &p,
             "set:conn:copy-skill",
-            "复制命令",
+            crate::i18n::t("复制命令"),
             copy_hover,
         )
         .on_hover(cx.listener(|this, h: &bool, _, cx| {
@@ -187,26 +187,26 @@ impl AppView {
             cx.write_to_clipboard(ClipboardItem::new_string(
                 "npx skills add Lzjin426/fullfold -g -y".to_string(),
             ));
-            this.show_notice("已复制 AI 技能安装指令".into());
+            this.show_notice(crate::i18n::t("已复制 AI 技能安装指令").into());
             cx.notify();
         }));
         let skill_row = setting_row(
             &p,
-            "Agent 技能安装命令",
+            crate::i18n::t("Agent 技能安装命令"),
             Some("npx skills add Lzjin426/fullfold -g -y".to_string()),
             copy_btn,
             false,
         );
 
         let mut cli_section = section(
-            "AI 与命令行",
+            crate::i18n::t("AI 与命令行"),
             &p,
             vec![div().child(cli_toggle_row), cli_status_row, skill_row],
         );
         cli_section = cli_section.child(
             div().pt(px(8.)).child(muted_note(
                 &p,
-                "开启后，授权的工具可以读写本地储存库，请只交给信任的工具使用。",
+                crate::i18n::t("开启后，授权的工具可以读写本地储存库，请只交给信任的工具使用。"),
             )),
         );
 

@@ -22,25 +22,21 @@ impl AppView {
         let red = p.danger;
         let (status_short, status_color, detail) = match &state {
             UpdateState::Idle if dev => (
-                "开发版不参与更新".to_string(),
+                crate::i18n::t("开发版不参与更新").to_string(),
                 p.text_tertiary,
                 None,
             ),
-            UpdateState::Idle => ("尚未检查".to_string(), p.text_tertiary, None),
+            UpdateState::Idle => (crate::i18n::t("尚未检查").to_string(), p.text_tertiary, None),
             UpdateState::Checking => (
-                "正在检查…".to_string(),
+                crate::i18n::t("正在检查…").to_string(),
                 p.text_secondary,
                 None,
             ),
-            UpdateState::Current => ("已是最新".to_string(), green, None),
+            UpdateState::Current => (crate::i18n::t("已是最新").to_string(), green, None),
             UpdateState::Available(offer) => (
-                "发现新版本".to_string(),
+                crate::i18n::t("发现新版本").to_string(),
                 p.accent,
-                Some(format!(
-                    "v{} · {} · 发布说明见 GitHub",
-                    offer.version,
-                    offer.asset_size_label()
-                )),
+                Some(crate::i18n::tf("v{} · {} · 发布说明见 GitHub", &[("0", format!("{}", offer.version)), ("1", format!("{}", offer.asset_size_label()))])),
             ),
             UpdateState::Downloading {
                 offer,
@@ -52,50 +48,44 @@ impl AppView {
                     None => String::new(),
                 };
                 (
-                    format!("下载中{suffix}"),
+                    crate::i18n::tf("下载中{suffix}", &[("suffix", format!("{}", suffix))]),
                     p.text_secondary,
-                    Some(format!(
-                        "正在下载 v{}（{}）…",
-                        offer.version,
-                        offer.asset_size_label()
-                    )),
+                    Some(crate::i18n::tf("正在下载 v{}（{}）…", &[("0", format!("{}", offer.version)), ("1", format!("{}", offer.asset_size_label()))])),
                 )
             }
             UpdateState::Verifying { offer } => (
-                "校验中…".to_string(),
+                crate::i18n::t("校验中…").to_string(),
                 p.text_secondary,
-                Some(format!("正在核对 v{} 的更新包完整性…", offer.version)),
+                Some(crate::i18n::tf("正在核对 v{} 的更新包完整性…", &[("0", format!("{}", offer.version))])),
             ),
             UpdateState::Installing { version, .. } => (
-                "正在安装…".to_string(),
+                crate::i18n::t("正在安装…").to_string(),
                 p.text_secondary,
-                Some(format!("正在安装 v{version}（无需操作）…")),
+                Some(crate::i18n::tf("正在安装 v{version}（无需操作）…", &[("version", format!("{}", version))])),
             ),
             UpdateState::Restarting { version } => (
-                "正在重启…".to_string(),
+                crate::i18n::t("正在重启…").to_string(),
                 green,
-                Some(format!("v{version} 安装完成，正在重启…")),
+                Some(crate::i18n::tf("v{version} 安装完成，正在重启…", &[("version", format!("{}", version))])),
             ),
             UpdateState::Staged { version, .. } => (
-                "待重启更新".to_string(),
+                crate::i18n::t("待重启更新").to_string(),
                 green,
-                Some(format!(
-                    "v{version} 已就绪 · 重启即可更新（你的本地储存库数据完全不受影响）"
-                )),
+                Some(crate::i18n::tf("v{version} 已就绪 · 重启即可更新（你的本地储存库数据完全不受影响）", &[("version", format!("{}", version))])),
             ),
             UpdateState::InstallFailed {
                 version, message, ..
             } => (
-                "安装未完成".to_string(),
+                crate::i18n::t("安装未完成").to_string(),
                 red,
-                Some(format!("v{version} 安装未完成：{message}")),
+                Some(crate::i18n::tf("v{version} 安装未完成：{message}", &[("version", format!("{}", version)), ("message", format!("{}", message))])),
             ),
             UpdateState::Ready { version, .. } => (
-                "已下载".to_string(),
+                crate::i18n::t("已下载").to_string(),
                 green,
-                Some(format!("v{version} 已下载并通过校验 · 请打开安装包完成安装")),
+                Some(crate::i18n::tf("v{version} 已下载并通过校验 · 请打开安装包完成安装", &[("version", format!("{}", version))])),
             ),
-            UpdateState::Failed(err) => ("检查失败".to_string(), red, Some(err.clone())),
+            UpdateState::Failed(err) => (crate::i18n::t("检查失败").to_string(), red, Some(err.clone())),
         };
         let installer = match &state {
             UpdateState::Ready { path, .. }
@@ -151,7 +141,7 @@ impl AppView {
                     .whitespace_nowrap()
                     .text_size(px(11.5))
                     .text_color(p.text_tertiary)
-                    .child("发现新版本时仅在软件内温和提醒，由你点击才更新"),
+                    .child(crate::i18n::t("发现新版本时仅在软件内温和提醒，由你点击才更新")),
             );
         if let Some(detail) = detail {
             info = info.child(
@@ -185,11 +175,11 @@ impl AppView {
         );
         if !revealable {
             let label = if matches!(state, UpdateState::Checking) {
-                "检查中…"
+                crate::i18n::t("检查中…")
             } else if busy {
-                "处理中…"
+                crate::i18n::t("处理中…")
             } else {
-                "检查更新"
+                crate::i18n::t("检查更新")
             };
             let mut btn = action_button("set:upd:check", label, check_hover, false, !busy);
             if !busy {
@@ -206,7 +196,7 @@ impl AppView {
         }
         if available {
             ctl = ctl.child(
-                action_button("set:upd:download", "下载更新", dl_hover, true, true)
+                action_button("set:upd:download", crate::i18n::t("下载更新"), dl_hover, true, true)
                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
                         this.set_hover_target("set:upd:download", if *h { 1. } else { 0. });
                         cx.notify();
@@ -218,7 +208,7 @@ impl AppView {
         }
         if downloading {
             ctl = ctl.child(
-                action_button("set:upd:cancel", "取消下载", dl_hover, false, true)
+                action_button("set:upd:cancel", crate::i18n::t("取消下载"), dl_hover, false, true)
                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
                         this.set_hover_target("set:upd:cancel", if *h { 1. } else { 0. });
                         cx.notify();
@@ -231,7 +221,7 @@ impl AppView {
         if staged {
             ctl = ctl
                 .child(
-                    action_button("set:upd:defer", "下次退出时更新", retry_hover, false, true)
+                    action_button("set:upd:defer", crate::i18n::t("下次退出时更新"), retry_hover, false, true)
                         .on_hover(cx.listener(|this, h: &bool, _, cx| {
                             this.set_hover_target("set:upd:defer", if *h { 1. } else { 0. });
                             cx.notify();
@@ -241,7 +231,7 @@ impl AppView {
                         })),
                 )
                 .child(
-                    action_button("set:upd:restart", "立即重启更新", retry_hover, true, true)
+                    action_button("set:upd:restart", crate::i18n::t("立即重启更新"), retry_hover, true, true)
                         .on_hover(cx.listener(|this, h: &bool, _, cx| {
                             this.set_hover_target("set:upd:restart", if *h { 1. } else { 0. });
                             cx.notify();
@@ -253,7 +243,7 @@ impl AppView {
         }
         if install_failed {
             ctl = ctl.child(
-                action_button("set:upd:retry", "重试安装", retry_hover, true, true)
+                action_button("set:upd:retry", crate::i18n::t("重试安装"), retry_hover, true, true)
                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
                         this.set_hover_target("set:upd:retry", if *h { 1. } else { 0. });
                         cx.notify();
@@ -265,7 +255,7 @@ impl AppView {
         }
         if revealable {
             ctl = ctl.child(
-                action_button("set:upd:reveal", "打开安装包位置", reveal_hover, false, true)
+                action_button("set:upd:reveal", crate::i18n::t("打开安装包位置"), reveal_hover, false, true)
                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
                         this.set_hover_target("set:upd:reveal", if *h { 1. } else { 0. });
                         cx.notify();
@@ -285,7 +275,7 @@ impl AppView {
         }
 
         let version_row = setting_row_custom(&p, info, ctl, true);
-        let version_section = section("软件版本", &p, vec![version_row]);
+        let version_section = section(crate::i18n::t("软件版本"), &p, vec![version_row]);
 
         // ---- 2. 版本历史（Quiet 式可展开列表，首条默认展开） ----
         let mut history_items = v_flex();
@@ -322,7 +312,7 @@ impl AppView {
                                     .text_size(px(10.))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(p.accent)
-                                    .child("当前版本"),
+                                    .child(crate::i18n::t("当前版本")),
                             )
                         }),
                 )
@@ -331,7 +321,7 @@ impl AppView {
                         .flex_shrink_0()
                         .text_size(px(11.5))
                         .text_color(p.text_tertiary)
-                        .child(if expanded { "收起 ▴" } else { "展开 ▾" }),
+                        .child(if expanded { crate::i18n::t("收起 ▴") } else { crate::i18n::t("展开 ▾") }),
                 )
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.updates.version_history_open =
@@ -360,14 +350,14 @@ impl AppView {
                                         .text_size(px(11.5))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(p.text_secondary)
-                                        .child(highlight.title),
+                                        .child(crate::i18n::t(highlight.title)),
                                 )
                                 .child(
                                     div()
                                         .text_size(px(11.))
                                         .line_height(relative(1.5))
                                         .text_color(p.text_tertiary)
-                                        .child(highlight.detail),
+                                        .child(crate::i18n::t(highlight.detail)),
                                 )
                         })),
                 );
@@ -375,7 +365,7 @@ impl AppView {
             history_items = history_items.child(item);
         }
         let history_section = v_flex()
-            .child(group_label("版本历史", &p))
+            .child(group_label(crate::i18n::t("版本历史"), &p))
             .child(history_items);
 
         v_flex()

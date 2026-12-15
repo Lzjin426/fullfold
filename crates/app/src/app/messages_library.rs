@@ -24,21 +24,18 @@ impl AppView {
                             fullfold_core::dev_samples::DevSeedStatus::SkippedNonEmpty => "skipped",
                         };
                         if outcome.status == fullfold_core::dev_samples::DevSeedStatus::Seeded {
-                            let mut body = format!(
-                                "已为开发库生成 {} 条样例（统一标签 dev-samples）。",
-                                outcome.seeded
-                            );
+                            let mut body = crate::i18n::tf("已为开发库生成 {} 条样例（统一标签 dev-samples）。", &[("0", format!("{}", outcome.seeded))]);
                             if outcome.video == fullfold_core::dev_samples::DevVideoStatus::SkippedNoFfmpeg {
-                                body.push_str("视频样例因本机未安装 ffmpeg 已跳过。");
+                                body.push_str(crate::i18n::t("视频样例因本机未安装 ffmpeg 已跳过。"));
                             }
                             if let Some(skipped) = outcome.skipped.first() {
                                 body.push_str(skipped);
                                 body.push('。');
                             }
-                            body.push_str("用 fullfold-cli dev-samples --reset 可随时重置。");
+                            body.push_str(crate::i18n::t("用 fullfold-cli dev-samples --reset 可随时重置。"));
                             self.notify_important(
                                 "dev-samples",
-                                "开发版测试样例已就绪",
+                                crate::i18n::t("开发版测试样例已就绪"),
                                 body,
                                 false,
                                 None,
@@ -197,7 +194,7 @@ impl AppView {
                                     cx.notify();
                                 } else {
                                     self.navigation.pending_panel_find = None;
-                                    self.show_notice("该条目被当前筛选排除".into());
+                                    self.show_notice(crate::i18n::t("该条目被当前筛选排除").into());
                                 }
                             }
                             if let Some(scene) = self.showcase_scene.take() {

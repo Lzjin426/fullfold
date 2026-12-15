@@ -46,35 +46,35 @@ pub(crate) enum MenuEntry {
 /// 打开类菜单项文案：文章打开阅读、图片预览、视频进播放面板。
 pub(crate) fn open_label(kind: ItemKind) -> &'static str {
     match kind {
-        ItemKind::Article => "打开阅读",
-        ItemKind::Image => "预览大图",
-        ItemKind::Video => "打开视频",
+        ItemKind::Article => crate::i18n::t("打开阅读"),
+        ItemKind::Image => crate::i18n::t("预览大图"),
+        ItemKind::Video => crate::i18n::t("打开视频"),
     }
 }
 
 fn quiet_export_label(total: usize) -> String {
     if total > 1 {
-        format!("导出 {total} 项到 Quiet…")
+        crate::i18n::tf("导出 {total} 项到 Quiet…", &[("total", format!("{}", total))])
     } else {
-        "导出到 Quiet…".into()
+        crate::i18n::t("导出到 Quiet…").into()
     }
 }
 
 fn obsidian_export_label(total: usize) -> String {
     if total > 1 {
-        format!("导出 {total} 项到 Obsidian…")
+        crate::i18n::tf("导出 {total} 项到 Obsidian…", &[("total", format!("{}", total))])
     } else {
-        "导出到 Obsidian…".into()
+        crate::i18n::t("导出到 Obsidian…").into()
     }
 }
 
 fn copy_label(sel: &SelectionSummary) -> String {
     if sel.total > 1 {
-        format!("复制 {} 个文件路径", sel.total)
+        crate::i18n::tf("复制 {} 个文件路径", &[("0", format!("{}", sel.total))])
     } else if sel.articles == 1 {
-        "复制正文".into()
+        crate::i18n::t("复制正文").into()
     } else {
-        "复制原图".into()
+        crate::i18n::t("复制原图").into()
     }
 }
 
@@ -86,26 +86,26 @@ pub(crate) fn media_export_label(sel: &SelectionSummary) -> Option<String> {
     match sel.images {
         0 => None,
         images => Some(if sel.total == 1 {
-            "导出原图…".into()
+            crate::i18n::t("导出原图…").into()
         } else {
-            format!("导出 {images} 张原图…")
+            crate::i18n::tf("导出 {images} 张原图…", &[("images", format!("{}", images))])
         }),
     }
 }
 
 fn folder_picker_label(total: usize) -> String {
     if total > 1 {
-        "将选中项归入文件夹".into()
+        crate::i18n::t("将选中项归入文件夹").into()
     } else {
-        "归入文件夹".into()
+        crate::i18n::t("归入文件夹").into()
     }
 }
 
 fn trash_label(total: usize) -> String {
     if total > 1 {
-        format!("移入回收站 ({total})")
+        crate::i18n::tf("移入回收站 ({total})", &[("total", format!("{}", total))])
     } else {
-        "移入回收站".into()
+        crate::i18n::t("移入回收站").into()
     }
 }
 

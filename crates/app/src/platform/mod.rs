@@ -2,6 +2,7 @@
 //! 避免 `Command::new` 与平台分支散落到业务和界面模块。
 
 pub(crate) mod caps;
+pub(crate) mod locale;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) mod always_on_top;
 pub(crate) mod process;

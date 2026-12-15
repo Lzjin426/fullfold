@@ -61,13 +61,13 @@ impl AppView {
 
         let body: Option<Div> = match view {
             PanelViewState::Empty => None,
-            PanelViewState::Searching => Some(spotlight_message("搜索中…".into(), p.text_tertiary)),
+            PanelViewState::Searching => Some(spotlight_message(crate::i18n::t("搜索中…").into(), p.text_tertiary)),
             PanelViewState::NoResults => Some(spotlight_message(
-                format!("未找到「{query_text}」"),
+                crate::i18n::tf("未找到「{query_text}」", &[("query_text", format!("{}", query_text))]),
                 p.text_tertiary,
             )),
             PanelViewState::Error => Some(spotlight_message(
-                format!("搜索暂不可用：{}", error.as_deref().unwrap_or("未知错误")),
+                crate::i18n::tf("搜索暂不可用：{}", &[("0", format!("{}", error.as_deref().unwrap_or(crate::i18n::t("未知错误"))))]),
                 p.text_secondary,
             )),
             PanelViewState::Results => Some(self.search_results_body(
@@ -297,12 +297,12 @@ impl AppView {
 
         let mut list = v_flex().w_full().px(px(6.)).py(px(5.));
         if image_count > 0 {
-            list = list.child(group_header("图像", image_count, p));
+            list = list.child(group_header(crate::i18n::t("图像"), image_count, p));
         }
         for (flat, &ix) in order.iter().enumerate() {
             if flat == image_count && order.len() > image_count {
                 let clip_count = order.len() - image_count + body_shown;
-                list = list.child(group_header("剪藏", clip_count, p));
+                list = list.child(group_header(crate::i18n::t("剪藏"), clip_count, p));
             }
             let key = format!("sp:row:{flat}");
             let hover = self.hover_value(&key);
@@ -332,7 +332,7 @@ impl AppView {
             list = list.child(row);
         }
         if body_shown > 0 && order.len() == image_count {
-            list = list.child(group_header("剪藏", body_shown, p));
+            list = list.child(group_header(crate::i18n::t("剪藏"), body_shown, p));
         }
         for (ix, hit) in body_hits.iter().take(body_shown).enumerate() {
             let flat = order.len() + ix;
@@ -406,29 +406,29 @@ impl AppView {
                     .gap(px(4.))
                     .items_center()
                     .child(keycap("↑↓"))
-                    .child("选择"),
+                    .child(crate::i18n::t("选择")),
             )
             .child(
                 h_flex()
                     .gap(px(4.))
                     .items_center()
                     .child(enter_key)
-                    .child("打开"),
+                    .child(crate::i18n::t("打开")),
             )
             .child(
                 h_flex()
                     .gap(px(4.))
                     .items_center()
                     .child(keycap("Esc"))
-                    .child("关闭"),
+                    .child(crate::i18n::t("关闭")),
             );
 
         let view_all_key = "sp:view-all";
         let hover = self.hover_value(view_all_key);
         let dest = match scope {
-            PanelScope::All => "在列表中筛选全部",
-            PanelScope::Images => "在图像中筛选全部",
-            PanelScope::Clips => "在剪藏中筛选全部",
+            PanelScope::All => crate::i18n::t("在列表中筛选全部"),
+            PanelScope::Images => crate::i18n::t("在图像中筛选全部"),
+            PanelScope::Clips => crate::i18n::t("在剪藏中筛选全部"),
         };
         let view_all = h_flex()
             .id(view_all_key)
@@ -610,9 +610,9 @@ fn item_row(
         StyledText::new(item.title.clone()).with_default_highlights(&title_style, highlights);
     let subtitle = item_subtitle(item);
     let marker = if item.kind == ItemKind::Image {
-        "图像"
+        crate::i18n::t("图像")
     } else {
-        "剪藏"
+        crate::i18n::t("剪藏")
     };
     let media = if item.kind == ItemKind::Image {
         result_thumb(p, item, thumb)
@@ -746,7 +746,7 @@ fn body_row(
                 .flex_shrink_0()
                 .text_size(px(10.5))
                 .text_color(p.text_tertiary)
-                .child("剪藏"),
+                .child(crate::i18n::t("剪藏")),
         )
 }
 

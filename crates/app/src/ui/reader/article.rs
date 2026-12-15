@@ -234,9 +234,7 @@ impl AppView {
                         div()
                             .text_size(px(11.5))
                             .text_color(rgb(0xB45309))
-                            .child(format!(
-                                "提示：有 {failed_count} 张外链图片没能保存到本地（正文以占位图显示）"
-                            )),
+                            .child(crate::i18n::tf("提示：有 {failed_count} 张外链图片没能保存到本地（正文以占位图显示）", &[("failed_count", format!("{}", failed_count))])),
                     )
                     .child({
                         let mut link = div()
@@ -247,7 +245,7 @@ impl AppView {
                             .text_color(rgb(0x92400E))
                             .hover(|s| s.underline());
                         if let Some(u) = source_url_for_click.clone() {
-                            link = link.child("打开原文").on_click(cx.listener(
+                            link = link.child(crate::i18n::t("打开原文")).on_click(cx.listener(
                                 move |this, _: &ClickEvent, _, cx| {
                                     this.bg.send(Job::OpenUrl(u.clone()));
                                     cx.notify();

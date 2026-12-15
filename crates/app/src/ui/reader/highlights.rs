@@ -127,7 +127,7 @@ impl AppView {
         if open_note {
             self.start_edit_highlight_note(hl.id, String::new(), window, cx);
         } else {
-            self.show_notice("已添加划词高亮".into());
+            self.show_notice(crate::i18n::t("已添加划词高亮").into());
         }
         cx.notify();
     }
@@ -141,7 +141,7 @@ impl AppView {
     ) {
         self.flush_highlight_note(cx);
         let input = cx.new(|cx| {
-            let mut st = InputState::new(window, cx).placeholder("写下你的批注，Enter 保存…");
+            let mut st = InputState::new(window, cx).placeholder(crate::i18n::t("写下你的批注，Enter 保存…"));
             if !initial.is_empty() {
                 st.set_value(initial, window, cx);
             }
@@ -208,7 +208,7 @@ impl AppView {
                 ..Default::default()
             },
         });
-        self.show_notice("已保存批注".into());
+        self.show_notice(crate::i18n::t("已保存批注").into());
         cx.notify();
     }
 
@@ -269,7 +269,7 @@ impl AppView {
                 ..Default::default()
             },
         });
-        self.show_notice("已删除高亮".into());
+        self.show_notice(crate::i18n::t("已删除高亮").into());
         cx.notify();
     }
 
@@ -298,9 +298,9 @@ impl AppView {
             },
         });
         self.show_notice(if has_more {
-            "已撤销标注改动".into()
+            crate::i18n::t("已撤销标注改动").into()
         } else {
-            "已撤销到初始标注".into()
+            crate::i18n::t("已撤销到初始标注").into()
         });
         cx.notify();
         true
@@ -330,7 +330,7 @@ impl AppView {
                 ..Default::default()
             },
         });
-        self.show_notice("已重做标注改动".into());
+        self.show_notice(crate::i18n::t("已重做标注改动").into());
         cx.notify();
         true
     }
@@ -405,22 +405,22 @@ impl AppView {
             return;
         };
         if item.highlights.is_empty() {
-            self.show_notice("当前文章还没有高亮标注".into());
+            self.show_notice(crate::i18n::t("当前文章还没有高亮标注").into());
             return;
         }
-        let mut out = format!("# {} · 高亮标注\n\n", item.title);
+        let mut out = crate::i18n::tf("# {} · 高亮标注\n\n", &[("0", format!("{}", item.title))]);
         if let Some(url) = &item.source_url {
-            out.push_str(&format!("> 原文：{url}\n\n"));
+            out.push_str(&crate::i18n::tf("> 原文：{url}\n\n", &[("url", format!("{}", url))]));
         }
         for hl in &item.highlights {
             out.push_str(&format!("> {}\n", hl.quote.replace('\n', "\n> ")));
             if !hl.note.trim().is_empty() {
-                out.push_str(&format!("\n批注：{}\n", hl.note.trim()));
+                out.push_str(&crate::i18n::tf("\n批注：{}\n", &[("0", format!("{}", hl.note.trim()))]));
             }
             out.push('\n');
         }
         cx.write_to_clipboard(ClipboardItem::new_string(out));
-        self.show_notice(format!("已复制 {} 条高亮标注", item.highlights.len()));
+        self.show_notice(crate::i18n::tf("已复制 {} 条高亮标注", &[("0", format!("{}", item.highlights.len()))]));
         cx.notify();
     }
 
@@ -444,7 +444,7 @@ impl AppView {
                 text
             };
             cx.write_to_clipboard(ClipboardItem::new_string(text));
-            self.show_notice("已复制选中文字".into());
+            self.show_notice(crate::i18n::t("已复制选中文字").into());
             cx.notify();
             return true;
         }
@@ -464,15 +464,15 @@ impl AppView {
             match source.as_deref().map(str::trim).filter(|url| !url.is_empty()) {
                 Some(url) => {
                     cx.write_to_clipboard(ClipboardItem::new_string(url.to_string()));
-                    self.show_notice("已复制视频链接".into());
+                    self.show_notice(crate::i18n::t("已复制视频链接").into());
                 }
-                None => self.show_notice("这个视频条目没有来源链接".into()),
+                None => self.show_notice(crate::i18n::t("这个视频条目没有来源链接").into()),
             }
             cx.notify();
             return true;
         }
         let Some(markdown) = clip.markdown.clone() else {
-            self.show_notice("正文还在加载，稍后再试".into());
+            self.show_notice(crate::i18n::t("正文还在加载，稍后再试").into());
             cx.notify();
             return true;
         };
@@ -494,9 +494,9 @@ impl AppView {
         let dual = crate::clipboard::write_text_and_html(&plain, &html);
         if !dual {
             cx.write_to_clipboard(ClipboardItem::new_string(plain));
-            self.show_notice("已复制到剪贴板（Markdown）".into());
+            self.show_notice(crate::i18n::t("已复制到剪贴板（Markdown）").into());
         } else {
-            self.show_notice("已复制到剪贴板（Markdown + HTML）".into());
+            self.show_notice(crate::i18n::t("已复制到剪贴板（Markdown + HTML）").into());
         }
         cx.notify();
         true
@@ -527,24 +527,24 @@ impl AppView {
 
     pub fn clip_reader_copy_markdown(&mut self, cx: &mut Context<Self>) -> bool {
         let Some((plain, _)) = self.clip_export_data() else {
-            self.show_notice("正文还在加载，稍后再试".into());
+            self.show_notice(crate::i18n::t("正文还在加载，稍后再试").into());
             cx.notify();
             return false;
         };
         cx.write_to_clipboard(ClipboardItem::new_string(plain));
-        self.show_notice("已复制 Markdown".into());
+        self.show_notice(crate::i18n::t("已复制 Markdown").into());
         cx.notify();
         true
     }
 
     pub fn clip_reader_copy_html(&mut self, cx: &mut Context<Self>) -> bool {
         let Some((_, html)) = self.clip_export_data() else {
-            self.show_notice("正文还在加载，稍后再试".into());
+            self.show_notice(crate::i18n::t("正文还在加载，稍后再试").into());
             cx.notify();
             return false;
         };
         cx.write_to_clipboard(ClipboardItem::new_string(html));
-        self.show_notice("已复制 HTML".into());
+        self.show_notice(crate::i18n::t("已复制 HTML").into());
         cx.notify();
         true
     }
@@ -609,7 +609,7 @@ impl AppView {
         } else {
             ItemStatus::Archived
         };
-        let msg = if archived { "已取消归档" } else { "已归档" };
+        let msg = if archived { crate::i18n::t("已取消归档") } else { crate::i18n::t("已归档") };
         self.set_status_for(vec![item.id], target, msg.into(), cx);
         true
     }
@@ -627,7 +627,7 @@ impl AppView {
             });
         match url.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
             Some(u) => self.bg.send(Job::OpenUrl(u)),
-            None => self.show_notice("该条目没有原网页链接".into()),
+            None => self.show_notice(crate::i18n::t("该条目没有原网页链接").into()),
         }
     }
 }

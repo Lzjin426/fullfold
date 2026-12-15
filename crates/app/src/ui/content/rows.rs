@@ -139,7 +139,7 @@ impl AppView {
         } else {
             None
         };
-        let site = site_name(item.source_url.as_deref()).unwrap_or_else(|| "文章".into());
+        let site = site_name(item.source_url.as_deref()).unwrap_or_else(|| crate::i18n::t("文章").into());
         let date_short = fmt_relative_date(item.added_at);
         let meta_line = format!("{site} · {date_short}");
         let drag_payload = self.make_drag_payload(&id);

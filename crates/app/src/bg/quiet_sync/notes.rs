@@ -11,10 +11,10 @@ fn compose_quiet_snapshot(markdown: &str, comments: &[quiet_cli::QuietComment]) 
     }
     out.push_str("\n---\n\n");
     if comments.is_empty() {
-        out.push_str("## Quiet 批注（0）\n");
+        out.push_str(crate::i18n::t("## Quiet 批注（0）\n"));
         return out;
     }
-    out.push_str(&format!("## Quiet 批注（{}）\n\n", comments.len()));
+    out.push_str(&crate::i18n::tf("## Quiet 批注（{}）\n\n", &[("0", format!("{}", comments.len()))]));
     for (index, comment) in comments.iter().enumerate() {
         let quote = comment
             .quote
@@ -22,7 +22,7 @@ fn compose_quiet_snapshot(markdown: &str, comments: &[quiet_cli::QuietComment]) 
             .collect::<Vec<_>>()
             .join(" ");
         let author = if comment.author.trim().is_empty() {
-            "匿名"
+            crate::i18n::t("匿名")
         } else {
             comment.author.trim()
         };
@@ -39,7 +39,7 @@ fn compose_quiet_snapshot(markdown: &str, comments: &[quiet_cli::QuietComment]) 
         for reply in &comment.replies {
             let text = reply.text.split_whitespace().collect::<Vec<_>>().join(" ");
             let author = if reply.author.trim().is_empty() {
-                "匿名"
+                crate::i18n::t("匿名")
             } else {
                 reply.author.trim()
             };
@@ -56,7 +56,7 @@ pub(in crate::bg) fn quiet_sync_scan(backend: &SharedBackend, tx: &MsgSink, sync
         let _ = tx.send(Msg::QuietScanDone {
             sync_gen,
             manual: false,
-            error: Some("未找到 Quiet 连接组件".into()),
+            error: Some(crate::i18n::t("未找到 Quiet 连接组件").into()),
         });
         return;
     };
@@ -104,7 +104,7 @@ pub(in crate::bg) fn quiet_sync_doc(
         let _ = tx.send(Msg::QuietScanDone {
             sync_gen,
             manual,
-            error: Some("未找到 Quiet 连接组件".into()),
+            error: Some(crate::i18n::t("未找到 Quiet 连接组件").into()),
         });
         return;
     };
@@ -157,7 +157,7 @@ pub(in crate::bg) fn quiet_apply_remote(
     backend: &SharedBackend,
     id: &ItemId,
 ) -> std::result::Result<crate::api::QuietApplyOutcome, String> {
-    let bin = quiet_cli::find_quiet_bin().ok_or_else(|| "未找到 Quiet 连接组件".to_string())?;
+    let bin = quiet_cli::find_quiet_bin().ok_or_else(|| crate::i18n::t("未找到 Quiet 连接组件").to_string())?;
     quiet_apply_remote_with_bin(backend, &bin, id)
 }
 
@@ -171,15 +171,15 @@ pub fn quiet_apply_remote_with_bin(
     let item = backend.item(id).map_err(|e| e.to_string())?;
     let doc = item
         .quiet_doc
-        .ok_or_else(|| "条目未关联 Quiet 文档".to_string())?;
+        .ok_or_else(|| crate::i18n::t("条目未关联 Quiet 文档").to_string())?;
     let (library, path) = quiet_doc_cli_args(&doc);
     let info = quiet_cli::info(bin, library.as_deref(), &path)
-        .map_err(|e| format!("读取 Quiet 文档信息失败：{e}"))?;
+        .map_err(|e| crate::i18n::tf("读取 Quiet 文档信息失败：{e}", &[("e", format!("{}", e))]))?;
     let markdown = quiet_cli::read_markdown(bin, library.as_deref(), &path)
-        .map_err(|e| format!("读取 Quiet 正文失败：{e}"))?;
+        .map_err(|e| crate::i18n::tf("读取 Quiet 正文失败：{e}", &[("e", format!("{}", e))]))?;
     let outcome = backend
         .quiet_apply_remote(id, &markdown, &info.rev, now_unix_ms())
-        .map_err(|e| format!("更新正文失败：{e}"))?;
+        .map_err(|e| crate::i18n::tf("更新正文失败：{e}", &[("e", format!("{}", e))]))?;
     crate::logging::line(
         "INFO",
         &format!(
@@ -199,7 +199,7 @@ fn version_body(content: &str) -> String {
             body = rest[end + 3..].trim_start_matches('\n');
         }
     }
-    if let Some(end) = body.rfind("\n---\n\n## Quiet 批注（") {
+    if let Some(end) = body.rfind(crate::i18n::t("\n---\n\n## Quiet 批注（")) {
         body = &body[..end];
     }
     let mut out = body.trim_end().to_string();
@@ -222,7 +222,7 @@ pub(in crate::bg) fn quiet_restore_version(
     id: &ItemId,
     file: &str,
 ) -> std::result::Result<crate::api::QuietApplyOutcome, String> {
-    let bin = quiet_cli::find_quiet_bin().ok_or_else(|| "未找到 Quiet 连接组件".to_string())?;
+    let bin = quiet_cli::find_quiet_bin().ok_or_else(|| crate::i18n::t("未找到 Quiet 连接组件").to_string())?;
     quiet_restore_version_with_bin(backend, &bin, id, file)
 }
 
@@ -239,17 +239,17 @@ pub fn quiet_restore_version_with_bin(
         .map_err(|e| e.to_string())?;
     let body = version_body(&content);
     if body.trim().is_empty() {
-        return Err("版本快照正文为空，已拒绝恢复".to_string());
+        return Err(crate::i18n::t("版本快照正文为空，已拒绝恢复").to_string());
     }
     let item = backend.item(id).map_err(|e| e.to_string())?;
     let doc = item
         .quiet_doc
-        .ok_or_else(|| "条目未关联 Quiet 文档".to_string())?;
+        .ok_or_else(|| crate::i18n::t("条目未关联 Quiet 文档").to_string())?;
     let (library, path) = quiet_doc_cli_args(&doc);
     let rev = quiet_cli::restore_markdown(bin, library.as_deref(), &path, &body)?;
     backend
         .quiet_apply_remote(id, &body, &rev, now_unix_ms())
-        .map_err(|e| format!("Quiet 已恢复，但写回本地正文失败：{e}"))
+        .map_err(|e| crate::i18n::tf("Quiet 已恢复，但写回本地正文失败：{e}", &[("e", format!("{}", e))]))
 }
 
 /// 解析重连时同名库的唯一库根：优先按保存的 `preferred_root` 精确匹配；
@@ -416,7 +416,7 @@ fn sync_linked_entry(
                     match backend.quiet_mark_synced(&entry.id, &info.rev) {
                         Ok(_) => changed = true,
                         Err(e) => {
-                            error = Some(format!("刷新 Quiet 同步时间失败：{e}"));
+                            error = Some(crate::i18n::tf("刷新 Quiet 同步时间失败：{e}", &[("e", format!("{}", e))]));
                         }
                     }
                 }
@@ -433,7 +433,7 @@ fn sync_linked_entry(
                                     "WARN",
                                     &format!("quiet comments failed id={}: {e}", entry.id),
                                 );
-                                error = Some(format!("读取 Quiet 批注清单失败：{e}"));
+                                error = Some(crate::i18n::tf("读取 Quiet 批注清单失败：{e}", &[("e", format!("{}", e))]));
                                 Vec::new()
                             }
                         };
@@ -452,12 +452,12 @@ fn sync_linked_entry(
                                 match backend.quiet_mark_remote(&entry.id, &info.rev) {
                                     Ok(_) => remote_pending = true,
                                     Err(e) => {
-                                        error = Some(format!("标记 Quiet 新改动失败：{e}"));
+                                        error = Some(crate::i18n::tf("标记 Quiet 新改动失败：{e}", &[("e", format!("{}", e))]));
                                     }
                                 }
                             }
                             Err(e) => {
-                                error = Some(format!("保存 Quiet 版本快照失败：{e}"));
+                                error = Some(crate::i18n::tf("保存 Quiet 版本快照失败：{e}", &[("e", format!("{}", e))]));
                             }
                         }
                     }
@@ -466,7 +466,7 @@ fn sync_linked_entry(
                             "WARN",
                             &format!("quiet read failed id={}: {e}", entry.id),
                         );
-                        error = Some(format!("读取 Quiet 正文失败：{e}"));
+                        error = Some(crate::i18n::tf("读取 Quiet 正文失败：{e}", &[("e", format!("{}", e))]));
                     }
                 }
             }
@@ -483,7 +483,7 @@ fn sync_linked_entry(
                     "WARN",
                     &format!("quiet info failed id={}: {e}", entry.id),
                 );
-                error = Some(format!("读取 Quiet 文档信息失败：{e}"));
+                error = Some(crate::i18n::tf("读取 Quiet 文档信息失败：{e}", &[("e", format!("{}", e))]));
             }
         }
     }

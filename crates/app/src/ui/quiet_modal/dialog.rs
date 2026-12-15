@@ -118,10 +118,10 @@ impl AppView {
                 .unwrap_or_default()
         } else {
             let mut meta = batch_summary(&kinds)
-                .trim_start_matches("已选 ")
+                .trim_start_matches(crate::i18n::t("已选 "))
                 .to_string();
             if linked_count > 0 {
-                meta.push_str(&format!(" · 其中 {linked_count} 篇已关联将跳过"));
+                meta.push_str(&crate::i18n::tf(" · 其中 {linked_count} 篇已关联将跳过", &[("linked_count", format!("{}", linked_count))]));
             }
             meta
         };
@@ -252,7 +252,7 @@ impl AppView {
                         .text_size(px(11.))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(p.text_tertiary)
-                        .child(if single { "文档标题" } else { "导出内容" }),
+                        .child(if single { crate::i18n::t("文档标题") } else { crate::i18n::t("导出内容") }),
                 )
                 .child(
                     div()
@@ -308,7 +308,7 @@ impl AppView {
                     .text_size(px(13.))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(p.text)
-                    .child(format!("批量导出 {} 条", ids.len())),
+                    .child(crate::i18n::tf("批量导出 {} 条", &[("0", format!("{}", ids.len()))])),
             );
         }
         content = content.child(content_row);
@@ -352,8 +352,8 @@ impl AppView {
         let submit_hover = self.hover_value("qd:submit");
         let cancel_hover = self.hover_value("qd:cancel");
         let hint = match target {
-            ExportTarget::Obsidian => "优先通过 Obsidian 官方 CLI 写入，未开启时自动直写仓库",
-            ExportTarget::Quiet => "以富文本文档导入到本地 Quiet 知识库",
+            ExportTarget::Obsidian => crate::i18n::t("优先通过 Obsidian 官方 CLI 写入，未开启时自动直写仓库"),
+            ExportTarget::Quiet => crate::i18n::t("以富文本文档导入到本地 Quiet 知识库"),
         };
         let mut footer_left = v_flex().min_w(px(0.)).flex_1().gap(px(2.)).child(
             div()
@@ -364,7 +364,7 @@ impl AppView {
                 .text_size(px(10.8))
                 .text_color(p.text_tertiary)
                 .child(if exporting && export_total > 0 {
-                    format!("第 {export_done} / {export_total} 篇 · {export_current}")
+                    crate::i18n::tf("第 {export_done} / {export_total} 篇 · {export_current}", &[("export_done", format!("{}", export_done)), ("export_total", format!("{}", export_total)), ("export_current", format!("{}", export_current))])
                 } else {
                     hint.to_string()
                 }),
@@ -389,7 +389,7 @@ impl AppView {
                     p.text_tertiary
                 })
                 .when(!locked, |d| d.cursor_pointer())
-                .child("另存为 Quiet 导入文件…")
+                .child(crate::i18n::t("另存为 Quiet 导入文件…"))
                 .on_hover(cx.listener(|this, h: &bool, _, cx| {
                     this.set_hover_target("qd:xml", if *h { 1. } else { 0. });
                     cx.notify();
@@ -438,7 +438,7 @@ impl AppView {
                         .relative()
                         .when(locked, |d| d.text_color(p.text_tertiary))
                         .when(!locked, |d| d.cursor_pointer())
-                        .child("取消")
+                        .child(crate::i18n::t("取消"))
                         .on_hover(cx.listener(|this, h: &bool, _, cx| {
                             this.set_hover_target("qd:cancel", if *h { 1. } else { 0. });
                             cx.notify();
@@ -481,12 +481,12 @@ impl AppView {
                         })
                         .child(if exporting {
                             if export_total > 0 {
-                                format!("正在导出 {export_done} / {export_total}…")
+                                crate::i18n::tf("正在导出 {export_done} / {export_total}…", &[("export_done", format!("{}", export_done)), ("export_total", format!("{}", export_total))])
                             } else {
-                                "正在导出…".to_string()
+                                crate::i18n::t("正在导出…").to_string()
                             }
                         } else {
-                            "导出".to_string()
+                            crate::i18n::t("导出").to_string()
                         })
                         .on_hover(cx.listener(|this, h: &bool, _, cx| {
                             this.set_hover_target("qd:submit", if *h { 1. } else { 0. });

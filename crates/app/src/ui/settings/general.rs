@@ -22,9 +22,9 @@ impl AppView {
             ));
         }
         for (label, pref, id) in [
-            ("浅色", ThemePref::Light, "set:theme:light"),
-            ("深色", ThemePref::Dark, "set:theme:dark"),
-            ("跟随系统", ThemePref::System, "set:theme:system"),
+            (crate::i18n::t("浅色"), ThemePref::Light, "set:theme:light"),
+            (crate::i18n::t("深色"), ThemePref::Dark, "set:theme:dark"),
+            (crate::i18n::t("跟随系统"), ThemePref::System, "set:theme:system"),
         ] {
             let active = current_theme == pref;
             let hover = self.hover_value(id);
@@ -40,10 +40,31 @@ impl AppView {
             );
         }
 
+        let current_lang = fullfold_core::config::language::normalize_pref(&self.settings.language);
+        let mut lang_seg = ghost_seg().flex_shrink_0();
+        for (label, pref, id) in [
+            (crate::i18n::t(crate::i18n::t("跟随系统")), "auto", "set:lang:auto"),
+            (crate::i18n::t("简体中文"), "zh-CN", "set:lang:zh"),
+            ("English", "en", "set:lang:en"),
+        ] {
+            let active = current_lang == pref;
+            let hover = self.hover_value(id);
+            lang_seg = lang_seg.child(
+                ghost_seg_option(&p, id, label, active, hover)
+                    .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                        this.set_hover_target(id, if *h { 1. } else { 0. });
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.set_language_pref(pref, window, cx);
+                    })),
+            );
+        }
+
         let glass_row = setting_row_clickable(
             &p,
             "set:general:glass",
-            "侧栏透明玻璃",
+            crate::i18n::t("侧栏透明玻璃"),
             None,
             toggle_switch(&p, self.settings.translucent_glass),
             false,
@@ -54,10 +75,11 @@ impl AppView {
         }));
 
         let appearance = section(
-            "外观",
+            crate::i18n::t("外观"),
             &p,
             vec![
-                setting_row(&p, "主题", None, theme_seg, false),
+                setting_row(&p, crate::i18n::t("主题"), None, theme_seg, false),
+                setting_row(&p, crate::i18n::t("界面语言"), None, lang_seg, false),
                 div().child(glass_row),
             ],
         );
@@ -71,8 +93,8 @@ impl AppView {
             ));
         }
         for (label, sp, id) in [
-            ("剪藏", AppSpace::Clips, "set:space:clips"),
-            ("图像", AppSpace::Gallery, "set:space:gallery"),
+            (crate::i18n::t("剪藏"), AppSpace::Clips, "set:space:clips"),
+            (crate::i18n::t("图像"), AppSpace::Gallery, "set:space:gallery"),
         ] {
             let active = current_space == sp;
             let hover = self.hover_value(id);
@@ -89,7 +111,7 @@ impl AppView {
         }
 
         let reset_hover = self.hover_value("set:layout:reset");
-        let reset_button = small_button(&p, "set:layout:reset", "恢复默认", reset_hover)
+        let reset_button = small_button(&p, "set:layout:reset", crate::i18n::t("恢复默认"), reset_hover)
             .on_hover(cx.listener(|this, h: &bool, _, cx| {
                 this.set_hover_target("set:layout:reset", if *h { 1. } else { 0. });
                 cx.notify();
@@ -99,11 +121,11 @@ impl AppView {
             }));
 
         let workspace = section(
-            "工作区",
+            crate::i18n::t("工作区"),
             &p,
             vec![
-                setting_row(&p, "启动默认进入", None, space_seg, false),
-                setting_row(&p, "分栏宽度", None, reset_button, true),
+                setting_row(&p, crate::i18n::t("启动默认进入"), None, space_seg, false),
+                setting_row(&p, crate::i18n::t("分栏宽度"), None, reset_button, true),
             ],
         );
 
@@ -113,15 +135,15 @@ impl AppView {
         let windows = crate::platform::caps().is_windows;
         let warn = wins_hotkey_warning(windows, ok, on);
         let desc = if !windows {
-            "当前系统不支持全局热键".to_string()
+            crate::i18n::t("当前系统不支持全局热键").to_string()
         } else if !ok {
-            "Ctrl+Alt+V 已被占用，关闭占用应用后重启恢复".to_string()
+            crate::i18n::t("Ctrl+Alt+V 已被占用，关闭占用应用后重启恢复").to_string()
         } else if on {
-            "任意应用按 Ctrl+Alt+V 收图进收件箱".to_string()
+            crate::i18n::t("任意应用按 Ctrl+Alt+V 收图进收件箱").to_string()
         } else {
-            "已关闭，仍可在软件内直接粘贴导入".to_string()
+            crate::i18n::t("已关闭，仍可在软件内直接粘贴导入").to_string()
         };
-        let mut info = row_info(&p, "全局快捷粘贴", Some(desc));
+        let mut info = row_info(&p, crate::i18n::t("全局快捷粘贴"), Some(desc));
         if warn {
             let color = warn_text();
             info = v_flex()
@@ -133,7 +155,7 @@ impl AppView {
                         .text_size(px(13.))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(p.text)
-                        .child("全局快捷粘贴"),
+                        .child(crate::i18n::t("全局快捷粘贴")),
                 )
                 .child(
                     div()
@@ -142,7 +164,7 @@ impl AppView {
                         .text_ellipsis()
                         .text_size(px(11.5))
                         .text_color(color)
-                        .child("Ctrl+Alt+V 已被占用，关闭占用应用后重启恢复"),
+                        .child(crate::i18n::t("Ctrl+Alt+V 已被占用，关闭占用应用后重启恢复")),
                 );
         }
         let hotkey_row = setting_row_clickable_custom(
@@ -156,14 +178,14 @@ impl AppView {
             d.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                 this.settings.global_capture_hotkey = !this.settings.global_capture_hotkey;
                 this.save_preferences();
-                this.show_notice("全局快捷粘贴设置已保存，下次启动生效".into());
+                this.show_notice(crate::i18n::t("全局快捷粘贴设置已保存，下次启动生效").into());
                 cx.notify();
             }))
         });
 
         let shortcuts_hover = self.hover_value("set:shortcuts:open");
         let shortcuts_button =
-            small_button(&p, "set:shortcuts:open", "查看（?）", shortcuts_hover)
+            small_button(&p, "set:shortcuts:open", crate::i18n::t("查看（?）"), shortcuts_hover)
                 .on_hover(cx.listener(|this, h: &bool, _, cx| {
                     this.set_hover_target("set:shortcuts:open", if *h { 1. } else { 0. });
                     cx.notify();
@@ -174,11 +196,11 @@ impl AppView {
                 }));
 
         let shortcuts = section(
-            "快捷键",
+            crate::i18n::t("快捷键"),
             &p,
             vec![
                 div().child(hotkey_row),
-                setting_row(&p, "全部快捷键", None, shortcuts_button, true),
+                setting_row(&p, crate::i18n::t("全部快捷键"), None, shortcuts_button, true),
             ],
         );
 

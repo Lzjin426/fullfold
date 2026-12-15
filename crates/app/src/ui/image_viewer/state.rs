@@ -723,7 +723,7 @@ pub(crate) fn classify_web_pixels(dx: f32, dy: f32, dt_ms: Option<f32>) -> WebSc
 /// 缩放药丸文案：适应基准态显示「适应」，否则显示相对真实像素的百分比。
 pub(crate) fn zoom_label(vp: &ViewerViewport, scale: f32) -> String {
     if vp.is_at_fit(scale) {
-        "适应".to_string()
+        crate::i18n::t("适应").to_string()
     } else {
         format!("{}%", (scale * 100.0).round().max(1.0) as u32)
     }

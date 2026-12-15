@@ -34,7 +34,7 @@ impl AppView {
         let actual = self.overlay_is_actual();
         let fit_label = format!(
             "{} ({})",
-            if actual { "适应窗口" } else { "实际大小" },
+            if actual { crate::i18n::t("适应窗口") } else { crate::i18n::t("实际大小") },
             current_combo_label("0")
         );
         let zoom_text = self.overlay_zoom_text();

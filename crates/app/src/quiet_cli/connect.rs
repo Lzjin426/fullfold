@@ -12,13 +12,13 @@ fn quiet_bin_note_path() -> Option<PathBuf> {
 #[cfg(not(target_family = "wasm"))]
 pub fn save_quiet_bin(path: &Path) -> Result<(), String> {
     let Some(note) = quiet_bin_note_path() else {
-        return Err("无法定位配置目录".into());
+        return Err(crate::i18n::t("无法定位配置目录").into());
     };
     if let Some(parent) = note.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("无法创建配置目录：{e}"))?;
+        std::fs::create_dir_all(parent).map_err(|e| crate::i18n::tf("无法创建配置目录：{e}", &[("e", format!("{}", e))]))?;
     }
     std::fs::write(&note, path.to_string_lossy().as_bytes())
-        .map_err(|e| format!("无法保存 Quiet 程序位置：{e}"))
+        .map_err(|e| crate::i18n::tf("无法保存 Quiet 程序位置：{e}", &[("e", format!("{}", e))]))
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -180,8 +180,8 @@ pub fn restore_markdown(
         Some(script.as_bytes()),
         std::time::Duration::from_secs(60),
     )
-    .map_err(|e| format!("恢复 Quiet 正文失败：{e}"))?;
+    .map_err(|e| crate::i18n::tf("恢复 Quiet 正文失败：{e}", &[("e", format!("{}", e))]))?;
     info(bin, library, doc)
         .map(|info| info.rev)
-        .map_err(|e| format!("恢复后读取 Quiet 文档信息失败：{e}"))
+        .map_err(|e| crate::i18n::tf("恢复后读取 Quiet 文档信息失败：{e}", &[("e", format!("{}", e))]))
 }

@@ -1,3 +1,4 @@
+import { t } from './i18n';
 /**
  * 把原始错误（英文堆栈、HTTP 状态、fetch 异常）翻成用户能直接看懂的中文。
  * UI 里只展示这里的结果，原始文本只用于控制台调试。
@@ -39,48 +40,48 @@ export function describeFailure(raw: unknown): FailureCopy {
     )
   ) {
     return {
-      message: '这页内容超过单次上限，本次没有保存；可以切到「页面图片」挑选部分图片保存。',
+      message: t('这页内容超过单次上限，本次没有保存；可以切到「页面图片」挑选部分图片保存。'),
       suggestImages: true,
     };
   }
 
   if (/403|401|forbidden|unauthorized|denied|防盗链|referer/.test(lower)) {
     return {
-      message: '原网页拒绝了这次图片访问（可能需要登录或稍后再试），可以稍后重试或只保存其中几张。',
+      message: t('原网页拒绝了这次图片访问（可能需要登录或稍后再试），可以稍后重试或只保存其中几张。'),
       suggestImages: true,
     };
   }
 
   if (/enotfound|econnrefused|network|failed to fetch|fetch failed|连接中断|socket|offline/.test(lower)) {
-    return { message: '网络连接中断，内容没有发出去。请确认网络或桌面端状态后重试。', suggestImages: false };
+    return { message: t('网络连接中断，内容没有发出去。请确认网络或桌面端状态后重试。'), suggestImages: false };
   }
 
   if (/timeout|timed out|超时|etimedout/.test(lower)) {
-    return { message: '这次保存等待超时，桌面端可能正忙。稍等几秒后可以重试。', suggestImages: false };
+    return { message: t('这次保存等待超时，桌面端可能正忙。稍等几秒后可以重试。'), suggestImages: false };
   }
 
   if (/defuddle|no article|无法提取|提取失败|empty article|no content/.test(lower)) {
     return {
-      message: '没能从这个页面识别出正文，可以换一篇普通文章页再试，或改用「页面图片」保存。',
+      message: t('没能从这个页面识别出正文，可以换一篇普通文章页再试，或改用「页面图片」保存。'),
       suggestImages: true,
     };
   }
 
   if (/not found|404/.test(lower)) {
-    return { message: '桌面端找不到这个接口，可能是版本过旧。更新 Fullfold 后重试。', suggestImages: false };
+    return { message: t('桌面端找不到这个接口，可能是版本过旧。更新 Fullfold 后重试。'), suggestImages: false };
   }
 
   if (/quota|storage|配额/.test(lower)) {
-    return { message: '浏览器本地存储空间不足，先同步或清理离线队列再重试。', suggestImages: false };
+    return { message: t('浏览器本地存储空间不足，先同步或清理离线队列再重试。'), suggestImages: false };
   }
 
   if (!detail) {
-    return { message: '操作没能完成，请再试一次。', suggestImages: false };
+    return { message: t('操作没能完成，请再试一次。'), suggestImages: false };
   }
 
   // 兜底：原始信息是英文堆栈时不直接展示给用户
   if (mostlyAscii(detail)) {
-    return { message: '操作没能完成，请再试一次；若一直失败，可以先把需要的图片单独保存。', suggestImages: true };
+    return { message: t('操作没能完成，请再试一次；若一直失败，可以先把需要的图片单独保存。'), suggestImages: true };
   }
 
   return { message: detail, suggestImages: false };

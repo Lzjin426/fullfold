@@ -25,7 +25,7 @@ impl AppView {
         }
         self.proxy_input
             .clone()
-            .expect("刚创建过的输入框必然存在")
+            .expect(crate::i18n::t("刚创建过的输入框必然存在"))
     }
 
     fn apply_proxy_mode(&mut self, mode: ProxyMode, cx: &mut Context<Self>) {
@@ -56,19 +56,19 @@ impl AppView {
 
         let desc = match mode {
             ProxyMode::System => match resolved.ytdlp.as_deref() {
-                Some(url) => format!("已检测系统代理 {url}"),
-                None => "未检测到系统代理，将直连".to_string(),
+                Some(url) => crate::i18n::tf("已检测系统代理 {url}", &[("url", format!("{}", url))]),
+                None => crate::i18n::t("未检测到系统代理，将直连").to_string(),
             },
-            ProxyMode::Manual => "手动填写代理地址".to_string(),
-            ProxyMode::Direct => "始终直连，不走任何代理".to_string(),
+            ProxyMode::Manual => crate::i18n::t("手动填写代理地址").to_string(),
+            ProxyMode::Direct => crate::i18n::t("始终直连，不走任何代理").to_string(),
         };
 
         // 无槽文字轻选：代理模式不再铺满一条厚重灰槽。
         let mut modes = ghost_seg().flex_shrink_0();
         for (value, label) in [
-            (ProxyMode::System, "跟随系统"),
-            (ProxyMode::Manual, "手动"),
-            (ProxyMode::Direct, "直连"),
+            (ProxyMode::System, crate::i18n::t("跟随系统")),
+            (ProxyMode::Manual, crate::i18n::t("手动")),
+            (ProxyMode::Direct, crate::i18n::t("直连")),
         ] {
             let active = mode == value;
             let key = match value {
@@ -91,7 +91,7 @@ impl AppView {
 
         let has_result = self.video.proxy_result.is_some();
         let mut rows: Vec<Div> = Vec::new();
-        rows.push(setting_row(&p, "代理模式", Some(desc), modes, false));
+        rows.push(setting_row(&p, crate::i18n::t("代理模式"), Some(desc), modes, false));
 
         if mode == ProxyMode::Manual {
             let input = self.ensure_proxy_input(window, cx);
@@ -99,7 +99,7 @@ impl AppView {
             let input_for_test = input.clone();
             let save_hover = self.hover_value("set:proxy:save");
             let test_hover = self.hover_value("set:proxy:test");
-            let save_btn = small_button(&p, "set:proxy:save", "保存", save_hover)
+            let save_btn = small_button(&p, "set:proxy:save", crate::i18n::t("保存"), save_hover)
                 .on_hover(cx.listener(|this, h: &bool, _, cx| {
                     this.set_hover_target("set:proxy:save", if *h { 1. } else { 0. });
                     cx.notify();
@@ -110,16 +110,16 @@ impl AppView {
                     this.settings.proxy_url = url;
                     this.video.proxy_result = None;
                     this.save_preferences();
-                    this.show_notice("代理设置已保存".into());
+                    this.show_notice(crate::i18n::t("代理设置已保存").into());
                     cx.notify();
                 }));
             let test_btn = small_button(
                 &p,
                 "set:proxy:test",
                 if self.video.proxy_testing {
-                    "测试中…"
+                    crate::i18n::t("测试中…")
                 } else {
-                    "测试连接"
+                    crate::i18n::t("测试连接")
                 },
                 test_hover,
             )
@@ -164,9 +164,9 @@ impl AppView {
                 &p,
                 "set:proxy:probe",
                 if self.video.proxy_testing {
-                    "测试中…"
+                    crate::i18n::t("测试中…")
                 } else {
-                    "测试连接"
+                    crate::i18n::t("测试连接")
                 },
                 probe_hover,
             )
@@ -179,7 +179,7 @@ impl AppView {
             }));
             rows.push(setting_row(
                 &p,
-                "连通性测试",
+                crate::i18n::t("连通性测试"),
                 None,
                 test_btn,
                 !has_result,
@@ -190,9 +190,7 @@ impl AppView {
             let (text, color) = match result {
                 Ok(text) => (text, ok_text(&p)),
                 Err(reason) => (
-                    format!(
-                        "连接失败：{reason}。检查代理地址与网络后重试；也可以先切到「直连」。"
-                    ),
+                    crate::i18n::tf("连接失败：{reason}。检查代理地址与网络后重试；也可以先切到「直连」。", &[("reason", format!("{}", reason))]),
                     p.danger,
                 ),
             };
@@ -209,6 +207,6 @@ impl AppView {
             );
         }
 
-        section("网络代理", &p, rows)
+        section(crate::i18n::t("网络代理"), &p, rows)
     }
 }

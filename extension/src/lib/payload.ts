@@ -1,3 +1,4 @@
+import { t, tf } from './i18n';
 import type {
   ArticleCapturePayload,
   ArticlePayloadImage,
@@ -130,13 +131,13 @@ export function articleImageStats(extracted: ExtractedArticle): { total: number;
 /** 图片超出单篇上限的提示文案；未超限返回空串。与「下载失败」是不同原因。 */
 export function articleImageOverflowNotice(total: number, kept: number): string {
   if (total <= kept) return '';
-  return `本页共 ${total} 张图片，超出单篇 ${MAX_ARTICLE_IMAGES} 张上限，已保存 ${kept} 张`;
+  return tf('本页共 {0} 张图片，超出单篇 {1} 张上限，已保存 {2} 张', total, MAX_ARTICLE_IMAGES, kept);
 }
 
 /** 超出单篇上限且进入离线队列时的提示文案；未超限返回空串。 */
 export function articleImageQueuedNotice(total: number, kept: number): string {
   if (total <= kept) return '';
-  return `本页共 ${total} 张图片，超出单篇 ${MAX_ARTICLE_IMAGES} 张上限，仅前 ${kept} 张进入待同步队列`;
+  return tf('本页共 {0} 张图片，超出单篇 {1} 张上限，仅前 {2} 张进入待同步队列', total, MAX_ARTICLE_IMAGES, kept);
 }
 
 export function buildArticlePayload(
@@ -214,24 +215,24 @@ function utf8Bytes(value: string): number {
 /** 按契约 §1.1 的限制做本地预检；返回中文错误说明，通过则返回 null。 */
 export function checkPayloadLimits(payload: CapturePayload): string | null {
   if (payload.kind === 'images' && payload.images.length > MAX_PAGE_IMAGES) {
-    return `单次最多 ${MAX_PAGE_IMAGES} 张图片。`;
+    return tf('单次最多 {0} 张图片。', MAX_PAGE_IMAGES);
   }
   if (payload.kind === 'article' && payload.images.length > MAX_ARTICLE_IMAGES) {
-    return `单篇最多 ${MAX_ARTICLE_IMAGES} 张图片。`;
+    return tf('单篇最多 {0} 张图片。', MAX_ARTICLE_IMAGES);
   }
   if (payload.kind === 'article' && (payload.videos?.length ?? 0) > MAX_ARTICLE_VIDEOS) {
-    return `单篇最多 ${MAX_ARTICLE_VIDEOS} 个视频。`;
+    return tf('单篇最多 {0} 个视频。', MAX_ARTICLE_VIDEOS);
   }
   if (payload.kind === 'article') {
     if (utf8Bytes(payload.article.markdown) > MAX_MARKDOWN_BYTES) {
-      return '文章 Markdown 超过 1MB，已停止发送。';
+      return t('文章 Markdown 超过 1MB，已停止发送。');
     }
     if (utf8Bytes(payload.article.html) > MAX_HTML_BYTES) {
-      return '文章 HTML 超过 16MB，已停止发送。';
+      return t('文章 HTML 超过 16MB，已停止发送。');
     }
   }
   if (utf8Bytes(JSON.stringify(payload)) > MAX_BODY_BYTES) {
-    return '请求体超过 64MB，已停止发送。';
+    return t('请求体超过 64MB，已停止发送。');
   }
   return null;
 }

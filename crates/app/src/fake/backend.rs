@@ -149,7 +149,7 @@ impl Backend for FakeBackend {
                 }
                 None => report
                     .failed
-                    .push(("<empty>".into(), "FakeBackend 不支持".into())),
+                    .push(("<empty>".into(), crate::i18n::t("FakeBackend 不支持").into())),
             }
             progress(ImportProgress {
                 done: i + 1,
@@ -366,11 +366,11 @@ impl Backend for FakeBackend {
     }
 
     fn thumbnail(&self, _id: &ItemId, _px: u32) -> Result<PathBuf> {
-        Err(CoreError::Unsupported("FakeBackend 不生成缩略图".into()))
+        Err(CoreError::Unsupported(crate::i18n::t("FakeBackend 不生成缩略图").into()))
     }
 
     fn original_path(&self, _id: &ItemId) -> Result<PathBuf> {
-        Err(CoreError::Unsupported("FakeBackend 无本地原图文件".into()))
+        Err(CoreError::Unsupported(crate::i18n::t("FakeBackend 无本地原图文件").into()))
     }
 
     fn rescan(&self, progress: &mut dyn FnMut(ImportProgress)) -> Result<()> {
@@ -392,19 +392,19 @@ impl Backend for FakeBackend {
         _progress: &mut dyn FnMut(ImportProgress),
     ) -> Result<CaptureReport> {
         Err(CoreError::Unsupported(
-            "FakeBackend 不支持浏览器捕获".into(),
+            crate::i18n::t("FakeBackend 不支持浏览器捕获").into(),
         ))
     }
 
     fn article(&self, _id: &ItemId) -> Result<ArticleDoc> {
         Err(CoreError::Unsupported(
-            "FakeBackend 不支持文章".into(),
+            crate::i18n::t("FakeBackend 不支持文章").into(),
         ))
     }
 
     fn export_quiet(&self, _id: &ItemId) -> Result<QuietExport> {
         Err(CoreError::Unsupported(
-            "FakeBackend 不支持 Quiet 导出".into(),
+            crate::i18n::t("FakeBackend 不支持 Quiet 导出").into(),
         ))
     }
 }

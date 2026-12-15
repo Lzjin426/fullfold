@@ -117,21 +117,18 @@ impl PurgeSummary {
     pub(crate) fn permanent_delete_copy(&self) -> String {
         let mut parts: Vec<String> = Vec::new();
         if self.articles > 0 {
-            parts.push(format!("文章 {} 篇", self.articles));
+            parts.push(crate::i18n::tf("文章 {} 篇", &[("0", format!("{}", self.articles))]));
         }
         if self.videos > 0 {
-            parts.push(format!("视频 {} 个", self.videos));
+            parts.push(crate::i18n::tf("视频 {} 个", &[("0", format!("{}", self.videos))]));
         }
         if self.images > 0 {
-            parts.push(format!("图片 {} 张", self.images));
+            parts.push(crate::i18n::tf("图片 {} 张", &[("0", format!("{}", self.images))]));
         }
         match parts.len() {
-            0 => "回收站里的文章、视频与图片的本地文件将被永久删除，无法恢复。".to_string(),
-            1 => format!("所选{}的本地文件将被永久删除，无法恢复。", parts[0]),
-            _ => format!(
-                "所选{}的本地文件将被永久删除，无法恢复。",
-                parts.join("、")
-            ),
+            0 => crate::i18n::t("回收站里的文章、视频与图片的本地文件将被永久删除，无法恢复。").to_string(),
+            1 => crate::i18n::tf("所选{}的本地文件将被永久删除，无法恢复。", &[("0", format!("{}", parts[0]))]),
+            _ => crate::i18n::tf("所选{}的本地文件将被永久删除，无法恢复。", &[("0", format!("{}", parts.join("、")))]),
         }
     }
 }

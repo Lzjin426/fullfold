@@ -1,3 +1,4 @@
+import { t, tf } from '../i18n';
 /**
  * Pinterest 专项适配：pin 详情页与图板（board）页。
  *
@@ -227,7 +228,7 @@ export function parsePinterestContent(doc: Document, pageUrl: string): Pinterest
     ) || null;
   return {
     kind,
-    title: title || description.slice(0, 40) || (kind === 'pin' ? 'Pinterest 图片' : 'Pinterest 图板'),
+    title: title || description.slice(0, 40) || (kind === 'pin' ? t('Pinterest 图片') : t('Pinterest 图板')),
     description,
     author,
     images,
@@ -280,8 +281,8 @@ export const pinterestSiteAdapter: SiteAdapter = {
         siteId: 'pinterest',
         siteLabel: 'Pinterest',
         pageKind: kind,
-        badgeText: '已识别：Pinterest',
-        description: '还没读取到图片，请等待页面加载完成后再剪藏。',
+        badgeText: t('已识别：Pinterest'),
+        description: t('还没读取到图片，请等待页面加载完成后再剪藏。'),
         preferredTab: 'images',
       };
     }
@@ -291,25 +292,25 @@ export const pinterestSiteAdapter: SiteAdapter = {
       pageKind: kind,
       badgeText:
         kind === 'pin'
-          ? '已识别：Pinterest 图片'
-          : `已识别：Pinterest 图板（${content.images.length} 张）`,
+          ? t('已识别：Pinterest 图片')
+          : tf('已识别：Pinterest 图板（{0} 张）', content.images.length),
       description:
         kind === 'pin'
-          ? '保存原图与描述；切到「页面图片」可单独收图。'
-          : '按图板顺序收齐全部 pin 原图，适合批量入库视觉素材。',
+          ? t('保存原图与描述；切到「页面图片」可单独收图。')
+          : t('按图板顺序收齐全部 pin 原图，适合批量入库视觉素材。'),
       preferredTab: 'images',
       imageCountHint: content.images.length,
     };
   },
   extractArticle: async (doc, _win, url): Promise<ArticleExtraction> => {
     const content = parsePinterestContent(doc, url);
-    if (!content) return { ok: false, error: '没能读取到 Pinterest 图片，请等页面加载完成后再试。' };
+    if (!content) return { ok: false, error: t('没能读取到 Pinterest 图片，请等页面加载完成后再试。') };
     const article = renderPinterest(content, url);
     try {
       attachSiteSnapshot(article, buildPinterestSnapshotDocument(doc, url, content));
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
-      console.warn(`[fullfold] Pinterest 快照生成失败，仅保留纯净阅读：${detail}`);
+      console.warn(tf('[fullfold] Pinterest 快照生成失败，仅保留纯净阅读：{0}', detail));
     }
     return { ok: true, article };
   },
@@ -319,7 +320,7 @@ export const pinterestSiteAdapter: SiteAdapter = {
     const images: CollectedPageImage[] = content.images.map((imageUrl) => ({
       url: imageUrl,
       alt: content.title,
-      caption: content.author ? `作者：${content.author}` : '',
+      caption: content.author ? tf('作者：{0}', content.author) : '',
       width: 0,
       height: 0,
       author: content.author ?? undefined,

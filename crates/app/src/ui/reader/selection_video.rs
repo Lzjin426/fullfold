@@ -198,7 +198,7 @@ impl AppView {
                                 c.pending_sel = None;
                                 c.sel_popover_pos = None;
                             }
-                            this.show_notice("已复制选中文本".into());
+                            this.show_notice(crate::i18n::t("已复制选中文本").into());
                             cx.notify();
                         }),
                     ),

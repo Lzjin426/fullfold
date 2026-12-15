@@ -1,3 +1,4 @@
+import { tf } from './i18n';
 /**
  * 后台保存（右键菜单 / 快捷键 / 收藏）的投递流程。
  *
@@ -127,7 +128,7 @@ export async function deliverCaptureWithReport(
   const detail = `${captureReportMessage(label, report)}。`;
   // tabId 必须透传：否则原网页上 sticky 的「正在保存」提示不会被结果覆盖。
   await deps.announce(
-    captureSuccessNotice(label, `${captureReportCounts(report, ' · ')}，可在桌面端收件箱查看。`),
+    captureSuccessNotice(label, tf('{0}，可在桌面端收件箱查看。', captureReportCounts(report, ' · '))),
     detail,
     true,
     tabId,

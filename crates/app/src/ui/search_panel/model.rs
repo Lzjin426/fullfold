@@ -25,9 +25,9 @@ impl PanelScope {
 
     pub fn label(self) -> &'static str {
         match self {
-            PanelScope::All => "全部",
-            PanelScope::Images => "图像",
-            PanelScope::Clips => "剪藏",
+            PanelScope::All => crate::i18n::t("全部"),
+            PanelScope::Images => crate::i18n::t("图像"),
+            PanelScope::Clips => crate::i18n::t("剪藏"),
         }
     }
 
@@ -47,12 +47,12 @@ impl PanelScope {
 /// 解析「图: / 集:」前缀（兼容全角冒号与首尾空白）。返回作用域与去掉前缀的词。
 pub fn parse_panel_query(raw: &str) -> (PanelScope, &str) {
     let trimmed = raw.trim_start();
-    for (prefix, scope) in [("图:", PanelScope::Images), ("图：", PanelScope::Images)] {
+    for (prefix, scope) in [(crate::i18n::t("图:"), PanelScope::Images), (crate::i18n::t("图："), PanelScope::Images)] {
         if let Some(rest) = trimmed.strip_prefix(prefix) {
             return (scope, rest.trim());
         }
     }
-    for (prefix, scope) in [("集:", PanelScope::Clips), ("集：", PanelScope::Clips)] {
+    for (prefix, scope) in [(crate::i18n::t("集:"), PanelScope::Clips), (crate::i18n::t("集："), PanelScope::Clips)] {
         if let Some(rest) = trimmed.strip_prefix(prefix) {
             return (scope, rest.trim());
         }

@@ -24,9 +24,9 @@ impl AppView {
 
         let selected = self.quiet.selection.len();
         let header_title = if selected > 1 {
-            format!("已选 {selected} 项")
+            crate::i18n::tf("已选 {selected} 项", &[("selected", format!("{}", selected))])
         } else {
-            "信息".to_string()
+            crate::i18n::t("信息").to_string()
         };
         outer = outer.child(
             h_flex()
@@ -69,7 +69,7 @@ impl AppView {
                     .justify_center()
                     .text_size(px(metrics::TEXT_BODY))
                     .text_color(p.text_tertiary)
-                    .child("选择图片以查看详细信息"),
+                    .child(crate::i18n::t("选择图片以查看详细信息")),
             );
             return outer.child(col);
         }
@@ -109,11 +109,8 @@ impl AppView {
         if selected > 1 {
             let total: u64 = images.iter().map(|image| image.size).sum();
             col = col.child(row(
-                "所选图片",
-                value_style(format!(
-                    "{selected} 张 · 共 {}",
-                    crate::fake::fmt_size(total)
-                ))
+                crate::i18n::t("所选图片"),
+                value_style(crate::i18n::tf("{selected} 张 · 共 {}", &[("selected", format!("{}", selected)), ("0", format!("{}", crate::fake::fmt_size(total)))]))
                 .into_any_element(),
             ));
         } else if let Some(image) = images.first() {
@@ -170,14 +167,14 @@ impl AppView {
             let dims = if image.width > 0 && image.height > 0 {
                 format!("{} × {} px", image.width, image.height)
             } else {
-                "尺寸未知".to_string()
+                crate::i18n::t("尺寸未知").to_string()
             };
             col = col.child(row(
-                "尺寸",
+                crate::i18n::t("尺寸"),
                 value_style(dims).into_any_element(),
             ));
             col = col.child(row(
-                "大小",
+                crate::i18n::t("大小"),
                 value_style(crate::fake::fmt_size(image.size)).into_any_element(),
             ));
             // Quiet 仓库按「图片 → 所属文档」展示；Obsidian / 本机文件夹没有文档语义，
@@ -250,7 +247,7 @@ impl AppView {
                         if hover > 0.01 {
                             link = link.child(crate::ui::tooltip::icon_hover_tip_at(
                                 &p,
-                                "在 Quiet 中打开",
+                                crate::i18n::t("在 Quiet 中打开"),
                                 None,
                                 crate::ui::tooltip::TipPlacement::AboveLeft,
                             ));
@@ -258,19 +255,19 @@ impl AppView {
                         link.child(title_row).into_any_element()
                     }
                     None => {
-                        value_style("未归类（没有文档引用）".to_string()).into_any_element()
+                        value_style(crate::i18n::t("未归类（没有文档引用）").to_string()).into_any_element()
                     }
                 };
-                col = col.child(row("所在文档", owner_value));
+                col = col.child(row(crate::i18n::t("所在文档"), owner_value));
             } else {
                 let source = match source_kind {
                     fullfold_core::config::settings::ExternalRepoKind::Obsidian => {
-                        "Obsidian 仓库（默认素材/附件目录）"
+                        crate::i18n::t("Obsidian 仓库（默认素材/附件目录）")
                     }
-                    _ => "本机文件夹（只读）",
+                    _ => crate::i18n::t("本机文件夹（只读）"),
                 };
                 col = col.child(row(
-                    "来源",
+                    crate::i18n::t("来源"),
                     value_style(source.to_string()).into_any_element(),
                 ));
             }
@@ -279,12 +276,12 @@ impl AppView {
             } else {
                 image.abs_path(&root).display().to_string()
             };
-            col = col.child(row("本地路径", value_style(abs).into_any_element()));
+            col = col.child(row(crate::i18n::t("本地路径"), value_style(abs).into_any_element()));
         }
 
         // ---- 操作 ----
         let actions = wrapped_action_rows(vec![
-            self.insp_action_btn("qi:import", IconName::Download, "导入到图库", false)
+            self.insp_action_btn("qi:import", IconName::Download, crate::i18n::t("导入到图库"), false)
                 .on_hover(cx.listener(|this, h: &bool, _, cx| {
                     this.set_hover_target("qi:import", if *h { 1. } else { 0. });
                     cx.notify();
@@ -306,7 +303,7 @@ impl AppView {
                         this.open_quiet_import_menu(abs, image.name, ev.position(), cx);
                     }
                 })),
-            self.insp_action_btn("qi:reveal", IconName::FolderOpen, "在文件夹中显示", false)
+            self.insp_action_btn("qi:reveal", IconName::FolderOpen, crate::i18n::t("在文件夹中显示"), false)
                 .on_hover(cx.listener(|this, h: &bool, _, cx| {
                     this.set_hover_target("qi:reveal", if *h { 1. } else { 0. });
                     cx.notify();
@@ -359,7 +356,7 @@ impl AppView {
                     doc: crate::quiet_cli::open_doc_target(&doc),
                     fallback_path: Some(path),
                 });
-                self.show_notice(format!("正在 Quiet 中打开「{title}」…"));
+                self.show_notice(crate::i18n::tf("正在 Quiet 中打开「{title}」…", &[("title", format!("{}", title))]));
             }
             crate::quiet_cli::QuietOpenPlan::Reveal(message) => {
                 self.show_notice(message.to_string());

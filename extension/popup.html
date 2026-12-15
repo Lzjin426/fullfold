@@ -3,13 +3,13 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Fullfold 捕获</title>
+    <title data-i18n="Fullfold 捕获">Fullfold 捕获</title>
   </head>
   <body>
     <main class="app" id="app">
       <!-- 单行 40px 顶栏：干净下划线双栏 + 极克制连接状态点（无冗余品牌栏） -->
       <header class="top-bar" id="top-bar">
-        <div class="top-tabs" id="tab-row" role="tablist" aria-label="保存方式">
+        <div class="top-tabs" id="tab-row" role="tablist" aria-label="保存方式" data-i18n-aria-label="保存方式">
           <button
             id="tab-article"
             class="top-tab active"
@@ -18,7 +18,7 @@
             aria-selected="true"
             aria-controls="article-pane"
             data-tab="article"
-          >
+           data-i18n="剪藏网页">
             剪藏网页
           </button>
           <button
@@ -30,7 +30,7 @@
             aria-controls="images-pane"
             data-tab="images"
           >
-            <span id="tab-images-label">页面图片</span><span id="image-count" class="tab-count hidden">0</span>
+            <span id="tab-images-label" data-i18n="页面图片">页面图片</span><span id="image-count" class="tab-count hidden">0</span>
           </button>
         </div>
         <button
@@ -38,6 +38,8 @@
           class="conn-indicator"
           type="button"
           aria-label="连接状态，点击重新检测"
+          data-i18n-aria-label="连接状态，点击重新检测"
+          data-i18n-title="连接状态"
           title="连接状态"
         >
           <span id="bridge-badge" class="conn-dot" aria-hidden="true"></span>
@@ -50,11 +52,11 @@
 
       <div class="ext-body" id="ext-body">
         <!-- 方案 A：自动匹配待确认视图（6 位码作为折叠兜底） -->
-        <section id="pair-panel" class="pair-panel hidden" aria-label="连接 Fullfold 桌面端">
-          <div id="pair-title" class="pair-title">检测到运行中的 Fullfold</div>
-          <div id="pair-desc" class="pair-desc">发送请求后，在桌面端顶部点一次「允许」即可永久连接。</div>
+        <section id="pair-panel" class="pair-panel hidden" aria-label="连接 Fullfold 桌面端" data-i18n-aria-label="连接 Fullfold 桌面端">
+          <div id="pair-title" class="pair-title" data-i18n="检测到运行中的 Fullfold">检测到运行中的 Fullfold</div>
+          <div id="pair-desc" class="pair-desc" data-i18n="发送请求后，在桌面端顶部点一次「允许」即可永久连接。">发送请求后，在桌面端顶部点一次「允许」即可永久连接。</div>
           <div id="pair-status" class="pair-status hidden"></div>
-          <button id="pair-link" class="link-btn pair-link" type="button">改用 6 位配对码</button>
+          <button id="pair-link" class="link-btn pair-link" type="button" data-i18n="改用 6 位配对码">改用 6 位配对码</button>
           <div id="pair-code-wrap" class="pair-code-wrap">
             <input
               id="pair-code"
@@ -62,57 +64,59 @@
               inputmode="numeric"
               maxlength="6"
               placeholder="6 位配对码"
+              data-i18n-placeholder="6 位配对码"
               autocomplete="one-time-code"
               aria-label="6 位配对码"
+              data-i18n-aria-label="6 位配对码"
             />
-            <button id="pair-btn" class="pair-code-btn" type="button">配对</button>
+            <button id="pair-btn" class="pair-code-btn" type="button" data-i18n="配对">配对</button>
           </div>
         </section>
 
         <div id="main-content" class="main-content">
           <section id="article-pane" class="pane" role="tabpanel" aria-labelledby="tab-article">
             <div class="page-head">
-              <div id="page-title" class="page-title">正在读取当前网页…</div>
+              <div id="page-title" class="page-title" data-i18n="正在读取当前网页…">正在读取当前网页…</div>
               <div class="page-meta">
                 <span id="page-domain" class="page-domain">—</span>
-                <span id="saved-badge" class="meta-badge hidden">已保存过</span>
+                <span id="saved-badge" class="meta-badge hidden" data-i18n="已保存过">已保存过</span>
                 <span id="site-badge" class="meta-badge hidden"></span>
-                <span id="video-hint" class="meta-badge hidden">含视频</span>
+                <span id="video-hint" class="meta-badge hidden" data-i18n="含视频">含视频</span>
                 <span id="site-count" class="site-count"></span>
               </div>
             </div>
 
             <div class="field-grid">
               <label class="field">
-                <span>文件夹</span>
+                <span data-i18n="文件夹">文件夹</span>
                 <select id="folder-select">
-                  <option value="">默认（未分类）</option>
+                  <option value="" data-i18n="默认（未分类）">默认（未分类）</option>
                 </select>
               </label>
               <label class="field">
-                <span>标签</span>
-                <input id="tags-input" type="text" placeholder="空格分隔" />
+                <span data-i18n="标签">标签</span>
+                <input id="tags-input" type="text" placeholder="空格分隔" data-i18n-placeholder="空格分隔" />
               </label>
             </div>
-            <div id="tag-chips" class="chips" role="group" aria-label="常用标签"></div>
+            <div id="tag-chips" class="chips" role="group" aria-label="常用标签" data-i18n-aria-label="常用标签"></div>
             <!-- 站点专项只留极简紧凑单行开关 -->
-            <div id="site-panel" class="site-panel hidden" aria-label="站点专项剪藏">
+            <div id="site-panel" class="site-panel hidden" aria-label="站点专项剪藏" data-i18n-aria-label="站点专项剪藏">
               <div id="site-progress" class="site-progress hidden">
                 <div id="site-progress-fill" class="site-progress-fill" style="width: 0%"></div>
               </div>
               <div id="site-toggle-row" class="opt-row hidden">
-                <span id="site-toggle-label" class="opt-label">自动展开长串（最多 30 条）</span>
+                <span id="site-toggle-label" class="opt-label" data-i18n="自动展开长串（最多 30 条）">自动展开长串（最多 30 条）</span>
                 <button
                   id="site-toggle"
                   class="switch on"
                   type="button"
                   role="switch"
                   aria-checked="true"
-                  aria-label="自动展开长串（最多 30 条）"
+                  aria-label="自动展开长串（最多 30 条）" data-i18n-aria-label="自动展开长串（最多 30 条）"
                 ></button>
               </div>
               <label id="video-session-setting" class="opt-row hidden">
-                <span class="opt-label">附带视频并暂借登录态（仅内存 30 分钟）</span>
+                <span class="opt-label" data-i18n="附带视频并暂借登录态（仅内存 30 分钟）">附带视频并暂借登录态（仅内存 30 分钟）</span>
                 <span class="switch-wrap">
                   <input id="video-session-enabled" class="switch-native" type="checkbox" checked />
                   <span class="switch-track" aria-hidden="true"></span>
@@ -120,28 +124,29 @@
               </label>
             </div>
 
-            <button id="unpair-btn" class="link-btn unpair-link hidden" type="button" title="解除当前扩展与图库的配对">
-              解除连接
+            <button id="unpair-btn" class="link-btn unpair-link hidden" type="button" title="解除当前扩展与图库的配对" data-i18n-title="解除当前扩展与图库的配对">
+              <span data-i18n="解除连接">解除连接</span>
             </button>
           </section>
 
           <section id="images-pane" class="pane hidden" role="tabpanel" aria-labelledby="tab-images">
             <div class="img-head">
-              <span id="image-summary">还没有扫描这个页面</span>
+              <span id="image-summary" data-i18n="还没有扫描这个页面">还没有扫描这个页面</span>
               <div class="img-actions">
                 <button
                   id="scan-more-btn"
                   class="text-btn"
                   type="button"
                   title="会短暂滚动整个页面以加载懒加载图片，扫完会回到你原来的位置"
+                  data-i18n-title="会短暂滚动整个页面以加载懒加载图片，扫完会回到你原来的位置"
                 >
-                  扫更多
+                  <span data-i18n="扫更多">扫更多</span>
                 </button>
-                <button id="toggle-all" class="text-btn" type="button">全选</button>
+                <button id="toggle-all" class="text-btn" type="button" data-i18n="全选">全选</button>
               </div>
             </div>
-            <div id="image-grid" class="img-grid" role="group" aria-label="页面图片">
-              <p class="empty">切换到「页面图片」时才会扫描，不会自动滚动网页。</p>
+            <div id="image-grid" class="img-grid" role="group" aria-label="页面图片" data-i18n-aria-label="页面图片">
+              <p class="empty" data-i18n="切换到「页面图片」时才会扫描，不会自动滚动网页。">切换到「页面图片」时才会扫描，不会自动滚动网页。</p>
             </div>
           </section>
         </div>
@@ -150,10 +155,10 @@
       <!-- 永久钉底主操作栏：不随中间滚动，任何页面状态都固定可见 -->
       <footer class="foot" id="foot">
         <button id="save-article-btn" class="cta" type="button">
-          <span id="save-article-label">剪藏网页</span>
+          <span id="save-article-label" data-i18n="剪藏网页">剪藏网页</span>
           <span id="cta-kbd" class="cta-kbd">↵ · Alt+Shift+S</span>
         </button>
-        <button id="save-images-btn" class="cta hidden" type="button" disabled>保存图片</button>
+        <button id="save-images-btn" class="cta hidden" type="button" disabled data-i18n="保存图片">保存图片</button>
       </footer>
     </main>
     <script type="module" src="/src/popup/main.ts"></script>

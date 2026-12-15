@@ -39,9 +39,9 @@ impl AppView {
         // 右侧仅留 Windows 窗口控制三键的避让留白，不再放圆圈关闭按钮。
         {
             let header_title = if self.collection.selection.len() > 1 {
-                format!("已选 {} 项", self.collection.selection.len())
+                crate::i18n::tf("已选 {} 项", &[("0", format!("{}", self.collection.selection.len()))])
             } else {
-                "信息".to_string()
+                crate::i18n::t("信息").to_string()
             };
             outer = outer.child(
                 h_flex()
@@ -85,7 +85,7 @@ impl AppView {
                     .justify_center()
                     .text_size(px(metrics::TEXT_BODY))
                     .text_color(p.text_tertiary)
-                    .child("选择素材以查看详细信息"),
+                    .child(crate::i18n::t("选择素材以查看详细信息")),
             );
             outer = outer.child(col);
             return outer;
@@ -98,17 +98,17 @@ impl AppView {
                 let ids_restore = self.collection.selection.clone();
                 let ids_purge = self.collection.selection.clone();
                 for row in wrapped_action_rows(vec![
-                    self.insp_action_btn("multi:restore", IconName::RotateCcw, "恢复", false)
+                    self.insp_action_btn("multi:restore", IconName::RotateCcw, crate::i18n::t("恢复"), false)
                         .on_hover(cx.listener(|this, h: &bool, _, cx| {
                             this.set_hover_target("multi:restore", if *h { 1. } else { 0. });
                             cx.notify();
                         }))
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.bg.send(Job::Restore(ids_restore.clone()));
-                            this.show_notice("已恢复选中素材".into());
+                            this.show_notice(crate::i18n::t("已恢复选中素材").into());
                             cx.notify();
                         })),
-                    self.insp_action_btn("multi:purge", IconName::Trash, "彻底删除", true)
+                    self.insp_action_btn("multi:purge", IconName::Trash, crate::i18n::t("彻底删除"), true)
                         .on_hover(cx.listener(|this, h: &bool, _, cx| {
                             this.set_hover_target("multi:purge", if *h { 1. } else { 0. });
                             cx.notify();
@@ -128,7 +128,7 @@ impl AppView {
                 let ids_unarch = self.collection.selection.clone();
                 let n_status = self.collection.selection.len();
                 let mut actions = vec![
-                    self.insp_action_btn("multi:copy", IconName::Copy, "复制", false)
+                    self.insp_action_btn("multi:copy", IconName::Copy, crate::i18n::t("复制"), false)
                         .on_hover(cx.listener(|this, h: &bool, _, cx| {
                             this.set_hover_target("multi:copy", if *h { 1. } else { 0. });
                             cx.notify();
@@ -136,7 +136,7 @@ impl AppView {
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, _cx| {
                             this.bg.send(Job::CopyItems(ids_copy.clone()));
                         })),
-                    self.insp_action_btn("multi:exp", IconName::Download, "导出", false)
+                    self.insp_action_btn("multi:exp", IconName::Download, crate::i18n::t("导出"), false)
                         .on_hover(cx.listener(|this, h: &bool, _, cx| {
                             this.set_hover_target("multi:exp", if *h { 1. } else { 0. });
                             cx.notify();
@@ -147,7 +147,7 @@ impl AppView {
                 ];
                 if self.navigation.nav == NavSel::Inbox {
                     actions.push(
-                        self.insp_action_btn("multi:file", IconName::Check, "完成整理", false)
+                        self.insp_action_btn("multi:file", IconName::Check, crate::i18n::t("完成整理"), false)
                             .on_hover(cx.listener(|this, h: &bool, _, cx| {
                                 this.set_hover_target("multi:file", if *h { 1. } else { 0. });
                                 cx.notify();
@@ -158,14 +158,14 @@ impl AppView {
                                     this.set_status_for(
                                         ids.clone(),
                                         ItemStatus::Filed,
-                                        format!("已整理 {n_status} 项"),
+                                        crate::i18n::tf("已整理 {n_status} 项", &[("n_status", format!("{}", n_status))]),
                                         cx,
                                     );
                                 }
                             })),
                     );
                     actions.push(
-                        self.insp_action_btn("multi:archive", IconName::Archive, "归档", false)
+                        self.insp_action_btn("multi:archive", IconName::Archive, crate::i18n::t("归档"), false)
                             .on_hover(cx.listener(|this, h: &bool, _, cx| {
                                 this.set_hover_target("multi:archive", if *h { 1. } else { 0. });
                                 cx.notify();
@@ -176,7 +176,7 @@ impl AppView {
                                     this.set_status_for(
                                         ids.clone(),
                                         ItemStatus::Archived,
-                                        format!("已归档 {n_status} 项"),
+                                        crate::i18n::tf("已归档 {n_status} 项", &[("n_status", format!("{}", n_status))]),
                                         cx,
                                     );
                                 }
@@ -188,7 +188,7 @@ impl AppView {
                         self.insp_action_btn(
                             "multi:unarchive",
                             IconName::ArchiveRestore,
-                            "取消归档",
+                            crate::i18n::t("取消归档"),
                             false,
                         )
                         .on_hover(cx.listener(|this, h: &bool, _, cx| {
@@ -201,7 +201,7 @@ impl AppView {
                                 this.set_status_for(
                                     ids.clone(),
                                     ItemStatus::Filed,
-                                    format!("已取消归档 {n_status} 项"),
+                                    crate::i18n::tf("已取消归档 {n_status} 项", &[("n_status", format!("{}", n_status))]),
                                     cx,
                                 );
                             }
@@ -209,7 +209,7 @@ impl AppView {
                     );
                 }
                 actions.push(
-                    self.insp_action_btn("multi:del", IconName::Trash, "删除", true)
+                    self.insp_action_btn("multi:del", IconName::Trash, crate::i18n::t("删除"), true)
                         .on_hover(cx.listener(|this, h: &bool, _, cx| {
                             this.set_hover_target("multi:del", if *h { 1. } else { 0. });
                             cx.notify();
@@ -238,7 +238,7 @@ impl AppView {
                     .justify_center()
                     .text_size(px(metrics::TEXT_BODY))
                     .text_color(p.text_tertiary)
-                    .child("加载中…"),
+                    .child(crate::i18n::t("加载中…")),
             );
             outer = outer.child(col);
             return outer;
@@ -322,7 +322,7 @@ impl AppView {
             let mut actions = h_flex().gap(px(5.)).flex_wrap();
             if is_image {
                 actions = actions.child(
-                    self.insp_action_btn("insp:act:copy", IconName::Copy, "复制", false)
+                    self.insp_action_btn("insp:act:copy", IconName::Copy, crate::i18n::t("复制"), false)
                         .on_hover(cx.listener(|this, h: &bool, _, cx| {
                             this.set_hover_target("insp:act:copy", if *h { 1. } else { 0. });
                             cx.notify();
@@ -334,7 +334,7 @@ impl AppView {
             }
             actions = actions
                 .child(
-                    self.insp_action_btn("insp:act:finder", IconName::FolderOpen, "定位", false)
+                    self.insp_action_btn("insp:act:finder", IconName::FolderOpen, crate::i18n::t("定位"), false)
                         .on_hover(cx.listener(|this, h: &bool, _, cx| {
                             this.set_hover_target("insp:act:finder", if *h { 1. } else { 0. });
                             cx.notify();
@@ -347,7 +347,7 @@ impl AppView {
                     self.insp_action_btn(
                         "insp:act:open",
                         IconName::ExternalLink,
-                        if is_video { "播放" } else { "打开" },
+                        if is_video { crate::i18n::t("播放") } else { crate::i18n::t("打开") },
                         false,
                     )
                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
@@ -361,7 +361,7 @@ impl AppView {
             // 「导出」只是图片原图导出：视频条目绝不出现图片导出钮。
             if is_image {
                 actions = actions.child(
-                    self.insp_action_btn("insp:act:exp", IconName::Download, "导出", false)
+                    self.insp_action_btn("insp:act:exp", IconName::Download, crate::i18n::t("导出"), false)
                         .on_hover(cx.listener(|this, h: &bool, _, cx| {
                             this.set_hover_target("insp:act:exp", if *h { 1. } else { 0. });
                             cx.notify();
@@ -426,9 +426,9 @@ impl AppView {
                                     this.request_query(true);
                                     this.hist_push();
                                     this.show_notice(if added {
-                                        format!("已加入颜色条件 {hex_search}")
+                                        crate::i18n::tf("已加入颜色条件 {hex_search}", &[("hex_search", format!("{}", hex_search))])
                                     } else {
-                                        format!("已移除颜色条件 {hex_search}")
+                                        crate::i18n::tf("已移除颜色条件 {hex_search}", &[("hex_search", format!("{}", hex_search))])
                                     });
                                     cx.notify();
                                 }),
@@ -440,14 +440,14 @@ impl AppView {
                     div()
                         .text_size(px(metrics::TEXT_CAPTION))
                         .text_color(p.accent)
-                        .child(format!("已复制色值 {hex}")),
+                        .child(crate::i18n::tf("已复制色值 {hex}", &[("hex", format!("{}", hex))])),
                 );
             } else {
                 pal_block = pal_block.child(
                     div()
                         .text_size(px(metrics::TEXT_CAPTION))
                         .text_color(p.text_tertiary)
-                        .child("左键复制色值 · 右键按该色筛选相似素材"),
+                        .child(crate::i18n::t("左键复制色值 · 右键按该色筛选相似素材")),
                 );
             }
             #[cfg(feature = "devtools")]
@@ -502,7 +502,7 @@ impl AppView {
         // 多行备注（Enter 换行，Cmd/Ctrl+Enter 或失焦保存）
         {
             let mut note_sec =
-                v_flex().gap(px(metrics::SPACE_6)).child(section_label("备注", &p));
+                v_flex().gap(px(metrics::SPACE_6)).child(section_label(crate::i18n::t("备注"), &p));
             if matches!(self.interaction.editing.as_ref().map(|e| e.field), Some(EditField::Note)) {
                 if let Some(ed) = &self.interaction.editing {
                     if let EditInput::Multi(ta) = &ed.input {
@@ -510,14 +510,14 @@ impl AppView {
                             div()
                                 .text_size(px(metrics::TEXT_CAPTION))
                                 .text_color(p.text_tertiary)
-                                .child("回车换行 · Cmd/Ctrl + Enter 或点外部保存"),
+                                .child(crate::i18n::t("回车换行 · Cmd/Ctrl + Enter 或点外部保存")),
                         );
                     }
                 }
             } else {
                 let is_empty = item.note.is_empty();
                 let note_text = if is_empty {
-                    "点击添加多行备注…".to_string()
+                    crate::i18n::t("点击添加多行备注…").to_string()
                 } else {
                     item.note.clone()
                 };
@@ -549,7 +549,7 @@ impl AppView {
         // 来源链接（支持原地编辑 + 一键在浏览器打开）
         {
             let mut url_sec =
-                v_flex().gap(px(metrics::SPACE_6)).child(section_label("来源链接", &p));
+                v_flex().gap(px(metrics::SPACE_6)).child(section_label(crate::i18n::t("来源链接"), &p));
             if matches!(
                 self.interaction.editing.as_ref().map(|e| e.field),
                 Some(EditField::SourceUrl)
@@ -588,7 +588,7 @@ impl AppView {
                                 .child(
                                     url_opt
                                         .clone()
-                                        .unwrap_or_else(|| "点击添加网页来源链接…".into()),
+                                        .unwrap_or_else(|| crate::i18n::t("点击添加网页来源链接…").into()),
                                 )
                                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                     this.begin_edit(EditField::SourceUrl, window, cx);
@@ -640,39 +640,39 @@ impl AppView {
                 .bg(p.raised)
                 .border_1()
                 .border_color(p.card_border)
-                .child(self.detail_row("类型", "网页文章".into()))
+                .child(self.detail_row(crate::i18n::t("类型"), crate::i18n::t("网页文章").into()))
                 .child(self.detail_row(
-                    "状态",
+                    crate::i18n::t("状态"),
                     if item.read {
-                        "已读".into()
+                        crate::i18n::t("已读").into()
                     } else {
-                        "未读".into()
+                        crate::i18n::t("未读").into()
                     },
                 ));
             if let Some(author) = item.author.as_deref().filter(|s| !s.trim().is_empty()) {
-                info_card = info_card.child(self.detail_row("作者", author.to_string()));
+                info_card = info_card.child(self.detail_row(crate::i18n::t("作者"), author.to_string()));
             }
             if let Some(date) = item.published_at.as_deref().filter(|s| !s.trim().is_empty()) {
-                info_card = info_card.child(self.detail_row("发布于", date.to_string()));
+                info_card = info_card.child(self.detail_row(crate::i18n::t("发布于"), date.to_string()));
             }
             if item.reading_min > 0 {
-                info_card = info_card.child(self.detail_row("阅读时长", format!("{} 分钟", item.reading_min)));
+                info_card = info_card.child(self.detail_row(crate::i18n::t("阅读时长"), crate::i18n::tf("{} 分钟", &[("0", format!("{}", item.reading_min))])));
             }
             info_card = info_card
-                .child(self.detail_row("划词标注", format!("{} 条", item.highlights.len())))
-                .child(self.detail_row("正文大小", fmt_size(item.bytes)))
-                .child(self.detail_row("添加于", fmt_datetime_cn(item.added_at)));
+                .child(self.detail_row(crate::i18n::t("划词标注"), crate::i18n::tf("{} 条", &[("0", format!("{}", item.highlights.len()))])))
+                .child(self.detail_row(crate::i18n::t("正文大小"), fmt_size(item.bytes)))
+                .child(self.detail_row(crate::i18n::t("添加于"), fmt_datetime_cn(item.added_at)));
             if !item.failed_images.is_empty() {
                 info_card = info_card.child(self.detail_row(
-                    "未保存的图片",
-                    format!("{} 张", item.failed_images.len()),
+                    crate::i18n::t("未保存的图片"),
+                    crate::i18n::tf("{} 张", &[("0", format!("{}", item.failed_images.len()))]),
                 ));
             }
             col = col.child(
                 v_flex()
                     .mt(px(metrics::SPACE_4))
                     .gap(px(metrics::SPACE_8))
-                    .child(section_label("文章信息", &p))
+                    .child(section_label(crate::i18n::t("文章信息"), &p))
                     .child(info_card),
             );
             if let Some(video) = video_summary {
@@ -680,7 +680,7 @@ impl AppView {
                 let ready = video.video_ready;
                 col = col.child(self.render_video_info_section(&item, &p, ready));
                 col = col.child(
-                    self.insp_action_btn("insp:video-action", IconName::Video, if ready { "播放视频" } else { "下载视频" }, false)
+                    self.insp_action_btn("insp:video-action", IconName::Video, if ready { crate::i18n::t("播放视频") } else { crate::i18n::t("下载视频") }, false)
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             if ready { this.bg.send(Job::OpenVideo(id.clone())); }
                             else { this.start_video_download(id.clone(), cx); }
@@ -698,24 +698,24 @@ impl AppView {
                 .bg(p.raised)
                 .border_1()
                 .border_color(p.card_border)
-                .child(self.detail_row("类型", item.ext.to_uppercase()));
+                .child(self.detail_row(crate::i18n::t("类型"), item.ext.to_uppercase()));
             // 图片也可能带作者（Unsplash/小红书等）：非空才占一行，空白不浪费高度。
             if let Some(author) = image_author(item.author.as_deref()) {
-                info_card = info_card.child(self.detail_row("作者", author.to_string()));
+                info_card = info_card.child(self.detail_row(crate::i18n::t("作者"), author.to_string()));
             }
             info_card = info_card
-                .child(self.detail_row("尺寸", format!("{} × {}", item.width, item.height)))
-                .child(self.detail_row("大小", fmt_size(item.bytes)))
-                .child(self.detail_row("文件名", item.original_filename.clone()))
-                .child(self.detail_row("添加于", fmt_datetime_cn(item.added_at)));
+                .child(self.detail_row(crate::i18n::t("尺寸"), format!("{} × {}", item.width, item.height)))
+                .child(self.detail_row(crate::i18n::t("大小"), fmt_size(item.bytes)))
+                .child(self.detail_row(crate::i18n::t("文件名"), item.original_filename.clone()))
+                .child(self.detail_row(crate::i18n::t("添加于"), fmt_datetime_cn(item.added_at)));
             if let Some(path) = &item.source_path {
-                info_card = info_card.child(self.detail_row("原路径", path.clone()));
+                info_card = info_card.child(self.detail_row(crate::i18n::t("原路径"), path.clone()));
             }
             col = col.child(
                 v_flex()
                     .mt(px(metrics::SPACE_4))
                     .gap(px(metrics::SPACE_8))
-                    .child(section_label("详细信息", &p))
+                    .child(section_label(crate::i18n::t("详细信息"), &p))
                     .child(info_card),
             );
 
@@ -735,7 +735,7 @@ impl AppView {
                         .items_center()
                         .justify_between()
                         .cursor_pointer()
-                        .child(section_label("EXIF 拍摄参数", &p))
+                        .child(section_label(crate::i18n::t("EXIF 拍摄参数"), &p))
                         .child(icon_el(
                             if open {
                                 IconName::ChevronDown
@@ -764,25 +764,25 @@ impl AppView {
                         .border_1()
                         .border_color(p.card_border);
                     if let Some(v) = &exif.camera {
-                        card = card.child(self.detail_row("相机", v.clone()));
+                        card = card.child(self.detail_row(crate::i18n::t("相机"), v.clone()));
                     }
                     if let Some(v) = &exif.lens {
-                        card = card.child(self.detail_row("镜头", v.clone()));
+                        card = card.child(self.detail_row(crate::i18n::t("镜头"), v.clone()));
                     }
                     if let Some(v) = &exif.taken_at {
-                        card = card.child(self.detail_row("拍摄于", v.clone()));
+                        card = card.child(self.detail_row(crate::i18n::t("拍摄于"), v.clone()));
                     }
                     if let Some(v) = exif.iso {
                         card = card.child(self.detail_row("ISO", v.to_string()));
                     }
                     if let Some(v) = &exif.aperture {
-                        card = card.child(self.detail_row("光圈", v.clone()));
+                        card = card.child(self.detail_row(crate::i18n::t("光圈"), v.clone()));
                     }
                     if let Some(v) = &exif.shutter {
-                        card = card.child(self.detail_row("快门", v.clone()));
+                        card = card.child(self.detail_row(crate::i18n::t("快门"), v.clone()));
                     }
                     if let Some(v) = &exif.focal {
-                        card = card.child(self.detail_row("焦距", v.clone()));
+                        card = card.child(self.detail_row(crate::i18n::t("焦距"), v.clone()));
                     }
                     exif_sec = exif_sec.child(card);
                 }

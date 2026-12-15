@@ -82,7 +82,7 @@ impl AppView {
     /// 兜底：手动选择一个 Obsidian 库文件夹（读取其 `.obsidian/app.json` 决定扫描根）。
     pub fn pick_obsidian_vault_folder(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
-            let Some(path) = crate::pick::folder("选择 Obsidian 库文件夹").await else {
+            let Some(path) = crate::pick::folder(crate::i18n::t("选择 Obsidian 库文件夹")).await else {
                 return;
             };
             let _ = this.update_in(cx, |this, window, cx| {
@@ -131,7 +131,7 @@ impl AppView {
                         div()
                             .text_size(px(metrics::TEXT_CAPTION))
                             .text_color(p.text_secondary)
-                            .child("正在读取本机 Obsidian 库…"),
+                            .child(crate::i18n::t("正在读取本机 Obsidian 库…")),
                     ),
             );
         } else if vaults.is_empty() {
@@ -147,7 +147,7 @@ impl AppView {
                             .text_size(px(metrics::TEXT_BODY))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(p.text)
-                            .child("没有发现本机 Obsidian 库"),
+                            .child(crate::i18n::t("没有发现本机 Obsidian 库")),
                     )
                     .child(
                         div()
@@ -156,7 +156,7 @@ impl AppView {
                             .text_size(px(metrics::TEXT_CAPTION))
                             .line_height(relative(metrics::LH_BODY))
                             .text_color(p.text_tertiary)
-                            .child("请先在 Obsidian 中打开一个库，或直接手动选择库文件夹。"),
+                            .child(crate::i18n::t("请先在 Obsidian 中打开一个库，或直接手动选择库文件夹。")),
                     ),
             );
         } else {
@@ -169,12 +169,12 @@ impl AppView {
                     vault
                         .attachment_folder
                         .as_deref()
-                        .map(|raw| format!("附件目录「{raw}」未找到 · 将扫描整个库"))
-                        .unwrap_or_else(|| "整个库".to_string())
+                        .map(|raw| crate::i18n::tf("附件目录「{raw}」未找到 · 将扫描整个库", &[("raw", format!("{}", raw))]))
+                        .unwrap_or_else(|| crate::i18n::t("整个库").to_string())
                 } else if let Some(rel) = vault.attachment_rel() {
-                    format!("素材/附件目录 · {rel}")
+                    crate::i18n::tf("素材/附件目录 · {rel}", &[("rel", format!("{}", rel))])
                 } else {
-                    "未配置附件目录 · 扫描整个库".to_string()
+                    crate::i18n::t("未配置附件目录 · 扫描整个库").to_string()
                 };
                 // 同名库（不同路径）必须各自有独立元素 ID，避免 hover/点击串行。
                 let key = format!("obp:vault:{ix}");
@@ -247,7 +247,7 @@ impl AppView {
                             .flex_shrink_0()
                             .text_size(px(metrics::TEXT_BADGE))
                             .text_color(p.accent)
-                            .child("已在侧栏")
+                            .child(crate::i18n::t("已在侧栏"))
                     }));
                 row = row
                     .cursor_pointer()
@@ -287,7 +287,7 @@ impl AppView {
                     .min_w(px(0.))
                     .text_size(px(11.))
                     .text_color(p.text_tertiary)
-                    .child("只读访问：仅读取图片，绝不写入、修改或删除库内原文件。"),
+                    .child(crate::i18n::t("只读访问：仅读取图片，绝不写入、修改或删除库内原文件。")),
             )
             .child(
                 div()
@@ -303,7 +303,7 @@ impl AppView {
                     .cursor_pointer()
                     .text_size(px(12.))
                     .text_color(p.text_secondary)
-                    .child("手动选择文件夹…")
+                    .child(crate::i18n::t("手动选择文件夹…"))
                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
                         this.set_hover_target("obp:manual", if *h { 1. } else { 0. });
                         cx.notify();
@@ -326,7 +326,7 @@ impl AppView {
                     .cursor_pointer()
                     .text_size(px(12.))
                     .text_color(p.text_secondary)
-                    .child("取消")
+                    .child(crate::i18n::t("取消"))
                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
                         this.set_hover_target("obp:cancel", if *h { 1. } else { 0. });
                         cx.notify();
@@ -359,13 +359,13 @@ impl AppView {
                             .text_size(px(15.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(p.text)
-                            .child("接入 Obsidian 仓库"),
+                            .child(crate::i18n::t("接入 Obsidian 仓库")),
                     )
                     .child(
                         div()
                             .text_size(px(11.5))
                             .text_color(p.text_tertiary)
-                            .child("自动定位库内默认素材/附件目录，只读浏览"),
+                            .child(crate::i18n::t("自动定位库内默认素材/附件目录，只读浏览")),
                     ),
             )
             .child(

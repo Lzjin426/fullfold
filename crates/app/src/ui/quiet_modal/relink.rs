@@ -18,7 +18,7 @@ impl AppView {
             q.cli_bin = crate::quiet_cli::find_quiet_bin();
             q.loading_libs = q.cli_bin.is_some();
             if q.cli_bin.is_none() {
-                q.error = Some(CLI_MISSING_HELP.to_string());
+                q.error = Some(cli_missing_help().to_string());
                 false
             } else {
                 true
@@ -47,7 +47,7 @@ impl AppView {
             let need = q.libraries.is_empty() && q.cli_bin.is_some();
             if q.link_input.is_none() {
                 let input = cx.new(|cx| {
-                    InputState::new(window, cx).placeholder("搜索 Quiet 里的文档标题或正文…")
+                    InputState::new(window, cx).placeholder(crate::i18n::t("搜索 Quiet 里的文档标题或正文…"))
                 });
                 let sub = cx.subscribe_in(
                     &input,
@@ -181,9 +181,7 @@ impl AppView {
             Err(candidates) => {
                 if let Some(q) = &mut self.quiet_integration.quiet_dialog {
                     q.link_ambiguous = Some((hit, candidates));
-                    q.link_error = Some(format!(
-                        "检测到多个名为「{library}」的 Quiet 仓库，请选择该文档所在的仓库："
-                    ));
+                    q.link_error = Some(crate::i18n::tf("检测到多个名为「{library}」的 Quiet 仓库，请选择该文档所在的仓库：", &[("library", format!("{}", library))]));
                 }
                 cx.notify();
             }
@@ -282,7 +280,7 @@ impl AppView {
                 q.linked = item.quiet_doc.clone();
                 self.quiet_integration.quiet_lost.remove(&id);
                 self.apply_quiet_doc(&id, item.quiet_doc.clone());
-                self.show_notice("已重新关联到 Quiet 文档".to_string());
+                self.show_notice(crate::i18n::t("已重新关联到 Quiet 文档").to_string());
             }
             Err(e) => q.link_error = Some(e),
         }

@@ -1,3 +1,4 @@
+import { t, tf } from '../i18n';
 /**
  * Unsplash 专项适配：
  * - 照片页（含 Modal 弹层）只取 1 张主作品图，屏蔽 Related / 头像 / 广告；
@@ -538,7 +539,7 @@ export function parseUnsplash(doc: Document, pageUrl: string): {
       .querySelector('meta[property="og:title"]')
       ?.getAttribute('content')
       ?.trim();
-    const title = textOf(scope.querySelector('h1')) || best.alt || ogTitle || doc.title || 'Unsplash 照片';
+    const title = textOf(scope.querySelector('h1')) || best.alt || ogTitle || doc.title || t('Unsplash 照片');
     // Modal 弹层是 pushState 打开的，og:url 仍是搜索页/首页；照片原页以当前地址为准。
     const canonical = cleanPageUrl(pageUrl);
     // JSON-LD/header/og 都没有时退回主图卡片里的作者，三者对空值都不占位。
@@ -587,9 +588,9 @@ function renderArticle(parsed: NonNullable<ReturnType<typeof parseUnsplash>>, pa
   for (const item of parsed.items) {
     lines.push(`![${item.alt || parsed.title}](${item.url})`, '');
   }
-  if (parsed.author) lines.push(`> 摄影师：${parsed.author}`, '');
+  if (parsed.author) lines.push(tf('> 摄影师：{0}', parsed.author), '');
   if (parsed.description) lines.push(parsed.description, '');
-  lines.push(`[在 Unsplash 查看原页](${parsed.items[0]?.sourceUrl ?? pageUrl})`);
+  lines.push(tf('[在 Unsplash 查看原页]({0})', parsed.items[0]?.sourceUrl ?? pageUrl));
   const markdown = lines.join('\n').trim();
   return {
     title: parsed.title,
@@ -620,8 +621,8 @@ export const unsplashSiteAdapter: SiteAdapter = {
         siteId: 'unsplash',
         siteLabel: 'Unsplash',
         pageKind: 'photo',
-        badgeText: '已识别：Unsplash 照片',
-        description: '已换取无裁切高清原图，保留摄影师与原页链接。',
+        badgeText: t('已识别：Unsplash 照片'),
+        description: t('已换取无裁切高清原图，保留摄影师与原页链接。'),
         preferredTab: 'images',
         imageCountHint: 1,
       };
@@ -630,8 +631,8 @@ export const unsplashSiteAdapter: SiteAdapter = {
       siteId: 'unsplash',
       siteLabel: 'Unsplash',
       pageKind: kind,
-      badgeText: '已识别：Unsplash 图集',
-      description: '已过滤头像与推荐杂图，按无裁切原图保存。',
+      badgeText: t('已识别：Unsplash 图集'),
+      description: t('已过滤头像与推荐杂图，按无裁切原图保存。'),
       preferredTab: 'images',
       imageCountHint: parsed?.items.length ?? 0,
     };
@@ -639,7 +640,7 @@ export const unsplashSiteAdapter: SiteAdapter = {
   extractArticle: async (doc, _win, url): Promise<ArticleExtraction> => {
     const parsed = parseUnsplash(doc, url);
     if (!parsed || parsed.items.length === 0) {
-      return { ok: false, error: '没有找到 Unsplash 作品图，请打开具体照片或图集后重试。' };
+      return { ok: false, error: t('没有找到 Unsplash 作品图，请打开具体照片或图集后重试。') };
     }
     return { ok: true, article: renderArticle(parsed, url) };
   },
@@ -649,7 +650,7 @@ export const unsplashSiteAdapter: SiteAdapter = {
     const images: CollectedPageImage[] = parsed.items.map((item) => ({
       url: item.url,
       alt: item.alt,
-      caption: item.author ? `摄影师：${item.author}` : '',
+      caption: item.author ? tf('摄影师：{0}', item.author) : '',
       width: 0,
       height: 0,
       author: item.author ?? undefined,

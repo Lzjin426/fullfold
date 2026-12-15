@@ -264,7 +264,7 @@ impl Worker {
             _ => {
                 let _ = self
                     .tx
-                    .send(Msg::Notice("该操作在网页演示版不可用".into()));
+                    .send(Msg::Notice(crate::i18n::t("该操作在网页演示版不可用").into()));
             }
         }
     }
@@ -352,7 +352,7 @@ impl Bg {
                     pending2.fetch_sub(1, Ordering::Relaxed);
                 }
             })
-            .expect("启动后台线程失败");
+            .expect(crate::i18n::t("启动后台线程失败"));
         Self {
             tx: job_tx,
             rx: msg_rx,
@@ -440,7 +440,7 @@ impl Bg {
 #[cfg(target_family = "wasm")]
 impl Worker {
     fn run_web(&mut self, job: &Job) -> bool {
-        const WEB_QUIET: &str = "网页演示版不支持导出到 Quiet（演示专注图库与阅读体验）";
+        let web_quiet = crate::i18n::t("网页演示版不支持导出到 Quiet（演示专注图库与阅读体验）");
         // 后台静默任务直接 no-op：绝不能落到下面的兜底分支弹「该操作不可用」。
         if web_silent_job(job) {
             return true;
@@ -449,37 +449,37 @@ impl Worker {
             Job::Open { .. } => {
                 let _ = self
                     .tx
-                    .send(Msg::Opened(Err("网页演示版只有内置演示图库".into())));
+                    .send(Msg::Opened(Err(crate::i18n::t("网页演示版只有内置演示图库").into())));
             }
             Job::RevealInFinder(_) => {
                 let _ = self
                     .tx
-                    .send(Msg::Notice("网页演示版不支持在文件管理器中定位".into()));
+                    .send(Msg::Notice(crate::i18n::t("网页演示版不支持在文件管理器中定位").into()));
             }
             Job::OpenExternal(_) | Job::OpenVideo(_) => {
                 let _ = self
                     .tx
-                    .send(Msg::Notice("网页演示版不支持用系统应用打开原图".into()));
+                    .send(Msg::Notice(crate::i18n::t("网页演示版不支持用系统应用打开原图").into()));
             }
             Job::Export { .. } => {
                 let _ = self
                     .tx
-                    .send(Msg::Notice("网页演示版不支持导出原图".into()));
+                    .send(Msg::Notice(crate::i18n::t("网页演示版不支持导出原图").into()));
             }
             Job::OpenPath(_) => {
                 let _ = self
                     .tx
-                    .send(Msg::Notice("网页演示版不支持打开本地文件".into()));
+                    .send(Msg::Notice(crate::i18n::t("网页演示版不支持打开本地文件").into()));
             }
             Job::QuietLoadLibraries => {
                 let _ = self
                     .tx
-                    .send(Msg::QuietLibraries(Err(WEB_QUIET.into())));
+                    .send(Msg::QuietLibraries(Err(web_quiet.into())));
             }
             Job::QuietLoadFolders { library_key, .. } => {
                 let _ = self.tx.send(Msg::QuietFolders {
                     library_key: library_key.clone(),
-                    result: Err(WEB_QUIET.into()),
+                    result: Err(web_quiet.into()),
                 });
             }
             Job::QuietCreateFolder {
@@ -492,34 +492,34 @@ impl Worker {
                     library: library.clone(),
                     library_key: library_key.clone(),
                     cli_library: cli_library.clone(),
-                    result: Err(WEB_QUIET.into()),
+                    result: Err(web_quiet.into()),
                 });
             }
             Job::QuietCliImport { .. } => {
-                let _ = self.tx.send(Msg::QuietCliDone(Err(WEB_QUIET.into())));
+                let _ = self.tx.send(Msg::QuietCliDone(Err(web_quiet.into())));
             }
             Job::ObsidianExport { .. } => {
                 let _ = self
                     .tx
-                    .send(Msg::ObsidianExportDone(Err(WEB_QUIET.into())));
+                    .send(Msg::ObsidianExportDone(Err(web_quiet.into())));
             }
             Job::ObsidianLoadFolders { vault_root } => {
                 let _ = self.tx.send(Msg::ObsidianFolders {
                     vault_root: vault_root.clone(),
-                    result: Err(WEB_QUIET.into()),
+                    result: Err(web_quiet.into()),
                 });
             }
             Job::ObsidianCreateFolder { vault_root, .. } => {
                 let _ = self.tx.send(Msg::ObsidianFolderCreated {
                     vault_root: vault_root.clone(),
-                    result: Err(WEB_QUIET.into()),
+                    result: Err(web_quiet.into()),
                 });
             }
             Job::QuietExport { .. } => {
-                let _ = self.tx.send(Msg::QuietDone(Err(WEB_QUIET.into())));
+                let _ = self.tx.send(Msg::QuietDone(Err(web_quiet.into())));
             }
             Job::SaveCapture { reply, .. } => {
-                let _ = reply.send(Err("网页演示版不支持浏览器扩展捕获".into()));
+                let _ = reply.send(Err(crate::i18n::t("网页演示版不支持浏览器扩展捕获").into()));
             }
             _ => return false,
         }

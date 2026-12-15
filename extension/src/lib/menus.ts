@@ -1,3 +1,4 @@
+import { t } from './i18n';
 /**
  * 右键菜单定义与安装：视频菜单只在桌面端广播 `capabilities.video_capture`
  * 时创建（旧桌面端 / 未启动时不显示）。
@@ -21,8 +22,8 @@ export interface MenuSpec {
 /** 菜单项集合；顺序即右键菜单里的展示顺序。 */
 export function menuSpecs(_videoCapture: boolean): MenuSpec[] {
   return [
-    { id: MENU_SAVE_IMAGE, title: '存入 Fullfold（保存图片）', contexts: ['image'] },
-    { id: MENU_SAVE_ARTICLE, title: '存入 Fullfold（剪藏网页）', contexts: ['page', 'video'] },
+    { id: MENU_SAVE_IMAGE, title: t('存入 Fullfold（保存图片）'), contexts: ['image'] },
+    { id: MENU_SAVE_ARTICLE, title: t('存入 Fullfold（剪藏网页）'), contexts: ['page', 'video'] },
   ];
 }
 

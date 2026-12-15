@@ -6,10 +6,10 @@ impl AppView {
     pub(crate) fn handle_activity_message(&mut self, msg: Msg, window: &mut Window, cx: &mut Context<Self>) {
         match msg {
             Msg::QuietDone(result) => match result {
-                Ok(path) => self.show_notice(format!("已导出 {}", path.display())),
+                Ok(path) => self.show_notice(crate::i18n::tf("已导出 {}", &[("0", format!("{}", path.display()))])),
                 Err(e) => self.notify_important(
                     "quiet-export",
-                    "导出失败",
+                    crate::i18n::t("导出失败"),
                     e,
                     true,
                     None,
@@ -131,9 +131,9 @@ impl AppView {
                 duplicates,
             } => {
                 let msg = if duplicates > 0 {
-                    format!("已收入收件箱 {accepted} 项，重复 {duplicates} 项")
+                    crate::i18n::tf("已收入收件箱 {accepted} 项，重复 {duplicates} 项", &[("accepted", format!("{}", accepted)), ("duplicates", format!("{}", duplicates))])
                 } else {
-                    format!("已收入收件箱 {accepted} 项")
+                    crate::i18n::tf("已收入收件箱 {accepted} 项", &[("accepted", format!("{}", accepted))])
                 };
                 self.show_notice(msg);
                 self.refresh_stats();
@@ -143,18 +143,18 @@ impl AppView {
                 Ok(notice) => {
                     let suffix = notice
                         .expected_bytes
-                        .map(|bytes| format!("，预计 {}", video_intake::bytes_label(bytes)))
+                        .map(|bytes| crate::i18n::tf("，预计 {}", &[("0", format!("{}", video_intake::bytes_label(bytes)))]))
                         .unwrap_or_default();
                     let text = if notice.duplicate {
-                        format!("视频剪藏已在库中：{}{suffix}", notice.title)
+                        crate::i18n::tf("视频剪藏已在库中：{}{suffix}", &[("0", format!("{}", notice.title)), ("suffix", format!("{}", suffix))])
                     } else {
-                        format!("已秒存视频剪藏：{}{suffix}（不会自动下载）", notice.title)
+                        crate::i18n::tf("已秒存视频剪藏：{}{suffix}（不会自动下载）", &[("0", format!("{}", notice.title)), ("suffix", format!("{}", suffix))])
                     };
                     self.show_notice(text);
                     self.refresh_stats();
                     self.request_query(false);
                 }
-                Err(message) => self.show_notice(format!("视频秒存失败：{message}")),
+                Err(message) => self.show_notice(crate::i18n::tf("视频秒存失败：{message}", &[("message", format!("{}", message))])),
             },
             Msg::VideoIntakeFailed { title, reason } => {
                 self.notify_important("video-intake-failed", &title, reason, true, None);
@@ -162,7 +162,7 @@ impl AppView {
             Msg::VideoEngineRequired { message } => {
                 self.notify_important(
                     "video-engine-required",
-                    "视频引擎未安装",
+                    crate::i18n::t("视频引擎未安装"),
                     message,
                     false,
                     Some(ui::notifications::NoticeAction::OpenVideoSettings),
@@ -321,9 +321,9 @@ impl AppView {
                             self.video.activate_video(id.clone(), actual_vid);
                         }
                         self.show_notice(if summary.already_ready {
-                            "视频已可离线播放".to_string()
+                            crate::i18n::t("视频已可离线播放").to_string()
                         } else {
-                            format!("视频下载完成：{}", video_intake::bytes_label(summary.bytes))
+                            crate::i18n::tf("视频下载完成：{}", &[("0", format!("{}", video_intake::bytes_label(summary.bytes)))])
                         });
                         self.refresh_stats();
                         self.request_query(false);
@@ -331,11 +331,11 @@ impl AppView {
                     }
                     Err(message) => {
                         // 取消是用户主动行为：清干净状态，不落「失败」。
-                        if message.contains("已取消") {
-                            self.show_notice("已取消视频下载".into());
+                        if message.contains(crate::i18n::t("已取消")) {
+                            self.show_notice(crate::i18n::t("已取消视频下载").into());
                         } else {
                             self.video.failures.insert(key, message.clone());
-                            self.show_notice(format!("视频下载失败：{message}"));
+                            self.show_notice(crate::i18n::tf("视频下载失败：{message}", &[("message", format!("{}", message))]));
                         }
                         cx.notify();
                     }
@@ -367,11 +367,7 @@ impl AppView {
                 match result {
                     Ok(path) => {
                         self.video.install_error = None;
-                        self.show_notice(format!(
-                            "{} 已安装：{}",
-                            tool.label(),
-                            path.display()
-                        ));
+                        self.show_notice(crate::i18n::tf("{} 已安装：{}", &[("0", format!("{}", tool.label())), ("1", format!("{}", path.display()))]));
                         // 装好组件：若刚才有因缺引擎停下的下载，自动续上。
                         self.resume_pending_video_download(cx);
                     }
@@ -380,13 +376,10 @@ impl AppView {
                         // 之后任意一次安装成功都不该把旧视频重新拉起来。
                         self.video.clear_pending();
                         // 取消不算失败；其余错误持久留在卡片下方，可一键重试。
-                        if message.contains("已取消") {
+                        if message.contains(crate::i18n::t("已取消")) {
                             self.show_notice(message);
                         } else {
-                            self.video.install_error = Some(format!(
-                                "{} 安装失败：{message}",
-                                tool.label()
-                            ));
+                            self.video.install_error = Some(crate::i18n::tf("{} 安装失败：{message}", &[("0", format!("{}", tool.label())), ("message", format!("{}", message))]));
                         }
                     }
                 }
@@ -399,17 +392,13 @@ impl AppView {
                 match result {
                     Ok(path) => {
                         self.video.install_error = None;
-                        self.show_notice(format!(
-                            "{} 已从本地导入：{}",
-                            tool.label(),
-                            path.display()
-                        ));
+                        self.show_notice(crate::i18n::tf("{} 已从本地导入：{}", &[("0", format!("{}", tool.label())), ("1", format!("{}", path.display()))]));
                         // 本地导入同样算「装好组件」：缺引擎停下的下载自动续上。
                         self.resume_pending_video_download(cx);
                     }
                     Err(message) => {
                         self.video.install_error =
-                            Some(format!("{} 导入失败：{message}", tool.label()));
+                            Some(crate::i18n::tf("{} 导入失败：{message}", &[("0", format!("{}", tool.label())), ("message", format!("{}", message))]));
                     }
                 }
                 self.bg.send(Job::VideoEnginesStatus);
@@ -452,13 +441,13 @@ impl AppView {
                     self.collection.anchor_ix = Some(ix);
                     self.load_selection();
                     self.open_any(ix, window, cx);
-                    self.show_notice("已在 Fullfold 中打开".into());
+                    self.show_notice(crate::i18n::t("已在 Fullfold 中打开").into());
                 } else {
                     // 当前筛选看不到该条目：回到全部视图并刷新，用户能在收件箱里找到它。
                     self.navigation.nav = NavSel::All;
                     self.navigation.search_text.clear();
                     self.request_query(true);
-                    self.show_notice("已定位到条目所在视图，请在收件箱中查看".into());
+                    self.show_notice(crate::i18n::t("已定位到条目所在视图，请在收件箱中查看").into());
                 }
                 cx.notify();
             }
@@ -524,7 +513,7 @@ impl AppView {
                 }
                 Err(e) => self.notify_important(
                     "patch-failed",
-                    "修改未保存",
+                    crate::i18n::t("修改未保存"),
                     e,
                     true,
                     None,
@@ -579,7 +568,7 @@ impl AppView {
                     }
                     self.notify_important(
                         "op-failed",
-                        "操作未完成",
+                        crate::i18n::t("操作未完成"),
                         e,
                         true,
                         None,
@@ -602,13 +591,13 @@ impl AppView {
                 // 文件数 ≥3 或耗时超 600ms：弹出可取消的进度卡（「已完成 X/Y · 取消」）。
                 if show_card && !self.interaction.import.as_ref().is_some_and(|im| im.cancelling) {
                     let detail = if p.total > 0 {
-                        format!("已完成 {} / {}（重复 {}，失败 {}）", p.done, p.total, p.duplicates, p.failed)
+                        crate::i18n::tf("已完成 {} / {}（重复 {}，失败 {}）", &[("0", format!("{}", p.done)), ("1", format!("{}", p.total)), ("2", format!("{}", p.duplicates)), ("3", format!("{}", p.failed))])
                     } else {
-                        format!("已处理 {} 项", p.done)
+                        crate::i18n::tf("已处理 {} 项", &[("0", format!("{}", p.done))])
                     };
                     self.notices.push_card(
                         "import-progress",
-                        "正在导入素材",
+                        crate::i18n::t("正在导入素材"),
                         detail,
                         ui::notifications::Tone::Neutral,
                         Some(ui::notifications::NoticeAction::CancelImport),
@@ -627,10 +616,7 @@ impl AppView {
                 self.notices.remove_card("import-progress");
                 match result {
                     Ok(report) if cancelled => {
-                        self.show_notice(format!(
-                            "已取消导入，保存了已完成的 {} 项",
-                            report.imported
-                        ));
+                        self.show_notice(crate::i18n::tf("已取消导入，保存了已完成的 {} 项", &[("0", format!("{}", report.imported))]));
                     }
                     Ok(report) => {
                         for (name, reason) in &report.failed {
@@ -638,27 +624,14 @@ impl AppView {
                         }
                         let mut msg = if std::mem::take(&mut self.interaction.capture_import_pending) {
                             if report.failed.is_empty() {
-                                format!(
-                                    "已收入收件箱 {} 项，重复 {} 项",
-                                    report.imported, report.duplicates
-                                )
+                                crate::i18n::tf("已收入收件箱 {} 项，重复 {} 项", &[("0", format!("{}", report.imported)), ("1", format!("{}", report.duplicates))])
                             } else {
-                                format!(
-                                    "已收入收件箱 {} 项，重复 {} 项，失败 {} 项",
-                                    report.imported,
-                                    report.duplicates,
-                                    report.failed.len()
-                                )
+                                crate::i18n::tf("已收入收件箱 {} 项，重复 {} 项，失败 {} 项", &[("0", format!("{}", report.imported)), ("1", format!("{}", report.duplicates)), ("2", format!("{}", report.failed.len()))])
                             }
                         } else if report.duplicates == 0 && report.failed.is_empty() {
-                            format!("已导入 {} 张素材", report.imported)
+                            crate::i18n::tf("已导入 {} 张素材", &[("0", format!("{}", report.imported))])
                         } else {
-                            format!(
-                                "导入完成：新增 {}，重复 {}，失败 {}",
-                                report.imported,
-                                report.duplicates,
-                                report.failed.len()
-                            )
+                            crate::i18n::tf("导入完成：新增 {}，重复 {}，失败 {}", &[("0", format!("{}", report.imported)), ("1", format!("{}", report.duplicates)), ("2", format!("{}", report.failed.len()))])
                         };
                         if let Some((name, reason)) = report.failed.first() {
                             msg.push_str(&format!("（{name}：{reason}）"));
@@ -674,9 +647,8 @@ impl AppView {
                                 .join("、");
                             self.notify_important(
                                 "import-failed",
-                                format!("导入未全部完成（失败 {} 项）", report.failed.len()),
-                                format!("{sample}{}。可重试扫描或检查磁盘写入权限。",
-                                    if report.failed.len() > 2 { " 等" } else { "" }),
+                                crate::i18n::tf("导入未全部完成（失败 {} 项）", &[("0", format!("{}", report.failed.len()))]),
+                                crate::i18n::tf("{sample}{}。可重试扫描或检查磁盘写入权限。", &[("sample", format!("{}", sample)), ("0", format!("{}", if report.failed.len() > 2 { crate::i18n::t(" 等") } else { "" }))]),
                                 true,
                                 Some(ui::notifications::NoticeAction::RetryRescan),
                             );
@@ -687,7 +659,7 @@ impl AppView {
                     Err(e) => {
                         self.notify_important(
                             "import-failed",
-                            "导入失败",
+                            crate::i18n::t("导入失败"),
                             e,
                             true,
                             Some(ui::notifications::NoticeAction::RetryRescan),
@@ -706,15 +678,12 @@ impl AppView {
                 self.cache_pending = false;
                 match result {
                     Ok(freed) => {
-                        self.show_notice(format!(
-                            "已清理缩略图缓存，释放 {}",
-                            video_intake::bytes_label(freed)
-                        ));
+                        self.show_notice(crate::i18n::tf("已清理缩略图缓存，释放 {}", &[("0", format!("{}", video_intake::bytes_label(freed)))]));
                         self.request_cache_usage(cx);
                         // 列表缩略图会按需重建：请求一次刷新让当前视图自然回填。
                         self.request_query(false);
                     }
-                    Err(e) => self.notify_failure("清理缓存失败", e),
+                    Err(e) => self.notify_failure(crate::i18n::t("清理缓存失败"), e),
                 }
                 cx.notify();
             }
@@ -758,7 +727,7 @@ impl AppView {
                     };
                     let img = Image::from_bytes(fmt, bytes);
                     cx.write_to_clipboard(ClipboardItem::new_image(&img));
-                    self.show_notice("已复制原图到剪贴板".into());
+                    self.show_notice(crate::i18n::t("已复制原图到剪贴板").into());
                 } else if !paths.is_empty() {
                     let joined = paths
                         .iter()
@@ -766,14 +735,14 @@ impl AppView {
                         .collect::<Vec<_>>()
                         .join("\n");
                     cx.write_to_clipboard(ClipboardItem::new_string(joined));
-                    self.show_notice(format!("已复制 {} 个文件路径到剪贴板", paths.len()));
+                    self.show_notice(crate::i18n::tf("已复制 {} 个文件路径到剪贴板", &[("0", format!("{}", paths.len()))]));
                 }
             }
             Msg::Notice(msg) => self.show_notice(msg),
             Msg::Rescanned(result) => {
                 match result {
-                    Ok(()) => self.show_notice("储存库扫描完成".into()),
-                    Err(e) => self.notify_failure("扫描储存库失败", e),
+                    Ok(()) => self.show_notice(crate::i18n::t("储存库扫描完成").into()),
+                    Err(e) => self.notify_failure(crate::i18n::t("扫描储存库失败"), e),
                 }
                 self.request_query(false);
                 self.refresh_stats();

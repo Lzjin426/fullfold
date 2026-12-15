@@ -61,11 +61,11 @@ pub(crate) fn color_filter_label(hex: &str) -> String {
     POPUP_COLORS
         .iter()
         .find(|(value, _)| value.eq_ignore_ascii_case(needle))
-        .map(|(_, name)| format!("{name}色"))
+        .map(|(_, name)| crate::i18n::tf("{name}色", &[("name", crate::i18n::t(name).to_string())]))
         .unwrap_or_else(|| {
             crate::color_space::parse_hex(needle)
                 .map(crate::color_space::rgb_to_hex)
-                .unwrap_or_else(|| "自定义颜色".to_string())
+                .unwrap_or_else(|| crate::i18n::t("自定义颜色").to_string())
         })
 }
 
@@ -114,31 +114,31 @@ pub(crate) fn quiet_more_plan(
 ) -> QuietMorePlan {
     if !two_way_sync {
         return QuietMorePlan {
-            title: "导出到 Quiet",
+            title: crate::i18n::t("导出到 Quiet"),
             subtitle: if cli_missing {
-                "未找到 Quiet 连接组件 · 点击查看指引"
+                crate::i18n::t("未找到 Quiet 连接组件 · 点击查看指引")
             } else {
-                "富文本文档 · 本地知识库"
+                crate::i18n::t("富文本文档 · 本地知识库")
             },
             show_versions: false,
         };
     }
     if linked {
         QuietMorePlan {
-            title: "已在 Quiet 中",
-            subtitle: "打开 Quiet 文档 · 解除关联",
+            title: crate::i18n::t("已在 Quiet 中"),
+            subtitle: crate::i18n::t("打开 Quiet 文档 · 解除关联"),
             show_versions: true,
         }
     } else if cli_missing {
         QuietMorePlan {
-            title: "导出到 Quiet",
-            subtitle: "未找到 Quiet 连接组件 · 点击查看指引",
+            title: crate::i18n::t("导出到 Quiet"),
+            subtitle: crate::i18n::t("未找到 Quiet 连接组件 · 点击查看指引"),
             show_versions: false,
         }
     } else {
         QuietMorePlan {
-            title: "导出到 Quiet",
-            subtitle: "富文本文档 · 本地知识库",
+            title: crate::i18n::t("导出到 Quiet"),
+            subtitle: crate::i18n::t("富文本文档 · 本地知识库"),
             show_versions: false,
         }
     }
@@ -228,9 +228,9 @@ fn fmt_relative_date(ms: i64) -> String {
     if days <= 0 {
         dt.format("%H:%M").to_string()
     } else if days == 1 {
-        "昨天".to_string()
+        crate::i18n::t("昨天").to_string()
     } else if days <= 7 {
-        format!("{days} 天前")
+        crate::i18n::tf("{days} 天前", &[("days", format!("{}", days))])
     } else {
         dt.format("%m/%d").to_string()
     }

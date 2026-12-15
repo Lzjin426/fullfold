@@ -132,7 +132,7 @@ impl AppView {
                                         .text_size(px(metrics::TEXT_BADGE))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(hsla(0., 0., 0.1, 1.))
-                                        .child("导入"),
+                                        .child(crate::i18n::t("导入")),
                                 )
                                 .on_mouse_down(
                                     MouseButton::Left,
@@ -246,7 +246,7 @@ impl AppView {
         let dims = if image.width > 0 && image.height > 0 {
             format!("{} × {}", image.width, image.height)
         } else {
-            "尺寸未知".to_string()
+            crate::i18n::t("尺寸未知").to_string()
         };
         let size_text = crate::fake::fmt_size(image.size);
         let abs_for_menu = abs.clone();

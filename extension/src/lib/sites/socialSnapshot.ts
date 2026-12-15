@@ -11,6 +11,7 @@
  * 这里只放三家共用的纯函数，具体平台的选择器与结构在各自模块里。
  */
 
+import { t, tf } from '../i18n';
 import type { SnapshotDocument } from '../snapshot';
 import type { ExtractedArticle } from '../article';
 import { LAZY_IMAGE_ATTRS } from '../lazyAttrs';
@@ -170,10 +171,10 @@ export function videoPosterFigure(
   const caption = escapeSnapshotHtml(options.caption);
   const href = /^https?:\/\//i.test(options.href ?? '') ? (options.href as string) : null;
   const note = href
-    ? `<figcaption>${caption} · <a href="${escapeSnapshotHtml(href)}">打开原链接</a></figcaption>`
+    ? `<figcaption>${caption} · <a href="${escapeSnapshotHtml(href)}">${escapeSnapshotHtml(t('打开原链接'))}</a></figcaption>`
     : `<figcaption>${caption}</figcaption>`;
   const image = poster
-    ? `<img src="${escapeSnapshotHtml(poster)}" alt="视频封面" loading="eager">`
+    ? `<img src="${escapeSnapshotHtml(poster)}" alt="${escapeSnapshotHtml(t('视频封面'))}" loading="eager">`
     : '';
   return `<figure class="${escapeSnapshotHtml(
     options.className ?? 'fullfold-video-poster',
@@ -282,13 +283,13 @@ export function buildSnapshotShell(input: {
 }): string {
   const source = safeSnapshotUrl(input.sourceUrl, 'https://example.invalid');
   const sourceLine = source
-    ? `<p class="fullfold-snapshot__meta"><a href="${escapeSnapshotHtml(source)}">在原站打开</a></p>`
+    ? `<p class="fullfold-snapshot__meta"><a href="${escapeSnapshotHtml(source)}">${escapeSnapshotHtml(t('在原站打开'))}</a></p>`
     : '';
   if (input.minimal) {
     return [
       `<div class="fullfold-snapshot" data-fullfold-snapshot-shell="1">`,
       `<header class="fullfold-snapshot__header">`,
-      `<p class="fullfold-snapshot__site">${escapeSnapshotHtml(input.site)} · 离线网页快照</p>`,
+      `<p class="fullfold-snapshot__site">${tf('{0} · 离线网页快照', escapeSnapshotHtml(input.site))}</p>`,
       sourceLine,
       `</header>`,
       `<main class="fullfold-snapshot__body">${input.bodyHtml}</main>`,
@@ -306,7 +307,7 @@ export function buildSnapshotShell(input: {
   return [
     `<div class="fullfold-snapshot" data-fullfold-snapshot-shell="1">`,
     `<header class="fullfold-snapshot__header">`,
-    `<p class="fullfold-snapshot__site">${escapeSnapshotHtml(input.site)} · 离线网页快照</p>`,
+    `<p class="fullfold-snapshot__site">${tf('{0} · 离线网页快照', escapeSnapshotHtml(input.site))}</p>`,
     `<h1 class="fullfold-snapshot__title">${escapeSnapshotHtml(input.title)}</h1>`,
     meta,
     sourceLine,

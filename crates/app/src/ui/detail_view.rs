@@ -65,7 +65,7 @@ impl AppView {
                     div()
                         .text_size(px(12.5))
                         .text_color(p.text_tertiary)
-                        .child("正在加载原图…"),
+                        .child(crate::i18n::t("正在加载原图…")),
                 )
                 .into(),
             PreviewAssetState::Missing(reason) => {
@@ -81,7 +81,7 @@ impl AppView {
                             .text_size(px(13.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(p.text)
-                            .child("原图文件丢失"),
+                            .child(crate::i18n::t("原图文件丢失")),
                     )
                     .child(
                         div()
@@ -109,7 +109,7 @@ impl AppView {
                             .text_size(px(11.5))
                             .text_color(p.text_secondary)
                             .child(icon_el(IconName::FolderOpen, 12., p.text_secondary))
-                            .child("定位文件")
+                            .child(crate::i18n::t("定位文件"))
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, _| {
                                 this.reveal_preview_target(target.clone());
                             })),
@@ -136,13 +136,13 @@ impl AppView {
                                 .text_size(px(13.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(p.text_secondary)
-                                .child("示范图库素材"),
+                                .child(crate::i18n::t("示范图库素材")),
                         )
                         .child(
                             div()
                                 .text_size(px(11.5))
                                 .text_color(p.text_tertiary)
-                                .child("无本地原图，仅用于界面演示"),
+                                .child(crate::i18n::t("无本地原图，仅用于界面演示")),
                         ),
                 )
                 .into(),
@@ -218,7 +218,7 @@ impl AppView {
             );
 
         let fit_btn = self
-            .detail_text_button("detail:fit", "适应", !actual, cx)
+            .detail_text_button("detail:fit", crate::i18n::t("适应"), !actual, cx)
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                 this.overlay_reset_fit();
                 cx.notify();

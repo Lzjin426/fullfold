@@ -161,7 +161,7 @@ impl AppView {
                     .text_size(px(11.5))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(fg)
-                    .child("搜索"),
+                    .child(crate::i18n::t("搜索")),
             );
         }
         btn = btn.child(
@@ -194,7 +194,7 @@ impl AppView {
         .when(hover > 0.001, |d| {
             d.child(icon_hover_tip_right(
                 &p,
-                "搜索",
+                crate::i18n::t("搜索"),
                 Some(&combo),
             ))
         })
@@ -266,7 +266,7 @@ impl AppView {
             let fwd_on = self.can_go_forward();
             let hist_pill = pill_group(&p)
                 .child(
-                    self.pill_inner_btn_tipped("tb:back", IconName::ChevronLeft, false, back_on, false, "后退", Some(&crate::ui::shortcuts::current_combo_label("[")))
+                    self.pill_inner_btn_tipped("tb:back", IconName::ChevronLeft, false, back_on, false, crate::i18n::t("后退"), Some(&crate::ui::shortcuts::current_combo_label("[")))
                         .on_hover(cx.listener(|this, h: &bool, _, cx| {
                             this.set_hover_target("tb:back", if *h { 1. } else { 0. });
                             cx.notify();
@@ -276,7 +276,7 @@ impl AppView {
                         })),
                 )
                 .child(
-                    self.pill_inner_btn_tipped("tb:forward", IconName::ChevronRight, false, fwd_on, false, "前进", Some(&crate::ui::shortcuts::current_combo_label("]")))
+                    self.pill_inner_btn_tipped("tb:forward", IconName::ChevronRight, false, fwd_on, false, crate::i18n::t("前进"), Some(&crate::ui::shortcuts::current_combo_label("]")))
                         .on_hover(cx.listener(|this, h: &bool, _, cx| {
                             this.set_hover_target("tb:forward", if *h { 1. } else { 0. });
                             cx.notify();
@@ -443,7 +443,7 @@ impl AppView {
                 filter_active,
                 true,
                 has_filters,
-                "筛选",
+                crate::i18n::t("筛选"),
                 None,
             )
             .on_hover(cx.listener(|this, h: &bool, _, cx| {
@@ -469,7 +469,7 @@ impl AppView {
                     !self.chrome.inspector_state.collapsed(),
                     true,
                     false,
-                    "信息栏",
+                    crate::i18n::t("信息栏"),
                     Some(&crate::ui::shortcuts::current_combo_label("I")),
                 )
                 .on_hover(cx.listener(|this, h: &bool, _, cx| {
@@ -489,7 +489,7 @@ impl AppView {
                     &p,
                     refresh_hover,
                     TipPlacement::BelowRight,
-                    "刷新外部仓库",
+                    crate::i18n::t("刷新外部仓库"),
                     None,
                 );
                 let group = pill_group(&p)
@@ -509,7 +509,7 @@ impl AppView {
                         self.navigation.popup == Some(PopupKind::ImportMenu) && !self.navigation.popup_anchor_left,
                         self.lib.is_some() && self.interaction.import.is_none(),
                         false,
-                        "导入",
+                        crate::i18n::t("导入"),
                         Some(&crate::ui::shortcuts::current_combo_label("V")),
                     )
                     .on_hover(cx.listener(|this, h: &bool, _, cx| {

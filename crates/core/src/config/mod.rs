@@ -5,6 +5,7 @@
 //! `#[cfg(not(target_family = "wasm"))]` 下。
 
 pub mod edition;
+pub mod language;
 #[cfg(not(target_family = "wasm"))]
 pub mod paths;
 pub mod settings;

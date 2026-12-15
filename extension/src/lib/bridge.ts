@@ -1,3 +1,4 @@
+import { t } from './i18n';
 import type {
   BridgeFolder,
   BridgeHealth,
@@ -72,19 +73,19 @@ export interface BridgeFailure {
 export type BridgeResult<T> = ({ ok: true } & T) | BridgeFailure;
 
 const MESSAGES: Record<BridgeErrorCode, string> = {
-  not_running: '未检测到 Fullfold 桌面端，请先启动软件。',
-  network_error: '与 Fullfold 的连接中断，请确认桌面端仍在运行。',
-  bad_code: '配对码错误或已过期，请在 Fullfold 设置里重新生成。',
-  unauthorized: '扩展尚未配对或令牌已失效，请重新输入配对码。',
-  no_library: '桌面端尚未打开储存库，请先在 Fullfold 窗口里新建或打开一个库。',
-  payload_too_large: '内容超过大小限制，请减少图片数量或换更短的页面。',
-  unsupported: 'Fullfold 不支持这种捕获类型。',
-  bad_request: '请求格式有误。',
-  unavailable: '桌面端视频模块尚未就绪，请稍后重试。',
-  server_error: 'Fullfold 内部错误，请稍后重试。',
-  forbidden: '桌面端拒绝了这次连接请求。',
-  rate_limited: '连接请求过于频繁，请稍等几秒再试。',
-  pair_pending: '桌面端已有一条待确认的连接请求，请先在桌面端处理或稍后再试。',
+  not_running: t('未检测到 Fullfold 桌面端，请先启动软件。'),
+  network_error: t('与 Fullfold 的连接中断，请确认桌面端仍在运行。'),
+  bad_code: t('配对码错误或已过期，请在 Fullfold 设置里重新生成。'),
+  unauthorized: t('扩展尚未配对或令牌已失效，请重新输入配对码。'),
+  no_library: t('桌面端尚未打开储存库，请先在 Fullfold 窗口里新建或打开一个库。'),
+  payload_too_large: t('内容超过大小限制，请减少图片数量或换更短的页面。'),
+  unsupported: t('Fullfold 不支持这种捕获类型。'),
+  bad_request: t('请求格式有误。'),
+  unavailable: t('桌面端视频模块尚未就绪，请稍后重试。'),
+  server_error: t('Fullfold 内部错误，请稍后重试。'),
+  forbidden: t('桌面端拒绝了这次连接请求。'),
+  rate_limited: t('连接请求过于频繁，请稍等几秒再试。'),
+  pair_pending: t('桌面端已有一条待确认的连接请求，请先在桌面端处理或稍后再试。'),
 };
 
 export function bridgeFailure(code: BridgeErrorCode, httpStatus?: number): BridgeFailure {
@@ -295,7 +296,7 @@ export async function requestPairing(
         return {
           ok: false,
           code: 'unsupported',
-          message: '当前桌面端版本不支持自动连接，请改用 6 位配对码。',
+          message: t('当前桌面端版本不支持自动连接，请改用 6 位配对码。'),
           httpStatus: 404,
           bridgeError: 'not_found',
         };

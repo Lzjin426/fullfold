@@ -337,14 +337,11 @@ fn build_toolset(blocking_probe: bool) -> Result<VideoToolset, VideoError> {
         missing.push(EngineTool::Ffmpeg.label());
     }
     if !missing.is_empty() {
-        return Err(VideoError::EngineMissing(format!(
-            "视频引擎未安装（{}）",
-            missing.join(" / ")
-        )));
+        return Err(VideoError::EngineMissing(crate::i18n::tf("视频引擎未安装（{}）", &[("0", format!("{}", missing.join(" / ")))])));
     }
     Ok(VideoToolset {
-        yt_dlp: yt_dlp.expect("已确认存在"),
-        ffmpeg: ffmpeg.expect("已确认存在"),
+        yt_dlp: yt_dlp.expect(crate::i18n::t("已确认存在")),
+        ffmpeg: ffmpeg.expect(crate::i18n::t("已确认存在")),
     })
 }
 
@@ -361,7 +358,7 @@ pub fn resolved_toolset_for_worker() -> Result<VideoToolset, VideoError> {
 /// 只要求 yt-dlp（元数据探测 / 粘贴秒存用，后台线程调用，同步探针防坏 shim 劫持）。
 pub fn resolved_probe_toolset() -> Result<VideoToolset, VideoError> {
     let yt_dlp = resolve_tool(EngineTool::YtDlp, true).ok_or_else(|| {
-        VideoError::EngineMissing("视频引擎未安装（yt-dlp）".to_string())
+        VideoError::EngineMissing(crate::i18n::t("视频引擎未安装（yt-dlp）").to_string())
     })?;
     Ok(VideoToolset {
         yt_dlp,

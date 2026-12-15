@@ -46,20 +46,20 @@ impl AppView {
                         .find(|i| i.id == ids[0])
                         .map(|i| i.title.clone())
                 })
-                .unwrap_or_else(|| "未命名剪藏".to_string())
+                .unwrap_or_else(|| crate::i18n::t("未命名剪藏").to_string())
         } else {
-            format!("批量导出 {} 条", ids.len())
+            crate::i18n::tf("批量导出 {} 条", &[("0", format!("{}", ids.len()))])
         };
 
         let title_input = cx.new(|cx| {
-            let mut st = InputState::new(window, cx).placeholder("文档标题");
+            let mut st = InputState::new(window, cx).placeholder(crate::i18n::t("文档标题"));
             st.set_value(default_title, window, cx);
             st
         });
         let search_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("搜索库内文件夹（支持关键词）…"));
+            cx.new(|cx| InputState::new(window, cx).placeholder(crate::i18n::t("搜索库内文件夹（支持关键词）…")));
         let obsidian_search_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("搜索库内子文件夹（支持关键词）…")
+            InputState::new(window, cx).placeholder(crate::i18n::t("搜索库内子文件夹（支持关键词）…"))
         });
         let title_sub = cx.subscribe_in(&title_input, window, |this, _ent, ev: &InputEvent, _, cx| {
             let focused = match ev {
@@ -379,7 +379,7 @@ impl AppView {
                     return;
                 }
                 if libs.is_empty() {
-                    q.error = Some("Quiet 当前没有打开任何库，请先在 Quiet 里添加文件夹。".into());
+                    q.error = Some(crate::i18n::t("Quiet 当前没有打开任何库，请先在 Quiet 里添加文件夹。").into());
                     return;
                 }
                 let pref = if !q.selected_lib_path.is_empty() {
@@ -391,7 +391,7 @@ impl AppView {
                 };
                 let Some(chosen) = pick_default_library_entry(&libs, pref) else {
                     q.error = Some(
-                        "Quiet 的库目录当前都不可用（可能已被移动或删除），请先在 Quiet 里确认库位置。"
+                        crate::i18n::t("Quiet 的库目录当前都不可用（可能已被移动或删除），请先在 Quiet 里确认库位置。")
                             .into(),
                     );
                     return;
@@ -539,7 +539,7 @@ impl AppView {
                     // 弹窗已关闭也绝不静默吞错：持久通知卡 + 直达「连接」设置。
                     self.notify_important(
                         "quiet-cli-export",
-                        "导出到 Quiet 失败",
+                        crate::i18n::t("导出到 Quiet 失败"),
                         e,
                         true,
                         Some(crate::ui::notifications::NoticeAction::OpenConnections),
@@ -550,7 +550,7 @@ impl AppView {
     }
 
     pub(super) fn start_quiet_new_folder_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("新子文件夹名，Enter 创建"));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(crate::i18n::t("新子文件夹名，Enter 创建")));
         let fh = input.read(cx).focus_handle(cx);
         fh.focus(window, cx);
         let sub = cx.subscribe_in(&input, window, |this, ent, ev: &InputEvent, _, cx| {

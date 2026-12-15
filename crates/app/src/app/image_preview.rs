@@ -20,13 +20,13 @@ impl AppView {
         let zoom_text = self.image_preview_zoom_text();
         let fit_label = format!(
             "{} ({})",
-            if actual_mode { "适应窗口" } else { "实际大小" },
+            if actual_mode { crate::i18n::t("适应窗口") } else { crate::i18n::t("实际大小") },
             current_combo_label("0")
         );
         let title = path
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "图片预览".to_string());
+            .unwrap_or_else(|| crate::i18n::t("图片预览").to_string());
 
         let header = h_flex()
             .flex_shrink_0()

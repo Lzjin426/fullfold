@@ -165,7 +165,7 @@ impl AppView {
                                 .font_weight(FontWeight::MEDIUM)
                                 .line_height(relative(metrics::LH_BODY))
                                 .text_color(p.text_secondary)
-                                .child(highlight.title),
+                                .child(crate::i18n::t(highlight.title)),
                         ),
                 );
             }
@@ -200,7 +200,7 @@ impl AppView {
                     .text_size(px(metrics::TEXT_CAPTION))
                     .line_height(relative(metrics::LH_BODY))
                     .text_color(p.text_tertiary)
-                    .child("这一版还没有整理更新亮点。"),
+                    .child(crate::i18n::t("这一版还没有整理更新亮点。")),
             );
         }
 
@@ -233,9 +233,9 @@ impl AppView {
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(p.text)
                             .child(if release.is_some() {
-                                format!("新版本 v{}", version)
+                                crate::i18n::tf("新版本 v{}", &[("0", format!("{}", version))])
                             } else {
-                                "版本更新".to_string()
+                                crate::i18n::t("版本更新").to_string()
                             }),
                     )
                     .child(

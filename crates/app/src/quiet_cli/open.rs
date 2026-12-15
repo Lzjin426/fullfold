@@ -49,8 +49,8 @@ pub enum QuietOpenPlan {
 /// 纯策略：没有 CLI 或文档文件失联时一律兜底定位，绝不静默失败。
 pub fn quiet_open_plan(bin: Option<PathBuf>, doc_file_exists: bool) -> QuietOpenPlan {
     match bin {
-        None => QuietOpenPlan::Reveal(QUIET_OPEN_NO_CLI),
-        Some(_) if !doc_file_exists => QuietOpenPlan::Reveal(QUIET_OPEN_MISSING_DOC),
+        None => QuietOpenPlan::Reveal(crate::i18n::t(QUIET_OPEN_NO_CLI)),
+        Some(_) if !doc_file_exists => QuietOpenPlan::Reveal(crate::i18n::t(QUIET_OPEN_MISSING_DOC)),
         Some(bin) => QuietOpenPlan::Open(bin),
     }
 }

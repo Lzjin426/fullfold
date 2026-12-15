@@ -22,7 +22,7 @@ pub(crate) async fn folder(_title: &str) -> Option<PathBuf> {
 #[cfg(not(target_family = "wasm"))]
 pub(crate) async fn quiet_bin() -> Option<PathBuf> {
     rfd::AsyncFileDialog::new()
-        .set_title("选择 Quiet 程序")
+        .set_title(crate::i18n::t("选择 Quiet 程序"))
         .pick_file()
         .await
         .map(|handle| handle.path().to_path_buf())
@@ -38,7 +38,7 @@ pub(crate) async fn quiet_bin() -> Option<PathBuf> {
 #[cfg(not(target_family = "wasm"))]
 pub(crate) async fn save_xml(default_name: &str) -> Option<PathBuf> {
     rfd::AsyncFileDialog::new()
-        .set_title("导出 Quiet XML")
+        .set_title(crate::i18n::t("导出 Quiet XML"))
         .set_file_name(default_name)
         .add_filter("Quiet XML", &["xml"])
         .save_file()
@@ -72,9 +72,9 @@ pub(crate) async fn executable(_title: &str) -> Option<PathBuf> {
 #[cfg(not(target_family = "wasm"))]
 pub(crate) async fn images() -> Vec<PathBuf> {
     rfd::AsyncFileDialog::new()
-        .set_title("选择要导入的图片")
+        .set_title(crate::i18n::t("选择要导入的图片"))
         .add_filter(
-            "图片",
+            crate::i18n::t("图片"),
             &[
                 "jpg", "jpeg", "png", "webp", "gif", "bmp", "tif", "tiff", "ico", "svg",
             ],
@@ -103,7 +103,7 @@ pub(crate) async fn images_or_folder(files: bool) -> Vec<PathBuf> {
         images().await
     } else {
         rfd::AsyncFileDialog::new()
-            .set_title("选择要导入的文件夹（递归）")
+            .set_title(crate::i18n::t("选择要导入的文件夹（递归）"))
             .pick_folder()
             .await
             .map(|handle| vec![handle.path().to_path_buf()])

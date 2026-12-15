@@ -3,6 +3,7 @@
  * 视频帖的视频位置直接留空，与 X 的决策一致：不留封面、播放器或提示。
  */
 
+import { t, tf } from '../i18n';
 import type { SnapshotDocument } from '../snapshot';
 import { buildSnapshotDocument } from '../snapshot';
 import type { WeiboPost } from './weibo';
@@ -33,7 +34,6 @@ const WEIBO_SNAPSHOT_NOISE = [
 ];
 
 /** 视频播放器容器：统一换成高清封面卡，不删成空白。 */
-const WEIBO_VIDEO_CAPTION = '原微博视频（可在纯净阅读中下载播放）';
 const WEIBO_PLAYER_SELECTORS = [
   '[class*="m-video"]',
   '[class*="videoPlayer"]',
@@ -60,7 +60,7 @@ function galleryHtml(images: string[]): string {
   const figures = images
     .map(
       (url, index) =>
-        `<img src="${escapeSnapshotHtml(url)}" alt="图片 ${index + 1} / ${images.length}" loading="eager">`,
+        `<img src="${escapeSnapshotHtml(url)}" alt="${escapeSnapshotHtml(tf('图片 {0} / {1}', index + 1, images.length))}" loading="eager">`,
     )
     .join('');
   return `<div class="fullfold-weibo-gallery" data-fullfold-gallery="1">${figures}</div>`;
@@ -81,7 +81,7 @@ export function buildWeiboSnapshotDocument(
     removeSnapshotNodes(clone, WEIBO_SNAPSHOT_NOISE);
     // 视频播放器换高清封面卡（封面取容器内大图或 <video poster>），并清掉撑高留白。
     replaceSnapshotVideoPlayers(clone, base, upgradeWeiboImageUrl, {
-      caption: WEIBO_VIDEO_CAPTION,
+      caption: t('原微博视频（可在纯净阅读中下载播放）'),
       href: pageUrl,
       extraSelectors: WEIBO_PLAYER_SELECTORS,
       // 一条微博最多一个视频：播放器 + 裸 <video> 只留一张封面卡。
@@ -113,9 +113,7 @@ export function buildWeiboSnapshotDocument(
           `<div class="fullfold-weibo-gallery" data-fullfold-gallery="1">${missing
             .map(
               (url, index) =>
-                `<img src="${escapeSnapshotHtml(upgradeWeiboImageUrl(url))}" alt="图片 ${
-                  index + 1
-                } / ${missing.length}" loading="eager">`,
+                `<img src="${escapeSnapshotHtml(upgradeWeiboImageUrl(url))}" alt="${escapeSnapshotHtml(tf('图片 {0} / {1}', index + 1, missing.length))}" loading="eager">`,
             )
             .join('')}</div>`,
         );
@@ -139,19 +137,19 @@ export function buildWeiboSnapshotDocument(
   }
 
   const bodyHtml = buildSnapshotShell({
-    site: '微博',
-    title: post.text.slice(0, 40) || '微博',
+    site: t('微博'),
+    title: post.text.slice(0, 40) || t('微博'),
     author: post.author,
     publishedAt: post.publishedAt,
     sourceUrl: pageUrl,
     bodyHtml: bodyInner,
-    footNote: '由 Fullfold 保存的离线网页快照 · 内容版权归原作者所有',
+    footNote: t('由 Fullfold 保存的离线网页快照 · 内容版权归原作者所有'),
     minimal: true,
   });
 
   return buildSnapshotDocument(doc, pageUrl, {
     bodyHtml,
-    documentTitle: post.text.slice(0, 40) || '微博',
+    documentTitle: post.text.slice(0, 40) || t('微博'),
     fallbackCss: `${SOCIAL_SNAPSHOT_FALLBACK_CSS}\n${WEIBO_SNAPSHOT_EXTRA_CSS}`,
     includeCssBackgrounds: false,
     includeLiveBackgrounds: false,

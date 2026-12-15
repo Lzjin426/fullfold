@@ -319,7 +319,7 @@ impl QuietThumbCache {
         if let Some(slot) = self.queue.iter().position(|(k, _, _)| k == &key.0) {
             self.queue[slot].2 = flat_ix;
             if priority == QuietThumbPriority::Visible && slot > 0 {
-                let entry = self.queue.remove(slot).expect("刚定位到的排队项");
+                let entry = self.queue.remove(slot).expect(crate::i18n::t("刚定位到的排队项"));
                 self.queue.push_front(entry);
             }
             return;
@@ -495,7 +495,7 @@ pub(crate) fn quiet_refresh_button(
             if !this.quiet.pending {
                 if let crate::NavSel::QuietRepo(id) = this.navigation.nav.clone() {
                     this.request_quiet_repo_scan(&id);
-                    this.show_notice("正在刷新外部仓库…".into());
+                    this.show_notice(crate::i18n::t("正在刷新外部仓库…").into());
                 }
             }
             cx.notify();

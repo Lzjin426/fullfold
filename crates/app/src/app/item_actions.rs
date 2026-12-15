@@ -23,7 +23,7 @@ impl AppView {
         self.collection.selection.retain(|s| !ids.contains(s));
         self.load_selection();
         self.bg.send(Job::Trash(ids));
-        self.show_undo_notice(format!("已将 {count} 项移入回收站"));
+        self.show_undo_notice(crate::i18n::tf("已将 {count} 项移入回收站", &[("count", format!("{}", count))]));
         cx.notify();
     }
 
@@ -208,9 +208,9 @@ impl AppView {
         }
         if show_toast {
             self.show_notice(if read {
-                "已标为已读".into()
+                crate::i18n::t("已标为已读").into()
             } else {
-                "已标为未读".into()
+                crate::i18n::t("已标为未读").into()
             });
         }
         cx.notify();
@@ -225,7 +225,7 @@ impl AppView {
             .iter()
             .find(|f| f.id == folder_id)
             .map(|f| f.name.clone())
-            .unwrap_or_else(|| "文件夹".into());
+            .unwrap_or_else(|| crate::i18n::t("文件夹").into());
         let count = ids.len();
         let patch = Patch {
             add_folders: vec![folder_id],
@@ -239,7 +239,7 @@ impl AppView {
         } else {
             self.bg.send(Job::PatchMany { ids, patch });
         }
-        self.show_notice(format!("已将 {count} 项归入「{folder_name}」"));
+        self.show_notice(crate::i18n::tf("已将 {count} 项归入「{folder_name}」", &[("count", format!("{}", count)), ("folder_name", format!("{}", folder_name))]));
         cx.notify();
     }
 
@@ -260,7 +260,7 @@ impl AppView {
         } else {
             self.bg.send(Job::PatchMany { ids, patch });
         }
-        self.show_notice(format!("已为 {count} 项添加标签 #{tag}"));
+        self.show_notice(crate::i18n::tf("已为 {count} 项添加标签 #{tag}", &[("count", format!("{}", count)), ("tag", format!("{}", tag))]));
         cx.notify();
     }
 
@@ -269,10 +269,10 @@ impl AppView {
             return;
         }
         cx.spawn(async move |this, cx| {
-            let Some(dest_dir) = crate::pick::folder("选择导出目标文件夹").await else {
+            let Some(dest_dir) = crate::pick::folder(crate::i18n::t("选择导出目标文件夹")).await else {
                 #[cfg(target_family = "wasm")]
                 let _ = this.update(cx, |this, cx| {
-                    this.show_notice("网页演示版不支持导出原图".to_string());
+                    this.show_notice(crate::i18n::t("网页演示版不支持导出原图").to_string());
                     cx.notify();
                 });
                 #[cfg(not(target_family = "wasm"))]

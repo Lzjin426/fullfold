@@ -129,7 +129,7 @@ impl AppView {
                 .child(meta.0),
         );
         menu.push(
-            section_head_with("主色", right, p),
+            section_head_with(crate::i18n::t("主色"), right, p),
             menu_metrics::SECTION_H + metrics::SPACE_4,
         );
 
@@ -150,7 +150,7 @@ impl AppView {
             return (name.clone(), None, false);
         }
         if self.navigation.conds.colors.is_empty() {
-            return ("全部".to_string(), None, true);
+            return (crate::i18n::t("全部").to_string(), None, true);
         }
         let labels: Vec<String> = self
             .navigation
@@ -206,7 +206,7 @@ impl AppView {
             let key = format!("pop:color:{hex}");
             let hover = self.hover_value(&key);
             let key_hover = key.clone();
-            let hover_name = name.to_string();
+            let hover_name = crate::i18n::t(name).to_string();
             let hex_owned = hex.to_string();
             let mut seg = div()
                 .id(key.clone())

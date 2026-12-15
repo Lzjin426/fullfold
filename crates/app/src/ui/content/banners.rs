@@ -117,7 +117,7 @@ impl AppView {
                         .px(px(8.))
                         .text_size(px(11.5))
                         .cursor_pointer()
-                        .child(format!("恢复({sel_n})"))
+                        .child(crate::i18n::tf("恢复({sel_n})", &[("sel_n", format!("{}", sel_n))]))
                         .on_hover(cx.listener(|this, h: &bool, _, cx| {
                             this.set_hover_target(
                                 "trash-bar:restore-sel",
@@ -127,7 +127,7 @@ impl AppView {
                         }))
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.bg.send(Job::Restore(sel_ids.clone()));
-                            this.show_notice(format!("已恢复 {sel_n} 项"));
+                            this.show_notice(crate::i18n::tf("已恢复 {sel_n} 项", &[("sel_n", format!("{}", sel_n))]));
                             cx.notify();
                         })),
                     )
@@ -142,7 +142,7 @@ impl AppView {
                         .px(px(8.))
                         .text_size(px(11.5))
                         .cursor_pointer()
-                        .child("彻底删除")
+                        .child(crate::i18n::t("彻底删除"))
                         .on_hover(cx.listener(|this, h: &bool, _, cx| {
                             this.set_hover_target(
                                 "trash-bar:purge-sel",
@@ -167,14 +167,14 @@ impl AppView {
                     .px(px(8.))
                     .text_size(px(11.5))
                     .cursor_pointer()
-                    .child("全部恢复")
+                    .child(crate::i18n::t("全部恢复"))
                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
                         this.set_hover_target("trash-bar:restore-all", if *h { 1. } else { 0. });
                         cx.notify();
                     }))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.bg.send(Job::Restore(all_ids.clone()));
-                        this.show_notice("已恢复回收站全部条目".into());
+                        this.show_notice(crate::i18n::t("已恢复回收站全部条目").into());
                         cx.notify();
                     })),
                 );
@@ -188,7 +188,7 @@ impl AppView {
                         .px(px(8.))
                         .text_size(px(11.5))
                         .cursor_pointer()
-                        .child("清空")
+                        .child(crate::i18n::t("清空"))
                         .on_hover(cx.listener(|this, h: &bool, _, cx| {
                             this.set_hover_target("trash-bar:empty", if *h { 1. } else { 0. });
                             cx.notify();
@@ -220,9 +220,9 @@ impl AppView {
                             .text_color(p.text_secondary)
                             .text_ellipsis()
                             .child(if is_clips {
-                                format!("回收站 · {total_trash} 项")
+                                crate::i18n::tf("回收站 · {total_trash} 项", &[("total_trash", format!("{}", total_trash))])
                             } else {
-                                format!("回收站共 {total_trash} 项 · 右键或点右侧按钮可恢复与彻底删除")
+                                crate::i18n::tf("回收站共 {total_trash} 项 · 右键或点右侧按钮可恢复与彻底删除", &[("total_trash", format!("{}", total_trash))])
                             }),
                     )
                     .child(right_actions),
@@ -294,9 +294,9 @@ impl AppView {
             for kind in &self.navigation.conds.kinds {
                 let kind = *kind;
                 let label = match kind {
-                    ItemKind::Image => "图像",
-                    ItemKind::Article => "剪藏",
-                    ItemKind::Video => "视频",
+                    ItemKind::Image => crate::i18n::t("图像"),
+                    ItemKind::Article => crate::i18n::t("剪藏"),
+                    ItemKind::Video => crate::i18n::t("视频"),
                 };
                 bar = bar.child(
                     condition_chip(&p, format!("chip:kind:{label}"))
@@ -357,8 +357,8 @@ impl AppView {
             }
 
             for (key_suffix, label, active, is_untagged) in [
-                ("uncategorized", "未分类", self.navigation.conds.uncategorized, false),
-                ("untagged", "未标签", self.navigation.conds.untagged, true),
+                ("uncategorized", crate::i18n::t("未分类"), self.navigation.conds.uncategorized, false),
+                ("untagged", crate::i18n::t("未标签"), self.navigation.conds.untagged, true),
             ] {
                 if !active {
                     continue;
@@ -393,7 +393,7 @@ impl AppView {
                 .cursor_pointer()
                 .text_size(px(11.5))
                 .text_color(p.text_secondary)
-                .child("清除筛选")
+                .child(crate::i18n::t("清除筛选"))
                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                     this.clear_all_filters(window, cx);
                 }));

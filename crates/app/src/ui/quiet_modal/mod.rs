@@ -30,7 +30,9 @@ const FOLDER_ROW_H: f32 = 30.0;
 /// 库下拉菜单相对「目标位置」分区的顶部偏移（11px 标签 + 8px 间距 + 32px 选择行 + 4px）。
 const LIB_MENU_TOP: f32 = 59.0;
 
-const CLI_MISSING_HELP: &str = crate::platform::caps().quiet_cli_missing_help;
+fn cli_missing_help() -> &'static str {
+    crate::i18n::t(crate::platform::caps().quiet_cli_missing_help)
+}
 
 pub(crate) struct QuietExportDialog {
     pub ids: Vec<ItemId>,
@@ -291,15 +293,15 @@ pub(crate) fn batch_summary(kinds: &[ItemKind]) -> String {
     let (articles, images) = count_kinds(kinds);
     let mut parts: Vec<String> = Vec::new();
     if articles > 0 {
-        parts.push(format!("{articles} 篇剪藏"));
+        parts.push(crate::i18n::tf("{articles} 篇剪藏", &[("articles", format!("{}", articles))]));
     }
     if images > 0 {
-        parts.push(format!("{images} 张图片"));
+        parts.push(crate::i18n::tf("{images} 张图片", &[("images", format!("{}", images))]));
     }
     if parts.is_empty() {
-        return "已选 0 项".to_string();
+        return crate::i18n::t("已选 0 项").to_string();
     }
-    format!("已选 {}", parts.join(" · "))
+    crate::i18n::tf("已选 {}", &[("0", format!("{}", parts.join(" · ")))])
 }
 
 pub(crate) fn relative_folder<'a>(lib: &str, path: &'a str) -> &'a str {
@@ -414,15 +416,15 @@ fn folder_row(
 fn source_label(url: Option<&str>, kind: ItemKind, reading_min: u32) -> String {
     let host = url.and_then(source_host);
     let kind_label = if kind == ItemKind::Article {
-        "文章"
+        crate::i18n::t("文章")
     } else {
-        "图片"
+        crate::i18n::t("图片")
     };
     let minutes = reading_min > 0 && kind == ItemKind::Article;
     match (host, minutes) {
-        (Some(host), true) => format!("{host} · {kind_label} · 约 {reading_min} 分钟"),
+        (Some(host), true) => crate::i18n::tf("{host} · {kind_label} · 约 {reading_min} 分钟", &[("host", format!("{}", host)), ("kind_label", format!("{}", kind_label)), ("reading_min", format!("{}", reading_min))]),
         (Some(host), false) => format!("{host} · {kind_label}"),
-        (None, true) => format!("{kind_label} · 约 {reading_min} 分钟"),
+        (None, true) => crate::i18n::tf("{kind_label} · 约 {reading_min} 分钟", &[("kind_label", format!("{}", kind_label)), ("reading_min", format!("{}", reading_min))]),
         (None, false) => kind_label.to_string(),
     }
 }

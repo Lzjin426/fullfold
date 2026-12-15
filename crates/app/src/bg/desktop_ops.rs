@@ -17,7 +17,7 @@ impl Worker {
                         let _ = self.tx.send(Msg::CopyReady {
                             paths,
                             image_bytes: None,
-                            error: Some("找不到可复制的原图文件".into()),
+                            error: Some(crate::i18n::t("找不到可复制的原图文件").into()),
                         });
                     } else {
                         #[cfg(target_family = "wasm")]
@@ -41,7 +41,7 @@ impl Worker {
                                             Err(e) => Msg::CopyReady {
                                                 paths: Vec::new(),
                                                 image_bytes: None,
-                                                error: Some(format!("复制图片失败：{e}")),
+                                                error: Some(crate::i18n::tf("复制图片失败：{e}", &[("e", format!("{}", e))])),
                                             },
                                         };
                                         let _ = tx.send(msg);
@@ -50,7 +50,7 @@ impl Worker {
                                 }
                             }
                             let _ = self.tx.send(Msg::Notice(
-                                "网页演示版只支持单张图片复制".into(),
+                                crate::i18n::t("网页演示版只支持单张图片复制").into(),
                             ));
                             return;
                         }
@@ -93,7 +93,7 @@ impl Worker {
                     let _ = self.tx.send(Msg::CopyReady {
                         paths: Vec::new(),
                         image_bytes: None,
-                        error: Some("尚未打开图库".into()),
+                        error: Some(crate::i18n::t("尚未打开图库").into()),
                     });
                 }
             },
@@ -102,7 +102,7 @@ impl Worker {
                 Some(b) => match b.original_path(&id) {
                     Ok(path) => {
                         if let Err(e) = crate::platform::shell::reveal_in_file_manager(&path) {
-                            let _ = self.tx.send(Msg::Notice(format!("无法定位文件：{e}")));
+                            let _ = self.tx.send(Msg::Notice(crate::i18n::tf("无法定位文件：{e}", &[("e", format!("{}", e))])));
                         }
                     }
                     Err(e) => {
@@ -116,7 +116,7 @@ impl Worker {
                 Some(b) => match b.original_path(&id) {
                     Ok(path) => {
                         if let Err(e) = crate::platform::shell::open_path(&path) {
-                            let _ = self.tx.send(Msg::Notice(format!("无法外部打开：{e}")));
+                            let _ = self.tx.send(Msg::Notice(crate::i18n::tf("无法外部打开：{e}", &[("e", format!("{}", e))])));
                         }
                     }
                     Err(e) => {
@@ -129,7 +129,7 @@ impl Worker {
             Job::OpenVideo(id) => {
                 if let Some(path) = self.backend.as_ref().and_then(|b| b.video_state(&id).ok()).and_then(|v| v.file) {
                     if let Err(error) = crate::platform::shell::open_path(&path) {
-                        let _ = self.tx.send(Msg::Notice(format!("无法打开视频：{error}")));
+                        let _ = self.tx.send(Msg::Notice(crate::i18n::tf("无法打开视频：{error}", &[("error", format!("{}", error))])));
                     }
                 }
             },
@@ -159,14 +159,14 @@ impl Worker {
                         }
                     }
                     let msg = if fail == 0 {
-                        format!("已导出 {ok} 张原图到 {}", dest_dir.display())
+                        crate::i18n::tf("已导出 {ok} 张原图到 {}", &[("ok", format!("{}", ok)), ("0", format!("{}", dest_dir.display()))])
                     } else {
-                        format!("导出完成：成功 {ok}，失败 {fail}")
+                        crate::i18n::tf("导出完成：成功 {ok}，失败 {fail}", &[("ok", format!("{}", ok)), ("fail", format!("{}", fail))])
                     };
                     let _ = self.tx.send(Msg::Notice(msg));
                 }
                 None => {
-                    let _ = self.tx.send(Msg::Notice("尚未打开图库".into()));
+                    let _ = self.tx.send(Msg::Notice(crate::i18n::t("尚未打开图库").into()));
                 }
             },
             Job::ArticleMeta(id) => {
@@ -192,7 +192,7 @@ impl Worker {
                         }
                         Err(e) => Err(err(e)),
                     },
-                    None => Err("尚未打开图库".into()),
+                    None => Err(crate::i18n::t("尚未打开图库").into()),
                 };
                 let _ = self.tx.send(Msg::ArticleMeta { id, result });
             }
@@ -201,14 +201,14 @@ impl Worker {
                     Some(b) => match b.article(&id) {
                         #[cfg(not(target_family = "wasm"))]
                         Ok(doc) => std::fs::read_to_string(&doc.markdown_path).map_err(|e| {
-                            format!("读取正文失败：{e}")
+                            crate::i18n::tf("读取正文失败：{e}", &[("e", format!("{}", e))])
                         }),
                         // 网页演示库把 Markdown 正文放在 ArticleDoc.text 里（无磁盘）。
                         #[cfg(target_family = "wasm")]
                         Ok(doc) => Ok(doc.text),
                         Err(e) => Err(err(e)),
                     },
-                    None => Err("尚未打开图库".into()),
+                    None => Err(crate::i18n::t("尚未打开图库").into()),
                 };
                 let _ = self.tx.send(Msg::ArticleDoc { id, markdown });
             }
@@ -245,7 +245,7 @@ impl Worker {
                                     #[cfg(not(target_family = "wasm"))]
                                     Ok(doc) => {
                                         let md = std::fs::read_to_string(&doc.markdown_path)
-                                            .map_err(|e| format!("读取正文失败：{e}"));
+                                            .map_err(|e| crate::i18n::tf("读取正文失败：{e}", &[("e", format!("{}", e))]));
                                         let snap = doc.html_path.filter(|path| path.is_file());
                                         (Some(md), snap)
                                     }
@@ -279,7 +279,7 @@ impl Worker {
                     None => {
                         let _ = self.tx.send(Msg::ArticleFull {
                             id,
-                            item: Err("尚未打开图库".into()),
+                            item: Err(crate::i18n::t("尚未打开图库").into()),
                             dir: None,
                             markdown: None,
                             snapshot: None,
@@ -291,19 +291,19 @@ impl Worker {
             Job::OpenUrl(url) => {
                 #[cfg(not(target_family = "wasm"))]
                 if let Err(e) = crate::platform::shell::open_url(&url) {
-                    let _ = self.tx.send(Msg::Notice(format!("无法打开链接：{e}")));
+                    let _ = self.tx.send(Msg::Notice(crate::i18n::tf("无法打开链接：{e}", &[("e", format!("{}", e))])));
                 }
                 #[cfg(target_family = "wasm")]
                 {
                     if !crate::web_demo::open_url(&url) {
-                        let _ = self.tx.send(Msg::Notice("浏览器拦截了新窗口".into()));
+                        let _ = self.tx.send(Msg::Notice(crate::i18n::t("浏览器拦截了新窗口").into()));
                     }
                 }
             }
             #[cfg(not(target_family = "wasm"))]
             Job::OpenPath(path) => {
                 if let Err(e) = crate::platform::shell::open_path(&path) {
-                    let _ = self.tx.send(Msg::Notice(format!("无法打开文件：{e}")));
+                    let _ = self.tx.send(Msg::Notice(crate::i18n::tf("无法打开文件：{e}", &[("e", format!("{}", e))])));
                 }
             }
             #[cfg(not(target_family = "wasm"))]
@@ -332,7 +332,7 @@ impl Worker {
             Job::QuietLoadLibraries => {
                 let result = match quiet_cli::find_quiet_bin() {
                     Some(bin) => quiet_cli::list_libraries(&bin).map(|libs| (bin, libs)),
-                    None => Err("未找到 Quiet 连接组件（可在 Quiet 设置 → 连接 Agent 中安装）".into()),
+                    None => Err(crate::i18n::t("未找到 Quiet 连接组件（可在 Quiet 设置 → 连接 Agent 中安装）").into()),
                 };
                 let _ = self.tx.send(Msg::QuietLibraries(result));
             }
@@ -406,7 +406,7 @@ impl Worker {
             Job::QuietThumb { source, px } => {
                 let result = match &self.backend {
                     Some(b) => b.quiet_thumbnail(&source, px).map_err(err),
-                    None => Err("尚未打开图库".into()),
+                    None => Err(crate::i18n::t("尚未打开图库").into()),
                 };
                 let _ = self.tx.send(Msg::QuietThumb { source, px, path: result });
             }
@@ -503,7 +503,7 @@ impl Worker {
                             });
                     }
                     None => {
-                        let _ = self.tx.send(Msg::QuietCliDone(Err("尚未打开图库".into())));
+                        let _ = self.tx.send(Msg::QuietCliDone(Err(crate::i18n::t("尚未打开图库").into())));
                     }
                 }
             }
@@ -520,7 +520,7 @@ impl Worker {
                     let _ = self.tx.send(Msg::QuietScanDone {
                         sync_gen,
                         manual: false,
-                        error: Some("尚未打开图库".into()),
+                        error: Some(crate::i18n::t("尚未打开图库").into()),
                     });
                 }
             },
@@ -543,7 +543,7 @@ impl Worker {
                     let _ = self.tx.send(Msg::QuietScanDone {
                         sync_gen,
                         manual,
-                        error: Some("尚未打开图库".into()),
+                        error: Some(crate::i18n::t("尚未打开图库").into()),
                     });
                 }
             },
@@ -563,7 +563,7 @@ impl Worker {
                 None => {
                     let _ = self.tx.send(Msg::QuietRemoteApplied {
                         id,
-                        result: Err("尚未打开图库".into()),
+                        result: Err(crate::i18n::t("尚未打开图库").into()),
                     });
                 }
             },
@@ -591,7 +591,7 @@ impl Worker {
                         id,
                         pushed: 0,
                         pending: 0,
-                        error: Some("尚未打开图库".into()),
+                        error: Some(crate::i18n::t("尚未打开图库").into()),
                         item: None,
                     });
                 }
@@ -608,9 +608,9 @@ impl Worker {
                     let message = match fallback_path {
                         Some(path) => {
                             let _ = crate::platform::shell::reveal_in_file_manager(&path);
-                            format!("无法在 Quiet 中打开（{e}），已在文件夹中定位文档")
+                            crate::i18n::tf("无法在 Quiet 中打开（{e}），已在文件夹中定位文档", &[("e", format!("{}", e))])
                         }
-                        None => format!("无法在 Quiet 中打开：{e}"),
+                        None => crate::i18n::tf("无法在 Quiet 中打开：{e}", &[("e", format!("{}", e))]),
                     };
                     let _ = self.tx.send(Msg::Notice(message));
                 }
@@ -619,7 +619,7 @@ impl Worker {
             Job::QuietUnlink { id } => {
                 let result = match &self.backend {
                     Some(b) => b.quiet_unlink(&id).map_err(err),
-                    None => Err("尚未打开图库".into()),
+                    None => Err(crate::i18n::t("尚未打开图库").into()),
                 };
                 let _ = self.tx.send(Msg::QuietUnlinked { id, result });
             }
@@ -627,7 +627,7 @@ impl Worker {
             Job::QuietVersions(id) => {
                 let result = match &self.backend {
                     Some(b) => b.quiet_versions(&id).map_err(err),
-                    None => Err("尚未打开图库".into()),
+                    None => Err(crate::i18n::t("尚未打开图库").into()),
                 };
                 let _ = self.tx.send(Msg::QuietVersions { id, result });
             }
@@ -646,7 +646,7 @@ impl Worker {
                 None => {
                     let _ = self.tx.send(Msg::QuietVersionRestored {
                         id,
-                        result: Err("尚未打开图库".to_string()),
+                        result: Err(crate::i18n::t("尚未打开图库").to_string()),
                     });
                 }
             },
@@ -696,11 +696,7 @@ impl Worker {
                                     Err(candidates) => {
                                         let paths: Vec<&str> =
                                             candidates.iter().map(|c| c.path.as_str()).collect();
-                                        resolve_error = Some(format!(
-                                            "检测到多个名为「{}」的 Quiet 仓库，请先选择对应的目标仓库（{}）",
-                                            doc.library,
-                                            paths.join(" / ")
-                                        ));
+                                        resolve_error = Some(crate::i18n::tf("检测到多个名为「{}」的 Quiet 仓库，请先选择对应的目标仓库（{}）", &[("0", format!("{}", doc.library)), ("1", format!("{}", paths.join(" / ")))]));
                                     }
                                 }
                             }
@@ -720,7 +716,7 @@ impl Worker {
                 } else {
                     match &self.backend {
                         Some(b) => b.quiet_link(&id, doc).map_err(err),
-                        None => Err("尚未打开图库".into()),
+                        None => Err(crate::i18n::t("尚未打开图库").into()),
                     }
                 };
                 let _ = self.tx.send(Msg::QuietDocLinked { id, result });
@@ -729,7 +725,7 @@ impl Worker {
             Job::QuietVersionRead { id, file } => {
                 let result = match &self.backend {
                     Some(b) => b.quiet_version_read(&id, &file).map_err(err),
-                    None => Err("尚未打开图库".into()),
+                    None => Err(crate::i18n::t("尚未打开图库").into()),
                 };
                 let _ = self.tx.send(Msg::QuietVersionContent { id, file, result });
             }
@@ -752,10 +748,10 @@ impl Worker {
                                     .unwrap_or_else(|| "article.xml".into()),
                             );
                             let Some(parent) = dst.parent() else {
-                                return Err("导出路径没有父目录".to_string());
+                                return Err(crate::i18n::t("导出路径没有父目录").to_string());
                             };
                             if let Err(e) = std::fs::create_dir_all(parent) {
-                                return Err(format!("创建导出目录失败：{e}"));
+                                return Err(crate::i18n::tf("创建导出目录失败：{e}", &[("e", format!("{}", e))]));
                             }
                             let (xml, created) = match stage_xml_assets(
                                 &quiet.xml,
@@ -771,13 +767,13 @@ impl Worker {
                                 for path in created {
                                     let _ = std::fs::remove_file(path);
                                 }
-                                return Err(format!("写入 XML 失败：{e}"));
+                                return Err(crate::i18n::tf("写入 XML 失败：{e}", &[("e", format!("{}", e))]));
                             }
                             Ok(dst)
                         })(),
                         Err(e) => Err(err(e)),
                     },
-                    None => Err("尚未打开图库".into()),
+                    None => Err(crate::i18n::t("尚未打开图库").into()),
                 };
                 let _ = self.tx.send(Msg::QuietDone(result));
             }

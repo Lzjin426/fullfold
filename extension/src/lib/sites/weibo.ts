@@ -1,3 +1,4 @@
+import { t, tf } from '../i18n';
 /**
  * 微博专项适配：weibo.com 与 m.weibo.cn 的单条微博详情页。
  *
@@ -438,7 +439,7 @@ function renderWeiboPost(post: WeiboPost, pageUrl: string): ExtractedArticle {
         ...(video.height ? { height: video.height } : {}),
       }))
     : undefined;
-  const title = post.text.replace(/\s+/g, ' ').trim().slice(0, 40) || '微博';
+  const title = post.text.replace(/\s+/g, ' ').trim().slice(0, 40) || t('微博');
   return {
     title,
     author: post.author,
@@ -458,7 +459,7 @@ function renderWeiboPost(post: WeiboPost, pageUrl: string): ExtractedArticle {
 
 export const weiboSiteAdapter: SiteAdapter = {
   id: 'weibo',
-  siteLabel: '微博',
+  siteLabel: t('微博'),
   matchUrl: (url) => weiboDetailUrl(url),
   probe: (doc, url): SiteProbeResult | null => {
     if (!weiboDetailUrl(url)) return null;
@@ -466,34 +467,34 @@ export const weiboSiteAdapter: SiteAdapter = {
     if (!post || (!post.text && post.images.length === 0 && post.videos.length === 0)) {
       return {
         siteId: 'weibo',
-        siteLabel: '微博',
+        siteLabel: t('微博'),
         pageKind: 'post',
-        badgeText: '已识别：微博',
-        description: '还没读取到这条微博，请等页面加载完成后再剪藏。',
+        badgeText: t('已识别：微博'),
+        description: t('还没读取到这条微博，请等页面加载完成后再剪藏。'),
       };
     }
     return {
       siteId: 'weibo',
-      siteLabel: '微博',
+      siteLabel: t('微博'),
       pageKind: post.kind,
-      badgeText: post.kind === 'video' ? '已识别：微博视频帖' : '已识别：微博',
+      badgeText: post.kind === 'video' ? t('已识别：微博视频帖') : t('已识别：微博'),
       description:
         post.kind === 'video'
-          ? '正文与图片会一起保存，视频在桌面端按需下载。'
-          : `保存正文与 ${post.images.length} 张原图（评论与推荐不读取）。`,
+          ? t('正文与图片会一起保存，视频在桌面端按需下载。')
+          : tf('保存正文与 {0} 张原图（评论与推荐不读取）。', post.images.length),
       preferredTab: post.kind === 'video' ? 'article' : 'images',
       imageCountHint: post.images.length,
     };
   },
   extractArticle: async (doc, _win, url): Promise<ArticleExtraction> => {
     const post = parseWeiboPost(doc, url);
-    if (!post) return { ok: false, error: '没能读取到这条微博，请等页面加载完成后再试。' };
+    if (!post) return { ok: false, error: t('没能读取到这条微博，请等页面加载完成后再试。') };
     const article = renderWeiboPost(post, url);
     try {
       attachSiteSnapshot(article, buildWeiboSnapshotDocument(doc, url, post));
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
-      console.warn(`[fullfold] 微博快照生成失败，仅保留纯净阅读：${detail}`);
+      console.warn(tf('[fullfold] 微博快照生成失败，仅保留纯净阅读：{0}', detail));
     }
     return { ok: true, article };
   },
@@ -503,7 +504,7 @@ export const weiboSiteAdapter: SiteAdapter = {
     const images: CollectedPageImage[] = post.images.map((imageUrl) => ({
       url: imageUrl,
       alt: post.text.slice(0, 60),
-      caption: post.author ? `作者：${post.author}` : '',
+      caption: post.author ? tf('作者：{0}', post.author) : '',
       width: 0,
       height: 0,
       author: post.author ?? undefined,

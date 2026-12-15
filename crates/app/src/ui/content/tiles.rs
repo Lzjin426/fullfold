@@ -79,12 +79,12 @@ impl AppView {
                     meta_parts.push(author.to_string());
                 }
                 if m.reading_min > 0 {
-                    meta_parts.push(format!("{} 分钟", m.reading_min));
+                    meta_parts.push(crate::i18n::tf("{} 分钟", &[("0", format!("{}", m.reading_min))]));
                 }
             }
             let mut meta_text = meta_parts.join(" · ");
             if meta_text.is_empty() {
-                meta_text = "文章".to_string();
+                meta_text = crate::i18n::t("文章").to_string();
             }
             div()
                 .relative()
@@ -315,8 +315,8 @@ impl AppView {
         let drag_badge = p.badge;
         let dims_label = if item.kind == ItemKind::Article {
             match self.article_meta_for(&id) {
-                Some(meta) if meta.reading_min > 0 => format!("文章 · {} 分钟", meta.reading_min),
-                _ => "文章".to_string(),
+                Some(meta) if meta.reading_min > 0 => crate::i18n::tf("文章 · {} 分钟", &[("0", format!("{}", meta.reading_min))]),
+                _ => crate::i18n::t("文章").to_string(),
             }
         } else {
             format!("{} × {}", item.width, item.height)

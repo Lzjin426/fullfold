@@ -1,3 +1,4 @@
+import { t } from './i18n';
 /**
  * 共用的标签页文章提取调用器：
  * 先把自包含 IIFE `extract-page.js` 注入目标标签页的隔离世界，
@@ -35,7 +36,7 @@ export interface XExtractArgs {
   siteMainWorld?: Record<string, unknown> | null;
 }
 
-const PROTECTED_PAGE_ERROR = '无法在当前页面运行提取脚本（可能是受保护页面）。';
+const PROTECTED_PAGE_ERROR = t('无法在当前页面运行提取脚本（可能是受保护页面）。');
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -159,7 +160,7 @@ export async function extractArticleFromTab(
           url: location.href,
           title: document.title,
           iconCandidates: [],
-          extraction: { ok: false as const, error: '页面提取脚本未能初始化，请刷新页面后重试。' },
+          extraction: { ok: false as const, error: t('页面提取脚本未能初始化，请刷新页面后重试。') },
         };
       }
       if (api.extractCurrentPageAsync) return api.extractCurrentPageAsync(args);
@@ -169,7 +170,7 @@ export async function extractArticleFromTab(
             url: location.href,
             title: document.title,
             iconCandidates: [],
-            extraction: { ok: false as const, error: '页面提取脚本未能初始化，请刷新页面后重试。' },
+            extraction: { ok: false as const, error: t('页面提取脚本未能初始化，请刷新页面后重试。') },
           };
     },
     args: [args],

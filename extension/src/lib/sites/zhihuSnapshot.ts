@@ -6,6 +6,7 @@
  * 渲染图）作为正文图片保留，离线打开时与普通配图一样落盘显示。
  */
 
+import { t } from '../i18n';
 import type { SnapshotDocument } from '../snapshot';
 import { buildSnapshotDocument } from '../snapshot';
 import type { ZhihuContent } from './zhihu';
@@ -118,19 +119,19 @@ export function buildZhihuSnapshotDocument(
       : blocks.join('');
 
   const bodyHtml = buildSnapshotShell({
-    site: '知乎',
-    title: content.title || '知乎',
+    site: t('知乎'),
+    title: content.title || t('知乎'),
     author: content.author,
     publishedAt: content.publishedAt,
     sourceUrl: pageUrl,
     bodyHtml: bodyInner,
-    footNote: '由 Fullfold 保存的离线网页快照 · 内容版权归原作者所有',
+    footNote: t('由 Fullfold 保存的离线网页快照 · 内容版权归原作者所有'),
     minimal: true,
   });
 
   return buildSnapshotDocument(doc, pageUrl, {
     bodyHtml,
-    documentTitle: content.title || '知乎',
+    documentTitle: content.title || t('知乎'),
     fallbackCss: `${SOCIAL_SNAPSHOT_FALLBACK_CSS}\n${ZHIHU_SNAPSHOT_EXTRA_CSS}`,
     includeCssBackgrounds: false,
     includeLiveBackgrounds: false,

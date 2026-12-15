@@ -36,7 +36,7 @@ pub fn add_comment(
     let out = run_quiet(bin, &refs, None)?;
     let added = parse_comment_added(&out);
     if added.comment_id.trim().is_empty() {
-        return Err("Quiet 未返回批注 ID，同步状态异常".to_string());
+        return Err(crate::i18n::t("Quiet 未返回批注 ID，同步状态异常").to_string());
     }
     Ok(added)
 }
@@ -70,7 +70,7 @@ pub fn add_block_comment(
     let out = run_quiet(bin, &refs, None)?;
     let added = parse_comment_added(&out);
     if added.comment_id.trim().is_empty() {
-        return Err("Quiet 未返回批注 ID，同步状态异常".to_string());
+        return Err(crate::i18n::t("Quiet 未返回批注 ID，同步状态异常").to_string());
     }
     Ok(added)
 }
@@ -189,7 +189,7 @@ pub fn parse_comment_added(out: &str) -> QuietCommentAdded {
 /// 是否旧版 Quiet（没有 comment 命令）。
 pub fn comment_unsupported(error: &str) -> bool {
     let lower = error.to_ascii_lowercase();
-    lower.contains("unknown command") || lower.contains("no command") || lower.contains("不是有效")
+    lower.contains("unknown command") || lower.contains("no command") || lower.contains(crate::i18n::t("不是有效"))
 }
 
 /// 一条 Quiet 批注回复。
@@ -233,7 +233,7 @@ pub fn list_comments(
     ]);
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
     let out = run_quiet(bin, &refs, None)?;
-    let v = parse_quiet_json(&out).ok_or_else(|| format!("解析 Quiet comments 失败：{out}"))?;
+    let v = parse_quiet_json(&out).ok_or_else(|| crate::i18n::tf("解析 Quiet comments 失败：{out}", &[("out", format!("{}", out))]))?;
     let mut comments = Vec::new();
     let Some(list) = v.get("comments").and_then(|c| c.as_array()) else {
         return Ok(comments);

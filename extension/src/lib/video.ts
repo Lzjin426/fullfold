@@ -1,3 +1,4 @@
+import { t, tf } from './i18n';
 /**
  * 视频封面登记（M1）：纯函数 + 注入页面执行的采集/隐私说明。
  *
@@ -120,7 +121,7 @@ export function buildVideoPayload(input: VideoInput): VideoCapturePayload {
 /** 本地预检：请求体超过 16KB 返回中文说明，通过返回 null。 */
 export function checkVideoPayloadSize(payload: VideoCapturePayload): string | null {
   if (new TextEncoder().encode(JSON.stringify(payload)).byteLength > MAX_VIDEO_BYTES) {
-    return `视频元数据超过 ${MAX_VIDEO_BYTES / 1024}KB，已停止发送。`;
+    return tf('视频元数据超过 {0}KB，已停止发送。', MAX_VIDEO_BYTES / 1024);
   }
   return null;
 }
@@ -449,14 +450,14 @@ export function showVideoCookieConsent(): Promise<boolean> {
       '.ff-cancel{background:rgba(127,127,127,0.14);color:inherit}' +
       '.ff-agree{background:#2F7CF6;color:#FFFFFF;font-weight:600}' +
       '</style>' +
-      '<div class="ff-card" role="dialog" aria-modal="true" aria-label="Fullfold 视频登录态说明">' +
-      '<p class="ff-title">把当前网站的登录状态借给 Fullfold？</p>' +
-      '<p class="ff-body">部分网站的视频只有趁登录状态才能下载。点「同意并继续」后，扩展只读取<b>当前网站</b>的登录标记，' +
-      '一次性交给桌面端并在内存中使用：不写入磁盘、不上传网络、不记录日志。' +
-      '你可以随时取消；桌面端仍会保存视频条目，但下载可能失败。</p>' +
+      t('<div class="ff-card" role="dialog" aria-modal="true" aria-label="Fullfold 视频登录态说明">') +
+      t('<p class="ff-title">把当前网站的登录状态借给 Fullfold？</p>') +
+      t('<p class="ff-body">部分网站的视频只有趁登录状态才能下载。点「同意并继续」后，扩展只读取<b>当前网站</b>的登录标记，') +
+      t('一次性交给桌面端并在内存中使用：不写入磁盘、不上传网络、不记录日志。') +
+      t('你可以随时取消；桌面端仍会保存视频条目，但下载可能失败。</p>') +
       '<div class="ff-actions">' +
-      '<button type="button" class="ff-btn ff-cancel" data-action="cancel">取消</button>' +
-      '<button type="button" class="ff-btn ff-agree" data-action="agree">同意并继续</button>' +
+      t('<button type="button" class="ff-btn ff-cancel" data-action="cancel">取消</button>') +
+      t('<button type="button" class="ff-btn ff-agree" data-action="agree">同意并继续</button>') +
       '</div></div>';
     let timer = 0;
     let done = false;

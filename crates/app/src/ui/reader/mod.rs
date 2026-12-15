@@ -523,7 +523,7 @@ pub(crate) fn clip_source_line(item: &Item) -> String {
         parts.push(date);
     }
     if item.reading_min > 0 {
-        parts.push(format!("{} 分钟", item.reading_min));
+        parts.push(crate::i18n::tf("{} 分钟", &[("0", format!("{}", item.reading_min))]));
     }
     parts.join(" · ")
 }

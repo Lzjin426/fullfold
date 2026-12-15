@@ -56,13 +56,13 @@ pub fn mac_install_plan(
         .map(|ext| ext.to_string_lossy().eq_ignore_ascii_case("dmg"))
         .unwrap_or(false)
     {
-        return Err("新版本安装包不是 .dmg，无法自动安装".to_string());
+        return Err(crate::i18n::t("新版本安装包不是 .dmg，无法自动安装").to_string());
     }
     let app_bundle = app_bundle_from_exe(current_exe)
-        .ok_or_else(|| "当前运行位置不是 .app 安装包，无法自动安装".to_string())?;
+        .ok_or_else(|| crate::i18n::t("当前运行位置不是 .app 安装包，无法自动安装").to_string())?;
     let bundle_name = app_bundle
         .file_name()
-        .ok_or_else(|| "无法识别应用包名称".to_string())?
+        .ok_or_else(|| crate::i18n::t("无法识别应用包名称").to_string())?
         .to_os_string();
     let mount_point = mount_root.join(format!("fullfold-dmg-{pid}"));
     let staged_app = mount_point.join(&bundle_name);
@@ -118,7 +118,7 @@ fn shell_single_quote(value: &str) -> String {
 /// （命令构造与执行函数在所有平台编译，便于 Windows 上跑 macOS 命令级单测。）
 pub fn start_mac_install(version: &str, installer: &Path) -> Result<MacInstallPlan, String> {
     let current_exe =
-        std::env::current_exe().map_err(|e| format!("无法定位当前可执行文件：{e}"))?;
+        std::env::current_exe().map_err(|e| crate::i18n::tf("无法定位当前可执行文件：{e}", &[("e", format!("{}", e))]))?;
     let plan = mac_install_plan(
         installer,
         &current_exe,
@@ -128,14 +128,14 @@ pub fn start_mac_install(version: &str, installer: &Path) -> Result<MacInstallPl
     let parent = plan
         .app_bundle
         .parent()
-        .ok_or_else(|| "无法定位应用安装目录".to_string())?;
+        .ok_or_else(|| crate::i18n::t("无法定位应用安装目录").to_string())?;
     let probe = parent.join(format!(".fullfold-update-probe-{}", std::process::id()));
     fs::write(&probe, b"probe").map_err(|_| {
-        "当前安装位置不可写，已保留安装包；请打开安装包位置手动完成更新".to_string()
+        crate::i18n::t("当前安装位置不可写，已保留安装包；请打开安装包位置手动完成更新").to_string()
     })?;
     let _ = fs::remove_file(&probe);
     let _ = fs::create_dir_all(&plan.mount_point);
-    let result = result_path().ok_or_else(|| "无法定位设置目录，不能记录安装结果".to_string())?;
+    let result = result_path().ok_or_else(|| crate::i18n::t("无法定位设置目录，不能记录安装结果").to_string())?;
     let _ = fs::remove_file(result);
     write_pending(&PendingUpdate {
         version: version.to_string(),
@@ -150,29 +150,29 @@ pub fn run_mac_install(plan: &MacInstallPlan) -> Result<(), String> {
     let attach = process::new_command("hdiutil")
         .args(mac_attach_args(plan))
         .output()
-        .map_err(|_| "无法打开更新包，请打开安装包位置手动完成更新".to_string())?;
+        .map_err(|_| crate::i18n::t("无法打开更新包，请打开安装包位置手动完成更新").to_string())?;
     if !attach.status.success() {
-        return Err("无法打开更新包（可能已损坏），请打开安装包位置手动完成更新".to_string());
+        return Err(crate::i18n::t("无法打开更新包（可能已损坏），请打开安装包位置手动完成更新").to_string());
     }
     let install = (|| -> Result<(), String> {
         if !plan.staged_app.is_dir() {
-            return Err("更新包里没有找到 Fullfold 应用，已取消安装；请打开安装包位置手动完成更新"
+            return Err(crate::i18n::t("更新包里没有找到 Fullfold 应用，已取消安装；请打开安装包位置手动完成更新")
                 .to_string());
         }
         let ditto = process::new_command("ditto")
             .args(mac_ditto_args(plan))
             .output()
-            .map_err(|_| "复制新版本失败，请打开安装包位置手动完成更新".to_string())?;
+            .map_err(|_| crate::i18n::t("复制新版本失败，请打开安装包位置手动完成更新").to_string())?;
         if !ditto.status.success() {
-            return Err("复制新版本失败，请打开安装包位置手动完成更新".to_string());
+            return Err(crate::i18n::t("复制新版本失败，请打开安装包位置手动完成更新").to_string());
         }
         fs::rename(&plan.app_bundle, &plan.old_app)
-            .map_err(|_| "替换应用失败，请打开安装包位置手动完成更新".to_string())?;
+            .map_err(|_| crate::i18n::t("替换应用失败，请打开安装包位置手动完成更新").to_string())?;
         if let Err(_) = fs::rename(&plan.new_app, &plan.app_bundle) {
             // 新包没换成，先把旧包放回原位，保证应用仍可启动。
             let _ = fs::rename(&plan.old_app, &plan.app_bundle);
             let _ = fs::remove_dir_all(&plan.new_app);
-            return Err("替换应用失败，已保留旧版本；请打开安装包位置手动完成更新".to_string());
+            return Err(crate::i18n::t("替换应用失败，已保留旧版本；请打开安装包位置手动完成更新").to_string());
         }
         Ok(())
     })();

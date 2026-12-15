@@ -82,7 +82,7 @@ impl AppView {
             parts.push(date.to_string());
         }
         if rd.reading_min > 0 {
-            parts.push(format!("{} 分钟", rd.reading_min));
+            parts.push(crate::i18n::tf("{} 分钟", &[("0", format!("{}", rd.reading_min))]));
         }
         parts.join(" · ")
     }
@@ -93,7 +93,7 @@ impl AppView {
             return;
         };
         let Some(markdown) = rd.markdown.clone() else {
-            self.show_notice("正文还在加载，稍后再试".into());
+            self.show_notice(crate::i18n::t("正文还在加载，稍后再试").into());
             cx.notify();
             return;
         };
@@ -115,9 +115,9 @@ impl AppView {
         let dual = clipboard::write_text_and_html(&plain, &html);
         if !dual {
             cx.write_to_clipboard(ClipboardItem::new_string(plain));
-            self.show_notice("已复制到剪贴板（Markdown）".into());
+            self.show_notice(crate::i18n::t("已复制到剪贴板（Markdown）").into());
         } else {
-            self.show_notice("已复制到剪贴板（Markdown + HTML）".into());
+            self.show_notice(crate::i18n::t("已复制到剪贴板（Markdown + HTML）").into());
         }
         cx.notify();
     }
@@ -149,7 +149,7 @@ impl AppView {
             let Some(dest) = crate::pick::save_xml(&default_name).await else {
                 #[cfg(target_family = "wasm")]
                 let _ = this.update(cx, |this, cx| {
-                    this.show_notice("网页演示版不支持导出到 Quiet".to_string());
+                    this.show_notice(crate::i18n::t("网页演示版不支持导出到 Quiet").to_string());
                     cx.notify();
                 });
                 #[cfg(not(target_family = "wasm"))]
@@ -218,27 +218,27 @@ impl AppView {
 
     pub fn nav_name(&self) -> String {
         match &self.navigation.nav {
-            NavSel::All => "全部".into(),
-            NavSel::Unread => "未读".into(),
-            NavSel::Inbox => "收件箱".into(),
-            NavSel::Archived => "归档".into(),
-            NavSel::Highlighted => "标注".into(),
-            NavSel::Uncategorized => "未分类".into(),
-            NavSel::Untagged => "未标签".into(),
+            NavSel::All => crate::i18n::t("全部").into(),
+            NavSel::Unread => crate::i18n::t("未读").into(),
+            NavSel::Inbox => crate::i18n::t("收件箱").into(),
+            NavSel::Archived => crate::i18n::t("归档").into(),
+            NavSel::Highlighted => crate::i18n::t("标注").into(),
+            NavSel::Uncategorized => crate::i18n::t("未分类").into(),
+            NavSel::Untagged => crate::i18n::t("未标签").into(),
             NavSel::Tag(t) => format!("#{t}"),
             NavSel::Folder(id) => self
                 .collection.folders
                 .iter()
                 .find(|f| &f.id == id)
                 .map(|f| f.name.clone())
-                .unwrap_or_else(|| "文件夹".into()),
-            NavSel::Trash => "回收站".into(),
+                .unwrap_or_else(|| crate::i18n::t("文件夹").into()),
+            NavSel::Trash => crate::i18n::t("回收站").into(),
             NavSel::QuietRepo(id) => self
                 .quiet.repos
                 .iter()
                 .find(|repo| &repo.id == id)
                 .map(|repo| repo.name.clone())
-                .unwrap_or_else(|| "外部仓库".into()),
+                .unwrap_or_else(|| crate::i18n::t("外部仓库").into()),
         }
     }
 
@@ -565,12 +565,12 @@ impl AppView {
         }
         self.save_preferences();
         if !platform_glass {
-            self.show_notice("已保存透明玻璃偏好（当前系统使用纯净底色）".into());
+            self.show_notice(crate::i18n::t("已保存透明玻璃偏好（当前系统使用纯净底色）").into());
         } else {
             self.show_notice(if on {
-                "已开启透明玻璃效果".into()
+                crate::i18n::t("已开启透明玻璃效果").into()
             } else {
-                "已关闭透明玻璃效果，窗口使用纯净底色".into()
+                crate::i18n::t("已关闭透明玻璃效果，窗口使用纯净底色").into()
             });
         }
         cx.notify();
@@ -581,9 +581,9 @@ impl AppView {
         self.settings.cli_enabled = on;
         self.save_preferences();
         self.show_notice(if on {
-            "命令行工具已开启，fullfold-cli 现在可用".into()
+            crate::i18n::t("命令行工具已开启，fullfold-cli 现在可用").into()
         } else {
-            "命令行工具已关闭".into()
+            crate::i18n::t("命令行工具已关闭").into()
         });
         cx.notify();
     }

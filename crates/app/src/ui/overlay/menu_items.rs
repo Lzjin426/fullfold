@@ -96,9 +96,9 @@ impl AppView {
                         let pid = primary_id.clone();
                         let key = "ctx:video-dl";
                         let label = if primary_video_ready {
-                            "重新下载视频"
+                            crate::i18n::t("重新下载视频")
                         } else {
-                            "下载视频"
+                            crate::i18n::t("下载视频")
                         };
                         let item = menu_item(
                             key,
@@ -123,7 +123,7 @@ impl AppView {
                         let item = menu_item(
                             key,
                             IconName::Video,
-                            "用系统播放器打开",
+                            crate::i18n::t("用系统播放器打开"),
                             None,
                             false,
                             &p,
@@ -145,7 +145,7 @@ impl AppView {
                         let item = menu_item(
                             key,
                             IconName::ExternalLink,
-                            "跳回原网页",
+                            crate::i18n::t("跳回原网页"),
                             Some("O"),
                             false,
                             &p,
@@ -251,7 +251,7 @@ impl AppView {
                         let item = menu_item(
                             key,
                             IconName::Link,
-                            "复制原网页链接",
+                            crate::i18n::t("复制原网页链接"),
                             None,
                             false,
                             &p,
@@ -261,7 +261,7 @@ impl AppView {
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.navigation.context_menu = None;
                             cx.write_to_clipboard(ClipboardItem::new_string(url.clone()));
-                            this.show_notice("已复制链接".into());
+                            this.show_notice(crate::i18n::t("已复制链接").into());
                             cx.notify();
                         }));
                         panel.push(item, menu_metrics::ROW_H);
@@ -272,7 +272,7 @@ impl AppView {
                         let item = menu_item(
                             key,
                             IconName::FolderOpen,
-                            crate::platform::caps().reveal_in_file_manager_label,
+                            crate::i18n::t(crate::platform::caps().reveal_in_file_manager_label),
                             None,
                             false,
                             &p,
@@ -292,7 +292,7 @@ impl AppView {
                         let item = menu_item(
                             key,
                             IconName::ExternalLink,
-                            "用默认应用打开",
+                            crate::i18n::t("用默认应用打开"),
                             None,
                             false,
                             &p,
@@ -372,7 +372,7 @@ impl AppView {
                         let item = menu_item(
                             key,
                             IconName::RotateCcw,
-                            "恢复到图库",
+                            crate::i18n::t("恢复到图库"),
                             None,
                             false,
                             &p,
@@ -382,7 +382,7 @@ impl AppView {
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.navigation.context_menu = None;
                             this.bg.send(Job::Restore(ids.clone()));
-                            this.show_notice("已恢复到图库".into());
+                            this.show_notice(crate::i18n::t("已恢复到图库").into());
                             cx.notify();
                         }));
                         panel.push(item, menu_metrics::ROW_H);
@@ -412,7 +412,7 @@ impl AppView {
                         let item = menu_item(
                             key,
                             IconName::Trash,
-                            "彻底删除…",
+                            crate::i18n::t("彻底删除…"),
                             Some(current_delete_label()),
                             true,
                             &p,
@@ -458,7 +458,7 @@ impl AppView {
                         let item = menu_item(
                             key,
                             IconName::FolderPlus,
-                            "新建子文件夹…",
+                            crate::i18n::t("新建子文件夹…"),
                             None,
                             false,
                             &p,
@@ -484,7 +484,7 @@ impl AppView {
                         let item = menu_item(
                             key,
                             IconName::Pencil,
-                            "重命名…",
+                            crate::i18n::t("重命名…"),
                             None,
                             false,
                             &p,
@@ -510,7 +510,7 @@ impl AppView {
                         let item = menu_item(
                             key,
                             IconName::FolderInput,
-                            "移至根目录",
+                            crate::i18n::t("移至根目录"),
                             None,
                             false,
                             &p,
@@ -523,7 +523,7 @@ impl AppView {
                                 id: id_root.clone(),
                                 new_parent: None,
                             });
-                            this.show_notice(format!("已将「{name_root}」移至根目录"));
+                            this.show_notice(crate::i18n::tf("已将「{name_root}」移至根目录", &[("name_root", format!("{}", name_root))]));
                             cx.notify();
                         }));
                         panel.push(item, menu_metrics::ROW_H);
@@ -538,7 +538,7 @@ impl AppView {
                         let item = menu_item(
                             key,
                             IconName::Trash,
-                            "删除文件夹…",
+                            crate::i18n::t("删除文件夹…"),
                             None,
                             true,
                             &p,
@@ -629,7 +629,7 @@ impl AppView {
                         .text_size(px(menu_metrics::SECTION_FONT))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(p.text_tertiary)
-                        .child(if quiet { "图标颜色" } else { "文件夹颜色" }),
+                        .child(if quiet { crate::i18n::t("图标颜色") } else { crate::i18n::t("文件夹颜色") }),
                 )
                 .child(
                     div()
@@ -638,7 +638,7 @@ impl AppView {
                         .text_color(mix(p.text_tertiary, p.text, reset_hover))
                         .when(current.is_none(), |d| d.text_color(p.text))
                         .cursor_pointer()
-                        .child("恢复默认")
+                        .child(crate::i18n::t("恢复默认"))
                         .on_hover(cx.listener(|this, h: &bool, _, cx| {
                             this.set_hover_target(
                                 "ctx:f:color:default",

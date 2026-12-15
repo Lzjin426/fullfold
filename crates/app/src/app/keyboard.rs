@@ -489,18 +489,18 @@ impl AppView {
                 let next = (self.settings.reader_font_size + 1).min(22);
                 self.settings.reader_font_size = next;
                 self.save_preferences();
-                self.show_notice(format!("正文字号 {next} px"));
+                self.show_notice(crate::i18n::tf("正文字号 {next} px", &[("next", format!("{}", next))]));
             }
             "-" if cmd && self.space == AppSpace::Clips => {
                 let next = self.settings.reader_font_size.saturating_sub(1).max(13);
                 self.settings.reader_font_size = next;
                 self.save_preferences();
-                self.show_notice(format!("正文字号 {next} px"));
+                self.show_notice(crate::i18n::tf("正文字号 {next} px", &[("next", format!("{}", next))]));
             }
             "0" if cmd && self.space == AppSpace::Clips => {
                 self.settings.reader_font_size = 15;
                 self.save_preferences();
-                self.show_notice("正文字号已重置为 15 px".into());
+                self.show_notice(crate::i18n::t("正文字号已重置为 15 px").into());
             }
             "c" if cmd => {
                 if self.space == AppSpace::Clips && self.clip_reader.is_some() {
@@ -559,7 +559,7 @@ impl AppView {
                 if !cmd && self.navigation.nav == NavSel::Archived && !self.collection.selection.is_empty() {
                     let ids = self.collection.selection.clone();
                     let n = ids.len();
-                    self.set_status_for(ids, ItemStatus::Filed, format!("已取消归档 {n} 项"), cx);
+                    self.set_status_for(ids, ItemStatus::Filed, crate::i18n::tf("已取消归档 {n} 项", &[("n", format!("{}", n))]), cx);
                 }
             }
             "\\" if cmd => {

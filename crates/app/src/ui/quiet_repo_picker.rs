@@ -26,7 +26,9 @@ use crate::{AppSpace, AppView, NavSel, PopupKind};
 const PICKER_W: f32 = 480.0;
 const ROW_H: f32 = 48.0;
 
-const CLI_MISSING_HINT: &str = crate::platform::caps().quiet_cli_missing_hint;
+fn cli_missing_hint() -> &'static str {
+    crate::i18n::t(crate::platform::caps().quiet_cli_missing_hint)
+}
 
 /// 选择器状态：库列表来自后台 `quiet folders --json`，只存本弹窗生命周期内。
 pub(crate) struct QuietRepoPicker {
@@ -144,9 +146,9 @@ impl AppView {
         }
         self.set_nav(NavSel::QuietRepo(id), window, cx);
         self.show_notice(if added {
-            format!("已接入外部仓库「{label}」（只读，不改原文件）")
+            crate::i18n::tf("已接入外部仓库「{label}」（只读，不改原文件）", &[("label", format!("{}", label))])
         } else {
-            format!("「{label}」已在侧栏")
+            crate::i18n::tf("「{label}」已在侧栏", &[("label", format!("{}", label))])
         });
         #[cfg(feature = "devtools")]
         {
@@ -177,14 +179,14 @@ impl AppView {
     pub fn pick_local_folder_and_mount(&mut self, cx: &mut Context<Self>) {
         self.close_popup();
         cx.spawn(async move |this, cx| {
-            let Some(path) = crate::pick::folder("选择要只读浏览的文件夹").await else {
+            let Some(path) = crate::pick::folder(crate::i18n::t("选择要只读浏览的文件夹")).await else {
                 return;
             };
             let _ = this.update_in(cx, |this, window, cx| {
                 let name = path
                     .file_name()
                     .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| "本机文件夹".to_string());
+                    .unwrap_or_else(|| crate::i18n::t("本机文件夹").to_string());
                 this.import_external_repo(
                     fullfold_core::config::settings::ExternalRepoKind::Folder,
                     name,
@@ -229,10 +231,7 @@ impl AppView {
         } else {
             cx.notify();
         }
-        self.show_notice(format!(
-            "已移除外部仓库「{}」（仅断开挂载，磁盘原文件未改动）",
-            repo.name
-        ));
+        self.show_notice(crate::i18n::tf("已移除外部仓库「{}」（仅断开挂载，磁盘原文件未改动）", &[("0", format!("{}", repo.name))]));
         #[cfg(feature = "devtools")]
         {
             self.dev_dirty = true;
@@ -280,14 +279,14 @@ impl AppView {
                         div()
                             .text_size(px(metrics::TEXT_CAPTION))
                             .text_color(p.text_secondary)
-                            .child("正在读取 Quiet 库列表…"),
+                            .child(crate::i18n::t("正在读取 Quiet 库列表…")),
                     ),
             );
         } else if let Some(message) = error {
             let hint = if has_cli {
                 message
             } else {
-                CLI_MISSING_HINT.to_string()
+                cli_missing_hint().to_string()
             };
             body = body.child(
                 v_flex()
@@ -329,7 +328,7 @@ impl AppView {
                                 .cursor_pointer()
                                 .text_size(px(11.5))
                                 .text_color(p.text_secondary)
-                                .child("重新检测")
+                                .child(crate::i18n::t("重新检测"))
                                 .on_hover(cx.listener(|this, h: &bool, _, cx| {
                                     this.set_hover_target("qrp:retry", if *h { 1. } else { 0. });
                                     cx.notify();
@@ -350,7 +349,7 @@ impl AppView {
                         div()
                             .text_size(px(metrics::TEXT_CAPTION))
                             .text_color(p.text_tertiary)
-                            .child("Quiet 里还没有库：先在 Quiet 中打开或添加一个文件夹。"),
+                            .child(crate::i18n::t("Quiet 里还没有库：先在 Quiet 中打开或添加一个文件夹。")),
                     ),
             );
         } else {
@@ -396,7 +395,7 @@ impl AppView {
                                             div()
                                                 .text_size(px(metrics::TEXT_BADGE))
                                                 .text_color(p.text_tertiary)
-                                                .child("默认"),
+                                                .child(crate::i18n::t("默认")),
                                         )
                                     })
                                     .when(!available, |d| {
@@ -404,7 +403,7 @@ impl AppView {
                                             div()
                                                 .text_size(px(metrics::TEXT_BADGE))
                                                 .text_color(p.danger)
-                                                .child("目录不可用"),
+                                                .child(crate::i18n::t("目录不可用")),
                                         )
                                     }),
                             )
@@ -423,7 +422,7 @@ impl AppView {
                             .flex_shrink_0()
                             .text_size(px(metrics::TEXT_BADGE))
                             .text_color(p.accent)
-                            .child("已在侧栏")
+                            .child(crate::i18n::t("已在侧栏"))
                     }));
                 if available {
                     row = row
@@ -466,7 +465,7 @@ impl AppView {
                     .min_w(px(0.))
                     .text_size(px(11.))
                     .text_color(p.text_tertiary)
-                    .child("只读访问：不写入 Quiet 库，图片取自文档引用的原图。"),
+                    .child(crate::i18n::t("只读访问：不写入 Quiet 库，图片取自文档引用的原图。")),
             )
             .child(
                 div()
@@ -482,7 +481,7 @@ impl AppView {
                     .cursor_pointer()
                     .text_size(px(12.))
                     .text_color(p.text_secondary)
-                    .child("取消")
+                    .child(crate::i18n::t("取消"))
                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
                         this.set_hover_target("qrp:cancel", if *h { 1. } else { 0. });
                         cx.notify();
@@ -516,13 +515,13 @@ impl AppView {
                             .text_size(px(15.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(p.text)
-                            .child("导入外部仓库"),
+                            .child(crate::i18n::t("导入外部仓库")),
                     )
                     .child(
                         div()
                             .text_size(px(11.5))
                             .text_color(p.text_tertiary)
-                            .child("选择一个本机 Quiet 库，作为侧栏的只读图库来源"),
+                            .child(crate::i18n::t("选择一个本机 Quiet 库，作为侧栏的只读图库来源")),
                     ),
             )
             .child(

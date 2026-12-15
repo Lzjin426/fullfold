@@ -87,6 +87,8 @@ pub struct AppSettings {
     pub last: Option<String>,
     /// 界面主题：`light` / `dark` / `system`。
     pub theme: String,
+    /// 界面语言：`auto`（跟随系统）/ `zh-CN` / `en`。
+    pub language: String,
     /// 当前顶层空间：`clips` / `gallery`。
     pub space: String,
     /// 图库视图模式：`waterfall` / `rows` / `list`。
@@ -166,6 +168,7 @@ impl Default for AppSettings {
             recent: Vec::new(),
             last: None,
             theme: "light".to_string(),
+            language: "auto".to_string(),
             space: "clips".to_string(),
             view_mode: "waterfall".to_string(),
             tile_scale: TILE_SCALE_DEFAULT,
@@ -230,6 +233,7 @@ impl AppSettings {
         if !matches!(self.theme.as_str(), "light" | "dark" | "system") {
             self.theme = "light".to_string();
         }
+        self.language = crate::config::language::normalize_pref(&self.language);
         if !matches!(self.space.as_str(), "clips" | "gallery") {
             self.space = "clips".to_string();
         }
@@ -317,6 +321,7 @@ mod io_impl {
         recent: Vec<String>,
         last: Option<String>,
         theme: String,
+        language: String,
         space: String,
         view_mode: String,
         tile_scale: u32,
@@ -363,6 +368,7 @@ mod io_impl {
                 recent: d.recent,
                 last: d.last,
                 theme: d.theme,
+                language: d.language,
                 space: d.space,
                 view_mode: d.view_mode,
                 tile_scale: d.tile_scale,
@@ -445,6 +451,7 @@ mod io_impl {
 
         s.last = get_str("last");
         if let Some(v) = get_str("theme") { s.theme = v; }
+        if let Some(v) = get_str("language") { s.language = v; }
         if let Some(v) = get_str("space") { s.space = v; }
         if let Some(v) = get_str("view_mode") { s.view_mode = v; }
         if let Some(v) = get_u32("tile_scale") { s.tile_scale = v; }
@@ -522,6 +529,7 @@ mod io_impl {
                 recent: raw.recent,
                 last: raw.last,
                 theme: raw.theme,
+                language: raw.language,
                 space: raw.space,
                 view_mode: raw.view_mode,
                 tile_scale: raw.tile_scale,

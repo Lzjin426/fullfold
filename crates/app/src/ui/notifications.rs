@@ -274,7 +274,7 @@ impl NoticeCenter {
         } else {
             self.push_card(
                 key,
-                "正在后台导入",
+                crate::i18n::t("正在后台导入"),
                 body.into(),
                 Tone::Neutral,
                 None,
@@ -349,12 +349,12 @@ pub(crate) fn pair_prompt_copy(
     extension_version: Option<&str>,
 ) -> (String, String) {
     let browser = crate::extension_version::browser_label(browser);
-    let title = format!("{browser} 浏览器插件请求连接 {app_name}");
+    let title = crate::i18n::tf("{browser} 浏览器插件请求连接 {app_name}", &[("browser", format!("{}", browser)), ("app_name", format!("{}", app_name))]);
     let body = match extension_version.map(str::trim).filter(|v| !v.is_empty()) {
         Some(version) => {
-            format!("插件 v{version} 请求连接；允许后自动记住本浏览器，以后直接剪藏。")
+            crate::i18n::tf("插件 v{version} 请求连接；允许后自动记住本浏览器，以后直接剪藏。", &[("version", format!("{}", version))])
         }
-        None => "允许后自动记住本浏览器，以后直接剪藏。".to_string(),
+        None => crate::i18n::t("允许后自动记住本浏览器，以后直接剪藏。").to_string(),
     };
     (title, body)
 }

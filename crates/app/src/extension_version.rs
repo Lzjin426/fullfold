@@ -142,12 +142,12 @@ pub(crate) fn browser_label(browser: &str) -> String {
         "safari" => "Safari".to_string(),
         "ego" => "ego".to_string(),
         "opera" => "Opera".to_string(),
-        "other" => "其他浏览器".to_string(),
+        "other" => crate::i18n::t("其他浏览器").to_string(),
         other => {
             let mut chars = other.chars();
             match chars.next() {
                 Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
-                None => "其他浏览器".to_string(),
+                None => crate::i18n::t("其他浏览器").to_string(),
             }
         }
     }
@@ -159,7 +159,7 @@ pub(crate) fn outdated_summary(outdated: &[OutdatedBrowser]) -> String {
         .iter()
         .map(|browser| match &browser.version {
             Some(version) => format!("{} v{version}", browser_label(&browser.browser)),
-            None => format!("{}（版本未知）", browser_label(&browser.browser)),
+            None => crate::i18n::tf("{}（版本未知）", &[("0", format!("{}", browser_label(&browser.browser)))]),
         })
         .collect::<Vec<_>>()
         .join("、")
@@ -169,11 +169,11 @@ pub(crate) fn outdated_summary(outdated: &[OutdatedBrowser]) -> String {
 pub(crate) fn seen_age(now: SystemTime, seen: SystemTime) -> String {
     let secs = now.duration_since(seen).map(|d| d.as_secs()).unwrap_or(0);
     match secs {
-        0..=59 => "刚刚".to_string(),
-        60..=3599 => format!("{} 分钟前", secs / 60),
-        3600..=86_399 => format!("{} 小时前", secs / 3600),
-        86_400..=2_591_999 => format!("{} 天前", secs / 86_400),
-        _ => format!("{} 个月前", secs / 2_592_000),
+        0..=59 => crate::i18n::t("刚刚").to_string(),
+        60..=3599 => crate::i18n::tf("{} 分钟前", &[("0", format!("{}", secs / 60))]),
+        3600..=86_399 => crate::i18n::tf("{} 小时前", &[("0", format!("{}", secs / 3600))]),
+        86_400..=2_591_999 => crate::i18n::tf("{} 天前", &[("0", format!("{}", secs / 86_400))]),
+        _ => crate::i18n::tf("{} 个月前", &[("0", format!("{}", secs / 2_592_000))]),
     }
 }
 

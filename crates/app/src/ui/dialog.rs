@@ -67,73 +67,70 @@ pub(crate) fn dialog_meta(kind: &DialogKind, space: AppSpace) -> DialogMeta {
         } => {
             let child = parent.is_some();
             let root = match space {
-                AppSpace::Gallery => "图库根目录",
-                AppSpace::Clips => "剪藏根目录",
+                AppSpace::Gallery => crate::i18n::t("图库根目录"),
+                AppSpace::Clips => crate::i18n::t("剪藏根目录"),
             };
             DialogMeta {
                 title: if child {
-                    "新建子文件夹".to_string()
+                    crate::i18n::t("新建子文件夹").to_string()
                 } else {
-                    "新建文件夹".to_string()
+                    crate::i18n::t("新建文件夹").to_string()
                 },
                 subtitle: if child {
-                    format!(
-                        "位于「{}」下",
-                        parent_name
+                    crate::i18n::tf("位于「{}」下", &[("0", format!("{}", parent_name
                             .as_deref()
                             .map(str::trim)
                             .filter(|name| !name.is_empty())
-                            .unwrap_or("当前文件夹")
-                    )
+                            .unwrap_or(crate::i18n::t("当前文件夹"))))])
                 } else {
-                    format!("将创建在{root}")
+                    crate::i18n::tf("将创建在{root}", &[("root", format!("{}", root))])
                 },
                 body: None,
-                confirm_label: "创建",
+                confirm_label: crate::i18n::t("创建"),
                 danger: false,
                 icon: IconName::FolderPlus,
                 input_icon: Some(IconName::Folder),
                 has_input: true,
                 placeholder: if child {
-                    "输入子文件夹名称…"
+                    crate::i18n::t("输入子文件夹名称…")
                 } else {
-                    "输入文件夹名称…"
+                    crate::i18n::t("输入文件夹名称…")
                 },
             }
         }
         DialogKind::RenameFolder { old_name, .. } => DialogMeta {
-            title: "重命名文件夹".to_string(),
-            subtitle: format!("原名称：{old_name}"),
+            title: crate::i18n::t("重命名文件夹").to_string(),
+            subtitle: crate::i18n::tf("原名称：{old_name}", &[("old_name", format!("{}", old_name))]),
             body: None,
-            confirm_label: "保存",
+            confirm_label: crate::i18n::t("保存"),
             danger: false,
             icon: IconName::Pencil,
             input_icon: Some(IconName::Folder),
             has_input: true,
-            placeholder: "输入新名称…",
+            placeholder: crate::i18n::t("输入新名称…"),
         },
         DialogKind::NewTag => DialogMeta {
-            title: "新建标签".to_string(),
+            title: crate::i18n::t("新建标签").to_string(),
             subtitle: match space {
-                AppSpace::Gallery => "将添加到当前图库标签列表".to_string(),
-                AppSpace::Clips => "将添加到当前剪藏标签列表".to_string(),
+                AppSpace::Gallery => crate::i18n::t("将添加到当前图库标签列表").to_string(),
+                AppSpace::Clips => crate::i18n::t("将添加到当前剪藏标签列表").to_string(),
             },
             body: None,
-            confirm_label: "创建",
+            confirm_label: crate::i18n::t("创建"),
             danger: false,
             icon: IconName::Hash,
             input_icon: Some(IconName::Hash),
             has_input: true,
-            placeholder: "输入标签名（无需 #）…",
+            placeholder: crate::i18n::t("输入标签名（无需 #）…"),
         },
         DialogKind::ConfirmDeleteFolder { name, .. } => DialogMeta {
-            title: format!("删除文件夹「{name}」？"),
-            subtitle: "仅移除文件夹结构，不删除素材".to_string(),
+            title: crate::i18n::tf("删除文件夹「{name}」？", &[("name", format!("{}", name))]),
+            subtitle: crate::i18n::t("仅移除文件夹结构，不删除素材").to_string(),
             body: Some(
-                "文件夹及其子文件夹结构会被移除，里面的原图与文章仍保留在「全部」中。"
+                crate::i18n::t("文件夹及其子文件夹结构会被移除，里面的原图与文章仍保留在「全部」中。")
                     .to_string(),
             ),
-            confirm_label: "确认删除",
+            confirm_label: crate::i18n::t("确认删除"),
             danger: true,
             icon: IconName::Trash,
             input_icon: None,
@@ -141,12 +138,12 @@ pub(crate) fn dialog_meta(kind: &DialogKind, space: AppSpace) -> DialogMeta {
             placeholder: "",
         },
         DialogKind::ConfirmDeleteTag { name } => DialogMeta {
-            title: format!("删除标签「#{name}」？"),
-            subtitle: "仅移除标签标记，不删除素材".to_string(),
+            title: crate::i18n::tf("删除标签「#{name}」？", &[("name", format!("{}", name))]),
+            subtitle: crate::i18n::t("仅移除标签标记，不删除素材").to_string(),
             body: Some(
-                "该标签会从当前空间及对应条目中移除，不会删除任何文章或图片。".to_string(),
+                crate::i18n::t("该标签会从当前空间及对应条目中移除，不会删除任何文章或图片。").to_string(),
             ),
-            confirm_label: "确认删除",
+            confirm_label: crate::i18n::t("确认删除"),
             danger: true,
             icon: IconName::Trash,
             input_icon: None,
@@ -154,10 +151,10 @@ pub(crate) fn dialog_meta(kind: &DialogKind, space: AppSpace) -> DialogMeta {
             placeholder: "",
         },
         DialogKind::ConfirmEmptyTrash { summary } => DialogMeta {
-            title: "确认清空回收站？".to_string(),
-            subtitle: "此操作不可撤销".to_string(),
+            title: crate::i18n::t("确认清空回收站？").to_string(),
+            subtitle: crate::i18n::t("此操作不可撤销").to_string(),
             body: Some(summary.permanent_delete_copy()),
-            confirm_label: "永久清空",
+            confirm_label: crate::i18n::t("永久清空"),
             danger: true,
             icon: IconName::Trash,
             input_icon: None,
@@ -168,15 +165,15 @@ pub(crate) fn dialog_meta(kind: &DialogKind, space: AppSpace) -> DialogMeta {
             ids,
             noted_highlights,
         } => DialogMeta {
-            title: format!("把选中的 {} 项移入回收站？", ids.len()),
-            subtitle: "之后随时可以从回收站恢复".to_string(),
+            title: crate::i18n::tf("把选中的 {} 项移入回收站？", &[("0", format!("{}", ids.len()))]),
+            subtitle: crate::i18n::t("之后随时可以从回收站恢复").to_string(),
             body: Some(if *noted_highlights {
-                "其中有带文字批注的高亮，会连同文章一起进回收站；需要的话删完还能撤销。"
+                crate::i18n::t("其中有带文字批注的高亮，会连同文章一起进回收站；需要的话删完还能撤销。")
                     .to_string()
             } else {
-                "内容会先放进回收站，不会立即从磁盘删除。".to_string()
+                crate::i18n::t("内容会先放进回收站，不会立即从磁盘删除。").to_string()
             }),
-            confirm_label: "移入回收站",
+            confirm_label: crate::i18n::t("移入回收站"),
             danger: true,
             icon: IconName::Trash,
             input_icon: None,
@@ -184,10 +181,10 @@ pub(crate) fn dialog_meta(kind: &DialogKind, space: AppSpace) -> DialogMeta {
             placeholder: "",
         },
         DialogKind::ConfirmPurge { ids, summary } => DialogMeta {
-            title: format!("永久删除选中的 {} 项？", ids.len()),
-            subtitle: "此操作不可撤销".to_string(),
+            title: crate::i18n::tf("永久删除选中的 {} 项？", &[("0", format!("{}", ids.len()))]),
+            subtitle: crate::i18n::t("此操作不可撤销").to_string(),
             body: Some(summary.permanent_delete_copy()),
-            confirm_label: "永久删除",
+            confirm_label: crate::i18n::t("永久删除"),
             danger: true,
             icon: IconName::Trash,
             input_icon: None,
@@ -219,16 +216,16 @@ pub(crate) fn dialog_validate(
                 return DialogValidation::blocked();
             }
             if name.contains('/') || name.contains('\\') {
-                return DialogValidation::invalid("名称不能包含斜杠");
+                return DialogValidation::invalid(crate::i18n::t("名称不能包含斜杠"));
             }
             let duplicate = folders
                 .iter()
                 .any(|folder| folder.parent.as_ref() == parent.as_ref() && folder.name == name);
             if duplicate {
                 return DialogValidation::invalid(if parent.is_some() {
-                    "该目录下已有同名子文件夹".to_string()
+                    crate::i18n::t("该目录下已有同名子文件夹").to_string()
                 } else {
-                    format!("已存在同名文件夹「{name}」")
+                    crate::i18n::tf("已存在同名文件夹「{name}」", &[("name", format!("{}", name))])
                 });
             }
             DialogValidation::valid(name.to_string())
@@ -239,7 +236,7 @@ pub(crate) fn dialog_validate(
                 return DialogValidation::blocked();
             }
             if name.contains('/') || name.contains('\\') {
-                return DialogValidation::invalid("名称不能包含斜杠");
+                return DialogValidation::invalid(crate::i18n::t("名称不能包含斜杠"));
             }
             // 与原名完全一致：保持「保存」禁用，绝不发多余 Job。
             if name == old_name.trim() {
@@ -254,9 +251,9 @@ pub(crate) fn dialog_validate(
                 .any(|folder| folder.id.as_str() != id.as_str() && folder.parent == parent && folder.name == name);
             if duplicate {
                 return DialogValidation::invalid(if parent.is_some() {
-                    "该目录下已有同名子文件夹".to_string()
+                    crate::i18n::t("该目录下已有同名子文件夹").to_string()
                 } else {
-                    format!("已存在同名文件夹「{name}」")
+                    crate::i18n::tf("已存在同名文件夹「{name}」", &[("name", format!("{}", name))])
                 });
             }
             DialogValidation::valid(name.to_string())
@@ -274,7 +271,7 @@ pub(crate) fn dialog_validate(
                 .iter()
                 .any(|tag| tag.name.eq_ignore_ascii_case(name));
             if duplicate {
-                return DialogValidation::invalid(format!("标签「#{name}」已存在"));
+                return DialogValidation::invalid(crate::i18n::tf("标签「#{name}」已存在", &[("name", format!("{}", name))]));
             }
             DialogValidation::valid(name.to_string())
         }

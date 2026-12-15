@@ -6,6 +6,19 @@ impl AppView {
     pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let bg = Bg::start();
         let settings = settings::load();
+        // 首帧前锁定界面语言：devtools 的 `lang=` 仅调试覆盖，其余按用户持久化偏好解析。
+        let lang_pref = {
+            #[cfg(feature = "devtools")]
+            {
+                devtools::startup_value("lang").unwrap_or_else(|| settings.language.clone())
+            }
+            #[cfg(not(feature = "devtools"))]
+            {
+                let _ = &settings;
+                settings.language.clone()
+            }
+        };
+        crate::i18n::apply_pref(&lang_pref);
         // 启动提示要在桥启动前就能判定：先读上次会话按浏览器记录（只含版本与时间）。
         let extension_reports = extension_version::load_reports();
         // 「透明玻璃效果」用户开关：在主题/首帧之前生效，palette 的玻璃函数统一读取它。
@@ -63,7 +76,7 @@ impl AppView {
         };
 
         let search =
-            cx.new(|cx| InputState::new(window, cx).placeholder("搜索标题、备注、标签、文件名…"));
+            cx.new(|cx| InputState::new(window, cx).placeholder(crate::i18n::t("搜索标题、备注、标签、文件名…")));
         let mut subs = Vec::new();
         subs.push(cx.subscribe_in(&search, window, {
             let search = search.clone();
@@ -93,7 +106,7 @@ impl AppView {
         }));
 
         let shortcut_search = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("搜索操作或按键…")
+            InputState::new(window, cx).placeholder(crate::i18n::t("搜索操作或按键…"))
         });
         // 速查卡搜索用「观察输入实体」而不是 Change 事件：部分输入路径（逐键、IME、
         // 程序化 set_value）不会派发 Change，但每次文本变化都会通知实体本身。
@@ -428,7 +441,7 @@ impl AppView {
                         update_install::PendingOutcome::Installed { version } => {
                             update_install::clear_install_state();
                             app.updates.status = update::State::Current;
-                            app.show_notice(format!("已更新到 v{version}"));
+                            app.show_notice(crate::i18n::tf("已更新到 v{version}", &[("version", format!("{}", version))]));
                         }
                         update_install::PendingOutcome::Failed {
                             version,
@@ -545,8 +558,8 @@ impl AppView {
                             if !ok {
                                 this.notify_important(
                                     "hotkey-occupied",
-                                    "全局捕获快捷键被占用",
-                                    "Ctrl+Alt+V 已被其他应用占用，捕获快捷键暂不可用。",
+                                    crate::i18n::t("全局捕获快捷键被占用"),
+                                    crate::i18n::t("Ctrl+Alt+V 已被其他应用占用，捕获快捷键暂不可用。"),
                                     true,
                                     None,
                                 );

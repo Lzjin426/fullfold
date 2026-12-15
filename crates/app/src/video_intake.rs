@@ -73,16 +73,12 @@ pub(crate) const VIDEO_LOGIN_REQUIRED_HINT: &str = "这条视频需要登录该�
 /// 下载进度文案：收到首个字节前显示连接状态。
 pub(crate) fn download_progress_label(downloaded: u64, total: Option<u64>) -> String {
     if downloaded == 0 {
-        return "连接中…".to_string();
+        return crate::i18n::t("连接中…").to_string();
     }
     let size = bytes_label(downloaded);
     match total.filter(|value| *value > 0) {
-        Some(total) => format!(
-            "下载中 {}% · {size} / {}",
-            (downloaded.saturating_mul(100) / total).min(100),
-            bytes_label(total)
-        ),
-        None => format!("下载中 · {size}"),
+        Some(total) => crate::i18n::tf("下载中 {}% · {size} / {}", &[("0", format!("{}", (downloaded.saturating_mul(100) / total).min(100))), ("size", format!("{}", size)), ("1", format!("{}", bytes_label(total)))]),
+        None => crate::i18n::tf("下载中 · {size}", &[("size", format!("{}", size))]),
     }
 }
 
@@ -115,23 +111,19 @@ pub(crate) fn video_download_status_text(
     speed_bps: Option<u64>,
 ) -> String {
     if cancelling {
-        return "正在取消…".to_string();
+        return crate::i18n::t("正在取消…").to_string();
     }
     match phase {
-        "resolve" => "解析视频地址…".to_string(),
-        "finalize" | "remux" => "整理视频…".to_string(),
-        "retry" => "重试中…".to_string(),
+        "resolve" => crate::i18n::t("解析视频地址…").to_string(),
+        "finalize" | "remux" => crate::i18n::t("整理视频…").to_string(),
+        "retry" => crate::i18n::t("重试中…").to_string(),
         _ => {
             if downloaded == 0 {
-                return "解析视频地址…".to_string();
+                return crate::i18n::t("解析视频地址…").to_string();
             }
             let mut text = match total.filter(|value| *value > 0) {
-                Some(total) => format!(
-                    "下载中 {}% · {}",
-                    (downloaded.saturating_mul(100) / total).min(100),
-                    compact_bytes_pair(downloaded, total)
-                ),
-                None => format!("下载中 · {}", bytes_label(downloaded)),
+                Some(total) => crate::i18n::tf("下载中 {}% · {}", &[("0", format!("{}", (downloaded.saturating_mul(100) / total).min(100))), ("1", format!("{}", compact_bytes_pair(downloaded, total)))]),
+                None => crate::i18n::tf("下载中 · {}", &[("0", format!("{}", bytes_label(downloaded)))]),
             };
             if let Some(speed) = speed_bps.filter(|bps| *bps > 0) {
                 text.push_str(&format!(" · {}/s", bytes_label(speed)));
@@ -147,24 +139,24 @@ pub fn download_error_text(error: &fullfold_core::video::VideoError) -> String {
     use fullfold_core::video::VideoError as E;
     match error {
         E::EngineMissing(_) => {
-            "视频引擎未安装：到 设置 → 高级 → 视频下载引擎 一键安装，或从本地文件导入后重试。"
+            crate::i18n::t("视频引擎未安装：到 设置 → 高级 → 视频下载引擎 一键安装，或从本地文件导入后重试。")
                 .to_string()
         }
         E::LoginRequired(_) => {
-            VIDEO_LOGIN_REQUIRED_HINT.to_string()
+            crate::i18n::t(VIDEO_LOGIN_REQUIRED_HINT).to_string()
         }
-        E::DrmProtected(_) => "该视频受 DRM 保护，无法下载。".to_string(),
-        E::RegionBlocked(_) => "该视频在当前地区不可用。".to_string(),
+        E::DrmProtected(_) => crate::i18n::t("该视频受 DRM 保护，无法下载。").to_string(),
+        E::RegionBlocked(_) => crate::i18n::t("该视频在当前地区不可用。").to_string(),
         E::Unsupported(_) => {
-            "这个链接暂不支持下载：可能是直播、已删除或不支持的站点。".to_string()
+            crate::i18n::t("这个链接暂不支持下载：可能是直播、已删除或不支持的站点。").to_string()
         }
         E::Network(_) => {
-            "网络中断或站点无响应：检查网络（或代理设置）后重试。".to_string()
+            crate::i18n::t("网络中断或站点无响应：检查网络（或代理设置）后重试。").to_string()
         }
-        E::Cancelled => "已取消下载".to_string(),
+        E::Cancelled => crate::i18n::t("已取消下载").to_string(),
         E::Other(message) if starts_with_cjk(message) => message.clone(),
         // 未识别的 yt-dlp 英文原始报错（snippet）只进日志，界面给通用人话。
-        E::Other(_) => "下载失败：未识别的错误，可重试；若持续失败请查看日志。".to_string(),
+        E::Other(_) => crate::i18n::t("下载失败：未识别的错误，可重试；若持续失败请查看日志。").to_string(),
     }
 }
 
@@ -173,19 +165,19 @@ pub fn download_error_text(error: &fullfold_core::video::VideoError) -> String {
 pub fn engine_error_text(error: &fullfold_core::video::VideoError) -> String {
     use fullfold_core::video::VideoError as E;
     match error {
-        E::Cancelled => "已取消安装".to_string(),
+        E::Cancelled => crate::i18n::t("已取消安装").to_string(),
         E::EngineMissing(_) => {
-            "当前平台暂不提供这个引擎的下载源：可以改用「从本地文件导入」。".to_string()
+            crate::i18n::t("当前平台暂不提供这个引擎的下载源：可以改用「从本地文件导入」。").to_string()
         }
         E::Network(_) => {
-            "网络中断或下载源不可达：已尝试国内镜像；检查网络/代理后可点「重试」。".to_string()
+            crate::i18n::t("网络中断或下载源不可达：已尝试国内镜像；检查网络/代理后可点「重试」。").to_string()
         }
         E::Other(message) if starts_with_cjk(message) => message.clone(),
         E::LoginRequired(_) | E::DrmProtected(_) | E::RegionBlocked(_) | E::Unsupported(_) => {
-            "安装没能完成：可以点「重试」，或改用「从本地文件导入」。".to_string()
+            crate::i18n::t("安装没能完成：可以点「重试」，或改用「从本地文件导入」。").to_string()
         }
         E::Other(_) => {
-            "安装没能完成：可以点「重试」，或改用「从本地文件导入」。".to_string()
+            crate::i18n::t("安装没能完成：可以点「重试」，或改用「从本地文件导入」。").to_string()
         }
     }
 }
