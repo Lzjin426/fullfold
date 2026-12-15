@@ -2,7 +2,7 @@
  * captureVisibleTab 节流与限频重试（纯逻辑，便于单测）。
  *
  * Chrome 对 `captureVisibleTab` 有 `MAX_CAPTURE_VISIBLE_TAB_CALLS_PER_SECOND` 限频（2 次/秒）。
- * 整页长截图必须保证任意两次捕获发起间隔 ≥ 550ms，并在命中限频错误时做有界退避重试。
+ * 区域截图保证任意两次捕获发起间隔 ≥ 550ms，并在命中限频错误时做有界退避重试。
  */
 
 /** 两次截图请求的最小发起间隔（ms），高于 Chrome 2 次/秒的配额余量。 */

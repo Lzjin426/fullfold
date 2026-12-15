@@ -2,7 +2,6 @@ import { currentLang, t, tf } from '../lib/i18n';
 import './popup.css';
 
 import {
-  checkUrl,
   fetchStatus,
   manifestVersion,
   pairBridge,
@@ -43,7 +42,6 @@ import {
   MSG_FULLFOLD_CAPTURE,
   MSG_OPEN_GALLERY,
   type ActionResult,
-  type ScreenshotMode,
 } from '../lib/contentMessages';
 
 type ConnState = 'checking' | 'ready' | 'not_running' | 'unpaired' | 'no_library' | 'unsupported' | 'error';
@@ -64,7 +62,6 @@ interface State {
   pageUrl: string;
   pageTitle: string;
   checking: boolean;
-  saved: boolean;
   folders: BridgeFolder[];
   tags: string[];
   busy: boolean;
@@ -108,6 +105,8 @@ interface State {
   showPairCode: boolean;
   /** 网页内拖拽存原图 / Alt+右键秒存开关。 */
   dragSaveEnabled: boolean;
+  /** 右上角齿轮收纳抽屉是否展开（默认收起）。 */
+  drawerOpen: boolean;
 }
 
 const state: State = {
@@ -117,7 +116,6 @@ const state: State = {
   pageUrl: '',
   pageTitle: '',
   checking: false,
-  saved: false,
   folders: [],
   tags: [],
   busy: false,
@@ -147,6 +145,7 @@ const state: State = {
   pairPollTimer: null,
   showPairCode: false,
   dragSaveEnabled: true,
+  drawerOpen: false,
 };
 
 const PAIR_POLL_MS = 500;
@@ -163,6 +162,7 @@ const els = {
   recheckBtn: el<HTMLButtonElement>('recheck-btn'),
   badge: el<HTMLSpanElement>('bridge-badge'),
   badgeText: el<HTMLSpanElement>('bridge-badge-text'),
+  settingsToggle: el<HTMLButtonElement>('settings-toggle'),
   bannerSlot: el<HTMLDivElement>('banner-slot'),
   pairPanel: el<HTMLElement>('pair-panel'),
   pairTitle: el<HTMLDivElement>('pair-title'),
@@ -174,6 +174,8 @@ const els = {
   pairBtn: el<HTMLButtonElement>('pair-btn'),
   mainContent: el<HTMLDivElement>('main-content'),
   articlePane: el<HTMLElement>('article-pane'),
+  commandList: el<HTMLDivElement>('command-list'),
+  settingsDrawer: el<HTMLDivElement>('settings-drawer'),
   sitePanel: el<HTMLElement>('site-panel'),
   siteProgress: el<HTMLDivElement>('site-progress'),
   siteProgressFill: el<HTMLDivElement>('site-progress-fill'),
@@ -182,26 +184,15 @@ const els = {
   siteToggleLabel: el<HTMLSpanElement>('site-toggle-label'),
   videoSessionSetting: el<HTMLLabelElement>('video-session-setting'),
   videoSessionEnabled: el<HTMLInputElement>('video-session-enabled'),
-  pageTitle: el<HTMLDivElement>('page-title'),
-  pageDomain: el<HTMLSpanElement>('page-domain'),
-  savedBadge: el<HTMLSpanElement>('saved-badge'),
-  siteBadge: el<HTMLSpanElement>('site-badge'),
-  siteCount: el<HTMLSpanElement>('site-count'),
-  videoHint: el<HTMLSpanElement>('video-hint'),
   folderSelect: el<HTMLSelectElement>('folder-select'),
   tagsInput: el<HTMLInputElement>('tags-input'),
   tagChips: el<HTMLDivElement>('tag-chips'),
   unpairBtn: el<HTMLButtonElement>('unpair-btn'),
   saveArticleBtn: el<HTMLButtonElement>('save-article-btn'),
   saveArticleLabel: el<HTMLSpanElement>('save-article-label'),
-  ctaKbd: el<HTMLSpanElement>('cta-kbd'),
   shotRegion: el<HTMLButtonElement>('shot-region'),
-  shotViewport: el<HTMLButtonElement>('shot-viewport'),
-  shotFullpage: el<HTMLButtonElement>('shot-fullpage'),
   openGallery: el<HTMLButtonElement>('open-gallery'),
-  galleryHint: el<HTMLSpanElement>('gallery-hint'),
   dragSaveToggle: el<HTMLButtonElement>('drag-save-toggle'),
-  versionLabel: el<HTMLSpanElement>('version-label'),
 };
 
 /** 把静态 HTML 上的 data-i18n* 文案切到当前语言（英文模式同样保持单行不换行错位）。 */
@@ -229,14 +220,6 @@ let opTimer: ReturnType<typeof setTimeout> | undefined;
 
 function capturable(): boolean {
   return Boolean(state.tab?.id && isCapturablePage(state.tab?.url));
-}
-
-function pageHost(url: string): string {
-  try {
-    return new URL(url).host;
-  } catch {
-    return url;
-  }
 }
 
 function closePopup(): void {
@@ -487,7 +470,7 @@ function extensionUpdateCard(): HTMLElement | null {
 function setConnBadge(): void {
   const map: Record<ConnState, { text: string; cls: string }> = {
     checking: { text: t('检测中'), cls: 'checking' },
-    ready: { text: t('已连接桌面端'), cls: 'ok' },
+    ready: { text: '', cls: 'ok' },
     not_running: { text: t('桌面端未运行'), cls: 'wait' },
     unpaired: { text: t('待连接'), cls: 'wait' },
     no_library: { text: t('未选库'), cls: 'wait' },
@@ -524,41 +507,7 @@ function setConnBadge(): void {
   els.recheckBtn.setAttribute('aria-label', title);
 }
 
-function renderPageCard(): void {
-  const host = state.pageUrl ? pageHost(state.pageUrl) : '';
-  const title = state.pageTitle || host || t('当前页面');
-  els.pageTitle.textContent = title;
-  els.pageTitle.title = title;
-  els.pageDomain.textContent = host || '—';
-  els.pageDomain.title = host;
-  els.savedBadge.classList.toggle('hidden', !state.saved);
-}
-
-function siteBadgeText(site: SiteProbeResult): string {
-  if (site.siteId === 'x') {
-    const kind = site.pageKind === 'thread' || site.pageKind === 'article' ? t('长帖') : t('推文');
-    return `X ${kind}`;
-  }
-  return site.badgeText.replace(/^[^:：]+[:：]\s*/, '');
-}
-
 function renderSitePanel(): void {
-  const showBadge = Boolean(state.site);
-  if (state.site) {
-    els.siteBadge.textContent = siteBadgeText(state.site);
-    els.siteBadge.title = state.site.description;
-    const count = state.site.imageCountHint ?? 0;
-    els.siteCount.textContent = count > 0 ? (state.site.siteId === 'x' ? tf('{0} 条', count) : tf('{0} 图', count)) : '';
-    els.galleryHint.textContent =
-      count > 0 && state.site.siteId !== 'x'
-        ? tf('已过滤小图标 · {0} 张', count)
-        : t('已过滤小图标');
-  } else {
-    els.galleryHint.textContent = t('已过滤小图标');
-  }
-  els.siteBadge.classList.toggle('hidden', !showBadge);
-  els.siteCount.classList.toggle('hidden', !showBadge || !els.siteCount.textContent);
-
   const toggle = state.site?.toggle;
   const showToggle = shouldShowSiteToggle({ hasToggle: Boolean(toggle), tabView: 'article' });
   const showSession =
@@ -582,11 +531,6 @@ function renderSitePanel(): void {
   els.siteToggle.disabled = state.busy;
   els.videoSessionSetting.classList.toggle('hidden', !showSession);
   els.siteProgress.classList.add('hidden');
-}
-
-function renderVideoHint(): void {
-  const hasVideo = Boolean(state.videoInfo?.hasVideo);
-  els.videoHint.classList.toggle('hidden', !hasVideo);
 }
 
 async function loadSitePreference(key: string, fallback: boolean): Promise<boolean> {
@@ -621,11 +565,15 @@ async function detectSitePage(): Promise<void> {
 
 function renderLayout(): void {
   const pairMode = state.conn === 'unpaired';
-  const showMain = !pairMode && state.conn !== 'unsupported';
+  const showMain = state.conn !== 'unsupported';
   document.body.classList.toggle('unsupported-page', state.conn === 'unsupported');
   document.body.classList.toggle('pair-mode', pairMode);
   els.mainContent.classList.toggle('hidden', !showMain);
   els.pairPanel.classList.toggle('hidden', !pairMode);
+  els.commandList.classList.toggle('hidden', pairMode);
+  els.settingsDrawer.classList.toggle('hidden', pairMode || !state.drawerOpen);
+  els.settingsToggle.setAttribute('aria-expanded', String(state.drawerOpen && !pairMode));
+  els.settingsToggle.classList.toggle('active', state.drawerOpen && !pairMode);
 }
 
 function pairCtaLabel(): string {
@@ -692,27 +640,23 @@ function updateControls(): void {
   els.unpairBtn.disabled = state.busy;
 
   els.shotRegion.disabled = blocked || pairMode;
-  els.shotViewport.disabled = blocked || pairMode;
-  els.shotFullpage.disabled = blocked || pairMode;
   els.openGallery.disabled = blocked || pairMode;
+  els.settingsToggle.disabled = pairMode || state.conn === 'unsupported';
   els.dragSaveToggle.disabled = pairMode;
   els.dragSaveToggle.classList.toggle('on', state.dragSaveEnabled);
   els.dragSaveToggle.setAttribute('aria-checked', String(state.dragSaveEnabled));
 
-  // 主操作按钮：永久钉底，按连接态切换语义。
+  // 唯一主操作按钮：按连接态切换语义。
   els.saveArticleBtn.classList.remove('hidden');
   if (pairMode) {
     const waiting = state.pairPhase === 'requesting' || state.pairPhase === 'waiting';
     els.saveArticleBtn.disabled = state.busy || waiting;
     els.saveArticleLabel.textContent = pairCtaLabel();
-    els.ctaKbd.classList.add('hidden');
   } else {
     els.saveArticleBtn.disabled = blocked;
     els.saveArticleLabel.textContent = articleLabel();
-    els.ctaKbd.classList.toggle('hidden', false);
   }
 
-  renderVideoHint();
   renderSitePanel();
   syncChipStates();
 }
@@ -721,9 +665,7 @@ function renderAll(): void {
   setConnBadge();
   renderLayout();
   renderPairPanel();
-  renderPageCard();
   renderSitePanel();
-  renderVideoHint();
   renderBanners();
   updateControls();
 }
@@ -1064,13 +1006,6 @@ async function refreshBridgeState(): Promise<void> {
   renderFoldersAndTags();
   renderAll();
 
-  if (capturable()) {
-    const check = await checkUrl(probe.port, state.token, state.pageUrl);
-    if (seq !== bridgeSeq) return;
-    state.saved = Boolean(check.ok && check.saved);
-    els.savedBadge.classList.toggle('hidden', !state.saved);
-  }
-
   if (status.library && state.offlineCount > 0 && state.op === null && !autoFlushing) {
     autoFlushing = true;
     void chrome.runtime
@@ -1220,7 +1155,7 @@ async function messageContentTab<T>(tabId: number, message: unknown): Promise<T 
   }
 }
 
-async function handleScreenshot(mode: ScreenshotMode): Promise<void> {
+async function handleScreenshot(): Promise<void> {
   if (state.busy) return;
   const tab = state.tab;
   if (!tab?.id || !isCapturablePage(tab.url)) {
@@ -1232,7 +1167,7 @@ async function handleScreenshot(mode: ScreenshotMode): Promise<void> {
   try {
     const result = await messageContentTab<ActionResult>(tab.id, {
       type: MSG_FULLFOLD_CAPTURE,
-      mode,
+      mode: 'region',
     });
     if (result && result.ok === false) {
       setOp({
@@ -1243,19 +1178,8 @@ async function handleScreenshot(mode: ScreenshotMode): Promise<void> {
       });
       return;
     }
-    if (mode === 'viewport') {
-      setOp(
-        {
-          type: 'success',
-          title: t('可视区域截图已存入 Fullfold'),
-          detail: t('截图已保存到本地图库，可在桌面端收件箱查看。'),
-        },
-        5000,
-      );
-    } else {
-      // 区域框选与整页拼接都在页面里进行，关掉弹窗让页面立即可操作。
-      closePopup();
-    }
+    // 区域框选在页面里进行，关掉弹窗让页面立即可操作。
+    closePopup();
   } catch (error) {
     setOp({
       type: 'failed',
@@ -1295,7 +1219,6 @@ async function handleOpenGallery(): Promise<void> {
     }
     if (result.pageUrl) state.pageUrl = result.pageUrl;
     if (result.pageTitle) state.pageTitle = result.pageTitle;
-    renderPageCard();
     const opened = await messageContentTab<ActionResult>(tab.id, {
       type: MSG_OPEN_GALLERY,
       images: result.images,
@@ -1416,8 +1339,6 @@ function handleSaveFinish(msg: SaveFinish): void {
     return;
   }
   state.retry = null;
-  state.saved = true;
-  els.savedBadge.classList.remove('hidden');
   const actions: CardAction[] = [];
   const savedId = msg.savedIds?.[0];
   if (savedId) {
@@ -1494,7 +1415,6 @@ async function detectPageVideo(): Promise<void> {
   state.videoInfo = null;
   state.videoPlatform = state.pageUrl ? platformFromUrl(state.pageUrl) : null;
   if (!capturable() || !state.tab?.id) {
-    renderVideoHint();
     renderSitePanel();
     return;
   }
@@ -1507,7 +1427,6 @@ async function detectPageVideo(): Promise<void> {
   } catch {
     state.videoInfo = null;
   }
-  renderVideoHint();
   renderSitePanel();
 }
 
@@ -1553,9 +1472,12 @@ function bindEvents(): void {
   });
   els.unpairBtn.addEventListener('click', () => void handleUnpair());
   els.recheckBtn.addEventListener('click', () => void recheck());
-  els.shotRegion.addEventListener('click', () => void handleScreenshot('region'));
-  els.shotViewport.addEventListener('click', () => void handleScreenshot('viewport'));
-  els.shotFullpage.addEventListener('click', () => void handleScreenshot('fullpage'));
+  els.settingsToggle.addEventListener('click', () => {
+    if (state.conn === 'unpaired' || state.conn === 'unsupported') return;
+    state.drawerOpen = !state.drawerOpen;
+    renderLayout();
+  });
+  els.shotRegion.addEventListener('click', () => void handleScreenshot());
   els.openGallery.addEventListener('click', () => void handleOpenGallery());
   els.dragSaveToggle.addEventListener('click', toggleDragSave);
   els.saveArticleBtn.addEventListener('click', () => {
@@ -1577,8 +1499,6 @@ function bindEvents(): void {
 async function init(): Promise<void> {
   applyStaticI18n();
   bindEvents();
-  const pluginVersion = manifestVersion();
-  if (pluginVersion) els.versionLabel.textContent = `v${pluginVersion}`;
   chrome.runtime.onMessage.addListener((msg: unknown) => {
     if (typeof msg !== 'object' || msg === null) return false;
     const type = (msg as { type?: string }).type;
@@ -1596,7 +1516,6 @@ async function init(): Promise<void> {
   els.videoSessionEnabled.checked = settingsRecord[VIDEO_AUTO_SESSION_KEY] !== false;
   state.dragSaveEnabled = dragSaveEnabledFrom(settingsRecord[DRAG_SAVE_ENABLED_KEY]);
 
-  renderPageCard();
   renderLayout();
   renderAll();
 

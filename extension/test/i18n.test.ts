@@ -138,7 +138,7 @@ describe('扩展国际化：自动探测与运行时切换', () => {
     expect(mod.tf('已选 {0} / {1}', 2, 6)).toBe('已选 2 / 6');
   });
 
-  it('英文版弹窗静态文案与动态文案均为英文，底栏主按钮仍固定在 footer', async () => {
+  it('英文版弹窗静态文案与动态文案均为英文，主按钮仍为唯一主操作', async () => {
     document.body.innerHTML = readFileSync(resolve(root, 'popup.html'), 'utf8')
       .match(/<body>([\s\S]*?)<\/body>/)![1]!
       .replace(/<script[\s\S]*?<\/script>/g, '');
@@ -167,13 +167,13 @@ describe('扩展国际化：自动探测与运行时切换', () => {
       { timeout: 4000 },
     );
     expect(document.getElementById('save-article-label')?.textContent).toBe('Clip current page');
-    expect(document.getElementById('open-gallery')?.textContent).toContain('Pick HD images on this page');
+    expect(document.getElementById('open-gallery')?.textContent).toContain('Pick images on this page');
     expect(document.getElementById('shot-region')?.textContent).toContain('Region screenshot');
     expect(document.getElementById('drag-save-toggle')?.getAttribute('aria-label')).toBe(
-      'Drag to save / Alt+right-click',
+      'Drag to save originals',
     );
     expect(document.getElementById('pair-title')?.textContent).toBe('Found running Fullfold');
-    expect(document.querySelector('footer.foot')?.contains(document.getElementById('save-article-btn'))).toBe(true);
+    expect(document.querySelector('.btn-main')?.contains(document.getElementById('save-article-btn'))).toBe(true);
     expect(document.documentElement.lang).toBe('en');
   });
 });

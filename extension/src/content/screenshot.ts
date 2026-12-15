@@ -1,10 +1,8 @@
 /**
- * 场景 3：网页截图（区域自由框选 / 可视区域 / 整页长截图）。
+ * 场景 3：区域自由框选截图。
  *
- * - 区域截图：半透明遮罩 + 按住拖拽自由框选，四角微调与方向键微调，
- *   底部操作条（取消 / 复制 / 存到 Fullfold），Esc 退出；
- * - 可视区域：一键截取当前视口并存入 Fullfold 图库；
- * - 整页长图：分段滚动 + 拼接，固定/吸顶元素不重复，带高度上限保护与温和进度反馈。
+ * 半透明遮罩 + 按住拖拽自由框选，四角微调与方向键微调，
+ * 底部操作条（取消 / 复制 / 存到 Fullfold），Esc 退出。
  */
 import { t, tf } from '../lib/i18n';
 import {
@@ -189,40 +187,6 @@ export async function saveScreenshotCanvas(canvas: HTMLCanvasElement, alt: strin
     height: encoded.height,
   })) as ActionResult | undefined;
   return result ?? { ok: false, message: t('保存失败，请重试') };
-}
-
-/* ------------------------------------------------------------------ */
-/* 可视区域截图                                                         */
-/* ------------------------------------------------------------------ */
-
-export async function captureViewportScreenshot(): Promise<ActionResult> {
-  const progress = showProgress(t('正在截取当前可视区域…'));
-  try {
-    const dataUrl = await captureVisibleFrame();
-    const img = await loadImage(dataUrl);
-    const cssWidth = document.documentElement.clientWidth || window.innerWidth;
-    const crop = computeCropRect({
-      rect: { x: 0, y: 0, width: cssWidth, height: window.innerHeight },
-      viewportCssWidth: window.innerWidth,
-      viewportCssHeight: window.innerHeight,
-      imageWidth: img.naturalWidth,
-      imageHeight: img.naturalHeight,
-    });
-    const canvas = cropCanvasFromImage(img, crop);
-    const result = await saveScreenshotCanvas(canvas, tf('{0} · 可视区域截图', document.title || location.hostname));
-    progress.close();
-    if (result.ok) {
-      showToast(result.outcome === 'queued' ? t('已暂存，打开 Fullfold 后自动存入') : t('可视区域截图已存入 Fullfold'));
-    } else {
-      showToast(result.detail || result.message || t('保存失败，请重试'), { error: true, durationMs: 3200 });
-    }
-    return result;
-  } catch (error) {
-    progress.close();
-    const message = error instanceof Error ? error.message : t('保存失败，请重试');
-    showToast(message, { error: true, durationMs: 3200 });
-    return { ok: false, message };
-  }
 }
 
 /* ------------------------------------------------------------------ */

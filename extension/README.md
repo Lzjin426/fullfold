@@ -7,7 +7,7 @@ Manifest V3 + TypeScript + Vite 的 Chromium（Chrome / Edge / Arc / Brave / Dia
 - **12+ 站点活 DOM 深度剪藏**：在 `src/lib/sites/registry.ts` 按 URL 路由至 12 个专项站点适配器（Unsplash、小红书、哔哩哔哩、X / Twitter、微信公众号、知乎、微博、Pinterest、飞书文档、少数派、掘金、CSDN），采集正文、原图、站点图标与完整离线快照；未命中站点自动回退 [Defuddle](https://github.com/kepano/defuddle) 通用提取。
 - **反防盗链原图直拉**：在浏览器上下文内继承 Cookie、UA 与 `Referer`（配合 `declarativeNetRequest`）拉取图片字节并转 Base64 送往桌面端；AVIF / HEIC 经 `OffscreenCanvas` 自动转 PNG；页面批量存图上限 50 张，文章内联图片上限 500 张。
 - **快捷键与离线队列**：支持 `Alt+Shift+S` 一键剪藏当前网页与快照、右键「保存原图到 Fullfold」/「剪藏网页」、弹窗内选文件夹与标签；桌面端未启动时写入本地离线队列并在恢复连接后自动同步（`alarms` + `notifications` 提示）。
-- **原图直存与网页截图**：网页内按住图片拖向右下角磨砂投递胶囊，或按住 `Alt` 右键图片秒存高清原图（自动解析 `srcset`/懒加载/公众号/X/小红书/微博/Unsplash 等原图规则，并沿用登录态抓取）；支持区域自由框选截图、可视区域截图与整页长截图（分段滚动拼接、固定顶栏防重复、高度上限保护）。
+- **原图直存与区域截图**：网页内按住图片拖向右下角磨砂投递胶囊，或按住 `Alt` 右键图片秒存高清原图（自动解析 `srcset`/懒加载/公众号/X/小红书/微博/Unsplash 等原图规则，并沿用登录态抓取）；支持区域自由框选截图（纯自由拉框、复制或存入 Fullfold）。弹窗采用极简命令菜单式布局：唯一主按钮「剪藏当前网页」+「区域截图」「挑选本页图片」两行命令，文件夹、标签、站点规则与拖拽存原图开关收在右上角齿轮抽屉里（默认收起）。
 - **可视化挑图画廊**：替代旧版一键保存全部页面图片；自动过滤极小图标与追踪像素，支持按最小尺寸筛选、逐张多选、全选与反选，只保存用户勾选的原图。
 - **视频秒存（v4 协议）**：右键「存视频」仅发送封面与元数据（<16KB，`blob:`/`data:` 直链丢弃），由桌面端按需下载；仅在 `/v1/health` 广播 `capabilities.video_capture = true` 时展示入口。小红书一次性登录态仅在收到 `need_session: "xiaohongshu"` 且用户同意后按页读取并经 `/v1/video/session-cookies` 内存转交，不落盘、不回显。
 - **双版本端口探测、独立配对与版本提醒**：优先探测正式版 `127.0.0.1:47800–47809`，仅在正式版未启动时回退开发版 `Fullfold Dev`（`47810–47819`），两版同时运行只连正式版、绝不双弹；正式版与开发版 token 按 edition 独立存储。方案 A 自动匹配在桌面端顶部弹温和确认条（允许/拒绝），6 位配对码保留为折叠兜底。请求头附带 `X-Fullfold-Extension` 与 `X-Fullfold-Browser`，弹窗依据 `/v1/health` 的 `extension_version` 提示升级。
@@ -32,22 +32,22 @@ Manifest V3 + TypeScript + Vite 的 Chromium（Chrome / Edge / Arc / Brave / Dia
 - **图标**：`icons/{16,32,48,128}.png`，由仓库 `assets/icons/fullfold-1024.png` 正式应用图标生成，供工具栏、弹窗品牌栏与页面内浮层共用。
 - **9 项权限**：`contextMenus`、`activeTab`、`scripting`、`storage`、`cookies`、`declarativeNetRequest`、`alarms`、`notifications`、`clipboardWrite`（区域截图「复制」）。
 - **主机权限**：`http://127.0.0.1/*`、`https://*/*`、`http://*/*`（用于本地桥通信、截图与反防盗链原图抓取）。
-- **常驻内容脚本**：`content.js`（`http/https`，`document_idle`）承载拖拽存原图、Alt+右键秒存、区域自由框选/整页截图与挑图画廊；`icons/*.png` 通过 `web_accessible_resources` 供页面内 Shadow DOM 浮层展示。
+- **常驻内容脚本**：`content.js`（`http/https`，`document_idle`）承载拖拽存原图、Alt+右键秒存、区域自由框选截图与挑图画廊；`icons/*.png` 通过 `web_accessible_resources` 供页面内 Shadow DOM 浮层展示。
 
 ```text
 extension/
   public/manifest.json   MV3 清单与 16/32/48/128 图标
   popup.html             弹窗入口
   src/background.ts      右键菜单、快捷键、离线队列同步、视频登记、截图/画廊/原图消息与角标反馈
-  src/content/           常驻内容脚本：拖拽投递胶囊、区域/整页截图、可视化挑图画廊与 Alt+右键
-  src/popup/             弹窗 UI（配对、整页剪藏、截图入口、画廊入口、文件夹/标签）
+  src/content/           常驻内容脚本：拖拽投递胶囊、区域截图、可视化挑图画廊与 Alt+右键
+  src/popup/             弹窗 UI（配对、极简命令菜单、区域截图/挑图入口、齿轮抽屉内文件夹/标签/站点/拖拽开关）
   src/lib/bridge.ts      本地桥 v4 客户端（探测 / 配对 / 状态 / 捕获 / 视频）
   src/lib/sites/         站点适配器注册表（registry.ts）与 12 个站点及快照适配器
   src/lib/article.ts     活 DOM 正文提取与 Defuddle 回退
   src/lib/collect.ts     页面图片收集（srcset / 懒加载 / background-image）
   src/lib/imageResolve.ts 原图 URL 解析（srcset / 懒加载 / 站点原图规则）
   src/lib/gallery.ts     挑图画廊过滤/去重/多选纯逻辑
-  src/lib/screenshotGeometry.ts 截图裁剪与整页分段拼接几何
+  src/lib/screenshotGeometry.ts 区域截图裁剪几何
   src/lib/payload.ts     载荷构造与 5 组限额预检
   src/lib/menus.ts       右键菜单定义与能力位门控
   src/lib/video.ts       视频元数据采集与一次性登录态隐私确认

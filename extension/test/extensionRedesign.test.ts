@@ -38,9 +38,6 @@ import {
   computeCropRect,
   normalizeRect,
   nudgeRect,
-  outputScaleFor,
-  placeFullPageSegment,
-  planFullPageCapture,
   resizeRectByHandle,
 } from '../src/lib/screenshotGeometry';
 import type { CollectedPageImage } from '../src/lib/collect';
@@ -283,7 +280,7 @@ describe('拖拽存原图状态机', () => {
   });
 });
 
-describe('截图裁剪与整页拼接几何', () => {
+describe('区域截图裁剪几何', () => {
   const bounds = { x: 0, y: 0, width: 1200, height: 800 };
 
   it('归一化与边界裁切', () => {
@@ -362,76 +359,6 @@ describe('截图裁剪与整页拼接几何', () => {
     expect(clamped).toEqual({ x: 0, y: 0, width: 2000, height: 1200 });
   });
 
-  it('整页分段规划：最后一段从截图顶部裁掉重叠，且不与前段重复', () => {
-    const plan = planFullPageCapture(2500, 1000);
-    expect(plan.truncated).toBe(false);
-    expect(plan.totalHeightCss).toBe(2500);
-    expect(plan.segments).toEqual([
-      { index: 0, targetScrollY: 0, cropTopCss: 0, heightCss: 1000 },
-      { index: 1, targetScrollY: 1000, cropTopCss: 0, heightCss: 1000 },
-      { index: 2, targetScrollY: 1500, cropTopCss: 500, heightCss: 500 },
-    ]);
-    // 每段覆盖的页面 Y 区间首尾相接、无缝无重叠。
-    let cursor = 0;
-    for (const seg of plan.segments) {
-      expect(seg.targetScrollY + seg.cropTopCss).toBe(cursor);
-      cursor += seg.heightCss;
-    }
-    expect(cursor).toBe(2500);
-  });
-
-  it('整页高度与段数上限保护：段数截断时总高与画布高度同步收敛，不留空块', () => {
-    const plan = planFullPageCapture(50000, 1000, { maxHeight: 4500, maxSegments: 10 });
-    expect(plan.truncated).toBe(true);
-    expect(plan.totalHeightCss).toBe(4500);
-    expect(plan.segments).toHaveLength(5);
-
-    const capped = planFullPageCapture(20000, 1000, { maxSegments: 3 });
-    expect(capped.segments).toHaveLength(3);
-    expect(capped.truncated).toBe(true);
-    expect(capped.totalHeightCss).toBe(3000);
-    // 画布高度按 totalHeightCss * 设备缩放计算，恰好等于实际段覆盖高度（2x 下为 6000px）。
-    expect(Math.round(capped.totalHeightCss * 2)).toBe(6000);
-    const covered = capped.segments.reduce(
-      (bottom, seg) => Math.max(bottom, seg.targetScrollY + seg.cropTopCss + seg.heightCss),
-      0,
-    );
-    expect(capped.totalHeightCss).toBe(covered);
-
-    const bothCapped = planFullPageCapture(50000, 1000, { maxHeight: 4500, maxSegments: 2 });
-    expect(bothCapped.segments).toHaveLength(2);
-    expect(bothCapped.totalHeightCss).toBe(2000);
-    expect(bothCapped.truncated).toBe(true);
-  });
-
-  it('按实际 scrollY 计算裁切与粘贴坐标（与计划位置一致/有偏差都不错位）', () => {
-    const plan = planFullPageCapture(2500, 1000);
-    const last = plan.segments[2]!;
-    expect(placeFullPageSegment(last, 1500, 1000)).toEqual({
-      destTopCss: 2000,
-      sourceTopCss: 500,
-      sourceHeightCss: 500,
-    });
-    // 实际滚动未到位（少 100px）：裁切上移 100px，可用高度相应减少，粘贴仍落在页面坐标 2000。
-    expect(placeFullPageSegment(last, 1400, 1000)).toEqual({
-      destTopCss: 2000,
-      sourceTopCss: 600,
-      sourceHeightCss: 400,
-    });
-    // 实际滚动超出段首：按实际页面坐标粘贴，不从错误位置开始。
-    expect(placeFullPageSegment(plan.segments[1]!, 1100, 1000)).toEqual({
-      destTopCss: 1100,
-      sourceTopCss: 0,
-      sourceHeightCss: 900,
-    });
-  });
-
-  it('输出画布超出像素上限时等比缩小', () => {
-    expect(outputScaleFor(1000, 1000)).toBe(1);
-    const scale = outputScaleFor(8000, 12000);
-    expect(scale).toBeLessThan(1);
-    expect(scale * 12000).toBeLessThanOrEqual(32000);
-  });
 });
 
 describe('截图捕获节流与限频重试', () => {

@@ -1207,10 +1207,6 @@
         "message": "正在补齐同作者长串…已收 {0} 条",
         "description": "UI text"
     },
-    "u0297": {
-        "message": "正在读取当前网页…",
-        "description": "UI text"
-    },
     "u0298": {
         "message": "正在读取页面图片…",
         "description": "UI text"
@@ -1887,38 +1883,6 @@
         "message": "截图编码失败，请重试。",
         "description": "UI text"
     },
-    "u0467": {
-        "message": "正在截取当前可视区域…",
-        "description": "UI text"
-    },
-    "u0468": {
-        "message": "{0} · 可视区域截图",
-        "description": "UI text"
-    },
-    "u0469": {
-        "message": "可视区域截图已存入 Fullfold",
-        "description": "UI text"
-    },
-    "u0470": {
-        "message": "正在滚动拼接整页长截图… 1 / {0}",
-        "description": "UI text"
-    },
-    "u0471": {
-        "message": "正在滚动拼接整页长截图… {0} / {1}",
-        "description": "UI text"
-    },
-    "u0472": {
-        "message": "{0} · 整页长截图（前 {1}px）",
-        "description": "UI text"
-    },
-    "u0473": {
-        "message": "{0} · 整页长截图",
-        "description": "UI text"
-    },
-    "u0474": {
-        "message": "整页长截图已存入 Fullfold",
-        "description": "UI text"
-    },
     "u0475": {
         "message": "区域截图",
         "description": "UI text"
@@ -1967,10 +1931,6 @@
         "message": "仍可照常剪藏，内容会先安全暂存在离线队列，打开桌面端后自动补存。",
         "description": "UI text"
     },
-    "u0489": {
-        "message": "已连接桌面端",
-        "description": "UI text"
-    },
     "u0490": {
         "message": "桌面端未运行",
         "description": "UI text"
@@ -1979,24 +1939,12 @@
         "message": "连接异常",
         "description": "UI text"
     },
-    "u0492": {
-        "message": "已过滤小图标 · {0} 张",
-        "description": "UI text"
-    },
-    "u0493": {
-        "message": "已过滤小图标",
-        "description": "UI text"
-    },
     "u0494": {
         "message": "剪藏当前网页",
         "description": "UI text"
     },
     "u0495": {
         "message": "截图没有完成",
-        "description": "UI text"
-    },
-    "u0496": {
-        "message": "截图已保存到本地图库，可在桌面端收件箱查看。",
         "description": "UI text"
     },
     "u0497": {
@@ -2027,28 +1975,12 @@
         "message": "剪藏当前页面",
         "description": "UI text"
     },
-    "u0504": {
-        "message": "可视区域",
-        "description": "UI text"
-    },
-    "u0505": {
-        "message": "整页长图",
-        "description": "UI text"
-    },
     "u0506": {
-        "message": "挑选本页高清图片",
+        "message": "挑选本页图片",
         "description": "UI text"
     },
     "u0507": {
-        "message": "拖拽存原图 / Alt+右键秒存",
-        "description": "UI text"
-    },
-    "u0508": {
-        "message": "更多选项（文件夹 / 标签 / 站点）",
-        "description": "UI text"
-    },
-    "u0509": {
-        "message": "不再盲存全页杂图",
+        "message": "拖拽存原图",
         "description": "UI text"
     },
     "u0510": {
@@ -2057,6 +1989,14 @@
     },
     "u0511": {
         "message": "截图请求太频繁，请稍后重试。",
+        "description": "UI text"
+    },
+    "u0512": {
+        "message": "设置",
+        "description": "UI text"
+    },
+    "u0513": {
+        "message": "存放文件夹",
         "description": "UI text"
     }
 }

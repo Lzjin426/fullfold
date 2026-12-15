@@ -10,7 +10,7 @@ export const MSG_CONTENT_PING = 'fullfold-content-ping';
 export const MSG_FULLFOLD_CAPTURE = 'fullfold-start-capture';
 export const MSG_OPEN_GALLERY = 'fullfold-open-gallery';
 export const MSG_SET_DRAG_SAVE = 'fullfold-set-drag-save';
-/** content → background：抓取当前可见视口截图（返回 dataUrl）。 */
+/** content → background：抓取当前可见视口（区域截图与快照扫页遮罩共用，返回 dataUrl）。 */
 export const MSG_CAPTURE_VISIBLE = 'fullfold-capture-visible';
 /** content → background：保存单张网页原图（拖拽 / Alt+右键）。 */
 export const MSG_SAVE_PAGE_IMAGE = 'fullfold-save-page-image';
@@ -19,7 +19,7 @@ export const MSG_GALLERY_SAVE = 'fullfold-gallery-save';
 /** content → background：保存截图 data URL 到图库。 */
 export const MSG_SAVE_SCREENSHOT = 'fullfold-save-screenshot';
 
-export type ScreenshotMode = 'region' | 'viewport' | 'fullpage';
+export type ScreenshotMode = 'region';
 
 export interface SavePageImageMessage {
   type: typeof MSG_SAVE_PAGE_IMAGE;

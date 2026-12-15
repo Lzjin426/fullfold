@@ -3,15 +3,14 @@
  *
  * 职责：
  * - 场景 2：网页图片拖拽投递胶囊；
- * - 场景 3：区域 / 可视区域 / 整页长截图；
+ * - 场景 3：区域自由框选截图；
  * - 场景 4：可视化挑图画廊 + Alt+右键秒存原图。
  *
  * 所有浮层都在独立 Shadow DOM 中，未激活时页面上零节点残留。
  */
 import { closeActiveGallery, openGallery, type GalleryPayload } from './gallery';
 import { installDragSave, setDragSaveEnabled } from './dragSave';
-import { captureViewportScreenshot, startRegionCapture, type RegionCaptureHandle } from './screenshot';
-import { captureFullPageScreenshot } from './fullPageCapture';
+import { startRegionCapture, type RegionCaptureHandle } from './screenshot';
 import {
   MSG_CONTENT_PING,
   MSG_FULLFOLD_CAPTURE,
@@ -61,16 +60,6 @@ function installMessageListener(): void {
         regionHandle = startRegionCapture();
         sendResponse({ ok: true });
         return false;
-      }
-      if (mode === 'viewport') {
-        void captureViewportScreenshot().then((result) => sendResponse(result));
-        return true;
-      }
-      if (mode === 'fullpage') {
-        closeRegion();
-        closeActiveGallery();
-        void captureFullPageScreenshot().then((result) => sendResponse(result));
-        return true;
       }
       sendResponse({ ok: false, message: 'unsupported capture mode' });
       return false;
