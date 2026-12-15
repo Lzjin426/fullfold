@@ -38,10 +38,12 @@ pub(super) fn apply_command(
                 let key = value.trim();
                 if key.is_empty() || key == "off" || key == "clear" {
                     app.presentation.hover.clear();
+                    app.hover_intent.reset();
                     cx.notify();
                     acted = true;
                 } else {
                     app.set_hover_target(key, 1.0);
+                    app.hover_intent.preview_active(key);
                     cx.notify();
                     acted = true;
                 }

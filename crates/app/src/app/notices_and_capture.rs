@@ -192,6 +192,26 @@ impl AppView {
         self.hover_intent.press();
     }
 
+    /// 全窗口唯一激活的悬停提示快照（气泡显隐的唯一真相源）。
+    pub(crate) fn active_tip(&self) -> crate::hover_intent::ActiveHoverTip<'_> {
+        self.hover_intent.active_tip()
+    }
+
+    /// 打开任意模态弹窗/面板/菜单前的唯一收口：立刻清空悬停气泡，
+    /// 并关闭同层顶栏弹层与右键菜单，保证互斥浮层不同时叠开。
+    pub(crate) fn dismiss_transient_overlays(&mut self) {
+        self.hover_intent.reset();
+        self.navigation.context_menu = None;
+        self.close_popup();
+        self.navigation.popup = None;
+    }
+
+    /// 打开锚定菜单（右键/色板/导入目标）时的唯一收口。
+    pub(crate) fn show_context_menu(&mut self, menu: ContextMenu) {
+        self.dismiss_transient_overlays();
+        self.navigation.context_menu = Some(menu);
+    }
+
     pub(crate) fn edit_may_change_view(&self) -> bool {
         !self.navigation.search_text.trim().is_empty()
             || matches!(self.navigation.sort, Sort::TitleAsc | Sort::TitleDesc)

@@ -246,8 +246,7 @@ impl AppView {
         self.window_controls.shortcuts_open = true;
         self.window_controls.shortcut_query.clear();
         // 速查卡是模态：打开时先收起同一层的菜单/选择器，避免叠层。
-        self.navigation.popup = None;
-        self.navigation.context_menu = None;
+        self.dismiss_transient_overlays();
         self.interaction.tag_picker_open = false;
         self.interaction.folder_picker_open = false;
         self.window_controls.shortcut_search

@@ -40,8 +40,8 @@ pub(crate) struct QuietRepoPicker {
 
 impl AppView {
     pub fn open_quiet_repo_picker(&mut self, cx: &mut Context<Self>) {
-        self.navigation.context_menu = None;
-        self.navigation.popup = None;
+        self.dismiss_transient_overlays();
+        self.quiet.obsidian_picker = None;
         self.quiet.repo_picker = Some(QuietRepoPicker {
             loading: true,
             bin: None,

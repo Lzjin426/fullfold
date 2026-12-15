@@ -306,7 +306,10 @@ impl AppView {
                 mode_snapshot,
                 typography,
                 self.navigation.popup.is_some(),
-            ) && self.hover_intent.open_key().is_some()
+            ) && self
+                .hover_intent
+                .active_id()
+                .is_some_and(ui::reader_pane::is_reader_top_tip_key)
         };
         crate::snapshot_webview::OcclusionInput {
             space_clips: self.space == AppSpace::Clips,

@@ -3,6 +3,11 @@
 use super::*;
 use crate::{ContextMenu, ContextMenuKind};
 
+/// 悬停导入操作条是离散交互层：只看当前真实悬停卡片，不随 hover 淡出浮点延迟残留。
+pub(crate) fn quiet_card_actions_visible(hovered: bool, selected: bool) -> bool {
+    hovered && !selected
+}
+
 impl AppView {
     pub(super) fn quiet_card(
         &mut self,
@@ -16,6 +21,8 @@ impl AppView {
         let key = format!("qg:{}", image.rel);
         let hover = self.hover_value(&key);
         let selected = self.quiet.selection.iter().any(|rel| rel == &image.rel);
+        let show_actions =
+            quiet_card_actions_visible(self.quiet.hovered == Some(flat_ix), selected);
         let root = self
             .quiet
             .root
@@ -89,7 +96,7 @@ impl AppView {
                         .child(icon_el(IconName::Check, metrics::ICON_INLINE, white())),
                 )
             })
-            .when(hover > 0.02 && !selected, |d| {
+            .when(show_actions, |d| {
                 d.child(
                     div()
                         .absolute()
@@ -399,7 +406,7 @@ impl AppView {
         pos: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
-        self.navigation.context_menu = Some(ContextMenu {
+        self.show_context_menu(ContextMenu {
             kind: ContextMenuKind::QuietImage { abs, name },
             pos,
         });
@@ -416,10 +423,22 @@ impl AppView {
         if rels.is_empty() {
             return;
         }
-        self.navigation.context_menu = Some(ContextMenu {
+        self.show_context_menu(ContextMenu {
             kind: ContextMenuKind::QuietBatch { rels },
             pos,
         });
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::quiet_card_actions_visible;
+
+    #[test]
+    fn quiet_card_actions_follow_real_hover_only() {
+        assert!(quiet_card_actions_visible(true, false));
+        assert!(!quiet_card_actions_visible(false, false));
+        assert!(!quiet_card_actions_visible(true, true));
     }
 }

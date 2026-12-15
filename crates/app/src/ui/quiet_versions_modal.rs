@@ -115,6 +115,7 @@ impl AppView {
         if !crate::state::quiet_integration::QUIET_TWO_WAY_SYNC_ENABLED {
             return;
         }
+        self.dismiss_transient_overlays();
         let title = self
             .clip_reader
             .as_ref()

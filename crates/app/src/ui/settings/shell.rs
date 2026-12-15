@@ -46,8 +46,7 @@ impl AppView {
         }
         #[cfg(not(target_family = "wasm"))]
         {
-            self.navigation.context_menu = None;
-            self.navigation.popup = None;
+            self.dismiss_transient_overlays();
             self.window_controls.settings_language_open = false;
             if self.window_controls.settings_tab.is_none() {
                 // 只从关闭态打开时复位：弹窗内切页签不打断正在进行的滑块动画。

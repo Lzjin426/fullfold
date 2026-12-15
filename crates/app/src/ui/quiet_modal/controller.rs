@@ -32,6 +32,7 @@ impl AppView {
         if ids.is_empty() {
             return;
         }
+        self.dismiss_transient_overlays();
         // 导出前先把阅读器里未按回车的批注草稿落盘，后续读库才会带上它。
         self.flush_highlight_note(cx);
         let default_title = if ids.len() == 1 {

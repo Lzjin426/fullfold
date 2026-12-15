@@ -210,6 +210,15 @@ impl AppView {
                             .bg(crate::palette::alpha_mul(p.hover, hover))
                             .on_hover(cx.listener(|this, h: &bool, _, cx| {
                                 this.set_hover_target("qi:owner", if *h { 1. } else { 0. });
+                                if *h {
+                                    this.tip_enter("inspector", "qi:owner");
+                                } else {
+                                    this.tip_leave("inspector", "qi:owner");
+                                }
+                                cx.notify();
+                            }))
+                            .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                                this.tip_press("inspector", "qi:owner");
                                 cx.notify();
                             }))
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -244,14 +253,15 @@ impl AppView {
                                     .child(folder),
                             );
                         }
-                        if hover > 0.01 {
-                            link = link.child(crate::ui::tooltip::icon_hover_tip_at(
-                                &p,
-                                crate::i18n::t("在 Quiet 中打开"),
-                                None,
-                                crate::ui::tooltip::TipPlacement::AboveLeft,
-                            ));
-                        }
+                        link = with_icon_tip(
+                            link,
+                            &p,
+                            self.active_tip(),
+                            "qi:owner",
+                            TipPlacement::AboveLeft,
+                            crate::i18n::t("在 Quiet 中打开"),
+                            None,
+                        );
                         link.child(title_row).into_any_element()
                     }
                     None => {

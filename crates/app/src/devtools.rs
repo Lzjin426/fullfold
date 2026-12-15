@@ -405,7 +405,7 @@ pub(crate) fn apply_after_list(
                     .first()
                     .map(|f| (f.id.clone(), f.name.clone()));
                 if let Some((id, name)) = folder {
-                    app.navigation.context_menu = Some(ContextMenu {
+                    app.show_context_menu(ContextMenu {
                         kind: ContextMenuKind::Folder { id, name },
                         pos,
                     });
@@ -415,7 +415,7 @@ pub(crate) fn apply_after_list(
             "tag" => {
                 let tag = app.collection.tags.first().map(|t| t.name.clone());
                 if let Some(name) = tag {
-                    app.navigation.context_menu = Some(ContextMenu {
+                    app.show_context_menu(ContextMenu {
                         kind: ContextMenuKind::Tag(name),
                         pos,
                     });

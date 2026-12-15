@@ -179,13 +179,11 @@ fn dismiss_find_clears_open_query_and_matches() {
     assert!(!clip.dismiss_find(), "没有打开时无需刷新高亮");
     clip.find.open = true;
     clip.find.focused = true;
-    clip.find.tip = Some("下一条（Enter）");
     clip.find.run.set_query("玻璃".into());
     clip.find.run.set_matches(vec![0..3, 8..11]);
     assert!(clip.dismiss_find());
     assert!(!clip.find.open);
     assert!(!clip.find.focused);
-    assert_eq!(clip.find.tip, None);
     assert!(clip.find.run.query.is_empty());
     assert!(clip.find.run.matches.is_empty());
     assert_eq!(clip.find.run.active, 0);

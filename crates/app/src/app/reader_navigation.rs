@@ -47,6 +47,7 @@ impl AppView {
         st.anim
             .retarget(1.0, OVERLAY_IN_MS, Curve::EaseOut, Instant::now());
         self.reader = Some(st);
+        self.hover_intent.reset();
         if meta.is_none() {
             self.request_article_meta(&id);
         }
