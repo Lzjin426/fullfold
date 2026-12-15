@@ -2058,5 +2058,13 @@
     "u0509": {
         "message": "No more blind bulk saves",
         "description": "UI text"
+    },
+    "u0510": {
+        "message": "No preview",
+        "description": "UI text"
+    },
+    "u0511": {
+        "message": "Screenshot requests are too frequent. Please try again shortly.",
+        "description": "UI text"
     }
 }

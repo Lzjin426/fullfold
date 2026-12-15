@@ -42,6 +42,15 @@ export function ensureShadowRoot(): ShadowRootHandle {
   return cached;
 }
 
+/** 浮层全部关闭后移除空 Shadow host，页面上不留任何残余节点。 */
+export function removeEmptyShadowUi(): void {
+  if (!cached) return;
+  if (cached.container.childElementCount > 0) return;
+  if (activeToast) return;
+  if (cached.host.isConnected) cached.host.remove();
+  cached = null;
+}
+
 /** 用官方 Fullfold 应用图标；不手绘假 SVG 品牌标。 */
 export function createBrandIcon(size = 22): HTMLImageElement {
   const img = document.createElement('img');
@@ -120,8 +129,11 @@ export function showToast(message: string, options: ToastOptions = {}): ToastHan
       closed = true;
       if (timer !== undefined) clearTimeout(timer);
       el.classList.remove('shown');
-      setTimeout(() => el.remove(), 220);
       if (activeToast === handle) activeToast = null;
+      setTimeout(() => {
+        el.remove();
+        removeEmptyShadowUi();
+      }, 220);
     },
   };
 
@@ -157,6 +169,7 @@ export function showProgress(message: string): ProgressHandle {
     },
     close() {
       el.remove();
+      removeEmptyShadowUi();
     },
   };
 }

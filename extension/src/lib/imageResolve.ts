@@ -68,11 +68,23 @@ export function upgradeWeiboImageUrl(raw: string): string {
   }
 }
 
-/** 小红书图床升级：保留 WB_DFT 签名路径，只清洗明确的水印参数。 */
+/** 小红书真实图床域名（含子域）；其它站点绝不套用小红书去水印规则。 */
+export function isXiaohongshuImageHost(host: string): boolean {
+  const value = host.toLowerCase();
+  return (
+    value === 'xhscdn.com' ||
+    value.endsWith('.xhscdn.com') ||
+    value === 'xiaohongshu.com' ||
+    value.endsWith('.xiaohongshu.com')
+  );
+}
+
+/** 小红书图床升级：保留 WB_DFT 签名路径，只清洗明确的水印参数；非小红书域名原样返回。 */
 export function upgradeXiaohongshuImageUrl(raw: string): string {
   try {
     const normalized = raw.startsWith('//') ? `https:${raw}` : raw;
     const u = new URL(normalized);
+    if (!isXiaohongshuImageHost(u.hostname)) return raw;
     u.protocol = 'https:';
     if (/imageView2|watermark|(?:^|[?&])wm=/i.test(u.href)) {
       u.search = '';
@@ -117,17 +129,53 @@ export interface SrcsetPick {
   unit: 'w' | 'x' | 'none';
 }
 
-/** 从 `srcset` 字符串里挑出分辨率最高的候选。 */
-export function largestFromSrcset(
-  srcset: string | null | undefined,
-  baseUrl = '',
-): SrcsetPick | null {
-  if (!srcset) return null;
-  const candidates: Array<{ url: string; w: number; x: number }> = [];
-  for (const part of srcset.split(',')) {
-    const bits = part.trim().split(/\s+/);
-    if (!bits[0]) continue;
-    let url = bits[0];
+function isSrcsetWhitespace(ch: string): boolean {
+  return ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '\f';
+}
+
+/**
+ * 按 HTML srcset 语法解析候选列表：
+ * URL 可包含逗号（如 Cloudinary 的 `c_fill,f_auto,q_auto,w_800`），
+ * URL 与可选描述符之间由空白分隔，候选之间由逗号分隔（描述符后的逗号或 URL 结尾逗号）。
+ * 绝不简单 `split(',')`，否则会切碎含逗号的真实 URL。
+ */
+export function parseSrcset(srcset: string | null | undefined, baseUrl = ''): SrcsetPick[] {
+  if (!srcset) return [];
+  const input = srcset;
+  const len = input.length;
+  const out: SrcsetPick[] = [];
+  let pos = 0;
+  while (pos < len) {
+    while (pos < len && (isSrcsetWhitespace(input[pos]!) || input[pos] === ',')) pos += 1;
+    if (pos >= len) break;
+
+    const urlStart = pos;
+    while (pos < len && !isSrcsetWhitespace(input[pos]!)) pos += 1;
+    let urlToken = input.slice(urlStart, pos);
+    let descriptor = '';
+
+    if (urlToken.endsWith(',')) {
+      // 无描述符候选：URL 末尾的逗号属于分隔符。
+      urlToken = urlToken.replace(/,+$/, '');
+    } else {
+      while (pos < len && isSrcsetWhitespace(input[pos]!)) pos += 1;
+      if (pos < len && input[pos] !== ',') {
+        const descStart = pos;
+        let depth = 0;
+        while (pos < len) {
+          const ch = input[pos]!;
+          if (ch === '(') depth += 1;
+          else if (ch === ')' && depth > 0) depth -= 1;
+          else if (ch === ',' && depth === 0) break;
+          pos += 1;
+        }
+        descriptor = input.slice(descStart, pos).trim();
+      }
+      if (pos < len && input[pos] === ',') pos += 1;
+    }
+
+    if (!urlToken) continue;
+    let url = urlToken;
     if (!/^https?:/i.test(url) && !/^(data|blob):/i.test(url)) {
       try {
         url = new URL(url, baseUrl || undefined).href;
@@ -136,29 +184,40 @@ export function largestFromSrcset(
       }
     }
     if (!/^https?:/i.test(url)) continue;
-    const descriptor = bits[1] || '';
-    if (/^\d+w$/i.test(descriptor)) {
-      candidates.push({ url, w: parseFloat(descriptor), x: 0 });
-    } else if (/^\d+(?:\.\d+)?x$/i.test(descriptor)) {
-      candidates.push({ url, w: 0, x: parseFloat(descriptor) });
-    } else {
-      candidates.push({ url, w: 0, x: 0 });
+
+    let width = 0;
+    let density = 0;
+    for (const token of descriptor ? descriptor.split(/\s+/) : []) {
+      if (/^\d+w$/i.test(token)) width = parseFloat(token);
+      else if (/^\d+(?:\.\d+)?x$/i.test(token)) density = parseFloat(token);
     }
+    out.push({
+      url,
+      score: width > 0 ? width : density > 0 ? density : 0,
+      unit: width > 0 ? 'w' : density > 0 ? 'x' : 'none',
+    });
   }
+  return out;
+}
+
+/** 从 `srcset` 字符串里挑出分辨率最高的候选。 */
+export function largestFromSrcset(
+  srcset: string | null | undefined,
+  baseUrl = '',
+): SrcsetPick | null {
+  const candidates = parseSrcset(srcset, baseUrl);
   if (candidates.length === 0) return null;
-  const withWidth = candidates.filter((c) => c.w > 0);
-  const withDensity = candidates.filter((c) => c.x > 0);
+  const withWidth = candidates.filter((c) => c.unit === 'w' && c.score > 0);
+  const withDensity = candidates.filter((c) => c.unit === 'x' && c.score > 0);
   const pool = withWidth.length > 0 ? withWidth : withDensity.length > 0 ? withDensity : candidates;
-  const unit: SrcsetPick['unit'] =
-    withWidth.length > 0 ? 'w' : withDensity.length > 0 ? 'x' : 'none';
+  const unit: SrcsetPick['unit'] = withWidth.length > 0 ? 'w' : withDensity.length > 0 ? 'x' : 'none';
   let best = pool[0]!;
   for (const cand of pool) {
-    const key = unit === 'w' ? 'w' : 'x';
-    if (cand[key] > best[key]) best = cand;
+    if (cand.score > best.score) best = cand;
   }
   return {
     url: best.url,
-    score: unit === 'w' ? best.w : unit === 'x' ? best.x : 0,
+    score: unit === 'none' ? 0 : best.score,
     unit,
   };
 }

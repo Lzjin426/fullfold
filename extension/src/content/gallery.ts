@@ -16,7 +16,7 @@ import {
   toggleGallerySelection,
 } from '../lib/gallery';
 import { MSG_GALLERY_SAVE, type ActionResult } from '../lib/contentMessages';
-import { createBrandIcon, ensureShadowRoot, showToast } from './ui';
+import { createBrandIcon, ensureShadowRoot, removeEmptyShadowUi, showToast } from './ui';
 
 export interface GalleryPayload {
   images: CollectedPageImage[];
@@ -139,6 +139,7 @@ export function openGallery(payload: GalleryPayload): { ok: boolean } {
     item.className = `ff-pk-item${selected.has(image.url) ? ' selected' : ''}`;
     item.dataset.url = image.url;
     item.title = [image.alt || image.caption || '', image.url].filter(Boolean).join('\n');
+    item.dataset.emptyLabel = t('无预览');
     item.setAttribute('aria-pressed', String(selected.has(image.url)));
     const thumb = document.createElement('img');
     thumb.loading = 'lazy';
@@ -223,6 +224,7 @@ export function openGallery(payload: GalleryPayload): { ok: boolean } {
   const close = (): void => {
     document.removeEventListener('keydown', onKeydown, true);
     backdrop.remove();
+    removeEmptyShadowUi();
     if (activeClose === close) activeClose = null;
   };
   const onKeydown = (event: KeyboardEvent): void => {

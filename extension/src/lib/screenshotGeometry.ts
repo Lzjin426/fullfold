@@ -174,7 +174,7 @@ export function planFullPageCapture(
   options: { maxHeight?: number; maxSegments?: number } = {},
 ): FullPagePlan {
   const maxHeight = options.maxHeight ?? FULL_PAGE_MAX_HEIGHT;
-  const maxSegments = options.maxSegments ?? FULL_PAGE_MAX_SEGMENTS;
+  const maxSegments = Math.max(0, Math.floor(options.maxSegments ?? FULL_PAGE_MAX_SEGMENTS));
   const viewport = Math.max(1, Math.floor(viewportHeightCss));
   const rawHeight = Math.max(viewport, Math.ceil(pageHeightCss));
   const cappedHeight = Math.min(rawHeight, Math.max(viewport, maxHeight));
@@ -188,10 +188,47 @@ export function planFullPageCapture(
     const cropTopCss = Math.max(0, top - targetScrollY);
     segments.push({ index: i, targetScrollY, cropTopCss, heightCss });
   }
+  // 段数上限也可能提前截断：totalHeight 必须等于实际已规划段覆盖的页面高度，
+  // 否则拼接画布会在底部留下大片空块，且「前 N px」文案会失真。
+  const last = segments[segments.length - 1];
+  const coveredHeight = last
+    ? Math.min(cappedHeight, last.targetScrollY + last.cropTopCss + last.heightCss)
+    : 0;
   return {
-    totalHeightCss: cappedHeight,
-    truncated: rawHeight > cappedHeight,
+    totalHeightCss: coveredHeight,
+    truncated: rawHeight > coveredHeight,
     segments,
+  };
+}
+
+export interface SegmentPlacement {
+  /** 该段内容在拼接画布中的页面坐标顶部（CSS px）。 */
+  destTopCss: number;
+  /** 从单张视口截图中裁切的顶部偏移（CSS px）。 */
+  sourceTopCss: number;
+  /** 该段实际可用的裁切高度（CSS px）。 */
+  sourceHeightCss: number;
+}
+
+/**
+ * 按「滚完后的实际 window.scrollY」计算某段在视口截图里的裁切位置与拼接落点：
+ * 截图覆盖页面区间 [actualScrollY, actualScrollY + viewportHeight]，
+ * 与目标段区间 [destTop, destTop + height] 取交集，保证粘贴坐标始终对应真实页面坐标。
+ */
+export function placeFullPageSegment(
+  segment: FullPageSegment,
+  actualScrollY: number,
+  viewportHeightCss: number,
+): SegmentPlacement {
+  const viewport = Math.max(1, viewportHeightCss);
+  const intendedTop = segment.targetScrollY + segment.cropTopCss;
+  const visibleTop = Math.max(intendedTop, actualScrollY);
+  const visibleBottom = Math.min(intendedTop + segment.heightCss, actualScrollY + viewport);
+  const height = Math.max(0, visibleBottom - visibleTop);
+  return {
+    destTopCss: visibleTop,
+    sourceTopCss: Math.max(0, visibleTop - actualScrollY),
+    sourceHeightCss: height,
   };
 }
 

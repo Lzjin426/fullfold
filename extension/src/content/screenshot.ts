@@ -10,9 +10,7 @@ import { t, tf } from '../lib/i18n';
 import {
   computeCropRect,
   nudgeRect,
-  outputScaleFor,
   pickSmartSnapRect,
-  planFullPageCapture,
   resizeRectByHandle,
   normalizeRect,
   type Rect,
@@ -20,18 +18,27 @@ import {
   type SnapCandidate,
 } from '../lib/screenshotGeometry';
 import {
+  captureWithThrottle,
+  isCaptureRateLimitError,
+  type CaptureAttemptResult,
+  type CaptureThrottleState,
+} from '../lib/captureThrottle';
+import {
   MSG_CAPTURE_VISIBLE,
   MSG_SAVE_SCREENSHOT,
   type ActionResult,
 } from '../lib/contentMessages';
-import { createBrandIcon, ensureShadowRoot, setShadowUiVisible, showProgress, showToast } from './ui';
+import {
+  createBrandIcon,
+  ensureShadowRoot,
+  removeEmptyShadowUi,
+  setShadowUiVisible,
+  showProgress,
+  showToast,
+} from './ui';
 
 const TARGET_MAX_BYTES = 4 * 1024 * 1024;
-const CAPTURE_FRAME_DELAY_MS = 140;
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
+const captureThrottleState: CaptureThrottleState = { lastCaptureAt: 0 };
 
 function nextFrame(): Promise<void> {
   return new Promise((resolve) => requestAnimationFrame(() => resolve()));
@@ -41,26 +48,49 @@ function viewportBounds(): Rect {
   return { x: 0, y: 0, width: Math.max(1, window.innerWidth), height: Math.max(1, window.innerHeight) };
 }
 
-interface CaptureVisibleResult {
-  ok?: boolean;
+interface CaptureVisibleResult extends CaptureAttemptResult {
+  ok: boolean;
   dataUrl?: string;
+  error?: string;
+  message?: string;
 }
 
-async function captureVisibleFrame(): Promise<string> {
-  setShadowUiVisible(false);
-  try {
-    await nextFrame();
-    const result = (await chrome.runtime.sendMessage({ type: MSG_CAPTURE_VISIBLE })) as
-      | CaptureVisibleResult
-      | undefined;
-    if (!result?.ok || !result.dataUrl) throw new Error(t('无法截取当前视口，请确认页面处于前台后重试。'));
-    return result.dataUrl;
-  } finally {
-    setShadowUiVisible(true);
+/**
+ * 抓取当前可见视口：
+ * - 统一经过 captureWithThrottle：任意两次捕获发起间隔 ≥ 550ms；
+ * - 命中 Chrome 限频错误时按 650ms / 1300ms 有界退避重试（最多 2 次）；
+ * - 捕获前隐藏整个 Shadow UI，避免进度条/遮罩被截进图片。
+ */
+export async function captureVisibleFrame(): Promise<string> {
+  const result = await captureWithThrottle({
+    state: captureThrottleState,
+    request: async () => {
+      setShadowUiVisible(false);
+      try {
+        await nextFrame();
+        const response = (await chrome.runtime.sendMessage({ type: MSG_CAPTURE_VISIBLE })) as
+          | CaptureVisibleResult
+          | undefined;
+        if (response?.ok && response.dataUrl) return { ok: true, dataUrl: response.dataUrl };
+        return { ok: false, error: response?.error || response?.message || '' };
+      } catch (error) {
+        return { ok: false, error: error instanceof Error ? error.message : String(error) };
+      } finally {
+        setShadowUiVisible(true);
+      }
+    },
+  });
+  if (!result.ok || !result.dataUrl) {
+    throw new Error(
+      isCaptureRateLimitError(result.error)
+        ? t('截图请求太频繁，请稍后重试。')
+        : t('无法截取当前视口，请确认页面处于前台后重试。'),
+    );
   }
+  return result.dataUrl;
 }
 
-function loadImage(dataUrl: string): Promise<HTMLImageElement> {
+export function loadImage(dataUrl: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const img = new Image();
     img.onload = () => resolve(img);
@@ -149,7 +179,7 @@ function cropCanvasFromImage(img: HTMLImageElement, crop: {
   return canvas;
 }
 
-async function saveScreenshotCanvas(canvas: HTMLCanvasElement, alt: string): Promise<ActionResult> {
+export async function saveScreenshotCanvas(canvas: HTMLCanvasElement, alt: string): Promise<ActionResult> {
   const encoded = await encodeCanvas(canvas);
   const result = (await chrome.runtime.sendMessage({
     type: MSG_SAVE_SCREENSHOT,
@@ -194,167 +224,6 @@ export async function captureViewportScreenshot(): Promise<ActionResult> {
     const message = error instanceof Error ? error.message : t('保存失败，请重试');
     showToast(message, { error: true, durationMs: 3200 });
     return { ok: false, message };
-  }
-}
-
-/* ------------------------------------------------------------------ */
-/* 整页长截图                                                           */
-/* ------------------------------------------------------------------ */
-
-interface SavedVisibility {
-  el: HTMLElement;
-  value: string;
-  priority: string;
-}
-
-function collectFixedElements(): SavedVisibility[] {
-  const out: SavedVisibility[] = [];
-  const all = document.querySelectorAll<HTMLElement>('body *');
-  const limit = Math.min(all.length, 12000);
-  for (let i = 0; i < limit; i += 1) {
-    const el = all[i]!;
-    if (el.id === 'fullfold-content-root') continue;
-    let position = '';
-    try {
-      position = getComputedStyle(el).position;
-    } catch {
-      continue;
-    }
-    if (position !== 'fixed' && position !== 'sticky') continue;
-    out.push({
-      el,
-      value: el.style.getPropertyValue('visibility'),
-      priority: el.style.getPropertyPriority('visibility'),
-    });
-  }
-  return out;
-}
-
-function hideElements(elements: SavedVisibility[]): void {
-  for (const entry of elements) {
-    entry.el.style.setProperty('visibility', 'hidden', 'important');
-  }
-}
-
-function restoreElements(elements: SavedVisibility[]): void {
-  for (const entry of elements) {
-    if (entry.value) entry.el.style.setProperty('visibility', entry.value, entry.priority);
-    else entry.el.style.removeProperty('visibility');
-  }
-}
-
-interface SegmentShot {
-  img: HTMLImageElement;
-  sourceX: number;
-  sourceY: number;
-  sourceWidth: number;
-  sourceHeight: number;
-}
-
-export async function captureFullPageScreenshot(): Promise<ActionResult> {
-  const originalScrollX = window.scrollX;
-  const originalScrollY = window.scrollY;
-  const pageHeight = Math.max(document.documentElement.scrollHeight, document.body.scrollHeight);
-  const viewportHeight = window.innerHeight;
-  const plan = planFullPageCapture(pageHeight, viewportHeight);
-  const total = plan.segments.length;
-  const progress = showProgress(tf('正在滚动拼接整页长截图… 1 / {0}', total));
-  const fixedElements = collectFixedElements();
-  let hidden = false;
-  try {
-    const shots: SegmentShot[] = [];
-    let scaleX = 1;
-    let scaleY = 1;
-    let outputWidth = 0;
-    let clientWidth = document.documentElement.clientWidth || window.innerWidth;
-
-    for (const segment of plan.segments) {
-      progress.update(tf('正在滚动拼接整页长截图… {0} / {1}', segment.index + 1, total));
-      if (segment.index > 0 && !hidden && fixedElements.length > 0) {
-        hideElements(fixedElements);
-        hidden = true;
-      }
-      window.scrollTo(0, segment.targetScrollY);
-      await nextFrame();
-      await nextFrame();
-      await sleep(CAPTURE_FRAME_DELAY_MS);
-      const dataUrl = await captureVisibleFrame();
-      const img = await loadImage(dataUrl);
-      if (segment.index === 0) {
-        scaleX = img.naturalWidth / Math.max(1, window.innerWidth);
-        scaleY = img.naturalHeight / Math.max(1, window.innerHeight);
-        clientWidth = document.documentElement.clientWidth || window.innerWidth;
-        outputWidth = Math.max(1, Math.min(img.naturalWidth, Math.round(clientWidth * scaleX)));
-      }
-      const sourceY = Math.min(
-        img.naturalHeight - 1,
-        Math.max(0, Math.round(segment.cropTopCss * scaleY)),
-      );
-      const sourceHeight = Math.min(
-        img.naturalHeight - sourceY,
-        Math.max(1, Math.round(segment.heightCss * scaleY)),
-      );
-      shots.push({
-        img,
-        sourceX: 0,
-        sourceY,
-        sourceWidth: Math.min(outputWidth, img.naturalWidth),
-        sourceHeight,
-      });
-    }
-
-    const rawWidth = Math.max(1, outputWidth);
-    const rawHeight = Math.max(1, Math.round(plan.totalHeightCss * scaleY));
-    const outputScale = outputScaleFor(rawWidth, rawHeight);
-    const canvas = document.createElement('canvas');
-    canvas.width = Math.max(1, Math.round(rawWidth * outputScale));
-    canvas.height = Math.max(1, Math.round(rawHeight * outputScale));
-    const ctx = canvas.getContext('2d');
-    if (!ctx) throw new Error(t('截图编码失败，请重试。'));
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = 'high';
-
-    plan.segments.forEach((segment, index) => {
-      const shot = shots[index];
-      if (!shot) return;
-      const topCss = segment.targetScrollY + segment.cropTopCss;
-      const destY = Math.round(topCss * scaleY * outputScale);
-      const destH = Math.max(1, Math.round(segment.heightCss * scaleY * outputScale));
-      ctx.drawImage(
-        shot.img,
-        shot.sourceX,
-        shot.sourceY,
-        shot.sourceWidth,
-        shot.sourceHeight,
-        0,
-        destY,
-        canvas.width,
-        Math.min(destH, canvas.height - destY),
-      );
-    });
-
-    const altTitle = document.title || location.hostname;
-    const result = await saveScreenshotCanvas(
-      canvas,
-      plan.truncated
-        ? tf('{0} · 整页长截图（前 {1}px）', altTitle, plan.totalHeightCss)
-        : tf('{0} · 整页长截图', altTitle),
-    );
-    progress.close();
-    if (result.ok) {
-      showToast(result.outcome === 'queued' ? t('已暂存，打开 Fullfold 后自动存入') : t('整页长截图已存入 Fullfold'));
-    } else {
-      showToast(result.detail || result.message || t('保存失败，请重试'), { error: true, durationMs: 3200 });
-    }
-    return result;
-  } catch (error) {
-    progress.close();
-    const message = error instanceof Error ? error.message : t('保存失败，请重试');
-    showToast(message, { error: true, durationMs: 3200 });
-    return { ok: false, message };
-  } finally {
-    if (hidden) restoreElements(fixedElements);
-    window.scrollTo(originalScrollX, originalScrollY);
   }
 }
 
@@ -578,6 +447,7 @@ export function startRegionCapture(): RegionCaptureHandle {
     document.removeEventListener('mouseup', onMouseUp, true);
     document.removeEventListener('keydown', onKeydown, true);
     overlay.remove();
+    removeEmptyShadowUi();
   };
 
   const onMouseMove = (event: MouseEvent): void => {

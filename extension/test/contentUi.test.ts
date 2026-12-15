@@ -113,12 +113,12 @@ describe('挑图画廊（页面内浮层）', () => {
     await vi.waitFor(() => expect(root.querySelector('.ff-gallery-backdrop')).toBeNull());
   });
 
-  it('Esc 关闭画廊并清理浮层', async () => {
+  it('Esc 关闭画廊并移除空 Shadow host（零残留）', async () => {
     const { openGallery } = await import('../src/content/gallery');
     openGallery({ images: images(), pageUrl: 'https://example.com/post', pageTitle: '示例' });
     expect(shadow().querySelector('.ff-gallery-backdrop')).not.toBeNull();
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-    expect(shadow().querySelector('.ff-gallery-backdrop')).toBeNull();
+    expect(document.getElementById('fullfold-content-root')).toBeNull();
   });
 });
 
@@ -145,9 +145,9 @@ describe('拖拽存原图与 Alt+右键（页面内浮层）', () => {
       'icons/32.png',
     );
 
-    // 取消拖拽：胶囊移除，零残留。
+    // 取消拖拽：胶囊移除且移除空 Shadow host，零残留。
     document.dispatchEvent(new Event('dragend', { bubbles: true }));
-    expect(shadow().querySelector('.ff-dock')).toBeNull();
+    expect(document.getElementById('fullfold-content-root')).toBeNull();
 
     // Alt+右键图片：阻止默认菜单并解析 X 原图（name=orig）。
     const event = new MouseEvent('contextmenu', {

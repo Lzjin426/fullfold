@@ -2058,5 +2058,13 @@
     "u0509": {
         "message": "不再盲存全页杂图",
         "description": "UI text"
+    },
+    "u0510": {
+        "message": "无预览",
+        "description": "UI text"
+    },
+    "u0511": {
+        "message": "截图请求太频繁，请稍后重试。",
+        "description": "UI text"
     }
 }

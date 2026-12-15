@@ -20,6 +20,7 @@ interface Control {
   captures: Array<Record<string, unknown>>;
   token?: string;
   tabActive?: boolean;
+  captureError?: string;
 }
 
 function json(body: unknown, status = 200): Response {
@@ -73,7 +74,10 @@ function installChrome(control: Control): {
       },
     },
     tabs: {
-      captureVisibleTab: async () => 'data:image/png;base64,QUJD',
+      captureVisibleTab: async () => {
+        if (control.captureError) throw new Error(control.captureError);
+        return 'data:image/png;base64,QUJD';
+      },
     },
     scripting: { executeScript: async () => [{ result: null }] },
   });
@@ -223,5 +227,20 @@ describe('content script ↔ background 消息链路', () => {
       { tab: { ...tabSender.tab!, active: false } } as unknown as chrome.runtime.MessageSender,
     );
     expect(denied).toEqual({ ok: false });
+  });
+
+  it('captureVisibleTab 限频异常原文透传给 content script 用于退避重试', async () => {
+    const control: Control = {
+      captures: [],
+      tabActive: true,
+      captureError:
+        "Failed to execute 'captureVisibleTab' on 'Tabs': This request exceeds the MAX_CAPTURE_VISIBLE_TAB_CALLS_PER_SECOND quota.",
+    };
+    const bridge = installChrome(control);
+    vi.resetModules();
+    await import('../src/background');
+    const res = await bridge.send({ type: MSG_CAPTURE_VISIBLE }, tabSender);
+    expect(res.ok).toBe(false);
+    expect(String(res.error)).toContain('MAX_CAPTURE_VISIBLE_TAB_CALLS_PER_SECOND');
   });
 });

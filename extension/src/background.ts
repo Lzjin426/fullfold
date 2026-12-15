@@ -289,6 +289,7 @@ chrome.notifications.onClicked.addListener(() => {
 async function captureVisibleFrame(sender: chrome.runtime.MessageSender): Promise<{
   ok: boolean;
   dataUrl?: string;
+  error?: string;
 }> {
   const windowId = sender.tab?.windowId;
   // 只允许当前活跃标签截图：后台标签/跨标签请求直接拒绝，避免截到别的页面。
@@ -298,8 +299,9 @@ async function captureVisibleFrame(sender: chrome.runtime.MessageSender): Promis
   try {
     const dataUrl = await chrome.tabs.captureVisibleTab(windowId, { format: 'png' });
     return dataUrl ? { ok: true, dataUrl } : { ok: false };
-  } catch {
-    return { ok: false };
+  } catch (error) {
+    // 把 Chrome 原始错误文案透传给 content script，供限频识别与退避重试。
+    return { ok: false, error: error instanceof Error ? error.message : String(error) };
   }
 }
 

@@ -10,12 +10,8 @@
  */
 import { closeActiveGallery, openGallery, type GalleryPayload } from './gallery';
 import { installDragSave, setDragSaveEnabled } from './dragSave';
-import {
-  captureFullPageScreenshot,
-  captureViewportScreenshot,
-  startRegionCapture,
-  type RegionCaptureHandle,
-} from './screenshot';
+import { captureViewportScreenshot, startRegionCapture, type RegionCaptureHandle } from './screenshot';
+import { captureFullPageScreenshot } from './fullPageCapture';
 import {
   MSG_CONTENT_PING,
   MSG_FULLFOLD_CAPTURE,

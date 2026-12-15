@@ -16,7 +16,7 @@ import {
 } from '../lib/dragState';
 import { MSG_SAVE_PAGE_IMAGE, type ActionResult } from '../lib/contentMessages';
 import { extractImageInfo, type ExtractedImageInfo } from './imageInfo';
-import { createBrandIcon, ensureShadowRoot, resultMessage, showToast } from './ui';
+import { createBrandIcon, ensureShadowRoot, removeEmptyShadowUi, resultMessage, showToast } from './ui';
 
 let enabled = true;
 let state: DragState = initialDragState();
@@ -116,6 +116,7 @@ function hideDock(): void {
   dropZoneEl = null;
   dropMainEl = null;
   el.remove();
+  removeEmptyShadowUi();
 }
 
 async function saveImageInfo(info: ExtractedImageInfo, anchor?: { x: number; y: number }): Promise<void> {

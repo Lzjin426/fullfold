@@ -3,12 +3,22 @@ import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   chooseOriginalImageUrl,
+  isXiaohongshuImageHost,
   largestFromSrcset,
+  parseSrcset,
   resolveOriginalImageUrl,
   upgradeWeiboImageUrl,
   upgradeXImageUrl,
   upgradeXiaohongshuImageUrl,
 } from '../src/lib/imageResolve';
+import {
+  CAPTURE_MIN_INTERVAL_MS,
+  CAPTURE_RETRY_DELAYS_MS,
+  captureWaitMs,
+  captureWithThrottle,
+  isCaptureRateLimitError,
+  nextCaptureRetryDelay,
+} from '../src/lib/captureThrottle';
 import {
   allGalleryVisibleSelected,
   filterGalleryImages,
@@ -30,6 +40,7 @@ import {
   nudgeRect,
   outputScaleFor,
   pickSmartSnapRect,
+  placeFullPageSegment,
   planFullPageCapture,
   resizeRectByHandle,
 } from '../src/lib/screenshotGeometry';
@@ -49,6 +60,27 @@ describe('原图 URL 解析', () => {
       unit: 'x',
     });
     expect(largestFromSrcset('', 'https://example.com/')).toBeNull();
+  });
+
+  it('srcset 解析保留含逗号的 Cloudinary URL，不因逗号切碎候选', () => {
+    const srcset =
+      'https://res.cloudinary.com/demo/image/upload/c_fill,f_auto,q_auto,w_800/sample.jpg 800w, ' +
+      'https://res.cloudinary.com/demo/image/upload/c_fill,f_auto,q_auto,w_1600/sample.jpg 1600w';
+    expect(parseSrcset(srcset).map((candidate) => candidate.url)).toEqual([
+      'https://res.cloudinary.com/demo/image/upload/c_fill,f_auto,q_auto,w_800/sample.jpg',
+      'https://res.cloudinary.com/demo/image/upload/c_fill,f_auto,q_auto,w_1600/sample.jpg',
+    ]);
+    expect(largestFromSrcset(srcset)).toEqual({
+      url: 'https://res.cloudinary.com/demo/image/upload/c_fill,f_auto,q_auto,w_1600/sample.jpg',
+      score: 1600,
+      unit: 'w',
+    });
+    // 无描述符时 URL 末尾逗号作为分隔符；URL 内逗号仍保留。
+    expect(
+      parseSrcset('https://cdn.example.com/a,b.jpg, https://cdn.example.com/c.jpg 2x').map(
+        (candidate) => candidate.url,
+      ),
+    ).toEqual(['https://cdn.example.com/a,b.jpg', 'https://cdn.example.com/c.jpg']);
   });
 
   it('picture > source[srcset] 与 img[srcset] 共同参与，优先最高清候选', () => {
@@ -88,6 +120,9 @@ describe('原图 URL 解析', () => {
   });
 
   it('各站点原图规则：X orig、微博 orj、小红书去水印、微信保留签名、B 站去后缀、Unsplash 去裁切', () => {
+    expect(isXiaohongshuImageHost('sns-webpic-qc.xhscdn.com')).toBe(true);
+    expect(isXiaohongshuImageHost('ci.xiaohongshu.com')).toBe(true);
+    expect(isXiaohongshuImageHost('evil-xhscdn.com')).toBe(false);
     expect(upgradeXImageUrl('https://pbs.twimg.com/media/Abc?format=jpg&name=small')).toBe(
       'https://pbs.twimg.com/media/Abc?format=jpg&name=orig',
     );
@@ -112,6 +147,21 @@ describe('原图 URL 解析', () => {
         'https://unsplash.com/photos/1',
       ),
     ).toBe('https://images.unsplash.com/photo-1?ixid=x&q=95');
+  });
+
+  it('小红书去水印规则严格限定在 xhscdn.com / xiaohongshu.com，不误伤其它域名', () => {
+    const ordinary = 'https://cdn.example.com/photo.jpg?imageView2/2/w/800&watermark=1';
+    expect(upgradeXiaohongshuImageUrl(ordinary)).toBe(ordinary);
+    expect(upgradeXiaohongshuImageUrl('//cdn.example.com/a.jpg?wm=1')).toBe('//cdn.example.com/a.jpg?wm=1');
+    const lookalike = 'https://notxiaohongshu.com/a.jpg?imageView2=1';
+    expect(upgradeXiaohongshuImageUrl(lookalike)).toBe(lookalike);
+    expect(resolveOriginalImageUrl(ordinary, 'https://example.com/post')).toBe(ordinary);
+    expect(
+      upgradeXiaohongshuImageUrl('https://sns-webpic-qc.xhscdn.com/a.jpg?imageView2/2/w/800&watermark=1'),
+    ).toBe('https://sns-webpic-qc.xhscdn.com/a.jpg');
+    expect(
+      upgradeXiaohongshuImageUrl('https://ci.xiaohongshu.com/a.jpg?wm=1'),
+    ).toBe('https://ci.xiaohongshu.com/a.jpg');
   });
 
   it('过滤 data/blob 等不可保存协议并去掉锚点', () => {
@@ -324,13 +374,50 @@ describe('截图裁剪与整页拼接几何', () => {
     expect(cursor).toBe(2500);
   });
 
-  it('整页高度与段数上限保护', () => {
+  it('整页高度与段数上限保护：段数截断时总高与画布高度同步收敛，不留空块', () => {
     const plan = planFullPageCapture(50000, 1000, { maxHeight: 4500, maxSegments: 10 });
     expect(plan.truncated).toBe(true);
     expect(plan.totalHeightCss).toBe(4500);
     expect(plan.segments).toHaveLength(5);
+
     const capped = planFullPageCapture(20000, 1000, { maxSegments: 3 });
     expect(capped.segments).toHaveLength(3);
+    expect(capped.truncated).toBe(true);
+    expect(capped.totalHeightCss).toBe(3000);
+    // 画布高度按 totalHeightCss * 设备缩放计算，恰好等于实际段覆盖高度（2x 下为 6000px）。
+    expect(Math.round(capped.totalHeightCss * 2)).toBe(6000);
+    const covered = capped.segments.reduce(
+      (bottom, seg) => Math.max(bottom, seg.targetScrollY + seg.cropTopCss + seg.heightCss),
+      0,
+    );
+    expect(capped.totalHeightCss).toBe(covered);
+
+    const bothCapped = planFullPageCapture(50000, 1000, { maxHeight: 4500, maxSegments: 2 });
+    expect(bothCapped.segments).toHaveLength(2);
+    expect(bothCapped.totalHeightCss).toBe(2000);
+    expect(bothCapped.truncated).toBe(true);
+  });
+
+  it('按实际 scrollY 计算裁切与粘贴坐标（与计划位置一致/有偏差都不错位）', () => {
+    const plan = planFullPageCapture(2500, 1000);
+    const last = plan.segments[2]!;
+    expect(placeFullPageSegment(last, 1500, 1000)).toEqual({
+      destTopCss: 2000,
+      sourceTopCss: 500,
+      sourceHeightCss: 500,
+    });
+    // 实际滚动未到位（少 100px）：裁切上移 100px，可用高度相应减少，粘贴仍落在页面坐标 2000。
+    expect(placeFullPageSegment(last, 1400, 1000)).toEqual({
+      destTopCss: 2000,
+      sourceTopCss: 600,
+      sourceHeightCss: 400,
+    });
+    // 实际滚动超出段首：按实际页面坐标粘贴，不从错误位置开始。
+    expect(placeFullPageSegment(plan.segments[1]!, 1100, 1000)).toEqual({
+      destTopCss: 1100,
+      sourceTopCss: 0,
+      sourceHeightCss: 900,
+    });
   });
 
   it('输出画布超出像素上限时等比缩小', () => {
@@ -338,6 +425,112 @@ describe('截图裁剪与整页拼接几何', () => {
     const scale = outputScaleFor(8000, 12000);
     expect(scale).toBeLessThan(1);
     expect(scale * 12000).toBeLessThanOrEqual(32000);
+  });
+});
+
+describe('截图捕获节流与限频重试', () => {
+  it('最小捕获间隔 ≥ 550ms，任意两次请求发起间隔不低于阈值', async () => {
+    expect(CAPTURE_MIN_INTERVAL_MS).toBeGreaterThanOrEqual(550);
+    let now = 10_000;
+    const sleeps: number[] = [];
+    const starts: number[] = [];
+    const state = { lastCaptureAt: 0 };
+    const run = () =>
+      captureWithThrottle({
+        state,
+        now: () => now,
+        sleep: async (ms) => {
+          sleeps.push(ms);
+          now += ms;
+        },
+        request: async () => {
+          starts.push(now);
+          return { ok: true, dataUrl: 'data:image/png;base64,AA' };
+        },
+      });
+    await run();
+    await run();
+    await run();
+    expect(starts).toHaveLength(3);
+    expect(starts[1]! - starts[0]!).toBeGreaterThanOrEqual(550);
+    expect(starts[2]! - starts[1]!).toBeGreaterThanOrEqual(550);
+    expect(sleeps).toEqual([550, 550]);
+    expect(captureWaitMs(1000, 1200)).toBe(350);
+    expect(captureWaitMs(1000, 2000)).toBe(0);
+  });
+
+  it('命中 Chrome 限频错误时按 650ms / 1300ms 退避最多重试 2 次', async () => {
+    expect(CAPTURE_RETRY_DELAYS_MS).toEqual([650, 1300]);
+    let now = 1000;
+    const sleeps: number[] = [];
+    const starts: number[] = [];
+    const state = { lastCaptureAt: 0 };
+    let attempts = 0;
+    const result = await captureWithThrottle({
+      state,
+      now: () => now,
+      sleep: async (ms) => {
+        sleeps.push(ms);
+        now += ms;
+      },
+      request: async () => {
+        starts.push(now);
+        attempts += 1;
+        if (attempts === 1) {
+          return {
+            ok: false,
+            error: "Failed to execute 'captureVisibleTab' on 'Tabs': This request exceeds the MAX_CAPTURE_VISIBLE_TAB_CALLS_PER_SECOND quota.",
+          };
+        }
+        if (attempts === 2) {
+          return { ok: false, error: "captureVisibleTab quota exceeded" };
+        }
+        return { ok: true, dataUrl: 'data:image/png;base64,AA' };
+      },
+    });
+    expect(result).toEqual({ ok: true, dataUrl: 'data:image/png;base64,AA' });
+    expect(attempts).toBe(3);
+    expect(sleeps).toEqual([650, 1300]);
+    expect(starts[1]! - starts[0]!).toBeGreaterThanOrEqual(550);
+    expect(starts[2]! - starts[1]!).toBeGreaterThanOrEqual(550);
+  });
+
+  it('限频重试有界（最多 2 次），非限频错误立即返回不重试', async () => {
+    let now = 5000;
+    let attempts = 0;
+    const sleeps: number[] = [];
+    const exhausted = await captureWithThrottle({
+      now: () => now,
+      sleep: async (ms) => {
+        sleeps.push(ms);
+        now += ms;
+      },
+      request: async () => {
+        attempts += 1;
+        return { ok: false, error: 'MAX_CAPTURE_VISIBLE_TAB_CALLS_PER_SECOND quota' };
+      },
+    });
+    expect(exhausted.ok).toBe(false);
+    expect(attempts).toBe(3);
+    expect(sleeps).toEqual([650, 1300]);
+
+    let otherAttempts = 0;
+    const otherSleeps: number[] = [];
+    const failed = await captureWithThrottle({
+      sleep: async (ms) => {
+        otherSleeps.push(ms);
+      },
+      request: async () => {
+        otherAttempts += 1;
+        return { ok: false, error: 'Cannot access contents of the page' };
+      },
+    });
+    expect(failed).toEqual({ ok: false, error: 'Cannot access contents of the page' });
+    expect(otherAttempts).toBe(1);
+    expect(otherSleeps).toEqual([]);
+    expect(isCaptureRateLimitError('Cannot access contents of the page')).toBe(false);
+    expect(isCaptureRateLimitError('MAX_CAPTURE_VISIBLE_TAB_CALLS_PER_SECOND')).toBe(true);
+    expect(nextCaptureRetryDelay('MAX_CAPTURE_VISIBLE_TAB_CALLS_PER_SECOND', 2)).toBeNull();
   });
 });
 
@@ -374,5 +567,19 @@ describe('popup 静态文案双语完整性', () => {
       expect(translated.trim().length, `缺少英文译文：${source}`).toBeGreaterThan(0);
       expect(translated, `英文译文仍含中文：${translated}`).not.toMatch(/[一-鿿]/);
     }
+  });
+
+  it('页面内浮层文案（无预览 / 限频提示）走 i18n，styles.ts 不再硬编码中文', () => {
+    const styles = readFileSync(resolve(root, 'src/content/styles.ts'), 'utf8');
+    expect(styles).not.toContain('"无预览"');
+    expect(styles).toContain('attr(data-empty-label)');
+    const gallerySource = readFileSync(resolve(root, 'src/content/gallery.ts'), 'utf8');
+    expect(gallerySource).toContain("t('无预览')");
+    const zhToEn = new Map<string, string>();
+    for (const [key, entry] of Object.entries(zh)) {
+      if (!zhToEn.has(entry.message)) zhToEn.set(entry.message, en[key]?.message ?? '');
+    }
+    expect(zhToEn.get('无预览')).toBe('No preview');
+    expect(zhToEn.get('截图请求太频繁，请稍后重试。')).toMatch(/too frequent/i);
   });
 });

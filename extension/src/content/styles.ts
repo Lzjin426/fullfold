@@ -271,7 +271,7 @@ export const CONTENT_CSS = `
 }
 .ff-pk-item.failed img { visibility: hidden; }
 .ff-pk-item.failed::before {
-  content: "无预览";
+  content: attr(data-empty-label);
   position: absolute;
   inset: 0;
   display: flex;
