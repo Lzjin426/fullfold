@@ -403,6 +403,18 @@ impl Worker {
                 }
             }
             #[cfg(not(target_family = "wasm"))]
+            Job::ExternalRepoCountScan {
+                repo_id,
+                root,
+                cache,
+                kind,
+            } => {
+                let result = external_count::scan_repo_count(&root, &cache, kind);
+                let _ = self
+                    .tx
+                    .send(Msg::ExternalRepoCountScanned { repo_id, result });
+            }
+            #[cfg(not(target_family = "wasm"))]
             Job::QuietThumb { source, px } => {
                 let result = match &self.backend {
                     Some(b) => b.quiet_thumbnail(&source, px).map_err(err),

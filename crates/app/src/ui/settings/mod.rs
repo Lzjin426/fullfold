@@ -6,7 +6,7 @@
 //! - 存储与数据：当前储存库、缓存占用与清理、日志
 //! - 连接：笔记软件导出（Quiet.md）与 AI / 命令行接入
 //! - 高级：隐私、网络代理与视频离线组件
-//! - 关于与更新：当前版本、手动更新与版本历史
+//! - 关于：品牌头、软件更新、相关链接与版本历史
 
 use std::path::{Path, PathBuf};
 use web_time::Instant;
@@ -44,7 +44,7 @@ impl SettingsTab {
             SettingsTab::Storage => crate::i18n::t("存储与数据"),
             SettingsTab::Connections => crate::i18n::t("连接"),
             SettingsTab::Advanced => crate::i18n::t("高级"),
-            SettingsTab::About => crate::i18n::t("关于与更新"),
+            SettingsTab::About => crate::i18n::t("关于"),
         }
     }
 

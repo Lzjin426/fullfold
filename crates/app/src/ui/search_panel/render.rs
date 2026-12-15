@@ -27,6 +27,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let p = self.palette;
+        let image_cache = self.library.image_cache.clone();
         let panel = self.navigation.search_panel.as_ref()?;
         let prog = panel.anim.value.clamp(0.0, 1.0);
         let frame = overlay_frame(prog);
@@ -205,6 +206,8 @@ impl AppView {
             .border_color(alpha_mul(p.border, 0.85))
             .shadow(popup_shadow(p.is_dark))
             .occlude()
+            // 搜索结果的 30px 缩略图统一走有界图片缓存，杜绝绕过主缓存池常驻全局资产缓存。
+            .image_cache(image_cache)
             .opacity(frame.alpha)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_move(|_, _, cx| cx.stop_propagation())

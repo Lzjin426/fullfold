@@ -383,6 +383,7 @@ fn quiet_state_for_test() -> crate::state::quiet::QuietState {
         pending: false,
         repos: Vec::new(),
         repo_counts: HashMap::new(),
+        count_scans_inflight: std::collections::HashSet::new(),
         loaded_repo: None,
         flat: Rc::new(Vec::new()),
         repo_picker: None,

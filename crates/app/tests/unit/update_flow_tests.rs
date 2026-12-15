@@ -75,7 +75,7 @@ fn discovered_update_never_auto_downloads_until_clicked() {
 }
 
 #[test]
-fn download_verification_opens_install_ask_and_later_keeps_package() {
+fn download_verification_enters_ready_badge_without_any_prompt_card() {
     let path = temp_installer("ask");
     let mut ui = UpdateState::new(State::Available(sample_offer()));
     ui.start_download(State::Downloading {
@@ -84,37 +84,33 @@ fn download_verification_opens_install_ask_and_later_keeps_package() {
         total: Some(100),
     });
 
-    // 校验通过：立刻弹出安装确认轻卡，绝不自动安装重启。
+    // 校验通过：只进入绿色开口重启弧就绪态，绝不再弹出右下角安装询问大卡片。
     ui.on_download_verified(State::Staged {
         version: "0.1.3".to_string(),
         path: path.clone(),
     });
-    assert!(ui.install_prompt_open, "下载校验完成必须弹出安装确认轻卡");
-    assert!(!ui.failure_card_open);
+    assert!(!ui.failure_detail_open);
     assert!(matches!(ui.status, State::Staged { .. }));
-    let card = install_ask_card(&ui.status, true).expect("已下载状态必须有询问卡模型");
-    assert_eq!(card.primary_action, AskPrimaryAction::InstallAndRestart);
-    assert_eq!(card.primary_label, "立即安装并重启");
-    assert_eq!(card.secondary_label, "稍后再说");
-    assert!(card.show_defer, "Windows 安装版显示退出时更新入口");
-    assert!(card.title.contains("0.1.3") && card.title.contains("是否立即安装"));
-
-    // 稍后再说：只收起询问卡，保留已校验安装包与已下载状态，下次点击再次询问。
-    ui.dismiss_install_prompt();
-    assert!(!ui.install_prompt_open);
+    let model = badge_model(&ui.status).expect("已就绪状态必须有圆徽");
+    assert_eq!(model.visual, BadgeVisual::Staged);
+    assert_eq!(model.action, BadgeAction::RestartNow);
+    assert_eq!(model.tooltip, "v0.1.3 已就绪 · 点击立即重启");
     assert_eq!(
         state_installer_path(&ui.status),
         Some(path.as_path()),
-        "稍后再说不得丢弃已下好安装包"
+        "就绪态必须保留已校验好的安装包"
     );
     assert!(path.is_file(), "本地已校验安装包必须保留，不重复下载");
-    assert!(matches!(ui.status, State::Staged { .. }));
-    assert_eq!(
-        badge_model(&ui.status).unwrap().action,
-        BadgeAction::ShowInstallPrompt
-    );
-    assert!(ui.open_install_prompt(), "再次点击绿圆徽应重新弹出确认询问");
-    assert!(ui.install_prompt_open);
+
+    // 便携 / 非安装形态：同样的开口弧，但点击打开安装包。
+    ui.on_download_verified(State::Ready {
+        version: "0.1.3".to_string(),
+        path: path.clone(),
+    });
+    let ready = badge_model(&ui.status).unwrap();
+    assert_eq!(ready.visual, BadgeVisual::Staged);
+    assert_eq!(ready.action, BadgeAction::OpenInstaller);
+    assert_eq!(ready.tooltip, "v0.1.3 已就绪 · 点击打开安装包");
 
     let _ = fs::remove_dir_all(path.parent().unwrap());
 }
@@ -254,36 +250,90 @@ fn common_failures_map_to_plain_language_reasons_in_both_languages() {
 }
 
 #[test]
-fn macos_and_linux_never_expose_update_on_quit() {
-    use crate::platform::PlatformCaps;
-    let mac = PlatformCaps::for_platform(true, false);
-    let win = PlatformCaps::for_platform(false, true);
-    let linux = PlatformCaps::for_target_full(false, false, true, false);
-    assert!(!mac.supports_update_on_quit);
-    assert!(win.supports_update_on_quit);
-    assert!(!linux.supports_update_on_quit);
+fn badge_state_machine_covers_all_four_visual_states_and_click_actions() {
+    let offer = sample_offer();
+    // 静默态（Idle / Checking / Current）零存在感，不渲染圆徽。
+    for silent in [State::Idle, State::Checking, State::Current] {
+        assert!(badge_model(&silent).is_none());
+    }
+    // 1. 发现新版：点击开始下载。
+    let available = badge_model(&State::Available(offer.clone())).unwrap();
+    assert_eq!(available.visual, BadgeVisual::Available);
+    assert_eq!(available.action, BadgeAction::Download);
+    assert_eq!(available.tooltip, "发现 v0.1.3 · 点击下载");
 
-    let staged = State::Staged {
-        version: "0.1.3".to_string(),
-        path: PathBuf::from("C:/Users/alice/AppData/Local/Temp/setup.exe"),
-    };
-    // macOS / Linux 传入平台能力 false 时，询问卡彻底隐藏「下次退出时更新」。
-    assert!(!install_ask_card(&staged, mac.supports_update_on_quit)
-        .unwrap()
-        .show_defer);
-    assert!(!install_ask_card(&staged, linux.supports_update_on_quit)
-        .unwrap()
-        .show_defer);
-    assert!(install_ask_card(&staged, win.supports_update_on_quit)
-        .unwrap()
-        .show_defer);
+    // 2. 下载 / 校验中：暂停点击取消，悬停显示百分比。
+    let downloading = badge_model(&State::Downloading {
+        offer: offer.clone(),
+        received: 64,
+        total: Some(100),
+    })
+    .unwrap();
+    assert!(matches!(downloading.visual, BadgeVisual::Downloading { .. }));
+    assert_eq!(downloading.action, BadgeAction::CancelDownload);
+    assert_eq!(downloading.tooltip, "正在下载 v0.1.3 · 64%");
+    let verifying = badge_model(&State::Verifying {
+        offer: offer.clone(),
+    })
+    .unwrap();
+    assert_eq!(verifying.action, BadgeAction::CancelDownload);
 
-    // 非自动安装形态（Ready）即使 Windows 也不展示退出时更新。
-    let ready = State::Ready {
-        version: "0.1.3".to_string(),
-        path: PathBuf::from("C:/Users/alice/AppData/Local/Temp/setup.exe"),
+    // 3. 下完待重启（Staged）一点即静默替换并重启；便携版（Ready）打开安装包。
+    let installer = PathBuf::from("C:/Users/alice/AppData/Local/Temp/setup.exe");
+    let staged = badge_model(&State::Staged {
+        version: "0.1.3".into(),
+        path: installer.clone(),
+    })
+    .unwrap();
+    assert_eq!(staged.visual, BadgeVisual::Staged);
+    assert_eq!(staged.action, BadgeAction::RestartNow);
+    assert_eq!(staged.tooltip, "v0.1.3 已就绪 · 点击立即重启");
+    let ready = badge_model(&State::Ready {
+        version: "0.1.3".into(),
+        path: installer.clone(),
+    })
+    .unwrap();
+    assert_eq!(ready.visual, BadgeVisual::Staged);
+    assert_eq!(ready.action, BadgeAction::OpenInstaller);
+    assert_eq!(ready.tooltip, "v0.1.3 已就绪 · 点击打开安装包");
+
+    // 安装 / 重启中不可点击；4. 失败点击跳设置-关于页展开详情。
+    let installing = State::Installing {
+        version: "0.1.3".into(),
+        path: installer,
     };
-    assert!(!install_ask_card(&ready, true).unwrap().show_defer);
+    let installing_model = badge_model(&installing).unwrap();
+    assert_eq!(installing_model.visual, BadgeVisual::Installing);
+    assert_eq!(installing_model.action, BadgeAction::None);
+    assert_eq!(
+        badge_model(&State::Restarting {
+            version: "0.1.3".into()
+        })
+        .unwrap()
+        .action,
+        BadgeAction::None
+    );
+    let failed = State::Failed("连接更新服务器超时".into());
+    let failed_model = badge_model(&failed).unwrap();
+    assert_eq!(failed_model.visual, BadgeVisual::Failed);
+    assert_eq!(failed_model.action, BadgeAction::ShowFailure);
+    assert_eq!(failed_model.tooltip, "更新失败 · 点击查看原因与重试");
+
+    // 红圆徽点击闭环：仅失败态展开详情，并由关于页给出人话原因与重试/官网退路。
+    let mut ui = UpdateState::new(failed);
+    assert!(ui.open_failure_details());
+    assert!(ui.failure_detail_open);
+    ui.close_failure_details();
+    assert!(!ui.failure_detail_open);
+    let mut healthy = UpdateState::new(State::Current);
+    assert!(!healthy.open_failure_details());
+    assert!(!healthy.failure_detail_open);
+}
+
+#[test]
+fn about_page_links_point_to_official_site_and_project_home() {
+    assert_eq!(WEBSITE_URL, "https://fullfold.xyz");
+    assert_eq!(PROJECT_URL, "https://github.com/Lzjin426/fullfold");
 }
 
 #[test]
@@ -292,7 +342,7 @@ fn failure_models_expose_plain_reason_retry_and_raw_details() {
     let failed = State::Failed(raw.to_string());
     let badge = badge_model(&failed).unwrap();
     assert_eq!(badge.visual, BadgeVisual::Failed);
-    assert!(badge.tooltip.contains("无法连接更新服务器"), "{}", badge.tooltip);
+    assert_eq!(badge.tooltip, "更新失败 · 点击查看原因与重试");
     assert_eq!(badge.action, BadgeAction::ShowFailure);
 
     let view = failure_view(&failed, false).unwrap();

@@ -166,7 +166,6 @@ impl Render for AppView {
         };
         let inspector = self.render_inspector(window, cx);
         let notice_layers = self.render_notice_layers(cx);
-        let update_cards = self.render_update_cards(cx);
         let annotation_margin = if is_clips {
             self.render_annotation_margin(window, cx)
         } else {
@@ -435,7 +434,6 @@ impl Render for AppView {
             .children(welcome)
             .children(search_panel)
             .children(notice_layers)
-            .children(update_cards)
             .children(video_orb)
             .children(video_lightbox)
             .children(video_close_guard)

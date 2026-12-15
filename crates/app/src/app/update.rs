@@ -136,8 +136,6 @@ impl AppView {
                             // 新版本或安装包已失效：旧记录作废；发现新版本绝不自动后台下载，
                             // 仅显式「重试」才立刻续下。
                             update_install::clear_install_state();
-                            this.updates.install_prompt_open = false;
-                            this.updates.failure_card_open = false;
                             this.updates.failure_detail_open = false;
                             this.updates.status = update::State::Available(offer);
                             if update::auto_download_on_offer(force_download) {
@@ -148,8 +146,6 @@ impl AppView {
                     Ok(None) => {
                         // 已是最新（含手动装过更新版本）：旧记录不再有效。
                         update_install::clear_install_state();
-                        this.updates.install_prompt_open = false;
-                        this.updates.failure_card_open = false;
                         this.updates.failure_detail_open = false;
                         this.updates.status = update::State::Current;
                     }
@@ -174,8 +170,7 @@ impl AppView {
     #[cfg(target_family = "wasm")]
     pub fn retry_update_install(&mut self, _cx: &mut Context<Self>) {}
 
-    /// 设置页 / 失败轻卡「重试」：优先复用已下载并校验过的安装包，
-    /// 但必须重新进入安装确认轻卡（绝不无确认直接 begin_auto_install）；
+    /// 设置页「重试安装」：优先复用已下载并校验过的安装包并回到就绪态；
     /// 安装包已被清理时强制重新检查下载。
     #[cfg(not(target_family = "wasm"))]
     pub fn retry_update_install(&mut self, cx: &mut Context<Self>) {
@@ -187,7 +182,7 @@ impl AppView {
         }) else {
             return;
         };
-        self.updates.close_failure_card();
+        self.updates.close_failure_details();
         if path.is_file() {
             let plan = update_install::plan_for_current_exe(&path);
             let can_auto = update_install::plan_is_auto_install(&plan);
@@ -210,7 +205,7 @@ impl AppView {
         match &self.updates.status {
             update::State::InstallFailed { .. } => self.retry_update_install(cx),
             update::State::Failed(_) => {
-                self.updates.close_failure_card();
+                self.updates.close_failure_details();
                 self.check_updates(true, true, cx);
             }
             _ => {}
@@ -340,8 +335,8 @@ impl AppView {
         }
     }
 
-    /// 校验通过：能自动安装的进入「已就绪待确认安装」，便携/非安装版退回手动打开安装包；
-    /// 无论哪种形态都立刻弹出安装确认轻卡，绝不自动强退。
+    /// 校验通过：能自动安装的进入「已就绪待重启」，便携/非安装版退回手动打开安装包；
+    /// 只更新 20px 圆徽与关于页状态，绝不弹出右下角卡片或自动强退。
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn mark_update_ready(&mut self, version: String, path: PathBuf, cx: &mut Context<Self>) {
         let plan = update_install::plan_for_current_exe(&path);
@@ -370,66 +365,33 @@ impl AppView {
             return;
         };
         self.notices.remove_card("update-ready");
-        self.updates.install_prompt_open = false;
-        self.updates.failure_card_open = false;
         self.begin_auto_install(version, path, cx);
     }
 
-    /// 网页演示没有安装包与更新助手：按钮保持可见但不做任何事。
-    #[cfg(target_family = "wasm")]
-    pub fn defer_update_to_quit(&mut self, cx: &mut Context<Self>) {
-        let _ = cx;
-    }
-
-    /// 用户点「下次退出时更新」：记住这次选择，退出时（Windows）自动完成安装，
-    /// 下次启动也会保留「已就绪」提醒；绝不打断当前使用。
-    #[cfg(not(target_family = "wasm"))]
-    pub fn defer_update_to_quit(&mut self, cx: &mut Context<Self>) {
-        // macOS / Linux 不支持退出后替换：入口隐藏，方法本身也不产生误导文案。
-        if !crate::platform::caps().supports_update_on_quit {
-            return;
-        }
-        let Some((version, path)) = (match &self.updates.status {
-            update::State::Staged { version, path } => Some((version.clone(), path.clone())),
-            _ => None,
-        }) else {
-            return;
+    /// 圆徽就绪态（便携 / 非安装版）：点击直接打开已校验安装包。
+    pub fn open_ready_installer(&mut self, cx: &mut Context<Self>) {
+        let path = match &self.updates.status {
+            update::State::Ready { path, .. } => path.clone(),
+            _ => return,
         };
-        update_install::record_ready_install(&version, &path);
-        self.updates.install_on_quit = Some((version.clone(), path));
-        self.updates.install_prompt_open = false;
-        self.notices.remove_card("update-ready");
-        self.show_notice(crate::i18n::tf("好的，v{version} 会尽量在你下次退出 Fullfold 时完成更新", &[("version", format!("{}", version))]));
+        if !update::open_installer(&path) {
+            self.show_notice(
+                crate::i18n::t("无法打开更新包，请打开安装包位置手动完成更新").to_string(),
+            );
+        }
         cx.notify();
     }
 
-    /// 退出应用时的更新兜底：只有用户明确选过「下次退出时更新」才执行。
-    /// Windows 由独立的更新助手进程接管（旧进程退出后才替换文件）；
-    /// macOS 不在这里换包（进程退出会中断替换），保留提醒到下次启动。
-    pub fn run_deferred_update_on_quit(&mut self) {
-        let Some((version, path)) = self.updates.install_on_quit.take() else {
-            return;
-        };
-        #[cfg(target_os = "windows")]
-        {
-            if matches!(
-                update_install::plan_auto_install(
-                    &path,
-                    &std::env::current_exe().unwrap_or_default()
-                ),
-                update_install::AutoInstallPlan::WindowsInstaller
-            ) {
-                let _ = update_install::start_windows_install(&version, &path);
-            }
+    /// 点击红色失败圆徽：直接跳到设置-关于页并展开失败原因与技术详情。
+    pub fn open_update_failure_in_settings(&mut self, cx: &mut Context<Self>) {
+        if self.updates.open_failure_details() {
+            self.open_settings(crate::ui::settings_modal::SettingsTab::About, cx);
         }
-        #[cfg(not(target_os = "windows"))]
-        {
-            let _ = (version, path);
-        }
+        cx.notify();
     }
 
     /// 校验通过后自动安装：Windows 交给更新助手，macOS 在后台换包；便携 / 非安装版
-    /// 退回「打开安装包」的手动兜底（设置页、圆徽与失败轻卡都可点）。
+    /// 退回「打开安装包」的手动兜底（设置页与圆徽都可点）。
     #[cfg(target_family = "wasm")]
     pub(crate) fn begin_auto_install(&mut self, version: String, path: PathBuf, cx: &mut Context<Self>) {
         let _ = (version, path, cx);
@@ -444,8 +406,6 @@ impl AppView {
                     Ok(()) => {
                         // 安装已开始：旧失败 / 待手动记录作废，结果由待办标记回传。
                         update_install::clear_install_state();
-                        self.updates.install_prompt_open = false;
-                        self.updates.failure_card_open = false;
                         self.updates.spin_epoch = web_time::Instant::now();
                         self.updates.status = update::State::Installing {
                             version: version.clone(),
@@ -472,8 +432,6 @@ impl AppView {
                         let app_bundle = plan.app_bundle.clone();
                         let ui_version = version.clone();
                         let ui_path = path.clone();
-                        self.updates.install_prompt_open = false;
-                        self.updates.failure_card_open = false;
                         self.updates.spin_epoch = web_time::Instant::now();
                         self.updates.status = update::State::Installing {
                             version: version.clone(),

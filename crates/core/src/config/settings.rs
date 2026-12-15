@@ -75,6 +75,9 @@ pub struct QuietRepoSettings {
     /// 外部仓库类型；缺失时按 Quiet 兼容旧配置。
     #[serde(default)]
     pub kind: ExternalRepoKind,
+    /// 上次扫描得到的图片数量缓存（侧栏启动即显，后台静默核对后更新）；旧配置缺省为 `None`。
+    #[serde(default)]
+    pub cached_item_count: Option<usize>,
 }
 
 /// Fullfold 应用全局持久化设置（桌面端与 CLI 共用）。
@@ -352,6 +355,7 @@ mod io_impl {
         path: Option<String>,
         color: Option<String>,
         kind: Option<String>,
+        cached_item_count: Option<usize>,
     }
 
     #[derive(Deserialize)]
@@ -476,6 +480,7 @@ mod io_impl {
                 path,
                 color: None,
                 kind: ExternalRepoKind::Quiet,
+                cached_item_count: None,
             });
         }
     }
@@ -530,6 +535,10 @@ mod io_impl {
                         kind: ExternalRepoKind::from_wire(
                             item.get("kind").and_then(Value::as_str).unwrap_or(""),
                         ),
+                        cached_item_count: item
+                            .get("cached_item_count")
+                            .and_then(Value::as_u64)
+                            .and_then(|n| usize::try_from(n).ok()),
                     });
                 }
             }
@@ -577,6 +586,7 @@ mod io_impl {
                         path,
                         color: r.color,
                         kind: ExternalRepoKind::from_wire(r.kind.as_deref().unwrap_or("")),
+                        cached_item_count: r.cached_item_count,
                     })
                 })
                 .collect();
@@ -884,4 +894,33 @@ mod tests {
         assert!(lenient.video_muted);
         assert_eq!(lenient.video_playback_rate_x100, 125);
     }
+    #[test]
+    fn quiet_repo_cached_item_count_is_optional_and_round_trips() {
+        // 旧配置没有 cached_item_count：必须兼容读出 None，不丢挂载记录。
+        let old = parse_settings_json(r#"{"quiet_repos":[{"name":"Quiet","path":"/tmp/quiet"}]}"#);
+        assert_eq!(old.quiet_repos[0].cached_item_count, None);
+
+        // 新配置写入数量后往返不丢；宽容解析路径同样保留。
+        let mut s = AppSettings::default();
+        s.quiet_repos = vec![QuietRepoSettings {
+            name: "Pics".into(),
+            path: "/tmp/pics".into(),
+            color: None,
+            kind: ExternalRepoKind::Folder,
+            cached_item_count: Some(42),
+        }];
+        let raw = serde_json::to_string(&s).unwrap();
+        assert!(raw.contains("\"cached_item_count\":42"));
+        assert_eq!(parse_settings_json(&raw).quiet_repos[0].cached_item_count, Some(42));
+
+        let lenient = parse_settings_json(
+            r##"{"cli_enabled":"bad","quiet_repos":[{"name":"Pics","path":"/tmp/pics","cached_item_count":7}]}"##,
+        );
+        assert_eq!(lenient.quiet_repos[0].cached_item_count, Some(7));
+        let bad = parse_settings_json(
+            r#"{"quiet_repos":[{"name":"Pics","path":"/tmp/pics","cached_item_count":"many"}]}"#,
+        );
+        assert_eq!(bad.quiet_repos[0].cached_item_count, None);
+    }
+
 }

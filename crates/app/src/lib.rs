@@ -358,6 +358,7 @@ impl AppView {
                 Msg::QuietLibraries(..) |
                 Msg::ObsidianVaults(..) |
                 Msg::QuietGalleryScanned { .. } |
+                Msg::ExternalRepoCountScanned { .. } |
                 Msg::QuietGalleryProgress { .. } |
                 Msg::QuietGalleryCanceled { .. } |
                 Msg::QuietThumb { .. } |

@@ -212,6 +212,7 @@ impl AppView {
         let repo = self.quiet.repos.remove(ix);
         self.persist_quiet_repos();
         self.quiet.repo_counts.remove(id);
+        self.quiet.count_scans_inflight.remove(id);
         // 同步丢弃该仓库的常驻内存快照，避免之后误命中已移除仓库。
         self.quiet.forget_repo(id);
         if self.quiet.loaded_repo.as_deref() == Some(id) {

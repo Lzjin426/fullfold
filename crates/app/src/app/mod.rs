@@ -1,4 +1,6 @@
 mod animation;
+mod cold_cache;
+mod external_counts;
 mod image_preview;
 mod item_actions;
 mod keyboard;

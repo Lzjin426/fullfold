@@ -287,18 +287,10 @@ impl AppView {
         .detach();
     }
 
-    /// Quiet 仓库列表 → 设置持久化（名称 + 路径；只存引用，不存扫描结果）。
+    /// 外部仓库列表 → 设置持久化（名称/路径/类型 + 最近一次图片数缓存）。
     pub(crate) fn persist_quiet_repos(&mut self) {
-        self.settings.quiet_repos = self
-            .quiet.repos
-            .iter()
-            .map(|repo| settings::QuietRepoSettings {
-                name: repo.name.clone(),
-                path: repo.path.clone(),
-                color: repo.color.clone(),
-                kind: repo.kind,
-            })
-            .collect();
+        self.settings.quiet_repos =
+            state::quiet::repos_to_settings(&self.quiet.repos, &self.quiet.repo_counts);
         self.save_preferences();
     }
 

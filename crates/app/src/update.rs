@@ -8,8 +8,8 @@
 //! 2. 语义化版本比较，只有严格更新才提示；
 //! 3. 用户点击后把安装包下载到临时缓存目录（可取消，20px 圆徽显示进度环），按 `SHA256SUMS.txt`
 //!    核对 SHA-256；校验失败会删除损坏文件并报告原因；
-//! 4. 校验通过后弹出安装确认轻卡，用户确认才交给 `update_install` 静默安装并重启；安装失败时保留安装包，
-//!    UI 提供「打开安装包位置」兜底。
+//! 4. 校验通过后 20px 圆徽变为绿色开口重启弧：点一下立即静默安装并重启（便携版点一下打开安装包）；
+//!    失败时圆徽变红，点击跳转设置-关于页查看人话原因、重试与官网退路。
 //!
 //! 自动检查由调用方负责节流（[`auto_check_due`]，10 分钟防抖）与静默降级；性能基准
 //! （`FULLFOLD_PERF`）模式下调用方不应发起联网检查。开发版（Fullfold Dev）不参与更新。
@@ -121,7 +121,7 @@ pub enum State {
     },
     /// 安装完成，即将退出并由安装器 / 启动脚本拉起新版。
     Restarting { version: String },
-    /// 自动安装失败：保留安装包路径，圆徽、失败轻卡与设置页给出人话原因与兜底。
+    /// 自动安装失败：保留安装包路径，圆徽与设置-关于页给出人话原因与兜底。
     InstallFailed {
         version: String,
         path: PathBuf,
@@ -308,6 +308,9 @@ pub fn reveal_installer(path: &Path) {
 /// 官网下载页（失败时「前往官网下载」退路）。
 pub const WEBSITE_URL: &str = "https://fullfold.xyz";
 
+/// 项目主页（设置-关于页「相关链接」）。
+pub const PROJECT_URL: &str = "https://github.com/Lzjin426/fullfold";
+
 /// 打开官网下载页。
 #[cfg(not(target_family = "wasm"))]
 pub fn open_website() {
@@ -316,6 +319,15 @@ pub fn open_website() {
 
 #[cfg(target_family = "wasm")]
 pub fn open_website() {}
+
+/// 打开项目主页。
+#[cfg(not(target_family = "wasm"))]
+pub fn open_project() {
+    let _ = crate::platform::shell::open_url(PROJECT_URL);
+}
+
+#[cfg(target_family = "wasm")]
+pub fn open_project() {}
 
 /// 用系统默认程序打开已下载的安装包（手动安装 / 启动失败兜底）。
 #[cfg(not(target_family = "wasm"))]
@@ -427,7 +439,7 @@ mod tests {
         };
         let available = badge_model(&State::Available(offer.clone())).unwrap();
         assert_eq!(available.action, BadgeAction::Download);
-        assert!(available.tooltip.contains("发现新版本 v0.4.0"), "{}", available.tooltip);
+        assert_eq!(available.tooltip, "发现 v0.4.0 · 点击下载");
         // 下载中：绿色进度环 + 点击取消。
         let downloading = State::Downloading {
             offer,

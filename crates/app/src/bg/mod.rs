@@ -28,6 +28,8 @@ pub use protocol::*;
 mod library_ops;
 mod desktop_ops;
 #[cfg(not(target_family = "wasm"))]
+mod external_count;
+#[cfg(not(target_family = "wasm"))]
 mod obsidian_export;
 #[cfg(not(target_family = "wasm"))]
 mod video_ops;
@@ -58,6 +60,7 @@ pub(crate) fn web_silent_job(job: &Job) -> bool {
             | Job::QuietSyncScan { .. }
             | Job::QuietSyncDoc { .. }
             | Job::QuietGalleryScan { .. }
+            | Job::ExternalRepoCountScan { .. }
             | Job::QuietThumb { .. }
             | Job::QuietApplyRemote { .. }
             | Job::QuietPushNotes { .. }
@@ -201,6 +204,8 @@ impl Worker {
             job @ Job::ObsidianLoadVaults => self.run_desktop_ops(job),
             #[cfg(not(target_family = "wasm"))]
             job @ Job::QuietGalleryScan { .. } => self.run_desktop_ops(job),
+            #[cfg(not(target_family = "wasm"))]
+            job @ Job::ExternalRepoCountScan { .. } => self.run_desktop_ops(job),
             #[cfg(not(target_family = "wasm"))]
             job @ Job::QuietThumb { .. } => self.run_desktop_ops(job),
             #[cfg(not(target_family = "wasm"))]

@@ -32,6 +32,5 @@ pub mod sidebar;
 pub mod toolbar;
 mod tooltip;
 pub mod update_badge;
-pub mod update_cards;
 pub mod video;
 pub mod widgets;

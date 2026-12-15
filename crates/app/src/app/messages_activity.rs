@@ -37,6 +37,9 @@ impl AppView {
             Msg::QuietGalleryScanned { repo_id, result } => {
                 self.apply_quiet_gallery_scan(repo_id, result, window, cx);
             }
+            Msg::ExternalRepoCountScanned { repo_id, result } => {
+                self.apply_external_repo_count_scan(repo_id, result, cx);
+            }
             Msg::QuietGalleryProgress { repo_id, progress } => {
                 if self.quiet.pending
                     && self.quiet.loaded_repo.as_deref() == Some(repo_id.as_str())

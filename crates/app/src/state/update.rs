@@ -2,7 +2,6 @@
 
 use crate::update;
 use gpui_kit::ScrollHandle;
-use std::path::PathBuf;
 use web_time::Instant;
 
 pub(crate) struct UpdateState {
@@ -11,13 +10,7 @@ pub(crate) struct UpdateState {
     pub cancel: Option<update::CancelFlag>,
     /// 下载代际：取消后立刻重下时，旧线程的迟到事件/结果直接丢弃。
     pub download_gen: u64,
-    /// 用户选了「下次退出时更新」：退出时尝试完成安装（Windows 独立助手进程）。
-    pub install_on_quit: Option<(String, PathBuf)>,
-    /// 下载校验通过后的安装确认轻卡是否可见。
-    pub install_prompt_open: bool,
-    /// 失败原因轻卡是否可见（失败当下自动弹出；点红圆徽可再次打开）。
-    pub failure_card_open: bool,
-    /// 失败轻卡 / 设置页是否展开原始技术细节。
+    /// 设置-关于页是否展开失败原始技术细节（点红圆徽会跳到关于页并展开）。
     pub failure_detail_open: bool,
     /// 安装中旋转弧的相位基准。
     pub spin_epoch: Instant,
@@ -33,9 +26,6 @@ impl UpdateState {
             status,
             cancel: None,
             download_gen: 0,
-            install_on_quit: None,
-            install_prompt_open: false,
-            failure_card_open: false,
             failure_detail_open: false,
             spin_epoch: Instant::now(),
             whats_new_open: false,
@@ -49,86 +39,55 @@ impl UpdateState {
         state
     }
 
-    /// devtools 截图：按 `FULLFOLD_UPDATE_SCENE` 同步浮卡显隐，
-    /// 让实拍能分别覆盖安装确认轻卡、失败轻卡与展开的原始细节。
+    /// devtools 截图：按 `FULLFOLD_UPDATE_SCENE` 展开失败技术详情。
     #[cfg(feature = "devtools")]
     fn apply_demo_scene_flags(&mut self) {
         let Ok(scene) = std::env::var("FULLFOLD_UPDATE_SCENE") else {
             return;
         };
-        match scene.trim().to_ascii_lowercase().as_str() {
-            "ask" | "install-ask" | "staged-ask" => self.install_prompt_open = true,
-            "failed" | "install-failed" => self.failure_card_open = true,
-            "failed-details" | "install-failed-details" => {
-                self.failure_card_open = true;
-                self.failure_detail_open = true;
-            }
-            _ => {}
+        if matches!(
+            scene.trim().to_ascii_lowercase().as_str(),
+            "failed-details" | "install-failed-details"
+        ) {
+            self.failure_detail_open = true;
         }
     }
 
-    /// 开始下载：清掉上一轮的安装询问 / 失败浮卡与详情展开状态。
+    /// 开始下载：清掉上一轮的失败详情展开状态。
     pub fn start_download(&mut self, status: update::State) {
         self.status = status;
-        self.install_prompt_open = false;
-        self.failure_card_open = false;
         self.failure_detail_open = false;
     }
 
-    /// 下载并校验通过：进入已下载状态，立刻弹出安装确认轻卡（绝不自动安装）。
+    /// 下载并校验通过：进入绿色开口重启弧就绪态（不再弹出任何右下角卡片）。
     pub fn on_download_verified(&mut self, status: update::State) {
         self.status = status;
         self.cancel = None;
-        self.install_prompt_open = true;
-        self.failure_card_open = false;
         self.failure_detail_open = false;
         self.spin_epoch = Instant::now();
     }
 
-    /// 更新失败：保留失败状态并轻弹一次失败原因轻卡。
+    /// 更新失败：只保留红圆徽与状态，由用户点红圆徽跳关于页查看原因与退路。
     pub fn on_failure(&mut self, status: update::State) {
         self.status = status;
         self.cancel = None;
-        self.install_prompt_open = false;
-        self.failure_card_open = true;
         self.failure_detail_open = false;
     }
 
-    /// 用户点「稍后再说」：只收起询问卡，保留已校验好的安装包与当前状态。
-    pub fn dismiss_install_prompt(&mut self) {
-        self.install_prompt_open = false;
-    }
-
-    /// 点击绿圆徽 / 设置页「安装并重启」：重新弹出确认询问，不直接安装。
-    pub fn open_install_prompt(&mut self) -> bool {
-        if matches!(
-            self.status,
-            update::State::Staged { .. } | update::State::Ready { .. }
-        ) {
-            self.install_prompt_open = true;
-            self.failure_card_open = false;
-            true
-        } else {
-            false
-        }
-    }
-
-    /// 点击红圆徽：随时重新打开失败原因轻卡。
-    pub fn open_failure_card(&mut self) -> bool {
+    /// 点击红圆徽：跳到设置-关于页并展开失败原因与技术详情。
+    pub fn open_failure_details(&mut self) -> bool {
         if matches!(
             self.status,
             update::State::Failed(_) | update::State::InstallFailed { .. }
         ) {
-            self.failure_card_open = true;
-            self.install_prompt_open = false;
+            self.failure_detail_open = true;
             true
         } else {
             false
         }
     }
 
-    pub fn close_failure_card(&mut self) {
-        self.failure_card_open = false;
+    pub fn close_failure_details(&mut self) {
         self.failure_detail_open = false;
     }
 
