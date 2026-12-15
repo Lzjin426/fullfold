@@ -117,6 +117,47 @@ fn corner_bars_hug_outer_edges_without_covering_image() {
 }
 
 #[::core::prelude::v1::test]
+fn corner_hit_boxes_never_overlap_image_or_exceed_stage() {
+    let (img_w, img_h) = (700.0f32, 400.0f32);
+    for corner in ImageCorner::ALL {
+        let (x0, y0, x1, y1) = corner_hit_box(corner, img_w, img_h);
+        // 命中盒尺寸固定，内沿精确贴合图片外缘：0px 压住图片画面。
+        assert_eq!(x1 - x0, CORNER_HANDLE_SIZE);
+        assert_eq!(y1 - y0, CORNER_HANDLE_SIZE);
+        if corner.is_left() {
+            assert_eq!(x1, 0.0);
+        } else {
+            assert_eq!(x0, img_w);
+        }
+        if corner.is_top() {
+            assert_eq!(y1, 0.0);
+        } else {
+            assert_eq!(y0, img_h);
+        }
+        // 命中盒与图片矩形交集为零，且外缘不超过舞台留白。
+        assert!(x1 <= 0.0 || x0 >= img_w, "{corner:?} hit box overlaps image x");
+        assert!(y1 <= 0.0 || y0 >= img_h, "{corner:?} hit box overlaps image y");
+        let out_x = if corner.is_left() { -x0 } else { x1 - img_w };
+        let out_y = if corner.is_top() { -y0 } else { y1 - img_h };
+        assert!(out_x > 0.0 && out_x <= CORNER_STAGE_PAD, "{corner:?} outer x {out_x}");
+        assert!(out_y > 0.0 && out_y <= CORNER_STAGE_PAD, "{corner:?} outer y {out_y}");
+        // 可见 L 折角完整落在命中盒内，且不侵入图片内部。
+        let bars = corner_bars(corner);
+        for (bx, by, bw, bh) in bars {
+            assert!(bx >= 0.0 && by >= 0.0 && bx + bw <= CORNER_HANDLE_SIZE);
+            assert!(by + bh <= CORNER_HANDLE_SIZE);
+            let ax0 = x0 + bx;
+            let ay0 = y0 + by;
+            let ax1 = ax0 + bw;
+            let ay1 = ay0 + bh;
+            let overlap_x = (ax1.min(img_w) - ax0.max(0.0)).max(0.0);
+            let overlap_y = (ay1.min(img_h) - ay0.max(0.0)).max(0.0);
+            assert_eq!(overlap_x * overlap_y, 0.0, "{corner:?} bar overlaps image interior");
+        }
+    }
+}
+
+#[::core::prelude::v1::test]
 fn corner_handle_color_is_soft_and_brightens_when_active() {
     let light = corner_handle_color(false, false);
     let dark = corner_handle_color(true, false);
