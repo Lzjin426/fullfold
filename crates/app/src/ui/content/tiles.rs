@@ -61,6 +61,9 @@ impl AppView {
             inner_border_radius(crate::palette::RADIUS_CARD, 1.0)
         };
         let is_article = item.kind == ItemKind::Article;
+        let is_video = item.kind == ItemKind::Video;
+        let video_duration = fullfold_core::quiet_gallery::format_duration_ms(item.duration_ms)
+            .unwrap_or_else(|| crate::i18n::t("视频").to_string());
         let badge_visible =
             tile_size_badge_visible(self.collection.hovered_gallery_item == Some(ix), is_article);
         let article_meta = if is_article {
@@ -153,6 +156,50 @@ impl AppView {
                         .rounded(px(media_radius))
                         .object_fit(ObjectFit::Cover)
                 }))
+                .when(is_video, |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .left(px(7.))
+                            .bottom(px(7.))
+                            .h(px(20.))
+                            .px(px(6.))
+                            .rounded(px(6.))
+                            .bg(hsla(0., 0., 0., 0.68))
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .child(icon_el(IconName::Play, 10., hsla(0., 0., 1., 0.96)))
+                            .child(
+                                div()
+                                    .text_size(px(metrics::TEXT_BADGE))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(hsla(0., 0., 1., 0.96))
+                                    .child(video_duration.clone()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                div()
+                                    .w(px(40.))
+                                    .h(px(40.))
+                                    .rounded(px(20.))
+                                    .bg(hsla(0., 0., 0., 0.46))
+                                    .border_1()
+                                    .border_color(hsla(0., 0., 1., 0.36))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(icon_el(IconName::Play, 18., hsla(0., 0., 1., 0.96))),
+                            ),
+                    )
+                })
         };
         let inner = base_inner
             .when(selected, |d| {
@@ -320,11 +367,15 @@ impl AppView {
         let drag_bg = thumb_color;
         let drag_border = p.card_border;
         let drag_badge = p.badge;
+        let is_video = item.kind == ItemKind::Video;
         let dims_label = if item.kind == ItemKind::Article {
             match self.article_meta_for(&id) {
                 Some(meta) if meta.reading_min > 0 => crate::i18n::tf("文章 · {} 分钟", &[("0", format!("{}", meta.reading_min))]),
                 _ => crate::i18n::t("文章").to_string(),
             }
+        } else if is_video {
+            fullfold_core::quiet_gallery::format_duration_ms(item.duration_ms)
+                .unwrap_or_else(|| crate::i18n::t("视频").to_string())
         } else {
             format!("{} × {}", item.width, item.height)
         };
@@ -349,6 +400,7 @@ impl AppView {
             .cursor_pointer()
             .child(
                 div()
+                    .relative()
                     .w(px(34.))
                     .h(px(34.))
                     .rounded(px(6.))
@@ -361,7 +413,23 @@ impl AppView {
                             .size_full()
                             .rounded(px(inner_border_radius(6.0, 1.0)))
                             .object_fit(ObjectFit::Cover)
-                    })),
+                    }))
+                    .when(is_video, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .right(px(2.))
+                                .bottom(px(2.))
+                                .w(px(15.))
+                                .h(px(15.))
+                                .rounded(px(4.))
+                                .bg(hsla(0., 0., 0., 0.68))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(icon_el(IconName::Play, 9., hsla(0., 0., 1., 0.96))),
+                        )
+                    }),
             )
             .child(
                 div()

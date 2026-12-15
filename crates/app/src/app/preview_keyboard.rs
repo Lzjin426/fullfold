@@ -265,17 +265,8 @@ impl AppView {
                         self.collection.space_hold_opened_at.is_some(),
                     )
                 {
-                    // 视频没有图片灯箱：Space 直接进阅读栏/播放器。
-                    if self
-                        .collection
-                        .items
-                        .get(ix)
-                        .is_some_and(|item| item.kind == crate::api::ItemKind::Video)
-                    {
-                        self.open_any(ix, window, cx);
-                    } else {
-                        self.open_quicklook_from_gallery(ix, window, cx);
-                    }
+                    // 图片与本地视频都可空格快看（视频由预览层独立播放器直接开播）。
+                    self.open_quicklook_from_gallery(ix, window, cx);
                     cx.notify();
                 }
             }

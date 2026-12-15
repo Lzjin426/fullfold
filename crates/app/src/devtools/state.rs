@@ -12,6 +12,7 @@ fn context_menu_name(menu: &ContextMenu) -> &'static str {
         ContextMenuKind::QuietRepo { .. } => "quiet-repo",
         ContextMenuKind::QuietImage { .. } => "quiet-image",
         ContextMenuKind::QuietBatch { .. } => "quiet-batch",
+        ContextMenuKind::AppleImage { .. } => "apple-image",
         ContextMenuKind::InlineVideo { .. } => "inline-video",
         ContextMenuKind::ReaderImageWidth { .. } => "reader-image-width",
     }
@@ -50,7 +51,7 @@ fn quiet_gallery_json(app: &crate::AppView) -> serde_json::Value {
             "error": message,
         }),
         QuietGalleryPhase::Ready(gallery) => serde_json::json!({
-            "phase": "ready",
+            "phase": serde_json::json!("ready"),
             "total": gallery.total_images,
             "root": app.quiet.root.as_ref().map(|r| r.display().to_string()),
             "scan_ms": app.quiet.scan_ms,
@@ -107,6 +108,37 @@ fn quiet_gallery_json(app: &crate::AppView) -> serde_json::Value {
         obj.insert(
             "obsidian_picker_open".into(),
             serde_json::json!(app.quiet.obsidian_picker.is_some()),
+        );
+        let permission = match app.quiet.apple.permission {
+            fullfold_core::apple_photos::PhotoPermission::NotDetermined => "not_determined",
+            fullfold_core::apple_photos::PhotoPermission::Restricted => "restricted",
+            fullfold_core::apple_photos::PhotoPermission::Denied => "denied",
+            fullfold_core::apple_photos::PhotoPermission::Authorized => "authorized",
+            fullfold_core::apple_photos::PhotoPermission::Limited => "limited",
+        };
+        obj.insert(
+            "apple".into(),
+            serde_json::json!({
+                "permission": permission,
+                "checked": app.quiet.apple.permission_checked,
+                "auth_pending": app.quiet.apple.auth_pending,
+                "view": app.quiet.apple.view.as_str(),
+                "active": app.quiet.apple.active,
+                "counts": app.quiet.apple_view_counts(),
+                "previews": app.quiet.apple.previews.iter().map(|(k, v)| (k.clone(), match v {
+                    crate::state::quiet::ApplePreviewPhase::Idle => serde_json::json!("idle"),
+                    crate::state::quiet::ApplePreviewPhase::Loading => serde_json::json!("loading"),
+                    crate::state::quiet::ApplePreviewPhase::Ready(_) => serde_json::json!("ready"),
+                    crate::state::quiet::ApplePreviewPhase::CloudOnly => serde_json::json!("cloud_only"),
+                    crate::state::quiet::ApplePreviewPhase::Failed(_) => serde_json::json!("failed"),
+                })).collect::<serde_json::Map<String, serde_json::Value>>(),
+                "videos": app.quiet.apple.videos.iter().map(|(k, v)| (k.clone(), match v {
+                    crate::state::quiet::AppleVideoPhase::Preparing => serde_json::json!("preparing"),
+                    crate::state::quiet::AppleVideoPhase::Ready(_) => serde_json::json!("ready"),
+                    crate::state::quiet::AppleVideoPhase::CloudOnly => serde_json::json!("cloud_only"),
+                    crate::state::quiet::AppleVideoPhase::Failed(_) => serde_json::json!("failed"),
+                })).collect::<serde_json::Map<String, serde_json::Value>>(),
+            }),
         );
         obj.insert(
             "preview".into(),
@@ -288,6 +320,26 @@ pub(super) fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fal
                 "paint_gen": app.video.scroll_rect_probe.get().paint_gen,
             },
             "paint_gen": app.video.paint_gen,
+        },
+        "preview_video": {
+            "overlay_open": app.modal.overlay.is_some(),
+            "key": app.current_preview_video_key(),
+            "standalone": app.video.standalone.as_ref().map(|v| serde_json::json!({
+                "key": v.key,
+                "mount_id": v.mount_id,
+                "title": v.title,
+                "file": v.file.display().to_string(),
+                "width": v.width,
+                "height": v.height,
+                "autoplay": v.autoplay,
+                "resume_sec": v.resume_sec,
+            })),
+            "resume_sec": app.video.standalone_resume.iter().map(|(k, s)| (k.clone(), serde_json::json!(s))).collect::<serde_json::Map<String, serde_json::Value>>(),
+            "video_probe": {
+                "origin": [app.video.video_rect_probe.get().origin.0, app.video.video_rect_probe.get().origin.1],
+                "size": [app.video.video_rect_probe.get().size.0, app.video.video_rect_probe.get().size.1],
+                "paint_gen": app.video.video_rect_probe.get().paint_gen,
+            },
         },
         "scale_factor": app.dev_scale,
         "viewport": { "w": app.viewport_w, "h": app.viewport_h },

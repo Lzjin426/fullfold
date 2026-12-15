@@ -175,15 +175,36 @@ impl AppView {
             ));
             col = col.child(row(
                 crate::i18n::t("大小"),
-                value_style(crate::fake::fmt_size(image.size)).into_any_element(),
+                value_style(if image.size > 0 {
+                    crate::fake::fmt_size(image.size)
+                } else {
+                    "—".to_string()
+                })
+                .into_any_element(),
             ));
+            if image.is_video {
+                col = col.child(row(
+                    crate::i18n::t("时长"),
+                    value_style(
+                        fullfold_core::quiet_gallery::format_duration_ms(image.duration_ms)
+                            .unwrap_or_else(|| "—".to_string()),
+                    )
+                    .into_any_element(),
+                ));
+            }
             // Quiet 仓库按「图片 → 所属文档」展示；Obsidian / 本机文件夹没有文档语义，
             // 只说明来源类型，避免误导成「未归类文档」。
             let source_kind = self
                 .active_quiet_repo()
                 .map(|repo| repo.kind)
                 .unwrap_or(fullfold_core::config::settings::ExternalRepoKind::Quiet);
-            if source_kind == fullfold_core::config::settings::ExternalRepoKind::Quiet {
+            if source_kind == fullfold_core::config::settings::ExternalRepoKind::ApplePhotos {
+                col = col.child(row(
+                    crate::i18n::t("来源"),
+                    value_style(crate::i18n::t("Apple / iCloud 照片（只读）").to_string())
+                        .into_any_element(),
+                ));
+            } else if source_kind == fullfold_core::config::settings::ExternalRepoKind::Quiet {
                 let owner = self.quiet.owners.get(&image.rel).cloned();
                 let owner_value = match owner.as_deref() {
                     Some(doc) => {
@@ -274,6 +295,9 @@ impl AppView {
                     fullfold_core::config::settings::ExternalRepoKind::Obsidian => {
                         crate::i18n::t("Obsidian 仓库（默认素材/附件目录）")
                     }
+                    fullfold_core::config::settings::ExternalRepoKind::ApplePhotos => {
+                        crate::i18n::t("Apple / iCloud 照片（只读）")
+                    }
                     _ => crate::i18n::t("本机文件夹（只读）"),
                 };
                 col = col.child(row(
@@ -281,61 +305,96 @@ impl AppView {
                     value_style(source.to_string()).into_any_element(),
                 ));
             }
-            let abs = if root.as_os_str().is_empty() {
-                String::new()
-            } else {
-                image.abs_path(&root).display().to_string()
-            };
-            col = col.child(row(crate::i18n::t("本地路径"), value_style(abs).into_any_element()));
+            if source_kind != fullfold_core::config::settings::ExternalRepoKind::ApplePhotos {
+                let abs = if root.as_os_str().is_empty() {
+                    String::new()
+                } else {
+                    image.abs_path(&root).display().to_string()
+                };
+                col = col.child(row(crate::i18n::t("本地路径"), value_style(abs).into_any_element()));
+            }
         }
 
         // ---- 操作 ----
-        let actions = wrapped_action_rows(vec![
-            self.insp_action_btn("qi:import", IconName::Download, crate::i18n::t("导入到图库"), false)
-                .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                    this.set_hover_target("qi:import", if *h { 1. } else { 0. });
-                    cx.notify();
-                }))
-                .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
-                    if this.quiet.selection.len() > 1 {
-                        this.open_quiet_batch_menu(ev.position(), cx);
-                    } else if let Some(image) = this
-                        .quiet
-                        .flat
-                        .iter()
-                        .find(|image| this.quiet.selection.iter().any(|rel| rel == &image.rel))
-                        .cloned()
-                    {
+        let source_kind = self
+            .active_quiet_repo()
+            .map(|repo| repo.kind)
+            .unwrap_or(fullfold_core::config::settings::ExternalRepoKind::Quiet);
+        let actions = if source_kind == fullfold_core::config::settings::ExternalRepoKind::ApplePhotos {
+            wrapped_action_rows(vec![
+                self.insp_action_btn("qi:import", IconName::Download, crate::i18n::t("导入到图库"), false)
+                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                        this.set_hover_target("qi:import", if *h { 1. } else { 0. });
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
+                        if this.quiet.selection.len() > 1 {
+                            this.open_quiet_batch_menu(ev.position(), cx);
+                        } else if let Some(image) = this
+                            .quiet
+                            .flat
+                            .iter()
+                            .find(|image| this.quiet.selection.iter().any(|rel| rel == &image.rel))
+                            .cloned()
+                        {
+                            this.open_apple_import_menu(
+                                image.source_id,
+                                image.name,
+                                image.is_video,
+                                ev.position(),
+                                cx,
+                            );
+                        }
+                    })),
+            ])
+        } else {
+            wrapped_action_rows(vec![
+                self.insp_action_btn("qi:import", IconName::Download, crate::i18n::t("导入到图库"), false)
+                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                        this.set_hover_target("qi:import", if *h { 1. } else { 0. });
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
+                        if this.quiet.selection.len() > 1 {
+                            this.open_quiet_batch_menu(ev.position(), cx);
+                        } else if let Some(image) = this
+                            .quiet
+                            .flat
+                            .iter()
+                            .find(|image| this.quiet.selection.iter().any(|rel| rel == &image.rel))
+                            .cloned()
+                        {
+                            let Some(root) = this.quiet.root.clone() else {
+                                return;
+                            };
+                            let abs = image.abs_path(&root);
+                            this.open_quiet_import_menu(abs, image.name, ev.position(), cx);
+                        }
+                    })),
+                self.insp_action_btn("qi:reveal", IconName::FolderOpen, crate::i18n::t("在文件夹中显示"), false)
+                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                        this.set_hover_target("qi:reveal", if *h { 1. } else { 0. });
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         let Some(root) = this.quiet.root.clone() else {
                             return;
                         };
-                        let abs = image.abs_path(&root);
-                        this.open_quiet_import_menu(abs, image.name, ev.position(), cx);
-                    }
-                })),
-            self.insp_action_btn("qi:reveal", IconName::FolderOpen, crate::i18n::t("在文件夹中显示"), false)
-                .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                    this.set_hover_target("qi:reveal", if *h { 1. } else { 0. });
-                    cx.notify();
-                }))
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    let Some(root) = this.quiet.root.clone() else {
-                        return;
-                    };
-                    for image in this
-                        .quiet
-                        .flat
-                        .iter()
-                        .filter(|image| this.quiet.selection.iter().any(|rel| rel == &image.rel))
-                        .take(1)
-                    {
-                        this.bg.send(Job::RevealPath {
-                            path: image.abs_path(&root),
-                        });
-                    }
-                    cx.notify();
-                })),
-        ]);
+                        for image in this
+                            .quiet
+                            .flat
+                            .iter()
+                            .filter(|image| this.quiet.selection.iter().any(|rel| rel == &image.rel))
+                            .take(1)
+                        {
+                            this.bg.send(Job::RevealPath {
+                                path: image.abs_path(&root),
+                            });
+                        }
+                        cx.notify();
+                    })),
+            ])
+        };
         col = col.child(h_flex().gap(px(6.)).children(actions));
         outer.child(col)
     }

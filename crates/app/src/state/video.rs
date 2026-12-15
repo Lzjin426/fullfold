@@ -4,12 +4,43 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use std::path::PathBuf;
+
 use crate::platform::webview::{ScrollViewportProbe, VideoViewportProbe};
 use crate::{VideoDlUi, VideoEngineInstallUi, api::ItemId, bg};
 
 /// 条目内单条视频的唯一键：`(item_id, video_id)`。
 /// 列表卡/菜单未指定具体槽位时 `video_id` 为空串（代表条目的首条视频）。
 pub(crate) type VideoKey = (ItemId, String);
+
+/// 预览层（Gallery 视频 / 外部仓库文件夹视频 / Apple 照片视频）独立播放的视频。
+///
+/// 与阅读器原位视频互斥，共用同一个原生 WebView 单例；打开预览时按需激活，
+/// 关闭 / 切图 / 离开预览立即卸载。
+#[derive(Clone, Debug)]
+pub(crate) struct StandaloneVideo {
+    /// 稳定键：用于续播进度与去重（gallery:<id> / quiet:<rel> / apple:<local_id>）。
+    pub key: String,
+    /// 传给 WebView 的条目标识（URL 段，必须 URL 安全）。
+    pub mount_id: String,
+    /// 播放页内的 video_id（通常 v0）。
+    pub video_id: String,
+    pub title: String,
+    /// 视频文件绝对路径。
+    pub file: PathBuf,
+    /// 本地协议挂载根（文件必须位于该目录下）。
+    pub files_root: PathBuf,
+    /// 可选封面相对路径（给 video_page_for，如 `files/poster.jpg`）。
+    pub poster_cover: Option<String>,
+    /// 是否创建后自动播放。
+    pub autoplay: bool,
+    /// 激活时固化的续播秒数。
+    pub resume_sec: Option<f64>,
+    /// 激活当帧的 `paint_gen`。
+    pub activated_gen: u64,
+    pub width: u32,
+    pub height: u32,
+}
 
 pub(crate) struct VideoState {
     pub downloads: HashMap<VideoKey, VideoDlUi>,
@@ -61,6 +92,10 @@ pub(crate) struct VideoState {
     pub probed_dims: HashMap<VideoKey, (u32, u32)>,
     /// 跨页点「直达播放」等待正文加载完成后自动激活的目标 `(item_id, video_id, autoplay)`。
     pub pending_jump_play: Option<(ItemId, String, bool)>,
+    /// 预览层独立播放的活跃视频（与阅读器原位视频互斥）。
+    pub standalone: Option<StandaloneVideo>,
+    /// 预览层视频的内存续播进度（秒），按 `StandaloneVideo::key` 索引。
+    pub standalone_resume: HashMap<String, f64>,
 }
 
 impl Default for VideoState {
@@ -93,6 +128,8 @@ impl Default for VideoState {
             lightbox: None,
             probed_dims: HashMap::new(),
             pending_jump_play: None,
+            standalone: None,
+            standalone_resume: HashMap::new(),
         }
     }
 }
@@ -114,6 +151,28 @@ impl VideoState {
         self.lightbox = None;
         self.probed_dims.clear();
         self.pending_jump_play = None;
+        self.standalone = None;
+        self.standalone_resume.clear();
+    }
+
+    /// 激活预览层独立视频（自动卸载阅读器原位视频，确保单声）。
+    pub(crate) fn activate_standalone(&mut self, mut video: StandaloneVideo) {
+        self.deactivate_video();
+        self.lightbox = None;
+        video.activated_gen = self.paint_gen;
+        video.resume_sec = self
+            .standalone_resume
+            .get(&video.key)
+            .copied()
+            .filter(|sec| *sec > 0.05);
+        self.standalone = Some(video);
+        self.video_rect_probe.set(VideoViewportProbe::default());
+    }
+
+    /// 卸载预览层独立视频（保留 `standalone_resume` 供再次打开续播）。
+    pub(crate) fn deactivate_standalone(&mut self) {
+        self.standalone = None;
+        self.video_rect_probe.set(VideoViewportProbe::default());
     }
 
     /// 进入「中断并退出」清理态：取消全部在飞下载并返回涉及的条目 ID；重入返回 `None`。

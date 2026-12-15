@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use fullfold_core::apple_photos::{ApplePhotosView, PhotoPermission};
 use fullfold_core::quiet_gallery::{QuietGallery, QuietImage};
 
 use crate::ui::quiet_gallery_view::{
@@ -76,6 +77,66 @@ pub(crate) enum QuietEntry {
     Skeleton,
 }
 
+/// Apple / iCloud 照片高清预览拉取状态（按相册资产 localIdentifier 索引）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ApplePreviewPhase {
+    /// 尚未请求。
+    Idle,
+    /// 正在本地缩略图之上按需拉取高清预览。
+    Loading,
+    /// 高清预览已落盘。
+    Ready(PathBuf),
+    /// 原件只在 iCloud 云端（离线或未下载）。
+    CloudOnly,
+    /// 其它失败。
+    Failed(String),
+}
+
+/// Apple / iCloud 照片视频按需下载状态。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum AppleVideoPhase {
+    /// 正在按需下载原件（显示克制的圆形进度环）。
+    Preparing,
+    /// 已落盘可播放。
+    Ready(PathBuf),
+    /// 原件只在 iCloud 云端（离线或未下载）。
+    CloudOnly,
+    /// 其它失败。
+    Failed(String),
+}
+
+/// Apple / iCloud 照片只读外部源的界面状态。
+pub(crate) struct ApplePhotosState {
+    /// 最近一次读取到的系统照片授权状态。
+    pub(crate) permission: PhotoPermission,
+    /// 是否已向后端查询过授权状态（避免首帧误显示引导）。
+    pub(crate) permission_checked: bool,
+    /// 正在等待系统授权弹窗返回。
+    pub(crate) auth_pending: bool,
+    /// 当前固定视图：全部照片 / 个人收藏。
+    pub(crate) view: ApplePhotosView,
+    /// 当前加载中的外部仓库是否就是 Apple 照片（决定是否按视图过滤）。
+    pub(crate) active: bool,
+    /// 高清预览状态（key = localIdentifier）。
+    pub(crate) previews: HashMap<String, ApplePreviewPhase>,
+    /// Apple 视频按需准备状态（key = localIdentifier）。
+    pub(crate) videos: HashMap<String, AppleVideoPhase>,
+}
+
+impl Default for ApplePhotosState {
+    fn default() -> Self {
+        Self {
+            permission: PhotoPermission::NotDetermined,
+            permission_checked: false,
+            auth_pending: false,
+            view: ApplePhotosView::All,
+            active: false,
+            previews: HashMap::new(),
+            videos: HashMap::new(),
+        }
+    }
+}
+
 pub(crate) struct QuietState {
     /// Quiet 图库：已导入仓库列表（侧栏条目来源）、当前所处仓库、行模型与缩略图缓存。
     pub(crate) phase: QuietGalleryPhase,
@@ -131,6 +192,8 @@ pub(crate) struct QuietState {
     /// 框选状态（与主图库同一套坐标语义）。
     pub(crate) marquee: Option<MarqueeState>,
     pub(crate) marquee_anchor: Option<(Point<Pixels>, Vec<String>)>,
+    /// Apple / iCloud 照片只读源状态。
+    pub(crate) apple: ApplePhotosState,
 }
 
 impl QuietState {
@@ -156,6 +219,57 @@ impl QuietState {
         self.hovered = None;
         self.marquee = None;
         self.marquee_anchor = None;
+        self.apple = ApplePhotosState::default();
+    }
+
+    /// 当前仓库的平铺序列：Apple 照片源按视图（全部/收藏）过滤，其它源保持原样。
+    pub(crate) fn flat_for(&self, gallery: &QuietGallery) -> Vec<QuietImage> {
+        if self.apple.active {
+            let all: Vec<QuietImage> = gallery
+                .groups
+                .iter()
+                .flat_map(|group| group.images.iter().cloned())
+                .chain(gallery.uncategorized.iter().cloned())
+                .collect();
+            fullfold_core::apple_photos::filter_by_view(&all, self.apple.view)
+        } else {
+            flatten_quiet_images(gallery)
+        }
+    }
+
+    /// Apple 照片当前两个固定视图的计数：(全部照片, 个人收藏)。
+    pub(crate) fn apple_view_counts(&self) -> (usize, usize) {
+        let QuietGalleryPhase::Ready(gallery) = &self.phase else {
+            return (0, 0);
+        };
+        let all: Vec<QuietImage> = gallery
+            .groups
+            .iter()
+            .flat_map(|group| group.images.iter().cloned())
+            .chain(gallery.uncategorized.iter().cloned())
+            .collect();
+        fullfold_core::apple_photos::view_counts(&all)
+    }
+
+    /// 切换 Apple 固定视图并重建平铺列表；返回是否有变化。
+    pub(crate) fn set_apple_view(&mut self, view: ApplePhotosView) -> bool {
+        if self.apple.view == view {
+            return false;
+        }
+        self.apple.view = view;
+        if self.apple.active {
+            let QuietGalleryPhase::Ready(gallery) = &self.phase else {
+                return true;
+            };
+            let flat = self.flat_for(gallery);
+            self.flat = Rc::new(flat);
+            self.owners = Rc::new(HashMap::new());
+            self.selection.clear();
+            self.anchor_rel = None;
+            self.pending_scroll_y = Some(0.0);
+            self.bump_layout();
+        }
+        true
     }
 
     /// 当前 Quiet 网格的滚动距离（像素，向上为正）；滚动句柄用负 y 表示向下滚动。
@@ -203,7 +317,8 @@ impl QuietState {
         };
         self.loaded_repo = Some(repo_id.to_string());
         self.root = Some(snapshot.root);
-        self.flat = snapshot.flat;
+        let flat = self.flat_for(&snapshot.gallery);
+        self.flat = Rc::new(flat);
         self.owners = snapshot.owners;
         self.phase = QuietGalleryPhase::Ready(snapshot.gallery);
         self.scan_ms = snapshot.scan_ms;
@@ -222,10 +337,11 @@ impl QuietState {
         root: PathBuf,
         gallery: QuietGallery,
     ) {
+        let flat = self.flat_for(&gallery);
         let gallery = Rc::new(gallery);
         self.loaded_repo = Some(repo_id.to_string());
         self.root = Some(root);
-        self.flat = Rc::new(flatten_quiet_images(&gallery));
+        self.flat = Rc::new(flat);
         self.owners = Rc::new(quiet_owners(&gallery));
         self.phase = QuietGalleryPhase::Ready(gallery);
         self.scan_ms = 0;
@@ -290,9 +406,10 @@ impl QuietState {
         let changed = self.changed_thumb_paths(&root, &gallery);
         self.thumbs.invalidate_paths(&changed);
         let scroll_y = self.scroll_top();
+        let flat = self.flat_for(&gallery);
         let gallery = Rc::new(gallery);
         self.root = Some(root);
-        self.flat = Rc::new(flatten_quiet_images(&gallery));
+        self.flat = Rc::new(flat);
         self.owners = Rc::new(quiet_owners(&gallery));
         self.phase = QuietGalleryPhase::Ready(gallery);
         self.pending_scroll_y = Some(scroll_y);
@@ -301,7 +418,7 @@ impl QuietState {
         true
     }
 
-    fn bump_layout(&mut self) {
+    pub(crate) fn bump_layout(&mut self) {
         self.epoch += 1;
         self.layout_key = (0, 0, self.epoch, 0);
     }
@@ -332,7 +449,7 @@ impl QuietState {
             match old_images.get(image.rel.as_str()) {
                 Some(previous) if previous.mtime == image.mtime && previous.size == image.size => {}
                 _ => {
-                    changed.insert(quiet_abs_path(root, &image.rel));
+                    changed.insert(image.thumb_source(root));
                 }
             }
         }
@@ -343,9 +460,9 @@ impl QuietState {
             .chain(gallery.uncategorized.iter())
             .map(|image| image.rel.as_str())
             .collect();
-        for rel in old_images.keys() {
+        for (rel, image) in &old_images {
             if !new_rels.contains(rel) {
-                changed.insert(quiet_abs_path(root, rel));
+                changed.insert(image.thumb_source(root));
             }
         }
         changed

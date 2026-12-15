@@ -14,7 +14,7 @@ use crate::api::{
     CacheUsage,
     ArticleDoc, Backend, CaptureImage, CaptureKind, CapturePayload, CaptureReport, CoreError,
     Counts, Exif, Filter, Folder, FolderId, ImportProgress, ImportReport, ImportSource, Item,
-    ItemId, ItemKind, ItemStatus, LibraryInfo, Page, Patch, QuietApplyOutcome,
+    ItemId, ItemKind, ItemStatus, ItemVideo, LibraryInfo, Page, Patch, QuietApplyOutcome,
     QuietDoc, QuietExport, QuietLinkedItem, QuietMarkdownExport, QuietNoteReport,
     QuietVersion, Result, ScopeFilter, SearchGroups, Sort, TagCount,
     normalize_folder_color,
@@ -1416,6 +1416,14 @@ impl Backend for Fullfold {
 enum Work {
     File(PathBuf),
     Bytes { bytes: Vec<u8>, filename: String },
+    LocalVideo {
+        path: PathBuf,
+        filename: String,
+        poster: Option<PathBuf>,
+        duration_ms: u64,
+        width: u32,
+        height: u32,
+    },
 }
 
 impl Work {
@@ -1429,6 +1437,16 @@ impl Work {
             Work::Bytes { filename, .. } => {
                 if filename.is_empty() {
                     "粘贴的图片".to_string()
+                } else {
+                    filename.clone()
+                }
+            }
+            Work::LocalVideo { filename, path, .. } => {
+                if filename.trim().is_empty() {
+                    path.file_name()
+                        .and_then(|name| name.to_str())
+                        .unwrap_or("视频")
+                        .to_string()
                 } else {
                     filename.clone()
                 }
@@ -1498,6 +1516,23 @@ impl Fullfold {
                 ImportSource::Bytes { bytes, filename } => {
                     work.push(Work::Bytes { bytes, filename });
                 }
+                ImportSource::LocalVideo {
+                    path,
+                    filename,
+                    poster,
+                    duration_ms,
+                    width,
+                    height,
+                } => {
+                    work.push(Work::LocalVideo {
+                        path,
+                        filename,
+                        poster,
+                        duration_ms,
+                        width,
+                        height,
+                    });
+                }
             }
         }
 
@@ -1540,15 +1575,192 @@ impl Fullfold {
         })
     }
 
+    /// 导入本地视频文件：原件复制进 `files/original.<ext>`，成为可直接播放的视频条目。
+    ///
+    /// 不联网、不改动源文件；同一内容按 SHA-256 去重。封面帧可选（由调用方从 Apple 照片或
+    /// 系统视频帧探测后以临时 JPEG/PNG 传入）。
+    fn import_local_video_one(
+        &self,
+        path: &std::path::Path,
+        filename: &str,
+        poster: Option<&std::path::Path>,
+        duration_ms: u64,
+        width: u32,
+        height: u32,
+    ) -> Result<ImportOutcome> {
+        let bytes = fs::read(path)?;
+        if bytes.is_empty() {
+            return Err(CoreError::Unsupported("文件为空".to_string()));
+        }
+        let sha256 = hex_lower(&Sha256::digest(&bytes));
+        if self.db()?.find_by_sha(&sha256)?.is_some() {
+            return Ok(ImportOutcome::Duplicate);
+        }
+        let filename = if filename.trim().is_empty() {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("video.mp4")
+                .to_string()
+        } else {
+            filename.to_string()
+        };
+        let mut ext = filename
+            .rsplit_once('.')
+            .map(|(_, ext)| ext.to_ascii_lowercase())
+            .unwrap_or_default();
+        if !crate::quiet_gallery::is_video_ext(&ext) {
+            ext = path
+                .extension()
+                .and_then(|value| value.to_str())
+                .map(str::to_ascii_lowercase)
+                .filter(|value| crate::quiet_gallery::is_video_ext(value))
+                .unwrap_or_else(|| "mp4".to_string());
+        }
+        let poster_bytes = poster.and_then(|poster_path| {
+            let bytes = fs::read(poster_path).ok()?;
+            if bytes.is_empty() {
+                return None;
+            }
+            let poster_ext = poster_path
+                .extension()
+                .and_then(|value| value.to_str())
+                .map(str::to_ascii_lowercase)
+                .filter(|value| matches!(value.as_str(), "jpg" | "jpeg" | "png" | "webp"));
+            let poster_ext = poster_ext.unwrap_or_else(|| "jpg".to_string());
+            Some((bytes, poster_ext))
+        });
+        let title = title_from(&filename, "未命名");
+        let added_at = now_ms();
+        let id = new_id("cap");
+        let staging = self.meta_dir.join(STAGING_DIR).join(&id);
+        let final_dir = item_dir(&self.root, added_at, &id);
+        let video_rel = format!("files/original.{ext}");
+        let poster_rel = poster_bytes
+            .as_ref()
+            .map(|(_, poster_ext)| format!("files/poster.{poster_ext}"));
+        let item = ItemJson {
+            schema_version: crate::model::VIDEO_ITEM_SCHEMA_VERSION,
+            id: id.clone(),
+            title,
+            note: String::new(),
+            tags: Vec::new(),
+            folders: Vec::new(),
+            favorite: false,
+            kind: ItemKind::Video,
+            status: ItemStatus::Inbox,
+            added_at: ms_to_rfc3339(added_at),
+            original_filename: filename,
+            ext: ext.clone(),
+            bytes: bytes.len() as u64,
+            width,
+            height,
+            sha256,
+            palette: Vec::new(),
+            source_path: Some(path.display().to_string()),
+            source_url: None,
+            author: None,
+            published_at: None,
+            excerpt: None,
+            reading_min: 0,
+            duration_ms,
+            platform: None,
+            media_url: None,
+            expected_bytes: None,
+            video_file: Some(video_rel.clone()),
+            videos: vec![ItemVideo {
+                id: "v0".to_string(),
+                page_url: String::new(),
+                media_url: None,
+                platform: String::new(),
+                poster: poster_rel.clone(),
+                file: Some(video_rel.clone()),
+                duration_ms,
+                width,
+                height,
+                bytes: bytes.len() as u64,
+                expected_bytes: None,
+                is_gif: false,
+            }],
+            cover: poster_rel.clone(),
+            inline_images: Vec::new(),
+            image_widths: std::collections::BTreeMap::new(),
+            site_icon: None,
+            render: None,
+            read: true,
+            read_progress: 0.0,
+            highlights: Vec::new(),
+            failed_images: Vec::new(),
+            failed_images_dismissed: false,
+            deleted_at: None,
+            exif: None,
+            quiet_doc: None,
+        };
+        let mut moved = false;
+        let result = (|| -> Result<()> {
+            fs::create_dir_all(staging.join("files"))?;
+            atomic_write(&staging.join("files").join(format!("original.{ext}")), &bytes)?;
+            if let Some((poster_bytes, poster_ext)) = &poster_bytes {
+                atomic_write(&staging.join("files").join(format!("poster.{poster_ext}")), poster_bytes)?;
+            }
+            write_item_json(&staging, &item)?;
+            if let Some(parent) = final_dir.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            if final_dir.exists() {
+                return Err(CoreError::Locked(format!(
+                    "条目目录已存在：{}",
+                    final_dir.display()
+                )));
+            }
+            move_dir(&staging, &final_dir)?;
+            moved = true;
+            self.db()?.upsert(&item, false, None)?;
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = fs::remove_dir_all(&staging);
+            if moved {
+                let _ = fs::remove_dir_all(&final_dir);
+            }
+        }
+        result?;
+        Ok(ImportOutcome::Imported(id))
+    }
+
     fn import_one(&self, work: Work) -> Result<ImportOutcome> {
+        if let Work::LocalVideo {
+            path,
+            filename,
+            poster,
+            duration_ms,
+            width,
+            height,
+        } = work
+        {
+            return self.import_local_video_one(
+                &path,
+                &filename,
+                poster.as_deref(),
+                duration_ms,
+                width,
+                height,
+            );
+        }
         let (bytes, filename, source_path, source_mtime) = match work {
             Work::File(path) => {
-                let bytes = fs::read(&path)?;
                 let filename = path
                     .file_name()
                     .and_then(|name| name.to_str())
                     .unwrap_or("未命名")
                     .to_string();
+                let ext = filename
+                    .rsplit_once('.')
+                    .map(|(_, ext)| ext.to_ascii_lowercase())
+                    .unwrap_or_default();
+                if crate::quiet_gallery::is_video_ext(&ext) {
+                    return self.import_local_video_one(&path, &filename, None, 0, 0, 0);
+                }
+                let bytes = fs::read(&path)?;
                 (
                     bytes,
                     filename,
@@ -1564,6 +1776,7 @@ impl Fullfold {
                 };
                 (bytes, filename, None, now_ms())
             }
+            Work::LocalVideo { .. } => unreachable!("LocalVideo 已在函数开头处理"),
         };
 
         if bytes.is_empty() {

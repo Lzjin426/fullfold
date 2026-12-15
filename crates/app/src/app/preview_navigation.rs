@@ -13,7 +13,7 @@ impl AppView {
         let Some(kind) = self.collection.items.get(idx).map(|item| item.kind) else {
             return;
         };
-        if kind != ItemKind::Image {
+        if !matches!(kind, ItemKind::Image | ItemKind::Video) {
             return;
         }
         self.open_preview(idx);
@@ -32,7 +32,9 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self
+        if self.space == AppSpace::Gallery {
+            self.open_detail(ix, cx);
+        } else if self
             .collection
             .items
             .get(ix)
@@ -53,7 +55,7 @@ impl AppView {
         let Some(kind) = self.collection.items.get(idx).map(|item| item.kind) else {
             return;
         };
-        if kind != ItemKind::Image {
+        if !matches!(kind, ItemKind::Image | ItemKind::Video) {
             return;
         }
         // 在浮层出现前抓当前屏幕：此时画面仍是完整图库，不是半透明浮层。
@@ -68,6 +70,7 @@ impl AppView {
     /// 立即关闭任何预览层级（切空间/切导航用，不走关闭动画）。
     pub(crate) fn dismiss_preview_immediately(&mut self) {
         self.collection.space_hold_opened_at = None;
+        self.video.deactivate_standalone();
         // 立即关闭也必须归还当前图片资源；QuickLook 的动画关闭在 tick 里单独释放。
         // 先清 overlay 再释放：释放判定必须看到关闭后的状态（信息栏将重新展示该项）。
         let release = self.modal.overlay.take().map(|ov| ov.index);
@@ -222,6 +225,9 @@ impl AppView {
         let Some(image) = self.quiet.flat.get(idx).cloned() else {
             return PreviewAssetState::Placeholder;
         };
+        if image.is_apple_photo() {
+            return self.quiet_apple_preview_state(idx);
+        }
         let Some(root) = self.quiet.root.clone() else {
             return PreviewAssetState::Missing(crate::i18n::t("外部仓库目录当前不可用").into());
         };
@@ -430,6 +436,7 @@ impl AppView {
         st.anim
             .retarget(1.0, OVERLAY_IN_MS, Curve::EaseOut, Instant::now());
         self.modal.overlay = Some(st);
+        self.prepare_preview_media(ix);
         let _ = (w, h);
         #[cfg(feature = "devtools")]
         {
@@ -455,6 +462,7 @@ impl AppView {
                 self.quiet.selection = vec![image.rel.clone()];
                 self.quiet.anchor_rel = Some(image.rel);
             }
+            self.prepare_preview_media(next);
             cx.notify();
             return;
         }
@@ -467,8 +475,7 @@ impl AppView {
                 if self
                     .collection.items
                     .get(candidate)
-                    .map(|i| i.kind == ItemKind::Image)
-                    .unwrap_or(false)
+                    .is_some_and(|i| matches!(i.kind, ItemKind::Image | ItemKind::Video))
                 {
                     break;
                 }
@@ -495,10 +502,11 @@ impl AppView {
                 ov.viewer.reset_for_step();
             }
             // 真动图（按扩展名恒动图）不取原图；WebP/AVIF 取原图后按文件头定夺。
-            if !crate::media_sniff::ext_is_always_animated(&it.ext) {
+            if it.kind == ItemKind::Image && !crate::media_sniff::ext_is_always_animated(&it.ext) {
                 let _ = self.original_for_preview(&id);
             }
         }
+        self.prepare_preview_media(new_idx);
     }
 
     /// 预览中删除当前素材：GPUI 快捷键与 WebView 转发共用同一条路径。
@@ -523,7 +531,7 @@ impl AppView {
         let previewable: Vec<bool> = self
             .collection.items
             .iter()
-            .map(|i| i.kind == ItemKind::Image)
+            .map(|i| matches!(i.kind, ItemKind::Image | ItemKind::Video))
             .collect();
         let target = preview_target_after_removal(ov_idx, &previewable);
         match target {
@@ -557,6 +565,7 @@ impl AppView {
 
     pub fn close_preview(&mut self) {
         self.collection.space_hold_opened_at = None;
+        self.video.deactivate_standalone();
         let detail = self
             .modal.overlay
             .as_ref()
@@ -592,6 +601,17 @@ impl AppView {
                 }
             }
             return;
+        }
+        if self.space == AppSpace::Gallery {
+            if self
+                .collection
+                .items
+                .get(ix)
+                .is_some_and(|item| matches!(item.kind, ItemKind::Image | ItemKind::Video))
+            {
+                self.open_detail(ix, cx);
+                return;
+            }
         }
         match self.collection.items.get(ix).map(|it| it.kind) {
             Some(ItemKind::Article) => self.open_reader(ix),

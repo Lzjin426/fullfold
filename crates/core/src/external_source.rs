@@ -15,7 +15,7 @@ use std::path::Component;
 use serde_json::Value;
 
 #[cfg(not(target_family = "wasm"))]
-use crate::quiet_gallery::{QuietGallery, QuietImage, ScanPhase, ScanProgress, is_image_ext};
+use crate::quiet_gallery::{QuietGallery, QuietImage, ScanPhase, ScanProgress, is_image_ext, is_video_ext};
 
 #[cfg(not(target_family = "wasm"))]
 use crate::api::{CoreError, Result};
@@ -432,7 +432,8 @@ pub fn scan_images_with_progress(
             .and_then(|value| value.to_str())
             .unwrap_or("")
             .to_ascii_lowercase();
-        if !is_image_ext(&ext) {
+        let is_video = is_video_ext(&ext);
+        if !is_image_ext(&ext) && !is_video {
             continue;
         }
         let Some(rel) = rel_string(&root, path) else {
@@ -441,7 +442,11 @@ pub fn scan_images_with_progress(
         let Ok(meta) = entry.metadata() else {
             continue;
         };
-        let (width, height) = crate::quiet_image_size::image_size(path).unwrap_or((0, 0));
+        let (width, height) = if is_video {
+            (0, 0)
+        } else {
+            crate::quiet_image_size::image_size(path).unwrap_or((0, 0))
+        };
         images.push(QuietImage {
             name: path
                 .file_name()
@@ -452,6 +457,10 @@ pub fn scan_images_with_progress(
             size: meta.len(),
             width,
             height,
+            is_video,
+            duration_ms: 0,
+            favorite: false,
+            source_id: String::new(),
         });
     }
     if !report(&ScanProgress {
@@ -663,6 +672,33 @@ mod tests {
         assert!(gallery.groups.is_empty());
         assert_eq!(gallery.uncategorized[0].rel, "keep/one.png");
         assert!(gallery.uncategorized[0].width > 0);
+    }
+
+    #[test]
+    fn folder_scan_includes_videos_as_video_items() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("pics");
+        let png = tiny_png();
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("one.png"), &png).unwrap();
+        std::fs::write(root.join("clip.MP4"), b"not-a-real-video").unwrap();
+        std::fs::write(root.join("notes.txt"), b"plain").unwrap();
+        let gallery = scan_images_with_progress(&root, |_| true).unwrap();
+        assert_eq!(gallery.total_images, 2);
+        let video = gallery
+            .uncategorized
+            .iter()
+            .find(|image| image.is_video)
+            .expect("视频文件必须进入扫描结果");
+        assert_eq!(video.name, "clip.MP4");
+        assert_eq!(video.duration_ms, 0);
+        assert!(!video.favorite);
+        assert!(!gallery
+            .uncategorized
+            .iter()
+            .find(|image| image.name == "one.png")
+            .unwrap()
+            .is_video);
     }
 
     #[test]

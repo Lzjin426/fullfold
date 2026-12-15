@@ -18,6 +18,12 @@ pub(crate) enum ContextMenuKind {
     QuietImage { abs: PathBuf, name: String },
     /// Quiet 图库多选：批量导入所选图片到目标文件夹。
     QuietBatch { rels: Vec<String> },
+    /// Apple / iCloud 照片：只读浏览，仅提供导入到本地图库的目标文件夹选择。
+    AppleImage {
+        local_id: String,
+        name: String,
+        is_video: bool,
+    },
     /// 阅读器原位视频块右键 / `···` 轻菜单：定位文件 / 重下 / 复制原链 / 删视频仅留封面。
     InlineVideo {
         item_id: ItemId,

@@ -14,6 +14,28 @@ pub struct QuietGalleryOutcome {
     pub cache_used: bool,
 }
 
+/// Apple 照片按需预览 / 原件导出的结果。
+#[derive(Debug, Clone)]
+pub enum AppleFetchOutcome {
+    /// 成功写入本地缓存文件。
+    Ready(PathBuf),
+    /// 原件只在 iCloud 云端，当前未联网或未下载。
+    CloudOnly,
+    /// 其它失败原因。
+    Failed(String),
+}
+
+/// 一条待导入本地图库的 Apple 照片/视频。
+#[derive(Debug, Clone)]
+pub struct AppleImportItem {
+    pub local_id: String,
+    pub filename: String,
+    pub is_video: bool,
+    pub duration_ms: u64,
+    pub width: u32,
+    pub height: u32,
+}
+
 pub enum Job {
     Open {
         path: PathBuf,
@@ -145,6 +167,8 @@ pub enum Job {
     QuietThumb {
         source: PathBuf,
         px: u32,
+        /// 当前图库缓存根（Apple 照片 / 视频封面的落盘目录）。
+        cache_root: PathBuf,
     },
     /// Quiet CLI：列出指定库下所有多级子文件夹。
     QuietLoadFolders {
@@ -319,6 +343,29 @@ pub enum Job {
     },
     /// 正文副表后台回填：独立线程分批补旧条目，慢速让出，可中断可续跑。
     BodyBackfill,
+    /// 查询 Apple / iCloud 照片只读授权状态。
+    ApplePhotosStatus,
+    /// 请求 Apple / iCloud 照片只读授权（系统弹窗）。
+    ApplePhotosRequestPermission,
+    /// Apple 照片高清预览：按需联网拉取并写入本地缓存文件。
+    ApplePhotosPreview {
+        local_id: String,
+        width: u32,
+        height: u32,
+        dest: PathBuf,
+    },
+    /// Apple 照片视频：按需联网导出原件到本地缓存文件后播放。
+    ApplePhotosVideoPrepare {
+        local_id: String,
+        filename: String,
+        dest: PathBuf,
+    },
+    /// Apple 照片一键导入本地图库（照片转高清 JPEG，视频复制原件并生成封面）。
+    ApplePhotosImport {
+        items: Vec<AppleImportItem>,
+        folder: Option<FolderId>,
+        cancel: Arc<std::sync::atomic::AtomicBool>,
+    },
     Rescan,
 }
 
@@ -455,6 +502,18 @@ pub enum Msg {
         source: PathBuf,
         px: u32,
         path: std::result::Result<PathBuf, String>,
+    },
+    /// Apple 照片授权状态更新。
+    ApplePhotosStatus(fullfold_core::apple_photos::PhotoPermission),
+    /// Apple 照片高清预览结果。
+    ApplePhotosPreview {
+        local_id: String,
+        result: AppleFetchOutcome,
+    },
+    /// Apple 照片视频按需准备结果。
+    ApplePhotosVideoPrepared {
+        local_id: String,
+        result: AppleFetchOutcome,
     },
     QuietFolders {
         library_key: String,

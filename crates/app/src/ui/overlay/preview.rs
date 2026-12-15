@@ -5,7 +5,7 @@ use super::*;
 impl AppView {
     // ---------- 高清空格大图预览 ----------
 
-    pub fn render_overlay(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
+    pub fn render_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
         let mode = self.modal.overlay.as_ref()?.mode;
         if mode == crate::PreviewMode::Detail {
             // 详情是内嵌工作区，由 content.rs 渲染，不是全窗浮层。
@@ -30,7 +30,12 @@ impl AppView {
         let (_, _, card_w, card_h) = quicklook_card_rect(self.viewport_w, self.viewport_h);
         let header_h = 44.0;
 
-        let asset = self.preview_asset_state(index);
+        let is_video = self.preview_media_is_video(index);
+        let asset = if is_video {
+            crate::PreviewAssetState::Placeholder
+        } else {
+            self.preview_asset_state(index)
+        };
         let actual = self.overlay_is_actual();
         let fit_label = format!(
             "{} ({})",
@@ -160,22 +165,44 @@ impl AppView {
         } else {
             p.canvas
         };
-        let viewer = crate::ui::image_viewer::ImageViewerCanvas {
-            id: "ql:canvas",
-            surface: crate::ui::image_viewer::ViewerSurface::Overlay,
-            asset: crate::ui::image_viewer::ViewerAsset::Preview(asset),
-            image_radius: 8.0,
-            image_border: None,
-            image_shadow: true,
-            reveal: reveal.clone(),
-            placeholder_colors: (c0, c1),
-            body_bg,
+        let mut body = if is_video {
+            let body_h = (card_h - header_h - 16.0).max(120.0);
+            div()
+                .id("ql:video-body")
+                .relative()
+                .flex_1()
+                .min_h(px(0.))
+                .bg(body_bg)
+                .rounded_b(px(inner_border_radius(RADIUS_DIALOG, 1.0)))
+                .child(self.render_preview_video_stage(
+                    index,
+                    (card_w - 96.0).max(160.0),
+                    body_h,
+                    window,
+                    cx,
+                ))
+        } else {
+            let viewer = crate::ui::image_viewer::ImageViewerCanvas {
+                id: "ql:canvas",
+                surface: crate::ui::image_viewer::ViewerSurface::Overlay,
+                asset: crate::ui::image_viewer::ViewerAsset::Preview(asset),
+                image_radius: 8.0,
+                image_border: None,
+                image_shadow: true,
+                reveal: reveal.clone(),
+                placeholder_colors: (c0, c1),
+                body_bg,
+            };
+            let mut b = self
+                .render_image_viewer_canvas(viewer, cx)
+                .flex_1()
+                .min_h(px(0.))
+                .rounded_b(px(inner_border_radius(RADIUS_DIALOG, 1.0)));
+            if let Some(notice) = self.preview_apple_image_notice_overlay(index, cx) {
+                b = b.child(notice);
+            }
+            b
         };
-        let mut body = self
-            .render_image_viewer_canvas(viewer, cx)
-            .flex_1()
-            .min_h(px(0.))
-            .rounded_b(px(inner_border_radius(RADIUS_DIALOG, 1.0)));
         body = body
             .child(
                 div()

@@ -102,3 +102,25 @@ pub(crate) fn lightbox_video_box(
         (w, h)
     }
 }
+
+
+/// 预览层视频在给定可用区域内的精确 `(width, height)`（按原始比例居中适配，零黑边）。
+pub(crate) fn fit_video_box(
+    width: u32,
+    height: u32,
+    avail_w: f32,
+    avail_h: f32,
+) -> (f32, f32) {
+    let avail_w = avail_w.max(80.0);
+    let avail_h = avail_h.max(60.0);
+    let ratio = effective_aspect_ratio(width, height);
+    if avail_w / avail_h >= ratio {
+        let h = avail_h.round();
+        let w = (h * ratio).round().clamp(80.0, avail_w);
+        (w, h)
+    } else {
+        let w = avail_w.round();
+        let h = (w / ratio).round().clamp(60.0, avail_h);
+        (w, h)
+    }
+}

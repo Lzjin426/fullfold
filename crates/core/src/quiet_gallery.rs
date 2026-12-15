@@ -24,6 +24,31 @@ pub const IMAGE_EXTS: &[&str] = &[
     "heic",
 ];
 
+/// 认作视频的扩展名（小写，不含点）；外部文件夹与 Apple 照片只读源共用这一份清单。
+pub const VIDEO_EXTS: &[&str] = &[
+    "mp4", "m4v", "mov", "webm", "mkv", "avi", "3gp",
+];
+
+/// 是否是视频扩展名（大小写不敏感）。
+pub fn is_video_ext(ext: &str) -> bool {
+    let lower = ext.to_ascii_lowercase();
+    VIDEO_EXTS.contains(&lower.as_str())
+}
+
+/// 毫秒时长 → `m:ss` / `h:mm:ss` 角标文案；未知或 0 返回 `None`。
+pub fn format_duration_ms(duration_ms: u64) -> Option<String> {
+    if duration_ms == 0 {
+        return None;
+    }
+    let total = duration_ms / 1000;
+    let (h, m, s) = (total / 3600, (total % 3600) / 60, total % 60);
+    if h > 0 {
+        Some(format!("{h}:{m:02}:{s:02}"))
+    } else {
+        Some(format!("{m}:{s:02}"))
+    }
+}
+
 /// 单个文档读取上限；更大的文件不解析（仍计入文档总数）。
 #[cfg(not(target_family = "wasm"))]
 const MAX_DOC_BYTES: u64 = 32 * 1024 * 1024;
@@ -45,9 +70,50 @@ pub struct QuietImage {
     /// 真实像素高（头部解析；读不到为 0，排版按 1:1 兜底）。
     #[serde(default)]
     pub height: u32,
+    /// 是否为视频条目（外部文件夹 / Apple 照片只读源扫描出的视频）。
+    #[serde(default)]
+    pub is_video: bool,
+    /// 视频时长（毫秒）；图片或未知为 0。
+    #[serde(default)]
+    pub duration_ms: u64,
+    /// 是否个人收藏（Apple 照片「个人收藏」视图用）。
+    #[serde(default)]
+    pub favorite: bool,
+    /// 只读外部源内部标识（如 Apple 照片的 localIdentifier）；普通本地文件为空。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub source_id: String,
 }
 
+impl Default for QuietImage {
+    fn default() -> Self {
+        Self {
+            rel: String::new(),
+            name: String::new(),
+            mtime: 0,
+            size: 0,
+            width: 0,
+            height: 0,
+            is_video: false,
+            duration_ms: 0,
+            favorite: false,
+            source_id: String::new(),
+        }
+    }
+}
+
+/// Apple / iCloud 照片缩略图合成源路径前缀（不是真实磁盘路径，仅作后台任务去重键）。
+pub const APPLE_PHOTO_SOURCE_PREFIX: &str = "apple-photo://";
+
 impl QuietImage {
+    /// 缩略图请求与缓存使用的来源键：普通文件用绝对路径，Apple 照片用稳定合成路径。
+    pub fn thumb_source(&self, root: &Path) -> PathBuf {
+        if self.is_apple_photo() {
+            PathBuf::from(format!("{APPLE_PHOTO_SOURCE_PREFIX}{}", self.source_id))
+        } else {
+            self.abs_path(root)
+        }
+    }
+
     /// 图片的绝对磁盘路径（由库根拼出，Windows 上已剥离 `\\?\` 扩展前缀）。
     pub fn abs_path(&self, root: &Path) -> PathBuf {
         rel_to_path(root, &self.rel)
@@ -69,6 +135,11 @@ impl QuietImage {
         } else {
             1.0
         }
+    }
+
+    /// 是否来自 Apple / iCloud 照片只读源（带 `source_id`）。
+    pub fn is_apple_photo(&self) -> bool {
+        !self.source_id.is_empty()
     }
 }
 
@@ -245,6 +316,10 @@ pub fn scan_with_progress(
                             size: meta.len(),
                             width,
                             height,
+                            is_video: false,
+                            duration_ms: 0,
+                            favorite: false,
+                            source_id: String::new(),
                         },
                     );
                 }

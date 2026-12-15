@@ -12,6 +12,8 @@ use std::rc::Rc;
 use fullfold_core::config::settings::ExternalRepoKind;
 use fullfold_core::quiet_gallery::{QuietGallery, QuietImage};
 
+#[cfg(test)]
+pub(crate) use cards::quiet_video_duration_label_for_test;
 use crate::palette::inner_border_radius;
 use crate::ui::metrics;
 use crate::ui::skeleton;
@@ -60,7 +62,11 @@ pub(crate) fn quiet_repo_id(path: &str) -> String {
 
 /// 库根目录是否可用（一次 `is_dir`，不做递归探测）。
 pub(crate) fn quiet_repo_available(path: &str) -> bool {
-    Path::new(path.trim()).is_dir()
+    let trimmed = path.trim();
+    if trimmed == fullfold_core::config::settings::APPLE_PHOTOS_REPO_PATH {
+        return crate::platform::apple_photos::supported();
+    }
+    Path::new(trimmed).is_dir()
 }
 
 /// 追加仓库：仅按路径（id）去重，同名不同路径允许同时挂载。
@@ -199,11 +205,15 @@ pub(crate) struct QuietThumbCache {
     order: VecDeque<(PathBuf, u32)>,
     pending: HashSet<(PathBuf, u32)>,
     failed: HashSet<(PathBuf, u32)>,
+    /// iCloud 云端占位（本地缩略图未下载）：卡片显示云朵占位而不是失败图标。
+    cloud: HashSet<(PathBuf, u32)>,
     /// 待派发队列（键附带平铺下标）：队首先发；换窗时按下标区间整段取消。
     queue: VecDeque<(PathBuf, u32, usize)>,
     /// 上一次可见首行与滚动方向（1 向下，-1 向上）；预取窗口据此选向。
     last_first_row: Option<usize>,
     dir: i8,
+    /// 当前图库缓存根（Apple 照片缩略图 / 文件夹视频封面落盘目录）。
+    cache_root: PathBuf,
 }
 
 pub(crate) const QUIET_THUMB_CAP: usize = 1500;
@@ -221,10 +231,18 @@ impl QuietThumbCache {
             order: VecDeque::new(),
             pending: HashSet::new(),
             failed: HashSet::new(),
+            cloud: HashSet::new(),
             queue: VecDeque::new(),
             last_first_row: None,
             dir: 1,
+            cache_root: PathBuf::new(),
         }
+    }
+
+    /// 设置当前图库缓存根（打开图库 / 换库时由 AppView 调用）。
+    pub(crate) fn set_cache_root(&mut self, cache_root: PathBuf) {
+        self.cache_root = cache_root;
+        self.cloud.clear();
     }
 
     pub(crate) fn clear(&mut self) {
@@ -232,6 +250,7 @@ impl QuietThumbCache {
         self.order.clear();
         self.pending.clear();
         self.failed.clear();
+        self.cloud.clear();
         self.queue.clear();
         self.last_first_row = None;
         self.dir = 1;
@@ -247,6 +266,7 @@ impl QuietThumbCache {
         self.order.retain(|(path, _)| !paths.contains(path));
         self.queue.retain(|(path, _, _)| !paths.contains(path));
         self.failed.retain(|(path, _)| !paths.contains(path));
+        self.cloud.retain(|(path, _)| !paths.contains(path));
     }
 
     pub(crate) fn get(&mut self, key: &(PathBuf, u32)) -> Option<PathBuf> {
@@ -261,6 +281,10 @@ impl QuietThumbCache {
 
     pub(crate) fn failed(&self, key: &(PathBuf, u32)) -> bool {
         self.failed.contains(key)
+    }
+
+    pub(crate) fn cloud(&self, key: &(PathBuf, u32)) -> bool {
+        self.cloud.contains(key)
     }
 
     pub(crate) fn insert(&mut self, key: (PathBuf, u32), path: PathBuf) {
@@ -282,7 +306,14 @@ impl QuietThumbCache {
 
     pub(crate) fn mark_failed(&mut self, key: (PathBuf, u32)) {
         self.pending.remove(&key);
+        self.cloud.remove(&key);
         self.failed.insert(key);
+    }
+
+    pub(crate) fn mark_cloud(&mut self, key: (PathBuf, u32)) {
+        self.pending.remove(&key);
+        self.failed.remove(&key);
+        self.cloud.insert(key);
     }
 
     /// 观察当前可见首行，返回滚动方向；位置不变（停住）时沿用上次方向。
@@ -351,6 +382,7 @@ impl QuietThumbCache {
             bg.send(crate::bg::Job::QuietThumb {
                 source: key.0,
                 px: key.1,
+                cache_root: self.cache_root.clone(),
             });
         }
     }
@@ -370,8 +402,8 @@ impl QuietThumbCache {
         bg: &crate::bg::Bg,
         px: u32,
     ) -> Option<PathBuf> {
-        let abs = image.abs_path(root);
-        if image.ext() == "svg" {
+        let abs = image.thumb_source(root);
+        if !image.is_apple_photo() && image.ext() == "svg" {
             return Some(abs);
         }
         let key = (abs, px);
@@ -383,6 +415,7 @@ impl QuietThumbCache {
     }
 }
 
+mod apple;
 mod cards;
 mod gallery;
 mod layout;
@@ -444,6 +477,9 @@ pub(crate) fn external_repo_color(
         ExternalRepoKind::Folder => custom
             .map(crate::palette::hex_to_hsla)
             .unwrap_or_else(|| crate::palette::hex_to_hsla("#F59E0B")),
+        ExternalRepoKind::ApplePhotos => custom
+            .map(crate::palette::hex_to_hsla)
+            .unwrap_or_else(|| crate::palette::hex_to_hsla("#FF6B81")),
     }
 }
 
@@ -458,6 +494,7 @@ pub(crate) fn external_repo_icon(
         ExternalRepoKind::Quiet => quiet_row_icon_el(size, color, upright).into_any_element(),
         ExternalRepoKind::Obsidian => obsidian_icon(size, color).into_any_element(),
         ExternalRepoKind::Folder => icon_el(IconName::Folder, size, color).into_any_element(),
+        ExternalRepoKind::ApplePhotos => icon_el(IconName::Images, size, color).into_any_element(),
     }
 }
 

@@ -26,6 +26,10 @@ pub type SharedBackend = Arc<dyn Backend + Send + Sync>;
 mod protocol;
 pub use protocol::*;
 mod library_ops;
+#[cfg(not(target_family = "wasm"))]
+mod apple_ops;
+#[cfg(not(target_family = "wasm"))]
+mod quiet_export_ops;
 mod desktop_ops;
 #[cfg(not(target_family = "wasm"))]
 mod external_count;
@@ -62,6 +66,11 @@ pub(crate) fn web_silent_job(job: &Job) -> bool {
             | Job::QuietGalleryScan { .. }
             | Job::ExternalRepoCountScan { .. }
             | Job::QuietThumb { .. }
+            | Job::ApplePhotosStatus
+            | Job::ApplePhotosRequestPermission
+            | Job::ApplePhotosPreview { .. }
+            | Job::ApplePhotosVideoPrepare { .. }
+            | Job::ApplePhotosImport { .. }
             | Job::QuietApplyRemote { .. }
             | Job::QuietPushNotes { .. }
             | Job::CleanupVideoPartials(_)
@@ -208,6 +217,16 @@ impl Worker {
             job @ Job::ExternalRepoCountScan { .. } => self.run_desktop_ops(job),
             #[cfg(not(target_family = "wasm"))]
             job @ Job::QuietThumb { .. } => self.run_desktop_ops(job),
+            #[cfg(not(target_family = "wasm"))]
+            job @ Job::ApplePhotosStatus => self.run_desktop_ops(job),
+            #[cfg(not(target_family = "wasm"))]
+            job @ Job::ApplePhotosRequestPermission => self.run_desktop_ops(job),
+            #[cfg(not(target_family = "wasm"))]
+            job @ Job::ApplePhotosPreview { .. } => self.run_desktop_ops(job),
+            #[cfg(not(target_family = "wasm"))]
+            job @ Job::ApplePhotosVideoPrepare { .. } => self.run_desktop_ops(job),
+            #[cfg(not(target_family = "wasm"))]
+            job @ Job::ApplePhotosImport { .. } => self.run_desktop_ops(job),
             #[cfg(not(target_family = "wasm"))]
             job @ Job::QuietLoadFolders { .. } => self.run_desktop_ops(job),
             #[cfg(not(target_family = "wasm"))]
@@ -603,6 +622,7 @@ mod tests {
             Job::QuietThumb {
                 source: PathBuf::from("/tmp/a.png"),
                 px: 256,
+                cache_root: PathBuf::from("/tmp/cache"),
             },
             Job::QuietApplyRemote {
                 id: "item-1".into(),

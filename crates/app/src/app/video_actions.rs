@@ -252,6 +252,51 @@ impl AppView {
         event: VideoIpcEvent,
         cx: &mut Context<Self>,
     ) {
+        let event_video_id = match &event {
+            VideoIpcEvent::Progress { video_id, .. }
+            | VideoIpcEvent::Meta { video_id, .. }
+            | VideoIpcEvent::ToggleLightbox { video_id, .. }
+            | VideoIpcEvent::ContextMenu { video_id, .. } => Some(video_id.as_str()),
+            _ => None,
+        };
+        let standalone_match = event_video_id.is_some_and(|vid| {
+            self.video
+                .standalone
+                .as_ref()
+                .is_some_and(|video| video.video_id == vid)
+        });
+        if standalone_match {
+            match event {
+                VideoIpcEvent::Progress { video_id, sec } => {
+                    if let Some(video) = self.video.standalone.as_ref() {
+                        if video.video_id == video_id && sec.is_finite() && sec >= 0.0 {
+                            let key = video.key.clone();
+                            self.video.standalone_resume.insert(key, sec);
+                        }
+                    }
+                    return;
+                }
+                VideoIpcEvent::Meta { width, height, .. } => {
+                    if let Some(video) = self.video.standalone.as_mut() {
+                        if width > 0 && height > 0 {
+                            video.width = width;
+                            video.height = height;
+                        }
+                    }
+                    cx.notify();
+                    return;
+                }
+                VideoIpcEvent::ToggleLightbox { .. } | VideoIpcEvent::ContextMenu { .. } => {
+                    return;
+                }
+                _ => {}
+            }
+        }
+        if self.video.standalone.is_some()
+            && matches!(&event, VideoIpcEvent::CloseLightbox { .. })
+        {
+            return;
+        }
         match event {
             VideoIpcEvent::Progress { video_id, sec } => {
                 self.video.record_progress(&video_id, sec);

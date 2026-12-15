@@ -23,7 +23,16 @@ impl AppView {
             .bg(p.canvas)
             .overflow_hidden();
 
-        let mut body = v_flex().flex_1().min_h(px(0.)).child(match &self.quiet.phase {
+        let apple_active = self.is_apple_repo_active();
+        let apple_blocked = apple_active && !self.quiet.apple.permission.can_read();
+        let mut body = v_flex().flex_1().min_h(px(0.));
+        if apple_blocked {
+            body = body.child(self.render_apple_permission_guide(cx));
+        } else {
+            if apple_active {
+                body = body.child(self.render_apple_view_bar(cx));
+            }
+            let content = match &self.quiet.phase {
             QuietGalleryPhase::Hidden => quiet_center_state(
                 IconName::FolderSearch,
                 crate::i18n::t("还没有挂载外部仓库"),
@@ -40,27 +49,37 @@ impl AppView {
             ),
             QuietGalleryPhase::Ready(gallery) => {
                 if self.quiet.flat.is_empty() {
-                    let (hint, detail) = match self.active_quiet_repo().map(|repo| repo.kind) {
-                        Some(fullfold_core::config::settings::ExternalRepoKind::Quiet) => (
-                            crate::i18n::t("这个外部仓库里还没有图片"),
-                            crate::i18n::t("在 Quiet 文档里插入图片后，点右上角刷新。"),
-                        ),
-                        Some(fullfold_core::config::settings::ExternalRepoKind::Obsidian) => (
-                            crate::i18n::t("这个 Obsidian 库里还没有图片"),
-                            crate::i18n::t("素材/附件目录或库内暂未发现图片；换一个库或点右上角刷新。"),
-                        ),
-                        _ => (
-                            crate::i18n::t("这个文件夹里还没有图片"),
-                            crate::i18n::t("换一个含图片的目录，或点右上角刷新重新扫描。"),
-                        ),
-                    };
-                    quiet_center_state(IconName::Images, hint, detail, &p)
+                    if apple_active {
+                        self.apple_empty_state()
+                    } else {
+                        let (hint, detail) = match self.active_quiet_repo().map(|repo| repo.kind) {
+                            Some(fullfold_core::config::settings::ExternalRepoKind::Quiet) => (
+                                crate::i18n::t("这个外部仓库里还没有图片"),
+                                crate::i18n::t("在 Quiet 文档里插入图片后，点右上角刷新。"),
+                            ),
+                            Some(fullfold_core::config::settings::ExternalRepoKind::Obsidian) => (
+                                crate::i18n::t("这个 Obsidian 库里还没有图片"),
+                                crate::i18n::t("素材/附件目录或库内暂未发现图片；换一个库或点右上角刷新。"),
+                            ),
+                            Some(fullfold_core::config::settings::ExternalRepoKind::ApplePhotos) => (
+                                crate::i18n::t("照片库里还没有可浏览的照片"),
+                                crate::i18n::t("在系统照片 App 里添加照片或视频后，点右上角刷新。"),
+                            ),
+                            _ => (
+                                crate::i18n::t("这个文件夹里还没有图片"),
+                                crate::i18n::t("换一个含图片的目录，或点右上角刷新重新扫描。"),
+                            ),
+                        };
+                        quiet_center_state(IconName::Images, hint, detail, &p)
+                    }
                 } else {
                     let _ = gallery;
                     self.render_quiet_grid(cx)
                 }
             }
-        });
+            };
+            body = body.child(content);
+        }
 
         body = body.child(self.render_view_dock(cx));
         area = area.child(body).child(toolbar);
@@ -511,10 +530,10 @@ impl AppView {
             };
             for ix in lo.min(flat.len())..hi.min(flat.len()) {
                 let image = &flat[ix];
-                if image.ext() == "svg" {
+                if !image.is_apple_photo() && image.ext() == "svg" {
                     continue;
                 }
-                let key = (image.abs_path(&root), px);
+                let key = (image.thumb_source(&root), px);
                 self.quiet
                     .thumbs
                     .request(&key, ix, &self.bg, QuietThumbPriority::Prefetch);

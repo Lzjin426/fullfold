@@ -268,6 +268,10 @@ fn windows_verbatim_prefix_is_stripped_for_paths_and_text() {
         size: 1,
         width: 1,
         height: 1,
+        is_video: false,
+        duration_ms: 0,
+        favorite: false,
+        source_id: String::new(),
     };
     let abs = image.abs_path(std::path::Path::new(r"\\?\C:\notes\Quiet"));
     assert!(!abs.to_string_lossy().contains(r"\\?\"), "{abs:?}");
@@ -300,4 +304,63 @@ fn scan_carries_real_pixel_sizes_for_layout() {
     assert_eq!((broken.width, broken.height), (0, 0));
     assert_eq!(broken.aspect(), 1.0, "读不到尺寸按正方形兜底");
     let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn local_video_import_is_listed_in_gallery_and_playable() {
+    use fullfold_core::{Backend, ImportSource, ScopeFilter, Sort};
+    use image::ImageEncoder;
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("clip.mp4");
+    std::fs::write(&src, b"fake mp4 bytes for fullfold video test").unwrap();
+    let poster = tmp.path().join("poster.png");
+    let mut png = Vec::new();
+    let pixels = [10u8, 20, 30, 255];
+    image::codecs::png::PngEncoder::new(&mut png)
+        .write_image(&pixels, 1, 1, image::ExtendedColorType::Rgba8)
+        .unwrap();
+    std::fs::write(&poster, &png).unwrap();
+    let library = tmp.path().join("library");
+    let backend = fullfold_core::Fullfold::open(&library).unwrap();
+    let source = ImportSource::LocalVideo {
+        path: src.clone(),
+        filename: "clip.mp4".to_string(),
+        poster: Some(poster),
+        duration_ms: 12_340,
+        width: 1920,
+        height: 1080,
+    };
+    let report = backend.import(vec![source], &mut |_| {}).unwrap();
+    let id = report.imported_ids.first().cloned().unwrap();
+    let item = backend.item(&id).unwrap();
+    assert_eq!(item.kind, fullfold_core::ItemKind::Video);
+    assert_eq!(item.duration_ms, 12_340);
+    assert!(backend
+        .original_path(&id)
+        .unwrap()
+        .to_string_lossy()
+        .ends_with("original.mp4"));
+    let page = backend
+        .query(
+            &fullfold_core::Filter {
+                scope: Some(ScopeFilter::Gallery),
+                ..Default::default()
+            },
+            Sort::AddedDesc,
+            0,
+            20,
+        )
+        .unwrap();
+    assert!(page.items.iter().any(|entry| entry.id == id));
+    let duplicate = backend
+        .import(vec![ImportSource::LocalVideo {
+            path: src,
+            filename: "clip.mp4".to_string(),
+            poster: None,
+            duration_ms: 0,
+            width: 0,
+            height: 0,
+        }], &mut |_| {})
+        .unwrap();
+    assert_eq!(duplicate.duplicates, 1);
 }

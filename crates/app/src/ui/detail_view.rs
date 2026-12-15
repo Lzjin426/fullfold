@@ -154,7 +154,7 @@ impl AppView {
 
     pub(crate) fn render_detail_view(
         &mut self,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let p = self.palette;
@@ -395,24 +395,46 @@ impl AppView {
         } else {
             p.canvas
         };
-        let asset = self.preview_asset_state(index);
-        let reveal_card = reveal.clone();
-        let viewer = crate::ui::image_viewer::ImageViewerCanvas {
-            id: "detail:canvas",
-            surface: crate::ui::image_viewer::ViewerSurface::Overlay,
-            asset: crate::ui::image_viewer::ViewerAsset::Preview(asset),
-            image_radius: 6.0,
-            image_border: Some(p.card_border),
-            image_shadow: true,
-            reveal: reveal_card,
-            placeholder_colors: (c0, c1),
-            body_bg: stage_bg,
+        let is_video = self.preview_media_is_video(index);
+        let mut canvas = if is_video {
+            div()
+                .id("detail:video-canvas")
+                .relative()
+                .h(px(canvas_h))
+                .min_h(px(0.))
+                .w_full()
+                .bg(stage_bg)
+                .child(self.render_preview_video_stage(
+                    index,
+                    (self.collection.content_w - 96.0).max(160.0),
+                    (canvas_h - 24.0).max(120.0),
+                    window,
+                    cx,
+                ))
+        } else {
+            let asset = self.preview_asset_state(index);
+            let reveal_card = reveal.clone();
+            let viewer = crate::ui::image_viewer::ImageViewerCanvas {
+                id: "detail:canvas",
+                surface: crate::ui::image_viewer::ViewerSurface::Overlay,
+                asset: crate::ui::image_viewer::ViewerAsset::Preview(asset),
+                image_radius: 6.0,
+                image_border: Some(p.card_border),
+                image_shadow: true,
+                reveal: reveal_card,
+                placeholder_colors: (c0, c1),
+                body_bg: stage_bg,
+            };
+            let mut c = self
+                .render_image_viewer_canvas(viewer, cx)
+                .h(px(canvas_h))
+                .min_h(px(0.))
+                .w_full();
+            if let Some(notice) = self.preview_apple_image_notice_overlay(index, cx) {
+                c = c.child(notice);
+            }
+            c
         };
-        let mut canvas = self
-            .render_image_viewer_canvas(viewer, cx)
-            .h(px(canvas_h))
-            .min_h(px(0.))
-            .w_full();
 
         let mut nav_btn = |id: &'static str, icon: IconName, delta: isize| {
             self.detail_icon_button(id, icon, false, false, cx)

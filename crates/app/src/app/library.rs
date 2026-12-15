@@ -40,6 +40,9 @@ impl AppView {
         self.snapshot_webview.destroy();
         self.bg.root = Some(info.root.clone());
         self.lib = Some(info.clone());
+        self.quiet.thumbs.set_cache_root(
+            fullfold_core::meta_dir(&info.root).join("cache"),
+        );
         self.library.reset_for_library(window, cx);
         self.collection.reset_for_library();
         self.modal.reset_for_library();

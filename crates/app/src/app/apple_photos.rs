@@ -1,0 +1,520 @@
+//! Apple / iCloud 照片只读外部源与预览层视频播放的主窗口协调动作。
+
+use crate::bg::{AppleFetchOutcome, AppleImportItem};
+use crate::state::quiet::{ApplePreviewPhase, AppleVideoPhase};
+use crate::*;
+use super::preview_media::PreviewVideoTarget;
+
+/// Apple 照片高清预览的叠加提示。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PreviewImageNotice {
+    Loading,
+    CloudOffline,
+    Failed(String),
+}
+
+impl AppView {
+    fn apple_cache_base(&self) -> Option<PathBuf> {
+        let lib = self.lib.as_ref()?;
+        Some(fullfold_core::meta_dir(&lib.root).join("cache"))
+    }
+
+    fn apple_preview_cache_path(&self, local_id: &str) -> Option<PathBuf> {
+        let base = self.apple_cache_base()?;
+        let hash = crate::platform::apple_photos::id_hash_hex(local_id);
+        Some(
+            base.join("apple-photos")
+                .join("previews")
+                .join(format!("{hash}.jpg")),
+        )
+    }
+
+    pub(super) fn apple_video_cache_path(&self, local_id: &str, filename: &str) -> Option<PathBuf> {
+        let base = self.apple_cache_base()?;
+        let hash = crate::platform::apple_photos::id_hash_hex(local_id);
+        let ext = filename
+            .rsplit_once('.')
+            .map(|(_, ext)| ext.to_ascii_lowercase())
+            .filter(|ext| fullfold_core::quiet_gallery::is_video_ext(ext))
+            .unwrap_or_else(|| "mov".to_string());
+        Some(
+            base.join("apple-photos")
+                .join("videos")
+                .join(format!("{hash}.{ext}")),
+        )
+    }
+
+    pub(super) fn library_item_dir(&self, item: &fullfold_core::ItemSummary) -> Option<PathBuf> {
+        let lib = self.lib.as_ref()?;
+        let dt = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(item.added_at)?;
+        Some(
+            lib.root
+                .join(dt.format("%Y").to_string())
+                .join(dt.format("%Y-%m").to_string())
+                .join(&item.id),
+        )
+    }
+
+    // ---------- 外部仓库接入与权限 ----------
+
+    /// 侧栏「external +」→ Apple / iCloud 照片：已挂载则聚焦现有条目并轻提示。
+    pub(crate) fn mount_apple_photos_repo(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !crate::platform::apple_photos::supported() {
+            self.show_notice(crate::i18n::t("仅 macOS 支持 Apple / iCloud 照片").into());
+            cx.notify();
+            return;
+        }
+        let kind = fullfold_core::config::settings::ExternalRepoKind::ApplePhotos;
+        let path = fullfold_core::config::settings::APPLE_PHOTOS_REPO_PATH;
+        let name = crate::i18n::t("Apple / iCloud 照片");
+        let (ix, added) = crate::ui::quiet_gallery_view::push_quiet_repo(
+            &mut self.quiet.repos,
+            kind,
+            name,
+            path,
+        );
+        self.persist_quiet_repos();
+        let id = self.quiet.repos[ix].id.clone();
+        self.close_popup();
+        if self.space != AppSpace::Gallery {
+            self.set_space(AppSpace::Gallery, window, cx);
+        }
+        if added {
+            self.start_quiet_row_entrance(&id, cx);
+        }
+        self.set_nav(NavSel::QuietRepo(id), window, cx);
+        self.quiet.apple.permission_checked = false;
+        self.quiet.apple.active = true;
+        self.bg.send(Job::ApplePhotosStatus);
+        self.show_notice(if added {
+            crate::i18n::t("已接入「Apple / iCloud 照片」（只读，不改原相册）").to_string()
+        } else {
+            crate::i18n::t("「Apple / iCloud 照片」已在侧栏").to_string()
+        });
+        #[cfg(feature = "devtools")]
+        {
+            self.dev_dirty = true;
+        }
+        cx.notify();
+    }
+
+    /// 「连接 Apple 照片」：触发系统授权弹窗（等待期间禁用重复点击）。
+    pub(crate) fn request_apple_photos_permission(&mut self, cx: &mut Context<Self>) {
+        if self.quiet.apple.auth_pending {
+            return;
+        }
+        self.quiet.apple.auth_pending = true;
+        self.bg.send(Job::ApplePhotosRequestPermission);
+        cx.notify();
+    }
+
+    /// 重新查询授权状态（从系统设置返回后点「重新检查」）。
+    pub(crate) fn refresh_apple_photos_status(&mut self, cx: &mut Context<Self>) {
+        self.bg.send(Job::ApplePhotosStatus);
+        cx.notify();
+    }
+
+    /// 打开系统设置 → 隐私与安全性 → 照片。
+    pub(crate) fn open_apple_photos_settings(&mut self, cx: &mut Context<Self>) {
+        if let Err(err) = crate::platform::shell::open_photos_privacy_settings() {
+            self.show_notice(crate::i18n::tf(
+                "无法打开系统设置：{err}",
+                &[("err", format!("{}", err))],
+            ));
+        }
+        cx.notify();
+    }
+
+    /// 权限状态更新落地：可读则自动开始/刷新扫描；被拒则清空扫描保持引导卡。
+    pub(crate) fn apply_apple_photos_status(
+        &mut self,
+        status: fullfold_core::apple_photos::PhotoPermission,
+        cx: &mut Context<Self>,
+    ) {
+        self.quiet.apple.permission = status;
+        self.quiet.apple.permission_checked = true;
+        self.quiet.apple.auth_pending = false;
+        if self.quiet_gallery_active()
+            && self
+                .active_quiet_repo()
+                .is_some_and(|repo| repo.kind == fullfold_core::config::settings::ExternalRepoKind::ApplePhotos)
+        {
+            if status.can_read() {
+                if let Some(repo_id) = self.quiet.loaded_repo.clone() {
+                    self.request_quiet_repo_scan(&repo_id);
+                }
+            } else {
+                self.quiet.cancel_auto = false;
+                self.cancel_quiet_scan();
+                self.quiet.pending = false;
+                self.quiet.flat = Rc::new(Vec::new());
+                self.quiet.owners = Rc::new(HashMap::new());
+                self.quiet.selection.clear();
+                self.quiet.anchor_rel = None;
+                self.quiet.phase =
+                    ui::quiet_gallery_view::QuietGalleryPhase::Ready(Rc::new(
+                        fullfold_core::quiet_gallery::QuietGallery::default(),
+                    ));
+                self.quiet.bump_layout();
+            }
+        }
+        cx.notify();
+    }
+
+    /// 顶部固定视图切换：全部照片 / 个人收藏。
+    pub(crate) fn switch_apple_view(
+        &mut self,
+        view: fullfold_core::apple_photos::ApplePhotosView,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.quiet.set_apple_view(view) {
+            return;
+        }
+        if self.modal.overlay.is_some() {
+            self.dismiss_preview_immediately();
+            self.video.deactivate_standalone();
+        }
+        cx.notify();
+    }
+
+    // ---------- 导入到本地图库 ----------
+
+    pub(crate) fn is_apple_repo_active(&self) -> bool {
+        self.quiet.apple.active
+            && self
+                .active_quiet_repo()
+                .is_some_and(|repo| repo.kind == fullfold_core::config::settings::ExternalRepoKind::ApplePhotos)
+    }
+
+    pub(crate) fn start_apple_import(
+        &mut self,
+        items: Vec<AppleImportItem>,
+        folder: Option<FolderId>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.lib.is_none() || items.is_empty() {
+            return;
+        }
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.interaction.import = Some(ImportAnim {
+            progress: 0.0,
+            target: 0.02,
+            cancel: cancel.clone(),
+            started_at: Instant::now(),
+            done: 0,
+            total: 0,
+            cancelling: false,
+        });
+        self.interaction.import_hint = None;
+        self.bg.send(Job::ApplePhotosImport {
+            items,
+            folder,
+            cancel,
+        });
+        #[cfg(feature = "devtools")]
+        {
+            self.dev_dirty = true;
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn import_apple_by_local_id(
+        &mut self,
+        local_id: &str,
+        folder: Option<FolderId>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(image) = self
+            .quiet
+            .flat
+            .iter()
+            .find(|image| image.source_id == local_id)
+            .cloned()
+        else {
+            return;
+        };
+        let name = image.name.clone();
+        let item = AppleImportItem {
+            local_id: local_id.to_string(),
+            filename: image.name.clone(),
+            is_video: image.is_video,
+            duration_ms: image.duration_ms,
+            width: image.width,
+            height: image.height,
+        };
+        self.start_apple_import(vec![item], folder, cx);
+        self.show_notice(crate::i18n::tf(
+            "正在从 Apple 照片导入「{name}」…",
+            &[("name", name)],
+        ));
+    }
+
+    pub(crate) fn open_apple_import_menu(
+        &mut self,
+        local_id: String,
+        name: String,
+        is_video: bool,
+        pos: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_context_menu(ContextMenu {
+            kind: ContextMenuKind::AppleImage {
+                local_id,
+                name,
+                is_video,
+            },
+            pos,
+        });
+    }
+
+    /// Apple 照片多选批量导入：复用既有批量菜单（`QuietBatch`）与导入流程。
+    pub(crate) fn import_apple_selection(
+        &mut self,
+        rels: Vec<String>,
+        folder: Option<FolderId>,
+        cx: &mut Context<Self>,
+    ) {
+        let items: Vec<AppleImportItem> = self
+            .quiet
+            .flat
+            .iter()
+            .filter(|image| rels.iter().any(|rel| rel == &image.rel))
+            .map(|image| AppleImportItem {
+                local_id: image.source_id.clone(),
+                filename: image.name.clone(),
+                is_video: image.is_video,
+                duration_ms: image.duration_ms,
+                width: image.width,
+                height: image.height,
+            })
+            .collect();
+        if items.is_empty() {
+            return;
+        }
+        let count = items.len();
+        self.start_apple_import(items, folder, cx);
+        self.show_notice(crate::i18n::tf(
+            "正在导入所选 {count} 项到图库…",
+            &[("count", format!("{}", count))],
+        ));
+    }
+
+    // ---------- 高清预览与视频代理 ----------
+
+    pub(crate) fn request_apple_preview(&mut self, local_id: &str, width: u32, height: u32) {
+        let Some(dest) = self.apple_preview_cache_path(local_id) else {
+            return;
+        };
+        if let Some(ApplePreviewPhase::Ready(path)) = self.quiet.apple.previews.get(local_id) {
+            if path.is_file() {
+                return;
+            }
+        }
+        if dest.is_file() {
+            self.quiet
+                .apple
+                .previews
+                .insert(local_id.to_string(), ApplePreviewPhase::Ready(dest));
+            return;
+        }
+        if matches!(
+            self.quiet.apple.previews.get(local_id),
+            Some(ApplePreviewPhase::Loading)
+                | Some(ApplePreviewPhase::CloudOnly)
+                | Some(ApplePreviewPhase::Failed(_))
+        ) {
+            return;
+        }
+        self.quiet
+            .apple
+            .previews
+            .insert(local_id.to_string(), ApplePreviewPhase::Loading);
+        self.bg.send(Job::ApplePhotosPreview {
+            local_id: local_id.to_string(),
+            width: width.max(1),
+            height: height.max(1),
+            dest,
+        });
+    }
+
+    /// Apple 照片高清预览资源状态：本地先铺 512 缩略图，高清到达无缝替换；离线保持缩略图。
+    pub(crate) fn quiet_apple_preview_state(&mut self, index: usize) -> PreviewAssetState {
+        let Some(image) = self.quiet.flat.get(index).cloned() else {
+            return PreviewAssetState::Placeholder;
+        };
+        let Some(root) = self.quiet.root.clone() else {
+            return PreviewAssetState::Missing(crate::i18n::t("外部仓库目录当前不可用").into());
+        };
+        let local_id = image.source_id.clone();
+        self.request_apple_preview(&local_id, image.width, image.height);
+        let phase = self.quiet.apple.previews.get(&local_id).cloned();
+        let key = (image.thumb_source(&root), 512);
+        let thumb = if let Some(path) = self.quiet.thumbs.get(&key) {
+            Some(path)
+        } else {
+            self.quiet.thumbs.request_pinned(&key, &self.bg);
+            None
+        };
+        match phase {
+            Some(ApplePreviewPhase::Ready(path)) => {
+                let underlay = thumb.filter(|preview| preview != &path);
+                PreviewAssetState::Ready {
+                    path,
+                    underlay,
+                }
+            }
+            Some(ApplePreviewPhase::Loading) | None => match thumb {
+                Some(path) => PreviewAssetState::Ready {
+                    path,
+                    underlay: None,
+                },
+                None => PreviewAssetState::Loading,
+            },
+            Some(ApplePreviewPhase::CloudOnly) => match thumb {
+                Some(path) => PreviewAssetState::Ready {
+                    path,
+                    underlay: None,
+                },
+                None => PreviewAssetState::Missing(
+                    crate::i18n::t(CLOUD_OFFLINE_MESSAGE).to_string(),
+                ),
+            },
+            Some(ApplePreviewPhase::Failed(message)) => match thumb {
+                Some(path) => PreviewAssetState::Ready {
+                    path,
+                    underlay: None,
+                },
+                None => PreviewAssetState::Missing(message),
+            },
+            Some(ApplePreviewPhase::Idle) => PreviewAssetState::Loading,
+        }
+    }
+
+    pub(crate) fn apply_apple_preview_result(
+        &mut self,
+        local_id: String,
+        result: AppleFetchOutcome,
+        cx: &mut Context<Self>,
+    ) {
+        let phase = match result {
+            AppleFetchOutcome::Ready(path) => ApplePreviewPhase::Ready(path),
+            AppleFetchOutcome::CloudOnly => ApplePreviewPhase::CloudOnly,
+            AppleFetchOutcome::Failed(message) => ApplePreviewPhase::Failed(message),
+        };
+        self.quiet.apple.previews.insert(local_id, phase);
+        cx.notify();
+    }
+
+    pub(crate) fn apply_apple_video_prepared(
+        &mut self,
+        local_id: String,
+        result: AppleFetchOutcome,
+        cx: &mut Context<Self>,
+    ) {
+        let phase = match result {
+            AppleFetchOutcome::Ready(path) => AppleVideoPhase::Ready(path),
+            AppleFetchOutcome::CloudOnly => AppleVideoPhase::CloudOnly,
+            AppleFetchOutcome::Failed(message) => AppleVideoPhase::Failed(message),
+        };
+        self.quiet.apple.videos.insert(local_id.clone(), phase.clone());
+        if let AppleVideoPhase::Ready(path) = phase {
+            if let Some(index) = self
+                .modal
+                .overlay
+                .as_ref()
+                .map(|overlay| overlay.index)
+            {
+                if let Some(PreviewVideoTarget::Apple {
+                    local_id: current,
+                    filename,
+                }) = self.preview_video_target(index)
+                {
+                    if current == local_id {
+                        self.activate_apple_preview_video(&local_id, &filename, &path);
+                    }
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn retry_apple_preview(&mut self, cx: &mut Context<Self>) {
+        let Some(index) = self.modal.overlay.as_ref().map(|ov| ov.index) else {
+            return;
+        };
+        let Some(local_id) = self.quiet.flat.get(index).and_then(|image| {
+            if image.is_apple_photo() && !image.is_video {
+                Some((image.source_id.clone(), image.width, image.height))
+            } else {
+                None
+            }
+        }) else {
+            return;
+        };
+        if let Some(dest) = self.apple_preview_cache_path(&local_id.0) {
+            let _ = std::fs::remove_file(dest);
+        }
+        self.quiet.apple.previews.remove(&local_id.0);
+        self.request_apple_preview(&local_id.0, local_id.1, local_id.2);
+        cx.notify();
+    }
+
+    pub(crate) fn retry_apple_video(&mut self, cx: &mut Context<Self>) {
+        let Some(index) = self.modal.overlay.as_ref().map(|ov| ov.index) else {
+            return;
+        };
+        let Some(PreviewVideoTarget::Apple { local_id, .. }) = self.preview_video_target(index)
+        else {
+            return;
+        };
+        self.video.deactivate_standalone();
+        self.quiet.apple.videos.remove(&local_id);
+        if let Some(PreviewVideoTarget::Apple { filename, .. }) = self.preview_video_target(index) {
+            if let Some(dest) = self.apple_video_cache_path(&local_id, &filename) {
+                let _ = std::fs::remove_file(dest);
+            }
+        }
+        self.prepare_preview_media(index);
+        cx.notify();
+    }
+
+    /// 当前 Apple 图片预览的叠加提示（加载高清 / 离线 / 失败）。
+    pub(crate) fn preview_image_notice(&self, index: usize) -> Option<PreviewImageNotice> {
+        if self.preview_source() != PreviewSource::Quiet {
+            return None;
+        }
+        let image = self.quiet.flat.get(index)?;
+        if image.is_video || !image.is_apple_photo() {
+            return None;
+        }
+        match self.quiet.apple.previews.get(&image.source_id) {
+            Some(ApplePreviewPhase::Loading) => Some(PreviewImageNotice::Loading),
+            Some(ApplePreviewPhase::CloudOnly) => Some(PreviewImageNotice::CloudOffline),
+            Some(ApplePreviewPhase::Failed(message)) => {
+                Some(PreviewImageNotice::Failed(message.clone()))
+            }
+            _ => None,
+        }
+    }
+
+    /// 当前预览的 Apple 图片源（若适用），供资源状态机与重试共用。
+    pub(crate) fn apple_quiet_image_at(&self, index: usize) -> Option<fullfold_core::quiet_gallery::QuietImage> {
+        if self.preview_source() != PreviewSource::Quiet {
+            return None;
+        }
+        let image = self.quiet.flat.get(index)?.clone();
+        image.is_apple_photo().then_some(image)
+    }
+
+    /// 内部辅助：没有授权时返回 true，供 UI 渲染权限引导卡。
+    pub(crate) fn apple_permission_blocked(&self) -> bool {
+        self.is_apple_repo_active() && !self.quiet.apple.permission.can_read()
+    }
+}
+
+/// 供测试与其他模块复用的离线提示文案 key。
+pub(crate) const CLOUD_OFFLINE_MESSAGE: &str = "原件在 iCloud 云端，联网后可查看或播放";

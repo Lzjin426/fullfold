@@ -25,9 +25,15 @@ pub enum ExternalRepoKind {
     Quiet,
     /// Obsidian 库：优先扫描默认素材/附件目录，解析不到时回退整个库。
     Obsidian,
-    /// 本机任意文件夹：递归只读浏览图片。
+    /// 本机任意文件夹：递归只读浏览图片与视频。
     Folder,
+    /// macOS Apple / iCloud 照片库（PhotoKit 只读：全部照片 / 个人收藏）。
+    ApplePhotos,
 }
+
+/// Apple / iCloud 照片只读源的固定占位路径：它不指向磁盘目录，所有访问都走系统
+/// PhotoKit 只读通道；持久化与去重共用这一个稳定标识。
+pub const APPLE_PHOTOS_REPO_PATH: &str = "apple-photos://library";
 
 impl ExternalRepoKind {
     /// 持久化与协议里的稳定短名。
@@ -36,6 +42,7 @@ impl ExternalRepoKind {
             ExternalRepoKind::Quiet => "quiet",
             ExternalRepoKind::Obsidian => "obsidian",
             ExternalRepoKind::Folder => "folder",
+            ExternalRepoKind::ApplePhotos => "apple-photos",
         }
     }
 
@@ -46,6 +53,8 @@ impl ExternalRepoKind {
             "folder" | "local" | "local-folder" | "local_folder" | "directory" => {
                 ExternalRepoKind::Folder
             }
+            "apple-photos" | "apple_photos" | "applephotos" | "apple" | "photos"
+            | "icloud-photos" | "icloud_photos" => ExternalRepoKind::ApplePhotos,
             _ => ExternalRepoKind::Quiet,
         }
     }
@@ -294,6 +303,11 @@ impl AppSettings {
             repo.name = repo.name.trim().to_string();
             repo.path = repo.path.trim().to_string();
             repo.color = crate::api::normalize_folder_color(repo.color.as_deref()).unwrap_or(None);
+            if repo.kind == ExternalRepoKind::ApplePhotos {
+                // Apple 照片只读源不绑定磁盘目录：统一落固定占位路径，避免换机/手工
+                // 改写路径导致同一个系统相册被重复挂载。
+                repo.path = APPLE_PHOTOS_REPO_PATH.to_string();
+            }
             !repo.name.is_empty() && !repo.path.is_empty()
         });
         if Sort::from_str(&self.sort).is_none() {
@@ -830,7 +844,8 @@ mod tests {
             r#"{"quiet_repos":[
                 {"name":"Quiet.md","path":"/tmp/q","kind":"quiet"},
                 {"name":"SecondBrain","path":"/tmp/ob","kind":"obsidian"},
-                {"name":"PhotoRefs","path":"/tmp/pics","kind":"local-folder"}
+                {"name":"PhotoRefs","path":"/tmp/pics","kind":"local-folder"},
+                {"name":"Apple 照片","path":"apple-photos://library","kind":"apple-photos"}
             ]}"#,
         );
         let kinds: Vec<_> = all.quiet_repos.iter().map(|r| r.kind).collect();
@@ -839,15 +854,24 @@ mod tests {
             vec![
                 ExternalRepoKind::Quiet,
                 ExternalRepoKind::Obsidian,
-                ExternalRepoKind::Folder
+                ExternalRepoKind::Folder,
+                ExternalRepoKind::ApplePhotos
             ]
         );
 
-        // 序列化后重新解析，三种类型都不漂移。
+        // 序列化后重新解析，四种类型都不漂移。
         let raw = serde_json::to_string(&all).unwrap();
         assert!(raw.contains("\"kind\":\"obsidian\""));
         assert!(raw.contains("\"kind\":\"folder\""));
+        assert!(raw.contains("\"kind\":\"apple-photos\""));
         assert_eq!(parse_settings_json(&raw).quiet_repos, all.quiet_repos);
+
+        // Apple 照片只读源归一化固定占位路径；别名与旧字段同样兼容。
+        let aliased = parse_settings_json(
+            r#"{"quiet_repos":[{"name":"Photos","path":"/tmp/ignored","kind":"apple_photos"}]}"#,
+        );
+        assert_eq!(aliased.quiet_repos[0].kind, ExternalRepoKind::ApplePhotos);
+        assert_eq!(aliased.quiet_repos[0].path, super::APPLE_PHOTOS_REPO_PATH);
 
         // 未知类型不报错、优雅回退 Quiet；宽容解析路径同样生效。
         let unknown = parse_settings_json(

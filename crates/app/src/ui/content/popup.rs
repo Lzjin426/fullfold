@@ -56,7 +56,7 @@ impl AppView {
                     34.0,
                 );
                 use fullfold_core::config::settings::ExternalRepoKind;
-                let options = [
+                let mut options = vec![
                     (
                         "ext:add:quiet",
                         ExternalRepoKind::Quiet,
@@ -76,6 +76,14 @@ impl AppView {
                         crate::i18n::t("任选电脑目录直接浏览里面的图片"),
                     ),
                 ];
+                if crate::platform::apple_photos::supported() {
+                    options.push((
+                        "ext:add:apple",
+                        ExternalRepoKind::ApplePhotos,
+                        crate::i18n::t("Apple / iCloud 照片"),
+                        crate::i18n::t("只读浏览系统照片库，不修改原相册"),
+                    ));
+                }
                 for (key, kind, title, subtitle) in options {
                     let hover = self.hover_value(key);
                     let tint =
@@ -83,7 +91,7 @@ impl AppView {
                     let icon = crate::ui::quiet_gallery_view::external_repo_icon(
                         kind,
                         menu_metrics::ICON + 1.0,
-                        if kind == ExternalRepoKind::Quiet {
+                        if matches!(kind, ExternalRepoKind::Quiet) {
                             p.text_secondary
                         } else {
                             tint
@@ -133,12 +141,15 @@ impl AppView {
                             this.set_hover_target(key, if *h { 1. } else { 0. });
                             cx.notify();
                         }))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                             this.close_popup();
                             match kind {
                                 ExternalRepoKind::Quiet => this.open_quiet_repo_picker(cx),
                                 ExternalRepoKind::Obsidian => this.open_obsidian_picker(cx),
                                 ExternalRepoKind::Folder => this.pick_local_folder_and_mount(cx),
+                                ExternalRepoKind::ApplePhotos => {
+                                    this.mount_apple_photos_repo(window, cx);
+                                }
                             }
                             cx.notify();
                         }));

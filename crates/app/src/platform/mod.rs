@@ -1,9 +1,13 @@
 //! 跨平台底层隔离层：集中封装平台能力快照、子进程调用、系统壳层与原生内嵌 WebView，
 //! 避免 `Command::new` 与平台分支散落到业务和界面模块。
 
+pub(crate) mod apple_photos;
 pub(crate) mod caps;
 pub(crate) mod compare_window;
 pub(crate) mod locale;
+#[cfg(target_os = "macos")]
+pub(crate) mod macos_cg;
+pub(crate) mod media_probe;
 pub(crate) mod process;
 pub(crate) mod shell;
 #[doc(hidden)]

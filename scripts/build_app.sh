@@ -161,6 +161,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleShortVersionString</key><string>$VERSION</string>
   <key>CFBundleVersion</key><string>$BUILD</string>
   <key>CFBundleIconFile</key><string>fullfold-dev.icns</string>
+  <key>NSPhotoLibraryUsageDescription</key><string>用于只读浏览你的 Apple / iCloud 照片库，并按需将选中的照片或视频复制到本地 Fullfold 图库，不会修改或删除你的系统相册。</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>

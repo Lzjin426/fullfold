@@ -365,6 +365,9 @@ impl AppView {
                 Msg::QuietGalleryProgress { .. } |
                 Msg::QuietGalleryCanceled { .. } |
                 Msg::QuietThumb { .. } |
+                Msg::ApplePhotosStatus(..) |
+                Msg::ApplePhotosPreview { .. } |
+                Msg::ApplePhotosVideoPrepared { .. } |
                 Msg::QuietFolders { .. } |
                 Msg::QuietFolderCreated { .. } |
                 Msg::QuietCliDone(..) |
@@ -568,3 +571,7 @@ mod conditions_tests;
 #[cfg(test)]
 #[path = "../tests/unit/ui_quiet_two_way_gate_tests.rs"]
 mod quiet_two_way_gate_tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/apple_photos_video_tests.rs"]
+mod apple_photos_video_tests;

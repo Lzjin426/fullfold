@@ -146,7 +146,10 @@ fn open_target(app: &AppView, target: &str) -> Option<usize> {
 
 /// 第一条可全屏预览的素材（图片）；文章不能进快看或内嵌详情。
 fn preview_target(app: &AppView) -> Option<usize> {
-    app.collection.items.iter().position(|item| item.kind == ItemKind::Image)
+    app.collection
+        .items
+        .iter()
+        .position(|item| matches!(item.kind, ItemKind::Image | ItemKind::Video))
 }
 
 fn popup_kind(name: &str) -> Option<PopupKind> {

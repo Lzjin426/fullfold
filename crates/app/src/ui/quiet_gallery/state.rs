@@ -47,9 +47,41 @@ impl AppView {
         let Some(lib) = &self.lib else {
             return;
         };
+        let is_apple = repo.kind
+            == fullfold_core::config::settings::ExternalRepoKind::ApplePhotos;
+        self.quiet.apple.active = is_apple;
         let cache = fullfold_core::meta_dir(&lib.root)
             .join("cache")
             .join(quiet_repo_cache_name(repo_id));
+        if is_apple {
+            self.quiet.cancel_auto = false;
+            self.cancel_quiet_scan();
+            if !self.quiet.apple.permission_checked {
+                self.quiet.loaded_repo = Some(repo_id.to_string());
+                self.quiet.root = Some(PathBuf::from(&repo.path));
+                self.quiet.flat = Rc::new(Vec::new());
+                self.quiet.owners = Rc::new(HashMap::new());
+                self.quiet.phase = QuietGalleryPhase::Ready(Rc::new(
+                    fullfold_core::quiet_gallery::QuietGallery::default(),
+                ));
+                self.quiet.pending = true;
+                self.quiet.bump_layout();
+                self.bg.send(Job::ApplePhotosStatus);
+                return;
+            }
+            if !self.quiet.apple.permission.can_read() {
+                self.quiet.loaded_repo = Some(repo_id.to_string());
+                self.quiet.root = Some(PathBuf::from(&repo.path));
+                self.quiet.flat = Rc::new(Vec::new());
+                self.quiet.owners = Rc::new(HashMap::new());
+                self.quiet.phase = QuietGalleryPhase::Ready(Rc::new(
+                    fullfold_core::quiet_gallery::QuietGallery::default(),
+                ));
+                self.quiet.pending = false;
+                self.quiet.bump_layout();
+                return;
+            }
+        }
         // Obsidian 每次扫描前重新解析默认附件目录：目录被移动/删除时自动回退整库，
         // 不把过期子目录写进设置，也不碰库里的任何文件。
         let scan_root = match repo.kind {
@@ -62,8 +94,14 @@ impl AppView {
         // 切换仓库优先命中内存快照，其次读磁盘缓存，只有全新且无缓存才进骨架态。
         let keep_current = self.quiet.loaded_repo.as_deref() == Some(repo_id)
             && matches!(self.quiet.phase, QuietGalleryPhase::Ready(_));
-        if !keep_current {
-            let disk = if self.quiet.has_snapshot(repo_id) {
+        if is_apple && self.quiet.has_snapshot(repo_id) {
+            // 授权后回到 Apple 照片：直接恢复内存快照并重新按当前视图过滤。
+            self.quiet.pending = true;
+            self.quiet.scan_progress = None;
+            self.quiet.loaded_repo = Some(repo_id.to_string());
+            self.quiet.restore_snapshot(repo_id);
+        } else if !keep_current {
+            let disk = if is_apple || self.quiet.has_snapshot(repo_id) {
                 None
             } else {
                 fullfold_core::quiet_gallery::load_cached_gallery(&cache, &scan_root)
@@ -177,7 +215,13 @@ impl AppView {
     ) {
         let source_for_compare = source.clone();
         match path {
-            Ok(p) => self.quiet.thumbs.insert((source, px), p),
+            Ok(p) => {
+                self.quiet.thumbs.cloud.remove(&(source.clone(), px));
+                self.quiet.thumbs.insert((source, px), p)
+            }
+            Err(message) if message == crate::platform::apple_photos::CLOUD_ONLY_ERROR => {
+                self.quiet.thumbs.mark_cloud((source, px));
+            }
             Err(_) => self.quiet.thumbs.mark_failed((source, px)),
         }
         self.sync_compare_quiet_thumb(&source_for_compare, cx);
@@ -211,6 +255,10 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         if self.lib.is_none() || rels.is_empty() {
+            return;
+        }
+        if self.is_apple_repo_active() {
+            self.import_apple_selection(rels, folder, cx);
             return;
         }
         let Some(root) = self.quiet.root.clone() else {

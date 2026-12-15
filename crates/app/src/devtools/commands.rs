@@ -1,6 +1,7 @@
 //! Development command execution.
 
 use super::*;
+use fullfold_core::apple_photos::ApplePhotosView;
 
 pub(super) fn apply_command(
     app: &mut AppView,
@@ -94,6 +95,63 @@ pub(super) fn apply_command(
                 cx.notify();
                 acted = true;
             }
+            // 隔离验收：直接挂载本机外部文件夹仓库（与用户在选目录对话框确认后的真实路径一致）。
+            "external_folder" => {
+                let path = value.trim().to_string();
+                if !path.is_empty() {
+                    let name = std::path::Path::new(&path)
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("Folder")
+                        .to_string();
+                    app.import_external_repo(
+                        fullfold_core::config::settings::ExternalRepoKind::Folder,
+                        name,
+                        path,
+                        window,
+                        cx,
+                    );
+                    acted = true;
+                }
+            }
+            // Apple / iCloud 照片只读源：挂载 / 授权 / 状态 / 系统设置 / 视图切换（真机隔离验收）。
+            "apple" => match value.trim().to_ascii_lowercase().as_str() {
+                "mount" | "open" => {
+                    app.mount_apple_photos_repo(window, cx);
+                    acted = true;
+                }
+                "connect" | "request" => {
+                    app.request_apple_photos_permission(cx);
+                    acted = true;
+                }
+                "status" | "check" => {
+                    app.refresh_apple_photos_status(cx);
+                    acted = true;
+                }
+                "settings" => {
+                    app.open_apple_photos_settings(cx);
+                    acted = true;
+                }
+                "all" => {
+                    app.switch_apple_view(ApplePhotosView::All, cx);
+                    acted = true;
+                }
+                "favorites" | "fav" => {
+                    app.switch_apple_view(ApplePhotosView::Favorites, cx);
+                    acted = true;
+                }
+                "retry" => {
+                    if let Some(ix) = app.modal.overlay.as_ref().map(|ov| ov.index) {
+                        if app.preview_media_is_video(ix) {
+                            app.retry_apple_video(cx);
+                        } else {
+                            app.retry_apple_preview(cx);
+                        }
+                        acted = true;
+                    }
+                }
+                _ => {}
+            },
             // 视觉巡检：打开/关闭「接入 Obsidian 仓库」弹窗（自动发现走后台）。
             "obsidian_picker" => {
                 if matches!(

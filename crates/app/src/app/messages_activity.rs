@@ -77,6 +77,15 @@ impl AppView {
             Msg::QuietThumb { source, px, path } => {
                 self.apply_quiet_thumb(source, px, path, cx);
             }
+            Msg::ApplePhotosStatus(status) => {
+                self.apply_apple_photos_status(status, cx);
+            }
+            Msg::ApplePhotosPreview { local_id, result } => {
+                self.apply_apple_preview_result(local_id, result, cx);
+            }
+            Msg::ApplePhotosVideoPrepared { local_id, result } => {
+                self.apply_apple_video_prepared(local_id, result, cx);
+            }
             Msg::QuietFolders {
                 library_key,
                 result,

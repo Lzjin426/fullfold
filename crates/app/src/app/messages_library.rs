@@ -84,7 +84,7 @@ impl AppView {
                             let old_previewable: Vec<bool> = self
                                 .collection.items
                                 .iter()
-                                .map(|i| i.kind == ItemKind::Image)
+                                .map(|i| matches!(i.kind, ItemKind::Image | ItemKind::Video))
                                 .collect();
                             self.collection.items = Rc::new(page.items);
                             // 列表换血后悬停/长按目标都可能失效，先清掉避免误开旧下标。
@@ -145,7 +145,7 @@ impl AppView {
                                 let new_previewable: Vec<bool> = self
                                     .collection.items
                                     .iter()
-                                    .map(|i| i.kind == ItemKind::Image)
+                                    .map(|i| matches!(i.kind, ItemKind::Image | ItemKind::Video))
                                     .collect();
                                 match preview_index_after_refresh(
                                     old_index,

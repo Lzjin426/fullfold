@@ -379,7 +379,26 @@ impl Worker {
                             &root,
                             &mut report,
                         )
-                        .map(|gallery| (gallery, false))
+                        .map(|mut gallery| {
+                            super::apple_ops::enrich_folder_video_metadata(&mut gallery, &root);
+                            (gallery, false)
+                        })
+                    }
+                    fullfold_core::config::settings::ExternalRepoKind::ApplePhotos => {
+                        if !crate::platform::apple_photos::supported()
+                            || !crate::platform::apple_photos::authorization_status().can_read()
+                        {
+                            Ok((fullfold_core::quiet_gallery::QuietGallery::default(), false))
+                        } else {
+                            crate::platform::apple_photos::fetch_assets()
+                                .map(|assets| {
+                                    (
+                                        fullfold_core::apple_photos::gallery_from_assets(assets),
+                                        false,
+                                    )
+                                })
+                                .map_err(fullfold_core::CoreError::Unsupported)
+                        }
                     }
                 };
                 match outcome {
@@ -415,12 +434,26 @@ impl Worker {
                     .send(Msg::ExternalRepoCountScanned { repo_id, result });
             }
             #[cfg(not(target_family = "wasm"))]
-            Job::QuietThumb { source, px } => {
-                let result = match &self.backend {
-                    Some(b) => b.quiet_thumbnail(&source, px).map_err(err),
-                    None => Err(crate::i18n::t("尚未打开图库").into()),
-                };
+            Job::QuietThumb {
+                source,
+                px,
+                cache_root,
+            } => {
+                let result = super::apple_ops::quiet_thumb_result(
+                    self.backend.as_ref(),
+                    &source,
+                    px,
+                    &cache_root,
+                );
                 let _ = self.tx.send(Msg::QuietThumb { source, px, path: result });
+            }
+            #[cfg(not(target_family = "wasm"))]
+            job @ (Job::ApplePhotosStatus
+            | Job::ApplePhotosRequestPermission
+            | Job::ApplePhotosPreview { .. }
+            | Job::ApplePhotosVideoPrepare { .. }
+            | Job::ApplePhotosImport { .. }) => {
+                super::apple_ops::run_job(&self.tx, self.backend.as_ref(), job);
             }
             #[cfg(not(target_family = "wasm"))]
             Job::QuietLoadFolders {
@@ -749,47 +782,10 @@ impl Worker {
             }
             #[cfg(not(target_family = "wasm"))]
             Job::QuietExport { id, dest } => {
-                let result = match &self.backend {
-                    Some(b) => match b.export_quiet(&id) {
-                        Ok(quiet) => (|| -> std::result::Result<PathBuf, String> {
-                            let dst = unique_dest(
-                                dest.parent().unwrap_or(std::path::Path::new(".")),
-                                &dest
-                                    .file_name()
-                                    .map(|n| n.to_string_lossy().to_string())
-                                    .unwrap_or_else(|| "article.xml".into()),
-                            );
-                            let Some(parent) = dst.parent() else {
-                                return Err(crate::i18n::t("导出路径没有父目录").to_string());
-                            };
-                            if let Err(e) = std::fs::create_dir_all(parent) {
-                                return Err(crate::i18n::tf("创建导出目录失败：{e}", &[("e", format!("{}", e))]));
-                            }
-                            let (xml, created) = match stage_xml_assets(
-                                &quiet.xml,
-                                &quiet.assets,
-                                &quiet.asset_names,
-                                &id,
-                                Some(parent),
-                            ) {
-                                Ok(staged) => staged,
-                                Err(e) => return Err(e),
-                            };
-                            if let Err(e) = std::fs::write(&dst, xml.as_bytes()) {
-                                for path in created {
-                                    let _ = std::fs::remove_file(path);
-                                }
-                                return Err(crate::i18n::tf("写入 XML 失败：{e}", &[("e", format!("{}", e))]));
-                            }
-                            Ok(dst)
-                        })(),
-                        Err(e) => Err(err(e)),
-                    },
-                    None => Err(crate::i18n::t("尚未打开图库").into()),
-                };
-                let _ = self.tx.send(Msg::QuietDone(result));
+                super::quiet_export_ops::run(&self.tx, self.backend.as_ref(), id, dest);
             }
             _ => unreachable!("job dispatched to wrong worker"),
         }
     }
+
 }

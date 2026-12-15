@@ -9,6 +9,10 @@ fn image(rel: &str) -> QuietImage {
         size: 1,
         width: 0,
         height: 0,
+        is_video: false,
+        duration_ms: 0,
+        favorite: false,
+        source_id: String::new(),
     }
 }
 
@@ -50,6 +54,10 @@ fn thumb_cache_keeps_hits_and_remembers_failures() {
         size: 1,
         width: 0,
         height: 0,
+        is_video: false,
+        duration_ms: 0,
+        favorite: false,
+        source_id: String::new(),
     };
     let bg = crate::bg::Bg::start();
     let thumb = cache.thumb(&svg, 0, std::path::Path::new("C:/quiet"), &bg, 512);
@@ -409,6 +417,7 @@ fn quiet_state_for_test() -> crate::state::quiet::QuietState {
         hovered: None,
         marquee: None,
         marquee_anchor: None,
+        apple: crate::state::quiet::ApplePhotosState::default(),
     }
 }
 
@@ -424,6 +433,10 @@ fn gallery_with(doc_title: &str, rel: &str, mtime: i64) -> QuietGallery {
             size: 10,
             width: 0,
             height: 0,
+            is_video: false,
+            duration_ms: 0,
+            favorite: false,
+            source_id: String::new(),
         }],
     }
     .into_gallery()
@@ -535,6 +548,10 @@ fn unchanged_scan_keeps_scroll_and_layout_while_changes_invalidate_only_changed_
         size: 10,
         width: 0,
         height: 0,
+        is_video: false,
+        duration_ms: 0,
+        favorite: false,
+        source_id: String::new(),
     });
     gallery.total_images = 2;
     state.show_cached_gallery("repo", root.clone(), gallery.clone());
@@ -565,6 +582,10 @@ fn unchanged_scan_keeps_scroll_and_layout_while_changes_invalidate_only_changed_
         size: 10,
         width: 0,
         height: 0,
+        is_video: false,
+        duration_ms: 0,
+        favorite: false,
+        source_id: String::new(),
     });
     changed.total_images = 2;
     assert!(state.commit_scan("repo", root.clone(), changed));

@@ -213,6 +213,24 @@ pub(crate) fn open_path(_path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// 打开 macOS 系统设置里的「照片」隐私权限页面（Apple / iCloud 照片授权引导）。
+#[cfg(target_os = "macos")]
+pub(crate) fn open_photos_privacy_settings() -> io::Result<()> {
+    const PHOTOS_PRIVACY_PANE: &str =
+        "x-apple.systempreferences:com.apple.preference.security?Privacy_Photos";
+    let mut cmd = process::new_command("open");
+    cmd.arg(PHOTOS_PRIVACY_PANE);
+    process::spawn_detached(&mut cmd)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn open_photos_privacy_settings() -> io::Result<()> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "仅 macOS 支持 Apple 照片权限设置",
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

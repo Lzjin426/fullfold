@@ -10,6 +10,17 @@ pub(crate) fn quiet_card_actions_visible(hovered: bool, selected: bool) -> bool 
     hovered && !selected
 }
 
+#[cfg(test)]
+pub(crate) fn quiet_video_duration_label_for_test(duration_ms: u64) -> String {
+    quiet_video_duration_label(duration_ms)
+}
+
+/// 外部仓库视频卡片的时长角标文案：未知时长显示「视频」兜底。
+pub(crate) fn quiet_video_duration_label(duration_ms: u64) -> String {
+    fullfold_core::quiet_gallery::format_duration_ms(duration_ms)
+        .unwrap_or_else(|| crate::i18n::t("视频").to_string())
+}
+
 impl AppView {
     /// 外部仓库卡片/行拖拽载荷：多选整组或单张图片；类型独立于图库 DragItems。
     fn quiet_drag_payload(
@@ -66,15 +77,21 @@ impl AppView {
             .clone()
             .unwrap_or_else(|| PathBuf::from("."));
         let abs = image.abs_path(&root);
+        let thumb_key = image.thumb_source(&root);
+        let is_apple = image.is_apple_photo();
+        let is_video = image.is_video;
+        let cloud = self.quiet.thumbs.cloud(&(thumb_key.clone(), 512));
         let thumb = self
             .quiet
             .thumbs
             .thumb(image, flat_ix, &root, &self.bg, 512);
         let has_thumb = thumb.is_some();
-        let failed = self.quiet.thumbs.failed(&(abs.clone(), 512));
+        let failed = self.quiet.thumbs.failed(&(thumb_key.clone(), 512));
         let name = image.name.clone();
         let abs_for_menu = abs.clone();
         let name_for_menu = name.clone();
+        let apple_local_id = image.source_id.clone();
+        let duration_label = quiet_video_duration_label(image.duration_ms);
         let drag_payload = self.quiet_drag_payload(&root, image, &abs);
         let ghost_thumb = thumb.clone();
         let ghost_cache = self.library.image_cache.clone();
@@ -112,7 +129,26 @@ impl AppView {
                         |el, delta| el.opacity(delta),
                     )
             }))
-            .when(!has_thumb && failed, |d| {
+            .when(!has_thumb && cloud, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(3.))
+                        .child(icon_el(IconName::Cloud, 22., p.text_secondary))
+                        .child(
+                            div()
+                                .text_size(px(10.))
+                                .text_color(p.text_tertiary)
+                                .child(crate::i18n::t("iCloud 云端")),
+                        ),
+                )
+            })
+            .when(!has_thumb && failed && !cloud, |d| {
                 d.child(
                     div()
                         .absolute()
@@ -121,6 +157,29 @@ impl AppView {
                         .items_center()
                         .justify_center()
                         .child(icon_el(IconName::ImageOff, 18., p.text_tertiary)),
+                )
+            })
+            .when(is_video, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .top(px(8.))
+                        .right(px(8.))
+                        .h(px(20.))
+                        .px(px(6.))
+                        .rounded(px(6.))
+                        .bg(hsla(0., 0., 0., 0.68))
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .child(icon_el(IconName::Play, 10., hsla(0., 0., 1., 0.96)))
+                        .child(
+                            div()
+                                .text_size(px(10.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(hsla(0., 0., 1., 0.96))
+                                .child(duration_label.clone()),
+                        ),
                 )
             })
             .when(selected, |d| {
@@ -189,14 +248,25 @@ impl AppView {
                                     cx.listener({
                                         let abs = abs_for_menu.clone();
                                         let name = name_for_menu.clone();
+                                        let apple_id = apple_local_id.clone();
                                         move |this, ev: &MouseDownEvent, _, cx| {
                                             cx.stop_propagation();
-                                            this.open_quiet_import_menu(
-                                                abs.clone(),
-                                                name.clone(),
-                                                ev.position,
-                                                cx,
-                                            );
+                                            if is_apple {
+                                                this.open_apple_import_menu(
+                                                    apple_id.clone(),
+                                                    name.clone(),
+                                                    is_video,
+                                                    ev.position,
+                                                    cx,
+                                                );
+                                            } else {
+                                                this.open_quiet_import_menu(
+                                                    abs.clone(),
+                                                    name.clone(),
+                                                    ev.position,
+                                                    cx,
+                                                );
+                                            }
                                         }
                                     }),
                                 ),
@@ -267,12 +337,22 @@ impl AppView {
                         this.quiet.selection = vec![rel.clone()];
                         this.quiet.anchor_rel = Some(rel.clone());
                     }
-                    this.open_quiet_import_menu(
-                        abs_for_menu.clone(),
-                        name_for_menu.clone(),
-                        ev.position,
-                        cx,
-                    );
+                    if is_apple {
+                        this.open_apple_import_menu(
+                            apple_local_id.clone(),
+                            name_for_menu.clone(),
+                            is_video,
+                            ev.position,
+                            cx,
+                        );
+                    } else {
+                        this.open_quiet_import_menu(
+                            abs_for_menu.clone(),
+                            name_for_menu.clone(),
+                            ev.position,
+                            cx,
+                        );
+                    }
                 }),
             );
         #[cfg(feature = "devtools")]
@@ -301,15 +381,22 @@ impl AppView {
             .clone()
             .unwrap_or_else(|| PathBuf::from("."));
         let abs = image.abs_path(&root);
+        let thumb_key = image.thumb_source(&root);
+        let is_apple = image.is_apple_photo();
+        let is_video = image.is_video;
+        let cloud = self.quiet.thumbs.cloud(&(thumb_key.clone(), 256));
         let thumb = self
             .quiet
             .thumbs
             .thumb(&image, flat_ix, &root, &self.bg, 256);
         let has_thumb = thumb.is_some();
-        let failed = self.quiet.thumbs.failed(&(abs.clone(), 256));
+        let failed = self.quiet.thumbs.failed(&(thumb_key.clone(), 256));
         let name = image.name.clone();
         let rel = image.rel.clone();
-        let dims = if image.width > 0 && image.height > 0 {
+        let apple_local_id = image.source_id.clone();
+        let dims = if is_video {
+            quiet_video_duration_label(image.duration_ms)
+        } else if image.width > 0 && image.height > 0 {
             format!("{} × {}", image.width, image.height)
         } else {
             crate::i18n::t("尺寸未知").to_string()
@@ -364,7 +451,18 @@ impl AppView {
                                 |el, delta| el.opacity(delta),
                             )
                     }))
-                    .when(!has_thumb && failed, |d| {
+                    .when(!has_thumb && cloud, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(icon_el(IconName::Cloud, 15., p.text_secondary)),
+                        )
+                    })
+                    .when(!has_thumb && failed && !cloud, |d| {
                         d.child(
                             div()
                                 .absolute()
@@ -373,6 +471,22 @@ impl AppView {
                                 .items_center()
                                 .justify_center()
                                 .child(icon_el(IconName::ImageOff, 14., p.text_tertiary)),
+                        )
+                    })
+                    .when(is_video, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .right(px(2.))
+                                .bottom(px(2.))
+                                .w(px(15.))
+                                .h(px(15.))
+                                .rounded(px(4.))
+                                .bg(hsla(0., 0., 0., 0.68))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(icon_el(IconName::Play, 9., hsla(0., 0., 1., 0.96))),
                         )
                     }),
             )
@@ -462,12 +576,22 @@ impl AppView {
                         this.quiet.selection = vec![rel.clone()];
                         this.quiet.anchor_rel = Some(rel.clone());
                     }
-                    this.open_quiet_import_menu(
-                        abs_for_menu.clone(),
-                        name_for_menu.clone(),
-                        ev.position,
-                        cx,
-                    );
+                    if is_apple {
+                        this.open_apple_import_menu(
+                            apple_local_id.clone(),
+                            name_for_menu.clone(),
+                            is_video,
+                            ev.position,
+                            cx,
+                        );
+                    } else {
+                        this.open_quiet_import_menu(
+                            abs_for_menu.clone(),
+                            name_for_menu.clone(),
+                            ev.position,
+                            cx,
+                        );
+                    }
                 }),
             );
         #[cfg(feature = "devtools")]

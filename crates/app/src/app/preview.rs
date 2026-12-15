@@ -80,10 +80,11 @@ impl AppView {
             let id = it.id.clone();
             // 真动图原图会把全部帧解码进内存（数百 MB 起），灯箱只用静态 1024 缩略图；
             // WebP/AVIF 先取原图，随后按文件头判断是静态图还是动图。
-            if !crate::media_sniff::ext_is_always_animated(&it.ext) {
+            if it.kind == ItemKind::Image && !crate::media_sniff::ext_is_always_animated(&it.ext) {
                 let _ = self.original_for_preview(&id);
             }
         }
+        self.prepare_preview_media(idx);
     }
 
     /// 快照正文图片灯箱入口：`src` 来自内嵌 WebView 的图片点击 IPC。

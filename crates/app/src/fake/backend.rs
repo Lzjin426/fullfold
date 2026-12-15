@@ -140,6 +140,13 @@ impl Backend for FakeBackend {
                     })
                 }
                 ImportSource::Bytes { filename, .. } => Some(filename),
+                ImportSource::LocalVideo { filename, path, .. } => Some(if filename.trim().is_empty() {
+                    path.file_name()
+                        .map(|f| f.to_string_lossy().to_string())
+                        .unwrap_or_else(|| "video.mp4".into())
+                } else {
+                    filename
+                }),
             };
             match filename {
                 Some(name) => {

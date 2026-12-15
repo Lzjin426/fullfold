@@ -178,6 +178,94 @@ impl AppView {
                     menu.push(item, menu_metrics::ROW_H);
                 }
             }
+            ContextMenuKind::AppleImage {
+                local_id,
+                name,
+                is_video,
+            } => {
+                menu.block();
+                menu.push(
+                    div()
+                        .px(px(menu_metrics::ROW_PAD_X))
+                        .flex()
+                        .items_center()
+                        .child(
+                            div()
+                                .min_w(px(0.))
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .text_size(px(metrics::TEXT_CAPTION))
+                                .text_color(p.text_tertiary)
+                                .child(if is_video {
+                                    crate::i18n::tf("Apple 照片视频 · {name}", &[("name", name.clone())])
+                                } else {
+                                    crate::i18n::tf("Apple 照片 · {name}", &[("name", name.clone())])
+                                }),
+                        ),
+                    menu_metrics::SECTION_H,
+                );
+                menu.block();
+                menu.push(
+                    menu_section(crate::i18n::t("导入到图库"), &p),
+                    menu_metrics::SECTION_H,
+                );
+                let key = "ctx:apple-inbox";
+                menu.push(
+                    menu_item(
+                        key,
+                        IconName::Inbox,
+                        crate::i18n::t("收件箱（默认）"),
+                        None,
+                        false,
+                        &p,
+                        self.hover_value(key),
+                        cx,
+                    )
+                    .on_click(cx.listener({
+                        let local_id = local_id.clone();
+                        move |this, _: &ClickEvent, _, cx| {
+                            this.navigation.context_menu = None;
+                            this.import_apple_by_local_id(&local_id, None, cx);
+                        }
+                    })),
+                    menu_metrics::ROW_H,
+                );
+                for (ix, (folder_id, label)) in
+                    quiet_import_folder_choices(&self.collection.folders).into_iter().enumerate()
+                {
+                    let key = format!("ctx:apple-folder:{ix}");
+                    menu.push(
+                        menu_item(
+                            key.as_str(),
+                            IconName::Folder,
+                            label,
+                            None,
+                            false,
+                            &p,
+                            self.hover_value(&key),
+                            cx,
+                        )
+                        .on_click(cx.listener({
+                            let local_id = local_id.clone();
+                            move |this, _: &ClickEvent, _, cx| {
+                                this.navigation.context_menu = None;
+                                this.import_apple_by_local_id(&local_id, Some(folder_id.clone()), cx);
+                            }
+                        })),
+                        menu_metrics::ROW_H,
+                    );
+                }
+                menu.push(
+                    div()
+                        .px(px(menu_metrics::ROW_PAD_X))
+                        .pt(px(2.))
+                        .text_size(px(10.5))
+                        .text_color(p.text_tertiary)
+                        .child(crate::i18n::t("只复制到 Fullfold 图库，不会改动系统相册")),
+                    22.0,
+                );
+            }
             ContextMenuKind::QuietBatch { rels } => {
                 menu.block();
                 menu.push(

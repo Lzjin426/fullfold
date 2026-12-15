@@ -1,4 +1,5 @@
 mod animation;
+mod apple_photos;
 mod cold_cache;
 mod external_counts;
 mod image_preview;
@@ -15,10 +16,12 @@ mod messages_video;
 mod notices_and_capture;
 mod preview;
 mod preview_keyboard;
+mod preview_media;
 mod preview_navigation;
 mod preview_zoom;
 mod reader_navigation;
 pub(crate) mod shortcut_actions;
+mod standalone_video;
 mod startup;
 mod undo_actions;
 mod update;
@@ -27,3 +30,6 @@ mod window_render;
 mod window_state;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) mod run;
+
+pub(crate) use apple_photos::{CLOUD_OFFLINE_MESSAGE, PreviewImageNotice};
+pub(crate) use preview_media::PreviewVideoUi;

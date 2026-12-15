@@ -727,6 +727,21 @@ pub enum ImportSource {
         /// 文件名，用于推断格式与默认标题。
         filename: String,
     },
+    /// 本地视频文件（Apple 照片 / 外部文件夹 / 拖入的视频）：复制原件并生成可播放视频条目。
+    LocalVideo {
+        /// 本地视频文件路径。
+        path: PathBuf,
+        /// 原始文件名（含扩展名，用于标题与扩展名推断）。
+        filename: String,
+        /// 封面帧临时文件（JPEG/PNG）；没有时卡片显示占位图标。
+        poster: Option<PathBuf>,
+        /// 视频时长（毫秒）。
+        duration_ms: u64,
+        /// 视频宽。
+        width: u32,
+        /// 视频高。
+        height: u32,
+    },
 }
 
 /// 捕获来源页面信息。

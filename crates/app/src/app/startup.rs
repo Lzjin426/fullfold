@@ -322,6 +322,7 @@ impl AppView {
                 hovered: None,
                 marquee: None,
                 marquee_anchor: None,
+                apple: state::quiet::ApplePhotosState::default(),
             },
             snapshot_preview_focus_pending: false,
             quicklook_backdrop: None,

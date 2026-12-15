@@ -1512,7 +1512,11 @@ fn scope_clause(scope: Option<ScopeFilter>, alias: &str) -> String {
     match scope {
         // 「全部」横跨两个空间：图片、文章与视频都算。
         None => format!("{alias}.kind IN ('image','article','video')"),
-        Some(ScopeFilter::Gallery) => format!("{alias}.kind = 'image'"),
+        // 图库空间：全部图片 + 本地导入的视频（如 Apple 照片 / 本地文件夹复制进来的
+        // 视频）；带来源页的网页视频剪藏仍只属于剪藏空间。
+        Some(ScopeFilter::Gallery) => format!(
+            "({alias}.kind = 'image' OR ({alias}.kind = 'video' AND {alias}.source_url_norm = ''))"
+        ),
         // 网页剪藏空间：文章与视频剪藏；视频默认只在这里出现。
         Some(ScopeFilter::Clips) => format!("{alias}.kind IN ('article','video')"),
     }

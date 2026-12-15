@@ -394,6 +394,15 @@ impl AppView {
             self.snapshot_webview.destroy();
             return false;
         }
+        if self.video.standalone.is_some() {
+            if self.current_preview_video_key().as_deref()
+                == self.video.standalone.as_ref().map(|video| video.key.as_str())
+                && crate::snapshot_webview::video_webview_supported()
+            {
+                return self.sync_standalone_webview(window, cx);
+            }
+            self.video.deactivate_standalone();
+        }
         let clip = self.clip_reader.as_ref();
         let item = clip.and_then(|c| c.item.clone());
         let item_dir = clip.and_then(|c| c.dir.clone());
