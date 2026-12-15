@@ -155,7 +155,6 @@ crates/
   web/        # fullfold-web：wasm32 网页演示入口（复用 fullfold-app 界面）
 extension/    # Chrome / Edge / Arc MV3 捕获扩展（活 DOM defuddle/full + 反防盗链抓取）
 website/      # 官网下载页与在线演示静态资源
-patches/      # wasm 构建用最小本地补丁（gpui-pre-web）
 release/      # 发版版本资产登记表（version-assets.json）
 tools/perf/   # 可复现万级库性能基准套件（支持 macOS 与 Windows）
 scripts/      # 自检门禁、真窗口冒烟与双端打包脚本（用法见 CONTRIBUTING.md）

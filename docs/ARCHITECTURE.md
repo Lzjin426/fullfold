@@ -60,7 +60,7 @@
 | `crates/app/src/ui/` | 三栏工作区、阅读器、设置、图库与弹层 | `ui/{reader,content,settings,inspector,overlay,quiet_gallery,quiet_modal}/` | `docs/design/DESIGN_SYSTEM.md` |
 | `crates/app/src/ui/shared/` | 共用弹窗遮罩、容器与拖拽浮影 | `modal_shell.rs`、`drag_ghost.rs` | `AGENTS.md` |
 | `crates/app/tests/` | 集成测试与保留私有访问的外置单元测试 | `crates/app/tests/*.rs`、`tests/unit/*.rs` | `CONTRIBUTING.md` |
-| `crates/web/` | Wasm 网页演示入口（复用 `fullfold-app` + `patches/gpui-pre-web`） | `crates/web/src/lib.rs`、`crates/app/src/web*.rs` | `CONTRIBUTING.md` |
+| `crates/web/` | Wasm 网页演示入口（复用 `fullfold-app` 与官方 GPUI web 平台） | `crates/web/src/lib.rs`、`crates/app/src/web*.rs` | `CONTRIBUTING.md` |
 | `extension/` | MV3 浏览器扩展：12 站点适配器、活 DOM 提取、离线快照、视频登记、离线队列 | `extension/public/manifest.json`、`src/lib/sites/registry.ts`、`payload.ts` | `extension/README.md` |
 | `skills/fullfold/` | AI 代理技能定义与更新检查脚本 | `skills/fullfold/SKILL.md`、`version.json` | `docs/AGENT_INSTALL.md` |
 | `release/`、`packaging/` | 版本资产登记表、Windows Inno Setup 安装脚本 | `release/version-assets.json`、`packaging/windows/fullfold.iss` | `docs/RELEASE-ASSETS.md` |

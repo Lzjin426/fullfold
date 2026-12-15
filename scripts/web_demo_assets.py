@@ -37,17 +37,34 @@ def variant(stem: str) -> str:
     return "".join(part[:1].upper() + part[1:].lower() for part in re.split(r"[-_.]", stem) if part)
 
 
-def find_assets_crate() -> pathlib.Path:
-    candidates = sorted(
-        (pathlib.Path.home() / ".cargo" / "registry" / "src").glob("*/gpui-kit-assets-0.12.0")
+def locked_assets_version(repo: pathlib.Path) -> str | None:
+    """从 Cargo.lock 读取 gpui-kit-assets 的锁定版本，避免脚本写死版本号。"""
+    lock = repo / "Cargo.lock"
+    if not lock.is_file():
+        return None
+    match = re.search(
+        r'\[\[package\]\]\s+name = "gpui-kit-assets"\s+version = "([^"]+)"',
+        lock.read_text(encoding="utf-8"),
     )
+    return match.group(1) if match else None
+
+
+def find_assets_crate(repo: pathlib.Path) -> pathlib.Path:
+    registry = pathlib.Path.home() / ".cargo" / "registry" / "src"
+    version = locked_assets_version(repo)
+    if version:
+        candidates = sorted(registry.glob(f"*/gpui-kit-assets-{version}"))
+        if candidates:
+            return candidates[0]
+    candidates = sorted(registry.glob("*/gpui-kit-assets-*"))
     if not candidates:
-        sys.exit("找不到 gpui-kit-assets-0.12.0 源码目录（先 cargo fetch 一次）")
-    return candidates[0]
+        label = version or "（版本见 Cargo.lock）"
+        sys.exit(f"找不到 gpui-kit-assets {label} 源码目录（先 cargo fetch 一次）")
+    return candidates[-1]
 
 
 def copy_icons(repo: pathlib.Path, out: pathlib.Path) -> int:
-    ga = find_assets_crate()
+    ga = find_assets_crate(repo)
     icons_dir = ga / "assets" / "icons"
     mapping = {variant(f.stem): f for f in icons_dir.glob("*.svg")}
     used = set()

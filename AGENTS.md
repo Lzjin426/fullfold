@@ -14,7 +14,7 @@ Fullfold 是本地优先的「网页剪藏 + 素材图库」跨平台应用（Ru
 | `crates/web/` | 网页演示 `fullfold-web`（wasm32）：复用 `fullfold-app` 界面与内存演示库。 |
 | `extension/` | MV3 浏览器扩展：12+ 站点活 DOM 提取、反防盗链存图、离线快照、视频登记、离线队列。 |
 | `skills/fullfold/` | AI 技能包；`references/guide.md` 由 CLI `include_str!` 编入二进制。 |
-| `website/`、`patches/` | 官网落地页与演示承载；`patches/gpui-pre-web` 为 wasm 透明画布最小补丁。 |
+| `website/` | 官网落地页与演示承载（含 wasm 演示托管）。 |
 | `release/`、`packaging/` | 版本资产登记表 `version-assets.json`；Windows Inno Setup 安装器定义。 |
 | `tools/perf/`、`scripts/`、`assets/`、`docs/` | 万级库性能基准、门禁/打包脚本、图标资源、面向用户与架构的活文档。 |
 

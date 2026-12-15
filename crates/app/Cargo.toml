@@ -38,7 +38,7 @@ image = { version = "0.25", default-features = false, features = ["bmp", "gif", 
 markdown = "1"
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
-gpui-kit = { version = "0.12.0", features = ["syntect"] }
+gpui-kit = { version = "1.0.0", features = ["syntect"] }
 rfd = "0.15"
 # 自动更新：复用 workspace 已有版本（core 也在用），不托盘重型新 crate。
 ureq = "2.12"
@@ -46,7 +46,7 @@ ureq = "2.12"
 # 网页演示（GPUI 的 wasm 后端）：不能开默认特性里的 `web-threads`
 # （wasm_thread 需要 nightly），组件与资源图标与桌面版一致。
 [target.'cfg(target_family = "wasm")'.dependencies]
-gpui-kit = { version = "0.12.0", default-features = false, features = [
+gpui-kit = { version = "1.0.0", default-features = false, features = [
     "gpui-pre",
     "component",
     "assets",

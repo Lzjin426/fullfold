@@ -190,9 +190,15 @@ pub fn start() {
                 });
                 view
             });
-            if let Err(error) = opened {
-                console_warn(&crate::i18n::tf("无法打开窗口：{error}", &[("error", error.to_string())]));
-            }
+            cx.spawn(async move |_| {
+                if let Err(error) = opened.await {
+                    console_warn(&crate::i18n::tf(
+                        "无法打开窗口：{error}",
+                        &[("error", error.to_string())],
+                    ));
+                }
+            })
+            .detach();
         });
     });
 }

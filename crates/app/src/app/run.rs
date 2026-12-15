@@ -35,7 +35,14 @@ pub fn run_desktop() {
         math::load_fonts(cx);
         apply_theme(ThemePref::Light, cx);
 
-        open_main_window(cx).expect(crate::i18n::t("无法打开窗口"));
+        let opened = open_main_window(cx);
+        let message = crate::i18n::t("无法打开窗口");
+        cx.spawn(async move |_| {
+            if let Err(err) = opened.await {
+                crate::logging::line("ERROR", &format!("{message}: {err}"));
+            }
+        })
+        .detach();
     });
 }
 
@@ -43,7 +50,7 @@ pub fn run_desktop() {
 ///
 /// 仅包含窗口配置与 `AppView` 创建，绝不重复执行进程级初始化（日志、字体、
 /// `gpui_kit::init`、AUMID）；每次调用都重新读取最新持久化设置与窗口位置。
-pub(crate) fn open_main_window(cx: &mut App) -> std::result::Result<(), String> {
+pub(crate) fn open_main_window(cx: &mut App) -> gpui_kit::Task<std::result::Result<(), String>> {
     let edition = edition::current();
     // 窗口创建前应用持久化的「透明玻璃效果」，决定初始 WindowBackgroundAppearance。
     let boot_settings = settings::load();
@@ -153,10 +160,14 @@ pub(crate) fn open_main_window(cx: &mut App) -> std::result::Result<(), String> 
         ..Default::default()
     };
 
-    gpui_kit::open_window(window_options, cx, |window, cx| {
+    let opened = gpui_kit::open_window(window_options, cx, |window, cx| {
         boot_perf::mark("window");
         cx.new(|cx| AppView::new(window, cx))
+    });
+    cx.spawn(async move |_| {
+        opened
+            .await
+            .map(|_| ())
+            .map_err(|err| err.to_string())
     })
-    .map(|_| ())
-    .map_err(|err| err.to_string())
 }

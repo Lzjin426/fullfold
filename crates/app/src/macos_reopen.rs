@@ -137,12 +137,17 @@ mod native {
 
         match plan_reopen(targets.len()) {
             ReopenPlan::OpenNewMainWindow => {
-                if let Err(err) = crate::app::run::open_main_window(cx) {
-                    crate::logging::line("ERROR", &format!("macos reopen: 打开主窗口失败：{err}"));
-                }
-                // 推迟到离开 `&mut App` 借用后的主线程下一拍再解除隐藏并激活应用，避免重入。
+                // open_window 在 0.3.0 起为异步任务：必须先离开 `&mut App` 借用，
+                // 再等窗口创建完成，最后在主线程下一拍解除隐藏并激活应用，避免重入。
+                let opened = crate::app::run::open_main_window(cx);
                 cx.foreground_executor()
                     .spawn(async move {
+                        if let Err(err) = opened.await {
+                            crate::logging::line(
+                                "ERROR",
+                                &format!("macos reopen: 打开主窗口失败：{err}"),
+                            );
+                        }
                         autoreleasepool(|| {
                             unhide_app();
                             activate_app();
@@ -173,16 +178,21 @@ mod native {
 
                         match plan_reopen(live_targets.len()) {
                             ReopenPlan::OpenNewMainWindow => {
-                                async_app.update(|cx| {
+                                let opened = async_app.update(|cx| {
                                     if cx.windows().is_empty() {
-                                        if let Err(err) = crate::app::run::open_main_window(cx) {
-                                            crate::logging::line(
-                                                "ERROR",
-                                                &format!("macos reopen: 打开主窗口失败：{err}"),
-                                            );
-                                        }
+                                        Some(crate::app::run::open_main_window(cx))
+                                    } else {
+                                        None
                                     }
                                 });
+                                if let Some(opened) = opened {
+                                    if let Err(err) = opened.await {
+                                        crate::logging::line(
+                                            "ERROR",
+                                            &format!("macos reopen: 打开主窗口失败：{err}"),
+                                        );
+                                    }
+                                }
                                 autoreleasepool(|| {
                                     unhide_app();
                                     activate_app();

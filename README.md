@@ -156,7 +156,6 @@ crates/
   web/        # fullfold-web: wasm32 browser demo sharing the fullfold-app UI
 extension/    # Chrome / Edge / Arc MV3 extension (live-DOM defuddle/full + anti-hotlink fetch)
 website/      # Landing page and hosted wasm demo assets
-patches/      # Minimal local patches for wasm build (gpui-pre-web)
 release/      # Release version-asset registry (version-assets.json)
 tools/perf/   # Reproducible 10k-library benchmark suite (macOS & Windows)
 scripts/      # Self-check gates, real-window smoke, dual-platform packaging (see CONTRIBUTING.md)
