@@ -23,8 +23,6 @@ pub(super) fn visible_reader_tools(is_article: bool, find_visible: bool) -> Vec<
     }
     tools.push("rp:archive");
     tools.push("rp:more");
-    #[cfg(not(target_family = "wasm"))]
-    tools.push("rp:pin");
     tools.push("rp:inspector");
     tools
 }

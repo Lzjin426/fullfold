@@ -2,7 +2,7 @@
 
 use super::rows::*;
 use super::*;
-use crate::ui::select::{select_box, select_menu_panel, select_menu_row};
+use crate::ui::select::{select_box, select_menu_overlay, select_menu_panel, select_menu_row};
 
 /// 设置 → 通用「界面语言」下拉项：值、当前语言下的显示名（三项均可扩展）。
 pub(super) fn language_options() -> [(&'static str, &'static str); 3] {
@@ -83,12 +83,19 @@ impl AppView {
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                 this.window_controls.settings_language_open =
                     !this.window_controls.settings_language_open;
+                #[cfg(feature = "devtools")]
+                {
+                    this.dev_dirty = true;
+                }
                 cx.notify();
             }));
-        let mut lang_control = v_flex()
-            .items_end()
-            .gap(px(6.))
-            .child(h_flex().w(px(176.)).child(lang_select));
+        let mut lang_control = div().relative().w(px(176.)).child(lang_select);
+        #[cfg(feature = "devtools")]
+        {
+            lang_control = lang_control.child(crate::devtools::rect_probe(
+                self.devtools_hub.rects.settings_lang_select.clone(),
+            ));
+        }
         if lang_open {
             let mut menu = select_menu_panel(&p);
             for (pref, label) in language_options() {
@@ -117,18 +124,15 @@ impl AppView {
                     }));
                 menu = menu.child(row);
             }
-            lang_control = lang_control.child(div().w(px(176.)).child(menu));
+            // 真正的悬浮浮层：绝对定位脱离文档流 + deferred 顶层渲染，
+            // 展开前后下方设置行 y 坐标严格不变，也不会被滚动容器裁切。
+            // 优先级高于设置页的点击收起遮罩，选项点击不会被遮罩吞掉。
+            lang_control = lang_control
+                .child(deferred(select_menu_overlay(&p, menu)).with_priority(2));
         }
-        let lang_dropdown = lang_control
-            .id("set:lang:dropdown")
-            .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                if this.window_controls.settings_language_open {
-                    this.window_controls.settings_language_open = false;
-                    cx.notify();
-                }
-            }));
+        let lang_dropdown = lang_control.id("set:lang:dropdown");
 
-        let glass_row = setting_row_clickable(
+        let mut glass_row = setting_row_clickable(
             &p,
             "set:general:glass",
             crate::i18n::t("侧栏透明玻璃"),
@@ -140,6 +144,12 @@ impl AppView {
             let next = !this.settings.translucent_glass;
             this.set_translucent_glass(next, window, cx);
         }));
+        #[cfg(feature = "devtools")]
+        {
+            glass_row = glass_row.child(crate::devtools::rect_probe(
+                self.devtools_hub.rects.settings_glass_row.clone(),
+            ));
+        }
 
         let lang_info = h_flex()
             .flex_1()

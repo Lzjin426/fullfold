@@ -460,6 +460,51 @@ pub(super) fn apply_command(
                 }
                 acted = true;
             }
+            // 视觉巡检：外部仓库首次扫描加载态（`quiet_scan=walking|parsing|off`）。
+            // 仅用于单次真窗口截图核验扫描进度与 `< >` 零重叠，不写入任何真实仓库。
+            "quiet_scan" => {
+                let mode = value.trim().to_ascii_lowercase();
+                if matches!(mode.as_str(), "off" | "clear" | "0" | "false") {
+                    app.quiet.phase = crate::ui::quiet_gallery_view::QuietGalleryPhase::Hidden;
+                    app.quiet.scan_progress = None;
+                    app.quiet.loaded_repo = None;
+                    app.quiet.pending = false;
+                    cx.notify();
+                    acted = true;
+                    continue;
+                }
+                let Some(repo) = app.quiet.repos.first().cloned() else {
+                    app.devtools_hub.action_error = Some("no-quiet-repos".to_string());
+                    continue;
+                };
+                let id = repo.id.clone();
+                if !matches!(&app.navigation.nav, crate::NavSel::QuietRepo(cur) if cur == &id) {
+                    if app.space != AppSpace::Gallery {
+                        app.set_space(AppSpace::Gallery, window, cx);
+                    }
+                    app.set_nav(crate::NavSel::QuietRepo(id.clone()), window, cx);
+                }
+                let parsing = mode == "parsing";
+                app.quiet.phase = crate::ui::quiet_gallery_view::QuietGalleryPhase::Loading;
+                // 用哨兵 loaded_repo 丢弃同时触发的真实扫描回包，确保截图期间停在加载态。
+                app.quiet.loaded_repo = Some(format!("__dev_scan__:{id}"));
+                app.quiet.root = Some(PathBuf::from(&repo.path));
+                app.quiet.scan_progress = Some(fullfold_core::quiet_gallery::ScanProgress {
+                    phase: if parsing {
+                        fullfold_core::quiet_gallery::ScanPhase::ParsingDocs
+                    } else {
+                        fullfold_core::quiet_gallery::ScanPhase::Walking
+                    },
+                    images: 0,
+                    docs_done: 0,
+                    docs_total: if parsing { 12 } else { 0 },
+                });
+                app.quiet.pending = true;
+                app.quiet.scan_cancel = None;
+                app.quiet.repo_counts.insert(id, 0);
+                cx.notify();
+                acted = true;
+            }
             // 视觉巡检：选中外部仓库第一张图（刷新右侧信息栏，无需真实鼠标抢焦点）。
             "quiet_select" => {
                 if let Some(image) = app.quiet.flat.first() {

@@ -331,42 +331,61 @@ impl AppView {
                     .child(body),
             );
 
-        Some(
-            crate::ui::shared::modal_shell::frame()
-                .on_scroll(|_, _, cx| cx.stop_propagation())
-                .on_mouse_move(|_, _, cx| cx.stop_propagation())
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                        cx.stop_propagation();
-                        // 语言下拉展开时，点弹窗外侧先只收起下拉，不误关整个设置弹窗。
-                        if this.window_controls.settings_language_open {
+        // 语言下拉展开时，点设置弹窗内其他区域只收起下拉，不关弹窗。
+        let dialog = h_flex()
+            .relative()
+            .w(px(760.0f32.min((self.viewport_w - 32.0).max(320.0))))
+            .h(px(600.0f32.min((self.viewport_h - 32.0).max(320.0))))
+            .rounded(px(crate::palette::RADIUS_DIALOG))
+            .overflow_hidden()
+            .bg(p.raised)
+            .border_1()
+            .border_color(p.border)
+            .shadow(popup_shadow(p.is_dark))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(nav_col)
+            .child(right_pane);
+
+        let mut overlay = crate::ui::shared::modal_shell::frame()
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .on_mouse_move(|_, _, cx| cx.stop_propagation())
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    // 语言下拉展开时，点弹窗外侧先只收起下拉，不误关整个设置弹窗。
+                    if this.window_controls.settings_language_open {
+                        this.window_controls.settings_language_open = false;
+                    } else {
+                        this.close_settings();
+                    }
+                    cx.notify();
+                }),
+            )
+            .child(crate::ui::shared::modal_shell::backdrop(hsla(0., 0., 0.04, 0.48)))
+            .child(crate::ui::shared::modal_shell::centered().child(dialog));
+        // 语言下拉是脱离文档流的顶层浮层：归一化遮罩盖住整个设置窗，点其他任何
+        // 位置（含触发框、页头、选项卡）都只收起下拉；浮层本身由 deferred 画在其上。
+        if self.window_controls.settings_language_open {
+            overlay = overlay.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .occlude()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            #[cfg(feature = "devtools")]
+                            {
+                                this.dev_dirty = true;
+                            }
                             this.window_controls.settings_language_open = false;
-                        } else {
-                            this.close_settings();
-                        }
-                        cx.notify();
-                    }),
-                )
-                .child(crate::ui::shared::modal_shell::backdrop(hsla(0., 0., 0.04, 0.48)))
-                .child(
-                    crate::ui::shared::modal_shell::centered()
-                        .child(
-                            h_flex()
-                                .relative()
-                                .w(px(760.0f32.min((self.viewport_w - 32.0).max(320.0))))
-                                .h(px(600.0f32.min((self.viewport_h - 32.0).max(320.0))))
-                                .rounded(px(crate::palette::RADIUS_DIALOG))
-                                .overflow_hidden()
-                                .bg(p.raised)
-                                .border_1()
-                                .border_color(p.border)
-                                .shadow(popup_shadow(p.is_dark))
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .child(nav_col)
-                                .child(right_pane),
-                        ),
-                ),
-        )
+                            cx.notify();
+                        }),
+                    ),
+            );
+        }
+        Some(overlay)
     }
 }

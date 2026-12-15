@@ -103,28 +103,6 @@ impl AppView {
 
     fn render_quiet_loading(&mut self, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
-        let hint = match self.quiet.scan_progress {
-            Some(progress)
-                if progress.phase == fullfold_core::quiet_gallery::ScanPhase::Walking =>
-            {
-                crate::i18n::tf("正在遍历文件 · 已发现 {} 张图片", &[("0", format!("{}", progress.images))])
-            }
-            Some(progress)
-                if progress.phase == fullfold_core::quiet_gallery::ScanPhase::ParsingDocs =>
-            {
-                crate::i18n::tf("正在解析文档 {}/{} · 已发现 {} 张图片", &[("0", format!("{}", progress.docs_done)), ("1", format!("{}", progress.docs_total)), ("2", format!("{}", progress.images))])
-            }
-            Some(_) => crate::i18n::t("正在整理结果…").to_string(),
-            None => match self.active_quiet_repo().map(|repo| repo.kind) {
-                Some(fullfold_core::config::settings::ExternalRepoKind::Quiet) => {
-                    crate::i18n::t("只读取 Quiet 库里的文档与图片，不会写入 Quiet 库。").to_string()
-                }
-                Some(fullfold_core::config::settings::ExternalRepoKind::Obsidian) => {
-                    crate::i18n::t("只读取库内图片（优先默认素材/附件目录），不会写入或修改库文件。").to_string()
-                }
-                _ => crate::i18n::t("只读取目录里的图片，不会写入、修改或删除原文件。").to_string(),
-            },
-        };
         let cancel_hover = self.hover_value("qg:cancel-scan");
         let cancel = text_button(&p, "qg:cancel-scan", TextButtonKind::Secondary, cancel_hover)
             .cursor_pointer()
@@ -166,22 +144,15 @@ impl AppView {
             .flex_1()
             .min_h(px(0.))
             .overflow_hidden()
+            // 顶栏是绝对定位悬浮层：内容从 TOP_SAFE_H 之下开始，扫描进度已移到
+            // 顶栏标题右侧，这里只保留右侧「取消扫描」，骨架不再与 `< >` 重叠。
+            .pt(px(TOP_SAFE_H))
             .child(
                 h_flex()
-                    .h(px(46.))
-                    .px(px(4.))
-                    .gap(px(8.))
+                    .h(px(38.))
+                    .px(px(GRID_PAD_X))
                     .items_center()
-                    .child(icon_el(IconName::Loader, 14., p.text_tertiary))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .text_size(px(metrics::TEXT_CAPTION))
-                            .text_color(p.text_tertiary)
-                            .text_ellipsis()
-                            .child(hint),
-                    )
+                    .justify_end()
                     .child(cancel),
             )
             .child(

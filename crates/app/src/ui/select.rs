@@ -51,6 +51,22 @@ pub(crate) fn select_menu_panel(p: &Palette) -> Scrollable<Div> {
         .border_color(p.border)
 }
 
+/// 悬浮下拉浮层：绝对定位在触发框正下方，脱离文档流（展开不再顶开下方布局）。
+///
+/// 由调用方用 `deferred` 顶层渲染，越过设置页滚动容器的裁切；柔和投影与弹窗
+/// 浮层同一套语言。`occlude` 保证点击浮层内部不会穿透到下层设置行。
+pub(crate) fn select_menu_overlay(p: &Palette, panel: impl IntoElement) -> Div {
+    div()
+        .absolute()
+        .top(px(36.))
+        .left(px(0.))
+        .right(px(0.))
+        .occlude()
+        .shadow(crate::ui::widgets::popup_shadow(p.is_dark))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(panel)
+}
+
 /// 下拉选项行：高 30 / 胶囊圆角；选中淡 accent 底，其余按悬停淡入。
 ///
 /// 调用方追加图标、文字与勾选标记，并按可用态挂载指针与点击事件。

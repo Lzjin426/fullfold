@@ -93,6 +93,10 @@ impl AppView {
                         self.close_settings();
                     }
                 }
+                #[cfg(feature = "devtools")]
+                {
+                    self.dev_dirty = true;
+                }
                 cx.notify();
             } else if key == "," && cmd {
                 self.close_settings();
