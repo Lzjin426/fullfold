@@ -109,34 +109,6 @@ impl AppView {
         btn
     }
 
-    /// 阅读器顶栏小图钉：与图库/剪藏顶栏共用同一偏好与原生窗口层级路径。
-    /// 网页演示（wasm）下不渲染。
-    #[cfg(not(target_family = "wasm"))]
-    pub(super) fn reader_pin_btn(
-        &self,
-        tip: &str,
-        on: bool,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        self.reader_tool_btn("rp:pin", IconName::Pin, tip, on, None, None)
-            .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                this.set_hover_target("rp:pin", if *h { 1. } else { 0. });
-                if *h {
-                    this.tip_enter("reader-top", "rp:pin");
-                } else {
-                    this.tip_leave("reader-top", "rp:pin");
-                }
-                cx.notify();
-            }))
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                this.tip_press("reader-top", "rp:pin");
-                cx.notify();
-            }))
-            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                this.toggle_always_on_top(window, cx);
-            }))
-    }
-
     /// 「··· 更多」纯圆点按钮（比汉堡图标更贴近阅读顶栏语义）。
     pub(super) fn reader_dots_btn(&self, key: &str, active: bool) -> Stateful<Div> {
         let p = self.palette;

@@ -99,36 +99,6 @@ impl AppView {
         }
     }
 
-    /// 顶栏小图钉：系统级窗口置顶开关（未置顶低调、置顶时淡蓝底 + 蓝色图钉）。
-    /// 网页演示没有系统窗口，整枚按钮在 wasm 下不渲染。
-    #[cfg(not(target_family = "wasm"))]
-    pub(crate) fn always_on_top_btn(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        let on = self.settings.always_on_top;
-        let key = "tb:pin";
-        let btn = self
-            .pill_inner_btn_tipped(
-                key,
-                IconName::Pin,
-                on,
-                true,
-                false,
-                crate::platform::always_on_top::label(on),
-                None,
-            )
-            .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                this.set_hover_target("tb:pin", if *h { 1. } else { 0. });
-                cx.notify();
-            }))
-            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                this.toggle_always_on_top(window, cx);
-            }));
-        #[cfg(feature = "devtools")]
-        let btn = btn.child(crate::devtools::rect_probe(
-            self.devtools_hub.rects.toolbar_pin.clone(),
-        ));
-        btn
-    }
-
     /// 顶栏全局搜索入口（⌘K / Ctrl+K）：图标 + 搜索 + 键帽，一眼能看见。
     fn global_search_btn(&self, compact: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let p = self.palette;
@@ -422,6 +392,71 @@ impl AppView {
             );
         }
 
+        // 外部仓库首次扫描：进度胶囊紧贴标题右侧，与左侧 `< >` 历史胶囊保持
+        // 独立流式间距；窄窗时整体收缩并省略文字，绝不覆盖两侧按钮。
+        if matches!(
+            self.quiet.phase,
+            crate::ui::quiet_gallery_view::QuietGalleryPhase::Loading
+        ) {
+            let label = match self.quiet.scan_progress {
+                Some(progress)
+                    if progress.phase == fullfold_core::quiet_gallery::ScanPhase::Walking =>
+                {
+                    crate::i18n::tf(
+                        "正在遍历文件 · 已发现 {} 张图片",
+                        &[("0", format!("{}", progress.images))],
+                    )
+                }
+                Some(progress)
+                    if progress.phase == fullfold_core::quiet_gallery::ScanPhase::ParsingDocs =>
+                {
+                    crate::i18n::tf(
+                        "正在解析文档 {}/{} · 已发现 {} 张图片",
+                        &[
+                            ("0", format!("{}", progress.docs_done)),
+                            ("1", format!("{}", progress.docs_total)),
+                            ("2", format!("{}", progress.images)),
+                        ],
+                    )
+                }
+                Some(_) => crate::i18n::t("正在整理结果…").to_string(),
+                None => crate::i18n::tf(
+                    "正在遍历文件 · 已发现 {} 张图片",
+                    &[("0", "0".to_string())],
+                ),
+            };
+            let mut scan = h_flex()
+                .id("tb:quiet-scan")
+                .flex_shrink(1.0)
+                .min_w(px(0.))
+                .max_w(px(300.))
+                .h(px(metrics::CONTROL_TALL))
+                .px(px(9.))
+                .gap(px(6.))
+                .items_center()
+                .rounded(px(crate::palette::RADIUS_PILL))
+                .bg(alpha_mul(p.subtle, 0.72))
+                .child(icon_el(IconName::Loader, 13., p.text_tertiary))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_size(px(metrics::TEXT_CAPTION))
+                        .text_color(p.text_tertiary)
+                        .child(label),
+                );
+            #[cfg(feature = "devtools")]
+            {
+                scan = scan.child(crate::devtools::rect_probe(
+                    self.devtools_hub.rects.toolbar_scan_status.clone(),
+                ));
+            }
+            bar = bar.child(scan);
+        }
+
         bar = bar.child(
             div()
                 .flex_1()
@@ -527,9 +562,7 @@ impl AppView {
                         cx.notify();
                     })),
                 );
-                // 小图钉插在「导入」与「信息栏」之间：既有按钮顺序与位置语义不变。
-                #[cfg(not(target_family = "wasm"))]
-                let group2 = group2.child(self.always_on_top_btn(cx));
+                // 信息栏开关收在「导入」之后，既有按钮顺序与位置语义不变。
                 let group2 = group2.child(inspector_btn);
                 bar = bar.child(group1).child(group2);
             }
@@ -538,8 +571,6 @@ impl AppView {
                 .flex_shrink_0()
                 .child(self.global_search_btn(true, cx))
                 .child(filter_btn);
-            #[cfg(not(target_family = "wasm"))]
-            let merged = merged.child(self.always_on_top_btn(cx));
             bar = bar.child(merged);
         }
 

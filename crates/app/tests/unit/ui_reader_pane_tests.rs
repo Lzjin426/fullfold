@@ -328,20 +328,19 @@ fn hl(id: &str) -> Highlight {
 #[::core::prelude::v1::test]
 fn reader_tool_slots_skip_absent_typography_buttons() {
     // 原文 / 分享导出 / 复制都已并入「更多」，右侧只保留
-    // 查找 / 排版 / 批注 / 归档 / 更多 / 置顶 / 信息面板（视图切换是带文字的分段控件，不算图标槽位）。
+    // 查找 / 排版 / 批注 / 归档 / 更多 / 信息面板（视图切换是带文字的分段控件，不算图标槽位）。
     assert_eq!(
         visible_reader_tools(false, true),
-        vec!["rp:archive", "rp:more", "rp:pin", "rp:inspector"]
+        vec!["rp:archive", "rp:more", "rp:inspector"]
     );
     let full = visible_reader_tools(true, true);
-    assert_eq!(full.len(), 7);
+    assert_eq!(full.len(), 6);
     assert_eq!(full[0], "rp:find");
     assert_eq!(full[1], "rp:typo");
     assert_eq!(full[2], "rp:anno");
     assert_eq!(full[3], "rp:archive");
     assert_eq!(full[4], "rp:more");
-    assert_eq!(full[5], "rp:pin");
-    assert_eq!(full[6], "rp:inspector");
+    assert_eq!(full[5], "rp:inspector");
     // 网页快照：查找入口隐藏，其余图标相对顺序不变。
     let snapshot = visible_reader_tools(true, false);
     assert!(!snapshot.contains(&"rp:find"));

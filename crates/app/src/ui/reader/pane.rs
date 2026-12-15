@@ -101,10 +101,6 @@ impl AppView {
         };
         let inspector_tip = crate::i18n::tf("信息面板（{k}I）", &[("k", format!("{}", k))]);
         let more_tip = crate::i18n::t("更多（⇧E）").to_string();
-        #[cfg(not(target_family = "wasm"))]
-        let pin_on = self.settings.always_on_top;
-        #[cfg(not(target_family = "wasm"))]
-        let pin_tip = crate::platform::always_on_top::label(pin_on).to_string();
         // 窗口控制区连续避让：信息栏并排展开后阅读栏不再贴窗右缘，
         // 右簇按钮随之收回，与图库顶栏 window_controls_avoid 同一规则。
         let controls_avoid = if !platform.window_controls_on_right {
@@ -359,12 +355,6 @@ impl AppView {
                 })),
         );
 
-        // 小图钉置顶：位于「更多」与「信息栏」之间，既有按钮相对顺序不变。
-        #[cfg(not(target_family = "wasm"))]
-        {
-            header = header.child(self.reader_pin_btn(&pin_tip, pin_on, cx));
-        }
-
         // 信息面板开关：顶栏最右按钮，位于「更多」右侧；窗口控制区避让由顶栏
         // 统一的右侧留白（WINDOW_CONTROLS_W）保证。再次点击本按钮收起面板。
         let inspector_open = !self.chrome.inspector_state.collapsed();
@@ -444,8 +434,6 @@ impl AppView {
                             "rp:typo" => (key, &typo_tip),
                             "rp:anno" => (key, &anno_tip),
                             "rp:archive" => (key, &archive_tip),
-                            #[cfg(not(target_family = "wasm"))]
-                            "rp:pin" => (key, &pin_tip),
                             "rp:inspector" => (key, &inspector_tip),
                             _ => (key, &more_tip),
                         })

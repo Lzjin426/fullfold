@@ -3,8 +3,6 @@
 
 pub(crate) mod caps;
 pub(crate) mod locale;
-#[cfg(not(target_family = "wasm"))]
-pub(crate) mod always_on_top;
 pub(crate) mod process;
 pub(crate) mod shell;
 #[doc(hidden)]

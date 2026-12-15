@@ -21,8 +21,12 @@ pub(crate) struct RectSlots {
     pub chip_clear_all: RectSlot,
     /// 顶栏全局搜索入口；悬停气泡层级截图与真机悬停证据用。
     pub toolbar_search: RectSlot,
-    /// 图库 / 剪藏顶栏的小图钉按钮；真机点击切换窗口置顶用。
-    pub toolbar_pin: RectSlot,
+    /// 外部仓库扫描中的顶栏进度胶囊；核验它与左侧 `< >` 胶囊零重叠。
+    pub toolbar_scan_status: RectSlot,
+    /// 设置页「界面语言」触发框；核验展开下拉前后下方设置项 y 坐标不变。
+    pub settings_lang_select: RectSlot,
+    /// 设置页「侧栏透明玻璃」整行；语言下拉展开时该行 y 坐标必须完全不动。
+    pub settings_glass_row: RectSlot,
     /// 侧栏左上角图库名称文字节点；长库名应在此节点内省略截断。
     pub sidebar_title: RectSlot,
     /// 侧栏左上角 `+` 导入按钮；与标题之间必须保持间距、绝不重叠。

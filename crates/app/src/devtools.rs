@@ -21,9 +21,9 @@
 //! 真实交互 E2E 额外能力（`--profile real`，见 `scripts/smoke_gui.py`）：
 //! - 状态文件扩展 `counts` / `folders` / `reader_view` / `snapshot_state` /
 //!   `scale_factor` / `viewport` / `search` / `search_open` / `welcome_open` /
-//!   `welcome_can_cancel` / `always_on_top` / `rects`（逻辑 px 的 `inspector_toggle`、
+//!   `welcome_can_cancel` / `rects`（逻辑 px 的 `inspector_toggle`、
 //!   `inspector_panel`、`sidebar_inbox_row`、`sidebar_title`、
-//!   `sidebar_add_btn`、`toolbar_pin`、`reader_header`、`reader_pane`、`reader_seg`、`clip_card_first`、
+//!   `sidebar_add_btn`、`reader_header`、`reader_pane`、`reader_seg`、`clip_card_first`、
 //!   `drag_ghost`）；
 //! - 任意状态变化后 80ms 节流重写 `phase="live"`，供 Python 轮询点击后的最新状态；
 //! - `FULLFOLD_DEVTOOLS_CMD` 指定命令文件，脚本写 `seq=<递增>;move=first:<文件夹>`
@@ -33,7 +33,8 @@
 //!   `anno=open|close|toggle` / `focus=toggle` / `notice=dismiss` /
 //!   `preview=quicklook|detail|close` /
 //!   `zoom=in|out|reset|double|fit` / `wheel=<dy>[:zoom]` / `pinch=<delta>`
-//!   （缩放类命令作用于当前打开的预览层），
+//!   （缩放类命令作用于当前打开的预览层）/ `quiet_scan=walking|parsing|off`
+//!   （外部仓库首次扫描加载态截图，仅 devtools 构建可用），
 //!   应用每 150ms 轮询执行一次更大的 `seq`。
 //!
 //! 示例：

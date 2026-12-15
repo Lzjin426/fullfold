@@ -66,7 +66,6 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("空格快看（短按定住 / 长按松手关闭）", "Quick Look with Space (tap to pin / hold and release to close)"),
     ("空格速看、双击进详情，超大原图先出低清首帧再补高清，不再空白、闪动或响提示音。", "Quick Look with Space and double-click for details; huge originals show a low-res first frame then sharpen, with no blank frame, flicker, or beep."),
     ("窄", "Narrow"),
-    ("窗口始终置顶", "Always on top"),
     ("立即同步", "Sync now"),
     ("立即重启", "Restart now"),
     ("立即重启更新", "Restart to update"),

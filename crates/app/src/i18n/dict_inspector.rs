@@ -113,7 +113,6 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("当前版本号无法解析：{current}", "Cannot parse current version: {current}"),
     ("当前空间", "Current space"),
     ("当前系统不支持全局热键", "Global hotkeys are not supported on this system"),
-    ("当前系统不支持窗口置顶", "Always-on-top is not supported on this system"),
     ("当前运行位置不是 .app 安装包，已下载安装包，请手动完成安装", "Not running from a .app bundle; the package was downloaded—please install it manually"),
     ("当前运行位置不是 .app 安装包，无法自动安装", "Not running from a .app bundle; automatic installation is unavailable"),
     ("当前运行位置不是安装版（可能是便携版），已下载安装包，请手动完成安装", "Not running an installed build (portable?); the package was downloaded—please install it manually"),
