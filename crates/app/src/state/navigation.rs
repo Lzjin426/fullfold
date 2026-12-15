@@ -171,7 +171,130 @@ pub(crate) fn nav_scroll_key(nav: &NavSel) -> String {
 
 #[cfg(test)]
 mod scroll_key_tests {
-    use super::{nav_scroll_key, NavSel};
+    use super::{
+        nav_scroll_key, replace_deleted_folder_in_history, resolve_history_nav,
+        resolve_nav_target, Conditions, NavSel, NavSnap, Sort,
+    };
+    use crate::api::Folder;
+
+    fn folder(id: &str) -> Folder {
+        Folder {
+            id: id.into(),
+            name: id.into(),
+            parent: None,
+            color: None,
+            item_count: 0,
+        }
+    }
+
+    fn snap(nav: NavSel, folders: Vec<&str>) -> NavSnap {
+        NavSnap {
+            nav,
+            text: String::new(),
+            sort: Sort::AddedDesc,
+            conds: Conditions {
+                folders: folders.into_iter().map(str::to_string).collect(),
+                ..Default::default()
+            },
+        }
+    }
+
+    #[test]
+    fn deleting_folder_cleans_folder_nav_from_history_stack() {
+        let mut hist = vec![
+            snap(NavSel::All, vec![]),
+            snap(NavSel::Folder("fld_del".into()), vec!["fld_del"]),
+            snap(NavSel::Folder("fld_keep".into()), vec![]),
+        ];
+        replace_deleted_folder_in_history(&mut hist, "fld_del");
+        assert_eq!(hist.len(), 3, "历史条目只改写不丢失");
+        assert!(
+            hist.iter()
+                .all(|s| !matches!(&s.nav, NavSel::Folder(id) if id == "fld_del")),
+            "历史栈不得再指向已删文件夹"
+        );
+        assert!(hist[1].nav == NavSel::All);
+        assert!(hist[1].conds.folders.is_empty());
+        assert!(hist[2].nav == NavSel::Folder("fld_keep".into()));
+
+        // 模拟删除后前进/后退逐项恢复：永远落入有效视图，不复活已删文件夹。
+        let active = vec![folder("fld_keep")];
+        let restored: Vec<NavSel> = hist
+            .iter()
+            .map(|s| {
+                let mut conds = s.conds.clone();
+                resolve_history_nav(s.nav.clone(), &mut conds, &active)
+            })
+            .collect();
+        assert!(
+            restored
+                .iter()
+                .all(|n| !matches!(n, NavSel::Folder(id) if id == "fld_del")),
+            "前进/后退不得落入失效 Folder"
+        );
+        assert!(restored[2] == NavSel::Folder("fld_keep".into()));
+    }
+
+    #[test]
+    fn history_snapshot_with_missing_or_other_space_folder_falls_back_to_all() {
+        // 当前激活空间（剪藏）的文件夹集合只有 fld_clips。
+        let active_folders = vec![folder("fld_clips")];
+
+        // 已删除/不存在的 folder id：hist_apply 恢复时必须回退全部。
+        let mut conds = Conditions::default();
+        let nav = resolve_history_nav(
+            NavSel::Folder("fld_deleted".into()),
+            &mut conds,
+            &active_folders,
+        );
+        assert!(nav == NavSel::All, "不存在的 folder id 必须回退 NavSel::All");
+        assert!(conds.folders.is_empty());
+
+        // 另一空间（图像）的 folder id 不在当前集合中：跨空间快照同样回退全部。
+        let mut conds = Conditions::default();
+        let nav = resolve_history_nav(
+            NavSel::Folder("fld_gallery".into()),
+            &mut conds,
+            &active_folders,
+        );
+        assert!(nav == NavSel::All, "跨空间 folder id 必须回退 NavSel::All");
+
+        // 当前空间内确实存在的文件夹视图照常恢复。
+        let mut conds = Conditions::default();
+        let nav = resolve_history_nav(
+            NavSel::Folder("fld_clips".into()),
+            &mut conds,
+            &active_folders,
+        );
+        assert!(nav == NavSel::Folder("fld_clips".into()));
+    }
+
+    #[test]
+    fn sidebar_folder_click_switches_view_without_filter_bar_and_stays_single() {
+        let mut conds = Conditions::default();
+        // 顺序点击文件夹 A → B → C：每次都是单一文件夹视图，绝不叠加、不触发筛选条。
+        for id in ["f_a", "f_b", "f_c"] {
+            let nav = resolve_nav_target(NavSel::Folder(id.into()), &mut conds);
+            assert!(nav == NavSel::Folder(id.into()), "当前视图必须是目标文件夹");
+            assert!(
+                conds.folders.is_empty(),
+                "文件夹切换不得写入筛选条件，避免渲染文件夹筛选条"
+            );
+            assert!(conds.is_empty(), "无主动叠加筛选时条件条必须为空");
+        }
+        // 切回系统导航直接离开文件夹视图，且不残留任何筛选条件。
+        for target in [NavSel::All, NavSel::Inbox, NavSel::Archived] {
+            let nav = resolve_nav_target(target.clone(), &mut conds);
+            assert!(nav == target);
+            assert!(conds.is_empty());
+        }
+        // 用户主动叠加的标签筛选仍保留，但切文件夹不会额外产生文件夹芯片。
+        conds.toggle_tag("灵感");
+        let nav = resolve_nav_target(NavSel::Folder("f_d".into()), &mut conds);
+        assert!(nav == NavSel::Folder("f_d".into()));
+        assert!(conds.folders.is_empty());
+        assert_eq!(conds.tags, vec!["灵感".to_string()]);
+    }
 
     #[test]
     fn nav_scroll_keys_are_distinct_per_view() {
@@ -292,6 +415,68 @@ impl Conditions {
 
     pub fn toggle_ext(&mut self, ext: &str) -> bool {
         toggle_in(&mut self.exts, ext)
+    }
+}
+
+/// 侧栏导航目标落盘为「最终视图 + 条件状态」（纯逻辑可单测）：
+/// - 文件夹是真正的视图切换：`nav = Folder(id)`，绝不写入 `conds.folders` / 不产生筛选条；
+/// - 标签仍折成条件芯片并回到「全部」；
+/// - 旧版「未分类 / 未标签」导航安全回退为对应条件；
+/// - 其余系统导航（全部 / 收件箱 / 归档等）直接切换并取消旧文件夹视图。
+pub(crate) fn resolve_nav_target(target: NavSel, conds: &mut Conditions) -> NavSel {
+    let (mut nav, legacy_uncategorized, legacy_untagged) = target.normalize_legacy();
+    if legacy_uncategorized {
+        conds.uncategorized = true;
+    }
+    if legacy_untagged {
+        conds.untagged = true;
+    }
+    if let NavSel::Tag(tag) = &nav {
+        conds.toggle_tag(tag);
+        nav = NavSel::All;
+    }
+    if matches!(nav, NavSel::Folder(_)) {
+        // 切文件夹视图时清掉历史遗留的文件夹筛选条件，避免重复约束或误出筛选条。
+        conds.folders.clear();
+    }
+    nav
+}
+
+/// 历史快照导航恢复（纯逻辑，`hist_apply` 直接调用）：
+/// - 旧版「未分类 / 未标签」导航回退为对应条件，标签折成条件芯片；
+/// - 文件夹视图仅在当前激活空间的文件夹集合中存在时保留，否则（已删除或跨剪藏/图像空间）
+///   自动回退 `NavSel::All`，绝不落入失效 Folder 视图。
+pub(crate) fn resolve_history_nav(
+    nav: NavSel,
+    conds: &mut Conditions,
+    folders: &[Folder],
+) -> NavSel {
+    let (mut nav, legacy_uncategorized, legacy_untagged) = nav.normalize_legacy();
+    conds.uncategorized |= legacy_uncategorized;
+    conds.untagged |= legacy_untagged;
+    if let NavSel::Tag(tag) = &nav {
+        if !conds.tags.contains(tag) {
+            conds.tags.push(tag.clone());
+        }
+        nav = NavSel::All;
+    }
+    if let NavSel::Folder(id) = &nav {
+        conds.folders.clear();
+        if !folders.iter().any(|folder| &folder.id == id) {
+            nav = NavSel::All;
+        }
+    }
+    nav
+}
+
+/// 删除文件夹后将历史栈中指向该文件夹的视图快照替换为 `NavSel::All`，
+/// 并清理条件里的同 id 文件夹，避免删后再前进/后退复活已删文件夹。
+pub(crate) fn replace_deleted_folder_in_history(hist: &mut [NavSnap], deleted_folder_id: &str) {
+    for snap in hist.iter_mut() {
+        if matches!(&snap.nav, NavSel::Folder(id) if id == deleted_folder_id) {
+            snap.nav = NavSel::All;
+        }
+        snap.conds.folders.retain(|f| f != deleted_folder_id);
     }
 }
 

@@ -21,6 +21,8 @@ use std::path::Path;
 pub(crate) const WELCOME_CARD_W: f32 = 440.0;
 /// 卡片圆角（冻结值）：沿用浮层体系的大圆角。
 pub(crate) const WELCOME_CARD_RADIUS: f32 = 18.0;
+/// 欢迎卡顶部固定锚点上限（逻辑像素）：切换内容时卡片顶部绝不上下跳动。
+const WELCOME_CARD_TOP_ANCHOR: f32 = 56.0;
 /// 默认（及安全兜底）的储存库文件夹名：文稿/Fullfold、桌面/Fullfold…
 pub(crate) const DEFAULT_LIBRARY_FOLDER: &str = "Fullfold";
 
@@ -57,12 +59,19 @@ pub(crate) fn is_current_library(entry: &str, current_root: Option<&Path>) -> bo
     current_root.is_some_and(|root| Path::new(entry) == root)
 }
 
-/// 悬浮卡片居中矩形（逻辑像素，顶左原点）：宽高不超过视口安全边距。
+/// 欢迎卡顶部锚点：常规窗口固定，小窗口时向下自适应，内容切换不上下跳动。
+pub(crate) fn welcome_card_top(viewport_h: f32) -> f32 {
+    WELCOME_CARD_TOP_ANCHOR
+        .min(((viewport_h - 280.0).max(32.0)) * 0.5)
+        .max(12.0)
+}
+
+/// 悬浮卡片矩形（逻辑像素，顶左原点）：顶部固定锚点 + 水平居中，高度只向下延伸并受视口安全边距约束。
 pub(crate) fn welcome_card_rect(viewport_w: f32, viewport_h: f32) -> (f32, f32, f32, f32) {
     let w = WELCOME_CARD_W.min((viewport_w - 32.0).max(280.0));
-    let h = (viewport_h - 48.0).max(240.0);
+    let y = welcome_card_top(viewport_h);
+    let h = (viewport_h - y - 16.0).max(200.0);
     let x = ((viewport_w - w) / 2.0).max(0.0);
-    let y = ((viewport_h - h) / 2.0).max(0.0);
     (x, y, w, h)
 }
 
@@ -520,11 +529,11 @@ impl AppView {
             .unwrap_or(false);
 
         let actions = self.render_onboarding_actions(cx);
-        let (_, _, _, card_max_h) = welcome_card_rect(vp_w, vp_h);
+        let (_, card_top, card_w, card_max_h) = welcome_card_rect(vp_w, vp_h);
 
         let card = v_flex()
             .id("welcome-card")
-            .w(px(WELCOME_CARD_W.min((vp_w - 32.0).max(280.0))))
+            .w(px(card_w))
             .max_h(px(card_max_h))
             .p(px(24.))
             .rounded(px(WELCOME_CARD_RADIUS))
@@ -562,6 +571,7 @@ impl AppView {
         // 蒙层直接做根背景（与灯箱/对话框同一套压暗材质）。根必须自带绘制内容：
         // 只有绝对定位子级、没有背景的容器在 GPUI 里不会绘制子树。
         let scrim_alpha = if p.is_dark { 0.48 } else { 0.24 } * prog;
+        // 顶部固定锚点：新建 / 导入 / 已有库内容切换时卡片顶部保持不动，只向下延伸或内部滚动。
         let mut root = div()
             .absolute()
             .inset_0()
@@ -571,13 +581,7 @@ impl AppView {
             .on_scroll(|_, _, cx| cx.stop_propagation())
             .on_mouse_move(|_, _, cx| cx.stop_propagation())
             .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(card),
+                crate::ui::shared::modal_shell::top_centered(card_top).child(card),
             )
             .child(drag);
         if can_cancel {
@@ -598,7 +602,8 @@ impl AppView {
 mod tests {
     use super::{
         is_current_library, onboarding_can_dismiss, onboarding_heading, resolve_new_library_target,
-        welcome_card_rect, DEFAULT_LIBRARY_FOLDER, WELCOME_CARD_RADIUS, WELCOME_CARD_W,
+        welcome_card_rect, welcome_card_top, DEFAULT_LIBRARY_FOLDER, WELCOME_CARD_RADIUS,
+        WELCOME_CARD_W,
     };
     use std::path::Path;
 
@@ -657,14 +662,15 @@ mod tests {
     }
 
     #[test]
-    fn welcome_card_is_centered_440_wide_and_rounded_18() {
-        // 冻结规格：悬浮小卡片约 440 宽、圆角 18，水平与垂直都居中。
+    fn welcome_card_is_top_anchored_440_wide_and_rounded_18() {
+        // 冻结规格：悬浮小卡片约 440 宽、圆角 18；顶部固定锚点、水平居中，内容切换不上下跳动。
         assert_eq!(WELCOME_CARD_W, 440.0);
         assert_eq!(WELCOME_CARD_RADIUS, 18.0);
         let (x, y, w, h) = welcome_card_rect(1360.0, 861.0);
         assert_eq!(w, 440.0, "常规窗口下卡片取冻结宽度");
         assert!((x * 2.0 + w - 1360.0).abs() < 0.01, "卡片水平居中");
-        assert!((y * 2.0 + h - 861.0).abs() < 0.01, "卡片垂直居中");
+        assert_eq!(y, welcome_card_top(861.0), "卡片顶部固定在锚点");
+        assert!(y + h <= 861.0, "卡片高度不超出视口");
         // 小窗口收窄到视口内，矩形始终合法。
         let (x, y, w, h) = welcome_card_rect(420.0, 320.0);
         assert!(w <= 420.0 && h <= 320.0);

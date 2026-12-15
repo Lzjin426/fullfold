@@ -13,7 +13,7 @@ pub(crate) mod orb_state;
 
 #[allow(unused_imports)]
 pub(crate) use geometry::{
-    aspect_label, effective_aspect_ratio, inline_video_box, lightbox_video_box, pip_video_box,
+    aspect_label, effective_aspect_ratio, inline_video_box, lightbox_video_box,
     probe_poster_dimensions,
 };
 #[allow(unused_imports)]

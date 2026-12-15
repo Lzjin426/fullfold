@@ -2,6 +2,7 @@ mod animation;
 mod image_preview;
 mod item_actions;
 mod keyboard;
+mod keyboard_search;
 mod layout;
 mod library;
 mod messages_activity;

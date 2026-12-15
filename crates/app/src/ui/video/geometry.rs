@@ -1,6 +1,6 @@
 //! 全比例零黑边视频容器几何计算（16:9 / 9:16 竖屏 / 21:9 超宽 / 4:3 / 1:1）。
 //!
-//! 所有计算均为纯函数，确保正文原位播放器、放大灯箱与悬浮小窗在任意比例下
+//! 所有计算均为纯函数，确保正文原位播放器与放大灯箱在任意比例下
 //! 容器尺寸严格贴合视频原始比例，彻底消灭上下或左右大黑边。
 
 use std::path::Path;
@@ -101,25 +101,4 @@ pub(crate) fn lightbox_video_box(
         let h = (w / ratio).round().clamp(120.0, avail_h);
         (w, h)
     }
-}
-
-/// 独立置顶悬浮小窗（PiP）的等比 `(width, height)`：
-/// 始终严格按原始宽高比缩放，竖屏视频额外限高避免撑满屏幕。
-pub(crate) fn pip_video_box(width: u32, height: u32, target_w: f32) -> (f32, f32) {
-    let ratio = effective_aspect_ratio(width, height);
-    let min_w = if ratio < 1.0 { 180.0 } else { 220.0 };
-    let max_w = if ratio < 1.0 { 340.0 } else { 640.0 };
-    let max_h = if ratio < 1.0 { 480.0 } else { 420.0 };
-    let min_h = 110.0_f32;
-
-    let mut w = target_w.clamp(min_w, max_w);
-    let mut h = w / ratio;
-    if h > max_h {
-        h = max_h;
-        w = (h * ratio).clamp(min_w, max_w);
-    } else if h < min_h {
-        h = min_h;
-        w = (h * ratio).clamp(min_w, max_w);
-    }
-    (w.round(), h.round())
 }

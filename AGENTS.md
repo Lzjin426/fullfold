@@ -39,6 +39,8 @@ Fullfold 是本地优先的「网页剪藏 + 素材图库」跨平台应用（Ru
 
 - 工具链固定 `rust-toolchain.toml`（1.100.1），所有 Cargo 命令带 `--locked`（日常增量可用 `cargo check/test --profile quick --locked`），不随手改 `Cargo.lock`。
 - **日常开发**：只按改动范围精准验证（编译 + 相关单测 + 核心场景），不跑全量 `check.py` 与三端 CI。
+- **按需分层真机实测**：纯逻辑小改仅跑自动单测；
+- 凡涉及真实拖拽手势、浏览器跨站交互、视频下载/播放或系统弹窗等容易单测绿但真用翻车的场景，复用现有轻量自动脚本跑 1～2 分钟定向真机实测（不引新重型 E2E 框架、不跑脆弱全量 E2E）。
 - **发版前总闸**：必须跑通全量 `python3 scripts/check.py`、`python3 scripts/hygiene.py --tag v<版本>` 与 `scripts/release_checklist.py`（不得用 `--fast` 或 `--skip-extension` 替代）。
 
 ## 按需文档路由

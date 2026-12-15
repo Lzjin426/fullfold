@@ -642,6 +642,8 @@ fn start_command_watch(window: &mut Window, cx: &mut Context<AppView>) {
 
 /// 执行一条命令文件指令；动作全部走真实界面路径（与用户点击同一条链路）。
 mod commands;
+mod commands_export;
+mod commands_video;
 mod rects;
 mod state;
 use commands::apply_command;

@@ -2,6 +2,16 @@
 
 use super::*;
 
+/// 弹窗顶部固定锚点上限（逻辑像素）：窗口够高时卡片顶部始终钉在这里。
+const DIALOG_TOP_ANCHOR: f32 = 36.0;
+
+/// 弹窗顶部锚点：小窗口时向下自适应，常规窗口固定在顶部锚点，绝不随内容高度上下漂移。
+pub(crate) fn dialog_top_px(viewport_h: f32) -> f32 {
+    DIALOG_TOP_ANCHOR
+        .min(((viewport_h - 320.0).max(32.0)) * 0.5)
+        .max(12.0)
+}
+
 impl AppView {
     pub(crate) fn dialog_validation(&self, cx: &Context<Self>) -> DialogValidation {
         let Some(d) = self.modal.dialog.as_ref() else {
@@ -209,12 +219,15 @@ impl AppView {
                     );
                 }
                 body = body.child(shell);
-                if has_error {
-                    body = body.child(
-                        h_flex()
-                            .gap(px(5.))
-                            .items_center()
-                            .child(
+                // 固定高度错误槽位：出现/消失错误提示时弹窗高度不变，避免整卡上下跳动。
+                body = body.child(
+                    h_flex()
+                        .h(px(18.))
+                        .w_full()
+                        .gap(px(5.))
+                        .items_center()
+                        .when(has_error, |row| {
+                            row.child(
                                 div()
                                     .flex_shrink_0()
                                     .child(icon_el(IconName::CircleAlert, 12., p.danger)),
@@ -223,13 +236,16 @@ impl AppView {
                                 div()
                                     .flex_1()
                                     .min_w(px(0.))
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
                                     .text_size(px(11.5))
                                     .line_height(relative(1.4))
                                     .text_color(p.danger)
                                     .child(error.clone()),
-                            ),
-                    );
-                }
+                            )
+                        }),
+                );
             }
         }
 
@@ -431,6 +447,8 @@ impl AppView {
         // 不再触发 confirm_dialog）；Esc 组合态由上面的 capture_action 标记后放行给
         // InputState unmark，key_down 只消费标记，绝不关窗或误提交。
 
+        // 顶部固定锚点 + 保留错误槽位：验证提示出现/消失时弹窗顶部与整体高度零跳变。
+        let dialog_top = dialog_top_px(self.viewport_h);
         Some(
             div()
                 .absolute()
@@ -438,16 +456,15 @@ impl AppView {
                 .occlude()
                 .on_scroll(|_, _, cx| cx.stop_propagation())
                 .on_mouse_move(|_, _, cx| cx.stop_propagation())
-                .flex()
-                .items_center()
-                .justify_center()
                 .bg(hsla(
                     0.,
                     0.,
                     0.,
                     if p.is_dark { 0.48 } else { 0.24 } * prog,
                 ))
-                .child(shell),
+                .child(
+                    crate::ui::shared::modal_shell::top_centered(dialog_top).child(shell),
+                ),
         )
     }
 

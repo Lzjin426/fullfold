@@ -330,9 +330,13 @@ impl AppView {
                                 this.set_hover_target("nav:new-folder", if *h { 1. } else { 0. });
                                 cx.notify();
                             }))
-                            // 「+」不再直接新建：弹出菜单（新建文件夹 / 导入 Quiet 仓库…），
-                            // 菜单在点击位置打开，与右键菜单同一套定位与关闭机制。
-                            .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
+                            // 剪藏模式点「+」直接新建文件夹（不弹出含导入外部仓库的菜单）；
+                            // 仅图像模式弹出「新建文件夹 / 导入外部仓库…」菜单，与右键菜单同一套定位。
+                            .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
+                                if !crate::ui::overlay::folder_add_opens_menu(this.space) {
+                                    this.open_new_folder_dialog(None, None, window, cx);
+                                    return;
+                                }
                                 this.quiet_bin_cache =
                                     Some(crate::quiet_cli::find_quiet_bin());
                                 this.show_context_menu(ContextMenu {
@@ -386,8 +390,8 @@ impl AppView {
 
         for (id, name, depth, count, has_children, color) in &tree {
             let key = format!("nav:folder:{id}");
-            // 选中态派生自唯一条件状态（文件夹芯片），不再维护独立导航选中。
-            let selected = self.navigation.conds.has_folder(id);
+            // 文件夹是独立视图：选中态只取当前导航，点 A→B 直接单选切换，不叠加筛选条件。
+            let selected = matches!(&nav, NavSel::Folder(selected_id) if selected_id == id);
             let hover = self.hover_value(&key);
             let target = NavSel::Folder(id.clone());
             let indent = *depth as f32 * 14.0;

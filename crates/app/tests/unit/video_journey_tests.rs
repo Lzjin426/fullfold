@@ -1,8 +1,8 @@
 //! 视频全旅程体验与交互细节打磨单元测试：
 //! - 右下角 38px 安静进度小球状态机（排队 / 进度 / 失败 / 完成变勾停留淡出 / 悬停暂停 / 跨页提示 / 关闭拦截）；
-//! - 16:9 / 9:16 竖屏 / 21:9 超宽全比例零黑边几何（正文原位 / 放大灯箱 / 独立悬浮窗）；
+//! - 16:9 / 9:16 竖屏 / 21:9 超宽全比例零黑边几何（正文原位 / 放大灯箱）；
 //! - 多视频单例互斥与续播秒数隔离；
-//! - 定制 HTML5 播放器与全量 IPC 协议（音量/静音/倍速记忆、灯箱、悬浮窗、右键菜单）。
+//! - 定制 HTML5 播放器与全量 IPC 协议（音量/静音/倍速记忆、灯箱、右键菜单）。
 
 use std::sync::{
     Arc,
@@ -16,7 +16,7 @@ use crate::platform::webview::{
 };
 use crate::state::video::VideoState;
 use crate::ui::video::geometry::{
-    aspect_label, effective_aspect_ratio, inline_video_box, lightbox_video_box, pip_video_box,
+    aspect_label, effective_aspect_ratio, inline_video_box, lightbox_video_box,
     probe_poster_dimensions,
 };
 use crate::ui::video::orb_state::{
@@ -228,18 +228,13 @@ fn aspect_ratio_geometry_has_zero_black_bars_for_16_9_9_16_and_21_9() {
     assert!((w21 / h21 - 2560.0 / 1080.0).abs() < 0.02);
     assert_eq!(aspect_label(2560, 1080), "21:9");
 
-    // 4) 灯箱与悬浮小窗在三种比例下均严丝合缝贴合。
+    // 4) 灯箱在三种比例下均严丝合缝贴合。
     for (sw, sh) in [(1920, 1080), (1080, 1920), (2560, 1080)] {
         let expected = effective_aspect_ratio(sw, sh);
         let (lw, lh) = lightbox_video_box(sw, sh, 1280.0, 800.0);
         assert!(
             ((lw / lh) - expected).abs() < 0.03,
             "lightbox ratio mismatch for {sw}x{sh}: {lw}x{lh}"
-        );
-        let (pw, ph) = pip_video_box(sw, sh, 320.0);
-        assert!(
-            ((pw / ph) - expected).abs() < 0.03,
-            "pip ratio mismatch for {sw}x{sh}: {pw}x{ph}"
         );
     }
 
@@ -275,15 +270,6 @@ fn multi_video_mutex_and_progress_memory_work_across_slots() {
         state.resume_sec.get(&("cap_post".into(), "v2".into())).copied(),
         Some(11.0)
     );
-
-    // 显式按 (item_id, video_id) 记录（供悬浮小窗回传）并拒绝非法 NaN/负数。
-    state.record_progress_for("cap_post", "v2", 46.2);
-    state.record_progress_for("cap_post", "v2", f64::NAN);
-    state.record_progress_for("cap_post", "v2", -5.0);
-    assert_eq!(
-        state.resume_sec.get(&("cap_post".into(), "v2".into())).copied(),
-        Some(46.2)
-    );
 }
 
 #[::core::prelude::v1::test]
@@ -315,22 +301,6 @@ fn video_ipc_parser_and_custom_player_html_cover_all_controls() {
         })
     );
     assert_eq!(
-        parse_video_ipc_message(r#"{"type":"pip-return","video_id":"v2","sec":46.0,"playing":true}"#),
-        Some(VideoIpcEvent::PipReturn {
-            video_id: "v2".into(),
-            sec: 46.0,
-            playing: true,
-        })
-    );
-    assert_eq!(
-        parse_video_ipc_message(r#"{"type":"pip-move","dx":12.0,"dy":-8.0}"#),
-        Some(VideoIpcEvent::PipMove { dx: 12.0, dy: -8.0 })
-    );
-    assert_eq!(
-        parse_video_ipc_message(r#"{"type":"pip-resize","dw":24.0}"#),
-        Some(VideoIpcEvent::PipResize { dw: 24.0 })
-    );
-    assert_eq!(
         parse_video_ipc_message(r#"{"type":"video-contextmenu","video_id":"v1","x":120,"y":84}"#),
         Some(VideoIpcEvent::ContextMenu {
             video_id: "v1".into(),
@@ -338,13 +308,13 @@ fn video_ipc_parser_and_custom_player_html_cover_all_controls() {
             y: 84.0,
         })
     );
-    // 非法输入一律安全拒绝。
+    // 非法输入与已移除的浮窗协议一律安全拒绝。
     assert_eq!(
         parse_video_ipc_message(r#"{"type":"video-meta","video_id":"../bad","width":100,"height":100}"#),
         None
     );
     assert_eq!(
-        parse_video_ipc_message(r#"{"type":"pip-move","dx":null,"dy":1}"#),
+        parse_video_ipc_message(r#"{"type":"video-open-pip","video_id":"v1","sec":1.0}"#),
         None
     );
 
@@ -357,19 +327,19 @@ fn video_ipc_parser_and_custom_player_html_cover_all_controls() {
         resume_ms: Some(46_000),
         is_gif: false,
     };
-    let html_pip = crate::platform::webview::video_player::render_player_html(
+    let html_lightbox = crate::platform::webview::video_player::render_player_html(
         &page,
         &VideoPlayerOptions {
-            mode: VideoPlayerMode::Pip,
+            mode: VideoPlayerMode::Lightbox,
             volume: 60,
             muted: false,
             playback_rate_x100: 125,
         },
     );
-    assert!(html_pip.contains("mode='pip'"));
-    assert!(html_pip.contains("curVol=60"));
-    assert!(html_pip.contains("indexOf(125)"));
-    assert!(html_pip.contains("pip-return"));
-    assert!(html_pip.contains("pip-resize"));
-    assert_eq!(html_pip.matches("</script>").count(), 1);
+    assert!(html_lightbox.contains("mode='lightbox'"));
+    assert!(html_lightbox.contains("curVol=60"));
+    assert!(html_lightbox.contains("indexOf(125)"));
+    assert!(html_lightbox.contains("video-close-lightbox"));
+    assert!(!html_lightbox.contains("pip"));
+    assert_eq!(html_lightbox.matches("</script>").count(), 1);
 }

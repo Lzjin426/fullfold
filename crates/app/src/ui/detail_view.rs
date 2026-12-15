@@ -16,6 +16,9 @@ use web_time::Instant;
 
 /// 胶片条左右各保留的缩略图数量（当前项 + 前后各 24 = 最多 49 个）。
 pub(crate) const FILMSTRIP_RADIUS: usize = 24;
+/// 顶栏文件操作区固定宽度：3 个 28px 图标钮 + 2px 间距 ×2。
+/// 预留固定槽位后，主图库（复制/定位/删除）切到外部仓库（仅定位）时中间按钮组不横向挪位。
+pub(crate) const DETAIL_FILE_TOOLS_W: f32 = 88.0;
 
 mod logic;
 pub(crate) use logic::*;
@@ -231,7 +234,12 @@ impl AppView {
                 cx.notify();
             }));
         // 主图库专有动作（复制/删除）只在图库来源出现；Quiet 是只读源。
-        let mut file_tools = h_flex().h(px(30.)).gap(px(2.)).items_center();
+        // 固定宽度占位，避免文件操作按钮增减导致中间按钮组整体横向漂移。
+        let mut file_tools = h_flex()
+            .h(px(30.))
+            .w(px(DETAIL_FILE_TOOLS_W))
+            .gap(px(2.))
+            .items_center();
         if let Some(id) = item_id.clone() {
             let copy_id = id.clone();
             let copy_btn = self

@@ -414,6 +414,12 @@ impl AppView {
                                 }
                                 // 文件夹芯片随文件夹删除一并移除，避免指向已不存在的条件。
                                 self.navigation.conds.folders.retain(|f| f != &del_id);
+                                // 历史栈里指向已删文件夹的视图快照同样回退「全部」，
+                                // 避免删除后再前进/后退复活失效 Folder。
+                                crate::state::navigation::replace_deleted_folder_in_history(
+                                    &mut self.navigation.hist,
+                                    &del_id,
+                                );
                             }
                             self.load_selection();
                             self.request_query(false);

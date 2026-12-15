@@ -57,11 +57,9 @@ pub(crate) struct VideoState {
     pub close_guard_aborting: bool,
     /// 居中高清视频放大灯箱（开启时 WebView 脱离正文滚动区，贴合灯箱居中矩形）。
     pub lightbox: Option<VideoKey>,
-    /// 独立置顶悬浮小窗（PiP）句柄；开启时与正文内联播放器严格互斥。
-    pub pip: Option<crate::platform::video_pip::PipHandle>,
     /// 播放期由 `<video>` `loadedmetadata` 实测回报的真实像素宽高（用于缺尺寸元数据零黑边贴合）。
     pub probed_dims: HashMap<VideoKey, (u32, u32)>,
-    /// 跨页点「直达播放」或悬浮窗点「回原文」等待正文加载完成后自动激活的目标 `(item_id, video_id, autoplay)`。
+    /// 跨页点「直达播放」等待正文加载完成后自动激活的目标 `(item_id, video_id, autoplay)`。
     pub pending_jump_play: Option<(ItemId, String, bool)>,
 }
 
@@ -93,7 +91,6 @@ impl Default for VideoState {
             allow_close_with_downloads: false,
             close_guard_aborting: false,
             lightbox: None,
-            pip: None,
             probed_dims: HashMap::new(),
             pending_jump_play: None,
         }
@@ -101,10 +98,7 @@ impl Default for VideoState {
 }
 
 impl VideoState {
-    pub(crate) fn reset_for_library(
-        &mut self,
-        close_pip: impl FnOnce(crate::platform::video_pip::PipHandle),
-    ) {
+    pub(crate) fn reset_for_library(&mut self) {
         // 切库后旧条目 ID 失去意义，挂起与活跃播放必须一起清空。
         self.clear_pending();
         self.deactivate_video();
@@ -118,10 +112,6 @@ impl VideoState {
         self.allow_close_with_downloads = false;
         self.close_guard_aborting = false;
         self.lightbox = None;
-        // 顺手关闭现有 PiP 浮窗句柄，避免切库后留下无主孤窗。
-        if let Some(handle) = self.pip.take() {
-            close_pip(handle);
-        }
         self.probed_dims.clear();
         self.pending_jump_play = None;
     }
@@ -174,26 +164,6 @@ impl VideoState {
         }
         self.downloads.clear();
         ids
-    }
-
-    /// 按显式 `(item_id, video_id)` 写入续播秒数（独立悬浮窗与灯箱回传使用）。
-    pub(crate) fn record_progress_for(&mut self, item_id: &str, video_id: &str, sec: f64) {
-        if !sec.is_finite() || sec < 0.0 {
-            return;
-        }
-        let key = (item_id.to_string(), video_id.to_string());
-        if sec <= 0.05 {
-            self.resume_sec.remove(&key);
-        } else {
-            self.resume_sec.insert(key, sec);
-        }
-    }
-
-    /// 判断指定视频当前是否在独立悬浮小窗中播放。
-    pub(crate) fn is_in_pip(&self, item_id: &str, video_id: &str) -> bool {
-        self.pip
-            .as_ref()
-            .is_some_and(|p| p.item_id == item_id && p.video_id == video_id)
     }
 
     /// 激活单例原位播放：自动替换上一条活跃视频，并快照其续播秒数。
@@ -468,7 +438,7 @@ mod tests {
         assert_eq!(state.pending_download, None);
 
         state.pending_download = Some(("cap_video_3".to_string(), "v2".to_string()));
-        state.reset_for_library(|_| {});
+        state.reset_for_library();
         assert_eq!(state.resume_after_engine_install(true, true, false), None);
     }
 

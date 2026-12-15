@@ -310,23 +310,12 @@ impl AppView {
         self.collection.hovered_gallery_item = None;
         self.navigation.context_menu = None;
         self.break_view_motion();
-        // 旧版保存的「未分类 / 未标签」导航：安全回退到「全部」并自动勾选对应筛选。
-        let (mut nav, legacy_uncategorized, legacy_untagged) = nav.normalize_legacy();
-        if legacy_uncategorized {
-            self.navigation.conds.uncategorized = true;
-        }
-        if legacy_untagged {
-            self.navigation.conds.untagged = true;
-        }
-        // 标签 / 文件夹入口统一产出条件芯片（再点一次移除）；侧栏不再维护独立选中态。
-        if let NavSel::Tag(tag) = &nav {
-            self.navigation.conds.toggle_tag(tag);
-            nav = NavSel::All;
-        }
-        if let NavSel::Folder(id) = &nav {
-            self.navigation.conds.toggle_folder(id);
-            nav = NavSel::All;
-        }
+        // 侧栏导航落地：文件夹是独立视图（不写入筛选条件、不渲染筛选条）；
+        // 标签仍折成条件芯片回到「全部」；旧版导航安全回退。
+        let mut nav = crate::state::navigation::resolve_nav_target(
+            nav,
+            &mut self.navigation.conds,
+        );
         // Quiet 仓库里的选中语义属于图库条目，进入特殊视图时收起选区并确保扫描该仓库。
         if let NavSel::QuietRepo(id) = &nav {
             self.collection.selection.clear();
@@ -402,23 +391,13 @@ impl AppView {
         };
         self.remember_current_scroll();
         self.break_view_motion();
-        // 历史快照也可能来自升级前：旧导航同样安全回退到「全部」，标签/文件夹折成芯片。
-        let (mut nav, legacy_uncategorized, legacy_untagged) = snap.nav.normalize_legacy();
+        // 历史快照也可能来自升级前：旧导航同样安全回退到「全部」，标签折成芯片。
         let mut conds = snap.conds.clone();
-        conds.uncategorized |= legacy_uncategorized;
-        conds.untagged |= legacy_untagged;
-        if let NavSel::Tag(tag) = &nav {
-            if !conds.tags.contains(tag) {
-                conds.tags.push(tag.clone());
-            }
-            nav = NavSel::All;
-        }
-        if let NavSel::Folder(id) = &nav {
-            if !conds.folders.contains(id) {
-                conds.folders.push(id.clone());
-            }
-            nav = NavSel::All;
-        }
+        let nav = crate::state::navigation::resolve_history_nav(
+            snap.nav.clone(),
+            &mut conds,
+            &self.collection.folders,
+        );
         self.navigation.nav = nav;
         self.navigation.search_text = snap.text.clone();
         self.navigation.sort = snap.sort;

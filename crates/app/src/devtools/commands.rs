@@ -1,7 +1,6 @@
 //! Development command execution.
 
 use super::*;
-use crate::ui::quiet_modal::ExportTarget;
 
 pub(super) fn apply_command(
     app: &mut AppView,
@@ -613,94 +612,9 @@ pub(super) fn apply_command(
                     acted = true;
                 }
             }
-            // 视觉巡检：直接打开统一导出弹窗并预设目标（`export=obsidian|quiet`），
-            // 用于截取弹窗顶部与仓库下拉里的目标图标；取当前选中条目或首条。
-            "export" => {
-                let ids = if app.collection.selection.is_empty() {
-                    app.collection
-                        .items
-                        .first()
-                        .map(|item| vec![item.id.clone()])
-                        .unwrap_or_default()
-                } else {
-                    app.collection.selection.clone()
-                };
-                if !ids.is_empty() {
-                    match value.trim().to_ascii_lowercase().as_str() {
-                        "obsidian" | "ob" => {
-                            app.open_obsidian_export_dialog(ids, window, cx);
-                            acted = true;
-                        }
-                        "quiet" => {
-                            app.open_quiet_export_dialog(ids, window, cx);
-                            acted = true;
-                        }
-                        "close" | "off" | "0" | "false" => {
-                            app.close_quiet_export_dialog();
-                            cx.notify();
-                            acted = true;
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            // 统一导出弹窗验证：`export_target=obsidian|quiet` 走真实目标切换路径。
-            "export_target" => {
-                if let Some(target) = ExportTarget::from_str(value) {
-                    app.switch_export_target(target, cx);
-                    acted = true;
-                }
-            }
-            // 统一导出弹窗验证：`export_folder=open|close|toggle` 展开当前目标的存放目录浮层。
-            "export_folder" => {
-                let Some(q) = &mut app.quiet_integration.quiet_dialog else {
-                    continue;
-                };
-                let current = match q.target {
-                    ExportTarget::Quiet => q.folder_picker_open,
-                    ExportTarget::Obsidian => q.obsidian.folder_picker_open,
-                };
-                let want = match value.trim().to_ascii_lowercase().as_str() {
-                    "open" | "1" | "true" => Some(true),
-                    "close" | "0" | "false" => Some(false),
-                    "toggle" => Some(!current),
-                    _ => None,
-                };
-                let Some(want) = want else {
-                    continue;
-                };
-                match q.target {
-                    ExportTarget::Quiet => {
-                        q.folder_picker_open = want;
-                        q.lib_menu_open = false;
-                        if !want {
-                            q.new_folder_input = None;
-                            q.creating_folder = false;
-                        }
-                    }
-                    ExportTarget::Obsidian => {
-                        q.obsidian.folder_picker_open = want;
-                        q.obsidian.vault_menu_open = false;
-                        if !want {
-                            q.obsidian.new_folder_input = None;
-                            q.obsidian.creating_folder = false;
-                        }
-                    }
-                }
-                cx.notify();
-                acted = true;
-            }
-            // 统一导出弹窗验证：`export_submit=1` 走真实提交入口（隔离环境可关掉打开后）。
-            "export_submit" => {
-                if matches!(
-                    value.trim().to_ascii_lowercase().as_str(),
-                    "1" | "true" | "yes" | "on"
-                ) && app.quiet_integration.quiet_dialog.is_some()
-                {
-                    if let Some(q) = &mut app.quiet_integration.quiet_dialog {
-                        q.open_after = false;
-                    }
-                    app.submit_active_export(window, cx);
+            // 统一导出弹窗相关指令已按分组拆到 `commands_export.rs`。
+            "export" | "export_target" | "export_folder" | "export_submit" => {
+                if super::commands_export::apply_export_command(app, key, value, window, cx) {
                     acted = true;
                 }
             }
@@ -752,110 +666,9 @@ pub(super) fn apply_command(
                     acted = true;
                 }
             }
-            // 视频全旅程视觉验收指令（仅 devtools 编译，绝不进正式版）。
-            "video_orb" => {
-                let now = web_time::Instant::now();
-                match value.trim().to_ascii_lowercase().as_str() {
-                    "active" | "open" | "demo" => {
-                        app.video.orb.clear();
-                        let id1 = app.collection.items.first().map(|i| i.id.clone()).unwrap_or_else(|| "cap_v1".into());
-                        let id2 = app.collection.items.get(1).map(|i| i.id.clone()).unwrap_or_else(|| id1.clone());
-                        app.video.orb.start_task(id1.clone(), "v1".into(), "极简桌面动效实录.mp4".into(), true, Some(22_020_096), now);
-                        app.video.orb.update_progress(&id1, "v1", "download", 14_533_263, Some(22_020_096), Some(7_130_316), now);
-                        app.video.orb.start_task(id2.clone(), "v2".into(), "触控板手势录屏.mp4".into(), false, Some(15_728_640), now);
-                        app.video.orb.update_progress(&id2, "v2", "download", 5_505_024, Some(15_728_640), Some(4_718_592), now);
-                        app.video.orb.pinned_open = true;
-                        cx.notify();
-                        acted = true;
-                    }
-                    "done" => {
-                        let id1 = app.collection.items.first().map(|i| i.id.clone()).unwrap_or_else(|| "cap_v1".into());
-                        app.video.orb.clear();
-                        app.video.orb.start_task(id1.clone(), "v1".into(), "极简桌面动效实录.mp4".into(), true, Some(22_020_096), now);
-                        app.video.orb.mark_done(&id1, "v1", "v1", 22_020_096, true, now);
-                        app.video.orb.pinned_open = false;
-                        cx.notify();
-                        acted = true;
-                    }
-                    "clear" | "off" => {
-                        app.video.orb.clear();
-                        cx.notify();
-                        acted = true;
-                    }
-                    _ => {}
-                }
-            }
-            "video_close_guard" => {
-                match value.trim().to_ascii_lowercase().as_str() {
-                    "open" | "1" | "true" => {
-                        app.video.close_guard_count = 2;
-                        app.open_video_close_guard(cx);
-                        acted = true;
-                    }
-                    "close" | "0" | "false" => {
-                        app.dismiss_video_close_guard(cx);
-                        acted = true;
-                    }
-                    _ => {}
-                }
-            }
-            "video_play" => {
-                if let Some(clip) = app.clip_reader.as_ref()
-                    && let Some(item) = clip.item.as_ref()
-                {
-                    let vid = if value.trim().is_empty() || value == "first" {
-                        item.effective_videos().first().map(|v| v.id.clone()).unwrap_or_else(|| "v0".into())
-                    } else {
-                        value.trim().to_string()
-                    };
-                    app.activate_inline_video(item.id.clone(), vid, cx);
-                    acted = true;
-                }
-            }
-            "video_lightbox" => {
-                match value.trim().to_ascii_lowercase().as_str() {
-                    "open" | "1" | "true" => {
-                        if let Some(clip) = app.clip_reader.as_ref()
-                            && let Some(item) = clip.item.as_ref()
-                            && let Some(v) = item.effective_videos().first()
-                        {
-                            app.open_video_lightbox(item.id.clone(), v.id.clone(), None, cx);
-                            acted = true;
-                        }
-                    }
-                    "close" | "0" | "false" => {
-                        app.close_video_lightbox(None, cx);
-                        acted = true;
-                    }
-                    _ => {}
-                }
-            }
-            "video_pip" => {
-                match value.trim().to_ascii_lowercase().as_str() {
-                    "open" | "1" | "true" => {
-                        if let Some(clip) = app.clip_reader.as_ref()
-                            && let Some(item) = clip.item.as_ref()
-                            && let Some(v) = item.effective_videos().first()
-                        {
-                            app.open_video_pip(item.id.clone(), v.id.clone(), None, true, window, cx);
-                            acted = true;
-                        }
-                    }
-                    "close" | "0" | "false" => {
-                        #[cfg(not(target_family = "wasm"))]
-                        app.close_video_pip_window(cx);
-                        acted = true;
-                    }
-                    _ => {}
-                }
-            }
-            "video_menu" => {
-                if let Some(clip) = app.clip_reader.as_ref()
-                    && let Some(item) = clip.item.as_ref()
-                    && let Some(v) = item.effective_videos().first()
-                {
-                    let pos = point(px((app.viewport_w * 0.62).max(480.0)), px(260.0));
-                    app.open_inline_video_context_menu(item.id.clone(), v.id.clone(), true, pos, cx);
+            // 视频全旅程视觉验收指令已按分组拆到 `commands_video.rs`。
+            "video_orb" | "video_close_guard" | "video_play" | "video_lightbox" | "video_menu" => {
+                if super::commands_video::apply_video_command(app, key, value, cx) {
                     acted = true;
                 }
             }

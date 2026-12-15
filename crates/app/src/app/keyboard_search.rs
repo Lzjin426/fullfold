@@ -1,0 +1,190 @@
+//! Main-window global search shortcut routing and input-method guards.
+//!
+//! 从 `keyboard.rs` 拆出，集中承载全局搜索快捷键判定、输入法组字态探测与窗口根捕获入口，
+//! 让主键盘路由文件保持在体量红线内。
+
+use crate::*;
+
+/// 全局搜索快捷键的修饰键快照（纯逻辑可单测）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct GlobalKeyMods {
+    pub control: bool,
+    pub platform: bool,
+    pub alt: bool,
+    pub shift: bool,
+}
+
+impl GlobalKeyMods {
+    pub(crate) fn from_gpui(mods: Modifiers) -> Self {
+        Self {
+            control: mods.control,
+            platform: mods.platform,
+            alt: mods.alt,
+            shift: mods.shift,
+        }
+    }
+}
+
+/// 全局搜索快捷键（macOS `Cmd+K` / Windows·Linux `Ctrl+K`）路由结果。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GlobalSearchShortcut {
+    Open,
+    Close,
+    Ignore,
+}
+
+/// 主视图类别：仅用于回归测试显式覆盖所有主界面形态；全局搜索不因视图拒绝。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SearchShortcutView {
+    StartupNoFocus,
+    List,
+    Gallery,
+    Reader,
+    ExternalRepo,
+}
+
+/// 全局搜索快捷键的唯一判定：只有独立设置大弹窗或 IME 组字态才避让；
+/// 面板已打开时再按一次立即关闭（绝不被输入法或焦点丢失吞掉）。
+pub(crate) fn global_search_shortcut_action(
+    key: &str,
+    mods: GlobalKeyMods,
+    panel_open: bool,
+    settings_modal_open: bool,
+    ime_composing: bool,
+) -> GlobalSearchShortcut {
+    if !key.eq_ignore_ascii_case("k")
+        || !(mods.control || mods.platform)
+        || mods.alt
+        || mods.shift
+    {
+        return GlobalSearchShortcut::Ignore;
+    }
+    if settings_modal_open {
+        return GlobalSearchShortcut::Ignore;
+    }
+    if panel_open {
+        return GlobalSearchShortcut::Close;
+    }
+    if ime_composing {
+        return GlobalSearchShortcut::Ignore;
+    }
+    GlobalSearchShortcut::Open
+}
+
+/// 视图无关的薄封装：各主视图下同一路由，防止未来误加视图级拦截。
+pub(crate) fn global_search_shortcut_for_view(
+    _view: SearchShortcutView,
+    key: &str,
+    mods: GlobalKeyMods,
+    panel_open: bool,
+    settings_modal_open: bool,
+    ime_composing: bool,
+) -> GlobalSearchShortcut {
+    global_search_shortcut_action(key, mods, panel_open, settings_modal_open, ime_composing)
+}
+
+impl AppView {
+    /// 任意输入框（搜索框、批注框、对话框输入框等）是否处于系统输入法组字态。
+    pub(crate) fn any_input_composing(&self, cx: &mut Context<Self>) -> bool {
+        if self.navigation.search.read(cx).is_composing() {
+            return true;
+        }
+        if let Some(panel) = &self.navigation.search_panel {
+            if panel.input.read(cx).is_composing() {
+                return true;
+            }
+        }
+        if let Some(d) = &self.modal.dialog {
+            if d.input.as_ref().is_some_and(|i| i.read(cx).is_composing()) {
+                return true;
+            }
+        }
+        if let Some(editing) = &self.interaction.editing {
+            let composing = match &editing.input {
+                EditInput::Single(i) => i.read(cx).is_composing(),
+                EditInput::Multi(i) => i.read(cx).is_composing(),
+            };
+            if composing {
+                return true;
+            }
+        }
+        if let Some(clip) = &self.clip_reader {
+            if clip
+                .tag_input
+                .as_ref()
+                .is_some_and(|(i, _)| i.read(cx).is_composing())
+            {
+                return true;
+            }
+            if clip
+                .editing_hl
+                .as_ref()
+                .is_some_and(|(_, i, _)| i.read(cx).is_composing())
+            {
+                return true;
+            }
+            if clip
+                .find
+                .input
+                .as_ref()
+                .is_some_and(|i| i.read(cx).is_composing())
+            {
+                return true;
+            }
+        }
+        if let Some(q) = &self.quiet_integration.quiet_dialog {
+            if q.title_input.read(cx).is_composing()
+                || q.search_input.read(cx).is_composing()
+                || q.obsidian.search_input.read(cx).is_composing()
+            {
+                return true;
+            }
+            if q
+                .new_folder_input
+                .as_ref()
+                .is_some_and(|(i, _)| i.read(cx).is_composing())
+                || q.obsidian
+                    .new_folder_input
+                    .as_ref()
+                    .is_some_and(|(i, _)| i.read(cx).is_composing())
+                || q.link_input
+                    .as_ref()
+                    .is_some_and(|(i, _)| i.read(cx).is_composing())
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// 窗口根捕获阶段的全局搜索快捷键：先于任何子控件动作与冒泡处理，
+    /// 没有焦点或焦点失联时也能稳定拉起/关闭面板。
+    pub(crate) fn handle_global_search_capture(
+        &mut self,
+        ev: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let mods = GlobalKeyMods::from_gpui(ev.keystroke.modifiers);
+        let action = global_search_shortcut_action(
+            ev.keystroke.key.as_str(),
+            mods,
+            self.navigation.search_panel.is_some(),
+            self.window_controls.settings_tab.is_some(),
+            self.any_input_composing(cx),
+        );
+        match action {
+            GlobalSearchShortcut::Open => {
+                self.open_search_panel(window, cx);
+                cx.notify();
+                true
+            }
+            GlobalSearchShortcut::Close => {
+                self.close_search_panel(window, cx);
+                cx.notify();
+                true
+            }
+            GlobalSearchShortcut::Ignore => false,
+        }
+    }
+}

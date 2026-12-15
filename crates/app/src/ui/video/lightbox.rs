@@ -27,8 +27,6 @@ impl AppView {
             self.video.record_progress(&video_id, s);
             self.video.resume_sec.insert((item_id.clone(), video_id.clone()), s);
         }
-        #[cfg(not(target_family = "wasm"))]
-        self.close_video_pip_window(cx);
         self.dismiss_transient_overlays();
         self.video.lightbox = Some((item_id.clone(), video_id.clone()));
         self.video.activate_video(item_id, video_id);

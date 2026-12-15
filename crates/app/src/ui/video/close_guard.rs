@@ -42,8 +42,6 @@ impl AppView {
             return;
         };
         #[cfg(not(target_family = "wasm"))]
-        self.close_video_pip_window(cx);
-        #[cfg(not(target_family = "wasm"))]
         {
             let _ = window;
             self.bg.send(crate::bg::Job::CleanupVideoPartials(active_ids));
@@ -74,8 +72,6 @@ impl AppView {
             );
         }
         self.video.finish_close_abort();
-        #[cfg(not(target_family = "wasm"))]
-        self.close_video_pip_window(cx);
         cx.notify();
         window.remove_window();
     }

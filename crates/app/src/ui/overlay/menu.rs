@@ -253,7 +253,7 @@ impl AppView {
                         has
                     }
                 };
-                for item in folder_add_menu_items(has_cli) {
+                for item in folder_add_menu_items(self.space, has_cli) {
                     let (key, icon) = match item.entry {
                         FolderAddEntry::NewFolder => ("ctx:folder-add:new", IconName::FolderPlus),
                         FolderAddEntry::ImportQuiet => {

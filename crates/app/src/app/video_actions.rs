@@ -1,6 +1,6 @@
 //! 视频全旅程主窗口协调动作：
-//! - 跨页直达文章并续播（下载小球「查看」 / 跨页完成轻提示「直达播放」 / 悬浮小窗「回原文」）；
-//! - 全局单例播放互斥（正文内联播放 / 放大灯箱 / 独立置顶悬浮小窗三态严禁双声）；
+//! - 跨页直达文章并续播（下载小球「查看」 / 跨页完成轻提示「直达播放」）；
+//! - 全局单例播放互斥（正文内联播放 / 放大灯箱两态严禁双声）；
 //! - 倍速与音量/静音跨会话持久化记忆；
 //! - 删除本地视频仅保留封面；
 //! - 原位视频右键菜单与 WebView IPC 事件分发。
@@ -42,15 +42,13 @@ impl AppView {
         self.save_preferences();
     }
 
-    /// 激活正文原位播放（全软件严格互斥：若独立悬浮小窗正在播放，先自动关闭小窗防双声）。
+    /// 激活正文原位播放（全软件严格互斥：关闭灯箱并切到当前视频防双声）。
     pub(crate) fn activate_inline_video(
         &mut self,
         item_id: ItemId,
         video_id: String,
         cx: &mut Context<Self>,
     ) {
-        #[cfg(not(target_family = "wasm"))]
-        self.close_video_pip_window(cx);
         self.video.lightbox = None;
         if let Some(clip) = &mut self.clip_reader {
             clip.pending_sel = None;
@@ -108,7 +106,7 @@ impl AppView {
         cx.notify();
     }
 
-    /// 正文加载提交后消费跨页直达 / 悬浮窗回原文的待续播意图。
+    /// 正文加载提交后消费跨页直达的待续播意图。
     pub(crate) fn consume_pending_video_jump(
         &mut self,
         loaded_item_id: &str,
@@ -140,144 +138,6 @@ impl AppView {
             .unwrap_or_else(|| "v0".to_string())
     }
 
-    /// 打开独立置顶悬浮小窗（PiP）：自动卸载正文内联与灯箱 WebView，绝不双声。
-    #[cfg(not(target_family = "wasm"))]
-    pub(crate) fn open_video_pip(
-        &mut self,
-        item_id: ItemId,
-        video_id: String,
-        sec: Option<f64>,
-        autoplay: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(s) = sec.filter(|s| s.is_finite() && *s >= 0.0) {
-            self.video.record_progress_for(&item_id, &video_id, s);
-        }
-        self.close_video_pip_window(cx);
-        self.video.lightbox = None;
-        self.video.deactivate_video();
-
-        let Some(clip) = self
-            .clip_reader
-            .as_ref()
-            .filter(|c| c.item.as_ref().is_some_and(|i| i.id == item_id))
-        else {
-            self.show_notice(crate::i18n::t("请先在阅读器中打开视频再启用悬浮小窗").into());
-            cx.notify();
-            return;
-        };
-        let Some(item) = clip.item.as_ref() else {
-            return;
-        };
-        let Some(video) = item
-            .effective_videos()
-            .into_iter()
-            .find(|v| v.id == video_id)
-        else {
-            return;
-        };
-        let Some(abs_file) = crate::ui::reader_video::resolve_playable_video_file(
-            clip.dir.as_deref(),
-            item,
-            &video,
-            clip.video.as_ref(),
-        ) else {
-            self.show_notice(crate::i18n::t("视频尚未下载到本地，下载后可开启悬浮小窗").into());
-            cx.notify();
-            return;
-        };
-        let Some(files_root) = crate::ui::reader_video::files_root_for_video_file(
-            clip.dir.as_deref(),
-            &abs_file,
-        ) else {
-            return;
-        };
-        let resume = self
-            .video
-            .resume_sec
-            .get(&(item_id.clone(), video_id.clone()))
-            .copied()
-            .filter(|s| *s > 0.05);
-        let Some(video_page) = crate::snapshot_webview::video_page_for(
-            &video.id,
-            &item.title,
-            video.poster.as_deref(),
-            &abs_file,
-            &files_root,
-            autoplay,
-            resume,
-            video.is_gif,
-        ) else {
-            return;
-        };
-        let (w, h, poster_path, title) = self.resolve_video_visual_meta(&item_id, &video_id);
-        let spec = crate::platform::video_pip::PipLaunchSpec {
-            item_id: item_id.clone(),
-            video_id: video_id.clone(),
-            title,
-            files_root,
-            video_page,
-            video_options: self.video_player_options(VideoPlayerMode::Pip),
-            width: w,
-            height: h,
-            poster_path,
-        };
-        let weak = cx.weak_entity();
-        let main_handle = window.window_handle();
-        match crate::platform::video_pip::open_pip_window(spec, weak, main_handle, cx) {
-            Ok(handle) => {
-                self.video.pip = Some(handle);
-                self.notify_reader_text_view(cx);
-                cx.notify();
-            }
-            Err(err) => {
-                self.show_notice(err);
-                cx.notify();
-            }
-        }
-    }
-
-    #[cfg(target_family = "wasm")]
-    pub(crate) fn open_video_pip(
-        &mut self,
-        _item_id: ItemId,
-        _video_id: String,
-        _sec: Option<f64>,
-        _autoplay: bool,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.show_notice(crate::i18n::t("网页演示版不支持独立悬浮小窗").into());
-        cx.notify();
-    }
-
-    /// 关闭当前活跃的独立悬浮小窗（如有）。
-    #[cfg(not(target_family = "wasm"))]
-    pub(crate) fn close_video_pip_window(&mut self, cx: &mut Context<Self>) {
-        if let Some(handle) = self.video.pip.take() {
-            let _ = handle.window.update(cx, |_, win, _| {
-                win.remove_window();
-            });
-            self.notify_reader_text_view(cx);
-        }
-    }
-
-    /// 从独立悬浮小窗收回正文原位续播（不重头播、不双声）。
-    pub(crate) fn recall_video_from_pip(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((item_id, video_id)) = self
-            .video
-            .pip
-            .as_ref()
-            .map(|p| (p.item_id.clone(), p.video_id.clone()))
-        else {
-            return;
-        };
-        #[cfg(not(target_family = "wasm"))]
-        self.close_video_pip_window(cx);
-        self.jump_to_video_article(item_id, video_id, true, window, cx);
-    }
-
     /// 删除指定本地视频本体但完整保留封面、正文与来源链接（释放磁盘空间）。
     pub(crate) fn delete_local_video_keep_poster(
         &mut self,
@@ -294,15 +154,6 @@ impl AppView {
         if matches_active {
             self.video.deactivate_video();
             self.video.lightbox = None;
-        }
-        #[cfg(not(target_family = "wasm"))]
-        if self.video.pip.as_ref().is_some_and(|p| {
-            p.item_id == item_id
-                && video_id
-                    .as_deref()
-                    .is_none_or(|v| v.is_empty() || v == p.video_id)
-        }) {
-            self.close_video_pip_window(cx);
         }
         self.bg.send(Job::DeleteVideoFile {
             id: item_id,
@@ -399,7 +250,6 @@ impl AppView {
     pub(crate) fn handle_video_ipc_event(
         &mut self,
         event: VideoIpcEvent,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match event {
@@ -452,21 +302,6 @@ impl AppView {
             VideoIpcEvent::CloseLightbox { sec, .. } => {
                 self.close_video_lightbox(Some(sec), cx);
             }
-            VideoIpcEvent::OpenPip {
-                video_id,
-                sec,
-                playing,
-            } => {
-                if let Some((item_id, _)) = self
-                    .video
-                    .active_video
-                    .as_ref()
-                    .filter(|(_, vid)| vid == &video_id)
-                    .cloned()
-                {
-                    self.open_video_pip(item_id, video_id, Some(sec), playing, window, cx);
-                }
-            }
             VideoIpcEvent::ContextMenu { video_id, x, y } => {
                 if let Some((item_id, _)) = self
                     .video
@@ -486,10 +321,6 @@ impl AppView {
                     self.open_inline_video_context_menu(item_id, video_id, is_first, pos, cx);
                 }
             }
-            VideoIpcEvent::PipReturn { .. }
-            | VideoIpcEvent::PipClose { .. }
-            | VideoIpcEvent::PipMove { .. }
-            | VideoIpcEvent::PipResize { .. } => {}
         }
     }
 }

@@ -1,11 +1,10 @@
 //! 定制化安静克制 HTML5 本地视频播放页模板与 IPC 解析器。
 //!
-//! 覆盖场景 4 / 5 / 6 / 7 / 8：
+//! 覆盖场景 4 / 5 / 6：
 //! - 精细进度条（悬停时间预览气泡 + 拖动顺滑）；
 //! - 倍速切换（0.75x / 1.0x / 1.25x / 1.5x / 2.0x）与音量/静音跨会话记忆；
 //! - 快捷键（Space / ← → / ↑ ↓ / M / F / Esc）与双击进入/退出放大灯箱；
-//! - 右键回传宿主打开统一 GPUI 菜单（「删除本地视频仅留封面」等）；
-//! - 独立置顶悬浮小窗（PiP）模式：无边框、移走隐控件、拖动位移、拉右下角等比缩放与「回原文」。
+//! - 右键回传宿主打开统一 GPUI 菜单（「删除本地视频仅留封面」等）。
 
 use super::protocol::{VideoPage, url_path_encode};
 
@@ -16,7 +15,6 @@ pub enum VideoPlayerMode {
     #[default]
     Inline,
     Lightbox,
-    Pip,
 }
 
 impl VideoPlayerMode {
@@ -24,7 +22,6 @@ impl VideoPlayerMode {
         match self {
             VideoPlayerMode::Inline => "inline",
             VideoPlayerMode::Lightbox => "lightbox",
-            VideoPlayerMode::Pip => "pip",
         }
     }
 }
@@ -78,27 +75,6 @@ pub enum VideoIpcEvent {
     CloseLightbox {
         video_id: String,
         sec: f64,
-    },
-    OpenPip {
-        video_id: String,
-        sec: f64,
-        playing: bool,
-    },
-    PipReturn {
-        video_id: String,
-        sec: f64,
-        playing: bool,
-    },
-    PipClose {
-        video_id: String,
-        sec: f64,
-    },
-    PipMove {
-        dx: f64,
-        dy: f64,
-    },
-    PipResize {
-        dw: f64,
     },
     ContextMenu {
         video_id: String,
@@ -158,29 +134,6 @@ pub fn parse_video_ipc_message(message: &str) -> Option<VideoIpcEvent> {
             video_id: valid_vid(value.get("video_id")?)?,
             sec: value.get("sec").and_then(valid_sec).unwrap_or(0.0),
         }),
-        "video-open-pip" => Some(VideoIpcEvent::OpenPip {
-            video_id: valid_vid(value.get("video_id")?)?,
-            sec: value.get("sec").and_then(valid_sec).unwrap_or(0.0),
-            playing: value.get("playing").and_then(|v| v.as_bool()).unwrap_or(true),
-        }),
-        "pip-return" => Some(VideoIpcEvent::PipReturn {
-            video_id: valid_vid(value.get("video_id")?)?,
-            sec: value.get("sec").and_then(valid_sec).unwrap_or(0.0),
-            playing: value.get("playing").and_then(|v| v.as_bool()).unwrap_or(true),
-        }),
-        "pip-close" => Some(VideoIpcEvent::PipClose {
-            video_id: valid_vid(value.get("video_id")?)?,
-            sec: value.get("sec").and_then(valid_sec).unwrap_or(0.0),
-        }),
-        "pip-move" => {
-            let dx = value.get("dx")?.as_f64()?;
-            let dy = value.get("dy")?.as_f64()?;
-            (dx.is_finite() && dy.is_finite()).then_some(VideoIpcEvent::PipMove { dx, dy })
-        }
-        "pip-resize" => {
-            let dw = value.get("dw")?.as_f64()?;
-            dw.is_finite().then_some(VideoIpcEvent::PipResize { dw })
-        }
         "video-contextmenu" => {
             let video_id = valid_vid(value.get("video_id")?)?;
             let x = value.get("x")?.as_f64()? as f32;
@@ -220,7 +173,7 @@ fn safe_json_string(value: &str) -> String {
         .replace('\u{2029}', "\\u2029")
 }
 
-/// 生成安静克制的自定义 HTML5 本地视频播放页（支持内联 / 灯箱 / 独立悬浮窗三态）。
+/// 生成安静克制的自定义 HTML5 本地视频播放页（支持内联 / 灯箱两态）。
 pub(crate) fn render_player_html(video: &VideoPage, opts: &VideoPlayerOptions) -> String {
     let title = escape_html(&video.title);
     let src = url_path_encode(&video.file);
@@ -262,8 +215,6 @@ html,body{{width:100%;height:100%;background:#0e1014;overflow:hidden;font-family
 video{{width:100%;height:100%;object-fit:contain;background:#0e1014;outline:none;display:block}}
 .hud{{position:fixed;inset:0;z-index:4;display:flex;flex-direction:column;justify-content:space-between;padding:10px 11px;background:linear-gradient(rgba(0,0,0,0.34),transparent 26%,transparent 58%,rgba(0,0,0,0.74));opacity:1;transition:opacity 150ms ease;pointer-events:none}}
 #wrap.idle .hud{{opacity:0}}
-#wrap.pip .hud{{padding:7px 8px;opacity:0;background:linear-gradient(rgba(0,0,0,0.46),transparent 36%,transparent 62%,rgba(0,0,0,0.70))}}
-#wrap.pip:hover .hud,#wrap.pip.paused .hud{{opacity:1}}
 .hud-top,.hud-bot{{pointer-events:auto}}
 .hud-top{{display:flex;align-items:center;justify-content:space-between;gap:6px}}
 .chip{{height:21px;padding:0 7px;border-radius:6px;background:rgba(16,18,22,0.58);backdrop-filter:blur(10px);color:rgba(255,255,255,0.88);font-size:10.5px;font-weight:500;display:inline-flex;align-items:center;gap:4px;font-variant-numeric:tabular-nums}}
@@ -281,8 +232,6 @@ video{{width:100%;height:100%;object-fit:contain;background:#0e1014;outline:none
 .grp{{display:flex;align-items:center;gap:3px}}
 .tm{{font-size:11px;color:rgba(255,255,255,0.78);font-variant-numeric:tabular-nums;padding-left:3px}}
 .vol{{width:52px;height:3px;accent-color:#fff;cursor:pointer}}
-#pipGrip{{position:fixed;right:2px;bottom:2px;z-index:8;width:16px;height:16px;display:none;align-items:flex-end;justify-content:flex-end;padding:2px;cursor:nwse-resize;color:rgba(255,255,255,0.72);font-size:10px;line-height:1}}
-#wrap.pip #pipGrip{{display:flex}}
 #err{{position:fixed;left:0;right:0;bottom:18px;z-index:9;text-align:center;font-size:12px;color:#9b9b9f;display:none}}
 @media (prefers-reduced-motion:reduce){{.hud,.btn,.scrub-rail,.scrub-tip{{transition:none}}}}
 </style></head>
@@ -293,9 +242,7 @@ video{{width:100%;height:100%;object-fit:contain;background:#0e1014;outline:none
     <div class="hud-top">
       <span class="chip" id="topChip">本地高清</span>
       <div class="grp" id="topRight">
-        <button class="btn pill" id="bPip" title="悬浮小窗">❏ 浮窗</button>
         <button class="btn pill" id="bZoom" title="放大灯箱">⤢</button>
-        <button class="btn pill" id="bPipClose" style="display:none" title="关闭浮窗">✕</button>
       </div>
     </div>
     <div class="hud-bot">
@@ -316,13 +263,8 @@ video{{width:100%;height:100%;object-fit:contain;background:#0e1014;outline:none
           <button class="btn" id="bSpd" title="倍速">1.0x</button>
         </div>
       </div>
-      <div class="bar" id="pipBar" style="display:none;margin-top:0">
-        <button class="btn" id="bPipPlay" style="height:22px">❚❚</button>
-        <button class="btn pill" id="bPipBack" style="height:22px">回原文 ↗</button>
-      </div>
     </div>
   </div>
-  <div id="pipGrip" title="拖动等比缩放">◢</div>
 </div>
 <div id="err">本地视频加载失败：文件可能已被移动或删除</div>
 <script>
@@ -341,24 +283,21 @@ function ratioTag(w,h){{if(!w||!h)return'本地高清';var r=w/h;if(Math.abs(r-1
 function postSec(t){{ipc({{type:'video-progress',video_id:vid,sec:t}});}}
 function sendProg(force){{var t=v.currentTime;if(!isFinite(t)||t<0)return;if(!force&&Math.abs(t-lastSent)<0.45)return;lastSent=t;postSec(t);}}
 function savePrefs(){{ipc({{type:'video-prefs',volume:curVol,muted:curMuted,rate_x100:spds[spdIdx]}});}}
-var bPlay=document.getElementById('bPlay'),bPipPlay=document.getElementById('bPipPlay'),bMute=document.getElementById('bMute'),volEl=document.getElementById('vol'),bSpd=document.getElementById('bSpd'),tmEl=document.getElementById('tm'),fillEl=document.getElementById('fill'),topChip=document.getElementById('topChip'),scrub=document.getElementById('scrub'),tip=document.getElementById('tip'),bZoom=document.getElementById('bZoom'),bPip=document.getElementById('bPip'),bPipClose=document.getElementById('bPipClose'),mainBar=document.getElementById('mainBar'),pipBar=document.getElementById('pipBar');
+var bPlay=document.getElementById('bPlay'),bMute=document.getElementById('bMute'),volEl=document.getElementById('vol'),bSpd=document.getElementById('bSpd'),tmEl=document.getElementById('tm'),fillEl=document.getElementById('fill'),topChip=document.getElementById('topChip'),scrub=document.getElementById('scrub'),tip=document.getElementById('tip'),bZoom=document.getElementById('bZoom');
 if(mode==='lightbox'){{bZoom.textContent='✕ Esc';bZoom.title='退出灯箱 (Esc)';}}
-if(mode==='pip'){{bPip.style.display='none';bZoom.style.display='none';bPipClose.style.display='inline-flex';mainBar.style.display='none';pipBar.style.display='flex';scrub.style.marginBottom='2px';}}
 function syncUi(){{
   var paused=v.paused;
   wrap.classList.toggle('paused',paused);
   bPlay.textContent=paused?'▶':'❚❚';
-  bPipPlay.textContent=paused?'▶':'❚❚';
   var dur=isFinite(v.duration)&&v.duration>0?v.duration:0;
   var cur=isFinite(v.currentTime)?v.currentTime:0;
   fillEl.style.width=(dur>0?(cur/dur)*100:0).toFixed(2)+'%';
   tmEl.textContent=fmt(cur)+' / '+fmt(dur);
-  if(mode==='pip')topChip.textContent=fmt(cur);
   bMute.textContent=(v.muted||curVol===0)?'🔇':'🔊';
   volEl.value=v.muted?0:curVol;
   bSpd.textContent=(spds[spdIdx]/100).toFixed(spds[spdIdx]%100===0?1:(spds[spdIdx]%10===0?1:2))+'x';
 }}
-function wakeHud(){{wrap.classList.remove('idle');clearTimeout(idleTm);if(mode!=='pip'&&!v.paused){{idleTm=setTimeout(function(){{if(!v.paused)wrap.classList.add('idle');}},2200);}}}}
+function wakeHud(){{wrap.classList.remove('idle');clearTimeout(idleTm);if(!v.paused){{idleTm=setTimeout(function(){{if(!v.paused)wrap.classList.add('idle');}},2200);}}}}
 function togglePlay(){{if(v.paused){{v.play().catch(function(){{}});}}else{{v.pause();}}wakeHud();}}
 function seekBy(d){{if(!isFinite(v.duration))return;v.currentTime=Math.max(0,Math.min(v.duration,v.currentTime+d));sendProg(true);syncUi();wakeHud();}}
 function adjustVol(d){{curVol=Math.max(0,Math.min(100,curVol+d));curMuted=curVol===0;v.volume=curVol/100;v.muted=curMuted;syncUi();savePrefs();wakeHud();}}
@@ -375,18 +314,14 @@ window.__ffVideoCmd=function(cmd){{
   else if(cmd==='speed')cycleSpd();
 }};
 bPlay.onclick=function(e){{e.stopPropagation();togglePlay();}};
-bPipPlay.onclick=function(e){{e.stopPropagation();togglePlay();}};
 document.getElementById('bBack').onclick=function(e){{e.stopPropagation();seekBy(-5);}};
 document.getElementById('bFwd').onclick=function(e){{e.stopPropagation();seekBy(5);}};
 bMute.onclick=function(e){{e.stopPropagation();toggleMute();}};
 volEl.oninput=function(e){{e.stopPropagation();curVol=Number(volEl.value);curMuted=curVol===0;v.volume=curVol/100;v.muted=curMuted;syncUi();savePrefs();}};
 bSpd.onclick=function(e){{e.stopPropagation();cycleSpd();}};
 bZoom.onclick=function(e){{e.stopPropagation();sendProg(true);ipc({{type:mode==='lightbox'?'video-close-lightbox':'video-toggle-lightbox',video_id:vid,sec:v.currentTime||0}});}};
-bPip.onclick=function(e){{e.stopPropagation();var wasPlaying=!v.paused;v.pause();sendProg(true);ipc({{type:'video-open-pip',video_id:vid,sec:v.currentTime||0,playing:wasPlaying}});}};
-bPipClose.onclick=function(e){{e.stopPropagation();v.pause();sendProg(true);ipc({{type:'pip-close',video_id:vid,sec:v.currentTime||0}});}};
-document.getElementById('bPipBack').onclick=function(e){{e.stopPropagation();var wasPlaying=!v.paused;v.pause();sendProg(true);ipc({{type:'pip-return',video_id:vid,sec:v.currentTime||0,playing:wasPlaying}});}};
-v.addEventListener('click',function(){{if(mode!=='pip')togglePlay();}});
-v.addEventListener('dblclick',function(e){{if(mode==='pip')return;e.preventDefault();sendProg(true);ipc({{type:mode==='lightbox'?'video-close-lightbox':'video-toggle-lightbox',video_id:vid,sec:v.currentTime||0}});}});
+v.addEventListener('click',function(){{togglePlay();}});
+v.addEventListener('dblclick',function(e){{e.preventDefault();sendProg(true);ipc({{type:mode==='lightbox'?'video-close-lightbox':'video-toggle-lightbox',video_id:vid,sec:v.currentTime||0}});}});
 wrap.addEventListener('contextmenu',function(e){{e.preventDefault();ipc({{type:'video-contextmenu',video_id:vid,x:e.clientX,y:e.clientY}});}});
 var scrubbing=false;
 function scrubAt(clientX,apply){{
@@ -399,16 +334,6 @@ function scrubAt(clientX,apply){{
 scrub.addEventListener('pointermove',function(e){{scrubAt(e.clientX,scrubbing);}});
 scrub.addEventListener('pointerdown',function(e){{e.stopPropagation();scrubbing=true;scrub.classList.add('drag');scrub.setPointerCapture(e.pointerId);scrubAt(e.clientX,true);}});
 scrub.addEventListener('pointerup',function(e){{if(!scrubbing)return;scrubbing=false;scrub.classList.remove('drag');sendProg(true);}});
-if(mode==='pip'){{
-  var dragging=false,lx=0,ly=0,resizing=false,rx=0;
-  var grip=document.getElementById('pipGrip');
-  grip.addEventListener('pointerdown',function(e){{e.stopPropagation();resizing=true;rx=e.screenX;grip.setPointerCapture(e.pointerId);}});
-  grip.addEventListener('pointermove',function(e){{if(!resizing)return;var dw=e.screenX-rx;if(Math.abs(dw)>=2){{rx=e.screenX;ipc({{type:'pip-resize',dw:dw}});}}}});
-  grip.addEventListener('pointerup',function(){{resizing=false;}});
-  wrap.addEventListener('pointerdown',function(e){{if(e.target.closest('button')||e.target.closest('#scrub')||e.target.closest('#pipGrip'))return;dragging=true;lx=e.screenX;ly=e.screenY;wrap.setPointerCapture(e.pointerId);}});
-  wrap.addEventListener('pointermove',function(e){{if(!dragging)return;var dx=e.screenX-lx,dy=e.screenY-ly;if(Math.abs(dx)>=1||Math.abs(dy)>=1){{lx=e.screenX;ly=e.screenY;ipc({{type:'pip-move',dx:dx,dy:dy}});}}}});
-  wrap.addEventListener('pointerup',function(){{dragging=false;}});
-}}
 window.addEventListener('mousemove',wakeHud,{{passive:true}});
 window.addEventListener('keydown',function(e){{
   if(e.ctrlKey||e.metaKey||e.altKey)return;
@@ -418,19 +343,19 @@ window.addEventListener('keydown',function(e){{
   else if(e.key==='ArrowUp'){{e.preventDefault();adjustVol(5);}}
   else if(e.key==='ArrowDown'){{e.preventDefault();adjustVol(-5);}}
   else if(e.key==='m'||e.key==='M'){{e.preventDefault();toggleMute();}}
-  else if(e.key==='f'||e.key==='F'){{if(mode!=='pip'){{e.preventDefault();sendProg(true);ipc({{type:mode==='lightbox'?'video-close-lightbox':'video-toggle-lightbox',video_id:vid,sec:v.currentTime||0}});}}}}
-  else if(e.key==='Escape'){{if(mode==='lightbox'){{e.preventDefault();sendProg(true);ipc({{type:'video-close-lightbox',video_id:vid,sec:v.currentTime||0}});}}else if(mode==='pip'){{e.preventDefault();v.pause();sendProg(true);ipc({{type:'pip-close',video_id:vid,sec:v.currentTime||0}});}}}}
+  else if(e.key==='f'||e.key==='F'){{e.preventDefault();sendProg(true);ipc({{type:mode==='lightbox'?'video-close-lightbox':'video-toggle-lightbox',video_id:vid,sec:v.currentTime||0}});}}
+  else if(e.key==='Escape'){{if(mode==='lightbox'){{e.preventDefault();sendProg(true);ipc({{type:'video-close-lightbox',video_id:vid,sec:v.currentTime||0}});}}}}
 }});
 function applyResume(){{if(sought||!(resumeSec>0.05))return;sought=true;try{{if(!isFinite(v.duration)||resumeSec<Math.max(0,v.duration-0.5))v.currentTime=resumeSec;}}catch(e){{}}}}
 v.addEventListener('error',function(){{err.style.display='block';}});
 v.addEventListener('loadedmetadata',function(){{
   applyResume();
-  if(mode!=='pip')topChip.textContent=ratioTag(v.videoWidth,v.videoHeight);
+  topChip.textContent=ratioTag(v.videoWidth,v.videoHeight);
   if(v.videoWidth>0&&v.videoHeight>0){{ipc({{type:'video-meta',video_id:vid,width:v.videoWidth,height:v.videoHeight,duration_ms:isFinite(v.duration)?Math.round(v.duration*1000):0}});}}
   syncUi();
   if({want_play})v.play().catch(function(){{}});
 }},{{once:true}});
-if(v.readyState>=1){{applyResume();if(mode!=='pip')topChip.textContent=ratioTag(v.videoWidth,v.videoHeight);}}
+if(v.readyState>=1){{applyResume();topChip.textContent=ratioTag(v.videoWidth,v.videoHeight);}}
 if({want_play})v.play().catch(function(){{}});
 v.addEventListener('play',function(){{syncUi();wakeHud();}});
 v.addEventListener('pause',function(){{sendProg(true);syncUi();wrap.classList.remove('idle');}});

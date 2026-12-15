@@ -270,7 +270,6 @@ struct LiveVideoSnapshot {
     play_error: Option<String>,
     is_first_video: bool,
     is_active: bool,
-    in_pip: bool,
     block_w: f32,
     block_h: f32,
     ratio_tag: &'static str,
@@ -361,7 +360,6 @@ impl MarkdownPlugin for VideoBlockPlugin {
                     .active_video
                     .as_ref()
                     .is_some_and(|(aid, vid)| aid == &item_id && vid == &video.id);
-            let in_pip = app.video.is_in_pip(&item_id, &video.id);
             let scroll_h = {
                 let s = app.video.scroll_rect_probe.get();
                 (s.size.1 > 220.0).then_some(s.size.1)
@@ -399,7 +397,6 @@ impl MarkdownPlugin for VideoBlockPlugin {
                 play_error,
                 is_first_video,
                 is_active,
-                in_pip,
                 block_w,
                 block_h,
                 ratio_tag,
@@ -463,13 +460,7 @@ fn render_video_block(
         stage = stage.child(div().absolute().inset_0().size_full().bg(rgb(0x14161B)));
     }
 
-    if snap.in_pip {
-        stage = stage.child(crate::ui::video::inline_chrome::pip_hold_overlay(
-            &item_id,
-            &vid,
-            weak.clone(),
-        ));
-    } else if snap.is_active && ready && crate::snapshot_webview::video_webview_supported() {
+    if snap.is_active && ready && crate::snapshot_webview::video_webview_supported() {
         // 播放态：绝对定位 canvas 探针每帧上报活跃视频矩形 + 帧号，宿主原位对齐原生 WebView。
         let probe_sink = snap.video_probe;
         let paint_gen = snap.paint_gen;
@@ -626,7 +617,7 @@ fn render_video_block(
 
     let mut wrapper = v_flex().w_full().my(px(6.)).gap(px(6.)).items_center().child(stage);
 
-    // 已下载时在视频下方提供轻量控制行（浮窗 / 放大 / 菜单，位于原生 WebView 矩形之外，不穿透、不抢戏）。
+    // 已下载时在视频下方提供轻量控制行（放大 / 菜单，位于原生 WebView 矩形之外，不穿透、不抢戏）。
     if let Some(file_path) = snap.ready_file {
         wrapper = wrapper.child(crate::ui::video::inline_chrome::render_ready_bar(
             p,
@@ -636,7 +627,6 @@ fn render_video_block(
             snap.video.bytes,
             snap.ratio_tag,
             snap.is_active,
-            snap.in_pip,
             snap.block_w,
             file_path,
             weak.clone(),

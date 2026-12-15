@@ -5,7 +5,6 @@ pub(crate) mod caps;
 pub(crate) mod locale;
 pub(crate) mod process;
 pub(crate) mod shell;
-pub(crate) mod video_pip;
 #[doc(hidden)]
 pub mod webview;
 

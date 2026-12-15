@@ -438,8 +438,6 @@ impl AppView {
                     if let Some(saved) = saved {
                         this.persist_window_bounds(saved);
                     }
-                    #[cfg(not(target_family = "wasm"))]
-                    this.close_video_pip_window(cx);
                 });
                 should_close
             });
@@ -535,12 +533,12 @@ impl AppView {
                     });
                     continue;
                 }
-                // 视频播放页全部 IPC（进度 / 实测尺寸 / 音量倍速记忆 / 灯箱 / 浮窗 / 右键菜单）。
+                // 视频播放页全部 IPC（进度 / 实测尺寸 / 音量倍速记忆 / 灯箱 / 右键菜单）。
                 if let Some(event) =
                     crate::snapshot_webview::parse_video_ipc_message(&message)
                 {
-                    let alive = this.update_in(cx, |this, window, cx| {
-                        this.handle_video_ipc_event(event, window, cx);
+                    let alive = this.update_in(cx, |this, _window, cx| {
+                        this.handle_video_ipc_event(event, cx);
                     });
                     if alive.is_err() {
                         break;

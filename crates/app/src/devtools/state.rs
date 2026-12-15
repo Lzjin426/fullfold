@@ -231,6 +231,10 @@ pub(super) fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fal
         "reader_width": app.settings.reader_width,
         "total": app.collection.total,
         "nav": nav_name(&app.navigation.nav),
+        "nav_folder": match &app.navigation.nav {
+            crate::NavSel::Folder(id) => Some(id.clone()),
+            _ => None,
+        },
         "opened": opened,
         "settings_open": app.window_controls.settings_tab.is_some(),
         "notices": app

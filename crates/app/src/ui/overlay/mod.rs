@@ -20,7 +20,7 @@ use crate::ui::menu::{
 use crate::ui::metrics::{self, menu as menu_metrics};
 use crate::ui::shortcuts::{current_combo_label, current_delete_label};
 use crate::ui::widgets::*;
-use crate::{AppView, ContextMenuKind, NavSel};
+use crate::{AppSpace, AppView, ContextMenuKind, NavSel};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Enter, Escape, Input};
 use gpui_kit::component::scroll::ScrollableElement;
@@ -157,7 +157,16 @@ pub(crate) struct FolderAddItem {
     pub enabled: bool,
 }
 
-pub(crate) fn folder_add_menu_items(quiet_cli_present: bool) -> Vec<FolderAddItem> {
+/// 侧栏「文件夹 +」当前空间是否弹出菜单：
+/// 仅图像模式保留菜单（新建文件夹 + 导入外部仓库…）；剪藏模式直接新建文件夹。
+pub(crate) fn folder_add_opens_menu(space: AppSpace) -> bool {
+    space == AppSpace::Gallery
+}
+
+pub(crate) fn folder_add_menu_items(space: AppSpace, quiet_cli_present: bool) -> Vec<FolderAddItem> {
+    if !folder_add_opens_menu(space) {
+        return Vec::new();
+    }
     vec![
         FolderAddItem {
             entry: FolderAddEntry::NewFolder,
@@ -181,15 +190,17 @@ pub(crate) fn folder_add_menu_items(quiet_cli_present: bool) -> Vec<FolderAddIte
 #[cfg(test)]
 mod tests {
     use super::{
-        copyable_source_url, folder_add_menu_items, folder_color_popover_menu,
-        is_folder_color_popover_name, quicklook_card_rect, scrim_alphas, FolderAddEntry,
+        copyable_source_url, folder_add_menu_items, folder_add_opens_menu,
+        folder_color_popover_menu, is_folder_color_popover_name, quicklook_card_rect, scrim_alphas,
+        FolderAddEntry,
     };
+    use crate::AppSpace;
     use gpui_kit::{point, px};
 
     #[::core::prelude::v1::test]
     fn folder_add_menu_disables_quiet_import_without_cli() {
-        // CLI 就绪：两项都可点，导入项带一句可用说明。
-        let ready = folder_add_menu_items(true);
+        // 图像模式 + CLI 就绪：两项都可点，导入项带一句可用说明。
+        let ready = folder_add_menu_items(AppSpace::Gallery, true);
         assert_eq!(ready.len(), 2);
         assert!(ready.iter().all(|item| item.enabled));
         let quiet_ready = ready
@@ -199,7 +210,7 @@ mod tests {
         assert!(quiet_ready.hint.unwrap().contains("只读"));
 
         // CLI 缺失：导入项禁用并附安装引导；新建文件夹不受影响。
-        let missing = folder_add_menu_items(false);
+        let missing = folder_add_menu_items(AppSpace::Gallery, false);
         let quiet_missing = missing
             .iter()
             .find(|item| item.entry == FolderAddEntry::ImportQuiet)
@@ -212,6 +223,21 @@ mod tests {
             .unwrap();
         assert!(new_folder.enabled, "新建文件夹不受 quiet CLI 影响");
         assert_eq!(new_folder.label, "新建文件夹");
+    }
+
+    #[::core::prelude::v1::test]
+    fn clips_folder_add_skips_menu_and_external_vault_import() {
+        // 剪藏模式：点「+」直接进入新建文件夹，不弹菜单，任何情况下都不出现导入外部仓库入口。
+        assert!(!folder_add_opens_menu(AppSpace::Clips));
+        assert!(folder_add_menu_items(AppSpace::Clips, true).is_empty());
+        assert!(folder_add_menu_items(AppSpace::Clips, false).is_empty());
+        // 图像模式仍保留原菜单（含导入外部仓库…）。
+        assert!(folder_add_opens_menu(AppSpace::Gallery));
+        assert!(
+            folder_add_menu_items(AppSpace::Gallery, true)
+                .iter()
+                .any(|item| item.entry == FolderAddEntry::ImportQuiet)
+        );
     }
 
     #[::core::prelude::v1::test]
