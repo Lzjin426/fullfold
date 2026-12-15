@@ -6,9 +6,7 @@ use gpui_kit::component::input::Input;
 use super::rows::*;
 use super::*;
 use crate::platform::{caps, PlatformCaps};
-use crate::ui::shortcuts::{
-    filtered_groups, is_current_space, key_label_for_caps, CommandSpec, Key, ShortcutGroupId,
-};
+use crate::ui::shortcuts::{filtered_groups, key_label_for_caps, CommandSpec, Key};
 
 /// 全局热键提示是否需要警示色：支持全局热键的平台且已开启但注册失败（被占用）。
 pub(super) fn wins_hotkey_warning(
@@ -97,28 +95,6 @@ fn shortcut_item_row(s: &SettingsStyle, item: &CommandSpec, platform: PlatformCa
         .child(shortcut_keys_row(s, item, platform))
 }
 
-fn group_header(group: ShortcutGroupId, current_space: AppSpace, s: &SettingsStyle) -> Div {
-    let mut header = h_flex()
-        .items_center()
-        .justify_between()
-        .gap(px(8.))
-        .child(group_label(group.title(), s));
-    if is_current_space(group.space(), current_space) {
-        header = header.child(
-            div()
-                .px(px(7.))
-                .py(px(1.5))
-                .rounded(px(crate::palette::RADIUS_PILL))
-                .bg(s.hover)
-                .text_size(px(10.5))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(s.text2)
-                .child(crate::i18n::t("当前空间")),
-        );
-    }
-    header
-}
-
 impl AppView {
     pub(super) fn render_settings_shortcuts(&mut self, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
@@ -127,11 +103,8 @@ impl AppView {
         let query = self.window_controls.shortcut_query.clone();
         let has_query = !query.trim().is_empty();
 
-        // 1. 顶部栏：左侧当前空间提示，右侧实时过滤输入框（Wide 236px / 高 28px / 圆角 7px）
-        let space_hint = match self.space {
-            AppSpace::Clips => crate::i18n::t("当前在「剪藏」空间"),
-            AppSpace::Gallery => crate::i18n::t("当前在「图像」空间"),
-        };
+        // 1. 顶部栏：左侧通用说明，右侧实时过滤输入框（Wide 236px / 高 28px / 圆角 7px）
+        let top_hint = crate::i18n::t("剪藏与图像空间共用，支持按名称或按键筛选");
         let mut search_bar = input_shell(&s, ControlWidth::Wide)
             .child(icon_el(IconName::Search, 13.5, s.text3))
             .child(
@@ -184,7 +157,7 @@ impl AppView {
                     .text_ellipsis()
                     .text_size(px(12.))
                     .text_color(s.text2)
-                    .child(space_hint),
+                    .child(top_hint),
             )
             .child(search_bar);
 
@@ -279,11 +252,7 @@ impl AppView {
                     .into_iter()
                     .map(|item| shortcut_item_row(&s, item, platform))
                     .collect();
-                content = content.child(section_with_header(
-                    group_header(group, self.space, &s),
-                    &s,
-                    rows,
-                ));
+                content = content.child(section(group.title(), &s, rows));
             }
         }
 

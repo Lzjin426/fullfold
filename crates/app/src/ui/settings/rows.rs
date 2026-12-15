@@ -75,8 +75,8 @@ pub(super) fn group_surface(s: &SettingsStyle) -> Div {
         .py(px(1.))
 }
 
-/// 设置分组（支持自定义标题行，例如快捷键页的「当前空间」胶囊标记）。
-pub(super) fn section_with_header(header: Div, s: &SettingsStyle, rows: Vec<Div>) -> Div {
+/// 设置分组：深墨标题 + 微明度整组面块；组内各行以左右内缩 12px 的极淡 1px 线隔开。
+pub(super) fn section(label: &str, s: &SettingsStyle, rows: Vec<Div>) -> Div {
     let mut surface = group_surface(s);
     let mut iter = rows.into_iter();
     if let Some(first) = iter.next() {
@@ -93,12 +93,7 @@ pub(super) fn section_with_header(header: Div, s: &SettingsStyle, rows: Vec<Div>
                 .child(row);
         }
     }
-    v_flex().gap(px(6.)).child(header).child(surface)
-}
-
-/// 设置分组：深墨标题 + 微明度整组面块；组内各行以左右内缩 14px 的极淡 1px 线隔开。
-pub(super) fn section(label: &str, s: &SettingsStyle, rows: Vec<Div>) -> Div {
-    section_with_header(group_label(label, s), s, rows)
+    v_flex().gap(px(6.)).child(group_label(label, s)).child(surface)
 }
 
 /// 设置项左侧信息：标题 13px + 可选单行说明（11.5px，超长省略不溢出）。

@@ -125,7 +125,6 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("一键重试", "Retry"),
     ("七站深度剪藏", "Deep clipping for seven sites"),
     ("上一条（Shift+Enter）", "Previous (Shift+Enter)"),
-    ("上下 / 左右切换条目", "Navigate items (up/down or left/right)"),
     ("上次同步 {}", "Last synced {0}"),
     ("下一条（Enter）", "Next (Enter)"),
     ("下次退出时更新", "Update on next quit"),
