@@ -6,6 +6,7 @@ use super::*;
 impl AppView {
     pub(super) fn render_settings_about(&mut self, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
+        let s = SettingsStyle::for_palette(p.is_dark);
         // 展示串：开发版带 `-dev+g<短 sha>[.dirty]`；与内置亮点匹配仍用包版本。
         let version = crate::version::display();
         let pkg_version = env!("CARGO_PKG_VERSION");
@@ -18,24 +19,24 @@ impl AppView {
         let busy = state.is_busy();
         let install_failed = matches!(state, UpdateState::InstallFailed { .. });
 
-        let green = ok_text(&p);
+        let green = ok_text(&s);
         let red = p.danger;
         let (status_short, status_color, detail) = match &state {
             UpdateState::Idle if dev => (
                 crate::i18n::t("开发版不参与更新").to_string(),
-                p.text_tertiary,
+                s.text3,
                 None,
             ),
-            UpdateState::Idle => (crate::i18n::t("尚未检查").to_string(), p.text_tertiary, None),
+            UpdateState::Idle => (crate::i18n::t("尚未检查").to_string(), s.text3, None),
             UpdateState::Checking => (
                 crate::i18n::t("正在检查…").to_string(),
-                p.text_secondary,
+                s.text2,
                 None,
             ),
             UpdateState::Current => (crate::i18n::t("已是最新").to_string(), green, None),
             UpdateState::Available(offer) => (
                 crate::i18n::t("发现新版本").to_string(),
-                p.accent,
+                s.text_strong,
                 Some(crate::i18n::tf("v{} · {} · 发布说明见 GitHub", &[("0", format!("{}", offer.version)), ("1", format!("{}", offer.asset_size_label()))])),
             ),
             UpdateState::Downloading {
@@ -49,18 +50,18 @@ impl AppView {
                 };
                 (
                     crate::i18n::tf("下载中{suffix}", &[("suffix", format!("{}", suffix))]),
-                    p.text_secondary,
+                    s.text2,
                     Some(crate::i18n::tf("正在下载 v{}（{}）…", &[("0", format!("{}", offer.version)), ("1", format!("{}", offer.asset_size_label()))])),
                 )
             }
             UpdateState::Verifying { offer } => (
                 crate::i18n::t("校验中…").to_string(),
-                p.text_secondary,
+                s.text2,
                 Some(crate::i18n::tf("正在核对 v{} 的更新包完整性…", &[("0", format!("{}", offer.version))])),
             ),
             UpdateState::Installing { version, .. } => (
                 crate::i18n::t("正在安装…").to_string(),
-                p.text_secondary,
+                s.text2,
                 Some(crate::i18n::tf("正在安装 v{version}（无需操作）…", &[("version", format!("{}", version))])),
             ),
             UpdateState::Restarting { version } => (
@@ -105,18 +106,12 @@ impl AppView {
 
         let action_button = |id: &str, label: &str, hover: f32, primary: bool, enabled: bool| {
             let kind = if primary {
-                TextButtonKind::Primary
+                SettingsButtonKind::Primary
             } else {
-                TextButtonKind::Secondary
+                SettingsButtonKind::Secondary
             };
-            text_button(&p, id, kind, if enabled { hover } else { 0. })
-                .h(px(28.))
-                .px(px(11.))
-                .text_size(px(12.))
-                .when(enabled, |d| d.cursor_pointer())
-                // 禁用态：降为三级文字色、不响应悬停，避免「看起来还能点」。
-                .when(!enabled, |d| d.text_color(p.text_tertiary))
-                .child(label.to_string())
+            // 禁用态由 button_shell 统一降为弱文字并关闭悬停与指针。
+            button_shell(&s, id, kind, hover, enabled).child(label.to_string())
         };
 
         // ---- 1. 软件版本与手动更新 ----
@@ -131,7 +126,7 @@ impl AppView {
                     .whitespace_nowrap()
                     .text_size(px(13.))
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(p.text)
+                    .text_color(s.text)
                     .child(format!("Fullfold v{version}")),
             )
             .child(
@@ -140,7 +135,7 @@ impl AppView {
                     .text_ellipsis()
                     .whitespace_nowrap()
                     .text_size(px(11.5))
-                    .text_color(p.text_tertiary)
+                    .text_color(s.text3)
                     .child(crate::i18n::t("发现新版本时仅在软件内温和提醒，由你点击才更新")),
             );
         if let Some(detail) = detail {
@@ -159,7 +154,7 @@ impl AppView {
                     .text_ellipsis()
                     .whitespace_nowrap()
                     .text_size(px(11.))
-                    .text_color(p.text_tertiary)
+                    .text_color(s.text3)
                     .child(path),
             );
         }
@@ -181,7 +176,7 @@ impl AppView {
             } else {
                 crate::i18n::t("检查更新")
             };
-            let mut btn = action_button("set:upd:check", label, check_hover, false, !busy);
+            let mut btn = action_button("set:upd:check", label, check_hover, true, !busy);
             if !busy {
                 btn = btn
                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
@@ -274,13 +269,12 @@ impl AppView {
             );
         }
 
-        let version_row = setting_row_custom(&p, info, ctl, true);
-        let version_section = section(crate::i18n::t("软件版本"), &p, vec![version_row]);
+        let version_row = setting_row_custom(&s, info, ctl);
+        let version_section = section(crate::i18n::t("软件版本"), &s, vec![version_row]);
 
         // ---- 2. 版本历史（Quiet 式可展开列表，首条默认展开） ----
-        let mut history_items = v_flex();
-        let total = crate::whats_new::RELEASES.len();
-        for (index, release) in crate::whats_new::RELEASES.iter().enumerate() {
+        let mut history_items: Vec<Div> = Vec::new();
+        for release in crate::whats_new::RELEASES.iter() {
             let expanded = self.updates.version_history_open == Some(release.version);
             let is_current = release.version == pkg_version;
             let header = h_flex()
@@ -290,7 +284,6 @@ impl AppView {
                 .gap(px(8.))
                 .py(px(10.))
                 .cursor_pointer()
-                .hover(|d| d.text_color(p.accent))
                 .child(
                     h_flex()
                         .items_center()
@@ -299,7 +292,7 @@ impl AppView {
                             div()
                                 .text_size(px(13.))
                                 .font_weight(FontWeight::MEDIUM)
-                                .text_color(p.text)
+                                .text_color(s.text)
                                 .child(format!("v{}", release.version)),
                         )
                         .when(is_current, |d| {
@@ -308,10 +301,10 @@ impl AppView {
                                     .px(px(6.))
                                     .py(px(1.))
                                     .rounded(px(crate::palette::RADIUS_PILL))
-                                    .bg(p.accent_soft)
+                                    .bg(s.hover)
                                     .text_size(px(10.))
                                     .font_weight(FontWeight::MEDIUM)
-                                    .text_color(p.accent)
+                                    .text_color(s.text2)
                                     .child(crate::i18n::t("当前版本")),
                             )
                         }),
@@ -320,7 +313,7 @@ impl AppView {
                     div()
                         .flex_shrink_0()
                         .text_size(px(11.5))
-                        .text_color(p.text_tertiary)
+                        .text_color(s.text3)
                         .child(if expanded { crate::i18n::t("收起 ▴") } else { crate::i18n::t("展开 ▾") }),
                 )
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -332,10 +325,9 @@ impl AppView {
                         };
                     cx.notify();
                 }));
-            let is_last = index + 1 == total;
             let mut item = v_flex()
                 .id(format!("set:ver:{}", release.version))
-                .when(!is_last, |d| d.border_b_1().border_color(hairline(&p)));
+                .px(px(14.));
             item = item.child(header);
             if expanded {
                 item = item.child(
@@ -349,24 +341,22 @@ impl AppView {
                                     div()
                                         .text_size(px(11.5))
                                         .font_weight(FontWeight::MEDIUM)
-                                        .text_color(p.text_secondary)
+                                        .text_color(s.text2)
                                         .child(crate::i18n::t(highlight.title)),
                                 )
                                 .child(
                                     div()
                                         .text_size(px(11.))
                                         .line_height(relative(1.5))
-                                        .text_color(p.text_tertiary)
+                                        .text_color(s.text3)
                                         .child(crate::i18n::t(highlight.detail)),
                                 )
                         })),
                 );
             }
-            history_items = history_items.child(item);
+            history_items.push(div().child(item));
         }
-        let history_section = v_flex()
-            .child(group_label(crate::i18n::t("版本历史"), &p))
-            .child(history_items);
+        let history_section = section(crate::i18n::t("版本历史"), &s, history_items);
 
         v_flex()
             .gap(px(22.))

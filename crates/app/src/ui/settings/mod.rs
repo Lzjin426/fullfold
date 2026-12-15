@@ -16,7 +16,6 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use crate::palette::{Palette, alpha_mul, inner_border_radius};
 use crate::ui::shortcuts::current_combo_label;
 use crate::ui::widgets::*;
 use crate::update::{self, State as UpdateState};
@@ -170,9 +169,11 @@ mod reader;
 mod rows;
 mod shell;
 mod storage;
+mod style;
 mod video;
 
 pub(crate) use shell::{settings_esc_action, SettingsEscAction};
+pub(crate) use style::SettingsStyle;
 
 #[cfg(test)]
 mod tests {

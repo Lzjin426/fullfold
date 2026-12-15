@@ -28,6 +28,7 @@ impl AppView {
 
     pub(super) fn render_settings_storage(&mut self, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
+        let s = SettingsStyle::for_palette(p.is_dark);
         let lib_name = self
             .lib
             .as_ref()
@@ -49,7 +50,7 @@ impl AppView {
         let mut lib_ctl = h_flex().items_center().gap(px(6.));
         if lib_root.is_some() {
             lib_ctl = lib_ctl.child(
-                small_button(&p, "set:store:open-lib", crate::i18n::t("打开位置"), open_lib_hover)
+                small_button(&s, "set:store:open-lib", crate::i18n::t("打开位置"), open_lib_hover)
                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
                         this.set_hover_target("set:store:open-lib", if *h { 1. } else { 0. });
                         cx.notify();
@@ -63,7 +64,7 @@ impl AppView {
         }
         lib_ctl = lib_ctl
             .child(
-                ghost_button(&p, "set:store:rescan", crate::i18n::t("重新扫描"), rescan_hover)
+                ghost_button(&s, "set:store:rescan", crate::i18n::t("重新扫描"), rescan_hover)
                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
                         this.set_hover_target("set:store:rescan", if *h { 1. } else { 0. });
                         cx.notify();
@@ -75,7 +76,7 @@ impl AppView {
                     })),
             )
             .child(
-                ghost_button(&p, "set:store:switch", crate::i18n::t("切换"), switch_hover)
+                ghost_button(&s, "set:store:switch", crate::i18n::t("切换"), switch_hover)
                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
                         this.set_hover_target("set:store:switch", if *h { 1. } else { 0. });
                         cx.notify();
@@ -88,12 +89,11 @@ impl AppView {
             );
 
         let lib_row = setting_row_custom(
-            &p,
-            row_info_lines(&p, lib_name, [lib_root_display]),
+            &s,
+            row_info_lines(&s, lib_name, [lib_root_display]),
             lib_ctl,
-            true,
         );
-        let lib_section = section(crate::i18n::t("当前储存库"), &p, vec![lib_row]);
+        let lib_section = section(crate::i18n::t("当前储存库"), &s, vec![lib_row]);
 
         // ---- 2. 缓存与日志 ----
         let usage = self.cache_usage;
@@ -116,10 +116,10 @@ impl AppView {
             ),
         };
         let clear_btn = if self.cache_pending {
-            small_button(&p, "set:store:clear", crate::i18n::t("清理中…"), 0.)
+            small_button(&s, "set:store:clear", crate::i18n::t("清理中…"), 0.)
         } else {
             small_button(
-                &p,
+                &s,
                 "set:store:clear",
                 crate::i18n::t("清理"),
                 clear_hover,
@@ -139,14 +139,14 @@ impl AppView {
                 div()
                     .text_size(px(12.))
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(p.text_secondary)
+                    .text_color(s.text2)
                     .child(usage_text),
             )
             .child(clear_btn);
         let cache_row = setting_row_custom(
-            &p,
+            &s,
             row_info_lines(
-                &p,
+                &s,
                 crate::i18n::t("缩略图缓存"),
                 [
                     usage_detail,
@@ -154,10 +154,9 @@ impl AppView {
                 ],
             ),
             cache_ctl,
-            false,
         );
 
-        let logs_btn = ghost_button(&p, "set:store:logs", crate::i18n::t("打开日志文件夹"), logs_hover)
+        let logs_btn = ghost_button(&s, "set:store:logs", crate::i18n::t("打开日志文件夹"), logs_hover)
             .on_hover(cx.listener(|this, h: &bool, _, cx| {
                 this.set_hover_target("set:store:logs", if *h { 1. } else { 0. });
                 cx.notify();
@@ -165,11 +164,11 @@ impl AppView {
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                 this.open_log_folder(cx);
             }));
-        let logs_row = setting_row(&p, crate::i18n::t("诊断日志"), None, logs_btn, true);
-        let cache_section = section(crate::i18n::t("缓存与日志"), &p, vec![cache_row, logs_row]);
+        let logs_row = setting_row(&s, crate::i18n::t("诊断日志"), None, logs_btn);
+        let cache_section = section(crate::i18n::t("缓存与日志"), &s, vec![cache_row, logs_row]);
 
         let promise = muted_note(
-            &p,
+            &s,
             crate::i18n::t("剪藏文章、图片与批注都以普通文件保存在储存库文件夹里，随时可复制备份或整体带走。"),
         );
 

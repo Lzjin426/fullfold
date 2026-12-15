@@ -1,6 +1,7 @@
 //! Settings shell.
 
 use super::*;
+use crate::palette::{alpha_mul, mix};
 
 /// 设置弹窗的 Esc 分层：语言下拉展开时先收起下拉，再次 Esc 才关闭设置弹窗。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,7 +98,7 @@ impl AppView {
 
     fn settings_nav_item(
         &mut self,
-        p: Palette,
+        s: &SettingsStyle,
         tab: SettingsTab,
         active: SettingsTab,
         connected: bool,
@@ -114,24 +115,35 @@ impl AppView {
             SettingsTab::About => "set:tab:about",
         };
         let hover = self.hover_value(key);
+        // 当前页：白卡（暗色略亮灰卡）+ 极轻投影 + 深墨黑半粗体与实色图标。
         let bg = if is_active {
-            p.active
+            s.nav_active_bg
         } else {
-            alpha_mul(p.hover, hover)
+            alpha_mul(s.hover, hover)
         };
-        let fg = if is_active { p.text } else { p.text_secondary };
-        let ic = if is_active { p.accent } else { p.text_tertiary };
+        let fg = if is_active {
+            s.text_strong
+        } else {
+            mix(s.text2, s.text_strong, hover)
+        };
+        let ic = if is_active {
+            s.text_strong
+        } else {
+            mix(s.text3, s.text_strong, hover)
+        };
 
         let mut row = h_flex()
             .id(key)
-            .h(px(34.))
+            .relative()
+            .h(px(33.))
             .px(px(10.))
             .rounded(px(8.))
             .bg(bg)
+            .when(is_active, |d| d.shadow(s.nav_shadow.clone()))
             .items_center()
-            .gap(px(9.))
+            .gap(px(8.))
             .cursor_pointer()
-            .child(icon_el(tab.icon(), 15., ic))
+            .child(icon_el(tab.icon(), 14.5, ic))
             .child(
                 div()
                     .flex_1()
@@ -141,7 +153,7 @@ impl AppView {
                     .text_ellipsis()
                     .text_size(px(13.))
                     .font_weight(if is_active {
-                        FontWeight::MEDIUM
+                        FontWeight::SEMIBOLD
                     } else {
                         FontWeight::NORMAL
                     })
@@ -157,19 +169,15 @@ impl AppView {
                         .w(px(6.))
                         .h(px(6.))
                         .rounded(px(3.))
-                        .bg(if connected {
-                            hsla(142. / 360., 0.65, 0.45, 1.)
-                        } else {
-                            p.border
-                        }),
+                        .bg(if connected { s.ok_dot } else { s.text3 }),
                 );
             }
             SettingsTab::About => {
                 row = row.child(
                     div()
                         .flex_shrink_0()
-                        .text_size(px(10.5))
-                        .text_color(p.text_tertiary)
+                        .text_size(px(11.))
+                        .text_color(s.text3)
                         .child(env!("CARGO_PKG_VERSION")),
                 );
             }
@@ -192,6 +200,7 @@ impl AppView {
     ) -> Option<Div> {
         let active_tab = self.window_controls.settings_tab?;
         let p = self.palette;
+        let s = SettingsStyle::for_palette(p.is_dark);
 
         // 定期刷新扩展连接状态（每 800ms）
         let now = Instant::now();
@@ -208,18 +217,19 @@ impl AppView {
         // 左侧导航栏：上段 6 页，底部以极淡横线分隔独立「关于与更新」。
         let mut nav_list = v_flex().gap(px(2.));
         for tab in SETTINGS_TABS {
-            nav_list = nav_list.child(self.settings_nav_item(p, tab, active_tab, connected, cx));
+            nav_list = nav_list.child(self.settings_nav_item(&s, tab, active_tab, connected, cx));
         }
-        let about_row = self.settings_nav_item(p, SettingsTab::About, active_tab, connected, cx);
+        let about_row =
+            self.settings_nav_item(&s, SettingsTab::About, active_tab, connected, cx);
         let nav_col = v_flex()
-            .w(px(168.))
+            .w(px(176.))
             .h_full()
             .flex_shrink_0()
             .justify_between()
-            .bg(p.sidebar)
+            .bg(s.rail_bg)
             .border_r_1()
-            .border_color(p.divider)
-            .rounded_l(px(inner_border_radius(crate::palette::RADIUS_DIALOG, 1.0)))
+            .border_color(s.divider)
+            .rounded_l(px(14.))
             .px(px(10.))
             .pt(px(16.))
             .pb(px(12.))
@@ -237,16 +247,16 @@ impl AppView {
                                 div()
                                     .flex_1()
                                     .min_w(px(0.))
-                                    .text_size(px(13.))
+                                    .text_size(px(13.5))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(p.text)
+                                    .text_color(s.text_strong)
                                     .child(crate::i18n::t("设置")),
                             )
                             .child(
                                 div()
                                     .flex_shrink_0()
                                     .text_size(px(11.))
-                                    .text_color(p.text_tertiary)
+                                    .text_color(s.text3)
                                     .child(current_combo_label(",")),
                             ),
                     )
@@ -257,7 +267,7 @@ impl AppView {
                     .pt(px(10.))
                     .mt(px(10.))
                     .border_t_1()
-                    .border_color(alpha_mul(p.divider, 0.62))
+                    .border_color(s.divider)
                     .child(about_row),
             );
 
@@ -279,11 +289,11 @@ impl AppView {
             .h_full()
             .child(
                 h_flex()
-                    .px(px(26.))
-                    .pt(px(18.))
-                    .pb(px(14.))
+                    .h(px(54.))
+                    .flex_shrink_0()
+                    .px(px(24.))
                     .border_b_1()
-                    .border_color(alpha_mul(p.divider, 0.62))
+                    .border_color(s.divider)
                     .items_center()
                     .justify_between()
                     .gap(px(12.))
@@ -291,24 +301,31 @@ impl AppView {
                         div()
                             .flex_1()
                             .min_w(px(0.))
-                            .text_size(px(15.))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_size(px(15.5))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.text)
+                            .text_color(s.text_strong)
                             .child(active_tab.label()),
                     )
                     .child(
                         div()
                             .id("set:close")
                             .flex_shrink_0()
-                            .w(px(26.))
-                            .h(px(26.))
-                            .rounded(px(crate::palette::RADIUS_CONTROL))
-                            .bg(alpha_mul(p.hover, close_hover))
+                            .w(px(28.))
+                            .h(px(28.))
+                            .rounded(px(7.))
+                            .bg(alpha_mul(s.hover, close_hover))
                             .flex()
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
-                            .child(icon_el(IconName::X, 14., p.text_secondary))
+                            .child(icon_el(
+                                IconName::X,
+                                15.,
+                                mix(s.text3, s.text_strong, close_hover),
+                            ))
                             .on_hover(cx.listener(|this, h: &bool, _, cx| {
                                 this.set_hover_target("set:close", if *h { 1. } else { 0. });
                                 cx.notify();
@@ -325,9 +342,9 @@ impl AppView {
                     .flex_1()
                     .min_h(px(0.))
                     .overflow_y_scrollbar()
-                    .px(px(26.))
-                    .pt(px(18.))
-                    .pb(px(24.))
+                    .px(px(24.))
+                    .pt(px(20.))
+                    .pb(px(26.))
                     .child(body),
             );
 
@@ -336,12 +353,10 @@ impl AppView {
             .relative()
             .w(px(760.0f32.min((self.viewport_w - 32.0).max(320.0))))
             .h(px(600.0f32.min((self.viewport_h - 32.0).max(320.0))))
-            .rounded(px(crate::palette::RADIUS_DIALOG))
+            .rounded(px(14.))
             .overflow_hidden()
-            .bg(p.raised)
-            .border_1()
-            .border_color(p.border)
-            .shadow(popup_shadow(p.is_dark))
+            .bg(s.modal_bg)
+            .shadow(s.dialog_shadow.clone())
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(nav_col)
             .child(right_pane);

@@ -1,39 +1,57 @@
-//! 设置页清爽列表原语：分组标签、单行设置项、轻量按钮与柔和内容面块。
+//! 设置页 oil-ui-pro 原语：深墨分组标题、无边框微明度整组面块、
+//! 中性分段、墨黑开关与成对按钮（与统一导出弹窗同一视觉语言）。
 
+use super::style::SettingsStyle;
 use super::*;
+use crate::palette::{alpha_mul, mix, transparent};
 
-/// 设置项之间的极淡分隔线（比全局 divider 更克制）。
-pub(super) fn hairline(p: &Palette) -> Hsla {
-    alpha_mul(p.divider, 0.62)
-}
-
-/// 极小低调分组标签（11px、弱文字色）。
-pub(super) fn group_label(text: &str, p: &Palette) -> Div {
+/// 分组标题：深墨/亮白半粗体 13px，紧贴面块正上方 8px。
+pub(super) fn group_label(text: &str, s: &SettingsStyle) -> Div {
     div()
-        .text_size(px(11.))
+        .pl(px(2.))
+        .text_size(px(13.))
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(p.text_tertiary)
-        .mb(px(4.))
+        .text_color(s.text_strong)
         .child(text.to_string())
 }
 
-/// 清爽列表分组：一个低调标签 + 若干单行设置项。
-pub(super) fn section(label: &str, p: &Palette, rows: Vec<Div>) -> Div {
-    let mut col = v_flex().child(group_label(label, p));
-    for row in rows {
-        col = col.child(row);
+/// 无边框、11px 大圆角、微明度平涂的整组面块。
+pub(super) fn group_surface(s: &SettingsStyle) -> Div {
+    v_flex()
+        .rounded(px(11.))
+        .bg(s.group_bg)
+        .py(px(2.))
+}
+
+/// 设置分组：深墨标题 + 微明度整组面块；组内各行以左右内缩 14px 的极淡 1px 线隔开。
+pub(super) fn section(label: &str, s: &SettingsStyle, rows: Vec<Div>) -> Div {
+    let mut surface = group_surface(s);
+    let mut iter = rows.into_iter();
+    if let Some(first) = iter.next() {
+        surface = surface.child(first);
+        for row in iter {
+            surface = surface
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .mx(px(14.))
+                        .h(px(1.))
+                        .bg(s.divider),
+                )
+                .child(row);
+        }
     }
-    col
+    v_flex().gap(px(8.)).child(group_label(label, s)).child(surface)
 }
 
 /// 设置项左侧信息：标题 13px + 可选单行说明（11.5px，超长省略不溢出）。
-pub(super) fn row_info(p: &Palette, title: impl Into<String>, desc: Option<String>) -> Div {
-    row_info_lines(p, title, desc.into_iter())
+pub(super) fn row_info(s: &SettingsStyle, title: impl Into<String>, desc: Option<String>) -> Div {
+    row_info_lines(s, title, desc.into_iter())
 }
 
 /// 多行说明版本（如储存库路径 + 缓存明细），每行都在自身列内省略。
 pub(super) fn row_info_lines(
-    p: &Palette,
+    s: &SettingsStyle,
     title: impl Into<String>,
     descs: impl IntoIterator<Item = String>,
 ) -> Div {
@@ -48,7 +66,7 @@ pub(super) fn row_info_lines(
                 .text_ellipsis()
                 .text_size(px(13.))
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(p.text)
+                .text_color(s.text)
                 .child(title.into()),
         );
     for desc in descs {
@@ -58,8 +76,8 @@ pub(super) fn row_info_lines(
                 .whitespace_nowrap()
                 .text_ellipsis()
                 .text_size(px(11.5))
-                .line_height(relative(1.45))
-                .text_color(p.text_tertiary)
+                .line_height(relative(1.4))
+                .text_color(s.text2)
                 .child(desc),
         );
     }
@@ -74,152 +92,243 @@ fn row_control(ctl: impl IntoElement) -> Div {
         .child(ctl)
 }
 
-/// 单行设置项：左信息、右控件；非末行带极淡底线，末行收掉底部留白。
+/// 单行设置项：左信息、右控件；分隔线由 `section` 在行间统一内缩插入。
 pub(super) fn setting_row_custom(
-    p: &Palette,
+    _s: &SettingsStyle,
     info: Div,
     ctl: impl IntoElement,
-    last: bool,
 ) -> Div {
-    let row = h_flex()
+    h_flex()
+        .relative()
         .items_center()
         .justify_between()
         .gap(px(16.))
-        .py(px(11.))
+        .min_h(px(46.))
+        .px(px(14.))
+        .py(px(9.))
         .child(info)
-        .child(row_control(ctl));
-    if last {
-        row.pb(px(2.))
-    } else {
-        row.border_b_1().border_color(hairline(p))
-    }
-}
-
-/// 顶部对齐单行设置项：控件展开（如下拉菜单）时左侧标签仍与首行控件对齐。
-pub(super) fn setting_row_top_custom(
-    p: &Palette,
-    info: Div,
-    ctl: impl IntoElement,
-    last: bool,
-) -> Div {
-    let row = h_flex()
-        .items_start()
-        .justify_between()
-        .gap(px(16.))
-        .py(px(11.))
-        .child(info)
-        .child(row_control(ctl));
-    if last {
-        row.pb(px(2.))
-    } else {
-        row.border_b_1().border_color(hairline(p))
-    }
+        .child(row_control(ctl))
 }
 
 /// 整行可点的设置项（开关类）。
 pub(super) fn setting_row_clickable_custom(
-    p: &Palette,
+    _s: &SettingsStyle,
     id: &str,
     info: Div,
     ctl: impl IntoElement,
-    last: bool,
 ) -> Stateful<Div> {
-    let row = h_flex()
+    h_flex()
         .id(id.to_string())
+        .relative()
         .cursor_pointer()
         .items_center()
         .justify_between()
         .gap(px(16.))
-        .py(px(11.))
+        .min_h(px(46.))
+        .px(px(14.))
+        .py(px(9.))
         .child(info)
-        .child(row_control(ctl));
-    if last {
-        row.pb(px(2.))
-    } else {
-        row.border_b_1().border_color(hairline(p))
-    }
+        .child(row_control(ctl))
 }
 
 pub(super) fn setting_row(
-    p: &Palette,
+    s: &SettingsStyle,
     title: impl Into<String>,
     desc: Option<String>,
     ctl: impl IntoElement,
-    last: bool,
 ) -> Div {
-    setting_row_custom(p, row_info(p, title, desc), ctl, last)
+    setting_row_custom(s, row_info(s, title, desc), ctl)
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn setting_row_clickable(
-    p: &Palette,
+    s: &SettingsStyle,
     id: &str,
     title: impl Into<String>,
     desc: Option<String>,
     ctl: impl IntoElement,
-    last: bool,
 ) -> Stateful<Div> {
-    setting_row_clickable_custom(p, id, row_info(p, title, desc), ctl, last)
+    setting_row_clickable_custom(s, id, row_info(s, title, desc), ctl)
 }
 
-/// 次要描边按钮（28 高 / 12px）。
-pub(super) fn small_button(
-    p: &Palette,
+/// 设置页按钮语义：纯墨黑主按钮、轻描边次按钮、无底轻量按钮。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SettingsButtonKind {
+    Primary,
+    Secondary,
+    Ghost,
+}
+
+/// 设置页按钮外壳：高 30 / 左右 12 / 7.5px 圆角。
+/// 次按钮白底/暗灰底轻描边，主按钮纯墨黑（暗色纯白），悬停仅微调描边与文字。
+pub(super) fn button_shell(
+    s: &SettingsStyle,
     id: &str,
-    label: impl Into<String>,
+    kind: SettingsButtonKind,
     hover: f32,
+    enabled: bool,
 ) -> Stateful<Div> {
-    text_button(p, id, TextButtonKind::Secondary, hover)
-        .h(px(28.))
-        .px(px(11.))
-        .text_size(px(12.))
-        .cursor_pointer()
-        .child(label.into())
-}
-
-/// 轻量文字按钮（无底无边，悬停浮淡底）。
-pub(super) fn ghost_button(
-    p: &Palette,
-    id: &str,
-    label: impl Into<String>,
-    hover: f32,
-) -> Stateful<Div> {
-    text_button(p, id, TextButtonKind::Ghost, hover)
-        .h(px(28.))
-        .px(px(10.))
-        .text_size(px(12.))
-        .cursor_pointer()
-        .child(label.into())
-}
-
-/// 仅用于独立内容预览 / 配对码块的柔和无描边浅底面块。
-pub(super) fn soft_surface(p: &Palette) -> Div {
-    v_flex()
-        .rounded(px(crate::palette::RADIUS_CARD))
-        .bg(p.subtle)
-        .p(px(14.))
-}
-
-/// 绿色成功文字色（浅色加深、深色提亮）。
-pub(super) fn ok_text(p: &Palette) -> Hsla {
-    if p.is_dark {
-        hsla(142. / 360., 0.55, 0.56, 1.)
-    } else {
-        hsla(142. / 360., 0.65, 0.36, 1.)
+    let h = hover.clamp(0., 1.);
+    let (bg, fg, border) = match kind {
+        SettingsButtonKind::Primary => (
+            if enabled {
+                mix(s.ink, s.ink_hover, h)
+            } else {
+                alpha_mul(s.ink, 0.25)
+            },
+            if enabled { s.ink_fg } else { s.text3 },
+            None,
+        ),
+        SettingsButtonKind::Secondary => (
+            s.control_bg,
+            mix(s.text, s.text_strong, if enabled { h } else { 0. }),
+            Some(mix(
+                s.border_soft,
+                s.border_focus,
+                if enabled { h } else { 0. },
+            )),
+        ),
+        SettingsButtonKind::Ghost => (
+            alpha_mul(s.hover, if enabled { h } else { 0. }),
+            mix(s.text2, s.text_strong, if enabled { h } else { 0. }),
+            None,
+        ),
+    };
+    let mut btn = h_flex()
+        .id(id.to_string())
+        .relative()
+        .h(px(30.))
+        .px(px(12.))
+        .rounded(px(7.5))
+        .bg(bg)
+        .items_center()
+        .justify_center()
+        .gap(px(6.))
+        .text_size(px(12.5))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(fg);
+    if let Some(border) = border {
+        btn = btn.border_1().border_color(border);
     }
+    if enabled { btn.cursor_pointer() } else { btn }
+}
+
+pub(super) fn small_button(
+    s: &SettingsStyle,
+    id: &str,
+    label: impl Into<String>,
+    hover: f32,
+) -> Stateful<Div> {
+    button_shell(s, id, SettingsButtonKind::Secondary, hover, true).child(label.into())
+}
+
+pub(super) fn ghost_button(
+    s: &SettingsStyle,
+    id: &str,
+    label: impl Into<String>,
+    hover: f32,
+) -> Stateful<Div> {
+    button_shell(s, id, SettingsButtonKind::Ghost, hover, true).child(label.into())
+}
+
+/// 中性分段槽：浅灰槽底 + 2.5px 内边距 + 8px 圆角。
+pub(super) fn neutral_seg(s: &SettingsStyle) -> Div {
+    h_flex()
+        .relative()
+        .flex_shrink_0()
+        .items_center()
+        .gap(px(2.))
+        .p(px(2.5))
+        .rounded(px(8.))
+        .bg(s.seg_bg)
+}
+
+/// 中性分段选项：选中为白底微投影滑块 + 深色文字，未选中透明、悬停提亮文字。
+pub(super) fn neutral_seg_option(
+    s: &SettingsStyle,
+    key: impl Into<String>,
+    label: impl Into<String>,
+    active: bool,
+    hover: f32,
+) -> Stateful<Div> {
+    let h = hover.clamp(0., 1.);
+    div()
+        .id(key.into())
+        .h(px(26.))
+        .px(px(10.))
+        .rounded(px(6.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .bg(if active { s.seg_active } else { transparent() })
+        .when(active, |d| d.shadow(s.seg_thumb_shadow.clone()))
+        .text_size(px(12.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(if active {
+            s.text_strong
+        } else {
+            mix(s.text2, s.text_strong, h)
+        })
+        .child(label.into())
+}
+
+/// 单色墨黑开关（与导出弹窗 mono_switch 同源）：浅色墨黑配白点，暗色纯白配深点。
+pub(super) fn ink_switch(s: &SettingsStyle, on: bool) -> Div {
+    div()
+        .w(px(34.))
+        .h(px(20.))
+        .flex_shrink_0()
+        .rounded(px(crate::palette::RADIUS_PILL))
+        .p(px(2.))
+        .bg(if on { s.switch_on } else { s.switch_off })
+        .flex()
+        .items_center()
+        .when(on, |d| d.justify_end())
+        .child(
+            div()
+                .w(px(16.))
+                .h(px(16.))
+                .rounded(px(crate::palette::RADIUS_PILL))
+                .bg(s.switch_knob)
+                .shadow(s.knob_shadow.clone()),
+        )
+}
+
+/// 数字步进器按钮（正文字号 ±）：无边框方钮，悬停浮淡底。
+pub(super) fn step_button(s: &SettingsStyle, key: &str, label: &str) -> Stateful<Div> {
+    let hover_bg = s.hover;
+    let hover_fg = s.text_strong;
+    div()
+        .id(key.to_string())
+        .w(px(26.))
+        .h(px(26.))
+        .rounded(px(6.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .text_size(px(12.5))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(s.text2)
+        .hover(move |d| d.bg(hover_bg).text_color(hover_fg))
+        .child(label.to_string())
+}
+
+/// 成功文字色（浅色加深、深色提亮）。
+pub(super) fn ok_text(s: &SettingsStyle) -> Hsla {
+    s.ok_dot
 }
 
 /// 警示文字色（旧版插件 / 快捷键冲突）。
-pub(super) fn warn_text() -> Hsla {
-    hsla(38. / 360., 0.85, 0.42, 1.)
+pub(super) fn warn_text(s: &SettingsStyle) -> Hsla {
+    s.warn_text
 }
 
 /// 页脚安全/安心提示：一行弱文字，不加框。
-pub(super) fn muted_note(p: &Palette, text: impl Into<String>) -> Div {
+pub(super) fn muted_note(s: &SettingsStyle, text: impl Into<String>) -> Div {
     div()
-        .text_size(px(11.))
+        .text_size(px(11.5))
         .line_height(relative(1.5))
-        .text_color(p.text_tertiary)
+        .text_color(s.text3)
         .child(text.into())
 }
-
