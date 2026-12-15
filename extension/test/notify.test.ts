@@ -69,6 +69,19 @@ describe('页内悬浮轻提示', () => {
     expect(style).toContain('.ff-dot.warn');
   });
 
+  it('序列化注入自包含：脱离模块作用域执行不抛 ReferenceError', () => {
+    const injected = new Function(
+      'payload',
+      `return (${showInPageToast.toString()})(payload);`,
+    ) as (payload: Record<string, unknown>) => void;
+    expect(() =>
+      injected({ kind: 'ok', title: '已存入 Fullfold', sub: '新增 1 张图片', closeLabel: '关闭' }),
+    ).not.toThrow();
+    const host = document.getElementById(TOAST_HOST_ID)!;
+    expect(host.shadowRoot!.querySelector('.ff-title')!.textContent).toBe('已存入 Fullfold');
+    expect(host.shadowRoot!.querySelector('.ff-close')!.getAttribute('aria-label')).toBe('关闭');
+  });
+
   it('同类更新原地替换，不会叠罗汉', () => {
     showInPageToast({ kind: 'info', title: '正在保存到 Fullfold…', sticky: true });
     showInPageToast({ kind: 'ok', title: '已存入 Fullfold', sub: '新增 1 张图片', sticky: true });

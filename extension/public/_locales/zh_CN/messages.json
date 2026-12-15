@@ -1998,5 +1998,21 @@
     "u0513": {
         "message": "存放文件夹",
         "description": "UI text"
+    },
+    "u0514": {
+        "message": "松手存入 Fullfold",
+        "description": "UI text"
+    },
+    "u0515": {
+        "message": "已存原图",
+        "description": "UI text"
+    },
+    "u0516": {
+        "message": "正在保存原图…",
+        "description": "UI text"
+    },
+    "u0517": {
+        "message": "关闭",
+        "description": "UI text"
     }
 }

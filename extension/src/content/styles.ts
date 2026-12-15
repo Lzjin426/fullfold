@@ -48,50 +48,65 @@ export const CONTENT_CSS = `
   }
 }
 
-/* ---------------- 投递胶囊（拖拽存原图） ---------------- */
+/* ---------------- 右上角拖拽接收区（拖拽存原图） ---------------- */
 .ff-dock {
   position: fixed;
+  top: 12px;
   right: 16px;
-  bottom: 16px;
-  width: 244px;
-  padding: 12px;
-  border-radius: 14px;
+  max-width: min(340px, calc(100vw - 32px));
+  padding: 9px 14px 9px 10px;
+  border-radius: 999px;
   border: 1px solid var(--ff-line);
-  background: color-mix(in srgb, var(--ff-bg) 82%, transparent);
+  background: color-mix(in srgb, var(--ff-bg) 84%, transparent);
   -webkit-backdrop-filter: blur(22px) saturate(1.35);
   backdrop-filter: blur(22px) saturate(1.35);
   box-shadow: var(--ff-shadow);
   pointer-events: auto;
-  display: flex;
-  flex-direction: column;
+  display: inline-flex;
+  align-items: center;
   gap: 9px;
   opacity: 0;
-  transform: translateY(4px);
-  transition: opacity 0.16s ease, transform 0.16s ease;
+  transform: translateY(-4px);
+  transition: opacity 0.16s ease, transform 0.16s ease, border-color 0.14s ease,
+    background 0.14s ease, box-shadow 0.14s ease;
   user-select: none;
+  cursor: default;
 }
 .ff-dock.shown { opacity: 1; transform: translateY(0); }
-.ff-dock-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.ff-brand-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.ff-brand-icon { width: 22px; height: 22px; border-radius: 6px; display: block; flex: 0 0 auto; }
-.ff-dock-title { font-size: 12.5px; font-weight: 600; color: var(--ff-t1); }
-.ff-conn-dot { width: 6px; height: 6px; border-radius: 99px; background: var(--ff-ok); flex: 0 0 auto; }
-.ff-dropzone {
-  border: 1.5px dashed var(--ff-line-strong);
-  background: var(--ff-group);
-  border-radius: 10px;
-  padding: 14px 10px;
-  text-align: center;
-  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+.ff-dock .ff-brand-icon { width: 22px; height: 22px; border-radius: 6px; flex: 0 0 auto; }
+.ff-dock-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ff-t1);
+  line-height: 1.35;
+  word-break: break-word;
 }
-.ff-dropzone.hot {
-  background: var(--ff-ink);
-  color: var(--ff-ink-fg);
-  border-style: solid;
-  border-color: var(--ff-ink);
+.ff-dock-check {
+  display: none;
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  align-items: center;
+  justify-content: center;
+  color: var(--ff-ok);
 }
-.ff-drop-main { font-size: 12.5px; font-weight: 600; }
-.ff-drop-sub { font-size: 11px; opacity: 0.68; margin-top: 2px; }
+.ff-dock-check svg { width: 16px; height: 16px; display: block; }
+.ff-dock.hot {
+  border-color: color-mix(in srgb, var(--ff-ok) 55%, transparent);
+  background: color-mix(in srgb, var(--ff-bg) 90%, var(--ff-ok) 10%);
+  box-shadow: 0 12px 30px rgba(22, 163, 74, 0.16), 0 2px 6px rgba(15, 23, 42, 0.06),
+    0 0 0 1px color-mix(in srgb, var(--ff-ok) 22%, transparent);
+}
+.ff-dock.saving { cursor: progress; }
+.ff-dock.saving .ff-dock-title { color: var(--ff-t2); font-weight: 500; }
+.ff-dock.done {
+  border-color: color-mix(in srgb, var(--ff-ok) 48%, transparent);
+}
+.ff-dock.done .ff-dock-check { display: inline-flex; }
+.ff-dock.error {
+  border-color: color-mix(in srgb, var(--ff-danger) 42%, transparent);
+}
+.ff-dock.error .ff-dock-title { color: var(--ff-danger); font-weight: 500; }
 
 /* ---------------- 轻提示 ---------------- */
 .ff-toast {

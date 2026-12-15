@@ -8,6 +8,7 @@ import type { CollectedPageImage } from '../src/lib/collect';
 import { MSG_GALLERY_SAVE, MSG_SAVE_PAGE_IMAGE } from '../src/lib/contentMessages';
 
 const sent: Array<Record<string, unknown>> = [];
+let uninstallDragSave: (() => void) | null = null;
 
 function installChrome(): void {
   vi.stubGlobal('chrome', {
@@ -56,6 +57,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  uninstallDragSave?.();
+  uninstallDragSave = null;
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   vi.resetModules();
@@ -176,8 +179,9 @@ describe('拖拽存原图与 Alt+右键（页面内浮层）', () => {
   it('只有图片拖拽才浮出胶囊，取消拖拽后零残留；Alt+右键图片解密原图并请求保存', async () => {
     document.body.innerHTML =
       '<div id="box"><img id="pic" src="https://pbs.twimg.com/media/Abc?format=jpg&name=small" srcset="https://pbs.twimg.com/media/Abc?format=jpg&name=small 400w, https://pbs.twimg.com/media/Abc?format=jpg&name=large 1600w"><span id="text">拖选文字</span></div>';
-    const { installDragSave } = await import('../src/content/dragSave');
-    installDragSave();
+    const mod = await import('../src/content/dragSave');
+    uninstallDragSave = mod.uninstallDragSave;
+    mod.installDragSave();
 
     // 普通文字拖拽：不出现任何浮层。
     document.getElementById('text')!.dispatchEvent(new Event('dragstart', { bubbles: true }));
@@ -185,17 +189,19 @@ describe('拖拽存原图与 Alt+右键（页面内浮层）', () => {
       document.getElementById('fullfold-content-root')?.shadowRoot?.querySelector('.ff-dock') ?? null,
     ).toBeNull();
 
-    // 图片拖拽：浮出投递胶囊。
+    // 图片拖拽：在视口右上角浮出接收区。
     const pic = document.getElementById('pic')!;
     pic.dispatchEvent(new Event('dragstart', { bubbles: true }));
     const dock = shadow().querySelector('.ff-dock');
     expect(dock).not.toBeNull();
-    expect(dock?.textContent).toContain('拖入保存到 Fullfold');
+    expect(dock?.textContent).toContain('松手存入 Fullfold');
     expect(shadow().querySelector('.ff-dock .ff-brand-icon')?.getAttribute('src')).toBe(
       'icons/32.png',
     );
+    const css = shadow().querySelector('style')?.textContent ?? '';
+    expect(css).toMatch(/\.ff-dock\s*\{[^}]*top:\s*12px;[^}]*right:\s*16px;/s);
 
-    // 取消拖拽：胶囊移除且移除空 Shadow host，零残留。
+    // 取消拖拽：接收区移除且移除空 Shadow host，零残留。
     document.dispatchEvent(new Event('dragend', { bubbles: true }));
     expect(document.getElementById('fullfold-content-root')).toBeNull();
 
@@ -213,5 +219,73 @@ describe('拖拽存原图与 Alt+右键（页面内浮层）', () => {
     const message = sent.find((msg) => msg.type === MSG_SAVE_PAGE_IMAGE)!;
     expect(message.url).toBe('https://pbs.twimg.com/media/Abc?format=jpg&name=orig');
     expect(message.alt).toBe('');
+  });
+
+  it('链接包裹图片可拖拽命中：悬入右上角高亮、松手提交原图并就地展示成功反馈后淡出', async () => {
+    document.body.innerHTML =
+      '<a id="link" href="https://example.com/full.jpg"><picture><source srcset="https://example.com/big.jpg 2400w"><img id="pic" src="https://example.com/small.jpg" srcset="https://example.com/big.jpg 2400w"></picture></a>';
+    const mod = await import('../src/content/dragSave');
+    uninstallDragSave = mod.uninstallDragSave;
+    mod.installDragSave();
+
+    const dragEvent = (type: string, x = 0, y = 0): Event => {
+      const event = new Event(type, { bubbles: true, cancelable: true });
+      Object.defineProperty(event, 'clientX', { value: x });
+      Object.defineProperty(event, 'clientY', { value: y });
+      return event;
+    };
+
+    // 以 <a> 为 dragstart target 也能识别其中图片。
+    document.getElementById('link')!.dispatchEvent(dragEvent('dragstart'));
+    const dock = shadow().querySelector<HTMLElement>('.ff-dock')!;
+    expect(dock).not.toBeNull();
+    expect(dock.textContent).toContain('松手存入 Fullfold');
+    dock.getBoundingClientRect = () =>
+      ({ left: 800, right: 1044, top: 12, bottom: 56, width: 244, height: 44, x: 800, y: 12, toJSON: () => ({}) }) as DOMRect;
+
+    // 悬入接收区：克制就绪反馈。
+    const over = dragEvent('dragover', 900, 30);
+    document.dispatchEvent(over);
+    expect(over.defaultPrevented).toBe(true);
+    expect(dock.classList.contains('hot')).toBe(true);
+    expect(dock.querySelector('.ff-dock-title')?.textContent).toBe('松手保存原图');
+
+    // 松手：提交后台保存原图，接收区就地切换成功反馈。
+    const drop = dragEvent('drop', 900, 30);
+    document.dispatchEvent(drop);
+    expect(drop.defaultPrevented).toBe(true);
+    await vi.waitFor(() => expect(sent.some((msg) => msg.type === MSG_SAVE_PAGE_IMAGE)).toBe(true));
+    const message = sent.find((msg) => msg.type === MSG_SAVE_PAGE_IMAGE)!;
+    expect(message.url).toBe('https://example.com/full.jpg');
+    await vi.waitFor(() =>
+      expect(shadow().querySelector('.ff-dock')?.textContent).toContain('已存原图'),
+    );
+    expect(shadow().querySelector('.ff-dock')?.classList.contains('done')).toBe(true);
+
+    // 自动淡出后移除空 Shadow host，零残留。
+    await vi.waitFor(() => expect(document.getElementById('fullfold-content-root')).toBeNull(), {
+      timeout: 3500,
+    });
+  });
+
+  it('链接指向 MediaWiki 文件描述页时不误当图片直链，仍取 srcset 高清原图', async () => {
+    document.body.innerHTML =
+      '<a href="https://en.wikipedia.org/wiki/File:Cat.jpg"><img id="wiki-pic" src="//upload.wikimedia.org/thumb.jpg" srcset="https://upload.wikimedia.org/thumb.jpg 1.5x, https://upload.wikimedia.org/full.jpg 2x"></a>';
+    const { extractImageInfo } = await import('../src/content/imageInfo');
+    const info = extractImageInfo(document.getElementById('wiki-pic'));
+    expect(info?.url).toBe('https://upload.wikimedia.org/full.jpg');
+  });
+
+  it('普通文字拖拽与 Esc 取消都不会残留右上角接收区', async () => {
+    document.body.innerHTML = '<p id="text">普通文字</p><img id="pic" src="https://example.com/a.jpg">';
+    const mod = await import('../src/content/dragSave');
+    uninstallDragSave = mod.uninstallDragSave;
+    mod.installDragSave();
+    document.getElementById('text')!.dispatchEvent(new Event('dragstart', { bubbles: true }));
+    expect(document.getElementById('fullfold-content-root')).toBeNull();
+    document.getElementById('pic')!.dispatchEvent(new Event('dragstart', { bubbles: true }));
+    expect(document.getElementById('fullfold-content-root')).not.toBeNull();
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(document.getElementById('fullfold-content-root')).toBeNull();
   });
 });

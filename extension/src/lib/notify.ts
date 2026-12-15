@@ -91,6 +91,8 @@ interface ToastPayload {
   title: string;
   sub?: string;
   sticky?: boolean;
+  /** 关闭按钮的无障碍文案（调用方已翻译，避免注入函数引用模块作用域的 t）。 */
+  closeLabel?: string;
 }
 
 /**
@@ -129,6 +131,7 @@ export function showInPageToast(payload: ToastPayload): void {
   const root = host.shadowRoot ?? host.attachShadow({ mode: 'open' });
   const dotIcon: Record<string, string> = { ok: '✓', warn: '!', err: '×', info: '…' };
   const dotKind = kind === 'ok' || kind === 'warn' || kind === 'err' ? kind : 'info';
+  const closeLabel = String((payload && payload.closeLabel) || 'Close').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
 
   root.innerHTML =
     '<style>' +
@@ -177,7 +180,9 @@ export function showInPageToast(payload: ToastPayload): void {
     (dotIcon[kind] ?? dotIcon.info) +
     '</span>' +
     '<div class="ff-body"><div class="ff-title"></div><div class="ff-sub"></div></div>' +
-    t('<button type="button" class="ff-close" aria-label="关闭">×</button>') +
+    '<button type="button" class="ff-close" aria-label="' +
+    closeLabel +
+    '">×</button>' +
     '</div>';
 
   const toast = root.querySelector('.ff-toast');
@@ -281,7 +286,15 @@ export async function notifyCapture(
       const results = await chromeApi.scripting.executeScript({
         target: { tabId },
         func: showInPageToast,
-        args: [{ kind: notice.kind, title: notice.title, sub: notice.sub, sticky: notice.sticky }],
+        args: [
+          {
+            kind: notice.kind,
+            title: notice.title,
+            sub: notice.sub,
+            sticky: notice.sticky,
+            closeLabel: t('关闭'),
+          },
+        ],
       });
       if (Array.isArray(results) && results.length > 0) return { mode: 'toast' };
     } catch (error) {

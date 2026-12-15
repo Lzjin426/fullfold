@@ -443,6 +443,20 @@ body.unsupported-page .ext-body {
   cursor: default;
 }
 
+/* 拖拽存原图直露行：与命令行等高对齐，不抢悬停主命令的反馈 */
+.list-row-static {
+  cursor: default;
+}
+
+.list-row-static:hover {
+  background: transparent;
+}
+
+.list-row-static .switch {
+  flex: 0 0 auto;
+  margin-left: auto;
+}
+
 .list-left {
   display: flex;
   align-items: center;

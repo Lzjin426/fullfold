@@ -22,6 +22,8 @@ function linkedOriginalOf(img: HTMLImageElement): string | null {
   const anchor = img.closest('a');
   const href = anchor?.getAttribute('href') ?? '';
   if (!href || !IMAGE_LINK_RE.test(href)) return null;
+  // MediaWiki 的 /wiki/File:xxx.jpg 是文件描述 HTML 页面，不是图片直链；继续走 srcset 取真实原图。
+  if (/\/wiki\/File:/i.test(href)) return null;
   try {
     const url = new URL(href, document.baseURI || location.href).href;
     return url === img.currentSrc || url === img.src ? null : url;
@@ -38,7 +40,9 @@ export function extractImageInfo(target: EventTarget | null): ExtractedImageInfo
   const img =
     el instanceof HTMLImageElement
       ? el
-      : (el.closest('img') as HTMLImageElement | null);
+      : (el.closest('img') as HTMLImageElement | null) ??
+        // 链接包裹图片（<a><img></a>）在部分浏览器会以 <a> 作为 dragstart target。
+        (el.querySelector('img') as HTMLImageElement | null);
   if (img) {
     const picture = img.closest('picture');
     const pictureSrcsets = picture

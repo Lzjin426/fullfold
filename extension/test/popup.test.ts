@@ -447,7 +447,10 @@ describe('弹窗：方案 B 极简命令菜单', () => {
     expect(document.querySelector('footer.foot')).toBeNull();
     expect(document.getElementById('shot-region')?.textContent).toContain('区域截图');
     expect(document.getElementById('open-gallery')?.textContent).toContain('挑选本页图片');
-    expect(document.getElementById('drag-save-toggle')).not.toBeNull();
+    // 方案 B：拖拽存原图直露在主面板命令列表第三行，抽屉不再重复。
+    expect(document.getElementById('drag-save-toggle')?.closest('#command-list')).not.toBeNull();
+    expect(document.getElementById('drag-save-toggle')?.closest('#settings-drawer')).toBeNull();
+    expect(document.getElementById('settings-drawer')?.textContent).not.toContain('拖拽存原图');
     expect(document.getElementById('folder-select')?.closest('#settings-drawer')).not.toBeNull();
     // 抽屉默认收起零打扰，点小齿轮展开/收起。
     const drawer = document.getElementById('settings-drawer')!;
@@ -486,10 +489,9 @@ describe('弹窗：方案 B 极简命令菜单', () => {
     await vi.waitFor(() => expect(control.captureCalls).toBeGreaterThanOrEqual(1), { timeout: 5000 });
   });
 
-  it('齿轮抽屉里的拖拽存原图开关会持久化到 chrome.storage.local', async () => {
+  it('主面板的拖拽存原图开关会持久化到 chrome.storage.local', async () => {
     const control = newControl();
     await loadPopup(control);
-    click('settings-toggle');
     const toggle = document.getElementById('drag-save-toggle') as HTMLButtonElement;
     expect(toggle.classList.contains('on')).toBe(true);
     expect(toggle.getAttribute('aria-checked')).toBe('true');

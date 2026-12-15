@@ -76,7 +76,7 @@
               <span id="save-article-label" data-i18n="剪藏当前网页">剪藏当前网页</span>
             </button>
 
-            <!-- 极简 2 行命令菜单：透明底，悬停极浅灰底 -->
+            <!-- 极简 3 行命令菜单：透明底，悬停极浅灰底 -->
             <div id="command-list" class="list-col command-list">
               <button id="shot-region" class="list-row" type="button">
                 <span class="list-left">
@@ -92,6 +92,22 @@
                 </span>
                 <span class="list-chev" aria-hidden="true">›</span>
               </button>
+              <!-- 方案 B：拖拽存原图直接露在主面板，右侧极简开关 -->
+              <div id="drag-save-row" class="list-row list-row-static">
+                <span class="list-left">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2.5"/><circle cx="9" cy="10" r="1.6"/><path d="M21 15l-4.5-4.5L7 20"/></svg>
+                  <span data-i18n="拖拽存原图">拖拽存原图</span>
+                </span>
+                <button
+                  id="drag-save-toggle"
+                  class="switch on"
+                  type="button"
+                  role="switch"
+                  aria-checked="true"
+                  aria-label="拖拽存原图"
+                  data-i18n-aria-label="拖拽存原图"
+                ></button>
+              </div>
             </div>
 
             <!-- 默认收起的紧凑收纳抽屉：点右上角小齿轮才展开 -->
@@ -131,18 +147,6 @@
                     <span class="switch-track" aria-hidden="true"></span>
                   </span>
                 </label>
-              </div>
-              <div class="d-row">
-                <span class="d-label" data-i18n="拖拽存原图">拖拽存原图</span>
-                <button
-                  id="drag-save-toggle"
-                  class="switch on"
-                  type="button"
-                  role="switch"
-                  aria-checked="true"
-                  aria-label="拖拽存原图"
-                  data-i18n-aria-label="拖拽存原图"
-                ></button>
               </div>
               <button id="unpair-btn" class="link-btn unpair-link hidden" type="button" title="解除当前扩展与图库的配对" data-i18n-title="解除当前扩展与图库的配对">
                 <span data-i18n="解除连接">解除连接</span>

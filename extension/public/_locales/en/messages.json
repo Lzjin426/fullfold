@@ -1980,7 +1980,7 @@
         "description": "UI text"
     },
     "u0507": {
-        "message": "Drag to save originals",
+        "message": "Drag to save image",
         "description": "UI text"
     },
     "u0510": {
@@ -1997,6 +1997,22 @@
     },
     "u0513": {
         "message": "Save to folder",
+        "description": "UI text"
+    },
+    "u0514": {
+        "message": "Drop to save to Fullfold",
+        "description": "UI text"
+    },
+    "u0515": {
+        "message": "Original saved",
+        "description": "UI text"
+    },
+    "u0516": {
+        "message": "Saving original…",
+        "description": "UI text"
+    },
+    "u0517": {
+        "message": "Close",
         "description": "UI text"
     }
 }

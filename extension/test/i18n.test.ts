@@ -170,7 +170,7 @@ describe('扩展国际化：自动探测与运行时切换', () => {
     expect(document.getElementById('open-gallery')?.textContent).toContain('Pick images on this page');
     expect(document.getElementById('shot-region')?.textContent).toContain('Region screenshot');
     expect(document.getElementById('drag-save-toggle')?.getAttribute('aria-label')).toBe(
-      'Drag to save originals',
+      'Drag to save image',
     );
     expect(document.getElementById('pair-title')?.textContent).toBe('Found running Fullfold');
     expect(document.querySelector('.btn-main')?.contains(document.getElementById('save-article-btn'))).toBe(true);
