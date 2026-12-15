@@ -9,6 +9,7 @@
  * 视频笔记的视频位置直接留空：不留播放器、封面占位与提示，只保留文案与话题。
  */
 
+import { t, tf } from '../i18n';
 import type { SnapshotDocument } from '../snapshot';
 import { buildSnapshotDocument } from '../snapshot';
 import type { XhsNote } from './xiaohongshu';
@@ -56,7 +57,6 @@ export const XHS_SNAPSHOT_NOISE = [
 ];
 
 /** 视频笔记的播放器容器：不直接删，统一换成高清视频封面卡，避免视频位置留白。 */
-const XHS_VIDEO_CAPTION = '视频笔记为在线播放，请打开原链接查看';
 const XHS_PLAYER_SELECTORS = [
   '.player-container',
   '.video-player',
@@ -84,7 +84,7 @@ function galleryHtml(images: string[]): string {
   const figures = images
     .map(
       (url, index) =>
-        `<img src="${escapeSnapshotHtml(url)}" alt="图片 ${index + 1} / ${images.length}" loading="eager">`,
+        `<img src="${escapeSnapshotHtml(url)}" alt="${escapeSnapshotHtml(tf('图片 {0} / {1}', index + 1, images.length))}" loading="eager">`,
     )
     .join('');
   return `<div class="media-container fullfold-xhs-gallery" data-fullfold-gallery="1">${figures}</div>`;
@@ -190,7 +190,7 @@ export function buildXhsSnapshotDocument(
     // 视频笔记：先把播放器换成高清封面卡（含壳层撑高清理），再决定轮播区去留。
     if (note.video) {
       replaceSnapshotVideoPlayers(clone, pageUrl, upgradeXiaohongshuImageUrl, {
-        caption: XHS_VIDEO_CAPTION,
+        caption: t('视频笔记为在线播放，请打开原链接查看'),
         href: pageUrl,
         extraSelectors: XHS_PLAYER_SELECTORS,
       });
@@ -198,7 +198,7 @@ export function buildXhsSnapshotDocument(
     const carousel = firstCarousel(clone);
     const gallery = images.length > 0 ? galleryHtml(images) : '';
     const videoFigure = note.video
-      ? videoPosterFigure(note.video.poster, { caption: XHS_VIDEO_CAPTION, href: pageUrl })
+      ? videoPosterFigure(note.video.poster, { caption: t('视频笔记为在线播放，请打开原链接查看'), href: pageUrl })
       : '';
     if (carousel) {
       if (note.video) {
@@ -242,7 +242,7 @@ export function buildXhsSnapshotDocument(
 
   if (!bodyInner.trim()) {
     const videoBlock = note.video
-      ? videoPosterFigure(note.video.poster, { caption: XHS_VIDEO_CAPTION, href: pageUrl })
+      ? videoPosterFigure(note.video.poster, { caption: t('视频笔记为在线播放，请打开原链接查看'), href: pageUrl })
       : '';
     bodyInner = `<div class="note-container">${noteTextHtml(note)}${videoBlock}${
       images.length > 0 ? galleryHtml(images) : ''
@@ -250,19 +250,19 @@ export function buildXhsSnapshotDocument(
   }
 
   const bodyHtml = buildSnapshotShell({
-    site: '小红书',
-    title: note.title || '小红书笔记',
+    site: t('小红书'),
+    title: note.title || t('小红书笔记'),
     author: note.author,
     publishedAt: note.publishedAt,
     sourceUrl: pageUrl,
     bodyHtml: bodyInner,
-    footNote: '由 Fullfold 保存的离线网页快照 · 内容版权归原作者所有',
+    footNote: t('由 Fullfold 保存的离线网页快照 · 内容版权归原作者所有'),
     minimal: true,
   });
 
   return buildSnapshotDocument(doc, pageUrl, {
     bodyHtml,
-    documentTitle: note.title || '小红书笔记',
+    documentTitle: note.title || t('小红书笔记'),
     fallbackCss: `${SOCIAL_SNAPSHOT_FALLBACK_CSS}\n${XHS_SNAPSHOT_EXTRA_CSS}`,
     includeCssBackgrounds: false,
     includeLiveBackgrounds: false,

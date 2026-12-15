@@ -74,6 +74,19 @@ describe('扩展国际化：_locales 文案与代码调用对齐', () => {
     expect(usedKeys().length).toBeGreaterThan(300);
   });
 
+  it('商店 manifest 的 appName / appDesc 严格满足字符上限', () => {
+    for (const [locale, table] of [
+      ['zh_CN', zh],
+      ['en', en],
+    ] as const) {
+      const appName = table.appName?.message ?? '';
+      const appDesc = table.appDesc?.message ?? '';
+      expect(appName.length, `${locale} appName 过长：${appName.length}`).toBeLessThanOrEqual(45);
+      expect(appDesc.length, `${locale} appDesc 过长：${appDesc.length}`).toBeLessThanOrEqual(132);
+    }
+    expect(en.appDesc!.message.length).toBeLessThanOrEqual(125);
+  });
+
   it('manifest 的 name/description/动作/命令/右键菜单走 __MSG_*__ 或本地化文案', () => {
     const manifest = JSON.parse(
       readFileSync(resolve(root, 'public/manifest.json'), 'utf8'),

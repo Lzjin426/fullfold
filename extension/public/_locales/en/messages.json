@@ -4,7 +4,7 @@
         "description": "Extension name"
     },
     "appDesc": {
-        "message": "Save web images, full articles, and video covers reliably to your local Fullfold: fetch hotlink-protected images in the browser, dedicated extraction for X/WeChat/Zhihu and more, shortcut clipping, and an offline queue.",
+        "message": "Clip web articles, hotlink-protected images, and video covers into your local Fullfold gallery in one click.",
         "description": "Extension description"
     },
     "actionTitle": {
@@ -1697,6 +1697,70 @@
     },
     "u0419": {
         "message": ": embedded content cannot be saved offline,",
+        "description": "UI text"
+    },
+    "u0420": {
+        "message": "{0} posts",
+        "description": "UI text"
+    },
+    "u0421": {
+        "message": "{0} images",
+        "description": "UI text"
+    },
+    "u0422": {
+        "message": "No new items were added on desktop.",
+        "description": "UI text"
+    },
+    "u0423": {
+        "message": "{0}: {1}",
+        "description": "UI text"
+    },
+    "u0424": {
+        "message": ", ",
+        "description": "UI text"
+    },
+    "u0425": {
+        "message": "Embedded video plays online; open the original link to watch",
+        "description": "UI text"
+    },
+    "u0426": {
+        "message": "Board",
+        "description": "UI text"
+    },
+    "u0427": {
+        "message": "Offline web snapshot saved by Fullfold · Content copyright belongs to the original author",
+        "description": "UI text"
+    },
+    "u0428": {
+        "message": "Open original link",
+        "description": "UI text"
+    },
+    "u0429": {
+        "message": "Video cover",
+        "description": "UI text"
+    },
+    "u0430": {
+        "message": "Open on original site",
+        "description": "UI text"
+    },
+    "u0431": {
+        "message": "{0} · Offline web snapshot",
+        "description": "UI text"
+    },
+    "u0432": {
+        "message": "Original Weibo video (download or play in Clean Reader)",
+        "description": "UI text"
+    },
+    "u0433": {
+        "message": "Image {0} / {1}",
+        "description": "UI text"
+    },
+    "u0434": {
+        "message": "Original web video (download or play in Clean Reader)",
+        "description": "UI text"
+    },
+    "u0435": {
+        "message": "Video note plays online; open the original link to watch",
         "description": "UI text"
     }
 }

@@ -312,7 +312,7 @@ impl AppView {
         } else if expires_left == 0 {
             crate::i18n::t("配对码已过期，请重新生成").to_string()
         } else {
-            crate::i18n::tf("有效期剩余 {}:{:02}", &[("0", format!("{}", expires_left / 60)), ("1", format!("{:02}", expires_left % 60))])
+            crate::i18n::tf("有效期剩余 {0}:{1}", &[("0", format!("{}", expires_left / 60)), ("1", format!("{:02}", expires_left % 60))])
         };
         let copy_hover = self.hover_value("set:pair:copy");
         let regen_hover = self.hover_value("set:pair:regen");

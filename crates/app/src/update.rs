@@ -339,27 +339,27 @@ fn is_loopback_host(host: &str) -> bool {
 /// 资产名必须是纯单段文件名：拒绝路径分隔符、盘符、`..`、控制字符与 Windows 非法字符。
 pub fn validate_asset_name(name: &str) -> Result<(), String> {
     if name.is_empty() || name.len() > 255 {
-        return Err(crate::i18n::tf("安装包文件名非法：{name:?}", &[("name", format!("{:?}", name))]));
+        return Err(crate::i18n::tf("安装包文件名非法：{name}", &[("name", format!("{:?}", name))]));
     }
     if name.chars().any(|c| c.is_control()) {
-        return Err(crate::i18n::tf("安装包文件名包含控制字符：{name:?}", &[("name", format!("{:?}", name))]));
+        return Err(crate::i18n::tf("安装包文件名包含控制字符：{name}", &[("name", format!("{:?}", name))]));
     }
     if name.contains(['/', '\\', ':']) || name.contains("..") {
-        return Err(crate::i18n::tf("安装包文件名包含路径片段：{name:?}", &[("name", format!("{:?}", name))]));
+        return Err(crate::i18n::tf("安装包文件名包含路径片段：{name}", &[("name", format!("{:?}", name))]));
     }
     if name
         .chars()
         .any(|c| matches!(c, '<' | '>' | '"' | '|' | '?' | '*'))
     {
-        return Err(crate::i18n::tf("安装包文件名包含 Windows 非法字符：{name:?}", &[("name", format!("{:?}", name))]));
+        return Err(crate::i18n::tf("安装包文件名包含 Windows 非法字符：{name}", &[("name", format!("{:?}", name))]));
     }
     if name.ends_with(' ') || name.ends_with('.') {
-        return Err(crate::i18n::tf("安装包文件名以空格或点结尾：{name:?}", &[("name", format!("{:?}", name))]));
+        return Err(crate::i18n::tf("安装包文件名以空格或点结尾：{name}", &[("name", format!("{:?}", name))]));
     }
     let mut comps = Path::new(name).components();
     match (comps.next(), comps.next()) {
         (Some(std::path::Component::Normal(_)), None) => Ok(()),
-        _ => Err(crate::i18n::tf("安装包文件名不是单一文件名：{name:?}", &[("name", format!("{:?}", name))])),
+        _ => Err(crate::i18n::tf("安装包文件名不是单一文件名：{name}", &[("name", format!("{:?}", name))])),
     }
 }
 

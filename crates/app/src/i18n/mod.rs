@@ -89,12 +89,17 @@ pub(crate) fn set_lang(lang: Lang) {
     ACTIVE.store(if lang == Lang::En { 1 } else { 0 }, Ordering::Relaxed);
 }
 
-/// 翻译一条静态源文案；未知键回退中文源文案。
-pub(crate) fn t(zh: &'static str) -> &'static str {
-    if lang() == Lang::ZhCn {
+/// 按指定语言翻译静态源文案；未知键回退中文源文案。
+pub(crate) fn translate_for(lang: Lang, zh: &'static str) -> &'static str {
+    if lang == Lang::ZhCn {
         return zh;
     }
     dict().get(zh).copied().unwrap_or(zh)
+}
+
+/// 翻译一条静态源文案；未知键回退中文源文案。
+pub(crate) fn t(zh: &'static str) -> &'static str {
+    translate_for(lang(), zh)
 }
 
 /// 把模板里的裸 `{}` 按出现顺序规范为 `{0}`、`{1}`…，兼容位置占位符。
@@ -162,6 +167,18 @@ mod tests {
             }
         }
         assert!(dict().len() == seen.len());
+    }
+
+    #[test]
+    fn dictionary_placeholders_are_simple() {
+        for table in TABLES {
+            for (zh, en) in *table {
+                for text in [zh, en] {
+                    assert!(!text.contains("{:"), "词典含不支持的格式占位符：{text}");
+                    assert!(!text.contains(":?}"), "词典含不支持的调试占位符：{text}");
+                }
+            }
+        }
     }
 
     #[test]

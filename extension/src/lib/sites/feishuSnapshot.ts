@@ -6,6 +6,7 @@
  * - 组合式 body 走 buildSnapshotDocument 的 composed 分支：html/body 主题样式清空，
  *   站点原样式优先、兜底样式托底；外链样式表全部失败时正文仍可读。
  */
+import { t } from '../i18n';
 import type { SnapshotDocument } from '../snapshot';
 import { buildSnapshotDocument } from '../snapshot';
 import { LAZY_IMAGE_ATTRS } from '../lazyAttrs';
@@ -106,11 +107,11 @@ export function buildFeishuSnapshotDocument(
   absolutizeSnapshotLinks(clone, base);
 
   const bodyHtml = buildSnapshotShell({
-    site: '飞书',
+    site: t('飞书'),
     title: model.title,
     sourceUrl: pageUrl,
     bodyHtml: `<div class="docx-editor fullfold-feishu-editor">${clone.outerHTML}</div>`,
-    footNote: '由 Fullfold 保存的离线网页快照 · 内容版权归原作者所有',
+    footNote: t('由 Fullfold 保存的离线网页快照 · 内容版权归原作者所有'),
     minimal: true,
   });
 

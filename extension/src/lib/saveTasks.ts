@@ -174,14 +174,14 @@ async function deliverCapture(
     const anyToken = await loadToken();
     if (!anyToken) {
       const notice = unpairedNotice();
-      await hooks.announce(notice, `${notice.title}：${notice.sub ?? ''}`, false, task.tabId);
+      await hooks.announce(notice, tf('{0}：{1}', notice.title, notice.sub ?? ''), false, task.tabId);
       return { outcome: 'failed', error: notice.sub };
     }
     const count = await enqueueOffline(payload, task.label);
     await hooks.afterQueue();
     const notice = offlineQueuedNotice(count);
     if (queuedNote) notice.sub = `${notice.sub} ${queuedNote}`;
-    await hooks.announce(notice, `${notice.title}：${notice.sub ?? ''}`, false, task.tabId);
+    await hooks.announce(notice, tf('{0}：{1}', notice.title, notice.sub ?? ''), false, task.tabId);
     return { outcome: 'queued', queuedCount: count };
   }
 
@@ -189,7 +189,7 @@ async function deliverCapture(
   const token = await loadToken(edition);
   if (!token) {
     const notice = unpairedNotice();
-    await hooks.announce(notice, `${notice.title}：${notice.sub ?? ''}`, false, task.tabId);
+    await hooks.announce(notice, tf('{0}：{1}', notice.title, notice.sub ?? ''), false, task.tabId);
     return { outcome: 'failed', error: notice.sub };
   }
 
@@ -202,13 +202,13 @@ async function deliverCapture(
       await hooks.afterQueue();
       const notice = offlineQueuedNotice(count);
       if (queuedNote) notice.sub = `${notice.sub} ${queuedNote}`;
-      await hooks.announce(notice, `${notice.title}：${notice.sub ?? ''}`, false, task.tabId);
+      await hooks.announce(notice, tf('{0}：{1}', notice.title, notice.sub ?? ''), false, task.tabId);
       return { outcome: 'queued', queuedCount: count };
     }
     if (result.code === 'unauthorized') {
       await clearToken(edition);
       const notice = unpairedNotice();
-      await hooks.announce(notice, `${notice.title}：${notice.sub ?? ''}`, false, task.tabId);
+      await hooks.announce(notice, tf('{0}：{1}', notice.title, notice.sub ?? ''), false, task.tabId);
       return { outcome: 'failed', error: notice.sub };
     }
     const reason = describeFailure(result.message).message;
@@ -343,8 +343,8 @@ async function runArticleTask(task: ArticleSaveTask, hooks: SaveTaskHooks): Prom
   if (imagesSaved > 0) parts.push(tf('图片 {0}', imagesSaved));
   if (imagesFailed > 0) parts.push(tf('图片失败 {0}', imagesFailed));
   if (overflow) parts.push(overflow);
-  const detail = tf('{0}，已写入 Fullfold。', parts.join('，'));
-  await hooks.announce(captureSuccessNotice(task.label, detail), `${task.label}：${parts.join('，')}`, true, task.tabId);
+  const detail = tf('{0}，已写入 Fullfold。', parts.join(t('，')));
+  await hooks.announce(captureSuccessNotice(task.label, detail), tf('{0}：{1}', task.label, parts.join(t('，'))), true, task.tabId);
   return finish(hooks, task, {
     outcome: 'saved',
     title: task.label,
@@ -402,7 +402,7 @@ async function runImagesTask(task: ImagesSaveTask, hooks: SaveTaskHooks): Promis
   const detail =
     report.accepted > 0
       ? tf('已写入 Fullfold。{0}', task.truncationNote ? task.truncationNote : '').trim()
-      : `${task.truncationNote ?? '桌面端没有新增内容。'}`;
+      : `${task.truncationNote ?? t('桌面端没有新增内容。')}`;
   await hooks.announce(
     captureSuccessNotice(task.label, report.accepted > 0 ? t('图片已写入 Fullfold。') : t('这些图片已经在库里。')),
     task.label,
@@ -499,14 +499,14 @@ async function runVideoTask(task: VideoSaveTask, hooks: SaveTaskHooks): Promise<
     const anyToken = await loadToken();
     if (!anyToken) {
       const notice = unpairedNotice();
-      await hooks.announce(notice, `${notice.title}：${notice.sub ?? ''}`, false, task.tabId);
+      await hooks.announce(notice, tf('{0}：{1}', notice.title, notice.sub ?? ''), false, task.tabId);
       return finish(hooks, task, { outcome: 'failed', title: t('保存视频失败'), detail: notice.sub ?? '' });
     }
     const count = await enqueueOffline(payload, task.label, 'video');
     await hooks.afterQueue();
     const notice = offlineQueuedNotice(count);
     notice.sub = tf('{0} 视频只暂存信息，打开桌面端后自动登记。', notice.sub);
-    await hooks.announce(notice, `${notice.title}：${notice.sub ?? ''}`, false, task.tabId);
+    await hooks.announce(notice, tf('{0}：{1}', notice.title, notice.sub ?? ''), false, task.tabId);
     return finish(hooks, task, {
       outcome: 'queued',
       title: t('已先暂存到离线队列'),
@@ -518,7 +518,7 @@ async function runVideoTask(task: VideoSaveTask, hooks: SaveTaskHooks): Promise<
   const token = await loadToken(edition);
   if (!token) {
     const notice = unpairedNotice();
-    await hooks.announce(notice, `${notice.title}：${notice.sub ?? ''}`, false, task.tabId);
+    await hooks.announce(notice, tf('{0}：{1}', notice.title, notice.sub ?? ''), false, task.tabId);
     return finish(hooks, task, { outcome: 'failed', title: t('保存视频失败'), detail: notice.sub ?? '' });
   }
 
@@ -530,7 +530,7 @@ async function runVideoTask(task: VideoSaveTask, hooks: SaveTaskHooks): Promise<
       await hooks.afterQueue();
       const notice = offlineQueuedNotice(count);
       notice.sub = tf('{0} 视频只暂存信息，打开桌面端后自动登记。', notice.sub);
-      await hooks.announce(notice, `${notice.title}：${notice.sub ?? ''}`, false, task.tabId);
+      await hooks.announce(notice, tf('{0}：{1}', notice.title, notice.sub ?? ''), false, task.tabId);
       return finish(hooks, task, {
         outcome: 'queued',
         title: t('连接中断，已先暂存到离线队列'),
@@ -540,7 +540,7 @@ async function runVideoTask(task: VideoSaveTask, hooks: SaveTaskHooks): Promise<
     if (result.code === 'unauthorized') {
       await clearToken(edition);
       const notice = unpairedNotice();
-      await hooks.announce(notice, `${notice.title}：${notice.sub ?? ''}`, false, task.tabId);
+      await hooks.announce(notice, tf('{0}：{1}', notice.title, notice.sub ?? ''), false, task.tabId);
       return finish(hooks, task, { outcome: 'failed', title: t('保存视频失败'), detail: notice.sub ?? '' });
     }
     const reason = describeFailure(result.message).message;

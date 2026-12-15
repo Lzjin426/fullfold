@@ -10,6 +10,7 @@
  * 视频位置不删成空白，封面图也进入快照下载清单。
  */
 
+import { t } from '../i18n';
 import type { SnapshotDocument } from '../snapshot';
 import { buildSnapshotDocument } from '../snapshot';
 import { parseXTweet, upgradeXImageUrl, xTweetKey, type XPageKind } from '../x';
@@ -108,10 +109,10 @@ function upgradeXBackgrounds(root: ParentNode, base: string): void {
 }
 
 /** 播放器是 blob/MSE 流，离线不可播：换成封面占位卡，说明原视频可回原站看。 */
-const X_VIDEO_CAPTION = '原网页视频（可在纯净阅读中下载播放）';
-
 function replaceVideoPlayers(root: ParentNode, base: string): void {
-  replaceSnapshotVideoPlayers(root, base, upgradeXImageUrl, { caption: X_VIDEO_CAPTION });
+  replaceSnapshotVideoPlayers(root, base, upgradeXImageUrl, {
+    caption: t('原网页视频（可在纯净阅读中下载播放）'),
+  });
 }
 
 /** 去掉互动条后剩下的空壳分组（没有文字也没有图）一并清掉。 */
@@ -243,18 +244,18 @@ export function buildXSnapshotDocument(
   // 长文章读视图自带大标题与作者行，外壳只留站点与来源，避免同一标题出现两次。
   const selfTitled = input.kind === 'article' && slices.some((html) => /twitter-article-title/.test(html));
   const bodyHtml = buildSnapshotShell({
-    site: input.kind === 'article' ? 'X 长文章' : 'X',
-    title: input.title || 'X 推文',
+    site: input.kind === 'article' ? t('X 长文章') : 'X',
+    title: input.title || t('X 推文'),
     author: input.author,
     publishedAt: input.publishedAt,
     sourceUrl: input.sourceUrl,
     bodyHtml: notice + body,
-    footNote: '由 Fullfold 保存的离线网页快照 · 内容版权归原作者所有',
+    footNote: t('由 Fullfold 保存的离线网页快照 · 内容版权归原作者所有'),
     minimal: selfTitled,
   });
   return buildSnapshotDocument(doc, pageUrl, {
     bodyHtml,
-    documentTitle: input.title || 'X 推文',
+    documentTitle: input.title || t('X 推文'),
     fallbackCss: `${SOCIAL_SNAPSHOT_FALLBACK_CSS}\n${X_SNAPSHOT_EXTRA_CSS}`,
     includeCssBackgrounds: false,
     includeLiveBackgrounds: false,

@@ -8,7 +8,7 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("最近打开过的储存库", "Recent libraries"),
     ("最近连接 {age}", "Last connected {age}"),
     ("有 {} 个浏览器的插件需要更新（最新 v{bundled}）", "{0} browsers have an outdated extension (latest v{bundled})"),
-    ("有效期剩余 {}:{:02}", "Expires in {0}:{1}"),
+    ("有效期剩余 {0}:{1}", "Expires in {0}:{1}"),
     ("未下载", "Not downloaded"),
     ("未保存到本地", "Not saved locally"),
     ("未保存的图片", "Unsaved images"),

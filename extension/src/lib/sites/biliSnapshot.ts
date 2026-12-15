@@ -6,6 +6,7 @@
  * 正文里内嵌的视频没有可离线播放的源，换成封面卡，绝不留黑块。
  */
 
+import { t } from '../i18n';
 import type { SnapshotDocument } from '../snapshot';
 import { buildSnapshotDocument } from '../snapshot';
 import {
@@ -97,7 +98,7 @@ function keepSingleDynamicItem(clone: Document): void {
 /** 专栏 / 动态 / 视频页里内嵌的视频换成封面卡（播放器壳的撑高留白一并清掉）。 */
 function replaceEmbeddedBiliVideos(clone: Document, base: string): void {
   replaceSnapshotVideoPlayers(clone, base, (url) => url, {
-    caption: '内嵌视频为在线播放，请打开原链接查看',
+    caption: t('内嵌视频为在线播放，请打开原链接查看'),
     href: base,
     extraSelectors: [
       '#bilibili-player',

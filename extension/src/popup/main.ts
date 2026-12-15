@@ -540,7 +540,7 @@ function siteBadgeText(site: SiteProbeResult): string {
     const kind = site.pageKind === 'thread' || site.pageKind === 'article' ? t('长帖') : t('推文');
     return `X ${kind}`;
   }
-  return site.badgeText.replace(/^已识别：/, '');
+  return site.badgeText.replace(/^[^:：]+[:：]\s*/, '');
 }
 
 function renderSitePanel(): void {
@@ -549,7 +549,7 @@ function renderSitePanel(): void {
     els.siteBadge.textContent = siteBadgeText(state.site);
     els.siteBadge.title = state.site.description;
     const count = state.site.imageCountHint ?? 0;
-    els.siteCount.textContent = count > 0 ? `${count} ${state.site.siteId === 'x' ? '条' : '图'}` : '';
+    els.siteCount.textContent = count > 0 ? (state.site.siteId === 'x' ? tf('{0} 条', count) : tf('{0} 图', count)) : '';
   }
   els.siteBadge.classList.toggle('hidden', !showBadge);
   els.siteCount.classList.toggle('hidden', !showBadge || !els.siteCount.textContent);

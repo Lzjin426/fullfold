@@ -3,6 +3,7 @@
  * pin 原图。页面外壳与登录浮层全部剔除，只保留可离线浏览的图面。
  */
 
+import { t } from '../i18n';
 import type { SnapshotDocument } from '../snapshot';
 import { buildSnapshotDocument } from '../snapshot';
 import type { PinterestContent } from './pinterest';
@@ -37,7 +38,7 @@ export function buildPinterestSnapshotDocument(
   content: PinterestContent,
 ): SnapshotDocument | null {
   if (content.images.length === 0) return null;
-  const metaParts = [content.author, content.kind === 'board' ? '图板' : 'Pinterest']
+  const metaParts = [content.author, content.kind === 'board' ? t('图板') : 'Pinterest']
     .map((value) => (value ?? '').trim())
     .filter(Boolean);
   const meta = metaParts.length
@@ -55,7 +56,7 @@ export function buildPinterestSnapshotDocument(
     publishedAt: null,
     sourceUrl: pageUrl,
     bodyHtml: bodyInner,
-    footNote: '由 Fullfold 保存的离线网页快照 · 内容版权归原作者所有',
+    footNote: t('由 Fullfold 保存的离线网页快照 · 内容版权归原作者所有'),
   });
 
   return buildSnapshotDocument(doc, pageUrl, {
