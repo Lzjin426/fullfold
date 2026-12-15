@@ -297,7 +297,13 @@ impl AppView {
     pub(crate) fn global_capture_label(&self) -> String {
         keymap::effective_chord_with("global.capture", &self.settings.shortcut_overrides)
             .map(|c| c.label(crate::platform::caps()))
-            .unwrap_or_else(|| "Ctrl+Alt+V".to_string())
+            .unwrap_or_else(|| {
+                keymap::default_chord(
+                    keymap::find_command("global.capture")
+                        .expect("global.capture 命令必须存在"),
+                )
+                .label(crate::platform::caps())
+            })
     }
 
     // ---------- 主界面命令分发 ----------

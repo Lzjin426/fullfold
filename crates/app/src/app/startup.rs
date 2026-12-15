@@ -422,6 +422,7 @@ impl AppView {
         // 退出应用（如 macOS ⌘Q）不一定走关窗回调：这里做最后一次兜底。
         subs.push(cx.on_app_quit(|this, _cx| {
             this.flush_pending_window_bounds();
+            crate::hotkey::shutdown();
             async {}
         }));
         app.subscriptions = subs;
@@ -635,7 +636,8 @@ impl AppView {
         })
         .detach();
 
-        // 全局捕获热键：独立线程按当前 `global.capture` 和弦注册，命中后在 UI 线程读剪贴板走导入管线。
+        // 全局捕获热键：按当前 `global.capture` 和弦注册系统热键（Windows 独立线程 / macOS 主线程 Carbon），
+        // 命中后在 UI 线程读剪贴板走导入管线。
         // E2E 可用 FULLFOLD_NO_HOTKEY=1 停用注册：并行实例并存时避免「被占用」提示干扰截图。
         let (hot_tx, hot_rx) = async_channel::unbounded::<hotkey::HotkeyEvent>();
         let hotkey_chord = crate::keymap::effective_chord_with(
@@ -649,7 +651,13 @@ impl AppView {
             &app.settings.shortcut_overrides,
         )
         .map(|c| c.label(crate::platform::caps()))
-        .unwrap_or_else(|| "Ctrl+Alt+V".to_string());
+        .unwrap_or_else(|| {
+            crate::keymap::default_chord(
+                crate::keymap::find_command("global.capture")
+                    .expect("global.capture 命令必须存在"),
+            )
+            .label(crate::platform::caps())
+        });
         let hotkey_enabled = std::env::var("FULLFOLD_NO_HOTKEY").as_deref() != Ok("1")
             && app.settings.global_capture_hotkey;
         hotkey::configure(hot_tx, hotkey_enabled, &hotkey_chord);

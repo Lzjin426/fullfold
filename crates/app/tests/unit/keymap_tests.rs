@@ -251,7 +251,7 @@ fn custom_overrides_change_matching_conflicts_and_reset() {
     overrides.insert("search.panel".into(), "mod+p".into());
     sync_global_overrides(&overrides);
     assert_eq!(
-        Chord::parse("mod+p").unwrap().label(win()),
+        Chord::parse("mod+p").unwrap().label(crate::platform::caps()),
         crate::keymap::command_combo_label("search.panel")
     );
     sync_global_overrides(&BTreeMap::new());
@@ -327,8 +327,28 @@ fn global_capture_is_platform_gated_and_never_duplicated_in_groups() {
     );
     let global = find_command("global.capture").unwrap();
     assert!(command_supported_on(global, win()));
-    assert!(!command_supported_on(global, mac()));
+    assert!(command_supported_on(global, mac()));
     assert!(!command_supported_on(global, linux()));
+}
+
+#[::core::prelude::v1::test]
+fn mac_global_capture_default_chord_and_recording_validation() {
+    let global = find_command("global.capture").unwrap();
+    // 默认 mod+alt+v 在 macOS 显示为 ⌥⌘V，不与系统 ⌘V / ⌥⇧⌘V 冲突。
+    let chord = Chord::parse(global.default_chord).unwrap();
+    assert_eq!(chord.label(mac()), "⌥⌘V");
+    assert!(find_conflict("global.capture", &chord, &BTreeMap::new()).is_none());
+    assert_ne!(Chord::parse("mod+v").unwrap(), chord);
+    assert_ne!(Chord::parse("alt+shift+mod+v").unwrap(), chord);
+
+    // 录制校验：macOS 下区分 ⌘ 与 ⌃，无修饰键或无法映射为 ANSI 键码的组合拒收。
+    assert!(validate_recorded_chord("global.capture", &chord).is_ok());
+    assert!(validate_recorded_chord("global.capture", &Chord::parse("ctrl+alt+v").unwrap()).is_ok());
+    assert!(validate_recorded_chord("global.capture", &Chord::parse("mod+shift+k").unwrap()).is_ok());
+    assert!(validate_recorded_chord("global.capture", &Chord::parse("k").unwrap()).is_err());
+    assert!(validate_recorded_chord("global.capture", &Chord::parse("space").unwrap()).is_err());
+    assert!(validate_recorded_chord("global.capture", &Chord::parse("mod+f13").unwrap()).is_err());
+    assert!(validate_recorded_chord("global.capture", &Chord::parse("shift+?").unwrap()).is_err());
 }
 
 #[::core::prelude::v1::test]

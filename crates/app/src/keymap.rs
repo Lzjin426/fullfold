@@ -393,8 +393,8 @@ pub(crate) fn find_command(id: &str) -> Option<&'static CommandSpec> {
 
 /// 跨平台能力开关：当前平台是否真正支持该命令对应的系统能力。
 ///
-/// `global.capture` 仅在 `PlatformCaps::supports_global_hotkey` 为真的平台可用；
-/// macOS / Linux 待原生全局热键实现接入后打开该能力位即可自动出现在设置页并允许改键。
+/// `global.capture` 仅在 `PlatformCaps::supports_global_hotkey` 为真的平台可用
+/// （Windows 走 Win32 RegisterHotKey，macOS 走 Carbon RegisterEventHotKey；Linux / wasm 暂不支持）。
 pub(crate) fn command_supported_on(spec: &CommandSpec, platform: PlatformCaps) -> bool {
     match spec.id {
         "global.capture" => platform.supports_global_hotkey,
@@ -447,9 +447,13 @@ pub(crate) fn validate_recorded_chord(
         return Ok(());
     }
     if !(chord.mod_key || chord.ctrl || chord.alt || chord.shift) {
-        return Err("全局热键需包含 Ctrl 或 Alt 等修饰键");
+        return Err(if caps().is_macos {
+            "全局热键需包含 ⌘、⌥ 或 ⌃ 等修饰键"
+        } else {
+            "全局热键需包含 Ctrl 或 Alt 等修饰键"
+        });
     }
-    if crate::hotkey::hotkey_spec(chord).is_none() {
+    if crate::hotkey::platform_hotkey_spec(chord).is_none() {
         return Err("该组合键无法注册为全局热键，请换一组按键");
     }
     Ok(())

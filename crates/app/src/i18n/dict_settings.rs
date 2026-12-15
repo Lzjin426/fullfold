@@ -265,11 +265,12 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("点击右侧键帽即可改键，按 Esc 取消 · 输入框聚焦时不会抢占单键快捷键", "Click a keycap to rebind; Esc cancels · single-key shortcuts stay inactive while typing"),
     ("与「{label}」冲突", "Conflicts with “{label}”"),
     ("任意应用按 {keys} 收图进收件箱", "Press {keys} in any app to capture images into Inbox"),
-    ("{keys} 已被占用，关闭占用应用后重启恢复", "{keys} is in use. Close the app using it and restart to restore"),
+    ("{keys} 已被占用，请关闭占用它的应用或换一组按键", "{keys} is in use. Close the app using it or choose another shortcut"),
     ("{keys} 已被其他应用占用，捕获快捷键暂不可用。", "{keys} is in use by another app; the capture shortcut is unavailable."),
     ("请先选中要导出的条目", "Select items to export first"),
     ("全局捕获快捷键暂不可用：{keys} 被其他应用占用；关闭占用它的应用后重启 Fullfold 即可恢复。", "Global capture shortcut unavailable: {keys} is used by another app. Close it and restart Fullfold to restore."),
     ("支持归档、导出与快捷键速查卡，键帽随平台自动适配。", "Archive, export, and a shortcut card whose keycaps adapt to your platform."),
     ("全局热键需包含 Ctrl 或 Alt 等修饰键", "Global hotkey must include a modifier such as Ctrl or Alt"),
+    ("全局热键需包含 ⌘、⌥ 或 ⌃ 等修饰键", "Global hotkey must include a modifier such as ⌘, ⌥, or ⌃"),
     ("该组合键无法注册为全局热键，请换一组按键", "This combination cannot be registered as a global hotkey; choose another"),
 ];

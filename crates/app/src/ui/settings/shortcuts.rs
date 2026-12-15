@@ -25,7 +25,7 @@ fn global_hotkey_matches_query(query: &str) -> bool {
         return true;
     }
     let hay = format!(
-        "{} {} mod alt v ctrl 全局热键 全局快捷粘贴 global hotkey paste",
+        "{} {} mod alt v ctrl cmd command option ⌘ ⌥ ⌃ ⇧ 全局热键 全局快捷粘贴 global hotkey paste",
         crate::i18n::t("全局热键"),
         crate::i18n::t("全局快捷粘贴"),
     )
@@ -396,7 +396,7 @@ impl AppView {
 
         let mut content = v_flex().gap(px(SECTION_GAP)).child(top_bar);
 
-        // 2. 全局热键：仅 Windows 等支持系统级全局热键的平台显示；键帽可录制改键。
+        // 2. 全局热键：Windows / macOS 等支持系统级全局热键的平台显示；键帽可录制改键。
         let show_global = platform.supports_global_hotkey && global_hotkey_matches_query(&query);
         if show_global {
             let on = self.settings.global_capture_hotkey;
@@ -405,7 +405,7 @@ impl AppView {
             let keys = self.global_capture_label();
             let desc = if !ok {
                 crate::i18n::tf(
-                    "{keys} 已被占用，关闭占用应用后重启恢复",
+                    "{keys} 已被占用，请关闭占用它的应用或换一组按键",
                     &[("keys", keys.clone())],
                 )
             } else if on {
@@ -572,6 +572,9 @@ mod tests {
         assert!(global_hotkey_matches_query(""));
         assert!(global_hotkey_matches_query("  "));
         assert!(global_hotkey_matches_query("ctrl"));
+        assert!(global_hotkey_matches_query("⌘"));
+        assert!(global_hotkey_matches_query("⌥"));
+        assert!(global_hotkey_matches_query("cmd"));
         assert!(global_hotkey_matches_query("粘贴"));
         assert!(!global_hotkey_matches_query("语音转文字"));
     }
