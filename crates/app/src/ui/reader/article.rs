@@ -17,7 +17,18 @@ impl AppView {
 
         // 标题区与正文共用同一对内边距：正文列拉满面板（滚动条贴右缘），
         // 两者内容盒都靠这对内边距还原成原居中 max_w 列的几何。
-        let (pad_l, pad_r) = reader_column_pads(pane_w, max_w, side_pad);
+        // 旁浮边注可见时把右侧留白换成边注区，正文列宽保持不变。
+        let margin_visible = self.margin_notes_visible_for(pane_w);
+        if let Some(clip) = &mut self.clip_reader {
+            clip.margin_visible = margin_visible;
+        }
+        let (pad_l, pad_r) =
+            super::annotations::layout::reader_column_pads_with_margin(
+                pane_w,
+                max_w,
+                side_pad,
+                margin_visible,
+            );
         // 图片版位按内容列宽固化；列宽明显变化（改排版宽度、开关批注栏、缩放窗口）
         // 时防抖重建一次版位扩展，图片不越界且块高稳定。
         let content_w = (pane_w - pad_l - pad_r).max(0.0);
@@ -341,6 +352,24 @@ impl AppView {
         .absolute()
         .inset_0()
         .size_full();
+        let hit_tv = self.clip_reader.as_ref().and_then(|c| c.tv_state.clone());
+        let hit_ranges = self
+            .clip_reader
+            .as_ref()
+            .map(|clip| {
+                let views = super::annotations::annotation_views(clip);
+                super::annotations::anchored_ranges(&views)
+            })
+            .unwrap_or_default();
+        let underline_items = match self.clip_reader.as_ref() {
+            Some(clip) => {
+                let views = super::annotations::annotation_views(clip);
+                super::annotations::overlay::underline_items(
+                    &views, p.is_dark, clip.active_hl_id.as_deref(), clip.hovered_hl_id.as_deref(),
+                )
+            }
+            None => Vec::new(),
+        };
         let mut body = v_flex()
             .relative()
             .flex_1()
@@ -380,47 +409,118 @@ impl AppView {
                 .pb(px(28.))
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                    cx.listener({
+                        let hit_tv = hit_tv.clone();
+                        let hit_ranges = hit_ranges.clone();
+                        move |this, ev: &MouseDownEvent, _window, cx| {
                         // 只响应正文列内的按下：左右留白点按不写拖选锚点、不清旧悬浮条。
                         let lx = ev.position.x.as_f32() - pane_x0;
                         if lx < pad_l || lx > pane_w - pad_r {
                             return;
                         }
-                        // 记录拖选起点并收起旧悬浮条
+                        // 原生 hit-test：点在已有标注上时保留激活态，松手无拖动即打开浮条。
+                        let hit = hit_tv.as_ref().and_then(|tv| {
+                            super::annotations::hit_at_point(tv, &hit_ranges, ev.position, cx)
+                        });
                         if let Some(c) = &mut this.clip_reader {
                             c.sel_anchor_pos = Some(ev.position);
-                            if c.pending_sel.is_some() || c.sel_popover_pos.is_some() {
+                            if hit.is_none() {
                                 c.pending_sel = None;
                                 c.sel_popover_pos = None;
+                                c.active_hl_pill_open = false;
+                                c.active_hl_pill_anchor = None;
+                                c.peek_hl_id = None;
+                                c.hover_gen = c.hover_gen.wrapping_add(1);
                                 cx.notify();
                             }
                         }
+                    }
                     }),
                 )
                 .on_mouse_up(
                     MouseButton::Left,
-                    cx.listener(|this, ev: &MouseUpEvent, _window, cx| {
-                        // 计算选区上方居中锚点，并安排 2 帧后置同步以读取 paint 后的选区范围
+                    cx.listener({
+                        let hit_tv = hit_tv.clone();
+                        let hit_ranges = hit_ranges.clone();
+                        move |this, ev: &MouseUpEvent, _window, cx| {
+                        let anchor = this
+                            .clip_reader
+                            .as_ref()
+                            .and_then(|c| c.sel_anchor_pos)
+                            .unwrap_or(ev.position);
+                        let dragged = {
+                            let dx = anchor.x.as_f32() - ev.position.x.as_f32();
+                            let dy = anchor.y.as_f32() - ev.position.y.as_f32();
+                            (dx * dx + dy * dy).sqrt() > 4.0
+                        };
+                        if !dragged {
+                            let hit = hit_tv.as_ref().and_then(|tv| {
+                                super::annotations::hit_at_point(
+                                    tv,
+                                    &hit_ranges,
+                                    ev.position,
+                                    cx,
+                                )
+                            });
+                            if let Some(id) = hit {
+                                if let Some(c) = &mut this.clip_reader {
+                                    c.pending_sel = None;
+                                    c.sel_popover_pos = None;
+                                }
+                                this.activate_annotation(&id, Some(ev.position), cx);
+                                if let Some(tv) = this
+                                    .clip_reader
+                                    .as_ref()
+                                    .and_then(|c| c.tv_state.clone())
+                                {
+                                    tv.update(cx, |state, cx| state.clear_selection(cx));
+                                }
+                                return;
+                            }
+                        }
+                        let mut dirty = false;
                         if let Some(c) = &mut this.clip_reader {
-                            let anchor = c.sel_anchor_pos.unwrap_or(ev.position);
+                            if dragged {
+                                // 新划词优先：清掉旧激活标注，避免旧浮条与新选区叠两层。
+                                c.active_hl_id = None;
+                                c.active_hl_pill_open = false;
+                                c.active_hl_pill_anchor = None;
+                            }
                             let mid_x = (anchor.x.as_f32() + ev.position.x.as_f32()) * 0.5;
                             let top_y = anchor.y.as_f32().min(ev.position.y.as_f32());
                             c.sel_popover_pos = Some(point(px(mid_x), px(top_y)));
                             c.sync_sel_frames = c.sync_sel_frames.max(2);
+                            dirty = true;
                         }
-                        cx.notify();
+                        if dirty {
+                            cx.notify();
+                        }
+                    }
                     }),
                 )
-                .on_scroll(cx.listener(|this, _: &ScrollEvent, _, cx| {
-                    // 正文滚动时自动收起悬浮标注条，并在有活跃原位视频时立即唤醒越界裁决。
+                .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                    this.handle_annotation_hover(ev.position, cx);
+                }))
+                .on_scroll(cx.listener(|this, _: &ScrollEvent, window, cx| {
+                    // 正文滚动时收起临时浮条/预览；横线与边注卡补 1 帧对齐，
+                    // 但绝不常驻轮询（没有滚动就没有额外帧）。
                     let mut dirty = this.video.active_video.is_some();
                     if let Some(c) = &mut this.clip_reader {
-                        if c.pending_sel.is_some() {
+                        if c.pending_sel.is_some()
+                            || c.active_hl_pill_open
+                            || c.peek_hl_id.is_some()
+                            || c.hovered_hl_id.is_some()
+                        {
                             c.pending_sel = None;
                             c.sel_popover_pos = None;
+                            c.active_hl_pill_open = false;
+                            c.peek_hl_id = None;
+                            c.hovered_hl_id = None;
+                            c.hover_gen = c.hover_gen.wrapping_add(1);
                             dirty = true;
                         }
                     }
+                    window.request_animation_frame();
                     if dirty {
                         cx.notify();
                     }
@@ -458,6 +558,13 @@ impl AppView {
                             } else {
                                 tv
                             }
+                        })
+                        // 横线/波浪线叠在文字之上；几何在画布 prepaint 现取最新排版，零重排。
+                        .child({
+                            let line_tv = state.clone();
+                            let line_md = self.clip_reader.as_ref()
+                                .and_then(|c| c.display_markdown.clone()).unwrap_or_default();
+                            super::annotations::overlay::underline_layer(line_tv, line_md, underline_items)
                         }),
                 );
             body = body.child(reader_view);

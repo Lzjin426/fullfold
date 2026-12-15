@@ -85,7 +85,13 @@ impl AppView {
     /// 正文实际可用的文字宽度（面板宽减去左右内边距）。
     pub(super) fn reader_content_width(&self) -> f32 {
         let (pane_w, max_w, side_pad, _, _) = self.reader_pane_geometry();
-        let (pad_l, pad_r) = reader_column_pads(pane_w, max_w, side_pad);
+        let margin_visible = self.margin_notes_visible_for(pane_w);
+        let (pad_l, pad_r) = super::annotations::layout::reader_column_pads_with_margin(
+            pane_w,
+            max_w,
+            side_pad,
+            margin_visible,
+        );
         (pane_w - pad_l - pad_r).max(0.0)
     }
 
@@ -242,7 +248,9 @@ impl AppView {
         let item_ref = self.clip_reader.as_ref().and_then(|c| c.item.as_ref());
         let (display, indent_map, toc) =
             Self::build_reader_display(item_ref, &md, self.settings.reader_indent);
-        let tv = cx.new(|cx| TextViewState::markdown(&display, cx));
+        let tv = cx.new(|cx| {
+            TextViewState::markdown(&display, cx).hit_testable(true)
+        });
         if let Some(clip) = &mut self.clip_reader {
             clip.toc = toc;
             clip.toc_current = None;

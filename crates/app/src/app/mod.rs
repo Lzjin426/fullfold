@@ -15,6 +15,7 @@ mod preview_navigation;
 mod preview_zoom;
 mod reader_navigation;
 mod startup;
+mod undo_actions;
 mod update;
 mod window_render;
 mod window_state;

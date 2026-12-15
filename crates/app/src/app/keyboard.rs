@@ -114,8 +114,13 @@ impl AppView {
         // 0.2 剪藏右栏内联输入态（底部添加标签 / 编辑批注）
         if let Some(clip) = &mut self.clip_reader {
             if clip.tag_input.is_some() || clip.editing_hl.is_some() {
-                if key == "escape" {
+                if key == "escape" && !ev.is_held {
                     clip.tag_input = None;
+                    if clip.editing_hl.is_some() {
+                        // Esc 取消批注编辑：不落盘，并吃掉随后可能到达的 Blur 提交。
+                        clip.hl_note_cancel = true;
+                        clip.peek_hl_id = None;
+                    }
                     clip.editing_hl = None;
                     cx.notify();
                 }
@@ -392,18 +397,23 @@ impl AppView {
                     if let Some(c) = &mut self.clip_reader {
                         c.bottom_folder_open = false;
                     }
-                } else if self
-                    .clip_reader
-                    .as_ref()
-                    .and_then(|c| c.pending_sel.as_ref())
-                    .is_some()
-                {
+                } else if self.clip_reader.as_ref().is_some_and(|c| {
+                    c.pending_sel.is_some()
+                        || c.active_hl_pill_open
+                        || c.peek_hl_id.is_some()
+                }) {
                     if let Some(c) = &mut self.clip_reader {
                         c.pending_sel = None;
+                        c.sel_popover_pos = None;
+                        c.active_hl_pill_open = false;
+                        c.active_hl_pill_anchor = None;
+                        c.peek_hl_id = None;
+                        c.hover_gen = c.hover_gen.wrapping_add(1);
                         if let Some(tv) = c.tv_state.clone() {
                             tv.update(cx, |s, cx| s.clear_selection(cx));
                         }
                     }
+                    cx.notify();
                 } else if self.navigation.context_menu.is_some() {
                     self.navigation.context_menu = None;
                 } else if self.navigation.search_open {

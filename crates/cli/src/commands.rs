@@ -559,8 +559,11 @@ fn read(backend: &Fullfold, json: bool, mut rest: Rest) -> Result<()> {
                     "end": highlight.end,
                     "quote": highlight.quote,
                     "color": highlight.color,
+                    "style": highlight.style.as_str(),
                     "note": highlight.note,
                     "created_at": output::timestamp(highlight.created_at),
+                    "prefix": highlight.prefix,
+                    "suffix": highlight.suffix,
                 })).collect::<Vec<_>>(),
             },
             "body": body.as_ref().map(|(text, truncated, total)| json!({
@@ -627,8 +630,12 @@ fn read(backend: &Fullfold, json: bool, mut rest: Rest) -> Result<()> {
                 format!(" —— 批注：{}", highlight.note.trim())
             };
             println!(
-                "- [{}] \"{}\"{} ({})",
-                highlight.color, quote, note, highlight.id
+                "- [{} · {}] \"{}\"{} ({})",
+                highlight.color,
+                highlight.style.as_str(),
+                quote,
+                note,
+                highlight.id
             );
         }
     }

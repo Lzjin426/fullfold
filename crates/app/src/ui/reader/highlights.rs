@@ -15,6 +15,9 @@ impl AppView {
         let md = md.clone();
         let tv = tv.clone();
         let indent_map = clip.indent_map.clone();
+        let active = clip.active_hl_id.clone();
+        let hovered = clip.hovered_hl_id.clone();
+        let display_markdown = clip.display_markdown.clone();
         // 页内查找只是视图层叠加：命中区间在这里并入同一次 set_range_highlights，
         // 用户划词高亮数据一字不动，关闭查找条即恢复原样。
         let find = clip
@@ -23,7 +26,17 @@ impl AppView {
             .then(|| (clip.find.run.query.clone(), clip.find.run.active));
         let matches = tv.update(cx, |state, cx| {
             let rendered = state.rendered_text();
-            let mut ranges = Vec::new();
+            let rendered_text = rendered.as_str();
+            let rendered_len = rendered_text.len();
+            let valid = |range: &std::ops::Range<usize>| {
+                range.start < range.end
+                    && range.end <= rendered_len
+                    && rendered_text.is_char_boundary(range.start)
+                    && rendered_text.is_char_boundary(range.end)
+            };
+            let mut regular = Vec::new();
+            let mut emphasized = Vec::new();
+            let mut invalid = 0usize;
             for hl in &highlights {
                 // 高亮偏移存在正文坐标系里；TextView 的源偏移是展示串坐标系，先互换。
                 let mapped = resolve_highlight_source_range(&md, hl)
@@ -34,17 +47,54 @@ impl AppView {
                         if q.is_empty() {
                             return None;
                         }
-                        let pos = rendered.as_str().find(q)?;
-                        Some(pos..pos + q.len())
+                        fullfold_core::highlight::locate_quote(
+                            rendered_text,
+                            q,
+                            &hl.prefix,
+                            &hl.suffix,
+                            hl.start,
+                        )
                     });
-                if let Some(r_range) = mapped {
-                    ranges.push(RangeHighlight::new(r_range, highlight_hsla(&hl.color, is_dark)));
+                let Some(r_range) = mapped else {
+                    continue;
+                };
+                if !valid(&r_range) {
+                    invalid += 1;
+                    continue;
+                }
+                let style = hl.style;
+                let active = active.as_deref() == Some(hl.id.as_str());
+                let hovered = hovered.as_deref() == Some(hl.id.as_str());
+                let soft = style == fullfold_core::highlight::HighlightStyle::Highlight
+                    || active
+                    || hovered;
+                if !soft {
+                    continue;
+                }
+                let background = if active || hovered {
+                    super::annotations::palette::halo(&hl.color, is_dark)
+                } else {
+                    super::annotations::palette::background(&hl.color, is_dark)
+                };
+                let item = RangeHighlight::new(r_range, background);
+                if active || hovered {
+                    emphasized.push(item);
+                } else {
+                    regular.push(item);
                 }
             }
+            if invalid > 0 {
+                crate::logging::line(
+                    "WARN",
+                    &format!("reader highlights: {invalid} invalid rendered ranges filtered"),
+                );
+            }
+            let mut ranges = regular;
+            ranges.extend(emphasized);
             let mut matches = Vec::new();
             if let Some((query, active)) = &find {
                 if !query.trim().is_empty() {
-                    matches = find_all_matches(rendered.as_str(), query);
+                    matches = find_all_matches(rendered_text, query);
                     let active = if matches.is_empty() {
                         0
                     } else {
@@ -52,6 +102,9 @@ impl AppView {
                     };
                     // 次级命中先画、当前激活最后画：后画的盖住重叠的底色。
                     for (ix, range) in matches.iter().enumerate() {
+                        if !valid(range) {
+                            continue;
+                        }
                         let color = if ix == active {
                             find_active_hsla(is_dark)
                         } else {
@@ -61,216 +114,17 @@ impl AppView {
                     }
                 }
             }
-            let _ = state.set_range_highlights(ranges, cx);
+            if let Err(err) = state.set_range_highlights(ranges, cx) {
+                crate::logging::line("WARN", &format!("reader highlights rejected: {err}"));
+            }
             matches
         });
+        let _ = display_markdown;
         if find.is_some() {
             if let Some(find_state) = self.clip_reader.as_mut().map(|clip| &mut clip.find) {
                 find_state.run.set_matches(matches);
             }
         }
-    }
-
-    pub fn create_highlight_from_pending(
-        &mut self,
-        sel: PendingSelection,
-        color: &str,
-        open_note: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let (id, hl, mut next_list, tv_opt) = {
-            let Some(clip) = &mut self.clip_reader else {
-                return;
-            };
-            clip.pending_sel = None;
-            clip.sel_popover_pos = None;
-            clip.active_hl_color = color.to_string();
-            let Some(item) = &mut clip.item else {
-                return;
-            };
-            let hl_id = format!("hl_{:x}", now_unix_ms());
-            clip.hl_history.record(&item.highlights);
-            let hl = Highlight {
-                id: hl_id,
-                start: sel.start,
-                end: sel.end,
-                quote: sel.quote,
-                color: color.to_string(),
-                note: String::new(),
-                created_at: now_unix_ms(),
-            };
-            item.highlights.push(hl.clone());
-            item.highlights.sort_by_key(|h| h.start);
-            if open_note {
-                clip.annotations_open = true;
-            }
-            (
-                // 写回目标取正在展示的 item.id：切条目过渡期 clip.id 已指向新条目。
-                item.id.clone(),
-                hl,
-                item.highlights.clone(),
-                clip.tv_state.clone(),
-            )
-        };
-        if let Some(tv) = tv_opt {
-            tv.update(cx, |s, cx| s.clear_selection(cx));
-        }
-        self.sync_clip_highlights(cx);
-        self.bg.send(Job::Patch {
-            id,
-            patch: Patch {
-                highlights: Some(std::mem::take(&mut next_list)),
-                ..Default::default()
-            },
-        });
-        if open_note {
-            self.start_edit_highlight_note(hl.id, String::new(), window, cx);
-        } else {
-            self.show_notice(crate::i18n::t("已添加划词高亮").into());
-        }
-        cx.notify();
-    }
-
-    pub fn start_edit_highlight_note(
-        &mut self,
-        hl_id: String,
-        initial: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.flush_highlight_note(cx);
-        let input = cx.new(|cx| {
-            let mut st = InputState::new(window, cx).placeholder(crate::i18n::t("写下你的批注，Enter 保存…"));
-            if !initial.is_empty() {
-                st.set_value(initial, window, cx);
-            }
-            st
-        });
-        let fh = input.read(cx).focus_handle(cx);
-        fh.focus(window, cx);
-        let hl_id_sub = hl_id.clone();
-        let sub = cx.subscribe_in(&input, window, move |this, ent, ev: &InputEvent, _, cx| {
-            // 回车保存；点去别处（失焦）也先落盘，绝不把未提交草稿留在输入框里。
-            if note_commits_on(ev) {
-                let text = ent.read(cx).value().trim().to_string();
-                this.commit_highlight_note(&hl_id_sub, text, cx);
-            }
-        });
-        if let Some(clip) = &mut self.clip_reader {
-            clip.editing_hl = Some((hl_id, input, sub));
-        }
-        cx.notify();
-    }
-
-    /// 导出/打开弹窗前把当前批注草稿落盘（未按回车的文字也不丢）。
-    pub fn flush_highlight_note(&mut self, cx: &mut Context<Self>) {
-        let Some((hl_id, input)) = self
-            .clip_reader
-            .as_ref()
-            .and_then(|c| c.editing_hl.as_ref())
-            .map(|(id, input, _)| (id.clone(), input.clone()))
-        else {
-            return;
-        };
-        let text = input.read(cx).value().trim().to_string();
-        self.commit_highlight_note(&hl_id, text, cx);
-    }
-
-    pub fn commit_highlight_note(&mut self, hl_id: &str, note: String, cx: &mut Context<Self>) {
-        let (id, list) = {
-            let Some(clip) = &mut self.clip_reader else {
-                return;
-            };
-            clip.editing_hl = None;
-            let Some(item) = &mut clip.item else {
-                return;
-            };
-            let changed = item
-                .highlights
-                .iter()
-                .find(|h| h.id == hl_id)
-                .is_some_and(|h| h.note != note);
-            if !changed {
-                cx.notify();
-                return;
-            }
-            clip.hl_history.record(&item.highlights);
-            if let Some(h) = item.highlights.iter_mut().find(|h| h.id == hl_id) {
-                h.note = note;
-            }
-            (item.id.clone(), item.highlights.clone())
-        };
-        self.bg.send(Job::Patch {
-            id,
-            patch: Patch {
-                highlights: Some(list),
-                ..Default::default()
-            },
-        });
-        self.show_notice(crate::i18n::t("已保存批注").into());
-        cx.notify();
-    }
-
-    pub fn update_highlight_color(&mut self, hl_id: &str, color: &str, cx: &mut Context<Self>) {
-        let (id, list) = {
-            let Some(clip) = &mut self.clip_reader else {
-                return;
-            };
-            let Some(item) = &mut clip.item else {
-                return;
-            };
-            let changed = item
-                .highlights
-                .iter()
-                .find(|h| h.id == hl_id)
-                .is_some_and(|h| h.color != color);
-            if !changed {
-                cx.notify();
-                return;
-            }
-            clip.hl_history.record(&item.highlights);
-            if let Some(h) = item.highlights.iter_mut().find(|h| h.id == hl_id) {
-                h.color = color.to_string();
-            }
-            (item.id.clone(), item.highlights.clone())
-        };
-        self.sync_clip_highlights(cx);
-        self.bg.send(Job::Patch {
-            id,
-            patch: Patch {
-                highlights: Some(list),
-                ..Default::default()
-            },
-        });
-        cx.notify();
-    }
-
-    pub fn delete_highlight(&mut self, hl_id: &str, cx: &mut Context<Self>) {
-        let (id, list) = {
-            let Some(clip) = &mut self.clip_reader else {
-                return;
-            };
-            if matches!(&clip.editing_hl, Some((eid, _, _)) if eid == hl_id) {
-                clip.editing_hl = None;
-            }
-            let Some(item) = &mut clip.item else {
-                return;
-            };
-            clip.hl_history.record(&item.highlights);
-            item.highlights.retain(|h| h.id != hl_id);
-            (item.id.clone(), item.highlights.clone())
-        };
-        self.sync_clip_highlights(cx);
-        self.bg.send(Job::Patch {
-            id,
-            patch: Patch {
-                highlights: Some(list),
-                ..Default::default()
-            },
-        });
-        self.show_notice(crate::i18n::t("已删除高亮").into());
-        cx.notify();
     }
 
     /// 撤销最近一次划词高亮 / 批注改动（Ctrl+Z / Cmd+Z）。
@@ -339,6 +193,12 @@ impl AppView {
         let Some(clip) = &self.clip_reader else {
             return;
         };
+        // 网页快照模式：原生子窗口盖在 GPUI 上，必须把滚动命令送进 WebView。
+        if clip.view_mode == ReaderViewMode::Snapshot {
+            self.snapshot_webview.reveal_annotation(hl_id);
+            self.activate_annotation(hl_id, None, cx);
+            return;
+        }
         let (Some(tv), Some(md), Some(item)) = (&clip.tv_state, &clip.markdown, &clip.item) else {
             return;
         };
@@ -366,6 +226,7 @@ impl AppView {
                 let _ = state.reveal_range(r_range, cx);
             }
         });
+        self.activate_annotation(hl_id, None, cx);
     }
 
     /// 搜索定位：把正文滚到查询词第一次出现的位置。正文尚未解析出文本时不消费，

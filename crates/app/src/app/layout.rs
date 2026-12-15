@@ -334,7 +334,13 @@ impl AppView {
             notices: !self.notices.cards.is_empty(),
             hover_tip,
             selection_popover: clip
-                .map(|c| Self::selection_popover_occludes(c.view_mode, c.pending_sel.is_some()))
+                .map(|c| {
+                    Self::selection_popover_occludes(c.view_mode, c.pending_sel.is_some())
+                        || (c.view_mode == ui::reader_pane::ReaderViewMode::Clean
+                            && (c.active_hl_pill_open
+                                || c.editing_hl.is_some()
+                                || c.peek_hl_id.is_some()))
+                })
                 .unwrap_or(false),
             image_preview: self.modal.image_preview.is_some(),
             search_panel: self.navigation.search_panel.is_some(),
@@ -645,6 +651,19 @@ impl AppView {
                 });
             })
             .detach();
+        }
+        // 纯净阅读 ↔ 网页快照标注双向同步：标注/主题变化时推送全量幂等载荷。
+        if mode_snapshot {
+            let is_dark = self.palette.is_dark;
+            let highlights = self
+                .clip_reader
+                .as_ref()
+                .and_then(|c| c.item.as_ref())
+                .map(|item| item.highlights.clone())
+                .unwrap_or_default();
+            let payload =
+                crate::snapshot_webview::annotations_sync_payload(&highlights, is_dark);
+            self.snapshot_webview.sync_annotations(&payload);
         }
         actions.request_next_frame || video_waiting_paint
     }

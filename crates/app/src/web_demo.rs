@@ -666,7 +666,7 @@ fn build_article_items(now: i64, base: &str, markdown: &mut HashMap<ItemId, Stri
                 .enumerate()
                 .filter_map(|(k, (quote, color, note))| {
                     let (start, end) = find_highlight(&body, quote)?;
-                    Some(Highlight {
+                    Some(Highlight { prefix: String::new(), style: Default::default(), suffix: String::new(), 
                         id: format!("hl_web_{}_{}", i + 1, k + 1),
                         start,
                         end,

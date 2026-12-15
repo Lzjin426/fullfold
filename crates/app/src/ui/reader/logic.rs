@@ -103,27 +103,55 @@ pub(super) fn find_text_range(hay: &str, query: &str) -> Option<std::ops::Range<
     None
 }
 
+/// 去掉轻量行内 Markdown 标记后比较，避免含加粗/行内代码的选区掉进
+/// `markdown.find(quote)` 被前面同词句劫持。
+fn plain_inline_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        if matches!(ch, '*' | '_' | '`' | '~') {
+            continue;
+        }
+        out.push(ch);
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 pub(super) fn resolve_highlight_source_range(markdown: &str, hl: &Highlight) -> Option<std::ops::Range<usize>> {
-    if hl.start < hl.end
-        && hl.end <= markdown.len()
-        && markdown.is_char_boundary(hl.start)
-        && markdown.is_char_boundary(hl.end)
-    {
+    let offsets_valid = |start: usize, end: usize| {
+        start < end
+            && end <= markdown.len()
+            && markdown.is_char_boundary(start)
+            && markdown.is_char_boundary(end)
+    };
+    if offsets_valid(hl.start, hl.end) {
         let slice = &markdown[hl.start..hl.end];
-        if hl.quote.is_empty() || slice == hl.quote || slice.contains(&hl.quote) {
+        if hl.quote.is_empty()
+            || slice == hl.quote
+            || slice.contains(&hl.quote)
+            || plain_inline_text(slice) == plain_inline_text(&hl.quote)
+        {
             return Some(hl.start..hl.end);
         }
     }
     if !hl.quote.is_empty() {
-        if let Some(pos) = markdown.find(&hl.quote) {
-            return Some(pos..pos + hl.quote.len());
+        // 正文被 Quiet 同步改写导致偏移漂移：引文 + 前后语境 + 相对位置消歧。
+        if let Some(range) = fullfold_core::highlight::locate_quote(
+            markdown,
+            &hl.quote,
+            &hl.prefix,
+            &hl.suffix,
+            hl.start,
+        ) {
+            return Some(range);
+        }
+        // 旧数据没有语境字段：退化为首次出现（兼容旧库）。
+        if hl.prefix.is_empty() && hl.suffix.is_empty() {
+            if let Some(pos) = markdown.find(&hl.quote) {
+                return Some(pos..pos + hl.quote.len());
+            }
         }
     }
-    if hl.start < hl.end
-        && hl.end <= markdown.len()
-        && markdown.is_char_boundary(hl.start)
-        && markdown.is_char_boundary(hl.end)
-    {
+    if offsets_valid(hl.start, hl.end) {
         return Some(hl.start..hl.end);
     }
     None

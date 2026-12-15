@@ -231,7 +231,7 @@ fn quiet_note_result_replaces_queue_and_prunes_synced_ids() {
         .patch(
             &id,
             &Patch {
-                highlights: Some(vec![Highlight {
+                highlights: Some(vec![Highlight { prefix: String::new(), style: Default::default(), suffix: String::new(), 
                     id: "hl_keep".into(),
                     start: 4,
                     end: 7,
@@ -334,7 +334,7 @@ fn quiet_apply_remote_rejects_empty_body_backs_up_updates_fts_and_reanchors_dupl
             &id,
             &Patch {
                 highlights: Some(vec![
-                    Highlight {
+                    Highlight { prefix: String::new(), style: Default::default(), suffix: String::new(), 
                         id: "hl_first".into(),
                         start: positions[0],
                         end: positions[0] + "关键词".len(),
@@ -343,7 +343,7 @@ fn quiet_apply_remote_rejects_empty_body_backs_up_updates_fts_and_reanchors_dupl
                         note: "第一处".into(),
                         created_at: 1,
                     },
-                    Highlight {
+                    Highlight { prefix: String::new(), style: Default::default(), suffix: String::new(), 
                         id: "hl_third".into(),
                         start: positions[2],
                         end: positions[2] + "关键词".len(),
@@ -421,7 +421,7 @@ fn quiet_note_result_preserves_comment_ids_for_deleted_highlights_until_explicit
             &id,
             &Patch {
                 highlights: Some(vec![
-                    Highlight {
+                    Highlight { prefix: String::new(), style: Default::default(), suffix: String::new(), 
                         id: "hl_1".into(),
                         start: 0,
                         end: 3,
@@ -430,7 +430,7 @@ fn quiet_note_result_preserves_comment_ids_for_deleted_highlights_until_explicit
                         note: "批注1".into(),
                         created_at: 1,
                     },
-                    Highlight {
+                    Highlight { prefix: String::new(), style: Default::default(), suffix: String::new(), 
                         id: "hl_2".into(),
                         start: 4,
                         end: 7,

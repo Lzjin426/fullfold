@@ -85,29 +85,40 @@ pub enum ScopeFilter {
 }
 
 /// 文章内的一条划词高亮与批注。
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Highlight {
     /// 高亮唯一 ID，形如 `hl_...`。
     pub id: String,
     /// Markdown 源码中的起始 UTF-8 字节偏移。
+    ///
+    /// `start == end == 0` 表示只在网页快照里命中、尚未锚定到纯净正文。
     pub start: usize,
     /// Markdown 源码中的结束 UTF-8 字节偏移。
     pub end: usize,
     /// 选中时的原文快照，用于定位兜底与标注列表展示。
     pub quote: String,
-    /// 颜色名称：`yellow` | `green` | `blue` | `pink`。
+    /// 颜色名称：`yellow` | `red` | `green` | `blue` | `purple` | `gray` | `orange` | `pink`。
     #[serde(default = "default_highlight_color")]
     pub color: String,
+    /// 绘制样式：`highlight` | `underline` | `wavy`；缺失按高亮解析。
+    #[serde(default, skip_serializing_if = "crate::highlight::HighlightStyle::is_default")]
+    pub style: crate::highlight::HighlightStyle,
     /// 可选批注文字。
     #[serde(default)]
     pub note: String,
     /// 创建时间，unix 毫秒。
     #[serde(default)]
     pub created_at: i64,
+    /// 引文前 32 个字符的纯文本语境，用于跨视图/正文改动后的重锚。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub prefix: String,
+    /// 引文后 32 个字符的纯文本语境。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub suffix: String,
 }
 
 fn default_highlight_color() -> String {
-    "yellow".to_string()
+    crate::highlight::DEFAULT_HIGHLIGHT_COLOR.to_string()
 }
 
 /// 与本地 Quiet 文档的关联和同步指针；只有文章条目会出现。

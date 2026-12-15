@@ -338,6 +338,16 @@ pub(super) fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fal
         })),
         "marquee_active": app.collection.marquee.as_ref().map(|m| m.active).unwrap_or(false),
         "toc_len": clip.map(|c| c.toc.len()).unwrap_or(0),
+        "reader_annotation": clip.map(|c| serde_json::json!({
+            "active": c.active_hl_id,
+            "pill_open": c.active_hl_pill_open,
+            "hovered": c.hovered_hl_id,
+            "peek": c.peek_hl_id,
+            "editing": c.editing_hl.as_ref().map(|(id, _, _)| id.clone()),
+            "margin_visible": c.margin_visible,
+            "margin_user_collapsed": c.margin_user_collapsed,
+            "count": c.item.as_ref().map(|i| i.highlights.len()).unwrap_or(0),
+        })),
         "anno_open": clip.map(|c| c.annotations_open).unwrap_or(false),
         "anno_mode": clip.and_then(|c| c.anno_mode).map(|m| match m {
             crate::ui::reader_pane::AnnoDrawerMode::SideBySide => "side",

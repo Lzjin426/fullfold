@@ -1,0 +1,329 @@
+//! 收拢态手边轻预览与手边输入气泡。
+
+use crate::palette::Palette;
+
+use super::super::*;
+use super::{annotation_views, highlight_bounds};
+use super::palette;
+
+impl AppView {
+    /// 收拢态手边轻预览：悬停约 300ms 后浮出，修改/删都在手边完成。
+    pub(crate) fn render_annotation_peek(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let p = self.palette;
+        let clip = self.clip_reader.as_ref()?;
+        if clip.view_mode != ReaderViewMode::Clean {
+            return None;
+        }
+        let (pane_w, _, _, _, _) = self.reader_pane_geometry();
+        if self.margin_notes_visible_for(pane_w) {
+            return None;
+        }
+        let editing = clip.editing_hl.is_some();
+        let id = if editing {
+            None
+        } else {
+            clip.peek_hl_id.clone()
+        }?;
+        let views = annotation_views(clip);
+        let view = views.iter().find(|v| v.id == id)?.clone();
+        let display = view.display.clone()?;
+        let tv = clip.tv_state.clone()?;
+        let bounds = highlight_bounds(&tv, &display, cx)?;
+        let anchor = crate::overlay_pos::Rect::new(
+            bounds.left().as_f32(),
+            bounds.bottom().as_f32(),
+            0.0,
+            0.0,
+        );
+        let view_rect = crate::overlay_pos::Rect::new(
+            8.0,
+            52.0,
+            (self.viewport_w - 16.0).max(1.0),
+            (self.viewport_h - 52.0 - 76.0).max(90.0),
+        );
+        let placed = crate::overlay_pos::place(anchor, (276.0, 104.0), view_rect, crate::overlay_pos::Side::Bottom);
+        let note = view.note.clone();
+        let quote = view.quote.clone();
+        let dot = palette::dot(&view.color);
+        let id_hover = view.id.clone();
+        let id_edit = view.id.clone();
+        let id_del = view.id.clone();
+        let card = v_flex()
+            .id("anno:peek")
+            .absolute()
+            .left(px(placed.x))
+            .top(px(placed.y))
+            .w(px(276.))
+            .p(px(10.))
+            .gap(px(6.))
+            .rounded(px(10.))
+            .bg(p.raised)
+            .shadow(popup_shadow(p.is_dark))
+            .occlude()
+            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                let mut hover_changed = false;
+                if let Some(clip) = &mut this.clip_reader {
+                    if *hovered {
+                        if clip.hovered_hl_id.as_deref() != Some(id_hover.as_str()) {
+                            clip.hovered_hl_id = Some(id_hover.clone());
+                            hover_changed = true;
+                        }
+                        clip.peek_hl_id = Some(id_hover.clone());
+                        clip.hover_gen = clip.hover_gen.wrapping_add(1);
+                    } else {
+                        if clip.hovered_hl_id.as_deref() == Some(id_hover.as_str()) {
+                            clip.hovered_hl_id = None;
+                            hover_changed = true;
+                        }
+                        if clip.peek_hl_id.as_deref() == Some(id_hover.as_str()) {
+                            clip.peek_hl_id = None;
+                        }
+                    }
+                }
+                if hover_changed {
+                    this.sync_clip_highlights(cx);
+                }
+                cx.notify();
+            }))
+            .child(
+                h_flex()
+                    .gap(px(6.))
+                    .items_center()
+                    .child(
+                        div()
+                            .w(px(2.))
+                            .h(px(14.))
+                            .rounded(px(1.))
+                            .bg(dot)
+                            .flex_shrink_0(),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .text_size(px(11.5))
+                            .text_color(p.text_tertiary)
+                            .text_ellipsis()
+                            .child(quote),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(12.5))
+                    .line_height(relative(1.5))
+                    .text_color(if note.trim().is_empty() { p.text_tertiary } else { p.text })
+                    .child(if note.trim().is_empty() {
+                        crate::i18n::t("（纯标注，暂无批注文字）").to_string()
+                    } else {
+                        note
+                    }),
+            )
+            .child(
+                h_flex()
+                    .justify_between()
+                    .items_center()
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(p.text_tertiary)
+                            .child(crate::i18n::t("悬停轻预览")),
+                    )
+                    .child(
+                        h_flex()
+                            .gap(px(6.))
+                            .child(
+                                small_button("anno:peek-edit", crate::i18n::t("修改"), &p, false)
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                                            cx.stop_propagation();
+                                            let note = note_for_edit(&this, &id_edit);
+                                            this.begin_annotation_note_edit(&id_edit, note, window, cx);
+                                        }),
+                                    ),
+                            )
+                            .child(
+                                small_button("anno:peek-del", crate::i18n::t("删除"), &p, false)
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                                            cx.stop_propagation();
+                                            this.delete_highlight(&id_del, cx);
+                                        }),
+                                    ),
+                            ),
+                    ),
+            );
+        Some(card.into_any_element())
+    }
+
+    /// 收拢态手边输入气泡：修改/新建批注都在原句下方原地完成。
+    pub(crate) fn render_annotation_hand_editor(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let p = self.palette;
+        let clip = self.clip_reader.as_ref()?;
+        if clip.view_mode != ReaderViewMode::Clean {
+            return None;
+        }
+        let (pane_w, _, _, _, _) = self.reader_pane_geometry();
+        if self.margin_notes_visible_for(pane_w) {
+            return None;
+        }
+        let (id, input, _) = clip.editing_hl.as_ref()?;
+        let id = id.clone();
+        let input = input.clone();
+        let views = annotation_views(clip);
+        let view = views.iter().find(|v| v.id == id)?.clone();
+        let display = view.display.clone()?;
+        let tv = clip.tv_state.clone()?;
+        let bounds = highlight_bounds(&tv, &display, cx)?;
+        let anchor = crate::overlay_pos::Rect::new(
+            bounds.left().as_f32(),
+            bounds.bottom().as_f32(),
+            0.0,
+            0.0,
+        );
+        let view_rect = crate::overlay_pos::Rect::new(
+            8.0,
+            52.0,
+            (self.viewport_w - 16.0).max(1.0),
+            (self.viewport_h - 52.0 - 76.0).max(90.0),
+        );
+        let placed = crate::overlay_pos::place(anchor, (300.0, 148.0), view_rect, crate::overlay_pos::Side::Bottom);
+        let quote = view.quote.clone();
+        let dot = palette::dot(&view.color);
+        let shell = div()
+            .w_full()
+            .rounded(px(7.))
+            .border_1()
+            .border_color(p.border)
+            .bg(p.subtle)
+            .overflow_hidden()
+            .child(Textarea::new(&input).appearance(false).h(px(72.)));
+        Some(
+            v_flex()
+                .id("anno:hand-edit")
+                .absolute()
+                .left(px(placed.x))
+                .top(px(placed.y))
+                .w(px(300.))
+                .p(px(10.))
+                .gap(px(7.))
+                .rounded(px(11.))
+                .bg(p.raised)
+                .shadow(popup_shadow(p.is_dark))
+                .occlude()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(
+                    h_flex()
+                        .gap(px(6.))
+                        .items_center()
+                        .child(
+                            div()
+                                .w(px(2.))
+                                .h(px(14.))
+                                .rounded(px(1.))
+                                .bg(dot)
+                                .flex_shrink_0(),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .text_size(px(11.5))
+                                .text_color(p.text_tertiary)
+                                .text_ellipsis()
+                                .child(quote),
+                        ),
+                )
+                .child(shell)
+                .child(
+                    h_flex()
+                        .justify_between()
+                        .items_center()
+                        .child(
+                            div()
+                                .text_size(px(11.))
+                                .text_color(p.text_tertiary)
+                                .child(crate::i18n::t("Enter 保存 · Shift+Enter 换行")),
+                        )
+                        .child(
+                            h_flex()
+                                .gap(px(6.))
+                                .child(
+                                    small_button("anno:hand-cancel", crate::i18n::t("取消"), &p, false)
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                                                cx.stop_propagation();
+                                                this.cancel_annotation_note_edit(cx);
+                                            }),
+                                        ),
+                                )
+                                .child(
+                                    small_button("anno:hand-save", crate::i18n::t("保存"), &p, true)
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                                                cx.stop_propagation();
+                                                this.commit_active_annotation_note(cx);
+                                            }),
+                                        ),
+                                ),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+}
+
+pub(super) fn note_for_edit(this: &AppView, hl_id: &str) -> String {
+    this.clip_reader
+        .as_ref()
+        .and_then(|clip| clip.item.as_ref())
+        .and_then(|item| {
+            item.highlights
+                .iter()
+                .find(|hl| hl.id == hl_id)
+                .map(|hl| hl.note.clone())
+        })
+        .unwrap_or_default()
+}
+
+pub(super) fn small_button(
+    id: impl Into<String>,
+    label: &str,
+    p: &Palette,
+    primary: bool,
+) -> Stateful<Div> {
+    let bg = if primary { p.text } else { transparent() };
+    let fg = if primary { p.canvas } else { p.text_secondary };
+    div()
+        .id(id.into())
+        .h(px(24.))
+        .px(px(9.))
+        .rounded(px(crate::palette::RADIUS_CHIP))
+        .bg(bg)
+        .border_1()
+        .border_color(if primary { p.text } else { p.border })
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .text_size(px(11.5))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(fg)
+        .hover(|s| {
+            if primary {
+                s.opacity(0.9)
+            } else {
+                s.bg(p.hover).text_color(p.text)
+            }
+        })
+        .child(label.to_string())
+}

@@ -166,7 +166,22 @@ impl Render for AppView {
         };
         let inspector = self.render_inspector(window, cx);
         let notice_layers = self.render_notice_layers(cx);
-        let sel_popover = self.render_selection_popover(cx);
+        let annotation_margin = if is_clips {
+            self.render_annotation_margin(window, cx)
+        } else {
+            None
+        };
+        let annotation_peek = if is_clips {
+            self.render_annotation_peek(cx)
+        } else {
+            None
+        };
+        let annotation_hand = if is_clips {
+            self.render_annotation_hand_editor(cx)
+        } else {
+            None
+        };
+        let sel_popover = self.render_annotation_toolbar(cx);
         let root_popup = self.render_root_popup(window, cx);
         let ctx_menu = self.render_context_menu(window, cx);
         let overlay = self.render_overlay(window, cx);
@@ -404,6 +419,9 @@ impl Render for AppView {
             .size_full()
             .relative()
             .child(root)
+            .children(annotation_margin)
+            .children(annotation_peek)
+            .children(annotation_hand)
             .children(sel_popover)
             .children(root_popup)
             .children(drag)

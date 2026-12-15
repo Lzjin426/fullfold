@@ -470,7 +470,7 @@ mod tests {
             key: "files/inline/pic.png".into(),
             path: img.clone(),
         }];
-        let highlights = vec![Highlight {
+        let highlights = vec![Highlight { prefix: String::new(), style: Default::default(), suffix: String::new(), 
             id: "hl1".into(),
             start: 0,
             end: 2,
@@ -508,7 +508,7 @@ mod tests {
         assert!(vault.join("assets").join("pic.png").is_file());
         let md = std::fs::read_to_string(&plan.note_path).unwrap();
         assert!(md.contains("title: \"剪藏标题\""));
-        assert!(md.contains("**蓝**"));
+        assert!(md.contains("**天空蓝**"));
         assert!(md.contains("../assets/pic.png"));
 
         // 第二次导出不能覆盖旧文件。

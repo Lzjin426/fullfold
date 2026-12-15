@@ -5,7 +5,9 @@ use std::path::PathBuf;
 use web_time::{Instant, SystemTime, UNIX_EPOCH};
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{
+    Input, InputEvent, InputState, Textarea, TextareaState,
+};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::text::{
     MarkdownExtensions, MarkdownNode, MarkdownParseContext, MarkdownPlugin, RangeHighlight,
@@ -16,6 +18,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use crate::api::{Highlight, Item, ItemId, ItemKind, ItemStatus, Patch};
+use fullfold_core::highlight::HighlightStyle;
 use crate::bg::Job;
 use crate::palette::{alpha_mul, folder_color, transparent};
 use crate::site_name;
@@ -23,37 +26,19 @@ use crate::ui::menu::list_natural_height;
 use crate::ui::widgets::*;
 use crate::AppView;
 
-pub(crate) const HL_COLORS: [(&str, &str, u32); 5] = [
-    ("yellow", "黄", 0xFACC15),
-    ("green", "绿", 0x4ADE80),
-    ("blue", "蓝", 0x60A5FA),
-    ("pink", "粉", 0xF472B6),
-    ("purple", "紫", 0xC084FC),
-];
-
 mod quiet_banner;
 
 #[cfg(test)]
 pub(crate) use quiet_banner::{quiet_banner_kind, QuietBannerKind};
 
+/// 兼容旧调用：8 色双主题柔色背景统一取单一真相源色板。
 pub(crate) fn highlight_hsla(name: &str, is_dark: bool) -> Hsla {
-    let hex = HL_COLORS
-        .iter()
-        .find(|(k, _, _)| *k == name)
-        .map(|(_, _, h)| *h)
-        .unwrap_or(0xFACC15);
-    let mut c: Hsla = rgb(hex).into();
-    c.a = if is_dark { 0.38 } else { 0.44 };
-    c
+    annotations::palette::background(name, is_dark)
 }
 
+/// 兼容旧调用：色板圆点色。
 pub(crate) fn highlight_dot_hsla(name: &str) -> Hsla {
-    let hex = HL_COLORS
-        .iter()
-        .find(|(k, _, _)| *k == name)
-        .map(|(_, _, h)| *h)
-        .unwrap_or(0xFACC15);
-    rgb(hex).into()
+    annotations::palette::dot(name)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -245,9 +230,29 @@ pub(crate) struct ClipReaderState {
     pub was_selecting: bool,
     pub sync_sel_frames: u8,
     pub active_hl_color: String,
+    /// 下次划词默认画笔样式（与颜色一起跨文章保留）。
+    pub active_hl_style: HighlightStyle,
     pub sel_anchor_pos: Option<Point<Pixels>>,
     pub sel_popover_pos: Option<Point<Pixels>>,
     pub pending_sel: Option<PendingSelection>,
+    /// 当前点击/激活的已有标注：驱动单行浮条与右侧边注卡强调。
+    pub active_hl_id: Option<String>,
+    /// 浮条是否还开着（编辑态专注于批注时收起）。
+    pub active_hl_pill_open: bool,
+    /// 点击已有标注时的浮条锚点（窗口坐标）。
+    pub active_hl_pill_anchor: Option<Point<Pixels>>,
+    /// 悬停正文标注 / 边注卡时联动提亮的标注 ID。
+    pub hovered_hl_id: Option<String>,
+    /// 收拢态悬停 300ms 后的手边轻预览目标。
+    pub peek_hl_id: Option<String>,
+    /// 悬停计时代数：移开或换行后旧计时器自动作废。
+    pub hover_gen: u64,
+    /// 收拢态手边输入气泡是否已挂载（与 `editing_hl` 共用输入实体）。
+    pub margin_user_collapsed: bool,
+    /// 上一帧是否展示旁浮边注（供 devtools / 收拢判定）。
+    pub margin_visible: bool,
+    /// Esc 取消批注编辑：吃掉随后可能到达的 Blur 提交。
+    pub hl_note_cancel: bool,
     pub typography_open: bool,
     /// 归档按钮的轻量二次确认气泡；未确认前绝不执行归档。
     pub archive_confirm_open: bool,
@@ -265,7 +270,8 @@ pub(crate) struct ClipReaderState {
     /// 底栏标签超过 6 个时，是否已展开显示全部。
     pub bottom_tags_expanded: bool,
     pub tag_input: Option<(Entity<InputState>, Subscription)>,
-    pub editing_hl: Option<(String, Entity<InputState>, Subscription)>,
+    /// 正在编辑批注的标注 + 多行输入（Enter 保存、Shift+Enter 换行）。
+    pub editing_hl: Option<(String, Entity<TextareaState>, Subscription)>,
     /// 当前文章的划词高亮 / 批注撤销栈（快照整组 highlights）。
     pub hl_history: HighlightHistory,
     /// TextView 的 Markdown 异步解析尚未提交时挂起的高亮同步：
@@ -382,10 +388,20 @@ impl ClipReaderState {
             _tv_sub: None,
             was_selecting: false,
             sync_sel_frames: 0,
-            active_hl_color: "yellow".to_string(),
+            active_hl_color: fullfold_core::highlight::DEFAULT_HIGHLIGHT_COLOR.to_string(),
+            active_hl_style: HighlightStyle::Highlight,
             sel_anchor_pos: None,
             sel_popover_pos: None,
             pending_sel: None,
+            active_hl_id: None,
+            active_hl_pill_open: false,
+            active_hl_pill_anchor: None,
+            hovered_hl_id: None,
+            peek_hl_id: None,
+            hover_gen: 0,
+            margin_user_collapsed: false,
+            margin_visible: false,
+            hl_note_cancel: false,
             typography_open: false,
             archive_confirm_open: false,
             display_markdown: None,
@@ -477,9 +493,9 @@ mod toolbar;
 mod pane;
 mod snapshot;
 mod article;
-mod selection_video;
 mod images_annotations;
 mod bottom;
+mod annotations;
 
 
 /// 阅读器来源行的站点名：x.com / twitter.com 统一显示简洁的 `X`，其余保持主机名。
@@ -560,3 +576,7 @@ pub(crate) fn record_remote_images(failed: &mut Vec<String>, markdown: &str) -> 
 #[cfg(test)]
 #[path = "../../../tests/unit/ui_reader_pane_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "../../../tests/unit/ui_reader_annotation_tests.rs"]
+mod annotation_tests;

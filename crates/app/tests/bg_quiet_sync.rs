@@ -404,13 +404,13 @@ fn mock_new_quiet_gets_inline_highlights_and_native_comments() {
         ("粉色", "pink", "粉批注"),
     ].iter().enumerate() {
         let start = md.find(quote).unwrap();
-        hls.push(fullfold_core::Highlight {
+        hls.push(fullfold_core::Highlight { prefix: String::new(), style: Default::default(), suffix: String::new(), 
             id: format!("hl{n}"), start, end: start + quote.len(),
             quote: quote.to_string(), color: color.to_string(), note: note.to_string(), created_at: 1,
         });
     }
     let start = md.rfind("黄色").unwrap();
-    hls.push(fullfold_core::Highlight { id: "hl5".into(), start, end: start + 6, quote: "黄色".into(), color: "yellow".into(), note: "黄二".into(), created_at: 2 });
+    hls.push(fullfold_core::Highlight { prefix: String::new(), style: Default::default(), suffix: String::new(),  id: "hl5".into(), start, end: start + 6, quote: "黄色".into(), color: "yellow".into(), note: "黄二".into(), created_at: 2 });
     backend.patch(&id, &Patch { highlights: Some(hls), ..Default::default() }).unwrap();
 
     let (bin, calls) = write_mock_quiet(&base, false);
@@ -458,8 +458,8 @@ fn mock_comments_use_block_and_occurrence_for_cross_block_and_repeats() {
     let first = md.find("同词 第一段").unwrap();
     let second = md.find("同词 第二段").unwrap();
     let hls = vec![
-        fullfold_core::Highlight { id: "hl2".into(), start: second, end: second + "同词".len(), quote: "同词".into(), color: "blue".into(), note: "第二段批注".into(), created_at: 2 },
-        fullfold_core::Highlight { id: "hl1".into(), start: first, end: first + "同词".len(), quote: "同词".into(), color: "yellow".into(), note: "第一段批注".into(), created_at: 1 },
+        fullfold_core::Highlight { prefix: String::new(), style: Default::default(), suffix: String::new(),  id: "hl2".into(), start: second, end: second + "同词".len(), quote: "同词".into(), color: "blue".into(), note: "第二段批注".into(), created_at: 2 },
+        fullfold_core::Highlight { prefix: String::new(), style: Default::default(), suffix: String::new(),  id: "hl1".into(), start: first, end: first + "同词".len(), quote: "同词".into(), color: "yellow".into(), note: "第一段批注".into(), created_at: 1 },
     ];
     backend.patch(&id, &Patch { title: Some("同词".into()), highlights: Some(hls), ..Default::default() }).unwrap();
     let (bin, calls) = write_mock_quiet(&base, false);
@@ -480,8 +480,8 @@ fn mock_comments_use_block_and_occurrence_for_cross_block_and_repeats() {
     let a = md2.find("同词").unwrap();
     let b = md2.rfind("同词").unwrap();
     backend.patch(&id2, &Patch { highlights: Some(vec![
-        fullfold_core::Highlight { id: "p".into(), start: a, end: a + 6, quote: "同词".into(), color: "green".into(), note: String::new(), created_at: 1 },
-        fullfold_core::Highlight { id: "n".into(), start: b, end: b + 6, quote: "同词".into(), color: "pink".into(), note: "第二次批注".into(), created_at: 2 },
+        fullfold_core::Highlight { prefix: String::new(), style: Default::default(), suffix: String::new(),  id: "p".into(), start: a, end: a + 6, quote: "同词".into(), color: "green".into(), note: String::new(), created_at: 1 },
+        fullfold_core::Highlight { prefix: String::new(), style: Default::default(), suffix: String::new(),  id: "n".into(), start: b, end: b + 6, quote: "同词".into(), color: "pink".into(), note: "第二次批注".into(), created_at: 2 },
     ]), ..Default::default() }).unwrap();
     let _ = std::fs::remove_file(&calls);
     run_quiet_import(&backend, &bin, std::slice::from_ref(&id2), "doc", None, true, false, Some(&base), None, false).unwrap();
@@ -523,8 +523,8 @@ fn long_title_inside_later_body_does_not_skip_earlier_comments() {
     backend.patch(&id, &Patch {
         title: Some(title.into()),
         highlights: Some(vec![
-            fullfold_core::Highlight { id: "a".into(), start: a, end: a + 9, quote: "批注甲".into(), color: "yellow".into(), note: "甲".into(), created_at: 1 },
-            fullfold_core::Highlight { id: "b".into(), start: b, end: b + 9, quote: "批注乙".into(), color: "blue".into(), note: "乙".into(), created_at: 2 },
+            fullfold_core::Highlight { prefix: String::new(), style: Default::default(), suffix: String::new(),  id: "a".into(), start: a, end: a + 9, quote: "批注甲".into(), color: "yellow".into(), note: "甲".into(), created_at: 1 },
+            fullfold_core::Highlight { prefix: String::new(), style: Default::default(), suffix: String::new(),  id: "b".into(), start: b, end: b + 9, quote: "批注乙".into(), color: "blue".into(), note: "乙".into(), created_at: 2 },
         ]),
         ..Default::default()
     }).unwrap();
@@ -548,7 +548,7 @@ fn note_exact_body_sentence_does_not_steal_comment() {
     let start = md.find("完全相同的短句").unwrap();
     backend.patch(&id, &Patch {
         note: Some("正文 完全相同的短句".into()),
-        highlights: Some(vec![fullfold_core::Highlight { id: "h".into(), start, end: start + 21, quote: "完全相同的短句".into(), color: "green".into(), note: "应挂正文".into(), created_at: 1 }]),
+        highlights: Some(vec![fullfold_core::Highlight { prefix: String::new(), style: Default::default(), suffix: String::new(),  id: "h".into(), start, end: start + 21, quote: "完全相同的短句".into(), color: "green".into(), note: "应挂正文".into(), created_at: 1 }]),
         ..Default::default()
     }).unwrap();
     let (bin, calls) = write_mock_quiet(&base, false);
@@ -569,7 +569,7 @@ fn occurrence_is_exact_for_first_of_repeated_word_late_in_block() {
     let md = "这是一段很长很长的前文，用来把第一个同词推到段落后半段，再补一些字。第一次 同词，结尾 同词。\n";
     let id = mock_article(&backend, md);
     let first = md.find("同词").unwrap();
-    let hls = vec![fullfold_core::Highlight { id: "h".into(), start: first, end: first + 6, quote: "同词".into(), color: "yellow".into(), note: "第一次批注".into(), created_at: 1 }];
+    let hls = vec![fullfold_core::Highlight { prefix: String::new(), style: Default::default(), suffix: String::new(),  id: "h".into(), start: first, end: first + 6, quote: "同词".into(), color: "yellow".into(), note: "第一次批注".into(), created_at: 1 }];
     backend.patch(&id, &Patch { highlights: Some(hls), ..Default::default() }).unwrap();
     let (bin, calls) = write_mock_quiet(&base, false);
     run_quiet_import(&backend, &bin, std::slice::from_ref(&id), "inbox", None, true, false, Some(&base), None, false).unwrap();
@@ -588,7 +588,7 @@ fn soft_break_paragraph_still_matches_quiet_block() {
     let md = "第一行\n第二行 软换行词\n";
     let id = mock_article(&backend, md);
     let start = md.find("第二行").unwrap();
-    let hls = vec![fullfold_core::Highlight { id: "h".into(), start, end: start + "第二行 软换行词".len(), quote: "第二行 软换行词".into(), color: "green".into(), note: "软换行批注".into(), created_at: 1 }];
+    let hls = vec![fullfold_core::Highlight { prefix: String::new(), style: Default::default(), suffix: String::new(),  id: "h".into(), start, end: start + "第二行 软换行词".len(), quote: "第二行 软换行词".into(), color: "green".into(), note: "软换行批注".into(), created_at: 1 }];
     backend.patch(&id, &Patch { highlights: Some(hls), ..Default::default() }).unwrap();
     let (bin, calls) = write_mock_quiet(&base, false);
     run_quiet_import(&backend, &bin, std::slice::from_ref(&id), "inbox", None, true, false, Some(&base), None, false).unwrap();
@@ -609,7 +609,7 @@ fn short_body_paragraph_is_not_hijacked_by_meta_or_note() {
     let start = md.find("三字词").unwrap();
     backend.patch(&id, &Patch {
         note: Some("备注里有 三字词".into()),
-        highlights: Some(vec![fullfold_core::Highlight { id: "h".into(), start, end: start + 9, quote: "三字词".into(), color: "blue".into(), note: "正文批注".into(), created_at: 1 }]),
+        highlights: Some(vec![fullfold_core::Highlight { prefix: String::new(), style: Default::default(), suffix: String::new(),  id: "h".into(), start, end: start + 9, quote: "三字词".into(), color: "blue".into(), note: "正文批注".into(), created_at: 1 }]),
         ..Default::default()
     }).unwrap();
     let (bin, calls) = write_mock_quiet(&base, false);
@@ -635,7 +635,7 @@ fn heading_and_code_highlights_fall_back_instead_of_cross_block_attach() {
         let backend: SharedBackend = Arc::new(Fullfold::open(&base.join("clip")).unwrap());
         let id = mock_article(&backend, md);
         let start = md.find(quote_at).unwrap();
-        backend.patch(&id, &Patch { highlights: Some(vec![fullfold_core::Highlight { id: "h".into(), start, end: start + quote_at.len(), quote: "同词".into(), color: "pink".into(), note: "不该挂正文".into(), created_at: 1 }]), ..Default::default() }).unwrap();
+        backend.patch(&id, &Patch { highlights: Some(vec![fullfold_core::Highlight { prefix: String::new(), style: Default::default(), suffix: String::new(),  id: "h".into(), start, end: start + quote_at.len(), quote: "同词".into(), color: "pink".into(), note: "不该挂正文".into(), created_at: 1 }]), ..Default::default() }).unwrap();
         let (bin, calls) = write_mock_quiet(&base, false);
         run_quiet_import(&backend, &bin, std::slice::from_ref(&id), "inbox", None, true, false, Some(&base), None, false).unwrap();
         assert!(!calls.exists(), "{label} 内划词不应挂到正文：{}", std::fs::read_to_string(&calls).unwrap_or_default());
@@ -655,7 +655,7 @@ fn mock_library_and_prefixed_target_conflict_is_rejected() {
     let md = "正文 同词。\n";
     let id = mock_article(&backend, md);
     let start = md.find("同词").unwrap();
-    backend.patch(&id, &Patch { highlights: Some(vec![fullfold_core::Highlight { id: "h".into(), start, end: start + 6, quote: "同词".into(), color: "yellow".into(), note: "批注".into(), created_at: 1 }]), ..Default::default() }).unwrap();
+    backend.patch(&id, &Patch { highlights: Some(vec![fullfold_core::Highlight { prefix: String::new(), style: Default::default(), suffix: String::new(),  id: "h".into(), start, end: start + 6, quote: "同词".into(), color: "yellow".into(), note: "批注".into(), created_at: 1 }]), ..Default::default() }).unwrap();
     let (bin, _calls) = write_mock_quiet(&base, false);
     // 仅测试 helper 传 --library；带库名前缀的 target 必须被 Quiet 拒绝（B1）。
     let err = run_quiet_import(&backend, &bin, std::slice::from_ref(&id), "doc/00-inbox", None, true, false, Some(&base), Some(&base), false).unwrap_err();
@@ -675,7 +675,7 @@ fn mock_old_quiet_keeps_highlights_and_falls_back_summary() {
     let mut hls = Vec::new();
     for (n, (quote, color, note)) in [("黄色", "yellow", "旧版批注"), ("粉色", "pink", "")].iter().enumerate() {
         let start = md.find(quote).unwrap();
-        hls.push(fullfold_core::Highlight { id: format!("hl{n}"), start, end: start + quote.len(), quote: (*quote).into(), color: (*color).into(), note: (*note).into(), created_at: 1 });
+        hls.push(fullfold_core::Highlight { prefix: String::new(), style: Default::default(), suffix: String::new(),  id: format!("hl{n}"), start, end: start + quote.len(), quote: (*quote).into(), color: (*color).into(), note: (*note).into(), created_at: 1 });
     }
     backend.patch(&id, &Patch { highlights: Some(hls), ..Default::default() }).unwrap();
 
@@ -705,8 +705,8 @@ fn mock_unplaceable_quote_only_falls_back_itself() {
     let cross_end = md.find("引文").unwrap() + "引文".len();
     let mut hls = Vec::new();
     let yellow = md.find("黄色").unwrap();
-    hls.push(fullfold_core::Highlight { id: "hl0".into(), start: yellow, end: yellow + "黄色".len(), quote: "黄色".into(), color: "yellow".into(), note: "能挂上".into(), created_at: 1 });
-    hls.push(fullfold_core::Highlight { id: "hl1".into(), start: cross_start, end: cross_end, quote: "高亮。\n\n跨段落 引文".into(), color: "blue".into(), note: "挂不上".into(), created_at: 2 });
+    hls.push(fullfold_core::Highlight { prefix: String::new(), style: Default::default(), suffix: String::new(),  id: "hl0".into(), start: yellow, end: yellow + "黄色".len(), quote: "黄色".into(), color: "yellow".into(), note: "能挂上".into(), created_at: 1 });
+    hls.push(fullfold_core::Highlight { prefix: String::new(), style: Default::default(), suffix: String::new(),  id: "hl1".into(), start: cross_start, end: cross_end, quote: "高亮。\n\n跨段落 引文".into(), color: "blue".into(), note: "挂不上".into(), created_at: 2 });
     backend.patch(&id, &Patch { highlights: Some(hls), ..Default::default() }).unwrap();
     let (bin, calls) = write_mock_quiet(&base, false);
     run_quiet_import(&backend, &bin, std::slice::from_ref(&id), "inbox", None, true, false, Some(&base), None, false).unwrap();
@@ -820,9 +820,9 @@ fn real_quiet_prefixed_target_with_isolated_folders() {
     let start = md.find("开头").unwrap();
     let entity = md.find("实体").unwrap();
     let mut hls = vec![
-        Highlight { id: "hl1".into(), start, end: entity, quote: "开头 粗体跨 与 \"引号\" ©".into(), color: "yellow".into(), note: "真实批注 [[不存在]]".into(), created_at: 1 },
+        Highlight { prefix: String::new(), style: Default::default(), suffix: String::new(),  id: "hl1".into(), start, end: entity, quote: "开头 粗体跨 与 \"引号\" ©".into(), color: "yellow".into(), note: "真实批注 [[不存在]]".into(), created_at: 1 },
     ];
-    hls.push(Highlight { id: "hl2".into(), start: entity, end: entity + "实体".len(), quote: "实体".into(), color: "pink".into(), note: String::new(), created_at: 2 });
+    hls.push(Highlight { prefix: String::new(), style: Default::default(), suffix: String::new(),  id: "hl2".into(), start: entity, end: entity + "实体".len(), quote: "实体".into(), color: "pink".into(), note: String::new(), created_at: 2 });
     backend.patch(&id, &fullfold_core::Patch { note: Some("真实备注".into()), tags: Some(vec!["标签".into()]), highlights: Some(hls), ..Default::default() }).unwrap();
     let evidence = std::env::temp_dir()
         .join("fullfold-evidence")
@@ -893,7 +893,7 @@ fn add_note_highlight(backend: &SharedBackend, id: &ItemId, hl_id: &str, note: &
     let md = "第一段有 黄色 高亮。\n\n第二段 蓝色。\n";
     let start = md.find("黄色").unwrap();
     let mut list = backend.item(id).unwrap().highlights;
-    list.push(Highlight {
+    list.push(Highlight { prefix: String::new(), style: Default::default(), suffix: String::new(), 
         id: hl_id.into(),
         start,
         end: start + "黄色".len(),
@@ -972,7 +972,7 @@ fn quiet_push_anchors_quote_and_falls_back_to_summary() {
     // 第二条高亮的引文在正文里不存在：用于验证兜底汇总。
     {
         let mut list = backend.item(&id).unwrap().highlights;
-        list.push(Highlight {
+        list.push(Highlight { prefix: String::new(), style: Default::default(), suffix: String::new(), 
             id: "hl_new_2".into(),
             start: 0,
             end: "不存在的词".len(),
@@ -1265,7 +1265,7 @@ fn export_with_comments_writes_final_rev_so_next_scan_sees_no_change() {
         .patch(
             &id,
             &Patch {
-                highlights: Some(vec![Highlight {
+                highlights: Some(vec![Highlight { prefix: String::new(), style: Default::default(), suffix: String::new(), 
                     id: "hl1".into(),
                     start,
                     end: start + "黄色".len(),
@@ -1527,7 +1527,7 @@ fn consecutive_delete_two_comments_executes_both_deletes_without_drop() {
             &id,
             &Patch {
                 highlights: Some(vec![
-                    Highlight {
+                    Highlight { prefix: String::new(), style: Default::default(), suffix: String::new(), 
                         id: "hl_1".into(),
                         start: p1,
                         end: p1 + "黄色".len(),
@@ -1536,7 +1536,7 @@ fn consecutive_delete_two_comments_executes_both_deletes_without_drop() {
                         note: "批注一".into(),
                         created_at: 1,
                     },
-                    Highlight {
+                    Highlight { prefix: String::new(), style: Default::default(), suffix: String::new(), 
                         id: "hl_2".into(),
                         start: p2,
                         end: p2 + "蓝色".len(),
@@ -1711,7 +1711,7 @@ fn realtime_add_comment_anchors_exact_block_and_occurrence_for_duplicate_quotes(
         .patch(
             &id,
             &Patch {
-                highlights: Some(vec![Highlight {
+                highlights: Some(vec![Highlight { prefix: String::new(), style: Default::default(), suffix: String::new(), 
                     id: "hl_dup2".into(),
                     start: third_pos,
                     end: third_pos + "关键词".len(),

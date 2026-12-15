@@ -77,10 +77,26 @@ impl AppView {
                 clip.bottom_tags_expanded = false;
                 clip.pending_sel = None;
                 clip.sel_popover_pos = None;
-                clip.active_hl_color = "yellow".to_string();
+                clip.active_hl_id = None;
+                clip.active_hl_pill_open = false;
+                clip.active_hl_pill_anchor = None;
+                clip.hovered_hl_id = None;
+                clip.peek_hl_id = None;
+                clip.hover_gen = clip.hover_gen.wrapping_add(1);
+                clip.hl_note_cancel = false;
+                clip.active_hl_color = self.settings.reader_hl_color.clone();
+                clip.active_hl_style =
+                    fullfold_core::highlight::HighlightStyle::from_wire(Some(
+                        &self.settings.reader_hl_style,
+                    ));
             }
             None => {
-                self.clip_reader = Some(ClipReaderState::loading(id.clone()));
+                let mut clip = ClipReaderState::loading(id.clone());
+                clip.active_hl_color = self.settings.reader_hl_color.clone();
+                clip.active_hl_style = fullfold_core::highlight::HighlightStyle::from_wire(
+                    Some(&self.settings.reader_hl_style),
+                );
+                self.clip_reader = Some(clip);
             }
         }
         if let Some(query) = find {
@@ -134,6 +150,14 @@ impl AppView {
         clip._tv_sub = None;
         clip.pending_sel = None;
         clip.sel_popover_pos = None;
+        clip.active_hl_id = None;
+        clip.active_hl_pill_open = false;
+        clip.active_hl_pill_anchor = None;
+        clip.hovered_hl_id = None;
+        clip.peek_hl_id = None;
+        clip.hover_gen = clip.hover_gen.wrapping_add(1);
+        clip.editing_hl = None;
+        clip.hl_note_cancel = false;
         // 与旧行为一致：切到新条目统一落回纯净阅读；快照入口由顶栏按需再开。
         clip.view_mode = ReaderViewMode::Clean;
         // 文章复位不带动画：滑块直接回到「纯净阅读」，不从上一次的旧相位滑过来。

@@ -10,6 +10,7 @@
 
 mod api;
 pub mod config;
+pub mod highlight;
 pub mod net;
 pub mod sites;
 #[cfg(not(target_family = "wasm"))]

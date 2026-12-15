@@ -250,6 +250,10 @@ impl AppView {
             );
         }
 
+        if let Some(toggle) = self.render_margin_toggle(is_article, snapshot_mode, hl_count, cx) {
+            header = header.child(toggle);
+        }
+
         if is_article {
             let badge = (hl_count > 0).then(|| hl_count.to_string());
             header = header.child(

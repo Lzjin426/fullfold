@@ -82,7 +82,7 @@ fn export_rich(include_highlights: bool) -> QuietMarkdownExport {
                 tags: Some(vec!["算法".into(), "测试".into()]),
                 note: Some("备注第一行\n# 不该是标题\n- 不该是列表".into()),
                 highlights: Some(vec![
-                    Highlight {
+                    Highlight { prefix: String::new(), style: Default::default(), suffix: String::new(), 
                         id: "hl_2".into(),
                         start: 120,
                         end: 130,
@@ -91,7 +91,7 @@ fn export_rich(include_highlights: bool) -> QuietMarkdownExport {
                         note: "批注第二行\n# 续行不是标题".into(),
                         created_at: 2,
                     },
-                    Highlight {
+                    Highlight { prefix: String::new(), style: Default::default(), suffix: String::new(), 
                         id: "hl_1".into(),
                         start: 10,
                         end: 20,
@@ -285,7 +285,7 @@ fn quiet_xml_keeps_quiet_docxml_shapes() {
             &Patch {
                 highlights: Some(vec![{
                     let start = source_markdown.find("待办甲").unwrap();
-                    Highlight {
+                    Highlight { prefix: String::new(), style: Default::default(), suffix: String::new(), 
                         id: "hl".into(),
                         start,
                         end: start + "待办甲".len(),
@@ -593,7 +593,7 @@ fn quiet_xml_highlights_stay_inline_and_report_unplaced() {
     let id = report.items[0].clone();
     let hl = |quote: &str, color: &str, note: &str| {
         let start = markdown.find(quote).unwrap();
-        Highlight {
+        Highlight { prefix: String::new(), style: Default::default(), suffix: String::new(), 
             id: format!("hl_{quote}"),
             start,
             end: start + quote.len(),
@@ -651,7 +651,7 @@ fn quiet_xml_highlights_stay_inline_and_report_unplaced() {
         .patch(
             &id,
             &Patch {
-                highlights: Some(vec![Highlight {
+                highlights: Some(vec![Highlight { prefix: String::new(), style: Default::default(), suffix: String::new(), 
                     id: "hl_code".into(),
                     start: code_start,
                     end: code_start + "code段".len(),
@@ -733,7 +733,7 @@ fn quiet_xml_keeps_metadata_note_html_and_dedupes_title() {
     // 标题行被等长遮掉后，后续划词偏移不能漂移。
     let md = "# 同一个标题\n\n正文 黄色 结尾。\n";
     let start = md.find("黄色").unwrap();
-    let xml = export_xml_with(md, "同一个标题", "", "", None, vec![Highlight {
+    let xml = export_xml_with(md, "同一个标题", "", "", None, vec![Highlight { prefix: String::new(), style: Default::default(), suffix: String::new(), 
         id: "hl".into(), start, end: start + "黄色".len(), quote: "黄色".into(),
         color: "blue".into(), note: String::new(), created_at: 1,
     }]);
@@ -766,7 +766,7 @@ fn quiet_xml_highlight_across_strong_and_link_stays_well_formed() {
         "",
         "https://example.com",
         None,
-        vec![Highlight {
+        vec![Highlight { prefix: String::new(), style: Default::default(), suffix: String::new(), 
             id: "hl".into(),
             start,
             end,
@@ -802,7 +802,7 @@ fn quiet_xml_keeps_quotes_dashes_entities_and_chinese_under_highlights() {
         "",
         "",
         None,
-        vec![Highlight {
+        vec![Highlight { prefix: String::new(), style: Default::default(), suffix: String::new(), 
             id: "hl".into(),
             start,
             end,
@@ -820,7 +820,7 @@ fn quiet_xml_keeps_quotes_dashes_entities_and_chinese_under_highlights() {
     // 整段都在高亮内时，映射也不能吞掉引号/破折/实体。
     let all_start = md.find("引号").unwrap();
     let all_end = md.find("中文").unwrap() + "中文".len();
-    let xml = export_xml_with(md, "标点与实体", "", "", None, vec![Highlight {
+    let xml = export_xml_with(md, "标点与实体", "", "", None, vec![Highlight { prefix: String::new(), style: Default::default(), suffix: String::new(), 
         id: "all".into(), start: all_start, end: all_end,
         quote: "引号 \"hello\" 与 'x'，破折 -- 长破折 ---，实体 © — 中文".into(),
         color: "yellow".into(), note: String::new(), created_at: 1,
@@ -839,7 +839,7 @@ fn quiet_xml_highlight_across_emphasis_strike_and_code_stays_well_formed() {
     ] {
         let start = md.find('前').unwrap();
         let end = md.find('后').unwrap() + '后'.len_utf8();
-        let xml = export_xml_with(md, "样式边界", "", "", None, vec![Highlight {
+        let xml = export_xml_with(md, "样式边界", "", "", None, vec![Highlight { prefix: String::new(), style: Default::default(), suffix: String::new(), 
             id: "hl".into(), start, end, quote: md[start..end].into(),
             color: "blue".into(), note: String::new(), created_at: 1,
         }]);

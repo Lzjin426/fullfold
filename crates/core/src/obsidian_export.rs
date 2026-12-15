@@ -553,12 +553,7 @@ fn highlight_callout(highlights: &[Highlight]) -> String {
 }
 
 fn color_label(color: &str) -> &'static str {
-    match color.trim().to_ascii_lowercase().as_str() {
-        "green" => "绿",
-        "blue" => "蓝",
-        "pink" => "粉",
-        _ => "黄",
-    }
+    crate::highlight::obsidian_color_label(color)
 }
 
 fn one_line(text: &str) -> String {
@@ -692,7 +687,8 @@ mod tests {
     }
 
     fn hl(color: &str, quote: &str, note: &str, start: usize) -> Highlight {
-        Highlight {
+
+        Highlight { prefix: String::new(), style: Default::default(), suffix: String::new(), 
             id: format!("hl_{start}"),
             start,
             end: start + quote.len(),
@@ -807,7 +803,7 @@ mod tests {
         assert!(text.contains("clipped: \"2026-01-03\""));
         assert!(text.contains("tags: []"));
         assert!(text.contains("划词高亮与批注（4）"));
-        for label in ["黄", "绿", "蓝", "粉"] {
+        for label in ["暖黄", "青草绿", "天空蓝", "玫瑰粉"] {
             assert!(text.contains(&format!("**{label}**")), "missing {label}");
         }
         assert!(text.contains("批注：绿色批注"));
@@ -817,6 +813,15 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("![b](../assets/b.png)"));
+    }
+
+    #[test]
+    fn obsidian_export_labels_all_eight_colors() {
+        for spec in crate::highlight::HIGHLIGHT_COLORS {
+            assert_eq!(color_label(spec.key), spec.label_zh);
+        }
+        assert_eq!(color_label("purple"), "淡紫");
+        assert_eq!(color_label("coral"), "珊瑚红");
     }
 
     #[test]

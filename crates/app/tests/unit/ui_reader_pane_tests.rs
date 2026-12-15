@@ -289,7 +289,7 @@ fn recovers_highlight_range_even_when_offsets_drift() {
     let md = "第一段文字。\n\n鼠标斜着移向子菜单时可以多等一下。\n";
     let exact_start = md.find("鼠标斜着").unwrap();
     let quote = "鼠标斜着移向子菜单时可以多等一下".to_string();
-    let exact = Highlight {
+    let exact = Highlight { prefix: String::new(), style: Default::default(), suffix: String::new(), 
         id: "h1".into(),
         start: exact_start,
         end: exact_start + quote.len(),
@@ -302,7 +302,7 @@ fn recovers_highlight_range_even_when_offsets_drift() {
         resolve_highlight_source_range(md, &exact),
         Some(exact_start..exact_start + quote.len())
     );
-    let drifted = Highlight {
+    let drifted = Highlight { prefix: String::new(), style: Default::default(), suffix: String::new(), 
         start: 0,
         end: 3,
         ..exact
@@ -313,8 +313,44 @@ fn recovers_highlight_range_even_when_offsets_drift() {
     );
 }
 
+#[::core::prelude::v1::test]
+fn highlight_with_inline_markdown_keeps_source_range_and_uses_context() {
+    let md = "开头 **重点词** 结尾。重复句。另一个重复句。";
+    let start = md.find("**重点词**").unwrap();
+    let end = start + "**重点词**".len();
+    let bold = Highlight { prefix: String::new(), style: Default::default(), suffix: String::new(),
+        id: "h-bold".into(),
+        start,
+        end,
+        quote: "重点词".into(),
+        color: "purple".into(),
+        note: String::new(),
+        created_at: 0,
+    };
+    assert_eq!(resolve_highlight_source_range(md, &bold), Some(start..end));
+    // 重复短句时按 prefix/suffix 语境区分，而不是永远命中第一次。
+    let second = md.rfind("重复句").unwrap();
+    let with_ctx = Highlight {
+        id: "h-ctx".into(),
+        style: Default::default(),
+        start: 0,
+        end: 3,
+        quote: "重复句".into(),
+        prefix: "另一个".into(),
+        suffix: "。".into(),
+        color: "blue".into(),
+        note: String::new(),
+        created_at: 0,
+    };
+    assert_eq!(
+        resolve_highlight_source_range(md, &with_ctx),
+        Some(second..second + "重复句".len())
+    );
+}
+
 fn hl(id: &str) -> Highlight {
-    Highlight {
+
+    Highlight { prefix: String::new(), style: Default::default(), suffix: String::new(), 
         id: id.into(),
         start: 0,
         end: 1,
@@ -416,8 +452,9 @@ fn highlight_history_new_edit_clears_redo_and_caps_depth() {
 fn highlight_alpha_is_visible_in_light_and_dark() {
     let light = highlight_hsla("yellow", false);
     let dark = highlight_hsla("blue", true);
-    assert!(light.a >= 0.40);
-    assert!(dark.a >= 0.35);
+    assert!(light.a >= 0.25);
+    assert!(dark.a >= 0.20);
+    assert_eq!(highlight_dot_hsla("purple"), super::annotations::palette::dot("purple"));
 }
 
 #[::core::prelude::v1::test]

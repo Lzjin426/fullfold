@@ -82,7 +82,7 @@ impl Fixture {
             .patch(
                 &article_id,
                 &Patch {
-                    highlights: Some(vec![Highlight {
+                    highlights: Some(vec![Highlight { prefix: String::new(), style: Default::default(), suffix: String::new(), 
                         id: "hl_test_1".to_string(),
                         start: 0,
                         end: 12,
