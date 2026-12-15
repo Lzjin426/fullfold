@@ -96,14 +96,19 @@ impl AppView {
             return;
         }
 
-        // 0. 设置弹窗（含 ⌘, 切换关闭）；语言下拉展开或快捷键搜索非空时 Esc 逐层收起。
+        // 0. 设置弹窗（含快捷键动作切换关闭）；录制态由根捕获层处理，这里兜底。
         if self.window_controls.settings_tab.is_some() {
+            if self.window_controls.shortcut_recording.is_some()
+                || self.window_controls.shortcut_conflict.is_some()
+            {
+                return;
+            }
             if key == "escape" {
                 let ime_consumed = self.window_controls.settings_ime_esc_consumed.replace(false);
                 if !ev.is_held {
                     self.handle_settings_escape(ime_consumed, window, cx);
                 }
-            } else if key == "," && cmd {
+            } else if self.shortcut_matches("settings.open", key, mods) {
                 self.close_settings(window, cx);
                 cx.notify();
             }
@@ -139,7 +144,7 @@ impl AppView {
             return;
         }
 
-        if key == "," && cmd {
+        if self.shortcut_matches("settings.open", key, mods) {
             self.open_settings(ui::settings_modal::SettingsTab::General, cx);
             return;
         }
@@ -294,13 +299,13 @@ impl AppView {
                 self.close_reader_find(window, cx);
                 return;
             }
-            if key == "f" && cmd && !mods.shift {
+            if self.shortcut_matches("search.find", key, mods) {
                 self.refocus_reader_find(window, cx);
                 return;
             }
-            // ⌘⇧F 是专注阅读，不是文本输入：查找条开着（含输入框聚焦）也照常生效，
+            // 专注阅读快捷键不是文本输入：查找条开着（含输入框聚焦）也照常生效，
             // 绝不被下面「输入框让键」的逻辑吞掉。
-            if key == "f" && cmd && mods.shift {
+            if self.shortcut_matches("reader.focus", key, mods) {
                 self.toggle_clip_focus(cx);
                 return;
             }
@@ -332,74 +337,6 @@ impl AppView {
                     clip.toc_dismissed = true;
                     cx.notify();
                     return;
-                }
-            }
-        }
-
-        // 5.4 剪藏阅读区：Shift+E 打开「更多」（含分享 / 导出；E 已统一给「归档 / 取消归档」）。
-        if mods.shift && !cmd && !mods.alt && key == "e" && self.space == AppSpace::Clips {
-            if self.clip_reader.is_some() {
-                if self.navigation.popup == Some(PopupKind::ReaderMore) {
-                    self.close_popup();
-                } else {
-                    self.open_popup(PopupKind::ReaderMore, false);
-                }
-                cx.notify();
-                return;
-            }
-        }
-
-        // 5.5 剪藏阅读区：划词标注撤销/重做 + 顶栏动作快捷键。
-        // 搜索框、批注输入框、检查器编辑态已在上方提前 return，绝不抢文本输入框的撤销。
-        if cmd && self.space == AppSpace::Clips && self.clip_reader.is_some() {
-            if key == "o" || key == "O" {
-                self.open_current_clip_source_url();
-                cx.notify();
-                return;
-            }
-            if key == "z" {
-                if mods.shift {
-                    self.redo_highlight_change(cx);
-                } else if !self.undo_last_action(cx) {
-                    // 没有可撤销的删除/归档时才回落划词标注撤销，不再误撤高亮。
-                    self.undo_highlight_change(cx);
-                }
-                cx.notify();
-                return;
-            }
-            if key == "y" {
-                self.redo_highlight_change(cx);
-                cx.notify();
-                return;
-            }
-            if mods.shift {
-                match key {
-                    "f" => {
-                        self.toggle_clip_focus(cx);
-                        return;
-                    }
-                    "h" => {
-                        if let Some(c) = &mut self.clip_reader {
-                            c.annotations_open = !c.annotations_open;
-                        }
-                        self.close_popup();
-                        cx.notify();
-                        return;
-                    }
-                    "e" => {
-                        if self.navigation.popup == Some(PopupKind::ReaderMore) {
-                            self.close_popup();
-                        } else {
-                            self.open_popup(PopupKind::ReaderMore, false);
-                        }
-                        cx.notify();
-                        return;
-                    }
-                    "a" => {
-                        self.toggle_clip_archive(cx);
-                        return;
-                    }
-                    _ => {}
                 }
             }
         }
@@ -441,6 +378,14 @@ impl AppView {
                     return;
                 }
                 _ => {}
+            }
+        }
+
+        // 5.66 声明式快捷键统一分发：展示表 = 真实绑定表，自定义改键实时生效。
+        if let Some(spec) = self.matched_shortcut(key, mods) {
+            if self.dispatch_shortcut_command(spec.id, window, cx) {
+                cx.notify();
+                return;
             }
         }
 
@@ -548,133 +493,6 @@ impl AppView {
             }
             "left" | "right" | "up" | "down" => {
                 self.navigate_arrow(key, mods.shift, cx);
-            }
-            "a" if cmd => {
-                if !self.quiet_gallery_active() {
-                    self.collection.selection = self.collection.items.iter().map(|i| i.id.clone()).collect();
-                    self.collection.anchor_ix = if self.collection.items.is_empty() { None } else { Some(0) };
-                    self.load_selection();
-                }
-            }
-            "=" | "+" if cmd && self.space == AppSpace::Clips => {
-                let next = (self.settings.reader_font_size + 1).min(22);
-                self.settings.reader_font_size = next;
-                self.save_preferences();
-                self.show_notice(crate::i18n::tf("正文字号 {next} px", &[("next", format!("{}", next))]));
-            }
-            "-" if cmd && self.space == AppSpace::Clips => {
-                let next = self.settings.reader_font_size.saturating_sub(1).max(13);
-                self.settings.reader_font_size = next;
-                self.save_preferences();
-                self.show_notice(crate::i18n::tf("正文字号 {next} px", &[("next", format!("{}", next))]));
-            }
-            "0" if cmd && self.space == AppSpace::Clips => {
-                self.settings.reader_font_size = 15;
-                self.save_preferences();
-                self.show_notice(crate::i18n::t("正文字号已重置为 15 px").into());
-            }
-            "c" if cmd => {
-                if self.space == AppSpace::Clips && self.clip_reader.is_some() {
-                    self.clip_reader_copy(cx);
-                } else if !self.collection.selection.is_empty() {
-                    self.bg.send(Job::CopyItems(self.collection.selection.clone()));
-                }
-            }
-            "1" if cmd => self.set_space(AppSpace::Clips, window, cx),
-            "2" if cmd => self.set_space(AppSpace::Gallery, window, cx),
-            "o" | "O" if !cmd && !mods.alt => {
-                self.open_current_clip_source_url();
-            }
-            "v" if cmd => {
-                // 剪贴板只有文本且含「视频类」链接时走粘贴秒存；其余保持原图片导入逻辑。
-                if !self.paste_video_link(cx) {
-                    let target_folder = self.current_folder_id();
-                    self.import_from_clipboard(target_folder, cx);
-                }
-            }
-            "f" if cmd => {
-                if self.reader_find_available() {
-                    // 纯净阅读中的文章：⌘/Ctrl+F 打开页内查找条。
-                    self.open_reader_find(window, cx);
-                } else if self.navigation.search_open {
-                    self.dismiss_search_bar(window, cx);
-                } else {
-                    self.navigation.search_open = true;
-                    let fh = self.navigation.search.read(cx).focus_handle(cx);
-                    fh.focus(window, cx);
-                }
-            }
-            "k" if cmd && !mods.alt && !mods.shift => {
-                if !self.any_input_composing(cx) {
-                    self.open_search_panel(window, cx);
-                }
-            }
-            "e" if !cmd && !mods.alt && !mods.shift => {
-                self.archive_toggle_selection(cx);
-            }
-            "t" if !cmd && !mods.alt && !mods.shift => {
-                self.open_picker_for_selection(true, cx);
-            }
-            "m" if !cmd && !mods.alt && !mods.shift => {
-                self.open_picker_for_selection(false, cx);
-            }
-            "j" if !cmd && !mods.alt && !mods.shift => {
-                self.navigate_arrow("down", false, cx);
-            }
-            "k" if !cmd && !mods.alt && !mods.shift => {
-                self.navigate_arrow("up", false, cx);
-            }
-            // 只认 Shift+/ 产出的 "?"：裸 "/" 不弹速查卡（避免与搜索习惯冲突）。
-            "?" if !cmd && !mods.alt => {
-                self.open_shortcuts(window, cx);
-            }
-            "u" | "U" => {
-                if !cmd && self.navigation.nav == NavSel::Archived && !self.collection.selection.is_empty() {
-                    let ids = self.collection.selection.clone();
-                    let n = ids.len();
-                    self.set_status_for(ids, ItemStatus::Filed, crate::i18n::tf("已取消归档 {n} 项", &[("n", format!("{}", n))]), cx);
-                }
-            }
-            "\\" if cmd => {
-                let next = !self.chrome.sidebar_collapsed;
-                self.set_sidebar_collapsed(next);
-            }
-            "i" if cmd => {
-                self.toggle_inspector();
-            }
-            "[" if cmd => self.hist_back(window, cx),
-            "]" if cmd => self.hist_forward(window, cx),
-            "=" | "+" if cmd => self.adjust_tile_scale(28.0),
-            "-" if cmd => self.adjust_tile_scale(-28.0),
-            "0" if cmd => self.adjust_tile_scale(0.0),
-            "z" if cmd && !mods.shift => {
-                // 图库 / 剪藏列表里的删除与归档都支持 Cmd/Ctrl+Z 多步撤回。
-                if self.undo_last_action(cx) {
-                    cx.stop_propagation();
-                }
-            }
-            "delete" | "backspace" => {
-                if !self.quiet_gallery_active() && !self.collection.selection.is_empty() {
-                    let ids = self.collection.selection.clone();
-                    if self.navigation.nav == NavSel::Trash {
-                        self.open_confirm_purge_dialog(ids, cx);
-                    } else {
-                        self.request_trash(ids, cx);
-                    }
-                }
-            }
-            "pagedown" | "pageup" | "home" | "end" => {
-                let viewport = self.collection.list_handle.bounds().size.height.as_f32();
-                let content = self.collection.list_handle.content_size().height.as_f32();
-                let current = -self.collection.list_handle.offset().y.as_f32();
-                let target = match key {
-                    "pagedown" => current + viewport * 0.9,
-                    "pageup" => current - viewport * 0.9,
-                    "home" => 0.0,
-                    _ => (content - viewport).max(0.0),
-                }
-                .clamp(0.0, (content - viewport).max(0.0));
-                self.collection.list_handle.set_offset(point(px(0.), px(-target)));
             }
             _ => {}
         }

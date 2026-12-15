@@ -12,8 +12,11 @@ use gpui_kit::*;
 
 use crate::AppView;
 use crate::bg::Job;
-use crate::palette::{RADIUS_CARD, RADIUS_CONTROL, RADIUS_DIALOG, alpha_mul};
+use crate::palette::{alpha_mul, mix, RADIUS_CARD, RADIUS_CONTROL, RADIUS_DIALOG};
 use crate::ui::metrics;
+use crate::ui::settings_modal::{
+    button_shell, group_surface, SettingsButtonKind, SettingsStyle,
+};
 use crate::ui::quiet_gallery_view::quiet_repo_id;
 use crate::ui::widgets::*;
 
@@ -105,6 +108,7 @@ impl AppView {
     ) -> Option<Div> {
         let picker = self.quiet.obsidian_picker.as_ref()?;
         let p = self.palette;
+        let s = SettingsStyle::for_palette(p.is_dark);
         let loading = picker.loading;
         let vaults = picker.vaults.clone();
         let close_hover = self.hover_value("obp:close");
@@ -114,7 +118,7 @@ impl AppView {
             .flex_1()
             .min_h(px(0.))
             .overflow_y_scrollbar()
-            .px(px(20.))
+            .px(px(18.))
             .py(px(14.))
             .gap(px(8.));
 
@@ -125,11 +129,11 @@ impl AppView {
                     .items_center()
                     .justify_center()
                     .gap(px(8.))
-                    .child(icon_el(IconName::LoaderCircle, 16., p.text_tertiary))
+                    .child(icon_el(IconName::LoaderCircle, 16., s.text3))
                     .child(
                         div()
                             .text_size(px(metrics::TEXT_CAPTION))
-                            .text_color(p.text_secondary)
+                            .text_color(s.text2)
                             .child(crate::i18n::t("正在读取本机 Obsidian 库…")),
                     ),
             );
@@ -140,12 +144,12 @@ impl AppView {
                     .items_center()
                     .justify_center()
                     .gap(px(8.))
-                    .child(obsidian_icon(26., p.text_tertiary))
+                    .child(obsidian_icon(26., s.text3))
                     .child(
                         div()
                             .text_size(px(metrics::TEXT_BODY))
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(p.text)
+                            .text_color(s.text_strong)
                             .child(crate::i18n::t("没有发现本机 Obsidian 库")),
                     )
                     .child(
@@ -154,11 +158,12 @@ impl AppView {
                             .text_center()
                             .text_size(px(metrics::TEXT_CAPTION))
                             .line_height(relative(metrics::LH_BODY))
-                            .text_color(p.text_tertiary)
+                            .text_color(s.text3)
                             .child(crate::i18n::t("请先在 Obsidian 中打开一个库，或直接手动选择库文件夹。")),
                     ),
             );
         } else {
+            let mut list = v_flex().w_full().gap(px(2.));
             for (ix, vault) in vaults.iter().enumerate() {
                 let name = vault.name.clone();
                 let root = vault.root.display().to_string();
@@ -183,16 +188,16 @@ impl AppView {
                     .h(px(ROW_H))
                     .px(px(10.))
                     .gap(px(10.))
-                    .rounded(px(RADIUS_CARD))
-                    .bg(alpha_mul(p.hover, hover))
+                    .rounded(px(8.))
+                    .bg(alpha_mul(s.hover, hover))
                     .items_center()
                     .child(
                         div()
                             .flex_shrink_0()
                             .w(px(30.))
                             .h(px(30.))
-                            .rounded(px(7.))
-                            .bg(p.subtle)
+                            .rounded(px(8.))
+                            .bg(s.group_bg)
                             .flex()
                             .items_center()
                             .justify_center()
@@ -218,14 +223,14 @@ impl AppView {
                                         div()
                                             .text_size(px(13.))
                                             .font_weight(FontWeight::MEDIUM)
-                                            .text_color(p.text)
+                                            .text_color(s.text_strong)
                                             .child(name.clone()),
                                     )
                             )
                             .child(
                                 div()
                                     .text_size(px(11.))
-                                    .text_color(p.text_tertiary)
+                                    .text_color(s.text3)
                                     .overflow_hidden()
                                     .whitespace_nowrap()
                                     .text_ellipsis()
@@ -234,7 +239,7 @@ impl AppView {
                             .child(
                                 div()
                                     .text_size(px(10.5))
-                                    .text_color(p.text_tertiary)
+                                    .text_color(s.text3)
                                     .overflow_hidden()
                                     .whitespace_nowrap()
                                     .text_ellipsis()
@@ -244,8 +249,14 @@ impl AppView {
                     .children(imported.then(|| {
                         div()
                             .flex_shrink_0()
-                            .text_size(px(metrics::TEXT_BADGE))
-                            .text_color(p.accent)
+                            .h(px(17.))
+                            .px(px(6.))
+                            .rounded(px(5.))
+                            .flex()
+                            .items_center()
+                            .bg(s.group_bg)
+                            .text_size(px(10.))
+                            .text_color(s.text2)
                             .child(crate::i18n::t("已在侧栏"))
                     }));
                 row = row
@@ -266,88 +277,77 @@ impl AppView {
                         self.devtools_hub.rects.obsidian_picker_first.clone(),
                     ));
                 }
-                body = body.child(row);
+                list = list.child(row);
             }
+            body = body.child(group_surface(&s).p(px(4.)).child(list));
         }
 
         let manual_hover = self.hover_value("obp:manual");
         let cancel_hover = self.hover_value("obp:cancel");
         let footer = h_flex()
             .flex_shrink_0()
-            .h(px(56.))
-            .px(px(20.))
-            .gap(px(10.))
+            .px(px(18.))
+            .pt(px(12.))
+            .pb(px(14.))
+            .gap(px(8.))
             .items_center()
             .border_t_1()
-            .border_color(p.divider)
+            .border_color(s.divider)
             .child(
                 div()
                     .flex_1()
                     .min_w(px(0.))
                     .text_size(px(11.))
-                    .text_color(p.text_tertiary)
+                    .text_color(s.text3)
                     .child(crate::i18n::t("只读访问：仅读取图片，绝不写入、修改或删除库内原文件。")),
             )
             .child(
-                div()
-                    .id("obp:manual")
-                    .h(px(28.))
-                    .px(px(12.))
-                    .rounded(px(RADIUS_CONTROL))
-                    .bg(alpha_mul(p.hover, manual_hover))
-                    .border_1()
-                    .border_color(p.border)
-                    .flex()
-                    .items_center()
-                    .cursor_pointer()
-                    .text_size(px(12.))
-                    .text_color(p.text_secondary)
-                    .child(crate::i18n::t("手动选择文件夹…"))
-                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                        this.set_hover_target("obp:manual", if *h { 1. } else { 0. });
-                        cx.notify();
-                    }))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.pick_obsidian_vault_folder(cx);
-                    })),
+                button_shell(
+                    &s,
+                    "obp:manual",
+                    SettingsButtonKind::Secondary,
+                    manual_hover,
+                    true,
+                )
+                .child(crate::i18n::t("手动选择文件夹…"))
+                .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                    this.set_hover_target("obp:manual", if *h { 1. } else { 0. });
+                    cx.notify();
+                }))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.pick_obsidian_vault_folder(cx);
+                })),
             )
             .child(
-                div()
-                    .id("obp:cancel")
-                    .h(px(28.))
-                    .px(px(14.))
-                    .rounded(px(RADIUS_CONTROL))
-                    .bg(alpha_mul(p.hover, cancel_hover))
-                    .border_1()
-                    .border_color(p.border)
-                    .flex()
-                    .items_center()
-                    .cursor_pointer()
-                    .text_size(px(12.))
-                    .text_color(p.text_secondary)
-                    .child(crate::i18n::t("取消"))
-                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                        this.set_hover_target("obp:cancel", if *h { 1. } else { 0. });
-                        cx.notify();
-                    }))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.close_obsidian_picker();
-                        cx.notify();
-                    })),
+                button_shell(
+                    &s,
+                    "obp:cancel",
+                    SettingsButtonKind::Secondary,
+                    cancel_hover,
+                    true,
+                )
+                .px(px(13.))
+                .child(crate::i18n::t("取消"))
+                .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                    this.set_hover_target("obp:cancel", if *h { 1. } else { 0. });
+                    cx.notify();
+                }))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.close_obsidian_picker();
+                    cx.notify();
+                })),
             );
 
         let shell_w = PICKER_W.min((self.viewport_w - 32.0).max(320.0));
         let shell_h = (self.viewport_h - 140.0).clamp(280.0, 560.0);
         let header = h_flex()
             .flex_shrink_0()
-            .px(px(20.))
-            .pt(px(16.))
-            .pb(px(12.))
+            .px(px(18.))
+            .pt(px(14.))
+            .pb(px(11.))
             .gap(px(12.))
-            .items_start()
+            .items_center()
             .justify_between()
-            .border_b_1()
-            .border_color(p.divider)
             .child(
                 v_flex()
                     .flex_1()
@@ -355,30 +355,34 @@ impl AppView {
                     .gap(px(3.))
                     .child(
                         div()
-                            .text_size(px(15.))
+                            .text_size(px(14.5))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.text)
+                            .text_color(s.text_strong)
                             .child(crate::i18n::t("接入 Obsidian 仓库")),
                     )
                     .child(
                         div()
                             .text_size(px(11.5))
-                            .text_color(p.text_tertiary)
+                            .text_color(s.text2)
                             .child(crate::i18n::t("自动定位库内默认素材/附件目录，只读浏览")),
                     ),
             )
             .child(
                 div()
                     .id("obp:close")
-                    .w(px(26.))
-                    .h(px(26.))
-                    .rounded(px(RADIUS_CONTROL))
-                    .bg(alpha_mul(p.hover, close_hover))
+                    .w(px(28.))
+                    .h(px(28.))
+                    .rounded(px(7.))
+                    .bg(alpha_mul(s.hover, close_hover))
                     .flex()
                     .items_center()
                     .justify_center()
                     .cursor_pointer()
-                    .child(icon_el(IconName::X, 14., p.text_secondary))
+                    .child(icon_el(
+                        IconName::X,
+                        15.,
+                        mix(s.text3, s.text_strong, close_hover),
+                    ))
                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
                         this.set_hover_target("obp:close", if *h { 1. } else { 0. });
                         cx.notify();
@@ -393,12 +397,10 @@ impl AppView {
             .relative()
             .w(px(shell_w))
             .h(px(shell_h))
-            .rounded(px(RADIUS_DIALOG))
+            .rounded(px(14.))
             .overflow_hidden()
-            .bg(p.raised)
-            .border_1()
-            .border_color(p.border)
-            .shadow(popup_shadow(p.is_dark))
+            .bg(s.modal_bg)
+            .shadow(s.dialog_shadow.clone())
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_move(|_, _, cx| cx.stop_propagation())
             .on_scroll(|_, _, cx| cx.stop_propagation())
@@ -419,7 +421,10 @@ impl AppView {
                     }),
                 )
                 .child(crate::ui::shared::modal_shell::backdrop(hsla(
-                    0., 0., 0.04, 0.48,
+                    0.,
+                    0.,
+                    0.,
+                    crate::ui::shared::modal_shell::scrim_alpha(p.is_dark),
                 )))
                 .child(crate::ui::shared::modal_shell::centered().child(shell)),
         )

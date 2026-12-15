@@ -31,6 +31,7 @@ pub mod i18n;
 mod hotkey;
 mod image_cache;
 mod inspector_pref;
+mod keymap;
 mod logging;
 mod macos_reopen;
 mod masonry;

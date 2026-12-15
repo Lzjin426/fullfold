@@ -191,7 +191,10 @@ impl AppView {
                             .text_size(px(11.5))
                             .line_height(relative(1.5))
                             .text_color(warn_text(&s))
-                            .child(crate::i18n::t("全局捕获快捷键暂不可用：Ctrl+Alt+V 被其他应用占用；关闭占用它的应用后重启 Fullfold 即可恢复。")),
+                            .child(crate::i18n::tf(
+                                "全局捕获快捷键暂不可用：{keys} 被其他应用占用；关闭占用它的应用后重启 Fullfold 即可恢复。",
+                                &[("keys", self.global_capture_label())],
+                            )),
                     ),
             );
         }

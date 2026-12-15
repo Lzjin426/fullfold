@@ -121,7 +121,7 @@ impl AppView {
         let p = self.palette;
         let key = "tb:global-search";
         let hover = self.hover_value(key);
-        let combo = crate::ui::shortcuts::current_combo_label("K");
+        let combo = crate::ui::shortcuts::command_combo_label("search.panel");
         let active = self.navigation.search_panel.is_some();
         let bg = if active {
             p.accent_soft
@@ -266,7 +266,7 @@ impl AppView {
             let fwd_on = self.can_go_forward();
             let hist_pill = pill_group(&p)
                 .child(
-                    self.pill_inner_btn_tipped("tb:back", IconName::ChevronLeft, false, back_on, false, crate::i18n::t("后退"), Some(&crate::ui::shortcuts::current_combo_label("[")))
+                    self.pill_inner_btn_tipped("tb:back", IconName::ChevronLeft, false, back_on, false, crate::i18n::t("后退"), Some(&crate::ui::shortcuts::command_combo_label("nav.history_back")))
                         .on_hover(cx.listener(|this, h: &bool, _, cx| {
                             this.set_hover_target("tb:back", if *h { 1. } else { 0. });
                             if *h {
@@ -285,7 +285,7 @@ impl AppView {
                         })),
                 )
                 .child(
-                    self.pill_inner_btn_tipped("tb:forward", IconName::ChevronRight, false, fwd_on, false, crate::i18n::t("前进"), Some(&crate::ui::shortcuts::current_combo_label("]")))
+                    self.pill_inner_btn_tipped("tb:forward", IconName::ChevronRight, false, fwd_on, false, crate::i18n::t("前进"), Some(&crate::ui::shortcuts::command_combo_label("nav.history_forward")))
                         .on_hover(cx.listener(|this, h: &bool, _, cx| {
                             this.set_hover_target("tb:forward", if *h { 1. } else { 0. });
                             if *h {
@@ -566,7 +566,7 @@ impl AppView {
                     true,
                     false,
                     crate::i18n::t("信息栏"),
-                    Some(&crate::ui::shortcuts::current_combo_label("I")),
+                    Some(&crate::ui::shortcuts::command_combo_label("panel.inspector")),
                 )
                 .on_hover(cx.listener(|this, h: &bool, _, cx| {
                     this.set_hover_target("tb:inspector", if *h { 1. } else { 0. });
@@ -619,7 +619,7 @@ impl AppView {
                         self.lib.is_some() && self.interaction.import.is_none(),
                         false,
                         crate::i18n::t("导入"),
-                        Some(&crate::ui::shortcuts::current_combo_label("V")),
+                        Some(&crate::ui::shortcuts::command_combo_label("item.paste")),
                     )
                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
                         this.set_hover_target("tb:import", if *h { 1. } else { 0. });

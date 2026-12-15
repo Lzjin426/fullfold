@@ -1,6 +1,6 @@
 pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("在文章中查找…", "Find in article…"),
-    ("在文章中查找（{k}F）", "Find in article ({k}F)"),
+    ("在文章中查找（{k}）", "Find in article ({k})"),
     ("在文首汇总四色高亮引用与批注（Obsidian callout）", "Four-color callout summary at top"),
     ("在浏览器中打开原网页", "Open source page in browser"),
     ("在浏览器打开原网页", "Open source page in browser"),

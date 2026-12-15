@@ -9,7 +9,10 @@ use gpui_kit::*;
 
 use crate::api::{ItemId, QuietVersion};
 use crate::bg::Job;
-use crate::palette::{alpha_mul, Palette, RADIUS_CARD, RADIUS_CHIP, RADIUS_CONTROL, RADIUS_DIALOG};
+use crate::palette::{alpha_mul, mix, Palette, RADIUS_CARD, RADIUS_CHIP};
+use crate::ui::settings_modal::{
+    button_shell, group_surface, SettingsButtonKind, SettingsStyle,
+};
 use crate::ui::widgets::*;
 use crate::AppView;
 
@@ -89,21 +92,22 @@ pub(crate) fn version_label(number: usize) -> String {
 }
 
 fn version_action_button(
-    p: &Palette,
+    s: &SettingsStyle,
     key: &str,
     label: &str,
     primary: bool,
     hover: f32,
 ) -> Stateful<Div> {
-    text_button(
-        p,
+    button_shell(
+        s,
         key,
         if primary {
-            TextButtonKind::Primary
+            SettingsButtonKind::Primary
         } else {
-            TextButtonKind::Secondary
+            SettingsButtonKind::Secondary
         },
         hover,
+        true,
     )
     .cursor_pointer()
     .child(label.to_string())
@@ -246,6 +250,7 @@ impl AppView {
     ) -> Option<Div> {
         let dlg = self.quiet_integration.quiet_versions.as_ref()?;
         let p = self.palette;
+        let s = SettingsStyle::for_palette(p.is_dark);
         let title = dlg.title.clone();
         let loading = dlg.loading;
         let dlg_id = dlg.id.clone();
@@ -273,14 +278,14 @@ impl AppView {
         };
         let header = h_flex()
             .flex_shrink_0()
-            .px(px(24.))
-            .pt(px(16.))
-            .pb(px(12.))
+            .px(px(18.))
+            .pt(px(14.))
+            .pb(px(11.))
             .gap(px(12.))
-            .items_start()
+            .items_center()
             .justify_between()
             .border_b_1()
-            .border_color(p.divider)
+            .border_color(s.divider)
             .child(
                 v_flex()
                     .flex_1()
@@ -288,15 +293,15 @@ impl AppView {
                     .gap(px(3.))
                     .child(
                         div()
-                            .text_size(px(15.))
+                            .text_size(px(14.5))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.text)
+                            .text_color(s.text_strong)
                             .child(crate::i18n::t("Quiet 版本历史")),
                     )
                     .child(
                         div()
                             .text_size(px(11.5))
-                            .text_color(p.text_tertiary)
+                            .text_color(s.text2)
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .text_ellipsis()
@@ -309,7 +314,7 @@ impl AppView {
                     .items_center()
                     .child({
                         let hover = self.hover_value("qv:sync");
-                        version_action_button(&p, "qv:sync", crate::i18n::t("立即同步"), false, hover)
+                        version_action_button(&s, "qv:sync", crate::i18n::t("立即同步"), false, hover)
                             .h(px(26.))
                             .px(px(10.))
                             .on_hover(cx.listener(|this, h: &bool, _, cx| {
@@ -340,15 +345,19 @@ impl AppView {
                 let hover = self.hover_value("qv:close");
                 div()
                     .id("qv:close")
-                    .w(px(26.))
-                    .h(px(26.))
-                    .rounded(px(RADIUS_CONTROL))
-                    .bg(alpha_mul(p.hover, hover))
+                    .w(px(28.))
+                    .h(px(28.))
+                    .rounded(px(7.))
+                    .bg(alpha_mul(s.hover, hover))
                     .flex()
                     .items_center()
                     .justify_center()
                     .cursor_pointer()
-                    .child(icon_el(IconName::X, 14., p.text_secondary))
+                    .child(icon_el(
+                        IconName::X,
+                        15.,
+                        mix(s.text3, s.text_strong, hover),
+                    ))
                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
                         this.set_hover_target("qv:close", if *h { 1. } else { 0. });
                         cx.notify();
@@ -366,7 +375,7 @@ impl AppView {
             .flex_1()
             .min_h(px(0.))
             .overflow_y_scrollbar()
-            .px(px(24.))
+            .px(px(18.))
             .py(px(14.))
             .gap(px(10.));
 
@@ -377,18 +386,16 @@ impl AppView {
                     .gap(px(8.))
                     .items_start()
                     .p(px(10.))
-                    .rounded(px(RADIUS_CARD))
-                    .bg(alpha_mul(p.danger, 0.10))
-                    .border_1()
-                    .border_color(alpha_mul(p.danger, 0.32))
-                    .child(icon_el(IconName::CircleAlert, 14., p.danger))
+                    .rounded(px(10.))
+                    .bg(alpha_mul(s.danger, 0.08))
+                    .child(icon_el(IconName::CircleAlert, 14., s.danger))
                     .child(
                         div()
                             .flex_1()
                             .min_w(px(0.))
                             .text_size(px(11.5))
                             .line_height(relative(1.5))
-                            .text_color(p.danger)
+                            .text_color(s.danger)
                             .child(err),
                     ),
             );
@@ -404,12 +411,12 @@ impl AppView {
                     .items_center()
                     .h(px(26.))
                     .px(px(8.))
-                    .rounded(px(RADIUS_CHIP))
-                    .bg(alpha_mul(p.hover, back_hover))
+                    .rounded(px(6.))
+                    .bg(alpha_mul(s.hover, back_hover))
                     .cursor_pointer()
                     .text_size(px(12.))
-                    .text_color(p.text_secondary)
-                    .child(icon_el(IconName::ChevronLeft, 13., p.text_secondary))
+                    .text_color(s.text2)
+                    .child(icon_el(IconName::ChevronLeft, 13., s.text2))
                     .child(crate::i18n::t("返回版本列表"))
                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
                         this.set_hover_target("qv:back", if *h { 1. } else { 0. });
@@ -428,13 +435,13 @@ impl AppView {
                         div()
                             .text_size(px(12.5))
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(p.text)
+                            .text_color(s.text_strong)
                             .child(fmt_stamp(synced_at)),
                     )
                     .child(
                         div()
                             .text_size(px(11.))
-                            .text_color(p.text_tertiary)
+                            .text_color(s.text3)
                             .child(version_label(number)),
                     ),
             );
@@ -443,7 +450,7 @@ impl AppView {
             let restore_h = self.hover_value("qv:restore");
             let restore_file = file.clone();
             let mut actions = h_flex().gap(px(8.)).items_center().child(
-                version_action_button(&p, "qv:copy", crate::i18n::t("复制全文"), false, copy_h)
+                version_action_button(&s, "qv:copy", crate::i18n::t("复制全文"), false, copy_h)
                     .h(px(26.))
                     .px(px(10.))
                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
@@ -471,17 +478,17 @@ impl AppView {
                         h_flex()
                             .gap(px(6.))
                             .items_center()
-                            .child(icon_el(IconName::LoaderCircle, 12., p.text_tertiary))
+                            .child(icon_el(IconName::LoaderCircle, 12., s.text3))
                             .child(
                                 div()
                                     .text_size(px(11.5))
-                                    .text_color(p.text_tertiary)
+                                    .text_color(s.text3)
                                     .child(crate::i18n::t("正在恢复 Quiet 正文…")),
                             ),
                     );
                 } else {
                     actions = actions.child(
-                        version_action_button(&p, "qv:restore", crate::i18n::t("用此版本恢复正文"), false, restore_h)
+                        version_action_button(&s, "qv:restore", crate::i18n::t("用此版本恢复正文"), false, restore_h)
                             .h(px(26.))
                             .px(px(10.))
                             .on_hover(cx.listener(|this, h: &bool, _, cx| {
@@ -505,16 +512,14 @@ impl AppView {
                     v_flex()
                         .w_full()
                         .gap(px(8.))
-                        .p(px(10.))
-                        .rounded(px(RADIUS_CARD))
-                        .bg(alpha_mul(p.danger, 0.08))
-                        .border_1()
-                        .border_color(alpha_mul(p.danger, 0.28))
+                        .p(px(12.))
+                        .rounded(px(10.))
+                        .bg(alpha_mul(s.danger, 0.07))
                         .child(
                             div()
                                 .text_size(px(11.5))
                                 .line_height(relative(1.5))
-                                .text_color(p.text_secondary)
+                                .text_color(s.text2)
                                 .child(crate::i18n::t("将把 Quiet 里的正文整体替换为这个版本；Quiet 会保留当前内容的历史记录，可再从「版本历史」找回。")),
                         )
                         .child(
@@ -522,7 +527,7 @@ impl AppView {
                                 .justify_end()
                                 .gap(px(8.))
                                 .child(
-                                    version_action_button(&p, "qv:restore-cancel", crate::i18n::t("取消"), false, cancel_h)
+                                    version_action_button(&s, "qv:restore-cancel", crate::i18n::t("取消"), false, cancel_h)
                                         .h(px(26.))
                                         .px(px(10.))
                                         .on_hover(cx.listener(|this, h: &bool, _, cx| {
@@ -537,7 +542,7 @@ impl AppView {
                                         })),
                                 )
                                 .child(
-                                    version_action_button(&p, "qv:restore-confirm", crate::i18n::t("确认恢复"), true, confirm_h)
+                                    version_action_button(&s, "qv:restore-confirm", crate::i18n::t("确认恢复"), true, confirm_h)
                                         .h(px(26.))
                                         .px(px(10.))
                                         .on_hover(cx.listener(|this, h: &bool, _, cx| {
@@ -566,10 +571,8 @@ impl AppView {
             }
             let view_box = v_flex()
                 .w_full()
-                .rounded(px(RADIUS_CARD))
-                .bg(p.canvas)
-                .border_1()
-                .border_color(p.divider)
+                .rounded(px(10.))
+                .bg(s.group_bg)
                 .p(px(14.))
                 .gap(px(4.));
             let view_box = if view_loading {
@@ -577,11 +580,11 @@ impl AppView {
                     .h(px(180.))
                     .items_center()
                     .justify_center()
-                    .child(icon_el(IconName::LoaderCircle, 15., p.text_tertiary))
+                    .child(icon_el(IconName::LoaderCircle, 15., s.text3))
                     .child(
                         div()
                             .text_size(px(12.))
-                            .text_color(p.text_tertiary)
+                            .text_color(s.text3)
                             .child(crate::i18n::t("正在读取快照…")),
                     )
             } else if let Some(err) = view_error {
@@ -589,7 +592,7 @@ impl AppView {
                     div()
                         .text_size(px(11.5))
                         .line_height(relative(1.5))
-                        .text_color(p.danger)
+                        .text_color(s.danger)
                         .child(err),
                 )
             } else {
@@ -613,11 +616,11 @@ impl AppView {
                     .items_center()
                     .justify_center()
                     .gap(px(8.))
-                    .child(icon_el(IconName::LoaderCircle, 15., p.text_tertiary))
+                    .child(icon_el(IconName::LoaderCircle, 15., s.text3))
                     .child(
                         div()
                             .text_size(px(12.))
-                            .text_color(p.text_tertiary)
+                            .text_color(s.text3)
                             .child(crate::i18n::t("正在读取版本列表…")),
                     ),
             );
@@ -625,23 +628,19 @@ impl AppView {
             body = body.child(
                 v_flex()
                     .w_full().h(px(160.)).items_center().justify_center().gap(px(6.))
-                    .child(icon_el(IconName::FileClock, 16., p.text_tertiary))
-                    .child(div().text_size(px(12.)).text_color(p.text_tertiary).child(crate::i18n::t("还没有版本快照")))
+                    .child(icon_el(IconName::FileClock, 16., s.text3))
+                    .child(div().text_size(px(12.)).text_color(s.text3).child(crate::i18n::t("还没有版本快照")))
                     .child(
                         div()
-                            .text_size(px(11.)).text_color(p.text_tertiary)
+                            .text_size(px(11.)).text_color(s.text3)
                             .child(crate::i18n::t("点「立即同步」检查 Quiet 新改动；更新到本文前会自动备份旧正文")),
                     ),
             );
         } else {
-            let mut list = v_flex()
+            let mut list = group_surface(&s)
                 .id("qv:list")
                 .max_h(px(LIST_H))
                 .w_full()
-                .rounded(px(RADIUS_CARD))
-                .bg(p.canvas)
-                .border_1()
-                .border_color(p.divider)
                 .p(px(4.))
                 .gap(px(2.))
                 .overflow_y_scrollbar();
@@ -655,24 +654,24 @@ impl AppView {
                     .flex_shrink_0()
                     .px(px(10.))
                     .gap(px(10.))
-                    .rounded(px(crate::palette::concentric_radius(RADIUS_CARD, 4.)))
-                    .bg(alpha_mul(p.hover, hover))
+                    .rounded(px(7.))
+                    .bg(alpha_mul(s.hover, hover))
                     .items_center()
                     .cursor_pointer()
                     .child(
                         div()
                             .flex_shrink_0().w(px(24.)).h(px(24.))
-                            .rounded(px(RADIUS_CHIP)).bg(p.accent_soft)
+                            .rounded(px(6.)).bg(s.control_bg)
                             .flex().items_center().justify_center()
-                            .child(div().text_size(px(10.5)).font_weight(FontWeight::SEMIBOLD).text_color(p.accent).child(format!("{}", versions.len() - ix))),
+                            .child(div().text_size(px(10.5)).font_weight(FontWeight::SEMIBOLD).text_color(s.text2).child(format!("{}", versions.len() - ix))),
                     )
                     .child(
                         v_flex()
                             .flex_1().min_w(px(0.)).gap(px(1.))
-                            .child(div().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(p.text).child(fmt_stamp(version.synced_at)))
+                            .child(div().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(s.text_strong).child(fmt_stamp(version.synced_at)))
                             .child(
                                 div()
-                                    .text_size(px(11.)).text_color(p.text_tertiary)
+                                    .text_size(px(11.)).text_color(s.text3)
                                     .overflow_hidden().whitespace_nowrap().text_ellipsis()
                                     .child(format!("{} · {}", version_label(versions.len() - ix), crate::video_intake::bytes_label(version.bytes))),
                             ),
@@ -681,10 +680,10 @@ impl AppView {
                         div()
                             .flex_shrink_0().max_w(px(180.))
                             .overflow_hidden().whitespace_nowrap().text_ellipsis()
-                            .text_size(px(11.)).text_color(p.text_tertiary)
+                            .text_size(px(11.)).text_color(s.text3)
                             .child(version.doc.clone()),
                     )
-                    .child(icon_el(IconName::ChevronRight, 12., p.text_tertiary))
+                    .child(icon_el(IconName::ChevronRight, 12., s.text3))
                     .on_hover(cx.listener(move |this, h: &bool, _, cx| {
                         this.set_hover_target(&key, if *h { 1. } else { 0. });
                         cx.notify();
@@ -705,12 +704,10 @@ impl AppView {
             .relative()
             .w(px(shell_w))
             .h(px(shell_h))
-            .rounded(px(RADIUS_DIALOG))
+            .rounded(px(14.))
             .overflow_hidden()
-            .bg(p.raised)
-            .border_1()
-            .border_color(p.border)
-            .shadow(popup_shadow(p.is_dark))
+            .bg(s.modal_bg)
+            .shadow(s.dialog_shadow.clone())
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_move(|_, _, cx| cx.stop_propagation())
             .on_scroll(|_, _, cx| cx.stop_propagation())
@@ -735,7 +732,12 @@ impl AppView {
                         cx.notify();
                     }),
                 )
-                .child(crate::ui::shared::modal_shell::backdrop(hsla(0., 0., 0.04, 0.48)))
+                .child(crate::ui::shared::modal_shell::backdrop(hsla(
+                    0.,
+                    0.,
+                    0.,
+                    crate::ui::shared::modal_shell::scrim_alpha(p.is_dark),
+                )))
                 .child(
                     crate::ui::shared::modal_shell::centered()
                         .child(shell),
@@ -745,51 +747,5 @@ impl AppView {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{fmt_stamp, version_label, QuietVersionsDialog};
-
-    #[test]
-    fn version_label_uses_readable_ordinal() {
-        assert_eq!(version_label(1), "版本 #1");
-        assert_eq!(version_label(12), "版本 #12");
-    }
-
-    #[test]
-    fn fmt_stamp_renders_local_datetime() {
-        let text = fmt_stamp(1_700_000_000_000);
-        assert_eq!(text.len(), "2023-11-15 06:13:20".len(), "{text}");
-        assert!(text.contains('-') && text.contains(':'), "{text}");
-    }
-
-    #[test]
-    fn settle_sync_always_clears_loading() {
-        let dialog = |loading: bool, sync_gen: Option<u64>| QuietVersionsDialog {
-            id: "item".into(),
-            title: "t".into(),
-            loading,
-            error: None,
-            versions: Vec::new(),
-            selected: None,
-            confirm_restore: false,
-            restoring: loading,
-            sync_gen,
-        };
-        // 没有新版本：loading 归零，不报错。
-        let mut dlg = dialog(true, Some(2));
-        // 并发自动扫描（manual=false, gen=1）绝不能提前关掉手动同步转圈！
-        assert!(!dlg.settle_sync_for(1, false, Some("自动扫描错误")));
-        assert!(dlg.loading && dlg.error.is_none() && dlg.sync_gen == Some(2));
-        // 旧代次手动同步也不能关掉新代次。
-        assert!(!dlg.settle_sync_for(1, true, None));
-        assert!(dlg.loading);
-        // 对应代次手动同步回包才收掉 loading。
-        assert!(dlg.settle_sync_for(2, true, None));
-        assert!(!dlg.loading && !dlg.restoring && dlg.sync_gen.is_none());
-        assert!(dlg.error.is_none());
-        // 同步失败：同样结束转圈，并把可读错误放进弹窗。
-        let mut dlg = dialog(true, Some(3));
-        assert!(dlg.settle_sync_for(3, true, Some("Quiet 连接组件不可用")));
-        assert!(!dlg.loading && !dlg.restoring);
-        assert_eq!(dlg.error.as_deref(), Some("Quiet 连接组件不可用"));
-    }
-}
+#[path = "../../tests/unit/ui_quiet_versions_modal_tests.rs"]
+mod tests;

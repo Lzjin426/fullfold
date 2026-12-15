@@ -6,6 +6,7 @@ impl AppView {
     pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let bg = Bg::start();
         let settings = settings::load();
+        crate::keymap::sync_global_overrides(&settings.shortcut_overrides);
         // 首帧前锁定界面语言：devtools 的 `lang=` 仅调试覆盖，其余按用户持久化偏好解析。
         let lang_pref = {
             #[cfg(feature = "devtools")]
@@ -333,6 +334,8 @@ impl AppView {
             shortcut_query: String::new(),
             shortcut_search,
             settings_ime_esc_consumed: std::rc::Rc::new(std::cell::Cell::new(false)),
+            shortcut_recording: None,
+            shortcut_conflict: None,
             bounds_saved: saved_window_bounds(window),
             bounds_pending: None,
             bounds_debounce_active: false,
@@ -625,25 +628,39 @@ impl AppView {
         })
         .detach();
 
-        // 全局捕获热键：独立线程注册 Ctrl+Alt+V，命中后在 UI 线程读剪贴板走导入管线。
+        // 全局捕获热键：独立线程按当前 `global.capture` 和弦注册，命中后在 UI 线程读剪贴板走导入管线。
         // E2E 可用 FULLFOLD_NO_HOTKEY=1 停用注册：并行实例并存时避免「被占用」提示干扰截图。
         let (hot_tx, hot_rx) = async_channel::unbounded::<hotkey::HotkeyEvent>();
-        if std::env::var("FULLFOLD_NO_HOTKEY").as_deref() != Ok("1")
-            && app.settings.global_capture_hotkey
-        {
-            hotkey::spawn(hot_tx);
-        }
+        let hotkey_chord = crate::keymap::effective_chord_with(
+            "global.capture",
+            &app.settings.shortcut_overrides,
+        )
+        .map(|c| c.to_wire())
+        .unwrap_or_else(|| "mod+alt+v".to_string());
+        let hotkey_label = crate::keymap::effective_chord_with(
+            "global.capture",
+            &app.settings.shortcut_overrides,
+        )
+        .map(|c| c.label(crate::platform::caps()))
+        .unwrap_or_else(|| "Ctrl+Alt+V".to_string());
+        let hotkey_enabled = std::env::var("FULLFOLD_NO_HOTKEY").as_deref() != Ok("1")
+            && app.settings.global_capture_hotkey;
+        hotkey::configure(hot_tx, hotkey_enabled, &hotkey_chord);
         cx.spawn(async move |this, cx| {
             while let Ok(ev) = hot_rx.recv().await {
                 match ev {
                     hotkey::HotkeyEvent::Registered(ok) => {
+                        let label = hotkey_label.clone();
                         let _ = this.update(cx, |this, cx| {
                             this.interaction.capture_hotkey_ok = ok;
                             if !ok {
                                 this.notify_important(
                                     "hotkey-occupied",
                                     crate::i18n::t("全局捕获快捷键被占用"),
-                                    crate::i18n::t("Ctrl+Alt+V 已被其他应用占用，捕获快捷键暂不可用。"),
+                                    crate::i18n::tf(
+                                        "{keys} 已被其他应用占用，捕获快捷键暂不可用。",
+                                        &[("keys", label)],
+                                    ),
                                     true,
                                     None,
                                 );

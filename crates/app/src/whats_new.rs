@@ -96,7 +96,7 @@ pub const RELEASES: &[Release] = &[
             },
             Highlight {
                 title: "纯净阅读页内查找",
-                detail: "顶栏新增查找入口（Cmd/Ctrl+F），支持中文输入法与双色高亮跳转，长文定位更顺手。",
+                detail: "顶栏新增查找入口，支持中文输入法与双色高亮跳转，长文定位更顺手。",
             },
             Highlight {
                 title: "触控板捏合缩放看图",
@@ -204,7 +204,7 @@ pub const RELEASES: &[Release] = &[
             },
             Highlight {
                 title: "统一快捷键",
-                detail: "E 归档、Shift+E 导出，按 ? 随时呼出快捷键速查卡。",
+                detail: "支持归档、导出与快捷键速查卡，键帽随平台自动适配。",
             },
             Highlight {
                 title: "X 帖子与长文章",

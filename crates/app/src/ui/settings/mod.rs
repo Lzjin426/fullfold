@@ -178,7 +178,10 @@ mod storage;
 mod style;
 mod video;
 
-pub(crate) use rows::{CONTROL_H, CONTROL_RADIUS};
+pub(crate) use rows::{
+    button_shell, ghost_button, group_surface, input_shell, ink_switch, muted_note, row_info,
+    small_button, SettingsButtonKind, CONTROL_H, CONTROL_RADIUS,
+};
 pub(crate) use style::SettingsStyle;
 
 #[cfg(test)]

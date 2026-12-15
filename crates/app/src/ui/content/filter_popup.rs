@@ -4,7 +4,7 @@
 //! 凹槽分段排序、整理状态轻开关、类型 / 标签零描边小按钮、格式 4 × 2 栅格。
 
 use super::*;
-use crate::palette::{Palette, RADIUS_CHIP, RADIUS_CONTROL, RADIUS_TROUGH};
+use crate::palette::{alpha_mul, mix, Palette, RADIUS_CHIP, RADIUS_CONTROL, RADIUS_TROUGH};
 use crate::ui::widgets::{seg_label_tint, seg_slide_thumb, seg_trough_shell};
 use gpui_kit::component::scroll::ScrollableElement;
 
@@ -95,9 +95,9 @@ pub(crate) fn sort_axis_phase(sort: Sort, is_gallery: bool) -> f32 {
 
 pub(crate) fn section_label(label: impl Into<String>, p: &Palette) -> Div {
     div()
-        .text_size(px(menu_metrics::SECTION_FONT))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(p.text_tertiary)
+        .text_size(px(11.5))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(p.text_secondary)
         .child(label.into())
 }
 
@@ -142,20 +142,20 @@ fn ghost_toggle(
         .flex_shrink_0()
         .cursor_pointer()
         .bg(if selected {
-            p.accent_soft
+            p.active
         } else {
-            mix(p.subtle, p.hover, hover)
+            alpha_mul(p.hover, hover)
         })
         .text_size(px(metrics::TEXT_CAPTION))
         .font_weight(FontWeight::MEDIUM)
         .text_color(if selected {
-            p.accent
+            p.text
         } else {
             mix(p.text_secondary, p.text, hover)
         })
         .child(label.to_string())
         .when(selected, |d| {
-            d.child(icon_el(IconName::Check, metrics::ICON_INLINE, p.accent))
+            d.child(icon_el(IconName::Check, metrics::ICON_INLINE, p.text_secondary))
         })
         .on_hover(cx.listener(move |this, h: &bool, _, cx| {
             this.set_hover_target(&key_s, if *h { 1. } else { 0. });
@@ -180,18 +180,18 @@ fn soft_chip(key: &str, label: &str, selected: bool, hover: f32, p: &Palette) ->
         .items_center()
         .cursor_pointer()
         .bg(if selected {
-            p.accent_soft
+            p.active
         } else {
             alpha_mul(p.hover, hover)
         })
         .text_size(px(11.5))
         .font_weight(if selected {
-            FontWeight::MEDIUM
+            FontWeight::SEMIBOLD
         } else {
             FontWeight::NORMAL
         })
         .text_color(if selected {
-            p.accent
+            p.text
         } else {
             mix(p.text_secondary, p.text, hover)
         })
@@ -244,10 +244,10 @@ impl AppView {
                     .flex()
                     .items_center()
                     .cursor_pointer()
-                    .bg(alpha_mul(p.accent_soft, hover))
+                    .bg(alpha_mul(p.hover, 0.55 + 0.45 * hover))
                     .text_size(px(11.))
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(p.accent)
+                    .text_color(mix(p.text_secondary, p.text, hover))
                     .child(crate::i18n::t("清空筛选"))
                     .on_hover(cx.listener(move |this, h: &bool, _, cx| {
                         this.set_hover_target(key, if *h { 1. } else { 0. });
@@ -610,7 +610,7 @@ impl AppView {
                         .rounded(px(RADIUS_CHIP))
                         .cursor_pointer()
                         .bg(if selected {
-                            p.accent_soft
+                            p.active
                         } else {
                             alpha_mul(p.hover, hover)
                         })
@@ -621,7 +621,7 @@ impl AppView {
                             FontWeight::MEDIUM
                         })
                         .text_color(if selected {
-                            p.accent
+                            p.text
                         } else {
                             mix(p.text_secondary, p.text, hover)
                         })

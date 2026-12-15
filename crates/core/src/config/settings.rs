@@ -3,6 +3,8 @@
 //! 保持与既有 `settings.json` 100% 字段名、默认值与旧字段迁移兼容
 //! （包括旧版 `quiet_gallery_path` → `quiet_repos` 与正式版 `tuxia` 目录一次性迁移）。
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::typography::{
@@ -174,6 +176,9 @@ pub struct AppSettings {
     pub video_muted: bool,
     /// 视频播放器记忆倍速（百分比整数：75 / 100 / 125 / 150 / 200，默认 100）。
     pub video_playback_rate_x100: u16,
+    /// 用户自定义快捷键覆盖：命令稳定 ID → 平台无关和弦（如 `mod+shift+k`）；缺省为空。
+    #[serde(default)]
+    pub shortcut_overrides: BTreeMap<String, String>,
 }
 
 impl Default for AppSettings {
@@ -223,6 +228,7 @@ impl Default for AppSettings {
             video_volume: 75,
             video_muted: false,
             video_playback_rate_x100: 100,
+            shortcut_overrides: BTreeMap::new(),
         }
     }
 }
@@ -310,6 +316,15 @@ impl AppSettings {
         }
         self.video_volume = self.video_volume.min(100);
         self.video_playback_rate_x100 = normalize_video_playback_rate(self.video_playback_rate_x100);
+        let overrides = std::mem::take(&mut self.shortcut_overrides);
+        self.shortcut_overrides = overrides
+            .into_iter()
+            .filter_map(|(id, chord)| {
+                let id = id.trim().to_string();
+                let chord = chord.trim().to_string();
+                (!id.is_empty() && !chord.is_empty()).then_some((id, chord))
+            })
+            .collect();
     }
 
     /// 当前设置对应的网络代理配置（进程启动与保存设置后注入 `net`）。
@@ -337,6 +352,7 @@ pub fn normalize_video_playback_rate(rate_x100: u16) -> u16 {
 
 #[cfg(not(target_family = "wasm"))]
 mod io_impl {
+    use std::collections::BTreeMap;
     use std::fs;
     use std::io::Write;
     use std::path::Path;
@@ -407,6 +423,7 @@ mod io_impl {
         video_volume: u8,
         video_muted: bool,
         video_playback_rate_x100: u16,
+        shortcut_overrides: BTreeMap<String, String>,
     }
 
     impl Default for RawAppSettings {
@@ -458,6 +475,7 @@ mod io_impl {
                 video_volume: d.video_volume,
                 video_muted: d.video_muted,
                 video_playback_rate_x100: d.video_playback_rate_x100,
+                shortcut_overrides: d.shortcut_overrides,
             }
         }
     }
@@ -568,6 +586,13 @@ mod io_impl {
         if let Some(v) = get_u32("video_playback_rate_x100") {
             s.video_playback_rate_x100 = v.min(u16::MAX as u32) as u16;
         }
+        if let Some(map) = obj.get("shortcut_overrides").and_then(Value::as_object) {
+            for (id, chord) in map {
+                if let Some(chord) = chord.as_str() {
+                    s.shortcut_overrides.insert(id.clone(), chord.to_string());
+                }
+            }
+        }
         s.normalize();
         s
     }
@@ -636,6 +661,7 @@ mod io_impl {
                 video_volume: raw.video_volume,
                 video_muted: raw.video_muted,
                 video_playback_rate_x100: raw.video_playback_rate_x100,
+                shortcut_overrides: raw.shortcut_overrides,
             };
             s.normalize();
             return s;
@@ -921,6 +947,32 @@ mod tests {
             r#"{"quiet_repos":[{"name":"Pics","path":"/tmp/pics","cached_item_count":"many"}]}"#,
         );
         assert_eq!(bad.quiet_repos[0].cached_item_count, None);
+    }
+
+    #[test]
+    fn shortcut_overrides_default_empty_and_round_trip() {
+        let old = parse_settings_json(r#"{"theme":"light"}"#);
+        assert!(old.shortcut_overrides.is_empty());
+
+        let mut custom = AppSettings::default();
+        custom
+            .shortcut_overrides
+            .insert("search.panel".into(), "mod+shift+k".into());
+        let raw = serde_json::to_string(&custom).unwrap();
+        let loaded = parse_settings_json(&raw);
+        assert_eq!(
+            loaded.shortcut_overrides.get("search.panel").map(String::as_str),
+            Some("mod+shift+k")
+        );
+
+        let lenient = parse_settings_json(
+            r#"{"cli_enabled":"bad","shortcut_overrides":{"panel.sidebar":"  mod+b  ","bad":7}}"#,
+        );
+        assert_eq!(
+            lenient.shortcut_overrides.get("panel.sidebar").map(String::as_str),
+            Some("mod+b")
+        );
+        assert!(!lenient.shortcut_overrides.contains_key("bad"));
     }
 
 }

@@ -88,18 +88,44 @@ impl AppView {
         let more_open = self.navigation.popup == Some(crate::PopupKind::ReaderMore);
         let platform = crate::platform::caps();
         let mac = platform.is_macos;
-        let k = platform.mod_key_prefix;
-        let focus_tip = crate::i18n::tf("专注阅读（{k}⇧F）", &[("k", format!("{}", k))]);
-        let find_tip = crate::i18n::tf("在文章中查找（{k}F）", &[("k", format!("{}", k))]);
-        let typo_tip = crate::i18n::tf("排版与字号（{k}= / {k}-）", &[("k", format!("{}", k))]);
-        // `E` 是全软件统一的归档 / 取消归档；`⌘⇧A` 保留为兼容快捷键。
+        let focus_tip = crate::i18n::tf(
+            "专注阅读（{k}）",
+            &[("k", crate::ui::shortcuts::command_combo_label("reader.focus"))],
+        );
+        let find_tip = crate::i18n::tf(
+            "在文章中查找（{k}）",
+            &[("k", crate::ui::shortcuts::command_combo_label("search.find"))],
+        );
+        let typo_tip = crate::i18n::tf(
+            "排版与字号（{k}）",
+            &[(
+                "k",
+                format!(
+                    "{} / {}",
+                    crate::ui::shortcuts::command_combo_label("view.zoom_in"),
+                    crate::ui::shortcuts::command_combo_label("view.zoom_out")
+                ),
+            )],
+        );
         let archive_tip = if is_archived {
-            crate::i18n::t("取消归档（E）").to_string()
+            crate::i18n::tf(
+                "取消归档（{k}）",
+                &[("k", crate::ui::shortcuts::command_combo_label("item.archive"))],
+            )
         } else {
-            crate::i18n::t("归档（E）").to_string()
+            crate::i18n::tf(
+                "归档（{k}）",
+                &[("k", crate::ui::shortcuts::command_combo_label("item.archive"))],
+            )
         };
-        let inspector_tip = crate::i18n::tf("信息面板（{k}I）", &[("k", format!("{}", k))]);
-        let more_tip = crate::i18n::t("更多（⇧E）").to_string();
+        let inspector_tip = crate::i18n::tf(
+            "信息面板（{k}）",
+            &[("k", crate::ui::shortcuts::command_combo_label("panel.inspector"))],
+        );
+        let more_tip = crate::i18n::tf(
+            "更多（{k}）",
+            &[("k", crate::ui::shortcuts::command_combo_label("reader.share"))],
+        );
         // 窗口控制区连续避让：信息栏并排展开后阅读栏不再贴窗右缘，
         // 右簇按钮随之收回，与图库顶栏 window_controls_avoid 同一规则。
         let controls_avoid = if !platform.window_controls_on_right {

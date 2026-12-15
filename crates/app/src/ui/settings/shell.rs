@@ -143,6 +143,10 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         let prev = self.window_controls.settings_tab;
+        if prev != Some(tab) {
+            self.window_controls.shortcut_recording = None;
+            self.window_controls.shortcut_conflict = None;
+        }
         self.open_settings(tab, cx);
         if self.window_controls.settings_tab != Some(tab) {
             return;
@@ -172,6 +176,8 @@ impl AppView {
             &mut self.window_controls.settings_language_open,
             &mut self.window_controls.shortcut_query,
         );
+        self.window_controls.shortcut_recording = None;
+        self.window_controls.shortcut_conflict = None;
         self.window_controls.settings_ime_esc_consumed.set(false);
         self.window_controls
             .shortcut_search
@@ -384,7 +390,7 @@ impl AppView {
                                     .flex_shrink_0()
                                     .text_size(px(11.))
                                     .text_color(s.text3)
-                                    .child(current_combo_label(",")),
+                                    .child(crate::ui::shortcuts::command_combo_label("settings.open")),
                             ),
                     )
                     .child(nav_list),
@@ -523,15 +529,19 @@ impl AppView {
             // 设置内搜索框或代理输入框拿到焦点时，Esc / ⌘, 沿焦点链先到这一层：
             // 吞掉事件避免与根 handle_key 双重触发，并复用同一套关闭逻辑。
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                if this.window_controls.shortcut_recording.is_some()
+                    || this.window_controls.shortcut_conflict.is_some()
+                {
+                    return;
+                }
                 let key = ev.keystroke.key.as_str();
-                let cmd = ev.keystroke.modifiers.control || ev.keystroke.modifiers.platform;
                 if key == "escape" {
                     cx.stop_propagation();
                     let ime_consumed = this.window_controls.settings_ime_esc_consumed.replace(false);
                     if !ev.is_held {
                         this.handle_settings_escape(ime_consumed, window, cx);
                     }
-                } else if key == "," && cmd {
+                } else if this.shortcut_matches("settings.open", key, ev.keystroke.modifiers) {
                     cx.stop_propagation();
                     this.close_settings(window, cx);
                     cx.notify();

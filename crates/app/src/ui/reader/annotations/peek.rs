@@ -262,7 +262,16 @@ impl AppView {
                             div()
                                 .text_size(px(11.))
                                 .text_color(p.text_tertiary)
-                                .child(crate::i18n::t("Enter 保存 · Shift+Enter 换行")),
+                                .child(crate::i18n::tf(
+                                    "{enter} 保存 · {shift_enter} 换行",
+                                    &[
+                                        ("enter", crate::ui::shortcuts::fixed_chord_label("enter")),
+                                        (
+                                            "shift_enter",
+                                            crate::ui::shortcuts::fixed_chord_label("shift+enter"),
+                                        ),
+                                    ],
+                                )),
                         )
                         .child(
                             h_flex()

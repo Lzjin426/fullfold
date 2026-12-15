@@ -8,7 +8,10 @@
 
 use crate::bg::Job;
 use crate::palette::{alpha_mul, mix};
-use crate::ui::widgets::{icon_el, popup_shadow, text_button, text_button_style, TextButtonKind};
+use crate::ui::settings_modal::{
+    button_shell, group_surface, SettingsButtonKind, SettingsStyle,
+};
+use crate::ui::widgets::icon_el;
 use crate::AppView;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::scroll::ScrollableElement;
@@ -19,8 +22,8 @@ use std::path::Path;
 
 /// 卡片宽度（冻结值）：够放下最近库路径，又明显小于常规窗口。
 pub(crate) const WELCOME_CARD_W: f32 = 440.0;
-/// 卡片圆角（冻结值）：沿用浮层体系的大圆角。
-pub(crate) const WELCOME_CARD_RADIUS: f32 = 18.0;
+/// 卡片圆角（冻结值）：与设置/导出等新弹窗统一的 14px 克制圆角。
+pub(crate) const WELCOME_CARD_RADIUS: f32 = 14.0;
 /// 欢迎卡顶部固定锚点上限（逻辑像素）：切换内容时卡片顶部绝不上下跳动。
 const WELCOME_CARD_TOP_ANCHOR: f32 = 56.0;
 /// 默认（及安全兜底）的储存库文件夹名：文稿/Fullfold、桌面/Fullfold…
@@ -149,16 +152,19 @@ impl AppView {
         primary: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let p = self.palette;
+        let s = SettingsStyle::for_palette(self.palette.is_dark);
         let hover = self.hover_value(key);
         let kind = if primary {
-            TextButtonKind::Primary
+            SettingsButtonKind::Primary
         } else {
-            TextButtonKind::Secondary
+            SettingsButtonKind::Secondary
         };
-        let (_, fg, _) = text_button_style(&p, kind, hover);
+        let fg = match kind {
+            SettingsButtonKind::Primary => s.ink_fg,
+            _ => crate::palette::mix(s.text, s.text_strong, hover),
+        };
         let key = key.to_string();
-        text_button(&p, &key, kind, hover)
+        button_shell(&s, &key, kind, hover, true)
             .w_full()
             .h(px(32.))
             .gap(px(8.))
@@ -180,21 +186,16 @@ impl AppView {
         icon: IconName,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let p = self.palette;
+        let s = SettingsStyle::for_palette(self.palette.is_dark);
         let hover = self.hover_value(key);
         let key = key.to_string();
-        h_flex()
-            .id(key.clone())
-            .h(px(32.))
-            .px(px(12.))
+        let fg = crate::palette::mix(s.text2, s.text_strong, hover);
+        button_shell(&s, &key, SettingsButtonKind::Ghost, hover, true)
+            .h(px(30.))
+            .px(px(10.))
             .gap(px(7.))
-            .items_center()
-            .rounded(px(8.))
-            .cursor_pointer()
             .text_size(px(12.))
-            .text_color(p.text_secondary)
-            .bg(alpha_mul(p.subtle, hover))
-            .child(icon_el(icon, 14., p.text_secondary))
+            .child(icon_el(icon, 14., fg))
             .child(label.to_string())
             .on_hover(cx.listener(move |this, h: &bool, _, cx| {
                 this.set_hover_target(&key, if *h { 1. } else { 0. });
@@ -204,22 +205,15 @@ impl AppView {
 
     /// 切换模式卡片头部的「返回」：关闭引导层回到主界面（首次建库不出现）。
     fn onboarding_back_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        let p = self.palette;
+        let s = SettingsStyle::for_palette(self.palette.is_dark);
         let hover = self.hover_value("onb:back");
-        h_flex()
-            .id("onb:back")
+        let fg = crate::palette::mix(s.text2, s.text_strong, hover);
+        button_shell(&s, "onb:back", SettingsButtonKind::Secondary, hover, true)
             .h(px(26.))
             .px(px(9.))
             .gap(px(5.))
-            .items_center()
-            .rounded(px(7.))
-            .bg(mix(p.canvas, p.hover, hover))
-            .border_1()
-            .border_color(p.border)
-            .cursor_pointer()
             .text_size(px(11.5))
-            .text_color(p.text_secondary)
-            .child(icon_el(IconName::ArrowLeft, 12., p.text_secondary))
+            .child(icon_el(IconName::ArrowLeft, 12., fg))
             .child(crate::i18n::t("返回"))
             .on_hover(cx.listener(|this, h: &bool, _, cx| {
                 this.set_hover_target("onb:back", if *h { 1. } else { 0. });
@@ -234,6 +228,7 @@ impl AppView {
     /// 卡片内的建库操作区。
     fn render_onboarding_actions(&mut self, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
+        let s = SettingsStyle::for_palette(p.is_dark);
         let (busy, error) = match self.welcome.as_ref() {
             Some(w) => (w.busy, w.error.clone()),
             None => (false, None),
@@ -253,8 +248,8 @@ impl AppView {
                     .gap(px(8.))
                     .items_center()
                     .text_size(px(13.))
-                    .text_color(p.text_secondary)
-                    .child(icon_el(IconName::LoaderCircle, 15., p.text_secondary))
+                    .text_color(s.text2)
+                    .child(icon_el(IconName::LoaderCircle, 15., s.text2))
                     .child(crate::i18n::t("正在打开储存库…（大库首次建索引需要几秒）")),
             );
         } else {
@@ -285,7 +280,7 @@ impl AppView {
                             div()
                                 .w_full()
                                 .text_size(px(10.5))
-                                .text_color(p.text_tertiary)
+                                .text_color(s.text3)
                                 .text_center()
                                 .child(crate::i18n::tf("将建在：{default_path}", &[("default_path", format!("{}", default_path))])),
                         ),
@@ -343,7 +338,7 @@ impl AppView {
                 div()
                     .w_full()
                     .text_size(px(12.))
-                    .text_color(p.danger)
+                    .text_color(s.danger)
                     .child(err),
             );
         }
@@ -353,7 +348,7 @@ impl AppView {
                 .id("onb:recent-list")
                 .w_full()
                 .gap(px(2.))
-                .max_h(px(132.))
+                .max_h(px(124.))
                 .overflow_y_scrollbar();
             for (i, r) in recent.iter().enumerate() {
                 let key = format!("onb:recent:{i}");
@@ -370,13 +365,13 @@ impl AppView {
                     .id(key.clone())
                     .w_full()
                     .h(px(38.))
-                    .px(px(9.))
+                    .px(px(10.))
                     .gap(px(9.))
                     .items_center()
                     .rounded(px(8.))
-                    .bg(alpha_mul(p.hover, hover))
+                    .bg(alpha_mul(s.hover, hover))
                     .cursor_pointer()
-                    .child(icon_el(IconName::Folder, 14., p.text_tertiary))
+                    .child(icon_el(IconName::Folder, 14., s.text3))
                     .child(
                         v_flex()
                             .flex_1()
@@ -385,14 +380,15 @@ impl AppView {
                             .child(
                                 div()
                                     .text_size(px(12.5))
-                                    .text_color(p.text)
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(s.text_strong)
                                     .text_ellipsis()
                                     .child(name),
                             )
                             .child(
                                 div()
                                     .text_size(px(10.5))
-                                    .text_color(p.text_tertiary)
+                                    .text_color(s.text3)
                                     .text_ellipsis()
                                     .child(path.clone()),
                             ),
@@ -405,10 +401,10 @@ impl AppView {
                             .rounded(px(8.))
                             .flex()
                             .items_center()
-                            .bg(p.accent_soft)
+                            .bg(s.group_bg)
                             .text_size(px(9.5))
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(p.accent)
+                            .text_color(s.text2)
                             .child(crate::i18n::t("当前")),
                     );
                 }
@@ -430,10 +426,10 @@ impl AppView {
                         div()
                             .text_size(px(11.))
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(p.text_tertiary)
+                            .text_color(s.text3)
                             .child(crate::i18n::t("最近打开过的储存库")),
                     )
-                    .child(list),
+                    .child(group_surface(&s).p(px(4.)).child(list)),
             );
         }
 
@@ -442,7 +438,7 @@ impl AppView {
                 .w_full()
                 .pt(px(2.))
                 .text_size(px(11.5))
-                .text_color(p.text_tertiary)
+                .text_color(s.text3)
                 .child(crate::i18n::t("随时可在主界面左下角切换或新建多个储存库 · 随时可导出或整体带走")),
         );
 
@@ -458,10 +454,10 @@ impl AppView {
                         .rounded(px(11.))
                         .flex()
                         .items_center()
-                        .bg(p.accent_soft)
+                        .bg(s.group_bg)
                         .text_size(px(11.))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(p.accent)
+                        .text_color(s.text2)
                         .child(onboarding_heading(can_cancel).0),
                 )
                 .when(can_cancel, |row| row.child(self.onboarding_back_button(cx))),
@@ -476,12 +472,12 @@ impl AppView {
                         .gap(px(6.))
                         .items_center()
                         .rounded(px(11.))
-                        .bg(p.subtle)
-                        .child(icon_el(IconName::Folder, 12., p.text_secondary))
+                        .bg(s.group_bg)
+                        .child(icon_el(IconName::Folder, 12., s.text2))
                         .child(
                             div()
                                 .text_size(px(11.))
-                                .text_color(p.text_secondary)
+                                .text_color(s.text2)
                                 .child(crate::i18n::tf("当前 · {name}", &[("name", format!("{}", name))])),
                         ),
                 );
@@ -494,14 +490,14 @@ impl AppView {
                     .text_size(px(20.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .line_height(relative(1.3))
-                    .text_color(p.text)
+                    .text_color(s.text_strong)
                     .child(onboarding_heading(can_cancel).1),
             )
             .child(
                 div()
                     .text_size(px(12.5))
                     .line_height(relative(1.6))
-                    .text_color(p.text_secondary)
+                    .text_color(s.text2)
                     .child(if can_cancel {
                         crate::i18n::t("选择另一个文件夹作为储存库，或新建一个；当前储存库会原样保留在你的磁盘上。")
                     } else {
@@ -515,6 +511,7 @@ impl AppView {
     /// 建库引导：背景空壳 + 压暗蒙层 + 居中悬浮卡片（首次建库与切换库共用）。
     pub(crate) fn render_first_run_onboarding(&mut self, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
+        let s = SettingsStyle::for_palette(p.is_dark);
         let vp_w = self.viewport_w;
         let vp_h = self.viewport_h;
         let prog = self
@@ -537,10 +534,8 @@ impl AppView {
             .max_h(px(card_max_h))
             .p(px(24.))
             .rounded(px(WELCOME_CARD_RADIUS))
-            .bg(p.raised)
-            .border_1()
-            .border_color(p.border)
-            .shadow(popup_shadow(p.is_dark))
+            .bg(s.modal_bg)
+            .shadow(s.dialog_shadow.clone())
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_scroll(|_, _, cx| cx.stop_propagation())
@@ -570,7 +565,8 @@ impl AppView {
 
         // 蒙层直接做根背景（与灯箱/对话框同一套压暗材质）。根必须自带绘制内容：
         // 只有绝对定位子级、没有背景的容器在 GPUI 里不会绘制子树。
-        let scrim_alpha = if p.is_dark { 0.48 } else { 0.24 } * prog;
+        let scrim_alpha =
+            crate::ui::shared::modal_shell::scrim_alpha(p.is_dark) * prog;
         // 顶部固定锚点：新建 / 导入 / 已有库内容切换时卡片顶部保持不动，只向下延伸或内部滚动。
         let mut root = div()
             .absolute()
@@ -662,10 +658,10 @@ mod tests {
     }
 
     #[test]
-    fn welcome_card_is_top_anchored_440_wide_and_rounded_18() {
-        // 冻结规格：悬浮小卡片约 440 宽、圆角 18；顶部固定锚点、水平居中，内容切换不上下跳动。
+    fn welcome_card_is_top_anchored_440_wide_and_rounded_14() {
+        // 冻结规格：悬浮小卡片约 440 宽、圆角 14；顶部固定锚点、水平居中，内容切换不上下跳动。
         assert_eq!(WELCOME_CARD_W, 440.0);
-        assert_eq!(WELCOME_CARD_RADIUS, 18.0);
+        assert_eq!(WELCOME_CARD_RADIUS, 14.0);
         let (x, y, w, h) = welcome_card_rect(1360.0, 861.0);
         assert_eq!(w, 440.0, "常规窗口下卡片取冻结宽度");
         assert!((x * 2.0 + w - 1360.0).abs() < 0.01, "卡片水平居中");

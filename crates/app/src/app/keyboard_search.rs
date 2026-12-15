@@ -43,20 +43,24 @@ pub(crate) enum SearchShortcutView {
     ExternalRepo,
 }
 
-/// 全局搜索快捷键的唯一判定：只有独立设置大弹窗或 IME 组字态才避让；
+/// 指定生效和弦（默认 `mod+k`）时的全局搜索路由：只有独立设置大弹窗或 IME 组字态才避让；
 /// 面板已打开时再按一次立即关闭（绝不被输入法或焦点丢失吞掉）。
-pub(crate) fn global_search_shortcut_action(
+pub(crate) fn global_search_shortcut_action_for_chord(
+    chord: &crate::keymap::Chord,
     key: &str,
     mods: GlobalKeyMods,
+    mac: bool,
     panel_open: bool,
     settings_modal_open: bool,
     ime_composing: bool,
 ) -> GlobalSearchShortcut {
-    if !key.eq_ignore_ascii_case("k")
-        || !(mods.control || mods.platform)
-        || mods.alt
-        || mods.shift
-    {
+    let key_mods = crate::keymap::KeyMods {
+        control: mods.control,
+        platform: mods.platform,
+        alt: mods.alt,
+        shift: mods.shift,
+    };
+    if !chord.matches(key, key_mods, mac) {
         return GlobalSearchShortcut::Ignore;
     }
     if settings_modal_open {
@@ -69,6 +73,26 @@ pub(crate) fn global_search_shortcut_action(
         return GlobalSearchShortcut::Ignore;
     }
     GlobalSearchShortcut::Open
+}
+
+/// 全局搜索快捷键的唯一判定（默认绑定版，保留纯函数单测）。
+pub(crate) fn global_search_shortcut_action(
+    key: &str,
+    mods: GlobalKeyMods,
+    panel_open: bool,
+    settings_modal_open: bool,
+    ime_composing: bool,
+) -> GlobalSearchShortcut {
+    let chord = crate::keymap::Chord::parse("mod+k").expect("默认全局搜索和弦合法");
+    global_search_shortcut_action_for_chord(
+        &chord,
+        key,
+        mods,
+        false,
+        panel_open,
+        settings_modal_open,
+        ime_composing,
+    )
 }
 
 /// 视图无关的薄封装：各主视图下同一路由，防止未来误加视图级拦截。
@@ -166,9 +190,16 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> bool {
         let mods = GlobalKeyMods::from_gpui(ev.keystroke.modifiers);
-        let action = global_search_shortcut_action(
+        let chord = crate::keymap::effective_chord_with(
+            "search.panel",
+            &self.settings.shortcut_overrides,
+        )
+        .unwrap_or_else(|| crate::keymap::Chord::parse("mod+k").expect("默认全局搜索和弦合法"));
+        let action = global_search_shortcut_action_for_chord(
+            &chord,
             ev.keystroke.key.as_str(),
             mods,
+            crate::platform::caps().is_macos,
             self.navigation.search_panel.is_some(),
             self.window_controls.settings_tab.is_some(),
             self.any_input_composing(cx),

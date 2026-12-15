@@ -92,7 +92,7 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("归档 / 取消归档", "Archive / unarchive"),
     ("归档这篇？", "Archive this?"),
     ("归档里还没有内容", "Nothing archived yet"),
-    ("归档（E）", "Archive (E)"),
+    ("归档（{k}）", "Archive ({k})"),
     ("当前", "Current"),
     ("当前 Quiet 版本不支持修改批注，请升级 Quiet", "This Quiet version cannot edit comments; please update Quiet"),
     ("当前 Quiet 版本不支持删除批注，请升级 Quiet", "This Quiet version cannot delete comments; please update Quiet"),
@@ -161,7 +161,6 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("扩展管理页地址", "Extensions page URL"),
     ("扫描储存库失败", "Library scan failed"),
     ("批注", "Notes"),
-    ("批注与高亮（{k}⇧H）", "Notes & highlights ({k}⇧H)"),
     ("批注兜底写入失败：{e}", "Failed to write fallback notes: {e}"),
     ("批注推送失败", "Failed to push notes"),
 ];

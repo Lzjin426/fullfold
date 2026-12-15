@@ -68,7 +68,7 @@ pub(super) fn group_label(text: &str, s: &SettingsStyle) -> Div {
 }
 
 /// 无边框、10px 大圆角、微明度平涂的整组面块。
-pub(super) fn group_surface(s: &SettingsStyle) -> Div {
+pub(crate) fn group_surface(s: &SettingsStyle) -> Div {
     v_flex()
         .rounded(px(10.))
         .bg(s.group_bg)
@@ -97,12 +97,12 @@ pub(super) fn section(label: &str, s: &SettingsStyle, rows: Vec<Div>) -> Div {
 }
 
 /// 设置项左侧信息：标题 13px + 可选单行说明（11.5px，超长省略不溢出）。
-pub(super) fn row_info(s: &SettingsStyle, title: impl Into<String>, desc: Option<String>) -> Div {
+pub(crate) fn row_info(s: &SettingsStyle, title: impl Into<String>, desc: Option<String>) -> Div {
     row_info_lines(s, title, desc.into_iter())
 }
 
 /// 多行说明版本（如储存库路径 + 缓存明细），每行都在自身列内省略。
-pub(super) fn row_info_lines(
+pub(crate) fn row_info_lines(
     s: &SettingsStyle,
     title: impl Into<String>,
     descs: impl IntoIterator<Item = String>,
@@ -183,7 +183,7 @@ pub(super) fn setting_row_clickable_custom(
         .child(row_control(ctl))
 }
 
-pub(super) fn setting_row(
+pub(crate) fn setting_row(
     s: &SettingsStyle,
     title: impl Into<String>,
     desc: Option<String>,
@@ -192,7 +192,7 @@ pub(super) fn setting_row(
     setting_row_custom(s, row_info(s, title, desc), ctl)
 }
 
-pub(super) fn setting_row_clickable(
+pub(crate) fn setting_row_clickable(
     s: &SettingsStyle,
     id: &str,
     title: impl Into<String>,
@@ -204,15 +204,16 @@ pub(super) fn setting_row_clickable(
 
 /// 设置页按钮语义：纯墨黑主按钮、轻描边次按钮、无底轻量按钮。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum SettingsButtonKind {
+pub(crate) enum SettingsButtonKind {
     Primary,
     Secondary,
     Ghost,
+    Danger,
 }
 
 /// 设置页按钮外壳：高 28 / 左右 10 / 7px 圆角。
 /// 次按钮白底/暗灰底轻描边，主按钮纯墨黑（暗色纯白），悬停仅微调描边与文字。
-pub(super) fn button_shell(
+pub(crate) fn button_shell(
     s: &SettingsStyle,
     id: &str,
     kind: SettingsButtonKind,
@@ -244,6 +245,15 @@ pub(super) fn button_shell(
             mix(s.text2, s.text_strong, if enabled { h } else { 0. }),
             None,
         ),
+        SettingsButtonKind::Danger => (
+            if enabled {
+                mix(s.danger, s.danger_hover, h)
+            } else {
+                alpha_mul(s.danger, 0.25)
+            },
+            if enabled { white() } else { s.text3 },
+            None,
+        ),
     };
     let mut btn = h_flex()
         .id(id.to_string())
@@ -264,7 +274,7 @@ pub(super) fn button_shell(
     if enabled { btn.cursor_pointer() } else { btn }
 }
 
-pub(super) fn small_button(
+pub(crate) fn small_button(
     s: &SettingsStyle,
     id: &str,
     label: impl Into<String>,
@@ -273,7 +283,7 @@ pub(super) fn small_button(
     button_shell(s, id, SettingsButtonKind::Secondary, hover, true).child(label.into())
 }
 
-pub(super) fn ghost_button(
+pub(crate) fn ghost_button(
     s: &SettingsStyle,
     id: &str,
     label: impl Into<String>,
@@ -283,7 +293,7 @@ pub(super) fn ghost_button(
 }
 
 /// 单行输入外壳：统一 28px 高、7px 圆角、12.5px 字号与宽度分档。
-pub(super) fn input_shell(s: &SettingsStyle, width: ControlWidth) -> Div {
+pub(crate) fn input_shell(s: &SettingsStyle, width: ControlWidth) -> Div {
     width.apply(
         h_flex()
             .h(px(CONTROL_H))
@@ -396,7 +406,7 @@ pub(super) fn neutral_seg_option(
 }
 
 /// 单色墨黑开关（与导出弹窗 mono_switch 同源）：浅色墨黑配白点，暗色纯白配深点。
-pub(super) fn ink_switch(s: &SettingsStyle, on: bool) -> Div {
+pub(crate) fn ink_switch(s: &SettingsStyle, on: bool) -> Div {
     div()
         .w(px(34.))
         .h(px(20.))
@@ -448,7 +458,7 @@ pub(super) fn warn_text(s: &SettingsStyle) -> Hsla {
 }
 
 /// 页脚安全/安心提示：一行弱文字，不加框。
-pub(super) fn muted_note(s: &SettingsStyle, text: impl Into<String>) -> Div {
+pub(crate) fn muted_note(s: &SettingsStyle, text: impl Into<String>) -> Div {
     div()
         .text_size(px(11.5))
         .line_height(relative(1.5))

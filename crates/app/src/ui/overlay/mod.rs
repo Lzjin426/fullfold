@@ -18,7 +18,7 @@ use crate::ui::menu::{
     open_label, tag_menu_plan, trash_nav_menu_plan, MenuEntry, MenuPanel, SelectionSummary,
 };
 use crate::ui::metrics::{self, menu as menu_metrics};
-use crate::ui::shortcuts::{current_combo_label, current_delete_label};
+use crate::ui::shortcuts::{command_combo_label, current_combo_label};
 use crate::ui::widgets::*;
 use crate::{AppSpace, AppView, ContextMenuKind, NavSel};
 use gpui_kit::assets::IconName;

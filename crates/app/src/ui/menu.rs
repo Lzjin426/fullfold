@@ -333,8 +333,6 @@ impl MenuPanel {
             .p(px(m::PANEL_PAD))
             .rounded(px(m::PANEL_RADIUS))
             .bg(p.raised)
-            .border_1()
-            .border_color(p.border)
             .shadow(popup_shadow(p.is_dark))
             .occlude()
             .on_scroll(|_, _, cx| cx.stop_propagation())

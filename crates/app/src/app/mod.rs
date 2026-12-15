@@ -18,6 +18,7 @@ mod preview_keyboard;
 mod preview_navigation;
 mod preview_zoom;
 mod reader_navigation;
+mod shortcut_actions;
 mod startup;
 mod undo_actions;
 mod update;

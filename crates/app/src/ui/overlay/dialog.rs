@@ -1,6 +1,7 @@
 //! Overlay dialog.
 
 use super::*;
+use crate::ui::settings_modal::{button_shell, SettingsButtonKind, SettingsStyle};
 
 /// 弹窗顶部固定锚点上限（逻辑像素）：窗口够高时卡片顶部始终钉在这里。
 const DIALOG_TOP_ANCHOR: f32 = 36.0;
@@ -32,6 +33,7 @@ impl AppView {
     pub fn render_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
         let d = self.modal.dialog.as_ref()?;
         let p = self.palette;
+        let ms = SettingsStyle::for_palette(p.is_dark);
         let prog = d.anim.value.clamp(0.0, 1.0);
         let input = d.input.clone();
         let input_value = input
@@ -66,23 +68,21 @@ impl AppView {
         let ok_hover = self.hover_value(ok_key);
         let clear_hover = self.hover_value(clear_key);
 
-        let (icon_bg, icon_border, icon_fg) = if meta.danger {
-            (alpha_mul(p.danger, 0.10), alpha_mul(p.danger, 0.26), p.danger)
+        let (icon_bg, icon_fg) = if meta.danger {
+            (alpha_mul(ms.danger, 0.10), ms.danger)
         } else {
-            (p.subtle, p.divider, p.text_secondary)
+            (ms.group_bg, ms.text2)
         };
         let icon_badge = div()
-            .w(px(30.))
-            .h(px(30.))
-            .rounded(px(8.))
+            .w(px(28.))
+            .h(px(28.))
+            .rounded(px(7.))
             .flex_shrink_0()
             .flex()
             .items_center()
             .justify_center()
             .bg(icon_bg)
-            .border_1()
-            .border_color(icon_border)
-            .child(icon_el(meta.icon, 15., icon_fg));
+            .child(icon_el(meta.icon, 14.5, icon_fg));
 
         let title_block = v_flex()
             .flex_1()
@@ -92,7 +92,7 @@ impl AppView {
                 div()
                     .text_size(px(14.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(p.text)
+                    .text_color(ms.text_strong)
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_ellipsis()
@@ -101,7 +101,7 @@ impl AppView {
             .child(
                 div()
                     .text_size(px(11.5))
-                    .text_color(p.text_tertiary)
+                    .text_color(ms.text2)
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_ellipsis()
@@ -110,19 +110,19 @@ impl AppView {
 
         let close = div()
             .id(close_key)
-            .w(px(26.))
-            .h(px(26.))
+            .w(px(28.))
+            .h(px(28.))
             .rounded(px(7.))
             .flex_shrink_0()
             .flex()
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .bg(alpha_mul(p.hover, close_hover))
+            .bg(alpha_mul(ms.hover, close_hover))
             .child(icon_el(
                 IconName::X,
-                13.,
-                mix(p.text_tertiary, p.text, close_hover),
+                15.,
+                mix(ms.text3, ms.text_strong, close_hover),
             ))
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                 this.set_hover_target(close_key, if *hovered { 1. } else { 0. });
@@ -134,10 +134,9 @@ impl AppView {
 
         let header = h_flex()
             .flex_shrink_0()
-            .pt(px(16.))
-            .pb(px(12.))
-            .pl(px(18.))
-            .pr(px(16.))
+            .pt(px(14.))
+            .pb(px(11.))
+            .px(px(18.))
             .gap(px(10.))
             .items_center()
             .child(icon_badge)
@@ -149,40 +148,39 @@ impl AppView {
             .min_h(px(0.))
             .overflow_y_scrollbar()
             .px(px(18.))
-            .pt(px(2.))
-            .pb(px(16.))
+            .pt(px(1.))
+            .pb(px(15.))
             .gap(px(8.));
         if let Some(desc) = meta.body.clone() {
             body = body.child(
                 div()
                     .text_size(px(12.5))
                     .line_height(relative(1.55))
-                    .text_color(p.text_secondary)
+                    .text_color(ms.text2)
                     .child(desc),
             );
         }
 
         if meta.has_input {
             if let Some(input) = input.clone() {
-                let shell_bg = if focused || has_error { p.canvas } else { p.subtle };
                 let shell_border = if has_error {
-                    p.danger
+                    ms.danger
                 } else if focused {
-                    p.accent
+                    ms.border_focus
                 } else {
-                    p.border
+                    ms.border_soft
                 };
                 let input_icon = meta.input_icon.unwrap_or(IconName::Folder);
                 let mut shell = h_flex()
-                    .h(px(36.))
+                    .h(px(32.))
                     .px(px(10.))
                     .gap(px(8.))
-                    .rounded(px(crate::palette::RADIUS_CONTROL))
-                    .bg(shell_bg)
+                    .rounded(px(7.))
+                    .bg(ms.control_bg)
                     .border_1()
                     .border_color(shell_border)
                     .items_center()
-                    .child(icon_el(input_icon, 14., p.text_tertiary))
+                    .child(icon_el(input_icon, 14., ms.text3))
                     .child(
                         div()
                             .flex_1()
@@ -194,16 +192,20 @@ impl AppView {
                     shell = shell.child(
                         div()
                             .id(clear_key)
-                            .w(px(18.))
-                            .h(px(18.))
+                            .w(px(20.))
+                            .h(px(20.))
                             .rounded(px(5.))
                             .flex_shrink_0()
                             .flex()
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
-                            .bg(alpha_mul(p.hover, clear_hover))
-                            .child(icon_el(IconName::X, 10., p.text_tertiary))
+                            .bg(alpha_mul(ms.hover, clear_hover))
+                            .child(icon_el(
+                                IconName::X,
+                                11.,
+                                mix(ms.text3, ms.text_strong, clear_hover),
+                            ))
                             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                                 this.set_hover_target(clear_key, if *hovered { 1. } else { 0. });
                                 cx.notify();
@@ -230,7 +232,7 @@ impl AppView {
                             row.child(
                                 div()
                                     .flex_shrink_0()
-                                    .child(icon_el(IconName::CircleAlert, 12., p.danger)),
+                                    .child(icon_el(IconName::CircleAlert, 12., ms.danger)),
                             )
                             .child(
                                 div()
@@ -241,7 +243,7 @@ impl AppView {
                                     .text_ellipsis()
                                     .text_size(px(11.5))
                                     .line_height(relative(1.4))
-                                    .text_color(p.danger)
+                                    .text_color(ms.danger)
                                     .child(error.clone()),
                             )
                         }),
@@ -253,44 +255,45 @@ impl AppView {
             div()
                 .h(px(18.))
                 .px(px(5.))
-                .rounded(px(4.))
-                .bg(p.raised)
+                .rounded(px(5.))
+                .bg(ms.control_bg)
                 .border_1()
-                .border_color(p.border)
+                .border_color(ms.border_soft)
                 .flex()
                 .items_center()
                 .justify_center()
                 .text_size(px(10.))
-                .text_color(p.text_secondary)
+                .text_color(ms.text2)
                 .child(label.to_string())
         };
         // Enter 用项目图标而不是 Unicode 字符，避免不同系统字体把它渲染成小方点。
         let enter_keycap = div()
             .h(px(18.))
             .px(px(5.))
-            .rounded(px(4.))
-            .bg(p.raised)
+            .rounded(px(5.))
+            .bg(ms.control_bg)
             .border_1()
-            .border_color(p.border)
+            .border_color(ms.border_soft)
             .flex()
             .items_center()
             .justify_center()
-            .child(icon_el(IconName::CornerDownLeft, 10., p.text_secondary));
+            .child(icon_el(IconName::CornerDownLeft, 10., ms.text2));
         let hint = h_flex()
             .gap(px(6.))
             .items_center()
             .text_size(px(11.))
-            .text_color(p.text_tertiary)
+            .text_color(ms.text3)
             .child(enter_keycap)
             .child(meta.confirm_label)
             .child(keycap("Esc"))
             .child(crate::i18n::t("取消"));
 
-        let cancel = text_button(
-            &p,
+        let cancel = button_shell(
+            &ms,
             cancel_key,
-            TextButtonKind::Secondary,
+            SettingsButtonKind::Secondary,
             cancel_hover,
+            true,
         )
         .cursor_pointer()
         .child(crate::i18n::t("取消"))
@@ -302,17 +305,17 @@ impl AppView {
             this.cancel_dialog(cx);
         }));
 
-        let confirm = text_button(
-            &p,
+        let confirm = button_shell(
+            &ms,
             ok_key,
             if meta.danger {
-                TextButtonKind::Danger
+                SettingsButtonKind::Danger
             } else {
-                TextButtonKind::Primary
+                SettingsButtonKind::Primary
             },
             if can_confirm { ok_hover } else { 0. },
+            can_confirm,
         )
-        .opacity(if can_confirm { 1.0 } else { 0.38 })
         .child(meta.confirm_label)
         .when(can_confirm, |button| {
             button
@@ -331,11 +334,10 @@ impl AppView {
             .justify_between()
             .items_center()
             .px(px(18.))
-            .py(px(11.))
-            .bg(p.subtle)
+            .pt(px(12.))
+            .pb(px(14.))
             .border_t_1()
-            .border_color(p.divider)
-            .rounded_b(px(inner_border_radius(RADIUS_DIALOG, 1.0)))
+            .border_color(ms.divider)
             .child(hint)
             .child(
                 h_flex()
@@ -346,14 +348,12 @@ impl AppView {
             );
 
         let shell = v_flex()
-            .w(px(384.))
+            .w(px(388.))
             .max_h(px((self.viewport_h - 32.0).max(180.0)))
-            .rounded(px(RADIUS_DIALOG))
+            .rounded(px(14.))
             .overflow_hidden()
-            .bg(p.raised)
-            .border_1()
-            .border_color(p.border)
-            .shadow(popup_shadow(p.is_dark))
+            .bg(ms.modal_bg)
+            .shadow(ms.dialog_shadow.clone())
             .track_focus(&self.dialog_focus)
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -460,7 +460,7 @@ impl AppView {
                     0.,
                     0.,
                     0.,
-                    if p.is_dark { 0.48 } else { 0.24 } * prog,
+                    crate::ui::shared::modal_shell::scrim_alpha(p.is_dark) * prog,
                 ))
                 .child(
                     crate::ui::shared::modal_shell::top_centered(dialog_top).child(shell),

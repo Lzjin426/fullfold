@@ -78,7 +78,7 @@ pub(crate) fn annotations_sync_payload_for_lang(
             "delete": tr("删除"),
             "save": tr("保存"),
             "cancel": tr("取消"),
-            "note_placeholder": tr("写下你的批注，Enter 保存…"),
+            "note_placeholder": tr("写下你的批注…"),
             "style_highlight": tr("高亮"),
             "style_underline": tr("横线"),
             "style_wavy": tr("波浪"),

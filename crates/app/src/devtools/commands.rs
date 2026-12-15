@@ -666,6 +666,37 @@ pub(super) fn apply_command(
                     acted = true;
                 }
             }
+            // 视觉巡检：通用小弹窗（`dialog=newfolder|close`），与启动规格同一真实路径。
+            "dialog" => match value.trim().to_ascii_lowercase().as_str() {
+                "newfolder" | "new-folder" => {
+                    app.open_new_folder_dialog(None, None, window, cx);
+                    acted = true;
+                }
+                "close" | "cancel" | "off" => {
+                    app.cancel_dialog(cx);
+                    acted = true;
+                }
+                _ => {}
+            },
+            // 快捷键页视觉巡检：录制态 / 按键输入 / 单项重置 / 全部恢复默认。
+            "shortcut_record" => {
+                app.begin_shortcut_recording(value.trim(), window, cx);
+                acted = true;
+            }
+            "shortcut_input" => {
+                if let Some(id) = app.window_controls.shortcut_recording.clone() {
+                    app.apply_shortcut_wire(&id, value.trim(), cx);
+                    acted = true;
+                }
+            }
+            "shortcut_reset" => {
+                app.reset_shortcut_command(value.trim(), cx);
+                acted = true;
+            }
+            "shortcut_reset_all" => {
+                app.reset_all_shortcuts(cx);
+                acted = true;
+            }
             // 视频全旅程视觉验收指令已按分组拆到 `commands_video.rs`。
             "video_orb" | "video_close_guard" | "video_play" | "video_lightbox" | "video_menu" => {
                 if super::commands_video::apply_video_command(app, key, value, cx) {
