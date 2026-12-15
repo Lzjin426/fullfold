@@ -53,6 +53,8 @@ pub struct Palette {
     pub accent_soft: Hsla,
     /// 危险 / 删除色
     pub danger: Hsla,
+    /// 成功 / 更新就绪柔和绿（亮暗主题自适应）
+    pub success: Hsla,
     /// 三栏 1px 极细分隔线
     pub divider: Hsla,
     /// 悬浮胶囊 / 弹层细腻描边
@@ -471,6 +473,7 @@ impl Palette {
             accent: c(0x2F7CF6),
             accent_soft: with_alpha(0x2F7CF6, 0.13),
             danger: c(0xE5484D),
+            success: c(0x16A34A),
             divider: with_alpha(0x000000, 0.075),
             border: with_alpha(0x000000, 0.095),
             card_border: with_alpha(0x000000, 0.055),
@@ -493,6 +496,7 @@ impl Palette {
             accent: c(0x409CFF),
             accent_soft: with_alpha(0x409CFF, 0.18),
             danger: c(0xFF5A5F),
+            success: c(0x22C55E),
             divider: with_alpha(0xFFFFFF, 0.085),
             border: with_alpha(0xFFFFFF, 0.13),
             card_border: with_alpha(0xFFFFFF, 0.075),

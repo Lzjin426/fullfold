@@ -61,6 +61,13 @@ impl AppView {
         if self.video.orb.tick(now) {
             active = true;
         }
+        // 更新安装 / 重启中：20px 圆徽的白色旋转弧需要持续动画帧。
+        if matches!(
+            self.updates.status,
+            update::State::Installing { .. } | update::State::Restarting { .. }
+        ) {
+            active = true;
+        }
 
         // 搜索输入去抖（~160ms）：连续击键只在停顿时发一次查询。
         if let Some(at) = self.navigation.search_debounce_at {

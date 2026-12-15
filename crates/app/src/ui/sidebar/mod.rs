@@ -10,7 +10,6 @@ use crate::fake::fmt_num;
 use crate::palette::{alpha_mul, folder_tint, mix, transparent};
 use crate::ui::metrics;
 use crate::ui::widgets::*;
-use crate::update;
 use crate::{
     AppSpace, AppView, ContextMenu, ContextMenuKind, DragFolder, DragGhost, DragItems, NavSel,
     PopupKind,
@@ -40,9 +39,11 @@ const BOTTOM_BAR_ACTION_GAP: f32 = 2.0;
 const BOTTOM_BAR_GAP: f32 = 4.0;
 
 /// 底部极简栏左侧「库切换」按钮可用的最大宽度：
-/// 侧栏宽 − 左右内边距 − 右侧两枚按钮及其间距 − 栏内 gap，窄侧栏下限为 0。
-fn bottom_bar_library_width(sidebar_width: f32) -> f32 {
-    let actions = BOTTOM_BAR_ACTION_SIZE * 2.0 + BOTTOM_BAR_ACTION_GAP;
+/// 侧栏宽 − 左右内边距 − 右侧按钮（主题 / 设置，以及可见时的更新圆徽）及其间距 − 栏内 gap，
+/// 窄侧栏下限为 0。`extra_actions` 为圆徽等额外动作数（0 或 1）。
+fn bottom_bar_library_width(sidebar_width: f32, extra_actions: usize) -> f32 {
+    let count = 2 + extra_actions;
+    let actions = BOTTOM_BAR_ACTION_SIZE * count as f32 + BOTTOM_BAR_ACTION_GAP * (count - 1) as f32;
     (sidebar_width - BOTTOM_BAR_PAD_X * 2.0 - BOTTOM_BAR_GAP - actions).max(0.0)
 }
 
@@ -479,13 +480,12 @@ impl AppView {
             inner = inner.child(self.render_whats_new_card(window, cx));
         }
 
-        // —— 更新入口：主题/设置按钮正上方的 32px 胶囊（发现新版才出现） ——
-        if let Some(entry) = self.render_update_entry(cx) {
-            inner = inner.child(div().px(px(10.)).pb(px(6.)).child(entry));
-        }
-
-        // —— 底部极简栏：库切换 + 主题切钮 + 设置入口 ——
+        // —— 底部极简栏：库切换 + 更新圆徽 + 主题切钮 + 设置入口 ——
         {
+            // 20px 更新圆徽紧邻外观与设置齿轮；静默状态返回 None，不占任何位置。
+            let update_badge =
+                self.render_update_badge("update:badge", TipPlacement::AboveRight, cx);
+            let extra_actions = usize::from(update_badge.is_some());
             let key = "nav:library";
             let hover = self.hover_value(key);
             let name = self
@@ -517,7 +517,7 @@ impl AppView {
                         div()
                             .flex_1()
                             .min_w(px(0.))
-                            .max_w(px(bottom_bar_library_width(self.chrome.sidebar_w)))
+                            .max_w(px(bottom_bar_library_width(self.chrome.sidebar_w, extra_actions)))
                             .flex()
                             .items_center()
                             .child(
@@ -598,6 +598,7 @@ impl AppView {
                             .gap(px(BOTTOM_BAR_ACTION_GAP))
                             .items_center()
                             .flex_shrink_0()
+                            .when_some(update_badge, |d, badge| d.child(badge))
                             .child(
                                 div()
                                     .id(theme_key)
@@ -758,11 +759,15 @@ mod tests {
     #[::core::prelude::v1::test]
     fn bottom_bar_library_width_keeps_actions_inside_sidebar() {
         // 220px 侧栏：内边距 20 + 栏内间距 4 + 右侧两枚 28px 按钮与 2px 间距。
-        assert_eq!(bottom_bar_library_width(220.0), 138.0);
+        assert_eq!(bottom_bar_library_width(220.0, 0), 138.0);
+        // 更新圆徽可见时多占一枚 28px 热区 + 2px 间距：220 侧栏仍留 108px 给库按钮。
+        assert_eq!(bottom_bar_library_width(220.0, 1), 108.0);
         // 最窄 180px 侧栏仍有 98px 给库按钮，右侧按钮不会被挤出。
-        assert_eq!(bottom_bar_library_width(180.0), 98.0);
+        assert_eq!(bottom_bar_library_width(180.0, 0), 98.0);
+        assert_eq!(bottom_bar_library_width(180.0, 1), 68.0);
         // 极窄时下限为 0，不产生负宽度。
-        assert_eq!(bottom_bar_library_width(40.0), 0.0);
+        assert_eq!(bottom_bar_library_width(40.0, 0), 0.0);
+        assert_eq!(bottom_bar_library_width(40.0, 1), 0.0);
     }
 }
 

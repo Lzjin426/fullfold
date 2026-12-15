@@ -7,13 +7,13 @@
 //!   「更新助手」，由助手等待旧进程退出（最多 20s），再以
 //!   `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS` 运行一键安装包。
 //!   安装器成功后由 `fullfold.iss` 的 `[Run]`（`/FULLFOLD_RESTART=1`）拉起新版；
-//!   失败时助手写回结果文件并重启旧版，胶囊据此展示明确原因与「打开安装包位置」。
+//!   失败时助手写回结果文件并重启旧版，圆徽 / 失败轻卡据此展示人话原因与「打开安装包」。
 //! - **macOS**：`hdiutil attach` 只读挂载（不弹 Finder 窗口）→ `ditto` 复制新
 //!   `Fullfold.app` 到同卷临时名 → 原子换名替换当前正在运行的 app → detach →
 //!   `open -n` 重启。当前安装位置不可写时直接报错并退回手动打开安装包。
 //!
 //! 待办标记（`update-pending.json`）与结果文件（`update-result.txt`）写入用户配置目录；
-//! 新版第一次启动时消费它们：成功静默，失败把原因带回胶囊。开发版使用独立的
+//! 新版第一次启动时消费它们：成功静默，失败把原因带回圆徽与失败轻卡。开发版使用独立的
 //! `fullfold-dev` 目录且不参与更新，不会读写正式版的标记。
 
 use std::fs;
@@ -382,6 +382,62 @@ pub fn plan_auto_install(_installer: &Path, _current_exe: &Path) -> AutoInstallP
     AutoInstallPlan::Unsupported(crate::i18n::t("当前平台暂不支持静默安装，请打开安装包位置手动更新").to_string())
 }
 
+/// 当前运行位置是否可以把安装包交给自动安装流程（Windows 安装版 / macOS `.app`）。
+pub fn plan_is_auto_install(plan: &AutoInstallPlan) -> bool {
+    matches!(
+        plan,
+        AutoInstallPlan::WindowsInstaller | AutoInstallPlan::MacDmg
+    )
+}
+
+/// 基于当前可执行文件位置计算自动安装方案；定位失败按不支持自动安装处理。
+pub fn plan_for_current_exe(installer: &Path) -> AutoInstallPlan {
+    std::env::current_exe()
+        .ok()
+        .map(|exe| plan_auto_install(installer, &exe))
+        .unwrap_or_else(|| {
+            AutoInstallPlan::Unsupported(
+                crate::i18n::t("无法定位当前可执行文件，请打开安装包位置手动完成安装").to_string(),
+            )
+        })
+}
+
+/// 已校验安装包在界面上的统一恢复判定：
+/// 可自动安装的形态一律恢复为 `Staged`（等待用户确认安装），
+/// 便携 / 不支持自动安装的形态才退回 `Ready`（手动打开安装包）。
+///
+/// `startup.rs` 的启动恢复与 `app/update.rs` 的检查结果恢复必须共用此函数，
+/// 避免启动时把已校验的 Windows 安装版 / macOS `.app` 误降级为手动安装。
+pub fn restored_ready_state(
+    version: String,
+    installer: PathBuf,
+    can_auto_install: bool,
+) -> update::State {
+    if can_auto_install {
+        update::State::Staged {
+            version,
+            path: installer,
+        }
+    } else {
+        update::State::Ready {
+            version,
+            path: installer,
+        }
+    }
+}
+
+/// 启动恢复：落盘的「已下载待安装」记录在安装包仍存在时恢复为对应形态，
+/// 文件已被系统清理则返回 `None`（调用方清掉落盘记录）。
+pub fn state_from_persisted_ready(
+    ready: &ReadyInstall,
+    installer_exists: bool,
+    can_auto_install: bool,
+) -> Option<update::State> {
+    installer_exists.then(|| {
+        restored_ready_state(ready.version.clone(), ready.installer.clone(), can_auto_install)
+    })
+}
+
 // ---------- Windows：安装命令与更新助手 ----------
 
 /// Inno Setup 静默安装参数（纯函数，便于单测参数与引号）。
@@ -521,7 +577,7 @@ pub fn installer_succeeded(exit_code: i32) -> bool {
 }
 
 /// 更新助手主流程：等旧进程退出 → 静默安装 → 成功后退出（安装器已拉起新版），
-/// 失败则写回原因并重启旧版，让胶囊展示失败原因与手动兜底。
+/// 失败则写回原因并重启旧版，让失败浮卡展示人话原因与手动兜底。
 #[cfg(target_os = "windows")]
 pub fn run_windows_helper(job: &HelperJob) -> i32 {
     append_helper_log(

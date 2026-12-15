@@ -360,6 +360,16 @@ impl AppView {
             ));
         }
         header = header.child(inspector_btn);
+        // 侧栏收起（或专注阅读隐藏侧栏）时，20px 更新圆徽无缝接管到主窗口顶栏最右。
+        if self.chrome.sidebar_collapsed || focus_mode {
+            if let Some(badge) = self.render_update_badge(
+                "update:badge:top",
+                crate::ui::widgets::TipPlacement::BelowRight,
+                cx,
+            ) {
+                header = header.child(badge);
+            }
+        }
 
         #[cfg(feature = "devtools")]
         {

@@ -27,6 +27,8 @@ pub(crate) struct PlatformCaps {
     pub delete_key_cap: &'static str,
     /// 是否支持系统级全局捕获热键（目前仅 Windows 支持）。
     pub supports_global_hotkey: bool,
+    /// 是否支持「下次退出时更新」（仅 Windows 安装版支持退出后替换，macOS / Linux 不暴露该入口）。
+    pub supports_update_on_quit: bool,
     /// 文件系统路径是否按大小写不敏感做键值归一化。
     pub case_insensitive_fs: bool,
     /// `PATH` 环境变量分隔符。
@@ -78,6 +80,7 @@ impl PlatformCaps {
             alt_key_cap: if is_macos { "⌥" } else { "Alt" },
             delete_key_cap: if is_macos { "⌫" } else { "Del" },
             supports_global_hotkey: is_windows,
+            supports_update_on_quit: is_windows,
             case_insensitive_fs: is_windows,
             path_env_sep: if is_windows { ';' } else { ':' },
             fullfold_cli_exe: if is_windows {
@@ -316,6 +319,7 @@ mod tests {
         assert_eq!(mac.alt_key_cap, "⌥");
         assert_eq!(mac.delete_key_cap, "⌫");
         assert!(!mac.supports_global_hotkey);
+        assert!(!mac.supports_update_on_quit);
         assert_eq!(mac.reveal_in_file_manager_label, "在访达中显示");
         assert_eq!(mac.fullfold_cli_exe, "fullfold-cli");
         assert_eq!(mac.path_env_sep, ':');
@@ -329,6 +333,7 @@ mod tests {
         assert_eq!(win.alt_key_cap, "Alt");
         assert_eq!(win.delete_key_cap, "Del");
         assert!(win.supports_global_hotkey);
+        assert!(win.supports_update_on_quit);
         assert_eq!(win.reveal_in_file_manager_label, "在资源管理器中显示");
         assert_eq!(win.fullfold_cli_exe, "fullfold-cli.exe");
         assert_eq!(win.path_env_sep, ';');
@@ -338,6 +343,7 @@ mod tests {
         assert!(linux.window_controls_on_right);
         assert_eq!(linux.mod_key_prefix, "Ctrl+");
         assert!(!linux.case_insensitive_fs);
+        assert!(!linux.supports_update_on_quit);
 
         // 网页演示：沿用 macOS 左上角圆点，右上角无窗口控制按钮，因此不避让。
         let wasm = PlatformCaps::for_target(false, false, true);
@@ -348,5 +354,6 @@ mod tests {
 
         let linux_full = PlatformCaps::for_target_full(false, false, true, false);
         assert!(linux_full.is_linux && !linux_full.is_wasm);
+        assert!(!linux_full.supports_update_on_quit);
     }
 }

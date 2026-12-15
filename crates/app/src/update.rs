@@ -6,9 +6,9 @@
 //!    非 2xx 或返回非法 JSON 时自动静默回退 GitHub Releases API；`FULLFOLD_UPDATE_API`
 //!    / `FULLFOLD_UPDATE_RELAY` 与 `FULLFOLD_UPDATE_FALLBACK` 可覆盖地址便于本地 mock 实测；
 //! 2. 语义化版本比较，只有严格更新才提示；
-//! 3. 后台把安装包下载到临时缓存目录（可取消，胶囊上显示细进度），按 `SHA256SUMS.txt`
+//! 3. 用户点击后把安装包下载到临时缓存目录（可取消，20px 圆徽显示进度环），按 `SHA256SUMS.txt`
 //!    核对 SHA-256；校验失败会删除损坏文件并报告原因；
-//! 4. 校验通过后交给 `update_install` 静默安装并自动重启；安装失败时保留安装包，
+//! 4. 校验通过后弹出安装确认轻卡，用户确认才交给 `update_install` 静默安装并重启；安装失败时保留安装包，
 //!    UI 提供「打开安装包位置」兜底。
 //!
 //! 自动检查由调用方负责节流（[`auto_check_due`]，10 分钟防抖）与静默降级；性能基准
@@ -55,6 +55,8 @@ mod release;
 pub use release::*;
 mod download;
 pub use download::*;
+mod view;
+pub use view::*;
 
 /// 可下载的新版本（已匹配当前平台安装包与校验和文件）。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -92,7 +94,7 @@ pub enum State {
     Checking,
     /// 已是最新版本。
     Current,
-    /// 发现新版本，等待（或即将自动开始）下载。
+    /// 发现新版本，等待用户点击绿圆徽或设置页按钮后下载（绝不自动下载）。
     Available(Offer),
     /// 正在下载安装包；`total` 来自 Content-Length / 资产大小，未知时为 `None`。
     Downloading {
@@ -119,7 +121,7 @@ pub enum State {
     },
     /// 安装完成，即将退出并由安装器 / 启动脚本拉起新版。
     Restarting { version: String },
-    /// 自动安装失败：保留安装包路径，胶囊与设置页给出「打开安装包位置」兜底。
+    /// 自动安装失败：保留安装包路径，圆徽、失败轻卡与设置页给出人话原因与兜底。
     InstallFailed {
         version: String,
         path: PathBuf,
@@ -143,33 +145,7 @@ impl State {
     }
 }
 
-// ---------- 胶囊展示模型 ----------
-
-/// 胶囊点击行为。
-#[derive(Clone, Debug, PartialEq)]
-pub enum PillAction {
-    /// 开始下载（发现新版本时）。
-    Download,
-    /// 取消正在进行的下载（保留断点，之后可续传）。
-    CancelDownload,
-    /// 用户确认后立即重启并完成更新。
-    RestartNow,
-    /// 打开「设置 → 关于与更新」。
-    OpenSettings,
-    /// 打开安装包所在文件夹（安装失败 / 需手动安装时的兜底）。
-    Reveal(PathBuf),
-}
-
-/// 侧栏底部 32px 更新胶囊的展示数据（纯函数生成，便于单测各状态文案与进度）。
-#[derive(Clone, Debug, PartialEq)]
-pub struct PillModel {
-    pub text: String,
-    /// 细进度条的填充比例（0..=1）；`None` 表示该状态不显示进度条。
-    pub progress: Option<f32>,
-    /// 右侧动作文字（如「更新」「打开安装包」）。
-    pub trailing: Option<String>,
-    pub action: PillAction,
-}
+// ---------- 下载进度 ----------
 
 /// 下载进度比例：未知总大小时返回 `None`。
 pub fn download_progress(received: u64, total: Option<u64>) -> Option<f32> {
@@ -180,7 +156,7 @@ pub fn download_progress(received: u64, total: Option<u64>) -> Option<f32> {
     Some((received as f64 / total as f64).clamp(0.0, 1.0) as f32)
 }
 
-/// 胶囊百分比：未完成时最多显示 99%，避免「100% 却还在下载」的错觉。
+/// 下载百分比：未完成时最多显示 99%，避免「100% 却还在下载」的错觉。
 pub fn progress_percent(received: u64, total: Option<u64>) -> Option<u32> {
     let fraction = download_progress(received, total)?;
     Some(if fraction >= 1.0 {
@@ -188,75 +164,6 @@ pub fn progress_percent(received: u64, total: Option<u64>) -> Option<u32> {
     } else {
         (fraction * 100.0).floor().clamp(0.0, 99.0) as u32
     })
-}
-
-/// 把更新状态映射成侧栏底部胶囊；`None` 表示不展示（静默状态）。
-///
-/// 进度只用胶囊内的 2px 细线表达，文案不再带百分比；失败与「已下载待手动安装」
-/// 都给出右侧「打开安装包」兜底。
-pub fn pill_model(state: &State) -> Option<PillModel> {
-    match state {
-        State::Available(offer) => Some(PillModel {
-            text: crate::i18n::tf("发现新版本 v{}", &[("0", format!("{}", offer.version))]),
-            progress: None,
-            trailing: Some(crate::i18n::t("更新").to_string()),
-            action: PillAction::Download,
-        }),
-        State::Downloading {
-            offer,
-            received,
-            total,
-        } => Some(PillModel {
-            text: crate::i18n::tf("正在下载 v{}（可随时取消）", &[("0", format!("{}", offer.version))]),
-            progress: Some(download_progress(*received, *total).unwrap_or(0.0)),
-            trailing: Some(crate::i18n::t("取消").to_string()),
-            action: PillAction::CancelDownload,
-        }),
-        State::Verifying { offer } => Some(PillModel {
-            text: crate::i18n::tf("正在核对 v{} 的更新包…", &[("0", format!("{}", offer.version))]),
-            // 校验阶段已下载完毕：细线整条点亮。
-            progress: Some(1.0),
-            trailing: None,
-            action: PillAction::OpenSettings,
-        }),
-        State::Installing { version, .. } => Some(PillModel {
-            text: crate::i18n::tf("正在安装 v{version}…", &[("version", format!("{}", version))]),
-            progress: None,
-            trailing: None,
-            action: PillAction::OpenSettings,
-        }),
-        State::Restarting { .. } => Some(PillModel {
-            text: crate::i18n::t("正在重启完成更新…").to_string(),
-            progress: None,
-            trailing: None,
-            action: PillAction::OpenSettings,
-        }),
-        State::Staged { version, .. } => Some(PillModel {
-            text: crate::i18n::tf("v{version} 已就绪，重启即可更新", &[("version", format!("{}", version))]),
-            progress: None,
-            trailing: Some(crate::i18n::t("立即重启").to_string()),
-            action: PillAction::RestartNow,
-        }),
-        State::Ready { version, path } => Some(PillModel {
-            text: crate::i18n::tf("v{version} 已下载", &[("version", format!("{}", version))]),
-            progress: None,
-            trailing: Some(crate::i18n::t("打开安装包").to_string()),
-            action: PillAction::Reveal(path.clone()),
-        }),
-        State::InstallFailed { version, path, .. } => Some(PillModel {
-            text: crate::i18n::tf("v{version} 更新未完成", &[("version", format!("{}", version))]),
-            progress: None,
-            trailing: Some(crate::i18n::t("打开安装包").to_string()),
-            action: PillAction::Reveal(path.clone()),
-        }),
-        State::Failed(_) => Some(PillModel {
-            text: crate::i18n::t("更新失败").to_string(),
-            progress: None,
-            trailing: Some(crate::i18n::t("查看详情").to_string()),
-            action: PillAction::OpenSettings,
-        }),
-        State::Idle | State::Checking | State::Current => None,
-    }
 }
 
 // ---------- 环境 ----------
@@ -307,14 +214,6 @@ fn auto_check_due_at(last_checked_at: Option<u64>, now: u64) -> bool {
         None => true,
         Some(at) => now.saturating_sub(at) >= CHECK_INTERVAL_SECS,
     }
-}
-
-/// 自动下载是否应当启动（纯函数，便于单测）：
-/// - 用户显式「重试安装」时永远允许（即使当前形态只能手动安装，也下载后落到 Ready 兜底）；
-/// - 当前运行形态不支持自动静默安装（便携版 / Linux 等）时，自动路径不再下载整包；
-/// - 该版本已失败过或已下载待手动安装时，自动路径不重复下载。
-pub fn auto_download_allowed(can_auto_install: bool, same_blocked_version: bool, force: bool) -> bool {
-    force || (can_auto_install && !same_blocked_version)
 }
 
 /// 下载缓存目录（系统临时目录下的 `fullfold-updates`，不写入用户设置目录）。
@@ -406,6 +305,29 @@ pub fn reveal_installer(path: &Path) {
     let _ = crate::platform::shell::reveal_in_file_manager(path);
 }
 
+/// 官网下载页（失败时「前往官网下载」退路）。
+pub const WEBSITE_URL: &str = "https://fullfold.xyz";
+
+/// 打开官网下载页。
+#[cfg(not(target_family = "wasm"))]
+pub fn open_website() {
+    let _ = crate::platform::shell::open_url(WEBSITE_URL);
+}
+
+#[cfg(target_family = "wasm")]
+pub fn open_website() {}
+
+/// 用系统默认程序打开已下载的安装包（手动安装 / 启动失败兜底）。
+#[cfg(not(target_family = "wasm"))]
+pub fn open_installer(path: &Path) -> bool {
+    crate::platform::shell::open_path(path).is_ok()
+}
+
+#[cfg(target_family = "wasm")]
+pub fn open_installer(_path: &Path) -> bool {
+    false
+}
+
 /// 网页演示不连更新服务器。
 #[cfg(target_family = "wasm")]
 pub fn check(_api: &str, _current: &str, _target: Target) -> Result<Option<Offer>, String> {
@@ -425,6 +347,10 @@ pub fn reveal_installer(_path: &Path) {}
 #[cfg(test)]
 #[path = "../tests/unit/update_relay_tests.rs"]
 mod relay_tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/update_flow_tests.rs"]
+mod flow_tests;
 
 #[cfg(test)]
 mod tests {
@@ -483,18 +409,10 @@ mod tests {
     }
 
     #[test]
-    fn verified_update_is_staged_not_auto_restarted() {
-        // 下载校验通过后只进入「已就绪」：提示用户自行决定何时重启，绝不自动强退。
-        let state = State::Staged {
-            version: "0.4.0".into(),
-            path: PathBuf::from("/tmp/Fullfold.dmg"),
-        };
-        let model = pill_model(&state).expect("已就绪必须展示胶囊");
-        assert_eq!(model.action, PillAction::RestartNow);
-        assert!(model.text.contains("重启即可更新"), "{}", model.text);
-        assert!(!state.is_busy(), "已就绪不属于忙碌态");
-        assert_eq!(model.progress, None);
-        // 下载中必须提供取消入口，文案不再带裸百分比。
+    fn badge_model_is_silent_until_a_new_version_is_found() {
+        for state in [State::Idle, State::Checking, State::Current] {
+            assert!(badge_model(&state).is_none(), "静默状态不应渲染圆徽");
+        }
         let offer = Offer {
             version: "0.4.0".into(),
             tag: "v0.4.0".into(),
@@ -507,16 +425,25 @@ mod tests {
             notes: None,
             page_url: None,
         };
+        let available = badge_model(&State::Available(offer.clone())).unwrap();
+        assert_eq!(available.action, BadgeAction::Download);
+        assert!(available.tooltip.contains("发现新版本 v0.4.0"), "{}", available.tooltip);
+        // 下载中：绿色进度环 + 点击取消。
         let downloading = State::Downloading {
             offer,
             received: 512,
             total: Some(1024),
         };
-        let model = pill_model(&downloading).unwrap();
-        assert_eq!(model.action, PillAction::CancelDownload);
-        assert_eq!(model.trailing.as_deref(), Some("取消"));
-        assert!((model.progress.unwrap() - 0.5).abs() < 0.01);
+        let model = badge_model(&downloading).unwrap();
+        assert_eq!(model.action, BadgeAction::CancelDownload);
+        assert!(model.tooltip.contains("64%") || model.tooltip.contains("50%"), "{}", model.tooltip);
+        match model.visual {
+            BadgeVisual::Downloading { fraction, percent } => {
+                assert!((fraction - 0.5).abs() < 0.01);
+                assert_eq!(percent, Some(50));
+            }
+            other => panic!("下载中应展示进度环：{other:?}"),
+        }
     }
-
 
 }

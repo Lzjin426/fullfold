@@ -444,7 +444,7 @@ impl AppView {
         }
         #[cfg(not(target_family = "wasm"))]
         {
-            // 上次自动更新落下的结果：安装器拉起的新实例在启动时消费，成功静默、失败带回胶囊。
+            // 上次自动更新落下的结果：安装器拉起的新实例在启动时消费，成功静默、失败带回圆徽与失败轻卡。
             // 开发版永远不参与更新，存在历史标记也不消费，避免误报。
             if !demo_update_active && !edition::current().is_dev() {
                 if let Some(outcome) = update_install::consume_pending() {
@@ -461,11 +461,11 @@ impl AppView {
                         } => {
                             // 失败落盘：跨会话保留原因与「重试安装」，并阻止同版本自动重试。
                             update_install::record_install_failure(&version, &installer, &message);
-                            app.updates.status = update::State::InstallFailed {
+                            app.updates.on_failure(update::State::InstallFailed {
                                 version,
                                 path: installer,
                                 message,
-                            };
+                            });
                             // 记下本次检查时间，避免失败后立刻再次自动下载；手动重试仍可。
                             app.settings.update_checked_at = Some(update::now_secs());
                             app.save_preferences();
@@ -481,11 +481,17 @@ impl AppView {
                             message: failed.reason,
                         };
                     } else if let Some(ready) = persisted.ready {
-                        if ready.installer.is_file() {
-                            app.updates.status = update::State::Ready {
-                                version: ready.version,
-                                path: ready.installer,
-                            };
+                        // 与运行期检查共用同一恢复判定：已校验的 Windows 安装版 /
+                        // macOS `.app` 必须恢复为待确认安装，不再退化为手动 Ready。
+                        let can_auto = update_install::plan_is_auto_install(
+                            &update_install::plan_for_current_exe(&ready.installer),
+                        );
+                        if let Some(state) = update_install::state_from_persisted_ready(
+                            &ready,
+                            ready.installer.is_file(),
+                            can_auto,
+                        ) {
+                            app.updates.status = state;
                         } else {
                             // 安装包已被系统清理：不再展示死入口。
                             update_install::clear_install_state();
@@ -494,7 +500,7 @@ impl AppView {
                 }
             }
         }
-        // 启动时自动检查更新：12h 节流、离线静默、性能基准模式跳过。
+        // 启动时自动检查更新：10 分钟防抖、离线静默、性能基准模式跳过。
         app.schedule_auto_update_check(cx);
         // 匿名每日使用统计：硬拦截开发版/测试/CI/devtools 等隔离环境，全链路静默。
         crate::telemetry::start_on_launch(app.settings.telemetry_enabled);

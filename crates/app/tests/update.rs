@@ -231,17 +231,22 @@ fn sha256sums_lookup_supports_star_and_paths() {
 }
 
 #[test]
-fn auto_download_gating_respects_plan_and_blocked_version() {
-    // 可自动安装且版本未被记录拦截：自动下载。
-    assert!(auto_download_allowed(true, false, false));
-    // 便携版 / Linux 等不可自动安装：自动路径不下整包。
-    assert!(!auto_download_allowed(false, false, false));
-    // 同版本失败过 / 已下载待手动：自动路径不重复下载（新版本会清掉记录）。
-    assert!(!auto_download_allowed(true, true, false));
-    assert!(!auto_download_allowed(false, true, false));
-    // 用户显式「重试安装」：始终允许。
-    assert!(auto_download_allowed(false, true, true));
-    assert!(auto_download_allowed(true, true, true));
+fn auto_download_gating_never_starts_from_discovery() {
+    // 正常检查发现新版本绝不自动下载；只有显式重试才允许立刻续下。
+    assert!(!auto_download_on_offer(false));
+    assert!(auto_download_on_offer(true));
+    // 同版本已下好安装包仍存在：手动 / 自动检查都保留原状态，不打回 Available。
+    let staged = State::Staged {
+        version: "0.1.3".to_string(),
+        path: PathBuf::from("C:/Users/alice/AppData/Local/Temp/setup.exe"),
+    };
+    assert_eq!(
+        preserve_same_version_state(Some(&staged), "0.1.3", false, true),
+        Some(staged.clone())
+    );
+    assert!(preserve_same_version_state(Some(&staged), "0.1.3", false, false).is_none());
+    assert!(preserve_same_version_state(Some(&staged), "0.1.3", true, true).is_none());
+    assert!(preserve_same_version_state(Some(&staged), "0.1.4", false, true).is_none());
 }
 
 #[test]
@@ -375,12 +380,12 @@ fn missing_checksum_entry_is_rejected() {
 }
 
 #[test]
-fn pill_model_covers_every_installer_state() {
+fn badge_and_ask_models_cover_every_installer_state() {
     let offer = Offer {
-        version: "0.0.4".to_string(),
-        tag: "v0.0.4".to_string(),
+        version: "0.1.3".to_string(),
+        tag: "v0.1.3".to_string(),
         asset: Asset {
-            name: "Fullfold-v0.0.4-windows-x64-setup.exe".to_string(),
+            name: "Fullfold-v0.1.3-windows-x64-setup.exe".to_string(),
             url: "https://example.invalid/setup".to_string(),
             size: Some(10_000),
         },
@@ -388,83 +393,105 @@ fn pill_model_covers_every_installer_state() {
         notes: None,
         page_url: None,
     };
+    // 静默状态零存在感。
+    for state in [State::Idle, State::Checking, State::Current] {
+        assert!(badge_model(&state).is_none());
+    }
+
     let available = State::Available(offer.clone());
-    let model = pill_model(&available).expect("发现新版应展示胶囊");
-    assert_eq!(model.text, "发现新版本 v0.0.4");
-    assert_eq!(model.trailing.as_deref(), Some("更新"));
-    assert_eq!(model.action, PillAction::Download);
-    assert!(model.progress.is_none());
+    let model = badge_model(&available).unwrap();
+    assert_eq!(model.visual, BadgeVisual::Available);
+    assert_eq!(model.action, BadgeAction::Download);
+    assert_eq!(model.tooltip, "发现新版本 v0.1.3 · 点击更新");
 
     let downloading = State::Downloading {
         offer: offer.clone(),
-        received: 4_200,
+        received: 6_400,
         total: Some(10_000),
     };
-    let model = pill_model(&downloading).unwrap();
-    // 文案不带百分比：进度只由胶囊内 2px 细线表达。
-    assert_eq!(model.text, "正在下载 v0.0.4（可随时取消）");
-    assert_eq!(model.trailing.as_deref(), Some("取消"));
-    assert_eq!(model.action, PillAction::CancelDownload);
-    assert!((model.progress.unwrap() - 0.42).abs() < 0.001);
+    let model = badge_model(&downloading).unwrap();
+    assert_eq!(model.action, BadgeAction::CancelDownload);
+    assert_eq!(model.tooltip, "正在下载 v0.1.3（64%）· 点击取消");
+    match model.visual {
+        BadgeVisual::Downloading { fraction, percent } => {
+            assert!((fraction - 0.64).abs() < 0.001);
+            assert_eq!(percent, Some(64));
+        }
+        other => panic!("下载中应为进度环：{other:?}"),
+    }
 
     let verifying = State::Verifying {
         offer: offer.clone(),
     };
-    let model = pill_model(&verifying).unwrap();
-    assert_eq!(model.text, "正在核对 v0.0.4 的更新包…");
-    assert_eq!(model.progress, Some(1.0));
-    assert!(model.trailing.is_none());
+    let model = badge_model(&verifying).unwrap();
+    assert_eq!(model.action, BadgeAction::CancelDownload);
+    assert!(matches!(model.visual, BadgeVisual::Downloading { .. }));
 
-    let installing = State::Installing {
-        version: "0.0.4".to_string(),
-        path: PathBuf::from("/tmp/setup.exe"),
+    let installer = PathBuf::from("C:/Users/alice/AppData/Local/Temp/setup.exe");
+    let staged = State::Staged {
+        version: "0.1.3".to_string(),
+        path: installer.clone(),
     };
-    let model = pill_model(&installing).unwrap();
-    assert_eq!(model.text, "正在安装 v0.0.4…");
-    assert!(model.trailing.is_none());
-
-    let restarting = State::Restarting {
-        version: "0.0.4".to_string(),
-    };
-    assert_eq!(pill_model(&restarting).unwrap().text, "正在重启完成更新…");
+    let model = badge_model(&staged).unwrap();
+    // 统一柔和绿圆：不再区分蓝/绿或单独的「就绪待装」配色。
+    assert_eq!(model.visual, BadgeVisual::Staged);
+    assert_eq!(model.action, BadgeAction::ShowInstallPrompt);
+    assert_eq!(model.tooltip, "v0.1.3 已准备好 · 点击安装并重启");
+    let ask = install_ask_card(&staged, true).unwrap();
+    assert_eq!(ask.primary_action, AskPrimaryAction::InstallAndRestart);
+    assert_eq!(ask.primary_label, "立即安装并重启");
+    assert_eq!(ask.secondary_label, "稍后再说");
+    assert!(ask.show_defer);
+    assert!(ask.title.contains("是否立即安装"));
+    assert!(ask.body.contains("本地资料库"));
+    // macOS / Linux：彻底隐藏退出时更新入口。
+    assert!(!install_ask_card(&staged, false).unwrap().show_defer);
 
     let ready = State::Ready {
-        version: "0.0.4".to_string(),
-        path: PathBuf::from("C:/Users/alice/AppData/Local/Temp/setup.exe"),
+        version: "0.1.3".to_string(),
+        path: installer.clone(),
     };
-    let model = pill_model(&ready).unwrap();
-    assert_eq!(model.text, "v0.0.4 已下载");
-    assert_eq!(model.trailing.as_deref(), Some("打开安装包"));
-    assert_eq!(
-        model.action,
-        PillAction::Reveal(PathBuf::from("C:/Users/alice/AppData/Local/Temp/setup.exe"))
-    );
+    let model = badge_model(&ready).unwrap();
+    assert_eq!(model.visual, BadgeVisual::Staged);
+    let ask = install_ask_card(&ready, true).unwrap();
+    assert_eq!(ask.primary_action, AskPrimaryAction::OpenInstaller);
+    assert_eq!(ask.primary_label, "打开安装包");
+    assert!(!ask.show_defer);
+
+    let installing = State::Installing {
+        version: "0.1.3".to_string(),
+        path: installer.clone(),
+    };
+    assert_eq!(badge_model(&installing).unwrap().visual, BadgeVisual::Installing);
+    assert_eq!(badge_model(&installing).unwrap().action, BadgeAction::None);
+    let restarting = State::Restarting {
+        version: "0.1.3".to_string(),
+    };
+    assert_eq!(badge_model(&restarting).unwrap().visual, BadgeVisual::Installing);
 
     let failed = State::InstallFailed {
-        version: "0.0.4".to_string(),
-        path: PathBuf::from("C:/Users/alice/AppData/Local/Temp/setup.exe"),
+        version: "0.1.3".to_string(),
+        path: installer.clone(),
         message: "被拦截".to_string(),
     };
-    let model = pill_model(&failed).unwrap();
-    assert_eq!(model.text, "v0.0.4 更新未完成");
-    assert_eq!(model.trailing.as_deref(), Some("打开安装包"));
-    assert_eq!(
-        model.action,
-        PillAction::Reveal(PathBuf::from("C:/Users/alice/AppData/Local/Temp/setup.exe"))
-    );
+    let model = badge_model(&failed).unwrap();
+    assert_eq!(model.visual, BadgeVisual::Failed);
+    assert_eq!(model.action, BadgeAction::ShowFailure);
+    let view = failure_view(&failed, true).unwrap();
+    assert_eq!(view.retry_label, "重试安装");
+    assert!(view.can_open_installer);
 
-    // 检查 / 下载失败：可点进设置页查看详情。
-    let model = pill_model(&State::Failed("网络错误".into())).unwrap();
-    assert_eq!(model.text, "更新失败");
-    assert_eq!(model.trailing.as_deref(), Some("查看详情"));
-    assert_eq!(model.action, PillAction::OpenSettings);
+    let download_failed = State::Failed("网络连接中断".to_string());
+    let model = badge_model(&download_failed).unwrap();
+    assert_eq!(model.visual, BadgeVisual::Failed);
+    let view = failure_view(&download_failed, false).unwrap();
+    assert_eq!(view.reason, "无法连接更新服务器，请检查网络或代理设置");
+    assert_eq!(view.retry_label, "重试下载");
+    assert!(!view.can_open_installer);
 
-    // 静默状态不展示胶囊。
-    assert!(pill_model(&State::Idle).is_none());
-    assert!(pill_model(&State::Checking).is_none());
-    assert!(pill_model(&State::Current).is_none());
     assert!(installing.is_busy());
     assert!(!available.is_busy());
+    assert!(!staged.is_busy());
 }
 
 #[test]

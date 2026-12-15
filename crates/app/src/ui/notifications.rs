@@ -114,8 +114,6 @@ pub enum NoticeAction {
     OpenExtension,
     /// 打开「设置 → 高级 → 视频下载引擎」，一键安装/导入视频引擎。
     OpenVideoSettings,
-    /// 打开「设置 → 关于与更新」，决定何时检查或重启更新。
-    OpenUpdates,
     /// 打开日志文件夹（失败类提示统一附带）。
     OpenLogFolder,
     /// 取消正在进行的批量导入（已导入的素材保留）。

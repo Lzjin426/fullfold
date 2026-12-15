@@ -639,6 +639,19 @@ impl AppView {
             bar = bar.child(merged);
         }
 
+        // 侧栏收起（或剪藏聚焦隐藏侧栏）时，20px 更新圆徽无缝挪到顶栏右侧，保证绝不漏看。
+        // 剪藏三栏且阅读区已打开时，由阅读区顶栏最右端承载（更贴近窗口右上角），此处不重复挂载。
+        let sidebar_hidden = self.chrome.sidebar_collapsed
+            || (self.space == AppSpace::Clips && self.clip_focus_mode);
+        let reader_header_owns_badge = self.space == AppSpace::Clips && self.clip_reader.is_some();
+        if sidebar_hidden && !reader_header_owns_badge {
+            if let Some(badge) =
+                self.render_update_badge("update:badge:top", TipPlacement::BelowRight, cx)
+            {
+                bar = bar.child(badge);
+            }
+        }
+
         bar
     }
 }

@@ -283,7 +283,7 @@ pub fn sha256_file(path: &Path) -> Result<String, String> {
     Ok(format!("{:x}", hasher.finalize()))
 }
 
-/// 用户取消下载的共享标记（胶囊上的「取消」= 「本次稍后」，保留断点）。
+/// 用户取消下载的共享标记（圆徽进度环上的「取消」= 「本次稍后」，保留断点）。
 #[derive(Clone, Debug, Default)]
 pub struct CancelFlag(Arc<AtomicBool>);
 

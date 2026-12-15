@@ -12,118 +12,102 @@ impl AppView {
         let pkg_version = env!("CARGO_PKG_VERSION");
         let dev = crate::edition::current().is_dev();
         let state = self.updates.status.clone();
-        let check_hover = self.hover_value("set:upd:check");
-        let dl_hover = self.hover_value("set:upd:download");
-        let retry_hover = self.hover_value("set:upd:retry");
-        let reveal_hover = self.hover_value("set:upd:reveal");
-        let busy = state.is_busy();
-        let install_failed = matches!(state, UpdateState::InstallFailed { .. });
-
-        let green = ok_text(&s);
+        let act_hover = self.hover_value("set:upd:act");
+        let open_hover = self.hover_value("set:upd:open");
+        let site_hover = self.hover_value("set:upd:site");
+        let detail_hover = self.hover_value("set:upd:detail");
+        let copy_hover = self.hover_value("set:upd:copy");
+        let detail_open = self.updates.failure_detail_open;
+        let failure = update::failure_view(&state, update::installer_file_exists(&state));
+        let ok = ok_text(&s);
         let red = p.danger;
-        let (status_short, status_color, detail) = match &state {
+
+        // 2 层信息：标题 + 一行简明人话状态 / 失败原因（窄窗自然折行不裁切）。
+        let (status_line, status_color): (String, Hsla) = match &state {
             UpdateState::Idle if dev => (
                 crate::i18n::t("开发版不参与更新").to_string(),
                 s.text3,
-                None,
             ),
-            UpdateState::Idle => (crate::i18n::t("尚未检查").to_string(), s.text3, None),
-            UpdateState::Checking => (
-                crate::i18n::t("正在检查…").to_string(),
-                s.text2,
-                None,
-            ),
-            UpdateState::Current => (crate::i18n::t("已是最新").to_string(), green, None),
+            UpdateState::Idle => (crate::i18n::t("尚未检查").to_string(), s.text3),
+            UpdateState::Checking => (crate::i18n::t("正在检查…").to_string(), s.text2),
+            UpdateState::Current => (crate::i18n::t("已是最新").to_string(), ok),
             UpdateState::Available(offer) => (
-                crate::i18n::t("发现新版本").to_string(),
+                crate::i18n::tf(
+                    "发现新版本 v{version}（{size}）",
+                    &[
+                        ("version", offer.version.clone()),
+                        ("size", offer.asset_size_label()),
+                    ],
+                ),
                 s.text_strong,
-                Some(crate::i18n::tf("v{} · {} · 发布说明见 GitHub", &[("0", format!("{}", offer.version)), ("1", format!("{}", offer.asset_size_label()))])),
             ),
             UpdateState::Downloading {
                 offer,
                 received,
                 total,
             } => {
-                let suffix = match update::progress_percent(*received, *total) {
-                    Some(percent) => format!(" {percent}%"),
-                    None => String::new(),
+                let line = match update::progress_percent(*received, *total) {
+                    Some(percent) => crate::i18n::tf(
+                        "正在下载 v{version}（{percent}%）",
+                        &[
+                            ("version", offer.version.clone()),
+                            ("percent", percent.to_string()),
+                        ],
+                    ),
+                    None => crate::i18n::tf(
+                        "正在下载 v{version}",
+                        &[("version", offer.version.clone())],
+                    ),
                 };
-                (
-                    crate::i18n::tf("下载中{suffix}", &[("suffix", format!("{}", suffix))]),
-                    s.text2,
-                    Some(crate::i18n::tf("正在下载 v{}（{}）…", &[("0", format!("{}", offer.version)), ("1", format!("{}", offer.asset_size_label()))])),
-                )
+                (line, s.text2)
             }
             UpdateState::Verifying { offer } => (
-                crate::i18n::t("校验中…").to_string(),
+                crate::i18n::tf(
+                    "正在校验 v{version} 的安装包…",
+                    &[("version", offer.version.clone())],
+                ),
                 s.text2,
-                Some(crate::i18n::tf("正在核对 v{} 的更新包完整性…", &[("0", format!("{}", offer.version))])),
             ),
             UpdateState::Installing { version, .. } => (
-                crate::i18n::t("正在安装…").to_string(),
+                crate::i18n::tf("正在安装 v{version}…", &[("version", version.clone())]),
                 s.text2,
-                Some(crate::i18n::tf("正在安装 v{version}（无需操作）…", &[("version", format!("{}", version))])),
             ),
             UpdateState::Restarting { version } => (
-                crate::i18n::t("正在重启…").to_string(),
-                green,
-                Some(crate::i18n::tf("v{version} 安装完成，正在重启…", &[("version", format!("{}", version))])),
+                crate::i18n::tf(
+                    "v{version} 安装完成，正在重启…",
+                    &[("version", version.clone())],
+                ),
+                ok,
             ),
             UpdateState::Staged { version, .. } => (
-                crate::i18n::t("待重启更新").to_string(),
-                green,
-                Some(crate::i18n::tf("v{version} 已就绪 · 重启即可更新（你的本地储存库数据完全不受影响）", &[("version", format!("{}", version))])),
-            ),
-            UpdateState::InstallFailed {
-                version, message, ..
-            } => (
-                crate::i18n::t("安装未完成").to_string(),
-                red,
-                Some(crate::i18n::tf("v{version} 安装未完成：{message}", &[("version", format!("{}", version)), ("message", format!("{}", message))])),
+                crate::i18n::tf(
+                    "v{version} 已下载完成，等待安装并重启",
+                    &[("version", version.clone())],
+                ),
+                ok,
             ),
             UpdateState::Ready { version, .. } => (
-                crate::i18n::t("已下载").to_string(),
-                green,
-                Some(crate::i18n::tf("v{version} 已下载并通过校验 · 请打开安装包完成安装", &[("version", format!("{}", version))])),
+                crate::i18n::tf(
+                    "v{version} 已下载完成，可打开安装包完成安装",
+                    &[("version", version.clone())],
+                ),
+                ok,
             ),
-            UpdateState::Failed(err) => (crate::i18n::t("检查失败").to_string(), red, Some(err.clone())),
-        };
-        let installer = match &state {
-            UpdateState::Ready { path, .. }
-            | UpdateState::Installing { path, .. }
-            | UpdateState::InstallFailed { path, .. } => Some(path.display().to_string()),
-            _ => None,
-        };
-        let available = matches!(state, UpdateState::Available(_));
-        let staged = matches!(state, UpdateState::Staged { .. });
-        let downloading = matches!(state, UpdateState::Downloading { .. });
-        // Ready = 当前运行方式不支持自动安装；InstallFailed = 自动安装失败。
-        // 两者都保留「打开安装包位置」兜底，其余状态不把文件夹当默认路径。
-        let revealable = matches!(
-            state,
-            UpdateState::Ready { .. } | UpdateState::InstallFailed { .. }
-        );
-
-        let action_button = |id: &str, label: &str, hover: f32, primary: bool, enabled: bool| {
-            let kind = if primary {
-                SettingsButtonKind::Primary
-            } else {
-                SettingsButtonKind::Secondary
-            };
-            // 禁用态由 button_shell 统一降为弱文字并关闭悬停与指针。
-            button_shell(&s, id, kind, hover, enabled).child(label.to_string())
+            UpdateState::InstallFailed { .. } | UpdateState::Failed(_) => (
+                failure
+                    .as_ref()
+                    .map(|view| view.reason.clone())
+                    .unwrap_or_default(),
+                red,
+            ),
         };
 
-        // ---- 1. 软件版本与手动更新 ----
         let mut info = v_flex()
             .flex_1()
-            .min_w(px(0.))
-            .gap(px(2.))
+            .min_w(px(200.))
+            .gap(px(3.))
             .child(
                 div()
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .whitespace_nowrap()
                     .text_size(px(13.))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(s.text)
@@ -131,145 +115,274 @@ impl AppView {
             )
             .child(
                 div()
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .whitespace_nowrap()
-                    .text_size(px(11.5))
-                    .text_color(s.text3)
-                    .child(crate::i18n::t("发现新版本时仅在软件内温和提醒，由你点击才更新")),
-            );
-        if let Some(detail) = detail {
-            info = info.child(
-                div()
                     .text_size(px(11.5))
                     .line_height(relative(1.45))
                     .text_color(status_color)
-                    .child(detail),
+                    .child(status_line),
             );
-        }
-        if let Some(path) = installer {
-            info = info.child(
-                div()
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .whitespace_nowrap()
-                    .text_size(px(11.))
-                    .text_color(s.text3)
-                    .child(path),
-            );
+        if detail_open {
+            if let Some(view) = &failure {
+                info = info.child(
+                    div()
+                        .mt(px(4.))
+                        .px(px(8.))
+                        .py(px(6.))
+                        .rounded(px(6.))
+                        .bg(s.control_bg)
+                        .border_1()
+                        .border_color(s.border_soft)
+                        .text_size(px(11.))
+                        .line_height(relative(1.45))
+                        .text_color(s.text2)
+                        .child(view.raw.clone()),
+                );
+            }
         }
 
-        let mut ctl = h_flex().items_center().gap(px(8.)).child(
-            div()
-                .flex_shrink_0()
-                .whitespace_nowrap()
-                .text_size(px(12.))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(status_color)
-                .child(status_short),
-        );
-        if !revealable {
-            let label = if matches!(state, UpdateState::Checking) {
-                crate::i18n::t("检查中…")
-            } else if busy {
-                crate::i18n::t("处理中…")
-            } else {
-                crate::i18n::t("检查更新")
-            };
-            let mut btn = action_button("set:upd:check", label, check_hover, true, !busy);
-            if !busy {
-                btn = btn
+        let mut ctl = h_flex()
+            .flex_wrap()
+            .items_center()
+            .justify_end()
+            .gap(px(6.))
+            .flex_shrink_0();
+        match &state {
+            UpdateState::Checking => {
+                ctl = ctl.child(
+                    button_shell(&s, "set:upd:act", SettingsButtonKind::Primary, 0., false)
+                        .child(crate::i18n::t("检查中…").to_string()),
+                );
+            }
+            UpdateState::Idle | UpdateState::Current => {
+                ctl = ctl.child(
+                    button_shell(
+                        &s,
+                        "set:upd:act",
+                        SettingsButtonKind::Primary,
+                        act_hover,
+                        true,
+                    )
+                    .child(crate::i18n::t("检查更新").to_string())
                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                        this.set_hover_target("set:upd:check", if *h { 1. } else { 0. });
+                        this.set_hover_target("set:upd:act", if *h { 1. } else { 0. });
                         cx.notify();
                     }))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.check_updates(true, false, cx);
-                    }));
+                    })),
+                );
             }
-            ctl = ctl.child(btn);
-        }
-        if available {
-            ctl = ctl.child(
-                action_button("set:upd:download", crate::i18n::t("下载更新"), dl_hover, true, true)
+            UpdateState::Available(_) => {
+                ctl = ctl.child(
+                    button_shell(
+                        &s,
+                        "set:upd:act",
+                        SettingsButtonKind::Primary,
+                        act_hover,
+                        true,
+                    )
+                    .child(crate::i18n::t("立即更新").to_string())
                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                        this.set_hover_target("set:upd:download", if *h { 1. } else { 0. });
+                        this.set_hover_target("set:upd:act", if *h { 1. } else { 0. });
                         cx.notify();
                     }))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.download_update(cx);
                     })),
-            );
-        }
-        if downloading {
-            ctl = ctl.child(
-                action_button("set:upd:cancel", crate::i18n::t("取消下载"), dl_hover, false, true)
+                );
+            }
+            UpdateState::Downloading { .. } | UpdateState::Verifying { .. } => {
+                ctl = ctl.child(
+                    button_shell(
+                        &s,
+                        "set:upd:act",
+                        SettingsButtonKind::Secondary,
+                        act_hover,
+                        true,
+                    )
+                    .child(crate::i18n::t("取消下载").to_string())
                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                        this.set_hover_target("set:upd:cancel", if *h { 1. } else { 0. });
+                        this.set_hover_target("set:upd:act", if *h { 1. } else { 0. });
                         cx.notify();
                     }))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.cancel_update_download(cx);
                     })),
-            );
-        }
-        if staged {
-            ctl = ctl
-                .child(
-                    action_button("set:upd:defer", crate::i18n::t("下次退出时更新"), retry_hover, false, true)
-                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                            this.set_hover_target("set:upd:defer", if *h { 1. } else { 0. });
-                            cx.notify();
-                        }))
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.defer_update_to_quit(cx);
-                        })),
-                )
-                .child(
-                    action_button("set:upd:restart", crate::i18n::t("立即重启更新"), retry_hover, true, true)
-                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                            this.set_hover_target("set:upd:restart", if *h { 1. } else { 0. });
-                            cx.notify();
-                        }))
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.restart_update_now(cx);
-                        })),
                 );
-        }
-        if install_failed {
-            ctl = ctl.child(
-                action_button("set:upd:retry", crate::i18n::t("重试安装"), retry_hover, true, true)
+            }
+            UpdateState::Staged { .. } => {
+                // 安装入口只打开确认轻卡；真正安装必须由用户在轻卡上确认。
+                ctl = ctl.child(
+                    button_shell(
+                        &s,
+                        "set:upd:act",
+                        SettingsButtonKind::Primary,
+                        act_hover,
+                        true,
+                    )
+                    .child(crate::i18n::t("安装并重启").to_string())
                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                        this.set_hover_target("set:upd:retry", if *h { 1. } else { 0. });
+                        this.set_hover_target("set:upd:act", if *h { 1. } else { 0. });
                         cx.notify();
                     }))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.retry_update_install(cx);
+                        this.updates.open_install_prompt();
+                        cx.notify();
                     })),
-            );
-        }
-        if revealable {
-            ctl = ctl.child(
-                action_button("set:upd:reveal", crate::i18n::t("打开安装包位置"), reveal_hover, false, true)
+                );
+            }
+            UpdateState::Ready { path, .. } => {
+                let path = path.clone();
+                ctl = ctl.child(
+                    button_shell(
+                        &s,
+                        "set:upd:act",
+                        SettingsButtonKind::Primary,
+                        act_hover,
+                        true,
+                    )
+                    .child(crate::i18n::t("打开安装包").to_string())
                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                        this.set_hover_target("set:upd:reveal", if *h { 1. } else { 0. });
+                        this.set_hover_target("set:upd:act", if *h { 1. } else { 0. });
                         cx.notify();
                     }))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        let path = match &this.updates.status {
-                            UpdateState::Ready { path, .. }
-                            | UpdateState::InstallFailed { path, .. } => Some(path.clone()),
-                            _ => None,
-                        };
-                        if let Some(path) = path {
-                            update::reveal_installer(&path);
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        if !update::open_installer(&path) {
+                            this.show_notice(
+                                crate::i18n::t("无法打开更新包，请打开安装包位置手动完成更新")
+                                    .to_string(),
+                            );
                         }
                         cx.notify();
                     })),
-            );
+                );
+            }
+            UpdateState::Installing { .. } | UpdateState::Restarting { .. } => {
+                ctl = ctl.child(
+                    button_shell(&s, "set:upd:act", SettingsButtonKind::Primary, 0., false)
+                        .child(crate::i18n::t("处理中…").to_string()),
+                );
+            }
+            UpdateState::Failed(_) | UpdateState::InstallFailed { .. } => {
+                if let Some(view) = &failure {
+                    ctl = ctl.child(
+                        button_shell(
+                            &s,
+                            "set:upd:act",
+                            SettingsButtonKind::Primary,
+                            act_hover,
+                            true,
+                        )
+                        .child(crate::i18n::t("重试").to_string())
+                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                            this.set_hover_target("set:upd:act", if *h { 1. } else { 0. });
+                            cx.notify();
+                        }))
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.retry_update_failure(cx);
+                        })),
+                    );
+                    if view.can_open_installer {
+                        if let Some(path) = view.installer_path.clone() {
+                            ctl = ctl.child(
+                                button_shell(
+                                    &s,
+                                    "set:upd:open",
+                                    SettingsButtonKind::Secondary,
+                                    open_hover,
+                                    true,
+                                )
+                                .child(crate::i18n::t("打开安装包").to_string())
+                                .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                    this.set_hover_target(
+                                        "set:upd:open",
+                                        if *h { 1. } else { 0. },
+                                    );
+                                    cx.notify();
+                                }))
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    if !update::open_installer(&path) {
+                                        this.show_notice(
+                                            crate::i18n::t(
+                                                "无法打开更新包，请打开安装包位置手动完成更新",
+                                            )
+                                            .to_string(),
+                                        );
+                                    }
+                                    cx.notify();
+                                })),
+                            );
+                        }
+                    }
+                    ctl = ctl.child(
+                        ghost_button(&s, "set:upd:site", crate::i18n::t("前往官网"), site_hover)
+                            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                this.set_hover_target("set:upd:site", if *h { 1. } else { 0. });
+                                cx.notify();
+                            }))
+                            .on_click(cx.listener(|_this, _: &ClickEvent, _, cx| {
+                                update::open_website();
+                                cx.notify();
+                            })),
+                    );
+                    let detail_label = if detail_open {
+                        crate::i18n::t("收起详情")
+                    } else {
+                        crate::i18n::t("查看详情")
+                    };
+                    ctl = ctl.child(
+                        ghost_button(&s, "set:upd:detail", detail_label, detail_hover)
+                            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                this.set_hover_target(
+                                    "set:upd:detail",
+                                    if *h { 1. } else { 0. },
+                                );
+                                cx.notify();
+                            }))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.updates.toggle_failure_detail();
+                                cx.notify();
+                            })),
+                    );
+                    if detail_open {
+                        let raw = view.raw.clone();
+                        ctl = ctl.child(
+                            ghost_button(
+                                &s,
+                                "set:upd:copy",
+                                crate::i18n::t("复制错误详情"),
+                                copy_hover,
+                            )
+                            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                this.set_hover_target(
+                                    "set:upd:copy",
+                                    if *h { 1. } else { 0. },
+                                );
+                                cx.notify();
+                            }))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(raw.clone()));
+                                this.show_notice(
+                                    crate::i18n::t("已复制错误详情").to_string(),
+                                );
+                                cx.notify();
+                            })),
+                        );
+                    }
+                }
+            }
         }
 
-        let version_row = setting_row_custom(&s, info, ctl);
+        let version_row = h_flex()
+            .relative()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap(px(12.))
+            .min_h(px(ROW_MIN_H))
+            .px(px(12.))
+            .py(px(8.))
+            .child(info)
+            .child(ctl);
         let version_section = section(crate::i18n::t("软件版本"), &s, vec![version_row]);
 
         // ---- 2. 版本历史（Quiet 式可展开列表，首条默认展开） ----

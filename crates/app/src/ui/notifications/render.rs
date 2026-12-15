@@ -279,7 +279,6 @@ impl AppView {
                     Some(NoticeAction::OpenConnections) => Some(crate::i18n::t("连接设置")),
                     Some(NoticeAction::OpenExtension) => Some(crate::i18n::t("插件设置")),
                     Some(NoticeAction::OpenVideoSettings) => Some(crate::i18n::t("一键去安装")),
-                    Some(NoticeAction::OpenUpdates) => Some(crate::i18n::t("更新设置")),
                     Some(NoticeAction::OpenLogFolder) => Some(crate::i18n::t("打开日志文件夹")),
                     Some(NoticeAction::CancelImport) => Some(crate::i18n::t("取消导入")),
                     None => None,
@@ -406,9 +405,6 @@ impl AppView {
                                     }
                                     Some(NoticeAction::OpenVideoSettings) => {
                                         this.open_settings(SettingsTab::Advanced, cx);
-                                    }
-                                    Some(NoticeAction::OpenUpdates) => {
-                                        this.open_settings(SettingsTab::About, cx);
                                     }
                                     Some(NoticeAction::OpenLogFolder) => {
                                         this.open_log_folder(cx);
