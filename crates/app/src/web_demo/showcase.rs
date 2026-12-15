@@ -12,15 +12,16 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use serde_json::Value;
 
 use super::*;
+use crate::i18n::Lang;
 
 thread_local! {
     /// 页面启动时 fetch 到的演示清单；`DemoBackend::new` 取走一次后清空。
-    static MANIFEST: RefCell<Option<Rc<Manifest>>> = const { RefCell::new(None) };
+    static MANIFEST: RefCell<Option<Arc<Manifest>>> = const { RefCell::new(None) };
 }
 
 pub(crate) struct Manifest {
@@ -31,6 +32,7 @@ pub(crate) struct Manifest {
 struct MFolder {
     id: String,
     name: String,
+    name_en: Option<String>,
     parent: Option<String>,
     scope: ScopeFilter,
 }
@@ -39,8 +41,11 @@ struct MItem {
     id: String,
     kind: ItemKind,
     title: String,
+    title_en: Option<String>,
     note: String,
+    note_en: Option<String>,
     tags: Vec<String>,
+    tags_en: Vec<String>,
     folders: Vec<String>,
     favorite: bool,
     status: ItemStatus,
@@ -53,9 +58,12 @@ struct MItem {
     sha256: String,
     palette: Vec<String>,
     source_url: Option<String>,
+    source_url_en: Option<String>,
     author: Option<String>,
+    author_en: Option<String>,
     published_at: Option<String>,
     excerpt: Option<String>,
+    excerpt_en: Option<String>,
     reading_min: u32,
     duration_ms: u64,
     read: bool,
@@ -66,7 +74,9 @@ struct MItem {
     thumb: Option<String>,
     snapshot: Option<String>,
     markdown: Option<String>,
+    markdown_en: Option<String>,
     highlights: Vec<Highlight>,
+    highlights_en: Option<Vec<Highlight>>,
 }
 
 /// 解析并暂存清单；启动流程在网络层拿到字节后调用。
@@ -80,12 +90,12 @@ pub(crate) fn install(bytes: &[u8]) -> std::result::Result<(), String> {
         return Ok(());
     }
     let manifest = parse_manifest(&value)?;
-    MANIFEST.with(|slot| *slot.borrow_mut() = Some(Rc::new(manifest)));
+    MANIFEST.with(|slot| *slot.borrow_mut() = Some(Arc::new(manifest)));
     Ok(())
 }
 
 /// 取走清单；没有外置清单时返回 `None`，调用方走内置样本。
-pub(super) fn take() -> Option<Rc<Manifest>> {
+pub(super) fn take() -> Option<Arc<Manifest>> {
     MANIFEST.with(|slot| slot.borrow_mut().take())
 }
 
@@ -122,6 +132,7 @@ fn parse_folder(value: &Value) -> Option<MFolder> {
     Some(MFolder {
         id,
         name: text(value, "name"),
+        name_en: opt_text(value, "name_en"),
         parent: opt_text(value, "parent"),
         scope: if text(value, "scope") == "clips" {
             ScopeFilter::Clips
@@ -144,8 +155,11 @@ fn parse_item(value: &Value) -> Option<MItem> {
             _ => ItemKind::Image,
         },
         title: text(value, "title"),
+        title_en: opt_text(value, "title_en"),
         note: text(value, "note"),
+        note_en: opt_text(value, "note_en"),
         tags: texts(value, "tags"),
+        tags_en: texts(value, "tags_en"),
         folders: texts(value, "folders"),
         favorite: boolean(value, "favorite"),
         status: match text(value, "status").as_str() {
@@ -162,9 +176,12 @@ fn parse_item(value: &Value) -> Option<MItem> {
         sha256: text(value, "sha256"),
         palette: texts(value, "palette"),
         source_url: opt_text(value, "source_url"),
+        source_url_en: opt_text(value, "source_url_en"),
         author: opt_text(value, "author"),
+        author_en: opt_text(value, "author_en"),
         published_at: opt_text(value, "published_at"),
         excerpt: opt_text(value, "excerpt"),
+        excerpt_en: opt_text(value, "excerpt_en"),
         reading_min: unsigned(value, "reading_min").min(u64::from(u32::MAX)) as u32,
         duration_ms: unsigned(value, "duration_ms"),
         read: boolean(value, "read"),
@@ -178,7 +195,12 @@ fn parse_item(value: &Value) -> Option<MItem> {
         thumb: opt_text(value, "thumb"),
         snapshot: opt_text(value, "snapshot"),
         markdown: opt_text(value, "markdown"),
+        markdown_en: opt_text(value, "markdown_en"),
         highlights: parse_highlights(value),
+        highlights_en: value
+            .get("highlights_en")
+            .and_then(Value::as_array)
+            .map(|_| parse_highlights_from(value, "highlights_en")),
     })
 }
 
@@ -195,8 +217,12 @@ fn parse_inline_images(value: &Value) -> Vec<InlineImage> {
 }
 
 fn parse_highlights(value: &Value) -> Vec<Highlight> {
+    parse_highlights_from(value, "highlights")
+}
+
+fn parse_highlights_from(value: &Value, key: &str) -> Vec<Highlight> {
     value
-        .get("highlights")
+        .get(key)
         .and_then(Value::as_array)
         .map(|list| {
             list.iter()
@@ -300,29 +326,41 @@ fn relocate_highlights(markdown: &str, highlights: &[Highlight]) -> Vec<Highligh
         .collect()
 }
 
-/// 用清单组装演示库数据。`base` 是页面目录绝对 URL（以 `/` 结尾）。
-pub(super) fn backend(manifest: &Manifest, base: &str, now: i64) -> DemoBackend {
-    DemoBackend {
-        info: LibraryInfo {
-            root: PathBuf::from("demo://fullfold-example-library"),
-            id: "lib_web_demo".to_string(),
-            name: "Fullfold 官方演示库".to_string(),
-        },
-        data: Mutex::new(build(manifest, base, now)),
-    }
-}
-
-fn build(manifest: &Manifest, base: &str, now: i64) -> DemoData {
+/// 用清单按指定语言组装演示库数据。`base` 是页面目录绝对 URL（以 `/` 结尾）。
+pub(super) fn build_data(
+    manifest: &Manifest,
+    base: &str,
+    now: i64,
+    lang: Lang,
+) -> DemoData {
     let mut markdown = HashMap::new();
     let mut asset_files = HashMap::new();
     let mut thumb_files = HashMap::new();
     let mut snapshots = HashMap::new();
     let mut items = Vec::with_capacity(manifest.items.len());
+    let english = lang == Lang::En;
+    let pick_text = |zh: &str, en: &Option<String>| -> String {
+        if english {
+            en.clone().unwrap_or_else(|| zh.to_string())
+        } else {
+            zh.to_string()
+        }
+    };
     for (index, seed) in manifest.items.iter().enumerate() {
-        let body = seed.markdown.as_deref().map(|md| qualify(md, base));
+        let raw_markdown = if english {
+            seed.markdown_en.as_deref().or(seed.markdown.as_deref())
+        } else {
+            seed.markdown.as_deref()
+        };
+        let body = raw_markdown.map(|md| qualify(md, base));
+        let raw_highlights = if english {
+            seed.highlights_en.as_ref().unwrap_or(&seed.highlights)
+        } else {
+            &seed.highlights
+        };
         let highlights = match &body {
-            Some(md) => relocate_highlights(md, &seed.highlights),
-            None => seed.highlights.clone(),
+            Some(md) => relocate_highlights(md, raw_highlights),
+            None => raw_highlights.clone(),
         };
         if let Some(md) = &body {
             markdown.insert(seed.id.clone(), md.clone());
@@ -350,12 +388,16 @@ fn build(manifest: &Manifest, base: &str, now: i64) -> DemoData {
         } else {
             now - (index as i64 + 1) * 60_000
         };
+        let tags = if english && !seed.tags_en.is_empty() {
+            &seed.tags_en
+        } else {
+            &seed.tags
+        };
         items.push(Item {
             id: seed.id.clone(),
-            title: seed.title.clone(),
-            note: seed.note.clone(),
-            tags: seed
-                .tags
+            title: pick_text(&seed.title, &seed.title_en),
+            note: pick_text(&seed.note, &seed.note_en),
+            tags: tags
                 .iter()
                 .map(|tag| tag.to_lowercase())
                 .collect::<Vec<_>>(),
@@ -371,11 +413,25 @@ fn build(manifest: &Manifest, base: &str, now: i64) -> DemoData {
             height: seed.height,
             sha256: seed.sha256.clone(),
             palette: seed.palette.clone(),
-            source_path: Some("演示素材库".to_string()),
-            source_url: seed.source_url.clone(),
-            author: seed.author.clone(),
+            source_path: Some(
+                super::pick(lang, "演示素材库", "Demo showcase library").to_string(),
+            ),
+            source_url: if english {
+                seed.source_url_en.clone().or_else(|| seed.source_url.clone())
+            } else {
+                seed.source_url.clone()
+            },
+            author: if english {
+                seed.author_en.clone().or_else(|| seed.author.clone())
+            } else {
+                seed.author.clone()
+            },
             published_at: seed.published_at.clone(),
-            excerpt: seed.excerpt.clone(),
+            excerpt: Some(pick_text(
+                seed.excerpt.as_deref().unwrap_or(""),
+                &seed.excerpt_en,
+            ))
+            .filter(|value| !value.is_empty()),
             reading_min: seed.reading_min,
             duration_ms: seed.duration_ms,
             expected_bytes: None,
@@ -402,7 +458,7 @@ fn build(manifest: &Manifest, base: &str, now: i64) -> DemoData {
         .map(|seed| DemoFolder {
             folder: Folder {
                 id: seed.id.clone(),
-                name: seed.name.clone(),
+                name: pick_text(&seed.name, &seed.name_en),
                 parent: seed.parent.clone(),
                 color: None,
                 item_count: 0,
@@ -419,6 +475,7 @@ fn build(manifest: &Manifest, base: &str, now: i64) -> DemoData {
         asset_files,
         thumb_files,
         snapshots,
+        lang,
     }
 }
 

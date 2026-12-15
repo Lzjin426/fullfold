@@ -64,7 +64,7 @@ pub mod update_install;
 mod ui;
 #[cfg(target_family = "wasm")]
 pub mod web;
-#[cfg(target_family = "wasm")]
+#[cfg(any(target_family = "wasm", test))]
 mod web_demo;
 #[cfg(target_family = "wasm")]
 mod web_scene;

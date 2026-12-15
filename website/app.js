@@ -7,6 +7,7 @@
   const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
   const chineseTitle = document.title;
   const isEnglish = () => root.lang === 'en';
+  const currentLocale = () => (isEnglish() ? 'en' : 'zh');
 
   /* 0. Toast */
   let toastTimer = null;
@@ -136,11 +137,23 @@
 
   function buildDemoUrl(view, embed) {
     const p = new URLSearchParams();
-    p.set('v', 'd9804bd2c2de');
+    p.set('v', '743bf0c3682d');
     if (embed) p.set('embed', '1');
     p.set('theme', root.dataset.theme === 'dark' ? 'dark' : 'light');
+    p.set('lang', currentLocale());
     if (view === 'clips') p.set('scene', 'article');
     return `demo/index.html?${p.toString()}`;
+  }
+
+  /* 语言切换不刷新 iframe：postMessage 通知 wasm 原地切换 Locale 并同步演示内容。 */
+  function postDemoLocale() {
+    if (!liveDemoFrame || demoState === 'idle' || demoState === 'static') return;
+    try {
+      liveDemoFrame.contentWindow?.postMessage(
+        { type: 'fullfold:set-locale', locale: currentLocale() },
+        '*'
+      );
+    } catch {}
   }
 
   function syncDemoUi() {
@@ -292,6 +305,8 @@
       syncDemoUi();
       // 首帧刚就绪，按当前视口状态补发一次：离屏加载的 iframe 立刻休眠。
       postDemoVisibility(true);
+      // 首帧就绪前若用户已切换语言，这里补发当前语言，避免丢失。
+      postDemoLocale();
     } else if (e.data.type === 'fullfold-demo-error') {
       clearTimeout(demoFallbackTimer);
       demoState = 'static';
@@ -654,6 +669,7 @@
     }
     if (langToggle) langToggle.textContent = en ? '中文' : 'EN';
     syncDemoUi();
+    postDemoLocale();
     renderGalleryItem(activeGalleryIdx);
     renderBench(activeBench);
   }
