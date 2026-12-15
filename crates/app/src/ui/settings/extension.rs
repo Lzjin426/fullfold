@@ -6,6 +6,7 @@ use super::*;
 impl AppView {
     pub(super) fn render_settings_extension(&mut self, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
+        let s = SettingsStyle::for_palette(p.is_dark);
         let connected = self.pair_connected;
         let bridge_addr = self.bridge.as_ref().map(|h| h.addr().to_string());
         let bridge_error = self.bridge_error.clone();
@@ -26,23 +27,18 @@ impl AppView {
         let now = web_time::SystemTime::now();
         let check_hover = self.hover_value("set:ext:check");
         let status_color = if connected {
-            ok_text(&p)
+            ok_text(&s)
         } else {
-            p.text_tertiary
+            s.text3
         };
-        let (_, check_fg, _) =
-            text_button_style(&p, TextButtonKind::Secondary, check_hover);
-        let check_button = text_button(
-            &p,
+        let check_fg = crate::palette::mix(s.text2, s.text_strong, check_hover);
+        let check_button = button_shell(
+            &s,
             "set:ext:check",
-            TextButtonKind::Secondary,
+            SettingsButtonKind::Secondary,
             check_hover,
+            true,
         )
-        .h(px(28.))
-        .px(px(10.))
-        .gap(px(5.))
-        .text_size(px(12.))
-        .cursor_pointer()
         .child(icon_el(IconName::RefreshCw, 11.5, check_fg))
         .child(crate::i18n::t("检测"))
         .on_hover(cx.listener(|this, h: &bool, _, cx| {
@@ -82,27 +78,18 @@ impl AppView {
             )
             .child(check_button);
 
-        let has_update_hint = bundled_extension_version.is_some()
-            && !outdated_browsers.is_empty();
         let has_hotkey_warn = !self.interaction.capture_hotkey_ok;
         let has_browser_note = reports.is_empty() && connected;
-        let has_notes_after_reports =
-            bridge_error.is_some() || has_hotkey_warn || has_update_hint;
-        let has_status_extra = !reports.is_empty()
-            || has_browser_note
-            || has_notes_after_reports;
         let mut status_rows: Vec<Div> = Vec::new();
         status_rows.push(setting_row(
-            &p,
+            &s,
             status_title,
             Some(service_desc.to_string()),
             status_ctl,
-            !has_status_extra,
         ));
 
         // 各浏览器上报的版本（旧版标出，保留最近连接时间）。
-        let report_count = reports.len();
-        for (report_index, report) in reports.iter().enumerate() {
+        for report in reports.iter() {
             let label = crate::extension_version::browser_label(&report.browser);
             let older = crate::extension_version::should_prompt_update(
                 report.version.as_deref(),
@@ -115,12 +102,8 @@ impl AppView {
                 None => crate::i18n::t("版本未知").to_string(),
             };
             let age = crate::extension_version::seen_age(now, report.seen_at);
-            let dot = if stale {
-                hsla(38. / 360., 0.85, 0.50, 1.)
-            } else {
-                hsla(142. / 360., 0.65, 0.45, 1.)
-            };
-            let stale_text = warn_text();
+            let dot = if stale { s.warn_text } else { s.ok_dot };
+            let stale_text = warn_text(&s);
             let mut title_row = h_flex()
                 .items_center()
                 .gap(px(8.))
@@ -136,13 +119,13 @@ impl AppView {
                     div()
                         .text_size(px(13.))
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(p.text)
+                        .text_color(s.text)
                         .child(label),
                 )
                 .child(
                     div()
                         .text_size(px(11.5))
-                        .text_color(if stale { stale_text } else { p.text_secondary })
+                        .text_color(if stale { stale_text } else { s.text2 })
                         .child(version_text),
                 );
             if stale {
@@ -151,7 +134,7 @@ impl AppView {
                         .px(px(7.))
                         .py(px(1.))
                         .rounded(px(crate::palette::RADIUS_PILL))
-                        .bg(hsla(38. / 360., 0.85, 0.50, 0.14))
+                        .bg(crate::palette::alpha_mul(s.warn_text, 0.14))
                         .text_size(px(10.))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(stale_text)
@@ -166,43 +149,51 @@ impl AppView {
                 .child(
                     div()
                         .text_size(px(11.5))
-                        .text_color(p.text_tertiary)
+                        .text_color(s.text3)
                         .child(crate::i18n::tf("最近连接 {age}", &[("age", format!("{}", age))])),
                 );
-            let is_last_report = report_index + 1 == report_count && !has_notes_after_reports;
-            status_rows.push(setting_row_custom(&p, info, div(), is_last_report));
+            status_rows.push(setting_row_custom(&s, info, div()));
         }
 
         if has_browser_note {
-            status_rows.push(div().child(
-                v_flex().py(px(10.)).child(
-                    div()
-                        .text_size(px(11.5))
-                        .text_color(p.text_secondary)
-                        .child(crate::i18n::t("还没有收到插件版本（旧插件可能不带版本信息）")),
-                ),
-            ));
+            status_rows.push(
+                v_flex()
+                    .px(px(14.))
+                    .py(px(10.))
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(s.text2)
+                            .child(crate::i18n::t("还没有收到插件版本（旧插件可能不带版本信息）")),
+                    ),
+            );
         }
         if let Some(err) = bridge_error {
-            status_rows.push(div().child(
-                v_flex().py(px(10.)).child(
-                    div()
-                        .text_size(px(11.5))
-                        .text_color(hsla(0., 0.72, 0.52, 1.))
-                        .child(err),
-                ),
-            ));
+            status_rows.push(
+                v_flex()
+                    .px(px(14.))
+                    .py(px(10.))
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(p.danger)
+                            .child(err),
+                    ),
+            );
         }
         if has_hotkey_warn {
-            status_rows.push(div().child(
-                v_flex().py(px(10.)).child(
-                    div()
-                        .text_size(px(11.5))
-                        .line_height(relative(1.5))
-                        .text_color(warn_text())
-                        .child(crate::i18n::t("全局捕获快捷键暂不可用：Ctrl+Alt+V 被其他应用占用；关闭占用它的应用后重启 Fullfold 即可恢复。")),
-                ),
-            ));
+            status_rows.push(
+                v_flex()
+                    .px(px(14.))
+                    .py(px(10.))
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .line_height(relative(1.5))
+                            .text_color(warn_text(&s))
+                            .child(crate::i18n::t("全局捕获快捷键暂不可用：Ctrl+Alt+V 被其他应用占用；关闭占用它的应用后重启 Fullfold 即可恢复。")),
+                    ),
+            );
         }
 
         if let Some(bundled) = bundled_extension_version
@@ -221,25 +212,22 @@ impl AppView {
                 browsers => crate::i18n::tf("有 {} 个浏览器的插件需要更新（最新 v{bundled}）", &[("0", format!("{}", browsers.len())), ("bundled", format!("{}", bundled))]),
             };
             let link_hover = self.hover_value("set:ext:update-link");
-            let link_color = if link_hover > 0.01 {
-                p.accent
-            } else {
-                p.text_tertiary
-            };
+            let link_color = crate::palette::mix(s.text3, s.text_strong, link_hover);
             status_rows.push(div().child(
                 v_flex()
-                    .pt(px(10.))
+                    .px(px(14.))
+                    .py(px(10.))
                     .gap(px(6.))
                     .child(
                         h_flex()
                             .items_center()
                             .gap(px(8.))
-                            .child(icon_el(IconName::Info, 14., p.accent))
+                            .child(icon_el(IconName::Info, 14., s.text2))
                             .child(
                                 div()
                                     .text_size(px(12.5))
                                     .font_weight(FontWeight::MEDIUM)
-                                    .text_color(p.text)
+                                    .text_color(s.text)
                                     .child(title),
                             ),
                     )
@@ -247,7 +235,7 @@ impl AppView {
                         d.child(
                             div()
                                 .text_size(px(11.5))
-                                .text_color(p.text_secondary)
+                                .text_color(s.text2)
                                 .child(outdated_summary),
                         )
                     })
@@ -255,7 +243,7 @@ impl AppView {
                         v_flex()
                             .gap(px(3.))
                             .text_size(px(11.5))
-                            .text_color(p.text_secondary)
+                            .text_color(s.text2)
                             .child(crate::i18n::t("1. 去 GitHub Releases 下载 fullfold-extension-chromium-*.zip"))
                             .child(crate::i18n::t("2. 解压并覆盖原来加载的插件文件夹"))
                             .child(crate::i18n::t("3. 打开 chrome://extensions，点插件卡片上的刷新")),
@@ -287,7 +275,7 @@ impl AppView {
             ));
         }
 
-        let status_section = section(crate::i18n::t("连接状态"), &p, status_rows);
+        let status_section = section(crate::i18n::t("连接状态"), &s, status_rows);
 
         // ---- 2. 配对码（柔和无描边浅底块） ----
         let (code, expires_left, used) = match &self.bridge {
@@ -318,13 +306,8 @@ impl AppView {
         let regen_hover = self.hover_value("set:pair:regen");
         let code_for_copy = code.clone();
         let copy_button = {
-            let (_, fg, _) = text_button_style(&p, TextButtonKind::Secondary, copy_hover);
-            text_button(&p, "set:pair:copy", TextButtonKind::Secondary, copy_hover)
-                .h(px(28.))
-                .px(px(11.))
-                .gap(px(5.))
-                .text_size(px(12.))
-                .cursor_pointer()
+            let fg = crate::palette::mix(s.text2, s.text_strong, copy_hover);
+            button_shell(&s, "set:pair:copy", SettingsButtonKind::Secondary, copy_hover, true)
                 .child(icon_el(IconName::Copy, 12.5, fg))
                 .child(crate::i18n::t("复制"))
                 .on_hover(cx.listener(|this, h: &bool, _, cx| {
@@ -340,13 +323,8 @@ impl AppView {
                 }))
         };
         let regen_button = {
-            let (_, fg, _) = text_button_style(&p, TextButtonKind::Ghost, regen_hover);
-            text_button(&p, "set:pair:regen", TextButtonKind::Ghost, regen_hover)
-                .h(px(28.))
-                .px(px(10.))
-                .gap(px(5.))
-                .text_size(px(12.))
-                .cursor_pointer()
+            let fg = crate::palette::mix(s.text2, s.text_strong, regen_hover);
+            button_shell(&s, "set:pair:regen", SettingsButtonKind::Ghost, regen_hover, true)
                 .child(icon_el(IconName::RotateCcw, 12.5, fg))
                 .child(crate::i18n::t("重新生成"))
                 .on_hover(cx.listener(|this, h: &bool, _, cx| {
@@ -362,7 +340,9 @@ impl AppView {
                     }
                 }))
         };
-        let pair_surface = soft_surface(&p)
+        let pair_surface = v_flex()
+            .px(px(14.))
+            .py(px(12.))
             .gap(px(8.))
             .child(
                 h_flex()
@@ -373,7 +353,7 @@ impl AppView {
                         div()
                             .text_size(px(22.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.text)
+                            .text_color(s.text_strong)
                             .child(code_display),
                     )
                     .child(
@@ -388,12 +368,10 @@ impl AppView {
             .child(
                 div()
                     .text_size(px(11.5))
-                    .text_color(p.text_tertiary)
+                    .text_color(s.text3)
                     .child(countdown),
             );
-        let pair_section = v_flex()
-            .child(group_label(crate::i18n::t("配对码"), &p))
-            .child(pair_surface);
+        let pair_section = section(crate::i18n::t("配对码"), &s, vec![pair_surface]);
 
         // ---- 3. 安装与管理 ----
         let ext_dir = find_extension_dist_dir();
@@ -406,20 +384,15 @@ impl AppView {
 
         let mut open_ctl = h_flex().items_center().gap(px(6.));
         if ext_dir.is_some() {
-            let (_, fg, _) =
-                text_button_style(&p, TextButtonKind::Secondary, ext_open_hover);
+            let fg = crate::palette::mix(s.text2, s.text_strong, ext_open_hover);
             open_ctl = open_ctl.child(
-                text_button(
-                    &p,
+                button_shell(
+                    &s,
                     "set:ext:open-dir",
-                    TextButtonKind::Secondary,
+                    SettingsButtonKind::Secondary,
                     ext_open_hover,
+                    true,
                 )
-                .h(px(28.))
-                .px(px(10.))
-                .gap(px(5.))
-                .text_size(px(12.))
-                .cursor_pointer()
                 .child(icon_el(IconName::FolderOpen, 12., fg))
                 .child(crate::i18n::t("打开文件夹"))
                 .on_hover(cx.listener(|this, h: &bool, _, cx| {
@@ -434,14 +407,9 @@ impl AppView {
             );
         }
         {
-            let (_, fg, _) = text_button_style(&p, TextButtonKind::Ghost, download_hover);
+            let fg = crate::palette::mix(s.text2, s.text_strong, download_hover);
             open_ctl = open_ctl.child(
-                text_button(&p, "set:ext:download", TextButtonKind::Ghost, download_hover)
-                    .h(px(28.))
-                    .px(px(10.))
-                    .gap(px(5.))
-                    .text_size(px(12.))
-                    .cursor_pointer()
+                button_shell(&s, "set:ext:download", SettingsButtonKind::Ghost, download_hover, true)
                     .child(icon_el(IconName::ExternalLink, 12., fg))
                     .child(crate::i18n::t("下载最新包"))
                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
@@ -459,20 +427,16 @@ impl AppView {
 
         let mut page_copy_ctl = h_flex().items_center().gap(px(4.));
         {
-            let (_, fg, _) =
-                text_button_style(&p, TextButtonKind::Ghost, chrome_copy_hover);
+            let fg = crate::palette::mix(s.text2, s.text_strong, chrome_copy_hover);
             page_copy_ctl = page_copy_ctl.child(
-                text_button(
-                    &p,
+                button_shell(
+                    &s,
                     "set:ext:copy-chrome",
-                    TextButtonKind::Ghost,
+                    SettingsButtonKind::Ghost,
                     chrome_copy_hover,
+                    true,
                 )
-                .h(px(28.))
-                .px(px(8.))
-                .gap(px(4.))
                 .text_size(px(11.5))
-                .cursor_pointer()
                 .child(icon_el(IconName::Copy, 11.5, fg))
                 .child("Chrome")
                 .on_hover(cx.listener(|this, h: &bool, _, cx| {
@@ -489,19 +453,16 @@ impl AppView {
             );
         }
         {
-            let (_, fg, _) = text_button_style(&p, TextButtonKind::Ghost, edge_copy_hover);
+            let fg = crate::palette::mix(s.text2, s.text_strong, edge_copy_hover);
             page_copy_ctl = page_copy_ctl.child(
-                text_button(
-                    &p,
+                button_shell(
+                    &s,
                     "set:ext:copy-edge",
-                    TextButtonKind::Ghost,
+                    SettingsButtonKind::Ghost,
                     edge_copy_hover,
+                    true,
                 )
-                .h(px(28.))
-                .px(px(8.))
-                .gap(px(4.))
                 .text_size(px(11.5))
-                .cursor_pointer()
                 .child(icon_el(IconName::Copy, 11.5, fg))
                 .child("Edge")
                 .on_hover(cx.listener(|this, h: &bool, _, cx| {
@@ -519,12 +480,7 @@ impl AppView {
         }
 
         let clear_button = {
-            text_button(&p, "set:ext:clear", TextButtonKind::Ghost, clear_hover)
-                .h(px(28.))
-                .px(px(10.))
-                .gap(px(5.))
-                .text_size(px(12.))
-                .cursor_pointer()
+            button_shell(&s, "set:ext:clear", SettingsButtonKind::Ghost, clear_hover, true)
                 .text_color(p.danger)
                 .child(icon_el(IconName::Trash, 11.5, p.danger))
                 .child(crate::i18n::t("清除全部"))
@@ -554,35 +510,32 @@ impl AppView {
                 }))
         };
         let steps = v_flex()
+            .px(px(14.))
             .py(px(10.))
             .gap(px(3.))
-            .border_b_1()
-            .border_color(hairline(&p))
             .text_size(px(11.5))
             .line_height(relative(1.5))
-            .text_color(p.text_secondary)
+            .text_color(s.text2)
             .child(crate::i18n::t("1. 打开 Chrome / Edge 扩展管理页并开启「开发者模式」"))
             .child(crate::i18n::t("2. 点「加载已解压的扩展程序」，选择 Fullfold 扩展文件夹"))
             .child(crate::i18n::t("3. 点工具栏 Fullfold 图标，点「请求连接桌面端」并在顶部点「允许」，或填入上方 6 位配对码"));
 
         let install_rows = vec![
             setting_row(
-                &p,
+                &s,
                 crate::i18n::t("扩展文件夹与安装指引"),
                 None,
                 open_ctl,
-                false,
             ),
             setting_row(
-                &p,
+                &s,
                 crate::i18n::t("扩展管理页地址"),
                 None,
                 page_copy_ctl,
-                false,
             ),
             steps,
             setting_row(
-                &p,
+                &s,
                 crate::i18n::t("已配对浏览器"),
                 Some(if reports.is_empty() {
                     crate::i18n::t("暂无浏览器上报版本").to_string()
@@ -590,10 +543,9 @@ impl AppView {
                     crate::i18n::tf("{} 个浏览器上报过版本", &[("0", format!("{}", reports.len()))])
                 }),
                 clear_button,
-                true,
             ),
         ];
-        let install_section = section(crate::i18n::t("安装与管理"), &p, install_rows);
+        let install_section = section(crate::i18n::t("安装与管理"), &s, install_rows);
 
         v_flex()
             .gap(px(22.))

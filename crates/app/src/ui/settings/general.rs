@@ -29,11 +29,12 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Div {
         let p = self.palette;
+        let s = SettingsStyle::for_palette(p.is_dark);
         let current_theme = self.theme_pref;
         let current_space = self.space;
 
-        // 1. 主题模式（无槽文字轻选：只有当前项一层极轻蓝底，平时全透明）
-        let mut theme_seg = ghost_seg().flex_shrink_0();
+        // 1. 主题模式：中性浅灰槽 + 白色微投影选中滑块 + 深色文字
+        let mut theme_seg = neutral_seg(&s);
         #[cfg(feature = "devtools")]
         {
             theme_seg = theme_seg.child(crate::devtools::rect_probe(
@@ -48,7 +49,7 @@ impl AppView {
             let active = current_theme == pref;
             let hover = self.hover_value(id);
             theme_seg = theme_seg.child(
-                ghost_seg_option(&p, id, label, active, hover)
+                neutral_seg_option(&s, id, label, active, hover)
                     .on_hover(cx.listener(move |this, h: &bool, _, cx| {
                         this.set_hover_target(id, if *h { 1. } else { 0. });
                         cx.notify();
@@ -61,8 +62,12 @@ impl AppView {
 
         let current_lang = fullfold_core::config::language::normalize_pref(&self.settings.language);
         let lang_open = self.window_controls.settings_language_open;
-        let lang_select_hover = self.hover_value("set:lang:select");
-        let lang_select = select_box(&p, "set:lang:select", true, lang_select_hover)
+        let lang_select_hover = if lang_open {
+            1.0
+        } else {
+            self.hover_value("set:lang:select")
+        };
+        let lang_select = select_box(&s, "set:lang:select", true, lang_select_hover)
             .child(
                 div()
                     .flex_1()
@@ -72,10 +77,10 @@ impl AppView {
                     .text_ellipsis()
                     .text_size(px(12.5))
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(p.text)
+                    .text_color(s.text_strong)
                     .child(language_label(&current_lang)),
             )
-            .child(icon_el(IconName::ChevronDown, 12., p.text_tertiary))
+            .child(icon_el(IconName::ChevronDown, 12., s.text3))
             .on_hover(cx.listener(|this, h: &bool, _, cx| {
                 this.set_hover_target("set:lang:select", if *h { 1. } else { 0. });
                 cx.notify();
@@ -97,23 +102,23 @@ impl AppView {
             ));
         }
         if lang_open {
-            let mut menu = select_menu_panel(&p);
+            let mut menu = select_menu_panel(&s);
             for (pref, label) in language_options() {
                 let active = current_lang == pref;
                 let key = format!("set:lang:opt:{pref}");
                 let hover = self.hover_value(&key);
                 let key_for_hover = key.clone();
-                let row = select_menu_row(&p, &key, active, hover)
+                let row = select_menu_row(&s, &key, active, hover)
                     .cursor_pointer()
                     .text_size(px(12.5))
                     .font_weight(if active {
-                        FontWeight::MEDIUM
+                        FontWeight::SEMIBOLD
                     } else {
                         FontWeight::NORMAL
                     })
-                    .text_color(p.text)
+                    .text_color(if active { s.text_strong } else { s.text })
                     .child(div().flex_1().min_w(px(0.)).child(label))
-                    .when(active, |d| d.child(icon_el(IconName::Check, 12., p.accent)))
+                    .when(active, |d| d.child(icon_el(IconName::Check, 12., s.text_strong)))
                     .on_hover(cx.listener(move |this, h: &bool, _, cx| {
                         this.set_hover_target(&key_for_hover, if *h { 1. } else { 0. });
                         cx.notify();
@@ -128,17 +133,16 @@ impl AppView {
             // 展开前后下方设置行 y 坐标严格不变，也不会被滚动容器裁切。
             // 优先级高于设置页的点击收起遮罩，选项点击不会被遮罩吞掉。
             lang_control = lang_control
-                .child(deferred(select_menu_overlay(&p, menu)).with_priority(2));
+                .child(deferred(select_menu_overlay(&s, menu)).with_priority(2));
         }
         let lang_dropdown = lang_control.id("set:lang:dropdown");
 
         let mut glass_row = setting_row_clickable(
-            &p,
+            &s,
             "set:general:glass",
             crate::i18n::t("侧栏透明玻璃"),
             None,
-            toggle_switch(&p, self.settings.translucent_glass),
-            false,
+            ink_switch(&s, self.settings.translucent_glass),
         )
         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
             let next = !this.settings.translucent_glass;
@@ -163,23 +167,23 @@ impl AppView {
                     .text_ellipsis()
                     .text_size(px(13.))
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(p.text)
+                    .text_color(s.text)
                     .child(crate::i18n::t("界面语言")),
             );
-        let lang_row = setting_row_top_custom(&p, lang_info, lang_dropdown, false);
+        let lang_row = setting_row_custom(&s, lang_info, lang_dropdown);
 
         let appearance = section(
             crate::i18n::t("外观"),
-            &p,
+            &s,
             vec![
-                setting_row(&p, crate::i18n::t("主题"), None, theme_seg, false),
+                setting_row(&s, crate::i18n::t("主题"), None, theme_seg),
                 lang_row,
                 div().child(glass_row),
             ],
         );
 
-        // 2. 启动默认进入（与侧栏空间切换同源，不铺立体凹槽）
-        let mut space_seg = ghost_seg().flex_shrink_0();
+        // 2. 启动默认进入：同一套中性分段槽
+        let mut space_seg = neutral_seg(&s);
         #[cfg(feature = "devtools")]
         {
             space_seg = space_seg.child(crate::devtools::rect_probe(
@@ -193,7 +197,7 @@ impl AppView {
             let active = current_space == sp;
             let hover = self.hover_value(id);
             space_seg = space_seg.child(
-                ghost_seg_option(&p, id, label, active, hover)
+                neutral_seg_option(&s, id, label, active, hover)
                     .on_hover(cx.listener(move |this, h: &bool, _, cx| {
                         this.set_hover_target(id, if *h { 1. } else { 0. });
                         cx.notify();
@@ -205,7 +209,7 @@ impl AppView {
         }
 
         let reset_hover = self.hover_value("set:layout:reset");
-        let reset_button = small_button(&p, "set:layout:reset", crate::i18n::t("恢复默认"), reset_hover)
+        let reset_button = small_button(&s, "set:layout:reset", crate::i18n::t("恢复默认"), reset_hover)
             .on_hover(cx.listener(|this, h: &bool, _, cx| {
                 this.set_hover_target("set:layout:reset", if *h { 1. } else { 0. });
                 cx.notify();
@@ -216,10 +220,10 @@ impl AppView {
 
         let workspace = section(
             crate::i18n::t("工作区"),
-            &p,
+            &s,
             vec![
-                setting_row(&p, crate::i18n::t("启动默认进入"), None, space_seg, false),
-                setting_row(&p, crate::i18n::t("分栏宽度"), None, reset_button, true),
+                setting_row(&s, crate::i18n::t("启动默认进入"), None, space_seg),
+                setting_row(&s, crate::i18n::t("分栏宽度"), None, reset_button),
             ],
         );
 
@@ -237,9 +241,9 @@ impl AppView {
         } else {
             crate::i18n::t("已关闭，仍可在软件内直接粘贴导入").to_string()
         };
-        let mut info = row_info(&p, crate::i18n::t("全局快捷粘贴"), Some(desc));
+        let mut info = row_info(&s, crate::i18n::t("全局快捷粘贴"), Some(desc));
         if warn {
-            let color = warn_text();
+            let color = warn_text(&s);
             info = v_flex()
                 .flex_1()
                 .min_w(px(0.))
@@ -248,7 +252,7 @@ impl AppView {
                     div()
                         .text_size(px(13.))
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(p.text)
+                        .text_color(s.text)
                         .child(crate::i18n::t("全局快捷粘贴")),
                 )
                 .child(
@@ -262,11 +266,10 @@ impl AppView {
                 );
         }
         let hotkey_row = setting_row_clickable_custom(
-            &p,
+            &s,
             "set:general:hotkey",
             info,
-            toggle_switch(&p, on && windows),
-            false,
+            ink_switch(&s, on && windows),
         )
         .when(windows, |d| {
             d.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -279,7 +282,7 @@ impl AppView {
 
         let shortcuts_hover = self.hover_value("set:shortcuts:open");
         let shortcuts_button =
-            small_button(&p, "set:shortcuts:open", crate::i18n::t("查看（?）"), shortcuts_hover)
+            small_button(&s, "set:shortcuts:open", crate::i18n::t("查看（?）"), shortcuts_hover)
                 .on_hover(cx.listener(|this, h: &bool, _, cx| {
                     this.set_hover_target("set:shortcuts:open", if *h { 1. } else { 0. });
                     cx.notify();
@@ -291,10 +294,10 @@ impl AppView {
 
         let shortcuts = section(
             crate::i18n::t("快捷键"),
-            &p,
+            &s,
             vec![
                 div().child(hotkey_row),
-                setting_row(&p, crate::i18n::t("全部快捷键"), None, shortcuts_button, true),
+                setting_row(&s, crate::i18n::t("全部快捷键"), None, shortcuts_button),
             ],
         );
 

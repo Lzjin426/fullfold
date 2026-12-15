@@ -7,6 +7,7 @@ use crate::ui::reader_pane::READER_FONT_PRESETS;
 impl AppView {
     pub(super) fn render_settings_reader(&mut self, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
+        let s = SettingsStyle::for_palette(p.is_dark);
         let fs =
             fullfold_core::config::typography::clamp_reader_font_size(self.settings.reader_font_size);
         let lh = fullfold_core::config::typography::clamp_reader_line_height(
@@ -20,7 +21,7 @@ impl AppView {
             .items_center()
             .gap(px(2.))
             .child(
-                ghost_step_button(&p, "set:rd:fs-dec", "−").on_click(
+                step_button(&s, "set:rd:fs-dec", "−").on_click(
                     cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.settings.reader_font_size = this
                             .settings
@@ -39,11 +40,11 @@ impl AppView {
                     .justify_center()
                     .text_size(px(12.5))
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(p.text)
+                    .text_color(s.text)
                     .child(fs.to_string()),
             )
             .child(
-                ghost_step_button(&p, "set:rd:fs-inc", "+").on_click(
+                step_button(&s, "set:rd:fs-inc", "+").on_click(
                     cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.settings.reader_font_size = (this.settings.reader_font_size + 1)
                             .min(fullfold_core::config::typography::READER_FONT_SIZE_MAX);
@@ -53,8 +54,8 @@ impl AppView {
                 ),
             );
 
-        // 2. 行距（无槽文字轻选）
-        let mut lh_seg = ghost_seg().flex_shrink_0();
+        // 2. 行距（中性分段）
+        let mut lh_seg = neutral_seg(&s);
         #[cfg(feature = "devtools")]
         {
             lh_seg = lh_seg.child(crate::devtools::rect_probe(
@@ -69,7 +70,7 @@ impl AppView {
             let active = (lh as i32 - val as i32).abs() <= 10;
             let hover = self.hover_value(id);
             lh_seg = lh_seg.child(
-                ghost_seg_option(&p, id, label, active, hover)
+                neutral_seg_option(&s, id, label, active, hover)
                     .on_hover(cx.listener(move |this, h: &bool, _, cx| {
                         this.set_hover_target(id, if *h { 1. } else { 0. });
                         cx.notify();
@@ -87,7 +88,7 @@ impl AppView {
         }
 
         // 3. 版心宽度
-        let mut rw_seg = ghost_seg().flex_shrink_0();
+        let mut rw_seg = neutral_seg(&s);
         #[cfg(feature = "devtools")]
         {
             rw_seg = rw_seg.child(crate::devtools::rect_probe(
@@ -102,7 +103,7 @@ impl AppView {
             let active = rw == val;
             let hover = self.hover_value(id);
             rw_seg = rw_seg.child(
-                ghost_seg_option(&p, id, label, active, hover)
+                neutral_seg_option(&s, id, label, active, hover)
                     .on_hover(cx.listener(move |this, h: &bool, _, cx| {
                         this.set_hover_target(id, if *h { 1. } else { 0. });
                         cx.notify();
@@ -121,13 +122,13 @@ impl AppView {
 
         // 4. 正文字体（与阅读器弹层同源）
         let current_font = self.settings.reader_font.clone();
-        let mut font_seg = ghost_seg().flex_shrink_0();
+        let mut font_seg = neutral_seg(&s);
         for (v, lbl) in READER_FONT_PRESETS.into_iter() {
             let active = current_font == v;
             let key = format!("set:rd:font:{v}");
             let hover = self.hover_value(&key);
             font_seg = font_seg.child(
-                ghost_seg_option(&p, key.clone(), crate::i18n::t(lbl), active, hover)
+                neutral_seg_option(&s, key.clone(), crate::i18n::t(lbl), active, hover)
                     .on_hover(cx.listener(move |this, h: &bool, _, cx| {
                         this.set_hover_target(&key, if *h { 1. } else { 0. });
                         cx.notify();
@@ -140,12 +141,11 @@ impl AppView {
 
         // 5. 首行缩进两字（与阅读器弹层同一持久化字段）
         let indent_row = setting_row_clickable(
-            &p,
+            &s,
             "set:rd:indent",
             crate::i18n::t("首行缩进两字"),
             Some(crate::i18n::t("仅影响阅读排版，复制不带空格").to_string()),
-            toggle_switch(&p, self.settings.reader_indent),
-            true,
+            ink_switch(&s, self.settings.reader_indent),
         )
         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
             let next = !this.settings.reader_indent;
@@ -154,26 +154,27 @@ impl AppView {
 
         let typography = section(
             crate::i18n::t("排版"),
-            &p,
+            &s,
             vec![
-                setting_row(&p, crate::i18n::t("正文字号"), None, stepper, false),
-                setting_row(&p, crate::i18n::t("行距"), None, lh_seg, false),
-                setting_row(&p, crate::i18n::t("版心宽度"), None, rw_seg, false),
-                setting_row(&p, crate::i18n::t("正文字体"), None, font_seg, false),
+                setting_row(&s, crate::i18n::t("正文字号"), None, stepper),
+                setting_row(&s, crate::i18n::t("行距"), None, lh_seg),
+                setting_row(&s, crate::i18n::t("版心宽度"), None, rw_seg),
+                setting_row(&s, crate::i18n::t("正文字体"), None, font_seg),
                 div().child(indent_row),
             ],
         );
 
-        let preview = soft_surface(&p)
-            .gap(px(8.))
-            .child(group_label(crate::i18n::t("预览"), &p))
-            .child(
+        let preview = section(
+            crate::i18n::t("预览"),
+            &s,
+            vec![div().px(px(14.)).py(px(12.)).child(
                 div()
                     .text_size(px(fs as f32))
                     .line_height(relative((lh as f32) / 100.0))
-                    .text_color(p.text)
+                    .text_color(s.text)
                     .child(crate::i18n::t("本地优先的知识剪藏，把散落的网页文章、划词批注与视觉灵感沉淀到可控的本地文件夹中，随时检索并离线重读。")),
-            );
+            )],
+        );
 
         v_flex().gap(px(22.)).child(typography).child(preview)
     }

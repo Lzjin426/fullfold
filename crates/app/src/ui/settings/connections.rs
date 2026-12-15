@@ -23,6 +23,7 @@ impl AppView {
     /// 设置 → 连接：笔记软件导出（Quiet.md）与 AI / 命令行接入。
     pub(super) fn render_settings_connections(&mut self, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
+        let s = SettingsStyle::for_palette(p.is_dark);
         let quiet_bin = self.quiet_bin_probe();
         let quiet_ok = quiet_bin.is_some();
         let quiet_target = match (&self.settings.quiet_library, &self.settings.quiet_folder) {
@@ -41,20 +42,14 @@ impl AppView {
         let quiet_status = div()
             .text_size(px(12.))
             .font_weight(FontWeight::MEDIUM)
-            .text_color(if quiet_ok { ok_text(&p) } else { p.text_tertiary })
+            .text_color(if quiet_ok { ok_text(&s) } else { s.text3 })
             .child(if quiet_ok { crate::i18n::t("可用") } else { crate::i18n::t("未安装") });
-        let quiet_row = setting_row(
-            &p,
-            "Quiet.md",
-            Some(quiet_desc),
-            quiet_status,
-            false,
-        );
+        let quiet_row = setting_row(&s, "Quiet.md", Some(quiet_desc), quiet_status);
 
         let mut clear_ctl = h_flex().items_center();
         if quiet_target.is_some() {
             clear_ctl = clear_ctl.child(
-                ghost_button(&p, "set:conn:clear-quiet", crate::i18n::t("清除记忆"), clear_hover)
+                ghost_button(&s, "set:conn:clear-quiet", crate::i18n::t("清除记忆"), clear_hover)
                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
                         this.set_hover_target(
                             "set:conn:clear-quiet",
@@ -72,23 +67,21 @@ impl AppView {
             );
         }
         let target_row = setting_row(
-            &p,
+            &s,
             crate::i18n::t("默认导出目标"),
             Some(
                 quiet_target
                     .unwrap_or_else(|| crate::i18n::t("将在下次导出到 Quiet 时自动记住").to_string()),
             ),
             clear_ctl,
-            false,
         );
 
         let hl_row = setting_row_clickable(
-            &p,
+            &s,
             "set:conn:quiet-hl",
             crate::i18n::t("导出附带高亮与批注"),
             None,
-            toggle_switch(&p, include_hl),
-            true,
+            ink_switch(&s, include_hl),
         )
         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
             this.settings.quiet_include_highlights =
@@ -99,7 +92,7 @@ impl AppView {
 
         let quiet_section = section(
             crate::i18n::t("笔记软件导出"),
-            &p,
+            &s,
             vec![quiet_row, target_row, div().child(hl_row)],
         );
 
@@ -110,12 +103,11 @@ impl AppView {
         let copy_hover = self.hover_value("set:conn:copy-skill");
 
         let cli_toggle_row = setting_row_clickable(
-            &p,
+            &s,
             "set:conn:cli-toggle",
             crate::i18n::t("命令行工具接入"),
             Some(crate::i18n::t("允许授权的 AI 助手读写本地库").to_string()),
-            toggle_switch(&p, cli_on),
-            false,
+            ink_switch(&s, cli_on),
         )
         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
             let next = !this.settings.cli_enabled;
@@ -134,13 +126,13 @@ impl AppView {
                 div()
                     .text_size(px(13.))
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(p.text)
+                    .text_color(s.text)
                     .child(crate::i18n::t("命令行状态")),
             )
             .child(
                 div()
                     .text_size(px(11.5))
-                    .text_color(if cli_on { ok_text(&p) } else { p.text_secondary })
+                    .text_color(if cli_on { ok_text(&s) } else { s.text2 })
                     .child(if cli_on {
                         crate::i18n::t("已开启，fullfold-cli 可用")
                     } else {
@@ -153,10 +145,10 @@ impl AppView {
                     .text_ellipsis()
                     .whitespace_nowrap()
                     .text_size(px(11.))
-                    .text_color(p.text_tertiary)
+                    .text_color(s.text3)
                     .child(cli_path),
             );
-        let recheck_btn = ghost_button(&p, "set:conn:recheck", crate::i18n::t("重新检测"), recheck_hover)
+        let recheck_btn = ghost_button(&s, "set:conn:recheck", crate::i18n::t("重新检测"), recheck_hover)
             .on_hover(cx.listener(|this, h: &bool, _, cx| {
                 this.set_hover_target("set:conn:recheck", if *h { 1. } else { 0. });
                 cx.notify();
@@ -170,11 +162,10 @@ impl AppView {
                 this.show_notice(crate::i18n::t("已重新检测 Quiet 连接组件").to_string());
                 cx.notify();
             }));
-        let cli_status_row =
-            setting_row_custom(&p, cli_info, recheck_btn, false);
+        let cli_status_row = setting_row_custom(&s, cli_info, recheck_btn);
 
         let copy_btn = small_button(
-            &p,
+            &s,
             "set:conn:copy-skill",
             crate::i18n::t("复制命令"),
             copy_hover,
@@ -191,23 +182,23 @@ impl AppView {
             cx.notify();
         }));
         let skill_row = setting_row(
-            &p,
+            &s,
             crate::i18n::t("Agent 技能安装命令"),
             Some("npx skills add Lzjin426/fullfold -g -y".to_string()),
             copy_btn,
-            false,
         );
 
-        let mut cli_section = section(
-            crate::i18n::t("AI 与命令行"),
-            &p,
-            vec![div().child(cli_toggle_row), cli_status_row, skill_row],
-        );
-        cli_section = cli_section.child(
-            div().pt(px(8.)).child(muted_note(
-                &p,
+        let cli_note = div()
+            .px(px(14.))
+            .py(px(10.))
+            .child(muted_note(
+                &s,
                 crate::i18n::t("开启后，授权的工具可以读写本地储存库，请只交给信任的工具使用。"),
-            )),
+            ));
+        let cli_section = section(
+            crate::i18n::t("AI 与命令行"),
+            &s,
+            vec![div().child(cli_toggle_row), cli_status_row, skill_row, cli_note],
         );
 
         v_flex().gap(px(22.)).child(quiet_section).child(cli_section)
@@ -219,6 +210,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Div {
         let p = self.palette;
+        let s = SettingsStyle::for_palette(p.is_dark);
         let telemetry_on = self.settings.telemetry_enabled;
         let telemetry_info = v_flex()
             .flex_1()
@@ -228,26 +220,25 @@ impl AppView {
                 div()
                     .text_size(px(13.))
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(p.text)
+                    .text_color(s.text)
                     .child(crate::i18n::t("匿名使用统计")),
             )
             .child(
                 div()
                     .text_size(px(11.5))
                     .line_height(relative(1.45))
-                    .text_color(p.text_tertiary)
+                    .text_color(s.text2)
                     .child(crate::i18n::t("仅统计每日打开与基础功能次数，绝不上传内容、网址、路径或 IP；关闭立即清除本地随机编号")),
             );
         let privacy = section(
             crate::i18n::t("隐私"),
-            &p,
+            &s,
             vec![div().child(
                 setting_row_clickable_custom(
-                    &p,
+                    &s,
                     "set:adv:telemetry",
                     telemetry_info,
-                    toggle_switch(&p, telemetry_on),
-                    true,
+                    ink_switch(&s, telemetry_on),
                 )
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                     let next = !this.settings.telemetry_enabled;

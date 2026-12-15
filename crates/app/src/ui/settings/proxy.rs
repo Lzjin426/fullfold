@@ -50,6 +50,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Div {
         let p = self.palette;
+        let s = SettingsStyle::for_palette(p.is_dark);
         let mode = ProxyMode::from_setting(&self.settings.proxy_mode);
         let config = self.settings.proxy_config();
         let resolved = fullfold_core::net::resolve(&config);
@@ -63,8 +64,8 @@ impl AppView {
             ProxyMode::Direct => crate::i18n::t("始终直连，不走任何代理").to_string(),
         };
 
-        // 无槽文字轻选：代理模式不再铺满一条厚重灰槽。
-        let mut modes = ghost_seg().flex_shrink_0();
+        // 中性浅灰槽分段：跟随系统 / 手动 / 直连
+        let mut modes = neutral_seg(&s);
         for (value, label) in [
             (ProxyMode::System, crate::i18n::t("跟随系统")),
             (ProxyMode::Manual, crate::i18n::t("手动")),
@@ -78,7 +79,7 @@ impl AppView {
             };
             let hover = self.hover_value(key);
             modes = modes.child(
-                ghost_seg_option(&p, key, label, active, hover)
+                neutral_seg_option(&s, key, label, active, hover)
                     .on_hover(cx.listener(move |this, h: &bool, _, cx| {
                         this.set_hover_target(key, if *h { 1. } else { 0. });
                         cx.notify();
@@ -91,7 +92,7 @@ impl AppView {
 
         let has_result = self.video.proxy_result.is_some();
         let mut rows: Vec<Div> = Vec::new();
-        rows.push(setting_row(&p, crate::i18n::t("代理模式"), Some(desc), modes, false));
+        rows.push(setting_row(&s, crate::i18n::t("代理模式"), Some(desc), modes));
 
         if mode == ProxyMode::Manual {
             let input = self.ensure_proxy_input(window, cx);
@@ -99,7 +100,7 @@ impl AppView {
             let input_for_test = input.clone();
             let save_hover = self.hover_value("set:proxy:save");
             let test_hover = self.hover_value("set:proxy:test");
-            let save_btn = small_button(&p, "set:proxy:save", crate::i18n::t("保存"), save_hover)
+            let save_btn = small_button(&s, "set:proxy:save", crate::i18n::t("保存"), save_hover)
                 .on_hover(cx.listener(|this, h: &bool, _, cx| {
                     this.set_hover_target("set:proxy:save", if *h { 1. } else { 0. });
                     cx.notify();
@@ -114,7 +115,7 @@ impl AppView {
                     cx.notify();
                 }));
             let test_btn = small_button(
-                &p,
+                &s,
                 "set:proxy:test",
                 if self.video.proxy_testing {
                     crate::i18n::t("测试中…")
@@ -138,19 +139,18 @@ impl AppView {
             let manual_row = h_flex()
                 .items_center()
                 .gap(px(8.))
-                .py(px(11.))
-                .when(!has_result, |d| d.pb(px(2.)))
-                .when(has_result, |d| d.border_b_1().border_color(hairline(&p)))
+                .px(px(14.))
+                .py(px(9.))
                 .child(
                     div()
                         .flex_1()
                         .min_w(px(0.))
-                        .h(px(28.))
-                        .px(px(8.))
+                        .h(px(30.))
+                        .px(px(9.))
                         .rounded(px(crate::palette::RADIUS_CONTROL))
-                        .bg(p.raised)
+                        .bg(s.control_bg)
                         .border_1()
-                        .border_color(p.border)
+                        .border_color(s.border_soft)
                         .flex()
                         .items_center()
                         .child(Input::new(&input).appearance(false)),
@@ -161,7 +161,7 @@ impl AppView {
         } else {
             let probe_hover = self.hover_value("set:proxy:probe");
             let test_btn = small_button(
-                &p,
+                &s,
                 "set:proxy:probe",
                 if self.video.proxy_testing {
                     crate::i18n::t("测试中…")
@@ -178,17 +178,16 @@ impl AppView {
                 this.test_proxy(cx);
             }));
             rows.push(setting_row(
-                &p,
+                &s,
                 crate::i18n::t("连通性测试"),
                 None,
                 test_btn,
-                !has_result,
             ));
         }
 
         if let Some(result) = self.video.proxy_result.clone() {
             let (text, color) = match result {
-                Ok(text) => (text, ok_text(&p)),
+                Ok(text) => (text, ok_text(&s)),
                 Err(reason) => (
                     crate::i18n::tf("连接失败：{reason}。检查代理地址与网络后重试；也可以先切到「直连」。", &[("reason", format!("{}", reason))]),
                     p.danger,
@@ -196,10 +195,11 @@ impl AppView {
             };
             rows.push(
                 div()
-                    .pt(px(8.))
+                    .px(px(14.))
+                    .py(px(10.))
                     .child(
                         div()
-                            .text_size(px(11.))
+                            .text_size(px(11.5))
                             .line_height(relative(1.45))
                             .text_color(color)
                             .child(text),
@@ -207,6 +207,7 @@ impl AppView {
             );
         }
 
-        section(crate::i18n::t("网络代理"), &p, rows)
+        let _ = has_result;
+        section(crate::i18n::t("网络代理"), &s, rows)
     }
 }

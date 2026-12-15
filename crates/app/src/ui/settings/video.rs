@@ -11,6 +11,7 @@ impl AppView {
     /// 进入页面检测一次，安装进度由后台消息就地更新；全程无轮询。
     pub(super) fn render_video_section(&mut self, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
+        let s = SettingsStyle::for_palette(p.is_dark);
         let install_ui = self
             .video
             .install
@@ -20,7 +21,7 @@ impl AppView {
         let open_hover = self.hover_value("set:conn:vg-open");
 
         let recheck_button = |hover: f32| {
-            ghost_button(&p, "set:conn:vg-recheck", crate::i18n::t("重新检测"), hover)
+            ghost_button(&s, "set:conn:vg-recheck", crate::i18n::t("重新检测"), hover)
         };
 
         let mut rows: Vec<Div> = Vec::new();
@@ -28,11 +29,10 @@ impl AppView {
         match self.video.engines.clone() {
             None => {
                 rows.push(setting_row(
-                    &p,
+                    &s,
                     crate::i18n::t("检测状态"),
                     Some(crate::i18n::t("正在检测引擎安装状态…").to_string()),
                     div(),
-                    true,
                 ));
             }
             Some(Err(error)) => {
@@ -44,7 +44,7 @@ impl AppView {
                         div()
                             .text_size(px(13.))
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(p.text)
+                            .text_color(s.text)
                             .child(crate::i18n::t("引擎检测失败")),
                     )
                     .child(
@@ -68,7 +68,7 @@ impl AppView {
                         this.request_video_engines_status();
                         cx.notify();
                     }));
-                rows.push(setting_row_custom(&p, info, btn, true));
+                rows.push(setting_row_custom(&s, info, btn));
             }
             Some(Ok(report)) => {
                 for row in &report.rows {
@@ -127,7 +127,7 @@ impl AppView {
                         if !cancelling {
                             let cancel_hover = self.hover_value("set:conn:vg-cancel");
                             action = action.child(
-                                ghost_button(&p, "set:conn:vg-cancel", crate::i18n::t("取消"), cancel_hover)
+                                ghost_button(&s, "set:conn:vg-cancel", crate::i18n::t("取消"), cancel_hover)
                                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
                                         this.set_hover_target(
                                             "set:conn:vg-cancel",
@@ -147,7 +147,7 @@ impl AppView {
                             action = action.child(
                                 div()
                                     .text_size(px(11.))
-                                    .text_color(p.text_tertiary)
+                                    .text_color(s.text3)
                                     .child(format!("{percent}%")),
                             );
                         }
@@ -155,7 +155,7 @@ impl AppView {
                         action = action.child(
                             div()
                                 .text_size(px(11.))
-                                .text_color(p.text_tertiary)
+                                .text_color(s.text3)
                                 .child(crate::i18n::t("等待其它引擎")),
                         );
                     } else if !row.installed && row.system_path.is_none() {
@@ -166,7 +166,7 @@ impl AppView {
                         };
                         let install_hover = self.hover_value(install_key);
                         action = action.child(
-                            small_button(&p, install_key, crate::i18n::t("安装"), install_hover)
+                            small_button(&s, install_key, crate::i18n::t("安装"), install_hover)
                                 .on_hover(cx.listener(move |this, h: &bool, _, cx| {
                                     this.set_hover_target(install_key, if *h { 1. } else { 0. });
                                     cx.notify();
@@ -184,7 +184,7 @@ impl AppView {
                         let import_hover = self.hover_value(import_key);
                         action = action.child(
                             ghost_button(
-                                &p,
+                                &s,
                                 import_key,
                                 if self.video.importing {
                                     crate::i18n::t("导入中…")
@@ -207,7 +207,7 @@ impl AppView {
                         EngineTool::YtDlp => crate::i18n::t("视频下载器 · yt-dlp"),
                         EngineTool::Ffmpeg => crate::i18n::t("音视频合成器 · ffmpeg"),
                     };
-                    let mut info = row_info_lines(&p, title, std::iter::once(status));
+                    let mut info = row_info_lines(&s, title, std::iter::once(status));
                     if let Some(path) = path_text {
                         info = info.child(
                             div()
@@ -215,11 +215,11 @@ impl AppView {
                                 .text_ellipsis()
                                 .whitespace_nowrap()
                                 .text_size(px(11.))
-                                .text_color(p.text_tertiary)
+                                .text_color(s.text3)
                                 .child(path),
                         );
                     }
-                    rows.push(setting_row_custom(&p, info, action, false));
+                    rows.push(setting_row_custom(&s, info, action));
 
                     if let Some((_, stage, downloaded, total, cancelling)) = installing
                         && stage == "download"
@@ -228,14 +228,14 @@ impl AppView {
                     {
                         rows.push(
                             div()
-                                .pt(px(2.))
-                                .pb(px(10.))
+                                .px(px(14.))
+                                .py(px(8.))
                                 .child(
                                     div()
                                         .w_full()
                                         .h(px(2.))
                                         .rounded(px(1.))
-                                        .bg(p.hover)
+                                        .bg(s.hover)
                                         .child(
                                             div()
                                                 .h(px(2.))
@@ -245,7 +245,7 @@ impl AppView {
                                                         / total as f32)
                                                         .clamp(0.0, 1.0),
                                                 ))
-                                                .bg(p.accent),
+                                                .bg(s.ink),
                                         ),
                                 ),
                         );
@@ -256,7 +256,7 @@ impl AppView {
                 if let Some(error) = self.video.install_error.clone() {
                     let retry_hover = self.hover_value("set:conn:vg-retry");
                     let retry_btn = small_button(
-                        &p,
+                        &s,
                         "set:conn:vg-retry",
                         crate::i18n::t("一键重试"),
                         retry_hover,
@@ -294,6 +294,7 @@ impl AppView {
                     }));
                     rows.push(div().child(
                         v_flex()
+                            .px(px(14.))
                             .py(px(10.))
                             .gap(px(6.))
                             .child(
@@ -308,7 +309,7 @@ impl AppView {
                 }
 
                 // 底部引擎目录与维护动作（保持最后一行无底线）。
-                let open_btn = ghost_button(&p, "set:conn:vg-open", crate::i18n::t("打开文件夹"), open_hover)
+                let open_btn = ghost_button(&s, "set:conn:vg-open", crate::i18n::t("打开文件夹"), open_hover)
                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
                         this.set_hover_target("set:conn:vg-open", if *h { 1. } else { 0. });
                         cx.notify();
@@ -343,18 +344,17 @@ impl AppView {
                     .child(open_btn)
                     .child(recheck_btn);
                 rows.push(setting_row_custom(
-                    &p,
+                    &s,
                     row_info_lines(
-                        &p,
+                        &s,
                         crate::i18n::t("引擎目录"),
                         [report.dir.display().to_string()],
                     ),
                     footer_ctl,
-                    true,
                 ));
             }
         }
 
-        section(crate::i18n::t("视频离线组件"), &p, rows)
+        section(crate::i18n::t("视频离线组件"), &s, rows)
     }
 }
