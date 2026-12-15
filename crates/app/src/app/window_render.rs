@@ -353,6 +353,28 @@ impl Render for AppView {
                     this.interaction.drag_count = ev.drag(cx).paths().len();
                     cx.notify();
                 },
+            ))
+            .on_drag_move::<DragItems>(cx.listener(
+                |this, ev: &DragMoveEvent<DragItems>, window, cx| {
+                    let pos = ev.event.position;
+                    let vp = window.viewport_size();
+                    let local = (pos.x.as_f32(), pos.y.as_f32());
+                    let viewport = (vp.width.as_f32(), vp.height.as_f32());
+                    let ids = ev.drag(cx).ids.clone();
+                    this.note_compare_drag_library(ids, local, viewport);
+                    cx.notify();
+                },
+            ))
+            .on_drag_move::<DragQuietImages>(cx.listener(
+                |this, ev: &DragMoveEvent<DragQuietImages>, window, cx| {
+                    let pos = ev.event.position;
+                    let vp = window.viewport_size();
+                    let local = (pos.x.as_f32(), pos.y.as_f32());
+                    let viewport = (vp.width.as_f32(), vp.height.as_f32());
+                    let items = ev.drag(cx).items.clone();
+                    this.note_compare_drag_quiet(items, local, viewport);
+                    cx.notify();
+                },
             ));
         if crate::palette::glass_enabled() && !is_fullscreen {
             // 玻璃模式根窗整层透明：列间缝隙与 1px 分隔线下方原本是透空的，
@@ -399,9 +421,12 @@ impl Render for AppView {
 
         // 窗口根统一承接焦点与键盘：挂在最外层 wrapper 上，即使焦点悬空/失联
         // 也能收到捕获阶段快捷键；全局搜索层放在所有内容浮层之后，盖在阅读器等之上。
+        let compare_drag_watcher = self.render_compare_drag_watcher(cx);
+        let compare_drag_hint = self.render_compare_drag_hint();
         let outer = div()
             .size_full()
             .relative()
+            .child(compare_drag_watcher)
             .track_focus(&focus)
             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 if this.handle_global_search_capture(ev, window, cx) {
@@ -437,7 +462,8 @@ impl Render for AppView {
             .children(video_orb)
             .children(video_lightbox)
             .children(video_close_guard)
-            .children(window_controls);
+            .children(window_controls)
+            .children(compare_drag_hint);
         outer
     }
 }

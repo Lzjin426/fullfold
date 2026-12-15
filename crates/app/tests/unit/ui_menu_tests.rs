@@ -15,6 +15,7 @@ fn labels(plan: &[Vec<MenuEntry>]) -> Vec<String> {
         .flatten()
         .map(|entry| match entry {
             MenuEntry::Open(kind) => open_label(*kind).to_string(),
+            MenuEntry::CompareWindow => "在独立对照窗中打开".into(),
             MenuEntry::OpenUrl => "跳回原网页".into(),
             MenuEntry::QuietExport(label)
             | MenuEntry::ObsidianExport(label)
@@ -115,6 +116,7 @@ fn item_menu_follows_frozen_section_order() {
         labels(&plan),
         vec![
             "预览大图",
+            "在独立对照窗中打开",
             "跳回原网页",
             "导出到 Quiet…",
             "导出到 Obsidian…",
@@ -239,7 +241,7 @@ fn empty_organize_block_does_not_draw_an_extra_separator() {
         false,
     );
     let lens: Vec<usize> = plan.iter().map(Vec::len).collect();
-    assert_eq!(lens, vec![4, 3, 0, 1], "没有文件夹时整理组为空");
+    assert_eq!(lens, vec![5, 3, 0, 1], "没有文件夹时整理组为空");
     assert_eq!(
         panel_slots(&lens),
         vec![

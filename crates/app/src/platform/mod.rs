@@ -2,6 +2,7 @@
 //! 避免 `Command::new` 与平台分支散落到业务和界面模块。
 
 pub(crate) mod caps;
+pub(crate) mod compare_window;
 pub(crate) mod locale;
 pub(crate) mod process;
 pub(crate) mod shell;

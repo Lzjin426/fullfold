@@ -18,6 +18,8 @@ pub(crate) struct SelectionSummary {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum MenuEntry {
     Open(ItemKind),
+    /// 在独立单图对照窗中打开（仅单张图片）。
+    CompareWindow,
     OpenUrl,
     QuietExport(String),
     ObsidianExport(String),
@@ -158,6 +160,9 @@ pub(crate) fn item_menu_plan(
     if single {
         if let Some(kind) = primary {
             open.push(MenuEntry::Open(kind));
+            if kind == ItemKind::Image {
+                open.push(MenuEntry::CompareWindow);
+            }
         }
         if primary_url.is_some() {
             open.push(MenuEntry::OpenUrl);

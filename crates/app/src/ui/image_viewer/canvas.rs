@@ -137,12 +137,17 @@ impl AppView {
                     });
                 });
                 let up_weak = paint_weak.clone();
-                window.on_mouse_event(move |ev: &MouseUpEvent, phase, _window, cx| {
+                window.on_mouse_event(move |ev: &MouseUpEvent, phase, window, cx| {
                     if phase != DispatchPhase::Capture || ev.button != MouseButton::Left {
                         return;
                     }
+                    let pointer = (ev.position.x.as_f32(), ev.position.y.as_f32());
+                    let vp = window.viewport_size();
+                    let viewport = (vp.width.as_f32(), vp.height.as_f32());
+                    let bounds = window.bounds();
+                    let origin = (bounds.origin.x.as_f32(), bounds.origin.y.as_f32());
                     let _ = up_weak.update(cx, |app, cx| {
-                        if app.viewer_drag_end(surface) {
+                        if app.viewer_drag_end_at(surface, pointer, viewport, origin, cx) {
                             cx.notify();
                         }
                     });

@@ -1,7 +1,9 @@
 //! Quiet gallery cards.
 
 use super::*;
-use crate::{ContextMenu, ContextMenuKind};
+use crate::{
+    ContextMenu, ContextMenuKind, DragQuietImages, DragThumbGhost, QuietDragItem,
+};
 
 /// 悬停导入操作条是离散交互层：只看当前真实悬停卡片，不随 hover 淡出浮点延迟残留。
 pub(crate) fn quiet_card_actions_visible(hovered: bool, selected: bool) -> bool {
@@ -9,6 +11,41 @@ pub(crate) fn quiet_card_actions_visible(hovered: bool, selected: bool) -> bool 
 }
 
 impl AppView {
+    /// 外部仓库卡片/行拖拽载荷：多选整组或单张图片；类型独立于图库 DragItems。
+    fn quiet_drag_payload(
+        &self,
+        root: &Path,
+        image: &QuietImage,
+        abs: &Path,
+    ) -> DragQuietImages {
+        let multi = self.quiet.selection.len() > 1
+            && self.quiet.selection.iter().any(|rel| rel == &image.rel);
+        if multi {
+            let items = self
+                .quiet
+                .flat
+                .iter()
+                .filter(|img| self.quiet.selection.iter().any(|rel| rel == &img.rel))
+                .map(|img| QuietDragItem {
+                    abs: img.abs_path(root),
+                    name: img.name.clone(),
+                    width: img.width,
+                    height: img.height,
+                })
+                .collect();
+            DragQuietImages { items }
+        } else {
+            DragQuietImages {
+                items: vec![QuietDragItem {
+                    abs: abs.to_path_buf(),
+                    name: image.name.clone(),
+                    width: image.width,
+                    height: image.height,
+                }],
+            }
+        }
+    }
+
     pub(super) fn quiet_card(
         &mut self,
         image: &QuietImage,
@@ -38,6 +75,12 @@ impl AppView {
         let name = image.name.clone();
         let abs_for_menu = abs.clone();
         let name_for_menu = name.clone();
+        let drag_payload = self.quiet_drag_payload(&root, image, &abs);
+        let ghost_thumb = thumb.clone();
+        let ghost_cache = self.library.image_cache.clone();
+        let ghost_bg = skeleton::skeleton_base(&p);
+        let ghost_border = p.card_border;
+        let ghost_badge = p.badge;
         let flat_ix_copy = flat_ix;
         let rel = image.rel.clone();
         let radius = crate::palette::RADIUS_CARD;
@@ -176,6 +219,22 @@ impl AppView {
                     .border_color(p.accent)
             })
             .child(inner)
+            .on_drag(drag_payload, move |d, _offset, _, cx| {
+                let (w, h, pad_x, pad_y) = crate::drag_ghost_geometry(card_w, card_h);
+                cx.new(|_| DragThumbGhost {
+                    w,
+                    h,
+                    pad_x,
+                    pad_y,
+                    radius: crate::DRAG_GHOST_RADIUS,
+                    thumb: ghost_thumb.clone(),
+                    bg: ghost_bg,
+                    border: ghost_border,
+                    badge: ghost_badge,
+                    count: d.items.len(),
+                    image_cache: ghost_cache.clone(),
+                })
+            })
             .on_hover(cx.listener({
                 let key = key.clone();
                 move |this, h: &bool, _, cx| {
@@ -258,6 +317,12 @@ impl AppView {
         let size_text = crate::fake::fmt_size(image.size);
         let abs_for_menu = abs.clone();
         let name_for_menu = name.clone();
+        let drag_payload = self.quiet_drag_payload(&root, &image, &abs);
+        let ghost_thumb = thumb.clone();
+        let ghost_cache = self.library.image_cache.clone();
+        let ghost_bg = skeleton::skeleton_base(&p);
+        let ghost_border = p.card_border;
+        let ghost_badge = p.badge;
         let bg = if selected {
             p.accent_soft
         } else if hover > 0.001 {
@@ -349,6 +414,22 @@ impl AppView {
                     .text_color(p.text_tertiary)
                     .child(size_text),
             )
+            .on_drag(drag_payload, move |d, _offset, _, cx| {
+                let (w, h, pad_x, pad_y) = crate::drag_ghost_geometry(34., 34.);
+                cx.new(|_| DragThumbGhost {
+                    w,
+                    h,
+                    pad_x,
+                    pad_y,
+                    radius: crate::DRAG_GHOST_RADIUS,
+                    thumb: ghost_thumb.clone(),
+                    bg: ghost_bg,
+                    border: ghost_border,
+                    badge: ghost_badge,
+                    count: d.items.len(),
+                    image_cache: ghost_cache.clone(),
+                })
+            })
             .on_hover(cx.listener({
                 let key = key.clone();
                 move |this, h: &bool, _, cx| {

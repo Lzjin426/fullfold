@@ -577,24 +577,28 @@ impl AppView {
             }
             Msg::Thumb { id, px, path } => {
                 match path {
-                    Ok(p) => self.library.thumbs.insert(id, px, p),
+                    Ok(p) => self.library.thumbs.insert(id.clone(), px, p),
                     Err(_) => self.library.thumbs.mark_failed(&id, px),
                 }
+                self.sync_compare_gallery_thumb(&id, cx);
                 // 动图首帧/大图缩略图到达后要立刻重绘，否则 Detail 会停在加载提示。
                 cx.notify();
             }
             Msg::OriginalPath { id, path } => {
                 self.library.orig_pending.remove(&id);
-                if let Ok(p) = path {
-                    self.library.orig_failed.remove(&id);
-                    self.library.orig_cache.insert(id.clone(), p.clone());
-                    // 原图路径回填后立刻重绘，让预览从「正在加载原图」切到 Ready。
-                    cx.notify();
-                } else if let Err(reason) = path {
-                    // 记下失败，渲染层据此显示「原图丢失」兜底卡，且不再重发请求。
-                    self.library.orig_failed.insert(id, reason);
-                    cx.notify();
+                match &path {
+                    Ok(p) => {
+                        self.library.orig_failed.remove(&id);
+                        self.library.orig_cache.insert(id.clone(), p.clone());
+                    }
+                    Err(reason) => {
+                        // 记下失败，渲染层据此显示「原图丢失」兜底卡，且不再重发请求。
+                        self.library.orig_failed.insert(id.clone(), reason.clone());
+                    }
                 }
+                self.sync_compare_gallery_original(&id, &path, cx);
+                // 原图路径回填后立刻重绘，让预览从「正在加载原图」切到 Ready。
+                cx.notify();
             }
             Msg::CopyReady {
                 paths,

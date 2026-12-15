@@ -350,6 +350,20 @@ pub(crate) fn apply_after_list(
         app.set_theme_pref(next, cx);
     }
 
+    // 独立对照窗截图：首张图片打开独立对照窗。
+    if matches!(
+        value(&spec, "compare")
+            .map(|v| v.to_ascii_lowercase())
+            .as_deref(),
+        Some("1" | "true" | "open" | "yes" | "on")
+    ) && let Some(ix) = preview_target(app)
+    {
+        let id = app.collection.items[ix].id.clone();
+        let anchor = crate::ui::compare_window::window_center_global(window);
+        app.open_compare_window_gallery(&id, Some(anchor), cx);
+        cx.notify();
+    }
+
     if let Some(inspector) = value(&spec, "inspector") {
         match inspector.to_ascii_lowercase().as_str() {
             "open" | "show" | "shown" => app.set_inspector_open(true),
@@ -382,8 +396,7 @@ pub(crate) fn apply_after_list(
         }
     }
 
-    if let Some(menu) = value(&spec, "menu") {
-        // 位置取视口左上方，右键菜单自身会按四边安全区收进窗口。
+    if let Some(menu) = value(&spec, "menu") {        // 位置取视口左上方，右键菜单自身会按四边安全区收进窗口。
         let x = if app.viewport_w > 0.0 {
             app.viewport_w * 0.36
         } else {

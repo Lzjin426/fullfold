@@ -16,9 +16,9 @@ use web_time::Instant;
 
 /// 胶片条左右各保留的缩略图数量（当前项 + 前后各 24 = 最多 49 个）。
 pub(crate) const FILMSTRIP_RADIUS: usize = 24;
-/// 顶栏文件操作区固定宽度：3 个 28px 图标钮 + 2px 间距 ×2。
-/// 预留固定槽位后，主图库（复制/定位/删除）切到外部仓库（仅定位）时中间按钮组不横向挪位。
-pub(crate) const DETAIL_FILE_TOOLS_W: f32 = 88.0;
+/// 顶栏文件操作区固定宽度：4 个 28px 图标钮 + 2px 间距 ×3。
+/// 预留固定槽位后，主图库（复制/对照窗/定位/删除）切到外部仓库（对照窗/定位）时中间按钮组不横向挪位。
+pub(crate) const DETAIL_FILE_TOOLS_W: f32 = 118.0;
 
 mod logic;
 pub(crate) use logic::*;
@@ -240,6 +240,19 @@ impl AppView {
             .w(px(DETAIL_FILE_TOOLS_W))
             .gap(px(2.))
             .items_center();
+        let compare_source = source;
+        let compare_index = index;
+        let compare_btn = self
+            .detail_icon_button("detail:compare", IconName::AppWindow, false, false, cx)
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                let anchor = crate::ui::compare_window::window_center_global(window);
+                this.open_compare_window_for_preview_source(
+                    compare_source,
+                    compare_index,
+                    Some(anchor),
+                    cx,
+                );
+            }));
         if let Some(id) = item_id.clone() {
             let copy_id = id.clone();
             let copy_btn = self
@@ -260,14 +273,21 @@ impl AppView {
                     this.bg
                         .send(crate::bg::Job::RevealInFinder(reveal_id.clone()));
                 }));
-            file_tools = file_tools.child(copy_btn).child(reveal_btn).child(delete_btn);
-        } else if let Some(target) = reveal.clone() {
-            let reveal_btn = self
-                .detail_icon_button("detail:reveal", IconName::FolderOpen, false, false, cx)
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, _| {
-                    this.reveal_preview_target(target.clone());
-                }));
-            file_tools = file_tools.child(reveal_btn);
+            file_tools = file_tools
+                .child(copy_btn)
+                .child(compare_btn)
+                .child(reveal_btn)
+                .child(delete_btn);
+        } else {
+            file_tools = file_tools.child(compare_btn);
+            if let Some(target) = reveal.clone() {
+                let reveal_btn = self
+                    .detail_icon_button("detail:reveal", IconName::FolderOpen, false, false, cx)
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, _| {
+                        this.reveal_preview_target(target.clone());
+                    }));
+                file_tools = file_tools.child(reveal_btn);
+            }
         }
 
         let detail_h = self.viewport_h.max(300.0);
