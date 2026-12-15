@@ -76,6 +76,40 @@ const K_EVENT_HOT_KEY_PRESSED: u32 = 5;
 const K_EVENT_PARAM_DIRECT_OBJECT: u32 = u32::from_be_bytes(*b"----");
 const TYPE_EVENT_HOTKEY_ID: u32 = u32::from_be_bytes(*b"hkid");
 
+/// `CarbonEvents.h` 的 HotKeyOptions（本机 macOS 27.2 SDK 仅定义这两个常量）：
+/// `kEventHotKeyNoOptions = 0`、`kEventHotKeyExclusive = (1 << 0)`；SDK 中没有
+/// `kEventHotKeyNoAutoRepeat` 位，不要凭经验臆造。
+///
+/// Carbon 对第三方非独占热键的系统边界：非独占热键允许同一组合键被多个应用同时注册且
+/// 全部收到事件（会双触发）；传 `kEventHotKeyExclusive` 后，只要我们的独占注册处于启用
+/// 状态，同组合键的非独占注册者会被系统压制、不再收到事件，因此不会与旧式第三方应用
+/// 双触发。与另一个独占注册者（或本进程重复注册）冲突时，系统返回
+/// `eventHotKeyExistsErr`（-9878），我们据此回传 `Registered(false)` 走温和占用提示；
+/// 已有非独占注册本身不会让独占注册报错（实测 macOS 27.3：独占注册返回 0 并接管按键）。
+const K_EVENT_HOT_KEY_EXCLUSIVE: u32 = 1 << 0;
+const EVENT_HOT_KEY_EXISTS_ERR: i32 = -9878;
+
+/// 传给 `RegisterEventHotKey` 的选项：始终申请独占注册。
+fn register_options() -> u32 {
+    K_EVENT_HOT_KEY_EXCLUSIVE
+}
+
+/// 归类系统注册结果：`noErr` 且拿到非空 `EventHotKeyRef` 才算成功。
+fn classify_register(status: i32, has_ref: bool) -> Result<(), i32> {
+    if status == 0 && has_ref {
+        Ok(())
+    } else if status == 0 {
+        Err(-1)
+    } else {
+        Err(status)
+    }
+}
+
+/// 注册结果 → 回传 UI 的事件：成功为 `Registered(true)`，冲突/失败一律 `Registered(false)`。
+fn registration_event(result: &Result<usize, i32>) -> HotkeyEvent {
+    HotkeyEvent::Registered(result.is_ok())
+}
+
 static HANDLER_INSTALLED: AtomicBool = AtomicBool::new(false);
 static ACTIVE_ID: AtomicU32 = AtomicU32::new(0);
 static NEXT_ID: AtomicU32 = AtomicU32::new(1);
@@ -131,14 +165,15 @@ pub(super) fn register(
             *guard = Some(tx.clone());
         }
         let id = NEXT_ID.fetch_add(1, Ordering::SeqCst).max(1);
-        match unsafe { register_raw(key_code, modifiers, id) } {
+        let result = unsafe { register_raw(key_code, modifiers, id) };
+        match result {
             Ok(hotkey_ref) => {
                 ACTIVE_ID.store(id, Ordering::SeqCst);
-                let _ = tx.try_send(HotkeyEvent::Registered(true));
+                let _ = tx.try_send(registration_event(&Ok(hotkey_ref)));
                 Some(MacHotkey { hotkey_ref, id })
             }
-            Err(_) => {
-                let _ = tx.try_send(HotkeyEvent::Registered(false));
+            Err(status) => {
+                let _ = tx.try_send(registration_event(&Err(status)));
                 None
             }
         }
@@ -210,7 +245,7 @@ unsafe extern "C" fn hotkey_callback(
     0
 }
 
-/// 直接在当前线程注册（调用方负责保证主线程；单测用于真实 OS 注册/冲突回归）。
+/// 直接在当前线程注册（调用方负责保证主线程；仅主线程真实设备验证调用）。
 unsafe fn register_raw(key_code: u32, modifiers: u32, id: u32) -> Result<usize, i32> {
     let mut raw: *mut c_void = std::ptr::null_mut();
     let status = unsafe {
@@ -222,17 +257,11 @@ unsafe fn register_raw(key_code: u32, modifiers: u32, id: u32) -> Result<usize, 
                 id,
             },
             GetApplicationEventTarget(),
-            0,
+            register_options(),
             &mut raw,
         )
     };
-    if status == 0 && !raw.is_null() {
-        Ok(raw as usize)
-    } else if status == 0 {
-        Err(-1)
-    } else {
-        Err(status)
-    }
+    classify_register(status, !raw.is_null()).map(|()| raw as usize)
 }
 
 /// 直接在当前线程注销（调用方负责保证主线程）。
@@ -243,9 +272,13 @@ unsafe fn unregister_raw(raw: usize) -> i32 {
     unsafe { UnregisterEventHotKey(raw as *mut c_void) }
 }
 
+fn is_main_thread() -> bool {
+    unsafe { pthread_main_np() != 0 }
+}
+
 /// 确保闭包在主线程执行并等待结果（已在主线程时直接内联，避免自等死锁）。
 fn run_on_main<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
-    if unsafe { pthread_main_np() } != 0 {
+    if is_main_thread() {
         return work();
     }
     let result: Arc<Mutex<Option<T>>> = Arc::new(Mutex::new(None));
@@ -274,12 +307,57 @@ unsafe extern "C" fn dispatch_trampoline(context: *mut c_void) {
 #[cfg(test)]
 mod tests {
     use super::super::{MAC_MOD_CONTROL, MAC_MOD_OPTION, MAC_MOD_SHIFT};
-    use super::{ensure_handler_installed, register_raw, unregister_raw};
+    use super::{
+        classify_register, ensure_handler_installed, is_main_thread, register_options,
+        register_raw, registration_event, unregister_raw, EVENT_HOT_KEY_EXISTS_ERR,
+        K_EVENT_HOT_KEY_EXCLUSIVE,
+    };
+    use crate::hotkey::HotkeyEvent;
+
+    #[test]
+    fn register_options_request_exclusive_hotkey() {
+        // 与 SDK CarbonEvents.h 对齐：kEventHotKeyExclusive = (1 << 0)，不为 0。
+        assert_eq!(K_EVENT_HOT_KEY_EXCLUSIVE, 1 << 0);
+        assert_eq!(register_options(), K_EVENT_HOT_KEY_EXCLUSIVE);
+        assert_ne!(register_options() & K_EVENT_HOT_KEY_EXCLUSIVE, 0);
+    }
+
+    #[test]
+    fn register_status_maps_conflict_to_registered_false_event() {
+        assert_eq!(classify_register(0, true), Ok(()));
+        assert_eq!(classify_register(0, false), Err(-1), "缺少 EventHotKeyRef 视为失败");
+        assert_eq!(
+            classify_register(EVENT_HOT_KEY_EXISTS_ERR, false),
+            Err(EVENT_HOT_KEY_EXISTS_ERR)
+        );
+        assert_eq!(EVENT_HOT_KEY_EXISTS_ERR, -9878);
+        let ok: Result<usize, i32> = Ok(0x1234);
+        assert!(matches!(
+            registration_event(&ok),
+            HotkeyEvent::Registered(true)
+        ));
+        let conflict: Result<usize, i32> = Err(EVENT_HOT_KEY_EXISTS_ERR);
+        assert!(matches!(
+            registration_event(&conflict),
+            HotkeyEvent::Registered(false)
+        ));
+        let other_failure: Result<usize, i32> = Err(-50);
+        assert!(matches!(
+            registration_event(&other_failure),
+            HotkeyEvent::Registered(false)
+        ));
+    }
 
     /// 真实调用系统 `RegisterEventHotKey` / `UnregisterEventHotKey`：
     /// 重复注册必须被系统判冲突，注销后必须能立即重新注册成功。
+    /// 仅主线程 + WindowServer 环境可跑（默认单测跳过，避免无头 CI 失败）。
     #[test]
+    #[ignore = "requires macOS main thread + WindowServer"]
     fn real_carbon_register_conflicts_and_unregister_releases() {
+        assert!(
+            is_main_thread(),
+            "真实 Carbon 热键回归必须在 macOS 主线程执行（请用主线程真机验证入口）"
+        );
         struct Guard(Option<usize>);
         impl Drop for Guard {
             fn drop(&mut self) {
@@ -298,9 +376,10 @@ mod tests {
             .expect("测试热键应能注册到系统");
         let mut guard = Guard(Some(raw));
         let duplicate = unsafe { register_raw(key_code, modifiers, 9002) };
-        assert!(
-            duplicate.is_err(),
-            "同一组合键重复注册必须被系统拒绝（占用错误），实际：{duplicate:?}"
+        assert_eq!(
+            duplicate,
+            Err(EVENT_HOT_KEY_EXISTS_ERR),
+            "同一组合键重复独占注册必须返回 eventHotKeyExistsErr"
         );
 
         assert_eq!(unsafe { unregister_raw(raw) }, 0, "注销应返回 noErr");

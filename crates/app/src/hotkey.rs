@@ -166,6 +166,7 @@ fn mac_key_code(key: &str) -> Option<u32> {
         "\\" => Some(0x2A),
         "]" => Some(0x1E),
         "=" => Some(0x18),
+        "`" => Some(0x32),
         _ => {
             let bytes = key.as_bytes();
             if bytes.len() != 1 {
@@ -519,6 +520,7 @@ mod tests {
             ("\\", 0x2A),
             ("]", 0x1E),
             ("=", 0x18),
+            ("`", 0x32),
             ("space", 0x31),
             ("enter", 0x24),
             ("tab", 0x30),
@@ -533,6 +535,7 @@ mod tests {
             ("down", 0x7D),
             ("up", 0x7E),
         ];
+        assert_eq!(expected.len(), 60, "应覆盖 ANSI 60 个常用键位");
         for (key, code) in expected {
             assert_eq!(mac_key_code(key), Some(code), "ANSI 键码不匹配：{key}");
         }
