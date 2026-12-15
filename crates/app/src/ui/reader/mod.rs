@@ -285,6 +285,10 @@ pub(crate) struct ClipReaderState {
     pub image_width_drag: Option<ImageWidthDrag>,
     /// 调宽松手后的百分比轻提示（短暂淡出）。
     pub image_width_hint: Option<ImageWidthHint>,
+    /// 鼠标悬停中的正文图片外圈目标 `(item_id, start)`：驱动四角透明折角显隐。
+    pub image_hover_target: Option<(ItemId, usize)>,
+    /// 悬停中的具体折角；None 表示悬停在图片画面本体上。
+    pub image_hover_corner: Option<ImageCorner>,
     /// 当前文章的正文 Markdown 扩展（公式 + 图片版位），随 TextView 一起重建。
     pub tv_extensions: Option<MarkdownExtensions>,
     /// 版位扩展固化的内容列宽；None 表示当前文章没有可预留版位的图片。
@@ -423,6 +427,8 @@ impl ClipReaderState {
             image_dimensions: HashMap::new(),
             image_width_drag: None,
             image_width_hint: None,
+            image_hover_target: None,
+            image_hover_corner: None,
             tv_extensions: None,
             ext_width: None,
             width_rebuild_gen: 0,
@@ -452,6 +458,8 @@ impl ClipReaderState {
         self.hover_gen = self.hover_gen.wrapping_add(1);
         self.image_width_drag = None;
         self.image_width_hint = None;
+        self.image_hover_target = None;
+        self.image_hover_corner = None;
     }
 
     /// item 数据（高亮/标签等）写回的目标 ID：一律取正在展示的条目。
@@ -471,6 +479,8 @@ pub(crate) use logic::{
     is_reader_top_tip_key, preferred_reader_image, resolve_reader_font,
     should_hide_duplicate_title, strip_render_indent, IndentMap, READER_FONT_PRESETS,
 };
+mod image_corners;
+pub(crate) use image_corners::*;
 mod image_resize;
 use image_resize::{ImageWidthDrag, ImageWidthHint};
 pub(crate) use image_resize::{
@@ -521,6 +531,7 @@ mod toolbar;
 mod pane;
 mod snapshot;
 mod article;
+mod toc;
 mod images_annotations;
 mod bottom;
 mod annotations;

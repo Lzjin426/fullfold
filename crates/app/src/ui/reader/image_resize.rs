@@ -7,19 +7,12 @@ use gpui_kit::*;
 /// 居中图片块的扩展名。
 pub(crate) const CENTER_IMAGE_NAME: &str = "fullfold-center-image";
 
-/// 图片宽度拖拽柄位于哪一侧。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ImageHandleSide {
-    Left,
-    Right,
-}
-
 /// 一次进行中的正文图片宽度拖拽（状态存在阅读器里，根层鼠标事件驱动）。
 #[derive(Clone, Debug)]
 pub(crate) struct ImageWidthDrag {
     pub item_id: ItemId,
     pub dest: String,
-    pub side: ImageHandleSide,
+    pub corner: ImageCorner,
     pub start_x: f32,
     pub start_pct: u8,
     pub base_w: f32,
@@ -59,11 +52,11 @@ pub(crate) fn scaled_image_display_size(
     (width, height)
 }
 
-/// 对称缩放：围绕图片中心线拖拽任一侧拖拽柄，宽度变化量是鼠标位移的两倍，
+/// 对称缩放：围绕图片中心线拖拽任一外圈折角，宽度变化量是鼠标位移的两倍，
 /// 结果夹紧在 25%–100% 并取整到整数百分比。
 pub(crate) fn drag_width_pct(
     start_pct: u8,
-    side: ImageHandleSide,
+    corner: ImageCorner,
     dx: f32,
     base_w: f32,
 ) -> u8 {
@@ -71,10 +64,7 @@ pub(crate) fn drag_width_pct(
     if !base_w.is_finite() || base_w <= 0.0 || !dx.is_finite() {
         return start;
     }
-    let outward = match side {
-        ImageHandleSide::Left => -dx,
-        ImageHandleSide::Right => dx,
-    };
+    let outward = if corner.is_left() { -dx } else { dx };
     let next = start as f32 + (2.0 * outward / base_w) * 100.0;
     fullfold_core::config::typography::clamp_image_width_pct(next.round() as i32)
 }
@@ -256,6 +246,9 @@ impl MarkdownPlugin for CenteredImagePlugin {
         let mut item_id: Option<ItemId> = None;
         let mut pct = 100u8;
         let mut dragging_pct: Option<u8> = None;
+        let mut drag_corner: Option<ImageCorner> = None;
+        let mut image_hovered = false;
+        let mut hovered_corner: Option<ImageCorner> = None;
         let mut hint_badge: Option<(u8, f32)> = None;
         if let Some(weak) = &self.weak {
             if let Some(entity) = weak.upgrade() {
@@ -270,6 +263,15 @@ impl MarkdownPlugin for CenteredImagePlugin {
                             .filter(|d| d.item_id == item.id && d.dest == data.dest);
                         if let Some(d) = dragging {
                             dragging_pct = Some(d.current_pct);
+                            drag_corner = Some(d.corner);
+                        }
+                        let hover_key = (item.id.clone(), start);
+                        if clip.image_hover_target.as_ref() == Some(&hover_key) {
+                            if clip.image_hover_corner.is_some() {
+                                hovered_corner = clip.image_hover_corner;
+                            } else {
+                                image_hovered = true;
+                            }
                         }
                         let now = web_time::Instant::now();
                         if let Some(hint) = clip
@@ -300,8 +302,16 @@ impl MarkdownPlugin for CenteredImagePlugin {
             }
         });
         let base_h = data.height;
+        // 100% 适配宽度：图片外圈要留出折角与热区，舞台不越出内容列以免裁切/横滚。
+        let full_w = if self.content_w.is_finite() && self.content_w >= 1.0 {
+            let max_img_w = (self.content_w - 2.0 * CORNER_STAGE_PAD).max(1.0);
+            base_w.min(max_img_w)
+        } else {
+            base_w
+        };
+        let full_h = base_h.map(|h| h * full_w / base_w.max(1.0));
         let shown_pct = dragging_pct.unwrap_or(pct);
-        let (display_w, display_h) = scaled_image_display_size(base_w, base_h, shown_pct);
+        let (display_w, display_h) = scaled_image_display_size(full_w, full_h, shown_pct);
         let build_image = || {
             let image = img(self.resolver.source(&data.dest)).object_fit(ObjectFit::Contain);
             match display_h {
@@ -353,75 +363,156 @@ impl MarkdownPlugin for CenteredImagePlugin {
             .child(image);
 
         if let (Some(weak), Some(item_id)) = (&self.weak, item_id) {
-            let group: SharedString = format!("ff-img-grp:{item_id}:{start}").into();
-            frame = frame.group(group.clone());
             let is_dragging = dragging_pct.is_some();
-            for side in [ImageHandleSide::Left, ImageHandleSide::Right] {
+            let corners_visible = is_dragging || image_hovered || hovered_corner.is_some();
+            let corners_active = is_dragging || hovered_corner.is_some();
+            let stroke = corner_handle_color(palette.is_dark, corners_active);
+            frame = frame.when_some(drag_corner, |d, corner| d.cursor(corner.cursor_style()));
+            // 悬停图片画面：四角折角轻浮现，折角保持克制低不透明度。
+            let weak_hover = weak.clone();
+            let item_hover = item_id.clone();
+            frame = frame.on_hover(move |hovered: &bool, _, cx| {
+                let _ = weak_hover.update(cx, |app: &mut AppView, cx| {
+                    let changed = if let Some(clip) = &mut app.clip_reader {
+                        let key = (item_hover.clone(), start);
+                        if *hovered {
+                            let changed = clip.image_hover_target.as_ref() != Some(&key)
+                                || clip.image_hover_corner.is_some();
+                            clip.image_hover_target = Some(key);
+                            clip.image_hover_corner = None;
+                            changed
+                        } else if clip.image_hover_target.as_ref() == Some(&key)
+                            && clip.image_hover_corner.is_none()
+                        {
+                            clip.image_hover_target = None;
+                            true
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    };
+                    if changed {
+                        cx.notify();
+                    }
+                });
+            });
+            // 图片外圈四角透明 L 形折角：只在外侧拖拽，移入折角或拖拽中整体提亮。
+            for corner in ImageCorner::ALL {
                 let weak = weak.clone();
                 let item_id = item_id.clone();
                 let dest = data.dest.clone();
-                let display_h = display_h;
-                let bar_h = (display_h.unwrap_or(120.0) * 0.42).clamp(26.0, 72.0);
-                let bar_color = if is_dragging {
-                    alpha_mul(palette.accent, 0.70)
-                } else {
-                    alpha_mul(palette.text, 0.34)
-                };
-                let side_tag = match side {
-                    ImageHandleSide::Left => "l",
-                    ImageHandleSide::Right => "r",
-                };
+                let bars = corner_bars(corner);
+                let item_hover = item_id.clone();
+                let weak_hover = weak.clone();
+                let item_left = item_id.clone();
+                let dest_left = dest.clone();
+                let weak_left = weak.clone();
+                let item_menu = item_id.clone();
+                let dest_menu = dest.clone();
                 let handle = div()
                     .id(ElementId::Name(
-                        format!("reader-img-handle:{side_tag}:{item_id}:{start}").into(),
+                        format!("reader-img-corner:{}:{item_id}:{start}", corner.tag()).into(),
                     ))
                     .absolute()
-                    .top(px(0.))
-                    .h_full()
-                    .w(px(8.))
-                    .when(side == ImageHandleSide::Left, |d| d.left(px(0.)))
-                    .when(side == ImageHandleSide::Right, |d| d.right(px(0.)))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor(CursorStyle::ResizeLeftRight)
-                    .opacity(if is_dragging { 1.0 } else { 0.0 })
-                    .group_hover(group.clone(), |s| s.opacity(1.0))
+                    .w(px(CORNER_HANDLE_SIZE))
+                    .h(px(CORNER_HANDLE_SIZE))
+                    .when(corner.is_left(), |d| d.left(px(-CORNER_HANDLE_OFFSET)))
+                    .when(!corner.is_left(), |d| d.right(px(-CORNER_HANDLE_OFFSET)))
+                    .when(corner.is_top(), |d| d.top(px(-CORNER_HANDLE_OFFSET)))
+                    .when(!corner.is_top(), |d| d.bottom(px(-CORNER_HANDLE_OFFSET)))
+                    .cursor(corner.cursor_style())
+                    .on_hover(move |hovered: &bool, _, cx| {
+                        let _ = weak_hover.update(cx, |app: &mut AppView, cx| {
+                            let changed = if let Some(clip) = &mut app.clip_reader {
+                                let key = (item_hover.clone(), start);
+                                if *hovered {
+                                    let changed = clip.image_hover_target.as_ref() != Some(&key)
+                                        || clip.image_hover_corner != Some(corner);
+                                    clip.image_hover_target = Some(key);
+                                    clip.image_hover_corner = Some(corner);
+                                    changed
+                                } else if clip.image_hover_target.as_ref() == Some(&key)
+                                    && clip.image_hover_corner == Some(corner)
+                                {
+                                    clip.image_hover_target = None;
+                                    clip.image_hover_corner = None;
+                                    true
+                                } else {
+                                    false
+                                }
+                            } else {
+                                false
+                            };
+                            if changed {
+                                cx.notify();
+                            }
+                        });
+                    })
                     .child(
                         div()
-                            .w(px(2.5))
-                            .h(px(bar_h))
-                            .rounded(px(1.5))
-                            .bg(bar_color),
+                            .absolute()
+                            .size_full()
+                            .opacity(if corners_visible { 1.0 } else { 0.0 })
+                            .child(
+                                div()
+                                    .absolute()
+                                    .left(px(bars[0].0))
+                                    .top(px(bars[0].1))
+                                    .w(px(bars[0].2))
+                                    .h(px(bars[0].3))
+                                    .rounded(px(1.))
+                                    .bg(stroke),
+                            )
+                            .child(
+                                div()
+                                    .absolute()
+                                    .left(px(bars[1].0))
+                                    .top(px(bars[1].1))
+                                    .w(px(bars[1].2))
+                                    .h(px(bars[1].3))
+                                    .rounded(px(1.))
+                                    .bg(stroke),
+                            ),
                     )
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        move |ev: &MouseDownEvent, _, cx| {
-                            cx.stop_propagation();
-                            let weak = weak.clone();
-                            let item_id = item_id.clone();
-                            let dest = dest.clone();
-                            let _ = weak.update(cx, |app: &mut AppView, cx| {
-                                if ev.click_count >= 2 {
-                                    app.reset_reader_image_width(&item_id, &dest, cx);
-                                } else {
-                                    app.begin_image_width_drag(
-                                        &item_id,
-                                        &dest,
-                                        side,
-                                        ev.position.x.as_f32(),
-                                        base_w,
-                                        cx,
-                                    );
-                                }
+                    .on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        let weak = weak_left.clone();
+                        let item_id = item_left.clone();
+                        let dest = dest_left.clone();
+                        let _ = weak.update(cx, |app: &mut AppView, cx| {
+                            if ev.click_count >= 2 {
+                                app.reset_reader_image_width(&item_id, &dest, cx);
+                            } else {
+                                app.begin_image_width_drag(
+                                    &item_id,
+                                    &dest,
+                                    corner,
+                                    ev.position.x.as_f32(),
+                                    full_w,
+                                    cx,
+                                );
+                            }
+                        });
+                    })
+                    .on_mouse_down(MouseButton::Right, move |ev, _, cx| {
+                        cx.stop_propagation();
+                        let weak = weak.clone();
+                        let item_id = item_menu.clone();
+                        let dest = dest_menu.clone();
+                        let _ = weak.update(cx, |app: &mut AppView, cx| {
+                            app.show_context_menu(crate::ContextMenu {
+                                kind: crate::ContextMenuKind::ReaderImageWidth { item_id, dest },
+                                pos: ev.position,
                             });
-                        },
-                    );
-                // 不在 click 上 stop_propagation：左右对称缩放时松手点仍落在跟随移动的拖拽柄上，
+                            cx.notify();
+                        });
+                    });
+                // 不在 click 上 stop_propagation：对称缩放时松手点仍可能在跟随移动的折角上，
                 // 若吞掉 MouseUp 冒泡，根层收尾不到会卡在拖拽态且宽度不落盘。
                 frame = frame.child(handle);
             }
-            // 拖动期间显示当前百分比，松手后短暂淡出；空白点击/标注不受影响。
+            // 右键图片本体同样可「恢复默认宽度」；拖动期间百分比胶囊覆盖层由根状态驱动。
             let weak_menu = weak.clone();
             let item_id_menu = item_id.clone();
             let dest_menu = data.dest.clone();
@@ -466,12 +557,21 @@ impl MarkdownPlugin for CenteredImagePlugin {
             }
         }
 
+        // 外圈舞台：四周留出折角折线与热区，绝不溢出内容列制造裁切或横向滚动。
+        let stage = div()
+            .relative()
+            .w(px(display_w + 2.0 * CORNER_STAGE_PAD))
+            .when_some(display_h, |d, height| d.h(px(height + 2.0 * CORNER_STAGE_PAD)))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(frame);
         let mut block = v_flex()
             .w_full()
             .items_center()
             .justify_center()
             .py(px(4.))
-            .child(frame);
+            .child(stage);
         if let Some(title) = &data.title {
             let mut caption_color = window.text_style().color;
             caption_color.a *= 0.62;
@@ -491,12 +591,12 @@ impl MarkdownPlugin for CenteredImagePlugin {
 }
 
 impl AppView {
-    /// 按下拖拽柄：记录起点比例、列宽基准与起始指针位置。
+    /// 按下外圈折角：记录起点比例、列宽基准与起始指针位置。
     pub(crate) fn begin_image_width_drag(
         &mut self,
         item_id: &str,
         dest: &str,
-        side: ImageHandleSide,
+        corner: ImageCorner,
         start_x: f32,
         base_w: f32,
         cx: &mut Context<Self>,
@@ -514,7 +614,7 @@ impl AppView {
         clip.image_width_drag = Some(ImageWidthDrag {
             item_id: item.id.clone(),
             dest: dest.to_string(),
-            side,
+            corner,
             start_x,
             start_pct: pct,
             base_w,
@@ -540,7 +640,7 @@ impl AppView {
             clip.image_width_drag = None;
             return false;
         }
-        let next = drag_width_pct(drag.start_pct, drag.side, x - drag.start_x, drag.base_w);
+        let next = drag_width_pct(drag.start_pct, drag.corner, x - drag.start_x, drag.base_w);
         if next == drag.current_pct {
             return true;
         }
@@ -604,7 +704,7 @@ impl AppView {
             let Some(item) = clip.item.as_mut().filter(|it| it.id == item_id) else {
                 return;
             };
-            let removed = item.image_widths.remove(dest).is_some();
+            let removed = clear_image_width_pct(&mut item.image_widths, dest);
             if clip
                 .image_width_drag
                 .as_ref()
