@@ -512,7 +512,7 @@ impl AppView {
                                 .text_color(p.text_tertiary)
                                 .child(crate::i18n::tf(
                                     "回车换行 · {k} 或点外部保存",
-                                    &[("k", crate::ui::shortcuts::current_combo_label("Enter"))],
+                                    &[("k", crate::ui::shortcuts::fixed_chord_label("mod+enter"))],
                                 )),
                         );
                     }

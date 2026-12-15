@@ -17,7 +17,6 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use crate::ui::shortcuts::current_combo_label;
 use crate::ui::widgets::*;
 use crate::update::{self, State as UpdateState};
 use crate::{AppSpace, AppView, ThemePref};
@@ -179,8 +178,7 @@ mod style;
 mod video;
 
 pub(crate) use rows::{
-    button_shell, ghost_button, group_surface, input_shell, ink_switch, muted_note, row_info,
-    small_button, SettingsButtonKind, CONTROL_H, CONTROL_RADIUS,
+    button_shell, group_surface, SettingsButtonKind, CONTROL_H, CONTROL_RADIUS,
 };
 pub(crate) use style::SettingsStyle;
 

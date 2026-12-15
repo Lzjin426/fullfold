@@ -14,7 +14,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use crate::bg::Job;
-use crate::palette::{alpha_mul, mix, RADIUS_CARD, RADIUS_CONTROL, RADIUS_DIALOG};
+use crate::palette::{alpha_mul, mix};
 use crate::quiet_cli::QuietLibrary;
 use crate::ui::metrics;
 use crate::ui::settings_modal::{

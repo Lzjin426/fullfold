@@ -9,7 +9,7 @@ use gpui_kit::*;
 
 use crate::api::{ItemId, QuietVersion};
 use crate::bg::Job;
-use crate::palette::{alpha_mul, mix, Palette, RADIUS_CARD, RADIUS_CHIP};
+use crate::palette::{alpha_mul, mix};
 use crate::ui::settings_modal::{
     button_shell, group_surface, SettingsButtonKind, SettingsStyle,
 };

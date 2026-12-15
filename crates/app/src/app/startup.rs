@@ -336,6 +336,7 @@ impl AppView {
             settings_ime_esc_consumed: std::rc::Rc::new(std::cell::Cell::new(false)),
             shortcut_recording: None,
             shortcut_conflict: None,
+            shortcut_recording_error: None,
             bounds_saved: saved_window_bounds(window),
             bounds_pending: None,
             bounds_debounce_active: false,

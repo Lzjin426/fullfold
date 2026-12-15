@@ -238,6 +238,7 @@ pub(super) fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fal
         "opened": opened,
         "settings_open": app.window_controls.settings_tab.is_some(),
         "shortcut_recording": app.window_controls.shortcut_recording.clone(),
+        "shortcut_recording_error": app.window_controls.shortcut_recording_error,
         "shortcut_conflict": app.window_controls.shortcut_conflict.as_ref().map(|c| serde_json::json!({
             "command": c.command_id,
             "chord": c.chord.to_wire(),

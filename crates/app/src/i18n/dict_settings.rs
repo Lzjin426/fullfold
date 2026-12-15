@@ -270,4 +270,6 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("请先选中要导出的条目", "Select items to export first"),
     ("全局捕获快捷键暂不可用：{keys} 被其他应用占用；关闭占用它的应用后重启 Fullfold 即可恢复。", "Global capture shortcut unavailable: {keys} is used by another app. Close it and restart Fullfold to restore."),
     ("支持归档、导出与快捷键速查卡，键帽随平台自动适配。", "Archive, export, and a shortcut card whose keycaps adapt to your platform."),
+    ("全局热键需包含 Ctrl 或 Alt 等修饰键", "Global hotkey must include a modifier such as Ctrl or Alt"),
+    ("该组合键无法注册为全局热键，请换一组按键", "This combination cannot be registered as a global hotkey; choose another"),
 ];

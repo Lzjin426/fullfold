@@ -12,7 +12,7 @@ use gpui_kit::*;
 
 use crate::AppView;
 use crate::bg::Job;
-use crate::palette::{alpha_mul, mix, RADIUS_CARD, RADIUS_CONTROL, RADIUS_DIALOG};
+use crate::palette::{alpha_mul, mix};
 use crate::ui::metrics;
 use crate::ui::settings_modal::{
     button_shell, group_surface, SettingsButtonKind, SettingsStyle,

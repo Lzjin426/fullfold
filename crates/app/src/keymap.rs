@@ -192,6 +192,16 @@ impl Chord {
         if text.is_empty() {
             return None;
         }
+        // 单字符 "+" 视为等号键（与 canonical_key / `mod+=` 一致）。
+        if text == "+" {
+            return Some(Self {
+                mod_key: false,
+                ctrl: false,
+                alt: false,
+                shift: false,
+                key: "=".into(),
+            });
+        }
         let mut chord = Self {
             mod_key: false,
             ctrl: false,
@@ -203,12 +213,6 @@ impl Chord {
         for raw in text.split('+') {
             let token = raw.trim().to_ascii_lowercase();
             if token.is_empty() {
-                // 单字符 "+" 视为等号键（与 canonical_key 一致）。
-                if text == "+" && !has_key {
-                    chord.key = "=".into();
-                    has_key = true;
-                    continue;
-                }
                 return None;
             }
             match token.as_str() {
@@ -387,6 +391,22 @@ pub(crate) fn find_command(id: &str) -> Option<&'static CommandSpec> {
     COMMANDS.iter().find(|spec| spec.id == id)
 }
 
+/// 跨平台能力开关：当前平台是否真正支持该命令对应的系统能力。
+///
+/// `global.capture` 仅在 `PlatformCaps::supports_global_hotkey` 为真的平台可用；
+/// macOS / Linux 待原生全局热键实现接入后打开该能力位即可自动出现在设置页并允许改键。
+pub(crate) fn command_supported_on(spec: &CommandSpec, platform: PlatformCaps) -> bool {
+    match spec.id {
+        "global.capture" => platform.supports_global_hotkey,
+        _ => true,
+    }
+}
+
+/// 支持平台（Windows）的全局热键由设置页顶部独立卡片承载，普通分组列表不再重复展示。
+pub(crate) fn listed_in_shortcut_groups(spec: &CommandSpec) -> bool {
+    spec.id != "global.capture"
+}
+
 /// 命令的默认和弦。
 pub(crate) fn default_chord(spec: &CommandSpec) -> Chord {
     Chord::parse(spec.default_chord).expect("COMMANDS 默认和弦必须合法")
@@ -417,6 +437,24 @@ pub(crate) fn is_customized(id: &str, overrides: &BTreeMap<String, String>) -> b
     Chord::parse(raw).is_some_and(|chord| chord != default_chord(spec))
 }
 
+/// 录制校验：全局热键必须带至少一个修饰键，且能被真实系统热键层解析，
+/// 避免界面展示合法而底层静默回退默认热键。
+pub(crate) fn validate_recorded_chord(
+    command_id: &str,
+    chord: &Chord,
+) -> Result<(), &'static str> {
+    if command_id != "global.capture" {
+        return Ok(());
+    }
+    if !(chord.mod_key || chord.ctrl || chord.alt || chord.shift) {
+        return Err("全局热键需包含 Ctrl 或 Alt 等修饰键");
+    }
+    if crate::hotkey::hotkey_spec(chord).is_none() {
+        return Err("该组合键无法注册为全局热键，请换一组按键");
+    }
+    Ok(())
+}
+
 /// 写入 / 清除单条覆盖：等于默认值时删除覆盖，保持持久化文件干净。
 pub(crate) fn write_override(
     overrides: &mut BTreeMap<String, String>,
@@ -445,6 +483,17 @@ pub(crate) fn find_conflict(
     })
 }
 
+/// 指定命令当前生效绑定是否命中按键（真实分发层与局部叠层共用）。
+pub(crate) fn command_matches_with(
+    id: &str,
+    key: &str,
+    mods: KeyMods,
+    mac: bool,
+    overrides: &BTreeMap<String, String>,
+) -> bool {
+    effective_chord_with(id, overrides).is_some_and(|chord| chord.matches(key, mods, mac))
+}
+
 /// 真实分发层唯一的“按键 → 命令”匹配入口。
 pub(crate) fn matched_command(
     key: &str,
@@ -454,10 +503,7 @@ pub(crate) fn matched_command(
 ) -> Option<&'static CommandSpec> {
     COMMANDS
         .iter()
-        .find(|spec| {
-            effective_chord_with(spec.id, overrides)
-                .is_some_and(|chord| chord.matches(key, mods, mac))
-        })
+        .find(|spec| command_matches_with(spec.id, key, mods, mac, overrides))
 }
 
 /// 冲突确认「替换」：当前命令改用新和弦，旧键位交换给冲突命令，避免任一命令失绑。
@@ -540,7 +586,11 @@ pub(crate) fn filtered_rows(
         .filter_map(|group| {
             let rows: Vec<EffectiveRow> = COMMANDS
                 .iter()
-                .filter(|spec| spec.group == group)
+                .filter(|spec| {
+                    spec.group == group
+                        && listed_in_shortcut_groups(spec)
+                        && command_supported_on(spec, platform)
+                })
                 .filter_map(|spec| {
                     let chord = effective_chord_with(spec.id, overrides)?;
                     let row = EffectiveRow {

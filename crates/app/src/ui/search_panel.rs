@@ -372,7 +372,6 @@ impl AppView {
         };
         let key = ev.keystroke.key.as_str();
         let mods = ev.keystroke.modifiers;
-        let cmd = mods.control || mods.platform;
         if self.shortcut_matches("search.panel", key, mods) {
             self.close_search_panel(window, cx);
             return true;

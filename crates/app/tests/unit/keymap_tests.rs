@@ -1,9 +1,10 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use crate::app::shortcut_actions::{reader_overlay_action, ReaderOverlayAction};
 use crate::keymap::{
-    apply_conflict_swap, effective_chord_with, find_conflict, find_command, filtered_rows,
-    matched_command, reset_all_overrides, reset_override, sync_global_overrides, Chord, KeyMods,
-    PendingConflict, COMMANDS, ShortcutGroupId,
+    apply_conflict_swap, command_supported_on, effective_chord_with, find_conflict, find_command,
+    filtered_rows, matched_command, reset_all_overrides, reset_override, sync_global_overrides,
+    validate_recorded_chord, Chord, KeyMods, PendingConflict, COMMANDS, ShortcutGroupId,
 };
 use crate::platform::PlatformCaps;
 
@@ -262,7 +263,8 @@ fn filtered_rows_support_query_and_custom_bindings() {
     let all = filtered_rows("", &overrides, win());
     assert_eq!(all.len(), ShortcutGroupId::ALL.len());
     let total: usize = all.iter().map(|(_, rows)| rows.len()).sum();
-    assert_eq!(total, COMMANDS.len());
+    // Windows 上 `global.capture` 由顶部独立全局热键卡片承载，不在下方分组重复。
+    assert_eq!(total, COMMANDS.len() - 1);
 
     let by_key = filtered_rows("ctrl", &overrides, win());
     assert!(!by_key.is_empty());
@@ -294,6 +296,89 @@ fn wire_round_trip_preserves_plus_and_backslash() {
         let encoded = chord.to_wire();
         assert_eq!(Chord::parse(&encoded).unwrap(), chord, "wire={wire} encoded={encoded}");
     }
+    // 单字符 "+" 视为等号键，且可无损往返。
+    let plus = Chord::parse("+").expect("单字符 + 应解析为等号键");
+    assert_eq!(plus.key, "=");
+    assert!(!plus.mod_key && !plus.ctrl && !plus.alt && !plus.shift);
+    assert_eq!(plus.key, Chord::parse("mod+=").unwrap().key);
+    assert_eq!(Chord::parse(&plus.to_wire()).unwrap(), plus);
+}
+
+#[::core::prelude::v1::test]
+fn global_capture_is_platform_gated_and_never_duplicated_in_groups() {
+    let overrides = BTreeMap::new();
+    for platform in [win(), mac(), linux()] {
+        let ids: Vec<&str> = filtered_rows("", &overrides, platform)
+            .into_iter()
+            .flat_map(|(_, rows)| rows)
+            .map(|row| row.spec.id)
+            .collect();
+        assert!(
+            !ids.contains(&"global.capture"),
+            "global.capture 不应出现在分组列表（会自动重复或平台不支持）"
+        );
+    }
+    let from_search = filtered_rows("全局快捷粘贴", &overrides, win());
+    assert!(
+        from_search
+            .iter()
+            .flat_map(|(_, rows)| rows)
+            .all(|row| row.spec.id != "global.capture")
+    );
+    let global = find_command("global.capture").unwrap();
+    assert!(command_supported_on(global, win()));
+    assert!(!command_supported_on(global, mac()));
+    assert!(!command_supported_on(global, linux()));
+}
+
+#[::core::prelude::v1::test]
+fn global_capture_recording_rejects_plain_keys_and_unregistrable_combos() {
+    assert!(validate_recorded_chord("global.capture", &Chord::parse("k").unwrap()).is_err());
+    assert!(validate_recorded_chord("global.capture", &Chord::parse("space").unwrap()).is_err());
+    assert!(validate_recorded_chord("global.capture", &Chord::parse("enter").unwrap()).is_err());
+    assert!(
+        validate_recorded_chord("global.capture", &Chord::parse("mod+f13").unwrap()).is_err(),
+        "无法被系统热键层解析的键必须拒收"
+    );
+    assert!(validate_recorded_chord("global.capture", &Chord::parse("mod+alt+v").unwrap()).is_ok());
+    assert!(validate_recorded_chord("global.capture", &Chord::parse("ctrl+shift+k").unwrap()).is_ok());
+    // 普通命令不受全局热键修饰键规则影响。
+    assert!(validate_recorded_chord("search.panel", &Chord::parse("k").unwrap()).is_ok());
+}
+
+#[::core::prelude::v1::test]
+fn reader_overlay_copy_follows_item_copy_override() {
+    let ctrl = KeyMods {
+        control: true,
+        ..Default::default()
+    };
+    let ctrl_shift = KeyMods {
+        control: true,
+        shift: true,
+        ..Default::default()
+    };
+    let overrides = BTreeMap::new();
+    assert_eq!(
+        reader_overlay_action("c", ctrl, false, &overrides),
+        Some(ReaderOverlayAction::Copy)
+    );
+    assert_eq!(
+        reader_overlay_action("escape", KeyMods::default(), false, &overrides),
+        Some(ReaderOverlayAction::Close)
+    );
+
+    let mut custom = BTreeMap::new();
+    custom.insert("item.copy".into(), "mod+shift+c".into());
+    assert_eq!(
+        reader_overlay_action("c", ctrl, false, &custom),
+        None,
+        "旧键位在改键后不应再触发阅读叠层复制"
+    );
+    assert_eq!(
+        reader_overlay_action("c", ctrl_shift, false, &custom),
+        Some(ReaderOverlayAction::Copy),
+        "新键位应对阅读叠层同步生效"
+    );
 }
 
 #[::core::prelude::v1::test]

@@ -122,6 +122,22 @@ impl AppView {
             )
     }
 
+    /// 录制被拒时的原地温和提示（仅当前正在录制的命令行显示）。
+    fn render_recording_error_line(&self, s: &SettingsStyle, command_id: &str) -> Option<Div> {
+        if self.window_controls.shortcut_recording.as_deref() != Some(command_id) {
+            return None;
+        }
+        let key = self.window_controls.shortcut_recording_error?;
+        Some(
+            div()
+                .pl(px(1.))
+                .py(px(2.))
+                .text_size(px(11.5))
+                .text_color(warn_text(s))
+                .child(crate::i18n::t(key)),
+        )
+    }
+
     /// 行右侧键帽区：可点击录制、录制中提示、冲突候选键帽、自定义后的单项重置。
     fn shortcut_key_area(
         &mut self,
@@ -286,6 +302,9 @@ impl AppView {
         if let Some(line) = conflict_line {
             item = item.child(line);
         }
+        if let Some(line) = self.render_recording_error_line(s, row.spec.id) {
+            item = item.child(line);
+        }
         item
     }
 
@@ -447,6 +466,7 @@ impl AppView {
             let conflict_line = global_pending
                 .as_ref()
                 .map(|c| self.render_conflict_line(&s, c, cx));
+            let error_line = self.render_recording_error_line(&s, "global.capture");
             let mut ctl = h_flex().items_center().gap(px(10.)).flex_shrink_0();
             if let Some((_, area)) = key_area {
                 ctl = ctl.child(area);
@@ -476,7 +496,7 @@ impl AppView {
                 cx.notify();
             }));
             let mut wrapper = v_flex();
-            if let Some(line) = conflict_line {
+            if let Some(line) = conflict_line.or(error_line) {
                 wrapper = wrapper.child(hotkey_row).child(div().px(px(12.)).pb(px(6.)).child(line));
             } else {
                 wrapper = wrapper.child(hotkey_row);

@@ -8,6 +8,27 @@ use std::collections::BTreeMap;
 use crate::keymap::{self, Chord, KeyMods, PendingConflict};
 use crate::*;
 
+/// 旧文章阅读叠层的快捷键动作：Esc 关闭；复制走 `item.copy` 的当前生效绑定。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ReaderOverlayAction {
+    Close,
+    Copy,
+}
+
+/// 纯判定：阅读叠层按键 → 动作（跟随 `item.copy` 自定义改键）。
+pub(crate) fn reader_overlay_action(
+    key: &str,
+    mods: KeyMods,
+    mac: bool,
+    overrides: &BTreeMap<String, String>,
+) -> Option<ReaderOverlayAction> {
+    if key == "escape" {
+        return Some(ReaderOverlayAction::Close);
+    }
+    keymap::command_matches_with("item.copy", key, mods, mac, overrides)
+        .then_some(ReaderOverlayAction::Copy)
+}
+
 impl AppView {
     pub(crate) fn shortcut_override_map(&self) -> &BTreeMap<String, String> {
         &self.settings.shortcut_overrides
@@ -15,15 +36,12 @@ impl AppView {
 
     /// 当前生效绑定是否命中某个命令（真实分发与设置页录制共用）。
     pub(crate) fn shortcut_matches(&self, command_id: &str, key: &str, mods: Modifiers) -> bool {
-        let Some(chord) =
-            keymap::effective_chord_with(command_id, &self.settings.shortcut_overrides)
-        else {
-            return false;
-        };
-        chord.matches(
+        keymap::command_matches_with(
+            command_id,
             key,
             KeyMods::from_gpui(mods),
             crate::platform::caps().is_macos,
+            &self.settings.shortcut_overrides,
         )
     }
 
@@ -52,11 +70,14 @@ impl AppView {
         let Some(spec) = keymap::find_command(command_id) else {
             return;
         };
-        if !spec.editable {
+        if !spec.editable || !keymap::command_supported_on(spec, crate::platform::caps()) {
+            self.window_controls.shortcut_recording = None;
+            self.window_controls.shortcut_recording_error = None;
             return;
         }
         self.window_controls.shortcut_recording = Some(spec.id.to_string());
         self.window_controls.shortcut_conflict = None;
+        self.window_controls.shortcut_recording_error = None;
         // 让根焦点承接按键，避免设置页搜索框抢走录制键。
         self.grid_focus.focus(window, cx);
         #[cfg(feature = "devtools")]
@@ -69,6 +90,7 @@ impl AppView {
     pub(crate) fn cancel_shortcut_recording(&mut self, cx: &mut Context<Self>) {
         self.window_controls.shortcut_recording = None;
         self.window_controls.shortcut_conflict = None;
+        self.window_controls.shortcut_recording_error = None;
         #[cfg(feature = "devtools")]
         {
             self.dev_dirty = true;
@@ -85,9 +107,11 @@ impl AppView {
         if self.window_controls.settings_tab.is_none() {
             if self.window_controls.shortcut_recording.is_some()
                 || self.window_controls.shortcut_conflict.is_some()
+                || self.window_controls.shortcut_recording_error.is_some()
             {
                 self.window_controls.shortcut_recording = None;
                 self.window_controls.shortcut_conflict = None;
+                self.window_controls.shortcut_recording_error = None;
             }
             return false;
         }
@@ -113,12 +137,33 @@ impl AppView {
             // 纯修饰键：继续等待主键。
             return true;
         };
+        if let Err(error) = keymap::validate_recorded_chord(&command_id, &chord) {
+            self.reject_shortcut_recording(&command_id, error, cx);
+            return true;
+        }
         if !chord.is_recordable() {
             // 非法裸键：保留录制态等待有效组合键。
             return true;
         }
         self.apply_recorded_chord(&command_id, chord, cx);
         true
+    }
+
+    /// 录制到不可用键位：保留录制态并在原地提示原因，不落盘也不进入冲突确认。
+    fn reject_shortcut_recording(
+        &mut self,
+        command_id: &str,
+        error: &'static str,
+        cx: &mut Context<Self>,
+    ) {
+        self.window_controls.shortcut_recording = Some(command_id.to_string());
+        self.window_controls.shortcut_conflict = None;
+        self.window_controls.shortcut_recording_error = Some(error);
+        #[cfg(feature = "devtools")]
+        {
+            self.dev_dirty = true;
+        }
+        cx.notify();
     }
 
     /// 接收录制到的新和弦：无冲突直接落盘；有冲突进入待确认替换态。
@@ -132,9 +177,17 @@ impl AppView {
             self.cancel_shortcut_recording(cx);
             return;
         };
-        if !spec.editable || !chord.is_recordable() {
+        if !spec.editable || !keymap::command_supported_on(spec, crate::platform::caps()) {
             return;
         }
+        if let Err(error) = keymap::validate_recorded_chord(spec.id, &chord) {
+            self.reject_shortcut_recording(spec.id, error, cx);
+            return;
+        }
+        if !chord.is_recordable() {
+            return;
+        }
+        self.window_controls.shortcut_recording_error = None;
         let current = keymap::effective_chord_with(spec.id, &self.settings.shortcut_overrides);
         if current.as_ref() == Some(&chord) {
             self.cancel_shortcut_recording(cx);
@@ -144,6 +197,7 @@ impl AppView {
             keymap::find_conflict(spec.id, &chord, &self.settings.shortcut_overrides)
         {
             self.window_controls.shortcut_recording = None;
+            self.window_controls.shortcut_recording_error = None;
             self.window_controls.shortcut_conflict = Some(PendingConflict {
                 command_id: spec.id,
                 chord,
@@ -163,6 +217,7 @@ impl AppView {
         );
         self.window_controls.shortcut_recording = None;
         self.window_controls.shortcut_conflict = None;
+        self.window_controls.shortcut_recording_error = None;
         self.after_shortcuts_changed(cx);
     }
 
@@ -188,12 +243,14 @@ impl AppView {
         keymap::apply_conflict_swap(&mut self.settings.shortcut_overrides, &pending);
         self.window_controls.shortcut_conflict = None;
         self.window_controls.shortcut_recording = None;
+        self.window_controls.shortcut_recording_error = None;
         self.after_shortcuts_changed(cx);
     }
 
     pub(crate) fn dismiss_shortcut_conflict(&mut self, cx: &mut Context<Self>) {
         self.window_controls.shortcut_conflict = None;
         self.window_controls.shortcut_recording = None;
+        self.window_controls.shortcut_recording_error = None;
         #[cfg(feature = "devtools")]
         {
             self.dev_dirty = true;
@@ -205,6 +262,7 @@ impl AppView {
         if keymap::reset_override(&mut self.settings.shortcut_overrides, command_id) {
             self.window_controls.shortcut_recording = None;
             self.window_controls.shortcut_conflict = None;
+            self.window_controls.shortcut_recording_error = None;
             self.after_shortcuts_changed(cx);
         }
     }
@@ -215,6 +273,7 @@ impl AppView {
         }
         self.window_controls.shortcut_recording = None;
         self.window_controls.shortcut_conflict = None;
+        self.window_controls.shortcut_recording_error = None;
         self.after_shortcuts_changed(cx);
     }
 

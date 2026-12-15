@@ -100,6 +100,7 @@ impl AppView {
         if self.window_controls.settings_tab.is_some() {
             if self.window_controls.shortcut_recording.is_some()
                 || self.window_controls.shortcut_conflict.is_some()
+                || self.window_controls.shortcut_recording_error.is_some()
             {
                 return;
             }
@@ -277,12 +278,17 @@ impl AppView {
             return;
         }
 
-        // 0.4 阅读页叠层快捷键
+        // 0.4 阅读页叠层快捷键：复制走 keymap 的 `item.copy` 生效绑定（跟随自定义改键）。
         if self.reader.is_some() {
-            match key {
-                "escape" => self.close_reader(),
-                "c" if cmd => self.reader_copy(cx),
-                _ => {}
+            match super::shortcut_actions::reader_overlay_action(
+                key,
+                crate::keymap::KeyMods::from_gpui(mods),
+                crate::platform::caps().is_macos,
+                &self.settings.shortcut_overrides,
+            ) {
+                Some(super::shortcut_actions::ReaderOverlayAction::Close) => self.close_reader(),
+                Some(super::shortcut_actions::ReaderOverlayAction::Copy) => self.reader_copy(cx),
+                None => {}
             }
             cx.notify();
             return;

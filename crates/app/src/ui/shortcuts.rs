@@ -10,16 +10,9 @@ use crate::platform::{caps, PlatformCaps};
 use crate::ui::settings_modal::SettingsTab;
 use crate::AppView;
 
-pub(crate) use crate::keymap::{effective_chord, ShortcutGroupId};
-
 /// 组合键提示文案（按显式平台能力渲染）：macOS「⌘C」/ 其他「Ctrl+C」。
 pub(crate) fn combo_label_for_caps(key: &str, platform: PlatformCaps) -> String {
     format!("{}{key}", platform.mod_key_prefix)
-}
-
-/// 当前平台的组合键提示文案。
-pub(crate) fn current_combo_label(key: &str) -> String {
-    combo_label_for_caps(key, caps())
 }
 
 /// 当前命令生效键位的组合文本（跟随用户自定义改键实时变化）。

@@ -7,7 +7,7 @@
 //! 首次建库必须留在引导层（不可 Esc）；切换库可 Esc / 点蒙层关闭。
 
 use crate::bg::Job;
-use crate::palette::{alpha_mul, mix};
+use crate::palette::alpha_mul;
 use crate::ui::settings_modal::{
     button_shell, group_surface, SettingsButtonKind, SettingsStyle,
 };

@@ -146,6 +146,7 @@ impl AppView {
         if prev != Some(tab) {
             self.window_controls.shortcut_recording = None;
             self.window_controls.shortcut_conflict = None;
+            self.window_controls.shortcut_recording_error = None;
         }
         self.open_settings(tab, cx);
         if self.window_controls.settings_tab != Some(tab) {
@@ -178,6 +179,7 @@ impl AppView {
         );
         self.window_controls.shortcut_recording = None;
         self.window_controls.shortcut_conflict = None;
+        self.window_controls.shortcut_recording_error = None;
         self.window_controls.settings_ime_esc_consumed.set(false);
         self.window_controls
             .shortcut_search
@@ -531,6 +533,7 @@ impl AppView {
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 if this.window_controls.shortcut_recording.is_some()
                     || this.window_controls.shortcut_conflict.is_some()
+                    || this.window_controls.shortcut_recording_error.is_some()
                 {
                     return;
                 }
