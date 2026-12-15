@@ -23,6 +23,7 @@ pub mod reader_inline_html;
 pub mod reader_pane;
 pub mod reader_video;
 pub mod search_panel;
+pub mod select;
 pub mod shared;
 #[path = "settings/mod.rs"]
 pub mod settings_modal;

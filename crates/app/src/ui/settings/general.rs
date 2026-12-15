@@ -2,6 +2,25 @@
 
 use super::rows::*;
 use super::*;
+use crate::ui::select::{select_box, select_menu_panel, select_menu_row};
+
+/// 设置 → 通用「界面语言」下拉项：值、当前语言下的显示名（三项均可扩展）。
+pub(super) fn language_options() -> [(&'static str, &'static str); 3] {
+    [
+        ("auto", crate::i18n::t("跟随系统")),
+        ("zh-CN", crate::i18n::t("简体中文")),
+        ("en", "English"),
+    ]
+}
+
+/// 当前语言偏好在选择框中的显示名（未知值回退「跟随系统」）。
+pub(super) fn language_label(pref: &str) -> &'static str {
+    match fullfold_core::config::language::normalize_pref(pref).as_str() {
+        "en" => "English",
+        "zh-CN" => crate::i18n::t("简体中文"),
+        _ => crate::i18n::t("跟随系统"),
+    }
+}
 
 impl AppView {
     pub(super) fn render_settings_general(
@@ -41,25 +60,73 @@ impl AppView {
         }
 
         let current_lang = fullfold_core::config::language::normalize_pref(&self.settings.language);
-        let mut lang_seg = ghost_seg().flex_shrink_0();
-        for (label, pref, id) in [
-            (crate::i18n::t(crate::i18n::t("跟随系统")), "auto", "set:lang:auto"),
-            (crate::i18n::t("简体中文"), "zh-CN", "set:lang:zh"),
-            ("English", "en", "set:lang:en"),
-        ] {
-            let active = current_lang == pref;
-            let hover = self.hover_value(id);
-            lang_seg = lang_seg.child(
-                ghost_seg_option(&p, id, label, active, hover)
+        let lang_open = self.window_controls.settings_language_open;
+        let lang_select_hover = self.hover_value("set:lang:select");
+        let lang_select = select_box(&p, "set:lang:select", true, lang_select_hover)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_size(px(12.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(p.text)
+                    .child(language_label(&current_lang)),
+            )
+            .child(icon_el(IconName::ChevronDown, 12., p.text_tertiary))
+            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                this.set_hover_target("set:lang:select", if *h { 1. } else { 0. });
+                cx.notify();
+            }))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.window_controls.settings_language_open =
+                    !this.window_controls.settings_language_open;
+                cx.notify();
+            }));
+        let mut lang_control = v_flex()
+            .items_end()
+            .gap(px(6.))
+            .child(h_flex().w(px(176.)).child(lang_select));
+        if lang_open {
+            let mut menu = select_menu_panel(&p);
+            for (pref, label) in language_options() {
+                let active = current_lang == pref;
+                let key = format!("set:lang:opt:{pref}");
+                let hover = self.hover_value(&key);
+                let key_for_hover = key.clone();
+                let row = select_menu_row(&p, &key, active, hover)
+                    .cursor_pointer()
+                    .text_size(px(12.5))
+                    .font_weight(if active {
+                        FontWeight::MEDIUM
+                    } else {
+                        FontWeight::NORMAL
+                    })
+                    .text_color(p.text)
+                    .child(div().flex_1().min_w(px(0.)).child(label))
+                    .when(active, |d| d.child(icon_el(IconName::Check, 12., p.accent)))
                     .on_hover(cx.listener(move |this, h: &bool, _, cx| {
-                        this.set_hover_target(id, if *h { 1. } else { 0. });
+                        this.set_hover_target(&key_for_hover, if *h { 1. } else { 0. });
                         cx.notify();
                     }))
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.window_controls.settings_language_open = false;
                         this.set_language_pref(pref, window, cx);
-                    })),
-            );
+                    }));
+                menu = menu.child(row);
+            }
+            lang_control = lang_control.child(div().w(px(176.)).child(menu));
         }
+        let lang_dropdown = lang_control
+            .id("set:lang:dropdown")
+            .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                if this.window_controls.settings_language_open {
+                    this.window_controls.settings_language_open = false;
+                    cx.notify();
+                }
+            }));
 
         let glass_row = setting_row_clickable(
             &p,
@@ -74,12 +141,29 @@ impl AppView {
             this.set_translucent_glass(next, window, cx);
         }));
 
+        let lang_info = h_flex()
+            .flex_1()
+            .min_w(px(0.))
+            .h(px(30.))
+            .items_center()
+            .child(
+                div()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(p.text)
+                    .child(crate::i18n::t("界面语言")),
+            );
+        let lang_row = setting_row_top_custom(&p, lang_info, lang_dropdown, false);
+
         let appearance = section(
             crate::i18n::t("外观"),
             &p,
             vec![
                 setting_row(&p, crate::i18n::t("主题"), None, theme_seg, false),
-                setting_row(&p, crate::i18n::t("界面语言"), None, lang_seg, false),
+                lang_row,
                 div().child(glass_row),
             ],
         );
@@ -216,7 +300,7 @@ fn wins_hotkey_warning(windows: bool, registered_ok: bool, enabled: bool) -> boo
 
 #[cfg(test)]
 mod hotkey_hint_tests {
-    use super::wins_hotkey_warning;
+    use super::{language_label, language_options, wins_hotkey_warning};
 
     #[test]
     fn conflict_warning_only_when_enabled_and_failed_on_windows() {
@@ -224,5 +308,15 @@ mod hotkey_hint_tests {
         assert!(!wins_hotkey_warning(true, true, true));
         assert!(!wins_hotkey_warning(true, false, false));
         assert!(!wins_hotkey_warning(false, false, true));
+    }
+
+    #[test]
+    fn language_dropdown_lists_all_supported_prefs() {
+        let options = language_options();
+        assert_eq!(options.map(|(pref, _)| pref), ["auto", "zh-CN", "en"]);
+        assert!(options.iter().all(|(_, label)| !label.trim().is_empty()));
+        assert_eq!(language_label("zh_cn"), options[1].1);
+        assert_eq!(language_label("en-US"), options[2].1);
+        assert!(!language_label("unknown").trim().is_empty());
     }
 }

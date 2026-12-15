@@ -2,6 +2,21 @@
 
 use super::*;
 
+/// 设置弹窗的 Esc 分层：语言下拉展开时先收起下拉，再次 Esc 才关闭设置弹窗。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SettingsEscAction {
+    CloseLanguageDropdown,
+    CloseSettings,
+}
+
+pub(crate) fn settings_esc_action(language_dropdown_open: bool) -> SettingsEscAction {
+    if language_dropdown_open {
+        SettingsEscAction::CloseLanguageDropdown
+    } else {
+        SettingsEscAction::CloseSettings
+    }
+}
+
 impl AppView {
     /// 打开设置弹窗时把全部分段滑块无动画对齐到当前偏好（跨界面改动也能跟上）。
     pub(crate) fn sync_settings_seg_slides(&mut self) {
@@ -33,6 +48,7 @@ impl AppView {
         {
             self.navigation.context_menu = None;
             self.navigation.popup = None;
+            self.window_controls.settings_language_open = false;
             if self.window_controls.settings_tab.is_none() {
                 // 只从关闭态打开时复位：弹窗内切页签不打断正在进行的滑块动画。
                 self.sync_settings_seg_slides();
@@ -76,6 +92,7 @@ impl AppView {
         // 关闭设置绝不能刷新配对码：用户常常只是回来拿一次码/看一眼状态，
         // 一开一关就让浏览器里还没填的码失效，是过去配对反复失败的主因。
         self.window_controls.settings_tab = None;
+        self.window_controls.settings_language_open = false;
     }
 
     fn settings_nav_item(
@@ -322,7 +339,12 @@ impl AppView {
                     MouseButton::Left,
                     cx.listener(|this, _: &MouseDownEvent, _, cx| {
                         cx.stop_propagation();
-                        this.close_settings();
+                        // 语言下拉展开时，点弹窗外侧先只收起下拉，不误关整个设置弹窗。
+                        if this.window_controls.settings_language_open {
+                            this.window_controls.settings_language_open = false;
+                        } else {
+                            this.close_settings();
+                        }
                         cx.notify();
                     }),
                 )

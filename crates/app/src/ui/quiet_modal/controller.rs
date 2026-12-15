@@ -139,6 +139,7 @@ impl AppView {
             include_highlights: self.settings.quiet_include_highlights,
             open_after: true,
             lib_menu_open: false,
+            folder_picker_open: false,
             new_folder_input: None,
             linked: None,
             lost: false,
@@ -269,7 +270,7 @@ impl AppView {
                 q.exporting,
                 quiet_new_folder_open || obsidian_new_folder_open,
                 q.lib_menu_open,
-                q.obsidian.folder_picker_open,
+                q.folder_picker_open || q.obsidian.folder_picker_open,
                 q.obsidian.vault_menu_open,
                 dialog_key_input_focused(
                     q.title_focused,
@@ -304,6 +305,7 @@ impl AppView {
                     EscAction::CloseLibMenu => {
                         if let Some(q) = &mut self.quiet_integration.quiet_dialog {
                             q.lib_menu_open = false;
+                            q.folder_picker_open = false;
                             q.obsidian.vault_menu_open = false;
                             q.obsidian.folder_picker_open = false;
                         }
@@ -549,7 +551,7 @@ impl AppView {
         }
     }
 
-    pub(super) fn start_quiet_new_folder_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn start_quiet_new_folder_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(crate::i18n::t("新子文件夹名，Enter 创建")));
         let fh = input.read(cx).focus_handle(cx);
         fh.focus(window, cx);
@@ -592,6 +594,7 @@ impl AppView {
             q.new_folder_input = Some((input, sub));
             q.creating_folder = false;
             q.lib_menu_open = false;
+            q.folder_picker_open = true;
             q.error = None;
         }
         cx.notify();
@@ -695,10 +698,27 @@ impl AppView {
         }
     }
 
+    /// 选定 Quiet 存放目录（与 Obsidian `pick_obsidian_folder` 对称）：收起面板与内联新建。
+    pub(super) fn pick_quiet_folder(&mut self, folder: String, cx: &mut Context<Self>) {
+        let Some(q) = &mut self.quiet_integration.quiet_dialog else {
+            return;
+        };
+        if q.exporting {
+            return;
+        }
+        q.selected_folder = folder;
+        q.folder_picker_open = false;
+        q.new_folder_input = None;
+        q.lib_menu_open = false;
+        q.error = None;
+        cx.notify();
+    }
+
     /// 切换 Quiet 库（按唯一路径键切换，同名库互不冲突），并收起下拉与内联新建。
     pub(super) fn select_quiet_library(&mut self, lib_key: String, cx: &mut Context<Self>) {
         let job = self.quiet_integration.quiet_dialog.as_mut().and_then(|qd| {
             qd.lib_menu_open = false;
+            qd.folder_picker_open = false;
             if qd.exporting || qd.selected_lib_path == lib_key {
                 return None;
             }

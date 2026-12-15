@@ -522,15 +522,27 @@ pub(crate) fn apply_after_list(
             .or_else(|| app.collection.items.first().map(|item| item.id.clone()));
         if let Some(id) = id {
             app.open_export_dialog(vec![id], target, window, cx);
-            if target == crate::ui::quiet_modal::ExportTarget::Obsidian
-                && value(&spec, "export_folder").as_deref().map(truthy) == Some(true)
-            {
-                if let Some(q) = &mut app.quiet_integration.quiet_dialog {
-                    q.obsidian.folder_picker_open = true;
-                    q.obsidian.vault_menu_open = false;
-                }
-                if value(&spec, "export_new_folder").as_deref().map(truthy) == Some(true) {
-                    app.start_obsidian_new_folder_input(window, cx);
+            if value(&spec, "export_folder").as_deref().map(truthy) == Some(true) {
+                let new_folder = value(&spec, "export_new_folder")
+                    .as_deref()
+                    .map(truthy)
+                    == Some(true);
+                if target == crate::ui::quiet_modal::ExportTarget::Obsidian {
+                    if let Some(q) = &mut app.quiet_integration.quiet_dialog {
+                        q.obsidian.folder_picker_open = true;
+                        q.obsidian.vault_menu_open = false;
+                    }
+                    if new_folder {
+                        app.start_obsidian_new_folder_input(window, cx);
+                    }
+                } else {
+                    if let Some(q) = &mut app.quiet_integration.quiet_dialog {
+                        q.folder_picker_open = true;
+                        q.lib_menu_open = false;
+                    }
+                    if new_folder {
+                        app.start_quiet_new_folder_input(window, cx);
+                    }
                 }
                 cx.notify();
             }

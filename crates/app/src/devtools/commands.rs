@@ -351,6 +351,18 @@ pub(super) fn apply_command(
                 }
                 _ => {}
             },
+            // 设置页界面语言下拉开合（`lang_dropdown=open|close|toggle`），截图证据用。
+            "lang_dropdown" => {
+                let open = match value.to_ascii_lowercase().as_str() {
+                    "open" | "1" | "true" => true,
+                    "close" | "0" | "false" => false,
+                    "toggle" => !app.window_controls.settings_language_open,
+                    _ => continue,
+                };
+                app.window_controls.settings_language_open = open;
+                cx.notify();
+                acted = true;
+            }
             // 打开或关闭设置页签（`seq=<n>;settings=general|reader|advanced|close`）。
             "settings" => {
                 if matches!(value.to_ascii_lowercase().as_str(), "close" | "0" | "false") {

@@ -45,7 +45,7 @@ pub(crate) fn icon_el(name: IconName, size: f32, color: Hsla) -> impl IntoElemen
 /// `upright` 为 0..=1 的转正进度（0 = 歪头，1 = 正面）。
 pub(crate) const QUIET_HIPPO_SVG: &[u8] = include_bytes!("../../../../assets/icons/quiet-hippo.svg");
 
-/// Obsidian 仓库图标：不对称多面切割的黑曜石晶体线稿（与河马同一套 24px / 1.8 笔触）。
+/// Obsidian 仓库图标：Simple Icons 官方正版 Obsidian 标志（24×24，`fill="currentColor"`）。
 pub(crate) const OBSIDIAN_SVG: &[u8] = include_bytes!("../../../../assets/icons/obsidian.svg");
 
 pub(crate) fn obsidian_icon(size: f32, color: Hsla) -> impl IntoElement {

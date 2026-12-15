@@ -80,9 +80,21 @@ impl AppView {
             return;
         }
 
-        // 0. 设置弹窗（含 ⌘, 切换关闭）
+        // 0. 设置弹窗（含 ⌘, 切换关闭）；语言下拉展开时 Esc 先只收起下拉。
         if self.window_controls.settings_tab.is_some() {
-            if key == "escape" || (key == "," && cmd) {
+            if key == "escape" {
+                match ui::settings_modal::settings_esc_action(
+                    self.window_controls.settings_language_open,
+                ) {
+                    ui::settings_modal::SettingsEscAction::CloseLanguageDropdown => {
+                        self.window_controls.settings_language_open = false;
+                    }
+                    ui::settings_modal::SettingsEscAction::CloseSettings => {
+                        self.close_settings();
+                    }
+                }
+                cx.notify();
+            } else if key == "," && cmd {
                 self.close_settings();
                 cx.notify();
             }

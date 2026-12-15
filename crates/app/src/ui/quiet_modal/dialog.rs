@@ -355,7 +355,14 @@ impl AppView {
             ExportTarget::Obsidian => crate::i18n::t("优先通过 Obsidian 官方 CLI 写入，未开启时自动直写仓库"),
             ExportTarget::Quiet => crate::i18n::t("以富文本文档导入到本地 Quiet 知识库"),
         };
-        let mut footer_left = v_flex().min_w(px(0.)).flex_1().gap(px(2.)).child(
+        // Quiet 多一行「另存为 XML」兜底；给左右页签同一最小高度，切页签时弹窗不跳动。
+        let mut footer_left = v_flex()
+            .min_w(px(0.))
+            .min_h(px(40.))
+            .flex_1()
+            .justify_center()
+            .gap(px(2.))
+            .child(
             div()
                 .max_w(px(330.))
                 .overflow_hidden()

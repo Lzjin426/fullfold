@@ -1,34 +1,20 @@
 //! Quiet export targets.
 
+use super::fields::*;
 use super::*;
 
 impl AppView {
-    /// 库下拉菜单：绝对定位覆盖搜索行与列表，选中项用淡蓝底 + 勾选。
-    pub(super) fn render_quiet_library_menu(&mut self, cx: &mut Context<Self>) -> Div {
+    /// Quiet 库下拉菜单：与 Obsidian 仓库菜单同源的紧凑内联面板。
+    pub(super) fn render_quiet_library_menu(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let Some(q) = self.quiet_integration.quiet_dialog.as_ref() else {
-            return div();
+            return div().into_any_element();
         };
         let p = self.palette;
         let libraries = q.libraries.clone();
         let selected_key = q.selected_lib_path.clone();
         let exporting = q.exporting;
 
-        let menu = v_flex()
-            .absolute()
-            .top(px(LIB_MENU_TOP))
-            .left_0()
-            .right_0()
-            .rounded(px(RADIUS_CONTROL))
-            .bg(p.raised)
-            .border_1()
-            .border_color(p.border)
-            .shadow(popup_shadow(p.is_dark));
-        let mut menu_list = v_flex()
-            .p(px(4.))
-            .gap(px(2.))
-            .max_h(px(220.))
-            .overflow_y_scrollbar();
-
+        let mut menu = menu_panel(&p);
         for (ix, lib) in libraries.iter().enumerate() {
             let name = lib.name.clone();
             let lib_key = library_key(lib).to_string();
@@ -37,18 +23,7 @@ impl AppView {
             let active = lib_key == selected_key;
             let key = format!("qd:lib-menu:{ix}");
             let hover = self.hover_value(&key);
-            let mut row = h_flex()
-                .id(key.clone())
-                .h(px(30.))
-                .px(px(8.))
-                .gap(px(6.))
-                .rounded(px(RADIUS_CHIP))
-                .bg(if active {
-                    p.accent_soft
-                } else {
-                    alpha_mul(p.hover, hover)
-                })
-                .items_center()
+            let mut row = menu_row(&p, &key, active, hover)
                 .text_size(px(12.5))
                 .font_weight(if active {
                     FontWeight::MEDIUM
@@ -73,11 +48,7 @@ impl AppView {
                         .min_w(px(0.))
                         .gap(px(6.))
                         .items_baseline()
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .child(name.clone()),
-                        )
+                        .child(div().flex_shrink_0().child(name.clone()))
                         .when_some(suffix, |d, tail| {
                             d.child(
                                 div()
@@ -124,9 +95,9 @@ impl AppView {
                         this.select_quiet_library(lib_key.clone(), cx);
                     }));
             }
-            menu_list = menu_list.child(row);
+            menu = menu.child(row);
         }
-        menu.child(menu_list)
+        menu.into_any_element()
     }
 
     // ---------- 目标库与文件夹卡 ----------
@@ -146,28 +117,17 @@ impl AppView {
         let selected_folder = q.selected_folder.clone();
         let folders = q.folders.clone();
         let search_input = q.search_input.clone();
-        let search_text = q.search_text.clone();
         let search_kw = normalize_query(&q.search_text);
         let new_folder_inp = q.new_folder_input.as_ref().map(|(i, _)| i.clone());
         let lib_menu_open = q.lib_menu_open;
-
-        let card = || {
-            v_flex()
-                .flex_shrink_0()
-                .rounded(px(RADIUS_CARD))
-                .bg(p.subtle)
-                .border_1()
-                .border_color(p.divider)
-                .p(px(11.))
-                .gap(px(8.))
-        };
+        let picker_open = q.folder_picker_open;
 
         // ---- CLI 缺失：按平台给准确引导 + 一键重测 / 去设置 ----
         if !has_cli && !loading_libs {
             let retry_h = self.hover_value("qd:retry");
             let open_h = self.hover_value("qd:open-settings");
             return Some(
-                card()
+                target_card(&p)
                     .child(
                         h_flex()
                             .gap(px(8.))
@@ -267,16 +227,9 @@ impl AppView {
             );
         }
 
-        let mut section = v_flex().relative().flex_shrink_0().gap(px(8.));
-        section = section.child(
-            div()
-                .text_size(px(11.))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(p.text_tertiary)
-                .child(crate::i18n::t("目标位置")),
-        );
+        let mut card = target_card(&p);
 
-        // 库选择：一行下拉，按唯一路径键匹配并在同名库时展示简短路径尾段区分。
+        // ---- 第 1 行：目标仓库（Quiet 库下拉，与 Obsidian 仓库行同构） ----
         let selected_meta = libraries
             .iter()
             .find(|l| !selected_lib_path.is_empty() && library_key(l) == selected_lib_path)
@@ -294,26 +247,16 @@ impl AppView {
         } else {
             selected_lib.clone()
         };
-        let select = h_flex()
-            .id("qd:lib-select")
-            .relative()
-            .h(px(32.))
-            .w_full()
-            .px(px(10.))
-            .gap(px(7.))
-            .rounded(px(RADIUS_CONTROL))
-            .bg(if lib_hover > 0.01 {
-                alpha_mul(p.hover, lib_hover)
-            } else {
-                p.canvas
-            })
-            .border_1()
-            .border_color(p.border)
-            .items_center()
-            .when(!exporting && !loading_libs && !libraries.is_empty(), |d| {
-                d.cursor_pointer()
-            })
-            .child(icon_el(IconName::Folder, 13., p.text_secondary))
+        let can_open_lib = !exporting && !loading_libs && !libraries.is_empty();
+        let mut lib_select = target_select_box(&p, "qd:lib-select", can_open_lib, lib_hover)
+            .child(quiet_icon_el(
+                13.,
+                if selected_meta.is_some() && !loading_libs {
+                    p.accent
+                } else {
+                    p.text_tertiary
+                },
+            ))
             .child(
                 div()
                     .flex_1()
@@ -353,305 +296,107 @@ impl AppView {
                 this.set_hover_target("qd:lib-select", if *h { 1. } else { 0. });
                 cx.notify();
             }))
-            .when(!exporting && !loading_libs && !libraries.is_empty(), |d| {
+            .when(can_open_lib, |d| {
                 d.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                     if let Some(qd) = &mut this.quiet_integration.quiet_dialog {
                         if qd.exporting {
                             return;
                         }
                         qd.lib_menu_open = !qd.lib_menu_open;
+                        qd.folder_picker_open = false;
                     }
                     cx.notify();
                 }))
             });
         #[cfg(feature = "devtools")]
-        let select = select.child(crate::devtools::rect_probe(
-            self.devtools_hub.rects.quiet_lib_select.clone(),
-        ));
-        section = section.child(select);
+        {
+            lib_select = lib_select.child(crate::devtools::rect_probe(
+                self.devtools_hub.rects.quiet_lib_select.clone(),
+            ));
+        }
+        card = card.child(field_row(&p, crate::i18n::t("目标仓库"), lib_select));
+
+        if lib_menu_open && !exporting {
+            card = card.child(self.render_quiet_library_menu(cx));
+        }
 
         if loading_libs {
-            section = section.child(
-                v_flex()
-                    .w_full()
-                    .h(px(120.))
-                    .rounded(px(RADIUS_CARD))
-                    .bg(p.canvas)
-                    .border_1()
-                    .border_color(p.divider)
+            card = card.child(
+                h_flex()
+                    .gap(px(6.))
                     .items_center()
-                    .justify_center()
-                    .gap(px(8.))
-                    .child(icon_el(IconName::LoaderCircle, 15., p.text_tertiary))
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(p.text_tertiary)
-                            .child(crate::i18n::t("正在连接 Quiet…")),
-                    ),
-            );
-            return Some(section);
-        }
-
-        // 搜索 + 新建子文件夹
-        let new_hover = self.hover_value("qd:new-folder");
-        let clear_hover = self.hover_value("qd:search-clear");
-        let mut search_row = h_flex()
-            .relative()
-            .h(px(32.))
-            .px(px(9.))
-            .gap(px(6.))
-            .rounded(px(RADIUS_CONTROL))
-            .bg(p.canvas)
-            .border_1()
-            .border_color(p.border)
-            .items_center()
-            .child(icon_el(IconName::Search, 13., p.text_tertiary));
-        #[cfg(feature = "devtools")]
-        {
-            search_row = search_row.child(crate::devtools::rect_probe(
-                self.devtools_hub.rects.quiet_search.clone(),
-            ));
-        }
-        if exporting {
-            let empty = search_text.trim().is_empty();
-            let shown = if empty {
-                crate::i18n::t("筛选 Quiet 文件夹（支持关键词）…").to_string()
-            } else {
-                search_text.clone()
-            };
-            search_row = search_row.child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .overflow_hidden()
-                    .child(
-                        div()
-                            .min_w(px(0.))
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .text_size(px(12.5))
-                            .text_color(if empty { p.text_tertiary } else { p.text_secondary })
-                            .child(shown),
-                    ),
-            );
-        } else {
-            search_row = search_row.child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .child(Input::new(&search_input).appearance(false)),
-            );
-        }
-        if !search_kw.is_empty() && !exporting {
-            search_row = search_row.child(
-                div()
-                    .id("qd:search-clear")
-                    .w(px(20.))
-                    .h(px(20.))
-                    .rounded(px(RADIUS_CHIP))
-                    .bg(alpha_mul(p.hover, clear_hover))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .child(icon_el(IconName::X, 11., p.text_tertiary))
-                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                        this.set_hover_target("qd:search-clear", if *h { 1. } else { 0. });
-                        cx.notify();
-                    }))
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        if let Some(q) = &mut this.quiet_integration.quiet_dialog {
-                            if q.exporting {
-                                return;
-                            }
-                            q.search_text.clear();
-                            let input = q.search_input.clone();
-                            input.update(cx, |st, cx| st.set_value("", window, cx));
-                        }
-                        cx.notify();
-                    })),
-            );
-        }
-        let mut new_btn = div()
-            .id("qd:new-folder")
-            .relative()
-            .flex_shrink_0()
-            .h(px(32.))
-            .px(px(10.))
-            .gap(px(5.))
-            .rounded(px(RADIUS_CONTROL))
-            .bg(alpha_mul(p.hover, new_hover))
-            .flex()
-            .items_center()
-            .text_size(px(12.))
-            .text_color(if exporting {
-                p.text_tertiary
-            } else {
-                p.text_secondary
-            })
-            .child(icon_el(IconName::FolderPlus, 13., p.text_secondary))
-            .child(crate::i18n::t("新建子文件夹"))
-            .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                this.set_hover_target("qd:new-folder", if *h { 1. } else { 0. });
-                cx.notify();
-            }));
-        #[cfg(feature = "devtools")]
-        {
-            new_btn = new_btn.child(crate::devtools::rect_probe(
-                self.devtools_hub.rects.quiet_new_folder.clone(),
-            ));
-        }
-        if !exporting && new_folder_inp.is_none() {
-            new_btn = new_btn.cursor_pointer().on_click(cx.listener(
-                |this, _: &ClickEvent, window, cx| {
-                    this.start_quiet_new_folder_input(window, cx);
-                },
-            ));
-        }
-        section = section.child(
-            h_flex()
-                .justify_between()
-                .items_center()
-                .gap(px(8.))
-                .child(div().flex_1().min_w(px(0.)).child(search_row))
-                .child(new_btn),
-        );
-
-        // 内联新建子文件夹：明确父目录上下文 + 确认 / 取消
-        if let Some(nf_inp) = new_folder_inp {
-            let parent_ctx = if selected_folder.is_empty() || selected_folder == selected_lib {
-                crate::i18n::t("在库根目录新建子文件夹").to_string()
-            } else {
-                crate::i18n::tf("在「{}」下新建子文件夹", &[("0", format!("{}", relative_folder(&selected_lib, &selected_folder)))])
-            };
-            let confirm_h = self.hover_value("qd:nf-confirm");
-            let cancel_h = self.hover_value("qd:nf-cancel");
-            let confirm_label = if creating { crate::i18n::t("创建中…") } else { crate::i18n::t("确认") };
-            // 内联新建是次级流程：确认/取消保持中性按钮，主操作只留给底部「导出到 Quiet」。
-            let mut confirm = quiet_button(&p, "qd:nf-confirm", confirm_label, false, confirm_h);
-            if !creating && !exporting {
-                confirm = confirm
-                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                        this.set_hover_target("qd:nf-confirm", if *h { 1. } else { 0. });
-                        cx.notify();
-                    }))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.submit_quiet_new_folder(cx);
-                    }));
-            } else {
-                confirm = confirm
-                    .bg(p.hover)
-                    .border_color(p.border)
-                    .text_color(p.text_tertiary);
-            }
-            section = section.child(
-                v_flex()
-                    .w_full()
-                    .gap(px(8.))
-                    .p(px(10.))
-                    .rounded(px(RADIUS_CONTROL))
-                    .bg(p.canvas)
-                    .border_1()
-                    .border_color(p.border)
+                    .child(icon_el(IconName::LoaderCircle, 13., p.text_tertiary))
                     .child(
                         div()
                             .text_size(px(11.5))
                             .text_color(p.text_tertiary)
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .child(parent_ctx),
-                    )
-                    .child(
-                        h_flex()
-                            .gap(px(6.))
-                            .items_center()
-                            .child(div().flex_1().min_w(px(0.)).child(Input::new(&nf_inp).small()))
-                            .child(confirm.h(px(28.)).px(px(11.)))
-                            .child(
-                                quiet_button(&p, "qd:nf-cancel", crate::i18n::t("取消"), false, cancel_h)
-                                    .h(px(28.))
-                                    .px(px(11.))
-                                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                                        this.set_hover_target(
-                                            "qd:nf-cancel",
-                                            if *h { 1. } else { 0. },
-                                        );
-                                        cx.notify();
-                                    }))
-                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                        if this
-                                            .quiet_integration.quiet_dialog
-                                            .as_ref()
-                                            .is_some_and(|q| q.exporting)
-                                        {
-                                            return;
-                                        }
-                                        this.cancel_quiet_new_folder();
-                                        cx.notify();
-                                    })),
-                            ),
+                            .child(crate::i18n::t("正在连接 Quiet…")),
                     ),
             );
         }
 
-        // 目录列表（外框 CADR 12 + 4px 内衬 → 行 8px 同心圆角）
-        let indices = filtered_folder_indices(&folders, &selected_lib, &search_kw);
-        let root_visible = root_matches(&selected_lib, &search_kw);
-        let row_count = indices.len() + usize::from(root_visible);
+        // ---- 第 2 行：存放目录（下拉展开完整搜索 / 新建 / 目录树） ----
+        let folder_hover = self.hover_value("qd:folder-select");
+        let can_pick_folder = selected_meta.is_some() && !loading_libs && !exporting;
+        let root_selected =
+            selected_folder.trim().is_empty() || selected_folder == selected_lib;
+        let folder_text = if root_selected {
+            crate::i18n::t("库根目录").to_string()
+        } else {
+            relative_folder(&selected_lib, &selected_folder).to_string()
+        };
+        let folder_select = target_select_box(&p, "qd:folder-select", can_pick_folder, folder_hover)
+            .child(icon_el(IconName::Folder, 13., p.text_secondary))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_size(px(12.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(if can_pick_folder { p.text } else { p.text_tertiary })
+                    .child(folder_text),
+            )
+            .child(icon_el(IconName::ChevronDown, 12., p.text_tertiary))
+            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                this.set_hover_target("qd:folder-select", if *h { 1. } else { 0. });
+                cx.notify();
+            }))
+            .when(can_pick_folder, |d| {
+                d.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    if let Some(qd) = &mut this.quiet_integration.quiet_dialog {
+                        if qd.exporting {
+                            return;
+                        }
+                        qd.folder_picker_open = !qd.folder_picker_open;
+                        qd.lib_menu_open = false;
+                    }
+                    cx.notify();
+                }))
+            });
+        card = card.child(field_row(&p, crate::i18n::t("存放目录"), folder_select));
 
-        if loading_folders {
-            let loading = v_flex()
-                .relative()
-                .w_full()
-                .h(px(120.))
-                .rounded(px(RADIUS_CARD))
-                .bg(p.canvas)
-                .border_1()
-                .border_color(p.divider)
-                .items_center()
-                .justify_center()
-                .gap(px(8.))
-                .child(icon_el(IconName::LoaderCircle, 15., p.text_tertiary))
-                .child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(p.text_tertiary)
-                        .child(crate::i18n::t("正在读取 Quiet 文件夹…")),
-                );
+        // ---- 展开的存放目录选择 / 搜索 / 新建（与 Obsidian 同源） ----
+        if picker_open && can_pick_folder {
+            let mut panel = picker_panel(&p);
+
+            let clear_hover = self.hover_value("qd:search-clear");
+            let new_hover = self.hover_value("qd:new-folder");
+            let mut search_row = picker_search_row(&p, &search_input);
             #[cfg(feature = "devtools")]
-            let loading = loading.child(crate::devtools::rect_probe(
-                self.devtools_hub.rects.quiet_folder_list.clone(),
-            ));
-            section = section.child(loading);
-        } else if row_count == 0 {
-            let empty_clear_h = self.hover_value("qd:empty-clear");
-            let empty = v_flex()
-                .relative()
-                .w_full()
-                .h(px(120.))
-                .rounded(px(RADIUS_CARD))
-                .bg(p.canvas)
-                .border_1()
-                .border_color(p.divider)
-                .items_center()
-                .justify_center()
-                .gap(px(8.))
-                .child(icon_el(IconName::Search, 16., p.text_tertiary))
-                .child(
-                    div()
-                        .text_size(px(11.5))
-                        .text_color(p.text_tertiary)
-                        .child(crate::i18n::t("未找到匹配的文件夹")),
-                )
-                .child(
-                    quiet_button(&p, "qd:empty-clear", crate::i18n::t("清空筛选"), false, empty_clear_h)
-                        .h(px(26.))
-                        .px(px(10.))
+            {
+                search_row = search_row.child(crate::devtools::rect_probe(
+                    self.devtools_hub.rects.quiet_search.clone(),
+                ));
+            }
+            if !search_kw.is_empty() && !exporting {
+                let empty = search_row;
+                search_row = empty.child(
+                    search_clear_button(&p, "qd:search-clear", clear_hover)
                         .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                            this.set_hover_target("qd:empty-clear", if *h { 1. } else { 0. });
+                            this.set_hover_target("qd:search-clear", if *h { 1. } else { 0. });
                             cx.notify();
                         }))
                         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
@@ -666,114 +411,231 @@ impl AppView {
                             cx.notify();
                         })),
                 );
+            }
+            let can_new = !exporting && new_folder_inp.is_none();
+            let mut new_btn = new_folder_button(&p, "qd:new-folder", new_hover, can_new);
             #[cfg(feature = "devtools")]
-            let empty = empty.child(crate::devtools::rect_probe(
-                self.devtools_hub.rects.quiet_folder_list.clone(),
-            ));
-            section = section.child(empty);
-        } else {
-            let mut list = v_flex()
-                .id("qd:folder-list")
-                .size_full()
-                .p(px(4.))
-                .gap(px(2.))
-                .overflow_y_scrollbar();
+            {
+                new_btn = new_btn.child(crate::devtools::rect_probe(
+                    self.devtools_hub.rects.quiet_new_folder.clone(),
+                ));
+            }
+            new_btn = new_btn.on_hover(cx.listener(|this, h: &bool, _, cx| {
+                this.set_hover_target("qd:new-folder", if *h { 1. } else { 0. });
+                cx.notify();
+            }));
+            if can_new {
+                new_btn = new_btn.on_click(cx.listener(
+                    |this, _: &ClickEvent, window, cx| {
+                        this.start_quiet_new_folder_input(window, cx);
+                    },
+                ));
+            }
+            panel = panel.child(
+                h_flex()
+                    .gap(px(6.))
+                    .items_center()
+                    .child(search_row)
+                    .child(new_btn),
+            );
 
-            if root_visible {
-                let active = selected_folder == selected_lib;
-                let h = self.hover_value("qd:fld:root");
-                let lib = selected_lib.clone();
-                list = list.child(
-                    folder_row(
-                        &p,
-                        "qd:fld:root",
-                        &crate::i18n::tf("{lib}（库根目录）", &[("lib", format!("{}", lib))]),
-                        8.0,
-                        active,
-                        h,
-                        true,
-                        exporting,
-                    )
-                    .on_hover(cx.listener(|this, hov: &bool, _, cx| {
-                        this.set_hover_target("qd:fld:root", if *hov { 1. } else { 0. });
+            if let Some(nf_inp) = new_folder_inp {
+                let parent_ctx = if root_selected {
+                    crate::i18n::t("在库根目录新建子文件夹").to_string()
+                } else {
+                    crate::i18n::tf("在「{}」下新建子文件夹", &[("0", format!("{}", relative_folder(&selected_lib, &selected_folder)))])
+                };
+                let confirm_h = self.hover_value("qd:nf-confirm");
+                let cancel_h = self.hover_value("qd:nf-cancel");
+                let confirm_label = if creating { crate::i18n::t("创建中…") } else { crate::i18n::t("确认") };
+                let confirm = text_button(&p, "qd:nf-confirm", TextButtonKind::Secondary, confirm_h)
+                    .h(px(28.))
+                    .px(px(10.))
+                    .when(!creating && !exporting, |d| d.cursor_pointer())
+                    .when(creating || exporting, |d| {
+                        d.bg(p.hover).border_color(p.border).text_color(p.text_tertiary)
+                    })
+                    .child(confirm_label)
+                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                        this.set_hover_target("qd:nf-confirm", if *h { 1. } else { 0. });
                         cx.notify();
                     }))
-                    .when(!exporting, |d| {
-                        d.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            if let Some(qd) = &mut this.quiet_integration.quiet_dialog {
-                                if qd.exporting {
-                                    return;
-                                }
-                                qd.selected_folder = lib.clone();
-                            }
-                            cx.notify();
-                        }))
-                    }),
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.submit_quiet_new_folder(cx);
+                    }));
+                let cancel = text_button(&p, "qd:nf-cancel", TextButtonKind::Secondary, cancel_h)
+                    .h(px(28.))
+                    .px(px(10.))
+                    .cursor_pointer()
+                    .child(crate::i18n::t("取消"))
+                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                        this.set_hover_target("qd:nf-cancel", if *h { 1. } else { 0. });
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        if this
+                            .quiet_integration
+                            .quiet_dialog
+                            .as_ref()
+                            .is_some_and(|q| q.exporting)
+                        {
+                            return;
+                        }
+                        this.cancel_quiet_new_folder();
+                        cx.notify();
+                    }));
+                panel = panel.child(
+                    new_folder_form(&p, parent_ctx).child(
+                        h_flex()
+                            .gap(px(6.))
+                            .items_center()
+                            .child(div().flex_1().min_w(px(0.)).child(Input::new(&nf_inp).small()))
+                            .child(confirm)
+                            .child(cancel),
+                    ),
                 );
             }
 
-            for ix in indices {
-                let f = &folders[ix];
-                let fpath = f.path.clone();
-                let active = selected_folder == fpath;
-                let indent = if search_kw.is_empty() {
-                    8.0 + (f.depth.min(6) as f32) * 14.0
+            if loading_folders {
+                panel = panel.child(picker_loading(
+                    &p,
+                    crate::i18n::t("正在读取 Quiet 文件夹…"),
+                ));
+            } else {
+                let indices = filtered_folder_indices(&folders, &selected_lib, &search_kw);
+                let root_visible = root_matches(&selected_lib, &search_kw);
+                let row_count = indices.len() + usize::from(root_visible);
+                if row_count == 0 {
+                    let empty_clear_h = self.hover_value("qd:empty-clear");
+                    panel = panel.child(
+                        v_flex()
+                            .w_full()
+                            .h(px(56.))
+                            .items_center()
+                            .justify_center()
+                            .gap(px(4.))
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(p.text_tertiary)
+                                    .child(crate::i18n::t("未找到匹配的文件夹")),
+                            )
+                            .child(
+                                quiet_button(&p, "qd:empty-clear", crate::i18n::t("清空筛选"), false, empty_clear_h)
+                                    .h(px(24.))
+                                    .px(px(9.))
+                                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                        this.set_hover_target("qd:empty-clear", if *h { 1. } else { 0. });
+                                        cx.notify();
+                                    }))
+                                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                        if let Some(q) = &mut this.quiet_integration.quiet_dialog {
+                                            if q.exporting {
+                                                return;
+                                            }
+                                            q.search_text.clear();
+                                            let input = q.search_input.clone();
+                                            input.update(cx, |st, cx| st.set_value("", window, cx));
+                                        }
+                                        cx.notify();
+                                    })),
+                            ),
+                    );
                 } else {
-                    8.0
-                };
-                let display = if search_kw.is_empty() {
-                    f.title.clone()
-                } else {
-                    relative_folder(&selected_lib, &f.path).to_string()
-                };
-                let key = format!("qd:fld:{fpath}");
-                let h = self.hover_value(&key);
-                let key2 = key.clone();
-                list = list.child(
-                    folder_row(&p, &key, &display, indent, active, h, false, exporting)
-                        .on_hover(cx.listener(move |this, hov: &bool, _, cx| {
-                            this.set_hover_target(&key2, if *hov { 1. } else { 0. });
-                            cx.notify();
-                        }))
-                        .when(!exporting, |d| {
-                            d.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                if let Some(qd) = &mut this.quiet_integration.quiet_dialog {
-                                    if qd.exporting {
-                                        return;
-                                    }
-                                    qd.selected_folder = fpath.clone();
-                                }
+                    let mut list = v_flex()
+                        .id("qd:folder-list")
+                        .w_full()
+                        .max_h(px(168.))
+                        .gap(px(1.))
+                        .overflow_y_scrollbar();
+                    if root_visible {
+                        let active = root_selected;
+                        let h = self.hover_value("qd:fld:root");
+                        let lib = selected_lib.clone();
+                        list = list.child(
+                            picker_row(
+                                &p,
+                                "qd:fld:root",
+                                crate::i18n::t("库根目录"),
+                                8.0,
+                                active,
+                                h,
+                                true,
+                                exporting,
+                            )
+                            .on_hover(cx.listener(|this, hov: &bool, _, cx| {
+                                this.set_hover_target("qd:fld:root", if *hov { 1. } else { 0. });
                                 cx.notify();
                             }))
-                        }),
-                );
+                            .when(!exporting, |d| {
+                                d.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    this.pick_quiet_folder(lib.clone(), cx);
+                                }))
+                            }),
+                        );
+                    }
+                    for ix in indices {
+                        let f = &folders[ix];
+                        let fpath = f.path.clone();
+                        let active = selected_folder == fpath;
+                        let indent = if search_kw.is_empty() {
+                            8.0 + (f.depth.min(6) as f32) * 14.0
+                        } else {
+                            8.0
+                        };
+                        let display = if search_kw.is_empty() {
+                            f.title.clone()
+                        } else {
+                            relative_folder(&selected_lib, &f.path).to_string()
+                        };
+                        let key = format!("qd:fld:{fpath}");
+                        let h = self.hover_value(&key);
+                        let key2 = key.clone();
+                        let fpath2 = fpath.clone();
+                        list = list.child(
+                            picker_row(&p, &key, &display, indent, active, h, false, exporting)
+                                .on_hover(cx.listener(move |this, hov: &bool, _, cx| {
+                                    this.set_hover_target(&key2, if *hov { 1. } else { 0. });
+                                    cx.notify();
+                                }))
+                                .when(!exporting, |d| {
+                                    d.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                        this.pick_quiet_folder(fpath2.clone(), cx);
+                                    }))
+                                }),
+                        );
+                    }
+                    #[allow(unused_mut)]
+                    let mut list_box = div().relative().w_full().child(list);
+                    #[cfg(feature = "devtools")]
+                    {
+                        list_box = list_box.child(crate::devtools::rect_probe(
+                            self.devtools_hub.rects.quiet_folder_list.clone(),
+                        ));
+                    }
+                    panel = panel.child(list_box);
+                }
             }
-
-            let list_h = (row_count as f32 * FOLDER_ROW_H + 12.0).clamp(64.0, FOLDER_LIST_H);
-            let list_box = div()
-                .relative()
-                .h(px(list_h))
-                .w_full()
-                .rounded(px(RADIUS_CARD))
-                .bg(p.canvas)
-                .border_1()
-                .border_color(p.divider)
-                .overflow_hidden()
-                .child(list);
-            #[cfg(feature = "devtools")]
-            let list_box = list_box.child(crate::devtools::rect_probe(
-                self.devtools_hub.rects.quiet_folder_list.clone(),
-            ));
-            section = section.child(list_box);
+            card = card.child(panel);
         }
 
-        // 下拉菜单最后渲染：绝对定位覆盖搜索行与列表，保证绘制在最上层。
-        if lib_menu_open && !exporting {
-            section = section.child(self.render_quiet_library_menu(cx));
-        }
+        // ---- 目标提示（与 Obsidian 附件目录提示同高同款） ----
+        let target = if selected_lib.is_empty() {
+            crate::i18n::t("选择 Quiet 库").to_string()
+        } else if root_selected {
+            crate::i18n::tf("{lib}（库根目录）", &[("lib", format!("{}", selected_lib))])
+        } else {
+            format!(
+                "{} / {}",
+                selected_lib,
+                relative_folder(&selected_lib, &selected_folder)
+            )
+        };
+        card = card.child(card_hint(
+            &p,
+            crate::i18n::tf("将导入到 {target}", &[("target", target)]),
+        ));
 
-        Some(section)
+        Some(card)
     }
-
-    // ---------- 导出选项卡 ----------
 }

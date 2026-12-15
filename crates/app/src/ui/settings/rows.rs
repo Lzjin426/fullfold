@@ -95,6 +95,27 @@ pub(super) fn setting_row_custom(
     }
 }
 
+/// 顶部对齐单行设置项：控件展开（如下拉菜单）时左侧标签仍与首行控件对齐。
+pub(super) fn setting_row_top_custom(
+    p: &Palette,
+    info: Div,
+    ctl: impl IntoElement,
+    last: bool,
+) -> Div {
+    let row = h_flex()
+        .items_start()
+        .justify_between()
+        .gap(px(16.))
+        .py(px(11.))
+        .child(info)
+        .child(row_control(ctl));
+    if last {
+        row.pb(px(2.))
+    } else {
+        row.border_b_1().border_color(hairline(p))
+    }
+}
+
 /// 整行可点的设置项（开关类）。
 pub(super) fn setting_row_clickable_custom(
     p: &Palette,

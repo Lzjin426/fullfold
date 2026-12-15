@@ -325,6 +325,7 @@ impl AppView {
             bridge_error: None,
             window_controls: state::window_controls::WindowControlsState {
             settings_tab: None,
+            settings_language_open: false,
             shortcuts_open: false,
             shortcut_query: String::new(),
             shortcut_search,

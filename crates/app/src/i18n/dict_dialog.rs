@@ -99,6 +99,7 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("导出附带高亮与批注", "Include highlights and notes in export"),
     ("将创建在{root}", "Will be created in {root}"),
     ("将在下次导出到 Quiet 时自动记住", "Will be remembered for the next export to Quiet"),
+    ("将导入到 {target}", "Will import into {target}"),
     ("将建在：{default_path}", "Will be created at: {default_path}"),
     ("将把 Quiet 里的正文整体替换为这个版本；Quiet 会保留当前内容的历史记录，可再从「版本历史」找回。", "This replaces the note in Quiet with this version; Quiet keeps history so you can restore it from Version history."),
     ("将添加到当前剪藏标签列表", "Will be added to the current clips tag list"),

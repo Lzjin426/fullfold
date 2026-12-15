@@ -223,6 +223,8 @@ pub(super) fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fal
         "theme": app.theme_pref.as_str(),
         "always_on_top": app.settings.always_on_top,
         "settings_tab": app.window_controls.settings_tab.map(settings_tab_name),
+        "settings_language_open": app.window_controls.settings_language_open,
+        "language": app.settings.language,
         "dev_samples": app.dev_samples_state,
         "reader_line_height": app.settings.reader_line_height,
         "reader_width": app.settings.reader_width,
@@ -417,6 +419,16 @@ pub(super) fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fal
         "quiet_highlight": app.quiet_integration.quiet_dialog.as_ref().map(|q| q.include_highlights),
         "quiet_open_after": app.quiet_integration.quiet_dialog.as_ref().map(|q| q.open_after),
         "quiet_lib_menu": app.quiet_integration.quiet_dialog.as_ref().map(|q| q.lib_menu_open),
+        "quiet_folder_picker": app
+            .quiet_integration
+            .quiet_dialog
+            .as_ref()
+            .map(|q| q.folder_picker_open),
+        "quiet_new_folder_open": app
+            .quiet_integration
+            .quiet_dialog
+            .as_ref()
+            .map(|q| q.new_folder_input.is_some()),
         "quiet_folder_count": app.quiet_integration.quiet_dialog.as_ref().map(|q| q.folders.len()),
         "quiet_libraries": app
             .quiet_integration.quiet_dialog

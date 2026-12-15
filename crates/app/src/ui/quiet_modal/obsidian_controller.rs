@@ -401,7 +401,9 @@ impl AppView {
             q.obsidian.new_folder_input = None;
             q.obsidian.creating_folder = false;
             q.lib_menu_open = false;
+            q.folder_picker_open = false;
             q.new_folder_input = None;
+            q.creating_folder = false;
             q.error = None;
             match target {
                 ExportTarget::Quiet => {

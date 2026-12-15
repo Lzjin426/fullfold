@@ -1,5 +1,6 @@
 //! 统一导出弹窗的 Obsidian 目标：库列表、子文件夹选择/搜索/新建与导出控制。
 
+use super::fields::*;
 use super::*;
 use fullfold_core::external_source::ObsidianVault;
 
@@ -166,14 +167,7 @@ impl AppView {
         let search_kw = normalize_query(&search_text);
         let indices = filtered_folders(&folders, &search_kw);
 
-        let mut card = v_flex()
-            .flex_shrink_0()
-            .rounded(px(RADIUS_CARD))
-            .bg(p.subtle)
-            .border_1()
-            .border_color(p.divider)
-            .p(px(11.))
-            .gap(px(8.));
+        let mut card = target_card(&p);
 
         if let Some(err) = ob_error {
             card = card.child(
@@ -195,35 +189,8 @@ impl AppView {
             selected_name.clone()
         };
         let can_open_vault = !loading_vaults && !vaults.is_empty() && !exporting;
-        let mut vault_row = h_flex()
-            .items_center()
-            .gap(px(10.))
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .w(px(62.))
-                    .text_size(px(12.))
-                    .text_color(p.text_secondary)
-                    .child(crate::i18n::t("目标仓库")),
-            );
         #[allow(unused_mut)]
-        let mut select = h_flex()
-            .id("oe:vault-select")
-            .flex_1()
-            .min_w(px(0.))
-            .h(px(30.))
-            .px(px(9.))
-            .gap(px(6.))
-            .rounded(px(RADIUS_CONTROL))
-            .bg(if vault_hover > 0.01 && can_open_vault {
-                alpha_mul(p.hover, vault_hover)
-            } else {
-                p.canvas
-            })
-            .border_1()
-            .border_color(p.border)
-            .items_center()
-            .when(can_open_vault, |d| d.cursor_pointer())
+        let mut select = target_select_box(&p, "oe:vault-select", can_open_vault, vault_hover)
             .child(obsidian_icon(
                 13.,
                 if selected_vault.is_some() {
@@ -271,38 +238,17 @@ impl AppView {
                 self.devtools_hub.rects.quiet_lib_select.clone(),
             ));
         }
-        vault_row = vault_row.child(select);
-        card = card.child(vault_row);
+        card = card.child(field_row(&p, crate::i18n::t("目标仓库"), select));
 
         if vault_menu_open && can_open_vault {
-            let mut menu = v_flex()
-                .w_full()
-                .p(px(4.))
-                .gap(px(2.))
-                .max_h(px(150.))
-                .overflow_y_scrollbar()
-                .rounded(px(RADIUS_CONTROL))
-                .bg(p.raised)
-                .border_1()
-                .border_color(p.border);
+            let mut menu = menu_panel(&p);
             for (ix, vault) in vaults.iter().enumerate() {
                 let root = vault.root.to_string_lossy().into_owned();
                 let active = root == selected_root;
                 let key = format!("oe:vault:{ix}");
                 let hover = self.hover_value(&key);
                 let root2 = root.clone();
-                let row = h_flex()
-                    .id(key.clone())
-                    .h(px(30.))
-                    .px(px(8.))
-                    .gap(px(6.))
-                    .rounded(px(RADIUS_CHIP))
-                    .bg(if active {
-                        p.accent_soft
-                    } else {
-                        alpha_mul(p.hover, hover)
-                    })
-                    .items_center()
+                let row = menu_row(&p, &key, active, hover)
                     .cursor_pointer()
                     .child(icon_el(IconName::Folder, 13., p.text_secondary))
                     .child(
@@ -401,23 +347,7 @@ impl AppView {
             selected_folder.clone()
         };
         #[allow(unused_mut)]
-        let mut folder_select = h_flex()
-            .id("oe:folder-select")
-            .flex_1()
-            .min_w(px(0.))
-            .h(px(30.))
-            .px(px(9.))
-            .gap(px(6.))
-            .rounded(px(RADIUS_CONTROL))
-            .bg(if folder_hover > 0.01 && can_pick_folder {
-                alpha_mul(p.hover, folder_hover)
-            } else {
-                p.canvas
-            })
-            .border_1()
-            .border_color(p.border)
-            .items_center()
-            .when(can_pick_folder, |d| d.cursor_pointer())
+        let mut folder_select = target_select_box(&p, "oe:folder-select", can_pick_folder, folder_hover)
             .child(icon_el(IconName::Folder, 13., p.text_secondary))
             .child(
                 div()
@@ -454,66 +384,18 @@ impl AppView {
                 self.devtools_hub.rects.quiet_search.clone(),
             ));
         }
-        card = card.child(
-            h_flex()
-                .items_center()
-                .gap(px(10.))
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .w(px(62.))
-                        .text_size(px(12.))
-                        .text_color(p.text_secondary)
-                        .child(crate::i18n::t("存放目录")),
-                )
-                .child(folder_select),
-        );
+        card = card.child(field_row(&p, crate::i18n::t("存放目录"), folder_select));
 
         // ---- 展开的存放目录选择 / 搜索 / 新建 ----
         if picker_open && can_pick_folder {
-            let mut panel = v_flex()
-                .w_full()
-                .gap(px(6.))
-                .p(px(8.))
-                .rounded(px(RADIUS_CONTROL))
-                .bg(p.canvas)
-                .border_1()
-                .border_color(p.border);
+            let mut panel = picker_panel(&p);
 
             let clear_h = self.hover_value("oe:search-clear");
             let new_h = self.hover_value("oe:new-folder");
-            let mut search_row = h_flex()
-                .relative()
-                .flex_1()
-                .min_w(px(0.))
-                .h(px(30.))
-                .px(px(8.))
-                .gap(px(6.))
-                .rounded(px(RADIUS_CONTROL))
-                .bg(p.subtle)
-                .border_1()
-                .border_color(p.divider)
-                .items_center()
-                .child(icon_el(IconName::Search, 12., p.text_tertiary))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .child(Input::new(&search_input).appearance(false)),
-                );
+            let mut search_row = picker_search_row(&p, &search_input);
             if !search_kw.is_empty() {
                 search_row = search_row.child(
-                    div()
-                        .id("oe:search-clear")
-                        .w(px(18.))
-                        .h(px(18.))
-                        .rounded(px(RADIUS_CHIP))
-                        .bg(alpha_mul(p.hover, clear_h))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .child(icon_el(IconName::X, 10., p.text_tertiary))
+                    search_clear_button(&p, "oe:search-clear", clear_h)
                         .on_hover(cx.listener(|this, h: &bool, _, cx| {
                             this.set_hover_target("oe:search-clear", if *h { 1. } else { 0. });
                             cx.notify();
@@ -531,22 +413,7 @@ impl AppView {
                         })),
                 );
             }
-            let new_btn = div()
-                .id("oe:new-folder")
-                .flex_shrink_0()
-                .h(px(30.))
-                .px(px(9.))
-                .gap(px(4.))
-                .rounded(px(RADIUS_CONTROL))
-                .bg(alpha_mul(p.hover, new_h))
-                .flex()
-                .items_center()
-                .gap(px(4.))
-                .cursor_pointer()
-                .text_size(px(11.5))
-                .text_color(p.text_secondary)
-                .child(icon_el(IconName::FolderPlus, 12., p.text_secondary))
-                .child(crate::i18n::t("新建子文件夹"))
+            let new_btn = new_folder_button(&p, "oe:new-folder", new_h, true)
                 .on_hover(cx.listener(|this, h: &bool, _, cx| {
                     this.set_hover_target("oe:new-folder", if *h { 1. } else { 0. });
                     cx.notify();
@@ -600,55 +467,27 @@ impl AppView {
                         cx.notify();
                     }));
                 panel = panel.child(
-                    v_flex()
-                        .w_full()
-                        .gap(px(6.))
-                        .p(px(8.))
-                        .rounded(px(RADIUS_CONTROL))
-                        .bg(p.subtle)
-                        .border_1()
-                        .border_color(p.divider)
-                        .child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(p.text_tertiary)
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .child(parent_ctx),
-                        )
-                        .child(
-                            h_flex()
-                                .gap(px(6.))
-                                .items_center()
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w(px(0.))
-                                        .child(Input::new(&nf_inp).small()),
-                                )
-                                .child(confirm)
-                                .child(cancel),
-                        ),
+                    new_folder_form(&p, parent_ctx).child(
+                        h_flex()
+                            .gap(px(6.))
+                            .items_center()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .child(Input::new(&nf_inp).small()),
+                            )
+                            .child(confirm)
+                            .child(cancel),
+                    ),
                 );
             }
 
             if loading_folders {
-                panel = panel.child(
-                    h_flex()
-                        .h(px(84.))
-                        .w_full()
-                        .items_center()
-                        .justify_center()
-                        .gap(px(6.))
-                        .child(icon_el(IconName::LoaderCircle, 13., p.text_tertiary))
-                        .child(
-                            div()
-                                .text_size(px(11.5))
-                                .text_color(p.text_tertiary)
-                                .child(crate::i18n::t("正在读取库内文件夹…")),
-                        ),
-                );
+                panel = panel.child(picker_loading(
+                    &p,
+                    crate::i18n::t("正在读取库内文件夹…"),
+                ));
             } else {
                 let mut list = v_flex()
                     .w_full()
@@ -659,33 +498,16 @@ impl AppView {
                 let root_key = "oe:fld:root".to_string();
                 let root_h = self.hover_value(&root_key);
                 list = list.child(
-                    h_flex()
-                        .id(root_key.clone())
-                        .h(px(28.))
-                        .px(px(8.))
-                        .gap(px(6.))
-                        .rounded(px(RADIUS_CHIP))
-                        .bg(if root_active {
-                            p.accent_soft
-                        } else {
-                            alpha_mul(p.hover, root_h)
-                        })
-                        .items_center()
-                        .cursor_pointer()
-                        .child(icon_el(
-                            IconName::Folders,
-                            12.,
-                            if root_active { p.accent } else { p.text_secondary },
-                        ))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .text_size(px(12.))
-                                .text_color(p.text)
-                                .child(crate::i18n::t("库根目录")),
-                        )
-                        .when(root_active, |d| d.child(icon_el(IconName::Check, 12., p.accent)))
+                    picker_row(
+                        &p,
+                        &root_key,
+                        crate::i18n::t("库根目录"),
+                        8.0,
+                        root_active,
+                        root_h,
+                        true,
+                        false,
+                    )
                         .on_hover(cx.listener(|this, h: &bool, _, cx| {
                             this.set_hover_target("oe:fld:root", if *h { 1. } else { 0. });
                             cx.notify();
@@ -695,17 +517,10 @@ impl AppView {
                         })),
                 );
                 if indices.is_empty() {
-                    list = list.child(
-                        div()
-                            .h(px(56.))
-                            .w_full()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_size(px(11.5))
-                            .text_color(p.text_tertiary)
-                            .child(crate::i18n::t("未找到匹配的子文件夹")),
-                    );
+                    list = list.child(picker_empty(
+                        &p,
+                        crate::i18n::t("未找到匹配的子文件夹"),
+                    ));
                 }
                 for ix in indices {
                     let path = folders[ix].clone();
@@ -714,36 +529,7 @@ impl AppView {
                     let h = self.hover_value(&key);
                     let path2 = path.clone();
                     list = list.child(
-                        h_flex()
-                            .id(key.clone())
-                            .h(px(28.))
-                            .px(px(8.))
-                            .gap(px(6.))
-                            .rounded(px(RADIUS_CHIP))
-                            .bg(if active {
-                                p.accent_soft
-                            } else {
-                                alpha_mul(p.hover, h)
-                            })
-                            .items_center()
-                            .cursor_pointer()
-                            .child(icon_el(
-                                IconName::Folder,
-                                12.,
-                                if active { p.accent } else { p.text_secondary },
-                            ))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(0.))
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .text_size(px(12.))
-                                    .text_color(p.text)
-                                    .child(path.clone()),
-                            )
-                            .when(active, |d| d.child(icon_el(IconName::Check, 12., p.accent)))
+                        picker_row(&p, &key, &path, 8.0, active, h, false, false)
                             .on_hover(cx.listener(move |this, h: &bool, _, cx| {
                                 this.set_hover_target(&key, if *h { 1. } else { 0. });
                                 cx.notify();
@@ -759,15 +545,10 @@ impl AppView {
         }
 
         // ---- 附件目录提示 ----
-        card = card.child(
-            div()
-                .text_size(px(11.))
-                .text_color(p.text_tertiary)
-                .child(attachment_hint(
-                    selected_vault.as_ref(),
-                    &selected_folder,
-                )),
-        );
+        card = card.child(card_hint(
+            &p,
+            attachment_hint(selected_vault.as_ref(), &selected_folder),
+        ));
 
         Some(card)
     }

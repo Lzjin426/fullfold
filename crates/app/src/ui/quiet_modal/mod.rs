@@ -25,11 +25,6 @@ use crate::state::quiet_integration::QUIET_TWO_WAY_SYNC_ENABLED;
 use crate::ui::widgets::*;
 use crate::AppView;
 
-const FOLDER_LIST_H: f32 = 280.0;
-const FOLDER_ROW_H: f32 = 30.0;
-/// 库下拉菜单相对「目标位置」分区的顶部偏移（11px 标签 + 8px 间距 + 32px 选择行 + 4px）。
-const LIB_MENU_TOP: f32 = 59.0;
-
 fn cli_missing_help() -> &'static str {
     crate::i18n::t(crate::platform::caps().quiet_cli_missing_help)
 }
@@ -64,6 +59,8 @@ pub(crate) struct QuietExportDialog {
     pub open_after: bool,
     /// 库下拉菜单展开：Esc 先收菜单，再关内联新建，最后才关弹窗。
     pub lib_menu_open: bool,
+    /// Quiet 存放目录选择面板是否展开（与 Obsidian 的存放目录下拉一致）。
+    pub folder_picker_open: bool,
     pub new_folder_input: Option<(Entity<InputState>, Subscription)>,
     /// 单篇文章已关联 Quiet：弹窗变为状态卡（打开 / 解除关联），不再新建文档。
     pub linked: Option<crate::api::QuietDoc>,
@@ -361,57 +358,6 @@ fn quiet_button(
     .child(label.to_string())
 }
 
-#[allow(clippy::too_many_arguments)]
-fn folder_row(
-    p: &Palette,
-    key: &str,
-    label: &str,
-    indent: f32,
-    active: bool,
-    hover: f32,
-    root: bool,
-    locked: bool,
-) -> Stateful<Div> {
-    h_flex()
-        .id(key.to_string())
-        .h(px(FOLDER_ROW_H))
-        .flex_shrink_0()
-        .pl(px(indent))
-        .pr(px(8.))
-        .gap(px(6.))
-        .rounded(px(crate::palette::concentric_radius(RADIUS_CARD, 4.)))
-        .bg(if active {
-            p.accent_soft
-        } else {
-            alpha_mul(p.hover, hover)
-        })
-        .items_center()
-        .when(!locked, |d| d.cursor_pointer())
-        .child(icon_el(
-            if root { IconName::Folders } else { IconName::Folder },
-            13.,
-            if active { p.accent } else { p.text_secondary },
-        ))
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.))
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .text_size(px(12.5))
-                .font_weight(if active {
-                    FontWeight::MEDIUM
-                } else {
-                    FontWeight::NORMAL
-                })
-                // 设计稿：选中行只让淡蓝底表达状态，文字保持主色。
-                .text_color(p.text)
-                .child(label.to_string()),
-        )
-        .when(active, |d| d.child(icon_el(IconName::Check, 13., p.accent)))
-}
-
 /// 导出内容行右侧的弱化信息：来源域名 · 类型 · 预计阅读时间（均为真实字段）。
 fn source_label(url: Option<&str>, kind: ItemKind, reading_min: u32) -> String {
     let host = url.and_then(source_host);
@@ -444,6 +390,7 @@ mod options;
 mod dialog;
 mod obsidian;
 mod obsidian_controller;
+mod fields;
 pub(crate) use obsidian::{ExportTarget, ObsidianExportState};
 
 #[cfg(test)]

@@ -172,9 +172,14 @@ mod shell;
 mod storage;
 mod video;
 
+pub(crate) use shell::{settings_esc_action, SettingsEscAction};
+
 #[cfg(test)]
 mod tests {
-    use super::{proxy_mode_phase, reader_font_phase, settings_seg_phases};
+    use super::{
+        proxy_mode_phase, reader_font_phase, settings_esc_action, settings_seg_phases,
+        SettingsEscAction,
+    };
     use crate::{AppSpace, ThemePref};
     use fullfold_core::net::ProxyMode;
 
@@ -205,6 +210,15 @@ mod tests {
             settings_seg_phases(ThemePref::Light, AppSpace::Clips, 175, "").3,
             0.5
         );
+    }
+
+    #[test]
+    fn settings_escape_layers_language_dropdown_before_dialog() {
+        assert_eq!(
+            settings_esc_action(true),
+            SettingsEscAction::CloseLanguageDropdown
+        );
+        assert_eq!(settings_esc_action(false), SettingsEscAction::CloseSettings);
     }
 
     #[test]
