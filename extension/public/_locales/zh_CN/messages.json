@@ -1762,5 +1762,309 @@
     "u0435": {
         "message": "视频笔记为在线播放，请打开原链接查看",
         "description": "UI text"
+    },
+    "u0436": {
+        "message": "当前页面不支持保存图片",
+        "description": "UI text"
+    },
+    "u0437": {
+        "message": "没有找到可保存的图片地址",
+        "description": "UI text"
+    },
+    "u0438": {
+        "message": "保存失败，请重试",
+        "description": "UI text"
+    },
+    "u0439": {
+        "message": "还没有选中可保存的图片",
+        "description": "UI text"
+    },
+    "u0440": {
+        "message": "截图数据无效，请重试。",
+        "description": "UI text"
+    },
+    "u0441": {
+        "message": "截图体积过大，请缩小选区后重试。",
+        "description": "UI text"
+    },
+    "u0442": {
+        "message": "{0} · 网页截图",
+        "description": "UI text"
+    },
+    "u0443": {
+        "message": "网页截图",
+        "description": "UI text"
+    },
+    "u0444": {
+        "message": "已存入截图",
+        "description": "UI text"
+    },
+    "u0445": {
+        "message": "拖入保存到 Fullfold",
+        "description": "UI text"
+    },
+    "u0446": {
+        "message": "松手保存原图",
+        "description": "UI text"
+    },
+    "u0447": {
+        "message": "自动解析高清原图并记录来源网址",
+        "description": "UI text"
+    },
+    "u0448": {
+        "message": "松手即存入 Fullfold",
+        "description": "UI text"
+    },
+    "u0449": {
+        "message": "正在获取高清原图…",
+        "description": "UI text"
+    },
+    "u0450": {
+        "message": "挑选本页原图",
+        "description": "UI text"
+    },
+    "u0451": {
+        "message": "勾选想要保存的原图",
+        "description": "UI text"
+    },
+    "u0452": {
+        "message": "页面共 {0} 张，已自动过滤小图标与追踪像素",
+        "description": "UI text"
+    },
+    "u0453": {
+        "message": "仅高清图（≥{0}px）",
+        "description": "UI text"
+    },
+    "u0454": {
+        "message": "全部图片",
+        "description": "UI text"
+    },
+    "u0455": {
+        "message": "反选",
+        "description": "UI text"
+    },
+    "u0456": {
+        "message": "取消",
+        "description": "UI text"
+    },
+    "u0457": {
+        "message": "已选 {0} 张原图",
+        "description": "UI text"
+    },
+    "u0458": {
+        "message": "正在保存选中的 {0} 张原图…",
+        "description": "UI text"
+    },
+    "u0459": {
+        "message": "保存选中的 {0} 张原图",
+        "description": "UI text"
+    },
+    "u0460": {
+        "message": "没有找到符合尺寸的高清图片，可以切到「全部图片」再看看。",
+        "description": "UI text"
+    },
+    "u0461": {
+        "message": "这个页面没有找到可保存的图片。",
+        "description": "UI text"
+    },
+    "u0462": {
+        "message": "已暂存，打开 Fullfold 后自动存入",
+        "description": "UI text"
+    },
+    "u0463": {
+        "message": "已将选中的 {0} 张原图存入 Fullfold",
+        "description": "UI text"
+    },
+    "u0464": {
+        "message": "无法截取当前视口，请确认页面处于前台后重试。",
+        "description": "UI text"
+    },
+    "u0465": {
+        "message": "截图解码失败，请重试。",
+        "description": "UI text"
+    },
+    "u0466": {
+        "message": "截图编码失败，请重试。",
+        "description": "UI text"
+    },
+    "u0467": {
+        "message": "正在截取当前可视区域…",
+        "description": "UI text"
+    },
+    "u0468": {
+        "message": "{0} · 可视区域截图",
+        "description": "UI text"
+    },
+    "u0469": {
+        "message": "可视区域截图已存入 Fullfold",
+        "description": "UI text"
+    },
+    "u0470": {
+        "message": "正在滚动拼接整页长截图… 1 / {0}",
+        "description": "UI text"
+    },
+    "u0471": {
+        "message": "正在滚动拼接整页长截图… {0} / {1}",
+        "description": "UI text"
+    },
+    "u0472": {
+        "message": "{0} · 整页长截图（前 {1}px）",
+        "description": "UI text"
+    },
+    "u0473": {
+        "message": "{0} · 整页长截图",
+        "description": "UI text"
+    },
+    "u0474": {
+        "message": "整页长截图已存入 Fullfold",
+        "description": "UI text"
+    },
+    "u0475": {
+        "message": "区域截图",
+        "description": "UI text"
+    },
+    "u0476": {
+        "message": "悬停自动吸附网页元素块，拖动自由框选 · {0} 退出",
+        "description": "UI text"
+    },
+    "u0477": {
+        "message": "复制",
+        "description": "UI text"
+    },
+    "u0478": {
+        "message": "存到 Fullfold",
+        "description": "UI text"
+    },
+    "u0479": {
+        "message": "智能吸附 ✓",
+        "description": "UI text"
+    },
+    "u0480": {
+        "message": "智能吸附",
+        "description": "UI text"
+    },
+    "u0481": {
+        "message": "当前浏览器环境不支持复制图片，请使用「存到 Fullfold」。",
+        "description": "UI text"
+    },
+    "u0482": {
+        "message": "正在生成截图…",
+        "description": "UI text"
+    },
+    "u0483": {
+        "message": "已复制截图",
+        "description": "UI text"
+    },
+    "u0484": {
+        "message": "{0} · 区域截图",
+        "description": "UI text"
+    },
+    "u0485": {
+        "message": "区域截图已存入 Fullfold",
+        "description": "UI text"
+    },
+    "u0486": {
+        "message": "保存原图到 Fullfold",
+        "description": "UI text"
+    },
+    "u0487": {
+        "message": "Fullfold 桌面端未运行",
+        "description": "UI text"
+    },
+    "u0488": {
+        "message": "仍可照常剪藏，内容会先安全暂存在离线队列，打开桌面端后自动补存。",
+        "description": "UI text"
+    },
+    "u0489": {
+        "message": "已连接桌面端",
+        "description": "UI text"
+    },
+    "u0490": {
+        "message": "桌面端未运行",
+        "description": "UI text"
+    },
+    "u0491": {
+        "message": "连接异常",
+        "description": "UI text"
+    },
+    "u0492": {
+        "message": "已过滤小图标 · {0} 张",
+        "description": "UI text"
+    },
+    "u0493": {
+        "message": "已过滤小图标",
+        "description": "UI text"
+    },
+    "u0494": {
+        "message": "剪藏当前网页",
+        "description": "UI text"
+    },
+    "u0495": {
+        "message": "截图没有完成",
+        "description": "UI text"
+    },
+    "u0496": {
+        "message": "截图已保存到本地图库，可在桌面端收件箱查看。",
+        "description": "UI text"
+    },
+    "u0497": {
+        "message": "正在扫描页面图片…",
+        "description": "UI text"
+    },
+    "u0498": {
+        "message": "只读取当前页面，不会自动滚动网页。",
+        "description": "UI text"
+    },
+    "u0499": {
+        "message": "没有找到可保存的图片",
+        "description": "UI text"
+    },
+    "u0500": {
+        "message": "页面临时媒体与跟踪像素已忽略，可以换一个图文页面再试。",
+        "description": "UI text"
+    },
+    "u0501": {
+        "message": "没能打开挑图画廊",
+        "description": "UI text"
+    },
+    "u0502": {
+        "message": "请刷新页面后重试。",
+        "description": "UI text"
+    },
+    "u0503": {
+        "message": "剪藏当前页面",
+        "description": "UI text"
+    },
+    "u0504": {
+        "message": "可视区域",
+        "description": "UI text"
+    },
+    "u0505": {
+        "message": "整页长图",
+        "description": "UI text"
+    },
+    "u0506": {
+        "message": "挑选本页高清图片",
+        "description": "UI text"
+    },
+    "u0507": {
+        "message": "拖拽存原图 / Alt+右键秒存",
+        "description": "UI text"
+    },
+    "u0508": {
+        "message": "更多选项（文件夹 / 标签 / 站点）",
+        "description": "UI text"
+    },
+    "u0509": {
+        "message": "不再盲存全页杂图",
+        "description": "UI text"
+    },
+    "u0510": {
+        "message": "无预览",
+        "description": "UI text"
+    },
+    "u0511": {
+        "message": "截图请求太频繁，请稍后重试。",
+        "description": "UI text"
     }
 }

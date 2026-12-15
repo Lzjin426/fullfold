@@ -1762,5 +1762,309 @@
     "u0435": {
         "message": "Video note plays online; open the original link to watch",
         "description": "UI text"
+    },
+    "u0436": {
+        "message": "This page does not support saving images",
+        "description": "UI text"
+    },
+    "u0437": {
+        "message": "No saveable image address was found",
+        "description": "UI text"
+    },
+    "u0438": {
+        "message": "Save failed. Please try again.",
+        "description": "UI text"
+    },
+    "u0439": {
+        "message": "No images selected yet",
+        "description": "UI text"
+    },
+    "u0440": {
+        "message": "Invalid screenshot data. Please try again.",
+        "description": "UI text"
+    },
+    "u0441": {
+        "message": "Screenshot is too large. Select a smaller area and try again.",
+        "description": "UI text"
+    },
+    "u0442": {
+        "message": "{0} · Webpage screenshot",
+        "description": "UI text"
+    },
+    "u0443": {
+        "message": "Webpage screenshot",
+        "description": "UI text"
+    },
+    "u0444": {
+        "message": "Screenshot saved",
+        "description": "UI text"
+    },
+    "u0445": {
+        "message": "Drag to save to Fullfold",
+        "description": "UI text"
+    },
+    "u0446": {
+        "message": "Drop to save original",
+        "description": "UI text"
+    },
+    "u0447": {
+        "message": "Resolves the HD original and records the source page",
+        "description": "UI text"
+    },
+    "u0448": {
+        "message": "Drop to save into Fullfold",
+        "description": "UI text"
+    },
+    "u0449": {
+        "message": "Fetching HD original…",
+        "description": "UI text"
+    },
+    "u0450": {
+        "message": "Pick originals from this page",
+        "description": "UI text"
+    },
+    "u0451": {
+        "message": "Select the originals you want to keep",
+        "description": "UI text"
+    },
+    "u0452": {
+        "message": "{0} images on this page; small icons and tracking pixels were filtered out",
+        "description": "UI text"
+    },
+    "u0453": {
+        "message": "HD only (≥{0}px)",
+        "description": "UI text"
+    },
+    "u0454": {
+        "message": "All images",
+        "description": "UI text"
+    },
+    "u0455": {
+        "message": "Invert",
+        "description": "UI text"
+    },
+    "u0456": {
+        "message": "Cancel",
+        "description": "UI text"
+    },
+    "u0457": {
+        "message": "{0} originals selected",
+        "description": "UI text"
+    },
+    "u0458": {
+        "message": "Saving {0} selected originals…",
+        "description": "UI text"
+    },
+    "u0459": {
+        "message": "Save {0} selected originals",
+        "description": "UI text"
+    },
+    "u0460": {
+        "message": "No HD images matched this size. Try “All images”.",
+        "description": "UI text"
+    },
+    "u0461": {
+        "message": "No saveable images were found on this page.",
+        "description": "UI text"
+    },
+    "u0462": {
+        "message": "Queued; it will be saved once Fullfold is open",
+        "description": "UI text"
+    },
+    "u0463": {
+        "message": "Saved {0} selected originals to Fullfold",
+        "description": "UI text"
+    },
+    "u0464": {
+        "message": "Could not capture the current viewport. Bring this tab to the front and try again.",
+        "description": "UI text"
+    },
+    "u0465": {
+        "message": "Failed to decode the screenshot. Please try again.",
+        "description": "UI text"
+    },
+    "u0466": {
+        "message": "Failed to encode the screenshot. Please try again.",
+        "description": "UI text"
+    },
+    "u0467": {
+        "message": "Capturing the visible area…",
+        "description": "UI text"
+    },
+    "u0468": {
+        "message": "{0} · Viewport screenshot",
+        "description": "UI text"
+    },
+    "u0469": {
+        "message": "Viewport screenshot saved to Fullfold",
+        "description": "UI text"
+    },
+    "u0470": {
+        "message": "Stitching full-page screenshot… 1 / {0}",
+        "description": "UI text"
+    },
+    "u0471": {
+        "message": "Stitching full-page screenshot… {0} / {1}",
+        "description": "UI text"
+    },
+    "u0472": {
+        "message": "{0} · Full-page screenshot (first {1}px)",
+        "description": "UI text"
+    },
+    "u0473": {
+        "message": "{0} · Full-page screenshot",
+        "description": "UI text"
+    },
+    "u0474": {
+        "message": "Full-page screenshot saved to Fullfold",
+        "description": "UI text"
+    },
+    "u0475": {
+        "message": "Region screenshot",
+        "description": "UI text"
+    },
+    "u0476": {
+        "message": "Hover to snap page elements, drag to select freely · Press {0} to exit",
+        "description": "UI text"
+    },
+    "u0477": {
+        "message": "Copy",
+        "description": "UI text"
+    },
+    "u0478": {
+        "message": "Save to Fullfold",
+        "description": "UI text"
+    },
+    "u0479": {
+        "message": "Smart snap ✓",
+        "description": "UI text"
+    },
+    "u0480": {
+        "message": "Smart snap",
+        "description": "UI text"
+    },
+    "u0481": {
+        "message": "Copying images is not supported in this browser environment. Use “Save to Fullfold” instead.",
+        "description": "UI text"
+    },
+    "u0482": {
+        "message": "Generating screenshot…",
+        "description": "UI text"
+    },
+    "u0483": {
+        "message": "Screenshot copied",
+        "description": "UI text"
+    },
+    "u0484": {
+        "message": "{0} · Region screenshot",
+        "description": "UI text"
+    },
+    "u0485": {
+        "message": "Region screenshot saved to Fullfold",
+        "description": "UI text"
+    },
+    "u0486": {
+        "message": "Save original to Fullfold",
+        "description": "UI text"
+    },
+    "u0487": {
+        "message": "Fullfold desktop app is not running",
+        "description": "UI text"
+    },
+    "u0488": {
+        "message": "You can still clip as usual; content is queued safely offline and saved once the desktop app opens.",
+        "description": "UI text"
+    },
+    "u0489": {
+        "message": "Connected",
+        "description": "UI text"
+    },
+    "u0490": {
+        "message": "Desktop app offline",
+        "description": "UI text"
+    },
+    "u0491": {
+        "message": "Connection error",
+        "description": "UI text"
+    },
+    "u0492": {
+        "message": "Small icons filtered · {0} images",
+        "description": "UI text"
+    },
+    "u0493": {
+        "message": "Small icons filtered",
+        "description": "UI text"
+    },
+    "u0494": {
+        "message": "Clip current page",
+        "description": "UI text"
+    },
+    "u0495": {
+        "message": "Screenshot failed",
+        "description": "UI text"
+    },
+    "u0496": {
+        "message": "Screenshot saved to your local library. Open the desktop app inbox to view it.",
+        "description": "UI text"
+    },
+    "u0497": {
+        "message": "Scanning page images…",
+        "description": "UI text"
+    },
+    "u0498": {
+        "message": "Reads the current page only; it will not scroll the page.",
+        "description": "UI text"
+    },
+    "u0499": {
+        "message": "No saveable images found",
+        "description": "UI text"
+    },
+    "u0500": {
+        "message": "Temporary media and tracking pixels are ignored. Try another page with images.",
+        "description": "UI text"
+    },
+    "u0501": {
+        "message": "Could not open the image picker",
+        "description": "UI text"
+    },
+    "u0502": {
+        "message": "Refresh the page and try again.",
+        "description": "UI text"
+    },
+    "u0503": {
+        "message": "Clip current page",
+        "description": "UI text"
+    },
+    "u0504": {
+        "message": "Visible area",
+        "description": "UI text"
+    },
+    "u0505": {
+        "message": "Full page",
+        "description": "UI text"
+    },
+    "u0506": {
+        "message": "Pick HD images on this page",
+        "description": "UI text"
+    },
+    "u0507": {
+        "message": "Drag to save / Alt+right-click",
+        "description": "UI text"
+    },
+    "u0508": {
+        "message": "More options (folder / tags / site)",
+        "description": "UI text"
+    },
+    "u0509": {
+        "message": "No more blind bulk saves",
+        "description": "UI text"
+    },
+    "u0510": {
+        "message": "No preview",
+        "description": "UI text"
+    },
+    "u0511": {
+        "message": "Screenshot requests are too frequent. Please try again shortly.",
+        "description": "UI text"
     }
 }

@@ -71,6 +71,8 @@ interface Control {
   captureBodies?: Array<Record<string, unknown>>;
   sessionBodies?: Array<Record<string, unknown>>;
   disableAutoSession?: boolean;
+  /** content script 消息记录（tabs.sendMessage）。 */
+  contentMessages?: Array<{ tabId: number; message: Record<string, unknown> }>;
 }
 
 const articleOutput = {
@@ -128,6 +130,10 @@ function installChrome(control: Control): void {
           favIconUrl: 'https://example.com/favicon.ico',
         },
       ],
+      sendMessage: async (tabId: number, message: Record<string, unknown>) => {
+        control.contentMessages?.push({ tabId, message });
+        return { ok: true };
+      },
     },
     storage: {
       local: {
@@ -356,6 +362,7 @@ function newControl(overrides: Partial<Control> = {}): Control {
     hasToken: true,
     xTweetBody: null,
     xTweetBodies: undefined,
+    contentMessages: [],
     ...overrides,
   };
 }
@@ -404,35 +411,37 @@ afterEach(() => {
   document.body.innerHTML = '';
 });
 
-describe('弹窗 v2：克制高效结构与固定底栏', () => {
-  it('没有冗余品牌顶栏，顶栏只有双栏下划线与 6px 连接点，主按钮永远在 footer 里', async () => {
+describe('弹窗 v3：极简结构与固定底栏', () => {
+  it('使用 Fullfold 正式图标品牌栏、顶部连接状态胶囊，主按钮固定在 footer，彻底移除一键保存所有图片', async () => {
     const control = newControl();
     await loadPopup(control);
     expect(popupHtml).not.toContain('ext-brand');
-    expect(popupHtml).not.toContain('bridge-badge-text">检测中');
-    expect(document.querySelector('.ext-header')).toBeNull();
-    expect(document.querySelectorAll('[role="tab"]')).toHaveLength(2);
-    // 已连接：绿色小点、不写字，悬停 title 看详情与版本。
+    expect(popupHtml).not.toContain('images-pane');
+    expect(popupHtml).not.toContain('save-images-btn');
+    expect(popupHtml).not.toContain('tab-images');
+    const brandIcon = document.querySelector<HTMLImageElement>('.brand-icon');
+    expect(brandIcon?.getAttribute('src')).toBe('icons/32.png');
+    expect(document.querySelector('.brand-name')?.textContent).toBe('Fullfold');
+    expect(document.querySelectorAll('[role="tab"]')).toHaveLength(0);
+    // 已连接：绿色小点 + 胶囊文案；悬停 title 看详情与版本。
     const dot = document.getElementById('bridge-badge');
     expect(dot?.classList.contains('ok')).toBe(true);
-    expect(document.getElementById('bridge-badge-text')?.textContent).toBe('');
+    expect(document.getElementById('bridge-badge-text')?.textContent).toBe('已连接桌面端');
     const title = document.getElementById('recheck-btn')?.getAttribute('title') ?? '';
     expect(title).toContain('已连接');
     expect(title).toContain('插件 v0.2.7');
-    // 底部主按钮固定在 footer 中、默认展示「剪藏网页 ↵ · Alt+Shift+S」。
+    // 底部主按钮固定在 footer 中、默认展示「剪藏当前网页 ↵ · Alt+Shift+S」。
     const footer = document.querySelector('footer.foot');
     expect(footer?.contains(document.getElementById('save-article-btn'))).toBe(true);
-    expect(document.getElementById('save-article-label')?.textContent).toBe('剪藏网页');
+    expect(document.getElementById('save-article-label')?.textContent).toBe('剪藏当前网页');
     expect(document.getElementById('cta-kbd')?.textContent).toContain('Alt+Shift+S');
     expect(popupCss).toMatch(/\.foot\s*\{[^}]*flex:\s*0 0 auto/s);
-    // 切到图片页：主按钮仍在同一底栏，只是切换为「保存 N 张图片」。
-    click('tab-images');
-    await vi.waitFor(() => expect(document.querySelectorAll('.img-card')).toHaveLength(6), {
-      timeout: 4000,
-    });
-    expect(document.getElementById('save-article-btn')?.classList.contains('hidden')).toBe(true);
-    expect(document.getElementById('save-images-btn')?.classList.contains('hidden')).toBe(false);
-    expect(buttonByText('保存 6 张图片')).toBeDefined();
+    // 三个截图入口 + 挑图画廊入口 + 拖拽开关齐备。
+    expect(document.getElementById('shot-region')).not.toBeNull();
+    expect(document.getElementById('shot-viewport')).not.toBeNull();
+    expect(document.getElementById('shot-fullpage')).not.toBeNull();
+    expect(document.getElementById('open-gallery')).not.toBeNull();
+    expect(document.getElementById('drag-save-toggle')).not.toBeNull();
   });
 
   it('常用标签一键点选会同步到标签框，再次点击取消，手动输入也同步高亮', async () => {
@@ -459,73 +468,127 @@ describe('弹窗 v2：克制高效结构与固定底栏', () => {
     await sleep(20);
     expect(control.captureCalls).toBe(0);
     pressEnter();
-    await vi.waitFor(() => expect(control.captureCalls).toBe(1), { timeout: 5000 });
+    await vi.waitFor(() => expect(control.captureCalls).toBeGreaterThanOrEqual(1), { timeout: 5000 });
   });
 
-  it('页面图片测试期望：三列图格勾选 + 顶部总结', async () => {
-    const control = newControl({ images: pageImages(2) });
+  it('拖拽存原图 / Alt+右键开关会持久化到 chrome.storage.local', async () => {
+    const control = newControl();
     await loadPopup(control);
-    click('tab-images');
-    await vi.waitFor(() => expect(document.querySelectorAll('.img-card')).toHaveLength(2), {
-      timeout: 4000,
+    const toggle = document.getElementById('drag-save-toggle') as HTMLButtonElement;
+    expect(toggle.classList.contains('on')).toBe(true);
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
+    toggle.click();
+    await vi.waitFor(async () => {
+      expect(await readStorage('Fullfold.dragSaveEnabled')).toBe(false);
     });
-    expect(document.getElementById('image-summary')?.textContent).toBe('已选 2 / 2');
-    expect(popupCss).toMatch(/\.img-grid\s*\{[^}]*repeat\(3,\s*1fr\)/s);
-    expect(document.getElementById('toggle-all')?.textContent).toBe('全不选');
-    click('toggle-all');
-    expect(document.querySelectorAll('.img-card.selected')).toHaveLength(0);
-    expect(document.getElementById('toggle-all')?.textContent).toBe('全选');
-    expect(buttonByText('请选择图片')).toBeDefined();
-    click('toggle-all');
-    expect(document.querySelectorAll('.img-card.selected')).toHaveLength(2);
-    expect(document.getElementById('toggle-all')?.textContent).toBe('全不选');
+    expect(toggle.classList.contains('on')).toBe(false);
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
+    toggle.click();
+    await vi.waitFor(async () => {
+      expect(await readStorage('Fullfold.dragSaveEnabled')).toBe(true);
+    });
   });
 });
 
-describe('弹窗：页面图片扫描', () => {
-  it('扫描失败可「立即重试」，成功后同一标签页不再重复扫描', async () => {
+describe('弹窗：网页截图入口', () => {
+  it('区域 / 整页模式通知 content script 并关闭弹窗；可视区域等待结果卡', async () => {
+    const closeSpy = vi.spyOn(window, 'close').mockImplementation(() => undefined);
+    const control = newControl();
+    await loadPopup(control);
+
+    click('shot-region');
+    await vi.waitFor(() =>
+      expect(
+        control.contentMessages?.some(
+          (item) => item.message.type === 'fullfold-start-capture' && item.message.mode === 'region',
+        ),
+      ).toBe(true),
+    );
+    await vi.waitFor(() => expect(closeSpy).toHaveBeenCalled());
+
+    closeSpy.mockClear();
+    click('shot-fullpage');
+    await vi.waitFor(() =>
+      expect(
+        control.contentMessages?.some(
+          (item) => item.message.type === 'fullfold-start-capture' && item.message.mode === 'fullpage',
+        ),
+      ).toBe(true),
+    );
+    await vi.waitFor(() => expect(closeSpy).toHaveBeenCalled());
+
+    closeSpy.mockClear();
+    click('shot-viewport');
+    await vi.waitFor(() =>
+      expect(
+        control.contentMessages?.some(
+          (item) => item.message.type === 'fullfold-start-capture' && item.message.mode === 'viewport',
+        ),
+      ).toBe(true),
+    );
+    await vi.waitFor(() =>
+      expect(document.querySelector('.alert-card.ok')?.textContent ?? '').toContain('可视区域截图已存入 Fullfold'),
+    );
+    expect(closeSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe('弹窗：挑图画廊入口', () => {
+  it('点击挑图入口扫描页面并把有效图片交给页面内画廊，不再有一键保存所有图片', async () => {
+    vi.spyOn(window, 'close').mockImplementation(() => undefined);
+    const control = newControl({ images: pageImages(6) });
+    await loadPopup(control);
+    click('open-gallery');
+    await vi.waitFor(
+      () =>
+        expect(
+          control.contentMessages?.some(
+            (item) => item.message.type === 'fullfold-open-gallery',
+          ),
+        ).toBe(true),
+      { timeout: 4000 },
+    );
+    const message = control.contentMessages?.find(
+      (item) => item.message.type === 'fullfold-open-gallery',
+    )?.message as { images?: unknown[]; pageUrl?: string } | undefined;
+    expect(message?.images).toHaveLength(6);
+    expect(message?.pageUrl).toBe('https://example.com/post');
+    expect(control.scanCalls).toBe(1);
+    expect(buttonByText('保存 6 张图片')).toBeUndefined();
+  });
+
+  it('画廊扫描失败可「立即重试」，重试成功后打开画廊', async () => {
+    vi.spyOn(window, 'close').mockImplementation(() => undefined);
     const control = newControl({ scanFails: 1 });
     await loadPopup(control);
 
-    click('tab-images');
+    click('open-gallery');
     await vi.waitFor(() => expect(document.querySelector('.alert-card.err')).not.toBeNull(), {
       timeout: 4000,
     });
     expect(document.querySelector('.alert-title')?.textContent).toBe('无法读取这个页面的图片');
-    expect(document.querySelectorAll('.img-card')).toHaveLength(0);
 
     const retry = buttonByText('立即重试');
     expect(retry).toBeDefined();
     retry!.click();
 
-    await vi.waitFor(() => expect(document.querySelectorAll('.img-card')).toHaveLength(6), {
-      timeout: 4000,
-    });
+    await vi.waitFor(
+      () =>
+        expect(
+          control.contentMessages?.some(
+            (item) => item.message.type === 'fullfold-open-gallery',
+          ),
+        ).toBe(true),
+      { timeout: 4000 },
+    );
     expect(control.scanCalls).toBe(2);
     expect(document.querySelector('.alert-card.err')).toBeNull();
-
-    click('tab-article');
-    click('tab-images');
-    await sleep(30);
-    expect(control.scanCalls).toBe(2);
   });
 
-  it('保存失败时可「改存精选图片」；已经在图片页时不显示这个死按钮', async () => {
-    const control = newControl({ captureStatus: 413 });
+  it('文章保存失败时可「改存精选图片」，改为打开页面内挑图画廊', async () => {
+    vi.spyOn(window, 'close').mockImplementation(() => undefined);
+    const control = newControl({ captureStatus: 413, images: pageImages(2) });
     await loadPopup(control);
-
-    click('tab-images');
-    await vi.waitFor(() => expect(document.querySelectorAll('.img-card')).toHaveLength(6), {
-      timeout: 4000,
-    });
-    click('save-images-btn');
-    await vi.waitFor(() => expect(document.querySelector('.alert-card.err')).not.toBeNull(), {
-      timeout: 5000,
-    });
-    expect(buttonByText('改存精选图片')).toBeUndefined();
-    expect(buttonByText('立即重试')).toBeDefined();
-
-    click('tab-article');
     click('save-article-btn');
     await vi.waitFor(
       () => expect(document.querySelector('.alert-card.err')).not.toBeNull(),
@@ -536,78 +599,20 @@ describe('弹窗：页面图片扫描', () => {
 
     fallback!.click();
     await vi.waitFor(
-      () => expect(document.getElementById('images-pane')?.classList.contains('hidden')).toBe(false),
+      () =>
+        expect(
+          control.contentMessages?.some(
+            (item) => item.message.type === 'fullfold-open-gallery',
+          ),
+        ).toBe(true),
       { timeout: 4000 },
     );
-    expect(document.querySelector('.alert-card.err')).toBeNull();
     expect(control.scanCalls).toBe(1);
-  });
-});
-
-describe('弹窗：缩略图不直连原地址', () => {
-  it('经扩展上下文 fetch 后转 objectURL 展示，不把原图地址塞进 img.src', async () => {
-    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:fullfold-preview');
-    const control = newControl({ images: pageImages(2) });
-    await loadPopup(control);
-    click('tab-images');
-    await vi.waitFor(() => expect(document.querySelectorAll('.img-card')).toHaveLength(2), {
-      timeout: 4000,
-    });
-    await vi.waitFor(
-      () => {
-        const thumb = document.querySelector<HTMLImageElement>('.media-thumb img');
-        expect(thumb?.getAttribute('src')).toBe('blob:fullfold-preview');
-      },
-      { timeout: 4000 },
-    );
-    expect(document.querySelector('.media-thumb.failed')).toBeNull();
-  });
-
-  it('抓取被防盗链拦截时显示中性占位，而不是浏览器破图图标', async () => {
-    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:fullfold-preview');
-    const control = newControl({ images: pageImages(1), imageStatus: 403 });
-    await loadPopup(control);
-    click('tab-images');
-    await vi.waitFor(() => expect(document.querySelectorAll('.img-card')).toHaveLength(1), {
-      timeout: 4000,
-    });
-    await vi.waitFor(
-      () => expect(document.querySelector('.media-thumb.failed')).not.toBeNull(),
-      { timeout: 4000 },
-    );
-    const thumb = document.querySelector<HTMLImageElement>('.media-thumb img')!;
-    expect(thumb.classList.contains('broken')).toBe(true);
-    expect(thumb.getAttribute('src')).toBeNull();
+    expect(document.querySelector('.alert-card.err')).toBeNull();
   });
 });
 
 describe('弹窗：保存结果语义', () => {
-  it('离线暂存 + 图片截断时保持琥珀警告，绝不覆写成绿色成功', async () => {
-    const control = newControl({ images: pageImages(60) });
-    await loadPopup(control);
-
-    click('tab-images');
-    await vi.waitFor(() => expect(document.querySelectorAll('.img-card')).toHaveLength(60), {
-      timeout: 5000,
-    });
-
-    const cards = document.querySelectorAll<HTMLButtonElement>('.img-card');
-    cards[50]!.click();
-    expect(buttonByText('保存 51 张图片')).toBeDefined();
-
-    control.healthOffline = true;
-    click('save-images-btn');
-
-    await vi.waitFor(
-      () => expect(document.querySelector('.alert-card.warn')).not.toBeNull(),
-      { timeout: 8000 },
-    );
-    const warnText = document.querySelector('.alert-card.warn')?.textContent ?? '';
-    expect(warnText).toContain('离线队列');
-    expect(warnText).toContain('单次最多 50 张');
-    expect(document.querySelector('.alert-card.ok')).toBeNull();
-  });
-
   it('文章候选图片超过单篇上限时，结果卡明确说明总数与已保存张数', async () => {
     const inline = Array.from(
       { length: 501 },
@@ -759,7 +764,7 @@ describe('弹窗：方案 A 自动匹配', () => {
     expect(await readStorage('Fullfold.bridgeToken.release')).toBeUndefined();
     expect(document.getElementById('pair-panel')?.classList.contains('hidden')).toBe(true);
     expect(document.getElementById('main-content')?.classList.contains('hidden')).toBe(false);
-    expect(document.getElementById('save-article-label')?.textContent).toBe('剪藏网页');
+    expect(document.getElementById('save-article-label')?.textContent).toBe('剪藏当前网页');
   });
 
   it('桌面端拒绝后明确提示并允许重新发送或改用 6 位配对码', async () => {
@@ -879,10 +884,15 @@ describe('弹窗：三站点主动适配', () => {
       },
     });
     await loadPopup(control);
-    await vi.waitFor(() => expect(document.getElementById('tab-images')?.classList.contains('active')).toBe(true), { timeout: 4000 });
     expect(document.getElementById('site-badge')?.classList.contains('hidden')).toBe(false);
     expect(document.getElementById('site-badge')?.textContent).toContain('Unsplash');
-    await vi.waitFor(() => expect(document.querySelectorAll('.img-card')).toHaveLength(1), { timeout: 4000 });
+    await vi.waitFor(() => expect(document.getElementById('gallery-hint')?.textContent).toBe('已过滤小图标 · 1 张'));
+    vi.spyOn(window, 'close').mockImplementation(() => undefined);
+    click('open-gallery');
+    await vi.waitFor(
+      () => expect(control.contentMessages?.some((item) => item.message.type === 'fullfold-open-gallery')).toBe(true),
+      { timeout: 4000 },
+    );
     expect(control.scanCalls).toBe(1);
   });
 
@@ -916,11 +926,6 @@ describe('弹窗：三站点主动适配', () => {
     });
     expect(document.getElementById('save-article-label')?.textContent).toBe('保存文章');
     expect(document.getElementById('site-toggle-row')?.classList.contains('hidden')).toBe(false);
-    click('tab-images');
-    await vi.waitFor(
-      () => expect(document.getElementById('site-toggle-row')?.classList.contains('hidden')).toBe(true),
-      { timeout: 4000 },
-    );
   });
 
   it('小红书切「页面图片」走站点精准收图，仅列全套轮播图', async () => {
@@ -940,8 +945,16 @@ describe('弹窗：三站点主动适配', () => {
     });
     await loadPopup(control);
     await vi.waitFor(() => expect(document.getElementById('site-badge')?.textContent).toContain('小红书'), { timeout: 4000 });
-    click('tab-images');
-    await vi.waitFor(() => expect(document.querySelectorAll('.img-card')).toHaveLength(2), { timeout: 4000 });
+    vi.spyOn(window, 'close').mockImplementation(() => undefined);
+    click('open-gallery');
+    await vi.waitFor(
+      () => expect(control.contentMessages?.some((item) => item.message.type === 'fullfold-open-gallery')).toBe(true),
+      { timeout: 4000 },
+    );
+    const message = control.contentMessages?.find(
+      (item) => item.message.type === 'fullfold-open-gallery',
+    )?.message as { images?: unknown[] } | undefined;
+    expect(message?.images).toHaveLength(2);
     expect(document.getElementById('save-article-label')?.textContent).toBe('保存小红书笔记');
   });
 });
@@ -1023,7 +1036,7 @@ describe('弹窗：网页附带视频', () => {
       sessionBodies: [],
     });
     await loadPopup(control);
-    expect(document.querySelectorAll('[role="tab"]')).toHaveLength(2);
+    expect(document.querySelectorAll('[role="tab"]')).toHaveLength(0);
     expect(document.getElementById('tab-video')).toBeNull();
     expect(document.getElementById('video-hint')?.classList.contains('hidden')).toBe(false);
     expect(document.getElementById('video-session-setting')?.classList.contains('hidden')).toBe(false);

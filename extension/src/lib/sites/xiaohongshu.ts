@@ -14,6 +14,9 @@ import { isHttpMediaUrl, videoTag } from '../inlineVideo';
 import type { SiteAdapter, SiteCollectedImages, SiteProbeResult } from './types';
 import { attachSiteSnapshot } from './socialSnapshot';
 import { buildXhsSnapshotDocument } from './xhsSnapshot';
+import { upgradeXiaohongshuImageUrl } from '../imageResolve';
+
+export { upgradeXiaohongshuImageUrl };
 
 export type XhsPageKind = 'note' | 'list';
 
@@ -59,21 +62,6 @@ export function isXhsUrl(url: string): boolean {
     return /(^|\.)xiaohongshu\.com$/i.test(new URL(url).hostname);
   } catch {
     return false;
-  }
-}
-
-export function upgradeXiaohongshuImageUrl(raw: string): string {
-  try {
-    const normalized = raw.startsWith('//') ? `https:${raw}` : raw;
-    const u = new URL(normalized);
-    u.protocol = 'https:';
-    // 明确带水印参数的老路径才清洗；WB_DFT 的 !nd_... 后缀暴力删除会 403。
-    if (/imageView2|watermark|(?:^|[?&])wm=/i.test(u.href)) {
-      u.search = '';
-    }
-    return u.href;
-  } catch {
-    return raw;
   }
 }
 

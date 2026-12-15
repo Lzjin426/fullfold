@@ -166,8 +166,12 @@ describe('扩展国际化：自动探测与运行时切换', () => {
       () => expect(document.getElementById('recheck-btn')?.dataset.conn).toBe('not_running'),
       { timeout: 4000 },
     );
-    expect(document.getElementById('save-article-label')?.textContent).toBe('Clip page');
-    expect(document.getElementById('tab-images-label')?.textContent).toBe('Page images');
+    expect(document.getElementById('save-article-label')?.textContent).toBe('Clip current page');
+    expect(document.getElementById('open-gallery')?.textContent).toContain('Pick HD images on this page');
+    expect(document.getElementById('shot-region')?.textContent).toContain('Region screenshot');
+    expect(document.getElementById('drag-save-toggle')?.getAttribute('aria-label')).toBe(
+      'Drag to save / Alt+right-click',
+    );
     expect(document.getElementById('pair-title')?.textContent).toBe('Found running Fullfold');
     expect(document.querySelector('footer.foot')?.contains(document.getElementById('save-article-btn'))).toBe(true);
     expect(document.documentElement.lang).toBe('en');
