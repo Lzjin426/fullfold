@@ -177,7 +177,7 @@ fn inline_base64_capture_tags_folders_and_scope_separation() {
     );
 
     // 4. 划词高亮 + 已读状态 + 搜索高亮批注 + Quiet Markdown 导出
-    let hl = Highlight {
+    let hl = Highlight { prefix: String::new(), style: Default::default(), suffix: String::new(), 
         id: "hl_01".to_string(),
         start: 20,
         end: 50,

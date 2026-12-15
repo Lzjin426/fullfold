@@ -103,6 +103,10 @@ pub struct AppSettings {
     pub reader_width: String,
     /// 纯净阅读字体预设：`system` / `serif` / `kai` / `round`。
     pub reader_font: String,
+    /// 下次划词默认颜色键（8 色表之一，默认暖黄）。
+    pub reader_hl_color: String,
+    /// 下次划词默认样式：`highlight` / `underline` / `wavy`。
+    pub reader_hl_style: String,
     /// 正文首行缩进两字（默认关闭）。
     pub reader_indent: bool,
     /// 左侧栏宽度（180..=360）。
@@ -177,6 +181,8 @@ impl Default for AppSettings {
             reader_line_height: READER_LINE_HEIGHT_DEFAULT,
             reader_width: READER_WIDTH_DEFAULT.to_string(),
             reader_font: READER_FONT_DEFAULT.to_string(),
+            reader_hl_color: "yellow".to_string(),
+            reader_hl_style: "highlight".to_string(),
             reader_indent: false,
             sidebar_width: SIDEBAR_WIDTH_DEFAULT,
             clip_feed_width: CLIP_FEED_WIDTH_DEFAULT,
@@ -250,6 +256,10 @@ impl AppSettings {
         if !is_valid_reader_font(&self.reader_font) {
             self.reader_font = READER_FONT_DEFAULT.to_string();
         }
+        self.reader_hl_color = crate::highlight::normalize_color_key(&self.reader_hl_color).to_string();
+        self.reader_hl_style = crate::highlight::HighlightStyle::from_wire(Some(&self.reader_hl_style))
+            .as_str()
+            .to_string();
         self.sidebar_width = clamp_sidebar_width(self.sidebar_width);
         self.clip_feed_width = clamp_clip_feed_width(self.clip_feed_width);
         self.quiet_library = self.quiet_library.take().filter(|v| !v.trim().is_empty());
@@ -330,6 +340,8 @@ mod io_impl {
         reader_line_height: u32,
         reader_width: String,
         reader_font: String,
+        reader_hl_color: String,
+        reader_hl_style: String,
         reader_indent: bool,
         sidebar_width: u32,
         clip_feed_width: u32,
@@ -377,6 +389,8 @@ mod io_impl {
                 reader_line_height: d.reader_line_height,
                 reader_width: d.reader_width,
                 reader_font: d.reader_font,
+                reader_hl_color: d.reader_hl_color,
+                reader_hl_style: d.reader_hl_style,
                 reader_indent: d.reader_indent,
                 sidebar_width: d.sidebar_width,
                 clip_feed_width: d.clip_feed_width,
@@ -460,6 +474,8 @@ mod io_impl {
         if let Some(v) = get_u32("reader_line_height") { s.reader_line_height = v; }
         if let Some(v) = get_str("reader_width") { s.reader_width = v; }
         if let Some(v) = get_str("reader_font") { s.reader_font = v; }
+        if let Some(v) = get_str("reader_hl_color") { s.reader_hl_color = v; }
+        if let Some(v) = get_str("reader_hl_style") { s.reader_hl_style = v; }
         if let Some(v) = get_bool("reader_indent") { s.reader_indent = v; }
         if let Some(v) = get_u32("sidebar_width") { s.sidebar_width = v; }
         if let Some(v) = get_u32("clip_feed_width") { s.clip_feed_width = v; }
@@ -538,6 +554,8 @@ mod io_impl {
                 reader_line_height: raw.reader_line_height,
                 reader_width: raw.reader_width,
                 reader_font: raw.reader_font,
+                reader_hl_color: raw.reader_hl_color,
+                reader_hl_style: raw.reader_hl_style,
                 reader_indent: raw.reader_indent,
                 sidebar_width: raw.sidebar_width,
                 clip_feed_width: raw.clip_feed_width,

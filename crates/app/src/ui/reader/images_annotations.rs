@@ -247,7 +247,20 @@ impl AppView {
 
                 if is_editing {
                     if let Some(inp) = &editing_input {
-                        card = card.child(Input::new(inp).small());
+                        card = card.child(
+                            div()
+                                .w_full()
+                                .rounded(px(7.))
+                                .border_1()
+                                .border_color(p.border)
+                                .bg(p.subtle)
+                                .overflow_hidden()
+                                .child(
+                                    Textarea::new(inp)
+                                        .appearance(false)
+                                        .h(px(56.)),
+                                ),
+                        );
                     }
                 } else if !hl.note.trim().is_empty() {
                     card = card.child(
@@ -262,10 +275,20 @@ impl AppView {
                     );
                 }
 
-                // 底部操作行：换色点 + 批注 + 删除
+                if hl.start == hl.end {
+                    card = card.child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(p.text_tertiary)
+                            .child(crate::i18n::t("仅网页快照")),
+                    );
+                }
+
+                // 底部操作行：8 色点 + 批注 + 删除
                 let mut actions = h_flex().gap(px(6.)).items_center().justify_between();
                 let mut dots = h_flex().gap(px(5.)).items_center();
-                for (ckey, _, hex) in HL_COLORS {
+                for spec in super::annotations::palette::colors() {
+                    let ckey = spec.key;
                     let hid = hl.id.clone();
                     let active = hl.color == ckey;
                     dots = dots.child(
@@ -274,7 +297,7 @@ impl AppView {
                             .w(px(12.))
                             .h(px(12.))
                             .rounded(px(6.))
-                            .bg(rgb(hex))
+                            .bg(super::annotations::palette::dot(ckey))
                             .when(active, |d| d.border_2().border_color(p.text))
                             .cursor_pointer()
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {

@@ -524,6 +524,49 @@ impl AppView {
                     });
                     continue;
                 }
+                // 快照页标注双向同步：DOM 就绪、新建、改样式/颜色/批注、删除、聚焦。
+                if let Some(ev) = crate::snapshot_webview::parse_annotation_message(&message) {
+                    use crate::snapshot_webview::SnapshotAnnotationMessage as AnnoMsg;
+                    let alive = this.update(cx, |this, cx| match ev {
+                        AnnoMsg::Ready => {
+                            this.snapshot_webview.invalidate_annotations_sync();
+                            cx.notify();
+                        }
+                        AnnoMsg::Create {
+                            quote,
+                            prefix,
+                            suffix,
+                            rel_pos,
+                            color,
+                            style,
+                            note,
+                        } => {
+                            this.create_highlight_from_snapshot(
+                                quote, prefix, suffix, rel_pos, color, style, note, cx,
+                            );
+                        }
+                        AnnoMsg::Update {
+                            id,
+                            color,
+                            style,
+                            note,
+                        } => {
+                            this.apply_snapshot_highlight_update(
+                                &id, color, style, note, cx,
+                            );
+                        }
+                        AnnoMsg::Delete { id } => {
+                            this.delete_highlight(&id, cx);
+                        }
+                        AnnoMsg::Focus { id } => {
+                            this.focus_annotation_from_snapshot(&id, cx);
+                        }
+                    });
+                    if alive.is_err() {
+                        break;
+                    }
+                    continue;
+                }
                 let Some(src) =
                     crate::snapshot_webview::parse_image_preview_message(&message)
                 else {

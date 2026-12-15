@@ -291,6 +291,82 @@ pub(super) fn apply_command(
                 cx.notify();
                 acted = true;
             }
+            // 旁浮边注开合（与顶栏「收起/展开边注」同一状态路径）。
+            "margin" => {
+                let Some(clip) = &mut app.clip_reader else {
+                    continue;
+                };
+                let next = match value.to_ascii_lowercase().as_str() {
+                    "collapse" | "collapsed" | "close" | "0" | "false" => true,
+                    "expand" | "expanded" | "open" | "1" | "true" => false,
+                    "toggle" => !clip.margin_user_collapsed,
+                    _ => continue,
+                };
+                clip.margin_user_collapsed = next;
+                app.sync_clip_highlights(cx);
+                cx.notify();
+                acted = true;
+            }
+            // 真窗口视觉巡检：激活已有标注打开单行浮条（`anno_pill=<id|1-based>`）。
+            "anno_pill" | "anno_edit" | "anno_peek" | "anno_hand_edit" => {
+                let Some(clip) = app.clip_reader.as_ref() else {
+                    continue;
+                };
+                let Some(item) = clip.item.as_ref() else {
+                    continue;
+                };
+                let needle = value.trim();
+                let target = item
+                    .highlights
+                    .iter()
+                    .find(|hl| hl.id == needle)
+                    .or_else(|| {
+                        needle
+                            .parse::<usize>()
+                            .ok()
+                            .filter(|ix| *ix >= 1)
+                            .and_then(|ix| item.highlights.get(ix - 1))
+                    })
+                    .cloned();
+                let Some(hl) = target else {
+                    app.devtools_hub.action_error = Some(format!("highlight-not-found:{needle}"));
+                    continue;
+                };
+                match key.as_str() {
+                    "anno_pill" => {
+                        app.activate_annotation(&hl.id, None, cx);
+                    }
+                    "anno_edit" => {
+                        app.activate_annotation(&hl.id, None, cx);
+                        app.begin_annotation_note_edit(&hl.id, hl.note.clone(), window, cx);
+                    }
+                    "anno_peek" => {
+                        if let Some(clip) = &mut app.clip_reader {
+                            clip.margin_user_collapsed = true;
+                            clip.hovered_hl_id = Some(hl.id.clone());
+                            clip.peek_hl_id = Some(hl.id.clone());
+                            clip.active_hl_id = Some(hl.id.clone());
+                            clip.active_hl_pill_open = false;
+                            clip.editing_hl = None;
+                            clip.hl_note_cancel = false;
+                        }
+                        app.sync_clip_highlights(cx);
+                        cx.notify();
+                    }
+                    "anno_hand_edit" => {
+                        if let Some(clip) = &mut app.clip_reader {
+                            clip.margin_user_collapsed = true;
+                        }
+                        app.begin_annotation_note_edit(&hl.id, hl.note.clone(), window, cx);
+                    }
+                    _ => {}
+                }
+                acted = true;
+            }
+            "quit" | "exit" => {
+                window.remove_window();
+                acted = true;
+            }
             // 阅读器划词标注抽屉开合（与顶栏批注按钮同一状态路径）。
             "anno" => {
                 let Some(clip) = &mut app.clip_reader else {

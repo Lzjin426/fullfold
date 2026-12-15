@@ -92,7 +92,6 @@ impl AppView {
         let focus_tip = crate::i18n::tf("专注阅读（{k}⇧F）", &[("k", format!("{}", k))]);
         let find_tip = crate::i18n::tf("在文章中查找（{k}F）", &[("k", format!("{}", k))]);
         let typo_tip = crate::i18n::tf("排版与字号（{k}= / {k}-）", &[("k", format!("{}", k))]);
-        let anno_tip = crate::i18n::tf("批注与高亮（{k}⇧H）", &[("k", format!("{}", k))]);
         // `E` 是全软件统一的归档 / 取消归档；`⌘⇧A` 保留为兼容快捷键。
         let archive_tip = if is_archived {
             crate::i18n::t("取消归档（E）").to_string()
@@ -250,38 +249,8 @@ impl AppView {
             );
         }
 
-        if is_article {
-            let badge = (hl_count > 0).then(|| hl_count.to_string());
-            header = header.child(
-                self.reader_tool_btn(
-                    "rp:anno",
-                    IconName::Highlighter,
-                    &anno_tip,
-                    anno_open,
-                    None,
-                    badge,
-                )
-                .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                    this.set_hover_target("rp:anno", if *h { 1. } else { 0. });
-                    if *h {
-                        this.tip_enter("reader-top", "rp:anno");
-                    } else {
-                        this.tip_leave("reader-top", "rp:anno");
-                    }
-                    cx.notify();
-                }))
-                .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                    this.tip_press("reader-top", "rp:anno");
-                    cx.notify();
-                }))
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    if let Some(c) = &mut this.clip_reader {
-                        c.annotations_open = !c.annotations_open;
-                    }
-                    this.dismiss_transient_overlays();
-                    cx.notify();
-                })),
-            );
+        if let Some(toggle) = self.render_margin_toggle(is_article, snapshot_mode, hl_count, cx) {
+            header = header.child(toggle);
         }
 
         header = header.child(
@@ -432,7 +401,6 @@ impl AppView {
                     .map(|key| match key {
                         "rp:find" => (key, &find_tip),
                         "rp:typo" => (key, &typo_tip),
-                        "rp:anno" => (key, &anno_tip),
                         "rp:archive" => (key, &archive_tip),
                         "rp:inspector" => (key, &inspector_tip),
                         _ => (key, &more_tip),

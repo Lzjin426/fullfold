@@ -462,7 +462,7 @@ fn end_to_end_rich_doc_export_with_local_quiet_cli_if_installed() {
             item_id,
             &Patch {
                 highlights: Some(vec![
-                    Highlight {
+                    Highlight { prefix: String::new(), style: Default::default(), suffix: String::new(), 
                         id: "hl_2".into(),
                         start: 120,
                         end: 130,
@@ -471,7 +471,7 @@ fn end_to_end_rich_doc_export_with_local_quiet_cli_if_installed() {
                         note: "批注第二行\n# 续行不是标题".into(),
                         created_at: 2,
                     },
-                    Highlight {
+                    Highlight { prefix: String::new(), style: Default::default(), suffix: String::new(), 
                         id: "hl_1".into(),
                         start: 10,
                         end: 20,
@@ -654,7 +654,7 @@ fn end_to_end_docxml_highlights_with_local_quiet_if_installed() {
         ("粉色", "pink", "粉批注"),
     ].iter().enumerate() {
         let start = md.find(quote).unwrap();
-        hls.push(Highlight { id: format!("hl{n}"), start, end: start + quote.len(), quote: (*quote).into(), color: (*color).into(), note: (*note).into(), created_at: 1 });
+        hls.push(Highlight { prefix: String::new(), style: Default::default(), suffix: String::new(),  id: format!("hl{n}"), start, end: start + quote.len(), quote: (*quote).into(), color: (*color).into(), note: (*note).into(), created_at: 1 });
     }
     backend.patch(&id, &Patch { highlights: Some(hls), ..Default::default() }).unwrap();
     let export = backend.export_quiet_docxml(&id, true).unwrap();
@@ -803,7 +803,7 @@ fn end_to_end_bidirectional_sync_with_local_quiet_if_installed() {
         .patch(
             &id,
             &Patch {
-                highlights: Some(vec![Highlight {
+                highlights: Some(vec![Highlight { prefix: String::new(), style: Default::default(), suffix: String::new(), 
                     id: "hl_anchor".into(),
                     start,
                     end: start + "唯一锚点词".len(),
@@ -914,7 +914,7 @@ fn end_to_end_bidirectional_sync_with_local_quiet_if_installed() {
     // 5) 新增 / 修改 / 删除批注：全部走真实 comment 命令并记录线程 ID。
     let new_start = body.find("结尾段落").unwrap();
     let mut list = shared.item(&id).unwrap().highlights;
-    list.push(Highlight {
+    list.push(Highlight { prefix: String::new(), style: Default::default(), suffix: String::new(), 
         id: "hl_new".into(),
         start: new_start,
         end: new_start + "结尾段落".len(),
@@ -1257,7 +1257,7 @@ fn real_quiet_cli_handles_leading_dash_args_and_two_same_name_libraries() {
         .patch(
             &id,
             &Patch {
-                highlights: Some(vec![Highlight {
+                highlights: Some(vec![Highlight { prefix: String::new(), style: Default::default(), suffix: String::new(), 
                     id: "hl_dash".into(),
                     start: pos,
                     end: pos + "精准落库词".len(),

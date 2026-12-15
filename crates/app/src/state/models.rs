@@ -87,6 +87,11 @@ pub(crate) struct UndoStatus {
 pub(crate) enum UndoAction {
     Trash { ids: Vec<ItemId> },
     Status { entries: Vec<(ItemId, ItemStatus)> },
+    /// 删除/修改标注前的整组快照：顶部「撤回」与 Cmd/Ctrl+Z 共用。
+    HighlightsRestore {
+        item_id: ItemId,
+        highlights: Vec<Highlight>,
+    },
 }
 
 /// 撤销栈上限：保留最近 20 步，足够覆盖日常整理节奏。

@@ -282,7 +282,7 @@ fn main() {
 
     // 给主展示文章打上 3 条真实多色高亮与批注
     let highlights = vec![
-        Highlight {
+        Highlight { prefix: String::new(), style: Default::default(), suffix: String::new(), 
             id: "hl_demo_1".into(),
             start: 0,
             end: 0,
@@ -291,7 +291,7 @@ fn main() {
             note: "Local-First 的底线：卸载软件后数据零损失".into(),
             created_at: 1_796_398_000_000,
         },
-        Highlight {
+        Highlight { prefix: String::new(), style: Default::default(), suffix: String::new(), 
             id: "hl_demo_2".into(),
             start: 0,
             end: 0,
@@ -300,7 +300,7 @@ fn main() {
             note: "反防盗链核心链路，彻底告别破图".into(),
             created_at: 1_796_398_100_000,
         },
-        Highlight {
+        Highlight { prefix: String::new(), style: Default::default(), suffix: String::new(), 
             id: "hl_demo_3".into(),
             start: 0,
             end: 0,

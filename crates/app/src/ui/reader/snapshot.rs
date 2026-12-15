@@ -315,15 +315,19 @@ impl AppView {
         }
         let restore_clean_frac = (!from_clean && mode == ReaderViewMode::Clean)
             .then_some(self.presentation.snapshot_scroll_frac);
-        let Some(clip) = &self.clip_reader else {
-            return;
-        };
-        if clip.view_mode == mode {
-            return;
+        {
+            let Some(clip) = &self.clip_reader else {
+                return;
+            };
+            if clip.view_mode == mode {
+                return;
+            }
+            if mode == ReaderViewMode::Snapshot && clip.snapshot.is_none() {
+                return;
+            }
         }
-        if mode == ReaderViewMode::Snapshot && clip.snapshot.is_none() {
-            return;
-        }
+        // 切换前先把正在编辑的批注草稿落盘，再彻底清空临时交互态。
+        self.flush_highlight_note(cx);
         // 网页快照没有页内查找与原位视频播放语义：切过去时立即收口并卸载原位视频。
         if mode == ReaderViewMode::Snapshot {
             self.video.deactivate_video();
@@ -333,10 +337,9 @@ impl AppView {
             return;
         };
         clip.view_mode = mode;
-        // 切换渲染层时旧浮层一律作废：划词气泡/排版弹层/底部分组都不是快照页的元素，
+        clip.clear_annotation_transients();
+        // 切换渲染层时旧浮层一律作废：排版弹层/底部分组都不是快照页的元素，
         // 留着会被原生子窗口盖住或错位。
-        clip.pending_sel = None;
-        clip.sel_popover_pos = None;
         clip.typography_open = false;
         clip.archive_confirm_open = false;
         clip.bottom_folder_open = false;

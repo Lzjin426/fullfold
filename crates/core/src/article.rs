@@ -538,14 +538,9 @@ pub(crate) fn sanitize_html(
 /// 产出遵循 Quiet 自己的 `docxml.rs` 读写规则：公式用 `<latex>`、代码块带
 /// `<pre lang="…">`、任务列表用 `<checkbox done="…">`、来源用可点击 `<a href>`，
 /// 图片一律作块级元素（不嵌在 `<p>` 里），并附带高亮批注。
-/// Fullfold 的 4 种划词色 → Quiet DocxXML 行内背景色名。
+/// Fullfold 的 8 种划词色 → Quiet DocxXML 行内背景色名。
 fn quiet_highlight_color(color: &str) -> &'static str {
-    match color.trim().to_ascii_lowercase().as_str() {
-        "green" => "light-green",
-        "blue" => "light-blue",
-        "pink" => "light-red",
-        _ => "light-yellow",
-    }
+    crate::highlight::quiet_color(color)
 }
 
 #[derive(Clone, Copy)]
@@ -2088,6 +2083,16 @@ fn escape_xml(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quiet_export_maps_all_eight_colors_without_turning_purple_yellow() {
+        for spec in crate::highlight::HIGHLIGHT_COLORS {
+            assert_eq!(quiet_highlight_color(spec.key), spec.quiet);
+        }
+        assert_eq!(quiet_highlight_color("purple"), "light-purple");
+        assert_eq!(quiet_highlight_color("coral"), "light-red");
+        assert_eq!(quiet_highlight_color("unknown"), "light-yellow");
+    }
 
     #[test]
     fn source_text_map_keeps_windows_backslashes_and_fast_path() {
