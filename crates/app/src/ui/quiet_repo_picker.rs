@@ -14,9 +14,12 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use crate::bg::Job;
-use crate::palette::{alpha_mul, RADIUS_CARD, RADIUS_CONTROL, RADIUS_DIALOG};
+use crate::palette::{alpha_mul, mix};
 use crate::quiet_cli::QuietLibrary;
 use crate::ui::metrics;
+use crate::ui::settings_modal::{
+    button_shell, group_surface, SettingsButtonKind, SettingsStyle,
+};
 use crate::ui::quiet_gallery_view::{
     quiet_repo_available, quiet_repo_id, QuietGalleryPhase,
 };
@@ -252,6 +255,7 @@ impl AppView {
     ) -> Option<Div> {
         let picker = self.quiet.repo_picker.as_ref()?;
         let p = self.palette;
+        let s = SettingsStyle::for_palette(p.is_dark);
         let loading = picker.loading;
         let has_cli = picker.bin.is_some();
         let error = picker.error.clone();
@@ -264,7 +268,7 @@ impl AppView {
             .flex_1()
             .min_h(px(0.))
             .overflow_y_scrollbar()
-            .px(px(20.))
+            .px(px(18.))
             .py(px(14.))
             .gap(px(10.));
 
@@ -275,11 +279,11 @@ impl AppView {
                     .items_center()
                     .justify_center()
                     .gap(px(8.))
-                    .child(icon_el(IconName::LoaderCircle, 16., p.text_tertiary))
+                    .child(icon_el(IconName::LoaderCircle, 16., s.text3))
                     .child(
                         div()
                             .text_size(px(metrics::TEXT_CAPTION))
-                            .text_color(p.text_secondary)
+                            .text_color(s.text2)
                             .child(crate::i18n::t("正在读取 Quiet 库列表…")),
                     ),
             );
@@ -293,22 +297,20 @@ impl AppView {
                 v_flex()
                     .gap(px(8.))
                     .p(px(12.))
-                    .rounded(px(RADIUS_CARD))
-                    .bg(p.subtle)
-                    .border_1()
-                    .border_color(p.divider)
+                    .rounded(px(10.))
+                    .bg(s.group_bg)
                     .child(
                         h_flex()
                             .gap(px(8.))
                             .items_start()
-                            .child(icon_el(IconName::TriangleAlert, 14., p.text_tertiary))
+                            .child(icon_el(IconName::TriangleAlert, 14., s.text2))
                             .child(
                                 div()
                                     .flex_1()
                                     .min_w(px(0.))
                                     .text_size(px(metrics::TEXT_CAPTION))
                                     .line_height(relative(metrics::LH_BODY))
-                                    .text_color(p.text_secondary)
+                                    .text_color(s.text2)
                                     .child(hint),
                             ),
                     )
@@ -316,27 +318,23 @@ impl AppView {
                         h_flex().w_full().justify_end().child({
                             let key = "qrp:retry";
                             let hover = self.hover_value(key);
-                            div()
-                                .id(key)
-                                .h(px(26.))
-                                .px(px(12.))
-                                .rounded(px(RADIUS_CONTROL))
-                                .bg(alpha_mul(p.hover, hover))
-                                .border_1()
-                                .border_color(p.border)
-                                .flex()
-                                .items_center()
-                                .cursor_pointer()
-                                .text_size(px(11.5))
-                                .text_color(p.text_secondary)
-                                .child(crate::i18n::t("重新检测"))
-                                .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                                    this.set_hover_target("qrp:retry", if *h { 1. } else { 0. });
-                                    cx.notify();
-                                }))
-                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                    this.retry_quiet_repo_picker(cx);
-                                }))
+                            button_shell(
+                                &s,
+                                key,
+                                SettingsButtonKind::Secondary,
+                                hover,
+                                true,
+                            )
+                            .h(px(26.))
+                            .px(px(10.))
+                            .child(crate::i18n::t("重新检测"))
+                            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                this.set_hover_target("qrp:retry", if *h { 1. } else { 0. });
+                                cx.notify();
+                            }))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.retry_quiet_repo_picker(cx);
+                            }))
                         }),
                     ),
             );
@@ -349,11 +347,12 @@ impl AppView {
                     .child(
                         div()
                             .text_size(px(metrics::TEXT_CAPTION))
-                            .text_color(p.text_tertiary)
+                            .text_color(s.text3)
                             .child(crate::i18n::t("Quiet 里还没有库：先在 Quiet 中打开或添加一个文件夹。")),
                     ),
             );
         } else {
+            let mut list = v_flex().w_full().gap(px(2.));
             for (ix, lib) in libraries.iter().enumerate() {
                 let name = lib.name.clone();
                 let path = lib.path.clone();
@@ -365,15 +364,15 @@ impl AppView {
                     .id(key.clone())
                     .h(px(ROW_H))
                     .px(px(10.))
-                    .gap(px(8.))
-                    .rounded(px(RADIUS_CARD))
-                    .bg(alpha_mul(p.hover, hover))
+                    .gap(px(10.))
+                    .rounded(px(8.))
+                    .bg(alpha_mul(s.hover, hover))
                     .items_center()
                     .when(!available, |d| d.opacity(0.55))
                     .child(icon_el(
                         IconName::Folder,
                         15.,
-                        if available { p.text_secondary } else { p.text_tertiary },
+                        if available { s.text2 } else { s.text3 },
                     ))
                     .child(
                         v_flex()
@@ -388,14 +387,20 @@ impl AppView {
                                         div()
                                             .text_size(px(13.))
                                             .font_weight(FontWeight::MEDIUM)
-                                            .text_color(p.text)
+                                            .text_color(s.text_strong)
                                             .child(name.clone()),
                                     )
                                     .when(lib.is_default, |d| {
                                         d.child(
                                             div()
-                                                .text_size(px(metrics::TEXT_BADGE))
-                                                .text_color(p.text_tertiary)
+                                                .h(px(17.))
+                                                .px(px(6.))
+                                                .rounded(px(5.))
+                                                .flex()
+                                                .items_center()
+                                                .bg(s.group_bg)
+                                                .text_size(px(10.))
+                                                .text_color(s.text2)
                                                 .child(crate::i18n::t("默认")),
                                         )
                                     })
@@ -403,7 +408,7 @@ impl AppView {
                                         d.child(
                                             div()
                                                 .text_size(px(metrics::TEXT_BADGE))
-                                                .text_color(p.danger)
+                                                .text_color(s.danger)
                                                 .child(crate::i18n::t("目录不可用")),
                                         )
                                     }),
@@ -411,7 +416,7 @@ impl AppView {
                             .child(
                                 div()
                                     .text_size(px(11.))
-                                    .text_color(p.text_tertiary)
+                                    .text_color(s.text3)
                                     .overflow_hidden()
                                     .whitespace_nowrap()
                                     .text_ellipsis()
@@ -421,8 +426,14 @@ impl AppView {
                     .children(imported.then(|| {
                         div()
                             .flex_shrink_0()
-                            .text_size(px(metrics::TEXT_BADGE))
-                            .text_color(p.accent)
+                            .h(px(17.))
+                            .px(px(6.))
+                            .rounded(px(5.))
+                            .flex()
+                            .items_center()
+                            .bg(s.group_bg)
+                            .text_size(px(10.))
+                            .text_color(s.text2)
                             .child(crate::i18n::t("已在侧栏"))
                     }));
                 if available {
@@ -446,51 +457,48 @@ impl AppView {
                         self.devtools_hub.rects.quiet_repo_picker_first.clone(),
                     ));
                 }
-                body = body.child(row);
+                list = list.child(row);
             }
+            body = body.child(group_surface(&s).p(px(4.)).child(list));
         }
 
         // ---- 底栏：只读提示 + 取消 ----
         let cancel_hover = self.hover_value("qrp:cancel");
         let footer = h_flex()
             .flex_shrink_0()
-            .h(px(52.))
-            .px(px(20.))
+            .px(px(18.))
+            .pt(px(12.))
+            .pb(px(14.))
             .gap(px(10.))
             .items_center()
             .border_t_1()
-            .border_color(p.divider)
+            .border_color(s.divider)
             .child(
                 div()
                     .flex_1()
                     .min_w(px(0.))
                     .text_size(px(11.))
-                    .text_color(p.text_tertiary)
+                    .text_color(s.text3)
                     .child(crate::i18n::t("只读访问：不写入 Quiet 库，图片取自文档引用的原图。")),
             )
             .child(
-                div()
-                    .id("qrp:cancel")
-                    .h(px(28.))
-                    .px(px(14.))
-                    .rounded(px(RADIUS_CONTROL))
-                    .bg(alpha_mul(p.hover, cancel_hover))
-                    .border_1()
-                    .border_color(p.border)
-                    .flex()
-                    .items_center()
-                    .cursor_pointer()
-                    .text_size(px(12.))
-                    .text_color(p.text_secondary)
-                    .child(crate::i18n::t("取消"))
-                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                        this.set_hover_target("qrp:cancel", if *h { 1. } else { 0. });
-                        cx.notify();
-                    }))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.close_quiet_repo_picker();
-                        cx.notify();
-                    })),
+                button_shell(
+                    &s,
+                    "qrp:cancel",
+                    SettingsButtonKind::Secondary,
+                    cancel_hover,
+                    true,
+                )
+                .px(px(13.))
+                .child(crate::i18n::t("取消"))
+                .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                    this.set_hover_target("qrp:cancel", if *h { 1. } else { 0. });
+                    cx.notify();
+                }))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.close_quiet_repo_picker();
+                    cx.notify();
+                })),
             );
 
         // ---- 壳层 ----
@@ -498,14 +506,12 @@ impl AppView {
         let shell_h = (self.viewport_h - 120.0).clamp(260.0, 560.0);
         let header = h_flex()
             .flex_shrink_0()
-            .px(px(20.))
-            .pt(px(16.))
-            .pb(px(12.))
+            .px(px(18.))
+            .pt(px(14.))
+            .pb(px(11.))
             .gap(px(12.))
-            .items_start()
+            .items_center()
             .justify_between()
-            .border_b_1()
-            .border_color(p.divider)
             .child(
                 v_flex()
                     .flex_1()
@@ -513,30 +519,34 @@ impl AppView {
                     .gap(px(3.))
                     .child(
                         div()
-                            .text_size(px(15.))
+                            .text_size(px(14.5))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.text)
+                            .text_color(s.text_strong)
                             .child(crate::i18n::t("导入外部仓库")),
                     )
                     .child(
                         div()
                             .text_size(px(11.5))
-                            .text_color(p.text_tertiary)
+                            .text_color(s.text2)
                             .child(crate::i18n::t("选择一个本机 Quiet 库，作为侧栏的只读图库来源")),
                     ),
             )
             .child(
                 div()
                     .id("qrp:close")
-                    .w(px(26.))
-                    .h(px(26.))
-                    .rounded(px(RADIUS_CONTROL))
-                    .bg(alpha_mul(p.hover, close_hover))
+                    .w(px(28.))
+                    .h(px(28.))
+                    .rounded(px(7.))
+                    .bg(alpha_mul(s.hover, close_hover))
                     .flex()
                     .items_center()
                     .justify_center()
                     .cursor_pointer()
-                    .child(icon_el(IconName::X, 14., p.text_secondary))
+                    .child(icon_el(
+                        IconName::X,
+                        15.,
+                        mix(s.text3, s.text_strong, close_hover),
+                    ))
                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
                         this.set_hover_target("qrp:close", if *h { 1. } else { 0. });
                         cx.notify();
@@ -551,12 +561,10 @@ impl AppView {
             .relative()
             .w(px(shell_w))
             .h(px(shell_h))
-            .rounded(px(RADIUS_DIALOG))
+            .rounded(px(14.))
             .overflow_hidden()
-            .bg(p.raised)
-            .border_1()
-            .border_color(p.border)
-            .shadow(popup_shadow(p.is_dark))
+            .bg(s.modal_bg)
+            .shadow(s.dialog_shadow.clone())
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_move(|_, _, cx| cx.stop_propagation())
             .on_scroll(|_, _, cx| cx.stop_propagation());
@@ -580,7 +588,12 @@ impl AppView {
                         cx.notify();
                     }),
                 )
-                .child(crate::ui::shared::modal_shell::backdrop(hsla(0., 0., 0.04, 0.48)))
+                .child(crate::ui::shared::modal_shell::backdrop(hsla(
+                    0.,
+                    0.,
+                    0.,
+                    crate::ui::shared::modal_shell::scrim_alpha(p.is_dark),
+                )))
                 .child(
                     crate::ui::shared::modal_shell::centered()
                         .child(shell),

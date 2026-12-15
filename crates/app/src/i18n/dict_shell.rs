@@ -141,7 +141,7 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("音视频合成器 · ffmpeg", "Audio/video muxer · ffmpeg"),
     ("页内查找或聚焦搜索", "Find in page or focus search"),
     ("顶栏搜索悬停提示完整浮在筛选条件条之上，修复设置页更新开关越界与高级页长版本号压住按钮。", "The search hover tip now floats fully above the filter bar; fixed the update toggle overflow and long version numbers covering buttons in Advanced."),
-    ("顶栏新增查找入口（Cmd/Ctrl+F），支持中文输入法与双色高亮跳转，长文定位更顺手。", "Added a find entry in the toolbar (Cmd/Ctrl+F) with IME support and two-tone highlight jumping for long articles."),
+    ("顶栏新增查找入口，支持中文输入法与双色高亮跳转，长文定位更顺手。", "Added a find entry in the toolbar with IME support and two-tone highlight jumping for long articles."),
     ("顶栏气泡与设置越界修复", "Toolbar tooltip & settings overflow fixes"),
     ("预览", "Preview"),
     ("预览图", "Preview image"),

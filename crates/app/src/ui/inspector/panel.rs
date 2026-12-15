@@ -510,7 +510,10 @@ impl AppView {
                             div()
                                 .text_size(px(metrics::TEXT_CAPTION))
                                 .text_color(p.text_tertiary)
-                                .child(crate::i18n::t("回车换行 · Cmd/Ctrl + Enter 或点外部保存")),
+                                .child(crate::i18n::tf(
+                                    "回车换行 · {k} 或点外部保存",
+                                    &[("k", crate::ui::shortcuts::fixed_chord_label("mod+enter"))],
+                                )),
                         );
                     }
                 }

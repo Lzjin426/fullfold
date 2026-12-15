@@ -226,7 +226,7 @@ impl AppView {
                 crate::i18n::t("导入素材"),
                 None,
             );
-            let collapse_shortcut = crate::ui::shortcuts::current_combo_label("\\");
+            let collapse_shortcut = crate::ui::shortcuts::command_combo_label("panel.sidebar");
             let collapse_btn = self.capsule_icon_btn("side:collapse", IconName::PanelLeft, false)
                 .on_hover(cx.listener(|this, h: &bool, _, cx| {
                     this.set_hover_target("side:collapse", if *h { 1. } else { 0. });
@@ -695,7 +695,7 @@ impl AppView {
                                             settings_key,
                                             TipPlacement::AboveRight,
                                             crate::i18n::t("设置"),
-                                            Some(&crate::ui::shortcuts::current_combo_label(",")),
+                                            Some(&crate::ui::shortcuts::command_combo_label("settings.open")),
                                         )
                                     }),
                             ),

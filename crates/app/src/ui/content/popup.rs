@@ -247,7 +247,7 @@ impl AppView {
                 let origin_url = clip
                     .and_then(|c| c.item.as_ref())
                     .and_then(|item| item.source_url.clone());
-                let origin_shortcut = crate::ui::shortcuts::current_combo_label("O");
+                let origin_shortcut = crate::ui::shortcuts::command_combo_label("reader.open_source");
                 for entry in reader_more_entries(origin_url.is_some(), snapshot.is_some()) {
                     let (key, icon, label, shortcut) = match entry {
                         ReaderMoreEntry::OpenOrigin => (

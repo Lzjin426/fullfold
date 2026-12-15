@@ -18,7 +18,7 @@ pub(crate) fn preview_should_consume(closing: bool) -> bool {
     !closing
 }
 
-/// 三处入口统一的缩放快捷键映射：含 Cmd/Ctrl+= / Cmd/Ctrl+- 与 `1` 键 1:1。
+/// 三处入口统一的缩放命令语义：映射自 `keymap` 生效绑定（含自定义改键）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PreviewZoomKey {
     In,
@@ -28,6 +28,8 @@ pub(crate) enum PreviewZoomKey {
     ToggleActual,
 }
 
+/// 旧版写死键位映射（仅保留给纯函数回归测试；运行时一律走 `keymap` 生效绑定）。
+#[cfg(test)]
 pub(crate) fn preview_zoom_key(key: &str, cmd: bool) -> Option<PreviewZoomKey> {
     match key {
         "0" if cmd => Some(PreviewZoomKey::ToggleActual),
@@ -40,6 +42,18 @@ pub(crate) fn preview_zoom_key(key: &str, cmd: bool) -> Option<PreviewZoomKey> {
 }
 
 impl AppView {
+    fn preview_zoom_action(&self, key: &str, mods: Modifiers) -> Option<PreviewZoomKey> {
+        let spec = self.matched_shortcut(key, mods)?;
+        match spec.id {
+            "view.zoom_in" | "gallery.zoom_in" => Some(PreviewZoomKey::In),
+            "view.zoom_out" | "gallery.zoom_out" => Some(PreviewZoomKey::Out),
+            "view.zoom_reset" => Some(PreviewZoomKey::ToggleActual),
+            "gallery.actual" => Some(PreviewZoomKey::Actual),
+            "gallery.fit" => Some(PreviewZoomKey::ResetFit),
+            _ => None,
+        }
+    }
+
     fn overlay_copy_target(&self) -> Option<ItemId> {
         if !preview_copy_allowed(self.preview_source()) {
             return None;
@@ -52,7 +66,7 @@ impl AppView {
     pub(crate) fn handle_preview_key(
         &mut self,
         key: &str,
-        _mods: Modifiers,
+        mods: Modifiers,
         cmd: bool,
         ev: &KeyDownEvent,
         window: &mut Window,
@@ -63,7 +77,7 @@ impl AppView {
             if !preview_should_consume(st.closing) {
                 return false;
             }
-            if let Some(action) = preview_zoom_key(key, cmd) {
+            if let Some(action) = self.preview_zoom_action(key, mods) {
                 match action {
                     PreviewZoomKey::In => self.image_preview_zoom_step(true),
                     PreviewZoomKey::Out => self.image_preview_zoom_step(false),
@@ -106,7 +120,7 @@ impl AppView {
         }
         match mode {
             PreviewMode::Detail => {
-                if let Some(action) = preview_zoom_key(key, cmd) {
+                if let Some(action) = self.preview_zoom_action(key, mods) {
                     match action {
                         PreviewZoomKey::In => self.overlay_zoom_step(true),
                         PreviewZoomKey::Out => self.overlay_zoom_step(false),
@@ -118,33 +132,36 @@ impl AppView {
                     cx.notify();
                     return true;
                 }
-                match key {
-                    "escape" => self.close_preview(),
-                    "left" => self.preview_step(-1, cx),
-                    "right" => self.preview_step(1, cx),
-                    "f" if !cmd => {
-                        // 预留：不再有星标动作，吞掉裸 F 避免落到输入上下文。
+                let matched = self.matched_shortcut(key, mods).map(|s| s.id);
+                if matched == Some("item.copy") {
+                    if let Some(id) = self.overlay_copy_target() {
+                        self.bg.send(Job::CopyItems(vec![id]));
                     }
-                    "c" if cmd => {
-                        if let Some(id) = self.overlay_copy_target() {
-                            self.bg.send(Job::CopyItems(vec![id]));
+                } else if matched == Some("item.trash") {
+                    if self.preview_source() == PreviewSource::Gallery {
+                        self.delete_current_preview_item(cx);
+                    }
+                } else if matched == Some("panel.inspector") {
+                    self.toggle_inspector();
+                } else if matched == Some("shortcuts.open") {
+                    self.open_shortcuts(window, cx);
+                } else {
+                    match key {
+                        "escape" => self.close_preview(),
+                        "left" => self.preview_step(-1, cx),
+                        "right" => self.preview_step(1, cx),
+                        "f" if !cmd => {
+                            // 预留：不再有星标动作，吞掉裸 F 避免落到输入上下文。
                         }
+                        _ => {}
                     }
-                    "delete" | "backspace" => {
-                        if self.preview_source() == PreviewSource::Gallery {
-                            self.delete_current_preview_item(cx);
-                        }
-                    }
-                    "i" if cmd => self.toggle_inspector(),
-                    "?" if !cmd => self.open_shortcuts(window, cx),
-                    _ => {}
                 }
                 cx.stop_propagation();
                 cx.notify();
                 true
             }
             PreviewMode::QuickLook => {
-                if let Some(action) = preview_zoom_key(key, cmd) {
+                if let Some(action) = self.preview_zoom_action(key, mods) {
                     match action {
                         PreviewZoomKey::In => self.overlay_zoom_step(true),
                         PreviewZoomKey::Out => self.overlay_zoom_step(false),
@@ -156,35 +173,38 @@ impl AppView {
                     cx.notify();
                     return true;
                 }
-                match key {
-                    "escape" => self.close_preview(),
-                    "left" => self.preview_step(-1, cx),
-                    "right" => self.preview_step(1, cx),
-                    "enter" | "return" => {
-                        if let Some(ix) = self.modal.overlay.as_ref().map(|ov| ov.index) {
-                            if self.preview_source() == PreviewSource::Quiet {
-                                self.open_quiet_detail(ix, cx);
-                            } else {
-                                self.open_detail(ix, cx);
+                let matched = self.matched_shortcut(key, mods).map(|s| s.id);
+                if matched == Some("item.copy") {
+                    if let Some(id) = self.overlay_copy_target() {
+                        self.bg.send(Job::CopyItems(vec![id]));
+                    }
+                } else if matched == Some("item.trash") {
+                    if self.preview_source() == PreviewSource::Gallery {
+                        self.delete_current_preview_item(cx);
+                    }
+                } else if matched == Some("panel.inspector") {
+                    self.toggle_inspector();
+                } else if matched == Some("shortcuts.open") {
+                    self.open_shortcuts(window, cx);
+                } else {
+                    match key {
+                        "escape" => self.close_preview(),
+                        "left" => self.preview_step(-1, cx),
+                        "right" => self.preview_step(1, cx),
+                        "enter" | "return" => {
+                            if let Some(ix) = self.modal.overlay.as_ref().map(|ov| ov.index) {
+                                if self.preview_source() == PreviewSource::Quiet {
+                                    self.open_quiet_detail(ix, cx);
+                                } else {
+                                    self.open_detail(ix, cx);
+                                }
                             }
                         }
-                    }
-                    "f" if !cmd => {
-                        // 预留：不再有星标动作，吞掉裸 F 避免落到输入上下文。
-                    }
-                    "c" if cmd => {
-                        if let Some(id) = self.overlay_copy_target() {
-                            self.bg.send(Job::CopyItems(vec![id]));
+                        "f" if !cmd => {
+                            // 预留：不再有星标动作，吞掉裸 F 避免落到输入上下文。
                         }
+                        _ => {}
                     }
-                    "delete" | "backspace" => {
-                        if self.preview_source() == PreviewSource::Gallery {
-                            self.delete_current_preview_item(cx);
-                        }
-                    }
-                    "i" if cmd => self.toggle_inspector(),
-                    "?" if !cmd => self.open_shortcuts(window, cx),
-                    _ => {}
                 }
                 cx.stop_propagation();
                 cx.notify();

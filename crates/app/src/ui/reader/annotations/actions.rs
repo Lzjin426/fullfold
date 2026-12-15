@@ -92,7 +92,7 @@ impl AppView {
         let hl_id = hl_id.to_string();
         let input = cx.new(|cx| {
             let mut st = TextareaState::new(window, cx)
-                .placeholder(crate::i18n::t("写下你的批注，Enter 保存…"))
+                .placeholder(crate::i18n::t("写下你的批注…"))
                 .auto_grow(2, 6)
                 .submit_on_enter(true);
             if !initial.is_empty() {

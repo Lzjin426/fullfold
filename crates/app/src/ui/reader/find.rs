@@ -502,12 +502,18 @@ impl AppView {
         let input = clip.find.input.clone()?;
         let count_label = clip.find.run.count_label();
         let active_tip = self.active_tip();
-        let tip = if active_tip.is("rfind:prev") {
-            Some(crate::i18n::t("上一条（Shift+Enter）"))
+        let tip: Option<String> = if active_tip.is("rfind:prev") {
+            Some(crate::i18n::tf(
+                "上一条（{k}）",
+                &[("k", crate::ui::shortcuts::fixed_chord_label("shift+enter"))],
+            ))
         } else if active_tip.is("rfind:next") {
-            Some(crate::i18n::t("下一条（Enter）"))
+            Some(crate::i18n::tf(
+                "下一条（{k}）",
+                &[("k", crate::ui::shortcuts::fixed_chord_label("enter"))],
+            ))
         } else if active_tip.is("rfind:close") {
-            Some(crate::i18n::t("关闭（Esc）"))
+            Some(crate::i18n::t("关闭（Esc）").to_string())
         } else {
             None
         };

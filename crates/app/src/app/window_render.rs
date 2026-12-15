@@ -429,6 +429,10 @@ impl Render for AppView {
             .child(compare_drag_watcher)
             .track_focus(&focus)
             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                if this.handle_shortcut_recording_capture(ev, cx) {
+                    cx.stop_propagation();
+                    return;
+                }
                 if this.handle_global_search_capture(ev, window, cx) {
                     cx.stop_propagation();
                 }

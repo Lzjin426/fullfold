@@ -44,6 +44,8 @@ pub(crate) struct SettingsStyle {
     pub switch_on: Hsla,
     pub switch_knob: Hsla,
     pub warn_text: Hsla,
+    pub danger: Hsla,
+    pub danger_hover: Hsla,
     pub ok_dot: Hsla,
     pub dialog_shadow: Vec<BoxShadow>,
     pub popover_shadow: Vec<BoxShadow>,
@@ -53,7 +55,7 @@ pub(crate) struct SettingsStyle {
 }
 
 impl SettingsStyle {
-    pub(super) fn for_palette(is_dark: bool) -> Self {
+    pub(crate) fn for_palette(is_dark: bool) -> Self {
         if is_dark {
             Self {
                 modal_bg: hex(0x1C1D21),
@@ -78,6 +80,8 @@ impl SettingsStyle {
                 switch_on: hex(0xEEF0F4),
                 switch_knob: hex(0x16171A),
                 warn_text: hex(0xFBBF24),
+                danger: hex(0xF87171),
+                danger_hover: hex(0xFCA5A5),
                 ok_dot: hex(0x4ADE80),
                 dialog_shadow: vec![
                     shadow(hsla(0., 0., 0., 0.58), 0., 26., 60., 0.),
@@ -118,6 +122,8 @@ impl SettingsStyle {
                 switch_on: hex(0x18181B),
                 switch_knob: hex(0xFFFFFF),
                 warn_text: hex(0xB45309),
+                danger: hex(0xDC2626),
+                danger_hover: hex(0xEF4444),
                 ok_dot: hex(0x16A34A),
                 dialog_shadow: vec![
                     shadow(with_alpha(0x0F172A, 0.15), 0., 22., 54., 0.),

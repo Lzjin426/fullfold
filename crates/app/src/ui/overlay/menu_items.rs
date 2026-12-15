@@ -268,7 +268,7 @@ impl AppView {
                         let ids = sel_ids.clone();
                         let copy_article = primary_kind == Some(ItemKind::Article) && n == 1;
                         let key = "ctx:copy";
-                        let copy_hint = current_combo_label("C");
+                        let copy_hint = command_combo_label("item.copy");
                         let item = menu_item(
                             key,
                             IconName::Copy,
@@ -437,11 +437,12 @@ impl AppView {
                     MenuEntry::Trash(label) => {
                         let ids = sel_ids.clone();
                         let key = "ctx:trash";
+                        let delete_hint = command_combo_label("item.trash");
                         let item = menu_item(
                             key,
                             IconName::Trash,
                             label,
-                            Some(current_delete_label()),
+                            Some(delete_hint.as_str()),
                             true,
                             &p,
                             self.hover_value(key),
@@ -456,11 +457,12 @@ impl AppView {
                     MenuEntry::Purge => {
                         let ids = sel_ids.clone();
                         let key = "ctx:purge";
+                        let delete_hint = command_combo_label("item.trash");
                         let item = menu_item(
                             key,
                             IconName::Trash,
                             crate::i18n::t("彻底删除…"),
-                            Some(current_delete_label()),
+                            Some(delete_hint.as_str()),
                             true,
                             &p,
                             self.hover_value(key),

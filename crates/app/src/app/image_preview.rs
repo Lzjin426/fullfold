@@ -1,6 +1,6 @@
 //! Main-window preview coordination.
 
-use crate::ui::shortcuts::current_combo_label;
+use crate::ui::shortcuts::command_combo_label;
 use crate::*;
 
 impl AppView {
@@ -21,7 +21,7 @@ impl AppView {
         let fit_label = format!(
             "{} ({})",
             if actual_mode { crate::i18n::t("适应窗口") } else { crate::i18n::t("实际大小") },
-            current_combo_label("0")
+            command_combo_label("view.zoom_reset")
         );
         let title = path
             .file_name()

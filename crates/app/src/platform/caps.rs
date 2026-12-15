@@ -23,8 +23,12 @@ pub(crate) struct PlatformCaps {
     pub shift_key_cap: &'static str,
     /// Alt / Option 键帽文字（macOS `"⌥"` / 其他 `"Alt"`）。
     pub alt_key_cap: &'static str,
-    /// 删除键键帽文字（macOS `"⌫"` / 其他 `"Del"`）。
+    /// 删除 / 退格键键帽文字（macOS `"⌫"` / 其他 `"Backspace"`）。
     pub delete_key_cap: &'static str,
+    /// 回车键键帽文字（macOS `"↩"` / 其他 `"Enter"`）。
+    pub enter_key_cap: &'static str,
+    /// Control 键键帽文字（macOS `"⌃"` / 其他 `"Ctrl"`）。
+    pub ctrl_key_cap: &'static str,
     /// 是否支持系统级全局捕获热键（目前仅 Windows 支持）。
     pub supports_global_hotkey: bool,
     /// 是否支持「下次退出时更新」（仅 Windows 安装版支持退出后替换，macOS / Linux 不暴露该入口）。
@@ -78,7 +82,9 @@ impl PlatformCaps {
             mod_key_prefix: if is_macos { "⌘" } else { "Ctrl+" },
             shift_key_cap: if is_macos { "⇧" } else { "Shift" },
             alt_key_cap: if is_macos { "⌥" } else { "Alt" },
-            delete_key_cap: if is_macos { "⌫" } else { "Del" },
+            delete_key_cap: if is_macos { "⌫" } else { "Backspace" },
+            enter_key_cap: if is_macos { "↩" } else { "Enter" },
+            ctrl_key_cap: if is_macos { "⌃" } else { "Ctrl" },
             supports_global_hotkey: is_windows,
             supports_update_on_quit: is_windows,
             case_insensitive_fs: is_windows,
@@ -318,6 +324,8 @@ mod tests {
         assert_eq!(mac.shift_key_cap, "⇧");
         assert_eq!(mac.alt_key_cap, "⌥");
         assert_eq!(mac.delete_key_cap, "⌫");
+        assert_eq!(mac.enter_key_cap, "↩");
+        assert_eq!(mac.ctrl_key_cap, "⌃");
         assert!(!mac.supports_global_hotkey);
         assert!(!mac.supports_update_on_quit);
         assert_eq!(mac.reveal_in_file_manager_label, "在访达中显示");
@@ -331,7 +339,9 @@ mod tests {
         assert_eq!(win.mod_key_prefix, "Ctrl+");
         assert_eq!(win.shift_key_cap, "Shift");
         assert_eq!(win.alt_key_cap, "Alt");
-        assert_eq!(win.delete_key_cap, "Del");
+        assert_eq!(win.delete_key_cap, "Backspace");
+        assert_eq!(win.enter_key_cap, "Enter");
+        assert_eq!(win.ctrl_key_cap, "Ctrl");
         assert!(win.supports_global_hotkey);
         assert!(win.supports_update_on_quit);
         assert_eq!(win.reveal_in_file_manager_label, "在资源管理器中显示");

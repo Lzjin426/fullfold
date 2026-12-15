@@ -29,3 +29,9 @@ pub(crate) fn top_centered(top_px: f32) -> Div {
         .items_center()
         .pt(px(top_px))
 }
+
+
+/// 统一模态遮罩强度：暗色更深、浅色更轻，所有小弹窗与选择器共用。
+pub(crate) fn scrim_alpha(is_dark: bool) -> f32 {
+    if is_dark { 0.46 } else { 0.24 }
+}

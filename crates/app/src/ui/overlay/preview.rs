@@ -35,7 +35,7 @@ impl AppView {
         let fit_label = format!(
             "{} ({})",
             if actual { crate::i18n::t("适应窗口") } else { crate::i18n::t("实际大小") },
-            current_combo_label("0")
+            command_combo_label("view.zoom_reset")
         );
         let zoom_text = self.overlay_zoom_text();
         let close_key = "ql:close";
