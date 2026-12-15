@@ -14,31 +14,66 @@ use crate::ui::reader_pane::annotations::layout::MARGIN_CARD_GAP;
 const PILL_W: f32 = 404.0;
 const PILL_H: f32 = 36.0;
 
+fn glyph_letter_a(p: &Palette) -> Div {
+    div()
+        .text_size(px(10.5))
+        .line_height(relative(1.0))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(p.text)
+        .child("A")
+}
+
 fn style_glyph(style: HighlightStyle, color: &str, p: &Palette) -> AnyElement {
+    let shell = div()
+        .relative()
+        .w(px(16.))
+        .h(px(16.))
+        .flex()
+        .items_center()
+        .justify_center();
+    let line_color = palette::line(color, p.is_dark);
     match style {
-        HighlightStyle::Highlight => div()
-            .w(px(11.))
-            .h(px(11.))
-            .rounded(px(2.))
-            .bg(palette::dot(color))
+        HighlightStyle::Highlight => shell
+            .rounded(px(4.))
+            .bg(palette::background(color, p.is_dark))
+            .child(glyph_letter_a(p))
             .into_any_element(),
-        HighlightStyle::Underline => v_flex()
-            .items_center()
-            .gap(px(1.))
+        HighlightStyle::Underline => shell
+            .child(glyph_letter_a(p))
             .child(
                 div()
-                    .text_size(px(11.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(p.text)
-                    .child("A"),
+                    .absolute()
+                    .bottom(px(1.))
+                    .w(px(12.))
+                    .h(px(1.8))
+                    .rounded(px(0.9))
+                    .bg(line_color),
             )
-            .child(div().w(px(12.)).h(px(2.)).rounded(px(1.)).bg(p.text))
             .into_any_element(),
-        HighlightStyle::Wavy => div()
-            .text_size(px(14.))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(p.text)
-            .child("∿")
+        HighlightStyle::Wavy => shell
+            .child(glyph_letter_a(p))
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, _| {
+                        let width = (bounds.size.width - px(2.)).max(px(1.));
+                        window.paint_underline(
+                            point(bounds.origin.x + px(1.), bounds.origin.y + px(1.)),
+                            width,
+                            &UnderlineStyle {
+                                thickness: px(1.5),
+                                color: Some(line_color),
+                                wavy: true,
+                            },
+                        );
+                    },
+                )
+                .absolute()
+                .bottom(px(0.5))
+                .left(px(2.))
+                .w(px(12.))
+                .h(px(5.)),
+            )
             .into_any_element(),
     }
 }

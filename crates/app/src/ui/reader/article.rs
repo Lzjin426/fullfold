@@ -597,46 +597,7 @@ impl AppView {
         let card_h = ((toc.len() as f32) * ITEM_H + CARD_PAD * 2.0).min(max_card_h);
         // 标题很多时间距同步收缩：整列高度绝不超过阅读区可用高度（不设硬下限，避免溢出）。
         let max_rail_h = (self.viewport_h - 300.0).clamp(140.0, 460.0);
-        let (tick_slot, rail_h) = toc_tick_layout(toc.len(), max_rail_h);
-
-        let idle = alpha_mul(p.text, 0.14);
-        let active = p.text;
-
-        let mut rail = v_flex().id("toc:rail").relative().w(px(28.)).h(px(rail_h));
-        for (ix, entry) in toc.iter().enumerate() {
-            let len = match entry.level {
-                1 => 20.0,
-                2 => 14.0,
-                _ => 9.0,
-            };
-            let is_current = current == Some(ix);
-            let tick = div()
-                .id(format!("toc:tick:{ix}"))
-                .h(px(tick_slot))
-                .w_full()
-                .flex()
-                .items_center()
-                .cursor_pointer()
-                .child(
-                    div()
-                        .w(px(len))
-                        .h(px(2.0))
-                        .rounded(px(1.0))
-                        .bg(if is_current { active } else { idle }),
-                )
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    if let Some(clip) = &mut this.clip_reader {
-                        clip.toc_pinned = !clip.toc_pinned;
-                        clip.toc_dismissed = false;
-                    }
-                    #[cfg(feature = "devtools")]
-                    {
-                        this.dev_dirty = true;
-                    }
-                    cx.notify();
-                }));
-            rail = rail.child(tick);
-        }
+        let (_, rail_h) = toc_tick_layout(toc.len(), max_rail_h);
 
         let mut list = v_flex()
             .id("toc:list")
@@ -744,11 +705,13 @@ impl AppView {
         zone = if open {
             zone.child(card)
         } else {
+            // 静置时只保留贴左缘的不可见悬停热区，不画孤立短横刻度：
+            // 指针移入即展开目录卡，避免空白处出现莫名灰线。
             #[cfg(feature = "devtools")]
-            let rail = rail.child(crate::devtools::rect_probe(
+            let zone = zone.child(crate::devtools::rect_probe(
                 self.devtools_hub.rects.toc_rail.clone(),
             ));
-            zone.child(rail)
+            zone
         };
 
         Some(

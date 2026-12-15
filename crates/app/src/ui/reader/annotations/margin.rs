@@ -56,7 +56,7 @@ impl AppView {
                     .px(px(9.))
                     .rounded(px(crate::palette::RADIUS_CONTROL))
                     .bg(if margin_visible && !collapsed {
-                        p.accent_soft
+                        alpha_mul(p.hover, 0.7)
                     } else {
                         transparent()
                     })
@@ -66,11 +66,7 @@ impl AppView {
                     .cursor_pointer()
                     .text_size(px(11.5))
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(if margin_visible && !collapsed {
-                        p.accent
-                    } else {
-                        p.text_secondary
-                    })
+                    .text_color(p.text_secondary)
                     .child(label)
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         if fits {

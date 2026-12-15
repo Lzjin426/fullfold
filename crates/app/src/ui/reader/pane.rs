@@ -254,40 +254,6 @@ impl AppView {
             header = header.child(toggle);
         }
 
-        if is_article {
-            let badge = (hl_count > 0).then(|| hl_count.to_string());
-            header = header.child(
-                self.reader_tool_btn(
-                    "rp:anno",
-                    IconName::Highlighter,
-                    &anno_tip,
-                    anno_open,
-                    None,
-                    badge,
-                )
-                .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                    this.set_hover_target("rp:anno", if *h { 1. } else { 0. });
-                    if *h {
-                        this.tip_enter("reader-top", "rp:anno");
-                    } else {
-                        this.tip_leave("reader-top", "rp:anno");
-                    }
-                    cx.notify();
-                }))
-                .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                    this.tip_press("reader-top", "rp:anno");
-                    cx.notify();
-                }))
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    if let Some(c) = &mut this.clip_reader {
-                        c.annotations_open = !c.annotations_open;
-                    }
-                    this.dismiss_transient_overlays();
-                    cx.notify();
-                })),
-            );
-        }
-
         header = header.child(
             self.reader_tool_btn(
                 "rp:archive",

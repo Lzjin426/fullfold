@@ -126,10 +126,22 @@ impl AppView {
                     .justify_between()
                     .items_center()
                     .child(
-                        div()
-                            .text_size(px(11.))
-                            .text_color(p.text_tertiary)
-                            .child(crate::i18n::t("悬停轻预览")),
+                        h_flex()
+                            .gap(px(5.))
+                            .items_center()
+                            .child(
+                                div()
+                                    .w(px(6.))
+                                    .h(px(6.))
+                                    .rounded(px(3.))
+                                    .bg(dot),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(p.text_tertiary)
+                                    .child(style_label(view.style)),
+                            ),
                     )
                     .child(
                         h_flex()
@@ -279,6 +291,14 @@ impl AppView {
                 )
                 .into_any_element(),
         )
+    }
+}
+
+fn style_label(style: fullfold_core::highlight::HighlightStyle) -> &'static str {
+    match style {
+        fullfold_core::highlight::HighlightStyle::Highlight => crate::i18n::t("高亮"),
+        fullfold_core::highlight::HighlightStyle::Underline => crate::i18n::t("横线"),
+        fullfold_core::highlight::HighlightStyle::Wavy => crate::i18n::t("波浪"),
     }
 }
 
