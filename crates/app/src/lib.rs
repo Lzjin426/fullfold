@@ -222,6 +222,8 @@ pub(crate) struct AppView {
     pub pair_prompt: Option<ui::notifications::PairPrompt>,
     /// 编辑、导入与临时交互状态。
     pub interaction: state::interaction::InteractionState,
+    /// 独立单图对照窗登记表（随主窗关闭 / 切换资料库统一清理）。
+    pub compare_windows: ui::compare_window::CompareWindowRegistry,
 
     pub query_gen: u64,
     pub query_clear_on_apply: bool,

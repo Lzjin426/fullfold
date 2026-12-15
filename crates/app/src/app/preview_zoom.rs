@@ -187,6 +187,7 @@ impl AppView {
     }
 
     pub(crate) fn viewer_drag_start(&mut self, surface: ViewerSurface, pointer: (f32, f32)) {
+        self.begin_preview_drag_out(surface, pointer);
         let Some(vp) = self.viewer_viewport(surface) else {
             return;
         };
@@ -202,8 +203,9 @@ impl AppView {
         pointer: (f32, f32),
         pressed_left: bool,
     ) -> bool {
+        let preview_changed = self.update_preview_drag_out(surface, pointer, pressed_left);
         if !pressed_left {
-            return self
+            let had = self
                 .viewer_mut(surface)
                 .map(|viewer| {
                     let had = viewer.drag.is_some();
@@ -211,27 +213,41 @@ impl AppView {
                     had
                 })
                 .unwrap_or(false);
+            return preview_changed || had;
         }
         let active = self.viewer_ref(surface).is_some_and(|v| v.drag.is_some());
         if !active {
-            return false;
+            return preview_changed;
         }
         let Some(vp) = self.viewer_viewport(surface) else {
-            return false;
+            return preview_changed;
         };
-        self.viewer_mut(surface)
+        let moved = self
+            .viewer_mut(surface)
             .map(|viewer| viewer.drag_move(&vp, pointer, true))
-            .unwrap_or(false)
+            .unwrap_or(false);
+        preview_changed || moved
     }
 
-    pub(crate) fn viewer_drag_end(&mut self, surface: ViewerSurface) -> bool {
-        self.viewer_mut(surface)
+    /// 窗口级松手：结束平移，并在详情预览窗外松手时打开独立对照窗。
+    pub(crate) fn viewer_drag_end_at(
+        &mut self,
+        surface: ViewerSurface,
+        pointer: (f32, f32),
+        viewport: (f32, f32),
+        origin: (f32, f32),
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let had = self
+            .viewer_mut(surface)
             .map(|viewer| {
                 let had = viewer.drag.is_some();
                 viewer.drag_end();
                 had
             })
-            .unwrap_or(false)
+            .unwrap_or(false);
+        let preview = self.finish_preview_drag_out(surface, pointer, viewport, origin, cx);
+        had || preview
     }
 
     /// 窗口失活/切图/关闭：全量清空拖拽与手势会话。
@@ -242,6 +258,7 @@ impl AppView {
         if let Some(st) = &mut self.modal.image_preview {
             st.viewer.cancel_interaction();
         }
+        self.interaction.preview_drag_out = None;
     }
 
     // ---------- 标签与工具栏动作：快看 / 详情 ----------

@@ -143,6 +143,31 @@ impl ViewerViewport {
             clamp_axis(pan.1, h, self.rect.h),
         )
     }
+
+    /// 当前缩放下图片在窗口坐标系中的可见矩形（与画布绝对定位公式一致）。
+    pub(crate) fn image_rect(&self, scale: f32, pan: (f32, f32)) -> ViewerRect {
+        let (w, h) = self.content_size(scale);
+        ViewerRect::new(
+            self.rect.x + (self.rect.w - w) * 0.5 + pan.0,
+            self.rect.y + (self.rect.h - h) * 0.5 + pan.1,
+            w,
+            h,
+        )
+    }
+
+    /// 指针是否按在图片本体上（详情预览拖出窗外判定用）。
+    pub(crate) fn contains_image_point(
+        &self,
+        scale: f32,
+        pan: (f32, f32),
+        pointer: (f32, f32),
+    ) -> bool {
+        let rect = self.image_rect(scale, pan);
+        pointer.0 >= rect.x
+            && pointer.0 <= rect.x + rect.w
+            && pointer.1 >= rect.y
+            && pointer.1 <= rect.y + rect.h
+    }
 }
 
 fn clamp_axis(pan: f32, content: f32, viewport: f32) -> f32 {

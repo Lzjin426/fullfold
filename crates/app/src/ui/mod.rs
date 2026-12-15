@@ -1,4 +1,5 @@
 pub mod card_exit;
+pub mod compare_window;
 pub mod content;
 pub mod detail_view;
 pub mod dialog;

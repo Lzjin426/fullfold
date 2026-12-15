@@ -170,10 +170,12 @@ impl AppView {
         path: std::result::Result<PathBuf, String>,
         cx: &mut Context<Self>,
     ) {
+        let source_for_compare = source.clone();
         match path {
             Ok(p) => self.quiet.thumbs.insert((source, px), p),
             Err(_) => self.quiet.thumbs.mark_failed((source, px)),
         }
+        self.sync_compare_quiet_thumb(&source_for_compare, cx);
         self.quiet.thumbs.pump(&self.bg);
         cx.notify();
     }

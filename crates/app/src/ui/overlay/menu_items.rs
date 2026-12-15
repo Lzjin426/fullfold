@@ -99,6 +99,27 @@ impl AppView {
                         }));
                         panel.push(item, menu_metrics::ROW_H);
                     }
+                    MenuEntry::CompareWindow => {
+                        let pid = primary_id.clone();
+                        let key = "ctx:compare";
+                        let item = menu_item(
+                            key,
+                            IconName::AppWindow,
+                            crate::i18n::t("在独立对照窗中打开"),
+                            None,
+                            false,
+                            &p,
+                            self.hover_value(key),
+                            cx,
+                        )
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            this.navigation.context_menu = None;
+                            let anchor = crate::ui::compare_window::window_center_global(window);
+                            this.open_compare_window_gallery(&pid, Some(anchor), cx);
+                            cx.notify();
+                        }));
+                        panel.push(item, menu_metrics::ROW_H);
+                    }
                     MenuEntry::DownloadVideo => {
                         let pid = primary_id.clone();
                         let key = "ctx:video-dl";

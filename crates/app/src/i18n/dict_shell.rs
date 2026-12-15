@@ -163,4 +163,7 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("，跳过 {skipped} 篇已关联", ", skipping {skipped} linked articles"),
     ("，预计 {}", ", about {0}"),
     ("；且回写待推队列失败：{}", "; and writing back the pending queue failed: {}"),
+    ("独立对照窗", "Compare Window"),
+    ("在独立对照窗中打开", "Open in Compare Window"),
+    ("松手打开独立对照窗", "Release to open in Compare Window"),
 ];

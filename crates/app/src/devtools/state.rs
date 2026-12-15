@@ -610,6 +610,7 @@ pub(super) fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fal
 
         },
         "dev_action_error": app.devtools_hub.action_error,
+        "compare_windows": app.compare_window_keys(),
         "dev_last_seq": app.devtools_hub.last_seq,
         "dev_cmd_path": app
             .devtools_hub

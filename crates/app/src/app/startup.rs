@@ -359,7 +359,10 @@ impl AppView {
             drag_count: 0,
             capture_hotkey_ok: true,
             capture_import_pending: false,
+            drag_out: None,
+            preview_drag_out: None,
             },
+            compare_windows: ui::compare_window::CompareWindowRegistry::default(),
             query_gen: 0,
             query_clear_on_apply: true,
             pending_deleted_folder: None,
@@ -437,6 +440,9 @@ impl AppView {
                     this.window_controls.bounds_pending = None;
                     if let Some(saved) = saved {
                         this.persist_window_bounds(saved);
+                    }
+                    if should_close {
+                        this.close_all_compare_windows(cx);
                     }
                 });
                 should_close

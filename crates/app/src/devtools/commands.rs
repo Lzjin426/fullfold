@@ -271,6 +271,34 @@ pub(super) fn apply_command(
                 app.set_theme_pref(pref, cx);
                 acted = true;
             }
+            // 独立对照窗：截图脚本驱动打开 / 置顶 / 关闭（走真实界面同一入口）。
+            "compare" => match value.to_ascii_lowercase().as_str() {
+                "open" => {
+                    if let Some(ix) = super::preview_target(app) {
+                        let id = app.collection.items[ix].id.clone();
+                        let anchor = crate::ui::compare_window::window_center_global(window);
+                        app.open_compare_window_gallery(&id, Some(anchor), cx);
+                        acted = true;
+                    }
+                }
+                "pin" => {
+                    app.set_first_compare_pin(true, cx);
+                    acted = true;
+                }
+                "unpin" => {
+                    app.set_first_compare_pin(false, cx);
+                    acted = true;
+                }
+                "toggle_pin" => {
+                    app.toggle_first_compare_pin(cx);
+                    acted = true;
+                }
+                "close" => {
+                    app.close_all_compare_windows(cx);
+                    acted = true;
+                }
+                _ => {}
+            },
             // Quiet 仓库行微动效取证：把悬停/入场补间冻结在指定进度逐帧截图。
             // `quiet_hover=<仓库名>:0.5`；`quiet_enter=<仓库名>:0.5`（按最后一个 ':' 切分）。
             "quiet_hover" => {

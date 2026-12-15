@@ -1,0 +1,70 @@
+//! 独立单图对照窗：纯净画布 + 悬停轻量顶栏 + 窗口置顶。
+//!
+//! 入口：主图库卡片 / 外部仓库卡片 / 详情预览直接拖出主窗口自动打开，
+//! 以及图库右键菜单、外部仓库右键菜单、详情顶栏按钮兜底直达。
+
+use std::path::PathBuf;
+
+use crate::api::ItemId;
+
+pub(crate) mod drag_out;
+pub(crate) mod logic;
+mod open;
+#[cfg(not(target_family = "wasm"))]
+mod view;
+
+pub(crate) use logic::*;
+pub(crate) use open::window_center_global;
+#[cfg(not(target_family = "wasm"))]
+pub(crate) use view::{CompareWindowSpec, CompareWindowView};
+
+/// 对照窗对应的图片来源（用于图片路径异步就绪后回填与切库清理）。
+#[derive(Clone, Debug)]
+pub(crate) enum CompareSource {
+    Gallery { id: ItemId, ext: String },
+    Quiet { abs: PathBuf, needs_thumb: bool },
+}
+
+/// 一个已创建的对照窗登记项（只持有弱视图引用，用户关窗后自动失效）。
+#[cfg(not(target_family = "wasm"))]
+pub(crate) struct CompareWindowEntry {
+    pub key: String,
+    pub handle: gpui_kit::AnyWindowHandle,
+    pub view: gpui_kit::WeakEntity<CompareWindowView>,
+    pub source: CompareSource,
+}
+
+/// 主窗口持有的对照窗登记表。
+#[derive(Default)]
+pub(crate) struct CompareWindowRegistry {
+    pub(crate) tracker: CompareOpenTracker,
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) entries: Vec<CompareWindowEntry>,
+}
+
+impl CompareWindowRegistry {
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn prune(&mut self, cx: &gpui_kit::App) {
+        let alive: Vec<_> = cx
+            .windows()
+            .into_iter()
+            .map(|handle| handle.window_id())
+            .collect();
+        let mut removed = Vec::new();
+        self.entries.retain(|entry| {
+            let ok = entry.view.upgrade().is_some()
+                && alive.contains(&entry.handle.window_id());
+            if !ok {
+                removed.push(entry.key.clone());
+            }
+            ok
+        });
+        for key in removed {
+            self.tracker.release(&key);
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "../../../tests/unit/ui_compare_window_tests.rs"]
+mod tests;

@@ -89,10 +89,38 @@ impl AppView {
                                 .text_ellipsis()
                                 .text_size(px(metrics::TEXT_CAPTION))
                                 .text_color(p.text_tertiary)
-                                .child(name),
+                                .child(name.clone()),
                         ),
                     menu_metrics::SECTION_H,
                 );
+                let compare_key = "ctx:qg-compare";
+                let compare_item = menu_item(
+                    compare_key,
+                    IconName::AppWindow,
+                    crate::i18n::t("在独立对照窗中打开"),
+                    None,
+                    false,
+                    &p,
+                    self.hover_value(compare_key),
+                    cx,
+                )
+                .on_click(cx.listener({
+                    let abs = abs.clone();
+                    let name = name.clone();
+                    move |this, _: &ClickEvent, window, cx| {
+                        this.navigation.context_menu = None;
+                        let anchor = crate::ui::compare_window::window_center_global(window);
+                        this.open_compare_window_quiet(
+                            abs.clone(),
+                            Some(name.clone()),
+                            None,
+                            Some(anchor),
+                            cx,
+                        );
+                        cx.notify();
+                    }
+                }));
+                menu.push(compare_item, menu_metrics::ROW_H);
                 menu.block();
                 menu.push(menu_section(crate::i18n::t("导入到图库"), &p), menu_metrics::SECTION_H);
                 let key = "ctx:qg-inbox";

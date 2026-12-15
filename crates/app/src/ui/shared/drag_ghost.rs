@@ -10,6 +10,21 @@ pub(crate) struct DragItems {
     pub ids: Vec<ItemId>,
 }
 
+/// 外部仓库图库拖拽的单张图片描述（拖出窗外打开独立对照窗用）。
+#[derive(Clone, Debug)]
+pub(crate) struct QuietDragItem {
+    pub abs: PathBuf,
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// 外部仓库图库拖拽载荷：独立类型，绝不被侧栏文件夹/标签的 `DragItems` 投递目标误收。
+#[derive(Clone)]
+pub(crate) struct DragQuietImages {
+    pub items: Vec<QuietDragItem>,
+}
+
 /// 侧栏文件夹拖拽载荷：调整父子层级。
 #[derive(Clone)]
 pub(crate) struct DragFolder {

@@ -1,0 +1,744 @@
+//! 独立对照窗的打开、去重、内容回填与生命周期清理。
+
+use std::path::{Path, PathBuf};
+
+use crate::{AppView, PreviewSource};
+
+/// 主窗口中心对应的全局屏幕坐标（菜单/顶栏按钮等无拖拽落点时作为对照窗锚点）。
+pub(crate) fn window_center_global(window: &gpui_kit::Window) -> (f32, f32) {
+    #[cfg(not(target_family = "wasm"))]
+    {
+        let bounds = window.bounds();
+        (
+            bounds.origin.x.as_f32() + bounds.size.width.as_f32() * 0.5,
+            bounds.origin.y.as_f32() + bounds.size.height.as_f32() * 0.5,
+        )
+    }
+    #[cfg(target_family = "wasm")]
+    {
+        let _ = window;
+        (480.0, 320.0)
+    }
+}
+
+fn path_ext(path: &Path) -> String {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase()
+}
+
+#[cfg(not(target_family = "wasm"))]
+mod native {
+    use super::*;
+    use crate::api::ItemKind;
+    use crate::ui::compare_window::{
+        CompareOpenDecision, CompareScreen, CompareSource, CompareWindowEntry, CompareWindowSpec,
+        CompareWindowView, COMPARE_WINDOW_MIN_H, COMPARE_WINDOW_MIN_W, compare_gallery_key,
+        compare_quiet_key, compare_window_size, place_compare_window,
+    };
+    use crate::PreviewAssetState;
+    use gpui_kit::*;
+    use std::path::Path;
+
+    fn compare_asset_from_result(
+        result: &std::result::Result<PathBuf, String>,
+        ext: &str,
+        thumb: Option<PathBuf>,
+    ) -> PreviewAssetState {
+        match result {
+            Ok(path) => {
+                if crate::media_sniff::ext_is_always_animated(ext)
+                    || crate::media_sniff::is_animated_image_file(path, ext)
+                {
+                    // 动图一律用静态首帧缩略图，绝不直接解码全帧。
+                    return match thumb {
+                        Some(path) => PreviewAssetState::Ready {
+                            path,
+                            underlay: None,
+                        },
+                        None => PreviewAssetState::Loading,
+                    };
+                }
+                let underlay = crate::preview_underlay(path, thumb);
+                PreviewAssetState::Ready {
+                    path: path.clone(),
+                    underlay,
+                }
+            }
+            Err(err) => {
+                if crate::media_sniff::ext_needs_sniff(ext) {
+                    match thumb {
+                        Some(path) => PreviewAssetState::Ready {
+                            path,
+                            underlay: None,
+                        },
+                        None => PreviewAssetState::Missing(err.clone()),
+                    }
+                } else {
+                    PreviewAssetState::Missing(err.clone())
+                }
+            }
+        }
+    }
+
+    impl AppView {
+        // ---------- 图库条目 ----------
+
+        fn compare_gallery_asset(&mut self, id: &str, ext: &str) -> PreviewAssetState {
+            if crate::media_sniff::ext_is_always_animated(ext) {
+                return self.compare_gallery_static_thumb(id);
+            }
+            if let Some(path) = self.library.orig_cache.get(id).cloned() {
+                if crate::media_sniff::is_animated_image_file(&path, ext) {
+                    return self.compare_gallery_static_thumb(id);
+                }
+                let thumb = self.library.thumbs.peek(id, 512);
+                return PreviewAssetState::Ready {
+                    underlay: crate::preview_underlay(&path, thumb),
+                    path,
+                };
+            }
+            if let Some(err) = self.library.orig_failed.get(id).cloned() {
+                if !crate::media_sniff::ext_needs_sniff(ext) {
+                    return PreviewAssetState::Missing(err);
+                }
+            }
+            if self.fake_backend {
+                return match self.library.thumbs.peek(id, 512) {
+                    Some(path) => PreviewAssetState::Ready {
+                        path,
+                        underlay: None,
+                    },
+                    None => PreviewAssetState::Placeholder,
+                };
+            }
+            let thumb = self.thumb_for(id, 512);
+            let _ = self.original_for_preview(id);
+            match thumb {
+                Some(path) => PreviewAssetState::Ready {
+                    path,
+                    underlay: None,
+                },
+                None => PreviewAssetState::Loading,
+            }
+        }
+
+        fn compare_gallery_static_thumb(&mut self, id: &str) -> PreviewAssetState {
+            if let Some(path) = self
+                .library
+                .thumbs
+                .get(id, 1024)
+                .or_else(|| self.library.thumbs.get(id, 512))
+            {
+                return PreviewAssetState::Ready {
+                    path,
+                    underlay: None,
+                };
+            }
+            if !self.library.thumbs.failed(id, 1024) {
+                let _ = self.thumb_for(id, 1024);
+            }
+            match self
+                .library
+                .thumbs
+                .get(id, 1024)
+                .or_else(|| self.library.thumbs.get(id, 512))
+            {
+                Some(path) => PreviewAssetState::Ready {
+                    path,
+                    underlay: None,
+                },
+                None => PreviewAssetState::Loading,
+            }
+        }
+
+        pub(crate) fn open_compare_window_gallery(
+            &mut self,
+            id: &str,
+            anchor: Option<(f32, f32)>,
+            cx: &mut Context<Self>,
+        ) {
+            let Some(item) = self
+                .collection
+                .items
+                .iter()
+                .find(|item| item.id == id)
+                .cloned()
+            else {
+                return;
+            };
+            if item.kind != ItemKind::Image {
+                return;
+            }
+            let key = compare_gallery_key(id);
+            if self.focus_existing_compare(&key, cx) {
+                return;
+            }
+            let asset = self.compare_gallery_asset(id, &item.ext);
+            let dims = (item.width > 0 && item.height > 0).then_some((item.width, item.height));
+            let source = CompareSource::Gallery {
+                id: id.to_string(),
+                ext: item.ext.clone(),
+            };
+            self.spawn_compare_window(key, item.title, dims, source, asset, anchor, cx);
+        }
+
+        // ---------- 外部仓库 / 本机文件 ----------
+
+        fn compare_quiet_asset(
+            &mut self,
+            abs: &Path,
+            image: Option<&fullfold_core::quiet_gallery::QuietImage>,
+        ) -> (PreviewAssetState, bool) {
+            if !abs.is_file() {
+                return (
+                    PreviewAssetState::Missing(crate::i18n::tf(
+                        "图片文件不存在：{}",
+                        &[("0", format!("{}", abs.display()))],
+                    )),
+                    false,
+                );
+            }
+            let ext = image
+                .map(|img| img.ext())
+                .unwrap_or_else(|| path_ext(abs));
+            if ext == "svg" {
+                return (
+                    PreviewAssetState::Ready {
+                        path: abs.to_path_buf(),
+                        underlay: None,
+                    },
+                    false,
+                );
+            }
+            let needs_thumb = crate::quiet_needs_static_thumb(&ext);
+            if !needs_thumb {
+                let underlay = self
+                    .quiet
+                    .thumbs
+                    .get(&(abs.to_path_buf(), 512))
+                    .and_then(|thumb| crate::preview_underlay(abs, Some(thumb)));
+                return (
+                    PreviewAssetState::Ready {
+                        path: abs.to_path_buf(),
+                        underlay,
+                    },
+                    false,
+                );
+            }
+            if let Some(path) = self.quiet.thumbs.get(&(abs.to_path_buf(), 1024)) {
+                return (
+                    PreviewAssetState::Ready {
+                        path,
+                        underlay: None,
+                    },
+                    true,
+                );
+            }
+            if !self.quiet.thumbs.failed(&(abs.to_path_buf(), 1024)) {
+                self.quiet
+                    .thumbs
+                    .request_pinned(&(abs.to_path_buf(), 1024), &self.bg);
+            }
+            match self.quiet.thumbs.get(&(abs.to_path_buf(), 512)) {
+                Some(path) => (
+                    PreviewAssetState::Ready {
+                        path,
+                        underlay: None,
+                    },
+                    true,
+                ),
+                None => (PreviewAssetState::Loading, true),
+            }
+        }
+
+        pub(crate) fn open_compare_window_quiet(
+            &mut self,
+            abs: PathBuf,
+            name: Option<String>,
+            index_hint: Option<usize>,
+            anchor: Option<(f32, f32)>,
+            cx: &mut Context<Self>,
+        ) {
+            let key = compare_quiet_key(&abs);
+            if self.focus_existing_compare(&key, cx) {
+                return;
+            }
+            let root = self.quiet.root.clone();
+            let index = index_hint
+                .filter(|ix| {
+                    root.as_ref().is_some_and(|root| {
+                        self.quiet
+                            .flat
+                            .get(*ix)
+                            .is_some_and(|img| img.abs_path(root) == abs)
+                    })
+                })
+                .or_else(|| {
+                    let root = root.as_ref()?;
+                    self.quiet
+                        .flat
+                        .iter()
+                        .position(|img| img.abs_path(root) == abs)
+                });
+            let image = index.and_then(|ix| self.quiet.flat.get(ix).cloned());
+            let title = name
+                .or_else(|| image.as_ref().map(|img| img.name.clone()))
+                .unwrap_or_else(|| {
+                    abs.file_name()
+                        .map(|value| value.to_string_lossy().into_owned())
+                        .unwrap_or_default()
+                });
+            let dims = match image.as_ref() {
+                Some(img) if img.width > 0 && img.height > 0 => Some((img.width, img.height)),
+                _ => crate::preview_pixel_size(&abs).map(|(w, h)| (w as u32, h as u32)),
+            };
+            let (asset, needs_thumb) = self.compare_quiet_asset(&abs, image.as_ref());
+            let source = CompareSource::Quiet {
+                abs,
+                needs_thumb,
+            };
+            self.spawn_compare_window(key, title, dims, source, asset, anchor, cx);
+        }
+
+        /// 详情预览（按钮 / 拖出窗外）的当前来源。
+        pub(crate) fn open_compare_window_for_preview_source(
+            &mut self,
+            source: PreviewSource,
+            index: usize,
+            anchor: Option<(f32, f32)>,
+            cx: &mut Context<Self>,
+        ) {
+            match source {
+                PreviewSource::Gallery => {
+                    let Some(item) = self.collection.items.get(index).cloned() else {
+                        return;
+                    };
+                    if item.kind != ItemKind::Image {
+                        return;
+                    }
+                    self.open_compare_window_gallery(&item.id, anchor, cx);
+                }
+                PreviewSource::Quiet => {
+                    let Some(root) = self.quiet.root.clone() else {
+                        return;
+                    };
+                    let Some(image) = self.quiet.flat.get(index).cloned() else {
+                        return;
+                    };
+                    let abs = image.abs_path(&root);
+                    let name = image.name.clone();
+                    self.open_compare_window_quiet(abs, Some(name), Some(index), anchor, cx);
+                }
+            }
+        }
+
+        // ---------- 窗口创建与登记 ----------
+
+        fn display_screens(cx: &App) -> Vec<(CompareScreen, DisplayId)> {
+            cx.displays()
+                .iter()
+                .map(|display| {
+                    let bounds = display.visible_bounds();
+                    let id = display.id();
+                    (
+                        CompareScreen {
+                            id: u64::from(id),
+                            x: bounds.origin.x.as_f32(),
+                            y: bounds.origin.y.as_f32(),
+                            w: bounds.size.width.as_f32(),
+                            h: bounds.size.height.as_f32(),
+                        },
+                        id,
+                    )
+                })
+                .collect()
+        }
+
+        fn spawn_compare_window(
+            &mut self,
+            key: String,
+            title: String,
+            dims: Option<(u32, u32)>,
+            source: CompareSource,
+            asset: PreviewAssetState,
+            anchor: Option<(f32, f32)>,
+            cx: &mut Context<Self>,
+        ) {
+            self.compare_windows.prune(cx);
+            match self.compare_windows.tracker.begin(&key) {
+                CompareOpenDecision::FocusExisting => {
+                    self.focus_existing_compare(&key, cx);
+                    return;
+                }
+                CompareOpenDecision::AlreadyOpening => return,
+                CompareOpenDecision::OpenNew => {}
+            }
+            if cx.displays().is_empty() {
+                self.compare_windows.tracker.release(&key);
+                return;
+            }
+            let generation = self.compare_windows.tracker.generation();
+            let win_size = compare_window_size(dims);
+            let display_list = Self::display_screens(cx);
+            let screens: Vec<CompareScreen> = display_list.iter().map(|(s, _)| *s).collect();
+            let anchor = anchor.unwrap_or_else(|| {
+                screens
+                    .first()
+                    .map(|s| (s.x + s.w * 0.5, s.y + s.h * 0.5))
+                    .unwrap_or((320.0, 260.0))
+            });
+            let (x, y, screen_id) = place_compare_window(anchor, win_size, &screens);
+            let display_id = screen_id.and_then(|id| {
+                display_list
+                    .iter()
+                    .find(|(screen, _)| screen.id == id)
+                    .map(|(_, display)| *display)
+            });
+            let window_title = format!("{} · {}", title, crate::i18n::t("独立对照窗"));
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds {
+                    origin: point(px(x), px(y)),
+                    size: size(px(win_size.0), px(win_size.1)),
+                })),
+                display_id,
+                window_min_size: Some(size(px(COMPARE_WINDOW_MIN_W), px(COMPARE_WINDOW_MIN_H))),
+                titlebar: Some(TitlebarOptions {
+                    title: Some(window_title.into()),
+                    appears_transparent: true,
+                    traffic_light_position: Some(point(px(14.), px(13.))),
+                }),
+                window_background: WindowBackgroundAppearance::Opaque,
+                is_resizable: true,
+                is_movable: true,
+                is_minimizable: true,
+                focus: true,
+                show: true,
+                ..Default::default()
+            };
+            let spec = CompareWindowSpec {
+                title,
+                dims,
+                asset,
+            };
+            let opened = gpui_kit::open_window(options, cx, move |window, cx| {
+                cx.new(|cx| CompareWindowView::new(window, cx, spec))
+            });
+            cx.spawn(async move |this, cx| match opened.await {
+                Ok((handle, view)) => {
+                    let weak_view = view.downgrade();
+                    let _ = this.update(cx, |app, cx| {
+                        app.finish_compare_open(handle, weak_view, key, source, generation, cx);
+                    });
+                }
+                Err(err) => {
+                    crate::logging::line("ERROR", &format!("打开独立对照窗失败：{err}"));
+                    let _ = this.update(cx, |app, _| {
+                        app.compare_windows.tracker.release(&key);
+                    });
+                }
+            })
+            .detach();
+        }
+
+        fn finish_compare_open(
+            &mut self,
+            handle: AnyWindowHandle,
+            view: WeakEntity<CompareWindowView>,
+            key: String,
+            source: CompareSource,
+            generation: u64,
+            cx: &mut Context<Self>,
+        ) {
+            if self.compare_windows.tracker.finish(&key, generation) {
+                let source_for_refresh = source.clone();
+                self.compare_windows.entries.push(CompareWindowEntry {
+                    key,
+                    handle,
+                    view: view.clone(),
+                    source,
+                });
+                // 窗口异步创建期间原图/缩略图可能已经到达：登记后立刻按最新缓存回填。
+                let asset = match &source_for_refresh {
+                    CompareSource::Gallery { id, ext } => {
+                        Some(self.compare_gallery_asset(id, ext))
+                    }
+                    CompareSource::Quiet { abs, needs_thumb } if *needs_thumb => {
+                        Some(self.compare_quiet_thumb_asset(abs))
+                    }
+                    CompareSource::Quiet { .. } => None,
+                };
+                if let (Some(asset), Some(view)) = (asset, view.upgrade()) {
+                    view.update(cx, |view, cx| {
+                        view.set_asset(asset);
+                        cx.notify();
+                    });
+                }
+                let _ = handle.update(cx, |_, window, _| window.activate_window());
+                cx.notify();
+            } else {
+                // 切库/关主窗发生在异步打开途中：立刻关掉这张迟到的旧库对照窗。
+                let _ = handle.update(cx, |_, window, _| window.remove_window());
+            }
+        }
+
+        fn compare_quiet_thumb_asset(&mut self, abs: &Path) -> PreviewAssetState {
+            match self
+                .quiet
+                .thumbs
+                .get(&(abs.to_path_buf(), 1024))
+                .or_else(|| self.quiet.thumbs.get(&(abs.to_path_buf(), 512)))
+            {
+                Some(path) => PreviewAssetState::Ready {
+                    path,
+                    underlay: None,
+                },
+                None => PreviewAssetState::Loading,
+            }
+        }
+
+        fn focus_existing_compare(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+            self.compare_windows.prune(cx);
+            match self.compare_windows.tracker.decision(key) {
+                CompareOpenDecision::OpenNew => false,
+                CompareOpenDecision::AlreadyOpening => true,
+                CompareOpenDecision::FocusExisting => {
+                    if let Some(entry) = self
+                        .compare_windows
+                        .entries
+                        .iter()
+                        .find(|entry| entry.key == key)
+                    {
+                        let _ = entry
+                            .handle
+                            .update(cx, |_, window, _| window.activate_window());
+                    } else {
+                        self.compare_windows.tracker.release(key);
+                        return false;
+                    }
+                    true
+                }
+            }
+        }
+
+        // ---------- 内容异步回填 ----------
+
+        pub(crate) fn sync_compare_gallery_original(
+            &mut self,
+            id: &str,
+            result: &std::result::Result<PathBuf, String>,
+            cx: &mut Context<Self>,
+        ) {
+            let targets: Vec<(WeakEntity<CompareWindowView>, String)> = self
+                .compare_windows
+                .entries
+                .iter()
+                .filter_map(|entry| match &entry.source {
+                    CompareSource::Gallery { id: entry_id, ext } if entry_id == id => {
+                        Some((entry.view.clone(), ext.clone()))
+                    }
+                    _ => None,
+                })
+                .collect();
+            if targets.is_empty() {
+                return;
+            }
+            let thumb = self.library.thumbs.peek(id, 1024).or_else(|| self.library.thumbs.peek(id, 512));
+            for (weak, ext) in targets {
+                let asset = compare_asset_from_result(result, &ext, thumb.clone());
+                let asset = match (&asset, result) {
+                    (PreviewAssetState::Loading, Err(_)) if crate::media_sniff::ext_needs_sniff(&ext) => {
+                        self.compare_gallery_asset(id, &ext)
+                    }
+                    _ => asset,
+                };
+                if let Some(view) = weak.upgrade() {
+                    view.update(cx, |view, cx| {
+                        view.set_asset(asset);
+                        cx.notify();
+                    });
+                }
+            }
+        }
+
+        pub(crate) fn sync_compare_gallery_thumb(&mut self, id: &str, cx: &mut Context<Self>) {
+            let exts: Vec<String> = self
+                .compare_windows
+                .entries
+                .iter()
+                .filter_map(|entry| match &entry.source {
+                    CompareSource::Gallery { id: entry_id, ext } if entry_id == id => {
+                        Some(ext.clone())
+                    }
+                    _ => None,
+                })
+                .collect();
+            for ext in exts {
+                let asset = self.compare_gallery_asset(id, &ext);
+                let target: Vec<WeakEntity<CompareWindowView>> = self
+                    .compare_windows
+                    .entries
+                    .iter()
+                    .filter(|entry| {
+                        matches!(&entry.source, CompareSource::Gallery { id: entry_id, ext: entry_ext }
+                            if entry_id == id && entry_ext == &ext)
+                    })
+                    .map(|entry| entry.view.clone())
+                    .collect();
+                for weak in target {
+                    if let Some(view) = weak.upgrade() {
+                        let next = asset.clone();
+                        view.update(cx, |view, cx| {
+                            view.set_asset(next);
+                            cx.notify();
+                        });
+                    }
+                }
+            }
+        }
+
+        pub(crate) fn sync_compare_quiet_thumb(
+            &mut self,
+            source: &Path,
+            cx: &mut Context<Self>,
+        ) {
+            let targets: Vec<WeakEntity<CompareWindowView>> = self
+                .compare_windows
+                .entries
+                .iter()
+                .filter_map(|entry| match &entry.source {
+                    CompareSource::Quiet { abs, needs_thumb } if *needs_thumb && abs == source => {
+                        Some(entry.view.clone())
+                    }
+                    _ => None,
+                })
+                .collect();
+            if targets.is_empty() {
+                return;
+            }
+            let asset = match self
+                .quiet
+                .thumbs
+                .get(&(source.to_path_buf(), 1024))
+                .or_else(|| self.quiet.thumbs.get(&(source.to_path_buf(), 512)))
+            {
+                Some(path) => PreviewAssetState::Ready {
+                    path,
+                    underlay: None,
+                },
+                None => PreviewAssetState::Loading,
+            };
+            for weak in targets {
+                if let Some(view) = weak.upgrade() {
+                    let asset = asset.clone();
+                    view.update(cx, |view, cx| {
+                        view.set_asset(asset);
+                        cx.notify();
+                    });
+                }
+            }
+        }
+
+        // ---------- 生命周期与调试入口 ----------
+
+        pub(crate) fn close_all_compare_windows(&mut self, cx: &mut Context<Self>) {
+            self.compare_windows.tracker.clear_for_library_switch();
+            let entries: Vec<CompareWindowEntry> = self.compare_windows.entries.drain(..).collect();
+            for entry in entries {
+                let _ = entry
+                    .handle
+                    .update(cx, |_, window, _| window.remove_window());
+            }
+        }
+
+        pub(crate) fn compare_window_keys(&self) -> Vec<String> {
+            self.compare_windows.tracker.keys().to_vec()
+        }
+
+        pub(crate) fn set_first_compare_pin(&mut self, pinned: bool, cx: &mut Context<Self>) {
+            self.compare_windows.prune(cx);
+            let Some(entry) = self.compare_windows.entries.first() else {
+                return;
+            };
+            let handle = entry.handle;
+            let weak = entry.view.clone();
+            let _ = handle.update(cx, |_, window, cx| {
+                if let Some(view) = weak.upgrade() {
+                    view.update(cx, |view, cx| view.apply_pin(pinned, window, cx));
+                }
+            });
+        }
+
+        pub(crate) fn toggle_first_compare_pin(&mut self, cx: &mut Context<Self>) {
+            self.compare_windows.prune(cx);
+            let Some(entry) = self.compare_windows.entries.first() else {
+                return;
+            };
+            let handle = entry.handle;
+            let weak = entry.view.clone();
+            let _ = handle.update(cx, |_, window, cx| {
+                if let Some(view) = weak.upgrade() {
+                    view.update(cx, |view, cx| view.toggle_pin(window, cx));
+                }
+            });
+        }
+    }
+}
+
+#[cfg(target_family = "wasm")]
+impl AppView {
+    pub(crate) fn open_compare_window_gallery(
+        &mut self,
+        _id: &str,
+        _anchor: Option<(f32, f32)>,
+        _cx: &mut gpui_kit::Context<Self>,
+    ) {
+    }
+
+    pub(crate) fn open_compare_window_quiet(
+        &mut self,
+        _abs: PathBuf,
+        _name: Option<String>,
+        _index_hint: Option<usize>,
+        _anchor: Option<(f32, f32)>,
+        _cx: &mut gpui_kit::Context<Self>,
+    ) {
+    }
+
+    pub(crate) fn open_compare_window_for_preview_source(
+        &mut self,
+        _source: PreviewSource,
+        _index: usize,
+        _anchor: Option<(f32, f32)>,
+        _cx: &mut gpui_kit::Context<Self>,
+    ) {
+    }
+
+    pub(crate) fn close_all_compare_windows(&mut self, _cx: &mut gpui_kit::Context<Self>) {}
+
+    pub(crate) fn sync_compare_gallery_original(
+        &mut self,
+        _id: &str,
+        _result: &std::result::Result<PathBuf, String>,
+        _cx: &mut gpui_kit::Context<Self>,
+    ) {
+    }
+
+    pub(crate) fn sync_compare_gallery_thumb(&mut self, _id: &str, _cx: &mut gpui_kit::Context<Self>) {}
+
+    pub(crate) fn sync_compare_quiet_thumb(
+        &mut self,
+        _source: &Path,
+        _cx: &mut gpui_kit::Context<Self>,
+    ) {
+    }
+
+    pub(crate) fn compare_window_keys(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    pub(crate) fn set_first_compare_pin(&mut self, _pinned: bool, _cx: &mut gpui_kit::Context<Self>) {}
+
+    pub(crate) fn toggle_first_compare_pin(&mut self, _cx: &mut gpui_kit::Context<Self>) {}
+}

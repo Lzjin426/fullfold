@@ -41,6 +41,8 @@ impl AppView {
 
         if !cx.has_active_drag() {
             self.interaction.drag_count = 0;
+            // 鼠标抬起事件丢失（如切窗/系统吞事件）时兜底清掉越界拖出状态。
+            self.interaction.drag_out = None;
         }
 
         active |= self.chrome.sidebar_spring.step(dt);
