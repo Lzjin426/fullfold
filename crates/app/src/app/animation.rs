@@ -180,6 +180,11 @@ impl AppView {
         if !self.presentation.reader_seg_slide.done(now) {
             active = true;
         }
+        if !self.presentation.export_target_slide.done(now)
+            || !self.presentation.filter_sort_slide.done(now)
+        {
+            active = true;
+        }
         if !self.presentation.settings_theme_slide.done(now)
             || !self.presentation.settings_space_slide.done(now)
             || !self.presentation.settings_lh_slide.done(now)

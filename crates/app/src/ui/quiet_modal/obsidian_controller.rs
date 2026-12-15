@@ -28,6 +28,7 @@ impl AppView {
         q.obsidian.new_folder_input = None;
         q.obsidian.creating_folder = false;
         q.obsidian.folders.clear();
+        q.obsidian.folder_toggled.clear();
         q.obsidian.loading_folders = true;
         self.settings.obsidian_vault = Some(root.clone());
         self.settings.obsidian_folder = None;
@@ -93,6 +94,7 @@ impl AppView {
                     q.obsidian.error = None;
                     q.obsidian.loading_folders = true;
                     q.obsidian.folders.clear();
+                    q.obsidian.folder_toggled.clear();
                     this.settings.obsidian_vault = Some(root.clone());
                     this.settings.obsidian_folder = None;
                     this.save_preferences();
@@ -130,6 +132,7 @@ impl AppView {
             None => {
                 q.obsidian.selected_vault_root.clear();
                 q.obsidian.folders.clear();
+                q.obsidian.folder_toggled.clear();
                 q.obsidian.selected_folder.clear();
                 return;
             }
@@ -275,6 +278,7 @@ impl AppView {
                 q.obsidian.error = None;
                 q.obsidian.selected_folder = created;
                 q.obsidian.search_text.clear();
+                q.obsidian.folder_toggled.clear();
                 let input = q.obsidian.search_input.clone();
                 input.update(cx, |st, cx| st.set_value("", window, cx));
                 q.obsidian.loading_folders = true;
@@ -431,6 +435,10 @@ impl AppView {
                 }
             }
         }
+        let phase = if target == ExportTarget::Obsidian { 1.0 } else { 0.0 };
+        self.presentation
+            .export_target_slide
+            .set(phase, cx.reduce_motion(), web_time::Instant::now());
         self.settings.export_target = Some(target.as_str().to_string());
         self.save_preferences();
         if send_quiet {

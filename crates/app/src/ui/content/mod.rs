@@ -175,7 +175,7 @@ fn site_row_icon_el(icon: SiteRowIcon, p: &crate::palette::Palette) -> AnyElemen
 mod banners;
 mod filter_color;
 mod filter_picker;
-mod filter_popup;
+pub(crate) mod filter_popup;
 mod popup;
 mod rows;
 mod tiles;

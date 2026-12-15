@@ -99,3 +99,185 @@ fn export_target_round_trips_known_names() {
     assert_eq!(ExportTarget::from_str("other"), None);
     assert_eq!(ExportTarget::Obsidian.as_str(), "obsidian");
 }
+
+#[::core::prelude::v1::test]
+fn obsidian_vault_dropdown_shows_clean_names_and_parent_only_for_duplicates() {
+    use crate::ui::quiet_modal::obsidian::obsidian_vault_parent_suffix;
+    use fullfold_core::external_source::ObsidianVault;
+    use std::path::PathBuf;
+
+    fn vault(name: &str, root: &str) -> ObsidianVault {
+        let root = PathBuf::from(root);
+        ObsidianVault {
+            name: name.to_string(),
+            scan_root: root.clone(),
+            root,
+            attachment_folder: None,
+            attachment_raw: None,
+            attachment_missing: false,
+        }
+    }
+
+    // 不重名：绝不追加任何路径/父目录，列表只显示仓库名。
+    let unique = [
+        vault("AI space", "/Users/alice/Documents/AI space"),
+        vault("alice_base", "/Users/alice/Work/alice_base"),
+    ];
+    assert_eq!(obsidian_vault_parent_suffix(&unique, &unique[0]), None);
+    assert_eq!(obsidian_vault_parent_suffix(&unique, &unique[1]), None);
+
+    // 两个及以上完全重名：仅重名项追加最后一级父目录名（不复现完整路径）。
+    let dup = [
+        vault("AI space", "/Users/alice/Company/AI space"),
+        vault("AI space", "/Users/alice/Personal/AI space"),
+        vault("alice_base", "/Users/alice/Work/alice_base"),
+    ];
+    assert_eq!(
+        obsidian_vault_parent_suffix(&dup, &dup[0]).as_deref(),
+        Some("Company")
+    );
+    assert_eq!(
+        obsidian_vault_parent_suffix(&dup, &dup[1]).as_deref(),
+        Some("Personal")
+    );
+    assert_eq!(obsidian_vault_parent_suffix(&dup, &dup[2]), None);
+    // 尾段不能包含路径分隔符或整个路径。
+    let suffix = obsidian_vault_parent_suffix(&dup, &dup[0]).unwrap();
+    assert!(!suffix.contains('/') && !suffix.contains('\\'));
+}
+
+#[::core::prelude::v1::test]
+fn filter_sort_segment_phase_maps_axes_across_both_spaces() {
+    use crate::api::Sort;
+    use crate::ui::content::filter_popup::sort_axis_phase;
+    // 图库三段：时间 / 标题 / 大小。
+    assert_eq!(sort_axis_phase(Sort::AddedDesc, true), 0.0);
+    assert_eq!(sort_axis_phase(Sort::TitleAsc, true), 0.5);
+    assert_eq!(sort_axis_phase(Sort::SizeDesc, true), 1.0);
+    // 剪藏两段：大小在展示层回落时间维度。
+    assert_eq!(sort_axis_phase(Sort::SizeAsc, false), 0.0);
+    assert_eq!(sort_axis_phase(Sort::TitleDesc, false), 1.0);
+}
+
+#[::core::prelude::v1::test]
+fn folder_tree_indents_hierarchically_and_never_flattens_slash_paths() {
+    use crate::quiet_cli::QuietFolder;
+    use crate::ui::quiet_modal::folder_tree::{
+        FOLDER_TREE_INDENT, build_folder_tree_rows, folder_row_indent, obsidian_folder_tree_items,
+        quiet_folder_tree_items, toggle_folder_node,
+    };
+    use std::collections::HashSet;
+
+    // Obsidian 相对路径：按父子层级排序，每行 name 只含当前目录名；含反斜杠归一化。
+    let obsidian = vec![
+        "01-code & project/300KW 齿轮箱/gear-opti".to_string(),
+        "01-code & project/300KW 齿轮箱".to_string(),
+        "01-code & project".to_string(),
+        "Zeta\\nested".to_string(),
+    ];
+    let items = obsidian_folder_tree_items(&obsidian);
+    let mut toggled = HashSet::new();
+    let rows = build_folder_tree_rows(&items, "", &toggled);
+    // 顶层默认展开（01-code & project、Zeta 可见；Zeta 的一级子目录默认展开显示）。
+    let names: Vec<(&str, usize)> = rows.iter().map(|r| (r.name.as_str(), r.depth)).collect();
+    assert_eq!(
+        names,
+        vec![
+            ("01-code & project", 0),
+            ("300KW 齿轮箱", 1),
+            ("Zeta", 0),
+            ("nested", 1),
+        ],
+        "默认展开顶层；深层目录暂折叠，且只显示当前目录名"
+    );
+    assert!(rows[0].has_children && rows[0].expanded);
+    assert_eq!(rows[0].parent_path, "");
+    assert_eq!(rows[0].key, "01-code & project");
+    // 任何展示名都不包含斜杠平摊路径。
+    assert!(rows.iter().all(|r| !r.name.contains('/') && !r.name.contains('\\')));
+    // 点击展开深层父目录后，叶目录按 16px/层缩进出现。
+    toggle_folder_node(&mut toggled, "01-code & project");
+    let rows = build_folder_tree_rows(&items, "", &toggled);
+    assert!(rows.iter().all(|r| r.name != "01-code & project" || !r.expanded));
+    assert!(!rows.iter().any(|r| r.name == "300KW 齿轮箱"));
+    toggle_folder_node(&mut toggled, "01-code & project");
+    toggle_folder_node(&mut toggled, "01-code & project/300KW 齿轮箱");
+    let rows = build_folder_tree_rows(&items, "", &toggled);
+    let leaf = rows
+        .iter()
+        .find(|r| r.name == "gear-opti")
+        .expect("展开后应显示深层叶目录");
+    assert_eq!(leaf.depth, 2);
+    assert_eq!(leaf.parent_path, "01-code & project/300KW 齿轮箱");
+    assert_eq!(folder_row_indent(2), 9.0 + 2.0 * FOLDER_TREE_INDENT);
+
+    // Quiet 路径带 `<lib>/` 前缀：同样树形缩进，key 保留完整选择路径。
+    let quiet = vec![
+        QuietFolder {
+            path: "doc/01-code & project/300KW 齿轮箱".into(),
+            title: "300KW 齿轮箱".into(),
+            depth: 1,
+        },
+        QuietFolder {
+            path: "doc/01-code & project".into(),
+            title: "01-code & project".into(),
+            depth: 0,
+        },
+    ];
+    let qitems = quiet_folder_tree_items(&quiet, "doc");
+    let qrows = build_folder_tree_rows(&qitems, "", &HashSet::new());
+    assert_eq!(
+        qrows
+            .iter()
+            .map(|r| (r.name.as_str(), r.depth, r.key.as_str()))
+            .collect::<Vec<_>>(),
+        vec![
+            ("01-code & project", 0, "doc/01-code & project"),
+            ("300KW 齿轮箱", 1, "doc/01-code & project/300KW 齿轮箱"),
+        ]
+    );
+}
+
+#[::core::prelude::v1::test]
+fn folder_tree_search_expands_ancestor_chain_and_highlights_match() {
+    use crate::ui::quiet_modal::folder_tree::{
+        build_folder_tree_rows, obsidian_folder_tree_items,
+    };
+    use std::collections::HashSet;
+
+    let items = obsidian_folder_tree_items(&[
+        "01-code & project/300KW 齿轮箱/gear-opti".into(),
+        "01-code & project/300KW 齿轮箱/other".into(),
+        "Notes/daily".into(),
+    ]);
+    // 搜索深层叶目录：祖先链全部展开显示，非命中分支不出现。
+    let rows = build_folder_tree_rows(&items, "GEAR", &HashSet::new());
+    let summary: Vec<(&str, usize, bool)> = rows
+        .iter()
+        .map(|r| (r.name.as_str(), r.depth, r.matched))
+        .collect();
+    assert_eq!(
+        summary,
+        vec![
+            ("01-code & project", 0, false),
+            ("300KW 齿轮箱", 1, false),
+            ("gear-opti", 2, true),
+        ],
+        "命中子目录时展开祖先链，并区分上下文行"
+    );
+    assert!(rows.iter().all(|r| r.expanded || !r.has_children));
+    assert!(rows.iter().all(|r| !r.name.contains('/')));
+    // 无命中返回空，供 UI 展示空态。
+    assert!(build_folder_tree_rows(&items, "zzz-not-found", &HashSet::new()).is_empty());
+}
+
+#[::core::prelude::v1::test]
+fn export_modal_top_anchor_is_stable_across_targets_and_folder_search() {
+    use crate::ui::quiet_modal::{EXPORT_MODAL_TOP_ANCHOR, export_modal_top_px};
+    // 顶部锚点只依赖视口高度，与当前目标（Quiet/Obsidian）、目录搜索状态无关。
+    assert_eq!(export_modal_top_px(860.0), EXPORT_MODAL_TOP_ANCHOR);
+    assert_eq!(export_modal_top_px(1200.0), export_modal_top_px(860.0));
+    // 极矮窗口下仍保证弹窗至少留出上下呼吸空间。
+    let tiny = export_modal_top_px(360.0);
+    assert!((16.0..=EXPORT_MODAL_TOP_ANCHOR).contains(&tiny));
+}

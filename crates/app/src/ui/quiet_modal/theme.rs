@@ -24,8 +24,6 @@ pub(super) struct ExportStyle {
     pub modal_bg: Hsla,
     pub surface: Hsla,
     pub surface_hover: Hsla,
-    pub seg_bg: Hsla,
-    pub seg_active: Hsla,
     pub divider: Hsla,
     pub border_soft: Hsla,
     pub border_focus: Hsla,
@@ -46,7 +44,6 @@ pub(super) struct ExportStyle {
     pub scrim: Hsla,
     pub dialog_shadow: Vec<BoxShadow>,
     pub popover_shadow: Vec<BoxShadow>,
-    pub active_tab_shadow: Vec<BoxShadow>,
     pub knob_shadow: Vec<BoxShadow>,
 }
 
@@ -57,8 +54,6 @@ impl ExportStyle {
                 modal_bg: hex(0x1C1D21),
                 surface: hex(0x24262C),
                 surface_hover: hex(0x2B2D35),
-                seg_bg: hex(0x151619),
-                seg_active: hex(0x282A31),
                 divider: with_alpha(0xFFFFFF, 0.08),
                 border_soft: with_alpha(0xFFFFFF, 0.10),
                 border_focus: with_alpha(0xFFFFFF, 0.30),
@@ -85,10 +80,6 @@ impl ExportStyle {
                     shadow(hsla(0., 0., 0., 0.54), 0., 16., 38., 0.),
                     shadow(with_alpha(0xFFFFFF, 0.10), 0., 0., 0., 1.),
                 ],
-                active_tab_shadow: vec![
-                    shadow(hsla(0., 0., 0., 0.45), 0., 1., 3., 0.),
-                    shadow(with_alpha(0xFFFFFF, 0.08), 0., 0., 0., 0.5),
-                ],
                 knob_shadow: vec![shadow(hsla(0., 0., 0., 0.22), 0., 1., 2.5, 0.)],
             }
         } else {
@@ -96,8 +87,6 @@ impl ExportStyle {
                 modal_bg: hex(0xFFFFFF),
                 surface: hex(0xF4F5F7),
                 surface_hover: hex(0xECEEF2),
-                seg_bg: hex(0xF1F2F5),
-                seg_active: hex(0xFFFFFF),
                 divider: with_alpha(0x0F172A, 0.075),
                 border_soft: with_alpha(0x0F172A, 0.09),
                 border_focus: with_alpha(0x0F172A, 0.28),
@@ -125,10 +114,6 @@ impl ExportStyle {
                     shadow(with_alpha(0x0F172A, 0.14), 0., 12., 32., 0.),
                     shadow(with_alpha(0x0F172A, 0.06), 0., 2., 6., 0.),
                     shadow(with_alpha(0x0F172A, 0.075), 0., 0., 0., 1.),
-                ],
-                active_tab_shadow: vec![
-                    shadow(with_alpha(0x0F172A, 0.09), 0., 1., 2.5, 0.),
-                    shadow(with_alpha(0x0F172A, 0.05), 0., 0., 0., 0.5),
                 ],
                 knob_shadow: vec![shadow(hsla(0., 0., 0., 0.22), 0., 1., 2.5, 0.)],
             }

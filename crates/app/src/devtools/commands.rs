@@ -200,6 +200,20 @@ pub(super) fn apply_command(
                 }
                 acted = true;
             }
+            // 视觉巡检：侧栏收起/展开（与工具栏展开胶囊、Cmd+\ 同一路径）。
+            "sidebar" => {
+                let next = match value.to_ascii_lowercase().as_str() {
+                    "collapse" | "collapsed" | "close" | "0" | "false" => true,
+                    "expand" | "expanded" | "open" | "1" | "true" => false,
+                    "toggle" => !app.chrome.sidebar_collapsed,
+                    _ => continue,
+                };
+                if app.chrome.sidebar_collapsed != next {
+                    app.set_sidebar_collapsed(next);
+                }
+                cx.notify();
+                acted = true;
+            }
             // 视觉巡检：窄窗场景直接改窗口尺寸（`window=1080x800`，逻辑像素）。
             "window" => {
                 let Some((w, h)) = value.split_once('x') else {

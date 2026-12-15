@@ -1,6 +1,9 @@
 //! Quiet export target form rows, vault/folder popovers and folder-tree picker.
 
 use super::fields::*;
+use super::folder_tree::{
+    build_folder_tree_rows, folder_row_indent, quiet_folder_tree_items, toggle_folder_node,
+};
 use super::theme::ExportStyle;
 use super::*;
 
@@ -24,6 +27,7 @@ impl AppView {
         let new_folder_inp = q.new_folder_input.as_ref().map(|(i, _)| i.clone());
         let lib_menu_open = q.lib_menu_open;
         let folder_picker_open = q.folder_picker_open;
+        let folder_toggled = q.folder_toggled.clone();
 
         // ---- CLI 缺失：指引 + 一键重测 / 去设置 ----
         if !has_cli && !loading_libs {
@@ -96,6 +100,7 @@ impl AppView {
                                                     q.error = None;
                                                     q.libraries.clear();
                                                     q.folders.clear();
+                                                    q.folder_toggled.clear();
                                                 }
                                                 this.bg.send(Job::QuietLoadLibraries);
                                                 cx.notify();
@@ -120,6 +125,7 @@ impl AppView {
                                             q.error = None;
                                             q.libraries.clear();
                                             q.folders.clear();
+                                            q.folder_toggled.clear();
                                         }
                                         this.bg.send(Job::QuietLoadLibraries);
                                         cx.notify();
@@ -426,9 +432,11 @@ impl AppView {
                     crate::i18n::t("正在读取 Quiet 文件夹…"),
                 ));
             } else {
-                let indices = filtered_folder_indices(&folders, &selected_lib, &search_kw);
+                let items = quiet_folder_tree_items(&folders, &selected_lib);
+                let tree_rows = build_folder_tree_rows(&items, &search_kw, &folder_toggled);
+                let search_active = !search_kw.is_empty();
                 let root_visible = root_matches(&selected_lib, &search_kw);
-                let row_count = indices.len() + usize::from(root_visible);
+                let row_count = tree_rows.len() + usize::from(root_visible);
                 if row_count == 0 {
                     pop = pop.child(pop_empty(&s, crate::i18n::t("没有匹配的文件夹")));
                 } else {
@@ -458,35 +466,53 @@ impl AppView {
                             }),
                         );
                     }
-                    for ix in indices {
-                        let f = &folders[ix];
-                        let fpath = f.path.clone();
+                    for row in tree_rows {
+                        let fpath = row.key.clone();
                         let active = selected_folder == fpath;
-                        let indent = if search_kw.is_empty() {
-                            9.0 + (f.depth.min(6) as f32) * 14.0
-                        } else {
-                            9.0
-                        };
-                        let display = if search_kw.is_empty() {
-                            f.title.clone()
-                        } else {
-                            relative_folder(&selected_lib, &f.path).to_string()
-                        };
+                        let indent = folder_row_indent(row.depth);
                         let key = format!("qd:fld:{fpath}");
                         let h = self.hover_value(&key);
                         let key2 = key.clone();
                         let fpath2 = fpath.clone();
-                        list = list.child(
-                            folder_row(&s, &key, &display, indent, active, h, exporting)
-                                .on_hover(cx.listener(move |this, hov: &bool, _, cx| {
-                                    this.set_hover_target(&key2, if *hov { 1. } else { 0. });
+                        let show_chevron = row.has_children && !search_active;
+                        let toggle_listener = if show_chevron {
+                            let toggle_key = fpath.clone();
+                            Some(Box::new(cx.listener(
+                                move |this, _: &ClickEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    if let Some(q) = &mut this.quiet_integration.quiet_dialog {
+                                        toggle_folder_node(&mut q.folder_toggled, &toggle_key);
+                                    }
                                     cx.notify();
+                                },
+                            ))
+                                as Box<dyn Fn(&ClickEvent, &mut gpui_kit::Window, &mut gpui_kit::App)>)
+                        } else {
+                            None
+                        };
+                        let muted = search_active && !row.matched;
+                        list = list.child(
+                            folder_tree_row(
+                                &s,
+                                &key,
+                                &row.name,
+                                indent,
+                                active,
+                                h,
+                                exporting,
+                                show_chevron.then_some(row.expanded),
+                                toggle_listener,
+                                muted,
+                            )
+                            .on_hover(cx.listener(move |this, hov: &bool, _, cx| {
+                                this.set_hover_target(&key2, if *hov { 1. } else { 0. });
+                                cx.notify();
+                            }))
+                            .when(!exporting, |d| {
+                                d.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    this.pick_quiet_folder(fpath2.clone(), cx);
                                 }))
-                                .when(!exporting, |d| {
-                                    d.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                        this.pick_quiet_folder(fpath2.clone(), cx);
-                                    }))
-                                }),
+                            }),
                         );
                     }
                     let mut list_wrap = div().relative().w_full().child(list);

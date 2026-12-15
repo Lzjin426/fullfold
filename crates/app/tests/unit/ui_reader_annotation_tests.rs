@@ -415,3 +415,28 @@ fn pending_selection_source_range_clamps_to_utf8_boundaries() {
     assert_eq!(clamp_byte_range(text, 999..999), text.len()..text.len());
     assert_eq!(clamp_byte_range(text, 8..4), 7..7);
 }
+
+#[::core::prelude::v1::test]
+fn editing_margin_card_height_is_compact_and_never_overlaps_next_card() {
+    use super::annotations::layout::{
+        CARD_EDITOR_H, MarginCard, estimate_card_height, layout_margin_cards,
+    };
+    // 编辑态卡片自然贴合内容：与批注长短无关，远小于旧固定高度（46 + 122）。
+    let editing = estimate_card_height("一句很长的批注".repeat(4).as_str(), "引文", true);
+    assert_eq!(editing, CARD_EDITOR_H);
+    assert!((128.0..=140.0).contains(&editing), "editing={editing}");
+    assert!(editing < 160.0, "编辑态不能保留旧的大块底部空白");
+    // 编辑卡（选中的激活卡）与下一张卡之间按紧凑高度避让，互不遮压。
+    let cards = [
+        MarginCard { index: 0, anchor: 100.0, height: editing },
+        MarginCard { index: 1, anchor: 118.0, height: 46.0 },
+    ];
+    let placed = layout_margin_cards(&cards, Some(0), 60.0, 600.0, 10.0);
+    assert!(
+        placed[0].1 + CARD_EDITOR_H + 10.0 <= placed[1].1 + 0.01,
+        "下方卡片被编辑卡遮压：{placed:?}"
+    );
+    // 仅快照降级卡编辑态同样紧凑。
+    let unanchored = super::annotations::margin::estimate_unanchored_height("批注", true);
+    assert_eq!(unanchored, CARD_EDITOR_H);
+}

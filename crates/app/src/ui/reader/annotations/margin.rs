@@ -469,8 +469,10 @@ impl AppView {
             .left(px(left))
             .top(px(y))
             .w(px(MARGIN_NOTE_W))
-            .h(px(height))
+            // 编辑态按内容自然贴合高度，绝不按固定估算高度硬撑出按钮下方空白。
+            .when(!editing, |d| d.h(px(height)))
             .p(px(9.))
+            .when(editing, |d| d.pb(px(10.)))
             .gap(px(4.))
             .rounded(px(crate::palette::RADIUS_CHIP + 2.0))
             .bg(p.raised)

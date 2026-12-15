@@ -25,6 +25,14 @@ fn window_controls_avoid(is_gallery: bool, inspector_w: f32, controls_on_right: 
     }
 }
 
+/// 顶栏可用内容宽度低于该值时，搜索按钮收起文案与键帽，仅保留放大镜图标。
+pub(crate) const SEARCH_COMPACT_CONTENT_W: f32 = 700.0;
+
+/// 搜索按钮是否进入紧凑纯图标形态：侧栏收起（左侧多出展开胶囊）或内容区偏窄时。
+pub(crate) fn search_button_compact(sidebar_collapsed: bool, content_w: f32) -> bool {
+    sidebar_collapsed || content_w < SEARCH_COMPACT_CONTENT_W
+}
+
 impl AppView {
     fn pill_inner_btn(
         &self,
@@ -127,12 +135,14 @@ impl AppView {
             .id(key)
             .relative()
             .h(px(28.))
-            .px(px(8.))
             .gap(px(5.))
             .rounded(px(crate::palette::RADIUS_PILL))
             .bg(bg)
             .items_center()
+            .justify_center()
             .cursor_pointer()
+            .when(compact, |d| d.w(px(30.)).px(px(0.)))
+            .when(!compact, |d| d.px(px(8.)))
             .child(icon_el(IconName::Search, metrics::ICON_TOOLBAR, fg));
         if !compact {
             btn = btn.child(
@@ -141,22 +151,22 @@ impl AppView {
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(fg)
                     .child(crate::i18n::t("搜索")),
+            )
+            .child(
+                div()
+                    .h(px(16.))
+                    .px(px(4.))
+                    .rounded(px(4.))
+                    .bg(alpha_mul(p.raised, 0.9))
+                    .border_1()
+                    .border_color(p.divider)
+                    .flex()
+                    .items_center()
+                    .text_size(px(9.5))
+                    .text_color(p.text_tertiary)
+                    .child(combo.clone()),
             );
         }
-        btn = btn.child(
-            div()
-                .h(px(16.))
-                .px(px(4.))
-                .rounded(px(4.))
-                .bg(alpha_mul(p.raised, 0.9))
-                .border_1()
-                .border_color(p.divider)
-                .flex()
-                .items_center()
-                .text_size(px(9.5))
-                .text_color(p.text_tertiary)
-                .child(combo.clone()),
-        );
         #[cfg(feature = "devtools")]
         {
             btn = btn.child(crate::devtools::rect_probe(
@@ -396,6 +406,9 @@ impl AppView {
                     .child(
                         div()
                             .min_w(px(0.))
+                            .flex_shrink(1.0)
+                            .overflow_hidden()
+                            .whitespace_nowrap()
                             .text_size(px(metrics::TEXT_TITLE_M))
                             .font_weight(FontWeight::SEMIBOLD)
                             .line_height(relative(metrics::LH_TITLE))
@@ -406,6 +419,7 @@ impl AppView {
                     .child(
                         div()
                             .flex_shrink_0()
+                            .whitespace_nowrap()
                             .text_size(px(metrics::TEXT_CAPTION))
                             .text_color(p.text_tertiary)
                             .child(total_label),
@@ -589,9 +603,13 @@ impl AppView {
                     .child(inspector_btn);
                 bar = bar.child(group);
             } else {
+                let compact_search = search_button_compact(
+                    self.chrome.sidebar_collapsed,
+                    self.collection.content_w,
+                );
                 let group1 = pill_group(&p)
                     .flex_shrink_0()
-                    .child(self.global_search_btn(false, cx))
+                    .child(self.global_search_btn(compact_search, cx))
                     .child(filter_btn);
                 let group2 = pill_group(&p).flex_shrink_0().child(
                     self.pill_inner_btn_tipped(
@@ -632,9 +650,13 @@ impl AppView {
                 bar = bar.child(group1).child(group2);
             }
         } else {
+            let compact_search = search_button_compact(
+                self.chrome.sidebar_collapsed,
+                self.collection.content_w,
+            );
             let merged = pill_group(&p)
                 .flex_shrink_0()
-                .child(self.global_search_btn(true, cx))
+                .child(self.global_search_btn(compact_search, cx))
                 .child(filter_btn);
             bar = bar.child(merged);
         }
@@ -670,6 +692,18 @@ mod tests {
         assert_eq!(super::window_controls_avoid(true, 308.0, true), 0.0);
         // macOS 与网页演示的窗口控制在左上角：右侧不避让。
         assert_eq!(super::window_controls_avoid(true, 0.0, false), 0.0);
+    }
+
+    #[::core::prelude::v1::test]
+    fn search_button_compacts_when_collapsed_or_narrow() {
+        use super::search_button_compact;
+        // 侧栏收起（即使内容区变宽）也要收起键帽，给标题与计数让位。
+        assert!(search_button_compact(true, 1200.0));
+        // 窄内容区（剪藏窄栏 / 小窗）自动紧凑，只留放大镜。
+        assert!(search_button_compact(false, 520.0));
+        assert!(search_button_compact(false, 699.0));
+        // 常规宽图库窗口保留「搜索 + ⌘K/Ctrl+K」完整入口。
+        assert!(!search_button_compact(false, 812.0));
     }
 
     #[::core::prelude::v1::test]

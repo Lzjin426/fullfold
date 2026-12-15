@@ -1,6 +1,9 @@
 //! 统一导出弹窗的 Obsidian 目标：库列表、子文件夹选择/搜索/新建与导出控制。
 
 use super::fields::*;
+use super::folder_tree::{
+    build_folder_tree_rows, folder_row_indent, obsidian_folder_tree_items, toggle_folder_node,
+};
 use super::theme::ExportStyle;
 use super::*;
 use fullfold_core::external_source::ObsidianVault;
@@ -36,6 +39,24 @@ impl ExportTarget {
     }
 }
 
+/// 重名 Obsidian 仓库的次级区分：仅当存在 ≥2 个完全重名库时，追加最后一级父目录名；
+/// 唯一名称一律返回 `None`，列表只显示干净库名。
+pub(crate) fn obsidian_vault_parent_suffix(
+    vaults: &[ObsidianVault],
+    vault: &ObsidianVault,
+) -> Option<String> {
+    let duplicate = vaults.iter().filter(|v| v.name == vault.name).count() > 1;
+    if !duplicate {
+        return None;
+    }
+    vault
+        .root
+        .parent()
+        .and_then(|p| p.file_name())
+        .map(|n| n.to_string_lossy().into_owned())
+        .filter(|n| !n.is_empty())
+}
+
 /// Obsidian 目标的弹窗内状态（只存弹窗生命周期内）。
 pub(crate) struct ObsidianExportState {
     pub loading_vaults: bool,
@@ -43,6 +64,8 @@ pub(crate) struct ObsidianExportState {
     pub selected_vault_root: String,
     pub folders: Vec<String>,
     pub selected_folder: String,
+    /// 目录树中用户手动翻转默认展开态的节点 key。
+    pub folder_toggled: std::collections::HashSet<String>,
     pub loading_folders: bool,
     pub folder_picker_open: bool,
     pub vault_menu_open: bool,
@@ -63,6 +86,7 @@ impl ObsidianExportState {
             selected_vault_root: String::new(),
             folders: Vec::new(),
             selected_folder: String::new(),
+            folder_toggled: std::collections::HashSet::new(),
             loading_folders: false,
             folder_picker_open: false,
             vault_menu_open: false,
@@ -88,6 +112,7 @@ impl ObsidianExportState {
 }
 
 /// 库内子文件夹搜索：大小写不敏感，空词返回全量。
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn filtered_folders(folders: &[String], query: &str) -> Vec<usize> {
     let q = query.trim().to_lowercase();
     folders
@@ -147,6 +172,7 @@ impl AppView {
         let picker_open = q.obsidian.folder_picker_open;
         let vault_menu_open = q.obsidian.vault_menu_open;
         let search_text = q.obsidian.search_text.clone();
+        let folder_toggled = q.obsidian.folder_toggled.clone();
         let search_input = q.obsidian.search_input.clone();
         let new_folder_inp = q.obsidian.new_folder_input.as_ref().map(|(i, _)| i.clone());
         let creating = q.obsidian.creating_folder;
@@ -162,7 +188,6 @@ impl AppView {
             .map(|v| v.name.clone())
             .unwrap_or_default();
         let search_kw = normalize_query(&search_text);
-        let indices = filtered_folders(&folders, &search_kw);
 
         let mut rows = v_flex().w_full().flex_shrink_0().gap(px(9.));
 
@@ -240,13 +265,15 @@ impl AppView {
                 let key = format!("oe:vault:{ix}");
                 let hover = self.hover_value(&key);
                 let root2 = root.clone();
-                let display = format!("{} · {}", vault.name, root);
+                let parent_suffix = obsidian_vault_parent_suffix(&vaults, vault);
+                let display = vault.name.clone();
                 let key2 = key.clone();
                 let row = popover_row(&s, &key, active, hover, false)
-                    .child(popover_item_left(
+                    .child(popover_item_left_with_sub(
                         &s,
                         icon_el(IconName::Folder, 13., s.text2),
                         display,
+                        parent_suffix,
                         active,
                     ))
                     .when(active, |d| d.child(popover_check(&s)))
@@ -448,27 +475,62 @@ impl AppView {
                         }))
                     }),
                 );
-                if indices.is_empty() {
+                let items = obsidian_folder_tree_items(&folders);
+                let tree_rows = build_folder_tree_rows(&items, &search_kw, &folder_toggled);
+                let search_active = !search_kw.is_empty();
+                if tree_rows.is_empty() {
                     list = list.child(pop_empty(&s, crate::i18n::t("没有匹配的文件夹")));
                 }
-                for ix in indices {
-                    let path = folders[ix].clone();
+                for row in tree_rows {
+                    let path = row.key.clone();
                     let active = selected_folder == path;
                     let key = format!("oe:fld:{path}");
                     let h = self.hover_value(&key);
                     let key2 = key.clone();
                     let path2 = path.clone();
-                    list = list.child(
-                        folder_row(&s, &key, &path, 9.0, active, h, exporting)
-                            .on_hover(cx.listener(move |this, h: &bool, _, cx| {
-                                this.set_hover_target(&key2, if *h { 1. } else { 0. });
+                    let indent = folder_row_indent(row.depth);
+                    let show_chevron = row.has_children && !search_active;
+                    let toggle_listener = if show_chevron {
+                        let toggle_key = path.clone();
+                        Some(Box::new(cx.listener(
+                            move |this, _: &ClickEvent, _, cx| {
+                                cx.stop_propagation();
+                                if let Some(q) = &mut this.quiet_integration.quiet_dialog {
+                                    toggle_folder_node(
+                                        &mut q.obsidian.folder_toggled,
+                                        &toggle_key,
+                                    );
+                                }
                                 cx.notify();
+                            },
+                        ))
+                            as Box<dyn Fn(&ClickEvent, &mut gpui_kit::Window, &mut gpui_kit::App)>)
+                    } else {
+                        None
+                    };
+                    let muted = search_active && !row.matched;
+                    list = list.child(
+                        folder_tree_row(
+                            &s,
+                            &key,
+                            &row.name,
+                            indent,
+                            active,
+                            h,
+                            exporting,
+                            show_chevron.then_some(row.expanded),
+                            toggle_listener,
+                            muted,
+                        )
+                        .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                            this.set_hover_target(&key2, if *h { 1. } else { 0. });
+                            cx.notify();
+                        }))
+                        .when(!exporting, |d| {
+                            d.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.pick_obsidian_folder(path2.clone(), cx);
                             }))
-                            .when(!exporting, |d| {
-                                d.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                    this.pick_obsidian_folder(path2.clone(), cx);
-                                }))
-                            }),
+                        }),
                     );
                 }
                 let mut list_wrap = div().relative().w_full().child(list);

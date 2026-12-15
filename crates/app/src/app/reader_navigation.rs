@@ -186,6 +186,11 @@ impl AppView {
             // 每次打开都回到默认收起态；剪藏空间只在展示层把 Size* 回落到时间维度，
             // 绝不在这里改写 / 落盘用户图库的排序偏好（只有用户点选排序才保存）。
             self.navigation.filter_picker.collapse();
+            let phase = crate::ui::content::filter_popup::sort_axis_phase(
+                self.navigation.sort,
+                self.space == AppSpace::Gallery,
+            );
+            self.presentation.filter_sort_slide.jump(phase);
         }
         // 弹层展开时收起所有悬停说明与悬停底色，避免气泡压住菜单首项。
         self.hover_intent.reset();

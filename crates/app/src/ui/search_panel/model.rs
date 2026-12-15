@@ -44,6 +44,24 @@ impl PanelScope {
     }
 }
 
+
+/// Tab / Shift+Tab 在搜索面板内的方向判定：仅在无修饰、未组字、未收场且非长按时消费。
+/// 返回 `Some(+1)`（Tab）或 `Some(-1)`（Shift+Tab）；其余情况返回 `None`（不切换）。
+pub(crate) fn panel_tab_direction(
+    key: &str,
+    shift: bool,
+    composing: bool,
+    closing: bool,
+    held: bool,
+    cmd: bool,
+    alt: bool,
+) -> Option<i32> {
+    if key != "tab" || composing || closing || held || cmd || alt {
+        return None;
+    }
+    Some(if shift { -1 } else { 1 })
+}
+
 /// 解析「图: / 集:」前缀（兼容全角冒号与首尾空白）。返回作用域与去掉前缀的词。
 pub fn parse_panel_query(raw: &str) -> (PanelScope, &str) {
     let trimmed = raw.trim_start();
@@ -73,6 +91,34 @@ pub fn effective_panel_query(raw: &str, selected: PanelScope) -> (PanelScope, &s
 /// 点击右侧范围开关后要写回输入框的词：清掉冲突前缀，保留搜索词。
 pub fn scope_switch_query(raw: &str) -> &str {
     parse_panel_query(raw).1
+}
+
+/// 搜索浮层距视口顶部的固定锚点（Spotlight / Raycast 风格向下生长）。
+pub(crate) const SEARCH_PANEL_TOP_ANCHOR: f32 = 92.0;
+/// 搜索浮层最大宽度。
+pub(crate) const SEARCH_PANEL_WIDTH_MAX: f32 = 540.0;
+
+/// 搜索浮层几何：位置只由视口决定，绝不随输入/结果数量/范围切换变化。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SearchPanelGeometry {
+    pub left: f32,
+    pub top: f32,
+    pub width: f32,
+    pub max_h: f32,
+    pub body_max_h: f32,
+}
+
+pub(crate) fn search_panel_geometry(viewport_w: f32, viewport_h: f32) -> SearchPanelGeometry {
+    let width = SEARCH_PANEL_WIDTH_MAX.min((viewport_w - 24.0).max(240.0));
+    let left = ((viewport_w - width) * 0.5).max(12.0);
+    let top = SEARCH_PANEL_TOP_ANCHOR;
+    SearchPanelGeometry {
+        left,
+        top,
+        width,
+        max_h: (viewport_h - top - 24.0).max(220.0),
+        body_max_h: (viewport_h - top - 118.0).max(120.0),
+    }
 }
 
 /// 浮层展开形态：空态自动收成 52px 单行，有命中才展开结果与底栏。
@@ -219,6 +265,72 @@ mod tests {
         assert_eq!(PanelScope::Clips.cycle(1), PanelScope::All);
         assert_eq!(PanelScope::All.cycle(-1), PanelScope::Clips);
         assert_eq!(PanelScope::Clips.cycle(-1), PanelScope::Images);
+    }
+
+    #[test]
+    fn repeated_tab_and_shift_tab_cycle_all_three_scopes_and_keep_input_focus() {
+        use super::panel_tab_direction;
+        // 连续 Tab：全部 → 图像 → 剪藏 → 全部 → 图像。
+        let mut scope = PanelScope::All;
+        let mut seen = vec![scope];
+        for _ in 0..4 {
+            let dir = panel_tab_direction("tab", false, false, false, false, false, false)
+                .expect("Tab 必须切换范围");
+            assert_eq!(dir, 1);
+            scope = scope.cycle(dir);
+            seen.push(scope);
+        }
+        assert_eq!(
+            seen,
+            vec![
+                PanelScope::All,
+                PanelScope::Images,
+                PanelScope::Clips,
+                PanelScope::All,
+                PanelScope::Images,
+            ]
+        );
+        // 连续 Shift+Tab：反向循环。
+        let mut back = PanelScope::All;
+        for want in [PanelScope::Clips, PanelScope::Images, PanelScope::All] {
+            let dir = panel_tab_direction("tab", true, false, false, false, false, false)
+                .expect("Shift+Tab 必须反向切换范围");
+            assert_eq!(dir, -1);
+            back = back.cycle(dir);
+            assert_eq!(back, want);
+        }
+        // 输入法组字 / 收场 / 长按 / 带修饰键时绝不抢键。
+        for (shift, composing, closing, held, cmd, alt) in [
+            (false, true, false, false, false, false),
+            (false, false, true, false, false, false),
+            (false, false, false, true, false, false),
+            (false, false, false, false, true, false),
+            (false, false, false, false, false, true),
+        ] {
+            assert_eq!(
+                panel_tab_direction("tab", shift, composing, closing, held, cmd, alt),
+                None
+            );
+        }
+        assert_eq!(
+            panel_tab_direction("escape", false, false, false, false, false, false),
+            None
+        );
+    }
+
+    #[test]
+    fn search_panel_anchor_is_fixed_regardless_of_result_content() {
+        use super::{SEARCH_PANEL_TOP_ANCHOR, search_panel_geometry};
+        let geo = search_panel_geometry(1360.0, 860.0);
+        // 顶部固定锚点（88~110 区间），空态 / 有结果态共用同一几何。
+        assert!((88.0..=110.0).contains(&SEARCH_PANEL_TOP_ANCHOR));
+        assert_eq!(geo.top, SEARCH_PANEL_TOP_ANCHOR);
+        assert_eq!(search_panel_geometry(1360.0, 860.0), geo);
+        // 窗口宽度只影响水平居中；高度只影响下方最大可用高度，不动顶部。
+        let narrow = search_panel_geometry(800.0, 600.0);
+        assert_eq!(narrow.top, geo.top);
+        assert_eq!(narrow.width, 540.0_f32.min(776.0));
+        assert!(narrow.body_max_h <= geo.body_max_h);
     }
 
     #[test]

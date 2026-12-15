@@ -93,61 +93,66 @@ impl AppView {
             String::new()
         };
 
-        // ---- 顶栏：标题 + 中性分段目标切换 + 极简关闭 ----
+        // ---- 顶栏：标题 + 共享瓷片滑动分段目标切换（与「剪藏 | 图像」同源） ----
         let close_hover = self.hover_value("qd:close");
-        let q_hover = self.hover_value("qd:target:quiet");
-        let o_hover = self.hover_value("qd:target:obsidian");
-        let mut seg = h_flex()
+        let slide = self
+            .presentation
+            .export_target_slide
+            .value(web_time::Instant::now())
+            .clamp(0.0, 1.0);
+        let mut seg = seg_trough_shell(&p)
             .flex_shrink_0()
-            .p(px(3.))
-            .gap(px(2.))
-            .rounded(px(9.))
-            .bg(s.seg_bg);
-        for (key, kind, hover) in [
-            ("qd:target:quiet", ExportTarget::Quiet, q_hover),
-            ("qd:target:obsidian", ExportTarget::Obsidian, o_hover),
-        ] {
-            let active = target == kind;
+            .w(px(220.))
+            .h(px(30.));
+        for (ix, (key, kind)) in [
+            ("qd:target:quiet", ExportTarget::Quiet),
+            ("qd:target:obsidian", ExportTarget::Obsidian),
+        ]
+        .into_iter()
+        .enumerate()
+        {
             let brand = match kind {
                 ExportTarget::Quiet => s.quiet,
                 ExportTarget::Obsidian => s.obsidian,
             };
-            let icon_color = if active {
-                brand
-            } else {
-                alpha_mul(s.text3, 0.9)
-            };
+            let icon_color = seg_label_tint(brand, alpha_mul(s.text3, 0.9), ix, slide, 2);
+            let label_color = seg_label_tint(s.text, s.text2, ix, slide, 2);
             let mut tab = h_flex()
-                .id(key.to_string())
-                .h(px(27.))
-                .px(px(11.))
-                .gap(px(6.))
-                .rounded(px(6.5))
+                .id(key)
+                .relative()
+                .flex_1()
+                .h_full()
+                .gap(px(crate::ui::metrics::SPACE_6))
                 .items_center()
-                .bg(if active {
-                    s.seg_active
-                } else {
-                    alpha_mul(s.hover, hover)
-                })
-                .when(active, |d| d.shadow(s.active_tab_shadow.clone()))
-                .when(!locked && !active, |d| d.cursor_pointer())
+                .justify_center()
+                .rounded(px(crate::palette::concentric_radius(
+                    crate::palette::RADIUS_TROUGH,
+                    2.0,
+                )))
+                .when(!locked, |d| d.cursor_pointer());
+            // 滑块必须先于标签绘制，否则会盖住文字；百分比定位对齐等宽分段。
+            if ix == 0 {
+                tab = tab.child(seg_slide_thumb(
+                    &p,
+                    slide,
+                    2,
+                    2.0,
+                    crate::palette::RADIUS_TROUGH,
+                ));
+            }
+            tab = tab
                 .child(brand_icon(kind, icon_color))
                 .child(
                     div()
-                        .text_size(px(12.5))
+                        .text_size(px(crate::ui::metrics::TEXT_BODY))
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(if active { s.text } else { s.text2 })
+                        .text_color(label_color)
                         .child(kind.label()),
                 );
-            if !locked && !active {
-                tab = tab
-                    .on_hover(cx.listener(move |this, h: &bool, _, cx| {
-                        this.set_hover_target(key, if *h { 1. } else { 0. });
-                        cx.notify();
-                    }))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.switch_export_target(kind, cx);
-                    }));
+            if !locked {
+                tab = tab.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.switch_export_target(kind, cx);
+                }));
             }
             seg = seg.child(tab);
         }
@@ -546,6 +551,7 @@ impl AppView {
         }
         shell = shell.child(header).child(body).child(footer);
 
+        let modal_top = export_modal_top_px(self.viewport_h);
         Some(
             crate::ui::shared::modal_shell::frame()
                 .on_scroll(|_, _, cx| cx.stop_propagation())
@@ -559,7 +565,7 @@ impl AppView {
                     }),
                 )
                 .child(crate::ui::shared::modal_shell::backdrop(s.scrim))
-                .child(crate::ui::shared::modal_shell::centered().child(shell)),
+                .child(crate::ui::shared::modal_shell::top_centered(modal_top).child(shell)),
         )
     }
 }

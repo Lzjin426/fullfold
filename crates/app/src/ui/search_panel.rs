@@ -34,6 +34,7 @@ pub use model::{
     PanelScope, PanelViewState, effective_panel_query, ordered_title_indices, panel_view_state,
     parse_panel_query, scope_switch_query, title_highlight_spans,
 };
+use model::panel_tab_direction;
 
 /// 面板输入去抖；芯片点击等显式动作不等去抖。
 pub const PANEL_DEBOUNCE_MS: u64 = 140;
@@ -124,19 +125,9 @@ impl AppView {
         if self.navigation.search_panel.is_some() {
             return;
         }
-        if self.modal.dialog.is_some()
-            || self.window_controls.settings_tab.is_some()
-            || self.welcome.is_some()
-            || self.reader.is_some()
-            || self.modal.overlay.is_some()
-            || self.modal.image_preview.is_some()
-            || self.navigation.popup.is_some()
-            || self.navigation.context_menu.is_some()
-            || self.quiet_integration.quiet_dialog.is_some()
-            || self.quiet_integration.quiet_versions.is_some()
-            || self.quiet.repo_picker.is_some()
-            || self.quiet.obsidian_picker.is_some()
-        {
+        // 仅独立设置大弹窗真正占用键盘时避让；列表、图库、阅读器、外部仓库与
+        // 其他瞬态浮层（右键菜单 / 筛选弹层）一律由搜索浮层顶替并收起。
+        if self.window_controls.settings_tab.is_some() {
             return;
         }
         self.dismiss_transient_overlays();
@@ -329,6 +320,24 @@ impl AppView {
         self.set_search_panel_scope(current.cycle(dir), window, cx);
     }
 
+    /// Tab / Shift+Tab 动作捕获入口：始终消费按键并把光标留在搜索输入框；
+    /// 输入法组字或收场动画期间只吞键不切换。
+    pub(crate) fn handle_search_panel_tab(
+        &mut self,
+        dir: i32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(panel) = &self.navigation.search_panel else {
+            return false;
+        };
+        if panel.closing || panel.input.read(cx).is_composing() {
+            return true;
+        }
+        self.cycle_search_panel_scope(dir, window, cx);
+        true
+    }
+
     /// 清空输入但保持焦点；范围开关保持不变，空态立即收成单行。
     pub fn clear_search_panel_query(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(panel) = self.navigation.search_panel.as_mut() else {
@@ -371,19 +380,23 @@ impl AppView {
         let consumed = panel.ime_key_consumed.replace(false);
         let composing = panel.input.read(cx).is_composing();
         let closing = panel.closing;
-        // Tab / Shift+Tab：无修饰键时循环「全部 → 图像 → 剪藏」。
+        // Tab / Shift+Tab：循环「全部 → 图像 → 剪藏」。Input 的 IndentInline /
+        // OutdentInline 动作已由 shell capture_action 先行接管；这里是兜底。
         if key == "tab" {
-            if consumed
-                || composing
-                || closing
-                || ev.is_held
-                || mods.control
-                || mods.platform
-                || mods.alt
-            {
+            if consumed || closing {
                 return true;
             }
-            self.cycle_search_panel_scope(if mods.shift { -1 } else { 1 }, window, cx);
+            if let Some(dir) = panel_tab_direction(
+                key,
+                mods.shift,
+                composing,
+                closing,
+                ev.is_held,
+                mods.control || mods.platform,
+                mods.alt,
+            ) {
+                self.cycle_search_panel_scope(dir, window, cx);
+            }
             return true;
         }
         if !matches!(key, "escape" | "enter" | "return" | "up" | "down") {

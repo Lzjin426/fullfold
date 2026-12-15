@@ -418,6 +418,11 @@ pub(super) fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fal
             "untagged": app.navigation.conds.untagged,
             "count": app.navigation.conds.count(),
         },
+        "sidebar_collapsed": app.chrome.sidebar_collapsed,
+        "search_compact": crate::ui::toolbar::search_button_compact(
+            app.chrome.sidebar_collapsed,
+            app.collection.content_w,
+        ),
         "panel_open": app.navigation.search_panel.is_some(),
         "panel_query": app.navigation.search_panel.as_ref().map(|p| p.query.clone()),
         "panel_scope": app.navigation.search_panel.as_ref().map(|p| format!("{:?}", p.scope)),

@@ -66,25 +66,31 @@ pub(crate) struct MarginCard {
     pub height: f32,
 }
 
-/// 估算卡片高度：引文固定一行，批注最多四行；编辑态追加输入框与按钮。
+/// 编辑态卡片的真实紧凑高度（自然贴合内容，不留底部大空白）。
+///
+/// 组成：上内边距 9 + 引文行 20 + 段距 4 + 输入壳 60（Textarea 58 + 上下描边）
+/// + 段距 4 + 按钮行 24 + 下内边距 10 + 外框描边 2 ≈ 133，向上取整到 134 作为
+/// 布局避让估算，保证下方卡片既不被遮压，也不会无谓留白。
+pub(crate) const CARD_EDITOR_H: f32 = 134.0;
+
+/// 估算卡片高度：引文固定一行，批注最多四行；编辑态按紧凑编辑卡高度计。
 pub(crate) fn estimate_card_height(note: &str, quote: &str, editing: bool) -> f32 {
+    // 编辑态不渲染批注正文块，高度与批注文本长短无关。
+    if editing {
+        return CARD_EDITOR_H;
+    }
     let note_chars = note.chars().count();
     let note_lines = if note.trim().is_empty() {
         0.0
     } else {
         ((note_chars as f32) / 16.0).ceil().clamp(1.0, 4.0)
     };
-    // 9px 上下内边距 + 引文行 + 批注行 + 编辑态输入框与按钮。
+    // 9px 上下内边距 + 引文行 + 批注行。
     let mut height = 18.0 + 20.0 + note_lines * 19.0;
     if !note.trim().is_empty() {
         height += 4.0;
     }
-    if editing {
-        height += 122.0;
-    }
-    // 引文极短也不塌成一条线。
-    let quote_chars = quote.chars().count();
-    let _ = quote_chars;
+    let _ = quote;
     height.max(46.0)
 }
 
@@ -228,11 +234,20 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
-    fn card_height_estimate_has_room_for_notes_and_editor() {
+    fn card_height_estimate_has_room_for_notes_and_compact_editor() {
         assert!(estimate_card_height("", "引文", false) >= 46.0);
         let one = estimate_card_height("一句批注", "引文", false);
         let editing = estimate_card_height("一句批注", "引文", true);
-        assert!(editing > one + 100.0);
+        // 编辑态是紧凑自然高度（旧估算 46+122=168 会在按钮下方留出约 38px 空白）。
+        assert_eq!(editing, CARD_EDITOR_H);
+        assert!((128.0..=140.0).contains(&editing), "editing={editing}");
+        assert!(editing > one + 40.0);
+        assert!(editing < 168.0);
+        // 编辑态高度不受批注文本长短影响。
+        assert_eq!(
+            estimate_card_height(&"字".repeat(100), "引文", true),
+            editing
+        );
         let long = estimate_card_height(&"字".repeat(100), "引文", false);
         assert!(long > one);
     }

@@ -264,28 +264,50 @@ pub(super) fn popover_item_left(
     label: String,
     active: bool,
 ) -> Div {
+    popover_item_left_with_sub(s, icon, label, None, active)
+}
+
+/// 浮层选项左区：主标签 + 可选极淡次级小字（如重名仓库的父目录名）。
+pub(super) fn popover_item_left_with_sub(
+    s: &ExportStyle,
+    icon: impl IntoElement,
+    label: String,
+    sub: Option<String>,
+    active: bool,
+) -> Div {
+    let mut name = h_flex().flex_1().min_w(px(0.)).gap(px(6.)).items_center().child(
+        div()
+            .flex_1()
+            .min_w(px(0.))
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_ellipsis()
+            .text_size(px(12.5))
+            .font_weight(if active {
+                FontWeight::MEDIUM
+            } else {
+                FontWeight::NORMAL
+            })
+            .text_color(s.text)
+            .child(label),
+    );
+    if let Some(sub) = sub {
+        name = name.child(
+            div()
+                .flex_shrink_0()
+                .whitespace_nowrap()
+                .text_size(px(10.5))
+                .text_color(s.text3)
+                .child(sub),
+        );
+    }
     h_flex()
         .flex_1()
         .min_w(px(0.))
         .gap(px(7.))
         .items_center()
         .child(icon)
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.))
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .text_size(px(12.5))
-                .font_weight(if active {
-                    FontWeight::MEDIUM
-                } else {
-                    FontWeight::NORMAL
-                })
-                .text_color(s.text)
-                .child(label),
-        )
+        .child(name)
 }
 
 pub(super) fn popover_check(s: &ExportStyle) -> impl IntoElement {
@@ -413,6 +435,54 @@ pub(super) fn folder_row(
     hover: f32,
     locked: bool,
 ) -> Stateful<Div> {
+    folder_tree_row(s, key, label, indent, active, hover, locked, None, None, false)
+}
+
+/// 目录树行：固定宽度折叠槽 + 目录图标 + 仅当前目录名（绝不平摊斜杠路径）。
+#[allow(clippy::too_many_arguments)]
+pub(super) fn folder_tree_row(
+    s: &ExportStyle,
+    key: &str,
+    label: &str,
+    indent: f32,
+    active: bool,
+    hover: f32,
+    locked: bool,
+    chevron: Option<bool>,
+    on_toggle: Option<Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
+    muted: bool,
+) -> Stateful<Div> {
+    let mut leading = h_flex()
+        .flex_shrink_0()
+        .w(px(16.))
+        .h(px(20.))
+        .items_center()
+        .justify_center();
+    if let Some(expanded) = chevron {
+        let chevron_hover_bg = s.hover;
+        let mut btn = div()
+            .id(format!("{key}:toggle"))
+            .w(px(16.))
+            .h(px(20.))
+            .rounded(px(4.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .hover(move |st| st.bg(chevron_hover_bg))
+            .child(icon_el(
+                if expanded {
+                    IconName::ChevronDown
+                } else {
+                    IconName::ChevronRight
+                },
+                11.,
+                s.text3,
+            ));
+        if let Some(listener) = on_toggle {
+            btn = btn.on_click(listener);
+        }
+        leading = leading.child(btn);
+    }
     h_flex()
         .id(key.to_string())
         .relative()
@@ -421,7 +491,7 @@ pub(super) fn folder_row(
         .h(px(32.))
         .pl(px(indent))
         .pr(px(9.))
-        .gap(px(7.))
+        .gap(px(5.))
         .rounded(px(7.))
         .justify_between()
         .items_center()
@@ -435,8 +505,9 @@ pub(super) fn folder_row(
             h_flex()
                 .flex_1()
                 .min_w(px(0.))
-                .gap(px(7.))
+                .gap(px(5.))
                 .items_center()
+                .child(leading)
                 .child(folder_icon(s))
                 .child(
                     div()
@@ -451,7 +522,7 @@ pub(super) fn folder_row(
                         } else {
                             FontWeight::NORMAL
                         })
-                        .text_color(s.text)
+                        .text_color(if muted { s.text3 } else { s.text })
                         .child(label.to_string()),
                 ),
         )

@@ -20,3 +20,12 @@ pub(crate) fn centered() -> Div {
         .items_center()
         .justify_center()
 }
+
+/// 顶部固定锚点 + 水平居中：内容/标签切换时弹窗顶部与左右位置零跳变。
+pub(crate) fn top_centered(top_px: f32) -> Div {
+    gpui_kit::component::v_flex()
+        .relative()
+        .size_full()
+        .items_center()
+        .pt(px(top_px))
+}

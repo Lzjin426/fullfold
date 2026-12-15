@@ -293,7 +293,6 @@ impl Render for AppView {
             .bg(root_bg)
             .text_color(self.palette.text)
             .text_size(px(13.))
-            .track_focus(&focus)
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
                 let Some(drag) = this.chrome.pane_drag else {
                     return;
@@ -334,12 +333,6 @@ impl Render for AppView {
                     }
                 }),
             )
-            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-                this.handle_key(ev, window, cx);
-            }))
-            .on_key_up(cx.listener(|this, ev: &KeyUpEvent, _, cx| {
-                this.handle_key_up(ev, cx);
-            }))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _window, cx| {
                 let p = paths.paths().to_vec();
                 this.interaction.drag_count = 0;
@@ -397,35 +390,25 @@ impl Render for AppView {
             root = root.children(feed_splitter).child(rp).child(inspector);
         } else {
             root = root.child(inspector);
-            return div()
-                .size_full()
-                .relative()
-                .child(root)
-                .children(root_popup)
-                .children(drag)
-                .children(dialog)
-                .children(search_panel)
-                .children(overlay)
-                .children(snapshot_image)
-                .children(ctx_menu)
-                .children(reader)
-                .children(settings_dlg)
-                .children(quiet_dlg)
-                .children(quiet_versions_dlg)
-                .children(quiet_repo_picker)
-                .children(obsidian_picker)
-                .children(welcome)
-                .children(notice_layers)
-                .children(update_cards)
-                .children(video_orb)
-                .children(video_lightbox)
-                .children(video_close_guard)
-                .children(window_controls);
         }
 
-        div()
+        // 窗口根统一承接焦点与键盘：挂在最外层 wrapper 上，即使焦点悬空/失联
+        // 也能收到捕获阶段快捷键；全局搜索层放在所有内容浮层之后，盖在阅读器等之上。
+        let outer = div()
             .size_full()
             .relative()
+            .track_focus(&focus)
+            .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                if this.handle_global_search_capture(ev, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                this.handle_key(ev, window, cx);
+            }))
+            .on_key_up(cx.listener(|this, ev: &KeyUpEvent, _, cx| {
+                this.handle_key_up(ev, cx);
+            }))
             .child(root)
             .children(annotation_margin)
             .children(annotation_peek)
@@ -434,7 +417,6 @@ impl Render for AppView {
             .children(root_popup)
             .children(drag)
             .children(dialog)
-            .children(search_panel)
             .children(overlay)
             .children(snapshot_image)
             .children(ctx_menu)
@@ -445,11 +427,13 @@ impl Render for AppView {
             .children(quiet_repo_picker)
             .children(obsidian_picker)
             .children(welcome)
+            .children(search_panel)
             .children(notice_layers)
             .children(update_cards)
             .children(video_orb)
             .children(video_lightbox)
             .children(video_close_guard)
-            .children(window_controls)
+            .children(window_controls);
+        outer
     }
 }

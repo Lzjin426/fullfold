@@ -6,6 +6,7 @@
 //! 视觉与 `settings_modal.rs` 同源：同一套 `RADIUS_*` / `Palette` token、同心圆角、
 //! 设置风格卡片与 iOS 开关，不另造第二套风格。
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 
 use gpui_kit::assets::IconName;
@@ -55,6 +56,8 @@ pub(crate) struct QuietExportDialog {
     pub selected_lib_path: String,
     pub folders: Vec<QuietFolder>,
     pub selected_folder: String,
+    /// 目录树中用户手动翻转默认展开态的节点 key。
+    pub folder_toggled: HashSet<String>,
     pub include_highlights: bool,
     pub open_after: bool,
     /// 库下拉菜单展开：Esc 先收菜单，再关内联新建，最后才关弹窗。
@@ -395,6 +398,7 @@ fn source_host(url: &str) -> Option<String> {
 }
 
 mod controller;
+mod folder_tree;
 mod relink;
 mod targets;
 mod options;
@@ -409,6 +413,13 @@ pub(crate) use obsidian::{ExportTarget, ObsidianExportState};
 #[cfg(test)]
 #[path = "../../../tests/unit/ui_export_modal_tests.rs"]
 mod extra_tests;
+
+/// 导出弹窗距视口顶部的固定锚点：切换目标/搜索目录/展开浮层时顶部与外框不上下跳变。
+pub(crate) const EXPORT_MODAL_TOP_ANCHOR: f32 = 36.0;
+
+pub(crate) fn export_modal_top_px(viewport_h: f32) -> f32 {
+    EXPORT_MODAL_TOP_ANCHOR.min(((viewport_h - 340.0).max(32.0)) * 0.5)
+}
 
 /// 当前是否有输入框持有焦点（含 Quiet / Obsidian 弹出的内联新建子文件夹输入框）。
 pub(crate) fn dialog_key_input_focused(

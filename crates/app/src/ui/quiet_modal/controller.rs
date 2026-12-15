@@ -116,6 +116,10 @@ impl AppView {
         obsidian.selected_folder = self.settings.obsidian_folder.clone().unwrap_or_default();
         obsidian.loading_vaults = target == ExportTarget::Obsidian;
 
+        // 打开弹窗时滑块直接落在当前目标，不播残留动画；切换目标才平滑平移。
+        self.presentation
+            .export_target_slide
+            .jump(if target == ExportTarget::Obsidian { 1.0 } else { 0.0 });
         self.quiet_integration.quiet_dialog = Some(QuietExportDialog {
             ids: ids.clone(),
             target,
@@ -137,6 +141,7 @@ impl AppView {
             selected_lib_path: self.settings.quiet_library.clone().unwrap_or_default(),
             folders: Vec::new(),
             selected_folder: self.settings.quiet_folder.clone().unwrap_or_default(),
+            folder_toggled: HashSet::new(),
             include_highlights: self.settings.quiet_include_highlights,
             open_after: true,
             lib_menu_open: false,
@@ -481,6 +486,7 @@ impl AppView {
                     q.selected_folder = created_path;
                     // 新建目录必须立刻可见：清空搜索词后重新拉取目录树。
                     q.search_text.clear();
+                    q.folder_toggled.clear();
                     clear_search = true;
                     if let Some(bin) = q.cli_bin.clone() {
                         q.loading_folders = true;
@@ -741,6 +747,7 @@ impl AppView {
                 &mut qd.selected_folder,
                 &chosen.name,
             );
+            qd.folder_toggled.clear();
             // 切库会换掉父目录上下文：未提交的内联新建一并收口。
             qd.new_folder_input = None;
             qd.creating_folder = false;

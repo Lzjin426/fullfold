@@ -4,6 +4,8 @@
 //! 空态自动收成单行；只有存在命中时才展开结果列表与极简底栏。
 
 use super::*;
+use crate::ui::search_panel::model::search_panel_geometry;
+use gpui_kit::component::input::{IndentInline, OutdentInline};
 use gpui_kit::prelude::FluentBuilder;
 
 /// 浮层统一大圆角；与顶栏、结果行形成递进层级。
@@ -54,10 +56,12 @@ impl AppView {
         base_style.color = p.text;
         let accent = p.accent;
         let text_color = p.text;
-        let width = 540.0f32.min((self.viewport_w - 24.0).max(240.0));
-        let panel_left = ((self.viewport_w - width) * 0.5).max(12.0);
-        let panel_top = 88.0 + frame.translate_y;
-        let body_max_h = (self.viewport_h - panel_top - 118.0).max(120.0);
+        // 固定顶部锚点向下生长：输入、结果 0↔多、Tab 换范围时输入框与顶栏 X/Y 零跳变。
+        let geo = search_panel_geometry(self.viewport_w, self.viewport_h);
+        let width = geo.width;
+        let panel_left = geo.left;
+        let panel_top = geo.top;
+        let body_max_h = geo.body_max_h;
 
         let body: Option<Div> = match view {
             PanelViewState::Empty => None,
@@ -161,6 +165,7 @@ impl AppView {
         }
 
         let header = h_flex()
+            .flex_shrink_0()
             .h(px(SPOTLIGHT_HEADER_H))
             .pl(px(16.))
             .pr(px(14.))
@@ -192,7 +197,7 @@ impl AppView {
             .left(px(panel_left))
             .top(px(panel_top))
             .w(px(width))
-            .max_h(px((self.viewport_h - panel_top - 24.0).max(220.0)))
+            .max_h(px(geo.max_h))
             .rounded(px(SPOTLIGHT_RADIUS))
             .overflow_hidden()
             .bg(p.raised)
@@ -222,6 +227,18 @@ impl AppView {
                     }
                 }
             })
+            // Input 把 Tab / Shift+Tab 绑成 IndentInline / OutdentInline（单行输入会
+            // 冒泡给 Root 的焦点切换）；先在捕获阶段收编为范围循环并锁住输入框焦点。
+            .capture_action::<IndentInline>(cx.listener(|this, _: &IndentInline, window, cx| {
+                if this.handle_search_panel_tab(1, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action::<OutdentInline>(cx.listener(|this, _: &OutdentInline, window, cx| {
+                if this.handle_search_panel_tab(-1, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 if this.handle_search_panel_key(ev, window, cx) {
                     cx.stop_propagation();
@@ -449,6 +466,7 @@ impl AppView {
             }));
 
         h_flex()
+            .flex_shrink_0()
             .w_full()
             .h(px(30.))
             .px(px(14.))

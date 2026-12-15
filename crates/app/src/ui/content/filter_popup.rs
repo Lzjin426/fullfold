@@ -4,11 +4,8 @@
 //! 凹槽分段排序、整理状态轻开关、类型 / 标签零描边小按钮、格式 4 × 2 栅格。
 
 use super::*;
-use crate::palette::{
-    seg_thumb, seg_thumb_border, seg_trough, seg_trough_border, Palette, RADIUS_CHIP,
-    RADIUS_CONTROL, RADIUS_TROUGH,
-};
-use crate::ui::widgets::{seg_thumb_shadow, seg_trough_shadow};
+use crate::palette::{Palette, RADIUS_CHIP, RADIUS_CONTROL, RADIUS_TROUGH};
+use crate::ui::widgets::{seg_label_tint, seg_slide_thumb, seg_trough_shell};
 use gpui_kit::component::scroll::ScrollableElement;
 
 /// 图库与剪藏共用的紧凑面板宽度（264–272 区间）。
@@ -79,6 +76,19 @@ pub(crate) fn display_sort_axis(sort: Sort, is_gallery: bool) -> SortAxis {
 /// 剪藏空间没有「大小」分段时展示层回落时间维度，但 `navigation.sort` 原样保留。
 pub(crate) fn popup_sort_view(sort: Sort, is_gallery: bool) -> (SortAxis, bool) {
     (display_sort_axis(sort, is_gallery), sort_is_desc(sort))
+}
+
+/// 排序维度在分段槽中的归一化相位（0..=1，供共享滑块 `SegSlide` 定位）。
+pub(crate) fn sort_axis_phase(sort: Sort, is_gallery: bool) -> f32 {
+    let axis = display_sort_axis(sort, is_gallery);
+    let segments = if is_gallery { 3 } else { 2 };
+    let index = match axis {
+        SortAxis::Time => 0,
+        SortAxis::Title => 1,
+        SortAxis::Size => 2,
+    }
+    .min(segments - 1);
+    index as f32 / (segments - 1) as f32
 }
 
 // ---------- 区块标题与轻量小控件 ----------
@@ -265,29 +275,30 @@ impl AppView {
         };
         let (current, desc) = popup_sort_view(self.navigation.sort, is_gallery);
 
-        let mut trough = h_flex()
+        // 与侧栏「剪藏 | 图像」/阅读分段共用同一套凹槽瓷片滑块与 220ms 平移。
+        let slide = self
+            .presentation
+            .filter_sort_slide
+            .value(Instant::now())
+            .clamp(0.0, 1.0);
+        let mut trough = seg_trough_shell(p)
             .flex_1()
             .h(px(SORT_ROW_H))
-            .p(px(2.))
-            .gap(px(2.))
-            .flex_shrink_0()
-            .rounded(px(RADIUS_TROUGH))
-            .bg(seg_trough(p))
-            .border_1()
-            .border_color(seg_trough_border(p))
-            .shadow(seg_trough_shadow(p.is_dark));
-        for &(axis, label) in axes {
+            .flex_shrink_0();
+        for (ix, &(axis, label)) in axes.iter().enumerate() {
             let active = current == axis;
             let key = format!("pop:sort:{label}");
             let hover = self.hover_value(&key);
+            let inactive = mix(p.text_secondary, p.text, hover);
             let seg = div()
                 .id(key.clone())
+                .relative()
                 .flex_1()
                 .h_full()
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(RADIUS_CONTROL))
+                .rounded(px(crate::palette::concentric_radius(RADIUS_TROUGH, 2.0)))
                 .cursor_pointer()
                 .text_size(px(metrics::TEXT_CAPTION))
                 .font_weight(if active {
@@ -295,18 +306,16 @@ impl AppView {
                 } else {
                     FontWeight::NORMAL
                 })
-                .text_color(if active {
-                    p.text
-                } else {
-                    mix(p.text_secondary, p.text, hover)
+                .text_color(seg_label_tint(p.text, inactive, ix, slide, axes.len()))
+                .when(ix == 0, |d| {
+                    d.child(seg_slide_thumb(
+                        p,
+                        slide,
+                        axes.len(),
+                        2.0,
+                        RADIUS_TROUGH,
+                    ))
                 })
-                .when(active, |d| {
-                    d.bg(seg_thumb(p))
-                        .border_1()
-                        .border_color(seg_thumb_border(p))
-                        .shadow(seg_thumb_shadow(p.is_dark))
-                })
-                .when(!active && hover > 0.01, |d| d.bg(alpha_mul(p.hover, hover)))
                 .child(label.to_string())
                 .on_hover(cx.listener(move |this, h: &bool, _, cx| {
                     this.set_hover_target(&key, if *h { 1. } else { 0. });
@@ -376,6 +385,10 @@ impl AppView {
             return;
         }
         self.navigation.sort = sort;
+        let phase = sort_axis_phase(sort, self.space == AppSpace::Gallery);
+        self.presentation
+            .filter_sort_slide
+            .set(phase, cx.reduce_motion(), Instant::now());
         // 排序是独立偏好：只改排序也要立刻落盘。
         self.save_preferences();
         self.request_query(true);

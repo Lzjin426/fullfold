@@ -251,6 +251,8 @@ impl AppView {
             quiet_enter: None,
             quiet_motion_hold: crate::motion::QuietMotionHold::default(),
             reader_seg_slide: SegSlide::new(0.0),
+            export_target_slide: SegSlide::new(0.0),
+            filter_sort_slide: SegSlide::new(0.0),
             snapshot_scroll_frac: 0.0,
             settings_theme_slide: SegSlide::new(seg_theme),
             settings_space_slide: SegSlide::new(seg_space),
