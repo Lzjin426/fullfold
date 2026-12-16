@@ -727,6 +727,11 @@ fn cross_folder_tag_search_uses_allowed_tagged_records_and_same_rel_stays_distin
     assert_eq!(only_first.len(), 1);
     assert_eq!(only_first[0].source_id, first_id);
 
+    // 无匹配标签：返回空结果而不是回落成全部记录。
+    assert!(store
+        .find_matching_in_sources(&["missing-tag".into()], &sources)
+        .is_empty());
+
     // 空所选标签不做标签约束，但仍只返回已授权来源内已打标且核对通过的记录。
     let all = store.find_matching_in_sources(&[], &sources);
     assert_eq!(all.len(), 3);
