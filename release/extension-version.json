@@ -1,5 +1,5 @@
 {
-  "published_version": "0.2.7",
-  "published_source": "GitHub v0.1.2 公开 zip 内的插件与 Chrome Web Store / Edge Add-ons 送审版本均为 0.2.7；0.2.8、0.2.9、0.2.10 是未发布的内部误升号。",
-  "rule": "扩展独立编号：日常开发、内部构建与普通开发打包保持已发布版本，不升号；只有明确正式发版可 patch +1（当前最多到 0.2.8），禁止跳号、降级或改主/次版本；正式发布后把 published_version 更新为刚发布的版本。开发标记只写入构建产物的 version_name，源 manifest.json 的 version 始终是纯数字。"
+  "published_version": "0.2.8",
+  "published_source": "GitHub v0.1.3 公开下载包 fullfold-extension-chromium-v0.1.3.zip 已核验，插件版本为 0.2.8。商店送审进度单独记录。",
+  "rule": "扩展独立编号：日常开发、内部构建与普通开发打包保持已发布版本，不升号；只有明确正式发版可 patch +1，禁止跳号、降级或改主/次版本；正式发布后把 published_version 更新为刚发布的版本。开发标记只写入构建产物的 version_name，源 manifest.json 的 version 始终是纯数字。"
 }
