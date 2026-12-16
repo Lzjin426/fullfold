@@ -618,6 +618,9 @@ pub(crate) fn quiet_refresh_button(
         }))
 }
 
+mod filter;
+pub(crate) use filter::QuietItemOwner;
+
 #[cfg(test)]
 #[path = "../../../tests/unit/ui_quiet_gallery_view_tests.rs"]
 mod tests;

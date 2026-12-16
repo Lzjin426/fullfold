@@ -13,12 +13,12 @@ pub(crate) const FILTER_PANEL_W: f32 = 268.0;
 
 const SEC_HEAD_H: f32 = menu_metrics::SECTION_H;
 const SEC_HEAD_GAP: f32 = metrics::SPACE_4;
-const SEC_HEAD_TOTAL: f32 = SEC_HEAD_H + SEC_HEAD_GAP;
+pub(super) const SEC_HEAD_TOTAL: f32 = SEC_HEAD_H + SEC_HEAD_GAP;
 const SORT_ROW_H: f32 = 28.0;
 const STATE_ROW_H: f32 = 28.0;
 const EXT_CELL_H: f32 = 25.0;
 const EXT_GAP: f32 = 3.0;
-const TAG_MAX_H: f32 = 82.0;
+pub(super) const TAG_MAX_H: f32 = 82.0;
 
 // ---------- 排序维度 / 方向映射 ----------
 
@@ -169,7 +169,7 @@ fn ghost_toggle(
 }
 
 /// 标签 / 类型用的零描边小按钮：透明底 + 悬停轻灰，选中亮系统蓝。
-fn soft_chip(key: &str, label: &str, selected: bool, hover: f32, p: &Palette) -> Stateful<Div> {
+pub(super) fn soft_chip(key: &str, label: &str, selected: bool, hover: f32, p: &Palette) -> Stateful<Div> {
     div()
         .id(key.to_string())
         .h(px(24.))
@@ -211,6 +211,15 @@ impl AppView {
         let p = self.palette;
         let avail_w = (FILTER_PANEL_W - menu_metrics::PANEL_PAD * 2.0 - metrics::SPACE_8).max(80.0);
 
+        // 外部 Folder 只读视图：复用同一筛选入口，仅提供跨文件夹标签筛选；主图库行为不变。
+        if self.quiet_gallery_active()
+            && self
+                .active_quiet_repo()
+                .is_some_and(|repo| repo.kind == fullfold_core::config::settings::ExternalRepoKind::Folder)
+        {
+            self.fill_quiet_folder_filter_popup(menu, _window, cx);
+            return;
+        }
         self.push_sort_block(menu, &p, cx, is_gallery);
         self.push_state_block(menu, &p, cx);
         self.push_kind_block(menu, &p, cx, avail_w);

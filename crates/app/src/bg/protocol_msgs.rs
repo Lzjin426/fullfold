@@ -132,8 +132,17 @@ pub enum Msg {
         repo_id: String,
         source_id: String,
         rel: String,
+        tag: String,
+        remove: bool,
         generation: u64,
         result: std::result::Result<ExternalTagWriteResult, String>,
+    },
+    /// 外部 Folder 跨目录标签筛选结果（轮次/标签/库根校验后采用，过期直接丢弃）。
+    ExternalFolderTagsFiltered {
+        library_root: PathBuf,
+        round: u64,
+        tags: Vec<String>,
+        result: std::result::Result<Vec<ExternalFolderFilterHit>, String>,
     },
     QuietThumb {
         source: PathBuf,

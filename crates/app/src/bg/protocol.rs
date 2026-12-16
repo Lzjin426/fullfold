@@ -423,6 +423,13 @@ pub enum Job {
         rel: String,
         generation: u64,
     },
+    /// 外部 Folder 跨目录标签筛选：只查已打标记录与允许来源交集，按需核对实际候选。
+    ExternalFolderTagFilter {
+        library_root: PathBuf,
+        round: u64,
+        tags: Vec<String>,
+        sources: Vec<ExternalFolderFilterSource>,
+    },
     /// 外部 Folder 图片单图标签增删：校验库、来源、内容摘要与已有标签目录后串行写入。
     ExternalFolderTagEdit {
         library_root: PathBuf,
@@ -497,4 +504,21 @@ pub enum ExternalTagLookupOutcome {
 pub struct ExternalTagWriteResult {
     pub tags: Vec<String>,
     pub sha256: String,
+}
+
+/// 跨文件夹筛选允许访问的已挂载 Folder 来源。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExternalFolderFilterSource {
+    pub repo_id: String,
+    pub source_id: String,
+    pub root: PathBuf,
+}
+
+/// 跨文件夹筛选命中项：携带所属仓库/来源根与实际图片元数据。
+#[derive(Clone, Debug)]
+pub struct ExternalFolderFilterHit {
+    pub repo_id: String,
+    pub source_id: String,
+    pub root: PathBuf,
+    pub image: fullfold_core::quiet_gallery::QuietImage,
 }

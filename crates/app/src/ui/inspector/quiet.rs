@@ -5,6 +5,7 @@ use super::*;
 use crate::bg::Job;
 use crate::palette::inner_border_radius;
 use crate::ui::skeleton;
+use std::path::PathBuf;
 
 impl AppView {
     pub(crate) fn render_quiet_inspector(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -62,6 +63,7 @@ impl AppView {
             .overflow_y_scrollbar();
 
         if selected == 0 {
+            self.quiet.external_tags.clear();
             col = col.child(
                 div()
                     .pt(px(40.))
@@ -74,23 +76,30 @@ impl AppView {
             return outer.child(col);
         }
 
-        let rels = self.quiet.selection.clone();
-        let images: Vec<fullfold_core::quiet_gallery::QuietImage> = self
-            .quiet
-            .flat
+        let selected_indices = self.quiet.selected_indices();
+        let items: Vec<(
+            usize,
+            fullfold_core::quiet_gallery::QuietImage,
+            PathBuf,
+            Option<crate::ui::quiet_gallery_view::QuietItemOwner>,
+        )> = selected_indices
             .iter()
-            .filter(|image| rels.iter().any(|rel| rel == &image.rel))
-            .cloned()
+            .filter_map(|&ix| {
+                let image = self.quiet.flat.get(ix)?.clone();
+                let root = self.quiet.item_root(ix)?;
+                let owner = self.quiet.item_owner(ix);
+                Some((ix, image, root, owner))
+            })
             .collect();
-        if images.is_empty() {
+        if items.is_empty() {
+            self.quiet.external_tags.clear();
             return outer.child(col);
         }
+        let selected = items.len();
 
         if selected == 1 {
-            if let (Some(image), Some(repo)) = (images.first(), self.active_quiet_repo().cloned())
-                && repo.kind == fullfold_core::config::settings::ExternalRepoKind::Folder
-            {
-                self.ensure_quiet_external_tags(image, &repo, cx);
+            if let Some((_, image, _, Some(owner))) = items.first() {
+                self.ensure_quiet_external_tags(image, owner, cx);
             } else {
                 self.quiet.external_tags.clear();
             }
@@ -119,21 +128,16 @@ impl AppView {
         };
 
         if selected > 1 {
-            let total: u64 = images.iter().map(|image| image.size).sum();
+            let total: u64 = items.iter().map(|(_, image, _, _)| image.size).sum();
             col = col.child(row(
                 crate::i18n::t("所选图片"),
                 value_style(crate::i18n::tf("{selected} 张 · 共 {}", &[("selected", format!("{}", selected)), ("0", format!("{}", crate::fake::fmt_size(total)))]))
                 .into_any_element(),
             ));
-        } else if let Some(image) = images.first() {
+        } else if let Some((flat_ix, image, root, item_owner)) = items.first() {
             // 预览卡：真实缩略图，未就绪给骨架底色。
-            let flat_ix = self
-                .quiet
-                .flat
-                .iter()
-                .position(|candidate| candidate.rel == image.rel)
-                .unwrap_or(0);
-            let root = self.quiet.root.clone().unwrap_or_default();
+            let flat_ix = *flat_ix;
+            let root = root.clone();
             let thumb = self
                 .quiet
                 .thumbs
@@ -206,9 +210,16 @@ impl AppView {
             }
             // Quiet 仓库按「图片 → 所属文档」展示；Obsidian / 本机文件夹没有文档语义，
             // 只说明来源类型，避免误导成「未归类文档」。
-            let source_kind = self
-                .active_quiet_repo()
-                .map(|repo| repo.kind)
+            let source_kind = item_owner
+                .as_ref()
+                .and_then(|owner| {
+                    self.quiet
+                        .repos
+                        .iter()
+                        .find(|repo| repo.id == owner.repo_id)
+                        .map(|repo| repo.kind)
+                })
+                .or_else(|| self.active_quiet_repo().map(|repo| repo.kind))
                 .unwrap_or(fullfold_core::config::settings::ExternalRepoKind::Quiet);
             if source_kind == fullfold_core::config::settings::ExternalRepoKind::ApplePhotos {
                 col = col.child(row(
@@ -333,9 +344,17 @@ impl AppView {
         }
 
         // ---- 操作 ----
-        let source_kind = self
-            .active_quiet_repo()
-            .map(|repo| repo.kind)
+        let source_kind = items
+            .first()
+            .and_then(|(_, _, _, owner)| owner.as_ref())
+            .and_then(|owner| {
+                self.quiet
+                    .repos
+                    .iter()
+                    .find(|repo| repo.id == owner.repo_id)
+                    .map(|repo| repo.kind)
+            })
+            .or_else(|| self.active_quiet_repo().map(|repo| repo.kind))
             .unwrap_or(fullfold_core::config::settings::ExternalRepoKind::Quiet);
         let actions = if source_kind == fullfold_core::config::settings::ExternalRepoKind::ApplePhotos {
             wrapped_action_rows(vec![
@@ -347,12 +366,8 @@ impl AppView {
                     .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
                         if this.quiet.selection.len() > 1 {
                             this.open_quiet_batch_menu(ev.position(), cx);
-                        } else if let Some(image) = this
-                            .quiet
-                            .flat
-                            .iter()
-                            .find(|image| this.quiet.selection.iter().any(|rel| rel == &image.rel))
-                            .cloned()
+                        } else if let Some(ix) = this.quiet.selected_single_index()
+                            && let Some(image) = this.quiet.flat.get(ix).cloned()
                         {
                             this.open_apple_import_menu(
                                 image.source_id,
@@ -374,16 +389,10 @@ impl AppView {
                     .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
                         if this.quiet.selection.len() > 1 {
                             this.open_quiet_batch_menu(ev.position(), cx);
-                        } else if let Some(image) = this
-                            .quiet
-                            .flat
-                            .iter()
-                            .find(|image| this.quiet.selection.iter().any(|rel| rel == &image.rel))
-                            .cloned()
+                        } else if let Some(ix) = this.quiet.selected_single_index()
+                            && let Some(image) = this.quiet.flat.get(ix).cloned()
+                            && let Some(root) = this.quiet.item_root(ix)
                         {
-                            let Some(root) = this.quiet.root.clone() else {
-                                return;
-                            };
                             let abs = image.abs_path(&root);
                             this.open_quiet_import_menu(abs, image.name, ev.position(), cx);
                         }
@@ -394,19 +403,12 @@ impl AppView {
                         cx.notify();
                     }))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        let Some(root) = this.quiet.root.clone() else {
-                            return;
-                        };
-                        for image in this
-                            .quiet
-                            .flat
-                            .iter()
-                            .filter(|image| this.quiet.selection.iter().any(|rel| rel == &image.rel))
-                            .take(1)
-                        {
-                            this.bg.send(Job::RevealPath {
-                                path: image.abs_path(&root),
-                            });
+                        let target = this.quiet.selected_indices().into_iter().find_map(|ix| {
+                            let root = this.quiet.item_root(ix)?;
+                            this.quiet.flat.get(ix).map(|image| image.abs_path(&root))
+                        });
+                        if let Some(path) = target {
+                            this.bg.send(Job::RevealPath { path });
                         }
                         cx.notify();
                     })),

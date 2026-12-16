@@ -506,10 +506,9 @@ impl AppView {
                 PreviewSource::Quiet => {
                     let original = self
                         .quiet
-                        .root
-                        .as_ref()
+                        .item_root(index)
                         .zip(self.quiet.flat.get(index))
-                        .map(|(root, item)| item.abs_path(root));
+                        .map(|(root, item)| item.abs_path(&root));
                     let thumb = original
                         .as_ref()
                         .and_then(|path| self.external_drag_thumbnail(path));
@@ -537,7 +536,7 @@ impl AppView {
                 PreviewSource::Quiet => {
                     pending = self
                         .quiet
-                        .root
+                        .item_root(index)
                         .as_ref()
                         .zip(self.quiet.flat.get(index))
                         .map(|(root, item)| item.thumb_source(root));
@@ -604,11 +603,10 @@ impl AppView {
                     .map(|item| CompareRelease::Gallery(item.id.clone())),
                 PreviewSource::Quiet => self
                     .quiet
-                    .root
-                    .as_ref()
+                    .item_root(state.index)
                     .zip(self.quiet.flat.get(state.index))
                     .map(|(root, item)| CompareRelease::External {
-                        path: item.abs_path(root),
+                        path: item.abs_path(&root),
                         name: item.name.clone(),
                         index: Some(state.index),
                     }),

@@ -176,6 +176,7 @@ mod banners;
 mod filter_color;
 mod filter_picker;
 pub(crate) mod filter_popup;
+mod quiet_filter;
 mod popup;
 mod rows;
 mod tiles;

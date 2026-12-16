@@ -43,6 +43,8 @@ impl AppView {
     /// 结果只落到发起请求的仓库：用户切走后返回的旧结果由调用方丢弃。
     pub(crate) fn request_quiet_repo_scan(&mut self, repo_id: &str) {
         self.quiet.apple.reset_recheck_hint();
+        // 刷新/重扫前清掉跨目录筛选，避免继续展示旧结果或数量。
+        self.cancel_quiet_folder_filter_restoring();
         let Some(repo) = self
             .quiet
             .repos
@@ -61,6 +63,7 @@ impl AppView {
             self.quiet.owners = Rc::new(HashMap::new());
             self.quiet.memory.remove(repo_id);
             self.quiet.external_tags.clear();
+            self.quiet.folder_filter.reset();
             return;
         };
         let is_apple = repo.kind
@@ -377,26 +380,24 @@ impl AppView {
     /// 批量「导入所选 N 张到图库」：一次任务导入，仍走同一套去重与进度。
     pub(crate) fn import_quiet_selection(
         &mut self,
-        rels: Vec<String>,
+        keys: Vec<String>,
         folder: Option<FolderId>,
         cx: &mut Context<Self>,
     ) {
-        if self.lib.is_none() || rels.is_empty() {
+        if self.lib.is_none() || keys.is_empty() {
             return;
         }
         if self.is_apple_repo_active() {
-            self.import_apple_selection(rels, folder, cx);
+            self.import_apple_selection(keys, folder, cx);
             return;
         }
-        let Some(root) = self.quiet.root.clone() else {
-            return;
-        };
-        let paths: Vec<PathBuf> = self
-            .quiet
-            .flat
+        let paths: Vec<PathBuf> = keys
             .iter()
-            .filter(|image| rels.iter().any(|rel| rel == &image.rel))
-            .map(|image| image.abs_path(&root))
+            .filter_map(|key| {
+                let ix = self.quiet.index_by_key(key)?;
+                let root = self.quiet.item_root(ix)?;
+                self.quiet.flat.get(ix).map(|image| image.abs_path(&root))
+            })
             .collect();
         if paths.is_empty() {
             return;
@@ -421,9 +422,12 @@ impl AppView {
         if ev.button != MouseButton::Left {
             return;
         }
-        let Some(image) = self.quiet.flat.get(ix).cloned() else {
+        let Some(item_key) = self.quiet.item_key(ix) else {
             return;
         };
+        if self.quiet.flat.get(ix).is_none() {
+            return;
+        }
         if ev.click_count >= 2 {
             self.open_quiet_detail(ix, cx);
             return;
@@ -434,25 +438,27 @@ impl AppView {
                 .quiet
                 .anchor_rel
                 .as_deref()
-                .and_then(|rel| self.quiet.flat.iter().position(|image| image.rel == rel))
+                .and_then(|key| self.quiet.index_by_key(key))
                 .unwrap_or(ix);
             let (lo, hi) = if anchor <= ix { (anchor, ix) } else { (ix, anchor) };
-            self.quiet.selection = self
-                .quiet
-                .flat
-                .get(lo..=hi)
-                .map(|slice| slice.iter().map(|image| image.rel.clone()).collect())
-                .unwrap_or_default();
+            self.quiet.selection = (lo..=hi)
+                .filter_map(|i| self.quiet.item_key(i))
+                .collect();
         } else if mods.control || mods.platform {
-            if let Some(pos) = self.quiet.selection.iter().position(|rel| rel == &image.rel) {
+            if let Some(pos) = self
+                .quiet
+                .selection
+                .iter()
+                .position(|selected| selected == &item_key)
+            {
                 self.quiet.selection.remove(pos);
             } else {
-                self.quiet.selection.push(image.rel.clone());
-                self.quiet.anchor_rel = Some(image.rel.clone());
+                self.quiet.selection.push(item_key.clone());
+                self.quiet.anchor_rel = Some(item_key);
             }
         } else {
-            self.quiet.selection = vec![image.rel.clone()];
-            self.quiet.anchor_rel = Some(image.rel.clone());
+            self.quiet.selection = vec![item_key.clone()];
+            self.quiet.anchor_rel = Some(item_key);
         }
         if !self.quiet.selection.is_empty() {
             self.set_inspector_open(true);
@@ -492,8 +498,8 @@ impl AppView {
             0 => {
                 for card in self.quiet.masonry.iter() {
                     if hit(card.x, card.y, tile_w, card.h) {
-                        if let Some(image) = self.quiet.flat.get(card.ix) {
-                            out.push(image.rel.clone());
+                        if let Some(key) = self.quiet.item_key(card.ix) {
+                            out.push(key);
                         }
                     }
                 }
@@ -508,12 +514,12 @@ impl AppView {
                     }
                     for c in 0..cols {
                         let ix = row.start + c;
-                        let Some(image) = self.quiet.flat.get(ix) else {
+                        let Some(key) = self.quiet.item_key(ix) else {
                             break;
                         };
                         let cx0 = c as f32 * (tile_w + super::QUIET_CARD_GAP);
                         if hit(cx0, ry, tile_w, row_h) {
-                            out.push(image.rel.clone());
+                            out.push(key);
                         }
                     }
                 }
@@ -524,8 +530,10 @@ impl AppView {
                 let last = (((y1 - top_h) / row_h).ceil().max(0.0)) as usize;
                 for ix in first..=last.min(self.quiet.flat.len().saturating_sub(1)) {
                     let ry = top_h + ix as f32 * row_h;
-                    if hit(0.0, ry, 10_000.0, row_h) {
-                        out.push(self.quiet.flat[ix].rel.clone());
+                    if hit(0.0, ry, 10_000.0, row_h)
+                        && let Some(key) = self.quiet.item_key(ix)
+                    {
+                        out.push(key);
                     }
                 }
             }
@@ -564,14 +572,9 @@ impl AppView {
             base.iter().map(String::as_str).collect();
         let hit_set: std::collections::HashSet<&str> =
             hits.iter().map(String::as_str).collect();
-        let next: Vec<String> = self
-            .quiet
-            .flat
-            .iter()
-            .filter(|image| {
-                base_set.contains(image.rel.as_str()) || hit_set.contains(image.rel.as_str())
-            })
-            .map(|image| image.rel.clone())
+        let next: Vec<String> = (0..self.quiet.flat.len())
+            .filter_map(|ix| self.quiet.item_key(ix))
+            .filter(|key| base_set.contains(key.as_str()) || hit_set.contains(key.as_str()))
             .collect();
         let changed = next != self.quiet.selection;
         self.quiet.selection = next;

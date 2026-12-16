@@ -16,7 +16,8 @@ pub(crate) enum ContextMenuKind {
     /// Quiet 图库图片：菜单只提供「导入到图库」的目标文件夹选择。
     QuietImage { abs: PathBuf, name: String },
     /// Quiet 图库多选：批量导入所选图片到目标文件夹。
-    QuietBatch { rels: Vec<String> },
+    /// 外部仓库多选：存储当前视图选择键（来源+相对路径，或原目录的 rel）。
+    QuietBatch { keys: Vec<String> },
     /// Apple / iCloud 照片：只读浏览，仅提供导入到本地图库的目标文件夹选择。
     AppleImage {
         local_id: String,

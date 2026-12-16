@@ -107,7 +107,7 @@ pub(crate) struct ExternalTagReplyCheck<'a> {
     pub(crate) active_source_id: Option<&'a str>,
     pub(crate) reply_library_root: &'a Path,
     pub(crate) current_library_root: Option<&'a Path>,
-    pub(crate) selection: &'a [String],
+    pub(crate) selected_rel: Option<&'a str>,
 }
 
 /// 严格校验：代次、来源+相对路径、仓库类型、当前库、选中项任一不匹配即丢弃。
@@ -118,8 +118,7 @@ pub(crate) fn tag_reply_is_current(check: &ExternalTagReplyCheck<'_>) -> bool {
         && check.active_repo_id == Some(check.reply_repo_id)
         && check.active_source_id == Some(check.reply_key.source_id.as_str())
         && check.current_library_root == Some(check.reply_library_root)
-        && check.selection.len() == 1
-        && check.selection[0] == check.reply_key.rel
+        && check.selected_rel == Some(check.reply_key.rel.as_str())
 }
 
 #[cfg(test)]

@@ -4,18 +4,11 @@ use super::*;
 use crate::state::quiet_external_tags::{
     ExternalTagKey, ExternalTagReplyCheck, ExternalTagView, tag_reply_is_current,
 };
+use crate::ui::quiet_gallery_view::QuietItemOwner;
 use fullfold_core::config::settings::ExternalRepoKind;
 use std::path::{Path, PathBuf};
 
-#[cfg(not(target_family = "wasm"))]
-fn external_source_id(root: &Path) -> String {
-    fullfold_core::external_tags::source_id_for_root(root)
-}
-
-#[cfg(target_family = "wasm")]
-fn external_source_id(_root: &Path) -> String {
-    String::new()
-}
+use crate::state::quiet_folder_filter::folder_source_id as external_source_id;
 
 #[cfg(target_family = "wasm")]
 fn external_tags_supported(_app: &AppView) -> bool {
@@ -29,26 +22,30 @@ fn external_tags_supported(app: &AppView) -> bool {
 
 impl AppView {
     /// 选中 Folder 单图时按需核对标签（仅选区变化触发一次，不在每帧读盘）。
+    /// `owner` 来自当前视图项自身（筛选模式下可属于另一个已挂载 Folder）。
     pub(super) fn ensure_quiet_external_tags(
         &mut self,
         image: &fullfold_core::quiet_gallery::QuietImage,
-        repo: &crate::ui::quiet_gallery_view::QuietRepo,
+        owner: &QuietItemOwner,
         cx: &mut Context<Self>,
     ) {
-        let eligible = external_tags_supported(self)
-            && repo.kind == ExternalRepoKind::Folder
-            && !image.is_video;
+        let repo_mounted_folder = owner.is_folder
+            && self
+                .quiet
+                .repos
+                .iter()
+                .any(|repo| repo.id == owner.repo_id && repo.kind == ExternalRepoKind::Folder);
+        let eligible = external_tags_supported(self) && repo_mounted_folder && !image.is_video;
         if !eligible {
             self.quiet.external_tags.clear();
             return;
         }
-        let source_id = external_source_id(Path::new(&repo.path));
         let key = ExternalTagKey {
-            source_id: source_id.clone(),
+            source_id: owner.source_id.clone(),
             rel: image.rel.clone(),
         };
         if self.quiet.external_tags.current_key.as_ref() == Some(&key)
-            && self.quiet.external_tags.current_repo_id.as_deref() == Some(repo.id.as_str())
+            && self.quiet.external_tags.current_repo_id.as_deref() == Some(owner.repo_id.as_str())
         {
             return;
         }
@@ -58,12 +55,12 @@ impl AppView {
         let generation = self
             .quiet
             .external_tags
-            .begin_resolve(key, repo.id.clone());
+            .begin_resolve(key, owner.repo_id.clone());
         self.bg.send(Job::ExternalFolderTagsResolve {
             library_root,
-            repo_id: repo.id.clone(),
-            source_id,
-            root: PathBuf::from(&repo.path),
+            repo_id: owner.repo_id.clone(),
+            source_id: owner.source_id.clone(),
+            root: owner.root.clone(),
             rel: image.rel.clone(),
             generation,
         });
@@ -85,20 +82,24 @@ impl AppView {
         if self.fake_backend || !self.quiet_gallery_active() {
             return false;
         }
-        let Some(repo) = self.active_quiet_repo() else {
+        let Some(ix) = self.quiet.selected_single_index() else {
             return false;
         };
-        let active_source = external_source_id(Path::new(&repo.path));
-        let is_video = self
-            .quiet
-            .flat
-            .iter()
-            .find(|image| image.rel == rel)
-            .map(|image| image.is_video)
-            .unwrap_or(true);
-        if is_video {
+        let Some(image) = self.quiet.flat.get(ix) else {
+            return false;
+        };
+        if image.is_video || image.rel != rel {
             return false;
         }
+        let Some(owner) = self.quiet.item_owner(ix) else {
+            return false;
+        };
+        let repo_mounted_folder = owner.is_folder
+            && self
+                .quiet
+                .repos
+                .iter()
+                .any(|repo| repo.id == owner.repo_id && repo.kind == ExternalRepoKind::Folder);
         let reply_key = ExternalTagKey {
             source_id: source_id.to_string(),
             rel: rel.to_string(),
@@ -109,12 +110,12 @@ impl AppView {
             reply_key: &reply_key,
             current_key: self.quiet.external_tags.current_key.as_ref(),
             reply_repo_id: repo_id,
-            active_repo_id: Some(repo.id.as_str()),
-            active_is_folder: repo.kind == ExternalRepoKind::Folder,
-            active_source_id: Some(active_source.as_str()),
+            active_repo_id: Some(owner.repo_id.as_str()),
+            active_is_folder: repo_mounted_folder,
+            active_source_id: Some(owner.source_id.as_str()),
             reply_library_root: library_root,
             current_library_root: Some(lib.root.as_path()),
-            selection: &self.quiet.selection,
+            selected_rel: Some(image.rel.as_str()),
         };
         tag_reply_is_current(&check)
     }
@@ -166,6 +167,8 @@ impl AppView {
                 repo_id,
                 source_id,
                 rel,
+                tag,
+                remove,
                 generation,
                 result,
             } => {
@@ -174,6 +177,7 @@ impl AppView {
                 ) {
                     return;
                 }
+                let mut rerun_filter = false;
                 self.quiet.external_tags.pending_edit = false;
                 match result {
                     Ok(write) => {
@@ -181,11 +185,23 @@ impl AppView {
                             tags: write.tags,
                             sha256: write.sha256,
                         };
+                        if remove && self.quiet.folder_filter.active() {
+                            let normalized = tag.trim().trim_start_matches('#').trim().to_lowercase();
+                            rerun_filter = self
+                                .quiet
+                                .folder_filter
+                                .selected_tags
+                                .iter()
+                                .any(|selected| selected == &normalized);
+                        }
                     }
                     Err(e) => {
                         // 写入失败或原图变化：保留旧展示，不假报成功。
                         self.show_notice(e);
                     }
+                }
+                if rerun_filter {
+                    self.rerun_quiet_folder_filter_preserve_scroll(cx);
                 }
                 cx.notify();
             }
@@ -204,10 +220,7 @@ impl AppView {
         if state.pending_edit || !state.view.can_edit() {
             return;
         }
-        let Some(key) = state.current_key.clone() else {
-            return;
-        };
-        let Some(repo_id) = state.current_repo_id.clone() else {
+        let Some(current_key) = state.current_key.clone() else {
             return;
         };
         let expected_sha256 = if remove {
@@ -222,27 +235,36 @@ impl AppView {
         if !self.quiet_gallery_active() || !external_tags_supported(self) {
             return;
         }
-        let Some(repo) = self.active_quiet_repo().cloned() else {
+        let Some(ix) = self.quiet.selected_single_index() else {
             return;
         };
-        if repo.id != repo_id || repo.kind != ExternalRepoKind::Folder {
-            return;
-        }
-        if external_source_id(Path::new(&repo.path)) != key.source_id {
-            return;
-        }
-        if self.quiet.selection.len() != 1 || self.quiet.selection[0] != key.rel {
-            return;
-        }
-        let Some(image) = self
-            .quiet
-            .flat
-            .iter()
-            .find(|image| image.rel == key.rel && !image.is_video)
-        else {
+        let Some(image) = self.quiet.flat.get(ix).cloned() else {
             return;
         };
-        let _ = image;
+        if image.is_video {
+            return;
+        }
+        let Some(owner) = self.quiet.item_owner(ix) else {
+            return;
+        };
+        let repo_mounted_folder = owner.is_folder
+            && self
+                .quiet
+                .repos
+                .iter()
+                .any(|repo| repo.id == owner.repo_id && repo.kind == ExternalRepoKind::Folder);
+        if !repo_mounted_folder {
+            return;
+        }
+        let key = ExternalTagKey {
+            source_id: owner.source_id.clone(),
+            rel: image.rel.clone(),
+        };
+        if key != current_key
+            || self.quiet.external_tags.current_repo_id.as_deref() != Some(owner.repo_id.as_str())
+        {
+            return;
+        }
         let Some(library_root) = self.lib.as_ref().map(|lib| lib.root.clone()) else {
             return;
         };
@@ -250,10 +272,10 @@ impl AppView {
         self.quiet.external_tags.pending_edit = true;
         self.bg.send(Job::ExternalFolderTagEdit {
             library_root,
-            repo_id,
-            source_id: key.source_id,
-            root: PathBuf::from(&repo.path),
-            rel: key.rel,
+            repo_id: owner.repo_id,
+            source_id: owner.source_id,
+            root: owner.root,
+            rel: image.rel,
             tag: tag.to_string(),
             remove,
             expected_sha256,

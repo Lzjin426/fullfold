@@ -384,6 +384,7 @@ impl AppView {
                 Msg::QuietThumb { .. } |
                 Msg::ExternalFolderTagsResolved { .. } |
                 Msg::ExternalFolderTagsEdited { .. } |
+                Msg::ExternalFolderTagsFiltered { .. } |
                 Msg::ApplePhotosStatus(..) |
                 Msg::ApplePhotosChecked { .. } |
                 Msg::ApplePhotosRead { .. } |

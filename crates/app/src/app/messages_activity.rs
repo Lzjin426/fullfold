@@ -94,6 +94,7 @@ impl AppView {
                 self.apply_quiet_thumb(source, px, generation, path, cx);
             }
             msg @ (Msg::ExternalFolderTagsResolved { .. } | Msg::ExternalFolderTagsEdited { .. }) => self.handle_external_tag_message(msg, window, cx),
+            msg @ Msg::ExternalFolderTagsFiltered { .. } => self.handle_external_folder_filter_message(msg, window, cx),
             Msg::ApplePhotosStatus(status) => {
                 self.apply_apple_photos_status(status, cx);
             }

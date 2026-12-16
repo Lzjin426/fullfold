@@ -55,7 +55,22 @@ impl AppView {
                 &p,
             ),
             QuietGalleryPhase::Ready(_) => {
-                if self.quiet.flat.is_empty() {
+                let filter = &self.quiet.folder_filter;
+                if filter.active() && !filter.results_applied && filter.pending {
+                    quiet_center_state(
+                        IconName::Loader,
+                        crate::i18n::t("正在跨文件夹筛选…"),
+                        "",
+                        &p,
+                    )
+                } else if filter.active() && self.quiet.flat.is_empty() {
+                    quiet_center_state(
+                        IconName::ListFilter,
+                        crate::i18n::t("没有匹配所选标签的图片"),
+                        crate::i18n::t("当前仅筛选已挂载的本机文件夹；清除筛选可回到原目录与位置。"),
+                        &p,
+                    )
+                } else if self.quiet.flat.is_empty() {
                         let (hint, detail) = match self.active_quiet_repo().map(|repo| repo.kind) {
                             Some(fullfold_core::config::settings::ExternalRepoKind::Quiet) => (
                                 crate::i18n::t("这个外部仓库里还没有图片"),
@@ -93,6 +108,11 @@ impl AppView {
                     .h(px(1.5))
                     .bg(crate::palette::alpha_mul(p.accent, 0.35)),
             );
+        }
+
+        // 跨文件夹筛选范围条：显示作用来源、已选标签、结果数与清除入口。
+        if let Some(filter_bar) = self.render_quiet_filter_bar(cx) {
+            area = area.child(filter_bar);
         }
 
         // 多选浮动操作条：批量导入所选图片。
@@ -488,9 +508,6 @@ impl AppView {
         cols: usize,
         px: u32,
     ) {
-        let Some(root) = self.quiet.root.clone() else {
-            return;
-        };
         let flat = self.quiet.flat.clone();
         if flat.is_empty() || visible.is_empty() {
             return;
@@ -532,6 +549,9 @@ impl AppView {
                 if !image.is_apple_photo() && image.ext() == "svg" {
                     continue;
                 }
+                let Some(root) = self.quiet.item_root(ix) else {
+                    continue;
+                };
                 let key = (image.thumb_source(&root), px);
                 self.quiet
                     .thumbs
@@ -574,7 +594,7 @@ impl AppView {
         if self.is_apple_repo_active() {
             crate::GRID_GAP
         } else {
-            TOP_SAFE_H
+            TOP_SAFE_H + super::filter::quiet_filter_top_extra(&self.quiet.folder_filter)
         }
     }
 }

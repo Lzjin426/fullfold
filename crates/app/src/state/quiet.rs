@@ -246,6 +246,8 @@ pub(crate) struct QuietState {
     pub(crate) apple: ApplePhotosState,
     /// 外部 Folder 图片标签：仅当前选中图的核对结果与迟到隔离状态。
     pub(crate) external_tags: super::quiet_external_tags::QuietExternalTagsState,
+    /// 外部 Folder 跨目录标签筛选状态。
+    pub(crate) folder_filter: super::quiet_folder_filter::QuietFolderFilterState,
 }
 
 impl QuietState {
@@ -274,6 +276,7 @@ impl QuietState {
         self.marquee_anchor = None;
         self.apple = ApplePhotosState::default();
         self.external_tags.reset_for_library();
+        self.folder_filter.reset();
     }
 
     /// 切换/重扫目标仓库：递增代际号、立即对齐当前活跃源状态并标记 pending。
@@ -478,6 +481,7 @@ impl QuietState {
             self.selection.clear();
             self.anchor_rel = None;
             self.external_tags.clear();
+            self.folder_filter.reset();
         }
         self.pending = true;
         self.scan_progress = None;
@@ -514,6 +518,7 @@ impl QuietState {
 
     pub(crate) fn start_loading_repo(&mut self, repo_id: &str) {
         self.external_tags.clear();
+        self.folder_filter.reset();
         self.loaded_repo = Some(repo_id.to_string());
         self.phase = QuietGalleryPhase::Loading;
         self.root = None;
@@ -543,9 +548,10 @@ impl QuietState {
         }
         let changed = self.changed_thumb_paths(&root, &gallery);
         self.thumbs.invalidate_paths(&changed);
-        // 扫描内容变化后旧标签视图作废，下次选中时按需重新核对。
+        // 扫描内容变化后旧标签视图与跨目录筛选作废，避免展示过期结果。
         if !changed.is_empty() {
             self.external_tags.clear();
+            self.folder_filter.reset();
         }
         let scroll_y = self.scroll_top();
         let flat = self.flat_for(&gallery);
@@ -612,21 +618,23 @@ impl QuietState {
 
     /// 选中集合里第一张的平铺下标（用于空格 / 回车目标）。
     pub(crate) fn selected_flat_index(&self) -> Option<usize> {
-        let rel = self.selection.first()?;
-        self.flat.iter().position(|image| &image.rel == rel)
+        let key = self.selection.first()?;
+        self.index_by_key(key)
     }
 
     /// 扫描刷新后收敛选区：不存在的 rel 直接移除，避免信息栏停在旧图上。
     pub(crate) fn clamp_selection(&mut self) {
-        if self.selection.is_empty() {
+        if self.selection.is_empty() && self.anchor_rel.is_none() {
             return;
         }
-        let alive: HashSet<&str> = self.flat.iter().map(|image| image.rel.as_str()).collect();
-        self.selection.retain(|rel| alive.contains(rel.as_str()));
+        let alive: HashSet<String> = (0..self.flat.len())
+            .filter_map(|ix| self.item_key(ix))
+            .collect();
+        self.selection.retain(|key| alive.contains(key));
         if self
             .anchor_rel
             .as_deref()
-            .is_some_and(|rel| !alive.contains(rel))
+            .is_some_and(|key| !alive.contains(key))
         {
             self.anchor_rel = None;
         }

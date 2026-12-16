@@ -12,6 +12,7 @@ pub(crate) mod presentation;
 mod apple_preview;
 pub(crate) mod quiet;
 pub(crate) mod quiet_external_tags;
+pub(crate) mod quiet_folder_filter;
 pub(crate) mod quiet_integration;
 pub(crate) mod update;
 pub(crate) mod video;

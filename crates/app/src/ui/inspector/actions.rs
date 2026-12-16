@@ -628,6 +628,8 @@ impl AppView {
                 }
             }
             "delete_tag" => {
+                // 全局删标会清理外部关联；筛选中的旧结果与数量必须立刻收起。
+                self.cancel_quiet_folder_filter_restoring();
                 if let Some(name) = self.pending_deleted_tag.take() {
                     self.show_notice(crate::i18n::tf(
                         "已删除标签 #{name}",
@@ -642,7 +644,10 @@ impl AppView {
     pub(crate) fn clear_pending_tag_notice(&mut self, what: &str) {
         match what {
             "create_tag" => self.pending_created_tag = None,
-            "delete_tag" => self.pending_deleted_tag = None,
+            "delete_tag" => {
+                self.pending_deleted_tag = None;
+                self.cancel_quiet_folder_filter_restoring();
+            }
             _ => {}
         }
     }

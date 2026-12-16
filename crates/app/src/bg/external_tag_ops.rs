@@ -2,10 +2,13 @@
 
 use std::path::Path;
 
+use std::collections::HashMap;
+
 use super::*;
 use fullfold_core::external_tags::{
     ExternalTagStore, ImageTagSnapshot, normalize_tag_name, source_id_for_root,
 };
+use fullfold_core::quiet_gallery::QuietImage;
 
 impl Worker {
     fn current_library_root(&self, expected: &Path) -> bool {
@@ -193,7 +196,66 @@ impl Worker {
                     repo_id,
                     source_id,
                     rel,
+                    tag,
+                    remove,
                     generation,
+                    result,
+                });
+            }
+            Job::ExternalFolderTagFilter {
+                library_root,
+                round,
+                tags,
+                sources,
+            } => {
+                let result = (|| -> std::result::Result<Vec<ExternalFolderFilterHit>, String> {
+                    if !self.current_library_root(&library_root) {
+                        return Err(crate::i18n::t("资料库已切换，已取消筛选").to_string());
+                    }
+                    let store = ExternalTagStore::open(&library_root).map_err(err)?;
+                    let mut origins: HashMap<&str, (&str, &Path)> = HashMap::new();
+                    let mut allowed: Vec<(&str, &Path)> = Vec::new();
+                    for source in &sources {
+                        if source_id_for_root(&source.root) != source.source_id {
+                            continue;
+                        }
+                        if origins
+                            .insert(source.source_id.as_str(), (&source.repo_id, &source.root))
+                            .is_none()
+                        {
+                            allowed.push((source.source_id.as_str(), source.root.as_path()));
+                        }
+                    }
+                    let hits = store.find_matching_in_sources(&tags, &allowed);
+                    let mut out = Vec::with_capacity(hits.len());
+                    for hit in hits {
+                        let Some(&(repo_id, root)) = origins.get(hit.source_id.as_str()) else {
+                            continue;
+                        };
+                        out.push(ExternalFolderFilterHit {
+                            repo_id: repo_id.to_string(),
+                            source_id: hit.source_id,
+                            root: root.to_path_buf(),
+                            image: QuietImage {
+                                rel: hit.rel,
+                                name: hit.name,
+                                mtime: hit.mtime_ms,
+                                size: hit.bytes,
+                                width: hit.width,
+                                height: hit.height,
+                                is_video: false,
+                                duration_ms: 0,
+                                favorite: false,
+                                source_id: String::new(),
+                            },
+                        });
+                    }
+                    Ok(out)
+                })();
+                let _ = self.tx.send(Msg::ExternalFolderTagsFiltered {
+                    library_root,
+                    round,
+                    tags,
                     result,
                 });
             }

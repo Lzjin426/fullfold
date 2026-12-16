@@ -12,7 +12,7 @@ fn check<'a>(
     state_generation: u64,
     reply_key: &'a ExternalTagKey,
     current_key: Option<&'a ExternalTagKey>,
-    selection: &'a [String],
+    selected_rel: Option<&'a str>,
 ) -> ExternalTagReplyCheck<'a> {
     ExternalTagReplyCheck {
         reply_generation,
@@ -25,40 +25,37 @@ fn check<'a>(
         active_source_id: Some(reply_key.source_id.as_str()),
         reply_library_root: Path::new("/lib/a"),
         current_library_root: Some(Path::new("/lib/a")),
-        selection,
+        selected_rel,
     }
 }
 
 #[test]
 fn reply_matches_only_current_generation_key_repo_library_and_selection() {
     let reply_key = key("fes_src", "shots/a.png");
-    let selection = vec!["shots/a.png".to_string()];
-    let base = check(3, 3, &reply_key, Some(&reply_key), &selection);
+    let base = check(3, 3, &reply_key, Some(&reply_key), Some("shots/a.png"));
     assert!(tag_reply_is_current(&base));
     // 代次变化（选区变化/扫描刷新/切库）后旧回包作废。
-    assert!(!tag_reply_is_current(&check(2, 3, &reply_key, Some(&reply_key), &selection)));
+    assert!(!tag_reply_is_current(&check(2, 3, &reply_key, Some(&reply_key), Some("shots/a.png"))));
     // 当前 key 已换图。
     let other_key = key("fes_src", "shots/b.png");
-    assert!(!tag_reply_is_current(&check(3, 3, &reply_key, Some(&other_key), &selection)));
+    assert!(!tag_reply_is_current(&check(3, 3, &reply_key, Some(&other_key), Some("shots/a.png"))));
     // 切库。
-    let mut wrong_lib = check(3, 3, &reply_key, Some(&reply_key), &selection);
+    let mut wrong_lib = check(3, 3, &reply_key, Some(&reply_key), Some("shots/a.png"));
     wrong_lib.current_library_root = Some(Path::new("/lib/b"));
     assert!(!tag_reply_is_current(&wrong_lib));
     // 切仓库 / 来源不匹配 / 非 Folder。
-    let mut wrong_repo = check(3, 3, &reply_key, Some(&reply_key), &selection);
+    let mut wrong_repo = check(3, 3, &reply_key, Some(&reply_key), Some("shots/a.png"));
     wrong_repo.active_repo_id = Some("repo-b");
     assert!(!tag_reply_is_current(&wrong_repo));
-    let mut wrong_source = check(3, 3, &reply_key, Some(&reply_key), &selection);
+    let mut wrong_source = check(3, 3, &reply_key, Some(&reply_key), Some("shots/a.png"));
     wrong_source.active_source_id = Some("fes_other");
     assert!(!tag_reply_is_current(&wrong_source));
-    let mut not_folder = check(3, 3, &reply_key, Some(&reply_key), &selection);
+    let mut not_folder = check(3, 3, &reply_key, Some(&reply_key), Some("shots/a.png"));
     not_folder.active_is_folder = false;
     assert!(!tag_reply_is_current(&not_folder));
-    // 选中项迟到（多选或换图）。
-    let multi = vec!["shots/a.png".to_string(), "shots/b.png".to_string()];
-    assert!(!tag_reply_is_current(&check(3, 3, &reply_key, Some(&reply_key), &multi)));
-    let changed = vec!["shots/b.png".to_string()];
-    assert!(!tag_reply_is_current(&check(3, 3, &reply_key, Some(&reply_key), &changed)));
+    // 选中项迟到（未选中或换图）。
+    assert!(!tag_reply_is_current(&check(3, 3, &reply_key, Some(&reply_key), None)));
+    assert!(!tag_reply_is_current(&check(3, 3, &reply_key, Some(&reply_key), Some("shots/b.png"))));
 }
 
 #[test]

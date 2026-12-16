@@ -326,6 +326,7 @@ impl AppView {
                 marquee_anchor: None,
                 apple: state::quiet::ApplePhotosState::default(),
                 external_tags: Default::default(),
+                folder_filter: Default::default(),
             },
             snapshot_preview_focus_pending: false,
             quicklook_backdrop: None,

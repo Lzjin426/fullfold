@@ -684,10 +684,9 @@ pub(super) fn apply_command(
             }
             // 视觉巡检：选中外部仓库第一张图（刷新右侧信息栏，无需真实鼠标抢焦点）。
             "quiet_select" => {
-                if let Some(image) = app.quiet.flat.first() {
-                    let rel = image.rel.clone();
-                    app.quiet.selection = vec![rel.clone()];
-                    app.quiet.anchor_rel = Some(rel);
+                if let Some(key) = app.quiet.item_key(0) {
+                    app.quiet.selection = vec![key.clone()];
+                    app.quiet.anchor_rel = Some(key);
                     cx.notify();
                 }
                 acted = true;
