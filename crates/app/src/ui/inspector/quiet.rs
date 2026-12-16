@@ -86,6 +86,18 @@ impl AppView {
             return outer.child(col);
         }
 
+        if selected == 1 {
+            if let (Some(image), Some(repo)) = (images.first(), self.active_quiet_repo().cloned())
+                && repo.kind == fullfold_core::config::settings::ExternalRepoKind::Folder
+            {
+                self.ensure_quiet_external_tags(image, &repo, cx);
+            } else {
+                self.quiet.external_tags.clear();
+            }
+        } else {
+            self.quiet.external_tags.clear();
+        }
+
         let row = |label: &str, value: AnyElement| {
             v_flex()
                 .gap(px(2.))
@@ -312,6 +324,11 @@ impl AppView {
                     image.abs_path(&root).display().to_string()
                 };
                 col = col.child(row(crate::i18n::t("本地路径"), value_style(abs).into_any_element()));
+            }
+            if source_kind == fullfold_core::config::settings::ExternalRepoKind::Folder
+                && !image.is_video
+            {
+                col = col.child(self.render_quiet_external_tags(cx));
             }
         }
 

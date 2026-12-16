@@ -534,11 +534,11 @@ impl AppView {
             }
             DialogKind::NewTag => {
                 if !text.is_empty() {
+                    self.pending_created_tag = Some(text.clone());
                     self.bg.send(Job::CreateTag {
                         name: text.clone(),
                         scope,
                     });
-                    self.show_notice(crate::i18n::tf("已新建标签 #{text}", &[("text", format!("{}", text))]));
                 }
             }
             DialogKind::ConfirmDeleteTag { name } => {
@@ -547,11 +547,11 @@ impl AppView {
                     self.collection.reset_scroll_pending = true;
                 }
                 self.navigation.conds.tags.retain(|t| t != &name);
+                self.pending_deleted_tag = Some(name.clone());
                 self.bg.send(Job::DeleteTag {
                     name: name.clone(),
                     scope,
                 });
-                self.show_notice(crate::i18n::tf("已删除标签 #{name}", &[("name", format!("{}", name))]));
             }
             DialogKind::RenameFolder { id, .. } => {
                 self.bg.send(Job::RenameFolder { id, name: text });
@@ -614,5 +614,36 @@ impl AppView {
         }
         self.close_dialog();
         cx.notify();
+    }
+
+    /// 标签创建/删除成功回执后才提示，写入失败不假报成功。
+    pub(crate) fn notify_tag_op_done(&mut self, what: &str) {
+        match what {
+            "create_tag" => {
+                if let Some(text) = self.pending_created_tag.take() {
+                    self.show_notice(crate::i18n::tf(
+                        "已新建标签 #{text}",
+                        &[("text", format!("{text}"))],
+                    ));
+                }
+            }
+            "delete_tag" => {
+                if let Some(name) = self.pending_deleted_tag.take() {
+                    self.show_notice(crate::i18n::tf(
+                        "已删除标签 #{name}",
+                        &[("name", format!("{name}"))],
+                    ));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub(crate) fn clear_pending_tag_notice(&mut self, what: &str) {
+        match what {
+            "create_tag" => self.pending_created_tag = None,
+            "delete_tag" => self.pending_deleted_tag = None,
+            _ => {}
+        }
     }
 }

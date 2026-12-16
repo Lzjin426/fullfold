@@ -241,6 +241,8 @@ pub(crate) struct AppView {
     pub query_gen: u64,
     pub query_clear_on_apply: bool,
     pub pending_deleted_folder: Option<FolderId>,
+    pub pending_created_tag: Option<String>,
+    pub pending_deleted_tag: Option<String>,
 
     pub grid_focus: FocusHandle,
     /// 确认类弹窗没有输入框，需要把焦点放到弹窗壳上，Esc/Enter 才能稳定到达。
@@ -380,6 +382,8 @@ impl AppView {
                 Msg::QuietGalleryProgress { .. } |
                 Msg::QuietGalleryCanceled { .. } |
                 Msg::QuietThumb { .. } |
+                Msg::ExternalFolderTagsResolved { .. } |
+                Msg::ExternalFolderTagsEdited { .. } |
                 Msg::ApplePhotosStatus(..) |
                 Msg::ApplePhotosChecked { .. } |
                 Msg::ApplePhotosRead { .. } |

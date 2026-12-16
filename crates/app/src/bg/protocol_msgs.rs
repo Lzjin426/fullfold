@@ -117,6 +117,24 @@ pub enum Msg {
         result: std::result::Result<Option<usize>, String>,
     },
     /// Quiet 图库缩略图生成结果。
+    /// 外部 Folder 图片标签核对结果（携带来源+相对路径与代次，界面严格校验后采用）。
+    ExternalFolderTagsResolved {
+        library_root: PathBuf,
+        repo_id: String,
+        source_id: String,
+        rel: String,
+        generation: u64,
+        result: std::result::Result<ExternalTagLookupOutcome, String>,
+    },
+    /// 外部 Folder 图片单图标签写入结果（失败时界面保留旧展示并提示）。
+    ExternalFolderTagsEdited {
+        library_root: PathBuf,
+        repo_id: String,
+        source_id: String,
+        rel: String,
+        generation: u64,
+        result: std::result::Result<ExternalTagWriteResult, String>,
+    },
     QuietThumb {
         source: PathBuf,
         px: u32,

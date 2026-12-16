@@ -60,6 +60,7 @@ impl AppView {
             self.quiet.flat = Rc::new(Vec::new());
             self.quiet.owners = Rc::new(HashMap::new());
             self.quiet.memory.remove(repo_id);
+            self.quiet.external_tags.clear();
             return;
         };
         let is_apple = repo.kind

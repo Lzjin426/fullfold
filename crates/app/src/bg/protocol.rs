@@ -414,6 +414,28 @@ pub enum Job {
         folder: Option<FolderId>,
         cancel: Arc<std::sync::atomic::AtomicBool>,
     },
+    /// 外部 Folder 图片标签核对：后台串行打开库内 store，只核对目标图片内容摘要。
+    ExternalFolderTagsResolve {
+        library_root: PathBuf,
+        repo_id: String,
+        source_id: String,
+        root: PathBuf,
+        rel: String,
+        generation: u64,
+    },
+    /// 外部 Folder 图片单图标签增删：校验库、来源、内容摘要与已有标签目录后串行写入。
+    ExternalFolderTagEdit {
+        library_root: PathBuf,
+        repo_id: String,
+        source_id: String,
+        root: PathBuf,
+        rel: String,
+        tag: String,
+        remove: bool,
+        expected_sha256: Option<String>,
+        scope: ScopeFilter,
+        generation: u64,
+    },
     Rescan,
 }
 
@@ -460,3 +482,19 @@ pub struct VideoIntakeNotice {
 }
 
 pub use super::protocol_msgs::Msg;
+
+/// 外部 Folder 图片标签核对结果（仅 `Verified` 允许展示标签）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ExternalTagLookupOutcome {
+    Untagged,
+    Verified { tags: Vec<String>, sha256: String },
+    Replaced { sha256: String },
+    Hidden,
+}
+
+/// 外部 Folder 图片单图标签写入成功后返回的标签与当前内容摘要。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExternalTagWriteResult {
+    pub tags: Vec<String>,
+    pub sha256: String,
+}

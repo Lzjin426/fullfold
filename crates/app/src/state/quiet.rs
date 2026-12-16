@@ -244,6 +244,8 @@ pub(crate) struct QuietState {
     pub(crate) marquee_anchor: Option<(Point<Pixels>, Vec<String>)>,
     /// Apple / iCloud 照片只读源状态。
     pub(crate) apple: ApplePhotosState,
+    /// 外部 Folder 图片标签：仅当前选中图的核对结果与迟到隔离状态。
+    pub(crate) external_tags: super::quiet_external_tags::QuietExternalTagsState,
 }
 
 impl QuietState {
@@ -271,6 +273,7 @@ impl QuietState {
         self.marquee = None;
         self.marquee_anchor = None;
         self.apple = ApplePhotosState::default();
+        self.external_tags.reset_for_library();
     }
 
     /// 切换/重扫目标仓库：递增代际号、立即对齐当前活跃源状态并标记 pending。
@@ -474,6 +477,7 @@ impl QuietState {
         if self.loaded_repo.as_deref() != Some(repo_id) {
             self.selection.clear();
             self.anchor_rel = None;
+            self.external_tags.clear();
         }
         self.pending = true;
         self.scan_progress = None;
@@ -509,6 +513,7 @@ impl QuietState {
     }
 
     pub(crate) fn start_loading_repo(&mut self, repo_id: &str) {
+        self.external_tags.clear();
         self.loaded_repo = Some(repo_id.to_string());
         self.phase = QuietGalleryPhase::Loading;
         self.root = None;
@@ -538,6 +543,10 @@ impl QuietState {
         }
         let changed = self.changed_thumb_paths(&root, &gallery);
         self.thumbs.invalidate_paths(&changed);
+        // 扫描内容变化后旧标签视图作废，下次选中时按需重新核对。
+        if !changed.is_empty() {
+            self.external_tags.clear();
+        }
         let scroll_y = self.scroll_top();
         let flat = self.flat_for(&gallery);
         let gallery = Rc::new(gallery);

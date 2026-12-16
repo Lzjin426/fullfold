@@ -28,6 +28,8 @@ mod protocol_msgs;
 pub use protocol::*;
 mod library_ops;
 #[cfg(not(target_family = "wasm"))]
+mod external_tag_ops;
+#[cfg(not(target_family = "wasm"))]
 pub(crate) mod apple_ops;
 #[cfg(not(target_family = "wasm"))]
 mod apple_worker;
@@ -184,6 +186,10 @@ impl Worker {
             job @ Job::CreateFolder { .. } => self.run_library_ops(job),
             job @ Job::CreateTag { .. } => self.run_library_ops(job),
             job @ Job::DeleteTag { .. } => self.run_library_ops(job),
+            #[cfg(not(target_family = "wasm"))]
+            job @ (Job::ExternalFolderTagsResolve { .. } | Job::ExternalFolderTagEdit { .. }) => {
+                self.run_external_tag_ops(job)
+            }
             job @ Job::RenameFolder { .. } => self.run_library_ops(job),
             job @ Job::SetFolderColor { .. } => self.run_library_ops(job),
             job @ Job::DeleteFolder(..) => self.run_library_ops(job),

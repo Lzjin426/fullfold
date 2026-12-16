@@ -121,6 +121,7 @@ mod video_info;
 mod quiet;
 mod sections;
 mod actions;
+mod quiet_tags;
 
 
 

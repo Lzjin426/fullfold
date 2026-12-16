@@ -218,6 +218,9 @@ impl AppView {
         self.quiet.count_scans_inflight.remove(id);
         // 同步丢弃该仓库的常驻内存快照，避免之后误命中已移除仓库。
         self.quiet.forget_repo(id);
+        if self.quiet.external_tags.current_repo_id.as_deref() == Some(id) {
+            self.quiet.external_tags.clear();
+        }
         if self.quiet.loaded_repo.as_deref() == Some(id) {
             self.quiet.loaded_repo = None;
             self.quiet.pending = false;

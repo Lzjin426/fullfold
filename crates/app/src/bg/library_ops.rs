@@ -182,7 +182,20 @@ impl Worker {
             }
             Job::CreateTag { name, scope } => {
                 let result = match &self.backend {
-                    Some(b) => b.create_tag(&name, scope).map(|_| ()).map_err(err),
+                    Some(b) => {
+                        #[cfg(not(target_family = "wasm"))]
+                        let prepared = super::external_tag_ops::purge_stale_tag_before_create(
+                            b.as_ref(),
+                            &name,
+                            scope,
+                        );
+                        #[cfg(target_family = "wasm")]
+                        let prepared: std::result::Result<(), String> = Ok(());
+                        match prepared {
+                            Ok(()) => b.create_tag(&name, scope).map(|_| ()).map_err(err),
+                            Err(e) => Err(e),
+                        }
+                    }
                     None => Err(crate::i18n::t("尚未打开库").into()),
                 };
                 let _ = self.tx.send(Msg::OpDone {
@@ -192,7 +205,18 @@ impl Worker {
             }
             Job::DeleteTag { name, scope } => {
                 let result = match &self.backend {
-                    Some(b) => b.delete_tag(&name, scope).map_err(err),
+                    Some(b) => {
+                        let deleted = b.delete_tag(&name, scope).map_err(err);
+                        match deleted {
+                            #[cfg(not(target_family = "wasm"))]
+                            Ok(()) => {
+                                super::external_tag_ops::cleanup_deleted_tag(&b.info().root, &name)
+                            }
+                            #[cfg(target_family = "wasm")]
+                            Ok(()) => Ok(()),
+                            Err(e) => Err(e),
+                        }
+                    }
                     None => Err(crate::i18n::t("尚未打开库").into()),
                 };
                 let _ = self.tx.send(Msg::OpDone {

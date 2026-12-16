@@ -476,6 +476,7 @@ fn quiet_state_for_test() -> crate::state::quiet::QuietState {
         marquee: None,
         marquee_anchor: None,
         apple: crate::state::quiet::ApplePhotosState::default(),
+        external_tags: Default::default(),
     }
 }
 
