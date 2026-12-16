@@ -45,11 +45,9 @@ use crate::backend::Fullfold;
 #[cfg(not(target_family = "wasm"))]
 use crate::model::{ItemJson, effective_videos, read_item_json, write_item_json};
 #[cfg(not(target_family = "wasm"))]
-use crate::util::{atomic_write, hex_lower, item_dir, move_dir, ms_to_rfc3339, new_id, now_ms, rfc3339_to_ms, STAGING_DIR};
+use crate::util::{atomic_write, item_dir, move_dir, ms_to_rfc3339, new_id, now_ms, rfc3339_to_ms, STAGING_DIR};
 #[cfg(not(target_family = "wasm"))]
 use crate::{article, capture};
-#[cfg(not(target_family = "wasm"))]
-use sha2::{Digest, Sha256};
 
 /// 视频剪藏请求：字段与本地桥 `POST /v1/capture/video` 的 JSON 载荷一致。
 ///
@@ -1252,26 +1250,11 @@ fn fetch_poster(raw: &str, page_url: &str) -> std::result::Result<capture::Downl
     capture::download_image(raw, referer.as_deref())
 }
 
-/// 流式计算文件 SHA-256 与字节数。
+/// 流式计算文件 SHA-256 与字节数（复用核心库统一实现）。
 #[cfg(not(target_family = "wasm"))]
 fn sha256_file(path: &std::path::Path) -> std::result::Result<(u64, String), VideoError> {
-    use std::io::Read;
-    let mut file = std::fs::File::open(path)
-        .map_err(|error| VideoError::Other(format!("读取视频文件失败：{error}")))?;
-    let mut hasher = Sha256::new();
-    let mut buf = vec![0u8; 1 << 20];
-    let mut bytes = 0u64;
-    loop {
-        let read = file
-            .read(&mut buf)
-            .map_err(|error| VideoError::Other(format!("读取视频文件失败：{error}")))?;
-        if read == 0 {
-            break;
-        }
-        hasher.update(&buf[..read]);
-        bytes += read as u64;
-    }
-    Ok((bytes, hex_lower(&hasher.finalize())))
+    crate::util::sha256_file(path)
+        .map_err(|error| VideoError::Other(format!("读取视频文件失败：{error}")))
 }
 
 /// 下载哨兵：已存在且不超过两小时视为正在下载；超时视为崩溃遗留直接接管。
