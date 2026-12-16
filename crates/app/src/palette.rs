@@ -139,6 +139,51 @@ pub fn transparent() -> Hsla {
     hsla(0., 0., 0., 0.)
 }
 
+/// 独立对照窗：右上角磨砂微胶囊底色（浅：白 86%，暗：#1C1E24 84%）。
+pub fn compare_capsule_bg(is_dark: bool) -> Hsla {
+    if is_dark {
+        with_alpha(0x1C1E24, 0.84)
+    } else {
+        with_alpha(0xFFFFFF, 0.86)
+    }
+}
+
+/// 独立对照窗：磨砂微胶囊 1px 描边（浅：深墨 8%，暗：白 12%）。
+pub fn compare_capsule_border(is_dark: bool) -> Hsla {
+    if is_dark {
+        with_alpha(0xFFFFFF, 0.12)
+    } else {
+        with_alpha(0x0F172A, 0.08)
+    }
+}
+
+/// 独立对照窗：胶囊内 1px 竖分隔线。
+pub fn compare_capsule_separator(is_dark: bool) -> Hsla {
+    if is_dark {
+        with_alpha(0xFFFFFF, 0.14)
+    } else {
+        with_alpha(0x0F172A, 0.10)
+    }
+}
+
+/// 独立对照窗：左下角缩放百分比角标底色。
+pub fn compare_zoom_chip_bg(is_dark: bool) -> Hsla {
+    if is_dark {
+        with_alpha(0x181A20, 0.72)
+    } else {
+        with_alpha(0xFFFFFF, 0.74)
+    }
+}
+
+/// 独立对照窗：左下角缩放百分比角标 1px 描边。
+pub fn compare_zoom_chip_border(is_dark: bool) -> Hsla {
+    if is_dark {
+        with_alpha(0xFFFFFF, 0.10)
+    } else {
+        with_alpha(0x0F172A, 0.07)
+    }
+}
+
 /// 将任意颜色的透明度按因子缩放（用于悬停从 0 透明平滑过渡到 hover 底色，杜绝色块补丁）。
 pub fn alpha_mul(mut color: Hsla, factor: f32) -> Hsla {
     color.a *= factor.clamp(0.0, 1.0);

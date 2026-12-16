@@ -64,10 +64,8 @@ pub(crate) struct RectSlots {
     /// Quiet 图库右键菜单「收件箱」行与第一个文件夹行；E2E 真点导入用。
     pub quiet_import_inbox_row: RectSlot,
     pub quiet_import_folder_first: RectSlot,
-    /// 侧栏「文件夹 +」按钮、「新建文件夹 / 导入 Quiet 仓库…」两行：E2E 真点走导入流程。
+    /// 侧栏「文件夹 +」按钮：E2E 真点验证直接新建文件夹（两空间一致）。
     pub sidebar_folder_add: RectSlot,
-    pub folder_add_new: RectSlot,
-    pub folder_add_quiet: RectSlot,
     /// Quiet 仓库选择器外壳与第一个库行；E2E 真点选库导入。
     pub quiet_repo_picker: RectSlot,
     pub quiet_repo_picker_first: RectSlot,

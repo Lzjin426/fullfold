@@ -330,24 +330,14 @@ impl AppView {
                                 this.set_hover_target("nav:new-folder", if *h { 1. } else { 0. });
                                 cx.notify();
                             }))
-                            // 剪藏模式点「+」直接新建文件夹（不弹出含导入外部仓库的菜单）；
-                            // 仅图像模式弹出「新建文件夹 / 导入外部仓库…」菜单，与右键菜单同一套定位。
-                            .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
-                                if !crate::ui::overlay::folder_add_opens_menu(this.space) {
-                                    this.open_new_folder_dialog(None, None, window, cx);
-                                    return;
+                            // 剪藏页与图像页统一：点「+」直接打开新建文件夹弹窗，
+                            // 外部图库接入只走上方独立的「外部仓库 +」，不再弹二级菜单。
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                match crate::ui::overlay::folder_add_action(this.space) {
+                                    crate::ui::overlay::FolderAddAction::OpenNewFolderDialog => {
+                                        this.open_new_folder_dialog(None, None, window, cx);
+                                    }
                                 }
-                                this.quiet_bin_cache =
-                                    Some(crate::quiet_cli::find_quiet_bin());
-                                this.show_context_menu(ContextMenu {
-                                    kind: ContextMenuKind::FolderAdd,
-                                    pos: ev.position(),
-                                });
-                                #[cfg(feature = "devtools")]
-                                {
-                                    this.dev_dirty = true;
-                                }
-                                cx.notify();
                             }));
                         #[cfg(feature = "devtools")]
                         {

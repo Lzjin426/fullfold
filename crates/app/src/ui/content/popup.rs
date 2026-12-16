@@ -2,6 +2,23 @@
 
 use super::*;
 
+/// 外部仓库 `+` 弹出块定位：从触发点向右下方展开并夹紧在窗口可视区内。
+///
+/// 水平与垂直都只做「向右下偏移 + 越界回夹」，与侧栏右键菜单同一方向手感；
+/// 窄窗/矮窗时自动收进窗口内，绝不出界。
+pub(crate) fn external_popup_position(
+    ax: f32,
+    ay: f32,
+    est_h: f32,
+    viewport_w: f32,
+    viewport_h: f32,
+    panel_w: f32,
+) -> (f32, f32) {
+    let max_x = (viewport_w - panel_w - 10.0).max(10.0);
+    let max_y = (viewport_h - est_h - 10.0).max(10.0);
+    ((ax + 4.0).clamp(10.0, max_x), (ay + 6.0).clamp(10.0, max_y))
+}
+
 impl AppView {
     pub fn render_root_popup(
         &mut self,
@@ -505,11 +522,17 @@ impl AppView {
             .popup_anchor
             .filter(|_| matches!(kind, PopupKind::ExternalRepoAdd))
         {
-            // 外部仓库 `+` 菜单贴着按钮右缘向下展开；夹紧到窗口内，绝不出界。
-            let est_h = menu.est_height();
-            top_y = (ay + 6.0)
-                .clamp(10.0, (self.viewport_h - est_h - 10.0).max(10.0));
-            (ax - panel_w + 18.0).clamp(10.0, max_x)
+            // 外部仓库 `+` 菜单紧贴按钮右下角向右下展开，并与右键菜单同向。
+            let (px_x, px_y) = external_popup_position(
+                ax,
+                ay,
+                menu.est_height(),
+                self.viewport_w,
+                self.viewport_h,
+                panel_w,
+            );
+            top_y = px_y;
+            px_x
         } else {
             desired_x.clamp(10.0, max_x)
         };
@@ -558,5 +581,41 @@ impl AppView {
                         .child(card),
                 ),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::external_popup_position;
+
+    #[::core::prelude::v1::test]
+    fn external_repo_popup_expands_right_down_from_plus_button() {
+        // 图像页「外部仓库 +」：从按钮右下角往右下方展开，不再向左压住侧栏列表。
+        let (x, y) = external_popup_position(200.0, 120.0, 260.0, 1200.0, 800.0, 264.0);
+        assert!(x >= 200.0, "弹出块左缘必须 >= 触发点 x（向右展开），实际 {x}");
+        assert_eq!(x, 204.0);
+        assert!(y > 120.0, "弹出块顶部必须位于触发点下方（向下展开），实际 {y}");
+        assert_eq!(y, 126.0);
+        // 常规窗口右侧余量充足时不被夹紧。
+        assert!(x + 264.0 <= 1200.0);
+    }
+
+    #[::core::prelude::v1::test]
+    fn external_repo_popup_clamps_inside_narrow_or_short_window() {
+        // 窄窗：右侧不足时回夹到窗口内，不越右界。
+        let (vw, panel_w) = (520.0, 264.0);
+        let (x, _) = external_popup_position(480.0, 100.0, 260.0, vw, 800.0, panel_w);
+        assert_eq!(x, vw - panel_w - 10.0);
+        assert!(x + panel_w <= vw - 10.0 + 0.01);
+        assert!(x >= 10.0);
+        // 矮窗：底部不足时上收夹紧，不越底界。
+        let (vh, est_h) = (300.0, 260.0);
+        let (_, y) = external_popup_position(200.0, 280.0, est_h, 1200.0, vh, 264.0);
+        assert_eq!(y, vh - est_h - 10.0);
+        assert!(y + est_h <= vh - 10.0 + 0.01);
+        assert!(y >= 10.0);
+        // 极窄/极矮窗口：安全下限仍为 10，绝不出现非法夹紧。
+        let (x, y) = external_popup_position(0.0, 0.0, 999.0, 100.0, 100.0, 264.0);
+        assert_eq!((x, y), (10.0, 10.0));
     }
 }

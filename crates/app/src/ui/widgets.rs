@@ -164,6 +164,51 @@ pub(crate) fn pill_shadow(is_dark: bool) -> Vec<BoxShadow> {
     ]
 }
 
+/// 独立对照窗右上角微浮胶囊阴影：浅色轻柔、深色更沉，贴图之上仍清晰立体。
+pub(crate) fn compare_capsule_shadow(is_dark: bool) -> Vec<BoxShadow> {
+    let (near_a, far_a, far_y, far_blur) = if is_dark {
+        (0.24, 0.42, 8.0, 24.0)
+    } else {
+        (0.06, 0.12, 6.0, 20.0)
+    };
+    vec![
+        BoxShadow {
+            color: hsla(0., 0., 0., near_a),
+            offset: point(px(0.), px(1.)),
+            blur_radius: px(2.),
+            spread_radius: px(0.),
+            inset: false,
+        },
+        BoxShadow {
+            color: hsla(0., 0., 0., far_a),
+            offset: point(px(0.), px(far_y)),
+            blur_radius: px(far_blur),
+            spread_radius: px(0.),
+            inset: false,
+        },
+    ]
+}
+
+/// 独立对照窗已置顶提示蓝点的主题底色描边环 + 淡蓝柔影。
+pub(crate) fn compare_pin_dot_shadow(p: &Palette) -> Vec<BoxShadow> {
+    vec![
+        BoxShadow {
+            color: alpha_mul(p.canvas, 0.85),
+            offset: point(px(0.), px(0.)),
+            blur_radius: px(0.),
+            spread_radius: px(2.),
+            inset: false,
+        },
+        BoxShadow {
+            color: alpha_mul(p.accent, if p.is_dark { 0.55 } else { 0.45 }),
+            offset: point(px(0.), px(2.)),
+            blur_radius: px(6.),
+            spread_radius: px(0.),
+            inset: false,
+        },
+    ]
+}
+
 /// 列表卡片贴地微阴影：1–2px 极小模糊、极低不透明度，绝不溢出填满卡片夹缝。
 pub(crate) fn card_shadow(is_dark: bool) -> Vec<BoxShadow> {
     if is_dark {

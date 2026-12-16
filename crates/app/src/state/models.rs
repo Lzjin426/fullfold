@@ -10,8 +10,6 @@ pub(crate) enum ContextMenuKind {
     Folder { id: FolderId, name: String },
     Tag(String),
     TrashNav,
-    /// 侧栏「文件夹 +」菜单：新建文件夹 / 导入 Quiet 仓库…。
-    FolderAdd,
     /// Quiet 仓库条目右键：只提供「移除此仓库」（仅移除引用，不删 Quiet 文件）。
     QuietRepo { id: String, name: String, path: String },
     /// Quiet 图库图片：菜单只提供「导入到图库」的目标文件夹选择。

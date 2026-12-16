@@ -30,7 +30,6 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("找不到更新服务器，请检查网络连接后重试", "Update server not found. Check your network and retry."),
     ("把图片拖进来，或导入本地文件夹，随时找回每一张素材。", "Drop images here or import a local folder to keep every item at hand."),
     ("把暂时不用的素材归档，之后随时可以找回。", "Archive items you do not need right now; restore them anytime."),
-    ("把本机 Quiet 库作为只读图库来源", "Use a local Quiet library as a read-only gallery source"),
     ("把筛选条件放宽一些，或清空筛选回到全部内容。", "Loosen the filters or clear them to see everything."),
     ("把素材拖到这里，或从其他位置移动进来。", "Drag items here or move them from elsewhere."),
     ("把选中的 {} 项移入回收站？", "Move the {0} selected items to Trash?"),

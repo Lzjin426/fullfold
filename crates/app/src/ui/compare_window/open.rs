@@ -417,11 +417,7 @@ mod native {
                 show: true,
                 ..Default::default()
             };
-            let spec = CompareWindowSpec {
-                title,
-                dims,
-                asset,
-            };
+            let spec = CompareWindowSpec { dims, asset };
             let opened = gpui_kit::open_window(options, cx, move |window, cx| {
                 cx.new(|cx| CompareWindowView::new(window, cx, spec))
             });

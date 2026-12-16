@@ -1,4 +1,4 @@
-//! 独立单图对照窗视图：纯净画布 + 悬停轻量顶栏 + 与主界面一致的看图交互。
+//! 独立单图对照窗视图：纯净画布 + 悬停右上角微浮胶囊 + 左下缩放角标 + 与主界面一致的看图交互。
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{Theme, h_flex, v_flex};
@@ -7,38 +7,37 @@ use gpui_kit::*;
 use web_time::Instant;
 
 use crate::motion::{Curve, FADE_IN_MS, FADE_OUT_MS, Tween};
-use crate::palette::{self, Palette, alpha_mul};
+use crate::palette::{self, Palette, RADIUS_PILL, alpha_mul};
 use crate::ui::image_viewer::{ImageViewerState, ScrollEnv, ViewerRect, ViewerViewport};
-use crate::ui::widgets::{asset_img, icon_el, pill_shadow};
+use crate::ui::widgets::{
+    asset_img, compare_capsule_shadow, compare_pin_dot_shadow, icon_el,
+};
 use crate::{PreviewAssetState, underlay_visible};
 
 use super::logic::{
-    COMPARE_TOPBAR_H, COMPARE_TOPBAR_HOT_H, COMPARE_TOPBAR_SIDE, COMPARE_TOPBAR_TOP,
-    compare_pin_toggled,
+    COMPARE_CAPSULE_BTN_H, COMPARE_CAPSULE_BTN_PAD_X, COMPARE_CAPSULE_GAP, COMPARE_CAPSULE_H,
+    COMPARE_CAPSULE_PAD, COMPARE_DRAG_STRIP_H, COMPARE_OVERLAY_INSET, COMPARE_PIN_DOT_SIZE,
+    COMPARE_SEPARATOR_H, compare_controls_target, compare_pin_dot_opacity, compare_pin_toggled,
 };
 
 /// 打开对照窗时传入的初始内容。
 pub(crate) struct CompareWindowSpec {
-    pub title: String,
     pub dims: Option<(u32, u32)>,
     pub asset: PreviewAssetState,
 }
 
 /// 独立单图对照窗的视图实体。
 pub(crate) struct CompareWindowView {
-    title: String,
     dims: Option<(u32, u32)>,
     asset: PreviewAssetState,
     viewer: ImageViewerState,
     pinned: bool,
     image_cache: Entity<crate::image_cache::BudgetedImageCache>,
     focus: FocusHandle,
-    /// 指针位于顶部热区（由窗口级鼠标事件驱动）。
-    top_hot: bool,
-    /// 指针位于窗口内。
+    /// 指针位于窗口内（由窗口级鼠标事件驱动）：进入任意位置即显现胶囊与缩放角标。
     window_hovered: bool,
-    toolbar_target: f32,
-    toolbar_tween: Tween,
+    controls_target: f32,
+    controls_tween: Tween,
     hovered: Option<&'static str>,
     _active_sub: Option<Subscription>,
 }
@@ -64,26 +63,24 @@ impl CompareWindowView {
             if window.is_window_active() {
                 this.focus.focus(window, cx);
             } else {
-                this.top_hot = false;
                 this.window_hovered = false;
-                this.sync_toolbar(cx);
+                this.hovered = None;
+                this.sync_controls(cx);
             }
         });
         let image_cache = cx.new(|_| {
             crate::image_cache::BudgetedImageCache::new(crate::image_cache::IMAGE_BUDGET_BYTES)
         });
         Self {
-            title: spec.title,
             dims: spec.dims,
             asset: spec.asset,
             viewer: ImageViewerState::new(),
             pinned: false,
             image_cache,
             focus,
-            top_hot: false,
             window_hovered: false,
-            toolbar_target: 0.0,
-            toolbar_tween: Tween::new(0.0),
+            controls_target: 0.0,
+            controls_tween: Tween::new(0.0),
             hovered: None,
             _active_sub: Some(active_sub),
         }
@@ -123,23 +120,19 @@ impl CompareWindowView {
         self.viewport_for_size((size.width.as_f32(), size.height.as_f32()))
     }
 
-    /// 顶栏显隐目标切换：指针进入顶部热区柔和浮现，移开后淡淡隐藏。
-    fn sync_toolbar(&mut self, cx: &mut Context<Self>) {
-        let target = if self.top_hot && self.window_hovered {
-            1.0
-        } else {
-            0.0
-        };
-        if (self.toolbar_target - target).abs() < 0.001 {
+    /// 悬停控件显隐目标切换：指针进入窗口任意位置即柔和浮现，移出窗口淡淡隐藏。
+    fn sync_controls(&mut self, cx: &mut Context<Self>) {
+        let target = compare_controls_target(self.window_hovered);
+        if (self.controls_target - target).abs() < 0.001 {
             return;
         }
-        self.toolbar_target = target;
+        self.controls_target = target;
         let duration = if target > 0.5 {
             FADE_IN_MS
         } else {
             FADE_OUT_MS
         };
-        self.toolbar_tween
+        self.controls_tween
             .retarget(target, duration, Curve::EaseOut, Instant::now());
         cx.notify();
     }
@@ -152,9 +145,7 @@ impl CompareWindowView {
         vp_size: (f32, f32),
         cx: &mut Context<Self>,
     ) {
-        let top_hot = hovered && pos.1 <= COMPARE_TOPBAR_HOT_H;
-        let hot_changed = self.top_hot != top_hot || self.window_hovered != hovered;
-        self.top_hot = top_hot;
+        let hot_changed = self.window_hovered != hovered;
         self.window_hovered = hovered;
         let vp = self.viewport_for_size(vp_size);
         let mut changed = false;
@@ -167,7 +158,7 @@ impl CompareWindowView {
             changed |= self.viewer.drag_move(&vp, pos, false);
         }
         if hot_changed {
-            self.sync_toolbar(cx);
+            self.sync_controls(cx);
         }
         if changed {
             cx.notify();
@@ -269,12 +260,13 @@ impl CompareWindowView {
         }
     }
 
-    fn toolbar_button(key: &'static str, hovered: bool, p: &Palette) -> Stateful<Div> {
+    fn capsule_icon_button(key: &'static str, hovered: bool, p: &Palette) -> Stateful<Div> {
         div()
             .id(key)
-            .w(px(28.))
-            .h(px(28.))
-            .rounded(px(7.))
+            .flex_shrink_0()
+            .w(px(COMPARE_CAPSULE_BTN_H))
+            .h(px(COMPARE_CAPSULE_BTN_H))
+            .rounded(px(RADIUS_PILL))
             .flex()
             .items_center()
             .justify_center()
@@ -282,72 +274,31 @@ impl CompareWindowView {
             .bg(alpha_mul(p.hover, if hovered { 1.0 } else { 0.0 }))
     }
 
-    fn render_toolbar(
+    fn capsule_separator(p: &Palette) -> Div {
+        div()
+            .w(px(1.))
+            .h(px(COMPARE_SEPARATOR_H))
+            .flex_shrink_0()
+            .mx(px(2.))
+            .bg(palette::compare_capsule_separator(p.is_dark))
+    }
+
+    /// 右上角紧凑磨砂微胶囊：图钉置顶 · 适应 / 1:1 · 关闭，仅包裹按钮绝不拉通栏。
+    fn render_capsule(
         &mut self,
         p: &Palette,
         alpha: f32,
-        zoom_text: String,
         vp: &ViewerViewport,
         cx: &mut Context<Self>,
     ) -> Div {
         let hover = self.hovered;
-        let side = if crate::platform::caps().is_macos {
-            76.0
-        } else {
-            COMPARE_TOPBAR_SIDE
-        };
-        let title_block = h_flex()
-            .flex_1()
-            .min_w(px(0.))
-            .h(px(28.))
-            .items_center()
-            .gap(px(8.))
-            .window_control_area(WindowControlArea::Drag)
-            .child(
-                div()
-                    .min_w(px(0.))
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .text_size(px(12.5))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(p.text)
-                    .child(self.title.clone()),
-            )
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .text_size(px(11.5))
-                    .text_color(p.text_tertiary)
-                    .child(zoom_text),
-            );
 
-        // 窗口置顶：唯一的开关图标，激活态用强调蓝实底 + 白图标清晰可辨；绝不出现透明度滑块。
-        let pin_fg = if self.pinned {
-            white()
-        } else if hover == Some("compare:pin") {
-            p.text
-        } else {
-            p.text_secondary
-        };
-        let pin_bg = if self.pinned {
-            p.accent
-        } else if hover == Some("compare:pin") {
-            p.hover
-        } else {
-            palette::transparent()
-        };
-        let pin_btn = div()
-            .id("compare:pin")
-            .w(px(28.))
-            .h(px(28.))
-            .rounded(px(7.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_pointer()
-            .bg(pin_bg)
-            .child(icon_el(IconName::Pin, 14., pin_fg))
+        // 窗口置顶：未置顶常规态，激活后主题蓝实底 + 纯白图钉图标。
+        let pin_hovered = hover == Some("compare:pin");
+        let pin_fg = if self.pinned { white() } else { p.text };
+        let pin_btn = Self::capsule_icon_button("compare:pin", pin_hovered && !self.pinned, p)
+            .when(self.pinned, |d| d.bg(p.accent))
+            .child(icon_el(IconName::Pin, 13.5, pin_fg))
             .on_hover(cx.listener(|this, h: &bool, _, cx| {
                 this.hovered = if *h { Some("compare:pin") } else { None };
                 cx.notify();
@@ -357,19 +308,31 @@ impl CompareWindowView {
             }));
 
         let fit_active = self.viewer.is_fit(vp);
-        let fit_btn = Self::toolbar_button("compare:fit", hover == Some("compare:fit"), p)
-            .px(px(7.))
-            .w_auto()
-            .when(fit_active, |d| d.bg(p.accent_soft))
+        let fit_hovered = hover == Some("compare:fit");
+        let fit_btn = div()
+            .id("compare:fit")
+            .flex_shrink_0()
+            .h(px(COMPARE_CAPSULE_BTN_H))
+            .px(px(COMPARE_CAPSULE_BTN_PAD_X))
+            .rounded(px(RADIUS_PILL))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .bg(if fit_active {
+                p.active
+            } else {
+                alpha_mul(p.hover, if fit_hovered { 1.0 } else { 0.0 })
+            })
             .child(
                 div()
                     .text_size(px(11.5))
                     .font_weight(if fit_active {
                         FontWeight::SEMIBOLD
                     } else {
-                        FontWeight::NORMAL
+                        FontWeight::MEDIUM
                     })
-                    .text_color(if fit_active { p.accent } else { p.text_secondary })
+                    .text_color(p.text)
                     .child(crate::i18n::t("适应")),
             )
             .on_hover(cx.listener(|this, h: &bool, _, cx| {
@@ -383,19 +346,31 @@ impl CompareWindowView {
             }));
 
         let actual_active = self.viewer.is_actual(vp);
-        let actual_btn = Self::toolbar_button("compare:actual", hover == Some("compare:actual"), p)
-            .px(px(7.))
-            .w_auto()
-            .when(actual_active, |d| d.bg(p.accent_soft))
+        let actual_hovered = hover == Some("compare:actual");
+        let actual_btn = div()
+            .id("compare:actual")
+            .flex_shrink_0()
+            .h(px(COMPARE_CAPSULE_BTN_H))
+            .px(px(COMPARE_CAPSULE_BTN_PAD_X))
+            .rounded(px(RADIUS_PILL))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .bg(if actual_active {
+                p.active
+            } else {
+                alpha_mul(p.hover, if actual_hovered { 1.0 } else { 0.0 })
+            })
             .child(
                 div()
                     .text_size(px(11.5))
                     .font_weight(if actual_active {
                         FontWeight::SEMIBOLD
                     } else {
-                        FontWeight::NORMAL
+                        FontWeight::MEDIUM
                     })
-                    .text_color(if actual_active { p.accent } else { p.text_secondary })
+                    .text_color(p.text)
                     .child("1:1"),
             )
             .on_hover(cx.listener(|this, h: &bool, _, cx| {
@@ -408,16 +383,14 @@ impl CompareWindowView {
                 cx.notify();
             }));
 
-        let close_fg = if hover == Some("compare:close") {
-            p.danger
-        } else {
-            p.text_secondary
-        };
-        let close_btn = Self::toolbar_button("compare:close", hover == Some("compare:close"), p)
-            .when(hover == Some("compare:close"), |d| {
-                d.bg(alpha_mul(p.danger, 0.10))
-            })
-            .child(icon_el(IconName::X, 14., close_fg))
+        let close_hovered = hover == Some("compare:close");
+        let close_btn = Self::capsule_icon_button("compare:close", close_hovered, p)
+            .when(close_hovered, |d| d.bg(alpha_mul(p.danger, 0.14)))
+            .child(icon_el(
+                IconName::X,
+                14.,
+                if close_hovered { p.danger } else { p.text },
+            ))
             .on_hover(cx.listener(|this, h: &bool, _, cx| {
                 this.hovered = if *h { Some("compare:close") } else { None };
                 cx.notify();
@@ -428,25 +401,44 @@ impl CompareWindowView {
 
         h_flex()
             .absolute()
-            .top(px(COMPARE_TOPBAR_TOP))
-            .left(px(side))
-            .right(px(side))
-            .h(px(COMPARE_TOPBAR_H))
-            .px(px(10.))
-            .gap(px(4.))
+            .top(px(COMPARE_OVERLAY_INSET))
+            .right(px(COMPARE_OVERLAY_INSET))
+            .h(px(COMPARE_CAPSULE_H))
+            .p(px(COMPARE_CAPSULE_PAD))
+            .gap(px(COMPARE_CAPSULE_GAP))
             .items_center()
-            .rounded(px(palette::RADIUS_CONTROL))
-            .bg(alpha_mul(p.raised, 0.92))
+            .rounded(px(RADIUS_PILL))
+            .bg(palette::compare_capsule_bg(p.is_dark))
             .border_1()
-            .border_color(alpha_mul(p.border, 0.85))
-            .shadow(pill_shadow(p.is_dark))
+            .border_color(palette::compare_capsule_border(p.is_dark))
+            .shadow(compare_capsule_shadow(p.is_dark))
             .occlude()
             .opacity(alpha)
-            .child(title_block)
             .child(pin_btn)
+            .child(Self::capsule_separator(p))
             .child(fit_btn)
             .child(actual_btn)
+            .child(Self::capsule_separator(p))
             .child(close_btn)
+    }
+
+    /// 左下角轻量缩放百分比角标：悬停时柔和显现，绝不占顶部空间。
+    fn render_zoom_chip(&self, p: &Palette, alpha: f32, zoom_text: String) -> Div {
+        div()
+            .absolute()
+            .left(px(COMPARE_OVERLAY_INSET))
+            .bottom(px(COMPARE_OVERLAY_INSET))
+            .px(px(8.))
+            .py(px(3.))
+            .rounded(px(RADIUS_PILL))
+            .bg(palette::compare_zoom_chip_bg(p.is_dark))
+            .border_1()
+            .border_color(palette::compare_zoom_chip_border(p.is_dark))
+            .text_size(px(11.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(p.text_secondary)
+            .opacity(alpha)
+            .child(zoom_text)
     }
 
     fn render_canvas_watcher(&self, cx: &Context<Self>) -> impl IntoElement + 'static {
@@ -489,9 +481,9 @@ impl CompareWindowView {
                         return;
                     }
                     let _ = exit_weak.update(cx, |view, cx| {
-                        view.top_hot = false;
                         view.window_hovered = false;
-                        view.sync_toolbar(cx);
+                        view.hovered = None;
+                        view.sync_controls(cx);
                     });
                 });
             },
@@ -506,15 +498,15 @@ impl CompareWindowView {
 impl Render for CompareWindowView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = current_palette(cx);
-        // 指针离开窗口（平台坐标兜底，避免 HTCAPTION 区误报）时立即开始顶栏淡出。
+        // 指针离开窗口（平台坐标兜底，避免 HTCAPTION 区误报）时立即开始胶囊淡出。
         if !crate::platform::compare_window::pointer_inside_window(window)
-            && (self.window_hovered || self.top_hot)
+            && self.window_hovered
         {
             self.window_hovered = false;
-            self.top_hot = false;
-            if self.toolbar_target > 0.5 {
-                self.toolbar_target = 0.0;
-                self.toolbar_tween
+            self.hovered = None;
+            if self.controls_target > 0.5 {
+                self.controls_target = 0.0;
+                self.controls_tween
                     .retarget(0.0, FADE_OUT_MS, Curve::EaseOut, Instant::now());
             }
         }
@@ -535,12 +527,27 @@ impl Render for CompareWindowView {
         let zoom_text = format!("{}%", (scale * 100.0).round().max(1.0) as u32);
 
         let now = Instant::now();
-        let toolbar_alpha = self.toolbar_tween.value(now).clamp(0.0, 1.0);
-        if !self.toolbar_tween.done(now) {
+        let controls_alpha = self.controls_tween.value(now).clamp(0.0, 1.0);
+        if !self.controls_tween.done(now) {
             window.request_animation_frame();
         }
-        let toolbar = (toolbar_alpha > 0.01)
-            .then(|| self.render_toolbar(&p, toolbar_alpha, zoom_text, &vp, cx));
+        let capsule = (controls_alpha > 0.01)
+            .then(|| self.render_capsule(&p, controls_alpha, &vp, cx));
+        let zoom_chip = (controls_alpha > 0.01)
+            .then(|| self.render_zoom_chip(&p, controls_alpha, zoom_text));
+        let pin_dot_alpha = compare_pin_dot_opacity(self.pinned, controls_alpha);
+        let pin_dot = (pin_dot_alpha > 0.01).then(|| {
+            div()
+                .absolute()
+                .top(px(COMPARE_OVERLAY_INSET))
+                .right(px(COMPARE_OVERLAY_INSET))
+                .w(px(COMPARE_PIN_DOT_SIZE))
+                .h(px(COMPARE_PIN_DOT_SIZE))
+                .rounded(px(COMPARE_PIN_DOT_SIZE * 0.5))
+                .bg(p.accent)
+                .shadow(compare_pin_dot_shadow(&p))
+                .opacity(pin_dot_alpha)
+        });
 
         let image_box = div()
             .absolute()
@@ -550,12 +557,13 @@ impl Render for CompareWindowView {
             .h(px(content_h))
             .child(self.render_image_state(&p));
 
+        // 顶部透明拖拽热区：去掉通栏顶条后仍可按住窗口顶部自由拖动整窗。
         let top_drag_strip = div()
             .absolute()
             .top_0()
             .left_0()
             .right_0()
-            .h(px(32.))
+            .h(px(COMPARE_DRAG_STRIP_H))
             .window_control_area(WindowControlArea::Drag);
 
         let watcher = self.render_canvas_watcher(cx);
@@ -614,6 +622,8 @@ impl Render for CompareWindowView {
             .child(watcher)
             .child(image_box)
             .child(top_drag_strip)
-            .children(toolbar)
+            .children(pin_dot)
+            .children(capsule)
+            .children(zoom_chip)
     }
 }

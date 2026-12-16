@@ -16,14 +16,41 @@ pub(crate) const COMPARE_WINDOW_MIN_W: f32 = 360.0;
 pub(crate) const COMPARE_WINDOW_MIN_H: f32 = 280.0;
 /// 无尺寸信息（示范占位图 / 解析失败）时的回退窗口尺寸。
 pub(crate) const COMPARE_FALLBACK_SIZE: (f32, f32) = (720.0, 540.0);
-/// 悬停顶栏热区高度（逻辑 px）：指针进入窗口顶部这一条带时顶栏柔和浮现。
-pub(crate) const COMPARE_TOPBAR_HOT_H: f32 = 64.0;
-/// 顶栏 UI 高度（不含上下留白）。
-pub(crate) const COMPARE_TOPBAR_H: f32 = 38.0;
-/// 顶栏距窗口上缘的悬停留白。
-pub(crate) const COMPARE_TOPBAR_TOP: f32 = 10.0;
-/// 顶栏距左右边缘的悬停留白。
-pub(crate) const COMPARE_TOPBAR_SIDE: f32 = 12.0;
+/// 对照窗四周悬浮元素（右上胶囊 / 已置顶蓝点 / 左下缩放角标）距窗口边缘的统一内缩。
+pub(crate) const COMPARE_OVERLAY_INSET: f32 = 10.0;
+/// 右上角微浮胶囊内边距与按钮间距。
+pub(crate) const COMPARE_CAPSULE_PAD: f32 = 3.0;
+pub(crate) const COMPARE_CAPSULE_GAP: f32 = 2.0;
+/// 胶囊内按钮高度、文字按钮左右内边距与竖分隔线高度。
+pub(crate) const COMPARE_CAPSULE_BTN_H: f32 = 26.0;
+pub(crate) const COMPARE_CAPSULE_BTN_PAD_X: f32 = 7.0;
+pub(crate) const COMPARE_SEPARATOR_H: f32 = 12.0;
+/// 胶囊总高 = 按钮高 + 上下内边距 + 上下各 1px 描边（26 + 3×2 + 2）。
+pub(crate) const COMPARE_CAPSULE_H: f32 =
+    COMPARE_CAPSULE_BTN_H + COMPARE_CAPSULE_PAD * 2.0 + 2.0;
+/// 已置顶提示蓝点直径（平时态唯一轻量提示）。
+pub(crate) const COMPARE_PIN_DOT_SIZE: f32 = 8.0;
+/// 顶部透明拖拽热区高度：去掉通栏顶条后仍可按住窗口顶部自由拖动。
+pub(crate) const COMPARE_DRAG_STRIP_H: f32 = 32.0;
+
+/// 悬停控件（右上胶囊 + 左下缩放角标）的淡入淡出目标值：
+/// 只要指针在窗口内任意位置即显现，移出窗口淡出。
+pub(crate) const fn compare_controls_target(window_hovered: bool) -> f32 {
+    if window_hovered {
+        1.0
+    } else {
+        0.0
+    }
+}
+
+/// 已置顶提示蓝点的不透明度：胶囊隐藏时以 0.92 显露，胶囊浮现时随其淡出让位。
+pub(crate) fn compare_pin_dot_opacity(pinned: bool, controls_alpha: f32) -> f32 {
+    if pinned {
+        (1.0 - controls_alpha.clamp(0.0, 1.0)) * 0.92
+    } else {
+        0.0
+    }
+}
 
 /// 屏幕可用区（逻辑像素，全局坐标）。
 #[derive(Clone, Copy, Debug, PartialEq)]

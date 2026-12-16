@@ -425,7 +425,7 @@ impl AppView {
             .h_full()
             .child(
                 h_flex()
-                    .h(px(46.))
+                    .h(px(52.))
                     .flex_shrink_0()
                     .px(px(20.))
                     .border_b_1()
@@ -434,31 +434,16 @@ impl AppView {
                     .justify_between()
                     .gap(px(12.))
                     .child(
-                        v_flex()
+                        div()
                             .flex_1()
                             .min_w(px(0.))
-                            .gap(px(1.))
-                            .child(
-                                div()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .text_size(px(15.5))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(s.text_strong)
-                                    .child(active_tab.label()),
-                            )
-                            .when(active_tab == SettingsTab::About, |d| {
-                                d.child(
-                                    div()
-                                        .overflow_hidden()
-                                        .whitespace_nowrap()
-                                        .text_ellipsis()
-                                        .text_size(px(11.5))
-                                        .text_color(s.text2)
-                                        .child(crate::i18n::t("版本更新、项目主页与更新记录")),
-                                )
-                            }),
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_size(px(15.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(s.text_strong)
+                            .child(active_tab.label()),
                     )
                     .child(
                         div()

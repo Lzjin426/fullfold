@@ -141,102 +141,36 @@ pub(crate) fn quiet_import_folder_choices(
     out
 }
 
-/// 侧栏「文件夹 +」菜单项：新建文件夹恒可用；导入 Quiet 仓库按 CLI 是否就绪启用。
+/// 侧栏「文件夹 +」点击后的唯一动作：无论剪藏页还是图像页，都直接打开
+/// 纯粹的「新建文件夹」弹窗；外部图库接入统一只走上方独立的「外部仓库 +」。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum FolderAddEntry {
-    NewFolder,
-    ImportQuiet,
+pub(crate) enum FolderAddAction {
+    OpenNewFolderDialog,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct FolderAddItem {
-    pub entry: FolderAddEntry,
-    pub label: &'static str,
-    /// 副标题：导入项给出「可用 / 未安装」引导。
-    pub hint: Option<&'static str>,
-    pub enabled: bool,
-}
-
-/// 侧栏「文件夹 +」当前空间是否弹出菜单：
-/// 仅图像模式保留菜单（新建文件夹 + 导入外部仓库…）；剪藏模式直接新建文件夹。
-pub(crate) fn folder_add_opens_menu(space: AppSpace) -> bool {
-    space == AppSpace::Gallery
-}
-
-pub(crate) fn folder_add_menu_items(space: AppSpace, quiet_cli_present: bool) -> Vec<FolderAddItem> {
-    if !folder_add_opens_menu(space) {
-        return Vec::new();
-    }
-    vec![
-        FolderAddItem {
-            entry: FolderAddEntry::NewFolder,
-            label: crate::i18n::t("新建文件夹"),
-            hint: None,
-            enabled: true,
-        },
-        FolderAddItem {
-            entry: FolderAddEntry::ImportQuiet,
-            label: crate::i18n::t("导入外部仓库…"),
-            hint: Some(if quiet_cli_present {
-                crate::i18n::t("把本机 Quiet 库作为只读图库来源")
-            } else {
-                crate::i18n::t("未找到 Quiet 连接组件 · 装好后可用")
-            }),
-            enabled: quiet_cli_present,
-        },
-    ]
+pub(crate) const fn folder_add_action(_space: AppSpace) -> FolderAddAction {
+    FolderAddAction::OpenNewFolderDialog
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        copyable_source_url, folder_add_menu_items, folder_add_opens_menu,
-        folder_color_popover_menu, is_folder_color_popover_name, quicklook_card_rect, scrim_alphas,
-        FolderAddEntry,
+        copyable_source_url, folder_add_action, folder_color_popover_menu, is_folder_color_popover_name,
+        quicklook_card_rect, scrim_alphas, FolderAddAction,
     };
     use crate::AppSpace;
     use gpui_kit::{point, px};
 
     #[::core::prelude::v1::test]
-    fn folder_add_menu_disables_quiet_import_without_cli() {
-        // 图像模式 + CLI 就绪：两项都可点，导入项带一句可用说明。
-        let ready = folder_add_menu_items(AppSpace::Gallery, true);
-        assert_eq!(ready.len(), 2);
-        assert!(ready.iter().all(|item| item.enabled));
-        let quiet_ready = ready
-            .iter()
-            .find(|item| item.entry == FolderAddEntry::ImportQuiet)
-            .expect("必须提供导入外部仓库项");
-        assert!(quiet_ready.hint.unwrap().contains("只读"));
-
-        // CLI 缺失：导入项禁用并附安装引导；新建文件夹不受影响。
-        let missing = folder_add_menu_items(AppSpace::Gallery, false);
-        let quiet_missing = missing
-            .iter()
-            .find(|item| item.entry == FolderAddEntry::ImportQuiet)
-            .unwrap();
-        assert!(!quiet_missing.enabled, "未装 CLI 时导入项必须禁用");
-        assert!(quiet_missing.hint.unwrap().contains("未找到 Quiet 连接组件"));
-        let new_folder = missing
-            .iter()
-            .find(|item| item.entry == FolderAddEntry::NewFolder)
-            .unwrap();
-        assert!(new_folder.enabled, "新建文件夹不受 quiet CLI 影响");
-        assert_eq!(new_folder.label, "新建文件夹");
-    }
-
-    #[::core::prelude::v1::test]
-    fn clips_folder_add_skips_menu_and_external_vault_import() {
-        // 剪藏模式：点「+」直接进入新建文件夹，不弹菜单，任何情况下都不出现导入外部仓库入口。
-        assert!(!folder_add_opens_menu(AppSpace::Clips));
-        assert!(folder_add_menu_items(AppSpace::Clips, true).is_empty());
-        assert!(folder_add_menu_items(AppSpace::Clips, false).is_empty());
-        // 图像模式仍保留原菜单（含导入外部仓库…）。
-        assert!(folder_add_opens_menu(AppSpace::Gallery));
-        assert!(
-            folder_add_menu_items(AppSpace::Gallery, true)
-                .iter()
-                .any(|item| item.entry == FolderAddEntry::ImportQuiet)
+    fn folder_add_opens_new_folder_dialog_in_both_spaces() {
+        // 剪藏与图像两页统一：点「文件夹 +」直接新建文件夹，不再弹出任何二级菜单。
+        assert_eq!(
+            folder_add_action(AppSpace::Clips),
+            FolderAddAction::OpenNewFolderDialog
+        );
+        assert_eq!(
+            folder_add_action(AppSpace::Gallery),
+            FolderAddAction::OpenNewFolderDialog
         );
     }
 

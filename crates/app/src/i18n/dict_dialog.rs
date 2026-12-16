@@ -66,7 +66,6 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("导入到图库", "Import to gallery"),
     ("导入图片文件…", "Import image files…"),
     ("导入外部仓库", "Import external vault"),
-    ("导入外部仓库…", "Import external vault…"),
     ("导入失败", "Import failed"),
     ("导入完成后自动打开", "Open automatically when import finishes"),
     ("导入完成：新增 {}，重复 {}，失败 {}", "Import complete: {0} added, {1} duplicates, {2} failed"),

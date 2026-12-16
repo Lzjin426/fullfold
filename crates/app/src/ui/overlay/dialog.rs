@@ -3,16 +3,6 @@
 use super::*;
 use crate::ui::settings_modal::{button_shell, SettingsButtonKind, SettingsStyle};
 
-/// 弹窗顶部固定锚点上限（逻辑像素）：窗口够高时卡片顶部始终钉在这里。
-const DIALOG_TOP_ANCHOR: f32 = 36.0;
-
-/// 弹窗顶部锚点：小窗口时向下自适应，常规窗口固定在顶部锚点，绝不随内容高度上下漂移。
-pub(crate) fn dialog_top_px(viewport_h: f32) -> f32 {
-    DIALOG_TOP_ANCHOR
-        .min(((viewport_h - 320.0).max(32.0)) * 0.5)
-        .max(12.0)
-}
-
 impl AppView {
     pub(crate) fn dialog_validation(&self, cx: &Context<Self>) -> DialogValidation {
         let Some(d) = self.modal.dialog.as_ref() else {
@@ -447,13 +437,15 @@ impl AppView {
         // 不再触发 confirm_dialog）；Esc 组合态由上面的 capture_action 标记后放行给
         // InputState unmark，key_down 只消费标记，绝不关窗或误提交。
 
-        // 顶部固定锚点 + 保留错误槽位：验证提示出现/消失时弹窗顶部与整体高度零跳变。
-        let dialog_top = dialog_top_px(self.viewport_h);
+        // 屏幕正中央 + 保留固定高度错误槽位：验证提示出现/消失时弹窗高度零跳变。
         Some(
             div()
                 .absolute()
                 .inset_0()
                 .occlude()
+                .flex()
+                .items_center()
+                .justify_center()
                 .on_scroll(|_, _, cx| cx.stop_propagation())
                 .on_mouse_move(|_, _, cx| cx.stop_propagation())
                 .bg(hsla(
@@ -462,9 +454,7 @@ impl AppView {
                     0.,
                     crate::ui::shared::modal_shell::scrim_alpha(p.is_dark) * prog,
                 ))
-                .child(
-                    crate::ui::shared::modal_shell::top_centered(dialog_top).child(shell),
-                ),
+                .child(shell),
         )
     }
 

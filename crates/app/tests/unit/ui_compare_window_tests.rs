@@ -1,8 +1,10 @@
 use super::{
-    COMPARE_FALLBACK_SIZE, COMPARE_MAX_H, COMPARE_MAX_W, COMPARE_MIN_H, COMPARE_MIN_W,
-    CompareOpenDecision, CompareOpenTracker, CompareScreen, DragOutPayload, compare_gallery_key,
-    compare_pin_toggled, compare_quiet_key, compare_window_size, drag_release_opens_compare,
-    place_compare_window, pointer_outside_viewport,
+    COMPARE_CAPSULE_BTN_H, COMPARE_CAPSULE_H, COMPARE_FALLBACK_SIZE, COMPARE_MAX_H, COMPARE_MAX_W,
+    COMPARE_MIN_H, COMPARE_MIN_W, COMPARE_OVERLAY_INSET, COMPARE_PIN_DOT_SIZE,
+    CompareOpenDecision, CompareOpenTracker, CompareScreen, DragOutPayload,
+    compare_controls_target, compare_gallery_key, compare_pin_dot_opacity, compare_pin_toggled,
+    compare_quiet_key, compare_window_size, drag_release_opens_compare, place_compare_window,
+    pointer_outside_viewport,
 };
 use std::path::Path;
 
@@ -153,4 +155,23 @@ fn placement_keeps_window_inside_screen_near_drop_point() {
     assert_eq!(id, Some(2));
     assert!(x >= 1920.0 + 12.0 && x + 480.0 <= 1920.0 + 1280.0);
     assert!(y >= 12.0);
+}
+
+#[test]
+fn floating_capsule_geometry_and_pin_dot_crossfade() {
+    // 右上微浮胶囊：10px 内缩、26px 按钮 + 3px 内边距 + 1px 描边 = 34px，只包裹按钮不拉通栏。
+    assert_eq!(COMPARE_OVERLAY_INSET, 10.0);
+    assert_eq!(COMPARE_CAPSULE_BTN_H, 26.0);
+    assert_eq!(COMPARE_CAPSULE_H, 34.0);
+    // 平时态（指针不在窗口内）：悬停控件目标为 0，已置顶蓝点以 0.92 显露。
+    assert_eq!(compare_controls_target(false), 0.0);
+    assert!((compare_pin_dot_opacity(true, 0.0) - 0.92).abs() < 1e-6);
+    assert!((COMPARE_PIN_DOT_SIZE - 8.0).abs() < 1e-6);
+    // 悬停态（指针在窗口任意位置）：胶囊浮现；蓝点随胶囊淡出让位。
+    assert_eq!(compare_controls_target(true), 1.0);
+    assert_eq!(compare_pin_dot_opacity(true, 1.0), 0.0);
+    assert!((compare_pin_dot_opacity(true, 0.5) - 0.46).abs() < 1e-5);
+    // 未置顶：平时态与悬停态都不出现任何蓝点。
+    assert_eq!(compare_pin_dot_opacity(false, 0.0), 0.0);
+    assert_eq!(compare_pin_dot_opacity(false, 0.5), 0.0);
 }
