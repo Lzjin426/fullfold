@@ -670,3 +670,69 @@ fn remove_tag_from_all_cleans_only_that_tag_and_keeps_other_records() {
         ImageTagResolution::Untagged
     );
 }
+
+#[test]
+fn cross_folder_tag_search_uses_allowed_tagged_records_and_same_rel_stays_distinct() {
+    let lib = tempdir().unwrap();
+    let first = tempdir().unwrap();
+    let second = tempdir().unwrap();
+    let unmounted = tempdir().unwrap();
+    write_image(&first.path().join("shots/a.png"), b"first-a");
+    write_image(&first.path().join("other/b.png"), b"first-b");
+    write_image(&second.path().join("shots/a.png"), b"second-a");
+    write_image(&second.path().join("shots/c.png"), b"second-c");
+    write_image(&unmounted.path().join("shots/a.png"), b"unmounted-a");
+
+    let mut store = ExternalTagStore::open(lib.path()).unwrap();
+    store
+        .set_image_tags(first.path(), "shots/a.png", &["work".into(), "travel".into()])
+        .unwrap();
+    store
+        .set_image_tags(first.path(), "other/b.png", &["work".into()])
+        .unwrap();
+    store
+        .set_image_tags(second.path(), "shots/a.png", &["travel".into(), "work".into()])
+        .unwrap();
+    store
+        .set_image_tags(second.path(), "shots/c.png", &["travel".into()])
+        .unwrap();
+    store
+        .set_image_tags(unmounted.path(), "shots/a.png", &["work".into(), "travel".into()])
+        .unwrap();
+    // 标记为已打标但内容被替换：筛选不得返回旧标签。
+    write_image(&first.path().join("other/b.png"), b"replaced-b");
+
+    let first_id = source_id_for_root(first.path());
+    let second_id = source_id_for_root(second.path());
+    let sources = [(&first_id[..], first.path()), (&second_id[..], second.path())];
+
+    // AND：同名不同根都命中，各自按来源+相对路径区分；未挂载/未授权来源与替换内容不出现。
+    let both = store.find_matching_in_sources(&["WORK".into(), "travel".into()], &sources);
+    assert_eq!(both.len(), 2);
+    assert_eq!(
+        (&both[0].source_id[..], &both[0].rel[..], &both[0].name[..], both[0].bytes),
+        (&first_id[..], "shots/a.png", "a.png", 7)
+    );
+    assert_eq!(
+        (&both[1].source_id[..], &both[1].rel[..]),
+        (&second_id[..], "shots/a.png")
+    );
+    assert_ne!(both[0].source_id, both[1].source_id);
+    let single = store.find_matching_in_sources(&["work".into()], &sources);
+    assert_eq!(single.len(), 2, "替换内容的记录不得返回，只剩两张 a.png");
+    assert!(single.iter().all(|hit| hit.rel == "shots/a.png"));
+
+    // 只给第一个来源时绝不返回第二个来源的同名图片。
+    let only_first = store.find_matching_in_sources(&["work".into()], &[(&first_id[..], first.path())]);
+    assert_eq!(only_first.len(), 1);
+    assert_eq!(only_first[0].source_id, first_id);
+
+    // 空所选标签不做标签约束，但仍只返回已授权来源内已打标且核对通过的记录。
+    let all = store.find_matching_in_sources(&[], &sources);
+    assert_eq!(all.len(), 3);
+    assert!(all.iter().all(|hit| hit.rel != "other/b.png"));
+
+    // 外部文件保持只读不变。
+    assert_eq!(fs::read(first.path().join("shots/a.png")).unwrap(), b"first-a");
+    assert_eq!(fs::read(second.path().join("shots/a.png")).unwrap(), b"second-a");
+}

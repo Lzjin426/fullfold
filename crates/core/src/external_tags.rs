@@ -113,6 +113,25 @@ pub fn normalize_tag_name(raw: &str) -> Option<String> {
     normalize_tags(&[stripped.to_string()]).into_iter().next()
 }
 
+/// 按标签跨文件夹筛选命中的已核对图片（来源 + 相对路径共同标识）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TaggedImageMatch {
+    /// 来源标识（外部文件夹路径哈希）。
+    pub source_id: String,
+    /// 相对来源根的路径（`/` 分隔）。
+    pub rel: String,
+    /// 文件名（含扩展名）。
+    pub name: String,
+    /// 文件修改时间（Unix 毫秒）。
+    pub mtime_ms: i64,
+    /// 文件字节数。
+    pub bytes: u64,
+    /// 像素宽（仅头部解析，失败为 0）。
+    pub width: u32,
+    /// 像素高（仅头部解析，失败为 0）。
+    pub height: u32,
+}
+
 /// 跨文件夹标签查找的候选图片引用。
 ///
 /// 由调用方从已挂载且获授权的 `Folder` 仓库扫描结果构造；`root` 只用于当前运行时按需
@@ -446,6 +465,61 @@ impl ExternalTagStore {
         matched
     }
 
+    /// 按标签跨已授权来源查找：只遍历调用方给出的允许来源中的**已打标记录**，
+    /// 且仅对存储标签已满足全部所选标签（AND）的候选按需核对内容摘要；
+    /// 未打标图片、未授权来源与未挂载来源都不会被读取或扫描。
+    ///
+    /// 所选标签为空时不做标签约束（仍只返回已打标且核对通过的记录），与主库
+    /// `Filter.tags` 空值语义一致；返回顺序按来源顺序、同来源内按相对路径稳定排序。
+    pub fn find_matching_in_sources(
+        &self,
+        selected_tags: &[String],
+        sources: &[(&str, &Path)],
+    ) -> Vec<TaggedImageMatch> {
+        let selected = normalize_tags(selected_tags);
+        let mut out = Vec::new();
+        let mut seen_sources = std::collections::BTreeSet::new();
+        for (source_id, root) in sources {
+            if !seen_sources.insert(*source_id) {
+                continue;
+            }
+            let Some(source) = self.data.sources.get(*source_id) else {
+                continue;
+            };
+            for (rel, record) in &source.images {
+                let record_tags = normalize_tags(&record.tags);
+                if record_tags.is_empty() {
+                    continue;
+                }
+                if !selected.is_empty()
+                    && !selected.iter().all(|tag| record_tags.contains(tag))
+                {
+                    continue;
+                }
+                // 仅对实际候选按需核对内容；替换、离线、缺失或云占位都跳过且不改记录。
+                let Ok(identity) = probe_local_image(root, rel) else {
+                    continue;
+                };
+                if !identity.sha256.eq_ignore_ascii_case(&record.sha256) {
+                    continue;
+                }
+                let path = rel_path(root, rel);
+                let (width, height) =
+                    crate::quiet_image_size::image_size(&path).unwrap_or((0, 0));
+                out.push(TaggedImageMatch {
+                    source_id: (*source_id).to_string(),
+                    rel: rel.clone(),
+                    name: rel.rsplit('/').next().unwrap_or(rel).to_string(),
+                    mtime_ms: identity.mtime_ms,
+                    bytes: identity.bytes,
+                    width,
+                    height,
+                });
+            }
+        }
+        out
+    }
+
     fn remove_record(&mut self, source_id: &str, rel: &str) -> Result<bool> {
         let mut next = self.data.clone();
         let removed = remove_record_from(&mut next, source_id, rel);
@@ -550,6 +624,14 @@ fn normalize_source_text(root: &Path) -> String {
         text = text.to_ascii_lowercase();
     }
     text
+}
+
+fn rel_path(root: &Path, rel: &str) -> PathBuf {
+    let mut path = root.to_path_buf();
+    for segment in rel.split('/') {
+        path.push(segment);
+    }
+    path
 }
 
 fn normalize_rel(rel: &str) -> Option<String> {
