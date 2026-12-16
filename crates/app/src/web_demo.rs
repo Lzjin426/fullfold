@@ -267,3 +267,13 @@ pub(crate) mod showcase;
 mod tests;
 
 pub(crate) use showcase::is_demo_asset_url;
+
+/// 是否为网页演示虚拟素材路径（`demo-assets/…` 伪路径或 http(s) 远程 URL）：
+/// 这些路径在本地磁盘上没有对应文件，不能拿去做文件头嗅探。
+pub(crate) fn is_demo_asset_path(path: &Path) -> bool {
+    let raw = path.to_string_lossy();
+    raw.starts_with(PREFIX)
+        || raw.starts_with("demo-assets\\")
+        || raw.starts_with("http://")
+        || raw.starts_with("https://")
+}

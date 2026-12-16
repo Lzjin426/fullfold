@@ -137,7 +137,7 @@
 
   function buildDemoUrl(view, embed) {
     const p = new URLSearchParams();
-    p.set('v', '5ef6b7fc45e9');
+    p.set('v', 'f02d8f5a22da');
     if (embed) p.set('embed', '1');
     p.set('theme', root.dataset.theme === 'dark' ? 'dark' : 'light');
     p.set('lang', currentLocale());

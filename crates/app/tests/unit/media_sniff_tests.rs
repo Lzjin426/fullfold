@@ -1,4 +1,6 @@
-use crate::media_sniff::{avif_is_animated, webp_is_animated};
+use std::path::Path;
+
+use crate::media_sniff::{avif_is_animated, is_animated_image_file, webp_is_animated};
 
 fn webp_with_chunks(chunks: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
     let mut body = Vec::new();
@@ -41,6 +43,29 @@ fn animated_webp_detected_by_flag_or_chunks() {
     // 即使扩展头缺失，ANMF 帧块也直接判动图。
     let bytes = webp_with_chunks(&[(b"ANMF", &[0u8; 16])]);
     assert_eq!(webp_is_animated(&bytes), Some(true));
+}
+
+#[::core::prelude::v1::test]
+fn demo_asset_webp_is_static_but_gif_stays_animated() {
+    // 网页演示虚拟路径没有本地文件：静态 WebP 原图按静态处理，不再误降级为缩略图。
+    assert!(!is_animated_image_file(
+        Path::new("demo-assets/showcase/images/foo.webp"),
+        "webp"
+    ));
+    // GIF / APNG 扩展名恒为动图，不受虚拟路径影响。
+    assert!(is_animated_image_file(
+        Path::new("demo-assets/showcase/images/foo.gif"),
+        "gif"
+    ));
+}
+
+#[::core::prelude::v1::test]
+fn missing_desktop_webp_falls_back_to_animated() {
+    // 桌面端本地路径读不到文件时仍保守按动图处理，避免灯箱打不开。
+    assert!(is_animated_image_file(
+        Path::new("C:/nonexistent/a.webp"),
+        "webp"
+    ));
 }
 
 #[::core::prelude::v1::test]

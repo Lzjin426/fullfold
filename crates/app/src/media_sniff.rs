@@ -32,6 +32,16 @@ pub(crate) fn is_animated_image_file(path: &Path, ext: &str) -> bool {
     if !ext_needs_sniff(&lower) {
         return false;
     }
+    // 网页演示（wasm）与虚拟素材路径没有本地文件可供嗅探：WebP/AVIF 一律按
+    // 静态原图处理，绝不因 `File::open` 失败把 1600px 原图误判成动图打回缩略图。
+    #[cfg(target_family = "wasm")]
+    {
+        return false;
+    }
+    #[cfg(all(not(target_family = "wasm"), test))]
+    if crate::web_demo::is_demo_asset_path(path) {
+        return false;
+    }
     let bytes = match read_head(path) {
         Some(bytes) => bytes,
         // 读不了文件：保守沿用旧规则（按动图处理），灯箱打不开比误播动图更安全。

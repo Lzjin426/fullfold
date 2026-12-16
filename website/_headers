@@ -1,0 +1,4 @@
+# Demo assets are rebuilt with every release: always revalidate so visitors
+# never keep a stale thumbnail/original from the 4-hour default cache.
+/demo/demo-assets/*
+  Cache-Control: public, max-age=0, must-revalidate
