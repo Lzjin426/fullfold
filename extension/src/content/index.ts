@@ -9,7 +9,8 @@
  * 所有浮层都在独立 Shadow DOM 中，未激活时页面上零节点残留。
  */
 import { closeActiveGallery, openGallery, type GalleryPayload } from './gallery';
-import { installDragSave, setDragSaveEnabled } from './dragSave';
+import { installDragSave, setDragSaveEnabled, uninstallDragSave } from './dragSave';
+import { CONTENT_DOCUMENT_TOKEN } from './documentToken';
 import { startRegionCapture, type RegionCaptureHandle } from './screenshot';
 import {
   MSG_CONTENT_PING,
@@ -23,6 +24,8 @@ import {
 
 interface FullfoldWindow extends Window {
   __FULLFOLD_CONTENT_LOADED__?: boolean;
+  __FULLFOLD_CONTENT_LIVE__?: () => boolean;
+  __FULLFOLD_CONTENT_TEARDOWN__?: () => void;
 }
 
 let regionHandle: RegionCaptureHandle | null = null;
@@ -32,12 +35,12 @@ function closeRegion(): void {
   regionHandle = null;
 }
 
-function installMessageListener(): void {
-  chrome.runtime.onMessage.addListener((message: unknown, _sender, sendResponse) => {
+function installMessageListener(): () => void {
+  const listener = (message: unknown, _sender: chrome.runtime.MessageSender, sendResponse: (value: unknown) => void): boolean => {
     if (typeof message !== 'object' || message === null) return false;
     const type = (message as { type?: string }).type;
     if (type === MSG_CONTENT_PING) {
-      sendResponse({ ok: true, ready: true });
+      sendResponse({ ok: true, ready: true, token: CONTENT_DOCUMENT_TOKEN });
       return false;
     }
     if (type === MSG_OPEN_GALLERY) {
@@ -65,15 +68,73 @@ function installMessageListener(): void {
       return false;
     }
     return false;
-  });
+  };
+  chrome.runtime.onMessage.addListener(listener);
+  return () => {
+    try {
+      chrome.runtime.onMessage.removeListener?.(listener);
+    } catch {
+      // 旧上下文失效时移除监听可能抛错，忽略即可。
+    }
+  };
+}
+
+function contentAlive(): boolean {
+  try {
+    return Boolean(chrome.runtime?.id);
+  } catch {
+    return false;
+  }
 }
 
 function bootstrap(): void {
   const win = window as FullfoldWindow;
-  if (win.__FULLFOLD_CONTENT_LOADED__) return;
+  // 同一扩展上下文里只装一次；扩展更新/重载后旧内容脚本上下文失效，需允许重新注入接管。
+  if (win.__FULLFOLD_CONTENT_LOADED__) {
+    try {
+      if (win.__FULLFOLD_CONTENT_LIVE__?.()) return;
+    } catch {
+      // 旧上下文已失效：继续重新安装。
+    }
+  }
+  // 同一页面里若还留着上一份已失效脚本的拦网，先执行它登记的清理函数，避免旧监听叠加。
+  try {
+    win.__FULLFOLD_CONTENT_TEARDOWN__?.();
+  } catch {
+    // 旧清理函数失效不影响新脚本接管。
+  }
   win.__FULLFOLD_CONTENT_LOADED__ = true;
+  win.__FULLFOLD_CONTENT_LIVE__ = contentAlive;
+  // 清掉旧版本内容脚本可能遗留的遮罩/浮层，避免新旧 UI 重叠。
+  document.getElementById('fullfold-content-root')?.remove();
   installDragSave();
-  installMessageListener();
+  const removeMessageListener = installMessageListener();
+  win.__FULLFOLD_CONTENT_TEARDOWN__ = () => {
+    try {
+      removeMessageListener();
+    } catch {
+      // 忽略旧上下文移除失败。
+    }
+    try {
+      closeRegion();
+    } catch {
+      // 忽略旧遮罩句柄失效。
+    }
+    try {
+      closeActiveGallery();
+    } catch {
+      // 忽略旧画廊句柄失效。
+    }
+    try {
+      uninstallDragSave();
+    } catch {
+      // 忽略旧拖拽监听清理失败。
+    }
+    document.getElementById('fullfold-content-root')?.remove();
+    win.__FULLFOLD_CONTENT_LOADED__ = false;
+    win.__FULLFOLD_CONTENT_LIVE__ = () => false;
+    delete win.__FULLFOLD_CONTENT_TEARDOWN__;
+  };
 }
 
 if (document.readyState === 'loading') {

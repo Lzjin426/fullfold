@@ -215,6 +215,38 @@ mod native {
         }
     }
 
+    pub(crate) fn app_is_active() -> bool {
+        unsafe {
+            let app: *mut Object = msg_send![class!(NSApplication), sharedApplication];
+            let is_active: BOOL = msg_send![app, isActive];
+            is_active == YES
+        }
+    }
+
+    pub(crate) fn set_main_window_visible(window: &Window, cx: &App, visible: bool) {
+        let Some(target) = retain_gpui_window(window) else { return; };
+        let handle = window.window_handle();
+        let async_app = cx.to_async();
+        cx.foreground_executor().spawn(async move {
+            if !async_app.update(|cx| cx.windows().contains(&handle)) {
+                return;
+            }
+            autoreleasepool(|| {
+                if visible {
+                    unhide_app();
+                    restore_retained_window(target.as_ptr());
+                    activate_app();
+                } else {
+                    unsafe {
+                        let app: *mut Object = msg_send![class!(NSApplication), sharedApplication];
+                        let nil = std::ptr::null_mut::<Object>();
+                        let _: () = msg_send![app, hide: nil];
+                    }
+                }
+            });
+        }).detach();
+    }
+
     /// 经由 GPUI `Window` 的 `HasWindowHandle` 精准取出所属 `NSWindow` 并校验其属于
     /// `GPUIWindow`，通过后返回已 `retain` 的句柄（不做任何状态变更）。
     fn retain_gpui_window(window: &Window) -> Option<RetainedWindow> {
@@ -290,6 +322,9 @@ mod native {
 
 #[cfg(target_os = "macos")]
 pub use native::install;
+
+#[cfg(target_os = "macos")]
+pub(crate) use native::{app_is_active, set_main_window_visible};
 
 #[cfg(test)]
 mod tests {

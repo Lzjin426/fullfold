@@ -68,14 +68,7 @@ impl AppView {
             );
         }
 
-        let mut col = v_flex()
-            .id("insp-scroll")
-            .px(px(16.))
-            .pb(px(20.))
-            .gap(px(metrics::SPACE_12))
-            .flex_1()
-            .min_h(px(0.))
-            .overflow_y_scrollbar();
+        let mut col = self.inspector_scroll_column();
 
         if self.collection.selection.is_empty() {
             col = col.child(
@@ -87,7 +80,7 @@ impl AppView {
                     .text_color(p.text_tertiary)
                     .child(crate::i18n::t("选择素材以查看详细信息")),
             );
-            outer = outer.child(col);
+            outer = outer.child(self.wrap_inspector_column(col));
             return outer;
         }
 
@@ -225,7 +218,7 @@ impl AppView {
                     .child(self.render_tags_section(true, window, cx))
                     .child(self.render_folders_section(true, window, cx));
             }
-            outer = outer.child(col);
+            outer = outer.child(self.wrap_inspector_column(col));
             return outer;
         }
 
@@ -240,7 +233,7 @@ impl AppView {
                     .text_color(p.text_tertiary)
                     .child(crate::i18n::t("加载中…")),
             );
-            outer = outer.child(col);
+            outer = outer.child(self.wrap_inspector_column(col));
             return outer;
         };
 
@@ -793,7 +786,7 @@ impl AppView {
             }
         }
 
-        outer = outer.child(col);
+        outer = outer.child(self.wrap_inspector_column(col));
         let _ = window;
         outer
     }

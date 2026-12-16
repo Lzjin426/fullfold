@@ -69,7 +69,7 @@ export interface SetDragSaveMessage {
 
 export interface ActionResult {
   ok: boolean;
-  outcome?: 'saved' | 'queued' | 'failed' | 'cancelled';
+  outcome?: 'saved' | 'exists' | 'queued' | 'failed' | 'unknown' | 'cancelled';
   title?: string;
   detail?: string;
   message?: string;

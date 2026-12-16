@@ -3,6 +3,24 @@
 use super::*;
 
 impl AppView {
+    pub(super) fn inspector_scroll_column(&self) -> Stateful<Div> {
+        let p = self.palette;
+        v_flex()
+            .id("insp-scroll")
+            .track_focus(&self.inspector_focus)
+            .focus(move |style| style.border_1().border_color(p.accent))
+            .px(px(16.))
+            .pb(px(20.))
+            .gap(px(metrics::SPACE_12))
+            .flex_none()
+            .min_h_full()
+            .w_full()
+    }
+
+    pub(super) fn wrap_inspector_column(&self, column: Stateful<Div>) -> Div {
+        crate::ui::shared::keyboard_scroll::keyboard_scroll_column("inspector-scroll", &self.inspector_focus_scroll, column)
+    }
+
     pub(super) fn detail_row(&self, label: &str, value: String) -> Div {
         let p = self.palette;
         h_flex()

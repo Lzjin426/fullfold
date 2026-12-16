@@ -241,12 +241,13 @@ impl Session {
     }
 
     /// 有增量才调用 `post`；成功后记录已上报快照，重复调用不会重复发送旧增量。
+    /// 测试可注入指定日期，避免跨日时断言被真实时钟的 UTC 日期归零。
     #[cfg(test)]
-    fn report_once<F>(&mut self, post: F) -> bool
+    fn report_once<F>(&mut self, day: &str, post: F) -> bool
     where
         F: FnOnce(&str) -> bool,
     {
-        self.store.rotate_to(&fullfold_core::telemetry::today_utc());
+        self.store.rotate_to(day);
         if !self.store.should_report() {
             return false;
         }

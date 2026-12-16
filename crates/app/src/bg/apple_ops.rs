@@ -2,8 +2,9 @@
 
 #![cfg(not(target_family = "wasm"))]
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use super::*;
@@ -123,6 +124,15 @@ fn send_preview_result(
     });
 }
 
+fn video_dest_with_actual_ext(dest: PathBuf, filename: &str) -> PathBuf {
+    let ext = filename
+        .rsplit_once('.')
+        .map(|(_, ext)| ext.to_ascii_lowercase())
+        .filter(|ext| fullfold_core::quiet_gallery::is_video_ext(ext))
+        .unwrap_or_else(|| "mov".to_string());
+    dest.with_extension(ext)
+}
+
 fn send_video_result(
     tx: &MsgSink,
     local_id: String,
@@ -143,24 +153,24 @@ fn run_apple_scan(
     root: PathBuf,
     cancel: Arc<AtomicBool>,
 ) {
-    if !crate::platform::apple_photos::supported()
-        || !crate::platform::apple_photos::authorization_status().can_read()
-    {
-        let result = Ok(QuietGalleryOutcome {
-            root,
-            gallery: fullfold_core::quiet_gallery::QuietGallery::default(),
-            scan_ms: 0,
-            cache_used: false,
-        });
-        let _ = tx.send(Msg::QuietGalleryScanned {
+    let before = crate::platform::apple_photos::authorization_status();
+    if !before.can_read() {
+        let _ = tx.send(Msg::ApplePhotosRead {
             repo_id,
             generation,
-            result,
+            permission: before,
+            result: None,
         });
         return;
     }
     let started = std::time::Instant::now();
-    let outcome = crate::platform::apple_photos::fetch_assets_cancellable(Some(cancel.as_ref()));
+    let outcome = crate::platform::apple_photos::fetch_assets_cancellable(Some(cancel.as_ref()))
+        .map(|assets| QuietGalleryOutcome {
+            root,
+            gallery: fullfold_core::apple_photos::gallery_from_assets(assets),
+            scan_ms: started.elapsed().as_millis() as u64,
+            cache_used: false,
+        });
     if cancel.load(Ordering::Relaxed) {
         let _ = tx.send(Msg::QuietGalleryCanceled {
             repo_id,
@@ -168,43 +178,96 @@ fn run_apple_scan(
         });
         return;
     }
-    match outcome {
-        Ok(assets) => {
-            let gallery = fullfold_core::apple_photos::gallery_from_assets(assets);
-            let _ = tx.send(Msg::QuietGalleryScanned {
-                repo_id,
-                generation,
-                result: Ok(QuietGalleryOutcome {
-                    root,
-                    gallery,
-                    scan_ms: started.elapsed().as_millis() as u64,
-                    cache_used: false,
-                }),
-            });
+    let outcome = outcome.and_then(|outcome| {
+        if apple_scan_scope_matches(before, &outcome.gallery, |ids| {
+            crate::platform::apple_photos::limited_scope_matches(ids)
+        }) {
+            Ok(outcome)
+        } else {
+            Err(apple_scope_changed_message())
         }
-        Err(message) if message == crate::platform::apple_photos::FETCH_CANCELED_ERROR => {
-            let _ = tx.send(Msg::QuietGalleryCanceled {
-                repo_id,
-                generation,
-            });
+    });
+    let permission = crate::platform::apple_photos::authorization_status();
+    let result = permission.can_read().then(|| {
+        if before == permission {
+            outcome
+        } else {
+            Err(apple_scope_changed_message())
         }
-        Err(message) => {
-            let _ = tx.send(Msg::QuietGalleryScanned {
-                repo_id,
-                generation,
-                result: Err(message),
-            });
-        }
+    });
+    let _ = tx.send(Msg::ApplePhotosRead {
+        repo_id,
+        generation,
+        permission,
+        result,
+    });
+}
+
+fn apple_scope_changed_message() -> String {
+    crate::i18n::t("照片访问范围可能已变化，请重试").to_string()
+}
+
+/// Limited 的新扫描必须核对它实际准备发布的清单。全库授权不额外枚举。
+pub(crate) fn apple_scan_scope_matches(
+    permission: fullfold_core::apple_photos::PhotoPermission,
+    gallery: &fullfold_core::quiet_gallery::QuietGallery,
+    scope_matches: impl FnOnce(&[String]) -> Option<bool>,
+) -> bool {
+    if !permission.is_limited() {
+        return permission.can_read();
     }
+    let ids: Vec<_> = gallery
+        .uncategorized
+        .iter()
+        .map(|image| image.source_id.clone())
+        .collect();
+    apple_check_is_unchanged(permission, permission, Some(&ids), scope_matches)
+}
+
+/// 权限核验是否已证明“仍获授权且可见集合未变”。
+///
+/// - 权限枚举变化或不可读：未证明；
+/// - Limited：必须拿到已见 ID，且数量与逐个存在性都吻合；无已见 ID（首扫/未知）一律不算未变；
+/// - Authorized：状态不变即授权范围未变（全库）。
+pub(crate) fn apple_check_is_unchanged(
+    permission: fullfold_core::apple_photos::PhotoPermission,
+    previous: fullfold_core::apple_photos::PhotoPermission,
+    limited_ids: Option<&[String]>,
+    scope_matches: impl FnOnce(&[String]) -> Option<bool>,
+) -> bool {
+    if permission != previous || !permission.can_read() {
+        return false;
+    }
+    if !permission.is_limited() {
+        return true;
+    }
+    let Some(ids) = limited_ids else {
+        return false;
+    };
+    scope_matches(ids) == Some(true)
 }
 
 /// 分发 Apple 照片相关后台任务（由独立 `ApplePool` 工作线程调用）。
 pub(super) fn run_job(tx: &MsgSink, backend: Option<&SharedBackend>, job: Job) {
     use crate::platform::apple_photos::ThumbOutcome;
     match job {
-        Job::ApplePhotosStatus => {
-            let status = crate::platform::apple_photos::authorization_status();
-            let _ = tx.send(Msg::ApplePhotosStatus(status));
+        Job::ApplePhotosCheck { repo_id, generation, epoch, previous, limited_ids } => {
+            let permission = crate::platform::apple_photos::authorization_status();
+            let scope_unchanged = apple_check_is_unchanged(
+                permission,
+                previous,
+                limited_ids.as_deref(),
+                |ids| crate::platform::apple_photos::limited_scope_matches(ids),
+            );
+            let latest = if permission == previous && permission.is_limited() {
+                crate::platform::apple_photos::authorization_status()
+            } else {
+                permission
+            };
+            let unchanged = scope_unchanged && latest == permission;
+            let _ = tx.send(Msg::ApplePhotosChecked {
+                repo_id, generation, epoch, result: Some((latest, unchanged)),
+            });
         }
         Job::ApplePhotosRequestPermission => {
             let status = if !crate::platform::apple_photos::supported() {
@@ -240,11 +303,22 @@ pub(super) fn run_job(tx: &MsgSink, backend: Option<&SharedBackend>, job: Job) {
         }
         Job::ApplePhotosVideoPrepare {
             local_id,
-            filename: _,
+            filename,
             dest,
             generation,
             cancel,
         } => {
+            let actual_name = crate::platform::apple_photos::original_filename(&local_id)
+                .filter(|name| !name.trim().is_empty())
+                .unwrap_or(filename);
+            let dest = video_dest_with_actual_ext(dest, &actual_name);
+            if cancel.load(Ordering::Relaxed) {
+                return;
+            }
+            if dest.is_file() {
+                send_video_result(tx, local_id, generation, AppleFetchOutcome::Ready(dest));
+                return;
+            }
             if let Some(parent) = dest.parent() {
                 let _ = std::fs::create_dir_all(parent);
             }
@@ -326,6 +400,7 @@ pub(super) fn run_job(tx: &MsgSink, backend: Option<&SharedBackend>, job: Job) {
         }
         Job::ExternalRepoCountScan {
             repo_id,
+            apple_stamp,
             root: _,
             cache: _,
             kind,
@@ -334,8 +409,16 @@ pub(super) fn run_job(tx: &MsgSink, backend: Option<&SharedBackend>, job: Job) {
                 kind,
                 fullfold_core::config::settings::ExternalRepoKind::ApplePhotos
             );
-            let result = Ok(crate::platform::apple_photos::asset_count_lightweight());
-            let _ = tx.send(Msg::ExternalRepoCountScanned { repo_id, result });
+            let result = Ok(apple_stamp.and_then(|(epoch, _)| {
+                use crate::platform::apple_photos;
+                if apple_photos::foreground_epoch() != epoch {
+                    return None;
+                }
+                let before = apple_photos::authorization_status();
+                let count = apple_photos::asset_count_lightweight();
+                count.filter(|_| before == apple_photos::authorization_status())
+            }));
+            let _ = tx.send(Msg::ExternalRepoCountScanned { repo_id, apple_stamp, result });
         }
         _ => unreachable!("job dispatched to wrong apple worker"),
     }
@@ -560,9 +643,14 @@ fn run_apple_import(
     let total = items.len();
     let mut report = ImportReport::default();
     let mut failed_count = 0usize;
-    for (index, item) in items.into_iter().enumerate() {
+    for (index, mut item) in items.into_iter().enumerate() {
         if cancel.load(Ordering::Relaxed) {
             break;
+        }
+        if let Some(actual) = crate::platform::apple_photos::original_filename(&item.local_id)
+            .filter(|name| !name.trim().is_empty())
+        {
+            item.filename = actual;
         }
         let _ = tx.send(Msg::ImportProgress(ImportProgress {
             done: index,
@@ -649,6 +737,32 @@ pub(super) fn write_cache_file(dest: &Path, bytes: &[u8]) -> std::result::Result
     Ok(())
 }
 
+/// 进程内有限的视频元数据缓存：同一文件（路径 + mtime + 大小）未变化时不再重复 AVFoundation 探测。
+fn cached_video_meta(
+    path: &Path,
+    mtime: i64,
+    size: u64,
+) -> Option<crate::platform::media_probe::VideoMeta> {
+    static CACHE: OnceLock<
+        Mutex<HashMap<(PathBuf, i64, u64), Option<crate::platform::media_probe::VideoMeta>>>,
+    > = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let key = (path.to_path_buf(), mtime, size);
+    if let Ok(guard) = cache.lock()
+        && let Some(meta) = guard.get(&key).copied()
+    {
+        return meta;
+    }
+    let meta = crate::platform::media_probe::probe_video(path);
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() >= 4096 {
+            guard.clear();
+        }
+        guard.insert(key, meta);
+    }
+    meta
+}
+
 /// 外部文件夹 / Obsidian 扫描出的视频补齐时长、宽高（探测失败保持 0，UI 自动降级）。
 pub(super) fn enrich_folder_video_metadata(
     gallery: &mut fullfold_core::quiet_gallery::QuietGallery,
@@ -668,7 +782,7 @@ pub(super) fn enrich_folder_video_metadata(
                 abs.push(part);
             }
         }
-        if let Some(meta) = crate::platform::media_probe::probe_video(&abs) {
+        if let Some(meta) = cached_video_meta(&abs, image.mtime, image.size) {
             if image.width == 0 {
                 image.width = meta.width;
             }

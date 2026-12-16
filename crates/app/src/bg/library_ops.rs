@@ -304,6 +304,10 @@ impl Worker {
                     path: result,
                 });
             }
+            Job::OriginalForDrag(id, reply) => {
+                let path = self.backend.as_ref().and_then(|backend| backend.original_path(&id).ok());
+                let _ = reply.try_send(path);
+            }
             Job::OriginalForPreview(id) => {
                 let result = match &self.backend {
                     // 灯箱展示派生 PNG（SVG/TIFF/BMP/ICO）；复制/导出仍走 original_path。

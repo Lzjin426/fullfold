@@ -4,6 +4,53 @@ use super::*;
 use fullfold_core::apple_photos::{ApplePhotosView, PhotoPermission};
 
 impl AppView {
+    pub(super) fn render_apple_gallery(&mut self, cx: &mut Context<Self>) -> Div {
+        let mut body = v_flex().flex_1().min_h(px(0.));
+        match &self.quiet.phase {
+            QuietGalleryPhase::Loading => body.child(quiet_center_state(
+                IconName::Loader,
+                crate::i18n::t("正在读取 Apple 照片…"),
+                "",
+                &self.palette,
+            )),
+            QuietGalleryPhase::Error(message) => {
+                let retry = text_button(
+                    &self.palette,
+                    "apple:retry-read",
+                    TextButtonKind::Secondary,
+                    self.hover_value("apple:retry-read"),
+                )
+                .cursor_pointer()
+                .child(crate::i18n::t("重新读取"))
+                .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                    this.set_hover_target("apple:retry-read", if *hovered { 1. } else { 0. });
+                    cx.notify();
+                }))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.refresh_apple_photos_status(cx);
+                }));
+                body.child(
+                    quiet_center_state(
+                        IconName::TriangleAlert,
+                        crate::i18n::t("Apple 照片暂时无法读取"),
+                        message,
+                        &self.palette,
+                    )
+                    .child(retry),
+                )
+            }
+            QuietGalleryPhase::Ready(_) if self.quiet.apple.permission.can_read() => {
+                body = body.child(self.render_apple_view_bar(cx));
+                if self.quiet.flat.is_empty() {
+                    body.child(self.apple_empty_state())
+                } else {
+                    body.child(self.render_quiet_grid(cx))
+                }
+            }
+            _ => body.child(self.render_apple_permission_guide(cx)),
+        }
+    }
+
     /// Apple 照片权限引导卡（未决定 / 已拒绝 / 受限各态都给出明确下一步）。
     pub(super) fn render_apple_permission_guide(&mut self, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
@@ -286,13 +333,17 @@ impl AppView {
     pub(super) fn apple_empty_state(&self) -> Div {
         let p = self.palette;
         let (hint, detail) = match self.quiet.apple.view {
+            ApplePhotosView::All if self.quiet.apple.permission.is_limited() => (
+                crate::i18n::t("当前授权范围内没有照片"),
+                crate::i18n::t("你目前只允许 Fullfold 访问部分照片"),
+            ),
             ApplePhotosView::Favorites => (
                 crate::i18n::t("还没有收藏的照片"),
-                crate::i18n::t("在系统相册里点亮爱心后，这里会自动出现。"),
+                crate::i18n::t("在照片 App 里添加收藏后，点右上角刷新。"),
             ),
             ApplePhotosView::All => (
                 crate::i18n::t("照片库里还没有可浏览的照片"),
-                crate::i18n::t("在系统照片 App 里添加照片或视频后，点右上角刷新。"),
+                crate::i18n::t("请确认照片位于这台 Mac 的系统照片图库，再点右上角刷新。"),
             ),
         };
         quiet_center_state(IconName::Images, hint, detail, &p)

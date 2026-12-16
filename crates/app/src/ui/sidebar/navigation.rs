@@ -3,7 +3,7 @@
 use super::*;
 
 impl AppView {
-    pub(super) fn render_sidebar_navigation(&mut self, fullscreen: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn render_sidebar_navigation(&mut self, fullscreen: bool, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette;
         let nav = self.navigation.nav.clone();
         let mut folders = self.collection.folders.clone();
@@ -14,19 +14,16 @@ impl AppView {
         let accent_soft = p.accent_soft;
         let mut scroll = v_flex()
             .id("side-scroll")
-            .flex_1()
-            .min_h(px(0.))
+            .track_focus(&self.sidebar_focus)
+            .flex_none()
+            .min_h_full()
+            .w_full()
             .px(px(10.))
-            .gap(px(1.))
-            .overflow_y_scrollbar();
+            .gap(px(1.));
 
         // 1. 系统导航组（按 剪藏 / 图库 空间切换）
-        let sys_navs: &[(&str, IconName, NavSel)] = if self.space == AppSpace::Clips {
-            &CLIPS_SYSTEM_NAVS
-        } else {
-            &GALLERY_SYSTEM_NAVS
-        };
-        for (label, icon, target) in sys_navs.iter().cloned() {
+        let focused = self.sidebar_focus.is_focused(window);
+        for (index, (label, icon, target)) in self.system_sidebar_rows().iter().cloned().enumerate() {
             let key = format!("nav:{label}");
             let selected = nav == target;
             let hover = self.hover_value(&key);
@@ -53,6 +50,9 @@ impl AppView {
             let nav_target = target.clone();
             let mut row = self
                 .row_shell(&key, 0., selected, hover, fullscreen)
+                .when(focused && index == self.sidebar_focus_index, |row| {
+                    row.border_1().border_color(accent)
+                })
                 .child(icon_el(icon, metrics::ICON_TOOLBAR, icon_fg))
                 .child(
                     div()
@@ -154,7 +154,20 @@ impl AppView {
                     repo.color.as_deref(),
                     &repo.id,
                 );
-                let count = self.quiet.repo_counts.get(&repo.id).copied();
+                let count = if repo.kind == fullfold_core::config::settings::ExternalRepoKind::ApplePhotos {
+                    let foreground = crate::platform::apple_photos::active_foreground_epoch();
+                    if !self.quiet.apple.count_is_current(foreground)
+                        || (selected && self.apple_content_unverified())
+                    {
+                        None
+                    } else if selected {
+                        self.quiet.phase.total()
+                    } else {
+                        self.quiet.repo_counts.get(&repo.id).copied()
+                    }
+                } else {
+                    self.quiet.repo_counts.get(&repo.id).copied()
+                };
                 let browsing = selected
                     && (self.quiet.pending
                         || matches!(
@@ -177,6 +190,7 @@ impl AppView {
                                 metrics::ICON_SIDEBAR_BRAND,
                                 icon_fg,
                                 quiet_motion,
+                                p.is_dark,
                             ))
                             .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                                 cx.stop_propagation();
@@ -764,6 +778,6 @@ impl AppView {
         }
 
         scroll = scroll.child(div().h(px(12.)).flex_shrink_0());
-        scroll
+        crate::ui::shared::keyboard_scroll::keyboard_scroll_column("sidebar-scroll", &self.sidebar_focus_scroll, scroll)
     }
 }

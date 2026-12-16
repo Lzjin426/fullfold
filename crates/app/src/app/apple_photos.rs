@@ -150,9 +150,6 @@ impl AppView {
             self.start_quiet_row_entrance(&id, cx);
         }
         self.set_nav(NavSel::QuietRepo(id), window, cx);
-        self.quiet.apple.permission_checked = false;
-        self.quiet.apple.active = true;
-        self.bg.send(Job::ApplePhotosStatus);
         self.show_notice(if added {
             crate::i18n::t("已接入「Apple / iCloud 照片」（只读，不改原相册）").to_string()
         } else {
@@ -177,17 +174,110 @@ impl AppView {
 
     /// 重新查询授权状态（从系统设置返回后点「重新检查」）。
     pub(crate) fn refresh_apple_photos_status(&mut self, cx: &mut Context<Self>) {
-        self.bg.send(Job::ApplePhotosStatus);
+        if !self.quiet.apple.auth_pending && !self.quiet.pending
+            && self.modal.overlay.is_none()
+            && let Some(repo) = self.active_quiet_repo()
+            && repo.kind == fullfold_core::config::settings::ExternalRepoKind::ApplePhotos
+        {
+            let id = repo.id.clone();
+            self.request_quiet_repo_scan(&id);
+        }
         cx.notify();
+    }
+
+    pub(crate) fn recheck_apple_photos_on_activation(&mut self, cx: &mut Context<Self>) {
+        if self.quiet.apple.auth_pending {
+            return;
+        }
+        if !self.is_apple_repo_active() {
+            self.quiet.apple.recheck_on_activation = false;
+            return;
+        }
+        let Some(repo_id) = self.active_quiet_repo().map(|repo| repo.id.clone()) else {
+            return;
+        };
+        if std::mem::take(&mut self.quiet.apple.recheck_on_activation) {
+            // 从系统设置返回时范围/内容可能已变化，即使前台代际或权限枚举相同，
+            // 也必须隐藏旧画面并重新做轻量核验；核验证明未变前不复用旧清单。
+            self.discard_apple_photo_previews();
+            self.begin_apple_permission_check(&repo_id);
+            cx.notify();
+            return;
+        }
+
+        let Some(epoch) = crate::platform::apple_photos::active_foreground_epoch() else {
+            return;
+        };
+        let generation = self.quiet.scan_generation;
+        if self.quiet.apple.checked_epoch == epoch
+            || self.quiet.apple.checking == Some((epoch, generation))
+            || (self.quiet.pending && self.quiet.apple.scan_epoch == epoch)
+        {
+            return;
+        }
+        let previous = self.quiet.apple.permission;
+        let limited_ids = if previous.is_limited() {
+            self.quiet.apple_known_limited_ids(&repo_id)
+        } else {
+            None
+        };
+        self.quiet.apple.checking = Some((epoch, generation));
+        self.bg.send(Job::ApplePhotosCheck {
+            repo_id, generation, epoch, previous, limited_ids,
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn apple_content_unverified(&self) -> bool {
+        self.is_apple_repo_active()
+            && crate::platform::apple_photos::active_foreground_epoch()
+                .is_none_or(|epoch| self.quiet.apple.content_unverified(true, epoch))
+    }
+
+    pub(crate) fn discard_apple_photo_previews(&mut self) {
+        self.dismiss_preview_immediately();
+        self.quiet.apple.previews.clear();
+        self.quiet.apple.videos.clear();
+        self.quiet.thumbs.clear();
+    }
+
+    pub(crate) fn settle_apple_permission(
+        &mut self,
+        repo_id: &str,
+        permission: fullfold_core::apple_photos::PhotoPermission,
+    ) {
+        self.discard_apple_photo_previews();
+        self.cancel_quiet_scan();
+        // 权限变化 / 撤权 / 范围变化或未知：旧列表、快照、计数、详情与预览全部收回，
+        // 并在新扫描结果落地前保持 unverified，绝不提前开放旧遮挡。
+        self.quiet.prepare_apple_rescan(repo_id);
+        self.quiet.apple.permission = permission;
+        self.quiet.apple.permission_checked = true;
+        self.quiet.apple.checking = None;
+        let epoch = crate::platform::apple_photos::foreground_epoch();
+        self.quiet.apple.scan_epoch = epoch;
+        self.quiet.apple.invalidate_content_verification();
+        if permission.can_read() {
+            if self.dispatch_quiet_gallery_scan(repo_id) {
+                return;
+            }
+            self.quiet.phase = ui::quiet_gallery_view::QuietGalleryPhase::Hidden;
+            self.quiet.apple.active = false;
+            self.quiet.apple.checked_epoch = epoch;
+        } else {
+            self.quiet.phase = ui::quiet_gallery_view::QuietGalleryPhase::Hidden;
+            self.quiet.apple.checked_epoch = epoch;
+        }
     }
 
     /// 打开系统设置 → 隐私与安全性 → 照片。
     pub(crate) fn open_apple_photos_settings(&mut self, cx: &mut Context<Self>) {
-        if let Err(err) = crate::platform::shell::open_photos_privacy_settings() {
-            self.show_notice(crate::i18n::tf(
+        match crate::platform::shell::open_photos_privacy_settings() {
+            Ok(()) => self.quiet.apple.recheck_on_activation = true,
+            Err(err) => self.show_notice(crate::i18n::tf(
                 "无法打开系统设置：{err}",
                 &[("err", format!("{}", err))],
-            ));
+            )),
         }
         cx.notify();
     }
@@ -201,32 +291,13 @@ impl AppView {
         self.quiet.apple.permission = status;
         self.quiet.apple.permission_checked = true;
         self.quiet.apple.auth_pending = false;
-        if self.quiet_gallery_active()
-            && self
-                .active_quiet_repo()
-                .is_some_and(|repo| repo.kind == fullfold_core::config::settings::ExternalRepoKind::ApplePhotos)
-        {
-            if status.can_read() {
-                if let Some(repo_id) = self.quiet.loaded_repo.clone() {
-                    self.request_quiet_repo_scan(&repo_id);
-                }
-            } else {
-                self.quiet.cancel_auto = false;
-                self.cancel_apple_tasks();
-                self.cancel_quiet_scan();
-                self.quiet.pending = false;
-                self.quiet.flat = Rc::new(Vec::new());
-                self.quiet.owners = Rc::new(HashMap::new());
-                self.quiet.selection.clear();
-                self.quiet.anchor_rel = None;
-                self.quiet.phase =
-                    ui::quiet_gallery_view::QuietGalleryPhase::Ready(Rc::new(
-                        fullfold_core::quiet_gallery::QuietGallery::default(),
-                    ));
-                self.quiet.bump_layout();
-            }
+        self.quiet.apple.checking = None;
+        self.quiet.apple.invalidate_content_verification();
+        if self.quiet.apple.recheck_on_activation {
+            self.recheck_apple_photos_on_activation(cx);
+        } else {
+            self.refresh_apple_photos_status(cx);
         }
-        cx.notify();
     }
 
     /// 顶部固定视图切换：全部照片 / 个人收藏。
@@ -259,7 +330,7 @@ impl AppView {
         folder: Option<FolderId>,
         cx: &mut Context<Self>,
     ) {
-        if self.lib.is_none() || items.is_empty() {
+        if self.lib.is_none() || items.is_empty() || self.apple_content_unverified() {
             return;
         }
         let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -545,7 +616,9 @@ impl AppView {
         };
         self.stop_standalone_playback();
         self.quiet.apple.cancel_video_request();
-        self.quiet.apple.videos.remove(&local_id);
+        if let Some(AppleVideoPhase::Ready(path)) = self.quiet.apple.videos.remove(&local_id) {
+            let _ = std::fs::remove_file(path);
+        }
         if let Some(PreviewVideoTarget::Apple { filename, .. }) = self.preview_video_target(index) {
             if let Some(dest) = self.apple_video_cache_path(&local_id, &filename) {
                 let _ = std::fs::remove_file(dest);

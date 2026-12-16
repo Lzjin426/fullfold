@@ -6,6 +6,9 @@ impl AppView {
     // ---------- 高清空格大图预览 ----------
 
     pub fn render_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
+        if self.apple_content_unverified() {
+            return None;
+        }
         let mode = self.modal.overlay.as_ref()?.mode;
         if mode == crate::PreviewMode::Detail {
             // 详情是内嵌工作区，由 content.rs 渲染，不是全窗浮层。
@@ -34,7 +37,9 @@ impl AppView {
         let asset = if is_video {
             crate::PreviewAssetState::Placeholder
         } else {
-            self.preview_asset_state(index)
+            let asset = self.preview_asset_state(index);
+            self.hold_preview_asset(&asset, cx);
+            asset
         };
         let actual = self.overlay_is_actual();
         let fit_label = format!(

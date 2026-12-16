@@ -66,7 +66,9 @@ npm run test:real-bridge  # 真 fullfold-bridge + 真临时图库联调（需 ca
 npm run mock-bridge -- --code 123456 --library lib-demo
 ```
 
-加载方式：打开 `chrome://extensions`（或 `edge://extensions`）→ 开启「开发者模式」→「加载已解压的扩展程序」选择 `extension/dist` → 点工具栏图标后在弹窗点「请求连接桌面端」，在桌面端顶部确认条点「允许」（或展开「改用 6 位配对码」兜底）即可使用。改动 `extension/` 后请同步提升 `public/manifest.json` 与 `package.json` 版本号（`python3 scripts/extension_version.py` 校验）。
+加载方式：打开 `chrome://extensions`（或 `edge://extensions`）→ 开启「开发者模式」→「加载已解压的扩展程序」选择 `extension/dist` → 点工具栏图标后在弹窗点「请求连接桌面端」，在桌面端顶部确认条点「允许」（或展开「改用 6 位配对码」兜底）即可使用。
+
+版本规则：插件独立编号，已发布基线记录在 `release/extension-version.json`（当前 `0.2.7`）。日常开发、`npm run build` 与普通开发打包保持 `manifest.json` / `package.json` / `package-lock.json` 的纯数字 `0.2.7` 不变；构建产物 `dist/manifest.json` 自动注入 `version_name = 0.2.7-dev+[g<短 sha>[.dirty].]c<8位内容指纹>`（同提交脏树带 `.dirty`；无 git 时仍带 `c<8位内容指纹>`；指纹按 `dist` 内相对路径排序计算、计算前剔除注入的 `version_name`，不含时间戳或绝对路径，同输入复打稳定），扩展管理页与弹窗悬停标题显示这个用户可见版本，预览 zip 文件名与该显示版本一致，协议上报与桌面端新旧比较仍用纯数字 `version`。`./scripts/package_extension_dev.sh` 默认打出带开发后缀与内容指纹的预览 zip；只有明确正式发版才允许把三处版本同步 patch +1 到 `0.2.8`（禁止跳号），并由 `scripts/package_release.sh <tag> --only-ext` 打包（只接受已发布基线下一号，正式产物无 `version_name` 开发标记，拒绝开发产物与旧号误发布）。`python3 scripts/extension_version.py` 同时核对四处来源与发布策略。
 
 ## 已知限制与许可
 

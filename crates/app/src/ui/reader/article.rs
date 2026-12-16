@@ -64,6 +64,11 @@ impl AppView {
                 clip.sync_sel_frames -= 1;
                 window.request_animation_frame();
             }
+            // 滚动事件只登记标记；补帧请求在渲染上下文发起，避免事件回调空渲染栈 panic。
+            // 这里已消费并清零，停止滚动后不会继续请求下一帧。
+            if clip.take_scroll_followup_frame() {
+                window.request_animation_frame();
+            }
         }
         if let Some(tv) = &tv_state {
             let (is_sel, src_range, text) = {
@@ -570,29 +575,15 @@ impl AppView {
                 .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
                     this.handle_annotation_hover(ev.position, cx);
                 }))
-                .on_scroll(cx.listener(|this, _: &ScrollEvent, window, cx| {
-                    // 正文滚动时收起临时浮条/预览；横线与边注卡补 1 帧对齐，
-                    // 但绝不常驻轮询（没有滚动就没有额外帧）。
-                    let mut dirty = this.video.active_video.is_some();
+                .on_scroll(cx.listener(|this, _: &ScrollEvent, _window, cx| {
+                    // 正文滚动时收起临时浮条/预览，并登记一次「滚动后补 1 帧」；
+                    // 横线与边注卡的补帧由 render_article_body 安全发起，绝不在事件回调里
+                    // 调用 window.request_animation_frame()（rendered_entity_stack 为空会 panic）。
+                    // 绝不常驻轮询：没有滚动就不登记，停滚后的下一帧消费即清零。
                     if let Some(c) = &mut this.clip_reader {
-                        if c.pending_sel.is_some()
-                            || c.active_hl_pill_open
-                            || c.peek_hl_id.is_some()
-                            || c.hovered_hl_id.is_some()
-                        {
-                            c.pending_sel = None;
-                            c.sel_popover_pos = None;
-                            c.active_hl_pill_open = false;
-                            c.peek_hl_id = None;
-                            c.hovered_hl_id = None;
-                            c.hover_gen = c.hover_gen.wrapping_add(1);
-                            dirty = true;
-                        }
+                        c.note_article_scroll();
                     }
-                    window.request_animation_frame();
-                    if dirty {
-                        cx.notify();
-                    }
+                    cx.notify();
                 }))
                 .child(
                     div()

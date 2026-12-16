@@ -347,8 +347,8 @@ impl AppSettings {
     }
 }
 
-/// 支持的视频播放倍速挡位（×100 整数：0.75x / 1.0x / 1.25x / 1.5x / 2.0x）。
-pub const VIDEO_PLAYBACK_RATES_X100: [u16; 5] = [75, 100, 125, 150, 200];
+/// 支持的视频播放倍速挡位（×100 整数：原生菜单 0.5x / 1.0x / 1.25x / 1.5x / 2.0x，保留旧 0.75x 兼容）。
+pub const VIDEO_PLAYBACK_RATES_X100: [u16; 6] = [50, 75, 100, 125, 150, 200];
 
 /// 将任意倍速值归一化到最近的合法挡位（0 或非法值回退 100 = 1.0x）。
 pub fn normalize_video_playback_rate(rate_x100: u16) -> u16 {

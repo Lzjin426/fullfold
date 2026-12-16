@@ -18,7 +18,7 @@ impl AppView {
             .bg(p.sidebar)
             .when(width > 0.5, |d| d.border_l_1().border_color(p.divider))
             .overflow_hidden();
-        if width < 0.5 {
+        if width < 0.5 || self.apple_content_unverified() {
             return outer;
         }
 

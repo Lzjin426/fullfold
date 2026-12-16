@@ -440,3 +440,34 @@ fn editing_margin_card_height_is_compact_and_never_overlaps_next_card() {
     let unanchored = super::annotations::margin::estimate_unanchored_height("批注", true);
     assert_eq!(unanchored, CARD_EDITOR_H);
 }
+
+#[::core::prelude::v1::test]
+fn reader_scroll_clears_transient_overlays_and_requests_one_safe_followup_frame() {
+    let mut clip = super::ClipReaderState::loading("cap_scroll_followup_test".into());
+    clip.pending_sel = Some(super::PendingSelection {
+        start: 0,
+        end: 2,
+        quote: "引文".into(),
+    });
+    clip.sel_popover_pos = Some(point(px(1.0), px(2.0)));
+    clip.active_hl_pill_open = true;
+    clip.peek_hl_id = Some("h1".into());
+    clip.hovered_hl_id = Some("h1".into());
+    clip.hover_gen = 7;
+
+    clip.note_article_scroll();
+    assert!(clip.pending_sel.is_none());
+    assert!(clip.sel_popover_pos.is_none());
+    assert!(!clip.active_hl_pill_open);
+    assert!(clip.peek_hl_id.is_none());
+    assert!(clip.hovered_hl_id.is_none());
+    assert_eq!(clip.hover_gen, 8);
+
+    // 渲染帧消费一次补帧标记：本帧补 1 帧，下一帧立即归零，绝不无限刷新。
+    assert!(clip.take_scroll_followup_frame());
+    assert!(!clip.take_scroll_followup_frame());
+    // 只有下一次真实滚动才会重新登记补帧。
+    clip.note_article_scroll();
+    assert!(clip.take_scroll_followup_frame());
+    assert!(!clip.take_scroll_followup_frame());
+}

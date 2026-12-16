@@ -662,15 +662,21 @@ impl AppView {
                 }));
             let mut item = v_flex()
                 .id(format!("set:ver:{}", release.version))
+                .w_full()
+                .min_w(px(0.))
                 .child(header);
             if expanded {
                 item = item.child(
                     v_flex()
+                        .w_full()
+                        .min_w(px(0.))
                         .px(px(12.))
                         .pb(px(10.))
                         .gap(px(5.))
                         .children(release.highlights.iter().map(|highlight| {
                             h_flex()
+                                .w_full()
+                                .min_w(px(0.))
                                 .items_start()
                                 .gap(px(6.))
                                 .child(
@@ -683,9 +689,13 @@ impl AppView {
                                 )
                                 .child(
                                     v_flex()
+                                        .flex_1()
+                                        .min_w(px(0.))
                                         .gap(px(1.))
                                         .child(
                                             div()
+                                                .w_full()
+                                                .min_w(px(0.))
                                                 .text_size(px(11.5))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(s.text2)
@@ -693,6 +703,8 @@ impl AppView {
                                         )
                                         .child(
                                             div()
+                                                .w_full()
+                                                .min_w(px(0.))
                                                 .text_size(px(11.))
                                                 .line_height(relative(1.45))
                                                 .text_color(s.text3)
@@ -702,7 +714,7 @@ impl AppView {
                         })),
                 );
             }
-            history_items.push(div().child(item));
+            history_items.push(div().w_full().min_w(px(0.)).child(item));
         }
         let history_section = section(crate::i18n::t("版本历史"), &s, history_items);
 

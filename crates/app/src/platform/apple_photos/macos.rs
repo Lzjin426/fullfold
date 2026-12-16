@@ -11,10 +11,127 @@ use fullfold_core::apple_photos::{ApplePhotoAsset, PhotoPermission};
 use objc::runtime::{BOOL, Object, YES, NO};
 use objc::{class, msg_send, sel, sel_impl};
 use objc2_app_kit::NSImage;
-use objc2_foundation::{NSDictionary, NSError, NSString, NSURL};
+use objc2_foundation::{NSData, NSDictionary, NSError, NSString, NSURL};
 
 use super::{export_error_is_cloud, FETCH_CANCELED_ERROR, ThumbOutcome};
 use crate::platform::macos_cg::encode_cg_image_jpeg_quality;
+
+pub(super) fn foreground_epoch() -> u64 {
+    use std::sync::Once;
+    use std::sync::atomic::AtomicU64;
+
+    static EPOCH: AtomicU64 = AtomicU64::new(0);
+    static OBSERVE: Once = Once::new();
+    OBSERVE.call_once(|| {
+        objc::rc::autoreleasepool(|| unsafe {
+            let center: *mut Object = msg_send![class!(NSNotificationCenter), defaultCenter];
+            let name = NSString::from_str("NSApplicationWillResignActiveNotification");
+            let name = &*name as *const NSString as *mut Object;
+            let handler = RcBlock::new(|_: *mut c_void| {
+                EPOCH.fetch_add(1, Ordering::SeqCst);
+            });
+            let block = RcBlock::as_ptr(&handler) as *mut Object;
+            let nil = std::ptr::null_mut::<Object>();
+            // 进程级监听只持有静态计数，无窗口引用。nil 队列在通知发送线程同步执行。
+            let _: *mut Object = msg_send![center, addObserverForName: name object: nil queue: nil usingBlock: block];
+        });
+    });
+    EPOCH.load(Ordering::SeqCst)
+}
+
+/// 在界面线程确认是否属于一个仍有效的前台会话。
+pub(super) fn active_foreground_epoch() -> Option<u64> {
+    let epoch = foreground_epoch();
+    objc::rc::autoreleasepool(|| unsafe {
+        let app: *mut Object = msg_send![class!(NSApplication), sharedApplication];
+        let active: BOOL = msg_send![app, isActive];
+        (active == YES).then_some(epoch)
+    })
+}
+
+pub(super) fn limited_scope_matches(ids: &[String]) -> Option<bool> {
+    objc::rc::autoreleasepool(|| unsafe {
+        let options = photo_fetch_options();
+        let result: *mut Object = msg_send![class!(PHAsset), fetchAssetsWithOptions: options.0];
+        if result.is_null() {
+            return None;
+        }
+        let count: usize = msg_send![result, count];
+        if count == 0 && library_unavailable() {
+            return None;
+        }
+        if count != ids.len() {
+            return Some(false);
+        }
+
+        // 一次查询内的数量和 localIdentifier 同属一份清单。
+        let mut remaining: std::collections::HashSet<&str> = ids.iter().map(String::as_str).collect();
+        for index in 0..count {
+            let local_id = objc::rc::autoreleasepool(|| {
+                let asset: *mut Object = msg_send![result, objectAtIndex: index];
+                if asset.is_null() {
+                    return None;
+                }
+                let id = nsstring_to_string(msg_send![asset, localIdentifier]);
+                (!id.is_empty()).then_some(id)
+            })?;
+            if !remaining.remove(local_id.as_str()) {
+                return Some(false);
+            }
+        }
+        Some(remaining.is_empty())
+    })
+}
+
+pub(super) fn brand_image(is_dark: bool) -> Option<Arc<gpui_kit::RenderImage>> {
+    use gpui_kit::RenderImage;
+    use std::sync::OnceLock;
+
+    static GLYPH: OnceLock<Option<image::RgbaImage>> = OnceLock::new();
+    static ON_LIGHT: OnceLock<Option<Arc<RenderImage>>> = OnceLock::new();
+    static ON_DARK: OnceLock<Option<Arc<RenderImage>>> = OnceLock::new();
+    let cache = if is_dark { &ON_DARK } else { &ON_LIGHT };
+    cache.get_or_init(|| {
+        let mut pixels = GLYPH.get_or_init(brand_glyph).as_ref()?.clone();
+        let tone = if is_dark { 255 } else { 0 };
+        for pixel in pixels.pixels_mut() {
+            let alpha = pixel[3];
+            let channel = if alpha == 0 { 0 } else { tone };
+            *pixel = image::Rgba([channel, channel, channel, alpha]);
+        }
+        Some(Arc::new(RenderImage::new(vec![image::Frame::new(pixels)])))
+    }).clone()
+}
+
+fn brand_glyph() -> Option<image::RgbaImage> {
+    const BITMAP_PNG: usize = 4; // NSBitmapImageFileTypePNG
+    objc::rc::autoreleasepool(|| {
+        let name = NSString::from_str("apple.logo");
+        let symbol = NSImage::imageWithSystemSymbolName_accessibilityDescription(&name, None)?;
+        // CGImage 会按目标矩形拉伸符号。放大系统原始尺寸，保留长宽比与边距。
+        unsafe {
+            use objc2_core_foundation::{CGPoint, CGRect, CGSize};
+            let source = symbol.size();
+            let raster_scale = 4.;
+            let mut bounds = CGRect::new(
+                CGPoint::new(0., 0.),
+                CGSize::new(source.width * raster_scale, source.height * raster_scale),
+            );
+            let cg_image =
+                symbol.CGImageForProposedRect_context_hints(&mut bounds, None, None)?;
+            let image_ptr = &*cg_image as *const objc2_core_graphics::CGImage;
+            let rep: *mut Object = msg_send![class!(NSBitmapImageRep), alloc];
+            let bitmap = RetainedObject(msg_send![rep, initWithCGImage: image_ptr]);
+            let properties: *mut Object = msg_send![class!(NSDictionary), dictionary];
+            let data: *mut Object =
+                msg_send![bitmap.0, representationUsingType: BITMAP_PNG properties: properties];
+            let data = data.cast::<NSData>().as_ref()?;
+            image::load_from_memory_with_format(&data.to_vec(), image::ImageFormat::Png)
+                .ok()
+                .map(|image| image.to_rgba8())
+        }
+    })
+}
 
 #[link(name = "Photos", kind = "framework")]
 unsafe extern "C" {}
@@ -35,6 +152,8 @@ unsafe impl objc::Encode for CGSize {
 
 /// PHAuthorizationStatus / PHAccessLevel ReadWrite（读取相册需要读权限级别）。
 const ACCESS_LEVEL_READ_WRITE: i64 = 2;
+const ASSET_SOURCE_USER_LIBRARY: usize = 1 << 0;
+const ASSET_SOURCE_CLOUD_SHARED: usize = 1 << 1;
 const IMAGE_CONTENT_MODE_ASPECT_FIT: i64 = 0;
 const DELIVERY_HIGH_QUALITY: i64 = 1;
 const RESIZE_FAST: i64 = 1;
@@ -110,8 +229,9 @@ unsafe fn asset_from_id(local_id: &str) -> *mut Object {
     if array.is_null() {
         return std::ptr::null_mut();
     }
+    let options = photo_fetch_options();
     let result: *mut Object = unsafe {
-        msg_send![class!(PHAsset), fetchAssetsWithLocalIdentifiers: array options: std::ptr::null_mut::<Object>()]
+        msg_send![class!(PHAsset), fetchAssetsWithLocalIdentifiers: array options: options.0]
     };
     if result.is_null() {
         return std::ptr::null_mut();
@@ -121,6 +241,30 @@ unsafe fn asset_from_id(local_id: &str) -> *mut Object {
         return std::ptr::null_mut();
     }
     unsafe { msg_send![result, objectAtIndex: 0usize] }
+}
+
+/// 默认全库查询只含个人图库，需显式纳入照片 App 可访问的 iCloud 共享相簿。
+fn photo_fetch_options() -> RetainedObject {
+    unsafe {
+        let options: *mut Object = msg_send![class!(PHFetchOptions), new];
+        let _: () = msg_send![options, setIncludeAssetSourceTypes:
+            ASSET_SOURCE_USER_LIBRARY | ASSET_SOURCE_CLOUD_SHARED];
+        RetainedObject(options)
+    }
+}
+
+fn library_unavailable() -> bool {
+    unsafe {
+        let library: *mut Object = msg_send![class!(PHPhotoLibrary), sharedPhotoLibrary];
+        let error: *mut Object = msg_send![library, unavailabilityReason];
+        if let Some(error) = error.cast::<NSError>().as_ref() {
+            crate::logging::line(
+                "WARN",
+                &format!("PhotoKit library unavailable ({}, {})", error.domain(), error.code()),
+            );
+        }
+        library.is_null() || !error.is_null()
+    }
 }
 
 unsafe fn resource_type(resource: *mut Object) -> isize {
@@ -158,17 +302,24 @@ fn asset_is_video(asset: *mut Object) -> bool {
 }
 
 pub(super) fn fetch_assets(cancel: Option<&AtomicBool>) -> Result<Vec<ApplePhotoAsset>, String> {
+    if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+        return Err(FETCH_CANCELED_ERROR.to_string());
+    }
     let status = authorization_status();
     if status == PhotoPermission::NotDetermined || status.is_blocked() {
         return Err(crate::i18n::t("尚未获得照片库读取权限").to_string());
     }
     objc::rc::autoreleasepool(|| unsafe {
+        let options = photo_fetch_options();
         let result: *mut Object =
-            msg_send![class!(PHAsset), fetchAssetsWithOptions: std::ptr::null_mut::<Object>()];
+            msg_send![class!(PHAsset), fetchAssetsWithOptions: options.0];
         if result.is_null() {
             return Err(crate::i18n::t("无法读取照片库").to_string());
         }
         let count: usize = msg_send![result, count];
+        if count == 0 && library_unavailable() {
+            return Err(crate::i18n::t("无法读取照片库").to_string());
+        }
         let mut out = Vec::with_capacity(count.min(200_000));
         for index in 0..count {
             if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
@@ -200,22 +351,12 @@ pub(super) fn fetch_assets(cancel: Option<&AtomicBool>) -> Result<Vec<ApplePhoto
                     }
                 }
             };
-            let resources: *mut Object =
-                msg_send![class!(PHAssetResource), assetResourcesForAsset: asset];
-            let resource = main_resource(resources, is_video);
-            let filename = if resource.is_null() {
-                String::new()
+            // 网格首屏不再逐张访问 PHAssetResource / originalFilename（全库枚举热点）；
+            // 导入与原件导出时按需解析真实资源名，原件字节仍由 PHAssetResourceManager 提供。
+            let filename = if is_video {
+                crate::i18n::t("Apple 视频.mov").to_string()
             } else {
-                nsstring_to_string(msg_send![resource, originalFilename])
-            };
-            let filename = if filename.trim().is_empty() {
-                if is_video {
-                    crate::i18n::t("Apple 视频.mov").to_string()
-                } else {
-                    crate::i18n::t("Apple 照片.jpg").to_string()
-                }
-            } else {
-                filename
+                crate::i18n::t("Apple 照片.jpg").to_string()
             };
             out.push(ApplePhotoAsset {
                 local_id,
@@ -233,20 +374,60 @@ pub(super) fn fetch_assets(cancel: Option<&AtomicBool>) -> Result<Vec<ApplePhoto
                 bytes: 0,
             });
         }
+        if count != 0 && out.is_empty() {
+            return Err(crate::i18n::t("无法读取照片库").to_string());
+        }
         Ok(out)
+    })
+}
+
+#[cfg(fullfold_dev_edition)]
+/// 一次性 Dev 测试构建的无界面“只看有无”探针：复用真实源查询条件，
+/// 仅在已获得既有读取权限时读取 PHFetchResult.count 并判断是否大于零。
+pub(super) fn probe_scope_count_positive() -> Option<bool> {
+    objc::rc::autoreleasepool(|| unsafe {
+        let options = photo_fetch_options();
+        let result: *mut Object =
+            msg_send![class!(PHAsset), fetchAssetsWithOptions: options.0];
+        if result.is_null() {
+            None
+        } else {
+            let count: usize = msg_send![result, count];
+            Some(count > 0)
+        }
+    })
+}
+
+/// 按需读取真实原件文件名（仅导入 / 导出 / 下载时调用，不在网格枚举中逐张调用）。
+pub(super) fn original_filename(local_id: &str) -> Option<String> {
+    objc::rc::autoreleasepool(|| unsafe {
+        let asset = asset_from_id(local_id);
+        if asset.is_null() {
+            return None;
+        }
+        let is_video = asset_is_video(asset);
+        let resources: *mut Object =
+            msg_send![class!(PHAssetResource), assetResourcesForAsset: asset];
+        let resource = main_resource(resources, is_video);
+        if resource.is_null() {
+            return None;
+        }
+        let filename = nsstring_to_string(msg_send![resource, originalFilename]);
+        (!filename.trim().is_empty()).then_some(filename)
     })
 }
 
 /// 轻量 O(1) 计数：仅读 PHFetchResult.count，不遍历任何 asset 元数据。
 pub(super) fn fetch_asset_count() -> Option<usize> {
     objc::rc::autoreleasepool(|| unsafe {
+        let options = photo_fetch_options();
         let result: *mut Object =
-            msg_send![class!(PHAsset), fetchAssetsWithOptions: std::ptr::null_mut::<Object>()];
+            msg_send![class!(PHAsset), fetchAssetsWithOptions: options.0];
         if result.is_null() {
             None
         } else {
             let count: usize = msg_send![result, count];
-            Some(count)
+            (count != 0 || !library_unavailable()).then_some(count)
         }
     })
 }

@@ -23,3 +23,35 @@ export function captureReportCounts(report: CaptureReport, joiner = '，'): stri
 export function captureReportMessage(label: string, report: CaptureReport, joiner = '，'): string {
   return `${label}：${captureReportCounts(report, joiner)}`;
 }
+
+
+export type CaptureReportOutcome = 'saved' | 'exists' | 'failed' | 'unknown';
+
+/**
+ * 按真实捕获报告判定单次入库结果：
+ * - 有新增 → saved；
+ * - 没有新增但有失败 → failed（不能声称成功）；
+ * - 没有新增但有重复 → exists（已在库中，未重复保存）；
+ * - 其余（含字段缺失/非法、全 0）→ unknown（HTTP 200 不等于已入库）。
+ */
+export function classifyCaptureReport(
+  report: CaptureReport | null | undefined,
+): CaptureReportOutcome {
+  if (!report || typeof report !== 'object') return 'unknown';
+  const { accepted, duplicates, failed } = report;
+  if (
+    typeof accepted !== 'number' ||
+    !Number.isFinite(accepted) ||
+    accepted < 0 ||
+    typeof duplicates !== 'number' ||
+    !Number.isFinite(duplicates) ||
+    duplicates < 0 ||
+    !Array.isArray(failed)
+  ) {
+    return 'unknown';
+  }
+  if (accepted > 0) return 'saved';
+  if (failed.length > 0) return 'failed';
+  if (duplicates > 0) return 'exists';
+  return 'unknown';
+}

@@ -41,8 +41,8 @@ impl AppView {
             } => {
                 self.apply_quiet_gallery_scan(repo_id, generation, result, window, cx);
             }
-            Msg::ExternalRepoCountScanned { repo_id, result } => {
-                self.apply_external_repo_count_scan(repo_id, result, cx);
+            Msg::ExternalRepoCountScanned { repo_id, apple_stamp, result } => {
+                self.apply_external_repo_count_scan(repo_id, apple_stamp, result, cx);
             }
             Msg::QuietGalleryProgress {
                 repo_id,
@@ -95,6 +95,92 @@ impl AppView {
             }
             Msg::ApplePhotosStatus(status) => {
                 self.apply_apple_photos_status(status, cx);
+            }
+            Msg::ApplePhotosChecked { repo_id, generation, epoch, result } => {
+                if self.is_apple_repo_active()
+                    && self.quiet.scan_result_is_current(&repo_id, generation)
+                    && Some(epoch) == crate::platform::apple_photos::active_foreground_epoch()
+                    && self.quiet.apple.checking == Some((epoch, generation))
+                {
+                    self.quiet.apple.checking = None;
+                    let Some((permission, unchanged)) = result else {
+                        self.discard_apple_photo_previews();
+                        self.cancel_quiet_scan();
+                        self.quiet.prepare_apple_rescan(&repo_id);
+                        self.quiet.apple.permission_checked = false;
+                        self.quiet.apple.checking = None;
+                        self.quiet.apple.invalidate_content_verification();
+                        self.quiet.phase = ui::quiet_gallery_view::QuietGalleryPhase::Error(
+                            crate::i18n::t("后台任务过多，请稍后重试").to_string(),
+                        );
+                        cx.notify();
+                        return;
+                    };
+                    self.quiet.apple.permission = permission;
+                    self.quiet.apple.permission_checked = true;
+                    let action = crate::state::quiet::apple_check_action(
+                        unchanged,
+                        permission,
+                        self.quiet.scan_cancel.is_some(),
+                        self.quiet.phase.total().is_some(),
+                    );
+                    match action {
+                        crate::state::quiet::AppleCheckAction::Settle => {
+                            self.settle_apple_permission(&repo_id, permission);
+                        }
+                        crate::state::quiet::AppleCheckAction::AdoptRunningScan => {
+                            self.quiet.apple.checked_epoch = epoch;
+                            if self.quiet.phase.total().is_some() {
+                                self.quiet.apple.count_epoch = Some(epoch);
+                            }
+                            // 全库授权未变，可以接管切后台前已在跑的扫描。
+                            self.quiet.apple.scan_epoch = epoch;
+                        }
+                        crate::state::quiet::AppleCheckAction::ResumeScan => {
+                            self.quiet.apple.checked_epoch = epoch;
+                            self.request_quiet_repo_scan(&repo_id);
+                        }
+                        crate::state::quiet::AppleCheckAction::CancelScanAndReveal
+                        | crate::state::quiet::AppleCheckAction::RevealOnly => {
+                            if action == crate::state::quiet::AppleCheckAction::CancelScanAndReveal {
+                                // 当前清单已核对，但在途扫描可能持有另一批照片。
+                                self.cancel_quiet_scan();
+                            }
+                            self.quiet.apple.checked_epoch = epoch;
+                            self.quiet.apple.count_epoch = Some(epoch);
+                        }
+                    }
+                    cx.notify();
+                }
+            }
+            Msg::ApplePhotosRead {
+                repo_id,
+                generation,
+                permission,
+                result,
+            } => {
+                if self.is_apple_repo_active()
+                    && let Some(epoch) = crate::platform::apple_photos::active_foreground_epoch()
+                    && self.quiet.apple_scan_is_current(&repo_id, generation, epoch)
+                {
+                    let changed = self.quiet.apple.permission != permission;
+                    self.quiet.apple.permission = permission;
+                    self.quiet.apple.permission_checked = true;
+                    self.quiet.apple.checking = None;
+                    match result {
+                        Some(result) => {
+                            if changed {
+                                self.discard_apple_photo_previews();
+                                self.quiet.forget_apple_snapshots();
+                            }
+                            self.quiet.apple.checked_epoch = self.quiet.apple.scan_epoch;
+                            self.quiet.apple.count_epoch = result.as_ref().ok().map(|_| self.quiet.apple.scan_epoch);
+                            self.apply_quiet_gallery_scan(repo_id, generation, result, window, cx);
+                        }
+                        None => self.settle_apple_permission(&repo_id, permission),
+                    }
+                    cx.notify();
+                }
             }
             Msg::ApplePhotosPreview {
                 local_id,

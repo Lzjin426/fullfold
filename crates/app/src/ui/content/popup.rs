@@ -86,12 +86,6 @@ impl AppView {
                         crate::i18n::t("Obsidian 仓库"),
                         crate::i18n::t("自动定位库内默认素材/附件目录"),
                     ),
-                    (
-                        "ext:add:folder",
-                        ExternalRepoKind::Folder,
-                        crate::i18n::t("本机文件夹"),
-                        crate::i18n::t("任选电脑目录直接浏览里面的图片"),
-                    ),
                 ];
                 if crate::platform::apple_photos::supported() {
                     options.push((
@@ -101,6 +95,12 @@ impl AppView {
                         crate::i18n::t("只读浏览系统照片库，不修改原相册"),
                     ));
                 }
+                options.push((
+                    "ext:add:folder",
+                    ExternalRepoKind::Folder,
+                    crate::i18n::t("本机文件夹"),
+                    crate::i18n::t("任选电脑目录直接浏览里面的图片"),
+                ));
                 for (key, kind, title, subtitle) in options {
                     let hover = self.hover_value(key);
                     let tint =
@@ -114,6 +114,7 @@ impl AppView {
                             tint
                         },
                         0.0,
+                        p.is_dark,
                     );
                     let row = h_flex()
                         .id(key)

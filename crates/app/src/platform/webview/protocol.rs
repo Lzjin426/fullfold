@@ -130,6 +130,8 @@ pub struct MountedSnapshot {
     pub source_url: Option<String>,
     /// 视频播放页规格；`None` 表示当前挂载的是文章快照。
     pub video: Option<VideoPage>,
+    /// 单次视频页面加载的代次，用于拒绝旧页面的请求与回调。
+    pub video_generation: u64,
     /// 单文件白名单（独立/外部视频播放）：只允许访问该精确 canonicalize 后的文件。
     pub allowed_file: Option<PathBuf>,
 }
@@ -189,15 +191,19 @@ pub(crate) fn load_url(item_id: &str) -> String {
 }
 
 /// 视频播放页 URL：`<id>/__player__?v=<video_id>`，与快照共用同一套自定义协议与挂载根。
-pub(crate) fn video_load_url(item_id: &str, video_id: &str) -> String {
-    let q = url_path_encode(video_id);
+fn video_query(video_id: &str, generation: u64) -> String {
+    format!("v={}&g={generation}", url_path_encode(video_id))
+}
+
+pub(crate) fn video_load_url(item_id: &str, video_id: &str, generation: u64) -> String {
+    let q = video_query(video_id, generation);
     #[cfg(target_os = "windows")]
     {
-        format!("http://{CUSTOM_PROTOCOL}.localhost/{item_id}/{PLAYER_PATH}?v={q}")
+        format!("http://{CUSTOM_PROTOCOL}.localhost/{item_id}/{PLAYER_PATH}?{q}")
     }
     #[cfg(not(target_os = "windows"))]
     {
-        format!("{CUSTOM_PROTOCOL}://localhost/{item_id}/{PLAYER_PATH}?v={q}")
+        format!("{CUSTOM_PROTOCOL}://localhost/{item_id}/{PLAYER_PATH}?{q}")
     }
 }
 
@@ -362,7 +368,7 @@ pub(crate) fn url_path_encode(rel: &str) -> String {
 /// 本地视频播放页（自定义协议动态返回）：支持 `autoplay`、`resume_sec` 续播与播放进度 IPC 回传。
 #[doc(hidden)]
 pub fn player_html(video: &VideoPage) -> String {
-    super::video_player::render_player_html(video, &super::video_player::VideoPlayerOptions::default())
+    super::video_player::render_player_html(video, &super::video_player::VideoPlayerOptions::default(), 0, true)
 }
 
 /// 解析 `Range: bytes=…`（单段）；非法或无法满足时返回 `None`（按整段处理）。
@@ -655,12 +661,16 @@ fn respond(
         && item_id == current.item_id
         && percent_decode(&rel).trim_matches('/') == PLAYER_PATH
     {
-        if let Some(video) = current.video.as_ref() {
+        if let Some(video) = current.video.as_ref()
+            && request.uri().query() == Some(&video_query(&video.video_id, current.video_generation))
+        {
             let opts = video_options
                 .read()
                 .map(|g| g.clone())
                 .unwrap_or_default();
-            return html_response(super::video_player::render_player_html(video, &opts));
+            return html_response(super::video_player::render_player_html(
+                video, &opts, current.video_generation, current.allowed_file.is_none(),
+            ));
         }
         return plain(404, "not found");
     }

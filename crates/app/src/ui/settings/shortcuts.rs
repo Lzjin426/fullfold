@@ -9,30 +9,6 @@ use crate::keymap::{self, Chord, EffectiveRow, PendingConflict};
 use crate::palette::alpha_mul;
 use crate::platform::{caps, PlatformCaps};
 
-/// 全局热键提示是否需要警示色：支持全局热键的平台且已开启但注册失败（被占用）。
-pub(super) fn wins_hotkey_warning(
-    supports_global_hotkey: bool,
-    registered_ok: bool,
-    enabled: bool,
-) -> bool {
-    supports_global_hotkey && enabled && !registered_ok
-}
-
-/// 全局热键分组在搜索过滤时是否命中（空查询始终展示）。
-fn global_hotkey_matches_query(query: &str) -> bool {
-    let q = query.trim().to_lowercase();
-    if q.is_empty() {
-        return true;
-    }
-    let hay = format!(
-        "{} {} mod alt v ctrl cmd command option ⌘ ⌥ ⌃ ⇧ 全局热键 全局快捷粘贴 global hotkey paste",
-        crate::i18n::t("全局热键"),
-        crate::i18n::t("全局快捷粘贴"),
-    )
-    .to_lowercase();
-    hay.contains(&q)
-}
-
 fn keycap_visual(s: &SettingsStyle, label: &str, muted: bool) -> Div {
     div()
         .min_w(px(22.))
@@ -147,7 +123,8 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Div {
         let id = row.spec.id;
-        let editable = row.spec.editable;
+        let editable = row.spec.editable
+            && (!row.spec.is_system() || crate::hotkey::unavailable_reason().is_none());
         let recording = self.window_controls.shortcut_recording.as_deref() == Some(id);
         let pending = self
             .window_controls
@@ -210,7 +187,10 @@ impl AppView {
                     d.cursor_pointer()
                         .bg(alpha_mul(s.hover, keys_hover))
                 })
-                .child(keycaps_row(s, &row.chord, platform, !editable));
+                .child(match &row.chord {
+                    Some(chord) => keycaps_row(s, chord, platform, !editable),
+                    None => keycap_visual(s, crate::i18n::t("未设置"), !editable),
+                });
             if editable {
                 keys = keys
                     .on_hover(cx.listener(move |this, h: &bool, _, cx| {
@@ -243,7 +223,7 @@ impl AppView {
                 .text_size(px(11.))
                 .text_color(crate::palette::mix(s.text3, s.text_strong, reset_hover))
                 .child(icon_el(IconName::RotateCcw, 11.5, s.text3))
-                .child(crate::i18n::t("重置"))
+                .child(crate::i18n::t(if row.spec.default_chord.is_empty() { "清除" } else { "重置" }))
                 .on_hover(cx.listener(move |this, h: &bool, _, cx| {
                     this.set_hover_target(&reset_key, if *h { 1. } else { 0. });
                     cx.notify();
@@ -274,31 +254,63 @@ impl AppView {
         let conflict_line = pending
             .as_ref()
             .map(|conflict| self.render_conflict_line(s, conflict, cx));
-        let key_area = self.shortcut_key_area(s, row, platform, cx);
+        let mut key_area = self.shortcut_key_area(s, row, platform, cx);
+        let capture = row.spec.id == crate::hotkey::CAPTURE;
+        if capture {
+            let unavailable = crate::hotkey::unavailable_reason().is_some();
+            key_area = key_area.child(ink_switch(s, self.settings.global_capture_hotkey && !unavailable));
+        }
+        let row_body = h_flex()
+            .id(if capture { "set:shortcuts:global-hotkey".into() } else { format!("set:shortcut:{}", row.spec.id) })
+            .items_center()
+            .justify_between()
+            .gap(px(12.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::NORMAL)
+                    .text_color(s.text)
+                    .child(crate::i18n::t(row.spec.label)),
+            )
+            .child(key_area)
+            .when(capture && crate::hotkey::unavailable_reason().is_none(), |row| {
+                row.cursor_pointer().on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.toggle_global_capture(cx);
+                }))
+            });
         let mut item = v_flex()
             .min_h(px(36.))
             .px(px(12.))
             .py(px(6.))
             .gap(px(2.))
-            .child(
-                h_flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(12.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .text_size(px(13.))
-                            .font_weight(FontWeight::NORMAL)
-                            .text_color(s.text)
-                            .child(crate::i18n::t(row.spec.label)),
-                    )
-                    .child(key_area),
-            );
+            .child(row_body);
+        if row.spec.is_system() && (row.chord.is_some() || capture) {
+            let runtime_error = if capture && !self.settings.global_capture_hotkey {
+                None
+            } else {
+                cx.try_global::<crate::hotkey::Runtime>().and_then(|runtime| runtime.error(row.spec.id))
+                    .filter(|reason| Some(*reason) != crate::hotkey::unavailable_reason())
+            };
+            let description = if let Some(reason) = runtime_error {
+                crate::i18n::t(reason).to_string()
+            } else if capture && self.settings.global_capture_hotkey {
+                crate::i18n::tf("任意应用按 {keys} 收图进收件箱", &[("keys", self.global_capture_label())])
+            } else if capture {
+                crate::i18n::t("已关闭，仍可在软件内直接粘贴导入").to_string()
+            } else {
+                String::new()
+            };
+            if !description.is_empty() {
+                item = item.child(div().text_size(px(11.5))
+                    .text_color(if runtime_error.is_some() { warn_text(s) } else { s.text3 })
+                    .child(description));
+            }
+        }
         if let Some(line) = conflict_line {
             item = item.child(line);
         }
@@ -396,125 +408,13 @@ impl AppView {
 
         let mut content = v_flex().gap(px(SECTION_GAP)).child(top_bar);
 
-        // 2. 全局热键：Windows / macOS 等支持系统级全局热键的平台显示；键帽可录制改键。
-        let show_global = platform.supports_global_hotkey && global_hotkey_matches_query(&query);
-        if show_global {
-            let on = self.settings.global_capture_hotkey;
-            let ok = self.interaction.capture_hotkey_ok;
-            let warn = wins_hotkey_warning(platform.supports_global_hotkey, ok, on);
-            let keys = self.global_capture_label();
-            let desc = if !ok {
-                crate::i18n::tf(
-                    "{keys} 已被占用，请关闭占用它的应用或换一组按键",
-                    &[("keys", keys.clone())],
-                )
-            } else if on {
-                crate::i18n::tf(
-                    "任意应用按 {keys} 收图进收件箱",
-                    &[("keys", keys.clone())],
-                )
-            } else {
-                crate::i18n::t("已关闭，仍可在软件内直接粘贴导入").to_string()
-            };
-            let info = if warn {
-                v_flex()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .gap(px(2.))
-                    .child(
-                        div()
-                            .text_size(px(13.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(s.text)
-                            .child(crate::i18n::t("全局快捷粘贴")),
-                    )
-                    .child(
-                        div()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .text_size(px(11.5))
-                            .text_color(warn_text(&s))
-                            .child(desc),
-                    )
-            } else {
-                row_info(&s, crate::i18n::t("全局快捷粘贴"), Some(desc))
-            };
-            let global_row = keymap::find_command("global.capture").map(|spec| EffectiveRow {
-                spec,
-                chord: keymap::effective_chord_with(
-                    spec.id,
-                    &self.settings.shortcut_overrides,
-                )
-                .unwrap_or_else(|| keymap::default_chord(spec)),
-                custom: keymap::is_customized(
-                    spec.id,
-                    &self.settings.shortcut_overrides,
-                ),
-            });
-            let global_pending = self
-                .window_controls
-                .shortcut_conflict
-                .clone()
-                .filter(|c| c.command_id == "global.capture");
-            let key_area = global_row.as_ref().map(|row| {
-                (
-                    row.clone(),
-                    self.shortcut_key_area(&s, row, platform, cx),
-                )
-            });
-            let conflict_line = global_pending
-                .as_ref()
-                .map(|c| self.render_conflict_line(&s, c, cx));
-            let error_line = self.render_recording_error_line(&s, "global.capture");
-            let mut ctl = h_flex().items_center().gap(px(10.)).flex_shrink_0();
-            if let Some((_, area)) = key_area {
-                ctl = ctl.child(area);
-            }
-            ctl = ctl.child(ink_switch(&s, on));
-            let hotkey_row = setting_row_clickable_custom(
-                &s,
-                "set:shortcuts:global-hotkey",
-                info,
-                ctl,
-            )
-            .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                this.set_hover_target("set:shortcuts:global-hotkey", if *h { 1. } else { 0. });
-                cx.notify();
-            }))
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                let next = !this.settings.global_capture_hotkey;
-                this.settings.global_capture_hotkey = next;
-                this.save_preferences();
-                if let Some(chord) = keymap::effective_chord_with(
-                    "global.capture",
-                    &this.settings.shortcut_overrides,
-                ) {
-                    crate::hotkey::reconfigure(next, &chord.to_wire());
-                }
-                this.show_notice(crate::i18n::t("全局快捷粘贴设置已保存").into());
-                cx.notify();
-            }));
-            let mut wrapper = v_flex();
-            if let Some(line) = conflict_line.or(error_line) {
-                wrapper = wrapper.child(hotkey_row).child(div().px(px(12.)).pb(px(6.)).child(line));
-            } else {
-                wrapper = wrapper.child(hotkey_row);
-            }
-            content = content.child(section(
-                crate::i18n::t("全局热键"),
-                &s,
-                vec![wrapper],
-            ));
-        }
-
         // 3. 声明式快捷键分组卡片（直接复用唯一 keymap 生效表）。
         let groups = keymap::filtered_rows(
             &query,
             self.shortcut_override_map(),
             platform,
         );
-        if groups.is_empty() && !show_global {
+        if groups.is_empty() {
             content = content.child(
                 group_surface(&s)
                     .px(px(18.))
@@ -545,6 +445,11 @@ impl AppView {
                     .map(|row| self.render_shortcut_row(&s, row, platform, cx))
                     .collect();
                 content = content.child(section(group.title(), &s, rendered));
+                if group == keymap::ShortcutGroupId::System
+                    && let Some(reason) = crate::hotkey::unavailable_reason()
+                {
+                    content = content.child(muted_note(&s, crate::i18n::t(reason)));
+                }
             }
         }
 
@@ -552,30 +457,5 @@ impl AppView {
             &s,
             crate::i18n::t("点击右侧键帽即可改键，按 Esc 取消 · 输入框聚焦时不会抢占单键快捷键"),
         ))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{global_hotkey_matches_query, wins_hotkey_warning};
-
-    #[test]
-    fn conflict_warning_only_when_enabled_and_failed_on_supported_platform() {
-        assert!(wins_hotkey_warning(true, false, true));
-        assert!(!wins_hotkey_warning(true, true, true));
-        assert!(!wins_hotkey_warning(true, false, false));
-        assert!(!wins_hotkey_warning(false, false, true));
-    }
-
-    #[test]
-    fn global_hotkey_query_filter_matches_empty_and_keywords() {
-        assert!(global_hotkey_matches_query(""));
-        assert!(global_hotkey_matches_query("  "));
-        assert!(global_hotkey_matches_query("ctrl"));
-        assert!(global_hotkey_matches_query("⌘"));
-        assert!(global_hotkey_matches_query("⌥"));
-        assert!(global_hotkey_matches_query("cmd"));
-        assert!(global_hotkey_matches_query("粘贴"));
-        assert!(!global_hotkey_matches_query("语音转文字"));
     }
 }

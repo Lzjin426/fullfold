@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { deliverCapture, deliverCaptureWithReport } from '../src/lib/captureFlow';
 import type { DeliverDeps } from '../src/lib/captureFlow';
-import type { CapturePayload } from '../src/lib/types';
+import type { CapturePayload, CaptureReport } from '../src/lib/types';
+import type { DeliverOutcome } from '../src/lib/captureFlow';
 
 const payload: CapturePayload = {
   kind: 'images',
@@ -126,5 +127,84 @@ describe('deliverCapture：后台保存投递', () => {
     expect(sendCapture).not.toHaveBeenCalled();
     expect(announce.mock.calls[0]![0]).toMatchObject({ kind: 'err' });
     expect(announce.mock.calls[0]![3]).toBe(9);
+  });
+
+  it('报告无新增但有重复 → exists，不宣称「已存入」', async () => {
+    const { deps, announce } = makeDeps({
+      sendCapture: async () => ({
+        ok: true,
+        report: { accepted: 0, duplicates: 1, failed: [], items: [] },
+      }),
+    });
+
+    const result = await deliverCaptureWithReport(payload, '已存入 Fullfold', 42, deps);
+
+    expect(result.outcome).toBe('exists');
+    expect(result.error).toBeUndefined();
+    expect(announce).toHaveBeenCalledTimes(1);
+    const [notice, detail, ok, tabId] = announce.mock.calls[0]!;
+    expect(notice).toMatchObject({ kind: 'ok', title: '已在库中' });
+    expect((notice as { sub?: string }).sub).toBe('内容已经在库里，没有重复保存。');
+    expect(detail).toContain('内容已经在库里，没有重复保存。');
+    expect(ok).toBe(true);
+    expect(tabId).toBe(42);
+  });
+
+  it('报告有失败项 → failed，并带出真实失败原因', async () => {
+    const { deps, announce } = makeDeps({
+      sendCapture: async () => ({
+        ok: true,
+        report: {
+          accepted: 0,
+          duplicates: 0,
+          failed: [{ url: 'https://example.com/a.jpg', reason: '原网页拒绝访问' }],
+          items: [],
+        },
+      }),
+    });
+
+    const result = await deliverCaptureWithReport(payload, '已存入 Fullfold', 42, deps);
+
+    expect(result.outcome).toBe('failed');
+    expect(result.error).toBe('原网页拒绝访问');
+    expect(announce).toHaveBeenCalledTimes(1);
+    const [notice, detail, ok] = announce.mock.calls[0]!;
+    expect(notice).toMatchObject({ kind: 'err' });
+    expect((notice as { sub?: string }).sub).toBe('原网页拒绝访问');
+    expect(detail).toBe('原网页拒绝访问');
+    expect(ok).toBe(false);
+  });
+
+  it('HTTP 200 但报告全 0 → unknown，明确提示结果未确认', async () => {
+    const { deps, announce } = makeDeps({
+      sendCapture: async () => ({
+        ok: true,
+        report: { accepted: 0, duplicates: 0, failed: [], items: [] },
+      }),
+    });
+
+    const result = await deliverCaptureWithReport(payload, '已存入 Fullfold', 42, deps);
+
+    expect(result.outcome).toBe('unknown');
+    expect(result.error).toBe('桌面端没有确认保存结果，请稍后重试。');
+    expect(announce).toHaveBeenCalledTimes(1);
+    const [notice, , ok] = announce.mock.calls[0]!;
+    expect(notice).toMatchObject({ kind: 'warn', title: '保存结果未确认' });
+    expect(ok).toBe(false);
+  });
+
+  it('deferSuccess 也不能把失败/未知/已有报告判成 saved', async () => {
+    const cases: Array<[CaptureReport, DeliverOutcome]> = [
+      [{ accepted: 0, duplicates: 1, failed: [], items: [] }, 'exists'],
+      [{ accepted: 0, duplicates: 0, failed: [{ url: 'u', reason: 'x' }], items: [] }, 'failed'],
+      [{ accepted: 0, duplicates: 0, failed: [], items: [] }, 'unknown'],
+    ];
+    for (const [report, expected] of cases) {
+      const { deps } = makeDeps({ sendCapture: async () => ({ ok: true, report: { ...report } }) });
+      const result = await deliverCaptureWithReport(payload, '已存入 Fullfold', 42, deps, {
+        deferSuccess: true,
+      });
+      expect(result.outcome).toBe(expected);
+    }
   });
 });

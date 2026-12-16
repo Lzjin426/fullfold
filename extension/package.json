@@ -1,11 +1,11 @@
 {
   "name": "fullfold-capture-extension",
   "private": true,
-  "version": "0.2.10",
+  "version": "0.2.8",
   "description": "Fullfold浏览器捕获扩展：右键存图、整页文章捕获、视频封面登记、本地桥客户端",
   "type": "module",
   "scripts": {
-    "build": "tsc --noEmit && vite build && vite build --config vite.extract.config.ts && vite build --config vite.content.config.ts",
+    "build": "tsc --noEmit && vite build && vite build --config vite.extract.config.ts && vite build --config vite.content.config.ts && node scripts/stamp-manifest.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:real-bridge": "vitest run --config vitest.real-bridge.config.ts",

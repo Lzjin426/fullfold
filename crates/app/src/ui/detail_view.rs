@@ -413,6 +413,7 @@ impl AppView {
                 ))
         } else {
             let asset = self.preview_asset_state(index);
+            self.hold_preview_asset(&asset, cx);
             let reveal_card = reveal.clone();
             let viewer = crate::ui::image_viewer::ImageViewerCanvas {
                 id: "detail:canvas",

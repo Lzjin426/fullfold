@@ -39,6 +39,14 @@ export interface OfflineQueueItem {
   payload: CapturePayload | VideoCapturePayload;
   /** 投递路由；旧数据缺省按 'capture' 走 `/v1/capture`。 */
   route?: OfflineRoute;
+  /** 补存失败/未确认的连续次数；用于限制自动重试，不丢记录。 */
+  retryCount?: number;
+  /** 最近一次失败或未确认的真实原因（来自桌面端报告/传输错误）。 */
+  lastError?: string;
+  /** 达到自动重试上限后仅供手动同步重试，避免自动循环。 */
+  manualRetryOnly?: boolean;
+  /** HTTP 200 但报告全零/畸形：保留待确认，不当作成功或永久失败。 */
+  pendingConfirmation?: boolean;
 }
 
 /** 各桌面端版本（正式版 / 开发版 / 老桌面端）在插件存储里的独立 token key。 */
@@ -181,6 +189,36 @@ export function offlineQueuePressure(count: number): string | null {
   return tf('离线队列已有 {0}/{1} 条，快满了；请尽快打开桌面端同步，满后最旧的记录会移到失败列表。', count, MAX_OFFLINE_ITEMS);
 }
 
+interface OfflineQueueMutationGlobal {
+  __fullfoldOfflineQueueTail?: Promise<void>;
+}
+
+/**
+ * 串行化离线队列的读取-修改-写回，避免补存进度与发送中入队互相覆盖。
+ * 补存发送网络请求时不能持锁，只在真正落盘变更时进入临界区。
+ */
+export function mutateOfflineQueue<T>(
+  mutate: (queue: OfflineQueueItem[]) => Promise<T> | T,
+): Promise<T> {
+  const holder = globalThis as unknown as OfflineQueueMutationGlobal;
+  const previous = holder.__fullfoldOfflineQueueTail ?? Promise.resolve();
+  const run = previous.then(
+    async () => {
+      const queue = await loadOfflineQueue();
+      return await mutate(queue);
+    },
+    async () => {
+      const queue = await loadOfflineQueue();
+      return await mutate(queue);
+    },
+  );
+  holder.__fullfoldOfflineQueueTail = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  return run;
+}
+
 /**
  * 桌面端未运行时暂存到本地离线队列。
  * 为避免超出 chrome.storage.local 配额，超大单条会自动剥离过大的 base64 仅保留 URL 兜底。
@@ -191,28 +229,29 @@ export async function enqueueOffline(
   label: string,
   route: OfflineRoute = 'capture',
 ): Promise<number> {
-  const queue = await loadOfflineQueue();
-  const compact = route === 'video' ? payload : shrinkIfHuge(payload as CapturePayload);
-  queue.push({
-    id: `q_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
-    at: Date.now(),
-    label,
-    payload: compact,
-    ...(route === 'video' ? { route } : {}),
+  return mutateOfflineQueue(async (queue) => {
+    const compact = route === 'video' ? payload : shrinkIfHuge(payload as CapturePayload);
+    queue.push({
+      id: `q_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+      at: Date.now(),
+      label,
+      payload: compact,
+      ...(route === 'video' ? { route } : {}),
+    });
+    const overflow = queue.slice(0, Math.max(0, queue.length - MAX_OFFLINE_ITEMS));
+    if (overflow.length > 0) {
+      // 队列满：最旧的条目移入失败列表并保留标签，用户仍能在失败列表里看到并手动重存。
+      await recordOfflineFailures(
+        overflow.map((item) => ({
+          label: item.label,
+          reason: t('离线队列已满（最多 20 条），这条没有自动同步；请打开桌面端后重新保存。'),
+        })),
+      );
+    }
+    const trimmed = queue.slice(-MAX_OFFLINE_ITEMS);
+    await saveOfflineQueue(trimmed);
+    return trimmed.length;
   });
-  const overflow = queue.slice(0, Math.max(0, queue.length - MAX_OFFLINE_ITEMS));
-  if (overflow.length > 0) {
-    // 队列满：最旧的条目移入失败列表并保留标签，用户仍能在失败列表里看到并手动重存。
-    await recordOfflineFailures(
-      overflow.map((item) => ({
-        label: item.label,
-        reason: t('离线队列已满（最多 20 条），这条没有自动同步；请打开桌面端后重新保存。'),
-      })),
-    );
-  }
-  const trimmed = queue.slice(-MAX_OFFLINE_ITEMS);
-  await saveOfflineQueue(trimmed);
-  return trimmed.length;
 }
 
 /** 是否已同意「一次性转交小红书登录态」；只记布尔值，不存任何 Cookie。 */

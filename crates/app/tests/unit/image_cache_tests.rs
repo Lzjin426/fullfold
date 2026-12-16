@@ -51,7 +51,12 @@ impl super::BudgetedImageCache {
     }
 
     fn reconcile(&mut self) {
-        self.reconcile_pending();
+        let _ = self.reconcile_pending();
+    }
+
+    fn pin_visible_path(&mut self, path: &str) {
+        let resource = Resource::from(PathBuf::from(path));
+        self.pin_visible(&resource);
     }
 
     fn cold_evict(&mut self) -> usize {
@@ -257,4 +262,53 @@ fn cold_shrink_keeps_pinned_and_recent_entries_at_low_water() {
     assert!(cache.entries.len() < before_len);
     // 二次收缩已到低水位，不再继续驱逐。
     assert_eq!(cache.cold_evict(), 0);
+}
+
+#[test]
+fn async_oversize_decode_is_pinned_when_reconciled_before_trim() {
+    // 115 MiB 原图异步解码完成时，若先被 reconcile 记账却没有钉住，
+    // 同帧后续缩略图 load 触发的 trim 会把它当最旧项淘汰，导致每帧重解码、画面持续抖动。
+    let mut cache = super::BudgetedImageCache::with_limits(72 * 1024 * 1024, 360);
+    let original = cache.insert_fake_pending("/lib/dress-6720x4480.jpg");
+    cache.complete_fake_decode(&original, 120_422_400);
+    cache.reconcile();
+    assert_eq!(cache.pinned_resource(), Some(&original));
+    assert!(cache.contains(&original), "异步解码完成的超预算原图必须立即钉住");
+
+    // 后续缩略图加载的 trim 不能再把它淘汰。
+    let thumb = cache.insert_fake("/lib/filmstrip-512.jpg", 786_432);
+    assert!(cache.contains(&original));
+    assert!(cache.contains(&thumb));
+}
+
+#[test]
+fn visible_original_under_budget_survives_thumbnails_and_releases_on_switch() {
+    // 3525×5280 原图解码 74,448,000 B，略小于 72 MiB 预算，但加上底垫缩略图与
+    // 胶片条就超预算；未钉住时每帧被挤出、退回模糊缩略图并无限重绘。
+    let mut cache = super::BudgetedImageCache::with_limits(72 * 1024 * 1024, 360);
+    cache.pin_visible_path("/lib/balloon-3525x5280.jpg");
+    let original = cache.insert_fake("/lib/balloon-3525x5280.jpg", 74_448_000);
+    assert_eq!(cache.pinned_resource(), Some(&original));
+
+    // 底垫 512 缩略图 + 多张 256 胶片条缩略图：合计可淘汰字节仍被压回预算内。
+    let underlay = cache.insert_fake("/lib/balloon-512.jpg", 700_416);
+    let mut thumbs = Vec::new();
+    for i in 0..7 {
+        thumbs.push(cache.insert_fake(&format!("/lib/strip-{i}.jpg"), 196_608));
+    }
+    assert!(cache.contains(&original), "当前可见原图不能被缩略图挤出缓存");
+    assert_eq!(cache.pinned_resource(), Some(&original));
+    let evictable = cache.bytes.saturating_sub(cache.pinned_bytes());
+    assert!(evictable <= super::IMAGE_BUDGET_BYTES);
+
+    // 切到下一张：旧图退回普通 LRU，超预算时立即释放；同一时刻最多钉住一张。
+    cache.pin_visible_path("/lib/next-visible.jpg");
+    assert_ne!(cache.pinned_resource(), Some(&original));
+    let evicted = cache.take_evictions();
+    assert!(
+        !cache.contains(&original),
+        "切图后旧可见原图必须退出钉住并可被淘汰释放"
+    );
+    assert!(!evicted.is_empty());
+    assert!(cache.contains(&underlay) || cache.contains(&thumbs[6]));
 }

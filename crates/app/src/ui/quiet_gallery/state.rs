@@ -2,7 +2,27 @@
 
 use super::*;
 use crate::api::FolderId;
-use crate::{AppSpace, Job, MarqueeDrag, MarqueeState, NavSel, ViewMode, BOTTOM_SAFE_H, MASONRY_BAND, TOP_SAFE_H};
+use crate::{AppSpace, Job, MarqueeDrag, MarqueeState, NavSel, ViewMode, BOTTOM_SAFE_H, MASONRY_BAND};
+
+impl crate::state::quiet::QuietState {
+    /// 核验即将显示的完整清单。当前画面可能已被后台刷新，快照只用于恢复画面。
+    pub(crate) fn apple_known_limited_ids(&self, repo_id: &str) -> Option<Vec<String>> {
+        let gallery = if self.loaded_repo.as_deref() == Some(repo_id)
+            && let QuietGalleryPhase::Ready(gallery) = &self.phase
+        {
+            gallery
+        } else {
+            &self.memory.get(repo_id)?.gallery
+        };
+        Some(
+            gallery
+                .uncategorized
+                .iter()
+                .map(|image| image.source_id.clone())
+                .collect(),
+        )
+    }
+}
 
 impl AppView {
     pub(crate) fn quiet_gallery_active(&self) -> bool {
@@ -41,7 +61,9 @@ impl AppView {
             self.quiet.memory.remove(repo_id);
             return;
         };
-        if self.lib.is_none() || self.is_fake {
+        let is_apple = repo.kind
+            == fullfold_core::config::settings::ExternalRepoKind::ApplePhotos;
+        if self.lib.is_none() || self.fake_backend || (self.is_fake && !is_apple) {
             self.cancel_quiet_scan();
             self.quiet.phase = QuietGalleryPhase::Hidden;
             self.quiet.root = None;
@@ -54,8 +76,6 @@ impl AppView {
         let Some(lib) = &self.lib else {
             return;
         };
-        let is_apple = repo.kind
-            == fullfold_core::config::settings::ExternalRepoKind::ApplePhotos;
         let switching_repo = self.quiet.loaded_repo.as_deref() != Some(repo_id);
         let cache = fullfold_core::meta_dir(&lib.root)
             .join("cache")
@@ -68,27 +88,27 @@ impl AppView {
         // 立刻把活跃源切到目标仓，避免旧仓迟到结果按旧 apple.active 串台过滤。
         self.quiet.apple.active = is_apple;
         if is_apple {
-            self.quiet.cancel_auto = false;
-            self.cancel_quiet_scan();
-            if !self.quiet.apple.permission_checked || !self.quiet.apple.permission.can_read() {
-                self.quiet.root = Some(PathBuf::from(&repo.path));
-                self.quiet.flat = Rc::new(Vec::new());
-                self.quiet.owners = Rc::new(HashMap::new());
-                self.quiet.phase = QuietGalleryPhase::Ready(Rc::new(
-                    fullfold_core::quiet_gallery::QuietGallery::default(),
-                ));
-                let _ = self.quiet.begin_scan_target(repo_id, true);
-                self.quiet.scan_cancel = None;
-                self.quiet.scan_progress = None;
-                if !self.quiet.apple.permission_checked {
-                    self.quiet.pending = true;
-                    self.quiet.bump_layout();
-                    self.bg.send(Job::ApplePhotosStatus);
-                } else {
-                    self.quiet.pending = false;
-                    self.quiet.bump_layout();
-                }
+            let epoch = crate::platform::apple_photos::foreground_epoch();
+            let verified = crate::platform::apple_photos::active_foreground_epoch() == Some(epoch)
+                && self.quiet.apple.entry_verified(epoch);
+            if switching_repo {
+                self.quiet.remember_active_snapshot();
+            }
+            if !verified {
+                // 权限未核验 / 可能变化 / 范围未知：先隐藏旧内容，只做轻量核验。
+                self.begin_apple_permission_check(repo_id);
                 return;
+            }
+            // 同一前台会话且已证明授权与可见内容未变：切回复用快照与滚动位置。
+            self.quiet.apple.permission_checked = true;
+            self.quiet.apple.checking = None;
+            self.quiet.apple.scan_epoch = epoch;
+            let keep_current = !switching_repo
+                && matches!(self.quiet.phase, QuietGalleryPhase::Ready(_));
+            if !keep_current {
+                if !self.quiet.restore_snapshot(repo_id) {
+                    self.quiet.start_loading_repo(repo_id);
+                }
             }
         }
         // Obsidian 每次扫描前重新解析默认附件目录：目录被移动/删除时自动回退整库，
@@ -101,27 +121,34 @@ impl AppView {
         };
         // 同一仓库已有结果（手动刷新）时保留当前画面，只给轻柔刷新态；
         // 切换仓库优先命中内存快照，其次读磁盘缓存，只有全新且无缓存才进骨架态。
-        let keep_current = self.quiet.loaded_repo.as_deref() == Some(repo_id)
-            && matches!(self.quiet.phase, QuietGalleryPhase::Ready(_));
-        if is_apple && self.quiet.has_snapshot(repo_id) {
-            // 授权后回到 Apple 照片：直接恢复内存快照并重新按当前视图过滤。
-            self.quiet.pending = true;
-            self.quiet.scan_progress = None;
-            self.quiet.loaded_repo = Some(repo_id.to_string());
-            self.quiet.restore_snapshot(repo_id);
-        } else if !keep_current {
-            let disk = if is_apple || self.quiet.has_snapshot(repo_id) {
-                None
+        if !is_apple {
+            let keep_current = self.quiet.loaded_repo.as_deref() == Some(repo_id)
+                && matches!(self.quiet.phase, QuietGalleryPhase::Ready(_));
+            if keep_current {
+                // 滚动位置随内存快照一起保鲜；后台无差异扫描不会重置它。
+                self.quiet.remember_active_snapshot();
             } else {
-                fullfold_core::quiet_gallery::load_cached_gallery(&cache, &scan_root)
-            };
-            self.quiet.begin_repo(repo_id, disk);
-        } else {
-            // 滚动位置随内存快照一起保鲜；后台无差异扫描不会重置它。
-            self.quiet.remember_active_snapshot();
-            self.quiet.pending = true;
-            self.quiet.scan_progress = None;
+                let disk = if self.quiet.has_snapshot(repo_id) {
+                    None
+                } else {
+                    fullfold_core::quiet_gallery::load_cached_gallery(&cache, &scan_root)
+                };
+                self.quiet.begin_repo(repo_id, disk);
+            }
         }
+        self.start_quiet_scan_job(repo_id, repo.kind, scan_root, cache);
+    }
+
+    /// 启动一次新的 Quiet / 外部仓库扫描（先取消旧任务并推进代际）。
+    fn start_quiet_scan_job(
+        &mut self,
+        repo_id: &str,
+        kind: fullfold_core::config::settings::ExternalRepoKind,
+        scan_root: PathBuf,
+        cache: PathBuf,
+    ) {
+        let is_apple =
+            kind == fullfold_core::config::settings::ExternalRepoKind::ApplePhotos;
         // 同一时刻只保留一条扫描：新请求先取消还在跑的旧任务并推进代际。
         self.quiet.cancel_auto = false;
         self.cancel_quiet_scan();
@@ -133,9 +160,69 @@ impl AppView {
             generation,
             root: scan_root,
             cache,
-            kind: repo.kind,
+            kind,
             cancel,
         });
+    }
+
+    /// 权限核验前隐藏旧画面并推进代际：保留会话快照仅供核验证明未变后恢复，
+    /// 计数立即收起；核验通过前由 `apple_content_unverified` 全面遮挡。
+    pub(crate) fn begin_apple_permission_check(&mut self, repo_id: &str) {
+        let foreground = crate::platform::apple_photos::active_foreground_epoch();
+        self.quiet.remember_active_snapshot();
+        let previous = self.quiet.apple.permission;
+        self.quiet.apple.permission_checked = false;
+        self.quiet.apple.invalidate_content_verification();
+        self.quiet.apple.checking = None;
+        self.quiet.cancel_auto = false;
+        self.cancel_quiet_scan();
+        self.quiet.start_loading_repo(repo_id);
+        let Some(epoch) = foreground else {
+            return;
+        };
+        self.quiet.apple.scan_epoch = epoch;
+        let limited_ids = if previous.is_limited() {
+            self.quiet.apple_known_limited_ids(repo_id)
+        } else {
+            None
+        };
+        let generation = self.quiet.begin_scan_target(repo_id, true);
+        self.quiet.apple.checking = Some((epoch, generation));
+        self.bg.send(Job::ApplePhotosCheck {
+            repo_id: repo_id.to_string(),
+            generation,
+            epoch,
+            previous,
+            limited_ids,
+        });
+    }
+
+    /// 权限变化 / 范围变化 / 范围未知之后重新派发一次全新扫描。
+    /// 返回 `false` 表示仓库或图库不可用（调用方应收起画面）。
+    pub(crate) fn dispatch_quiet_gallery_scan(&mut self, repo_id: &str) -> bool {
+        let Some(repo) = self
+            .quiet
+            .repos
+            .iter()
+            .find(|repo| repo.id == repo_id)
+            .cloned()
+        else {
+            return false;
+        };
+        let Some(lib) = &self.lib else {
+            return false;
+        };
+        let cache = fullfold_core::meta_dir(&lib.root)
+            .join("cache")
+            .join(quiet_repo_cache_name(repo_id));
+        let scan_root = match repo.kind {
+            fullfold_core::config::settings::ExternalRepoKind::Obsidian => {
+                fullfold_core::external_source::obsidian_scan_root(Path::new(&repo.path))
+            }
+            _ => PathBuf::from(&repo.path),
+        };
+        self.start_quiet_scan_job(repo_id, repo.kind, scan_root, cache);
+        true
     }
 
     /// 取消正在进行（或排队中）的 Quiet 扫描；已完成的画面保留。
@@ -194,7 +281,7 @@ impl AppView {
                     &mut self.quiet.repo_counts,
                     &repo_id,
                     outcome.gallery.total_images,
-                ) {
+                ) && !target_is_apple {
                     self.persist_quiet_repos();
                 }
                 self.quiet.scan_ms = outcome.scan_ms;
@@ -204,6 +291,13 @@ impl AppView {
                     .commit_scan(&repo_id, outcome.root, outcome.gallery);
             }
             Err(message) => {
+                if target_is_apple {
+                    self.discard_apple_photo_previews();
+                    self.quiet.prepare_apple_rescan(&repo_id);
+                    self.quiet.phase = QuietGalleryPhase::Error(message);
+                    cx.notify();
+                    return;
+                }
                 // 目录被移动/删除：侧栏行转为失联态，可右键移除引用。
                 let mut available = true;
                 if let Some(repo) = self.quiet.repos.iter_mut().find(|r| r.id == repo_id) {
@@ -244,6 +338,7 @@ impl AppView {
         let source_for_compare = source.clone();
         match path {
             Ok(p) => {
+                self.interaction.compare_drag_preview.apply_thumbnail(&source, &p);
                 self.quiet.thumbs.cloud.remove(&(source.clone(), px));
                 self.quiet.thumbs.insert((source, px), p)
             }
@@ -389,6 +484,7 @@ impl AppView {
         );
         let hit = |x: f32, y: f32, w: f32, h: f32| x < x1 && x + w > x0 && y < y1 && y + h > y0;
         let mut out = Vec::new();
+        let top_h = self.quiet_top_safe();
         match mode {
             0 => {
                 for card in self.quiet.masonry.iter() {
@@ -403,7 +499,7 @@ impl AppView {
                 let row_h = quiet_row_tile_h(self.navigation.tile_scale);
                 let rows = build_flat_rows(self.quiet.flat.len(), cols);
                 for (row_ix, row) in rows.iter().enumerate() {
-                    let ry = TOP_SAFE_H + row_ix as f32 * (row_h + super::QUIET_CARD_GAP);
+                    let ry = top_h + row_ix as f32 * (row_h + super::QUIET_CARD_GAP);
                     if !hit(0.0, ry, tile_w * cols as f32, row_h) {
                         continue;
                     }
@@ -421,10 +517,10 @@ impl AppView {
             }
             _ => {
                 let row_h = super::QUIET_LIST_ROW_H;
-                let first = (((y0 - TOP_SAFE_H) / row_h).floor().max(0.0)) as usize;
-                let last = (((y1 - TOP_SAFE_H) / row_h).ceil().max(0.0)) as usize;
+                let first = (((y0 - top_h) / row_h).floor().max(0.0)) as usize;
+                let last = (((y1 - top_h) / row_h).ceil().max(0.0)) as usize;
                 for ix in first..=last.min(self.quiet.flat.len().saturating_sub(1)) {
-                    let ry = TOP_SAFE_H + ix as f32 * row_h;
+                    let ry = top_h + ix as f32 * row_h;
                     if hit(0.0, ry, 10_000.0, row_h) {
                         out.push(self.quiet.flat[ix].rel.clone());
                     }
@@ -514,11 +610,12 @@ impl AppView {
         }
         self.quiet.layout_key = key;
         let total = self.quiet.flat.len();
+        let top_h = self.quiet_top_safe();
         let mut rows: Vec<QuietFlatRow> = Vec::new();
         let mut sizes: Vec<Size<Pixels>> = Vec::new();
         match mode {
             0 => {
-                let masonry = build_quiet_masonry(&self.quiet.flat, cols, tile_w, TOP_SAFE_H);
+                let masonry = build_quiet_masonry(&self.quiet.flat, cols, tile_w, top_h);
                 let band_count = masonry.bands.len().max(1);
                 for i in 0..band_count {
                     rows.push(QuietFlatRow { start: i });
@@ -533,7 +630,7 @@ impl AppView {
                 self.quiet.bands = Rc::new(masonry.bands);
             }
             _ => {
-                let plan = build_quiet_rows(total, mode, cols, self.navigation.tile_scale);
+                let plan = build_quiet_rows(total, mode, cols, self.navigation.tile_scale, top_h);
                 let mut next = 0usize;
                 for (h, count) in plan {
                     if count == usize::MAX {

@@ -8,6 +8,62 @@ use std::collections::BTreeMap;
 use crate::keymap::{self, Chord, KeyMods, PendingConflict};
 use crate::*;
 
+#[cfg(not(target_family = "wasm"))]
+pub(super) fn install_system_hotkeys(cx: &mut App, settings: &Settings) {
+    use crate::hotkey::{Runtime, SEARCH, VISIBILITY};
+    let (tx, rx) = async_channel::unbounded();
+    cx.set_global(Runtime::new(tx, &settings.shortcut_overrides, settings.global_capture_hotkey));
+    cx.on_app_quit(|cx| {
+        cx.remove_global::<Runtime>();
+        async {}
+    }).detach();
+
+    cx.on_window_closed(|cx, closed| {
+        if cx.try_global::<super::run::MainWindow>().is_some_and(|main| main.handle.window_id() == closed) {
+            cx.remove_global::<super::run::MainWindow>();
+            if cx.has_global::<Runtime>() {
+                cx.global_mut::<Runtime>().set_capture_window_open(false);
+            }
+        }
+    }).detach();
+
+    cx.spawn(async move |cx| {
+        while let Ok(press) = rx.recv().await {
+            let token = press.token;
+            let target = cx.update(|cx| {
+                let action = cx.try_global::<Runtime>()?.activated(token)?;
+                let main = super::run::main_window(cx);
+                let opening = if main.is_none() && matches!(action, SEARCH | VISIBILITY) {
+                    Some(super::run::open_main_window_with_focus(cx, false))
+                } else {
+                    None
+                };
+                Some((action, main, opening))
+            });
+            let Some((action, mut main, opening)) = target else { continue; };
+            let opened = opening.is_some();
+            if let Some(opening) = opening {
+                if let Err(error) = opening.await {
+                    crate::logging::line("ERROR", &error);
+                    continue;
+                }
+                main = cx.update(|cx| super::run::main_window(cx));
+            }
+            if let Some(main) = main {
+                let _ = main.handle.update(cx, |_, window, cx| {
+                    if cx.try_global::<Runtime>().and_then(|runtime| runtime.activated(token)) != Some(action) {
+                        return;
+                    }
+                    let _ = main.view.update(cx, |view, cx| {
+                        view.handle_system_hotkey(action, press.x11_time, opened, window, cx);
+                    });
+                });
+            }
+        }
+    })
+    .detach();
+}
+
 /// 旧文章阅读叠层的快捷键动作：Esc 关闭；复制走 `item.copy` 的当前生效绑定。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ReaderOverlayAction {
@@ -133,7 +189,14 @@ impl AppView {
             return true;
         }
         let mods = KeyMods::from_gpui(ev.keystroke.modifiers);
-        let Some(chord) = Chord::from_event(key, mods, crate::platform::caps().is_macos) else {
+        let platform = crate::platform::caps();
+        if !platform.is_macos && mods.platform
+            && keymap::find_command(&command_id).is_some_and(|spec| spec.is_system())
+        {
+            self.reject_shortcut_recording(&command_id, "全局热键暂不支持 Windows 或 Super 键", cx);
+            return true;
+        }
+        let Some(chord) = Chord::from_event(key, mods, platform.is_macos) else {
             // 纯修饰键：继续等待主键。
             return true;
         };
@@ -180,6 +243,12 @@ impl AppView {
         if !spec.editable || !keymap::command_supported_on(spec, crate::platform::caps()) {
             return;
         }
+        if spec.is_system()
+            && let Some(reason) = crate::hotkey::unavailable_reason()
+        {
+            self.reject_shortcut_recording(spec.id, reason, cx);
+            return;
+        }
         if let Err(error) = keymap::validate_recorded_chord(spec.id, &chord) {
             self.reject_shortcut_recording(spec.id, error, cx);
             return;
@@ -196,6 +265,12 @@ impl AppView {
         if let Some(conflict) =
             keymap::find_conflict(spec.id, &chord, &self.settings.shortcut_overrides)
         {
+            if !conflict.editable || current.as_ref().is_none_or(|old| {
+                keymap::validate_recorded_chord(conflict.id, old).is_err()
+            }) {
+                self.reject_shortcut_recording(spec.id, "此按键已在使用，请换一组按键", cx);
+                return;
+            }
             self.window_controls.shortcut_recording = None;
             self.window_controls.shortcut_recording_error = None;
             self.window_controls.shortcut_conflict = Some(PendingConflict {
@@ -210,15 +285,9 @@ impl AppView {
             cx.notify();
             return;
         }
-        keymap::write_override(
-            &mut self.settings.shortcut_overrides,
-            spec.id,
-            &chord,
-        );
-        self.window_controls.shortcut_recording = None;
-        self.window_controls.shortcut_conflict = None;
-        self.window_controls.shortcut_recording_error = None;
-        self.after_shortcuts_changed(cx);
+        let mut overrides = self.settings.shortcut_overrides.clone();
+        keymap::write_override(&mut overrides, spec.id, &chord);
+        self.apply_shortcut_settings(overrides, self.settings.global_capture_hotkey, Some(spec.id), cx);
     }
 
     /// 开发/测试入口：按 wire 和弦应用改键。
@@ -240,11 +309,9 @@ impl AppView {
         let Some(pending) = self.window_controls.shortcut_conflict.clone() else {
             return;
         };
-        keymap::apply_conflict_swap(&mut self.settings.shortcut_overrides, &pending);
-        self.window_controls.shortcut_conflict = None;
-        self.window_controls.shortcut_recording = None;
-        self.window_controls.shortcut_recording_error = None;
-        self.after_shortcuts_changed(cx);
+        let mut overrides = self.settings.shortcut_overrides.clone();
+        keymap::apply_conflict_swap(&mut overrides, &pending);
+        self.apply_shortcut_settings(overrides, self.settings.global_capture_hotkey, Some(pending.command_id), cx);
     }
 
     pub(crate) fn dismiss_shortcut_conflict(&mut self, cx: &mut Context<Self>) {
@@ -259,51 +326,106 @@ impl AppView {
     }
 
     pub(crate) fn reset_shortcut_command(&mut self, command_id: &str, cx: &mut Context<Self>) {
-        if keymap::reset_override(&mut self.settings.shortcut_overrides, command_id) {
-            self.window_controls.shortcut_recording = None;
-            self.window_controls.shortcut_conflict = None;
-            self.window_controls.shortcut_recording_error = None;
-            self.after_shortcuts_changed(cx);
+        let mut overrides = self.settings.shortcut_overrides.clone();
+        if keymap::reset_override(&mut overrides, command_id) {
+            if let Some(default) = keymap::effective_chord_with(command_id, &overrides)
+                && keymap::find_conflict(command_id, &default, &overrides).is_some()
+            {
+                self.show_notice(crate::i18n::t("默认按键已在使用，请先重置冲突项").into());
+                cx.notify();
+                return;
+            }
+            self.apply_shortcut_settings(overrides, self.settings.global_capture_hotkey, None, cx);
         }
     }
 
     pub(crate) fn reset_all_shortcuts(&mut self, cx: &mut Context<Self>) {
-        if !keymap::reset_all_overrides(&mut self.settings.shortcut_overrides) {
+        let mut overrides = self.settings.shortcut_overrides.clone();
+        if keymap::reset_all_overrides(&mut overrides) {
+            self.apply_shortcut_settings(overrides, self.settings.global_capture_hotkey, None, cx);
+        }
+    }
+
+    pub(crate) fn toggle_global_capture(&mut self, cx: &mut Context<Self>) {
+        self.apply_shortcut_settings(
+            self.settings.shortcut_overrides.clone(),
+            !self.settings.global_capture_hotkey,
+            None,
+            cx,
+        );
+    }
+
+    fn apply_shortcut_settings(
+        &mut self,
+        overrides: BTreeMap<String, String>,
+        capture: bool,
+        recording: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        if cx.has_global::<crate::hotkey::Runtime>() {
+            let hotkeys = cx.global_mut::<crate::hotkey::Runtime>();
+            if let Err(error) = hotkeys.reconfigure(&overrides, capture) {
+                if let Some(command) = recording {
+                    self.reject_shortcut_recording(command, error, cx);
+                } else {
+                    self.show_notice(crate::i18n::t(error).into());
+                    cx.notify();
+                }
+                return;
+            }
+        }
+        self.settings.shortcut_overrides = overrides;
+        self.settings.global_capture_hotkey = capture;
+        keymap::sync_global_overrides(&self.settings.shortcut_overrides);
+        self.save_preferences();
+        self.cancel_shortcut_recording(cx);
+    }
+
+    pub(crate) fn global_capture_label(&self) -> String {
+        keymap::effective_chord_with(crate::hotkey::CAPTURE, &self.settings.shortcut_overrides)
+            .map(|c| c.label(crate::platform::caps()))
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn handle_system_hotkey(
+        &mut self,
+        action: &'static str,
+        x11_time: Option<u32>,
+        opened: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::hotkey::{CAPTURE, SEARCH, VISIBILITY};
+        if action == SEARCH && self.video.close_guard_open {
             return;
         }
-        self.window_controls.shortcut_recording = None;
-        self.window_controls.shortcut_conflict = None;
-        self.window_controls.shortcut_recording_error = None;
-        self.after_shortcuts_changed(cx);
-    }
-
-    fn after_shortcuts_changed(&mut self, cx: &mut Context<Self>) {
-        keymap::sync_global_overrides(&self.settings.shortcut_overrides);
-        if let Some(chord) = keymap::effective_chord_with(
-            "global.capture",
-            &self.settings.shortcut_overrides,
-        ) {
-            crate::hotkey::reconfigure(self.settings.global_capture_hotkey, &chord.to_wire());
+        if let Some(recording) = self.window_controls.shortcut_recording.clone() {
+            if window.is_window_active()
+                && let Some(chord) = keymap::effective_chord_with(action, &self.settings.shortcut_overrides)
+            {
+                self.apply_recorded_chord(&recording, chord, cx);
+            }
+            return;
         }
-        self.save_preferences();
-        #[cfg(feature = "devtools")]
-        {
-            self.dev_dirty = true;
+        if self.window_controls.shortcut_conflict.is_some() {
+            return;
         }
-        cx.notify();
-    }
-
-    /// 供设置页与 toast 展示当前全局热键文案。
-    pub(crate) fn global_capture_label(&self) -> String {
-        keymap::effective_chord_with("global.capture", &self.settings.shortcut_overrides)
-            .map(|c| c.label(crate::platform::caps()))
-            .unwrap_or_else(|| {
-                keymap::default_chord(
-                    keymap::find_command("global.capture")
-                        .expect("global.capture 命令必须存在"),
-                )
-                .label(crate::platform::caps())
-            })
+        use crate::platform::shortcut_window as platform;
+        let requested = match action {
+            CAPTURE => {
+                self.handle_global_capture(cx);
+                return;
+            }
+            VISIBILITY if !opened => platform::toggle_main_window(window, cx, x11_time),
+            VISIBILITY | SEARCH => platform::set_main_window_visible(window, cx, true, x11_time),
+            _ => return,
+        };
+        if !requested {
+            self.show_notice(crate::i18n::t("系统未能将 Fullfold 切到前台，请手动切回窗口").into());
+            cx.notify();
+        } else if action == SEARCH && !self.shortcut_modal_blocks_focus() && !self.any_input_composing(cx) {
+            self.focus_or_open_system_search(window, cx);
+        }
     }
 
     // ---------- 主界面命令分发 ----------

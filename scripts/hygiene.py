@@ -1606,23 +1606,23 @@ box_el = box_el.children(img(p));
 
     real_reverts = [
         (
-            "obsidian picker footer",
-            "crates/app/src/ui/obsidian_picker.rs",
-            """        let footer = h_flex()
+            "image preview header",
+            "crates/app/src/app/image_preview.rs",
+            """        let header = h_flex()
             .flex_shrink_0()
-            .h(px(56.))
-            .px(px(20.))
-            .gap(px(10.))
+            .h(px(header_h))
+            .px(px(12.))
+            .gap(px(6.))
             .items_center()
-            .border_t_1()""",
-            """        let footer = h_flex()
+            .border_b_1()""",
+            """        let header = h_flex()
             .flex_shrink_0()
-            .h(px(56.))
-            .px(px(20.))
-            .gap(px(10.))
+            .h(px(header_h))
+            .px(px(12.))
+            .gap(px(6.))
             .items_center()
             .bg(p.raised)
-            .border_t_1()""",
+            .border_b_1()""",
             check_gpui_modal_edges,
         ),
         (
@@ -1638,10 +1638,19 @@ box_el = box_el.children(img(p));
             check_gpui_modal_edges,
         ),
         (
-            "dialog footer",
-            "crates/app/src/ui/overlay/dialog.rs",
-            "            .rounded_b(px(inner_border_radius(RADIUS_DIALOG, 1.0)))\n",
-            "",
+            "quiet modal footer",
+            "crates/app/src/ui/quiet_modal/options.rs",
+            """        let footer = h_flex()
+            .flex_shrink_0()
+            .px(px(24.))
+            .py(px(12.))
+            .border_t_1()""",
+            """        let footer = h_flex()
+            .flex_shrink_0()
+            .px(px(24.))
+            .py(px(12.))
+            .bg(p.raised)
+            .border_t_1()""",
             check_gpui_modal_edges,
         ),
         (
@@ -1671,13 +1680,15 @@ box_el = box_el.children(img(p));
         (
             "drag ghost",
             "crates/app/src/ui/shared/drag_ghost.rs",
-            """                    crate::ui::widgets::asset_img(p.as_path())
-                        .size_full()
-                        .rounded(px(crate::palette::inner_border_radius(self.radius, 1.0)))
-                        .object_fit(ObjectFit::Cover)""",
-            """                    crate::ui::widgets::asset_img(p.as_path())
-                        .size_full()
-                        .object_fit(ObjectFit::Cover)""",
+            """                crate::ui::widgets::asset_img(p.as_path())
+                    .size_full()
+                    .rounded(px(crate::palette::inner_border_radius(self.radius, 1.0)))
+                    .object_fit(ObjectFit::Cover)
+                    .image_cache(&self.image_cache)""",
+            """                crate::ui::widgets::asset_img(p.as_path())
+                    .size_full()
+                    .object_fit(ObjectFit::Cover)
+                    .image_cache(&self.image_cache)""",
             check_gpui_rounding,
         ),
     ]

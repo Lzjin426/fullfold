@@ -630,6 +630,9 @@ impl AppView {
             return;
         };
         let id = item.id.clone();
+        if item.kind == ItemKind::Image {
+            self.prepare_drag_original(&id);
+        }
         if mods.control || mods.platform {
             if let Some(pos) = self.collection.selection.iter().position(|x| x == &id) {
                 self.collection.selection.remove(pos);

@@ -46,7 +46,7 @@ python3 scripts/check.py --skip-extension  # 跳过扩展测试与构建
 |---|---|
 | `scripts/hygiene.py` | 隐私/密钥/禁入路径/GPUI 圆角/结构防膨胀棘轮（R1–R5，`hygiene_ratchet.json`）/`AGENTS.md`==`CLAUDE.md`/tag 校验；`--staged` 扫暂存区，`--self-test` 跑规则自测 |
 | `scripts/payload_limits.py` | 真桥 / 核心库 / 扩展 / 测试假桥的 **5 组**载荷限额一致性校验 |
-| `scripts/extension_version.py` | 扩展 `manifest.json` 与 `package.json` 版本号一致性校验 |
+| `scripts/extension_version.py` | 扩展版本门禁：核对 `manifest.json` / `package.json` / `package-lock.json` 与 `release/extension-version.json` 已发布基线；开发产物必须带 `version_name` 开发后缀（含产物内容短指纹）、正式产物无开发标记，禁止跳号（`--self-test` 含正反例，`--check-dist/--check-zip` 供打包脚本校验产物） |
 | `scripts/version_assets.py` | `release/version-assets.json` 全量核对（5 个工作区包、安装器、双份 README、官网直链、内置亮点）；`--set x.y.z` 一键同步 |
 | `scripts/licences.py` | 由 `Cargo.lock` 与 `extension/package-lock.json` 生成或 `--check` 校验 `THIRD_PARTY.md` |
 | `scripts/release_checklist.py` | 按 git diff 自动计算 T0/T1/T2 风险分层与双端必测检查单 |
@@ -75,12 +75,14 @@ rustc-wrapper = "sccache"
 ## 5. 双端打包
 
 - **macOS 开发版**：`./scripts/build_app.sh`（产出 `Fullfold Dev.app`，`--install` 装入 `/Applications` 且不覆盖正式版）。
-- **macOS 正式 dmg + 扩展 zip**：
+- **扩展开发预览 zip（默认带开发后缀与内容指纹）**：`./scripts/package_extension_dev.sh`（产物 `dist/extension-dev/fullfold-extension-chromium-0.2.7-dev+[g<短 sha>[.dirty].]c<8位内容指纹>.zip` 与同名 `.sha256`，包内显示版本与包名一致；无 git 时仍带 `...-0.2.7-dev+c<8位内容指纹>.zip`；`--skip-build` 复用 `extension/dist`，源码版本必须等于已发布基线）。
+- **macOS 正式 dmg 与扩展 zip（显式分离入口，二选一）**：
   ```sh
-  ./scripts/package_release.sh v0.0.2
+  ./scripts/package_release.sh v0.0.2 --only-app
   ./scripts/package_release.sh v0.0.2 --only-app --target x86_64-apple-darwin
+  ./scripts/package_release.sh v0.0.2 --only-ext
   ```
-  当前为 ad-hoc 签名未公证，首次打开按 README 的 `xattr -cr /Applications/Fullfold.app` 放行。
+  当前为 ad-hoc 签名未公证，首次打开按 README 的 `xattr -cr /Applications/Fullfold.app` 放行。`--only-app` 只打桌面端，不构建/校验/打包扩展、不要求扩展升号；仅桌面端发版时 `release.yml` 的扩展任务自动跳过，不按旧号打包未发布改动。`--only-ext` 只打正式扩展 zip，源码必须已 patch +1 到已发布基线下一号（当前 `0.2.8`，拒绝旧号与跳号），包内 `manifest.version` 为扩展自己的版本且无开发标记，zip 内清单与 `extension/dist` 一致；文件名沿用桌面 release tag（`fullfold-extension-chromium-v<桌面版本>.zip`）。
 - **Windows 正式安装器 + 便携 zip（需 Inno Setup 6）**：
   ```powershell
   pwsh -File scripts/package_windows.ps1 -Tag v0.0.2 -Profile dist
@@ -90,7 +92,7 @@ rustc-wrapper = "sccache"
 
 ## 6. 发版流程与总闸
 
-1. **同步版本资产**：用 `python3 scripts/version_assets.py --set x.y.z` 联动更新 `Cargo.toml`、`Cargo.lock`、`fullfold.iss`、`release.yml`、官网直链、双份 README 与 `whats_new.rs`；补齐更新说明并将旧版本条目压到 3 行以内。扩展与技能包独立编号，有改动时单独升版。仓库外资产按 `docs/RELEASE-ASSETS.md` 核对。
+1. **同步版本资产**：用 `python3 scripts/version_assets.py --set x.y.z` 联动更新 `Cargo.toml`、`Cargo.lock`、`fullfold.iss`、`release.yml`、官网直链、双份 README 与 `whats_new.rs`；补齐更新说明并将旧版本条目压到 3 行以内。扩展与技能包独立编号，不随应用版本联动：扩展日常开发与普通开发打包保持 `release/extension-version.json` 的已发布基线（当前 `0.2.7`），只在构建产物写入 `version_name` 开发后缀；仅明确正式发版时才把 `extension/public/manifest.json`、`extension/package.json`、`extension/package-lock.json` 同步 patch +1（当前 `0.2.8`，禁止跳号），用 `scripts/package_release.sh <tag> --only-ext` 打正式扩展 zip（只接受下一号、自动拒绝带开发标记的产物；仅桌面端发版不必升扩展号，工作流会跳过扩展打包与上传）；正式发布后把 `release/extension-version.json` 的 `published_version` 更新为刚发布的版本。仓库外资产按 `docs/RELEASE-ASSETS.md` 核对。
 2. **发版总闸（4 条红线）**：
    - 本地跑通全量 `python3 scripts/check.py` 与 `python3 scripts/hygiene.py --tag v<版本>`（不可跳过任何步骤）；
    - 手动触发 `.github/workflows/ci.yml`（`workflow_dispatch`）并确认三端矩阵全绿；

@@ -487,6 +487,11 @@ impl AppView {
                         }
                     }
                     crate::snapshot_webview::InlineVideoGuard::WaitingFirstPaint => {
+                        if self.snapshot_webview.has_video(&active_item_id, &active_vid) {
+                            // Zoom only moves the existing player. Keep its document alive
+                            // while the destination waits for its first usable bounds.
+                            return true;
+                        }
                         video_waiting_paint = true;
                     }
                     crate::snapshot_webview::InlineVideoGuard::Visible => {
@@ -585,13 +590,8 @@ impl AppView {
             (canvas.g * 255.0).round() as u8,
             (canvas.b * 255.0).round() as u8,
         ));
-        let player_mode = if in_lightbox {
-            crate::snapshot_webview::VideoPlayerMode::Lightbox
-        } else {
-            crate::snapshot_webview::VideoPlayerMode::Inline
-        };
         self.snapshot_webview
-            .set_video_options(self.video_player_options(player_mode));
+            .set_video_options(self.video_player_options());
         let actions = self.snapshot_webview.sync(&frame);
         if let Some(job) = actions.create {
             let generation = job.generation;

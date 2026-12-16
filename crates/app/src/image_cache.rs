@@ -62,10 +62,12 @@ pub(crate) struct BudgetedImageCache {
     entries: HashMap<Resource, Entry>,
     /// 队首最久未使用，队尾最近使用；只含普通条目，钉住的超大图不在其中。
     order: VecDeque<Resource>,
-    /// 单张解码后就超过整体预算的大图（如 46 MP 原图约 178 MB）。它无法与任何
-    /// 其他条目同时装进预算：若参与 LRU 淘汰，其他缩略图一加载就会把它挤出缓存，
-    /// 每帧都触发整图重新解码，预览大图时主图反复消失、整页闪动。这里把它钉住，
-    /// 预算只约束其余条目；显式 `release`（关闭预览/切图）或更新的大图到来时替换。
+    /// 当前需要保留的大图：包括解码后单张就超过整体预算的原图（如 46 MP 原图约
+    /// 178 MB），以及当前预览正在显示的原图（即使略小于预算，例如 71 MiB 原图 +
+    /// 底垫缩略图/胶片条也会超预算）。若参与 LRU 淘汰，其他缩略图一加载就会把它
+    /// 挤出缓存，每帧触发整图重解码，预览原地反复退回缩略图并持续重绘。这里把它
+    /// 钉住：同一时刻最多一张，预算只约束其余条目；关闭预览/切图显式 `release`，
+    /// 或更新的大图到来时替换并释放旧图。
     pinned: Option<Resource>,
     /// 已插入但尚未完成异步解码（`bytes == 0`）的资源；每次加载/淘汰前核对完成态并补记账，
     /// 避免滚走后解码完成却始终按 0 字节计入预算。
@@ -123,6 +125,23 @@ impl BudgetedImageCache {
         let entry = self.entries.remove(resource)?;
         self.bytes = self.bytes.saturating_sub(entry.bytes);
         Some(entry)
+    }
+
+    /// 钉住当前预览正在显示的原图：同一时刻只保留一张，其余条目仍受预算约束。
+    /// 不在此处移除旧钉住条目——切换时旧图由 `release` 或后续 LRU 淘汰释放。
+    pub(crate) fn pin_visible(&mut self, resource: &Resource) {
+        if self.pinned.as_ref() == Some(resource) {
+            return;
+        }
+        if let Some(old) = self.pinned.take()
+            && self.entries.contains_key(&old)
+            && !self.order.contains(&old)
+        {
+            // 旧可见原图退回普通 LRU：先放队首，下一次 trim 优先释放。
+            self.order.push_front(old);
+        }
+        self.order.retain(|key| key != resource);
+        self.pinned = Some(resource.clone());
     }
 
     /// 钉住一张超预算大图；返回被替换掉的旧超大图（由调用方释放）。
@@ -183,23 +202,21 @@ impl BudgetedImageCache {
     ///
     /// 图片滚出视口后可能再也没有下一次 `load`，若只在 `load` 命中时补记，
     /// 这些已解码的 `RenderImage` 会永久停在 `bytes == 0`，使预算形同虚设。
-    fn reconcile_pending(&mut self) {
+    fn reconcile_pending(&mut self) -> Vec<Entry> {
         if self.pending_bytes.is_empty() {
-            return;
+            return Vec::new();
         }
+        let mut replaced = Vec::new();
         let mut still_loading = Vec::new();
-        for resource in self.pending_bytes.drain(..) {
+        let pending = std::mem::take(&mut self.pending_bytes);
+        for resource in pending {
             let Some(entry) = self.entries.get(&resource) else {
                 continue;
             };
             if entry.bytes > 0 {
                 continue;
             }
-            let decoded = if let Some(bytes) = Self::poll_decoded(entry) {
-                Some(bytes)
-            } else {
-                None
-            };
+            let decoded = Self::poll_decoded(entry);
             match decoded {
                 Some(Some(bytes)) => {
                     if bytes > 0 {
@@ -207,6 +224,13 @@ impl BudgetedImageCache {
                             entry.bytes = bytes;
                         }
                         self.bytes = self.bytes.saturating_add(bytes);
+                        // 异步解码完成时同样要补做超大图钉住：否则其他条目随后的
+                        // load 会先把它计入预算，再按普通 LRU 把这张大图当最旧项淘汰。
+                        if bytes > self.budget && self.pinned.as_ref() != Some(&resource)
+                            && let Some(previous) = self.pin(&resource)
+                        {
+                            replaced.push(previous);
+                        }
                     }
                 }
                 Some(None) => {
@@ -216,6 +240,7 @@ impl BudgetedImageCache {
             }
         }
         self.pending_bytes = still_loading;
+        replaced
     }
 
     /// 读取条目当前的解码完成状态：
@@ -257,8 +282,9 @@ impl BudgetedImageCache {
 
     /// 按预算淘汰普通条目（钉住的大图不参与），返回被移除的条目交给调用方释放。
     fn take_evictions(&mut self) -> Vec<Entry> {
-        self.reconcile_pending();
-        self.take_evictions_to(self.budget, self.entry_cap)
+        let mut evicted = self.reconcile_pending();
+        evicted.extend(self.take_evictions_to(self.budget, self.entry_cap));
+        evicted
     }
 
     /// 温和平滑收缩冷缓存（切后台 / 最小化 30 秒后调用）：保留钉住的大图与最近使用的
@@ -273,10 +299,11 @@ impl BudgetedImageCache {
     }
 
     fn take_cold_evictions(&mut self) -> Vec<Entry> {
-        self.reconcile_pending();
+        let mut evicted = self.reconcile_pending();
         let budget = COLD_SHRINK_BUDGET_BYTES.min(self.budget);
         let cap = COLD_SHRINK_ENTRY_CAP.min(self.entry_cap);
-        self.take_evictions_to(budget, cap)
+        evicted.extend(self.take_evictions_to(budget, cap));
+        evicted
     }
 
     fn trim(&mut self, window: &mut Window, cx: &mut App) {
@@ -293,8 +320,7 @@ impl ImageCache for BudgetedImageCache {
         window: &mut Window,
         cx: &mut App,
     ) -> Option<Result<Arc<RenderImage>, ImageCacheError>> {
-        self.reconcile_pending();
-        let mut replaced = Vec::new();
+        let mut replaced = self.reconcile_pending();
         let loaded = if let Some(entry) = self.entries.get_mut(resource) {
             let loaded = entry.item.as_ref().and_then(|item| item.use_image(window));
             if entry.bytes == 0

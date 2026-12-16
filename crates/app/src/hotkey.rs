@@ -1,15 +1,8 @@
-//! 全局捕获热键：按平台注册系统级热键（Windows 独立线程 / macOS 主线程 Carbon
-//! `RegisterEventHotKey`），命中后经 async_channel 通知 UI。只负责唤醒，不碰剪贴板也不碰窗口：
-//! 读取剪贴板与导入都在 UI 线程走现有管线，因此不抢焦点、不前置主窗口。
-//!
-//! 快捷键来自 `keymap` 的 `global.capture`（可自定义、跨平台 wire 和弦）；Linux / wasm
-//! 保持同一套 configure/reconfigure 接口但不注册系统热键。
+//! System hotkeys. A settings change stages the new registrations before releasing the old ones.
 
-#![cfg_attr(not(target_os = "windows"), allow(dead_code, unused_variables))]
+#![cfg_attr(not(target_os = "windows"), allow(dead_code))]
 
-#[cfg(target_os = "windows")]
-use std::sync::atomic::AtomicU64;
-use std::sync::{Mutex, OnceLock};
+use std::collections::BTreeMap;
 
 use crate::keymap::Chord;
 
@@ -17,12 +10,82 @@ use crate::keymap::Chord;
 #[path = "hotkey_macos.rs"]
 mod macos;
 
-#[derive(Debug, Clone, Copy)]
-pub enum HotkeyEvent {
-    /// 注册结果；false = 被占用或注册失败。
-    Registered(bool),
-    /// 热键被按下。
-    Pressed,
+#[cfg(target_os = "windows")]
+#[path = "platform/hotkey_windows.rs"]
+mod windows;
+#[cfg(target_os = "linux")]
+#[path = "platform/hotkey_x11.rs"]
+mod x11;
+
+pub(crate) type Token = u64;
+#[derive(Clone, Copy)]
+pub(crate) struct Press {
+    pub(crate) token: Token,
+    pub(crate) x11_time: Option<u32>,
+}
+
+impl Press {
+    fn new(token: Token) -> Self {
+        Self {
+            token,
+            x11_time: None,
+        }
+    }
+}
+
+type NativeChord = (u32, u32);
+type Command = &'static str;
+type Sender = async_channel::Sender<Press>;
+type Desired = BTreeMap<Command, Result<NativeChord, &'static str>>;
+
+pub(crate) const CAPTURE: &str = "global.capture";
+pub(crate) const VISIBILITY: &str = "global.visibility";
+pub(crate) const SEARCH: &str = "global.search";
+const FAILED: &str = "系统未能注册该全局热键，原设置已保留";
+pub(crate) const UNAVAILABLE: &str = "当前桌面不支持 Fullfold 全局热键，仍可使用应用内快捷键";
+pub(crate) const WAYLAND: &str = "Fullfold 在 Wayland 下暂未提供跨应用快捷键，请使用应用内快捷键";
+
+pub(crate) fn unavailable_reason() -> Option<&'static str> {
+    #[cfg(target_os = "linux")]
+    {
+        return match linux_backend(
+            std::env::var("XDG_SESSION_TYPE").ok().as_deref(),
+            std::env::var_os("WAYLAND_DISPLAY").is_some()
+                || std::env::var_os("WAYLAND_SOCKET").is_some(),
+            std::env::var_os("DISPLAY").is_some(),
+        ) {
+            LinuxBackend::X11 => None,
+            LinuxBackend::Wayland => Some(WAYLAND),
+            LinuxBackend::Unavailable => Some(UNAVAILABLE),
+        };
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        if cfg!(any(target_os = "macos", target_os = "windows")) {
+            None
+        } else {
+            Some(UNAVAILABLE)
+        }
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LinuxBackend {
+    X11,
+    Wayland,
+    Unavailable,
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn linux_backend(session: Option<&str>, wayland: bool, x11: bool) -> LinuxBackend {
+    if session == Some("wayland") || wayland {
+        LinuxBackend::Wayland
+    } else if x11 {
+        LinuxBackend::X11
+    } else {
+        LinuxBackend::Unavailable
+    }
 }
 
 /// 平台修饰键位（Windows RegisterHotKey 常量；其他平台复用解析逻辑便于单测）。
@@ -40,6 +103,33 @@ pub(crate) const MAC_MOD_OPTION: u32 = 0x0800;
 #[allow(dead_code)]
 pub(crate) const MAC_MOD_CONTROL: u32 = 0x1000;
 
+const UNSAFE_SHIFT: &str = "输入字符的全局热键还需包含 Ctrl 或 Alt，避免拦截正常输入";
+const UNSUPPORTED_CHORD: &str = "该组合键无法注册为全局热键，请换一组按键";
+
+fn shift_is_typing(shift_only: bool, printable: bool) -> bool {
+    shift_only && printable
+}
+
+fn printable_key(key: &str) -> bool {
+    key == "space" || (key.chars().count() == 1 && !key.chars().any(char::is_control))
+}
+
+/// 仅 Shift + 可打印键会吞掉正常打字：全局热键必须再带平台主修饰键
+/// （macOS ⌘/⌥/⌃，Windows/Linux Ctrl/Alt）。
+fn unsafe_shift_chord(chord: &Chord) -> bool {
+    shift_is_typing(
+        chord.shift && !chord.mod_key && !chord.ctrl && !chord.alt,
+        printable_key(&chord.key),
+    )
+}
+
+pub(crate) fn validated_platform_spec(chord: &Chord) -> Result<NativeChord, &'static str> {
+    if unsafe_shift_chord(chord) {
+        return Err(UNSAFE_SHIFT);
+    }
+    platform_hotkey_spec(chord).ok_or(UNSUPPORTED_CHORD)
+}
+
 /// 把 keymap 和弦解析为 Windows（修饰键位, 虚拟键码）；不支持返回 None。
 pub(crate) fn hotkey_spec(chord: &Chord) -> Option<(u32, u32)> {
     let mut mods = 0u32;
@@ -52,7 +142,7 @@ pub(crate) fn hotkey_spec(chord: &Chord) -> Option<(u32, u32)> {
     if chord.shift {
         mods |= MOD_SHIFT;
     }
-    if mods == 0 {
+    if mods == 0 || unsafe_shift_chord(chord) {
         return None;
     }
     let vk = vk_for_key(&chord.key)?;
@@ -91,11 +181,12 @@ pub(crate) fn mac_hotkey_spec(chord: &Chord) -> Option<(u32, u32)> {
 
 /// 当前平台系统热键层是否可解析该和弦（录制校验与平台能力一致）。
 pub(crate) fn platform_hotkey_spec(chord: &Chord) -> Option<(u32, u32)> {
-    if cfg!(target_os = "macos") {
-        mac_hotkey_spec(chord)
-    } else {
-        hotkey_spec(chord)
-    }
+    #[cfg(target_os = "macos")]
+    return mac_hotkey_spec(chord);
+    #[cfg(target_os = "linux")]
+    return x11::spec(chord);
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    hotkey_spec(chord)
 }
 
 fn vk_for_key(key: &str) -> Option<u32> {
@@ -215,219 +306,220 @@ fn mac_key_code(key: &str) -> Option<u32> {
     }
 }
 
-/// 默认热键（解析失败时兜底 Windows Ctrl+Alt+V）。
-fn effective_spec(chord_text: &str) -> (u32, u32) {
-    Chord::parse(chord_text)
-        .and_then(|chord| hotkey_spec(&chord))
-        .unwrap_or((MOD_CONTROL | MOD_ALT, 0x56))
-}
-
-/// macOS 默认热键（解析失败时兜底 ⌥⌘V）。
-#[allow(dead_code)]
-fn effective_mac_spec(chord_text: &str) -> (u32, u32) {
-    Chord::parse(chord_text)
-        .and_then(|chord| mac_hotkey_spec(&chord))
-        .unwrap_or((MAC_MOD_CMD | MAC_MOD_OPTION, 0x09))
-}
-
-struct HotkeyHandle {
-    #[cfg(target_os = "windows")]
-    thread_id: std::sync::Arc<AtomicU64>,
-    #[cfg(target_os = "windows")]
-    join: Option<std::thread::JoinHandle<()>>,
-    #[cfg(target_os = "macos")]
-    mac: Option<macos::MacHotkey>,
-}
-
-impl HotkeyHandle {
-    fn stop(self) {
-        #[cfg(target_os = "windows")]
-        {
-            let mut this = self;
-            let id = this.thread_id.load(std::sync::atomic::Ordering::SeqCst);
-            if id != 0 {
-                unsafe extern "system" {
-                    fn PostThreadMessageW(id: u32, msg: u32, wparam: usize, lparam: isize) -> i32;
-                }
-                unsafe {
-                    PostThreadMessageW(id as u32, 0x0012, 0, 0);
-                }
-            }
-            if let Some(join) = this.join.take() {
-                let _ = join.join();
-            }
-        }
-        #[cfg(target_os = "macos")]
-        {
-            // 释放 `MacHotkey` 会在主线程同步执行 `UnregisterEventHotKey`。
-            drop(self.mac);
-        }
-        #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
-        {
-            let _ = self;
-        }
-    }
-}
-
-#[cfg(target_os = "windows")]
-fn spawn_thread(tx: async_channel::Sender<HotkeyEvent>, chord_text: &str) -> HotkeyHandle {
-    use std::ffi::c_void;
-    use std::sync::atomic::{AtomicU64, Ordering};
-    use std::sync::Arc;
-
-    #[repr(C)]
-    struct Msg {
-        hwnd: *mut c_void,
-        message: u32,
-        wparam: usize,
-        lparam: isize,
-        time: u32,
-        pt_x: i32,
-        pt_y: i32,
-    }
-
-    const MOD_NOREPEAT: u32 = 0x4000;
-    const WM_HOTKEY: u32 = 0x0312;
-
-    unsafe extern "system" {
-        fn RegisterHotKey(hwnd: isize, id: i32, fs_modifiers: u32, vk: u32) -> i32;
-        fn UnregisterHotKey(hwnd: isize, id: i32) -> i32;
-        fn GetMessageW(lpmsg: *mut Msg, hwnd: isize, min: u32, max: u32) -> i32;
-        fn GetCurrentThreadId() -> u32;
-    }
-
-    let (mods, vk) = effective_spec(chord_text);
-    let thread_id = Arc::new(AtomicU64::new(0));
-    let thread_id_in = thread_id.clone();
-    let join = std::thread::Builder::new()
-        .name("fullfold-hotkey".into())
-        .spawn(move || unsafe {
-            thread_id_in.store(GetCurrentThreadId() as u64, Ordering::SeqCst);
-            let ok = RegisterHotKey(0, 1, mods | MOD_NOREPEAT, vk) != 0;
-            let _ = tx.send_blocking(HotkeyEvent::Registered(ok));
-            if !ok {
-                return;
-            }
-            let mut msg: Msg = std::mem::zeroed();
-            loop {
-                let r = GetMessageW(&mut msg, 0, 0, 0);
-                if r <= 0 {
-                    break;
-                }
-                if msg.message == WM_HOTKEY {
-                    let _ = tx.send_blocking(HotkeyEvent::Pressed);
-                }
-            }
-            UnregisterHotKey(0, 1);
-        })
-        .ok();
-    HotkeyHandle {
-        thread_id,
-        join,
-    }
-}
-
 #[cfg(target_os = "macos")]
-fn spawn_thread(tx: async_channel::Sender<HotkeyEvent>, chord_text: &str) -> HotkeyHandle {
-    let (mods, key_code) = effective_mac_spec(chord_text);
-    HotkeyHandle {
-        mac: macos::register(tx, mods, key_code),
+type NativeRegistration = macos::MacHotkey;
+#[cfg(target_os = "windows")]
+type NativeRegistration = windows::Registration;
+#[cfg(target_os = "linux")]
+type NativeRegistration = x11::Registration;
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+type NativeRegistration = ();
+
+fn register(
+    tx: Sender,
+    token: Token,
+    chord: NativeChord,
+) -> Result<NativeRegistration, &'static str> {
+    if let Some(reason) = unavailable_reason() {
+        return Err(reason);
     }
-}
-
-#[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
-fn spawn_thread(_tx: async_channel::Sender<HotkeyEvent>, _chord_text: &str) -> HotkeyHandle {
-    HotkeyHandle {}
-}
-
-struct HotkeySlot {
-    tx: async_channel::Sender<HotkeyEvent>,
-    handle: Option<HotkeyHandle>,
-}
-
-static RUNTIME: OnceLock<Mutex<Option<HotkeySlot>>> = OnceLock::new();
-
-fn runtime() -> &'static Mutex<Option<HotkeySlot>> {
-    RUNTIME.get_or_init(|| Mutex::new(None))
-}
-
-/// 启动时首次配置：保存通知通道，并按开关与当前和弦注册系统热键。
-pub fn configure(tx: async_channel::Sender<HotkeyEvent>, enabled: bool, chord_text: &str) {
-    let previous = {
-        let mut guard = runtime().lock().unwrap_or_else(|e| e.into_inner());
-        guard.take()
-    };
-    if let Some(slot) = previous {
-        if let Some(handle) = slot.handle {
-            handle.stop();
-        }
-    }
-    let handle = enabled.then(|| spawn_thread(tx.clone(), chord_text));
-    let mut pending = if enabled || !chord_text.is_empty() {
-        // 保留 tx 供后续设置页开关 / 改键实时重注册。
-        Some(HotkeySlot { tx, handle })
-    } else {
+    #[cfg(target_os = "macos")]
+    let handle = macos::register(tx, token, chord.0, chord.1);
+    #[cfg(target_os = "windows")]
+    let handle = windows::register(tx, token, chord.0, chord.1);
+    #[cfg(target_os = "linux")]
+    let handle = x11::register(tx, token, chord.0, chord.1);
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+    let handle = {
+        let _ = (tx, token, chord);
         None
     };
-    // 锁外停止被并发替换的旧实例，避免主线程同步注销时反持锁死锁。
-    let displaced = {
-        let mut guard = runtime().lock().unwrap_or_else(|e| e.into_inner());
-        pending.take().and_then(|slot| guard.replace(slot))
-    };
-    if let Some(slot) = displaced {
-        if let Some(handle) = slot.handle {
-            handle.stop();
+    handle.ok_or(FAILED)
+}
+
+#[derive(Default)]
+struct Registrations<H> {
+    entries: BTreeMap<NativeChord, (Token, H)>,
+    next_token: Token,
+}
+
+impl<H> Registrations<H> {
+    fn stage(
+        &mut self,
+        chords: impl IntoIterator<Item = NativeChord>,
+        mut register: impl FnMut(Token, NativeChord) -> Result<H, &'static str>,
+    ) -> Result<(), &'static str> {
+        let mut staged = BTreeMap::new();
+        for chord in chords {
+            if self.entries.contains_key(&chord) || staged.contains_key(&chord) {
+                continue;
+            }
+            self.next_token += 1;
+            let token = self.next_token;
+            staged.insert(chord, (token, register(token, chord)?));
         }
+        self.entries.append(&mut staged);
+        Ok(())
     }
 }
 
-/// 运行期重新注册（设置里开关全局热键或自定义 `global.capture` 后立即生效）。
-pub fn reconfigure(enabled: bool, chord_text: &str) {
-    let (tx, old_handle) = {
-        let mut guard = runtime().lock().unwrap_or_else(|e| e.into_inner());
-        let Some(slot) = guard.as_mut() else {
+pub(crate) struct Runtime {
+    tx: Sender,
+    disabled: bool,
+    capture_window_open: bool,
+    desired: Desired,
+    registrations: Registrations<NativeRegistration>,
+    errors: BTreeMap<Command, &'static str>,
+}
+
+impl gpui_kit::Global for Runtime {}
+
+impl Runtime {
+    fn desired(overrides: &BTreeMap<String, String>, capture: bool) -> Desired {
+        crate::keymap::COMMANDS
+            .iter()
+            .filter(|spec| spec.is_system() && (spec.id != CAPTURE || capture))
+            .filter_map(|spec| {
+                let chord = crate::keymap::effective_chord_with(spec.id, overrides)?;
+                let native = validated_platform_spec(&chord);
+                Some((spec.id, native))
+            })
+            .collect()
+    }
+
+    pub(crate) fn new(tx: Sender, overrides: &BTreeMap<String, String>, capture: bool) -> Self {
+        let disabled = std::env::var("FULLFOLD_NO_HOTKEY").as_deref() == Ok("1");
+        let desired = Self::desired(overrides, capture);
+        let mut runtime = Self {
+            tx,
+            disabled,
+            capture_window_open: false,
+            desired,
+            registrations: Registrations {
+                entries: BTreeMap::new(),
+                next_token: 0,
+            },
+            errors: BTreeMap::new(),
+        };
+        let commands: Vec<_> = runtime
+            .desired
+            .keys()
+            .copied()
+            .filter(|id| *id != CAPTURE)
+            .collect();
+        for command in commands {
+            runtime.register_desired(command);
+        }
+        runtime
+    }
+
+    fn register_desired(&mut self, command: Command) {
+        if self.disabled {
+            return;
+        }
+        let Some(&spec) = self.desired.get(command) else {
             return;
         };
-        (slot.tx.clone(), slot.handle.take())
-    };
-    if let Some(handle) = old_handle {
-        handle.stop();
-    }
-    let mut pending = enabled.then(|| spawn_thread(tx, chord_text));
-    let stale = {
-        let mut guard = runtime().lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(slot) = guard.as_mut() {
-            std::mem::replace(&mut slot.handle, pending.take())
-        } else {
-            None
+        let result = spec.and_then(|chord| {
+            if self.registrations.entries.contains_key(&chord) {
+                return Err("全局热键存在冲突，请更换按键");
+            }
+            self.registrations.stage([chord], |token, chord| {
+                register(self.tx.clone(), token, chord)
+            })
+        });
+        if let Err(error) = result {
+            self.errors.insert(command, error);
         }
-    };
-    if let Some(handle) = pending.or(stale) {
-        handle.stop();
     }
-}
 
-/// 应用退出时注销并释放系统热键，避免残留注册。
-pub fn shutdown() {
-    let slot = {
-        let mut guard = runtime().lock().unwrap_or_else(|e| e.into_inner());
-        guard.take()
-    };
-    if let Some(slot) = slot {
-        if let Some(handle) = slot.handle {
-            handle.stop();
+    pub(crate) fn set_capture_window_open(&mut self, open: bool) {
+        if self.capture_window_open == open {
+            return;
         }
+        if open {
+            self.register_desired(CAPTURE);
+        } else if !self.errors.contains_key(CAPTURE)
+            && let Some(Ok(chord)) = self.desired.get(CAPTURE)
+        {
+            self.registrations.entries.remove(chord);
+        }
+        if !open {
+            self.errors.remove(CAPTURE);
+        }
+        self.capture_window_open = open;
     }
-    #[cfg(target_os = "macos")]
-    macos::clear_sender();
+
+    pub(crate) fn reconfigure(
+        &mut self,
+        overrides: &BTreeMap<String, String>,
+        capture: bool,
+    ) -> Result<(), &'static str> {
+        let desired = Self::desired(overrides, capture);
+        let mut incoming = Vec::new();
+        if !self.disabled {
+            for (&command, &spec) in &desired {
+                if self.desired.get(command) != Some(&spec) {
+                    let chord = spec?;
+                    if desired
+                        .iter()
+                        .any(|(&other, &value)| other != command && value == Ok(chord))
+                    {
+                        return Err("全局热键存在冲突，请更换按键");
+                    }
+                    if command != CAPTURE || self.capture_window_open {
+                        incoming.push(chord);
+                    }
+                }
+            }
+        }
+        self.registrations.stage(incoming, |token, chord| {
+            register(self.tx.clone(), token, chord)
+        })?;
+        self.errors.retain(|command, _| {
+            desired
+                .get(command)
+                .is_some_and(|spec| self.desired.get(command) == Some(spec))
+        });
+        self.registrations
+            .entries
+            .retain(|chord, _| desired.values().any(|value| *value == Ok(*chord)));
+        self.desired = desired;
+        Ok(())
+    }
+
+    pub(crate) fn registration_error(&self, command: &str) -> Option<&'static str> {
+        self.errors.get(command).copied()
+    }
+
+    pub(crate) fn error(&self, command: &str) -> Option<&'static str> {
+        if self.disabled {
+            return Some("本次运行已停用全局热键");
+        }
+        self.errors
+            .get(command)
+            .copied()
+            .or_else(unavailable_reason)
+    }
+
+    pub(crate) fn activated(&self, token: Token) -> Option<Command> {
+        self.desired.iter().find_map(|(&id, spec)| {
+            if (id == CAPTURE && !self.capture_window_open) || self.errors.contains_key(id) {
+                return None;
+            }
+            let chord = spec.as_ref().ok()?;
+            let (active, _) = self.registrations.entries.get(chord)?;
+            (*active == token).then_some(id)
+        })
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        hotkey_spec, mac_hotkey_spec, mac_key_code, mac_modifiers, platform_hotkey_spec, vk_for_key,
         MAC_MOD_CMD, MAC_MOD_CONTROL, MAC_MOD_OPTION, MAC_MOD_SHIFT, MOD_ALT, MOD_CONTROL,
-        MOD_SHIFT,
+        MOD_SHIFT, hotkey_spec, mac_hotkey_spec, mac_key_code, mac_modifiers, platform_hotkey_spec,
+        vk_for_key,
     };
     use crate::keymap::Chord;
 
@@ -436,7 +528,10 @@ mod tests {
         let chord = Chord::parse("mod+alt+v").unwrap();
         assert_eq!(hotkey_spec(&chord), Some((MOD_CONTROL | MOD_ALT, 0x56)));
         let ctrl_shift = Chord::parse("ctrl+shift+k").unwrap();
-        assert_eq!(hotkey_spec(&ctrl_shift), Some((MOD_CONTROL | MOD_SHIFT, 0x4B)));
+        assert_eq!(
+            hotkey_spec(&ctrl_shift),
+            Some((MOD_CONTROL | MOD_SHIFT, 0x4B))
+        );
         assert_eq!(hotkey_spec(&Chord::parse("k").unwrap()), None);
         assert_eq!(vk_for_key("1"), Some(0x31));
         assert_eq!(vk_for_key("pagedown"), Some(0x22));
@@ -455,7 +550,11 @@ mod tests {
         let ctrl_k = Chord::parse("ctrl+k").unwrap();
         assert_eq!(mac_hotkey_spec(&cmd_k), Some((MAC_MOD_CMD, 0x28)));
         assert_eq!(mac_hotkey_spec(&ctrl_k), Some((MAC_MOD_CONTROL, 0x28)));
-        assert_ne!(mac_modifiers(&cmd_k), mac_modifiers(&ctrl_k), "⌘ 与 ⌃ 不得混为一位");
+        assert_ne!(
+            mac_modifiers(&cmd_k),
+            mac_modifiers(&ctrl_k),
+            "⌘ 与 ⌃ 不得混为一位"
+        );
         let all = Chord::parse("mod+ctrl+alt+shift+1").unwrap();
         assert_eq!(
             mac_hotkey_spec(&all),
@@ -549,7 +648,70 @@ mod tests {
         let resolved = platform_hotkey_spec(&chord).expect("默认和弦必须可解析");
         #[cfg(target_os = "macos")]
         assert_eq!(resolved, mac_hotkey_spec(&chord).unwrap());
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "linux")]
+        assert_eq!(resolved, super::x11::spec(&chord).unwrap());
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         assert_eq!(resolved, hotkey_spec(&chord).unwrap());
     }
+
+    #[test]
+    fn xwayland_is_never_used_for_wayland_global_shortcuts() {
+        use super::{LinuxBackend::*, linux_backend};
+        assert_eq!(linux_backend(Some("wayland"), false, true), Wayland);
+        assert_eq!(linux_backend(None, true, true), Wayland);
+        assert_eq!(linux_backend(Some("x11"), false, true), X11);
+        assert_eq!(linux_backend(None, false, false), Unavailable);
+    }
+
+    #[test]
+    fn registration_transaction_releases_new_keys_and_keeps_old_keys_on_failure() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        struct Fake((u32, u32), Rc<RefCell<Vec<(u32, u32)>>>);
+        impl Drop for Fake {
+            fn drop(&mut self) {
+                self.1.borrow_mut().push(self.0);
+            }
+        }
+
+        let old = (1, 1);
+        let new = (1, 2);
+        let conflict = (1, 3);
+        let dropped = Rc::new(RefCell::new(Vec::new()));
+        let register = |_, key| {
+            if key == conflict {
+                Err("occupied")
+            } else {
+                Ok(Fake(key, dropped.clone()))
+            }
+        };
+        let mut live = super::Registrations {
+            entries: Default::default(),
+            next_token: 0,
+        };
+        live.stage([old], register).unwrap();
+        let old_token = live.entries[&old].0;
+        assert_eq!(live.stage([old, new, conflict], register), Err("occupied"));
+        assert_eq!(live.entries.len(), 1);
+        assert_eq!(live.entries[&old].0, old_token);
+        assert_eq!(&*dropped.borrow(), &[new]);
+        live.stage([old, new], register).unwrap();
+        assert_ne!(live.entries[&new].0, old_token);
+        drop(live);
+        assert_eq!(&*dropped.borrow(), &[new, old, new]);
+    }
+
+    #[test]
+    fn legacy_settings_only_request_capture_and_switch_off_releases_desired_binding() {
+        let overrides = std::collections::BTreeMap::new();
+        let active = super::Runtime::desired(&overrides, true);
+        assert_eq!(active.len(), 1);
+        assert!(active[super::CAPTURE].is_ok());
+        assert!(super::Runtime::desired(&overrides, false).is_empty());
+    }
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/system_hotkey_safety_tests.rs"]
+mod safety_tests;

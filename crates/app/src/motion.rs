@@ -177,6 +177,8 @@ pub enum Curve {
     EaseIn,
     Linear,
     Panel,
+    #[cfg(any(target_os = "macos", test))]
+    CompareDrag,
 }
 
 impl Curve {
@@ -186,6 +188,8 @@ impl Curve {
             Curve::EaseIn => ease_in_cubic(t),
             Curve::Linear => t.clamp(0., 1.),
             Curve::Panel => panel_curve(t),
+            #[cfg(any(target_os = "macos", test))]
+            Curve::CompareDrag => cubic_bezier(0.22, 1., 0.36, 1.)(t),
         }
     }
 }

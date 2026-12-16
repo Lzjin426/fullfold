@@ -8,15 +8,19 @@ import { t, tf } from '../lib/i18n';
 import {
   computeCropRect,
   nudgeRect,
+  readViewportSnapshot,
   resizeRectByHandle,
   normalizeRect,
+  viewportSnapshotsEqual,
   type Rect,
   type ResizeHandle,
+  type ViewportSnapshot,
 } from '../lib/screenshotGeometry';
 import {
   captureWithThrottle,
-  isCaptureRateLimitError,
+  classifyCaptureError,
   type CaptureAttemptResult,
+  type CaptureFailureKind,
   type CaptureThrottleState,
 } from '../lib/captureThrottle';
 import {
@@ -24,7 +28,9 @@ import {
   MSG_SAVE_SCREENSHOT,
   type ActionResult,
 } from '../lib/contentMessages';
+import { CONTENT_DOCUMENT_TOKEN } from './documentToken';
 import {
+  resetShadowUiContainer,
   createBrandIcon,
   ensureShadowRoot,
   removeEmptyShadowUi,
@@ -48,14 +54,49 @@ interface CaptureVisibleResult extends CaptureAttemptResult {
   ok: boolean;
   dataUrl?: string;
   error?: string;
+  code?: string;
   message?: string;
+}
+
+export class RegionCaptureError extends Error {
+  kind: CaptureFailureKind;
+  constructor(kind: CaptureFailureKind, message: string) {
+    super(message);
+    this.name = 'RegionCaptureError';
+    this.kind = kind;
+  }
+}
+
+/** 把截图失败分类翻成用户能直接照做的中文指引（不把权限/上下文/切换问题一律说成“请置于前台”）。 */
+export function regionCaptureErrorMessage(kind: CaptureFailureKind): string {
+  switch (kind) {
+    case 'rate-limit':
+      return t('截图请求太频繁，请稍后重试。');
+    case 'permission':
+      return t('截图需要当前标签页的临时授权：请点一下工具栏的 Fullfold 图标，关闭弹窗后再点一次复制或存到 Fullfold；选区会保留。');
+    case 'context':
+      return t('插件刚更新或重载过，这个页面里的旧脚本已失效。请重新点击工具栏的 Fullfold 图标并再次选择「区域截图」；若仍失败请刷新页面。');
+    case 'port-closed':
+      return t('与后台的连接中断，这张画面没有取到。请再点一次操作；若仍失败请刷新页面，选区会保留。');
+    case 'inactive-tab':
+      return t('当前标签页不在活动状态，未截取画面。请切回原标签页后再点一次复制或存到 Fullfold，选区会保留。');
+    case 'tab-switched':
+      return t('截图期间切换了标签页，已丢弃这张画面以免截错页面。请回到原标签页后再点一次操作，选区会保留。');
+    case 'viewport-changed':
+      return t('页面在选区后发生了滚动、缩放或视口变化，原选区已失效，请重新框选。');
+    case 'unsupported':
+      return t('当前浏览器或页面不支持截取可见视口，请改用系统截图。');
+    default:
+      return t('截图没有完成，请稍后重试；选区会保留。');
+  }
 }
 
 /**
  * 抓取当前可见视口：
  * - 统一经过 captureWithThrottle：任意两次捕获发起间隔 ≥ 550ms；
  * - 命中 Chrome 限频错误时按 650ms / 1300ms 有界退避重试（最多 2 次）；
- * - 捕获前隐藏整个 Shadow UI，避免进度条/遮罩被截进图片。
+ * - 捕获前隐藏整个 Shadow UI，避免进度条/遮罩被截进图片；
+ * - 失败时保留选区并分类抛出真实原因，调用方可原地重试。
  */
 export async function captureVisibleFrame(): Promise<string> {
   const result = await captureWithThrottle({
@@ -63,12 +104,20 @@ export async function captureVisibleFrame(): Promise<string> {
     request: async () => {
       setShadowUiVisible(false);
       try {
+        if (typeof chrome.runtime?.sendMessage !== 'function') {
+          return { ok: false, code: 'unsupported', error: 'runtime-send-unavailable' };
+        }
         await nextFrame();
-        const response = (await chrome.runtime.sendMessage({ type: MSG_CAPTURE_VISIBLE })) as
-          | CaptureVisibleResult
-          | undefined;
+        const response = (await chrome.runtime.sendMessage({
+          type: MSG_CAPTURE_VISIBLE,
+          documentToken: CONTENT_DOCUMENT_TOKEN,
+        })) as CaptureVisibleResult | undefined;
         if (response?.ok && response.dataUrl) return { ok: true, dataUrl: response.dataUrl };
-        return { ok: false, error: response?.error || response?.message || '' };
+        return {
+          ok: false,
+          error: response?.error || response?.message || '',
+          code: response?.code,
+        };
       } catch (error) {
         return { ok: false, error: error instanceof Error ? error.message : String(error) };
       } finally {
@@ -77,11 +126,8 @@ export async function captureVisibleFrame(): Promise<string> {
     },
   });
   if (!result.ok || !result.dataUrl) {
-    throw new Error(
-      isCaptureRateLimitError(result.error)
-        ? t('截图请求太频繁，请稍后重试。')
-        : t('无法截取当前视口，请确认页面处于前台后重试。'),
-    );
+    const kind = classifyCaptureError(result.error, result.code);
+    throw new RegionCaptureError(kind, regionCaptureErrorMessage(kind));
   }
   return result.dataUrl;
 }
@@ -177,16 +223,38 @@ function cropCanvasFromImage(img: HTMLImageElement, crop: {
 
 export async function saveScreenshotCanvas(canvas: HTMLCanvasElement, alt: string): Promise<ActionResult> {
   const encoded = await encodeCanvas(canvas);
-  const result = (await chrome.runtime.sendMessage({
-    type: MSG_SAVE_SCREENSHOT,
-    dataUrl: encoded.dataUrl,
-    pageUrl: location.href,
-    pageTitle: document.title,
-    alt,
-    width: encoded.width,
-    height: encoded.height,
-  })) as ActionResult | undefined;
-  return result ?? { ok: false, message: t('保存失败，请重试') };
+  if (typeof chrome.runtime?.sendMessage !== 'function') {
+    return { ok: false, outcome: 'failed', message: t('保存失败，请重试') };
+  }
+  try {
+    const result = (await chrome.runtime.sendMessage({
+      type: MSG_SAVE_SCREENSHOT,
+      dataUrl: encoded.dataUrl,
+      pageUrl: location.href,
+      pageTitle: document.title,
+      alt,
+      width: encoded.width,
+      height: encoded.height,
+    })) as ActionResult | undefined;
+    return result ?? { ok: false, message: t('保存失败，请重试') };
+  } catch (error) {
+    const kind = classifyCaptureError(error);
+    if (kind === 'context') {
+      return {
+        ok: false,
+        outcome: 'failed',
+        message: t('插件刚更新或重载过，请刷新页面后重试。'),
+      };
+    }
+    if (kind === 'port-closed') {
+      return {
+        ok: false,
+        outcome: 'failed',
+        message: t('与后台的连接中断，请稍后重试；若仍失败请刷新页面。'),
+      };
+    }
+    return { ok: false, outcome: 'failed', message: t('保存失败，请重试') };
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -198,8 +266,11 @@ export interface RegionCaptureHandle {
 }
 
 export function startRegionCapture(): RegionCaptureHandle {
-  const { container } = ensureShadowRoot();
-  const bounds = viewportBounds();
+  const shadowHandle = ensureShadowRoot();
+  const { container } = shadowHandle;
+  // 扩展更新后旧内容脚本留下的遮罩没有句柄可关，先清空旧浮层，避免新旧遮罩重叠。
+  resetShadowUiContainer(container);
+  shadowHandle.host.style.visibility = '';
 
   const overlay = document.createElement('div');
   overlay.className = 'ff-shot-overlay';
@@ -252,6 +323,9 @@ export function startRegionCapture(): RegionCaptureHandle {
 
   let selection: Rect | null = null;
   let dragMode: 'idle' | 'pending' | 'dragging' | 'resizing' = 'idle';
+  let selectionViewport: ViewportSnapshot | null = null;
+  let dragStartViewport: ViewportSnapshot | null = null;
+  let resizeStartViewport: ViewportSnapshot | null = null;
   let dragStart = { x: 0, y: 0 };
   let resizeStart: { x: number; y: number; rect: Rect; handle: ResizeHandle } | null = null;
   let busy = false;
@@ -296,6 +370,25 @@ export function startRegionCapture(): RegionCaptureHandle {
     placeBar(selection);
   };
 
+  const clearInvalidSelection = (): void => {
+    selection = null;
+    selectionViewport = null;
+    dragMode = 'idle';
+    resizeStart = null;
+    resizeStartViewport = null;
+    dragStartViewport = null;
+    hint.style.display = '';
+    renderSelection();
+  };
+
+  const selectionSnapshotCurrent = (): boolean =>
+    selectionViewport !== null && viewportSnapshotsEqual(selectionViewport, readViewportSnapshot());
+
+  const invalidateStaleSelection = (): void => {
+    clearInvalidSelection();
+    showToast(regionCaptureErrorMessage('viewport-changed'), { error: true, durationMs: 4800 });
+  };
+
   const setBusy = (next: boolean): void => {
     busy = next;
     for (const btn of [cancelBtn, copyBtn, saveBtn]) {
@@ -318,25 +411,33 @@ export function startRegionCapture(): RegionCaptureHandle {
     const x = event.clientX;
     const y = event.clientY;
     if (dragMode === 'resizing' && resizeStart && selection) {
+      if (!resizeStartViewport || !viewportSnapshotsEqual(resizeStartViewport, readViewportSnapshot())) {
+        invalidateStaleSelection();
+        return;
+      }
       const rect = resizeRectByHandle(
         resizeStart.rect,
         resizeStart.handle,
         x - resizeStart.x,
         y - resizeStart.y,
-        bounds,
+        viewportBounds(),
       );
       selection = rect;
       renderSelection();
       return;
     }
     if (dragMode === 'pending' || dragMode === 'dragging') {
+      if (dragStartViewport && !viewportSnapshotsEqual(dragStartViewport, readViewportSnapshot())) {
+        invalidateStaleSelection();
+        return;
+      }
       if (dragMode === 'pending') {
         const dx = x - dragStart.x;
         const dy = y - dragStart.y;
         if (Math.hypot(dx, dy) >= 4) dragMode = 'dragging';
       }
       if (dragMode === 'dragging') {
-        selection = normalizeRect(dragStart.x, dragStart.y, x, y, bounds);
+        selection = normalizeRect(dragStart.x, dragStart.y, x, y, viewportBounds());
         renderSelection();
       }
     }
@@ -349,10 +450,16 @@ export function startRegionCapture(): RegionCaptureHandle {
     if (handleEl && selection) {
       const handle = handleEl.dataset.handle as ResizeHandle | undefined;
       if (handle) {
-        dragMode = 'resizing';
-        resizeStart = { x: event.clientX, y: event.clientY, rect: { ...selection }, handle };
         event.preventDefault();
         event.stopPropagation();
+        // 拖角前先核对旧快照：滚动/缩放后的过期选框不能借微调重新标成有效。
+        if (!selectionSnapshotCurrent()) {
+          invalidateStaleSelection();
+          return;
+        }
+        dragMode = 'resizing';
+        resizeStartViewport = readViewportSnapshot();
+        resizeStart = { x: event.clientX, y: event.clientY, rect: { ...selection }, handle };
         return;
       }
     }
@@ -364,8 +471,11 @@ export function startRegionCapture(): RegionCaptureHandle {
     event.preventDefault();
     dragMode = 'pending';
     dragStart = { x: event.clientX, y: event.clientY };
+    dragStartViewport = readViewportSnapshot();
     selection = null;
+    selectionViewport = null;
     resizeStart = null;
+    resizeStartViewport = null;
     hint.style.display = 'none';
     renderSelection();
   };
@@ -375,21 +485,43 @@ export function startRegionCapture(): RegionCaptureHandle {
     if (dragMode === 'resizing') {
       dragMode = 'idle';
       resizeStart = null;
+      const startSpace = resizeStartViewport;
+      resizeStartViewport = null;
+      if (!selection) return;
+      const current = readViewportSnapshot();
+      if (!startSpace || !viewportSnapshotsEqual(startSpace, current)) {
+        invalidateStaleSelection();
+        return;
+      }
+      // 只有整个拖角过程都在同一视口坐标系里，才允许把新框标记为有效。
+      selectionViewport = current;
+      renderSelection();
       return;
     }
     if (dragMode === 'dragging') {
       dragMode = 'idle';
+      const startSpace = dragStartViewport;
+      dragStartViewport = null;
+      const current = readViewportSnapshot();
+      if (startSpace && !viewportSnapshotsEqual(startSpace, current)) {
+        invalidateStaleSelection();
+        return;
+      }
       if (selection && selection.width >= 4 && selection.height >= 4) {
+        selectionViewport = current;
         renderSelection();
       } else {
         selection = null;
+        selectionViewport = null;
         renderSelection();
       }
       return;
     }
     if (dragMode === 'pending') {
       dragMode = 'idle';
+      dragStartViewport = null;
       selection = null;
+      selectionViewport = null;
       renderSelection();
     }
   };
@@ -412,7 +544,13 @@ export function startRegionCapture(): RegionCaptureHandle {
     else return;
     event.preventDefault();
     event.stopPropagation();
-    selection = nudgeRect(selection, dx, dy, bounds);
+    // 方向键微调前校验旧快照，不能借微调把滚动/缩放后的过期选框重标成有效。
+    if (!selectionSnapshotCurrent()) {
+      invalidateStaleSelection();
+      return;
+    }
+    selection = nudgeRect(selection, dx, dy, viewportBounds());
+    selectionViewport = readViewportSnapshot();
     renderSelection();
   };
 
@@ -429,28 +567,88 @@ export function startRegionCapture(): RegionCaptureHandle {
     if (typeof ClipboardItem === 'undefined' || !navigator.clipboard?.write) {
       throw new Error(t('当前浏览器环境不支持复制图片，请使用「存到 Fullfold」。'));
     }
-    await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+    try {
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'NotAllowedError') {
+        throw new Error(t('浏览器不允许写入剪贴板，请点击页面后再试，或改用「存到 Fullfold」。'));
+      }
+      throw error;
+    }
   };
 
   const runAction = async (kind: 'save' | 'copy'): Promise<void> => {
     if (!selection || busy) return;
+    const currentSpace = readViewportSnapshot();
+    if (!selectionViewport || !viewportSnapshotsEqual(selectionViewport, currentSpace)) {
+      // 选区之后页面已滚动/缩放/改视口：旧坐标无法可靠对应画面，请用户重新框选。
+      invalidateStaleSelection();
+      return;
+    }
+    // 选区、截图与裁切共用同一份视口坐标系快照；解码后再变视口也不会错位。
     const targetRect = { ...selection };
+    const captureSpace = currentSpace;
     setBusy(true);
     const progress = showProgress(t('正在生成截图…'));
+    let viewportChangedDuringCapture = false;
+    const markViewportChanged = (): void => {
+      viewportChangedDuringCapture = true;
+    };
+    const visualViewport = window.visualViewport;
     try {
       hideOverlayForCapture();
+      window.addEventListener('scroll', markViewportChanged, true);
+      window.addEventListener('resize', markViewportChanged);
+      visualViewport?.addEventListener('resize', markViewportChanged);
+      visualViewport?.addEventListener('scroll', markViewportChanged);
       await nextFrame();
+      if (
+        viewportChangedDuringCapture ||
+        !viewportSnapshotsEqual(captureSpace, readViewportSnapshot())
+      ) {
+        throw new RegionCaptureError(
+          'viewport-changed',
+          regionCaptureErrorMessage('viewport-changed'),
+        );
+      }
       const dataUrl = await captureVisibleFrame();
       restoreOverlay();
+      // 采集期间即使滚走又转回，监听标记也会命中；绝不能拿错位画面去裁切。
+      if (
+        viewportChangedDuringCapture ||
+        !viewportSnapshotsEqual(captureSpace, readViewportSnapshot())
+      ) {
+        throw new RegionCaptureError(
+          'viewport-changed',
+          regionCaptureErrorMessage('viewport-changed'),
+        );
+      }
       // captureVisibleFrame 已在内部恢复可见；restoreOverlay 保底处理异常路径。
       const img = await loadImage(dataUrl);
-      const crop = computeCropRect({
-        rect: targetRect,
-        viewportCssWidth: window.innerWidth,
-        viewportCssHeight: window.innerHeight,
-        imageWidth: img.naturalWidth,
-        imageHeight: img.naturalHeight,
-      });
+      let crop: ReturnType<typeof computeCropRect>;
+      try {
+        crop = computeCropRect({
+          rect: targetRect,
+          viewportCssWidth: captureSpace.viewportWidth,
+          viewportCssHeight: captureSpace.viewportHeight,
+          imageWidth: img.naturalWidth,
+          imageHeight: img.naturalHeight,
+          visualViewport: {
+            scale: captureSpace.visualViewportScale,
+            width: captureSpace.visualViewportWidth,
+            height: captureSpace.visualViewportHeight,
+            offsetLeft: captureSpace.visualViewportOffsetLeft,
+            offsetTop: captureSpace.visualViewportOffsetTop,
+          },
+          visualViewportTrusted: captureSpace.visualViewportTrusted,
+        });
+      } catch {
+        // 可视区域/缩放元数据不完整或自相矛盾：拒绝裁切，绝不能按布局视口猜错图。
+        throw new RegionCaptureError(
+          'viewport-changed',
+          regionCaptureErrorMessage('viewport-changed'),
+        );
+      }
       const canvas = cropCanvasFromImage(img, crop);
       if (kind === 'copy') {
         await copyCanvasToClipboard(canvas);
@@ -465,8 +663,20 @@ export function startRegionCapture(): RegionCaptureHandle {
       );
       progress.close();
       if (result.ok) {
-        showToast(result.outcome === 'queued' ? t('已暂存，打开 Fullfold 后自动存入') : t('区域截图已存入 Fullfold'));
-        close();
+        if (result.outcome === 'queued') {
+          showToast(t('已暂存，打开 Fullfold 后自动存入'));
+          close();
+        } else if (result.outcome === 'exists') {
+          showToast(t('这张截图已经在库里'));
+          close();
+        } else if (result.outcome === 'saved' || result.outcome === undefined) {
+          showToast(t('区域截图已存入 Fullfold'));
+          close();
+        } else {
+          restoreOverlay();
+          showToast(result.detail || result.message || t('保存失败，请重试'), { error: true, durationMs: 3200 });
+          setBusy(false);
+        }
       } else {
         restoreOverlay();
         showToast(result.detail || result.message || t('保存失败，请重试'), { error: true, durationMs: 3200 });
@@ -475,9 +685,17 @@ export function startRegionCapture(): RegionCaptureHandle {
     } catch (error) {
       restoreOverlay();
       progress.close();
+      if (error instanceof RegionCaptureError && error.kind === 'viewport-changed') {
+        clearInvalidSelection();
+      }
       const message = error instanceof Error ? error.message : t('保存失败，请重试');
-      showToast(message, { error: true, durationMs: 3200 });
+      showToast(message, { error: true, durationMs: 4800 });
       setBusy(false);
+    } finally {
+      window.removeEventListener('scroll', markViewportChanged, true);
+      window.removeEventListener('resize', markViewportChanged);
+      visualViewport?.removeEventListener('resize', markViewportChanged);
+      visualViewport?.removeEventListener('scroll', markViewportChanged);
     }
   };
 

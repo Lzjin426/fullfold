@@ -249,6 +249,8 @@ pub(crate) struct DragOutState {
 pub(crate) struct PreviewDragOutState {
     pub source: crate::PreviewSource,
     pub index: usize,
+    pub size: (f32, f32),
+    pub grab: (f32, f32),
     pub outside: bool,
     pub local: (f32, f32),
 }

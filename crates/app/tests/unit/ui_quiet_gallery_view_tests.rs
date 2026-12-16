@@ -336,7 +336,7 @@ fn waterfall_uses_real_aspect_ratio_and_keeps_bottom_safe_area() {
     );
     assert!(!masonry.bands.is_empty());
     // 行/列表模式的首尾都是安全区占位，数据行按列切。
-    let rows = build_quiet_rows(7, 1, 3, 200.0);
+    let rows = build_quiet_rows(7, 1, 3, 200.0, crate::TOP_SAFE_H);
     assert_eq!(rows.first().unwrap().1, usize::MAX, "顶部工具栏安全区");
     assert_eq!(rows.last().unwrap().1, usize::MAX, "底部浮岛安全区");
     assert_eq!(rows.iter().filter(|(_, n)| *n == 3).count(), 3);
@@ -448,7 +448,7 @@ fn quiet_state_for_test() -> crate::state::quiet::QuietState {
         pending: false,
         repos: Vec::new(),
         repo_counts: HashMap::new(),
-        count_scans_inflight: std::collections::HashSet::new(),
+        count_scans_inflight: std::collections::HashMap::new(),
         loaded_repo: None,
         scan_generation: 0,
         flat: Rc::new(Vec::new()),
@@ -655,6 +655,64 @@ fn unchanged_scan_keeps_scroll_and_layout_while_changes_invalidate_only_changed_
     );
     assert!(!state.thumbs.entries.contains_key(&(a, 512)), "变化图片缩略图应失效");
     assert!(state.thumbs.entries.contains_key(&(keep, 512)), "未变化图片缩略图不应被清掉");
+}
+
+#[::core::prelude::v1::test]
+fn apple_snapshot_reuses_list_rejects_unverified_and_clears_on_forget() {
+    use crate::state::quiet::{MAX_SNAPSHOT_IMAGES};
+    use crate::ui::quiet_gallery_view::QuietRepo;
+    use fullfold_core::apple_photos::PhotoPermission;
+    use fullfold_core::config::settings::{ExternalRepoKind, APPLE_PHOTOS_REPO_PATH};
+
+    let mut state = quiet_state_for_test();
+    state.repos.push(QuietRepo {
+        id: "apple".into(),
+        name: "Apple".into(),
+        path: APPLE_PHOTOS_REPO_PATH.into(),
+        color: None,
+        kind: ExternalRepoKind::ApplePhotos,
+        available: true,
+    });
+    state.loaded_repo = Some("apple".into());
+    state.root = Some(PathBuf::from(APPLE_PHOTOS_REPO_PATH));
+    let gallery = gallery_with("all", ".assets/a.png", 1);
+    state.phase = QuietGalleryPhase::Ready(Rc::new(gallery.clone()));
+    state.flat = Rc::new(flatten_quiet_images(&gallery));
+    state.owners = Rc::new(quiet_owners(&gallery));
+    state.scroll.set_offset(point(px(0.), px(-321.)));
+
+    // 未核验授权时绝不缓存 Apple 清单。
+    state.remember_active_snapshot();
+    assert!(!state.has_snapshot("apple"));
+    state.apple.permission_checked = true;
+    state.apple.permission = PhotoPermission::Authorized;
+    state.remember_active_snapshot();
+    assert!(state.has_snapshot("apple"));
+
+    // 恢复复用 Rc 清单指针并带回滚动位置，不深拷贝整个列表。
+    let mut restored = quiet_state_for_test();
+    restored.repos = state.repos.clone();
+    restored.memory.insert(
+        "apple".into(),
+        state.memory.get("apple").unwrap().clone(),
+    );
+    restored.apple.permission_checked = true;
+    restored.apple.permission = PhotoPermission::Authorized;
+    assert!(restored.restore_snapshot("apple"));
+    assert_eq!(restored.pending_scroll_y, Some(321.0));
+    assert!(matches!(&restored.phase, QuietGalleryPhase::Ready(g) if Rc::ptr_eq(g, &state.memory.get("apple").unwrap().gallery)));
+    assert!(Rc::ptr_eq(&restored.flat, &state.flat));
+
+    // 撤权 / 范围变化清理所有 Apple 快照。
+    restored.forget_apple_snapshots();
+    assert!(!restored.has_snapshot("apple"));
+
+    // 超过单份快照上限的清单不常驻缓存。
+    let mut huge = gallery.clone();
+    huge.total_images = MAX_SNAPSHOT_IMAGES + 1;
+    state.phase = QuietGalleryPhase::Ready(Rc::new(huge));
+    state.remember_active_snapshot();
+    assert!(!state.has_snapshot("apple"));
 }
 
 #[::core::prelude::v1::test]

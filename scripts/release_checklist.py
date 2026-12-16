@@ -277,10 +277,12 @@ PLATFORM_HINTS = {
 }
 
 REBUILD_BANNER = (
-    "**先重编浏览器扩展**：`cd extension && npm ci && npm run build`；"
-    "extension/ 源码有改动时，把 `extension/public/manifest.json` 与 `extension/package.json` "
-    "的插件版本一起升一位（两处必须一致，`scripts/extension_version.py` 会核对），"
-    "然后到浏览器扩展管理页点刷新（否则测到的是旧版插件）。"
+    "**先重编浏览器扩展**：`cd extension && npm ci && npm run build`（或 `./scripts/package_extension_dev.sh` 打开发预览包）；"
+    "日常开发与普通开发打包保持 `manifest.json` / `package.json` / `package-lock.json` 为已发布基线"
+    "（见 `release/extension-version.json`），构建自动给 `version_name` 加开发后缀，不升号；"
+    "只有明确正式发版才允许 patch +1（禁止跳号），并由 `scripts/package_release.sh <tag> --only-ext` 打包、"
+    "拒绝带开发标记的产物（`scripts/extension_version.py` 核对），然后到浏览器扩展管理页点刷新"
+    "（否则测到的是旧版插件）。"
 )
 
 

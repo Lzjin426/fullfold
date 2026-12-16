@@ -202,8 +202,13 @@ impl AppView {
         surface: ViewerSurface,
         pointer: (f32, f32),
         pressed_left: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> bool {
-        let preview_changed = self.update_preview_drag_out(surface, pointer, pressed_left);
+        let was_outside = surface == ViewerSurface::Overlay
+            && self.interaction.preview_drag_out.as_ref().is_some_and(|drag| drag.outside)
+            && self.interaction.compare_drag_preview.is_visible();
+        let preview_changed = self.update_preview_drag_out(surface, pointer, pressed_left, window, cx);
         if !pressed_left {
             let had = self
                 .viewer_mut(surface)
@@ -214,6 +219,19 @@ impl AppView {
                 })
                 .unwrap_or(false);
             return preview_changed || had;
+        }
+        let outside = surface == ViewerSurface::Overlay
+            && self.interaction.preview_drag_out.as_ref().is_some_and(|drag| drag.outside)
+            && self.interaction.compare_drag_preview.is_visible();
+        if outside || was_outside {
+            // Resume the same pan at reentry without including the travel made outside.
+            if let Some(viewer) = self.viewer_mut(surface)
+                && viewer.drag.is_some()
+            {
+                viewer.drag = Some(pointer);
+                viewer.dragged = true;
+            }
+            return preview_changed;
         }
         let active = self.viewer_ref(surface).is_some_and(|v| v.drag.is_some());
         if !active {
@@ -235,7 +253,7 @@ impl AppView {
         surface: ViewerSurface,
         pointer: (f32, f32),
         viewport: (f32, f32),
-        origin: (f32, f32),
+        anchor: (f32, f32),
         cx: &mut Context<Self>,
     ) -> bool {
         let had = self
@@ -246,7 +264,7 @@ impl AppView {
                 had
             })
             .unwrap_or(false);
-        let preview = self.finish_preview_drag_out(surface, pointer, viewport, origin, cx);
+        let preview = self.finish_preview_drag_out(surface, pointer, viewport, anchor, cx);
         had || preview
     }
 
@@ -258,7 +276,9 @@ impl AppView {
         if let Some(st) = &mut self.modal.image_preview {
             st.viewer.cancel_interaction();
         }
-        self.interaction.preview_drag_out = None;
+        if self.interaction.preview_drag_out.take().is_some() {
+            self.interaction.compare_drag_preview = Default::default();
+        }
     }
 
     // ---------- 标签与工具栏动作：快看 / 详情 ----------

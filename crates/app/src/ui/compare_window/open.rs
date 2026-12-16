@@ -6,19 +6,10 @@ use crate::{AppView, PreviewSource};
 
 /// 主窗口中心对应的全局屏幕坐标（菜单/顶栏按钮等无拖拽落点时作为对照窗锚点）。
 pub(crate) fn window_center_global(window: &gpui_kit::Window) -> (f32, f32) {
-    #[cfg(not(target_family = "wasm"))]
-    {
-        let bounds = window.bounds();
-        (
-            bounds.origin.x.as_f32() + bounds.size.width.as_f32() * 0.5,
-            bounds.origin.y.as_f32() + bounds.size.height.as_f32() * 0.5,
-        )
-    }
-    #[cfg(target_family = "wasm")]
-    {
-        let _ = window;
-        (480.0, 320.0)
-    }
+    let size = window.viewport_size();
+    crate::platform::compare_window::global_point(
+        window, (size.width.as_f32() * 0.5, size.height.as_f32() * 0.5),
+    )
 }
 
 fn path_ext(path: &Path) -> String {
@@ -283,6 +274,7 @@ mod native {
                         .position(|img| img.abs_path(root) == abs)
                 });
             let image = index.and_then(|ix| self.quiet.flat.get(ix).cloned());
+            if image.as_ref().is_some_and(|img| img.is_video) { return; }
             let title = name
                 .or_else(|| image.as_ref().map(|img| img.name.clone()))
                 .unwrap_or_else(|| {
@@ -342,11 +334,12 @@ mod native {
                 .map(|display| {
                     let bounds = display.visible_bounds();
                     let id = display.id();
+                    let (offset, _) = crate::platform::compare_window::screen_coordinates(id);
                     (
                         CompareScreen {
                             id: u64::from(id),
-                            x: bounds.origin.x.as_f32(),
-                            y: bounds.origin.y.as_f32(),
+                            x: bounds.origin.x.as_f32() + offset.0,
+                            y: bounds.origin.y.as_f32() + offset.1,
                             w: bounds.size.width.as_f32(),
                             h: bounds.size.height.as_f32(),
                         },
@@ -390,20 +383,45 @@ mod native {
                     .unwrap_or((320.0, 260.0))
             });
             let (x, y, screen_id) = place_compare_window(anchor, win_size, &screens);
+            let (x, y, win_size, screen_id, arrival) = if self.interaction.compare_release.is_none()
+                && let Some(target) = self.interaction.compare_drag_preview.landing_target()
+            {
+                let center = (
+                    target.origin.0 + target.size.0 * 0.5,
+                    target.origin.1 + target.size.1 * 0.5,
+                );
+                let target_screen = screens.iter().find(|screen| screen.contains(center))
+                    .map(|screen| screen.id).or(screen_id);
+                (
+                    target.origin.0,
+                    target.origin.1,
+                    target.size,
+                    target_screen,
+                    Some(std::mem::take(&mut self.interaction.compare_drag_preview)),
+                )
+            } else {
+                (x, y, win_size, screen_id, None)
+            };
             let display_id = screen_id.and_then(|id| {
                 display_list
                     .iter()
                     .find(|(screen, _)| screen.id == id)
                     .map(|(_, display)| *display)
             });
+            let origin = display_id
+                .map(|id| crate::platform::compare_window::screen_coordinates(id).1)
+                .unwrap_or_default();
             let window_title = format!("{} · {}", title, crate::i18n::t("独立对照窗"));
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds {
-                    origin: point(px(x), px(y)),
+                    origin: point(px(x - origin.0), px(y - origin.1)),
                     size: size(px(win_size.0), px(win_size.1)),
                 })),
                 display_id,
-                window_min_size: Some(size(px(COMPARE_WINDOW_MIN_W), px(COMPARE_WINDOW_MIN_H))),
+                window_min_size: Some(size(
+                    px(COMPARE_WINDOW_MIN_W.min(win_size.0)),
+                    px(COMPARE_WINDOW_MIN_H.min(win_size.1)),
+                )),
                 titlebar: Some(TitlebarOptions {
                     title: Some(window_title.into()),
                     appears_transparent: true,
@@ -417,7 +435,7 @@ mod native {
                 show: true,
                 ..Default::default()
             };
-            let spec = CompareWindowSpec { dims, asset };
+            let spec = CompareWindowSpec { dims, asset, arrival };
             let opened = gpui_kit::open_window(options, cx, move |window, cx| {
                 cx.new(|cx| CompareWindowView::new(window, cx, spec))
             });
@@ -471,7 +489,12 @@ mod native {
                         cx.notify();
                     });
                 }
-                let _ = handle.update(cx, |_, window, _| window.activate_window());
+                let _ = handle.update(cx, |_, window, cx| {
+                    if let Some(view) = view.upgrade() {
+                        view.update(cx, |view, cx| view.apply_pin(true, window, cx));
+                    }
+                    crate::platform::compare_window::show_pinned_first_frame(window);
+                });
                 cx.notify();
             } else {
                 // 切库/关主窗发生在异步打开途中：立刻关掉这张迟到的旧库对照窗。

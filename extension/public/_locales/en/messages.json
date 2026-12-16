@@ -2014,5 +2014,105 @@
     "u0517": {
         "message": "Close",
         "description": "UI text"
+    },
+    "u0518": {
+        "message": "Screenshot needs temporary permission for this tab. Click the Fullfold toolbar icon, close the popup, then click Copy or Save to Fullfold again; your selection will be kept.",
+        "description": "UI text"
+    },
+    "u0519": {
+        "message": "The extension was just updated or reloaded, so the old script on this page is stale. Click the Fullfold toolbar icon again and choose Region screenshot; if it still fails, refresh the page.",
+        "description": "UI text"
+    },
+    "u0520": {
+        "message": "This tab is not active, so no screenshot was taken. Switch back to the original tab and click Copy or Save to Fullfold again; your selection will be kept.",
+        "description": "UI text"
+    },
+    "u0521": {
+        "message": "The tab switched during capture, so that frame was discarded to avoid capturing another page. Return to the original tab and try the action again; your selection will be kept.",
+        "description": "UI text"
+    },
+    "u0522": {
+        "message": "This browser or page does not support capturing the visible viewport. Use a system screenshot instead.",
+        "description": "UI text"
+    },
+    "u0523": {
+        "message": "Screenshot was not completed. Please try again; your selection will be kept.",
+        "description": "UI text"
+    },
+    "u0524": {
+        "message": "The browser blocked writing to the clipboard. Click the page and try again, or use “Save to Fullfold” instead.",
+        "description": "UI text"
+    },
+    "u0525": {
+        "message": "Save to Fullfold",
+        "description": "UI text"
+    },
+    "u0526": {
+        "message": "Drop to save",
+        "description": "UI text"
+    },
+    "u0527": {
+        "message": "The extension was just updated or reloaded. Refresh the page and try again.",
+        "description": "UI text"
+    },
+    "u0528": {
+        "message": "Already in library",
+        "description": "UI text"
+    },
+    "u0529": {
+        "message": "The content is already in your library; it was not saved again.",
+        "description": "UI text"
+    },
+    "u0530": {
+        "message": "Desktop did not confirm the save result. Try again shortly.",
+        "description": "UI text"
+    },
+    "u0531": {
+        "message": "Save result not confirmed",
+        "description": "UI text"
+    },
+    "u0532": {
+        "message": "Already in your library; not saved again",
+        "description": "UI text"
+    },
+    "u0533": {
+        "message": "This screenshot is already in your library",
+        "description": "UI text"
+    },
+    "u0534": {
+        "message": "The page scrolled, zoomed, or resized after selection. The old selection is no longer valid; select the area again.",
+        "description": "UI text"
+    },
+    "u0535": {
+        "message": "This image is already being saved. Please wait.",
+        "description": "UI text"
+    },
+    "u0536": {
+        "message": "The connection to the background service was interrupted, so this frame was not captured. Try the action again; if it still fails, refresh the page. Your selection will be kept.",
+        "description": "UI text"
+    },
+    "u0537": {
+        "message": "The connection to the background service was interrupted. Try again shortly; if it still fails, refresh the page.",
+        "description": "UI text"
+    },
+    "u0538": {
+        "message": "The screenshot tool on this page did not respond. Reopen the extension and click Region screenshot again; if it still fails, refresh the page and retry.",
+        "description": "UI text"
+    },
+    "u0539": {
+        "message": "The extension script on this page did not connect. Refresh the page, reopen the extension, and click Region screenshot again.",
+        "description": "UI text"
+    },
+    "u0540": {
+        "message": "This page does not have temporary permission yet. Click the Fullfold toolbar icon and then click Region screenshot again; if it still fails, refresh the page.",
+        "description": "UI text"
+    },
+    "u0541": {
+        "message": "Region screenshot could not start. Reopen the extension and click Region screenshot again; if it still fails, refresh the page.",
+        "description": "UI text"
+    },
+    "u0542": {
+        "message": "The image picker on this page did not respond. Reopen the extension and click Pick images on this page again; if it still fails, refresh the page.",
+        "description": "UI text"
     }
 }

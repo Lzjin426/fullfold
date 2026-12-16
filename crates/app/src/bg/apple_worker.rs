@@ -25,6 +25,8 @@ struct PoolInner {
     shared: Arc<Mutex<Option<SharedBackend>>>,
     pending: Arc<AtomicUsize>,
     capacity: usize,
+    /// 权限核验专用单线程通道：不排在缩略图 / 预览 / 下载任务后面。
+    check: std::sync::OnceLock<std::sync::mpsc::Sender<Job>>,
 }
 
 /// 有界 Apple 工作池；首次提交任务时才懒启动固定数量线程。
@@ -50,6 +52,7 @@ impl ApplePool {
                 shared,
                 pending,
                 capacity: APPLE_QUEUE_CAPACITY,
+                check: std::sync::OnceLock::new(),
             }),
             started: std::sync::Once::new(),
         }
@@ -63,6 +66,16 @@ impl ApplePool {
     /// 提交一个 Apple 后台任务；队列满时立即回退失败消息并结算 pending。
     pub(super) fn submit(&self, job: Job) {
         self.ensure_started();
+        // 权限核验必须快速返回：走独立单线程，不被 4 个工作线程上的阻塞 PhotoKit 请求拖住。
+        let job = if matches!(&job, Job::ApplePhotosCheck { .. }) {
+            match self.inner.check.get().map(|tx| tx.send(job)) {
+                Some(Ok(())) => return,
+                Some(Err(err)) => err.0,
+                None => return,
+            }
+        } else {
+            job
+        };
         let mut queue = match self.inner.queue.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
@@ -80,6 +93,22 @@ impl ApplePool {
 }
 
 fn spawn_workers(inner: Arc<PoolInner>) {
+    // 独立的权限核验线程：只处理轻量授权状态 / Limited 已见集合核对。
+    let (check_tx, check_rx) = std::sync::mpsc::channel::<Job>();
+    if inner.check.set(check_tx).is_ok() {
+        let check_inner = inner.clone();
+        let _ = std::thread::Builder::new()
+            .name("fullfold-apple-check".into())
+            .spawn(move || {
+                while let Ok(job) = check_rx.recv() {
+                    let tx = check_inner.tx.clone();
+                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        super::apple_ops::run_job(&tx, None, job);
+                    }));
+                    check_inner.pending.fetch_sub(1, Ordering::Relaxed);
+                }
+            });
+    }
     for index in 0..APPLE_WORKER_THREADS {
         let inner = inner.clone();
         let spawned = std::thread::Builder::new()
@@ -124,24 +153,16 @@ fn spawn_workers(inner: Arc<PoolInner>) {
 /// 哪些任务必须离开主 `bg` 线程：所有可能阻塞等待 PhotoKit / 视频探测的任务。
 pub(super) fn should_offload(job: &Job) -> bool {
     match job {
-        Job::ApplePhotosStatus
-        | Job::ApplePhotosRequestPermission
+        Job::ApplePhotosRequestPermission
+        | Job::ApplePhotosCheck { .. }
         | Job::ApplePhotosPreview { .. }
         | Job::ApplePhotosVideoPrepare { .. }
         | Job::ApplePhotosImport { .. } => true,
         Job::QuietGalleryScan { kind, .. } | Job::ExternalRepoCountScan { kind, .. } => {
             *kind == fullfold_core::config::settings::ExternalRepoKind::ApplePhotos
         }
-        Job::QuietThumb { source, .. } => {
-            crate::platform::apple_photos::source_local_id(source).is_some()
-                || source
-                    .extension()
-                    .and_then(|ext| ext.to_str())
-                    .map(|ext| {
-                        fullfold_core::quiet_gallery::is_video_ext(&ext.to_ascii_lowercase())
-                    })
-                    .unwrap_or(false)
-        }
+        // 所有缩略图（含普通本地文件）都走独立工作池，不排在主后台扫描之后。
+        Job::QuietThumb { .. } => true,
         _ => false,
     }
 }
@@ -149,7 +170,10 @@ pub(super) fn should_offload(job: &Job) -> bool {
 fn reject_job(tx: &MsgSink, job: Job) {
     let busy = crate::i18n::t("后台任务过多，请稍后重试").to_string();
     match job {
-        Job::ApplePhotosStatus | Job::ApplePhotosRequestPermission => {
+        Job::ApplePhotosCheck { repo_id, generation, epoch, .. } => {
+            let _ = tx.send(Msg::ApplePhotosChecked { repo_id, generation, epoch, result: None });
+        }
+        Job::ApplePhotosRequestPermission => {
             let _ = tx.send(Msg::ApplePhotosStatus(
                 crate::platform::apple_photos::authorization_status(),
             ));
@@ -163,9 +187,10 @@ fn reject_job(tx: &MsgSink, job: Job) {
                 result: Err(busy),
             });
         }
-        Job::ExternalRepoCountScan { repo_id, .. } => {
+        Job::ExternalRepoCountScan { repo_id, apple_stamp, .. } => {
             let _ = tx.send(Msg::ExternalRepoCountScanned {
                 repo_id,
+                apple_stamp,
                 result: Ok(None),
             });
         }
@@ -218,8 +243,14 @@ mod tests {
 
     #[test]
     fn apple_network_and_photo_jobs_run_on_dedicated_worker() {
-        assert!(should_offload(&Job::ApplePhotosStatus));
         assert!(should_offload(&Job::ApplePhotosRequestPermission));
+        assert!(should_offload(&Job::ApplePhotosCheck {
+            repo_id: "apple".into(),
+            generation: 1,
+            epoch: 1,
+            previous: fullfold_core::apple_photos::PhotoPermission::Authorized,
+            limited_ids: None,
+        }));
         assert!(should_offload(&Job::ApplePhotosPreview {
             local_id: "A/L0/1".into(),
             width: 512,
@@ -257,9 +288,9 @@ mod tests {
             generation: 1,
             cancel: cancel(),
         }));
-        // 普通本地查询与普通图片缩略图仍留在主 bg 线程，不被误分流。
+        // 普通本地查询仍留在主 bg 线程；普通图片缩略图也分流，避免被主后台扫描堵住。
         assert!(!should_offload(&Job::Counts(None)));
-        assert!(!should_offload(&Job::QuietThumb {
+        assert!(should_offload(&Job::QuietThumb {
             source: PathBuf::from("/tmp/quiet/a.png"),
             px: 512,
             cache_root: PathBuf::from("/tmp/cache"),

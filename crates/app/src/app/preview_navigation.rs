@@ -169,6 +169,21 @@ impl AppView {
         }
     }
 
+    /// 钉住当前预览正在显示的主图库原图（同一时刻最多一张）。
+    /// 退出/切图由 `release_preview_image` 释放；动图缩略图与其他来源不钉，仍走有界 LRU。
+    pub(crate) fn hold_preview_asset(&self, asset: &PreviewAssetState, cx: &mut Context<Self>) {
+        let PreviewAssetState::Ready { path, .. } = asset else {
+            return;
+        };
+        if !self.library.orig_cache.values().any(|original| original == path) {
+            return;
+        }
+        let resource = Resource::Path(path.clone().into());
+        self.library
+            .image_cache
+            .update(cx, |cache, _| cache.pin_visible(&resource));
+    }
+
     /// 真动图（含按扩展名恒动图与嗅探确认的动图）：只展示 1024 静态首帧。
     fn animated_preview_state(&mut self, id: &str, ext: &str) -> PreviewAssetState {
         let _ = ext;
@@ -565,6 +580,7 @@ impl AppView {
     }
 
     pub fn close_preview(&mut self) {
+        self.cancel_viewer_interactions();
         self.collection.space_hold_opened_at = None;
         self.cancel_apple_tasks();
         self.stop_standalone_playback();

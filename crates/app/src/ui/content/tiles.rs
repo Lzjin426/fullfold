@@ -1,6 +1,7 @@
 //! Content tiles.
 
 use super::*;
+use crate::ui::compare_window::DragOutPayload;
 
 /// 卡片尺寸角标是离散悬停层：只看当前真实悬停卡片，绝不随 hover 淡出浮点延迟残留。
 pub(crate) fn tile_size_badge_visible(hovered: bool, is_article: bool) -> bool {
@@ -39,6 +40,8 @@ impl AppView {
         let size_text = format!("{}×{}", item.width, item.height);
         let thumb = self.thumb_for(&id, 512);
         let drag_payload = self.make_drag_payload(&id);
+        let is_image = item.kind == ItemKind::Image;
+        let drag_owner = cx.weak_entity();
         let drag_thumb = thumb.clone();
         let ghost_cache = self.library.image_cache.clone();
         let drag_bg = placeholder_bg;
@@ -283,9 +286,9 @@ impl AppView {
             })
             .cursor_pointer()
             .child(inner)
-            .on_drag(drag_payload, move |d, _offset, _, cx| {
+            .on_drag(drag_payload, move |d, offset, window, cx| {
                 let (w, h, pad_x, pad_y) = crate::drag_ghost_geometry(drag_w, drag_h);
-                cx.new(|_| DragThumbGhost {
+                DragThumbGhost {
                     w,
                     h,
                     pad_x,
@@ -297,7 +300,16 @@ impl AppView {
                     badge: drag_badge,
                     count: d.ids.len(),
                     image_cache: ghost_cache.clone(),
-                })
+                    native_preview: false,
+                }
+                .start(
+                    (is_image && d.ids.len() == 1).then(|| DragOutPayload::Library(d.ids.clone())),
+                    None,
+                    offset,
+                    &drag_owner,
+                    window,
+                    cx,
+                )
             })
             .on_hover(cx.listener({
                 let key = key.clone();
@@ -362,6 +374,8 @@ impl AppView {
             .unwrap_or(p.subtle);
         let thumb = self.thumb_for(&id, 512);
         let drag_payload = self.make_drag_payload(&id);
+        let is_image = item.kind == ItemKind::Image;
+        let drag_owner = cx.weak_entity();
         let drag_thumb = thumb.clone();
         let ghost_cache = self.library.image_cache.clone();
         let drag_bg = thumb_color;
@@ -462,9 +476,9 @@ impl AppView {
                     .text_color(p.text_tertiary)
                     .child(fmt_date_cn(item.added_at)),
             )
-            .on_drag(drag_payload, move |d, _offset, _, cx| {
+            .on_drag(drag_payload, move |d, offset, window, cx| {
                 let (w, h, pad_x, pad_y) = crate::drag_ghost_geometry(34., 34.);
-                cx.new(|_| DragThumbGhost {
+                DragThumbGhost {
                     w,
                     h,
                     // 34px 缩略图在 46px 行内垂直居中（上下各 6），左内边距 10。
@@ -477,7 +491,16 @@ impl AppView {
                     badge: drag_badge,
                     count: d.ids.len(),
                     image_cache: ghost_cache.clone(),
-                })
+                    native_preview: false,
+                }
+                .start(
+                    (is_image && d.ids.len() == 1).then(|| DragOutPayload::Library(d.ids.clone())),
+                    None,
+                    offset,
+                    &drag_owner,
+                    window,
+                    cx,
+                )
             })
             .on_hover(cx.listener({
                 let key = key.clone();

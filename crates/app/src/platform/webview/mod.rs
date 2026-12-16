@@ -61,7 +61,7 @@ pub use protocol::{
 pub(crate) use protocol::{load_url, trace, video_load_url, video_page_for};
 #[allow(unused_imports)]
 pub use video_player::{
-    parse_video_ipc_message, pause_video_js, VideoIpcEvent, VideoPlayerMode, VideoPlayerOptions,
+    parse_video_ipc_message, pause_video_js, VideoIpcEvent, VideoPlayerOptions,
 };
 pub use links::{
     inject_snapshot_bridge_html, parse_open_external_message, resolve_snapshot_url,
@@ -188,7 +188,6 @@ pub struct CreateJob {
 pub struct SnapshotHost {
     mount: SnapshotMount,
     video_options: Arc<RwLock<VideoPlayerOptions>>,
-    applied_video_mode: VideoPlayerMode,
     links_tx: async_channel::Sender<String>,
     links_rx: async_channel::Receiver<String>,
     ipc_tx: async_channel::Sender<String>,
@@ -202,6 +201,7 @@ pub struct SnapshotHost {
     applied: AppliedState,
     freeze: FreezeController,
     create_gen: u64,
+    video_generation: u64,
     /// 加载期主题底色（应用画布色）。
     backdrop: (u8, u8, u8),
     idle_since: Option<Instant>,
@@ -225,7 +225,6 @@ impl SnapshotHost {
         Self {
             mount: Arc::new(RwLock::new(None)),
             video_options: Arc::new(RwLock::new(VideoPlayerOptions::default())),
-            applied_video_mode: VideoPlayerMode::Inline,
             links_tx,
             links_rx,
             ipc_tx,
@@ -239,6 +238,7 @@ impl SnapshotHost {
             applied: AppliedState::default(),
             freeze: FreezeController::default(),
             create_gen: 0,
+            video_generation: 0,
             backdrop: (255, 255, 255),
             idle_since: None,
             sheltered: false,
@@ -361,23 +361,6 @@ impl SnapshotHost {
 
         self.idle_since = None;
 
-        let mount = MountedSnapshot {
-            item_id: frame.item_id.clone(),
-            files_root: frame.files_root.clone(),
-            source_url: frame.source_url.clone(),
-            video: frame.video.clone(),
-            allowed_file: frame.allowed_file.clone(),
-        };
-        let url = match frame.video.as_ref() {
-            Some(video) => video_load_url(&frame.item_id, &video.video_id),
-            None => load_url(&frame.item_id),
-        };
-        let cur_mode = self
-            .video_options
-            .read()
-            .map(|o| o.mode)
-            .unwrap_or_default();
-        let mode_changed = video_mode && self.applied_video_mode != cur_mode;
         let item_changed = video_mount_changed(
             self.mounted_item.as_deref(),
             self.mounted_video.as_ref(),
@@ -385,7 +368,7 @@ impl SnapshotHost {
             &frame.item_id,
             frame.video.as_ref(),
             frame.source_url.as_deref(),
-        ) || mode_changed;
+        );
         let reload_needed = item_changed || self.sheltered;
         match video_load_gate(
             frame.video.is_some(),
@@ -400,6 +383,7 @@ impl SnapshotHost {
                 if matches!(self.state, SnapshotState::Creating) {
                     self.create_gen += 1;
                     self.state = SnapshotState::Idle;
+                    self.sheltered = true;
                 }
                 return actions;
             }
@@ -418,7 +402,21 @@ impl SnapshotHost {
                 self.state = SnapshotState::Idle;
             }
         }
-        self.applied_video_mode = cur_mode;
+        if video_mode && reload_needed {
+            self.video_generation += 1;
+        }
+        let mount = MountedSnapshot {
+            item_id: frame.item_id.clone(),
+            files_root: frame.files_root.clone(),
+            source_url: frame.source_url.clone(),
+            video: frame.video.clone(),
+            video_generation: self.video_generation,
+            allowed_file: frame.allowed_file.clone(),
+        };
+        let url = match frame.video.as_ref() {
+            Some(video) => video_load_url(&frame.item_id, &video.video_id, self.video_generation),
+            None => load_url(&frame.item_id),
+        };
         if let Ok(mut guard) = self.mount.write() {
             let needs_write = guard.as_ref() != Some(&mount);
             if needs_write {
@@ -548,13 +546,32 @@ impl SnapshotHost {
             && self.live.is_none()
     }
 
+    pub(crate) fn has_video(&self, item_id: &str, video_id: &str) -> bool {
+        !self.sheltered && self.mounted_item.as_deref() == Some(item_id)
+            && self.mounted_video.as_ref().is_some_and(|video| video.video_id == video_id)
+    }
+
+    /// 只接收当前条目、视频和页面代次发出的消息。
+    #[doc(hidden)]
+    pub fn current_video_event(
+        &self,
+        message: &str,
+        item_id: &str,
+        video_id: &str,
+    ) -> Option<VideoIpcEvent> {
+        if !self.has_video(item_id, video_id) {
+            return None;
+        }
+        video_player::parse_mounted_video_event(message, video_id, self.video_generation)
+    }
+
     /// 设置加载期主题底色（应用画布色）：只影响空文档期的原生/页面底色，
     /// 存档页内容渲染后即还原页面自身配色，不改变快照保真度。
     pub fn set_backdrop_color(&mut self, bg: (u8, u8, u8)) {
         self.backdrop = bg;
     }
 
-    /// 注入最新视频播放页参数（呈现模式、记忆音量/静音与倍速）。
+    /// 注入最新视频播放页参数（记忆音量、静音与倍速）。
     pub(crate) fn set_video_options(&mut self, opts: VideoPlayerOptions) {
         if let Ok(mut guard) = self.video_options.write() {
             *guard = opts;

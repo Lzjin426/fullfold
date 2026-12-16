@@ -127,7 +127,7 @@ impl AppView {
         }
         // 仅独立设置大弹窗真正占用键盘时避让；列表、图库、阅读器、外部仓库与
         // 其他瞬态浮层（右键菜单 / 筛选弹层）一律由搜索浮层顶替并收起。
-        if self.window_controls.settings_tab.is_some() {
+        if self.window_controls.settings_tab.is_some() || self.video.close_guard_open {
             return;
         }
         self.dismiss_transient_overlays();
@@ -174,6 +174,20 @@ impl AppView {
         let fh = input.read(cx).focus_handle(cx);
         fh.focus(window, cx);
         cx.notify();
+    }
+
+    pub(crate) fn focus_or_open_system_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.video.close_guard_open {
+            return;
+        }
+        if let Some(panel) = &mut self.navigation.search_panel {
+            panel.closing = false;
+            panel.anim.set(1.0);
+            panel.input.read(cx).focus_handle(cx).focus(window, cx);
+            cx.notify();
+        } else {
+            self.open_search_panel(window, cx);
+        }
     }
 
     /// 开始关闭（走收场动画）；焦点还给主网格。

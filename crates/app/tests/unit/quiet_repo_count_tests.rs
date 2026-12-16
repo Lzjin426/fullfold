@@ -78,3 +78,35 @@ fn background_scan_updates_count_and_persists_to_settings() {
     assert!(apply_repo_count(&mut counts, &all[1].id, 3));
     assert_eq!(repos_to_settings(&all, &counts)[1].cached_item_count, Some(3));
 }
+
+#[::core::prelude::v1::test]
+fn apple_count_requires_a_live_foreground_and_ignores_saved_count() {
+    use crate::app::external_counts::apple_count_reply_is_current;
+    use fullfold_core::config::settings::APPLE_PHOTOS_REPO_PATH;
+
+    let apple = repo("Photos", APPLE_PHOTOS_REPO_PATH, ExternalRepoKind::ApplePhotos);
+    let mut persisted = repos_to_settings(
+        std::slice::from_ref(&apple),
+        &HashMap::from([(apple.id.clone(), 17)]),
+    );
+    assert_eq!(persisted[0].cached_item_count, None);
+    persisted[0].cached_item_count = Some(17); // 已有旧版本设置。
+    assert!(persisted_repo_counts(&persisted).is_empty());
+
+    let mut state = ApplePhotosState { count_epoch: Some(7), ..Default::default() };
+    assert!(!state.count_is_current(None));
+    assert_eq!(state.count_refresh_stamp(None, 4, Some((7, 4))), None);
+    assert!(!state.count_is_current(Some(8)));
+    assert!(!apple_count_reply_is_current((8, 4), None, 4));
+    assert!(!apple_count_reply_is_current((7, 4), Some(8), 4));
+    assert!(!apple_count_reply_is_current((8, 4), Some(8), 5));
+    assert!(apple_count_reply_is_current((8, 5), Some(8), 5));
+    assert_eq!(state.count_refresh_stamp(Some(8), 4, Some((7, 4))), Some((8, 4)));
+    assert_eq!(state.count_refresh_stamp(Some(8), 4, Some((8, 4))), None);
+    assert_eq!(state.count_refresh_stamp(Some(8), 5, Some((8, 4))), Some((8, 5)));
+    state.count_epoch = Some(8);
+    assert!(state.count_is_current(Some(8)));
+    assert_eq!(state.count_refresh_stamp(Some(8), 5, None), None);
+    state.invalidate_content_verification();
+    assert!(!state.count_is_current(Some(8)));
+}

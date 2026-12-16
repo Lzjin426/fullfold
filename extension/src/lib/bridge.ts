@@ -96,14 +96,28 @@ const PROBE_TIMEOUT_MS = 500;
 const REQUEST_TIMEOUT_MS = 45_000;
 const MAX_BODY_BYTES = 64 * 1024 * 1024;
 
-/** 运行时读取插件清单版本；非扩展环境（测试等）返回 undefined。 */
-export function manifestVersion(): string | undefined {
+/** 运行时读取插件清单；非扩展环境（测试等）返回 undefined。 */
+function readManifest(): { version?: string; version_name?: string } | undefined {
   try {
-    const version = chrome.runtime.getManifest().version;
-    return typeof version === 'string' && version.trim().length > 0 ? version.trim() : undefined;
+    return chrome.runtime.getManifest() as { version?: string; version_name?: string };
   } catch {
     return undefined;
   }
+}
+
+/** 协议与版本比较用的纯数字清单版本；非扩展环境（测试等）返回 undefined。 */
+export function manifestVersion(): string | undefined {
+  const version = readManifest()?.version;
+  return typeof version === 'string' && version.trim().length > 0 ? version.trim() : undefined;
+}
+
+/** 面向用户展示的版本：优先 version_name（开发构建带 -dev 后缀），否则纯数字 version。 */
+export function manifestDisplayVersion(): string | undefined {
+  const manifest = readManifest();
+  const versionName = manifest?.version_name;
+  if (typeof versionName === 'string' && versionName.trim().length > 0) return versionName.trim();
+  const version = manifest?.version;
+  return typeof version === 'string' && version.trim().length > 0 ? version.trim() : undefined;
 }
 
 /**

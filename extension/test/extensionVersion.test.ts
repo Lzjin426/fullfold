@@ -1,5 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { checkUrl, fetchStatus, manifestVersion, sendCapture } from '../src/lib/bridge';
+import {
+  checkUrl,
+  fetchStatus,
+  manifestDisplayVersion,
+  manifestVersion,
+  sendCapture,
+} from '../src/lib/bridge';
 import type { CapturePayload } from '../src/lib/types';
 
 function json(body: unknown, status = 200): Response {
@@ -9,10 +15,19 @@ function json(body: unknown, status = 200): Response {
   });
 }
 
-function stubManifest(version: string | undefined): void {
+function stubManifest(version: string | undefined, versionName?: string): void {
   vi.stubGlobal(
     'chrome',
-    version === undefined ? {} : { runtime: { getManifest: () => ({ version }) } },
+    version === undefined
+      ? {}
+      : {
+          runtime: {
+            getManifest: () => ({
+              version,
+              ...(versionName === undefined ? {} : { version_name: versionName }),
+            }),
+          },
+        },
   );
 }
 
@@ -119,5 +134,26 @@ describe('插件版本上报', () => {
       },
     });
     expect(manifestVersion()).toBeUndefined();
+    expect(manifestDisplayVersion()).toBeUndefined();
+  });
+
+  it('version_name 只用于用户可见版本，协议上报仍用纯数字 version', async () => {
+    stubManifest('0.2.7', '  0.2.7-dev+gabc1234.dirty  ');
+    vi.stubGlobal('navigator', {
+      userAgent:
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+      vendor: 'Google Inc.',
+    });
+    const calls: CapturedCall[] = [];
+    stubFetch(calls);
+    await fetchStatus(47800, 'token-a');
+    expect(manifestVersion()).toBe('0.2.7');
+    expect(manifestDisplayVersion()).toBe('0.2.7-dev+gabc1234.dirty');
+    expect(calls[0]?.headers['X-Fullfold-Extension']).toBe('0.2.7');
+  });
+
+  it('没有 version_name 时用户可见版本回退为数字 version', () => {
+    stubManifest('0.2.7');
+    expect(manifestDisplayVersion()).toBe('0.2.7');
   });
 });

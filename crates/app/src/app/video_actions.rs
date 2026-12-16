@@ -5,7 +5,7 @@
 //! - 删除本地视频仅保留封面；
 //! - 原位视频右键菜单与 WebView IPC 事件分发。
 
-use crate::platform::webview::{VideoIpcEvent, VideoPlayerMode, VideoPlayerOptions};
+use crate::platform::webview::{VideoIpcEvent, VideoPlayerOptions};
 use crate::state::video::VideoState;
 use crate::*;
 
@@ -32,9 +32,8 @@ pub(crate) fn record_standalone_progress(video_state: &mut VideoState, video_id:
 
 impl AppView {
     /// 读取持久化视频播放偏好，构造注入 HTML5 播放器的参数包。
-    pub(crate) fn video_player_options(&self, mode: VideoPlayerMode) -> VideoPlayerOptions {
+    pub(crate) fn video_player_options(&self) -> VideoPlayerOptions {
         VideoPlayerOptions {
-            mode,
             volume: self.settings.video_volume.min(100),
             muted: self.settings.video_muted,
             playback_rate_x100: fullfold_core::config::settings::normalize_video_playback_rate(

@@ -78,7 +78,11 @@ impl AppView {
             )
             .child(check_button);
 
-        let has_hotkey_warn = !self.interaction.capture_hotkey_ok;
+        let capture_error = self.settings.global_capture_hotkey
+            .then(|| cx.try_global::<crate::hotkey::Runtime>()
+                .and_then(|runtime| runtime.registration_error(crate::hotkey::CAPTURE)))
+            .flatten()
+            .filter(|reason| Some(*reason) != crate::hotkey::unavailable_reason());
         let has_browser_note = reports.is_empty() && connected;
         let mut status_rows: Vec<Div> = Vec::new();
         status_rows.push(setting_row(
@@ -181,7 +185,7 @@ impl AppView {
                     ),
             );
         }
-        if has_hotkey_warn {
+        if let Some(error) = capture_error {
             status_rows.push(
                 v_flex()
                     .px(px(12.))
@@ -191,10 +195,7 @@ impl AppView {
                             .text_size(px(11.5))
                             .line_height(relative(1.5))
                             .text_color(warn_text(&s))
-                            .child(crate::i18n::tf(
-                                "全局捕获快捷键暂不可用：{keys} 被其他应用占用；关闭占用它的应用后重启 Fullfold 即可恢复。",
-                                &[("keys", self.global_capture_label())],
-                            )),
+                            .child(crate::i18n::t(error)),
                     ),
             );
         }

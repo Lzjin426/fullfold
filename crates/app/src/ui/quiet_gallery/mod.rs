@@ -546,12 +546,24 @@ pub(crate) fn external_repo_icon(
     size: f32,
     color: Hsla,
     upright: f32,
+    is_dark: bool,
 ) -> AnyElement {
     match kind {
         ExternalRepoKind::Quiet => quiet_row_icon_el(size, color, upright).into_any_element(),
         ExternalRepoKind::Obsidian => obsidian_icon(size, color).into_any_element(),
         ExternalRepoKind::Folder => icon_el(IconName::Folder, size, color).into_any_element(),
-        ExternalRepoKind::ApplePhotos => icon_el(IconName::Images, size, color).into_any_element(),
+        ExternalRepoKind::ApplePhotos => {
+            if let Some(image) = crate::platform::apple_photos::brand_image(is_dark) {
+                img(image)
+                    .w(px(size))
+                    .h(px(size))
+                    .object_fit(ObjectFit::Contain)
+                    .into_any_element()
+            } else {
+                let monochrome = if is_dark { white() } else { black() };
+                icon_el(IconName::Images, size, monochrome).into_any_element()
+            }
+        }
     }
 }
 

@@ -1,6 +1,7 @@
 //! Quiet gallery cards.
 
 use super::*;
+use crate::ui::compare_window::DragOutPayload;
 use crate::{
     ContextMenu, ContextMenuKind, DragQuietImages, DragThumbGhost, QuietDragItem,
 };
@@ -42,6 +43,7 @@ impl AppView {
                     name: img.name.clone(),
                     width: img.width,
                     height: img.height,
+                    is_video: img.is_video,
                 })
                 .collect();
             DragQuietImages { items }
@@ -52,6 +54,7 @@ impl AppView {
                     name: image.name.clone(),
                     width: image.width,
                     height: image.height,
+                    is_video: image.is_video,
                 }],
             }
         }
@@ -96,6 +99,8 @@ impl AppView {
         let apple_local_id = image.source_id.clone();
         let duration_label = quiet_video_duration_label(image.duration_ms);
         let drag_payload = self.quiet_drag_payload(&root, image, &abs);
+        let drag_owner = cx.weak_entity();
+        let drag_thumb_source = thumb_key.clone();
         let ghost_thumb = thumb.clone();
         let ghost_cache = self.library.image_cache.clone();
         let ghost_bg = skeleton::skeleton_base(&p);
@@ -292,9 +297,9 @@ impl AppView {
                     .border_color(p.accent)
             })
             .child(inner)
-            .on_drag(drag_payload, move |d, _offset, _, cx| {
+            .on_drag(drag_payload, move |d, offset, window, cx| {
                 let (w, h, pad_x, pad_y) = crate::drag_ghost_geometry(card_w, card_h);
-                cx.new(|_| DragThumbGhost {
+                DragThumbGhost {
                     w,
                     h,
                     pad_x,
@@ -306,7 +311,17 @@ impl AppView {
                     badge: ghost_badge,
                     count: d.items.len(),
                     image_cache: ghost_cache.clone(),
-                })
+                    native_preview: false,
+                }
+                .start(
+                    (d.items.len() == 1 && !d.items[0].is_video)
+                        .then(|| DragOutPayload::Quiet(d.items.clone())),
+                    Some(&drag_thumb_source),
+                    offset,
+                    &drag_owner,
+                    window,
+                    cx,
+                )
             })
             .on_hover(cx.listener({
                 let key = key.clone();
@@ -411,6 +426,8 @@ impl AppView {
         let abs_for_menu = abs.clone();
         let name_for_menu = name.clone();
         let drag_payload = self.quiet_drag_payload(&root, &image, &abs);
+        let drag_owner = cx.weak_entity();
+        let drag_thumb_source = thumb_key.clone();
         let ghost_thumb = thumb.clone();
         let ghost_cache = self.library.image_cache.clone();
         let ghost_bg = skeleton::skeleton_base(&p);
@@ -534,9 +551,9 @@ impl AppView {
                     .text_color(p.text_tertiary)
                     .child(size_text),
             )
-            .on_drag(drag_payload, move |d, _offset, _, cx| {
+            .on_drag(drag_payload, move |d, offset, window, cx| {
                 let (w, h, pad_x, pad_y) = crate::drag_ghost_geometry(34., 34.);
-                cx.new(|_| DragThumbGhost {
+                DragThumbGhost {
                     w,
                     h,
                     pad_x,
@@ -548,7 +565,17 @@ impl AppView {
                     badge: ghost_badge,
                     count: d.items.len(),
                     image_cache: ghost_cache.clone(),
-                })
+                    native_preview: false,
+                }
+                .start(
+                    (d.items.len() == 1 && !d.items[0].is_video)
+                        .then(|| DragOutPayload::Quiet(d.items.clone())),
+                    Some(&drag_thumb_source),
+                    offset,
+                    &drag_owner,
+                    window,
+                    cx,
+                )
             })
             .on_hover(cx.listener({
                 let key = key.clone();

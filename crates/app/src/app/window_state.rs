@@ -3,6 +3,29 @@
 use crate::*;
 
 impl AppView {
+    pub(crate) fn prepare_window_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.video.close_guard_aborting {
+            return false;
+        }
+        if self.video.has_active_downloads() && !self.video.allow_close_with_downloads {
+            self.open_video_close_guard(cx);
+            self.grid_focus.focus(window, cx);
+            return false;
+        }
+        self.window_controls.bounds_pending = None;
+        if let Some(saved) = saved_window_bounds(window) {
+            self.persist_window_bounds(saved);
+        }
+        self.close_all_compare_windows(cx);
+        true
+    }
+
+    pub(crate) fn request_window_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.prepare_window_close(window, cx) {
+            window.remove_window();
+        }
+    }
+
     /// 收起侧栏底部更新卡片（本次会话内不再出现，版本已提前记入已读）。
     pub fn dismiss_whats_new(&mut self, cx: &mut Context<Self>) {
         self.updates.whats_new_open = false;

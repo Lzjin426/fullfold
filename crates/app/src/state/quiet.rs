@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use fullfold_core::apple_photos::{ApplePhotosView, PhotoPermission};
+use fullfold_core::config::settings::ExternalRepoKind;
 use fullfold_core::quiet_gallery::{QuietGallery, QuietImage};
 
 use crate::ui::quiet_gallery_view::{
@@ -29,6 +30,7 @@ pub(crate) fn persisted_repo_counts(
 ) -> HashMap<String, usize> {
     repos
         .iter()
+        .filter(|repo| repo.kind != ExternalRepoKind::ApplePhotos)
         .filter_map(|repo| {
             repo.cached_item_count
                 .map(|count| (quiet_repo_id(&repo.path), count))
@@ -48,7 +50,11 @@ pub(crate) fn repos_to_settings(
             path: repo.path.clone(),
             color: repo.color.clone(),
             kind: repo.kind,
-            cached_item_count: counts.get(&repo.id).copied(),
+            cached_item_count: if repo.kind == ExternalRepoKind::ApplePhotos {
+                None
+            } else {
+                counts.get(&repo.id).copied()
+            },
         })
         .collect()
 }
@@ -63,6 +69,11 @@ pub(crate) fn apply_repo_count(
     previous != Some(count)
 }
 
+/// 内存快照数量上限：切回仓库复用，但不无限保留访问过的全部仓库。
+pub(crate) const MAX_REPO_SNAPSHOTS: usize = 4;
+/// 单份快照的图片条数上限；超大数据不常驻复制，避免把整库清单长期留在内存。
+pub(crate) const MAX_SNAPSHOT_IMAGES: usize = 50_000;
+
 /// 外部仓库常驻内存快照：切回该仓库时 0ms 恢复原画面与上次滚动位置。
 ///
 /// 内部全部是 `Rc`，克隆/恢复只移动指针；扫描结果落地后仍以最新画面为准。
@@ -76,6 +87,46 @@ pub(crate) struct QuietRepoSnapshot {
     pub(crate) scroll_y: f32,
     pub(crate) scan_ms: u64,
     pub(crate) cache_used: bool,
+}
+
+/// Apple 内容尚未通过当前前台代际核验的哨兵：与任何真实前台代际都不相等。
+pub(crate) const APPLE_UNVERIFIED_EPOCH: u64 = u64::MAX;
+
+/// 回到前台 / 进入 Apple 仓库时轻量权限核验后的动作。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AppleCheckAction {
+    /// 权限变化 / 不可读 / 范围未知：清空旧内容并按新权限处理。
+    Settle,
+    /// 已证明授权与可见集合未变且扫描仍在跑：接管旧扫描，不重启。
+    AdoptRunningScan,
+    /// 权限与可见集合核验通过但尚无画面：恢复快照并启动后台扫描。
+    ResumeScan,
+    /// 画面已就绪：丢弃跨代的 Limited 扫描，只展示已验证的当前画面。
+    CancelScanAndReveal,
+    /// 画面已就绪且无 pending 扫描：直接展示已验证画面。
+    RevealOnly,
+}
+
+/// 纯决策：只有已证明权限与内容未变时才允许接管/展示；否则一律清空重扫。
+///
+/// 首扫尚未有已就绪画面（`has_gallery == false`）时没有可证明“内容未变”的基线，
+/// 即使权限枚举未变也不得接管前一代扫描，必须重新扫描。
+pub(crate) fn apple_check_action(
+    unchanged: bool,
+    permission: PhotoPermission,
+    scan_running: bool,
+    has_gallery: bool,
+) -> AppleCheckAction {
+    if !unchanged || !permission.can_read() {
+        return AppleCheckAction::Settle;
+    }
+    match (scan_running, has_gallery) {
+        (true, false) => AppleCheckAction::Settle,
+        (true, true) if permission.is_limited() => AppleCheckAction::CancelScanAndReveal,
+        (true, true) => AppleCheckAction::AdoptRunningScan,
+        (false, false) => AppleCheckAction::ResumeScan,
+        (false, true) => AppleCheckAction::RevealOnly,
+    }
 }
 
 /// 进入仓库时首帧画面的来源（测试与 devtools 诊断用）。
@@ -125,6 +176,16 @@ pub(crate) struct ApplePhotosState {
     pub(crate) permission_checked: bool,
     /// 正在等待系统授权弹窗返回。
     pub(crate) auth_pending: bool,
+    /// 从 App 打开的照片设置返回时重扫，即使授权级别未变。
+    pub(crate) recheck_on_activation: bool,
+    /// 已验证可继续显示照片内容的 App 前台代际。
+    pub(crate) checked_epoch: u64,
+    /// 当前照片扫描开始时的前台代际。
+    pub(crate) scan_epoch: u64,
+    /// (App 前台代际, 扫描代际) 用于合并同一次返回的权限核验。
+    pub(crate) checking: Option<(u64, u64)>,
+    /// 侧栏汇总数对应的前台代际。
+    pub(crate) count_epoch: Option<u64>,
     /// 当前固定视图：全部照片 / 个人收藏。
     pub(crate) view: ApplePhotosView,
     /// 当前加载中的外部仓库是否就是 Apple 照片（决定是否按视图过滤）。
@@ -144,12 +205,35 @@ pub(crate) struct ApplePhotosState {
     pub(crate) video_active_local_id: Option<String>,
 }
 
+/// 当前状态是否仍处于“内容未核验”遮挡态：权限未查、或内容未通过当前前台代际。
+impl ApplePhotosState {
+    pub(crate) fn content_unverified(&self, apple_active: bool, epoch: u64) -> bool {
+        apple_active && (!self.permission_checked || self.checked_epoch != epoch)
+    }
+
+    /// 进入 / 切回 Apple 仓库时，只有当前代际已核验且仍可读才允许复用快照。
+    pub(crate) fn entry_verified(&self, epoch: u64) -> bool {
+        self.permission_checked && self.permission.can_read() && self.checked_epoch == epoch
+    }
+
+    /// 权限或范围可能变化时立即收回内容可见性，直到新一轮核验 / 扫描完成。
+    pub(crate) fn invalidate_content_verification(&mut self) {
+        self.checked_epoch = APPLE_UNVERIFIED_EPOCH;
+        self.count_epoch = None;
+    }
+}
+
 impl Default for ApplePhotosState {
     fn default() -> Self {
         Self {
             permission: PhotoPermission::NotDetermined,
             permission_checked: false,
             auth_pending: false,
+            recheck_on_activation: false,
+            checked_epoch: 0,
+            scan_epoch: 0,
+            checking: None,
+            count_epoch: None,
             view: ApplePhotosView::All,
             active: false,
             previews: HashMap::new(),
@@ -270,7 +354,7 @@ pub(crate) struct QuietState {
     /// 启动时先从设置里的 `cached_item_count` 预填，随后后台静默快刷更新。
     pub(crate) repo_counts: HashMap<String, usize>,
     /// 启动后静默快刷计数正在进行的仓库 id（避免重复派发与重复落盘）。
-    pub(crate) count_scans_inflight: HashSet<String>,
+    pub(crate) count_scans_inflight: HashMap<String, Option<(u64, u64)>>,
     /// 当前扫描结果对应的仓库 id；切仓库后旧结果据此丢弃。
     pub(crate) loaded_repo: Option<String>,
     /// 扫描代际号：切仓库 / 重扫 / 取消都会递增，迟到结果按代际静默丢弃。
@@ -365,6 +449,10 @@ impl QuietState {
         generation == self.scan_generation && self.loaded_repo.as_deref() == Some(repo_id)
     }
 
+    pub(crate) fn apple_scan_is_current(&self, repo_id: &str, generation: u64, epoch: u64) -> bool {
+        self.apple.scan_epoch == epoch && self.scan_result_is_current(repo_id, generation)
+    }
+
     /// 当前仓库的平铺序列：Apple 照片源按视图（全部/收藏）过滤，其它源保持原样。
     pub(crate) fn flat_for(&self, gallery: &QuietGallery) -> Vec<QuietImage> {
         if self.apple.active {
@@ -422,26 +510,62 @@ impl QuietState {
     }
 
     /// 把当前已扫描完成的画面存进按仓库索引的内存缓存（滚动位置一起记住）。
+    ///
+    /// Apple 照片仅在授权已核验且可读时保留会话内快照；权限变化 / 撤权由
+    /// `forget_apple_snapshots` 与 `settle_apple_permission` 清理，绝不跨权限复用。
     pub(crate) fn remember_active_snapshot(&mut self) {
         let Some(repo_id) = self.loaded_repo.clone() else {
             return;
         };
-        let QuietGalleryPhase::Ready(gallery) = &self.phase else {
+        let is_apple = self.repos.iter().any(|repo| {
+            repo.id == repo_id
+                && repo.kind == fullfold_core::config::settings::ExternalRepoKind::ApplePhotos
+        });
+        if is_apple && (!self.apple.permission_checked || !self.apple.permission.can_read()) {
             return;
+        }
+        let gallery = match &self.phase {
+            QuietGalleryPhase::Ready(gallery) => Rc::clone(gallery),
+            _ => return,
         };
+        if gallery.total_images > MAX_SNAPSHOT_IMAGES {
+            self.memory.remove(&repo_id);
+            return;
+        }
         let Some(root) = self.root.clone() else {
             return;
         };
+        if !self.memory.contains_key(&repo_id) && self.memory.len() >= MAX_REPO_SNAPSHOTS {
+            let oldest = self.memory.keys().find(|key| *key != &repo_id).cloned();
+            if let Some(oldest) = oldest {
+                self.memory.remove(&oldest);
+            }
+        }
         let snapshot = QuietRepoSnapshot {
             root,
-            gallery: gallery.clone(),
-            flat: self.flat.clone(),
-            owners: self.owners.clone(),
+            gallery,
+            flat: Rc::clone(&self.flat),
+            owners: Rc::clone(&self.owners),
             scroll_y: self.scroll_top(),
             scan_ms: self.scan_ms,
             cache_used: self.cache_used,
         };
         self.memory.insert(repo_id, snapshot);
+    }
+
+    /// 清理所有 Apple 照片内存快照：撤权 / 权限范围收窄 / 从系统设置返回时调用。
+    pub(crate) fn forget_apple_snapshots(&mut self) {
+        let apple_ids: Vec<String> = self
+            .repos
+            .iter()
+            .filter(|repo| {
+                repo.kind == fullfold_core::config::settings::ExternalRepoKind::ApplePhotos
+            })
+            .map(|repo| repo.id.clone())
+            .collect();
+        for id in apple_ids {
+            self.memory.remove(&id);
+        }
     }
 
     pub(crate) fn has_snapshot(&self, repo_id: &str) -> bool {
@@ -460,8 +584,8 @@ impl QuietState {
         };
         self.loaded_repo = Some(repo_id.to_string());
         self.root = Some(snapshot.root);
-        let flat = self.flat_for(&snapshot.gallery);
-        self.flat = Rc::new(flat);
+        // 复用快照里的清单指针，不再深拷贝全量 QuietImage；滚动位置随布局恢复。
+        self.flat = snapshot.flat;
         self.owners = snapshot.owners;
         self.phase = QuietGalleryPhase::Ready(snapshot.gallery);
         self.scan_ms = snapshot.scan_ms;
@@ -518,6 +642,30 @@ impl QuietState {
             self.show_cached_gallery(repo_id, root, gallery);
             return QuietEntry::Disk;
         }
+        self.start_loading_repo(repo_id);
+        QuietEntry::Skeleton
+    }
+
+    /// 权限变化 / 范围变化 / 范围未知时清空 Apple 可展示内容与复用来源：
+    /// 列表、快照、计数、预览、缩略图全部收回，并推进扫描代际让旧回包失效。
+    /// 新扫描结果落地前 `content_unverified` 保持为真。
+    pub(crate) fn prepare_apple_rescan(&mut self, repo_id: &str) {
+        self.forget_apple_snapshots();
+        self.repo_counts.remove(repo_id);
+        self.apple.count_epoch = None;
+        // 先推进预览 / 视频代际并撤销在途任务，再清空结果，旧回包无法回填。
+        self.apple.cancel_preview_requests();
+        self.apple.cancel_video_request();
+        self.apple.previews.clear();
+        self.apple.videos.clear();
+        self.apple.checking = None;
+        self.apple.invalidate_content_verification();
+        self.thumbs.clear();
+        self.scan_generation = self.scan_generation.wrapping_add(1);
+        self.start_loading_repo(repo_id);
+    }
+
+    pub(crate) fn start_loading_repo(&mut self, repo_id: &str) {
         self.loaded_repo = Some(repo_id.to_string());
         self.phase = QuietGalleryPhase::Loading;
         self.root = None;
@@ -527,7 +675,6 @@ impl QuietState {
         self.anchor_rel = None;
         self.pending_scroll_y = None;
         self.bump_layout();
-        QuietEntry::Skeleton
     }
 
     /// 扫描结果落地。返回 `true` 表示画面确实发生了变化。

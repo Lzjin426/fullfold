@@ -3,6 +3,13 @@
 use crate::*;
 
 pub fn run_desktop() {
+    // 一次性 Dev 测试构建的手动“只看有无”开关：仅在精确传入专用参数时、
+    // 且在任何日志/配置/GPUI/NSApplication 初始化之前无界面运行；正常启动绝不自动调用。
+    #[cfg(all(fullfold_dev_edition, target_os = "macos"))]
+    if crate::platform::apple_photos::headless_probe_requested(std::env::args().skip(1)) {
+        println!("{}", crate::platform::apple_photos::headless_count_probe());
+        std::process::exit(0);
+    }
     // Windows 自动更新助手：以无窗口模式等待旧进程退出、静默运行安装包并处理结果。
     // 必须在日志/GPUI 初始化之前分流，避免助手进程创建窗口或写入界面日志。
     #[cfg(target_os = "windows")]
@@ -35,6 +42,7 @@ pub fn run_desktop() {
         math::load_fonts(cx);
         apply_theme(ThemePref::Light, cx);
 
+        super::shortcut_actions::install_system_hotkeys(cx, &settings::load());
         let opened = open_main_window(cx);
         let message = crate::i18n::t("无法打开窗口");
         cx.spawn(async move |_| {
@@ -46,11 +54,40 @@ pub fn run_desktop() {
     });
 }
 
+struct OpeningMainWindow;
+
+impl gpui_kit::Global for OpeningMainWindow {}
+
+#[derive(Clone)]
+pub(super) struct MainWindow {
+    pub(super) handle: AnyWindowHandle,
+    pub(super) view: gpui_kit::WeakEntity<AppView>,
+}
+
+impl gpui_kit::Global for MainWindow {}
+
+pub(super) fn main_window(cx: &App) -> Option<MainWindow> {
+    cx.try_global::<MainWindow>()
+        .filter(|main| cx.windows().contains(&main.handle))
+        .cloned()
+}
+
 /// 打开主窗口（首次启动与 macOS 关窗后点 Dock 重开共用）。
 ///
 /// 仅包含窗口配置与 `AppView` 创建，绝不重复执行进程级初始化（日志、字体、
 /// `gpui_kit::init`、AUMID）；每次调用都重新读取最新持久化设置与窗口位置。
 pub(crate) fn open_main_window(cx: &mut App) -> gpui_kit::Task<std::result::Result<(), String>> {
+    open_main_window_with_focus(cx, true)
+}
+
+pub(super) fn open_main_window_with_focus(
+    cx: &mut App,
+    focus: bool,
+) -> gpui_kit::Task<std::result::Result<(), String>> {
+    if main_window(cx).is_some() || cx.has_global::<OpeningMainWindow>() {
+        return gpui_kit::Task::ready(Ok(()));
+    }
+    cx.set_global(OpeningMainWindow);
     let edition = edition::current();
     // 窗口创建前应用持久化的「透明玻璃效果」，决定初始 WindowBackgroundAppearance。
     let boot_settings = settings::load();
@@ -151,6 +188,7 @@ pub(crate) fn open_main_window(cx: &mut App) -> gpui_kit::Task<std::result::Resu
         })
     };
     let window_options = WindowOptions {
+        focus,
         window_bounds: Some(window_bounds),
         display_id: screen_ix.and_then(|ix| screens.get(ix).map(|(id, _)| *id)),
         window_min_size: Some(size(px(MIN_WIN_W), px(MIN_WIN_H))),
@@ -162,12 +200,18 @@ pub(crate) fn open_main_window(cx: &mut App) -> gpui_kit::Task<std::result::Resu
 
     let opened = gpui_kit::open_window(window_options, cx, |window, cx| {
         boot_perf::mark("window");
-        cx.new(|cx| AppView::new(window, cx))
+        if cx.has_global::<hotkey::Runtime>() {
+            cx.global_mut::<hotkey::Runtime>().set_capture_window_open(true);
+        }
+        let view = cx.new(|cx| AppView::new(window, cx));
+        cx.set_global(MainWindow { handle: window.window_handle(), view: view.downgrade() });
+        view
     });
-    cx.spawn(async move |_| {
-        opened
-            .await
-            .map(|_| ())
-            .map_err(|err| err.to_string())
+    cx.spawn(async move |cx| {
+        let result = opened.await.map_err(|err| err.to_string());
+        cx.update(|cx| {
+            cx.remove_global::<OpeningMainWindow>();
+        });
+        result.map(|_| ())
     })
 }

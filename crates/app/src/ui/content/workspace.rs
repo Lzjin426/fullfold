@@ -267,7 +267,8 @@ impl AppView {
         // Quiet 图库是图像空间里的只读特殊视图，不来自图库条目列表。
         if self.quiet_gallery_active() {
             // Quiet 图片双击进入的详情与主图库共用同一个内嵌详情工作区。
-            if self.preview_source() == PreviewSource::Quiet
+            if !self.apple_content_unverified()
+                && self.preview_source() == PreviewSource::Quiet
                 && self
                     .modal
                     .overlay
@@ -343,10 +344,18 @@ impl AppView {
             return area;
         }
 
+        // 键盘焦点提示只走绝对定位覆盖层（零布局占位），且仅在键盘模态显示：
+        // 不能把 border_1 写进 focus 样式，否则鼠标点空白自动聚焦时 1px 边框会挤动卡片宽度、
+        // 换行与虚拟列表滚动位置，整列左右还会出现蓝线。
+        let show_collection_focus = collection_focus_ring_visible(
+            self.collection_focus.is_focused(window),
+            window.last_input_was_keyboard(),
+        );
         // 统一在容器层承接空白区按下：框选锚点 + 取消选中 + 失焦搜索条（保留结果）+ 关闭右键菜单。
         // 拖拽超过阈值后由 `on_grid_drag_move` 接管，实时框选经过的卡片。
         let grid_area = div()
             .id("gallery-grid-area")
+            .track_focus(&self.collection_focus)
             .relative()
             .flex_1()
             .min_h(px(0.))
@@ -415,6 +424,15 @@ impl AppView {
                         .bg(alpha_mul(p.accent, 0.10))
                         .border_1()
                         .border_color(alpha_mul(p.accent, 0.85)),
+                );
+            }
+            if show_collection_focus {
+                area = area.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .border_1()
+                        .border_color(p.accent),
                 );
             }
             area
@@ -554,5 +572,22 @@ impl AppView {
         }
 
         area.image_cache(self.library.image_cache.clone())
+    }
+}
+
+/// 剪藏/图库列表的键盘焦点框只在键盘模态绘制；鼠标点击空白自动聚焦时不显示。
+fn collection_focus_ring_visible(focused: bool, keyboard: bool) -> bool {
+    focused && keyboard
+}
+
+#[cfg(test)]
+mod tests {
+    use super::collection_focus_ring_visible;
+
+    #[test]
+    fn collection_focus_ring_requires_keyboard_modality() {
+        assert!(collection_focus_ring_visible(true, true));
+        assert!(!collection_focus_ring_visible(true, false));
+        assert!(!collection_focus_ring_visible(false, true));
     }
 }

@@ -1,3 +1,5 @@
+import { DROP_TARGET_HOT_SCALE } from '../lib/dragState';
+
 /** content script 遮罩/浮层样式（全部隔离在 Shadow DOM 内，不污染宿主页面）。 */
 export const CONTENT_CSS = `
 :host { all: initial; }
@@ -48,65 +50,141 @@ export const CONTENT_CSS = `
   }
 }
 
-/* ---------------- 右上角拖拽接收区（拖拽存原图） ---------------- */
+/* ---------------- 拖拽存原图：第 3 版定点接收区 + 45px 缩略图 ---------------- */
 .ff-dock {
   position: fixed;
-  top: 12px;
-  right: 16px;
-  max-width: min(340px, calc(100vw - 32px));
-  padding: 9px 14px 9px 10px;
-  border-radius: 999px;
-  border: 1px solid var(--ff-line);
-  background: color-mix(in srgb, var(--ff-bg) 84%, transparent);
-  -webkit-backdrop-filter: blur(22px) saturate(1.35);
-  backdrop-filter: blur(22px) saturate(1.35);
-  box-shadow: var(--ff-shadow);
-  pointer-events: auto;
-  display: inline-flex;
+  left: 0;
+  top: 0;
+  width: 152px;
+  max-width: calc(100vw - 28px);
+  height: 54px;
+  padding: 0 13px 0 12px;
+  box-sizing: border-box;
+  display: flex;
   align-items: center;
-  gap: 9px;
-  opacity: 0;
-  transform: translateY(-4px);
-  transition: opacity 0.16s ease, transform 0.16s ease, border-color 0.14s ease,
-    background 0.14s ease, box-shadow 0.14s ease;
+  gap: 10px;
+  isolation: isolate;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif;
+  font-weight: 550;
+  font-size: 14px;
+  line-height: 1;
+  white-space: nowrap;
+  color: #181c24;
+  letter-spacing: -0.2px;
+  border-radius: 15px;
+  background: #fffffff5;
+  -webkit-backdrop-filter: blur(15px);
+  backdrop-filter: blur(15px);
+  box-shadow: 0 6px 26px rgba(12, 23, 37, 0.165), 0 1px 5px rgba(0, 0, 0, 0.067),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.855), 0 0 0 0.5px rgba(16, 24, 39, 0.11);
+  pointer-events: none;
   user-select: none;
-  cursor: default;
+  opacity: 0;
+  transform: scale(0.91);
+  transition: opacity 0.12s ease, transform 0.16s cubic-bezier(0.18, 0.87, 0.38, 1.24),
+    background-color 0.13s ease, color 0.13s ease;
 }
-.ff-dock.shown { opacity: 1; transform: translateY(0); }
-.ff-dock .ff-brand-icon { width: 22px; height: 22px; border-radius: 6px; flex: 0 0 auto; }
-.ff-dock-title {
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--ff-t1);
-  line-height: 1.35;
-  word-break: break-word;
+.ff-dock.on { opacity: 1; transform: scale(1); }
+/* 方案 B：起拖浅蓝描边（内描边 1.5px 蓝、外沿 1px 半透明白 + 柔和蓝灰阴影）；
+   保存中/已存/排队/失败仍保持原白底状态卡片。 */
+.ff-dock:not(.hot):not(.saving):not(.done):not(.queued):not(.error) {
+  color: #084cbf;
+  background: #edf5ff;
+  box-shadow: 0 6px 24px rgba(54, 84, 128, 0.18), 0 1px 4px rgba(24, 41, 68, 0.08),
+    inset 0 0 0 1.5px #4086ff, 0 0 0 1px rgba(255, 255, 255, 0.8);
 }
-.ff-dock-check {
-  display: none;
-  flex: 0 0 auto;
-  width: 16px;
-  height: 16px;
-  align-items: center;
-  justify-content: center;
-  color: var(--ff-ok);
-}
-.ff-dock-check svg { width: 16px; height: 16px; display: block; }
 .ff-dock.hot {
-  border-color: color-mix(in srgb, var(--ff-ok) 55%, transparent);
-  background: color-mix(in srgb, var(--ff-bg) 90%, var(--ff-ok) 10%);
-  box-shadow: 0 12px 30px rgba(22, 163, 74, 0.16), 0 2px 6px rgba(15, 23, 42, 0.06),
-    0 0 0 1px color-mix(in srgb, var(--ff-ok) 22%, transparent);
+  background: #105eff;
+  color: #ffffff;
+  box-shadow: 0 6px 26px rgba(5, 50, 124, 0.22), inset 0 0 0 1px rgba(255, 255, 255, 0.27),
+    0 0 0 3px rgba(255, 255, 255, 0.72);
+  transform: scale(${DROP_TARGET_HOT_SCALE});
 }
-.ff-dock.saving { cursor: progress; }
-.ff-dock.saving .ff-dock-title { color: var(--ff-t2); font-weight: 500; }
-.ff-dock.done {
-  border-color: color-mix(in srgb, var(--ff-ok) 48%, transparent);
+.ff-dock img {
+  width: 28px;
+  height: 28px;
+  object-fit: cover;
+  border-radius: 8px;
+  flex: 0 0 auto;
+  display: block;
+  background: #ffffff;
 }
-.ff-dock.done .ff-dock-check { display: inline-flex; }
+.ff-dock.hot img { outline: 1.5px solid #ffffff; transform: rotate(-5deg); }
+.ff-dock-title {
+  flex: 1;
+  min-width: 0;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ff-dock.saving,
+.ff-dock.done,
+.ff-dock.queued,
 .ff-dock.error {
-  border-color: color-mix(in srgb, var(--ff-danger) 42%, transparent);
+  width: auto;
+  min-width: 152px;
+  padding: 0 14px;
 }
-.ff-dock.error .ff-dock-title { color: var(--ff-danger); font-weight: 500; }
+.ff-dock.saving .ff-dock-title { color: #5d6472; font-weight: 500; }
+.ff-dock.done { box-shadow: 0 6px 26px rgba(12, 23, 37, 0.165), 0 1px 5px rgba(0, 0, 0, 0.067), inset 0 0 0 1px rgba(255, 255, 255, 0.855), 0 0 0 0.5px rgba(22, 163, 74, 0.35); }
+.ff-dock.done .ff-dock-title { color: #15803d; }
+.ff-dock.queued {
+  max-width: min(340px, calc(100vw - 28px));
+  height: auto;
+  min-height: 54px;
+  padding-top: 8px;
+  padding-bottom: 8px;
+  box-shadow: 0 6px 26px rgba(12, 23, 37, 0.165), 0 1px 5px rgba(0, 0, 0, 0.067), inset 0 0 0 1px rgba(255, 255, 255, 0.855), 0 0 0 1px rgba(180, 83, 9, 0.3);
+}
+.ff-dock.queued .ff-dock-title {
+  color: #b45309;
+  font-weight: 500;
+  font-size: 12.5px;
+  line-height: 1.35;
+  white-space: normal;
+  text-align: left;
+}
+.ff-dock.error {
+  max-width: min(340px, calc(100vw - 28px));
+  height: auto;
+  min-height: 54px;
+  padding-top: 8px;
+  padding-bottom: 8px;
+  box-shadow: 0 6px 26px rgba(12, 23, 37, 0.165), 0 1px 5px rgba(0, 0, 0, 0.067), inset 0 0 0 1px rgba(255, 255, 255, 0.855), 0 0 0 1px rgba(220, 38, 38, 0.35);
+}
+.ff-dock.error .ff-dock-title {
+  color: #dc2626;
+  font-weight: 500;
+  font-size: 12.5px;
+  line-height: 1.35;
+  white-space: normal;
+  text-align: left;
+}
+.ff-brand-icon-missing {
+  background: #e5e7eb !important;
+  opacity: 0.6;
+}
+.ff-drag-ghost {
+  position: fixed;
+  left: -260px;
+  top: -260px;
+  width: 45px;
+  height: 45px;
+  box-sizing: border-box;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 2px solid #ffffff;
+  background: #ffffff;
+  box-shadow: 0 2px 5px rgba(0, 0, 0, 0.13), 0 7px 20px rgba(24, 32, 42, 0.2);
+  pointer-events: none;
+}
+.ff-drag-ghost img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
 
 /* ---------------- 轻提示 ---------------- */
 .ff-toast {

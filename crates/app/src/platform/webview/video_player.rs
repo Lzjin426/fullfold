@@ -1,10 +1,7 @@
-//! 定制化安静克制 HTML5 本地视频播放页模板与 IPC 解析器。
+//! 原生 HTML5 本地视频播放页模板与 IPC 解析器。
 //!
-//! 覆盖场景 4 / 5 / 6：
-//! - 精细进度条（悬停时间预览气泡 + 拖动顺滑）；
-//! - 倍速切换（0.75x / 1.0x / 1.25x / 1.5x / 2.0x）与音量/静音跨会话记忆；
-//! - 快捷键（Space / ← → / ↑ ↓ / M / F / Esc）与双击进入/退出放大灯箱；
-//! - 右键回传宿主打开统一 GPUI 菜单（「删除本地视频仅留封面」等）。
+//! 播放控制条完全使用系统原生 `<video controls>`（进度拖拽/悬停表现随系统）；
+//! 页面只保留续播与进度回报、音量/静音/倍速跨会话记忆、右键菜单回传与宿主快捷键命令桥。
 
 use super::protocol::{VideoPage, url_path_encode};
 
@@ -14,40 +11,20 @@ pub fn pause_video_js() -> &'static str {
     "try{if(window.__ffVideoCmd){window.__ffVideoCmd('pause');}}catch(e){}var video=document.querySelector('video');if(video){video.pause();}"
 }
 
-/// 视频播放页呈现模式。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[doc(hidden)]
-pub enum VideoPlayerMode {
-    #[default]
-    Inline,
-    Lightbox,
-}
-
-impl VideoPlayerMode {
-    pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            VideoPlayerMode::Inline => "inline",
-            VideoPlayerMode::Lightbox => "lightbox",
-        }
-    }
-}
-
-/// 播放页初始化参数（由宿主从持久化 `AppSettings` 与呈现模式注入）。
+/// 播放页初始化参数（由宿主从持久化 `AppSettings` 注入）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[doc(hidden)]
 pub struct VideoPlayerOptions {
-    pub mode: VideoPlayerMode,
     /// 0..=100
     pub volume: u8,
     pub muted: bool,
-    /// 75 / 100 / 125 / 150 / 200
+    /// 50 / 75 / 100 / 125 / 150 / 200（0.5x..2.0x，75 兼容旧设置）
     pub playback_rate_x100: u16,
 }
 
 impl Default for VideoPlayerOptions {
     fn default() -> Self {
         Self {
-            mode: VideoPlayerMode::Inline,
             volume: 75,
             muted: false,
             playback_rate_x100: 100,
@@ -103,6 +80,24 @@ fn valid_vid(v: &serde_json::Value) -> Option<String> {
 #[doc(hidden)]
 pub fn parse_video_ipc_message(message: &str) -> Option<VideoIpcEvent> {
     let value: serde_json::Value = serde_json::from_str(message).ok()?;
+    parse_video_event(&value)
+}
+
+pub(super) fn parse_mounted_video_event(
+    message: &str,
+    video_id: &str,
+    generation: u64,
+) -> Option<VideoIpcEvent> {
+    let value: serde_json::Value = serde_json::from_str(message).ok()?;
+    if value.get("video_id")?.as_str()? != video_id
+        || value.get("generation")?.as_u64()? != generation
+    {
+        return None;
+    }
+    parse_video_event(&value)
+}
+
+fn parse_video_event(value: &serde_json::Value) -> Option<VideoIpcEvent> {
     let kind = value.get("type")?.as_str()?;
     match kind {
         "video-progress" => Some(VideoIpcEvent::Progress {
@@ -179,8 +174,16 @@ fn safe_json_string(value: &str) -> String {
         .replace('\u{2029}', "\\u2029")
 }
 
-/// 生成安静克制的自定义 HTML5 本地视频播放页（支持内联 / 灯箱两态）。
-pub(crate) fn render_player_html(video: &VideoPage, opts: &VideoPlayerOptions) -> String {
+/// 生成使用原生 `<video controls>` 的本地视频播放页（文章原位 / 放大查看 / 图库与外部视频共用）。
+///
+/// 播放控制条完全交给系统原生控件（不设置 `controls=false`、不绘制自绘播放栏或遮挡层），
+/// 页面只负责初始化持久化的音量/静音/倍速、续播与进度回报、右键菜单及宿主快捷键命令桥。
+pub(crate) fn render_player_html(
+    video: &VideoPage,
+    opts: &VideoPlayerOptions,
+    generation: u64,
+    article: bool,
+) -> String {
     let title = escape_html(&video.title);
     let src = url_path_encode(&video.file);
     let poster = video
@@ -201,7 +204,6 @@ pub(crate) fn render_player_html(video: &VideoPage, opts: &VideoPlayerOptions) -
     );
     let resume_sec = video.resume_ms.unwrap_or(0) as f64 / 1000.0;
     let vid_json = safe_json_string(&video.video_id);
-    let mode_str = opts.mode.as_str();
     let want_play = if video.autoplay { "true" } else { "false" };
     let init_vol = opts.volume.min(100);
     let init_muted = if opts.muted { "true" } else { "false" };
@@ -215,100 +217,47 @@ pub(crate) fn render_player_html(video: &VideoPage, opts: &VideoPlayerOptions) -
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{title}</title>
 <style>
-*{{box-sizing:border-box;margin:0;padding:0;user-select:none;-webkit-user-select:none}}
-html,body{{width:100%;height:100%;background:#0e1014;overflow:hidden;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei UI",sans-serif}}
+*{{box-sizing:border-box;margin:0;padding:0}}
+html,body{{width:100%;height:100%;background:#0e1014;overflow:hidden}}
 #wrap{{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:#0e1014}}
-video{{width:100%;height:100%;object-fit:contain;background:#0e1014;outline:none;display:block}}
-.hud{{position:fixed;inset:0;z-index:4;display:flex;flex-direction:column;justify-content:space-between;padding:10px 11px;background:linear-gradient(rgba(0,0,0,0.34),transparent 26%,transparent 58%,rgba(0,0,0,0.74));opacity:1;transition:opacity 150ms ease;pointer-events:none}}
-#wrap.idle .hud{{opacity:0}}
-.hud-top,.hud-bot{{pointer-events:auto}}
-.hud-top{{display:flex;align-items:center;justify-content:space-between;gap:6px}}
-.chip{{height:21px;padding:0 7px;border-radius:6px;background:rgba(16,18,22,0.58);backdrop-filter:blur(10px);color:rgba(255,255,255,0.88);font-size:10.5px;font-weight:500;display:inline-flex;align-items:center;gap:4px;font-variant-numeric:tabular-nums}}
-.btn{{height:24px;padding:0 7px;border-radius:6px;border:none;background:transparent;color:rgba(255,255,255,0.92);font-size:11.5px;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:4px;transition:background 120ms ease;font-variant-numeric:tabular-nums}}
-.btn:hover{{background:rgba(255,255,255,0.16)}}
-.btn.pill{{background:rgba(16,18,22,0.52);backdrop-filter:blur(8px)}}
-.btn.pill:hover{{background:rgba(255,255,255,0.20)}}
-.scrub{{position:relative;height:14px;display:flex;align-items:center;cursor:pointer}}
-.scrub-rail{{width:100%;height:3px;border-radius:99px;background:rgba(255,255,255,0.26);overflow:hidden;transition:height 120ms ease}}
-.scrub:hover .scrub-rail,.scrub.drag .scrub-rail{{height:4.5px}}
-.scrub-fill{{height:100%;width:0%;background:#fff;border-radius:99px}}
-.scrub-tip{{position:absolute;bottom:16px;transform:translateX(-50%);padding:2px 6px;border-radius:5px;background:rgba(14,16,20,0.92);color:#fff;font-size:10.5px;font-variant-numeric:tabular-nums;opacity:0;pointer-events:none;transition:opacity 110ms ease;white-space:nowrap}}
-.scrub:hover .scrub-tip,.scrub.drag .scrub-tip{{opacity:1}}
-.bar{{display:flex;align-items:center;justify-content:space-between;margin-top:3px;gap:6px}}
-.grp{{display:flex;align-items:center;gap:3px}}
-.tm{{font-size:11px;color:rgba(255,255,255,0.78);font-variant-numeric:tabular-nums;padding-left:3px}}
-.vol{{width:52px;height:3px;accent-color:#fff;cursor:pointer}}
-#err{{position:fixed;left:0;right:0;bottom:18px;z-index:9;text-align:center;font-size:12px;color:#9b9b9f;display:none}}
-@media (prefers-reduced-motion:reduce){{.hud,.btn,.scrub-rail,.scrub-tip{{transition:none}}}}
+video{{width:100%;height:100%;max-width:100%;max-height:100%;object-fit:contain;background:#0e1014;outline:none;display:block}}
+#err{{position:fixed;left:0;right:0;bottom:18px;z-index:9;text-align:center;font:12px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei UI",sans-serif;color:#9b9b9f;display:none}}
 </style></head>
 <body>
-<div id="wrap" class="{mode_str}">
-  <video id="v" controls playsinline{attrs}{poster} src="{src}"></video>
-  <div class="hud" id="hud">
-    <div class="hud-top">
-      <span class="chip" id="topChip">本地高清</span>
-      <div class="grp" id="topRight">
-        <button class="btn pill" id="bZoom" title="放大灯箱">⤢</button>
-      </div>
-    </div>
-    <div class="hud-bot">
-      <div class="scrub" id="scrub">
-        <div class="scrub-tip" id="tip">00:00</div>
-        <div class="scrub-rail"><div class="scrub-fill" id="fill"></div></div>
-      </div>
-      <div class="bar" id="mainBar">
-        <div class="grp">
-          <button class="btn" id="bPlay" title="播放/暂停 (Space)">▶</button>
-          <button class="btn" id="bBack" title="快退 5 秒 (←)">-5s</button>
-          <button class="btn" id="bFwd" title="快进 5 秒 (→)">+5s</button>
-          <span class="tm" id="tm">00:00 / 00:00</span>
-        </div>
-        <div class="grp">
-          <button class="btn" id="bMute" title="静音 (M)">🔊</button>
-          <input class="vol" id="vol" type="range" min="0" max="100" value="{init_vol}" />
-          <button class="btn" id="bSpd" title="倍速">1.0x</button>
-        </div>
-      </div>
-    </div>
-  </div>
-</div>
+<div id="wrap"><video id="v" controls playsinline{attrs}{poster} src="{src}"></video></div>
 <div id="err">本地视频加载失败：文件可能已被移动或删除</div>
 <script>
 (function(){{
 var v=document.getElementById('v'),wrap=document.getElementById('wrap'),err=document.getElementById('err');
-var vid={vid_json},mode='{mode_str}',resumeSec={resume_sec:.3},sought=false,lastSent=-1,idleTm=null;
-var spds=[75,100,125,150,200],spdIdx=Math.max(0,spds.indexOf({init_rate}));
-var curVol={init_vol},curMuted={init_muted};
-v.controls=false;
-v.volume=Math.max(0,Math.min(1,curVol/100));
-v.muted=curMuted;
-v.playbackRate=spds[spdIdx]/100;
-function ipc(obj){{try{{if(window.ipc&&window.ipc.postMessage){{window.ipc.postMessage(JSON.stringify(obj));}}}}catch(e){{}}}}
-function fmt(s){{if(!isFinite(s)||s<0)s=0;var h=Math.floor(s/3600),m=Math.floor((s%3600)/60),ss=Math.floor(s%60);var mm=String(m).padStart(2,'0'),sc=String(ss).padStart(2,'0');return h>0?(h+':'+mm+':'+sc):(mm+':'+sc);}}
-function ratioTag(w,h){{if(!w||!h)return'本地高清';var r=w/h;if(Math.abs(r-16/9)<=0.14)return'16:9 · 本地高清';if(Math.abs(r-9/16)<=0.08)return'9:16 竖屏 · 零黑边';if(r>=2.15)return'21:9 超宽 · 零黑边';if(Math.abs(r-1)<=0.08)return'1:1 · 本地高清';return w+'×'+h;}}
-function postSec(t){{ipc({{type:'video-progress',video_id:vid,sec:t}});}}
-function sendProg(force){{var t=v.currentTime;if(!isFinite(t)||t<0)return;if(!force&&Math.abs(t-lastSent)<0.45)return;lastSent=t;postSec(t);}}
-function savePrefs(){{ipc({{type:'video-prefs',volume:curVol,muted:curMuted,rate_x100:spds[spdIdx]}});}}
-var bPlay=document.getElementById('bPlay'),bMute=document.getElementById('bMute'),volEl=document.getElementById('vol'),bSpd=document.getElementById('bSpd'),tmEl=document.getElementById('tm'),fillEl=document.getElementById('fill'),topChip=document.getElementById('topChip'),scrub=document.getElementById('scrub'),tip=document.getElementById('tip'),bZoom=document.getElementById('bZoom');
-if(mode==='lightbox'){{bZoom.textContent='✕ Esc';bZoom.title='退出灯箱 (Esc)';}}
-function syncUi(){{
-  var paused=v.paused;
-  wrap.classList.toggle('paused',paused);
-  bPlay.textContent=paused?'▶':'❚❚';
-  var dur=isFinite(v.duration)&&v.duration>0?v.duration:0;
-  var cur=isFinite(v.currentTime)?v.currentTime:0;
-  fillEl.style.width=(dur>0?(cur/dur)*100:0).toFixed(2)+'%';
-  tmEl.textContent=fmt(cur)+' / '+fmt(dur);
-  bMute.textContent=(v.muted||curVol===0)?'🔇':'🔊';
-  volEl.value=v.muted?0:curVol;
-  bSpd.textContent=(spds[spdIdx]/100).toFixed(spds[spdIdx]%100===0?1:(spds[spdIdx]%10===0?1:2))+'x';
+var vid={vid_json},resumeSec={resume_sec:.3},sought=false,lastSent=-1,lastPrefs='';
+var initVol={init_vol},initRate={init_rate},spds=[50,75,100,125,150,200];
+v.volume=Math.max(0,Math.min(1,initVol/100));
+v.muted={init_muted};
+v.playbackRate=initRate/100;
+function ipc(obj){{obj.video_id=vid;obj.generation={generation};try{{if(window.ipc&&window.ipc.postMessage){{window.ipc.postMessage(JSON.stringify(obj));}}}}catch(e){{}}}}
+function postSec(t){{ipc({{type:'video-progress',sec:t}});}}
+function progressTime(){{return v.ended?0:v.currentTime;}}
+function sendProg(force){{var t=progressTime();if(!isFinite(t)||t<0)return;if(!force&&Math.abs(t-lastSent)<0.45)return;lastSent=t;postSec(t);}}
+function savePrefs(){{
+  var vol=Math.max(0,Math.min(100,Math.round(v.volume*100)));
+  var muted=!!v.muted;
+  var rate=Math.round(v.playbackRate*100);
+  var key=vol+'|'+muted+'|'+rate;
+  if(key===lastPrefs)return;
+  lastPrefs=key;
+  ipc({{type:'video-prefs',volume:vol,muted:muted,rate_x100:rate}});
 }}
-function wakeHud(){{wrap.classList.remove('idle');clearTimeout(idleTm);if(!v.paused){{idleTm=setTimeout(function(){{if(!v.paused)wrap.classList.add('idle');}},2200);}}}}
-function togglePlay(){{if(v.paused){{v.play().catch(function(){{}});}}else{{v.pause();}}wakeHud();}}
-function seekBy(d){{if(!isFinite(v.duration))return;v.currentTime=Math.max(0,Math.min(v.duration,v.currentTime+d));sendProg(true);syncUi();wakeHud();}}
-function adjustVol(d){{curVol=Math.max(0,Math.min(100,curVol+d));curMuted=curVol===0;v.volume=curVol/100;v.muted=curMuted;syncUi();savePrefs();wakeHud();}}
-function toggleMute(){{curMuted=!curMuted;if(!curMuted&&curVol===0)curVol=50;v.volume=curVol/100;v.muted=curMuted;syncUi();savePrefs();wakeHud();}}
-function cycleSpd(){{spdIdx=(spdIdx+1)%spds.length;v.playbackRate=spds[spdIdx]/100;syncUi();savePrefs();wakeHud();}}
+function applyResume(){{if(sought||!(resumeSec>0.05))return;sought=true;try{{if(!isFinite(v.duration)||resumeSec<Math.max(0,v.duration-0.5))v.currentTime=resumeSec;}}catch(e){{}}}}
+function togglePlay(){{if(v.paused){{v.play().catch(function(){{}});}}else{{v.pause();}}}}
+function seekBy(d){{if(!isFinite(v.duration))return;v.currentTime=Math.max(0,Math.min(v.duration,v.currentTime+d));sendProg(true);}}
+function adjustVol(d){{var nv=Math.max(0,Math.min(100,Math.round(v.volume*100)+d));v.volume=nv/100;v.muted=nv===0;savePrefs();}}
+function toggleMute(){{if(v.muted){{v.muted=false;if(v.volume===0)v.volume=0.5;}}else{{v.muted=true;}}savePrefs();}}
+function cycleSpd(){{
+  var cur=Math.round(v.playbackRate*100),ix=0,best=1e9;
+  for(var i=0;i<spds.length;i++){{var diff=Math.abs(spds[i]-cur);if(diff<best){{best=diff;ix=i;}}}}
+  v.playbackRate=spds[(ix+1)%spds.length]/100;
+  savePrefs();
+}}
 window.__ffVideoCmd=function(cmd){{
   if(cmd==='toggle')togglePlay();
   else if(cmd==='pause'){{v.pause();sendProg(true);}}
@@ -319,57 +268,55 @@ window.__ffVideoCmd=function(cmd){{
   else if(cmd==='mute')toggleMute();
   else if(cmd==='speed')cycleSpd();
 }};
-bPlay.onclick=function(e){{e.stopPropagation();togglePlay();}};
-document.getElementById('bBack').onclick=function(e){{e.stopPropagation();seekBy(-5);}};
-document.getElementById('bFwd').onclick=function(e){{e.stopPropagation();seekBy(5);}};
-bMute.onclick=function(e){{e.stopPropagation();toggleMute();}};
-volEl.oninput=function(e){{e.stopPropagation();curVol=Number(volEl.value);curMuted=curVol===0;v.volume=curVol/100;v.muted=curMuted;syncUi();savePrefs();}};
-bSpd.onclick=function(e){{e.stopPropagation();cycleSpd();}};
-bZoom.onclick=function(e){{e.stopPropagation();sendProg(true);ipc({{type:mode==='lightbox'?'video-close-lightbox':'video-toggle-lightbox',video_id:vid,sec:v.currentTime||0}});}};
-v.addEventListener('click',function(){{togglePlay();}});
-v.addEventListener('dblclick',function(e){{e.preventDefault();sendProg(true);ipc({{type:mode==='lightbox'?'video-close-lightbox':'video-toggle-lightbox',video_id:vid,sec:v.currentTime||0}});}});
-wrap.addEventListener('contextmenu',function(e){{e.preventDefault();ipc({{type:'video-contextmenu',video_id:vid,x:e.clientX,y:e.clientY}});}});
-var scrubbing=false;
-function scrubAt(clientX,apply){{
-  var r=scrub.getBoundingClientRect();if(r.width<=0)return;
-  var p=Math.max(0,Math.min(1,(clientX-r.left)/r.width));
-  var dur=isFinite(v.duration)&&v.duration>0?v.duration:0;
-  tip.style.left=(p*100).toFixed(2)+'%';tip.textContent=fmt(p*dur);
-  if(apply&&dur>0){{v.currentTime=p*dur;syncUi();}}
+function lightbox(type){{sendProg(true);ipc({{type:type,sec:progressTime()||0}});}}
+function nativePresentation(){{return document.fullscreenElement||v.webkitDisplayingFullscreen
+  ||(v.webkitPresentationMode&&v.webkitPresentationMode!=='inline');}}
+if({article}){{
+  wrap.addEventListener('contextmenu',function(e){{
+    if(e.defaultPrevented||nativePresentation())return;
+    e.preventDefault();ipc({{type:'video-contextmenu',x:e.clientX,y:e.clientY}});
+  }});
+  v.addEventListener('dblclick',function(e){{
+    if(e.defaultPrevented||e.button!==0||nativePresentation())return;
+    var r=v.getBoundingClientRect(),y=e.clientY-r.top;
+    // Native shadow controls can retarget events to <video>. Leave their top
+    // and bottom strips, including the macOS volume popover, to the browser.
+    if(y<80||r.height-y<100)return;
+    e.preventDefault();lightbox('video-toggle-lightbox');
+  }});
 }}
-scrub.addEventListener('pointermove',function(e){{scrubAt(e.clientX,scrubbing);}});
-scrub.addEventListener('pointerdown',function(e){{e.stopPropagation();scrubbing=true;scrub.classList.add('drag');scrub.setPointerCapture(e.pointerId);scrubAt(e.clientX,true);}});
-scrub.addEventListener('pointerup',function(e){{if(!scrubbing)return;scrubbing=false;scrub.classList.remove('drag');sendProg(true);}});
-window.addEventListener('mousemove',wakeHud,{{passive:true}});
 window.addEventListener('keydown',function(e){{
-  if(e.ctrlKey||e.metaKey||e.altKey)return;
-  if(e.key===' '){{e.preventDefault();togglePlay();}}
-  else if(e.key==='ArrowLeft'){{e.preventDefault();seekBy(-5);}}
-  else if(e.key==='ArrowRight'){{e.preventDefault();seekBy(5);}}
-  else if(e.key==='ArrowUp'){{e.preventDefault();adjustVol(5);}}
-  else if(e.key==='ArrowDown'){{e.preventDefault();adjustVol(-5);}}
-  else if(e.key==='m'||e.key==='M'){{e.preventDefault();toggleMute();}}
-  else if(e.key==='f'||e.key==='F'){{e.preventDefault();sendProg(true);ipc({{type:mode==='lightbox'?'video-close-lightbox':'video-toggle-lightbox',video_id:vid,sec:v.currentTime||0}});}}
-  else if(e.key==='Escape'){{if(mode==='lightbox'){{e.preventDefault();sendProg(true);ipc({{type:'video-close-lightbox',video_id:vid,sec:v.currentTime||0}});}}}}
+  if(e.defaultPrevented||e.ctrlKey||e.metaKey||e.altKey||nativePresentation())return;
+  if(e.key==='m'||e.key==='M')toggleMute();
+  else if({article}&&!e.repeat&&(e.key==='f'||e.key==='F'))lightbox('video-toggle-lightbox');
+  else if({article}&&e.key==='Escape')lightbox('video-close-lightbox');
+  else if(e.target!==v&&document.activeElement!==v){{
+    if(e.key===' '){{e.preventDefault();togglePlay();}}
+    else if(e.key==='ArrowLeft'){{e.preventDefault();seekBy(-5);}}
+    else if(e.key==='ArrowRight'){{e.preventDefault();seekBy(5);}}
+    else if(e.key==='ArrowUp'){{e.preventDefault();adjustVol(5);}}
+    else if(e.key==='ArrowDown'){{e.preventDefault();adjustVol(-5);}}
+  }}
 }});
-function applyResume(){{if(sought||!(resumeSec>0.05))return;sought=true;try{{if(!isFinite(v.duration)||resumeSec<Math.max(0,v.duration-0.5))v.currentTime=resumeSec;}}catch(e){{}}}}
 v.addEventListener('error',function(){{err.style.display='block';}});
 v.addEventListener('loadedmetadata',function(){{
   applyResume();
-  topChip.textContent=ratioTag(v.videoWidth,v.videoHeight);
-  if(v.videoWidth>0&&v.videoHeight>0){{ipc({{type:'video-meta',video_id:vid,width:v.videoWidth,height:v.videoHeight,duration_ms:isFinite(v.duration)?Math.round(v.duration*1000):0}});}}
-  syncUi();
+  if(v.videoWidth>0&&v.videoHeight>0){{ipc({{type:'video-meta',width:v.videoWidth,height:v.videoHeight,duration_ms:isFinite(v.duration)?Math.round(v.duration*1000):0}});}}
   if({want_play})v.play().catch(function(){{}});
 }},{{once:true}});
-if(v.readyState>=1){{applyResume();topChip.textContent=ratioTag(v.videoWidth,v.videoHeight);}}
+if(v.readyState>=1){{
+  applyResume();
+  if(v.videoWidth>0&&v.videoHeight>0){{ipc({{type:'video-meta',width:v.videoWidth,height:v.videoHeight,duration_ms:isFinite(v.duration)?Math.round(v.duration*1000):0}});}}
+}}
 if({want_play})v.play().catch(function(){{}});
-v.addEventListener('play',function(){{syncUi();wakeHud();}});
-v.addEventListener('pause',function(){{sendProg(true);syncUi();wrap.classList.remove('idle');}});
-v.addEventListener('timeupdate',function(){{sendProg(false);syncUi();}});
-v.addEventListener('ended',function(){{lastSent=0;postSec(0);syncUi();wrap.classList.remove('idle');}});
+v.addEventListener('pause',function(){{sendProg(true);}});
+v.addEventListener('timeupdate',function(){{sendProg(false);}});
+v.addEventListener('seeked',function(){{sendProg(true);}});
+v.addEventListener('volumechange',function(){{savePrefs();}});
+v.addEventListener('ratechange',function(){{savePrefs();}});
+v.addEventListener('ended',function(){{lastSent=0;postSec(0);}});
 window.addEventListener('pagehide',function(){{sendProg(true);}});
 window.addEventListener('beforeunload',function(){{sendProg(true);}});
-syncUi();
 }})();
 </script></body></html>"#
     )

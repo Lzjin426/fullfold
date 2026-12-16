@@ -1,4 +1,4 @@
-import { tf } from './i18n';
+import { t, tf } from './i18n';
 /**
  * 后台保存（右键菜单 / 快捷键 / 收藏）的投递流程。
  *
@@ -7,7 +7,7 @@ import { tf } from './i18n';
  */
 
 import type { CapturePayload, CaptureReport } from './types';
-import { captureReportCounts, captureReportMessage } from './report';
+import { captureReportCounts, captureReportMessage, classifyCaptureReport } from './report';
 import { describeFailure } from './errors';
 import {
   captureFailureNotice,
@@ -19,7 +19,7 @@ import type { Notice } from './notify';
 import { editionOf } from './edition';
 import type { BridgeEdition } from './edition';
 
-export type DeliverOutcome = 'saved' | 'queued' | 'failed';
+export type DeliverOutcome = 'saved' | 'exists' | 'queued' | 'failed' | 'unknown';
 
 export interface DeliverDeps {
   loadToken: (edition?: BridgeEdition) => Promise<string | null>;
@@ -48,8 +48,10 @@ export interface DeliverOptions {
 
 export interface DeliverResult {
   outcome: DeliverOutcome;
-  /** 仅 `saved` 时存在：桌面端返回的入库报告 */
+  /** 桌面端返回的入库报告（成功响应时存在，结果由 classifyCaptureReport 判定） */
   report?: CaptureReport;
+  /** failed / unknown 时可直接展示的原因文案 */
+  error?: string;
 }
 
 export async function deliverCapture(
@@ -74,7 +76,7 @@ export async function deliverCaptureWithReport(
   if (limitIssue) {
     const reason = describeFailure(limitIssue).message;
     await deps.announce(captureFailureNotice(reason), reason, false, tabId);
-    return { outcome: 'failed' };
+    return { outcome: 'failed', error: reason };
   }
 
   const probe = await deps.probeBridge();
@@ -84,7 +86,7 @@ export async function deliverCaptureWithReport(
     if (!token) {
       const notice = unpairedNotice();
       await deps.announce(notice, `${notice.title}：${notice.sub ?? ''}`, false, tabId);
-      return { outcome: 'failed' };
+      return { outcome: 'failed', error: notice.sub || notice.title };
     }
     const count = await deps.enqueueOffline(payload, label);
     await deps.afterQueue();
@@ -99,7 +101,7 @@ export async function deliverCaptureWithReport(
   if (!token) {
     const notice = unpairedNotice();
     await deps.announce(notice, `${notice.title}：${notice.sub ?? ''}`, false, tabId);
-    return { outcome: 'failed' };
+    return { outcome: 'failed', error: notice.sub || notice.title };
   }
 
   const result = await deps.sendCapture(probe.port, token, payload);
@@ -116,19 +118,45 @@ export async function deliverCaptureWithReport(
       await deps.clearToken(edition);
       const notice = unpairedNotice();
       await deps.announce(notice, `${notice.title}：${notice.sub ?? ''}`, false, tabId);
-      return { outcome: 'failed' };
+      return { outcome: 'failed', error: notice.sub || notice.title };
     }
     const reason = describeFailure(result.message).message;
     await deps.announce(captureFailureNotice(reason), reason, false, tabId);
-    return { outcome: 'failed' };
+    return { outcome: 'failed', error: reason };
   }
 
   const report = result.report;
+  const reportOutcome = classifyCaptureReport(report);
+  if (reportOutcome === 'failed') {
+    const rawReason =
+      Array.isArray(report?.failed) ?
+        report.failed.find((item) => typeof item?.reason === 'string' && item.reason.trim())?.reason.trim()
+      : '';
+    const reason = rawReason ? describeFailure(rawReason).message : t('保存失败，请重试');
+    await deps.announce(captureFailureNotice(reason), reason, false, tabId);
+    return { outcome: 'failed', report, error: reason };
+  }
+  if (reportOutcome === 'unknown') {
+    const reason = t('桌面端没有确认保存结果，请稍后重试。');
+    await deps.announce(
+      { kind: 'warn', title: t('保存结果未确认'), sub: reason },
+      reason,
+      false,
+      tabId,
+    );
+    return { outcome: 'unknown', report, error: reason };
+  }
+  if (reportOutcome === 'exists') {
+    const detail = t('内容已经在库里，没有重复保存。');
+    if (options.deferSuccess) return { outcome: 'exists', report };
+    await deps.announce(captureSuccessNotice(t('已在库中'), detail), `${label}：${detail}`, true, tabId);
+    return { outcome: 'exists', report };
+  }
   if (options.deferSuccess) return { outcome: 'saved', report };
-  const detail = `${captureReportMessage(label, report)}。`;
+  const detail = `${captureReportMessage(label, report!)}。`;
   // tabId 必须透传：否则原网页上 sticky 的「正在保存」提示不会被结果覆盖。
   await deps.announce(
-    captureSuccessNotice(label, tf('{0}，可在桌面端收件箱查看。', captureReportCounts(report, ' · '))),
+    captureSuccessNotice(label, tf('{0}，可在桌面端收件箱查看。', captureReportCounts(report!, ' · '))),
     detail,
     true,
     tabId,

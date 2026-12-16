@@ -3,6 +3,7 @@ import './popup.css';
 
 import {
   fetchStatus,
+  manifestDisplayVersion,
   manifestVersion,
   pairBridge,
   pollPairing,
@@ -192,6 +193,7 @@ const els = {
   saveArticleLabel: el<HTMLSpanElement>('save-article-label'),
   shotRegion: el<HTMLButtonElement>('shot-region'),
   openGallery: el<HTMLButtonElement>('open-gallery'),
+  dragSaveRow: el<HTMLDivElement>('drag-save-row'),
   dragSaveToggle: el<HTMLButtonElement>('drag-save-toggle'),
 };
 
@@ -448,7 +450,10 @@ function extensionUpdateCard(): HTMLElement | null {
   const card = alertCard(
     'info',
     tf('插件有新版本 v{0}', latest),
-    tf('当前 v{0}。去桌面端「设置 → 浏览器扩展」按步骤更新，再回到扩展管理页点刷新。', current),
+    tf(
+      '当前 v{0}。去桌面端「设置 → 浏览器扩展」按步骤更新，再回到扩展管理页点刷新。',
+      manifestDisplayVersion() ?? current,
+    ),
   );
   const close = document.createElement('button');
   close.type = 'button';
@@ -483,7 +488,7 @@ function setConnBadge(): void {
   els.recheckBtn.dataset.conn = state.conn;
 
   const label = editionLabel(state.edition);
-  const plugin = manifestVersion();
+  const plugin = manifestDisplayVersion();
   let title: string;
   if (state.conn === 'ready') {
     title = tf('已连接 {0}', label);
@@ -566,11 +571,16 @@ async function detectSitePage(): Promise<void> {
 function renderLayout(): void {
   const pairMode = state.conn === 'unpaired';
   const showMain = state.conn !== 'unsupported';
+  const canCapture = capturable();
   document.body.classList.toggle('unsupported-page', state.conn === 'unsupported');
   document.body.classList.toggle('pair-mode', pairMode);
   els.mainContent.classList.toggle('hidden', !showMain);
   els.pairPanel.classList.toggle('hidden', !pairMode);
-  els.commandList.classList.toggle('hidden', pairMode);
+  // 未配对时仍保留「区域截图」入口：复制到剪贴板不需要配对或选库；
+  // 挑图画廊/拖拽开关依赖桌面端保存，配对前不展示。
+  els.commandList.classList.toggle('hidden', pairMode && !canCapture);
+  els.openGallery.classList.toggle('hidden', pairMode);
+  els.dragSaveRow.classList.toggle('hidden', pairMode);
   els.settingsDrawer.classList.toggle('hidden', pairMode || !state.drawerOpen);
   els.settingsToggle.setAttribute('aria-expanded', String(state.drawerOpen && !pairMode));
   els.settingsToggle.classList.toggle('active', state.drawerOpen && !pairMode);
@@ -639,7 +649,8 @@ function updateControls(): void {
   els.unpairBtn.classList.toggle('hidden', !state.token || pairMode);
   els.unpairBtn.disabled = state.busy;
 
-  els.shotRegion.disabled = blocked || pairMode;
+  // 区域截图里的「复制」无需配对/选库，入口始终可用；保存截图时再由后台校验配对与有效库。
+  els.shotRegion.disabled = state.busy || !canCapture;
   els.openGallery.disabled = blocked || pairMode;
   els.settingsToggle.disabled = pairMode || state.conn === 'unsupported';
   els.dragSaveToggle.disabled = pairMode;
@@ -1145,14 +1156,56 @@ async function handleFlushOffline(): Promise<void> {
 /* 网页截图 / 挑图画廊 / 拖拽开关                                       */
 /* ------------------------------------------------------------------ */
 
-async function messageContentTab<T>(tabId: number, message: unknown): Promise<T | undefined> {
-  try {
-    return (await chrome.tabs.sendMessage(tabId, message)) as T | undefined;
-  } catch {
-    // 扩展重载前打开的旧标签页没有 content script：按需补注入一次再重试。
-    await chrome.scripting.executeScript({ target: { tabId }, files: ['content.js'] });
-    return (await chrome.tabs.sendMessage(tabId, message)) as T | undefined;
+async function injectContentScript(tabId: number): Promise<void> {
+  if (typeof chrome.scripting?.executeScript !== 'function') {
+    throw new Error('scripting-unavailable');
   }
+  await chrome.scripting.executeScript({ target: { tabId }, files: ['content.js'] });
+}
+
+async function messageContentTab<T>(tabId: number, message: unknown): Promise<T | undefined> {
+  if (typeof chrome.tabs?.sendMessage !== 'function') {
+    await injectContentScript(tabId).catch(() => undefined);
+    throw new Error('tabs-messaging-unavailable');
+  }
+  let first: T | undefined;
+  let firstError: unknown;
+  try {
+    first = (await chrome.tabs.sendMessage(tabId, message)) as T | undefined;
+  } catch (error) {
+    firstError = error;
+  }
+  if (first !== undefined) return first;
+  // undefined 或异常都说明当前页面没有可用响应：补注入一次 content script 再重试。
+  await injectContentScript(tabId).catch((injectError) => {
+    throw injectError ?? firstError;
+  });
+  return (await chrome.tabs.sendMessage(tabId, message)) as T | undefined;
+}
+
+function screenshotStartFailureDetail(result: ActionResult | undefined): string {
+  return (
+    result?.detail ||
+    result?.message ||
+    t('页面里的截图工具没有响应。请重新打开插件再点一次「区域截图」；如果仍不行，请刷新页面后重试。')
+  );
+}
+
+function screenshotStartErrorDetail(error: unknown): string {
+  const raw = error instanceof Error ? error.message : String(error ?? '');
+  if (
+    /extension context invalidated|context invalidated|message port closed|message channel closed|receiving end does not exist|could not establish connection|back\/forward cache/i.test(
+      raw,
+    )
+  ) {
+    return t('页面里的插件脚本没有连上。请刷新页面后重新打开插件，再点一次「区域截图」。');
+  }
+  if (
+    /cannot access|activeTab|permission|not allowed|missing host/i.test(raw)
+  ) {
+    return t('当前页面还没有临时权限。请点一下工具栏的 Fullfold 图标后重新点「区域截图」；若仍失败请刷新页面。');
+  }
+  return t('没能开始区域截图。请重新打开插件再点一次「区域截图」；若仍失败请刷新页面。');
 }
 
 async function handleScreenshot(): Promise<void> {
@@ -1169,11 +1222,11 @@ async function handleScreenshot(): Promise<void> {
       type: MSG_FULLFOLD_CAPTURE,
       mode: 'region',
     });
-    if (result && result.ok === false) {
+    if (!result || result.ok !== true) {
       setOp({
         type: 'failed',
         title: t('截图没有完成'),
-        detail: result.detail || result.message || t('保存失败，请重试'),
+        detail: screenshotStartFailureDetail(result),
         suggestImages: false,
       });
       return;
@@ -1184,7 +1237,7 @@ async function handleScreenshot(): Promise<void> {
     setOp({
       type: 'failed',
       title: t('截图没有完成'),
-      detail: describeFailure(error).message,
+      detail: screenshotStartErrorDetail(error),
       suggestImages: false,
     });
   } finally {
@@ -1225,11 +1278,14 @@ async function handleOpenGallery(): Promise<void> {
       pageUrl: result.pageUrl || state.pageUrl,
       pageTitle: result.pageTitle || state.pageTitle,
     });
-    if (opened && opened.ok === false) {
+    if (!opened || opened.ok !== true) {
       setOp({
         type: 'failed',
         title: t('没能打开挑图画廊'),
-        detail: opened.detail || opened.message || t('请刷新页面后重试。'),
+        detail:
+          opened?.detail ||
+          opened?.message ||
+          t('页面里的挑图工具没有响应。请重新打开插件再点一次「挑选本页图片」；若仍失败请刷新页面。'),
         suggestImages: false,
       });
       return;

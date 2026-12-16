@@ -10,6 +10,10 @@ use std::path::{Path, PathBuf};
 
 #[cfg(not(target_family = "wasm"))]
 use std::path::Component;
+#[cfg(not(target_family = "wasm"))]
+use std::collections::HashMap;
+#[cfg(not(target_family = "wasm"))]
+use std::sync::{Mutex, OnceLock};
 
 #[cfg(not(target_family = "wasm"))]
 use serde_json::Value;
@@ -369,6 +373,73 @@ fn mtime_ms(meta: &std::fs::Metadata) -> i64 {
         .unwrap_or(0)
 }
 
+/// 进程内有限的图片尺寸缓存：按路径 + mtime + 大小识别未变化文件，避免重复读头。
+#[cfg(not(target_family = "wasm"))]
+fn cached_image_size(path: &Path, mtime: i64, size: u64) -> (u32, u32) {
+    static CACHE: OnceLock<Mutex<HashMap<(PathBuf, i64, u64), (u32, u32)>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let key = (path.to_path_buf(), mtime, size);
+    if let Ok(guard) = cache.lock()
+        && let Some(dim) = guard.get(&key).copied()
+    {
+        return dim;
+    }
+    let dim = crate::quiet_image_size::image_size(path).unwrap_or((0, 0));
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() >= 8192 {
+            guard.clear();
+        }
+        guard.insert(key, dim);
+    }
+    dim
+}
+
+/// 启动计数专用轻量统计：只遍历文件名/后缀，不读图片头、不探测视频、不建图库。
+#[cfg(not(target_family = "wasm"))]
+pub fn count_images_lightweight(root: &Path) -> std::result::Result<usize, String> {
+    let root = crate::quiet_gallery::strip_verbatim_path(
+        &std::fs::canonicalize(root)
+            .map_err(|e| format!("外部文件夹不可用（{}）：{e}", root.display()))?,
+    );
+    if !root.is_dir() {
+        return Err(format!("外部文件夹不存在：{}", root.display()));
+    }
+    let mut count = 0usize;
+    let mut seen = 0usize;
+    for entry in walkdir::WalkDir::new(&root)
+        .follow_links(false)
+        .max_depth(MAX_SCAN_DEPTH)
+        .into_iter()
+        .filter_entry(keep_entry)
+        .flatten()
+    {
+        seen += 1;
+        if seen > MAX_SCAN_ENTRIES {
+            break;
+        }
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        let path = entry.path();
+        if path
+            .file_name()
+            .map(|name| name.to_string_lossy().starts_with('.'))
+            .unwrap_or(false)
+        {
+            continue;
+        }
+        let ext = path
+            .extension()
+            .and_then(|value| value.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if is_image_ext(&ext) || is_video_ext(&ext) {
+            count += 1;
+        }
+    }
+    Ok(count)
+}
+
 /// 递归扫描一个普通图片文件夹 / Obsidian 库，所有图片都进「未归类」。
 ///
 /// 与 Quiet 扫描共用 `QuietImage` 管线（尺寸、mtime、大小），裁剪/缩略图/主色/12 色筛选
@@ -442,10 +513,12 @@ pub fn scan_images_with_progress(
         let Ok(meta) = entry.metadata() else {
             continue;
         };
+        let mtime = mtime_ms(&meta);
+        let size = meta.len();
         let (width, height) = if is_video {
             (0, 0)
         } else {
-            crate::quiet_image_size::image_size(path).unwrap_or((0, 0))
+            cached_image_size(path, mtime, size)
         };
         images.push(QuietImage {
             name: path
@@ -453,8 +526,8 @@ pub fn scan_images_with_progress(
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_default(),
             rel,
-            mtime: mtime_ms(&meta),
-            size: meta.len(),
+            mtime,
+            size,
             width,
             height,
             is_video,
@@ -719,6 +792,23 @@ mod tests {
         let gallery = scan_images_with_progress(&root, |_| true).unwrap();
         assert_eq!(gallery.total_images, 1);
         assert_eq!(gallery.uncategorized[0].rel, "shallow.png");
+    }
+
+    #[test]
+    fn lightweight_folder_count_matches_full_scan() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("pics");
+        let png = tiny_png();
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::create_dir_all(root.join("node_modules")).unwrap();
+        std::fs::write(root.join("a.png"), &png).unwrap();
+        std::fs::write(root.join("sub/b.jpg"), b"x").unwrap();
+        std::fs::write(root.join("clip.mp4"), b"x").unwrap();
+        std::fs::write(root.join(".hidden.png"), b"x").unwrap();
+        std::fs::write(root.join("node_modules/ignored.png"), b"x").unwrap();
+        let gallery = scan_images_with_progress(&root, |_| true).unwrap();
+        assert_eq!(gallery.total_images, 3);
+        assert_eq!(count_images_lightweight(&root).unwrap(), gallery.total_images);
     }
 
     #[test]

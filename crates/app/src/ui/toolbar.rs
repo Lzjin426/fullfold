@@ -133,6 +133,10 @@ impl AppView {
         let fg = if active { p.accent } else { p.text_secondary };
         let mut btn = h_flex()
             .id(key)
+            .track_focus(&self.toolbar_search_focus)
+            .border_1()
+            .border_color(transparent())
+            .focus(move |style| style.border_color(p.accent))
             .relative()
             .h(px(28.))
             .gap(px(5.))
@@ -323,12 +327,18 @@ impl AppView {
             let key = "tb:viewpill";
             let hover = self.hover_value(key);
             let is_quiet = matches!(self.navigation.nav, NavSel::QuietRepo(_));
-            let total = if is_quiet {
+            let is_apple = self.is_apple_repo_active();
+            let total = if self.apple_content_unverified() {
+                "—".to_string()
+            } else if is_quiet {
                 self.quiet
                     .phase
                     .total()
                     .map(fmt_num)
                     .or_else(|| {
+                        if is_apple {
+                            return None;
+                        }
                         self.active_quiet_repo()
                             .and_then(|repo| self.quiet.repo_counts.get(&repo.id).copied())
                             .map(fmt_num)
@@ -374,6 +384,7 @@ impl AppView {
                     metrics::ICON_TOOLBAR,
                     title_icon_color,
                     1.0,
+                    p.is_dark,
                 ),
                 None => {
                     crate::ui::widgets::icon_el(title_icon, metrics::ICON_TOOLBAR, title_icon_color)
@@ -446,7 +457,7 @@ impl AppView {
 
         // 外部仓库首次扫描：进度胶囊紧贴标题右侧，与左侧 `< >` 历史胶囊保持
         // 独立流式间距；窄窗时整体收缩并省略文字，绝不覆盖两侧按钮。
-        if matches!(
+        if !self.is_apple_repo_active() && matches!(
             self.quiet.phase,
             crate::ui::quiet_gallery_view::QuietGalleryPhase::Loading
         ) {

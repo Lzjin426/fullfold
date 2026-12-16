@@ -210,6 +210,10 @@ impl AppView {
                     None,
                     None,
                 )
+                .track_focus(&self.reader_find_focus)
+                .border_1()
+                .border_color(crate::palette::transparent())
+                .focus(move |style| style.border_color(p.accent))
                 .on_hover(cx.listener(|this, h: &bool, _, cx| {
                     this.set_hover_target("rp:find", if *h { 1. } else { 0. });
                     if *h {

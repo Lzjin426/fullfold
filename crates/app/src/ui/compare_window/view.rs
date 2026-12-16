@@ -6,6 +6,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use web_time::Instant;
 
+use crate::platform::compare_window::DragPreview;
 use crate::motion::{Curve, FADE_IN_MS, FADE_OUT_MS, Tween};
 use crate::palette::{self, Palette, RADIUS_PILL, alpha_mul};
 use crate::ui::image_viewer::{ImageViewerState, ScrollEnv, ViewerRect, ViewerViewport};
@@ -24,12 +25,17 @@ use super::logic::{
 pub(crate) struct CompareWindowSpec {
     pub dims: Option<(u32, u32)>,
     pub asset: PreviewAssetState,
+    pub arrival: Option<DragPreview>,
 }
 
 /// 独立单图对照窗的视图实体。
 pub(crate) struct CompareWindowView {
     dims: Option<(u32, u32)>,
     asset: PreviewAssetState,
+    arrival: Option<(DragPreview, Instant)>,
+    arrival_thumb: Option<std::path::PathBuf>,
+    arrival_waiting: bool,
+    arrival_failed: bool,
     viewer: ImageViewerState,
     pinned: bool,
     image_cache: Entity<crate::image_cache::BudgetedImageCache>,
@@ -71,9 +77,15 @@ impl CompareWindowView {
         let image_cache = cx.new(|_| {
             crate::image_cache::BudgetedImageCache::new(crate::image_cache::IMAGE_BUDGET_BYTES)
         });
+        let arrival_thumb = spec.arrival.as_ref().and_then(|preview| preview.attach_arrival(window));
+        let arrival_waiting = spec.arrival.is_some();
         Self {
             dims: spec.dims,
             asset: spec.asset,
+            arrival: spec.arrival.map(|preview| (preview, Instant::now())),
+            arrival_thumb,
+            arrival_waiting,
+            arrival_failed: false,
             viewer: ImageViewerState::new(),
             pinned: false,
             image_cache,
@@ -87,13 +99,17 @@ impl CompareWindowView {
     }
 
     pub(crate) fn set_asset(&mut self, asset: PreviewAssetState) {
+        if self.arrival_failed {
+            self.arrival_waiting = true;
+            self.arrival_failed = false;
+        }
         self.asset = asset;
     }
 
-    /// 真正调用平台置顶 API 并同步按钮状态（Linux/wasm 无原生能力时仍允许按钮态切换）。
+    /// 真正调用平台置顶 API 并同步按钮状态。
     pub(crate) fn apply_pin(&mut self, pinned: bool, window: &mut Window, cx: &mut Context<Self>) {
         let applied = crate::platform::compare_window::set_always_on_top(window, pinned);
-        if applied || !crate::platform::compare_window::supports_always_on_top() {
+        if applied {
             self.pinned = pinned;
         }
         cx.notify();
@@ -176,6 +192,27 @@ impl CompareWindowView {
         }
         let key = ev.keystroke.key.as_str();
         let mods = ev.keystroke.modifiers;
+        let platform = crate::platform::caps();
+        match crate::keymap::window_command(
+            key, crate::keymap::KeyMods::from_gpui(mods), platform, &Default::default(),
+        ) {
+            Some("window.minimize") => {
+                window.minimize_window();
+                cx.stop_propagation();
+                return;
+            }
+            Some("window.fullscreen") => {
+                window.toggle_fullscreen();
+                cx.stop_propagation();
+                return;
+            }
+            Some("window.close") if !platform.is_windows => {
+                self.close(window, cx);
+                cx.stop_propagation();
+                return;
+            }
+            _ => {}
+        }
         let close = key == "escape" && !mods.control && !mods.platform && !mods.alt
             || key.eq_ignore_ascii_case("w") && (mods.control || mods.platform);
         if close {
@@ -184,7 +221,64 @@ impl CompareWindowView {
         }
     }
 
+    fn finish_arrival(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.arrival_waiting && self.arrival.is_none() {
+            return;
+        }
+        let image_ready = |path: &std::path::Path, window: &mut Window, cx: &mut Context<Self>| {
+            self.image_cache.update(cx, |cache, cx| {
+                cache.load(&Resource::from(path.to_path_buf()), window, cx)
+                    .map(|loaded| loaded.is_ok())
+            })
+        };
+        let original_ready = match &self.asset {
+            PreviewAssetState::Ready { path, .. } => image_ready(path, window, cx),
+            PreviewAssetState::Loading => None,
+            _ => Some(true),
+        };
+        match original_ready {
+            Some(true) => {
+                self.arrival_waiting = false;
+                self.arrival_failed = false;
+                self.arrival_thumb = None;
+            }
+            Some(false) => {
+                self.arrival_waiting = false;
+                self.arrival_failed = true;
+            }
+            None => {}
+        }
+        let Some((_, started)) = &self.arrival else {
+            return;
+        };
+        let thumbnail_ready = self.arrival_thumb.as_deref()
+            .is_some_and(|path| image_ready(path, window, cx) == Some(true));
+        if original_ready.is_some() || thumbnail_ready || started.elapsed().as_millis() >= 400 {
+            // This frame presents the image, or the in-window loading surface, before the child is removed.
+            let arrival = self.arrival.take();
+            window.on_next_frame(move |_, _| drop(arrival));
+        } else {
+            window.request_animation_frame();
+        }
+    }
+
     fn render_image_state(&self, p: &Palette) -> Div {
+        if self.arrival_waiting || self.arrival_failed {
+            let message = if self.arrival_failed {
+                crate::i18n::t("图片加载失败")
+            } else {
+                crate::i18n::t("正在加载原图…")
+            };
+            return div().relative().size_full().bg(p.subtle).child(
+                v_flex().absolute().inset_0().items_center().justify_center().child(
+                    div().text_size(px(12.5)).text_color(p.text_tertiary)
+                        .child(message),
+                ),
+            ).children(self.arrival_thumb.as_ref().map(|path| {
+                asset_img(path).absolute().inset_0().size_full()
+                    .object_fit(ObjectFit::Contain).image_cache(&self.image_cache)
+            }));
+        }
         match &self.asset {
             PreviewAssetState::Ready { path, underlay } => {
                 let mut card = div().relative().size_full();
@@ -498,6 +592,7 @@ impl CompareWindowView {
 impl Render for CompareWindowView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = current_palette(cx);
+        self.finish_arrival(window, cx);
         // 指针离开窗口（平台坐标兜底，避免 HTCAPTION 区误报）时立即开始胶囊淡出。
         if !crate::platform::compare_window::pointer_inside_window(window)
             && self.window_hovered

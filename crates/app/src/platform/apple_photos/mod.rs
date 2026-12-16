@@ -8,6 +8,19 @@ use std::sync::atomic::AtomicBool;
 
 use fullfold_core::apple_photos::{ApplePhotoAsset, PhotoPermission};
 
+/// macOS 官方 Apple 标志，供三个外部来源入口共用。
+pub(crate) fn brand_image(is_dark: bool) -> Option<Arc<gpui_kit::RenderImage>> {
+    #[cfg(target_os = "macos")]
+    {
+        macos::brand_image(is_dark)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = is_dark;
+        None
+    }
+}
+
 #[cfg(target_os = "macos")]
 mod macos;
 
@@ -40,6 +53,121 @@ pub(crate) fn id_hash_hex(local_id: &str) -> String {
 /// 当前平台是否支持 Apple / iCloud 照片外部源。
 pub(crate) const fn supported() -> bool {
     cfg!(target_os = "macos")
+}
+
+/// 随 App 失活同步推进，供窗口激活回调之前的绘制使用。
+pub(crate) fn foreground_epoch() -> u64 {
+    #[cfg(target_os = "macos")]
+    {
+        macos::foreground_epoch()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        0
+    }
+}
+
+/// Apple 展示与侧栏计数的前台会话号，仅在界面线程调用。
+pub(crate) fn active_foreground_epoch() -> Option<u64> {
+    #[cfg(target_os = "macos")]
+    {
+        macos::active_foreground_epoch()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
+/// 核对部分授权集合，仅比较同一查询中的总数与标识。
+pub(crate) fn limited_scope_matches(ids: &[String]) -> Option<bool> {
+    #[cfg(target_os = "macos")]
+    {
+        macos::limited_scope_matches(ids)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = ids;
+        None
+    }
+}
+
+#[cfg(all(fullfold_dev_edition, target_os = "macos"))]
+/// 一次性 Dev 测试构建专用的手动开关；正常启动绝不触发任何检查。
+pub(crate) const HEADLESS_COUNT_PROBE_SWITCH: &str = "--apple-photo-count-probe";
+
+#[cfg(all(fullfold_dev_edition, target_os = "macos"))]
+/// 只有参数列表中出现完全一致的专用开关时才进入无界面检查。
+pub(crate) fn headless_probe_requested<I, S>(args: I) -> bool
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    args.into_iter()
+        .any(|arg| arg.as_ref() == HEADLESS_COUNT_PROBE_SWITCH)
+}
+
+#[cfg(all(fullfold_dev_edition, target_os = "macos"))]
+/// 把既有授权状态与“可见总数是否大于零”折叠为三种固定输出；
+/// 未授权/受限/未决定时绝不调用计数闭包，也绝不把权限问题当作“无”。
+pub(crate) fn headless_probe_classify(
+    status: PhotoPermission,
+    platform_supported: bool,
+    positive: impl FnOnce() -> Option<bool>,
+) -> &'static str {
+    if !platform_supported || !status.can_read() {
+        return "无法判断";
+    }
+    match positive() {
+        Some(true) => "有",
+        Some(false) => "无",
+        None => "无法判断",
+    }
+}
+
+#[cfg(all(fullfold_dev_edition, target_os = "macos"))]
+/// 无界面“只看有无”检查：只调用官方授权状态查询与真实源查询条件下的
+/// PHFetchResult.count 是否大于零，不请求授权、不枚举资产、不写配置、不建窗口。
+pub(crate) fn headless_count_probe() -> &'static str {
+    headless_probe_classify(authorization_status(), supported(), || {
+        #[cfg(target_os = "macos")]
+        {
+            macos::probe_scope_count_positive()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            None
+        }
+    })
+}
+
+#[cfg(all(fullfold_dev_edition, target_os = "macos"))]
+#[cfg(test)]
+mod headless_probe_tests {
+    use super::*;
+    use fullfold_core::apple_photos::PhotoPermission::*;
+
+    #[test]
+    fn probe_switch_requires_exact_manual_flag() {
+        assert!(!headless_probe_requested::<_, &str>([]));
+        assert!(!headless_probe_requested(["--help"]));
+        assert!(!headless_probe_requested(["--apple-photo-count-probe=1"]));
+        assert!(headless_probe_requested(["--apple-photo-count-probe"]));
+    }
+
+    #[test]
+    fn probe_maps_existing_permission_and_count_presence_only() {
+        let no_query = || -> Option<bool> { panic!("未授权时不得调用计数查询") };
+        assert_eq!(headless_probe_classify(Authorized, true, || Some(true)), "有");
+        assert_eq!(headless_probe_classify(Limited, true, || Some(true)), "有");
+        assert_eq!(headless_probe_classify(Authorized, true, || Some(false)), "无");
+        assert_eq!(headless_probe_classify(Limited, true, || Some(false)), "无");
+        assert_eq!(headless_probe_classify(NotDetermined, true, no_query), "无法判断");
+        assert_eq!(headless_probe_classify(Denied, true, no_query), "无法判断");
+        assert_eq!(headless_probe_classify(Restricted, true, no_query), "无法判断");
+        assert_eq!(headless_probe_classify(Authorized, false, no_query), "无法判断");
+        assert_eq!(headless_probe_classify(Authorized, true, || None), "无法判断");
+    }
 }
 
 /// 读取当前照片库授权状态。
@@ -111,6 +239,19 @@ pub(crate) fn asset_count_if_readable(
     if platform_supported && status.can_read() {
         count()
     } else {
+        None
+    }
+}
+
+/// 按需读取真实原件文件名（导入 / 导出时使用；网格枚举不逐张查询）。
+pub(crate) fn original_filename(local_id: &str) -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        macos::original_filename(local_id)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = local_id;
         None
     }
 }

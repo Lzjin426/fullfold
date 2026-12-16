@@ -422,6 +422,7 @@ impl Worker {
             #[cfg(not(target_family = "wasm"))]
             Job::ExternalRepoCountScan {
                 repo_id,
+                apple_stamp,
                 root,
                 cache,
                 kind,
@@ -429,7 +430,7 @@ impl Worker {
                 let result = external_count::scan_repo_count(&root, &cache, kind);
                 let _ = self
                     .tx
-                    .send(Msg::ExternalRepoCountScanned { repo_id, result });
+                    .send(Msg::ExternalRepoCountScanned { repo_id, apple_stamp, result });
             }
             #[cfg(not(target_family = "wasm"))]
             Job::QuietThumb {

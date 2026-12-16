@@ -2,7 +2,7 @@
 
 use fullfold_core::quiet_gallery::QuietImage;
 
-use crate::{BOTTOM_SAFE_H, GRID_GAP, GRID_PAD_X, MASONRY_BAND, TOP_SAFE_H};
+use crate::{BOTTOM_SAFE_H, GRID_GAP, GRID_PAD_X, MASONRY_BAND};
 
 /// 卡片列间距（与图库网格一致）。
 pub(crate) const QUIET_CARD_GAP: f32 = GRID_GAP;
@@ -104,9 +104,10 @@ pub(crate) fn build_quiet_rows(
     mode: u8,
     cols: usize,
     tile_scale: f32,
+    top_h: f32,
 ) -> Vec<(f32, usize)> {
     let mut rows: Vec<(f32, usize)> = Vec::new();
-    rows.push((TOP_SAFE_H, usize::MAX));
+    rows.push((top_h, usize::MAX));
     if mode >= 2 {
         for _ in 0..total {
             rows.push((QUIET_LIST_ROW_H, 1));

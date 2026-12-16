@@ -4,6 +4,7 @@
  */
 import { t } from '../lib/i18n';
 import { CONTENT_CSS } from './styles';
+import { BRAND_ICON_DATA_URL, installBrandIconFallback } from './brandIcon';
 
 const HOST_ID = 'fullfold-content-root';
 
@@ -15,12 +16,25 @@ export interface ShadowRootHandle {
 
 let cached: ShadowRootHandle | null = null;
 
+function syncShadowStyle(shadow: ShadowRoot): void {
+  const style = shadow.querySelector('style');
+  if (style) style.textContent = CONTENT_CSS;
+  else shadow.prepend(Object.assign(document.createElement('style'), { textContent: CONTENT_CSS }));
+}
+
 export function ensureShadowRoot(): ShadowRootHandle {
-  if (cached && cached.host.isConnected) return cached;
+  if (cached && cached.host.isConnected) {
+    cached.host.style.visibility = '';
+    syncShadowStyle(cached.shadow);
+    return cached;
+  }
   const existing = document.getElementById(HOST_ID) as HTMLDivElement | null;
   if (existing?.shadowRoot) {
     const container = existing.shadowRoot.querySelector<HTMLDivElement>('.ff-fixed-layer');
     if (container) {
+      // 扩展更新/重新注入后复用旧 host 时，补回最新样式并清除可能残留的隐藏状态与旧浮层。
+      existing.style.visibility = '';
+      syncShadowStyle(existing.shadowRoot);
       cached = { host: existing, container, shadow: existing.shadowRoot };
       return cached;
     }
@@ -42,6 +56,11 @@ export function ensureShadowRoot(): ShadowRootHandle {
   return cached;
 }
 
+/** 清掉旧内容脚本/上一轮遗留的全部浮层，避免新旧遮罩、提示或接收区叠在一起。 */
+export function resetShadowUiContainer(container: HTMLElement): void {
+  for (const node of Array.from(container.children)) node.remove();
+}
+
 /** 浮层全部关闭后移除空 Shadow host，页面上不留任何残余节点。 */
 export function removeEmptyShadowUi(): void {
   if (!cached) return;
@@ -51,7 +70,7 @@ export function removeEmptyShadowUi(): void {
   cached = null;
 }
 
-/** 用官方 Fullfold 应用图标；不手绘假 SVG 品牌标。 */
+/** 用官方 Fullfold 应用图标；内联为 data URL，不依赖 chrome-extension 资源与扩展上下文。 */
 export function createBrandIcon(size = 22): HTMLImageElement {
   const img = document.createElement('img');
   img.className = 'ff-brand-icon';
@@ -59,11 +78,8 @@ export function createBrandIcon(size = 22): HTMLImageElement {
   img.width = size;
   img.height = size;
   img.draggable = false;
-  try {
-    img.src = chrome.runtime.getURL(`icons/${size <= 16 ? 16 : size <= 32 ? 32 : 48}.png`);
-  } catch {
-    img.src = 'icons/48.png';
-  }
+  img.src = BRAND_ICON_DATA_URL;
+  installBrandIconFallback(img);
   return img;
 }
 
@@ -189,6 +205,8 @@ export function resultMessage(result: {
   message?: string;
 }): string {
   if (result.ok && result.outcome === 'queued') return t('已暂存，打开 Fullfold 后自动存入');
+  if (result.ok && result.outcome === 'exists') return t('已在库中');
   if (result.ok && (result.outcome === 'saved' || result.outcome === undefined)) return t('已存入 Fullfold');
+  if (result.ok && result.outcome === 'unknown') return t('桌面端没有确认保存结果，请稍后重试。');
   return result.detail || result.message || t('保存失败，请重试');
 }

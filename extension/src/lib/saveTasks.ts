@@ -53,6 +53,7 @@ import {
   unpairedNotice,
 } from './notify';
 import type { Notice } from './notify';
+import { captureReportCounts, classifyCaptureReport } from './report';
 
 export type SaveTaskKind = 'article' | 'images' | 'video';
 
@@ -140,7 +141,7 @@ function finish(hooks: SaveTaskHooks, task: SaveTask, result: Omit<SaveFinish, '
 }
 
 interface Delivered {
-  outcome: 'saved' | 'queued' | 'failed' | 'cancelled';
+  outcome: 'saved' | 'exists' | 'queued' | 'failed' | 'unknown' | 'cancelled';
   report?: CaptureReport;
   error?: string;
   /** 离线暂存的条数（queued 时）。 */
@@ -215,7 +216,34 @@ async function deliverCapture(
     await hooks.announce(captureFailureNotice(reason), reason, false, task.tabId);
     return { outcome: 'failed', error: reason };
   }
-  return { outcome: 'saved', report: result.report, port: probe.port, token };
+  const reportOutcome = classifyCaptureReport(result.report);
+  if (reportOutcome === 'failed') {
+    const rawReason =
+      Array.isArray(result.report?.failed) ?
+        result.report.failed.find(
+          (item) => typeof item?.reason === 'string' && item.reason.trim().length > 0,
+        )?.reason.trim()
+      : '';
+    const reason = rawReason ? describeFailure(rawReason).message : t('保存失败，请重试');
+    await hooks.announce(captureFailureNotice(reason), reason, false, task.tabId);
+    return { outcome: 'failed', report: result.report, error: reason };
+  }
+  if (reportOutcome === 'unknown') {
+    const reason = t('桌面端没有确认保存结果，请稍后重试。');
+    await hooks.announce(
+      { kind: 'warn', title: t('保存结果未确认'), sub: reason },
+      reason,
+      false,
+      task.tabId,
+    );
+    return { outcome: 'unknown', report: result.report, error: reason };
+  }
+  return {
+    outcome: reportOutcome === 'exists' ? 'exists' : 'saved',
+    report: result.report,
+    port: probe.port,
+    token,
+  };
 }
 
 /* ------------------------------------------------------------------ */
@@ -295,12 +323,15 @@ async function runArticleTask(task: ArticleSaveTask, hooks: SaveTaskHooks): Prom
       (queuedNote ? ` ${queuedNote}` : '');
     return finish(hooks, task, { outcome: 'queued', title: t('连接中断，已先暂存到离线队列'), detail });
   }
-  if (delivered.outcome === 'failed' || !delivered.report) {
+  if (delivered.outcome === 'failed' || delivered.outcome === 'unknown' || !delivered.report) {
+    const unconfirmed = delivered.outcome === 'unknown';
     return finish(hooks, task, {
       outcome: 'failed',
-      title: t('保存失败'),
-      detail: delivered.error ?? t('内容没有发出去，请稍后重试。'),
-      suggestImages: true,
+      title: unconfirmed ? t('保存结果未确认') : t('保存失败'),
+      detail:
+        delivered.error ??
+        (unconfirmed ? t('桌面端没有确认保存结果，请稍后重试。') : t('内容没有发出去，请稍后重试。')),
+      suggestImages: !unconfirmed,
     });
   }
 
@@ -390,21 +421,33 @@ async function runImagesTask(task: ImagesSaveTask, hooks: SaveTaskHooks): Promis
       (task.truncationNote ? ` ${task.truncationNote}` : '');
     return finish(hooks, task, { outcome: 'queued', title: t('已先暂存到离线队列'), detail });
   }
-  if (delivered.outcome === 'failed' || !delivered.report) {
+  if (delivered.outcome === 'failed' || delivered.outcome === 'unknown' || !delivered.report) {
+    const unconfirmed = delivered.outcome === 'unknown';
     return finish(hooks, task, {
       outcome: 'failed',
-      title: t('保存失败'),
-      detail: delivered.error ?? t('内容没有发出去，请稍后重试。'),
-      suggestImages: true,
+      title: unconfirmed ? t('保存结果未确认') : t('保存失败'),
+      detail:
+        delivered.error ??
+        (unconfirmed ? t('桌面端没有确认保存结果，请稍后重试。') : t('内容没有发出去，请稍后重试。')),
+      suggestImages: !unconfirmed,
     });
   }
   const report = delivered.report;
-  const detail =
-    report.accepted > 0
-      ? tf('已写入 Fullfold。{0}', task.truncationNote ? task.truncationNote : '').trim()
-      : `${task.truncationNote ?? t('桌面端没有新增内容。')}`;
+  const hasNew = delivered.outcome === 'saved' && report.accepted > 0;
+  const counts = captureReportCounts(report);
+  const detail = hasNew
+    ? tf(
+        '已写入 Fullfold。{0}',
+        [report.failed.length > 0 ? counts : '', task.truncationNote ?? ''].filter(Boolean).join(' '),
+      ).trim()
+    : `${task.truncationNote ?? t('桌面端没有新增内容。')}`;
+  const noticeDetail = hasNew
+    ? report.failed.length > 0
+      ? counts
+      : t('图片已写入 Fullfold。')
+    : t('这些图片已经在库里。');
   await hooks.announce(
-    captureSuccessNotice(task.label, report.accepted > 0 ? t('图片已写入 Fullfold。') : t('这些图片已经在库里。')),
+    captureSuccessNotice(task.label, noticeDetail),
     task.label,
     true,
     task.tabId,
@@ -415,6 +458,7 @@ async function runImagesTask(task: ImagesSaveTask, hooks: SaveTaskHooks): Promis
     detail,
     savedIds: report.items,
     report,
+    ...(delivered.outcome === 'exists' ? { duplicate: true } : {}),
   });
 }
 

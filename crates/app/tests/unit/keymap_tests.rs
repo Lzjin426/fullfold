@@ -2,9 +2,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::app::shortcut_actions::{reader_overlay_action, ReaderOverlayAction};
 use crate::keymap::{
-    apply_conflict_swap, command_supported_on, effective_chord_with, find_conflict, find_command,
+    apply_conflict_swap, effective_chord_with, find_conflict, find_command,
     filtered_rows, matched_command, reset_all_overrides, reset_override, sync_global_overrides,
-    validate_recorded_chord, Chord, KeyMods, PendingConflict, COMMANDS, ShortcutGroupId,
+    validate_recorded_chord, write_override, Chord, KeyMods, PendingConflict, COMMANDS, ShortcutGroupId,
 };
 use crate::platform::PlatformCaps;
 
@@ -19,14 +19,14 @@ fn linux() -> PlatformCaps {
 }
 
 #[::core::prelude::v1::test]
-fn command_table_has_unique_ids_and_all_three_groups() {
-    assert_eq!(ShortcutGroupId::ALL.len(), 3);
+fn command_table_has_unique_ids_and_all_groups() {
+    assert_eq!(ShortcutGroupId::ALL.len(), 4);
     let mut ids = HashSet::new();
     for spec in COMMANDS {
         assert!(!spec.id.is_empty());
         assert!(ids.insert(spec.id), "重复命令 id: {}", spec.id);
         assert!(
-            Chord::parse(spec.default_chord).is_some(),
+            Chord::parse(spec.default_chord).is_some() || spec.is_system() && spec.default_chord.is_empty(),
             "默认和弦非法: {} => {}",
             spec.id,
             spec.default_chord
@@ -41,7 +41,7 @@ fn command_table_has_unique_ids_and_all_three_groups() {
 fn default_bindings_are_globally_unique() {
     let mut seen: HashMap<String, &str> = HashMap::new();
     for spec in COMMANDS {
-        let chord = Chord::parse(spec.default_chord).expect("合法默认和弦");
+        let Some(chord) = Chord::parse(spec.default_chord) else { continue; };
         let key = format!("{chord:?}");
         if let Some(prev) = seen.insert(key, spec.id) {
             panic!("默认快捷键重复: {} 与 {}", prev, spec.id);
@@ -133,7 +133,7 @@ fn platform_keycaps_use_native_symbols_on_mac_and_standard_names_elsewhere() {
     // Windows / Linux 任何默认键帽都不得出现 macOS 专有符号或 Cmd/Ctrl 混写。
     for spec in COMMANDS {
         for platform in [win(), linux()] {
-            let chord = Chord::parse(spec.default_chord).unwrap();
+            let Some(chord) = Chord::parse(spec.default_chord) else { continue; };
             let joined: String = chord.keycaps(platform).concat();
             for sym in ['⌘', '⌥', '⇧', '⌃', '⌫', '↩'] {
                 assert!(!joined.contains(sym), "{} 在 Windows 出现 {sym}", spec.id);
@@ -143,7 +143,7 @@ fn platform_keycaps_use_native_symbols_on_mac_and_standard_names_elsewhere() {
         }
     }
     for spec in COMMANDS {
-        let chord = Chord::parse(spec.default_chord).unwrap();
+        let Some(chord) = Chord::parse(spec.default_chord) else { continue; };
         let joined: String = chord.keycaps(mac()).concat();
         assert!(!joined.contains("Ctrl"), "{} 在 macOS 出现 Ctrl", spec.id);
         assert!(!joined.contains("Shift"), "{} 在 macOS 出现 Shift", spec.id);
@@ -263,7 +263,7 @@ fn filtered_rows_support_query_and_custom_bindings() {
     let all = filtered_rows("", &overrides, win());
     assert_eq!(all.len(), ShortcutGroupId::ALL.len());
     let total: usize = all.iter().map(|(_, rows)| rows.len()).sum();
-    // Windows 上 `global.capture` 由顶部独立全局热键卡片承载，不在下方分组重复。
+    // Windows 的最小化交给系统窗口菜单。
     assert_eq!(total, COMMANDS.len() - 1);
 
     let by_key = filtered_rows("ctrl", &overrides, win());
@@ -305,30 +305,69 @@ fn wire_round_trip_preserves_plus_and_backslash() {
 }
 
 #[::core::prelude::v1::test]
-fn global_capture_is_platform_gated_and_never_duplicated_in_groups() {
+fn system_rows_appear_once_and_keep_legacy_paste_with_unassigned_new_actions() {
     let overrides = BTreeMap::new();
     for platform in [win(), mac(), linux()] {
-        let ids: Vec<&str> = filtered_rows("", &overrides, platform)
-            .into_iter()
-            .flat_map(|(_, rows)| rows)
-            .map(|row| row.spec.id)
-            .collect();
-        assert!(
-            !ids.contains(&"global.capture"),
-            "global.capture 不应出现在分组列表（会自动重复或平台不支持）"
-        );
+        let groups = filtered_rows("", &overrides, platform);
+        let rows: Vec<_> = groups.iter().flat_map(|(_, rows)| rows)
+            .filter(|row| row.spec.is_system()).collect();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].spec.id, "global.capture");
+        assert_eq!(rows[0].chord.as_ref().unwrap().to_wire(), "mod+alt+v");
+        assert!(rows[1..].iter().all(|row| row.chord.is_none()));
     }
-    let from_search = filtered_rows("全局快捷粘贴", &overrides, win());
-    assert!(
-        from_search
-            .iter()
-            .flat_map(|(_, rows)| rows)
-            .all(|row| row.spec.id != "global.capture")
-    );
-    let global = find_command("global.capture").unwrap();
-    assert!(command_supported_on(global, win()));
-    assert!(command_supported_on(global, mac()));
-    assert!(!command_supported_on(global, linux()));
+    let matching = filtered_rows("全局快捷粘贴", &overrides, win());
+    assert_eq!(matching[0].1.len(), 1);
+    assert_eq!(matching[0].1[0].spec.id, "global.capture");
+}
+
+#[::core::prelude::v1::test]
+fn legacy_shortcut_overrides_and_platform_window_defaults() {
+    let mut overrides = BTreeMap::from([
+        ("search.panel".into(), "mod+p".into()),
+        ("global.capture".into(), "mod+alt+g".into()),
+    ]);
+    assert_eq!(effective_chord_with("search.panel", &overrides).unwrap().to_wire(), "mod+p");
+    assert_eq!(effective_chord_with("global.capture", &overrides).unwrap().to_wire(), "mod+alt+g");
+    assert_eq!(effective_chord_with("global.search", &overrides), None);
+    assert_eq!(effective_chord_with("global.visibility", &overrides), None);
+    let ctrl_alt = KeyMods { control: true, alt: true, ..Default::default() };
+    assert!(matched_command("g", ctrl_alt, false, &overrides).is_none());
+    assert_eq!(matched_command("f11", KeyMods::default(), false, &overrides).unwrap().id, "window.fullscreen");
+    assert!(matched_command("f11", KeyMods::default(), true, &overrides).is_none());
+    assert_eq!(matched_command("m", KeyMods { platform: true, ..Default::default() }, true, &overrides).unwrap().id, "window.minimize");
+    write_override(&mut overrides, "global.search", &Chord::parse("mod+alt+k").unwrap());
+    assert!(reset_override(&mut overrides, "global.search"));
+    assert_eq!(effective_chord_with("global.search", &overrides), None);
+}
+
+#[::core::prelude::v1::test]
+fn legacy_shift_f6_keeps_its_owner_and_restores_focus_cycle_after_reset() {
+    let key = "f6";
+    let mods = KeyMods { shift: true, ..Default::default() };
+    let mut overrides = BTreeMap::from([("search.panel".into(), "shift+f6".into())]);
+
+    for platform in [mac(), win(), linux()] {
+        let window_action = |overrides: &BTreeMap<_, _>| {
+            crate::keymap::window_command(key, mods, platform, overrides)
+        };
+        let focus_chord = |overrides: &BTreeMap<_, _>| {
+            filtered_rows("聚焦上一区域", overrides, platform)
+                .into_iter().flat_map(|(_, rows)| rows)
+                .find(|row| row.spec.id == "focus.previous").unwrap().chord
+        };
+        assert_eq!(window_action(&overrides), None);
+        assert_eq!(focus_chord(&overrides), None);
+        assert_eq!(matched_command(key, mods, platform.is_macos, &overrides).unwrap().id, "search.panel");
+        let mut reset = overrides.clone();
+        assert!(reset_override(&mut reset, "search.panel"));
+        assert_eq!(window_action(&reset), Some("focus.previous"));
+        assert_eq!(focus_chord(&reset).unwrap().to_wire(), "shift+f6");
+    }
+
+    let chord = Chord::parse("shift+f6").unwrap();
+    assert!(find_conflict("search.panel", &chord, &overrides).is_none());
+    assert!(reset_all_overrides(&mut overrides));
 }
 
 #[::core::prelude::v1::test]

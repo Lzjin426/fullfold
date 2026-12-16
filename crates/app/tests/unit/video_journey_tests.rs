@@ -12,7 +12,7 @@ use std::time::Duration;
 use web_time::Instant;
 
 use crate::platform::webview::{
-    VideoIpcEvent, VideoPage, VideoPlayerMode, VideoPlayerOptions, parse_video_ipc_message,
+    VideoIpcEvent, VideoPage, VideoPlayerOptions, parse_video_ipc_message,
 };
 use crate::state::video::VideoState;
 use crate::ui::video::geometry::{
@@ -273,13 +273,22 @@ fn multi_video_mutex_and_progress_memory_work_across_slots() {
 }
 
 #[::core::prelude::v1::test]
-fn video_ipc_parser_and_custom_player_html_cover_all_controls() {
+fn video_ipc_parser_and_native_player_html_cover_all_controls() {
     assert_eq!(
         parse_video_ipc_message(r#"{"type":"video-prefs","volume":64,"muted":true,"rate_x100":150}"#),
         Some(VideoIpcEvent::Prefs {
             volume: 64,
             muted: true,
             rate_x100: 150,
+        })
+    );
+    // 原生倍速菜单提供 0.5x，必须原样持久化，不能被归一化到 0.75x。
+    assert_eq!(
+        parse_video_ipc_message(r#"{"type":"video-prefs","volume":64,"muted":false,"rate_x100":50}"#),
+        Some(VideoIpcEvent::Prefs {
+            volume: 64,
+            muted: false,
+            rate_x100: 50,
         })
     );
     assert_eq!(
@@ -298,6 +307,13 @@ fn video_ipc_parser_and_custom_player_html_cover_all_controls() {
         Some(VideoIpcEvent::ToggleLightbox {
             video_id: "v1".into(),
             sec: 18.5,
+        })
+    );
+    assert_eq!(
+        parse_video_ipc_message(r#"{"type":"video-close-lightbox","video_id":"v1","sec":19.0}"#),
+        Some(VideoIpcEvent::CloseLightbox {
+            video_id: "v1".into(),
+            sec: 19.0,
         })
     );
     assert_eq!(
@@ -327,19 +343,81 @@ fn video_ipc_parser_and_custom_player_html_cover_all_controls() {
         resume_ms: Some(46_000),
         is_gif: false,
     };
-    let html_lightbox = crate::platform::webview::video_player::render_player_html(
+    let html = crate::platform::webview::video_player::render_player_html(
         &page,
         &VideoPlayerOptions {
-            mode: VideoPlayerMode::Lightbox,
             volume: 60,
             muted: false,
             playback_rate_x100: 125,
         },
+        42,
+        true,
     );
-    assert!(html_lightbox.contains("mode='lightbox'"));
-    assert!(html_lightbox.contains("curVol=60"));
-    assert!(html_lightbox.contains("indexOf(125)"));
-    assert!(html_lightbox.contains("video-close-lightbox"));
-    assert!(!html_lightbox.contains("pip"));
-    assert_eq!(html_lightbox.matches("</script>").count(), 1);
+    // 原生控制条：必须存在 controls，且不得被脚本禁用。
+    assert!(
+        html.contains("<video id=\"v\" controls playsinline"),
+        "播放页必须使用原生 video controls"
+    );
+    assert!(!html.contains("controls=false"), "禁止禁用原生控制条");
+    assert!(!html.contains("v.controls"), "禁止脚本改写 controls 属性");
+    assert!(html.contains("autoplay"), "autoplay=true 必须输出 autoplay 属性");
+    assert!(html.contains("resumeSec=46.000"), "resume_ms 必须注入续播秒数");
+    // 禁止仿制：不得绘制自绘播放栏、重复按钮或覆盖原生控件的遮挡层。
+    for forbidden in [
+        "class=\"hud\"",
+        "id=\"hud\"",
+        "bPlay",
+        "bBack",
+        "bFwd",
+        "bMute",
+        "bSpd",
+        "bZoom",
+        "scrub",
+        "mainBar",
+        "topChip",
+        "type=\"range\"",
+        "<button",
+        "video-open-pip",
+    ] {
+        assert!(
+            !html.contains(forbidden),
+            "禁止自绘控制条/重复按钮/遮挡层或浮窗入口：{forbidden}"
+        );
+    }
+    // 不得覆盖原生控件或吞点击/拖动/键盘：无单击处理，无自绘拖动；
+    // 宿主播放快捷键在焦点不落在原生控件/视频本体时才接管，原生控件键盘优先。
+    assert!(!html.contains("addEventListener('click'"), "不得监听点击干扰原生控件");
+    assert!(html.contains("addEventListener('dblclick'"));
+    for forbidden in ["pointerdown", "pointermove", "setPointerCapture"] {
+        assert!(!html.contains(forbidden), "不得吞原生指针交互：{forbidden}");
+    }
+    assert!(
+        html.contains("e.target!==v&&document.activeElement!==v"),
+        "页面快捷键必须避开原生控件/视频焦点"
+    );
+    for expected in [
+        "e.key===' '",
+        "ArrowLeft",
+        "ArrowRight",
+        "ArrowUp",
+        "ArrowDown",
+    ] {
+        assert!(html.contains(expected), "必须保留宿主键盘快捷键：{expected}");
+    }
+    // 原生控件事件驱动的持久化与进度回报必须保留。
+    assert!(html.contains("volumechange"), "原生音量/静音变化必须触发偏好持久化");
+    assert!(html.contains("ratechange"), "原生倍速菜单变化必须触发偏好持久化");
+    assert!(html.contains("video-prefs"), "必须回传音量/静音/倍速偏好");
+    assert!(html.contains("video-meta"), "必须回报视频尺寸元数据");
+    assert!(html.contains("video-progress"), "播放页必须回传播放进度 IPC");
+    assert!(html.contains("seeked"), "原生拖动进度落点必须立即回报进度");
+    assert!(html.contains("video-contextmenu"), "右键菜单必须保留");
+    assert!(
+        html.contains("video-toggle-lightbox") && html.contains("video-close-lightbox")
+    );
+    assert!(html.contains("__ffVideoCmd"), "宿主快捷键命令桥必须保留");
+    assert!(html.contains("initVol=60"), "音量偏好必须注入");
+    assert!(html.contains("initRate=125"), "倍速偏好必须注入");
+    assert!(html.contains("v.playbackRate=initRate/100"), "载入即应用记忆倍速");
+    assert_eq!(html.matches("</script>").count(), 1);
 }

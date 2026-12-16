@@ -107,7 +107,9 @@ impl AppView {
         {
             min_btn = min_btn.on_click(|_, window, _| window.minimize_window());
             max_btn = max_btn.on_click(|_, window, _| window.zoom_window());
-            close_btn = close_btn.on_click(|_, window, _| window.remove_window());
+            close_btn = close_btn.on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.request_window_close(window, cx);
+            }));
         }
 
         Some(bar.child(min_btn).child(max_btn).child(close_btn))
@@ -356,23 +358,31 @@ impl Render for AppView {
             ))
             .on_drag_move::<DragItems>(cx.listener(
                 |this, ev: &DragMoveEvent<DragItems>, window, cx| {
+                    if ev.event.pressed_button != Some(MouseButton::Left) {
+                        this.cancel_compare_drag(window, cx);
+                        return;
+                    }
                     let pos = ev.event.position;
                     let vp = window.viewport_size();
                     let local = (pos.x.as_f32(), pos.y.as_f32());
                     let viewport = (vp.width.as_f32(), vp.height.as_f32());
                     let ids = ev.drag(cx).ids.clone();
-                    this.note_compare_drag_library(ids, local, viewport);
+                    this.note_compare_drag_library(ids, local, viewport, window, cx);
                     cx.notify();
                 },
             ))
             .on_drag_move::<DragQuietImages>(cx.listener(
                 |this, ev: &DragMoveEvent<DragQuietImages>, window, cx| {
+                    if ev.event.pressed_button != Some(MouseButton::Left) {
+                        this.cancel_compare_drag(window, cx);
+                        return;
+                    }
                     let pos = ev.event.position;
                     let vp = window.viewport_size();
                     let local = (pos.x.as_f32(), pos.y.as_f32());
                     let viewport = (vp.width.as_f32(), vp.height.as_f32());
                     let items = ev.drag(cx).items.clone();
-                    this.note_compare_drag_quiet(items, local, viewport);
+                    this.note_compare_drag_quiet(items, local, viewport, window, cx);
                     cx.notify();
                 },
             ));
@@ -429,11 +439,22 @@ impl Render for AppView {
             .child(compare_drag_watcher)
             .track_focus(&focus)
             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                if this.video.close_guard_open {
+                    this.handle_key(ev, window, cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                if ev.keystroke.key == "escape" && this.cancel_compare_drag(window, cx) {
+                    cx.stop_propagation();
+                    return;
+                }
                 if this.handle_shortcut_recording_capture(ev, cx) {
                     cx.stop_propagation();
                     return;
                 }
-                if this.handle_global_search_capture(ev, window, cx) {
+                if this.handle_focus_cycle(ev, window, cx)
+                    || this.handle_global_search_capture(ev, window, cx)
+                {
                     cx.stop_propagation();
                 }
             }))

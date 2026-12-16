@@ -408,7 +408,7 @@ impl AppView {
         }
 
         // —— 统一可滚动导航列表 ——
-        let scroll = self.render_sidebar_navigation(fullscreen, cx);
+        let scroll = self.render_sidebar_navigation(fullscreen, window, cx);
         inner = inner.child(scroll);
 
         // —— 回收站：固定在文件夹 / 标签列表下方、贴近底栏，与顶部主导航区分 ——
@@ -772,4 +772,5 @@ mod tests {
 }
 
 mod navigation;
+mod navigation_focus;
 mod updates;

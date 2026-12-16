@@ -4,6 +4,7 @@
 pub(crate) mod apple_photos;
 pub(crate) mod caps;
 pub(crate) mod compare_window;
+mod compare_window_motion;
 pub(crate) mod locale;
 #[cfg(target_os = "macos")]
 pub(crate) mod macos_cg;
@@ -14,3 +15,5 @@ pub(crate) mod shell;
 pub mod webview;
 
 pub(crate) use caps::{caps, PlatformCaps};
+
+pub(crate) mod shortcut_window;

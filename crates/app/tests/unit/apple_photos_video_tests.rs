@@ -26,7 +26,7 @@ fn quiet_state_for_test() -> QuietState {
         pending: false,
         repos: Vec::new(),
         repo_counts: HashMap::new(),
-        count_scans_inflight: HashSet::new(),
+        count_scans_inflight: HashMap::new(),
         loaded_repo: None,
         scan_generation: 0,
         flat: Rc::new(Vec::new()),
@@ -55,6 +55,392 @@ fn quiet_state_for_test() -> QuietState {
         marquee_anchor: None,
         apple: ApplePhotosState::default(),
     }
+}
+
+#[test]
+fn only_full_authorization_can_adopt_a_previous_scan() {
+    use crate::state::quiet::{apple_check_action, AppleCheckAction};
+    assert_eq!(
+        apple_check_action(true, PhotoPermission::Authorized, true, false),
+        AppleCheckAction::Settle,
+        "首扫尚无画面/已见 ID 时不得接管前一代扫描，必须重扫"
+    );
+    assert_eq!(
+        apple_check_action(true, PhotoPermission::Authorized, true, true),
+        AppleCheckAction::AdoptRunningScan,
+        "已有就绪画面且权限未变时可接管运行中的后台刷新扫描"
+    );
+    assert_eq!(
+        apple_check_action(true, PhotoPermission::Limited, true, true),
+        AppleCheckAction::CancelScanAndReveal,
+        "Limited 只核对过当前画面，在途结果仍属旧代"
+    );
+    assert_eq!(
+        apple_check_action(true, PhotoPermission::Authorized, false, false),
+        AppleCheckAction::ResumeScan
+    );
+    assert_eq!(
+        apple_check_action(true, PhotoPermission::Authorized, false, true),
+        AppleCheckAction::RevealOnly
+    );
+    assert_eq!(
+        apple_check_action(true, PhotoPermission::Denied, false, true),
+        AppleCheckAction::Settle,
+        "撤权即使权限枚举未变也不得复用旧画面"
+    );
+    assert_eq!(
+        apple_check_action(false, PhotoPermission::Limited, false, true),
+        AppleCheckAction::Settle,
+        "权限或范围变化必须清空旧清单重扫"
+    );
+}
+
+#[test]
+fn limited_scope_must_be_proven_unchanged_before_reuse() {
+    use crate::bg::apple_ops::apple_check_is_unchanged;
+    use crate::state::quiet::{apple_check_action, AppleCheckAction};
+
+    let ids = vec!["A/L0/1".to_string(), "A/L0/2".to_string()];
+    // 首扫 / 范围未知：没有已见 ID 绝不能当“未变”，更不能接管前一代扫描。
+    assert!(
+        !apple_check_is_unchanged(PhotoPermission::Limited, PhotoPermission::Limited, None, |_| {
+            panic!("未知范围不得调用匹配或当作未变")
+        }),
+        "Limited 无已见 ID 时必须视为未知变化"
+    );
+    assert_eq!(
+        apple_check_action(false, PhotoPermission::Limited, true, false),
+        AppleCheckAction::Settle,
+        "首扫跨代且范围未知必须清空重扫，不能接管旧扫描"
+    );
+    assert_eq!(
+        apple_check_action(true, PhotoPermission::Authorized, true, false),
+        AppleCheckAction::Settle,
+        "首扫跨代即使授权枚举未变也不得接管前一代扫描"
+    );
+    // 已证明：总数与逐个已见 ID 都吻合才允许未变。
+    assert!(apple_check_is_unchanged(
+        PhotoPermission::Limited,
+        PhotoPermission::Limited,
+        Some(&ids),
+        |seen| {
+            assert_eq!(seen, ids.as_slice());
+            Some(true)
+        }
+    ));
+    // 同数换图（合成集合）：总数仍为 2，但旧已见 ID 少了 A/L0/2 → 不得复用。
+    let swapped = ["A/L0/1".to_string(), "A/L0/3".to_string()];
+    assert!(!apple_check_is_unchanged(
+        PhotoPermission::Limited,
+        PhotoPermission::Limited,
+        Some(&ids),
+        |seen| Some(seen.len() == swapped.len() && seen.iter().all(|id| swapped.contains(id)))
+    ));
+    // 范围缩小（合成集合）：库内只剩 1 张 → 不得复用。
+    let shrunk = ["A/L0/1".to_string()];
+    assert!(!apple_check_is_unchanged(
+        PhotoPermission::Limited,
+        PhotoPermission::Limited,
+        Some(&ids),
+        |seen| Some(seen.len() == shrunk.len() && seen.iter().all(|id| shrunk.contains(id)))
+    ));
+    // 匹配查询失败（false/None）同样不得复用。
+    assert!(!apple_check_is_unchanged(
+        PhotoPermission::Limited,
+        PhotoPermission::Limited,
+        Some(&ids),
+        |_| Some(false)
+    ));
+    assert!(!apple_check_is_unchanged(
+        PhotoPermission::Limited,
+        PhotoPermission::Limited,
+        Some(&ids),
+        |_| None
+    ));
+    // 权限变化或不可读：即使枚举值相同也不得复用。
+    assert!(!apple_check_is_unchanged(
+        PhotoPermission::Authorized,
+        PhotoPermission::Limited,
+        None,
+        |_| panic!()
+    ));
+    assert!(!apple_check_is_unchanged(
+        PhotoPermission::Denied,
+        PhotoPermission::Denied,
+        None,
+        |_| panic!()
+    ));
+    // 全库授权状态未变才允许正常切回复用。
+    assert!(apple_check_is_unchanged(
+        PhotoPermission::Authorized,
+        PhotoPermission::Authorized,
+        None,
+        |_| panic!()
+    ));
+}
+
+#[test]
+fn limited_scan_validates_its_own_clearance_before_publication() {
+    use crate::bg::apple_ops::apple_scan_scope_matches;
+
+    let scanned = QuietGallery {
+        total_images: 2,
+        uncategorized: ["A", "B"]
+            .into_iter()
+            .map(|id| QuietImage { source_id: id.into(), ..Default::default() })
+            .collect(),
+        ..Default::default()
+    };
+    for (allowed, expected) in [
+        (&["A", "B"][..], true),
+        (&["A", "C"][..], false),
+        (&["A"][..], false),
+    ] {
+        assert_eq!(
+            apple_scan_scope_matches(PhotoPermission::Limited, &scanned, |ids| {
+                assert_eq!(ids, ["A", "B"]);
+                Some(ids.len() == allowed.len() && ids.iter().all(|id| allowed.contains(&id.as_str())))
+            }),
+            expected,
+        );
+    }
+    assert!(!apple_scan_scope_matches(PhotoPermission::Limited, &scanned, |_| None));
+    assert!(apple_scan_scope_matches(PhotoPermission::Authorized, &scanned, |_| {
+        panic!("全库授权无需核对清单")
+    }));
+}
+
+#[test]
+fn limited_recheck_validates_current_gallery_before_saved_snapshot() {
+    use crate::bg::apple_ops::apple_check_is_unchanged;
+    use crate::ui::quiet_gallery_view::QuietRepo;
+
+    for (current, allowed) in [
+        (&["A", "B", "C"][..], &["A", "B"][..]),
+        (&["A", "C"][..], &["A", "B"][..]),
+        (&["A", "C"][..], &["A", "C"][..]),
+    ] {
+        let mut state = quiet_state_for_test();
+        state.repos.push(QuietRepo {
+            id: "apple".into(),
+            name: "Apple".into(),
+            path: APPLE_PHOTOS_REPO_PATH.into(),
+            color: None,
+            kind: ExternalRepoKind::ApplePhotos,
+            available: true,
+        });
+        state.apple.permission = PhotoPermission::Limited;
+        state.apple.permission_checked = true;
+        state.begin_scan_target("apple", true);
+        let gallery = |ids: &[&str]| QuietGallery {
+            total_images: ids.len(),
+            uncategorized: ids
+                .iter()
+                .map(|id| QuietImage {
+                    rel: id.to_string(),
+                    source_id: id.to_string(),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let root = PathBuf::from(APPLE_PHOTOS_REPO_PATH);
+        state.commit_scan("apple", root.clone(), gallery(&["A", "B"]));
+        state.remember_active_snapshot();
+        state.commit_scan("apple", root, gallery(current));
+
+        let seen = state.apple_known_limited_ids("apple").unwrap();
+        assert_eq!(seen, current);
+        let unchanged = apple_check_is_unchanged(
+            PhotoPermission::Limited,
+            PhotoPermission::Limited,
+            Some(&seen),
+            |seen| {
+                Some(
+                    seen.len() == allowed.len()
+                        && seen.iter().all(|id| allowed.contains(&id.as_str())),
+                )
+            },
+        );
+        assert_eq!(unchanged, current == allowed);
+
+        state.start_loading_repo("apple");
+        assert_eq!(state.apple_known_limited_ids("apple").unwrap(), ["A", "B"]);
+        assert!(state.restore_snapshot("apple"));
+        assert_eq!(
+            state.flat.iter().map(|image| image.source_id.as_str()).collect::<Vec<_>>(),
+            ["A", "B"]
+        );
+    }
+}
+
+#[test]
+fn permission_change_hides_all_old_apple_state_until_new_scan_lands() {
+    use crate::state::quiet::{APPLE_UNVERIFIED_EPOCH, ApplePreviewPhase, AppleVideoPhase};
+    use crate::ui::quiet_gallery_view::QuietRepo;
+
+    let epoch = 9u64;
+    let mut state = quiet_state_for_test();
+    state.repos.push(QuietRepo {
+        id: "apple".into(),
+        name: "Apple".into(),
+        path: APPLE_PHOTOS_REPO_PATH.into(),
+        color: None,
+        kind: ExternalRepoKind::ApplePhotos,
+        available: true,
+    });
+    state.loaded_repo = Some("apple".into());
+    state.root = Some(PathBuf::from(APPLE_PHOTOS_REPO_PATH));
+    state.phase = QuietGalleryPhase::Ready(Rc::new(QuietGallery {
+        groups: Vec::new(),
+        total_images: 1,
+        uncategorized: vec![QuietImage {
+            rel: "apple-photo/old".into(),
+            name: "IMG_OLD.HEIC".into(),
+            mtime: 1,
+            size: 10,
+            width: 100,
+            height: 100,
+            is_video: false,
+            duration_ms: 0,
+            favorite: false,
+            source_id: "A/L0/OLD".into(),
+        }],
+        docs_total: 0,
+    }));
+    state.flat = Rc::new(vec![QuietImage {
+        rel: "apple-photo/old".into(),
+        name: "IMG_OLD.HEIC".into(),
+        source_id: "A/L0/OLD".into(),
+        ..Default::default()
+    }]);
+    state.owners = Rc::new(HashMap::new());
+    state.selection = vec!["apple-photo/old".into()];
+    state.apple.active = true;
+    state.apple.permission = PhotoPermission::Authorized;
+    state.apple.permission_checked = true;
+    state.apple.checked_epoch = epoch;
+    state.apple.scan_epoch = epoch;
+    state.apple.count_epoch = Some(epoch);
+    let (preview_gen, _) = state.apple.begin_preview_request();
+    let (video_gen, _) = state.apple.begin_video_request();
+    state.apple
+        .previews
+        .insert("A/L0/OLD".into(), ApplePreviewPhase::Ready(PathBuf::from("p.jpg")));
+    state
+        .apple
+        .videos
+        .insert("A/L0/OLD".into(), AppleVideoPhase::Preparing);
+    state.repo_counts.insert("apple".into(), 1);
+    state
+        .thumbs
+        .insert((PathBuf::from("apple-photo://A/L0/OLD"), 512), PathBuf::from("t.jpg"));
+    state.remember_active_snapshot();
+    assert!(state.has_snapshot("apple"));
+    let old_gen = state.begin_scan_target("apple", true);
+    state.apple.scan_epoch = epoch;
+    assert!(state.apple_scan_is_current("apple", old_gen, epoch));
+    assert!(!state.apple.content_unverified(true, epoch));
+    assert!(state.apple.entry_verified(epoch));
+
+    // 重扫尚未返回的中间状态：旧列表 / 快照 / 计数 / 详情来源 / 预览 / 缩略图全部不可见，
+    // 且遮挡必须保持关闭到新结果落地。
+    state.prepare_apple_rescan("apple");
+    assert!(matches!(state.phase, QuietGalleryPhase::Loading));
+    assert_eq!(state.phase.total(), None);
+    assert!(state.flat.is_empty());
+    assert!(state.root.is_none());
+    assert!(state.selection.is_empty());
+    assert!(state.owners.is_empty());
+    assert_eq!(state.pending_scroll_y, None);
+    assert!(!state.has_snapshot("apple"));
+    assert_eq!(state.apple.count_epoch, None);
+    assert!(state.repo_counts.get("apple").is_none());
+    assert!(state.apple.previews.is_empty());
+    assert!(state.apple.videos.is_empty());
+    assert!(!state.apple.preview_result_current(preview_gen), "旧预览回包必须按代际丢弃");
+    assert!(!state.apple.video_result_current(video_gen), "旧视频回包必须按代际丢弃");
+    assert!(state.thumbs.get(&(PathBuf::from("apple-photo://A/L0/OLD"), 512)).is_none());
+    assert_eq!(state.apple.checked_epoch, APPLE_UNVERIFIED_EPOCH);
+    assert!(state.apple.content_unverified(true, epoch));
+    assert!(!state.apple.entry_verified(epoch));
+    assert!(
+        !state.scan_result_is_current("apple", old_gen),
+        "旧代扫描结果在重扫期间必须作废"
+    );
+    assert!(!state.apple_scan_is_current("apple", old_gen, epoch));
+
+    // 新代扫描结果落地后才恢复可展示状态，列表只来自新结果。
+    let new_gen = state.begin_scan_target("apple", true);
+    state.apple.scan_epoch = epoch;
+    assert_ne!(new_gen, old_gen);
+    assert!(state.apple_scan_is_current("apple", new_gen, epoch));
+    state.commit_scan(
+        "apple",
+        PathBuf::from(APPLE_PHOTOS_REPO_PATH),
+        QuietGallery {
+            groups: Vec::new(),
+            total_images: 1,
+            uncategorized: vec![QuietImage {
+                rel: "apple-photo/new".into(),
+                name: "IMG_NEW.HEIC".into(),
+                mtime: 2,
+                size: 20,
+                width: 200,
+                height: 200,
+                is_video: false,
+                duration_ms: 0,
+                favorite: false,
+                source_id: "A/L0/NEW".into(),
+            }],
+            docs_total: 0,
+        },
+    );
+    state.apple.checked_epoch = state.apple.scan_epoch;
+    assert!(!state.apple.content_unverified(true, epoch));
+    assert!(state.apple.entry_verified(epoch));
+    assert_eq!(state.flat[0].source_id, "A/L0/NEW");
+}
+
+#[test]
+fn verified_session_switch_and_unverified_gate_states() {
+    use crate::state::quiet::APPLE_UNVERIFIED_EPOCH;
+    let mut apple = ApplePhotosState::default();
+    apple.permission = PhotoPermission::Authorized;
+    apple.permission_checked = true;
+    apple.checked_epoch = 4;
+    assert!(apple.entry_verified(4));
+    assert!(!apple.entry_verified(5));
+    assert!(!apple.content_unverified(true, 4));
+    assert!(!apple.content_unverified(false, 4));
+    // 权限变化 / 未知：哨兵或未核对都必须遮挡，且置回当前代际前不得复用。
+    apple.invalidate_content_verification();
+    assert_eq!(apple.checked_epoch, APPLE_UNVERIFIED_EPOCH);
+    assert!(apple.content_unverified(true, 4));
+    assert!(!apple.entry_verified(4));
+    apple.permission_checked = false;
+    apple.checked_epoch = 4;
+    assert!(apple.content_unverified(true, 4));
+    assert!(!apple.entry_verified(4));
+    // 正常核验通过后恢复可复用。
+    apple.permission_checked = true;
+    apple.permission = PhotoPermission::Authorized;
+    apple.checked_epoch = 4;
+    assert!(!apple.content_unverified(true, 4));
+    assert!(apple.entry_verified(4));
+}
+
+#[test]
+fn apple_scan_cannot_cross_an_app_deactivation_even_before_a_recheck_starts() {
+    let mut state = quiet_state_for_test();
+    let generation = state.begin_scan_target("apple", true);
+    state.apple.scan_epoch = 7;
+    assert!(state.apple_scan_is_current("apple", generation, 7));
+    assert!(!state.apple_scan_is_current("apple", generation, 8));
+    let next = state.begin_scan_target("apple", true);
+    state.apple.scan_epoch = 8;
+    assert!(!state.apple_scan_is_current("apple", generation, 8));
+    assert!(state.apple_scan_is_current("apple", next, 8));
 }
 
 #[test]
@@ -105,12 +491,14 @@ fn apple_all_and_favorites_views_switch_and_count_from_full_gallery() {
     assert_eq!(apple_photos::view_counts(&gallery.uncategorized), (2, 1));
 
     let mut state = quiet_state_for_test();
-    state.apple.active = true;
-    state.root = Some(PathBuf::from(APPLE_PHOTOS_REPO_PATH));
-    state.show_cached_gallery(
+    let generation = state.begin_scan_target("apple-repo", true);
+    state.start_loading_repo("apple-repo");
+    assert!(state.phase.total().is_none());
+    assert!(state.scan_result_is_current("apple-repo", generation));
+    state.commit_scan(
         "apple-repo",
         PathBuf::from(APPLE_PHOTOS_REPO_PATH),
-        gallery.clone(),
+        gallery,
     );
     assert_eq!(state.flat.len(), 2);
     assert_eq!(state.apple_view_counts(), (2, 1));
@@ -136,6 +524,20 @@ fn apple_all_and_favorites_views_switch_and_count_from_full_gallery() {
         source_local_id(&video.thumb_source(std::path::Path::new(APPLE_PHOTOS_REPO_PATH))).as_deref(),
         Some("A/L0/002")
     );
+
+    // 刷新期间旧结果、旧照片和计数都不能当作本次读取的结果。
+    state.start_loading_repo("apple-repo");
+    let next = state.begin_scan_target("apple-repo", true);
+    assert!(!state.scan_result_is_current("apple-repo", generation));
+    assert!(state.scan_result_is_current("apple-repo", next));
+    assert!(state.flat.is_empty());
+    assert_eq!(state.phase.total(), None);
+    state.commit_scan(
+        "apple-repo",
+        PathBuf::from(APPLE_PHOTOS_REPO_PATH),
+        QuietGallery::default(),
+    );
+    assert_eq!(state.phase.total(), Some(0));
     let _ = QuietEntry::Skeleton;
 }
 

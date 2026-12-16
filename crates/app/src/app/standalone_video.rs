@@ -33,6 +33,9 @@ pub(crate) fn standalone_video_page(
 impl AppView {
     /// 预览层独立视频的遮挡判定：只有预览本身可见且无弹窗/菜单/搜索/提示遮挡时才显示。
     pub(crate) fn should_show_standalone_webview(&self) -> bool {
+        if self.apple_content_unverified() {
+            return false;
+        }
         if !self
             .modal
             .overlay
@@ -133,7 +136,7 @@ impl AppView {
             (canvas.b * 255.0).round() as u8,
         ));
         self.snapshot_webview
-            .set_video_options(self.video_player_options(crate::snapshot_webview::VideoPlayerMode::Inline));
+            .set_video_options(self.video_player_options());
         let actions = self.snapshot_webview.sync(&frame);
         if let Some(job) = actions.create {
             let generation = job.generation;

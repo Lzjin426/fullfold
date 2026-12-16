@@ -72,3 +72,40 @@ fn ghost_radius_is_locked_to_10() {
         9.
     ));
 }
+
+#[test]
+fn portrait_drag_keeps_the_same_size_and_grab_point_across_the_window_edge() {
+    use crate::platform::compare_window::anchored_preview_origin;
+    use crate::ui::compare_window::{drag_release_opens_compare, pointer_outside_viewport};
+
+    let viewport = (1200., 800.);
+    let (w, h, pad_x, pad_y) = drag_ghost_geometry(220., 534.);
+    let source_grab = (110., 138.);
+    let grab = (source_grab.0 - pad_x, source_grab.1 - pad_y);
+    assert!(approx(w, 198.) && approx(h, 480.6));
+    assert!(approx(w / h, 220. / 534.));
+
+    let pointer_y = 350.;
+    for (stage, pointer_x, left, outside) in [
+        ("inside", 900., 801., false),
+        ("halfway across", 1200., 1101., false),
+        ("fully outside", 1360., 1261., true),
+        ("released outside", 1360., 1261., true),
+        ("released back inside", 1190., 1091., false),
+    ] {
+        let pointer = (pointer_x, pointer_y);
+        let origin = anchored_preview_origin(pointer, grab);
+        assert!(approx(origin.0, left) && approx(origin.1, 238.7), "{stage}");
+        let pointer_outside = pointer_outside_viewport(pointer, viewport);
+        assert_eq!(pointer_outside, outside, "{stage}");
+        if stage.starts_with("released") {
+            assert_eq!(
+                drag_release_opens_compare(pointer_outside, false, true),
+                outside,
+                "{stage}"
+            );
+        }
+        eprintln!("{stage}: cursor={pointer:?}, origin={origin:?}, preview={w:.1}×{h:.1}");
+    }
+    assert!(!drag_release_opens_compare(true, true, true));
+}

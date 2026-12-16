@@ -21,6 +21,7 @@ fn test_mount(root: &std::path::Path, allowed: std::path::PathBuf) -> MountedSna
             resume_ms: None,
             is_gif: false,
         }),
+        video_generation: 7,
         allowed_file: Some(allowed),
     }
 }
@@ -63,6 +64,11 @@ fn standalone_video_mount_serves_only_the_whitelisted_single_file() {
             .body(Vec::new())
             .unwrap()
     };
+    for generation in [6, 7] {
+        let url = format!("fullfold://localhost/pv-whitelist/__player__?v=v0&g={generation}");
+        let player = respond(&shared_mount, &options, request(&url));
+        assert_eq!(player.status().as_u16(), if generation == 7 { 200 } else { 404 });
+    }
     let ok = respond(
         &shared_mount,
         &options,

@@ -23,15 +23,22 @@ impl AppView {
             .bg(p.canvas)
             .overflow_hidden();
 
-        let apple_active = self.is_apple_repo_active();
-        let apple_blocked = apple_active && !self.quiet.apple.permission.can_read();
         let mut body = v_flex().flex_1().min_h(px(0.));
-        if apple_blocked {
-            body = body.child(self.render_apple_permission_guide(cx));
+        if self.is_apple_repo_active() {
+            let content = if self.apple_content_unverified()
+                && !matches!(self.quiet.phase, QuietGalleryPhase::Error(_))
+            {
+                quiet_center_state(
+                    IconName::Loader,
+                    crate::i18n::t("正在检查照片访问权限…"),
+                    "",
+                    &p,
+                )
+            } else {
+                self.render_apple_gallery(cx)
+            };
+            body = body.pt(px(TOP_SAFE_H)).child(content);
         } else {
-            if apple_active {
-                body = body.child(self.render_apple_view_bar(cx));
-            }
             let content = match &self.quiet.phase {
             QuietGalleryPhase::Hidden => quiet_center_state(
                 IconName::FolderSearch,
@@ -47,11 +54,8 @@ impl AppView {
                 message.as_str(),
                 &p,
             ),
-            QuietGalleryPhase::Ready(gallery) => {
+            QuietGalleryPhase::Ready(_) => {
                 if self.quiet.flat.is_empty() {
-                    if apple_active {
-                        self.apple_empty_state()
-                    } else {
                         let (hint, detail) = match self.active_quiet_repo().map(|repo| repo.kind) {
                             Some(fullfold_core::config::settings::ExternalRepoKind::Quiet) => (
                                 crate::i18n::t("这个外部仓库里还没有图片"),
@@ -61,19 +65,13 @@ impl AppView {
                                 crate::i18n::t("这个 Obsidian 库里还没有图片"),
                                 crate::i18n::t("素材/附件目录或库内暂未发现图片；换一个库或点右上角刷新。"),
                             ),
-                            Some(fullfold_core::config::settings::ExternalRepoKind::ApplePhotos) => (
-                                crate::i18n::t("照片库里还没有可浏览的照片"),
-                                crate::i18n::t("在系统照片 App 里添加照片或视频后，点右上角刷新。"),
-                            ),
                             _ => (
                                 crate::i18n::t("这个文件夹里还没有图片"),
                                 crate::i18n::t("换一个含图片的目录，或点右上角刷新重新扫描。"),
                             ),
                         };
                         quiet_center_state(IconName::Images, hint, detail, &p)
-                    }
                 } else {
-                    let _ = gallery;
                     self.render_quiet_grid(cx)
                 }
             }
@@ -98,7 +96,7 @@ impl AppView {
         }
 
         // 多选浮动操作条：批量导入所选图片。
-        if self.quiet_gallery_active() && self.quiet.selection.len() > 1 {
+        if self.quiet_gallery_active() && !self.apple_content_unverified() && self.quiet.selection.len() > 1 {
             area = area.child(self.render_quiet_batch_bar(cx));
         }
 
@@ -227,7 +225,7 @@ impl AppView {
             .child(retry)
     }
 
-    fn render_quiet_grid(&mut self, cx: &mut Context<Self>) -> Div {
+    pub(super) fn render_quiet_grid(&mut self, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
         let this = cx.entity();
         let rows = self.quiet.sizes.clone();
@@ -571,9 +569,12 @@ impl Render for EmptyDragGhost {
 }
 
 impl AppView {
-    /// 顶部安全区：布局里已经预留，这里只给测试与调试引用。
-    #[allow(dead_code)]
-    pub(crate) fn quiet_top_safe() -> f32 {
-        TOP_SAFE_H
+    /// Apple 标签行已经为悬浮工具栏留位，网格只需正常间距。
+    pub(crate) fn quiet_top_safe(&self) -> f32 {
+        if self.is_apple_repo_active() {
+            crate::GRID_GAP
+        } else {
+            TOP_SAFE_H
+        }
     }
 }

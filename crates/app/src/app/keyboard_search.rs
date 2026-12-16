@@ -201,7 +201,7 @@ impl AppView {
             mods,
             crate::platform::caps().is_macos,
             self.navigation.search_panel.is_some(),
-            self.window_controls.settings_tab.is_some(),
+            self.window_controls.settings_tab.is_some() || self.video.close_guard_open,
             self.any_input_composing(cx),
         );
         match action {

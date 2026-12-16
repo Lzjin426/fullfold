@@ -127,7 +127,7 @@ fn reporting_is_idempotent_and_only_sends_increments() {
     let mut sent: Vec<serde_json::Value> = Vec::new();
 
     // 第一次有 app_open=1：发送成功并记录已上报快照。
-    assert!(session.report_once(|body| {
+    assert!(session.report_once("2026-12-15", |body| {
         sent.push(serde_json::from_str(body).unwrap());
         true
     }));
@@ -136,7 +136,7 @@ fn reporting_is_idempotent_and_only_sends_increments() {
     let id = sent[0]["install_id"].as_str().unwrap().to_string();
 
     // 无新增量：即便再次触发也不重复上报（幂等）。
-    assert!(!session.report_once(|_| {
+    assert!(!session.report_once("2026-12-15", |_| {
         sent.push(serde_json::json!({"unexpected": true}));
         true
     }));
@@ -144,7 +144,7 @@ fn reporting_is_idempotent_and_only_sends_increments() {
 
     // 新业务计数：只携带当天完整累计值，ID 保持不变。
     session.increment("clip_save", "2026-12-15");
-    assert!(session.report_once(|body| {
+    assert!(session.report_once("2026-12-15", |body| {
         sent.push(serde_json::from_str(body).unwrap());
         true
     }));
@@ -155,17 +155,17 @@ fn reporting_is_idempotent_and_only_sends_increments() {
 
     // 服务端失败（断网/500）：不推进已上报快照，下次仍会重试同一增量。
     session.increment("search_open", "2026-12-15");
-    assert!(!session.report_once(|_| false));
+    assert!(!session.report_once("2026-12-15", |_| false));
     let stored: TelemetryStore =
         serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
     assert_eq!(stored.counts.search_open, 1);
     assert_eq!(stored.reported.search_open, 0);
-    assert!(session.report_once(|body| {
+    assert!(session.report_once("2026-12-15", |body| {
         let value: serde_json::Value = serde_json::from_str(body).unwrap();
         assert_eq!(value["counts"]["search_open"], 1);
         true
     }));
-    assert!(!session.report_once(|_| true));
+    assert!(!session.report_once("2026-12-15", |_| true));
 }
 
 #[test]
@@ -174,7 +174,7 @@ fn day_rollover_keeps_install_id_but_resets_counts() {
     let path = dir.path().join(TELEMETRY_FILE);
     let mut session = Session::open(path.clone(), "2026-12-15", true).unwrap();
     let first_id = session.store.install_id.clone();
-    assert!(session.report_once(|_| true));
+    assert!(session.report_once("2026-12-15", |_| true));
     session.increment("export_quiet", "2026-12-16");
     assert_eq!(session.store.day, "2026-12-16");
     assert_eq!(session.store.install_id, first_id);

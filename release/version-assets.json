@@ -17,11 +17,11 @@
   "independent": [
     {
       "path": "extension/public/manifest.json",
-      "why": "扩展独立编号：浏览器读取的清单版本；只有扩展真的改了才升版（桌面端设置页据此提醒旧版插件），不随应用版本联动"
+      "why": "扩展独立编号：浏览器读取的纯数字清单版本（桌面端设置页据此提醒旧版插件），不随应用版本联动；日常开发保持已发布基线，仅正式发版 patch +1，由 scripts/extension_version.py 对照 release/extension-version.json 核对"
     },
     {
       "path": "extension/package.json",
-      "why": "扩展独立编号：构建与 npm 元数据版本，必须与 manifest.json 一致（scripts/extension_version.py 同门禁）"
+      "why": "扩展独立编号：构建与 npm 元数据版本，必须与 manifest.json、package-lock.json 及已发布基线一致（scripts/extension_version.py 同门禁；开发标记只写入构建产物 version_name）"
     },
     {
       "path": "skills/fullfold/version.json",
@@ -38,12 +38,14 @@
     "THIRD_PARTY.md",
     "crates/app/src/update_install.rs",
     "crates/app/tests/update.rs",
+    "crates/app/src/lib.rs",
+    "crates/app/tests/unit/update_flow_tests.rs",
     "crates/core/src/version.rs",
     "extension/package-lock.json",
     "scripts/version_assets.py",
     "services/telemetry-worker/test/worker.test.ts"
   ],
-  "scan_note": "THIRD_PARTY.md / package-lock.json 为第三方依赖版本号；update_install.rs / tests/update.rs / version.rs / version_assets.py 为更新与规则单测夹具；services/telemetry-worker/test/worker.test.ts 为更新检查聚合测试夹具——都不是 Fullfold 版本资产",
+  "scan_note": "THIRD_PARTY.md / package-lock.json 为第三方依赖版本号；update_install.rs / tests/update.rs / lib.rs（devtools 更新场景样例）/ tests/unit/update_flow_tests.rs / version.rs / version_assets.py 为更新与规则单测夹具；services/telemetry-worker/test/worker.test.ts 为更新检查聚合测试夹具——都不是 Fullfold 版本资产",
   "off_repo": "docs/RELEASE-ASSETS.md",
   "usage": "python scripts/version_assets.py --check 门禁检查；--set x.y.z 一条命令同步 Cargo.toml/Cargo.lock/fullfold.iss/README 双份/whats_new；扩展与技能包不联动"
 }

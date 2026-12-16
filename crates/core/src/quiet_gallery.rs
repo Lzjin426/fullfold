@@ -264,6 +264,13 @@ pub fn scan_with_progress(
     }
 
     // 1) 遍历：收集文档与 .assets 图片资产（开始时与每 512 项回报一次进度并检查取消）。
+    // 先读旧缓存：未变化的素材直接复用宽高，避免每次扫描重复打开文件读头部。
+    let cache = load_cache(cache_path, &root);
+    let cache_loaded = cache.is_some();
+    let (old_docs, old_assets) = match cache {
+        Some(file) => (file.docs, file.assets),
+        None => (BTreeMap::new(), BTreeMap::new()),
+    };
     let mut docs: Vec<(String, PathBuf, i64, u64)> = Vec::new();
     let mut assets: BTreeMap<String, QuietImage> = BTreeMap::new();
     let walking = |images: usize| ScanProgress {
@@ -302,8 +309,15 @@ pub fn scan_with_progress(
         if in_assets {
             if is_image_ext(&ext) {
                 if let Some(meta) = entry.metadata().ok() {
-                    let (width, height) =
-                        crate::quiet_image_size::image_size(path).unwrap_or((0, 0));
+                    let mtime = mtime_ms(&meta);
+                    let size = meta.len();
+                    let (width, height) = old_assets
+                        .get(&rel)
+                        .filter(|cached| cached.mtime == mtime && cached.size == size)
+                        .map(|cached| (cached.width, cached.height))
+                        .unwrap_or_else(|| {
+                            crate::quiet_image_size::image_size(path).unwrap_or((0, 0))
+                        });
                     assets.insert(
                         rel.clone(),
                         QuietImage {
@@ -312,8 +326,8 @@ pub fn scan_with_progress(
                                 .map(|n| n.to_string_lossy().into_owned())
                                 .unwrap_or_default(),
                             rel,
-                            mtime: mtime_ms(&meta),
-                            size: meta.len(),
+                            mtime,
+                            size,
                             width,
                             height,
                             is_video: false,
@@ -336,9 +350,6 @@ pub fn scan_with_progress(
     let asset_index = build_asset_index(&assets);
 
     // 3) 增量解析文档：mtime + 大小都没变的直接复用缓存引用（每 64 篇回报一次）。
-    let mut cache = load_cache(cache_path, &root);
-    let cache_loaded = cache.is_some();
-    let old_docs = cache.take().unwrap_or_default();
     let mut new_docs: BTreeMap<String, CachedDoc> = BTreeMap::new();
     let mut doc_refs: Vec<(String, Vec<String>)> = Vec::new();
     let mut docs_parsed = 0usize;
@@ -665,7 +676,7 @@ fn normalize_root_text(path: &Path) -> String {
 }
 
 #[cfg(not(target_family = "wasm"))]
-fn load_cache(path: Option<&Path>, root: &Path) -> Option<BTreeMap<String, CachedDoc>> {
+fn load_cache(path: Option<&Path>, root: &Path) -> Option<CacheFile> {
     let path = path?;
     let bytes = std::fs::read(path).ok()?;
     let file: CacheFile = serde_json::from_slice(&bytes).ok()?;
@@ -674,7 +685,39 @@ fn load_cache(path: Option<&Path>, root: &Path) -> Option<BTreeMap<String, Cache
     {
         return None;
     }
-    Some(file.docs)
+    Some(file)
+}
+
+/// 启动计数专用轻量统计：只数 `.assets` 下图片文件，不解析文档、不读文件头、不写缓存。
+#[cfg(not(target_family = "wasm"))]
+pub fn count_assets_lightweight(root: &Path) -> std::result::Result<usize, String> {
+    let root = std::fs::canonicalize(root)
+        .map_err(|e| format!("Quiet 库目录不可用（{}）：{e}", root.display()))?;
+    let assets_root = root.join(".assets");
+    if !assets_root.is_dir() {
+        return Ok(0);
+    }
+    let mut count = 0usize;
+    for entry in walkdir::WalkDir::new(&assets_root)
+        .follow_links(false)
+        .into_iter()
+        .filter_entry(keep_entry)
+        .flatten()
+    {
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        let ext = entry
+            .path()
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if is_image_ext(&ext) {
+            count += 1;
+        }
+    }
+    Ok(count)
 }
 
 /// 直接读取上次落盘的索引缓存，重建可立即渲染的图库（**不遍历文件系统**）。
@@ -1376,6 +1419,83 @@ mod tests {
         });
         assert!(matches!(canceled, Err(CoreError::Canceled)));
         assert!(!cache.exists(), "取消不得留下半成品缓存");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn cached_dimensions_are_reused_until_mtime_or_size_changes() {
+        use std::time::{Duration, SystemTime};
+
+        let base = std::env::temp_dir().join(format!("fullfold_qg_dims_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let root = base.join("lib");
+        let cache = base.join("cache/quiet-gallery.json");
+        let path = root.join(".assets/a.png");
+        let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let invalid = [b'x'; 40];
+        write(&path, &invalid);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(t0)
+            .unwrap();
+        let first = scan(&root, Some(&cache)).unwrap();
+        assert_eq!((first.gallery.uncategorized[0].width, first.gallery.uncategorized[0].height), (0, 0));
+
+        // 内容换成合法 PNG 头部但 mtime / 大小未变：应复用缓存尺寸，不再读文件头。
+        let mut png = Vec::new();
+        png.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+        png.extend_from_slice(&[0, 0, 0, 13]);
+        png.extend_from_slice(b"IHDR");
+        png.extend_from_slice(&640u32.to_be_bytes());
+        png.extend_from_slice(&480u32.to_be_bytes());
+        png.resize(40, 0);
+        write(&path, &png);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(t0)
+            .unwrap();
+        let second = scan(&root, Some(&cache)).unwrap();
+        assert!(second.stats.cache_loaded);
+        assert_eq!(
+            (second.gallery.uncategorized[0].width, second.gallery.uncategorized[0].height),
+            (0, 0),
+            "未变化文件应复用缓存宽高"
+        );
+
+        // 仅 mtime 变化就必须重新读取。
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(t0 + Duration::from_secs(2))
+            .unwrap();
+        let third = scan(&root, Some(&cache)).unwrap();
+        assert_eq!(
+            (third.gallery.uncategorized[0].width, third.gallery.uncategorized[0].height),
+            (640, 480)
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn lightweight_asset_count_matches_full_scan() {
+        let base = std::env::temp_dir().join(format!("fullfold_qg_count_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let root = base.join("lib");
+        write(&root.join(".assets/a.png"), b"a");
+        write(&root.join(".assets/sub/b.jpg"), b"b");
+        write(&root.join(".assets/notes.md"), b"n");
+        write(&root.join(".assets/.hidden.png"), b"h");
+        write(&root.join("doc.md"), b"![x](.assets/a.png)\n");
+        let full = scan(&root, None).unwrap();
+        assert_eq!(
+            count_assets_lightweight(&root).unwrap(),
+            full.gallery.total_images
+        );
         let _ = std::fs::remove_dir_all(&base);
     }
 

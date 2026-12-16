@@ -15,7 +15,20 @@ export interface CaptureAttemptResult {
   ok: boolean;
   dataUrl?: string;
   error?: string;
+  /** 后台给出的结构化失败原因（无 activeTab 授权、标签页切换、浏览器不支持等）。 */
+  code?: string;
 }
+
+export type CaptureFailureKind =
+  | 'rate-limit'
+  | 'permission'
+  | 'context'
+  | 'port-closed'
+  | 'inactive-tab'
+  | 'tab-switched'
+  | 'viewport-changed'
+  | 'unsupported'
+  | 'unknown';
 
 export interface CaptureThrottleState {
   /** 上一次捕获请求发起的时间戳（ms）。 */
@@ -96,4 +109,52 @@ export async function captureWithThrottle(
     retryIndex += 1;
     await sleep(delay);
   }
+}
+
+
+/** 把后台/浏览器错误归类，供页面内浮层给出真实可执行的下一步，避免一律误报“请置于前台”。 */
+export function classifyCaptureError(error: unknown, code?: unknown): CaptureFailureKind {
+  if (typeof code === 'string' && code.trim()) {
+    const c = code.trim().toLowerCase();
+    if (c === 'rate-limit') return 'rate-limit';
+    if (c === 'permission' || c === 'active-tab-required' || c === 'permission-required') return 'permission';
+    if (c === 'context' || c === 'context-invalidated') return 'context';
+    if (c === 'port-closed' || c === 'message-port-closed' || c === 'channel-closed') return 'port-closed';
+    if (c === 'inactive-tab' || c === 'tab-not-active') return 'inactive-tab';
+    if (c === 'tab-switched' || c === 'url-changed') return 'tab-switched';
+    if (c === 'viewport-changed') return 'viewport-changed';
+    if (c === 'unsupported') return 'unsupported';
+  }
+  const message = typeof error === 'string' ? error : error instanceof Error ? error.message : '';
+  const text = message.trim();
+  if (!text) return 'unknown';
+  if (isCaptureRateLimitError(text)) return 'rate-limit';
+  if (/extension context invalidated|context invalidated/i.test(text)) {
+    return 'context';
+  }
+  if (
+    /receiving end does not exist|could not establish connection|message port closed|message channel closed|back\/forward cache/i.test(
+      text,
+    )
+  ) {
+    // 异步消息口/监听端没有应答不等于扩展刚更新；不要误报成“插件更新/重载”。
+    return 'port-closed';
+  }
+  if (
+    /activeTab|<all_urls>|permission is required|permissions? (?:is |are )?required|cannot access contents of the page|missing host permission|not allowed to (?:capture|access)/i.test(
+      text,
+    )
+  ) {
+    return 'permission';
+  }
+  if (
+    /tab must be active|must be active|tab is not active|no active tab|no active window|no current window|failed to capture.*(?:active|focused)|window.*(?:not focused|minimized)/i.test(
+      text,
+    )
+  ) {
+    return 'inactive-tab';
+  }
+  if (/tab changed|url changed|switched/i.test(text)) return 'tab-switched';
+  if (/not supported|unsupported|not available/i.test(text)) return 'unsupported';
+  return 'unknown';
 }

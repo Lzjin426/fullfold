@@ -107,6 +107,7 @@ pub enum Job {
         px: u32,
     },
     OriginalForPreview(ItemId),
+    OriginalForDrag(ItemId, async_channel::Sender<Option<PathBuf>>),
     CopyItems(Vec<ItemId>),
     RevealInFinder(ItemId),
     OpenExternal(ItemId),
@@ -153,6 +154,7 @@ pub enum Job {
     /// 启动后低优先级静默快刷外部仓库图片数：只回报数量，不切换/打断当前视图。
     ExternalRepoCountScan {
         repo_id: String,
+        apple_stamp: Option<(u64, u64)>,
         root: PathBuf,
         cache: PathBuf,
         kind: fullfold_core::config::settings::ExternalRepoKind,
@@ -349,10 +351,16 @@ pub enum Job {
     },
     /// 正文副表后台回填：独立线程分批补旧条目，慢速让出，可中断可续跑。
     BodyBackfill,
-    /// 查询 Apple / iCloud 照片只读授权状态。
-    ApplePhotosStatus,
     /// 请求 Apple / iCloud 照片只读授权（系统弹窗）。
     ApplePhotosRequestPermission,
+    /// 回到前台时核对授权及已有的部分授权集合，不枚举照片元数据。
+    ApplePhotosCheck {
+        repo_id: String,
+        generation: u64,
+        epoch: u64,
+        previous: fullfold_core::apple_photos::PhotoPermission,
+        limited_ids: Option<Vec<String>>,
+    },
     /// Apple 照片高清预览：按需联网拉取并写入本地缓存文件。
     ApplePhotosPreview {
         local_id: String,
@@ -509,6 +517,7 @@ pub enum Msg {
     /// 外部仓库计数快刷结果：只更新侧栏计数与持久化缓存；`None` 表示跳过（如未授权 Apple 照片）。
     ExternalRepoCountScanned {
         repo_id: String,
+        apple_stamp: Option<(u64, u64)>,
         result: std::result::Result<Option<usize>, String>,
     },
     /// Quiet 图库缩略图生成结果。
@@ -520,6 +529,19 @@ pub enum Msg {
     },
     /// Apple 照片授权状态更新。
     ApplePhotosStatus(fullfold_core::apple_photos::PhotoPermission),
+    ApplePhotosChecked {
+        repo_id: String,
+        generation: u64,
+        epoch: u64,
+        result: Option<(fullfold_core::apple_photos::PhotoPermission, bool)>,
+    },
+    /// None 表示未获读取权限，或权限变化使之前的数据失效。
+    ApplePhotosRead {
+        repo_id: String,
+        generation: u64,
+        permission: fullfold_core::apple_photos::PhotoPermission,
+        result: Option<std::result::Result<QuietGalleryOutcome, String>>,
+    },
     /// Apple 照片高清预览结果。
     ApplePhotosPreview {
         local_id: String,

@@ -15,7 +15,7 @@
 | GitHub Release notes | Release 编辑页 | 每次发版 | 以 README 最新一节为草稿改写（README 已按滚动式记录维护）；附 SHA256SUMS 与下载指引 |
 | 安装包人工验证（Windows） | 本机 / 设备 B | 每次发版 | `setup.exe` 安装、启动、卸载；卸载后 PATH 无残留、图库与设置不丢；首次启动 SmartScreen 提示可继续；应用内更新失败时保留「打开安装包位置」兜底 |
 | 安装包人工验证（macOS） | 本机 / 设备 B | 每次发版 | dmg 挂载、拖入 `/Applications`；未公证版 Gatekeeper 提示与 `xattr` 放行步骤有效；随包 `fullfold-cli` 可执行 |
-| 扩展上架与 zip | 商店后台 + Release | 扩展有改动 | 扩展独立编号：改动后单独 bump（`scripts/extension_version.py` 校验 manifest 与 package 一致）、重建 extension zip 随 Release 发布；商店上传由维护者执行 |
+| 扩展上架与 zip | 商店后台 + Release | 扩展有改动 | 扩展独立编号（基线见 `release/extension-version.json`）：日常开发与开发预览包保持 `0.2.7` 并在 `version_name` 带开发后缀与产物内容短指纹（显示版本与 zip 名一致），不得送审/随 Release 发布；仅明确正式发版可 patch +1（当前 `0.2.8`，禁止跳号），由 `scripts/package_release.sh <tag> --only-ext` 重建无开发标记的 release zip（仅桌面端发版不要求升扩展号，跳过扩展打包上传）；`scripts/extension_version.py` 校验四处来源与产物；商店上传由维护者执行 |
 | CI 告警 | GitHub Actions | 持续 | `release.yml` 失败必须查明后再重跑/重发；Node / action 版本弃用告警在下一个发版窗口内升级，不得静默忽略 |
 | 官网下载直链（`website/index.html`） | 仓库内（git） | 每次发版（`--set` 自动改写） | 下载按钮直连 Release 资产名（URL 含 `vX.Y.Z`），必须与应用版本一致；已进登记表 `link_assets`，`version_assets.py --check` 强校验 |
 

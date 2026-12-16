@@ -45,6 +45,8 @@ interface Control {
   healthExtensionVersion?: string;
   /** 插件清单版本；默认 0.2.7。 */
   manifestVersion?: string;
+  /** 开发构建写入清单的 version_name；用户可见版本优先显示它。 */
+  manifestVersionName?: string;
   /** /v1/pair（6 位码）返回的状态码；401 模拟配对码错误。 */
   pairStatus?: number;
   /** 是否预置已配对令牌，默认 true。 */
@@ -73,6 +75,14 @@ interface Control {
   disableAutoSession?: boolean;
   /** content script 消息记录（tabs.sendMessage）。 */
   contentMessages?: Array<{ tabId: number; message: Record<string, unknown> }>;
+  /** 模拟桌面端尚未选择储存库（status.library 为空）。 */
+  noLibrary?: boolean;
+  /** content script 对消息返回 undefined（无有效响应）。 */
+  contentUndefined?: boolean;
+  /** content script 发送消息抛错。 */
+  contentError?: string;
+  /** 补注入 content.js 的次数。 */
+  injectCalls?: number;
 }
 
 const articleOutput = {
@@ -132,6 +142,8 @@ function installChrome(control: Control): void {
       ],
       sendMessage: async (tabId: number, message: Record<string, unknown>) => {
         control.contentMessages?.push({ tabId, message });
+        if (control.contentUndefined) return undefined;
+        if (control.contentError) throw new Error(control.contentError);
         return { ok: true };
       },
     },
@@ -177,7 +189,10 @@ function installChrome(control: Control): void {
         if (msg.type === 'open-item') return { ok: true };
         return { synced: 0, remaining: 0 };
       },
-      getManifest: () => ({ version: control.manifestVersion ?? '0.2.7' }),
+      getManifest: () => ({
+        version: control.manifestVersion ?? '0.2.7',
+        ...(control.manifestVersionName ? { version_name: control.manifestVersionName } : {}),
+      }),
     },
     scripting: {
       executeScript: async (opts: {
@@ -186,7 +201,10 @@ function installChrome(control: Control): void {
         files?: string[];
       }): Promise<Array<{ result?: unknown }>> => {
         const source = String(opts.func ?? '');
-        if (opts.files) return [{ result: true }];
+        if (opts.files) {
+          control.injectCalls = (control.injectCalls ?? 0) + 1;
+          return [{ result: true }];
+        }
         if (source.includes('probeSitePage')) {
           return [{ result: control.siteProbe ?? null }];
         }
@@ -308,11 +326,11 @@ function installChrome(control: Control): void {
     }
     if (url.includes('/v1/status')) {
       return json({
-        library: '灵感剪藏库',
+        library: control.noLibrary ? '' : '灵感剪藏库',
         inbox: 2,
         version: '0.2.0',
-        folders: [{ id: 'inbox', name: '收件箱', parent: null }],
-        tags: ['设计系统'],
+        folders: control.noLibrary ? [] : [{ id: 'inbox', name: '收件箱', parent: null }],
+        tags: control.noLibrary ? [] : ['设计系统'],
       });
     }
     if (url.includes('syndication')) {
@@ -531,6 +549,71 @@ describe('弹窗：网页截图入口', () => {
       ),
     ).toBe(false);
   });
+
+  it('未配对时区域截图入口仍可用，可进入复制流程；保存入口依赖的挑图/拖拽项隐藏', async () => {
+    const closeSpy = vi.spyOn(window, 'close').mockImplementation(() => undefined);
+    const control = newControl({ hasToken: false });
+    await loadPopup(control, 'unpaired');
+    const shot = document.getElementById('shot-region') as HTMLButtonElement;
+    expect(shot.disabled).toBe(false);
+    expect(shot.classList.contains('hidden')).toBe(false);
+    expect(document.getElementById('open-gallery')?.classList.contains('hidden')).toBe(true);
+    expect(document.getElementById('drag-save-row')?.classList.contains('hidden')).toBe(true);
+    click('shot-region');
+    await vi.waitFor(() =>
+      expect(
+        control.contentMessages?.some(
+          (item) => item.message.type === 'fullfold-start-capture' && item.message.mode === 'region',
+        ),
+      ).toBe(true),
+    );
+    await vi.waitFor(() => expect(closeSpy).toHaveBeenCalled());
+  });
+
+  it('未选库时区域截图入口仍可用，挑图保存入口仍禁用', async () => {
+    vi.spyOn(window, 'close').mockImplementation(() => undefined);
+    const control = newControl({ noLibrary: true });
+    await loadPopup(control, 'no_library');
+    const shot = document.getElementById('shot-region') as HTMLButtonElement;
+    expect(shot.disabled).toBe(false);
+    expect((document.getElementById('open-gallery') as HTMLButtonElement).disabled).toBe(true);
+    click('shot-region');
+    await vi.waitFor(() =>
+      expect(control.contentMessages?.some((item) => item.message.type === 'fullfold-start-capture')).toBe(
+        true,
+      ),
+    );
+  });
+
+  it('content script 返回 undefined 时提示重新发起，绝不当作成功关闭弹窗', async () => {
+    const closeSpy = vi.spyOn(window, 'close').mockImplementation(() => undefined);
+    const control = newControl({ contentUndefined: true });
+    await loadPopup(control);
+    click('shot-region');
+    await vi.waitFor(() => expect(document.querySelector('.alert-card.err')).not.toBeNull(), {
+      timeout: 4000,
+    });
+    const text = document.querySelector('.alert-card.err')?.textContent ?? '';
+    expect(text).toContain('截图没有完成');
+    expect(text).toContain('重新打开插件');
+    expect(closeSpy).not.toHaveBeenCalled();
+    expect(control.injectCalls).toBeGreaterThanOrEqual(1);
+  });
+
+  it('消息口中断/权限失败给出对应的重新发起指引', async () => {
+    const closeSpy = vi.spyOn(window, 'close').mockImplementation(() => undefined);
+    const control = newControl({ contentError: 'Could not establish connection. Receiving end does not exist.' });
+    await loadPopup(control);
+    click('shot-region');
+    await vi.waitFor(() => expect(document.querySelector('.alert-card.err')).not.toBeNull(), {
+      timeout: 4000,
+    });
+    const text = document.querySelector('.alert-card.err')?.textContent ?? '';
+    expect(text).toContain('没有连上');
+    expect(text).toContain('刷新页面');
+    expect(text).not.toContain('插件刚更新');
+    expect(closeSpy).not.toHaveBeenCalled();
+  });
 });
 
 describe('弹窗：挑图画廊入口', () => {
@@ -701,7 +784,10 @@ describe('弹窗：显示连到的桌面端版本', () => {
     await loadPopup(control, 'unpaired');
     expect(document.getElementById('pair-title')?.textContent).toBe('检测到运行中的 Fullfold（正式版）');
     expect(document.getElementById('pair-panel')?.classList.contains('hidden')).toBe(false);
-    expect(document.getElementById('command-list')?.classList.contains('hidden')).toBe(true);
+    expect(document.getElementById('command-list')?.classList.contains('hidden')).toBe(false);
+    expect((document.getElementById('shot-region') as HTMLButtonElement).disabled).toBe(false);
+    expect(document.getElementById('open-gallery')?.classList.contains('hidden')).toBe(true);
+    expect(document.getElementById('drag-save-row')?.classList.contains('hidden')).toBe(true);
     expect(document.getElementById('save-article-label')?.textContent).toBe('请求连接桌面端');
   });
 
@@ -1066,6 +1152,19 @@ describe('弹窗：网页附带视频', () => {
     await vi.waitFor(() => expect(control.captureCalls).toBe(1), { timeout: 5000 });
     await vi.waitFor(() => expect(document.querySelector('.alert-card.ok')).not.toBeNull(), { timeout: 5000 });
     expect(control.sessionBodies).toHaveLength(0);
+  });
+});
+
+describe('弹窗：用户可见版本', () => {
+  it('清单带 version_name 时悬停标题显示开发版本，数字版本仍用于比较', async () => {
+    const control = newControl({
+      healthExtensionVersion: '0.2.7',
+      manifestVersionName: '0.2.7-dev+gabc1234.dirty',
+    });
+    await loadPopup(control);
+    const title = document.getElementById('recheck-btn')?.getAttribute('title') ?? '';
+    expect(title).toContain('插件 v0.2.7-dev+gabc1234.dirty');
+    expect(document.getElementById('banner-slot')?.textContent ?? '').not.toContain('插件有新版本');
   });
 });
 

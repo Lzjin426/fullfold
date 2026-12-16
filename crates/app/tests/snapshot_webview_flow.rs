@@ -19,6 +19,7 @@ fn mount() -> (tempfile::TempDir, MountedSnapshot) {
         files_root: files,
         source_url: Some("https://example.com/post".to_string()),
         video: None,
+        video_generation: 0,
         allowed_file: None,
     };
     (dir, mount)
@@ -87,6 +88,7 @@ fn serves_libraries_whose_path_has_spaces() {
         files_root: files.clone(),
         source_url: None,
         video: None,
+        video_generation: 0,
         allowed_file: None,
     };
     let html = resolve_request(&mount, "fullfold://localhost/cap_space_9/snapshot.html")
@@ -454,6 +456,27 @@ fn occluded_video_first_mount_and_reload_defer_autoplay_until_unoccluded() {
     assert!(job.url.contains("/cap_occ/__player__"), "应加载视频播放页：{}", job.url);
     assert!(host.create_is_current(job.generation, "cap_occ"));
 
+    // Different entries can share v0, and returning to the first entry is a new load.
+    let message = |job: &CreateJob| {
+        let generation = job.url.rsplit_once("&g=").unwrap().1;
+        format!(r#"{{"type":"video-progress","video_id":"v0","sec":12,"generation":{generation}}}"#)
+    };
+    let first_progress = message(&job);
+    assert!(host.current_video_event(&first_progress, "cap_occ", "v0").is_some());
+    frame.origin = (30.0, 60.0);
+    frame.size = (900.0, 506.0);
+    frame.video.as_mut().unwrap().resume_ms = Some(12_000);
+    assert!(host.sync(&frame).create.is_none());
+    assert!(host.current_video_event(&first_progress, "cap_occ", "v0").is_some());
+    frame.item_id = "cap_second".to_string();
+    let second = host.sync(&frame).create.expect("switch to another v0");
+    assert!(host.current_video_event(&first_progress, "cap_second", "v0").is_none());
+    assert!(host.current_video_event(&message(&second), "cap_second", "v0").is_some());
+    frame.item_id = "cap_occ".to_string();
+    let reopened = host.sync(&frame).create.expect("return to the original v0");
+    assert!(host.current_video_event(&first_progress, "cap_occ", "v0").is_none());
+    assert!(host.current_video_event(&message(&reopened), "cap_occ", "v0").is_some());
+
     // 创建在飞时进入遮挡：必须作废在飞创建，防旧任务晚到安装后漏声。
     let mut racing = SnapshotHost::new();
     let mut racing_frame = make_frame("v0", false);
@@ -513,6 +536,8 @@ fn player_html_escapes_and_encodes() {
     assert!(html.contains("poster=\"%E5%B0%81%E9%9D%A2.jpg\""));
     assert!(html.contains("<video"), "播放页必须是原生 video 元素");
     assert!(html.contains("controls"), "必须带系统原生控制条");
+    assert!(!html.contains("controls=false"), "不得禁用原生控制条");
+    assert!(!html.contains("class=\"hud\""), "不得绘制覆盖原生控件的自绘层");
     assert!(html.contains("autoplay"), "autoplay=true 必须输出 autoplay 属性");
     assert!(html.contains("resumeSec=12.500"), "resume_ms 必须注入续播秒数");
     assert!(html.contains("video-progress"), "播放页必须回传播放进度 IPC");

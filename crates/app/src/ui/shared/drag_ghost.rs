@@ -1,5 +1,6 @@
 //! Drag payloads and their visual ghosts.
 
+use crate::ui::compare_window::{DragOutPayload, DragOutState, pointer_outside_viewport};
 use crate::*;
 
 // ---------- 拖拽载荷与幽灵视图 ----------
@@ -17,6 +18,7 @@ pub(crate) struct QuietDragItem {
     pub name: String,
     pub width: u32,
     pub height: u32,
+    pub is_video: bool,
 }
 
 /// 外部仓库图库拖拽载荷：独立类型，绝不被侧栏文件夹/标签的 `DragItems` 投递目标误收。
@@ -75,12 +77,15 @@ impl DragGhost {
     }
 }
 
+const DRAG_GHOST_SCALE: f32 = 0.9;
+
 /// 素材拖拽幽灵几何：幽灵取源盒的 90% 并在盒内居中（四周各内缩 5%）。
 /// gpui-pre 把预览左上角锚定在源元素原点，因此该内缩让幽灵正好覆盖源盒
 /// 中央 90% 区域，按压点在幽灵内的相对位置全程不变，起拖无跳变、移动跟手。
 /// 图库图片本体幽灵与剪藏卡片幽灵共用这一套锚点。
 pub(crate) fn drag_ghost_geometry(src_w: f32, src_h: f32) -> (f32, f32, f32, f32) {
-    (src_w * 0.9, src_h * 0.9, src_w * 0.05, src_h * 0.05)
+    let pad = (1. - DRAG_GHOST_SCALE) * 0.5;
+    (src_w * DRAG_GHOST_SCALE, src_h * DRAG_GHOST_SCALE, src_w * pad, src_h * pad)
 }
 
 /// 文字幽灵的贴光标偏移：左上角落在按压点右下 (16, 8)。
@@ -257,16 +262,85 @@ pub(crate) struct DragThumbGhost {
     pub count: usize,
     /// 缩略图走有界缓存，拖拽时也不碰全局无界资产缓存。
     pub image_cache: Entity<image_cache::BudgetedImageCache>,
+    pub native_preview: bool,
 }
 
 impl Render for DragThumbGhost {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        self.body()
+        if self.native_preview {
+            div()
+        } else {
+            self.body()
+        }
     }
 }
 
 impl DragThumbGhost {
-    fn body(&mut self) -> impl IntoElement {
+    pub(crate) fn start(
+        mut self,
+        payload: Option<DragOutPayload>,
+        external_source: Option<&std::path::Path>,
+        offset: Point<Pixels>,
+        owner: &WeakEntity<AppView>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Entity<Self> {
+        if let Some(payload) = payload {
+            let _ = owner.update(cx, |app, cx| {
+                let pointer = window.mouse_position();
+                let local = (pointer.x.as_f32(), pointer.y.as_f32());
+                let viewport = window.viewport_size();
+                // Register before the next move so a fast outside release still opens.
+                app.interaction.drag_out = Some(DragOutState {
+                    payload,
+                    eligible: true,
+                    outside: pointer_outside_viewport(
+                        local,
+                        (viewport.width.as_f32(), viewport.height.as_f32()),
+                    ),
+                    local,
+                });
+                if !app.interaction.copy_image_drag {
+                    let grab = (
+                        offset.x.as_f32() - self.pad_x,
+                        offset.y.as_f32() - self.pad_y,
+                    );
+                    let point = crate::platform::compare_window::global_point(window, local);
+                    let cached = external_source
+                        .filter(|_| self.thumb.is_none())
+                        .and_then(|source| app.external_drag_thumbnail(source));
+                    let thumb = self.thumb.as_deref().or(cached.as_deref())
+                        .filter(|path| Some(*path) != external_source);
+                    self.native_preview = app.interaction.compare_drag_preview.start_anchored(
+                        thumb,
+                        (self.w, self.h),
+                        self.radius,
+                        grab,
+                        point,
+                        DRAG_GHOST_SCALE,
+                        external_source.map(|source| (source, self.bg)),
+                    );
+                    if self.native_preview && thumb.is_none() {
+                        if let Some(source) = external_source {
+                            app.quiet.thumbs.request_pinned(&(source.to_path_buf(), 512), &app.bg);
+                        }
+                    }
+                    if self.native_preview {
+                        let outside = pointer_outside_viewport(
+                            local,
+                            (viewport.width.as_f32(), viewport.height.as_f32()),
+                        );
+                        app.interaction.compare_drag_preview.follow(
+                            window, local, outside, false, cx.reduce_motion(),
+                        );
+                    }
+                }
+            });
+        }
+        cx.new(|_| self)
+    }
+
+    fn body(&mut self) -> Div {
         let mut box_el = div()
             .relative()
             .w(px(self.w))
@@ -287,15 +361,13 @@ impl DragThumbGhost {
                 spread_radius: px(0.),
                 inset: false,
             }])
-            .children(
-                self.thumb.as_ref().map(|p| {
-                    crate::ui::widgets::asset_img(p.as_path())
-                        .size_full()
-                        .rounded(px(crate::palette::inner_border_radius(self.radius, 1.0)))
-                        .object_fit(ObjectFit::Cover)
-                        .image_cache(&self.image_cache)
-                }),
-            );
+            .children(self.thumb.as_ref().map(|p| {
+                crate::ui::widgets::asset_img(p.as_path())
+                    .size_full()
+                    .rounded(px(crate::palette::inner_border_radius(self.radius, 1.0)))
+                    .object_fit(ObjectFit::Cover)
+                    .image_cache(&self.image_cache)
+            }));
         if self.count > 1 {
             box_el = box_el.child(
                 div()

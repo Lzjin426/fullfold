@@ -15,16 +15,18 @@ pub(crate) enum ShortcutGroupId {
     Organize,
     General,
     Reading,
+    System,
 }
 
 impl ShortcutGroupId {
-    pub(crate) const ALL: &'static [Self] = &[Self::Organize, Self::General, Self::Reading];
+    pub(crate) const ALL: &'static [Self] = &[Self::System, Self::Organize, Self::General, Self::Reading];
 
     pub(crate) const fn title_key(self) -> &'static str {
         match self {
             Self::Organize => "整理与导航",
             Self::General => "视图与通用",
             Self::Reading => "阅读与看图",
+            Self::System => "全局热键",
         }
     }
 
@@ -37,6 +39,7 @@ impl ShortcutGroupId {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ShortcutScope {
     Global,
+    Window,
     Library,
     Preview,
     Reader,
@@ -72,8 +75,8 @@ const fn cmd(
     }
 }
 
-use ShortcutGroupId::{General, Organize, Reading};
-use ShortcutScope::{Global, Library, Modal, Preview, Reader};
+use ShortcutGroupId::{General, Organize, Reading, System};
+use ShortcutScope::{Global, Library, Modal, Preview, Reader, Window};
 
 /// 全部声明式快捷键命令：展示表与真实分发层共用同一份默认绑定（全局唯一）。
 pub(crate) const COMMANDS: &[CommandSpec] = &[
@@ -102,7 +105,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
     cmd("list.home", Organize, "跳到列表开头", Library, "home", false),
     cmd("list.end", Organize, "跳到列表末尾", Library, "end", false),
     // 视图与通用
-    cmd("search.panel", General, "全局搜索（标题与正文）", Global, "mod+k", true),
+    cmd("search.panel", General, "应用内搜索（标题与正文）", Global, "mod+k", true),
     cmd("search.find", General, "页内查找或聚焦搜索", Global, "mod+f", true),
     cmd("panel.sidebar", General, "收起 / 展开侧栏", Global, "mod+\\", true),
     cmd("panel.inspector", General, "开关右侧信息栏", Global, "mod+i", true),
@@ -113,7 +116,14 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
     cmd("view.zoom_reset", General, "重置缩放或适应画面", Preview, "mod+0", true),
     cmd("settings.open", General, "打开设置", Global, "mod+,", true),
     cmd("shortcuts.open", General, "打开快捷键速查", Global, "shift+?", true),
-    cmd("global.capture", General, "全局快捷粘贴", Global, "mod+alt+v", true),
+    cmd("global.capture", System, "全局快捷粘贴", Global, "mod+alt+v", true),
+    cmd("global.visibility", System, "全局显示 / 隐藏 Fullfold", Global, "", true),
+    cmd("global.search", System, "全局唤出搜索", Global, "", true),
+    cmd("window.minimize", General, "最小化窗口", Window, "mod+m", false),
+    cmd("window.close", General, "关闭当前窗口", Window, "mod+w", false),
+    cmd("window.fullscreen", General, "进入 / 退出全屏", Window, "ctrl+mod+f", false),
+    cmd("focus.next", General, "聚焦下一区域", Window, "f6", false),
+    cmd("focus.previous", General, "聚焦上一区域", Window, "shift+f6", false),
     cmd("export.open", General, "导出到 Quiet / Obsidian", Library, "mod+shift+e", true),
     // 阅读与看图
     cmd("reader.focus", Reading, "专注全宽阅读", Reader, "mod+shift+f", true),
@@ -391,39 +401,66 @@ pub(crate) fn find_command(id: &str) -> Option<&'static CommandSpec> {
     COMMANDS.iter().find(|spec| spec.id == id)
 }
 
-/// 跨平台能力开关：当前平台是否真正支持该命令对应的系统能力。
-///
-/// `global.capture` 仅在 `PlatformCaps::supports_global_hotkey` 为真的平台可用
-/// （Windows 走 Win32 RegisterHotKey，macOS 走 Carbon RegisterEventHotKey；Linux / wasm 暂不支持）。
+impl CommandSpec {
+    pub(crate) fn is_system(&self) -> bool {
+        self.group == System
+    }
+}
+
 pub(crate) fn command_supported_on(spec: &CommandSpec, platform: PlatformCaps) -> bool {
+    if platform.is_wasm && (spec.is_system() || spec.scope == Window) {
+        return false;
+    }
     match spec.id {
-        "global.capture" => platform.supports_global_hotkey,
+        "global.capture" | "global.visibility" | "global.search" => platform.supports_global_hotkey,
+        "window.minimize" => platform.is_macos,
         _ => true,
     }
 }
 
-/// 支持平台（Windows）的全局热键由设置页顶部独立卡片承载，普通分组列表不再重复展示。
-pub(crate) fn listed_in_shortcut_groups(spec: &CommandSpec) -> bool {
-    spec.id != "global.capture"
+fn default_chord_on(spec: &CommandSpec, mac: bool) -> Option<Chord> {
+    let wire = match (mac, spec.id) {
+        (false, "window.minimize") => return None,
+        (false, "window.close") => "alt+f4",
+        (false, "window.fullscreen") => "f11",
+        _ => spec.default_chord,
+    };
+    Chord::parse(wire)
 }
 
-/// 命令的默认和弦。
-pub(crate) fn default_chord(spec: &CommandSpec) -> Chord {
-    Chord::parse(spec.default_chord).expect("COMMANDS 默认和弦必须合法")
+pub(crate) fn default_chord(spec: &CommandSpec) -> Option<Chord> {
+    default_chord_on(spec, caps().is_macos)
 }
 
-/// 读取自定义覆盖表中的有效和弦；覆盖缺失、未知命令或和弦非法时回退默认。
+fn override_chord(spec: &CommandSpec, overrides: &BTreeMap<String, String>) -> Option<Chord> {
+    Chord::parse(overrides.get(spec.id)?)
+}
+
+fn effective_chord_on(
+    spec: &CommandSpec,
+    overrides: &BTreeMap<String, String>,
+    mac: bool,
+) -> Option<Chord> {
+    let chord = override_chord(spec, overrides).or_else(|| default_chord_on(spec, mac))?;
+    // New fixed window shortcuts yield to saved custom bindings everywhere, including settings.
+    if spec.scope == Window && !overrides.is_empty() && COMMANDS.iter().any(|other| {
+        other.editable && other.id != spec.id
+            && override_chord(other, overrides)
+                .is_some_and(|saved| {
+                    (!other.is_system() || crate::hotkey::validated_platform_spec(&saved).is_ok())
+                        && chords_conflict(&saved, &chord, mac)
+                })
+    }) {
+        return None;
+    }
+    Some(chord)
+}
+
 pub(crate) fn effective_chord_with(
     id: &str,
     overrides: &BTreeMap<String, String>,
 ) -> Option<Chord> {
-    let spec = find_command(id)?;
-    if let Some(raw) = overrides.get(id) {
-        if let Some(chord) = Chord::parse(raw) {
-            return Some(chord);
-        }
-    }
-    Some(default_chord(spec))
+    effective_chord_on(find_command(id)?, overrides, caps().is_macos)
 }
 
 /// 该命令当前是否有生效的自定义覆盖（与默认不同）。
@@ -434,7 +471,7 @@ pub(crate) fn is_customized(id: &str, overrides: &BTreeMap<String, String>) -> b
     let Some(raw) = overrides.get(id) else {
         return false;
     };
-    Chord::parse(raw).is_some_and(|chord| chord != default_chord(spec))
+    Chord::parse(raw).is_some_and(|chord| Some(chord) != default_chord(spec))
 }
 
 /// 录制校验：全局热键必须带至少一个修饰键，且能被真实系统热键层解析，
@@ -443,7 +480,7 @@ pub(crate) fn validate_recorded_chord(
     command_id: &str,
     chord: &Chord,
 ) -> Result<(), &'static str> {
-    if command_id != "global.capture" {
+    if !find_command(command_id).is_some_and(CommandSpec::is_system) {
         return Ok(());
     }
     if !(chord.mod_key || chord.ctrl || chord.alt || chord.shift) {
@@ -453,10 +490,7 @@ pub(crate) fn validate_recorded_chord(
             "全局热键需包含 Ctrl 或 Alt 等修饰键"
         });
     }
-    if crate::hotkey::platform_hotkey_spec(chord).is_none() {
-        return Err("该组合键无法注册为全局热键，请换一组按键");
-    }
-    Ok(())
+    crate::hotkey::validated_platform_spec(chord).map(|_| ())
 }
 
 /// 写入 / 清除单条覆盖：等于默认值时删除覆盖，保持持久化文件干净。
@@ -468,7 +502,7 @@ pub(crate) fn write_override(
     let Some(spec) = find_command(id) else {
         return;
     };
-    if *chord == default_chord(spec) {
+    if Some(chord) == default_chord(spec).as_ref() {
         overrides.remove(id);
     } else {
         overrides.insert(id.to_string(), chord.to_wire());
@@ -483,8 +517,20 @@ pub(crate) fn find_conflict(
 ) -> Option<&'static CommandSpec> {
     COMMANDS.iter().find(|spec| {
         spec.id != exclude_id
-            && effective_chord_with(spec.id, overrides).is_some_and(|existing| existing == *chord)
+            && effective_chord_with(spec.id, overrides).is_some_and(|existing| {
+                (!spec.is_system() || crate::hotkey::validated_platform_spec(&existing).is_ok())
+                    && chords_conflict(&existing, chord, caps().is_macos)
+            })
     })
+}
+
+fn chords_conflict(first: &Chord, second: &Chord, mac: bool) -> bool {
+    first.key == second.key && first.alt == second.alt && first.shift == second.shift
+        && if mac {
+            first.mod_key == second.mod_key && first.ctrl == second.ctrl
+        } else {
+            (first.mod_key || first.ctrl) == (second.mod_key || second.ctrl)
+        }
 }
 
 /// 指定命令当前生效绑定是否命中按键（真实分发层与局部叠层共用）。
@@ -495,7 +541,10 @@ pub(crate) fn command_matches_with(
     mac: bool,
     overrides: &BTreeMap<String, String>,
 ) -> bool {
-    effective_chord_with(id, overrides).is_some_and(|chord| chord.matches(key, mods, mac))
+    let Some(spec) = find_command(id) else {
+        return false;
+    };
+    effective_chord_on(spec, overrides, mac).is_some_and(|chord| chord.matches(key, mods, mac))
 }
 
 /// 真实分发层唯一的“按键 → 命令”匹配入口。
@@ -505,9 +554,23 @@ pub(crate) fn matched_command(
     mac: bool,
     overrides: &BTreeMap<String, String>,
 ) -> Option<&'static CommandSpec> {
-    COMMANDS
-        .iter()
-        .find(|spec| command_matches_with(spec.id, key, mods, mac, overrides))
+    let matches = |spec: &&CommandSpec| {
+        !spec.is_system() && command_matches_with(spec.id, key, mods, mac, overrides)
+    };
+    COMMANDS.iter().filter(|spec| overrides.contains_key(spec.id)).find(matches)
+        .or_else(|| COMMANDS.iter().find(matches))
+}
+
+pub(crate) fn window_command(
+    key: &str,
+    mods: KeyMods,
+    platform: PlatformCaps,
+    overrides: &BTreeMap<String, String>,
+) -> Option<&'static str> {
+    COMMANDS.iter().find(|spec| {
+        spec.scope == Window && command_supported_on(spec, platform)
+            && command_matches_with(spec.id, key, mods, platform.is_macos, overrides)
+    }).map(|spec| spec.id)
 }
 
 /// 冲突确认「替换」：当前命令改用新和弦，旧键位交换给冲突命令，避免任一命令失绑。
@@ -540,7 +603,7 @@ pub(crate) fn reset_all_overrides(overrides: &mut BTreeMap<String, String>) -> b
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct EffectiveRow {
     pub spec: &'static CommandSpec,
-    pub chord: Chord,
+    pub chord: Option<Chord>,
     pub custom: bool,
 }
 
@@ -556,22 +619,31 @@ pub(crate) fn row_matches(
     }
     if row.spec.label.to_lowercase().contains(&q)
         || crate::i18n::t(row.spec.label).to_lowercase().contains(&q)
+        || row.spec.group.title_key().to_lowercase().contains(&q)
+        || row.spec.group.title().to_lowercase().contains(&q)
     {
         return true;
     }
+    let Some(chord) = &row.chord else { return false; };
     let mut hay = String::new();
-    hay.push_str(&row.chord.to_wire());
+    if chord.mod_key {
+        hay.push_str("cmd command ctrl ");
+    }
+    if chord.alt {
+        hay.push_str("option ");
+    }
+    hay.push_str(&chord.to_wire());
     hay.push(' ');
-    hay.push_str(&row.chord.label(platform));
+    hay.push_str(&chord.label(platform));
     hay.push(' ');
-    for cap in row.chord.keycaps(platform) {
+    for cap in chord.keycaps(platform) {
         hay.push_str(&cap);
         hay.push(' ');
     }
     let other = PlatformCaps::for_platform(!platform.is_macos, platform.is_macos);
-    hay.push_str(&row.chord.label(other));
+    hay.push_str(&chord.label(other));
     hay.push(' ');
-    for cap in row.chord.keycaps(other) {
+    for cap in chord.keycaps(other) {
         hay.push_str(&cap);
         hay.push(' ');
     }
@@ -592,11 +664,10 @@ pub(crate) fn filtered_rows(
                 .iter()
                 .filter(|spec| {
                     spec.group == group
-                        && listed_in_shortcut_groups(spec)
-                        && command_supported_on(spec, platform)
+                        && ((spec.is_system() && !platform.is_wasm) || command_supported_on(spec, platform))
                 })
                 .filter_map(|spec| {
-                    let chord = effective_chord_with(spec.id, overrides)?;
+                    let chord = effective_chord_on(spec, overrides, platform.is_macos);
                     let row = EffectiveRow {
                         spec,
                         custom: is_customized(spec.id, overrides),

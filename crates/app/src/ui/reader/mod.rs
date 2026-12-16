@@ -229,6 +229,9 @@ pub(crate) struct ClipReaderState {
     pub _tv_sub: Option<Subscription>,
     pub was_selecting: bool,
     pub sync_sel_frames: u8,
+    /// 正文滚动事件登记的一次「补 1 帧」标记：由正文渲染帧安全消费，
+    /// 不在事件回调里调用 `window.request_animation_frame()`（空渲染栈会 panic）。
+    pub scroll_followup_frame: bool,
     pub active_hl_color: String,
     /// 下次划词默认画笔样式（与颜色一起跨文章保留）。
     pub active_hl_style: HighlightStyle,
@@ -382,6 +385,30 @@ impl HighlightHistory {
 }
 
 impl ClipReaderState {
+    /// 正文滚动事件只做状态清理并登记一次补帧标记：
+    /// 临时浮条 / 预览立即收起，补帧请求留到 render_article_body 的安全上下文消费，
+    /// 避免在事件回调中调用 `window.request_animation_frame()` 触发空渲染栈 panic。
+    pub(crate) fn note_article_scroll(&mut self) {
+        if self.pending_sel.is_some()
+            || self.active_hl_pill_open
+            || self.peek_hl_id.is_some()
+            || self.hovered_hl_id.is_some()
+        {
+            self.pending_sel = None;
+            self.sel_popover_pos = None;
+            self.active_hl_pill_open = false;
+            self.peek_hl_id = None;
+            self.hovered_hl_id = None;
+            self.hover_gen = self.hover_gen.wrapping_add(1);
+        }
+        self.scroll_followup_frame = true;
+    }
+
+    /// 在正文渲染帧消费滚动补帧标记：一次滚动只补一帧，停止滚动后不会自激刷新。
+    pub(crate) fn take_scroll_followup_frame(&mut self) -> bool {
+        std::mem::take(&mut self.scroll_followup_frame)
+    }
+
     pub fn loading(id: ItemId) -> Self {
         Self {
             id,
@@ -396,6 +423,7 @@ impl ClipReaderState {
             _tv_sub: None,
             was_selecting: false,
             sync_sel_frames: 0,
+            scroll_followup_frame: false,
             active_hl_color: fullfold_core::highlight::DEFAULT_HIGHLIGHT_COLOR.to_string(),
             active_hl_style: HighlightStyle::Highlight,
             sel_anchor_pos: None,

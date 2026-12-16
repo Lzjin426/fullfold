@@ -20,13 +20,16 @@ import {
 import {
   clearToken,
   enqueueOffline,
+  loadOfflineFailures,
   loadOfflineQueue,
   loadToken,
   loadVideoCookieConsent,
+  mutateOfflineQueue,
   recordOfflineFailures,
   saveLastResult,
   saveOfflineQueue,
 } from './lib/session';
+import type { OfflineQueueItem } from './lib/session';
 import type { CapturePayload, CaptureReport, VideoCapturePayload, VideoPlatform } from './lib/types';
 import { SESSION_TTL_SECONDS, runSaveTask } from './lib/saveTasks';
 import type { ArticleSaveTask, ImagesSaveTask, SaveFinish, SaveTask } from './lib/saveTasks';
@@ -36,6 +39,7 @@ import { deliverCaptureWithReport } from './lib/captureFlow';
 import type { DeliverResult } from './lib/captureFlow';
 import {
   MSG_CAPTURE_VISIBLE,
+  MSG_CONTENT_PING,
   MSG_GALLERY_SAVE,
   MSG_SAVE_PAGE_IMAGE,
   MSG_SAVE_SCREENSHOT,
@@ -54,7 +58,7 @@ import {
   installMenus,
 } from './lib/menus';
 import { buildPrioritizedCookieHeader, buildStructuredCookies, collectPlatformCookies, isHttpUrl, platformFromUrl } from './lib/video';
-import { isPermanentFailure, isRetryLater } from './lib/offlinePolicy';
+import { OFFLINE_REPORT_AUTO_RETRIES, isPermanentFailure, isRetryLater, planOfflineCapture } from './lib/offlinePolicy';
 
 const OFFLINE_ALARM = 'fullfold-flush-offline';
 const UNSUPPORTED_PAGE_ERROR = t('当前页面不支持保存文章（仅支持 http/https 网页）。');
@@ -133,7 +137,12 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
     ((msg as { type?: string }).type === SWEEP_OVERLAY_MESSAGE ||
       (msg as { type?: string }).type === MSG_CAPTURE_VISIBLE)
   ) {
-    void captureVisibleFrame(sender)
+    const documentToken =
+      typeof (msg as { documentToken?: unknown }).documentToken === 'string' &&
+      (msg as { documentToken: string }).documentToken
+        ? (msg as { documentToken: string }).documentToken
+        : undefined;
+    void captureVisibleFrame(sender, documentToken)
       .then((res) => sendResponse(res))
       .catch(() => sendResponse({ ok: false }));
     return true;
@@ -285,23 +294,267 @@ chrome.notifications.onClicked.addListener(() => {
   });
 });
 
-/** 快照扫页前抓当前可见画面；只靠既有 activeTab/host 权限，不新增 manifest 权限。 */
-async function captureVisibleFrame(sender: chrome.runtime.MessageSender): Promise<{
+/**
+ * 快照/区域截图前抓当前可见画面；只靠既有 activeTab 权限，不新增 manifest 权限。
+ *
+ * captureVisibleTab 只能指定窗口、不能指定标签页。必须把结果和发起请求的
+ * 来源标签 / 窗口 / 文档实例绑定：采集前先挂上标签与窗口事件监听，采集期间
+ * 只要出现同窗切签（含 A→B→A）、同网址重载/导航、切窗、标签移除或替换，就记录
+ * 失效并在返回前丢弃整帧；采集前后再核对活动标签、URL、窗口焦点与内容脚本
+ * 的文档令牌（令牌不同的新文档会答不上来）。无论成功失败都在 finally 清理监听，
+ * 绝不把不确定的画面交给内容页、剪贴板或图库。
+ */
+interface CaptureVisibleFrameResult {
   ok: boolean;
   dataUrl?: string;
   error?: string;
-}> {
-  const windowId = sender.tab?.windowId;
-  // 只允许当前活跃标签截图：后台标签/跨标签请求直接拒绝，避免截到别的页面。
-  if (sender.tab?.active !== true || typeof windowId !== 'number' || !chrome.tabs?.captureVisibleTab) {
-    return { ok: false };
-  }
+  code?: string;
+}
+
+function sameDocumentUrl(a: string, b: string): boolean {
+  return a.split('#')[0] === b.split('#')[0];
+}
+
+async function pingSourceDocument(
+  tabId: number,
+  frameId: number | undefined,
+  expectedToken: string,
+): Promise<boolean> {
   try {
-    const dataUrl = await chrome.tabs.captureVisibleTab(windowId, { format: 'png' });
-    return dataUrl ? { ok: true, dataUrl } : { ok: false };
-  } catch (error) {
-    // 把 Chrome 原始错误文案透传给 content script，供限频识别与退避重试。
-    return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    const send = chrome.tabs?.sendMessage;
+    if (typeof send !== 'function') return false;
+    const response = await send(
+      tabId,
+      { type: MSG_CONTENT_PING },
+      typeof frameId === 'number' ? { frameId } : undefined,
+    );
+    return (
+      typeof response === 'object' &&
+      response !== null &&
+      (response as { token?: unknown }).token === expectedToken
+    );
+  } catch {
+    return false;
+  }
+}
+
+async function captureVisibleFrame(
+  sender: chrome.runtime.MessageSender,
+  sourceDocumentToken?: string,
+): Promise<CaptureVisibleFrameResult> {
+  const tab = sender.tab;
+  const tabId = tab?.id;
+  const windowId = tab?.windowId;
+  const hasEvent = (event: unknown): boolean => {
+    const candidate = event as { addListener?: unknown; removeListener?: unknown } | undefined;
+    return (
+      typeof candidate?.addListener === 'function' &&
+      typeof candidate?.removeListener === 'function'
+    );
+  };
+  if (
+    typeof tabId !== 'number' ||
+    typeof windowId !== 'number' ||
+    typeof chrome.tabs?.captureVisibleTab !== 'function'
+  ) {
+    return { ok: false, code: 'unsupported', error: 'capture-unavailable' };
+  }
+  // 缺少核验来源所需的 API 时禁止猜测性截图（宁可不截，也不误截别的页面）。
+  if (
+    typeof chrome.tabs?.get !== 'function' ||
+    !hasEvent(chrome.tabs?.onActivated) ||
+    !hasEvent(chrome.tabs?.onUpdated) ||
+    typeof chrome.windows?.get !== 'function' ||
+    !hasEvent(chrome.windows?.onFocusChanged)
+  ) {
+    return { ok: false, code: 'unsupported', error: 'source-verification-unavailable' };
+  }
+  // 只允许当前活跃标签截图：后台标签/跨标签请求直接拒绝，避免截到别的页面。
+  if (tab?.active !== true) {
+    return { ok: false, code: 'inactive-tab', error: 'tab-not-active' };
+  }
+
+  const frameId = typeof sender.frameId === 'number' ? sender.frameId : undefined;
+  const sourceUrl =
+    (typeof sender.url === 'string' && sender.url ? sender.url : '') ||
+    (typeof tab.url === 'string' ? tab.url : '');
+  let invalidated: string | null = null;
+  const invalidate = (reason: string): void => {
+    if (!invalidated) invalidated = reason;
+  };
+  const disposers: Array<() => void> = [];
+  const subscribe = (
+    event:
+      | {
+          addListener?: (listener: (...args: any[]) => void) => void;
+          removeListener?: (listener: (...args: any[]) => void) => void;
+        }
+      | undefined,
+    handler: (...args: any[]) => void,
+  ): void => {
+    if (!event?.addListener) return;
+    const guarded = (...args: any[]): void => {
+      try {
+        handler(...args);
+      } catch {
+        invalidate('capture event check failed');
+      }
+    };
+    try {
+      event.addListener(guarded);
+      disposers.push(() => {
+        try {
+          event.removeListener?.(guarded);
+        } catch {
+          // 旧浏览器/失效上下文无法解绑时忽略，避免盖住真正的截图结果。
+        }
+      });
+    } catch {
+      // 关键事件监听挂不上时按“来源不确定”处理，后续会丢弃这次采集。
+      invalidate('capture guard unavailable');
+    }
+  };
+
+  try {
+    subscribe(chrome.tabs?.onActivated, (info: { tabId?: number; windowId?: number } | undefined) => {
+      // 同窗切签即使又切回 A 也已经失活过，结果可能来自 B，必须丢弃。
+      if (!info || info.windowId === undefined || info.windowId === windowId) {
+        invalidate('tab activated');
+      }
+    });
+    subscribe(
+      chrome.tabs?.onUpdated,
+      (
+        updatedTabId: number,
+        changeInfo: { status?: string; url?: string; discarded?: boolean } | undefined,
+      ) => {
+        if (updatedTabId !== tabId) return;
+        if (
+          changeInfo?.status === 'loading' ||
+          typeof changeInfo?.url === 'string' ||
+          changeInfo?.discarded === true
+        ) {
+          invalidate('tab navigated or reloaded');
+        }
+      },
+    );
+    subscribe(chrome.tabs?.onRemoved, (removedTabId: number) => {
+      if (removedTabId === tabId) invalidate('tab removed');
+    });
+    subscribe(chrome.tabs?.onReplaced, (addedTabId: number, removedTabId: number) => {
+      if (addedTabId === tabId || removedTabId === tabId) invalidate('tab replaced');
+    });
+    subscribe(chrome.tabs?.onDetached, (detachedTabId: number) => {
+      if (detachedTabId === tabId) invalidate('tab detached');
+    });
+    subscribe(chrome.tabs?.onAttached, (attachedTabId: number) => {
+      if (attachedTabId === tabId) invalidate('tab attached');
+    });
+    subscribe(chrome.windows?.onFocusChanged, (focusedWindowId: number) => {
+      if (focusedWindowId !== windowId) invalidate('window focus changed');
+    });
+    subscribe(chrome.windows?.onRemoved, (removedWindowId: number) => {
+      if (removedWindowId === windowId) invalidate('window removed');
+    });
+
+    const invalidatedResult = (): CaptureVisibleFrameResult | null =>
+      invalidated
+        ? { ok: false, code: 'tab-switched', error: `${invalidated} during capture` }
+        : null;
+
+    const readTab = async (): Promise<chrome.tabs.Tab | null> => {
+      try {
+        return await chrome.tabs.get(tabId);
+      } catch {
+        return null;
+      }
+    };
+    const readWindowFocused = async (): Promise<boolean | null> => {
+      try {
+        const win = await chrome.windows.get(windowId);
+        const focused = (win as { focused?: unknown } | undefined)?.focused;
+        return typeof focused === 'boolean' ? focused : null;
+      } catch {
+        return false;
+      }
+    };
+    const checkTab = (current: chrome.tabs.Tab | null, phase: 'before' | 'after'): CaptureVisibleFrameResult | null => {
+      if (!current || current.active !== true || current.windowId !== windowId) {
+        return phase === 'before'
+          ? { ok: false, code: 'inactive-tab', error: 'tab-changed' }
+          : { ok: false, code: 'tab-switched', error: 'tab switched during capture' };
+      }
+      const currentUrl = typeof current.url === 'string' ? current.url : '';
+      if (sourceUrl && currentUrl && !sameDocumentUrl(sourceUrl, currentUrl)) {
+        return {
+          ok: false,
+          code: 'tab-switched',
+          error:
+            phase === 'before'
+              ? 'source document changed before capture'
+              : 'page url changed during capture',
+        };
+      }
+      return null;
+    };
+
+    const before = await readTab();
+    const beforeInvalid = invalidatedResult();
+    if (beforeInvalid) return beforeInvalid;
+    const beforeProblem = checkTab(before, 'before');
+    if (beforeProblem) return beforeProblem;
+    const beforeFocus = await readWindowFocused();
+    if (beforeFocus !== true) {
+      return beforeFocus === false
+        ? { ok: false, code: 'inactive-tab', error: 'window-not-focused' }
+        : { ok: false, code: 'unsupported', error: 'window-focus-unavailable' };
+    }
+    if (
+      sourceDocumentToken &&
+      !(await pingSourceDocument(tabId, frameId, sourceDocumentToken))
+    ) {
+      return { ok: false, code: 'tab-switched', error: 'source document changed before capture' };
+    }
+    const readyInvalid = invalidatedResult();
+    if (readyInvalid) return readyInvalid;
+
+    try {
+      const dataUrl = await chrome.tabs.captureVisibleTab(windowId, { format: 'png' });
+      // 采集期间只要发生过切签、重载、切窗等事件就丢弃，不拿“切回原样”当安全。
+      const duringInvalid = invalidatedResult();
+      if (duringInvalid) return duringInvalid;
+      const after = await readTab();
+      const afterInvalid = invalidatedResult();
+      if (afterInvalid) return afterInvalid;
+      const afterProblem = checkTab(after, 'after');
+      if (afterProblem) return afterProblem;
+      const afterFocus = await readWindowFocused();
+      if (afterFocus !== true) {
+        return afterFocus === false
+          ? { ok: false, code: 'tab-switched', error: 'window changed during capture' }
+          : { ok: false, code: 'unsupported', error: 'window-focus-unavailable' };
+      }
+      if (
+        sourceDocumentToken &&
+        !(await pingSourceDocument(tabId, frameId, sourceDocumentToken))
+      ) {
+        return { ok: false, code: 'tab-switched', error: 'source document changed during capture' };
+      }
+      const lateInvalid = invalidatedResult();
+      if (lateInvalid) return lateInvalid;
+      return dataUrl ? { ok: true, dataUrl } : { ok: false, code: 'unknown', error: 'empty capture' };
+    } catch (error) {
+      const changed = invalidatedResult();
+      if (changed) return changed;
+      // 把 Chrome 原始错误文案透传给 content script，供权限/上下文/限频识别。
+      return {
+        ok: false,
+        code: 'capture-error',
+        error: error instanceof Error ? error.message : String(error),
+      };
+    }
+  } finally {
+    for (const dispose of disposers) dispose();
   }
 }
 
@@ -314,6 +567,33 @@ async function scheduleOfflineAlarmIfNeeded(): Promise<void> {
   }
 }
 
+async function removeOfflineQueueItem(id: string): Promise<void> {
+  await mutateOfflineQueue(async (queue) => {
+    const next = queue.filter((item) => item.id !== id);
+    if (next.length === queue.length) return;
+    await saveOfflineQueue(next);
+  });
+}
+
+async function updateOfflineQueueItem(updated: OfflineQueueItem): Promise<void> {
+  await mutateOfflineQueue(async (queue) => {
+    const index = queue.findIndex((item) => item.id === updated.id);
+    if (index < 0) return;
+    queue[index] = updated;
+    await saveOfflineQueue(queue);
+  });
+}
+
+interface FlushResult {
+  synced: number;
+  remaining: number;
+  failed: number;
+}
+
+interface OfflineFlushGlobal {
+  __fullfoldOfflineFlushInFlight?: Promise<FlushResult>;
+}
+
 /**
  * 同步离线队列。
  *
@@ -321,90 +601,151 @@ async function scheduleOfflineAlarmIfNeeded(): Promise<void> {
  * 与桌面端内部错误（`unavailable` / `server_error` 等 5xx）一律原地保留并继续等下次；
  * 真正不可恢复的（请求格式错误、内容超限、不再支持的捕获类型）移入可见失败列表，
  * 绝不悄悄消失。`manual` 由弹窗手动触发，只有手动同步才提示「尚未打开储存库」。
+ *
+ * 并发语义：
+ * - 自动/手动触发共享同一次在途补存，绝不并发重发；
+ * - 每条结果立即按 ID 串行落盘，发送期间新入队的任务不会被旧快照写回覆盖；
+ * - 成功/永久失败逐条移除，Service Worker 中断重启后不会重发已确认条目。
  */
-export async function flushOfflineQueue(
-  options: { manual?: boolean } = {},
-): Promise<{ synced: number; remaining: number; failed: number }> {
+export function flushOfflineQueue(options: { manual?: boolean } = {}): Promise<FlushResult> {
+  const holder = globalThis as unknown as OfflineFlushGlobal;
+  if (holder.__fullfoldOfflineFlushInFlight) {
+    return holder.__fullfoldOfflineFlushInFlight;
+  }
+  let run: Promise<FlushResult>;
+  run = runFlushOfflineQueue(options).finally(() => {
+    if (holder.__fullfoldOfflineFlushInFlight === run) {
+      delete holder.__fullfoldOfflineFlushInFlight;
+    }
+  });
+  holder.__fullfoldOfflineFlushInFlight = run;
+  return run;
+}
+
+async function runFlushOfflineQueue(options: { manual?: boolean }): Promise<FlushResult> {
   const queue = await loadOfflineQueue();
   if (queue.length === 0) {
-    await chrome.alarms.clear(OFFLINE_ALARM);
-    return { synced: 0, remaining: 0, failed: 0 };
+    const current = await loadOfflineQueue();
+    if (current.length === 0) await chrome.alarms.clear(OFFLINE_ALARM);
+    return { synced: 0, remaining: current.length, failed: 0 };
   }
   const probe = await probeBridge();
   if (!probe.ok) {
+    const remaining = (await loadOfflineQueue()).length;
     if (options.manual) {
-      const notice = offlineQueuedNotice(queue.length);
+      const notice = offlineQueuedNotice(remaining);
       notice.title = t('暂时还连不上 Fullfold 桌面端');
       await announce(notice, tf('{0}：内容会继续留在离线队列。', notice.title), false, null);
     }
-    return { synced: 0, remaining: queue.length, failed: 0 };
+    return { synced: 0, remaining, failed: 0 };
   }
   const edition = editionOf(probe.health);
   const token = await loadToken(edition);
-  if (!token) return { synced: 0, remaining: queue.length, failed: 0 };
+  if (!token) return { synced: 0, remaining: (await loadOfflineQueue()).length, failed: 0 };
 
-  const remaining: typeof queue = [];
   const permanent: Array<{ label: string; reason: string }> = [];
   let synced = 0;
   let needsLibrary = false;
-  for (let i = 0; i < queue.length; i += 1) {
-    const item = queue[i];
+  for (const item of queue) {
+    // 达到自动重试上限的失败/未确认记录只供手动同步重试，避免后台闹钟无限循环。
+    if (!options.manual && item.manualRetryOnly) {
+      continue;
+    }
     // 视频条目只投递元数据请求；会话转交只在用户已同意时补做（不弹窗打扰）。
     const res =
       item.route === 'video'
         ? await flushVideoItem(probe.port, token, item.payload as VideoCapturePayload)
         : await sendCapture(probe.port, token, item.payload as CapturePayload);
     if (res.ok) {
+      if (item.route !== 'video' && 'report' in res) {
+        const plan = planOfflineCapture(item.payload as CapturePayload, (res as { report?: CaptureReport }).report);
+        if (plan.status === 'resolved') {
+          // 先确认主体已入库，再按 ID 移除；期间新入队任务保留在存储中。
+          await removeOfflineQueueItem(item.id);
+          synced += 1;
+          if (plan.failures.length > 0) {
+            // 文章已入库但个别配图失败等：主体可移除，但失败项与原因必须留存记录。
+            const entries = plan.failures.map((failure) => ({
+              label: failure.url ? `${item.label} · ${failure.url}` : item.label,
+              reason: failure.reason,
+            }));
+            permanent.push(...entries);
+            await recordOfflineFailures(entries);
+          }
+          continue;
+        }
+        // HTTP 200 不等于已入库：失败/未确认/混合结果都不能清掉整条记录。
+        const previousRetries =
+          typeof item.retryCount === 'number' && Number.isFinite(item.retryCount) && item.retryCount > 0
+            ? item.retryCount
+            : 0;
+        const retryCount = previousRetries + 1;
+        const reason =
+          plan.reason ||
+          (plan.status === 'unknown'
+            ? t('桌面端没有确认保存结果，请稍后重试。')
+            : t('保存失败，请重试'));
+        await updateOfflineQueueItem({
+          ...item,
+          payload: plan.residual,
+          retryCount,
+          lastError: reason,
+          manualRetryOnly: retryCount >= OFFLINE_REPORT_AUTO_RETRIES,
+          pendingConfirmation: plan.status === 'unknown',
+        });
+        continue;
+      }
+      await removeOfflineQueueItem(item.id);
       synced += 1;
       continue;
     }
     if (res.code === 'unauthorized') {
       await clearToken(edition);
-      remaining.push(...queue.slice(i));
       break;
     }
     if (res.code === 'no_library') {
       // 桌面端还没选库：保留整批，等用户打开库后自动补存。
       needsLibrary = true;
-      remaining.push(...queue.slice(i));
       break;
     }
     if (isRetryLater(res.code)) {
-      remaining.push(...queue.slice(i));
       break;
     }
     // 真正不可恢复：进失败列表，用户仍能看到标签并手动重存。
     if (isPermanentFailure(res.code)) {
-      permanent.push({ label: item.label, reason: res.message });
+      await removeOfflineQueueItem(item.id);
+      const entry = { label: item.label, reason: res.message };
+      permanent.push(entry);
+      await recordOfflineFailures([entry]);
     }
   }
-  await saveOfflineQueue(remaining);
+  const remaining = (await loadOfflineQueue()).length;
   if (permanent.length > 0) {
-    const total = await recordOfflineFailures(permanent);
+    const total = (await loadOfflineFailures()).length;
     const notice = captureFailureNotice(
       tf('有 {0} 条内容无法自动同步，已移到离线失败列表（共 {1} 条）。', permanent.length, total),
     );
     notice.title = t('部分内容需要重新保存');
     await announce(notice, tf('离线失败 {0} 条', permanent.length), false, null);
   }
-  if (remaining.length === 0) {
+  if (remaining === 0) {
     await chrome.alarms.clear(OFFLINE_ALARM);
   }
   if (needsLibrary) {
     await chrome.action.setBadgeBackgroundColor({ color: '#D97706' });
     await chrome.action.setBadgeText({ text: '!' });
     if (options.manual) {
-      const notice = offlineQueuedNotice(remaining.length);
+      const notice = offlineQueuedNotice(remaining);
       notice.title = t('桌面端尚未打开储存库');
-      notice.sub = tf('桌面端还没有选择储存库，这 {0} 条继续安全暂存；打开库后会自动补存。', remaining.length);
+      notice.sub = tf('桌面端还没有选择储存库，这 {0} 条继续安全暂存；打开库后会自动补存。', remaining);
       await announce(notice, `${notice.title}：${notice.sub}`, false, null);
     }
   }
   if (synced > 0) {
-    const detail = tf('{0} 条{1}', synced, remaining.length > 0 ? tf('（剩余 {0} 条待同步）', remaining.length) : '');
+    const detail = tf('{0} 条{1}', synced, remaining > 0 ? tf('（剩余 {0} 条待同步）', remaining) : '');
     await succeed(captureSuccessNotice(t('离线队列已同步'), tf('已补存入 Fullfold {0}。', detail)), tf('离线队列已同步 {0} 条', synced));
   }
-  return { synced, remaining: remaining.length, failed: permanent.length };
+  return { synced, remaining, failed: permanent.length };
 }
 
 interface ImageLookup {
@@ -468,6 +809,26 @@ async function deliverPayload(
   }, options);
 }
 
+/** 单图/截图结果严格按桌面端报告区分：已存、已有、排队、失败、未知。 */
+function singleSaveActionResult(delivered: DeliverResult): ActionResult {
+  switch (delivered.outcome) {
+    case 'saved':
+      return { ok: true, outcome: 'saved' };
+    case 'queued':
+      return { ok: true, outcome: 'queued' };
+    case 'exists':
+      return { ok: true, outcome: 'exists' };
+    case 'unknown':
+      return {
+        ok: false,
+        outcome: 'unknown',
+        detail: delivered.error || t('桌面端没有确认保存结果，请稍后重试。'),
+      };
+    default:
+      return { ok: false, outcome: 'failed', detail: delivered.error || t('保存失败，请重试') };
+  }
+}
+
 async function sendOrQueue(
   payload: CapturePayload,
   label: string,
@@ -506,11 +867,7 @@ async function handleSavePageImageMessage(
     );
     const { payload } = await enrichPayloadWithImageBytes(rawPayload, pageUrl);
     const delivered = await deliverPayload(payload, t('已存入 Fullfold'), tabId);
-    return {
-      ok: delivered.outcome === 'saved' || delivered.outcome === 'queued',
-      outcome: delivered.outcome,
-      detail: delivered.outcome === 'failed' ? t('保存失败，请重试') : undefined,
-    };
+    return singleSaveActionResult(delivered);
   } catch (error) {
     const reason = describeFailure(error).message;
     await fail(captureFailureNotice(reason), tf('存图失败：{0}', reason), tabId);
@@ -575,11 +932,7 @@ async function handleSaveScreenshot(
   const limitIssue = checkPayloadLimits(built.payload);
   if (limitIssue) return { ok: false, message: describeFailure(limitIssue).message };
   const delivered = await deliverPayload(built.payload, t('已存入截图'), sender.tab?.id ?? null);
-  return {
-    ok: delivered.outcome === 'saved' || delivered.outcome === 'queued',
-    outcome: delivered.outcome,
-    detail: delivered.outcome === 'failed' ? t('保存失败，请重试') : undefined,
-  };
+  return singleSaveActionResult(delivered);
 }
 
 async function handleSaveImage(srcUrl: string, tab: chrome.tabs.Tab): Promise<void> {

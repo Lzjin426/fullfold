@@ -296,7 +296,7 @@ impl AppView {
                 repos
             },
                 repo_counts: state::quiet::persisted_repo_counts(&settings.quiet_repos),
-                count_scans_inflight: HashSet::new(),
+                count_scans_inflight: HashMap::new(),
                 loaded_repo: None,
                 scan_generation: 0,
                 flat: Rc::new(Vec::new()),
@@ -365,8 +365,11 @@ impl AppView {
             exif_open: false,
             clipboard_hint: None,
             drag_count: 0,
-            capture_hotkey_ok: true,
             capture_import_pending: false,
+            copy_image_drag: false,
+            copy_drag_original: None,
+            compare_drag_preview: Default::default(),
+            compare_release: None,
             drag_out: None,
             preview_drag_out: None,
             },
@@ -375,6 +378,14 @@ impl AppView {
             query_clear_on_apply: true,
             pending_deleted_folder: None,
             grid_focus: cx.focus_handle(),
+            toolbar_search_focus: cx.focus_handle(),
+            collection_focus: cx.focus_handle(),
+            sidebar_focus: cx.focus_handle(),
+            sidebar_focus_index: 0,
+            sidebar_focus_scroll: ScrollHandle::new(),
+            reader_find_focus: cx.focus_handle(),
+            inspector_focus: cx.focus_handle(),
+            inspector_focus_scroll: ScrollHandle::new(),
             dialog_focus: cx.focus_handle(),
             focused_once: false,
             perf_on: std::env::var("FULLFOLD_PERF").is_ok(),
@@ -416,6 +427,19 @@ impl AppView {
                 // 窗口失活时收不到鼠标 leave：立刻清空唯一悬停气泡，避免残留。
                 this.hover_intent.reset();
                 this.cancel_viewer_interactions();
+                this.cancel_compare_drag(window, cx);
+            }
+            if window.is_window_active() {
+                // 窗口变成 key 可能早于 AppKit 完成整个前台切换。
+                cx.spawn(async move |this, cx| {
+                    let _ = this.update(cx, |this, cx| {
+                        this.recheck_apple_photos_on_activation(cx);
+                        this.start_external_repo_count_refresh(true);
+                    });
+                })
+                .detach();
+            } else {
+                cx.notify();
             }
             if crate::state::quiet_integration::QUIET_TWO_WAY_SYNC_ENABLED {
                 this.check_quiet_on_focus(window, cx);
@@ -424,7 +448,6 @@ impl AppView {
         // 退出应用（如 macOS ⌘Q）不一定走关窗回调：这里做最后一次兜底。
         subs.push(cx.on_app_quit(|this, _cx| {
             this.flush_pending_window_bounds();
-            crate::hotkey::shutdown();
             async {}
         }));
         app.subscriptions = subs;
@@ -434,27 +457,7 @@ impl AppView {
         {
             let entity = cx.weak_entity();
             window.on_window_should_close(cx, move |window, cx| {
-                let mut should_close = true;
-                let saved = saved_window_bounds(window);
-                let _ = entity.update(cx, |this, cx| {
-                    if this.video.close_guard_aborting {
-                        should_close = false;
-                        return;
-                    }
-                    if this.video.has_active_downloads() && !this.video.allow_close_with_downloads {
-                        this.open_video_close_guard(cx);
-                        should_close = false;
-                        return;
-                    }
-                    this.window_controls.bounds_pending = None;
-                    if let Some(saved) = saved {
-                        this.persist_window_bounds(saved);
-                    }
-                    if should_close {
-                        this.close_all_compare_windows(cx);
-                    }
-                });
-                should_close
+                entity.update(cx, |this, cx| this.prepare_window_close(window, cx)).unwrap_or(true)
             });
         }
         #[cfg(not(target_family = "wasm"))]
@@ -549,11 +552,18 @@ impl AppView {
                     continue;
                 }
                 // 视频播放页全部 IPC（进度 / 实测尺寸 / 音量倍速记忆 / 灯箱 / 右键菜单）。
-                if let Some(event) =
-                    crate::snapshot_webview::parse_video_ipc_message(&message)
-                {
-                    let alive = this.update_in(cx, |this, _window, cx| {
-                        this.handle_video_ipc_event(event, cx);
+                if crate::snapshot_webview::parse_video_ipc_message(&message).is_some() {
+                    let alive = this.update(cx, |this, cx| {
+                        let target = this.video.standalone.as_ref()
+                            .map(|video| (&video.mount_id, &video.video_id))
+                            .or_else(|| this.video.active_video.as_ref().map(|(item, vid)| (item, vid)));
+                        if let Some((item_id, video_id)) = target
+                            && let Some(event) = this.snapshot_webview.current_video_event(
+                                &message, item_id, video_id,
+                            )
+                        {
+                            this.handle_video_ipc_event(event, cx);
+                        }
                     });
                     if alive.is_err() {
                         break;
@@ -638,62 +648,15 @@ impl AppView {
         })
         .detach();
 
-        // 全局捕获热键：按当前 `global.capture` 和弦注册系统热键（Windows 独立线程 / macOS 主线程 Carbon），
-        // 命中后在 UI 线程读剪贴板走导入管线。
-        // E2E 可用 FULLFOLD_NO_HOTKEY=1 停用注册：并行实例并存时避免「被占用」提示干扰截图。
-        let (hot_tx, hot_rx) = async_channel::unbounded::<hotkey::HotkeyEvent>();
-        let hotkey_chord = crate::keymap::effective_chord_with(
-            "global.capture",
-            &app.settings.shortcut_overrides,
-        )
-        .map(|c| c.to_wire())
-        .unwrap_or_else(|| "mod+alt+v".to_string());
-        let hotkey_label = crate::keymap::effective_chord_with(
-            "global.capture",
-            &app.settings.shortcut_overrides,
-        )
-        .map(|c| c.label(crate::platform::caps()))
-        .unwrap_or_else(|| {
-            crate::keymap::default_chord(
-                crate::keymap::find_command("global.capture")
-                    .expect("global.capture 命令必须存在"),
-            )
-            .label(crate::platform::caps())
-        });
-        let hotkey_enabled = std::env::var("FULLFOLD_NO_HOTKEY").as_deref() != Ok("1")
-            && app.settings.global_capture_hotkey;
-        hotkey::configure(hot_tx, hotkey_enabled, &hotkey_chord);
-        cx.spawn(async move |this, cx| {
-            while let Ok(ev) = hot_rx.recv().await {
-                match ev {
-                    hotkey::HotkeyEvent::Registered(ok) => {
-                        let label = hotkey_label.clone();
-                        let _ = this.update(cx, |this, cx| {
-                            this.interaction.capture_hotkey_ok = ok;
-                            if !ok {
-                                this.notify_important(
-                                    "hotkey-occupied",
-                                    crate::i18n::t("全局捕获快捷键被占用"),
-                                    crate::i18n::tf(
-                                        "{keys} 已被其他应用占用，捕获快捷键暂不可用。",
-                                        &[("keys", label)],
-                                    ),
-                                    true,
-                                    None,
-                                );
-                                cx.notify();
-                            }
-                        });
-                    }
-                    hotkey::HotkeyEvent::Pressed => {
-                        let _ = this.update(cx, |this, cx| {
-                            this.handle_global_capture(cx);
-                        });
-                    }
-                }
-            }
-        })
-        .detach();
+        if app.settings.global_capture_hotkey
+            && hotkey::unavailable_reason().is_none()
+            && let Some(error) = cx.try_global::<hotkey::Runtime>().and_then(|runtime| runtime.registration_error(hotkey::CAPTURE))
+        {
+            app.notify_important(
+                "hotkey-occupied", crate::i18n::t("全局快捷粘贴"),
+                crate::i18n::t(error), true, None,
+            );
+        }
 
         // 后台消息唤醒：列表缩略图/阅读正文等 Job 常在「最后一帧 layout」里发出，
         // 若等下一次鼠标移动才 pump_bg，封面会一直空白、阅读区停在载入态。

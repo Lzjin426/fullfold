@@ -68,8 +68,8 @@ pub(crate) fn web_silent_job(job: &Job) -> bool {
             | Job::QuietGalleryScan { .. }
             | Job::ExternalRepoCountScan { .. }
             | Job::QuietThumb { .. }
-            | Job::ApplePhotosStatus
             | Job::ApplePhotosRequestPermission
+            | Job::ApplePhotosCheck { .. }
             | Job::ApplePhotosPreview { .. }
             | Job::ApplePhotosVideoPrepare { .. }
             | Job::ApplePhotosImport { .. }
@@ -191,7 +191,7 @@ impl Worker {
             job @ Job::CacheUsage => self.run_library_ops(job),
             job @ Job::ClearCache => self.run_library_ops(job),
             job @ Job::Thumb { .. } => self.run_library_ops(job),
-            job @ Job::OriginalForPreview(..) => self.run_library_ops(job),
+            job @ (Job::OriginalForPreview(..) | Job::OriginalForDrag(..)) => self.run_library_ops(job),
             job @ Job::CopyItems(..) => self.run_desktop_ops(job),
             #[cfg(not(target_family = "wasm"))]
             job @ Job::RevealInFinder(..) => self.run_desktop_ops(job),
@@ -222,8 +222,8 @@ impl Worker {
             #[cfg(not(target_family = "wasm"))]
             job @ Job::QuietThumb { .. } => self.run_desktop_ops(job),
             #[cfg(not(target_family = "wasm"))]
-            job @ (Job::ApplePhotosStatus
-            | Job::ApplePhotosRequestPermission
+            job @ (Job::ApplePhotosRequestPermission
+            | Job::ApplePhotosCheck { .. }
             | Job::ApplePhotosPreview { .. }
             | Job::ApplePhotosVideoPrepare { .. }
             | Job::ApplePhotosImport { .. }) => {

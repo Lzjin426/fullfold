@@ -136,6 +136,14 @@ pub(crate) use ui::shared::drag_ghost::*;
 pub(crate) use state::models::*;
 
 pub(crate) struct AppView {
+    toolbar_search_focus: FocusHandle,
+    collection_focus: FocusHandle,
+    sidebar_focus: FocusHandle,
+    sidebar_focus_index: usize,
+    sidebar_focus_scroll: ScrollHandle,
+    reader_find_focus: FocusHandle,
+    inspector_focus: FocusHandle,
+    inspector_focus_scroll: ScrollHandle,
     pub palette: Palette,
     pub theme_pref: ThemePref,
 
@@ -366,6 +374,8 @@ impl AppView {
                 Msg::QuietGalleryCanceled { .. } |
                 Msg::QuietThumb { .. } |
                 Msg::ApplePhotosStatus(..) |
+                Msg::ApplePhotosChecked { .. } |
+                Msg::ApplePhotosRead { .. } |
                 Msg::ApplePhotosPreview { .. } |
                 Msg::ApplePhotosVideoPrepared { .. } |
                 Msg::QuietFolders { .. } |

@@ -1,7 +1,8 @@
+mod shortcut_focus;
 mod animation;
 mod apple_photos;
 mod cold_cache;
-mod external_counts;
+pub(crate) mod external_counts;
 mod image_preview;
 mod item_actions;
 mod keyboard;

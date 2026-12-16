@@ -29,7 +29,7 @@ pub(crate) struct PlatformCaps {
     pub enter_key_cap: &'static str,
     /// Control 键键帽文字（macOS `"⌃"` / 其他 `"Ctrl"`）。
     pub ctrl_key_cap: &'static str,
-    /// 是否支持系统级全局捕获热键（Windows / macOS 支持；Linux / wasm 不支持）。
+    /// 是否支持系统级全局热键。Linux 实际能力取决于当前桌面会话。
     pub supports_global_hotkey: bool,
     /// 是否支持「下次退出时更新」（仅 Windows 安装版支持退出后替换，macOS / Linux 不暴露该入口）。
     pub supports_update_on_quit: bool,
@@ -62,6 +62,7 @@ impl PlatformCaps {
     ) -> Self {
         let mut caps = Self::for_target(is_macos, is_windows, is_wasm);
         caps.is_linux = is_linux;
+        caps.supports_global_hotkey |= is_linux;
         caps.is_wasm = is_wasm;
         caps
     }
@@ -366,7 +367,7 @@ mod tests {
 
         let linux_full = PlatformCaps::for_target_full(false, false, true, false);
         assert!(linux_full.is_linux && !linux_full.is_wasm);
-        assert!(!linux_full.supports_global_hotkey);
+        assert!(linux_full.supports_global_hotkey);
         assert!(!linux_full.supports_update_on_quit);
     }
 }

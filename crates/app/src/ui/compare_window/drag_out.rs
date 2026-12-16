@@ -12,12 +12,28 @@ use crate::api::{ItemId, ItemKind};
 use crate::palette::RADIUS_PILL;
 use crate::ui::image_viewer::ViewerSurface;
 use crate::ui::widgets::{icon_el, pill_shadow};
-use crate::{AppView, PreviewMode, QuietDragItem};
+use crate::{AppView, Job, PreviewMode, PreviewSource, QuietDragItem};
+use std::path::{Path, PathBuf};
 
 use super::logic::{
     DragOutPayload, DragOutState, PreviewDragOutState, drag_release_opens_compare,
     pointer_outside_viewport,
 };
+
+pub(crate) struct DragOriginal {
+    id: ItemId,
+    response: async_channel::Receiver<Option<PathBuf>>,
+    path: Option<PathBuf>,
+}
+
+pub(crate) enum CompareRelease {
+    Gallery(ItemId),
+    External {
+        path: PathBuf,
+        name: String,
+        index: Option<usize>,
+    },
+}
 
 impl AppView {
     /// 主图库网格/行拖拽：记录载荷与是否越出视口（由 root 的 on_drag_move 驱动）。
@@ -26,6 +42,8 @@ impl AppView {
         ids: Vec<ItemId>,
         local: (f32, f32),
         viewport: (f32, f32),
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) {
         let eligible = ids.len() == 1
             && self
@@ -34,6 +52,21 @@ impl AppView {
                 .iter()
                 .any(|item| item.id == ids[0] && item.kind == ItemKind::Image);
         let outside = pointer_outside_viewport(local, viewport);
+        if self.interaction.copy_image_drag && eligible && outside {
+            let thumb = self.library.thumbs.peek(&ids[0], 512);
+            let original = self.drag_original(&ids[0]);
+            if self.start_copy_image_drag(original.as_deref(), thumb.as_deref(), window, cx) {
+                return;
+            }
+        } else if eligible && !self.interaction.copy_image_drag {
+            self.interaction.compare_drag_preview.follow(
+                window,
+                local,
+                outside,
+                false,
+                cx.reduce_motion(),
+            );
+        }
         self.interaction.drag_out = Some(DragOutState {
             payload: DragOutPayload::Library(ids),
             eligible,
@@ -48,9 +81,25 @@ impl AppView {
         items: Vec<QuietDragItem>,
         local: (f32, f32),
         viewport: (f32, f32),
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) {
-        let eligible = items.len() == 1;
+        let eligible = items.len() == 1 && !items[0].is_video;
         let outside = pointer_outside_viewport(local, viewport);
+        if self.interaction.copy_image_drag && eligible && outside {
+            let thumb = self.external_drag_thumbnail(&items[0].abs);
+            if self.start_copy_image_drag(Some(&items[0].abs), thumb.as_deref(), window, cx) {
+                return;
+            }
+        } else if eligible && !self.interaction.copy_image_drag {
+            self.interaction.compare_drag_preview.follow(
+                window,
+                local,
+                outside,
+                false,
+                cx.reduce_motion(),
+            );
+        }
         self.interaction.drag_out = Some(DragOutState {
             payload: DragOutPayload::Quiet(items),
             eligible,
@@ -59,41 +108,201 @@ impl AppView {
         });
     }
 
+    pub(crate) fn external_drag_thumbnail(&mut self, path: &Path) -> Option<PathBuf> {
+        self.quiet
+            .thumbs
+            .get(&(path.to_path_buf(), 512))
+            .or_else(|| self.quiet.thumbs.get(&(path.to_path_buf(), 256)))
+    }
+
+    pub(crate) fn prepare_drag_original(&mut self, id: &str) {
+        if !self.interaction.copy_image_drag || self.fake_backend {
+            return;
+        }
+        let (reply, response) = async_channel::bounded(1);
+        self.bg.send(Job::OriginalForDrag(id.to_owned(), reply));
+        self.interaction.copy_drag_original = Some(DragOriginal {
+            id: id.to_owned(),
+            response,
+            path: None,
+        });
+    }
+
+    fn drag_original(&mut self, id: &str) -> Option<PathBuf> {
+        let original = self
+            .interaction
+            .copy_drag_original
+            .as_mut()
+            .filter(|item| item.id == id)?;
+        if let Ok(path) = original.response.try_recv() {
+            original.path = path;
+        }
+        original.path.clone()
+    }
+
+    fn start_copy_image_drag(
+        &mut self,
+        original: Option<&Path>,
+        thumb: Option<&Path>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !original.is_some_and(|path| {
+            crate::platform::compare_window::start_original_drag(window, path, thumb)
+        }) {
+            return false;
+        }
+        self.interaction.drag_out = None;
+        self.interaction.copy_drag_original = None;
+        self.interaction.compare_drag_preview = Default::default();
+        self.cancel_viewer_interactions();
+        cx.stop_active_drag(window);
+        cx.notify();
+        true
+    }
+
+    pub(crate) fn cancel_compare_drag(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let card = self.interaction.drag_out.take().is_some();
+        let preview = self.interaction.preview_drag_out.take().is_some();
+        let landing = self.interaction.compare_release.take().is_some();
+        self.interaction.compare_drag_preview = Default::default();
+        self.interaction.copy_drag_original = None;
+        if card {
+            cx.stop_active_drag(window);
+        }
+        if card || preview || landing {
+            self.cancel_viewer_interactions();
+            cx.notify();
+        }
+        card || preview || landing
+    }
+
     /// 主窗口松手：仅「窗外松手 + 单张图片」打开独立对照窗；窗内松手交回原归类路径。
     pub(crate) fn handle_compare_drag_release(
         &mut self,
         local: (f32, f32),
         viewport: (f32, f32),
-        origin: (f32, f32),
+        anchor: (f32, f32),
         cx: &mut Context<Self>,
     ) -> bool {
         let Some(state) = self.interaction.drag_out.take() else {
             return false;
         };
         let release_outside = pointer_outside_viewport(local, viewport);
-        if !drag_release_opens_compare(release_outside, false, state.eligible) {
+        if self.interaction.copy_image_drag
+            || !drag_release_opens_compare(release_outside, false, state.eligible)
+        {
+            self.interaction.compare_drag_preview = Default::default();
             return false;
         }
-        let anchor = Some((origin.0 + local.0, origin.1 + local.1));
-        match state.payload {
-            DragOutPayload::Library(ids) => {
-                if let Some(id) = ids.first().filter(|_| ids.len() == 1) {
-                    self.open_compare_window_gallery(id, anchor, cx);
-                }
-            }
+        let release = match state.payload {
+            DragOutPayload::Library(ids) => ids.into_iter().next().map(CompareRelease::Gallery),
             DragOutPayload::Quiet(items) => {
-                if let Some(item) = items.into_iter().next() {
-                    self.open_compare_window_quiet(
-                        item.abs,
-                        Some(item.name),
-                        None,
-                        anchor,
-                        cx,
-                    );
-                }
+                items
+                    .into_iter()
+                    .next()
+                    .map(|item| CompareRelease::External {
+                        path: item.abs,
+                        name: item.name,
+                        index: None,
+                    })
+            }
+        };
+        if let Some(release) = release {
+            self.release_compare_drag(release, anchor, cx);
+            true
+        } else {
+            self.interaction.compare_drag_preview = Default::default();
+            false
+        }
+    }
+
+    fn release_compare_drag(
+        &mut self,
+        release: CompareRelease,
+        anchor: (f32, f32),
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .interaction
+            .compare_drag_preview
+            .begin_landing(anchor, cx.reduce_motion())
+        {
+            self.interaction.compare_release = Some((release, anchor));
+            cx.notify();
+        } else {
+            self.interaction.compare_drag_preview = Default::default();
+            self.open_released_compare(release, anchor, cx);
+        }
+    }
+
+    pub(crate) fn advance_compare_drag(
+        &mut self,
+        now: web_time::Instant,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.interaction.compare_drag_preview.is_visible()
+            && self
+                .interaction
+                .preview_drag_out
+                .as_ref()
+                .is_some_and(|drag| !drag.outside)
+            && let Some(viewport) = self.viewer_viewport(ViewerSurface::Overlay)
+        {
+            let rect = viewport.image_rect(
+                self.viewer_scale(ViewerSurface::Overlay, &viewport),
+                self.viewer_pan(ViewerSurface::Overlay),
+            );
+            self.interaction
+                .compare_drag_preview
+                .sync_return_origin(window, (rect.x, rect.y));
+        }
+        if self.interaction.compare_drag_preview.advance(now) {
+            return true;
+        }
+        if let Some(ticket) = self.interaction.compare_drag_preview.present_return(now) {
+            let entity = cx.weak_entity();
+            window.on_next_frame(move |_, cx| {
+                let _ = entity.update(cx, |app, _| {
+                    app.interaction.compare_drag_preview.finish_return(&ticket);
+                });
+            });
+        }
+        if self.interaction.compare_release.is_some() {
+            let entity = cx.weak_entity();
+            // Opening a platform window is deferred out of the main window's render.
+            window.on_next_frame(move |_, cx| {
+                let _ = entity.update(cx, |app, cx| {
+                    if app.interaction.compare_drag_preview.landing_ready()
+                        && let Some((release, anchor)) = app.interaction.compare_release.take()
+                    {
+                        app.open_released_compare(release, anchor, cx);
+                        app.interaction.compare_drag_preview = Default::default();
+                    }
+                });
+            });
+        }
+        false
+    }
+
+    fn open_released_compare(
+        &mut self,
+        release: CompareRelease,
+        anchor: (f32, f32),
+        cx: &mut Context<Self>,
+    ) {
+        let anchor = Some(anchor);
+        match release {
+            CompareRelease::Gallery(id) => self.open_compare_window_gallery(&id, anchor, cx),
+            CompareRelease::External { path, name, index } => {
+                self.open_compare_window_quiet(path, Some(name), index, anchor, cx);
             }
         }
-        true
     }
 
     /// 越界拖拽的轻提示：跟随（钳制在主窗内）显示「松手打开独立对照窗」。
@@ -112,7 +321,15 @@ impl AppView {
                     .filter(|state| state.outside)
                     .map(|state| state.local)
             })?;
-        let w = 176.0;
+        let copy_supported = crate::platform::compare_window::supports_original_drag();
+        let w = if copy_supported { 315.0 } else { 176.0 };
+        let hint = if self.interaction.copy_image_drag {
+            "⌥ 拖拽复制原图"
+        } else if copy_supported {
+            "松手打开独立对照窗 · 按住 ⌥ 起拖复制原图"
+        } else {
+            "松手打开独立对照窗"
+        };
         let h = 30.0;
         let max_x = (self.viewport_w - w - 8.0).max(8.0);
         let max_y = (self.viewport_h - h - 8.0).max(8.0);
@@ -138,7 +355,7 @@ impl AppView {
                     div()
                         .text_size(px(11.5))
                         .text_color(p.text)
-                        .child(crate::i18n::t("松手打开独立对照窗")),
+                        .child(crate::i18n::t(hint)),
                 ),
         )
     }
@@ -152,6 +369,18 @@ impl AppView {
         canvas(
             |_, _, _| {},
             move |_, _, window, _| {
+                let down_weak = weak.clone();
+                window.on_mouse_event(move |ev: &MouseDownEvent, phase, window, cx| {
+                    if phase != DispatchPhase::Capture || ev.button != MouseButton::Left {
+                        return;
+                    }
+                    let _ = down_weak.update(cx, |app, cx| {
+                        app.cancel_compare_drag(window, cx);
+                        app.interaction.copy_image_drag = ev.modifiers.alt
+                            && crate::platform::compare_window::supports_original_drag();
+                        app.interaction.copy_drag_original = None;
+                    });
+                });
                 let up_weak = weak.clone();
                 window.on_mouse_event(move |ev: &MouseUpEvent, phase, window, cx| {
                     if phase != DispatchPhase::Capture || ev.button != MouseButton::Left {
@@ -160,10 +389,10 @@ impl AppView {
                     let local = (ev.position.x.as_f32(), ev.position.y.as_f32());
                     let vp = window.viewport_size();
                     let viewport = (vp.width.as_f32(), vp.height.as_f32());
-                    let bounds = window.bounds();
-                    let origin = (bounds.origin.x.as_f32(), bounds.origin.y.as_f32());
+                    let anchor = crate::platform::compare_window::global_point(window, local);
                     let _ = up_weak.update(cx, |app, cx| {
-                        if app.handle_compare_drag_release(local, viewport, origin, cx) {
+                        if app.handle_compare_drag_release(local, viewport, anchor, cx) {
+                            cx.stop_active_drag(window);
                             cx.notify();
                         }
                     });
@@ -188,7 +417,19 @@ impl AppView {
             return;
         };
         let (mode, source, index) = (ov.mode, ov.source, ov.index);
-        if mode != PreviewMode::Detail {
+        let is_image = match source {
+            crate::PreviewSource::Gallery => self
+                .collection
+                .items
+                .get(index)
+                .is_some_and(|item| item.kind == ItemKind::Image),
+            crate::PreviewSource::Quiet => self
+                .quiet
+                .flat
+                .get(index)
+                .is_some_and(|image| !image.is_video),
+        };
+        if mode != PreviewMode::Detail || !is_image {
             return;
         }
         let Some(vp) = self.viewer_viewport(surface) else {
@@ -197,9 +438,17 @@ impl AppView {
         let scale = self.viewer_scale(surface, &vp);
         let pan = self.viewer_pan(surface);
         if vp.contains_image_point(scale, pan, pointer) {
+            let rect = vp.image_rect(scale, pan);
+            if let PreviewSource::Gallery = source {
+                if let Some(id) = self.collection.items.get(index).map(|item| item.id.clone()) {
+                    self.prepare_drag_original(&id);
+                }
+            }
             self.interaction.preview_drag_out = Some(PreviewDragOutState {
                 source,
                 index,
+                size: (rect.w, rect.h),
+                grab: (pointer.0 - rect.x, pointer.1 - rect.y),
                 outside: false,
                 local: pointer,
             });
@@ -212,23 +461,119 @@ impl AppView {
         surface: ViewerSurface,
         pointer: (f32, f32),
         pressed_left: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> bool {
         if surface != ViewerSurface::Overlay {
             return false;
         }
         if !pressed_left {
-            return self.interaction.preview_drag_out.take().is_some();
+            let cancelled = self.interaction.preview_drag_out.take().is_some();
+            if cancelled {
+                self.interaction.compare_drag_preview = Default::default();
+            }
+            return cancelled;
         }
         let viewport = (self.viewport_w, self.viewport_h);
         let Some(state) = &mut self.interaction.preview_drag_out else {
             return false;
         };
         let outside = pointer_outside_viewport(pointer, viewport);
-        if state.outside == outside && state.local == pointer {
+        if !self.interaction.copy_image_drag && state.outside == outside && state.local == pointer {
             return false;
         }
         state.outside = outside;
         state.local = pointer;
+        let (source, index, size, grab) = (state.source, state.index, state.size, state.grab);
+        if !outside {
+            self.interaction.compare_drag_preview.follow(
+                window,
+                pointer,
+                false,
+                true,
+                cx.reduce_motion(),
+            );
+            return true;
+        }
+        if self.interaction.copy_image_drag {
+            let (original, thumb) = match source {
+                PreviewSource::Gallery => {
+                    let id = self.collection.items.get(index).map(|item| item.id.clone());
+                    let thumb = id.as_ref().and_then(|id| self.library.thumbs.peek(id, 512));
+                    let original = id.and_then(|id| self.drag_original(&id));
+                    (original, thumb)
+                }
+                PreviewSource::Quiet => {
+                    let original = self
+                        .quiet
+                        .root
+                        .as_ref()
+                        .zip(self.quiet.flat.get(index))
+                        .map(|(root, item)| item.abs_path(root));
+                    let thumb = original
+                        .as_ref()
+                        .and_then(|path| self.external_drag_thumbnail(path));
+                    (original, thumb)
+                }
+            };
+            self.start_copy_image_drag(original.as_deref(), thumb.as_deref(), window, cx);
+        } else if crate::platform::compare_window::supports_original_drag()
+            && !self.interaction.compare_drag_preview.follow(
+                window,
+                pointer,
+                true,
+                true,
+                cx.reduce_motion(),
+            )
+        {
+            let mut pending = None;
+            let thumb = match source {
+                PreviewSource::Gallery => self.collection.items.get(index).and_then(|item| {
+                    self.library
+                        .thumbs
+                        .peek(&item.id, 1024)
+                        .or_else(|| self.library.thumbs.peek(&item.id, 512))
+                }),
+                PreviewSource::Quiet => {
+                    pending = self
+                        .quiet
+                        .root
+                        .as_ref()
+                        .zip(self.quiet.flat.get(index))
+                        .map(|(root, item)| item.thumb_source(root));
+                    pending.as_ref().and_then(|path| {
+                        self.quiet
+                            .thumbs
+                            .get(&(path.clone(), 1024))
+                            .or_else(|| self.external_drag_thumbnail(path))
+                    })
+                }
+            };
+            let point = crate::platform::compare_window::global_point(window, pointer);
+            let started = self.interaction.compare_drag_preview.start_anchored(
+                thumb.as_deref(),
+                size,
+                0.,
+                grab,
+                point,
+                1.,
+                pending.as_deref().map(|path| (path, self.palette.subtle)),
+            );
+            if started {
+                self.interaction.compare_drag_preview.follow(
+                    window,
+                    pointer,
+                    true,
+                    true,
+                    cx.reduce_motion(),
+                );
+            }
+            if started && thumb.is_none() {
+                if let Some(source) = pending {
+                    self.quiet.thumbs.request_pinned(&(source, 512), &self.bg);
+                }
+            }
+        }
         true
     }
 
@@ -238,7 +583,7 @@ impl AppView {
         surface: ViewerSurface,
         pointer: (f32, f32),
         viewport: (f32, f32),
-        origin: (f32, f32),
+        anchor: (f32, f32),
         cx: &mut Context<Self>,
     ) -> bool {
         if surface != ViewerSurface::Overlay {
@@ -248,9 +593,33 @@ impl AppView {
             return false;
         };
         let release_outside = pointer_outside_viewport(pointer, viewport);
-        if drag_release_opens_compare(release_outside, false, true) {
-            let anchor = Some((origin.0 + pointer.0, origin.1 + pointer.1));
-            self.open_compare_window_for_preview_source(state.source, state.index, anchor, cx);
+        if !self.interaction.copy_image_drag
+            && drag_release_opens_compare(release_outside, false, true)
+        {
+            let release = match state.source {
+                PreviewSource::Gallery => self
+                    .collection
+                    .items
+                    .get(state.index)
+                    .map(|item| CompareRelease::Gallery(item.id.clone())),
+                PreviewSource::Quiet => self
+                    .quiet
+                    .root
+                    .as_ref()
+                    .zip(self.quiet.flat.get(state.index))
+                    .map(|(root, item)| CompareRelease::External {
+                        path: item.abs_path(root),
+                        name: item.name.clone(),
+                        index: Some(state.index),
+                    }),
+            };
+            if let Some(release) = release {
+                self.release_compare_drag(release, anchor, cx);
+            } else {
+                self.interaction.compare_drag_preview = Default::default();
+            }
+        } else {
+            self.interaction.compare_drag_preview = Default::default();
         }
         true
     }

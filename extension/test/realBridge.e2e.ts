@@ -31,6 +31,7 @@ import {
   sendVideoSession,
 } from '../src/lib/bridge';
 import { deliverCaptureWithReport } from '../src/lib/captureFlow';
+import { planOfflineCapture } from '../src/lib/offlinePolicy';
 import type { Notice } from '../src/lib/notify';
 import { buildVideoPayload } from '../src/lib/video';
 import {
@@ -510,6 +511,70 @@ describe('扩展 ↔ 真桌面桥联调（真 bridge + 真 core 临时图库）'
     expect(second.report.duplicates).toBe(3);
     expect(second.report.items).toEqual([]);
     expect(await readStoredItems(bridge.root)).toHaveLength(4);
+  });
+
+  it('离线补存合成图失败：真桥报告只保留失败子项作重试，已存好图不重发', async () => {
+    const goodUrl = 'https://example.com/photos/offline-good.png';
+    const brokenUrl = 'https://example.com/photos/offline-broken.png';
+    const base = buildImagesPayload(
+      sourceFromPage('https://example.com/offline-synthetic', '离线合成图重试'),
+      [
+        { url: goodUrl, alt: '好图', caption: '', width: 2, height: 2 },
+        { url: brokenUrl, alt: '坏图', caption: '', width: 2, height: 2 },
+      ],
+      'inline',
+    );
+    // 用本用例独有的颜色，避免与前面用例已入库的 PNG 撞 sha256 被算成重复。
+    const inlineGood = withInlineBytes(base, new Map([[goodUrl, makePng([17, 233, 91])]]));
+    // 合成一张无法解码的坏图：真桥按真实下载链路返回 HTTP 200 + failed 报告。
+    const payload = {
+      ...inlineGood,
+      images: inlineGood.images.map((image) =>
+        image.url === brokenUrl
+          ? { ...image, data_base64: 'data:image/png;base64,!!!!' }
+          : image,
+      ),
+    } as ImagesCapturePayload;
+
+    const before = (await readStoredItems(bridge.root)).length;
+    const first = await sendCapture(bridge.port, token, payload);
+    expect(first.ok).toBe(true);
+    if (!first.ok) return;
+    expect(first.report.accepted).toBe(1);
+    expect(first.report.duplicates).toBe(0);
+    expect(first.report.failed).toHaveLength(1);
+    expect(first.report.failed[0]!.url).toBe(brokenUrl);
+    const failReason = first.report.failed[0]!.reason;
+    expect(failReason.length).toBeGreaterThan(0);
+    const afterFirst = (await readStoredItems(bridge.root)).length;
+    expect(afterFirst).toBe(before + 1);
+
+    const plan = planOfflineCapture(payload, first.report);
+    expect(plan.status).toBe('partial');
+    if (plan.status !== 'partial') return;
+    expect(plan.reason).toContain(failReason);
+    const residual = plan.residual as ImagesCapturePayload;
+    expect(residual.images.map((image) => image.url)).toEqual([brokenUrl]);
+
+    // 用真实桥重试残余载荷：只应尝试坏图，不再新增/重存已成功的好图。
+    const retry = await sendCapture(bridge.port, token, residual);
+    expect(retry.ok).toBe(true);
+    if (!retry.ok) return;
+    expect(retry.report.accepted).toBe(0);
+    expect(retry.report.duplicates).toBe(0);
+    expect(retry.report.failed).toHaveLength(1);
+    expect(retry.report.failed[0]!.url).toBe(brokenUrl);
+    expect(retry.report.failed[0]!.reason).toBe(failReason);
+    expect((await readStoredItems(bridge.root)).length).toBe(afterFirst);
+
+    const retryPlan = planOfflineCapture(residual, retry.report);
+    expect(retryPlan.status).toBe('failed');
+    if (retryPlan.status !== 'failed') return;
+    expect(retryPlan.reason).toContain(failReason);
+    // HTTP 200 全零报告必须保持待确认，不能被当作已存。
+    expect(
+      planOfflineCapture(residual, { accepted: 0, duplicates: 0, failed: [], items: [] }).status,
+    ).toBe('unknown');
   });
 
   it('图片站拍摄参数：exif 随载荷入 item.json，空参数不落盘', async () => {

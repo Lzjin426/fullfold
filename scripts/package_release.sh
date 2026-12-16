@@ -1,14 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build and package Fullfold desktop (.dmg on macOS) + Chromium MV3 extension (.zip)
-# Usage:
-#   ./scripts/package_release.sh v0.0.1
-#   ./scripts/package_release.sh v0.0.1 --skip-build
-#   ./scripts/package_release.sh v0.0.1 --target x86_64-apple-darwin --only-app
-#   ./scripts/package_release.sh v0.0.1 --profile release   # 临时用普通 release 档（体积大、编译快）
-#   （--profile 只接受 dist | release | dev，其他值直接报错）
+# Package Fullfold desktop (.dmg on macOS) 或 Chromium MV3 extension (.zip)
+# 两个入口显式分离，必须二选一：
+#   ./scripts/package_release.sh v0.0.1 --only-app
+#   ./scripts/package_release.sh v0.0.1 --only-app --skip-build
+#   ./scripts/package_release.sh v0.0.1 --only-app --target x86_64-apple-darwin --profile release
 #   ./scripts/package_release.sh v0.0.1 --only-ext
+#   ./scripts/package_release.sh v0.0.1 --only-ext --skip-build
+#   （--profile 只接受 dist | release | dev，其他值直接报错）
+#
+# 桌面端与扩展独立编号：--only-app 只打包桌面端，绝不构建/校验/打包扩展，也不要求
+# 扩展升号；--only-ext 只打正式扩展 zip，要求源码版本恰好是已发布基线的下一号
+# （0.2.8）且产物无开发标记，否则直接拒绝（含 --skip-build 复用旧 dist 的情况）。
 #
 # 默认用 Cargo.toml 的 `dist` 瘦身档（LTO + 单编译单元 + strip 符号）编译桌面端，
 # 产物位于 target/dist（带 --target 时为 target/<triple>/dist）。
@@ -56,6 +60,15 @@ fi
 [[ "$TAG" == v* ]] || TAG="v${TAG}"
 SHORT_VER="${TAG#v}"
 
+if [[ "$ONLY_APP" -eq 1 && "$ONLY_EXT" -eq 1 ]]; then
+  echo "Choose exactly one of --only-app or --only-ext" >&2
+  exit 1
+fi
+if [[ "$ONLY_APP" -eq 0 && "$ONLY_EXT" -eq 0 ]]; then
+  echo "Choose an explicit entry: --only-app (desktop release) or --only-ext (extension release)" >&2
+  exit 1
+fi
+
 if [[ -z "$BUILD_PROFILE" ]]; then
   echo "Empty build profile" >&2
   exit 1
@@ -88,11 +101,15 @@ trap 'rm -rf "$STAGE_DIR"' EXIT
 
 mkdir -p "$OUT_DIR"
 
-# 1. Package Chromium MV3 extension (.zip)
-if [[ "$ONLY_APP" -eq 0 ]]; then
+# 1. Package Chromium MV3 extension (.zip) — 仅在明确扩展正式发版入口执行。
+if [[ "$ONLY_EXT" -eq 1 ]]; then
+  # 正式发布校验：源码必须恰好是已发布基线下一号（0.2.8，拒绝旧号/跳号），且来源一致。
+  python3 "$ROOT_DIR/scripts/extension_version.py" --mode release
+
   if [[ "$SKIP_BUILD" -eq 0 ]]; then
-    echo "==> Building Chromium MV3 browser extension..."
-    (cd "$ROOT_DIR/extension" && npm run build)
+    echo "==> Building Chromium MV3 browser extension (release manifest, no dev marker)..."
+    # 正式产物固定去除开发 version_name；即使 shell 里留有开发环境变量也不影响。
+    (cd "$ROOT_DIR/extension" && FULLFOLD_EXTENSION_RELEASE=1 npm run build)
   fi
 
   EXT_DIST="${ROOT_DIR}/extension/dist"
@@ -100,6 +117,9 @@ if [[ "$ONLY_APP" -eq 0 ]]; then
     echo "Missing ${EXT_DIST}/manifest.json — build extension first." >&2
     exit 1
   fi
+
+  # 拒绝误用开发构建（带 version_name）或过期版本产物打正式包。
+  python3 "$ROOT_DIR/scripts/extension_version.py" --mode release --check-dist "$EXT_DIST"
 
   EXT_STAGE="${STAGE_DIR}/fullfold-extension"
   mkdir -p "$EXT_STAGE"
@@ -109,11 +129,14 @@ if [[ "$ONLY_APP" -eq 0 ]]; then
   EXT_ZIP="${OUT_DIR}/fullfold-extension-chromium-${TAG}.zip"
   rm -f "$EXT_ZIP"
   (cd "$STAGE_DIR" && COPYFILE_DISABLE=1 zip -r -q "$EXT_ZIP" "fullfold-extension")
+  # 校验实际 zip 内清单：必须是正式版本且不带开发标记，并与 dist 完全一致。
+  python3 "$ROOT_DIR/scripts/extension_version.py" \
+    --mode release --check-zip "$EXT_ZIP" --dist "$EXT_DIST"
   echo "==> Created ${EXT_ZIP}"
 fi
 
-# 2. Package macOS .app + .dmg
-if [[ "$ONLY_EXT" -eq 0 && "$OS" == "Darwin" ]]; then
+# 2. Package macOS .app + .dmg — 桌面独立入口，不读取也不要求扩展版本。
+if [[ "$ONLY_APP" -eq 1 && "$OS" == "Darwin" ]]; then
   if [[ "$SKIP_BUILD" -eq 0 ]]; then
     echo "==> Building Fullfold desktop and fullfold-cli binaries (profile=${BUILD_PROFILE}, ${RUST_TARGET:-host})..."
     if [[ -n "$RUST_TARGET" ]]; then

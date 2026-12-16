@@ -82,8 +82,12 @@ impl AppView {
             .into_any_element(),
         };
 
+        let native_detail_drag = surface == ViewerSurface::Overlay
+            && self.interaction.preview_drag_out.is_some()
+            && self.interaction.compare_drag_preview.is_visible();
         let image_box = div()
             .id(format!("{}:box", config.id))
+            .when(native_detail_drag, |image| image.opacity(0.))
             .absolute()
             .left(px(x))
             .top(px(y))
@@ -124,14 +128,14 @@ impl AppView {
             },
             move |_bounds, _, window, _cx| {
                 let move_weak = paint_weak.clone();
-                window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _window, cx| {
+                window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, cx| {
                     if phase != DispatchPhase::Capture {
                         return;
                     }
                     let pressed = ev.pressed_button == Some(MouseButton::Left);
                     let pos = (ev.position.x.as_f32(), ev.position.y.as_f32());
                     let _ = move_weak.update(cx, |app, cx| {
-                        if app.viewer_drag_move_window(surface, pos, pressed) {
+                        if app.viewer_drag_move_window(surface, pos, pressed, window, cx) {
                             cx.notify();
                         }
                     });
@@ -144,10 +148,9 @@ impl AppView {
                     let pointer = (ev.position.x.as_f32(), ev.position.y.as_f32());
                     let vp = window.viewport_size();
                     let viewport = (vp.width.as_f32(), vp.height.as_f32());
-                    let bounds = window.bounds();
-                    let origin = (bounds.origin.x.as_f32(), bounds.origin.y.as_f32());
+                    let anchor = crate::platform::compare_window::global_point(window, pointer);
                     let _ = up_weak.update(cx, |app, cx| {
-                        if app.viewer_drag_end_at(surface, pointer, viewport, origin, cx) {
+                        if app.viewer_drag_end_at(surface, pointer, viewport, anchor, cx) {
                             cx.notify();
                         }
                     });
