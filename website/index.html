@@ -13,7 +13,7 @@
   <title>Fullfold · 网页剪藏与本地图库</title>
   <link rel="icon" type="image/webp" href="assets/fullfold.webp">
   <link rel="preload" as="font" type="font/woff2" href="assets/instrument-serif-italic-anything.woff2" crossorigin>
-  <link rel="modulepreload" href="demo/pkg/fullfold_web.js?v=743bf0c3682d">
+  <link rel="modulepreload" href="demo/pkg/fullfold_web.js?v=5ef6b7fc45e9">
   <script>
     (function () {
       try {
@@ -26,7 +26,7 @@
     })();
   </script>
   <link rel="stylesheet" href="style.css?v=mac06">
-  <script src="app.js?v=perf02" defer></script>
+  <script src="app.js?v=hd05" defer></script>
 </head>
 <body>
   <div class="ambient-wash" aria-hidden="true"></div>
@@ -54,12 +54,12 @@
     <section class="hero" id="hero" aria-labelledby="headline">
       <div class="orbit-layer" aria-hidden="true">
         <button class="float-card fc1" type="button" data-hero-jump="gallery" tabindex="-1" aria-label="查看图库示例：钴蓝玻璃">
-          <div class="fc-media"><img src="assets/glass.webp" alt="" width="1000" height="747"></div>
+          <div class="fc-media"><img src="assets/glass.webp" alt="" width="1200" height="896"></div>
           <span class="float-badge"><i style="background:#2672B2"></i><code>#2672B2</code></span>
         </button>
 
         <button class="float-card fc2" type="button" data-hero-jump="gallery" tabindex="-1" aria-label="查看图库示例：建筑原图">
-          <div class="fc-media"><img src="assets/arch.webp" alt="" width="747" height="1000"></div>
+          <div class="fc-media"><img src="assets/arch.webp" alt="" width="896" height="1200"></div>
           <span class="float-badge"><i style="background:#74B6E0"></i><span data-en="Original">原图</span></span>
         </button>
 
@@ -124,8 +124,8 @@
                 </div>
               </div>
             </div>
-            <img class="window-slide active" data-s="gallery" data-light="assets/gallery.webp?v=mac04" data-dark="assets/gallery-dark.webp?v=mac04" src="assets/gallery.webp?v=mac04" width="1440" height="900" alt="Fullfold 本地视觉图库与右侧主色信息栏" data-en="Fullfold local visual gallery and color inspector" loading="lazy">
-            <img class="window-slide" data-s="clips" data-light="assets/clips.webp?v=mac04" data-dark="assets/clips-dark.webp?v=mac04" src="assets/clips.webp?v=mac04" width="1440" height="900" alt="Fullfold 网页剪藏与三栏纯净阅读" data-en="Fullfold three-pane web clipper and clean Markdown reader" loading="lazy">
+            <img class="window-slide active" data-s="gallery" data-light="assets/gallery.webp?v=hd05" data-dark="assets/gallery-dark.webp?v=hd05" src="assets/gallery.webp?v=hd05" width="2880" height="1800" alt="Fullfold 本地视觉图库与右侧主色信息栏" data-en="Fullfold local visual gallery and color inspector" loading="lazy">
+            <img class="window-slide" data-s="clips" data-light="assets/clips.webp?v=hd05" data-dark="assets/clips-dark.webp?v=hd05" src="assets/clips.webp?v=hd05" width="2880" height="1800" alt="Fullfold 网页剪藏与三栏纯净阅读" data-en="Fullfold three-pane web clipper and clean Markdown reader" loading="lazy">
             <iframe class="demo-frame" id="liveDemoFrame" title="Fullfold 浏览器在线试玩 / Fullfold live browser demo" allow="clipboard-write"></iframe>
           </div>
           <!-- 四周可见拖动栏（左/右/下胶囊拉手 + 四角隐形热区） -->
@@ -255,16 +255,16 @@
 
               <div class="gd-grid" id="gdGrid">
                 <button class="gd-tile active" type="button" data-idx="0" aria-label="透明快看：钴蓝玻璃">
-                  <img src="assets/glass.webp" alt="钴蓝玻璃参考图" width="1000" height="747" loading="lazy">
+                  <img src="assets/glass.webp" alt="钴蓝玻璃参考图" width="1200" height="896" loading="lazy">
                 </button>
                 <button class="gd-tile" type="button" data-idx="1" aria-label="透明快看：几何配色">
                   <img src="assets/grid.webp" alt="几何配色参考图" width="1280" height="714" loading="lazy">
                 </button>
                 <button class="gd-tile" type="button" data-idx="2" aria-label="透明快看：博物插画">
-                  <img src="assets/botanical.webp" alt="博物插画参考图" width="747" height="1000" loading="lazy">
+                  <img src="assets/botanical.webp" alt="博物插画参考图" width="896" height="1200" loading="lazy">
                 </button>
                 <button class="gd-tile" type="button" data-idx="3" aria-label="透明快看：极简建筑">
-                  <img src="assets/arch.webp" alt="极简建筑参考图" width="747" height="1000" loading="lazy">
+                  <img src="assets/arch.webp" alt="极简建筑参考图" width="896" height="1200" loading="lazy">
                 </button>
               </div>
 
@@ -273,9 +273,9 @@
               <!-- 透明快看叠层 -->
               <div class="gd-quicklook" id="gdQuicklook" aria-hidden="true">
                 <div class="gd-ql-card">
-                  <img id="gdQlImg" src="assets/glass.webp" alt="" width="1000" height="747">
+                  <img id="gdQlImg" src="assets/glass.webp" alt="" width="1200" height="896">
                   <div class="gd-ql-bar">
-                    <span id="gdQlTitle">钴蓝玻璃 · 1000 × 747</span>
+                    <span id="gdQlTitle">钴蓝玻璃 · 1200 × 896</span>
                     <button class="gd-ql-close" id="gdQlClose" type="button" data-en="Close">收起</button>
                   </div>
                 </div>
@@ -283,7 +283,7 @@
             </div>
 
             <div class="bc-foot">
-              <span class="gd-exif" id="gdExif">1000 × 747 · WEBP · 35 KB</span>
+              <span class="gd-exif" id="gdExif">1200 × 896 · WEBP · 79 KB</span>
               <span data-en="12-color auto palette">12 色主色自动提取</span>
             </div>
           </article>
@@ -385,10 +385,10 @@
 
             <div class="fpane" data-fpane="img">
               <div class="img-file-view">
-                <img src="assets/glass.webp" alt="original.webp 无损原图预览" width="1000" height="747" loading="lazy">
+                <img src="assets/glass.webp" alt="original.webp 无损原图预览" width="1200" height="896" loading="lazy">
                 <div class="img-file-meta">
                   <strong>original.webp</strong>
-                  <span data-en="Untouched original · 1000 × 747 · 35.6 KB · No cloud recompression">保留原始画质与 EXIF · 1000 × 747 · 35.6 KB</span>
+                  <span data-en="Untouched original · 1200 × 896 · 79.3 KB · No cloud recompression">保留原始画质与 EXIF · 1200 × 896 · 79.3 KB</span>
                 </div>
               </div>
             </div>
@@ -464,7 +464,7 @@
       <form method="dialog"><button class="modal-close" type="submit" aria-label="关闭 / Close">×</button></form>
     </div>
     <div class="zoom-viewport" tabindex="0">
-      <img src="assets/gallery.webp" width="2440" height="1524" alt="">
+      <img src="assets/gallery.webp" width="2880" height="1800" alt="">
     </div>
   </dialog>
 

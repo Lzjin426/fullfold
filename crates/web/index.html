@@ -7,6 +7,38 @@
   <link rel="icon" href="data:," />
   <title>Fullfold 在线演示</title>
   <script>
+    // 2x Retina 画布保真：无头 Chromium / 设备模拟在 devicePixelRatio > 1 时，
+    // ResizeObserver 的 devicePixelContentBoxSize 仍可能回报 CSS 像素，导致
+    // GPUI 只按 1x 建 backing buffer 再拉伸发糊。仅当原生值退化为 CSS 尺寸时
+    // 按 contentRect × dpr 兜底；真实高分屏与 1x 屏走原生值不受影响。
+    (function () {
+      try {
+        var proto = window.ResizeObserverEntry && ResizeObserverEntry.prototype;
+        var native = proto && Object.getOwnPropertyDescriptor(proto, 'devicePixelContentBoxSize');
+        if (!native || typeof native.get !== 'function') return;
+        Object.defineProperty(proto, 'devicePixelContentBoxSize', {
+          configurable: true,
+          enumerable: native.enumerable,
+          get: function () {
+            var raw = native.get.call(this);
+            var dpr = window.devicePixelRatio || 1;
+            var rect = this.contentRect;
+            var cssW = rect ? rect.width : 0;
+            var cssH = rect ? rect.height : 0;
+            var degraded = !raw || raw.length === 0 ||
+              (Math.abs(raw[0].inlineSize - cssW) <= 1 &&
+               Math.abs(raw[0].blockSize - cssH) <= 1);
+            if (dpr <= 1 || !degraded) return raw;
+            return [{
+              inlineSize: Math.max(1, Math.round(cssW * dpr)),
+              blockSize: Math.max(1, Math.round(cssH * dpr)),
+            }];
+          },
+        });
+      } catch (_) {}
+    })();
+  </script>
+  <script>
     // 样式生效前先定深浅主题，避免载入页闪白或闪黑。
     // ?theme=dark / ?theme=light 优先，其次跟随系统；?embed=1 供官网首屏内嵌。
     (function () {

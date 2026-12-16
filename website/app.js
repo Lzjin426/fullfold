@@ -137,7 +137,7 @@
 
   function buildDemoUrl(view, embed) {
     const p = new URLSearchParams();
-    p.set('v', '743bf0c3682d');
+    p.set('v', '5ef6b7fc45e9');
     if (embed) p.set('embed', '1');
     p.set('theme', root.dataset.theme === 'dark' ? 'dark' : 'light');
     p.set('lang', currentLocale());
@@ -392,15 +392,15 @@
     {
       img: 'assets/glass.webp',
       hex: '#2672B2',
-      exif: '1000 × 747 · WEBP · 35 KB',
-      zh: '钴蓝玻璃 · 1000 × 747',
-      en: 'Cobalt glass · 1000 × 747',
+      exif: '1200 × 896 · WEBP · 79 KB',
+      zh: '钴蓝玻璃 · 1200 × 896',
+      en: 'Cobalt glass · 1200 × 896',
       ribbon: ['#0E2C59', '#194985', '#2672B2', '#3F8ED0', '#6AB0E5', '#A7CEE8', '#D7D1C5', '#C2B8A6', '#9D9280', '#706557', '#4B443B', '#25221E'],
     },
     {
       img: 'assets/grid.webp',
       hex: '#C35C41',
-      exif: '1280 × 714 · WEBP · 103 KB',
+      exif: '1280 × 714 · WEBP · 138 KB',
       zh: '几何配色 · 1280 × 714',
       en: 'Bauhaus geometry · 1280 × 714',
       ribbon: ['#9B3D26', '#C35C41', '#D97B5E', '#E8B39A', '#1E3C72', '#2E589E', '#5783C4', '#A8BEDD', '#EFE8DC', '#DFD5C3', '#B6AA97', '#4A4640'],
@@ -408,17 +408,17 @@
     {
       img: 'assets/botanical.webp',
       hex: '#EFE4CE',
-      exif: '747 × 1000 · WEBP · 164 KB',
-      zh: '博物插画 · 747 × 1000',
-      en: 'Botanical plate · 747 × 1000',
+      exif: '896 × 1200 · WEBP · 321 KB',
+      zh: '博物插画 · 896 × 1200',
+      en: 'Botanical plate · 896 × 1200',
       ribbon: ['#FAF4E6', '#EFE4CE', '#E2D2B4', '#CEBC9B', '#B09C7C', '#8F846D', '#6D7A67', '#4F6154', '#4B5B73', '#354459', '#2A3342', '#1C222B'],
     },
     {
       img: 'assets/arch.webp',
       hex: '#98C8E9',
-      exif: '747 × 1000 · WEBP · 27 KB',
-      zh: '极简建筑 · 747 × 1000',
-      en: 'Aegean arch · 747 × 1000',
+      exif: '896 × 1200 · WEBP · 59 KB',
+      zh: '极简建筑 · 896 × 1200',
+      en: 'Aegean arch · 896 × 1200',
       ribbon: ['#3E8AC7', '#66A7DB', '#98C8E9', '#BEDDF3', '#E4EFF7', '#F6F4EF', '#EAE5DC', '#D8D1C6', '#BFB7AA', '#9B9386', '#726B61', '#3E3B36'],
     },
   ];

@@ -5,8 +5,8 @@
 可用 `FULLFOLD_SHOWCASE_KIT` 覆盖）。脚本输出到网页演示包：
 
     <out>/demo-assets/showcase/manifest.json   运行期清单（条目/文件夹/正文/批注）
-    <out>/demo-assets/showcase/images/*.webp   63 张精选图（长边 1600，单张约 60–90 KB）
-    <out>/demo-assets/showcase/images/thumbs/  列表缩略图（长边 360，单张约 5–20 KB）
+    <out>/demo-assets/showcase/images/*.webp   63 张精选图（长边 1600，预算 280 KB）
+    <out>/demo-assets/showcase/images/thumbs/  列表缩略图（长边 720，预算 120 KB，适配 2x Retina）
     <out>/demo-assets/showcase/clips/<id>/     剪藏封面、内联配图与本地化离线快照
 
 没有外置素材库时不报错、不写任何文件：网页试玩回退到内置 24 图样本，
@@ -43,16 +43,19 @@ COLOR_CENTERS = [
 ]
 COLOR_DISTANCE_SQ = 88 * 88
 GALLERY_MAX_EDGE = 1600
-GALLERY_MAX_BYTES = 82 * 1024
-# 列表缩略图只需覆盖卡片实际显示尺寸：360px 解码算力与 RGBA 显存约为 512px 的一半。
+GALLERY_MAX_BYTES = 280 * 1024
+# 列表缩略图长边 720 覆盖 Retina 2x 屏的卡片显示尺寸（CSS 360px），不再拉伸发糊。
 # 点开快看/大图预览仍读取 GALLERY_MAX_EDGE 的原图，清晰度不受影响。
-THUMB_MAX_EDGE = 360
-THUMB_MAX_BYTES = 44 * 1024
-CLIP_MAX_EDGE = 1440
-CLIP_MAX_BYTES = 104 * 1024
-INLINE_MAX_EDGE = 1280
-INLINE_MAX_BYTES = 84 * 1024
-MIN_EDGE = 640
+THUMB_MAX_EDGE = 720
+THUMB_MAX_BYTES = 120 * 1024
+CLIP_MAX_EDGE = 1600
+CLIP_MAX_BYTES = 240 * 1024
+INLINE_MAX_EDGE = 1440
+INLINE_MAX_BYTES = 200 * 1024
+MIN_EDGE = 1200
+# 质量阶梯：先在该质量档内满足体积预算；缩略图独立一档，保留 2x 卡片锐度。
+ENCODE_QUALITIES = (90, 86, 82, 78)
+THUMB_QUALITIES = (88, 84, 80, 76)
 
 MD_IMAGE = re.compile(r"(!\[[^\]]*\]\(\s*<?)([^)\s>]+)([^)]*\))")
 HTML_IMAGE = re.compile(r"(<img\b[^>]*?\bsrc=[\"'])([^\"']+)([\"'])")
@@ -131,12 +134,16 @@ def color_near(left: str, right: str) -> bool:
 
 
 def encode_webp(
-    src: Path, dest: Path, max_edge: int, max_bytes: int
+    src: Path,
+    dest: Path,
+    max_edge: int,
+    max_bytes: int,
+    qualities: tuple[int, ...] = ENCODE_QUALITIES,
 ) -> tuple[int, int, int]:
     """转成高质量轻量 WebP：先限长边并逐级降质量，仍超标再缩尺寸。
 
-    细节极密的照片在 1600px 下即使低质量也会超过 100 KB，此时按比例缩小，
-    保证每张都落在预算内（网页试玩的缩略图与快看不需要原始像素）。
+    细节极密的照片在 1600px 下可能超过预算，此时按比例缩小，但最低只降到
+    MIN_EDGE（1200），绝不再为了死卡小体积把照片砍到发糊。
     """
     from PIL import Image
 
@@ -157,7 +164,7 @@ def encode_webp(
             )
         else:
             scaled = source
-        for quality in (84, 78, 72, 66, 60):
+        for quality in qualities:
             buffer = io.BytesIO()
             scaled.save(buffer, format="WEBP", quality=quality, method=6)
             data = buffer.getvalue()
@@ -421,7 +428,9 @@ def build(out: Path, kit: Path) -> None:
                 originals[0], dest, GALLERY_MAX_EDGE, GALLERY_MAX_BYTES
             )
             thumb = out / PREFIX / "images" / "thumbs" / f"{item_id}.webp"
-            encode_webp(originals[0], thumb, THUMB_MAX_EDGE, THUMB_MAX_BYTES)
+            encode_webp(
+                originals[0], thumb, THUMB_MAX_EDGE, THUMB_MAX_BYTES, THUMB_QUALITIES
+            )
             entry.update(
                 {
                     "original_filename": dest.name,
@@ -461,7 +470,13 @@ def build(out: Path, kit: Path) -> None:
             cover_src = item_dir / str(cover)
             if cover_src.is_file():
                 thumb_dest = out / PREFIX / "clips" / item_id / "cover-thumb.webp"
-                encode_webp(cover_src, thumb_dest, THUMB_MAX_EDGE, THUMB_MAX_BYTES)
+                encode_webp(
+                    cover_src,
+                    thumb_dest,
+                    THUMB_MAX_EDGE,
+                    THUMB_MAX_BYTES,
+                    THUMB_QUALITIES,
+                )
                 cover_thumb = f"{PREFIX}/clips/{item_id}/cover-thumb.webp"
         markdown_path = item_dir / "files" / "content.md"
         if not markdown_path.is_file():

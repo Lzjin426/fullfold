@@ -135,7 +135,7 @@ fn removing_pinned_entry_clears_pin() {
 
 #[test]
 fn platform_default_limits_match_target() {
-    assert_eq!(super::WEB_IMAGE_BUDGET_BYTES, 28 * 1024 * 1024);
+    assert_eq!(super::WEB_IMAGE_BUDGET_BYTES, 64 * 1024 * 1024);
     assert_eq!(super::WEB_IMAGE_ENTRY_CAP, 96);
     #[cfg(target_family = "wasm")]
     {
@@ -156,7 +156,7 @@ fn platform_default_limits_match_target() {
 fn web_budget_and_entry_cap_evict_immediately() {
     let web_budget = super::WEB_IMAGE_BUDGET_BYTES;
     let web_cap = super::WEB_IMAGE_ENTRY_CAP;
-    // 条目上限 96：每张 32 KB，120 张总字节远小于 28 MB，只能靠条数淘汰。
+    // 条目上限 96：每张 32 KB，120 张总字节远小于 64 MB，只能靠条数淘汰。
     let mut cache = super::BudgetedImageCache::with_limits(web_budget, web_cap);
     for i in 0..120 {
         cache.insert_fake(&format!("/lib/thumb-{i}.jpg"), 32 * 1024);
@@ -165,13 +165,13 @@ fn web_budget_and_entry_cap_evict_immediately() {
     assert_eq!(cache.order.len(), web_cap);
     assert!(cache.bytes <= web_budget);
 
-    // 字节预算 28 MB：96 × 384 KB = 36 MB，必须立刻淘汰到预算内。
+    // 字节预算 64 MB：96 × 1 MB = 96 MB，必须立刻淘汰到预算内（保留 64 张）。
     let mut cache = super::BudgetedImageCache::with_limits(web_budget, web_cap);
     for i in 0..web_cap {
-        cache.insert_fake(&format!("/lib/full-{i}.jpg"), 384 * 1024);
+        cache.insert_fake(&format!("/lib/full-{i}.jpg"), 1024 * 1024);
     }
     assert!(cache.bytes <= web_budget);
-    assert!(cache.entries.len() <= 74);
+    assert_eq!(cache.entries.len(), 64);
     assert_eq!(cache.entries.len(), cache.order.len());
 }
 #[test]

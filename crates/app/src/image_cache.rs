@@ -11,9 +11,9 @@ use std::sync::Arc;
 
 use gpui_kit::*;
 
-/// 网页演示版专属预算（wasm）：360 px 列表缩略图 + 浏览器单标签页，28 MB 封顶。
+/// 网页演示版专属预算（wasm）：720 px 2x 高清列表缩略图 + 浏览器单标签页，64 MB 封顶。
 #[cfg(any(target_family = "wasm", test))]
-pub(crate) const WEB_IMAGE_BUDGET_BYTES: usize = 28 * 1024 * 1024;
+pub(crate) const WEB_IMAGE_BUDGET_BYTES: usize = 64 * 1024 * 1024;
 /// 网页演示版条目上限（wasm）：96 条 ≈ 首屏 + 前后两屏缩略图。
 #[cfg(any(target_family = "wasm", test))]
 pub(crate) const WEB_IMAGE_ENTRY_CAP: usize = 96;
@@ -22,7 +22,7 @@ pub(crate) const WEB_IMAGE_ENTRY_CAP: usize = 96;
 ///
 /// 桌面端收紧到 72 MB ≈ 72 张 512 px RGBA 缩略图，配 360 条上限；解码后的 RGBA
 /// 位图与 GPU 图集常驻各占一份，稳妥档位在保持滚动顺滑的同时显著压住峰值内存。
-/// 网页演示版是浏览器单线程 + 单标签页：360 px 列表缩略图 + 28 MB 预算即可覆盖
+/// 网页演示版是浏览器单线程 + 单标签页：720 px 2x 列表缩略图 + 64 MB 预算即可覆盖
 /// 首屏与相邻带，淘汰时同样立刻 `drop_image`，内存峰值不再随滚动无限上涨。
 #[cfg(target_family = "wasm")]
 pub(crate) const IMAGE_BUDGET_BYTES: usize = WEB_IMAGE_BUDGET_BYTES;
