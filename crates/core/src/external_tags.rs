@@ -80,6 +80,39 @@ impl ImageTagResolution {
     }
 }
 
+/// 内容核对通过后的图片标签快照：标签 + 与记录一致的当前文件摘要。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VerifiedImageTags {
+    /// 归一化后的标签。
+    pub tags: Vec<String>,
+    /// 当前文件流式 SHA-256（与标签记录一致）。
+    pub sha256: String,
+}
+
+/// 解析一张外部图片标签时的完整状态（含当前内容摘要，供受保护写入复用）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ImageTagSnapshot {
+    /// 没有标签记录（不读盘）。
+    Untagged,
+    /// 文件可读且内容与记录一致。
+    Verified(VerifiedImageTags),
+    /// 文件可读但内容已变化（原记录仍保留在库内）。
+    Replaced {
+        /// 当前可读文件的新内容摘要。
+        sha256: String,
+    },
+    /// 原相对位置的本地文件缺失。
+    Missing,
+    /// 来源不可用、越界、云占位或不可读。
+    Unavailable,
+}
+
+/// 与主库 `create_tag` 一致的单个标签归一化（去 `#`、trim、小写）。
+pub fn normalize_tag_name(raw: &str) -> Option<String> {
+    let stripped = raw.trim().trim_start_matches('#').trim();
+    normalize_tags(&[stripped.to_string()]).into_iter().next()
+}
+
 /// 跨文件夹标签查找的候选图片引用。
 ///
 /// 由调用方从已挂载且获授权的 `Folder` 仓库扫描结果构造；`root` 只用于当前运行时按需
@@ -174,6 +207,51 @@ impl ExternalTagStore {
         Ok(normalized)
     }
 
+    /// 对没有旧记录的图片首次打标：核对目标图片后写入并返回摘要（供后续受保护编辑使用）。
+    pub fn set_image_tags_fresh(
+        &mut self,
+        folder_root: &Path,
+        rel: &str,
+        tags: &[String],
+    ) -> Result<VerifiedImageTags> {
+        let Some(rel) = normalize_rel(rel) else {
+            return Err(CoreError::Unsupported("外部图片相对路径无效".to_string()));
+        };
+        let normalized = normalize_tags(tags);
+        if normalized.is_empty() {
+            return Err(CoreError::Unsupported("标签不能为空".to_string()));
+        }
+        let identity = match probe_local_image(folder_root, &rel) {
+            Ok(identity) => identity,
+            Err(ProbeIssue::Missing) => {
+                return Err(CoreError::NotFound(format!("外部图片不存在：{rel}")));
+            }
+            Err(ProbeIssue::Unavailable(reason)) => {
+                return Err(CoreError::Unsupported(format!(
+                    "外部图片不可打标：{reason}（{rel}）"
+                )));
+            }
+        };
+        let source_id = source_id_for_root(folder_root);
+        let record = ImageTagRecord {
+            tags: normalized.clone(),
+            sha256: identity.sha256.clone(),
+            bytes: identity.bytes,
+            mtime_ms: identity.mtime_ms,
+        };
+        let mut next = self.data.clone();
+        next.sources
+            .entry(source_id)
+            .or_default()
+            .images
+            .insert(rel, record);
+        self.persist(next)?;
+        Ok(VerifiedImageTags {
+            tags: normalized,
+            sha256: identity.sha256,
+        })
+    }
+
     /// 明确移除一张外部图片的标签关联（不读取、不改动外部文件）。
     ///
     /// 仅用于用户明确的单图去标；离线、未授权或核对失败时不得调用本方法清理记录。
@@ -185,13 +263,13 @@ impl ExternalTagStore {
         self.remove_record(&source_id, &rel)
     }
 
-    /// 按需核对并解析一张外部图片的标签可见性。
+    /// 按需核对并解析一张外部图片的标签可见性（含当前摘要）。
     ///
-    /// 没有记录时直接返回 [`ImageTagResolution::Untagged`]，不访问文件系统；有记录时才
+    /// 没有记录时直接返回 [`ImageTagSnapshot::Untagged`]，不访问文件系统；有记录时才
     /// 检查来源与文件是否可读、内容摘要是否仍一致。整个过程只读，不会清空或改写记录。
-    pub fn resolve_image(&self, folder_root: &Path, rel: &str) -> ImageTagResolution {
+    pub fn resolve_snapshot(&self, folder_root: &Path, rel: &str) -> ImageTagSnapshot {
         let Some(rel) = normalize_rel(rel) else {
-            return ImageTagResolution::Unavailable;
+            return ImageTagSnapshot::Unavailable;
         };
         let source_id = source_id_for_root(folder_root);
         let Some(record) = self
@@ -200,19 +278,131 @@ impl ExternalTagStore {
             .get(&source_id)
             .and_then(|source| source.images.get(&rel))
         else {
-            return ImageTagResolution::Untagged;
+            return ImageTagSnapshot::Untagged;
         };
         if record.tags.is_empty() {
-            return ImageTagResolution::Untagged;
+            return ImageTagSnapshot::Untagged;
         }
         match probe_local_image(folder_root, &rel) {
             Ok(identity) if identity.sha256.eq_ignore_ascii_case(&record.sha256) => {
-                ImageTagResolution::Tags(normalize_tags(&record.tags))
+                ImageTagSnapshot::Verified(VerifiedImageTags {
+                    tags: normalize_tags(&record.tags),
+                    sha256: identity.sha256,
+                })
             }
-            Ok(_) => ImageTagResolution::Replaced,
-            Err(ProbeIssue::Missing) => ImageTagResolution::Missing,
-            Err(ProbeIssue::Unavailable(_)) => ImageTagResolution::Unavailable,
+            Ok(identity) => ImageTagSnapshot::Replaced {
+                sha256: identity.sha256,
+            },
+            Err(ProbeIssue::Missing) => ImageTagSnapshot::Missing,
+            Err(ProbeIssue::Unavailable(_)) => ImageTagSnapshot::Unavailable,
         }
+    }
+
+    /// 按需核对并解析一张外部图片的标签可见性。
+    ///
+    /// 没有记录时直接返回 [`ImageTagResolution::Untagged`]，不访问文件系统；有记录时才
+    /// 检查来源与文件是否可读、内容摘要是否仍一致。整个过程只读，不会清空或改写记录。
+    pub fn resolve_image(&self, folder_root: &Path, rel: &str) -> ImageTagResolution {
+        match self.resolve_snapshot(folder_root, rel) {
+            ImageTagSnapshot::Untagged => ImageTagResolution::Untagged,
+            ImageTagSnapshot::Verified(verified) => ImageTagResolution::Tags(verified.tags),
+            ImageTagSnapshot::Replaced { .. } => ImageTagResolution::Replaced,
+            ImageTagSnapshot::Missing => ImageTagResolution::Missing,
+            ImageTagSnapshot::Unavailable => ImageTagResolution::Unavailable,
+        }
+    }
+
+    /// 受保护的显式写入：仅当当前文件内容摘要与调用方已核对的 `expected_sha256` 一致时
+    /// 才覆盖/移除该图的标签关联；内容已变化、缺失或不可用时报错且不改写磁盘记录。
+    ///
+    /// 空标签数组表示明确移除该图关联（不读取其它图片）。写入失败时原子落盘不生效，
+    /// 内存与磁盘旧记录保持原样。
+    pub fn set_image_tags_verified(
+        &mut self,
+        folder_root: &Path,
+        rel: &str,
+        expected_sha256: &str,
+        tags: &[String],
+    ) -> Result<VerifiedImageTags> {
+        let Some(rel) = normalize_rel(rel) else {
+            return Err(CoreError::Unsupported("外部图片相对路径无效".to_string()));
+        };
+        let normalized = normalize_tags(tags);
+        let identity = match probe_local_image(folder_root, &rel) {
+            Ok(identity) => identity,
+            Err(ProbeIssue::Missing) => {
+                return Err(CoreError::NotFound(format!("外部图片不存在：{rel}")));
+            }
+            Err(ProbeIssue::Unavailable(reason)) => {
+                return Err(CoreError::Unsupported(format!(
+                    "外部图片不可写入标签：{reason}（{rel}）"
+                )));
+            }
+        };
+        if !identity.sha256.eq_ignore_ascii_case(expected_sha256) {
+            return Err(CoreError::Unsupported(
+                "原图内容已变化，已取消写入；请重新核对后再试".to_string(),
+            ));
+        }
+        let source_id = source_id_for_root(folder_root);
+        let sha256 = identity.sha256;
+        if normalized.is_empty() {
+            self.remove_record(&source_id, &rel)?;
+            return Ok(VerifiedImageTags {
+                tags: normalized,
+                sha256,
+            });
+        }
+        let record = ImageTagRecord {
+            tags: normalized.clone(),
+            sha256: sha256.clone(),
+            bytes: identity.bytes,
+            mtime_ms: identity.mtime_ms,
+        };
+        let mut next = self.data.clone();
+        next.sources
+            .entry(source_id)
+            .or_default()
+            .images
+            .insert(rel, record);
+        self.persist(next)?;
+        Ok(VerifiedImageTags {
+            tags: normalized,
+            sha256,
+        })
+    }
+
+    /// 全局删除标签时清理所有外部文件夹关联中的该标签。
+    ///
+    /// 仅修改库内 `external-tags.json`（保留其它标签与内容摘要）；只删除该标签的记录，
+    /// 其它记录原样保留。返回受影响记录数；写入失败时不改写磁盘与内存旧记录。
+    pub fn remove_tag_from_all(&mut self, tag: &str) -> Result<usize> {
+        let Some(normalized) = normalize_tag_name(tag) else {
+            return Ok(0);
+        };
+        let mut next = self.data.clone();
+        let mut changed = 0usize;
+        for source in next.sources.values_mut() {
+            let mut emptied = Vec::new();
+            for (rel, record) in source.images.iter_mut() {
+                let before = record.tags.len();
+                record.tags.retain(|existing| !existing.eq_ignore_ascii_case(&normalized));
+                if record.tags.len() != before {
+                    changed += 1;
+                }
+                if record.tags.is_empty() {
+                    emptied.push(rel.clone());
+                }
+            }
+            for rel in emptied {
+                source.images.remove(&rel);
+            }
+        }
+        next.sources.retain(|_, source| !source.images.is_empty());
+        if changed > 0 {
+            self.persist(next)?;
+        }
+        Ok(changed)
     }
 
     /// 跨文件夹按标签查找：只返回全部所选标签都命中的候选图片（AND）。

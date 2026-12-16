@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use fullfold_core::external_tags::{
-    ExternalTagStore, FolderImageRef, ImageTagResolution, SOURCE_ID_PREFIX, TAG_STORE_FILE,
-    source_id_for_root, tag_store_path, tags_match_all,
+    ExternalTagStore, FolderImageRef, ImageTagResolution, ImageTagSnapshot, SOURCE_ID_PREFIX,
+    TAG_STORE_FILE, normalize_tag_name, source_id_for_root, tag_store_path, tags_match_all,
 };
 use tempfile::tempdir;
 
@@ -553,5 +553,120 @@ fn unreadable_tagged_file_hides_tags_and_keeps_record() {
     assert_eq!(
         tags_of(&store.resolve_image(root.path(), "a.png")),
         Some(vec!["keep".to_string()])
+    );
+}
+
+#[test]
+fn verified_write_rejects_changed_content_and_keeps_old_record() {
+    let lib = tempdir().unwrap();
+    let root = tempdir().unwrap();
+    let file = root.path().join("a.png");
+    write_image(&file, b"original");
+    let mut store = ExternalTagStore::open(lib.path()).unwrap();
+    store
+        .set_image_tags(root.path(), "a.png", &["keep".into()])
+        .unwrap();
+    let snapshot = store.resolve_snapshot(root.path(), "a.png");
+    let ImageTagSnapshot::Verified(verified) = snapshot else {
+        panic!("应核对通过：{snapshot:?}");
+    };
+    assert_eq!(verified.tags, vec!["keep".to_string()]);
+    let raw_before = fs::read(tag_store_path(lib.path())).unwrap();
+
+    // 内容替换后，用旧摘要写入必须被拒绝，旧记录字节不变，新内容不继承旧标签。
+    write_image(&file, b"replaced");
+    let err = store
+        .set_image_tags_verified(root.path(), "a.png", &verified.sha256, &["new".into()])
+        .unwrap_err();
+    assert!(err.to_string().contains("原图内容已变化"));
+    assert_eq!(fs::read(tag_store_path(lib.path())).unwrap(), raw_before);
+    assert_eq!(
+        store.resolve_image(root.path(), "a.png"),
+        ImageTagResolution::Replaced
+    );
+
+    // 重新核对新内容后可显式覆盖，且不夹带旧标签。
+    let ImageTagSnapshot::Replaced { sha256 } = store.resolve_snapshot(root.path(), "a.png") else {
+        panic!("应识别为已替换");
+    };
+    let written = store
+        .set_image_tags_verified(root.path(), "a.png", &sha256, &["new".into()])
+        .unwrap();
+    assert_eq!(written.tags, vec!["new".to_string()]);
+    assert_eq!(written.sha256, sha256);
+    assert_eq!(
+        tags_of(&store.resolve_image(root.path(), "a.png")),
+        Some(vec!["new".to_string()])
+    );
+
+    // 使用当前摘要移除单图标签；再次移除为空操作。
+    let cleared = store
+        .set_image_tags_verified(root.path(), "a.png", &sha256, &[])
+        .unwrap();
+    assert!(cleared.tags.is_empty());
+    assert_eq!(cleared.sha256, sha256);
+    assert_eq!(
+        store.resolve_image(root.path(), "a.png"),
+        ImageTagResolution::Untagged
+    );
+    let cleared = store
+        .set_image_tags_verified(root.path(), "a.png", &sha256, &[])
+        .unwrap();
+    assert!(cleared.tags.is_empty());
+    assert_eq!(cleared.sha256, sha256);
+}
+
+#[test]
+fn remove_tag_from_all_cleans_only_that_tag_and_keeps_other_records() {
+    let lib = tempdir().unwrap();
+    let root = tempdir().unwrap();
+    write_image(&root.path().join("a.png"), b"a");
+    write_image(&root.path().join("b.png"), b"b");
+    let mut store = ExternalTagStore::open(lib.path()).unwrap();
+    store
+        .set_image_tags(root.path(), "a.png", &["work".into(), "travel".into()])
+        .unwrap();
+    store
+        .set_image_tags(root.path(), "b.png", &["travel".into()])
+        .unwrap();
+    assert_eq!(
+        normalize_tag_name("  #Work "),
+        Some("work".to_string())
+    );
+
+    // 全局删除 work：a 保留 travel，b 不受影响；再次清理无变更。
+    assert_eq!(store.remove_tag_from_all("#WORK").unwrap(), 1);
+    assert_eq!(
+        tags_of(&store.resolve_image(root.path(), "a.png")),
+        Some(vec!["travel".to_string()])
+    );
+    assert_eq!(
+        tags_of(&store.resolve_image(root.path(), "b.png")),
+        Some(vec!["travel".to_string()])
+    );
+    assert_eq!(store.remove_tag_from_all("work").unwrap(), 0);
+
+    // 删除 travel 会清掉两条记录（仅剩空标签，不再保留记录，避免同名重建回挂）。
+    assert_eq!(store.remove_tag_from_all("travel").unwrap(), 2);
+    assert_eq!(
+        store.resolve_image(root.path(), "a.png"),
+        ImageTagResolution::Untagged
+    );
+    let raw = fs::read_to_string(tag_store_path(lib.path())).unwrap();
+    let parsed: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(parsed["sources"], serde_json::json!({}));
+
+    // 重建同名标签后的新关联从干净状态开始。
+    let mut reopened = ExternalTagStore::open(lib.path()).unwrap();
+    reopened
+        .set_image_tags(root.path(), "a.png", &["travel".into()])
+        .unwrap();
+    assert_eq!(
+        tags_of(&reopened.resolve_image(root.path(), "a.png")),
+        Some(vec!["travel".to_string()])
+    );
+    assert_eq!(
+        reopened.resolve_image(root.path(), "b.png"),
+        ImageTagResolution::Untagged
     );
 }
