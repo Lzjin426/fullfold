@@ -10,6 +10,9 @@ fn whats_new_row(p: &crate::palette::Palette, title: &'static str, featured: boo
         (p.text_tertiary, p.text_secondary, FontWeight::MEDIUM)
     };
     h_flex()
+        .w_full()
+        .min_w(px(0.))
+        .flex_shrink_0()
         .items_start()
         .gap(px(6.))
         .child(
@@ -21,12 +24,19 @@ fn whats_new_row(p: &crate::palette::Palette, title: &'static str, featured: boo
                 .child("·"),
         )
         .child(
-            div()
-                .text_size(px(metrics::TEXT_CAPTION))
-                .font_weight(weight)
-                .line_height(relative(metrics::LH_BODY))
-                .text_color(text)
-                .child(title),
+            v_flex()
+                .flex_1()
+                .min_w(px(0.))
+                .child(
+                    div()
+                        .w_full()
+                        .min_w(px(0.))
+                        .text_size(px(metrics::TEXT_CAPTION))
+                        .font_weight(weight)
+                        .line_height(relative(metrics::LH_BODY))
+                        .text_color(text)
+                        .child(title),
+                ),
         )
 }
 
@@ -56,6 +66,8 @@ impl AppView {
         let mut list = v_flex()
             .id("whatsnew-scroll")
             .flex_1()
+            .min_w(px(0.))
+            .w_full()
             .min_h(px(0.))
             .gap(px(8.))
             .pr(px(4.))
