@@ -140,14 +140,11 @@ impl AppView {
                 )
                 .with_weak(weak.clone()),
             )
-            .plugin(
-                crate::reader_images::SizedImagePlugin::new(
-                    sizes,
-                    resolver.clone(),
-                    Some(on_click),
-                )
-                .with_weak(weak.clone()),
-            )
+            .plugin(crate::reader_images::SizedImagePlugin::new(
+                sizes,
+                resolver.clone(),
+                Some(on_click),
+            ))
             .plugin(crate::ui::reader_inline_html::InlineHtmlPlugin);
         let extensions = crate::ui::reader_blocks::register_reader_blocks(
             extensions,

@@ -55,7 +55,8 @@ pub use annotations_js::{
 };
 #[allow(unused_imports)]
 pub use adopt_js::{
-    adopt_image_js, adopt_sync_payload, parse_adopt_image_message, SnapshotAdoptMessage,
+    adopt_image_js, adopt_sync_payload, parse_adopt_image_message,
+    parse_snapshot_menu_state_message, SnapshotAdoptMessage, SnapshotMenuStateMessage,
 };
 #[allow(unused_imports)]
 pub use protocol::{
@@ -576,6 +577,14 @@ impl SnapshotHost {
         }
         let js = format!("window.__ffVideoCmd&&window.__ffVideoCmd('{cmd}');");
         let _ = live.eval(&js);
+    }
+
+    /// 关闭快照页内一次性配图菜单（GPUI 侧收到 Esc 时兜底，不触碰遮挡矩阵）。
+    pub(crate) fn close_snapshot_menu(&self) {
+        let Some(live) = &self.live else {
+            return;
+        };
+        let _ = live.eval("if(window.__ffAdopt&&window.__ffAdopt.close){window.__ffAdopt.close();}");
     }
 
     /// 把快照页滚到相对位置（0..1）；尚未创建/已释放时静默忽略。

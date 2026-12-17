@@ -1,30 +1,11 @@
-//! 快照配图入库脚本的最小 DOM 行为回归：
-//! 只为本条目白名单本地配图创建胶囊、点击上报规范化目标、同步状态切换文案与隐藏小图。
+//! 快照配图右键菜单脚本的最小 DOM 行为回归：
+//! 无持久按钮/宿主/悬停标记；仅实际右键时创建一次性页面内菜单，关闭/Esc/滚动/失焦/切文即移除。
 'use strict';
 const fs = require('fs');
 const vm = require('vm');
 const assert = require('assert');
 
 const scriptText = fs.readFileSync(process.argv[2], 'utf8');
-
-class ShadowRoot {
-  constructor(host) {
-    this.host = host;
-    this.children = [];
-  }
-  appendChild(node) {
-    if (node.parentNode && node.parentNode.removeChild) node.parentNode.removeChild(node);
-    node.parentNode = this;
-    this.children.push(node);
-    return node;
-  }
-  removeChild(node) {
-    const ix = this.children.indexOf(node);
-    if (ix >= 0) this.children.splice(ix, 1);
-    node.parentNode = null;
-    return node;
-  }
-}
 
 class Element {
   constructor(tag) {
@@ -40,6 +21,8 @@ class Element {
     this.type = '';
     this.src = '';
     this.currentSrc = '';
+    this.clientWidth = 1000;
+    this.clientHeight = 600;
   }
   setAttribute(k, v) { this.attributes[k] = String(v); }
   getAttribute(k) {
@@ -57,38 +40,34 @@ class Element {
     node.parentNode = null;
     return node;
   }
-  contains(node) {
-    let cur = node;
+  closest(sel) {
+    let cur = this;
     while (cur) {
-      if (cur === this) return true;
+      if (sel === 'img' && cur.tagName === 'IMG') return cur;
       cur = cur.parentNode;
     }
-    return false;
-  }
-  attachShadow() {
-    this.shadowRoot = new ShadowRoot(this);
-    return this.shadowRoot;
+    return null;
   }
   addEventListener(type, fn) {
     (this.listeners[type] = this.listeners[type] || []).push(fn);
   }
-  click() {
-    const ev = {
+  dispatch(type, ev) {
+    const event = Object.assign({
+      type,
+      target: this,
       defaultPrevented: false,
       stopped: false,
       preventDefault() { this.defaultPrevented = true; },
       stopPropagation() { this.stopped = true; },
-    };
-    for (const fn of this.listeners.click || []) fn(ev);
-    return ev;
+    }, ev || {});
+    for (const fn of this.listeners[type] || []) fn(event);
+    return event;
   }
-  getBoundingClientRect() {
-    return this._rect || { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 };
+  attachShadow() {
+    const root = new Element('shadow-root');
+    this.shadowRoot = root;
+    return root;
   }
-}
-
-function rect(left, top, width, height) {
-  return { left, top, right: left + width, bottom: top + height, width, height };
 }
 
 function makeDocument(images) {
@@ -97,7 +76,9 @@ function makeDocument(images) {
     documentElement: new Element('html'),
     body: new Element('body'),
     _listeners: {},
-    createElement(tag) { return new Element(tag); },
+    hidden: false,
+    createElementCount: 0,
+    createElement(tag) { this.createElementCount++; return new Element(tag); },
     addEventListener(type, fn) { (this._listeners[type] = this._listeners[type] || []).push(fn); },
     querySelectorAll(sel) { return sel === 'img' ? images : []; },
   };
@@ -105,102 +86,267 @@ function makeDocument(images) {
   return doc;
 }
 
-function boot(images) {
+function boot(images, selectionText) {
   const doc = makeDocument(images);
   const posted = [];
+  const winListeners = {};
   const win = {
-    ipc: { postMessage(raw) { posted.push(JSON.parse(raw)); } },
-    addEventListener() {},
-    requestAnimationFrame(fn) { fn(); },
-    setTimeout(fn) { fn(); },
+    innerWidth: 1000,
+    innerHeight: 600,
+    ipc: {
+      postMessage(raw) {
+        posted.push(JSON.parse(raw));
+      },
+    },
+    addEventListener(type, fn) { (winListeners[type] = winListeners[type] || []).push(fn); },
+    getSelection() {
+      return {
+        isCollapsed: !selectionText,
+        toString() { return selectionText || ''; },
+      };
+    },
   };
   vm.runInNewContext(scriptText, { window: win, document: doc, console }, { filename: 'adopt_image.js' });
   assert.ok(win.__ffAdopt && typeof win.__ffAdopt.sync === 'function', 'window.__ffAdopt.sync 必须存在');
-  return { doc, win, posted };
+  const fireWin = (type, ev) => {
+    const event = Object.assign({
+      type,
+      defaultPrevented: false,
+      stopped: false,
+      preventDefault() { this.defaultPrevented = true; },
+      stopPropagation() { this.stopped = true; },
+    }, ev || {});
+    for (const fn of winListeners[type] || []) fn(event);
+    return event;
+  };
+  return { doc, win, posted, fireWin };
 }
 
-function shadowButtons(doc) {
-  const host = doc.documentElement.children.find(
-    (c) => c.getAttribute && c.getAttribute('data-ff-adopt-ui') === '1'
-  );
-  assert.ok(host, '必须挂载 data-ff-adopt-ui 宿主');
-  assert.ok(host.shadowRoot, '宿主必须使用 Shadow DOM');
-  return host.shadowRoot.children.filter((c) => c.tagName === 'BUTTON');
-}
-
-function makeImg(src, bounds, attrSrc) {
+function makeImg(src, attrSrc) {
   const el = new Element('img');
   el.src = src || '';
   el.currentSrc = src || '';
   if (attrSrc !== undefined) el.setAttribute('src', attrSrc);
-  el._rect = bounds;
   return el;
 }
 
-const good = makeImg('http://fullfold.localhost/cap_1/inline/a.png', rect(10, 20, 400, 300));
-const otherItem = makeImg('http://fullfold.localhost/cap_2/inline/a.png', rect(10, 20, 400, 300));
-const unknown = makeImg('http://fullfold.localhost/cap_1/inline/unknown.png', rect(10, 20, 400, 300));
-const remote = makeImg('https://example.com/x.png', rect(10, 20, 400, 300));
-const traversal = makeImg('http://fullfold.localhost/cap_1/../secret.png', rect(10, 20, 400, 300));
-const tiny = makeImg('http://fullfold.localhost/cap_1/inline/tiny.png', rect(10, 20, 80, 60));
-const relative = makeImg('', rect(40, 50, 300, 200), 'inline/b.png');
-const images = [good, otherItem, unknown, remote, traversal, tiny, relative];
+function dispatchContextMenu(doc, target, x, y, button, extra) {
+  const ev = Object.assign({
+    type: 'contextmenu',
+    target,
+    button: button === undefined ? 2 : button,
+    clientX: x === undefined ? 30 : x,
+    clientY: y === undefined ? 40 : y,
+    defaultPrevented: false,
+    stopped: false,
+    preventDefault() { this.defaultPrevented = true; },
+    stopPropagation() { this.stopped = true; },
+  }, extra || {});
+  for (const fn of doc._listeners.contextmenu || []) fn(ev);
+  return ev;
+}
 
-const { doc, win, posted } = boot(images);
-win.__ffAdopt.sync({
-  itemId: 'cap_1',
-  dark: false,
-  labels: { add: '＋ 加入图库', added: '✓ 已加入图库' },
-  images: {
-    'files/inline/a.png': 'available',
-    'files/inline/b.png': 'gallery',
-    'files/inline/tiny.png': 'available',
-  },
-});
+function dispatchDoc(doc, type, ev) {
+  const event = Object.assign({
+    type,
+    target: doc.body,
+    composedPath() { return [this.target]; },
+    defaultPrevented: false,
+    stopped: false,
+    preventDefault() { this.defaultPrevented = true; },
+    stopPropagation() { this.stopped = true; },
+  }, ev || {});
+  for (const fn of doc._listeners[type] || []) fn(event);
+  return event;
+}
 
-let buttons = shadowButtons(doc);
-assert.strictEqual(buttons.length, 3, '只为本条目白名单本地配图建按钮');
-const byDest = (dest) => buttons.find((b) => b.getAttribute('data-dest') === dest);
-const btnA = byDest('files/inline/a.png');
-const btnB = byDest('files/inline/b.png');
-const btnTiny = byDest('files/inline/tiny.png');
-assert.ok(btnA && btnB && btnTiny, '按钮目标必须规范化到 files/ 前缀');
-assert.strictEqual(btnA.textContent, '＋ 加入图库');
-assert.strictEqual(btnA.getAttribute('data-added'), '0');
-assert.strictEqual(btnB.textContent, '✓ 已加入图库');
-assert.strictEqual(btnB.getAttribute('data-added'), '1');
-assert.strictEqual(btnA.style.left, '402px');
-assert.strictEqual(btnA.style.top, '28px');
-assert.strictEqual(btnA.style.display, 'inline-flex');
-assert.strictEqual(btnTiny.style.display, 'none', '过小图片隐藏胶囊');
+function menuHosts(doc) {
+  return doc.documentElement.children.filter(
+    (c) => c.getAttribute && c.getAttribute('data-ff-menu-host') === '1'
+  );
+}
 
-btnA.click();
+function activeMenu(doc) {
+  const hosts = menuHosts(doc);
+  assert.strictEqual(hosts.length, 1, '应恰有一个临时菜单宿主');
+  const shadow = hosts[0].shadowRoot;
+  assert.ok(shadow, '菜单使用 closed shadow DOM');
+  const panel = shadow.children.find((c) => c.className === 'ff-menu');
+  assert.ok(panel, '应存在菜单面板');
+  const btn = panel.children.find((c) => c.tagName === 'BUTTON');
+  assert.ok(btn, '应存在菜单项按钮');
+  return { host: hosts[0], panel, btn };
+}
+
+function syncBase(win, extra) {
+  win.__ffAdopt.sync(Object.assign({
+    itemId: 'cap_1',
+    dark: false,
+    labels: { add: '＋ 加入图库', added: '✓ 已加入图库' },
+    images: { 'files/inline/a.png': 'available', 'files/inline/b.png': 'available' },
+  }, extra || {}));
+}
+
+const good = makeImg('http://fullfold.localhost/cap_1/inline/a.png');
+const otherItem = makeImg('http://fullfold.localhost/cap_2/inline/a.png');
+const unknown = makeImg('http://fullfold.localhost/cap_1/inline/unknown.png');
+const remote = makeImg('https://example.com/x.png');
+const traversal = makeImg('http://fullfold.localhost/cap_1/../secret.png');
+const relative = makeImg('', 'inline/b.png');
+const images = [good, otherItem, unknown, remote, traversal, relative];
+
+const { doc, win, posted, fireWin } = boot(images);
+syncBase(win);
+
+// 启动与同步后不创建任何 DOM：无持久按钮、宿主、悬停热区或覆盖层。
+assert.strictEqual(doc.createElementCount, 0, '未右键前不得创建任何 DOM 元素');
+assert.strictEqual(doc.documentElement.children.length, 1, '根节点下只能有原 body');
+assert.strictEqual(doc.body.children.length, 0, '不得向正文插入任何元素');
+
+// 白名单本地配图右键：创建一次性菜单、上报开态并阻止浏览器默认菜单。
+let ev = dispatchContextMenu(doc, good, 123, 45);
+assert.strictEqual(ev.defaultPrevented, true);
+assert.strictEqual(ev.stopped, true);
+let menu = activeMenu(doc);
+assert.strictEqual(menu.btn.textContent, '＋ 加入图库');
+assert.strictEqual(menu.btn.getAttribute('data-added'), '0');
+assert.strictEqual(menu.panel.style.left, '123px');
+assert.strictEqual(menu.panel.style.top, '45px');
 assert.deepStrictEqual(posted, [
-  { type: 'adopt-image', itemId: 'cap_1', dest: 'files/inline/a.png' },
+  { type: 'adopt-image-menu-state', open: true, itemId: 'cap_1', dest: 'files/inline/a.png' },
 ]);
 
-win.__ffAdopt.sync({
-  itemId: 'cap_1',
-  dark: true,
-  labels: { add: '＋ Add to gallery', added: '✓ In gallery' },
-  images: {
-    'files/inline/a.png': 'gallery',
-    'files/inline/b.png': 'trash',
-    'files/inline/tiny.png': 'available',
-  },
-});
-buttons = shadowButtons(doc);
-const btnA2 = buttons.find((b) => b.getAttribute('data-dest') === 'files/inline/a.png');
-const btnB2 = buttons.find((b) => b.getAttribute('data-dest') === 'files/inline/b.png');
-assert.strictEqual(btnA2.textContent, '✓ In gallery');
-assert.strictEqual(btnA2.getAttribute('data-added'), '1');
-assert.strictEqual(btnA2.getAttribute('data-dark'), '1');
-assert.strictEqual(btnB2.textContent, '＋ Add to gallery', '回收站状态仍显示可点击的加入入口');
+// 菜单内 mousedown 不关闭；外部 mousedown 关闭并移除宿主、上报关闭。
+dispatchDoc(doc, 'mousedown', { target: menu.host, composedPath: () => [menu.host] });
+assert.strictEqual(menuHosts(doc).length, 1, '菜单内按下不关闭');
+posted.length = 0;
+dispatchDoc(doc, 'mousedown', { target: doc.body });
+assert.strictEqual(menuHosts(doc).length, 0, '外部按下立即关闭并移除宿主');
+assert.deepStrictEqual(posted, [
+  { type: 'adopt-image-menu-state', open: false, itemId: 'cap_1', dest: 'files/inline/a.png' },
+]);
 
-good._rect = rect(10, 20, 80, 60);
-win.__ffAdopt.rescan();
-buttons = shadowButtons(doc);
-const hidden = buttons.find((b) => b.getAttribute('data-dest') === 'files/inline/a.png');
-assert.strictEqual(hidden.style.display, 'none');
+// Esc 关闭并阻止继续传播。
+posted.length = 0;
+dispatchContextMenu(doc, relative, 10, 20);
+menu = activeMenu(doc);
+assert.strictEqual(menu.btn.textContent, '＋ 加入图库');
+assert.strictEqual(menu.panel.style.left, '10px');
+assert.strictEqual(menu.panel.style.top, '20px');
+posted.length = 0;
+let esc = dispatchDoc(doc, 'keydown', { key: 'Escape' });
+assert.strictEqual(esc.defaultPrevented, true);
+assert.strictEqual(esc.stopped, true);
+assert.strictEqual(menuHosts(doc).length, 0, 'Esc 移除菜单');
+assert.deepStrictEqual(posted, [
+  { type: 'adopt-image-menu-state', open: false, itemId: 'cap_1', dest: 'files/inline/b.png' },
+]);
+
+// 滚动 / 滚轮 / 失焦均关闭，避免菜单停在错位目标上。
+for (const [kind, fire] of [
+  ['scroll', () => dispatchDoc(doc, 'scroll')],
+  ['wheel', () => fireWin('wheel')],
+  ['blur', () => fireWin('blur')],
+  ['resize', () => fireWin('resize')],
+]) {
+  posted.length = 0;
+  dispatchContextMenu(doc, good, 50, 60);
+  assert.strictEqual(menuHosts(doc).length, 1, `${kind} 前菜单存在`);
+  fire();
+  assert.strictEqual(menuHosts(doc).length, 0, `${kind} 必须关闭菜单`);
+  assert.deepStrictEqual(posted[posted.length - 1], {
+    type: 'adopt-image-menu-state', open: false, itemId: 'cap_1', dest: 'files/inline/a.png',
+  });
+}
+
+// GPUI 侧 Esc 兜底：通过 window.__ffAdopt.close() 远程关闭并上报收口。
+posted.length = 0;
+dispatchContextMenu(doc, good, 50, 60);
+assert.strictEqual(menuHosts(doc).length, 1);
+posted.length = 0;
+win.__ffAdopt.close();
+assert.strictEqual(menuHosts(doc).length, 0);
+assert.deepStrictEqual(posted, [
+  { type: 'adopt-image-menu-state', open: false, itemId: 'cap_1', dest: 'files/inline/a.png' },
+]);
+
+// 同步白名单/切文：切文立即关闭菜单；同文状态更新菜单文案与主题。
+posted.length = 0;
+dispatchContextMenu(doc, good, 50, 60);
+syncBase(win, {
+  dark: true,
+  images: { 'files/inline/a.png': 'gallery', 'files/inline/b.png': 'available' },
+});
+menu = activeMenu(doc);
+assert.strictEqual(menu.btn.textContent, '✓ 已加入图库');
+assert.strictEqual(menu.btn.getAttribute('data-added'), '1');
+assert.strictEqual(menu.panel.getAttribute('data-dark'), '1');
+posted.length = 0;
+win.__ffAdopt.sync({ itemId: 'cap_2', images: { 'files/inline/a.png': 'available' } });
+assert.strictEqual(menuHosts(doc).length, 0, '切文同步必须移除菜单');
+assert.deepStrictEqual(posted, [
+  { type: 'adopt-image-menu-state', open: false, itemId: 'cap_1', dest: 'files/inline/a.png' },
+]);
+syncBase(win);
+
+// 点击菜单项：先移除菜单再上报入库目标，一次性消费。
+posted.length = 0;
+dispatchContextMenu(doc, good, 100, 120);
+menu = activeMenu(doc);
+posted.length = 0;
+const clickEv = menu.btn.dispatch('click');
+assert.strictEqual(clickEv.defaultPrevented, true);
+assert.strictEqual(clickEv.stopped, true);
+assert.strictEqual(menuHosts(doc).length, 0, '点击后菜单立即移除');
+assert.deepStrictEqual(posted, [
+  { type: 'adopt-image-menu-state', open: false, itemId: 'cap_1', dest: 'files/inline/a.png' },
+  { type: 'adopt-image', itemId: 'cap_1', dest: 'files/inline/a.png' },
+]);
+// 已移除按钮再触发也不会重复上报。
+posted.length = 0;
+menu.btn.dispatch('click');
+assert.deepStrictEqual(posted, []);
+
+// 其他条目、未知图、远程图、路径穿越、非图片目标：不建菜单且保留普通右键。
+for (const target of [otherItem, unknown, remote, traversal, doc.body]) {
+  posted.length = 0;
+  ev = dispatchContextMenu(doc, target);
+  assert.strictEqual(ev.defaultPrevented, false, '普通右键不得被拦截');
+  assert.strictEqual(ev.stopped, false);
+  assert.deepStrictEqual(posted, []);
+  assert.strictEqual(menuHosts(doc).length, 0);
+}
+
+// 有菜单时右键空白/非白名单图：关闭旧菜单并保留原生右键。
+posted.length = 0;
+dispatchContextMenu(doc, good, 50, 60);
+assert.strictEqual(menuHosts(doc).length, 1);
+posted.length = 0;
+ev = dispatchContextMenu(doc, doc.body);
+assert.strictEqual(ev.defaultPrevented, false);
+assert.strictEqual(menuHosts(doc).length, 0);
+assert.deepStrictEqual(posted, [
+  { type: 'adopt-image-menu-state', open: false, itemId: 'cap_1', dest: 'files/inline/a.png' },
+]);
+
+// 非右键按钮与已阻止事件不接管。
+posted.length = 0;
+ev = dispatchContextMenu(doc, good, 1, 2, 0);
+assert.strictEqual(ev.defaultPrevented, false);
+assert.deepStrictEqual(posted, []);
+ev = dispatchContextMenu(doc, good, 1, 2, 2, { defaultPrevented: true });
+assert.strictEqual(ev.defaultPrevented, true);
+assert.strictEqual(ev.stopped, false);
+assert.deepStrictEqual(posted, []);
+
+// 有文本选区时保留浏览器普通右键（复制/选区菜单）。
+{
+  const selected = boot([good], '被选中的文字');
+  syncBase(selected.win);
+  const selEv = dispatchContextMenu(selected.doc, good);
+  assert.strictEqual(selEv.defaultPrevented, false, '选区状态右键保持原样');
+  assert.deepStrictEqual(selected.posted, []);
+  assert.strictEqual(menuHosts(selected.doc).length, 0);
+}
 
 console.log('adopt_image_dom_test: ok');

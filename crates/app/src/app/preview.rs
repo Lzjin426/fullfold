@@ -124,7 +124,10 @@ impl AppView {
             item_id: item.id.clone(),
             mode: ui::reader_pane::ReaderViewMode::Snapshot,
         };
-        self.open_image_preview_state(anchor, path, img_size, true);
+        let adopt_dest = crate::snapshot_webview::split_request(src)
+            .filter(|(id, _)| id == &item.id)
+            .map(|(_, rel)| crate::image_adopt::canonical_dest_key(&format!("files/{rel}")));
+        self.open_image_preview_state(anchor, path, img_size, true, adopt_dest);
         true
     }
 
@@ -134,9 +137,11 @@ impl AppView {
         path: PathBuf,
         img_size: Option<(f32, f32)>,
         focus_pending: bool,
+        adopt_dest: Option<String>,
     ) {
         let mut st = ImagePreview {
             anchor,
+            adopt_dest,
             img_size,
             path,
             viewer: crate::ui::image_viewer::ImageViewerState::new(),
@@ -199,6 +204,7 @@ impl AppView {
             },
             path,
             known,
+            Some(crate::image_adopt::canonical_dest_key(dest)),
             cx,
         );
     }
@@ -221,6 +227,7 @@ impl AppView {
             ImagePreviewAnchor::ReaderOverlay { item_id },
             path,
             known,
+            None,
             cx,
         );
     }
@@ -230,6 +237,7 @@ impl AppView {
         anchor: ImagePreviewAnchor,
         path: PathBuf,
         known: Option<(f32, f32)>,
+        adopt_dest: Option<String>,
         cx: &mut Context<Self>,
     ) {
         let img_size = known.or_else(|| {
@@ -239,8 +247,27 @@ impl AppView {
                 preview_pixel_size(&path)
             }
         });
-        self.open_image_preview_state(anchor, path, img_size, true);
+        self.open_image_preview_state(anchor, path, img_size, true, adopt_dest);
         cx.notify();
+    }
+
+    /// 灯箱工具栏的「加入图库」入口：仅对当前文章真实本地配图返回目标与已知状态。
+    pub(crate) fn image_preview_adopt_entry(
+        &self,
+    ) -> Option<(ItemId, String, Option<crate::api::ArticleImageState>)> {
+        let st = self.modal.image_preview.as_ref()?;
+        let ImagePreviewAnchor::Reader { item_id, mode } = &st.anchor else {
+            return None;
+        };
+        if self.space != AppSpace::Clips {
+            return None;
+        }
+        let clip = self.clip_reader.as_ref()?;
+        if clip.view_mode != *mode {
+            return None;
+        }
+        let dest = st.adopt_dest.as_deref()?;
+        self.current_article_image_entry(item_id, dest)
     }
 
     /// 关闭图片灯箱：淡出后由 `tick_animations` 收尾，WebView 随遮挡解除自动复显。

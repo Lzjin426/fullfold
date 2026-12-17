@@ -54,6 +54,8 @@ impl AppView {
         crate::boot_perf::article_open_begin();
         // 切文章会条件卸载顶栏按钮，复位悬停意图，避免旧气泡残留。
         self.hover_intent.reset();
+        // 切文章作废快照页内一次性配图菜单。
+        self.image_adopt_flow.snapshot_menu = None;
         // 切文章立刻卸载原位活跃视频（缓存的 resume_sec 保留）。
         self.video.deactivate_video();
         // 换文章必须关闭并清空页内查找；同一篇的重复点击保持查找条不动。
@@ -144,6 +146,7 @@ impl AppView {
         clip.image_adopt = crate::image_adopt::ImageAdoptState::default();
         // 与旧行为一致：切到新条目统一落回纯净阅读；快照入口由顶栏按需再开。
         clip.view_mode = ReaderViewMode::Clean;
+        self.image_adopt_flow.snapshot_menu = None;
         // 文章复位不带动画：滑块直接回到「纯净阅读」，不从上一次的旧相位滑过来。
         self.presentation.reader_seg_slide.jump(0.0);
         let body_bytes = if clip.item.as_ref().is_some_and(|i| i.kind == ItemKind::Article) {

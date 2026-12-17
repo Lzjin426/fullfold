@@ -198,6 +198,16 @@ pub(super) fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fal
     let overlay = app.modal.overlay.as_ref();
     let clip = app.clip_reader.as_ref();
     let displayed = clip.and_then(|c| c.item.as_ref()).map(|i| i.id.clone());
+    // 快照页内一次性配图菜单：仍须对应当前快照文章的真实配图，切文/切模式/越权即视为未打开。
+    let snapshot_menu = clip
+        .filter(|c| {
+            c.view_mode == crate::ui::reader_pane::ReaderViewMode::Snapshot
+                && c.snapshot.is_some()
+        })
+        .and_then(|_| {
+            let (item_id, dest) = app.image_adopt_flow.snapshot_menu.as_ref()?;
+            app.current_article_image_dest(item_id, dest)
+        });
     let opened = clip
         .map(|c| c.id.clone())
         .or_else(|| app.collection.sel_item.as_ref().map(|(id, _, _)| id.clone()))
@@ -457,7 +467,15 @@ pub(super) fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fal
             "hex_focused": app.navigation.filter_picker.hex_focused,
             "custom_hex": app.navigation.filter_picker.custom_hex,
         },
-        "context_menu": app.navigation.context_menu.as_ref().map(context_menu_name),
+        "context_menu": app
+            .navigation
+            .context_menu
+            .as_ref()
+            .map(context_menu_name)
+            .or_else(|| snapshot_menu.as_ref().map(|_| "reader-image-width")),
+        "snapshot_image_menu": snapshot_menu.as_ref().map(|(item_id, dest)| {
+            serde_json::json!({ "item": item_id, "dest": dest })
+        }),
         "inspector_open": !app.chrome.inspector_state.collapsed(),
         "exif_open": app.interaction.exif_open,
         "view_mode": app.navigation.view_mode.as_str(),

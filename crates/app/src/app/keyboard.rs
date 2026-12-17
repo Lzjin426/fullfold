@@ -237,6 +237,12 @@ impl AppView {
             return;
         }
 
+        // 0.6 快照页内一次性配图菜单：Esc 只收起菜单，不穿透到其他浮层/阅读区。
+        if key == "escape" && !cmd && self.image_adopt_flow.snapshot_menu.is_some() {
+            self.close_snapshot_image_menu(cx);
+            return;
+        }
+
         // 0.65 阅读器归档确认气泡：Esc 只收起气泡；未确认的归档绝不执行。
         if let Some(clip) = &mut self.clip_reader {
             if clip.archive_confirm_open && (!cmd || key == "escape") {
