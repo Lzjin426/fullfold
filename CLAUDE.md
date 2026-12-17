@@ -33,7 +33,7 @@ Fullfold 是本地优先的「网页剪藏 + 素材图库」跨平台应用（Ru
 - **双版本隔离与扩展优先**：禁止读写用户真实图库与正式设置目录，测试与基准必须隔离 `APPDATA`/`LOCALAPPDATA`/`HOME`。`Fullfold Dev` 固定使用独立 `fullfold-dev` 配置/日志目录与桥端口 `47810–47819`（正式版 `47800–47809`）；扩展优先连正式版，改过 `extension/` 必同步提升 `manifest.json` 与 `package.json` 版本号（`extension_version.py` 校验）。
 - **核心分层与渲染安全**：界面层只经 `Backend` trait + `bg/` 消息通道调用，不阻塞 UI；图片按尺寸取缩略图（256/512/1024）并走 `BudgetedImageCache`，动图走静态首帧 JPEG（禁无界 `img(path)` 直连）。GPUI `overflow_hidden()` 不裁圆角：贴边异底或铺满 `img()` 必须配 `inner_border_radius` + `rounded_*`，自定义输入壳加 `.appearance(false)`（`hygiene.py` 强拦）。离线快照 `snapshot::sanitize` 保留 `<head>`/`<style>`，不退回白名单重建。
 - **跨端载荷与性能红线**：本地桥载荷限额在 `crates/bridge`、`crates/core/src/capture.rs`、`extension/src/lib/{payload,bridge}.ts` 与 `extension/test/mock-bridge.mjs` 同步，改一处必跑 `python3 scripts/payload_limits.py`。默认不做常驻轮询、全库扫描或自动联网；缓存必须可删重建且衍生文件有上限。
-- **真实样本 E2E 与回归**：涉及抓取/快照、阅读器、图库或核心 UI 交互时，不能仅以单测代验收，须以真实样本核验并将真机缺陷沉淀为最小回归测试；前台真窗口冒烟（`scripts/smoke_gui.py`）严禁在用户使用桌面时循环弹窗。
+- **功能开发的真实样本与回归**。涉及抓取、快照、阅读器、图库或核心 UI 交互时，开发期间用真实样本核验，并将真机缺陷沉淀为最小回归测试。前台真窗口冒烟（`scripts/smoke_gui.py`）严禁在用户使用桌面时循环弹窗。
 
 ## 工具链与验证覆盖
 
@@ -41,7 +41,7 @@ Fullfold 是本地优先的「网页剪藏 + 素材图库」跨平台应用（Ru
 - **日常开发**：只按改动范围精准验证（编译 + 相关单测 + 核心场景），不跑全量 `check.py` 与三端 CI。
 - **按需分层真机实测**：纯逻辑小改仅跑自动单测；
 - 凡涉及真实拖拽手势、浏览器跨站交互、视频下载/播放或系统弹窗等容易单测绿但真用翻车的场景，复用现有轻量自动脚本跑 1～2 分钟定向真机实测（不引新重型 E2E 框架、不跑脆弱全量 E2E）。
-- **发版前总闸**：必须跑通全量 `python3 scripts/check.py`、`python3 scripts/hygiene.py --tag v<版本>` 与 `scripts/release_checklist.py`（不得用 `--fast` 或 `--skip-extension` 替代）。
+- **发版即正式发布**。收到明确的「发版」指令后，准备版本号和更新文案，并推送正式版本标签。由 `.github/workflows/release.yml` 自动完成检查、测试、编译、打包和 GitHub Release 发布。单独的本地全量检查、`ci.yml`、发版清单和手工验收按明确要求执行。
 
 ## 按需文档路由
 
