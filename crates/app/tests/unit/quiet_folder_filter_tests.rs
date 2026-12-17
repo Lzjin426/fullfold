@@ -8,7 +8,6 @@ fn repo(name: &str, path: &str, kind: ExternalRepoKind, available: bool) -> Quie
         path: path.to_string(),
         color: None,
         kind,
-        group: None,
         available,
     }
 }
@@ -160,7 +159,6 @@ fn folder_repo(name: &str, path: &str) -> QuietRepo {
         path: path.to_string(),
         color: None,
         kind: ExternalRepoKind::Folder,
-        group: None,
         available: true,
     }
 }

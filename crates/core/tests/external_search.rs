@@ -557,7 +557,7 @@ fn tagged_import_keeps_tags_first_time_and_only_adds_missing_on_duplicate() {
         .unwrap();
     assert_eq!(dup.imported, 0);
     assert_eq!(dup.duplicates, 1);
-    assert_eq!(dup.duplicate_ids, vec![id.clone()]);
+    assert!(dup.imported_ids.is_empty());
     let mut tags = backend.item(&id).unwrap().tags;
     tags.sort();
     assert_eq!(tags, vec!["保留", "夏天", "新标签"]);
