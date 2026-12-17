@@ -430,7 +430,7 @@ fn external_files_stay_byte_identical_and_store_hides_absolute_paths() {
 
     // 元数据只落在当前库 `.fullfold` 下，不含外部绝对路径或目录名。
     let store_file = tag_store_path(lib.path());
-    assert!(store_file.ends_with(format!(".fullfold{TAG_STORE_FILE}")) || store_file.ends_with(".fullfold\\external-tags.json"));
+    assert_eq!(store_file, lib.path().join(".fullfold").join(TAG_STORE_FILE));
     let raw = fs::read_to_string(&store_file).unwrap();
     assert!(!raw.contains(&folder.to_string_lossy().to_string()));
     assert!(!raw.contains("Projects"));

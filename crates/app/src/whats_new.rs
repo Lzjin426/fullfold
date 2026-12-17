@@ -12,19 +12,12 @@ pub struct Highlight {
     pub detail: &'static str,
 }
 
-/// 侧栏卡片摘要条目：短标题 + 是否置顶强调（主题蓝加粗）。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct CardItem {
-    pub title: &'static str,
-    pub featured: bool,
-}
-
 /// 一个版本的亮点清单。
 #[derive(Clone, Copy, Debug)]
 pub struct Release {
     pub version: &'static str,
-    /// 侧栏卡片摘要；旧版本未单列摘要时留空，卡片回退展示 `highlights` 标题。
-    pub card: Option<&'static [CardItem]>,
+    /// 侧栏卡片摘要；未单列摘要时展示 `highlights` 标题。
+    pub card: Option<&'static [&'static str]>,
     /// 版本历史完整清单（标题 + 说明），设置 → 关于逐条展示。
     pub highlights: &'static [Highlight],
 }
@@ -36,48 +29,18 @@ impl Release {
     }
 }
 
-/// 0.1.3 侧栏卡片摘要：仅列 10 条短标题（前 4 条置顶强调），完整 42 项标题与说明见版本历史。
-const CARD_0_1_3: &[CardItem] = &[
-    CardItem {
-        title: "新增独立图片对照窗",
-        featured: true,
-    },
-    CardItem {
-        title: "浏览器插件升级",
-        featured: true,
-    },
-    CardItem {
-        title: "剪藏标注系统优化",
-        featured: true,
-    },
-    CardItem {
-        title: "Mac 版接入 iCloud 照片",
-        featured: true,
-    },
-    CardItem {
-        title: "自定义快捷键与全局粘贴",
-        featured: false,
-    },
-    CardItem {
-        title: "视频下载与播放优化",
-        featured: false,
-    },
-    CardItem {
-        title: "外部图库加载性能优化",
-        featured: false,
-    },
-    CardItem {
-        title: "修复大图模糊和快看抖动",
-        featured: false,
-    },
-    CardItem {
-        title: "修复列表跳动和顶栏重叠",
-        featured: false,
-    },
-    CardItem {
-        title: "修复插件截图偏移及误截",
-        featured: false,
-    },
+/// 0.1.3 侧栏卡片摘要，完整标题与说明见版本历史。
+const CARD_0_1_3: &[&str] = &[
+    "新增独立图片对照窗",
+    "浏览器插件升级",
+    "剪藏标注系统优化",
+    "Mac 版接入 iCloud 照片",
+    "自定义快捷键与全局粘贴",
+    "视频下载与播放优化",
+    "外部图库加载性能优化",
+    "修复大图模糊和快看抖动",
+    "修复列表跳动和顶栏重叠",
+    "修复插件截图偏移及误截",
 ];
 
 /// 完整更新历史（GitHub Releases 页面）。
@@ -86,6 +49,32 @@ pub const RELEASES_URL: &str = "https://github.com/Lzjin426/fullfold/releases";
 /// 内置版本亮点。发版前必须为 `Cargo.toml` 的当前版本补一条，
 /// `scripts/release_checklist.py` 与 `sh scripts/check.sh` 会自动核对。
 pub const RELEASES: &[Release] = &[
+    Release {
+        version: "0.1.4",
+        card: None,
+        highlights: &[
+            Highlight {
+                title: "图库与外部图片统一搜索",
+                detail: "可同时搜索 Fullfold、本机文件夹、Quiet 和 Obsidian 中的图片，并按来源筛选结果。",
+            },
+            Highlight {
+                title: "外部图片也能打标签",
+                detail: "给本机文件夹、Quiet 和 Obsidian 里的图片添加 Fullfold 标签。标签保存在 Fullfold 库里，原文件保持原样。",
+            },
+            Highlight {
+                title: "剪藏配图可直接加入图库",
+                detail: "在阅读器或网页快照里右键点击配图，或从大图工具栏选择「加入图库」。",
+            },
+            Highlight {
+                title: "Mac 相册支持自动补缩略图",
+                detail: "关闭「相册省流量」后，停下滚动时自动加载屏幕内的 iCloud 缩略图。点云朵只加载当前一张。修复了长图重复显示和加载失败后反复重试的问题。",
+            },
+            Highlight {
+                title: "网页视频支持拖拽下载",
+                detail: "使用浏览器扩展 0.2.9，把支持的网页视频拖进接收区并松手即可提交下载。遇到登录限制或链接失效时，可从提示返回原网页。",
+            },
+        ],
+    },
     Release {
         version: "0.1.3",
         card: Some(CARD_0_1_3),
@@ -678,19 +667,11 @@ mod tests {
     }
 
     #[test]
-    fn latest_release_card_summary_is_separate_from_full_history() {
+    fn release_0_1_3_card_summary_is_separate_from_full_history() {
         let release = release_for("0.1.3").expect("0.1.3 必须内置");
         let card = release.card.expect("0.1.3 卡片应使用独立摘要");
         assert_eq!(card.len(), 10);
-        assert!(
-            card[..4].iter().all(|item| item.featured),
-            "前 4 条置顶强调"
-        );
-        assert!(
-            card[4..].iter().all(|item| !item.featured),
-            "后 6 条次级样式"
-        );
-        assert!(card.iter().all(|item| !item.title.trim().is_empty()));
+        assert!(card.iter().all(|title| !title.trim().is_empty()));
         assert_eq!(release.highlights.len(), 42, "版本历史保留全部 42 项");
         assert_eq!(release.update_count(), 42, "查看全部 N 自动取完整历史条数");
         assert!(release
@@ -709,19 +690,18 @@ mod tests {
     #[test]
     fn release_copy_has_english_translations() {
         use crate::i18n::{has_key, translate_for, Lang};
-        let release = release_for("0.1.3").expect("0.1.3 必须内置");
-        let mut keys: Vec<&'static str> = release
-            .highlights
-            .iter()
-            .flat_map(|h| [h.title, h.detail])
-            .collect();
-        if let Some(card) = release.card {
-            keys.extend(card.iter().map(|item| item.title));
-        }
-        for key in keys {
-            assert!(has_key(key), "缺少英文词典：{key}");
-            let en = translate_for(Lang::En, key);
-            assert!(!en.trim().is_empty() && en != key, "英文译文缺失：{key}");
+        for version in ["0.1.4", "0.1.3"] {
+            let release = release_for(version).expect("版本必须内置");
+            let keys = release
+                .highlights
+                .iter()
+                .flat_map(|highlight| [highlight.title, highlight.detail])
+                .chain(release.card.unwrap_or_default().iter().copied());
+            for key in keys {
+                assert!(has_key(key), "缺少英文词典：{key}");
+                let en = translate_for(Lang::En, key);
+                assert!(!en.trim().is_empty() && en != key, "英文译文缺失：{key}");
+            }
         }
         assert_eq!(
             translate_for(Lang::En, "查看全部 {} 项更新"),

@@ -2,13 +2,7 @@
 
 use super::*;
 
-/// 更新卡单行：置顶条用主题蓝加粗，其余沿用次级文字色。
-fn whats_new_row(p: &crate::palette::Palette, title: &'static str, featured: bool) -> Div {
-    let (bullet, text, weight) = if featured {
-        (p.accent, p.accent, FontWeight::BOLD)
-    } else {
-        (p.text_tertiary, p.text_secondary, FontWeight::MEDIUM)
-    };
+fn whats_new_row(p: &crate::palette::Palette, title: &'static str) -> Div {
     h_flex()
         .w_full()
         .min_w(px(0.))
@@ -20,7 +14,7 @@ fn whats_new_row(p: &crate::palette::Palette, title: &'static str, featured: boo
                 .flex_shrink_0()
                 .text_size(px(metrics::TEXT_CAPTION))
                 .line_height(relative(metrics::LH_BODY))
-                .text_color(bullet)
+                .text_color(p.text_tertiary)
                 .child("·"),
         )
         .child(
@@ -32,9 +26,9 @@ fn whats_new_row(p: &crate::palette::Palette, title: &'static str, featured: boo
                         .w_full()
                         .min_w(px(0.))
                         .text_size(px(metrics::TEXT_CAPTION))
-                        .font_weight(weight)
+                        .font_weight(FontWeight::NORMAL)
                         .line_height(relative(metrics::LH_BODY))
-                        .text_color(text)
+                        .text_color(p.text_secondary)
                         .child(title),
                 ),
         )
@@ -74,28 +68,13 @@ impl AppView {
             .overflow_y_scroll()
             .track_scroll(&scroll);
         if let Some(release) = release {
-            // 新版卡片用独立摘要（前 4 条主题蓝加粗、中间浅分割线、其余次级色）；
-            // 旧版本没有摘要时回退到完整亮点标题。只列标题、不设条数上限，超长在卡内滚动。
             if let Some(card_items) = release.card {
-                let mut seen_featured = false;
-                let mut divider_inserted = false;
-                for item in card_items {
-                    if !item.featured && seen_featured && !divider_inserted {
-                        list = list.child(
-                            div()
-                                .flex_shrink_0()
-                                .h(px(1.))
-                                .w_full()
-                                .bg(alpha_mul(p.divider, 0.7)),
-                        );
-                        divider_inserted = true;
-                    }
-                    seen_featured |= item.featured;
-                    list = list.child(whats_new_row(&p, crate::i18n::t(item.title), item.featured));
+                for &title in card_items {
+                    list = list.child(whats_new_row(&p, crate::i18n::t(title)));
                 }
             } else {
                 for highlight in release.highlights {
-                    list = list.child(whats_new_row(&p, crate::i18n::t(highlight.title), false));
+                    list = list.child(whats_new_row(&p, crate::i18n::t(highlight.title)));
                 }
             }
         }
