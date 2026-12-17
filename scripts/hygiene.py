@@ -1608,14 +1608,14 @@ box_el = box_el.children(img(p));
         (
             "image preview header",
             "crates/app/src/app/image_preview.rs",
-            """        let header = h_flex()
+            """        let mut header = h_flex()
             .flex_shrink_0()
             .h(px(header_h))
             .px(px(12.))
             .gap(px(6.))
             .items_center()
             .border_b_1()""",
-            """        let header = h_flex()
+            """        let mut header = h_flex()
             .flex_shrink_0()
             .h(px(header_h))
             .px(px(12.))
