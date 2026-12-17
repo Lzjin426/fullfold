@@ -1,6 +1,6 @@
 //! 四来源统一展示：内部图库 + 本机文件夹 / Quiet / Obsidian 外部搜索与合并。
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -10,7 +10,8 @@ use fullfold_core::external_search::ExternalSearchQuery;
 use crate::api::{ExternalItemOrigin, ItemKind, ItemSourceKind, ItemSummary};
 use crate::bg::{ExternalSearchRepo, Job, Msg};
 use crate::state::external_search::{
-    is_external_item_id, merge_external_query_tags, source_kind_for_repo, summary_from_hit,
+    is_external_item_id, merge_external_query_tags, merge_tag_counts, source_kind_for_repo,
+    summary_from_hit,
 };
 use crate::*;
 
@@ -155,6 +156,101 @@ impl AppView {
         }
     }
 
+    /// 后台读取活跃外部来源的已验证标签计数（只查已有索引，不扫盘、不读原件）。
+    pub(crate) fn request_external_tag_counts(&mut self) {
+        self.collection.tag_counts_generation =
+            self.collection.tag_counts_generation.wrapping_add(1);
+        let generation = self.collection.tag_counts_generation;
+        #[cfg(target_family = "wasm")]
+        {
+            let _ = generation;
+            self.collection.external_tag_counts.clear();
+            self.reapply_tag_counts();
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let Some(lib) = self.lib.clone() else {
+                self.collection.external_tag_counts.clear();
+                self.reapply_tag_counts();
+                return;
+            };
+            if self.fake_backend || self.quiet.repos.is_empty() {
+                self.collection.external_tag_counts.clear();
+                self.reapply_tag_counts();
+                return;
+            }
+            let repos: Vec<ExternalSearchRepo> = self
+                .quiet
+                .repos
+                .iter()
+                .filter_map(|repo| {
+                    source_kind_for_repo(repo.kind)?;
+                    let repo_root = PathBuf::from(&repo.path);
+                    let scan_root = if repo.kind == ExternalRepoKind::Obsidian {
+                        fullfold_core::external_source::obsidian_scan_root(&repo_root)
+                    } else {
+                        repo_root.clone()
+                    };
+                    let available =
+                        repo.available && !scan_root.as_os_str().is_empty() && scan_root.is_dir();
+                    Some(ExternalSearchRepo {
+                        repo_id: repo.id.clone(),
+                        repo_name: repo.name.clone(),
+                        kind: repo.kind,
+                        scan_root,
+                        repo_root,
+                        available,
+                    })
+                })
+                .collect();
+            self.bg.send(Job::ExternalTagCounts {
+                library_root: lib.root,
+                generation,
+                repos,
+            });
+        }
+    }
+
+    /// 按内部原始计数与外部已验证计数重算统一标签计数（与当前来源过滤无关）。
+    pub(crate) fn reapply_tag_counts(&mut self) {
+        let merged = merge_tag_counts(
+            &self.collection.base_tags,
+            &self.collection.external_tag_counts,
+        );
+        if let Ok(mut st) = self.bridge_status.lock() {
+            st.tags = merged.iter().map(|tc| tc.name.clone()).collect();
+        }
+        self.collection.tags = merged;
+    }
+
+    /// 外部标签计数回包：严格按库根与代次采用，迟到结果丢弃。
+    pub(crate) fn handle_external_tag_counts_message(
+        &mut self,
+        msg: Msg,
+        cx: &mut Context<Self>,
+    ) {
+        let Msg::ExternalTagCounts {
+            library_root,
+            generation,
+            result,
+        } = msg
+        else {
+            return;
+        };
+        let Some(lib) = &self.lib else {
+            return;
+        };
+        if lib.root != library_root || generation != self.collection.tag_counts_generation {
+            return;
+        }
+        self.collection.external_tag_counts = match result {
+            Ok(counts) => counts,
+            Err(_) => HashMap::new(),
+        };
+        self.reapply_tag_counts();
+        cx.notify();
+    }
+
     /// 合并内部基线列表与当前外部结果，按来源过滤生成最终列表与总数，保证数量与结果一致。
     pub(crate) fn merge_collection_items(&mut self) {
         let external_active = self.external_search.active
@@ -188,21 +284,23 @@ impl AppView {
         else {
             return;
         };
-        let Some(lib) = &self.lib else {
+        let Some(lib_root) = self.lib.as_ref().map(|lib| lib.root.clone()) else {
             return;
         };
+        let same_library = lib_root == library_root;
         // 同库同步完成信息即使对应过期查询轮次也保留，避免连续输入/清空搜索后重复全量扫描；
         // 查询结果本身仍严格按代次与轮次丢弃。
-        if lib.root == library_root {
+        if same_library {
             for repo_id in &synced_repos {
                 self.external_search.synced_repos.insert(repo_id.clone());
                 self.external_search.sync_inflight.remove(repo_id);
             }
             if complete {
                 self.external_search.sync_inflight.clear();
+                self.request_external_tag_counts();
             }
         }
-        if lib.root != library_root
+        if !same_library
             || generation != self.query_gen
             || round != self.external_search.round
             || !self.external_search.active
@@ -344,10 +442,7 @@ impl AppView {
 
     /// 外部条目是否允许进入内部批量/单项操作（外部只读，一律拒绝）。
     pub(crate) fn selection_has_external(&self) -> bool {
-        self.collection
-            .selection
-            .iter()
-            .any(|id| is_external_item_id(id))
+        crate::state::external_search::selection_has_external_ids(&self.collection.selection)
     }
 }
 

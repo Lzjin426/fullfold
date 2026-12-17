@@ -167,6 +167,12 @@ pub enum Msg {
         synced_repos: Vec<String>,
         result: std::result::Result<fullfold_core::external_search::ExternalSearchPage, String>,
     },
+    /// 外部来源已验证标签计数（标签 → 图片数；空索引/无活跃来源时为空表）。
+    ExternalTagCounts {
+        library_root: PathBuf,
+        generation: u64,
+        result: std::result::Result<std::collections::HashMap<String, usize>, String>,
+    },
     /// 外部搜索结果缩略图生成结果。
     ExternalThumb {
         id: ItemId,

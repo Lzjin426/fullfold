@@ -272,6 +272,13 @@ pub(super) fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fal
         "reader_width": app.settings.reader_width,
         "total": app.collection.total,
         "item_count": app.collection.items.len(),
+        "tag_counts": app
+            .collection
+            .tags
+            .iter()
+            .map(|tc| serde_json::json!({ "name": tc.name, "count": tc.count }))
+            .collect::<Vec<_>>(),
+        "selection_ids": app.collection.selection.clone(),
         "item_ids": app
             .collection
             .items

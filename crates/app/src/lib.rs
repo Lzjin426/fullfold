@@ -367,6 +367,7 @@ impl AppView {
             msg @ (Msg::Opened(..) |
                 Msg::Query { .. } |
                 Msg::ExternalSearchResults { .. } |
+                Msg::ExternalTagCounts { .. } |
                 Msg::ExternalThumb { .. } |
                 Msg::Counts(..) |
                 Msg::Tags(..) |

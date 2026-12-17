@@ -20,7 +20,7 @@ impl AppView {
     }
 
     pub fn begin_edit(&mut self, field: EditField, window: &mut Window, cx: &mut Context<Self>) {
-        if self.interaction.editing.is_some() {
+        if self.interaction.editing.is_some() || self.selection_has_external() {
             return;
         }
         let is_tag = matches!(field, EditField::Tag);

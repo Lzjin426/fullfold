@@ -58,6 +58,36 @@ impl Worker {
                 repos,
                 sync_repos,
             ),
+            Job::ExternalTagCounts {
+                library_root,
+                generation,
+                repos,
+            } => {
+                let result = (|| -> std::result::Result<HashMap<String, usize>, String> {
+                    if !self.library_root_is(&library_root) {
+                        return Err(String::new());
+                    }
+                    let active = collect_active_external_sources(&repos);
+                    let active_ids: Vec<String> =
+                        active.iter().map(|source| source.source_id.clone()).collect();
+                    if active_ids.is_empty()
+                        || !fullfold_core::external_search::search_index_path(&library_root)
+                            .is_file()
+                    {
+                        return Ok(HashMap::new());
+                    }
+                    let index = ExternalSearchIndex::open(&library_root).map_err(err)?;
+                    index.tag_counts(&active_ids).map_err(err)
+                })();
+                // 切库后的旧请求结果静默丢弃；同一库正常回包。
+                if !matches!(&result, Err(message) if message.is_empty()) {
+                    let _ = self.tx.send(Msg::ExternalTagCounts {
+                        library_root,
+                        generation,
+                        result,
+                    });
+                }
+            }
             Job::ExternalThumb { id, source, px } => {
                 let result = if path_is_cloud_placeholder(&source) {
                     Err(crate::i18n::t("云端占位文件不自动下载").to_string())

@@ -565,6 +565,36 @@ impl ExternalSearchIndex {
         Ok(value)
     }
 
+    /// 汇总活跃外部来源的已验证标签计数（复用索引，不读盘、不重扫）。
+    ///
+    /// 返回 `标签 → 图片数`；同一张图片的多个标签分别计数，调用方按标签与内部计数相加。
+    pub fn tag_counts(&self, active_source_ids: &[String]) -> Result<HashMap<String, usize>> {
+        let mut active: Vec<&str> = Vec::new();
+        for id in active_source_ids {
+            if !active.contains(&id.as_str()) {
+                active.push(id.as_str());
+            }
+        }
+        let mut out: HashMap<String, usize> = HashMap::new();
+        if active.is_empty() {
+            return Ok(out);
+        }
+        let sql = format!(
+            "SELECT tag, COUNT(*) FROM item_tags WHERE source_id IN ({}) GROUP BY tag",
+            placeholders(active.len())
+        );
+        let values: Vec<Value> = active.into_iter().map(|id| Value::Text(id.to_string())).collect();
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(params_from_iter(values.iter()), |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        })?;
+        for row in rows {
+            let (tag, count) = row?;
+            out.insert(tag, count.max(0) as usize);
+        }
+        Ok(out)
+    }
+
     /// 查询外部图片；只返回 `active_source_ids` 中仍挂载可读的来源。
     pub fn search(
         &self,

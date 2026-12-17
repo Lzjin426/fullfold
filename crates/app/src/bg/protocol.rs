@@ -453,6 +453,12 @@ pub enum Job {
         /// 本会话尚未同步过的仓库 id；空表示只查已有索引。
         sync_repos: Vec<String>,
     },
+    /// 读取活跃外部来源的已验证标签计数（只读已有索引，不扫盘、不读原件）。
+    ExternalTagCounts {
+        library_root: PathBuf,
+        generation: u64,
+        repos: Vec<super::protocol_types::ExternalSearchRepo>,
+    },
     /// 外部搜索结果缩略图：按绝对路径生成/取缓存，云端占位不打开下载。
     ExternalThumb {
         id: ItemId,

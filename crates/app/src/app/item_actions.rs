@@ -6,7 +6,7 @@ impl AppView {
     // ---------- 通用动作（供快捷键 / 右键菜单 / 检查器 / 预览复用） ----------
 
     pub fn trash_items(&mut self, ids: Vec<ItemId>, cx: &mut Context<Self>) {
-        if ids.is_empty() {
+        if ids.is_empty() || crate::state::external_search::selection_has_external_ids(&ids) {
             return;
         }
         // 被删除的条目若正挂着「装好引擎自动续下」，意图随之作废：
@@ -29,7 +29,7 @@ impl AppView {
 
     /// 删除入口的统一闸门：批量 ≥5 项或含带文字批注的高亮时先确认，其余直接进回收站。
     pub fn request_trash(&mut self, ids: Vec<ItemId>, cx: &mut Context<Self>) {
-        if ids.is_empty() {
+        if ids.is_empty() || crate::state::external_search::selection_has_external_ids(&ids) {
             return;
         }
         if ids.len() >= BATCH_DELETE_CONFIRM_MIN || self.selection_has_noted_highlights(&ids) {
@@ -118,7 +118,7 @@ impl AppView {
         toast: String,
         cx: &mut Context<Self>,
     ) {
-        if ids.is_empty() {
+        if ids.is_empty() || crate::state::external_search::selection_has_external_ids(&ids) {
             return;
         }
         let leaves_view = match &self.navigation.nav {
@@ -265,7 +265,7 @@ impl AppView {
     }
 
     pub fn export_items(&mut self, ids: Vec<ItemId>, cx: &mut Context<Self>) {
-        if ids.is_empty() {
+        if ids.is_empty() || crate::state::external_search::selection_has_external_ids(&ids) {
             return;
         }
         cx.spawn(async move |this, cx| {
@@ -436,6 +436,15 @@ impl AppView {
             self.collection.sel_item = None;
         }
         self.collection.sel_items.clear();
+        // 外部只读搜索结果不走内部后端 Item/Items 查询，由只读信息栏直接展示。
+        if crate::state::external_search::selected_external_item(
+            &self.collection.items,
+            &self.collection.selection,
+        )
+        .is_some()
+        {
+            return;
+        }
         match self.collection.selection.len() {
             0 => {}
             1 => {
@@ -454,18 +463,33 @@ impl AppView {
         if self.collection.items.is_empty() {
             return;
         }
-        // 外部搜索结果只读：不能作为内部选区进入删除/改写等操作。
+        // 外部搜索结果只读：允许单选对齐主图库选中/信息栏，但绝不与内部多选混合。
         if self
             .collection
             .items
             .get(ix.min(self.collection.items.len() - 1))
             .is_some_and(|item| item.origin.is_some())
         {
+            if extend {
+                return;
+            }
+            self.flush_editing(cx);
+            let ix = ix.min(self.collection.items.len() - 1);
+            let id = self.collection.items[ix].id.clone();
+            self.collection.selection = vec![id];
+            self.collection.anchor_ix = Some(ix);
+            self.load_selection();
+            self.scroll_index_into_view(ix);
+            cx.notify();
             return;
         }
         // 切卡片前先把未提交的标题 / 备注写回它开始编辑时的条目，绝不丢字。
         self.flush_editing(cx);
         let ix = ix.min(self.collection.items.len() - 1);
+        if self.selection_has_external() {
+            self.collection.selection.clear();
+            self.collection.anchor_ix = None;
+        }
         if extend {
             let anchor = self.collection.anchor_ix.unwrap_or(ix);
             let (lo, hi) = if anchor <= ix {
@@ -647,7 +671,7 @@ impl AppView {
         }
         self.grid_focus.focus(window, cx);
         let mods = ev.modifiers;
-        // 外部搜索结果只读：双击跳到所属外部仓库查看，单击不进入内部选区。
+        // 外部搜索结果只读：双击跳到所属外部仓库查看，单击与主图库一样选中并显示只读信息。
         if let Some(origin) = self
             .collection
             .items
@@ -656,7 +680,15 @@ impl AppView {
         {
             if ev.click_count >= 2 {
                 self.open_external_result(&origin, window, cx);
+                cx.notify();
+                return;
             }
+            self.flush_editing(cx);
+            let id = self.collection.items[ix].id.clone();
+            self.collection.selection = vec![id];
+            self.collection.anchor_ix = Some(ix);
+            self.load_selection();
+            self.scroll_index_into_view(ix);
             cx.notify();
             return;
         }
@@ -681,6 +713,10 @@ impl AppView {
         let Some(item) = self.collection.items.get(ix) else {
             return;
         };
+        if self.selection_has_external() {
+            self.collection.selection.clear();
+            self.collection.anchor_ix = None;
+        }
         let id = item.id.clone();
         if item.kind == ItemKind::Image {
             self.prepare_drag_original(&id);

@@ -135,6 +135,7 @@ impl AppView {
             &path,
         );
         self.persist_quiet_repos();
+        self.request_external_tag_counts();
         let id = self.quiet.repos[ix].id.clone();
         let label = self.quiet.repos[ix].name.clone();
         self.quiet.repo_picker = None;
@@ -216,6 +217,7 @@ impl AppView {
         self.cancel_quiet_folder_filter_restoring();
         let repo = self.quiet.repos.remove(ix);
         self.persist_quiet_repos();
+        self.request_external_tag_counts();
         self.quiet.repo_counts.remove(id);
         self.quiet.count_scans_inflight.remove(id);
         // 同步丢弃该仓库的常驻内存快照，避免之后误命中已移除仓库。

@@ -10,7 +10,13 @@ pub(crate) struct CollectionState {
     pub(crate) rows: Rc<Vec<Size<Pixels>>>,
     pub(crate) total: usize,
     pub(crate) counts: Counts,
+    /// 合并外部已验证标签计数后的统一标签计数（侧栏与标签选择器共用）。
     pub(crate) tags: Vec<TagCount>,
+    /// 内部主库返回的原始标签计数。
+    pub(crate) base_tags: Vec<TagCount>,
+    /// 活跃外部来源的已验证标签计数（来自外部搜索索引，不按当前来源过滤）。
+    pub(crate) external_tag_counts: HashMap<String, usize>,
+    pub(crate) tag_counts_generation: u64,
     pub(crate) folders: Vec<Folder>,
 
     pub(crate) selection: Vec<ItemId>,
@@ -50,6 +56,10 @@ impl CollectionState {
         self.base_items = Rc::new(Vec::new());
         self.base_total = 0;
         self.total = 0;
+        self.tags.clear();
+        self.base_tags.clear();
+        self.external_tag_counts.clear();
+        self.tag_counts_generation = self.tag_counts_generation.wrapping_add(1);
         self.selection.clear();
         self.anchor_ix = None;
         self.sel_item = None;

@@ -122,6 +122,7 @@ mod quiet;
 mod sections;
 mod actions;
 mod quiet_tags;
+mod external;
 mod tag_cleanup_actions;
 pub(crate) use actions::tag_op_error_title;
 

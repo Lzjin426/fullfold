@@ -8,6 +8,9 @@ impl AppView {
             msg @ Msg::ExternalSearchResults { .. } => {
                 self.handle_external_search_message(msg, cx);
             }
+            msg @ Msg::ExternalTagCounts { .. } => {
+                self.handle_external_tag_counts_message(msg, cx);
+            }
             Msg::ExternalThumb { id, px, path } => {
                 self.handle_external_thumb_message(id, px, path, cx);
             }
@@ -293,10 +296,10 @@ impl AppView {
                 }
             }
             Msg::Tags(Ok(t)) => {
-                if let Ok(mut st) = self.bridge_status.lock() {
-                    st.tags = t.iter().map(|tc| tc.name.clone()).collect();
-                }
-                self.collection.tags = t;
+                self.collection.base_tags = t;
+                self.reapply_tag_counts();
+                // 标签目录刷新后按已有外部索引补齐统一标签计数（不扫盘、不读原件）。
+                self.request_external_tag_counts();
             }
             Msg::Folders(Ok(f)) => {
                 if let Ok(mut st) = self.bridge_status.lock() {

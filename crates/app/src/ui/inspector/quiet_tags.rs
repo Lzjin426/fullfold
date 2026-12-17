@@ -215,6 +215,8 @@ impl AppView {
                             tags: write.tags,
                             sha256: write.sha256,
                         };
+                        // 索引已增量更新：刷新统一标签计数（侧栏与标签选择器），只查索引不扫盘。
+                        self.request_external_tag_counts();
                         if remove && self.quiet.folder_filter.active() {
                             let normalized = tag.trim().trim_start_matches('#').trim().to_lowercase();
                             rerun_filter = self

@@ -3,11 +3,13 @@
 use fullfold_core::config::settings::ExternalRepoKind;
 use fullfold_core::external_search::ExternalSearchHit;
 
-use crate::api::{ItemKind, ItemSourceKind, ItemSummary};
+use crate::api::{ItemKind, ItemSourceKind, ItemSummary, TagCount};
 use crate::state::external_search::{
-    is_external_item, is_external_item_id, merge_external_query_tags, merge_items, source_badge,
-    source_kind_for_repo, source_label, summary_from_hit, ExternalSearchState,
+    is_external_item, is_external_item_id, merge_external_query_tags, merge_items, merge_tag_counts,
+    selected_external_item, selection_has_external_ids, source_badge, source_kind_for_repo,
+    source_label, summary_from_hit, ExternalSearchState,
 };
+use std::collections::HashMap;
 
 fn internal(id: &str) -> ItemSummary {
     ItemSummary {
@@ -176,4 +178,42 @@ fn nav_tag_merges_into_external_query_tags() {
         merge_external_query_tags(&tags, Some("夏天")),
         vec!["旅行", "夏天"]
     );
+}
+
+#[test]
+fn tag_counts_add_external_verified_counts_without_affecting_internal_baseline() {
+    let base = vec![
+        TagCount { name: "蓝调".into(), count: 4 },
+        TagCount { name: "极简".into(), count: 3 },
+        TagCount { name: "配色".into(), count: 3 },
+    ];
+    let mut external = HashMap::new();
+    external.insert("蓝调".to_string(), 3usize);
+    external.insert("极简".to_string(), 1);
+    external.insert("外部孤标签".to_string(), 2);
+    let merged = merge_tag_counts(&base, &external);
+    let count = |name: &str| merged.iter().find(|tc| tc.name == name).map(|tc| tc.count);
+    assert_eq!(count("蓝调"), Some(7));
+    assert_eq!(count("极简"), Some(4));
+    assert_eq!(count("配色"), Some(3));
+    assert_eq!(count("外部孤标签"), Some(2));
+    // 合并只读输入，不篡改内部基线（未筛选“全部图片”仍沿用内部计数/列表）。
+    assert_eq!(base[0].count, 4);
+    // 排序与主库一致：计数降序、名称升序。
+    assert_eq!(merged[0].name, "蓝调");
+}
+
+#[test]
+fn external_selection_is_single_readonly_and_never_mixed_with_internal_ids() {
+    let base = vec![internal("cap_1")];
+    let ext = vec![
+        summary_from_hit(hit(ExternalRepoKind::Quiet, "q.png")).unwrap(),
+        summary_from_hit(hit(ExternalRepoKind::Folder, "f.png")).unwrap(),
+    ];
+    assert!(selected_external_item(&base, &["cap_1".into()]).is_none());
+    assert!(selected_external_item(&ext, &[ext[0].id.clone()]).is_some());
+    assert!(selected_external_item(&ext, &[ext[0].id.clone(), ext[1].id.clone()]).is_none());
+    assert!(selection_has_external_ids(&[ext[0].id.clone()]));
+    assert!(selection_has_external_ids(&["cap_1".into(), ext[0].id.clone()]));
+    assert!(!selection_has_external_ids(&["cap_1".into()]));
 }

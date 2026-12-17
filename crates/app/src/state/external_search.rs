@@ -1,12 +1,12 @@
 //! 外部图片搜索结果（本机文件夹 / Quiet / Obsidian）界面状态与条目映射。
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use fullfold_core::config::settings::ExternalRepoKind;
 use fullfold_core::external_search::ExternalSearchHit;
 
-use crate::api::{ExternalItemOrigin, ItemKind, ItemSourceKind, ItemSummary};
+use crate::api::{ExternalItemOrigin, ItemKind, ItemSourceKind, ItemSummary, TagCount};
 
 /// 外部图片搜索结果状态；同一查询可先收到已有索引首批，再收到同步后的更新。
 #[derive(Default)]
@@ -172,3 +172,47 @@ pub(crate) fn source_badge(origin: &ExternalItemOrigin) -> String {
 #[cfg(test)]
 #[path = "../../tests/unit/external_search_tests.rs"]
 mod tests;
+
+/// 选中项是否为外部只读搜索结果（仅单选时返回其摘要）。
+pub(crate) fn selected_external_item<'a>(
+    items: &'a [ItemSummary],
+    selection: &[String],
+) -> Option<&'a ItemSummary> {
+    if selection.len() != 1 {
+        return None;
+    }
+    items
+        .iter()
+        .find(|item| item.id == selection[0] && item.origin.is_some())
+}
+
+/// 选区中是否含外部只读条目（用于拦截内部修改/删除等操作）。
+pub(crate) fn selection_has_external_ids(selection: &[String]) -> bool {
+    selection.iter().any(|id| is_external_item_id(id))
+}
+
+/// 合并内部标签计数与外部已验证标签计数（不按当前来源过滤，保留统一标签总数语义）。
+///
+/// 内部计数来自主库 `tags_for`，外部计数来自外部搜索索引按活跃来源聚合；
+/// 同标签相加，排序与主库一致（计数降序、名称升序）。
+pub(crate) fn merge_tag_counts(
+    base: &[TagCount],
+    external: &HashMap<String, usize>,
+) -> Vec<TagCount> {
+    let mut out: Vec<TagCount> = base.to_vec();
+    for (name, count) in external {
+        if *count == 0 {
+            continue;
+        }
+        if let Some(existing) = out.iter_mut().find(|tc| tc.name.eq_ignore_ascii_case(name)) {
+            existing.count = existing.count.saturating_add(*count);
+        } else {
+            out.push(TagCount {
+                name: name.clone(),
+                count: *count,
+            });
+        }
+    }
+    out.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.name.cmp(&b.name)));
+    out
+}

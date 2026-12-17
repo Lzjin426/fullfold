@@ -196,9 +196,9 @@ impl Worker {
             | Job::ExternalFolderTagFilter { .. }
             | Job::ExternalFolderTagCleanup { .. }) => self.run_external_tag_ops(job),
             #[cfg(not(target_family = "wasm"))]
-            job @ (Job::ExternalSearch { .. } | Job::ExternalThumb { .. }) => {
-                self.run_external_search_ops(job)
-            }
+            job @ (Job::ExternalSearch { .. }
+            | Job::ExternalThumb { .. }
+            | Job::ExternalTagCounts { .. }) => self.run_external_search_ops(job),
             job @ Job::RenameFolder { .. } => self.run_library_ops(job),
             job @ Job::SetFolderColor { .. } => self.run_library_ops(job),
             job @ Job::DeleteFolder(..) => self.run_library_ops(job),

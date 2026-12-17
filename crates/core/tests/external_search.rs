@@ -177,6 +177,11 @@ fn external_search_matches_name_tag_folder_repo_and_keeps_external_untouched() {
     ).unwrap();
     assert_eq!(again.total, 1);
     println!("关闭重开索引后按标签旅行命中={}", again.total);
+    // 标签计数复用索引：只统计活跃来源的已验证标签，不读盘。
+    let counts = reopened.tag_counts(&active).unwrap();
+    assert_eq!(counts.get("旅行").copied(), Some(1));
+    assert_eq!(counts.get("夏天").copied(), Some(1));
+    assert!(reopened.tag_counts(&[]).unwrap().is_empty());
 }
 
 #[test]

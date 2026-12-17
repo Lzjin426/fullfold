@@ -340,7 +340,7 @@ impl AppView {
     /// 全部选中项都已归档时执行「取消归档」，否则归档。
     pub(crate) fn archive_toggle_selection(&mut self, cx: &mut Context<Self>) {
         self.sync_clip_selection_with_reader();
-        if self.collection.selection.is_empty() {
+        if self.collection.selection.is_empty() || self.selection_has_external() {
             return;
         }
         let ids = self.collection.selection.clone();
@@ -372,7 +372,7 @@ impl AppView {
     /// 选择器渲染在右侧检查器里：先补齐剪藏选区，再确保检查器展开。
     pub(crate) fn open_picker_for_selection(&mut self, tag: bool, cx: &mut Context<Self>) {
         self.sync_clip_selection_with_reader();
-        if self.collection.selection.is_empty() {
+        if self.collection.selection.is_empty() || self.selection_has_external() {
             return;
         }
         self.navigation.context_menu = None;
