@@ -730,3 +730,205 @@ fn removed_repo_clears_memory_cache() {
     state.reset_for_library();
     assert!(state.memory.is_empty());
 }
+
+#[::core::prelude::v1::test]
+fn canceled_thumb_clears_inflight_without_auto_loop_and_insert_keeps_local_entries() {
+    let bg = crate::bg::Bg::start();
+    let mut cache = QuietThumbCache::new();
+    cache.set_cache_root(PathBuf::from("/tmp/fullfold-cache-test"));
+    let source = PathBuf::from("apple-photo://A/L0/CANCEL");
+    let key = (source.clone(), 512u32);
+    let cancel = Arc::new(AtomicBool::new(false));
+    cache.pending.insert(key.clone());
+    cache.in_flight.insert(key.clone(), (cache.generation(), cancel.clone()));
+    cache.queue.push_back((source.clone(), 512, 0));
+    cache.mark_canceled(key.clone());
+    assert!(cancel.load(Ordering::Relaxed), "取消应撤销同键在途标志");
+    assert!(cache.pending.is_empty() && cache.in_flight.is_empty() && cache.queue.is_empty());
+    assert!(cache.canceled(&key));
+    assert!(!cache.cloud(&key) && !cache.failed(&key));
+    // 自动渲染路径不再请求 / 泵出 / 取图：避免取消终态刷帧自激。
+    cache.request(&key, 0, &bg, QuietThumbPriority::Visible);
+    cache.queue.push_back((source.clone(), 512, 0));
+    cache.pump(&bg);
+    let apple = QuietImage {
+        source_id: "A/L0/CANCEL".into(),
+        ..image("apple-photo/cancel")
+    };
+    assert!(cache.thumb(&apple, 0, std::path::Path::new("/"), &bg, 512).is_none());
+    assert!(cache.queue.is_empty() && cache.pending.is_empty() && cache.in_flight.is_empty());
+    assert!(!bg.busy(), "取消终态不得自动重发缩略图任务");
+    // 成功派生的小图写入缓存后清除旧占位；键值就是真实小图路径。
+    let local_small = PathBuf::from("/tmp/fullfold-cache-test/apple-photos/thumbs/x-512.jpg");
+    cache.mark_cloud(key.clone());
+    assert!(cache.cloud(&key));
+    cache.mark_failed(key.clone());
+    assert!(cache.failed(&key));
+    cache.insert(key.clone(), local_small.clone());
+    assert!(!cache.cloud(&key) && !cache.failed(&key) && !cache.canceled(&key));
+    assert_eq!(cache.get(&key), Some(local_small.clone()));
+    assert_eq!(
+        cache.thumb(&apple, 0, std::path::Path::new("/"), &bg, 512),
+        Some(local_small.clone())
+    );
+    assert_eq!(cache.get(&(source, 512)), Some(local_small));
+    assert!(cache.queue.is_empty() && cache.pending.is_empty() && !bg.busy());
+}
+
+#[::core::prelude::v1::test]
+fn derived_thumb_request_keeps_existing_local_and_replaces_only_missing_placeholder() {
+    let bg = crate::bg::Bg::start();
+    let mut cache = QuietThumbCache::new();
+    cache.set_cache_root(PathBuf::from("/tmp/fullfold-cache-test"));
+    let existing_source = PathBuf::from("/tmp/fullfold-existing-derived.png");
+    let existing_key = (existing_source, 512u32);
+    let local = PathBuf::from("/tmp/fullfold-local-512.jpg");
+    cache.insert(existing_key.clone(), local.clone());
+    assert!(!cache.request_derived_thumb(&existing_key, 0, &bg));
+    assert_eq!(cache.get(&existing_key), Some(local.clone()), "已有本地缩略图不得被预览替换");
+    assert!(cache.queue.is_empty() && cache.pending.is_empty() && cache.in_flight.is_empty());
+    assert!(!bg.busy());
+
+    // 缺图 + 云端/失败/取消旧占位：仅清除占位并派发后台派生任务，不把预览路径写入 entries。
+    let missing_source = PathBuf::from("/tmp/fullfold-missing-derived.png");
+    let missing_key = (missing_source.clone(), 512u32);
+    // 三种旧占位集合都要在派发派生任务前清掉（正常流程互斥，这里显式一并覆盖）。
+    cache.cloud.insert(missing_key.clone());
+    cache.failed.insert(missing_key.clone());
+    cache.canceled.insert(missing_key.clone());
+    assert!(
+        cache.cloud(&missing_key) && cache.failed(&missing_key) && cache.canceled(&missing_key)
+    );
+    assert!(cache.request_derived_thumb(&missing_key, 0, &bg));
+    assert!(!cache.cloud(&missing_key) && !cache.failed(&missing_key) && !cache.canceled(&missing_key));
+    assert!(cache.pending(&missing_key), "应派发真实小图派生任务");
+    assert!(cache.get(&missing_key).is_none(), "小图未派生完成前不得把预览路径塞进缓存");
+}
+
+#[::core::prelude::v1::test]
+fn apple_placeholder_action_only_targets_apple_photos_and_distinguishes_states() {
+    use super::apple_placeholder::{apple_placeholder_state, AppleLocalAction};
+    use crate::state::quiet::ApplePreviewPhase;
+    let apple = QuietImage {
+        source_id: "A/L0/1".into(),
+        ..image("apple-photo/1")
+    };
+    let video = QuietImage {
+        is_video: true,
+        source_id: "A/L0/2".into(),
+        ..image("apple-photo/2")
+    };
+    let local = image(".assets/a.png");
+    assert_eq!(
+        apple_placeholder_state(
+            &apple,
+            true,
+            true,
+            true,
+            true,
+            Some(&ApplePreviewPhase::Loading),
+            false
+        ),
+        AppleLocalAction::None,
+        "已有缩略图绝不覆盖占位或要求加载"
+    );
+    assert_eq!(
+        apple_placeholder_state(&apple, false, true, false, false, None, false),
+        AppleLocalAction::Cloud
+    );
+    assert_eq!(
+        apple_placeholder_state(&apple, false, false, true, false, None, false),
+        AppleLocalAction::Retry
+    );
+    assert_eq!(
+        apple_placeholder_state(&apple, false, false, false, true, None, false),
+        AppleLocalAction::RetryCanceled
+    );
+    assert_eq!(
+        apple_placeholder_state(
+            &apple,
+            false,
+            true,
+            false,
+            false,
+            Some(&ApplePreviewPhase::Loading),
+            false
+        ),
+        AppleLocalAction::Loading,
+        "预览加载中显示纯展示加载指示"
+    );
+    assert_eq!(
+        apple_placeholder_state(
+            &apple,
+            false,
+            false,
+            false,
+            false,
+            Some(&ApplePreviewPhase::Ready(PathBuf::from("/tmp/small-not-ready.jpg"))),
+            true
+        ),
+        AppleLocalAction::Loading,
+        "预览就绪后后台派生真实小图期间显示纯展示加载指示"
+    );
+    assert_eq!(
+        apple_placeholder_state(
+            &apple,
+            false,
+            false,
+            false,
+            false,
+            Some(&ApplePreviewPhase::Ready(PathBuf::from("/tmp/preview.jpg"))),
+            false
+        ),
+        AppleLocalAction::None,
+        "未派生小图的普通预览就绪不冒充可显示缩略图"
+    );
+    assert_eq!(
+        apple_placeholder_state(
+            &apple,
+            false,
+            false,
+            true,
+            false,
+            Some(&ApplePreviewPhase::CloudOnly),
+            false
+        ),
+        AppleLocalAction::Cloud,
+        "单张预览明确报告云端时显示云朵按钮"
+    );
+    assert_eq!(
+        apple_placeholder_state(
+            &apple,
+            false,
+            true,
+            false,
+            false,
+            Some(&ApplePreviewPhase::Failed("timeout".into())),
+            false
+        ),
+        AppleLocalAction::Retry,
+        "本地云端占位之上预览失败应给重试"
+    );
+    assert_eq!(
+        apple_placeholder_state(
+            &apple,
+            false,
+            true,
+            false,
+            false,
+            Some(&ApplePreviewPhase::Canceled),
+            false
+        ),
+        AppleLocalAction::RetryCanceled
+    );
+    assert_eq!(
+        apple_placeholder_state(&video, false, true, false, false, None, false),
+        AppleLocalAction::None,
+        "视频不进入单张图片预览入口"
+    );
+    assert_eq!(
+        apple_placeholder_state(&local, false, true, false, false, None, false),
+        AppleLocalAction::None,
+        "普通本地图片保持既有行为"
+    );
+}

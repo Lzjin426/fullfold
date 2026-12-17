@@ -21,6 +21,8 @@ pub enum AppleFetchOutcome {
     Ready(PathBuf),
     /// 原件只在 iCloud 云端，当前未联网或未下载。
     CloudOnly,
+    /// 请求被系统/PhotoKit 取消：UI 清在途并可受控重试。
+    Canceled,
     /// 其它失败原因。
     Failed(String),
 }
@@ -389,6 +391,16 @@ pub enum Job {
         epoch: u64,
         previous: fullfold_core::apple_photos::PhotoPermission,
         limited_ids: Option<Vec<String>>,
+    },
+    /// Apple 照片当前屏自动补图：仅联网拉取目标尺寸缩略图并写入小图缓存，
+    /// 不下载高清预览或原件；与手动预览使用独立代次/取消对象。
+    ApplePhotosAutoThumb {
+        local_id: String,
+        px: u32,
+        dest: PathBuf,
+        /// 自动请求代次：滚走 / 取消 / 换库后旧回包丢弃。
+        generation: u64,
+        cancel: Arc<AtomicBool>,
     },
     /// Apple 照片高清预览：按需联网拉取并写入本地缓存文件。
     ApplePhotosPreview {

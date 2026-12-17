@@ -151,6 +151,9 @@ pub struct AppSettings {
     /// 匿名每日使用统计开关（默认开启；开发版/测试隔离环境永远不上报，
     /// 关闭会立即删除本地 `telemetry.json` 与未发计数）。
     pub telemetry_enabled: bool,
+    /// 相册省流量：开启后不自动加载当前屏的 iCloud 缩略图，仅在点云朵或明确重试时
+    /// 按需加载单张；旧配置缺省关闭（即默认自动补当前屏）。
+    pub apple_photos_data_saver: bool,
     /// 全局捕获热键（Ctrl+Alt+V / ⌥⌘V）开关（默认开启；下次启动生效）。
     pub global_capture_hotkey: bool,
     /// 图库空间默认展开右侧检查器（默认开启）。
@@ -220,6 +223,7 @@ impl Default for AppSettings {
             cli_enabled: false,
             auto_check_updates: true,
             telemetry_enabled: true,
+            apple_photos_data_saver: false,
             global_capture_hotkey: true,
             gallery_inspector_open: true,
             clips_inspector_open: false,
@@ -420,6 +424,7 @@ mod io_impl {
         cli_enabled: bool,
         auto_check_updates: bool,
         telemetry_enabled: bool,
+        apple_photos_data_saver: bool,
         global_capture_hotkey: bool,
         gallery_inspector_open: bool,
         clips_inspector_open: bool,
@@ -472,6 +477,7 @@ mod io_impl {
                 cli_enabled: d.cli_enabled,
                 auto_check_updates: d.auto_check_updates,
                 telemetry_enabled: d.telemetry_enabled,
+                apple_photos_data_saver: d.apple_photos_data_saver,
                 global_capture_hotkey: d.global_capture_hotkey,
                 gallery_inspector_open: d.gallery_inspector_open,
                 clips_inspector_open: d.clips_inspector_open,
@@ -581,6 +587,7 @@ mod io_impl {
         if let Some(v) = get_bool("cli_enabled") { s.cli_enabled = v; }
         if let Some(v) = get_bool("auto_check_updates") { s.auto_check_updates = v; }
         if let Some(v) = get_bool("telemetry_enabled") { s.telemetry_enabled = v; }
+        if let Some(v) = get_bool("apple_photos_data_saver") { s.apple_photos_data_saver = v; }
         if let Some(v) = get_bool("global_capture_hotkey") { s.global_capture_hotkey = v; }
         if let Some(v) = get_bool("gallery_inspector_open") { s.gallery_inspector_open = v; }
         if let Some(v) = get_bool("clips_inspector_open") { s.clips_inspector_open = v; }
@@ -658,6 +665,7 @@ mod io_impl {
                 cli_enabled: raw.cli_enabled,
                 auto_check_updates: raw.auto_check_updates,
                 telemetry_enabled: raw.telemetry_enabled,
+                apple_photos_data_saver: raw.apple_photos_data_saver,
                 global_capture_hotkey: raw.global_capture_hotkey,
                 gallery_inspector_open: raw.gallery_inspector_open,
                 clips_inspector_open: raw.clips_inspector_open,

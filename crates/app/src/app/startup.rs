@@ -448,6 +448,7 @@ impl AppView {
         }));
         // 退出应用（如 macOS ⌘Q）不一定走关窗回调：这里做最后一次兜底。
         subs.push(cx.on_app_quit(|this, _cx| {
+            this.cancel_apple_auto_requests();
             this.flush_pending_window_bounds();
             async {}
         }));

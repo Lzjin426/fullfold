@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 
 use fullfold_core::apple_photos::{ApplePhotosView, PhotoPermission};
 use fullfold_core::config::settings::ExternalRepoKind;
@@ -179,6 +179,12 @@ pub(crate) struct ApplePhotosState {
     pub(crate) preview_cancel: Option<Arc<AtomicBool>>,
     /// 当前预览正在请求的 Apple 照片 localIdentifier。
     pub(crate) preview_active_local_id: Option<String>,
+    /// 当前预览请求绑定的资产身份（与代际一起校验，防止同代串到别的照片）。
+    pub(crate) preview_request_local_id: Option<String>,
+    /// 当前预览代次成功后是否回填缺失的小图（仅云朵 / 重试显式入口登记）。
+    pub(crate) preview_backfill_local_id: Option<String>,
+    /// 当前屏自动补图状态（与手动预览的取消对象、代次完全分开）。
+    pub(crate) auto: super::apple_auto::AppleAutoState,
     /// 视频按需下载代际与取消开关。
     pub(crate) video_generation: u64,
     pub(crate) video_cancel: Option<Arc<AtomicBool>>,
@@ -270,7 +276,7 @@ impl QuietState {
         self.hovered = None;
         self.marquee = None;
         self.marquee_anchor = None;
-        self.apple = ApplePhotosState::default();
+        self.apple.reset_for_library();
     }
 
     /// 切换/重扫目标仓库：递增代际号、立即对齐当前活跃源状态并标记 pending。
@@ -283,6 +289,7 @@ impl QuietState {
             self.apple.cancel_video_request();
         }
         self.pending = true;
+        self.apple.cancel_auto_requests();
         self.scan_generation
     }
 
@@ -495,7 +502,8 @@ impl QuietState {
         self.forget_apple_snapshots();
         self.repo_counts.remove(repo_id);
         self.apple.count_epoch = None;
-        // 先推进预览 / 视频代际并撤销在途任务，再清空结果，旧回包无法回填。
+        // 先推进预览 / 视频 / 自动补图代际并撤销在途任务，再清空结果，旧回包无法回填。
+        self.apple.cancel_auto_requests();
         self.apple.cancel_preview_requests();
         self.apple.cancel_video_request();
         self.apple.previews.clear();
@@ -509,6 +517,7 @@ impl QuietState {
     }
 
     pub(crate) fn start_loading_repo(&mut self, repo_id: &str) {
+        self.apple.cancel_auto_requests();
         self.loaded_repo = Some(repo_id.to_string());
         self.phase = QuietGalleryPhase::Loading;
         self.root = None;
@@ -536,6 +545,7 @@ impl QuietState {
         if unchanged {
             return false;
         }
+        self.apple.cancel_auto_requests();
         let changed = self.changed_thumb_paths(&root, &gallery);
         self.thumbs.invalidate_paths(&changed);
         let scroll_y = self.scroll_top();

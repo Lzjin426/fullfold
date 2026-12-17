@@ -184,6 +184,14 @@ impl AppView {
                     cx.notify();
                 }
             }
+            Msg::ApplePhotosAutoThumb {
+                local_id,
+                px,
+                generation,
+                result,
+            } => {
+                self.apply_apple_auto_thumb_result(local_id, px, generation, result, cx);
+            }
             Msg::ApplePhotosPreview {
                 local_id,
                 generation,

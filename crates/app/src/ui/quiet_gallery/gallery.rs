@@ -1,6 +1,7 @@
 //! Quiet gallery view.
 
 use super::*;
+use crate::masonry::owner_band;
 use crate::{MarqueeDrag, GRID_PAD_X, MASONRY_BAND, TOP_SAFE_H};
 use gpui_kit::component::v_virtual_list;
 
@@ -419,6 +420,8 @@ impl AppView {
         let flat = self.quiet.flat.clone();
         let bands = self.quiet.bands.clone();
         let visible = range.clone();
+        // 虚拟列表给的 range.start 就是首个可见带；跨带卡片只在这个带里渲染一次。
+        let first_visible_band = range.start;
         let mut out: Vec<AnyElement> = Vec::with_capacity(range.len());
         for row_ix in range {
             let Some(row) = rows.get(row_ix) else {
@@ -435,6 +438,11 @@ impl AppView {
                     .unwrap_or(MASONRY_BAND);
                 let mut band = div().relative().w_full().h(px(band_h));
                 for card in bands.get(row_ix).into_iter().flatten() {
+                    // 候选来自相交带；只有归属当前带的那一份才绘制，确保跨带卡片
+                    // 在原带被裁掉后仍由首可见带接住，且绝不重复叠加。
+                    if owner_band(card.y, card.h, first_visible_band) != Some(row_ix) {
+                        continue;
+                    }
                     let Some(image) = flat.get(card.ix) else {
                         continue;
                     };
@@ -477,6 +485,7 @@ impl AppView {
         // 可见行已先占用后台槽位；这里按滚动方向把未来一到两屏排进队列。
         let px = if mode >= 2 { 256 } else { 512 };
         self.quiet_prefetch_around(&visible, mode, cols, px);
+        self.apple_auto_observe_screen(cx);
         out
     }
 

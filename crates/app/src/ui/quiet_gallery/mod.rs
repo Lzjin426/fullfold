@@ -209,6 +209,8 @@ pub(crate) struct QuietThumbCache {
     failed: HashSet<(PathBuf, u32)>,
     /// iCloud 云端占位（本地缩略图未下载）：卡片显示云朵占位而不是失败图标。
     cloud: HashSet<(PathBuf, u32)>,
+    /// 系统取消 / 后台暂时取消：清在途后等待用户受控重试，避免渲染循环自激起帧。
+    canceled: HashSet<(PathBuf, u32)>,
     /// 待派发队列（键附带平铺下标）：队首先发；换窗时按下标区间整段取消。
     queue: VecDeque<(PathBuf, u32, usize)>,
     /// 上一次可见首行与滚动方向（1 向下，-1 向上）；预取窗口据此选向。
@@ -238,6 +240,7 @@ impl QuietThumbCache {
             pending: HashSet::new(),
             failed: HashSet::new(),
             cloud: HashSet::new(),
+            canceled: HashSet::new(),
             queue: VecDeque::new(),
             last_first_row: None,
             dir: 1,
@@ -263,6 +266,7 @@ impl QuietThumbCache {
         self.pending.clear();
         self.failed.clear();
         self.cloud.clear();
+        self.canceled.clear();
         self.queue.clear();
         self.last_first_row = None;
         self.dir = 1;
@@ -305,6 +309,7 @@ impl QuietThumbCache {
         self.queue.retain(|(path, _, _)| !paths.contains(path));
         self.failed.retain(|(path, _)| !paths.contains(path));
         self.cloud.retain(|(path, _)| !paths.contains(path));
+        self.canceled.retain(|(path, _)| !paths.contains(path));
     }
 
     pub(crate) fn get(&mut self, key: &(PathBuf, u32)) -> Option<PathBuf> {
@@ -325,8 +330,15 @@ impl QuietThumbCache {
         self.cloud.contains(key)
     }
 
+    pub(crate) fn canceled(&self, key: &(PathBuf, u32)) -> bool {
+        self.canceled.contains(key)
+    }
+
     pub(crate) fn insert(&mut self, key: (PathBuf, u32), path: PathBuf) {
         self.pending.remove(&key);
+        self.failed.remove(&key);
+        self.cloud.remove(&key);
+        self.canceled.remove(&key);
         if self.entries.insert(key.clone(), path).is_some() {
             if let Some(pos) = self.order.iter().position(|k| k == &key) {
                 self.order.remove(pos);
@@ -345,18 +357,75 @@ impl QuietThumbCache {
     pub(crate) fn mark_failed(&mut self, key: (PathBuf, u32)) {
         self.pending.remove(&key);
         self.cloud.remove(&key);
+        self.canceled.remove(&key);
         self.failed.insert(key);
     }
 
     pub(crate) fn mark_cloud(&mut self, key: (PathBuf, u32)) {
         self.pending.remove(&key);
         self.failed.remove(&key);
+        self.canceled.remove(&key);
         self.cloud.insert(key);
     }
 
-    /// 用户显式刷新 / 重试：清除云端占位去重状态，允许下次请求重新尝试本地缩略图。
+    /// 系统取消 / 后台暂时拒绝：清同键在途与排队，记为待受控重试，不自动重发。
+    pub(crate) fn mark_canceled(&mut self, key: (PathBuf, u32)) {
+        if let Some((_, cancel)) = self.in_flight.remove(&key) {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        self.pending.remove(&key);
+        self.queue
+            .retain(|(source, px, _)| source != &key.0 || *px != key.1);
+        self.failed.remove(&key);
+        self.cloud.remove(&key);
+        self.canceled.insert(key);
+    }
+
+    pub(crate) fn has_entry(&self, key: &(PathBuf, u32)) -> bool {
+        self.entries.contains_key(key)
+    }
+
+    pub(crate) fn pending(&self, key: &(PathBuf, u32)) -> bool {
+        self.pending.contains(key)
+    }
+
+    pub(crate) fn pending_or_queued(&self, key: &(PathBuf, u32)) -> bool {
+        self.pending.contains(key)
+            || self
+                .queue
+                .iter()
+                .any(|(source, px, _)| source == &key.0 && *px == key.1)
+    }
+
+    /// 按需预览已成功落盘：只为缺失的小图尺寸派发后台派生任务。
+    /// 已有缩略图条目原样保留；不把高清预览路径当小图缓存。
+    pub(crate) fn request_derived_thumb(
+        &mut self,
+        key: &(PathBuf, u32),
+        flat_ix: usize,
+        bg: &crate::bg::Bg,
+    ) -> bool {
+        if self.entries.contains_key(key) || self.pending.contains(key) {
+            return false;
+        }
+        if self
+            .queue
+            .iter()
+            .any(|(source, px, _)| source == &key.0 && *px == key.1)
+        {
+            return false;
+        }
+        self.failed.remove(key);
+        self.cloud.remove(key);
+        self.canceled.remove(key);
+        self.request(key, flat_ix, bg, QuietThumbPriority::Visible);
+        true
+    }
+
+    /// 用户显式刷新 / 重试：清除云端与取消占位，允许下次请求重新尝试本地缩略图。
     pub(crate) fn clear_cloud(&mut self) {
         self.cloud.clear();
+        self.canceled.clear();
     }
 
     /// 观察当前可见首行，返回滚动方向；位置不变（停住）时沿用上次方向。
@@ -392,11 +461,19 @@ impl QuietThumbCache {
             || self.failed.contains(key)
             || self.pending.contains(key)
             || self.cloud.contains(key)
+            || self.canceled.contains(key)
         {
             return;
         }
-        if let Some(slot) = self.queue.iter().position(|(k, _, _)| k == &key.0) {
-            self.queue[slot].2 = flat_ix;
+        if let Some(slot) = self
+            .queue
+            .iter()
+            .position(|(k, px, _)| k == &key.0 && *px == key.1)
+        {
+            // 后台派生预填任务固定不受换窗取消；普通排队项仍随可见位置更新。
+            if self.queue[slot].2 != QUIET_THUMB_PINNED {
+                self.queue[slot].2 = flat_ix;
+            }
             if priority == QuietThumbPriority::Visible && slot > 0 {
                 let entry = self.queue.remove(slot).expect(crate::i18n::t("刚定位到的排队项"));
                 self.queue.push_front(entry);
@@ -424,6 +501,7 @@ impl QuietThumbCache {
                 || self.entries.contains_key(&key)
                 || self.failed.contains(&key)
                 || self.cloud.contains(&key)
+                || self.canceled.contains(&key)
             {
                 continue;
             }
@@ -464,7 +542,7 @@ impl QuietThumbCache {
         if let Some(path) = self.get(&key) {
             return Some(path);
         }
-        if self.cloud.contains(&key) {
+        if self.cloud.contains(&key) || self.canceled.contains(&key) {
             return None;
         }
         self.request(&key, flat_ix, bg, QuietThumbPriority::Visible);
@@ -473,6 +551,7 @@ impl QuietThumbCache {
 }
 
 mod apple;
+mod apple_placeholder;
 mod cards;
 mod gallery;
 mod layout;

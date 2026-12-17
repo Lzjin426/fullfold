@@ -383,6 +383,7 @@ impl AppView {
                 Msg::ApplePhotosStatus(..) |
                 Msg::ApplePhotosChecked { .. } |
                 Msg::ApplePhotosRead { .. } |
+                Msg::ApplePhotosAutoThumb { .. } |
                 Msg::ApplePhotosPreview { .. } |
                 Msg::ApplePhotosVideoPrepared { .. } |
                 Msg::QuietFolders { .. } |

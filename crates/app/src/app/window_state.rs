@@ -13,6 +13,7 @@ impl AppView {
             return false;
         }
         self.window_controls.bounds_pending = None;
+        self.cancel_apple_auto_requests();
         if let Some(saved) = saved_window_bounds(window) {
             self.persist_window_bounds(saved);
         }
@@ -176,6 +177,7 @@ impl AppView {
         if self.space == next {
             return;
         }
+        self.cancel_apple_auto_requests();
         // 切空间前先把未提交的标题 / 备注写回绑定条目，绝不丢字。
         self.flush_editing(cx);
         // 记下旧空间的滚动位置；新空间落地后恢复到它上次的位置。

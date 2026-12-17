@@ -641,6 +641,15 @@ fn cloud_placeholder_and_offline_fallback_copy_and_cache_state() {
         "个人收藏",
         "Apple / iCloud 照片",
         "正在加载高清预览…",
+        "正在加载…",
+        "点击加载",
+        "加载失败，点击重试",
+        "已取消，点击重试",
+        "加载已取消",
+        "等待照片读取超时",
+        "等待照片原件超时",
+        "照片读取失败：{message}",
+        "无法生成照片缩略图",
     ] {
         assert!(crate::i18n::has_key(key), "双语词典缺少：{key}");
     }
@@ -1153,4 +1162,361 @@ fn occlusion_toggle_keeps_video_page_mount_key_and_progress_syncs_resume_sec() {
         None
     );
     assert!(!video.standalone_resume.contains_key("gallery:item-occ"));
+}
+
+#[test]
+fn photokit_image_callback_only_reports_cloud_when_explicit() {
+    use crate::platform::apple_photos::{
+        classify_image_result, photo_read_timeout_outcome, ImageCallbackDecision, ImageResultMeta,
+        ThumbOutcome,
+    };
+    let meta = |degraded: bool,
+                cancelled: bool,
+                in_cloud: bool,
+                error: Option<(&str, i64, &str)>| ImageResultMeta {
+        is_degraded: degraded,
+        is_cancelled: cancelled,
+        is_in_cloud: in_cloud,
+        error: error.map(|(domain, code, detail)| (domain.to_string(), code, detail.to_string())),
+    };
+    // 空图伴随系统明确的云端标记才算云端。
+    assert_eq!(
+        classify_image_result(false, &meta(false, false, true, None)),
+        ImageCallbackDecision::CloudOnly
+    );
+    // 空图没有云端标记：是失败，不是云端。
+    let empty = classify_image_result(false, &meta(false, false, false, None));
+    assert!(matches!(empty, ImageCallbackDecision::Failed(ref m) if m == crate::i18n::t("无法读取照片图像")));
+    // 超时是失败（可重试），绝不误判云端。
+    match photo_read_timeout_outcome() {
+        ThumbOutcome::Failed(message) => {
+            assert_eq!(message, crate::i18n::t("等待照片读取超时"));
+        }
+        other => panic!("超时必须是可重试失败，实际：{other:?}"),
+    }
+    // 临时/本地错误不冒充云端；明确要求联网/网络失败才判云端。
+    assert!(matches!(
+        classify_image_result(
+            false,
+            &meta(false, false, false, Some(("PHPhotosErrorDomain", 3301, "interrupted")))
+        ),
+        ImageCallbackDecision::Failed(_)
+    ));
+    assert!(matches!(
+        classify_image_result(
+            false,
+            &meta(false, false, false, Some(("NSCocoaErrorDomain", 513, "io")))
+        ),
+        ImageCallbackDecision::Failed(_)
+    ));
+    assert_eq!(
+        classify_image_result(
+            false,
+            &meta(false, false, false, Some(("PHPhotosErrorDomain", 3164, "")))
+        ),
+        ImageCallbackDecision::CloudOnly
+    );
+    assert_eq!(
+        classify_image_result(
+            false,
+            &meta(false, false, false, Some(("NSURLErrorDomain", -1009, "")))
+        ),
+        ImageCallbackDecision::CloudOnly
+    );
+    // 取消区分于失败/云端。
+    assert_eq!(
+        classify_image_result(false, &meta(false, true, false, None)),
+        ImageCallbackDecision::Canceled
+    );
+    assert_eq!(
+        classify_image_result(
+            false,
+            &meta(false, false, false, Some(("PHPhotosErrorDomain", 3072, "")))
+        ),
+        ImageCallbackDecision::Canceled
+    );
+    // 降质中间图等待最终回调；最终图直接编码。
+    assert_eq!(
+        classify_image_result(true, &meta(true, false, false, None)),
+        ImageCallbackDecision::WaitDegraded
+    );
+    assert_eq!(
+        classify_image_result(true, &meta(false, false, false, None)),
+        ImageCallbackDecision::EncodeImage
+    );
+    assert_eq!(
+        classify_image_result(true, &meta(false, false, true, None)),
+        ImageCallbackDecision::EncodeImage
+    );
+}
+
+#[test]
+fn apple_preview_cancel_clears_inflight_and_rejects_wrong_asset_or_stale_generation() {
+    use crate::state::quiet::ApplePreviewPhase;
+    use std::sync::atomic::Ordering;
+
+    let mut state = ApplePhotosState::default();
+    let (gen1, cancel1) = state.begin_preview_request_for("A/L0/001");
+    state.preview_active_local_id = Some("A/L0/001".into());
+    state.previews.insert("A/L0/001".into(), ApplePreviewPhase::Loading);
+    // 同一代次下别的资产结果/错误绝不能污染 A 或写入 B。
+    assert!(!state.apply_preview_result(
+        "A/L0/002".into(),
+        gen1,
+        crate::bg::AppleFetchOutcome::Failed("wrong".into()),
+    ));
+    assert!(!state.previews.contains_key("A/L0/002"));
+    assert_eq!(state.previews.get("A/L0/001"), Some(&ApplePreviewPhase::Loading));
+    // 系统取消：清在途代次/句柄并撤销取消开关，保留取消终态等待受控重试。
+    assert!(state.apply_preview_result(
+        "A/L0/001".into(),
+        gen1,
+        crate::bg::AppleFetchOutcome::Canceled,
+    ));
+    assert!(cancel1.load(Ordering::Relaxed));
+    assert_eq!(state.previews.get("A/L0/001"), Some(&ApplePreviewPhase::Canceled));
+    assert!(!state.preview_result_current(gen1), "取消后旧代次在途作废");
+    assert!(state.preview_cancel.is_none());
+    assert!(!state.apply_preview_result(
+        "A/L0/001".into(),
+        gen1,
+        crate::bg::AppleFetchOutcome::Ready(PathBuf::from("late.jpg")),
+    ));
+    assert_eq!(state.previews.get("A/L0/001"), Some(&ApplePreviewPhase::Canceled));
+    // 显式重试开启新一代，只接受同资产同代次结果。
+    let (gen2, cancel2) = state.begin_preview_request_for("A/L0/001");
+    assert_ne!(gen2, gen1);
+    assert!(!cancel2.load(Ordering::Relaxed));
+    assert!(!state.apply_preview_result(
+        "A/L0/001".into(),
+        gen1,
+        crate::bg::AppleFetchOutcome::Failed("stale".into()),
+    ));
+    assert!(!state.apply_preview_result(
+        "A/L0/002".into(),
+        gen2,
+        crate::bg::AppleFetchOutcome::CloudOnly,
+    ));
+    assert!(!state.previews.contains_key("A/L0/002"));
+    assert!(state.apply_preview_result(
+        "A/L0/001".into(),
+        gen2,
+        crate::bg::AppleFetchOutcome::CloudOnly,
+    ));
+    assert_eq!(state.previews.get("A/L0/001"), Some(&ApplePreviewPhase::CloudOnly));
+    // 切图取消在途并推进代次：迟到成功回包静默丢弃。
+    let (gen3, cancel3) = state.begin_preview_request_for("A/L0/003");
+    state.previews.insert("A/L0/003".into(), ApplePreviewPhase::Loading);
+    state.cancel_preview_requests();
+    assert!(cancel3.load(Ordering::Relaxed));
+    assert!(!state.preview_result_current(gen3));
+    assert!(!state.apply_preview_result(
+        "A/L0/003".into(),
+        gen3,
+        crate::bg::AppleFetchOutcome::Ready(PathBuf::from("late2.jpg")),
+    ));
+}
+
+#[test]
+fn permission_rescan_drops_preview_backfill_and_late_result_before_reveal() {
+    use crate::state::quiet::ApplePreviewPhase;
+    use crate::ui::quiet_gallery_view::QuietRepo;
+    use std::sync::atomic::Ordering;
+
+    let mut state = quiet_state_for_test();
+    state.repos.push(QuietRepo {
+        id: "apple".into(),
+        name: "Apple".into(),
+        path: APPLE_PHOTOS_REPO_PATH.into(),
+        color: None,
+        kind: ExternalRepoKind::ApplePhotos,
+        available: true,
+    });
+    state.loaded_repo = Some("apple".into());
+    state.root = Some(PathBuf::from(APPLE_PHOTOS_REPO_PATH));
+    state.apple.permission = PhotoPermission::Authorized;
+    state.apple.permission_checked = true;
+    state.apple.checked_epoch = 9;
+    state.apple.scan_epoch = 9;
+    state.apple.active = true;
+    let old_image = QuietImage {
+        rel: "apple-photo/old".into(),
+        name: "IMG_OLD.HEIC".into(),
+        source_id: "A/L0/OLD".into(),
+        ..Default::default()
+    };
+    state.flat = Rc::new(vec![old_image.clone()]);
+    state.phase = QuietGalleryPhase::Ready(Rc::new(QuietGallery {
+        total_images: 1,
+        uncategorized: vec![old_image],
+        ..Default::default()
+    }));
+    let old_key = (PathBuf::from("apple-photo://A/L0/OLD"), 512u32);
+    state
+        .apple
+        .previews
+        .insert("A/L0/OLD".into(), ApplePreviewPhase::Ready(PathBuf::from("preview.jpg")));
+    state.thumbs.insert(old_key.clone(), PathBuf::from("old-local-thumb.jpg"));
+    assert_eq!(state.thumbs.get(&old_key), Some(PathBuf::from("old-local-thumb.jpg")));
+    state.remember_active_snapshot();
+    assert!(state.has_snapshot("apple"));
+    let (request_gen, cancel) = state
+        .apple
+        .begin_preview_request_for_entry("A/L0/OLD", true);
+    state.apple.previews.insert("A/L0/OLD".into(), ApplePreviewPhase::Loading);
+
+    // 撤权 / 收窄 / 重扫：旧预览、回填缩略图、在途任务与快照一并收回，遮挡保持。
+    state.prepare_apple_rescan("apple");
+    assert!(cancel.load(Ordering::Relaxed));
+    assert!(!state.apple.preview_result_current(request_gen));
+    assert!(state.apple.previews.is_empty());
+    assert!(state.thumbs.get(&old_key).is_none());
+    assert!(
+        !state.thumbs.cloud(&old_key)
+            && !state.thumbs.failed(&old_key)
+            && !state.thumbs.canceled(&old_key)
+    );
+    assert!(!state.apple.take_preview_backfill("A/L0/OLD"));
+    assert!(state.apple.content_unverified(true, 9));
+    assert!(!state.apple.entry_verified(9));
+    assert!(!state.has_snapshot("apple"));
+    assert!(!state.apple.apply_preview_result(
+        "A/L0/OLD".into(),
+        request_gen,
+        crate::bg::AppleFetchOutcome::Ready(PathBuf::from("late.jpg")),
+    ));
+    assert!(state.apple.previews.is_empty());
+}
+
+#[test]
+fn library_reset_advances_preview_generation_and_drops_old_library_late_result() {
+    use crate::state::quiet::ApplePreviewPhase;
+    use std::sync::atomic::Ordering;
+
+    let mut state = quiet_state_for_test();
+    let (old_gen, old_cancel) = state.apple.begin_preview_request_for("A/L0/001");
+    state.apple.previews.insert("A/L0/001".into(), ApplePreviewPhase::Loading);
+    state.reset_for_library();
+    assert!(old_cancel.load(Ordering::Relaxed), "换库必须撤销旧库在途请求");
+    assert!(!state.apple.preview_result_current(old_gen));
+    assert!(state.apple.previews.is_empty());
+    // 新库首次请求的代次不会与旧库在途代次相撞；旧库迟到成功回包也绝不落地。
+    let (new_gen, _) = state.apple.begin_preview_request_for("A/L0/001");
+    assert_ne!(new_gen, old_gen);
+    assert!(!state.apple.apply_preview_result(
+        "A/L0/001".into(),
+        old_gen,
+        crate::bg::AppleFetchOutcome::Ready(PathBuf::from("old-library-cache.jpg")),
+    ));
+    assert!(state.apple.previews.is_empty());
+}
+
+
+#[test]
+fn explicit_cloud_entry_arms_small_thumb_backfill_but_auto_preview_does_not() {
+    let mut state = ApplePhotosState::default();
+    // 普通打开快看 / 详情的自动预览请求不登记回填。
+    let (_auto_gen, _auto_cancel) = state.begin_preview_request_for_entry("A/L0/1", false);
+    assert!(!state.take_preview_backfill("A/L0/1"));
+    assert!(state.preview_backfill_local_id.is_none());
+    // 云朵 / 重试显式入口登记当前资产；跨资产不会误触发，取出一次即失效。
+    let (_gen, _cancel) = state.begin_preview_request_for_entry("A/L0/1", true);
+    assert!(!state.take_preview_backfill("A/L0/2"));
+    assert!(state.take_preview_backfill("A/L0/1"));
+    assert!(!state.take_preview_backfill("A/L0/1"));
+    // 在途请求升级登记、取消 / 切图 / 撤权重扫后清空。
+    let _ = state.begin_preview_request_for_entry("A/L0/1", false);
+    state.arm_preview_backfill("A/L0/1");
+    state.cancel_preview_requests();
+    assert!(!state.take_preview_backfill("A/L0/1"));
+    let _ = state.begin_preview_request_for_entry("A/L0/1", true);
+    state.reset_for_library();
+    assert!(!state.take_preview_backfill("A/L0/1"));
+}
+
+#[test]
+fn apple_small_thumb_derives_real_resized_jpeg_from_cached_preview_and_keeps_existing_local() {
+    use crate::bg::apple_thumb::{
+        apple_thumb_result, derive_small_thumb_jpeg, preview_path, thumb_path,
+    };
+    use image::ImageEncoder;
+
+    let mut preview_bytes = Vec::new();
+    let pixels = vec![180u8; 1200 * 800 * 3];
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut preview_bytes, 92)
+        .write_image(&pixels, 1200, 800, image::ExtendedColorType::Rgb8)
+        .unwrap();
+    // 纯派生：得到真实缩小后的 JPEG，长边等于目标档且保持宽高比。
+    for px in [128u32, 256, 512] {
+        let derived = derive_small_thumb_jpeg(&preview_bytes, px).expect("应能从预览派生小图");
+        let decoded = image::load_from_memory(&derived).expect("派生结果必须是有效图像");
+        assert_eq!(decoded.width().max(decoded.height()), px);
+        assert!((decoded.width() as f32 / decoded.height() as f32 - 1.5).abs() < 0.05);
+    }
+    assert!(derive_small_thumb_jpeg(b"not an image", 256).is_none());
+
+    let tmp = tempfile::tempdir().unwrap();
+    let cache_root = tmp.path();
+    let local_id = "A/L0/DERIVE";
+    let preview = preview_path(cache_root, local_id);
+    std::fs::create_dir_all(preview.parent().unwrap()).unwrap();
+    std::fs::write(&preview, &preview_bytes).unwrap();
+    let dest = thumb_path(cache_root, local_id, 256);
+    let returned = apple_thumb_result(local_id, 256, cache_root, None)
+        .expect("缺小图时应从成功预览在后台派生");
+    assert_eq!(returned, dest);
+    let bytes = std::fs::read(&dest).unwrap();
+    assert_ne!(bytes, preview_bytes, "小图缓存必须是真实缩小文件而非高清预览原样路径");
+    let decoded = image::load_from_memory(&bytes).unwrap();
+    assert_eq!(decoded.width().max(decoded.height()), 256);
+    assert_eq!(std::fs::read(&preview).unwrap(), preview_bytes, "预览缓存不被改写");
+
+    // 已有本地小图原样保留，不被成功预览替换或重写。
+    let local_id = "A/L0/LOCAL";
+    let existing_dest = thumb_path(cache_root, local_id, 512);
+    std::fs::create_dir_all(existing_dest.parent().unwrap()).unwrap();
+    let sentinel = b"existing-local-thumb".to_vec();
+    std::fs::write(&existing_dest, &sentinel).unwrap();
+    std::fs::write(preview_path(cache_root, local_id), &preview_bytes).unwrap();
+    let returned =
+        apple_thumb_result(local_id, 512, cache_root, None).expect("已有本地小图应直接复用");
+    assert_eq!(returned, existing_dest);
+    assert_eq!(std::fs::read(&existing_dest).unwrap(), sentinel);
+}
+
+#[test]
+fn quiet_rescan_and_library_reset_cancel_auto_thumb_requests() {
+    use crate::state::apple_auto::{AppleAutoKey, AppleAutoObserve, AppleAutoScreen, AppleVisibleCard};
+    use std::sync::atomic::Ordering;
+
+    let mut state = quiet_state_for_test();
+    let screen = AppleAutoScreen {
+        layout_key: (0, 3, 1, 0),
+        scroll_top_bits: 0,
+        viewport_h_bits: 600f32.to_bits(),
+        cards: vec![AppleVisibleCard {
+            flat_ix: 0,
+            local_id: "A/L0/OLD".into(),
+            px: 512,
+        }],
+    };
+    let AppleAutoObserve::ArmTimer { token } =
+        state.apple.auto.observe(Some(screen.clone()), true, true)
+    else {
+        panic!("应武装停滚计时");
+    };
+    assert!(state
+        .apple
+        .auto
+        .after_settle(token, Some(screen), true, true));
+    let key = AppleAutoKey::new("A/L0/OLD", 512);
+    assert!(state.apple.auto.enqueue(&key));
+    let dispatched = state.apple.auto.take_dispatch();
+    assert_eq!(dispatched.len(), 1);
+
+    // 权限 / 范围未知或变化走 prepare_apple_rescan：旧自动在途立即取消，迟到回包不再受理。
+    state.prepare_apple_rescan("apple");
+    assert!(dispatched[0].cancel.load(Ordering::Relaxed));
+    assert!(!state.apple.auto.finish_request(&key, dispatched[0].generation));
+    assert!(state.apple.auto.queue.is_empty() && state.apple.auto.in_flight.is_empty());
 }

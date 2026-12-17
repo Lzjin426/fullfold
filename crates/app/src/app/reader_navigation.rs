@@ -347,6 +347,7 @@ impl AppView {
             self.quiet.cancel_auto = self.quiet.scan_cancel.is_some();
             self.cancel_quiet_scan();
             self.cancel_apple_tasks();
+            self.cancel_apple_auto_requests();
             self.quiet.apple.active = false;
             self.quiet.thumbs.cancel_inflight();
         }

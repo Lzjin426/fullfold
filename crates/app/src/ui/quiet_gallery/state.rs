@@ -43,6 +43,7 @@ impl AppView {
     /// 结果只落到发起请求的仓库：用户切走后返回的旧结果由调用方丢弃。
     pub(crate) fn request_quiet_repo_scan(&mut self, repo_id: &str) {
         self.quiet.apple.reset_recheck_hint();
+        self.cancel_apple_auto_requests();
         let Some(repo) = self
             .quiet
             .repos
@@ -169,6 +170,7 @@ impl AppView {
     /// 权限核验前隐藏旧画面并推进代际：保留会话快照仅供核验证明未变后恢复，
     /// 计数立即收起；核验通过前由 `apple_content_unverified` 全面遮挡。
     pub(crate) fn begin_apple_permission_check(&mut self, repo_id: &str) {
+        self.cancel_apple_auto_requests();
         let foreground = crate::platform::apple_photos::active_foreground_epoch();
         self.quiet.remember_active_snapshot();
         let previous = self.quiet.apple.permission;
@@ -338,20 +340,31 @@ impl AppView {
             return;
         }
         let source_for_compare = source.clone();
+        let key = (source, px);
+        if self.quiet.thumbs.entries.contains_key(&key) {
+            // 按需预览成功已回填同一张图：忽略更晚的本地缩略图结果，避免占位回退或路径来回切换。
+            self.sync_compare_quiet_thumb(&source_for_compare, cx);
+            self.quiet.thumbs.pump(&self.bg);
+            return;
+        }
         match path {
             Ok(p) => {
-                self.interaction.compare_drag_preview.apply_thumbnail(&source, &p);
-                self.quiet.thumbs.cloud.remove(&(source.clone(), px));
-                self.quiet.thumbs.insert((source, px), p)
+                self.interaction.compare_drag_preview.apply_thumbnail(&source_for_compare, &p);
+                self.quiet.thumbs.insert(key, p)
             }
             Err(message) if message == crate::platform::apple_photos::CLOUD_ONLY_ERROR => {
-                self.quiet.thumbs.mark_cloud((source, px));
+                self.quiet.thumbs.mark_cloud(key);
             }
-            Err(message) if message == crate::platform::apple_photos::CANCELED_ERROR => {}
-            Err(_) => self.quiet.thumbs.mark_failed((source, px)),
+            Err(message) if message == crate::platform::apple_photos::CANCELED_ERROR => {
+                if crate::platform::apple_photos::source_local_id(&source_for_compare).is_some() {
+                    self.quiet.thumbs.mark_canceled(key);
+                }
+            }
+            Err(_) => self.quiet.thumbs.mark_failed(key),
         }
         self.sync_compare_quiet_thumb(&source_for_compare, cx);
         self.quiet.thumbs.pump(&self.bg);
+        self.apple_auto_pump();
         cx.notify();
     }
 

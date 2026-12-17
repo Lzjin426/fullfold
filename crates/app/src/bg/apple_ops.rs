@@ -37,25 +37,7 @@ pub(super) fn quiet_thumb_result(
     cancel: Option<Arc<AtomicBool>>,
 ) -> std::result::Result<PathBuf, String> {
     if let Some(local_id) = crate::platform::apple_photos::source_local_id(source) {
-        let hash = crate::platform::apple_photos::id_hash_hex(&local_id);
-        let dest = cache_root
-            .join("apple-photos")
-            .join("thumbs")
-            .join(format!("{hash}-{px}.jpg"));
-        if dest.is_file() {
-            return Ok(dest);
-        }
-        use crate::platform::apple_photos::ThumbOutcome;
-        return match crate::platform::apple_photos::thumbnail_jpeg(&local_id, px, cancel) {
-            ThumbOutcome::Ready(bytes) => write_cache_file(&dest, &bytes).map(|_| dest),
-            ThumbOutcome::CloudOnly => {
-                Err(crate::platform::apple_photos::CLOUD_ONLY_ERROR.to_string())
-            }
-            ThumbOutcome::Canceled => {
-                Err(crate::platform::apple_photos::CANCELED_ERROR.to_string())
-            }
-            ThumbOutcome::Failed(message) => Err(message),
-        };
+        return super::apple_thumb::apple_thumb_result(&local_id, px, cache_root, cancel);
     }
     if source
         .extension()
@@ -105,9 +87,6 @@ fn send_preview_result(
     dest: PathBuf,
 ) {
     use crate::platform::apple_photos::ThumbOutcome;
-    if matches!(outcome, ThumbOutcome::Canceled) {
-        return;
-    }
     let result = match outcome {
         ThumbOutcome::Ready(bytes) => match write_cache_file(&dest, &bytes) {
             Ok(()) => AppleFetchOutcome::Ready(dest),
@@ -115,7 +94,7 @@ fn send_preview_result(
         },
         ThumbOutcome::CloudOnly => AppleFetchOutcome::CloudOnly,
         ThumbOutcome::Failed(message) => AppleFetchOutcome::Failed(message),
-        ThumbOutcome::Canceled => return,
+        ThumbOutcome::Canceled => AppleFetchOutcome::Canceled,
     };
     let _ = tx.send(Msg::ApplePhotosPreview {
         local_id,
@@ -282,6 +261,15 @@ pub(super) fn run_job(tx: &MsgSink, backend: Option<&SharedBackend>, job: Job) {
                     .unwrap_or_else(|_| crate::platform::apple_photos::authorization_status())
             };
             let _ = tx.send(Msg::ApplePhotosStatus(status));
+        }
+        Job::ApplePhotosAutoThumb {
+            local_id,
+            px,
+            dest,
+            generation,
+            cancel,
+        } => {
+            super::apple_thumb::run_auto_thumb_job(tx, local_id, px, dest, generation, cancel);
         }
         Job::ApplePhotosPreview {
             local_id,

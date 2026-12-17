@@ -93,6 +93,39 @@ impl AppView {
         };
         let has_thumb = thumb.is_some();
         let failed = self.quiet.thumbs.failed(&(thumb_key.clone(), 512));
+        let apple_image = is_apple && !is_video;
+        let preview_phase = if apple_image {
+            self.quiet.apple.previews.get(&image.source_id).cloned()
+        } else {
+            None
+        };
+        let deriving_small_thumb = apple_image
+            && !has_thumb
+            && matches!(preview_phase, Some(crate::state::quiet::ApplePreviewPhase::Ready(_)))
+            && self.quiet.thumbs.pending_or_queued(&(thumb_key.clone(), 512));
+        let apple_action = super::apple_placeholder::apple_placeholder_state(
+            image,
+            has_thumb,
+            cloud,
+            failed,
+            apple_image && self.quiet.thumbs.canceled(&(thumb_key.clone(), 512)),
+            preview_phase.as_ref(),
+            deriving_small_thumb,
+        );
+        let apple_placeholder_el = (!matches!(
+            apple_action,
+            super::apple_placeholder::AppleLocalAction::None
+        ))
+        .then(|| {
+            self.apple_placeholder(
+                apple_action,
+                image.source_id.clone(),
+                format!("qg:apple-card:{}", image.rel),
+                false,
+                p,
+                cx,
+            )
+        });
         let name = image.name.clone();
         let abs_for_menu = abs.clone();
         let name_for_menu = name.clone();
@@ -137,7 +170,8 @@ impl AppView {
                         |el, delta| el.opacity(delta),
                     )
             }))
-            .when(!has_thumb && cloud, |d| {
+            .children(apple_placeholder_el)
+            .when(!has_thumb && cloud && !apple_image, |d| {
                 d.child(
                     div()
                         .absolute()
@@ -156,7 +190,7 @@ impl AppView {
                         ),
                 )
             })
-            .when(!has_thumb && failed && !cloud, |d| {
+            .when(!has_thumb && failed && !cloud && !apple_image, |d| {
                 d.child(
                     div()
                         .absolute()
@@ -412,6 +446,39 @@ impl AppView {
         };
         let has_thumb = thumb.is_some();
         let failed = self.quiet.thumbs.failed(&(thumb_key.clone(), 256));
+        let apple_image = is_apple && !is_video;
+        let preview_phase = if apple_image {
+            self.quiet.apple.previews.get(&image.source_id).cloned()
+        } else {
+            None
+        };
+        let deriving_small_thumb = apple_image
+            && !has_thumb
+            && matches!(preview_phase, Some(crate::state::quiet::ApplePreviewPhase::Ready(_)))
+            && self.quiet.thumbs.pending_or_queued(&(thumb_key.clone(), 256));
+        let apple_action = super::apple_placeholder::apple_placeholder_state(
+            &image,
+            has_thumb,
+            cloud,
+            failed,
+            apple_image && self.quiet.thumbs.canceled(&(thumb_key.clone(), 256)),
+            preview_phase.as_ref(),
+            deriving_small_thumb,
+        );
+        let apple_placeholder_el = (!matches!(
+            apple_action,
+            super::apple_placeholder::AppleLocalAction::None
+        ))
+        .then(|| {
+            self.apple_placeholder(
+                apple_action,
+                image.source_id.clone(),
+                format!("qg:apple-row:{}", image.rel),
+                true,
+                p,
+                cx,
+            )
+        });
         let name = image.name.clone();
         let rel = image.rel.clone();
         let apple_local_id = image.source_id.clone();
@@ -474,7 +541,8 @@ impl AppView {
                                 |el, delta| el.opacity(delta),
                             )
                     }))
-                    .when(!has_thumb && cloud, |d| {
+                    .children(apple_placeholder_el)
+                    .when(!has_thumb && cloud && !apple_image, |d| {
                         d.child(
                             div()
                                 .absolute()
@@ -485,7 +553,7 @@ impl AppView {
                                 .child(icon_el(IconName::Cloud, 15., p.text_secondary)),
                         )
                     })
-                    .when(!has_thumb && failed && !cloud, |d| {
+                    .when(!has_thumb && failed && !cloud && !apple_image, |d| {
                         d.child(
                             div()
                                 .absolute()

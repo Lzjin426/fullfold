@@ -13,8 +13,8 @@ use objc::{class, msg_send, sel, sel_impl};
 use objc2_app_kit::NSImage;
 use objc2_foundation::{NSData, NSDictionary, NSError, NSString, NSURL};
 
+use super::macos_image::{encode_photo_image, parse_image_result_meta};
 use super::{export_error_is_cloud, FETCH_CANCELED_ERROR, ThumbOutcome};
-use crate::platform::macos_cg::encode_cg_image_jpeg_quality;
 
 pub(super) fn foreground_epoch() -> u64 {
     use std::sync::Once;
@@ -208,7 +208,7 @@ pub(super) fn request_authorization(callback: impl FnOnce(PhotoPermission) + Sen
     }
 }
 
-unsafe fn nsstring_to_string(ptr: *mut Object) -> String {
+pub(super) unsafe fn nsstring_to_string(ptr: *mut Object) -> String {
     if ptr.is_null() {
         return String::new();
     }
@@ -463,30 +463,31 @@ fn request_image(
         return ThumbOutcome::Canceled;
     }
     let (tx, rx) = mpsc::channel();
-    let block = RcBlock::new(move |image: *mut NSImage, _info: *mut NSDictionary| {
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            if image.is_null() {
-                return ThumbOutcome::CloudOnly;
-            }
-            let ns_image = unsafe { &*image };
-            let cg = unsafe {
-                ns_image.CGImageForProposedRect_context_hints(
-                    std::ptr::null_mut(),
-                    None,
-                    None,
-                )
-            };
-            let Some(cg) = cg else {
-                return ThumbOutcome::Failed(crate::i18n::t("无法读取照片图像").to_string());
-            };
-            let ptr = &*cg as *const objc2_core_graphics::CGImage as *mut c_void;
-            match encode_cg_image_jpeg_quality(ptr, jpeg_quality) {
-                Ok(bytes) => ThumbOutcome::Ready(bytes),
-                Err(err) => ThumbOutcome::Failed(err),
-            }
-        }))
-        .unwrap_or_else(|_| ThumbOutcome::Failed(crate::i18n::t("照片读取回调异常").to_string()));
-        let _ = tx.send(outcome);
+    let block = RcBlock::new(move |image: *mut NSImage, info: *mut NSDictionary| {
+        let outcome = objc::rc::autoreleasepool(|| {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let meta = unsafe { parse_image_result_meta(info) };
+                match super::classify_image_result(!image.is_null(), &meta) {
+                    super::ImageCallbackDecision::WaitDegraded => None,
+                    super::ImageCallbackDecision::Canceled => Some(ThumbOutcome::Canceled),
+                    super::ImageCallbackDecision::CloudOnly => Some(ThumbOutcome::CloudOnly),
+                    super::ImageCallbackDecision::Failed(message) => {
+                        Some(ThumbOutcome::Failed(message))
+                    }
+                    super::ImageCallbackDecision::EncodeImage => {
+                        Some(encode_photo_image(image, jpeg_quality))
+                    }
+                }
+            }))
+            .unwrap_or_else(|_| {
+                Some(ThumbOutcome::Failed(
+                    crate::i18n::t("照片读取回调异常").to_string(),
+                ))
+            })
+        });
+        if let Some(outcome) = outcome {
+            let _ = tx.send(outcome);
+        }
     });
     let (asset_guard, request_id) = objc::rc::autoreleasepool(|| unsafe {
         let asset = asset_from_id(local_id);
@@ -540,7 +541,7 @@ fn request_image(
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             cancel_image_request(request_id);
-            return ThumbOutcome::CloudOnly;
+            return super::photo_read_timeout_outcome();
         }
         let wait = remaining.min(Duration::from_millis(40));
         match rx.recv_timeout(wait) {
@@ -567,6 +568,25 @@ pub(super) fn thumbnail_jpeg(
         RESIZE_FAST,
         false,
         Duration::from_secs(12),
+        cancel,
+        0.85,
+    )
+}
+
+/// 自动补图目标尺寸缩略图：允许联网但只按目标边长取缩略图，不请求高清预览。
+pub(super) fn auto_thumb_jpeg(
+    local_id: &str,
+    px: u32,
+    cancel: Option<Arc<AtomicBool>>,
+) -> ThumbOutcome {
+    request_image(
+        local_id,
+        px as f64,
+        IMAGE_CONTENT_MODE_ASPECT_FIT,
+        DELIVERY_HIGH_QUALITY,
+        RESIZE_FAST,
+        true,
+        Duration::from_secs(20),
         cancel,
         0.85,
     )
@@ -740,7 +760,7 @@ pub(super) fn export_original(
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             let _ = std::fs::remove_file(dest);
-            return ThumbOutcome::CloudOnly;
+            return ThumbOutcome::Failed(crate::i18n::t("等待照片原件超时").to_string());
         }
         let wait = remaining.min(Duration::from_millis(40));
         match rx.recv_timeout(wait) {

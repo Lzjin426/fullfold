@@ -23,6 +23,8 @@ pub(crate) fn brand_image(is_dark: bool) -> Option<Arc<gpui_kit::RenderImage>> {
 
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "macos")]
+mod macos_image;
 
 /// 缩略图任务在云端占位时的错误哨兵（UI 据此显示云朵占位而不是失败图标）。
 pub(crate) const CLOUD_ONLY_ERROR: &str = "ICLOUD_ONLY";
@@ -276,6 +278,27 @@ pub(crate) fn thumbnail_jpeg(
     }
 }
 
+/// 当前屏自动补图专用：联网拉取目标尺寸缩略图（允许 PhotoKit 访问 iCloud），
+/// 不请求高清预览或原件。是否允许发起与结果的权限/当前屏校验由调用方负责。
+pub(crate) fn auto_thumb_jpeg(
+    local_id: &str,
+    px: u32,
+    cancel: Option<Arc<AtomicBool>>,
+) -> ThumbOutcome {
+    if is_canceled(cancel.as_deref()) {
+        return ThumbOutcome::Canceled;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::auto_thumb_jpeg(local_id, px, cancel)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (local_id, px, cancel);
+        ThumbOutcome::CloudOnly
+    }
+}
+
 /// 请求高清预览（允许联网拉取 iCloud 原件）；离线/云端不可得返回 `CloudOnly`。
 pub(crate) fn preview_jpeg(
     local_id: &str,
@@ -391,6 +414,78 @@ pub(crate) fn align_import_filename_with_bytes(filename: &str, bytes: &[u8]) -> 
     } else {
         Some(format!("{stem}.{actual_ext}"))
     }
+}
+
+/// PhotoKit 图片回调 info 中与结果判定相关的字段（已从 NSDictionary 解出）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct ImageResultMeta {
+    pub is_degraded: bool,
+    pub is_cancelled: bool,
+    pub is_in_cloud: bool,
+    pub error: Option<(String, i64, String)>,
+}
+
+/// PhotoKit 图片回调的下一步处理。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ImageCallbackDecision {
+    /// 降质中间结果：继续等待最终回调，不提前返回也不判失败。
+    WaitDegraded,
+    /// 已拿到最终可编码图像。
+    EncodeImage,
+    Canceled,
+    CloudOnly,
+    Failed(String),
+}
+
+/// 判定 PhotoKit 图片回调：只有系统明确报告云端/联网错误时才判云端；
+/// 取消、空图、临时错误与超时绝不冒充云端。
+pub(crate) fn classify_image_result(
+    image_present: bool,
+    meta: &ImageResultMeta,
+) -> ImageCallbackDecision {
+    if meta.is_cancelled {
+        return ImageCallbackDecision::Canceled;
+    }
+    if let Some((domain, code, detail)) = &meta.error {
+        // PHPhotosErrorUserCancelled = 3072
+        if domain == "PHPhotosErrorDomain" && *code == 3072 {
+            return ImageCallbackDecision::Canceled;
+        }
+        if !image_present {
+            if export_error_is_cloud(domain, *code) || meta.is_in_cloud {
+                return ImageCallbackDecision::CloudOnly;
+            }
+            let detail = detail.trim();
+            let message = if detail.is_empty() {
+                format!("{domain} ({code})")
+            } else {
+                detail.to_string()
+            };
+            return ImageCallbackDecision::Failed(crate::i18n::tf(
+                "照片读取失败：{message}",
+                &[("message", message)],
+            ));
+        }
+    }
+    if image_present {
+        return if meta.is_degraded {
+            ImageCallbackDecision::WaitDegraded
+        } else {
+            ImageCallbackDecision::EncodeImage
+        };
+    }
+    if meta.is_in_cloud {
+        return ImageCallbackDecision::CloudOnly;
+    }
+    if meta.is_degraded {
+        return ImageCallbackDecision::WaitDegraded;
+    }
+    ImageCallbackDecision::Failed(crate::i18n::t("无法读取照片图像").to_string())
+}
+
+/// 图片读取超时的固定结果：是失败而非云端，允许用户重试。
+pub(crate) fn photo_read_timeout_outcome() -> ThumbOutcome {
+    ThumbOutcome::Failed(crate::i18n::t("等待照片读取超时").to_string())
 }
 
 /// 缩略图 / 预览 / 原件拉取结果。

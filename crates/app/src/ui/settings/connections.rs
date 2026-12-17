@@ -230,24 +230,57 @@ impl AppView {
                     .text_color(s.text2)
                     .child(crate::i18n::t("仅统计每日打开与基础功能次数，绝不上传内容、网址、路径或 IP；关闭立即清除本地随机编号")),
             );
+        let data_saver_on = self.settings.apple_photos_data_saver;
+        let data_saver_info = v_flex()
+            .flex_1()
+            .min_w(px(0.))
+            .gap(px(2.))
+            .child(
+                div()
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(s.text)
+                    .child(crate::i18n::t("相册省流量")),
+            )
+            .child(
+                div()
+                    .text_size(px(11.5))
+                    .line_height(relative(1.45))
+                    .text_color(s.text2)
+                    .child(crate::i18n::t("开启后不自动加载当前屏的 iCloud 缩略图；点云朵或明确重试时才加载单张。")),
+            );
         let privacy = section(
             crate::i18n::t("隐私"),
             &s,
-            vec![div().child(
-                setting_row_clickable_custom(
-                    &s,
-                    "set:adv:telemetry",
-                    telemetry_info,
-                    ink_switch(&s, telemetry_on),
-                )
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    let next = !this.settings.telemetry_enabled;
-                    this.settings.telemetry_enabled = next;
-                    crate::telemetry::set_enabled(next);
-                    this.save_preferences();
-                    cx.notify();
-                })),
-            )],
+            vec![
+                div().child(
+                    setting_row_clickable_custom(
+                        &s,
+                        "set:adv:telemetry",
+                        telemetry_info,
+                        ink_switch(&s, telemetry_on),
+                    )
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        let next = !this.settings.telemetry_enabled;
+                        this.settings.telemetry_enabled = next;
+                        crate::telemetry::set_enabled(next);
+                        this.save_preferences();
+                        cx.notify();
+                    })),
+                ),
+                div().child(
+                    setting_row_clickable_custom(
+                        &s,
+                        "set:adv:apple-data-saver",
+                        data_saver_info,
+                        ink_switch(&s, data_saver_on),
+                    )
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        let next = !this.settings.apple_photos_data_saver;
+                        this.set_apple_photos_data_saver(next, cx);
+                    })),
+                ),
+            ],
         );
         v_flex()
             .gap(px(SECTION_GAP))

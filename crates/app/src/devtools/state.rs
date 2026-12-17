@@ -130,6 +130,7 @@ fn quiet_gallery_json(app: &crate::AppView) -> serde_json::Value {
                     crate::state::quiet::ApplePreviewPhase::Ready(_) => serde_json::json!("ready"),
                     crate::state::quiet::ApplePreviewPhase::CloudOnly => serde_json::json!("cloud_only"),
                     crate::state::quiet::ApplePreviewPhase::Failed(_) => serde_json::json!("failed"),
+                    crate::state::quiet::ApplePreviewPhase::Canceled => serde_json::json!("canceled"),
                 })).collect::<serde_json::Map<String, serde_json::Value>>(),
                 "videos": app.quiet.apple.videos.iter().map(|(k, v)| (k.clone(), match v {
                     crate::state::quiet::AppleVideoPhase::Preparing => serde_json::json!("preparing"),

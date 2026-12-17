@@ -155,6 +155,7 @@ pub(super) fn should_offload(job: &Job) -> bool {
     match job {
         Job::ApplePhotosRequestPermission
         | Job::ApplePhotosCheck { .. }
+        | Job::ApplePhotosAutoThumb { .. }
         | Job::ApplePhotosPreview { .. }
         | Job::ApplePhotosVideoPrepare { .. }
         | Job::ApplePhotosImport { .. } => true,
@@ -208,6 +209,16 @@ fn reject_job(tx: &MsgSink, job: Job) {
                 path: Err(crate::platform::apple_photos::CANCELED_ERROR.to_string()),
             });
         }
+        Job::ApplePhotosAutoThumb {
+            local_id, px, generation, ..
+        } => {
+            let _ = tx.send(Msg::ApplePhotosAutoThumb {
+                local_id,
+                px,
+                generation,
+                result: AppleFetchOutcome::Failed(busy),
+            });
+        }
         Job::ApplePhotosPreview {
             local_id, generation, ..
         } => {
@@ -250,6 +261,13 @@ mod tests {
             epoch: 1,
             previous: fullfold_core::apple_photos::PhotoPermission::Authorized,
             limited_ids: None,
+        }));
+        assert!(should_offload(&Job::ApplePhotosAutoThumb {
+            local_id: "A/L0/1".into(),
+            px: 512,
+            dest: PathBuf::from("/tmp/auto.jpg"),
+            generation: 1,
+            cancel: cancel(),
         }));
         assert!(should_offload(&Job::ApplePhotosPreview {
             local_id: "A/L0/1".into(),

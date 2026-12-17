@@ -436,6 +436,8 @@ impl AppView {
         mode: PreviewMode,
         image: &fullfold_core::quiet_gallery::QuietImage,
     ) {
+        // 进入快看 / 详情后暂停当前屏自动补图；单张手动预览继续推进。
+        self.cancel_apple_auto_requests();
         self.dismiss_transient_overlays();
         self.clear_quicklook_backdrop();
         let (w, h) = crate::quiet_preview_dims(image);

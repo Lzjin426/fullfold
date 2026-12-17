@@ -30,6 +30,8 @@ mod library_ops;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) mod apple_ops;
 #[cfg(not(target_family = "wasm"))]
+pub(crate) mod apple_thumb;
+#[cfg(not(target_family = "wasm"))]
 mod apple_worker;
 #[cfg(not(target_family = "wasm"))]
 mod quiet_export_ops;
@@ -71,6 +73,7 @@ pub(crate) fn web_silent_job(job: &Job) -> bool {
             | Job::QuietThumb { .. }
             | Job::ApplePhotosRequestPermission
             | Job::ApplePhotosCheck { .. }
+            | Job::ApplePhotosAutoThumb { .. }
             | Job::ApplePhotosPreview { .. }
             | Job::ApplePhotosVideoPrepare { .. }
             | Job::ApplePhotosImport { .. }
@@ -229,6 +232,7 @@ impl Worker {
             #[cfg(not(target_family = "wasm"))]
             job @ (Job::ApplePhotosRequestPermission
             | Job::ApplePhotosCheck { .. }
+            | Job::ApplePhotosAutoThumb { .. }
             | Job::ApplePhotosPreview { .. }
             | Job::ApplePhotosVideoPrepare { .. }
             | Job::ApplePhotosImport { .. }) => {

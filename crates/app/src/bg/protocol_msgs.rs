@@ -138,6 +138,13 @@ pub enum Msg {
         permission: fullfold_core::apple_photos::PhotoPermission,
         result: Option<std::result::Result<QuietGalleryOutcome, String>>,
     },
+    /// Apple 照片当前屏自动补图结果。
+    ApplePhotosAutoThumb {
+        local_id: String,
+        px: u32,
+        generation: u64,
+        result: AppleFetchOutcome,
+    },
     /// Apple 照片高清预览结果。
     ApplePhotosPreview {
         local_id: String,

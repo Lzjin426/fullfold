@@ -14,7 +14,7 @@ pub(crate) enum PreviewImageNotice {
 }
 
 impl AppView {
-    fn apple_cache_base(&self) -> Option<PathBuf> {
+    pub(crate) fn apple_cache_base(&self) -> Option<PathBuf> {
         let lib = self.lib.as_ref()?;
         Some(fullfold_core::meta_dir(&lib.root).join("cache"))
     }
@@ -237,6 +237,7 @@ impl AppView {
     }
 
     pub(crate) fn discard_apple_photo_previews(&mut self) {
+        self.cancel_apple_auto_requests();
         self.dismiss_preview_immediately();
         self.quiet.apple.previews.clear();
         self.quiet.apple.videos.clear();
@@ -290,6 +291,7 @@ impl AppView {
         status: fullfold_core::apple_photos::PhotoPermission,
         cx: &mut Context<Self>,
     ) {
+        self.cancel_apple_auto_requests();
         self.quiet.apple.permission = status;
         self.quiet.apple.permission_checked = true;
         self.quiet.apple.auth_pending = false;
@@ -312,6 +314,7 @@ impl AppView {
         if !self.quiet.set_apple_view(view) {
             return;
         }
+        self.cancel_apple_auto_requests();
         if self.modal.overlay.is_some() {
             self.dismiss_preview_immediately();
         }
@@ -442,35 +445,125 @@ impl AppView {
 
     // ---------- 高清预览与视频代理 ----------
 
-    pub(crate) fn request_apple_preview(&mut self, local_id: &str, width: u32, height: u32) {
-        let Some(dest) = self.apple_preview_cache_path(local_id) else {
+    /// 当前 Apple 预览是否允许读写缓存/发起请求：必须处于已核验授权的 Apple 仓库，
+    /// 且目标照片仍在当前可见清单中（切库、撤权、收窄或资产移除后一律拒绝）。
+    fn apple_preview_allowed(&self, local_id: &str) -> bool {
+        self.is_apple_repo_active()
+            && self.quiet.apple.permission.can_read()
+            && !self.apple_content_unverified()
+            && self.quiet.flat.iter().any(|image| {
+                image.is_apple_photo() && !image.is_video && image.source_id == local_id
+            })
+    }
+
+    /// 显式云朵 / 重试成功后，仅为缺失的小尺寸缩略图派发后台派生任务；
+    /// 已有本地小图原样保留，高清预览路径本身绝不写入小图缓存。
+    pub(crate) fn backfill_apple_small_thumbs(
+        &mut self,
+        local_id: &str,
+        preview_path: &std::path::Path,
+    ) -> bool {
+        if !self.apple_preview_allowed(local_id)
+            || self.apple_preview_cache_path(local_id).as_deref() != Some(preview_path)
+            || !preview_path.is_file()
+        {
+            return false;
+        }
+        let source = PathBuf::from(format!(
+            "{}{}",
+            fullfold_core::quiet_gallery::APPLE_PHOTO_SOURCE_PREFIX,
+            local_id
+        ));
+        let mut changed = false;
+        for px in [128u32, 256, 512] {
+            changed |= self.quiet.thumbs.request_derived_thumb(
+                &(source.clone(), px),
+                crate::ui::quiet_gallery_view::QUIET_THUMB_PINNED,
+                &self.bg,
+            );
+        }
+        changed
+    }
+
+    /// 网格云朵 / 失败重试的显式入口：只按需取当前这一张的预览，不触碰卡片选择状态。
+    pub(crate) fn load_apple_card_preview(&mut self, local_id: &str, cx: &mut Context<Self>) {
+        let Some((width, height)) = self
+            .quiet
+            .flat
+            .iter()
+            .find(|image| {
+                image.is_apple_photo() && !image.is_video && image.source_id == local_id
+            })
+            .map(|image| (image.width, image.height))
+        else {
             return;
         };
-        if let Some(ApplePreviewPhase::Ready(path)) = self.quiet.apple.previews.get(local_id) {
-            if path.is_file() {
-                return;
-            }
+        if self.request_apple_preview_inner(local_id, width, height, true, true) {
+            cx.notify();
         }
-        if dest.is_file() {
-            self.quiet
-                .apple
-                .previews
-                .insert(local_id.to_string(), ApplePreviewPhase::Ready(dest));
-            return;
+    }
+
+    fn request_apple_preview(&mut self, local_id: &str, width: u32, height: u32) {
+        let _ = self.request_apple_preview_inner(local_id, width, height, false, false);
+    }
+
+    /// 发起单张 Apple 高清预览；`allow_retry` 仅允许显式点击（云朵 / 失败重试）越过终态，
+    /// 自动渲染路径遇到失败 / 取消 / 云端终态直接返回，不触发刷帧自激。
+    fn request_apple_preview_inner(
+        &mut self,
+        local_id: &str,
+        width: u32,
+        height: u32,
+        allow_retry: bool,
+        backfill_small: bool,
+    ) -> bool {
+        if !self.apple_preview_allowed(local_id) {
+            return false;
         }
+        // 手动预览 / 云朵 / 重试已出场：先撤销该资产的自动补图任务，避免重复下载。
+        self.quiet.apple.auto.cancel_asset(local_id);
+        let Some(dest) = self.apple_preview_cache_path(local_id) else {
+            return false;
+        };
         if self.quiet.apple.preview_active_local_id.as_deref() != Some(local_id) {
             self.quiet.apple.cancel_preview_requests();
             self.quiet.apple.preview_active_local_id = Some(local_id.to_string());
         }
-        if matches!(
-            self.quiet.apple.previews.get(local_id),
-            Some(ApplePreviewPhase::Loading)
-                | Some(ApplePreviewPhase::CloudOnly)
-                | Some(ApplePreviewPhase::Failed(_))
-        ) {
-            return;
+        if let Some(ApplePreviewPhase::Ready(path)) =
+            self.quiet.apple.previews.get(local_id).cloned()
+            && path.is_file()
+        {
+            return backfill_small && self.backfill_apple_small_thumbs(local_id, &path);
         }
-        let (generation, cancel) = self.quiet.apple.begin_preview_request();
+        if dest.is_file() {
+            // 复用按需预览成功缓存：不重复联网；仅显式云朵 / 重试入口派生缺失小图。
+            self.quiet
+                .apple
+                .previews
+                .insert(local_id.to_string(), ApplePreviewPhase::Ready(dest.clone()));
+            if backfill_small {
+                self.backfill_apple_small_thumbs(local_id, &dest);
+            }
+            return true;
+        }
+        match self.quiet.apple.previews.get(local_id) {
+            Some(ApplePreviewPhase::Loading) => {
+                if backfill_small {
+                    self.quiet.apple.arm_preview_backfill(local_id);
+                }
+                return false;
+            }
+            Some(
+                ApplePreviewPhase::CloudOnly
+                | ApplePreviewPhase::Failed(_)
+                | ApplePreviewPhase::Canceled,
+            ) if !allow_retry => return false,
+            _ => {}
+        }
+        let (generation, cancel) = self
+            .quiet
+            .apple
+            .begin_preview_request_for_entry(local_id, backfill_small);
         self.quiet.apple.preview_active_local_id = Some(local_id.to_string());
         self.quiet
             .apple
@@ -484,6 +577,7 @@ impl AppView {
             generation,
             cancel,
         });
+        true
     }
 
     /// Apple 照片高清预览资源状态：本地先铺 512 缩略图，高清到达无缝替换；离线保持缩略图。
@@ -535,6 +629,13 @@ impl AppView {
                 },
                 None => PreviewAssetState::Missing(message),
             },
+            Some(ApplePreviewPhase::Canceled) => match thumb {
+                Some(path) => PreviewAssetState::Ready {
+                    path,
+                    underlay: None,
+                },
+                None => PreviewAssetState::Missing(crate::i18n::t("加载已取消").to_string()),
+            },
             Some(ApplePreviewPhase::Idle) => PreviewAssetState::Loading,
         }
     }
@@ -546,8 +647,33 @@ impl AppView {
         result: AppleFetchOutcome,
         cx: &mut Context<Self>,
     ) {
-        if !self.quiet.apple.apply_preview_result(local_id, generation, result) {
+        if !self.apple_preview_allowed(&local_id) {
+            // 上下文未核验 / 已切走 / 资产已不在当前清单：只清同代 Loading 占位，不落地结果。
+            self.quiet.apple.drop_preview_result(&local_id, generation);
             return;
+        }
+        let ready_path = match &result {
+            AppleFetchOutcome::Ready(path) => Some(path.clone()),
+            _ => None,
+        };
+        if !self
+            .quiet
+            .apple
+            .apply_preview_result(local_id.clone(), generation, result)
+        {
+            return;
+        }
+        let wants_backfill = self.quiet.apple.take_preview_backfill(&local_id);
+        if let Some(path) = ready_path.filter(|path| path.is_file()) {
+            if wants_backfill {
+                self.backfill_apple_small_thumbs(&local_id, &path);
+            }
+            let source = PathBuf::from(format!(
+                "{}{}",
+                fullfold_core::quiet_gallery::APPLE_PHOTO_SOURCE_PREFIX,
+                local_id
+            ));
+            self.sync_compare_quiet_thumb(&source, cx);
         }
         cx.notify();
     }
@@ -591,7 +717,7 @@ impl AppView {
         let Some(index) = self.modal.overlay.as_ref().map(|ov| ov.index) else {
             return;
         };
-        let Some(local_id) = self.quiet.flat.get(index).and_then(|image| {
+        let Some((local_id, width, height)) = self.quiet.flat.get(index).and_then(|image| {
             if image.is_apple_photo() && !image.is_video {
                 Some((image.source_id.clone(), image.width, image.height))
             } else {
@@ -600,13 +726,9 @@ impl AppView {
         }) else {
             return;
         };
-        if let Some(dest) = self.apple_preview_cache_path(&local_id.0) {
-            let _ = std::fs::remove_file(dest);
+        if self.request_apple_preview_inner(&local_id, width, height, true, false) {
+            cx.notify();
         }
-        self.quiet.apple.cancel_preview_requests();
-        self.quiet.apple.previews.remove(&local_id.0);
-        self.request_apple_preview(&local_id.0, local_id.1, local_id.2);
-        cx.notify();
     }
 
     pub(crate) fn retry_apple_video(&mut self, cx: &mut Context<Self>) {
@@ -645,6 +767,9 @@ impl AppView {
             Some(ApplePreviewPhase::CloudOnly) => Some(PreviewImageNotice::CloudOffline),
             Some(ApplePreviewPhase::Failed(message)) => {
                 Some(PreviewImageNotice::Failed(message.clone()))
+            }
+            Some(ApplePreviewPhase::Canceled) => {
+                Some(PreviewImageNotice::Failed(crate::i18n::t("加载已取消").to_string()))
             }
             _ => None,
         }
