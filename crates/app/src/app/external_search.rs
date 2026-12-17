@@ -123,14 +123,20 @@ impl AppView {
                 .collect();
             for repo in repos.iter().filter(|repo| !repo.available) {
                 self.external_search.synced_repos.remove(&repo.repo_id);
+                self.external_search.sync_inflight.remove(&repo.repo_id);
             }
             let sync_repos: Vec<String> = repos
                 .iter()
                 .filter(|repo| {
-                    repo.available && !self.external_search.synced_repos.contains(&repo.repo_id)
+                    repo.available
+                        && !self.external_search.synced_repos.contains(&repo.repo_id)
+                        && !self.external_search.sync_inflight.contains(&repo.repo_id)
                 })
                 .map(|repo| repo.repo_id.clone())
                 .collect();
+            self.external_search
+                .sync_inflight
+                .extend(sync_repos.iter().cloned());
             let query = ExternalSearchQuery {
                 text,
                 tags: query_tags,
@@ -185,15 +191,23 @@ impl AppView {
         let Some(lib) = &self.lib else {
             return;
         };
+        // 同库同步完成信息即使对应过期查询轮次也保留，避免连续输入/清空搜索后重复全量扫描；
+        // 查询结果本身仍严格按代次与轮次丢弃。
+        if lib.root == library_root {
+            for repo_id in &synced_repos {
+                self.external_search.synced_repos.insert(repo_id.clone());
+                self.external_search.sync_inflight.remove(repo_id);
+            }
+            if complete {
+                self.external_search.sync_inflight.clear();
+            }
+        }
         if lib.root != library_root
             || generation != self.query_gen
             || round != self.external_search.round
             || !self.external_search.active
         {
             return;
-        }
-        for repo_id in synced_repos {
-            self.external_search.synced_repos.insert(repo_id);
         }
         match result {
             Ok(page) => {

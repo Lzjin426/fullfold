@@ -151,7 +151,9 @@ fn state_rounds_ignore_stale_results_and_reset_on_library_switch() {
     let mut state = ExternalSearchState::default();
     let r1 = state.begin_round(7, true);
     state.synced_repos.insert("repo".into());
+    state.sync_inflight.insert("repo-pending".into());
     let r2 = state.begin_round(8, true);
+    assert!(state.sync_inflight.contains("repo-pending"));
     assert_ne!(r1, r2);
     assert_eq!(state.generation, 8);
     assert!(state.pending);
@@ -159,6 +161,7 @@ fn state_rounds_ignore_stale_results_and_reset_on_library_switch() {
     assert!(!state.active);
     assert!(!state.pending);
     assert!(state.synced_repos.is_empty());
+    assert!(state.sync_inflight.is_empty());
     assert!(state.items.is_empty());
     assert_eq!(state.total, 0);
 }

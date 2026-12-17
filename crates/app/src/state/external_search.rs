@@ -22,6 +22,8 @@ pub(crate) struct ExternalSearchState {
     pub(crate) total: usize,
     /// 本会话已同步过索引的仓库 id；进入仓库重扫 / 添加移除仓库时失效。
     pub(crate) synced_repos: HashSet<String>,
+    /// 已随在途外部查询请求同步、尚未回报完成的仓库 id；避免连续输入时重复排队全量扫描。
+    pub(crate) sync_inflight: HashSet<String>,
 }
 
 impl ExternalSearchState {
@@ -34,6 +36,7 @@ impl ExternalSearchState {
         self.items = Rc::new(Vec::new());
         self.total = 0;
         self.synced_repos.clear();
+        self.sync_inflight.clear();
     }
 
     /// 开始一次新的查询轮次（无论是否启用外部搜索都推进，旧回包作废）。
