@@ -117,26 +117,7 @@ impl Worker {
 
         // 活跃来源：已挂载、非 Apple、扫描根存在且目录可读；断盘/撤挂/不可读直接排除，
         // 结果随之隐藏，但不删除索引行或标签记录。
-        let mut active: Vec<ExternalSearchSource> = Vec::new();
-        for repo in &repos {
-            if repo.kind == ExternalRepoKind::ApplePhotos || !repo.available {
-                continue;
-            }
-            if repo.scan_root.as_os_str().is_empty()
-                || !repo.scan_root.is_dir()
-                || std::fs::read_dir(&repo.scan_root).is_err()
-            {
-                continue;
-            }
-            active.push(ExternalSearchSource {
-                source_id: source_id_for_root(&repo.scan_root),
-                repo_id: repo.repo_id.clone(),
-                repo_name: repo.repo_name.clone(),
-                kind: repo.kind,
-                root: repo.scan_root.clone(),
-                display_base: repo.repo_root.clone(),
-            });
-        }
+        let active = collect_active_external_sources(&repos);
         let mut active_ids: Vec<String> = active.iter().map(|s| s.source_id.clone()).collect();
         let pending_sync: Vec<String> = sync_repos
             .iter()
@@ -203,6 +184,31 @@ impl Worker {
     }
 }
 
+/// 过滤本次查询可用的外部来源（只读目录属性，不扫盘、不删除任何索引或标签记录）。
+fn collect_active_external_sources(repos: &[ExternalSearchRepo]) -> Vec<ExternalSearchSource> {
+    let mut active: Vec<ExternalSearchSource> = Vec::new();
+    for repo in repos {
+        if repo.kind == ExternalRepoKind::ApplePhotos || !repo.available {
+            continue;
+        }
+        if repo.scan_root.as_os_str().is_empty()
+            || !repo.scan_root.is_dir()
+            || std::fs::read_dir(&repo.scan_root).is_err()
+        {
+            continue;
+        }
+        active.push(ExternalSearchSource {
+            source_id: source_id_for_root(&repo.scan_root),
+            repo_id: repo.repo_id.clone(),
+            repo_name: repo.repo_name.clone(),
+            kind: repo.kind,
+            root: repo.scan_root.clone(),
+            display_base: repo.repo_root.clone(),
+        });
+    }
+    active
+}
+
 /// 外部导入前按当前库外部标签记录核对每张图片的标签；只对实际带记录的图片按需读盘。
 pub(super) fn resolve_external_import_tags(
     library_root: &Path,
@@ -225,4 +231,48 @@ pub(super) fn resolve_external_import_tags(
         }
     }
     out
+}
+
+#[cfg(test)]
+mod active_source_tests {
+    use super::collect_active_external_sources;
+    use crate::bg::ExternalSearchRepo;
+    use fullfold_core::config::settings::ExternalRepoKind;
+    use std::path::PathBuf;
+
+    fn repo(id: &str, kind: ExternalRepoKind, root: PathBuf, available: bool) -> ExternalSearchRepo {
+        ExternalSearchRepo {
+            repo_id: id.to_string(),
+            repo_name: id.to_string(),
+            kind,
+            scan_root: root.clone(),
+            repo_root: root,
+            available,
+        }
+    }
+
+    #[test]
+    fn unavailable_missing_unreadable_and_apple_sources_are_excluded_without_deleting() {
+        let dir = tempfile::tempdir().unwrap();
+        let ok_root = dir.path().join("ok");
+        std::fs::create_dir_all(&ok_root).unwrap();
+        let file_root = dir.path().join("not-a-dir");
+        std::fs::write(&file_root, b"x").unwrap();
+        let repos = vec![
+            repo("ok", ExternalRepoKind::Folder, ok_root.clone(), true),
+            repo("off", ExternalRepoKind::Quiet, ok_root.clone(), false),
+            repo("apple", ExternalRepoKind::ApplePhotos, ok_root.clone(), true),
+            repo("gone", ExternalRepoKind::Obsidian, dir.path().join("gone"), true),
+            repo("file", ExternalRepoKind::Folder, file_root, true),
+            repo("empty", ExternalRepoKind::Folder, PathBuf::new(), true),
+        ];
+        let active = collect_active_external_sources(&repos);
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].repo_id, "ok");
+        assert_eq!(active[0].root, ok_root);
+        assert_eq!(active[0].kind, ExternalRepoKind::Folder);
+        // 过滤只发生在内存列表，不删除原有仓库目录或记录。
+        assert!(repos.iter().any(|r| r.repo_id == "gone"));
+        assert!(dir.path().join("gone").exists() == false);
+    }
 }

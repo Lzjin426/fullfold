@@ -10,7 +10,7 @@ use fullfold_core::external_search::ExternalSearchQuery;
 use crate::api::{ExternalItemOrigin, ItemKind, ItemSourceKind, ItemSummary};
 use crate::bg::{ExternalSearchRepo, Job, Msg};
 use crate::state::external_search::{
-    is_external_item_id, source_kind_for_repo, summary_from_hit,
+    is_external_item_id, merge_external_query_tags, source_kind_for_repo, summary_from_hit,
 };
 use crate::*;
 
@@ -52,7 +52,14 @@ impl AppView {
             };
             let conds = &self.navigation.conds;
             let text = self.navigation.search_text.trim().to_string();
-            let want_filters = !text.is_empty() || !conds.tags.is_empty();
+            let nav_tag = match &self.navigation.nav {
+                NavSel::Tag(tag) => Some(tag.as_str()),
+                _ => None,
+            };
+            let query_tags = merge_external_query_tags(&conds.tags, nav_tag);
+            let sources = conds.sources.clone();
+            // 默认「全部图片」不主动列外部；点标签、搜索或显式勾选来源过滤时才启用外部来源。
+            let want_filters = !text.is_empty() || !query_tags.is_empty() || !sources.is_empty();
             let compatible = external_filters_compatible(
                 &conds.kinds,
                 conds.folders.is_empty(),
@@ -61,14 +68,12 @@ impl AppView {
                 conds.untagged,
                 conds.uncategorized,
             );
-            let sources = conds.sources.clone();
             let only_internal =
                 !sources.is_empty() && sources.iter().all(|s| *s == ItemSourceKind::Internal);
             let view_ok = self.space == AppSpace::Gallery
                 && !self.quiet_gallery_active()
                 && !self.fake_backend
-                && !matches!(self.navigation.nav, NavSel::Trash)
-                && !matches!(self.navigation.nav, NavSel::QuietRepo(_));
+                && matches!(self.navigation.nav, NavSel::All | NavSel::Tag(_));
             let active = view_ok && want_filters && compatible && !only_internal;
             let round = self.external_search.begin_round(self.query_gen, active);
             if !active {
@@ -128,7 +133,7 @@ impl AppView {
                 .collect();
             let query = ExternalSearchQuery {
                 text,
-                tags: conds.tags.clone(),
+                tags: query_tags,
                 kinds: allowed_kinds,
                 exts: conds.exts.clone(),
             };

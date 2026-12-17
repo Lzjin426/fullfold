@@ -5,8 +5,8 @@ use fullfold_core::external_search::ExternalSearchHit;
 
 use crate::api::{ItemKind, ItemSourceKind, ItemSummary};
 use crate::state::external_search::{
-    is_external_item, is_external_item_id, merge_items, source_badge, source_kind_for_repo,
-    source_label, summary_from_hit, ExternalSearchState,
+    is_external_item, is_external_item_id, merge_external_query_tags, merge_items, source_badge,
+    source_kind_for_repo, source_label, summary_from_hit, ExternalSearchState,
 };
 
 fn internal(id: &str) -> ItemSummary {
@@ -161,4 +161,16 @@ fn state_rounds_ignore_stale_results_and_reset_on_library_switch() {
     assert!(state.synced_repos.is_empty());
     assert!(state.items.is_empty());
     assert_eq!(state.total, 0);
+}
+
+#[test]
+fn nav_tag_merges_into_external_query_tags() {
+    let tags = vec!["旅行".to_string()];
+    assert_eq!(merge_external_query_tags(&[], Some("旅行")), vec!["旅行"]);
+    assert_eq!(merge_external_query_tags(&tags, None), vec!["旅行"]);
+    assert_eq!(merge_external_query_tags(&tags, Some("旅行")), vec!["旅行"]);
+    assert_eq!(
+        merge_external_query_tags(&tags, Some("夏天")),
+        vec!["旅行", "夏天"]
+    );
 }

@@ -47,6 +47,9 @@ fn external_search_matches_name_tag_folder_repo_and_keeps_external_untouched() {
     write_file(&root, "其他/山间.png", &png_b);
     let before_a = std::fs::read(root.join("旅行/海边.png")).unwrap();
     let before_b = std::fs::read(root.join("其他/山间.png")).unwrap();
+    let before_meta_a = std::fs::metadata(root.join("旅行/海边.png")).unwrap();
+    let before_meta_b = std::fs::metadata(root.join("其他/山间.png")).unwrap();
+    let before_dir_mtime = std::fs::metadata(&root).unwrap().modified().unwrap();
 
     let mut store = ExternalTagStore::open(lib.path()).unwrap();
     store
@@ -80,6 +83,15 @@ fn external_search_matches_name_tag_folder_repo_and_keeps_external_untouched() {
     ).unwrap();
     assert_eq!(hit_tag.total, 1);
     assert_eq!(hit_tag.hits[0].rel, "旅行/海边.png");
+    // 页偏移越界时结果为空但总数仍准确（窗口计数空页回退路径）。
+    let beyond = index.search(
+        &ExternalSearchQuery { tags: vec!["旅行".into()], ..Default::default() },
+        &active,
+        1,
+        5,
+    ).unwrap();
+    assert_eq!(beyond.total, 1);
+    assert!(beyond.hits.is_empty());
 
     let hit_folder = index.search(
         &ExternalSearchQuery { text: "旅行".into(), ..Default::default() },
@@ -105,9 +117,16 @@ fn external_search_matches_name_tag_folder_repo_and_keeps_external_untouched() {
     ).unwrap();
     assert_eq!(no_hit.total, 0);
 
-    // 外部文件内容与元信息全程只读未变。
+    // 外部文件内容与元信息（含修改时间）及外部目录均全程只读未变。
     assert_eq!(std::fs::read(root.join("旅行/海边.png")).unwrap(), before_a);
     assert_eq!(std::fs::read(root.join("其他/山间.png")).unwrap(), before_b);
+    let after_meta_a = std::fs::metadata(root.join("旅行/海边.png")).unwrap();
+    let after_meta_b = std::fs::metadata(root.join("其他/山间.png")).unwrap();
+    assert_eq!(before_meta_a.modified().unwrap(), after_meta_a.modified().unwrap());
+    assert_eq!(before_meta_b.modified().unwrap(), after_meta_b.modified().unwrap());
+    assert_eq!(before_meta_a.len(), after_meta_a.len());
+    assert_eq!(before_meta_b.len(), after_meta_b.len());
+    assert_eq!(before_dir_mtime, std::fs::metadata(&root).unwrap().modified().unwrap());
     assert!(!root.join("external-tags.json").exists());
     assert!(!root.join("external-search.db").exists());
 
@@ -324,6 +343,12 @@ fn unavailable_source_and_apple_are_hidden_and_four_sources_join_search() {
     let missing_root = tempdir().unwrap().path().join("gone");
     let missing_src = source(ExternalRepoKind::Folder, "gone", "失联", &missing_root);
     assert!(index.sync_source(&missing_src, &store_now).is_err());
+    // 读失败 / 根路径不是目录：同样失败且保留旧索引行与标签记录。
+    let not_dir_parent = tempdir().unwrap();
+    let not_dir_root = not_dir_parent.path().join("not-a-dir");
+    std::fs::write(&not_dir_root, b"x").unwrap();
+    let not_dir_src = source(ExternalRepoKind::Folder, "bad", "不是目录", &not_dir_root);
+    assert!(index.sync_source(&not_dir_src, &store_now).is_err());
     assert_eq!(
         index
             .search(

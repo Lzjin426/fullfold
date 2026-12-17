@@ -473,7 +473,7 @@ impl AppView {
             } else {
                 (ix, anchor)
             };
-            self.collection.selection = self.collection.items[lo..=hi].iter().map(|i| i.id.clone()).collect();
+            self.collection.selection = self.collection.items[lo..=hi].iter().filter(|i| i.origin.is_none()).map(|i| i.id.clone()).collect();
             self.load_selection();
         } else {
             let already = selection_already_loaded(
@@ -699,7 +699,7 @@ impl AppView {
             } else {
                 (ix, anchor)
             };
-            self.collection.selection = self.collection.items[lo..=hi].iter().map(|i| i.id.clone()).collect();
+            self.collection.selection = self.collection.items[lo..=hi].iter().filter(|i| i.origin.is_none()).map(|i| i.id.clone()).collect();
         } else {
             self.collection.selection = vec![id.clone()];
             self.collection.anchor_ix = Some(ix);

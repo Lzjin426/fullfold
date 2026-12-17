@@ -48,6 +48,17 @@ impl ExternalSearchState {
     }
 }
 
+/// 合并筛选芯片标签与侧栏标签导航（`NavSel::Tag`）得到本次外部查询的标签条件。
+pub(crate) fn merge_external_query_tags(tags: &[String], nav_tag: Option<&str>) -> Vec<String> {
+    let mut out = tags.to_vec();
+    if let Some(tag) = nav_tag {
+        if !out.iter().any(|existing| existing == tag) {
+            out.push(tag.to_string());
+        }
+    }
+    out
+}
+
 /// 仓库类型 → 来源类型；Apple 照片不参与外部标签/索引，返回 `None`。
 pub(crate) fn source_kind_for_repo(kind: ExternalRepoKind) -> Option<ItemSourceKind> {
     match kind {

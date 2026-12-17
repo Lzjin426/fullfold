@@ -193,6 +193,7 @@ impl ExternalSearchIndex {
                 PRIMARY KEY (source_id, rel, tag)
             );
             CREATE INDEX IF NOT EXISTS idx_ext_tags_tag ON item_tags(tag);
+            CREATE INDEX IF NOT EXISTS idx_ext_tags_tag_source ON item_tags(tag, source_id, rel);
             CREATE VIRTUAL TABLE IF NOT EXISTS items_fts USING fts5(
                 search,
                 content='items',
@@ -277,6 +278,7 @@ impl ExternalSearchIndex {
                 PRIMARY KEY (source_id, rel, tag)
             );
             CREATE INDEX IF NOT EXISTS idx_ext_tags_tag ON item_tags(tag);
+            CREATE INDEX IF NOT EXISTS idx_ext_tags_tag_source ON item_tags(tag, source_id, rel);
             CREATE VIRTUAL TABLE IF NOT EXISTS items_fts USING fts5(
                 search,
                 content='items',
@@ -571,39 +573,90 @@ impl ExternalSearchIndex {
         limit: usize,
         offset: usize,
     ) -> Result<ExternalSearchPage> {
-        let mut active: Vec<String> = Vec::new();
+        let mut active_ids: HashSet<&str> = HashSet::new();
         for id in active_source_ids {
-            if !active.contains(id) {
-                active.push(id.clone());
-            }
+            active_ids.insert(id.as_str());
         }
-        if active.is_empty() {
+        if active_ids.is_empty() {
             return Ok(ExternalSearchPage::default());
         }
-        let mut where_parts: Vec<String> = Vec::new();
-        let mut values: Vec<Value> = Vec::new();
-        where_parts.push(format!(
-            "i.source_id IN ({})",
-            placeholders(active.len())
-        ));
-        values.extend(active.into_iter().map(Value::Text));
 
-        if !query.kinds.is_empty() {
-            let kinds: Vec<&'static str> = query
-                .kinds
-                .iter()
-                .filter(|kind| **kind != ExternalRepoKind::ApplePhotos)
-                .map(|kind| kind.as_str())
-                .collect();
+        // 来源类型过滤在 Rust 侧应用，主查询不再连接 sources 小表，避免大结果集上
+        // 每行重复探测来源索引拖慢计数与分页。
+        let allowed_kinds: Option<Vec<ExternalRepoKind>> = if query.kinds.is_empty() {
+            None
+        } else {
+            let mut kinds: Vec<ExternalRepoKind> = Vec::new();
+            for kind in &query.kinds {
+                if *kind != ExternalRepoKind::ApplePhotos && !kinds.contains(kind) {
+                    kinds.push(*kind);
+                }
+            }
             if kinds.is_empty() {
                 // 明确只选 Apple（不建索引）时结果必须为空，不能退化成不限来源。
                 return Ok(ExternalSearchPage::default());
             }
-            where_parts.push(format!("s.kind IN ({})", placeholders(kinds.len())));
-            values.extend(kinds.into_iter().map(|kind| Value::Text(kind.to_string())));
-        } else {
-            where_parts.push("s.kind != 'apple-photos'".to_string());
+            Some(kinds)
+        };
+        struct SourceMeta {
+            repo_id: String,
+            repo_name: String,
+            kind: ExternalRepoKind,
+            root: PathBuf,
         }
+        let mut sources: HashMap<String, SourceMeta> = HashMap::new();
+        {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT source_id, repo_id, repo_name, kind, root FROM sources")?;
+            let rows = stmt.query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                ))
+            })?;
+            for row in rows {
+                let (source_id, repo_id, repo_name, kind_wire, root) = row?;
+                if !active_ids.contains(source_id.as_str()) {
+                    continue;
+                }
+                let kind = ExternalRepoKind::from_wire(&kind_wire);
+                if kind == ExternalRepoKind::ApplePhotos {
+                    continue;
+                }
+                if let Some(allowed) = &allowed_kinds {
+                    if !allowed.contains(&kind) {
+                        continue;
+                    }
+                }
+                sources.insert(
+                    source_id,
+                    SourceMeta {
+                        repo_id,
+                        repo_name,
+                        kind,
+                        root: PathBuf::from(root),
+                    },
+                );
+            }
+        }
+        if sources.is_empty() {
+            return Ok(ExternalSearchPage::default());
+        }
+        let mut active_sources: Vec<&String> = sources.keys().collect();
+        active_sources.sort();
+
+        let mut from_sql = String::from("items i");
+        let mut where_parts: Vec<String> = Vec::new();
+        let mut values: Vec<Value> = Vec::new();
+        where_parts.push(format!(
+            "i.source_id IN ({})",
+            placeholders(active_sources.len())
+        ));
+        values.extend(active_sources.into_iter().map(|id| Value::Text(id.clone())));
 
         let exts: Vec<String> = query
             .exts
@@ -638,78 +691,105 @@ impl ExternalSearchIndex {
             }
         }
 
-        for tag in normalize_tags(&query.tags) {
-            where_parts.push(
-                "EXISTS (SELECT 1 FROM item_tags t
-                         WHERE t.source_id = i.source_id AND t.rel = i.rel AND t.tag = ?)"
-                    .to_string(),
+        // 标签条件从标签覆盖索引出发连接图片行，避免对全表逐行做 EXISTS 探测。
+        let tags = normalize_tags(&query.tags);
+        if !tags.is_empty() {
+            from_sql = String::from(
+                "item_tags t0 JOIN items i ON i.source_id = t0.source_id AND i.rel = t0.rel",
             );
-            values.push(Value::Text(tag));
+            for idx in 1..tags.len() {
+                from_sql.push_str(&format!(
+                    " JOIN item_tags t{idx} ON t{idx}.source_id = t0.source_id AND t{idx}.rel = t0.rel"
+                ));
+            }
+            for (idx, tag) in tags.into_iter().enumerate() {
+                where_parts.push(format!("t{idx}.tag = ?"));
+                values.push(Value::Text(tag));
+            }
         }
 
         let where_sql = where_parts.join(" AND ");
-        let count_sql = format!(
-            "SELECT COUNT(*) FROM items i JOIN sources s ON s.source_id = i.source_id WHERE {where_sql}"
-        );
-        let total: i64 = self
-            .conn
-            .query_row(&count_sql, params_from_iter(values.iter()), |row| row.get(0))?;
-
+        let from_where = format!("FROM {from_sql} WHERE {where_sql}");
         let limit = if limit == 0 { DEFAULT_PAGE_LIMIT } else { limit };
         let page_sql = format!(
             "SELECT i.source_id, i.rel, i.name, i.title, i.ext, i.folder, i.mtime, i.bytes,
-                    i.width, i.height, s.repo_id, s.repo_name, s.kind, s.root
-             FROM items i JOIN sources s ON s.source_id = i.source_id
-             WHERE {where_sql}
+                    i.width, i.height, COUNT(*) OVER() AS total
+             {from_where}
              ORDER BY i.mtime DESC, i.rel ASC
              LIMIT ? OFFSET ?"
         );
-        let mut page_values = values;
+        let mut page_values = values.clone();
         page_values.push(Value::Integer(limit as i64));
         page_values.push(Value::Integer(offset as i64));
-        let mut stmt = self.conn.prepare(&page_sql)?;
-        let rows = stmt.query_map(params_from_iter(page_values.iter()), |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, String>(3)?,
-                row.get::<_, String>(4)?,
-                row.get::<_, String>(5)?,
-                row.get::<_, i64>(6)?,
-                row.get::<_, i64>(7)?,
-                row.get::<_, i64>(8)?,
-                row.get::<_, i64>(9)?,
-                row.get::<_, String>(10)?,
-                row.get::<_, String>(11)?,
-                row.get::<_, String>(12)?,
-                row.get::<_, String>(13)?,
-            ))
-        })?;
-        let raw = rows.collect::<std::result::Result<Vec<_>, _>>()?;
-        drop(stmt);
+        struct RawHit {
+            source_id: String,
+            rel: String,
+            name: String,
+            title: String,
+            ext: String,
+            folder: String,
+            mtime_ms: i64,
+            bytes: u64,
+            width: u32,
+            height: u32,
+            total: i64,
+        }
+        let raw: Vec<RawHit> = {
+            let mut stmt = self.conn.prepare(&page_sql)?;
+            let rows = stmt.query_map(params_from_iter(page_values.iter()), |row| {
+                Ok(RawHit {
+                    source_id: row.get(0)?,
+                    rel: row.get(1)?,
+                    name: row.get(2)?,
+                    title: row.get(3)?,
+                    ext: row.get(4)?,
+                    folder: row.get(5)?,
+                    mtime_ms: row.get(6)?,
+                    bytes: row.get::<_, i64>(7)?.max(0) as u64,
+                    width: row.get::<_, i64>(8)?.max(0) as u32,
+                    height: row.get::<_, i64>(9)?.max(0) as u32,
+                    total: row.get(10)?,
+                })
+            })?;
+            rows.collect::<std::result::Result<Vec<_>, _>>()?
+        };
+        // 页查询用窗口计数一次扫描同时得到总数；只有空页（如 offset 越界）才补一次
+        // 纯计数查询以保持 total 准确。
+        let total = match raw.first() {
+            Some(first) => first.total,
+            None => {
+                let count_sql = format!("SELECT COUNT(*) {from_where}");
+                self.conn
+                    .query_row(&count_sql, params_from_iter(values.iter()), |row| row.get(0))?
+            }
+        };
 
-        let mut tags_map = load_tags_for_hits(&self.conn, &raw)?;
+        let hit_rows: Vec<(String, String)> = raw
+            .iter()
+            .map(|row| (row.source_id.clone(), row.rel.clone()))
+            .collect();
+        let mut tags_map = load_tags_for_hits(&self.conn, &hit_rows)?;
         let hits = raw
             .into_iter()
             .map(|row| {
-                let key = (row.0.clone(), row.1.clone());
+                let key = (row.source_id.clone(), row.rel.clone());
                 let tags = tags_map.remove(&key).unwrap_or_default();
+                let meta = &sources[&row.source_id];
                 ExternalSearchHit {
-                    source_id: row.0,
-                    rel: row.1,
-                    name: row.2,
-                    title: row.3,
-                    ext: row.4,
-                    folder: row.5,
-                    mtime_ms: row.6,
-                    bytes: row.7 as u64,
-                    width: row.8.max(0) as u32,
-                    height: row.9.max(0) as u32,
-                    repo_id: row.10,
-                    repo_name: row.11,
-                    kind: ExternalRepoKind::from_wire(&row.12),
-                    root: PathBuf::from(row.13),
+                    source_id: row.source_id,
+                    rel: row.rel,
+                    name: row.name,
+                    title: row.title,
+                    ext: row.ext,
+                    folder: row.folder,
+                    mtime_ms: row.mtime_ms,
+                    bytes: row.bytes,
+                    width: row.width,
+                    height: row.height,
+                    repo_id: meta.repo_id.clone(),
+                    repo_name: meta.repo_name.clone(),
+                    kind: meta.kind,
+                    root: meta.root.clone(),
                     tags,
                 }
             })
@@ -859,12 +939,12 @@ type HitKey = (String, String);
 #[cfg(not(target_family = "wasm"))]
 fn load_tags_for_hits(
     conn: &Connection,
-    raw: &[(String, String, String, String, String, String, i64, i64, i64, i64, String, String, String, String)],
+    raw: &[(String, String)],
 ) -> Result<HashMap<HitKey, Vec<String>>> {
     let mut out: HashMap<HitKey, Vec<String>> = HashMap::new();
     let mut by_source: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-    for row in raw {
-        by_source.entry(row.0.as_str()).or_default().push(row.1.as_str());
+    for (source_id, rel) in raw {
+        by_source.entry(source_id.as_str()).or_default().push(rel.as_str());
     }
     for (source_id, rels) in by_source {
         let dedup: Vec<&str> = rels
@@ -925,5 +1005,189 @@ mod tests {
         };
         assert_eq!(display_folder(&source, "a/b.png"), "assets/a");
         assert_eq!(display_folder(&source, "c.png"), "assets");
+    }
+}
+
+#[cfg(all(test, not(target_family = "wasm")))]
+mod perf_tests {
+    use super::*;
+    use std::time::Instant;
+
+    fn perf_enabled() -> bool {
+        std::env::var("FF_EXTERNAL_SEARCH_PERF").is_ok()
+    }
+
+    fn seed_source(conn: &Connection, n: usize, source_id: &str, kind: &str, repo_name: &str) {
+        let tx = conn.unchecked_transaction().unwrap();
+        tx.execute(
+            "INSERT OR REPLACE INTO sources(source_id, repo_id, repo_name, kind, root, display_base, indexed_at)
+             VALUES (?1, ?1, ?2, ?3, '/ext', '/ext', 1)",
+            params![source_id, repo_name, kind],
+        )
+        .unwrap();
+        let tags_pool = [
+            "风景", "旅行", "人像", "美食", "街拍", "建筑", "插画", "设计", "参考", "素材",
+            "灵感", "待整理", "截图", "壁纸", "ui", "ux", "design", "travel", "nature",
+        ];
+        let folders = ["旅行/2024", "旅行/2023", "设计/界面", "附件/日记", "下载/壁纸", ".assets/guides"];
+        let prefixes = ["微信图片_2024", "IMG_", "DSC_", "银杏_", "海边_", "设计_"];
+        let mut item = tx
+            .prepare_cached(
+                "INSERT INTO items(source_id, rel, name, title, ext, folder, mtime, bytes, search)
+                 VALUES (?1, ?2, ?3, ?4, 'jpg', ?5, ?6, 1000, ?7)",
+            )
+            .unwrap();
+        let mut tag_stmt = tx
+            .prepare_cached("INSERT OR IGNORE INTO item_tags(source_id, rel, tag) VALUES (?1, ?2, ?3)")
+            .unwrap();
+        for i in 0..n {
+            let name = format!(
+                "{}{:06}.jpg",
+                prefixes[(i * 7 + n) % prefixes.len()],
+                i
+            );
+            let title = name.trim_end_matches(".jpg").to_string();
+            let folder = folders[i % folders.len()];
+            let mut tags: Vec<String> = Vec::new();
+            let base = (i * 13 + 5) % tags_pool.len();
+            let count = i % 5;
+            for k in 0..count {
+                let tag = tags_pool[(base + k * 3) % tags_pool.len()].to_string();
+                if !tags.contains(&tag) {
+                    tags.push(tag);
+                }
+            }
+            // 保证 tag_and 查询有稳定命中样本。
+            if i % 97 == 0 {
+                for t in ["旅行", "待整理"] {
+                    if !tags.iter().any(|x| x == t) {
+                        tags.push(t.to_string());
+                    }
+                }
+            }
+            let rel = format!("{folder}/{name}");
+            let search = format!("{name} {folder} {repo_name} {}", tags.join(" ")).to_lowercase();
+            let mtime = 1_672_531_200_000i64 + i as i64 * 1000;
+            item.execute(params![source_id, rel, name, title, folder, mtime, search]).unwrap();
+            for tag in &tags {
+                tag_stmt.execute(params![source_id, rel, tag]).unwrap();
+            }
+        }
+        drop(item);
+        drop(tag_stmt);
+        tx.commit().unwrap();
+    }
+
+    fn measure(index: &ExternalSearchIndex, active: &[String], label: &str, query: ExternalSearchQuery) {
+        let mut cold = Vec::new();
+        let mut hot = Vec::new();
+        for _ in 0..3 {
+            let t0 = Instant::now();
+            let page = index.search(&query, active, 60, 0).unwrap();
+            cold.push((t0.elapsed().as_secs_f64() * 1000.0, page.total, page.hits.len()));
+        }
+        for _ in 0..5 {
+            let t0 = Instant::now();
+            let page = index.search(&query, active, 60, 0).unwrap();
+            hot.push((t0.elapsed().as_secs_f64() * 1000.0, page.total, page.hits.len()));
+        }
+        let med = |v: &[f64]| {
+            let mut s = v.to_vec();
+            s.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            s[s.len() / 2]
+        };
+        println!(
+            "  {label}: hits={} page={} cold_med={:.1}ms hot_med={:.1}ms",
+            cold[0].1,
+            cold[0].2,
+            med(&cold.iter().map(|x| x.0).collect::<Vec<_>>()),
+            med(&hot.iter().map(|x| x.0).collect::<Vec<_>>())
+        );
+    }
+
+    #[test]
+    #[ignore]
+    fn external_search_perf_bench() {
+        if !perf_enabled() {
+            return;
+        }
+        let sizes: Vec<usize> = std::env::var("FF_EXTERNAL_SEARCH_PERF_SIZES")
+            .ok()
+            .and_then(|v| {
+                let parsed: Vec<usize> = v.split(',').filter_map(|s| s.parse().ok()).collect();
+                (!parsed.is_empty()).then_some(parsed)
+            })
+            .unwrap_or_else(|| vec![100_000, 300_000]);
+        let base_dir = std::env::var("FF_EXTERNAL_SEARCH_PERF_DIR").ok();
+        let temp_dir = if base_dir.is_none() { Some(tempfile::tempdir().unwrap()) } else { None };
+        for n in sizes {
+            let lib: &Path = match (&base_dir, &temp_dir) {
+                (Some(dir), _) => {
+                    let p = Path::new(dir).join(n.to_string());
+                    std::fs::create_dir_all(&p).unwrap();
+                    Box::leak(p.into_boxed_path())
+                }
+                (None, Some(dir)) => dir.path(),
+                _ => unreachable!(),
+            };
+            let t0 = Instant::now();
+            let index = ExternalSearchIndex::open(lib).unwrap();
+            let existing: i64 = index.conn.query_row("SELECT COUNT(*) FROM items", [], |r| r.get(0)).unwrap();
+            if existing == 0 {
+                seed_source(&index.conn, n / 3, "src_folder", "folder", "本地素材盘");
+                seed_source(&index.conn, n / 3, "src_quiet", "quiet", "Quiet 笔记库");
+                seed_source(&index.conn, n - 2 * (n / 3), "src_obsidian", "obsidian", "Obsidian 知识库");
+            }
+            let build_ms = t0.elapsed().as_secs_f64() * 1000.0;
+            let active = vec![
+                "src_folder".to_string(),
+                "src_quiet".to_string(),
+                "src_obsidian".to_string(),
+            ];
+            println!(
+                "n={n} build={:.0}ms db={:.1}MB",
+                build_ms,
+                std::fs::metadata(search_index_path(lib))
+                    .map(|m| m.len() as f64 / 1_048_576.0)
+                    .unwrap_or(0.0)
+            );
+            measure(
+                &index,
+                &active,
+                "filename_cjk2",
+                ExternalSearchQuery { text: "银杏".into(), ..Default::default() },
+            );
+            measure(
+                &index,
+                &active,
+                "filename_mixed",
+                ExternalSearchQuery { text: "微信图片_2024".into(), ..Default::default() },
+            );
+            measure(
+                &index,
+                &active,
+                "tag_and",
+                ExternalSearchQuery { tags: vec!["旅行".into(), "待整理".into()], ..Default::default() },
+            );
+            measure(
+                &index,
+                &active,
+                "folder",
+                ExternalSearchQuery { text: "附件/日记".into(), ..Default::default() },
+            );
+            measure(
+                &index,
+                &active,
+                "repo",
+                ExternalSearchQuery { text: "Obsidian 知识库".into(), ..Default::default() },
+            );
+            measure(
+                &index,
+                &active,
+                "noresult_cjk4",
+                ExternalSearchQuery { text: "完全不存在的词".into(), ..Default::default() },
+            );
+            drop(index);
+        }
     }
 }
