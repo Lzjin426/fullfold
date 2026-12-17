@@ -308,6 +308,8 @@ pub(super) fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fal
             "active": app.external_search.active,
             "pending": app.external_search.pending,
             "total": app.external_search.total,
+            "loaded": app.external_search.items.len(),
+            "truncated": app.external_search.truncated,
             "generation": app.external_search.generation,
             "round": app.external_search.round,
             "synced_repos": app.external_search.synced_repos.iter().cloned().collect::<Vec<_>>(),

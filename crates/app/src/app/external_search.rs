@@ -10,8 +10,8 @@ use fullfold_core::external_search::ExternalSearchQuery;
 use crate::api::{ExternalItemOrigin, ItemKind, ItemSourceKind, ItemSummary};
 use crate::bg::{ExternalSearchRepo, Job, Msg};
 use crate::state::external_search::{
-    is_external_item_id, merge_external_query_tags, merge_tag_counts, source_kind_for_repo,
-    summary_from_hit,
+    is_external_item_id, merge_external_query_tags, pending_sync_repo_ids,
+    resolve_external_total, source_kind_for_repo, summary_from_hit, tags_for_space,
 };
 use crate::*;
 
@@ -36,6 +36,17 @@ pub(crate) fn external_filters_compatible(
 }
 
 impl AppView {
+    /// 记录本批后台成功同步的仓库，并用现有回包标记恢复其可用状态。
+    fn record_external_repos_synced(&mut self, synced_repos: &[String]) {
+        for repo_id in synced_repos {
+            self.external_search.synced_repos.insert(repo_id.clone());
+            self.external_search.sync_inflight.remove(repo_id);
+            if let Some(repo) = self.quiet.repos.iter_mut().find(|repo| &repo.id == repo_id) {
+                repo.available = true;
+            }
+        }
+    }
+
     /// 查询入口统一调用：按当前标签/搜索词决定是否展示外部来源并派发后台搜索。
     pub(crate) fn request_external_search(&mut self) {
         #[cfg(target_family = "wasm")]
@@ -98,43 +109,12 @@ impl AppView {
                     })
                     .collect()
             };
-            let repos: Vec<ExternalSearchRepo> = self
-                .quiet
-                .repos
-                .iter()
-                .filter_map(|repo| {
-                    source_kind_for_repo(repo.kind)?;
-                    let repo_root = PathBuf::from(&repo.path);
-                    let scan_root = if repo.kind == ExternalRepoKind::Obsidian {
-                        fullfold_core::external_source::obsidian_scan_root(&repo_root)
-                    } else {
-                        repo_root.clone()
-                    };
-                    let available =
-                        repo.available && !scan_root.as_os_str().is_empty() && scan_root.is_dir();
-                    Some(ExternalSearchRepo {
-                        repo_id: repo.id.clone(),
-                        repo_name: repo.name.clone(),
-                        kind: repo.kind,
-                        scan_root,
-                        repo_root,
-                        available,
-                    })
-                })
-                .collect();
-            for repo in repos.iter().filter(|repo| !repo.available) {
-                self.external_search.synced_repos.remove(&repo.repo_id);
-                self.external_search.sync_inflight.remove(&repo.repo_id);
-            }
-            let sync_repos: Vec<String> = repos
-                .iter()
-                .filter(|repo| {
-                    repo.available
-                        && !self.external_search.synced_repos.contains(&repo.repo_id)
-                        && !self.external_search.sync_inflight.contains(&repo.repo_id)
-                })
-                .map(|repo| repo.repo_id.clone())
-                .collect();
+            let repos = self.external_search_repos();
+            let sync_repos = pending_sync_repo_ids(
+                &repos,
+                &self.external_search.synced_repos,
+                &self.external_search.sync_inflight,
+            );
             self.external_search
                 .sync_inflight
                 .extend(sync_repos.iter().cloned());
@@ -179,30 +159,7 @@ impl AppView {
                 self.reapply_tag_counts();
                 return;
             }
-            let repos: Vec<ExternalSearchRepo> = self
-                .quiet
-                .repos
-                .iter()
-                .filter_map(|repo| {
-                    source_kind_for_repo(repo.kind)?;
-                    let repo_root = PathBuf::from(&repo.path);
-                    let scan_root = if repo.kind == ExternalRepoKind::Obsidian {
-                        fullfold_core::external_source::obsidian_scan_root(&repo_root)
-                    } else {
-                        repo_root.clone()
-                    };
-                    let available =
-                        repo.available && !scan_root.as_os_str().is_empty() && scan_root.is_dir();
-                    Some(ExternalSearchRepo {
-                        repo_id: repo.id.clone(),
-                        repo_name: repo.name.clone(),
-                        kind: repo.kind,
-                        scan_root,
-                        repo_root,
-                        available,
-                    })
-                })
-                .collect();
+            let repos = self.external_search_repos();
             self.bg.send(Job::ExternalTagCounts {
                 library_root: lib.root,
                 generation,
@@ -211,7 +168,9 @@ impl AppView {
         }
     }
 
-    /// 构造当前挂载的外部仓库查询描述（排除 Apple；扫描根/可用性与既有外部搜索一致）。
+    /// 构造当前挂载的外部仓库候选描述（排除 Apple；只装配扫描根路径，不做任何磁盘探测）。
+    ///
+    /// 候选根是否可读统一交给后台 `collect_active_external_sources` 用 `is_dir`/`read_dir` 判断。
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn external_search_repos(&self) -> Vec<ExternalSearchRepo> {
         self.quiet
@@ -225,15 +184,12 @@ impl AppView {
                 } else {
                     repo_root.clone()
                 };
-                let available =
-                    repo.available && !scan_root.as_os_str().is_empty() && scan_root.is_dir();
                 Some(ExternalSearchRepo {
                     repo_id: repo.id.clone(),
                     repo_name: repo.name.clone(),
                     kind: repo.kind,
                     scan_root,
                     repo_root,
-                    available,
                 })
             })
             .collect()
@@ -271,19 +227,11 @@ impl AppView {
             if repos.is_empty() {
                 return;
             }
-            for repo in repos.iter().filter(|repo| !repo.available) {
-                self.external_search.synced_repos.remove(&repo.repo_id);
-                self.external_search.sync_inflight.remove(&repo.repo_id);
-            }
-            let sync_repos: Vec<String> = repos
-                .iter()
-                .filter(|repo| {
-                    repo.available
-                        && !self.external_search.synced_repos.contains(&repo.repo_id)
-                        && !self.external_search.sync_inflight.contains(&repo.repo_id)
-                })
-                .map(|repo| repo.repo_id.clone())
-                .collect();
+            let sync_repos = pending_sync_repo_ids(
+                &repos,
+                &self.external_search.synced_repos,
+                &self.external_search.sync_inflight,
+            );
             self.external_search
                 .sync_inflight
                 .extend(sync_repos.iter().cloned());
@@ -331,10 +279,7 @@ impl AppView {
         let same_library = lib_root == library_root;
         if same_library {
             let synced_any = !synced_repos.is_empty();
-            for repo_id in &synced_repos {
-                self.external_search.synced_repos.insert(repo_id.clone());
-                self.external_search.sync_inflight.remove(repo_id);
-            }
+            self.record_external_repos_synced(&synced_repos);
             if complete {
                 self.external_search.sync_inflight.clear();
                 if synced_any {
@@ -358,7 +303,8 @@ impl AppView {
                     .into_iter()
                     .filter_map(summary_from_hit)
                     .collect();
-                panel.external_total = page.total.max(items.len());
+                let (total, _truncated) = resolve_external_total(page.total, items.len());
+                panel.external_total = total;
                 panel.external_hits = items;
             }
             Err(_) => {
@@ -374,9 +320,11 @@ impl AppView {
         cx.notify();
     }
 
-    /// 按内部原始计数与外部已验证计数重算统一标签计数（与当前来源过滤无关）。
+    /// 按当前空间重算标签计数：图库合并内部+外部已验证合计；剪藏只用内部原始计数。
+    /// 桥状态标签口径跟随空间且不掺入另一空间外部标签；迟到回包始终按“当前空间”重算。
     pub(crate) fn reapply_tag_counts(&mut self) {
-        let merged = merge_tag_counts(
+        let merged = tags_for_space(
+            self.space == AppSpace::Gallery,
             &self.collection.base_tags,
             &self.collection.external_tag_counts,
         );
@@ -422,6 +370,7 @@ impl AppView {
             &self.collection.base_items,
             self.collection.base_total,
             &self.external_search.items,
+            self.external_search.total,
             &self.navigation.conds.sources,
             external_active,
             self.space == AppSpace::Gallery,
@@ -454,10 +403,7 @@ impl AppView {
         // 同库同步完成信息即使对应过期查询轮次也保留，避免连续输入/清空搜索后重复全量扫描；
         // 查询结果本身仍严格按代次与轮次丢弃。
         if same_library {
-            for repo_id in &synced_repos {
-                self.external_search.synced_repos.insert(repo_id.clone());
-                self.external_search.sync_inflight.remove(repo_id);
-            }
+            self.record_external_repos_synced(&synced_repos);
             if complete {
                 self.external_search.sync_inflight.clear();
                 self.request_external_tag_counts();
@@ -477,11 +423,14 @@ impl AppView {
                     .into_iter()
                     .filter_map(summary_from_hit)
                     .collect();
-                self.external_search.total = items.len();
+                let (total, truncated) = resolve_external_total(page.total, items.len());
+                self.external_search.total = total;
+                self.external_search.truncated = truncated;
                 self.external_search.items = Rc::new(items);
             }
             Err(_) => {
                 self.external_search.total = 0;
+                self.external_search.truncated = false;
                 self.external_search.items = Rc::new(Vec::new());
             }
         }

@@ -343,6 +343,13 @@ impl AppView {
                     })
                 };
                 count.map(fmt_num).unwrap_or_else(|| "—".to_string())
+            } else if self.space == AppSpace::Gallery
+                && self.external_search.active
+                && self.external_search.generation == self.query_gen
+                && self.external_search.total_is_lower_bound()
+            {
+                // 索引过滤后总数无法确认：明确显示下界截断，绝不冒充精确总数。
+                format!("{}+", fmt_num(self.external_search.items.len()))
             } else {
                 fmt_num(self.presentation.roll_total.value())
             };

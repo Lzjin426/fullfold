@@ -19,7 +19,10 @@ pub(crate) struct ExternalSearchState {
     pub(crate) pending: bool,
     /// 当前轮命中的外部条目（已转换为列表摘要，带来源定位）。
     pub(crate) items: Rc<Vec<ItemSummary>>,
+    /// 当前轮命中总数（优先采用 `ExternalSearchPage.total`，不把已加载条数当总数）。
     pub(crate) total: usize,
+    /// 命中列表是否被页上限截断，或过滤后计数无法确认（界面明确显示截断）。
+    pub(crate) truncated: bool,
     /// 本会话已同步过索引的仓库 id；进入仓库重扫 / 添加移除仓库时失效。
     pub(crate) synced_repos: HashSet<String>,
     /// 已随在途外部查询请求同步、尚未回报完成的仓库 id；避免连续输入时重复排队全量扫描。
@@ -37,6 +40,7 @@ impl ExternalSearchState {
         self.pending = false;
         self.items = Rc::new(Vec::new());
         self.total = 0;
+        self.truncated = false;
         self.synced_repos.clear();
         self.sync_inflight.clear();
         self.panel_generation = self.panel_generation.wrapping_add(1);
@@ -50,7 +54,60 @@ impl ExternalSearchState {
         self.pending = active;
         self.items = Rc::new(Vec::new());
         self.total = 0;
+        self.truncated = false;
         self.round
+    }
+}
+
+/// 选出本次要请求后台按需同步的仓库候选 id（纯内存判断，不探测文件系统）。
+///
+/// 可用性由后台 `collect_active_external_sources` 判断；已在途的仓库不重复排队，
+/// 避免连续输入时重复全库扫描。
+pub(crate) fn pending_sync_repo_ids(
+    repos: &[crate::bg::ExternalSearchRepo],
+    synced: &HashSet<String>,
+    inflight: &HashSet<String>,
+) -> Vec<String> {
+    repos
+        .iter()
+        .filter(|repo| {
+            !synced.contains(&repo.repo_id) && !inflight.contains(&repo.repo_id)
+        })
+        .map(|repo| repo.repo_id.clone())
+        .collect()
+}
+
+/// 由 `ExternalSearchPage.total` 与已加载命中数得出界面总数与截断标记。
+///
+/// - `page.total` 是满足查询条件的真实总数（索引计数，不受页上限影响）；
+/// - `truncated = page.total > loaded`：命中列表只加载了前若干条，但总数真实；
+/// - 若计数反而小于实际命中（过滤后无法确认完整总数），绝不冒充精确总数，
+///   以已加载数为下界并标记截断（`total <= loaded` 时界面显示 `N+`）。
+pub(crate) fn resolve_external_total(page_total: usize, loaded: usize) -> (usize, bool) {
+    if page_total < loaded {
+        (loaded, true)
+    } else {
+        (page_total, page_total > loaded)
+    }
+}
+
+impl ExternalSearchState {
+    /// 总数是否只是无法确认上限时的下界（此时界面必须明确显示截断）。
+    pub(crate) fn total_is_lower_bound(&self) -> bool {
+        self.truncated && self.total <= self.items.len()
+    }
+}
+
+/// 按空间选择界面标签口径：图库空间合并外部已验证计数，剪藏空间只用内部原始计数。
+pub(crate) fn tags_for_space(
+    gallery: bool,
+    base: &[TagCount],
+    external: &HashMap<String, usize>,
+) -> Vec<TagCount> {
+    if gallery {
+        merge_tag_counts(base, external)
+    } else {
+        base.to_vec()
     }
 }
 
@@ -134,6 +191,7 @@ pub(crate) fn merge_items(
     base: &[ItemSummary],
     base_total: usize,
     external: &[ItemSummary],
+    external_total: usize,
     sources: &[ItemSourceKind],
     external_active: bool,
     gallery: bool,
@@ -149,12 +207,13 @@ pub(crate) fn merge_items(
         items.extend(base.iter().cloned());
     }
     let internal_total = if internal_allowed { base_total } else { 0 };
-    let mut external_total = 0;
+    let mut shown_external_total = 0;
     if external_allowed {
         items.extend(external.iter().cloned());
-        external_total = external.len();
+        // 总数用页面真实总数（不把页上限内的加载条数当总数）；异常时至少不低于已加载数。
+        shown_external_total = external_total.max(external.len());
     }
-    (items, internal_total.saturating_add(external_total))
+    (items, internal_total.saturating_add(shown_external_total))
 }
 
 /// 条目是否外部搜索结果（外部条目只读，不得进入内部删除/改写等操作）。

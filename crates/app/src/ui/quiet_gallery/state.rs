@@ -330,6 +330,10 @@ impl AppView {
                     repo.available = quiet_repo_available(&repo.path);
                     available = repo.available;
                 }
+                if !available {
+                    // 根目录失联时清掉本会话同步标记：重新接盘后可经后台同步回包恢复可用状态。
+                    self.external_search.synced_repos.remove(&repo_id);
+                }
                 // 目录仍在时，手动刷新失败保留正在看的画面，只给柔和提示；
                 // 目录本身已失联或首帧失败才落错误态，绝不把已删除仓库的旧画面留在屏上。
                 if available && matches!(self.quiet.phase, QuietGalleryPhase::Ready(_)) {

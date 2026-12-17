@@ -461,7 +461,11 @@ impl ExternalSearchIndex {
         Ok(())
     }
 
-    /// 标签改写后增量更新单张图片的索引标签与搜索文本（未索引的图片静默忽略）。
+    /// 标签改写后增量更新单张已知记录的索引标签与搜索文本。
+    ///
+    /// 来源尚未建索引/该图尚未同步时（全新库首次直接打标），仍只写入这条已知记录的
+    /// `item_tags`，让统一标签计数立即正确；不扫描来源或整库。搜索仍只命中已同步的
+    /// `items` 行，之后正常同步来源时会整体重建该来源索引。
     pub fn update_item_tags(
         &mut self,
         source_id: &str,
@@ -483,13 +487,13 @@ impl ExternalSearchIndex {
             "DELETE FROM item_tags WHERE source_id = ?1 AND rel = ?2",
             params![source_id, rel],
         )?;
+        for tag in &normalized {
+            tx.execute(
+                "INSERT OR IGNORE INTO item_tags(source_id, rel, tag) VALUES (?1, ?2, ?3)",
+                params![source_id, rel, tag],
+            )?;
+        }
         if let Some((name, folder, repo_name)) = row {
-            for tag in &normalized {
-                tx.execute(
-                    "INSERT OR IGNORE INTO item_tags(source_id, rel, tag) VALUES (?1, ?2, ?3)",
-                    params![source_id, rel, tag],
-                )?;
-            }
             let search = build_search_text(&name, &folder, &repo_name, &normalized);
             tx.execute(
                 "UPDATE items SET search = ?1 WHERE source_id = ?2 AND rel = ?3",
@@ -526,11 +530,12 @@ impl ExternalSearchIndex {
             rows.collect::<std::result::Result<Vec<_>, _>>()?
         };
         let changed = pairs.len();
+        // 一并清理尚未同步来源的已知记录标签（orphan item_tags），避免统一计数残留。
+        tx.execute(
+            "DELETE FROM item_tags WHERE tag = ?1",
+            params![normalized],
+        )?;
         for (source_id, rel, name, folder, repo_name) in pairs {
-            tx.execute(
-                "DELETE FROM item_tags WHERE source_id = ?1 AND rel = ?2 AND tag = ?3",
-                params![source_id, rel, normalized],
-            )?;
             let tags = tags_for(&tx, &source_id, &rel)?;
             let search = build_search_text(&name, &folder, &repo_name, &tags);
             tx.execute(

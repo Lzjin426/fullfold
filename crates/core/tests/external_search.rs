@@ -567,3 +567,66 @@ fn tagged_import_keeps_tags_first_time_and_only_adds_missing_on_duplicate() {
         vec!["外部改".to_string()]
     );
 }
+
+#[test]
+fn fresh_library_protected_tag_write_updates_known_record_count_without_scan() {
+    let lib = tempdir().unwrap();
+    let ext = tempdir().unwrap();
+    let root = ext.path().join("素材");
+    write_file(&root, "a.png", &tiny_png([1, 2, 3]));
+    let mut store = ExternalTagStore::open(lib.path()).unwrap();
+    store
+        .set_image_tags(&root, "a.png", &["蓝调".into()])
+        .unwrap();
+    let sid = source_id_for_root(&root);
+    // 全新库首次直接打标：索引里尚无该来源/条目行；只更新这一条已知记录，
+    // 统一计数立即为 1，不请求全库扫描，也不让未同步条目伪装成搜索结果。
+    let mut index = ExternalSearchIndex::open(lib.path()).unwrap();
+    assert!(index.tag_counts(std::slice::from_ref(&sid)).unwrap().is_empty());
+    index
+        .update_item_tags(&sid, "a.png", &["蓝调".into()])
+        .unwrap();
+    assert_eq!(
+        index.tag_counts(std::slice::from_ref(&sid)).unwrap().get("蓝调"),
+        Some(&1)
+    );
+    let page = index
+        .search(
+            &ExternalSearchQuery { tags: vec!["蓝调".into()], ..Default::default() },
+            &[sid.clone()],
+            600,
+            0,
+        )
+        .unwrap();
+    assert_eq!(page.total, 0, "未同步条目不应伪装成搜索结果");
+
+    // 全局删标同时清理未同步已知记录的标签计数。
+    index.remove_tag_everywhere("蓝调").unwrap();
+    assert!(index.tag_counts(std::slice::from_ref(&sid)).unwrap().is_empty());
+
+    // 正常同步后搜索与计数一致；页上限只截断命中列表，total 仍为真实总数。
+    index
+        .update_item_tags(&sid, "a.png", &["蓝调".into()])
+        .unwrap();
+    let src = source(ExternalRepoKind::Folder, "r", "素材", &root);
+    index.sync_source(&src, &store).unwrap();
+    let page = index
+        .search(
+            &ExternalSearchQuery { tags: vec!["蓝调".into()], ..Default::default() },
+            &[sid.clone()],
+            600,
+            0,
+        )
+        .unwrap();
+    assert_eq!(page.total, 1);
+    let limited = index
+        .search(
+            &ExternalSearchQuery { tags: vec!["蓝调".into()], ..Default::default() },
+            &[sid.clone()],
+            0,
+            0,
+        )
+        .unwrap();
+    assert_eq!(limited.total, 1);
+    assert_eq!(index.tag_counts(&[sid]).unwrap().get("蓝调"), Some(&1));
+}

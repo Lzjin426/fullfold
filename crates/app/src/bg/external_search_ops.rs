@@ -326,11 +326,14 @@ impl Worker {
     }
 }
 
-/// 过滤本次查询可用的外部来源（只读目录属性，不扫盘、不删除任何索引或标签记录）。
+/// 过滤本次查询可用的外部来源（后台线程只读根目录属性，不扫盘、不删除任何索引或标签记录）。
+///
+/// 候选根路径随请求进入后台后统一在这里做 `is_dir`/`read_dir` 判断，不信任界面线程
+/// 可能缓存的失联状态：离线启动后根目录重新可读时，显式查询/面板查询/标签计数都能恢复。
 fn collect_active_external_sources(repos: &[ExternalSearchRepo]) -> Vec<ExternalSearchSource> {
     let mut active: Vec<ExternalSearchSource> = Vec::new();
     for repo in repos {
-        if repo.kind == ExternalRepoKind::ApplePhotos || !repo.available {
+        if repo.kind == ExternalRepoKind::ApplePhotos {
             continue;
         }
         if repo.scan_root.as_os_str().is_empty()
@@ -382,14 +385,13 @@ mod active_source_tests {
     use fullfold_core::config::settings::ExternalRepoKind;
     use std::path::PathBuf;
 
-    fn repo(id: &str, kind: ExternalRepoKind, root: PathBuf, available: bool) -> ExternalSearchRepo {
+    fn repo(id: &str, kind: ExternalRepoKind, root: PathBuf) -> ExternalSearchRepo {
         ExternalSearchRepo {
             repo_id: id.to_string(),
             repo_name: id.to_string(),
             kind,
             scan_root: root.clone(),
             repo_root: root,
-            available,
         }
     }
 
@@ -401,12 +403,11 @@ mod active_source_tests {
         let file_root = dir.path().join("not-a-dir");
         std::fs::write(&file_root, b"x").unwrap();
         let repos = vec![
-            repo("ok", ExternalRepoKind::Folder, ok_root.clone(), true),
-            repo("off", ExternalRepoKind::Quiet, ok_root.clone(), false),
-            repo("apple", ExternalRepoKind::ApplePhotos, ok_root.clone(), true),
-            repo("gone", ExternalRepoKind::Obsidian, dir.path().join("gone"), true),
-            repo("file", ExternalRepoKind::Folder, file_root, true),
-            repo("empty", ExternalRepoKind::Folder, PathBuf::new(), true),
+            repo("ok", ExternalRepoKind::Folder, ok_root.clone()),
+            repo("apple", ExternalRepoKind::ApplePhotos, ok_root.clone()),
+            repo("gone", ExternalRepoKind::Obsidian, dir.path().join("gone")),
+            repo("file", ExternalRepoKind::Folder, file_root),
+            repo("empty", ExternalRepoKind::Folder, PathBuf::new()),
         ];
         let active = collect_active_external_sources(&repos);
         assert_eq!(active.len(), 1);
@@ -416,5 +417,19 @@ mod active_source_tests {
         // 过滤只发生在内存列表，不删除原有仓库目录或记录。
         assert!(repos.iter().any(|r| r.repo_id == "gone"));
         assert!(dir.path().join("gone").exists() == false);
+    }
+
+    #[test]
+    fn background_probe_recovers_root_became_readable_without_ui_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("reconnected");
+        let repos = vec![repo("repo", ExternalRepoKind::Folder, root.clone())];
+        // 离线启动时根目录不存在：后台判定为不活跃，结果隐藏。
+        assert!(collect_active_external_sources(&repos).is_empty());
+        // 根目录恢复后，下一次显式查询/标签计数在后台重新识别来源，无需界面探测。
+        std::fs::create_dir_all(&root).unwrap();
+        let active = collect_active_external_sources(&repos);
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].repo_id, "repo");
     }
 }

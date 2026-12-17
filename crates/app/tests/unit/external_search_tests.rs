@@ -6,8 +6,9 @@ use fullfold_core::external_search::ExternalSearchHit;
 use crate::api::{ItemKind, ItemSourceKind, ItemSummary, TagCount};
 use crate::state::external_search::{
     is_external_item, is_external_item_id, merge_external_query_tags, merge_items, merge_tag_counts,
-    selected_external_item, selection_has_external_ids, source_badge, source_kind_for_repo,
-    source_label, summary_from_hit, ExternalSearchState,
+    pending_sync_repo_ids, resolve_external_total, selected_external_item,
+    selection_has_external_ids, source_badge, source_kind_for_repo, source_label,
+    summary_from_hit, tags_for_space, ExternalSearchState,
 };
 use std::collections::HashMap;
 
@@ -102,13 +103,13 @@ fn merge_respects_default_internal_only_tag_search_and_source_filter() {
     let ext = vec![summary_from_hit(hit(ExternalRepoKind::Quiet, "a.png")).unwrap()];
 
     // 默认全部图片（外部未启用）：只看内部。
-    let (items, total) = merge_items(&base, 1, &ext, &[], false, true);
+    let (items, total) = merge_items(&base, 1, &ext, 1, &[], false, true);
     assert_eq!(items.len(), 1);
     assert_eq!(total, 1);
     assert!(items[0].origin.is_none());
 
     // 点标签/搜索：内部 + 外部同时展示，总数等于展示条数。
-    let (items, total) = merge_items(&base, 1, &ext, &[], true, true);
+    let (items, total) = merge_items(&base, 1, &ext, 1, &[], true, true);
     assert_eq!(items.len(), 2);
     assert_eq!(total, 2);
     assert!(items.iter().any(|i| i.origin.is_some()));
@@ -118,6 +119,7 @@ fn merge_respects_default_internal_only_tag_search_and_source_filter() {
         &base,
         1,
         &ext,
+        1,
         &[ItemSourceKind::Quiet],
         true,
         true,
@@ -134,6 +136,7 @@ fn merge_respects_default_internal_only_tag_search_and_source_filter() {
         &base,
         1,
         &ext,
+        1,
         &[ItemSourceKind::Internal],
         true,
         true,
@@ -143,7 +146,7 @@ fn merge_respects_default_internal_only_tag_search_and_source_filter() {
     assert!(items[0].origin.is_none());
 
     // 剪藏空间永远只有内部列表，且总数仍来自内部。
-    let (items, total) = merge_items(&base, 1, &ext, &[], true, false);
+    let (items, total) = merge_items(&base, 1, &ext, 1, &[], true, false);
     assert_eq!(items.len(), 1);
     assert_eq!(total, 1);
 }
@@ -216,4 +219,109 @@ fn external_selection_is_single_readonly_and_never_mixed_with_internal_ids() {
     assert!(selection_has_external_ids(&[ext[0].id.clone()]));
     assert!(selection_has_external_ids(&["cap_1".into(), ext[0].id.clone()]));
     assert!(!selection_has_external_ids(&["cap_1".into()]));
+}
+
+#[test]
+fn external_total_uses_page_total_and_handles_filter_space_and_stale_rounds() {
+    let base = vec![internal("cap_1"), internal("cap_2")];
+    let ext = vec![summary_from_hit(hit(ExternalRepoKind::Quiet, "a.png")).unwrap()];
+    // 真实总数 50,001，只加载了 1 条：不能把加载条数当总数。
+    let (items, total) = merge_items(&base, 4, &ext, 50_001, &[], true, true);
+    assert_eq!(items.len(), 3);
+    assert_eq!(total, 4 + 50_001);
+    // 来源过滤只选 Quiet：隐藏内部，总数仍为外部真实总数。
+    let (items, total) = merge_items(
+        &base,
+        4,
+        &ext,
+        50_001,
+        &[ItemSourceKind::Quiet],
+        true,
+        true,
+    );
+    assert_eq!(items.len(), 1);
+    assert_eq!(total, 50_001);
+    // 来源过滤只选内部：外部总数不得混入。
+    let (items, total) = merge_items(
+        &base,
+        4,
+        &ext,
+        50_001,
+        &[ItemSourceKind::Internal],
+        true,
+        true,
+    );
+    assert_eq!(items.len(), 2);
+    assert_eq!(total, 4);
+    // 剪藏空间永远只用内部总数。
+    let (items, total) = merge_items(&base, 4, &ext, 50_001, &[], true, false);
+    assert_eq!(items.len(), 2);
+    assert_eq!(total, 4);
+
+    assert_eq!(resolve_external_total(50_001, 50_000), (50_001, true));
+    assert_eq!(resolve_external_total(50_000, 50_000), (50_000, false));
+    // 过滤后计数反而小于实际命中：不冒充精确总数，按已加载下界标截断。
+    assert_eq!(resolve_external_total(0, 50_000), (50_000, true));
+
+    let mut state = ExternalSearchState::default();
+    state.items = std::rc::Rc::new(vec![ext[0].clone()]);
+    state.total = 1;
+    state.truncated = true;
+    assert!(state.total_is_lower_bound(), "下界必须明确显示截断");
+    state.total = 50_001;
+    assert!(!state.total_is_lower_bound(), "真实总数可精确显示");
+
+    // 迟到/新一轮查询清空旧总数与截断标记。
+    let mut state = ExternalSearchState::default();
+    state.total = 50_001;
+    state.truncated = true;
+    let _ = state.begin_round(9, true);
+    assert_eq!(state.total, 0);
+    assert!(!state.truncated);
+}
+
+#[test]
+fn tag_counts_follow_space_and_clips_never_mix_external() {
+    let base = vec![
+        TagCount { name: "蓝调".into(), count: 4 },
+        TagCount { name: "极简".into(), count: 3 },
+    ];
+    let mut external = HashMap::new();
+    external.insert("蓝调".to_string(), 3usize);
+    external.insert("外部孤标签".to_string(), 2);
+    let gallery = tags_for_space(true, &base, &external);
+    let count = |list: &[TagCount], name: &str| {
+        list.iter().find(|tc| tc.name == name).map(|tc| tc.count)
+    };
+    assert_eq!(count(&gallery, "蓝调"), Some(7));
+    assert_eq!(count(&gallery, "外部孤标签"), Some(2));
+    // 剪藏空间只保留内部原始计数与标签：不出现外部标签，计数不被外部抬高。
+    let clips = tags_for_space(false, &base, &external);
+    let pairs = |list: &[TagCount]| {
+        list.iter().map(|tc| (tc.name.clone(), tc.count)).collect::<Vec<_>>()
+    };
+    assert_eq!(pairs(&clips), pairs(&base));
+    assert_eq!(count(&clips, "蓝调"), Some(4));
+    assert_eq!(count(&clips, "外部孤标签"), None);
+}
+
+#[test]
+fn sync_candidates_only_queue_unsynced_and_not_inflight_repos() {
+    use crate::bg::ExternalSearchRepo;
+    let repo = |id: &str| ExternalSearchRepo {
+        repo_id: id.to_string(),
+        repo_name: id.to_string(),
+        kind: ExternalRepoKind::Folder,
+        scan_root: std::path::PathBuf::from(format!("/isolated/{id}")),
+        repo_root: std::path::PathBuf::from(format!("/isolated/{id}")),
+    };
+    let repos = vec![repo("synced"), repo("inflight"), repo("fresh")];
+    let mut synced = std::collections::HashSet::new();
+    synced.insert("synced".to_string());
+    let mut inflight = std::collections::HashSet::new();
+    inflight.insert("inflight".to_string());
+    // 候选列表不按界面缓存的失联状态过滤；仅按本会话同步标记去重。可用性由后台判定。
+    assert_eq!(pending_sync_repo_ids(&repos, &synced, &inflight), vec!["fresh"]);
+    inflight.insert("fresh".to_string());
+    assert!(pending_sync_repo_ids(&repos, &synced, &inflight).is_empty());
 }

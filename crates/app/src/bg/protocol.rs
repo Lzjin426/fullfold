@@ -576,7 +576,6 @@ pub struct ExternalSearchRepo {
     pub scan_root: PathBuf,
     /// 仓库根（用于所属文件夹展示前缀）。
     pub repo_root: PathBuf,
-    pub available: bool,
 }
 
 /// 外部导入时待后台核对的标签来源条目：原文件路径 + 标签来源根 + 相对路径。

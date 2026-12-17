@@ -187,6 +187,8 @@ impl AppView {
         self.collection.hovered_gallery_item = None;
         self.break_view_motion();
         self.space = next;
+        // 切空间立即按新空间重算标签口径（剪藏不混入外部标签/计数；迟到回包也按当前空间重算）。
+        self.reapply_tag_counts();
         // 切空间（Clips ↔ Gallery）一律关闭页内查找并清空命中。
         self.close_reader_find_silent(cx);
         // 分段滑块与空间同源：从当前动画位置接力到新目标（快速连点不闪跳）；
