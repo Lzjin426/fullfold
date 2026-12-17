@@ -961,11 +961,15 @@ fn download_link_expired_hint_keeps_retry_and_only_offers_valid_source_page() {
     assert!(en_lower.contains("retry"), "{en}");
     assert!(!en.contains("404") && !en.contains("410"), "{en}");
 
-    // 旧登录提示仍使用条目来源；非链接失效类错误不会显示新增入口。
+    // 登录提示优先使用条目真实视频页（与失效提示复用同一校验），非链接失效类错误不显示入口。
     let page = "https://example.com/post/1";
     let source = Some("https://example.com/original");
     assert_eq!(
         download_failure_source_url(&login, page, None, source).as_deref(),
+        Some(page)
+    );
+    assert_eq!(
+        download_failure_source_url(&login, "", None, source).as_deref(),
         source
     );
     for reason in [&unsupported, &network, "下载失败：未识别的错误"] {
