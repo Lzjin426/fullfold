@@ -700,6 +700,8 @@ impl AppView {
                     let adopt_payload = crate::snapshot_webview::adopt_sync_payload(
                         &item.id,
                         &clip.image_adopt.dests,
+                        &clip.image_adopt.statuses,
+                        is_dark,
                     );
                     self.snapshot_webview.sync_adopt(&adopt_payload);
                 }

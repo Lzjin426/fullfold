@@ -328,6 +328,8 @@ impl AppView {
         }
         // 切换前先把正在编辑的批注草稿落盘，再彻底清空临时交互态。
         self.flush_highlight_note(cx);
+        // 快照页内一次性配图菜单随呈现切换作废。
+        self.image_adopt_flow.snapshot_menu = None;
         // 网页快照没有页内查找与原位视频播放语义：切过去时立即收口并卸载原位视频。
         if mode == ReaderViewMode::Snapshot {
             self.video.deactivate_video();

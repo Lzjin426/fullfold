@@ -87,6 +87,8 @@ pub(crate) struct AdoptFlowState {
     pub request_seq: u64,
     /// 待定位的图库条目 `(item_id, 是否已发起查询)`。
     pub pending_gallery_locate: Option<(ItemId, bool)>,
+    /// 快照页内一次性配图菜单当前展开的目标 `(item_id, dest)`（用于诊断与防过期误加）。
+    pub snapshot_menu: Option<(ItemId, String)>,
 }
 
 /// 菜单 / 灯箱工具栏入口文案：已入库显示「✓ 已加入图库」，其余显示「＋ 加入图库」。
@@ -581,8 +583,60 @@ impl AppView {
         }
     }
 
-    /// 快照页右键本地正文配图：仅接受当前显示文章的本地已存配图目标并弹出配图菜单。
-    pub(crate) fn handle_snapshot_adopt_menu_message(
+    /// GPUI 侧收到 Esc：先关闭快照页内一次性配图菜单并由脚本回报收口。
+    pub(crate) fn close_snapshot_image_menu(&mut self, cx: &mut Context<Self>) {
+        if self.image_adopt_flow.snapshot_menu.take().is_none() {
+            return;
+        }
+        self.snapshot_webview.close_snapshot_menu();
+        #[cfg(feature = "devtools")]
+        {
+            self.dev_dirty = true;
+        }
+        cx.notify();
+    }
+
+    /// 应用快照页内配图菜单的开合状态；菜单目标必须仍属于当前展示的快照文章配图。
+    pub(crate) fn apply_snapshot_menu_state(
+        &mut self,
+        message: crate::snapshot_webview::SnapshotMenuStateMessage,
+        cx: &mut Context<Self>,
+    ) {
+        if message.open {
+            let in_snapshot = self.clip_reader.as_ref().is_some_and(|clip| {
+                clip.view_mode == crate::ui::reader_pane::ReaderViewMode::Snapshot
+                    && clip.snapshot.is_some()
+            });
+            let Some((article_id, dest)) =
+                self.current_article_image_dest(&message.item_id, &message.dest)
+            else {
+                cx.notify();
+                return;
+            };
+            if !in_snapshot {
+                cx.notify();
+                return;
+            }
+            self.image_adopt_flow.snapshot_menu = Some((article_id, dest));
+        } else if self
+            .image_adopt_flow
+            .snapshot_menu
+            .as_ref()
+            .is_some_and(|(item_id, dest)| {
+                item_id == &message.item_id && dest == &message.dest
+            })
+        {
+            self.image_adopt_flow.snapshot_menu = None;
+        }
+        #[cfg(feature = "devtools")]
+        {
+            self.dev_dirty = true;
+        }
+        cx.notify();
+    }
+
+    /// 快照页内一次性配图菜单点击「加入图库」：仅接受当前显示文章的本地已存配图目标。
+    pub(crate) fn handle_snapshot_adopt_message(
         &mut self,
         message: crate::snapshot_webview::SnapshotAdoptMessage,
         cx: &mut Context<Self>,
@@ -604,16 +658,12 @@ impl AppView {
         else {
             return;
         };
-        let (origin_x, origin_y, _, _, _) = self.snapshot_webview.viewport_sink().get();
-        let pos = point(px(origin_x + message.x), px(origin_y + message.y));
-        self.show_context_menu(ContextMenu {
-            kind: ContextMenuKind::ReaderImageWidth {
-                item_id: article_id,
-                dest,
-            },
-            pos,
-        });
-        cx.notify();
+        self.image_adopt_flow.snapshot_menu = None;
+        #[cfg(feature = "devtools")]
+        {
+            self.dev_dirty = true;
+        }
+        self.request_adopt_article_image(article_id, dest, cx);
     }
 }
 

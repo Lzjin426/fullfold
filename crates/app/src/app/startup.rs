@@ -632,12 +632,24 @@ impl AppView {
                     }
                     continue;
                 }
-                // 快照页正文配图右键：只认本条目真实已存本地配图并弹出配图菜单。
+                // 快照页内一次性配图菜单开合状态：只更新诊断态，不触碰遮挡矩阵。
+                if let Some(menu_state) =
+                    crate::snapshot_webview::parse_snapshot_menu_state_message(&message)
+                {
+                    let alive = this.update(cx, |this, cx| {
+                        this.apply_snapshot_menu_state(menu_state, cx);
+                    });
+                    if alive.is_err() {
+                        break;
+                    }
+                    continue;
+                }
+                // 快照页内一次性配图菜单点击：只认本条目真实已存本地配图并走统一入库流程。
                 if let Some(adopt) =
                     crate::snapshot_webview::parse_adopt_image_message(&message)
                 {
                     let alive = this.update(cx, |this, cx| {
-                        this.handle_snapshot_adopt_menu_message(adopt, cx);
+                        this.handle_snapshot_adopt_message(adopt, cx);
                     });
                     if alive.is_err() {
                         break;
