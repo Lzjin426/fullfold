@@ -247,7 +247,7 @@ impl AppView {
                     .text_size(px(11.5))
                     .line_height(relative(1.45))
                     .text_color(s.text2)
-                    .child(crate::i18n::t("开启后不自动加载当前屏的 iCloud 缩略图；点云朵或明确重试时才加载单张。")),
+                    .child(crate::i18n::t("开启后停止在浏览时自动加载当前屏的 iCloud 缩略图；点云朵、主动打开大图或重试只按需加载当前一张。")),
             );
         let privacy = section(
             crate::i18n::t("隐私"),

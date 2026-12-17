@@ -151,8 +151,8 @@ pub struct AppSettings {
     /// 匿名每日使用统计开关（默认开启；开发版/测试隔离环境永远不上报，
     /// 关闭会立即删除本地 `telemetry.json` 与未发计数）。
     pub telemetry_enabled: bool,
-    /// 相册省流量：开启后不自动加载当前屏的 iCloud 缩略图，仅在点云朵或明确重试时
-    /// 按需加载单张；旧配置缺省关闭（即默认自动补当前屏）。
+    /// 相册省流量：开启后停止浏览时自动加载当前屏的 iCloud 缩略图；点云朵、主动打开
+    /// 大图或重试仍按需加载当前一张（不改变单张路径）；旧配置缺省关闭（即默认自动补当前屏）。
     pub apple_photos_data_saver: bool,
     /// 全局捕获热键（Ctrl+Alt+V / ⌥⌘V）开关（默认开启；下次启动生效）。
     pub global_capture_hotkey: bool,

@@ -24,8 +24,8 @@ impl AppView {
 
     /// 设置 → 高级「相册省流量」：写入设置并立即生效。
     ///
-    /// 开启（或任何保存后的重设）都会立刻撤销自动队列与在途任务；此后直到用户点云朵
-    /// 或明确重试才按需加载单张。关闭时等当前屏下一次观察重新停滚计时后恢复自动补图。
+    /// 开启会立刻撤销自动队列与在途任务，停止浏览时自动补图；点云朵、主动打开大图
+    /// 或重试仍走既有单张按需路径，只影响当前一张。关闭时等当前屏下一次观察重新停滚计时后恢复自动补图。
     pub(crate) fn set_apple_photos_data_saver(&mut self, on: bool, cx: &mut Context<Self>) {
         if self.settings.apple_photos_data_saver == on {
             return;
@@ -34,7 +34,7 @@ impl AppView {
         self.cancel_apple_auto_requests();
         self.save_preferences();
         self.show_notice(if on {
-            crate::i18n::t("已开启相册省流量，仅在点云朵或明确重试时加载单张").into()
+            crate::i18n::t("已开启相册省流量，已停止浏览时自动补图；点云朵、主动打开大图或重试只加载当前一张").into()
         } else {
             crate::i18n::t("已关闭相册省流量，将自动加载当前屏的 iCloud 缩略图").into()
         });
@@ -186,7 +186,7 @@ impl AppView {
                     if let Some(ApplePreviewPhase::Ready(path)) = phase
                         && path.is_file()
                     {
-                        self.backfill_apple_small_thumbs(&card.local_id, &path);
+                        self.backfill_apple_small_thumbs_auto(&card.local_id, &path);
                     }
                 }
                 AppleAutoCardDecision::Ignore => {
@@ -241,7 +241,7 @@ impl AppView {
                     self.quiet.apple.auto.finish_request(&key, dispatch.generation);
                     self.quiet
                         .thumbs
-                        .request_derived_thumb(&thumb_key, card.flat_ix, &self.bg);
+                        .request_derived_thumb_auto(&thumb_key, card.flat_ix, &self.bg);
                     continue;
                 }
                 self.bg.send(Job::ApplePhotosAutoThumb {
@@ -259,6 +259,36 @@ impl AppView {
             // 清掉本次入队状态，确保浏览器演示绝不触发真实相册请求。
             self.cancel_apple_auto_requests();
         }
+    }
+
+    /// 当前屏自动派生小图：只补未尝试尺寸；尊重已有成功、在途、失败与取消终态。
+    /// 云端占位说明本地原始缩略图不可取，允许由已落盘的本地高清预览转为一次派生；
+    /// 其随后失败会命中失败终态，不会随渲染循环。
+    pub(crate) fn backfill_apple_small_thumbs_auto(
+        &mut self,
+        local_id: &str,
+        preview_path: &std::path::Path,
+    ) -> bool {
+        if !self.apple_preview_allowed(local_id)
+            || self.apple_preview_cache_path(local_id).as_deref() != Some(preview_path)
+            || !preview_path.is_file()
+        {
+            return false;
+        }
+        let source = std::path::PathBuf::from(format!(
+            "{}{}",
+            fullfold_core::quiet_gallery::APPLE_PHOTO_SOURCE_PREFIX,
+            local_id
+        ));
+        let mut changed = false;
+        for px in [128u32, 256, 512] {
+            changed |= self.quiet.thumbs.request_derived_thumb_auto(
+                &(source.clone(), px),
+                crate::ui::quiet_gallery_view::QUIET_THUMB_PINNED,
+                &self.bg,
+            );
+        }
+        changed
     }
 
     /// 自动补图回包落地：代次、授权上下文、当前屏与手动优先任一不符都静默丢弃且不写缓存。

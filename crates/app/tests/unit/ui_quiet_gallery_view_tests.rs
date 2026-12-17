@@ -806,6 +806,55 @@ fn derived_thumb_request_keeps_existing_local_and_replaces_only_missing_placehol
 }
 
 #[::core::prelude::v1::test]
+fn auto_derived_thumb_respects_failed_canceled_terminal_and_keeps_unattempted_sizes() {
+    let bg = crate::bg::Bg::start();
+    let mut cache = QuietThumbCache::new();
+    cache.set_cache_root(PathBuf::from("/tmp/fullfold-cache-test"));
+    let source = PathBuf::from("apple-photo://A/L0/AUTO-DERIVE");
+    let ok_key = (source.clone(), 128u32);
+    let ok_path = PathBuf::from("/tmp/fullfold-derived-128.jpg");
+    cache.insert(ok_key.clone(), ok_path.clone());
+    let failed_key = (source.clone(), 256u32);
+    cache.mark_failed(failed_key.clone());
+    let canceled_key = (source.clone(), 512u32);
+    cache.mark_canceled(canceled_key.clone());
+
+    // 模拟每帧渲染反复走自动派生：成功 / 失败 / 取消终态都不得被清掉或重新排队。
+    for _ in 0..4 {
+        assert!(!cache.request_derived_thumb_auto(&ok_key, 0, &bg));
+        assert!(!cache.request_derived_thumb_auto(&failed_key, 0, &bg));
+        assert!(!cache.request_derived_thumb_auto(&canceled_key, 0, &bg));
+    }
+    assert_eq!(cache.get(&ok_key), Some(ok_path.clone()));
+    assert!(cache.failed(&failed_key));
+    assert!(cache.canceled(&canceled_key));
+    assert!(cache.queue.is_empty() && cache.pending.is_empty() && cache.in_flight.is_empty());
+    assert!(!bg.busy(), "失败 / 取消终态不得因自动派生反复派发");
+
+    // 云端占位说明本地原始缩略图不可取：已有本地预览仍可转为一次派生并清 cloud。
+    let cloud_key = (source.clone(), 1024u32);
+    cache.mark_cloud(cloud_key.clone());
+    assert!(cache.request_derived_thumb_auto(&cloud_key, 0, &bg));
+    assert!(!cache.cloud(&cloud_key), "本地预览派生应清除云端占位");
+    assert!(cache.pending_or_queued(&cloud_key));
+    assert!(cache.failed(&failed_key));
+    assert!(cache.canceled(&canceled_key));
+    assert_eq!(cache.get(&ok_key), Some(ok_path.clone()));
+
+    // 未尝试尺寸仍可由自动派生补一次；已有成功条目与终态保持不变。
+    let fresh_key = (source, 2048u32);
+    assert!(cache.request_derived_thumb_auto(&fresh_key, 0, &bg));
+    assert!(cache.pending_or_queued(&fresh_key));
+    assert_eq!(cache.get(&ok_key), Some(ok_path.clone()));
+    assert!(cache.failed(&failed_key));
+    assert!(cache.canceled(&canceled_key));
+
+    // 显式云朵 / 失败重试仍允许恢复失败尺寸。
+    assert!(cache.request_derived_thumb(&failed_key, 0, &bg));
+    assert!(!cache.failed(&failed_key), "显式重试才清除失败终态");
+}
+
+#[::core::prelude::v1::test]
 fn apple_placeholder_action_only_targets_apple_photos_and_distinguishes_states() {
     use super::apple_placeholder::{apple_placeholder_state, AppleLocalAction};
     use crate::state::quiet::ApplePreviewPhase;

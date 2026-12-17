@@ -19,7 +19,7 @@ impl AppView {
         Some(fullfold_core::meta_dir(&lib.root).join("cache"))
     }
 
-    fn apple_preview_cache_path(&self, local_id: &str) -> Option<PathBuf> {
+    pub(crate) fn apple_preview_cache_path(&self, local_id: &str) -> Option<PathBuf> {
         let base = self.apple_cache_base()?;
         let hash = crate::platform::apple_photos::id_hash_hex(local_id);
         Some(
@@ -447,7 +447,7 @@ impl AppView {
 
     /// 当前 Apple 预览是否允许读写缓存/发起请求：必须处于已核验授权的 Apple 仓库，
     /// 且目标照片仍在当前可见清单中（切库、撤权、收窄或资产移除后一律拒绝）。
-    fn apple_preview_allowed(&self, local_id: &str) -> bool {
+    pub(crate) fn apple_preview_allowed(&self, local_id: &str) -> bool {
         self.is_apple_repo_active()
             && self.quiet.apple.permission.can_read()
             && !self.apple_content_unverified()

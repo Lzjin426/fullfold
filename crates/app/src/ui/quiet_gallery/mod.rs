@@ -405,6 +405,28 @@ impl QuietThumbCache {
         flat_ix: usize,
         bg: &crate::bg::Bg,
     ) -> bool {
+        self.request_derived_thumb_inner(key, flat_ix, bg, true)
+    }
+
+    /// 自动派生（当前屏已有成功预览时回填小图）：尊重该尺寸已有的成功、在途、
+    /// 失败与取消终态，不反复重排失败 / 取消尺寸；云端占位允许由本地已落盘预览
+    /// 转为一次本地派生（清除 cloud），其随后失败会命中终态而不循环。
+    pub(crate) fn request_derived_thumb_auto(
+        &mut self,
+        key: &(PathBuf, u32),
+        flat_ix: usize,
+        bg: &crate::bg::Bg,
+    ) -> bool {
+        self.request_derived_thumb_inner(key, flat_ix, bg, false)
+    }
+
+    fn request_derived_thumb_inner(
+        &mut self,
+        key: &(PathBuf, u32),
+        flat_ix: usize,
+        bg: &crate::bg::Bg,
+        allow_retry: bool,
+    ) -> bool {
         if self.entries.contains_key(key) || self.pending.contains(key) {
             return false;
         }
@@ -415,9 +437,15 @@ impl QuietThumbCache {
         {
             return false;
         }
-        self.failed.remove(key);
+        if !allow_retry && (self.failed.contains(key) || self.canceled.contains(key)) {
+            return false;
+        }
+        if allow_retry {
+            self.failed.remove(key);
+            self.canceled.remove(key);
+        }
+        // 云端占位说明本地原始缩略图不可取；已有本地高清预览可直接派生补回。
         self.cloud.remove(key);
-        self.canceled.remove(key);
         self.request(key, flat_ix, bg, QuietThumbPriority::Visible);
         true
     }
