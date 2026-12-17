@@ -2132,7 +2132,7 @@
         "description": "UI text"
     },
     "dragVideo5": {
-        "message": "未授权转交登录状态，仅登记视频条目，未开始下载",
+        "message": "未授权转交登录状态，仅提交视频条目信息，未开始下载",
         "description": "UI text"
     },
     "dragVideo6": {
@@ -2144,7 +2144,7 @@
         "description": "UI text"
     },
     "dragVideo8": {
-        "message": "桌面端版本不支持拖拽自动下载，仅登记视频条目",
+        "message": "桌面端版本不支持拖拽自动下载，仅提交视频条目信息",
         "description": "UI text"
     },
     "dragVideo9": {
@@ -2168,7 +2168,19 @@
         "description": "UI text"
     },
     "videoSourceMismatch": {
-        "message": "视频来源与当前网站不一致，未转交登录状态，仅登记视频条目，未开始下载",
+        "message": "视频来源与当前网站不一致，未转交登录状态，仅提交视频条目信息，未开始下载",
+        "description": "UI text"
+    },
+    "videoSaveSubmittedTitle": {
+        "message": "视频信息已提交到 Fullfold",
+        "description": "UI text"
+    },
+    "videoSaveSubmittedDetail": {
+        "message": "正在写入剪藏栏；完成情况以桌面端提示为准，写入后可下载或本地播放。",
+        "description": "UI text"
+    },
+    "videoSaveSubmittedLog": {
+        "message": "视频信息已提交 {0}",
         "description": "UI text"
     }
 }

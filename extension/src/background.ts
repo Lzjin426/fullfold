@@ -952,14 +952,14 @@ async function handleSavePageVideoMessage(
       if (!sessionSourceAllowed) {
         // 跨站链接绝不借用第三方平台登录态：不弹窗、不读 Cookie、不自动下载。
         autoDownload = false;
-        note = t('视频来源与当前网站不一致，未转交登录状态，仅登记视频条目，未开始下载');
+        note = t('视频来源与当前网站不一致，未转交登录状态，仅提交视频条目信息，未开始下载');
       } else {
         const agreed =
           (await loadVideoCookieConsent()) || (await askVideoCookieConsent(tabId, pageUrl, platform));
         if (!agreed) {
           // 未授权转交登录态：保留条目登记，但不发起下载，不新增读取权限。
           autoDownload = false;
-          note = t('未授权转交登录状态，仅登记视频条目，未开始下载');
+          note = t('未授权转交登录状态，仅提交视频条目信息，未开始下载');
         } else {
           const transferred = await transferVideoSession(probe.port, token, pageUrl, platform);
           if (!transferred) note = t('未读取到登录状态，下载可能需要登录');
@@ -984,7 +984,7 @@ async function handleSavePageVideoMessage(
       return { ok: false, outcome: 'failed', message: describeFailure(result.message).message };
     }
     if (!autoCapable) {
-      note = t('桌面端版本不支持拖拽自动下载，仅登记视频条目');
+      note = t('桌面端版本不支持拖拽自动下载，仅提交视频条目信息');
     }
     return {
       ok: true,

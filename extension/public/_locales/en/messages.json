@@ -2132,7 +2132,7 @@
         "description": "UI text"
     },
     "dragVideo5": {
-        "message": "Login state not shared; only the video entry was saved, download not started",
+        "message": "Login state not shared; only the video item info was submitted, download not started",
         "description": "UI text"
     },
     "dragVideo6": {
@@ -2144,7 +2144,7 @@
         "description": "UI text"
     },
     "dragVideo8": {
-        "message": "Desktop version does not support drag auto-download; only the video entry was saved",
+        "message": "Desktop version does not support drag auto-download; only the video item info was submitted",
         "description": "UI text"
     },
     "dragVideo9": {
@@ -2168,7 +2168,19 @@
         "description": "UI text"
     },
     "videoSourceMismatch": {
-        "message": "The video source does not match this site; sign-in cookies were not shared, only the video item was saved, and no download started",
+        "message": "The video source does not match this site; sign-in cookies were not shared, only the video item info was submitted, and no download started",
+        "description": "UI text"
+    },
+    "videoSaveSubmittedTitle": {
+        "message": "Video info submitted to Fullfold",
+        "description": "UI text"
+    },
+    "videoSaveSubmittedDetail": {
+        "message": "Writing to Clips; check the desktop notification for the result. Once written, you can download or play it locally.",
+        "description": "UI text"
+    },
+    "videoSaveSubmittedLog": {
+        "message": "Video info submitted {0}",
         "description": "UI text"
     }
 }

@@ -231,6 +231,37 @@ describe('弹窗保存任务统一按真实入库报告判定（回归）', () =
     }
   });
 
+  it('视频登记 202 仅表示受理：提示已提交，不提前宣称已保存或已登记', async () => {
+    const observed: Observed = { notices: [], finishes: [] };
+    const captures: Array<Record<string, unknown>> = [];
+    installChrome();
+    installFetch({ job_id: 'video-job-1' }, captures);
+    const { runSaveTask } = await import('../src/lib/saveTasks');
+    const finish = await runSaveTask(
+      {
+        taskId: 'task-video',
+        kind: 'video',
+        tabId: 1,
+        pageUrl: 'https://x.com/alice/status/1',
+        pageTitle: '示例视频',
+        label: '已存视频',
+        options: {},
+        platform: 'x',
+      },
+      hooks(observed),
+    );
+    expect(captures).toHaveLength(1);
+    expect(finish.outcome).toBe('saved');
+    expect(finish.title).toBe('视频信息已提交到 Fullfold');
+    expect(finish.detail).toContain('桌面端提示为准');
+    expect(finish.detail).not.toContain('已保存');
+    const success = observed.notices.find((entry) => entry.ok);
+    expect(success?.notice.title).toBe('视频信息已提交到 Fullfold');
+    expect(success?.message).not.toContain('已存视频');
+    expect(success?.message).not.toContain('已登记');
+    expect(success?.message).not.toContain('已保存');
+  });
+
   it('有效报告仍按真实类型展示：已存在与部分图片成功不误报全失败', async () => {
     const existsObserved: Observed = { notices: [], finishes: [] };
     const existsFinish = await runImagesCase(

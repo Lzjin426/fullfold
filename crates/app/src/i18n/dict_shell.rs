@@ -62,7 +62,7 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("这个视频的链接可能已失效，可以点「重试」；如果原网页仍可访问，也可以打开原网页查看。", "This video link may have expired. You can click “Retry”; if the source page is still accessible, you can open it to check."),
     ("这个链接暂不支持下载：可能是直播、已删除或不支持的站点。", "This link cannot be downloaded: it may be a live stream, deleted, or from an unsupported site."),
     ("这张 Quiet 图片暂时无法解码", "This Quiet image cannot be decoded right now"),
-    ("这条视频需要登录该网站才能下载，请先在浏览器登录并重新点一次「剪藏网页」后再试。", "This video needs a site login to download. Sign in with your browser, then click “Clip page” again."),
+    ("下载时需要网站登录或权限。请打开原网页确认；如果网页提供下载，保存后可拖入 Fullfold。", "Downloading may require signing in to the website or having permission. Open the original page to check; if the page offers a download, save it and drag it into Fullfold."),
     ("这里还没有内容", "Nothing here yet"),
     ("进入大图详情 / 返回", "Open image details / back"),
     ("连接", "Connections"),

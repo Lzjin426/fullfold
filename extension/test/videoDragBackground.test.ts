@@ -216,7 +216,7 @@ describe('后台拖拽视频提交', () => {
     expect(c.videoBodies).toHaveLength(1);
     expect(c.videoBodies[0]!.auto_download).toBeUndefined();
     expect(result.degraded).toBe(true);
-    expect(String(result.note)).toContain('仅登记');
+    expect(String(result.note)).toContain('仅提交视频条目信息');
   });
 
   it('需要登录态的平台未同意：不读取 Cookie、不自动下载，仅登记条目', async () => {
@@ -316,7 +316,7 @@ describe('后台拖拽视频提交', () => {
     expect(c.videoBodies).toHaveLength(1);
     expect(c.videoBodies[0]!.auto_download).toBeUndefined();
     expect(String(result.note)).toContain('来源与当前网站不一致');
-    expect(String(result.note)).toContain('仅登记');
+    expect(String(result.note)).toContain('仅提交视频条目信息');
     expect(String(result.note)).toContain('未开始下载');
   });
 

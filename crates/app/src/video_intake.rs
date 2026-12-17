@@ -68,7 +68,7 @@ pub fn bytes_label(bytes: u64) -> String {
 }
 
 /// 下载确实需要网站权限时的提示，供阅读器识别并提供原网页入口。
-pub(crate) const VIDEO_LOGIN_REQUIRED_HINT: &str = "这条视频需要登录该网站才能下载，请先在浏览器登录并重新点一次「剪藏网页」后再试。";
+pub(crate) const VIDEO_LOGIN_REQUIRED_HINT: &str = "下载时需要网站登录或权限。请打开原网页确认；如果网页提供下载，保存后可拖入 Fullfold。";
 
 /// 来源返回 404/410 时的下载提示：明确但不武断地说明链接可能失效，保留重试与原网页入口。
 pub(crate) const VIDEO_LINK_EXPIRED_HINT: &str = "这个视频的链接可能已失效，可以点「重试」；如果原网页仍可访问，也可以打开原网页查看。";
@@ -81,7 +81,7 @@ pub(crate) fn download_failure_source_url(
     item_source_url: Option<&str>,
 ) -> Option<String> {
     if reason == crate::i18n::t(VIDEO_LOGIN_REQUIRED_HINT) {
-        return item_source_url.map(str::to_owned);
+        return openable_source_page(item_source_url, video_media_url);
     }
     if reason != crate::i18n::t(VIDEO_LINK_EXPIRED_HINT) {
         return None;
@@ -89,13 +89,19 @@ pub(crate) fn download_failure_source_url(
 
     std::iter::once(video_page_url)
         .chain(item_source_url)
-        .map(str::trim)
-        .find(|url| {
-            !url.is_empty()
-                && !is_direct_media(url)
-                && !video_media_url.is_some_and(|media| media.trim().eq_ignore_ascii_case(url))
-        })
-        .and_then(|url| crate::platform::shell::validate_http_url(url).ok())
+        .find_map(|url| openable_source_page(Some(url), video_media_url))
+}
+
+/// 仅当来源确实是可打开的 http(s) 原网页（不是空值、媒体直链或已知视频地址）才提供入口。
+fn openable_source_page(raw: Option<&str>, video_media_url: Option<&str>) -> Option<String> {
+    let url = raw.map(str::trim)?;
+    if url.is_empty()
+        || is_direct_media(url)
+        || video_media_url.is_some_and(|media| media.trim().eq_ignore_ascii_case(url))
+    {
+        return None;
+    }
+    crate::platform::shell::validate_http_url(url).ok()
 }
 
 /// 下载进度文案：收到首个字节前显示连接状态。
@@ -328,10 +334,40 @@ mod tests {
         let login = download_error_text(&E::LoginRequired(
             "ERROR: Sign in to confirm you're not a bot".to_string(),
         ));
-        assert!(login.contains("登录"), "{login}");
-        assert!(login.contains("剪藏网页"), "{login}");
-        assert!(!login.contains("存视频"), "{login}");
+        assert!(login.contains("登录或权限"), "{login}");
+        assert!(login.contains("打开原网页确认"), "{login}");
+        assert!(login.contains("拖入 Fullfold"), "{login}");
+        assert!(!login.contains("按需媒体交付"), "{login}");
         assert!(!login.contains("Sign in"), "{login}");
+        // 登录受限提示必须继续触发「打开原网页」入口；只在确有可打开的来源网页时显示。
+        let login_reason = download_error_text(&E::LoginRequired("HTTP 401".into()));
+        assert_eq!(
+            download_failure_source_url(
+                &login_reason,
+                "https://x.com/alice/status/1",
+                Some("https://video.twimg.com/ext_tw_video/1/v.mp4"),
+                Some("https://x.com/alice/status/1"),
+            ),
+            Some("https://x.com/alice/status/1".to_string())
+        );
+        for unusable in [
+            None,
+            Some(""),
+            Some("   "),
+            Some("javascript:alert(1)"),
+            Some("https://video.twimg.com/ext_tw_video/1/v.mp4"),
+        ] {
+            assert_eq!(
+                download_failure_source_url(
+                    &login_reason,
+                    "https://x.com/alice/status/1",
+                    Some("https://video.twimg.com/ext_tw_video/1/v.mp4"),
+                    unusable,
+                ),
+                None,
+                "不可打开或只是媒体直链的来源不得显示原网页入口：{unusable:?}"
+            );
+        }
         let unsupported = download_error_text(&E::Unsupported("Unsupported URL".into()));
         assert!(unsupported.contains("不支持"), "{unsupported}");
         // 取消文案供「已取消」判定复用，不得改动。

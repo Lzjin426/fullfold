@@ -612,19 +612,22 @@ async function runVideoTask(task: VideoSaveTask, hooks: SaveTaskHooks): Promise<
       const transferred = await transferVideoSession(probe.port, token, payload.page_url, payload.platform);
       if (transferred) sessionNote = t('登录状态已一次性转交，可以下载了。');
     } else if (!sessionSourceAllowed) {
-      sessionNote = t('视频来源与当前网站不一致，未转交登录状态，仅登记视频条目，未开始下载');
+      sessionNote = t('视频来源与当前网站不一致，未转交登录状态，仅提交视频条目信息，未开始下载');
     } else {
       sessionNote = t('没有转交登录状态，部分视频可能下载失败。');
     }
   }
-  const detailText = sessionNote || t('已登记到剪藏栏，可在桌面端下载或播放。');
+  // 桥的 202 只是受理（桌面端异步写入图库）：这里只确认已提交，不提前宣称已保存。
+  const submittedTitle = t('视频信息已提交到 Fullfold');
+  const detailText =
+    sessionNote || t('正在写入剪藏栏；完成情况以桌面端提示为准，写入后可下载或本地播放。');
   await hooks.announce(
-    captureSuccessNotice(t('已存视频'), detailText),
-    tf('已登记视频 {0}', result.jobId),
+    captureSuccessNotice(submittedTitle, detailText),
+    tf('视频信息已提交 {0}', result.jobId),
     true,
     task.tabId,
   );
-  return finish(hooks, task, { outcome: 'saved', title: t('已存视频'), detail: detailText });
+  return finish(hooks, task, { outcome: 'saved', title: submittedTitle, detail: detailText });
 }
 
 /** 统一入口：按任务类型跑完整流程并返回结束消息（同时已通过 hooks.send 发送过）。 */
