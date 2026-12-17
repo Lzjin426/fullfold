@@ -58,6 +58,19 @@ impl Worker {
                 repos,
                 sync_repos,
             ),
+            Job::PanelExternalSearch {
+                library_root,
+                generation,
+                query,
+                repos,
+                sync_repos,
+            } => self.run_panel_external_search(
+                library_root,
+                generation,
+                query,
+                repos,
+                sync_repos,
+            ),
             Job::ExternalTagCounts {
                 library_root,
                 generation,
@@ -101,6 +114,105 @@ impl Worker {
             }
             _ => unreachable!("job routed to wrong worker"),
         }
+    }
+
+    fn send_panel_results(
+        &self,
+        library_root: &Path,
+        generation: u64,
+        complete: bool,
+        synced_repos: Vec<String>,
+        result: std::result::Result<ExternalSearchPage, String>,
+    ) {
+        let _ = self.tx.send(Msg::PanelExternalSearchResults {
+            library_root: library_root.to_path_buf(),
+            generation,
+            complete,
+            synced_repos,
+            result,
+        });
+    }
+
+    fn run_panel_external_search(
+        &mut self,
+        library_root: PathBuf,
+        generation: u64,
+        query: ExternalSearchQuery,
+        repos: Vec<ExternalSearchRepo>,
+        sync_repos: Vec<String>,
+    ) {
+        const PANEL_PAGE_LIMIT: usize = 60;
+        if !self.library_root_is(&library_root) {
+            return;
+        }
+        let store = match ExternalTagStore::open(&library_root) {
+            Ok(store) => store,
+            Err(error) => {
+                self.send_panel_results(
+                    &library_root,
+                    generation,
+                    true,
+                    Vec::new(),
+                    Err(error.to_string()),
+                );
+                return;
+            }
+        };
+        let mut index = match ExternalSearchIndex::open(&library_root) {
+            Ok(index) => index,
+            Err(error) => {
+                self.send_panel_results(
+                    &library_root,
+                    generation,
+                    true,
+                    Vec::new(),
+                    Err(error.to_string()),
+                );
+                return;
+            }
+        };
+        let active = collect_active_external_sources(&repos);
+        let mut active_ids: Vec<String> = active.iter().map(|s| s.source_id.clone()).collect();
+        let pending_sync: Vec<String> = sync_repos
+            .iter()
+            .filter(|id| active.iter().any(|source| &source.repo_id == *id))
+            .cloned()
+            .collect();
+        if pending_sync.is_empty() {
+            let result = index
+                .search(&query, &active_ids, PANEL_PAGE_LIMIT, 0)
+                .map_err(err);
+            self.send_panel_results(&library_root, generation, true, Vec::new(), result);
+            return;
+        }
+        let initial = index
+            .search(&query, &active_ids, PANEL_PAGE_LIMIT, 0)
+            .map_err(err);
+        self.send_panel_results(&library_root, generation, false, Vec::new(), initial);
+        let mut synced = Vec::new();
+        for repo_id in pending_sync {
+            let Some(source) = active.iter().find(|s| s.repo_id == repo_id).cloned() else {
+                continue;
+            };
+            match index.sync_source(&source, &store) {
+                Ok(_) => synced.push(repo_id),
+                Err(_) => active_ids.retain(|id| id != &source.source_id),
+            }
+            let current = index
+                .search(&query, &active_ids, PANEL_PAGE_LIMIT, 0)
+                .map_err(err);
+            self.send_panel_results(
+                &library_root,
+                generation,
+                false,
+                synced.clone(),
+                current,
+            );
+        }
+        let final_page = index
+            .search(&query, &active_ids, PANEL_PAGE_LIMIT, 0)
+            .map_err(err);
+        self.send_panel_results(&library_root, generation, true, synced, final_page);
     }
 
     fn run_external_search(

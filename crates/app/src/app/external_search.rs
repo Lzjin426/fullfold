@@ -211,6 +211,169 @@ impl AppView {
         }
     }
 
+    /// 构造当前挂载的外部仓库查询描述（排除 Apple；扫描根/可用性与既有外部搜索一致）。
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn external_search_repos(&self) -> Vec<ExternalSearchRepo> {
+        self.quiet
+            .repos
+            .iter()
+            .filter_map(|repo| {
+                source_kind_for_repo(repo.kind)?;
+                let repo_root = PathBuf::from(&repo.path);
+                let scan_root = if repo.kind == ExternalRepoKind::Obsidian {
+                    fullfold_core::external_source::obsidian_scan_root(&repo_root)
+                } else {
+                    repo_root.clone()
+                };
+                let available =
+                    repo.available && !scan_root.as_os_str().is_empty() && scan_root.is_dir();
+                Some(ExternalSearchRepo {
+                    repo_id: repo.id.clone(),
+                    repo_name: repo.name.clone(),
+                    kind: repo.kind,
+                    scan_root,
+                    repo_root,
+                    available,
+                })
+            })
+            .collect()
+    }
+
+    /// Ctrl+K 面板外部图片查询：只读/按需同步原索引，异步回报；空词或剪藏范围只作废旧请求。
+    pub(crate) fn request_panel_external_search(&mut self, text: &str) {
+        self.external_search.panel_generation =
+            self.external_search.panel_generation.wrapping_add(1);
+        let generation = self.external_search.panel_generation;
+        if let Some(panel) = self.navigation.search_panel.as_mut() {
+            panel.external_generation = generation;
+            panel.external_hits.clear();
+            panel.external_total = 0;
+            panel.external_pending = false;
+            panel.rebuild_title_hits();
+        }
+        let text = text.trim();
+        if text.is_empty() {
+            return;
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            let _ = generation;
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let Some(lib) = self.lib.clone() else {
+                return;
+            };
+            if self.fake_backend {
+                return;
+            }
+            let repos = self.external_search_repos();
+            if repos.is_empty() {
+                return;
+            }
+            for repo in repos.iter().filter(|repo| !repo.available) {
+                self.external_search.synced_repos.remove(&repo.repo_id);
+                self.external_search.sync_inflight.remove(&repo.repo_id);
+            }
+            let sync_repos: Vec<String> = repos
+                .iter()
+                .filter(|repo| {
+                    repo.available
+                        && !self.external_search.synced_repos.contains(&repo.repo_id)
+                        && !self.external_search.sync_inflight.contains(&repo.repo_id)
+                })
+                .map(|repo| repo.repo_id.clone())
+                .collect();
+            self.external_search
+                .sync_inflight
+                .extend(sync_repos.iter().cloned());
+            if let Some(panel) = self.navigation.search_panel.as_mut() {
+                panel.external_pending = true;
+            }
+            self.bg.send(Job::PanelExternalSearch {
+                library_root: lib.root,
+                generation,
+                query: ExternalSearchQuery {
+                    text: text.to_string(),
+                    tags: Vec::new(),
+                    kinds: vec![
+                        ExternalRepoKind::Folder,
+                        ExternalRepoKind::Quiet,
+                        ExternalRepoKind::Obsidian,
+                    ],
+                    exts: Vec::new(),
+                },
+                repos,
+                sync_repos,
+            });
+        }
+    }
+
+    /// 面板外部图片命中回包：同库同步记录照常保留；面板结果严格按代次/未关闭校验。
+    pub(crate) fn handle_panel_external_search_message(
+        &mut self,
+        msg: Msg,
+        cx: &mut Context<Self>,
+    ) {
+        let Msg::PanelExternalSearchResults {
+            library_root,
+            generation,
+            complete,
+            synced_repos,
+            result,
+        } = msg
+        else {
+            return;
+        };
+        let Some(lib_root) = self.lib.as_ref().map(|lib| lib.root.clone()) else {
+            return;
+        };
+        let same_library = lib_root == library_root;
+        if same_library {
+            let synced_any = !synced_repos.is_empty();
+            for repo_id in &synced_repos {
+                self.external_search.synced_repos.insert(repo_id.clone());
+                self.external_search.sync_inflight.remove(repo_id);
+            }
+            if complete {
+                self.external_search.sync_inflight.clear();
+                if synced_any {
+                    self.request_external_tag_counts();
+                }
+            }
+        }
+        if !same_library {
+            return;
+        }
+        let Some(panel) = self.navigation.search_panel.as_mut() else {
+            return;
+        };
+        if panel.closing || panel.external_generation != generation {
+            return;
+        }
+        match result {
+            Ok(page) => {
+                let items: Vec<ItemSummary> = page
+                    .hits
+                    .into_iter()
+                    .filter_map(summary_from_hit)
+                    .collect();
+                panel.external_total = page.total.max(items.len());
+                panel.external_hits = items;
+            }
+            Err(_) => {
+                panel.external_total = 0;
+                panel.external_hits.clear();
+            }
+        }
+        panel.external_pending = !complete && panel.external_hits.is_empty();
+        panel.rebuild_title_hits();
+        if panel.selected >= panel.flat_rows() {
+            panel.selected = panel.flat_rows().saturating_sub(1);
+        }
+        cx.notify();
+    }
+
     /// 按内部原始计数与外部已验证计数重算统一标签计数（与当前来源过滤无关）。
     pub(crate) fn reapply_tag_counts(&mut self) {
         let merged = merge_tag_counts(

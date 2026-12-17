@@ -453,6 +453,14 @@ pub enum Job {
         /// 本会话尚未同步过的仓库 id；空表示只查已有索引。
         sync_repos: Vec<String>,
     },
+    /// Ctrl+K 图像搜索面板外部命中：只读已有索引，必要时按需后台同步来源后更新。
+    PanelExternalSearch {
+        library_root: PathBuf,
+        generation: u64,
+        query: fullfold_core::external_search::ExternalSearchQuery,
+        repos: Vec<super::protocol_types::ExternalSearchRepo>,
+        sync_repos: Vec<String>,
+    },
     /// 读取活跃外部来源的已验证标签计数（只读已有索引，不扫盘、不读原件）。
     ExternalTagCounts {
         library_root: PathBuf,

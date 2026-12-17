@@ -24,6 +24,8 @@ pub(crate) struct ExternalSearchState {
     pub(crate) synced_repos: HashSet<String>,
     /// 已随在途外部查询请求同步、尚未回报完成的仓库 id；避免连续输入时重复排队全量扫描。
     pub(crate) sync_inflight: HashSet<String>,
+    /// Ctrl+K 搜索面板外部查询代次（面板开关/查询变化递增，迟到回包丢弃）。
+    pub(crate) panel_generation: u64,
 }
 
 impl ExternalSearchState {
@@ -37,6 +39,7 @@ impl ExternalSearchState {
         self.total = 0;
         self.synced_repos.clear();
         self.sync_inflight.clear();
+        self.panel_generation = self.panel_generation.wrapping_add(1);
     }
 
     /// 开始一次新的查询轮次（无论是否启用外部搜索都推进，旧回包作废）。

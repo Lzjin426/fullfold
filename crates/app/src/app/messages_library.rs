@@ -11,6 +11,9 @@ impl AppView {
             msg @ Msg::ExternalTagCounts { .. } => {
                 self.handle_external_tag_counts_message(msg, cx);
             }
+            msg @ Msg::PanelExternalSearchResults { .. } => {
+                self.handle_panel_external_search_message(msg, cx);
+            }
             Msg::ExternalThumb { id, px, path } => {
                 self.handle_external_thumb_message(id, px, path, cx);
             }

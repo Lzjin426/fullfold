@@ -563,6 +563,36 @@ pub(super) fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fal
             .map(|p| p.title_hits.len() + p.body_hits.len()),
         "panel_title_hits": app.navigation.search_panel.as_ref().map(|p| p.title_hits.len()),
         "panel_title_total": app.navigation.search_panel.as_ref().map(|p| p.title_total),
+        "panel_external_hits": app
+            .navigation
+            .search_panel
+            .as_ref()
+            .map(|p| p.external_hits.len()),
+        "panel_external_total": app
+            .navigation
+            .search_panel
+            .as_ref()
+            .map(|p| p.external_total),
+        "panel_external_pending": app
+            .navigation
+            .search_panel
+            .as_ref()
+            .is_some_and(|p| p.external_pending),
+        "panel_origins": app.navigation.search_panel.as_ref().map(|p| {
+            p.title_hits
+                .iter()
+                .filter_map(|item| {
+                    item.origin.as_ref().map(|origin| {
+                        serde_json::json!({
+                            "id": item.id,
+                            "source": origin.source.as_str(),
+                            "repo": origin.repo_name,
+                            "rel": origin.rel,
+                        })
+                    })
+                })
+                .collect::<Vec<_>>()
+        }),
         "panel_body_hits": app.navigation.search_panel.as_ref().map(|p| p.body_hits.len()),
         "panel_body_total": app.navigation.search_panel.as_ref().map(|p| p.body_total),
         "panel_body_snippets": app
