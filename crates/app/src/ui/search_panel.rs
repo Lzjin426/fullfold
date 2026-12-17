@@ -42,8 +42,8 @@ use model::panel_tab_direction;
 pub const PANEL_DEBOUNCE_MS: u64 = 140;
 /// 面板每组一次性最多取回的结果数；更多靠「查看全部」回到就地过滤。
 const PANEL_LIMIT: usize = 40;
-/// 每组最多展示的行数，保持面板安静紧凑。
-pub const PANEL_GROUP_CAP: usize = 6;
+/// 每组最多展示的行数，保持面板安静紧凑（容纳内部+活跃外部图像合并命中）。
+pub const PANEL_GROUP_CAP: usize = 8;
 /// 会话内最近搜索的保留条数。
 const PANEL_RECENT_MAX: usize = 6;
 
