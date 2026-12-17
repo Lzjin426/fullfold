@@ -1,4 +1,4 @@
-import { t, tf } from './i18n';
+import { currentLang, t, tf } from './i18n';
 /**
  * 视频封面登记（M1）：纯函数 + 注入页面执行的采集/隐私说明。
  *
@@ -80,6 +80,53 @@ export function platformFromUrl(rawUrl: string): VideoPlatform {
 /** 只认 http/https；页面临时地址与相对地址一律不算视频直链。 */
 export function isHttpUrl(value: unknown): value is string {
   return typeof value === 'string' && /^https?:\/\//i.test(value.trim());
+}
+
+/** 该平台的可信域名族（单一真相源 PLATFORM_DOMAINS 的只读视图）。 */
+export function platformDomains(platform: VideoPlatform): readonly string[] {
+  const entry = PLATFORM_DOMAINS.find(([candidate]) => candidate === platform);
+  return entry ? entry[1] : [];
+}
+
+function urlHostInDomains(rawUrl: string, domains: readonly string[]): boolean {
+  if (domains.length === 0) return false;
+  let url: URL;
+  try {
+    url = new URL(rawUrl);
+  } catch {
+    return false;
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return false;
+  const host = url.hostname.toLowerCase();
+  return domains.some((domain) => host === domain || host.endsWith(`.${domain}`));
+}
+
+/**
+ * 登录态来源一致性：当前标签页与视频来源页必须同属该平台的可信域名族。
+ * 禁止在自建站/第三方页面经由跨站链接借用该平台的登录态。
+ */
+export function samePlatformVideoSource(
+  tabUrl: string | undefined,
+  sourceUrl: string,
+  platform: VideoPlatform,
+): boolean {
+  const domains = platformDomains(platform);
+  if (domains.length === 0) return false;
+  return urlHostInDomains(tabUrl ?? '', domains) && urlHostInDomains(sourceUrl, domains);
+}
+
+/** 读取标签页真实地址并校验来源一致性；拿不到标签页地址时保守拒绝。 */
+export async function videoSessionSourceAllowedForTab(
+  tabId: number,
+  sourceUrl: string,
+  platform: VideoPlatform,
+): Promise<boolean> {
+  try {
+    const tab = await chrome.tabs.get(tabId);
+    return samePlatformVideoSource(tab?.url, sourceUrl, platform);
+  } catch {
+    return false;
+  }
 }
 
 export interface VideoInput {
@@ -422,13 +469,92 @@ export function collectPageVideo(): PageVideoInfo {
   };
 }
 
+export interface VideoCookieConsentCopy {
+  ariaLabel: string;
+  title: string;
+  body: string;
+  cancel: string;
+  agree: string;
+  /** 该平台可信主域列表；注入站点与来源页必须同时命中。 */
+  allowedHosts: string[];
+  /** 视频来源页地址（http/https）。 */
+  sourceUrl: string;
+}
+
 /**
- * 首次保存小红书视频前的一次性隐私说明（注入页面执行）。
- * 用户点「同意并继续」resolve true；点「取消」、按 Esc 或 30 秒未操作 resolve false。
- * 必须自包含：函数体内不能引用模块作用域的运行时变量。
+ * 在扩展侧完成全部翻译，再经 executeScript args 把纯文本传给注入函数。
+ * 文案只来自扩展词典，不读取页面内容。
  */
-export function showVideoCookieConsent(): Promise<boolean> {
+export function videoCookieConsentCopy(
+  sourceUrl: string,
+  platform: VideoPlatform,
+): VideoCookieConsentCopy {
+  const bodyParts = [
+    t('部分网站的视频只有趁登录状态才能下载。点「同意并继续」后，扩展只读取当前网站的登录标记，'),
+    t('一次性交给桌面端并在内存中使用：不写入磁盘、不上传网络、不记录日志。'),
+    t('你可以随时取消；桌面端仍会保存视频条目，但下载可能失败。'),
+  ];
+  return {
+    ariaLabel: t('Fullfold 视频登录态说明'),
+    title: t('把当前网站的登录状态借给 Fullfold？'),
+    body: bodyParts.join(currentLang() === 'en' ? ' ' : ''),
+    cancel: t('取消'),
+    agree: t('同意并继续'),
+    allowedHosts: [...platformDomains(platform)],
+    sourceUrl,
+  };
+}
+
+/**
+ * 首次保存视频前的一次性隐私说明（注入页面执行）。
+ * 用户点「同意并继续」resolve true；点「取消」、按 Esc、30 秒未操作、
+ * 来源页与当前页面不属于同一平台域名族或注入参数异常时 resolve false。
+ *
+ * 必须完全自包含：函数体只能引用全局对象与传入的 copy 参数，不能引用任何
+ * 模块作用域的运行时变量（executeScript 序列化后没有模块闭包）。
+ */
+export function showVideoCookieConsent(copy: VideoCookieConsentCopy): Promise<boolean> {
   return new Promise<boolean>((resolve) => {
+    type ConsentInput = Partial<VideoCookieConsentCopy> | null | undefined;
+    const input = (copy ?? null) as ConsentInput;
+    const text = (value: unknown): string => (typeof value === 'string' ? value : '');
+    const ariaLabel = text(input?.ariaLabel);
+    const title = text(input?.title);
+    const body = text(input?.body);
+    const cancelLabel = text(input?.cancel);
+    const agreeLabel = text(input?.agree);
+    if (![ariaLabel, title, body, cancelLabel, agreeLabel].every((value) => value.trim().length > 0)) {
+      resolve(false);
+      return;
+    }
+
+    const hostOf = (raw: unknown): string | null => {
+      if (typeof raw !== 'string' || raw.trim().length === 0) return null;
+      try {
+        const parsed = new URL(raw);
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+        const host = parsed.hostname.toLowerCase();
+        return host.length > 0 ? host : null;
+      } catch {
+        return null;
+      }
+    };
+    const rawHosts = input?.allowedHosts;
+    const allowedHosts = Array.isArray(rawHosts)
+      ? rawHosts
+          .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+          .map((item) => item.trim().toLowerCase())
+      : [];
+    const pageHost = hostOf(location.href);
+    const sourceHost = hostOf(input?.sourceUrl);
+    const matchesAllowed = (host: string): boolean =>
+      allowedHosts.some((domain) => host === domain || host.endsWith(`.${domain}`));
+    // 来源限制：只在当前页面与视频来源页同属该平台可信域名族时展示确认框。
+    if (!pageHost || !sourceHost || !matchesAllowed(pageHost) || !matchesAllowed(sourceHost)) {
+      resolve(false);
+      return;
+    }
+
     const hostId = 'fullfold-video-consent';
     document.getElementById(hostId)?.remove();
     const host = document.createElement('div');
@@ -436,8 +562,8 @@ export function showVideoCookieConsent(): Promise<boolean> {
     host.style.cssText =
       'all: initial; position: fixed; inset: 0; z-index: 2147483001; display: flex; align-items: center; justify-content: center; background: rgba(10,10,12,0.42);';
     const root = host.attachShadow({ mode: 'open' });
-    root.innerHTML =
-      '<style>' +
+    const style = document.createElement('style');
+    style.textContent =
       ':host{all:initial}' +
       '.ff-card{width:352px;max-width:calc(100vw - 48px);box-sizing:border-box;padding:18px 18px 14px;' +
       'border-radius:14px;background:#FFFFFF;color:#1D1D1F;border:1px solid rgba(0,0,0,0.08);' +
@@ -448,17 +574,38 @@ export function showVideoCookieConsent(): Promise<boolean> {
       '.ff-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:14px}' +
       '.ff-btn{border:0;border-radius:8px;padding:7px 14px;font:inherit;font-size:12.5px;cursor:pointer}' +
       '.ff-cancel{background:rgba(127,127,127,0.14);color:inherit}' +
-      '.ff-agree{background:#2F7CF6;color:#FFFFFF;font-weight:600}' +
-      '</style>' +
-      t('<div class="ff-card" role="dialog" aria-modal="true" aria-label="Fullfold 视频登录态说明">') +
-      t('<p class="ff-title">把当前网站的登录状态借给 Fullfold？</p>') +
-      t('<p class="ff-body">部分网站的视频只有趁登录状态才能下载。点「同意并继续」后，扩展只读取<b>当前网站</b>的登录标记，') +
-      t('一次性交给桌面端并在内存中使用：不写入磁盘、不上传网络、不记录日志。') +
-      t('你可以随时取消；桌面端仍会保存视频条目，但下载可能失败。</p>') +
-      '<div class="ff-actions">' +
-      t('<button type="button" class="ff-btn ff-cancel" data-action="cancel">取消</button>') +
-      t('<button type="button" class="ff-btn ff-agree" data-action="agree">同意并继续</button>') +
-      '</div></div>';
+      '.ff-agree{background:#2F7CF6;color:#FFFFFF;font-weight:600}';
+    const card = document.createElement('div');
+    card.className = 'ff-card';
+    card.setAttribute('role', 'dialog');
+    card.setAttribute('aria-modal', 'true');
+    card.setAttribute('aria-label', ariaLabel);
+    const titleEl = document.createElement('p');
+    titleEl.className = 'ff-title';
+    titleEl.textContent = title;
+    const bodyEl = document.createElement('p');
+    bodyEl.className = 'ff-body';
+    bodyEl.textContent = body;
+    const actions = document.createElement('div');
+    actions.className = 'ff-actions';
+    const cancelBtn = document.createElement('button');
+    cancelBtn.type = 'button';
+    cancelBtn.className = 'ff-btn ff-cancel';
+    cancelBtn.setAttribute('data-action', 'cancel');
+    cancelBtn.textContent = cancelLabel;
+    const agreeBtn = document.createElement('button');
+    agreeBtn.type = 'button';
+    agreeBtn.className = 'ff-btn ff-agree';
+    agreeBtn.setAttribute('data-action', 'agree');
+    agreeBtn.textContent = agreeLabel;
+    actions.appendChild(cancelBtn);
+    actions.appendChild(agreeBtn);
+    card.appendChild(titleEl);
+    card.appendChild(bodyEl);
+    card.appendChild(actions);
+    root.appendChild(style);
+    root.appendChild(card);
+
     let timer = 0;
     let done = false;
     const finish = (value: boolean): void => {
@@ -473,9 +620,9 @@ export function showVideoCookieConsent(): Promise<boolean> {
       if (event.key === 'Escape') finish(false);
     };
     timer = window.setTimeout(() => finish(false), 30_000);
-    root.querySelector('[data-action="agree"]')?.addEventListener('click', () => finish(true));
-    root.querySelector('[data-action="cancel"]')?.addEventListener('click', () => finish(false));
-    root.querySelector('.ff-card')?.addEventListener('click', (event) => event.stopPropagation());
+    agreeBtn.addEventListener('click', () => finish(true));
+    cancelBtn.addEventListener('click', () => finish(false));
+    card.addEventListener('click', (event) => event.stopPropagation());
     document.addEventListener('keydown', onKey, true);
     host.addEventListener('click', () => finish(false));
     document.documentElement.appendChild(host);

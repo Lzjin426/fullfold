@@ -60,7 +60,7 @@ import {
   MENU_SAVE_VIDEO,
   installMenus,
 } from './lib/menus';
-import { buildPrioritizedCookieHeader, buildStructuredCookies, buildVideoPayload, checkVideoPayloadSize, collectPlatformCookies, isHttpUrl, platformFromUrl, showVideoCookieConsent } from './lib/video';
+import { buildPrioritizedCookieHeader, buildStructuredCookies, buildVideoPayload, checkVideoPayloadSize, collectPlatformCookies, isHttpUrl, platformFromUrl, samePlatformVideoSource, showVideoCookieConsent, videoCookieConsentCopy } from './lib/video';
 import { OFFLINE_REPORT_AUTO_RETRIES, isPermanentFailure, isRetryLater, planOfflineCapture } from './lib/offlinePolicy';
 import { VIDEO_SESSION_PLATFORMS } from './lib/types';
 
@@ -668,7 +668,12 @@ async function runFlushOfflineQueue(options: { manual?: boolean }): Promise<Flus
     // 视频条目只投递元数据请求；会话转交只在用户已同意时补做（不弹窗打扰）。
     const res =
       item.route === 'video'
-        ? await flushVideoItem(probe.port, token, item.payload as VideoCapturePayload)
+        ? await flushVideoItem(
+            probe.port,
+            token,
+            item.payload as VideoCapturePayload,
+            item.videoSessionAllowed === true,
+          )
         : await sendCapture(probe.port, token, item.payload as CapturePayload);
     if (res.ok) {
       if (item.route !== 'video' && 'report' in res) {
@@ -855,12 +860,17 @@ async function sendOrQueue(
 
 const pendingVideoSaves = new Set<string>();
 
-async function askVideoCookieConsent(tabId: number | null | undefined): Promise<boolean> {
+async function askVideoCookieConsent(
+  tabId: number | null | undefined,
+  pageUrl: string,
+  platform: VideoPlatform,
+): Promise<boolean> {
   if (typeof tabId !== 'number') return false;
   try {
     const [injection] = await chrome.scripting.executeScript({
       target: { tabId },
       func: showVideoCookieConsent,
+      args: [videoCookieConsentCopy(pageUrl, platform)],
     });
     const agreed = injection?.result === true;
     if (agreed) await saveVideoCookieConsent();
@@ -870,11 +880,15 @@ async function askVideoCookieConsent(tabId: number | null | undefined): Promise<
   }
 }
 
-function videoOfflineQueued(payload: VideoCapturePayload, label: string): Promise<ActionResult> {
+function videoOfflineQueued(
+  payload: VideoCapturePayload,
+  label: string,
+  videoSessionAllowed: boolean,
+): Promise<ActionResult> {
   // 离线只保留元数据用于之后登记：去掉 auto_download，恢复联网后不擅自启动下载或安装。
   const queued: VideoCapturePayload = { ...payload };
   delete queued.auto_download;
-  return enqueueOffline(queued, label, 'video').then(() => ({
+  return enqueueOffline(queued, label, 'video', { videoSessionAllowed }).then(() => ({
     ok: true,
     outcome: 'queued' as const,
     message: t('已暂存，打开 Fullfold 后自动登记（不自动下载）'),
@@ -891,6 +905,9 @@ async function handleSavePageVideoMessage(
   if (!isCapturablePage(pageUrl)) return { ok: false, message: t('当前页面不支持保存视频') };
   const pageTitle = sender.tab?.title || msg.pageTitle || '';
   const platform = platformFromUrl(pageUrl);
+  const sessionPlatform = VIDEO_SESSION_PLATFORMS.includes(platform);
+  const sessionSourceAllowed =
+    sessionPlatform && samePlatformVideoSource(sender.tab?.url, pageUrl, platform);
   const title = (msg.title || pageTitle || '').trim();
   const mediaUrl = isHttpUrl(msg.mediaUrl) ? msg.mediaUrl.trim() : undefined;
   const poster = isHttpUrl(msg.poster) ? msg.poster.trim() : undefined;
@@ -918,7 +935,7 @@ async function handleSavePageVideoMessage(
         const notice = unpairedNotice();
         return { ok: false, outcome: 'failed', message: notice.sub ? `${notice.title}：${notice.sub}` : notice.title };
       }
-      return await videoOfflineQueued(payload, t('已存视频'));
+      return await videoOfflineQueued(payload, t('已存视频'), sessionSourceAllowed);
     }
     const edition = editionOf(probe.health);
     const token = await loadToken(edition);
@@ -931,15 +948,22 @@ async function handleSavePageVideoMessage(
       probe.health.capabilities?.video_drag_download === true;
     let autoDownload = autoCapable;
     let note = '';
-    if (autoDownload && VIDEO_SESSION_PLATFORMS.includes(platform)) {
-      const agreed = (await loadVideoCookieConsent()) || (await askVideoCookieConsent(tabId));
-      if (!agreed) {
-        // 未授权转交登录态：保留条目登记，但不发起下载，不新增读取权限。
+    if (autoDownload && sessionPlatform) {
+      if (!sessionSourceAllowed) {
+        // 跨站链接绝不借用第三方平台登录态：不弹窗、不读 Cookie、不自动下载。
         autoDownload = false;
-        note = t('未授权转交登录状态，仅登记视频条目，未开始下载');
+        note = t('视频来源与当前网站不一致，未转交登录状态，仅登记视频条目，未开始下载');
       } else {
-        const transferred = await transferVideoSession(probe.port, token, pageUrl, platform);
-        if (!transferred) note = t('未读取到登录状态，下载可能需要登录');
+        const agreed =
+          (await loadVideoCookieConsent()) || (await askVideoCookieConsent(tabId, pageUrl, platform));
+        if (!agreed) {
+          // 未授权转交登录态：保留条目登记，但不发起下载，不新增读取权限。
+          autoDownload = false;
+          note = t('未授权转交登录状态，仅登记视频条目，未开始下载');
+        } else {
+          const transferred = await transferVideoSession(probe.port, token, pageUrl, platform);
+          if (!transferred) note = t('未读取到登录状态，下载可能需要登录');
+        }
       }
     }
     if (autoDownload) {
@@ -950,7 +974,7 @@ async function handleSavePageVideoMessage(
     const result = await sendVideoCapture(probe.port, token, payload);
     if (!result.ok) {
       if (result.code === 'network_error' || result.code === 'not_running') {
-        return await videoOfflineQueued(payload, t('已存视频'));
+        return await videoOfflineQueued(payload, t('已存视频'), sessionSourceAllowed);
       }
       if (result.code === 'unauthorized') {
         await clearToken(edition);
@@ -1166,15 +1190,20 @@ async function handleSaveVideo(
   void executeSaveTask(task);
 }
 
-/** 离线队列里的视频条目：投递元数据；已同意且桌面端要求时补做会话转交。 */
+/** 离线队列里的视频条目：投递元数据；仅入队时已确认同平台来源且已同意时补做会话转交。 */
 async function flushVideoItem(
   port: number,
   token: string,
   payload: VideoCapturePayload,
+  videoSessionAllowed: boolean,
 ) {
   const result = await sendVideoCapture(port, token, payload);
   if (!result.ok) return result;
-  if (result.needSession && result.needSession === payload.platform) {
+  if (
+    videoSessionAllowed &&
+    result.needSession &&
+    result.needSession === payload.platform
+  ) {
     if (await loadVideoCookieConsent()) {
       await transferVideoSession(port, token, payload.page_url, payload.platform);
     }

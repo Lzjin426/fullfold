@@ -40,11 +40,11 @@
         "description": "UI text"
     },
     "u0005": {
-        "message": "<button type=\"button\" class=\"ff-btn ff-agree\" data-action=\"agree\">同意并继续</button>",
+        "message": "同意并继续",
         "description": "UI text"
     },
     "u0006": {
-        "message": "<button type=\"button\" class=\"ff-btn ff-cancel\" data-action=\"cancel\">取消</button>",
+        "message": "取消",
         "description": "UI text"
     },
     "u0007": {
@@ -52,15 +52,15 @@
         "description": "UI text"
     },
     "u0008": {
-        "message": "<div class=\"ff-card\" role=\"dialog\" aria-modal=\"true\" aria-label=\"Fullfold 视频登录态说明\">",
+        "message": "Fullfold 视频登录态说明",
         "description": "UI text"
     },
     "u0009": {
-        "message": "<p class=\"ff-body\">部分网站的视频只有趁登录状态才能下载。点「同意并继续」后，扩展只读取<b>当前网站</b>的登录标记，",
+        "message": "部分网站的视频只有趁登录状态才能下载。点「同意并继续」后，扩展只读取当前网站的登录标记，",
         "description": "UI text"
     },
     "u0010": {
-        "message": "<p class=\"ff-title\">把当前网站的登录状态借给 Fullfold？</p>",
+        "message": "把当前网站的登录状态借给 Fullfold？",
         "description": "UI text"
     },
     "u0011": {
@@ -264,7 +264,7 @@
         "description": "UI text"
     },
     "u0061": {
-        "message": "你可以随时取消；桌面端仍会保存视频条目，但下载可能失败。</p>",
+        "message": "你可以随时取消；桌面端仍会保存视频条目，但下载可能失败。",
         "description": "UI text"
     },
     "u0062": {
@@ -2165,6 +2165,10 @@
     },
     "dragVideo13": {
         "message": "页面有多条视频，无法唯一确认来源，未保存",
+        "description": "UI text"
+    },
+    "videoSourceMismatch": {
+        "message": "视频来源与当前网站不一致，未转交登录状态，仅登记视频条目，未开始下载",
         "description": "UI text"
     }
 }

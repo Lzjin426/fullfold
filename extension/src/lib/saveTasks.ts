@@ -44,6 +44,8 @@ import {
   isHttpUrl,
   platformFromUrl,
   showVideoCookieConsent,
+  videoCookieConsentCopy,
+  videoSessionSourceAllowedForTab,
 } from './video';
 import type { PageVideoInfo } from './video';
 import {
@@ -478,11 +480,16 @@ async function collectVideo(tabId: number): Promise<PageVideoInfo | null> {
   }
 }
 
-async function askVideoCookieConsent(tabId: number): Promise<boolean> {
+async function askVideoCookieConsent(
+  tabId: number,
+  pageUrl: string,
+  platform: VideoPlatform,
+): Promise<boolean> {
   try {
     const [injection] = await chrome.scripting.executeScript({
       target: { tabId },
       func: showVideoCookieConsent,
+      args: [videoCookieConsentCopy(pageUrl, platform)],
     });
     const agreed = injection?.result === true;
     if (agreed) await saveVideoCookieConsent();
@@ -537,6 +544,9 @@ async function runVideoTask(task: VideoSaveTask, hooks: SaveTaskHooks): Promise<
     await hooks.announce(captureFailureNotice(reason), reason, false, task.tabId);
     return finish(hooks, task, { outcome: 'failed', title: t('保存视频失败'), detail: reason });
   }
+  const sessionSourceAllowed =
+    VIDEO_SESSION_PLATFORMS.includes(payload.platform) &&
+    (await videoSessionSourceAllowedForTab(task.tabId, payload.page_url, payload.platform));
 
   const probe = await probeBridge();
   if (!probe.ok) {
@@ -546,7 +556,7 @@ async function runVideoTask(task: VideoSaveTask, hooks: SaveTaskHooks): Promise<
       await hooks.announce(notice, tf('{0}：{1}', notice.title, notice.sub ?? ''), false, task.tabId);
       return finish(hooks, task, { outcome: 'failed', title: t('保存视频失败'), detail: notice.sub ?? '' });
     }
-    const count = await enqueueOffline(payload, task.label, 'video');
+    const count = await enqueueOffline(payload, task.label, 'video', { videoSessionAllowed: sessionSourceAllowed });
     await hooks.afterQueue();
     const notice = offlineQueuedNotice(count);
     notice.sub = tf('{0} 视频只暂存信息，打开桌面端后自动登记。', notice.sub);
@@ -570,7 +580,7 @@ async function runVideoTask(task: VideoSaveTask, hooks: SaveTaskHooks): Promise<
   const result = await sendVideoCapture(probe.port, token, payload);
   if (!result.ok) {
     if (result.code === 'network_error' || result.code === 'not_running') {
-      const count = await enqueueOffline(payload, task.label, 'video');
+      const count = await enqueueOffline(payload, task.label, 'video', { videoSessionAllowed: sessionSourceAllowed });
       await hooks.afterQueue();
       const notice = offlineQueuedNotice(count);
       notice.sub = tf('{0} 视频只暂存信息，打开桌面端后自动登记。', notice.sub);
@@ -594,10 +604,15 @@ async function runVideoTask(task: VideoSaveTask, hooks: SaveTaskHooks): Promise<
 
   let sessionNote = '';
   if (result.needSession && result.needSession === payload.platform) {
-    const agreed = (await loadVideoCookieConsent()) || (await askVideoCookieConsent(task.tabId));
+    const agreed =
+      sessionSourceAllowed &&
+      ((await loadVideoCookieConsent()) ||
+        (await askVideoCookieConsent(task.tabId, payload.page_url, payload.platform)));
     if (agreed) {
       const transferred = await transferVideoSession(probe.port, token, payload.page_url, payload.platform);
       if (transferred) sessionNote = t('登录状态已一次性转交，可以下载了。');
+    } else if (!sessionSourceAllowed) {
+      sessionNote = t('视频来源与当前网站不一致，未转交登录状态，仅登记视频条目，未开始下载');
     } else {
       sessionNote = t('没有转交登录状态，部分视频可能下载失败。');
     }

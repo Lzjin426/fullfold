@@ -40,11 +40,11 @@
         "description": "UI text"
     },
     "u0005": {
-        "message": "<button type=\"button\" class=\"ff-btn ff-agree\" data-action=\"agree\">Agree & continue</button>",
+        "message": "Agree & continue",
         "description": "UI text"
     },
     "u0006": {
-        "message": "<button type=\"button\" class=\"ff-btn ff-cancel\" data-action=\"cancel\">Cancel</button>",
+        "message": "Cancel",
         "description": "UI text"
     },
     "u0007": {
@@ -52,15 +52,15 @@
         "description": "UI text"
     },
     "u0008": {
-        "message": "<div class=\"ff-card\" role=\"dialog\" aria-modal=\"true\" aria-label=\"Fullfold video session explanation\">",
+        "message": "Fullfold video session explanation",
         "description": "UI text"
     },
     "u0009": {
-        "message": "<p class=\"ff-body\">Some sites only allow video downloads while signed in. After “Agree & continue”, the extension reads only <b>this site’s</b> sign-in cookies,",
+        "message": "Some sites only allow video downloads while signed in. After “Agree & continue”, the extension reads only this site’s sign-in cookies,",
         "description": "UI text"
     },
     "u0010": {
-        "message": "<p class=\"ff-title\">Lend this site’s sign-in session to Fullfold?</p>",
+        "message": "Lend this site’s sign-in session to Fullfold?",
         "description": "UI text"
     },
     "u0011": {
@@ -264,7 +264,7 @@
         "description": "UI text"
     },
     "u0061": {
-        "message": "You can cancel anytime; the desktop app still saves the video item, but download may fail.</p>",
+        "message": "You can cancel anytime; the desktop app still saves the video item, but download may fail.",
         "description": "UI text"
     },
     "u0062": {
@@ -2165,6 +2165,10 @@
     },
     "dragVideo13": {
         "message": "Multiple videos on this page; could not uniquely identify the source",
+        "description": "UI text"
+    },
+    "videoSourceMismatch": {
+        "message": "The video source does not match this site; sign-in cookies were not shared, only the video item was saved, and no download started",
         "description": "UI text"
     }
 }

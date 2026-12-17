@@ -11,6 +11,9 @@ interface Control {
   offline: boolean;
   consent: boolean;
   cookiesRead: number;
+  emptyCookies: boolean;
+  injectError: boolean;
+  scripts: Array<{ func?: unknown; args?: unknown[] }>;
   videoBodies: Array<Record<string, unknown>>;
   sessionBodies: Array<Record<string, unknown>>;
   stored: Record<string, unknown>;
@@ -90,11 +93,15 @@ async function installChrome(control: Control): Promise<Listener> {
     cookies: {
       getAll: async () => {
         control.cookiesRead += 1;
-        return [{ name: 'auth_token', value: 'cookie-value' }];
+        return control.emptyCookies ? [] : [{ name: 'auth_token', value: 'synthetic-cookie-value' }];
       },
     },
     scripting: {
-      executeScript: async () => [{ result: control.consent }],
+      executeScript: async (opts: { func?: unknown; args?: unknown[] } = {}) => {
+        control.scripts.push({ func: opts.func, args: opts.args });
+        if (control.injectError) throw new Error('Cannot access contents of the page');
+        return [{ result: control.consent }];
+      },
     },
   };
   vi.stubGlobal('chrome', chromeMock);
@@ -134,7 +141,11 @@ async function installChrome(control: Control): Promise<Listener> {
   return listener;
 }
 
-function sendVideo(listener: Listener, overrides: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
+function sendVideo(
+  listener: Listener,
+  overrides: Record<string, unknown> = {},
+  tabUrl?: string,
+): Promise<Record<string, unknown>> {
   return new Promise((resolve) => {
     const message = {
       type: MSG_SAVE_PAGE_VIDEO,
@@ -145,9 +156,11 @@ function sendVideo(listener: Listener, overrides: Record<string, unknown> = {}):
       poster: 'https://cdn.example.com/p.jpg',
       ...overrides,
     };
+    const senderUrl =
+      tabUrl ?? (typeof message.pageUrl === 'string' ? message.pageUrl : 'https://example.com/video-page');
     listener(
       message,
-      { tab: { id: 9, url: 'https://example.com/video-page', title: '示例视频页' } } as chrome.runtime.MessageSender,
+      { tab: { id: 9, url: senderUrl, title: '示例视频页' } } as chrome.runtime.MessageSender,
       (value) => resolve(value as Record<string, unknown>),
     );
   });
@@ -163,6 +176,9 @@ function control(overrides: Partial<Control> = {}): Control {
     offline: false,
     consent: false,
     cookiesRead: 0,
+    emptyCookies: false,
+    injectError: false,
+    scripts: [],
     videoBodies: [],
     sessionBodies: [],
     stored: {},
@@ -189,6 +205,7 @@ describe('后台拖拽视频提交', () => {
     expect(c.videoBodies[0]!.poster).toBe('https://cdn.example.com/p.jpg');
     expect(c.cookiesRead).toBe(0);
     expect(c.sessionBodies).toHaveLength(0);
+    expect(c.scripts).toHaveLength(0);
   });
 
   it('旧桌面端无能力位：只登记条目，不发送 auto_download', async () => {
@@ -215,6 +232,16 @@ describe('后台拖拽视频提交', () => {
     expect(c.videoBodies).toHaveLength(1);
     expect(c.videoBodies[0]!.auto_download).toBeUndefined();
     expect(String(result.note)).toContain('未授权');
+    expect(c.scripts).toHaveLength(1);
+    expect(c.scripts[0]!.args).toEqual([
+      expect.objectContaining({
+        title: '把当前网站的登录状态借给 Fullfold？',
+        cancel: '取消',
+        agree: '同意并继续',
+        sourceUrl: 'https://x.com/alice/status/123',
+        allowedHosts: ['x.com', 'twitter.com'],
+      }),
+    ]);
   });
 
   it('需要登录态的平台已同意：先转交会话再提交自动下载', async () => {
@@ -225,9 +252,72 @@ describe('后台拖拽视频提交', () => {
       mediaUrl: 'https://video.twimg.com/v.mp4',
     });
     expect(result.ok).toBe(true);
+    expect(c.cookiesRead).toBeGreaterThan(0);
     expect(c.sessionBodies).toHaveLength(1);
     expect(c.videoBodies).toHaveLength(1);
     expect(c.videoBodies[0]!.auto_download).toBe(true);
+  });
+
+  it('同源已同意但当前无账号 Cookie：不转交空会话，如实提示可能需要登录', async () => {
+    const c = control({ consent: true, emptyCookies: true });
+    const listener = await installChrome(c);
+    const result = await sendVideo(listener, {
+      pageUrl: 'https://x.com/alice/status/123',
+      mediaUrl: 'https://video.twimg.com/v.mp4',
+    });
+    expect(result.ok).toBe(true);
+    expect(c.cookiesRead).toBeGreaterThan(0);
+    expect(c.sessionBodies).toHaveLength(0);
+    expect(String(result.note)).toContain('未读取到登录状态');
+    expect(String(result.note)).toContain('可能需要登录');
+  });
+
+  it('普通平台不受登录态确认框影响：直接自动下载、不读取 Cookie', async () => {
+    const c = control();
+    const listener = await installChrome(c);
+    const result = await sendVideo(listener);
+    expect(result.ok).toBe(true);
+    expect(c.scripts).toHaveLength(0);
+    expect(c.cookiesRead).toBe(0);
+    expect(c.videoBodies[0]!.auto_download).toBe(true);
+  });
+
+  it('确认框注入出错按未同意处理：不读取 Cookie、不转交、不自动下载，仅登记条目', async () => {
+    const c = control({ injectError: true });
+    const listener = await installChrome(c);
+    const result = await sendVideo(listener, {
+      pageUrl: 'https://x.com/alice/status/123',
+      mediaUrl: 'https://video.twimg.com/v.mp4',
+    });
+    expect(result.ok).toBe(true);
+    expect(c.scripts).toHaveLength(1);
+    expect(c.cookiesRead).toBe(0);
+    expect(c.sessionBodies).toHaveLength(0);
+    expect(c.videoBodies).toHaveLength(1);
+    expect(c.videoBodies[0]!.auto_download).toBeUndefined();
+    expect(String(result.note)).toContain('未授权');
+  });
+
+  it('跨站链接到 x.com：即使已有历史同意也不弹窗、不读 Cookie、不转交、不自动下载', async () => {
+    const c = control({ stored: { 'Fullfold.videoCookieConsent': true } });
+    const listener = await installChrome(c);
+    const result = await sendVideo(
+      listener,
+      {
+        pageUrl: 'https://x.com/alice/status/123',
+        mediaUrl: 'https://video.twimg.com/v.mp4',
+      },
+      'https://example.com/video-page',
+    );
+    expect(result.ok).toBe(true);
+    expect(c.scripts).toHaveLength(0);
+    expect(c.cookiesRead).toBe(0);
+    expect(c.sessionBodies).toHaveLength(0);
+    expect(c.videoBodies).toHaveLength(1);
+    expect(c.videoBodies[0]!.auto_download).toBeUndefined();
+    expect(String(result.note)).toContain('来源与当前网站不一致');
+    expect(String(result.note)).toContain('仅登记');
+    expect(String(result.note)).toContain('未开始下载');
   });
 
   it('离线时只把不含 auto_download 的元数据入队，恢复后不擅自下载', async () => {
@@ -241,5 +331,23 @@ describe('后台拖拽视频提交', () => {
     const payload = queue[0]!.payload as Record<string, unknown>;
     expect(payload.auto_download).toBeUndefined();
     expect(queue[0]!.route).toBe('video');
+  });
+
+  it('离线跨站视频入队不记录可转交登录态标记', async () => {
+    const c = control({ offline: true });
+    const listener = await installChrome(c);
+    const result = await sendVideo(
+      listener,
+      {
+        pageUrl: 'https://x.com/alice/status/123',
+        mediaUrl: 'https://video.twimg.com/v.mp4',
+      },
+      'https://example.com/video-page',
+    );
+    expect(result.ok).toBe(true);
+    expect(result.outcome).toBe('queued');
+    const queue = (c.stored['Fullfold.offlineQueue'] ?? []) as Array<Record<string, unknown>>;
+    expect(queue).toHaveLength(1);
+    expect(queue[0]!.videoSessionAllowed).toBeUndefined();
   });
 });

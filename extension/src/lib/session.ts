@@ -39,6 +39,8 @@ export interface OfflineQueueItem {
   payload: CapturePayload | VideoCapturePayload;
   /** 投递路由；旧数据缺省按 'capture' 走 `/v1/capture`。 */
   route?: OfflineRoute;
+  /** 视频条目入队时已确认来源页与当前标签同属该平台可信域名；补存才允许凭既有同意转交登录态。 */
+  videoSessionAllowed?: boolean;
   /** 补存失败/未确认的连续次数；用于限制自动重试，不丢记录。 */
   retryCount?: number;
   /** 最近一次失败或未确认的真实原因（来自桌面端报告/传输错误）。 */
@@ -228,6 +230,7 @@ export async function enqueueOffline(
   payload: CapturePayload | VideoCapturePayload,
   label: string,
   route: OfflineRoute = 'capture',
+  options: { videoSessionAllowed?: boolean } = {},
 ): Promise<number> {
   return mutateOfflineQueue(async (queue) => {
     const compact = route === 'video' ? payload : shrinkIfHuge(payload as CapturePayload);
@@ -236,7 +239,9 @@ export async function enqueueOffline(
       at: Date.now(),
       label,
       payload: compact,
-      ...(route === 'video' ? { route } : {}),
+      ...(route === 'video'
+        ? { route, ...(options.videoSessionAllowed === true ? { videoSessionAllowed: true } : {}) }
+        : {}),
     });
     const overflow = queue.slice(0, Math.max(0, queue.length - MAX_OFFLINE_ITEMS));
     if (overflow.length > 0) {

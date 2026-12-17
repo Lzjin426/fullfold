@@ -1,6 +1,12 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it } from 'vitest';
-import { collectPageVideo, showVideoCookieConsent } from '../src/lib/video';
+import { collectPageVideo, showVideoCookieConsent, videoCookieConsentCopy } from '../src/lib/video';
+
+const X_CONSENT = {
+  ...videoCookieConsentCopy('https://x.com/alice/status/1', 'x'),
+  sourceUrl: location.href,
+  allowedHosts: [location.hostname],
+};
 
 const rect = (width: number, height: number): DOMRect =>
   ({
@@ -61,7 +67,7 @@ describe('一次性隐私说明弹窗', () => {
   const consentHost = (): HTMLElement | null => document.getElementById('fullfold-video-consent');
 
   it('点「同意并继续」resolve true 并移除弹窗', async () => {
-    const pending = showVideoCookieConsent();
+    const pending = showVideoCookieConsent(X_CONSENT);
     const host = consentHost();
     expect(host).not.toBeNull();
     const agree = host!.shadowRoot?.querySelector('[data-action="agree"]') as HTMLElement | null;
@@ -71,7 +77,7 @@ describe('一次性隐私说明弹窗', () => {
   });
 
   it('点「取消」resolve false', async () => {
-    const pending = showVideoCookieConsent();
+    const pending = showVideoCookieConsent(X_CONSENT);
     const cancel = consentHost()!.shadowRoot?.querySelector('[data-action="cancel"]') as HTMLElement | null;
     cancel!.click();
     await expect(pending).resolves.toBe(false);
@@ -79,7 +85,7 @@ describe('一次性隐私说明弹窗', () => {
   });
 
   it('按 Esc 视为取消', async () => {
-    const pending = showVideoCookieConsent();
+    const pending = showVideoCookieConsent(X_CONSENT);
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
     await expect(pending).resolves.toBe(false);
     expect(consentHost()).toBeNull();
