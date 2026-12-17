@@ -339,24 +339,52 @@ impl AppView {
                 }
             }
             ContextMenuKind::ReaderImageWidth { item_id, dest } => {
-                menu.block();
-                let key = "ctx:reader-img-reset";
-                let item = menu_item(
-                    key,
-                    IconName::RotateCcw,
-                    crate::i18n::t("恢复默认宽度"),
-                    None,
-                    false,
-                    &p,
-                    self.hover_value(key),
-                    cx,
-                )
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.navigation.context_menu = None;
-                    this.reset_reader_image_width(&item_id, &dest, cx);
-                    cx.notify();
-                }));
-                menu.push(item, menu_metrics::ROW_H);
+                let snapshot_mode = self
+                    .clip_reader
+                    .as_ref()
+                    .is_some_and(|c| c.view_mode == crate::ui::reader_pane::ReaderViewMode::Snapshot);
+                if let Some((article_id, dest_key, state)) =
+                    self.current_article_image_entry(&item_id, &dest)
+                {
+                    menu.block();
+                    let key = "ctx:reader-img-adopt";
+                    let adopt = menu_item(
+                        key,
+                        IconName::Images,
+                        crate::image_adopt::adopt_entry_label(state.as_ref()),
+                        None,
+                        false,
+                        &p,
+                        self.hover_value(key),
+                        cx,
+                    )
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.navigation.context_menu = None;
+                        this.request_adopt_article_image(article_id.clone(), dest_key.clone(), cx);
+                        cx.notify();
+                    }));
+                    menu.push(adopt, menu_metrics::ROW_H);
+                }
+                if !snapshot_mode {
+                    menu.block();
+                    let key = "ctx:reader-img-reset";
+                    let item = menu_item(
+                        key,
+                        IconName::RotateCcw,
+                        crate::i18n::t("恢复默认宽度"),
+                        None,
+                        false,
+                        &p,
+                        self.hover_value(key),
+                        cx,
+                    )
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.navigation.context_menu = None;
+                        this.reset_reader_image_width(&item_id, &dest, cx);
+                        cx.notify();
+                    }));
+                    menu.push(item, menu_metrics::ROW_H);
+                }
             }
             ContextMenuKind::QuietRepo { id, name, path } => {
                 menu.block();

@@ -699,8 +699,7 @@ impl AppView {
                 if let Some(item) = clip.item.as_ref().filter(|item| item.kind == ItemKind::Article) {
                     let adopt_payload = crate::snapshot_webview::adopt_sync_payload(
                         &item.id,
-                        &clip.image_adopt.statuses,
-                        is_dark,
+                        &clip.image_adopt.dests,
                     );
                     self.snapshot_webview.sync_adopt(&adopt_payload);
                 }

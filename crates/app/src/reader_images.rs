@@ -227,7 +227,6 @@ pub(crate) struct SizedImagePlugin {
     sizes: HashMap<String, (f32, f32)>,
     resolver: ReaderImageResolver,
     on_click: Option<ImageClickFn>,
-    weak: Option<WeakEntity<crate::AppView>>,
 }
 
 impl SizedImagePlugin {
@@ -240,14 +239,7 @@ impl SizedImagePlugin {
             sizes,
             resolver,
             on_click,
-            weak: None,
         }
-    }
-
-    /// 绑定 AppView 后，正文行内图片右上角显示「加入图库 / 已加入图库」胶囊。
-    pub(crate) fn with_weak(mut self, weak: WeakEntity<crate::AppView>) -> Self {
-        self.weak = Some(weak);
-        self
     }
 }
 
@@ -276,7 +268,7 @@ impl MarkdownPlugin for SizedImagePlugin {
         node: &MarkdownNode,
         _context: &InlineRenderContext,
         _window: &mut Window,
-        cx: &mut App,
+        _cx: &mut App,
     ) -> Option<InlineElement> {
         let data = node.data::<SizedImage>()?;
         let start = node.source_range().map(|range| range.start).unwrap_or(0);
@@ -302,51 +294,6 @@ impl MarkdownPlugin for SizedImagePlugin {
             } else {
                 build_image().into_any_element()
             };
-        let mut adopt = None;
-        if let Some(weak) = &self.weak {
-            if let Some(entity) = weak.upgrade() {
-                let app = entity.read(cx);
-                if let Some(clip) = app.clip_reader.as_ref() {
-                    if clip.id == clip.item.as_ref().map(|i| i.id.clone()).unwrap_or_default() {
-                        let key = crate::image_adopt::canonical_dest_key(&data.dest);
-                        if let Some(status) = clip.image_adopt.statuses.get(&key).cloned()
-                            && crate::image_adopt::adopt_button_visible(
-                                data.width,
-                                data.height,
-                                Some(&status),
-                            )
-                        {
-                            adopt = Some((
-                                clip.id.clone(),
-                                status,
-                                clip.image_adopt.pending.contains_key(&key),
-                                app.palette,
-                            ));
-                        }
-                    }
-                }
-            }
-        }
-        let element = if let Some((article_id, status, busy, palette)) = adopt {
-            let button = crate::image_adopt::adopt_image_button(
-                &palette,
-                self.weak.clone().expect("adopt button requires weak"),
-                article_id,
-                data.dest.clone(),
-                &status,
-                busy,
-                ElementId::Name(format!("reader-inline-img-adopt:{start}").into()),
-            );
-            div()
-                .relative()
-                .w(px(data.width))
-                .h(px(data.height))
-                .child(element)
-                .child(button)
-                .into_any_element()
-        } else {
-            element
-        };
         // 与原生图片的居中基线一致：图文同段时文字不沉到图片底线。
         Some(InlineElement::new(element).with_baseline(px(data.height / 2.0)))
     }

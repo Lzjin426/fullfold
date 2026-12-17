@@ -1,7 +1,7 @@
 use crate::api::{ArticleImageState, InlineImage, Item, ItemKind, ItemStatus};
 use crate::image_adopt::{
-    AdoptFlowState, ImageAdoptState, adopt_button_visible, article_image_dests,
-    canonical_dest_key, is_local_image_dest,
+    AdoptFlowState, ImageAdoptState, adopt_entry_label, article_image_dests,
+    canonical_dest_key, is_local_image_dest, resolve_article_image_dest,
 };
 
 fn article(id: &str) -> Item {
@@ -98,16 +98,50 @@ fn local_dest_guard_excludes_remote_data_and_anchors() {
 }
 
 #[::core::prelude::v1::test]
-fn button_visibility_requires_loaded_status_and_enough_area() {
+fn entry_label_reflects_in_gallery_state_without_hover_only_ui() {
     let available = ArticleImageState::Available;
     let gallery = ArticleImageState::InGallery {
         id: "img_1".into(),
     };
-    assert!(adopt_button_visible(320.0, 200.0, Some(&available)));
-    assert!(adopt_button_visible(96.0, 40.0, Some(&gallery)));
-    assert!(!adopt_button_visible(95.0, 200.0, Some(&available)));
-    assert!(!adopt_button_visible(320.0, 39.0, Some(&available)));
-    assert!(!adopt_button_visible(320.0, 200.0, None));
+    let trash = ArticleImageState::InTrash {
+        id: "img_2".into(),
+    };
+    assert_eq!(adopt_entry_label(None), "＋ 加入图库");
+    assert_eq!(adopt_entry_label(Some(&available)), "＋ 加入图库");
+    assert_eq!(adopt_entry_label(Some(&trash)), "＋ 加入图库");
+    assert_eq!(adopt_entry_label(Some(&gallery)), "✓ 已加入图库");
+}
+
+#[::core::prelude::v1::test]
+fn resolves_only_real_local_article_image_targets() {
+    let mut item = article("cap_a");
+    item.cover = Some("files/cover.png".into());
+    item.inline_images = vec![InlineImage {
+        path: "files/inline/aa.png".into(),
+        width: 640,
+        height: 480,
+    }];
+    let markdown = "![a](files/inline/aa.png)\n![b](files/inline/bb.png)\n![远程](https://example.com/x.png)";
+    assert_eq!(
+        resolve_article_image_dest(&item, Some(markdown), "files/inline/aa.png").as_deref(),
+        Some("files/inline/aa.png")
+    );
+    assert_eq!(
+        resolve_article_image_dest(&item, Some(markdown), "files/inline/bb.png").as_deref(),
+        Some("files/inline/bb.png")
+    );
+    assert_eq!(
+        resolve_article_image_dest(&item, Some(markdown), "files/cover.png").as_deref(),
+        Some("files/cover.png")
+    );
+    assert!(
+        resolve_article_image_dest(&item, Some(markdown), "files/inline/missing.png").is_none()
+    );
+    assert!(resolve_article_image_dest(&item, Some(markdown), "https://example.com/x.png").is_none());
+    assert!(resolve_article_image_dest(&item, Some(markdown), "../secret.png").is_none());
+    let mut non_article = item.clone();
+    non_article.kind = ItemKind::Image;
+    assert!(resolve_article_image_dest(&non_article, Some(markdown), "files/inline/aa.png").is_none());
 }
 
 #[::core::prelude::v1::test]

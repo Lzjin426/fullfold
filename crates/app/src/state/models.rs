@@ -410,6 +410,8 @@ pub(crate) enum ImagePreviewAnchor {
 pub(crate) struct ImagePreview {
     /// 打开时所在的宿主；宿主失效后灯箱立即关闭。
     pub anchor: ImagePreviewAnchor,
+    /// 正文配图在文章内的规范化目标（仅纯净阅读 / 网页快照的正文图片记录）。
+    pub adopt_dest: Option<String>,
     /// 本地原始图片（或动图的静态首帧缩略图）。
     pub path: PathBuf,
     /// 打开时读出的原始像素宽高；SVG 等解不出尺寸时按适配框等比展示。

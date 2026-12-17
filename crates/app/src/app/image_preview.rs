@@ -12,6 +12,7 @@ impl AppView {
             (st.path.clone(), st.anim.value(now).clamp(0.0, 1.0))
         };
         let p = self.palette;
+        let adopt_entry = self.image_preview_adopt_entry();
         let frame = crate::motion::overlay_frame(prog);
         let (_, _, card_w, card_h) =
             crate::ui::overlay::quicklook_card_rect(self.viewport_w, self.viewport_h);
@@ -28,7 +29,33 @@ impl AppView {
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| crate::i18n::t("图片预览").to_string());
 
-        let header = h_flex()
+        let adopt_button = adopt_entry.map(|(article_id, dest, state)| {
+            let key = "sp:adopt";
+            let label = crate::image_adopt::adopt_entry_label(state.as_ref());
+            let hover = self.hover_value(key);
+            div()
+                .id(key)
+                .h(px(28.))
+                .px(px(8.))
+                .rounded(px(6.))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .cursor_pointer()
+                .bg(alpha_mul(p.hover, hover))
+                .text_size(px(11.5))
+                .text_color(p.text_secondary)
+                .child(label)
+                .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                    this.set_hover_target(key, if *hovered { 1. } else { 0. });
+                    cx.notify();
+                }))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.request_adopt_article_image(article_id.clone(), dest.clone(), cx);
+                    cx.notify();
+                }))
+        });
+        let mut header = h_flex()
             .flex_shrink_0()
             .h(px(header_h))
             .px(px(12.))
@@ -53,6 +80,9 @@ impl AppView {
                             .child(title),
                     ),
             );
+        if let Some(button) = adopt_button {
+            header = header.child(button);
+        }
         let header = header.child(
             h_flex()
                 .flex_shrink_0()

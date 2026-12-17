@@ -632,12 +632,12 @@ impl AppView {
                     }
                     continue;
                 }
-                // 快照页正文配图「加入图库 / 已加入图库」：只认本条目真实已存配图。
+                // 快照页正文配图右键：只认本条目真实已存本地配图并弹出配图菜单。
                 if let Some(adopt) =
                     crate::snapshot_webview::parse_adopt_image_message(&message)
                 {
                     let alive = this.update(cx, |this, cx| {
-                        this.handle_snapshot_adopt_message(adopt, cx);
+                        this.handle_snapshot_adopt_menu_message(adopt, cx);
                     });
                     if alive.is_err() {
                         break;

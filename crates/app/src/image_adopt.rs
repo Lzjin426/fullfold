@@ -59,6 +59,8 @@ pub(crate) fn article_image_dests(item: &Item, markdown: Option<&str>) -> Vec<St
 /// 单篇文章的配图状态与在飞请求（存在 `ClipReaderState`，随切文重置）。
 #[derive(Clone, Default)]
 pub(crate) struct ImageAdoptState {
+    /// 当前文章的本地正文配图候选（快照页右键白名单与状态查询共用）。
+    pub dests: Vec<String>,
     pub statuses: HashMap<String, ArticleImageState>,
     /// 当前状态批次的序号：旧批次回包按序号丢弃。
     pub status_round: u64,
@@ -87,71 +89,32 @@ pub(crate) struct AdoptFlowState {
     pub pending_gallery_locate: Option<(ItemId, bool)>,
 }
 
-/// 阅读区右上角轻量胶囊是否显示：只在状态已加载且图片足够大时出现。
-pub(crate) fn adopt_button_visible(
-    width: f32,
-    height: f32,
-    status: Option<&ArticleImageState>,
-) -> bool {
-    status.is_some() && width >= 96.0 && height >= 40.0
-}
-
-/// 胶囊文案：已入库显示「✓ 已加入图库」，其余显示「＋ 加入图库」。
-pub(crate) fn adopt_button_label(state: &ArticleImageState) -> &'static str {
-    if matches!(state, ArticleImageState::InGallery { .. }) {
+/// 菜单 / 灯箱工具栏入口文案：已入库显示「✓ 已加入图库」，其余显示「＋ 加入图库」。
+pub(crate) fn adopt_entry_label(state: Option<&ArticleImageState>) -> &'static str {
+    if matches!(state, Some(ArticleImageState::InGallery { .. })) {
         crate::i18n::t("✓ 已加入图库")
     } else {
         crate::i18n::t("＋ 加入图库")
     }
 }
 
-/// 纯净阅读正文图片右上角的轻量「加入图库 / 已加入图库」按钮。
-/// 绝对定位在图片框内右上角，不吞图片本体的点击（不弹灯箱/不触发链接）。
-pub(crate) fn adopt_image_button(
-    p: &Palette,
-    weak: WeakEntity<AppView>,
-    article_id: ItemId,
-    dest: String,
-    state: &ArticleImageState,
-    busy: bool,
-    id: ElementId,
-) -> AnyElement {
-    let added = matches!(state, ArticleImageState::InGallery { .. });
-    let label = adopt_button_label(state);
-    let fg = if added { p.text_secondary } else { p.text };
-    let bg = alpha_mul(p.raised, if added { 0.84 } else { 0.94 });
-    let weak_click = weak.clone();
-    div()
-        .id(id)
-        .absolute()
-        .top(px(8.))
-        .right(px(8.))
-        .h(px(26.))
-        .px(px(9.))
-        .rounded(px(crate::palette::RADIUS_CONTROL))
-        .bg(bg)
-        .border_1()
-        .border_color(alpha_mul(p.text, if p.is_dark { 0.14 } else { 0.08 }))
-        .shadow(crate::ui::widgets::pill_shadow(p.is_dark))
-        .flex()
-        .items_center()
-        .gap(px(3.))
-        .text_size(px(12.))
-        .font_weight(FontWeight::MEDIUM)
-        .line_height(relative(1.))
-        .text_color(fg)
-        .cursor_pointer()
-        .when(busy, |d| d.opacity(0.62))
-        .hover(|s| s.bg(p.raised))
-        // 拦下正文拖选与图片点击（图片的 mouse_down 是拖选/灯箱入口）。
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(move |_: &ClickEvent, _window: &mut Window, cx: &mut App| {
-            let _ = weak_click.update(cx, |app: &mut AppView, cx| {
-                app.request_adopt_article_image(article_id.clone(), dest.clone(), cx);
-            });
-        })
-        .child(label)
-        .into_any_element()
+/// 解析当前文章中与 `dest` 对应的真实本地正文配图目标（返回条目记录的原始写法）。
+/// 只接受文章条目的本地配图候选：`inline_images`、封面或正文 Markdown 内本地图片目标。
+pub(crate) fn resolve_article_image_dest(
+    item: &Item,
+    markdown: Option<&str>,
+    dest: &str,
+) -> Option<String> {
+    if item.kind != ItemKind::Article || !is_local_image_dest(dest) {
+        return None;
+    }
+    let wanted = canonical_dest_key(dest);
+    if wanted.is_empty() {
+        return None;
+    }
+    article_image_dests(item, markdown)
+        .into_iter()
+        .find(|raw| canonical_dest_key(raw) == wanted)
 }
 
 impl AppView {
@@ -170,6 +133,36 @@ impl AppView {
         })
     }
 
+    /// 校验目标配图确实属于当前展示的文章（防切文 / 切库 / 旧菜单误加）。
+    pub(crate) fn current_article_image_dest(
+        &self,
+        item_id: &str,
+        dest: &str,
+    ) -> Option<(ItemId, String)> {
+        let clip = self.clip_reader.as_ref()?;
+        let item = clip.item.as_ref()?;
+        if clip.id != item_id || item.id != item_id || item.kind != ItemKind::Article {
+            return None;
+        }
+        let raw = resolve_article_image_dest(item, clip.markdown.as_deref(), dest)?;
+        Some((item.id.clone(), raw))
+    }
+
+    /// 菜单 / 灯箱工具栏入口的当前目标与已知入库状态（未加载状态时为 `None`）。
+    pub(crate) fn current_article_image_entry(
+        &self,
+        item_id: &str,
+        dest: &str,
+    ) -> Option<(ItemId, String, Option<ArticleImageState>)> {
+        let (article_id, raw) = self.current_article_image_dest(item_id, dest)?;
+        let state = self
+            .clip_reader
+            .as_ref()
+            .and_then(|clip| clip.image_adopt.status_for(&raw))
+            .cloned();
+        Some((article_id, raw, state))
+    }
+
     fn set_clip_image_status(&mut self, key: &str, state: ArticleImageState) {
         if let Some(clip) = &mut self.clip_reader {
             clip.image_adopt.statuses.insert(key.to_string(), state);
@@ -183,16 +176,20 @@ impl AppView {
         dests: Vec<String>,
         cx: &mut Context<Self>,
     ) {
-        if self.fake_backend || cfg!(target_family = "wasm") || dests.is_empty() {
+        if dests.is_empty() || !self.clip_shows_item(&article_id) {
             return;
         }
-        if !self.clip_shows_item(&article_id) {
+        if let Some(clip) = &mut self.clip_reader {
+            clip.image_adopt.dests = dests.clone();
+            clip.image_adopt.statuses.clear();
+            clip.image_adopt.pending.clear();
+        }
+        if self.fake_backend || cfg!(target_family = "wasm") {
+            cx.notify();
             return;
         }
         let round = self.next_adopt_seq();
         if let Some(clip) = &mut self.clip_reader {
-            clip.image_adopt.statuses.clear();
-            clip.image_adopt.pending.clear();
             clip.image_adopt.status_round = round;
         }
         let library_gen = self.image_adopt_flow.library_generation;
@@ -584,8 +581,8 @@ impl AppView {
         }
     }
 
-    /// 快照页点击「加入图库」IPC：仅接受当前显示文章的本地已存配图目标。
-    pub(crate) fn handle_snapshot_adopt_message(
+    /// 快照页右键本地正文配图：仅接受当前显示文章的本地已存配图目标并弹出配图菜单。
+    pub(crate) fn handle_snapshot_adopt_menu_message(
         &mut self,
         message: crate::snapshot_webview::SnapshotAdoptMessage,
         cx: &mut Context<Self>,
@@ -602,19 +599,21 @@ impl AppView {
         if item.kind != ItemKind::Article || item.id != message.item_id {
             return;
         }
-        let Some(markdown) = clip.markdown.as_deref() else {
-            return;
-        };
-        let dests = article_image_dests(item, Some(markdown));
-        let wanted = canonical_dest_key(&message.dest);
-        let Some(dest) = dests
-            .into_iter()
-            .find(|raw| canonical_dest_key(raw) == wanted)
+        let Some((article_id, dest)) =
+            self.current_article_image_dest(&message.item_id, &message.dest)
         else {
             return;
         };
-        let article_id = item.id.clone();
-        self.request_adopt_article_image(article_id, dest, cx);
+        let (origin_x, origin_y, _, _, _) = self.snapshot_webview.viewport_sink().get();
+        let pos = point(px(origin_x + message.x), px(origin_y + message.y));
+        self.show_context_menu(ContextMenu {
+            kind: ContextMenuKind::ReaderImageWidth {
+                item_id: article_id,
+                dest,
+            },
+            pos,
+        });
+        cx.notify();
     }
 }
 

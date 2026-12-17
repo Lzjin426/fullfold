@@ -250,8 +250,6 @@ impl MarkdownPlugin for CenteredImagePlugin {
         let mut image_hovered = false;
         let mut hovered_corner: Option<ImageCorner> = None;
         let mut hint_badge: Option<(u8, f32)> = None;
-        let mut adopt_status: Option<crate::api::ArticleImageState> = None;
-        let mut adopt_pending = false;
         if let Some(weak) = &self.weak {
             if let Some(entity) = weak.upgrade() {
                 let app = entity.read(cx);
@@ -287,11 +285,6 @@ impl MarkdownPlugin for CenteredImagePlugin {
                                     (remain / (IMAGE_WIDTH_HINT_MS as f32 / 1000.0)).clamp(0.0, 1.0);
                                 hint_badge = Some((hint.pct, opacity));
                             }
-                        }
-                        let key = crate::image_adopt::canonical_dest_key(&data.dest);
-                        if let Some(status) = clip.image_adopt.statuses.get(&key) {
-                            adopt_status = Some(status.clone());
-                            adopt_pending = clip.image_adopt.pending.contains_key(&key);
                         }
                         item_id = Some(item.id.clone());
                     } else {
@@ -561,23 +554,6 @@ impl MarkdownPlugin for CenteredImagePlugin {
                                 .child(format!("{badge_pct}%")),
                         ),
                 );
-            }
-            if let Some(status) = adopt_status.as_ref()
-                && crate::image_adopt::adopt_button_visible(
-                    display_w,
-                    display_h.unwrap_or(0.0),
-                    Some(status),
-                )
-            {
-                frame = frame.child(crate::image_adopt::adopt_image_button(
-                    &palette,
-                    weak.clone(),
-                    item_id.clone(),
-                    data.dest.clone(),
-                    status,
-                    adopt_pending,
-                    ElementId::Name(format!("reader-img-adopt:{start}:{item_id}").into()),
-                ));
             }
         }
 
