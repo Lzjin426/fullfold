@@ -246,6 +246,81 @@ impl Worker {
                     result,
                 });
             }
+            Job::ArticleImageStatuses {
+                library_gen,
+                article_id,
+                round,
+                dests,
+            } => {
+                let result = match &self.backend {
+                    Some(b) => b.article_image_statuses(&article_id, &dests).map_err(err),
+                    None => Err(crate::i18n::t("尚未打开储存库").into()),
+                };
+                let _ = self.tx.send(Msg::ArticleImageStatuses {
+                    library_gen,
+                    article_id,
+                    round,
+                    result,
+                });
+            }
+            Job::AdoptArticleImage {
+                library_gen,
+                request_id,
+                article_id,
+                dest,
+            } => {
+                let result = match &self.backend {
+                    Some(b) => b.adopt_article_image(&article_id, &dest).map_err(err),
+                    None => Err(crate::i18n::t("尚未打开储存库").into()),
+                };
+                let _ = self.tx.send(Msg::ArticleImageAdopted {
+                    library_gen,
+                    request_id,
+                    article_id,
+                    dest,
+                    copy: false,
+                    result,
+                });
+            }
+            Job::SaveArticleImageCopy {
+                library_gen,
+                request_id,
+                article_id,
+                dest,
+            } => {
+                let result = match &self.backend {
+                    Some(b) => b.save_article_image_copy(&article_id, &dest).map_err(err),
+                    None => Err(crate::i18n::t("尚未打开储存库").into()),
+                };
+                let _ = self.tx.send(Msg::ArticleImageAdopted {
+                    library_gen,
+                    request_id,
+                    article_id,
+                    dest,
+                    copy: true,
+                    result,
+                });
+            }
+            Job::RestoreAdoptedImage {
+                library_gen,
+                request_id,
+                article_id,
+                dest,
+                item_id,
+            } => {
+                let result = match &self.backend {
+                    Some(b) => b.restore(std::slice::from_ref(&item_id)).map_err(err),
+                    None => Err(crate::i18n::t("尚未打开储存库").into()),
+                };
+                let _ = self.tx.send(Msg::ArticleImageRestored {
+                    library_gen,
+                    request_id,
+                    article_id,
+                    dest,
+                    item_id,
+                    result,
+                });
+            }
             Job::ImportInto {
                 sources,
                 folder,

@@ -35,6 +35,8 @@ use crate::util::{
     ms_to_rfc3339, mtime_ms, new_id, normalize_tags, now_ms,
 };
 
+mod adopt_image;
+
 /// Fullfold 核心库实例。
 pub struct Fullfold {
     root: PathBuf,
@@ -974,6 +976,30 @@ impl Backend for Fullfold {
     fn find_by_source_url(&self, url: &str) -> Result<Option<ItemId>> {
         let norm = article::normalize_url(Some(url));
         self.db()?.find_by_source_url(&norm)
+    }
+
+    fn article_image_statuses(
+        &self,
+        article_id: &ItemId,
+        dests: &[String],
+    ) -> Result<Vec<crate::api::ArticleImageStatus>> {
+        self.article_image_statuses_impl(article_id, dests)
+    }
+
+    fn adopt_article_image(
+        &self,
+        article_id: &ItemId,
+        dest: &str,
+    ) -> Result<crate::api::AdoptImageOutcome> {
+        self.adopt_article_image_impl(article_id, dest)
+    }
+
+    fn save_article_image_copy(
+        &self,
+        article_id: &ItemId,
+        dest: &str,
+    ) -> Result<crate::api::AdoptImageOutcome> {
+        self.save_article_image_copy_impl(article_id, dest)
     }
 
     fn patch(&self, id: &ItemId, patch: &Patch) -> Result<Item> {
@@ -2254,40 +2280,40 @@ impl Fullfold {
                         }
                     }
                     let is_cover = image.role.eq_ignore_ascii_case("cover") && cover.is_none();
-                    let (relative, display_w, display_h, payload_bytes) = match &downloaded.render {
-                        Some(render) => {
-                            let original_rel = if is_cover {
-                                format!("files/cover.{}", downloaded.ext)
-                            } else {
-                                format!("files/inline/{}.{}", &downloaded.sha256[..8], downloaded.ext)
-                            };
-                            let original_path = located.dir.join(&original_rel);
-                            if !original_path.is_file() {
-                                atomic_write(&original_path, &downloaded.bytes)?;
-                            }
-                            let rel = if is_cover {
-                                "files/cover.png".to_string()
-                            } else {
-                                format!("files/inline/{}.png", &downloaded.sha256[..8])
-                            };
-                            (rel, render.width, render.height, render.png.as_slice())
+                    let (relative, original_rel) = captured_image_paths(is_cover, &downloaded);
+                    if let Some(original_rel) = original_rel.as_deref() {
+                        let original_path = located.dir.join(original_rel);
+                        if !original_path.is_file() {
+                            atomic_write(&original_path, &downloaded.bytes)?;
                         }
-                        None => {
-                            let rel = if is_cover {
-                                format!("files/cover.{}", downloaded.ext)
-                            } else {
-                                format!("files/inline/{}.{}", &downloaded.sha256[..8], downloaded.ext)
-                            };
-                            (rel, downloaded.width, downloaded.height, downloaded.bytes.as_slice())
-                        }
-                    };
+                    }
                     let path = located.dir.join(&relative);
                     if !path.is_file() {
-                        atomic_write(&path, payload_bytes)?;
+                        if original_rel.is_none() {
+                            rename_legacy_png_cover(
+                                &located.dir,
+                                item.cover.as_deref(),
+                                &relative,
+                                &downloaded,
+                            );
+                        }
+                        if !path.is_file() {
+                            let payload_bytes = downloaded
+                                .render
+                                .as_ref()
+                                .map(|render| render.png.as_slice())
+                                .unwrap_or(downloaded.bytes.as_slice());
+                            atomic_write(&path, payload_bytes)?;
+                        }
                     }
+                    let (display_w, display_h) = downloaded
+                        .render
+                        .as_ref()
+                        .map(|render| (render.width, render.height))
+                        .unwrap_or((downloaded.width, downloaded.height));
                     add_capture_mapping(&mut mapping, source_url, &image.url, &relative);
-                    // 凡是落盘并进入 mapping 的图片都有真实宽高：首图去重后落成
-                    // `files/cover.*`，同样必须写入尺寸表，否则阅读器会给它留巨型白边。
+                    // 凡是落盘并进入 mapping 的图片都有真实宽高：封面图同样必须写入尺寸表，
+                    // 否则阅读器会给它留巨型白边。
                     if !inline_images.iter().any(|saved| saved.path == relative) {
                         inline_images.push(crate::model::ItemInlineImage {
                             path: relative.clone(),
@@ -2295,7 +2321,7 @@ impl Fullfold {
                             height: display_h,
                         });
                     }
-                    if relative.starts_with("files/cover.") && cover.is_none() {
+                    if is_cover && cover.is_none() {
                         cover = Some((relative, display_w, display_h, downloaded.palette.clone()));
                     }
                 }
@@ -2582,54 +2608,31 @@ impl Fullfold {
                             }
                         }
                         let is_cover = image.role.eq_ignore_ascii_case("cover") && cover.is_none();
-                        let (relative, display_w, display_h) = match &downloaded.render {
-                            Some(render) => {
-                                // 派生 PNG 供展示；原文件按原扩展名另存，保留数据真相。
-                                let original_rel = if is_cover {
-                                    format!("files/cover.{}", downloaded.ext)
-                                } else {
-                                    format!(
-                                        "files/inline/{}.{}",
-                                        &downloaded.sha256[..8],
-                                        downloaded.ext
-                                    )
-                                };
-                                let original_path = staging.join(&original_rel);
-                                if !original_path.is_file() {
-                                    atomic_write(&original_path, &downloaded.bytes)?;
-                                }
-                                let rel = if is_cover {
-                                    "files/cover.png".to_string()
-                                } else {
-                                    format!("files/inline/{}.png", &downloaded.sha256[..8])
-                                };
-                                (rel, render.width, render.height)
+                        let (relative, original_rel) = captured_image_paths(is_cover, &downloaded);
+                        if let Some(original_rel) = original_rel.as_deref() {
+                            // 派生 PNG 供展示；原文件按原扩展名另存，保留数据真相。
+                            let original_path = staging.join(original_rel);
+                            if !original_path.is_file() {
+                                atomic_write(&original_path, &downloaded.bytes)?;
                             }
-                            None => {
-                                let rel = if is_cover {
-                                    format!("files/cover.{}", downloaded.ext)
-                                } else {
-                                    format!(
-                                        "files/inline/{}.{}",
-                                        &downloaded.sha256[..8],
-                                        downloaded.ext
-                                    )
-                                };
-                                (rel, downloaded.width, downloaded.height)
-                            }
-                        };
+                        }
                         let path = staging.join(&relative);
                         if !path.is_file() {
                             let bytes = downloaded
                                 .render
                                 .as_ref()
                                 .map(|render| render.png.as_slice())
-                                .unwrap_or(&downloaded.bytes);
+                                .unwrap_or(downloaded.bytes.as_slice());
                             atomic_write(&path, bytes)?;
                         }
+                        let (display_w, display_h) = downloaded
+                            .render
+                            .as_ref()
+                            .map(|render| (render.width, render.height))
+                            .unwrap_or((downloaded.width, downloaded.height));
                         add_capture_mapping(&mut mapping, source_url, &image.url, &relative);
-                        // 凡是落盘并进入 mapping 的图片都有真实宽高：首图去重后落成
-                        // `files/cover.*`，同样必须写入尺寸表，否则阅读器会给它留巨型白边。
+                        // 凡是落盘并进入 mapping 的图片都有真实宽高：封面图同样必须写入尺寸表，
+                        // 否则阅读器会给它留巨型白边。
                         if !inline_images.iter().any(|saved| saved.path == relative) {
                             inline_images.push(crate::model::ItemInlineImage {
                                 path: relative.clone(),
@@ -2637,7 +2640,7 @@ impl Fullfold {
                                 height: display_h,
                             });
                         }
-                        if relative.starts_with("files/cover.") && cover.is_none() {
+                        if is_cover && cover.is_none() {
                             cover = Some((
                                 relative,
                                 display_w,
@@ -3609,6 +3612,76 @@ fn estimate_reading_min(text: &str) -> u32 {
 }
 
 type DownloadResult = std::result::Result<capture::DownloadedImage, String>;
+
+/// 计算文章配图的落盘路径：`(展示/正文引用路径, 需要另存的原件路径)`。
+///
+/// - 派生格式（SVG/TIFF/BMP/ICO/AVIF/HEIC）：原件按封面/正文分别保存，正文与封面
+///   引用派生 PNG 预览。
+/// - 普通 PNG 无法从字节区分「独立原图」与「残留派生预览」。封面与正文统一复用已在用的
+///   `files/inline/<sha8>.png` 内容校验命名，封面与正文指向同一文件，不重复保存字节，
+///   旧库保持原样不迁移。
+/// - 其他可直接显示的格式沿用 `files/cover.<ext>`。
+fn captured_image_paths(
+    is_cover: bool,
+    downloaded: &capture::DownloadedImage,
+) -> (String, Option<String>) {
+    let sha8 = downloaded.sha256.get(..8).unwrap_or(&downloaded.sha256);
+    if downloaded.render.is_some() {
+        let original = if is_cover {
+            format!("files/cover.{}", downloaded.ext)
+        } else {
+            format!("files/inline/{sha8}.{}", downloaded.ext)
+        };
+        let display = if is_cover {
+            "files/cover.png".to_string()
+        } else {
+            format!("files/inline/{sha8}.png")
+        };
+        (display, Some(original))
+    } else if is_cover && downloaded.ext != "png" {
+        (format!("files/cover.{}", downloaded.ext), None)
+    } else {
+        (format!("files/inline/{sha8}.{}", downloaded.ext), None)
+    }
+}
+
+/// 强制重抓旧版固定命名 `files/cover.png` 的 PNG 文章时，若旧封面与新抓取字节
+/// 完全一致，直接把旧文件改名到新的内容校验路径，不重复保存字节。
+fn rename_legacy_png_cover(
+    dir: &Path,
+    legacy_cover: Option<&str>,
+    target_rel: &str,
+    downloaded: &capture::DownloadedImage,
+) {
+    if downloaded.render.is_some()
+        || downloaded.ext != "png"
+        || legacy_cover != Some("files/cover.png")
+        || !target_rel.starts_with("files/inline/")
+    {
+        return;
+    }
+    let legacy = dir.join("files").join("cover.png");
+    let target = dir.join(target_rel);
+    if target.is_file() || !legacy.is_file() {
+        return;
+    }
+    let Ok(meta) = fs::symlink_metadata(&legacy) else {
+        return;
+    };
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return;
+    }
+    let Ok((_, sha256)) = crate::util::sha256_file(&legacy) else {
+        return;
+    };
+    if sha256 != downloaded.sha256 {
+        return;
+    }
+    if let Some(parent) = target.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let _ = fs::rename(&legacy, &target);
+}
 
 fn capture_image_key(index: usize, image: &CaptureImage) -> String {
     if image.data_base64.is_some() {

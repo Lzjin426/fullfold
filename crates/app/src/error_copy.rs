@@ -22,9 +22,20 @@ fn humanize_in(raw: &str, lang: Lang) -> String {
         || lower.contains("access is denied")
         || text.contains("拒绝访问")
         || text.contains("权限不足")
+        || text.contains("无权限")
     {
         return tr("没有权限访问这个文件或文件夹：请检查系统权限后重试，或在文件管理器里手动打开")
             .to_string();
+    }
+    if text.contains("无法确认原图") {
+        return tr("无法确认原图，未加入图库").to_string();
+    }
+    if text.contains("原图文件缺失")
+        || text.contains("正文配图缺失")
+        || text.contains("正文配图文件缺失")
+        || text.contains("原图缺失")
+    {
+        return tr("原图文件缺失，无法加入图库").to_string();
     }
     if text.contains("索引锁被污染") || lower.contains("database is locked") {
         return tr("资料索引暂时忙不过来：稍等几秒再试；若一直这样，重新打开软件即可重建索引")
@@ -71,5 +82,25 @@ mod tests {
             assert_eq!(humanize_in(raw, Lang::En), expected, "raw={raw}");
         }
         assert_eq!(humanize_in("  ", Lang::En), "Action did not finish. Please try again later.");
+    }
+
+    #[test]
+    fn uncertain_original_missing_and_permission_are_distinct_in_both_languages() {
+        let raw = "无法确认原图，未加入图库：files/cover.png 缺少可核验的原图信息";
+        assert!(humanize_in(raw, Lang::ZhCn).contains("无法确认原图，未加入图库"));
+        assert!(!humanize_in(raw, Lang::ZhCn).contains("移动或删除"));
+        assert_eq!(
+            humanize_in(raw, Lang::En),
+            "Could not confirm the original image; not added to the gallery"
+        );
+        let missing = "原图文件缺失：files/inline/12345678.png";
+        assert_eq!(humanize_in(missing, Lang::ZhCn), "原图文件缺失，无法加入图库");
+        assert_eq!(
+            humanize_in(missing, Lang::En),
+            "The original image file is missing; cannot add it to the gallery"
+        );
+        let denied = "无权限读取原图文件";
+        assert!(humanize_in(denied, Lang::ZhCn).contains("没有权限"));
+        assert!(humanize_in(denied, Lang::En).contains("No permission"));
     }
 }

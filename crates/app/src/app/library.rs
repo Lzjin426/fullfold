@@ -51,6 +51,10 @@ impl AppView {
         self.collection.space_hold_opened_at = None;
         self.reader = None;
         self.clip_reader = None;
+        // 换库：旧库配图状态/在飞请求与待定位目标全部作废。
+        self.image_adopt_flow.library_generation =
+            self.image_adopt_flow.library_generation.wrapping_add(1);
+        self.image_adopt_flow.pending_gallery_locate = None;
         self.quiet_integration.reset_for_library();
         self.video.reset_for_library();
         self.window_controls.reset_for_library();

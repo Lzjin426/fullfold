@@ -258,6 +258,7 @@ impl AppView {
                                     boot_perf::ms()
                                 );
                             }
+                            self.apply_pending_gallery_locate(cx);
                         }
                         Err(e) => {
                             self.presentation.loading.finish(Instant::now());
@@ -383,6 +384,38 @@ impl AppView {
                 video,
             } => {
                 self.apply_article_full(id, item, dir, markdown, snapshot, video, cx);
+            }
+            Msg::ArticleImageStatuses {
+                library_gen,
+                article_id,
+                round,
+                result,
+            } => {
+                self.apply_article_image_statuses(library_gen, article_id, round, result, cx);
+            }
+            Msg::ArticleImageAdopted {
+                library_gen,
+                request_id,
+                article_id,
+                dest,
+                copy,
+                result,
+            } => {
+                self.apply_article_image_adopted(
+                    library_gen, request_id, article_id, dest, copy, result, cx,
+                );
+            }
+            Msg::ArticleImageRestored {
+                library_gen,
+                request_id,
+                article_id,
+                dest,
+                item_id,
+                result,
+            } => {
+                self.apply_article_image_restored(
+                    library_gen, request_id, article_id, dest, item_id, result, cx,
+                );
             }
             _ => unreachable!("message dispatched to wrong handler"),
         }

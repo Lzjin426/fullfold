@@ -424,6 +424,62 @@ pub struct InlineImage {
     pub height: u32,
 }
 
+/// 正文配图能否加入图库，以及当前是否已存在同一张原图。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ArticleImageState {
+    /// 本地真实配图可用，尚未加入图库。
+    Available,
+    /// 图库已有同一原图（未删除）。
+    InGallery {
+        /// 已有图库条目的 ID。
+        id: ItemId,
+    },
+    /// 图库已有同一原图，但条目在回收站中（不会自动恢复）。
+    InTrash {
+        /// 回收站中的图库条目 ID。
+        id: ItemId,
+    },
+    /// 不可用；`reason` 是可直接展示给用户的原因。
+    Unusable {
+        /// 不可用原因。
+        reason: String,
+    },
+}
+
+/// 单张正文配图的状态探测结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArticleImageStatus {
+    /// 正文里的图片目标（相对文章条目的路径，例如 `files/inline/ab12cd34.jpg`）。
+    pub dest: String,
+    /// 当前状态。
+    pub state: ArticleImageState,
+}
+
+/// 正文配图加入图库的结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AdoptImageOutcome {
+    /// 已新建图库图片条目：同库硬链接复用原件（必要时另链派生预览），进入收件箱。
+    Added {
+        /// 新图库条目 ID。
+        id: ItemId,
+    },
+    /// 图库已有同一原图：未新建条目，界面直接定位到已有条目。
+    AlreadyInGallery {
+        /// 已有图库条目 ID。
+        id: ItemId,
+    },
+    /// 同一原图在回收站：未新建、未自动恢复，需用户确认后恢复。
+    InTrash {
+        /// 回收站中的图库条目 ID。
+        id: ItemId,
+    },
+    /// 当前文件系统或目录不支持硬链接共用原件；未写入任何条目或文件。
+    LinkUnsupported {
+        /// 可直接展示给用户的说明。
+        reason: String,
+    },
+}
+
 #[derive(Debug, Clone)]
 /// 单条素材的完整信息。
 pub struct Item {
@@ -1208,6 +1264,48 @@ pub trait Backend {
         payload: &CapturePayload,
         progress: &mut dyn FnMut(ImportProgress),
     ) -> Result<CaptureReport>;
+    /// 探测文章正文配图状态（只读，不写库、不联网、不复制文件）。
+    ///
+    /// 仅支持当前库中未进回收站的文章；`dests` 为相对文章条目的图片目标
+    /// （例如 `files/inline/ab12cd34.jpg`）。单个目标不可用时以 `Unusable` 返回原因。
+    fn article_image_statuses(
+        &self,
+        article_id: &ItemId,
+        dests: &[String],
+    ) -> Result<Vec<ArticleImageStatus>> {
+        let _ = (article_id, dests);
+        Err(CoreError::Unsupported(
+            "当前后端不支持探测正文配图状态".to_string(),
+        ))
+    }
+    /// 把当前库有效文章的一张已存正文配图以硬链接加入图库。
+    ///
+    /// 新图库条目进入收件箱、不继承文章标签、保留真实来源；原始字节哈希命中的
+    /// 已有图库图片直接返回 `AlreadyInGallery`，回收站中的返回 `InTrash`（不自动恢复）；
+    /// 文件系统不支持硬链接时返回 `LinkUnsupported`，绝不静默复制原件或恢复条目。
+    fn adopt_article_image(
+        &self,
+        article_id: &ItemId,
+        dest: &str,
+    ) -> Result<AdoptImageOutcome> {
+        let _ = (article_id, dest);
+        Err(CoreError::Unsupported(
+            "当前后端不支持把正文配图加入图库".to_string(),
+        ))
+    }
+    /// 用户明确选择「保存副本」后，重新校验来源与去重，再复制一份独立原件加入图库。
+    ///
+    /// 仅在硬链接不可用且用户显式确认后调用；返回结果语义与硬链接加入一致。
+    fn save_article_image_copy(
+        &self,
+        article_id: &ItemId,
+        dest: &str,
+    ) -> Result<AdoptImageOutcome> {
+        let _ = (article_id, dest);
+        Err(CoreError::Unsupported(
+            "当前后端不支持保存正文配图副本".to_string(),
+        ))
+    }
     /// 秒存视频剪藏：只写封面与元数据，绝不触发视频下载。
     /// 同来源 URL 已有视频条目时不重复入库，返回其 ID（`duplicate = true`）。
     #[cfg(not(target_family = "wasm"))]

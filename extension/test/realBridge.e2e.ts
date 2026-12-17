@@ -698,26 +698,30 @@ describe('扩展 ↔ 真桌面桥联调（真 bridge + 真 core 临时图库）'
       published_at: '2026-12-10',
       status: 'filed',
     });
-    expect(stored.item.cover).toMatch(/^files\/cover\.png$/);
+    expect(stored.item.cover).toMatch(/^files\/inline\/[0-9a-f]{8}\.png$/);
     expect((stored.item.failed_images as string[]) ?? []).toEqual([]);
     expect(stored.item.sha256).toBe(sha256Hex(Buffer.from(payload.article.markdown)));
 
     const markdown = await readFile(path.join(stored.dir, 'files', 'content.md'), 'utf8');
     expect(markdown).toContain('正文第一段。');
-    expect(markdown).toContain('![封面](files/cover.png)');
+    expect(markdown).toContain(`![封面](${stored.item.cover})`);
     expect(markdown).toContain('![内嵌](files/inline/');
     expect(markdown).not.toContain('https://example.com/media/');
 
     const snapshot = await readFile(path.join(stored.dir, 'files', 'snapshot.html'), 'utf8');
-    // 快照本身在 files/ 目录里，图片引用是相对它的路径（cover.png / inline/…）。
-    expect(snapshot).toContain('src="cover.png"');
-    expect(snapshot).toContain('src="inline/');
+    // 快照本身在 files/ 目录里，图片引用是相对它的路径（inline/…）。
+    expect(snapshot).not.toContain('src="cover.png"');
+    expect(snapshot.match(/src="inline\//g)?.length).toBe(2);
     expect(snapshot).not.toContain('https://example.com/media/');
 
-    expect((await readFile(path.join(stored.dir, 'files', 'cover.png'))).equals(AMBER)).toBe(true);
+    expect((await readFile(path.join(stored.dir, stored.item.cover as string))).equals(AMBER)).toBe(true);
+    expect(existsSync(path.join(stored.dir, 'files', 'cover.png'))).toBe(false);
     const inlineFiles = await readdir(path.join(stored.dir, 'files', 'inline'));
-    const inlineStored = await readFile(path.join(stored.dir, 'files', 'inline', inlineFiles[0]!));
-    expect(inlineStored.equals(BLUE)).toBe(true);
+    expect(inlineFiles.length).toBe(2);
+    const inlineStored = await Promise.all(
+      inlineFiles.map((name) => readFile(path.join(stored.dir, 'files', 'inline', name))),
+    );
+    expect(inlineStored.some((bytes) => bytes.equals(BLUE))).toBe(true);
 
     const duplicate = await sendCapture(bridge.port, token, payload);
     expect(duplicate.ok).toBe(true);

@@ -75,6 +75,7 @@ impl AppView {
                 clip.bottom_folder_open = false;
                 clip.bottom_tags_expanded = false;
                 clip.clear_annotation_transients();
+                clip.image_adopt = crate::image_adopt::ImageAdoptState::default();
                 clip.active_hl_color = self.settings.reader_hl_color.clone();
                 clip.active_hl_style =
                     fullfold_core::highlight::HighlightStyle::from_wire(Some(
@@ -140,6 +141,7 @@ impl AppView {
         clip.tv_state = None;
         clip._tv_sub = None;
         clip.clear_annotation_transients();
+        clip.image_adopt = crate::image_adopt::ImageAdoptState::default();
         // 与旧行为一致：切到新条目统一落回纯净阅读；快照入口由顶栏按需再开。
         clip.view_mode = ReaderViewMode::Clean;
         // 文章复位不带动画：滑块直接回到「纯净阅读」，不从上一次的旧相位滑过来。
@@ -154,6 +156,20 @@ impl AppView {
         // 避免正文换了、查找态还挂着，回到文章时旧词突然复活。
         if !is_article {
             self.close_reader_find_silent(cx);
+        }
+        if is_article {
+            let request = self.clip_reader.as_ref().and_then(|clip| {
+                let item = clip.item.as_ref()?;
+                if item.id != id || item.kind != ItemKind::Article {
+                    return None;
+                }
+                let dests =
+                    crate::image_adopt::article_image_dests(item, clip.markdown.as_deref());
+                (!dests.is_empty()).then(|| (item.id.clone(), dests))
+            });
+            if let Some((article_id, dests)) = request {
+                self.request_article_image_statuses(article_id, dests, cx);
+            }
         }
         true
     }

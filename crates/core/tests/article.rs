@@ -31,6 +31,14 @@ fn png(width: u32, height: u32, color: [u8; 4]) -> Vec<u8> {
     bytes
 }
 
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
 fn write_source(dir: &Path, name: &str, bytes: &[u8]) -> PathBuf {
     fs::create_dir_all(dir).unwrap();
     let path = dir.join(name);
@@ -240,7 +248,11 @@ fn article_capture_cleans_searches_and_exports_quiet() {
     assert_eq!(item.published_at.as_deref(), Some("2026-12-03"));
     assert_eq!(item.excerpt.as_deref(), Some("文章摘要"));
     assert_eq!(item.reading_min, 6);
-    assert!(item.cover.as_deref().unwrap().starts_with("files/cover."));
+    let cover_rel = format!(
+        "files/inline/{}.png",
+        &sha256_hex(&png(24, 18, [220, 30, 30, 255]))[..8]
+    );
+    assert_eq!(item.cover.as_deref(), Some(cover_rel.as_str()));
 
     let counts = backend.counts().unwrap();
     assert_eq!((counts.all, counts.inbox), (1, 1));
@@ -254,15 +266,21 @@ fn article_capture_cleans_searches_and_exports_quiet() {
         dir.join(item.cover.as_deref().unwrap())
     );
     assert!(backend.thumbnail(&id, 512).unwrap().is_file());
-    let inline_files: Vec<PathBuf> = fs::read_dir(dir.join("files/inline"))
+    let cover_path = dir.join(&cover_rel);
+    assert_eq!(fs::read(&cover_path).unwrap(), png(24, 18, [220, 30, 30, 255]));
+    assert!(!dir.join("files/cover.png").exists(), "不得再落一份固定名 cover.png");
+    let mut inline_files: Vec<PathBuf> = fs::read_dir(dir.join("files/inline"))
         .unwrap()
         .flatten()
         .map(|entry| entry.path())
+        .filter(|path| path != &cover_path)
         .collect();
     assert_eq!(inline_files.len(), 1);
+    inline_files.sort();
     assert!(inline_files[0].file_name().unwrap().to_string_lossy().len() >= 12);
 
     let markdown = fs::read_to_string(dir.join("files/content.md")).unwrap();
+    assert!(markdown.contains(&cover_rel));
     assert!(markdown.contains("files/inline/"));
     assert!(
         markdown.contains(&server.url("/missing.png")),
@@ -287,7 +305,7 @@ fn article_capture_cleans_searches_and_exports_quiet() {
     assert_eq!(json["status"], "inbox");
     assert_eq!(json["author"], "作者甲");
     assert_eq!(json["reading_min"], 6);
-    assert!(json["cover"].as_str().unwrap().starts_with("files/cover."));
+    assert_eq!(json["cover"].as_str(), Some(cover_rel.as_str()));
 
     // 内联图片解码后的宽高必须随条目落盘，路径与 content.md 引用完全一致。
     let inline_rel = format!(
@@ -297,10 +315,9 @@ fn article_capture_cleans_searches_and_exports_quiet() {
     assert_eq!(
         item.inline_images,
         vec![
-            // 首图去重后落成 files/cover.*：它同样是正文图片，必须带真实宽高，
-            // 否则阅读器会给它预留巨型白边（工单 #78 P0）。
+            // PNG 封面复用内容校验命名，与正文引用同一文件，不重复保存字节。
             InlineImage {
-                path: "files/cover.png".to_string(),
+                path: cover_rel.clone(),
                 width: 24,
                 height: 18,
             },
@@ -320,7 +337,7 @@ fn article_capture_cleans_searches_and_exports_quiet() {
         .as_array()
         .expect("item.json 应含 inline_images");
     assert_eq!(stored_inline.len(), 2, "cover 与 inline 都要进尺寸表");
-    assert_eq!(stored_inline[0]["path"], "files/cover.png");
+    assert_eq!(stored_inline[0]["path"], cover_rel.as_str());
     assert_eq!(stored_inline[0]["width"], 24);
     assert_eq!(stored_inline[0]["height"], 18);
     assert_eq!(stored_inline[1]["path"], inline_rel);
@@ -565,10 +582,11 @@ fn full_document_snapshot_keeps_layout_and_localizes_images() {
     assert!(!snapshot.contains("<iframe"), "{snapshot}");
     assert!(!snapshot.contains("srcset"), "{snapshot}");
 
-    // 已下载图片改成本地相对路径。
-    assert!(snapshot.contains("src=\"cover.png\""), "{snapshot}");
+    // 已下载图片改成本地相对路径（PNG 封面与正文同用内容校验命名）。
+    assert_eq!(snapshot.matches("src=\"inline/").count(), 2, "{snapshot}");
     assert!(snapshot.contains("inline/"), "{snapshot}");
     assert!(!snapshot.contains("files/cover"), "{snapshot}");
+    assert!(!snapshot.contains("files/inline/"), "{snapshot}");
     assert!(!snapshot.contains(&server.url("/cover.png")), "{snapshot}");
     assert!(!snapshot.contains(&server.url("/inline.png")), "{snapshot}");
 

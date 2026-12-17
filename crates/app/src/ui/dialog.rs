@@ -191,6 +191,34 @@ pub(crate) fn dialog_meta(kind: &DialogKind, space: AppSpace) -> DialogMeta {
             has_input: false,
             placeholder: "",
         },
+        DialogKind::AdoptRestoreImage { .. } => DialogMeta {
+            title: crate::i18n::t("图片已在回收站").to_string(),
+            subtitle: crate::i18n::t("需要先恢复，才能回到图库查看").to_string(),
+            body: Some(
+                crate::i18n::t("这张图片对应的图库条目目前在回收站中。只有点击「恢复并定位」才会恢复它；点「取消」不会改动回收站。")
+                    .to_string(),
+            ),
+            confirm_label: crate::i18n::t("恢复并定位"),
+            danger: false,
+            icon: IconName::RotateCcw,
+            input_icon: None,
+            has_input: false,
+            placeholder: "",
+        },
+        DialogKind::AdoptSaveCopy { reason, .. } => DialogMeta {
+            title: crate::i18n::t("无法共用原文件").to_string(),
+            subtitle: crate::i18n::t("可以保存一份独立副本").to_string(),
+            body: Some(format!(
+                "{reason}\n\n{}",
+                crate::i18n::t("只有点击「保存副本」才会复制一份独立文件到图库收件箱；点「取消」不会复制任何文件。")
+            )),
+            confirm_label: crate::i18n::t("保存副本"),
+            danger: false,
+            icon: IconName::Copy,
+            input_icon: None,
+            has_input: false,
+            placeholder: "",
+        },
     }
 }
 

@@ -16,6 +16,7 @@ impl AppView {
         // 由渲染结束处再要一帧继续按可见顺序加载。
         self.library.thumbs.gate.reset();
         self.pump_bg(window, cx);
+        self.flush_pending_gallery_locate(window, cx);
         // 从后台切回：轻量核对当前关联文章是否有新版本（不做全库扫描）。
         // 双向同步关闭时不再触发任何 Quiet 核对。
         if crate::state::quiet_integration::QUIET_TWO_WAY_SYNC_ENABLED {

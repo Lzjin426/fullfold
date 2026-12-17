@@ -599,6 +599,18 @@ impl AppView {
                 self.bg.send(Job::Purge(ids));
                 self.show_notice(crate::i18n::tf("已彻底删除 {n} 项素材", &[("n", format!("{}", n))]));
             }
+            DialogKind::AdoptRestoreImage {
+                article_id,
+                dest,
+                existing_id,
+            } => {
+                self.send_restore_adopted_image(article_id, dest, existing_id, cx);
+            }
+            DialogKind::AdoptSaveCopy {
+                article_id, dest, ..
+            } => {
+                self.send_save_article_image_copy(article_id, dest, cx);
+            }
         }
         self.close_dialog();
         cx.notify();

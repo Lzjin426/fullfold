@@ -332,14 +332,14 @@ const SNAPSHOT_LINKS_JS_TEMPLATE: &str = r#"(function () {
         if (n && n.nodeType === 1) {
           var tag = n.tagName ? String(n.tagName).toUpperCase() : '';
           if (tag === 'FF-HL') { return true; }
-          if (n.getAttribute && (n.getAttribute('data-ff-hl-id') || n.getAttribute('data-ff-anno-ui') !== null)) {
+          if (n.getAttribute && (n.getAttribute('data-ff-hl-id') || n.getAttribute('data-ff-anno-ui') !== null || n.getAttribute('data-ff-adopt-ui') !== null)) {
             return true;
           }
         }
       }
     }
     var t = ev && ev.target;
-    if (t && t.closest && t.closest('ff-hl,[data-ff-anno-ui]')) { return true; }
+    if (t && t.closest && t.closest('ff-hl,[data-ff-anno-ui],[data-ff-adopt-ui]')) { return true; }
     return false;
   }
   function selectionActive() {

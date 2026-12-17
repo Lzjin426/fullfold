@@ -346,6 +346,22 @@ impl Index {
             .optional()?)
     }
 
+    /// 按原图字节 SHA-256 找图库图片条目（只匹配 `kind='image'`，优先未删除，其次回收站）。
+    ///
+    /// 返回 `(条目 ID, 是否在回收站)`；文章条目的 `sha256` 是 Markdown 哈希，绝不能混用。
+    pub(crate) fn find_image_by_sha(&self, sha256: &str) -> Result<Option<(ItemId, bool)>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id, deleted_at IS NOT NULL FROM items
+                 WHERE kind = 'image' AND sha256 = ?1
+                 ORDER BY (deleted_at IS NOT NULL) ASC, added_at DESC LIMIT 1",
+                params![sha256],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?)
+    }
+
     /// 定位条目所需字段。
     pub(crate) fn row(&self, id: &str) -> Result<Option<IndexedRow>> {
         Ok(self

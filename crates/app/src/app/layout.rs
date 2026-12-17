@@ -695,6 +695,16 @@ impl AppView {
             let payload =
                 crate::snapshot_webview::annotations_sync_payload(&highlights, is_dark);
             self.snapshot_webview.sync_annotations(&payload);
+            if let Some(clip) = self.clip_reader.as_ref() {
+                if let Some(item) = clip.item.as_ref().filter(|item| item.kind == ItemKind::Article) {
+                    let adopt_payload = crate::snapshot_webview::adopt_sync_payload(
+                        &item.id,
+                        &clip.image_adopt.statuses,
+                        is_dark,
+                    );
+                    self.snapshot_webview.sync_adopt(&adopt_payload);
+                }
+            }
         }
         actions.request_next_frame || video_waiting_paint
     }

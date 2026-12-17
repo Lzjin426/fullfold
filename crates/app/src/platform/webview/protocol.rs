@@ -614,6 +614,7 @@ pub(super) fn build_wry_webview(
         .with_initialization_script(theme_backdrop_js(bg))
         .with_initialization_script(image_preview_js())
         .with_initialization_script(super::annotations_js::annotations_js())
+        .with_initialization_script(super::adopt_js::adopt_image_js())
         .with_ipc_handler(move |request: wry::http::Request<String>| {
             let _ = ipc.try_send(request.body().clone());
         })

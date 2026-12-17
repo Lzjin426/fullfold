@@ -29,6 +29,7 @@ mod hover_intent;
 #[doc(hidden)]
 pub mod i18n;
 mod hotkey;
+mod image_adopt;
 mod image_cache;
 mod inspector_pref;
 mod keymap;
@@ -134,6 +135,7 @@ pub(crate) use state::navigation::*;
 pub(crate) use ui::shared::drag_ghost::*;
 
 pub(crate) use state::models::*;
+pub(crate) use state::dialog_kind::DialogKind;
 
 pub(crate) struct AppView {
     toolbar_search_focus: FocusHandle,
@@ -164,6 +166,8 @@ pub(crate) struct AppView {
     pub space: AppSpace,
     pub clip_focus_mode: bool,
     pub clip_reader: Option<ui::reader_pane::ClipReaderState>,
+    /// 正文配图加入图库的跨文章流程状态（库代次隔离 / 待定位条目）。
+    pub image_adopt_flow: crate::image_adopt::AdoptFlowState,
     /// 阅读区「网页快照」的原生内嵌 WebView 宿主（懒创建，空闲 30s 释放）。
     pub snapshot_webview: snapshot_webview::SnapshotHost,
     /// Quiet 导出和同步状态。
@@ -358,7 +362,10 @@ impl AppView {
                 Msg::Item { .. } |
                 Msg::ArticleMeta { .. } |
                 Msg::ArticleDoc { .. } |
-                Msg::ArticleFull { .. }) => self.handle_library_message(msg, window, cx),
+                Msg::ArticleFull { .. } |
+                Msg::ArticleImageStatuses { .. } |
+                Msg::ArticleImageAdopted { .. } |
+                Msg::ArticleImageRestored { .. }) => self.handle_library_message(msg, window, cx),
             msg @ (Msg::ObsidianExportProgress { .. } |
                 Msg::ObsidianExportDone(..) |
                 Msg::ObsidianFolders { .. } |

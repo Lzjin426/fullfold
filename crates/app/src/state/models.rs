@@ -1,6 +1,7 @@
 //! Window selection, preview, and cache state.
 
 use crate::*;
+use super::dialog_kind::DialogKind;
 
 // ---------- 右键上下文菜单 & 弹窗 ----------
 
@@ -40,38 +41,6 @@ pub(crate) enum ContextMenuKind {
 pub(crate) struct ContextMenu {
     pub kind: ContextMenuKind,
     pub pos: Point<Pixels>,
-}
-
-#[derive(Clone)]
-pub(crate) enum DialogKind {
-    NewFolder {
-        parent: Option<FolderId>,
-        parent_name: Option<String>,
-    },
-    NewTag,
-    ConfirmDeleteTag {
-        name: String,
-    },
-    RenameFolder {
-        id: FolderId,
-        old_name: String,
-    },
-    ConfirmDeleteFolder {
-        id: FolderId,
-        name: String,
-    },
-    /// 批量删除前确认（≥5 项或含带批注的高亮）：确认后进回收站，仍可撤销。
-    ConfirmTrash {
-        ids: Vec<ItemId>,
-        noted_highlights: bool,
-    },
-    ConfirmEmptyTrash {
-        summary: PurgeSummary,
-    },
-    ConfirmPurge {
-        ids: Vec<ItemId>,
-        summary: PurgeSummary,
-    },
 }
 
 pub(crate) struct DialogState {

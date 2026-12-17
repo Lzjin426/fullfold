@@ -24,6 +24,7 @@ use quiet_sync::{quiet_import, quiet_push_notes, quiet_sync_scan, stage_xml_asse
 pub type SharedBackend = Arc<dyn Backend + Send + Sync>;
 
 mod protocol;
+mod protocol_msgs;
 pub use protocol::*;
 mod library_ops;
 #[cfg(not(target_family = "wasm"))]
@@ -204,6 +205,10 @@ impl Worker {
             job @ Job::ArticleMeta(..) => self.run_desktop_ops(job),
             job @ Job::ArticleDoc(..) => self.run_desktop_ops(job),
             job @ Job::ArticleFull(..) => self.run_desktop_ops(job),
+            job @ (Job::ArticleImageStatuses { .. }
+            | Job::AdoptArticleImage { .. }
+            | Job::SaveArticleImageCopy { .. }
+            | Job::RestoreAdoptedImage { .. }) => self.run_library_ops(job),
             job @ Job::OpenUrl(..) => self.run_desktop_ops(job),
             #[cfg(not(target_family = "wasm"))]
             job @ Job::OpenPath(..) => self.run_desktop_ops(job),

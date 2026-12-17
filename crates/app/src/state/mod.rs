@@ -3,6 +3,8 @@ pub(crate) mod collection;
 pub(crate) mod interaction;
 pub(crate) mod library;
 pub(crate) mod modal;
+pub(crate) mod dialog_kind;
+pub(crate) use dialog_kind::DialogKind;
 pub(crate) mod models;
 pub(crate) mod nav_filter;
 pub(crate) mod navigation;

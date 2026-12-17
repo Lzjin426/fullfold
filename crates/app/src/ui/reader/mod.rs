@@ -315,6 +315,8 @@ pub(crate) struct ClipReaderState {
     pub find: ReaderFind,
     /// 最近一帧的逻辑滚动位置（块下标），E2E 取证与目录跟随共用。
     pub last_scroll_top: Option<usize>,
+    /// 正文配图的图库入库状态与在飞请求（切文重置）。
+    pub image_adopt: crate::image_adopt::ImageAdoptState,
 }
 
 impl ClipReaderState {
@@ -468,6 +470,7 @@ impl ClipReaderState {
             pending_find: None,
             find: ReaderFind::default(),
             last_scroll_top: None,
+            image_adopt: crate::image_adopt::ImageAdoptState::default(),
         }
     }
 

@@ -3,12 +3,13 @@
 use std::collections::hash_map::RandomState;
 use std::fs::{self, File};
 use std::hash::{BuildHasher, Hash, Hasher};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use chrono::{DateTime, SecondsFormat, Utc};
+use sha2::{Digest, Sha256};
 
 use crate::api::{CoreError, Result};
 
@@ -177,6 +178,23 @@ pub(crate) fn hex_lower(bytes: &[u8]) -> String {
         out.push(HEX[(byte & 15) as usize] as char);
     }
     out
+}
+
+/// 流式计算文件 SHA-256 与字节数（只读打开；调用方按需限定只核对哪些文件）。
+pub(crate) fn sha256_file(path: &Path) -> std::io::Result<(u64, String)> {
+    let mut file = File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 1 << 20];
+    let mut bytes = 0u64;
+    loop {
+        let read = file.read(&mut buf)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buf[..read]);
+        bytes += read as u64;
+    }
+    Ok((bytes, hex_lower(&hasher.finalize())))
 }
 
 /// 原子写文件：同目录临时文件 → 写入 → fsync → 改名覆盖。

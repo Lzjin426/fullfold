@@ -8,6 +8,9 @@
 
 pub(crate) mod annotations_js;
 mod annotations_js_script;
+pub(crate) mod adopt_js;
+mod adopt_js_script;
+mod host_sync;
 pub(crate) mod freeze;
 mod links;
 pub(crate) mod protocol;
@@ -48,6 +51,10 @@ pub(crate) use freeze::{FREEZE_CAPTURE_TIMEOUT, IDLE_REAP_AFTER};
 pub use annotations_js::{
     annotations_js, annotations_sync_payload, parse_annotation_message,
     SnapshotAnnotationMessage,
+};
+#[allow(unused_imports)]
+pub use adopt_js::{
+    adopt_image_js, adopt_sync_payload, parse_adopt_image_message, SnapshotAdoptMessage,
 };
 #[allow(unused_imports)]
 pub use protocol::{
@@ -209,6 +216,7 @@ pub struct SnapshotHost {
     focus_return_pending: bool,
     reap_wakeup_due: bool,
     annotation_sig: Option<String>,
+    adopt_sig: Option<String>,
 }
 
 impl Default for SnapshotHost {
@@ -245,6 +253,7 @@ impl SnapshotHost {
             focus_return_pending: false,
             reap_wakeup_due: false,
             annotation_sig: None,
+            adopt_sig: None,
         }
     }
 
@@ -278,44 +287,6 @@ impl SnapshotHost {
         for image in self.freeze.drain_retired() {
             cx.drop_image(image, Some(window));
         }
-    }
-
-    /// 把当前主题/标注全量推给快照页（幂等同步 `window.__ffAnno.sync`）。
-    ///
-    /// 载荷未变化时不重复 eval；新页面实例/切换条目后由 invalidate 强制重发。
-    pub(crate) fn sync_annotations(&mut self, payload_json: &str) -> bool {
-        if self.annotation_sig.as_deref() == Some(payload_json) {
-            return false;
-        }
-        let Some(live) = &self.live else {
-            return false;
-        };
-        let js = format!(
-            "if (window.__ffAnno) {{ window.__ffAnno.sync({payload_json}); }}"
-        );
-        if live.eval(&js).is_ok() {
-            self.annotation_sig = Some(payload_json.to_string());
-            true
-        } else {
-            false
-        }
-    }
-
-    /// 下一次 sync 必须重新下发（新页面就绪 / 切文章 / 主题切换）。
-    pub(crate) fn invalidate_annotations_sync(&mut self) {
-        self.annotation_sig = None;
-    }
-
-    /// 在快照页定位并轻脉冲高亮某条标注（修复抽屉点击在快照模式静默失效）。
-    pub(crate) fn reveal_annotation(&self, hl_id: &str) {
-        let Some(live) = &self.live else {
-            return;
-        };
-        let quoted = serde_json::to_string(hl_id).unwrap_or_else(|_| "\"\"".to_string());
-        let js = format!(
-            "if (window.__ffAnno) {{ window.__ffAnno.reveal({quoted}); }}"
-        );
-        let _ = live.eval(&js);
     }
 
     pub(crate) fn external_links(&self) -> async_channel::Receiver<String> {
@@ -397,6 +368,7 @@ impl SnapshotHost {
         }
         if item_changed {
             self.freeze.clear();
+            self.adopt_sig = None;
             self.create_gen += 1;
             if matches!(self.state, SnapshotState::Creating) {
                 self.state = SnapshotState::Idle;
@@ -648,6 +620,7 @@ impl SnapshotHost {
         self.applied.reset();
         self.sheltered = false;
         self.annotation_sig = None;
+        self.adopt_sig = None;
     }
 
     #[doc(hidden)]
@@ -694,6 +667,7 @@ impl SnapshotHost {
         self.idle_since = None;
         self.sheltered = false;
         self.annotation_sig = None;
+        self.adopt_sig = None;
         self.focus_return_pending = false;
     }
 

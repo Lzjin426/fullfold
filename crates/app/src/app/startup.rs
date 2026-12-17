@@ -165,6 +165,7 @@ impl AppView {
             space,
             clip_focus_mode: false,
             clip_reader: None,
+            image_adopt_flow: crate::image_adopt::AdoptFlowState::default(),
             snapshot_webview: snapshot_webview::SnapshotHost::new(),
             quiet_integration: state::quiet_integration::QuietIntegrationState::new(),
             navigation: state::nav_filter::NavFilterState {
@@ -576,6 +577,7 @@ impl AppView {
                     let alive = this.update(cx, |this, cx| match ev {
                         AnnoMsg::Ready => {
                             this.snapshot_webview.invalidate_annotations_sync();
+                            this.snapshot_webview.invalidate_adopt_sync();
                             cx.notify();
                         }
                         AnnoMsg::Create {
@@ -624,6 +626,18 @@ impl AppView {
                             this.show_notice(crate::i18n::t("已在浏览器打开原网页").into());
                         }
                         cx.notify();
+                    });
+                    if alive.is_err() {
+                        break;
+                    }
+                    continue;
+                }
+                // 快照页正文配图「加入图库 / 已加入图库」：只认本条目真实已存配图。
+                if let Some(adopt) =
+                    crate::snapshot_webview::parse_adopt_image_message(&message)
+                {
+                    let alive = this.update(cx, |this, cx| {
+                        this.handle_snapshot_adopt_message(adopt, cx);
                     });
                     if alive.is_err() {
                         break;

@@ -704,14 +704,17 @@ pub(crate) fn quiet_export_report(
     let mut asset_map: HashMap<String, String> = HashMap::new();
 
     if let Some(cover) = cover {
-        let path = item_dir.join(cover);
-        if path.is_file() {
-            if let Some(name) = path.file_name().and_then(|name| name.to_str()) {
-                let key = cover.replace('\\', "/");
-                let name = unique_asset_name(&asset_map, name, &key);
-                asset_map.insert(key, name.clone());
-                assets.push(path);
-                asset_names.push(name);
+        let key = cover.replace('\\', "/");
+        // PNG 封面复用 `files/inline/<sha8>.png` 时与下方内联目录扫描是同一文件，只收一次。
+        if !key.starts_with("files/inline/") {
+            let path = item_dir.join(cover);
+            if path.is_file() {
+                if let Some(name) = path.file_name().and_then(|name| name.to_str()) {
+                    let name = unique_asset_name(&asset_map, name, &key);
+                    asset_map.insert(key, name.clone());
+                    assets.push(path);
+                    asset_names.push(name);
+                }
             }
         }
     }
@@ -1514,11 +1517,15 @@ pub(crate) fn quiet_markdown_article(
     let mut mapping: HashMap<String, String> = HashMap::new();
 
     if let Some(cover) = cover {
-        let path = item_dir.join(cover);
-        if path.is_file() {
-            let abs = path.to_string_lossy().replace('\\', "/");
-            mapping.insert(cover.replace('\\', "/"), abs);
-            assets.push(path);
+        let key = cover.replace('\\', "/");
+        // PNG 封面复用 `files/inline/<sha8>.png` 时与下方内联目录扫描是同一文件，只收一次。
+        if !key.starts_with("files/inline/") {
+            let path = item_dir.join(cover);
+            if path.is_file() {
+                let abs = path.to_string_lossy().replace('\\', "/");
+                mapping.insert(key, abs);
+                assets.push(path);
+            }
         }
     }
     let inline_dir = item_dir.join("files").join("inline");
