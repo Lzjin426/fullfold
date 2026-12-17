@@ -1083,19 +1083,30 @@ fn multi_video_article_persists_posters_and_rewrites_markdown() {
     assert_eq!(item.platform.as_deref(), Some("x"));
     assert_eq!(item.duration_ms, 3_000, "兼容字段同步首条视频时长");
 
-    // 文章配图封面优先：视频封面只落在 files/videos/，不得改写 item.cover。
-    let cover = item.cover.clone().expect("payload 有 cover");
-    assert!(cover.starts_with("files/cover."), "文章封面保持自己的配图：{cover}");
-    let dir = backend.article(id).unwrap().markdown_path.parent().unwrap().parent().unwrap().to_path_buf();
-    assert!(dir.join(&cover).is_file());
-    assert!(dir.join("files/videos/v1.png").is_file());
-    assert!(dir.join("files/videos/v2.png").is_file());
-    assert!(
-        !dir.join("files/inline").exists(),
-        "视频专属封面不得残留 files/inline 冗余文件"
+    // 普通 PNG 文章封面与正文共用按内容命名的文件，视频封面单独保存。
+    let cover_bytes = png_bytes();
+    let cover_name = format!("{}.png", &sha256_hex(&cover_bytes)[..8]);
+    let cover_path = format!("files/inline/{cover_name}");
+    assert_eq!(item.cover.as_deref(), Some(cover_path.as_str()));
+    let markdown_path = backend.article(id).unwrap().markdown_path;
+    let dir = markdown_path.parent().unwrap();
+    assert_eq!(
+        fs::read(dir.join("inline").join(&cover_name)).unwrap(),
+        cover_bytes,
+    );
+    assert!(dir.join("videos/v1.png").is_file());
+    assert!(dir.join("videos/v2.png").is_file());
+    let inline_names: Vec<_> = fs::read_dir(dir.join("inline"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(
+        inline_names,
+        vec![std::ffi::OsString::from(cover_name)],
+        "正文资源目录应只存文章封面，不能残留视频海报"
     );
 
-    let content = fs::read_to_string(dir.join("files/content.md")).unwrap();
+    let content = fs::read_to_string(&markdown_path).unwrap();
     assert!(content.contains("poster=\"files/videos/v1.png\""), "{content}");
     assert!(content.contains("poster=\"files/videos/v2.png\""), "{content}");
     assert!(!content.contains(&borrowed_poster), "远程封面必须被替换：{content}");
@@ -1305,7 +1316,7 @@ fn multi_video_download_v2_uses_own_media_and_keeps_top_slot() {
 }
 
 /// 工单复核对 B5：强制重抓必须保留已下载视频与本地封面，并写回 content.md；
-/// 刷新路径的 files/cover.* 也要进 inline_images 尺寸表。
+/// 刷新后正文引用的实际封面文件也要进 inline_images 尺寸表。
 #[test]
 fn refresh_keeps_downloaded_videos_and_local_posters() {
     use fullfold_core::{
@@ -1397,12 +1408,15 @@ fn refresh_keeps_downloaded_videos_and_local_posters() {
         "content.md 必须写回合并后的本地 poster：{content}"
     );
     assert!(dir.join("files/videos/v1.mp4").is_file());
-    // 刷新路径同样要把 files/cover.* 写进尺寸表。
+    let cover_path = item.cover.as_deref().expect("刷新后应保留文章封面");
+    assert_eq!(downloaded.cover.as_deref(), Some(cover_path));
+    assert_eq!(fs::read(dir.join(cover_path)).unwrap(), png_bytes());
+    assert!(content.contains(&format!("![封面]({cover_path})")), "{content}");
     assert!(
         item.inline_images
             .iter()
-            .any(|image| image.path.starts_with("files/cover.") && image.width > 0),
-        "cover 必须进 inline_images：{:?}",
+            .any(|image| image.path == cover_path && (image.width, image.height) == (1, 1)),
+        "实际封面路径和尺寸必须进 inline_images：{:?}",
         item.inline_images
     );
 }
