@@ -18,19 +18,18 @@
 ## 2. 构建、运行与日常验证
 
 ```sh
-# 日常增量编译与定向单测（推荐 --profile quick，本仓轻度优化 + 依赖全优化）
-cargo check --profile quick --locked -p fullfold-app -p fullfold-core -p fullfold-cli
+# 桌面代码检查、界面预览与定向单测
+cargo check --profile quick --locked -p fullfold-app
+cargo run   --profile quick --locked -p fullfold-app --bin fullfold
 cargo test  --profile quick --locked -p fullfold-app --lib
-
-# 完整 release 构建（应用 + 随包 CLI）
-cargo build --release --locked -p fullfold-app -p fullfold-cli
 
 # 浏览器扩展
 cd extension && npm ci && npm test && npm run build
 ```
 
-- 所有 Cargo 命令带 `--locked`；升级依赖单独提交 `Cargo.lock` 并同步 `THIRD_PARTY.md`。
-- 本地 debug / `cargo run` 默认为 **Fullfold Dev** 身份（标题 `[DEV]`、独立 `fullfold-dev` 配置/日志、桥端口 `47810–47819`、关闭自动更新），绝不触碰正式版图库与设置。
+- **按改动选目标**。只查编译错误用 `cargo check`，看窗口效果用上面的桌面预览命令。CLI 改动单独构建或测试 `fullfold-cli`。所有 Cargo 命令沿用固定工具链并带 `--locked`。升级依赖时单独提交 `Cargo.lock` 并同步 `THIRD_PARTY.md`。
+- **桌面预览用 `quick`**。应用代码轻度优化并开启增量编译，依赖保留完整优化。同一工作区尽量复用相同的编译档、目标和功能开关，保留本地增量缓存。
+- **开发环境隔离**。`quick` 预览以 **Fullfold Dev** 身份运行（标题 `[DEV]`、独立 `fullfold-dev` 配置和日志、桥端口 `47810–47819`、关闭自动更新）。需要验证完整应用包时用 §5 的打包脚本。GitHub 的正式发布流程使用 `dist`。
 - **日常验证按改动范围执行**（编译 + 相关测试 + 必要的真样本核验），不跑全量 `check.py`；`.github/workflows/ci.yml` 仅支持手动 `workflow_dispatch`，PR 不会自动触发云端 CI。
 - Windows 若 `%TEMP%` 含空格，`scripts/check.py` 会自动为子进程切换无空格临时目录；手工验证须把 `APPDATA` / `LOCALAPPDATA` / `HOME` 指向临时隔离目录。
 
@@ -71,6 +70,8 @@ rustc-wrapper = "sccache"
 ```
 
 安装路径或用户名含空格时改为正斜杠绝对路径，并用 `SCCACHE_DIR=C:/sccache-cache` 避开空格；用 `sccache --show-stats` 查命中率。
+
+评估提速时，在同一平台和预热缓存下反复做同一处界面改动，分别记录构建耗时与窗口显示新效果所需的时间。先比较 `quick` 的默认调试信息与仅保留行号的配置。Windows 若主要慢在最后生成可执行文件，再单独对比 `lld-link`。Subsecond 在隔离开发环境试验，以真实窗口更新并保留滚动和选中状态为准。
 
 ## 5. 双端打包
 
