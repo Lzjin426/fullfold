@@ -419,8 +419,38 @@ impl Worker {
                 sources,
                 folder,
                 cancel,
+                external_tags,
             } => match &self.backend {
                 Some(b) => {
+                    #[allow(unused_mut)]
+                    let mut sources = sources;
+                    #[cfg(not(target_family = "wasm"))]
+                    if let Some(ctx) = external_tags {
+                        let tags_by_path = super::external_search_ops::resolve_external_import_tags(
+                            &ctx.library_root,
+                            &ctx.entries,
+                        );
+                        if !tags_by_path.is_empty() {
+                            sources = sources
+                                .into_iter()
+                                .map(|source| match source {
+                                    ImportSource::Paths(paths) if paths.len() == 1 => {
+                                        let path = paths.into_iter().next().unwrap();
+                                        match tags_by_path.get(&path) {
+                                            Some(tags) => ImportSource::TaggedPath {
+                                                path,
+                                                tags: tags.clone(),
+                                            },
+                                            None => ImportSource::Paths(vec![path]),
+                                        }
+                                    }
+                                    other => other,
+                                })
+                                .collect();
+                        }
+                    }
+                    #[cfg(target_family = "wasm")]
+                    let _ = external_tags;
                     let tx = self.tx.clone();
                     let mut progress = |p: ImportProgress| {
                         let _ = tx.send(Msg::ImportProgress(p));

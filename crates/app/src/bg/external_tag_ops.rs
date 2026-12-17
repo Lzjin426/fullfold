@@ -281,6 +281,9 @@ impl Worker {
                             sha256: written.sha256,
                         })
                     };
+                    if let Ok(write) = &written {
+                        sync_external_index_tags(&library_root, &source_id, &rel, &write.tags);
+                    }
                     written
                 })();
                 let _ = self.tx.send(Msg::ExternalFolderTagsEdited {
@@ -460,7 +463,35 @@ pub(super) fn purge_stale_tag_before_create(
     store
         .remove_tag_from_all(&normalized)
         .map(|_| ())
-        .map_err(|e| crate::i18n::tf("无法清理旧标签关联：{error}", &[("error", e.to_string())]))
+        .map_err(|e| crate::i18n::tf("无法清理旧标签关联：{error}", &[("error", e.to_string())]))?;
+    sync_external_index_tag_removal(&root, &normalized);
+    Ok(())
+}
+
+/// 外部标签写入成功后增量同步可重建搜索索引中的该图标签（索引不存在时按需创建）。
+#[cfg(not(target_family = "wasm"))]
+fn sync_external_index_tags(
+    library_root: &Path,
+    source_id: &str,
+    rel: &str,
+    tags: &[String],
+) {
+    if let Ok(mut index) =
+        fullfold_core::external_search::ExternalSearchIndex::open(library_root)
+    {
+        let _ = index.update_item_tags(source_id, rel, tags);
+    }
+}
+
+/// 全局删标后同步清理可重建搜索索引里的该标签；索引不存在时不无谓创建。
+#[cfg(not(target_family = "wasm"))]
+fn sync_external_index_tag_removal(root: &Path, normalized: &str) {
+    if !fullfold_core::external_search::search_index_path(root).is_file() {
+        return;
+    }
+    if let Ok(mut index) = fullfold_core::external_search::ExternalSearchIndex::open(root) {
+        let _ = index.remove_tag_everywhere(normalized);
+    }
 }
 
 /// 主库全局删除标签后：仅图库空间同步清理外部文件夹关联中的该标签；
@@ -482,7 +513,9 @@ pub(super) fn cleanup_deleted_tag(
     store
         .remove_tag_from_all(&normalized)
         .map(|_| ())
-        .map_err(|e| crate::i18n::tf("标签已从主库移除，但清理外部文件夹关联失败：{error}", &[("error", e.to_string())]))
+        .map_err(|e| crate::i18n::tf("标签已从主库移除，但清理外部文件夹关联失败：{error}", &[("error", e.to_string())]))?;
+    sync_external_index_tag_removal(root, &normalized);
+    Ok(())
 }
 
 #[cfg(test)]

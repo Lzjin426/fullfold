@@ -9,6 +9,14 @@ impl AppView {
         if self.space != AppSpace::Gallery || self.collection.items.is_empty() {
             return;
         }
+        if self
+            .collection
+            .items
+            .get(ix)
+            .is_some_and(|item| item.origin.is_some())
+        {
+            return;
+        }
         let idx = ix.min(self.collection.items.len() - 1);
         let Some(kind) = self.collection.items.get(idx).map(|item| item.kind) else {
             return;
@@ -32,6 +40,15 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(origin) = self
+            .collection
+            .items
+            .get(ix)
+            .and_then(|item| item.origin.clone())
+        {
+            self.open_external_result(&origin, window, cx);
+            return;
+        }
         if self.space == AppSpace::Gallery {
             self.open_detail(ix, cx);
         } else if self

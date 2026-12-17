@@ -313,7 +313,7 @@ impl AppView {
         .size_full();
 
         let fade = self.presentation.view_fade.value(Instant::now()).clamp(0.0, 1.0);
-        let empty = self.collection.items.is_empty();
+        let empty = self.collection.items.is_empty() && !self.external_search.pending;
 
         let mut area = if is_clips {
             let w = if self.clip_focus_mode {

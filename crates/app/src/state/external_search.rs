@@ -1,0 +1,160 @@
+//! 外部图片搜索结果（本机文件夹 / Quiet / Obsidian）界面状态与条目映射。
+
+use std::collections::HashSet;
+use std::rc::Rc;
+
+use fullfold_core::config::settings::ExternalRepoKind;
+use fullfold_core::external_search::ExternalSearchHit;
+
+use crate::api::{ExternalItemOrigin, ItemKind, ItemSourceKind, ItemSummary};
+
+/// 外部图片搜索结果状态；同一查询可先收到已有索引首批，再收到同步后的更新。
+#[derive(Default)]
+pub(crate) struct ExternalSearchState {
+    /// 当前查询是否启用外部来源（点图库标签或搜索时启用）。
+    pub(crate) active: bool,
+    /// 当前结果对应的查询代次与轮次；迟到回包严格丢弃。
+    pub(crate) generation: u64,
+    pub(crate) round: u64,
+    pub(crate) pending: bool,
+    /// 当前轮命中的外部条目（已转换为列表摘要，带来源定位）。
+    pub(crate) items: Rc<Vec<ItemSummary>>,
+    pub(crate) total: usize,
+    /// 本会话已同步过索引的仓库 id；进入仓库重扫 / 添加移除仓库时失效。
+    pub(crate) synced_repos: HashSet<String>,
+}
+
+impl ExternalSearchState {
+    /// 切库：清空全部外部结果与会话同步记录（索引文件本身按库隔离）。
+    pub(crate) fn reset_for_library(&mut self) {
+        self.active = false;
+        self.generation = 0;
+        self.round = self.round.wrapping_add(1);
+        self.pending = false;
+        self.items = Rc::new(Vec::new());
+        self.total = 0;
+        self.synced_repos.clear();
+    }
+
+    /// 开始一次新的查询轮次（无论是否启用外部搜索都推进，旧回包作废）。
+    pub(crate) fn begin_round(&mut self, generation: u64, active: bool) -> u64 {
+        self.generation = generation;
+        self.round = self.round.wrapping_add(1);
+        self.active = active;
+        self.pending = active;
+        self.items = Rc::new(Vec::new());
+        self.total = 0;
+        self.round
+    }
+}
+
+/// 仓库类型 → 来源类型；Apple 照片不参与外部标签/索引，返回 `None`。
+pub(crate) fn source_kind_for_repo(kind: ExternalRepoKind) -> Option<ItemSourceKind> {
+    match kind {
+        ExternalRepoKind::Folder => Some(ItemSourceKind::Folder),
+        ExternalRepoKind::Quiet => Some(ItemSourceKind::Quiet),
+        ExternalRepoKind::Obsidian => Some(ItemSourceKind::Obsidian),
+        ExternalRepoKind::ApplePhotos => None,
+    }
+}
+
+/// 来源类型的界面标签（来源角标与来源过滤共用）。
+pub(crate) fn source_label(kind: ItemSourceKind) -> String {
+    match kind {
+        ItemSourceKind::Internal => crate::i18n::t("内部图库").to_string(),
+        ItemSourceKind::Folder => crate::i18n::t("本机文件夹").to_string(),
+        ItemSourceKind::Quiet => "Quiet".to_string(),
+        ItemSourceKind::Obsidian => "Obsidian".to_string(),
+    }
+}
+
+/// 外部搜索命中 → 主列表摘要（ID 带 `ext:` 前缀，绝不与内部条目 ID 混淆）。
+pub(crate) fn summary_from_hit(hit: ExternalSearchHit) -> Option<ItemSummary> {
+    let source = source_kind_for_repo(hit.kind)?;
+    let id = format!("ext:{}:{}", hit.source_id, hit.rel);
+    Some(ItemSummary {
+        id,
+        title: hit.title,
+        kind: ItemKind::Image,
+        ext: hit.ext,
+        width: hit.width,
+        height: hit.height,
+        bytes: hit.bytes,
+        added_at: hit.mtime_ms,
+        favorite: false,
+        tags: hit.tags,
+        palette: Vec::new(),
+        source_url: None,
+        author: None,
+        excerpt: None,
+        reading_min: 0,
+        duration_ms: 0,
+        expected_bytes: None,
+        read: true,
+        highlight_count: 0,
+        has_cover: false,
+        platform: None,
+        video_ready: false,
+        site_icon: None,
+        origin: Some(ExternalItemOrigin {
+            source,
+            repo_id: hit.repo_id,
+            repo_name: hit.repo_name,
+            source_id: hit.source_id,
+            root: hit.root,
+            rel: hit.rel,
+            folder: hit.folder,
+        }),
+    })
+}
+
+/// 合并内部基线与外部结果为最终列表与总数（纯函数，数量严格等于展示条数之和）。
+///
+/// - 默认「全部图片」（无标签/搜索）不会传入外部结果，仍只看内部；
+/// - 点标签或搜索时四来源可同时展示，来源过滤芯片决定是否包含内部 / 外部；
+/// - 剪藏空间始终只展示内部列表。
+pub(crate) fn merge_items(
+    base: &[ItemSummary],
+    base_total: usize,
+    external: &[ItemSummary],
+    sources: &[ItemSourceKind],
+    external_active: bool,
+    gallery: bool,
+) -> (Vec<ItemSummary>, usize) {
+    let internal_allowed =
+        !gallery || sources.is_empty() || sources.contains(&ItemSourceKind::Internal);
+    let external_allowed = gallery
+        && external_active
+        && (sources.is_empty()
+            || sources.iter().any(|source| *source != ItemSourceKind::Internal));
+    let mut items = Vec::new();
+    if internal_allowed {
+        items.extend(base.iter().cloned());
+    }
+    let internal_total = if internal_allowed { base_total } else { 0 };
+    let mut external_total = 0;
+    if external_allowed {
+        items.extend(external.iter().cloned());
+        external_total = external.len();
+    }
+    (items, internal_total.saturating_add(external_total))
+}
+
+/// 条目是否外部搜索结果（外部条目只读，不得进入内部删除/改写等操作）。
+pub(crate) fn is_external_item(item: &ItemSummary) -> bool {
+    item.origin.is_some()
+}
+
+/// 外部条目 ID 前缀：任何仍可能被当成内部 ID 传递的入口都用它拒绝。
+pub(crate) fn is_external_item_id(id: &str) -> bool {
+    id.starts_with("ext:")
+}
+
+/// 外部条目的来源角标文案（来源类型 + 仓库名，界面明确来源用）。
+pub(crate) fn source_badge(origin: &ExternalItemOrigin) -> String {
+    format!("{} · {}", source_label(origin.source), origin.repo_name)
+}
+
+#[cfg(test)]
+#[path = "../../tests/unit/external_search_tests.rs"]
+mod tests;

@@ -101,6 +101,8 @@ pub enum Job {
         folder: Option<FolderId>,
         /// 批量导入取消旗标：每个文件之间检查，取消后已导入的保留。
         cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        /// 外部只读仓库导入：后台按当前库外部标签记录核对后随原件带入标签。
+        external_tags: Option<ExternalImportTags>,
     },
     /// 统计可删重建缓存占用（设置 → 存储与数据）。
     CacheUsage,
@@ -440,6 +442,23 @@ pub enum Job {
         name: String,
         delete_id: u64,
     },
+    /// 外部图片搜索（本机文件夹 / Quiet / Obsidian）：先回报已有索引结果，
+    /// 再按需在后台同步未索引来源后回报更新结果（不阻塞界面线程）。
+    ExternalSearch {
+        library_root: PathBuf,
+        generation: u64,
+        round: u64,
+        query: fullfold_core::external_search::ExternalSearchQuery,
+        repos: Vec<ExternalSearchRepo>,
+        /// 本会话尚未同步过的仓库 id；空表示只查已有索引。
+        sync_repos: Vec<String>,
+    },
+    /// 外部搜索结果缩略图：按绝对路径生成/取缓存，云端占位不打开下载。
+    ExternalThumb {
+        id: ItemId,
+        source: PathBuf,
+        px: u32,
+    },
     /// 外部 Folder 图片单图标签增删：校验库、来源、内容摘要与已有标签目录后串行写入。
     ExternalFolderTagEdit {
         library_root: PathBuf,
@@ -531,4 +550,32 @@ pub struct ExternalFolderFilterHit {
     pub source_id: String,
     pub root: PathBuf,
     pub image: fullfold_core::quiet_gallery::QuietImage,
+}
+
+/// 外部图片搜索来源（侧栏仓库 + 当前扫描根）。
+#[derive(Clone, Debug)]
+pub struct ExternalSearchRepo {
+    pub repo_id: String,
+    pub repo_name: String,
+    pub kind: fullfold_core::config::settings::ExternalRepoKind,
+    /// 实际扫描根（Obsidian 解析附件目录后可能不是仓库根）。
+    pub scan_root: PathBuf,
+    /// 仓库根（用于所属文件夹展示前缀）。
+    pub repo_root: PathBuf,
+    pub available: bool,
+}
+
+/// 外部导入时待后台核对的标签来源条目：原文件路径 + 标签来源根 + 相对路径。
+#[derive(Clone, Debug)]
+pub struct ExternalImportTagEntry {
+    pub path: PathBuf,
+    pub root: PathBuf,
+    pub rel: String,
+}
+
+/// 外部导入随原件携带标签所需上下文。
+#[derive(Clone, Debug)]
+pub struct ExternalImportTags {
+    pub library_root: PathBuf,
+    pub entries: Vec<ExternalImportTagEntry>,
 }

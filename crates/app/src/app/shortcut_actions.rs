@@ -452,6 +452,7 @@ impl AppView {
                         .collection
                         .items
                         .iter()
+                        .filter(|item| item.origin.is_none())
                         .map(|i| i.id.clone())
                         .collect();
                     self.collection.anchor_ix =

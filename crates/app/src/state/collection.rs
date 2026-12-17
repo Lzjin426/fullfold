@@ -4,6 +4,9 @@ use crate::*;
 
 pub(crate) struct CollectionState {
     pub(crate) items: Rc<Vec<ItemSummary>>,
+    /// 内部图库查询返回的原始列表与总数（与外部命中合并前的基线）。
+    pub(crate) base_items: Rc<Vec<ItemSummary>>,
+    pub(crate) base_total: usize,
     pub(crate) rows: Rc<Vec<Size<Pixels>>>,
     pub(crate) total: usize,
     pub(crate) counts: Counts,
@@ -44,6 +47,8 @@ impl CollectionState {
     /// Reset the library-specific collection and current selection.
     pub(crate) fn reset_for_library(&mut self) {
         self.items = Rc::new(Vec::new());
+        self.base_items = Rc::new(Vec::new());
+        self.base_total = 0;
         self.total = 0;
         self.selection.clear();
         self.anchor_ix = None;

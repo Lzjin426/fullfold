@@ -15,7 +15,15 @@ pub(crate) struct QuietItemOwner {
     pub(crate) repo_id: String,
     pub(crate) source_id: String,
     pub(crate) root: PathBuf,
-    pub(crate) is_folder: bool,
+    /// 所属外部仓库类型（Folder / Quiet / Obsidian；Apple 照片不支持 Fullfold 标签）。
+    pub(crate) kind: ExternalRepoKind,
+}
+
+impl QuietItemOwner {
+    /// 是否允许使用 Fullfold 图库标签（Folder / Quiet / Obsidian，排除 Apple 照片）。
+    pub(crate) fn taggable(&self) -> bool {
+        crate::state::external_search::source_kind_for_repo(self.kind).is_some()
+    }
 }
 
 impl QuietState {
@@ -49,15 +57,17 @@ impl QuietState {
     pub(crate) fn item_owner(&self, ix: usize) -> Option<QuietItemOwner> {
         if self.folder_filter.active_with_results() {
             let item = self.folder_filter.items.get(ix)?;
-            let is_folder = self
+            let kind = self
                 .repos
                 .iter()
-                .any(|repo| repo.id == item.repo_id && repo.kind == ExternalRepoKind::Folder);
+                .find(|repo| repo.id == item.repo_id)
+                .map(|repo| repo.kind)
+                .unwrap_or(ExternalRepoKind::Folder);
             return Some(QuietItemOwner {
                 repo_id: item.repo_id.clone(),
                 source_id: item.source_id.clone(),
                 root: item.root.clone(),
-                is_folder,
+                kind,
             });
         }
         let repo = self
@@ -67,9 +77,9 @@ impl QuietState {
         let root = self.root.clone()?;
         Some(QuietItemOwner {
             repo_id: repo.id.clone(),
-            source_id: folder_source_id(Path::new(&repo.path)),
+            source_id: folder_source_id(&root),
             root,
-            is_folder: repo.kind == ExternalRepoKind::Folder,
+            kind: repo.kind,
         })
     }
 

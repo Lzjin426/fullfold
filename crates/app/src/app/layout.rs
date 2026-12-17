@@ -743,6 +743,7 @@ mod tests {
             platform: platform.map(str::to_string),
             video_ready: false,
             site_icon: None,
+            origin: None,
         }
     }
 

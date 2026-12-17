@@ -130,7 +130,6 @@ pub enum Msg {
         apple_stamp: Option<(u64, u64)>,
         result: std::result::Result<Option<usize>, String>,
     },
-    /// Quiet 图库缩略图生成结果。
     /// 外部 Folder 图片标签核对结果（携带来源+相对路径与代次，界面严格校验后采用）。
     ExternalFolderTagsResolved {
         library_root: PathBuf,
@@ -158,6 +157,23 @@ pub enum Msg {
         tags: Vec<String>,
         result: std::result::Result<Vec<ExternalFolderFilterHit>, String>,
     },
+    /// 外部图片搜索结果（同一轮可先来已有索引首批、同步来源后再来更新，`complete` 标记末批）。
+    ExternalSearchResults {
+        library_root: PathBuf,
+        generation: u64,
+        round: u64,
+        complete: bool,
+        /// 本批成功同步的仓库 id；界面记录后后续请求不必重复扫盘。
+        synced_repos: Vec<String>,
+        result: std::result::Result<fullfold_core::external_search::ExternalSearchPage, String>,
+    },
+    /// 外部搜索结果缩略图生成结果。
+    ExternalThumb {
+        id: ItemId,
+        px: u32,
+        path: std::result::Result<PathBuf, String>,
+    },
+    /// Quiet 图库缩略图生成结果。
     QuietThumb {
         source: PathBuf,
         px: u32,

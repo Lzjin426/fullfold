@@ -28,6 +28,7 @@ pub mod apple_photos;
 #[cfg(not(target_family = "wasm"))]
 pub mod cache;
 pub mod external_source;
+pub mod external_search;
 #[cfg(not(target_family = "wasm"))]
 pub mod external_tags;
 pub mod quiet_gallery;

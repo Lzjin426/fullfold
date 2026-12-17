@@ -248,6 +248,8 @@ pub(crate) struct QuietState {
     pub(crate) external_tags: super::quiet_external_tags::QuietExternalTagsState,
     /// 外部 Folder 跨目录标签筛选状态。
     pub(crate) folder_filter: super::quiet_folder_filter::QuietFolderFilterState,
+    /// 从外部搜索结果跳转过来时待定位的图片：`(repo_id, rel)`，扫描结果落地后消费一次。
+    pub(crate) pending_reveal: Option<(String, String)>,
 }
 
 impl QuietState {
@@ -277,6 +279,7 @@ impl QuietState {
         self.apple = ApplePhotosState::default();
         self.external_tags.reset_for_library();
         self.folder_filter.reset();
+        self.pending_reveal = None;
     }
 
     /// 切换/重扫目标仓库：递增代际号、立即对齐当前活跃源状态并标记 pending。

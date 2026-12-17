@@ -60,13 +60,12 @@ impl AppView {
         force: bool,
         cx: &mut Context<Self>,
     ) {
-        let repo_mounted_folder = owner.is_folder
-            && self
-                .quiet
-                .repos
-                .iter()
-                .any(|repo| repo.id == owner.repo_id && repo.kind == ExternalRepoKind::Folder);
-        let eligible = external_tags_supported(self) && repo_mounted_folder && !image.is_video;
+        let repo_mounted_taggable = owner.taggable()
+            && self.quiet.repos.iter().any(|repo| {
+                repo.id == owner.repo_id
+                    && crate::state::external_search::source_kind_for_repo(repo.kind).is_some()
+            });
+        let eligible = external_tags_supported(self) && repo_mounted_taggable && !image.is_video;
         if !eligible {
             self.quiet.external_tags.clear();
             return;
@@ -126,12 +125,11 @@ impl AppView {
         let Some(owner) = self.quiet.item_owner(ix) else {
             return false;
         };
-        let repo_mounted_folder = owner.is_folder
-            && self
-                .quiet
-                .repos
-                .iter()
-                .any(|repo| repo.id == owner.repo_id && repo.kind == ExternalRepoKind::Folder);
+        let repo_mounted_taggable = owner.taggable()
+            && self.quiet.repos.iter().any(|repo| {
+                repo.id == owner.repo_id
+                    && crate::state::external_search::source_kind_for_repo(repo.kind).is_some()
+            });
         let reply_key = ExternalTagKey {
             source_id: source_id.to_string(),
             rel: rel.to_string(),
@@ -143,7 +141,7 @@ impl AppView {
             current_key: self.quiet.external_tags.current_key.as_ref(),
             reply_repo_id: repo_id,
             active_repo_id: Some(owner.repo_id.as_str()),
-            active_is_folder: repo_mounted_folder,
+            active_is_folder: repo_mounted_taggable,
             active_source_id: Some(owner.source_id.as_str()),
             reply_library_root: library_root,
             current_library_root: Some(lib.root.as_path()),
@@ -282,13 +280,12 @@ impl AppView {
         let Some(owner) = self.quiet.item_owner(ix) else {
             return;
         };
-        let repo_mounted_folder = owner.is_folder
-            && self
-                .quiet
-                .repos
-                .iter()
-                .any(|repo| repo.id == owner.repo_id && repo.kind == ExternalRepoKind::Folder);
-        if !repo_mounted_folder {
+        let repo_mounted_taggable = owner.taggable()
+            && self.quiet.repos.iter().any(|repo| {
+                repo.id == owner.repo_id
+                    && crate::state::external_search::source_kind_for_repo(repo.kind).is_some()
+            });
+        if !repo_mounted_taggable {
             return;
         }
         let key = ExternalTagKey {

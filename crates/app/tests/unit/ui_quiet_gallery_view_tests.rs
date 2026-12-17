@@ -478,6 +478,7 @@ fn quiet_state_for_test() -> crate::state::quiet::QuietState {
         apple: crate::state::quiet::ApplePhotosState::default(),
         external_tags: Default::default(),
         folder_filter: Default::default(),
+        pending_reveal: None,
     }
 }
 
@@ -795,7 +796,7 @@ fn cross_folder_filter_keeps_same_rel_items_distinct_by_source_and_root() {
     let owner_b = state.item_owner(1).expect("second item owner");
     assert_eq!(owner_b.repo_id, "repo-b");
     assert_eq!(owner_b.root, PathBuf::from("/root/b"));
-    assert!(owner_b.is_folder);
+    assert_eq!(owner_b.kind, fullfold_core::config::settings::ExternalRepoKind::Folder);
 
     // 选择第二项（与第一项 rel 相同）时只命中第二项；过期键被收敛清除。
     state.selection = vec![key_b.clone(), "fes_old|shots/x.png".into()];

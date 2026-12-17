@@ -56,6 +56,7 @@ fn quiet_state_for_test() -> QuietState {
         apple: ApplePhotosState::default(),
         external_tags: Default::default(),
         folder_filter: Default::default(),
+        pending_reveal: None,
     }
 }
 

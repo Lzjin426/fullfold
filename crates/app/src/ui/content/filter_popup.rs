@@ -222,6 +222,9 @@ impl AppView {
         }
         self.push_sort_block(menu, &p, cx, is_gallery);
         self.push_state_block(menu, &p, cx);
+        if self.space == AppSpace::Gallery && !self.quiet_gallery_active() {
+            self.push_source_block(menu, &p, cx, avail_w);
+        }
         self.push_kind_block(menu, &p, cx, avail_w);
         self.push_tag_block(menu, &p, cx, avail_w);
         if is_gallery {
@@ -446,6 +449,52 @@ impl AppView {
             ));
         }
         menu.push(row, STATE_ROW_H);
+    }
+
+    // ---- 来源（四来源统一展示时按来源过滤） ----
+
+    fn push_source_block(
+        &mut self,
+        menu: &mut crate::ui::menu::MenuPanel,
+        p: &Palette,
+        cx: &mut Context<Self>,
+        avail_w: f32,
+    ) {
+        menu.block();
+        menu.push(section_head(crate::i18n::t("来源"), p), SEC_HEAD_TOTAL);
+        let mut row = h_flex()
+            .px(px(metrics::SPACE_4))
+            .gap(px(metrics::SPACE_4))
+            .flex_wrap()
+            .flex_shrink_0();
+        let mut widths = Vec::new();
+        for source in [
+            crate::api::ItemSourceKind::Internal,
+            crate::api::ItemSourceKind::Folder,
+            crate::api::ItemSourceKind::Quiet,
+            crate::api::ItemSourceKind::Obsidian,
+        ] {
+            let label = crate::state::external_search::source_label(source);
+            let selected = self.navigation.conds.has_source(source);
+            let key = format!("pop:source:{}", source.as_str());
+            let hover = self.hover_value(&key);
+            widths.push(est_text_width(&label, 11.5) + metrics::SPACE_20);
+            row = row.child(
+                soft_chip(&key, &label, selected, hover, p)
+                    .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                        this.set_hover_target(&key, if *h { 1. } else { 0. });
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.navigation.conds.toggle_source(source);
+                        this.request_query(true);
+                        this.hist_push();
+                        cx.notify();
+                    })),
+            );
+        }
+        let h = wrapped_height(widths, avail_w, 24.0, metrics::SPACE_4, metrics::SPACE_4);
+        menu.push(row, h);
     }
 
     // ---- 类型 ----

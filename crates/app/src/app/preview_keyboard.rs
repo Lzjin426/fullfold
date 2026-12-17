@@ -265,9 +265,17 @@ impl AppView {
                         self.collection.space_hold_opened_at.is_some(),
                     )
                 {
-                    // 图片与本地视频都可空格快看（视频由预览层独立播放器直接开播）。
-                    self.open_quicklook_from_gallery(ix, window, cx);
-                    cx.notify();
+                    // 外部只读搜索结果不进入内部灯箱：空格不打开内部预览。
+                    if self
+                        .collection
+                        .items
+                        .get(ix)
+                        .is_some_and(|item| item.origin.is_none())
+                    {
+                        // 图片与本地视频都可空格快看（视频由预览层独立播放器直接开播）。
+                        self.open_quicklook_from_gallery(ix, window, cx);
+                        cx.notify();
+                    }
                 }
             }
         }

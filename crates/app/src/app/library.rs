@@ -103,6 +103,8 @@ impl AppView {
         }
         // Quiet 图库：换库后重置扫描结果；仓库引用来自设置，无需重扫（进入仓库时才扫）。
         self.quiet.reset_for_library();
+        // 外部图片搜索结果与会话同步记录按库隔离，切库即清空。
+        self.external_search.reset_for_library();
         // 外部仓库计数：重置后立刻从持久化缓存恢复，冷启动首帧即可显示右侧数字。
         self.quiet.repo_counts =
             state::quiet::persisted_repo_counts(&self.settings.quiet_repos);

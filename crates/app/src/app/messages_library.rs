@@ -5,6 +5,12 @@ use crate::*;
 impl AppView {
     pub(crate) fn handle_library_message(&mut self, msg: Msg, window: &mut Window, cx: &mut Context<Self>) {
         match msg {
+            msg @ Msg::ExternalSearchResults { .. } => {
+                self.handle_external_search_message(msg, cx);
+            }
+            Msg::ExternalThumb { id, px, path } => {
+                self.handle_external_thumb_message(id, px, path, cx);
+            }
             Msg::Opened(Ok(info)) => {
                 println!(
                     "OPENED {} in {}ms proc={}ms",
@@ -69,7 +75,6 @@ impl AppView {
                         Ok(page) => {
                             self.presentation.loading.finish(Instant::now());
                             self.presentation.load_error = None;
-                            self.collection.total = page.total;
                             if boot_perf::enabled() {
                                 println!(
                                     "LIST total={} space={} proc={}ms",
@@ -86,8 +91,10 @@ impl AppView {
                                 .iter()
                                 .map(|i| matches!(i.kind, ItemKind::Image | ItemKind::Video))
                                 .collect();
-                            self.collection.items = Rc::new(page.items);
                             // 列表换血后悬停/长按目标都可能失效，先清掉避免误开旧下标。
+                            self.collection.base_items = Rc::new(page.items);
+                            self.collection.base_total = page.total;
+                            self.merge_collection_items();
                             self.collection.hovered_gallery_item = None;
                             self.collection.space_hold_opened_at = None;
                             // 新列表已到达：仍在列表里的离场条目继续隐藏等待下次刷新，

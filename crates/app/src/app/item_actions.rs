@@ -397,6 +397,7 @@ impl AppView {
             filter: self.build_filter(),
             sort: self.navigation.sort,
         });
+        self.request_external_search();
     }
 
     /// 数据已立即提交，但把本地列表刷新推迟到离场动画之后；
@@ -451,6 +452,15 @@ impl AppView {
 
     pub fn select_index(&mut self, ix: usize, extend: bool, cx: &mut Context<Self>) {
         if self.collection.items.is_empty() {
+            return;
+        }
+        // 外部搜索结果只读：不能作为内部选区进入删除/改写等操作。
+        if self
+            .collection
+            .items
+            .get(ix.min(self.collection.items.len() - 1))
+            .is_some_and(|item| item.origin.is_some())
+        {
             return;
         }
         // 切卡片前先把未提交的标题 / 备注写回它开始编辑时的条目，绝不丢字。
@@ -535,7 +545,7 @@ impl AppView {
             return;
         };
 
-        let next_ix = if self.space == AppSpace::Clips {
+        let mut next_ix = if self.space == AppSpace::Clips {
             match dir {
                 "up" | "left" => cur_ix.saturating_sub(1),
                 "down" | "right" => (cur_ix + 1).min(self.collection.items.len() - 1),
@@ -588,6 +598,35 @@ impl AppView {
             }
         }
         };
+        // 混合列表里方向键跳过外部只读结果，避免选区落到外部条目后误走内部操作。
+        if self
+            .collection
+            .items
+            .get(next_ix)
+            .is_some_and(|item| item.origin.is_some())
+        {
+            let step = match dir {
+                "up" | "left" => -1isize,
+                _ => 1isize,
+            };
+            let mut probe = next_ix as isize + step;
+            while probe >= 0 && (probe as usize) < self.collection.items.len() {
+                let candidate = probe as usize;
+                if self.collection.items[candidate].origin.is_none() {
+                    next_ix = candidate;
+                    break;
+                }
+                probe += step;
+            }
+            if self
+                .collection
+                .items
+                .get(next_ix)
+                .is_some_and(|item| item.origin.is_some())
+            {
+                return;
+            }
+        }
         self.select_index(next_ix, shift, cx);
     }
 
@@ -608,6 +647,19 @@ impl AppView {
         }
         self.grid_focus.focus(window, cx);
         let mods = ev.modifiers;
+        // 外部搜索结果只读：双击跳到所属外部仓库查看，单击不进入内部选区。
+        if let Some(origin) = self
+            .collection
+            .items
+            .get(ix)
+            .and_then(|item| item.origin.clone())
+        {
+            if ev.click_count >= 2 {
+                self.open_external_result(&origin, window, cx);
+            }
+            cx.notify();
+            return;
+        }
 
         if ev.click_count >= 2 {
             if self.space == AppSpace::Clips {
@@ -671,6 +723,10 @@ impl AppView {
         let Some(item) = self.collection.items.get(ix) else {
             return;
         };
+        // 外部搜索结果不在主图库提供内部右键操作，避免误走删除/改写。
+        if item.origin.is_some() {
+            return;
+        }
         let id = item.id.clone();
         if !self.collection.selection.iter().any(|s| s == &id) {
             self.collection.selection = vec![id.clone()];

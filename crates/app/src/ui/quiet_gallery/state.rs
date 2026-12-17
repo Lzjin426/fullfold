@@ -300,6 +300,21 @@ impl AppView {
                 // 无真实差异：不重排、不重建布局、不重置滚动（后台静默核对的关键）。
                 self.quiet
                     .commit_scan(&repo_id, outcome.root, outcome.gallery);
+                // 仓库刚完成一次真实扫描：失效本会话同步标记，下次外部搜索会重扫该来源
+                // 以反映新增/改名/删除（增量更新）。
+                self.external_search.synced_repos.remove(&repo_id);
+                // 外部搜索结果双击跳转：等本仓库扫描落地后定位并打开目标图片一次。
+                if let Some((pending_repo, rel)) = self.quiet.pending_reveal.clone()
+                    && pending_repo == repo_id
+                    && self.quiet_gallery_active()
+                {
+                    self.quiet.pending_reveal = None;
+                    if let Some(ix) = self.quiet.index_by_key(&rel) {
+                        self.quiet.selection = vec![rel.clone()];
+                        self.quiet.anchor_rel = Some(rel);
+                        self.open_quiet_detail(ix, cx);
+                    }
+                }
             }
             Err(message) => {
                 if target_is_apple {
@@ -367,6 +382,7 @@ impl AppView {
     }
 
     /// 「导入到图库」：走既有外部文件导入管线；`None` 目标 = 收件箱。
+    /// 非 Apple 外部图片同时携带当前库记录的 Fullfold 标签（首次带上、重复只补缺）。
     pub(crate) fn import_quiet_image(
         &mut self,
         abs: PathBuf,
@@ -376,7 +392,16 @@ impl AppView {
         if self.lib.is_none() {
             return;
         }
-        self.start_import_into(vec![crate::api::ImportSource::Paths(vec![abs])], folder);
+        let entry = self.quiet.index_by_abs(&abs).and_then(|ix| {
+            let root = self.quiet.item_root(ix)?;
+            let image = self.quiet.flat.get(ix)?;
+            (image.abs_path(&root) == abs).then(|| (abs.clone(), root, image.rel.clone()))
+        });
+        if let Some(entry) = entry {
+            self.start_external_import(vec![entry], folder);
+        } else {
+            self.start_import_into(vec![crate::api::ImportSource::Paths(vec![abs])], folder);
+        }
         #[cfg(feature = "devtools")]
         {
             self.dev_dirty = true;
@@ -398,19 +423,20 @@ impl AppView {
             self.import_apple_selection(keys, folder, cx);
             return;
         }
-        let paths: Vec<PathBuf> = keys
+        let entries: Vec<(PathBuf, PathBuf, String)> = keys
             .iter()
             .filter_map(|key| {
                 let ix = self.quiet.index_by_key(key)?;
                 let root = self.quiet.item_root(ix)?;
-                self.quiet.flat.get(ix).map(|image| image.abs_path(&root))
+                let image = self.quiet.flat.get(ix)?;
+                Some((image.abs_path(&root), root, image.rel.clone()))
             })
             .collect();
-        if paths.is_empty() {
+        if entries.is_empty() {
             return;
         }
-        let count = paths.len();
-        self.start_import_into(vec![crate::api::ImportSource::Paths(paths)], folder);
+        let count = entries.len();
+        self.start_external_import(entries, folder);
         self.show_notice(crate::i18n::tf("正在导入所选 {count} 张图片到图库…", &[("count", format!("{}", count))]));
         #[cfg(feature = "devtools")]
         {

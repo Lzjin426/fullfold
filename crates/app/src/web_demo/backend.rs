@@ -165,6 +165,7 @@ fn summary(item: &Item) -> ItemSummary {
         highlight_count: item.highlights.len(),
         has_cover: item.cover.is_some(),
         site_icon: None,
+        origin: None,
     }
 }
 

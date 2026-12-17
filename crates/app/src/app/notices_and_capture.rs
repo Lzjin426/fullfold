@@ -169,6 +169,45 @@ impl AppView {
     }
 
     pub fn start_import_into(&mut self, sources: Vec<ImportSource>, folder: Option<FolderId>) {
+        self.start_import_job(sources, folder, None);
+    }
+
+    /// 外部只读仓库图片导入：原件照常复制入库，后台按当前库外部标签记录核对后随原件带入标签
+    /// （首次带标签、重复只补缺少的标签；更新/缺失/不可用的旧记录绝不继承）。
+    pub(crate) fn start_external_import(
+        &mut self,
+        entries: Vec<(PathBuf, PathBuf, String)>,
+        folder: Option<FolderId>,
+    ) {
+        if entries.is_empty() {
+            return;
+        }
+        let sources = entries
+            .iter()
+            .map(|(path, _, _)| ImportSource::Paths(vec![path.clone()]))
+            .collect();
+        let external_tags = self.lib.as_ref().map(|lib| {
+            bg::ExternalImportTags {
+                library_root: lib.root.clone(),
+                entries: entries
+                    .iter()
+                    .map(|(path, root, rel)| bg::ExternalImportTagEntry {
+                        path: path.clone(),
+                        root: root.clone(),
+                        rel: rel.clone(),
+                    })
+                    .collect(),
+            }
+        });
+        self.start_import_job(sources, folder, external_tags);
+    }
+
+    fn start_import_job(
+        &mut self,
+        sources: Vec<ImportSource>,
+        folder: Option<FolderId>,
+        external_tags: Option<bg::ExternalImportTags>,
+    ) {
         let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
         self.interaction.import = Some(ImportAnim {
             progress: 0.0,
@@ -184,6 +223,7 @@ impl AppView {
             sources,
             folder,
             cancel,
+            external_tags,
         });
     }
 

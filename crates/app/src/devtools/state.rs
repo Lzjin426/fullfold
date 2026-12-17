@@ -271,6 +271,40 @@ pub(super) fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fal
         "reader_line_height": app.settings.reader_line_height,
         "reader_width": app.settings.reader_width,
         "total": app.collection.total,
+        "item_count": app.collection.items.len(),
+        "item_ids": app
+            .collection
+            .items
+            .iter()
+            .take(200)
+            .map(|item| item.id.clone())
+            .collect::<Vec<_>>(),
+        "item_origins": app
+            .collection
+            .items
+            .iter()
+            .filter_map(|item| {
+                item.origin.as_ref().map(|origin| {
+                    serde_json::json!({
+                        "id": item.id,
+                        "source": origin.source.as_str(),
+                        "repo": origin.repo_name,
+                        "repo_id": origin.repo_id,
+                        "folder": origin.folder,
+                        "rel": origin.rel,
+                        "tags": item.tags,
+                    })
+                })
+            })
+            .collect::<Vec<_>>(),
+        "external_search": {
+            "active": app.external_search.active,
+            "pending": app.external_search.pending,
+            "total": app.external_search.total,
+            "generation": app.external_search.generation,
+            "round": app.external_search.round,
+            "synced_repos": app.external_search.synced_repos.iter().cloned().collect::<Vec<_>>(),
+        },
         "nav": nav_name(&app.navigation.nav),
         "nav_folder": match &app.navigation.nav {
             crate::NavSel::Folder(id) => Some(id.clone()),
@@ -496,6 +530,13 @@ pub(super) fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fal
                 .collect::<Vec<_>>(),
             "colors": app.navigation.conds.colors.clone(),
             "exts": app.navigation.conds.exts.clone(),
+            "sources": app
+                .navigation
+                .conds
+                .sources
+                .iter()
+                .map(|source| source.as_str())
+                .collect::<Vec<_>>(),
             "uncategorized": app.navigation.conds.uncategorized,
             "untagged": app.navigation.conds.untagged,
             "count": app.navigation.conds.count(),

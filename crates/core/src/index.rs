@@ -1331,6 +1331,7 @@ fn summary_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ItemSummary> {
             let expected: i64 = row.get(21)?;
             (expected > 0).then_some(expected as u64)
         },
+        origin: None,
     })
 }
 

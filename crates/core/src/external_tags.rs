@@ -269,6 +269,27 @@ impl ExternalTagStore {
         })
     }
 
+    /// 读取指定来源已保存的全部图片标签记录（不访问文件系统，不核对内容）。
+    ///
+    /// 仅供本机可重建搜索索引在同步时按需核对使用；不会修改或删除任何记录。
+    pub fn stored_tags_for_source(&self, source_id: &str) -> Vec<StoredImageTags> {
+        let Some(source) = self.data.sources.get(source_id) else {
+            return Vec::new();
+        };
+        source
+            .images
+            .iter()
+            .filter(|(_, record)| !record.tags.is_empty())
+            .map(|(rel, record)| StoredImageTags {
+                rel: rel.clone(),
+                tags: normalize_tags(&record.tags),
+                sha256: record.sha256.clone(),
+                bytes: record.bytes,
+                mtime_ms: record.mtime_ms,
+            })
+            .collect()
+    }
+
     /// 明确移除一张外部图片的标签关联（不读取、不改动外部文件）。
     ///
     /// 仅用于用户明确的单图去标；离线、未授权或核对失败时不得调用本方法清理记录。
@@ -566,15 +587,37 @@ struct ImageTagRecord {
     mtime_ms: i64,
 }
 
-struct LocalImageIdentity {
-    bytes: u64,
-    mtime_ms: i64,
-    sha256: String,
+/// 单张本地外部图片的只读核对结果（内容摘要 + 文件元信息）。
+pub struct LocalImageIdentity {
+    /// 文件字节数。
+    pub bytes: u64,
+    /// 文件修改时间（Unix 毫秒）。
+    pub mtime_ms: i64,
+    /// 流式计算得到的文件内容 SHA-256（小写十六进制）。
+    pub sha256: String,
 }
 
-enum ProbeIssue {
+/// 只读核对外部图片失败的原因。
+pub enum ProbeIssue {
+    /// 文件在原相对位置缺失。
     Missing,
+    /// 来源不可用、越界、符号链接、云端占位、不可读或不是受支持图片。
     Unavailable(&'static str),
+}
+
+/// 外部标签存储中被记录的一张图片（只含元数据，不读取原文件）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredImageTags {
+    /// 相对来源根的路径（`/` 分隔）。
+    pub rel: String,
+    /// 归一化后的标签列表。
+    pub tags: Vec<String>,
+    /// 打标时记录的内容 SHA-256。
+    pub sha256: String,
+    /// 打标时记录的文件字节数。
+    pub bytes: u64,
+    /// 打标时记录的文件修改时间（Unix 毫秒）。
+    pub mtime_ms: i64,
 }
 
 fn load_tag_file(library_root: &Path) -> Result<TagFile> {
@@ -654,8 +697,15 @@ fn normalize_rel(rel: &str) -> Option<String> {
     Some(segments.join("/"))
 }
 
+/// 判断给定路径当前是否为云端占位文件（不打开文件内容）。
+pub fn path_is_cloud_placeholder(path: &Path) -> bool {
+    std::fs::symlink_metadata(path)
+        .map(|meta| metadata_is_cloud_placeholder(&meta))
+        .unwrap_or(false)
+}
+
 /// 只读核对单张本地图片并流式计算内容摘要；任何不可用情况都不读取内容。
-fn probe_local_image(root: &Path, rel: &str) -> std::result::Result<LocalImageIdentity, ProbeIssue> {
+pub fn probe_local_image(root: &Path, rel: &str) -> std::result::Result<LocalImageIdentity, ProbeIssue> {
     let root_meta =
         std::fs::metadata(root).map_err(|_| ProbeIssue::Unavailable("外部文件夹不可用"))?;
     if !root_meta.is_dir() {

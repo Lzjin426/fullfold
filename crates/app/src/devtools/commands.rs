@@ -697,6 +697,7 @@ pub(super) fn apply_command(
                     acted = true;
                 }
             }
+            "search" | "source" | "tag_filter" => acted |= super::commands_external::apply_external_command(app, key, value, window, cx),
             // 统一导出弹窗相关指令已按分组拆到 `commands_export.rs`。
             "export" | "export_target" | "export_folder" | "export_submit" => {
                 if super::commands_export::apply_export_command(app, key, value, window, cx) {

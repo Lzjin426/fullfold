@@ -149,6 +149,7 @@ fn quiet_state_for_filter_test() -> crate::state::quiet::QuietState {
         apple: crate::state::quiet::ApplePhotosState::default(),
         external_tags: Default::default(),
         folder_filter: Default::default(),
+        pending_reveal: None,
     }
 }
 

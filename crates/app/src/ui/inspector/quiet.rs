@@ -336,7 +336,7 @@ impl AppView {
                 };
                 col = col.child(row(crate::i18n::t("本地路径"), value_style(abs).into_any_element()));
             }
-            if source_kind == fullfold_core::config::settings::ExternalRepoKind::Folder
+            if source_kind != fullfold_core::config::settings::ExternalRepoKind::ApplePhotos
                 && !image.is_video
             {
                 col = col.child(self.render_quiet_external_tags(cx));

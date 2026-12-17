@@ -202,6 +202,8 @@ pub(crate) struct AppView {
     pub modal: state::modal::ModalState,
     /// Quiet 图库状态。
     pub quiet: state::quiet::QuietState,
+    /// 外部图片搜索结果状态（本机文件夹 / Quiet / Obsidian）。
+    pub external_search: state::external_search::ExternalSearchState,
     /// 灯箱刚打开：等下一帧把键盘焦点收回 GPUI（原生 WebView 被隐藏后 Esc 才能到达）。
     snapshot_preview_focus_pending: bool,
     /// QuickLook 打开瞬间冻结的软件画面（Windows 真实抓帧；其它平台为 None）。
@@ -364,6 +366,8 @@ impl AppView {
             }
             msg @ (Msg::Opened(..) |
                 Msg::Query { .. } |
+                Msg::ExternalSearchResults { .. } |
+                Msg::ExternalThumb { .. } |
                 Msg::Counts(..) |
                 Msg::Tags(..) |
                 Msg::Folders(..) |

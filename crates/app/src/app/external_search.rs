@@ -1,0 +1,338 @@
+//! 四来源统一展示：内部图库 + 本机文件夹 / Quiet / Obsidian 外部搜索与合并。
+
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use fullfold_core::config::settings::ExternalRepoKind;
+use fullfold_core::external_search::ExternalSearchQuery;
+
+use crate::api::{ExternalItemOrigin, ItemKind, ItemSourceKind, ItemSummary};
+use crate::bg::{ExternalSearchRepo, Job, Msg};
+use crate::state::external_search::{
+    is_external_item_id, source_kind_for_repo, summary_from_hit,
+};
+use crate::*;
+
+/// 当前筛选条件是否适用于外部图片（外部只按标签/搜索/扩展名/来源过滤；
+/// 内部文件夹、颜色、未分类、未标签和文章/视频类型只作用于内部图库）。
+pub(crate) fn external_filters_compatible(
+    kinds: &[ItemKind],
+    folders_empty: bool,
+    colors_empty: bool,
+    exts: &[String],
+    untagged: bool,
+    uncategorized: bool,
+) -> bool {
+    let _ = exts;
+    if !folders_empty || !colors_empty || untagged || uncategorized {
+        return false;
+    }
+    if !kinds.is_empty() && !(kinds.len() == 1 && kinds[0] == ItemKind::Image) {
+        return false;
+    }
+    true
+}
+
+impl AppView {
+    /// 查询入口统一调用：按当前标签/搜索词决定是否展示外部来源并派发后台搜索。
+    pub(crate) fn request_external_search(&mut self) {
+        #[cfg(target_family = "wasm")]
+        {
+            self.external_search.begin_round(self.query_gen, false);
+            self.merge_collection_items();
+            return;
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let Some(lib) = self.lib.clone() else {
+                self.external_search.begin_round(self.query_gen, false);
+                self.merge_collection_items();
+                return;
+            };
+            let conds = &self.navigation.conds;
+            let text = self.navigation.search_text.trim().to_string();
+            let want_filters = !text.is_empty() || !conds.tags.is_empty();
+            let compatible = external_filters_compatible(
+                &conds.kinds,
+                conds.folders.is_empty(),
+                conds.colors.is_empty(),
+                &conds.exts,
+                conds.untagged,
+                conds.uncategorized,
+            );
+            let sources = conds.sources.clone();
+            let only_internal =
+                !sources.is_empty() && sources.iter().all(|s| *s == ItemSourceKind::Internal);
+            let view_ok = self.space == AppSpace::Gallery
+                && !self.quiet_gallery_active()
+                && !self.fake_backend
+                && !matches!(self.navigation.nav, NavSel::Trash)
+                && !matches!(self.navigation.nav, NavSel::QuietRepo(_));
+            let active = view_ok && want_filters && compatible && !only_internal;
+            let round = self.external_search.begin_round(self.query_gen, active);
+            if !active {
+                self.merge_collection_items();
+                return;
+            }
+            let allowed_kinds: Vec<ExternalRepoKind> = if sources.is_empty() {
+                vec![
+                    ExternalRepoKind::Folder,
+                    ExternalRepoKind::Quiet,
+                    ExternalRepoKind::Obsidian,
+                ]
+            } else {
+                sources
+                    .iter()
+                    .filter_map(|kind| match kind {
+                        ItemSourceKind::Folder => Some(ExternalRepoKind::Folder),
+                        ItemSourceKind::Quiet => Some(ExternalRepoKind::Quiet),
+                        ItemSourceKind::Obsidian => Some(ExternalRepoKind::Obsidian),
+                        ItemSourceKind::Internal => None,
+                    })
+                    .collect()
+            };
+            let repos: Vec<ExternalSearchRepo> = self
+                .quiet
+                .repos
+                .iter()
+                .filter_map(|repo| {
+                    source_kind_for_repo(repo.kind)?;
+                    let repo_root = PathBuf::from(&repo.path);
+                    let scan_root = if repo.kind == ExternalRepoKind::Obsidian {
+                        fullfold_core::external_source::obsidian_scan_root(&repo_root)
+                    } else {
+                        repo_root.clone()
+                    };
+                    let available =
+                        repo.available && !scan_root.as_os_str().is_empty() && scan_root.is_dir();
+                    Some(ExternalSearchRepo {
+                        repo_id: repo.id.clone(),
+                        repo_name: repo.name.clone(),
+                        kind: repo.kind,
+                        scan_root,
+                        repo_root,
+                        available,
+                    })
+                })
+                .collect();
+            for repo in repos.iter().filter(|repo| !repo.available) {
+                self.external_search.synced_repos.remove(&repo.repo_id);
+            }
+            let sync_repos: Vec<String> = repos
+                .iter()
+                .filter(|repo| {
+                    repo.available && !self.external_search.synced_repos.contains(&repo.repo_id)
+                })
+                .map(|repo| repo.repo_id.clone())
+                .collect();
+            let query = ExternalSearchQuery {
+                text,
+                tags: conds.tags.clone(),
+                kinds: allowed_kinds,
+                exts: conds.exts.clone(),
+            };
+            self.merge_collection_items();
+            self.bg.send(Job::ExternalSearch {
+                library_root: lib.root,
+                generation: self.query_gen,
+                round,
+                query,
+                repos,
+                sync_repos,
+            });
+        }
+    }
+
+    /// 合并内部基线列表与当前外部结果，按来源过滤生成最终列表与总数，保证数量与结果一致。
+    pub(crate) fn merge_collection_items(&mut self) {
+        let external_active = self.external_search.active
+            && self.external_search.generation == self.query_gen;
+        let (items, total) = crate::state::external_search::merge_items(
+            &self.collection.base_items,
+            self.collection.base_total,
+            &self.external_search.items,
+            &self.navigation.conds.sources,
+            external_active,
+            self.space == AppSpace::Gallery,
+        );
+        self.collection.items = Rc::new(items);
+        self.collection.total = total;
+    }
+
+    /// 后台外部搜索结果回包：严格按库、查询代次、轮次与启用态校验，迟到/过期结果丢弃。
+    pub(crate) fn handle_external_search_message(
+        &mut self,
+        msg: Msg,
+        cx: &mut Context<Self>,
+    ) {
+        let Msg::ExternalSearchResults {
+            library_root,
+            generation,
+            round,
+            complete,
+            synced_repos,
+            result,
+        } = msg
+        else {
+            return;
+        };
+        let Some(lib) = &self.lib else {
+            return;
+        };
+        if lib.root != library_root
+            || generation != self.query_gen
+            || round != self.external_search.round
+            || !self.external_search.active
+        {
+            return;
+        }
+        for repo_id in synced_repos {
+            self.external_search.synced_repos.insert(repo_id);
+        }
+        match result {
+            Ok(page) => {
+                let items: Vec<ItemSummary> = page
+                    .hits
+                    .into_iter()
+                    .filter_map(summary_from_hit)
+                    .collect();
+                self.external_search.total = items.len();
+                self.external_search.items = Rc::new(items);
+            }
+            Err(_) => {
+                self.external_search.total = 0;
+                self.external_search.items = Rc::new(Vec::new());
+            }
+        }
+        self.external_search.pending = !complete;
+        self.merge_collection_items();
+        let valid: HashSet<&str> = self
+            .collection
+            .items
+            .iter()
+            .map(|item| item.id.as_str())
+            .collect();
+        self.collection
+            .selection
+            .retain(|id| valid.contains(id.as_str()));
+        if self.collection.selection.is_empty() {
+            self.collection.sel_item = None;
+            self.collection.sel_items.clear();
+        }
+        self.collection.layout_sig = (255, 0, 0, 0, false);
+        self.presentation.roll_total.set(self.collection.total);
+        cx.notify();
+    }
+
+    /// 外部搜索结果缩略图回包。
+    pub(crate) fn handle_external_thumb_message(
+        &mut self,
+        id: String,
+        px: u32,
+        path: std::result::Result<PathBuf, String>,
+        cx: &mut Context<Self>,
+    ) {
+        match path {
+            Ok(path) => self.library.thumbs.insert(id, px, path),
+            Err(_) => self.library.thumbs.mark_failed(&id, px),
+        }
+        cx.notify();
+    }
+
+    /// 外部条目缩略图：只对可见卡片按需请求后台生成（走已有静默缩略图管线）。
+    pub(crate) fn external_thumb_for(
+        &mut self,
+        item: &ItemSummary,
+        px: u32,
+    ) -> Option<PathBuf> {
+        let origin = item.origin.as_ref()?;
+        #[cfg(target_family = "wasm")]
+        {
+            let _ = (origin, px);
+            return None;
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let cached = self.library.thumbs.get(&item.id, px);
+            let key = (item.id.clone(), px);
+            let new_request = cached.is_none()
+                && !self.library.thumbs.pending.contains(&key)
+                && !self.library.thumbs.failed(&item.id, px);
+            if !new_request {
+                return cached;
+            }
+            if !self.library.thumbs.gate.admit(false, THUMB_LOADS_PER_FRAME) {
+                return None;
+            }
+            self.library.thumbs.pending.insert(key);
+            let mut source = origin.root.clone();
+            for segment in origin.rel.split('/') {
+                if !segment.is_empty() {
+                    source.push(segment);
+                }
+            }
+            self.bg.send(Job::ExternalThumb {
+                id: item.id.clone(),
+                source,
+                px,
+            });
+            None
+        }
+    }
+
+    /// 双击外部搜索结果：跳转到其所属外部仓库并定位/打开该图片（绝不走内部条目操作）。
+    pub(crate) fn open_external_result(
+        &mut self,
+        origin: &ExternalItemOrigin,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(repo) = self
+            .quiet
+            .repos
+            .iter()
+            .find(|repo| repo.id == origin.repo_id)
+            .cloned()
+        else {
+            self.show_notice(crate::i18n::t("外部仓库已移除").into());
+            return;
+        };
+        if !repo.available {
+            self.show_notice(crate::i18n::t("外部仓库当前不可用").into());
+            return;
+        }
+        let same_repo = matches!(
+            &self.navigation.nav,
+            NavSel::QuietRepo(current) if current == &repo.id
+        );
+        if same_repo {
+            if let Some(ix) = self.quiet.index_by_key(&origin.rel) {
+                self.quiet.pending_reveal = None;
+                self.quiet.selection = vec![origin.rel.clone()];
+                self.quiet.anchor_rel = Some(origin.rel.clone());
+                self.open_quiet_detail(ix, cx);
+            } else {
+                self.quiet.pending_reveal = Some((repo.id.clone(), origin.rel.clone()));
+                self.request_quiet_repo_scan(&repo.id);
+            }
+        } else {
+            self.quiet.pending_reveal = Some((repo.id.clone(), origin.rel.clone()));
+            self.set_nav(NavSel::QuietRepo(repo.id), window, cx);
+        }
+        cx.notify();
+    }
+
+    /// 外部条目是否允许进入内部批量/单项操作（外部只读，一律拒绝）。
+    pub(crate) fn selection_has_external(&self) -> bool {
+        self.collection
+            .selection
+            .iter()
+            .any(|id| is_external_item_id(id))
+    }
+}
+
+/// 供布局/渲染判断当前是否在展示外部来源融合结果。
+pub(crate) fn external_merge_visible(app: &AppView) -> bool {
+    app.external_search.active && !app.external_search.items.is_empty()
+}
