@@ -19,6 +19,23 @@ fn tiny_png(color: [u8; 3]) -> Vec<u8> {
     out
 }
 
+fn meta_line(path: &Path) -> String {
+    let meta = std::fs::metadata(path).unwrap();
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let bytes = std::fs::read(path).unwrap();
+    format!(
+        "len={} mtime_ms={} bytes_prefix={:02x?}",
+        bytes.len(),
+        mtime,
+        &bytes[..bytes.len().min(8)]
+    )
+}
+
 fn write_file(root: &Path, rel: &str, bytes: &[u8]) {
     let path = root.join(rel);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -50,6 +67,9 @@ fn external_search_matches_name_tag_folder_repo_and_keeps_external_untouched() {
     let before_meta_a = std::fs::metadata(root.join("旅行/海边.png")).unwrap();
     let before_meta_b = std::fs::metadata(root.join("其他/山间.png")).unwrap();
     let before_dir_mtime = std::fs::metadata(&root).unwrap().modified().unwrap();
+    println!("外部样本目录: {}", root.display());
+    println!("同步前 海边.png: {}", meta_line(&root.join("旅行/海边.png")));
+    println!("同步前 山间.png: {}", meta_line(&root.join("其他/山间.png")));
 
     let mut store = ExternalTagStore::open(lib.path()).unwrap();
     store
@@ -116,6 +136,10 @@ fn external_search_matches_name_tag_folder_repo_and_keeps_external_untouched() {
         0,
     ).unwrap();
     assert_eq!(no_hit.total, 0);
+    println!(
+        "搜索结果: 文件名海边={} 标签旅行+夏天={} 文件夹旅行={} 仓库素材盘={} 无命中={}",
+        hit_name.total, hit_tag.total, hit_folder.total, hit_repo.total, no_hit.total
+    );
 
     // 外部文件内容与元信息（含修改时间）及外部目录均全程只读未变。
     assert_eq!(std::fs::read(root.join("旅行/海边.png")).unwrap(), before_a);
@@ -127,6 +151,18 @@ fn external_search_matches_name_tag_folder_repo_and_keeps_external_untouched() {
     assert_eq!(before_meta_a.len(), after_meta_a.len());
     assert_eq!(before_meta_b.len(), after_meta_b.len());
     assert_eq!(before_dir_mtime, std::fs::metadata(&root).unwrap().modified().unwrap());
+    println!("同步后 海边.png: {}", meta_line(&root.join("旅行/海边.png")));
+    println!("同步后 山间.png: {}", meta_line(&root.join("其他/山间.png")));
+    println!(
+        "同步后目录 mtime_ms 未变: {}",
+        std::fs::metadata(&root)
+            .unwrap()
+            .modified()
+            .unwrap()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis()
+    );
     assert!(!root.join("external-tags.json").exists());
     assert!(!root.join("external-search.db").exists());
 
@@ -140,6 +176,7 @@ fn external_search_matches_name_tag_folder_repo_and_keeps_external_untouched() {
         0,
     ).unwrap();
     assert_eq!(again.total, 1);
+    println!("关闭重开索引后按标签旅行命中={}", again.total);
 }
 
 #[test]

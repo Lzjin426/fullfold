@@ -341,7 +341,7 @@ pub struct Conditions {
     pub colors: Vec<String>,
     pub exts: Vec<String>,
     /// 来源过滤（内部图库 / 本机文件夹 / Quiet / Obsidian）；空表示不限制来源。
-    /// 仅在点图库标签或搜索时启用外部来源展示，默认「全部图片」仍只显示内部条目。
+    /// 点图库标签、搜索或显式勾选来源过滤时启用外部来源展示；默认「全部图片」仍只显示内部条目。
     pub sources: Vec<ItemSourceKind>,
     pub uncategorized: bool,
     pub untagged: bool,
