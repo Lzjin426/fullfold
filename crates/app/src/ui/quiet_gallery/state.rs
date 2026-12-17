@@ -42,6 +42,7 @@ impl AppView {
     ///
     /// 结果只落到发起请求的仓库：用户切走后返回的旧结果由调用方丢弃。
     pub(crate) fn request_quiet_repo_scan(&mut self, repo_id: &str) {
+        self.quiet.apple.reset_recheck_hint();
         let Some(repo) = self
             .quiet
             .repos
@@ -174,6 +175,7 @@ impl AppView {
         self.quiet.apple.permission_checked = false;
         self.quiet.apple.invalidate_content_verification();
         self.quiet.apple.checking = None;
+        self.quiet.apple.reset_recheck_hint();
         self.quiet.cancel_auto = false;
         self.cancel_quiet_scan();
         self.quiet.start_loading_repo(repo_id);

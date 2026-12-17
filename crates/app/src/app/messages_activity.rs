@@ -103,6 +103,7 @@ impl AppView {
                     && self.quiet.apple.checking == Some((epoch, generation))
                 {
                     self.quiet.apple.checking = None;
+                    self.quiet.apple.reset_recheck_hint();
                     let Some((permission, unchanged)) = result else {
                         self.discard_apple_photo_previews();
                         self.cancel_quiet_scan();
@@ -167,6 +168,7 @@ impl AppView {
                     self.quiet.apple.permission = permission;
                     self.quiet.apple.permission_checked = true;
                     self.quiet.apple.checking = None;
+                    self.quiet.apple.reset_recheck_hint();
                     match result {
                         Some(result) => {
                             if changed {

@@ -9,6 +9,7 @@ pub(crate) mod models;
 pub(crate) mod nav_filter;
 pub(crate) mod navigation;
 pub(crate) mod presentation;
+mod apple_preview;
 pub(crate) mod quiet;
 pub(crate) mod quiet_integration;
 pub(crate) mod update;

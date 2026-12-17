@@ -201,6 +201,7 @@ impl AppView {
             // 也必须隐藏旧画面并重新做轻量核验；核验证明未变前不复用旧清单。
             self.discard_apple_photo_previews();
             self.begin_apple_permission_check(&repo_id);
+            self.arm_apple_recheck_hint(cx);
             cx.notify();
             return;
         }
@@ -225,6 +226,7 @@ impl AppView {
         self.bg.send(Job::ApplePhotosCheck {
             repo_id, generation, epoch, previous, limited_ids,
         });
+        self.arm_apple_recheck_hint(cx);
         cx.notify();
     }
 
@@ -292,6 +294,7 @@ impl AppView {
         self.quiet.apple.permission_checked = true;
         self.quiet.apple.auth_pending = false;
         self.quiet.apple.checking = None;
+        self.quiet.apple.reset_recheck_hint();
         self.quiet.apple.invalidate_content_verification();
         if self.quiet.apple.recheck_on_activation {
             self.recheck_apple_photos_on_activation(cx);

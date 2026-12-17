@@ -28,12 +28,12 @@ impl AppView {
             let content = if self.apple_content_unverified()
                 && !matches!(self.quiet.phase, QuietGalleryPhase::Error(_))
             {
-                quiet_center_state(
-                    IconName::Loader,
-                    crate::i18n::t("正在检查照片访问权限…"),
-                    "",
-                    &p,
-                )
+                let title = if self.quiet.apple.check_hint_delayed() {
+                    ""
+                } else {
+                    crate::i18n::t("正在检查照片访问权限…")
+                };
+                quiet_center_state(IconName::Loader, title, "", &p)
             } else {
                 self.render_apple_gallery(cx)
             };

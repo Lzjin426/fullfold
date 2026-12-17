@@ -140,33 +140,7 @@ pub(crate) enum QuietEntry {
     Skeleton,
 }
 
-/// Apple / iCloud 照片高清预览拉取状态（按相册资产 localIdentifier 索引）。
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum ApplePreviewPhase {
-    /// 尚未请求。
-    Idle,
-    /// 正在本地缩略图之上按需拉取高清预览。
-    Loading,
-    /// 高清预览已落盘。
-    Ready(PathBuf),
-    /// 原件只在 iCloud 云端（离线或未下载）。
-    CloudOnly,
-    /// 其它失败。
-    Failed(String),
-}
-
-/// Apple / iCloud 照片视频按需下载状态。
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum AppleVideoPhase {
-    /// 正在按需下载原件（显示克制的圆形进度环）。
-    Preparing,
-    /// 已落盘可播放。
-    Ready(PathBuf),
-    /// 原件只在 iCloud 云端（离线或未下载）。
-    CloudOnly,
-    /// 其它失败。
-    Failed(String),
-}
+pub(crate) use crate::state::apple_preview::{ApplePreviewPhase, AppleVideoPhase};
 
 /// Apple / iCloud 照片只读外部源的界面状态。
 pub(crate) struct ApplePhotosState {
@@ -184,6 +158,12 @@ pub(crate) struct ApplePhotosState {
     pub(crate) scan_epoch: u64,
     /// (App 前台代际, 扫描代际) 用于合并同一次返回的权限核验。
     pub(crate) checking: Option<(u64, u64)>,
+    /// 切回复查延迟提示计时令牌：递增即作废旧计时回调。
+    pub(crate) recheck_hint_token: u64,
+    /// 当前复查延迟提示绑定的检查 `(前台代际, 扫描代次)`；`None` 表示不延迟。
+    pub(crate) recheck_hint_for: Option<(u64, u64)>,
+    /// 复查延迟计时已到：遮挡层可显示原来的检查文字。
+    pub(crate) recheck_hint_visible: bool,
     /// 侧栏汇总数对应的前台代际。
     pub(crate) count_epoch: Option<u64>,
     /// 当前固定视图：全部照片 / 个人收藏。
@@ -203,144 +183,6 @@ pub(crate) struct ApplePhotosState {
     pub(crate) video_generation: u64,
     pub(crate) video_cancel: Option<Arc<AtomicBool>>,
     pub(crate) video_active_local_id: Option<String>,
-}
-
-/// 当前状态是否仍处于“内容未核验”遮挡态：权限未查、或内容未通过当前前台代际。
-impl ApplePhotosState {
-    pub(crate) fn content_unverified(&self, apple_active: bool, epoch: u64) -> bool {
-        apple_active && (!self.permission_checked || self.checked_epoch != epoch)
-    }
-
-    /// 进入 / 切回 Apple 仓库时，只有当前代际已核验且仍可读才允许复用快照。
-    pub(crate) fn entry_verified(&self, epoch: u64) -> bool {
-        self.permission_checked && self.permission.can_read() && self.checked_epoch == epoch
-    }
-
-    /// 权限或范围可能变化时立即收回内容可见性，直到新一轮核验 / 扫描完成。
-    pub(crate) fn invalidate_content_verification(&mut self) {
-        self.checked_epoch = APPLE_UNVERIFIED_EPOCH;
-        self.count_epoch = None;
-    }
-}
-
-impl Default for ApplePhotosState {
-    fn default() -> Self {
-        Self {
-            permission: PhotoPermission::NotDetermined,
-            permission_checked: false,
-            auth_pending: false,
-            recheck_on_activation: false,
-            checked_epoch: 0,
-            scan_epoch: 0,
-            checking: None,
-            count_epoch: None,
-            view: ApplePhotosView::All,
-            active: false,
-            previews: HashMap::new(),
-            videos: HashMap::new(),
-            preview_generation: 0,
-            preview_cancel: None,
-            preview_active_local_id: None,
-            video_generation: 0,
-            video_cancel: None,
-            video_active_local_id: None,
-        }
-    }
-}
-
-impl ApplePhotosState {
-    /// 发起新的高清预览请求：取消旧任务并推进代际，返回 `(代际, 取消开关)`。
-    pub(crate) fn begin_preview_request(&mut self) -> (u64, Arc<AtomicBool>) {
-        if let Some(cancel) = self.preview_cancel.take() {
-            cancel.store(true, Ordering::Relaxed);
-        }
-        self.preview_generation = self.preview_generation.wrapping_add(1);
-        let cancel = Arc::new(AtomicBool::new(false));
-        self.preview_cancel = Some(cancel.clone());
-        (self.preview_generation, cancel)
-    }
-
-    /// 取消预览高清请求（切图 / 关预览 / 切仓库）：旧结果到达时按代际丢弃。
-    pub(crate) fn cancel_preview_requests(&mut self) {
-        if let Some(cancel) = self.preview_cancel.take() {
-            cancel.store(true, Ordering::Relaxed);
-        }
-        self.preview_generation = self.preview_generation.wrapping_add(1);
-        self.preview_active_local_id = None;
-        for phase in self.previews.values_mut() {
-            if matches!(phase, ApplePreviewPhase::Loading) {
-                *phase = ApplePreviewPhase::Idle;
-            }
-        }
-    }
-
-    pub(crate) fn preview_result_current(&self, generation: u64) -> bool {
-        generation == self.preview_generation
-    }
-
-    /// 落地高清预览结果；代际过期或已取消返回 `false`（调用方静默丢弃）。
-    pub(crate) fn apply_preview_result(
-        &mut self,
-        local_id: String,
-        generation: u64,
-        result: crate::bg::AppleFetchOutcome,
-    ) -> bool {
-        if !self.preview_result_current(generation) {
-            return false;
-        }
-        let phase = match result {
-            crate::bg::AppleFetchOutcome::Ready(path) => ApplePreviewPhase::Ready(path),
-            crate::bg::AppleFetchOutcome::CloudOnly => ApplePreviewPhase::CloudOnly,
-            crate::bg::AppleFetchOutcome::Failed(message) => ApplePreviewPhase::Failed(message),
-        };
-        self.previews.insert(local_id, phase);
-        true
-    }
-
-    /// 发起新的 Apple 视频按需下载：取消旧任务并推进代际。
-    pub(crate) fn begin_video_request(&mut self) -> (u64, Arc<AtomicBool>) {
-        if let Some(cancel) = self.video_cancel.take() {
-            cancel.store(true, Ordering::Relaxed);
-        }
-        self.video_generation = self.video_generation.wrapping_add(1);
-        let cancel = Arc::new(AtomicBool::new(false));
-        self.video_cancel = Some(cancel.clone());
-        (self.video_generation, cancel)
-    }
-
-    /// 取消视频按需下载（切图 / 关预览 / 切仓库 / 重试）；清掉 Preparing 占位允许重试。
-    pub(crate) fn cancel_video_request(&mut self) {
-        if let Some(cancel) = self.video_cancel.take() {
-            cancel.store(true, Ordering::Relaxed);
-        }
-        self.video_generation = self.video_generation.wrapping_add(1);
-        self.video_active_local_id = None;
-        self.videos
-            .retain(|_, phase| !matches!(phase, AppleVideoPhase::Preparing));
-    }
-
-    pub(crate) fn video_result_current(&self, generation: u64) -> bool {
-        generation == self.video_generation
-    }
-
-    /// 落地视频准备结果；代际过期返回 `false`（调用方静默丢弃）。
-    pub(crate) fn apply_video_result(
-        &mut self,
-        local_id: String,
-        generation: u64,
-        result: crate::bg::AppleFetchOutcome,
-    ) -> bool {
-        if !self.video_result_current(generation) {
-            return false;
-        }
-        let phase = match result {
-            crate::bg::AppleFetchOutcome::Ready(path) => AppleVideoPhase::Ready(path),
-            crate::bg::AppleFetchOutcome::CloudOnly => AppleVideoPhase::CloudOnly,
-            crate::bg::AppleFetchOutcome::Failed(message) => AppleVideoPhase::Failed(message),
-        };
-        self.videos.insert(local_id, phase);
-        true
-    }
 }
 
 pub(crate) struct QuietState {
@@ -659,6 +501,7 @@ impl QuietState {
         self.apple.previews.clear();
         self.apple.videos.clear();
         self.apple.checking = None;
+        self.apple.reset_recheck_hint();
         self.apple.invalidate_content_verification();
         self.thumbs.clear();
         self.scan_generation = self.scan_generation.wrapping_add(1);

@@ -431,6 +431,62 @@ fn verified_session_switch_and_unverified_gate_states() {
 }
 
 #[test]
+fn recheck_hint_delays_only_text_without_weakening_unverified_mask() {
+    use crate::state::quiet::APPLE_UNVERIFIED_EPOCH;
+    let mut apple = ApplePhotosState::default();
+    // 初次连接 / 普通状态：不延迟，保持原即时文案语义。
+    apple.permission = PhotoPermission::Authorized;
+    apple.permission_checked = true;
+    apple.checked_epoch = 3;
+    assert!(!apple.check_hint_delayed());
+    assert!(!apple.content_unverified(true, 3));
+
+    // 切后恢复：旧前台代际失效、异步核验进行中，遮挡条件必须保持为真。
+    apple.checked_epoch = APPLE_UNVERIFIED_EPOCH;
+    apple.checking = Some((4, 9));
+    assert!(apple.content_unverified(true, 4));
+    let token = apple.arm_recheck_hint(4, 9).expect("新复查应排一次提示计时");
+    assert!(apple.check_hint_delayed(), "未到提示时间只隐藏文字");
+    assert!(apple.content_unverified(true, 4), "延迟文字期间遮挡不得解除");
+    assert_eq!(apple.arm_recheck_hint(4, 9), None, "同一检查代次不得重复排计时器");
+
+    // 快速经过 / 离开 / 再切回：旧激活代际、旧检查代次或旧令牌回调都不生效。
+    assert!(!apple.reveal_recheck_hint(token, 4, 9, None), "失活回调不得显示提示");
+    assert!(!apple.reveal_recheck_hint(token, 4, 9, Some(5)), "激活代际变化后旧回调作废");
+    assert!(!apple.reveal_recheck_hint(token, 4, 10, Some(4)), "检查代次变化后旧回调作废");
+    assert!(!apple.reveal_recheck_hint(token, 5, 9, Some(5)), "旧前台代际回调作废");
+    assert!(apple.check_hint_delayed(), "无效回调不得提前显示文字");
+
+    // 超过提示时间：当前激活与检查代次仍匹配，才恢复显示同一条文案；遮挡仍在。
+    assert!(apple.reveal_recheck_hint(token, 4, 9, Some(4)));
+    assert!(!apple.check_hint_delayed(), "到时后才允许显示原检查文案");
+    assert!(apple.content_unverified(true, 4), "提示呈现不得改变遮挡判定");
+    assert!(!apple.reveal_recheck_hint(token, 4, 9, Some(4)), "同一次计时只生效一次");
+
+    // 核验完成（无论快慢）：清除提示状态，旧回调不得闪回，后续原状态语义不变。
+    apple.checking = None;
+    apple.checked_epoch = 4;
+    apple.permission_checked = true;
+    apple.reset_recheck_hint();
+    assert!(!apple.check_hint_delayed());
+    assert!(!apple.content_unverified(true, 4));
+    assert!(!apple.reveal_recheck_hint(token, 4, 9, Some(4)), "完成后旧计时回调必须丢弃");
+
+    // 再次切后台回来 / 新检查代次：旧计时回调不得影响新一轮隐藏状态，且只排一次。
+    apple.checked_epoch = APPLE_UNVERIFIED_EPOCH;
+    apple.checking = Some((5, 11));
+    let next = apple.arm_recheck_hint(5, 11).expect("新检查代次应重新排一次计时");
+    assert_ne!(next, token);
+    assert!(apple.check_hint_delayed());
+    assert!(!apple.reveal_recheck_hint(token, 4, 9, Some(4)), "上一轮旧回调不得闪回");
+    assert!(apple.check_hint_delayed(), "旧回调不得改变新一轮提示隐藏状态");
+    assert_eq!(apple.arm_recheck_hint(5, 11), None, "新检查代次不得重复排计时器");
+    assert!(apple.reveal_recheck_hint(next, 5, 11, Some(5)));
+    assert!(!apple.check_hint_delayed());
+    assert!(apple.content_unverified(true, 5));
+}
+
+#[test]
 fn apple_scan_cannot_cross_an_app_deactivation_even_before_a_recheck_starts() {
     let mut state = quiet_state_for_test();
     let generation = state.begin_scan_target("apple", true);
