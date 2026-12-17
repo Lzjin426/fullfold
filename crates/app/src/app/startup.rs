@@ -555,12 +555,13 @@ impl AppView {
                 // 视频播放页全部 IPC（进度 / 实测尺寸 / 音量倍速记忆 / 灯箱 / 右键菜单）。
                 if crate::snapshot_webview::parse_video_ipc_message(&message).is_some() {
                     let alive = this.update(cx, |this, cx| {
+                        let expected_attempt = this.video.standalone.is_none().then_some(this.video.active_video_attempt);
                         let target = this.video.standalone.as_ref()
                             .map(|video| (&video.mount_id, &video.video_id))
                             .or_else(|| this.video.active_video.as_ref().map(|(item, vid)| (item, vid)));
                         if let Some((item_id, video_id)) = target
                             && let Some(event) = this.snapshot_webview.current_video_event(
-                                &message, item_id, video_id,
+                                &message, item_id, video_id, expected_attempt,
                             )
                         {
                             this.handle_video_ipc_event(event, cx);

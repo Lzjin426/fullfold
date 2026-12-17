@@ -304,16 +304,18 @@ pub(crate) fn classify_stderr(stderr: &str) -> VideoError {
         || lower.contains("blocked it in your country")
     {
         VideoError::RegionBlocked(snippet())
+    } else if lower.contains("http error 404") || lower.contains("http error 410") {
+        // 明确收到 404/410：来源链接可能已失效；只认这两个状态码，不把全部不支持当过期。
+        VideoError::LinkExpired(snippet())
     } else if lower.contains("unsupported url")
         || lower.contains("no video formats found")
         || lower.contains("no such format")
         || lower.contains("is not a valid url")
-        || lower.contains("http error 410")
         || lower.contains("does not pass filter")
         || lower.contains("is_live")
         || lower.contains("is_upcoming")
     {
-        // 410 Gone 是永久失效；match-filter 拒绝代表直播 / 未开播，重试没有意义。
+        // match-filter 拒绝代表直播 / 未开播，重试没有意义。
         VideoError::Unsupported(snippet())
     } else if lower.contains("timed out")
         || lower.contains("timeout")
@@ -438,9 +440,27 @@ mod tests {
             classify_stderr("ERROR: unable to download video data: Remote end closed connection without response"),
             VideoError::Network(_)
         ));
-        // 410 是永久失效，不进入重试。
+        // 404 / 410 明确失效：归为链接可能失效，不混入通用不支持或网络错误。
         assert!(matches!(
             classify_stderr("ERROR: unable to download video data: HTTP Error 410: Gone"),
+            VideoError::LinkExpired(_)
+        ));
+        assert!(matches!(
+            classify_stderr("ERROR: unable to download webpage: HTTP Error 404: Not Found"),
+            VideoError::LinkExpired(_)
+        ));
+        // 其它 4xx/5xx 语义不变：仍是可重试网络类。
+        assert!(matches!(
+            classify_stderr("ERROR: unable to download video data: HTTP Error 403: Forbidden"),
+            VideoError::Network(_)
+        ));
+        assert!(matches!(
+            classify_stderr("ERROR: unable to download video data: HTTP Error 503"),
+            VideoError::Network(_)
+        ));
+        // 通用不支持不得被误判为链接过期。
+        assert!(matches!(
+            classify_stderr("ERROR: Unsupported URL: https://example.com/x"),
             VideoError::Unsupported(_)
         ));
         assert!(matches!(

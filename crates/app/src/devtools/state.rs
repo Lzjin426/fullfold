@@ -306,7 +306,7 @@ pub(super) fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fal
         "snapshot_state": snapshot_state_name(&app.snapshot_webview.state()),
         "inline_video": {
             "active": app.video.active_video.as_ref().map(|(i, v)| serde_json::json!([i, v])),
-            "error": app.video.inline_play_error.as_ref().map(|((i, v), m)| serde_json::json!({"item": i, "vid": v, "msg": m})),
+            "error": app.video.inline_play_error.as_ref().map(|((i, v), e)| serde_json::json!({"item": i, "vid": v, "msg": e.message, "online": e.online})),
             "resume_sec": app.video.resume_sec.iter().map(|((i, v), s)| (format!("{i}:{v}"), serde_json::json!(s))).collect::<serde_json::Map<String, serde_json::Value>>(),
             "video_probe": {
                 "origin": [app.video.video_rect_probe.get().origin.0, app.video.video_rect_probe.get().origin.1],

@@ -657,11 +657,11 @@ fn resolve_redirect(base: &str, location: &str) -> Result<String, VideoError> {
     Ok(next)
 }
 
-/// HTTP 状态码 → 用户可行动的错误分类：401/403 视为需要登录，404/410 视为失效。
+/// HTTP 状态码 → 用户可行动的错误分类：401/403 视为需要登录，404/410 视为链接可能失效。
 fn direct_status_error(status: u16) -> VideoError {
     match status {
         401 | 403 => VideoError::LoginRequired(format!("HTTP {status}")),
-        404 | 410 => VideoError::Unsupported(format!("HTTP {status}")),
+        404 | 410 => VideoError::LinkExpired(format!("HTTP {status}")),
         _ => VideoError::Network(format!("HTTP {status}")),
     }
 }
@@ -1758,8 +1758,8 @@ Input #0, matroska,webm, from 'x.webm':
     fn direct_status_error_marks_auth_gone_and_network() {
         assert!(matches!(direct_status_error(401), VideoError::LoginRequired(_)));
         assert!(matches!(direct_status_error(403), VideoError::LoginRequired(_)));
-        assert!(matches!(direct_status_error(404), VideoError::Unsupported(_)));
-        assert!(matches!(direct_status_error(410), VideoError::Unsupported(_)));
+        assert!(matches!(direct_status_error(404), VideoError::LinkExpired(_)));
+        assert!(matches!(direct_status_error(410), VideoError::LinkExpired(_)));
         assert!(matches!(direct_status_error(500), VideoError::Network(_)));
     }
 

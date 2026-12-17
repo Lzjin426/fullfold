@@ -3,7 +3,8 @@
 //! 播放控制条完全使用系统原生 `<video controls>`（进度拖拽/悬停表现随系统）；
 //! 页面只保留续播与进度回报、音量/静音/倍速跨会话记忆、右键菜单回传与宿主快捷键命令桥。
 
-use super::protocol::{VideoPage, url_path_encode};
+use super::protocol::{VideoPage, url_path_encode, video_query};
+use super::remote_media::REMOTE_MEDIA_PATH;
 
 /// 遮挡冻结 / 卸载时下发给内嵌播放器的暂停脚本：先走页面命令保存进度，再直接暂停 `<video>`。
 #[doc(hidden)]
@@ -64,6 +65,16 @@ pub enum VideoIpcEvent {
         x: f32,
         y: f32,
     },
+    /// 在线播放页加载失败（仅远程来源发送；本地播放保持原行为）。
+    Error {
+        video_id: String,
+        code: u8,
+    },
+    /// 播放/暂停状态变化（用于在线转本地时保留暂停态）。
+    PlaybackState {
+        video_id: String,
+        paused: bool,
+    },
 }
 
 fn valid_sec(v: &serde_json::Value) -> Option<f64> {
@@ -87,10 +98,16 @@ pub(super) fn parse_mounted_video_event(
     message: &str,
     video_id: &str,
     generation: u64,
+    expected_attempt: Option<u64>,
 ) -> Option<VideoIpcEvent> {
     let value: serde_json::Value = serde_json::from_str(message).ok()?;
     if value.get("video_id")?.as_str()? != video_id
         || value.get("generation")?.as_u64()? != generation
+    {
+        return None;
+    }
+    if let Some(expected) = expected_attempt
+        && value.get("attempt").and_then(|v| v.as_u64()) != Some(expected)
     {
         return None;
     }
@@ -145,6 +162,15 @@ fn parse_video_event(value: &serde_json::Value) -> Option<VideoIpcEvent> {
                 y,
             })
         }
+        "video-error" => {
+            let video_id = valid_vid(value.get("video_id")?)?;
+            let code = value.get("code").and_then(|v| v.as_u64()).unwrap_or(0).min(4) as u8;
+            Some(VideoIpcEvent::Error { video_id, code })
+        }
+        "video-state" => Some(VideoIpcEvent::PlaybackState {
+            video_id: valid_vid(value.get("video_id")?)?,
+            paused: value.get("paused")?.as_bool()?,
+        }),
         _ => None,
     }
 }
@@ -185,7 +211,12 @@ pub(crate) fn render_player_html(
     article: bool,
 ) -> String {
     let title = escape_html(&video.title);
-    let src = url_path_encode(&video.file);
+    let is_remote = video.remote_url.is_some();
+    let src = if is_remote {
+        escape_html(&format!("{REMOTE_MEDIA_PATH}?{}", video_query(&video.video_id, generation)))
+    } else {
+        url_path_encode(&video.file)
+    };
     let poster = video
         .poster
         .as_deref()
@@ -204,12 +235,19 @@ pub(crate) fn render_player_html(
     );
     let resume_sec = video.resume_ms.unwrap_or(0) as f64 / 1000.0;
     let vid_json = safe_json_string(&video.video_id);
+    let attempt = video.attempt;
+    let is_remote_js = if is_remote { "true" } else { "false" };
     let want_play = if video.autoplay { "true" } else { "false" };
     let init_vol = opts.volume.min(100);
     let init_muted = if opts.muted { "true" } else { "false" };
     let init_rate = fullfold_core::config::settings::normalize_video_playback_rate(
         opts.playback_rate_x100,
     );
+    let err_text = if is_remote {
+        "在线视频加载失败：可能是链接已过期、需要登录、站点受限或格式不支持。可打开原网页查看，或下载到本地。"
+    } else {
+        "本地视频加载失败：文件可能已被移动或删除"
+    };
 
     format!(
         r#"<!doctype html>
@@ -225,16 +263,17 @@ video{{width:100%;height:100%;max-width:100%;max-height:100%;object-fit:contain;
 </style></head>
 <body>
 <div id="wrap"><video id="v" controls playsinline{attrs}{poster} src="{src}"></video></div>
-<div id="err">本地视频加载失败：文件可能已被移动或删除</div>
+<div id="err">{err_text}</div>
 <script>
 (function(){{
 var v=document.getElementById('v'),wrap=document.getElementById('wrap'),err=document.getElementById('err');
-var vid={vid_json},resumeSec={resume_sec:.3},sought=false,lastSent=-1,lastPrefs='';
+var vid={vid_json},attempt={attempt},isRemote={is_remote_js},resumeSec={resume_sec:.3},sought=false,lastSent=-1,lastPrefs='';
 var initVol={init_vol},initRate={init_rate},spds=[50,75,100,125,150,200];
 v.volume=Math.max(0,Math.min(1,initVol/100));
 v.muted={init_muted};
 v.playbackRate=initRate/100;
-function ipc(obj){{obj.video_id=vid;obj.generation={generation};try{{if(window.ipc&&window.ipc.postMessage){{window.ipc.postMessage(JSON.stringify(obj));}}}}catch(e){{}}}}
+function ipc(obj){{obj.video_id=vid;obj.generation={generation};obj.attempt=attempt;try{{if(window.ipc&&window.ipc.postMessage){{window.ipc.postMessage(JSON.stringify(obj));}}}}catch(e){{}}}}
+function postState(){{ipc({{type:'video-state',paused:!!v.paused}});}}
 function postSec(t){{ipc({{type:'video-progress',sec:t}});}}
 function progressTime(){{return v.ended?0:v.currentTime;}}
 function sendProg(force){{var t=progressTime();if(!isFinite(t)||t<0)return;if(!force&&Math.abs(t-lastSent)<0.45)return;lastSent=t;postSec(t);}}
@@ -298,7 +337,7 @@ window.addEventListener('keydown',function(e){{
     else if(e.key==='ArrowDown'){{e.preventDefault();adjustVol(-5);}}
   }}
 }});
-v.addEventListener('error',function(){{err.style.display='block';}});
+v.addEventListener('error',function(){{err.style.display='block';if(isRemote){{ipc({{type:'video-error',code:(v.error&&v.error.code)||0}});}}}});
 v.addEventListener('loadedmetadata',function(){{
   applyResume();
   if(v.videoWidth>0&&v.videoHeight>0){{ipc({{type:'video-meta',width:v.videoWidth,height:v.videoHeight,duration_ms:isFinite(v.duration)?Math.round(v.duration*1000):0}});}}
@@ -309,12 +348,13 @@ if(v.readyState>=1){{
   if(v.videoWidth>0&&v.videoHeight>0){{ipc({{type:'video-meta',width:v.videoWidth,height:v.videoHeight,duration_ms:isFinite(v.duration)?Math.round(v.duration*1000):0}});}}
 }}
 if({want_play})v.play().catch(function(){{}});
-v.addEventListener('pause',function(){{sendProg(true);}});
+v.addEventListener('pause',function(){{sendProg(true);postState();}});
+v.addEventListener('play',function(){{postState();}});
 v.addEventListener('timeupdate',function(){{sendProg(false);}});
 v.addEventListener('seeked',function(){{sendProg(true);}});
 v.addEventListener('volumechange',function(){{savePrefs();}});
 v.addEventListener('ratechange',function(){{savePrefs();}});
-v.addEventListener('ended',function(){{lastSent=0;postSec(0);}});
+v.addEventListener('ended',function(){{lastSent=0;postSec(0);postState();}});
 window.addEventListener('pagehide',function(){{sendProg(true);}});
 window.addEventListener('beforeunload',function(){{sendProg(true);}});
 }})();

@@ -39,7 +39,7 @@ pub fn video_url_from_text(text: &str) -> Option<String> {
     url_from_text(text).filter(|url| is_video_link(url))
 }
 
-fn is_direct_media(url: &str) -> bool {
+pub(crate) fn is_direct_media(url: &str) -> bool {
     const VIDEO_EXTS: [&str; 5] = [".mp4", ".m3u8", ".webm", ".mov", ".mkv"];
     let rest = url
         .trim()
@@ -69,6 +69,9 @@ pub fn bytes_label(bytes: u64) -> String {
 
 /// 下载确实需要网站权限时的提示，供阅读器识别并提供原网页入口。
 pub(crate) const VIDEO_LOGIN_REQUIRED_HINT: &str = "这条视频需要登录该网站才能下载，请先在浏览器登录并重新点一次「剪藏网页」后再试。";
+
+/// 来源返回 404/410 时的下载提示：明确但不武断地说明链接可能失效，保留重试与原网页入口。
+pub(crate) const VIDEO_LINK_EXPIRED_HINT: &str = "这个视频的链接可能已失效，可以点「重试」；如果原网页仍可访问，也可以打开原网页查看。";
 
 /// 下载进度文案：收到首个字节前显示连接状态。
 pub(crate) fn download_progress_label(downloaded: u64, total: Option<u64>) -> String {
@@ -145,6 +148,7 @@ pub fn download_error_text(error: &fullfold_core::video::VideoError) -> String {
         E::LoginRequired(_) => {
             crate::i18n::t(VIDEO_LOGIN_REQUIRED_HINT).to_string()
         }
+        E::LinkExpired(_) => crate::i18n::t(VIDEO_LINK_EXPIRED_HINT).to_string(),
         E::DrmProtected(_) => crate::i18n::t("该视频受 DRM 保护，无法下载。").to_string(),
         E::RegionBlocked(_) => crate::i18n::t("该视频在当前地区不可用。").to_string(),
         E::Unsupported(_) => {
@@ -173,7 +177,11 @@ pub fn engine_error_text(error: &fullfold_core::video::VideoError) -> String {
             crate::i18n::t("网络中断或下载源不可达：已尝试国内镜像；检查网络/代理后可点「重试」。").to_string()
         }
         E::Other(message) if starts_with_cjk(message) => message.clone(),
-        E::LoginRequired(_) | E::DrmProtected(_) | E::RegionBlocked(_) | E::Unsupported(_) => {
+        E::LoginRequired(_)
+        | E::LinkExpired(_)
+        | E::DrmProtected(_)
+        | E::RegionBlocked(_)
+        | E::Unsupported(_) => {
             crate::i18n::t("安装没能完成：可以点「重试」，或改用「从本地文件导入」。").to_string()
         }
         E::Other(_) => {

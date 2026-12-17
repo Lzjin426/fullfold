@@ -9,6 +9,14 @@ use std::path::PathBuf;
 use crate::platform::webview::{ScrollViewportProbe, VideoViewportProbe};
 use crate::{VideoDlUi, VideoEngineInstallUi, api::ItemId, bg};
 
+/// 内嵌播放失败信息：区分在线加载失败与本地宿主故障，供原位卡片给出对应动作。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct InlinePlayError {
+    pub message: String,
+    /// 是否来自在线播放（重试应重新走在线播放，绝不变成下载）。
+    pub online: bool,
+}
+
 /// 条目内单条视频的唯一键：`(item_id, video_id)`。
 /// 列表卡/菜单未指定具体槽位时 `video_id` 为空串（代表条目的首条视频）。
 pub(crate) type VideoKey = (ItemId, String);
@@ -59,6 +67,10 @@ pub(crate) struct VideoState {
     pub pending_download: Option<VideoKey>,
     /// 全软件单例活跃播放视频；切换条目/空间/快照或点另一个视频时自动卸载旧实例。
     pub active_video: Option<VideoKey>,
+    /// 每次激活递增的播放尝试编号：把播放页回调整体绑定到本次播放，迟到回调一律丢弃。
+    pub active_video_attempt: u64,
+    /// 当前活跃播放是否处于暂停态（下载完成转本地时保留暂停/播放状态，避免重播或误播）。
+    pub active_video_paused: bool,
     /// 激活时固化的续播秒数（播放期不再改动，避免 `timeupdate` 触发 WebView 重载）。
     pub active_video_resume_sec: Option<f64>,
     /// 激活当帧的 `paint_gen`，用于区分「尚未首帧绘制」与「已滚出虚拟列表」。
@@ -66,7 +78,7 @@ pub(crate) struct VideoState {
     /// 激活后若视频块仅部分露出可视区，首帧自动滚动进视口一次（避免点击后立刻被越界守卫卸载）。
     pub active_video_autoscroll_pending: bool,
     /// 内嵌播放启动前/启动期的错误提示（如本地文件失联或原生播放器初始化失败），供原位卡片展示兜底入口。
-    pub inline_play_error: Option<(VideoKey, String)>,
+    pub inline_play_error: Option<(VideoKey, InlinePlayError)>,
     /// 最近一次活跃视频键（接收卸载瞬间晚到的 `pagehide` 进度回传）。
     pub last_active_video: Option<VideoKey>,
     /// 每条视频的内存态续播进度（秒），滚出卸载后再次点击直接续播。
@@ -111,6 +123,8 @@ impl Default for VideoState {
             proxy_result: None,
             pending_download: None,
             active_video: None,
+            active_video_attempt: 0,
+            active_video_paused: false,
             active_video_resume_sec: None,
             active_video_activated_gen: 0,
             active_video_autoscroll_pending: false,
@@ -139,6 +153,7 @@ impl VideoState {
         // 切库后旧条目 ID 失去意义，挂起与活跃播放必须一起清空。
         self.clear_pending();
         self.deactivate_video();
+        self.active_video_attempt = 0;
         self.last_active_video = None;
         self.resume_sec.clear();
         self.downloads.clear();
@@ -229,6 +244,12 @@ impl VideoState {
     pub(crate) fn activate_video(&mut self, item_id: ItemId, video_id: String) {
         let key = (item_id, video_id);
         let resume = self.resume_sec.get(&key).copied().filter(|s| *s > 0.05);
+        // 灯箱放大/缩回同一活跃视频不算新的播放尝试（不强制重载页面，保留无缝播放）；
+        // 卸载后重新点播或失败重试时 active_video 为空，必然推进尝试编号。
+        if self.active_video.as_ref() != Some(&key) {
+            self.active_video_attempt = self.active_video_attempt.wrapping_add(1);
+            self.active_video_paused = false;
+        }
         self.active_video = Some(key.clone());
         self.last_active_video = Some(key);
         self.active_video_resume_sec = resume;
@@ -241,6 +262,7 @@ impl VideoState {
     /// 卸载当前活跃视频退回高清封面（保留 `resume_sec` 供下次续播）。
     pub(crate) fn deactivate_video(&mut self) {
         self.active_video = None;
+        self.active_video_paused = false;
         self.active_video_resume_sec = None;
         self.active_video_autoscroll_pending = false;
         self.inline_play_error = None;
@@ -249,21 +271,109 @@ impl VideoState {
 
     /// 记录原位内嵌播放失败原因（同时卸载活跃槽位，保留错误卡片供用户点「用系统播放器打开」）。
     pub(crate) fn set_inline_play_error(&mut self, item_id: ItemId, video_id: String, reason: String) {
+        self.set_inline_play_error_with_origin(item_id, video_id, reason, false);
+    }
+
+    /// 记录在线播放失败（重试重新走在线播放，不触发下载、不写本地就绪）。
+    pub(crate) fn set_inline_play_error_online(
+        &mut self,
+        item_id: ItemId,
+        video_id: String,
+        reason: String,
+    ) {
+        self.set_inline_play_error_with_origin(item_id, video_id, reason, true);
+    }
+
+    fn set_inline_play_error_with_origin(
+        &mut self,
+        item_id: ItemId,
+        video_id: String,
+        reason: String,
+        online: bool,
+    ) {
         self.deactivate_video();
-        self.inline_play_error = Some(((item_id, video_id), reason));
+        self.inline_play_error = Some((
+            (item_id, video_id),
+            InlinePlayError {
+                message: reason,
+                online,
+            },
+        ));
     }
 
     /// 查询指定视频块的内嵌播放错误原因。
-    pub(crate) fn inline_play_error_for(&self, item_id: &str, video_id: &str) -> Option<&str> {
+    pub(crate) fn inline_play_error_for(&self, item_id: &str, video_id: &str) -> Option<&InlinePlayError> {
         self.inline_play_error
             .as_ref()
             .filter(|((aid, avid), _)| aid == item_id && avid == video_id)
-            .map(|(_, msg)| msg.as_str())
+            .map(|(_, error)| error)
     }
 
     /// 清除指定视频块的内嵌播放错误提示。
     pub(crate) fn clear_inline_play_error(&mut self) {
         self.inline_play_error = None;
+    }
+
+    /// 只清除匹配 `(item_id, video_id)` 的旧在线错误，绝不误清其它条目/视频。
+    pub(crate) fn clear_inline_play_error_for(&mut self, item_id: &str, video_id: &str) {
+        if self
+            .inline_play_error
+            .as_ref()
+            .is_some_and(|((aid, avid), _)| aid == item_id && avid == video_id)
+        {
+            self.inline_play_error = None;
+        }
+    }
+
+    /// 清理与指定视频匹配的灯箱标记（在线播放失败时让错误卡片回到正文原位）。
+    pub(crate) fn clear_lightbox_for(&mut self, item_id: &str, video_id: &str) {
+        if self
+            .lightbox
+            .as_ref()
+            .is_some_and(|(lid, lvid)| lid == item_id && lvid == video_id)
+        {
+            self.lightbox = None;
+        }
+    }
+
+    /// 关闭灯箱护栏：该视频存在未清除的内嵌错误时只退出灯箱并保留错误，
+    /// 返回 `true` 表示调用方不得恢复活跃播放（避免关闭失败灯箱隐式重试远程拉流）。
+    pub(crate) fn dismiss_failed_lightbox(&mut self, item_id: &str, video_id: &str) -> bool {
+        if self.inline_play_error_for(item_id, video_id).is_none() {
+            return false;
+        }
+        self.clear_lightbox_for(item_id, video_id);
+        true
+    }
+
+    /// 重载/转本地时是否自动开播：保留暂停态（暂停中的在线视频切本地不自动续播）。
+    pub(crate) fn active_should_autoplay(&self) -> bool {
+        !self.active_video_paused
+    }
+
+    /// 记录当前活跃播放的暂停状态（仅当前活跃视频有效，迟到/其它视频事件忽略）。
+    pub(crate) fn record_playback_state(&mut self, video_id: &str, paused: bool) {
+        if self
+            .active_video
+            .as_ref()
+            .is_some_and(|(_, vid)| vid == video_id)
+        {
+            self.active_video_paused = paused;
+        }
+    }
+
+    /// 下载成功后：清除匹配条目的旧在线错误；若该条目正活跃，刷新最新续播点并保留暂停态，
+    /// 使在线转本地重载时从当前位置继续，不重播、不双声、不串到其它视频。
+    pub(crate) fn on_local_video_ready(&mut self, item_id: &str, video_id: &str) {
+        self.clear_inline_play_error_for(item_id, video_id);
+        let active_key = (item_id.to_string(), video_id.to_string());
+        if self.active_video.as_ref() == Some(&active_key) {
+            self.active_video_resume_sec = self
+                .resume_sec
+                .get(&active_key)
+                .copied()
+                .filter(|sec| *sec > 0.05);
+        }
     }
 
     /// 记录播放页回传的当前秒数（收到 `ended` 传 0 会清掉缓存）。

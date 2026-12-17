@@ -204,24 +204,197 @@ pub fn is_public_http_url(url: &str) -> bool {
     }
     match parsed.host() {
         Some(url::Host::Domain(host)) => {
-            let host = host.to_ascii_lowercase();
-            host != "localhost" && !host.ends_with(".localhost")
+            // 末尾点（`localhost.`）与大小写等价，一并规范化后判定。
+            let host = host.trim_end_matches('.').to_ascii_lowercase();
+            !host.is_empty() && host != "localhost" && !host.ends_with(".localhost")
         }
         Some(url::Host::Ipv4(ip)) => is_public_ipv4(ip),
-        Some(url::Host::Ipv6(ip)) => match ip.to_ipv4_mapped() {
-            // IPv4-mapped（::ffff:127.0.0.1 等）按内嵌 IPv4 网段判定，防止绕过。
-            Some(mapped) => is_public_ipv4(mapped),
-            None => {
-                !(ip.is_loopback()
-                    || ip.is_unspecified()
-                    || ip.is_multicast()
-                    // 唯一本地地址 fc00::/7 与链路本地 fe80::/10。
-                    || (ip.segments()[0] & 0xfe00) == 0xfc00
-                    || (ip.segments()[0] & 0xffc0) == 0xfe80)
-            }
-        },
+        Some(url::Host::Ipv6(ip)) => is_public_ipv6(ip),
         None => false,
     }
+}
+
+/// 正文点播使用的公网 IP 判定。
+#[cfg(not(target_family = "wasm"))]
+pub fn is_public_ip_addr(ip: std::net::IpAddr) -> bool {
+    use std::net::IpAddr;
+    let ip = ip.to_canonical();
+    if is_benchmark_addr(ip) {
+        return false;
+    }
+    match ip {
+        IpAddr::V4(ip) => {
+            let [a, b, c, _] = ip.octets();
+            is_public_ipv4(ip) && a != 0 && a < 240
+                && (a, b, c) != (192, 0, 0) && (a, b, c) != (192, 88, 99)
+        }
+        IpAddr::V6(ip) => {
+            let [first, second, ..] = ip.segments();
+            first & 0xe000 == 0x2000
+                && !(first == 0x2001 && (second < 0x0200 || second == 0x0db8))
+                && first != 0x2002 && first != 0x3fff
+        }
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn is_benchmark_addr(ip: std::net::IpAddr) -> bool {
+    match ip.to_canonical() {
+        std::net::IpAddr::V4(ip) => matches!(ip.octets(), [198, 18 | 19, ..]),
+        std::net::IpAddr::V6(ip) => matches!(ip.segments(), [0x2001, 2, 0, ..]),
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn is_public_ipv6(ip: std::net::Ipv6Addr) -> bool {
+    match ip.to_ipv4_mapped() {
+        // IPv4-mapped（::ffff:127.0.0.1 等）按内嵌 IPv4 网段判定，防止绕过。
+        Some(mapped) => is_public_ipv4(mapped),
+        None => {
+            !(ip.is_loopback()
+                || ip.is_unspecified()
+                || ip.is_multicast()
+                // 唯一本地地址 fc00::/7 与链路本地 fe80::/10。
+                || (ip.segments()[0] & 0xfe00) == 0xfc00
+                || (ip.segments()[0] & 0xffc0) == 0xfe80)
+        }
+    }
+}
+
+/// 校验一次解析结果：任一地址非公网即整体拒绝；返回列表将直接用于建立连接。
+#[cfg(not(target_family = "wasm"))]
+#[doc(hidden)]
+pub fn filter_public_socket_addrs(
+    addrs: Vec<std::net::SocketAddr>,
+) -> std::io::Result<Vec<std::net::SocketAddr>> {
+    if addrs.is_empty() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "empty dns result",
+        ));
+    }
+    if addrs.iter().any(|addr| !is_public_ip_addr(addr.ip())) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "non-public target address",
+        ));
+    }
+    Ok(addrs)
+}
+
+#[cfg(not(target_family = "wasm"))]
+mod media;
+#[cfg(not(target_family = "wasm"))]
+pub use media::{RemoteMediaHopError, remote_media_hop_agent};
+
+/// 以可注入解析器校验 URL 主机（供防御性单测与点播前逐跳预检复用）。
+#[cfg(not(target_family = "wasm"))]
+#[doc(hidden)]
+pub fn resolve_public_url_with(
+    url: &str,
+    resolver: &dyn Fn(&str) -> std::io::Result<Vec<std::net::SocketAddr>>,
+) -> std::io::Result<Vec<std::net::SocketAddr>> {
+    let parsed = parse_media_url(url).ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::PermissionDenied, "non-public media url")
+    })?;
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "missing host"))?;
+    let port = parsed.port_or_known_default().ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "missing port")
+    })?;
+    let netloc = format!("{host}:{port}");
+    let addrs = resolver(&netloc)?;
+    filter_public_socket_addrs(addrs)
+}
+
+/// 生产解析器：按系统 DNS 解析并只接受全部公网地址。
+#[cfg(not(target_family = "wasm"))]
+#[doc(hidden)]
+pub fn resolve_public_url(url: &str) -> std::io::Result<Vec<std::net::SocketAddr>> {
+    resolve_public_url_with(url, &|netloc| {
+        use std::net::ToSocketAddrs;
+        Ok(netloc.to_socket_addrs()?.collect())
+    })
+}
+
+/// 在线播放直链只接受公开 HTTP(S) 主机、默认端口与无凭据的明确 URL。
+#[cfg(not(target_family = "wasm"))]
+pub fn is_public_media_url(url: &str) -> bool {
+    parse_media_url(url).is_some()
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn parse_media_url(raw: &str) -> Option<url::Url> {
+    use url::Host;
+
+    if !clean_media_reference(raw) {
+        return None;
+    }
+    let (_, rest) = raw.split_once("://")?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let parsed = url::Url::parse(raw).ok()?;
+    let port = match parsed.scheme() {
+        "https" => 443,
+        "http" => 80,
+        _ => return None,
+    };
+    let host = parsed.host_str()?;
+    // 检查解析前的 authority，拒绝 userinfo、转义主机、缩写/非十进制 IP 与歧义端口。
+    if !authority.eq_ignore_ascii_case(host)
+        && !authority.eq_ignore_ascii_case(&format!("{host}:{port}"))
+    {
+        return None;
+    }
+    if parsed.port_or_known_default() != Some(port) || parsed.fragment().is_some() {
+        return None;
+    }
+    match parsed.host()? {
+        Host::Domain(name) => {
+            let (prefix, suffix) = name.rsplit_once('.')?;
+            if prefix.is_empty()
+                || matches!(suffix, "local" | "localhost" | "localdomain" | "internal" | "lan" | "home" | "test" | "invalid" | "onion")
+                || name == "home.arpa" || name.ends_with(".home.arpa")
+                || name.split('.').any(|label| {
+                    label.is_empty() || label.len() > 63
+                        || label.starts_with('-') || label.ends_with('-')
+                        || !label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                })
+            {
+                return None;
+            }
+        }
+        Host::Ipv4(ip) if !is_public_ip_addr(ip.into()) => return None,
+        Host::Ipv6(ip) if !is_public_ip_addr(ip.into()) => return None,
+        _ => {}
+    }
+    Some(parsed)
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn clean_media_reference(raw: &str) -> bool {
+    !raw.contains('\\') && !raw.chars().any(|c| c.is_control() || c.is_whitespace())
+}
+
+/// 逐跳校验重定向，包括原始 authority 和禁止 HTTPS 降级。
+#[cfg(not(target_family = "wasm"))]
+pub fn resolve_public_media_redirect(current: &str, location: &str) -> Option<String> {
+    let base = parse_media_url(current)?;
+    if location.is_empty() || !clean_media_reference(location) {
+        return None;
+    }
+    let next = if let Some(authority) = location.strip_prefix("//") {
+        parse_media_url(&format!("{}://{authority}", base.scheme()))?
+    } else if location.split(['/', '?', '#']).next()?.contains(':') {
+        parse_media_url(location)?
+    } else {
+        base.join(location).ok()?
+    };
+    if base.scheme() == "https" && next.scheme() != "https" {
+        return None;
+    }
+    let text = next.as_str().to_string();
+    is_public_media_url(&text).then_some(text)
 }
 
 /// IPv4 公网判定：拒绝回环 / 私有 / 链路本地 / CGNAT（100.64.0.0/10）等保留网段。
@@ -323,11 +496,14 @@ fn parse_reg_query_output(text: &str, name: &str) -> Option<String> {
     None
 }
 
+fn windows_proxy_enabled(enable: &str) -> bool {
+    matches!(enable.trim().to_ascii_lowercase().as_str(), "0x1" | "1")
+        || enable.trim().eq_ignore_ascii_case("true")
+}
+
 /// 纯函数：解释注册表的开关与代理串，便于在任意平台单测。
 fn parse_windows_proxy_values(enable: &str, server: &str) -> Option<ResolvedProxy> {
-    let enabled = matches!(enable.trim().to_ascii_lowercase().as_str(), "0x1" | "1")
-        || enable.trim().eq_ignore_ascii_case("true");
-    if !enabled {
+    if !windows_proxy_enabled(enable) {
         return None;
     }
     let server = server.trim();
@@ -432,8 +608,8 @@ fn proxy_from_scutil() -> Option<ResolvedProxy> {
     (parsed.http.is_some() || parsed.ytdlp.is_some()).then_some(parsed)
 }
 
-/// 解析 `scutil --proxy` 输出：HTTPS > HTTP > SOCKS5。
-pub(crate) fn parse_scutil(text: &str) -> ResolvedProxy {
+#[cfg(any(test, target_os = "macos"))]
+fn parse_scutil_map(text: &str) -> std::collections::HashMap<String, String> {
     let mut map: std::collections::HashMap<String, String> = std::collections::HashMap::new();
     for line in text.lines() {
         let Some((key, value)) = line.split_once(':') else {
@@ -441,6 +617,11 @@ pub(crate) fn parse_scutil(text: &str) -> ResolvedProxy {
         };
         map.insert(key.trim().to_string(), value.trim().to_string());
     }
+    map
+}
+
+#[cfg(any(test, target_os = "macos"))]
+fn parse_scutil_from_map(map: &std::collections::HashMap<String, String>) -> ResolvedProxy {
     let enabled = |key: &str| map.get(key).is_some_and(|value| value == "1");
     let pick = |prefix: &str, default_port: u16| -> Option<String> {
         if !enabled(&format!("{prefix}Enable")) {
@@ -470,6 +651,12 @@ pub(crate) fn parse_scutil(text: &str) -> ResolvedProxy {
         };
     }
     ResolvedProxy::default()
+}
+
+/// 解析 `scutil --proxy` 输出：HTTPS > HTTP > SOCKS5。
+#[cfg(any(test, target_os = "macos"))]
+pub(crate) fn parse_scutil(text: &str) -> ResolvedProxy {
+    parse_scutil_from_map(&parse_scutil_map(text))
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -529,8 +716,8 @@ mod transport {
 
 #[cfg(not(target_family = "wasm"))]
 pub use transport::{
-    agent, agent_with_redirects, agent_with_timeouts, probe_connectivity, ytdlp_proxy,
-    CONNECT_TIMEOUT, READ_TIMEOUT,
+    agent, agent_with_redirects, agent_with_timeouts, probe_connectivity,
+    ytdlp_proxy, CONNECT_TIMEOUT, READ_TIMEOUT,
 };
 
 #[cfg(test)]
@@ -701,6 +888,104 @@ mod tests {
             "http://[::ffff:8.8.8.8]/p.jpg",
         ] {
             assert!(is_public_http_url(url), "{url} 必须允许");
+        }
+    }
+
+    #[test]
+    fn public_addr_filter_rejects_private_and_mixed_resolution() {
+        use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+        assert!(is_public_ip_addr(IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34))));
+        for ip in [
+            IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)),
+            IpAddr::V4(Ipv4Addr::new(10, 0, 0, 8)),
+            IpAddr::V4(Ipv4Addr::new(192, 168, 1, 2)),
+            IpAddr::V4(Ipv4Addr::new(169, 254, 1, 1)),
+            IpAddr::V4(Ipv4Addr::new(100, 64, 1, 1)),
+            IpAddr::V6(Ipv6Addr::LOCALHOST),
+            IpAddr::V6("::ffff:127.0.0.1".parse().unwrap()),
+            IpAddr::V6("fc00::1".parse().unwrap()),
+            IpAddr::V6("fe80::1".parse().unwrap()),
+        ] {
+            assert!(!is_public_ip_addr(ip), "{ip} 必须被视为非公网");
+        }
+        let public = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34)), 443);
+        let private = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 8)), 443);
+        assert_eq!(filter_public_socket_addrs(vec![public]).unwrap(), vec![public]);
+        assert!(filter_public_socket_addrs(vec![private]).is_err());
+        assert!(
+            filter_public_socket_addrs(vec![public, private]).is_err(),
+            "公私混合的解析结果必须整体拒绝"
+        );
+        assert!(filter_public_socket_addrs(vec![]).is_err());
+    }
+
+    #[test]
+    fn resolve_public_url_with_uses_injected_resolver_and_rejects_private_hosts() {
+        use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+        let public = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34)), 443);
+        let private = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 8)), 443);
+        let good = |netloc: &str| {
+            assert_eq!(netloc, "cdn.example.com:443");
+            Ok(vec![public])
+        };
+        assert_eq!(
+            resolve_public_url_with("https://cdn.example.com:443/v.mp4", &good).unwrap(),
+            vec![public]
+        );
+        let bad = |_netloc: &str| Ok(vec![private]);
+        assert!(resolve_public_url_with("https://cdn.example.com/v.mp4", &bad).is_err());
+        // 字面量私网/回环/尾点 localhost 在解析前就应拒绝（不调用解析器）。
+        let never = |_netloc: &str| -> std::io::Result<Vec<SocketAddr>> {
+            panic!("受限 URL 不得触发解析")
+        };
+        for url in [
+            "http://127.0.0.1/v.mp4",
+            "http://localhost./v.mp4",
+            "https://alice:secret@cdn.example.com/v.mp4",
+            "file:///tmp/v.mp4",
+        ] {
+            assert!(resolve_public_url_with(url, &never).is_err(), "{url} 必须拒绝");
+        }
+    }
+
+    #[test]
+    fn online_media_url_rejects_credentials_and_non_public_redirects() {
+        for url in [
+            "https://alice:secret@example.com/v.mp4",
+            "https://alice@example.com/v.mp4",
+            "http://127.0.0.1/v.mp4",
+            "http://localhost/v.mp4",
+            "file:///tmp/v.mp4",
+            "blob:https://example.com/abc",
+        ] {
+            assert!(!is_public_media_url(url), "{url} 必须被拒绝");
+        }
+        for url in [
+            "https://cdn.example.com/video.mp4",
+            "https://cdn.example.com/video.mp4?sig=abc",
+        ] {
+            assert!(is_public_media_url(url), "{url} 必须允许");
+        }
+        assert_eq!(
+            resolve_public_media_redirect("https://cdn.example.com/a/v.mp4", "/b/v.mp4").as_deref(),
+            Some("https://cdn.example.com/b/v.mp4")
+        );
+        assert_eq!(
+            resolve_public_media_redirect("https://cdn.example.com/a/v.mp4", "../c.mp4").as_deref(),
+            Some("https://cdn.example.com/c.mp4")
+        );
+        for location in [
+            "http://127.0.0.1/v.mp4",
+            "http://localhost/v.mp4",
+            "https://user:pass@cdn.example.com/v.mp4",
+            "file:///etc/passwd",
+            "blob:https://example.com/x",
+        ] {
+            assert_eq!(
+                resolve_public_media_redirect("https://cdn.example.com/a/v.mp4", location),
+                None,
+                "{location} 重定向必须被拒绝"
+            );
         }
     }
 }

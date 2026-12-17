@@ -252,6 +252,18 @@ fn main() {
         eprintln!("ERROR: Unable to download video data: HTTP Error 503");
         std::process::exit(1);
     }
+    if url.contains("fail404") {
+        eprintln!("ERROR: unable to download video data: HTTP Error 404: Not Found");
+        std::process::exit(1);
+    }
+    if url.contains("fail410") {
+        eprintln!("ERROR: unable to download video data: HTTP Error 410: Gone");
+        std::process::exit(1);
+    }
+    if url.contains("failunsupported") {
+        eprintln!("ERROR: Unsupported URL: https://example.com/unavailable");
+        std::process::exit(1);
+    }
     let mut out: Option<String> = None;
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
@@ -660,6 +672,212 @@ fn spawn_fixed_http(
         let _ = stream.flush();
     });
     (addr, handle)
+}
+
+/// 多连接顺序应答的极简 HTTP 服务：按顺序返回 (状态码, 正文)，并统计请求数。
+fn spawn_sequence_http(
+    responses: Vec<(u16, Vec<u8>)>,
+) -> (
+    String,
+    std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    std::thread::JoinHandle<()>,
+) {
+    use std::io::{Read as _, Write as _};
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicUsize;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = format!("http://{}", listener.local_addr().unwrap());
+    let count = Arc::new(AtomicUsize::new(0));
+    let count_server = count.clone();
+    let handle = std::thread::spawn(move || {
+        for (status, body) in responses {
+            let Ok((mut stream, _)) = listener.accept() else { return };
+            count_server.fetch_add(1, Ordering::SeqCst);
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf);
+            if status == 200 {
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(head.as_bytes());
+                let _ = stream.write_all(&body);
+            } else {
+                let head = format!(
+                    "HTTP/1.1 {status} Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+                let _ = stream.write_all(head.as_bytes());
+            }
+            let _ = stream.flush();
+        }
+    });
+    (addr, count, handle)
+}
+
+#[test]
+fn direct_media_404_and_410_map_to_link_expired_without_auto_retry() {
+    fullfold_core::video::allow_loopback_media_for_tests();
+    for status in [404u16, 410u16] {
+        let tmp = tempfile::tempdir().unwrap();
+        let backend = Fullfold::open(&tmp.path().join("library")).unwrap();
+        // 没有 yt-dlp 兜底时，直链 404/410 的分类才会直接呈现给用户。
+        let tools = VideoToolset {
+            yt_dlp: tmp.path().join("missing-yt-dlp"),
+            ffmpeg: fake_tools().ffmpeg.clone(),
+        };
+        let (addr, server) = spawn_fixed_http(status, "text/plain", Vec::new());
+        let mut request = sample_request("https://example.com/post/expired");
+        request.media_url = Some(format!("{addr}/expired.mp4"));
+        request.platform = Some("generic".to_string());
+        let outcome = backend.save_video_clipping(&request).unwrap();
+        let id = outcome.id.clone();
+        let files = item_files_dir(&backend, &id);
+
+        let cancel = AtomicBool::new(false);
+        let error = backend
+            .download_video(&id, &tools, &VideoDownloadOptions::default(), &cancel, &mut |_| {})
+            .expect_err("来源 404/410 必须失败");
+        server.join().unwrap();
+        assert!(
+            matches!(error, VideoError::LinkExpired(_)),
+            "{status} 必须归类为链接可能失效而不是通用不支持：{error}"
+        );
+        assert!(error.to_string().contains(&status.to_string()), "{error}");
+        assert!(!backend.video_state(&id).unwrap().ready, "失败后不得 ready");
+        assert!(!files.join("original.mp4").exists(), "失败后不得落盘视频");
+        assert!(!files.join(".video-dl").exists(), "下载工作区必须清理");
+    }
+}
+
+#[test]
+fn direct_media_410_and_404_retry_recovers_after_explicit_retry() {
+    fullfold_core::video::allow_loopback_media_for_tests();
+    for status in [404u16, 410u16] {
+        let tmp = tempfile::tempdir().unwrap();
+        let backend = Fullfold::open(&tmp.path().join("library")).unwrap();
+        let tools = VideoToolset {
+            yt_dlp: tmp.path().join("missing-yt-dlp"),
+            ffmpeg: fake_tools().ffmpeg.clone(),
+        };
+        let mut media = vec![0x1A, 0x45, 0xDF, 0xA3];
+        media.extend(std::iter::repeat_n(9u8, 24_576));
+        let (addr, requests, server) =
+            spawn_sequence_http(vec![(status, Vec::new()), (200, media.clone())]);
+        let mut request = sample_request("https://example.com/post/retry");
+        request.media_url = Some(format!("{addr}/retry.mp4"));
+        request.platform = Some("generic".to_string());
+        let outcome = backend.save_video_clipping(&request).unwrap();
+        let id = outcome.id.clone();
+        let files = item_files_dir(&backend, &id);
+
+        let cancel = AtomicBool::new(false);
+        let error = backend
+            .download_video(&id, &tools, &VideoDownloadOptions::default(), &cancel, &mut |_| {})
+            .expect_err("首次下载应失败");
+        assert!(matches!(error, VideoError::LinkExpired(_)), "{error}");
+        assert_eq!(requests.load(Ordering::SeqCst), 1, "链接失效不得自动重试");
+        assert!(!backend.video_state(&id).unwrap().ready);
+        assert!(!files.join("original.mp4").exists());
+
+        // 用户显式点「重试」：上游恢复 200 → 成功落盘，状态恢复 ready。
+        let summary = backend
+            .download_video(&id, &tools, &VideoDownloadOptions::default(), &cancel, &mut |_| {})
+            .expect("显式重试应恢复成功");
+        server.join().unwrap();
+        assert_eq!(requests.load(Ordering::SeqCst), 2, "仅在显式重试时发起第二次请求");
+        assert!(!summary.already_ready);
+        assert_eq!(summary.bytes, media.len() as u64);
+        assert_eq!(fs::read(files.join("original.mp4")).unwrap(), media);
+        assert!(backend.video_state(&id).unwrap().ready, "重试成功后必须恢复可播放状态");
+    }
+}
+
+#[test]
+fn direct_media_401_stays_login_required() {
+    fullfold_core::video::allow_loopback_media_for_tests();
+    let tmp = tempfile::tempdir().unwrap();
+    let backend = Fullfold::open(&tmp.path().join("library")).unwrap();
+    let tools = VideoToolset {
+        yt_dlp: tmp.path().join("missing-yt-dlp"),
+        ffmpeg: fake_tools().ffmpeg.clone(),
+    };
+    let (addr, server) = spawn_fixed_http(401, "text/plain", Vec::new());
+    let mut request = sample_request("https://example.com/post/login");
+    request.media_url = Some(format!("{addr}/login.mp4"));
+    request.platform = Some("generic".to_string());
+    let outcome = backend.save_video_clipping(&request).unwrap();
+    let id = outcome.id.clone();
+
+    let cancel = AtomicBool::new(false);
+    let error = backend
+        .download_video(&id, &tools, &VideoDownloadOptions::default(), &cancel, &mut |_| {})
+        .expect_err("401 必须失败");
+    server.join().unwrap();
+    assert!(
+        matches!(error, VideoError::LoginRequired(_)),
+        "401 仍需登录，不得误归类为链接失效：{error}"
+    );
+}
+
+#[test]
+fn fallback_ytdlp_404_410_map_to_link_expired_and_other_failures_keep_semantics() {
+    fullfold_core::video::allow_loopback_media_for_tests();
+    let tmp = tempfile::tempdir().unwrap();
+    let backend = Fullfold::open(&tmp.path().join("library")).unwrap();
+    let tools = fake_tools();
+    let cancel = AtomicBool::new(false);
+
+    // 直链 404 但备用 yt-dlp 正常：原有回退成功路径保持不变。
+    let (addr_ok, server_ok) = spawn_fixed_http(404, "text/plain", Vec::new());
+    let mut ok_request = sample_request("https://example.com/post/fallback-ok");
+    ok_request.media_url = Some(format!("{addr_ok}/gone.mp4"));
+    ok_request.platform = Some("generic".to_string());
+    let ok_id = backend.save_video_clipping(&ok_request).unwrap().id.clone();
+    let summary = backend
+        .download_video(&ok_id, &tools, &VideoDownloadOptions::default(), &cancel, &mut |_| {})
+        .expect("直链失败仍应正常回退 yt-dlp 成功");
+    server_ok.join().unwrap();
+    assert_eq!(summary.bytes, 65_536);
+    assert!(backend.video_state(&ok_id).unwrap().ready);
+
+    // 备用 yt-dlp 明确报 404/410：同样归类为链接可能失效。
+    for (status, marker) in [(404u16, "fail404"), (410u16, "fail410")] {
+        let (addr, server) = spawn_fixed_http(status, "text/plain", Vec::new());
+        let mut request = sample_request(&format!("https://example.com/{marker}"));
+        request.media_url = Some(format!("{addr}/gone.mp4"));
+        request.platform = Some("generic".to_string());
+        let id = backend.save_video_clipping(&request).unwrap().id.clone();
+        let error = backend
+            .download_video(&id, &tools, &VideoDownloadOptions::default(), &cancel, &mut |_| {})
+            .expect_err("来源 404/410 必须失败");
+        server.join().unwrap();
+        assert!(
+            matches!(error, VideoError::LinkExpired(_)),
+            "{marker} 应归类为链接可能失效：{error}"
+        );
+        assert!(!backend.video_state(&id).unwrap().ready);
+    }
+
+    // 通用 Unsupported 不得被误判为链接失效。
+    let (addr, server) = spawn_fixed_http(404, "text/plain", Vec::new());
+    let mut unsupported_req = sample_request("https://example.com/failunsupported");
+    unsupported_req.media_url = Some(format!("{addr}/gone.mp4"));
+    unsupported_req.platform = Some("generic".to_string());
+    let unsupported_id = backend.save_video_clipping(&unsupported_req).unwrap().id.clone();
+    let error = backend
+        .download_video(
+            &unsupported_id,
+            &tools,
+            &VideoDownloadOptions::default(),
+            &cancel,
+            &mut |_| {},
+        )
+        .expect_err("通用不支持必须失败");
+    server.join().unwrap();
+    assert!(
+        matches!(error, VideoError::Unsupported(_)),
+        "通用 Unsupported 不得被误判为链接失效：{error}"
+    );
 }
 
 #[test]

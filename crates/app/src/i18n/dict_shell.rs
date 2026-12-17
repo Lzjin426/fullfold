@@ -59,6 +59,7 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("这个文件夹里还没有图片", "No images in this folder yet"),
     ("这个新版本暂时没有提供当前系统的安装包，请稍后重试", "No package for this platform is available for this version yet; try again later"),
     ("这个视频条目没有来源链接", "This video item has no source link"),
+    ("这个视频的链接可能已失效，可以点「重试」；如果原网页仍可访问，也可以打开原网页查看。", "This video link may have expired. You can click “Retry”; if the source page is still accessible, you can open it to check."),
     ("这个链接暂不支持下载：可能是直播、已删除或不支持的站点。", "This link cannot be downloaded: it may be a live stream, deleted, or from an unsupported site."),
     ("这张 Quiet 图片暂时无法解码", "This Quiet image cannot be decoded right now"),
     ("这条视频需要登录该网站才能下载，请先在浏览器登录并重新点一次「剪藏网页」后再试。", "This video needs a site login to download. Sign in with your browser, then click “Clip page” again."),

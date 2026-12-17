@@ -173,6 +173,9 @@ pub enum VideoError {
     /// 需要登录、会员或授权（VIP / 私有内容）。
     #[error("需要登录或会员：{0}")]
     LoginRequired(String),
+    /// 来源返回 404/410：链接可能已失效（提示保持克制，不武断认定过期）。
+    #[error("链接可能已失效：{0}")]
+    LinkExpired(String),
     /// 内容受 DRM 保护，明确拒绝。
     #[error("受 DRM 保护，已拒绝：{0}")]
     DrmProtected(String),

@@ -277,7 +277,9 @@ impl AppView {
             VideoIpcEvent::Progress { video_id, .. }
             | VideoIpcEvent::Meta { video_id, .. }
             | VideoIpcEvent::ToggleLightbox { video_id, .. }
-            | VideoIpcEvent::ContextMenu { video_id, .. } => Some(video_id.as_str()),
+            | VideoIpcEvent::ContextMenu { video_id, .. }
+            | VideoIpcEvent::Error { video_id, .. }
+            | VideoIpcEvent::PlaybackState { video_id, .. } => Some(video_id.as_str()),
             _ => None,
         };
         let standalone_match = event_video_id.is_some_and(|vid| {
@@ -303,7 +305,9 @@ impl AppView {
                     cx.notify();
                     return;
                 }
-                VideoIpcEvent::ToggleLightbox { .. } | VideoIpcEvent::ContextMenu { .. } => {
+                VideoIpcEvent::ToggleLightbox { .. }
+                | VideoIpcEvent::ContextMenu { .. }
+                | VideoIpcEvent::Error { .. } => {
                     return;
                 }
                 _ => {}
@@ -363,6 +367,44 @@ impl AppView {
             }
             VideoIpcEvent::CloseLightbox { sec, .. } => {
                 self.close_video_lightbox(Some(sec), cx);
+            }
+            VideoIpcEvent::Error { video_id, .. } => {
+                // 错误只归属当前活跃的那次在线播放：已卸载、已切条目/视频或迟到回调一律丢弃，
+                // 重试由错误卡片重新激活在线播放，绝不转成下载。
+                let active = self
+                    .video
+                    .active_video
+                    .as_ref()
+                    .filter(|(_, vid)| vid == &video_id)
+                    .cloned();
+                if let Some((item_id, _)) = active
+                    && self.clip_reader.as_ref().is_some_and(|clip| {
+                        Self::clip_matches_loaded_item(clip, &item_id)
+                            && clip.view_mode == ui::reader_pane::ReaderViewMode::Clean
+                    })
+                {
+                    // 失败灯箱先退出，错误卡片回到正文原位展示（重试/原网页/下载入口可见）。
+                    self.video.clear_lightbox_for(&item_id, &video_id);
+                    let network_blocked = self.snapshot_webview.take_remote_media_failure().is_some();
+                    let message = crate::i18n::t(crate::ui::reader_video_online::online_error_message(
+                        network_blocked,
+                    ))
+                    .to_string();
+                    self.video
+                        .set_inline_play_error_online(item_id, video_id, message);
+                    self.notify_reader_text_view(cx);
+                    cx.notify();
+                }
+            }
+            VideoIpcEvent::PlaybackState { video_id, paused } => {
+                if self
+                    .video
+                    .active_video
+                    .as_ref()
+                    .is_some_and(|(_, vid)| vid == &video_id)
+                {
+                    self.video.record_playback_state(&video_id, paused);
+                }
             }
             VideoIpcEvent::ContextMenu { video_id, x, y } => {
                 if let Some((item_id, _)) = self

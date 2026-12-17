@@ -36,9 +36,16 @@ impl AppView {
 
     /// 退出视频放大灯箱，保留播放进度平滑回到正文原位继续播。
     pub(crate) fn close_video_lightbox(&mut self, sec: Option<f64>, cx: &mut Context<Self>) {
-        let Some((item_id, video_id)) = self.video.lightbox.take() else {
+        let Some((item_id, video_id)) = self.video.lightbox.clone() else {
             return;
         };
+        // 失败灯箱关闭只退出灯箱并保留原错误卡片，绝不隐式重试或重新拉取远程视频。
+        if self.video.dismiss_failed_lightbox(&item_id, &video_id) {
+            self.notify_reader_text_view(cx);
+            cx.notify();
+            return;
+        }
+        self.video.lightbox = None;
         if let Some(s) = sec.filter(|s| s.is_finite() && *s >= 0.0) {
             self.video.resume_sec.insert((item_id.clone(), video_id.clone()), s);
         }

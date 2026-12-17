@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use web_time::Instant;
 
-use super::protocol::{trace, VideoPage};
+use super::protocol::{MountedSnapshot, trace, VideoPage};
 use super::CreateJob;
 
 /// 切回「纯净阅读」后，空闲多久彻底释放 WebView 子进程。
@@ -360,10 +360,39 @@ pub fn video_load_gate(
     }
 }
 
+/// 同一播放实例的身份：同条目内的同一视频、同一资源（本地文件或远程直链）与同一尝试编号。
+///
+/// `autoplay`、`resume_ms`、`poster`、`title` 只是加载新页时的一次性参数：
+/// 运行中暂停/继续、进度回传或灯箱开合刷新它们，不构成新的播放实例，
+/// 既不应触发整页重载，也不应让在飞在线分段失效。
+pub(crate) fn same_playback_identity(a: &VideoPage, b: &VideoPage) -> bool {
+    a.video_id == b.video_id
+        && a.file == b.file
+        && a.remote_url == b.remote_url
+        && a.attempt == b.attempt
+        && a.is_gif == b.is_gif
+}
+
+/// 授权快照是否仍对应当前同一播放/挂载：条目、目录根、来源页、白名单、页面代次
+/// 与视频播放身份全部一致才算有效；元数据刷新不改变授权结论。
+pub(crate) fn same_mount_authorization(a: &MountedSnapshot, b: &MountedSnapshot) -> bool {
+    a.item_id == b.item_id
+        && a.files_root == b.files_root
+        && a.source_url == b.source_url
+        && a.allowed_file == b.allowed_file
+        && a.video_generation == b.video_generation
+        && match (a.video.as_ref(), b.video.as_ref()) {
+            (None, None) => true,
+            (Some(va), Some(vb)) => same_playback_identity(va, vb),
+            _ => false,
+        }
+}
+
 /// 仅当条目/挂载视频身份真的变化时才需要 `live.load` 整页重载。
 ///
-/// `resume_ms` 只在首次加载页面时用于定位；播放中进度回传更新 `resume_sec` 不应触发重载。
-/// 其它字段（视频文件、自动播放、封面、标题、GIF 标记）变化仍按原样重载。
+/// 播放身份复用 `same_playback_identity`：同一视频的 `autoplay`（暂停/继续）、
+/// `resume_ms`（播放进度与灯箱开合刷新）与 `poster`/`title` 只是加载参数，不得触发重载；
+/// 换条目、换视频文件/直链、重试尝试编号或 GIF 标记变化仍重载。
 #[doc(hidden)]
 pub fn video_mount_changed(
     mounted_item: Option<&str>,
@@ -378,15 +407,7 @@ pub fn video_mount_changed(
     }
     match (mounted_video, frame_video) {
         (None, None) => false,
-        (Some(a), Some(b)) => {
-            !(a == b
-                || (a.video_id == b.video_id
-                    && a.file == b.file
-                    && a.poster == b.poster
-                    && a.title == b.title
-                    && a.autoplay == b.autoplay
-                    && a.is_gif == b.is_gif))
-        }
+        (Some(a), Some(b)) => !same_playback_identity(a, b),
         _ => true,
     }
 }

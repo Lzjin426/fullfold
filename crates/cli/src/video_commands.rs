@@ -35,6 +35,7 @@ pub fn video_error(error: VideoError) -> CliError {
     match error {
         VideoError::EngineMissing(message) => CliError::Unsupported(message),
         VideoError::Unsupported(message) => CliError::Unsupported(message),
+        VideoError::LinkExpired(message) => CliError::Unsupported(message),
         other => CliError::Io(other.to_string()),
     }
 }

@@ -154,6 +154,10 @@ pub struct VideoPage {
     pub resume_ms: Option<u64>,
     /// 是否为 GIF 循环短片。
     pub is_gif: bool,
+    /// 在线播放直链（仅宿主中继读取，绝不写进播放页/日志）；本地播放为 `None`。
+    pub remote_url: Option<String>,
+    /// 本次激活尝试编号：用于把播放页回调严格绑定到当前这次播放。
+    pub attempt: u64,
 }
 
 /// 播放页虚拟路径（不是磁盘文件，由自定义协议动态生成）。
@@ -191,7 +195,7 @@ pub(crate) fn load_url(item_id: &str) -> String {
 }
 
 /// 视频播放页 URL：`<id>/__player__?v=<video_id>`，与快照共用同一套自定义协议与挂载根。
-fn video_query(video_id: &str, generation: u64) -> String {
+pub(crate) fn video_query(video_id: &str, generation: u64) -> String {
     format!("v={}&g={generation}", url_path_encode(video_id))
 }
 
@@ -536,6 +540,8 @@ pub(crate) fn video_page_for(
         autoplay,
         resume_ms,
         is_gif,
+        remote_url: None,
+        attempt: 0,
     })
 }
 
@@ -567,6 +573,7 @@ pub(super) fn build_wry_webview(
     data_dir: PathBuf,
     mount: SnapshotMount,
     video_options: Arc<RwLock<super::video_player::VideoPlayerOptions>>,
+    remote_failure: super::remote_media::RemoteMediaFailureSlot,
     url: &str,
     bounds: wry::Rect,
     visible: bool,
@@ -580,6 +587,7 @@ pub(super) fn build_wry_webview(
     let mut context = wry::WebContext::new(Some(data_dir));
     let mount_for_protocol = mount.clone();
     let video_opts_for_protocol = video_options;
+    let remote_failure_for_protocol = remote_failure;
     let links_nav = links.clone();
     let links_new = links;
 
@@ -618,8 +626,14 @@ pub(super) fn build_wry_webview(
         .with_ipc_handler(move |request: wry::http::Request<String>| {
             let _ = ipc.try_send(request.body().clone());
         })
-        .with_custom_protocol(CUSTOM_PROTOCOL.to_string(), move |_id, request| {
-            respond(&mount_for_protocol, &video_opts_for_protocol, request)
+        .with_asynchronous_custom_protocol(CUSTOM_PROTOCOL.to_string(), move |_id, request, responder| {
+            super::remote_media::dispatch_async(
+                &mount_for_protocol,
+                &video_opts_for_protocol,
+                &remote_failure_for_protocol,
+                request,
+                responder,
+            )
         })
         .with_navigation_handler(navigation)
         .with_new_window_req_handler(new_window);
@@ -643,7 +657,7 @@ pub(super) fn verify_writable_dir(dir: PathBuf) -> Option<PathBuf> {
 }
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]
-fn respond(
+pub(super) fn respond(
     mount: &SnapshotMount,
     video_options: &Arc<RwLock<super::video_player::VideoPlayerOptions>>,
     request: wry::http::Request<Vec<u8>>,
@@ -658,6 +672,9 @@ fn respond(
         trace(format!("req404 {uri}"));
         return plain(404, "not found");
     };
+    if let Some(response) = super::remote_media::respond_if_remote(mount, &current, &request) {
+        return response;
+    }
     if let Some((item_id, rel)) = split_request(&uri)
         && item_id == current.item_id
         && percent_decode(&rel).trim_matches('/') == PLAYER_PATH

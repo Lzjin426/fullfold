@@ -175,6 +175,8 @@ impl AppView {
                         }
                     }
                 }
+                // 下载成功：只清匹配条目的旧在线错误，并刷新活跃在线播放的最新续播点。
+                self.video.on_local_video_ready(&id, &actual_vid);
                 if cover_ready
                     && let Some((sel_id, item, _)) = self.collection.sel_item.as_mut()
                     && *sel_id == id
