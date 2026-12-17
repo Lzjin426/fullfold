@@ -256,23 +256,14 @@ mod native {
             if self.focus_existing_compare(&key, cx) {
                 return;
             }
-            let root = self.quiet.root.clone();
             let index = index_hint
                 .filter(|ix| {
-                    root.as_ref().is_some_and(|root| {
-                        self.quiet
-                            .flat
-                            .get(*ix)
-                            .is_some_and(|img| img.abs_path(root) == abs)
-                    })
-                })
-                .or_else(|| {
-                    let root = root.as_ref()?;
                     self.quiet
-                        .flat
-                        .iter()
-                        .position(|img| img.abs_path(root) == abs)
-                });
+                        .item_root(*ix)
+                        .zip(self.quiet.flat.get(*ix))
+                        .is_some_and(|(root, img)| img.abs_path(&root) == abs)
+                })
+                .or_else(|| self.quiet.index_by_abs(&abs));
             let image = index.and_then(|ix| self.quiet.flat.get(ix).cloned());
             if image.as_ref().is_some_and(|img| img.is_video) { return; }
             let title = name
@@ -313,7 +304,7 @@ mod native {
                     self.open_compare_window_gallery(&item.id, anchor, cx);
                 }
                 PreviewSource::Quiet => {
-                    let Some(root) = self.quiet.root.clone() else {
+                    let Some(root) = self.quiet.item_root(index) else {
                         return;
                     };
                     let Some(image) = self.quiet.flat.get(index).cloned() else {

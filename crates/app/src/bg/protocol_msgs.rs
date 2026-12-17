@@ -27,6 +27,20 @@ pub enum Msg {
         what: &'static str,
         result: std::result::Result<(), String>,
     },
+    /// 全局删标部分成功：主库标签已删除，但外部文件夹关联清理失败（需保留失败提示与重试）。
+    TagDeletePartial {
+        library_root: PathBuf,
+        name: String,
+        delete_id: u64,
+        error: String,
+    },
+    /// 重试清理外部文件夹旧关联的结果（只清理外部元数据，不改主库标签）。
+    ExternalFolderTagCleanupDone {
+        library_root: PathBuf,
+        name: String,
+        delete_id: u64,
+        result: std::result::Result<TagCleanupOutcome, String>,
+    },
     ImportProgress(ImportProgress),
     ImportDone(std::result::Result<ImportReport, String>),
     CacheUsage(std::result::Result<CacheUsage, String>),
@@ -115,6 +129,63 @@ pub enum Msg {
         repo_id: String,
         apple_stamp: Option<(u64, u64)>,
         result: std::result::Result<Option<usize>, String>,
+    },
+    /// 外部 Folder 图片标签核对结果（携带来源+相对路径与代次，界面严格校验后采用）。
+    ExternalFolderTagsResolved {
+        library_root: PathBuf,
+        repo_id: String,
+        source_id: String,
+        rel: String,
+        generation: u64,
+        result: std::result::Result<ExternalTagLookupOutcome, String>,
+    },
+    /// 外部 Folder 图片单图标签写入结果（失败时界面保留旧展示并提示）。
+    ExternalFolderTagsEdited {
+        library_root: PathBuf,
+        repo_id: String,
+        source_id: String,
+        rel: String,
+        tag: String,
+        remove: bool,
+        generation: u64,
+        result: std::result::Result<ExternalTagWriteResult, String>,
+    },
+    /// 外部 Folder 跨目录标签筛选结果（轮次/标签/库根校验后采用，过期直接丢弃）。
+    ExternalFolderTagsFiltered {
+        library_root: PathBuf,
+        round: u64,
+        tags: Vec<String>,
+        result: std::result::Result<Vec<ExternalFolderFilterHit>, String>,
+    },
+    /// 外部图片搜索结果（同一轮可先来已有索引首批、同步来源后再来更新，`complete` 标记末批）。
+    ExternalSearchResults {
+        library_root: PathBuf,
+        generation: u64,
+        round: u64,
+        complete: bool,
+        /// 本批成功同步的仓库 id；界面记录后后续请求不必重复扫盘。
+        synced_repos: Vec<String>,
+        result: std::result::Result<fullfold_core::external_search::ExternalSearchPage, String>,
+    },
+    /// Ctrl+K 搜索面板外部图片命中（可先来已有索引首批，同步来源后再来更新）。
+    PanelExternalSearchResults {
+        library_root: PathBuf,
+        generation: u64,
+        complete: bool,
+        synced_repos: Vec<String>,
+        result: std::result::Result<fullfold_core::external_search::ExternalSearchPage, String>,
+    },
+    /// 外部来源已验证标签计数（标签 → 图片数；空索引/无活跃来源时为空表）。
+    ExternalTagCounts {
+        library_root: PathBuf,
+        generation: u64,
+        result: std::result::Result<std::collections::HashMap<String, usize>, String>,
+    },
+    /// 外部搜索结果缩略图生成结果。
+    ExternalThumb {
+        id: ItemId,
+        px: u32,
+        path: std::result::Result<PathBuf, String>,
     },
     /// Quiet 图库缩略图生成结果。
     QuietThumb {

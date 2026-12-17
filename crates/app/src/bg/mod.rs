@@ -28,6 +28,10 @@ mod protocol_msgs;
 pub use protocol::*;
 mod library_ops;
 #[cfg(not(target_family = "wasm"))]
+mod external_search_ops;
+#[cfg(not(target_family = "wasm"))]
+mod external_tag_ops;
+#[cfg(not(target_family = "wasm"))]
 pub(crate) mod apple_ops;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) mod apple_thumb;
@@ -151,6 +155,8 @@ struct Worker {
     video_downloads: Arc<video_ops::VideoDownloadTracker>,
     #[cfg(not(target_family = "wasm"))]
     apple: apple_worker::ApplePool,
+    #[cfg(not(target_family = "wasm"))]
+    tag_cleanups: external_tag_ops::TagCleanupTracker,
 }
 
 impl Worker {
@@ -187,6 +193,16 @@ impl Worker {
             job @ Job::CreateFolder { .. } => self.run_library_ops(job),
             job @ Job::CreateTag { .. } => self.run_library_ops(job),
             job @ Job::DeleteTag { .. } => self.run_library_ops(job),
+            #[cfg(not(target_family = "wasm"))]
+            job @ (Job::ExternalFolderTagsResolve { .. }
+            | Job::ExternalFolderTagEdit { .. }
+            | Job::ExternalFolderTagFilter { .. }
+            | Job::ExternalFolderTagCleanup { .. }) => self.run_external_tag_ops(job),
+            #[cfg(not(target_family = "wasm"))]
+            job @ (Job::ExternalSearch { .. }
+            | Job::PanelExternalSearch { .. }
+            | Job::ExternalThumb { .. }
+            | Job::ExternalTagCounts { .. }) => self.run_external_search_ops(job),
             job @ Job::RenameFolder { .. } => self.run_library_ops(job),
             job @ Job::SetFolderColor { .. } => self.run_library_ops(job),
             job @ Job::DeleteFolder(..) => self.run_library_ops(job),
@@ -395,6 +411,7 @@ impl Bg {
                     tx: msg_tx,
                     video_downloads: Arc::new(video_ops::VideoDownloadTracker::default()),
                     apple: apple_pool,
+                    tag_cleanups: external_tag_ops::TagCleanupTracker::default(),
                 };
                 while let Ok(job) = job_rx.recv() {
                     if apple_worker::should_offload(&job) {

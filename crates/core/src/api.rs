@@ -304,6 +304,50 @@ pub struct Counts {
     pub trashed: usize,
 }
 
+/// 列表条目的来源类型（四来源统一展示与按来源过滤用）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ItemSourceKind {
+    /// 当前 Fullfold 内部图库条目。
+    Internal,
+    /// 本机文件夹外部只读仓库。
+    Folder,
+    /// Quiet 外部只读仓库。
+    Quiet,
+    /// Obsidian 外部只读仓库。
+    Obsidian,
+}
+
+impl ItemSourceKind {
+    /// 稳定短名（协议/持久化/测试共用）。
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Internal => "internal",
+            Self::Folder => "folder",
+            Self::Quiet => "quiet",
+            Self::Obsidian => "obsidian",
+        }
+    }
+}
+
+/// 外部搜索命中的来源定位信息；内部条目该字段为 `None`。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExternalItemOrigin {
+    /// 来源类型（本机文件夹 / Quiet / Obsidian）。
+    pub source: ItemSourceKind,
+    /// 侧栏仓库稳定 id。
+    pub repo_id: String,
+    /// 仓库显示名。
+    pub repo_name: String,
+    /// 外部标签来源标识（路径哈希）。
+    pub source_id: String,
+    /// 实际扫描根路径（用于定位原文件与缩略图）。
+    pub root: PathBuf,
+    /// 相对扫描根的路径（`/` 分隔）。
+    pub rel: String,
+    /// 所属文件夹展示路径（`/` 分隔，可为空）。
+    pub folder: String,
+}
+
 #[derive(Debug, Clone)]
 /// 网格用摘要，不读整份 `item.json`。
 pub struct ItemSummary {
@@ -353,6 +397,8 @@ pub struct ItemSummary {
     pub video_ready: bool,
     /// 站点图标绝对路径；没有采集到或文件已缺失时为 `None`。
     pub site_icon: Option<PathBuf>,
+    /// 外部只读来源定位；内部图库条目为 `None`。
+    pub origin: Option<ExternalItemOrigin>,
 }
 
 /// 单条视频上限：一条剪藏最多携带 24 个视频（多图/多推文帖子）。
@@ -782,6 +828,14 @@ pub enum ImportSource {
         bytes: Vec<u8>,
         /// 文件名，用于推断格式与默认标题。
         filename: String,
+    },
+    /// 外部仓库图片按原件导入，并携带当时已核对的 Fullfold 标签：
+    /// 首次入库带标签；命中同内容重复条目时只补缺少的标签，不覆盖已有标签，之后互不联动。
+    TaggedPath {
+        /// 本机图片文件路径。
+        path: PathBuf,
+        /// 导入时从外部记录核对得到的标签（归一化在核心执行）。
+        tags: Vec<String>,
     },
     /// 本地视频文件（Apple 照片 / 外部文件夹 / 拖入的视频）：复制原件并生成可播放视频条目。
     LocalVideo {
@@ -1541,6 +1595,15 @@ pub trait Backend {
 
     /// 库目录被外部改动后重建索引；启动时索引缺失也会调用。
     fn rescan(&self, progress: &mut dyn FnMut(ImportProgress)) -> Result<()>;
+}
+
+/// 归一化单个标签名：去空白、去前导 `#`、转小写；空名返回 `None`。
+///
+/// 主库标签操作、外部文件夹标签存储与跨端界面共用这一份纯函数（网页演示 wasm 可用），
+/// 不再另写 trim / `#` / 大小写 / 空值规则。
+pub fn normalize_tag_name(raw: &str) -> Option<String> {
+    let normalized = raw.trim().trim_start_matches('#').trim().to_lowercase();
+    (!normalized.is_empty()).then_some(normalized)
 }
 
 /// 归一文件夹图标颜色：`None` 恢复默认；`Some` 必须是 `#RRGGBB`，统一存大写。

@@ -9,6 +9,14 @@ impl AppView {
         if self.space != AppSpace::Gallery || self.collection.items.is_empty() {
             return;
         }
+        if self
+            .collection
+            .items
+            .get(ix)
+            .is_some_and(|item| item.origin.is_some())
+        {
+            return;
+        }
         let idx = ix.min(self.collection.items.len() - 1);
         let Some(kind) = self.collection.items.get(idx).map(|item| item.kind) else {
             return;
@@ -32,6 +40,15 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(origin) = self
+            .collection
+            .items
+            .get(ix)
+            .and_then(|item| item.origin.clone())
+        {
+            self.open_external_result(&origin, window, cx);
+            return;
+        }
         if self.space == AppSpace::Gallery {
             self.open_detail(ix, cx);
         } else if self
@@ -244,7 +261,7 @@ impl AppView {
         if image.is_apple_photo() {
             return self.quiet_apple_preview_state(idx);
         }
-        let Some(root) = self.quiet.root.clone() else {
+        let Some(root) = self.quiet.item_root(idx) else {
             return PreviewAssetState::Missing(crate::i18n::t("外部仓库目录当前不可用").into());
         };
         let abs = image.abs_path(&root);
@@ -366,11 +383,11 @@ impl AppView {
                 .get(ix)
                 .map(|item| PreviewReveal::Item(item.id.clone())),
             PreviewSource::Quiet => {
-                let root = self.quiet.root.as_ref()?;
+                let root = self.quiet.item_root(ix)?;
                 self.quiet
                     .flat
                     .get(ix)
-                    .map(|image| PreviewReveal::Path(image.abs_path(root)))
+                    .map(|image| PreviewReveal::Path(image.abs_path(&root)))
             }
         }
     }
@@ -389,11 +406,11 @@ impl AppView {
 
     /// Quiet 图片单击选中：同步右侧信息栏；缩略图只读信息由 quiet 选中态提供。
     pub(crate) fn select_quiet_index(&mut self, ix: usize) {
-        let Some(image) = self.quiet.flat.get(ix) else {
+        let Some(key) = self.quiet.item_key(ix) else {
             return;
         };
-        self.quiet.selection = vec![image.rel.clone()];
-        self.quiet.anchor_rel = Some(image.rel.clone());
+        self.quiet.selection = vec![key.clone()];
+        self.quiet.anchor_rel = Some(key);
     }
 
     /// Quiet 图库双击：进入与主图库同源的正式详情工作区。
@@ -476,9 +493,9 @@ impl AppView {
             } else {
                 return;
             };
-            if let Some(image) = self.quiet.flat.get(next).cloned() {
-                self.quiet.selection = vec![image.rel.clone()];
-                self.quiet.anchor_rel = Some(image.rel);
+            if let Some(key) = self.quiet.item_key(next) {
+                self.quiet.selection = vec![key.clone()];
+                self.quiet.anchor_rel = Some(key);
             }
             self.prepare_preview_media(next);
             cx.notify();

@@ -452,6 +452,7 @@ impl AppView {
                         .collection
                         .items
                         .iter()
+                        .filter(|item| item.origin.is_none())
                         .map(|i| i.id.clone())
                         .collect();
                     self.collection.anchor_ix =
@@ -463,7 +464,7 @@ impl AppView {
             "item.copy" => {
                 if self.space == AppSpace::Clips && self.clip_reader.is_some() {
                     self.clip_reader_copy(cx);
-                } else if !self.collection.selection.is_empty() {
+                } else if !self.collection.selection.is_empty() && !self.selection_has_external() {
                     self.bg
                         .send(Job::CopyItems(self.collection.selection.clone()));
                 }
@@ -725,6 +726,9 @@ impl AppView {
     }
 
     fn open_export_shortcut(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selection_has_external() {
+            return;
+        }
         let mut ids = self.collection.selection.clone();
         if ids.is_empty() {
             if let Some(clip) = &self.clip_reader {

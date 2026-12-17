@@ -1,6 +1,16 @@
 //! Inspector actions.
 
 use super::*;
+use crate::api::ScopeFilter;
+
+/// 标签相关后台失败的提示标题：旧关联清理失败与普通失败分开说明。
+pub(crate) fn tag_op_error_title(what: &str) -> &'static str {
+    if what == "create_tag_cleanup" {
+        crate::i18n::t("新建标签失败：旧标签关联清理未完成")
+    } else {
+        crate::i18n::t("操作未完成")
+    }
+}
 
 impl AppView {
     pub fn backend_copy_color(&mut self, hex: &str, cx: &mut Context<Self>) {
@@ -10,7 +20,7 @@ impl AppView {
     }
 
     pub fn begin_edit(&mut self, field: EditField, window: &mut Window, cx: &mut Context<Self>) {
-        if self.interaction.editing.is_some() {
+        if self.interaction.editing.is_some() || self.selection_has_external() {
             return;
         }
         let is_tag = matches!(field, EditField::Tag);
@@ -534,24 +544,28 @@ impl AppView {
             }
             DialogKind::NewTag => {
                 if !text.is_empty() {
+                    self.pending_created_tag = Some(text.clone());
+                    self.pending_created_tag_scope = scope;
                     self.bg.send(Job::CreateTag {
                         name: text.clone(),
                         scope,
                     });
-                    self.show_notice(crate::i18n::tf("已新建标签 #{text}", &[("text", format!("{}", text))]));
                 }
             }
             DialogKind::ConfirmDeleteTag { name } => {
+                if scope == ScopeFilter::Gallery {
+                    self.cancel_tag_cleanup_for_tag(&name);
+                }
                 if self.navigation.nav == NavSel::Tag(name.clone()) {
                     self.navigation.nav = NavSel::All;
                     self.collection.reset_scroll_pending = true;
                 }
                 self.navigation.conds.tags.retain(|t| t != &name);
+                self.pending_deleted_tag = Some(name.clone());
                 self.bg.send(Job::DeleteTag {
                     name: name.clone(),
                     scope,
                 });
-                self.show_notice(crate::i18n::tf("已删除标签 #{name}", &[("name", format!("{}", name))]));
             }
             DialogKind::RenameFolder { id, .. } => {
                 self.bg.send(Job::RenameFolder { id, name: text });
@@ -614,5 +628,51 @@ impl AppView {
         }
         self.close_dialog();
         cx.notify();
+    }
+
+    /// 标签创建/删除成功回执后才提示，写入失败不假报成功。
+    pub(crate) fn notify_tag_op_done(&mut self, what: &str) {
+        match what {
+            "create_tag" => {
+                if let Some(text) = self.pending_created_tag.take() {
+                    if self.pending_created_tag_scope == ScopeFilter::Gallery {
+                        self.cancel_tag_cleanup_for_tag(&text);
+                    }
+                    self.pending_created_tag_scope = ScopeFilter::Clips;
+                    self.show_notice(crate::i18n::tf(
+                        "已新建标签 #{text}",
+                        &[("text", format!("{text}"))],
+                    ));
+                }
+            }
+            "delete_tag" => {
+                // 全局删标会清理外部关联；未启用筛选时也要清空当前信息栏核对结果并推进代次，
+                // 让选中图重新核对，旧回包不会把已删标签再显示出来。
+                self.cancel_quiet_folder_filter_restoring();
+                self.quiet.external_tags.clear();
+                if let Some(name) = self.pending_deleted_tag.take() {
+                    self.show_notice(crate::i18n::tf(
+                        "已删除标签 #{name}",
+                        &[("name", format!("{name}"))],
+                    ));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub(crate) fn clear_pending_tag_notice(&mut self, what: &str) {
+        match what {
+            "create_tag" | "create_tag_cleanup" => {
+                self.pending_created_tag = None;
+                self.pending_created_tag_scope = ScopeFilter::Clips;
+            }
+            "delete_tag" => {
+                self.pending_deleted_tag = None;
+                self.cancel_quiet_folder_filter_restoring();
+                self.quiet.external_tags.clear();
+            }
+            _ => {}
+        }
     }
 }

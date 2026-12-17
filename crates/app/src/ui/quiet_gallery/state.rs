@@ -44,6 +44,8 @@ impl AppView {
     pub(crate) fn request_quiet_repo_scan(&mut self, repo_id: &str) {
         self.quiet.apple.reset_recheck_hint();
         self.cancel_apple_auto_requests();
+        // 刷新/重扫前清掉跨目录筛选，避免继续展示旧结果或数量。
+        self.cancel_quiet_folder_filter_restoring();
         let Some(repo) = self
             .quiet
             .repos
@@ -61,6 +63,8 @@ impl AppView {
             self.quiet.flat = Rc::new(Vec::new());
             self.quiet.owners = Rc::new(HashMap::new());
             self.quiet.memory.remove(repo_id);
+            self.quiet.external_tags.clear();
+            self.quiet.folder_filter.reset();
             return;
         };
         let is_apple = repo.kind
@@ -73,6 +77,8 @@ impl AppView {
             self.quiet.loaded_repo = None;
             self.quiet.apple.active = false;
             self.quiet.scan_generation = self.quiet.scan_generation.wrapping_add(1);
+            self.quiet.external_tags.clear();
+            self.quiet.folder_filter.reset();
             return;
         }
         let Some(lib) = &self.lib else {
@@ -244,6 +250,9 @@ impl AppView {
         self.quiet.cancel_auto = false;
         self.cancel_quiet_scan();
         self.quiet.pending = false;
+        // 暂停后不再提供筛选结果或外部标签核对，避免留下永远“筛选中”的无效状态。
+        self.cancel_quiet_folder_filter_restoring();
+        self.quiet.external_tags.clear();
         self.quiet.phase = QuietGalleryPhase::Paused;
     }
 
@@ -293,6 +302,21 @@ impl AppView {
                 // 无真实差异：不重排、不重建布局、不重置滚动（后台静默核对的关键）。
                 self.quiet
                     .commit_scan(&repo_id, outcome.root, outcome.gallery);
+                // 仓库刚完成一次真实扫描：失效本会话同步标记，下次外部搜索会重扫该来源
+                // 以反映新增/改名/删除（增量更新）。
+                self.external_search.synced_repos.remove(&repo_id);
+                // 外部搜索结果双击跳转：等本仓库扫描落地后定位并打开目标图片一次。
+                if let Some((pending_repo, rel)) = self.quiet.pending_reveal.clone()
+                    && pending_repo == repo_id
+                    && self.quiet_gallery_active()
+                {
+                    self.quiet.pending_reveal = None;
+                    if let Some(ix) = self.quiet.index_by_key(&rel) {
+                        self.quiet.selection = vec![rel.clone()];
+                        self.quiet.anchor_rel = Some(rel);
+                        self.open_quiet_detail(ix, cx);
+                    }
+                }
             }
             Err(message) => {
                 if target_is_apple {
@@ -308,6 +332,10 @@ impl AppView {
                     repo.available = quiet_repo_available(&repo.path);
                     available = repo.available;
                 }
+                if !available {
+                    // 根目录失联时清掉本会话同步标记：重新接盘后可经后台同步回包恢复可用状态。
+                    self.external_search.synced_repos.remove(&repo_id);
+                }
                 // 目录仍在时，手动刷新失败保留正在看的画面，只给柔和提示；
                 // 目录本身已失联或首帧失败才落错误态，绝不把已删除仓库的旧画面留在屏上。
                 if available && matches!(self.quiet.phase, QuietGalleryPhase::Ready(_)) {
@@ -318,6 +346,8 @@ impl AppView {
                     self.quiet.owners = Rc::new(HashMap::new());
                     self.quiet.selection.clear();
                     self.quiet.anchor_rel = None;
+                    self.quiet.external_tags.clear();
+                    self.quiet.folder_filter.reset();
                     self.quiet.phase = QuietGalleryPhase::Error(message);
                     self.quiet.epoch += 1;
                     self.quiet.layout_key = (0, 0, self.quiet.epoch, 0);
@@ -369,6 +399,7 @@ impl AppView {
     }
 
     /// 「导入到图库」：走既有外部文件导入管线；`None` 目标 = 收件箱。
+    /// 非 Apple 外部图片同时携带当前库记录的 Fullfold 标签（首次带上、重复只补缺）。
     pub(crate) fn import_quiet_image(
         &mut self,
         abs: PathBuf,
@@ -378,7 +409,16 @@ impl AppView {
         if self.lib.is_none() {
             return;
         }
-        self.start_import_into(vec![crate::api::ImportSource::Paths(vec![abs])], folder);
+        let entry = self.quiet.index_by_abs(&abs).and_then(|ix| {
+            let root = self.quiet.item_root(ix)?;
+            let image = self.quiet.flat.get(ix)?;
+            (image.abs_path(&root) == abs).then(|| (abs.clone(), root, image.rel.clone()))
+        });
+        if let Some(entry) = entry {
+            self.start_external_import(vec![entry], folder);
+        } else {
+            self.start_import_into(vec![crate::api::ImportSource::Paths(vec![abs])], folder);
+        }
         #[cfg(feature = "devtools")]
         {
             self.dev_dirty = true;
@@ -389,32 +429,31 @@ impl AppView {
     /// 批量「导入所选 N 张到图库」：一次任务导入，仍走同一套去重与进度。
     pub(crate) fn import_quiet_selection(
         &mut self,
-        rels: Vec<String>,
+        keys: Vec<String>,
         folder: Option<FolderId>,
         cx: &mut Context<Self>,
     ) {
-        if self.lib.is_none() || rels.is_empty() {
+        if self.lib.is_none() || keys.is_empty() {
             return;
         }
         if self.is_apple_repo_active() {
-            self.import_apple_selection(rels, folder, cx);
+            self.import_apple_selection(keys, folder, cx);
             return;
         }
-        let Some(root) = self.quiet.root.clone() else {
-            return;
-        };
-        let paths: Vec<PathBuf> = self
-            .quiet
-            .flat
+        let entries: Vec<(PathBuf, PathBuf, String)> = keys
             .iter()
-            .filter(|image| rels.iter().any(|rel| rel == &image.rel))
-            .map(|image| image.abs_path(&root))
+            .filter_map(|key| {
+                let ix = self.quiet.index_by_key(key)?;
+                let root = self.quiet.item_root(ix)?;
+                let image = self.quiet.flat.get(ix)?;
+                Some((image.abs_path(&root), root, image.rel.clone()))
+            })
             .collect();
-        if paths.is_empty() {
+        if entries.is_empty() {
             return;
         }
-        let count = paths.len();
-        self.start_import_into(vec![crate::api::ImportSource::Paths(paths)], folder);
+        let count = entries.len();
+        self.start_external_import(entries, folder);
         self.show_notice(crate::i18n::tf("正在导入所选 {count} 张图片到图库…", &[("count", format!("{}", count))]));
         #[cfg(feature = "devtools")]
         {
@@ -433,9 +472,12 @@ impl AppView {
         if ev.button != MouseButton::Left {
             return;
         }
-        let Some(image) = self.quiet.flat.get(ix).cloned() else {
+        let Some(item_key) = self.quiet.item_key(ix) else {
             return;
         };
+        if self.quiet.flat.get(ix).is_none() {
+            return;
+        }
         if ev.click_count >= 2 {
             self.open_quiet_detail(ix, cx);
             return;
@@ -446,25 +488,27 @@ impl AppView {
                 .quiet
                 .anchor_rel
                 .as_deref()
-                .and_then(|rel| self.quiet.flat.iter().position(|image| image.rel == rel))
+                .and_then(|key| self.quiet.index_by_key(key))
                 .unwrap_or(ix);
             let (lo, hi) = if anchor <= ix { (anchor, ix) } else { (ix, anchor) };
-            self.quiet.selection = self
-                .quiet
-                .flat
-                .get(lo..=hi)
-                .map(|slice| slice.iter().map(|image| image.rel.clone()).collect())
-                .unwrap_or_default();
+            self.quiet.selection = (lo..=hi)
+                .filter_map(|i| self.quiet.item_key(i))
+                .collect();
         } else if mods.control || mods.platform {
-            if let Some(pos) = self.quiet.selection.iter().position(|rel| rel == &image.rel) {
+            if let Some(pos) = self
+                .quiet
+                .selection
+                .iter()
+                .position(|selected| selected == &item_key)
+            {
                 self.quiet.selection.remove(pos);
             } else {
-                self.quiet.selection.push(image.rel.clone());
-                self.quiet.anchor_rel = Some(image.rel.clone());
+                self.quiet.selection.push(item_key.clone());
+                self.quiet.anchor_rel = Some(item_key);
             }
         } else {
-            self.quiet.selection = vec![image.rel.clone()];
-            self.quiet.anchor_rel = Some(image.rel.clone());
+            self.quiet.selection = vec![item_key.clone()];
+            self.quiet.anchor_rel = Some(item_key);
         }
         if !self.quiet.selection.is_empty() {
             self.set_inspector_open(true);
@@ -504,8 +548,8 @@ impl AppView {
             0 => {
                 for card in self.quiet.masonry.iter() {
                     if hit(card.x, card.y, tile_w, card.h) {
-                        if let Some(image) = self.quiet.flat.get(card.ix) {
-                            out.push(image.rel.clone());
+                        if let Some(key) = self.quiet.item_key(card.ix) {
+                            out.push(key);
                         }
                     }
                 }
@@ -520,12 +564,12 @@ impl AppView {
                     }
                     for c in 0..cols {
                         let ix = row.start + c;
-                        let Some(image) = self.quiet.flat.get(ix) else {
+                        let Some(key) = self.quiet.item_key(ix) else {
                             break;
                         };
                         let cx0 = c as f32 * (tile_w + super::QUIET_CARD_GAP);
                         if hit(cx0, ry, tile_w, row_h) {
-                            out.push(image.rel.clone());
+                            out.push(key);
                         }
                     }
                 }
@@ -536,8 +580,10 @@ impl AppView {
                 let last = (((y1 - top_h) / row_h).ceil().max(0.0)) as usize;
                 for ix in first..=last.min(self.quiet.flat.len().saturating_sub(1)) {
                     let ry = top_h + ix as f32 * row_h;
-                    if hit(0.0, ry, 10_000.0, row_h) {
-                        out.push(self.quiet.flat[ix].rel.clone());
+                    if hit(0.0, ry, 10_000.0, row_h)
+                        && let Some(key) = self.quiet.item_key(ix)
+                    {
+                        out.push(key);
                     }
                 }
             }
@@ -576,14 +622,9 @@ impl AppView {
             base.iter().map(String::as_str).collect();
         let hit_set: std::collections::HashSet<&str> =
             hits.iter().map(String::as_str).collect();
-        let next: Vec<String> = self
-            .quiet
-            .flat
-            .iter()
-            .filter(|image| {
-                base_set.contains(image.rel.as_str()) || hit_set.contains(image.rel.as_str())
-            })
-            .map(|image| image.rel.clone())
+        let next: Vec<String> = (0..self.quiet.flat.len())
+            .filter_map(|ix| self.quiet.item_key(ix))
+            .filter(|key| base_set.contains(key.as_str()) || hit_set.contains(key.as_str()))
             .collect();
         let changed = next != self.quiet.selection;
         self.quiet.selection = next;

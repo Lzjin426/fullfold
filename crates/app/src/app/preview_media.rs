@@ -108,7 +108,7 @@ impl AppView {
                         filename: image.name.clone(),
                     })
                 } else {
-                    let root = self.quiet.root.clone()?;
+                    let root = self.quiet.item_root(index)?;
                     Some(PreviewVideoTarget::QuietFolder {
                         rel: image.rel.clone(),
                         abs: image.abs_path(&root),
@@ -317,7 +317,7 @@ impl AppView {
             }
             PreviewVideoTarget::QuietFolder { .. } => {
                 let image = self.quiet.flat.get(index)?.clone();
-                let root = self.quiet.root.clone()?;
+                let root = self.quiet.item_root(index)?;
                 let poster = self.quiet.thumbs.thumb(&image, index, &root, &self.bg, 512);
                 (
                     image.name,
@@ -330,7 +330,7 @@ impl AppView {
             }
             PreviewVideoTarget::Apple { .. } => {
                 let image = self.quiet.flat.get(index)?.clone();
-                let root = self.quiet.root.clone()?;
+                let root = self.quiet.item_root(index)?;
                 let poster = self.quiet.thumbs.thumb(&image, index, &root, &self.bg, 512);
                 (
                     image.name,

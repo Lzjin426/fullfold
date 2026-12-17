@@ -6,6 +6,8 @@ impl AppView {
     pub(crate) fn attach_library(&mut self, info: LibraryInfo, window: &mut Window, cx: &mut Context<Self>) {
         // 换库前先把未提交的标题 / 备注写回旧库条目，绝不丢字。
         self.flush_editing(cx);
+        // 切库：旧库的删标清理资格/重试卡立即作废，旧回包与旧任务不得影响新库。
+        self.invalidate_tag_cleanups_for_library_switch();
         // 换库：旧库打开的独立对照窗立即关闭，避免悬挂旧库图片路径或迟到窗口残留。
         self.close_all_compare_windows(cx);
         // 全新安装 / 首次建库引导：更新卡必须保持安静，只静默记录版本号。
@@ -101,6 +103,8 @@ impl AppView {
         }
         // Quiet 图库：换库后重置扫描结果；仓库引用来自设置，无需重扫（进入仓库时才扫）。
         self.quiet.reset_for_library();
+        // 外部图片搜索结果与会话同步记录按库隔离，切库即清空。
+        self.external_search.reset_for_library();
         // 外部仓库计数：重置后立刻从持久化缓存恢复，冷启动首帧即可显示右侧数字。
         self.quiet.repo_counts =
             state::quiet::persisted_repo_counts(&self.settings.quiet_repos);
@@ -336,7 +340,7 @@ impl AppView {
     /// 全部选中项都已归档时执行「取消归档」，否则归档。
     pub(crate) fn archive_toggle_selection(&mut self, cx: &mut Context<Self>) {
         self.sync_clip_selection_with_reader();
-        if self.collection.selection.is_empty() {
+        if self.collection.selection.is_empty() || self.selection_has_external() {
             return;
         }
         let ids = self.collection.selection.clone();
@@ -368,7 +372,7 @@ impl AppView {
     /// 选择器渲染在右侧检查器里：先补齐剪藏选区，再确保检查器展开。
     pub(crate) fn open_picker_for_selection(&mut self, tag: bool, cx: &mut Context<Self>) {
         self.sync_clip_selection_with_reader();
-        if self.collection.selection.is_empty() {
+        if self.collection.selection.is_empty() || self.selection_has_external() {
             return;
         }
         self.navigation.context_menu = None;

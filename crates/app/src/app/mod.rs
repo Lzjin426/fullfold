@@ -5,6 +5,7 @@ mod apple_photos;
 mod apple_recheck_hint;
 mod cold_cache;
 pub(crate) mod external_counts;
+mod external_search;
 mod image_preview;
 mod item_actions;
 mod keyboard;

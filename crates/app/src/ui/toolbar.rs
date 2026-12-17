@@ -331,19 +331,25 @@ impl AppView {
             let total = if self.apple_content_unverified() {
                 "—".to_string()
             } else if is_quiet {
-                self.quiet
-                    .phase
-                    .total()
-                    .map(fmt_num)
-                    .or_else(|| {
+                let count = if self.quiet.folder_filter.active() {
+                    Some(self.quiet.flat.len())
+                } else {
+                    self.quiet.phase.total().or_else(|| {
                         if is_apple {
                             return None;
                         }
                         self.active_quiet_repo()
                             .and_then(|repo| self.quiet.repo_counts.get(&repo.id).copied())
-                            .map(fmt_num)
                     })
-                    .unwrap_or_else(|| "—".to_string())
+                };
+                count.map(fmt_num).unwrap_or_else(|| "—".to_string())
+            } else if self.space == AppSpace::Gallery
+                && self.external_search.active
+                && self.external_search.generation == self.query_gen
+                && self.external_search.total_is_lower_bound()
+            {
+                // 索引过滤后总数无法确认：明确显示下界截断，绝不冒充精确总数。
+                format!("{}+", fmt_num(self.external_search.items.len()))
             } else {
                 fmt_num(self.presentation.roll_total.value())
             };
@@ -533,7 +539,20 @@ impl AppView {
         // - 剪藏模式为紧凑的搜索与筛选胶囊；
         // - 图库模式保持两组轻胶囊（筛选+搜索 / 导入+检查器开关）。
         let filter_active = self.navigation.popup == Some(PopupKind::Filter);
-        let has_filters = !self.navigation.conds.is_empty();
+        let quiet_folder_view = self.quiet_gallery_active()
+            && self
+                .active_quiet_repo()
+                .is_some_and(|repo| repo.kind == fullfold_core::config::settings::ExternalRepoKind::Folder)
+            && matches!(
+                self.quiet.phase,
+                crate::ui::quiet_gallery_view::QuietGalleryPhase::Ready(_)
+                    | crate::ui::quiet_gallery_view::QuietGalleryPhase::Loading
+            );
+        let has_filters = if quiet_folder_view {
+            !self.quiet.folder_filter.selected_tags.is_empty()
+        } else {
+            !self.navigation.conds.is_empty()
+        };
         let filter_btn = self
             .pill_inner_btn_tipped(
                 "tb:filter",
@@ -597,8 +616,8 @@ impl AppView {
                     cx.notify();
                 }));
             if self.quiet_gallery_active() {
-                // Quiet 是只读源：只保留真正有效的刷新 + 信息栏开关；
-                // 筛选/搜索/导入都会抢焦点或改主图库，这里一律不出现。
+                // 外部只读源：本机文件夹复用筛选入口做跨文件夹标签筛选；
+                // 其它外部源只保留刷新 + 信息栏开关，绝不改主图库筛选。
                 let refresh = with_icon_tip(
                     crate::ui::quiet_gallery_view::quiet_refresh_button(self, cx),
                     &p,
@@ -608,10 +627,18 @@ impl AppView {
                     crate::i18n::t("刷新外部仓库"),
                     None,
                 );
-                let group = pill_group(&p)
-                    .flex_shrink_0()
-                    .child(refresh)
-                    .child(inspector_btn);
+                let group = if quiet_folder_view {
+                    pill_group(&p)
+                        .flex_shrink_0()
+                        .child(filter_btn)
+                        .child(refresh)
+                        .child(inspector_btn)
+                } else {
+                    pill_group(&p)
+                        .flex_shrink_0()
+                        .child(refresh)
+                        .child(inspector_btn)
+                };
                 bar = bar.child(group);
             } else {
                 let compact_search = search_button_compact(

@@ -176,6 +176,7 @@ mod banners;
 mod filter_color;
 mod filter_picker;
 pub(crate) mod filter_popup;
+mod quiet_filter;
 mod popup;
 mod rows;
 mod tiles;
@@ -635,7 +636,13 @@ impl AppView {
         };
         indices
             .into_iter()
-            .filter_map(|ix| self.collection.items.get(ix).map(|item| item.id.clone()))
+            .filter_map(|ix| {
+                self.collection
+                    .items
+                    .get(ix)
+                    .filter(|item| item.origin.is_none())
+                    .map(|item| item.id.clone())
+            })
             .collect()
     }
 }

@@ -245,4 +245,8 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("正在从 Apple 照片导入「{name}」…", "Importing “{name}” from Apple Photos…"),
     ("正在导入所选 {count} 项到图库…", "Importing {count} selected items into the library…"),
     ("无法打开系统设置：{err}", "Unable to open System Settings: {err}"),
+    ("内部图库", "Fullfold library"),
+    ("外部仓库已移除", "The external vault has been removed"),
+    ("外部仓库当前不可用", "The external vault is currently unavailable"),
+    ("云端占位文件不自动下载", "Cloud placeholder files are not downloaded automatically"),
 ];

@@ -46,10 +46,8 @@ impl AppView {
         let selected = panel.selected.min(panel.flat_rows().saturating_sub(1));
         let input = panel.input.clone();
         let ime = panel.ime_key_consumed.clone();
-        let view = panel_view_state(
-            has_text,
-            searching,
-            error.is_some(),
+        let view = panel_view_state_with_external(
+            has_text, searching, panel.external_pending, error.is_some(),
             title_shown + body_shown,
         );
 
@@ -304,7 +302,11 @@ impl AppView {
             .take(title_shown)
             .map(|item| {
                 if item.kind == ItemKind::Image {
-                    self.thumb_for(&item.id, 256)
+                    if item.origin.is_some() {
+                        self.external_thumb_for(item, 256)
+                    } else {
+                        self.thumb_for(&item.id, 256)
+                    }
                 } else {
                     None
                 }
@@ -577,6 +579,14 @@ fn result_doc_icon(p: &crate::palette::Palette, kind: ItemKind) -> Div {
 
 fn item_subtitle(item: &ItemSummary) -> String {
     if item.kind == ItemKind::Image {
+        if let Some(origin) = &item.origin {
+            let badge = crate::state::external_search::source_badge(origin);
+            return if origin.folder.is_empty() {
+                badge
+            } else {
+                format!("{badge} · {}", origin.folder)
+            };
+        }
         let dims = format!("{} × {}", item.width, item.height);
         let ext = item.ext.to_uppercase();
         if ext.is_empty() {

@@ -106,7 +106,7 @@ impl Toast {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NoticeAction {
     RetryRescan,
     OpenConnections,
@@ -118,6 +118,12 @@ pub enum NoticeAction {
     OpenLogFolder,
     /// 取消正在进行的批量导入（已导入的素材保留）。
     CancelImport,
+    /// 主库删标已成功但外部关联清理失败：只重试清理外部关联，不再次删除主库标签。
+    RetryTagCleanup {
+        library_root: std::path::PathBuf,
+        name: String,
+        delete_id: u64,
+    },
 }
 
 #[derive(Debug, Clone)]

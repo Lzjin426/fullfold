@@ -291,6 +291,22 @@ impl AppView {
                 );
             }
 
+            for source in &self.navigation.conds.sources {
+                let source = *source;
+                let label = crate::state::external_search::source_label(source);
+                bar = bar.child(
+                    condition_chip(&p, format!("chip:source:{}", source.as_str()))
+                        .child(label)
+                        .child(icon_el(IconName::X, 11., p.text_tertiary))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.navigation.conds.toggle_source(source);
+                            this.request_query(true);
+                            this.hist_push();
+                            cx.notify();
+                        })),
+                );
+            }
+
             for kind in &self.navigation.conds.kinds {
                 let kind = *kind;
                 let label = match kind {

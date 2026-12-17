@@ -10,6 +10,8 @@ impl Worker {
                 Ok(core) => {
                     let shared: SharedBackend = Arc::new(core);
                     self.set_backend(shared.clone());
+                    #[cfg(not(target_family = "wasm"))]
+                    self.tag_cleanups.clear();
                     let _ = self.tx.send(Msg::Opened(Ok(shared.info())));
                 }
                 Err(e) => {
@@ -32,6 +34,8 @@ impl Worker {
                 #[cfg(target_family = "wasm")]
                 let fake: SharedBackend = Arc::new(crate::web_demo::DemoBackend::new());
                 self.set_backend(fake.clone());
+                #[cfg(not(target_family = "wasm"))]
+                self.tag_cleanups.clear();
                 let _ = self.tx.send(Msg::Opened(Ok(fake.info())));
             }
             Job::Query {
@@ -181,24 +185,114 @@ impl Worker {
                 });
             }
             Job::CreateTag { name, scope } => {
-                let result = match &self.backend {
-                    Some(b) => b.create_tag(&name, scope).map(|_| ()).map_err(err),
-                    None => Err(crate::i18n::t("尚未打开库").into()),
-                };
-                let _ = self.tx.send(Msg::OpDone {
-                    what: "create_tag",
-                    result,
-                });
+                match &self.backend {
+                    Some(b) => {
+                        #[cfg(not(target_family = "wasm"))]
+                        let prepared = super::external_tag_ops::purge_stale_tag_before_create(
+                            b.as_ref(),
+                            &name,
+                            scope,
+                        );
+                        #[cfg(target_family = "wasm")]
+                        let prepared: std::result::Result<(), String> = Ok(());
+                        match prepared {
+                            Ok(()) => {
+                                let result = b.create_tag(&name, scope).map(|_| ()).map_err(err);
+                                #[cfg(not(target_family = "wasm"))]
+                                if result.is_ok() && scope == ScopeFilter::Gallery {
+                                    self.tag_cleanups.cancel_for_tag(&b.info().root, &name);
+                                }
+                                let _ = self.tx.send(Msg::OpDone {
+                                    what: "create_tag",
+                                    result,
+                                });
+                            }
+                            Err(e) => {
+                                // 区分「旧关联清理失败、主库尚未新建」与普通新建失败，
+                                // 不假报成功，也不改写损坏的外部标签文件。
+                                let _ = self.tx.send(Msg::OpDone {
+                                    what: "create_tag_cleanup",
+                                    result: Err(e),
+                                });
+                            }
+                        }
+                    }
+                    None => {
+                        let _ = self.tx.send(Msg::OpDone {
+                            what: "create_tag",
+                            result: Err(crate::i18n::t("尚未打开库").into()),
+                        });
+                    }
+                }
             }
             Job::DeleteTag { name, scope } => {
-                let result = match &self.backend {
-                    Some(b) => b.delete_tag(&name, scope).map_err(err),
-                    None => Err(crate::i18n::t("尚未打开库").into()),
-                };
-                let _ = self.tx.send(Msg::OpDone {
-                    what: "delete_tag",
-                    result,
-                });
+                match &self.backend {
+                    Some(b) => {
+                        #[cfg(not(target_family = "wasm"))]
+                        let gallery_delete = if scope == ScopeFilter::Gallery {
+                            self.tag_cleanups.begin_gallery_delete(&b.info().root, &name).map(
+                                |(normalized, delete_id)| {
+                                    (b.info().root.clone(), normalized, delete_id)
+                                },
+                            )
+                        } else {
+                            None
+                        };
+                        #[cfg(not(target_family = "wasm"))]
+                        match super::external_tag_ops::delete_tag_with_external_cleanup(
+                            b.as_ref(),
+                            &name,
+                            scope,
+                        ) {
+                            Ok(super::external_tag_ops::DeleteTagOutcome::Done) => {
+                                let _ = self.tx.send(Msg::OpDone {
+                                    what: "delete_tag",
+                                    result: Ok(()),
+                                });
+                            }
+                            Ok(super::external_tag_ops::DeleteTagOutcome::PartialSuccess(error)) => {
+                                if let Some((library_root, normalized, delete_id)) = gallery_delete {
+                                    self.tag_cleanups.register_partial(
+                                        &library_root,
+                                        &normalized,
+                                        delete_id,
+                                    );
+                                    let _ = self.tx.send(Msg::TagDeletePartial {
+                                        library_root,
+                                        name: normalized,
+                                        delete_id,
+                                        error,
+                                    });
+                                } else {
+                                    let _ = self.tx.send(Msg::OpDone {
+                                        what: "delete_tag",
+                                        result: Err(error),
+                                    });
+                                }
+                            }
+                            Err(e) => {
+                                let _ = self.tx.send(Msg::OpDone {
+                                    what: "delete_tag",
+                                    result: Err(e),
+                                });
+                            }
+                        }
+                        #[cfg(target_family = "wasm")]
+                        {
+                            let result = b.delete_tag(&name, scope).map_err(err);
+                            let _ = self.tx.send(Msg::OpDone {
+                                what: "delete_tag",
+                                result,
+                            });
+                        }
+                    }
+                    None => {
+                        let _ = self.tx.send(Msg::OpDone {
+                            what: "delete_tag",
+                            result: Err(crate::i18n::t("尚未打开库").into()),
+                        });
+                    }
+                }
             }
             Job::RenameFolder { id, name } => {
                 let result = match &self.backend {
@@ -325,8 +419,38 @@ impl Worker {
                 sources,
                 folder,
                 cancel,
+                external_tags,
             } => match &self.backend {
                 Some(b) => {
+                    #[allow(unused_mut)]
+                    let mut sources = sources;
+                    #[cfg(not(target_family = "wasm"))]
+                    if let Some(ctx) = external_tags {
+                        let tags_by_path = super::external_search_ops::resolve_external_import_tags(
+                            &ctx.library_root,
+                            &ctx.entries,
+                        );
+                        if !tags_by_path.is_empty() {
+                            sources = sources
+                                .into_iter()
+                                .map(|source| match source {
+                                    ImportSource::Paths(paths) if paths.len() == 1 => {
+                                        let path = paths.into_iter().next().unwrap();
+                                        match tags_by_path.get(&path) {
+                                            Some(tags) => ImportSource::TaggedPath {
+                                                path,
+                                                tags: tags.clone(),
+                                            },
+                                            None => ImportSource::Paths(vec![path]),
+                                        }
+                                    }
+                                    other => other,
+                                })
+                                .collect();
+                        }
+                    }
+                    #[cfg(target_family = "wasm")]
+                    let _ = external_tags;
                     let tx = self.tx.clone();
                     let mut progress = |p: ImportProgress| {
                         let _ = tx.send(Msg::ImportProgress(p));

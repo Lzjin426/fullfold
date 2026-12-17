@@ -37,9 +37,27 @@ impl AppView {
             .unwrap_or(base);
         let placeholder_bg = mix(base, second, 0.25);
 
-        let size_text = format!("{}×{}", item.width, item.height);
-        let thumb = self.thumb_for(&id, 512);
-        let drag_payload = self.make_drag_payload(&id);
+        let size_text = if item.origin.is_some() {
+            crate::state::external_search::source_badge(
+                item.origin.as_ref().expect("checked origin"),
+            )
+        } else {
+            format!("{}×{}", item.width, item.height)
+        };
+        let external_badge = item
+            .origin
+            .as_ref()
+            .map(crate::state::external_search::source_badge);
+        let thumb = if item.origin.is_some() {
+            self.external_thumb_for(item, 512)
+        } else {
+            self.thumb_for(&id, 512)
+        };
+        let drag_payload = if item.origin.is_some() {
+            DragItems { ids: Vec::new() }
+        } else {
+            self.make_drag_payload(&id)
+        };
         let is_image = item.kind == ItemKind::Image;
         let drag_owner = cx.weak_entity();
         let drag_thumb = thumb.clone();
@@ -204,6 +222,30 @@ impl AppView {
                     )
                 })
         };
+        // 外部只读结果的来源角标：始终可见，明确来源类型与仓库名。
+        let base_inner = base_inner.children(external_badge.map(|label| {
+            div()
+                .absolute()
+                .top(px(7.))
+                .left(px(7.))
+                .max_w(px(160.))
+                .h(px(18.))
+                .px(px(6.))
+                .rounded(px(6.))
+                .bg(p.badge)
+                .flex()
+                .items_center()
+                .overflow_hidden()
+                .child(
+                    div()
+                        .text_size(px(metrics::TEXT_BADGE))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(hsla(0., 0., 1., 0.94))
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(label),
+                )
+        }));
         let inner = base_inner
             .when(selected, |d| {
                 d.child(
@@ -372,8 +414,20 @@ impl AppView {
             .first()
             .map(|c| hex_to_hsla(c))
             .unwrap_or(p.subtle);
-        let thumb = self.thumb_for(&id, 512);
-        let drag_payload = self.make_drag_payload(&id);
+        let external_badge = item
+            .origin
+            .as_ref()
+            .map(crate::state::external_search::source_badge);
+        let thumb = if item.origin.is_some() {
+            self.external_thumb_for(&item, 512)
+        } else {
+            self.thumb_for(&id, 512)
+        };
+        let drag_payload = if item.origin.is_some() {
+            DragItems { ids: Vec::new() }
+        } else {
+            self.make_drag_payload(&id)
+        };
         let is_image = item.kind == ItemKind::Image;
         let drag_owner = cx.weak_entity();
         let drag_thumb = thumb.clone();
@@ -382,7 +436,9 @@ impl AppView {
         let drag_border = p.card_border;
         let drag_badge = p.badge;
         let is_video = item.kind == ItemKind::Video;
-        let dims_label = if item.kind == ItemKind::Article {
+        let dims_label = if let Some(badge) = &external_badge {
+            badge.clone()
+        } else if item.kind == ItemKind::Article {
             match self.article_meta_for(&id) {
                 Some(meta) if meta.reading_min > 0 => crate::i18n::tf("文章 · {} 分钟", &[("0", format!("{}", meta.reading_min))]),
                 _ => crate::i18n::t("文章").to_string(),

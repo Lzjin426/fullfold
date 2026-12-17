@@ -202,6 +202,8 @@ pub(crate) struct AppView {
     pub modal: state::modal::ModalState,
     /// Quiet 图库状态。
     pub quiet: state::quiet::QuietState,
+    /// 外部图片搜索结果状态（本机文件夹 / Quiet / Obsidian）。
+    pub external_search: state::external_search::ExternalSearchState,
     /// 灯箱刚打开：等下一帧把键盘焦点收回 GPUI（原生 WebView 被隐藏后 Esc 才能到达）。
     snapshot_preview_focus_pending: bool,
     /// QuickLook 打开瞬间冻结的软件画面（Windows 真实抓帧；其它平台为 None）。
@@ -241,6 +243,11 @@ pub(crate) struct AppView {
     pub query_gen: u64,
     pub query_clear_on_apply: bool,
     pub pending_deleted_folder: Option<FolderId>,
+    pub pending_created_tag: Option<String>,
+    pub pending_created_tag_scope: ScopeFilter,
+    pub pending_deleted_tag: Option<String>,
+    /// 图库删标后外部关联清理的有效期/重试状态（UI 侧，与后台 tracker 对账）。
+    pub tag_cleanup: state::tag_cleanup::TagCleanupState,
 
     pub grid_focus: FocusHandle,
     /// 确认类弹窗没有输入框，需要把焦点放到弹窗壳上，Esc/Enter 才能稳定到达。
@@ -354,8 +361,15 @@ impl AppView {
         match msg {
             #[cfg(all(fullfold_dev_edition, not(target_family = "wasm")))]
             msg @ Msg::DevSamples(..) => self.handle_library_message(msg, window, cx),
+            msg @ (Msg::TagDeletePartial { .. } | Msg::ExternalFolderTagCleanupDone { .. }) => {
+                self.handle_tag_cleanup_message(msg, cx)
+            }
             msg @ (Msg::Opened(..) |
                 Msg::Query { .. } |
+                Msg::ExternalSearchResults { .. } |
+                Msg::PanelExternalSearchResults { .. } |
+                Msg::ExternalTagCounts { .. } |
+                Msg::ExternalThumb { .. } |
                 Msg::Counts(..) |
                 Msg::Tags(..) |
                 Msg::Folders(..) |
@@ -380,6 +394,9 @@ impl AppView {
                 Msg::QuietGalleryProgress { .. } |
                 Msg::QuietGalleryCanceled { .. } |
                 Msg::QuietThumb { .. } |
+                Msg::ExternalFolderTagsResolved { .. } |
+                Msg::ExternalFolderTagsEdited { .. } |
+                Msg::ExternalFolderTagsFiltered { .. } |
                 Msg::ApplePhotosStatus(..) |
                 Msg::ApplePhotosChecked { .. } |
                 Msg::ApplePhotosRead { .. } |

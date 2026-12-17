@@ -12,7 +12,6 @@ impl AppView {
             return self.render_quiet_inspector(window, cx);
         }
 
-        let _ = window;
         // 图库与剪藏统一：右侧正常分栏（弹性宽度动画），不是悬浮遮挡层。
         let mut outer = v_flex()
             .relative()
@@ -69,6 +68,12 @@ impl AppView {
         }
 
         let mut col = self.inspector_scroll_column();
+
+        // 外部搜索结果单选：只读信息面板（预览 / 元信息 / 来源与标签），不进入内部操作。
+        if let Some(col) = self.selected_external_inspector_col(window, cx) {
+            outer = outer.child(self.wrap_inspector_column(col));
+            return outer;
+        }
 
         if self.collection.selection.is_empty() {
             col = col.child(

@@ -8,7 +8,8 @@
 //! - 底栏「在列表中筛选全部」把面板词落到就地过滤，并保留条件芯片语义；
 //! - 正文命中点击后打开剪藏并定位到匹配位置；拼音联想属 P3，这里不造假控件。
 //!
-//! 查询走 `shared_backend` 的同步小查询（LIMIT 小、走索引），结果不写入主列表。
+//! 查询内部走 `shared_backend` 的同步小查询；图像/全部范围另在后台附带活跃外部图片索引命中
+//! （只读已有索引、按需同步，不搜正文与 Apple），合并结果同样不写入主列表。
 
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
@@ -31,8 +32,9 @@ use crate::{AppSpace, AppView, NavSel};
 
 mod model;
 pub use model::{
-    PanelScope, PanelViewState, effective_panel_query, ordered_title_indices, panel_view_state,
-    parse_panel_query, scope_switch_query, title_highlight_spans,
+    PanelScope, PanelViewState, effective_panel_query, merge_panel_title_hits,
+    ordered_title_indices, panel_view_state, panel_view_state_with_external, parse_panel_query,
+    scope_switch_query, title_highlight_spans,
 };
 use model::panel_tab_direction;
 
@@ -40,8 +42,8 @@ use model::panel_tab_direction;
 pub const PANEL_DEBOUNCE_MS: u64 = 140;
 /// 面板每组一次性最多取回的结果数；更多靠「查看全部」回到就地过滤。
 const PANEL_LIMIT: usize = 40;
-/// 每组最多展示的行数，保持面板安静紧凑。
-pub const PANEL_GROUP_CAP: usize = 6;
+/// 每组最多展示的行数，保持面板安静紧凑（容纳内部+活跃外部图像合并命中）。
+pub const PANEL_GROUP_CAP: usize = 8;
 /// 会话内最近搜索的保留条数。
 const PANEL_RECENT_MAX: usize = 6;
 
@@ -53,9 +55,19 @@ pub struct SearchPanel {
     pub scope: PanelScope,
     /// 去前缀后的搜索词快照，渲染高亮用。
     pub text: String,
-    /// 标题/元数据命中，时间倒序（图像与剪藏混合，行内图标区分）。
+    /// 标题/元数据命中（内部 + 活跃外部图像合并，图像在前，行内图标区分来源）。
     pub title_hits: Vec<ItemSummary>,
     pub title_total: usize,
+    /// 内部图库标题命中（不含外部），供外部异步回包后重新合并。
+    pub(crate) internal_title_hits: Vec<ItemSummary>,
+    pub(crate) internal_title_total: usize,
+    /// 活跃外部图片命中（只读摘要，带 origin）。
+    pub(crate) external_hits: Vec<ItemSummary>,
+    pub(crate) external_total: usize,
+    /// 外部图片查询在途（内部零命中时保持“搜索中”，有命中先展示内部）。
+    pub(crate) external_pending: bool,
+    /// 当前面板外部查询代次；迟到回包严格丢弃。
+    pub(crate) external_generation: u64,
     /// 仅正文命中，相关度排序；`snippet` 内词用 `\u{1}`…`\u{2}` 标记。
     pub body_hits: Vec<BodyHit>,
     pub body_total: usize,
@@ -117,6 +129,14 @@ impl SearchPanel {
         }
         self.body_hits.get(flat - order.len()).map(PanelHit::Body)
     }
+
+    /// 重新合并内部命中与外部图片命中，并同步合并后总数。
+    pub(crate) fn rebuild_title_hits(&mut self) {
+        self.title_hits = merge_panel_title_hits(&self.internal_title_hits, &self.external_hits);
+        self.title_total = self
+            .internal_title_total
+            .saturating_add(self.external_total);
+    }
 }
 
 impl AppView {
@@ -157,6 +177,12 @@ impl AppView {
             text: String::new(),
             title_hits: Vec::new(),
             title_total: 0,
+            internal_title_hits: Vec::new(),
+            internal_title_total: 0,
+            external_hits: Vec::new(),
+            external_total: 0,
+            external_pending: false,
+            external_generation: 0,
             body_hits: Vec::new(),
             body_total: 0,
             selected: 0,
@@ -238,12 +264,18 @@ impl AppView {
         panel.queried_text = text.clone();
         panel.selected = 0;
         panel.error = None;
+        panel.internal_title_hits.clear();
+        panel.internal_title_total = 0;
+        panel.external_hits.clear();
+        panel.external_total = 0;
+        panel.external_pending = false;
         if text.is_empty() {
             panel.title_hits.clear();
             panel.title_total = 0;
             panel.body_hits.clear();
             panel.body_total = 0;
             cx.notify();
+            self.request_panel_external_search("");
             return;
         }
         let backend = self.bg.shared_backend.lock().ok().and_then(|g| g.clone());
@@ -262,22 +294,31 @@ impl AppView {
         };
         match result {
             Ok(groups) => {
-                panel.title_total = groups.title_total;
-                panel.title_hits = groups.title_hits;
+                panel.internal_title_total = groups.title_total;
+                panel.internal_title_hits = groups.title_hits;
                 panel.body_total = groups.body_total;
                 panel.body_hits = groups.body_hits;
             }
             Err(e) => {
                 panel.error = Some(e);
-                panel.title_hits.clear();
-                panel.title_total = 0;
+                panel.internal_title_hits.clear();
+                panel.internal_title_total = 0;
                 panel.body_hits.clear();
                 panel.body_total = 0;
             }
         }
+        panel.rebuild_title_hits();
         if panel.selected >= panel.flat_rows() {
             panel.selected = panel.flat_rows().saturating_sub(1);
         }
+        cx.notify();
+        // 图像/全部范围附带活跃外部图片命中；剪藏范围不接外部，也不搜外部正文。
+        let external_text = if scope == PanelScope::Clips {
+            ""
+        } else {
+            text.as_str()
+        };
+        self.request_panel_external_search(external_text);
         cx.notify();
     }
 
@@ -364,6 +405,11 @@ impl AppView {
         panel.selected = 0;
         panel.title_hits.clear();
         panel.title_total = 0;
+        panel.internal_title_hits.clear();
+        panel.internal_title_total = 0;
+        panel.external_hits.clear();
+        panel.external_total = 0;
+        panel.external_pending = false;
         panel.body_hits.clear();
         panel.body_total = 0;
         panel.error = None;
@@ -371,6 +417,7 @@ impl AppView {
         input.update(cx, |state, cx| state.set_value("", window, cx));
         let fh = input.read(cx).focus_handle(cx);
         fh.focus(window, cx);
+        self.request_panel_external_search("");
         cx.notify();
     }
 
@@ -469,6 +516,15 @@ impl AppView {
         self.navigation.search_panel = None;
         match hit {
             OwnedHit::Title(item) => {
+                if let Some(origin) = item.origin.clone() {
+                    // 外部只读图片命中：进入所属外部仓库并定位打开，不走内部条目通道。
+                    if self.space != AppSpace::Gallery {
+                        self.set_space(AppSpace::Gallery, window, cx);
+                    }
+                    self.open_external_result(&origin, window, cx);
+                    cx.notify();
+                    return;
+                }
                 let target = match item.kind {
                     ItemKind::Image => AppSpace::Gallery,
                     _ => AppSpace::Clips,
@@ -660,3 +716,7 @@ mod tests {
         assert!(spans.is_empty());
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/search_panel_external_tests.rs"]
+mod panel_external_tests;

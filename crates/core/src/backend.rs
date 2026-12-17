@@ -1450,6 +1450,7 @@ impl Backend for Fullfold {
 
 enum Work {
     File(PathBuf),
+    FileWithTags { path: PathBuf, tags: Vec<String> },
     Bytes { bytes: Vec<u8>, filename: String },
     LocalVideo {
         path: PathBuf,
@@ -1464,7 +1465,7 @@ enum Work {
 impl Work {
     fn name(&self) -> String {
         match self {
-            Work::File(path) => path
+            Work::File(path) | Work::FileWithTags { path, .. } => path
                 .file_name()
                 .and_then(|name| name.to_str())
                 .unwrap_or("文件")
@@ -1546,6 +1547,13 @@ impl Fullfold {
                         } else {
                             failed.push((path.display().to_string(), "路径不存在".to_string()));
                         }
+                    }
+                }
+                ImportSource::TaggedPath { path, tags } => {
+                    if path.is_file() {
+                        work.push(Work::FileWithTags { path, tags });
+                    } else {
+                        failed.push((path.display().to_string(), "路径不存在".to_string()));
                     }
                 }
                 ImportSource::Bytes { bytes, filename } => {
@@ -1781,7 +1789,30 @@ impl Fullfold {
                 height,
             );
         }
+        let mut carry_tags: Vec<String> = Vec::new();
         let (bytes, filename, source_path, source_mtime) = match work {
+            Work::FileWithTags { path, tags } => {
+                carry_tags = normalize_tags(&tags);
+                let filename = path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or("未命名")
+                    .to_string();
+                let ext = filename
+                    .rsplit_once('.')
+                    .map(|(_, ext)| ext.to_ascii_lowercase())
+                    .unwrap_or_default();
+                if crate::quiet_gallery::is_video_ext(&ext) {
+                    return self.import_local_video_one(&path, &filename, None, 0, 0, 0);
+                }
+                let bytes = fs::read(&path)?;
+                (
+                    bytes,
+                    filename,
+                    Some(path.display().to_string()),
+                    mtime_ms(&path),
+                )
+            }
             Work::File(path) => {
                 let filename = path
                     .file_name()
@@ -1819,7 +1850,27 @@ impl Fullfold {
         }
 
         let sha256 = hex_lower(&Sha256::digest(&bytes));
-        if self.db()?.find_by_sha(&sha256)?.is_some() {
+        // 先释放数据库锁：if let 临时守卫会活到分支末尾，分支内再取锁会自锁。
+        let existing = self.db()?.find_by_sha(&sha256)?;
+        if let Some(existing) = existing {
+            if !carry_tags.is_empty() {
+                // 重复导入只补缺少的标签，不覆盖已有标签，也不恢复回收站条目。
+                let located = self.locate(&existing)?;
+                if !located.trashed {
+                    let mut item = read_item_json(&located.dir)?;
+                    let mut changed = false;
+                    for tag in &carry_tags {
+                        if !item.tags.contains(tag) {
+                            item.tags.push(tag.clone());
+                            changed = true;
+                        }
+                    }
+                    if changed {
+                        write_item_json(&located.dir, &item)?;
+                        self.db()?.update_fields(&item, false)?;
+                    }
+                }
+            }
             return Ok(ImportOutcome::Duplicate);
         }
 
@@ -1895,7 +1946,7 @@ impl Fullfold {
             id: id.clone(),
             title,
             note: String::new(),
-            tags: Vec::new(),
+            tags: carry_tags,
             folders: Vec::new(),
             favorite: false,
             kind: ItemKind::Image,

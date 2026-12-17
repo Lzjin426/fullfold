@@ -5,6 +5,18 @@ use crate::*;
 impl AppView {
     pub(crate) fn handle_library_message(&mut self, msg: Msg, window: &mut Window, cx: &mut Context<Self>) {
         match msg {
+            msg @ Msg::ExternalSearchResults { .. } => {
+                self.handle_external_search_message(msg, cx);
+            }
+            msg @ Msg::ExternalTagCounts { .. } => {
+                self.handle_external_tag_counts_message(msg, cx);
+            }
+            msg @ Msg::PanelExternalSearchResults { .. } => {
+                self.handle_panel_external_search_message(msg, cx);
+            }
+            Msg::ExternalThumb { id, px, path } => {
+                self.handle_external_thumb_message(id, px, path, cx);
+            }
             Msg::Opened(Ok(info)) => {
                 println!(
                     "OPENED {} in {}ms proc={}ms",
@@ -69,7 +81,6 @@ impl AppView {
                         Ok(page) => {
                             self.presentation.loading.finish(Instant::now());
                             self.presentation.load_error = None;
-                            self.collection.total = page.total;
                             if boot_perf::enabled() {
                                 println!(
                                     "LIST total={} space={} proc={}ms",
@@ -86,8 +97,10 @@ impl AppView {
                                 .iter()
                                 .map(|i| matches!(i.kind, ItemKind::Image | ItemKind::Video))
                                 .collect();
-                            self.collection.items = Rc::new(page.items);
                             // 列表换血后悬停/长按目标都可能失效，先清掉避免误开旧下标。
+                            self.collection.base_items = Rc::new(page.items);
+                            self.collection.base_total = page.total;
+                            self.merge_collection_items();
                             self.collection.hovered_gallery_item = None;
                             self.collection.space_hold_opened_at = None;
                             // 新列表已到达：仍在列表里的离场条目继续隐藏等待下次刷新，
@@ -286,10 +299,10 @@ impl AppView {
                 }
             }
             Msg::Tags(Ok(t)) => {
-                if let Ok(mut st) = self.bridge_status.lock() {
-                    st.tags = t.iter().map(|tc| tc.name.clone()).collect();
-                }
-                self.collection.tags = t;
+                self.collection.base_tags = t;
+                self.reapply_tag_counts();
+                // 标签目录刷新后按已有外部索引补齐统一标签计数（不扫盘、不读原件）。
+                self.request_external_tag_counts();
             }
             Msg::Folders(Ok(f)) => {
                 if let Ok(mut st) = self.bridge_status.lock() {

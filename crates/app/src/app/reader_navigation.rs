@@ -336,6 +336,8 @@ impl AppView {
         if matches!(self.navigation.nav, NavSel::QuietRepo(_))
             && !matches!(nav, NavSel::QuietRepo(_))
         {
+            // 离开外部仓库前先恢复原目录视图，快照与滚动位置不得记录筛选结果。
+            self.cancel_quiet_folder_filter_restoring();
             self.quiet.remember_active_snapshot();
         }
         self.navigation.nav = nav;

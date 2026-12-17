@@ -340,6 +340,9 @@ pub struct Conditions {
     pub kinds: Vec<ItemKind>,
     pub colors: Vec<String>,
     pub exts: Vec<String>,
+    /// 来源过滤（内部图库 / 本机文件夹 / Quiet / Obsidian）；空表示不限制来源。
+    /// 点图库标签、搜索或显式勾选来源过滤时启用外部来源展示；默认「全部图片」仍只显示内部条目。
+    pub sources: Vec<ItemSourceKind>,
     pub uncategorized: bool,
     pub untagged: bool,
 }
@@ -351,6 +354,7 @@ impl Conditions {
             && self.kinds.is_empty()
             && self.colors.is_empty()
             && self.exts.is_empty()
+            && self.sources.is_empty()
             && !self.uncategorized
             && !self.untagged
     }
@@ -362,6 +366,7 @@ impl Conditions {
             + self.kinds.len()
             + self.colors.len()
             + self.exts.len()
+            + self.sources.len()
             + usize::from(self.uncategorized)
             + usize::from(self.untagged)
     }
@@ -415,6 +420,22 @@ impl Conditions {
 
     pub fn toggle_ext(&mut self, ext: &str) -> bool {
         toggle_in(&mut self.exts, ext)
+    }
+
+    /// 当前是否选中某来源过滤芯片。
+    pub fn has_source(&self, source: ItemSourceKind) -> bool {
+        self.sources.contains(&source)
+    }
+
+    /// 去重开关来源过滤：返回 true 表示加入，false 表示移除。
+    pub fn toggle_source(&mut self, source: ItemSourceKind) -> bool {
+        if let Some(pos) = self.sources.iter().position(|s| *s == source) {
+            self.sources.remove(pos);
+            false
+        } else {
+            self.sources.push(source);
+            true
+        }
     }
 }
 

@@ -266,7 +266,7 @@ impl AppView {
                     22.0,
                 );
             }
-            ContextMenuKind::QuietBatch { rels } => {
+            ContextMenuKind::QuietBatch { keys } => {
                 menu.block();
                 menu.push(
                     div()
@@ -281,7 +281,7 @@ impl AppView {
                                 .text_ellipsis()
                                 .text_size(px(metrics::TEXT_CAPTION))
                                 .text_color(p.text_tertiary)
-                                .child(crate::i18n::tf("已选 {} 张", &[("0", format!("{}", rels.len()))])),
+                                .child(crate::i18n::tf("已选 {} 张", &[("0", format!("{}", keys.len()))])),
                         ),
                     menu_metrics::SECTION_H,
                 );
@@ -300,10 +300,10 @@ impl AppView {
                         cx,
                     )
                     .on_click(cx.listener({
-                        let rels = rels.clone();
+                        let keys = keys.clone();
                         move |this, _: &ClickEvent, _, cx| {
                             this.navigation.context_menu = None;
-                            this.import_quiet_selection(rels.clone(), None, cx);
+                            this.import_quiet_selection(keys.clone(), None, cx);
                         }
                     })),
                     menu_metrics::ROW_H,
@@ -324,11 +324,11 @@ impl AppView {
                             cx,
                         )
                         .on_click(cx.listener({
-                            let rels = rels.clone();
+                            let keys = keys.clone();
                             move |this, _: &ClickEvent, _, cx| {
                                 this.navigation.context_menu = None;
                                 this.import_quiet_selection(
-                                    rels.clone(),
+                                    keys.clone(),
                                     Some(folder_id.clone()),
                                     cx,
                                 );

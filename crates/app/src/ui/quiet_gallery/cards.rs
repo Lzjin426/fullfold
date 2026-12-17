@@ -23,23 +23,25 @@ pub(crate) fn quiet_video_duration_label(duration_ms: u64) -> String {
 }
 
 impl AppView {
-    /// 外部仓库卡片/行拖拽载荷：多选整组或单张图片；类型独立于图库 DragItems。
+    /// 外部仓库卡片/行拖拽载荷：多选整组或单张图片；每项按自身来源根解析绝对路径。
     fn quiet_drag_payload(
         &self,
+        key: &str,
         root: &Path,
         image: &QuietImage,
         abs: &Path,
     ) -> DragQuietImages {
         let multi = self.quiet.selection.len() > 1
-            && self.quiet.selection.iter().any(|rel| rel == &image.rel);
+            && self.quiet.selection.iter().any(|selected| selected == key);
         if multi {
             let items = self
                 .quiet
                 .flat
                 .iter()
-                .filter(|img| self.quiet.selection.iter().any(|rel| rel == &img.rel))
-                .map(|img| QuietDragItem {
-                    abs: img.abs_path(root),
+                .enumerate()
+                .filter(|(ix, _)| self.quiet.item_key(*ix).is_some_and(|k| self.quiet.selection.contains(&k)))
+                .map(|(ix, img)| QuietDragItem {
+                    abs: img.abs_path(&self.quiet.item_root(ix).unwrap_or_else(|| root.to_path_buf())),
                     name: img.name.clone(),
                     width: img.width,
                     height: img.height,
@@ -69,15 +71,19 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let p = self.palette;
-        let key = format!("qg:{}", image.rel);
+        let item_key = self
+            .quiet
+            .item_key(flat_ix)
+            .unwrap_or_else(|| image.rel.clone());
+        let key = format!("qg:{item_key}");
         let hover = self.hover_value(&key);
-        let selected = self.quiet.selection.iter().any(|rel| rel == &image.rel);
+        let selected = self.quiet.selection.iter().any(|selected| selected == &item_key);
         let show_actions =
             quiet_card_actions_visible(self.quiet.hovered == Some(flat_ix), selected);
         let root = self
             .quiet
-            .root
-            .clone()
+            .item_root(flat_ix)
+            .or_else(|| self.quiet.root.clone())
             .unwrap_or_else(|| PathBuf::from("."));
         let abs = image.abs_path(&root);
         let thumb_key = image.thumb_source(&root);
@@ -131,7 +137,7 @@ impl AppView {
         let name_for_menu = name.clone();
         let apple_local_id = image.source_id.clone();
         let duration_label = quiet_video_duration_label(image.duration_ms);
-        let drag_payload = self.quiet_drag_payload(&root, image, &abs);
+        let drag_payload = self.quiet_drag_payload(&item_key, &root, image, &abs);
         let drag_owner = cx.weak_entity();
         let drag_thumb_source = thumb_key.clone();
         let ghost_thumb = thumb.clone();
@@ -140,7 +146,7 @@ impl AppView {
         let ghost_border = p.card_border;
         let ghost_badge = p.badge;
         let flat_ix_copy = flat_ix;
-        let rel = image.rel.clone();
+        let rel = item_key.clone();
         let radius = crate::palette::RADIUS_CARD;
         let media_radius = if selected {
             8.0
@@ -424,13 +430,17 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let p = self.palette;
-        let key = format!("qg:{}", image.rel);
+        let item_key = self
+            .quiet
+            .item_key(flat_ix)
+            .unwrap_or_else(|| image.rel.clone());
+        let key = format!("qg:{item_key}");
         let hover = self.hover_value(&key);
-        let selected = self.quiet.selection.iter().any(|rel| rel == &image.rel);
+        let selected = self.quiet.selection.iter().any(|selected| selected == &item_key);
         let root = self
             .quiet
-            .root
-            .clone()
+            .item_root(flat_ix)
+            .or_else(|| self.quiet.root.clone())
             .unwrap_or_else(|| PathBuf::from("."));
         let abs = image.abs_path(&root);
         let thumb_key = image.thumb_source(&root);
@@ -480,7 +490,7 @@ impl AppView {
             )
         });
         let name = image.name.clone();
-        let rel = image.rel.clone();
+        let rel = item_key.clone();
         let apple_local_id = image.source_id.clone();
         let dims = if is_video {
             quiet_video_duration_label(image.duration_ms)
@@ -492,7 +502,7 @@ impl AppView {
         let size_text = crate::fake::fmt_size(image.size);
         let abs_for_menu = abs.clone();
         let name_for_menu = name.clone();
-        let drag_payload = self.quiet_drag_payload(&root, &image, &abs);
+        let drag_payload = self.quiet_drag_payload(&item_key, &root, &image, &abs);
         let drag_owner = cx.weak_entity();
         let drag_thumb_source = thumb_key.clone();
         let ghost_thumb = thumb.clone();
@@ -725,12 +735,12 @@ impl AppView {
 
     /// 批量的「导入所选 N 张」：同一套文件夹菜单，落选时走一次批量导入任务。
     pub(crate) fn open_quiet_batch_menu(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
-        let rels = self.quiet.selection.clone();
-        if rels.is_empty() {
+        let keys = self.quiet.selection.clone();
+        if keys.is_empty() {
             return;
         }
         self.show_context_menu(ContextMenu {
-            kind: ContextMenuKind::QuietBatch { rels },
+            kind: ContextMenuKind::QuietBatch { keys },
             pos,
         });
         cx.notify();

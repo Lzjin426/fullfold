@@ -135,6 +135,7 @@ impl AppView {
             &path,
         );
         self.persist_quiet_repos();
+        self.request_external_tag_counts();
         let id = self.quiet.repos[ix].id.clone();
         let label = self.quiet.repos[ix].name.clone();
         self.quiet.repo_picker = None;
@@ -212,12 +213,18 @@ impl AppView {
         let Some(ix) = self.quiet.repos.iter().position(|repo| repo.id == id) else {
             return;
         };
+        // 移除仓库会使跨文件夹筛选范围失效：先恢复原目录视图并作废旧轮次。
+        self.cancel_quiet_folder_filter_restoring();
         let repo = self.quiet.repos.remove(ix);
         self.persist_quiet_repos();
+        self.request_external_tag_counts();
         self.quiet.repo_counts.remove(id);
         self.quiet.count_scans_inflight.remove(id);
         // 同步丢弃该仓库的常驻内存快照，避免之后误命中已移除仓库。
         self.quiet.forget_repo(id);
+        if self.quiet.external_tags.current_repo_id.as_deref() == Some(id) {
+            self.quiet.external_tags.clear();
+        }
         if self.quiet.loaded_repo.as_deref() == Some(id) {
             self.quiet.loaded_repo = None;
             self.quiet.pending = false;

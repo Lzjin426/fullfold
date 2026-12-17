@@ -13,12 +13,12 @@ pub(crate) const FILTER_PANEL_W: f32 = 268.0;
 
 const SEC_HEAD_H: f32 = menu_metrics::SECTION_H;
 const SEC_HEAD_GAP: f32 = metrics::SPACE_4;
-const SEC_HEAD_TOTAL: f32 = SEC_HEAD_H + SEC_HEAD_GAP;
+pub(super) const SEC_HEAD_TOTAL: f32 = SEC_HEAD_H + SEC_HEAD_GAP;
 const SORT_ROW_H: f32 = 28.0;
 const STATE_ROW_H: f32 = 28.0;
 const EXT_CELL_H: f32 = 25.0;
 const EXT_GAP: f32 = 3.0;
-const TAG_MAX_H: f32 = 82.0;
+pub(super) const TAG_MAX_H: f32 = 82.0;
 
 // ---------- 排序维度 / 方向映射 ----------
 
@@ -169,7 +169,7 @@ fn ghost_toggle(
 }
 
 /// 标签 / 类型用的零描边小按钮：透明底 + 悬停轻灰，选中亮系统蓝。
-fn soft_chip(key: &str, label: &str, selected: bool, hover: f32, p: &Palette) -> Stateful<Div> {
+pub(super) fn soft_chip(key: &str, label: &str, selected: bool, hover: f32, p: &Palette) -> Stateful<Div> {
     div()
         .id(key.to_string())
         .h(px(24.))
@@ -211,8 +211,20 @@ impl AppView {
         let p = self.palette;
         let avail_w = (FILTER_PANEL_W - menu_metrics::PANEL_PAD * 2.0 - metrics::SPACE_8).max(80.0);
 
+        // 外部 Folder 只读视图：复用同一筛选入口，仅提供跨文件夹标签筛选；主图库行为不变。
+        if self.quiet_gallery_active()
+            && self
+                .active_quiet_repo()
+                .is_some_and(|repo| repo.kind == fullfold_core::config::settings::ExternalRepoKind::Folder)
+        {
+            self.fill_quiet_folder_filter_popup(menu, _window, cx);
+            return;
+        }
         self.push_sort_block(menu, &p, cx, is_gallery);
         self.push_state_block(menu, &p, cx);
+        if self.space == AppSpace::Gallery && !self.quiet_gallery_active() {
+            self.push_source_block(menu, &p, cx, avail_w);
+        }
         self.push_kind_block(menu, &p, cx, avail_w);
         self.push_tag_block(menu, &p, cx, avail_w);
         if is_gallery {
@@ -437,6 +449,52 @@ impl AppView {
             ));
         }
         menu.push(row, STATE_ROW_H);
+    }
+
+    // ---- 来源（四来源统一展示时按来源过滤） ----
+
+    fn push_source_block(
+        &mut self,
+        menu: &mut crate::ui::menu::MenuPanel,
+        p: &Palette,
+        cx: &mut Context<Self>,
+        avail_w: f32,
+    ) {
+        menu.block();
+        menu.push(section_head(crate::i18n::t("来源"), p), SEC_HEAD_TOTAL);
+        let mut row = h_flex()
+            .px(px(metrics::SPACE_4))
+            .gap(px(metrics::SPACE_4))
+            .flex_wrap()
+            .flex_shrink_0();
+        let mut widths = Vec::new();
+        for source in [
+            crate::api::ItemSourceKind::Internal,
+            crate::api::ItemSourceKind::Folder,
+            crate::api::ItemSourceKind::Quiet,
+            crate::api::ItemSourceKind::Obsidian,
+        ] {
+            let label = crate::state::external_search::source_label(source);
+            let selected = self.navigation.conds.has_source(source);
+            let key = format!("pop:source:{}", source.as_str());
+            let hover = self.hover_value(&key);
+            widths.push(est_text_width(&label, 11.5) + metrics::SPACE_20);
+            row = row.child(
+                soft_chip(&key, &label, selected, hover, p)
+                    .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                        this.set_hover_target(&key, if *h { 1. } else { 0. });
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.navigation.conds.toggle_source(source);
+                        this.request_query(true);
+                        this.hist_push();
+                        cx.notify();
+                    })),
+            );
+        }
+        let h = wrapped_height(widths, avail_w, 24.0, metrics::SPACE_4, metrics::SPACE_4);
+        menu.push(row, h);
     }
 
     // ---- 类型 ----

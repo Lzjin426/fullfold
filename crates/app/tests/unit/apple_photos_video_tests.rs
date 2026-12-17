@@ -54,6 +54,9 @@ fn quiet_state_for_test() -> QuietState {
         marquee: None,
         marquee_anchor: None,
         apple: ApplePhotosState::default(),
+        external_tags: Default::default(),
+        folder_filter: Default::default(),
+        pending_reveal: None,
     }
 }
 

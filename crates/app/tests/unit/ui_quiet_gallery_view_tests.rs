@@ -476,6 +476,9 @@ fn quiet_state_for_test() -> crate::state::quiet::QuietState {
         marquee: None,
         marquee_anchor: None,
         apple: crate::state::quiet::ApplePhotosState::default(),
+        external_tags: Default::default(),
+        folder_filter: Default::default(),
+        pending_reveal: None,
     }
 }
 
@@ -980,4 +983,86 @@ fn apple_placeholder_action_only_targets_apple_photos_and_distinguishes_states()
         AppleLocalAction::None,
         "普通本地图片保持既有行为"
     );
+}
+
+#[::core::prelude::v1::test]
+fn cross_folder_filter_keeps_same_rel_items_distinct_by_source_and_root() {
+    use crate::state::quiet_folder_filter::{QuietFilterItem, QuietFilterSaved};
+    use crate::ui::quiet_gallery_view::QuietRepo;
+
+    let mut state = quiet_state_for_test();
+    state.root = Some(PathBuf::from("/root/a"));
+    state.repos = vec![
+        QuietRepo {
+            id: "repo-a".into(),
+            name: "A".into(),
+            path: "/root/a".into(),
+            color: None,
+            kind: fullfold_core::config::settings::ExternalRepoKind::Folder,
+            available: true,
+        },
+        QuietRepo {
+            id: "repo-b".into(),
+            name: "B".into(),
+            path: "/root/b".into(),
+            color: None,
+            kind: fullfold_core::config::settings::ExternalRepoKind::Folder,
+            available: true,
+        },
+    ];
+    let key_a = "fes_a|shots/x.png".to_string();
+    let key_b = "fes_b|shots/x.png".to_string();
+    state.flat = Rc::new(vec![image("shots/x.png"), image("shots/x.png")]);
+    state.folder_filter.saved = Some(QuietFilterSaved {
+        flat: Rc::new(vec![image("shots/x.png")]),
+        owners: Rc::new(HashMap::new()),
+        selection: vec!["shots/x.png".into()],
+        anchor_rel: Some("shots/x.png".into()),
+        scroll_y: 420.0,
+    });
+    state.folder_filter.results_applied = true;
+    state.folder_filter.items = vec![
+        QuietFilterItem::new(
+            "repo-a".into(),
+            "fes_a".into(),
+            PathBuf::from("/root/a"),
+            "shots/x.png".into(),
+        ),
+        QuietFilterItem::new(
+            "repo-b".into(),
+            "fes_b".into(),
+            PathBuf::from("/root/b"),
+            "shots/x.png".into(),
+        ),
+    ];
+
+    // 同名不同根：展示身份与来源根都按各自项解析，不串图。
+    assert_eq!(state.item_key(0).as_deref(), Some(key_a.as_str()));
+    assert_eq!(state.item_key(1).as_deref(), Some(key_b.as_str()));
+    assert_ne!(state.item_key(0), state.item_key(1));
+    assert_eq!(state.item_root(0).as_deref(), Some(Path::new("/root/a")));
+    assert_eq!(state.item_root(1).as_deref(), Some(Path::new("/root/b")));
+    assert_eq!(state.index_by_key(&key_b), Some(1));
+    assert_eq!(state.index_by_key(&key_a), Some(0));
+    let owner_b = state.item_owner(1).expect("second item owner");
+    assert_eq!(owner_b.repo_id, "repo-b");
+    assert_eq!(owner_b.root, PathBuf::from("/root/b"));
+    assert_eq!(owner_b.kind, fullfold_core::config::settings::ExternalRepoKind::Folder);
+
+    // 选择第二项（与第一项 rel 相同）时只命中第二项；过期键被收敛清除。
+    state.selection = vec![key_b.clone(), "fes_old|shots/x.png".into()];
+    assert_eq!(state.selected_indices(), vec![1]);
+    assert_eq!(state.selected_single_index(), None);
+    state.clamp_selection();
+    assert_eq!(state.selection, vec![key_b.clone()]);
+    assert_eq!(state.selected_single_index(), Some(1));
+
+    // 清除筛选后身份回到原目录 rel 语义，原目录根仍来自活动仓库（恢复保存的选区与列表）。
+    let saved = state.folder_filter.saved.take().unwrap();
+    state.flat = saved.flat;
+    state.selection = saved.selection;
+    state.folder_filter.reset();
+    assert_eq!(state.item_key(0).as_deref(), Some("shots/x.png"));
+    assert_eq!(state.item_root(0).as_deref(), Some(Path::new("/root/a")));
+    assert_eq!(state.selected_single_index(), Some(0));
 }

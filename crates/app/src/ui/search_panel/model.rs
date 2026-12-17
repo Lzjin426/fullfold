@@ -3,7 +3,56 @@
 //! 这里不碰 GPUI，渲染层、键盘层与单元测试共用同一套语义，
 //! 避免「前缀 / 右侧范围开关 / 空态判断」各写一遍而漂移。
 
-use crate::api::{ItemKind, ScopeFilter};
+use crate::api::{ItemKind, ItemSummary, ScopeFilter};
+
+/// 合并内部标题命中与外部图片命中：图像在前（内部图像 → 外部图像），剪藏/视频在后。
+///
+/// 外部只读图片命中保留 `origin` 来源信息，排序与分组只按 `kind`，不影响剪藏结果顺序。
+pub fn merge_panel_title_hits(
+    internal: &[ItemSummary],
+    external: &[ItemSummary],
+) -> Vec<ItemSummary> {
+    let mut out = Vec::with_capacity(internal.len() + external.len());
+    out.extend(
+        internal
+            .iter()
+            .filter(|item| item.kind == ItemKind::Image)
+            .cloned(),
+    );
+    out.extend(
+        external
+            .iter()
+            .filter(|item| item.kind == ItemKind::Image)
+            .cloned(),
+    );
+    out.extend(
+        internal
+            .iter()
+            .filter(|item| item.kind != ItemKind::Image)
+            .cloned(),
+    );
+    out
+}
+
+/// 面板状态判定（带外部图片异步查询）：内部有命中即可先展示，外部待回且零命中时显示搜索中。
+pub fn panel_view_state_with_external(
+    has_text: bool,
+    querying: bool,
+    external_pending: bool,
+    has_error: bool,
+    hit_count: usize,
+) -> PanelViewState {
+    if has_text && !querying && !has_error && hit_count > 0 {
+        PanelViewState::Results
+    } else {
+        panel_view_state(
+            has_text,
+            querying || (external_pending && hit_count == 0),
+            has_error,
+            hit_count,
+        )
+    }
+}
 
 /// 面板作用域：全部 / 图像 / 剪藏。
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -207,7 +256,7 @@ mod tests {
         PanelScope, PanelViewState, effective_panel_query, ordered_title_indices, panel_view_state,
         parse_panel_query, scope_switch_query, title_highlight_spans,
     };
-    use crate::api::{ItemKind, ScopeFilter};
+    use crate::api::{ItemKind, ItemSummary, ScopeFilter};
 
     #[test]
     fn prefix_parses_scope_and_strips() {

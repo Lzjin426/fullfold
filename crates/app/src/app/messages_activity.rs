@@ -93,6 +93,8 @@ impl AppView {
             } => {
                 self.apply_quiet_thumb(source, px, generation, path, cx);
             }
+            msg @ (Msg::ExternalFolderTagsResolved { .. } | Msg::ExternalFolderTagsEdited { .. }) => self.handle_external_tag_message(msg, window, cx),
+            msg @ Msg::ExternalFolderTagsFiltered { .. } => self.handle_external_folder_filter_message(msg, window, cx),
             Msg::ApplePhotosStatus(status) => {
                 self.apply_apple_photos_status(status, cx);
             }
@@ -512,9 +514,7 @@ impl AppView {
                         "trash" => {
                             self.defer_query_after_exit();
                         }
-                        "restore" | "purge" | "empty_trash" => {
-                            self.request_query(true);
-                        }
+                        "restore" | "purge" | "empty_trash" => self.request_query(true),
                         "patch_many" => {
                             self.load_selection();
                             self.defer_query_after_exit();
@@ -544,6 +544,7 @@ impl AppView {
                         | "delete_tag" => {
                             self.load_selection();
                             self.request_query(false);
+                            self.notify_tag_op_done(what);
                         }
                         _ => {
                             if self.edit_may_change_view() {
@@ -554,13 +555,14 @@ impl AppView {
                 }
                 Err(e) => {
                     self.pending_deleted_folder = None;
+                    self.clear_pending_tag_notice(what);
                     // 改色失败：本地乐观值还没落盘，重拉盘上状态让侧栏回滚。
                     if let Some(job) = folder_resync_job_after_failure(what, self.space.scope()) {
                         self.bg.send(job);
                     }
                     self.notify_important(
                         "op-failed",
-                        crate::i18n::t("操作未完成"),
+                        crate::ui::inspector::tag_op_error_title(what),
                         e,
                         true,
                         None,

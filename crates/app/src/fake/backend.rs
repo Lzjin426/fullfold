@@ -83,6 +83,7 @@ impl Backend for FakeBackend {
                         ))
                     })
                     .filter(|path| path.is_file()),
+                origin: None,
             })
             .collect();
         Ok(Page { items, total })
@@ -140,6 +141,18 @@ impl Backend for FakeBackend {
                     })
                 }
                 ImportSource::Bytes { filename, .. } => Some(filename),
+                ImportSource::TaggedPath { path, .. } => Some(if path
+                    .file_name()
+                    .map(|f| f.to_string_lossy().to_string())
+                    .unwrap_or_default()
+                    .is_empty()
+                {
+                    "image".into()
+                } else {
+                    path.file_name()
+                        .map(|f| f.to_string_lossy().to_string())
+                        .unwrap_or_else(|| "image".into())
+                }),
                 ImportSource::LocalVideo { filename, path, .. } => Some(if filename.trim().is_empty() {
                     path.file_name()
                         .map(|f| f.to_string_lossy().to_string())

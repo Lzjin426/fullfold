@@ -38,6 +38,10 @@ pub struct AppleImportItem {
     pub height: u32,
 }
 
+/// 重试清理外部关联的结果结论：Cleaned 真清理；Stale 旧删除/已重建/切库等被拒且未写盘。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TagCleanupOutcome { Cleaned, Stale }
+
 pub enum Job {
     Open {
         path: PathBuf,
@@ -99,6 +103,8 @@ pub enum Job {
         folder: Option<FolderId>,
         /// 批量导入取消旗标：每个文件之间检查，取消后已导入的保留。
         cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        /// 外部只读仓库导入：后台按当前库外部标签记录核对后随原件带入标签。
+        external_tags: Option<ExternalImportTags>,
     },
     /// 统计可删重建缓存占用（设置 → 存储与数据）。
     CacheUsage,
@@ -426,6 +432,72 @@ pub enum Job {
         folder: Option<FolderId>,
         cancel: Arc<std::sync::atomic::AtomicBool>,
     },
+    /// 外部 Folder 图片标签核对：后台串行打开库内 store，只核对目标图片内容摘要。
+    ExternalFolderTagsResolve {
+        library_root: PathBuf,
+        repo_id: String,
+        source_id: String,
+        root: PathBuf,
+        rel: String,
+        generation: u64,
+    },
+    /// 外部 Folder 跨目录标签筛选：只查已打标记录与允许来源交集，按需核对实际候选。
+    ExternalFolderTagFilter {
+        library_root: PathBuf,
+        round: u64,
+        tags: Vec<String>,
+        sources: Vec<ExternalFolderFilterSource>,
+    },
+    /// 主库删除标签已成功后，单独重试清理外部文件夹旧关联（不再触碰主库标签）。
+    ExternalFolderTagCleanup {
+        library_root: PathBuf,
+        name: String,
+        delete_id: u64,
+    },
+    /// 外部图片搜索（本机文件夹 / Quiet / Obsidian）：先回报已有索引结果，
+    /// 再按需在后台同步未索引来源后回报更新结果（不阻塞界面线程）。
+    ExternalSearch {
+        library_root: PathBuf,
+        generation: u64,
+        round: u64,
+        query: fullfold_core::external_search::ExternalSearchQuery,
+        repos: Vec<ExternalSearchRepo>,
+        /// 本会话尚未同步过的仓库 id；空表示只查已有索引。
+        sync_repos: Vec<String>,
+    },
+    /// Ctrl+K 图像搜索面板外部命中：只读已有索引，必要时按需后台同步来源后更新。
+    PanelExternalSearch {
+        library_root: PathBuf,
+        generation: u64,
+        query: fullfold_core::external_search::ExternalSearchQuery,
+        repos: Vec<ExternalSearchRepo>,
+        sync_repos: Vec<String>,
+    },
+    /// 读取活跃外部来源的已验证标签计数（只读已有索引，不扫盘、不读原件）。
+    ExternalTagCounts {
+        library_root: PathBuf,
+        generation: u64,
+        repos: Vec<ExternalSearchRepo>,
+    },
+    /// 外部搜索结果缩略图：按绝对路径生成/取缓存，云端占位不打开下载。
+    ExternalThumb {
+        id: ItemId,
+        source: PathBuf,
+        px: u32,
+    },
+    /// 外部 Folder 图片单图标签增删：校验库、来源、内容摘要与已有标签目录后串行写入。
+    ExternalFolderTagEdit {
+        library_root: PathBuf,
+        repo_id: String,
+        source_id: String,
+        root: PathBuf,
+        rel: String,
+        tag: String,
+        remove: bool,
+        expected_sha256: Option<String>,
+        scope: ScopeFilter,
+        generation: u64,
+    },
     Rescan,
 }
 
@@ -472,3 +544,63 @@ pub struct VideoIntakeNotice {
 }
 
 pub use super::protocol_msgs::Msg;
+
+/// 外部 Folder 图片标签核对结果（仅 `Verified` 允许展示标签）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ExternalTagLookupOutcome {
+    Untagged,
+    Verified { tags: Vec<String>, sha256: String },
+    Replaced { sha256: String },
+    Hidden,
+}
+
+/// 外部 Folder 图片单图标签写入成功后返回的标签与当前内容摘要。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExternalTagWriteResult {
+    pub tags: Vec<String>,
+    pub sha256: String,
+}
+
+/// 跨文件夹筛选允许访问的已挂载 Folder 来源。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExternalFolderFilterSource {
+    pub repo_id: String,
+    pub source_id: String,
+    pub root: PathBuf,
+}
+
+/// 跨文件夹筛选命中项：携带所属仓库/来源根与实际图片元数据。
+#[derive(Clone, Debug)]
+pub struct ExternalFolderFilterHit {
+    pub repo_id: String,
+    pub source_id: String,
+    pub root: PathBuf,
+    pub image: fullfold_core::quiet_gallery::QuietImage,
+}
+
+/// 外部图片搜索来源（侧栏仓库 + 当前扫描根）。
+#[derive(Clone, Debug)]
+pub struct ExternalSearchRepo {
+    pub repo_id: String,
+    pub repo_name: String,
+    pub kind: fullfold_core::config::settings::ExternalRepoKind,
+    /// 实际扫描根（Obsidian 解析附件目录后可能不是仓库根）。
+    pub scan_root: PathBuf,
+    /// 仓库根（用于所属文件夹展示前缀）。
+    pub repo_root: PathBuf,
+}
+
+/// 外部导入时待后台核对的标签来源条目：原文件路径 + 标签来源根 + 相对路径。
+#[derive(Clone, Debug)]
+pub struct ExternalImportTagEntry {
+    pub path: PathBuf,
+    pub root: PathBuf,
+    pub rel: String,
+}
+
+/// 外部导入随原件携带标签所需上下文。
+#[derive(Clone, Debug)]
+pub struct ExternalImportTags {
+    pub library_root: PathBuf,
+    pub entries: Vec<ExternalImportTagEntry>,
+}

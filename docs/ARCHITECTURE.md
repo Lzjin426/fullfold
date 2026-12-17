@@ -31,6 +31,7 @@
 
 1. **图库与剪藏持久化（单一真相源）**
    - 磁盘真相源只有图库目录 `YYYY/YYYY-MM/<id>/item.json` 与 `files/` 原始文件；`.fullfold/index.db`（SQLite + FTS5，兼容旧 `.tuxia/`）与 `cache/thumbs/` 均属可删重建派生层。
+   - 本机文件夹 / Quiet / Obsidian 图片的 Fullfold 标签只记在库内 `.fullfold/external-tags.json`；四来源统一搜图的 SQLite + FTS5 索引在 `.fullfold/cache/external-search.db`（可删重建，只索引图片文件名、所属文件夹名、仓库名与 Fullfold 标签，Apple 照片不建索引，绝不写外部目录）。
    - UI 操作发出 `bg::Job` → `bg/mod.rs` 后台线程执行 `Backend` → 通过 `Msg` 与容量 1 唤醒通道回推 UI，绝不阻塞主线程。
 2. **浏览器捕获链路（扩展 ↔ 本地桥 ↔ 核心库）**
    - 扩展按 `extension/src/lib/sites/registry.ts` 匹配 12 个站点适配器（未命中回退 Defuddle 活 DOM 提取），在浏览器上下文内直拉防盗链图片并经 `payload.ts` 预检限额。

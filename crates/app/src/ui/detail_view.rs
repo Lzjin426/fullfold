@@ -488,7 +488,7 @@ impl AppView {
                 .clone()
                 .filter_map(|ix| {
                     let image = self.quiet.flat.get(ix)?.clone();
-                    let root = self.quiet.root.clone()?;
+                    let root = self.quiet.item_root(ix)?;
                     let thumb = self.quiet.thumbs.thumb(&image, ix, &root, &self.bg, 128);
                     Some((ix, thumb, p.subtle))
                 })
