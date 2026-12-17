@@ -363,8 +363,6 @@ fn video_mode_visibility_and_player_page() {
             autoplay: true,
             resume_ms: None,
             is_gif: false,
-            remote_url: None,
-            attempt: 0,
         }),
         occluded: false,
         destroy: false,
@@ -432,8 +430,6 @@ fn occluded_video_first_mount_and_reload_defer_autoplay_until_unoccluded() {
             autoplay: true,
             resume_ms: None,
             is_gif: false,
-            remote_url: None,
-            attempt: 0,
         }),
         occluded,
         destroy: false,
@@ -466,20 +462,20 @@ fn occluded_video_first_mount_and_reload_defer_autoplay_until_unoccluded() {
         format!(r#"{{"type":"video-progress","video_id":"v0","sec":12,"generation":{generation}}}"#)
     };
     let first_progress = message(&job);
-    assert!(host.current_video_event(&first_progress, "cap_occ", "v0", None).is_some());
+    assert!(host.current_video_event(&first_progress, "cap_occ", "v0").is_some());
     frame.origin = (30.0, 60.0);
     frame.size = (900.0, 506.0);
     frame.video.as_mut().unwrap().resume_ms = Some(12_000);
     assert!(host.sync(&frame).create.is_none());
-    assert!(host.current_video_event(&first_progress, "cap_occ", "v0", None).is_some());
+    assert!(host.current_video_event(&first_progress, "cap_occ", "v0").is_some());
     frame.item_id = "cap_second".to_string();
     let second = host.sync(&frame).create.expect("switch to another v0");
-    assert!(host.current_video_event(&first_progress, "cap_second", "v0", None).is_none());
-    assert!(host.current_video_event(&message(&second), "cap_second", "v0", None).is_some());
+    assert!(host.current_video_event(&first_progress, "cap_second", "v0").is_none());
+    assert!(host.current_video_event(&message(&second), "cap_second", "v0").is_some());
     frame.item_id = "cap_occ".to_string();
     let reopened = host.sync(&frame).create.expect("return to the original v0");
-    assert!(host.current_video_event(&first_progress, "cap_occ", "v0", None).is_none());
-    assert!(host.current_video_event(&message(&reopened), "cap_occ", "v0", None).is_some());
+    assert!(host.current_video_event(&first_progress, "cap_occ", "v0").is_none());
+    assert!(host.current_video_event(&message(&reopened), "cap_occ", "v0").is_some());
 
     // 创建在飞时进入遮挡：必须作废在飞创建，防旧任务晚到安装后漏声。
     let mut racing = SnapshotHost::new();
@@ -530,8 +526,6 @@ fn player_html_escapes_and_encodes() {
         autoplay: true,
         resume_ms: Some(12_500),
         is_gif: false,
-            remote_url: None,
-            attempt: 0,
     });
     assert!(!html.contains("<script>alert"), "标题必须转义");
     assert!(html.contains("&lt;script&gt;"), "标题必须转义为实体");

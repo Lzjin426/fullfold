@@ -23,7 +23,6 @@ pub mod reader_inline_html;
 #[path = "reader/mod.rs"]
 pub mod reader_pane;
 pub mod reader_video;
-pub(crate) mod reader_video_online;
 pub mod search_panel;
 pub mod select;
 pub mod shared;

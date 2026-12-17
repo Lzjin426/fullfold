@@ -14,7 +14,6 @@ mod host_sync;
 pub(crate) mod freeze;
 mod links;
 pub(crate) mod protocol;
-pub(crate) mod remote_media;
 pub(crate) mod video_player;
 
 #[cfg(target_os = "macos")]
@@ -123,6 +122,7 @@ pub(crate) fn video_corner_radius() -> Option<u32> {
     None
 }
 
+/// 内嵌快照的宿主状态。
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[doc(hidden)]
 pub enum SnapshotState {
@@ -181,7 +181,6 @@ pub struct CreateJob {
     pub item_id: String,
     pub mount: SnapshotMount,
     pub video_options: Arc<RwLock<VideoPlayerOptions>>,
-    pub(crate) remote_failure: remote_media::RemoteMediaFailureSlot,
     pub url: String,
     pub origin: (f64, f64),
     pub size: (f64, f64),
@@ -197,7 +196,6 @@ pub struct CreateJob {
 pub struct SnapshotHost {
     mount: SnapshotMount,
     video_options: Arc<RwLock<VideoPlayerOptions>>,
-    remote_failure: remote_media::RemoteMediaFailureSlot,
     links_tx: async_channel::Sender<String>,
     links_rx: async_channel::Receiver<String>,
     ipc_tx: async_channel::Sender<String>,
@@ -236,7 +234,6 @@ impl SnapshotHost {
         Self {
             mount: Arc::new(RwLock::new(None)),
             video_options: Arc::new(RwLock::new(VideoPlayerOptions::default())),
-            remote_failure: remote_media::new_remote_media_failure_slot(),
             links_tx,
             links_rx,
             ipc_tx,
@@ -313,9 +310,6 @@ impl SnapshotHost {
         let video_mode = frame.video.is_some();
         if !frame.mode_snapshot && !video_mode {
             self.freeze.clear();
-            // 挂起即失效当前挂载：在飞的远程中继按授权快照比对后立刻中止后续读取。
-            if let Ok(mut guard) = self.mount.write() { *guard = None; }
-            remote_media::clear_remote_media_failure(&self.remote_failure);
             if !self.sheltered {
                 trace("suspend (mode=clean)");
                 if let Some(live) = &self.live {
@@ -396,17 +390,11 @@ impl SnapshotHost {
             Some(video) => video_load_url(&frame.item_id, &video.video_id, self.video_generation),
             None => load_url(&frame.item_id),
         };
-        let mut mount_identity_changed = false;
         if let Ok(mut guard) = self.mount.write() {
-            mount_identity_changed = guard
-                .as_ref()
-                .is_none_or(|current| !freeze::same_mount_authorization(current, &mount));
-            if guard.as_ref() != Some(&mount) {
+            let needs_write = guard.as_ref() != Some(&mount);
+            if needs_write {
                 *guard = Some(mount.clone());
             }
-        }
-        if mount_identity_changed {
-            remote_media::clear_remote_media_failure(&self.remote_failure);
         }
         self.mounted_item = Some(frame.item_id.clone());
         self.mounted_source_url = frame.source_url.clone();
@@ -437,7 +425,6 @@ impl SnapshotHost {
                 item_id: frame.item_id.clone(),
                 mount: self.mount.clone(),
                 video_options: self.video_options.clone(),
-                remote_failure: self.remote_failure.clone(),
                 url,
                 origin: (rect.0, rect.1),
                 size: (rect.2, rect.3),
@@ -539,9 +526,16 @@ impl SnapshotHost {
 
     /// 只接收当前条目、视频和页面代次发出的消息。
     #[doc(hidden)]
-    pub fn current_video_event(&self, message: &str, item_id: &str, video_id: &str, expected_attempt: Option<u64>) -> Option<VideoIpcEvent> {
-        if !self.has_video(item_id, video_id) { return None; }
-        video_player::parse_mounted_video_event(message, video_id, self.video_generation, expected_attempt)
+    pub fn current_video_event(
+        &self,
+        message: &str,
+        item_id: &str,
+        video_id: &str,
+    ) -> Option<VideoIpcEvent> {
+        if !self.has_video(item_id, video_id) {
+            return None;
+        }
+        video_player::parse_mounted_video_event(message, video_id, self.video_generation)
     }
 
     /// 设置加载期主题底色（应用画布色）：只影响空文档期的原生/页面底色，
@@ -671,7 +665,6 @@ impl SnapshotHost {
         if let Ok(mut guard) = self.mount.write() {
             *guard = None;
         }
-        remote_media::clear_remote_media_failure(&self.remote_failure);
         self.create_gen += 1;
         self.state = SnapshotState::Idle;
         self.mounted_item = None;
@@ -685,21 +678,6 @@ impl SnapshotHost {
         self.annotation_sig = None;
         self.adopt_sig = None;
         self.focus_return_pending = false;
-    }
-
-    pub(crate) fn take_remote_media_failure(&mut self) -> Option<remote_media::RemoteMediaFailure> {
-        remote_media::take_remote_media_failure(
-            &self.remote_failure,
-            self.mounted_item.as_deref(),
-            self.mounted_video.as_ref(),
-            self.video_generation,
-        )
-    }
-
-    /// 测试用：读取当前挂载快照，核验挂起/销毁后旧挂载已失效。
-    #[doc(hidden)]
-    pub fn mounted_snapshot(&self) -> Option<MountedSnapshot> {
-        self.mount.read().ok().and_then(|guard| guard.clone())
     }
 
     #[doc(hidden)]
@@ -723,7 +701,6 @@ pub(crate) fn create(
         raw,
         job.mount.clone(),
         job.video_options.clone(),
-        job.remote_failure.clone(),
         &job.url,
         job.origin,
         job.size,
@@ -759,5 +736,46 @@ pub(crate) fn create(_raw: (), job: &CreateJob) -> Result<active::Live, String> 
 }
 
 #[cfg(test)]
-#[path = "../../../tests/unit/webview_host_tests.rs"]
-mod tests;
+mod tests {
+    use super::{stub, video_corner_radius, CreateJob, NativeWebView};
+    use std::sync::{Arc, RwLock};
+
+    #[test]
+    fn stub_backend_satisfies_native_webview_contract() {
+        let live: &dyn NativeWebView = &stub::Live;
+        assert!(live.set_rect((0.0, 0.0), (800.0, 600.0), 2.0).is_ok());
+        assert!(live.set_corner_radius(Some(12)).is_ok());
+        assert!(live.set_corner_radius(None).is_ok());
+        assert!(live.set_visible(true).is_ok());
+        assert!(live.set_visible(false).is_ok());
+        assert!(live.focus_parent().is_ok());
+        assert!(live.focus_webview().is_ok());
+        assert!(live.load("about:blank").is_ok());
+        assert!(live.capture_snapshot().is_none());
+        assert!(!stub::capture_freeze_supported());
+
+        let (links, _) = async_channel::unbounded();
+        let (ipc, _) = async_channel::unbounded();
+        let job = CreateJob {
+            generation: 1,
+            item_id: "item-1".to_string(),
+            mount: Arc::new(RwLock::new(None)),
+            video_options: Arc::new(RwLock::new(super::VideoPlayerOptions::default())),
+            url: "fullfold://localhost/item-1/snapshot.html".to_string(),
+            origin: (0.0, 0.0),
+            size: (640.0, 480.0),
+            scale: 1.0,
+            bg: (255, 255, 255),
+            links,
+            ipc,
+        };
+        assert!(stub::create_stub(&job).is_err());
+    }
+
+    #[test]
+    fn video_player_never_requests_native_rounding() {
+        // 视频播放区统一干脆直角：Windows CreateRoundRectRgn 与 macOS CALayer
+        // 圆角都不再参与，双端不会出现「圆角叠直角」。
+        assert_eq!(video_corner_radius(), None);
+    }
+}

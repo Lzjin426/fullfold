@@ -39,7 +39,7 @@ pub fn video_url_from_text(text: &str) -> Option<String> {
     url_from_text(text).filter(|url| is_video_link(url))
 }
 
-pub(crate) fn is_direct_media(url: &str) -> bool {
+fn is_direct_media(url: &str) -> bool {
     const VIDEO_EXTS: [&str; 5] = [".mp4", ".m3u8", ".webm", ".mov", ".mkv"];
     let rest = url
         .trim()
@@ -72,6 +72,31 @@ pub(crate) const VIDEO_LOGIN_REQUIRED_HINT: &str = "这条视频需要登录该�
 
 /// 来源返回 404/410 时的下载提示：明确但不武断地说明链接可能失效，保留重试与原网页入口。
 pub(crate) const VIDEO_LINK_EXPIRED_HINT: &str = "这个视频的链接可能已失效，可以点「重试」；如果原网页仍可访问，也可以打开原网页查看。";
+
+/// 下载失败行的原网页入口。登录提示沿用条目来源，失效提示只提供可打开的原网页。
+pub(crate) fn download_failure_source_url(
+    reason: &str,
+    video_page_url: &str,
+    video_media_url: Option<&str>,
+    item_source_url: Option<&str>,
+) -> Option<String> {
+    if reason == crate::i18n::t(VIDEO_LOGIN_REQUIRED_HINT) {
+        return item_source_url.map(str::to_owned);
+    }
+    if reason != crate::i18n::t(VIDEO_LINK_EXPIRED_HINT) {
+        return None;
+    }
+
+    std::iter::once(video_page_url)
+        .chain(item_source_url)
+        .map(str::trim)
+        .find(|url| {
+            !url.is_empty()
+                && !is_direct_media(url)
+                && !video_media_url.is_some_and(|media| media.trim().eq_ignore_ascii_case(url))
+        })
+        .and_then(|url| crate::platform::shell::validate_http_url(url).ok())
+}
 
 /// 下载进度文案：收到首个字节前显示连接状态。
 pub(crate) fn download_progress_label(downloaded: u64, total: Option<u64>) -> String {

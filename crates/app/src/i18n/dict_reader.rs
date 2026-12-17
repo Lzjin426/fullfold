@@ -246,13 +246,4 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("查看", "View"),
     ("{failed}/{total} 可重试", "{failed}/{total} retryable"),
     ("{n} 条", "{n} done"),
-    ("在线播放", "Play online"),
-    ("重试在线播放", "Retry online playback"),
-    ("在线视频直链不可用，请打开原网页或下载到本地", "Online video link is unavailable. Open the source page or download locally."),
-    ("该视频没有公开的视频直链（可能需登录、受平台限制或仅支持在原网页播放）", "This video has no public direct link (it may require sign-in, be restricted by the platform, or only play on the source page)."),
-    ("该视频是分片流，暂不支持原位在线播放（可在原网页观看或下载到本地）", "This video is a segmented stream and cannot play inline yet (watch it on the source page or download locally)."),
-    ("该视频直链无法在正文直接访问（可能已过期、需要登录或受站点限制），可在原网页观看或下载到本地", "This video link cannot be accessed inline (it may be expired, require sign-in, or be restricted). Watch it on the source page or download locally."),
-    ("当前平台不支持正文内嵌在线播放，可下载到本地或在原网页查看", "Inline online playback is not supported on this platform. Download locally or open the source page."),
-    ("在线视频加载失败：可能是链接已过期、需要登录、站点受限或格式不支持。可打开原网页查看，或下载到本地。", "Online video failed to load: the link may have expired, require sign-in, be restricted, or use an unsupported format. Open the source page or download locally."),
-    ("当前网络下无法在这里播放，请打开原网页观看", "Playback is unavailable on the current network. Open the original page to watch."),
 ];

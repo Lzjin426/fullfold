@@ -586,8 +586,6 @@ fn b6_player_html_escapes_script_breakout_and_rejects_unsafe_ids_and_nan_ipc() {
         autoplay: true,
         resume_ms: None,
         is_gif: false,
-        remote_url: None,
-        attempt: 0,
     });
     // `<script>` 内严禁出现未转义的 `</script>`（整页只能有末尾那 1 处闭合标签）。
     assert_eq!(html.matches("</script>").count(), 1);
@@ -868,10 +866,9 @@ fn item55_inline_play_error_and_autoscroll_state_lifecycle() {
     assert!(state.active_video.is_none());
     assert!(!state.active_video_autoscroll_pending);
     assert_eq!(
-        state.inline_play_error_for("cap_1", "v1").map(|e| e.message.as_str()),
+        state.inline_play_error_for("cap_1", "v1"),
         Some("无法初始化播放器")
     );
-    assert_eq!(state.inline_play_error_for("cap_1", "v1").map(|e| e.online), Some(false));
     assert_eq!(state.inline_play_error_for("cap_1", "v2"), None);
 
     // 再次激活或显式清除时必须清空旧错误并重新武装首帧滚入标记。
@@ -919,192 +916,11 @@ fn item55_video_page_for_handles_symlinked_files_root() {
 }
 
 #[::core::prelude::v1::test]
-fn online_block_action_prefers_local_and_keeps_explicit_download_path() {
-    use crate::ui::reader_video_online::{InlineBlockAction, inline_block_action, open_page_url};
-
-    let mut public = ItemVideo {
-        id: "v1".to_string(),
-        media_url: Some("https://cdn.example.com/a.mp4".to_string()),
-        ..Default::default()
-    };
-    // 本地副本始终优先，即使同时存在公开直链。
-    assert_eq!(inline_block_action(true, &public), InlineBlockAction::LocalPlay);
-    #[cfg(any(target_os = "windows", target_os = "macos"))]
-    {
-        assert_eq!(inline_block_action(false, &public), InlineBlockAction::OnlinePlay);
-        // 受限/非公网/带凭据/分片流一律不提供在线播放入口，保留原下载语义。
-        for bad in [
-            None,
-            Some("blob:https://example.com/x"),
-            Some("file:///tmp/a.mp4"),
-            Some("http://10.0.0.8/a.mp4"),
-            Some("https://alice:secret@cdn.example.com/a.mp4"),
-            Some("https://cdn.example.com/live/a.m3u8"),
-        ] {
-            public.media_url = bad.map(str::to_string);
-            assert_eq!(
-                inline_block_action(false, &public),
-                InlineBlockAction::DownloadOnly,
-                "不可控直链不得启用原位在线播放：{bad:?}"
-            );
-        }
-    }
-    public.media_url = None;
-    assert_eq!(inline_block_action(false, &public), InlineBlockAction::DownloadOnly);
-
-    // 打开原网页优先视频自身原页，回退条目来源页；非 http(s) 一律不给入口。
-    assert_eq!(
-        open_page_url(" https://example.com/post/1 ", Some("https://example.com/fallback")).as_deref(),
-        Some("https://example.com/post/1")
-    );
-    assert_eq!(
-        open_page_url("", Some("https://example.com/fallback")).as_deref(),
-        Some("https://example.com/fallback")
-    );
-    assert_eq!(open_page_url("javascript:alert(1)", Some("file:///tmp/a")), None);
-    assert_eq!(open_page_url("", None), None);
-}
-
-#[::core::prelude::v1::test]
-fn online_error_state_is_bound_to_video_and_retry_rearms_attempt() {
-    let mut state = crate::state::video::VideoState::default();
-    state.activate_video("cap_1".into(), "v1".into());
-    let first_attempt = state.active_video_attempt;
-    assert_eq!(first_attempt, 1);
-
-    state.set_inline_play_error_online("cap_1".into(), "v1".into(), "在线失败".into());
-    assert!(state.active_video.is_none(), "在线失败必须卸载活跃播放，避免残留声音");
-    let error = state.inline_play_error_for("cap_1", "v1").unwrap();
-    assert!(error.online);
-    assert_eq!(error.message, "在线失败");
-    assert!(state.inline_play_error_for("cap_1", "v2").is_none(), "不得串到同条目其它视频");
-    assert!(state.inline_play_error_for("cap_2", "v1").is_none(), "不得串到其它条目");
-    assert!(state.downloads.is_empty(), "在线失败不得触发或伪装成下载");
-
-    // 失败卸载后重试激活在线播放：尝试编号递增、旧错误清除；旧尝试的迟到回调会被编号校验拒绝。
-    state.activate_video("cap_1".into(), "v1".into());
-    assert_eq!(state.active_video_attempt, first_attempt + 1);
-    assert!(state.inline_play_error_for("cap_1", "v1").is_none());
-    assert!(state.downloads.is_empty());
-    // 同一活跃视频再次激活（灯箱放大/缩回）不更换尝试编号，避免强制重载播放页。
-    state.activate_video("cap_1".into(), "v1".into());
-    assert_eq!(state.active_video_attempt, first_attempt + 1);
-    // 卸载后重新点播才开启新的尝试。
-    state.deactivate_video();
-    state.activate_video("cap_1".into(), "v1".into());
-    assert_eq!(state.active_video_attempt, first_attempt + 2);
-}
-
-#[::core::prelude::v1::test]
-fn download_success_clears_matching_online_error_and_preserves_resume_and_pause() {
-    let mut state = crate::state::video::VideoState::default();
-    state.activate_video("cap_1".into(), "v1".into());
-    let attempt = state.active_video_attempt;
-    state.record_progress("v1", 12.5);
-    assert!(state.active_should_autoplay(), "初始激活应自动开播");
-    state.record_playback_state("v1", true);
-    assert!(state.active_video_paused);
-    assert!(!state.active_should_autoplay(), "暂停后切本地不得自动续播");
-    state.record_playback_state("v2", false);
-    assert!(state.active_video_paused, "非活跃视频的暂停事件不得串写");
-
-    // 在线播放中下载完成：转本地保留最新续播点与暂停态，不更换尝试编号、不自动恢复播放。
-    state.on_local_video_ready("cap_1", "v1");
-    assert_eq!(state.active_video_resume_sec, Some(12.5));
-    assert!(state.active_video_paused, "转本地必须保留暂停状态");
-    assert_eq!(state.active_video_attempt, attempt);
-    assert_eq!(state.active_video, Some(("cap_1".into(), "v1".into())));
-
-    // 在线→本地会因资源变化真实重载一次，但新播放页必须继承暂停态与最新续播点。
-    let remote_page = VideoPage {
-        video_id: "v1".into(),
-        file: String::new(),
-        poster: None,
-        title: "在线视频".into(),
-        autoplay: true,
-        resume_ms: None,
-        is_gif: false,
-        remote_url: Some("https://cdn.example.com/v.mp4".into()),
-        attempt,
-    };
-    let local_page = VideoPage {
-        video_id: "v1".into(),
-        file: "videos/v1.mp4".into(),
-        poster: None,
-        title: "在线视频".into(),
-        autoplay: state.active_should_autoplay(),
-        resume_ms: state
-            .active_video_resume_sec
-            .map(|sec| (sec * 1000.0).round() as u64),
-        is_gif: false,
-        remote_url: None,
-        attempt,
-    };
-    assert!(
-        !local_page.autoplay,
-        "暂停中在线转本地的新播放页不得自动开播"
-    );
-    assert!(
-        crate::platform::webview::video_mount_changed(
-            Some("cap_1"),
-            Some(&remote_page),
-            None,
-            "cap_1",
-            Some(&local_page),
-            None,
-        ),
-        "在线转本地资源变化必须重载以切到本地文件"
-    );
-    let html = player_html(&local_page);
-    assert!(
-        !html.contains(" autoplay") && html.contains("if(false)v.play()"),
-        "新页初始不自动播放"
-    );
-    assert!(html.contains("resumeSec=12.500"), "新页从最新进度续播且不丢点");
-
-    // 旧在线错误只清理匹配的 (item, video)，不误清其它视频，也不自动激活播放。
-    state.deactivate_video();
-    state.set_inline_play_error_online("cap_1".into(), "v1".into(), "在线失败".into());
-    state.on_local_video_ready("cap_1", "v2");
-    assert!(state.inline_play_error_for("cap_1", "v1").is_some(), "不得误清其它视频错误");
-    state.on_local_video_ready("cap_1", "v1");
-    assert!(state.inline_play_error_for("cap_1", "v1").is_none());
-    assert!(state.active_video.is_none(), "下载完成不得隐式激活播放");
-    assert!(state.downloads.is_empty());
-}
-
-#[::core::prelude::v1::test]
-fn failed_lightbox_exits_without_implicit_retry_and_keeps_source_error() {
-    let mut state = crate::state::video::VideoState::default();
-    state.activate_video("cap_1".into(), "v1".into());
-    state.lightbox = Some(("cap_1".into(), "v1".into()));
-    // 模拟在线失败处理器：先退出失败灯箱，再记录在线错误（卸载活跃槽位）。
-    state.clear_lightbox_for("cap_1", "v1");
-    assert_eq!(state.lightbox, None, "失败灯箱不得留在空画面");
-    state.set_inline_play_error_online("cap_1".into(), "v1".into(), "在线失败".into());
-    assert!(state.active_video.is_none());
-
-    // 若失败状态下仍残留灯箱，关闭护栏只退出灯箱、保留错误、不恢复 active_video/不开启新尝试。
-    state.lightbox = Some(("cap_1".into(), "v1".into()));
-    let attempt = state.active_video_attempt;
-    assert!(state.dismiss_failed_lightbox("cap_1", "v1"));
-    assert_eq!(state.lightbox, None);
-    assert!(state.active_video.is_none(), "关闭失败灯箱不得触发隐式在线重试");
-    assert_eq!(state.active_video_attempt, attempt, "不得推进尝试编号发起新请求");
-    assert!(state.inline_play_error_for("cap_1", "v1").is_some(), "原网页/重试入口必须保留");
-
-    // 无错误的灯箱不命中失败护栏，照常走原有恢复路径。
-    state.lightbox = Some(("cap_1".into(), "v2".into()));
-    assert!(!state.dismiss_failed_lightbox("cap_1", "v2"));
-    assert!(state.lightbox.is_some());
-}
-
-#[::core::prelude::v1::test]
 fn download_link_expired_hint_keeps_retry_and_only_offers_valid_source_page() {
     use crate::i18n::{Lang, t, translate_for};
-    use crate::ui::reader_video_online::{failure_row_offers_source_page, failure_source_page_url};
     use crate::video_intake::{
         VIDEO_LINK_EXPIRED_HINT, VIDEO_LOGIN_REQUIRED_HINT, download_error_text,
+        download_failure_source_url,
     };
     use fullfold_core::video::VideoError as E;
 
@@ -1145,13 +961,20 @@ fn download_link_expired_hint_keeps_retry_and_only_offers_valid_source_page() {
     assert!(en_lower.contains("retry"), "{en}");
     assert!(!en.contains("404") && !en.contains("410"), "{en}");
 
-    // 失败行入口条件：只有登录提示与链接可能失效提示显示「打开原网页」。
-    assert!(failure_row_offers_source_page(&t(VIDEO_LOGIN_REQUIRED_HINT)));
-    assert!(failure_row_offers_source_page(&t(VIDEO_LINK_EXPIRED_HINT)));
-    assert!(failure_row_offers_source_page(&expired));
-    assert!(!failure_row_offers_source_page(&unsupported));
-    assert!(!failure_row_offers_source_page(&network));
-    assert!(!failure_row_offers_source_page("下载失败：未识别的错误"));
+    // 旧登录提示仍使用条目来源；非链接失效类错误不会显示新增入口。
+    let page = "https://example.com/post/1";
+    let source = Some("https://example.com/original");
+    assert_eq!(
+        download_failure_source_url(&login, page, None, source).as_deref(),
+        source
+    );
+    for reason in [&unsupported, &network, "下载失败：未识别的错误"] {
+        assert_eq!(download_failure_source_url(reason, page, None, source), None);
+    }
+
+    let failure_source_page_url = |page, media, source| {
+        download_failure_source_url(&expired, page, media, source)
+    };
 
     // 原网页校验：有效页面可用；视频文件直链（按扩展名或等于已知媒体直链）
     // 绝不能冒充原网页，条目来源页有效时才回退。

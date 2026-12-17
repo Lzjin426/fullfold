@@ -18,9 +18,6 @@ use crate::bg::Job;
 use crate::palette::{RADIUS_CONTROL, alpha_mul};
 use crate::platform::webview::{SnapshotState, VideoViewportProbe};
 use crate::ui::reader_blocks::{attr_value, outside_text_empty};
-use crate::ui::reader_video_online::{
-    InlineBlockAction, failure_row_offers_source_page, failure_source_page_url, inline_block_action,
-};
 use crate::ui::widgets::icon_el;
 
 /// 原位视频块的 Markdown 扩展名。
@@ -266,13 +263,11 @@ struct LiveVideoSnapshot {
     item_id: ItemId,
     video: ItemVideo,
     source_url: Option<String>,
-    failure_source_url: Option<String>,
     poster_path: Option<PathBuf>,
     ready_file: Option<PathBuf>,
     download: Option<(Option<u64>, &'static str, bool, u64, Option<u64>, Option<u64>)>,
     failure: Option<String>,
-    play_error: Option<crate::state::video::InlinePlayError>,
-    action: InlineBlockAction,
+    play_error: Option<String>,
     is_first_video: bool,
     is_active: bool,
     block_w: f32,
@@ -338,13 +333,6 @@ impl MarkdownPlugin for VideoBlockPlugin {
                 resolve_video_poster_path(dir, Some(&video), data.poster_attr.as_deref());
             let ready_file =
                 resolve_playable_video_file(dir, item, &video, clip.video.as_ref());
-            let action = inline_block_action(ready_file.is_some(), &video);
-            let source_url = crate::ui::reader_video_online::open_page_url(
-                &video.page_url,
-                item.source_url.as_deref(),
-            );
-            let failure_source_url = failure_source_page_url(
-                &video.page_url, video.media_url.as_deref(), item.source_url.as_deref());
             let download = app
                 .video
                 .download_for(&item_id, &video.id, is_first_video)
@@ -365,8 +353,7 @@ impl MarkdownPlugin for VideoBlockPlugin {
             let play_error = app
                 .video
                 .inline_play_error_for(&item_id, &video.id)
-                .filter(|error| !(error.online && ready_file.is_some()))
-                .cloned();
+                .map(str::to_string);
             let is_active = app.video.lightbox.is_none()
                 && app
                     .video
@@ -402,14 +389,12 @@ impl MarkdownPlugin for VideoBlockPlugin {
                 palette: app.palette,
                 item_id,
                 video,
-                source_url,
-                failure_source_url,
+                source_url: item.source_url.clone(),
                 poster_path,
                 ready_file,
                 download,
                 failure,
                 play_error,
-                action,
                 is_first_video,
                 is_active,
                 block_w,
@@ -433,7 +418,6 @@ fn render_video_block(
     let item_id = snap.item_id;
     let vid = snap.video.id.clone();
     let ready = snap.ready_file.is_some();
-    let playable = ready || matches!(snap.action, InlineBlockAction::OnlinePlay);
     let badge = video_duration_badge(&snap.video);
 
     // 全比例严格贴合容器（零黑边：16:9 / 21:9 贴满列宽，9:16 竖屏限高居中），全平台干脆直角。
@@ -476,7 +460,7 @@ fn render_video_block(
         stage = stage.child(div().absolute().inset_0().size_full().bg(rgb(0x14161B)));
     }
 
-    if snap.is_active && playable && crate::snapshot_webview::video_webview_supported() {
+    if snap.is_active && ready && crate::snapshot_webview::video_webview_supported() {
         // 播放态：绝对定位 canvas 探针每帧上报活跃视频矩形 + 帧号，宿主原位对齐原生 WebView。
         let probe_sink = snap.video_probe;
         let paint_gen = snap.paint_gen;
@@ -521,28 +505,15 @@ fn render_video_block(
                 ));
             }
         }
-    } else if let Some(error) = snap.play_error.clone() {
-        if error.online {
-            stage = stage.child(
-                crate::ui::reader_video_online::render_online_error_overlay(
-                    &error,
-                    &item_id,
-                    &vid,
-                    snap.source_url.clone(),
-                    p.accent,
-                    weak.clone(),
-                ),
-            );
-        } else {
-            stage = stage.child(inline_error_overlay(
-                &crate::i18n::tf("无法内嵌播放：{msg}", &[("msg", error.message)]),
-                snap.ready_file.clone(),
-                &item_id,
-                &vid,
-                p.accent,
-                weak.clone(),
-            ));
-        }
+    } else if let Some(msg) = snap.play_error.clone() {
+        stage = stage.child(inline_error_overlay(
+            &crate::i18n::tf("无法内嵌播放：{msg}", &[("msg", msg)]),
+            snap.ready_file.clone(),
+            &item_id,
+            &vid,
+            p.accent,
+            weak.clone(),
+        ));
     } else if let Some((pct, phase, cancelling, downloaded, total, speed_bps)) = snap.download {
         // 下载态：原位封面叠加平滑进度条 + 四阶段/网速文案 + 取消按钮。
         let status = crate::video_intake::video_download_status_text(
@@ -580,18 +551,14 @@ fn render_video_block(
         }
         stage = stage.child(v_flex().absolute().inset_0().items_center().justify_center().child(card));
     } else {
-        // 静息态：点击居中按钮或整个视频画面均可激活；本地优先，其次点播在线，无直链保留原下载入口。
+        // 静息态：点击居中播放圆圈或整个视频画面均可激活；悬停整块时圆圈联动高亮。
         let weak_act = weak.clone();
         let aid = item_id.clone();
         let avid = vid.clone();
         let ready_file_for_fallback = snap.ready_file.clone();
-        let action = snap.action.clone();
-        let online = matches!(action, InlineBlockAction::OnlinePlay);
         let stage_group: SharedString = format!("rv:grp:{aid}:{avid}").into();
         let hint_text = if ready {
             None
-        } else if online {
-            Some(crate::i18n::t("在线播放").to_string())
         } else {
             let size_part = snap
                 .video
@@ -606,7 +573,7 @@ fn render_video_block(
             .bg(hsla(0., 0., 0., 0.64)).border_1().border_color(hsla(0., 0., 1., 0.24))
             .group_hover(stage_group.clone(), |s| s.bg(hsla(0., 0., 0., 0.82)))
             .flex().items_center().justify_center()
-            .child(if ready || online {
+            .child(if ready {
                 div().pl(px(2.)).child(icon_el(IconName::Play, 22., hsla(0., 0., 1., 0.96)))
             } else {
                 div().child(icon_el(IconName::Download, 21., hsla(0., 0., 1., 0.96)))
@@ -625,20 +592,15 @@ fn render_video_block(
             .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(move |_, _, cx| {
                 cx.stop_propagation();
-                let click_action = action.clone();
-                let _ = weak_act.update(cx, |app, cx| match click_action {
-                    InlineBlockAction::LocalPlay => {
+                let _ = weak_act.update(cx, |app, cx| {
+                    if ready {
                         if crate::snapshot_webview::video_webview_supported() {
                             app.activate_inline_video(aid.clone(), avid.clone(), cx);
                         } else if let Some(path) = ready_file_for_fallback.clone() {
                             app.bg.send(Job::OpenPath(path));
                             cx.notify();
                         }
-                    }
-                    InlineBlockAction::OnlinePlay => {
-                        app.activate_inline_video(aid.clone(), avid.clone(), cx);
-                    }
-                    InlineBlockAction::DownloadOnly => {
+                    } else {
                         app.start_video_download_at(aid.clone(), Some(avid.clone()), false, true, cx);
                     }
                 });
@@ -654,21 +616,6 @@ fn render_video_block(
     }
 
     let mut wrapper = v_flex().w_full().my(px(6.)).gap(px(6.)).items_center().child(stage);
-
-    match &snap.action {
-        InlineBlockAction::OnlinePlay if snap.download.is_none() => {
-            wrapper = wrapper.child(crate::ui::reader_video_online::render_online_download_row(
-                p, weak.clone(), item_id.clone(), vid.clone(), snap.is_first_video, snap.video.expected_bytes,
-            ));
-        }
-        InlineBlockAction::DownloadOnly => {
-            wrapper = wrapper.child(crate::ui::reader_video_online::render_no_direct_link_row(
-                p, weak.clone(), item_id.clone(), vid.clone(),
-                crate::ui::reader_video_online::no_direct_link_hint(&snap.video), snap.source_url.clone(),
-            ));
-        }
-        _ => {}
-    }
 
     // 已下载时在视频下方提供轻量控制行（放大 / 菜单，位于原生 WebView 矩形之外，不穿透、不抢戏）。
     if let Some(file_path) = snap.ready_file {
@@ -708,7 +655,12 @@ fn render_video_block(
                         });
                     }),
             );
-        if failure_row_offers_source_page(&reason) && let Some(url) = snap.failure_source_url {
+        if let Some(url) = crate::video_intake::download_failure_source_url(
+            &reason,
+            &snap.video.page_url,
+            snap.video.media_url.as_deref(),
+            snap.source_url.as_deref(),
+        ) {
             let weak_open = weak;
             err_row = err_row.child(
                 div().id(ElementId::Name(format!("rv:src:{item_id}:{vid}").into()))
