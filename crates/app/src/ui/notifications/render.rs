@@ -274,17 +274,18 @@ impl AppView {
                     Tone::Success => (IconName::CircleCheck, p.accent, p.accent_soft),
                     Tone::Neutral => (IconName::Info, p.accent, p.accent_soft),
                 };
-                let action_label = match card.action {
+                let action_label = match card.action.as_ref() {
                     Some(NoticeAction::RetryRescan) => Some(crate::i18n::t("重试扫描")),
                     Some(NoticeAction::OpenConnections) => Some(crate::i18n::t("连接设置")),
                     Some(NoticeAction::OpenExtension) => Some(crate::i18n::t("插件设置")),
                     Some(NoticeAction::OpenVideoSettings) => Some(crate::i18n::t("一键去安装")),
                     Some(NoticeAction::OpenLogFolder) => Some(crate::i18n::t("打开日志文件夹")),
                     Some(NoticeAction::CancelImport) => Some(crate::i18n::t("取消导入")),
+                    Some(NoticeAction::RetryTagCleanup { .. }) => Some(crate::i18n::t("重试清理")),
                     None => None,
                 };
                 let card_id = card.id;
-                let action = card.action;
+                let action = card.action.clone();
                 let mut close_button = div()
                     .id(("notice-close", card_id))
                     .w(px(24.))
@@ -383,7 +384,7 @@ impl AppView {
                             }))
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 // 取消导入是「进行中」的原地动作：卡片要留到后台确认完成。
-                                if matches!(action, Some(NoticeAction::CancelImport)) {
+                                if matches!(action.as_ref(), Some(NoticeAction::CancelImport)) {
                                     this.cancel_import(cx);
                                     return;
                                 }
@@ -392,7 +393,7 @@ impl AppView {
                                 {
                                     this.dev_dirty = true;
                                 }
-                                match action {
+                                match action.clone() {
                                     Some(NoticeAction::RetryRescan) => {
                                         this.bg.send(Job::Rescan);
                                         this.show_notice(crate::i18n::t("正在重新扫描储存库…").into());
@@ -408,6 +409,17 @@ impl AppView {
                                     }
                                     Some(NoticeAction::OpenLogFolder) => {
                                         this.open_log_folder(cx);
+                                    }
+                                    Some(NoticeAction::RetryTagCleanup {
+                                        library_root,
+                                        name,
+                                        delete_id,
+                                    }) => {
+                                        this.retry_tag_cleanup_action(
+                                            library_root,
+                                            name,
+                                            delete_id,
+                                        );
                                     }
                                     Some(NoticeAction::CancelImport) | None => {}
                                 }

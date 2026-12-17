@@ -150,6 +150,8 @@ struct Worker {
     video_downloads: Arc<video_ops::VideoDownloadTracker>,
     #[cfg(not(target_family = "wasm"))]
     apple: apple_worker::ApplePool,
+    #[cfg(not(target_family = "wasm"))]
+    tag_cleanups: external_tag_ops::TagCleanupTracker,
 }
 
 impl Worker {
@@ -189,7 +191,8 @@ impl Worker {
             #[cfg(not(target_family = "wasm"))]
             job @ (Job::ExternalFolderTagsResolve { .. }
             | Job::ExternalFolderTagEdit { .. }
-            | Job::ExternalFolderTagFilter { .. }) => self.run_external_tag_ops(job),
+            | Job::ExternalFolderTagFilter { .. }
+            | Job::ExternalFolderTagCleanup { .. }) => self.run_external_tag_ops(job),
             job @ Job::RenameFolder { .. } => self.run_library_ops(job),
             job @ Job::SetFolderColor { .. } => self.run_library_ops(job),
             job @ Job::DeleteFolder(..) => self.run_library_ops(job),
@@ -397,6 +400,7 @@ impl Bg {
                     tx: msg_tx,
                     video_downloads: Arc::new(video_ops::VideoDownloadTracker::default()),
                     apple: apple_pool,
+                    tag_cleanups: external_tag_ops::TagCleanupTracker::default(),
                 };
                 while let Ok(job) = job_rx.recv() {
                     if apple_worker::should_offload(&job) {

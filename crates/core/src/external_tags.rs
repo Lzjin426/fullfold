@@ -107,11 +107,9 @@ pub enum ImageTagSnapshot {
     Unavailable,
 }
 
-/// 与主库 `create_tag` 一致的单个标签归一化（去 `#`、trim、小写）。
-pub fn normalize_tag_name(raw: &str) -> Option<String> {
-    let stripped = raw.trim().trim_start_matches('#').trim();
-    normalize_tags(&[stripped.to_string()]).into_iter().next()
-}
+/// 与主库 `create_tag` 一致的单个标签归一化（去 `#`、trim、小写）；
+/// 复用跨端共享纯函数，桌面外部标签 API 路径保持不变。
+pub use crate::api::normalize_tag_name;
 
 /// 按标签跨文件夹筛选命中的已核对图片（来源 + 相对路径共同标识）。
 #[derive(Clone, Debug, PartialEq, Eq)]

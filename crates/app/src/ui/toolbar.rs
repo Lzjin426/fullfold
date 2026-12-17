@@ -535,7 +535,12 @@ impl AppView {
         let quiet_folder_view = self.quiet_gallery_active()
             && self
                 .active_quiet_repo()
-                .is_some_and(|repo| repo.kind == fullfold_core::config::settings::ExternalRepoKind::Folder);
+                .is_some_and(|repo| repo.kind == fullfold_core::config::settings::ExternalRepoKind::Folder)
+            && matches!(
+                self.quiet.phase,
+                crate::ui::quiet_gallery_view::QuietGalleryPhase::Ready(_)
+                    | crate::ui::quiet_gallery_view::QuietGalleryPhase::Loading
+            );
         let has_filters = if quiet_folder_view {
             !self.quiet.folder_filter.selected_tags.is_empty()
         } else {

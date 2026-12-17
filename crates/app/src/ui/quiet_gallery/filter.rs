@@ -103,6 +103,50 @@ impl QuietState {
         }
         self.index_by_key(&self.selection[0])
     }
+
+    /// 当前跨目录筛选的原始目录快照需要随扫描结果更新，保持“清除后可恢复”的清单同轮；
+    /// 已落地的筛选结果（flat/items）保持原样，未落地时用新原目录清单等待回包。
+    /// 返回 `true` 表示当前展示已切换为筛选结果。
+    pub(crate) fn apply_folder_filter_hits(
+        &mut self,
+        hits: Vec<crate::bg::ExternalFolderFilterHit>,
+    ) -> bool {
+        let mut items = Vec::with_capacity(hits.len());
+        let mut images = Vec::with_capacity(hits.len());
+        for hit in hits {
+            // 只接受仍已挂载且可用的 Folder 仓库，且当前路径与来源标识一致。
+            let Some(repo) = self.repos.iter().find(|repo| {
+                repo.id == hit.repo_id
+                    && repo.kind == ExternalRepoKind::Folder
+                    && repo.available
+            }) else {
+                continue;
+            };
+            let root = PathBuf::from(&repo.path);
+            if folder_source_id(&root) != hit.source_id {
+                continue;
+            }
+            let key = format!("{}|{}", hit.source_id, hit.image.rel);
+            items.push(QuietFilterItem {
+                key,
+                repo_id: hit.repo_id,
+                source_id: hit.source_id,
+                root,
+                rel: hit.image.rel.clone(),
+            });
+            images.push(hit.image);
+        }
+        let scroll = self.folder_filter.pending_scroll.take().unwrap_or(0.0);
+        self.flat = Rc::new(images);
+        self.owners = Rc::new(HashMap::new());
+        self.folder_filter.items = items;
+        self.folder_filter.results_applied = true;
+        self.external_tags.clear();
+        self.pending_scroll_y = Some(scroll);
+        self.bump_layout();
+        self.clamp_selection();
+        true
+    }
 }
 
 impl AppView {
@@ -110,7 +154,19 @@ impl AppView {
         self.quiet_gallery_active()
             && self
                 .active_quiet_repo()
-                .is_some_and(|repo| repo.kind == ExternalRepoKind::Folder)
+                .is_some_and(|repo| {
+                    repo.kind == ExternalRepoKind::Folder
+                        && self.quiet.loaded_repo.as_deref() == Some(repo.id.as_str())
+                })
+    }
+
+    /// 当前扫描阶段是否允许跨目录筛选展示：首扫骨架期可启动并保留到扫描落地，
+    /// 已暂停/错误/隐藏态不再暴露无效筛选入口。
+    fn quiet_folder_filter_phase_allowed(&self) -> bool {
+        matches!(
+            self.quiet.phase,
+            QuietGalleryPhase::Ready(_) | QuietGalleryPhase::Loading
+        )
     }
 
     /// 点击筛选浮层里的标签：追加/移除后发起新一轮（全部取消等于清除筛选）。
@@ -144,6 +200,10 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         if !self.quiet_folder_view_active() || self.fake_backend {
+            return;
+        }
+        if !self.quiet_folder_filter_phase_allowed() {
+            self.quiet.folder_filter.reset();
             return;
         }
         let tags = normalize_selected_tags(&tags);
@@ -275,46 +335,14 @@ impl AppView {
             filter.round,
             &tags,
             &filter.selected_tags,
-        ) {
+        ) || !self.quiet_folder_filter_phase_allowed()
+        {
             return;
         }
         self.quiet.folder_filter.pending = false;
         match result {
             Ok(hits) => {
-                let mut items = Vec::with_capacity(hits.len());
-                let mut images = Vec::with_capacity(hits.len());
-                for hit in hits {
-                    // 只接受仍已挂载且可用的 Folder 仓库，且当前路径与来源标识一致。
-                    let Some(repo) = self.quiet.repos.iter().find(|repo| {
-                        repo.id == hit.repo_id
-                            && repo.kind == ExternalRepoKind::Folder
-                            && repo.available
-                    }) else {
-                        continue;
-                    };
-                    let root = PathBuf::from(&repo.path);
-                    if folder_source_id(&root) != hit.source_id {
-                        continue;
-                    }
-                    let key = format!("{}|{}", hit.source_id, hit.image.rel);
-                    items.push(QuietFilterItem {
-                        key,
-                        repo_id: hit.repo_id,
-                        source_id: hit.source_id,
-                        root,
-                        rel: hit.image.rel.clone(),
-                    });
-                    images.push(hit.image);
-                }
-                let scroll = self.quiet.folder_filter.pending_scroll.take().unwrap_or(0.0);
-                self.quiet.flat = Rc::new(images);
-                self.quiet.owners = Rc::new(HashMap::new());
-                self.quiet.folder_filter.items = items;
-                self.quiet.folder_filter.results_applied = true;
-                self.quiet.external_tags.clear();
-                self.quiet.pending_scroll_y = Some(scroll);
-                self.quiet.bump_layout();
-                self.quiet.clamp_selection();
+                self.quiet.apply_folder_filter_hits(hits);
                 cx.notify();
             }
             Err(error) => {
@@ -328,7 +356,10 @@ impl AppView {
 
     /// 顶部筛选范围条：显示作用范围、已选标签、结果数与清除入口。
     pub(super) fn render_quiet_filter_bar(&mut self, cx: &mut Context<Self>) -> Option<Div> {
-        if !self.quiet.folder_filter.active() || self.is_apple_repo_active() {
+        if !self.quiet.folder_filter.active()
+            || self.is_apple_repo_active()
+            || !self.quiet_folder_filter_phase_allowed()
+        {
             return None;
         }
         let p = self.palette;

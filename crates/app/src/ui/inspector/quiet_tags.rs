@@ -29,6 +29,37 @@ impl AppView {
         owner: &QuietItemOwner,
         cx: &mut Context<Self>,
     ) {
+        self.request_quiet_external_tag_resolve(image, owner, false, cx);
+    }
+
+    /// 强制重新核对当前选中外部图片的标签（编辑失败或全局删标后使用）：
+    /// 立即隐藏旧展示并推进代次作废旧回包，再按实际文件与存储重新核对。
+    pub(super) fn recheck_quiet_external_tags(&mut self, cx: &mut Context<Self>) {
+        let Some(ix) = self.quiet.selected_single_index() else {
+            self.quiet.external_tags.clear();
+            cx.notify();
+            return;
+        };
+        let Some(image) = self.quiet.flat.get(ix).cloned() else {
+            self.quiet.external_tags.clear();
+            cx.notify();
+            return;
+        };
+        let Some(owner) = self.quiet.item_owner(ix) else {
+            self.quiet.external_tags.clear();
+            cx.notify();
+            return;
+        };
+        self.request_quiet_external_tag_resolve(&image, &owner, true, cx);
+    }
+
+    fn request_quiet_external_tag_resolve(
+        &mut self,
+        image: &fullfold_core::quiet_gallery::QuietImage,
+        owner: &QuietItemOwner,
+        force: bool,
+        cx: &mut Context<Self>,
+    ) {
         let repo_mounted_folder = owner.is_folder
             && self
                 .quiet
@@ -44,7 +75,8 @@ impl AppView {
             source_id: owner.source_id.clone(),
             rel: image.rel.clone(),
         };
-        if self.quiet.external_tags.current_key.as_ref() == Some(&key)
+        if !force
+            && self.quiet.external_tags.current_key.as_ref() == Some(&key)
             && self.quiet.external_tags.current_repo_id.as_deref() == Some(owner.repo_id.as_str())
         {
             return;
@@ -196,8 +228,11 @@ impl AppView {
                         }
                     }
                     Err(e) => {
-                        // 写入失败或原图变化：保留旧展示，不假报成功。
+                        // 写入失败或原图已替换/移走：不能继续展示可能过期的旧标签；
+                        // 重新核对实际状态（替换/缺失会隐藏旧标签，普通写失败仍核对回原标签），
+                        // 绝不删除记录或改写成“无标签”。
                         self.show_notice(e);
+                        self.recheck_quiet_external_tags(cx);
                     }
                 }
                 if rerun_filter {

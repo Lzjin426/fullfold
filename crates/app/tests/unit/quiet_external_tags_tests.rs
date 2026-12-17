@@ -108,3 +108,40 @@ fn only_verified_view_exposes_tags_and_only_editable_views_allow_picker() {
         assert!(!hidden.can_edit());
     }
 }
+
+#[test]
+fn forced_reresolve_same_key_hides_stale_tags_and_invalidates_old_replies() {
+    let mut state = QuietExternalTagsState::default();
+    let same = key("fes_src", "shots/a.png");
+    let first = state.begin_resolve(same.clone(), "repo-a".into());
+    state.view = ExternalTagView::Verified {
+        tags: vec!["work".into()],
+        sha256: "old-sha".into(),
+    };
+    // 编辑失败/全局删标后对同一张图强制重查：立即隐藏旧标签并推进代次。
+    let second = state.begin_resolve(same.clone(), "repo-a".into());
+    assert!(second > first);
+    assert_eq!(state.view, ExternalTagView::Loading);
+    assert_eq!(state.view.visible_tags(), &[] as &[String]);
+    assert!(!state.picker_open);
+    assert!(!state.pending_edit);
+    let stale = ExternalTagReplyCheck {
+        reply_generation: first,
+        state_generation: state.generation,
+        reply_key: &same,
+        current_key: state.current_key.as_ref(),
+        reply_repo_id: "repo-a",
+        active_repo_id: Some("repo-a"),
+        active_is_folder: true,
+        active_source_id: Some(same.source_id.as_str()),
+        reply_library_root: Path::new("/lib/a"),
+        current_library_root: Some(Path::new("/lib/a")),
+        selected_rel: Some("shots/a.png"),
+    };
+    assert!(!tag_reply_is_current(&stale));
+    // 全局删标清空当前核对态：旧 key 与在途回包一并作废。
+    state.clear();
+    assert_eq!(state.view, ExternalTagView::Hidden);
+    assert!(state.current_key.is_none());
+    assert!(state.generation > second);
+}

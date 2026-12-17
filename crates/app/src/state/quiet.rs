@@ -548,17 +548,31 @@ impl QuietState {
         }
         let changed = self.changed_thumb_paths(&root, &gallery);
         self.thumbs.invalidate_paths(&changed);
-        // 扫描内容变化后旧标签视图与跨目录筛选作废，避免展示过期结果。
-        if !changed.is_empty() {
-            self.external_tags.clear();
-            self.folder_filter.reset();
-        }
+        // 扫描内容变化后旧标签视图作废，避免展示过期结果。
+        // 跨目录筛选若仍有效则保留：把新的原目录清单更新进保存的快照，
+        // 当前已落地的筛选结果（flat/items）保持同一轮对齐；未落地时展示新原目录，
+        // 等筛选回包再替换。这样首次扫描 Loading 期间启动筛选时，扫描与筛选
+        // 两种到达顺序都不会把列表与来源映射错位。
+        self.external_tags.clear();
         let scroll_y = self.scroll_top();
-        let flat = self.flat_for(&gallery);
+        let flat = Rc::new(self.flat_for(&gallery));
         let gallery = Rc::new(gallery);
+        let owners = Rc::new(quiet_owners(&gallery));
+        let filter_active = self.folder_filter.active();
+        if filter_active {
+            if let Some(saved) = self.folder_filter.saved.as_mut() {
+                saved.flat = Rc::clone(&flat);
+                saved.owners = Rc::clone(&owners);
+            }
+            if !self.folder_filter.results_applied {
+                self.flat = flat;
+                self.owners = owners;
+            }
+        } else {
+            self.flat = flat;
+            self.owners = owners;
+        }
         self.root = Some(root);
-        self.flat = Rc::new(flat);
-        self.owners = Rc::new(quiet_owners(&gallery));
         self.phase = QuietGalleryPhase::Ready(gallery);
         self.pending_scroll_y = Some(scroll_y);
         self.bump_layout();

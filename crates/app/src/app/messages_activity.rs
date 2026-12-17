@@ -554,7 +554,7 @@ impl AppView {
                     }
                     self.notify_important(
                         "op-failed",
-                        crate::i18n::t("操作未完成"),
+                        crate::ui::inspector::tag_op_error_title(what),
                         e,
                         true,
                         None,

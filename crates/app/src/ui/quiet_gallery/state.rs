@@ -76,6 +76,8 @@ impl AppView {
             self.quiet.loaded_repo = None;
             self.quiet.apple.active = false;
             self.quiet.scan_generation = self.quiet.scan_generation.wrapping_add(1);
+            self.quiet.external_tags.clear();
+            self.quiet.folder_filter.reset();
             return;
         }
         let Some(lib) = &self.lib else {
@@ -246,6 +248,9 @@ impl AppView {
         self.quiet.cancel_auto = false;
         self.cancel_quiet_scan();
         self.quiet.pending = false;
+        // 暂停后不再提供筛选结果或外部标签核对，避免留下永远“筛选中”的无效状态。
+        self.cancel_quiet_folder_filter_restoring();
+        self.quiet.external_tags.clear();
         self.quiet.phase = QuietGalleryPhase::Paused;
     }
 
@@ -320,6 +325,8 @@ impl AppView {
                     self.quiet.owners = Rc::new(HashMap::new());
                     self.quiet.selection.clear();
                     self.quiet.anchor_rel = None;
+                    self.quiet.external_tags.clear();
+                    self.quiet.folder_filter.reset();
                     self.quiet.phase = QuietGalleryPhase::Error(message);
                     self.quiet.epoch += 1;
                     self.quiet.layout_key = (0, 0, self.quiet.epoch, 0);

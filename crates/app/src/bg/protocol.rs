@@ -36,6 +36,10 @@ pub struct AppleImportItem {
     pub height: u32,
 }
 
+/// 重试清理外部关联的结果结论：Cleaned 真清理；Stale 旧删除/已重建/切库等被拒且未写盘。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TagCleanupOutcome { Cleaned, Stale }
+
 pub enum Job {
     Open {
         path: PathBuf,
@@ -429,6 +433,12 @@ pub enum Job {
         round: u64,
         tags: Vec<String>,
         sources: Vec<ExternalFolderFilterSource>,
+    },
+    /// 主库删除标签已成功后，单独重试清理外部文件夹旧关联（不再触碰主库标签）。
+    ExternalFolderTagCleanup {
+        library_root: PathBuf,
+        name: String,
+        delete_id: u64,
     },
     /// 外部 Folder 图片单图标签增删：校验库、来源、内容摘要与已有标签目录后串行写入。
     ExternalFolderTagEdit {

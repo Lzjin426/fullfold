@@ -6,6 +6,8 @@ impl AppView {
     pub(crate) fn attach_library(&mut self, info: LibraryInfo, window: &mut Window, cx: &mut Context<Self>) {
         // 换库前先把未提交的标题 / 备注写回旧库条目，绝不丢字。
         self.flush_editing(cx);
+        // 切库：旧库的删标清理资格/重试卡立即作废，旧回包与旧任务不得影响新库。
+        self.invalidate_tag_cleanups_for_library_switch();
         // 换库：旧库打开的独立对照窗立即关闭，避免悬挂旧库图片路径或迟到窗口残留。
         self.close_all_compare_windows(cx);
         // 全新安装 / 首次建库引导：更新卡必须保持安静，只静默记录版本号。

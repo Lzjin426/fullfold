@@ -27,6 +27,20 @@ pub enum Msg {
         what: &'static str,
         result: std::result::Result<(), String>,
     },
+    /// 全局删标部分成功：主库标签已删除，但外部文件夹关联清理失败（需保留失败提示与重试）。
+    TagDeletePartial {
+        library_root: PathBuf,
+        name: String,
+        delete_id: u64,
+        error: String,
+    },
+    /// 重试清理外部文件夹旧关联的结果（只清理外部元数据，不改主库标签）。
+    ExternalFolderTagCleanupDone {
+        library_root: PathBuf,
+        name: String,
+        delete_id: u64,
+        result: std::result::Result<TagCleanupOutcome, String>,
+    },
     ImportProgress(ImportProgress),
     ImportDone(std::result::Result<ImportReport, String>),
     CacheUsage(std::result::Result<CacheUsage, String>),

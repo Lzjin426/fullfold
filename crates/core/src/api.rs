@@ -1543,6 +1543,15 @@ pub trait Backend {
     fn rescan(&self, progress: &mut dyn FnMut(ImportProgress)) -> Result<()>;
 }
 
+/// 归一化单个标签名：去空白、去前导 `#`、转小写；空名返回 `None`。
+///
+/// 主库标签操作、外部文件夹标签存储与跨端界面共用这一份纯函数（网页演示 wasm 可用），
+/// 不再另写 trim / `#` / 大小写 / 空值规则。
+pub fn normalize_tag_name(raw: &str) -> Option<String> {
+    let normalized = raw.trim().trim_start_matches('#').trim().to_lowercase();
+    (!normalized.is_empty()).then_some(normalized)
+}
+
 /// 归一文件夹图标颜色：`None` 恢复默认；`Some` 必须是 `#RRGGBB`，统一存大写。
 pub fn normalize_folder_color(color: Option<&str>) -> Result<Option<String>> {
     let Some(color) = color else {
