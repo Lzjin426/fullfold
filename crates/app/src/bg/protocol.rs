@@ -455,6 +455,8 @@ pub struct VideoIntakeNotice {
     pub title: String,
     pub duplicate: bool,
     pub expected_bytes: Option<u64>,
+    /// 拖拽松手请求的自动下载：只由 VideoIntakeDone 处理时立即触发一次。
+    pub auto_download: bool,
 }
 
 pub use super::protocol_msgs::Msg;

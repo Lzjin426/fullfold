@@ -85,6 +85,9 @@ pub struct VideoCaptureRequest {
     /// 剪藏时顺手打上的标签。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
+    /// 用户明确松手要求下载时为 true（拖拽存视频）；普通剪藏/存视频缺省 false。
+    #[serde(default)]
+    pub auto_download: bool,
 }
 
 /// 桌面端视频队列的受理结果。
@@ -482,6 +485,18 @@ mod tests {
         assert_eq!(request.platform, VideoPlatform::X);
         assert_eq!(request.media_url, None);
         assert_eq!(request.poster, None);
+        assert!(!request.auto_download, "普通视频剪藏默认不自动下载");
+    }
+
+    #[test]
+    fn parses_explicit_auto_download_for_drag_drop() {
+        let request = parse_video_capture(&capture_json(serde_json::json!({
+            "auto_download": true
+        })))
+        .unwrap();
+        assert!(request.auto_download);
+        let bad = capture_json(serde_json::json!({"auto_download": "yes"}));
+        assert_eq!(parse_video_capture(&bad), Err(VideoWireError::BadRequest("bad_request")));
     }
 
     #[test]

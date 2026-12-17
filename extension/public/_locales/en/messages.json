@@ -2114,5 +2114,57 @@
     "u0542": {
         "message": "The image picker on this page did not respond. Reopen the extension and click Pick images on this page again; if it still fails, refresh the page.",
         "description": "UI text"
+    },
+    "dragVideo1": {
+        "message": "Video download submitted",
+        "description": "UI text"
+    },
+    "dragVideo2": {
+        "message": "Saved for later registration (will not auto-download)",
+        "description": "UI text"
+    },
+    "dragVideo3": {
+        "message": "This page does not support saving videos",
+        "description": "UI text"
+    },
+    "dragVideo4": {
+        "message": "Could not uniquely identify this video; nothing saved",
+        "description": "UI text"
+    },
+    "dragVideo5": {
+        "message": "Login state not shared; only the video entry was saved, download not started",
+        "description": "UI text"
+    },
+    "dragVideo6": {
+        "message": "No login state found; download may require signing in",
+        "description": "UI text"
+    },
+    "dragVideo7": {
+        "message": "Release to download video",
+        "description": "UI text"
+    },
+    "dragVideo8": {
+        "message": "Desktop version does not support drag auto-download; only the video entry was saved",
+        "description": "UI text"
+    },
+    "dragVideo9": {
+        "message": "Submitting video…",
+        "description": "UI text"
+    },
+    "dragVideo10": {
+        "message": "Video already in library; not downloaded again",
+        "description": "UI text"
+    },
+    "dragVideo11": {
+        "message": "This video is being submitted; please wait.",
+        "description": "UI text"
+    },
+    "dragVideo12": {
+        "message": "Multiple videos in this area; could not uniquely identify one",
+        "description": "UI text"
+    },
+    "dragVideo13": {
+        "message": "Multiple videos on this page; could not uniquely identify the source",
+        "description": "UI text"
     }
 }

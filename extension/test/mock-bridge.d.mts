@@ -8,6 +8,8 @@ export interface MockBridgeOptions {
   extensionVersion?: string | null;
   /** 默认 true；false 时 /v1/health 广播 capabilities.video_capture = false。 */
   videoCapture?: boolean;
+  /** 默认跟随 videoCapture；false 时模拟不支持拖拽自动下载的旧桌面端。 */
+  videoDragDownload?: boolean;
   /** 方案 A 自动配对请求有效期（默认 60 秒）与防抖间隔（默认 1.5 秒）。 */
   pairRequestTtlMs?: number;
   pairRequestCooldownMs?: number;

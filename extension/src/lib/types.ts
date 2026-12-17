@@ -142,6 +142,8 @@ export interface BridgeHealth {
 export interface BridgeCapabilities {
   /** 视频捕获（`POST /v1/capture/video`）；只在为 true 时显示「存视频」菜单。 */
   video_capture?: boolean;
+  /** 视频捕获可携带 auto_download 并在入库后立即下载；旧桌面端缺失视为不支持。 */
+  video_drag_download?: boolean;
 }
 
 /** 视频来源平台；与桌面端 `video_session_for` 支持列表保持一致。 */
@@ -167,6 +169,8 @@ export interface VideoCapturePayload {
   folders?: string[];
   /** 入库时的标签（可选，随桥 4 协议透传）。 */
   tags?: string[];
+  /** 用户明确松手要求立即下载时为 true；旧桌面端忽略，普通剪藏/存视频不设置。 */
+  auto_download?: boolean;
 }
 
 /** `202` 受理结果；`need_session` 表示桌面端下载前需要一次性登录态。 */

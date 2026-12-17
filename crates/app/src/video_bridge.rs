@@ -95,6 +95,7 @@ mod tests {
             captured_at: "2026-12-13T10:00:00.000Z".to_string(),
             tags: Vec::new(),
             folders: Vec::new(),
+            auto_download: false,
         }
     }
 

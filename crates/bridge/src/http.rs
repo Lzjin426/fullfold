@@ -359,8 +359,8 @@ fn handle_health(stream: &mut TcpStream, state: &ServerState) -> std::io::Result
             "extension_version": state.extension_version,
             "library": status.library,
             "inbox": status.inbox,
-            // 旧桌面端没有该字段：扩展据此决定是否显示「存视频」菜单。
-            "capabilities": {"video_capture": true},
+            // 旧桌面端没有该字段：扩展据此决定是否显示「存视频」菜单、是否拖拽松手后自动下载。
+            "capabilities": {"video_capture": true, "video_drag_download": true},
         }),
     )
 }

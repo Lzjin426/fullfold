@@ -428,6 +428,36 @@ impl AppView {
                 expected = item.expected_bytes;
             }
         }
+        // 刚入库的条目可能还没刷新进当前列表：直接查后台条目解析平台/预期体积，
+        // 保证需要登录态的平台能拿到桥侧会话 Cookie，而不是以空平台启动下载。
+        if platform.is_none() || expected.is_none() {
+            if let Some(backend) = self
+                .bg
+                .shared_backend
+                .lock()
+                .ok()
+                .and_then(|guard| guard.clone())
+            {
+                if let Ok(item) = backend.item(&id) {
+                    if platform.is_none() {
+                        platform = item
+                            .platform
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|value| !value.is_empty())
+                            .map(ToOwned::to_owned)
+                            .or_else(|| {
+                                item.source_url
+                                    .as_deref()
+                                    .and_then(fullfold_core::video::detect_platform)
+                            });
+                    }
+                    if expected.is_none() {
+                        expected = item.expected_bytes;
+                    }
+                }
+            }
+        }
         // 网页演示没有本地桥会话，平台串只参与桌面端 Cookie 选择。
         #[cfg(target_family = "wasm")]
         let _ = &platform;

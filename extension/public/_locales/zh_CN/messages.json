@@ -2114,5 +2114,57 @@
     "u0542": {
         "message": "页面里的挑图工具没有响应。请重新打开插件再点一次「挑选本页图片」；若仍失败请刷新页面。",
         "description": "UI text"
+    },
+    "dragVideo1": {
+        "message": "已提交下载",
+        "description": "UI text"
+    },
+    "dragVideo2": {
+        "message": "已暂存，打开 Fullfold 后自动登记（不自动下载）",
+        "description": "UI text"
+    },
+    "dragVideo3": {
+        "message": "当前页面不支持保存视频",
+        "description": "UI text"
+    },
+    "dragVideo4": {
+        "message": "无法唯一确认这条视频，未保存",
+        "description": "UI text"
+    },
+    "dragVideo5": {
+        "message": "未授权转交登录状态，仅登记视频条目，未开始下载",
+        "description": "UI text"
+    },
+    "dragVideo6": {
+        "message": "未读取到登录状态，下载可能需要登录",
+        "description": "UI text"
+    },
+    "dragVideo7": {
+        "message": "松开下载视频",
+        "description": "UI text"
+    },
+    "dragVideo8": {
+        "message": "桌面端版本不支持拖拽自动下载，仅登记视频条目",
+        "description": "UI text"
+    },
+    "dragVideo9": {
+        "message": "正在提交视频…",
+        "description": "UI text"
+    },
+    "dragVideo10": {
+        "message": "视频已在库中，未重复下载",
+        "description": "UI text"
+    },
+    "dragVideo11": {
+        "message": "这条视频正在提交，请稍候。",
+        "description": "UI text"
+    },
+    "dragVideo12": {
+        "message": "同一区域有多条视频，无法唯一确认，未保存",
+        "description": "UI text"
+    },
+    "dragVideo13": {
+        "message": "页面有多条视频，无法唯一确认来源，未保存",
+        "description": "UI text"
     }
 }

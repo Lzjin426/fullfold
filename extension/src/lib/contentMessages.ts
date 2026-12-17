@@ -14,6 +14,8 @@ export const MSG_SET_DRAG_SAVE = 'fullfold-set-drag-save';
 export const MSG_CAPTURE_VISIBLE = 'fullfold-capture-visible';
 /** content → background：保存单张网页原图（拖拽 / Alt+右键）。 */
 export const MSG_SAVE_PAGE_IMAGE = 'fullfold-save-page-image';
+/** content → background：拖拽提交单个网页视频（登记并请求桌面端下载）。 */
+export const MSG_SAVE_PAGE_VIDEO = 'fullfold-save-page-video';
 /** content → background：批量保存画廊勾选原图（走统一 save-task）。 */
 export const MSG_GALLERY_SAVE = 'fullfold-gallery-save';
 /** content → background：保存截图 data URL 到图库。 */
@@ -28,6 +30,20 @@ export interface SavePageImageMessage {
   pageTitle: string;
   alt?: string;
   caption?: string;
+  width?: number;
+  height?: number;
+}
+
+export interface SavePageVideoMessage {
+  type: typeof MSG_SAVE_PAGE_VIDEO;
+  /** 该视频所属条目的规范页地址（多视频页为单条详情页，不是信息流地址）。 */
+  pageUrl: string;
+  pageTitle: string;
+  title?: string;
+  /** 仅由拖拽目标自身解析出的 http(s) 直链；blob: 等临时地址省略。 */
+  mediaUrl?: string;
+  /** 同一播放器/视频的封面地址。 */
+  poster?: string;
   width?: number;
   height?: number;
 }
@@ -73,4 +89,6 @@ export interface ActionResult {
   title?: string;
   detail?: string;
   message?: string;
+  degraded?: boolean;
+  note?: string;
 }

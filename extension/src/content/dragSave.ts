@@ -23,8 +23,13 @@ import {
   type DropTargetLayout,
 } from '../lib/dragState';
 import { classifyCaptureError } from '../lib/captureThrottle';
-import { MSG_SAVE_PAGE_IMAGE, type ActionResult } from '../lib/contentMessages';
+import {
+  MSG_SAVE_PAGE_IMAGE,
+  MSG_SAVE_PAGE_VIDEO,
+  type ActionResult,
+} from '../lib/contentMessages';
 import { extractImageInfo, type ExtractedImageInfo } from './imageInfo';
+import { extractVideoDrag, videoForDragSurface, type VideoDragInfo } from './videoDrag';
 import {
   BRAND_ICON_DATA_URL,
   installBrandIconFallback,
@@ -37,6 +42,8 @@ interface SaveOutcome {
   ok: boolean;
   outcome?: string;
   message?: string;
+  degraded?: boolean;
+  note?: string;
 }
 
 interface DockFeedback {
@@ -51,8 +58,13 @@ const DRAG_GHOST_HOTSPOT = 22;
 
 let enabled = true;
 let state: DragState = initialDragState();
-let dragged: ExtractedImageInfo | null = null;
+type DraggedImage = ExtractedImageInfo & { kind: 'image' };
+type DraggedItem = DraggedImage | VideoDragInfo;
+
+let dragged: DraggedItem | null = null;
 let draggedThumbUrl = '';
+let armedDraggable: HTMLElement | null = null;
+let armedDraggablePrev: string | null = null;
 let dockEl: HTMLDivElement | null = null;
 let dockIconEl: HTMLImageElement | null = null;
 let dockTitleEl: HTMLDivElement | null = null;
@@ -110,6 +122,7 @@ function applyDockVisual(): void {
   const showFeedback = feedback !== null;
   const hot = !showFeedback && !saving && dockHot(state) && layout !== null;
   const visible = showFeedback || saving || dockVisible(state);
+  const video = dragged?.kind === 'video' ? dragged : null;
   dockEl.classList.toggle('on', visible);
   dockEl.classList.toggle('hot', hot);
   dockEl.classList.toggle('saving', saving && !showFeedback);
@@ -121,12 +134,25 @@ function applyDockVisual(): void {
     dockTitleEl.textContent = feedback.text;
   } else if (saving) {
     setBrandIconSource(dockIconEl);
-    dockTitleEl.textContent = t('正在保存原图…');
+    dockTitleEl.textContent = video ? t('正在提交视频…') : t('正在保存原图…');
   } else if (hot) {
-    const thumb = draggedThumbUrl || dragged?.url || BRAND_ICON_DATA_URL;
-    if (thumb !== BRAND_ICON_DATA_URL) setBrandThumbSource(dockIconEl, thumb);
+    const thumb = video
+      ? draggedThumbUrl || video.poster || ''
+      : draggedThumbUrl || (dragged as DraggedImage | null)?.url || BRAND_ICON_DATA_URL;
+    if (thumb && thumb !== BRAND_ICON_DATA_URL) setBrandThumbSource(dockIconEl, thumb);
     else setBrandIconSource(dockIconEl);
-    dockTitleEl.textContent = t('松开保存');
+    dockTitleEl.textContent = video
+      ? video.unique
+        ? t('松开下载视频')
+        : video.reason || t('无法唯一确认这条视频，未保存')
+      : t('松开保存');
+  } else if (video) {
+    const thumb = draggedThumbUrl || video.poster || '';
+    if (thumb) setBrandThumbSource(dockIconEl, thumb);
+    else setBrandIconSource(dockIconEl);
+    dockTitleEl.textContent = video.unique
+      ? t('松开下载视频')
+      : video.reason || t('无法唯一确认这条视频，未保存');
   } else {
     setBrandIconSource(dockIconEl);
     dockTitleEl.textContent = t('存入 Fullfold');
@@ -196,7 +222,8 @@ function scheduleDockFade(delayMs: number): void {
 }
 
 /** 缩略图用页面上实际渲染的那张（已缓存/同尺寸），保存仍用解析出的高清原图。 */
-function thumbnailUrlOf(info: ExtractedImageInfo): string {
+function thumbnailUrlOf(info: DraggedItem): string {
+  if (info.kind === 'video') return info.thumbUrl || info.poster || '';
   if (info.element instanceof HTMLImageElement) {
     return info.element.currentSrc || info.element.src || info.url;
   }
@@ -243,7 +270,27 @@ function applyCustomDragImage(event: DragEvent, url: string): void {
   }
 }
 
-async function requestSave(info: ExtractedImageInfo): Promise<SaveOutcome> {
+function restoreArmedDraggable(): void {
+  if (!armedDraggable) return;
+  if (armedDraggablePrev === null) armedDraggable.removeAttribute('draggable');
+  else armedDraggable.setAttribute('draggable', armedDraggablePrev);
+  armedDraggable = null;
+  armedDraggablePrev = null;
+}
+
+/** 视频画面本身默认可拖性因浏览器/站点而异：按下时临时开启，松手/结束立即还原，不拦截点击与控件。 */
+function armVideoDraggable(event: PointerEvent): void {
+  restoreArmedDraggable();
+  const video = videoForDragSurface(event.target, event.clientY);
+  if (!video) return;
+  const prev = video.getAttribute('draggable');
+  if (prev === 'true') return;
+  armedDraggable = video;
+  armedDraggablePrev = prev;
+  video.setAttribute('draggable', 'true');
+}
+
+async function requestSaveImage(info: ExtractedImageInfo): Promise<SaveOutcome> {
   if (pendingSaveUrls.has(info.url)) {
     return { ok: false, message: t('这张图片正在保存，请稍候。') };
   }
@@ -259,37 +306,78 @@ async function requestSave(info: ExtractedImageInfo): Promise<SaveOutcome> {
       width: info.width,
       height: info.height,
     })) as ActionResult | undefined;
-    if (result?.ok && result.outcome !== 'unknown') {
-      return { ok: true, outcome: result.outcome };
-    }
-    if (result?.ok && result.outcome === 'unknown') {
-      return {
-        ok: false,
-        outcome: 'unknown',
-        message: result.detail || t('桌面端没有确认保存结果，请稍后重试。'),
-      };
-    }
-    return {
-      ok: false,
-      outcome: result?.outcome,
-      message: result?.detail || result?.message || t('保存失败，请重试'),
-    };
+    return outcomeFromResult(result);
   } catch (error) {
-    const kind = classifyCaptureError(error);
-    if (kind === 'context') {
-      return { ok: false, message: t('插件刚更新或重载过，请刷新页面后重试。') };
-    }
-    if (kind === 'port-closed') {
-      return { ok: false, message: t('与后台的连接中断，请稍后重试；若仍失败请刷新页面。') };
-    }
-    return { ok: false, message: t('保存失败，请重试') };
+    return saveErrorOutcome(error);
   } finally {
     pendingSaveUrls.delete(info.url);
   }
 }
 
+async function requestSaveVideo(info: VideoDragInfo): Promise<SaveOutcome> {
+  if (pendingSaveUrls.has(info.key)) {
+    return { ok: false, message: t('这条视频正在提交，请稍候。') };
+  }
+  pendingSaveUrls.add(info.key);
+  try {
+    const result = (await chrome.runtime.sendMessage({
+      type: MSG_SAVE_PAGE_VIDEO,
+      pageUrl: info.pageUrl,
+      pageTitle: document.title,
+      title: info.title || document.title,
+      ...(info.mediaUrl ? { mediaUrl: info.mediaUrl } : {}),
+      ...(info.poster ? { poster: info.poster } : {}),
+      ...(info.width ? { width: info.width } : {}),
+      ...(info.height ? { height: info.height } : {}),
+    })) as ActionResult | undefined;
+    return outcomeFromResult(result);
+  } catch (error) {
+    return saveErrorOutcome(error);
+  } finally {
+    pendingSaveUrls.delete(info.key);
+  }
+}
+
+function outcomeFromResult(result: ActionResult | undefined): SaveOutcome {
+  if (result?.ok && result.outcome !== 'unknown') {
+    return {
+      ok: true,
+      outcome: result.outcome,
+      degraded: result.degraded,
+      note: result.note || result.message,
+    };
+  }
+  if (result?.ok && result.outcome === 'unknown') {
+    return {
+      ok: false,
+      outcome: 'unknown',
+      message: result.detail || t('桌面端没有确认保存结果，请稍后重试。'),
+    };
+  }
+  return {
+    ok: false,
+    outcome: result?.outcome,
+    message: result?.detail || result?.message || t('保存失败，请重试'),
+  };
+}
+
+function saveErrorOutcome(error: unknown): SaveOutcome {
+  const kind = classifyCaptureError(error);
+  if (kind === 'context') {
+    return { ok: false, message: t('插件刚更新或重载过，请刷新页面后重试。') };
+  }
+  if (kind === 'port-closed') {
+    return { ok: false, message: t('与后台的连接中断，请稍后重试；若仍失败请刷新页面。') };
+  }
+  return { ok: false, message: t('保存失败，请重试') };
+}
+
+function requestSave(info: DraggedItem): Promise<SaveOutcome> {
+  return info.kind === 'video' ? requestSaveVideo(info) : requestSaveImage(info);
+}
+
 /** 拖拽松手后：接收区就地展示保存中 → 成功/失败，再轻淡收起。 */
-async function saveImageInDock(info: ExtractedImageInfo): Promise<void> {
+async function saveDraggedInDock(info: DraggedItem): Promise<void> {
   const id = ++saveSeq;
   saving = true;
   feedback = null;
@@ -298,15 +386,24 @@ async function saveImageInDock(info: ExtractedImageInfo): Promise<void> {
   if (id !== saveSeq) return;
   saving = false;
   let next: DockFeedback;
+  const degradedNote = result.ok && result.degraded && result.note ? result.note : '';
+  const note = result.ok && result.note ? result.note : '';
   if (!result.ok) {
     next = { kind: 'error', text: result.message || t('保存失败，请重试') };
   } else if (result.outcome === 'queued') {
-    // 离线队列不是已入库：明确告诉用户已暂存，绝不显示「已存原图」。
-    next = { kind: 'queued', text: t('已暂存，打开 Fullfold 后自动存入') };
+    // 离线队列不是已入库：明确告诉用户已暂存，绝不显示「已存原图」或「已提交下载」。
+    const queued =
+      info.kind === 'video'
+        ? t('已暂存，打开 Fullfold 后自动登记（不自动下载）')
+        : t('已暂存，打开 Fullfold 后自动存入');
+    next = { kind: 'queued', text: note ? `${queued} ${note}` : queued };
   } else if (result.outcome === 'exists') {
-    next = { kind: 'done', text: t('已在库中') };
+    const exists = info.kind === 'video' ? t('视频已在库中，未重复下载') : t('已在库中');
+    next = { kind: 'done', text: degradedNote ? `${exists} ${degradedNote}` : exists };
   } else if (result.outcome === 'saved' || result.outcome === undefined) {
-    next = { kind: 'done', text: t('已存原图') };
+    // 视频 202 只表示已提交给桌面端：绝不写成「已下载」。
+    const done = info.kind === 'video' ? t('已提交下载') : t('已存原图');
+    next = { kind: 'done', text: degradedNote || (info.kind === 'video' && note ? note : done) };
   } else {
     next = { kind: 'error', text: t('桌面端没有确认保存结果，请稍后重试。') };
   }
@@ -329,7 +426,7 @@ async function saveImageWithToast(
   // 同一张图还在保存中：保留第一张提示等待结果，不重复发请求也不顶掉原提示。
   if (pendingSaveUrls.has(info.url)) return;
   const toast = showToast(t('正在获取高清原图…'), { anchor, durationMs: 0 });
-  const result = await requestSave(info);
+  const result = await requestSave({ kind: 'image', ...info });
   if (result.ok && result.outcome === 'queued') {
     toast.update(t('已暂存，打开 Fullfold 后自动存入'), { durationMs: 2200 });
   } else if (result.ok && result.outcome === 'exists') {
@@ -366,12 +463,14 @@ function cancelActiveDrag(): void {
   if (saving || feedback) return;
   if (state.phase === 'idle' && !dragged) {
     clearGhost();
+    restoreArmedDraggable();
     return;
   }
   saveSeq += 1;
   state = reduceDragState(state, { type: 'cancel' });
   dragged = null;
   feedback = null;
+  restoreArmedDraggable();
   hideDock();
 }
 
@@ -389,7 +488,20 @@ function completeDrop(event: DragEvent): void {
   state = reduceDragState(state, { type: 'drop' });
   feedback = null;
   clearGhost();
-  void saveImageInDock(info);
+  if (info.kind === 'video' && !info.unique) {
+    // 无法唯一确认视频：明确提示，不保存条目、不下载、不误存封面。
+    feedback = { kind: 'error', text: info.reason || t('无法唯一确认这条视频，未保存') };
+    applyDockVisual();
+    scheduleDockFade(FEEDBACK_ERROR_MS);
+    return;
+  }
+  void saveDraggedInDock(info);
+}
+
+function onPointerUp(): void {
+  // 单击/暂停/进度条操作不产生 dragstart：按下后立即还原临时可拖性。
+  restoreArmedDraggable();
+  pointerStart = null;
 }
 
 function onPointerDown(event: PointerEvent): void {
@@ -397,6 +509,7 @@ function onPointerDown(event: PointerEvent): void {
   if (event.button !== 0) return;
   if (typeof event.isPrimary === 'boolean' && !event.isPrimary) return;
   pointerStart = { x: event.clientX, y: event.clientY };
+  armVideoDraggable(event);
 }
 
 function onDragEnter(event: DragEvent): void {
@@ -443,9 +556,17 @@ function onDragLeave(event: DragEvent): void {
 
 function onDragStart(event: DragEvent): void {
   if (!enabled) return;
-  const info = extractImageInfo(event.target);
+  // 视频优先于图片：拖播放器封面/画面时不能误存封面原图。
+  const video = extractVideoDrag(event.target);
+  const info: DraggedItem | null = video
+    ? video
+    : (() => {
+        const image = extractImageInfo(event.target);
+        return image ? ({ kind: 'image', ...image } as DraggedImage) : null;
+      })();
   if (!info) {
     pointerStart = null;
+    restoreArmedDraggable();
     if (saving) return;
     if (state.phase !== 'idle' || dockVisible(state) || dragged || feedback) {
       saveSeq += 1;
@@ -463,13 +584,15 @@ function onDragStart(event: DragEvent): void {
   feedback = null;
   dragged = info;
   draggedThumbUrl = thumbnailUrlOf(info);
-  state = reduceDragState(state, { type: 'dragstart-image' }, info.url);
+  const key = info.kind === 'video' ? info.key : info.url;
+  state = reduceDragState(state, { type: 'dragstart-image' }, key);
   applyCustomDragImage(event, draggedThumbUrl);
   showDock(start);
 }
 
 function onDragEnd(): void {
   pointerStart = null;
+  restoreArmedDraggable();
   clearGhost();
   if (!enabled) {
     if (!saving && !feedback) hideDock();
@@ -514,6 +637,8 @@ function onViewportChange(): void {
 
 function onContextMenu(event: MouseEvent): void {
   if (!enabled || !event.altKey) return;
+  // 视频/播放器封面不走 Alt+右键存图，避免把封面当原图保存。
+  if (extractVideoDrag(event.target)) return;
   const info = extractImageInfo(event.target);
   if (!info) return;
   event.preventDefault();
@@ -532,6 +657,7 @@ export function setDragSaveEnabled(next: boolean): void {
     dragged = null;
     clearHideTimer();
     clearGhost();
+    restoreArmedDraggable();
     hideDock();
   }
 }
@@ -548,6 +674,8 @@ export function installDragSave(): void {
     .catch(() => undefined);
   chrome.storage.onChanged?.addListener(onStorageChanged);
   window.addEventListener('pointerdown', onPointerDown, true);
+  window.addEventListener('pointerup', onPointerUp, true);
+  window.addEventListener('pointercancel', onPointerUp, true);
   window.addEventListener('dragstart', onDragStart, true);
   window.addEventListener('dragend', onDragEnd, true);
   window.addEventListener('dragenter', onDragEnter, true);
@@ -567,6 +695,8 @@ export function uninstallDragSave(): void {
   installed = false;
   chrome.storage.onChanged?.removeListener?.(onStorageChanged);
   window.removeEventListener('pointerdown', onPointerDown, true);
+  window.removeEventListener('pointerup', onPointerUp, true);
+  window.removeEventListener('pointercancel', onPointerUp, true);
   window.removeEventListener('dragstart', onDragStart, true);
   window.removeEventListener('dragend', onDragEnd, true);
   window.removeEventListener('dragenter', onDragEnter, true);
@@ -585,6 +715,7 @@ export function uninstallDragSave(): void {
   dragged = null;
   clearHideTimer();
   clearGhost();
+  restoreArmedDraggable();
   hideDock();
 }
 

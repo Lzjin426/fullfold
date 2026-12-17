@@ -346,4 +346,91 @@ impl AppView {
             }
         }
     }
+
+    /// 拖拽松手提交的视频：仅在用户明确松手后立即尝试下载一次。
+    /// 已下载不重下；引擎缺失只提示，不自动安装，也不留待联网/装好后自动续下。
+    pub(crate) fn auto_download_intake_video(&mut self, id: ItemId, cx: &mut Context<Self>) {
+        #[cfg(not(target_family = "wasm"))]
+        let ready = self
+            .bg
+            .shared_backend
+            .lock()
+            .ok()
+            .and_then(|guard| guard.clone())
+            .and_then(|backend| backend.video_state(&id).ok())
+            .map(|state| state.ready)
+            .unwrap_or(false);
+        #[cfg(target_family = "wasm")]
+        let ready = false;
+        if ready {
+            self.show_notice(crate::i18n::t("视频已下载，无需重复下载").to_string());
+            return;
+        }
+        #[cfg(not(target_family = "wasm"))]
+        if crate::video_extras::resolved_toolset().is_err() {
+            self.show_notice(
+                crate::i18n::t("已保存视频条目；视频下载引擎未安装，未开始下载").to_string(),
+            );
+            return;
+        }
+        self.start_video_download_at(id, None, false, false, cx);
+    }
+
+    /// 视频秒存（粘贴链接 / 桥存视频 / 拖拽松手）完成：通知、刷新；仅拖拽松手请求时立即下载一次。
+    pub(crate) fn handle_video_intake_done(
+        &mut self,
+        result: std::result::Result<bg::VideoIntakeNotice, String>,
+        cx: &mut Context<Self>,
+    ) {
+        match result {
+            Ok(notice) => {
+                if !notice.duplicate {
+                    crate::telemetry::increment("clip_save");
+                }
+                let auto_download = notice.auto_download;
+                let intake_id = notice.id.clone();
+                let suffix = notice
+                    .expected_bytes
+                    .map(|bytes| {
+                        crate::i18n::tf(
+                            "，预计 {}",
+                            &[("0", format!("{}", video_intake::bytes_label(bytes)))],
+                        )
+                    })
+                    .unwrap_or_default();
+                let text = if auto_download {
+                    if notice.duplicate {
+                        crate::i18n::tf(
+                            "视频已在库中：{}{suffix}",
+                            &[("0", format!("{}", notice.title)), ("suffix", format!("{}", suffix))],
+                        )
+                    } else {
+                        crate::i18n::tf(
+                            "已保存视频并提交下载：{}{suffix}",
+                            &[("0", format!("{}", notice.title)), ("suffix", format!("{}", suffix))],
+                        )
+                    }
+                } else if notice.duplicate {
+                    crate::i18n::tf(
+                        "视频剪藏已在库中：{}{suffix}",
+                        &[("0", format!("{}", notice.title)), ("suffix", format!("{}", suffix))],
+                    )
+                } else {
+                    crate::i18n::tf(
+                        "已秒存视频剪藏：{}{suffix}（不会自动下载）",
+                        &[("0", format!("{}", notice.title)), ("suffix", format!("{}", suffix))],
+                    )
+                };
+                self.show_notice(text);
+                self.refresh_stats();
+                self.request_query(false);
+                if auto_download {
+                    self.auto_download_intake_video(intake_id, cx);
+                }
+            }
+            Err(message) => self.show_notice(
+                crate::i18n::tf("视频秒存失败：{message}", &[("message", format!("{}", message))]),
+            ),
+        }
+    }
 }

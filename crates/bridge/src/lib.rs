@@ -865,6 +865,10 @@ mod tests {
             value["capabilities"]["video_capture"], true,
             "旧桌面端没有该能力位 → 扩展不显示存视频菜单"
         );
+        assert_eq!(
+            value["capabilities"]["video_drag_download"], true,
+            "拖拽视频松手后自动下载能力位"
+        );
     }
 
     #[test]

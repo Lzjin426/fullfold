@@ -28,6 +28,7 @@ import {
   recordOfflineFailures,
   saveLastResult,
   saveOfflineQueue,
+  saveVideoCookieConsent,
 } from './lib/session';
 import type { OfflineQueueItem } from './lib/session';
 import type { CapturePayload, CaptureReport, VideoCapturePayload, VideoPlatform } from './lib/types';
@@ -42,10 +43,12 @@ import {
   MSG_CONTENT_PING,
   MSG_GALLERY_SAVE,
   MSG_SAVE_PAGE_IMAGE,
+  MSG_SAVE_PAGE_VIDEO,
   MSG_SAVE_SCREENSHOT,
   type ActionResult,
   type GallerySaveMessage,
   type SavePageImageMessage,
+  type SavePageVideoMessage,
   type SaveScreenshotMessage,
 } from './lib/contentMessages';
 import { describeFailure } from './lib/errors';
@@ -57,8 +60,9 @@ import {
   MENU_SAVE_VIDEO,
   installMenus,
 } from './lib/menus';
-import { buildPrioritizedCookieHeader, buildStructuredCookies, collectPlatformCookies, isHttpUrl, platformFromUrl } from './lib/video';
+import { buildPrioritizedCookieHeader, buildStructuredCookies, buildVideoPayload, checkVideoPayloadSize, collectPlatformCookies, isHttpUrl, platformFromUrl, showVideoCookieConsent } from './lib/video';
 import { OFFLINE_REPORT_AUTO_RETRIES, isPermanentFailure, isRetryLater, planOfflineCapture } from './lib/offlinePolicy';
+import { VIDEO_SESSION_PLATFORMS } from './lib/types';
 
 const OFFLINE_ALARM = 'fullfold-flush-offline';
 const UNSUPPORTED_PAGE_ERROR = t('当前页面不支持保存文章（仅支持 http/https 网页）。');
@@ -153,6 +157,16 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
     (msg as { type?: string }).type === MSG_SAVE_PAGE_IMAGE
   ) {
     void handleSavePageImageMessage(msg as SavePageImageMessage, sender)
+      .then((res) => sendResponse(res))
+      .catch(() => sendResponse({ ok: false }));
+    return true;
+  }
+  if (
+    typeof msg === 'object' &&
+    msg !== null &&
+    (msg as { type?: string }).type === MSG_SAVE_PAGE_VIDEO
+  ) {
+    void handleSavePageVideoMessage(msg as SavePageVideoMessage, sender)
       .then((res) => sendResponse(res))
       .catch(() => sendResponse({ ok: false }));
     return true;
@@ -837,6 +851,127 @@ async function sendOrQueue(
 ): Promise<CaptureReport | null> {
   const delivered = await deliverPayload(payload, label, tabId, options);
   return delivered.report ?? null;
+}
+
+const pendingVideoSaves = new Set<string>();
+
+async function askVideoCookieConsent(tabId: number | null | undefined): Promise<boolean> {
+  if (typeof tabId !== 'number') return false;
+  try {
+    const [injection] = await chrome.scripting.executeScript({
+      target: { tabId },
+      func: showVideoCookieConsent,
+    });
+    const agreed = injection?.result === true;
+    if (agreed) await saveVideoCookieConsent();
+    return agreed;
+  } catch {
+    return false;
+  }
+}
+
+function videoOfflineQueued(payload: VideoCapturePayload, label: string): Promise<ActionResult> {
+  // 离线只保留元数据用于之后登记：去掉 auto_download，恢复联网后不擅自启动下载或安装。
+  const queued: VideoCapturePayload = { ...payload };
+  delete queued.auto_download;
+  return enqueueOffline(queued, label, 'video').then(() => ({
+    ok: true,
+    outcome: 'queued' as const,
+    message: t('已暂存，打开 Fullfold 后自动登记（不自动下载）'),
+  }));
+}
+
+/** content script 拖拽视频松手：只提交被拖动的单个视频，登记后请求桌面端立即下载。 */
+async function handleSavePageVideoMessage(
+  msg: SavePageVideoMessage,
+  sender: chrome.runtime.MessageSender,
+): Promise<ActionResult> {
+  const candidate = isHttpUrl(msg.pageUrl) ? msg.pageUrl.trim() : '';
+  const pageUrl = candidate || (isHttpUrl(sender.tab?.url) ? sender.tab!.url! : '');
+  if (!isCapturablePage(pageUrl)) return { ok: false, message: t('当前页面不支持保存视频') };
+  const pageTitle = sender.tab?.title || msg.pageTitle || '';
+  const platform = platformFromUrl(pageUrl);
+  const title = (msg.title || pageTitle || '').trim();
+  const mediaUrl = isHttpUrl(msg.mediaUrl) ? msg.mediaUrl.trim() : undefined;
+  const poster = isHttpUrl(msg.poster) ? msg.poster.trim() : undefined;
+  const key = `${pageUrl}|${mediaUrl ?? poster ?? ''}`;
+  if (pendingVideoSaves.has(key)) {
+    return { ok: false, outcome: 'failed', message: t('这条视频正在提交，请稍候。') };
+  }
+  pendingVideoSaves.add(key);
+  const tabId = sender.tab?.id ?? null;
+  try {
+    const payload = buildVideoPayload({
+      pageUrl,
+      mediaUrl,
+      poster,
+      title,
+      platform,
+    });
+    const limitIssue = checkVideoPayloadSize(payload);
+    if (limitIssue) return { ok: false, outcome: 'failed', message: describeFailure(limitIssue).message };
+
+    const probe = await probeBridge();
+    if (!probe.ok) {
+      const anyToken = await loadToken();
+      if (!anyToken) {
+        const notice = unpairedNotice();
+        return { ok: false, outcome: 'failed', message: notice.sub ? `${notice.title}：${notice.sub}` : notice.title };
+      }
+      return await videoOfflineQueued(payload, t('已存视频'));
+    }
+    const edition = editionOf(probe.health);
+    const token = await loadToken(edition);
+    if (!token) {
+      const notice = unpairedNotice();
+      return { ok: false, outcome: 'failed', message: notice.sub ? `${notice.title}：${notice.sub}` : notice.title };
+    }
+    const autoCapable =
+      probe.health.capabilities?.video_capture === true &&
+      probe.health.capabilities?.video_drag_download === true;
+    let autoDownload = autoCapable;
+    let note = '';
+    if (autoDownload && VIDEO_SESSION_PLATFORMS.includes(platform)) {
+      const agreed = (await loadVideoCookieConsent()) || (await askVideoCookieConsent(tabId));
+      if (!agreed) {
+        // 未授权转交登录态：保留条目登记，但不发起下载，不新增读取权限。
+        autoDownload = false;
+        note = t('未授权转交登录状态，仅登记视频条目，未开始下载');
+      } else {
+        const transferred = await transferVideoSession(probe.port, token, pageUrl, platform);
+        if (!transferred) note = t('未读取到登录状态，下载可能需要登录');
+      }
+    }
+    if (autoDownload) {
+      payload.auto_download = true;
+      const sizeIssue = checkVideoPayloadSize(payload);
+      if (sizeIssue) return { ok: false, outcome: 'failed', message: describeFailure(sizeIssue).message };
+    }
+    const result = await sendVideoCapture(probe.port, token, payload);
+    if (!result.ok) {
+      if (result.code === 'network_error' || result.code === 'not_running') {
+        return await videoOfflineQueued(payload, t('已存视频'));
+      }
+      if (result.code === 'unauthorized') {
+        await clearToken(edition);
+        const notice = unpairedNotice();
+        return { ok: false, outcome: 'failed', message: notice.sub ? `${notice.title}：${notice.sub}` : notice.title };
+      }
+      return { ok: false, outcome: 'failed', message: describeFailure(result.message).message };
+    }
+    if (!autoCapable) {
+      note = t('桌面端版本不支持拖拽自动下载，仅登记视频条目');
+    }
+    return {
+      ok: true,
+      outcome: 'saved',
+      ...(note ? { degraded: true, note } : {}),
+    };
+  } catch (error) {
+    return { ok: false, outcome: 'failed', message: describeFailure(error).message };
+  } finally {
+    pendingVideoSaves.delete(key);
+  }
 }
 
 /** content script 拖拽 / Alt+右键：解析原图并经统一反防盗链链路保存。 */

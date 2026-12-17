@@ -272,26 +272,7 @@ impl AppView {
                 self.refresh_stats();
                 self.request_query(false);
             }
-            Msg::VideoIntakeDone { result } => match result {
-                Ok(notice) => {
-                    if !notice.duplicate {
-                        crate::telemetry::increment("clip_save");
-                    }
-                    let suffix = notice
-                        .expected_bytes
-                        .map(|bytes| crate::i18n::tf("，预计 {}", &[("0", format!("{}", video_intake::bytes_label(bytes)))]))
-                        .unwrap_or_default();
-                    let text = if notice.duplicate {
-                        crate::i18n::tf("视频剪藏已在库中：{}{suffix}", &[("0", format!("{}", notice.title)), ("suffix", format!("{}", suffix))])
-                    } else {
-                        crate::i18n::tf("已秒存视频剪藏：{}{suffix}（不会自动下载）", &[("0", format!("{}", notice.title)), ("suffix", format!("{}", suffix))])
-                    };
-                    self.show_notice(text);
-                    self.refresh_stats();
-                    self.request_query(false);
-                }
-                Err(message) => self.show_notice(crate::i18n::tf("视频秒存失败：{message}", &[("message", format!("{}", message))])),
-            },
+            Msg::VideoIntakeDone { result } => self.handle_video_intake_done(result, cx),
             Msg::VideoIntakeFailed { title, reason } => {
                 self.notify_important("video-intake-failed", &title, reason, true, None);
             }

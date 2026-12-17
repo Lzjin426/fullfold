@@ -157,6 +157,7 @@ export async function startMockBridge(options = {}) {
   const edition = options.edition ?? 'release';
   const extensionVersion = options.extensionVersion ?? null;
   const videoCapture = options.videoCapture ?? true;
+  const videoDragDownload = options.videoDragDownload ?? videoCapture;
 
   function logCapture(record) {
     console.log(`\n[mock] ── 收到捕获 #${captures.length}（kind=${record.kind}） ──`);
@@ -179,7 +180,7 @@ export async function startMockBridge(options = {}) {
         ...(extensionVersion ? { extension_version: extensionVersion } : {}),
         library,
         inbox,
-        capabilities: { video_capture: videoCapture },
+        capabilities: { video_capture: videoCapture, video_drag_download: videoDragDownload },
       });
     }
 
@@ -314,6 +315,9 @@ export async function startMockBridge(options = {}) {
         if (body[field] !== undefined && (typeof body[field] !== 'string' || !/^https?:\/\//i.test(body[field]))) {
           return sendJson(res, 400, { error: field === 'media_url' ? 'bad_media_url' : 'bad_poster_url' });
         }
+      }
+      if (body.auto_download !== undefined && typeof body.auto_download !== 'boolean') {
+        return sendJson(res, 400, { error: 'bad_json' });
       }
       const record = { at: Date.now(), body };
       videoCaptures.push(record);

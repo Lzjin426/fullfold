@@ -158,6 +158,7 @@ impl Worker {
                                     title: probe.title,
                                     duplicate: outcome.duplicate,
                                     expected_bytes: probe.expected_bytes,
+                                    auto_download: false,
                                 })
                             })();
                             match result {
@@ -189,6 +190,7 @@ impl Worker {
                         .name("fullfold-video-bridge".into())
                         .spawn(move || {
                             let title = request.title.clone();
+                            let auto_download = request.auto_download;
                             let core_request = fullfold_core::video::VideoClippingRequest {
                                 page_url: request.page_url,
                                 media_url: request.media_url,
@@ -209,6 +211,7 @@ impl Worker {
                                             title: core_request.title,
                                             duplicate: outcome.duplicate,
                                             expected_bytes: None,
+                                            auto_download,
                                         }),
                                     });
                                 }
