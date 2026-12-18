@@ -2182,5 +2182,117 @@
     "videoSaveSubmittedLog": {
         "message": "视频信息已提交 {0}",
         "description": "UI text"
+    },
+    "popupV9ClosePopup": {
+        "message": "关闭弹窗",
+        "description": "弹窗新版界面"
+    },
+    "popupV9CurrentPage": {
+        "message": "当前网页",
+        "description": "弹窗新版界面"
+    },
+    "popupV9SyncNow": {
+        "message": "立即同步",
+        "description": "弹窗新版界面"
+    },
+    "popupV9CommaSeparated": {
+        "message": "用逗号分隔",
+        "description": "弹窗新版界面"
+    },
+    "popupV9NotPaired": {
+        "message": "未配对",
+        "description": "弹窗新版界面"
+    },
+    "popupV9Connected": {
+        "message": "已连接",
+        "description": "弹窗新版界面"
+    },
+    "popupV9OfflineQueueCount": {
+        "message": "离线队列 {0} 条待同步",
+        "description": "弹窗新版界面"
+    },
+    "popupV9MoreActions": {
+        "message": "更多操作",
+        "description": "弹窗新版界面"
+    },
+    "imageOriginalFallbackDegraded": {
+        "message": "原图不可用，已降级改用较小可用版本 {0} 张",
+        "description": "图片原图降级提示"
+    },
+    "imageFormatConvertedDegraded": {
+        "message": "格式已转换：当前桌面端无法保留特殊格式原图，已将 {0} 张转为 {1} 保存（降级，原图未保留）",
+        "description": "旧桌面端格式转换降级提示"
+    },
+    "imageModernPreviewRequired": {
+        "message": "当前浏览器无法为这张 AVIF/HEIC 原图生成预览，未能保存；请更新浏览器或先保存页面上可用的其他版本。",
+        "description": "现代格式缺少预览提示"
+    },
+    "imageModernPreviewInvalid": {
+        "message": "AVIF/HEIC 的预览图无效，未能保存。",
+        "description": "现代格式预览无效提示"
+    },
+    "imagePartialResultTitle": {
+        "message": "图片保存结果",
+        "description": "图片部分保存失败结果"
+    },
+    "imagePartialWarningTitle": {
+        "message": "部分图片未保存",
+        "description": "图片部分保存失败结果"
+    },
+    "imagePartialCounts": {
+        "message": "已保存 {0} 张，未保存 {1} 张",
+        "description": "图片部分保存失败结果"
+    },
+    "imagePartialDetailRetry": {
+        "message": "已保存 {0} 张，未保存 {1} 张。{2}请保留原网页，重试未保存的 {1} 张。",
+        "description": "图片部分保存失败结果"
+    },
+    "imagePartialDetailReselect": {
+        "message": "已保存 {0} 张，未保存 {1} 张。{2}请保留原网页，稍后重新选择未保存的图片。",
+        "description": "图片部分保存失败结果"
+    },
+    "imagePartialReasonLine": {
+        "message": "未保存原因：{0}。",
+        "description": "图片部分保存失败结果"
+    },
+    "imagePartialRetryButton": {
+        "message": "重试 {0} 张",
+        "description": "图片部分保存失败结果"
+    },
+    "imagePartialRetrying": {
+        "message": "正在重试 {0} 张…",
+        "description": "图片部分保存失败结果"
+    },
+    "imagePartialLater": {
+        "message": "稍后",
+        "description": "图片部分保存失败结果"
+    },
+    "imagePartialIncomplete": {
+        "message": "图片未读取完整",
+        "description": "图片部分保存失败结果"
+    },
+    "imagePartialBlocked": {
+        "message": "原网页拒绝了这次图片访问（可能需要登录或稍后再试）",
+        "description": "图片部分保存失败结果"
+    },
+    "imagePartialNotFound": {
+        "message": "图片地址无效或已失效（可能需要登录或稍后再试）",
+        "description": "图片部分保存失败结果"
+    },
+    "imagePartialServer": {
+        "message": "图片服务器暂时不可用",
+        "description": "图片部分保存失败结果"
+    },
+    "imagePartialNetwork": {
+        "message": "网络连接中断，图片未读取完整",
+        "description": "图片部分保存失败结果"
+    },
+    "imagePartialTooLarge": {
+        "message": "图片体积过大，未随本次保存读取",
+        "description": "图片部分保存失败结果"
+    },
+    "imagePartialNoDetail": {
+        "message": "桌面端没有返回未保存图片的明细",
+        "description": "图片部分保存失败结果"
     }
 }

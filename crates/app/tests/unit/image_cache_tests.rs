@@ -312,3 +312,19 @@ fn visible_original_under_budget_survives_thumbnails_and_releases_on_switch() {
     assert!(!evicted.is_empty());
     assert!(cache.contains(&underlay) || cache.contains(&thumbs[6]));
 }
+
+#[test]
+fn transient_prev_texture_stays_pinned_until_fade_done() {
+    // 切图淡出期间旧纹理必须暂留 97ms：即便新图插入触发预算裁剪也不能把旧图淘汰。
+    let mut cache = super::BudgetedImageCache::with_limits(100, 16);
+    let old = cache.insert_fake("/lib/old-original.jpg", 60);
+    cache.retain_transient(Some(&old));
+    let next = cache.insert_fake("/lib/new-original.jpg", 60);
+    assert!(cache.contains(&old), "淡出未完成前旧纹理必须保留");
+    assert!(cache.contains(&next));
+    // 淡出完成解除暂留后，旧图回到可淘汰队列；后续压力可正常回收，绝不永久钉住。
+    cache.retain_transient(None);
+    let third = cache.insert_fake("/lib/third.jpg", 60);
+    assert!(cache.contains(&third));
+    assert!(!cache.contains(&old), "暂留释放后旧图应按预算回收");
+}

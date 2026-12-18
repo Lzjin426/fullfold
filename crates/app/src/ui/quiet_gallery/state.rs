@@ -37,11 +37,19 @@ impl AppView {
         self.quiet.repos.iter().find(|repo| &repo.id == id)
     }
 
-    /// 进入某个仓库 / 手动刷新后走这里：首帧尽量直接从内存或磁盘缓存铺满画面，
-    /// 随后在后台静默增量扫描（只读，缓存可随时重建）。
+    /// 进入仓库：首帧尽量复用内存快照（Eagle 不读也不写磁盘缓存），随后后台按需加载/增量扫描。
     ///
     /// 结果只落到发起请求的仓库：用户切走后返回的旧结果由调用方丢弃。
     pub(crate) fn request_quiet_repo_scan(&mut self, repo_id: &str) {
+        self.request_quiet_repo_scan_inner(repo_id, false);
+    }
+
+    /// 用户显式刷新/重新扫描：Eagle 强制重读源库目录，其他仓库沿用原有增量扫描。
+    pub(crate) fn request_quiet_repo_refresh(&mut self, repo_id: &str) {
+        self.request_quiet_repo_scan_inner(repo_id, true);
+    }
+
+    fn request_quiet_repo_scan_inner(&mut self, repo_id: &str, force_reload: bool) {
         self.quiet.apple.reset_recheck_hint();
         self.cancel_apple_auto_requests();
         // 刷新/重扫前清掉跨目录筛选，避免继续展示旧结果或数量。
@@ -69,6 +77,12 @@ impl AppView {
         };
         let is_apple = repo.kind
             == fullfold_core::config::settings::ExternalRepoKind::ApplePhotos;
+        let is_eagle = repo.kind == fullfold_core::config::settings::ExternalRepoKind::Eagle;
+        if is_apple {
+            // 重入 / 手动刷新 / 重扫：失效自动失败记忆，允许可见项重新受控补图。
+            self.quiet.apple.invalidate_auto_failures();
+            self.quiet.thumbs.clear_apple_failures();
+        }
         if self.lib.is_none() || self.fake_backend || (self.is_fake && !is_apple) {
             self.cancel_quiet_scan();
             self.quiet.phase = QuietGalleryPhase::Hidden;
@@ -130,13 +144,20 @@ impl AppView {
         // 同一仓库已有结果（手动刷新）时保留当前画面，只给轻柔刷新态；
         // 切换仓库优先命中内存快照，其次读磁盘缓存，只有全新且无缓存才进骨架态。
         if !is_apple {
+            let eagle_offline = is_eagle
+                && !crate::ui::quiet_gallery_view::eagle_repo_available(&repo.path);
             let keep_current = self.quiet.loaded_repo.as_deref() == Some(repo_id)
                 && matches!(self.quiet.phase, QuietGalleryPhase::Ready(_));
-            if keep_current {
+            if eagle_offline {
+                // 失效/离线的 Eagle 仓库：丢弃内存快照，绝不把旧画面当当前库展示。
+                self.quiet.forget_repo(repo_id);
+                self.quiet.start_loading_repo(repo_id);
+            } else if keep_current {
                 // 滚动位置随内存快照一起保鲜；后台无差异扫描不会重置它。
                 self.quiet.remember_active_snapshot();
             } else {
-                let disk = if self.quiet.has_snapshot(repo_id) {
+                // Eagle 不读磁盘缓存；内存快照命中则直接复用，否则进骨架等待后台按需加载。
+                let disk = if is_eagle || self.quiet.has_snapshot(repo_id) {
                     None
                 } else {
                     fullfold_core::quiet_gallery::load_cached_gallery(&cache, &scan_root)
@@ -144,7 +165,7 @@ impl AppView {
                 self.quiet.begin_repo(repo_id, disk);
             }
         }
-        self.start_quiet_scan_job(repo_id, repo.kind, scan_root, cache);
+        self.start_quiet_scan_job(repo_id, repo.kind, scan_root, cache, force_reload);
     }
 
     /// 启动一次新的 Quiet / 外部仓库扫描（先取消旧任务并推进代际）。
@@ -154,6 +175,7 @@ impl AppView {
         kind: fullfold_core::config::settings::ExternalRepoKind,
         scan_root: PathBuf,
         cache: PathBuf,
+        force_reload: bool,
     ) {
         let is_apple =
             kind == fullfold_core::config::settings::ExternalRepoKind::ApplePhotos;
@@ -163,12 +185,16 @@ impl AppView {
         let generation = self.quiet.begin_scan_target(repo_id, is_apple);
         let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         self.quiet.scan_cancel = Some((repo_id.to_string(), cancel.clone()));
+        if !is_apple {
+            self.notices.show_quiet_scan();
+        }
         self.bg.send(Job::QuietGalleryScan {
             repo_id: repo_id.to_string(),
             generation,
             root: scan_root,
             cache,
             kind,
+            force_reload,
             cancel,
         });
     }
@@ -177,6 +203,8 @@ impl AppView {
     /// 计数立即收起；核验通过前由 `apple_content_unverified` 全面遮挡。
     pub(crate) fn begin_apple_permission_check(&mut self, repo_id: &str) {
         self.cancel_apple_auto_requests();
+        self.quiet.apple.invalidate_auto_failures();
+        self.quiet.thumbs.clear_apple_failures();
         let foreground = crate::platform::apple_photos::active_foreground_epoch();
         self.quiet.remember_active_snapshot();
         let previous = self.quiet.apple.permission;
@@ -231,7 +259,7 @@ impl AppView {
             }
             _ => PathBuf::from(&repo.path),
         };
-        self.start_quiet_scan_job(repo_id, repo.kind, scan_root, cache);
+        self.start_quiet_scan_job(repo_id, repo.kind, scan_root, cache, false);
         true
     }
 
@@ -243,13 +271,19 @@ impl AppView {
         self.quiet.scan_generation = self.quiet.scan_generation.wrapping_add(1);
         self.quiet.scan_progress = None;
         self.quiet.pending = false;
+        self.notices.remove_quiet_scan();
     }
 
-    /// 用户手动点「取消扫描」：进入专属「已暂停」态，而不是误报没有仓库。
-    pub(crate) fn pause_quiet_scan(&mut self) {
+    /// 用户手动点「停止扫描」：缓存刷新已有画面时保留当前结果，只停后台扫描；
+    /// 首次扫描尚无内容时进入专属「已暂停」态，而不是误报没有仓库。
+    pub(crate) fn stop_quiet_scan(&mut self) {
+        let keep_current = matches!(self.quiet.phase, QuietGalleryPhase::Ready(_));
         self.quiet.cancel_auto = false;
         self.cancel_quiet_scan();
-        self.quiet.pending = false;
+        if keep_current {
+            self.show_notice(crate::i18n::t("已停止扫描，保留当前结果").into());
+            return;
+        }
         // 暂停后不再提供筛选结果或外部标签核对，避免留下永远“筛选中”的无效状态。
         self.cancel_quiet_folder_filter_restoring();
         self.quiet.external_tags.clear();
@@ -281,12 +315,14 @@ impl AppView {
         if target_is_apple != self.quiet.apple.active {
             return;
         }
+        self.notices.remove_quiet_scan();
         self.quiet.pending = false;
         self.quiet.scan_cancel = None;
         self.quiet.scan_progress = None;
         self.quiet.count_scans_inflight.remove(&repo_id);
         match result {
-            Ok(outcome) => {
+            Ok(mut outcome) => {
+                self.quiet.eagle_folders = outcome.eagle_folders.take();
                 if let Some(repo) = self.quiet.repos.iter_mut().find(|r| r.id == repo_id) {
                     repo.available = true;
                 }
@@ -299,9 +335,44 @@ impl AppView {
                 }
                 self.quiet.scan_ms = outcome.scan_ms;
                 self.quiet.cache_used = outcome.cache_used;
+                let prev_apple_ids: Option<std::collections::HashSet<String>> = target_is_apple
+                    .then(|| match &self.quiet.phase {
+                        QuietGalleryPhase::Ready(prev) => prev
+                            .groups
+                            .iter()
+                            .flat_map(|g| g.images.iter())
+                            .chain(prev.uncategorized.iter())
+                            .map(|img| img.source_id.clone())
+                            .collect(),
+                        _ => std::collections::HashSet::new(),
+                    });
+                let next_apple_ids: Option<std::collections::HashSet<String>> = target_is_apple
+                    .then(|| {
+                        outcome
+                            .gallery
+                            .groups
+                            .iter()
+                            .flat_map(|g| g.images.iter())
+                            .chain(outcome.gallery.uncategorized.iter())
+                            .map(|img| img.source_id.clone())
+                            .collect()
+                    });
                 // 无真实差异：不重排、不重建布局、不重置滚动（后台静默核对的关键）。
                 self.quiet
                     .commit_scan(&repo_id, outcome.root, outcome.gallery);
+                if target_is_apple {
+                    let unchanged = prev_apple_ids.is_some() && prev_apple_ids == next_apple_ids;
+                    if !unchanged {
+                        self.quiet.apple.clear_albums();
+                    } else if let Some(sel) = self.quiet.apple.selected_album_id.as_deref()
+                        && let Some(album) = self.quiet.apple.albums.iter().find(|a| a.id == sel)
+                        && let Some(next_ids) = &next_apple_ids
+                        && !album.asset_ids.iter().any(|id| next_ids.contains(id))
+                    {
+                        self.quiet.apple.selected_album_id = None;
+                    }
+                    self.ensure_apple_imported_fresh();
+                }
                 // 仓库刚完成一次真实扫描：失效本会话同步标记，下次外部搜索会重扫该来源
                 // 以反映新增/改名/删除（增量更新）。
                 self.external_search.synced_repos.remove(&repo_id);
@@ -319,6 +390,7 @@ impl AppView {
                 }
             }
             Err(message) => {
+                self.quiet.eagle_folders = None;
                 if target_is_apple {
                     self.discard_apple_photo_previews();
                     self.quiet.prepare_apple_rescan(&repo_id);
@@ -328,9 +400,17 @@ impl AppView {
                 }
                 // 目录被移动/删除：侧栏行转为失联态，可右键移除引用。
                 let mut available = true;
+                let mut eagle_repo = false;
                 if let Some(repo) = self.quiet.repos.iter_mut().find(|r| r.id == repo_id) {
-                    repo.available = quiet_repo_available(&repo.path);
+                    eagle_repo =
+                        repo.kind == fullfold_core::config::settings::ExternalRepoKind::Eagle;
+                    repo.available =
+                        crate::ui::quiet_gallery_view::external_repo_available(repo.kind, &repo.path);
                     available = repo.available;
+                }
+                if eagle_repo {
+                    // Eagle 失败（离线/损坏/不可读）：清掉该仓库内存快照，避免下次误命中旧目录。
+                    self.quiet.forget_repo(&repo_id);
                 }
                 if !available {
                     // 根目录失联时清掉本会话同步标记：重新接盘后可经后台同步回包恢复可用状态。
@@ -338,7 +418,8 @@ impl AppView {
                 }
                 // 目录仍在时，手动刷新失败保留正在看的画面，只给柔和提示；
                 // 目录本身已失联或首帧失败才落错误态，绝不把已删除仓库的旧画面留在屏上。
-                if available && matches!(self.quiet.phase, QuietGalleryPhase::Ready(_)) {
+                // Eagle 目录损坏/不可读时同样清屏：绝不继续展示过期目录快照。
+                if available && !eagle_repo && matches!(self.quiet.phase, QuietGalleryPhase::Ready(_)) {
                     self.show_notice(crate::i18n::tf("刷新外部仓库失败：{message}", &[("message", format!("{}", message))]));
                 } else {
                     self.quiet.root = None;
@@ -354,47 +435,6 @@ impl AppView {
                 }
             }
         }
-        cx.notify();
-    }
-
-    /// 缩略图到达 / 失败后重绘，并把排队请求补进空出的后台槽位。
-    pub(crate) fn apply_quiet_thumb(
-        &mut self,
-        source: PathBuf,
-        px: u32,
-        generation: u64,
-        path: std::result::Result<PathBuf, String>,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.quiet.thumbs.accept_result(&source, px, generation) {
-            return;
-        }
-        let source_for_compare = source.clone();
-        let key = (source, px);
-        if self.quiet.thumbs.entries.contains_key(&key) {
-            // 按需预览成功已回填同一张图：忽略更晚的本地缩略图结果，避免占位回退或路径来回切换。
-            self.sync_compare_quiet_thumb(&source_for_compare, cx);
-            self.quiet.thumbs.pump(&self.bg);
-            return;
-        }
-        match path {
-            Ok(p) => {
-                self.interaction.compare_drag_preview.apply_thumbnail(&source_for_compare, &p);
-                self.quiet.thumbs.insert(key, p)
-            }
-            Err(message) if message == crate::platform::apple_photos::CLOUD_ONLY_ERROR => {
-                self.quiet.thumbs.mark_cloud(key);
-            }
-            Err(message) if message == crate::platform::apple_photos::CANCELED_ERROR => {
-                if crate::platform::apple_photos::source_local_id(&source_for_compare).is_some() {
-                    self.quiet.thumbs.mark_canceled(key);
-                }
-            }
-            Err(_) => self.quiet.thumbs.mark_failed(key),
-        }
-        self.sync_compare_quiet_thumb(&source_for_compare, cx);
-        self.quiet.thumbs.pump(&self.bg);
-        self.apple_auto_pump();
         cx.notify();
     }
 
@@ -416,6 +456,12 @@ impl AppView {
         });
         if let Some(entry) = entry {
             self.start_external_import(vec![entry], folder);
+        } else if self
+            .active_quiet_repo()
+            .is_some_and(|repo| repo.kind == fullfold_core::config::settings::ExternalRepoKind::Eagle)
+        {
+            self.show_notice(crate::i18n::t("Eagle 素材已失效或不在当前可见列表，未导入").to_string());
+            return;
         } else {
             self.start_import_into(vec![crate::api::ImportSource::Paths(vec![abs])], folder);
         }

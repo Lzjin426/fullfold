@@ -14,7 +14,12 @@ impl AppView {
             load_error: self.presentation.load_error.as_deref(),
         };
         let scene = classify_empty_state(&ctx);
-        let spec = EmptyStateSpec::page(scene, &ctx);
+        let mut spec = EmptyStateSpec::page(scene, &ctx);
+        if scene == crate::ui::empty_state::EmptyScene::FirstRun && self.space == AppSpace::Clips && self.pair_connected {
+            spec.description = crate::i18n::t("打开一篇网页，点浏览器里的 Fullfold 保存到这里。受浏览器限制，桌面端无法代点插件，可查看下方引导或插件设置。").to_string();
+            spec.primary = Some(crate::i18n::t("试试剪藏网页"));
+            spec.secondary = Some(crate::i18n::t("插件设置"));
+        }
         let hover = (
             self.hover_value("empty:primary"),
             self.hover_value("empty:secondary"),
@@ -389,6 +394,21 @@ impl AppView {
                             } else {
                                 this.navigation.conds.uncategorized = false;
                             }
+                            this.request_query(true);
+                            this.hist_push();
+                            cx.notify();
+                        })),
+                );
+            }
+
+            if let Some(rating) = self.navigation.conds.rating {
+                bar = bar.child(
+                    condition_chip(&p, "chip:rating")
+                        .child(icon_el(IconName::Star, 11., p.text_tertiary))
+                        .child(super::rating_filter::rating_filter_label(rating))
+                        .child(icon_el(IconName::X, 11., p.text_tertiary))
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.navigation.conds.rating = None;
                             this.request_query(true);
                             this.hist_push();
                             cx.notify();

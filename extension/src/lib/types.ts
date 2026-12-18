@@ -1,3 +1,5 @@
+import type { ClipTemplate } from './templates/types';
+
 /**
  * 与 Fullfold 本地桥对应的载荷与响应类型。
  */
@@ -36,6 +38,10 @@ export interface CaptureImage {
   height: number;
   role: ImageRole;
   data_base64?: string;
+  /** AVIF/HEIC 等现代原图由浏览器单独转码的预览字节；原图仍在 data_base64，互不覆盖。 */
+  preview_data_base64?: string;
+  /** 原图不可用时按质量顺序尝试的候选 URL（只用于扩展降级与正文映射，不额外下载）。 */
+  fallback_urls?: string[];
   /** 单图级作者（如 Unsplash 合集里的摄影师）；为空时后端回退来源作者。 */
   author?: string | null;
   /** 单图级原页链接（如该照片详情页）；为空时后端回退来源链接。 */
@@ -49,6 +55,8 @@ export interface CaptureArticle {
   html: string;
   text: string;
   reading_min: number;
+  /** 可选的三类网页模板（购物 / 选型 / 表格）；缺省时按普通正文与快照展示。 */
+  template?: ClipTemplate;
 }
 
 export interface ImagesCapturePayload {
@@ -66,6 +74,8 @@ export interface ArticlePayloadImage {
   url: string;
   role: ImageRole;
   data_base64?: string;
+  preview_data_base64?: string;
+  fallback_urls?: string[];
 }
 
 /**
@@ -144,6 +154,8 @@ export interface BridgeCapabilities {
   video_capture?: boolean;
   /** 视频捕获可携带 auto_download 并在入库后立即下载；旧桌面端缺失视为不支持。 */
   video_drag_download?: boolean;
+  /** 接收「原图 + 独立预览」并原样保留 AVIF/HEIC 原件；旧桌面端缺失时扩展转码并提示降级。 */
+  original_preview?: boolean;
 }
 
 /** 视频来源平台；与桌面端 `video_session_for` 支持列表保持一致。 */

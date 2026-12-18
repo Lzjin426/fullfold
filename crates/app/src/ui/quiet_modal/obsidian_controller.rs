@@ -338,6 +338,7 @@ impl AppView {
                 include_highlights: qd.include_highlights && !all_images,
                 open_after: qd.open_after,
                 title_override,
+                plain_folder: false,
             })
         });
         if let Some(job) = job {
@@ -359,9 +360,11 @@ impl AppView {
             Ok(msg) => {
                 crate::telemetry::increment("export_obsidian");
                 if let Some(q) = &self.quiet_integration.quiet_dialog {
-                    self.settings.obsidian_vault = Some(q.obsidian.selected_vault_root.clone());
-                    self.settings.obsidian_folder = Some(q.obsidian.selected_folder.clone());
-                    self.settings.export_target = Some(ExportTarget::Obsidian.as_str().to_string());
+                    if q.target == ExportTarget::Obsidian {
+                        self.settings.obsidian_vault = Some(q.obsidian.selected_vault_root.clone());
+                        self.settings.obsidian_folder = Some(q.obsidian.selected_folder.clone());
+                    }
+                    self.settings.export_target = Some(q.target.as_str().to_string());
                     self.settings.quiet_include_highlights = q.include_highlights;
                     self.save_preferences();
                 }
@@ -388,17 +391,30 @@ impl AppView {
 }
 
 impl AppView {
-    /// 顶部极轻目标切换：Quiet ↔ Obsidian 共享同一个弹窗与导出内容。
-    pub fn switch_export_target(&mut self, target: ExportTarget, cx: &mut Context<Self>) {
+    /// 顶部极轻目标切换：Quiet ↔ Obsidian ↔ 文件夹共享弹窗外壳，标题与目录各目标独立。
+    pub fn switch_export_target(
+        &mut self,
+        target: ExportTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let mut send_quiet = false;
         let mut send_vaults = false;
         let mut folders_root: Option<PathBuf> = None;
+        let mut restore_title: Option<(Entity<InputState>, String)> = None;
         {
             let Some(q) = &mut self.quiet_integration.quiet_dialog else {
                 return;
             };
             if q.exporting || q.target == target {
                 return;
+            }
+            let prev_ix = q.target.index();
+            let next_ix = target.index();
+            if q.ids.len() == 1 {
+                q.target_titles[prev_ix] = q.title_input.read(cx).value().to_string();
+                let next_val = q.target_titles[next_ix].clone();
+                restore_title = Some((q.title_input.clone(), next_val));
             }
             q.target = target;
             q.obsidian.folder_picker_open = false;
@@ -433,9 +449,13 @@ impl AppView {
                         folders_root = Some(PathBuf::from(q.obsidian.selected_vault_root.clone()));
                     }
                 }
+                ExportTarget::Folder => {}
             }
         }
-        let phase = if target == ExportTarget::Obsidian { 1.0 } else { 0.0 };
+        if let Some((input, next_val)) = restore_title {
+            input.update(cx, |st, cx| st.set_value(next_val, window, cx));
+        }
+        let phase = target.index() as f32;
         self.presentation
             .export_target_slide
             .set(phase, cx.reduce_motion(), web_time::Instant::now());
@@ -506,6 +526,7 @@ impl AppView {
         match target {
             Some(ExportTarget::Quiet) => self.submit_quiet_export(window, cx),
             Some(ExportTarget::Obsidian) => self.submit_obsidian_export(window, cx),
+            Some(ExportTarget::Folder) => self.submit_folder_export(cx),
             None => {}
         }
     }

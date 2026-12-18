@@ -227,6 +227,54 @@ export function pinterestFallbackUrls(rawUrl: string): string[] {
   }
 }
 
+/**
+ * X 图床：`name=orig` 原图不可访问（403/404/过期）时按质量从高到低退回可用规格；
+ * 仅在页面没有更合适的 DOM 候选时兜底，绝不把缩略图当原图。
+ */
+export function xFallbackUrls(rawUrl: string): string[] {
+  try {
+    const normalized = rawUrl.startsWith('//') ? `https:${rawUrl}` : rawUrl;
+    const u = new URL(normalized);
+    if (!/(^|\.)twimg\.com$/i.test(u.hostname) || !u.pathname.startsWith('/media/')) return [];
+    if (u.searchParams.get('name') !== 'orig') return [];
+    return ['large', '4096x4096', 'medium']
+      .map((name) => {
+        const next = new URL(u.href);
+        next.searchParams.set('name', name);
+        return next.href;
+      })
+      .filter((url) => url !== rawUrl);
+  } catch {
+    return [];
+  }
+}
+
+/** 汇总某张主图的全部降级候选：先页面 DOM 候选，再站点规则变体；只保留 http/https。 */
+export function fallbackImageUrlCandidates(
+  rawUrl: string,
+  extra: readonly string[] = [],
+): string[] {
+  const out: string[] = [];
+  const add = (value: string): void => {
+    const trimmed = value.trim();
+    if (!trimmed || !/^https?:\/\//i.test(trimmed) || trimmed === rawUrl || out.includes(trimmed)) {
+      return;
+    }
+    out.push(trimmed);
+  };
+  for (const value of extra) add(value);
+  for (const value of [
+    ...wechatFallbackUrls(rawUrl),
+    ...unsplashFallbackUrls(rawUrl),
+    ...weiboFallbackUrls(rawUrl),
+    ...pinterestFallbackUrls(rawUrl),
+    ...xFallbackUrls(rawUrl),
+  ]) {
+    add(value);
+  }
+  return out;
+}
+
 async function installRefererRules(
   urls: string[],
   pageUrl: string,
@@ -312,11 +360,16 @@ function needsTranscode(mime: string): boolean {
   return lower.includes('avif') || lower.includes('heic') || lower.includes('heif');
 }
 
+export type SniffedImageFormat = 'avif' | 'heic' | 'heif';
+
 /**
- * 按文件头识别浏览器端解码支持参差的格式（AVIF/HEIC 都是 ISO BMFF 容器）：
+ * 按文件头识别浏览器端解码支持参差的格式（AVIF/HEIC/HEIF 都是 ISO BMFF 容器）：
  * Content-Type 缺失或被服务端写成 application/octet-stream 时仍能识别。
+ * 只有通用容器品牌（mif1/heif/hif1）时保守归为 heif，不凭容器猜具体编码。
  */
-export function sniffImageFormat(bytes: Uint8Array | null | undefined): 'avif' | 'heic' | null {
+export function sniffImageFormat(
+  bytes: Uint8Array | null | undefined,
+): SniffedImageFormat | null {
   if (!bytes || bytes.length < 12) return null;
   const tag = String.fromCharCode(bytes[4], bytes[5], bytes[6], bytes[7]);
   if (tag !== 'ftyp') return null;
@@ -327,6 +380,9 @@ export function sniffImageFormat(bytes: Uint8Array | null | undefined): 'avif' |
   for (let i = 8; i < end; i += 1) brands += String.fromCharCode(bytes[i]);
   if (brands.includes('avif') || brands.includes('avis')) return 'avif';
   if (/heic|heix|hevc|hevx|heim|heis/.test(brands)) return 'heic';
+  if (brands.includes('heif') || brands.includes('hif1') || brands.includes('mif1')) {
+    return 'heif';
+  }
   return null;
 }
 
@@ -415,7 +471,7 @@ async function readMagicBytes(blob: Blob): Promise<Uint8Array | null> {
   }
 }
 
-async function blobToDataUrl(blob: Blob): Promise<string> {
+async function blobToDataUrl(blob: Blob, mimeOverride?: string): Promise<string> {
   const buf = await blob.arrayBuffer();
   const bytes = new Uint8Array(buf);
   let binary = '';
@@ -423,62 +479,125 @@ async function blobToDataUrl(blob: Blob): Promise<string> {
   for (let i = 0; i < bytes.length; i += chunk) {
     binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
   }
-  const mime = blob.type && blob.type.startsWith('image/') ? blob.type : 'image/png';
+  const mime =
+    mimeOverride ||
+    (blob.type && blob.type.startsWith('image/') ? blob.type : 'image/png');
   return `data:${mime};base64,${btoa(binary)}`;
 }
 
 /** 暴露给站点图标等调用方：Blob → data URL（非图片 MIME 统一按 PNG）。 */
 export { blobToDataUrl };
 
-async function fetchOneImageDataUrlOnce(url: string): Promise<string | null> {
+interface FetchedImageData {
+  dataUrl: string;
+  previewDataUrl?: string;
+}
+
+type FetchOutcome =
+  | { kind: 'data'; data: FetchedImageData }
+  | { kind: 'too_large' }
+  | { kind: 'failed'; reason: string };
+
+interface FetchWithFallbackOutcome {
+  kind: 'data';
+  data: FetchedImageData;
+  usedFallbackUrl?: string;
+  primaryReason?: string;
+}
+
+interface FetchFailureOutcome {
+  kind: 'too_large' | 'failed';
+  reason?: string;
+}
+
+type LocalizedOutcome = FetchWithFallbackOutcome | FetchFailureOutcome;
+
+function modernMimeFor(mime: string, detected: SniffedImageFormat | null): string | null {
+  if (detected === 'avif') return 'image/avif';
+  if (detected === 'heic') return 'image/heic';
+  if (detected === 'heif') return 'image/heif';
+  if (/avif/.test(mime)) return 'image/avif';
+  if (/heic/.test(mime)) return 'image/heic';
+  if (/heif|hif/.test(mime)) return 'image/heif';
+  return null;
+}
+
+async function fetchOneImageOutcomeOnce(
+  url: string,
+  doFetch: typeof fetch,
+  transcodeDeps: TranscodeDeps,
+): Promise<FetchOutcome> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
   try {
-    const res = await fetch(url, {
+    const res = await doFetch(url, {
       credentials: 'include',
       signal: controller.signal,
     });
-    if (!res.ok) return null;
-    // 超 12MB 直接走 4K 降级，不把整张原图读进内存再丢弃。
+    if (!res.ok) return { kind: 'failed', reason: `http_${res.status}` };
+    // 超 12MB 不读进内存：主图交给桌面端直连下载（保留原图）；降级候选则跳过。
     const declared = Number(res.headers.get('content-length') ?? 0);
-    if (Number.isFinite(declared) && declared > MAX_INLINE_IMAGE_BYTES) return null;
-    let blob = await res.blob();
-    if (blob.size === 0 || blob.size > MAX_INLINE_IMAGE_BYTES) return null;
-    let mime = (blob.type || res.headers.get('content-type') || '').toLowerCase();
+    if (Number.isFinite(declared) && declared > MAX_INLINE_IMAGE_BYTES) return { kind: 'too_large' };
+    const blob = await res.blob();
+    if (blob.size === 0) return { kind: 'failed', reason: 'empty_body' };
+    if (blob.size > MAX_INLINE_IMAGE_BYTES) return { kind: 'too_large' };
+    const mime = (blob.type || res.headers.get('content-type') || '').toLowerCase();
     if (mime.includes('text/html') || mime.includes('application/json')) {
-      return null;
+      return { kind: 'failed', reason: 'not_image' };
     }
     // Content-Type 不可信（AVIF 常被写成 octet-stream）：再嗅一次文件头。
     const head = await readMagicBytes(blob);
+    const detected = sniffImageFormat(head);
     if (shouldTranscodeImage(mime, head)) {
-      const converted = await transcodeImageBlob(blob);
-      if (converted && converted.size > 0 && converted.size <= MAX_INLINE_IMAGE_BYTES) {
-        blob = converted;
-        mime = converted.type;
+      const preview = await transcodeImageBlob(blob, transcodeDeps);
+      if (!preview || preview.size === 0 || preview.size > MAX_INLINE_IMAGE_BYTES) {
+        // 浏览器无法为现代格式生成独立预览：不能覆盖原图或谎报成功，交给上层降级/如实失败。
+        return { kind: 'failed', reason: 'preview_unavailable' };
       }
+      const originalMime =
+        modernMimeFor(mime, detected) ||
+        (mime.startsWith('image/') ? mime : 'image/avif');
+      const previewMime = preview.type.startsWith('image/') ? preview.type : undefined;
+      return {
+        kind: 'data',
+        data: {
+          dataUrl: await blobToDataUrl(blob, originalMime),
+          previewDataUrl: await blobToDataUrl(preview, previewMime),
+        },
+      };
     }
-    return await blobToDataUrl(blob);
+    return { kind: 'data', data: { dataUrl: await blobToDataUrl(blob) } };
   } catch {
-    return null;
+    return { kind: 'failed', reason: 'network_error' };
   } finally {
     clearTimeout(timer);
   }
 }
 
-async function fetchOneImageDataUrl(url: string): Promise<string | null> {
-  const first = await fetchOneImageDataUrlOnce(url);
-  if (first) return first;
-  const fallbacks = [
-    ...wechatFallbackUrls(url),
-    ...unsplashFallbackUrls(url),
-    ...weiboFallbackUrls(url),
-    ...pinterestFallbackUrls(url),
-  ];
-  for (const fallback of fallbacks) {
-    const retry = await fetchOneImageDataUrlOnce(fallback);
-    if (retry) return retry;
+async function fetchOneImageOutcome(
+  url: string,
+  fallbackUrls: readonly string[],
+  doFetch: typeof fetch,
+  transcodeDeps: TranscodeDeps,
+): Promise<LocalizedOutcome> {
+  const primary = await fetchOneImageOutcomeOnce(url, doFetch, transcodeDeps);
+  if (primary.kind === 'data') {
+    return { kind: 'data', data: primary.data };
   }
-  return null;
+  // 主图超 12MB 时留给桌面端直连原图（通常能完整保存），不静默换成较小候选。
+  if (primary.kind === 'too_large') return { kind: 'too_large', reason: 'too_large' };
+  for (const fallback of fallbackImageUrlCandidates(url, fallbackUrls)) {
+    const retry = await fetchOneImageOutcomeOnce(fallback, doFetch, transcodeDeps);
+    if (retry.kind === 'data') {
+      return {
+        kind: 'data',
+        data: retry.data,
+        usedFallbackUrl: fallback,
+        primaryReason: primary.reason,
+      };
+    }
+  }
+  return { kind: 'failed', reason: primary.reason };
 }
 
 /** 弹窗预览用的常驻 Referer 规则：仅扩展自身请求（tabIds [-1]），普通网页零影响。 */
@@ -531,24 +650,81 @@ export async function installPreviewRefererRules(): Promise<void> {
   }
 }
 
+export interface EnrichPayloadOptions {
+  /** 测试可注入 fetch；默认使用全局 fetch。 */
+  fetch?: typeof fetch;
+  /** 测试可注入现代格式转码解码/编码器。 */
+  transcode?: TranscodeDeps;
+}
+
+export interface ImageEnrichmentFallback {
+  url: string;
+  usedUrl: string;
+  reason?: string;
+}
+
+export interface EnrichPayloadResult<T> {
+  payload: T;
+  localized: number;
+  total: number;
+  /** 主原图不可用而改用较小候选的张数（用于如实提示降级）。 */
+  fallbackCount: number;
+  fallbacks: ImageEnrichmentFallback[];
+  failed: Array<{ url: string; reason: string }>;
+}
+
 /**
  * 在浏览器上下文内（继承代理、登录 Cookie 与动态 Referer）抓取载荷中的全部图片，
  * 填进 `data_base64` 交给本地 Fullfold 直接落盘，彻底规避桌面端 403/防盗链/代理超时。
+ *
+ * - 普通原图：字节原样填入 `data_base64`；
+ * - AVIF/HEIC 等现代原图：`data_base64` 保留原始字节，另把转码预览放进
+ *   `preview_data_base64`（由新桌面端分开落盘；旧桌面端在投递时降级为预览并提示）；
+ * - 主原图失败：按页面候选 + 站点规则降级到下一可用版本，并记录 fallbackCount 供界面提示。
  */
 export async function enrichPayloadWithImageBytes<T extends CapturePayload>(
   payload: T,
   pageUrl: string,
   onProgress?: (done: number, total: number) => void,
-): Promise<{ payload: T; localized: number; total: number }> {
+  options: EnrichPayloadOptions = {},
+): Promise<EnrichPayloadResult<T>> {
   const images = payload.images;
   const total = images.length;
   if (total === 0) {
-    return { payload, localized: 0, total: 0 };
+    return { payload, localized: 0, total: 0, fallbackCount: 0, fallbacks: [], failed: [] };
   }
 
+  const doFetch =
+    options.fetch ?? (typeof fetch === 'function' ? fetch.bind(globalThis) : null);
+  if (!doFetch) {
+    return {
+      payload,
+      localized: 0,
+      total,
+      fallbackCount: 0,
+      fallbacks: [],
+      failed: images.map((img) => ({ url: img.url, reason: 'network_error' })),
+    };
+  }
+  const fetchImpl: typeof fetch = doFetch;
+  const transcodeDeps = options.transcode ?? {};
+  const fallbackByUrl = new Map<string, string[]>();
+  for (const image of images) {
+    if (fallbackByUrl.has(image.url)) continue;
+    fallbackByUrl.set(
+      image.url,
+      Array.from(new Set([...(image.fallback_urls ?? []), ...fallbackImageUrlCandidates(image.url)])),
+    );
+  }
   const urls = images.map((img) => img.url);
-  const ruleIds = await installRefererRules(urls, pageUrl);
-  const cache = new Map<string, string | null>();
+  const ruleUrls = Array.from(
+    new Set([
+      ...urls,
+      ...Array.from(fallbackByUrl.values()).flatMap((list) => list),
+    ]),
+  );
+  const ruleIds = await installRefererRules(ruleUrls, pageUrl);
+  const cache = new Map<string, LocalizedOutcome | null>();
   let totalBytes = 0;
   let localized = 0;
   let done = 0;
@@ -560,14 +736,25 @@ export async function enrichPayloadWithImageBytes<T extends CapturePayload>(
     while (cursor < uniqueUrls.length) {
       const index = cursor;
       cursor += 1;
-      const url = uniqueUrls[index];
+      const url = uniqueUrls[index]!;
       if (totalBytes < MAX_TOTAL_BASE64_BYTES) {
-        const dataUrl = await fetchOneImageDataUrl(url);
-        if (dataUrl && totalBytes + dataUrl.length <= MAX_TOTAL_BASE64_BYTES) {
-          cache.set(url, dataUrl);
-          totalBytes += dataUrl.length;
+        const outcome = await fetchOneImageOutcome(
+          url,
+          fallbackByUrl.get(url) ?? [],
+          fetchImpl,
+          transcodeDeps,
+        );
+        if (outcome.kind === 'data') {
+          const cost =
+            outcome.data.dataUrl.length + (outcome.data.previewDataUrl?.length ?? 0);
+          if (totalBytes + cost <= MAX_TOTAL_BASE64_BYTES) {
+            cache.set(url, outcome);
+            totalBytes += cost;
+          } else {
+            cache.set(url, null);
+          }
         } else {
-          cache.set(url, null);
+          cache.set(url, outcome);
         }
       } else {
         cache.set(url, null);
@@ -584,19 +771,47 @@ export async function enrichPayloadWithImageBytes<T extends CapturePayload>(
     await clearRefererRules(ruleIds);
   }
 
+  let fallbackCount = 0;
+  const fallbacks: ImageEnrichmentFallback[] = [];
+  const failed: Array<{ url: string; reason: string }> = [];
   const nextImages = images.map((img) => {
-    const dataUrl = cache.get(img.url);
-    if (dataUrl) {
-      localized += 1;
-      return { ...img, data_base64: dataUrl };
+    const outcome = cache.get(img.url);
+    if (!outcome) {
+      failed.push({ url: img.url, reason: 'budget_exceeded' });
+      return img;
     }
-    return img;
+    if (outcome.kind !== 'data') {
+      failed.push({ url: img.url, reason: outcome.reason ?? outcome.kind });
+      return img;
+    }
+    localized += 1;
+    let fallbackUrls = img.fallback_urls;
+    if (outcome.usedFallbackUrl && outcome.usedFallbackUrl !== img.url) {
+      fallbackCount += 1;
+      fallbacks.push({
+        url: img.url,
+        usedUrl: outcome.usedFallbackUrl,
+        ...(outcome.primaryReason ? { reason: outcome.primaryReason } : {}),
+      });
+      fallbackUrls = Array.from(new Set([...(fallbackUrls ?? []), outcome.usedFallbackUrl]));
+    }
+    return {
+      ...img,
+      data_base64: outcome.data.dataUrl,
+      ...(outcome.data.previewDataUrl
+        ? { preview_data_base64: outcome.data.previewDataUrl }
+        : {}),
+      ...(fallbackUrls && fallbackUrls.length > 0 ? { fallback_urls: fallbackUrls } : {}),
+    };
   });
 
   return {
     payload: { ...payload, images: nextImages } as T,
     localized,
     total,
+    fallbackCount,
+    fallbacks,
+    failed,
   };
 }
 

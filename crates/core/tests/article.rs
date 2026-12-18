@@ -183,6 +183,7 @@ fn article_payload(server: &HttpServer) -> CapturePayload {
                 author: None,
                 source_url: None,
                 exif: None,
+                ..Default::default()
             },
             CaptureImage {
                 url: inline.clone(),
@@ -195,6 +196,7 @@ fn article_payload(server: &HttpServer) -> CapturePayload {
                 author: None,
                 source_url: None,
                 exif: None,
+                ..Default::default()
             },
             CaptureImage {
                 url: missing,
@@ -207,6 +209,7 @@ fn article_payload(server: &HttpServer) -> CapturePayload {
                 author: None,
                 source_url: None,
                 exif: None,
+                ..Default::default()
             },
         ],
         article: Some(CaptureArticle {
@@ -214,6 +217,7 @@ fn article_payload(server: &HttpServer) -> CapturePayload {
             html,
             text: String::new(),
             reading_min: 6,
+            template: None,
         }),
         ..Default::default()
     }
@@ -471,6 +475,7 @@ fn snapshot_background_failures_stay_out_of_body_hints() {
             ),
             text: String::new(),
             reading_min: 1,
+            template: None,
         }),
         ..Default::default()
     };
@@ -537,6 +542,7 @@ fn full_document_snapshot_keeps_layout_and_localizes_images() {
                 author: None,
                 source_url: None,
                 exif: None,
+                ..Default::default()
             },
             CaptureImage {
                 url: inline,
@@ -549,6 +555,7 @@ fn full_document_snapshot_keeps_layout_and_localizes_images() {
                 author: None,
                 source_url: None,
                 exif: None,
+                ..Default::default()
             },
         ],
         article: Some(CaptureArticle {
@@ -556,6 +563,7 @@ fn full_document_snapshot_keeps_layout_and_localizes_images() {
             html,
             text: String::new(),
             reading_min: 1,
+            template: None,
         }),
         ..Default::default()
     };
@@ -617,6 +625,7 @@ fn image_capture_deduplicates_and_reports_404() {
                 author: None,
                 source_url: None,
                 exif: None,
+                ..Default::default()
             },
             CaptureImage {
                 url: cover.clone(),
@@ -629,6 +638,7 @@ fn image_capture_deduplicates_and_reports_404() {
                 author: None,
                 source_url: None,
                 exif: None,
+                ..Default::default()
             },
             CaptureImage {
                 url: missing.clone(),
@@ -641,6 +651,7 @@ fn image_capture_deduplicates_and_reports_404() {
                 author: None,
                 source_url: None,
                 exif: None,
+                ..Default::default()
             },
         ],
         article: None,
@@ -756,6 +767,7 @@ fn article_without_source_html_skips_snapshot_file() {
             html: String::new(),
             text: String::new(),
             reading_min: 1,
+            template: None,
         }),
         ..Default::default()
     };
@@ -794,6 +806,7 @@ fn clear_failed_images_patch_clears_and_persists_after_reopen() {
             html: String::new(),
             text: String::new(),
             reading_min: 1,
+            template: None,
         }),
         ..Default::default()
     };
@@ -1064,6 +1077,7 @@ fn fully_transparent_images_are_rejected_from_body_and_cover() {
         author: None,
         source_url: None,
         exif: None,
+        ..Default::default()
     };
     let markdown = format!(
         "# 透明占位图\n\n正文短语在这里。\n\n![占位]({placeholder})\n![半透明]({half_alpha})\n![白底]({white})\n"
@@ -1088,6 +1102,7 @@ fn fully_transparent_images_are_rejected_from_body_and_cover() {
             html,
             text: String::new(),
             reading_min: 1,
+            template: None,
         }),
         ..Default::default()
     };
@@ -1135,6 +1150,7 @@ fn duplicate_refresh_updates_content_in_place_and_merges_tags() {
             html: "<h1>原始标题</h1><p>旧正文。</p>".to_string(),
             text: "原始标题 旧正文。".to_string(),
             reading_min: 1,
+            template: None,
         }),
         tags: vec!["旧标签".to_string()],
         ..Default::default()

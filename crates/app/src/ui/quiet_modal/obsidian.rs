@@ -8,18 +8,22 @@ use super::theme::ExportStyle;
 use super::*;
 use fullfold_core::external_source::ObsidianVault;
 
-/// 导出目标：Quiet 与 Obsidian 共用同一套弹窗外壳与状态机。
+/// 导出目标：Quiet、Obsidian 与自选文件夹共用同一套弹窗外壳与状态机。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ExportTarget {
     Quiet,
     Obsidian,
+    Folder,
 }
 
 impl ExportTarget {
+    pub(crate) const ALL: [Self; 3] = [Self::Quiet, Self::Obsidian, Self::Folder];
+
     pub(crate) fn as_str(self) -> &'static str {
         match self {
             ExportTarget::Quiet => "quiet",
             ExportTarget::Obsidian => "obsidian",
+            ExportTarget::Folder => "folder",
         }
     }
 
@@ -27,6 +31,7 @@ impl ExportTarget {
         match text.trim().to_ascii_lowercase().as_str() {
             "quiet" => Some(ExportTarget::Quiet),
             "obsidian" | "ob" => Some(ExportTarget::Obsidian),
+            "folder" | "local" | "dir" => Some(ExportTarget::Folder),
             _ => None,
         }
     }
@@ -35,7 +40,22 @@ impl ExportTarget {
         match self {
             ExportTarget::Quiet => "Quiet",
             ExportTarget::Obsidian => "Obsidian",
+            ExportTarget::Folder => crate::i18n::t("自选文件夹"),
         }
+    }
+
+    pub(crate) fn index(self) -> usize {
+        match self {
+            ExportTarget::Quiet => 0,
+            ExportTarget::Obsidian => 1,
+            ExportTarget::Folder => 2,
+        }
+    }
+
+    pub(crate) fn step(self, delta: isize) -> Self {
+        let len = Self::ALL.len() as isize;
+        let next = (self.index() as isize + delta).rem_euclid(len) as usize;
+        Self::ALL[next]
     }
 }
 
@@ -189,11 +209,12 @@ impl AppView {
             .unwrap_or_default();
         let search_kw = normalize_query(&search_text);
 
-        let mut rows = v_flex().w_full().flex_shrink_0().gap(px(9.));
+        let mut rows = v_flex().w_full().flex_shrink_0();
 
         if let Some(err) = ob_error {
             rows = rows.child(
                 div()
+                    .py(px(8.))
                     .text_size(px(11.5))
                     .line_height(relative(1.5))
                     .text_color(p.danger)
@@ -553,6 +574,9 @@ impl AppView {
                     .w_full()
                     .gap(px(6.))
                     .items_center()
+                    .border_t_1()
+                    .border_color(s.divider)
+                    .py(px(10.))
                     .child(icon_el(IconName::LoaderCircle, 13., s.text3))
                     .child(
                         div()
@@ -568,6 +592,10 @@ impl AppView {
                 v_flex()
                     .w_full()
                     .gap(px(8.))
+                    .border_t_1()
+                    .border_color(s.divider)
+                    .pt(px(10.))
+                    .pb(px(10.))
                     .child(
                         div()
                             .text_size(px(11.5))

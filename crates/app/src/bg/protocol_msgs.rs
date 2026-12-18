@@ -11,10 +11,35 @@ pub enum Msg {
     Counts(std::result::Result<Counts, String>),
     Tags(std::result::Result<Vec<TagCount>, String>),
     Folders(std::result::Result<Vec<Folder>, String>),
+    /// 新建文件夹成功回包：携带真实 `Folder`（含 id）与所属库路径，供安全撤回使用。
+    FolderCreated {
+        library_root: PathBuf,
+        result: std::result::Result<Folder, String>,
+    },
+    /// 撤回新建文件夹完成回包：携带目标 id 与所属库路径，防重叠/迟到误判。
+    FolderUndoDone {
+        id: FolderId,
+        library_root: PathBuf,
+        result: std::result::Result<(), String>,
+    },
+    /// 标签批次提交完成回包：仅携带实际改动差集的成功项与失败项。
+    TagBatchDone {
+        batch_id: u64,
+        library_root: PathBuf,
+        succeeded: Vec<(ItemId, Vec<String>, Vec<String>)>,
+        failed: Vec<(ItemId, Vec<String>, Vec<String>, String)>,
+    },
     Item {
         id: ItemId,
         item: std::result::Result<Item, String>,
         exif: Option<std::result::Result<Exif, String>>,
+    },
+    /// 搜索预览详情回包：按库代次与请求号匹配界面挂起请求，避免跨库/迟到串数据。
+    SearchPreviewDetail {
+        id: ItemId,
+        library_gen: u64,
+        request_id: u64,
+        result: std::result::Result<Item, String>,
     },
     Items(Vec<Item>),
     Patched {
@@ -23,9 +48,50 @@ pub enum Msg {
         prev_highlights: Vec<Highlight>,
         result: std::result::Result<Item, String>,
     },
+    /// 删除操作前的权威快照（先于 MediaNotesPatched 到达同一通道，用于生成准确撤销项）。
+    MediaNotesDeleteCaptured {
+        id: ItemId,
+        library_gen: u64,
+        target: crate::state::media_notes::MediaNoteTarget,
+        request_id: u64,
+        snapshot: Option<crate::state::media_notes_queue::DeletedNoteSnapshot>,
+    },
+    /// 媒体标注操作回包：资料库代次/目标/请求号与界面挂起项严格匹配后才生效。
+    MediaNotesPatched {
+        id: ItemId,
+        library_gen: u64,
+        target: crate::state::media_notes::MediaNoteTarget,
+        request_id: u64,
+        result: std::result::Result<Item, String>,
+    },
+    /// 评分逐项写入结果（含失败回读的真实条目）。
+    RatingSaved {
+        library_gen: u64,
+        request_id: u64,
+        result: std::result::Result<Vec<RatingPatchOutcome>, String>,
+    },
+    /// 评分刷新结果：逐项真实条目（读取失败为 None）；只读不写库。
+    RatingsRefreshed {
+        library_gen: u64,
+        request_id: u64,
+        result: std::result::Result<Vec<(ItemId, Option<Item>)>, String>,
+    },
     OpDone {
         what: &'static str,
         result: std::result::Result<(), String>,
+    },
+    /// 清空回收站旧成功/失败回包（兼容既有入口；新后台统一走 TrashOpDone）。
+    EmptyTrashDone {
+        library_root: PathBuf,
+        result: std::result::Result<Vec<ItemId>, String>,
+    },
+    /// 清空回收站/彻底删除完成回包：携带实际已删 ID、失败数与首错（部分失败也回报已完成项）。
+    TrashOpDone {
+        empty_trash: bool,
+        library_root: PathBuf,
+        deleted: Vec<ItemId>,
+        failed: usize,
+        error: Option<String>,
     },
     /// 全局删标部分成功：主库标签已删除，但外部文件夹关联清理失败（需保留失败提示与重试）。
     TagDeletePartial {
@@ -102,6 +168,40 @@ pub enum Msg {
         item_id: ItemId,
         result: std::result::Result<(), String>,
     },
+    ClipImagesPage {
+        library_gen: u64,
+        request_id: u64,
+        offset: usize,
+        result: std::result::Result<ClipImagePage, String>,
+    },
+    ClipImagesBackfill {
+        library_gen: u64,
+        request_id: u64,
+        result: std::result::Result<ClipImageBackfill, String>,
+    },
+    ClipImagesRetryUnreadable {
+        library_gen: u64,
+        request_id: u64,
+        result: std::result::Result<ClipImageBackfill, String>,
+    },
+    ClipImageThumb {
+        source: PathBuf,
+        px: u32,
+        generation: u64,
+        request_id: u64,
+        result: std::result::Result<PathBuf, String>,
+    },
+    ItemSources {
+        library_gen: u64,
+        item_id: ItemId,
+        source_seq: u64,
+        result: std::result::Result<Vec<ResolvedItemSource>, String>,
+    },
+    ClipImagesAdopted {
+        library_gen: u64,
+        batch_id: u64,
+        result: std::result::Result<AdoptBatchResult, String>,
+    },
     /// 写出的 xml 路径。
     QuietDone(std::result::Result<PathBuf, String>),
     QuietLibraries(std::result::Result<(PathBuf, Vec<QuietLibrary>), String>),
@@ -141,6 +241,7 @@ pub enum Msg {
     },
     /// 外部 Folder 图片单图标签写入结果（失败时界面保留旧展示并提示）。
     ExternalFolderTagsEdited {
+        batch_id: u64,
         library_root: PathBuf,
         repo_id: String,
         source_id: String,
@@ -173,6 +274,8 @@ pub enum Msg {
         generation: u64,
         complete: bool,
         synced_repos: Vec<String>,
+        offline_repos: Vec<String>,
+        failed_repos: Vec<String>,
         result: std::result::Result<fullfold_core::external_search::ExternalSearchPage, String>,
     },
     /// 外部来源已验证标签计数（标签 → 图片数；空索引/无活跃来源时为空表）。
@@ -227,6 +330,19 @@ pub enum Msg {
         local_id: String,
         generation: u64,
         result: AppleFetchOutcome,
+    },
+    /// Apple 照片按需读取的用户相簿与「最近添加」快照。
+    ApplePhotosAlbums {
+        repo_id: String,
+        generation: u64,
+        epoch: u64,
+        result: std::result::Result<fullfold_core::apple_photos::ApplePhotoAlbumsSnapshot, String>,
+    },
+    /// 当前资料库已导入（未删除）的 Apple 照片 `localIdentifier` 集合；查询失败保留错误而非空白。
+    ApplePhotosImportedIds {
+        library_root: PathBuf,
+        generation: u64,
+        result: std::result::Result<std::collections::HashSet<String>, String>,
     },
     QuietFolders {
         library_key: String,

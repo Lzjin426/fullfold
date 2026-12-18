@@ -86,6 +86,8 @@ pub(crate) struct VideoState {
     pub allow_close_with_downloads: bool,
     /// 已点「中断并退出」，正在后台等待活跃下载停止并清理临时文件（防重入）。
     pub close_guard_aborting: bool,
+    /// 清理期间是否又开始了新下载：完成清理时不得把旧的一次性放行继承给新下载。
+    abort_download_started: bool,
     /// 居中高清视频放大灯箱（开启时 WebView 脱离正文滚动区，贴合灯箱居中矩形）。
     pub lightbox: Option<VideoKey>,
     /// 播放期由 `<video>` `loadedmetadata` 实测回报的真实像素宽高（用于缺尺寸元数据零黑边贴合）。
@@ -125,6 +127,7 @@ impl Default for VideoState {
             close_guard_count: 0,
             allow_close_with_downloads: false,
             close_guard_aborting: false,
+            abort_download_started: false,
             lightbox: None,
             probed_dims: HashMap::new(),
             pending_jump_play: None,
@@ -148,6 +151,7 @@ impl VideoState {
         self.close_guard_count = 0;
         self.allow_close_with_downloads = false;
         self.close_guard_aborting = false;
+        self.abort_download_started = false;
         self.lightbox = None;
         self.probed_dims.clear();
         self.pending_jump_play = None;
@@ -182,15 +186,33 @@ impl VideoState {
         }
         let ids = self.cancel_all_active_downloads();
         self.orb.clear();
+        self.allow_close_with_downloads = false;
         self.close_guard_aborting = true;
+        self.abort_download_started = false;
         Some(ids)
     }
 
-    /// 后台清理完成后放行关窗：退出清理态并解除关窗拦截。
+    /// 后台清理完成后放行关窗：只有清理期间没有新下载启动时才授予一次性放行。
     pub(crate) fn finish_close_abort(&mut self) {
+        let grant = self.close_guard_aborting
+            && !self.abort_download_started
+            && !self.has_active_downloads();
         self.close_guard_aborting = false;
         self.close_guard_open = false;
-        self.allow_close_with_downloads = true;
+        self.abort_download_started = false;
+        if grant {
+            self.allow_close_with_downloads = true;
+        } else {
+            self.allow_close_with_downloads = false;
+        }
+    }
+
+    /// 新下载开始：此前「中断并退出」的一次性放行不得沿用到新下载。
+    pub(crate) fn note_download_started(&mut self) {
+        self.allow_close_with_downloads = false;
+        if self.close_guard_aborting {
+            self.abort_download_started = true;
+        }
     }
 
     /// 是否有活跃的视频下载任务（主窗口关窗拦截与小球显隐共用）。

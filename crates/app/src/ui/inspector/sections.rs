@@ -46,7 +46,7 @@ impl AppView {
             )
     }
 
-    pub(super) fn render_multi_header(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> Div {
+    pub(super) fn render_multi_header(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
         let preview_items: Vec<(String, Hsla)> = self
             .collection.sel_items
@@ -63,32 +63,41 @@ impl AppView {
             .collect();
         let total_bytes: u64 = self.collection.sel_items.iter().map(|i| i.bytes).sum();
 
-        let mut thumbs = div().relative().h(px(68.)).w_full();
+        let count = preview_items.len();
+        let card_size = 64.0f32;
+        let step_x = if count >= 4 { 26.0f32 } else { 32.0f32 };
+        let pile_w = if count == 0 {
+            0.0
+        } else {
+            card_size + (count - 1) as f32 * step_x
+        };
+        let mut thumbs = div().relative().h(px(76.)).w(px(pile_w));
         for (i, (id, color)) in preview_items.into_iter().enumerate() {
             let thumb = self.thumb_for(&id, 512);
             let has_thumb = thumb.is_some();
+            let offset_y = if i % 2 == 0 { 6.0 } else { 2.0 };
             thumbs = thumbs.child(
                 div()
                     .absolute()
-                    .left(px(i as f32 * 22.))
-                    .top(px(i as f32 * 2.))
-                    .w(px(56.))
-                    .h(px(56.))
-                    .rounded(px(crate::palette::RADIUS_CONTROL))
+                    .left(px(i as f32 * step_x))
+                    .top(px(offset_y))
+                    .w(px(card_size))
+                    .h(px(card_size))
+                    .rounded(px(10.))
                     // 有图时不再垫占位底色，避免圆角边缘透出一圈颜色。
                     .when(!has_thumb, |d| d.bg(color))
                     .border_2()
-                    .border_color(p.canvas)
+                    .border_color(if p.is_dark {
+                        crate::palette::with_alpha(0x4A4C51, 1.0)
+                    } else {
+                        white()
+                    })
                     .shadow(pill_shadow(p.is_dark))
                     .overflow_hidden()
                     .children(thumb.map(|path| {
                         crate::ui::widgets::asset_img(path.as_path())
                             .size_full()
-                            // 外框 8 + border 2：内图 6 才能完全落在边框以内。
-                            .rounded(px(crate::palette::inner_border_radius(
-                                crate::palette::RADIUS_CONTROL,
-                                2.0,
-                            )))
+                            .rounded(px(crate::palette::inner_border_radius(10.0, 2.0)))
                             .object_fit(ObjectFit::Cover)
                             .image_cache(&self.library.image_cache)
                     })),
@@ -96,13 +105,43 @@ impl AppView {
         }
 
         v_flex()
+            .w_full()
+            .py(px(6.))
             .gap(px(metrics::SPACE_8))
+            .items_center()
             .child(thumbs)
             .child(
                 div()
                     .text_size(px(metrics::TEXT_CAPTION))
                     .text_color(p.text_tertiary)
                     .child(crate::i18n::tf("共 {} 项 · 总大小 {}", &[("0", format!("{}", self.collection.selection.len())), ("1", format!("{}", fmt_size(total_bytes)))])),
+            )
+            .child(
+                div()
+                    .id("insp:view-selected")
+                    .px(px(8.))
+                    .h(px(24.))
+                    .rounded(px(crate::palette::RADIUS_CHIP))
+                    .bg(alpha_mul(p.hover, self.hover_value("insp:view-selected")))
+                    .flex()
+                    .items_center()
+                    .gap(px(3.))
+                    .cursor_pointer()
+                    .text_size(px(12.))
+                    .text_color(p.accent)
+                    .child(crate::i18n::tf(
+                        "查看已选 {} 张",
+                        &[("0", self.collection.selection.len().to_string())],
+                    ))
+                    .child(icon_el(IconName::ChevronRight, 12., p.accent))
+                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                        this.set_hover_target("insp:view-selected", if *h { 1. } else { 0. });
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
+                        let pos = ev.position();
+                        this.open_selection_list_popover(false, (pos.x.into(), pos.y.into()), cx);
+                    })),
             )
     }
 
@@ -113,8 +152,35 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Div {
         let p = self.palette;
-        let mut sec =
-            v_flex().gap(px(metrics::SPACE_8)).child(section_label(crate::i18n::t("标签"), &p));
+        let edit_h = self.hover_value("insp:tags:edit");
+        let mut sec = v_flex().gap(px(metrics::SPACE_8)).child(
+            h_flex()
+                .justify_between()
+                .items_center()
+                .child(section_label(crate::i18n::t("标签"), &p))
+                .child(
+                    div()
+                        .id("insp:tags:edit")
+                        .px(px(6.))
+                        .h(px(20.))
+                        .rounded(px(crate::palette::RADIUS_CHIP))
+                        .bg(alpha_mul(p.hover, edit_h))
+                        .flex()
+                        .items_center()
+                        .cursor_pointer()
+                        .text_size(px(11.5))
+                        .text_color(mix(p.text_tertiary, p.accent, edit_h))
+                        .child(crate::i18n::t("编辑标签"))
+                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                            this.set_hover_target("insp:tags:edit", if *h { 1. } else { 0. });
+                            cx.notify();
+                        }))
+                        .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+                            let pos = ev.position();
+                            this.open_tag_popover(batch, false, (pos.x.into(), pos.y.into()), window, cx);
+                        })),
+                ),
+        );
 
         let mut current: Vec<String> = Vec::new();
         if batch {
@@ -131,11 +197,12 @@ impl AppView {
 
         let mut row = h_flex().gap(px(6.)).flex_wrap().items_center();
         if current.is_empty() {
+            let any_has_tag = batch && self.collection.sel_items.iter().any(|i| !i.tags.is_empty());
             row = row.child(
                 div()
                     .text_size(px(12.))
                     .text_color(p.text_tertiary)
-                    .child(crate::i18n::t("无标签")),
+                    .child(empty_tags_label(batch, any_has_tag)),
             );
         }
         for tag in &current {

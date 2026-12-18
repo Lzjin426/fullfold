@@ -340,11 +340,15 @@ pub struct Conditions {
     pub kinds: Vec<ItemKind>,
     pub colors: Vec<String>,
     pub exts: Vec<String>,
+    /// 图片方向过滤（横图 / 竖图）；`None` 表示全部。
+    pub orientation: Option<OrientationFilter>,
     /// 来源过滤（内部图库 / 本机文件夹 / Quiet / Obsidian）；空表示不限制来源。
     /// 点图库标签、搜索或显式勾选来源过滤时启用外部来源展示；默认「全部图片」仍只显示内部条目。
     pub sources: Vec<ItemSourceKind>,
     pub uncategorized: bool,
     pub untagged: bool,
+    /// 图库星级筛选；None 表示不限制。
+    pub rating: Option<RatingFilter>,
 }
 
 impl Conditions {
@@ -354,9 +358,11 @@ impl Conditions {
             && self.kinds.is_empty()
             && self.colors.is_empty()
             && self.exts.is_empty()
+            && self.orientation.is_none()
             && self.sources.is_empty()
             && !self.uncategorized
             && !self.untagged
+            && self.rating.is_none()
     }
 
     /// 芯片数量（不含搜索词），空态与入口角标用它。
@@ -366,13 +372,24 @@ impl Conditions {
             + self.kinds.len()
             + self.colors.len()
             + self.exts.len()
+            + usize::from(self.orientation.is_some())
             + self.sources.len()
             + usize::from(self.uncategorized)
             + usize::from(self.untagged)
+            + usize::from(self.rating.is_some())
     }
 
     pub fn clear(&mut self) {
         *self = Self::default();
+    }
+
+    /// 切换评分筛选：再次点同一档取消。
+    pub fn toggle_rating(&mut self, filter: RatingFilter) {
+        self.rating = if self.rating == Some(filter) {
+            None
+        } else {
+            Some(filter)
+        };
     }
 
     pub fn has_tag(&self, tag: &str) -> bool {

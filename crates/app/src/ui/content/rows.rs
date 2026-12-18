@@ -274,7 +274,11 @@ impl AppView {
                 // 仅占位色块需要底；缩略图就绪时去掉实底，避免圆角抗锯齿处渗出色边。
                 .when(!has_thumb, |d| d.bg(cover_bg))
                 .rounded_t(px(inner_border_radius(10.0, 1.0)))
-                .overflow_hidden();
+                .overflow_hidden()
+                .child(crate::ui::shared::tile_rects::tile_rect_probe(
+                    &self.navigation.tile_rects,
+                    format!("g:{id}"),
+                ));
             if let Some(path) = thumb.clone() {
                 cover = cover.child(
                     crate::ui::widgets::asset_img(path.as_path())

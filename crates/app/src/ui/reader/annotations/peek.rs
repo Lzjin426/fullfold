@@ -18,7 +18,7 @@ impl AppView {
             return None;
         }
         let (pane_w, _, _, _, _) = self.reader_pane_geometry();
-        if self.margin_notes_visible_for(pane_w) {
+        if clip.annotations_open || self.margin_notes_visible_for(pane_w) {
             return None;
         }
         let editing = clip.editing_hl.is_some();
@@ -45,7 +45,9 @@ impl AppView {
             (self.viewport_h - 52.0 - 76.0).max(90.0),
         );
         let placed = crate::overlay_pos::place(anchor, (276.0, 104.0), view_rect, crate::overlay_pos::Side::Bottom);
-        let note = view.note.clone();
+        let article_id = clip.displayed_item_id().map(String::as_str).unwrap_or("");
+        let (eff_note, is_draft) = self.stored_annotation_note(article_id, &view.id, &view.note);
+        let note = eff_note.to_string();
         let quote = view.quote.clone();
         let dot = palette::dot(&view.color);
         let id_hover = view.id.clone();
@@ -108,7 +110,8 @@ impl AppView {
                             .text_color(p.text_tertiary)
                             .text_ellipsis()
                             .child(quote),
-                    ),
+                    )
+                    .when(is_draft, |d| d.child(super::drafts::draft_badge(&p))),
             )
             .child(
                 div()
@@ -116,7 +119,11 @@ impl AppView {
                     .line_height(relative(1.5))
                     .text_color(if note.trim().is_empty() { p.text_tertiary } else { p.text })
                     .child(if note.trim().is_empty() {
-                        crate::i18n::t("（纯标注，暂无批注文字）").to_string()
+                        if is_draft {
+                            super::drafts::draft_cleared_label().to_string()
+                        } else {
+                            crate::i18n::t("（纯标注，暂无批注文字）").to_string()
+                        }
                     } else {
                         note
                     }),
@@ -183,7 +190,7 @@ impl AppView {
             return None;
         }
         let (pane_w, _, _, _, _) = self.reader_pane_geometry();
-        if self.margin_notes_visible_for(pane_w) {
+        if clip.annotations_open || self.margin_notes_visible_for(pane_w) {
             return None;
         }
         let (id, input, _) = clip.editing_hl.as_ref()?;

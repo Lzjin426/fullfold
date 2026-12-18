@@ -252,10 +252,6 @@ mod native {
             anchor: Option<(f32, f32)>,
             cx: &mut Context<Self>,
         ) {
-            let key = compare_quiet_key(&abs);
-            if self.focus_existing_compare(&key, cx) {
-                return;
-            }
             let index = index_hint
                 .filter(|ix| {
                     self.quiet
@@ -266,6 +262,39 @@ mod native {
                 .or_else(|| self.quiet.index_by_abs(&abs));
             let image = index.and_then(|ix| self.quiet.flat.get(ix).cloned());
             if image.as_ref().is_some_and(|img| img.is_video) { return; }
+            if let Some(ix) = index {
+                let is_eagle = self
+                    .quiet
+                    .item_owner(ix)
+                    .map(|owner| owner.kind)
+                    .or_else(|| self.active_quiet_repo().map(|repo| repo.kind))
+                    == Some(fullfold_core::config::settings::ExternalRepoKind::Eagle);
+                if is_eagle {
+                    let Some(root) = self.quiet.item_root(ix) else {
+                        return;
+                    };
+                    let Some(rel) = image.as_ref().map(|img| img.rel.clone()) else {
+                        return;
+                    };
+                    if let Err(message) = crate::state::external_search::validate_quiet_original(
+                        fullfold_core::config::settings::ExternalRepoKind::Eagle,
+                        &root,
+                        &rel,
+                        abs.clone(),
+                    ) {
+                        self.show_notice(crate::i18n::tf(
+                            "Eagle 原图不可用：{message}",
+                            &[("message", message)],
+                        ));
+                        cx.notify();
+                        return;
+                    }
+                }
+            }
+            let key = compare_quiet_key(&abs);
+            if self.focus_existing_compare(&key, cx) {
+                return;
+            }
             let title = name
                 .or_else(|| image.as_ref().map(|img| img.name.clone()))
                 .unwrap_or_else(|| {

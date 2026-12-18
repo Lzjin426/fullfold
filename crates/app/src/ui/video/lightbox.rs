@@ -102,7 +102,7 @@ impl AppView {
             .relative()
             .w(px(box_w))
             .h(px(box_h))
-            .bg(rgb(0x0E1014))
+            .bg(rgb(0x101012))
             .border_1()
             .border_color(hsla(0., 0., 1., 0.14))
             .overflow_hidden()
@@ -158,8 +158,8 @@ impl AppView {
                     .h(px(28.))
                     .px(px(10.))
                     .gap(px(5.))
-                    .rounded(px(RADIUS_CONTROL))
-                    .bg(hsla(0., 0., 1., 0.10))
+                    .rounded_full()
+                    .bg(hsla(0., 0., 1., 0.12))
                     .border_1()
                     .border_color(hsla(0., 0., 1., 0.16))
                     .hover(|s| s.bg(hsla(0., 0., 1., 0.20)))
@@ -175,11 +175,32 @@ impl AppView {
                     })),
             );
 
-        let content_col = v_flex()
+        let mut content_col = v_flex()
             .gap(px(10.))
             .items_center()
             .child(top_bar)
             .child(stage);
+        let note_target = crate::state::media_notes::MediaNoteTarget::video(
+            item_id.clone(),
+            video_id.clone(),
+        );
+        if crate::snapshot_webview::video_webview_supported()
+            && self.media_notes_current_target().as_ref() == Some(&note_target)
+        {
+            let model = self.media_notes_video_bar_model(
+                &note_target,
+                box_w.clamp(220.0, 485.0),
+                0,
+            );
+            let bar = crate::ui::media_notes::render_video_notes_bar(
+                self.palette,
+                &model,
+                self.media_notes.bar_bounds.clone(),
+                self.media_notes.rail_bounds.clone(),
+                cx.weak_entity(),
+            );
+            content_col = content_col.child(bar);
+        }
 
         Some(
             modal_shell::frame()
@@ -192,7 +213,7 @@ impl AppView {
                     }),
                 )
                 .on_scroll(|_, _, cx| cx.stop_propagation())
-                .child(modal_shell::backdrop(hsla(220. / 360., 0.18, 0.05, 0.86)))
+                .child(modal_shell::backdrop(hsla(0., 0., 0.04, 0.86)))
                 .child(modal_shell::centered().child(content_col)),
         )
     }

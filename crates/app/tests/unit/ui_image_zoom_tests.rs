@@ -53,6 +53,26 @@ fn approx(a: f32, b: f32, eps: f32) {
 // ---------- 1. 滚轮绝不叛变与回缩 ----------
 
 #[::core::prelude::v1::test]
+fn quicklook_image_fit_reserves_tool_margins_and_stays_centered_on_window() {
+    let vp = ViewerViewport::new(
+        ViewerRect::new(0.0, 0.0, 1360.0, 860.0),
+        Some((1800.0, 1200.0)),
+    )
+    .with_fit_inset(32.5, 55.0);
+    approx(vp.fit_scale(), 750.0 / 1200.0, 1e-6);
+    approx(vp.base_scale(), 0.625, 1e-6);
+    let rect = vp.image_rect(vp.base_scale(), (0.0, 0.0));
+    approx(rect.x + rect.w * 0.5, 680.0, 0.01);
+    approx(rect.y + rect.h * 0.5, 430.0, 0.01);
+    assert!(rect.x >= 32.5 - 0.01 && rect.x + rect.w <= 1360.0 - 32.5 + 0.01);
+    assert!(rect.y >= 55.0 - 0.01 && rect.y + rect.h <= 860.0 - 55.0 + 0.01);
+    // 极小窗口不会因边距大于视口产生非法倍率。
+    let tiny = ViewerViewport::new(ViewerRect::new(0.0, 0.0, 20.0, 20.0), Some((100.0, 100.0)))
+        .with_fit_inset(32.5, 55.0);
+    assert!(tiny.base_scale().is_finite() && tiny.base_scale() > 0.0);
+}
+
+#[::core::prelude::v1::test]
 fn wheel_never_turns_into_pan_and_reverses_immediately() {
     let vp = lightbox((2000.0, 1000.0));
     let mut state = ImageViewerState::new();

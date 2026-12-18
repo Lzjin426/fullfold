@@ -450,7 +450,13 @@ fn primary_button(
         }))
         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
             if connect {
-                this.open_settings(SettingsTab::Extension, cx);
+                if label == crate::i18n::t("试试剪藏网页") || label == crate::i18n::t("重看教程") {
+                    this.open_extension_guide(true);
+                    this.grid_focus.focus(window, cx);
+                } else {
+                    this.open_settings(SettingsTab::Extension, cx);
+                }
+                cx.notify();
             } else if import {
                 let target = this.current_folder_id();
                 cx.spawn(async move |this, cx| {

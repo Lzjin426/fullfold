@@ -79,7 +79,27 @@ impl AppView {
         };
         let p = self.palette;
         let dark_bg: Hsla = rgb(0x0E1014).into();
-        let (box_w, box_h) = fit_video_box(ui.width, ui.height, avail_w, avail_h);
+        let webview_failed = if ui.active {
+            match self.snapshot_webview.state() {
+                crate::snapshot_webview::SnapshotState::Failed(message) => Some(message),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let effective_error = ui.error.clone().or(webview_failed);
+        let note_target = self.preview_media_note_target(index);
+        let show_note_bar = ui.active
+            && effective_error.is_none()
+            && crate::snapshot_webview::video_webview_supported()
+            && note_target.is_some();
+        let bar_space = if show_note_bar { 46.0 } else { 0.0 };
+        let (box_w, box_h) = fit_video_box(
+            ui.width,
+            ui.height,
+            avail_w,
+            (avail_h - bar_space).max(60.0),
+        );
         let radius = 8.0f32;
         let media_radius = inner_border_radius(radius, 1.0);
         let duration_text = fullfold_core::quiet_gallery::format_duration_ms(ui.duration_ms)
@@ -106,16 +126,6 @@ impl AppView {
                     .image_cache(&self.library.image_cache),
             );
         }
-
-        let webview_failed = if ui.active {
-            match self.snapshot_webview.state() {
-                crate::snapshot_webview::SnapshotState::Failed(message) => Some(message),
-                _ => None,
-            }
-        } else {
-            None
-        };
-        let effective_error = ui.error.clone().or(webview_failed);
 
         if ui.active && effective_error.is_none() && crate::snapshot_webview::video_webview_supported() {
             let probe_sink = self.video.video_rect_probe.clone();
@@ -323,13 +333,28 @@ impl AppView {
                 ),
         );
 
-        div()
+        let mut out = v_flex()
             .size_full()
-            .flex()
             .items_center()
-            .justify_center()
-            .child(stage)
-            .into_any_element()
+            .justify_center();
+        if show_note_bar && let Some(target) = note_target {
+            let model = self.media_notes_video_bar_model(
+                &target,
+                485.0_f32.min((avail_w - 16.0).max(220.0)),
+                ui.duration_ms,
+            );
+            let bar = crate::ui::media_notes::render_video_notes_bar(
+                p,
+                &model,
+                self.media_notes.bar_bounds.clone(),
+                self.media_notes.rail_bounds.clone(),
+                cx.weak_entity(),
+            );
+            out = out.gap(px(8.)).child(stage).child(bar);
+        } else {
+            out = out.child(stage);
+        }
+        out.into_any_element()
     }
 
     /// Apple 图片预览的加载 / 离线 / 失败浮层（可重试）。

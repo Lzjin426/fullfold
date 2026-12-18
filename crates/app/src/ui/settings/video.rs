@@ -207,10 +207,19 @@ impl AppView {
                         EngineTool::YtDlp => crate::i18n::t("视频下载器 · yt-dlp"),
                         EngineTool::Ffmpeg => crate::i18n::t("音视频合成器 · ffmpeg"),
                     };
-                    let mut info = row_info_lines(&s, title, std::iter::once(status));
+                    let icon = match row.tool {
+                        EngineTool::YtDlp => IconName::Wrench,
+                        EngineTool::Ffmpeg => IconName::HardDrive,
+                    };
+                    let mut info = v_flex()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .gap(px(2.))
+                        .child(app_row_info_icon(&s, icon, title, std::iter::once(status)));
                     if let Some(path) = path_text {
                         info = info.child(
                             div()
+                                .pl(px(47.))
                                 .overflow_hidden()
                                 .text_ellipsis()
                                 .whitespace_nowrap()

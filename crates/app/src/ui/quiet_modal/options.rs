@@ -96,6 +96,7 @@ impl AppView {
                     .child(match target {
                         ExportTarget::Quiet => crate::i18n::t("导出后在 Quiet 中打开"),
                         ExportTarget::Obsidian => crate::i18n::t("导出后在 Obsidian 中打开"),
+                        ExportTarget::Folder => crate::i18n::t("导出后打开所在文件夹"),
                     }),
             )
             .child(mono_switch(&s, open_after))

@@ -59,10 +59,15 @@ fn base_article(id: &str, title: &str, url: Option<&str>) -> Item {
         read: false,
         read_progress: 0.0,
         highlights: Vec::new(),
+        image_notes: Vec::new(),
+        video_notes: Vec::new(),
         failed_images: Vec::new(),
         failed_images_dismissed: false,
         deleted_at: None,
         quiet_doc: None,
+        rating: 0,
+        sources: Vec::new(),
+        template: None,
     }
 }
 
@@ -586,6 +591,7 @@ fn b6_player_html_escapes_script_breakout_and_rejects_unsafe_ids_and_nan_ipc() {
         autoplay: true,
         resume_ms: None,
         is_gif: false,
+        native_controls: true,
     });
     // `<script>` 内严禁出现未转义的 `</script>`（整页只能有末尾那 1 处闭合标签）。
     assert_eq!(html.matches("</script>").count(), 1);

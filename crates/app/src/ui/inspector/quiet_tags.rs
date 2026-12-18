@@ -5,18 +5,15 @@ use crate::state::quiet_external_tags::{
     ExternalTagKey, ExternalTagReplyCheck, ExternalTagView, tag_reply_is_current,
 };
 use crate::ui::quiet_gallery_view::QuietItemOwner;
-use fullfold_core::config::settings::ExternalRepoKind;
-use std::path::{Path, PathBuf};
-
-use crate::state::quiet_folder_filter::folder_source_id as external_source_id;
+use std::path::Path;
 
 #[cfg(target_family = "wasm")]
-fn external_tags_supported(_app: &AppView) -> bool {
+pub(super) fn external_tags_supported(_app: &AppView) -> bool {
     false
 }
 
 #[cfg(not(target_family = "wasm"))]
-fn external_tags_supported(app: &AppView) -> bool {
+pub(super) fn external_tags_supported(app: &AppView) -> bool {
     app.lib.is_some() && !app.fake_backend
 }
 
@@ -63,7 +60,7 @@ impl AppView {
         let repo_mounted_taggable = owner.taggable()
             && self.quiet.repos.iter().any(|repo| {
                 repo.id == owner.repo_id
-                    && crate::state::external_search::source_kind_for_repo(repo.kind).is_some()
+                    && crate::state::external_search::repo_kind_supports_local_tags(repo.kind)
             });
         let eligible = external_tags_supported(self) && repo_mounted_taggable && !image.is_video;
         if !eligible {
@@ -128,7 +125,7 @@ impl AppView {
         let repo_mounted_taggable = owner.taggable()
             && self.quiet.repos.iter().any(|repo| {
                 repo.id == owner.repo_id
-                    && crate::state::external_search::source_kind_for_repo(repo.kind).is_some()
+                    && crate::state::external_search::repo_kind_supports_local_tags(repo.kind)
             });
         let reply_key = ExternalTagKey {
             source_id: source_id.to_string(),
@@ -193,6 +190,7 @@ impl AppView {
                 cx.notify();
             }
             crate::bg::Msg::ExternalFolderTagsEdited {
+                batch_id,
                 library_root,
                 repo_id,
                 source_id,
@@ -207,10 +205,20 @@ impl AppView {
                 ) {
                     return;
                 }
+                let batch_matches = {
+                    let st = &self.quiet.external_tags;
+                    st.pending_edit
+                        && st.batch_id == batch_id
+                        && st.batch_library_root.as_deref() == Some(library_root.as_path())
+                };
+                if !batch_matches {
+                    return;
+                }
                 let mut rerun_filter = false;
-                self.quiet.external_tags.pending_edit = false;
                 match result {
                     Ok(write) => {
+                        self.quiet.external_tags.pending_edit = false;
+                        self.quiet.external_tags.batch_current = None;
                         self.quiet.external_tags.view = ExternalTagView::Verified {
                             tags: write.tags,
                             sha256: write.sha256,
@@ -226,12 +234,129 @@ impl AppView {
                                 .iter()
                                 .any(|selected| selected == &normalized);
                         }
+                        let is_undo = self.quiet.external_tags.batch_is_undo;
+                        // 无论普通批次还是撤回批次，成功项都要计入本批结果，
+                        // 撤回中途失败时才能准确反馈「已撤回 ok 项、fail 项失败」。
+                        self.quiet.external_tags.batch_succeeded.push((tag.clone(), remove));
+                        if let Some((nt, nr)) = self.quiet.external_tags.edit_queue.pop_front() {
+                            self.send_quiet_external_tag_op(nt, nr, cx);
+                        } else {
+                            let done_ops =
+                                std::mem::take(&mut self.quiet.external_tags.batch_succeeded);
+                            let key = self.quiet.external_tags.batch_key.clone();
+                            self.quiet.external_tags.reset_batch_runtime();
+                            let now = web_time::Instant::now();
+                            if is_undo {
+                                self.notices.resolve_undo(crate::i18n::t("已撤销标签修改"), now);
+                                self.show_notice(crate::i18n::t("已撤销标签修改").into());
+                            } else if !done_ops.is_empty() {
+                                if let Some(key) = key.or_else(|| self.quiet.external_tags.current_key.clone()) {
+                                    self.push_undo_action(crate::UndoAction::ExternalTagsRestore {
+                                        library_root: library_root.clone(),
+                                        key,
+                                        ops: done_ops,
+                                    });
+                                    self.notices.push_undo(crate::i18n::t("已更新标签").to_string(), now);
+                                }
+                            }
+                        }
                     }
                     Err(e) => {
-                        // 写入失败或原图已替换/移走：不能继续展示可能过期的旧标签；
-                        // 重新核对实际状态（替换/缺失会隐藏旧标签，普通写失败仍核对回原标签），
-                        // 绝不删除记录或改写成“无标签”。
-                        self.show_notice(e);
+                        let is_undo = self.quiet.external_tags.batch_is_undo;
+                        let done_ops =
+                            std::mem::take(&mut self.quiet.external_tags.batch_succeeded);
+                        let key = self
+                            .quiet
+                            .external_tags
+                            .batch_key
+                            .clone()
+                            .or_else(|| self.quiet.external_tags.current_key.clone());
+                        let batch_repo = self
+                            .quiet
+                            .external_tags
+                            .batch_repo_id
+                            .clone()
+                            .unwrap_or_else(|| repo_id.clone());
+                        let remaining = super::tag_batch::external_remaining_ops(
+                            (tag.clone(), remove),
+                            self.quiet.external_tags.edit_queue.drain(..),
+                        );
+                        let fail_count = remaining.len();
+                        let ok_count = done_ops.len();
+                        // 已成功项照常可撤回；撤回批次本身失败不再反向生成新撤销项。
+                        if let Some(ops) = super::tag_batch::external_partial_undo_ops(&done_ops, is_undo)
+                            && let Some(key) = key.clone()
+                        {
+                            self.push_undo_action(crate::UndoAction::ExternalTagsRestore {
+                                library_root: library_root.clone(),
+                                key,
+                                ops,
+                            });
+                        }
+                        if let Some(key) = key {
+                            let failed_batch = super::tag_batch::FailedExternalTagBatch {
+                                batch_id,
+                                library_root: library_root.clone(),
+                                key,
+                                repo_id: batch_repo,
+                                is_undo,
+                                remaining,
+                            };
+                            super::tag_batch::upsert_failed_external_tag_batch(
+                                &mut self.navigation.failed_external_tag_batches,
+                                failed_batch,
+                            );
+                            let title = if is_undo {
+                                if ok_count > 0 {
+                                    crate::i18n::t("部分标签未撤回")
+                                } else {
+                                    crate::i18n::t("标签修改未撤回")
+                                }
+                            } else if ok_count > 0 {
+                                crate::i18n::t("部分标签未保存")
+                            } else {
+                                crate::i18n::t("标签未保存")
+                            };
+                            let body = if is_undo && ok_count > 0 {
+                                crate::i18n::tf(
+                                    "已撤回 {ok} 项，{fail} 项失败：{err}",
+                                    &[
+                                        ("ok", ok_count.to_string()),
+                                        ("fail", fail_count.to_string()),
+                                        ("err", e.clone()),
+                                    ],
+                                )
+                            } else if !is_undo && ok_count > 0 {
+                                crate::i18n::tf(
+                                    "已保存 {ok} 项（可撤销），{fail} 项失败：{err}",
+                                    &[
+                                        ("ok", ok_count.to_string()),
+                                        ("fail", fail_count.to_string()),
+                                        ("err", e.clone()),
+                                    ],
+                                )
+                            } else {
+                                crate::i18n::tf(
+                                    "{fail} 项失败：{err}",
+                                    &[("fail", fail_count.to_string()), ("err", e.clone())],
+                                )
+                            };
+                            let notice_key = super::tag_batch::external_tag_batch_notice_key(
+                                &library_root,
+                                batch_id,
+                            );
+                            self.notify_important(
+                                notice_key,
+                                title,
+                                body,
+                                true,
+                                Some(crate::ui::notifications::NoticeAction::RetryExternalTagBatch {
+                                    batch_id,
+                                    library_root: library_root.clone(),
+                                }),
+                            );
+                        }
+                        self.quiet.external_tags.reset_batch_runtime();
                         self.recheck_quiet_external_tags(cx);
                     }
                 }
@@ -251,72 +376,10 @@ impl AppView {
         remove: bool,
         cx: &mut Context<Self>,
     ) {
-        let state = &self.quiet.external_tags;
-        if state.pending_edit || !state.view.can_edit() {
+        if self.quiet.external_tags.pending_edit {
             return;
         }
-        let Some(current_key) = state.current_key.clone() else {
-            return;
-        };
-        let expected_sha256 = if remove {
-            let Some(sha) = state.view.expected_sha256() else {
-                return;
-            };
-            Some(sha.to_string())
-        } else {
-            state.view.expected_sha256().map(str::to_string)
-        };
-        let generation = state.generation;
-        if !self.quiet_gallery_active() || !external_tags_supported(self) {
-            return;
-        }
-        let Some(ix) = self.quiet.selected_single_index() else {
-            return;
-        };
-        let Some(image) = self.quiet.flat.get(ix).cloned() else {
-            return;
-        };
-        if image.is_video {
-            return;
-        }
-        let Some(owner) = self.quiet.item_owner(ix) else {
-            return;
-        };
-        let repo_mounted_taggable = owner.taggable()
-            && self.quiet.repos.iter().any(|repo| {
-                repo.id == owner.repo_id
-                    && crate::state::external_search::source_kind_for_repo(repo.kind).is_some()
-            });
-        if !repo_mounted_taggable {
-            return;
-        }
-        let key = ExternalTagKey {
-            source_id: owner.source_id.clone(),
-            rel: image.rel.clone(),
-        };
-        if key != current_key
-            || self.quiet.external_tags.current_repo_id.as_deref() != Some(owner.repo_id.as_str())
-        {
-            return;
-        }
-        let Some(library_root) = self.lib.as_ref().map(|lib| lib.root.clone()) else {
-            return;
-        };
-        let scope = self.space.scope();
-        self.quiet.external_tags.pending_edit = true;
-        self.bg.send(Job::ExternalFolderTagEdit {
-            library_root,
-            repo_id: owner.repo_id,
-            source_id: owner.source_id,
-            root: owner.root,
-            rel: image.rel,
-            tag: tag.to_string(),
-            remove,
-            expected_sha256,
-            scope,
-            generation,
-        });
-        cx.notify();
+        self.start_quiet_external_tag_batch(vec![(tag.to_string(), remove)], false, cx);
     }
 
     /// 信息栏标签区块：沿用主图库的药丸 + 移除 × + 「+」已有标签选择器。
@@ -327,9 +390,42 @@ impl AppView {
         let picker_open = self.quiet.external_tags.picker_open;
         let current = view.visible_tags().to_vec();
         let can_edit = view.can_edit();
+        let edit_h = self.hover_value("qi:tags:edit");
         let mut sec = v_flex()
+            .pt(px(12.))
+            .border_t_1()
+            .border_color(p.divider)
             .gap(px(metrics::SPACE_8))
-            .child(section_label(crate::i18n::t("标签"), &p));
+            .child(
+                h_flex()
+                    .justify_between()
+                    .items_center()
+                    .child(section_label(crate::i18n::t("Fullfold 标签"), &p))
+                    .when(can_edit && !pending, |row| {
+                        row.child(
+                            div()
+                                .id("qi:tags:edit")
+                                .px(px(6.))
+                                .h(px(20.))
+                                .rounded(px(crate::palette::RADIUS_CHIP))
+                                .bg(alpha_mul(p.hover, edit_h))
+                                .flex()
+                                .items_center()
+                                .cursor_pointer()
+                                .text_size(px(11.5))
+                                .text_color(mix(p.text_tertiary, p.accent, edit_h))
+                                .child(crate::i18n::t("编辑标签"))
+                                .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                    this.set_hover_target("qi:tags:edit", if *h { 1. } else { 0. });
+                                    cx.notify();
+                                }))
+                                .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
+                                    let pos = ev.position();
+                                    this.open_tag_popover(false, true, (pos.x.into(), pos.y.into()), window, cx);
+                                })),
+                        )
+                    }),
+            );
 
         let mut row = h_flex().gap(px(6.)).flex_wrap().items_center();
         if current.is_empty() {
@@ -436,6 +532,14 @@ impl AppView {
             );
         }
         sec = sec.child(row);
+        if can_edit || !current.is_empty() {
+            sec = sec.child(
+                div()
+                    .text_size(px(metrics::TEXT_BADGE))
+                    .text_color(p.text_tertiary)
+                    .child(crate::i18n::t("标签只存在 Fullfold，原文件不变。")),
+            );
+        }
 
         if picker_open && can_edit {
             let mut picker = v_flex()

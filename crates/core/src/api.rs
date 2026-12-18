@@ -4,6 +4,8 @@
 
 use std::path::PathBuf;
 
+use crate::template::ClipTemplate;
+
 /// 单条素材的稳定 ID，形如 `cap_01j9x2k4m8q0r3s5t7v9w1y3z4`。
 pub type ItemId = String;
 /// 文件夹 ID，形如 `fld_01j9x2k4m8q0r3s5t7v9w1y3z4`。
@@ -119,6 +121,56 @@ pub struct Highlight {
 
 fn default_highlight_color() -> String {
     crate::highlight::DEFAULT_HIGHLIGHT_COLOR.to_string()
+}
+
+/// 图片上的一条自由标注；`x` / `y` 是相对原图显示矩形的归一化坐标（0.0–1.0）。
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ImageNote {
+    /// 标注稳定 ID，形如 `mn_...`。
+    #[serde(default)]
+    pub id: String,
+    /// 相对原图宽度的横向比例（0.01–0.99）。
+    #[serde(default)]
+    pub x: f32,
+    /// 相对原图高度的纵向比例（0.01–0.99）。
+    #[serde(default)]
+    pub y: f32,
+    /// 标注文字。
+    #[serde(default)]
+    pub text: String,
+    /// 创建时间，unix 毫秒。
+    #[serde(default)]
+    pub created_at: i64,
+    /// 最近修改时间，unix 毫秒；未修改过为 0（省略写入）。
+    #[serde(default, skip_serializing_if = "is_zero_i64")]
+    pub updated_at: i64,
+}
+
+/// 视频时间线上的一条笔记；`at_ms` 是相对视频开头的毫秒位置。
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct VideoNote {
+    /// 笔记稳定 ID，形如 `mn_...`。
+    #[serde(default)]
+    pub id: String,
+    /// 所属视频的稳定 ID；旧数据缺省为 `v0`。
+    #[serde(default)]
+    pub video_id: String,
+    /// 视频时间点（毫秒，从 0 开始）。
+    #[serde(default)]
+    pub at_ms: u64,
+    /// 笔记文字。
+    #[serde(default)]
+    pub text: String,
+    /// 创建时间，unix 毫秒。
+    #[serde(default)]
+    pub created_at: i64,
+    /// 最近修改时间，unix 毫秒；未修改过为 0（省略写入）。
+    #[serde(default, skip_serializing_if = "is_zero_i64")]
+    pub updated_at: i64,
+}
+
+fn is_zero_i64(value: &i64) -> bool {
+    *value == 0
 }
 
 /// 与本地 Quiet 文档的关联和同步指针；只有文章条目会出现。
@@ -270,6 +322,20 @@ pub enum CoreError {
 /// 核心库统一返回类型。
 pub type Result<T> = std::result::Result<T, CoreError>;
 
+/// 批量删除（彻底删除/清空回收站）的真实结果。
+///
+/// 部分条目失败时不丢弃已完成项：界面按 `deleted` 精确裁剪撤销栈并刷新，
+/// 同时用 `failed` 与 `error` 给出准确反馈。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DeleteOutcome {
+    /// 本次真正从索引与磁盘删除的条目 ID（保序）。
+    pub deleted: Vec<ItemId>,
+    /// 逐条处理时失败的数量（不含跳过项）。
+    pub failed: usize,
+    /// 首条失败原因；成功时为 `None`。
+    pub error: Option<String>,
+}
+
 #[derive(Debug, Clone)]
 /// 图库基本信息。
 pub struct LibraryInfo {
@@ -315,6 +381,8 @@ pub enum ItemSourceKind {
     Quiet,
     /// Obsidian 外部只读仓库。
     Obsidian,
+    /// Eagle 图库（`.library`）外部只读仓库。
+    Eagle,
 }
 
 impl ItemSourceKind {
@@ -325,6 +393,7 @@ impl ItemSourceKind {
             Self::Folder => "folder",
             Self::Quiet => "quiet",
             Self::Obsidian => "obsidian",
+            Self::Eagle => "eagle",
         }
     }
 }
@@ -475,8 +544,14 @@ pub struct InlineImage {
 pub enum ArticleImageState {
     /// 本地真实配图可用，尚未加入图库。
     Available,
-    /// 图库已有同一原图（未删除）。
+    /// 图库已有同一原图（未删除），且当前库当前文章的出处已经记录。
     InGallery {
+        /// 已有图库条目的 ID。
+        id: ItemId,
+    },
+    /// 图库已有同一原图（未删除），但当前库当前文章的出处尚未记录
+    /// （例如恢复成功后的补出处写入失败）；需用户显式补记，浏览查询只读不写库。
+    InGalleryUnlinked {
         /// 已有图库条目的 ID。
         id: ItemId,
     },
@@ -524,6 +599,162 @@ pub enum AdoptImageOutcome {
         /// 可直接展示给用户的说明。
         reason: String,
     },
+}
+
+/// 图库图片的一条出处：来自哪篇剪藏的哪张正文配图。
+///
+/// 只保存定位键（资料库 / 文章 / 文章内相对目标），标题、作者、站点、位置
+/// 都在读取时按当前文章内容实时解析，避免正文改动后留下过期快照。
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub struct ItemSourceRef {
+    /// 建立关联时的资料库 ID；换库或复制到其它库后自动失效。
+    #[serde(default)]
+    pub library_id: String,
+    /// 来源剪藏文章条目 ID。
+    pub article_id: ItemId,
+    /// 文章条目内相对配图目标（例如 `files/inline/ab12cd34.jpg`）。
+    pub dest: String,
+}
+
+/// 图库评分筛选条件。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RatingFilter {
+    /// 只看未评分的图库素材（`rating == 0`）。
+    Unrated,
+    /// 只看评分不低于 N 星的素材（N 取 1..=5）。
+    AtLeast(u8),
+}
+
+/// 图库图片出处解析结果：只返回当前资料库中仍未删除、且正文仍引用该配图的文章。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedItemSource {
+    /// 来源剪藏文章条目 ID。
+    pub article_id: ItemId,
+    /// 正文配图相对目标。
+    pub dest: String,
+    /// 文章标题。
+    pub article_title: String,
+    /// 文章作者。
+    pub author: Option<String>,
+    /// 文章来源链接。
+    pub source_url: Option<String>,
+    /// 文章添加时间，unix 毫秒。
+    pub added_at: i64,
+    /// 文章发布时间，原样保存。
+    pub published_at: Option<String>,
+    /// 该图在正文中的序号（从 1 开始）。
+    pub index: u32,
+    /// 正文当前共有多少张本地配图。
+    pub total: u32,
+    /// 本地配图绝对路径；文件缺失时为 `None`。
+    pub file_path: Option<PathBuf>,
+}
+
+/// 剪藏正文配图目录中的一条派生记录（只读浏览，不写入图库）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClipImageEntry {
+    /// 所属剪藏文章条目 ID。
+    pub article_id: ItemId,
+    /// 文章标题。
+    pub article_title: String,
+    /// 文章作者。
+    pub author: Option<String>,
+    /// 文章来源链接。
+    pub source_url: Option<String>,
+    /// 文章添加时间，unix 毫秒。
+    pub added_at: i64,
+    /// 文章发布时间，原样保存。
+    pub published_at: Option<String>,
+    /// 正文配图相对目标。
+    pub dest: String,
+    /// 该图在正文中的序号（从 1 开始）。
+    pub index: u32,
+    /// 正文当前共有多少张本地配图。
+    pub total: u32,
+    /// 图片像素宽；旧条目没记录时为 0。
+    pub width: u32,
+    /// 图片像素高；旧条目没记录时为 0。
+    pub height: u32,
+    /// 本地配图绝对路径；缺失或越界时为 `None`。
+    pub file_path: Option<PathBuf>,
+    /// 不可用原因（缺失 / 越界 / 无法确认原图等）；可用时为 `None`。
+    pub unavailable: Option<String>,
+    /// 可靠持久化出处确认的图库条目 ID（含回收站中的条目）。
+    ///
+    /// 旧版条目若只有来源网址 + 原始文件名吻合、没有持久化出处且未校验内容，
+    /// 这里保持 `None`，并在 `gallery_unconfirmed` 标记「未确认」。
+    pub gallery_id: Option<ItemId>,
+    /// 已入库图库条目是否在回收站中。
+    pub gallery_trashed: bool,
+    /// 仅凭旧元数据可能存在同图图库条目，但缺少可靠出处且未校验原件内容：
+    /// 不得当作已入库，不提供跳转，也不计入「已入库」数量。
+    pub gallery_unconfirmed: bool,
+}
+
+/// 全部剪藏正文配图的派生目录。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ClipImageCatalog {
+    /// 按文章添加时间倒序、正文顺序排列的正文配图。
+    pub entries: Vec<ClipImageEntry>,
+    /// 读取失败而跳过的文章数。
+    pub unreadable_articles: usize,
+}
+
+/// 剪藏正文配图目录的一页派生结果（只读浏览，不写图库）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ClipImagePage {
+    /// 本页条目，顺序为文章添加时间倒序、正文顺序。
+    pub entries: Vec<ClipImageEntry>,
+    /// 派生索引中当前可用的条目总数。
+    pub total: usize,
+    /// 下一页偏移；当前已是最后一页时为 `None`。
+    pub next_offset: Option<usize>,
+    /// 尚未写入派生索引的活跃文章数（由有界后台增量加载补齐）。
+    pub pending_articles: usize,
+    /// 读取失败而标记为不可读的文章数。
+    pub unreadable_articles: usize,
+}
+
+/// 剪藏配图目录后台增量加载的一步结果。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ClipImageBackfill {
+    /// 本步读取的文章数。
+    pub processed_articles: usize,
+    /// 本步写入派生索引的配图条目数。
+    pub added_entries: usize,
+    /// 仍未写入派生索引的活跃文章数。
+    pub pending_articles: usize,
+    /// 读取失败而标记为不可读的文章数。
+    pub unreadable_articles: usize,
+}
+
+/// 批量把正文配图加入图库的单项结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdoptBatchItem {
+    /// 来源文章条目 ID。
+    pub article_id: ItemId,
+    /// 来源正文配图目标。
+    pub dest: String,
+    /// 加入结果；单项失败不影响其它项。
+    pub outcome: std::result::Result<AdoptImageOutcome, String>,
+}
+
+/// 批量把正文配图加入图库的汇总结果。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AdoptBatchResult {
+    /// 按请求顺序排列的逐项结果。
+    pub items: Vec<AdoptBatchItem>,
+}
+
+/// 一次评分写入的逐项结果；失败项尽量附带回读到的当前真实条目。
+#[derive(Debug, Clone)]
+pub struct RatingPatchOutcome {
+    /// 请求写入的条目 ID。
+    pub id: ItemId,
+    /// 写入成功时的条目；失败时为回读到的当前真实条目（回读也失败则为 `None`）。
+    pub item: Option<Item>,
+    /// 保存失败原因；成功时为 `None`。
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -601,6 +832,10 @@ pub struct Item {
     pub read_progress: f32,
     /// 划词高亮与批注列表。
     pub highlights: Vec<Highlight>,
+    /// 图片上的自由标注（相对原图的归一化坐标）。
+    pub image_notes: Vec<ImageNote>,
+    /// 视频时间线笔记（按视频与时间点定位）。
+    pub video_notes: Vec<VideoNote>,
     /// 下载失败未本地化的远程图片 URL 列表。
     pub failed_images: Vec<String>,
     /// 用户已手动关闭「外链图片未本地化」提示；关闭后阅读器不再重新累计该提示。
@@ -609,6 +844,12 @@ pub struct Item {
     pub deleted_at: Option<i64>,
     /// 与本地 Quiet 文档的关联；未关联为 `None`。
     pub quiet_doc: Option<QuietDoc>,
+    /// 图库素材星级（0 表示未评分，1..=5 表示一星到五星）；旧条目缺省为 0。
+    pub rating: u8,
+    /// 正文配图出处列表（一图可多出处）；旧条目缺省为空。
+    pub sources: Vec<ItemSourceRef>,
+    /// 可选网页剪藏模板（购物 / 选型 / 表格）；证据不足或旧条目为 `None`。
+    pub template: Option<ClipTemplate>,
 }
 
 impl Item {
@@ -680,6 +921,15 @@ pub struct TagCount {
     pub count: usize,
 }
 
+/// 图库图片方向筛选条件（基于真实 `width` / `height`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OrientationFilter {
+    /// 横图（`width > height`）。
+    Landscape,
+    /// 竖图（`height > width`）。
+    Portrait,
+}
+
 #[derive(Debug, Clone, Default)]
 /// 查询筛选条件。
 pub struct Filter {
@@ -711,8 +961,12 @@ pub struct Filter {
     pub unread: bool,
     /// 只看含划词高亮的条目。
     pub has_highlights: bool,
+    /// 按图片方向过滤（横图 / 竖图）；`None` 表示全部。
+    pub orientation: Option<OrientationFilter>,
     /// `true` 只看回收站。
     pub trashed: bool,
+    /// 图库星级筛选；`None` 表示不限制。
+    pub rating: Option<RatingFilter>,
 }
 
 /// 排序方式。
@@ -852,6 +1106,24 @@ pub enum ImportSource {
         /// 视频高。
         height: u32,
     },
+    /// 为内部导入源附加显式 `source_path`（与原件原子落盘，避免先写临时路径再补丁）。
+    /// 若命中同 SHA-256 的活跃重复条目：空来源安全补齐，同来源静默跳过，非空异来源明确报错不覆盖。
+    WithSourcePath {
+        /// 原始导入源。
+        inner: Box<ImportSource>,
+        /// 显式来源标识（例如 `apple-photo://<localIdentifier>`）。
+        source_path: String,
+    },
+}
+
+impl ImportSource {
+    /// 为当前导入源绑定显式 `source_path`。
+    pub fn with_source_path(self, source_path: impl Into<String>) -> Self {
+        Self::WithSourcePath {
+            inner: Box::new(self),
+            source_path: source_path.into(),
+        }
+    }
 }
 
 /// 捕获来源页面信息。
@@ -888,6 +1160,12 @@ pub struct CaptureImage {
     pub role: String,
     /// 可选：浏览器扩展已抓取的图片字节（Base64 或 data URL），存在时跳过桌面端公网下载。
     pub data_base64: Option<String>,
+    /// 可选：扩展单独生成的预览图字节（Base64 或 data URL）。AVIF/HEIC 等核心不能直接
+    /// 解码的现代原图由浏览器转码预览；`data_base64` 仍保留原图字节，绝不互相覆盖。
+    pub preview_data_base64: Option<String>,
+    /// 可选：同一张图在页面上的其他候选规格 URL（按优先顺序），仅用于正文/快照本地映射，
+    /// 不会触发额外下载。旧载荷缺省为空。
+    pub fallback_urls: Vec<String>,
     /// 可选：单图级作者（如 Unsplash 合集里的摄影师），为空时回退来源作者。
     pub author: Option<String>,
     /// 可选：单图级原页链接（如该照片详情页），为空时回退来源链接。
@@ -908,6 +1186,8 @@ pub struct CaptureArticle {
     pub text: String,
     /// 预计阅读分钟数。
     pub reading_min: u32,
+    /// 可选网页剪藏模板；缺省时按普通正文与快照展示。
+    pub template: Option<ClipTemplate>,
 }
 
 /// 捕获类型。
@@ -1193,6 +1473,8 @@ pub struct Patch {
     pub favorite: Option<bool>,
     /// 条目状态。
     pub status: Option<ItemStatus>,
+    /// 来源路径（空串表示清空，仅记录，不做引用）。
+    pub source_path: Option<String>,
     /// 来源链接（空串表示清空）。
     pub source_url: Option<String>,
     /// 已读状态。
@@ -1201,10 +1483,22 @@ pub struct Patch {
     pub read_progress: Option<f32>,
     /// 整体替换划词高亮列表。
     pub highlights: Option<Vec<Highlight>>,
+    /// 整体替换图片标注列表。
+    pub image_notes: Option<Vec<ImageNote>>,
+    /// 整体替换视频时间线笔记列表。
+    pub video_notes: Option<Vec<VideoNote>>,
+    /// 内部撤销恢复：这些 ID 视为被删历史原记录插回（不计入新增上限，不截断历史超限文字/条数）。
+    #[doc(hidden)]
+    pub restored_image_note_ids: Vec<String>,
+    /// 内部撤销恢复：这些 ID 视为被删历史原记录插回（不计入新增上限，不截断历史超限文字/条数）。
+    #[doc(hidden)]
+    pub restored_video_note_ids: Vec<String>,
     /// 整体替换正文图片宽度比例表；空表即全部恢复默认 100%。
     pub image_widths: Option<std::collections::BTreeMap<String, u8>>,
     /// 清空失败外链图片记录，并持久记住用户已关闭提示（写入 `item.json`）。
     pub clear_failed_images: bool,
+    /// 图库星级评分：`0` 清除评分，`1..=5` 设置对应星级。
+    pub rating: Option<u8>,
 }
 
 /// Fullfold核心库接口；所有方法均为阻塞调用。
@@ -1221,6 +1515,11 @@ pub trait Backend {
 
     /// 分页查询。
     fn query(&self, filter: &Filter, sort: Sort, offset: usize, limit: usize) -> Result<Page>;
+    /// 批量查询当前未删除条目中以指定前缀开头的非空 `source_path`（去重）。
+    fn source_paths_with_prefix(&self, prefix: &str) -> Result<Vec<String>> {
+        let _ = prefix;
+        Ok(Vec::new())
+    }
 
     /// 全局搜索面板：标题/元数据命中与正文命中两组。
     ///
@@ -1322,6 +1621,8 @@ pub trait Backend {
     ///
     /// 仅支持当前库中未进回收站的文章；`dests` 为相对文章条目的图片目标
     /// （例如 `files/inline/ab12cd34.jpg`）。单个目标不可用时以 `Unusable` 返回原因。
+    /// 图库已有同图但当前库当前文章出处尚未记录时返回 `InGalleryUnlinked`，不会在浏览时
+    /// 自动写库；需用户显式采纳（`adopt_article_image`）或确认恢复时再幂等补记出处。
     fn article_image_statuses(
         &self,
         article_id: &ItemId,
@@ -1359,6 +1660,87 @@ pub trait Backend {
         Err(CoreError::Unsupported(
             "当前后端不支持保存正文配图副本".to_string(),
         ))
+    }
+    /// 用户确认恢复回收站中与当前正文配图同内容的图库条目，并幂等补齐该出处。
+    ///
+    /// 恢复前必须核对条目真实原件与当前正文配图字节一致；异源、损坏或缺失时
+    /// 不恢复也不写出处。恢复成功但补出处失败时，下次重试可幂等补齐。
+    fn restore_adopted_image(
+        &self,
+        article_id: &ItemId,
+        dest: &str,
+        item_id: &ItemId,
+    ) -> Result<()> {
+        let _ = (article_id, dest, item_id);
+        Err(CoreError::Unsupported(
+            "当前后端不支持从剪藏恢复图库图片".to_string(),
+        ))
+    }
+    /// 批量把已存正文配图加入图库（逐项复用单张采纳、去重与出处记录）。
+    ///
+    /// 任一项失败不影响其余项；结果按请求顺序返回。
+    fn adopt_article_images(&self, targets: &[(ItemId, String)]) -> Result<AdoptBatchResult> {
+        let mut items = Vec::with_capacity(targets.len());
+        for (article_id, dest) in targets {
+            let outcome = self
+                .adopt_article_image(article_id, dest)
+                .map_err(|error| error.to_string());
+            items.push(AdoptBatchItem {
+                article_id: article_id.clone(),
+                dest: dest.clone(),
+                outcome,
+            });
+        }
+        Ok(AdoptBatchResult { items })
+    }
+    /// 解析图库图片的出处列表：跨库引用、已删除文章与已不在正文中的配图会被过滤。
+    fn item_sources(&self, gallery_item_id: &ItemId) -> Result<Vec<ResolvedItemSource>> {
+        let _ = gallery_item_id;
+        Ok(Vec::new())
+    }
+    /// 派生读取全部剪藏正文配图目录（只读，不写图库、不联网）。
+    fn clip_images(&self) -> Result<ClipImageCatalog> {
+        Ok(ClipImageCatalog::default())
+    }
+    /// 按偏移分页读取剪藏正文配图目录（只读派生索引，不写图库、不联网）。
+    ///
+    /// 默认实现复用 [`Backend::clip_images`]；真实后端从派生索引分页并报告待增量加载文章数。
+    fn clip_images_page(&self, offset: usize, limit: usize) -> Result<ClipImagePage> {
+        let catalog = self.clip_images()?;
+        let total = catalog.entries.len();
+        let limit = limit.max(1);
+        let entries: Vec<_> = catalog.entries.into_iter().skip(offset).take(limit).collect();
+        let next_offset = (offset + entries.len() < total).then_some(offset + entries.len());
+        Ok(ClipImagePage {
+            entries,
+            total,
+            next_offset,
+            pending_articles: 0,
+            unreadable_articles: catalog.unreadable_articles,
+        })
+    }
+    /// 按偏移分页读取剪藏正文配图目录，并明确第一页是否重置 unreadable 轮转游标。
+    ///
+    /// 显式刷新/打开第一页传 `true`；自动增量刷新第一页传 `false` 保留轮转进度（切库由
+    /// 新库实例天然重置）。不支持游标的后端默认复用 [`Backend::clip_images_page`]。
+    fn clip_images_page_with_reset(
+        &self,
+        offset: usize,
+        limit: usize,
+        reset_unreadable_retry_cursor: bool,
+    ) -> Result<ClipImagePage> {
+        let _ = reset_unreadable_retry_cursor;
+        self.clip_images_page(offset, limit)
+    }
+    /// 剪藏配图目录后台增量加载一步（最多处理 `limit` 篇尚未入派生索引的文章）。
+    fn clip_images_backfill_step(&self, limit: usize) -> Result<ClipImageBackfill> {
+        let _ = limit;
+        Ok(ClipImageBackfill::default())
+    }
+    /// 主动重试派生目录中读取失败的文章配图槽位（有界，只读最多 `limit` 篇失败文章）。
+    fn clip_images_retry_unreadable_step(&self, limit: usize) -> Result<ClipImageBackfill> {
+        let _ = limit;
+        Ok(ClipImageBackfill::default())
     }
     /// 秒存视频剪藏：只写封面与元数据，绝不触发视频下载。
     /// 同来源 URL 已有视频条目时不重复入库，返回其 ID（`duplicate = true`）。
@@ -1522,14 +1904,54 @@ pub trait Backend {
     /// 批量更新。
     fn patch_many(&self, ids: &[ItemId], patch: &Patch) -> Result<()>;
 
+    /// 逐项写入评分并返回每项结果；单项失败不影响其它项。
+    ///
+    /// 失败项会尽量回读当前真实条目，供界面撤销乐观值并展示真实评分。
+    fn set_rating_reported(&self, ids: &[ItemId], rating: u8) -> Vec<RatingPatchOutcome> {
+        let patch = Patch {
+            rating: Some(rating),
+            ..Default::default()
+        };
+        ids.iter()
+            .map(|id| match self.patch(id, &patch) {
+                Ok(item) => RatingPatchOutcome {
+                    id: id.clone(),
+                    item: Some(item),
+                    error: None,
+                },
+                Err(error) => RatingPatchOutcome {
+                    id: id.clone(),
+                    item: self.item(id).ok(),
+                    error: Some(error.to_string()),
+                },
+            })
+            .collect()
+    }
+
     /// 移入回收站。
     fn trash(&self, ids: &[ItemId]) -> Result<()>;
     /// 从回收站恢复。
     fn restore(&self, ids: &[ItemId]) -> Result<()>;
     /// 彻底删除指定条目（仅允许删除已在回收站中的条目），返回删除条目数。
     fn purge(&self, ids: &[ItemId]) -> Result<usize>;
-    /// 清空回收站，返回删除条目数。
-    fn empty_trash(&self) -> Result<usize>;
+    /// 清空回收站，返回实际删除的条目 ID（供界面只裁剪真正失效的撤销记录）。
+    fn empty_trash(&self) -> Result<Vec<ItemId>>;
+    /// 彻底删除并回报真实已删 ID 与失败信息（部分失败不丢弃已完成项）。
+    fn purge_outcome(&self, ids: &[ItemId]) -> Result<DeleteOutcome> {
+        self.purge(ids).map(|count| DeleteOutcome {
+            deleted: ids.iter().take(count).cloned().collect(),
+            failed: 0,
+            error: None,
+        })
+    }
+    /// 清空回收站并回报真实已删 ID 与失败信息（部分失败不丢弃已完成项）。
+    fn empty_trash_outcome(&self) -> Result<DeleteOutcome> {
+        self.empty_trash().map(|deleted| DeleteOutcome {
+            deleted,
+            failed: 0,
+            error: None,
+        })
+    }
 
     /// 标签及数量。
     fn tags(&self) -> Result<Vec<TagCount>>;
@@ -1573,6 +1995,20 @@ pub trait Backend {
     fn set_folder_color(&self, id: &FolderId, color: Option<&str>) -> Result<Folder>;
     /// 只删文件夹，不删图。
     fn delete_folder(&self, id: &FolderId) -> Result<()>;
+    /// 在写锁内原子校验文件夹为空且无子目录后再删除（用于撤回新建文件夹，防止竞态误删）。
+    fn delete_empty_folder(&self, id: &FolderId) -> Result<()> {
+        let all = self.folders()?;
+        let target = all
+            .iter()
+            .find(|f| &f.id == id)
+            .ok_or_else(|| CoreError::NotFound(format!("文件夹 {id}")))?;
+        if target.item_count > 0 || all.iter().any(|f| f.parent.as_ref() == Some(id)) {
+            return Err(CoreError::Unsupported(
+                "文件夹已有内容或子目录，无法撤回创建".to_string(),
+            ));
+        }
+        self.delete_folder(id)
+    }
     /// 移动文件夹。
     fn move_folder(&self, id: &FolderId, new_parent: Option<&FolderId>) -> Result<Folder>;
 

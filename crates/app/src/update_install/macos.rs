@@ -101,11 +101,10 @@ pub fn mac_detach_args(plan: &MacInstallPlan) -> Vec<String> {
     vec!["detach".to_string(), plan.mount_point.display().to_string()]
 }
 
-/// `/bin/sh -c` 的脚本：等旧进程退出（「即将重启」节拍 1.6s 后退出）再启动新版，
-/// 避免两个实例短暂并存。
-pub fn mac_relaunch_shell_command(app: &Path) -> String {
+/// `/bin/sh -c` 的脚本：必须等旧进程真正退出后再启动新版，彻底避免双实例。
+pub fn mac_relaunch_shell_command(app: &Path, old_pid: u32) -> String {
     format!(
-        "sleep 2; open -n {}",
+        "while kill -0 {old_pid} 2>/dev/null; do sleep 0.1; done; open -n {}",
         shell_single_quote(&app.display().to_string())
     )
 }
@@ -196,9 +195,14 @@ pub fn run_mac_install(plan: &MacInstallPlan) -> Result<(), String> {
     }
 }
 
-/// macOS：延迟 1s 后由 LaunchServices 启动新版（旧进程随后退出）。
-pub fn spawn_mac_relaunch(app: &Path) {
-    let _ = process::new_command("/bin/sh")
-        .args(["-c", &mac_relaunch_shell_command(app)])
-        .spawn();
+/// macOS：在后台等待本进程退出后由 LaunchServices 启动新版，并返回是否成功拉起等待脚本。
+pub fn spawn_mac_relaunch(app: &Path, old_pid: u32) -> Result<(), String> {
+    let mut cmd = process::new_command("/bin/sh");
+    cmd.args(["-c", &mac_relaunch_shell_command(app, old_pid)]);
+    process::spawn_detached(&mut cmd).map_err(|error| {
+        crate::i18n::tf(
+            "无法启动新版应用：{error}，请手动重新打开应用",
+            &[("error", format!("{error}"))],
+        )
+    })
 }

@@ -48,7 +48,7 @@ pub(super) fn apply_export_command(
         // 统一导出弹窗验证：`export_target=obsidian|quiet` 走真实目标切换路径。
         "export_target" => {
             if let Some(target) = ExportTarget::from_str(value) {
-                app.switch_export_target(target, cx);
+                app.switch_export_target(target, window, cx);
                 acted = true;
             }
         }
@@ -60,6 +60,7 @@ pub(super) fn apply_export_command(
             let current = match q.target {
                 ExportTarget::Quiet => q.folder_picker_open,
                 ExportTarget::Obsidian => q.obsidian.folder_picker_open,
+                ExportTarget::Folder => false,
             };
             let want = match value.trim().to_ascii_lowercase().as_str() {
                 "open" | "1" | "true" => Some(true),
@@ -87,9 +88,22 @@ pub(super) fn apply_export_command(
                         q.obsidian.creating_folder = false;
                     }
                 }
+                ExportTarget::Folder => {}
             }
             cx.notify();
             acted = true;
+        }
+        // 统一导出弹窗验证：`export_dir=<path>` 设置「自选文件夹」导出目标目录（仅隔离目录验收）。
+        "export_dir" => {
+            if let Some(q) = &mut app.quiet_integration.quiet_dialog {
+                let p = std::path::PathBuf::from(value.trim());
+                if !value.trim().is_empty() {
+                    q.folder_dir = Some(p);
+                    q.obsidian.error = None;
+                    cx.notify();
+                    acted = true;
+                }
+            }
         }
         // 统一导出弹窗验证：`export_submit=1` 走真实提交入口（隔离环境可关掉打开后）。
         "export_submit" => {

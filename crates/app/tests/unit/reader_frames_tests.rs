@@ -197,6 +197,48 @@ fn temp_case(name: &str) -> std::path::PathBuf {
 }
 
 #[::core::prelude::v1::test]
+fn extra_template_images_join_local_gif_and_remote_placeholder_hydration() {
+    let base = temp_case("template-extra");
+    let item_dir = base.join("item");
+    let dir = item_dir.join("files");
+    let cache = base.join("cache");
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let gif = dir.join("template-loop.gif");
+    write_gif(
+        &gif,
+        &[
+            image::RgbaImage::from_pixel(6, 6, image::Rgba([255, 0, 0, 255])),
+            image::RgbaImage::from_pixel(6, 6, image::Rgba([0, 0, 255, 255])),
+        ],
+    );
+    let extra = vec![
+        "files/template-loop.gif".to_string(),
+        "https://images.example.com/template.jpg".to_string(),
+    ];
+    assert_eq!(
+        super::collect_local_image_targets_with_extra("![body](files/body.jpg)", &extra),
+        vec!["files/body.jpg".to_string(), "files/template-loop.gif".to_string()]
+    );
+    assert_eq!(
+        super::collect_remote_image_targets_with_extra("", &extra),
+        vec!["https://images.example.com/template.jpg".to_string()]
+    );
+    let plan = super::plan_with_extra_images("", &extra, &item_dir, &cache);
+    assert!(matches!(plan, super::HydratePlan::Pending));
+    let map = super::hydrate_with_extra_images("", &extra, &item_dir, &cache);
+    let frame = map
+        .get("files/template-loop.gif")
+        .expect("template gif static frame");
+    assert_eq!(frame.extension().and_then(|e| e.to_str()), Some("jpg"));
+    assert!(
+        map.get("https://images.example.com/template.jpg")
+            .is_some_and(|path| path.is_file()),
+        "remote template image should use reader_frames placeholder"
+    );
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[::core::prelude::v1::test]
 fn decodes_percent_encoded_local_gif() {
     let base = temp_case("percent");
     assert_eq!(

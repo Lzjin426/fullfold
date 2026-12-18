@@ -69,6 +69,24 @@ pub(crate) fn drop_snapshot_only_failures(
     });
 }
 
+/// 把捕获失败清单折算成条目里的 `failed_images`：保持首次出现顺序、按 URL 去重，
+/// 并排除只属于内联 data URL 的跳过项（不计入外链图片未本地化提示）。
+pub(crate) fn unique_failed_image_urls(failed: &[(String, String)]) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for (url, _) in failed {
+        if url.starts_with("data:") {
+            continue;
+        }
+        let key = url.trim();
+        if key.is_empty() || !seen.insert(key.to_string()) {
+            continue;
+        }
+        out.push(url.clone());
+    }
+    out
+}
+
 /// 下载或解码后的图片。
 #[derive(Clone)]
 pub(crate) struct DownloadedImage {
@@ -78,7 +96,8 @@ pub(crate) struct DownloadedImage {
     pub width: u32,
     pub height: u32,
     pub palette: Vec<String>,
-    /// 派生 PNG（SVG/TIFF/BMP/ICO）：字节与展示尺寸，原文件仍按 `bytes` 保留。
+    /// 派生预览 PNG（SVG/TIFF/BMP/ICO 由核心生成；AVIF/HEIC/HEIF 来自扩展单独转码的预览）：
+    /// 字节与展示尺寸，原文件仍按 `bytes` 保留且原样落盘。
     pub render: Option<RenderedPng>,
     /// 解码后 alpha 通道全为 0：没有可见内容的透明占位图，落库时按无效图处理。
     pub fully_transparent: bool,
@@ -98,10 +117,12 @@ pub(crate) fn resolve_image(
     referer: Option<&str>,
 ) -> std::result::Result<DownloadedImage, String> {
     if let Some(raw) = image.data_base64.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        match decode_inline_base64(raw) {
+        match decode_inline_with_preview(raw, image.preview_data_base64.as_deref()) {
             Ok(decoded) => return Ok(decoded),
             Err(err) => {
-                if image.url.trim().is_empty() {
+                // 现代格式缺少/带有无效预览时不能悄悄回退去桌面端直连下载：桌面端同样无法
+                // 解码该原图，直接返回明确原因让扩展如实提示。
+                if image.url.trim().is_empty() || err.starts_with("modern_preview") {
                     return Err(err);
                 }
             }
@@ -109,7 +130,7 @@ pub(crate) fn resolve_image(
     }
     // 扩展把内联 <svg> 栅格化成 data URL 后作为图片地址传回；直接就地解码。
     if image.url.trim().starts_with("data:") {
-        return decode_inline_base64(image.url.trim());
+        return decode_inline_with_preview(image.url.trim(), image.preview_data_base64.as_deref());
     }
     let referer = effective_referer(&image.url, referer);
     download_image(&image.url, referer.as_deref())
@@ -136,17 +157,38 @@ pub(crate) fn effective_referer(image_url: &str, page_referer: Option<&str>) -> 
         .map(ToOwned::to_owned)
 }
 
-/// 解码扩展传来的 Base64（支持裸 Base64 或 `data:image/...;base64,...`）。
-pub(crate) fn decode_inline_base64(raw: &str) -> std::result::Result<DownloadedImage, String> {
-    let payload = if let Some(rest) = raw.strip_prefix("data:") {
-        let Some((_meta, data)) = rest.split_once(";base64,") else {
+/// 拆分内联 Base64（支持裸 Base64 或 `data:image/...;base64,...`），返回字节与 MIME 元信息。
+fn decode_inline_parts(raw: &str) -> std::result::Result<(Vec<u8>, String), String> {
+    let (meta, payload) = if let Some(rest) = raw.strip_prefix("data:") {
+        let Some((meta, data)) = rest.split_once(";base64,") else {
             return Err("bad_data_url".to_string());
         };
-        data
+        (meta.to_ascii_lowercase(), data)
     } else {
-        raw
+        (String::new(), raw)
     };
     let bytes = decode_base64(payload).ok_or_else(|| "bad_base64".to_string())?;
+    Ok((bytes, meta))
+}
+
+/// 解码扩展传来的 Base64（支持裸 Base64 或 `data:image/...;base64,...`）。
+pub(crate) fn decode_inline_base64(raw: &str) -> std::result::Result<DownloadedImage, String> {
+    let (bytes, _meta) = decode_inline_parts(raw)?;
+    if sniff_modern_ext(&bytes).is_some() {
+        return Err("modern_preview_required".to_string());
+    }
+    decode_image_bytes(bytes)
+}
+
+/// 解码扩展传来的图片字节；AVIF/HEIC/HEIF 原图必须同时带独立预览，否则明确失败。
+fn decode_inline_with_preview(
+    raw: &str,
+    preview_raw: Option<&str>,
+) -> std::result::Result<DownloadedImage, String> {
+    let (bytes, _meta) = decode_inline_parts(raw)?;
+    if let Some(ext) = sniff_modern_ext(&bytes) {
+        return decode_modern_original(bytes, ext, preview_raw);
+    }
     decode_image_bytes(bytes)
 }
 
@@ -189,12 +231,124 @@ pub(crate) fn download_image(
     decode_image_bytes(bytes)
 }
 
+/// 识别 AVIF/HEIC/HEIF（ISO BMFF `ftyp` 品牌），返回落盘扩展名。
+/// 核心不直接解码这些格式，由扩展单独生成预览后原样保留这份原始字节。
+/// 只有通用容器品牌（mif1/heif/hif1）时保守按 `heif` 处理，不借 MIME 猜具体编码。
+fn sniff_modern_ext(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.len() < 12 || &bytes[4..8] != b"ftyp" {
+        return None;
+    }
+    let size = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
+    let end = bytes.len().min(if (8..1024).contains(&size) { size } else { 64 });
+    let brands = &bytes[8..end];
+    let has = |tag: &[u8]| brands.windows(tag.len()).any(|window| window == tag);
+    if has(b"avif") || has(b"avis") {
+        return Some("avif");
+    }
+    if has(b"heic")
+        || has(b"heix")
+        || has(b"hevc")
+        || has(b"hevx")
+        || has(b"heim")
+        || has(b"heis")
+    {
+        return Some("heic");
+    }
+    if has(b"heif") || has(b"hif1") || has(b"mif1") {
+        return Some("heif");
+    }
+    None
+}
+
+/// 解码扩展提供的独立预览（WebP/PNG/JPEG 等常见位图），统一编码为 PNG 派生图。
+fn decode_preview_png(
+    raw: &str,
+) -> std::result::Result<(RenderedPng, Vec<String>, bool), String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("modern_preview_required".to_string());
+    }
+    let (bytes, _meta) = decode_inline_parts(trimmed)
+        .map_err(|_| "modern_preview_invalid".to_string())?;
+    if bytes.is_empty() || bytes.len() as u64 > MAX_IMAGE_BYTES {
+        return Err("modern_preview_invalid".to_string());
+    }
+    let format = image::guess_format(&bytes).map_err(|_| "modern_preview_invalid".to_string())?;
+    if !matches!(
+        format,
+        ImageFormat::Jpeg
+            | ImageFormat::Png
+            | ImageFormat::Gif
+            | ImageFormat::WebP
+            | ImageFormat::Bmp
+            | ImageFormat::Tiff
+            | ImageFormat::Ico
+    ) {
+        return Err("modern_preview_invalid".to_string());
+    }
+    let decoded = image::load_from_memory_with_format(&bytes, format)
+        .map_err(|_| "modern_preview_invalid".to_string())?;
+    let orientation = meta::orientation_bytes(&bytes);
+    let image = meta::apply_orientation(decoded, orientation);
+    if image.width() == 0 || image.height() == 0 {
+        return Err("modern_preview_invalid".to_string());
+    }
+    let palette = palette::extract(&image);
+    let fully_transparent = is_fully_transparent(&image);
+    let rendered = crate::render::render_image(&image)
+        .map_err(|_| "modern_preview_invalid".to_string())?;
+    Ok((
+        RenderedPng {
+            png: rendered.png,
+            width: rendered.width,
+            height: rendered.height,
+        },
+        palette,
+        fully_transparent,
+    ))
+}
+
+/// 现代格式原图：`bytes` 原样保留（sha256/字节数/扩展名都以原图为准），预览单独落成派生 PNG。
+fn decode_modern_original(
+    bytes: Vec<u8>,
+    ext: &'static str,
+    preview_raw: Option<&str>,
+) -> std::result::Result<DownloadedImage, String> {
+    if bytes.len() as u64 > MAX_IMAGE_BYTES {
+        return Err("too_large".to_string());
+    }
+    if bytes.is_empty() {
+        return Err("empty_body".to_string());
+    }
+    let preview_raw = preview_raw
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| "modern_preview_required".to_string())?;
+    let (render, palette, fully_transparent) = decode_preview_png(preview_raw)?;
+    let sha256 = hex_lower(&Sha256::digest(&bytes));
+    let width = render.width;
+    let height = render.height;
+    Ok(DownloadedImage {
+        bytes,
+        ext,
+        sha256,
+        width,
+        height,
+        palette,
+        render: Some(render),
+        fully_transparent,
+    })
+}
+
 pub(crate) fn decode_image_bytes(bytes: Vec<u8>) -> std::result::Result<DownloadedImage, String> {
     if bytes.len() as u64 > MAX_IMAGE_BYTES {
         return Err("too_large".to_string());
     }
     if bytes.is_empty() {
         return Err("empty_body".to_string());
+    }
+    if sniff_modern_ext(&bytes).is_some() {
+        return Err("modern_preview_required".to_string());
     }
 
     let sha256 = hex_lower(&Sha256::digest(&bytes));
@@ -368,7 +522,8 @@ pub(crate) fn decode_site_icon(raw: &str) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod snapshot_role_tests {
     use super::{
-        drop_snapshot_only_failures, CaptureImage, POSTER_IMAGE_ROLE, SNAPSHOT_IMAGE_ROLE,
+        drop_snapshot_only_failures, unique_failed_image_urls, CaptureImage, POSTER_IMAGE_ROLE,
+        SNAPSHOT_IMAGE_ROLE,
     };
 
     fn image(url: &str, role: &str) -> CaptureImage {
@@ -442,6 +597,23 @@ mod snapshot_role_tests {
         let mut failures = vec![failed("https://example.com/never-listed.png"), failed("https://example.com/b.png")];
         drop_snapshot_only_failures(&images, &mut failures);
         assert_eq!(failures.len(), 2);
+    }
+
+    #[test]
+    fn failed_image_urls_are_unique_and_skip_inline_data() {
+        let failures = vec![
+            failed("https://example.com/template-a.jpg"),
+            failed("https://example.com/template-a.jpg"),
+            failed("data:image/png;(inline)"),
+            failed("https://example.com/template-b.jpg"),
+        ];
+        assert_eq!(
+            unique_failed_image_urls(&failures),
+            vec![
+                "https://example.com/template-a.jpg".to_string(),
+                "https://example.com/template-b.jpg".to_string(),
+            ]
+        );
     }
 }
 

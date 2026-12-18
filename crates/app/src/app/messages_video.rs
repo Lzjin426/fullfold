@@ -11,6 +11,8 @@ impl AppView {
         is_first_video: bool,
         expected: Option<u64>,
     ) {
+        // 新一轮下载开始后，之前关窗时的一次性放行不得再绕过下载退出保护。
+        self.video.note_download_started();
         let title = self
             .clip_reader
             .as_ref()

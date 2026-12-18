@@ -246,8 +246,10 @@ impl AppView {
                         .child(label),
                 )
         }));
+        let multi_selected = selected && self.collection.selection.len() > 1;
+        let can_peek = item.origin.is_none() && (is_image || is_video) && self.space == AppSpace::Gallery;
         let inner = base_inner
-            .when(selected, |d| {
+            .when(multi_selected, |d| {
                 d.child(
                     div()
                         .absolute()
@@ -272,25 +274,40 @@ impl AppView {
                         .child(icon_el(IconName::Check, metrics::ICON_INLINE, white())),
                 )
             })
+            .child(crate::ui::shared::tile_rects::tile_rect_probe(
+                &self.navigation.tile_rects,
+                format!("g:{id}"),
+            ))
             .when(badge_visible, |d| {
                 d.child(
-                    div()
+                    h_flex()
+                        .id(format!("tile:peek:{id}"))
                         .absolute()
                         .bottom(px(7.))
                         .right(px(7.))
-                        .h(px(18.))
+                        .h(px(20.))
                         .px(px(6.))
+                        .gap(px(4.))
                         .rounded(px(6.))
                         .bg(p.badge)
                         .opacity(hover.min(1.0) * 0.92)
-                        .flex()
                         .items_center()
+                        .when(can_peek, |b| b.cursor_pointer())
                         .child(
                             div()
                                 .text_size(px(metrics::TEXT_BADGE))
                                 .text_color(hsla(0., 0., 1., 0.92))
                                 .child(size_text),
-                        ),
+                        )
+                        .when(can_peek, |b| {
+                            b.child(icon_el(IconName::Expand, 10.5, hsla(0., 0., 1., 0.92)))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                    cx.stop_propagation();
+                                    this.open_quicklook_from_gallery(ix, window, cx);
+                                    cx.notify();
+                                }))
+                        }),
                 )
             });
 

@@ -220,17 +220,54 @@ impl AppView {
             self.fill_quiet_folder_filter_popup(menu, _window, cx);
             return;
         }
+        // Eagle 只读视图：同一筛选入口展示内存目录的可见文件夹层次（不建第二套组件）。
+        if self.quiet_gallery_active()
+            && self
+                .active_quiet_repo()
+                .is_some_and(|repo| repo.kind == fullfold_core::config::settings::ExternalRepoKind::Eagle)
+        {
+            self.fill_quiet_eagle_filter_popup(menu, _window, cx);
+            return;
+        }
         self.push_sort_block(menu, &p, cx, is_gallery);
         self.push_state_block(menu, &p, cx);
+        self.push_rating_block(menu, &p, cx);
         if self.space == AppSpace::Gallery && !self.quiet_gallery_active() {
             self.push_source_block(menu, &p, cx, avail_w);
         }
         self.push_kind_block(menu, &p, cx, avail_w);
         self.push_tag_block(menu, &p, cx, avail_w);
         if is_gallery {
+            self.push_orientation_block(menu, &p, cx);
             self.push_filter_color_block(menu, &p, cx);
             self.push_ext_block(menu, &p, cx);
         }
+    }
+    fn push_orientation_block(&mut self, menu: &mut crate::ui::menu::MenuPanel, p: &Palette, cx: &mut Context<Self>) {
+        menu.block();
+        menu.push(section_head(crate::i18n::t("方向"), p), SEC_HEAD_TOTAL);
+        let cur = self.navigation.conds.orientation;
+        let mut row = h_flex().w_full().gap(px(4.));
+        for (id, val, label) in [
+            ("pop:ori:land", crate::api::OrientationFilter::Landscape, crate::i18n::t("横图")),
+            ("pop:ori:port", crate::api::OrientationFilter::Portrait, crate::i18n::t("竖图")),
+        ] {
+            let active = cur == Some(val);
+            let h = self.hover_value(id);
+            let (bg, fg, weight) = if active { (p.accent_soft, p.accent, FontWeight::MEDIUM) } else { (alpha_mul(p.hover, h), p.text_secondary, FontWeight::NORMAL) };
+            row = row.child(
+                div().id(id).flex_1().h(px(EXT_CELL_H)).rounded(px(RADIUS_CHIP))
+                    .flex().items_center().justify_center().cursor_pointer().text_size(px(11.5))
+                    .bg(bg).text_color(fg).font_weight(weight)
+                    .on_hover(cx.listener(move |this, v: &bool, _, cx| { this.set_hover_target(id, if *v { 1. } else { 0. }); cx.notify(); }))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.navigation.conds.orientation = if active { None } else { Some(val) };
+                        this.request_query(true); this.hist_push(); cx.notify();
+                    }))
+                    .child(label),
+            );
+        }
+        menu.push(row, EXT_CELL_H + metrics::SPACE_4);
     }
 
     // ---- 排序 ----
@@ -473,6 +510,7 @@ impl AppView {
             crate::api::ItemSourceKind::Folder,
             crate::api::ItemSourceKind::Quiet,
             crate::api::ItemSourceKind::Obsidian,
+            crate::api::ItemSourceKind::Eagle,
         ] {
             let label = crate::state::external_search::source_label(source);
             let selected = self.navigation.conds.has_source(source);

@@ -14,10 +14,12 @@ impl AppView {
         }
         // 安装进行中 / 即将重启时跳过自动检查；失败与已下载状态仍会定期检查，
         // 发现新版本绝不自动下载，同版本已下好状态由 `check_updates` 原样保留。
-        if matches!(
-            self.updates.status,
-            update::State::Installing { .. } | update::State::Restarting { .. }
-        ) {
+        if self.update_restart.is_active()
+            || matches!(
+                self.updates.status,
+                update::State::Installing { .. } | update::State::Restarting { .. }
+            )
+        {
             return;
         }
         if !update::auto_check_due(self.settings.update_checked_at) {
@@ -49,7 +51,10 @@ impl AppView {
             }
             return;
         }
-        if self.updates.status.is_busy() {
+        if self.updates.status.is_busy()
+            || self.exit.has_pending()
+            || self.update_restart.is_active()
+        {
             return;
         }
         let Some(target) = update::Target::current() else {
@@ -330,6 +335,13 @@ impl AppView {
                     return;
                 }
                 self.updates.on_failure(update::State::Failed(failure.message));
+                if self.window_controls.settings_tab
+                    != Some(crate::ui::settings_modal::SettingsTab::About)
+                {
+                    self.show_notice(
+                        crate::i18n::t("更新下载失败，请点击更新圆徽查看原因并重试").to_string(),
+                    );
+                }
                 cx.notify();
             }
         }
@@ -356,18 +368,6 @@ impl AppView {
         let _ = (version, path, cx);
     }
 
-    /// 用户点「立即重启更新」：确认后安装并重启（这是唯一会退出应用的更新路径）。
-    pub fn restart_update_now(&mut self, cx: &mut Context<Self>) {
-        let Some((version, path)) = (match &self.updates.status {
-            update::State::Staged { version, path } => Some((version.clone(), path.clone())),
-            _ => None,
-        }) else {
-            return;
-        };
-        self.notices.remove_card("update-ready");
-        self.begin_auto_install(version, path, cx);
-    }
-
     /// 圆徽就绪态（便携 / 非安装版）：点击直接打开已校验安装包。
     pub fn open_ready_installer(&mut self, cx: &mut Context<Self>) {
         let path = match &self.updates.status {
@@ -388,144 +388,6 @@ impl AppView {
             self.open_settings(crate::ui::settings_modal::SettingsTab::About, cx);
         }
         cx.notify();
-    }
-
-    /// 校验通过后自动安装：Windows 交给更新助手，macOS 在后台换包；便携 / 非安装版
-    /// 退回「打开安装包」的手动兜底（设置页与圆徽都可点）。
-    #[cfg(target_family = "wasm")]
-    pub(crate) fn begin_auto_install(&mut self, version: String, path: PathBuf, cx: &mut Context<Self>) {
-        let _ = (version, path, cx);
-    }
-
-    #[cfg(not(target_family = "wasm"))]
-    pub(crate) fn begin_auto_install(&mut self, version: String, path: PathBuf, cx: &mut Context<Self>) {
-        let plan = update_install::plan_for_current_exe(&path);
-        match plan {
-            update_install::AutoInstallPlan::WindowsInstaller => {
-                match update_install::start_windows_install(&version, &path) {
-                    Ok(()) => {
-                        // 安装已开始：旧失败 / 待手动记录作废，结果由待办标记回传。
-                        update_install::clear_install_state();
-                        self.updates.spin_epoch = web_time::Instant::now();
-                        self.updates.status = update::State::Installing {
-                            version: version.clone(),
-                            path,
-                        };
-                        cx.notify();
-                        self.schedule_quit_after_install(cx);
-                    }
-                    Err(message) => {
-                        update_install::record_install_failure(&version, &path, &message);
-                        self.updates.on_failure(update::State::InstallFailed {
-                            version,
-                            path,
-                            message,
-                        });
-                        cx.notify();
-                    }
-                }
-            }
-            update_install::AutoInstallPlan::MacDmg => {
-                match update_install::start_mac_install(&version, &path) {
-                    Ok(plan) => {
-                        update_install::clear_install_state();
-                        let app_bundle = plan.app_bundle.clone();
-                        let ui_version = version.clone();
-                        let ui_path = path.clone();
-                        self.updates.spin_epoch = web_time::Instant::now();
-                        self.updates.status = update::State::Installing {
-                            version: version.clone(),
-                            path,
-                        };
-                        cx.notify();
-                        let (tx, rx) = async_channel::bounded(1);
-                        std::thread::spawn(move || {
-                            let _ = tx.send_blocking(update_install::run_mac_install(&plan));
-                        });
-                        cx.spawn(async move |this, cx| {
-                            let Ok(result) = rx.recv().await else {
-                                return;
-                            };
-                            let _ = this.update(cx, |this, cx| match result {
-                                Ok(()) => {
-                                    update_install::spawn_mac_relaunch(&app_bundle);
-                                    this.updates.status = update::State::Restarting {
-                                        version: ui_version.clone(),
-                                    };
-                                    cx.notify();
-                                    this.schedule_quit_after_install(cx);
-                                }
-                                Err(message) => {
-                                    // 没换包成功：清掉待办并落盘失败原因，供重启后重试。
-                                    update_install::clear_pending();
-                                    update_install::record_install_failure(
-                                        &ui_version,
-                                        &ui_path,
-                                        &message,
-                                    );
-                                    this.updates.on_failure(update::State::InstallFailed {
-                                        version: ui_version,
-                                        path: ui_path,
-                                        message,
-                                    });
-                                    cx.notify();
-                                }
-                            });
-                        })
-                        .detach();
-                    }
-                    Err(message) => {
-                        update_install::record_install_failure(&version, &path, &message);
-                        self.updates.on_failure(update::State::InstallFailed {
-                            version,
-                            path,
-                            message,
-                        });
-                        cx.notify();
-                    }
-                }
-            }
-            update_install::AutoInstallPlan::Unsupported(reason) => {
-                // 落盘「已下载待手动安装」：同版本不再自动下载，重启后仍能看到入口。
-                update_install::record_ready_install(&version, &path);
-                self.show_notice(reason);
-                let state =
-                    update_install::restored_ready_state(version, path, false);
-                self.updates.on_download_verified(state);
-                cx.notify();
-            }
-        }
-    }
-
-    /// 展示「正在安装 → 即将重启」，随后退出主进程：
-    /// Windows 让更新助手替换文件并由安装器拉起新版；macOS 由已派发的 `open -n` 重启。
-    pub(crate) fn schedule_quit_after_install(&mut self, cx: &mut Context<Self>) {
-        cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(900))
-                .await;
-            let restarting = this
-                .update(cx, |this, cx| {
-                    let version = match &this.updates.status {
-                        update::State::Installing { version, .. }
-                        | update::State::Restarting { version } => version.clone(),
-                        // 安装状态已被失败等状态替换：不要退出，留下圆徽与失败轻卡展示原因。
-                        _ => return false,
-                    };
-                    this.updates.status = update::State::Restarting { version };
-                    cx.notify();
-                    true
-                })
-                .unwrap_or(false);
-            if !restarting {
-                return;
-            }
-            cx.background_executor()
-                .timer(Duration::from_millis(700))
-                .await;
-            let _ = this.update(cx, |_, cx| cx.quit());
-        })
-        .detach();
     }
 
 }

@@ -28,6 +28,8 @@ export interface SavePageImageMessage {
   url: string;
   pageUrl: string;
   pageTitle: string;
+  /** 原图不可用时按质量顺序继续尝试的候选。 */
+  fallbackUrls?: string[];
   alt?: string;
   caption?: string;
   width?: number;
@@ -85,10 +87,20 @@ export interface SetDragSaveMessage {
 
 export interface ActionResult {
   ok: boolean;
-  outcome?: 'saved' | 'exists' | 'queued' | 'failed' | 'unknown' | 'cancelled';
+  outcome?: 'saved' | 'exists' | 'queued' | 'partial' | 'failed' | 'unknown' | 'cancelled';
   title?: string;
   detail?: string;
   message?: string;
   degraded?: boolean;
   note?: string;
+  /** 图片批量保存部分失败：已确认入库数量（新增 + 已在库）。 */
+  savedCount?: number;
+  /** 未保存数量；仅在 partial 时提供。 */
+  unsavedCount?: number;
+  /** 仅当每个失败项都能唯一对回原始已选图片时为 true；否则禁止自动重试。 */
+  retryable?: boolean;
+  /** 仅包含未保存项的原始图片选择模型，可直接作为下一次保存请求的输入。 */
+  retryImages?: CollectedPageImage[];
+  /** 第一条失败原因（用户可读）；无则空串。 */
+  reason?: string;
 }

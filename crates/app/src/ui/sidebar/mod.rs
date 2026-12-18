@@ -112,6 +112,7 @@ impl AppView {
             .pr(px(SIDEBAR_ROW_PAD))
             .rounded(px(crate::palette::RADIUS_CONTROL))
             .bg(bg)
+            .when(selected, |d| d.shadow(crate::ui::widgets::seg_thumb_shadow(p.is_dark)))
             .flex()
             .items_center()
             .gap(px(SIDEBAR_ROW_GAP))
@@ -119,28 +120,7 @@ impl AppView {
     }
 
     fn capsule_icon_btn(&self, key: &str, icon: IconName, active: bool) -> Stateful<Div> {
-        let p = self.palette;
-        let hover = self.hover_value(key);
-        let bg = if active {
-            p.accent_soft
-        } else if hover > 0.001 {
-            alpha_mul(p.hover, hover)
-        } else {
-            transparent()
-        };
-        let fg = if active { p.accent } else { p.text_secondary };
-        div()
-            .id(key.to_string())
-            .relative()
-            .w(px(26.))
-            .h(px(24.))
-            .rounded(px(crate::palette::RADIUS_PILL))
-            .bg(bg)
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_pointer()
-            .child(icon_el(icon, metrics::ICON_ROW, fg))
+        pill_icon_btn_shell(key, icon, active, true, self.hover_value(key), &self.palette)
     }
 
     pub fn render_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -255,17 +235,8 @@ impl AppView {
                 Some(&collapse_shortcut),
             );
 
-            let header_pill = h_flex()
-                .h(px(28.))
-                .p(px(2.))
-                .gap(px(2.))
+            let header_pill = pill_group_with_bg(&p, crate::palette::sidebar_pill(&p, fullscreen))
                 .flex_shrink_0()
-                .rounded(px(crate::palette::RADIUS_PILL))
-                .bg(crate::palette::sidebar_pill(&p, fullscreen))
-                .border_1()
-                .border_color(p.border)
-                .items_center()
-                .shadow(pill_shadow(p.is_dark))
                 .child(import_btn)
                 .child(collapse_btn);
 
@@ -358,7 +329,7 @@ impl AppView {
                         .child(icon_el(
                             IconName::BookOpen,
                             metrics::ICON_ROW,
-                            mix(p.accent, muted, slide),
+                            mix(p.text, muted, slide),
                         ))
                         .child(
                             div()
@@ -387,7 +358,7 @@ impl AppView {
                         .child(icon_el(
                             IconName::Images,
                             metrics::ICON_ROW,
-                            mix(muted, p.accent, slide),
+                            mix(muted, p.text, slide),
                         ))
                         .child(
                             div()
@@ -492,7 +463,7 @@ impl AppView {
                 .lib
                 .as_ref()
                 .map(|l| l.name.clone())
-                .unwrap_or_else(|| crate::i18n::t("打开储存库").to_string());
+                .unwrap_or_else(|| crate::i18n::t("打开资料库").to_string());
             let theme_key = "nav:theme";
             let theme_hover = self.hover_value(theme_key);
             let theme_icon = if p.is_dark {
@@ -534,6 +505,7 @@ impl AppView {
                                     .items_center()
                                     .gap(px(6.))
                                     .cursor_pointer()
+                                    .child(crate::ui::shared::tile_rects::tile_rect_probe(&self.navigation.tile_rects, "nav:library".into()))
                                     .child(
                                         div().flex_shrink_0().child(icon_el(
                                             IconName::Folders,
@@ -587,7 +559,7 @@ impl AppView {
                                             self.active_tip(),
                                             key,
                                             TipPlacement::AboveLeft,
-                                            crate::i18n::t("切换或新建储存库"),
+                                            crate::i18n::t("切换或新建资料库"),
                                             None,
                                         )
                                     }),
@@ -769,8 +741,23 @@ mod tests {
         assert_eq!(bottom_bar_library_width(40.0, 0), 0.0);
         assert_eq!(bottom_bar_library_width(40.0, 1), 0.0);
     }
+
+    #[::core::prelude::v1::test]
+    fn local_switcher_anchors_to_button_and_falls_back_when_collapsed() {
+        use crate::overlay_pos::Rect;
+        use crate::ui::onboarding::local_switcher_placement;
+        let (l, b, mh) = local_switcher_placement(Some(Rect::new(20.0, 740.0, 140.0, 30.0)), 372.0, 500.0, 1280.0, 800.0);
+        assert_eq!((l, b, mh), (20.0, 68.0, 500.0));
+        // 靠右越界自动回拉进视口。
+        let (l_clamp, _, _) = local_switcher_placement(Some(Rect::new(1000.0, 740.0, 140.0, 30.0)), 372.0, 500.0, 1280.0, 800.0);
+        assert_eq!(l_clamp, 900.0);
+        // 侧栏折叠或无可见锚点：回退左下安全区。
+        assert_eq!(local_switcher_placement(None, 372.0, 500.0, 1280.0, 800.0), (12.0, 16.0, 500.0));
+    }
 }
 
+mod apple_sidebar;
+pub(crate) mod folder_edit;
 mod navigation;
 mod navigation_focus;
 mod updates;

@@ -11,12 +11,15 @@
 mod api;
 pub mod config;
 pub mod highlight;
+pub mod media_notes;
 pub mod net;
 pub mod sites;
+pub mod template;
 #[cfg(not(target_family = "wasm"))]
 pub mod telemetry;
 
 pub use api::*;
+pub use template::*;
 
 /// 开发版测试样例播种（FULLFOLD_DEV_EDITION=1 编译期启用，正式版完全剔除）。
 /// 依赖文件系统与图片编码，浏览器演示（wasm）永不编译。
@@ -29,6 +32,8 @@ pub mod apple_photos;
 pub mod cache;
 pub mod external_source;
 pub mod external_search;
+#[cfg(not(target_family = "wasm"))]
+pub mod eagle_library;
 #[cfg(not(target_family = "wasm"))]
 pub mod external_tags;
 pub mod quiet_gallery;
@@ -43,6 +48,8 @@ mod article;
 mod backend;
 #[cfg(not(target_family = "wasm"))]
 mod capture;
+#[cfg(not(target_family = "wasm"))]
+mod clip_images;
 #[cfg(not(target_family = "wasm"))]
 mod index;
 #[cfg(not(target_family = "wasm"))]

@@ -72,6 +72,10 @@ impl AppView {
             let viewing_apple = self.quiet_gallery_active() && self.is_apple_repo_active();
             for repo in &self.quiet.repos {
                 let is_apple = repo.kind == ExternalRepoKind::ApplePhotos;
+                // Eagle 使用按需内存目录：启动/回焦不做默认全库扫描，计数由用户显式打开或刷新后更新。
+                if repo.kind == ExternalRepoKind::Eagle {
+                    continue;
+                }
                 if !repo.available || (apple_only && !is_apple) {
                     continue;
                 }

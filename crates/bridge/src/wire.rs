@@ -3,7 +3,7 @@
 use serde::Deserialize;
 use fullfold_core::{
     AttachedVideoPayload, CaptureArticle, CaptureImage, CaptureKind, CapturePayload, CaptureSource,
-    MAX_ATTACHED_VIDEOS, MAX_VIDEO_POSTER_BYTES, MAX_VIDEO_POSTER_DATA_CHARS,
+    ClipTemplate, MAX_ATTACHED_VIDEOS, MAX_VIDEO_POSTER_BYTES, MAX_VIDEO_POSTER_DATA_CHARS,
 };
 
 use crate::{MAX_ARTICLE_IMAGES, MAX_HTML_BYTES, MAX_MARKDOWN_BYTES, MAX_PAGE_IMAGES};
@@ -67,6 +67,10 @@ struct WireImage {
     #[serde(default)]
     data_base64: Option<String>,
     #[serde(default)]
+    preview_data_base64: Option<String>,
+    #[serde(default)]
+    fallback_urls: Vec<String>,
+    #[serde(default)]
     author: Option<String>,
     #[serde(default)]
     source_url: Option<String>,
@@ -117,6 +121,9 @@ struct WireArticle {
     text: String,
     #[serde(default)]
     reading_min: u32,
+    /// 可选三类网页剪藏模板（购物 / 选型 / 表格）；旧载荷/缺证据时缺省。
+    #[serde(default)]
+    template: Option<ClipTemplate>,
 }
 
 fn default_role() -> String {
@@ -278,11 +285,20 @@ pub(crate) fn parse_capture(bytes: &[u8]) -> Result<CapturePayload, WireError> {
             if article.html.len() > MAX_HTML_BYTES {
                 return Err(WireError::TooLarge("html_too_large"));
             }
+            if let Some(template) = article.template.as_ref() {
+                template.validate_limits().map_err(|error| match error {
+                    fullfold_core::TemplateLimitError::TooLarge(code) => WireError::TooLarge(code),
+                    fullfold_core::TemplateLimitError::Invalid(code) => {
+                        WireError::BadRequest(code)
+                    }
+                })?;
+            }
             Some(CaptureArticle {
                 markdown: article.markdown,
                 html: article.html,
                 text: article.text,
                 reading_min: article.reading_min,
+                template: article.template,
             })
         }
     };
@@ -337,6 +353,8 @@ pub(crate) fn parse_capture(bytes: &[u8]) -> Result<CapturePayload, WireError> {
                 height: image.height,
                 role: image.role,
                 data_base64: image.data_base64,
+                preview_data_base64: image.preview_data_base64,
+                fallback_urls: image.fallback_urls,
                 author: image.author,
                 source_url: image.source_url,
                 exif: image.exif.map(WireExif::into_exif),
@@ -368,6 +386,126 @@ mod tests {
             "images": images
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn article_template_is_optional_and_preserved_when_present() {
+        // 旧扩展载荷没有 template：照常通过，模板为空。
+        let legacy = serde_json::json!({
+            "kind": "article",
+            "source": {"url": "https://example.com/post"},
+            "article": {"markdown": "正文"}
+        });
+        let parsed = parse_capture(&serde_json::to_vec(&legacy).unwrap()).unwrap();
+        assert!(parsed.article.unwrap().template.is_none());
+
+        // 新扩展载荷带三类模板之一：原样进入核心 CaptureArticle。
+        let with_template = serde_json::json!({
+            "kind": "article",
+            "source": {"url": "https://shop.example.com/p/1"},
+            "article": {
+                "markdown": "正文",
+                "template": {
+                    "kind": "product",
+                    "title": "台灯",
+                    "price": "¥ 369",
+                    "price_conditions": ["优惠条件"],
+                    "images": [{"url": "https://shop.example.com/a.jpg", "alt": "正面"}],
+                    "selected_variant": [{"label": "已选款式", "value": "插电款"}],
+                    "attributes": []
+                }
+            }
+        });
+        let parsed = parse_capture(&serde_json::to_vec(&with_template).unwrap()).unwrap();
+        let template = parsed.article.unwrap().template.expect("模板应保留");
+        assert_eq!(template.title(), "台灯");
+        assert!(matches!(template, ClipTemplate::Product(_)));
+
+        // 结构非法/未知 kind 不能被悄悄吞掉，直接按坏请求拒绝。
+        let bad = serde_json::json!({
+            "kind": "article",
+            "source": {"url": "https://example.com/post"},
+            "article": {"markdown": "正文", "template": {"kind": "unknown"}}
+        });
+        assert_eq!(
+            parse_capture(&serde_json::to_vec(&bad).unwrap()).unwrap_err(),
+            WireError::BadRequest("bad_request")
+        );
+    }
+
+    #[test]
+    fn template_limits_are_enforced_and_missing_price_is_preserved_as_null() {
+        let mut body = serde_json::json!({
+            "kind": "article",
+            "source": {"url": "https://shop.example.com/p/1"},
+            "article": {
+                "markdown": "正文",
+                "template": {
+                    "kind": "product",
+                    "title": "台灯",
+                    "price": null,
+                    "images": [{"url": "https://shop.example.com/a.jpg"}]
+                }
+            }
+        });
+        let parsed = parse_capture(&serde_json::to_vec(&body).unwrap()).unwrap();
+        let template = parsed.article.unwrap().template.expect("模板应保留");
+        let fullfold_core::ClipTemplate::Product(product) = template else {
+            panic!("expected product");
+        };
+        assert!(product.price.is_none());
+
+        body["article"]["template"]["title"] = serde_json::Value::String("x".repeat(4001));
+        assert_eq!(
+            parse_capture(&serde_json::to_vec(&body).unwrap()).unwrap_err(),
+            WireError::TooLarge("template_text_too_large")
+        );
+
+        body["article"]["template"] = serde_json::json!({
+            "kind": "product",
+            "title": "台灯",
+            "source_line": "x".repeat(4001),
+            "price": null,
+            "images": []
+        });
+        assert_eq!(
+            parse_capture(&serde_json::to_vec(&body).unwrap()).unwrap_err(),
+            WireError::TooLarge("template_text_too_large")
+        );
+
+        body["article"]["template"] = serde_json::json!({
+            "kind": "product",
+            "title": "台灯",
+            "price": null,
+            "images": [{"url": "https://shop.example.com/a.jpg", "alt": "x".repeat(4001)}]
+        });
+        assert_eq!(
+            parse_capture(&serde_json::to_vec(&body).unwrap()).unwrap_err(),
+            WireError::TooLarge("template_text_too_large")
+        );
+
+        body["article"]["template"] = serde_json::json!({
+            "kind": "table",
+            "title": "报告",
+            "columns": 65,
+            "rows": []
+        });
+        assert_eq!(
+            parse_capture(&serde_json::to_vec(&body).unwrap()).unwrap_err(),
+            WireError::TooLarge("template_too_many_columns")
+        );
+
+        body["article"]["template"] = serde_json::json!({
+            "kind": "table",
+            "title": "报告",
+            "columns": 2,
+            "header_cells": [{"text": "列", "row": 0, "col": 1, "colspan": 2, "rowspan": 1}],
+            "rows": []
+        });
+        assert_eq!(
+            parse_capture(&serde_json::to_vec(&body).unwrap()).unwrap_err(),
+            WireError::BadRequest("bad_template_grid")
+        );
     }
 
     #[test]
@@ -476,6 +614,31 @@ mod tests {
             parse_capture(&serde_json::to_vec(&bad).unwrap()).unwrap_err(),
             WireError::BadRequest("bad_video_poster_data")
         );
+    }
+
+    #[test]
+    fn images_accept_optional_preview_and_fallback_urls_without_breaking_old_payloads() {
+        let preview = "data:image/webp;base64,UklGRg==";
+        let payload = serde_json::json!({
+            "kind": "images",
+            "source": {"url": "https://example.com/post"},
+            "images": [
+                {
+                    "url": "https://example.com/photo.avif",
+                    "role": "cover",
+                    "data_base64": "data:image/avif;base64,AAAA",
+                    "preview_data_base64": preview,
+                    "fallback_urls": ["https://example.com/small.jpg"]
+                },
+                {"url": "https://example.com/old.png", "role": "cover"}
+            ]
+        });
+        let parsed = parse_capture(&serde_json::to_vec(&payload).unwrap()).unwrap();
+        assert_eq!(parsed.images[0].preview_data_base64.as_deref(), Some(preview));
+        assert_eq!(parsed.images[0].fallback_urls, vec!["https://example.com/small.jpg"]);
+        // 旧载荷（没有新字段）默认空，不改变旧客户端兼容路径。
+        assert!(parsed.images[1].preview_data_base64.is_none());
+        assert!(parsed.images[1].fallback_urls.is_empty());
     }
 
     #[test]

@@ -30,6 +30,94 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use web_time::Instant;
 
+/// 图片快看整窗版式的四周留给切图按钮与底部胶囊的适应边距（顶/底各 55、左/右各 32.5）。
+pub(crate) const QUICKLOOK_IMAGE_FIT_PAD_X: f32 = 32.5;
+pub(crate) const QUICKLOOK_IMAGE_FIT_PAD_Y: f32 = 55.0;
+
+/// 图片快看遮罩：对齐主稿 `#171c2448`，轻压暗背景但仍可辨认应用内容。
+pub(crate) fn quicklook_image_scrim_alpha(alpha: f32) -> f32 {
+    (0x48 as f32 / 255.0) * alpha.clamp(0.0, 1.0)
+}
+
+/// 图片快看控件几何（逻辑像素）：渲染与原生虚化保护区共用同一份尺寸。
+pub(crate) const QUICKLOOK_IMAGE_CLOSE_INSET: f32 = 20.0;
+pub(crate) const QUICKLOOK_IMAGE_CLOSE_SIZE: f32 = 34.0;
+pub(crate) const QUICKLOOK_IMAGE_STEP_INSET: f32 = 18.0;
+pub(crate) const QUICKLOOK_IMAGE_STEP_SIZE: f32 = 34.0;
+pub(crate) const QUICKLOOK_IMAGE_CTRL_H: f32 = 40.0;
+pub(crate) const QUICKLOOK_IMAGE_CTRL_BOTTOM: f32 = 17.0;
+pub(crate) const QUICKLOOK_IMAGE_CTRL_RADIUS: f32 = 12.0;
+pub(crate) const QUICKLOOK_IMAGE_RADIUS: f32 = 5.0;
+/// 底部胶囊首帧尚未实测时的保守宽度（下一帧由 canvas 探针写回真实矩形）。
+pub(crate) const QUICKLOOK_IMAGE_CTRL_FALLBACK_W_MULTI: f32 = 320.0;
+pub(crate) const QUICKLOOK_IMAGE_CTRL_FALLBACK_W_SINGLE: f32 = 220.0;
+
+/// 静态图片快看原生虚化保护区：主图 + 四周控件（右上关闭、左右切图、底部缩放胶囊）。
+pub(crate) fn image_quicklook_glass_holes(
+    viewport_w: f32,
+    viewport_h: f32,
+    total: usize,
+    image: Option<crate::overlay_pos::Rect>,
+    ctrl: Option<crate::ui::image_viewer::ViewerRect>,
+) -> Vec<crate::quicklook_glass::BlurHole> {
+    use crate::quicklook_glass::BlurHole;
+    let mut holes = Vec::with_capacity(5);
+    holes.push(BlurHole::rounded(
+        viewport_w - QUICKLOOK_IMAGE_CLOSE_INSET - QUICKLOOK_IMAGE_CLOSE_SIZE,
+        QUICKLOOK_IMAGE_CLOSE_INSET,
+        QUICKLOOK_IMAGE_CLOSE_SIZE,
+        QUICKLOOK_IMAGE_CLOSE_SIZE,
+        QUICKLOOK_IMAGE_CLOSE_SIZE * 0.5,
+    ));
+    if total > 1 {
+        let step_y = (viewport_h - QUICKLOOK_IMAGE_STEP_SIZE) * 0.5;
+        holes.push(BlurHole::rounded(
+            QUICKLOOK_IMAGE_STEP_INSET,
+            step_y,
+            QUICKLOOK_IMAGE_STEP_SIZE,
+            QUICKLOOK_IMAGE_STEP_SIZE,
+            QUICKLOOK_IMAGE_STEP_SIZE * 0.5,
+        ));
+        holes.push(BlurHole::rounded(
+            viewport_w - QUICKLOOK_IMAGE_STEP_INSET - QUICKLOOK_IMAGE_STEP_SIZE,
+            step_y,
+            QUICKLOOK_IMAGE_STEP_SIZE,
+            QUICKLOOK_IMAGE_STEP_SIZE,
+            QUICKLOOK_IMAGE_STEP_SIZE * 0.5,
+        ));
+    }
+    let ctrl = ctrl.unwrap_or_else(|| {
+        let w = if total > 1 {
+            QUICKLOOK_IMAGE_CTRL_FALLBACK_W_MULTI
+        } else {
+            QUICKLOOK_IMAGE_CTRL_FALLBACK_W_SINGLE
+        };
+        crate::ui::image_viewer::ViewerRect::new(
+            (viewport_w - w) * 0.5,
+            viewport_h - QUICKLOOK_IMAGE_CTRL_BOTTOM - QUICKLOOK_IMAGE_CTRL_H,
+            w,
+            QUICKLOOK_IMAGE_CTRL_H,
+        )
+    });
+    holes.push(BlurHole::rounded(
+        ctrl.x,
+        ctrl.y,
+        ctrl.w,
+        ctrl.h,
+        QUICKLOOK_IMAGE_CTRL_RADIUS,
+    ));
+    if let Some(img) = image.filter(|r| r.w > 0.5 && r.h > 0.5) {
+        holes.push(BlurHole::rounded(
+            img.x,
+            img.y,
+            img.w,
+            img.h,
+            QUICKLOOK_IMAGE_RADIUS,
+        ));
+    }
+    holes
+}
+
 /// 空格快看卡片矩形（GPUI 顶左原点、逻辑像素）：渲染与原生虚化背板共用同一份布局。
 pub(crate) fn quicklook_card_rect(
     viewport_w: f32,
@@ -93,8 +181,10 @@ pub(crate) fn is_folder_color_popover_name(name: &str) -> bool {
 }
 
 mod preview;
+mod quicklook_image;
 mod reader;
 mod menu_items;
+mod menu_folder;
 mod menu;
 mod dialog;
 
@@ -155,8 +245,9 @@ pub(crate) const fn folder_add_action(_space: AppSpace) -> FolderAddAction {
 #[cfg(test)]
 mod tests {
     use super::{
-        copyable_source_url, folder_add_action, folder_color_popover_menu, is_folder_color_popover_name,
-        quicklook_card_rect, scrim_alphas, FolderAddAction,
+        copyable_source_url, folder_add_action, folder_color_popover_menu, image_quicklook_glass_holes,
+        is_folder_color_popover_name, quicklook_card_rect, quicklook_image_scrim_alpha, scrim_alphas,
+        FolderAddAction,
     };
     use crate::AppSpace;
     use gpui_kit::{point, px};
@@ -234,6 +325,32 @@ mod tests {
             vec!["A 目录".to_string(), "B 项目".to_string(), "　子文件夹".to_string()]
         );
         assert_eq!(choices[2].0, "b1");
+    }
+
+    #[::core::prelude::v1::test]
+    fn quicklook_image_scrim_uses_light_draft_tint() {
+        assert!((quicklook_image_scrim_alpha(1.0) - 0x48 as f32 / 255.0).abs() < 1e-6);
+        assert_eq!(quicklook_image_scrim_alpha(0.0), 0.0);
+        assert!((quicklook_image_scrim_alpha(0.5) - 0x48 as f32 / 510.0).abs() < 1e-6);
+    }
+
+    #[::core::prelude::v1::test]
+    fn image_quicklook_glass_holes_cover_image_and_four_controls() {
+        let image = crate::overlay_pos::Rect::new(100.0, 80.0, 800.0, 600.0);
+        let ctrl = crate::ui::image_viewer::ViewerRect::new(810.0, 1023.0, 260.0, 40.0);
+        let holes = image_quicklook_glass_holes(1920.0, 1080.0, 11, Some(image), Some(ctrl));
+        assert_eq!(holes.len(), 5, "主图 + 关闭 + 左右切图 + 底部胶囊");
+        assert_eq!(holes[0], crate::quicklook_glass::BlurHole::rounded(1866.0, 20.0, 34.0, 34.0, 17.0));
+        assert_eq!(holes[1], crate::quicklook_glass::BlurHole::rounded(18.0, 523.0, 34.0, 34.0, 17.0));
+        assert_eq!(holes[2], crate::quicklook_glass::BlurHole::rounded(1868.0, 523.0, 34.0, 34.0, 17.0));
+        assert_eq!(holes[3], crate::quicklook_glass::BlurHole::rounded(810.0, 1023.0, 260.0, 40.0, 12.0));
+        assert_eq!(holes[4], crate::quicklook_glass::BlurHole::rounded(100.0, 80.0, 800.0, 600.0, 5.0));
+        // 单图时不生成左右切图孔；胶囊未实测前按居中保守区域保护。
+        let single = image_quicklook_glass_holes(1360.0, 860.0, 1, None, None);
+        assert_eq!(single.len(), 2);
+        assert_eq!(single[0].x, 1360.0 - 20.0 - 34.0);
+        assert_eq!(single[1].w, 220.0);
+        assert!((single[1].x - (1360.0 - 220.0) * 0.5).abs() < 0.01);
     }
 
     #[::core::prelude::v1::test]

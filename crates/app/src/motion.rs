@@ -20,6 +20,9 @@ pub const OVERLAY_OUT_MS: f32 = 160.0;
 /// 浮层从锚点方向下移的像素量（规格：4px）。
 pub const OVERLAY_SHIFT_PX: f32 = 4.0;
 pub const OVERLAY_SCALE_FROM: f32 = 0.98;
+/// 阅读目录刻度条悬停展开补间（ms）与移出后的可取消收起延迟（ms）。
+pub const TOC_OPEN_MS: f32 = 160.0;
+pub const TOC_COLLAPSE_DELAY_MS: u64 = 180;
 /// 「剪藏 | 图像」共享滑块底座平移时长（cubic 缓出，规格 200–260ms）。
 pub const SEG_SLIDE_MS: f32 = 220.0;
 /// Quiet 仓库行悬停微动效（规格：160–220ms ease-out；只动图标姿态，不改行高）。
@@ -28,6 +31,28 @@ pub const QUIET_HOVER_MS: f32 = 180.0;
 pub const QUIET_ENTER_MS: f32 = 220.0;
 /// 仓库行首次导入入场的位移量（px）。
 pub const QUIET_ENTER_SHIFT_PX: f32 = 2.0;
+/// 导出三图标（exportRibbon）移出后延迟收回时长（ms）。
+pub const EXPORT_RIBBON_FOLD_DELAY_MS: u64 = 140;
+/// 导出三图标展开/收回与切换重排时长（ms）。
+pub const EXPORT_RIBBON_SLIDE_MS: f32 = 215.0;
+/// 原位行（如侧栏 `.editFolder`）短出现时长（ms）。
+pub const SHORT_APPEAR_MS: f32 = 145.0;
+/// 局部锚定弹层（`anchorMotion`）出现时长（ms）。
+pub const ANCHOR_MOTION_MS: f32 = 155.0;
+/// 快看/详情从实际缩略图飞入/飞回时长（ms，对齐 `tracePreview`）。
+pub const PREVIEW_FLY_IN_MS: f32 = 188.0;
+pub const PREVIEW_FLY_OUT_MS: f32 = 137.0;
+/// 飞入/飞出端点透明度（主稿 `.78`）。
+pub const PREVIEW_ENDPOINT_ALPHA: f32 = 0.78;
+/// 快看/大图左右切图：旧图 97ms ease-out 淡出、新图 113ms 从 ±6px 且 .28→1 淡入
+/// （只作用于图片本体，勿移整卡或控件）。
+pub const PREVIEW_SWITCH_OUT_MS: f32 = 97.0;
+pub const PREVIEW_SWITCH_MS: f32 = 113.0;
+pub const PREVIEW_SWITCH_SHIFT_PX: f32 = 6.0;
+/// 新图切图起始透明度（主稿 `.28`）。
+pub const PREVIEW_SWITCH_ALPHA_FROM: f32 = 0.28;
+/// 连续切图间隔低于该值按「快速」处理：旧图不淡出，立即安全移除/释放。
+pub const PREVIEW_RAPID_SWITCH_MS: u64 = 155;
 
 /// Quiet 图标静置姿态：轻轻歪头 -11°（24 网格坐标）。
 /// 静置/悬停/选中只改这一枚角度，不参与行布局。
@@ -177,6 +202,14 @@ pub enum Curve {
     EaseIn,
     Linear,
     Panel,
+    /// 导出三图标切换轨 `cubic-bezier(.18,.77,.28,1)`。
+    ExportRibbon,
+    /// CSS `ease`：`cubic-bezier(.25,.1,.25,1)`（搜索第四版 `peekIn .23s ease`）。
+    CssEase,
+    /// 预览飞入/新图位移：`cubic-bezier(.22,1,.36,1)`（主稿 `easeMove`）。
+    PreviewMove,
+    /// 预览飞出：`cubic-bezier(.36,0,.68,.55)`（主稿 `tracePreview(out)`）。
+    PreviewClose,
     #[cfg(any(target_os = "macos", test))]
     CompareDrag,
 }
@@ -188,10 +221,43 @@ impl Curve {
             Curve::EaseIn => ease_in_cubic(t),
             Curve::Linear => t.clamp(0., 1.),
             Curve::Panel => panel_curve(t),
+            Curve::ExportRibbon => cubic_bezier(0.18, 0.77, 0.28, 1.0)(t),
+            Curve::CssEase => cubic_bezier(0.25, 0.1, 0.25, 1.0)(t),
+            Curve::PreviewMove => cubic_bezier(0.22, 1.0, 0.36, 1.0)(t),
+            Curve::PreviewClose => cubic_bezier(0.36, 0.0, 0.68, 0.55)(t),
             #[cfg(any(target_os = "macos", test))]
             Curve::CompareDrag => cubic_bezier(0.22, 1., 0.36, 1.)(t),
         }
     }
+}
+
+/// 左右切图图片层补间：新图从 ±6px、透明度 .28→1（113ms，`easeMove`）；
+/// 旧图另用 `preview_switch_prev_fade` ease-out 淡出 97ms。
+/// 只作用于图片层，整卡、标题与胶囊保持固定。
+pub fn preview_switch_tweens(step: isize, now: Instant) -> (Tween, Tween) {
+    let shift = PREVIEW_SWITCH_SHIFT_PX * if step > 0 { 1.0 } else { -1.0 };
+    let mut sx = Tween::new(shift);
+    sx.retarget(0.0, PREVIEW_SWITCH_MS, Curve::PreviewMove, now);
+    let mut sa = Tween::new(PREVIEW_SWITCH_ALPHA_FROM);
+    sa.retarget(1.0, PREVIEW_SWITCH_MS, Curve::PreviewMove, now);
+    (sx, sa)
+}
+
+/// 左右切图旧图淡出补间（97ms，ease-out）。
+pub fn preview_switch_prev_fade(now: Instant) -> Tween {
+    let mut pa = Tween::new(1.0);
+    pa.retarget(0.0, PREVIEW_SWITCH_OUT_MS, Curve::EaseOut, now);
+    pa
+}
+
+/// 连续切图是否处于「快速」区间（<155ms）或减弱动效：此时旧图不淡出直接安全释放。
+pub fn preview_switch_is_immediate(rm: bool, last_switch_at: Option<Instant>, now: Instant) -> bool {
+    if rm {
+        return true;
+    }
+    last_switch_at.is_some_and(|last| {
+        now.saturating_duration_since(last) < Duration::from_millis(PREVIEW_RAPID_SWITCH_MS)
+    })
 }
 
 /// 固定时长的补间；重设目标时从当前值重新起跑。
@@ -456,5 +522,72 @@ mod tests {
         seg.set(1.0, true, mid);
         assert_eq!(seg.value(mid), 1.0);
         assert!(seg.done(mid));
+    }
+
+
+    #[::core::prelude::v1::test]
+    fn preview_switch_tweens_move_and_fade_only_image_layer_with_exact_timings() {
+        let t0 = Instant::now();
+        let (sx, sa) = preview_switch_tweens(1, t0);
+        assert!((sx.value(t0) - PREVIEW_SWITCH_SHIFT_PX).abs() < 1e-3);
+        assert!((sa.value(t0) - PREVIEW_SWITCH_ALPHA_FROM).abs() < 1e-3);
+        let mid = t0 + Duration::from_millis(56);
+        assert!(sx.value(mid) > 0.0 && sx.value(mid) < PREVIEW_SWITCH_SHIFT_PX);
+        assert!(sa.value(mid) > PREVIEW_SWITCH_ALPHA_FROM && sa.value(mid) < 1.0);
+        let done = t0 + Duration::from_millis(113);
+        assert_eq!(sx.value(done), 0.0);
+        assert_eq!(sa.value(done), 1.0);
+        // 反向切图从 -6px 起步。
+        let (sx_prev, _) = preview_switch_tweens(-1, t0);
+        assert!((sx_prev.value(t0) + PREVIEW_SWITCH_SHIFT_PX).abs() < 1e-3);
+        // 旧图 97ms 淡出完成。
+        let fade = preview_switch_prev_fade(t0);
+        assert_eq!(fade.value(t0), 1.0);
+        assert!(fade.value(t0 + Duration::from_millis(48)) > 0.0);
+        assert_eq!(fade.value(t0 + Duration::from_millis(97)), 0.0);
+        // 旧图必须用 ease-out（前段下降快于线性），不能用 ease-in。
+        assert!(fade.value(t0 + Duration::from_millis(30)) < 0.75);
+    }
+
+    #[::core::prelude::v1::test]
+    fn preview_move_and_close_curves_and_rapid_window_match_main_spec() {
+        let move_c = Curve::PreviewMove;
+        let close_c = Curve::PreviewClose;
+        assert_eq!(move_c.eval(0.0), 0.0);
+        assert_eq!(move_c.eval(1.0), 1.0);
+        assert_eq!(close_c.eval(0.0), 0.0);
+        assert_eq!(close_c.eval(1.0), 1.0);
+        // .22,1,.36,1 前段上升很快；.36,0,.68,.55 前段更缓。
+        assert!(move_c.eval(0.25) > 0.6);
+        assert!(close_c.eval(0.25) < 0.35);
+        assert_eq!(PREVIEW_FLY_IN_MS, 188.0);
+        assert_eq!(PREVIEW_FLY_OUT_MS, 137.0);
+        assert_eq!(PREVIEW_ENDPOINT_ALPHA, 0.78);
+        let t0 = Instant::now();
+        assert!(!preview_switch_is_immediate(false, None, t0));
+        let t = t0 + Duration::from_millis(100);
+        assert!(preview_switch_is_immediate(false, Some(t0), t));
+        let late = t0 + Duration::from_millis(PREVIEW_RAPID_SWITCH_MS);
+        assert!(!preview_switch_is_immediate(false, Some(t0), late));
+        assert!(preview_switch_is_immediate(true, Some(t0), late));
+    }
+
+    #[::core::prelude::v1::test]
+    fn preview_fold_back_resumes_from_current_progress_without_jump() {
+        let t0 = Instant::now();
+        let mut anim = Tween::new(0.0);
+        anim.retarget(1.0, PREVIEW_FLY_IN_MS, Curve::PreviewMove, t0);
+        let t_mid = t0 + Duration::from_millis(70);
+        let mid = anim.value(t_mid);
+        assert!(mid > 0.0 && mid < 1.0);
+        // 快速折返：从当前进度连续反向。
+        anim.retarget(0.0, PREVIEW_FLY_OUT_MS, Curve::PreviewClose, t_mid);
+        assert!((anim.value(t_mid) - mid).abs() < 1e-4);
+        // 折返途中再次打开：继续从当前进度回到 1，不闪跳。
+        let t_back = t_mid + Duration::from_millis(30);
+        let back_mid = anim.value(t_back);
+        anim.retarget(1.0, PREVIEW_FLY_IN_MS, Curve::PreviewMove, t_back);
+        assert!((anim.value(t_back) - back_mid).abs() < 1e-4);
+        assert_eq!(anim.value(t_back + Duration::from_millis(PREVIEW_FLY_IN_MS as u64)), 1.0);
     }
 }

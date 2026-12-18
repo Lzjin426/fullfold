@@ -64,22 +64,45 @@ impl AppView {
             .unwrap_or(false)
     }
 
-    /// 每帧渲染前定稿抽屉布局模式：并排仅在正文不破可读下限时成立。
-    /// 快照模式的原生子窗口恒在 GPUI 层之上，浮层会被盖住，固定并排。
-    pub(super) fn resolve_anno_drawer_mode(&mut self, anno_open: bool, snapshot_mode: bool) {
-        let next = if !anno_open {
-            None
-        } else if snapshot_mode {
-            Some(AnnoDrawerMode::SideBySide)
-        } else {
-            let pane_w = self.reader_pane_base_width();
-            let max_w = self.reader_max_w();
-            let prev = self.clip_reader.as_ref().and_then(|c| c.anno_mode);
-            Some(anno_drawer_mode(pane_w, max_w, prev))
+    /// 每帧渲染前归一标注布局：宽屏从窄屏/快照面板自动恢复随文边注，窄屏与快照
+    /// 统一使用右侧面板；返回面板当前是否打开。快照原生子窗口恒在 GPUI 层之上，固定并排。
+    pub(super) fn sync_annotation_layout(&mut self, snapshot_mode: bool) -> bool {
+        let pane_w = self.reader_pane_base_width();
+        let fits = snapshot_mode
+            || annotations::layout::margin_notes_fit(pane_w, self.reader_max_w(), reader_side_pad(pane_w));
+        let Some((is_article, hl_count, ann_open, collapsed)) = self.clip_reader.as_ref().map(|clip| {
+            let is_article = clip
+                .item
+                .as_ref()
+                .map(|i| i.kind == ItemKind::Article)
+                .unwrap_or(true);
+            let hl_count = clip.item.as_ref().map(|i| i.highlights.len()).unwrap_or(0);
+            (is_article, hl_count, clip.annotations_open, clip.margin_user_collapsed)
+        }) else {
+            return false;
         };
-        if let Some(clip) = &mut self.clip_reader {
-            clip.anno_mode = next;
+        if !is_article {
+            return false;
         }
+        let (mut ann_open, collapsed) =
+            annotations::margin::normalize_annotation_state(snapshot_mode, fits, ann_open, collapsed);
+        if !snapshot_mode && hl_count == 0 && ann_open {
+            ann_open = false;
+        }
+        // 面板打开时始终占独立右栏并让正文重排：浮层覆盖会把标题/正文/图片硬裁，
+        // 与信息栏同开时更明显；快照原生 WebView 也必须并排。
+        let next_mode = annotation_panel_mode(ann_open);
+        if let Some(clip) = &mut self.clip_reader {
+            if clip.annotations_open != ann_open || clip.anno_mode != next_mode {
+                if !ann_open {
+                    clip.anno_palette_id = None;
+                }
+            }
+            clip.annotations_open = ann_open;
+            clip.margin_user_collapsed = collapsed;
+            clip.anno_mode = next_mode;
+        }
+        ann_open
     }
 
     /// 正文实际可用的文字宽度（面板宽减去左右内边距）。
@@ -369,6 +392,13 @@ impl AppView {
                 .is_some_and(|c| c.pending_find.is_some())
             {
                 this.reveal_clip_find(cx);
+            }
+            if this
+                .clip_reader
+                .as_ref()
+                .is_some_and(|c| c.pending_image_focus.is_some())
+            {
+                this.reveal_clip_image_focus(cx);
             }
             cx.notify();
         });

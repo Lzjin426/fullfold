@@ -292,7 +292,10 @@ fn handle_pair_request_create(
             .pair_requests
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        requests.create(&parsed.request_id, &browser, extension_version)
+        let outcome = requests.create(&parsed.request_id, &browser, extension_version);
+        // 覆盖或过期清理出的未领取凭据在此定向撤销（即使本次创建被限流也清理）。
+        crate::drain_request_orphan_tokens(&mut requests, state.tokens.as_ref());
+        outcome
     };
     match outcome {
         Ok((kind, info)) => {
@@ -330,11 +333,13 @@ fn handle_pair_request_poll(
         return write_json(stream, 404, &json!({"error": "not_found"}));
     }
     let outcome = {
-        let requests = state
+        let mut requests = state
             .pair_requests
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        requests.poll(request_id)
+        let outcome = requests.poll(request_id);
+        crate::drain_request_orphan_tokens(&mut requests, state.tokens.as_ref());
+        outcome
     };
     match outcome {
         PairRequestPoll::Pending => write_json(stream, 200, &json!({"status": "pending"})),
@@ -359,8 +364,13 @@ fn handle_health(stream: &mut TcpStream, state: &ServerState) -> std::io::Result
             "extension_version": state.extension_version,
             "library": status.library,
             "inbox": status.inbox,
-            // 旧桌面端没有该字段：扩展据此决定是否显示「存视频」菜单、是否拖拽松手后自动下载。
-            "capabilities": {"video_capture": true, "video_drag_download": true},
+            // 旧桌面端没有这些字段：扩展据此决定是否显示「存视频」菜单、是否拖拽松手后自动下载，
+            // 以及能否接收「原图 + 独立预览」以保留 AVIF/HEIC 原件（不支持时扩展转码并明确提示降级）。
+            "capabilities": {
+                "video_capture": true,
+                "video_drag_download": true,
+                "original_preview": true,
+            },
         }),
     )
 }
@@ -448,6 +458,8 @@ fn handle_pair(stream: &mut TcpStream, state: &ServerState, body: &[u8]) -> std:
         Ok(body) => body,
         Err(_) => return write_json(stream, 400, &json!({"error": "bad_request"})),
     };
+    // 全局锁顺序 pair → tokens：与清除全部（pair → requests → extension → tokens）
+    // 一致；失败时不得留下孤儿 token 或与清除交错。
     let mut pair = state
         .pair
         .lock()
@@ -624,6 +636,9 @@ pub(crate) fn authorized(headers: &[(String, String)], tokens: &TokenStore) -> b
 }
 
 /// 记录扩展上报的插件版本与浏览器；没有版本头（旧扩展）时保留该浏览器之前的版本。
+///
+/// 持记录锁时复核 token 仍有效：清除全部之后，已撤销或仍在途的旧请求不能把
+/// 刚清掉的浏览器记录重新回填进来；仍持有效 token 的活跃浏览器可正常重新上报。
 fn record_extension(headers: &[(String, String)], state: &ServerState) {
     let version = header(headers, EXTENSION_VERSION_HEADER).and_then(sanitize_version);
     let browser = browser_of(headers);
@@ -631,6 +646,9 @@ fn record_extension(headers: &[(String, String)], state: &ServerState) {
         .extension
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if !authorized(headers, &state.tokens) {
+        return;
+    }
     registry.record(&browser, version.as_deref(), std::time::SystemTime::now());
 }
 
@@ -868,5 +886,49 @@ mod tests {
         assert_eq!(sanitize_version(" 0.2.1 "), Some("0.2.1".to_string()));
         assert_eq!(sanitize_version("   "), None);
         assert_eq!(sanitize_version(&"9".repeat(33)), None);
+    }
+
+    #[test]
+    fn revoked_token_request_cannot_backfill_extension_record() {
+        let (tx, _rx) = mpsc::channel();
+        let status: Arc<dyn StatusProvider> = Arc::new(|| crate::BridgeStatus::default());
+        let state = ServerState {
+            pair: Arc::new(Mutex::new(PairState::new("123456", Duration::from_secs(60)))),
+            tokens: Arc::new(TokenStore::load(None).expect("内存 token 存储")),
+            status,
+            capture_tx: tx,
+            edition: "release".to_string(),
+            extension_version: None,
+            extension: Arc::new(Mutex::new(ExtensionRegistry::load(None))),
+            video_sink: Arc::new(video::ReceiptVideoSink::new()),
+            video_session: Arc::new(VideoSessionSlot::default()),
+            open_item: None,
+            pair_requests: Arc::new(Mutex::new(PairRequestState::new(
+                Duration::from_secs(60),
+                Duration::from_millis(10),
+            ))),
+            pair_request_ttl: Duration::from_secs(60),
+            pair_request_sink: None,
+        };
+        let token = "a".repeat(64);
+        state.tokens.add(&token).expect("签发内存 token");
+        let auth = format!("Bearer {token}");
+        let h = headers(&[
+            ("authorization", &auth),
+            ("x-fullfold-browser", "safari"),
+            ("x-fullfold-extension", "0.2.6"),
+        ]);
+        record_extension(&h, &state);
+        assert_eq!(state.extension.lock().unwrap().info().browsers.len(), 1);
+
+        // 清除全部：撤销全部 token 并清空记录。
+        state.tokens.revoke_all().expect("撤销 token");
+        state.extension.lock().unwrap().clear().expect("清空记录");
+        // 清除前已在途的旧请求随后尝试上报：token 已失效，不得回填记录。
+        record_extension(&h, &state);
+        assert!(
+            state.extension.lock().unwrap().info().browsers.is_empty(),
+            "已撤销 token 的旧请求不能回填浏览器记录"
+        );
     }
 }

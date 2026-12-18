@@ -133,7 +133,7 @@ impl AppView {
     /// 并关闭同层顶栏弹层与右键菜单，保证互斥浮层不同时叠开。
     pub(crate) fn dismiss_transient_overlays(&mut self) {
         self.hover_intent.reset();
-        self.navigation.context_menu = None;
+        self.navigation.clear_transients();
         self.close_popup();
         self.navigation.popup = None;
     }
@@ -165,11 +165,11 @@ impl AppView {
         let scope = Some(self.space.scope());
         self.bg.send(Job::Counts(scope));
         self.bg.send(Job::Tags(scope));
-        self.bg.send(Job::Folders(scope));
+        self.bg.send(Job::Folders(scope)); self.maybe_refresh_apple_imported();
     }
 
     pub fn start_import_into(&mut self, sources: Vec<ImportSource>, folder: Option<FolderId>) {
-        self.start_import_job(sources, folder, None);
+        self.start_import_job(sources, folder, None, Vec::new());
     }
 
     /// 外部只读仓库图片导入：原件照常复制入库，后台按当前库标签核对后随原件带入（首次带标签、重复只补缺少）。
@@ -185,18 +185,12 @@ impl AppView {
             .iter()
             .map(|(path, _, _)| ImportSource::Paths(vec![path.clone()]))
             .collect();
-        let external_tags = self.lib.as_ref().map(|lib| bg::ExternalImportTags {
-            library_root: lib.root.clone(),
-            entries: entries
-                .iter()
-                .map(|(path, root, rel)| bg::ExternalImportTagEntry {
-                    path: path.clone(),
-                    root: root.clone(),
-                    rel: rel.clone(),
-                })
-                .collect(),
+        // Eagle 来源标签只读，不写入本地标签关联；其导入不携带 external_tags 上下文。
+        let external_tags = self.lib.as_ref().and_then(|lib| {
+            crate::state::external_search::external_import_tags(&lib.root, &self.quiet.repos, &entries)
         });
-        self.start_import_job(sources, folder, external_tags);
+        let eagle_checks = crate::state::external_search::external_import_eagle_checks(&self.quiet.repos, &entries);
+        self.start_import_job(sources, folder, external_tags, eagle_checks);
     }
 
     fn start_import_job(
@@ -204,6 +198,7 @@ impl AppView {
         sources: Vec<ImportSource>,
         folder: Option<FolderId>,
         external_tags: Option<bg::ExternalImportTags>,
+        eagle_checks: Vec<bg::EagleOriginalCheck>,
     ) {
         let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
         self.interaction.import = Some(ImportAnim {
@@ -221,6 +216,7 @@ impl AppView {
             folder,
             cancel,
             external_tags,
+            eagle_checks,
         });
     }
 

@@ -1,6 +1,8 @@
 //! 原生 HTML5 本地视频播放页模板与 IPC 解析器。
 //!
-//! 播放控制条完全使用系统原生 `<video controls>`（进度拖拽/悬停表现随系统）；
+//! 播放控制条默认使用系统原生 `<video controls>`（进度拖拽/悬停表现随系统）；
+//! 仅主图库视频快看分支在宿主笔记时间轴可承担播放/暂停/seek 时省略 `controls` 属性
+//! （时间轴与时间点笔记共用宿主底栏，避免双时间轴），其余入口一律保留原生控件。
 //! 页面只保留续播与进度回报、音量/静音/倍速跨会话记忆、右键菜单回传与宿主快捷键命令桥。
 
 use super::protocol::{VideoPage, url_path_encode};
@@ -64,6 +66,19 @@ pub enum VideoIpcEvent {
         x: f32,
         y: f32,
     },
+    /// 播放/暂停状态变化（驱动宿主进度条播放按钮与暂停记时间）。
+    State {
+        video_id: String,
+        playing: bool,
+    },
+    /// 暂停捕获专用 ACK：只由 `pausecap:<id>` 命令触发，带回请求号与精确秒数（含真实 0）。
+    Paused {
+        video_id: String,
+        capture_id: u64,
+        sec: f64,
+    },
+    /// 播放页脚本已完整执行并安装命令桥（带页面目标与代次，由宿主按挂载/代次校验）。
+    Ready { video_id: String },
 }
 
 fn valid_sec(v: &serde_json::Value) -> Option<f64> {
@@ -145,6 +160,24 @@ fn parse_video_event(value: &serde_json::Value) -> Option<VideoIpcEvent> {
                 y,
             })
         }
+        "video-state" => Some(VideoIpcEvent::State {
+            video_id: valid_vid(value.get("video_id")?)?,
+            playing: value.get("playing")?.as_bool()?,
+        }),
+        "video-paused" => {
+            let capture_id = value.get("capture_id")?.as_u64()?;
+            if capture_id == 0 {
+                return None;
+            }
+            Some(VideoIpcEvent::Paused {
+                video_id: valid_vid(value.get("video_id")?)?,
+                capture_id,
+                sec: valid_sec(value.get("sec")?)?,
+            })
+        }
+        "video-ready" => Some(VideoIpcEvent::Ready {
+            video_id: valid_vid(value.get("video_id")?)?,
+        }),
         _ => None,
     }
 }
@@ -174,10 +207,11 @@ fn safe_json_string(value: &str) -> String {
         .replace('\u{2029}', "\\u2029")
 }
 
-/// 生成使用原生 `<video controls>` 的本地视频播放页（文章原位 / 放大查看 / 图库与外部视频共用）。
+/// 生成本地视频播放页（文章原位 / 放大查看 / 图库与外部视频共用）。
 ///
-/// 播放控制条完全交给系统原生控件（不设置 `controls=false`、不绘制自绘播放栏或遮挡层），
-/// 页面只负责初始化持久化的音量/静音/倍速、续播与进度回报、右键菜单及宿主快捷键命令桥。
+/// `video.native_controls` 为真时输出原生 `<video controls>`；为假（仅主图库视频快看
+/// 由宿主笔记时间轴承担唯一控制体系）时直接不输出 `controls` 属性，仍绝不写 `controls=false`
+/// 或自绘播放栏。页面只负责初始化持久化的音量/静音/倍速、续播与进度回报、右键菜单及宿主命令桥。
 pub(crate) fn render_player_html(
     video: &VideoPage,
     opts: &VideoPlayerOptions,
@@ -203,6 +237,7 @@ pub(crate) fn render_player_html(
         }
     );
     let resume_sec = video.resume_ms.unwrap_or(0) as f64 / 1000.0;
+    let controls_attr = if video.native_controls { " controls" } else { "" };
     let vid_json = safe_json_string(&video.video_id);
     let want_play = if video.autoplay { "true" } else { "false" };
     let init_vol = opts.volume.min(100);
@@ -224,7 +259,7 @@ video{{width:100%;height:100%;max-width:100%;max-height:100%;object-fit:contain;
 #err{{position:fixed;left:0;right:0;bottom:18px;z-index:9;text-align:center;font:12px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei UI",sans-serif;color:#9b9b9f;display:none}}
 </style></head>
 <body>
-<div id="wrap"><video id="v" controls playsinline{attrs}{poster} src="{src}"></video></div>
+<div id="wrap"><video id="v"{controls_attr} playsinline{attrs}{poster} src="{src}"></video></div>
 <div id="err">本地视频加载失败：文件可能已被移动或删除</div>
 <script>
 (function(){{
@@ -236,8 +271,10 @@ v.muted={init_muted};
 v.playbackRate=initRate/100;
 function ipc(obj){{obj.video_id=vid;obj.generation={generation};try{{if(window.ipc&&window.ipc.postMessage){{window.ipc.postMessage(JSON.stringify(obj));}}}}catch(e){{}}}}
 function postSec(t){{ipc({{type:'video-progress',sec:t}});}}
+function postState(){{ipc({{type:'video-state',playing:!v.paused&&!v.ended}});}}
 function progressTime(){{return v.ended?0:v.currentTime;}}
-function sendProg(force){{var t=progressTime();if(!isFinite(t)||t<0)return;if(!force&&Math.abs(t-lastSent)<0.45)return;lastSent=t;postSec(t);}}
+function postPauseCapture(id){{var t=progressTime();if(!isFinite(t)||t<0)return;ipc({{type:'video-paused',capture_id:id,sec:t}});}}
+function sendProg(force){{var t=progressTime();if(!isFinite(t)||t<0)return;if(!force&&Math.abs(t-lastSent)<0.10)return;lastSent=t;postSec(t);}}
 function savePrefs(){{
   var vol=Math.max(0,Math.min(100,Math.round(v.volume*100)));
   var muted=!!v.muted;
@@ -261,14 +298,30 @@ function cycleSpd(){{
 window.__ffVideoCmd=function(cmd){{
   if(cmd==='toggle')togglePlay();
   else if(cmd==='pause'){{v.pause();sendProg(true);}}
+  else if(cmd.indexOf('pausecap:')===0){{
+    var id=parseFloat(cmd.slice(9));
+    if(isFinite(id)&&id>=0&&Math.floor(id)===id){{
+      // 无论此前是否已暂停都立即回传精确 currentTime；真实 0 秒同样有效。
+      v.pause();
+      postPauseCapture(id);
+    }}
+  }}
   else if(cmd==='seek:-5')seekBy(-5);
   else if(cmd==='seek:+5')seekBy(5);
   else if(cmd==='vol:+5')adjustVol(5);
   else if(cmd==='vol:-5')adjustVol(-5);
   else if(cmd==='mute')toggleMute();
   else if(cmd==='speed')cycleSpd();
+  else if(cmd.indexOf('seekms:')===0){{
+    var ms=parseFloat(cmd.slice(7));
+    if(isFinite(ms)&&ms>=0){{
+      var sec=ms/1000;
+      if(isFinite(v.duration)&&v.duration>0)sec=Math.min(v.duration,sec);
+      v.currentTime=sec;sendProg(true);
+    }}
+  }}
 }};
-function lightbox(type){{sendProg(true);ipc({{type:type,sec:progressTime()||0}});}}
+function lightbox(type){{sendProg(true);ipc({{type:type,sec:progressTime()}});}}
 function nativePresentation(){{return document.fullscreenElement||v.webkitDisplayingFullscreen
   ||(v.webkitPresentationMode&&v.webkitPresentationMode!=='inline');}}
 if({article}){{
@@ -299,25 +352,64 @@ window.addEventListener('keydown',function(e){{
   }}
 }});
 v.addEventListener('error',function(){{err.style.display='block';}});
+v.addEventListener('play',function(){{postState();}});
 v.addEventListener('loadedmetadata',function(){{
   applyResume();
   if(v.videoWidth>0&&v.videoHeight>0){{ipc({{type:'video-meta',width:v.videoWidth,height:v.videoHeight,duration_ms:isFinite(v.duration)?Math.round(v.duration*1000):0}});}}
+  postState();
   if({want_play})v.play().catch(function(){{}});
 }},{{once:true}});
 if(v.readyState>=1){{
   applyResume();
   if(v.videoWidth>0&&v.videoHeight>0){{ipc({{type:'video-meta',width:v.videoWidth,height:v.videoHeight,duration_ms:isFinite(v.duration)?Math.round(v.duration*1000):0}});}}
+  postState();
 }}
 if({want_play})v.play().catch(function(){{}});
-v.addEventListener('pause',function(){{sendProg(true);}});
+v.addEventListener('pause',function(){{sendProg(true);postState();}});
 v.addEventListener('timeupdate',function(){{sendProg(false);}});
 v.addEventListener('seeked',function(){{sendProg(true);}});
 v.addEventListener('volumechange',function(){{savePrefs();}});
 v.addEventListener('ratechange',function(){{savePrefs();}});
-v.addEventListener('ended',function(){{lastSent=0;postSec(0);}});
+v.addEventListener('ended',function(){{lastSent=0;postState();postSec(0);}});
 window.addEventListener('pagehide',function(){{sendProg(true);}});
 window.addEventListener('beforeunload',function(){{sendProg(true);}});
+ipc({{type:'video-ready'}});
 }})();
 </script></body></html>"#
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mounted_pause_ack_binds_video_generation_and_request_id() {
+        let message = r#"{"type":"video-paused","video_id":"v1","capture_id":9,"sec":0,"generation":7}"#;
+        assert_eq!(
+            parse_mounted_video_event(message, "v1", 7),
+            Some(VideoIpcEvent::Paused {
+                video_id: "v1".into(),
+                capture_id: 9,
+                sec: 0.0,
+            })
+        );
+        assert_eq!(
+            parse_mounted_video_event(message, "v1", 8),
+            None,
+            "旧页面代次的迟到暂停 ACK 必须忽略"
+        );
+        assert_eq!(parse_mounted_video_event(message, "v2", 7), None);
+        let missing_id = r#"{"type":"video-paused","video_id":"v1","sec":0,"generation":7}"#;
+        assert_eq!(parse_mounted_video_event(missing_id, "v1", 7), None);
+        let ready = r#"{"type":"video-ready","video_id":"v1","generation":7}"#;
+        assert_eq!(
+            parse_mounted_video_event(ready, "v1", 7),
+            Some(VideoIpcEvent::Ready {
+                video_id: "v1".into(),
+            })
+        );
+        assert_eq!(parse_mounted_video_event(ready, "v1", 8), None);
+        assert_eq!(parse_mounted_video_event(ready, "v2", 7), None);
+    }
 }

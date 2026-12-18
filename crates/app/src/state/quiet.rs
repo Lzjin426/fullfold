@@ -87,6 +87,8 @@ pub(crate) struct QuietRepoSnapshot {
     pub(crate) scroll_y: f32,
     pub(crate) scan_ms: u64,
     pub(crate) cache_used: bool,
+    /// Eagle 可见文件夹导航随快照保留；其他来源为 None。
+    pub(crate) eagle_folders: Option<crate::bg::EagleFolderNav>,
 }
 
 /// Apple 内容尚未通过当前前台代际核验的哨兵：与任何真实前台代际都不相等。
@@ -142,7 +144,7 @@ pub(crate) enum QuietEntry {
 
 pub(crate) use crate::state::apple_preview::{ApplePreviewPhase, AppleVideoPhase};
 
-/// Apple / iCloud 照片只读外部源的界面状态。
+/// iCloud 照片只读外部源的界面状态。
 pub(crate) struct ApplePhotosState {
     /// 最近一次读取到的系统照片授权状态。
     pub(crate) permission: PhotoPermission,
@@ -185,10 +187,74 @@ pub(crate) struct ApplePhotosState {
     pub(crate) preview_backfill_local_id: Option<String>,
     /// 当前屏自动补图状态（与手动预览的取消对象、代次完全分开）。
     pub(crate) auto: super::apple_auto::AppleAutoState,
+    /// 自动补图退避计时已预约到期时间与令牌（合并重复计时器）。
+    pub(crate) auto_retry_armed_until_ms: u64,
+    pub(crate) auto_retry_token: u64,
+    /// 头栏/侧栏/相簿派生计数缓存（O(1) 每帧读取）。
+    pub(crate) derived: super::apple_derived::AppleDerivedCache,
     /// 视频按需下载代际与取消开关。
     pub(crate) video_generation: u64,
     pub(crate) video_cancel: Option<Arc<AtomicBool>>,
     pub(crate) video_active_local_id: Option<String>,
+    /// iCloud 照片媒体类型筛选（全部 / 视频 / 截屏；收藏由顶栏视图切换承担）。
+    pub(crate) media_filter: ui::quiet_gallery_view::AppleMediaFilter,
+    /// 隐藏截屏开关（开启时若当前在「截屏」筛选则自动回退全部）。
+    pub(crate) hide_screenshots: bool,
+    /// 仅看系统真实「最近添加」智能相簿（`SmartAlbumRecentlyAdded`，绝不用拍摄时间冒充）。
+    pub(crate) recently_added_only: bool,
+    pub(crate) recently_added_ids: Vec<String>,
+    /// 照片排列方式：等高 · 原比例 / 瀑布流 / 方格。
+    pub(crate) layout_mode: ui::quiet_gallery_view::AppleLayoutMode,
+    /// 按需读取的当前授权范围内用户相簿列表与状态（仅在权限/可见集合变化时清空）。
+    pub(crate) albums: Vec<fullfold_core::apple_photos::ApplePhotoAlbum>,
+    pub(crate) albums_loaded: bool,
+    pub(crate) albums_loading: bool,
+    pub(crate) albums_error: Option<String>,
+    pub(crate) albums_generation: u64,
+    pub(crate) albums_cancel: Option<Arc<AtomicBool>>,
+    pub(crate) album_picker_open: bool,
+    pub(crate) selected_album_id: Option<String>,
+    /// 仅看当前资料库已导入（带真实 `apple-photo://` 来源标识且未删除）的照片/视频。
+    pub(crate) imported_only: bool,
+    pub(crate) imported_ids: HashSet<String>,
+    pub(crate) imported_loaded: bool,
+    pub(crate) imported_loading: bool,
+    pub(crate) imported_dirty: bool,
+    pub(crate) imported_error: Option<String>,
+    pub(crate) imported_generation: u64,
+    /// iCloud 照片日期浏览粒度（按年 / 按月 / 按日 / 连续）。
+    pub(crate) date_mode: ui::quiet_gallery_view::AppleDateMode,
+    /// 按日模式下是否使用等高 · 原比例排布（`false` 为方格）。
+    pub(crate) aspect_rows: bool,
+    /// 钻取的年份 / 年月过滤范围。
+    pub(crate) scope_year: Option<i32>,
+    pub(crate) scope_month: Option<(i32, u32)>,
+    /// 旧分页字段（兼容保留；虚拟时间线不再按 400 截断）。
+    pub(crate) timeline_limit: usize,
+    /// 时间线分组与虚拟布局缓存（四模式 × 三排列共享）。
+    pub(crate) timeline: ui::quiet_gallery_view::AppleTimelineStore,
+    /// 相簿集合版本：任何相簿/最近添加刷新都会推进，用于失效分组缓存。
+    pub(crate) albums_revision: u64,
+    /// 已导入集合版本。
+    pub(crate) imported_revision: u64,
+    /// 单行工具栏下拉菜单：浏览方式 / 筛选（其余两个沿用日期与相簿面板状态）。
+    pub(crate) arrange_menu_open: bool,
+    pub(crate) filter_menu_open: bool,
+    /// 左侧「我的相簿」分区可收起展开；大清单默认收起其余项，避免挤占其他来源。
+    pub(crate) albums_expanded: bool,
+    pub(crate) albums_show_all: bool,
+    /// 快捷日期跳转与范围筛选面板是否展开。
+    pub(crate) date_jump_open: bool,
+    /// 右侧年月导航当前悬停月份（用于显示标签）。
+    pub(crate) rail_hover_month: Option<(i32, u32)>,
+    /// 自定义起止日期筛选（含边界，均在按年/按月/按日/连续模式下生效，不改原件与选区）。
+    pub(crate) date_from: Option<(i32, u32, u32)>,
+    pub(crate) date_to: Option<(i32, u32, u32)>,
+    pub(crate) date_from_input: Option<Entity<gpui_kit::component::input::InputState>>,
+    pub(crate) date_to_input: Option<Entity<gpui_kit::component::input::InputState>>,
+    pub(crate) date_range_error: Option<String>,
+    /// 时间线虚拟列表滚动句柄：退出快看或详情后保留原滚动位置。
+    pub(crate) timeline_scroll: VirtualListScrollHandle,
 }
 
 pub(crate) struct QuietState {
@@ -248,7 +314,7 @@ pub(crate) struct QuietState {
     /// 框选状态（与主图库同一套坐标语义）。
     pub(crate) marquee: Option<MarqueeState>,
     pub(crate) marquee_anchor: Option<(Point<Pixels>, Vec<String>)>,
-    /// Apple / iCloud 照片只读源状态。
+    /// iCloud 照片只读源状态。
     pub(crate) apple: ApplePhotosState,
     /// 外部 Folder 图片标签：仅当前选中图的核对结果与迟到隔离状态。
     pub(crate) external_tags: super::quiet_external_tags::QuietExternalTagsState,
@@ -256,6 +322,8 @@ pub(crate) struct QuietState {
     pub(crate) folder_filter: super::quiet_folder_filter::QuietFolderFilterState,
     /// 从外部搜索结果跳转过来时待定位的图片：`(repo_id, rel)`，扫描结果落地后消费一次。
     pub(crate) pending_reveal: Option<(String, String)>,
+    /// Eagle 当前仓库的可见文件夹树与素材归属（来自后台内存目录；其他来源为 None）。
+    pub(crate) eagle_folders: Option<crate::bg::EagleFolderNav>,
 }
 
 impl QuietState {
@@ -286,6 +354,7 @@ impl QuietState {
         self.external_tags.reset_for_library();
         self.folder_filter.reset();
         self.pending_reveal = None;
+        self.eagle_folders = None;
     }
 
     /// 切换/重扫目标仓库：递增代际号、立即对齐当前活跃源状态并标记 pending。
@@ -299,6 +368,10 @@ impl QuietState {
         }
         self.pending = true;
         self.apple.cancel_auto_requests();
+        if is_apple {
+            self.apple.invalidate_auto_failures();
+            self.thumbs.clear_apple_failures();
+        }
         self.scan_generation
     }
 
@@ -327,18 +400,13 @@ impl QuietState {
     }
 
     /// Apple 照片当前两个固定视图的计数：(全部照片, 个人收藏)。
-    pub(crate) fn apple_view_counts(&self) -> (usize, usize) {
-        let QuietGalleryPhase::Ready(gallery) = &self.phase else {
-            return (0, 0);
-        };
-        let all: Vec<QuietImage> = gallery
-            .groups
-            .iter()
-            .flat_map(|group| group.images.iter().cloned())
-            .chain(gallery.uncategorized.iter().cloned())
-            .collect();
-        fullfold_core::apple_photos::view_counts(&all)
+    /// 只在图库 Rc 变化时遍历一次，之后 O(1) 读取缓存。
+    pub(crate) fn apple_view_counts(&mut self) -> (usize, usize) {
+        let phase = &self.phase;
+        self.apple.derived.view_counts(phase)
     }
+
+    pub(crate) fn apple_view_counts_cached(&self) -> (usize, usize) { self.apple.derived.cached_view_counts(&self.phase) }
 
     /// 切换 Apple 固定视图并重建平铺列表；返回是否有变化。
     pub(crate) fn set_apple_view(&mut self, view: ApplePhotosView) -> bool {
@@ -399,14 +467,20 @@ impl QuietState {
                 self.memory.remove(&oldest);
             }
         }
+        let scroll_y = if is_apple && self.apple.timeline.has_layout() {
+            self.apple.timeline_scroll_top()
+        } else {
+            self.scroll_top()
+        };
         let snapshot = QuietRepoSnapshot {
             root,
             gallery,
             flat: Rc::clone(&self.flat),
             owners: Rc::clone(&self.owners),
-            scroll_y: self.scroll_top(),
+            scroll_y,
             scan_ms: self.scan_ms,
             cache_used: self.cache_used,
+            eagle_folders: self.eagle_folders.clone(),
         };
         self.memory.insert(repo_id, snapshot);
     }
@@ -435,6 +509,30 @@ impl QuietState {
         self.memory.remove(repo_id);
     }
 
+    /// 撤挂当前正在展示的仓库后收起画面，并清掉只属于该仓库的 Eagle 文件夹树。
+    /// 未卸载当前仓库时保持现状，避免误清其他仓库的目录导航。
+    pub(crate) fn hide_if_loaded(&mut self, repo_id: &str) -> bool {
+        if self.loaded_repo.as_deref() != Some(repo_id) {
+            return false;
+        }
+        self.loaded_repo = None;
+        self.pending = false;
+        self.phase = QuietGalleryPhase::Hidden;
+        self.root = None;
+        self.flat = Rc::new(Vec::new());
+        self.owners = Rc::new(HashMap::new());
+        self.pending_scroll_y = None;
+        self.thumbs.clear();
+        self.epoch += 1;
+        self.layout_key = (0, 0, self.epoch, 0);
+        self.eagle_folders = None;
+        self.apple.derived.clear();
+        self.apple.cancel_auto_requests();
+        self.apple.invalidate_auto_failures();
+        self.thumbs.clear_apple_failures();
+        true
+    }
+
     /// 内存快照命中：直接回到 Ready 原画面，绝不经过 Loading。
     pub(crate) fn restore_snapshot(&mut self, repo_id: &str) -> bool {
         let Some(snapshot) = self.memory.get(repo_id).cloned() else {
@@ -448,6 +546,7 @@ impl QuietState {
         self.phase = QuietGalleryPhase::Ready(snapshot.gallery);
         self.scan_ms = snapshot.scan_ms;
         self.cache_used = snapshot.cache_used;
+        self.eagle_folders = snapshot.eagle_folders;
         self.pending = true;
         self.pending_scroll_y = Some(snapshot.scroll_y);
         self.bump_layout();
@@ -471,6 +570,7 @@ impl QuietState {
         self.phase = QuietGalleryPhase::Ready(gallery);
         self.scan_ms = 0;
         self.cache_used = true;
+        self.eagle_folders = None;
         self.pending = true;
         self.pending_scroll_y = Some(0.0);
         self.bump_layout();
@@ -515,6 +615,7 @@ impl QuietState {
         self.apple.count_epoch = None;
         // 先推进预览 / 视频 / 自动补图代际并撤销在途任务，再清空结果，旧回包无法回填。
         self.apple.cancel_auto_requests();
+        self.apple.invalidate_auto_failures();
         self.apple.cancel_preview_requests();
         self.apple.cancel_video_request();
         self.apple.previews.clear();
@@ -534,8 +635,10 @@ impl QuietState {
         self.loaded_repo = Some(repo_id.to_string());
         self.phase = QuietGalleryPhase::Loading;
         self.root = None;
+        self.eagle_folders = None;
         self.flat = Rc::new(Vec::new());
         self.owners = Rc::new(HashMap::new());
+        self.apple.derived.clear();
         self.selection.clear();
         self.anchor_rel = None;
         self.pending_scroll_y = None;
@@ -559,6 +662,11 @@ impl QuietState {
             return false;
         }
         self.apple.cancel_auto_requests();
+        let is_apple = self.apple.active;
+        if is_apple {
+            self.apple.invalidate_auto_failures();
+            self.thumbs.clear_apple_failures();
+        }
         let changed = self.changed_thumb_paths(&root, &gallery);
         self.thumbs.invalidate_paths(&changed);
         // 扫描内容变化后旧标签视图作废，避免展示过期结果。
@@ -567,7 +675,11 @@ impl QuietState {
         // 等筛选回包再替换。这样首次扫描 Loading 期间启动筛选时，扫描与筛选
         // 两种到达顺序都不会把列表与来源映射错位。
         self.external_tags.clear();
-        let scroll_y = self.scroll_top();
+        let scroll_y = if is_apple && self.apple.timeline.has_layout() {
+            self.apple.timeline_scroll_top()
+        } else {
+            self.scroll_top()
+        };
         let flat = Rc::new(self.flat_for(&gallery));
         let gallery = Rc::new(gallery);
         let owners = Rc::new(quiet_owners(&gallery));
@@ -587,7 +699,10 @@ impl QuietState {
         }
         self.root = Some(root);
         self.phase = QuietGalleryPhase::Ready(gallery);
-        self.pending_scroll_y = Some(scroll_y);
+        // iCloud 时间线按锚点卡片在布局重建后恢复滚动，不写入旧像素距离以免强拉回顶部。
+        if !is_apple {
+            self.pending_scroll_y = Some(scroll_y);
+        }
         self.bump_layout();
         self.clamp_selection();
         true

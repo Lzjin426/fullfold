@@ -3,9 +3,143 @@
 use super::*;
 
 impl AppView {
-    /// 底部浮岛：视图模式（瀑布流/行/列表）+ 密度缩放。图库与 Quiet 仓库视图共用。
+    /// 底部浮岛：视图模式（瀑布流/行/列表）+ 密度缩放；
+    /// 当图库处于多选（无论右栏是否展开）时，切换为紧凑批量操作胶囊（复制 / 编辑标签 / 导出 / 删除 / 取消；
+    /// 回收站为恢复 / 彻底删除 / 取消）。
     pub(crate) fn render_view_dock(&mut self, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
+        let is_trash = self.navigation.nav == NavSel::Trash;
+        let show_batch_dock = self.space == AppSpace::Gallery
+            && !self.quiet_gallery_active()
+            && self.collection.selection.len() > 1
+            && !self.selection_has_external();
+        if show_batch_dock {
+            let count = self.collection.selection.len();
+            let ids_all = self.collection.selection.clone();
+            let make_btn = |key: &'static str, icon: IconName, danger: bool, hover: f32| {
+                let fg = if danger { p.danger } else { mix(p.text_secondary, p.text, hover) };
+                div()
+                    .id(key)
+                    .w(px(28.))
+                    .h(px(26.))
+                    .rounded(px(crate::palette::RADIUS_PILL))
+                    .bg(alpha_mul(if danger { alpha_mul(p.danger, 0.14) } else { p.hover }, hover))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .child(icon_el(icon, metrics::ICON_TOOLBAR, fg))
+            };
+            let cancel_h = self.hover_value("dock:batch:cancel");
+            let mut pill = h_flex()
+                .h(px(36.))
+                .px(px(6.))
+                .gap(px(3.))
+                .rounded(px(crate::palette::RADIUS_PILL))
+                .occlude()
+                .bg(p.raised)
+                .border_1()
+                .border_color(p.border)
+                .items_center()
+                .shadow(pill_shadow(p.is_dark))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(
+                    div()
+                        .px(px(8.))
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(p.text)
+                        .whitespace_nowrap()
+                        .child(crate::i18n::tf("已选 {} 张", &[("0", format!("{count}"))])),
+                )
+                .child(div().w(px(1.)).h(px(16.)).mx(px(2.)).bg(p.divider));
+            if is_trash {
+                let (res_h, purge_h) = (self.hover_value("dock:batch:restore"), self.hover_value("dock:batch:purge"));
+                let (ids_res, ids_purge) = (ids_all.clone(), ids_all);
+                pill = pill
+                    .child(
+                        make_btn("dock:batch:restore", IconName::RotateCcw, false, res_h)
+                            .on_hover(cx.listener(|this, h: &bool, _, cx| { this.set_hover_target("dock:batch:restore", if *h { 1. } else { 0. }); cx.notify(); }))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| { this.bg.send(Job::Restore(ids_res.clone())); this.show_notice(crate::i18n::t("已恢复选中素材").into()); cx.notify(); })),
+                    )
+                    .child(
+                        make_btn("dock:batch:purge", IconName::Trash, true, purge_h)
+                            .on_hover(cx.listener(|this, h: &bool, _, cx| { this.set_hover_target("dock:batch:purge", if *h { 1. } else { 0. }); cx.notify(); }))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| { this.open_confirm_purge_dialog(ids_purge.clone(), cx); })),
+                    );
+            } else {
+                let (copy_h, tag_h) = (self.hover_value("dock:batch:copy"), self.hover_value("dock:batch:tag"));
+                let (exp_h, del_h) = (self.hover_value("dock:batch:exp"), self.hover_value("dock:batch:del"));
+                let (ids_copy, ids_exp, ids_del) = (ids_all.clone(), ids_all.clone(), ids_all);
+                pill = pill
+                    .child(
+                        make_btn("dock:batch:copy", IconName::Copy, false, copy_h)
+                            .on_hover(cx.listener(|this, h: &bool, _, cx| { this.set_hover_target("dock:batch:copy", if *h { 1. } else { 0. }); cx.notify(); }))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, _| {
+                                if !crate::state::external_search::selection_has_external_ids(&ids_copy) {
+                                    this.bg.send(Job::CopyItems(ids_copy.clone()));
+                                }
+                            })),
+                    )
+                    .child(
+                        make_btn("dock:batch:tag", IconName::Tag, false, tag_h)
+                            .on_hover(cx.listener(|this, h: &bool, _, cx| { this.set_hover_target("dock:batch:tag", if *h { 1. } else { 0. }); cx.notify(); }))
+                            .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
+                                let pos = ev.position();
+                                this.open_tag_popover(true, false, (pos.x.into(), pos.y.into()), window, cx);
+                            })),
+                    )
+                    .child(
+                        make_btn("dock:batch:exp", IconName::Download, false, exp_h)
+                            .relative()
+                            .child(crate::ui::shared::tile_rects::tile_rect_probe(&self.navigation.tile_rects, "dock:batch:exp".into()))
+                            .on_hover(cx.listener(|this, h: &bool, _, cx| { this.set_hover_target("dock:batch:exp", if *h { 1. } else { 0. }); cx.notify(); }))
+                            .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                                let pos = ev.position();
+                                this.open_image_export_popover(ids_exp.clone(), (pos.x.into(), pos.y.into()), Some("dock:batch:exp"), cx);
+                            })),
+                    )
+                    .child(
+                        make_btn("dock:batch:del", IconName::Trash, true, del_h)
+                            .on_hover(cx.listener(|this, h: &bool, _, cx| { this.set_hover_target("dock:batch:del", if *h { 1. } else { 0. }); cx.notify(); }))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| { this.request_trash(ids_del.clone(), cx); })),
+                    );
+            }
+            return h_flex()
+                .absolute()
+                .bottom(px(16.))
+                .left_0()
+                .right_0()
+                .justify_center()
+                .child(
+                    pill.child(div().w(px(1.)).h(px(16.)).mx(px(2.)).bg(p.divider))
+                        .child(
+                            div()
+                                .id("dock:batch:cancel")
+                                .h(px(26.))
+                                .px(px(8.))
+                                .rounded(px(crate::palette::RADIUS_PILL))
+                                .bg(alpha_mul(p.hover, cancel_h))
+                                .flex()
+                                .items_center()
+                                .cursor_pointer()
+                                .text_size(px(12.))
+                                .text_color(mix(p.text_secondary, p.text, cancel_h))
+                                .child(crate::i18n::t("取消"))
+                                .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                    this.set_hover_target("dock:batch:cancel", if *h { 1. } else { 0. });
+                                    cx.notify();
+                                }))
+                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                    this.collection.selection.clear();
+                                    this.collection.anchor_ix = None;
+                                    this.load_selection();
+                                    this.grid_focus.focus(window, cx);
+                                    cx.notify();
+                                })),
+                        ),
+                );
+        }
         // 底部浮岛：图库与 Quiet 仓库视图共用（剪藏模式不展示）。
         {
             const DOCK_W: f32 = 166.0;
@@ -280,6 +414,10 @@ impl AppView {
             }
             return self.render_quiet_gallery(window, cx);
         }
+        // 独立的「剪藏配图」侧栏入口已撤除；旧状态若仍残留则回落到当前图库导航视图。
+        if self.clip_images.active {
+            self.leave_clip_images_view();
+        }
         // 图库详情只替换中间工作区；左侧栏/右侧检查器由根层保持原样。
         if self.space == AppSpace::Gallery
             && self
@@ -372,7 +510,16 @@ impl AppView {
                         ev.modifiers.control || ev.modifiers.platform || ev.modifiers.shift;
                     this.collection.marquee = None;
                     this.collection.marquee_anchor = (this.space == AppSpace::Gallery)
-                        .then(|| (ev.position, if additive { this.collection.selection.clone() } else { Vec::new() }));
+                        .then(|| {
+                            (
+                                ev.position,
+                                if additive && !this.selection_has_external() {
+                                    this.collection.selection.clone()
+                                } else {
+                                    Vec::new()
+                                },
+                            )
+                        });
                     if !additive && !this.collection.selection.is_empty() {
                         this.collection.selection.clear();
                         this.load_selection();
@@ -451,9 +598,11 @@ impl AppView {
         let show_skeleton =
             empty && self.presentation.loading.is_visible(now) && self.presentation.load_error.is_none() && self.lib.is_some();
         let awaiting = empty && self.presentation.loading.is_pending() && self.presentation.load_error.is_none();
+        let welcome_blocks_empty =
+            self.lib.is_none() || self.welcome.as_ref().is_some_and(|w| !w.can_cancel);
         if show_skeleton {
             body = body.child(self.render_skeleton(now));
-        } else if empty && !awaiting {
+        } else if empty && !awaiting && !welcome_blocks_empty {
             body = body.child(self.render_empty_state(cx));
         }
 

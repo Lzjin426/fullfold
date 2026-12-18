@@ -62,30 +62,41 @@ pub const CONTROL_STD: f32 = 30.0;
 /// 顶栏、分段控件高度。
 pub const CONTROL_TALL: f32 = 32.0;
 
-/// 菜单与菜单内列表的统一尺度（冻结方案）。
+/// 同级工具栏胶囊组共享尺度（桌面端 / Web 共用：外 32px，内按钮 30×28px）。
+pub const TOOLBAR_PILL_H: f32 = CONTROL_TALL;
+pub const TOOLBAR_PILL_PAD: f32 = SPACE_2;
+pub const TOOLBAR_PILL_GAP: f32 = SPACE_2;
+pub const TOOLBAR_PILL_BTN_W: f32 = 30.0;
+pub const TOOLBAR_PILL_BTN_H: f32 = 28.0;
+
+/// 菜单与菜单内列表的统一尺度（对齐 V9 主稿 `#popup` 定稿）。
 pub mod menu {
-    /// 右键菜单标准宽度。
-    pub const WIDTH: f32 = 224.0;
+    /// 右键菜单最小宽度（V9 主稿 `min-width:204px`）。
+    pub const WIDTH: f32 = 204.0;
     /// 面板内边距。
-    pub const PANEL_PAD: f32 = 6.0;
-    /// 组内相邻行距。
-    pub const ITEM_GAP: f32 = 2.0;
+    pub const PANEL_PAD: f32 = 5.0;
+    /// 组内相邻行距（V9 菜单行连续排列，无额外行距）。
+    pub const ITEM_GAP: f32 = 0.0;
     /// 菜单行高。
     pub const ROW_H: f32 = 30.0;
     /// 行左右内边距。
     pub const ROW_PAD_X: f32 = 9.0;
     /// 行内图标尺寸。
-    pub const ICON: f32 = 14.0;
+    pub const ICON: f32 = 15.0;
+    /// 图标与主文案间距（V9 `gap:9px`）。
+    pub const ICON_GAP: f32 = 9.0;
     /// 主字号。
     pub const FONT: f32 = 12.5;
     /// 快捷键字号。
-    pub const SHORTCUT_FONT: f32 = 11.0;
+    pub const SHORTCUT_FONT: f32 = 12.0;
     /// 行圆角。
     pub const ROW_RADIUS: f32 = 7.0;
     /// 面板圆角（与卡片同一常量）。
     pub const PANEL_RADIUS: f32 = crate::palette::RADIUS_CARD;
-    /// 分隔块上下留白。
-    pub const SEP_PAD_Y: f32 = 3.0;
+    /// 分隔块上下留白（V9 `hr { margin:4px 5px }`）。
+    pub const SEP_PAD_Y: f32 = 4.0;
+    /// 分隔块左右缩进。
+    pub const SEP_PAD_X: f32 = 5.0;
     /// 分隔块总高：上下留白 + 1px 细线。
     pub const SEP_H: f32 = SEP_PAD_Y * 2.0 + 1.0;
     /// 分组标题行高。
@@ -103,6 +114,17 @@ pub mod menu {
     /// 文件夹列表折叠高度：5 × 26 + 4 × 1 = 134。
     pub const FOLDER_LIST_H: f32 =
         FOLDER_ROW_H * FOLDER_MAX_ROWS as f32 + FOLDER_ROW_GAP * (FOLDER_MAX_ROWS as f32 - 1.0);
+    /// 色板行整体高度：上下 4px 留白 + 22px 色块命中区。
+    pub const SWATCH_ROW_H: f32 = 30.0;
+    /// 单个色块命中区尺寸（V9 `.folderPalette button` 20×22）。
+    pub const SWATCH_HIT_W: f32 = 20.0;
+    pub const SWATCH_HIT_H: f32 = 22.0;
+    /// 色块圆点直径（V9 15px）。
+    pub const SWATCH_DOT: f32 = 15.0;
+    /// 色块之间最小间距（V9 gap 3px）。
+    pub const SWATCH_GAP: f32 = 3.0;
+    /// 色板行左右内边距（V9 padding 4px 3px）。
+    pub const SWATCH_PAD_X: f32 = 3.0;
 }
 
 #[cfg(test)]
@@ -110,20 +132,24 @@ mod tests {
     use super::menu;
 
     #[::core::prelude::v1::test]
-    fn folder_list_height_matches_frozen_spec() {
+    fn folder_list_height_matches_v9_menu_spec() {
         assert_eq!(menu::FOLDER_LIST_H, 134.0);
-        assert_eq!(menu::WIDTH, 224.0);
-        assert_eq!(menu::PANEL_PAD, 6.0);
-        assert_eq!(menu::ITEM_GAP, 2.0);
+        assert_eq!(menu::WIDTH, 204.0);
+        assert_eq!(menu::PANEL_PAD, 5.0);
+        assert_eq!(menu::ITEM_GAP, 0.0);
         assert_eq!(menu::ROW_H, 30.0);
         assert_eq!(menu::ROW_PAD_X, 9.0);
-        assert_eq!(menu::ICON, 14.0);
+        assert_eq!(menu::ICON, 15.0);
+        assert_eq!(menu::ICON_GAP, 9.0);
         assert_eq!(menu::FONT, 12.5);
-        assert_eq!(menu::SHORTCUT_FONT, 11.0);
+        assert_eq!(menu::SHORTCUT_FONT, 12.0);
         assert_eq!(menu::ROW_RADIUS, 7.0);
         assert_eq!(menu::PANEL_RADIUS, crate::palette::RADIUS_CARD);
-        assert_eq!(menu::SEP_H, 7.0);
+        assert_eq!(menu::SEP_H, 9.0);
+        assert_eq!(menu::SEP_PAD_X, 5.0);
         assert_eq!(menu::SECTION_FONT, 11.0);
         assert_eq!(menu::FOLDER_MAX_ROWS, 5);
+        assert_eq!(menu::SWATCH_ROW_H, 30.0);
+        assert_eq!(menu::SWATCH_DOT, 15.0);
     }
 }

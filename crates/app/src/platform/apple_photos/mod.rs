@@ -1,4 +1,4 @@
-//! Apple / iCloud 照片只读外部源平台桥（PhotoKit）。
+//! iCloud 照片只读外部源平台桥（PhotoKit）。
 //!
 //! 只读取元数据、缩略图、按需预览与原件；绝不写入、编辑或删除系统照片库。
 //! 非 macOS 平台提供空桩，保证跨平台条件编译安全。
@@ -6,25 +6,16 @@
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use fullfold_core::apple_photos::{ApplePhotoAsset, PhotoPermission};
-
-/// macOS 官方 Apple 标志，供三个外部来源入口共用。
-pub(crate) fn brand_image(is_dark: bool) -> Option<Arc<gpui_kit::RenderImage>> {
-    #[cfg(target_os = "macos")]
-    {
-        macos::brand_image(is_dark)
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = is_dark;
-        None
-    }
-}
+use fullfold_core::apple_photos::{ApplePhotoAlbumsSnapshot, ApplePhotoAsset, PhotoPermission};
 
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
+mod macos_albums;
+#[cfg(target_os = "macos")]
 mod macos_image;
+#[cfg(feature = "devtools")]
+mod synthetic;
 
 /// 缩略图任务在云端占位时的错误哨兵（UI 据此显示云朵占位而不是失败图标）。
 pub(crate) const CLOUD_ONLY_ERROR: &str = "ICLOUD_ONLY";
@@ -32,6 +23,72 @@ pub(crate) const CLOUD_ONLY_ERROR: &str = "ICLOUD_ONLY";
 pub(crate) const CANCELED_ERROR: &str = "CANCELED";
 /// 全库枚举被取消时返回的错误文本。
 pub(crate) const FETCH_CANCELED_ERROR: &str = "CANCELED";
+/// 暂时性超时错误前缀：与永久失败区分，UI 可据此安排受控退避重试。
+pub(crate) const TIMEOUT_ERROR_PREFIX: &str = "ICLOUD_TIMEOUT:";
+/// 后台拥塞/暂时拒绝错误前缀：不代表照片本身永久失败。
+pub(crate) const BUSY_ERROR_PREFIX: &str = "ICLOUD_BUSY:";
+
+/// 缩略图任务错误分类：云端占位不是失败，超时/拥塞可恢复，其余为永久失败。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum ThumbErrorKind {
+    CloudOnly,
+    Canceled,
+    Timeout,
+    Busy,
+    InvalidData,
+    Permanent,
+}
+
+pub(crate) fn encode_timeout_error(message: &str) -> String {
+    format!("{TIMEOUT_ERROR_PREFIX}{message}")
+}
+
+pub(crate) fn encode_busy_error(message: &str) -> String {
+    format!("{BUSY_ERROR_PREFIX}{message}")
+}
+
+pub(crate) fn classify_thumb_error(message: &str) -> ThumbErrorKind {
+    if message == CLOUD_ONLY_ERROR {
+        ThumbErrorKind::CloudOnly
+    } else if message == CANCELED_ERROR {
+        ThumbErrorKind::Canceled
+    } else if message.starts_with(TIMEOUT_ERROR_PREFIX) {
+        ThumbErrorKind::Timeout
+    } else if message.starts_with(BUSY_ERROR_PREFIX) {
+        ThumbErrorKind::Busy
+    } else {
+        ThumbErrorKind::Permanent
+    }
+}
+
+/// 跨平台原子写入缓存文件（先写临时文件再 rename，避免旧图/半文件写回）。
+pub(crate) fn write_cache_file(dest: &std::path::Path, bytes: &[u8]) -> std::result::Result<(), String> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    if let Some(parent) = dest.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| {
+            crate::i18n::tf("创建缓存目录失败：{}", &[("0", e.to_string())])
+        })?;
+    }
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    let mut tmp = dest.as_os_str().to_os_string();
+    tmp.push(format!(".{seq}.tmp"));
+    let tmp = std::path::PathBuf::from(tmp);
+    std::fs::write(&tmp, bytes).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        crate::i18n::tf("写入缓存失败：{}", &[("0", e.to_string())])
+    })?;
+    std::fs::rename(&tmp, dest).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        crate::i18n::tf("替换缓存失败：{}", &[("0", e.to_string())])
+    })?;
+    #[cfg(not(target_family = "wasm"))]
+    fullfold_core::cache::trim_after_cache_write(dest, Some(dest));
+    if !dest.is_file() {
+        return Err(crate::i18n::t("缓存文件写入后丢失").to_string());
+    }
+    Ok(())
+}
 
 /// 从 `QuietImage::thumb_source` 的合成路径还原 Apple 照片 localIdentifier。
 pub(crate) fn source_local_id(path: &std::path::Path) -> Option<String> {
@@ -52,13 +109,26 @@ pub(crate) fn id_hash_hex(local_id: &str) -> String {
     out
 }
 
-/// 当前平台是否支持 Apple / iCloud 照片外部源。
+/// 自动/本地 Apple 缩略图缓存目标路径（跨平台纯计算，不触盘）。
+pub(crate) fn thumb_cache_path(cache_root: &std::path::Path, local_id: &str, px: u32) -> std::path::PathBuf {
+    let hash = id_hash_hex(local_id);
+    cache_root
+        .join("apple-photos")
+        .join("thumbs")
+        .join(format!("{hash}-{px}.jpg"))
+}
+
+/// 当前平台是否支持 iCloud 照片外部源。
 pub(crate) const fn supported() -> bool {
     cfg!(target_os = "macos")
 }
 
 /// 随 App 失活同步推进，供窗口激活回调之前的绘制使用。
 pub(crate) fn foreground_epoch() -> u64 {
+    #[cfg(feature = "devtools")]
+    if let Some(epoch) = synthetic::epoch() {
+        return epoch;
+    }
     #[cfg(target_os = "macos")]
     {
         macos::foreground_epoch()
@@ -71,6 +141,10 @@ pub(crate) fn foreground_epoch() -> u64 {
 
 /// Apple 展示与侧栏计数的前台会话号，仅在界面线程调用。
 pub(crate) fn active_foreground_epoch() -> Option<u64> {
+    #[cfg(feature = "devtools")]
+    if let Some(epoch) = synthetic::epoch() {
+        return Some(epoch);
+    }
     #[cfg(target_os = "macos")]
     {
         macos::active_foreground_epoch()
@@ -83,6 +157,11 @@ pub(crate) fn active_foreground_epoch() -> Option<u64> {
 
 /// 核对部分授权集合，仅比较同一查询中的总数与标识。
 pub(crate) fn limited_scope_matches(ids: &[String]) -> Option<bool> {
+    #[cfg(feature = "devtools")]
+    if synthetic::active() {
+        let _ = ids;
+        return Some(true);
+    }
     #[cfg(target_os = "macos")]
     {
         macos::limited_scope_matches(ids)
@@ -174,6 +253,10 @@ mod headless_probe_tests {
 
 /// 读取当前照片库授权状态。
 pub(crate) fn authorization_status() -> PhotoPermission {
+    #[cfg(feature = "devtools")]
+    if synthetic::active() {
+        return synthetic::authorization_status();
+    }
     #[cfg(target_os = "macos")]
     {
         macos::authorization_status()
@@ -186,6 +269,11 @@ pub(crate) fn authorization_status() -> PhotoPermission {
 
 /// 请求照片库只读访问授权；回调最终授权状态（在后台线程调用）。
 pub(crate) fn request_authorization(callback: impl FnOnce(PhotoPermission) + Send + 'static) {
+    #[cfg(feature = "devtools")]
+    if synthetic::active() {
+        synthetic::request_authorization(callback);
+        return;
+    }
     #[cfg(target_os = "macos")]
     {
         macos::request_authorization(callback);
@@ -205,6 +293,10 @@ pub(crate) fn fetch_assets() -> Result<Vec<ApplePhotoAsset>, String> {
 pub(crate) fn fetch_assets_cancellable(
     cancel: Option<&AtomicBool>,
 ) -> Result<Vec<ApplePhotoAsset>, String> {
+    #[cfg(feature = "devtools")]
+    if synthetic::active() {
+        return synthetic::fetch_assets(cancel);
+    }
     #[cfg(target_os = "macos")]
     {
         macos::fetch_assets(cancel)
@@ -212,7 +304,28 @@ pub(crate) fn fetch_assets_cancellable(
     #[cfg(not(target_os = "macos"))]
     {
         let _ = cancel;
-        Err(crate::i18n::t("当前平台不支持 Apple 照片").to_string())
+        Err(crate::i18n::t("当前平台不支持 iCloud 照片").to_string())
+    }
+}
+
+/// 可取消的用户相簿与「最近添加」智能相簿只读枚举：仅返回当前授权范围内含可见资产的相簿。
+pub(crate) fn fetch_albums_cancellable(
+    expected_limited_ids: Option<&[String]>,
+    cancel: Option<&AtomicBool>,
+) -> Result<ApplePhotoAlbumsSnapshot, String> {
+    #[cfg(feature = "devtools")]
+    if synthetic::active() {
+        let _ = expected_limited_ids;
+        return synthetic::fetch_albums(cancel);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos_albums::fetch_albums(expected_limited_ids, cancel)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (expected_limited_ids, cancel);
+        Err(crate::i18n::t("当前平台不支持 iCloud 照片").to_string())
     }
 }
 
@@ -220,6 +333,12 @@ pub(crate) fn fetch_assets_cancellable(
 ///
 /// 未授权 / 平台不支持时直接返回 `None`，不弹窗、不扫描、不触发磁盘 IO。
 pub(crate) fn asset_count_lightweight() -> Option<usize> {
+    #[cfg(feature = "devtools")]
+    if synthetic::active() {
+        return asset_count_if_readable(synthetic::authorization_status(), true, || {
+            Some(synthetic::asset_count())
+        });
+    }
     asset_count_if_readable(authorization_status(), supported(), || {
         #[cfg(target_os = "macos")]
         {
@@ -247,6 +366,10 @@ pub(crate) fn asset_count_if_readable(
 
 /// 按需读取真实原件文件名（导入 / 导出时使用；网格枚举不逐张查询）。
 pub(crate) fn original_filename(local_id: &str) -> Option<String> {
+    #[cfg(feature = "devtools")]
+    if synthetic::active() {
+        return synthetic::original_filename(local_id);
+    }
     #[cfg(target_os = "macos")]
     {
         macos::original_filename(local_id)
@@ -267,7 +390,11 @@ pub(crate) fn thumbnail_jpeg(
     if is_canceled(cancel.as_deref()) {
         return ThumbOutcome::Canceled;
     }
-    #[cfg(target_os = "macos")]
+        #[cfg(feature = "devtools")]
+    if synthetic::active() {
+        return synthetic::thumbnail_jpeg(local_id, px, cancel);
+    }
+#[cfg(target_os = "macos")]
     {
         macos::thumbnail_jpeg(local_id, px, cancel)
     }
@@ -288,7 +415,11 @@ pub(crate) fn auto_thumb_jpeg(
     if is_canceled(cancel.as_deref()) {
         return ThumbOutcome::Canceled;
     }
-    #[cfg(target_os = "macos")]
+        #[cfg(feature = "devtools")]
+    if synthetic::active() {
+        return synthetic::auto_thumb_jpeg(local_id, px, cancel);
+    }
+#[cfg(target_os = "macos")]
     {
         macos::auto_thumb_jpeg(local_id, px, cancel)
     }
@@ -309,7 +440,11 @@ pub(crate) fn preview_jpeg(
     if is_canceled(cancel.as_deref()) {
         return ThumbOutcome::Canceled;
     }
-    #[cfg(target_os = "macos")]
+        #[cfg(feature = "devtools")]
+    if synthetic::active() {
+        return synthetic::preview_jpeg(local_id, width, height, cancel);
+    }
+#[cfg(target_os = "macos")]
     {
         macos::preview_jpeg(local_id, width, height, cancel)
     }
@@ -328,7 +463,11 @@ pub(crate) fn transcode_photo_jpeg(
     if is_canceled(cancel.as_deref()) {
         return ThumbOutcome::Canceled;
     }
-    #[cfg(target_os = "macos")]
+        #[cfg(feature = "devtools")]
+    if synthetic::active() {
+        return synthetic::transcode_photo_jpeg(local_id, cancel);
+    }
+#[cfg(target_os = "macos")]
     {
         macos::transcode_photo_jpeg(local_id, cancel)
     }
@@ -348,7 +487,11 @@ pub(crate) fn export_original(
     if is_canceled(cancel.as_deref()) {
         return ThumbOutcome::Canceled;
     }
-    #[cfg(target_os = "macos")]
+        #[cfg(feature = "devtools")]
+    if synthetic::active() {
+        return ThumbOutcome::CloudOnly;
+    }
+#[cfg(target_os = "macos")]
     {
         macos::export_original(local_id, dest, cancel)
     }
@@ -483,9 +626,9 @@ pub(crate) fn classify_image_result(
     ImageCallbackDecision::Failed(crate::i18n::t("无法读取照片图像").to_string())
 }
 
-/// 图片读取超时的固定结果：是失败而非云端，允许用户重试。
+/// 图片读取超时的固定结果：可恢复的超时，不冒充云端，允许受控重试。
 pub(crate) fn photo_read_timeout_outcome() -> ThumbOutcome {
-    ThumbOutcome::Failed(crate::i18n::t("等待照片读取超时").to_string())
+    ThumbOutcome::TimedOut(crate::i18n::t("等待照片读取超时").to_string())
 }
 
 /// 缩略图 / 预览 / 原件拉取结果。
@@ -497,6 +640,10 @@ pub(crate) enum ThumbOutcome {
     CloudOnly,
     /// 任务已被取消（代际过期）。
     Canceled,
-    /// 其它失败。
+    /// 本地/网络等待超时（可恢复，独立于云端与永久失败）。
+    TimedOut(String),
+    /// 暂时拥塞 / 后台队列满（可恢复）。
+    Busy(String),
+    /// 其它永久失败。
     Failed(String),
 }

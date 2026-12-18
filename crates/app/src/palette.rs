@@ -279,9 +279,9 @@ pub fn glass_base_left(sidebar_w: f32) -> f32 {
 #[cfg(target_family = "wasm")]
 pub fn web_glass_panel(p: &Palette) -> Hsla {
     if p.is_dark {
-        with_alpha(0x161618, 0.66)
+        with_alpha(0x1C1C1E, 0.76)
     } else {
-        with_alpha(0xFFFFFF, 0.24)
+        with_alpha(0xF7F7F8, 0.68)
     }
 }
 
@@ -348,17 +348,17 @@ pub fn glass_panel(p: &Palette, fullscreen: bool) -> Hsla {
     #[cfg(target_os = "macos")]
     {
         if crate::native_glass::supported() {
+            // 中性雾面：浅色近白提亮压平壁纸、深色中性炭灰，去色柔化背景；
+            // 主页、设置与外部图库三处侧栏都经这里取同一份玻璃底色。
             if p.is_dark {
-                with_alpha(0x161618, 0.72)
+                with_alpha(0x1C1C1E, 0.76)
             } else {
-                // 浅色模式铺一层很薄的瓷白：既保留液态玻璃的折射通透，
-                // 又把底下的壁纸提亮压平，侧栏文字不再发灰发闷。
-                with_alpha(0xFFFFFF, 0.22)
+                with_alpha(0xF7F7F8, 0.68)
             }
         } else if p.is_dark {
-            with_alpha(0x161618, 0.36)
+            with_alpha(0x1C1C1E, 0.46)
         } else {
-            with_alpha(0xFFFFFF, 0.30)
+            with_alpha(0xF7F7F8, 0.46)
         }
     }
     #[cfg(target_os = "windows")]
@@ -375,24 +375,13 @@ pub fn glass_panel(p: &Palette, fullscreen: bool) -> Hsla {
 /// 深色玻璃态采用轻柔亮透叠层。网页演示版没有原生玻璃开关，直接走同一组玻璃取值，
 /// 彻底告别实心灰块选中条。
 pub fn sidebar_active(p: &Palette, fullscreen: bool) -> Hsla {
-    #[cfg(target_family = "wasm")]
-    {
-        let _ = fullscreen;
-        if p.is_dark {
-            with_alpha(0xFFFFFF, 0.14)
-        } else {
-            with_alpha(0x000000, 0.085)
-        }
-    }
-    #[cfg(not(target_family = "wasm"))]
-    if glass_enabled() && !fullscreen {
-        if p.is_dark {
-            with_alpha(0xFFFFFF, 0.14)
-        } else {
-            with_alpha(0x000000, 0.085)
-        }
+    // 统一三处侧栏的选中语言：浅色近白微浮选中（配合共享微投影），深色中性提亮炭灰；
+    // 关闭透明后仍以实底近白选中，不再退回偏灰的黑色叠层。
+    let _ = fullscreen;
+    if p.is_dark {
+        with_alpha(0xFFFFFF, 0.12)
     } else {
-        p.active
+        with_alpha(0xFFFFFF, 0.82)
     }
 }
 
@@ -405,7 +394,7 @@ pub fn sidebar_pill(p: &Palette, fullscreen: bool) -> Hsla {
         if p.is_dark {
             with_alpha(0xFFFFFF, 0.12)
         } else {
-            with_alpha(0xFFFFFF, 0.46)
+            with_alpha(0xFFFFFF, 0.62)
         }
     }
     #[cfg(not(target_family = "wasm"))]
@@ -413,7 +402,7 @@ pub fn sidebar_pill(p: &Palette, fullscreen: bool) -> Hsla {
         if p.is_dark {
             with_alpha(0xFFFFFF, 0.14)
         } else {
-            with_alpha(0xFFFFFF, 0.42)
+            with_alpha(0xFFFFFF, 0.62)
         }
     } else {
         glass_pill(p)
@@ -548,6 +537,18 @@ impl Palette {
             badge: hsla(0., 0., 0.05, 0.72),
             is_dark: true,
         }
+    }
+}
+
+/// 弹出菜单统一底色（V9 主稿 `--glass`：浅色近白、深色中性炭灰，略带通透）。
+///
+/// 菜单本身沿用 GPUI 实层渲染，不依赖原生窗口毛玻璃；浅/深都取同一份半透明白/炭灰，
+/// 与 `popup_shadow`、1px 边框一起还原主稿的浮层层次。
+pub fn menu_surface(p: &Palette) -> Hsla {
+    if p.is_dark {
+        with_alpha(0x2A2B2D, 0.96)
+    } else {
+        with_alpha(0xFFFFFF, 0.96)
     }
 }
 

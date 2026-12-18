@@ -11,7 +11,7 @@ use crate::palette::alpha_mul;
 use crate::ui::settings_modal::{
     button_shell, group_surface, SettingsButtonKind, SettingsStyle,
 };
-use crate::ui::widgets::icon_el;
+use crate::ui::widgets::{icon_el, with_icon_tip, TipPlacement};
 use crate::AppView;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::scroll::ScrollableElement;
@@ -20,13 +20,13 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::path::Path;
 
-/// 卡片宽度（冻结值）：够放下最近库路径，又明显小于常规窗口。
-pub(crate) const WELCOME_CARD_W: f32 = 440.0;
-/// 卡片圆角（冻结值）：与设置/导出等新弹窗统一的 14px 克制圆角。
-pub(crate) const WELCOME_CARD_RADIUS: f32 = 14.0;
-/// 欢迎卡顶部固定锚点上限（逻辑像素）：切换内容时卡片顶部绝不上下跳动。
-const WELCOME_CARD_TOP_ANCHOR: f32 = 56.0;
-/// 默认（及安全兜底）的储存库文件夹名：文稿/Fullfold、桌面/Fullfold…
+/// 卡片宽度（对齐第九版主稿 `.libCore` `min(372px, calc(100vw - 36px))`）。
+pub(crate) const WELCOME_CARD_W: f32 = 372.0;
+/// 浏览器扩展引导卡沿用较宽规格以容纳配对步骤。
+const EXTENSION_GUIDE_CARD_W: f32 = 440.0;
+/// 卡片圆角（对齐 `.libCore` 克制大圆角）。
+pub(crate) const WELCOME_CARD_RADIUS: f32 = 18.0;
+/// 默认（及安全兜底）的资料库文件夹名：文稿/Fullfold、桌面/Fullfold…
 pub(crate) const DEFAULT_LIBRARY_FOLDER: &str = "Fullfold";
 
 /// 切换模式（应用内主动换库）才允许 Esc / 点蒙层关闭；首次建库必须留在引导层。
@@ -34,14 +34,36 @@ pub(crate) fn onboarding_can_dismiss(can_cancel: bool) -> bool {
     can_cancel
 }
 
-/// 两种模式的标签与主标题：首次建库是建档引导，切换模式只做换库。
+/// 场景 54 切库弹层按真实 `nav:library` 按钮矩形定位；侧栏折叠或无可见锚点时回退左下安全区。
+pub(crate) fn local_switcher_placement(
+    anchor: Option<crate::overlay_pos::Rect>,
+    card_w: f32,
+    base_max_h: f32,
+    vp_w: f32,
+    vp_h: f32,
+) -> (f32, f32, f32) {
+    let max_left = (vp_w - card_w - 8.0).max(8.0);
+    if let Some(r) = anchor {
+        let left = r.x.clamp(8.0, max_left);
+        let bottom = (vp_h - r.y + 8.0).clamp(16.0, (vp_h - 160.0).max(16.0));
+        let max_h = (r.y - 24.0).clamp(160.0, base_max_h.max(160.0));
+        (left, bottom, max_h)
+    } else {
+        let left = 12.0_f32.min(max_left);
+        let bottom = 16.0_f32;
+        let max_h = (vp_h - bottom - 20.0).clamp(160.0, base_max_h.max(160.0));
+        (left, bottom, max_h)
+    }
+}
+
+/// 两种模式的标签与主标题：用词统一「资料库」。
 pub(crate) fn onboarding_heading(can_cancel: bool) -> (&'static str, &'static str) {
     if can_cancel {
-        (crate::i18n::t("切换或新建储存库"), crate::i18n::t("切换储存库"))
+        (crate::i18n::t("切换或新建资料库"), crate::i18n::t("切换资料库"))
     } else {
         (
-            crate::i18n::t("首次使用 · 选择储存位置"),
-            crate::i18n::t("一键开始，或自选位置\n建立你的储存库（内含剪藏与图库）"),
+            crate::i18n::t("首次使用 · 创建资料库"),
+            crate::i18n::t("新建资料库"),
         )
     }
 }
@@ -62,25 +84,18 @@ pub(crate) fn is_current_library(entry: &str, current_root: Option<&Path>) -> bo
     current_root.is_some_and(|root| Path::new(entry) == root)
 }
 
-/// 欢迎卡顶部锚点：常规窗口固定，小窗口时向下自适应，内容切换不上下跳动。
-pub(crate) fn welcome_card_top(viewport_h: f32) -> f32 {
-    WELCOME_CARD_TOP_ANCHOR
-        .min(((viewport_h - 280.0).max(32.0)) * 0.5)
-        .max(12.0)
-}
-
-/// 悬浮卡片矩形（逻辑像素，顶左原点）：顶部固定锚点 + 水平居中，高度只向下延伸并受视口安全边距约束。
+/// 悬浮卡片外框矩形（逻辑像素，顶左原点）：水平与垂直居中，受视口安全边距约束。
 pub(crate) fn welcome_card_rect(viewport_w: f32, viewport_h: f32) -> (f32, f32, f32, f32) {
-    let w = WELCOME_CARD_W.min((viewport_w - 32.0).max(280.0));
-    let y = welcome_card_top(viewport_h);
-    let h = (viewport_h - y - 16.0).max(200.0);
-    let x = ((viewport_w - w) / 2.0).max(0.0);
+    let w = WELCOME_CARD_W.min((viewport_w - 36.0).max(280.0));
+    let h = (viewport_h - 48.0).max(200.0);
+    let x = ((viewport_w - w) * 0.5).max(0.0);
+    let y = ((viewport_h - h) * 0.5).max(16.0);
     (x, y, w, h)
 }
 
 impl AppView {
     /// 打开文件夹选择器。`new_library` 为 true 时走防毁盘的安全落点逻辑。
-    fn onboarding_open_picker(
+    pub(super) fn onboarding_open_picker(
         &mut self,
         title: &'static str,
         new_library: bool,
@@ -98,36 +113,12 @@ impl AppView {
                     path
                 };
                 if let Some(w) = &mut this.welcome {
-                    w.busy = true;
-                    w.error = None;
+                    w.created_new = new_library;
                 }
-                this.bg.send(Job::Open { path });
-                cx.notify();
+                this.request_library_switch(path, cx);
             });
         })
         .detach();
-    }
-
-    /// 一键默认位置：文稿/Fullfold。无需选目录即可开始，随时可以换地方。
-    fn onboarding_default_location(&mut self, cx: &mut Context<Self>) {
-        if self.welcome.as_ref().is_some_and(|w| w.busy) {
-            return;
-        }
-        let Some(root) = crate::platform::caps::default_library_root() else {
-            if let Some(w) = &mut self.welcome {
-                w.error = Some(
-                    crate::i18n::t("没能定位到「文稿」文件夹，请点「自定义位置」手动选择一个文件夹").into(),
-                );
-            }
-            cx.notify();
-            return;
-        };
-        if let Some(w) = &mut self.welcome {
-            w.busy = true;
-            w.error = None;
-        }
-        self.bg.send(Job::Open { path: root });
-        cx.notify();
     }
 
     fn onboarding_open_path(&mut self, path: String, cx: &mut Context<Self>) {
@@ -135,51 +126,13 @@ impl AppView {
             return;
         }
         if let Some(w) = &mut self.welcome {
-            w.busy = true;
-            w.error = None;
+            w.created_new = false;
         }
-        self.bg.send(Job::Open {
-            path: std::path::PathBuf::from(path),
-        });
-        cx.notify();
-    }
-
-    fn onboarding_action_button(
-        &self,
-        key: &str,
-        label: &str,
-        icon: IconName,
-        primary: bool,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let s = SettingsStyle::for_palette(self.palette.is_dark);
-        let hover = self.hover_value(key);
-        let kind = if primary {
-            SettingsButtonKind::Primary
-        } else {
-            SettingsButtonKind::Secondary
-        };
-        let fg = match kind {
-            SettingsButtonKind::Primary => s.ink_fg,
-            _ => crate::palette::mix(s.text, s.text_strong, hover),
-        };
-        let key = key.to_string();
-        button_shell(&s, &key, kind, hover, true)
-            .w_full()
-            .h(px(32.))
-            .gap(px(8.))
-            .text_size(px(13.))
-            .cursor_pointer()
-            .child(icon_el(icon, 15., fg))
-            .child(label.to_string())
-            .on_hover(cx.listener(move |this, h: &bool, _, cx| {
-                this.set_hover_target(&key, if *h { 1. } else { 0. });
-                cx.notify();
-            }))
+        let _ = self.request_library_switch(std::path::PathBuf::from(path), cx);
     }
 
     /// 轻量次级文字按钮（切换模式下的「重新扫描当前库」等）。
-    fn onboarding_text_button(
+    pub(super) fn onboarding_text_button(
         &self,
         key: &str,
         label: &str,
@@ -203,313 +156,318 @@ impl AppView {
             }))
     }
 
-    /// 切换模式卡片头部的「返回」：关闭引导层回到主界面（首次建库不出现）。
-    fn onboarding_back_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+    /// 返回切库列表的轻量按钮。
+    pub(super) fn onboarding_back_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let s = SettingsStyle::for_palette(self.palette.is_dark);
         let hover = self.hover_value("onb:back");
         let fg = crate::palette::mix(s.text2, s.text_strong, hover);
         button_shell(&s, "onb:back", SettingsButtonKind::Secondary, hover, true)
-            .h(px(26.))
-            .px(px(9.))
+            .h(px(28.))
+            .px(px(10.))
             .gap(px(5.))
-            .text_size(px(11.5))
-            .child(icon_el(IconName::ArrowLeft, 12., fg))
+            .text_size(px(12.))
+            .child(icon_el(IconName::ArrowLeft, 12.5, fg))
             .child(crate::i18n::t("返回"))
             .on_hover(cx.listener(|this, h: &bool, _, cx| {
                 this.set_hover_target("onb:back", if *h { 1. } else { 0. });
                 cx.notify();
             }))
+    }
+
+    /// 卡片内的建库 / 切库操作区（对齐 v9 `.libCore`：切库态最近列表置顶，新建态名称与位置同组）。
+    fn render_onboarding_actions(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let p = self.palette;
+        let s = SettingsStyle::for_palette(p.is_dark);
+        let (busy, error, can_cancel, mode_new) = match self.welcome.as_ref() {
+            Some(w) => (w.busy, w.error.clone(), w.can_cancel, w.mode_new),
+            None => (false, None, false, true),
+        };
+        let current_root = self.lib.as_ref().map(|l| l.root.clone());
+        let recent: Vec<String> = self.settings.recent.clone();
+
+        // ---- 顶栏（v9 `.lfTop`：左图标+标题，右圆形关闭按钮；首次建库不可关闭） ----
+        let close_hover = self.hover_value("onb:close");
+        let close_btn = div()
+            .id("onb:close")
+            .w(px(24.))
+            .h(px(24.))
+            .rounded_full()
+            .bg(if close_hover > 0.01 { s.hover } else { s.group_bg })
+            .border_1()
+            .border_color(p.divider)
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .child(icon_el(
+                IconName::X,
+                13.,
+                crate::palette::mix(s.text3, s.text_strong, close_hover),
+            ))
+            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                this.set_hover_target("onb:close", if *h { 1. } else { 0. });
+                cx.notify();
+            }))
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                 this.close_welcome();
                 cx.notify();
-            }))
-    }
+            }));
 
-    /// 卡片内的建库操作区。
-    fn render_onboarding_actions(&mut self, cx: &mut Context<Self>) -> Div {
-        let p = self.palette;
-        let s = SettingsStyle::for_palette(p.is_dark);
-        let (busy, error) = match self.welcome.as_ref() {
-            Some(w) => (w.busy, w.error.clone()),
-            None => (false, None),
-        };
-        let can_cancel = self.welcome.as_ref().is_some_and(|w| w.can_cancel);
-        let current = self.lib.as_ref().map(|l| (l.name.clone(), l.root.clone()));
-        let current_name = current.as_ref().map(|(name, _)| name.clone());
-        let current_root = current.as_ref().map(|(_, root)| root.as_path());
-        let recent: Vec<String> = self.settings.recent.clone();
+        let header = h_flex()
+            .w_full()
+            .px(px(4.))
+            .justify_between()
+            .items_center()
+            .gap(px(8.))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .items_center()
+                    .gap(px(7.))
+                    .child(icon_el(
+                        if mode_new { IconName::FolderPlus } else { IconName::Folder },
+                        15.5,
+                        s.text_strong,
+                    ))
+                    .child(
+                        div()
+                            .text_size(px(14.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(s.text_strong)
+                            .child(if mode_new {
+                                onboarding_heading(false).1
+                            } else {
+                                onboarding_heading(true).1
+                            }),
+                    ),
+            )
+            .when(can_cancel, |row| row.child(close_btn));
 
-        let mut main = v_flex().w_full().gap(px(18.));
-
+        let mut main = v_flex().w_full().gap(px(10.));
         if busy {
             main = main.child(
                 h_flex()
                     .w_full()
+                    .py(px(12.))
                     .gap(px(8.))
                     .items_center()
                     .text_size(px(13.))
                     .text_color(s.text2)
                     .child(icon_el(IconName::LoaderCircle, 15., s.text2))
-                    .child(crate::i18n::t("正在打开储存库…（大库首次建索引需要几秒）")),
+                    .child(crate::i18n::t("正在打开资料库…（大库首次建索引需要几秒）")),
             );
+        } else if mode_new {
+            main = main.child(self.render_onboarding_new_form(&s, can_cancel, &recent, window, cx));
         } else {
-            let default_path = crate::platform::caps::default_library_root()
-                .map(|path| path.display().to_string())
-                .unwrap_or_else(|| crate::i18n::tf("文稿/{DEFAULT_LIBRARY_FOLDER}", &[("DEFAULT_LIBRARY_FOLDER", format!("{}", DEFAULT_LIBRARY_FOLDER))]));
-            let mut buttons = v_flex()
-                .w_full()
-                .items_center()
-                .gap(px(10.))
-                .child(
-                    v_flex()
+            // 切换资料库视图：最近列表置顶（当前库带 ✓ 徽章，点击直接关闭），底栏「打开其他… | 新建资料库」。
+            if !recent.is_empty() {
+                let mut list = v_flex()
+                    .id("onb:recent-list")
+                    .w_full()
+                    .gap(px(2.))
+                    .max_h(px(240.))
+                    .overflow_y_scrollbar();
+                for (i, r) in recent.iter().enumerate() {
+                    let key = format!("onb:recent:{i}");
+                    let hover = self.hover_value(&key);
+                    let is_current = is_current_library(r, current_root.as_deref());
+                    let name = Path::new(r)
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .filter(|n| !n.is_empty())
+                        .unwrap_or_else(|| r.clone());
+                    let short_path = super::onboarding_new::shorten_path_for_display(Path::new(r));
+                    let key2 = key.clone();
+                    let key3 = key.clone();
+                    let path = r.clone();
+                    let mut row = h_flex()
+                        .id(key.clone())
+                        .relative()
                         .w_full()
-                        .gap(px(5.))
-                        .child(
-                            self.onboarding_action_button(
-                                "onb:default",
-                                crate::i18n::t("一键使用默认位置开始"),
-                                IconName::FolderPlus,
-                                true,
-                                cx,
-                            )
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.onboarding_default_location(cx);
-                            })),
-                        )
+                        .min_h(px(46.))
+                        .px(px(9.))
+                        .py(px(6.))
+                        .gap(px(10.))
+                        .items_center()
+                        .rounded(px(9.))
+                        .bg(if is_current {
+                            alpha_mul(s.hover, 0.55 + 0.45 * hover)
+                        } else {
+                            alpha_mul(s.hover, hover)
+                        })
+                        .cursor_pointer()
                         .child(
                             div()
-                                .w_full()
-                                .text_size(px(10.5))
-                                .text_color(s.text3)
-                                .text_center()
-                                .child(crate::i18n::tf("将建在：{default_path}", &[("default_path", format!("{}", default_path))])),
-                        ),
-                )
-                .child(
-                    v_flex()
-                        .w_full()
-                        .gap(px(8.))
-                        .child(
-                            self.onboarding_action_button(
-                                "onb:new-custom",
-                                crate::i18n::t("自定义位置…"),
-                                IconName::FolderOpen,
-                                false,
-                                cx,
-                            )
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.onboarding_open_picker(crate::i18n::t("选择新储存库文件夹"), true, cx);
-                            })),
+                                .w(px(30.))
+                                .h(px(30.))
+                                .rounded(px(7.))
+                                .bg(s.hover)
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(icon_el(IconName::Folder, 14., s.text2)),
                         )
                         .child(
-                            self.onboarding_action_button(
-                                "onb:open",
-                                crate::i18n::t("打开已有储存库…"),
-                                IconName::FolderOpen,
-                                false,
-                                cx,
-                            )
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.onboarding_open_picker(crate::i18n::t("选择已有储存库文件夹"), false, cx);
+                            v_flex()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .gap(px(1.))
+                                .child(
+                                    div()
+                                        .text_size(px(13.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(s.text_strong)
+                                        .text_ellipsis()
+                                        .child(name),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .text_color(s.text3)
+                                        .text_ellipsis()
+                                        .child(short_path),
+                                ),
+                        );
+                    if is_current {
+                        row = row.child(
+                            h_flex()
+                                .h(px(19.))
+                                .px(px(7.))
+                                .gap(px(3.))
+                                .rounded_full()
+                                .items_center()
+                                .bg(s.modal_bg)
+                                .border_1()
+                                .border_color(p.divider)
+                                .text_size(px(10.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(s.text2)
+                                .child(icon_el(IconName::Check, 10., s.text2))
+                                .child(crate::i18n::t("当前")),
+                        );
+                    } else {
+                        row = row.child(icon_el(
+                            IconName::ChevronRight,
+                            13.,
+                            alpha_mul(s.text3, 0.45 + 0.55 * hover),
+                        ));
+                    }
+                    list = list.child(
+                        with_icon_tip(
+                            row.on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                                this.set_hover_target(&key2, if *h { 1. } else { 0. });
+                                if *h {
+                                    this.tip_enter("welcome", &key2);
+                                } else {
+                                    this.tip_leave("welcome", &key2);
+                                }
+                                cx.notify();
+                            }))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                if is_current && can_cancel {
+                                    this.close_welcome();
+                                    cx.notify();
+                                } else {
+                                    this.onboarding_open_path(path.clone(), cx);
+                                }
                             })),
+                            &p,
+                            self.active_tip(),
+                            &key3,
+                            TipPlacement::BelowLeft,
+                            r,
+                            None,
                         ),
-                );
+                    );
+                }
+                main = main.child(group_surface(&s).p(px(4.)).child(list));
+            }
             if can_cancel {
-                buttons = buttons.child(
-                    self.onboarding_text_button(
-                        "onb:rescan",
-                        crate::i18n::t("重新扫描当前储存库"),
-                        IconName::RotateCcw,
-                        cx,
-                    )
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.close_welcome();
-                        this.show_notice(crate::i18n::t("正在重新扫描储存库…").into());
-                        this.bg.send(Job::Rescan);
-                        cx.notify();
-                    })),
+                main = main.child(
+                    h_flex().w_full().justify_start().child(
+                        self.onboarding_text_button(
+                            "onb:rescan",
+                            crate::i18n::t("重新扫描当前资料库"),
+                            IconName::RotateCcw,
+                            cx,
+                        )
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.close_welcome();
+                            this.show_notice(crate::i18n::t("正在重新扫描资料库…").into());
+                            this.bg.send(Job::Rescan);
+                            cx.notify();
+                        })),
+                    ),
                 );
             }
-            main = main.child(buttons);
+            main = main.child(
+                h_flex()
+                    .w_full()
+                    .pt(px(2.))
+                    .justify_between()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        self.onboarding_text_button(
+                            "onb:open",
+                            crate::i18n::t("打开其他资料库…"),
+                            IconName::FolderOpen,
+                            cx,
+                        )
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.onboarding_open_picker(
+                                crate::i18n::t("选择已有资料库文件夹"),
+                                false,
+                                cx,
+                            );
+                        })),
+                    )
+                    .child(
+                        button_shell(&s, "onb:to-new", SettingsButtonKind::Secondary, self.hover_value("onb:to-new"), true)
+                            .h(px(30.))
+                            .px(px(11.))
+                            .gap(px(5.))
+                            .text_size(px(12.5))
+                            .text_color(s.text_strong)
+                            .cursor_pointer()
+                            .child(icon_el(IconName::Plus, 13.5, s.text_strong))
+                            .child(crate::i18n::t("新建资料库"))
+                            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                this.set_hover_target("onb:to-new", if *h { 1. } else { 0. });
+                                cx.notify();
+                            }))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                if let Some(w) = &mut this.welcome {
+                                    w.mode_new = true;
+                                    w.error = None;
+                                    w.place_menu_open = false;
+                                    w.name_dirty = false;
+                                    w.show_full_path = false;
+                                }
+                                cx.notify();
+                            })),
+                    ),
+            );
         }
 
         if let Some(err) = error {
             main = main.child(
                 div()
                     .w_full()
+                    .px(px(4.))
                     .text_size(px(12.))
                     .text_color(s.danger)
                     .child(err),
             );
         }
 
-        if !recent.is_empty() {
-            let mut list = v_flex()
-                .id("onb:recent-list")
-                .w_full()
-                .gap(px(2.))
-                .max_h(px(124.))
-                .overflow_y_scrollbar();
-            for (i, r) in recent.iter().enumerate() {
-                let key = format!("onb:recent:{i}");
-                let hover = self.hover_value(&key);
-                let is_current = is_current_library(r, current_root);
-                let name = Path::new(r)
-                    .file_name()
-                    .map(|n| n.to_string_lossy().to_string())
-                    .filter(|n| !n.is_empty())
-                    .unwrap_or_else(|| r.clone());
-                let key2 = key.clone();
-                let path = r.clone();
-                let mut row = h_flex()
-                    .id(key.clone())
-                    .w_full()
-                    .h(px(38.))
-                    .px(px(10.))
-                    .gap(px(9.))
-                    .items_center()
-                    .rounded(px(8.))
-                    .bg(alpha_mul(s.hover, hover))
-                    .cursor_pointer()
-                    .child(icon_el(IconName::Folder, 14., s.text3))
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .gap(px(1.))
-                            .child(
-                                div()
-                                    .text_size(px(12.5))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(s.text_strong)
-                                    .text_ellipsis()
-                                    .child(name),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(10.5))
-                                    .text_color(s.text3)
-                                    .text_ellipsis()
-                                    .child(path.clone()),
-                            ),
-                    );
-                if is_current {
-                    row = row.child(
-                        div()
-                            .h(px(16.))
-                            .px(px(7.))
-                            .rounded(px(8.))
-                            .flex()
-                            .items_center()
-                            .bg(s.group_bg)
-                            .text_size(px(9.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(s.text2)
-                            .child(crate::i18n::t("当前")),
-                    );
-                }
-                list = list.child(
-                    row.on_hover(cx.listener(move |this, h: &bool, _, cx| {
-                        this.set_hover_target(&key2, if *h { 1. } else { 0. });
-                        cx.notify();
-                    }))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.onboarding_open_path(path.clone(), cx);
-                    })),
-                );
-            }
-            main = main.child(
-                v_flex()
-                    .w_full()
-                    .gap(px(6.))
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(s.text3)
-                            .child(crate::i18n::t("最近打开过的储存库")),
-                    )
-                    .child(group_surface(&s).p(px(4.)).child(list)),
-            );
-        }
-
-        main = main.child(
-            div()
-                .w_full()
-                .pt(px(2.))
-                .text_size(px(11.5))
-                .text_color(s.text3)
-                .child(crate::i18n::t("随时可在主界面左下角切换或新建多个储存库 · 随时可导出或整体带走")),
-        );
-
-        let mut header = v_flex().w_full().items_start().gap(px(10.)).child(
-            h_flex()
-                .w_full()
-                .justify_between()
-                .items_center()
-                .child(
-                    div()
-                        .h(px(22.))
-                        .px(px(9.))
-                        .rounded(px(11.))
-                        .flex()
-                        .items_center()
-                        .bg(s.group_bg)
-                        .text_size(px(11.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(s.text2)
-                        .child(onboarding_heading(can_cancel).0),
-                )
-                .when(can_cancel, |row| row.child(self.onboarding_back_button(cx))),
-        );
-
-        if can_cancel {
-            if let Some(name) = &current_name {
-                header = header.child(
-                    h_flex()
-                        .h(px(22.))
-                        .px(px(9.))
-                        .gap(px(6.))
-                        .items_center()
-                        .rounded(px(11.))
-                        .bg(s.group_bg)
-                        .child(icon_el(IconName::Folder, 12., s.text2))
-                        .child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(s.text2)
-                                .child(crate::i18n::tf("当前 · {name}", &[("name", format!("{}", name))])),
-                        ),
-                );
-            }
-        }
-
-        header = header
-            .child(
-                div()
-                    .text_size(px(20.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .line_height(relative(1.3))
-                    .text_color(s.text_strong)
-                    .child(onboarding_heading(can_cancel).1),
-            )
-            .child(
-                div()
-                    .text_size(px(12.5))
-                    .line_height(relative(1.6))
-                    .text_color(s.text2)
-                    .child(if can_cancel {
-                        crate::i18n::t("选择另一个文件夹作为储存库，或新建一个；当前储存库会原样保留在你的磁盘上。")
-                    } else {
-                        crate::i18n::t("所有图片和文章都以普通文件保存在本地电脑，随时可复制、备份或带走，不绑定云账号。")
-                    }),
-            );
-
-        v_flex().w_full().gap(px(18.)).child(header).child(main)
+        v_flex().w_full().gap(px(14.)).child(header).child(main)
     }
 
     /// 建库引导：背景空壳 + 压暗蒙层 + 居中悬浮卡片（首次建库与切换库共用）。
-    pub(crate) fn render_first_run_onboarding(&mut self, cx: &mut Context<Self>) -> Div {
+    pub(crate) fn render_first_run_onboarding(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
         let s = SettingsStyle::for_palette(p.is_dark);
         let vp_w = self.viewport_w;
@@ -525,22 +483,41 @@ impl AppView {
             .map(|w| w.can_cancel)
             .unwrap_or(false);
 
-        let actions = self.render_onboarding_actions(cx);
-        let (_, card_top, card_w, card_max_h) = welcome_card_rect(vp_w, vp_h);
+        let guide_state = self.welcome.as_ref().and_then(|w| w.ext_guide.clone());
+        let is_guide = guide_state.is_some();
+        let actions = match guide_state {
+            Some(guide) => self.render_extension_guide(guide, cx),
+            None => self.render_onboarding_actions(window, cx),
+        };
+        let (_, _, base_card_w, base_card_max_h) = welcome_card_rect(vp_w, vp_h);
+        // 场景 54（软件内主动切换/新建资料库）按 `attachLocal($('.libraryBtn'), 'library')`
+        // 锚定在左下角库切换按钮上方、透明无蒙层向上展开；首次建库（53）与扩展引导（58）保持居中模态。
+        let is_local_switcher = can_cancel && !is_guide;
+        let card_w = if is_guide {
+            EXTENSION_GUIDE_CARD_W.min((vp_w - 32.0).max(280.0))
+        } else {
+            base_card_w
+        };
+        let switcher_anchor = if is_local_switcher && !self.chrome.sidebar_collapsed {
+            self.navigation.tile_rects.get_visible("nav:library", vp_w, vp_h)
+        } else {
+            None
+        };
+        let (switcher_left, switcher_bottom, switcher_max_h) =
+            local_switcher_placement(switcher_anchor, card_w, base_card_max_h, vp_w, vp_h);
+        let card_max_h = if is_local_switcher { switcher_max_h } else { base_card_max_h };
 
-        let card = v_flex()
+        let mut card = v_flex()
             .id("welcome-card")
             .w(px(card_w))
             .max_h(px(card_max_h))
-            .p(px(24.))
+            .p(px(12.))
             .rounded(px(WELCOME_CARD_RADIUS))
             .bg(s.modal_bg)
-            .shadow(s.dialog_shadow.clone())
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_scroll(|_, _, cx| cx.stop_propagation())
             .opacity(prog)
-            .mt(px(8.0 * (1.0 - prog)))
             .child(
                 v_flex()
                     .w_full()
@@ -549,6 +526,29 @@ impl AppView {
                     .id("welcome-body")
                     .child(actions),
             );
+        if is_local_switcher {
+            card = card
+                .border_1()
+                .border_color(p.border)
+                .shadow(crate::ui::widgets::popup_shadow(p.is_dark))
+                .mb(px(-5.0 * (1.0 - prog)));
+            return crate::ui::shared::modal_shell::local_frame()
+                .on_scroll(|_, _, cx| cx.stop_propagation())
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                        this.close_welcome();
+                        cx.notify();
+                    }),
+                )
+                .child(
+                    crate::ui::shared::modal_shell::anchored_bottom_left(switcher_left, switcher_bottom)
+                        .child(card),
+                );
+        }
+        card = card
+            .shadow(s.dialog_shadow.clone())
+            .mt(px(8.0 * (1.0 - prog)));
 
         // 顶部拖拽区：Windows 上右侧避让自绘窗口控制三键，不遮挡其命中区。
         #[allow(unused_mut)]
@@ -577,15 +577,19 @@ impl AppView {
             .on_scroll(|_, _, cx| cx.stop_propagation())
             .on_mouse_move(|_, _, cx| cx.stop_propagation())
             .child(
-                crate::ui::shared::modal_shell::top_centered(card_top).child(card),
+                crate::ui::shared::modal_shell::centered().child(card),
             )
             .child(drag);
         if can_cancel {
             // 点蒙层空白处取消；卡片自身 occlude 并拦截按下事件，不误关。
             root = root.on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                    this.close_welcome();
+                cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                    if is_guide {
+                        this.finish_extension_guide(true);
+                    } else {
+                        this.close_welcome();
+                    }
                     cx.notify();
                 }),
             );
@@ -595,89 +599,5 @@ impl AppView {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{
-        is_current_library, onboarding_can_dismiss, onboarding_heading, resolve_new_library_target,
-        welcome_card_rect, welcome_card_top, DEFAULT_LIBRARY_FOLDER, WELCOME_CARD_RADIUS,
-        WELCOME_CARD_W,
-    };
-    use std::path::Path;
-
-    #[test]
-    fn first_run_mode_cannot_be_dismissed() {
-        // 首次建库必须留在引导页：Esc / 返回都不应生效。
-        assert!(!onboarding_can_dismiss(false));
-        let (tag, title) = onboarding_heading(false);
-        assert_eq!(tag, "首次使用 · 选择储存位置");
-        assert!(title.contains("一键开始"), "{title}");
-        assert!(title.contains("储存库（内含剪藏与图库）"), "{title}");
-    }
-
-    #[test]
-    fn switch_mode_is_dismissable_with_switch_copy() {
-        // 应用内换库：Esc / 返回关闭回主界面，文案切换为换库语义。
-        assert!(onboarding_can_dismiss(true));
-        let (tag, title) = onboarding_heading(true);
-        assert_eq!(tag, "切换或新建储存库");
-        assert_eq!(title, "切换储存库");
-    }
-
-    #[test]
-    fn risky_folders_get_fullfold_subfolder() {
-        // 桌面/下载/文稿/主目录（按真实平台能力判定）与非空文件夹都下钻 Fullfold。
-        let home = crate::platform::caps::home_dir().expect("测试机应能解析主目录");
-        for dir in [
-            home.clone(),
-            home.join("Desktop"),
-            home.join("Downloads"),
-            home.join("Documents"),
-        ] {
-            let target = resolve_new_library_target(&dir, false);
-            assert_eq!(
-                target,
-                dir.join(DEFAULT_LIBRARY_FOLDER),
-                "特殊目录不允许原地建库：{}",
-                dir.display()
-            );
-        }
-        let ordinary = std::env::temp_dir().join("fullfold-onboarding-empty-check");
-        assert_eq!(resolve_new_library_target(&ordinary, false), ordinary);
-        assert_eq!(
-            resolve_new_library_target(&ordinary, true),
-            ordinary.join(DEFAULT_LIBRARY_FOLDER),
-            "非空目录必须下钻安全子文件夹"
-        );
-    }
-
-    #[test]
-    fn current_library_badge_matches_same_recent_path() {
-        let root = Path::new("C:/libs/main");
-        assert!(is_current_library("C:/libs/main", Some(root)));
-        assert!(!is_current_library("C:/libs/other", Some(root)));
-        assert!(!is_current_library("C:/libs/main", None));
-    }
-
-    #[test]
-    fn welcome_card_is_top_anchored_440_wide_and_rounded_14() {
-        // 冻结规格：悬浮小卡片约 440 宽、圆角 14；顶部固定锚点、水平居中，内容切换不上下跳动。
-        assert_eq!(WELCOME_CARD_W, 440.0);
-        assert_eq!(WELCOME_CARD_RADIUS, 14.0);
-        let (x, y, w, h) = welcome_card_rect(1360.0, 861.0);
-        assert_eq!(w, 440.0, "常规窗口下卡片取冻结宽度");
-        assert!((x * 2.0 + w - 1360.0).abs() < 0.01, "卡片水平居中");
-        assert_eq!(y, welcome_card_top(861.0), "卡片顶部固定在锚点");
-        assert!(y + h <= 861.0, "卡片高度不超出视口");
-        // 小窗口收窄到视口内，矩形始终合法。
-        let (x, y, w, h) = welcome_card_rect(420.0, 320.0);
-        assert!(w <= 420.0 && h <= 320.0);
-        assert!(x >= 0.0 && y >= 0.0 && x + w <= 420.01 && y + h <= 320.01);
-    }
-
-    #[test]
-    fn legacy_split_view_hero_layout_is_gone() {
-        // 旧版欢迎层是 56% 左分栏 + 巨幅 hero 图；现在卡片宽度必须是冻结的 440，
-        // 而不是随视口 56% 伸缩——这条断言在旧实现（hero 分栏仍存在）下不可能成立。
-        let (_, _, w, _) = welcome_card_rect(2000.0, 1000.0);
-        assert_eq!(w, 440.0, "欢迎层不再是整窗左右分栏");
-    }
-}
+#[path = "../../tests/unit/ui_onboarding_tests.rs"]
+mod tests;

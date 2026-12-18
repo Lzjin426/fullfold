@@ -77,6 +77,7 @@ fn payload_whitelists_candidates_with_state_labels_and_theme() {
     let dests = vec![
         "files/inline/a.png".to_string(),
         "files/inline/a%20b.png".to_string(),
+        "files/inline/c.png".to_string(),
         "   ".to_string(),
     ];
     let statuses = HashMap::from([
@@ -92,6 +93,12 @@ fn payload_whitelists_candidates_with_state_labels_and_theme() {
                 id: "img_2".into(),
             },
         ),
+        (
+            "files/inline/c.png".to_string(),
+            ArticleImageState::InGalleryUnlinked {
+                id: "img_3".into(),
+            },
+        ),
     ]);
     let payload = adopt_sync_payload("cap_1", &dests, &statuses, true);
     let value: serde_json::Value = serde_json::from_str(&payload).expect("valid JSON");
@@ -99,9 +106,11 @@ fn payload_whitelists_candidates_with_state_labels_and_theme() {
     assert_eq!(value["dark"], true);
     assert_eq!(value["images"]["files/inline/a.png"], "gallery");
     assert_eq!(value["images"]["files/inline/a b.png"], "trash");
-    assert_eq!(value["images"].as_object().map(|o| o.len()), Some(2));
+    assert_eq!(value["images"]["files/inline/c.png"], "unlinked");
+    assert_eq!(value["images"].as_object().map(|o| o.len()), Some(3));
     assert!(value["labels"]["add"].as_str().is_some_and(|s| !s.is_empty()));
     assert!(value["labels"]["added"].as_str().is_some_and(|s| !s.is_empty()));
+    assert!(value["labels"]["unlinked"].as_str().is_some_and(|s| !s.is_empty()));
 }
 
 #[::core::prelude::v1::test]

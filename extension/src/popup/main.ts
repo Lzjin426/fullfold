@@ -54,6 +54,7 @@ type OpState =
   | { type: 'warn'; title: string; detail: string; retryable?: boolean }
   | { type: 'info'; title: string; detail: string }
   | { type: 'failed'; title: string; detail: string; suggestImages: boolean }
+  | { type: 'partial'; title: string; detail: string; retryable: boolean; retryLabel?: string }
   | { type: 'success'; title: string; detail: string };
 
 interface State {
@@ -195,6 +196,15 @@ const els = {
   openGallery: el<HTMLButtonElement>('open-gallery'),
   dragSaveRow: el<HTMLDivElement>('drag-save-row'),
   dragSaveToggle: el<HTMLButtonElement>('drag-save-toggle'),
+  destName: el<HTMLSpanElement>('dest-name'),
+  closePopupBtn: el<HTMLButtonElement>('close-popup-btn'),
+  articleView: el<HTMLDivElement>('article-view'),
+  fieldsGroup: el<HTMLDivElement>('fields-group'),
+  pageTitle: el<HTMLElement>('page-title'),
+  pageMeta: el<HTMLElement>('page-meta'),
+  offlineRow: el<HTMLDivElement>('offline-row'),
+  offlineLabel: el<HTMLSpanElement>('offline-label'),
+  flushOfflineBtn: el<HTMLButtonElement>('flush-offline-btn'),
 };
 
 /** 把静态 HTML 上的 data-i18n* 文案切到当前语言（英文模式同样保持单行不换行错位）。 */
@@ -325,7 +335,10 @@ function alertCard(
     close.className = 'alert-close';
     close.setAttribute('aria-label', t('关闭提示'));
     close.textContent = '×';
-    close.addEventListener('click', () => setOp(null));
+    close.addEventListener('click', () => {
+      state.retry = null;
+      setOp(null);
+    });
     card.append(close);
   }
 
@@ -355,15 +368,37 @@ function connectionCard(): HTMLElement | null {
         [{ label: t('重新检测'), onClick: () => void recheck() }],
       );
     case 'error':
-      return alertCard('err', t('连接 Fullfold 出错'), state.connNote || t('请重新检测，或确认桌面端正在运行。'), [
-        { label: t('重新检测'), onClick: () => void recheck() },
-      ]);
+      // 连接出错时只在这里给出一处提示；主按钮切换成「重新检测」作为恢复动作。
+      return alertCard('err', t('连接 Fullfold 出错'), state.connNote || t('请重新检测，或确认桌面端正在运行。'));
     default:
       return null;
   }
 }
 
 function opCard(op: OpState): HTMLElement {
+  if (op.type === 'partial') {
+    const actions: CardAction[] = [
+      {
+        label: t('稍后'),
+        onClick: () => {
+          state.retry = null;
+          setOp(null);
+        },
+      },
+    ];
+    if (op.retryable && state.retry) {
+      actions.push({
+        label: op.retryLabel ?? t('重试'),
+        onClick: () => {
+          const retry = state.retry;
+          state.retry = null;
+          setOp(null);
+          if (retry) void retry();
+        },
+      });
+    }
+    return alertCard('warn', op.title, op.detail, actions, true);
+  }
   if (op.type === 'saving') {
     const actions: CardAction[] = [];
     if (state.runningTaskId) {
@@ -475,17 +510,21 @@ function extensionUpdateCard(): HTMLElement | null {
 function setConnBadge(): void {
   const map: Record<ConnState, { text: string; cls: string }> = {
     checking: { text: t('检测中'), cls: 'checking' },
-    ready: { text: '', cls: 'ok' },
+    ready: { text: t('已连接'), cls: 'ok' },
     not_running: { text: t('桌面端未运行'), cls: 'wait' },
-    unpaired: { text: t('待连接'), cls: 'wait' },
+    unpaired: { text: t('未配对'), cls: 'wait' },
     no_library: { text: t('未选库'), cls: 'wait' },
     unsupported: { text: t('不可剪藏'), cls: '' },
-    error: { text: t('连接异常'), cls: 'err' },
+    // 连接出错由顶部提示统一说明，库名旁不再重复错误文案。
+    error: { text: '', cls: 'err' },
   };
   const item = map[state.conn];
   els.badgeText.textContent = item.text;
   els.badge.className = `conn-dot ${item.cls}`.trim();
   els.recheckBtn.dataset.conn = state.conn;
+  const libraryName = state.library?.trim() || 'Fullfold';
+  els.destName.textContent = libraryName;
+  els.destName.title = libraryName;
 
   const label = editionLabel(state.edition);
   const plugin = manifestDisplayVersion();
@@ -570,17 +609,23 @@ async function detectSitePage(): Promise<void> {
 
 function renderLayout(): void {
   const pairMode = state.conn === 'unpaired';
+  const errorMode = state.conn === 'error';
   const showMain = state.conn !== 'unsupported';
   const canCapture = capturable();
   document.body.classList.toggle('unsupported-page', state.conn === 'unsupported');
   document.body.classList.toggle('pair-mode', pairMode);
+  document.body.classList.toggle('error-mode', errorMode);
   els.mainContent.classList.toggle('hidden', !showMain);
   els.pairPanel.classList.toggle('hidden', !pairMode);
-  // 未配对时仍保留「区域截图」入口：复制到剪贴板不需要配对或选库；
-  // 挑图画廊/拖拽开关依赖桌面端保存，配对前不展示。
-  els.commandList.classList.toggle('hidden', pairMode && !canCapture);
-  els.openGallery.classList.toggle('hidden', pairMode);
-  els.dragSaveRow.classList.toggle('hidden', pairMode);
+  els.articleView.classList.toggle('hidden', pairMode);
+  els.fieldsGroup.classList.toggle('hidden', pairMode || errorMode);
+  // 未配对或连接出错时仍保留「区域截图」入口：复制到剪贴板不需要配对或选库；
+  // 挑图画廊/拖拽开关依赖桌面端保存，不可保存时不展示。
+  els.commandList.classList.toggle('hidden', (pairMode || errorMode) && !canCapture);
+  els.openGallery.classList.toggle('hidden', pairMode || errorMode);
+  els.dragSaveRow.classList.toggle('hidden', pairMode || errorMode);
+  // 连接出错只保留顶部一处错误提示，库名旁不再重复状态；主按钮即为「重新检测」。
+  els.recheckBtn.classList.toggle('hidden', errorMode);
   els.settingsDrawer.classList.toggle('hidden', pairMode || !state.drawerOpen);
   els.settingsToggle.setAttribute('aria-expanded', String(state.drawerOpen && !pairMode));
   els.settingsToggle.classList.toggle('active', state.drawerOpen && !pairMode);
@@ -638,10 +683,36 @@ function articleLabel(): string {
   return t('保存文章');
 }
 
+function renderPagePreview(): void {
+  const title = state.pageTitle.trim() || state.tab?.title?.trim() || t('当前网页');
+  els.pageTitle.textContent = title;
+  els.pageTitle.title = title;
+  let host = '';
+  try {
+    host = new URL(state.pageUrl).hostname.replace(/^www\./i, '');
+  } catch {
+    host = '';
+  }
+  const siteLabel = state.site?.siteLabel?.trim() ?? '';
+  const parts = [siteLabel, host].filter((part) => part.length > 0);
+  const meta = parts.join(' · ');
+  els.pageMeta.textContent = meta;
+  els.pageMeta.title = meta;
+}
+
+function syncOfflineRow(): void {
+  const count = state.offlineCount;
+  els.offlineRow.classList.toggle('hidden', count <= 0);
+  const text = count > 0 ? tf('离线队列 {0} 条待同步', count) : '';
+  els.offlineLabel.textContent = text;
+  els.offlineRow.title = text;
+  els.flushOfflineBtn.disabled = state.busy;
+}
+
 function updateControls(): void {
   const pairMode = state.conn === 'unpaired';
   const canCapture = capturable();
-  const blocked = state.busy || !canCapture || state.conn === 'no_library';
+  const blocked = state.busy || !canCapture || state.conn === 'no_library' || state.conn === 'error';
 
   els.pairBtn.disabled = state.busy;
   els.pairCode.disabled = state.busy;
@@ -657,9 +728,18 @@ function updateControls(): void {
   els.dragSaveToggle.classList.toggle('on', state.dragSaveEnabled);
   els.dragSaveToggle.setAttribute('aria-checked', String(state.dragSaveEnabled));
 
-  // 唯一主操作按钮：按连接态切换语义。
+  // 唯一主操作按钮：按真实连接态切换语义与真实可用的动作。
+  // 普通离线（not_running）仍可保存进离线队列；连接出错（error）则变成「重新检测」。
   els.saveArticleBtn.classList.remove('hidden');
-  if (pairMode) {
+  const recovery = state.conn === 'checking' || state.conn === 'error';
+  els.saveArticleBtn.classList.toggle('recovery', recovery);
+  if (state.conn === 'checking') {
+    els.saveArticleBtn.disabled = true;
+    els.saveArticleLabel.textContent = t('检测中');
+  } else if (state.conn === 'error') {
+    els.saveArticleBtn.disabled = state.busy || state.checking;
+    els.saveArticleLabel.textContent = t('重新检测');
+  } else if (pairMode) {
     const waiting = state.pairPhase === 'requesting' || state.pairPhase === 'waiting';
     els.saveArticleBtn.disabled = state.busy || waiting;
     els.saveArticleLabel.textContent = pairCtaLabel();
@@ -668,6 +748,9 @@ function updateControls(): void {
     els.saveArticleLabel.textContent = articleLabel();
   }
 
+  els.closePopupBtn.disabled = false;
+  renderPagePreview();
+  syncOfflineRow();
   renderSitePanel();
   syncChipStates();
 }
@@ -1000,7 +1083,9 @@ async function refreshBridgeState(): Promise<void> {
       state.pairMessage = state.connNote;
     } else {
       state.conn = 'error';
-      state.connNote = describeFailure(result.message).message;
+      // bridge.ts 已把 HTTP 错误翻成当前语言的用户文案；不要再用 describeFailure
+      // 兜底处理（英文句子会被误判成英文堆栈，落到“改存图片”的错误提示）。
+      state.connNote = result.message || t('请重新检测，或确认桌面端正在运行。');
     }
     renderAll();
     return;
@@ -1133,7 +1218,8 @@ async function handleFlushOffline(): Promise<void> {
         },
         6000,
       );
-      await refreshStatusCounts();
+      // 恢复到真实连接状态（掉线再补存时 state.port 可能已被清空）。
+      await refreshBridgeState();
     } else {
       setOp({
         type: 'warn',
@@ -1325,6 +1411,9 @@ function newTaskId(): string {
 
 /** 把保存任务交给后台 Service Worker；弹窗之后关掉也会继续跑完。 */
 async function dispatchSaveTask(task: SaveTask): Promise<void> {
+  // 新请求开始即丢弃上一次结果卡的重试闭包，避免旧失败项串到新任务。
+  state.retry = null;
+  state.opActions = null;
   state.runningTaskId = task.taskId;
   state.lastTask = task;
   setOp({
@@ -1370,6 +1459,7 @@ function handleSaveFinish(msg: SaveFinish): void {
   state.runningTaskId = null;
   const task = state.lastTask;
   if (msg.outcome === 'cancelled') {
+    state.retry = null;
     setOp({ type: 'info', title: t('已取消保存'), detail: t('这次没有写入任何内容。') }, 5000);
     updateControls();
     return;
@@ -1388,10 +1478,57 @@ function handleSaveFinish(msg: SaveFinish): void {
   if (msg.outcome === 'queued') {
     state.retry = null;
     setOp({ type: 'warn', title: msg.title, detail: msg.detail });
-    void refreshOfflineCount().then(() => {
-      renderBanners();
-      updateControls();
+    // 进入离线队列说明当前连不上桌面端，刷新真实连接状态；主按钮仍保持可暂存。
+    void refreshBridgeState();
+    return;
+  }
+  if (msg.outcome === 'partial') {
+    const info = msg.partial;
+    const retryImages =
+      info &&
+      Array.isArray(info.retryImages) &&
+      info.retryImages.every(
+        (image) => image && typeof image.url === 'string' && image.url.trim().length > 0,
+      )
+        ? info.retryImages
+        : [];
+    const baseTask = task && task.kind === 'images' ? task : null;
+    const canRetry = Boolean(
+      baseTask &&
+        info &&
+        info.retryable === true &&
+        retryImages.length > 0 &&
+        retryImages.length === info.unsavedCount,
+    );
+    state.retry =
+      canRetry && baseTask
+        ? () =>
+            dispatchSaveTask({
+              ...baseTask,
+              taskId: newTaskId(),
+              images: retryImages,
+            })
+        : null;
+    setOp({
+      type: 'partial',
+      title: msg.title || t('图片保存结果'),
+      detail: msg.detail,
+      retryable: canRetry,
+      retryLabel: canRetry ? tf('重试 {0} 张', retryImages.length) : undefined,
     });
+    updateControls();
+    void refreshBridgeState();
+    return;
+  }
+  if (msg.outcome === 'unknown') {
+    state.retry = null;
+    setOp({
+      type: 'failed',
+      title: msg.title || t('保存结果未确认'),
+      detail: msg.detail,
+      suggestImages: false,
+    });
+    updateControls();
     return;
   }
   state.retry = null;
@@ -1504,6 +1641,11 @@ function onGlobalKeydown(event: KeyboardEvent): void {
     }
     return;
   }
+  if (state.conn === 'error') {
+    event.preventDefault();
+    if (!els.saveArticleBtn.disabled) void recheck();
+    return;
+  }
   if (state.conn !== 'ready') return;
   event.preventDefault();
   if (!els.saveArticleBtn.disabled) void handleSaveArticle();
@@ -1528,6 +1670,8 @@ function bindEvents(): void {
   });
   els.unpairBtn.addEventListener('click', () => void handleUnpair());
   els.recheckBtn.addEventListener('click', () => void recheck());
+  els.closePopupBtn.addEventListener('click', closePopup);
+  els.flushOfflineBtn.addEventListener('click', () => void handleFlushOffline());
   els.settingsToggle.addEventListener('click', () => {
     if (state.conn === 'unpaired' || state.conn === 'unsupported') return;
     state.drawerOpen = !state.drawerOpen;
@@ -1537,7 +1681,8 @@ function bindEvents(): void {
   els.openGallery.addEventListener('click', () => void handleOpenGallery());
   els.dragSaveToggle.addEventListener('click', toggleDragSave);
   els.saveArticleBtn.addEventListener('click', () => {
-    if (state.conn === 'unpaired') void handlePairRequest();
+    if (state.conn === 'error') void recheck();
+    else if (state.conn === 'unpaired') void handlePairRequest();
     else void handleSaveArticle();
   });
   els.siteToggle.addEventListener('click', () => {

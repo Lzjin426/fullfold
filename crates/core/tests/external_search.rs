@@ -4,7 +4,7 @@ use std::path::Path;
 
 use fullfold_core::config::settings::ExternalRepoKind;
 use fullfold_core::external_search::{
-    ExternalSearchIndex, ExternalSearchQuery, ExternalSearchSource,
+    ExternalSearchIndex, ExternalSearchPage, ExternalSearchQuery, ExternalSearchSource,
 };
 use fullfold_core::external_tags::{source_id_for_root, ExternalTagStore, ImageTagSnapshot};
 use fullfold_core::{Backend, Fullfold, ImportSource};
@@ -629,4 +629,152 @@ fn fresh_library_protected_tag_write_updates_known_record_count_without_scan() {
         .unwrap();
     assert_eq!(limited.total, 1);
     assert_eq!(index.tag_counts(&[sid]).unwrap().get("蓝调"), Some(&1));
+}
+
+#[test]
+fn eagle_source_is_never_written_to_external_search_index() {
+    use fullfold_core::CoreError;
+
+    let lib = tempdir().unwrap();
+    let eagle_base = tempdir().unwrap();
+    let root = eagle_base.path().join("Sample.library");
+    std::fs::create_dir_all(root.join("images")).unwrap();
+    let metadata = br#"{"folders":[],"applicationVersion":"4.0.0"}"#;
+    std::fs::write(root.join("metadata.json"), metadata).unwrap();
+
+    let store = ExternalTagStore::open(lib.path()).unwrap();
+    let mut index = ExternalSearchIndex::open(lib.path()).unwrap();
+    let src = source(ExternalRepoKind::Eagle, "repo-eagle", "Sample", &root);
+    // Eagle 只走按需内存目录：磁盘外部搜索索引拒绝写入，Eagle 库本身保持零写入。
+    assert!(matches!(
+        index.sync_source(&src, &store),
+        Err(CoreError::Unsupported(_))
+    ));
+    let page = index
+        .search(
+            &ExternalSearchQuery {
+                kinds: vec![ExternalRepoKind::Eagle],
+                ..Default::default()
+            },
+            std::slice::from_ref(&src.source_id),
+            600,
+            0,
+        )
+        .unwrap();
+    assert_eq!(page.total, 0);
+    assert!(index.tag_counts(&[src.source_id.clone()]).unwrap().is_empty());
+    assert_eq!(std::fs::read(root.join("metadata.json")).unwrap(), metadata);
+    assert!(root.join("images").is_dir());
+}
+
+#[test]
+fn panel_page_fills_missing_local_dimensions_from_headers_without_touching_index() {
+    fn hit_dims(page: &ExternalSearchPage, kind: ExternalRepoKind, rel: &str) -> Option<(u32, u32)> {
+        page.hits
+            .iter()
+            .find(|hit| hit.kind == kind && hit.rel == rel)
+            .map(|hit| (hit.width, hit.height))
+    }
+
+    let lib = tempdir().unwrap();
+    let ext = tempdir().unwrap();
+    let root = ext.path().join("素材盘");
+    let good = tiny_png([12, 34, 56]);
+    write_file(&root, "好图.png", &good);
+    write_file(&root, "坏图.png", b"not an image header");
+    write_file(&root, "稍后缺失.png", &tiny_png([1, 47, 255]));
+    let before_good = std::fs::read(root.join("好图.png")).unwrap();
+
+    let store = ExternalTagStore::open(lib.path()).unwrap();
+    let mut index = ExternalSearchIndex::open(lib.path()).unwrap();
+    let src = source(ExternalRepoKind::Folder, "repo-folder", "素材盘", &root);
+    assert_eq!(index.sync_source(&src, &store).unwrap(), 3);
+    let active = vec![src.source_id.clone()];
+
+    // 既有索引同步结果宽高仍是 0；查询本身不打开图片文件。
+    let mut page = index
+        .search(&ExternalSearchQuery::default(), &active, 60, 0)
+        .unwrap();
+    assert_eq!(page.total, 3);
+    assert_eq!(page.hits.len(), 3);
+    assert!(page.hits.iter().all(|hit| hit.width == 0 && hit.height == 0));
+
+    // 同步后删除一张；再手工加入越界相对路径、逃逸符号链接、非本地来源与已带尺寸条目。
+    std::fs::remove_file(root.join("稍后缺失.png")).unwrap();
+    let outside = ext.path().join("outside.png");
+    std::fs::write(&outside, &good).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&outside, root.join("逃逸.png")).unwrap();
+    let base = page.hits[0].clone();
+    let mut outside_hit = base.clone();
+    outside_hit.rel = "../outside.png".into();
+    outside_hit.name = "outside.png".into();
+    let mut eagle_hit = base.clone();
+    eagle_hit.kind = ExternalRepoKind::Eagle;
+    eagle_hit.rel = "好图.png".into();
+    let mut known_hit = base.clone();
+    known_hit.rel = "已知尺寸.png".into();
+    known_hit.width = 99;
+    known_hit.height = 88;
+    page.hits.extend([outside_hit, eagle_hit, known_hit]);
+    #[cfg(unix)]
+    {
+        let mut symlink_hit = base.clone();
+        symlink_hit.rel = "逃逸.png".into();
+        symlink_hit.name = "逃逸.png".into();
+        page.hits.push(symlink_hit);
+    }
+    let before_order: Vec<(String, ExternalRepoKind)> = page
+        .hits
+        .iter()
+        .map(|hit| (hit.rel.clone(), hit.kind))
+        .collect();
+
+    page.fill_missing_local_dimensions();
+
+    // 只填当前页缺失宽高：顺序、总数、既有尺寸与本地不可用项语义全部保持。
+    assert_eq!(page.total, 3);
+    let after_order: Vec<(String, ExternalRepoKind)> = page
+        .hits
+        .iter()
+        .map(|hit| (hit.rel.clone(), hit.kind))
+        .collect();
+    assert_eq!(after_order, before_order);
+    assert_eq!(
+        hit_dims(&page, ExternalRepoKind::Folder, "好图.png"),
+        Some((4, 3))
+    );
+    assert_eq!(
+        hit_dims(&page, ExternalRepoKind::Folder, "坏图.png"),
+        Some((0, 0))
+    );
+    assert_eq!(
+        hit_dims(&page, ExternalRepoKind::Folder, "稍后缺失.png"),
+        Some((0, 0))
+    );
+    assert_eq!(
+        hit_dims(&page, ExternalRepoKind::Folder, "../outside.png"),
+        Some((0, 0))
+    );
+    assert_eq!(
+        hit_dims(&page, ExternalRepoKind::Eagle, "好图.png"),
+        Some((0, 0))
+    );
+    assert_eq!(
+        hit_dims(&page, ExternalRepoKind::Folder, "已知尺寸.png"),
+        Some((99, 88))
+    );
+    #[cfg(unix)]
+    assert_eq!(
+        hit_dims(&page, ExternalRepoKind::Folder, "逃逸.png"),
+        Some((0, 0))
+    );
+
+    // 回填只作用于当前页命中；索引同步结果、来源文件与总数语义保持原样。
+    assert_eq!(std::fs::read(root.join("好图.png")).unwrap(), before_good);
+    let stored = index
+        .search(&ExternalSearchQuery::default(), &active, 60, 0)
+        .unwrap();
+    assert_eq!(stored.total, 3);
+    assert!(stored.hits.iter().all(|hit| hit.width == 0 && hit.height == 0));
 }

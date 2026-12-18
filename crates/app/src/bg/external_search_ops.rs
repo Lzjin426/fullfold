@@ -3,10 +3,11 @@
 //! 只在单一 bg 线程串行访问可删重建的 `external-search.db` 与标签记录文件；
 //! 每次请求先回报已有索引结果，再按需同步未索引来源并回报更新结果。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use super::*;
+use super::eagle_ops::merge_external_pages;
 use fullfold_core::config::settings::ExternalRepoKind;
 use fullfold_core::external_search::{
     ExternalSearchIndex, ExternalSearchPage, ExternalSearchQuery, ExternalSearchSource,
@@ -101,13 +102,25 @@ impl Worker {
                     });
                 }
             }
+            Job::EagleCatalogDrop { repo_id } => {
+                self.eagle.drop_repo(&repo_id);
+            }
             Job::ExternalThumb { id, source, px } => {
                 let result = if path_is_cloud_placeholder(&source) {
                     Err(crate::i18n::t("云端占位文件不自动下载").to_string())
                 } else {
-                    match &self.backend {
-                        Some(b) => b.quiet_thumbnail(&source, px).map_err(err),
-                        None => Err(crate::i18n::t("尚未打开储存库").to_string()),
+                    // Eagle 来源复用核心最终读取校验：拒绝缺失/受保护/符号链接/越界路径。
+                    let target = match self.eagle.validate_thumb_source(&source) {
+                        Some(Err(message)) => Err(message),
+                        Some(Ok(validated)) => Ok(validated),
+                        None => Ok(source.clone()),
+                    };
+                    match target {
+                        Ok(target) => match &self.backend {
+                            Some(b) => b.quiet_thumbnail(&target, px).map_err(err),
+                            None => Err(crate::i18n::t("尚未打开储存库").to_string()),
+                        },
+                        Err(message) => Err(message),
                     }
                 };
                 let _ = self.tx.send(Msg::ExternalThumb { id, px, path: result });
@@ -116,12 +129,15 @@ impl Worker {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn send_panel_results(
         &self,
         library_root: &Path,
         generation: u64,
         complete: bool,
         synced_repos: Vec<String>,
+        offline_repos: Vec<String>,
+        failed_repos: Vec<String>,
         result: std::result::Result<ExternalSearchPage, String>,
     ) {
         let _ = self.tx.send(Msg::PanelExternalSearchResults {
@@ -129,6 +145,8 @@ impl Worker {
             generation,
             complete,
             synced_repos,
+            offline_repos,
+            failed_repos,
             result,
         });
     }
@@ -153,6 +171,8 @@ impl Worker {
                     generation,
                     true,
                     Vec::new(),
+                    Vec::new(),
+                    Vec::new(),
                     Err(error.to_string()),
                 );
                 return;
@@ -166,12 +186,34 @@ impl Worker {
                     generation,
                     true,
                     Vec::new(),
+                    Vec::new(),
+                    Vec::new(),
                     Err(error.to_string()),
                 );
                 return;
             }
         };
         let active = collect_active_external_sources(&repos);
+        let (eagle_page, eagle_offline) =
+            self.eagle_search_page(&library_root, &query, &repos, PANEL_PAGE_LIMIT);
+        let merge_eagle = |page: ExternalSearchPage| {
+            let mut merged = merge_external_pages(page, eagle_page.clone(), PANEL_PAGE_LIMIT);
+            // 仅对最终限量页按需补本地文件头尺寸：既有索引同样生效，不改索引/来源/总数。
+            merged.fill_missing_local_dimensions();
+            merged
+        };
+        let mut offline_repos: Vec<String> = repos
+            .iter()
+            .filter(|repo| {
+                !matches!(
+                    repo.kind,
+                    ExternalRepoKind::ApplePhotos | ExternalRepoKind::Eagle
+                ) && !active.iter().any(|source| source.repo_id == repo.repo_id)
+            })
+            .map(|repo| repo.repo_name.clone())
+            .collect();
+        offline_repos.extend(eagle_offline);
+        let mut failed_repos: Vec<String> = Vec::new();
         let mut active_ids: Vec<String> = active.iter().map(|s| s.source_id.clone()).collect();
         let pending_sync: Vec<String> = sync_repos
             .iter()
@@ -181,14 +223,32 @@ impl Worker {
         if pending_sync.is_empty() {
             let result = index
                 .search(&query, &active_ids, PANEL_PAGE_LIMIT, 0)
-                .map_err(err);
-            self.send_panel_results(&library_root, generation, true, Vec::new(), result);
+                .map_err(err)
+                .map(merge_eagle);
+            self.send_panel_results(
+                &library_root,
+                generation,
+                true,
+                Vec::new(),
+                offline_repos,
+                failed_repos,
+                result,
+            );
             return;
         }
         let initial = index
             .search(&query, &active_ids, PANEL_PAGE_LIMIT, 0)
-            .map_err(err);
-        self.send_panel_results(&library_root, generation, false, Vec::new(), initial);
+            .map_err(err)
+            .map(merge_eagle);
+        self.send_panel_results(
+            &library_root,
+            generation,
+            false,
+            Vec::new(),
+            offline_repos.clone(),
+            failed_repos.clone(),
+            initial,
+        );
         let mut synced = Vec::new();
         for repo_id in pending_sync {
             let Some(source) = active.iter().find(|s| s.repo_id == repo_id).cloned() else {
@@ -196,23 +256,38 @@ impl Worker {
             };
             match index.sync_source(&source, &store) {
                 Ok(_) => synced.push(repo_id),
-                Err(_) => active_ids.retain(|id| id != &source.source_id),
+                Err(_) => {
+                    active_ids.retain(|id| id != &source.source_id);
+                    failed_repos.push(source.repo_name.clone());
+                }
             }
             let current = index
                 .search(&query, &active_ids, PANEL_PAGE_LIMIT, 0)
-                .map_err(err);
+                .map_err(err)
+                .map(merge_eagle);
             self.send_panel_results(
                 &library_root,
                 generation,
                 false,
                 synced.clone(),
+                offline_repos.clone(),
+                failed_repos.clone(),
                 current,
             );
         }
         let final_page = index
             .search(&query, &active_ids, PANEL_PAGE_LIMIT, 0)
-            .map_err(err);
-        self.send_panel_results(&library_root, generation, true, synced, final_page);
+            .map_err(err)
+            .map(merge_eagle);
+        self.send_panel_results(
+            &library_root,
+            generation,
+            true,
+            synced,
+            offline_repos,
+            failed_repos,
+            final_page,
+        );
     }
 
     fn run_external_search(
@@ -260,6 +335,11 @@ impl Worker {
         // 活跃来源：已挂载、非 Apple、扫描根存在且目录可读；断盘/撤挂/不可读直接排除，
         // 结果随之隐藏，但不删除索引行或标签记录。
         let active = collect_active_external_sources(&repos);
+        let (eagle_page, _) =
+            self.eagle_search_page(&library_root, &query, &repos, PAGE_LIMIT);
+        let merge_eagle = |page: ExternalSearchPage| {
+            merge_external_pages(page, eagle_page.clone(), PAGE_LIMIT)
+        };
         let mut active_ids: Vec<String> = active.iter().map(|s| s.source_id.clone()).collect();
         let pending_sync: Vec<String> = sync_repos
             .iter()
@@ -270,7 +350,8 @@ impl Worker {
         if pending_sync.is_empty() {
             let result = index
                 .search(&query, &active_ids, PAGE_LIMIT, 0)
-                .map_err(err);
+                .map_err(err)
+                .map(merge_eagle);
             self.send_external_results(
                 &library_root,
                 generation,
@@ -285,7 +366,8 @@ impl Worker {
         // 首批：先用已有索引返回可立刻展示的结果，界面无需等后台扫盘。
         let initial = index
             .search(&query, &active_ids, PAGE_LIMIT, 0)
-            .map_err(err);
+            .map_err(err)
+            .map(merge_eagle);
         self.send_external_results(&library_root, generation, round, false, Vec::new(), initial);
 
         let mut synced = Vec::new();
@@ -302,7 +384,8 @@ impl Worker {
             }
             let current = index
                 .search(&query, &active_ids, PAGE_LIMIT, 0)
-                .map_err(err);
+                .map_err(err)
+                .map(merge_eagle);
             self.send_external_results(
                 &library_root,
                 generation,
@@ -314,7 +397,8 @@ impl Worker {
         }
         let final_page = index
             .search(&query, &active_ids, PAGE_LIMIT, 0)
-            .map_err(err);
+            .map_err(err)
+            .map(merge_eagle);
         self.send_external_results(
             &library_root,
             generation,
@@ -333,7 +417,10 @@ impl Worker {
 fn collect_active_external_sources(repos: &[ExternalSearchRepo]) -> Vec<ExternalSearchSource> {
     let mut active: Vec<ExternalSearchSource> = Vec::new();
     for repo in repos {
-        if repo.kind == ExternalRepoKind::ApplePhotos {
+        if matches!(
+            repo.kind,
+            ExternalRepoKind::ApplePhotos | ExternalRepoKind::Eagle
+        ) {
             continue;
         }
         if repo.scan_root.as_os_str().is_empty()
@@ -352,6 +439,47 @@ fn collect_active_external_sources(repos: &[ExternalSearchRepo]) -> Vec<External
         });
     }
     active
+}
+
+/// Eagle 选中导入的最终读取点校验：复用核心可见性/当前合法普通主文件校验，
+/// 逐条拒绝缺失、隐藏/受保护、符号链接或越界路径，并把导入源替换为校验后的原图路径。
+pub(super) fn validate_eagle_import_sources(
+    sources: Vec<ImportSource>,
+    checks: &[crate::bg::EagleOriginalCheck],
+) -> std::result::Result<Vec<ImportSource>, String> {
+    if checks.is_empty() {
+        return Ok(sources);
+    }
+    let mut replacements: HashMap<PathBuf, PathBuf> = HashMap::new();
+    for check in checks {
+        let validated = fullfold_core::eagle_library::EagleLibrary::open(&check.root)
+            .and_then(|library| library.validate_original_rel(&check.rel))
+            .map_err(|error| error.to_string())?;
+        replacements.insert(check.path.clone(), validated);
+    }
+    let mut unmatched: HashSet<PathBuf> = replacements.keys().cloned().collect();
+    let mapped = sources
+        .into_iter()
+        .map(|source| match source {
+            ImportSource::Paths(paths) => ImportSource::Paths(
+                paths
+                    .into_iter()
+                    .map(|path| match replacements.get(&path) {
+                        Some(validated) => {
+                            unmatched.remove(&path);
+                            validated.clone()
+                        }
+                        None => path,
+                    })
+                    .collect(),
+            ),
+            other => other,
+        })
+        .collect();
+    if !unmatched.is_empty() {
+        return Err(crate::i18n::t("Eagle 导入路径与校验条目不一致").to_string());
+    }
+    Ok(mapped)
 }
 
 /// 外部导入前按当前库外部标签记录核对每张图片的标签；只对实际带记录的图片按需读盘。
@@ -396,7 +524,7 @@ mod active_source_tests {
     }
 
     #[test]
-    fn unavailable_missing_unreadable_and_apple_sources_are_excluded_without_deleting() {
+    fn unavailable_missing_unreadable_apple_and_eagle_sources_are_excluded_without_deleting() {
         let dir = tempfile::tempdir().unwrap();
         let ok_root = dir.path().join("ok");
         std::fs::create_dir_all(&ok_root).unwrap();
@@ -405,6 +533,7 @@ mod active_source_tests {
         let repos = vec![
             repo("ok", ExternalRepoKind::Folder, ok_root.clone()),
             repo("apple", ExternalRepoKind::ApplePhotos, ok_root.clone()),
+            repo("eagle", ExternalRepoKind::Eagle, ok_root.clone()),
             repo("gone", ExternalRepoKind::Obsidian, dir.path().join("gone")),
             repo("file", ExternalRepoKind::Folder, file_root),
             repo("empty", ExternalRepoKind::Folder, PathBuf::new()),

@@ -170,4 +170,12 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("松手打开独立对照窗", "Release to open in Compare Window"),
     ("⌥ 拖拽复制原图", "⌥ Drag to Copy Original"),
     ("松手打开独立对照窗 · 按住 ⌥ 起拖复制原图", "Release to Compare · Hold ⌥ to Drag Original"),
+    ("空格", "Space"),
+    ("快速查看", "Quick Look"),
+    ("打开详情", "Open Details"),
+    ("重命名", "Rename"),
+    ("删除文件夹", "Delete folder"),
+    ("导出…", "Export…"),
+    ("移到文件夹…", "Move to Folder…"),
+    ("移至文件夹…", "Move to Folder…"),
 ];

@@ -8,8 +8,8 @@
 //!   `Scrollable` 下会撑到最大高度留白，只有预估内容高度超过可用高度时才挂。
 
 use crate::api::ItemKind;
-use crate::palette::{Palette, alpha_mul};
-use crate::ui::metrics::{self, menu as m};
+use crate::palette::{Palette, alpha_mul, menu_surface, mix};
+use crate::ui::metrics::menu as m;
 use crate::ui::widgets::{icon_el, obsidian_icon, popup_shadow, sep};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::scroll::ScrollableElement;
@@ -41,7 +41,11 @@ pub(crate) fn menu_item<V: MenuHost>(
     hover: f32,
     cx: &mut Context<V>,
 ) -> Stateful<Div> {
-    let icon_fg = if danger { p.danger } else { p.text_secondary };
+    let icon_fg = if danger {
+        p.danger
+    } else {
+        mix(p.text_secondary, p.accent, hover)
+    };
     let item = menu_item_base(
         key,
         icon_el(icon, m::ICON, icon_fg).into_any_element(),
@@ -70,7 +74,7 @@ pub(crate) fn menu_item_obsidian<V: MenuHost>(
 ) -> Stateful<Div> {
     menu_item_base(
         key,
-        obsidian_icon(m::ICON, p.text_secondary).into_any_element(),
+        obsidian_icon(m::ICON, mix(p.text_secondary, p.accent, hover)).into_any_element(),
         label,
         false,
         p,
@@ -89,7 +93,7 @@ pub(crate) fn menu_item_checked<V: MenuHost>(
     hover: f32,
     cx: &mut Context<V>,
 ) -> Stateful<Div> {
-    let icon_fg = p.text_secondary;
+    let icon_fg = mix(p.text_secondary, p.accent, hover);
     menu_item_base(
         key,
         icon_el(icon, m::ICON, icon_fg).into_any_element(),
@@ -118,12 +122,16 @@ pub(crate) fn menu_choice_item<V: MenuHost>(
         .h(px(m::ROW_H))
         .px(px(m::ROW_PAD_X))
         .rounded(px(m::ROW_RADIUS))
-        .bg(alpha_mul(p.hover, hover))
+        .bg(alpha_mul(p.accent_soft, hover))
         .items_center()
         .justify_between()
         .cursor_pointer()
         .text_size(px(m::FONT))
-        .text_color(if checked { p.text } else { p.text_secondary })
+        .text_color(if checked {
+            p.text
+        } else {
+            mix(p.text_secondary, p.accent, hover)
+        })
         .child(
             div()
                 .flex_1()
@@ -151,11 +159,16 @@ fn menu_item_base<V: MenuHost>(
     hover: f32,
     cx: &mut Context<V>,
 ) -> Stateful<Div> {
-    let fg = if danger { p.danger } else { p.text };
-    let bg = if danger {
-        alpha_mul(p.danger, 0.12 * hover)
+    // V9 主稿：普通项悬停走选中蓝底 + 蓝字/蓝图标；危险项保持红字、中性悬停底。
+    let fg = if danger {
+        p.danger
     } else {
+        mix(p.text, p.accent, hover)
+    };
+    let bg = if danger {
         alpha_mul(p.hover, hover)
+    } else {
+        alpha_mul(p.accent_soft, hover)
     };
     let key_s = key.to_string();
     h_flex()
@@ -163,7 +176,7 @@ fn menu_item_base<V: MenuHost>(
         .flex_shrink_0()
         .h(px(m::ROW_H))
         .px(px(m::ROW_PAD_X))
-        .gap(px(metrics::SPACE_8))
+        .gap(px(m::ICON_GAP))
         .rounded(px(m::ROW_RADIUS))
         .bg(bg)
         .items_center()
@@ -203,9 +216,13 @@ pub(crate) fn menu_section(label: impl Into<String>, p: &Palette) -> Div {
         .child(label.into())
 }
 
-/// 分组分隔块：上下各 3px 留白 + 1px 细线，固定 7px 高。
+/// 分组分隔块：上下各 4px、左右各 5px 缩进 + 1px 细线，固定 9px 高（V9 `hr` 规范）。
 pub(crate) fn menu_sep(p: &Palette) -> Div {
-    div().flex_shrink_0().py(px(m::SEP_PAD_Y)).child(sep(p))
+    div()
+        .flex_shrink_0()
+        .px(px(m::SEP_PAD_X))
+        .py(px(m::SEP_PAD_Y))
+        .child(sep(p))
 }
 
 // ---------- 文件夹快捷列表 ----------
@@ -332,7 +349,9 @@ impl MenuPanel {
             .w(px(self.width))
             .p(px(m::PANEL_PAD))
             .rounded(px(m::PANEL_RADIUS))
-            .bg(p.raised)
+            .bg(menu_surface(p))
+            .border_1()
+            .border_color(p.border)
             .shadow(popup_shadow(p.is_dark))
             .occlude()
             .on_scroll(|_, _, cx| cx.stop_propagation())

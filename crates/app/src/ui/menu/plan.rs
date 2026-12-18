@@ -18,8 +18,16 @@ pub(crate) struct SelectionSummary {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum MenuEntry {
     Open(ItemKind),
+    /// 在详情灯箱中打开当前图片（V9 图片右键「打开详情」）。
+    OpenDetail,
     /// 在独立单图对照窗中打开（仅单张图片）。
     CompareWindow,
+    /// 打开标签编辑（复用现有标签选择器）。
+    EditTags,
+    /// 原位重命名当前图片标题（复用信息栏标题编辑）。
+    RenameItem,
+    /// 归档 / 取消归档当前选中项（复用 E 快捷键语义）。
+    Archive(String),
     OpenUrl,
     QuietExport(String),
     ObsidianExport(String),
@@ -51,7 +59,7 @@ pub(crate) enum MenuEntry {
 pub(crate) fn open_label(kind: ItemKind) -> &'static str {
     match kind {
         ItemKind::Article => crate::i18n::t("打开阅读"),
-        ItemKind::Image => crate::i18n::t("预览大图"),
+        ItemKind::Image => crate::i18n::t("快速查看"),
         ItemKind::Video => crate::i18n::t("打开视频"),
     }
 }
@@ -99,9 +107,9 @@ pub(crate) fn media_export_label(sel: &SelectionSummary) -> Option<String> {
 
 fn folder_picker_label(total: usize) -> String {
     if total > 1 {
-        crate::i18n::t("将选中项归入文件夹").into()
+        crate::i18n::t("移至文件夹…").into()
     } else {
-        crate::i18n::t("归入文件夹").into()
+        crate::i18n::t("移到文件夹…").into()
     }
 }
 
@@ -113,9 +121,12 @@ fn trash_label(total: usize) -> String {
     }
 }
 
-/// 条目右键菜单的冻结分栏顺序：
-/// ① 打开 → ② 跳回原网页 → ③ 导出/分享 ｜ ④ 复制 → ⑤ 系统定位 ｜
-/// ⑥ 整理 ｜ ⑦ 危险操作（永远最底部）。
+/// 条目右键菜单分栏顺序：
+/// - 单张图片对齐 V9 交互样例：① 快速查看/打开详情/独立对照窗 →
+///   ② 导出…/编辑标签/重命名/移到文件夹…/归档 → ③ 既有辅助操作（原网页/复制/定位/笔记库导出）→
+///   ④ 移入回收站（永远最底部）。
+/// - 其余条目沿用 ① 打开 → ② 跳回原网页 → ③ 导出/分享 ｜ ④ 复制 → ⑤ 系统定位 ｜
+///   ⑥ 整理 ｜ ⑦ 危险操作。
 ///
 /// 空组保留为空 Vec，由 `panel_slots` 在渲染时跳过，绝不画线。
 pub(crate) fn item_menu_plan(
@@ -125,8 +136,47 @@ pub(crate) fn item_menu_plan(
     primary_video_ready: bool,
     in_trash: bool,
     has_folders: bool,
+    archived: bool,
 ) -> Vec<Vec<MenuEntry>> {
     let single = sel.total == 1;
+
+    // 单张图片（非回收站）：V9 交互样例的三段式层次，既有复制/定位/笔记库导出保留在后续分组。
+    if single && primary == Some(ItemKind::Image) && !in_trash {
+        let open = vec![
+            MenuEntry::Open(ItemKind::Image),
+            MenuEntry::OpenDetail,
+            MenuEntry::CompareWindow,
+        ];
+        let organize = vec![
+            MenuEntry::MediaExport(crate::i18n::t("导出…").into()),
+            MenuEntry::EditTags,
+            MenuEntry::RenameItem,
+            MenuEntry::FolderPicker(folder_picker_label(sel.total)),
+            MenuEntry::Archive(
+                if archived {
+                    crate::i18n::t("取消归档")
+                } else {
+                    crate::i18n::t("归档")
+                }
+                .into(),
+            ),
+        ];
+        let mut legacy = vec![
+            MenuEntry::QuietExport(quiet_export_label(sel.total)),
+            MenuEntry::ObsidianExport(obsidian_export_label(sel.total)),
+        ];
+        if primary_url.is_some() {
+            legacy.push(MenuEntry::OpenUrl);
+        }
+        legacy.push(MenuEntry::Copy(copy_label(sel)));
+        if primary_url.is_some() {
+            legacy.push(MenuEntry::CopyUrl);
+        }
+        legacy.push(MenuEntry::Reveal);
+        legacy.push(MenuEntry::OpenExternal);
+        let danger = vec![MenuEntry::Trash(trash_label(sel.total))];
+        return vec![open, organize, legacy, danger];
+    }
 
     // 视频条目专用菜单：下载 / 系统播放器 / 原网页 / 复制链接，绝不出现图片类导出。
     if single && primary == Some(ItemKind::Video) {
@@ -204,15 +254,16 @@ pub(crate) fn item_menu_plan(
     vec![open, copy, organize, danger]
 }
 
-/// 文件夹右键菜单：整理操作、颜色选择各成一组，删除单独一组并用 danger 色。
+/// 文件夹右键菜单（V9 文件夹稿）：顶部色板 → 重命名 / 新建文件夹（子文件夹可移至根目录）
+/// → 删除文件夹（单独一组并用 danger 色）。
 pub(crate) fn folder_menu_plan(is_child: bool) -> Vec<Vec<MenuEntry>> {
-    let mut actions = vec![MenuEntry::NewSubfolder, MenuEntry::RenameFolder];
+    let mut actions = vec![MenuEntry::RenameFolder, MenuEntry::NewSubfolder];
     if is_child {
         actions.push(MenuEntry::MoveToRoot);
     }
     vec![
-        actions,
         vec![MenuEntry::FolderColor],
+        actions,
         vec![MenuEntry::DeleteFolder],
     ]
 }

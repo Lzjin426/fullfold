@@ -6,8 +6,9 @@ use std::sync::atomic::Ordering;
 use gpui_kit::px;
 
 use crate::state::apple_auto::{
-    apple_auto_card_decision, apple_visible_cards, AppleAutoCardDecision, AppleAutoKey,
-    AppleAutoObserve, AppleAutoScreen, AppleAutoState, AppleVisibleCard, APPLE_AUTO_MAX_INFLIGHT,
+    apple_auto_card_decision, apple_visible_cards, apple_visible_cards_for_timeline,
+    AppleAutoCardDecision, AppleAutoKey, AppleAutoObserve, AppleAutoScreen, AppleAutoState,
+    AppleVisibleCard, APPLE_AUTO_MAX_INFLIGHT,
 };
 use crate::state::quiet::{ApplePhotosState, ApplePreviewPhase};
 use crate::ui::quiet_gallery_view::{
@@ -686,4 +687,98 @@ fn apple_visible_cards_spanning_three_bands_and_duplicate_callbacks_dedupe_reque
     expected.dedup();
     assert_eq!(dispatched, expected);
     assert_eq!(dispatched.len(), 2, "重复回调不会放大请求次数");
+}
+
+
+#[test]
+fn timeline_visible_cards_follow_layout_geometry_and_force_observe_is_immediate() {
+    use crate::ui::quiet_gallery_view::apple_timeline::{
+        build_apple_timeline_layout, group_apple_indices, AppleDateMode, AppleLayoutMode,
+        AppleLayoutParams,
+    };
+    let mut flat = vec![
+        apple_image("A/L0/STATIC1", 1200, 800),
+        folder_image("local/a.jpg", 1200, 800),
+        apple_image("A/L0/VIDEO", 1920, 1080),
+        apple_image("A/L0/STATIC2", 800, 1200),
+        apple_image("A/L0/STATIC3", 1000, 1000),
+    ];
+    flat[2].is_video = true;
+    flat[1].mtime = 0;
+    for (i, img) in flat.iter_mut().enumerate() {
+        if img.is_apple_photo() && !img.is_video {
+            img.mtime = 1_797_465_600_000 - i as i64 * 1000;
+        }
+    }
+    let params = AppleLayoutParams {
+        mode: AppleDateMode::Day,
+        layout_mode: AppleLayoutMode::Justified,
+        content_w: 1000.0,
+        avail_w: 960.0,
+        target_h: 160.0,
+        tile_scale: 215.0,
+        gap: 7.0,
+    };
+    let groups = group_apple_indices(&flat, AppleDateMode::Day, None, None);
+    let layout = build_apple_timeline_layout(&groups, &flat, &params);
+    let expected_hits: Vec<usize> = layout
+        .visible_hits(0.0, 800.0)
+        .into_iter()
+        .map(|h| h.flat_ix)
+        .collect();
+    let cards = apple_visible_cards_for_timeline(&flat, &layout, 0.0, 800.0);
+    let got: Vec<usize> = cards.iter().map(|c| c.flat_ix).collect();
+    assert_eq!(
+        got,
+        expected_hits
+            .into_iter()
+            .filter(|&ix| flat[ix].is_apple_photo() && !flat[ix].is_video)
+            .collect::<Vec<_>>(),
+        "按时间线可见几何顺序取卡片，排除普通目录与视频"
+    );
+    assert!(cards.iter().all(|c| c.px == 512));
+    assert!(cards.iter().all(|c| c.local_id != "A/L0/VIDEO"));
+    assert!(cards.iter().any(|c| c.local_id == "A/L0/STATIC1"));
+    assert_eq!(cards.len(), 3);
+
+    let timeline_screen = AppleAutoScreen {
+        layout_key: (0, layout.rows.len(), 1, layout.avail_w.to_bits()),
+        scroll_top_bits: 0f32.to_bits(),
+        viewport_h_bits: 800f32.to_bits(),
+        cards: cards.clone(),
+    };
+    let mut auto = AppleAutoState::default();
+    assert!(!auto.force_observe(Some(timeline_screen.clone()), false, true), "省流量开启不得强制观察");
+    assert!(!auto.force_observe(Some(timeline_screen.clone()), true, false), "上下文不允许不得观察");
+    assert!(!auto.force_observe(Some(screen(vec![], 1, 0.0)), true, true), "空屏不派发");
+    assert!(auto.force_observe(Some(timeline_screen.clone()), true, true), "关闭省流量立即稳定当前时间线屏");
+    assert!(auto.screen_stable);
+    assert_eq!(auto.screen.as_ref(), Some(&timeline_screen));
+    let k1 = AppleAutoKey::new("A/L0/STATIC1", 512);
+    let k2 = AppleAutoKey::new("A/L0/STATIC2", 512);
+    assert!(auto.enqueue(&k1));
+    assert!(auto.enqueue(&k2));
+    assert!(auto.pending_for("A/L0/STATIC1", 512));
+    assert!(auto.pending_for("A/L0/STATIC2", 512));
+    let dispatched = auto.take_dispatch();
+    assert_eq!(dispatched.len(), 2);
+    // 开启省流量：立即取消并清空队列、在途与屏幕；旧回包不能回填。
+    assert_eq!(auto.observe(None, false, true), AppleAutoObserve::Idle);
+    assert!(dispatched.iter().all(|d| d.cancel.load(Ordering::Relaxed)));
+    assert!(auto.queue.is_empty() && auto.in_flight.is_empty());
+    assert!(!auto.pending_for("A/L0/STATIC1", 512));
+    assert!(!auto.finish_request(&k1, dispatched[0].generation));
+    // 重新关闭省流量可按真实当前屏再立即观察一次。
+    assert!(auto.force_observe(Some(timeline_screen.clone()), true, true));
+    assert!(auto.screen_stable);
+    // 在设置页关闭省流量（暂不在图库上下文）：回到图库的首次观察跳过停滚防抖直接稳定。
+    auto.observe(None, true, false);
+    assert!(!auto.force_observe(Some(timeline_screen.clone()), true, false));
+    assert_eq!(
+        auto.observe(Some(timeline_screen.clone()), true, true),
+        AppleAutoObserve::Stable,
+        "关闭省流量后首次回到图库立即稳定"
+    );
+    assert!(auto.screen_stable);
+    assert_eq!(auto.screen.as_ref(), Some(&timeline_screen));
 }

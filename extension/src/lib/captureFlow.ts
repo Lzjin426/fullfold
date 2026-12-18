@@ -6,7 +6,8 @@ import { t, tf } from './i18n';
  * 每条通知都显式带上 tabId，成功提示才会覆盖掉同页的「正在保存」轻提示。
  */
 
-import type { CapturePayload, CaptureReport } from './types';
+import type { BridgeHealth, CapturePayload, CaptureReport } from './types';
+import { adaptPayloadForReceiver } from './imageFeedback';
 import { captureReportCounts, captureReportMessage, classifyCaptureReport } from './report';
 import { describeFailure } from './errors';
 import {
@@ -24,7 +25,7 @@ export type DeliverOutcome = 'saved' | 'exists' | 'queued' | 'failed' | 'unknown
 export interface DeliverDeps {
   loadToken: (edition?: BridgeEdition) => Promise<string | null>;
   probeBridge: () => Promise<
-    { ok: true; port: number; health?: { edition?: string } } | { ok: false }
+    { ok: true; port: number; health?: BridgeHealth } | { ok: false }
   >;
   sendCapture: (
     port: number,
@@ -44,6 +45,8 @@ export interface DeliverOptions {
   deferSuccess?: boolean;
   /** 需要并入「离线队列」提示的补充说明（如图片超出单篇上限）。 */
   note?: string;
+  /** 保存前已确定的降级说明（如原图不可用改用较小候选），成功与暂存提示都要如实带出。 */
+  degradationNotes?: string[];
 }
 
 export interface DeliverResult {
@@ -52,6 +55,10 @@ export interface DeliverResult {
   report?: CaptureReport;
   /** failed / unknown 时可直接展示的原因文案 */
   error?: string;
+  /** 是否发生原图降级或旧桌面端格式转换。 */
+  degraded?: boolean;
+  /** 面向用户的降级/转换说明。 */
+  note?: string;
 }
 
 export async function deliverCapture(
@@ -72,6 +79,11 @@ export async function deliverCaptureWithReport(
   deps: DeliverDeps,
   options: DeliverOptions = {},
 ): Promise<DeliverResult> {
+  const initialNotes = (options.degradationNotes ?? [])
+    .map((note) => note.trim())
+    .filter(Boolean);
+  const initialNote = initialNotes.join(' ');
+  const queuedNote = [options.note, initialNote].filter(Boolean).join(' ');
   const limitIssue = deps.checkLimits(payload);
   if (limitIssue) {
     const reason = describeFailure(limitIssue).message;
@@ -91,9 +103,12 @@ export async function deliverCaptureWithReport(
     const count = await deps.enqueueOffline(payload, label);
     await deps.afterQueue();
     const notice = offlineQueuedNotice(count);
-    if (options.note) notice.sub = `${notice.sub} ${options.note}`;
+    if (queuedNote) notice.sub = `${notice.sub} ${queuedNote}`;
     await deps.announce(notice, `${notice.title}：${notice.sub ?? ''}`, false, tabId);
-    return { outcome: 'queued' };
+    return {
+      outcome: 'queued',
+      ...(initialNotes.length > 0 ? { degraded: true, note: initialNote } : {}),
+    };
   }
 
   const edition = editionOf(probe.health);
@@ -104,15 +119,29 @@ export async function deliverCaptureWithReport(
     return { outcome: 'failed', error: notice.sub || notice.title };
   }
 
-  const result = await deps.sendCapture(probe.port, token, payload);
+  const adapted = adaptPayloadForReceiver(payload, probe.health);
+  // 原图候选降级在保存前已发生，暂存/重复也如实保留；格式转换只有真正新增入库才发生，
+  // 旧桌面端遇到重复条目时不能声称已把原图转换成预览保存。
+  const baseDegradationNote = initialNotes.join(' ');
+  const baseDegradedFields = baseDegradationNote
+    ? { degraded: true, note: baseDegradationNote }
+    : {};
+  const savedDegradationNote = [...initialNotes, ...adapted.notes.filter(Boolean)].join(' ');
+  const savedDegradedFields = savedDegradationNote
+    ? { degraded: true, note: savedDegradationNote }
+    : {};
+  const result = await deps.sendCapture(probe.port, token, adapted.payload);
   if (!result.ok) {
     if (result.code === 'network_error' || result.code === 'not_running') {
       const count = await deps.enqueueOffline(payload, label);
       await deps.afterQueue();
       const notice = offlineQueuedNotice(count);
-      if (options.note) notice.sub = `${notice.sub} ${options.note}`;
+      if (queuedNote) notice.sub = `${notice.sub} ${queuedNote}`;
       await deps.announce(notice, `${notice.title}：${notice.sub ?? ''}`, false, tabId);
-      return { outcome: 'queued' };
+      return {
+        outcome: 'queued',
+        ...(initialNotes.length > 0 ? { degraded: true, note: initialNote } : {}),
+      };
     }
     if (result.code === 'unauthorized') {
       await deps.clearToken(edition);
@@ -147,19 +176,20 @@ export async function deliverCaptureWithReport(
     return { outcome: 'unknown', report, error: reason };
   }
   if (reportOutcome === 'exists') {
-    const detail = t('内容已经在库里，没有重复保存。');
-    if (options.deferSuccess) return { outcome: 'exists', report };
+    const detail = `${t('内容已经在库里，没有重复保存。')}${baseDegradationNote ? ` ${baseDegradationNote}` : ''}`;
+    if (options.deferSuccess) return { outcome: 'exists', report, ...baseDegradedFields };
     await deps.announce(captureSuccessNotice(t('已在库中'), detail), `${label}：${detail}`, true, tabId);
-    return { outcome: 'exists', report };
+    return { outcome: 'exists', report, ...baseDegradedFields };
   }
-  if (options.deferSuccess) return { outcome: 'saved', report };
-  const detail = `${captureReportMessage(label, report!)}。`;
+  if (options.deferSuccess) return { outcome: 'saved', report, ...savedDegradedFields };
+  const detail = `${captureReportMessage(label, report!)}。${savedDegradationNote ? ` ${savedDegradationNote}` : ''}`;
+  const noticeSub = tf('{0}，可在桌面端收件箱查看。', captureReportCounts(report!, ' · '));
   // tabId 必须透传：否则原网页上 sticky 的「正在保存」提示不会被结果覆盖。
   await deps.announce(
-    captureSuccessNotice(label, tf('{0}，可在桌面端收件箱查看。', captureReportCounts(report!, ' · '))),
+    captureSuccessNotice(label, savedDegradationNote ? `${noticeSub} ${savedDegradationNote}` : noticeSub),
     detail,
     true,
     tabId,
   );
-  return { outcome: 'saved', report };
+  return { outcome: 'saved', report, ...savedDegradedFields };
 }

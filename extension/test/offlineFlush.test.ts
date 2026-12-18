@@ -487,6 +487,64 @@ describe('离线补存并发与持久化（回归）', () => {
   });
 });
 
+function avifQueuedPayload(): ImagesCapturePayload {
+  return {
+    ...imagesPayload(['https://example.com/photo.avif']),
+    images: [
+      {
+        url: 'https://example.com/photo.avif',
+        alt: '',
+        caption: '',
+        width: 10,
+        height: 10,
+        role: 'cover',
+        data_base64: 'data:image/avif;base64,AAAA',
+        preview_data_base64: 'data:image/webp;base64,cHJldmlldw==',
+      },
+    ],
+  };
+}
+
+async function readLastResult(): Promise<{ message?: string }> {
+  const data = (await chrome.storage.local.get('Fullfold.lastResult')) as Record<string, unknown>;
+  return (data['Fullfold.lastResult'] as { message?: string } | undefined) ?? {};
+}
+
+describe('离线补存旧桌面端兼容', () => {
+  it('旧桌面端离线补存把现代格式降级为预览字节，原队列载荷不被改写', async () => {
+    const control: FlushControl = {
+      reports: [{ accepted: 1, duplicates: 0, failed: [], items: ['cap_avif'] }],
+      captureBodies: [],
+    };
+    installChrome(control, [queueItem('q1', avifQueuedPayload())]);
+    const res = await flush();
+    expect(res).toMatchObject({ synced: 1, remaining: 0, failed: 0 });
+    const body = control.captureBodies[0]!;
+    const sent = (body.images as Array<Record<string, unknown>>)[0]!;
+    expect(sent.data_base64).toBe('data:image/webp;base64,cHJldmlldw==');
+    expect(sent).not.toHaveProperty('preview_data_base64');
+    expect((await readLastResult()).message).toContain('格式已转换');
+    expect(await readQueue()).toEqual([]);
+  });
+
+  it('旧桌面端离线补存返回重复条目时不提示已转换原图', async () => {
+    const control: FlushControl = {
+      reports: [{ accepted: 0, duplicates: 1, failed: [], items: [] }],
+      captureBodies: [],
+    };
+    installChrome(control, [queueItem('q1', avifQueuedPayload())]);
+    const res = await flush();
+    expect(res).toMatchObject({ synced: 1, remaining: 0, failed: 0 });
+    const body = control.captureBodies[0]!;
+    const sent = (body.images as Array<Record<string, unknown>>)[0]!;
+    expect(sent.data_base64).toBe('data:image/webp;base64,cHJldmlldw==');
+    const last = await readLastResult();
+    expect(last.message).not.toContain('格式已转换');
+    expect(last.message).not.toContain('原图未保留');
+    expect(await readQueue()).toEqual([]);
+  });
+});
+
 describe('图片载荷逐项对账（回归）', () => {
   it('回传缺失败项时保留未确认图片，不重发已确认图片', () => {
     const payload = imagesPayload([

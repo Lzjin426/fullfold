@@ -1,4 +1,4 @@
-//! 四来源统一展示：内部图库 + 本机文件夹 / Quiet / Obsidian 外部搜索与合并。
+//! 统一外部展示：内部图库 + 本机文件夹 / Quiet / Obsidian / Eagle 外部搜索与合并。
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -97,6 +97,7 @@ impl AppView {
                     ExternalRepoKind::Folder,
                     ExternalRepoKind::Quiet,
                     ExternalRepoKind::Obsidian,
+                    ExternalRepoKind::Eagle,
                 ]
             } else {
                 sources
@@ -105,6 +106,7 @@ impl AppView {
                         ItemSourceKind::Folder => Some(ExternalRepoKind::Folder),
                         ItemSourceKind::Quiet => Some(ExternalRepoKind::Quiet),
                         ItemSourceKind::Obsidian => Some(ExternalRepoKind::Obsidian),
+                        ItemSourceKind::Eagle => Some(ExternalRepoKind::Eagle),
                         ItemSourceKind::Internal => None,
                     })
                     .collect()
@@ -171,8 +173,12 @@ impl AppView {
     /// 构造当前挂载的外部仓库候选描述（排除 Apple；只装配扫描根路径，不做任何磁盘探测）。
     ///
     /// 候选根是否可读统一交给后台 `collect_active_external_sources` 用 `is_dir`/`read_dir` 判断。
-    #[cfg(not(target_family = "wasm"))]
+    /// 网页演示（wasm）没有本地文件系统与外部搜索索引，按平台能力快照返回空集，不提供也不伪造
+    /// 外部来源；桌面端行为保持不变。
     pub(crate) fn external_search_repos(&self) -> Vec<ExternalSearchRepo> {
+        if crate::platform::caps().is_wasm {
+            return Vec::new();
+        }
         self.quiet
             .repos
             .iter()
@@ -186,7 +192,7 @@ impl AppView {
                 };
                 Some(ExternalSearchRepo {
                     repo_id: repo.id.clone(),
-                    repo_name: repo.name.clone(),
+                    repo_name: crate::ui::quiet_gallery_view::quiet_repo_display_name(repo),
                     kind: repo.kind,
                     scan_root,
                     repo_root,
@@ -205,6 +211,9 @@ impl AppView {
             panel.external_hits.clear();
             panel.external_total = 0;
             panel.external_pending = false;
+            panel.external_error = None;
+            panel.offline_repos.clear();
+            panel.failed_repos.clear();
             panel.rebuild_title_hits();
         }
         let text = text.trim();
@@ -248,6 +257,7 @@ impl AppView {
                         ExternalRepoKind::Folder,
                         ExternalRepoKind::Quiet,
                         ExternalRepoKind::Obsidian,
+                        ExternalRepoKind::Eagle,
                     ],
                     exts: Vec::new(),
                 },
@@ -268,6 +278,8 @@ impl AppView {
             generation,
             complete,
             synced_repos,
+            offline_repos,
+            failed_repos,
             result,
         } = msg
         else {
@@ -296,6 +308,8 @@ impl AppView {
         if panel.closing || panel.external_generation != generation {
             return;
         }
+        panel.offline_repos = offline_repos;
+        panel.failed_repos = failed_repos;
         match result {
             Ok(page) => {
                 let items: Vec<ItemSummary> = page
@@ -306,14 +320,17 @@ impl AppView {
                 let (total, _truncated) = resolve_external_total(page.total, items.len());
                 panel.external_total = total;
                 panel.external_hits = items;
+                panel.external_error = None;
             }
-            Err(_) => {
+            Err(error) => {
                 panel.external_total = 0;
                 panel.external_hits.clear();
+                panel.external_error = Some(crate::error_copy::humanize(&error));
             }
         }
         panel.external_pending = !complete && panel.external_hits.is_empty();
         panel.rebuild_title_hits();
+        panel.settle_return_restore(complete);
         if panel.selected >= panel.flat_rows() {
             panel.selected = panel.flat_rows().saturating_sub(1);
         }
@@ -527,7 +544,9 @@ impl AppView {
             self.show_notice(crate::i18n::t("外部仓库已移除").into());
             return;
         };
-        if !repo.available {
+        // Eagle 不参与后台索引同步：离线恢复后搜索已能按需加载命中，此时进入仓库
+        // 由真实扫描重新确认可用性并回写 repo.available，不能被旧离线标记拦住。
+        if crate::state::external_search::external_repo_blocks_open(repo.kind, repo.available) {
             self.show_notice(crate::i18n::t("外部仓库当前不可用").into());
             return;
         }

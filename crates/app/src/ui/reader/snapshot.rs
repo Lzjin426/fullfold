@@ -326,8 +326,8 @@ impl AppView {
                 return;
             }
         }
-        // 切换前先把正在编辑的批注草稿落盘，再彻底清空临时交互态。
-        self.flush_highlight_note(cx);
+        // 切换前先把正在编辑的批注暂存为未提交草稿，再彻底清空临时交互态。
+        self.stash_active_annotation_draft(cx);
         // 快照页内一次性配图菜单随呈现切换作废。
         self.image_adopt_flow.snapshot_menu = None;
         // 网页快照没有页内查找与原位视频播放语义：切过去时立即收口并卸载原位视频。
@@ -340,6 +340,7 @@ impl AppView {
         };
         clip.view_mode = mode;
         clip.clear_annotation_transients();
+        clip.toc_reset();
         // 切换渲染层时旧浮层一律作废：排版弹层/底部分组都不是快照页的元素，
         // 留着会被原生子窗口盖住或错位。
         clip.typography_open = false;

@@ -178,6 +178,12 @@ impl AppView {
         if let Some(ov) = &mut self.modal.overlay {
             ov.index = index;
         }
+        let now = Instant::now();
+        let rm = cx.reduce_motion();
+        // 详情与快看共用同一动效原语：卡片/工具栏/胶片条固定，只动图片本体。
+        let Some(fx) = self.preview_image_fx(true, rm, now) else {
+            return div();
+        };
         let title = self.preview_title(index);
         let (c0, c1) = self.preview_placeholder_colors(index);
         let reveal = self.preview_reveal_target(index);
@@ -322,6 +328,11 @@ impl AppView {
                 cx.notify();
             }));
 
+        let media_notes_entry = self.render_media_notes_entry_button(
+            "detail:media-notes",
+            crate::ui::tooltip::TipPlacement::BelowRight,
+            cx,
+        );
         let inspector_open = !self.chrome.inspector_state.collapsed();
         let inspector_btn = self
             .detail_icon_button(
@@ -386,6 +397,7 @@ impl AppView {
                     .child(zoom_out)
                     .child(zoom_pill)
                     .child(zoom_in)
+                    .children(media_notes_entry)
                     .child(div().w(px(1.)).h(px(16.)).mx(px(2.)).bg(p.divider))
                     .child(inspector_btn),
             );
@@ -414,7 +426,24 @@ impl AppView {
         } else {
             let asset = self.preview_asset_state(index);
             self.hold_preview_asset(&asset, cx);
+            self.hold_preview_prev_texture(fx.prev_texture.as_deref(), cx);
             let reveal_card = reveal.clone();
+            let prev_fade = fx.prev_fade.clone();
+            let has_prev_fade = prev_fade.is_some();
+            let fly_rect = if fx.fly_active {
+                self.preview_shown_image_rect().and_then(|shown| {
+                    crate::ui::preview_fx::preview_fly_rect(fx.fly_source, shown, fx.progress)
+                })
+            } else {
+                None
+            };
+            let fly_active = fly_rect.is_some();
+            let fly_opacity = if fly_active {
+                crate::ui::preview_fx::preview_fly_opacity(true, fx.progress)
+            } else {
+                1.0
+            };
+            let fly_asset = if fly_active { Some(asset.clone()) } else { None };
             let viewer = crate::ui::image_viewer::ImageViewerCanvas {
                 id: "detail:canvas",
                 surface: crate::ui::image_viewer::ViewerSurface::Overlay,
@@ -424,13 +453,48 @@ impl AppView {
                 image_shadow: true,
                 reveal: reveal_card,
                 placeholder_colors: (c0, c1),
-                body_bg: stage_bg,
+                // 切图交叉淡化时画布透明，旧图才能从舞台底部透出；静止时仍由画布铺底。
+                body_bg: if has_prev_fade { crate::palette::transparent() } else { stage_bg },
+                media_notes: true,
+                image_offset_x: fx.switch_x,
+                image_opacity: if fly_active { 0.0 } else { fx.switch_alpha },
             };
-            let mut c = self
+            let inner = self
                 .render_image_viewer_canvas(viewer, cx)
+                .size_full();
+            let mut c = div()
+                .id("detail:stage")
+                .relative()
                 .h(px(canvas_h))
                 .min_h(px(0.))
-                .w_full();
+                .w_full()
+                .overflow_hidden()
+                .bg(stage_bg);
+            if let Some((prev_path, prev_a)) = prev_fade {
+                c = c.child(
+                    crate::ui::widgets::asset_img(prev_path.as_path())
+                        .absolute()
+                        .inset_0()
+                        .size_full()
+                        .object_fit(ObjectFit::Contain)
+                        .image_cache(&self.library.image_cache)
+                        .opacity(prev_a),
+                );
+            }
+            c = c.child(inner);
+            if let (Some(rect), Some(fly_asset)) = (fly_rect, fly_asset) {
+                let origin = (self.chrome.sidebar_spring.value.max(0.0), 52.0);
+                c = c.child(self.render_preview_fly_layer(
+                    fly_asset,
+                    rect,
+                    fly_opacity,
+                    origin,
+                    6.0,
+                    Some(p.card_border),
+                    true,
+                    cx,
+                ));
+            }
             if let Some(notice) = self.preview_apple_image_notice_overlay(index, cx) {
                 c = c.child(notice);
             }
@@ -489,7 +553,8 @@ impl AppView {
                 .filter_map(|ix| {
                     let image = self.quiet.flat.get(ix)?.clone();
                     let root = self.quiet.item_root(ix)?;
-                    let thumb = self.quiet.thumbs.thumb(&image, ix, &root, &self.bg, 128);
+                    let eagle = self.quiet_image_is_eagle(ix);
+                    let thumb = self.quiet.thumbs.thumb(&image, ix, &root, &self.bg, 128, eagle);
                     Some((ix, thumb, p.subtle))
                 })
                 .collect(),

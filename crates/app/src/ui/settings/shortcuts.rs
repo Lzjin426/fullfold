@@ -290,25 +290,70 @@ impl AppView {
             .gap(px(2.))
             .child(row_body);
         if row.spec.is_system() && (row.chord.is_some() || capture) {
+            let id = row.spec.id;
             let runtime_error = if capture && !self.settings.global_capture_hotkey {
                 None
             } else {
-                cx.try_global::<crate::hotkey::Runtime>().and_then(|runtime| runtime.error(row.spec.id))
+                cx.try_global::<crate::hotkey::Runtime>().and_then(|runtime| runtime.error(id))
                     .filter(|reason| Some(*reason) != crate::hotkey::unavailable_reason())
             };
-            let description = if let Some(reason) = runtime_error {
-                crate::i18n::t(reason).to_string()
-            } else if capture && self.settings.global_capture_hotkey {
-                crate::i18n::tf("任意应用按 {keys} 收图进收件箱", &[("keys", self.global_capture_label())])
-            } else if capture {
-                crate::i18n::t("已关闭，仍可在软件内直接粘贴导入").to_string()
+            if let Some(reason) = runtime_error {
+                let retryable = cx
+                    .try_global::<crate::hotkey::Runtime>()
+                    .is_some_and(|runtime| runtime.can_retry(id));
+                let description = if reason == crate::hotkey::FAILED {
+                    let keys = row
+                        .chord
+                        .as_ref()
+                        .map(|chord| chord.label(platform))
+                        .unwrap_or_default();
+                    crate::i18n::tf(
+                        "{keys} 已被占用，请关闭占用它的应用或换一组按键",
+                        &[("keys", keys)],
+                    )
+                } else {
+                    crate::i18n::t(reason).to_string()
+                };
+                let mut line = h_flex().items_center().gap(px(8.)).child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .text_size(px(11.5))
+                        .text_color(warn_text(s))
+                        .child(description),
+                );
+                if retryable {
+                    let retry_id = format!("set:shortcut:{id}:retry");
+                    let retry_hover = self.hover_value(&retry_id);
+                    let retry_key = retry_id.clone();
+                    line = line.child(
+                        ghost_button(s, &retry_id, crate::i18n::t("重试"), retry_hover)
+                            .h(px(24.))
+                            .px(px(8.))
+                            .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                                this.set_hover_target(&retry_key, if *h { 1. } else { 0. });
+                                cx.notify();
+                            }))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.retry_system_hotkey(id, cx);
+                            })),
+                    );
+                }
+                item = item.child(line);
             } else {
-                String::new()
-            };
-            if !description.is_empty() {
-                item = item.child(div().text_size(px(11.5))
-                    .text_color(if runtime_error.is_some() { warn_text(s) } else { s.text3 })
-                    .child(description));
+                let description = if capture && self.settings.global_capture_hotkey {
+                    crate::i18n::tf("任意应用按 {keys} 收图进收件箱", &[("keys", self.global_capture_label())])
+                } else if capture {
+                    crate::i18n::t("已关闭，仍可在软件内直接粘贴导入").to_string()
+                } else {
+                    String::new()
+                };
+                if !description.is_empty() {
+                    item = item.child(div().text_size(px(11.5))
+                        .text_color(s.text3)
+                        .child(description));
+                }
             }
         }
         if let Some(line) = conflict_line {
@@ -328,11 +373,18 @@ impl AppView {
         let has_query = !query.trim().is_empty();
         let has_custom = !self.settings.shortcut_overrides.is_empty();
 
-        // 1. 顶部栏：左侧通用说明，右侧实时过滤输入框 + 全部恢复默认。
-        let top_hint = crate::i18n::t("点击右侧键帽改键，支持按名称或按键筛选");
-        let mut search_bar = input_shell(&s, ControlWidth::Wide)
-            .w(px(208.))
-            .child(icon_el(IconName::Search, 13.5, s.text3))
+        // 1. 顶部查找条：白色卡片内联搜索图标 + 实时过滤输入框 + 清除 + 全部恢复默认。
+        let mut search_bar = h_flex()
+            .flex_1()
+            .min_w(px(0.))
+            .h(px(40.))
+            .px(px(11.))
+            .gap(px(8.))
+            .rounded(px(10.))
+            .bg(s.control_bg)
+            .shadow(s.group_shadow.clone())
+            .items_center()
+            .child(icon_el(IconName::Search, 14., s.text3))
             .child(
                 div()
                     .flex_1()
@@ -390,19 +442,7 @@ impl AppView {
         });
         let top_bar = h_flex()
             .items_center()
-            .justify_between()
-            .gap(px(10.))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .text_size(px(12.))
-                    .text_color(s.text2)
-                    .child(top_hint),
-            )
+            .gap(px(8.))
             .child(search_bar)
             .child(reset_all);
 

@@ -570,10 +570,15 @@ fn build_image_items(now: i64, lang: Lang) -> Vec<Item> {
                 read: true,
                 read_progress: 0.0,
                 highlights: Vec::new(),
+                image_notes: Vec::new(),
+                video_notes: Vec::new(),
                 failed_images: Vec::new(),
                 failed_images_dismissed: false,
                 deleted_at: None,
                 quiet_doc: None,
+                rating: 0,
+                sources: Vec::new(),
+                template: None,
             }
         })
         .collect()
@@ -666,10 +671,15 @@ fn build_article_items(
                 read: i != 0,
                 read_progress: if i == 0 { 0.0 } else { 0.35 },
                 highlights,
+                image_notes: Vec::new(),
+                video_notes: Vec::new(),
                 failed_images: Vec::new(),
                 failed_images_dismissed: true,
                 deleted_at: None,
                 quiet_doc: None,
+                rating: 0,
+                sources: Vec::new(),
+                template: None,
             }
         })
         .collect()

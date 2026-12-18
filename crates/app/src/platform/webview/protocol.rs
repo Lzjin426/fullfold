@@ -154,6 +154,10 @@ pub struct VideoPage {
     pub resume_ms: Option<u64>,
     /// 是否为 GIF 循环短片。
     pub is_gif: bool,
+    /// 是否显示系统原生 `<video controls>`。默认 `true`（正文原位 / 详情 / 灯箱 /
+    /// 外部与 Apple 预览等全部保留原生控件）；仅主图库视频快看在宿主笔记时间轴
+    /// 可承担播放/暂停/seek 时设为 `false`，让时间轴与时间点笔记共用同一控制体系。
+    pub native_controls: bool,
 }
 
 /// 播放页虚拟路径（不是磁盘文件，由自定义协议动态生成）。
@@ -536,6 +540,7 @@ pub(crate) fn video_page_for(
         autoplay,
         resume_ms,
         is_gif,
+        native_controls: true,
     })
 }
 

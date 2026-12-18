@@ -54,7 +54,7 @@ impl AppView {
 
         let title_input = cx.new(|cx| {
             let mut st = InputState::new(window, cx).placeholder(crate::i18n::t("文档标题"));
-            st.set_value(default_title, window, cx);
+            st.set_value(default_title.clone(), window, cx);
             st
         });
         let search_input =
@@ -119,11 +119,25 @@ impl AppView {
         // 打开弹窗时滑块直接落在当前目标，不播残留动画；切换目标才平滑平移。
         self.presentation
             .export_target_slide
-            .jump(if target == ExportTarget::Obsidian { 1.0 } else { 0.0 });
+            .jump(target.index() as f32);
         self.quiet_integration.quiet_dialog = Some(QuietExportDialog {
             ids: ids.clone(),
             target,
             obsidian,
+            folder_dir: self.quiet_integration.last_export_folder.clone(),
+            target_titles: [default_title.clone(), default_title.clone(), default_title],
+            target_ribbon_open: false,
+            target_ribbon_locked: false,
+            target_ribbon_x: {
+                let (_, xs) = export_ribbon_layout(target.index(), false);
+                [
+                    crate::motion::Tween::new(xs[0]),
+                    crate::motion::Tween::new(xs[1]),
+                    crate::motion::Tween::new(xs[2]),
+                ]
+            },
+            target_ribbon_w: crate::motion::Tween::new(export_ribbon_layout(target.index(), false).0),
+            target_ribbon_leave_seq: 0,
             title_input,
             search_input,
             search_text: String::new(),
@@ -186,6 +200,7 @@ impl AppView {
         match target {
             ExportTarget::Quiet => self.bg.send(Job::QuietLoadLibraries),
             ExportTarget::Obsidian => self.bg.send(Job::ObsidianLoadVaults),
+            ExportTarget::Folder => {}
         }
         cx.notify();
     }
@@ -329,6 +344,13 @@ impl AppView {
                     // 交给输入框自己处理（中文输入法选词、内联新建目录的 Enter）。
                     false
                 }
+            }
+            "left" | "right" if !input_focused && !exporting && !new_folder_open => {
+                if let Some(cur) = self.quiet_integration.quiet_dialog.as_ref().map(|q| q.target) {
+                    let delta = if key == "left" { -1 } else { 1 };
+                    self.switch_export_target(cur.step(delta), window, cx);
+                }
+                true
             }
             _ => should_swallow_key(key, input_focused),
         }

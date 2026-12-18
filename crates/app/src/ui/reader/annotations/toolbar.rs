@@ -308,6 +308,8 @@ impl AppView {
         );
 
         let copy_quote = quote.clone();
+        let copy_edit_id = edit_id.clone();
+        let copy_pending = pending.clone();
         let pending_copy = pending.is_some();
         pill = pill.child(
             text_action("anno:copy", crate::i18n::t("复制"), &p, false).on_mouse_down(
@@ -315,8 +317,55 @@ impl AppView {
                 cx.listener(move |this, _: &MouseDownEvent, _, cx| {
                     cx.stop_propagation();
                     if !copy_quote.trim().is_empty() {
-                        cx.write_to_clipboard(ClipboardItem::new_string(copy_quote.clone()));
-                        this.show_notice(crate::i18n::t("已复制选中文本").into());
+                        let lib_root = this.current_library_root();
+                        let live = this.active_editing_note_snapshot(cx);
+                        let live_ref = live.as_ref().map(|(id, t)| (id.as_str(), t.as_str()));
+                        let (payload, notice) = if let Some(ref hid) = copy_edit_id {
+                            if let Some(item) =
+                                this.clip_reader.as_ref().and_then(|c| c.item.as_ref())
+                            {
+                                if let Some(hl) = item.highlights.iter().find(|h| &h.id == hid) {
+                                    let (eff, is_draft) = this
+                                        .annotation_drafts
+                                        .resolve_with_live(&lib_root, &item.id, hl, live_ref);
+                                    let (text, dc) =
+                                        super::drafts::format_single_highlight_copy(&copy_quote, eff, is_draft);
+                                    let msg = if dc > 0 {
+                                        super::drafts::copy_annotations_notice(1, dc)
+                                    } else {
+                                        crate::i18n::t("已复制选中文本").into()
+                                    };
+                                    (text, msg)
+                                } else {
+                                    (copy_quote.clone(), crate::i18n::t("已复制选中文本").into())
+                                }
+                            } else {
+                                (copy_quote.clone(), crate::i18n::t("已复制选中文本").into())
+                            }
+                        } else if let (Some(sel), Some(item)) = (
+                            copy_pending.as_ref(),
+                            this.clip_reader.as_ref().and_then(|c| c.item.as_ref()),
+                        ) {
+                            let (text, dc) = super::drafts::format_scoped_selection_copy(
+                                &copy_quote,
+                                sel.start..sel.end,
+                                &item.highlights,
+                                |hl| {
+                                    this.annotation_drafts
+                                        .resolve_with_live(&lib_root, &item.id, hl, live_ref)
+                                },
+                            );
+                            let msg = if dc > 0 {
+                                crate::i18n::tf("已复制选中文字，含 {m} 条草稿", &[("m", dc.to_string())])
+                            } else {
+                                crate::i18n::t("已复制选中文本").into()
+                            };
+                            (text, msg)
+                        } else {
+                            (copy_quote.clone(), crate::i18n::t("已复制选中文本").into())
+                        };
+                        cx.write_to_clipboard(ClipboardItem::new_string(payload));
+                        this.show_notice(notice);
                     }
                     if pending_copy || this.clip_reader.is_some() {
                         this.close_annotation_popover(cx);

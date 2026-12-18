@@ -320,10 +320,15 @@ impl FakeBackend {
                 read: false,
                 read_progress: 0.0,
                 highlights: Vec::new(),
+                image_notes: Vec::new(),
+                video_notes: Vec::new(),
                 failed_images: Vec::new(),
                 failed_images_dismissed: false,
                 deleted_at: None,
                 quiet_doc: None,
+                rating: 0,
+                sources: Vec::new(),
+                template: None,
             });
         }
 
@@ -389,10 +394,15 @@ impl FakeBackend {
                 read: false,
                 read_progress: 0.0,
                 highlights: Vec::new(),
+                image_notes: Vec::new(),
+                video_notes: Vec::new(),
                 failed_images: Vec::new(),
                 failed_images_dismissed: false,
                 deleted_at: None,
                 quiet_doc: None,
+                rating: 0,
+                sources: Vec::new(),
+                template: None,
             });
         }
         data.next_item += n as u64;
@@ -442,6 +452,15 @@ impl FakeBackend {
         if filter.favorite && !item.favorite {
             return false;
         }
+        if let Some(rating) = filter.rating {
+            let ok = match rating {
+                crate::api::RatingFilter::Unrated => item.rating == 0,
+                crate::api::RatingFilter::AtLeast(min) => item.rating >= min,
+            };
+            if !ok {
+                return false;
+            }
+        }
         if filter.uncategorized && !item.folders.is_empty() {
             return false;
         }
@@ -465,6 +484,15 @@ impl FakeBackend {
         }
         if !filter.exts.is_empty() && !filter.exts.contains(&item.ext) {
             return false;
+        }
+        if let Some(orientation) = filter.orientation {
+            let ok = match orientation {
+                crate::api::OrientationFilter::Landscape => item.width > item.height && item.width > 0,
+                crate::api::OrientationFilter::Portrait => item.height > item.width && item.height > 0,
+            };
+            if !ok {
+                return false;
+            }
         }
         if !filter.colors.is_empty()
             && !filter

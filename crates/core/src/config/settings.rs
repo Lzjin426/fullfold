@@ -29,6 +29,8 @@ pub enum ExternalRepoKind {
     Folder,
     /// macOS Apple / iCloud 照片库（PhotoKit 只读：全部照片 / 个人收藏）。
     ApplePhotos,
+    /// Eagle 图库（`.library` 目录，离线只读：原素材、文件夹层次与来源标签）。
+    Eagle,
 }
 
 /// Apple / iCloud 照片只读源的固定占位路径：它不指向磁盘目录，所有访问都走系统
@@ -43,6 +45,7 @@ impl ExternalRepoKind {
             ExternalRepoKind::Obsidian => "obsidian",
             ExternalRepoKind::Folder => "folder",
             ExternalRepoKind::ApplePhotos => "apple-photos",
+            ExternalRepoKind::Eagle => "eagle",
         }
     }
 
@@ -55,6 +58,8 @@ impl ExternalRepoKind {
             }
             "apple-photos" | "apple_photos" | "applephotos" | "apple" | "photos"
             | "icloud-photos" | "icloud_photos" => ExternalRepoKind::ApplePhotos,
+            "eagle" | "eagle-library" | "eagle_library" | "eaglelibrary"
+            | "eagle.library" => ExternalRepoKind::Eagle,
             _ => ExternalRepoKind::Quiet,
         }
     }
@@ -154,7 +159,9 @@ pub struct AppSettings {
     /// 相册省流量：开启后停止浏览时自动加载当前屏的 iCloud 缩略图；点云朵、主动打开
     /// 大图或重试仍按需加载当前一张（不改变单张路径）；旧配置缺省关闭（即默认自动补当前屏）。
     pub apple_photos_data_saver: bool,
-    /// 全局捕获热键（Ctrl+Alt+V / ⌥⌘V）开关（默认开启；下次启动生效）。
+    /// 全局捕获热键（Ctrl+Alt+V / ⌥⌘V）开关：全新安装默认关闭；旧配置显式开/关照读，
+    /// 合法旧配置缺字段沿用历史默认开启。运行中开关即时重注册，重启按落盘值回读。
+    #[serde(default = "legacy_global_capture_hotkey_default")]
     pub global_capture_hotkey: bool,
     /// 图库空间默认展开右侧检查器（默认开启）。
     pub gallery_inspector_open: bool,
@@ -193,6 +200,11 @@ pub struct AppSettings {
     pub shortcut_overrides: BTreeMap<String, String>,
 }
 
+/// 旧版配置文件没有该字段时的历史默认：保持启用，避免升级后悄悄改变老用户行为。
+fn legacy_global_capture_hotkey_default() -> bool {
+    true
+}
+
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
@@ -224,7 +236,7 @@ impl Default for AppSettings {
             auto_check_updates: true,
             telemetry_enabled: true,
             apple_photos_data_saver: false,
-            global_capture_hotkey: true,
+            global_capture_hotkey: false,
             gallery_inspector_open: true,
             clips_inspector_open: false,
             sort: Sort::AddedDesc.as_str().to_string(),
@@ -478,7 +490,7 @@ mod io_impl {
                 auto_check_updates: d.auto_check_updates,
                 telemetry_enabled: d.telemetry_enabled,
                 apple_photos_data_saver: d.apple_photos_data_saver,
-                global_capture_hotkey: d.global_capture_hotkey,
+                global_capture_hotkey: super::legacy_global_capture_hotkey_default(),
                 gallery_inspector_open: d.gallery_inspector_open,
                 clips_inspector_open: d.clips_inspector_open,
                 sort: d.sort,
@@ -529,6 +541,9 @@ mod io_impl {
         let Some(obj) = v.as_object() else {
             return s;
         };
+        // 能解析成 JSON 对象说明是已有配置文件：缺字段/字段损坏时沿用旧默认开启，
+        // 只有全新安装（无文件）或整份损坏回退才走默认关闭。
+        s.global_capture_hotkey = super::legacy_global_capture_hotkey_default();
         if let Some(arr) = obj.get("recent").and_then(Value::as_array) {
             s.recent = arr
                 .iter()
@@ -620,7 +635,15 @@ mod io_impl {
 
     /// 用标准 `serde_json` 解析设置文本，自动迁移旧字段并规范化边界。
     pub fn parse_settings_json(text: &str) -> AppSettings {
-        if let Ok(raw) = serde_json::from_str::<RawAppSettings>(text) {
+        let Ok(value) = serde_json::from_str::<Value>(text) else {
+            return AppSettings::default();
+        };
+        // 设置文件必须是 JSON 对象；数组标量等损坏内容按全新默认处理，
+        // 不能让 serde 把空数组误当作「缺字段的旧配置」。
+        if !value.is_object() {
+            return AppSettings::default();
+        }
+        if let Ok(raw) = serde_json::from_value::<RawAppSettings>(value.clone()) {
             let mut repos: Vec<QuietRepoSettings> = raw
                 .quiet_repos
                 .into_iter()
@@ -689,9 +712,7 @@ mod io_impl {
             return s;
         }
         // 单个字段类型异常时回退字段级宽容解析，保证不丢配置、不崩。
-        serde_json::from_str::<Value>(text)
-            .map(|v| parse_lenient_value(&v))
-            .unwrap_or_default()
+        parse_lenient_value(&value)
     }
 
     /// 从指定文件路径加载设置；文件不可读时返回默认值。
@@ -853,6 +874,7 @@ mod tests {
                 {"name":"Quiet.md","path":"/tmp/q","kind":"quiet"},
                 {"name":"SecondBrain","path":"/tmp/ob","kind":"obsidian"},
                 {"name":"PhotoRefs","path":"/tmp/pics","kind":"local-folder"},
+                {"name":"Eagle 素材","path":"/tmp/assets.library","kind":"eagle"},
                 {"name":"Apple 照片","path":"apple-photos://library","kind":"apple-photos"}
             ]}"#,
         );
@@ -863,16 +885,27 @@ mod tests {
                 ExternalRepoKind::Quiet,
                 ExternalRepoKind::Obsidian,
                 ExternalRepoKind::Folder,
+                ExternalRepoKind::Eagle,
                 ExternalRepoKind::ApplePhotos
             ]
         );
 
-        // 序列化后重新解析，四种类型都不漂移。
+        // 序列化后重新解析，各类型都不漂移；Eagle 的路径按普通目录保留。
         let raw = serde_json::to_string(&all).unwrap();
         assert!(raw.contains("\"kind\":\"obsidian\""));
         assert!(raw.contains("\"kind\":\"folder\""));
+        assert!(raw.contains("\"kind\":\"eagle\""));
         assert!(raw.contains("\"kind\":\"apple-photos\""));
         assert_eq!(parse_settings_json(&raw).quiet_repos, all.quiet_repos);
+
+        // Eagle 别名解析与路径回读。
+        for alias in ["eagle", "eagle-library", "EAGLE_LIBRARY", "eagle.library"] {
+            let parsed = parse_settings_json(&format!(
+                r#"{{"quiet_repos":[{{"name":"Eagle","path":"/tmp/e.library","kind":"{alias}"}}]}}"#
+            ));
+            assert_eq!(parsed.quiet_repos[0].kind, ExternalRepoKind::Eagle, "{alias}");
+            assert_eq!(parsed.quiet_repos[0].path, "/tmp/e.library");
+        }
 
         // Apple 照片只读源归一化固定占位路径；别名与旧字段同样兼容。
         let aliased = parse_settings_json(
@@ -1005,6 +1038,52 @@ mod tests {
             Some("mod+b")
         );
         assert!(!lenient.shortcut_overrides.contains_key("bad"));
+    }
+
+    #[test]
+    fn global_capture_hotkey_defaults_off_for_new_users_and_keeps_legacy_behavior() {
+        assert!(!AppSettings::default().global_capture_hotkey, "全新安装默认关闭");
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing.json");
+        assert!(!load_from(&missing).global_capture_hotkey, "无配置文件默认关闭");
+
+        // 显式开/关：严格解析与宽容解析都照读。
+        assert!(parse_settings_json(r#"{"global_capture_hotkey":true}"#).global_capture_hotkey);
+        assert!(!parse_settings_json(r#"{"global_capture_hotkey":false}"#).global_capture_hotkey);
+        assert!(
+            parse_settings_json(r#"{"cli_enabled":"bad","global_capture_hotkey":true}"#)
+                .global_capture_hotkey
+        );
+        assert!(
+            !parse_settings_json(r#"{"cli_enabled":"bad","global_capture_hotkey":false}"#)
+                .global_capture_hotkey
+        );
+
+        // 合法旧配置缺字段：严格路径与宽容路径都沿用旧默认开启。
+        assert!(parse_settings_json(r#"{"theme":"light","shortcut_overrides":{}}"#).global_capture_hotkey);
+        assert!(parse_settings_json(r#"{"cli_enabled":"bad"}"#).global_capture_hotkey);
+        let direct: AppSettings = serde_json::from_str(r#"{"theme":"light"}"#).unwrap();
+        assert!(direct.global_capture_hotkey, "直接反序列化缺字段同样沿用旧默认");
+        // 单个热键字段类型损坏：宽容解析按旧默认兜底，不拖垮其它合法字段。
+        let damaged = parse_settings_json(r#"{"global_capture_hotkey":"yes","theme":"dark"}"#);
+        assert!(damaged.global_capture_hotkey);
+        assert_eq!(damaged.theme, "dark");
+
+        // 整份配置损坏/不可解析：回退全新默认关闭。
+        assert!(!parse_settings_json("not json").global_capture_hotkey);
+        assert!(!parse_settings_json("[]").global_capture_hotkey);
+        assert!(!parse_settings_json("").global_capture_hotkey);
+
+        // 重启回读：显式写入后保持原值，不再被旧默认改写。
+        for value in [false, true] {
+            let file = dir.path().join(format!("roundtrip-{value}.json"));
+            let mut custom = AppSettings::default();
+            custom.global_capture_hotkey = value;
+            save_to(&file, &custom).unwrap();
+            let raw = fs::read_to_string(&file).unwrap();
+            assert!(raw.contains(&format!(r#""global_capture_hotkey":{value}"#)));
+            assert_eq!(load_from(&file).global_capture_hotkey, value);
+        }
     }
 
 }

@@ -48,29 +48,29 @@ fn brand_header(s: &SettingsStyle, version: &str, is_dark: bool) -> Div {
     };
     v_flex()
         .items_center()
-        .pt(px(4.))
-        .pb(px(6.))
+        .pt(px(15.))
+        .pb(px(26.))
         .child(
             div()
-                .w(px(48.))
-                .h(px(48.))
-                .mb(px(8.))
-                .rounded(px(12.))
+                .w(px(74.))
+                .h(px(74.))
+                .mb(px(10.))
+                .rounded(px(18.))
                 .shadow(vec![icon_shadow])
                 .child(
                     img(brand_icon())
                         .size_full()
-                        .rounded(px(12.))
+                        .rounded(px(18.))
                         .object_fit(ObjectFit::Cover),
                 ),
         )
         .child(
             h_flex()
                 .items_baseline()
-                .gap(px(6.))
+                .gap(px(8.))
                 .child(
                     div()
-                        .text_size(px(16.))
+                        .text_size(px(24.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(s.text_strong)
                         .child("Fullfold"),
@@ -135,6 +135,8 @@ impl AppView {
             .py(px(7.))
             .gap(px(4.))
             .rounded(px(7.))
+            .border_1()
+            .border_color(s.divider)
             .bg(s.hover)
             .child(header);
         if detail_open {
@@ -214,13 +216,21 @@ impl AppView {
                 );
             }
             UpdateState::Checking => {
-                info = info.child(
-                    div()
-                        .text_size(px(13.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(s.text)
-                        .child(crate::i18n::t("正在检查…")),
-                );
+                info = info
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(s.text)
+                            .child(crate::i18n::t("正在检查…")),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .line_height(relative(1.4))
+                            .text_color(s.text2)
+                            .child(crate::i18n::t("正在连接更新服务器…")),
+                    );
                 ctl = ctl.child(
                     button_shell(&s, "set:upd:act", SettingsButtonKind::Primary, 0., false)
                         .child(crate::i18n::t("检查中…")),
@@ -320,6 +330,24 @@ impl AppView {
                             .text_color(s.text)
                             .child(title),
                     )
+                    .when(*received > 0, |col| {
+                        let sub = match total.filter(|t| *t > 0) {
+                            Some(t) => crate::i18n::tf(
+                                "{received} / {total} · 取消后保留断点",
+                                &[
+                                    ("received", crate::video_intake::bytes_label(*received)),
+                                    ("total", crate::video_intake::bytes_label(t)),
+                                ],
+                            ),
+                            None => crate::video_intake::bytes_label(*received),
+                        };
+                        col.child(
+                            div()
+                                .text_size(px(11.))
+                                .text_color(s.text2)
+                                .child(sub),
+                        )
+                    })
                     .child(progress_bar(
                         &s,
                         update::download_progress(*received, *total),
@@ -425,8 +453,8 @@ impl AppView {
                             this.set_hover_target("set:upd:act", if *h { 1. } else { 0. });
                             cx.notify();
                         }))
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.restart_update_now(cx);
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.restart_update_now(window, cx);
                         })),
                 );
             }

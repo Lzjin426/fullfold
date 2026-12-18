@@ -1,4 +1,4 @@
-//! Apple / iCloud 照片只读外部源与预览层视频播放的主窗口协调动作。
+//! iCloud 照片只读外部源与预览层视频播放的主窗口协调动作。
 
 use crate::bg::{AppleFetchOutcome, AppleImportItem};
 use crate::state::quiet::{ApplePreviewPhase, AppleVideoPhase};
@@ -120,20 +120,20 @@ impl AppView {
 
     // ---------- 外部仓库接入与权限 ----------
 
-    /// 侧栏「external +」→ Apple / iCloud 照片：已挂载则聚焦现有条目并轻提示。
+    /// 侧栏「external +」→ iCloud 照片：已挂载则聚焦现有条目并轻提示。
     pub(crate) fn mount_apple_photos_repo(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if !crate::platform::apple_photos::supported() {
-            self.show_notice(crate::i18n::t("仅 macOS 支持 Apple / iCloud 照片").into());
+            self.show_notice(crate::i18n::t("仅 macOS 支持 iCloud 照片").into());
             cx.notify();
             return;
         }
         let kind = fullfold_core::config::settings::ExternalRepoKind::ApplePhotos;
         let path = fullfold_core::config::settings::APPLE_PHOTOS_REPO_PATH;
-        let name = crate::i18n::t("Apple / iCloud 照片");
+        let name = crate::i18n::t("iCloud 照片");
         let (ix, added) = crate::ui::quiet_gallery_view::push_quiet_repo(
             &mut self.quiet.repos,
             kind,
@@ -151,9 +151,9 @@ impl AppView {
         }
         self.set_nav(NavSel::QuietRepo(id), window, cx);
         self.show_notice(if added {
-            crate::i18n::t("已接入「Apple / iCloud 照片」（只读，不改原相册）").to_string()
+            crate::i18n::t("已接入「iCloud 照片」（只读，不改原相册）").to_string()
         } else {
-            crate::i18n::t("「Apple / iCloud 照片」已在侧栏").to_string()
+            crate::i18n::t("「iCloud 照片」已在侧栏").to_string()
         });
         #[cfg(feature = "devtools")]
         {
@@ -162,7 +162,7 @@ impl AppView {
         cx.notify();
     }
 
-    /// 「连接 Apple 照片」：触发系统授权弹窗（等待期间禁用重复点击）。
+    /// 「连接 iCloud 照片」：触发系统授权弹窗（等待期间禁用重复点击）。
     pub(crate) fn request_apple_photos_permission(&mut self, cx: &mut Context<Self>) {
         if self.quiet.apple.auth_pending {
             return;
@@ -238,6 +238,7 @@ impl AppView {
 
     pub(crate) fn discard_apple_photo_previews(&mut self) {
         self.cancel_apple_auto_requests();
+        self.quiet.apple.invalidate_auto_failures();
         self.dismiss_preview_immediately();
         self.quiet.apple.previews.clear();
         self.quiet.apple.videos.clear();
@@ -254,6 +255,8 @@ impl AppView {
         // 权限变化 / 撤权 / 范围变化或未知：旧列表、快照、计数、详情与预览全部收回，
         // 并在新扫描结果落地前保持 unverified，绝不提前开放旧遮挡。
         self.quiet.prepare_apple_rescan(repo_id);
+        self.quiet.apple.clear_albums();
+        if !permission.can_read() { self.quiet.apple.clear_imported(); }
         self.quiet.apple.permission = permission;
         self.quiet.apple.permission_checked = true;
         self.quiet.apple.checking = None;
@@ -292,6 +295,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         self.cancel_apple_auto_requests();
+        self.quiet.apple.invalidate_auto_failures();
         self.quiet.apple.permission = status;
         self.quiet.apple.permission_checked = true;
         self.quiet.apple.auth_pending = false;
@@ -388,7 +392,7 @@ impl AppView {
         };
         self.start_apple_import(vec![item], folder, cx);
         self.show_notice(crate::i18n::tf(
-            "正在从 Apple 照片导入「{name}」…",
+            "正在从 iCloud 照片导入「{name}」…",
             &[("name", name)],
         ));
     }

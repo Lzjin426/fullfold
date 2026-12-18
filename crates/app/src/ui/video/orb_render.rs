@@ -92,7 +92,10 @@ impl AppView {
                 let toast_card = h_flex()
                     .id("video-orb:complete-toast")
                     .absolute()
-                    .top(px(56.))
+                    .top(px(crate::ui::notifications::notice_stack_top(
+                        self.viewport_h,
+                        self.window_controls.settings_tab.is_some(),
+                    )))
                     .right(px(16.))
                     .w(px(268.))
                     .px(px(12.))
@@ -170,6 +173,24 @@ impl AppView {
                                     cx,
                                 );
                             })),
+                    )
+                    .child(
+                        div()
+                            .id("video-orb:toast-close")
+                            .flex_shrink_0()
+                            .w(px(22.))
+                            .h(px(22.))
+                            .rounded(px(6.))
+                            .hover(|s| s.bg(p.hover))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .child(icon_el(IconName::X, 11.5, p.text_tertiary))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.video.orb.complete_toast = None;
+                                cx.notify();
+                            })),
                     );
                 out.push(toast_card.into_any_element());
             }
@@ -217,14 +238,14 @@ impl AppView {
         };
 
         let orb_bg = if p.is_dark {
-            hsla(222. / 360., 0.11, 0.15, 0.93)
+            crate::palette::with_alpha(0x202022, 0.94)
         } else {
-            hsla(0., 0., 1., 0.93)
+            hsla(0., 0., 1., 0.94)
         };
         let orb_border = if p.is_dark {
             hsla(0., 0., 1., 0.14)
         } else {
-            hsla(222. / 360., 0.47, 0.11, 0.10)
+            hsla(0., 0., 0., 0.10)
         };
 
         let mut wrap = v_flex()
@@ -286,22 +307,46 @@ impl AppView {
                 let video_id = task.video_id.clone();
                 let is_first = task.is_first_video;
 
+                let confirming = self.video.orb.is_confirming_cancel(&item_id, &video_id);
                 let action_btn = if is_err {
                     let (rid, rvid) = (item_id.clone(), video_id.clone());
-                    div()
-                        .id(("video-orb:retry", idx))
-                        .px(px(6.))
-                        .py(px(2.))
-                        .rounded(px(5.))
-                        .hover(|s| s.bg(p.hover))
-                        .cursor_pointer()
-                        .text_size(px(11.))
-                        .text_color(p.danger)
-                        .child(crate::i18n::t("重试"))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            let vid = (!rvid.is_empty()).then_some(rvid.clone());
-                            this.start_video_download_at(rid.clone(), vid, false, false, cx);
-                        }))
+                    let (gid, gvid) = (item_id.clone(), video_id.clone());
+                    h_flex()
+                        .gap(px(2.))
+                        .items_center()
+                        .child(
+                            div()
+                                .id(("video-orb:err-go", idx))
+                                .px(px(6.))
+                                .py(px(2.))
+                                .rounded(px(5.))
+                                .hover(|s| s.bg(p.hover).text_color(p.text))
+                                .cursor_pointer()
+                                .text_size(px(11.))
+                                .text_color(p.text_secondary)
+                                .child(crate::i18n::t("查看"))
+                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                    this.video.orb.close_popover();
+                                    this.jump_to_video_article(gid.clone(), gvid.clone(), false, window, cx);
+                                })),
+                        )
+                        .child(
+                            div()
+                                .id(("video-orb:retry", idx))
+                                .px(px(6.))
+                                .py(px(2.))
+                                .rounded(px(5.))
+                                .hover(|s| s.bg(p.hover))
+                                .cursor_pointer()
+                                .text_size(px(11.))
+                                .text_color(p.danger)
+                                .child(crate::i18n::t("重试"))
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    let vid = (!rvid.is_empty()).then_some(rvid.clone());
+                                    this.start_video_download_at(rid.clone(), vid, false, false, cx);
+                                })),
+                        )
+                        .into_any_element()
                 } else if is_done {
                     let (gid, gvid) = (item_id.clone(), video_id.clone());
                     div()
@@ -324,6 +369,48 @@ impl AppView {
                                 cx,
                             );
                         }))
+                        .into_any_element()
+                } else if confirming {
+                    let (cid, cvid) = (item_id.clone(), video_id.clone());
+                    h_flex()
+                        .gap(px(2.))
+                        .items_center()
+                        .child(
+                            div()
+                                .id(("video-orb:keep", idx))
+                                .px(px(6.))
+                                .py(px(2.))
+                                .rounded(px(5.))
+                                .hover(|s| s.bg(p.hover).text_color(p.text))
+                                .cursor_pointer()
+                                .text_size(px(11.))
+                                .text_color(p.text_secondary)
+                                .child(crate::i18n::t("继续"))
+                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    this.video.orb.confirming_cancel = None;
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            div()
+                                .id(("video-orb:confirm-cancel", idx))
+                                .px(px(6.))
+                                .py(px(2.))
+                                .rounded(px(5.))
+                                .hover(|s| s.bg(p.hover))
+                                .cursor_pointer()
+                                .text_size(px(11.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(p.danger)
+                                .child(crate::i18n::t("中断"))
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    this.video.orb.confirming_cancel = None;
+                                    this.cancel_video_download_at(&cid, &cvid, is_first, cx);
+                                    this.video.orb.remove_slot(&cid, &cvid, Instant::now());
+                                    cx.notify();
+                                })),
+                        )
+                        .into_any_element()
                 } else {
                     let (cid, cvid) = (item_id.clone(), video_id.clone());
                     div()
@@ -337,10 +424,10 @@ impl AppView {
                         .text_color(p.text_secondary)
                         .child(crate::i18n::t("取消"))
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.cancel_video_download_at(&cid, &cvid, is_first, cx);
-                            this.video.orb.remove_slot(&cid, &cvid, Instant::now());
+                            this.video.orb.confirming_cancel = Some((cid.clone(), cvid.clone()));
                             cx.notify();
                         }))
+                        .into_any_element()
                 };
 
                 let title_go_id = item_id.clone();
@@ -367,7 +454,7 @@ impl AppView {
                                     .whitespace_nowrap()
                                     .text_ellipsis()
                                     .cursor_pointer()
-                                    .hover(|s| s.text_color(p.accent))
+                                    .hover(|s| s.underline())
                                     .text_size(px(12.))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(p.text)
@@ -448,10 +535,33 @@ impl AppView {
                                 .child(head_title),
                         )
                         .child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(p.text_tertiary)
-                                .child(head_sub),
+                            h_flex()
+                                .gap(px(6.))
+                                .items_center()
+                                .child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .text_color(p.text_tertiary)
+                                        .child(head_sub),
+                                )
+                                .child(
+                                    // 收起浮卡只关闭展示，绝不取消正在进行的后台下载任务。
+                                    div()
+                                        .id("video-orb:collapse")
+                                        .w(px(20.))
+                                        .h(px(20.))
+                                        .rounded(px(5.))
+                                        .hover(|s| s.bg(p.hover))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .cursor_pointer()
+                                        .child(icon_el(IconName::X, 11.5, p.text_tertiary))
+                                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                            this.video.orb.close_popover();
+                                            cx.notify();
+                                        })),
+                                ),
                         ),
                 )
                 .child(list);

@@ -64,6 +64,13 @@ fn save_and_load_roundtrip_with_preferences() {
             kind: fullfold_core::config::settings::ExternalRepoKind::Obsidian,
             cached_item_count: None,
         },
+        QuietRepoSettings {
+            name: "Eagle 素材".into(),
+            path: "/Users/alice/Documents/素材.library".into(),
+            color: None,
+            kind: fullfold_core::config::settings::ExternalRepoKind::Eagle,
+            cached_item_count: None,
+        },
     ];
     save_to(&file, &s).expect("写入 settings.json 失败");
 
@@ -71,6 +78,8 @@ fn save_and_load_roundtrip_with_preferences() {
     assert_eq!(loaded, s);
     let raw = fs::read_to_string(&file).expect("读取 settings.json 失败");
     assert!(raw.contains("\"quiet_repos\":["));
+    assert!(raw.contains("\"kind\":\"eagle\""));
+    assert!(raw.contains("\"path\":\"/Users/alice/Documents/素材.library\""));
     assert!(!raw.contains("quiet_gallery_path"));
 }
 
@@ -124,4 +133,46 @@ fn reader_font_indent_and_inspector_preferences_roundtrip() {
     assert_eq!(fallback.reader_font, "system");
     assert_eq!(fallback.reader_font_size, 22);
     assert_eq!(fallback.reader_line_height, 215);
+}
+
+#[test]
+fn fresh_install_global_capture_is_off_while_legacy_and_explicit_values_are_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("settings.json");
+    assert!(
+        !load_from(&missing).global_capture_hotkey,
+        "全新无配置默认关闭全局快捷粘贴"
+    );
+    let fresh = AppSettings::default();
+    assert!(!fresh.global_capture_hotkey);
+
+    // 升级前落盘的合法旧配置没有字段：沿用历史默认开启。
+    let legacy = dir.path().join("legacy.json");
+    fs::write(
+        &legacy,
+        r#"{"recent":["/tmp/lib"],"last":"/tmp/lib","theme":"dark","space":"clips","view_mode":"waterfall"}"#,
+    )
+    .unwrap();
+    assert!(load_from(&legacy).global_capture_hotkey);
+    assert_eq!(load_from(&legacy).theme, "dark");
+
+    // 显式开/关照读并跨保存/重启保持。
+    for value in [false, true] {
+        let file = dir.path().join(format!("explicit-{value}.json"));
+        fs::write(&file, format!(r#"{{"global_capture_hotkey":{value}}}"#)).unwrap();
+        assert_eq!(load_from(&file).global_capture_hotkey, value);
+        let loaded = load_from(&file);
+        save_to(&file, &loaded).unwrap();
+        assert_eq!(load_from(&file).global_capture_hotkey, value);
+    }
+
+    // 宽容解析保留显式值与缺失字段的旧默认；整份损坏安全回退关闭。
+    let lenient_off = parse_settings_json(r#"{"cli_enabled":"bad","global_capture_hotkey":false}"#);
+    assert!(!lenient_off.global_capture_hotkey);
+    let lenient_old = parse_settings_json(r#"{"cli_enabled":"bad","theme":"dark"}"#);
+    assert!(lenient_old.global_capture_hotkey);
+    assert_eq!(lenient_old.theme, "dark");
+    let corrupt = dir.path().join("corrupt.json");
+    fs::write(&corrupt, "{ not valid json").unwrap();
+    assert!(!load_from(&corrupt).global_capture_hotkey);
 }

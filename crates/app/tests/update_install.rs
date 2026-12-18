@@ -209,10 +209,14 @@ fn mac_plan_requires_app_bundle_and_builds_safe_commands() {
         mac_detach_args(&plan),
         vec!["detach", mount_display.as_str()]
     );
-    let relaunch = mac_relaunch_shell_command(&plan.app_bundle);
+    let relaunch = mac_relaunch_shell_command(&plan.app_bundle, 4242);
     assert_eq!(
         relaunch,
-        "sleep 2; open -n '/Applications/Fullfold.app'"
+        "while kill -0 4242 2>/dev/null; do sleep 0.1; done; open -n '/Applications/Fullfold.app'"
+    );
+    assert!(
+        !relaunch.contains("sleep 2"),
+        "重启脚本必须等旧进程退出，不能靠固定延时导致双实例"
     );
 
     // 不在 .app 里（cargo run / target/debug/fullfold）：只能退回手动安装。
@@ -241,10 +245,10 @@ fn mac_plan_requires_app_bundle_and_builds_safe_commands() {
 #[test]
 fn mac_relaunch_shell_quote_handles_apostrophes() {
     let app = Path::new("/Users/alice/O'Brien Apps/Fullfold.app");
-    let command = mac_relaunch_shell_command(app);
+    let command = mac_relaunch_shell_command(app, 99);
     assert_eq!(
         command,
-        "sleep 2; open -n '/Users/alice/O'\\''Brien Apps/Fullfold.app'"
+        "while kill -0 99 2>/dev/null; do sleep 0.1; done; open -n '/Users/alice/O'\\''Brien Apps/Fullfold.app'"
     );
 }
 

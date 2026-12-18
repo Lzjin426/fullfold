@@ -52,7 +52,9 @@ impl AppView {
                     .h(px(22.))
                     .px(px(7.))
                     .gap(px(4.))
-                    .rounded(px(crate::palette::RADIUS_PILL))
+                    .rounded(px(7.))
+                    .border_1()
+                    .border_color(p.divider)
                     .bg(p.subtle)
                     .items_center()
                     .text_size(px(11.5))
@@ -84,7 +86,9 @@ impl AppView {
                     .id("rp:btag-more")
                     .h(px(22.))
                     .px(px(7.))
-                    .rounded(px(crate::palette::RADIUS_PILL))
+                    .rounded(px(7.))
+                    .border_1()
+                    .border_color(p.divider)
                     .bg(p.subtle)
                     .flex()
                     .items_center()
@@ -300,14 +304,28 @@ impl AppView {
         );
         let controls = crate::platform::caps::topbar_right_inset(14.0);
         const TYPO_POPOVER_W: f32 = 248.0;
-        let desired_x = (pane_w - controls - 90.0 - TYPO_POPOVER_W).max(16.0);
+        let pane_left = sidebar + feed;
+        let btn_anchor = self
+            .navigation
+            .tile_rects
+            .get_visible("rp:typo", self.viewport_w, vh);
+        let (desired_x, desired_y) = if let Some(r) = btn_anchor {
+            (r.right() - pane_left - TYPO_POPOVER_W, r.bottom() + 6.0)
+        } else {
+            let x = self
+                .navigation
+                .typo_anchor_x
+                .map(|wx| wx - pane_left - TYPO_POPOVER_W + 18.0)
+                .unwrap_or_else(|| pane_w - controls - 90.0 - TYPO_POPOVER_W);
+            (x, 56.0)
+        };
         let view = crate::overlay_pos::Rect::new(
             0.0,
             52.0,
             pane_w,
             (vh - 52.0 - 72.0).max(120.0),
         );
-        let placed = crate::overlay_pos::clamp_into((desired_x, 56.0), (TYPO_POPOVER_W, 340.0), view);
+        let placed = crate::overlay_pos::clamp_into((desired_x.max(16.0), desired_y), (TYPO_POPOVER_W, 340.0), view);
         let max_h = placed.max_height.unwrap_or_else(|| {
             crate::overlay_pos::height_from(view, placed.y).max(120.0)
         });
@@ -316,7 +334,47 @@ impl AppView {
         // 直接把 `overflow_y_scrollbar` 挂在圆角壳上会让 Scrollable 的矩形视口
         // 把外壳自身的底边圆角与阴影裁平（menu_panel 同款修法）。
         let inner_max = (max_h - 24.0).max(120.0);
-        let mut rows = v_flex().w_full().gap(px(10.)).child(
+        let reset_h = self.hover_value("rp:typo:reset");
+        let mut rows = v_flex()
+            .w_full()
+            .gap(px(10.))
+            .child(
+                h_flex()
+                    .justify_between()
+                    .items_center()
+                    .pb(px(2.))
+                    .border_b_1()
+                    .border_color(p.divider)
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(p.text)
+                            .child(crate::i18n::t("阅读排版")),
+                    )
+                    .child(
+                        div()
+                            .id("rp:typo:reset")
+                            .px(px(6.))
+                            .h(px(20.))
+                            .rounded(px(crate::palette::RADIUS_CHIP))
+                            .bg(alpha_mul(p.hover, reset_h))
+                            .flex()
+                            .items_center()
+                            .cursor_pointer()
+                            .text_size(px(11.))
+                            .text_color(crate::palette::mix(p.text_tertiary, p.accent, reset_h))
+                            .child(crate::i18n::t("恢复默认"))
+                            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                this.set_hover_target("rp:typo:reset", if *h { 1. } else { 0. });
+                                cx.notify();
+                            }))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.reset_reader_typography(cx);
+                            })),
+                    ),
+            )
+            .child(
             h_flex()
                 .justify_between()
                 .items_center()
@@ -492,6 +550,36 @@ impl AppView {
                         .child(crate::i18n::t("首行缩进")),
                 )
                 .child(toggle_switch(&p, indent)),
+        );
+
+        let open_set_h = self.hover_value("rp:typo:settings");
+        rows = rows.child(sep(&p)).child(
+            h_flex()
+                .id("rp:typo:settings")
+                .h(px(26.))
+                .px(px(4.))
+                .justify_between()
+                .items_center()
+                .rounded(px(crate::palette::RADIUS_CHIP))
+                .bg(alpha_mul(p.hover, open_set_h))
+                .cursor_pointer()
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(crate::palette::mix(p.text_secondary, p.text, open_set_h))
+                        .child(crate::i18n::t("打开阅读器设置")),
+                )
+                .child(icon_el(IconName::ChevronRight, 12., p.text_tertiary))
+                .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                    this.set_hover_target("rp:typo:settings", if *h { 1. } else { 0. });
+                    cx.notify();
+                }))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    if let Some(c) = &mut this.clip_reader {
+                        c.typography_open = false;
+                    }
+                    this.open_settings(crate::ui::settings_modal::SettingsTab::Reader, cx);
+                })),
         );
 
         let panel = v_flex()

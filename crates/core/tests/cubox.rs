@@ -99,6 +99,7 @@ fn inline_base64_capture_tags_folders_and_scope_separation() {
             html: String::new(),
             text: String::new(),
             reading_min: 3,
+            template: None,
         }),
         tags: vec!["Design".to_string(), "X".to_string()],
         folders: vec![fld.id.clone()],

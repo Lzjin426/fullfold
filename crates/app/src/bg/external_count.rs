@@ -18,6 +18,8 @@ pub(super) fn scan_repo_count(
         fullfold_core::config::settings::ExternalRepoKind::ApplePhotos => {
             Ok(crate::platform::apple_photos::asset_count_lightweight())
         }
+        // Eagle 不做启动/静默计数扫描：仅用户显式打开或刷新仓库时按需加载内存目录。
+        fullfold_core::config::settings::ExternalRepoKind::Eagle => Ok(None),
     };
     outcome
 }

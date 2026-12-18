@@ -17,7 +17,7 @@ use gpui_kit::*;
 /// 图库工具栏需要为右上角窗口控制区让出的宽度；剪藏中栏/检查器已遮挡时为 0。
 /// 只有窗口控制按钮真的位于标题栏右侧（Windows / Linux）才避让；macOS 与网页
 /// 演示的圆点在左上角，避让恒为 0。
-fn window_controls_avoid(is_gallery: bool, inspector_w: f32, controls_on_right: bool) -> f32 {
+pub(crate) fn window_controls_avoid(is_gallery: bool, inspector_w: f32, controls_on_right: bool) -> f32 {
     if is_gallery && controls_on_right {
         (crate::WINDOW_CONTROLS_W - inspector_w.max(0.0)).max(0.0)
     } else {
@@ -34,7 +34,7 @@ pub(crate) fn search_button_compact(sidebar_collapsed: bool, content_w: f32) -> 
 }
 
 impl AppView {
-    fn pill_inner_btn(
+    pub(crate) fn pill_inner_btn(
         &self,
         key: &str,
         icon: IconName,
@@ -44,33 +44,7 @@ impl AppView {
     ) -> Stateful<Div> {
         let p = self.palette;
         let hover = if enabled { self.hover_value(key) } else { 0.0 };
-        let bg = if active {
-            p.accent_soft
-        } else if hover > 0.001 {
-            alpha_mul(p.hover, hover)
-        } else {
-            transparent()
-        };
-        let fg = if !enabled {
-            alpha_mul(p.text_tertiary, 0.45)
-        } else if active {
-            p.accent
-        } else {
-            p.text_secondary
-        };
-
-        div()
-            .id(key.to_string())
-            .relative()
-            .w(px(30.))
-            .h(px(28.))
-            .rounded(px(crate::palette::RADIUS_PILL))
-            .bg(bg)
-            .flex()
-            .items_center()
-            .justify_center()
-            .when(enabled, |d| d.cursor_pointer())
-            .child(icon_el(icon, metrics::ICON_TOOLBAR, fg))
+        pill_icon_btn_shell(key, icon, active, enabled, hover, &p)
             .when(dot, |d| {
                 d.child(
                     div()
@@ -86,7 +60,7 @@ impl AppView {
     }
 
     /// 纯图标按钮 + 悬停提示（标签 + 平台化快捷键）。
-    fn pill_inner_btn_tipped(
+    pub(crate) fn pill_inner_btn_tipped(
         &self,
         key: &str,
         icon: IconName,
@@ -130,7 +104,8 @@ impl AppView {
         } else {
             transparent()
         };
-        let fg = if active { p.accent } else { p.text_secondary };
+        // 与同级胶囊内按钮一致：悬停抬到主墨色，激活用强调色。
+        let fg = crate::ui::shared::pill::pill_icon_fg(active, true, hover, &p);
         let mut btn = h_flex()
             .id(key)
             .track_focus(&self.toolbar_search_focus)
@@ -138,14 +113,14 @@ impl AppView {
             .border_color(transparent())
             .focus(move |style| style.border_color(p.accent))
             .relative()
-            .h(px(28.))
+            .h(px(metrics::TOOLBAR_PILL_BTN_H))
             .gap(px(5.))
             .rounded(px(crate::palette::RADIUS_PILL))
             .bg(bg)
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .when(compact, |d| d.w(px(30.)).px(px(0.)))
+            .when(compact, |d| d.w(px(metrics::TOOLBAR_PILL_BTN_W)).px(px(0.)))
             .when(!compact, |d| d.px(px(8.)))
             .child(icon_el(IconName::Search, metrics::ICON_TOOLBAR, fg));
         if !compact {
@@ -309,6 +284,9 @@ impl AppView {
                 );
             bar = bar.child(hist_pill);
         }
+        if let Some(pill) = self.render_return_to_search_pill(cx) {
+            bar = bar.child(pill);
+        }
 
         if self.space == AppSpace::Gallery {
             // 左侧空白拖拽区：与右侧对称，拖拽/滚轮照旧，点击不穿透到画廊清选中。
@@ -441,6 +419,23 @@ impl AppView {
                             .text_color(p.text_tertiary)
                             .child(total_label),
                     )
+                    .when(is_quiet, |row| {
+                        row.child(
+                            div()
+                                .flex_shrink_0()
+                                .px(px(6.))
+                                .h(px(18.))
+                                .rounded(px(crate::palette::RADIUS_PILL))
+                                .bg(p.subtle)
+                                .border_1()
+                                .border_color(p.divider)
+                                .flex()
+                                .items_center()
+                                .text_size(px(10.5))
+                                .text_color(p.text_tertiary)
+                                .child(crate::i18n::t("只读")),
+                        )
+                    })
                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
                         this.set_hover_target("tb:viewpill", if *h { 1. } else { 0. });
                         cx.notify();
@@ -460,71 +455,7 @@ impl AppView {
                     .occlude(),
             );
         }
-
-        // 外部仓库首次扫描：进度胶囊紧贴标题右侧，与左侧 `< >` 历史胶囊保持
-        // 独立流式间距；窄窗时整体收缩并省略文字，绝不覆盖两侧按钮。
-        if !self.is_apple_repo_active() && matches!(
-            self.quiet.phase,
-            crate::ui::quiet_gallery_view::QuietGalleryPhase::Loading
-        ) {
-            let label = match self.quiet.scan_progress {
-                Some(progress)
-                    if progress.phase == fullfold_core::quiet_gallery::ScanPhase::Walking =>
-                {
-                    crate::i18n::tf(
-                        "正在遍历文件 · 已发现 {} 张图片",
-                        &[("0", format!("{}", progress.images))],
-                    )
-                }
-                Some(progress)
-                    if progress.phase == fullfold_core::quiet_gallery::ScanPhase::ParsingDocs =>
-                {
-                    crate::i18n::tf(
-                        "正在解析文档 {}/{} · 已发现 {} 张图片",
-                        &[
-                            ("0", format!("{}", progress.docs_done)),
-                            ("1", format!("{}", progress.docs_total)),
-                            ("2", format!("{}", progress.images)),
-                        ],
-                    )
-                }
-                Some(_) => crate::i18n::t("正在整理结果…").to_string(),
-                None => crate::i18n::tf(
-                    "正在遍历文件 · 已发现 {} 张图片",
-                    &[("0", "0".to_string())],
-                ),
-            };
-            let mut scan = h_flex()
-                .id("tb:quiet-scan")
-                .flex_shrink(1.0)
-                .min_w(px(0.))
-                .max_w(px(300.))
-                .h(px(metrics::CONTROL_TALL))
-                .px(px(9.))
-                .gap(px(6.))
-                .items_center()
-                .rounded(px(crate::palette::RADIUS_PILL))
-                .bg(alpha_mul(p.subtle, 0.72))
-                .child(icon_el(IconName::Loader, 13., p.text_tertiary))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .text_size(px(metrics::TEXT_CAPTION))
-                        .text_color(p.text_tertiary)
-                        .child(label),
-                );
-            #[cfg(feature = "devtools")]
-            {
-                scan = scan.child(crate::devtools::rect_probe(
-                    self.devtools_hub.rects.toolbar_scan_status.clone(),
-                ));
-            }
-            bar = bar.child(scan);
-        }
+        bar = bar.children(self.render_toolbar_filter_chips(&p, cx));
 
         bar = bar.child(
             div()
@@ -548,8 +479,24 @@ impl AppView {
                 crate::ui::quiet_gallery_view::QuietGalleryPhase::Ready(_)
                     | crate::ui::quiet_gallery_view::QuietGalleryPhase::Loading
             );
+        let quiet_eagle_view = self.quiet_gallery_active()
+            && self
+                .active_quiet_repo()
+                .is_some_and(|repo| repo.kind == fullfold_core::config::settings::ExternalRepoKind::Eagle)
+            && matches!(
+                self.quiet.phase,
+                crate::ui::quiet_gallery_view::QuietGalleryPhase::Ready(_)
+                    | crate::ui::quiet_gallery_view::QuietGalleryPhase::Loading
+            );
+        let quiet_eagle_folder = self.quiet_gallery_active()
+            && self
+                .active_quiet_repo()
+                .is_some_and(|repo| repo.kind == fullfold_core::config::settings::ExternalRepoKind::Eagle)
+            && self.quiet.folder_filter.eagle_folder.is_some();
         let has_filters = if quiet_folder_view {
             !self.quiet.folder_filter.selected_tags.is_empty()
+        } else if quiet_eagle_folder {
+            true
         } else {
             !self.navigation.conds.is_empty()
         };
@@ -616,7 +563,7 @@ impl AppView {
                     cx.notify();
                 }));
             if self.quiet_gallery_active() {
-                // 外部只读源：本机文件夹复用筛选入口做跨文件夹标签筛选；
+                // 外部只读源：Folder 复用筛选入口做跨文件夹标签筛选，Eagle 复用同一入口浏览可见文件夹；
                 // 其它外部源只保留刷新 + 信息栏开关，绝不改主图库筛选。
                 let refresh = with_icon_tip(
                     crate::ui::quiet_gallery_view::quiet_refresh_button(self, cx),
@@ -627,7 +574,7 @@ impl AppView {
                     crate::i18n::t("刷新外部仓库"),
                     None,
                 );
-                let group = if quiet_folder_view {
+                let group = if quiet_folder_view || quiet_eagle_view {
                     pill_group(&p)
                         .flex_shrink_0()
                         .child(filter_btn)

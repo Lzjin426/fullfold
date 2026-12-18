@@ -2,6 +2,7 @@
 
 use gpui_kit::component::input::Escape;
 
+use super::ambient::settings_rail_ambient_base;
 use super::*;
 use crate::palette::{alpha_mul, mix};
 
@@ -94,6 +95,8 @@ impl AppView {
         }
         #[cfg(not(target_family = "wasm"))]
         {
+            self.close_apple_menus();
+            self.quiet.apple.cancel_auto_requests();
             self.dismiss_transient_overlays();
             self.window_controls.settings_language_open = false;
             if self.window_controls.settings_tab.is_none() {
@@ -256,10 +259,11 @@ impl AppView {
             SettingsTab::Storage => "set:tab:storage",
             SettingsTab::Connections => "set:tab:conn",
             SettingsTab::Advanced => "set:tab:adv",
+            SettingsTab::Guide => "set:tab:guide",
             SettingsTab::About => "set:tab:about",
         };
         let hover = self.hover_value(key);
-        // 当前页：白卡（暗色略亮灰卡）+ 极轻投影 + 深墨黑半粗体与实色图标。
+        // 当前页：近白微浮卡片（暗色略亮炭灰）+ 极轻投影 + 深墨黑半粗体与实色图标。
         let bg = if is_active {
             s.nav_active_bg
         } else {
@@ -279,15 +283,15 @@ impl AppView {
         let mut row = h_flex()
             .id(key)
             .relative()
-            .h(px(30.))
-            .px(px(9.))
-            .rounded(px(7.5))
+            .h(px(35.))
+            .px(px(12.))
+            .rounded(px(9.))
             .bg(bg)
             .when(is_active, |d| d.shadow(s.nav_shadow.clone()))
             .items_center()
-            .gap(px(8.))
+            .gap(px(10.))
             .cursor_pointer()
-            .child(icon_el(tab.icon(), 14.5, ic))
+            .child(icon_el(tab.icon(), 16.5, ic))
             .child(
                 div()
                     .flex_1()
@@ -356,25 +360,86 @@ impl AppView {
         }
         let about_row =
             self.settings_nav_item(&s, SettingsTab::About, active_tab, connected, cx);
+        // 侧栏底色沿用 `translucent_glass` 开关：关闭时回落到与主页/外部图库一致的中性实底；
+        // 打开时按侧栏实际覆盖的可见卡片坐标、滚动与侧栏偏移取局部调色板主色，
+        // 降饱和后以三段连续纵向渐变铺在不透明中性底上（不抓屏、不遍历全库、不透出底图边界）。
+        let glass_on = crate::palette::glass_enabled() && !window.is_fullscreen();
+        let rail_bg = if glass_on {
+            settings_rail_ambient_base(p.is_dark)
+        } else {
+            p.sidebar
+        };
+        let dialog_w = SETTINGS_MODAL_MAX_W.min((self.viewport_w - 32.0).max(320.0));
+        let dialog_h = SETTINGS_MODAL_MAX_H.min((self.viewport_h - 32.0).max(320.0));
+        let rail_radius = crate::palette::inner_border_radius(
+            crate::palette::RADIUS_DIALOG,
+            1.0,
+        );
+        let ambient: Option<Div> = if glass_on {
+            let stops = self.sample_settings_rail_ambient(dialog_w, dialog_h, 188.0, p.is_dark);
+            Some(
+                v_flex()
+                    .absolute()
+                    .inset_0()
+                    .child(
+                        div()
+                            .flex_1()
+                            .w_full()
+                            .rounded_tl(px(rail_radius))
+                            .bg(gpui_kit::linear_gradient(
+                                180.0,
+                                gpui_kit::linear_color_stop(stops[0], 0.0),
+                                gpui_kit::linear_color_stop(stops[1], 1.0),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .w_full()
+                            .bg(gpui_kit::linear_gradient(
+                                180.0,
+                                gpui_kit::linear_color_stop(stops[1], 0.0),
+                                gpui_kit::linear_color_stop(stops[2], 1.0),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .w_full()
+                            .rounded_bl(px(rail_radius))
+                            .bg(gpui_kit::linear_gradient(
+                                180.0,
+                                gpui_kit::linear_color_stop(stops[2], 0.0),
+                                gpui_kit::linear_color_stop(stops[3], 1.0),
+                            )),
+                    ),
+            )
+        } else {
+            None
+        };
         let nav_col = v_flex()
-            .w(px(168.))
+            .relative()
+            .overflow_hidden()
+            .w(px(188.))
             .h_full()
             .flex_shrink_0()
-            .justify_between()
-            .bg(s.rail_bg)
+            .bg(rail_bg)
             .border_r_1()
             .border_color(s.divider)
-            .rounded_l(px(14.))
-            .px(px(8.))
-            .pt(px(12.))
-            .pb(px(10.))
+            .rounded_l(px(rail_radius))
+            .children(ambient)
             .child(
+                v_flex()
+                    .size_full()
+                    .justify_between()
+                    .px(px(12.))
+                    .pb(px(15.))
+                    .child(
                 v_flex()
                     .child(
                         h_flex()
-                            .px(px(9.))
-                            .pt(px(2.))
-                            .pb(px(9.))
+                            .h(px(68.))
+                            .px(px(7.))
                             .items_center()
                             .justify_between()
                             .gap(px(10.))
@@ -382,7 +447,7 @@ impl AppView {
                                 div()
                                     .flex_1()
                                     .min_w(px(0.))
-                                    .text_size(px(13.5))
+                                    .text_size(px(15.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(s.text_strong)
                                     .child(crate::i18n::t("设置")),
@@ -390,20 +455,22 @@ impl AppView {
                             .child(
                                 div()
                                     .flex_shrink_0()
-                                    .text_size(px(11.))
-                                    .text_color(s.text3)
+                                    .pr(px(4.))
+                                    .text_size(px(12.))
+                                    .text_color(s.text2)
                                     .child(crate::ui::shortcuts::command_combo_label("settings.open")),
                             ),
                     )
                     .child(nav_list),
-            )
-            .child(
-                v_flex()
-                    .pt(px(10.))
-                    .mt(px(10.))
-                    .border_t_1()
-                    .border_color(s.divider)
-                    .child(about_row),
+                )
+                .child(
+                    v_flex()
+                        .pt(px(10.))
+                        .mt(px(10.))
+                        .border_t_1()
+                        .border_color(s.divider)
+                        .child(about_row),
+                ),
             );
 
         // 右侧正文区
@@ -415,6 +482,7 @@ impl AppView {
             SettingsTab::Storage => self.render_settings_storage(cx),
             SettingsTab::Connections => self.render_settings_connections(cx),
             SettingsTab::Advanced => self.render_settings_advanced(window, cx),
+            SettingsTab::Guide => self.render_settings_guide(window, cx),
             SettingsTab::About => self.render_settings_about(cx),
         };
 
@@ -423,13 +491,17 @@ impl AppView {
             .flex_1()
             .min_w(px(0.))
             .h_full()
+            .bg(s.modal_bg)
+            .rounded_r(px(crate::palette::inner_border_radius(
+                crate::palette::RADIUS_DIALOG,
+                1.0,
+            )))
             .child(
                 h_flex()
-                    .h(px(52.))
+                    .h(px(SETTINGS_HEADER_H))
                     .flex_shrink_0()
-                    .px(px(20.))
-                    .border_b_1()
-                    .border_color(s.divider)
+                    .px(px(26.))
+                    .pl(px(30.))
                     .items_center()
                     .justify_between()
                     .gap(px(12.))
@@ -440,7 +512,7 @@ impl AppView {
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .text_ellipsis()
-                            .text_size(px(15.5))
+                            .text_size(px(17.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(s.text_strong)
                             .child(active_tab.label()),
@@ -449,18 +521,19 @@ impl AppView {
                         div()
                             .id("set:close")
                             .flex_shrink_0()
-                            .w(px(28.))
-                            .h(px(28.))
-                            .rounded(px(7.))
-                            .bg(alpha_mul(s.hover, close_hover))
+                            .w(px(26.))
+                            .h(px(26.))
+                            .rounded(px(crate::palette::RADIUS_PILL))
+                            .bg(s.control_bg)
+                            .shadow(s.nav_shadow.clone())
                             .flex()
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
                             .child(icon_el(
                                 IconName::X,
-                                15.,
-                                mix(s.text3, s.text_strong, close_hover),
+                                14.,
+                                mix(s.text2, s.text_strong, close_hover),
                             ))
                             .on_hover(cx.listener(|this, h: &bool, _, cx| {
                                 this.set_hover_target("set:close", if *h { 1. } else { 0. });
@@ -478,22 +551,32 @@ impl AppView {
                     .flex_1()
                     .min_h(px(0.))
                     .overflow_y_scrollbar()
-                    .px(px(20.))
-                    .pt(px(14.))
-                    .pb(px(20.))
+                    .px(px(30.))
+                    .pt(px(2.))
+                    .pb(px(32.))
                     .child(body),
             );
 
         // 语言下拉展开时，点设置弹窗内其他区域只收起下拉，不关弹窗。
         let dialog = h_flex()
             .relative()
-            .w(px(760.0f32.min((self.viewport_w - 32.0).max(320.0))))
-            .h(px(600.0f32.min((self.viewport_h - 32.0).max(320.0))))
-            .rounded(px(14.))
+            .w(px(dialog_w))
+            .h(px(dialog_h))
+            .rounded(px(crate::palette::RADIUS_DIALOG))
             .overflow_hidden()
-            .bg(s.modal_bg)
             .shadow(s.dialog_shadow.clone())
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                if event.button != MouseButton::Left {
+                    return;
+                }
+                cx.stop_propagation();
+                if this.window_controls.settings_language_open {
+                    this.window_controls.settings_language_open = false;
+                } else {
+                    this.close_settings(window, cx);
+                }
+                cx.notify();
+            }))
             .child(nav_col)
             .child(right_pane);
 
@@ -537,19 +620,6 @@ impl AppView {
             }))
             .on_scroll(|_, _, cx| cx.stop_propagation())
             .on_mouse_move(|_, _, cx| cx.stop_propagation())
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _: &MouseDownEvent, window, cx| {
-                    cx.stop_propagation();
-                    // 语言下拉展开时，点弹窗外侧先只收起下拉，不误关整个设置弹窗。
-                    if this.window_controls.settings_language_open {
-                        this.window_controls.settings_language_open = false;
-                    } else {
-                        this.close_settings(window, cx);
-                    }
-                    cx.notify();
-                }),
-            )
             .child(crate::ui::shared::modal_shell::backdrop(hsla(0., 0., 0.04, 0.48)))
             .child(crate::ui::shared::modal_shell::centered().child(dialog));
         // 语言下拉是脱离文档流的顶层浮层：归一化遮罩盖住整个设置窗，点其他任何

@@ -20,6 +20,7 @@ fn test_mount(root: &std::path::Path, allowed: std::path::PathBuf) -> MountedSna
             autoplay: true,
             resume_ms: None,
             is_gif: false,
+            native_controls: true,
         }),
         video_generation: 7,
         allowed_file: Some(allowed),

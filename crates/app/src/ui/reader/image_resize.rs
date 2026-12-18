@@ -250,11 +250,15 @@ impl MarkdownPlugin for CenteredImagePlugin {
         let mut image_hovered = false;
         let mut hovered_corner: Option<ImageCorner> = None;
         let mut hint_badge: Option<(u8, f32)> = None;
+        let mut focused_image = false;
         if let Some(weak) = &self.weak {
             if let Some(entity) = weak.upgrade() {
                 let app = entity.read(cx);
                 palette = app.palette;
                 if let Some(clip) = app.clip_reader.as_ref() {
+                    if super::social::should_hide_social_body_image(clip, start) {
+                        return div().h(px(0.)).overflow_hidden().into_any_element();
+                    }
                     if let Some(item) = clip.item.as_ref() {
                         pct = image_width_pct_for(&item.image_widths, &data.dest);
                         let dragging = clip
@@ -286,6 +290,8 @@ impl MarkdownPlugin for CenteredImagePlugin {
                                 hint_badge = Some((hint.pct, opacity));
                             }
                         }
+                        focused_image = clip.focused_image_dest.as_deref()
+                            == Some(data.dest.as_str());
                         item_id = Some(item.id.clone());
                     } else {
                         pct = 100;
@@ -557,6 +563,17 @@ impl MarkdownPlugin for CenteredImagePlugin {
             }
         }
 
+        if focused_image {
+            // 从图库跳回原文的定位强调：外圈淡蓝描边，不改变图片布局尺寸。
+            frame = frame.child(
+                div()
+                    .absolute()
+                    .inset(px(-4.))
+                    .rounded(px(10.))
+                    .border_2()
+                    .border_color(alpha_mul(palette.accent, 0.9)),
+            );
+        }
         // 外圈舞台：四周留出折角折线与热区，绝不溢出内容列制造裁切或横向滚动。
         let stage = div()
             .relative()

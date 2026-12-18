@@ -22,6 +22,10 @@ impl AppView {
             return;
         }
         self.cache_pending = true;
+        // 清缓存前先撤销自动补图与在途本地缩略图，阻止迟到任务把旧图写回。
+        self.quiet.apple.cancel_auto_requests();
+        self.quiet.apple.invalidate_auto_failures();
+        self.quiet.thumbs.cancel_inflight();
         // 删磁盘缓存前先停掉可能正在播放的独立/Apple 缓存视频，避免文件被抽走。
         self.stop_standalone_playback();
         self.bg.send(Job::ClearCache);
@@ -92,7 +96,7 @@ impl AppView {
 
         let lib_row = setting_row_custom(
             &s,
-            row_info_lines(&s, lib_name, [lib_root_display]),
+            app_row_info_icon(&s, IconName::HardDrive, lib_name, [lib_root_display]),
             lib_ctl,
         );
         let lib_section = section(crate::i18n::t("当前储存库"), &s, vec![lib_row]);
@@ -167,7 +171,24 @@ impl AppView {
                 this.open_log_folder(cx);
             }));
         let logs_row = setting_row(&s, crate::i18n::t("诊断日志"), None, logs_btn);
-        let cache_section = section(crate::i18n::t("缓存与日志"), &s, vec![cache_row, logs_row]);
+        // 真实缓存占用条：仅按缩略图 / 索引实际字节比例分色，不用装饰数据。
+        let mut cache_rows: Vec<Div> = Vec::new();
+        if let Some(usage) = usage.filter(|u| u.total_bytes() > 0) {
+            let total = usage.total_bytes().max(1) as f32;
+            let thumbs = (usage.thumbs_bytes as f32 / total).clamp(0.0, 1.0);
+            let bar = h_flex()
+                .w_full()
+                .h(px(6.))
+                .rounded(px(3.))
+                .overflow_hidden()
+                .bg(s.hover)
+                .child(div().h_full().w(relative(thumbs)).bg(ok_text(&s)))
+                .child(div().h_full().flex_1().bg(s.text3));
+            cache_rows.push(div().py(px(12.)).child(bar));
+        }
+        cache_rows.push(cache_row);
+        cache_rows.push(logs_row);
+        let cache_section = section(crate::i18n::t("缓存与日志"), &s, cache_rows);
 
         let promise = muted_note(
             &s,

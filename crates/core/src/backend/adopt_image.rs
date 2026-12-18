@@ -9,8 +9,9 @@ use image::ImageFormat;
 
 use crate::api::{
     AdoptImageOutcome, ArticleImageState, ArticleImageStatus, CoreError, ItemId, ItemKind,
-    ItemStatus, Result,
+    ItemSourceRef, ItemStatus, Result,
 };
+use crate::clip_images::normalize_article_dest;
 use crate::model::ItemJson;
 
 /// 可作为「派生 PNG 原件」的扩展名：文章捕获对这类格式保留原文件并另存同名 PNG 预览。
@@ -38,6 +39,24 @@ struct FsHooks<'a> {
     link: &'a dyn Fn(&Path, &Path) -> io::Result<()>,
     copy: &'a dyn Fn(&Path, &Path) -> io::Result<u64>,
     write_item: &'a dyn Fn(&Path, &ItemJson) -> Result<()>,
+}
+
+/// 测试专用：在真实补出处写盘前注入一次失败（线程局部，避免并行单测互相干扰）。
+#[cfg(test)]
+thread_local! {
+    static FAIL_NEXT_APPEND_SOURCE_WRITE: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+fn fail_next_append_source_write() {
+    FAIL_NEXT_APPEND_SOURCE_WRITE.with(|flag| flag.set(true));
+}
+
+struct ExistingGalleryImage {
+    id: ItemId,
+    trashed: bool,
+    sources: Vec<ItemSourceRef>,
 }
 
 fn fs_link(src: &Path, dst: &Path) -> io::Result<()> {
@@ -140,78 +159,6 @@ fn link_error_unsupported(error: &io::Error, destination: &Path) -> bool {
         None
     };
     link_error_unsupported_on_fs(error, fs_magic)
-}
-
-/// UTF-8 安全的 percent-decode（非法序列原样保留）。
-fn percent_decode(input: &str) -> String {
-    if !input.contains('%') {
-        return input.to_string();
-    }
-    let bytes = input.as_bytes();
-    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
-    let mut i = 0usize;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            let hi = (bytes[i + 1] as char).to_digit(16);
-            let lo = (bytes[i + 2] as char).to_digit(16);
-            if let (Some(hi), Some(lo)) = (hi, lo) {
-                out.push(((hi << 4) | lo) as u8);
-                i += 3;
-                continue;
-            }
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-/// 规范化并校验正文配图目标：只接受 `files/inline/<file>` 或 `files/cover.<ext>`。
-fn normalize_article_dest(dest: &str) -> Result<String> {
-    let raw = dest.trim();
-    if raw.is_empty() {
-        return Err(CoreError::Unsupported("正文配图路径为空".to_string()));
-    }
-    let decoded = percent_decode(raw);
-    if decoded.contains('\0') || decoded.contains('\\') || decoded.contains(':') {
-        return Err(CoreError::Unsupported(
-            "正文配图路径无效：包含不允许的字符".to_string(),
-        ));
-    }
-    if decoded.starts_with('/') {
-        return Err(CoreError::Unsupported(
-            "正文配图路径无效：不接受绝对路径".to_string(),
-        ));
-    }
-    let parts: Vec<&str> = decoded.split('/').collect();
-    if parts
-        .iter()
-        .any(|part| part.is_empty() || *part == "." || *part == "..")
-    {
-        return Err(CoreError::Unsupported(
-            "正文配图路径无效：不接受相对跳转或空路径段".to_string(),
-        ));
-    }
-    let allowed = match parts.as_slice() {
-        ["files", "inline", file] => !file.is_empty(),
-        ["files", file] => {
-            let path = Path::new(file);
-            path.file_stem()
-                .and_then(|stem| stem.to_str())
-                .is_some_and(|stem| stem == "cover")
-                && path
-                    .extension()
-                    .and_then(|ext| ext.to_str())
-                    .is_some_and(|ext| !ext.is_empty())
-        }
-        _ => false,
-    };
-    if !allowed {
-        return Err(CoreError::Unsupported(
-            "只支持文章已保存的正文配图（files/inline 或 files/cover）".to_string(),
-        ));
-    }
-    Ok(parts.join("/"))
 }
 
 fn io_context(kind: io::ErrorKind, message: String) -> CoreError {
@@ -564,6 +511,8 @@ impl PreviewPlan {
 }
 
 struct PreparedSource {
+    /// 规范化后的正文配图目标（写入出处记录）。
+    dest: String,
     original_path: PathBuf,
     ext: String,
     original_filename: String,
@@ -662,8 +611,37 @@ impl super::Fullfold {
         Ok((article, located.dir))
     }
 
-    fn find_existing_gallery_image(&self, sha256: &str) -> Result<Option<(ItemId, bool)>> {
-        self.db()?.find_image_by_sha(sha256)
+    /// 按原图 SHA 找已有图库图片，但必须核验候选条目的真实原件内容与哈希一致。
+    ///
+    /// 只核对命中的候选文件，绝不为此扫全库或批量哈希图库所有图片；哈希记录与真实
+    /// 文件不一致的旧候选不算同一张图，既不误报已入库，也不把出处写到异源条目上。
+    fn find_existing_gallery_image(
+        &self,
+        sha256: &str,
+    ) -> Result<Option<ExistingGalleryImage>> {
+        let candidates = self.db()?.find_images_by_sha(sha256)?;
+        for (id, trashed) in candidates {
+            let Ok(located) = self.locate(&id) else {
+                continue;
+            };
+            let Some(path) = super::original_file(&located.dir) else {
+                continue;
+            };
+            let Ok((_len, actual)) = crate::util::sha256_file(&path) else {
+                continue;
+            };
+            if actual.eq_ignore_ascii_case(sha256) {
+                let Ok(item) = crate::model::read_item_json(&located.dir) else {
+                    continue;
+                };
+                return Ok(Some(ExistingGalleryImage {
+                    id,
+                    trashed,
+                    sources: item.sources,
+                }));
+            }
+        }
+        Ok(None)
     }
 
     fn prepare_article_image(
@@ -745,6 +723,7 @@ impl super::Fullfold {
             (ext, width, height, palette, PreviewPlan::None)
         };
         Ok(PreparedSource {
+            dest: paths.normalized_dest,
             original_path: paths.original,
             ext,
             original_filename: paths.original_filename,
@@ -760,6 +739,7 @@ impl super::Fullfold {
     fn build_gallery_item(
         article: &ItemJson,
         prepared: &PreparedSource,
+        source_ref: ItemSourceRef,
         id: ItemId,
         added_at: i64,
     ) -> ItemJson {
@@ -824,11 +804,17 @@ impl super::Fullfold {
             read: true,
             read_progress: 0.0,
             highlights: Vec::new(),
+            image_notes: Vec::new(),
+            video_notes: Vec::new(),
             failed_images: Vec::new(),
             failed_images_dismissed: false,
             deleted_at: None,
             exif: None,
             quiet_doc: None,
+            rating: 0,
+            sources: vec![source_ref],
+            template: None,
+            extra: Default::default(),
         }
     }
 
@@ -838,7 +824,7 @@ impl super::Fullfold {
         article: &ItemJson,
         article_dir: &Path,
         dest: &str,
-    ) -> Result<Option<(ItemId, bool)>> {
+    ) -> Result<Option<(ItemId, bool, bool)>> {
         let paths = resolve_paths(article_dir, article, dest)?;
         let (bytes, sha256) = hash_file(&paths.original, "原图文件")?;
         if bytes == 0 {
@@ -853,7 +839,16 @@ impl super::Fullfold {
                 paths.normalized_dest
             )));
         }
-        self.find_existing_gallery_image(&sha256)
+        let Some(existing) = self.find_existing_gallery_image(&sha256)? else {
+            return Ok(None);
+        };
+        // 仅当同图条目里已记录当前库、当前文章、当前目标的出处时，才算“已记入当前出处”。
+        let source_recorded = existing.sources.iter().any(|source| {
+            source.library_id == self.library_id
+                && source.article_id == article.id
+                && source.dest == paths.normalized_dest
+        });
+        Ok(Some((existing.id, existing.trashed, source_recorded)))
     }
 
     pub(crate) fn article_image_statuses_impl(
@@ -865,11 +860,13 @@ impl super::Fullfold {
         let mut out = Vec::with_capacity(dests.len());
         for dest in dests {
             let state = match self.readonly_image_lookup(&article, &article_dir, dest) {
-                Ok(Some((id, trashed))) => {
+                Ok(Some((id, trashed, source_recorded))) => {
                     if trashed {
                         ArticleImageState::InTrash { id }
-                    } else {
+                    } else if source_recorded {
                         ArticleImageState::InGallery { id }
+                    } else {
+                        ArticleImageState::InGalleryUnlinked { id }
                     }
                 }
                 Ok(None) => ArticleImageState::Available,
@@ -883,6 +880,77 @@ impl super::Fullfold {
             });
         }
         Ok(out)
+    }
+
+    /// 为已有图库图片追加出处：仅由采纳流程在写锁内调用；重复出处不重复写盘。
+    fn append_source_ref(&self, id: &ItemId, source_ref: &ItemSourceRef) -> Result<()> {
+        let located = self.locate(id)?;
+        let mut item = crate::model::read_item_json(&located.dir)?;
+        if item.sources.iter().any(|existing| {
+            existing.library_id == source_ref.library_id
+                && existing.article_id == source_ref.article_id
+                && existing.dest == source_ref.dest
+        }) {
+            return Ok(());
+        }
+        item.sources.push(source_ref.clone());
+        let was_dirty = self.mark_dirty()?;
+        #[cfg(test)]
+        if FAIL_NEXT_APPEND_SOURCE_WRITE.with(|flag| flag.replace(false)) {
+            return Err(CoreError::Io(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "测试注入：补出处写入失败",
+            )));
+        }
+        crate::model::write_item_json(&located.dir, &item)?;
+        self.db()?.update_fields(&item, located.trashed)?;
+        self.finish_mutation(was_dirty)?;
+        Ok(())
+    }
+
+    /// 用户确认后恢复回收站同图条目，并一次幂等补齐当前库出处。
+    ///
+    /// 先核验目标条目的存储哈希与磁盘真实原件都和当前正文配图一致；异源、损坏或
+    /// 缺失一律拒绝，不恢复、不改写任何文件。恢复成功后若补出处失败，下次重试仍可
+    /// 在已恢复的条目上幂等补齐。
+    pub(crate) fn restore_adopted_image_impl(
+        &self,
+        article_id: &ItemId,
+        dest: &str,
+        item_id: &ItemId,
+    ) -> Result<()> {
+        let _guard = self.write_guard()?;
+        let (article, article_dir) = self.adopt_article_context(article_id)?;
+        let prepared = self.prepare_article_image(&article, &article_dir, dest)?;
+        let located = self.locate(item_id)?;
+        let item = crate::model::read_item_json(&located.dir)?;
+        if item.kind != ItemKind::Image || item.id != *item_id {
+            return Err(CoreError::Unsupported(
+                "目标条目不是可恢复的图库图片，未恢复".to_string(),
+            ));
+        }
+        let original = super::original_file(&located.dir).ok_or_else(|| {
+            CoreError::Unsupported("图库条目缺少可核验的原件，未恢复".to_string())
+        })?;
+        let (actual_len, actual_sha) = hash_file(&original, "图库原件")?;
+        if !item.sha256.eq_ignore_ascii_case(&prepared.sha256)
+            || actual_len != prepared.bytes
+            || !actual_sha.eq_ignore_ascii_case(&prepared.sha256)
+        {
+            return Err(CoreError::Unsupported(
+                "回收站条目的原件与当前剪藏配图不一致，未恢复".to_string(),
+            ));
+        }
+        if located.trashed {
+            self.restore_one_locked(item_id)?;
+        }
+        let source_ref = ItemSourceRef {
+            library_id: self.library_id.clone(),
+            article_id: article.id.clone(),
+            dest: prepared.dest.clone(),
+        };
+        self.append_source_ref(item_id, &source_ref)?;
+        Ok(())
     }
 
     pub(crate) fn adopt_article_image_impl(
@@ -913,16 +981,22 @@ impl super::Fullfold {
         let _guard = self.write_guard()?;
         let (article, article_dir) = self.adopt_article_context(article_id)?;
         let prepared = self.prepare_article_image(&article, &article_dir, dest)?;
-        if let Some((id, trashed)) = self.find_existing_gallery_image(&prepared.sha256)? {
-            return Ok(if trashed {
-                AdoptImageOutcome::InTrash { id }
-            } else {
-                AdoptImageOutcome::AlreadyInGallery { id }
-            });
+        let source_ref = ItemSourceRef {
+            library_id: self.library_id.clone(),
+            article_id: article.id.clone(),
+            dest: prepared.dest.clone(),
+        };
+        if let Some(existing) = self.find_existing_gallery_image(&prepared.sha256)? {
+            if existing.trashed {
+                return Ok(AdoptImageOutcome::InTrash { id: existing.id });
+            }
+            // 同一张原图从另一篇剪藏再次加入：不新建条目，补记一条出处（多出处）。
+            self.append_source_ref(&existing.id, &source_ref)?;
+            return Ok(AdoptImageOutcome::AlreadyInGallery { id: existing.id });
         }
         let added_at = crate::util::now_ms();
         let id = crate::util::new_id("cap");
-        let item = Self::build_gallery_item(&article, &prepared, id.clone(), added_at);
+        let item = Self::build_gallery_item(&article, &prepared, source_ref, id.clone(), added_at);
         let final_dir = crate::util::item_dir(&self.root, added_at, &id);
         let was_dirty = self.mark_dirty()?;
         let result = (|| -> std::result::Result<(), EntryFailure> {
@@ -1770,6 +1844,129 @@ mod tests {
         assert_eq!(preview_links.load(Ordering::SeqCst), 1);
         assert_eq!(cap_dirs(&root).len(), 1, "预览链接被替换必须回滚原图链接");
         assert_eq!(backend.counts().unwrap().all, 1);
+    }
+
+
+    #[test]
+    fn restore_append_write_failure_is_retryable_from_reopened_article_without_browse_writes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("lib");
+        let bytes = png_bytes(4, 3, [18, 90, 200, 255]);
+        let article_a = "cap_source_a".to_string();
+        let article_b = "cap_source_b".to_string();
+        let dest_a = format!("files/inline/{}.png", &hex(&bytes)[..8]);
+        let dest_b = dest_a.clone();
+        for (id, dest) in [(&article_a, dest_a.as_str()), (&article_b, dest_b.as_str())] {
+            let dir = write_article(
+                &root,
+                id,
+                dest,
+                serde_json::json!([{"path": dest, "width": 4, "height": 3}]),
+            );
+            fs::write(dir.join(dest), &bytes).unwrap();
+        }
+        let backend = super::super::Fullfold::open(&root).unwrap();
+        let AdoptImageOutcome::Added { id: gallery_id } =
+            backend.adopt_article_image(&article_a, &dest_a).unwrap()
+        else {
+            panic!("首篇同图应新建图库条目");
+        };
+        backend.trash(&[gallery_id.clone()]).unwrap();
+        let status = |backend: &super::super::Fullfold, article: &str, dest: &str| {
+            backend
+                .article_image_statuses(&article.to_string(), &[dest.to_string()])
+                .unwrap()
+                .into_iter()
+                .next()
+                .unwrap()
+                .state
+        };
+        assert_eq!(
+            status(&backend, &article_b, &dest_b),
+            ArticleImageState::InTrash { id: gallery_id.clone() }
+        );
+
+        // 真实补出处写盘注入失败：恢复本身已成功，但 B 的出处没有落到 item.json。
+        fail_next_append_source_write();
+        let error = backend
+            .restore_adopted_image(&article_b, &dest_b, &gallery_id)
+            .unwrap_err();
+        assert!(error.to_string().contains("测试注入"), "{error}");
+        let restored = backend.item(&gallery_id).unwrap();
+        assert!(restored.deleted_at.is_none(), "恢复本身已成功");
+        assert_eq!(restored.sources.len(), 1, "补出处失败不得写入 B");
+        assert_eq!(restored.sources[0].article_id, article_a);
+
+        let gallery_dir = cap_dirs(&root)
+            .into_iter()
+            .find(|dir| dir.file_name().is_some_and(|name| name == gallery_id.as_str()))
+            .unwrap();
+        let item_json = gallery_dir.join("item.json");
+        let before_browse = fs::read(&item_json).unwrap();
+        assert_eq!(
+            status(&backend, &article_b, &dest_b),
+            ArticleImageState::InGalleryUnlinked { id: gallery_id.clone() },
+            "仅凭哈希存在不能算已记入当前库文章出处"
+        );
+        assert_eq!(
+            status(&backend, &article_a, &dest_a),
+            ArticleImageState::InGallery { id: gallery_id.clone() },
+            "已记录出处的来源保持已入库"
+        );
+        let catalog_entry = backend
+            .clip_images()
+            .unwrap()
+            .entries
+            .into_iter()
+            .find(|entry| entry.article_id == article_b && entry.dest == dest_b.as_str())
+            .unwrap();
+        assert_eq!(catalog_entry.gallery_id, None, "目录只认已记录出处");
+        assert_eq!(fs::read(&item_json).unwrap(), before_browse, "浏览/探测不得写库");
+
+        // 切走重开文章/重开库后，哈希仍在但状态必须仍是待补出处，并保留重试入口。
+        drop(backend);
+        let backend = super::super::Fullfold::open(&root).unwrap();
+        assert_eq!(
+            status(&backend, &article_b, &dest_b),
+            ArticleImageState::InGalleryUnlinked { id: gallery_id.clone() }
+        );
+        assert_eq!(backend.item(&gallery_id).unwrap().sources.len(), 1);
+
+        // 显式重试：不新建条目，只补出处；已有其他来源与原件保持不变。
+        let retried = backend.adopt_article_image(&article_b, &dest_b).unwrap();
+        assert_eq!(
+            retried,
+            AdoptImageOutcome::AlreadyInGallery { id: gallery_id.clone() }
+        );
+        let sources = backend.item_sources(&gallery_id).unwrap();
+        assert_eq!(sources.len(), 2);
+        assert!(sources.iter().any(|source| source.article_id == article_a));
+        assert!(sources.iter().any(|source| source.article_id == article_b));
+        assert_eq!(
+            status(&backend, &article_b, &dest_b),
+            ArticleImageState::InGallery { id: gallery_id.clone() }
+        );
+        assert_eq!(
+            status(&backend, &article_a, &dest_a),
+            ArticleImageState::InGallery { id: gallery_id.clone() }
+        );
+        let catalog_entry = backend
+            .clip_images()
+            .unwrap()
+            .entries
+            .into_iter()
+            .find(|entry| entry.article_id == article_b && entry.dest == dest_b.as_str())
+            .unwrap();
+        assert_eq!(catalog_entry.gallery_id.as_deref(), Some(gallery_id.as_str()));
+
+        // 幂等重试：不会再写出处，也不破坏任何其他来源。
+        let again = backend.adopt_article_image(&article_b, &dest_b).unwrap();
+        assert_eq!(
+            again,
+            AdoptImageOutcome::AlreadyInGallery { id: gallery_id.clone() }
+        );
+        assert_eq!(backend.item(&gallery_id).unwrap().sources.len(), 2);
+        assert_eq!(backend.item_sources(&gallery_id).unwrap().len(), 2);
     }
 
 }

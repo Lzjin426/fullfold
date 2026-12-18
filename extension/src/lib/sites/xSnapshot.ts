@@ -13,7 +13,13 @@
 import { t } from '../i18n';
 import type { SnapshotDocument } from '../snapshot';
 import { buildSnapshotDocument } from '../snapshot';
-import { parseXTweet, upgradeXImageUrl, xTweetKey, type XPageKind } from '../x';
+import {
+  parseXTweet,
+  stripXCodeBlockUiIn,
+  upgradeXImageUrl,
+  xTweetKey,
+  type XPageKind,
+} from '../x';
 import {
   SOCIAL_SNAPSHOT_FALLBACK_CSS,
   absolutizeSnapshotImages,
@@ -145,6 +151,7 @@ export function captureXTweetSlice(article: Element, baseUrl: string): XTweetSli
   if (!tweet) return null;
   const clone = article.cloneNode(true) as Element;
   removeSnapshotNodes(clone, X_SLICE_SELECTORS);
+  stripXCodeBlockUiIn(clone);
   replaceVideoPlayers(clone, baseUrl);
   dropEmptyActionGroups(clone);
   dropNonContentImages(clone);
@@ -175,6 +182,7 @@ export function captureXArticleSlice(doc: Document, baseUrl: string): string | n
     root;
   const clone = scope.cloneNode(true) as Element;
   removeSnapshotNodes(clone, X_SLICE_SELECTORS);
+  stripXCodeBlockUiIn(clone);
   replaceVideoPlayers(clone, baseUrl);
   dropNonContentImages(clone);
   upgradeXBackgrounds(clone, baseUrl);

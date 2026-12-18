@@ -234,40 +234,90 @@ export interface ImageCandidateInput {
   preferred?: string | null;
 }
 
+/** 图片直链扩展名（含现代格式）；用于识别「链接包裹图片」里的原图地址。 */
+const LINKED_IMAGE_PATH_RE = /\.(?:png|jpe?g|webp|gif|avif|heic|heif|bmp|tiff?|svg|ico)(?:[?#]|$)/i;
+
+/**
+ * 链接包裹图片（`<a href="原图"><img src="缩略图"></a>`）的原图候选。
+ * MediaWiki 的 `/wiki/File:xxx.jpg` 是文件描述 HTML 页，不当图片直链。
+ */
+export function linkedOriginalFromHref(
+  href: string | null | undefined,
+  baseUrl = '',
+  currentSrc = '',
+  src = '',
+): string | null {
+  const raw = (href ?? '').trim();
+  if (!raw || !LINKED_IMAGE_PATH_RE.test(raw)) return null;
+  if (/\/wiki\/File:/i.test(raw)) return null;
+  try {
+    const base = baseUrl || undefined;
+    const url = new URL(raw, base).href;
+    if (url === currentSrc) return null;
+    if (url === src) return null;
+    if (src) {
+      try {
+        if (new URL(src, base).href === url) return null;
+      } catch {
+        // 相对地址解析失败时保留链接候选
+      }
+    }
+    return url;
+  } catch {
+    return null;
+  }
+}
+
+export function linkedOriginalUrl(img: Element, baseUrl = ''): string | null {
+  const anchor = img.closest('a');
+  const image = img as HTMLImageElement;
+  return linkedOriginalFromHref(
+    anchor?.getAttribute('href'),
+    baseUrl,
+    image.currentSrc || '',
+    image.src || img.getAttribute('src') || '',
+  );
+}
+
+/**
+ * 同一元素上按质量从高到低排好的全部候选（首项就是 `chooseOriginalImageUrl` 的结果）：
+ * preferred > picture/srcset 最大候选及其余候选 > 懒加载原图 > currentSrc/src。
+ * 下载原图失败时按此顺序尝试下一候选，确保四种入口共享同一套原图/降级规则。
+ */
+export function collectOriginalImageCandidates(input: ImageCandidateInput): string[] {
+  const baseUrl = input.baseUrl ?? '';
+  const urls: string[] = [];
+  const push = (raw: string | null | undefined): void => {
+    const value = (raw ?? '').trim();
+    if (!value) return;
+    const resolved = resolveOriginalImageUrl(value, baseUrl);
+    if (resolved && !urls.includes(resolved)) urls.push(resolved);
+  };
+  if (input.preferred) push(input.preferred);
+  const srcsetPicks: SrcsetPick[] = [];
+  for (const srcset of input.pictureSrcsets ?? []) {
+    srcsetPicks.push(...parseSrcset(srcset, baseUrl));
+  }
+  srcsetPicks.push(...parseSrcset(input.srcset, baseUrl));
+  srcsetPicks.sort((a, b) => {
+    if (a.unit === b.unit) return b.score - a.score;
+    if (a.unit === 'w') return -1;
+    if (b.unit === 'w') return 1;
+    if (a.unit === 'x') return -1;
+    if (b.unit === 'x') return 1;
+    return 0;
+  });
+  for (const pick of srcsetPicks) push(pick.url);
+  for (const lazy of input.lazySources ?? []) push(lazy);
+  push(input.currentSrc);
+  push(input.src);
+  return urls;
+}
+
 /**
  * 从元素读到的候选里挑一张最可能的高清原图：
  * preferred > picture/srcset 最大候选 > 懒加载原图 > currentSrc/src。
  */
 export function chooseOriginalImageUrl(input: ImageCandidateInput): string {
-  const baseUrl = input.baseUrl ?? '';
-  if (input.preferred) {
-    const resolved = resolveOriginalImageUrl(input.preferred, baseUrl);
-    if (resolved) return resolved;
-  }
-  const candidates: SrcsetPick[] = [];
-  for (const srcset of input.pictureSrcsets ?? []) {
-    const pick = largestFromSrcset(srcset, baseUrl);
-    if (pick) candidates.push(pick);
-  }
-  const own = largestFromSrcset(input.srcset, baseUrl);
-  if (own) candidates.push(own);
-  if (candidates.length > 0) {
-    let best = candidates[0]!;
-    for (const cand of candidates) {
-      if (cand.unit === best.unit ? cand.score > best.score : cand.unit === 'w') best = cand;
-    }
-    const resolved = resolveOriginalImageUrl(best.url, baseUrl);
-    if (resolved) return resolved;
-  }
-  for (const lazy of input.lazySources ?? []) {
-    if (!lazy) continue;
-    const resolved = resolveOriginalImageUrl(lazy, baseUrl);
-    if (resolved) return resolved;
-  }
-  const direct = input.currentSrc || input.src || '';
-  if (direct) {
-    const resolved = resolveOriginalImageUrl(direct, baseUrl);
-    if (resolved) return resolved;
-  }
-  return '';
+  return collectOriginalImageCandidates(input)[0] ?? '';
 }

@@ -39,12 +39,16 @@ impl AppView {
             Some(bin) => crate::i18n::tf("连接组件已就绪 · {}", &[("0", format!("{}", bin.display()))]),
             None => crate::i18n::t("未找到 Quiet 连接组件，可在 Quiet 设置中安装").to_string(),
         };
-        let quiet_status = div()
-            .text_size(px(12.))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(if quiet_ok { ok_text(&s) } else { s.text3 })
-            .child(if quiet_ok { crate::i18n::t("可用") } else { crate::i18n::t("未安装") });
-        let quiet_row = setting_row(&s, "Quiet.md", Some(quiet_desc), quiet_status);
+        let quiet_status = status_dot_label(
+            &s,
+            if quiet_ok { crate::i18n::t("可用") } else { crate::i18n::t("未安装") },
+            quiet_ok,
+        );
+        let quiet_row = setting_row_custom(
+            &s,
+            app_row_info_icon(&s, IconName::BookOpen, "Quiet.md", [quiet_desc]),
+            quiet_status,
+        );
 
         let mut clear_ctl = h_flex().items_center();
         if quiet_target.is_some() {
@@ -118,35 +122,43 @@ impl AppView {
             Some(bin) => crate::i18n::tf("自带命令：{}", &[("0", format!("{}", bin.display()))]),
             None => crate::i18n::t("自带命令：未检测到（随安装包分发）").to_string(),
         };
-        let cli_info = v_flex()
+        let cli_info = h_flex()
             .flex_1()
             .min_w(px(0.))
-            .gap(px(2.))
+            .items_center()
+            .gap(px(11.))
+            .child(app_tile(&s, IconName::Wrench))
             .child(
-                div()
-                    .text_size(px(13.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(s.text)
-                    .child(crate::i18n::t("命令行状态")),
-            )
-            .child(
-                div()
-                    .text_size(px(11.5))
-                    .text_color(if cli_on { ok_text(&s) } else { s.text2 })
-                    .child(if cli_on {
-                        crate::i18n::t("已开启，fullfold-cli 可用")
-                    } else {
-                        crate::i18n::t("未开启")
-                    }),
-            )
-            .child(
-                div()
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .whitespace_nowrap()
-                    .text_size(px(11.))
-                    .text_color(s.text3)
-                    .child(cli_path),
+                v_flex()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .text_size(px(14.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(s.text_strong)
+                            .child(crate::i18n::t("命令行状态")),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(if cli_on { ok_text(&s) } else { s.text2 })
+                            .child(if cli_on {
+                                crate::i18n::t("已开启，fullfold-cli 可用")
+                            } else {
+                                crate::i18n::t("未开启")
+                            }),
+                    )
+                    .child(
+                        div()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .whitespace_nowrap()
+                            .text_size(px(11.))
+                            .text_color(s.text3)
+                            .child(cli_path),
+                    ),
             );
         let recheck_btn = ghost_button(&s, "set:conn:recheck", crate::i18n::t("重新检测"), recheck_hover)
             .on_hover(cx.listener(|this, h: &bool, _, cx| {
@@ -212,43 +224,19 @@ impl AppView {
         let p = self.palette;
         let s = SettingsStyle::for_palette(p.is_dark);
         let telemetry_on = self.settings.telemetry_enabled;
-        let telemetry_info = v_flex()
-            .flex_1()
-            .min_w(px(0.))
-            .gap(px(2.))
-            .child(
-                div()
-                    .text_size(px(13.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(s.text)
-                    .child(crate::i18n::t("匿名使用统计")),
-            )
-            .child(
-                div()
-                    .text_size(px(11.5))
-                    .line_height(relative(1.45))
-                    .text_color(s.text2)
-                    .child(crate::i18n::t("仅统计每日打开与基础功能次数，绝不上传内容、网址、路径或 IP；关闭立即清除本地随机编号")),
-            );
+        let telemetry_info = app_row_info_icon(
+            &s,
+            IconName::Info,
+            crate::i18n::t("匿名使用统计"),
+            [crate::i18n::t("仅统计每日打开与基础功能次数，绝不上传内容、网址、路径或 IP；关闭立即清除本地随机编号").to_string()],
+        );
         let data_saver_on = self.settings.apple_photos_data_saver;
-        let data_saver_info = v_flex()
-            .flex_1()
-            .min_w(px(0.))
-            .gap(px(2.))
-            .child(
-                div()
-                    .text_size(px(13.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(s.text)
-                    .child(crate::i18n::t("相册省流量")),
-            )
-            .child(
-                div()
-                    .text_size(px(11.5))
-                    .line_height(relative(1.45))
-                    .text_color(s.text2)
-                    .child(crate::i18n::t("开启后停止在浏览时自动加载当前屏的 iCloud 缩略图；点云朵、主动打开大图或重试只按需加载当前一张。")),
-            );
+        let data_saver_info = app_row_info_icon(
+            &s,
+            IconName::Images,
+            crate::i18n::t("相册省流量"),
+            [crate::i18n::t("开启后停止在浏览时自动加载当前屏的 iCloud 缩略图；点云朵、主动打开大图或重试只按需加载当前一张。").to_string()],
+        );
         let privacy = section(
             crate::i18n::t("隐私"),
             &s,

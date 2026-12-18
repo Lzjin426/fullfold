@@ -90,33 +90,24 @@ impl AppView {
         let is_apple = image.is_apple_photo();
         let is_video = image.is_video;
         let cloud = self.quiet.thumbs.cloud(&(thumb_key.clone(), 512));
+        let eagle = self.quiet_image_is_eagle(flat_ix);
         let thumb = if cloud {
             None
         } else {
             self.quiet
                 .thumbs
-                .thumb(image, flat_ix, &root, &self.bg, 512)
+                .thumb(image, flat_ix, &root, &self.bg, 512, eagle)
         };
         let has_thumb = thumb.is_some();
         let failed = self.quiet.thumbs.failed(&(thumb_key.clone(), 512));
         let apple_image = is_apple && !is_video;
-        let preview_phase = if apple_image {
-            self.quiet.apple.previews.get(&image.source_id).cloned()
-        } else {
-            None
-        };
-        let deriving_small_thumb = apple_image
-            && !has_thumb
-            && matches!(preview_phase, Some(crate::state::quiet::ApplePreviewPhase::Ready(_)))
-            && self.quiet.thumbs.pending_or_queued(&(thumb_key.clone(), 512));
-        let apple_action = super::apple_placeholder::apple_placeholder_state(
+        let apple_action = self.apple_card_local_action(
             image,
+            &thumb_key,
+            512,
             has_thumb,
             cloud,
             failed,
-            apple_image && self.quiet.thumbs.canceled(&(thumb_key.clone(), 512)),
-            preview_phase.as_ref(),
-            deriving_small_thumb,
         );
         let apple_placeholder_el = (!matches!(
             apple_action,
@@ -161,13 +152,18 @@ impl AppView {
             .when(!has_thumb, |d| d.bg(skeleton::skeleton_base(&p)))
             .when(!selected, |d| d.border_1().border_color(p.card_border))
             .overflow_hidden()
+            .child(crate::ui::shared::tile_rects::tile_rect_probe(&self.navigation.tile_rects, format!("q:{}", image.rel)))
             .children(thumb.map(|path| {
                 img(path.as_path())
                     .absolute()
                     .inset_0()
                     .size_full()
                     .rounded(px(media_radius))
-                    .object_fit(ObjectFit::Cover)
+                    .object_fit(if is_apple && self.quiet.apple.layout_mode != AppleLayoutMode::Square {
+                        ObjectFit::Contain
+                    } else {
+                        ObjectFit::Cover
+                    })
                     .image_cache(&self.library.image_cache)
                     .with_animation(
                         ElementId::Name(format!("qg-fade:{}", rel).into()),
@@ -447,33 +443,24 @@ impl AppView {
         let is_apple = image.is_apple_photo();
         let is_video = image.is_video;
         let cloud = self.quiet.thumbs.cloud(&(thumb_key.clone(), 256));
+        let eagle = self.quiet_image_is_eagle(flat_ix);
         let thumb = if cloud {
             None
         } else {
             self.quiet
                 .thumbs
-                .thumb(&image, flat_ix, &root, &self.bg, 256)
+                .thumb(&image, flat_ix, &root, &self.bg, 256, eagle)
         };
         let has_thumb = thumb.is_some();
         let failed = self.quiet.thumbs.failed(&(thumb_key.clone(), 256));
         let apple_image = is_apple && !is_video;
-        let preview_phase = if apple_image {
-            self.quiet.apple.previews.get(&image.source_id).cloned()
-        } else {
-            None
-        };
-        let deriving_small_thumb = apple_image
-            && !has_thumb
-            && matches!(preview_phase, Some(crate::state::quiet::ApplePreviewPhase::Ready(_)))
-            && self.quiet.thumbs.pending_or_queued(&(thumb_key.clone(), 256));
-        let apple_action = super::apple_placeholder::apple_placeholder_state(
+        let apple_action = self.apple_card_local_action(
             &image,
+            &thumb_key,
+            256,
             has_thumb,
             cloud,
             failed,
-            apple_image && self.quiet.thumbs.canceled(&(thumb_key.clone(), 256)),
-            preview_phase.as_ref(),
-            deriving_small_thumb,
         );
         let apple_placeholder_el = (!matches!(
             apple_action,
@@ -517,9 +504,13 @@ impl AppView {
         } else {
             crate::palette::transparent()
         };
+        let list_w = self.collection.content_w;
+        let show_rel = list_w >= 680.0;
+        let show_date = list_w >= 520.0;
         let mut row = h_flex()
             .id(key.clone())
             .relative()
+            .w_full()
             .h(px(QUIET_LIST_ROW_H))
             .px(px(10.))
             .gap(px(10.))
@@ -535,6 +526,10 @@ impl AppView {
                     .flex_shrink_0()
                     .rounded(px(6.))
                     .overflow_hidden()
+                    .child(crate::ui::shared::tile_rects::tile_rect_probe(
+                        &self.navigation.tile_rects,
+                        format!("q:{}", image.rel),
+                    ))
                     .when(!has_thumb, |d| d.bg(skeleton::skeleton_base(&p)))
                     .children(thumb.map(|path| {
                         img(path.as_path())
@@ -605,30 +600,53 @@ impl AppView {
             )
             .child(
                 div()
+                    .flex_shrink_0()
                     .w(px(104.))
+                    .text_right()
+                    .whitespace_nowrap()
                     .text_size(px(12.))
                     .text_color(p.text_tertiary)
                     .child(dims),
             )
-            .child(
-                div()
-                    .max_w(px(260.))
-                    .min_w(px(0.))
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .text_size(px(metrics::TEXT_CAPTION))
-                    .text_color(p.text_tertiary)
-                    .child(rel.clone()),
-            )
+            .when(show_rel, |d| {
+                d.child(
+                    div()
+                        .max_w(px(220.))
+                        .min_w(px(0.))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_size(px(metrics::TEXT_CAPTION))
+                        .text_color(p.text_tertiary)
+                        .child(rel.clone()),
+                )
+            })
             .child(
                 div()
                     .flex_shrink_0()
                     .w(px(76.))
+                    .text_right()
+                    .whitespace_nowrap()
                     .text_size(px(12.))
                     .text_color(p.text_tertiary)
                     .child(size_text),
             )
+            .when(show_date, |d| {
+                d.child(
+                    div()
+                        .flex_shrink_0()
+                        .w(px(86.))
+                        .text_right()
+                        .whitespace_nowrap()
+                        .text_size(px(12.))
+                        .text_color(p.text_tertiary)
+                        .child(
+                            super::apple_timeline::utc_ymd_from_ms(image.mtime)
+                                .map(|(y, m, d)| format!("{y:04}-{m:02}-{d:02}"))
+                                .unwrap_or_else(|| "—".to_string()),
+                        ),
+                )
+            })
             .on_drag(drag_payload, move |d, offset, window, cx| {
                 let (w, h, pad_x, pad_y) = crate::drag_ghost_geometry(34., 34.);
                 DragThumbGhost {

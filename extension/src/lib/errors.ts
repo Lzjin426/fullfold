@@ -34,8 +34,22 @@ export function describeFailure(raw: unknown): FailureCopy {
   const detail = stripStack(text);
   const lower = detail.toLowerCase();
 
+  if (/modern_preview_required|preview_required|preview_unavailable/.test(lower)) {
+    return {
+      message: t('当前浏览器无法为这张 AVIF/HEIC 原图生成预览，未能保存；请更新浏览器或先保存页面上可用的其他版本。'),
+      suggestImages: true,
+    };
+  }
+
+  if (/modern_preview_invalid|preview_invalid|bad_preview/.test(lower)) {
+    return {
+      message: t('AVIF/HEIC 的预览图无效，未能保存。'),
+      suggestImages: true,
+    };
+  }
+
   if (
-    /16\s*mb|体积|过大|大小限制|超出限制|限额|too large|payload too large|limit exceeded|exceeds? (?:the )?limit|maximum size/.test(
+    /16\s*mb|体积|过大|大小限制|超出限制|限额|too large|too_large|payload too large|limit exceeded|exceeds? (?:the )?limit|maximum size/.test(
       lower,
     )
   ) {

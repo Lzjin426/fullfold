@@ -75,11 +75,56 @@ fn source_kind_maps_three_external_sources_and_excludes_apple() {
         source_kind_for_repo(ExternalRepoKind::Obsidian),
         Some(ItemSourceKind::Obsidian)
     );
+    assert_eq!(
+        source_kind_for_repo(ExternalRepoKind::Eagle),
+        Some(ItemSourceKind::Eagle)
+    );
     assert_eq!(source_kind_for_repo(ExternalRepoKind::ApplePhotos), None);
     assert_eq!(source_label(ItemSourceKind::Internal), "内部图库");
     assert_eq!(source_label(ItemSourceKind::Folder), "本机文件夹");
     assert_eq!(source_label(ItemSourceKind::Quiet), "Quiet");
     assert_eq!(source_label(ItemSourceKind::Obsidian), "Obsidian");
+    assert_eq!(source_label(ItemSourceKind::Eagle), "Eagle");
+}
+
+#[test]
+fn eagle_source_is_readonly_summary_and_never_queued_for_disk_index_sync() {
+    use crate::bg::ExternalSearchRepo;
+    use crate::state::external_search::repo_kind_supports_local_tags;
+
+    let summary = summary_from_hit(hit(ExternalRepoKind::Eagle, "images/ID1.info/海边.png")).unwrap();
+    assert!(is_external_item(&summary));
+    let origin = summary.origin.unwrap();
+    assert_eq!(origin.source, ItemSourceKind::Eagle);
+    assert_eq!(source_badge(&origin), "Eagle · 素材库");
+    assert_eq!(summary.id, "ext:fes_a:images/ID1.info/海边.png");
+
+    // 只有 Folder / Quiet / Obsidian 参与本地标签与磁盘索引；Eagle/Apple 不参与。
+    assert!(repo_kind_supports_local_tags(ExternalRepoKind::Folder));
+    assert!(repo_kind_supports_local_tags(ExternalRepoKind::Quiet));
+    assert!(repo_kind_supports_local_tags(ExternalRepoKind::Obsidian));
+    assert!(!repo_kind_supports_local_tags(ExternalRepoKind::Eagle));
+    assert!(!repo_kind_supports_local_tags(ExternalRepoKind::ApplePhotos));
+
+    let repo = |id: &str, kind: ExternalRepoKind| ExternalSearchRepo {
+        repo_id: id.to_string(),
+        repo_name: id.to_string(),
+        kind,
+        scan_root: std::path::PathBuf::from(format!("/isolated/{id}")),
+        repo_root: std::path::PathBuf::from(format!("/isolated/{id}")),
+    };
+    let repos = vec![
+        repo("folder", ExternalRepoKind::Folder),
+        repo("eagle", ExternalRepoKind::Eagle),
+    ];
+    assert_eq!(
+        pending_sync_repo_ids(
+            &repos,
+            &std::collections::HashSet::new(),
+            &std::collections::HashSet::new()
+        ),
+        vec!["folder"]
+    );
 }
 
 #[test]
@@ -308,14 +353,19 @@ fn tag_counts_follow_space_and_clips_never_mix_external() {
 #[test]
 fn sync_candidates_only_queue_unsynced_and_not_inflight_repos() {
     use crate::bg::ExternalSearchRepo;
-    let repo = |id: &str| ExternalSearchRepo {
+    let repo = |id: &str, kind: ExternalRepoKind| ExternalSearchRepo {
         repo_id: id.to_string(),
         repo_name: id.to_string(),
-        kind: ExternalRepoKind::Folder,
+        kind,
         scan_root: std::path::PathBuf::from(format!("/isolated/{id}")),
         repo_root: std::path::PathBuf::from(format!("/isolated/{id}")),
     };
-    let repos = vec![repo("synced"), repo("inflight"), repo("fresh")];
+    let repos = vec![
+        repo("synced", ExternalRepoKind::Folder),
+        repo("inflight", ExternalRepoKind::Folder),
+        repo("fresh", ExternalRepoKind::Folder),
+        repo("eagle", ExternalRepoKind::Eagle),
+    ];
     let mut synced = std::collections::HashSet::new();
     synced.insert("synced".to_string());
     let mut inflight = std::collections::HashSet::new();
@@ -324,4 +374,77 @@ fn sync_candidates_only_queue_unsynced_and_not_inflight_repos() {
     assert_eq!(pending_sync_repo_ids(&repos, &synced, &inflight), vec!["fresh"]);
     inflight.insert("fresh".to_string());
     assert!(pending_sync_repo_ids(&repos, &synced, &inflight).is_empty());
+}
+
+#[test]
+fn external_import_tags_skip_eagle_source_and_keep_local_sources() {
+    use crate::state::external_search::external_import_tags;
+    use crate::ui::quiet_gallery_view::{QuietRepo, quiet_repo_id};
+
+    let eagle_root = std::path::PathBuf::from("/tmp/assets.library");
+    let folder_root = std::path::PathBuf::from("/tmp/pictures");
+    let repos = vec![
+        QuietRepo {
+            id: quiet_repo_id(&eagle_root.to_string_lossy()),
+            name: "Eagle".into(),
+            path: eagle_root.to_string_lossy().into_owned(),
+            color: None,
+            kind: ExternalRepoKind::Eagle,
+            available: true,
+        },
+        QuietRepo {
+            id: quiet_repo_id(&folder_root.to_string_lossy()),
+            name: "Pictures".into(),
+            path: folder_root.to_string_lossy().into_owned(),
+            color: None,
+            kind: ExternalRepoKind::Folder,
+            available: true,
+        },
+    ];
+    let entries = vec![
+        (eagle_root.join("a.png"), eagle_root.clone(), "a.png".into()),
+        (folder_root.join("b.png"), folder_root.clone(), "b.png".into()),
+    ];
+    let tags = external_import_tags(std::path::Path::new("/lib"), &repos, &entries).unwrap();
+    assert_eq!(tags.library_root, std::path::PathBuf::from("/lib"));
+    assert_eq!(tags.entries.len(), 1);
+    assert_eq!(tags.entries[0].root, folder_root);
+    // 只有 Eagle 选中项时不生成外部标签上下文，避免任何本地标签关联读写。
+    assert!(external_import_tags(std::path::Path::new("/lib"), &repos, &entries[..1]).is_none());
+}
+
+#[test]
+fn eagle_offline_open_and_same_path_kind_conflict_do_not_misroute() {
+    use crate::state::external_search::{
+        external_repo_blocks_open, repo_kind_label, repo_path_kind_conflict,
+    };
+    use crate::ui::quiet_gallery_view::{QuietRepo, quiet_repo_id};
+
+    // 离线恢复后统一搜索已有 Eagle 命中时，不被旧 available=false 拦截；其他来源保持原拦截。
+    assert!(!external_repo_blocks_open(ExternalRepoKind::Eagle, false));
+    assert!(!external_repo_blocks_open(ExternalRepoKind::Eagle, true));
+    assert!(external_repo_blocks_open(ExternalRepoKind::Folder, false));
+    assert!(!external_repo_blocks_open(ExternalRepoKind::Folder, true));
+
+    // 同一路径已用其他类型挂载：明确识别冲突，不静默复用其他来源。
+    let path = "/tmp/assets.library";
+    let repo = |kind: ExternalRepoKind| QuietRepo {
+        id: quiet_repo_id(path),
+        name: "Mounted".into(),
+        path: path.into(),
+        color: None,
+        kind,
+        available: true,
+    };
+    let repos = vec![repo(ExternalRepoKind::Folder)];
+    assert_eq!(
+        repo_path_kind_conflict(&repos, ExternalRepoKind::Eagle, path),
+        Some(ExternalRepoKind::Folder)
+    );
+    assert_eq!(
+        repo_path_kind_conflict(&repos, ExternalRepoKind::Folder, path),
+        None
+    );
+    assert_eq!(repo_kind_label(ExternalRepoKind::Eagle), "Eagle 图库");
+    assert_eq!(repo_kind_label(ExternalRepoKind::Folder), "本机文件夹");
 }

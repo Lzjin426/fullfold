@@ -33,6 +33,11 @@ pub(crate) struct ImageViewerCanvas {
     pub reveal: Option<PreviewReveal>,
     pub placeholder_colors: (Hsla, Hsla),
     pub body_bg: Hsla,
+    /// 是否启用图库大图媒体标注（右键在这标注、面板打开时点图新增、编号层）。
+    pub media_notes: bool,
+    /// 仅作用于图片本体（不动画布/控件）的左右切图位移与透明度。
+    pub image_offset_x: f32,
+    pub image_opacity: f32,
 }
 
 impl AppView {
@@ -66,7 +71,7 @@ impl AppView {
         };
 
         // 绝对定位坐标：中心对齐 + pan，绝不进入 flex 主轴参与压缩。
-        let x = (vp.rect.w - content_w) * 0.5 + pan.0;
+        let x = (vp.rect.w - content_w) * 0.5 + pan.0 + config.image_offset_x;
         let y = (vp.rect.h - content_h) * 0.5 + pan.1;
         let inner: AnyElement = match config.asset {
             ViewerAsset::Preview(asset) => {
@@ -93,6 +98,7 @@ impl AppView {
             .top(px(y))
             .w(px(content_w))
             .h(px(content_h))
+            .when(config.image_opacity < 0.999, |d| d.opacity(config.image_opacity.clamp(0.0, 1.0)))
             .rounded(px(radius))
             .bg(image_bg)
             .overflow_hidden()
@@ -162,13 +168,24 @@ impl AppView {
         .left_0()
         .size_full();
 
-        let root = div()
+        let media_notes_pins = if config.media_notes {
+            self.render_media_note_pins(surface, &vp, scale, pan, cx)
+        } else {
+            None
+        };
+        let marking = config.media_notes
+            && surface == ViewerSurface::Overlay
+            && self
+                .media_notes_image_target()
+                .is_some_and(|target| self.media_notes.panel_open_for(&target));
+        let mut root = div()
             .id(config.id)
             .relative()
             .overflow_hidden()
             .bg(config.body_bg)
             .when(dragging, |d| d.cursor(CursorStyle::ClosedHand))
             .when(!dragging && can_pan, |d| d.cursor(CursorStyle::OpenHand))
+            .when(marking && !dragging && !can_pan, |d| d.cursor(CursorStyle::Crosshair))
             .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| {
                 this.viewer_scroll(surface, ev, cx);
                 cx.notify();
@@ -179,6 +196,13 @@ impl AppView {
             }))
             .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                 if ev.click_count() >= 2 {
+                    let annotating = config.media_notes
+                        && this
+                            .media_notes_image_target()
+                            .is_some_and(|target| this.media_notes.panel_open_for(&target));
+                    if annotating {
+                        return;
+                    }
                     let pointer = (ev.position().x.as_f32(), ev.position().y.as_f32());
                     this.viewer_double_click(surface, pointer, cx);
                     cx.notify();
@@ -186,14 +210,37 @@ impl AppView {
             }))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
                     let pointer = (ev.position.x.as_f32(), ev.position.y.as_f32());
+                    if config.media_notes
+                        && this.media_notes_canvas_left_down_with_window(
+                            surface, pointer, window, cx,
+                        )
+                    {
+                        cx.stop_propagation();
+                        cx.notify();
+                        return;
+                    }
                     this.viewer_drag_start(surface, pointer);
                     cx.notify();
                 }),
             )
             .child(probe)
             .child(image_box);
+        if config.media_notes {
+            root = root.on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                    let pointer = (ev.position.x.as_f32(), ev.position.y.as_f32());
+                    if this.media_notes_canvas_right_click(surface, pointer, cx) {
+                        cx.stop_propagation();
+                    }
+                }),
+            );
+        }
+        if let Some(pins) = media_notes_pins {
+            root = root.child(pins);
+        }
         root
     }
 }

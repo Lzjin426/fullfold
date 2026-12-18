@@ -1,6 +1,6 @@
 //! SQLite（FTS5）可重建索引。删掉 `index.db` 后由 `item.json` 全量重建。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -12,17 +12,19 @@ use crate::api::{
     ScopeFilter, SearchGroups, Sort, TagCount,
 };
 use crate::article;
+use crate::clip_images::{ArticleImageSlot, article_image_slots};
 use crate::model::{ItemJson, LibraryJson, read_item_json};
 use crate::palette::{COLOR_MATCH_DISTANCE_SQ, parse_hex};
 use crate::util::{normalize_tags, now_ms, rfc3339_to_ms};
 
-const SCHEMA_VERSION: &str = "9";
+const SCHEMA_VERSION: &str = "12";
 
 /// 一条扫描结果：条目与是否位于回收站。
 pub(crate) struct ScannedItem {
     pub item: ItemJson,
     pub trashed: bool,
     pub article_text: Option<String>,
+    pub clip_slots: Vec<ArticleImageSlot>,
 }
 
 /// 扫描结果。
@@ -41,6 +43,21 @@ pub(crate) struct IndexedRow {
     pub added_at: i64,
     pub deleted_at: Option<i64>,
     pub sha256: String,
+}
+
+/// 派生索引里一页剪藏配图行（JOIN 活跃文章元数据）。
+pub(crate) struct ClipImageRow {
+    pub article_id: String,
+    pub dest: String,
+    pub slot_index: u32,
+    pub slot_total: u32,
+    pub width: u32,
+    pub height: u32,
+    pub article_title: String,
+    pub author: Option<String>,
+    pub source_url: Option<String>,
+    pub added_at: i64,
+    pub published_at: Option<String>,
 }
 
 impl Index {
@@ -89,6 +106,7 @@ impl Index {
                 source_url TEXT,
                 source_url_norm TEXT NOT NULL DEFAULT '',
                 author TEXT,
+                published_at TEXT,
                 excerpt TEXT,
                 reading_min INTEGER NOT NULL DEFAULT 0,
                 duration_ms INTEGER NOT NULL DEFAULT 0,
@@ -102,13 +120,15 @@ impl Index {
                 quiet_path TEXT NOT NULL DEFAULT '',
                 palette TEXT NOT NULL DEFAULT '',
                 search TEXT NOT NULL DEFAULT '',
-                article_text TEXT NOT NULL DEFAULT ''
+                article_text TEXT NOT NULL DEFAULT '',
+                rating INTEGER NOT NULL DEFAULT 0
             );
             CREATE INDEX IF NOT EXISTS idx_items_added ON items(added_at);
             CREATE INDEX IF NOT EXISTS idx_items_sha ON items(sha256);
             CREATE INDEX IF NOT EXISTS idx_items_deleted ON items(deleted_at);
             CREATE INDEX IF NOT EXISTS idx_items_title ON items(title COLLATE NOCASE);
             CREATE INDEX IF NOT EXISTS idx_items_bytes ON items(bytes);
+            CREATE INDEX IF NOT EXISTS idx_items_source_path ON items(source_path) WHERE deleted_at IS NULL AND source_path IS NOT NULL;
             CREATE TABLE IF NOT EXISTS item_tags (
                 item_id TEXT NOT NULL,
                 tag TEXT NOT NULL,
@@ -145,6 +165,34 @@ impl Index {
                 item_id TEXT PRIMARY KEY,
                 fts_rowid INTEGER NOT NULL
             );
+            -- 图库图片出处（派生索引，可随索引删除重建）：来源为 item.json 的 sources。
+            CREATE TABLE IF NOT EXISTS item_sources (
+                gallery_item_id TEXT NOT NULL,
+                library_id TEXT NOT NULL,
+                article_id TEXT NOT NULL,
+                dest TEXT NOT NULL,
+                PRIMARY KEY (gallery_item_id, library_id, article_id, dest)
+            );
+            CREATE INDEX IF NOT EXISTS idx_item_sources_article
+                ON item_sources(library_id, article_id, dest);
+            -- 剪藏正文配图目录的派生槽位（可随索引删除重建）：只存文章内位置与尺寸，
+            -- 标题/作者/链接实时 JOIN items，避免每次打开目录重读文章 JSON/Markdown。
+            CREATE TABLE IF NOT EXISTS clip_image_rows (
+                article_id TEXT NOT NULL,
+                dest TEXT NOT NULL,
+                slot_index INTEGER NOT NULL,
+                slot_total INTEGER NOT NULL,
+                width INTEGER NOT NULL DEFAULT 0,
+                height INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (article_id, dest)
+            );
+            CREATE INDEX IF NOT EXISTS idx_clip_image_rows_article
+                ON clip_image_rows(article_id);
+            -- 已写入配图派生槽位的文章；unreadable=1 表示读取失败，避免后台无限重试。
+            CREATE TABLE IF NOT EXISTS clip_article_cache (
+                article_id TEXT PRIMARY KEY,
+                unreadable INTEGER NOT NULL DEFAULT 0
+            );
             "#,
         )?;
 
@@ -161,7 +209,10 @@ impl Index {
             Some(_version) => {
                 // 索引不是真相源，版本不符直接丢弃重建。
                 self.conn.execute_batch(
-                    "DROP TABLE IF EXISTS body_rows;
+                    "DROP TABLE IF EXISTS clip_article_cache;
+                     DROP TABLE IF EXISTS clip_image_rows;
+                     DROP TABLE IF EXISTS item_sources;
+                     DROP TABLE IF EXISTS body_rows;
                      DROP TABLE IF EXISTS items_fts_body;
                      DROP TABLE IF EXISTS items_fts;
                      DROP TABLE IF EXISTS item_colors;
@@ -177,7 +228,10 @@ impl Index {
                 // meta 丢失但旧 items 表还在时，先丢掉旧表再建，避免缺 kind/article_text。
                 if !self.items_have_current_columns()? {
                     self.conn.execute_batch(
-                        "DROP TABLE IF EXISTS body_rows;
+                        "DROP TABLE IF EXISTS clip_article_cache;
+                         DROP TABLE IF EXISTS clip_image_rows;
+                         DROP TABLE IF EXISTS item_sources;
+                         DROP TABLE IF EXISTS body_rows;
                          DROP TABLE IF EXISTS items_fts_body;
                          DROP TABLE IF EXISTS items_fts;
                          DROP TABLE IF EXISTS item_colors;
@@ -221,6 +275,8 @@ impl Index {
         let mut has_expected_bytes = false;
         let mut has_video_cols = false;
         let mut has_quiet_path = false;
+        let mut has_rating = false;
+        let mut has_published_at = false;
         let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
         for name in rows {
             match name?.as_str() {
@@ -234,6 +290,8 @@ impl Index {
                 "expected_bytes" => has_expected_bytes = true,
                 "platform" | "video_file" => has_video_cols = true,
                 "quiet_path" => has_quiet_path = true,
+                "rating" => has_rating = true,
+                "published_at" => has_published_at = true,
                 _ => {}
             }
         }
@@ -246,7 +304,9 @@ impl Index {
             && has_duration
             && has_expected_bytes
             && has_video_cols
-            && has_quiet_path)
+            && has_quiet_path
+            && has_rating
+            && has_published_at)
     }
 
     /// 索引是否处于「重建中」状态。
@@ -281,7 +341,10 @@ impl Index {
         self.set_dirty(true)?;
         let tx = self.conn.transaction()?;
         tx.execute_batch(
-            "DELETE FROM body_rows;
+            "DELETE FROM clip_article_cache;
+             DELETE FROM clip_image_rows;
+             DELETE FROM item_sources;
+             DELETE FROM body_rows;
              DELETE FROM items_fts_body;
              DELETE FROM items_fts;
              DELETE FROM item_colors;
@@ -300,8 +363,15 @@ impl Index {
                         scanned.article_text.as_deref().unwrap_or(""),
                         None,
                     )
-                    .is_err()
+                    .is_ok()
                 {
+                    if scanned.item.kind == ItemKind::Article
+                        && replace_clip_rows_conn(&tx, &scanned.item.id, &scanned.clip_slots)
+                            .is_err()
+                    {
+                        failed += 1;
+                    }
+                } else {
                     // 单条坏数据不阻断重建，计入失败数。
                     failed += 1;
                 }
@@ -346,20 +416,251 @@ impl Index {
             .optional()?)
     }
 
-    /// 按原图字节 SHA-256 找图库图片条目（只匹配 `kind='image'`，优先未删除，其次回收站）。
+    /// 按原图字节 SHA-256 列出图库图片候选（只匹配 `kind='image'`，优先未删除，其次回收站）。
     ///
     /// 返回 `(条目 ID, 是否在回收站)`；文章条目的 `sha256` 是 Markdown 哈希，绝不能混用。
-    pub(crate) fn find_image_by_sha(&self, sha256: &str) -> Result<Option<(ItemId, bool)>> {
-        Ok(self
-            .conn
-            .query_row(
-                "SELECT id, deleted_at IS NOT NULL FROM items
-                 WHERE kind = 'image' AND sha256 = ?1
-                 ORDER BY (deleted_at IS NOT NULL) ASC, added_at DESC LIMIT 1",
-                params![sha256],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()?)
+    /// 调用方须再核验候选原件的真实内容，不能只凭索引里的哈希字符串认定同一张图。
+    pub(crate) fn find_images_by_sha(&self, sha256: &str) -> Result<Vec<(ItemId, bool)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, deleted_at IS NOT NULL FROM items
+             WHERE kind = 'image' AND sha256 = ?1
+             ORDER BY (deleted_at IS NOT NULL) ASC, added_at DESC",
+        )?;
+        let rows = stmt.query_map(params![sha256], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)? != 0))
+        })?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    /// 图库图片出处索引：`(article_id, dest) -> (gallery_item_id, trashed)`。
+    ///
+    /// 同一来源被多条图库图片引用时优先未删除的条目；库 ID 不匹配的引用不参与。
+    pub(crate) fn gallery_source_map(
+        &self,
+        library_id: &str,
+    ) -> Result<HashMap<(String, String), (ItemId, bool)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT s.article_id, s.dest, s.gallery_item_id, g.deleted_at IS NOT NULL
+             FROM item_sources s
+             JOIN items g ON g.id = s.gallery_item_id
+             WHERE s.library_id = ?1
+             ORDER BY (g.deleted_at IS NOT NULL) ASC, s.gallery_item_id DESC",
+        )?;
+        let rows = stmt.query_map(params![library_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, i64>(3)? != 0,
+            ))
+        })?;
+        let mut map = HashMap::new();
+        for row in rows {
+            let (article_id, dest, gallery_id, trashed) = row?;
+            map.entry((article_id, dest)).or_insert((gallery_id, trashed));
+        }
+        Ok(map)
+    }
+
+    /// 旧版无出处图库图片的候选键：`(source_url_norm, 原文件名小写)`。
+    ///
+    /// 只用于在目录里提示「未确认」：旧条目和当前文章可能只是来源网址与文件名相同，
+    /// 内容未必一致，不能据此认定已入库；显式加入时再由真实原件 SHA 去重并补出处。
+    pub(crate) fn legacy_gallery_candidate_keys(
+        &self,
+    ) -> Result<HashSet<(String, String)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT source_url_norm, original_filename
+             FROM items
+             WHERE kind = 'image' AND source_url_norm != ''
+               AND NOT EXISTS (
+                   SELECT 1 FROM item_sources s WHERE s.gallery_item_id = items.id
+               )",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        let mut keys = HashSet::new();
+        for row in rows {
+            let (url_norm, filename) = row?;
+            keys.insert((url_norm, filename.to_lowercase()));
+        }
+        Ok(keys)
+    }
+
+    /// 重写某篇文章的派生配图槽位并标记已缓存（事务内完成）。
+    pub(crate) fn replace_clip_article_rows(
+        &self,
+        article_id: &str,
+        slots: &[ArticleImageSlot],
+    ) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        replace_clip_rows_conn(&tx, article_id, slots)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// 单测用：清空全部配图派生缓存，模拟旧库首次进入目录需增量回填。
+    #[cfg(test)]
+    pub(crate) fn clear_clip_cache_for_tests(&self) -> Result<()> {
+        self.conn.execute_batch(
+            "DELETE FROM clip_image_rows;
+             DELETE FROM clip_article_cache;",
+        )?;
+        Ok(())
+    }
+
+    /// 文章读取失败：清空槽位并标记不可读，避免后台增量加载反复重试。
+    pub(crate) fn mark_clip_article_unreadable(&self, article_id: &str) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
+            "DELETE FROM clip_image_rows WHERE article_id=?1",
+            params![article_id],
+        )?;
+        tx.execute(
+            "INSERT OR REPLACE INTO clip_article_cache(article_id, unreadable) VALUES(?1, 1)",
+            params![article_id],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// 尚未写入配图派生缓存活跃文章：`(id, added_at)`，按目录展示顺序取前 `limit` 篇。
+    pub(crate) fn active_articles_missing_clip_cache(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<(ItemId, i64)>> {
+        let limit = limit.max(1) as i64;
+        let mut stmt = self.conn.prepare(
+            "SELECT i.id, i.added_at FROM items i
+             WHERE i.kind = 'article' AND i.deleted_at IS NULL
+               AND NOT EXISTS (
+                   SELECT 1 FROM clip_article_cache c WHERE c.article_id = i.id
+               )
+             ORDER BY i.added_at DESC, i.id ASC
+             LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    /// 读取失败且仍需重试的活跃文章：`(id, added_at)`，按目录展示顺序从游标之后取前 `limit` 篇。
+    ///
+    /// 游标采用键集分页 `(added_at DESC, id ASC)`，避免固定取队首导致永久失败项饿死后续；
+    /// 调用方负责在轮转结束/刷新/切库时清空游标。
+    pub(crate) fn clip_unreadable_articles_after(
+        &self,
+        limit: usize,
+        after: Option<&(i64, String)>,
+    ) -> Result<Vec<(ItemId, i64)>> {
+        let limit = limit.max(1) as i64;
+        if let Some((added_at, id)) = after {
+            let mut stmt = self.conn.prepare(
+                "SELECT i.id, i.added_at FROM clip_article_cache c
+                 JOIN items i ON i.id = c.article_id
+                 WHERE c.unreadable != 0 AND i.kind = 'article' AND i.deleted_at IS NULL
+                   AND (i.added_at < ?2 OR (i.added_at = ?2 AND i.id > ?3))
+                 ORDER BY i.added_at DESC, i.id ASC
+                 LIMIT ?1",
+            )?;
+            let rows = stmt.query_map(params![limit, added_at, id], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?;
+            return Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?);
+        }
+        let mut stmt = self.conn.prepare(
+            "SELECT i.id, i.added_at FROM clip_article_cache c
+             JOIN items i ON i.id = c.article_id
+             WHERE c.unreadable != 0 AND i.kind = 'article' AND i.deleted_at IS NULL
+             ORDER BY i.added_at DESC, i.id ASC
+             LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    /// 文章当前是否仍为活跃剪藏文章（增量加载落库前防并发删除/进回收站）。
+    pub(crate) fn article_still_active(&self, article_id: &str) -> Result<bool> {
+        let count: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM items
+             WHERE id=?1 AND kind='article' AND deleted_at IS NULL",
+            params![article_id],
+            |row| row.get(0),
+        )?;
+        Ok(count > 0)
+    }
+
+    /// 派生配图目录一页（JOIN 活跃文章元数据，按文章时间倒序与正文顺序）。
+    pub(crate) fn clip_image_rows_page(
+        &self,
+        offset: usize,
+        limit: usize,
+    ) -> Result<Vec<ClipImageRow>> {
+        let limit = limit.max(1) as i64;
+        let offset = offset as i64;
+        let mut stmt = self.conn.prepare(
+            "SELECT c.article_id, c.dest, c.slot_index, c.slot_total, c.width, c.height,
+                    i.title, i.author, i.source_url, i.added_at, i.published_at
+             FROM clip_image_rows c
+             JOIN items i ON i.id = c.article_id
+             WHERE i.kind = 'article' AND i.deleted_at IS NULL
+             ORDER BY i.added_at DESC, i.id ASC, c.slot_index ASC, c.dest ASC
+             LIMIT ?1 OFFSET ?2",
+        )?;
+        let rows = stmt.query_map(params![limit, offset], |row| {
+            Ok(ClipImageRow {
+                article_id: row.get(0)?,
+                dest: row.get(1)?,
+                slot_index: row.get::<_, i64>(2)?.max(0) as u32,
+                slot_total: row.get::<_, i64>(3)?.max(0) as u32,
+                width: row.get::<_, i64>(4)?.max(0) as u32,
+                height: row.get::<_, i64>(5)?.max(0) as u32,
+                article_title: row.get(6)?,
+                author: row.get(7)?,
+                source_url: row.get(8)?,
+                added_at: row.get(9)?,
+                published_at: row.get(10)?,
+            })
+        })?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    /// 派生配图目录的活跃条目总数。
+    pub(crate) fn clip_image_row_count(&self) -> Result<usize> {
+        let count: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM clip_image_rows c
+             JOIN items i ON i.id = c.article_id
+             WHERE i.kind = 'article' AND i.deleted_at IS NULL",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(count.max(0) as usize)
+    }
+
+    /// 仍待写入配图派生缓存的活跃文章数。
+    pub(crate) fn clip_pending_article_count(&self) -> Result<usize> {
+        let count: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM items i
+             WHERE i.kind = 'article' AND i.deleted_at IS NULL
+               AND NOT EXISTS (
+                   SELECT 1 FROM clip_article_cache c WHERE c.article_id = i.id
+               )",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(count.max(0) as usize)
+    }
+
+    /// 读取失败而标记不可读的活跃文章数。
+    pub(crate) fn clip_unreadable_article_count(&self) -> Result<usize> {
+        let count: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM clip_article_cache c
+             JOIN items i ON i.id = c.article_id
+             WHERE c.unreadable != 0 AND i.kind = 'article' AND i.deleted_at IS NULL",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(count.max(0) as usize)
     }
 
     /// 定位条目所需字段。
@@ -539,7 +840,8 @@ impl Index {
                 source_path=?12, source_url=?13, palette=?14, search=?15, status=?16,
                 kind=?17, source_url_norm=?18, author=?19, excerpt=?20, reading_min=?21,
                 read=?22, highlight_count=?23, has_cover=?24, duration_ms=?25, site_icon=?26,
-                platform=?27, video_file=?28, sha256=?29, quiet_path=?30, expected_bytes=?31
+                platform=?27, video_file=?28, sha256=?29, quiet_path=?30, expected_bytes=?31,
+                rating=?32, published_at=?33
              WHERE id=?1",
             params![
                 item.id,
@@ -573,6 +875,8 @@ impl Index {
                 item.sha256.to_lowercase(),
                 item.quiet_doc.as_ref().map(|q| q.path.as_str()).unwrap_or(""),
                 item.expected_bytes.unwrap_or(0) as i64,
+                item.rating.min(5) as i64,
+                item.published_at,
             ],
         )?;
         tx.execute("DELETE FROM item_tags WHERE item_id=?1", params![item.id])?;
@@ -586,6 +890,7 @@ impl Index {
         for folder in &item.folders {
             insert_folder(&tx, &item.id, folder)?;
         }
+        replace_item_sources(&tx, &item.id, &item.sources)?;
         tx.execute("DELETE FROM items_fts WHERE id=?1", params![item.id])?;
         insert_fts(&tx, &item.id, &search)?;
         tx.commit()?;
@@ -599,6 +904,18 @@ impl Index {
         tx.execute("DELETE FROM item_tags WHERE item_id=?1", params![id])?;
         tx.execute("DELETE FROM item_folders WHERE item_id=?1", params![id])?;
         tx.execute("DELETE FROM item_colors WHERE item_id=?1", params![id])?;
+        tx.execute(
+            "DELETE FROM clip_image_rows WHERE article_id=?1",
+            params![id],
+        )?;
+        tx.execute(
+            "DELETE FROM clip_article_cache WHERE article_id=?1",
+            params![id],
+        )?;
+        tx.execute(
+            "DELETE FROM item_sources WHERE gallery_item_id=?1 OR article_id=?1",
+            params![id],
+        )?;
         tx.execute("DELETE FROM items_fts WHERE id=?1", params![id])?;
         if let Some(rowid) = body_rowid(&tx, id)? {
             tx.execute("DELETE FROM items_fts_body WHERE rowid=?1", params![rowid])?;
@@ -804,6 +1121,16 @@ impl Index {
             where_parts.push("i.kind = ?".to_string());
             values.push(Value::Text(kind.as_json().to_string()));
         }
+        if let Some(orientation) = filter.orientation {
+            match orientation {
+                crate::api::OrientationFilter::Landscape => {
+                    where_parts.push("i.width > i.height AND i.width > 0".to_string());
+                }
+                crate::api::OrientationFilter::Portrait => {
+                    where_parts.push("i.height > i.width AND i.height > 0".to_string());
+                }
+            }
+        }
         if filter.favorite {
             where_parts.push("i.favorite = 1".to_string());
         }
@@ -822,17 +1149,45 @@ impl Index {
                 .push("NOT EXISTS (SELECT 1 FROM item_tags t WHERE t.item_id=i.id)".to_string());
         }
 
+        if let Some(rating) = filter.rating {
+            match rating {
+                crate::api::RatingFilter::Unrated => where_parts.push("i.rating = 0".to_string()),
+                crate::api::RatingFilter::AtLeast(min) => {
+                    where_parts.push("i.rating >= ?".to_string());
+                    values.push(Value::Integer(min.clamp(1, 5) as i64));
+                }
+            }
+        }
+
         let text = filter.text.trim().to_lowercase();
         if !text.is_empty() {
+            // 图库按原文找图：同时匹配图片自身字段与「引用了这张图」的剪藏文章元数据/正文。
+            let linked_source = filter.scope == Some(ScopeFilter::Gallery);
             for token in text.split_whitespace() {
-                if token.chars().count() >= 3 {
-                    where_parts.push(
+                let like = format!("%{}%", escape_like(token));
+                let (item_clause, item_value) = if token.chars().count() >= 3 {
+                    (
                         "i.id IN (SELECT id FROM items_fts WHERE items_fts MATCH ?)".to_string(),
-                    );
-                    values.push(Value::Text(format!("\"{}\"", token.replace('"', "\"\""))));
+                        format!("\"{}\"", token.replace('"', "\"\"")),
+                    )
                 } else {
-                    where_parts.push("i.search LIKE ? ESCAPE '\\'".to_string());
-                    values.push(Value::Text(format!("%{}%", escape_like(token))));
+                    (
+                        "i.search LIKE ? ESCAPE '\\'".to_string(),
+                        like.clone(),
+                    )
+                };
+                if linked_source {
+                    where_parts.push(format!(
+                        "({item_clause} OR EXISTS (SELECT 1 FROM item_sources s                          JOIN items src ON src.id = s.article_id                          WHERE s.gallery_item_id = i.id AND s.library_id = ?                            AND src.deleted_at IS NULL AND src.kind = 'article'                            AND (src.title LIKE ? ESCAPE '\\' OR IFNULL(src.author,'') LIKE ? ESCAPE '\\'                                 OR IFNULL(src.source_url,'') LIKE ? ESCAPE '\\'                                 OR src.search LIKE ? ESCAPE '\\')))"
+                    ));
+                    values.push(Value::Text(item_value));
+                    values.push(Value::Text(library.id.clone()));
+                    for _ in 0..4 {
+                        values.push(Value::Text(like.clone()));
+                    }
+                } else {
+                    where_parts.push(item_clause);
+                    values.push(Value::Text(item_value));
                 }
             }
         }
@@ -1241,6 +1596,51 @@ impl Index {
         }
         Ok(())
     }
+
+    /// 批量查询当前未删除条目中以 `prefix` 开头的非空 `source_path`（去重）。
+    /// 使用区分大小写的 B-tree 范围条件命中 `idx_items_source_path`，避免 `LIKE` 全表扫描与通配符转义偏差。
+    pub(crate) fn source_paths_with_prefix(&self, prefix: &str) -> Result<Vec<String>> {
+        if prefix.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut out = Vec::new();
+        if let Some(upper) = next_prefix_string(prefix) {
+            let mut stmt = self.conn.prepare(
+                "SELECT DISTINCT source_path FROM items
+                 WHERE deleted_at IS NULL AND source_path IS NOT NULL
+                   AND source_path >= ?1 AND source_path < ?2",
+            )?;
+            let rows = stmt.query_map(params![prefix, upper], |row| row.get::<_, String>(0))?;
+            for row in rows {
+                out.push(row?);
+            }
+        } else {
+            let mut stmt = self.conn.prepare(
+                "SELECT DISTINCT source_path FROM items
+                 WHERE deleted_at IS NULL AND source_path IS NOT NULL AND source_path >= ?1",
+            )?;
+            let rows = stmt.query_map(params![prefix], |row| row.get::<_, String>(0))?;
+            for row in rows {
+                out.push(row?);
+            }
+        }
+        Ok(out)
+    }
+}
+
+fn next_prefix_string(prefix: &str) -> Option<String> {
+    let mut chars: Vec<char> = prefix.chars().collect();
+    while let Some(last) = chars.pop() {
+        let mut next_cp = last as u32 + 1;
+        if (0xD800..=0xDFFF).contains(&next_cp) {
+            next_cp = 0xE000;
+        }
+        if let Some(ch) = char::from_u32(next_cp) {
+            chars.push(ch);
+            return Some(chars.into_iter().collect());
+        }
+    }
+    None
 }
 
 /// 列表摘要的播放文件：新条目读 `videos[]`，旧条目回退单槽 `video_file`。
@@ -1351,6 +1751,63 @@ fn insert_folder(conn: &Connection, id: &str, folder: &str) -> Result<()> {
     Ok(())
 }
 
+/// 重写某篇文章的派生配图槽位并标记已缓存（调用方负责事务语义）。
+fn replace_clip_rows_conn(
+    conn: &Connection,
+    article_id: &str,
+    slots: &[ArticleImageSlot],
+) -> Result<()> {
+    conn.execute(
+        "DELETE FROM clip_image_rows WHERE article_id=?1",
+        params![article_id],
+    )?;
+    for slot in slots {
+        conn.execute(
+            "INSERT OR REPLACE INTO clip_image_rows(
+                article_id, dest, slot_index, slot_total, width, height
+             ) VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                article_id,
+                slot.dest,
+                slot.index as i64,
+                slot.total as i64,
+                slot.width as i64,
+                slot.height as i64,
+            ],
+        )?;
+    }
+    conn.execute(
+        "INSERT OR REPLACE INTO clip_article_cache(article_id, unreadable) VALUES(?1, 0)",
+        params![article_id],
+    )?;
+    Ok(())
+}
+
+/// 重写某条图库图片的出处索引（派生数据，调用方负责事务）。
+fn replace_item_sources(
+    conn: &Connection,
+    gallery_item_id: &str,
+    sources: &[crate::api::ItemSourceRef],
+) -> Result<()> {
+    conn.execute(
+        "DELETE FROM item_sources WHERE gallery_item_id=?1",
+        params![gallery_item_id],
+    )?;
+    for source in sources {
+        let article_id = source.article_id.trim();
+        let dest = source.dest.trim();
+        if article_id.is_empty() || dest.is_empty() {
+            continue;
+        }
+        conn.execute(
+            "INSERT OR IGNORE INTO item_sources(gallery_item_id, library_id, article_id, dest)
+             VALUES(?1, ?2, ?3, ?4)",
+            params![gallery_item_id, source.library_id, article_id, dest],
+        )?;
+    }
+    Ok(())
+}
+
 fn insert_fts(conn: &Connection, id: &str, search: &str) -> Result<()> {
     conn.execute(
         "INSERT INTO items_fts(id, search) VALUES(?1, ?2)",
@@ -1454,9 +1911,9 @@ impl<'a> ItemInserter<'a> {
                 status, kind, deleted_at, sha256, original_filename, source_path,
                 source_url, source_url_norm, author, excerpt, reading_min,
                 read, highlight_count, has_cover, palette, search, article_text, duration_ms,
-                site_icon, platform, video_file, quiet_path, expected_bytes
+                site_icon, platform, video_file, quiet_path, expected_bytes, rating, published_at
              ) VALUES(
-                ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32
+                ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32,?33,?34
              )",
             params![
                 item.id,
@@ -1491,6 +1948,8 @@ impl<'a> ItemInserter<'a> {
                 video_file,
                 item.quiet_doc.as_ref().map(|q| q.path.as_str()).unwrap_or(""),
                 item.expected_bytes.unwrap_or(0) as i64,
+                item.rating.min(5) as i64,
+                item.published_at,
             ],
         )?;
         self.conn
@@ -1507,6 +1966,7 @@ impl<'a> ItemInserter<'a> {
         }
         self.conn
             .execute("DELETE FROM item_colors WHERE item_id=?1", params![item.id])?;
+        replace_item_sources(self.conn, &item.id, &item.sources)?;
         for color in &item.palette {
             if let Some([r, g, b]) = parse_hex(color) {
                 self.conn.execute(
@@ -1545,13 +2005,17 @@ fn placeholders(count: usize) -> String {
         .join(",")
 }
 
-fn scanned_article_text(item: &ItemJson, dir: &Path) -> Option<String> {
+fn scanned_article_data(item: &ItemJson, dir: &Path) -> (Option<String>, Vec<ArticleImageSlot>) {
     if item.kind != ItemKind::Article {
-        return None;
+        return (None, Vec::new());
     }
-    std::fs::read_to_string(dir.join("files").join("content.md"))
-        .ok()
-        .map(|markdown| article::index_text(&markdown))
+    match std::fs::read_to_string(dir.join("files").join("content.md")) {
+        Ok(markdown) => (
+            Some(article::index_text(&markdown)),
+            article_image_slots(item, Some(&markdown)),
+        ),
+        Err(_) => (None, article_image_slots(item, None)),
+    }
 }
 
 fn escape_like(value: &str) -> String {
@@ -1673,11 +2137,12 @@ pub(crate) fn scan(root: &Path) -> ScanOutcome {
         }
         match read_item_json(dir) {
             Ok(item) => {
-                let article_text = scanned_article_text(&item, dir);
+                let (article_text, clip_slots) = scanned_article_data(&item, dir);
                 items.push(ScannedItem {
                     item,
                     trashed: false,
                     article_text,
+                    clip_slots,
                 });
             }
             Err(_) => failed += 1,
@@ -1693,11 +2158,12 @@ pub(crate) fn scan(root: &Path) -> ScanOutcome {
             }
             match read_item_json(&dir) {
                 Ok(item) => {
-                    let article_text = scanned_article_text(&item, &dir);
+                    let (article_text, clip_slots) = scanned_article_data(&item, &dir);
                     items.push(ScannedItem {
                         item,
                         trashed: true,
                         article_text,
+                        clip_slots,
                     });
                 }
                 Err(_) => failed += 1,

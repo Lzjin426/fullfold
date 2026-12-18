@@ -659,7 +659,9 @@ pub fn start_windows_install(version: &str, installer: &Path) -> Result<(), Stri
         .args(windows_helper_args(&job))
         .spawn();
     if let Err(error) = spawned {
+        // 发起失败零残留：清待办与临时助手，保留安装包供用户重试。
         clear_pending();
+        let _ = fs::remove_file(&helper);
         return Err(crate::i18n::tf("启动更新助手失败：{error}", &[("error", format!("{}", error))]));
     }
     Ok(())

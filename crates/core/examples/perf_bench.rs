@@ -612,6 +612,7 @@ fn ingest_bench(backend: &Fullfold, images: usize) -> serde_json::Value {
             html: String::new(),
             text: String::new(),
             reading_min: 0,
+            template: None,
         }),
         tags: vec!["阅读".into()],
         folders: Vec::new(),
@@ -1206,6 +1207,7 @@ fn trash_bench(dir: &Path, images: usize, articles: usize) -> serde_json::Value 
                 html: String::new(),
                 text: String::new(),
                 reading_min: 0,
+                template: None,
             }),
             tags: Vec::new(),
             folders: Vec::new(),
@@ -1261,7 +1263,7 @@ fn trash_bench(dir: &Path, images: usize, articles: usize) -> serde_json::Value 
     let (trash_bytes, trash_files) = dir_bytes(&dir.join(".fullfold").join("trash"));
 
     let purged = backend.empty_trash().expect("清空回收站失败");
-    assert_eq!(purged, deleted.len(), "清空回收站条数不符");
+    assert_eq!(purged.len(), deleted.len(), "清空回收站条数不符");
     drop(backend);
 
     let backend = Fullfold::open(dir).expect("重新打开回收站基准库失败");

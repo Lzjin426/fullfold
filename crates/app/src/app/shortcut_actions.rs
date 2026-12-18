@@ -347,12 +347,25 @@ impl AppView {
     }
 
     pub(crate) fn toggle_global_capture(&mut self, cx: &mut Context<Self>) {
-        self.apply_shortcut_settings(
-            self.settings.shortcut_overrides.clone(),
-            !self.settings.global_capture_hotkey,
-            None,
-            cx,
-        );
+        let enabled = !self.settings.global_capture_hotkey;
+        let overrides = self.settings.shortcut_overrides.clone();
+        if cx.has_global::<crate::hotkey::Runtime>() {
+            cx.global_mut::<crate::hotkey::Runtime>()
+                .set_capture_enabled(&overrides, enabled);
+        }
+        self.settings.shortcut_overrides = overrides;
+        self.settings.global_capture_hotkey = enabled;
+        keymap::sync_global_overrides(&self.settings.shortcut_overrides);
+        self.save_preferences();
+        self.cancel_shortcut_recording(cx);
+    }
+
+    /// 设置行「重试」：原位重试对应全局热键注册，成功清除占用提示，失败保留原状。
+    pub(crate) fn retry_system_hotkey(&mut self, command_id: &'static str, cx: &mut Context<Self>) {
+        if cx.has_global::<crate::hotkey::Runtime>() {
+            let _ = cx.global_mut::<crate::hotkey::Runtime>().retry(command_id);
+        }
+        cx.notify();
     }
 
     fn apply_shortcut_settings(
@@ -621,10 +634,8 @@ impl AppView {
             }
             "reader.annotations" => {
                 if self.space == AppSpace::Clips && self.clip_reader.is_some() {
-                    if let Some(c) = &mut self.clip_reader {
-                        c.annotations_open = !c.annotations_open;
-                    }
                     self.close_popup();
+                    self.toggle_reader_annotations(cx);
                 }
                 true
             }
@@ -741,10 +752,12 @@ impl AppView {
             self.show_notice(crate::i18n::t("请先选中要导出的条目").into());
             return;
         }
-        let target = match self.settings.export_target.as_deref() {
-            Some("obsidian") => crate::ui::quiet_modal::ExportTarget::Obsidian,
-            _ => crate::ui::quiet_modal::ExportTarget::Quiet,
-        };
+        let target = self
+            .settings
+            .export_target
+            .as_deref()
+            .and_then(crate::ui::quiet_modal::ExportTarget::from_str)
+            .unwrap_or(crate::ui::quiet_modal::ExportTarget::Quiet);
         self.open_export_dialog(ids, target, window, cx);
     }
 }

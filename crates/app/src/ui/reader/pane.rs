@@ -64,11 +64,6 @@ impl AppView {
             .as_ref()
             .map(|c| c.archive_confirm_open)
             .unwrap_or(false);
-        let anno_open = self
-            .clip_reader
-            .as_ref()
-            .map(|c| c.annotations_open)
-            .unwrap_or(false);
         let has_snapshot = self
             .clip_reader
             .as_ref()
@@ -81,6 +76,8 @@ impl AppView {
                 .as_ref()
                 .map(|c| c.view_mode == ReaderViewMode::Snapshot)
                 .unwrap_or(false);
+        // 窄屏/快照打开面板后窗口变宽，或切换呈现回到宽屏时，自动恢复新版随文边注。
+        let anno_open = self.sync_annotation_layout(snapshot_mode);
         let find_open = self
             .clip_reader
             .as_ref()
@@ -247,6 +244,8 @@ impl AppView {
                     None,
                     None,
                 )
+                .relative()
+                .child(crate::ui::shared::tile_rects::tile_rect_probe(&self.navigation.tile_rects, "rp:typo".into()))
                 .on_hover(cx.listener(|this, h: &bool, _, cx| {
                     this.set_hover_target("rp:typo", if *h { 1. } else { 0. });
                     if *h {
@@ -260,7 +259,7 @@ impl AppView {
                     this.tip_press("reader-top", "rp:typo");
                     cx.notify();
                 }))
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
                     let opening = this
                         .clip_reader
                         .as_ref()
@@ -274,6 +273,11 @@ impl AppView {
                         c.typography_open = !c.typography_open;
                     }
                     this.dismiss_transient_overlays();
+                    this.navigation.typo_anchor_x = if opening {
+                        Some(f32::from(ev.position().x))
+                    } else {
+                        None
+                    };
                     cx.notify();
                 })),
             );
@@ -414,15 +418,6 @@ impl AppView {
             && self.video.active_video.as_ref().is_some_and(|(aid, _)| {
                 item_opt.as_ref().is_some_and(|item| item.id == *aid)
             });
-
-        // 抽屉布局模式先于正文几何定稿；纯净阅读宽窗也统一改为右侧覆盖层，
-        // 绝不并排挤窄正文列宽造成重排跳动（仅快照模式因原生 WebView 层级保持并排）。
-        self.resolve_anno_drawer_mode(is_article && anno_open, snapshot_mode);
-        if is_article && anno_open && !snapshot_mode {
-            if let Some(clip) = &mut self.clip_reader {
-                clip.anno_mode = Some(AnnoDrawerMode::Overlay);
-            }
-        }
 
         // 纯图标顶栏的悬停说明：自绘轻量气泡，避免依赖未挂载的全局 tooltip 宿主。
         // 网页快照 / 视频播放模式下抑制向下伸入内容区的气泡，避免鼠标移过顶栏按钮触发闪烁。
@@ -570,7 +565,7 @@ impl AppView {
                     .map(|c| c.anno_mode == Some(AnnoDrawerMode::Overlay))
                     .unwrap_or(false);
                 main_row =
-                    main_row.child(self.render_annotations_sidebar(&item, overlay, window, cx));
+                    main_row.child(self.render_annotation_panel(&item, overlay, window, cx));
             }
         }
         #[cfg(feature = "devtools")]

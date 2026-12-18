@@ -73,9 +73,10 @@ pub(super) const ADOPT_IMAGE_JS_TEMPLATE: &str = r##"(function () {
     } catch (e) {}
     return false;
   }
-  function labelFor(gallery) {
+  function labelFor(value) {
     var labels = state.labels || {};
-    if (gallery) { return String(labels.added || '✓ 已加入图库'); }
+    if (value === 'gallery') { return String(labels.added || '✓ 已加入图库'); }
+    if (value === 'unlinked') { return String(labels.unlinked || '补记出处'); }
     return String(labels.add || '＋ 加入图库');
   }
   function isInsideMenu(ev) {
@@ -98,9 +99,9 @@ pub(super) const ADOPT_IMAGE_JS_TEMPLATE: &str = r##"(function () {
   }
   function applyMenuAppearance(menu) {
     if (!menu || !menu.btn || !menu.panel) { return; }
-    var gallery = has(state.images, menu.dest) && state.images[menu.dest] === 'gallery';
-    menu.btn.textContent = labelFor(gallery);
-    menu.btn.setAttribute('data-added', gallery ? '1' : '0');
+    var value = has(state.images, menu.dest) ? state.images[menu.dest] : '';
+    menu.btn.textContent = labelFor(value);
+    menu.btn.setAttribute('data-added', value === 'gallery' ? '1' : '0');
     menu.panel.setAttribute('data-dark', state.dark ? '1' : '0');
   }
   function openMenu(hit, x, y) {

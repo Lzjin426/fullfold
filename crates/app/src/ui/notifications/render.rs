@@ -3,12 +3,146 @@
 use super::*;
 
 impl AppView {
+    /// 按给定计时凭据安排确认条到点收起；旧代次计时器不得清理新请求。
+    pub(crate) fn arm_pair_prompt_timer(
+        &mut self,
+        deadline: PairPromptDeadline,
+        cx: &mut Context<Self>,
+    ) {
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let wait = deadline.wait;
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(wait).await;
+                let _ = this.update(cx, |this, cx| {
+                    if this
+                        .pair_prompt_timer
+                        .is_current(&deadline, this.pair_prompt.as_ref())
+                    {
+                        this.pair_prompt = None;
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
+        #[cfg(target_family = "wasm")]
+        let _ = (deadline, cx);
+    }
+
+    /// 允许配对的结果落地：成功才标记已连接并收起确认条；失败时若桥中仍是同一
+    /// 待确认请求，按最新剩余时间重建可重试确认条，否则只收起同 ID 旧条。
+    pub(crate) fn apply_pair_approve_result(
+        &mut self,
+        accept_id: &str,
+        result: Result<(), String>,
+        cx: &mut Context<Self>,
+    ) -> (bool, String) {
+        let (approved, notice) = crate::ui::notifications::pair_approve_result(&result);
+        let connected = if approved {
+            true
+        } else {
+            self.pair_connected_now()
+        };
+        self.pair_connected = connected;
+        self.pair_conn_at = None;
+        if approved {
+            if self
+                .pair_prompt
+                .as_ref()
+                .is_some_and(|prompt| prompt.request_id == accept_id)
+            {
+                self.pair_prompt = None;
+            }
+        } else {
+            let pending = self
+                .bridge
+                .as_ref()
+                .and_then(|handle| handle.pending_pair_request());
+            match crate::ui::notifications::pair_request_retry_pending(accept_id, pending.as_ref()) {
+                Some(pending) => {
+                    let app_name = crate::edition::current().app_name();
+                    let prompt = crate::ui::notifications::pair_prompt_from_info(pending, app_name);
+                    let deadline = self.pair_prompt_timer.schedule(pending);
+                    self.pair_prompt = Some(prompt);
+                    self.arm_pair_prompt_timer(deadline, cx);
+                }
+                None => {
+                    if self
+                        .pair_prompt
+                        .as_ref()
+                        .is_some_and(|prompt| prompt.request_id == accept_id)
+                    {
+                        self.pair_prompt = None;
+                    }
+                }
+            }
+        }
+        (approved, notice)
+    }
+
+    /// 拒绝配对的结果落地：成功收起同 ID 确认条；失败但同一请求仍待确认时
+    /// 按最新剩余时间保留/重建确认条，已失效或被替代则收起旧条。
+    pub(crate) fn apply_pair_reject_result(
+        &mut self,
+        reject_id: &str,
+        result: Result<(), String>,
+        cx: &mut Context<Self>,
+    ) -> (bool, String) {
+        let rejected = result.is_ok();
+        let notice = crate::ui::notifications::pair_reject_notice(&result);
+        if rejected {
+            if self
+                .pair_prompt
+                .as_ref()
+                .is_some_and(|prompt| prompt.request_id == reject_id)
+            {
+                self.pair_prompt = None;
+            }
+        } else {
+            let pending = self
+                .bridge
+                .as_ref()
+                .and_then(|handle| handle.pending_pair_request());
+            match crate::ui::notifications::pair_request_retry_pending(reject_id, pending.as_ref()) {
+                Some(pending) => {
+                    let app_name = crate::edition::current().app_name();
+                    let prompt = crate::ui::notifications::pair_prompt_from_info(pending, app_name);
+                    let deadline = self.pair_prompt_timer.schedule(pending);
+                    self.pair_prompt = Some(prompt);
+                    self.arm_pair_prompt_timer(deadline, cx);
+                }
+                None => {
+                    if self
+                        .pair_prompt
+                        .as_ref()
+                        .is_some_and(|prompt| prompt.request_id == reject_id)
+                    {
+                        self.pair_prompt = None;
+                    }
+                }
+            }
+        }
+        (rejected, notice)
+    }
+
     /// 窗口根层的两层提示：顶部居中 Toast + 右上角持久通知卡。
     pub fn render_notice_layers(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let p = self.palette;
         let now = Instant::now();
         let mut out: Vec<AnyElement> = Vec::new();
         let vw = self.viewport_w;
+
+        // 扫描浮卡只跟随当前非 Apple 外部仓库的活跃扫描；切走/结束/撤挂后立即收起。
+        if !self.quiet_scan_card_active()
+            && self
+                .notices
+                .cards
+                .iter()
+                .any(|c| c.key == QUIET_SCAN_NOTICE_KEY)
+        {
+            self.notices.remove_quiet_scan();
+        }
 
         // 没有通知卡时清空探针槽：卡片关闭后重新读状态必须得到 null。
         // 有卡片时不预清（矩形由本帧 prepaint 回填），避免渲染与落盘之间出现瞬时 null；
@@ -26,7 +160,10 @@ impl AppView {
         }
 
         // 方案 A：插件自动连接请求的顶部温和确认条（不抢焦点、不锁死界面）。
-        if let Some(prompt) = self.pair_prompt.clone() {
+        // 扩展引导卡片打开时，确认操作已在卡片内原位呈现，不重复叠加顶部确认条。
+        if !self.welcome_is_extension_guide() && self.pair_prompt.is_some()
+            && let Some(prompt) = self.pair_prompt.clone()
+        {
             let banner_w = 440.0_f32.min((vw - 32.0).max(260.0));
             let left = ((vw - banner_w) * 0.5).max(8.0);
             let reject_hover = self.hover_value("pair-request:reject");
@@ -104,11 +241,13 @@ impl AppView {
                                 cx.notify();
                             }))
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                if let Some(handle) = &this.bridge {
-                                    let _ = handle.reject_pair_request(&reject_id);
-                                }
-                                this.pair_prompt = None;
-                                this.show_notice(crate::i18n::t("已拒绝插件连接请求").into());
+                                let result = match &this.bridge {
+                                    Some(handle) => handle.reject_pair_request(&reject_id),
+                                    None => Err(crate::i18n::t("本地桥未启动").to_string()),
+                                };
+                                let (_rejected, notice) =
+                                    this.apply_pair_reject_result(&reject_id, result, cx);
+                                this.show_notice(notice);
                                 cx.notify();
                             })),
                         )
@@ -135,19 +274,9 @@ impl AppView {
                                     Some(handle) => handle.approve_pair_request(&accept_id),
                                     None => Err(crate::i18n::t("本地桥未启动").to_string()),
                                 };
-                                this.pair_prompt = None;
-                                match result {
-                                    Ok(()) => {
-                                        this.pair_connected = true;
-                                        this.pair_conn_at = None;
-                                        this.show_notice(
-                                            crate::i18n::t("已允许插件连接，之后会自动记住本浏览器").into(),
-                                        );
-                                    }
-                                    Err(error) => {
-                                        this.show_notice(crate::i18n::tf("允许插件连接失败：{error}", &[("error", format!("{}", error))]));
-                                    }
-                                }
+                                let (_approved, notice) =
+                                    this.apply_pair_approve_result(&accept_id, result, cx);
+                                this.show_notice(notice);
                                 cx.notify();
                             })),
                         ),
@@ -165,20 +294,27 @@ impl AppView {
                     .clamp(176.0, 440.0)
                     .min((vw - 32.0).max(160.0));
                 let left = ((vw - w) * 0.5).max(8.0);
+                let ok_tint = if p.is_dark {
+                    crate::palette::with_alpha(0x4ADE80, 1.0)
+                } else {
+                    crate::palette::with_alpha(0x16A34A, 1.0)
+                };
                 let (icon, tint) = match (toast.kind, toast.tone) {
                     (ToastKind::Undo, _) => (IconName::RotateCcw, p.accent),
                     (_, Tone::Danger) => (IconName::CircleAlert, p.danger),
-                    (_, Tone::Success) => (IconName::CircleCheck, p.accent),
+                    (_, Tone::Success) => (IconName::CircleCheck, ok_tint),
                     _ => (IconName::Info, p.text_secondary),
                 };
-                let tile_bg = match toast.tone {
-                    Tone::Danger => alpha_mul(p.danger, 0.12),
-                    _ => p.accent_soft,
+                let tile_bg = match (toast.kind, toast.tone) {
+                    (ToastKind::Undo, _) => p.accent_soft,
+                    (_, Tone::Danger) => alpha_mul(p.danger, 0.12),
+                    (_, Tone::Success) => alpha_mul(ok_tint, 0.12),
+                    _ => p.subtle,
                 };
                 let mut toast_el = h_flex()
                     .id("toast:root")
                     .absolute()
-                    .top(px(TOAST_TOP))
+                    .top(px(toast_stack_top(self.viewport_h, self.window_controls.settings_tab.is_some())))
                     .left(px(left))
                     .w(px(w))
                     .h(px(TOAST_H))
@@ -192,7 +328,7 @@ impl AppView {
                     .occlude()
                     .items_center()
                     .opacity(alpha)
-                    .mt(px(6.0 * (1.0 - alpha)))
+                    .mt(px(-crate::motion::OVERLAY_SHIFT_PX * (1.0 - alpha)))
                     .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                         this.notices.toast_hover(*hovered, Instant::now());
                         cx.notify();
@@ -217,7 +353,18 @@ impl AppView {
                             .text_ellipsis()
                             .child(toast.text.clone()),
                     );
-                if undo {
+                if undo && toast.undo_pending {
+                    toast_el = toast_el.child(
+                        div()
+                            .h(px(24.))
+                            .px(px(2.))
+                            .flex()
+                            .items_center()
+                            .text_size(px(11.5))
+                            .text_color(p.text_secondary)
+                            .child(crate::i18n::t("正在恢复…")),
+                    );
+                } else if undo {
                     let undo_hover = self.hover_value("notice:toast:undo");
                     toast_el = toast_el.child(
                         text_button(
@@ -256,23 +403,46 @@ impl AppView {
         }
 
         if !self.notices.cards.is_empty() {
+            let notice_top = notice_stack_top(
+                self.viewport_h,
+                self.window_controls.settings_tab.is_some(),
+            );
             let mut stack = v_flex()
                 .absolute()
-                .top(px(NOTICE_TOP))
+                .top(px(notice_top))
                 .right(px(16.))
                 .w(px(NOTICE_W))
                 .gap(px(8.));
             for card in self.notices.cards.iter().take(NOTICE_MAX).cloned() {
+                if card.key == QUIET_SCAN_NOTICE_KEY {
+                    if let Some(el) =
+                        super::quiet_scan::render_quiet_scan_card(self, &card, now, cx)
+                    {
+                        stack = stack.child(el);
+                    }
+                    continue;
+                }
                 let age = now.saturating_duration_since(card.shown_at).as_secs_f32();
                 let enter = (age / 0.20).clamp(0.0, 1.0);
-                let (icon, tint, tile_bg) = match card.tone {
+                let ok_tint = if p.is_dark {
+                    crate::palette::with_alpha(0x4ADE80, 1.0)
+                } else {
+                    crate::palette::with_alpha(0x16A34A, 1.0)
+                };
+                let (icon, tint, tile_bg, border_color) = match card.tone {
                     Tone::Danger => (
                         IconName::CircleAlert,
                         p.danger,
                         alpha_mul(p.danger, 0.12),
+                        mix(p.border, p.danger, 0.20),
                     ),
-                    Tone::Success => (IconName::CircleCheck, p.accent, p.accent_soft),
-                    Tone::Neutral => (IconName::Info, p.accent, p.accent_soft),
+                    Tone::Success => (
+                        IconName::CircleCheck,
+                        ok_tint,
+                        alpha_mul(ok_tint, 0.12),
+                        p.border,
+                    ),
+                    Tone::Neutral => (IconName::Info, p.text_secondary, p.subtle, p.border),
                 };
                 let action_label = match card.action.as_ref() {
                     Some(NoticeAction::RetryRescan) => Some(crate::i18n::t("重试扫描")),
@@ -282,6 +452,11 @@ impl AppView {
                     Some(NoticeAction::OpenLogFolder) => Some(crate::i18n::t("打开日志文件夹")),
                     Some(NoticeAction::CancelImport) => Some(crate::i18n::t("取消导入")),
                     Some(NoticeAction::RetryTagCleanup { .. }) => Some(crate::i18n::t("重试清理")),
+                    Some(NoticeAction::LocateGalleryItem { .. }) => Some(crate::i18n::t("在图库中查看")),
+                    Some(NoticeAction::RetryExit) => Some(crate::i18n::t("重试退出")),
+                    Some(NoticeAction::RetryTagBatch { .. }) => Some(crate::i18n::t("重试标签修改")),
+                    Some(NoticeAction::RetryExternalTagBatch { .. }) => Some(crate::i18n::t("重试标签修改")),
+                    Some(NoticeAction::RetryFolderUndo { .. }) => Some(crate::i18n::t("重试撤回文件夹")),
                     None => None,
                 };
                 let card_id = card.id;
@@ -324,7 +499,7 @@ impl AppView {
                     .rounded(px(RADIUS_NOTIFICATION))
                     .bg(p.raised)
                     .border_1()
-                    .border_color(mix(p.border, tint, 0.18))
+                    .border_color(border_color)
                     .shadow(popup_shadow(p.is_dark))
                     .occlude()
                     .opacity(enter)
@@ -382,7 +557,7 @@ impl AppView {
                                     cx.notify();
                                 }
                             }))
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                                 // 取消导入是「进行中」的原地动作：卡片要留到后台确认完成。
                                 if matches!(action.as_ref(), Some(NoticeAction::CancelImport)) {
                                     this.cancel_import(cx);
@@ -420,6 +595,38 @@ impl AppView {
                                             name,
                                             delete_id,
                                         );
+                                    }
+                                    Some(NoticeAction::LocateGalleryItem {
+                                        library_root,
+                                        item_id,
+                                    }) => {
+                                        this.locate_saved_gallery_item(library_root, item_id, cx);
+                                    }
+                                    Some(NoticeAction::RetryExit) => {
+                                        this.retry_exit_from_notice(window, cx);
+                                    }
+                                    Some(NoticeAction::RetryTagBatch {
+                                        batch_id,
+                                        library_root,
+                                    }) => {
+                                        this.retry_failed_tag_batch(batch_id, library_root, cx);
+                                    }
+                                    Some(NoticeAction::RetryExternalTagBatch {
+                                        batch_id,
+                                        library_root,
+                                    }) => {
+                                        this.retry_failed_external_tag_batch(
+                                            batch_id,
+                                            library_root,
+                                            cx,
+                                        );
+                                    }
+                                    Some(NoticeAction::RetryFolderUndo {
+                                        id,
+                                        name,
+                                        library_root,
+                                    }) => {
+                                        this.retry_folder_undo(id, name, library_root, cx);
                                     }
                                     Some(NoticeAction::CancelImport) | None => {}
                                 }

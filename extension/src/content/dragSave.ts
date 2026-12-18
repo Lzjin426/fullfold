@@ -129,6 +129,8 @@ function applyDockVisual(): void {
   dockEl.classList.toggle('done', feedback?.kind === 'done');
   dockEl.classList.toggle('queued', feedback?.kind === 'queued');
   dockEl.classList.toggle('error', feedback?.kind === 'error');
+  // 原图降级/旧端格式转换说明较长：在接收区定宽内换行，避免 504px 单行文案被视口截断。
+  dockEl.classList.toggle('long', feedback !== null && feedback.text.length > 16);
   if (feedback) {
     setBrandIconSource(dockIconEl);
     dockTitleEl.textContent = feedback.text;
@@ -301,6 +303,9 @@ async function requestSaveImage(info: ExtractedImageInfo): Promise<SaveOutcome> 
       url: info.url,
       pageUrl: location.href,
       pageTitle: document.title,
+      ...(info.fallbackUrls && info.fallbackUrls.length > 0
+        ? { fallbackUrls: info.fallbackUrls }
+        : {}),
       alt: info.alt,
       caption: info.caption,
       width: info.width,
@@ -427,12 +432,15 @@ async function saveImageWithToast(
   if (pendingSaveUrls.has(info.url)) return;
   const toast = showToast(t('正在获取高清原图…'), { anchor, durationMs: 0 });
   const result = await requestSave({ kind: 'image', ...info });
+  const note = result.ok && result.degraded && result.note ? result.note : '';
   if (result.ok && result.outcome === 'queued') {
-    toast.update(t('已暂存，打开 Fullfold 后自动存入'), { durationMs: 2200 });
+    const base = t('已暂存，打开 Fullfold 后自动存入');
+    toast.update(note ? `${base} ${note}` : base, { durationMs: 2600 });
   } else if (result.ok && result.outcome === 'exists') {
-    toast.update(t('已在库中，未重复保存'), { durationMs: 2200 });
+    const base = t('已在库中，未重复保存');
+    toast.update(note ? `${base} ${note}` : base, { durationMs: 2600 });
   } else if (result.ok && (result.outcome === 'saved' || result.outcome === undefined)) {
-    toast.update(t('已存入 Fullfold'), { durationMs: 2200 });
+    toast.update(note || t('已存入 Fullfold'), { durationMs: note ? 3000 : 2200 });
   } else if (!result.ok) {
     toast.update(result.message || t('保存失败，请重试'), { error: true, durationMs: 3600 });
   } else {

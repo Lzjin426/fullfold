@@ -6,6 +6,7 @@
 //! - 原位视频右键菜单与 WebView IPC 事件分发。
 
 use crate::platform::webview::{VideoIpcEvent, VideoPlayerOptions};
+use crate::state::media_notes::MediaNoteTarget;
 use crate::state::video::VideoState;
 use crate::*;
 
@@ -74,8 +75,7 @@ impl AppView {
         if let Some(clip) = &mut self.clip_reader {
             clip.pending_sel = None;
             clip.sel_popover_pos = None;
-            clip.toc_pinned = false;
-            clip.toc_hovered = false;
+            clip.toc_reset();
         }
         self.video.activate_video(item_id, video_id);
         self.notify_reader_text_view(cx);
@@ -96,6 +96,9 @@ impl AppView {
         }
         if self.welcome.is_some() {
             self.close_welcome();
+        }
+        if self.modal.overlay.is_some() {
+            self.dismiss_preview_immediately();
         }
         self.dismiss_transient_overlays();
         if self.space != AppSpace::Clips {
@@ -271,13 +274,21 @@ impl AppView {
     pub(crate) fn handle_video_ipc_event(
         &mut self,
         event: VideoIpcEvent,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if matches!(&event, VideoIpcEvent::Ready { .. }) {
+            // 宿主已记录脚本就绪；通知界面刷新按钮可用态与就绪提示。
+            cx.notify();
+            return;
+        }
         let event_video_id = match &event {
             VideoIpcEvent::Progress { video_id, .. }
             | VideoIpcEvent::Meta { video_id, .. }
             | VideoIpcEvent::ToggleLightbox { video_id, .. }
-            | VideoIpcEvent::ContextMenu { video_id, .. } => Some(video_id.as_str()),
+            | VideoIpcEvent::ContextMenu { video_id, .. }
+            | VideoIpcEvent::State { video_id, .. }
+            | VideoIpcEvent::Paused { video_id, .. } => Some(video_id.as_str()),
             _ => None,
         };
         let standalone_match = event_video_id.is_some_and(|vid| {
@@ -286,21 +297,51 @@ impl AppView {
                 .as_ref()
                 .is_some_and(|video| video.video_id == vid)
         });
+        let standalone_target = self.video.standalone.as_ref().and_then(|video| {
+            video
+                .key
+                .strip_prefix("gallery:")
+                .map(|item_id| MediaNoteTarget::video(item_id.to_string(), video.video_id.clone()))
+        });
         if standalone_match {
             match event {
                 VideoIpcEvent::Progress { video_id, sec } => {
                     // 同步更新 `standalone.resume_sec` 与 `standalone_resume`，确保真正重建时从最新进度续播。
                     record_standalone_progress(&mut self.video, &video_id, sec);
+                    if let Some(target) = standalone_target {
+                        self.media_notes_on_video_progress(&target, sec, window, cx);
+                    }
                     return;
                 }
-                VideoIpcEvent::Meta { width, height, .. } => {
+                VideoIpcEvent::Meta {
+                    width,
+                    height,
+                    duration_ms,
+                    ..
+                } => {
                     if let Some(video) = self.video.standalone.as_mut() {
                         if width > 0 && height > 0 {
                             video.width = width;
                             video.height = height;
                         }
                     }
+                    if let Some(target) = standalone_target {
+                        self.media_notes_on_video_meta(&target, duration_ms, cx);
+                    }
                     cx.notify();
+                    return;
+                }
+                VideoIpcEvent::State { playing, .. } => {
+                    if let Some(target) = standalone_target {
+                        self.media_notes_on_video_state(&target, playing, cx);
+                    }
+                    return;
+                }
+                VideoIpcEvent::Paused { video_id, capture_id, sec } => {
+                    record_standalone_progress(&mut self.video, &video_id, sec);
+                    if let Some(target) = standalone_target {
+                        self.media_notes_on_video_paused(&target, capture_id, sec, window, cx);
+                    }
                     return;
                 }
                 VideoIpcEvent::ToggleLightbox { .. } | VideoIpcEvent::ContextMenu { .. } => {
@@ -315,16 +356,26 @@ impl AppView {
             return;
         }
         match event {
+            VideoIpcEvent::Ready { .. } => {}
             VideoIpcEvent::Progress { video_id, sec } => {
                 self.video.record_progress(&video_id, sec);
+                if let Some(target) = self
+                    .video
+                    .active_video
+                    .as_ref()
+                    .filter(|(_, vid)| vid == &video_id)
+                    .map(|(item_id, vid)| MediaNoteTarget::video(item_id.clone(), vid.clone()))
+                {
+                    self.media_notes_on_video_progress(&target, sec, window, cx);
+                }
             }
             VideoIpcEvent::Meta {
                 video_id,
                 width,
                 height,
-                ..
+                duration_ms,
             } => {
-                if let Some((item_id, _)) = self
+                if let Some((item_id, vid)) = self
                     .video
                     .active_video
                     .as_ref()
@@ -334,11 +385,43 @@ impl AppView {
                     let prev = self
                         .video
                         .probed_dims
-                        .insert((item_id, video_id), (width, height));
+                        .insert((item_id.clone(), video_id.clone()), (width, height));
+                    self.media_notes_on_video_meta(
+                        &MediaNoteTarget::video(item_id, vid),
+                        duration_ms,
+                        cx,
+                    );
                     if prev != Some((width, height)) {
                         self.notify_reader_text_view(cx);
                         cx.notify();
                     }
+                }
+            }
+            VideoIpcEvent::State { video_id, playing } => {
+                if let Some(target) = self
+                    .video
+                    .active_video
+                    .as_ref()
+                    .filter(|(_, vid)| vid == &video_id)
+                    .map(|(item_id, vid)| MediaNoteTarget::video(item_id.clone(), vid.clone()))
+                {
+                    self.media_notes_on_video_state(&target, playing, cx);
+                }
+            }
+            VideoIpcEvent::Paused {
+                video_id,
+                capture_id,
+                sec,
+            } => {
+                self.video.record_progress(&video_id, sec);
+                if let Some(target) = self
+                    .video
+                    .active_video
+                    .as_ref()
+                    .filter(|(_, vid)| vid == &video_id)
+                    .map(|(item_id, vid)| MediaNoteTarget::video(item_id.clone(), vid.clone()))
+                {
+                    self.media_notes_on_video_paused(&target, capture_id, sec, window, cx);
                 }
             }
             VideoIpcEvent::Prefs {

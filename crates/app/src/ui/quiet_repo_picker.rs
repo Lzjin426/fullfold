@@ -119,7 +119,7 @@ impl AppView {
         self.quiet.repo_picker = None;
     }
 
-    /// 三类外部仓库共用的挂载入口：只按路径去重，只存引用，不写入源目录。
+    /// 四类外部仓库共用的挂载入口：只按路径去重，只存引用，不写入源目录。
     pub fn import_external_repo(
         &mut self,
         kind: fullfold_core::config::settings::ExternalRepoKind,
@@ -128,6 +128,23 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(existing) = crate::state::external_search::repo_path_kind_conflict(
+            &self.quiet.repos,
+            kind,
+            &path,
+        ) {
+            let existing_label = crate::state::external_search::repo_kind_label(existing);
+            let wanted_label = crate::state::external_search::repo_kind_label(kind);
+            self.quiet.repo_picker = None;
+            self.quiet.obsidian_picker = None;
+            self.close_popup();
+            self.show_notice(crate::i18n::tf(
+                "该路径已作为「{existing}」挂载，未接入为「{wanted}」；请先移除原有挂载",
+                &[("existing", existing_label), ("wanted", wanted_label)],
+            ));
+            cx.notify();
+            return;
+        }
         let (ix, added) = crate::ui::quiet_gallery_view::push_quiet_repo(
             &mut self.quiet.repos,
             kind,
@@ -179,6 +196,46 @@ impl AppView {
         cx.notify();
     }
 
+    /// 「Eagle 图库」：选择已有 `.library` 目录 → 挂载为只读外部仓库（不启动 Eagle、不写库）。
+    pub fn pick_eagle_library_and_mount(&mut self, cx: &mut Context<Self>) {
+        self.close_popup();
+        cx.spawn(async move |this, cx| {
+            let Some(path) = crate::pick::folder(crate::i18n::t("选择 Eagle 图库目录（.library）")).await else {
+                return;
+            };
+            let _ = this.update_in(cx, |this, window, cx| {
+                let path_text = path.display().to_string();
+                if !crate::ui::quiet_gallery_view::eagle_repo_available(&path_text) {
+                    this.show_notice(crate::i18n::t(
+                        "所选目录不是有效的 Eagle 图库：需要 metadata.json 与 images 目录（只读接入）",
+                    ).into());
+                    cx.notify();
+                    return;
+                }
+                let raw_name = path
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let lower = raw_name.to_ascii_lowercase();
+                let name = if lower.ends_with(".library") && raw_name.len() > ".library".len() {
+                    raw_name[..raw_name.len() - ".library".len()].to_string()
+                } else if raw_name.trim().is_empty() {
+                    crate::i18n::t("Eagle 图库").to_string()
+                } else {
+                    raw_name
+                };
+                this.import_external_repo(
+                    fullfold_core::config::settings::ExternalRepoKind::Eagle,
+                    name,
+                    path_text,
+                    window,
+                    cx,
+                );
+            });
+        })
+        .detach();
+    }
+
     /// 「本机文件夹」：系统目录对话框 → 挂载为只读外部仓库。
     pub fn pick_local_folder_and_mount(&mut self, cx: &mut Context<Self>) {
         self.close_popup();
@@ -220,27 +277,27 @@ impl AppView {
         self.request_external_tag_counts();
         self.quiet.repo_counts.remove(id);
         self.quiet.count_scans_inflight.remove(id);
-        // 同步丢弃该仓库的常驻内存快照，避免之后误命中已移除仓库。
+        // 同步丢弃该仓库的常驻内存快照与后台 Eagle 内存目录，避免之后误命中已移除仓库。
         self.quiet.forget_repo(id);
+        self.external_search.synced_repos.remove(id);
+        #[cfg(not(target_family = "wasm"))]
+        if repo.kind == fullfold_core::config::settings::ExternalRepoKind::Eagle {
+            self.bg.send(Job::EagleCatalogDrop {
+                repo_id: id.to_string(),
+            });
+        }
         if self.quiet.external_tags.current_repo_id.as_deref() == Some(id) {
             self.quiet.external_tags.clear();
         }
-        if self.quiet.loaded_repo.as_deref() == Some(id) {
-            self.quiet.loaded_repo = None;
-            self.quiet.pending = false;
-            self.quiet.phase = QuietGalleryPhase::Hidden;
-            self.quiet.root = None;
-            self.quiet.flat = Rc::new(Vec::new());
-            self.quiet.owners = Rc::new(std::collections::HashMap::new());
-            self.quiet.pending_scroll_y = None;
-            self.quiet.thumbs.clear();
-            self.quiet.epoch += 1;
-            self.quiet.layout_key = (0, 0, self.quiet.epoch, 0);
-        }
+        self.quiet.hide_if_loaded(id);
         if matches!(&self.navigation.nav, NavSel::QuietRepo(nav_id) if nav_id == id) {
             self.set_nav(NavSel::All, window, cx);
         } else {
             cx.notify();
+        }
+        // 已展示的外部融合结果可能含被卸载仓库；若仍在外部搜索态则立刻按剩余仓库重查。
+        if self.external_search.active {
+            self.request_external_search();
         }
         self.show_notice(crate::i18n::tf("已移除外部仓库「{}」（仅断开挂载，磁盘原文件未改动）", &[("0", format!("{}", repo.name))]));
         #[cfg(feature = "devtools")]

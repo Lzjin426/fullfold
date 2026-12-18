@@ -10,8 +10,11 @@ impl Worker {
                 Ok(core) => {
                     let shared: SharedBackend = Arc::new(core);
                     self.set_backend(shared.clone());
+                    self.library_generation = self.library_generation.wrapping_add(1).max(1);
                     #[cfg(not(target_family = "wasm"))]
                     self.tag_cleanups.clear();
+                    #[cfg(not(target_family = "wasm"))]
+                    self.eagle.clear();
                     let _ = self.tx.send(Msg::Opened(Ok(shared.info())));
                 }
                 Err(e) => {
@@ -34,8 +37,11 @@ impl Worker {
                 #[cfg(target_family = "wasm")]
                 let fake: SharedBackend = Arc::new(crate::web_demo::DemoBackend::new());
                 self.set_backend(fake.clone());
+                self.library_generation = self.library_generation.wrapping_add(1).max(1);
                 #[cfg(not(target_family = "wasm"))]
                 self.tag_cleanups.clear();
+                #[cfg(not(target_family = "wasm"))]
+                self.eagle.clear();
                 let _ = self.tx.send(Msg::Opened(Ok(fake.info())));
             }
             Job::Query {
@@ -55,6 +61,25 @@ impl Worker {
                     None => Err(crate::i18n::t("尚未打开储存库").into()),
                 };
                 let _ = self.tx.send(Msg::Counts(r));
+            }
+            Job::ApplePhotosImportedIds { library_root, generation } => {
+                let prefix = fullfold_core::quiet_gallery::APPLE_PHOTO_SOURCE_PREFIX;
+                let result = match &self.backend {
+                    Some(b) if b.info().root == library_root => {
+                        b.source_paths_with_prefix(prefix).map_err(err).map(|paths| {
+                            paths
+                                .into_iter()
+                                .filter_map(|p| {
+                                    fullfold_core::apple_photos::apple_local_id_from_source_path(&p)
+                                        .map(str::to_string)
+                                })
+                                .collect()
+                        })
+                    }
+                    Some(_) => Err(crate::i18n::t("资料库已切换").into()),
+                    None => Err(crate::i18n::t("尚未打开储存库").into()),
+                };
+                let _ = self.tx.send(Msg::ApplePhotosImportedIds { library_root, generation, result });
             }
             Job::Tags(scope) => {
                 let r = match &self.backend {
@@ -88,6 +113,13 @@ impl Worker {
                     });
                 }
             },
+            Job::SearchPreviewDetail { id, library_gen, request_id } => {
+                let result = match &self.backend {
+                    Some(b) => b.item(&id).map_err(err),
+                    None => Err(crate::i18n::t("尚未打开储存库").into()),
+                };
+                let _ = self.tx.send(Msg::SearchPreviewDetail { id, library_gen, request_id, result });
+            }
             Job::Items(ids) => {
                 let mut out = Vec::new();
                 if let Some(b) = &self.backend {
@@ -117,6 +149,50 @@ impl Worker {
                     result,
                 });
             }
+            Job::PatchMediaNotes {
+                id,
+                library_gen,
+                target,
+                request_id,
+                op,
+            } => {
+                let result = if library_gen != self.library_generation {
+                    Err(crate::i18n::t("资料库已切换，旧标注请求已忽略").to_string())
+                } else {
+                    match &self.backend {
+                        Some(b) => crate::bg::media_notes_ops::run_media_notes_op_with_capture(
+                            b.as_ref(),
+                            &id,
+                            &op,
+                        ),
+                        None => Err(crate::i18n::t("尚未打开储存库").into()),
+                    }
+                };
+                let result = match result {
+                    Ok((item, capture)) => {
+                        if let crate::state::media_notes_queue::MediaNotesOpCapture::Delete(snapshot) =
+                            capture
+                        {
+                            let _ = self.tx.send(Msg::MediaNotesDeleteCaptured {
+                                id: id.clone(),
+                                library_gen,
+                                target: target.clone(),
+                                request_id,
+                                snapshot,
+                            });
+                        }
+                        Ok(item)
+                    }
+                    Err(error) => Err(error),
+                };
+                let _ = self.tx.send(Msg::MediaNotesPatched {
+                    id,
+                    library_gen,
+                    target,
+                    request_id,
+                    result,
+                });
+            }
             Job::PatchMany { ids, patch } => {
                 let result = match &self.backend {
                     Some(b) => b.patch_many(&ids, &patch).map_err(err),
@@ -124,6 +200,48 @@ impl Worker {
                 };
                 let _ = self.tx.send(Msg::OpDone {
                     what: "patch_many",
+                    result,
+                });
+            }
+            Job::RateSelection {
+                library_gen,
+                request_id,
+                ids,
+                rating,
+            } => {
+                let result = if library_gen != self.library_generation {
+                    Err(crate::i18n::t("资料库已切换，未写入").to_string())
+                } else {
+                    match &self.backend {
+                        Some(b) => Ok(b.set_rating_reported(&ids, rating)),
+                        None => Err(crate::i18n::t("尚未打开储存库").into()),
+                    }
+                };
+                let _ = self.tx.send(Msg::RatingSaved {
+                    library_gen,
+                    request_id,
+                    result,
+                });
+            }
+            Job::RefreshRatings {
+                library_gen,
+                request_id,
+                ids,
+            } => {
+                let result = if library_gen != self.library_generation {
+                    Err(crate::i18n::t("资料库已切换，已忽略旧结果").to_string())
+                } else {
+                    match &self.backend {
+                        Some(b) => Ok(ids
+                            .iter()
+                            .map(|id| (id.clone(), b.item(id).ok()))
+                            .collect::<Vec<_>>()),
+                        None => Err(crate::i18n::t("尚未打开储存库").into()),
+                    }
+                };
+                let _ = self.tx.send(Msg::RatingsRefreshed {
+                    library_gen,
+                    request_id,
                     result,
                 });
             }
@@ -148,23 +266,51 @@ impl Worker {
                 });
             }
             Job::Purge(ids) => {
-                let result = match &self.backend {
-                    Some(b) => b.purge(&ids).map(|_| ()).map_err(err),
-                    None => Err(crate::i18n::t("尚未打开储存库").into()),
+                let (library_root, deleted, failed, error) = match &self.backend {
+                    Some(b) => {
+                        let root = b.info().root;
+                        match b.purge_outcome(&ids) {
+                            Ok(outcome) => (root, outcome.deleted, outcome.failed, outcome.error),
+                            Err(e) => (root, Vec::new(), ids.len(), Some(err(e))),
+                        }
+                    }
+                    None => (
+                        PathBuf::new(),
+                        Vec::new(),
+                        ids.len(),
+                        Some(crate::i18n::t("尚未打开储存库").into()),
+                    ),
                 };
-                let _ = self.tx.send(Msg::OpDone {
-                    what: "purge",
-                    result,
+                let _ = self.tx.send(Msg::TrashOpDone {
+                    empty_trash: false,
+                    library_root,
+                    deleted,
+                    failed,
+                    error,
                 });
             }
             Job::EmptyTrash => {
-                let result = match &self.backend {
-                    Some(b) => b.empty_trash().map(|_| ()).map_err(err),
-                    None => Err(crate::i18n::t("尚未打开储存库").into()),
+                let (library_root, deleted, failed, error) = match &self.backend {
+                    Some(b) => {
+                        let root = b.info().root;
+                        match b.empty_trash_outcome() {
+                            Ok(outcome) => (root, outcome.deleted, outcome.failed, outcome.error),
+                            Err(e) => (root, Vec::new(), 0, Some(err(e))),
+                        }
+                    }
+                    None => (
+                        PathBuf::new(),
+                        Vec::new(),
+                        0,
+                        Some(crate::i18n::t("尚未打开储存库").into()),
+                    ),
                 };
-                let _ = self.tx.send(Msg::OpDone {
-                    what: "empty_trash",
-                    result,
+                let _ = self.tx.send(Msg::TrashOpDone {
+                    empty_trash: true,
+                    library_root,
+                    deleted,
+                    failed,
+                    error,
                 });
             }
             Job::CreateFolder {
@@ -172,15 +318,15 @@ impl Worker {
                 parent,
                 scope,
             } => {
-                let result = match &self.backend {
-                    Some(b) => b
-                        .create_folder_in(&name, parent.as_ref(), scope)
-                        .map(|_| ())
-                        .map_err(err),
-                    None => Err(crate::i18n::t("尚未打开库").into()),
+                let (library_root, result) = match &self.backend {
+                    Some(b) => (
+                        b.info().root,
+                        b.create_folder_in(&name, parent.as_ref(), scope).map_err(err),
+                    ),
+                    None => (PathBuf::new(), Err(crate::i18n::t("尚未打开库").into())),
                 };
-                let _ = self.tx.send(Msg::OpDone {
-                    what: "create_folder",
+                let _ = self.tx.send(Msg::FolderCreated {
+                    library_root,
                     result,
                 });
             }
@@ -327,6 +473,23 @@ impl Worker {
                     result,
                 });
             }
+            Job::DeleteEmptyFolder { id, library_root } => {
+                let result = match &self.backend {
+                    None => Err(crate::i18n::t("尚未打开储存库").into()),
+                    Some(b) if b.info().root != library_root => {
+                        Err(crate::i18n::t("已切换资料库，无法撤回该文件夹").into())
+                    }
+                    Some(b) => b.delete_empty_folder(&id).map_err(err),
+                };
+                let _ = self.tx.send(Msg::FolderUndoDone {
+                    id,
+                    library_root,
+                    result,
+                });
+            }
+            Job::PatchTagBatch { batch_id, library_root, entries } => {
+                self.run_patch_tag_batch(batch_id, library_root, entries);
+            }
             Job::MoveFolder { id, new_parent } => {
                 let result = match &self.backend {
                     Some(b) => b
@@ -403,7 +566,9 @@ impl Worker {
                 item_id,
             } => {
                 let result = match &self.backend {
-                    Some(b) => b.restore(std::slice::from_ref(&item_id)).map_err(err),
+                    Some(b) => b
+                        .restore_adopted_image(&article_id, &dest, &item_id)
+                        .map_err(err),
                     None => Err(crate::i18n::t("尚未打开储存库").into()),
                 };
                 let _ = self.tx.send(Msg::ArticleImageRestored {
@@ -415,15 +580,128 @@ impl Worker {
                     result,
                 });
             }
+            Job::ClipImagesPage {
+                library_gen,
+                request_id,
+                offset,
+                limit,
+                reset_unreadable_cursor,
+            } => {
+                let result = match &self.backend {
+                    Some(b) => b
+                        .clip_images_page_with_reset(offset, limit, reset_unreadable_cursor)
+                        .map_err(err),
+                    None => Err(crate::i18n::t("尚未打开储存库").into()),
+                };
+                let _ = self.tx.send(Msg::ClipImagesPage {
+                    library_gen,
+                    request_id,
+                    offset,
+                    result,
+                });
+            }
+            Job::ClipImagesBackfill {
+                library_gen,
+                request_id,
+                limit,
+            } => {
+                let result = match &self.backend {
+                    Some(b) => b.clip_images_backfill_step(limit).map_err(err),
+                    None => Err(crate::i18n::t("尚未打开储存库").into()),
+                };
+                let _ = self.tx.send(Msg::ClipImagesBackfill {
+                    library_gen,
+                    request_id,
+                    result,
+                });
+            }
+            Job::ClipImagesRetryUnreadable {
+                library_gen,
+                request_id,
+                limit,
+            } => {
+                let result = match &self.backend {
+                    Some(b) => b.clip_images_retry_unreadable_step(limit).map_err(err),
+                    None => Err(crate::i18n::t("尚未打开储存库").into()),
+                };
+                let _ = self.tx.send(Msg::ClipImagesRetryUnreadable {
+                    library_gen,
+                    request_id,
+                    result,
+                });
+            }
+            Job::ClipImageThumb {
+                source,
+                px,
+                generation,
+                request_id,
+            } => {
+                let result = match &self.backend {
+                    Some(b) => b.quiet_thumbnail(&source, px).map_err(err),
+                    None => Err(crate::i18n::t("尚未打开储存库").into()),
+                };
+                let _ = self.tx.send(Msg::ClipImageThumb {
+                    source,
+                    px,
+                    generation,
+                    request_id,
+                    result,
+                });
+            }
+            Job::ItemSources {
+                library_gen,
+                item_id,
+                source_seq,
+            } => {
+                let result = match &self.backend {
+                    Some(b) => b.item_sources(&item_id).map_err(err),
+                    None => Err(crate::i18n::t("尚未打开储存库").into()),
+                };
+                let _ = self.tx.send(Msg::ItemSources {
+                    library_gen,
+                    item_id,
+                    source_seq,
+                    result,
+                });
+            }
+            Job::AdoptClipImages {
+                library_gen,
+                batch_id,
+                targets,
+            } => {
+                let result = match &self.backend {
+                    Some(b) => b.adopt_article_images(&targets).map_err(err),
+                    None => Err(crate::i18n::t("尚未打开储存库").into()),
+                };
+                let _ = self.tx.send(Msg::ClipImagesAdopted {
+                    library_gen,
+                    batch_id,
+                    result,
+                });
+            }
             Job::ImportInto {
                 sources,
                 folder,
                 cancel,
                 external_tags,
+                eagle_checks,
             } => match &self.backend {
                 Some(b) => {
                     #[allow(unused_mut)]
                     let mut sources = sources;
+                    #[cfg(not(target_family = "wasm"))]
+                    match super::external_search_ops::validate_eagle_import_sources(sources, &eagle_checks) {
+                        Ok(validated) => sources = validated,
+                        Err(message) => {
+                            let _ = self.tx.send(Msg::ImportDone(Err(crate::i18n::tf(
+                                "Eagle 原图校验失败，未导入：{message}",
+                                &[("message", message)],
+                            ))));
+                            return;
+                        }
+                    }
+                    #[cfg(target_family = "wasm")]
+                    let _ = eagle_checks;
                     #[cfg(not(target_family = "wasm"))]
                     if let Some(ctx) = external_tags {
                         let tags_by_path = super::external_search_ops::resolve_external_import_tags(

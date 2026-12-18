@@ -1,4 +1,4 @@
-//! Apple / iCloud 照片缩略图任务：已有本地小图直接复用；缺图且成功预览已落盘时
+//! iCloud 照片缩略图任务：已有本地小图直接复用；缺图且成功预览已落盘时
 //! 在工作线程从同一份预览派生真实小尺寸 JPEG（不联网、不把高清文件当小图缓存）。
 
 use std::path::{Path, PathBuf};
@@ -19,11 +19,7 @@ pub(crate) fn preview_path(cache_root: &Path, local_id: &str) -> PathBuf {
 }
 
 pub(crate) fn thumb_path(cache_root: &Path, local_id: &str, px: u32) -> PathBuf {
-    let hash = crate::platform::apple_photos::id_hash_hex(local_id);
-    cache_root
-        .join("apple-photos")
-        .join("thumbs")
-        .join(format!("{hash}-{px}.jpg"))
+    crate::platform::apple_photos::thumb_cache_path(cache_root, local_id, px)
 }
 
 /// 从预览 JPEG 字节派生真实小尺寸缩略图（长边不超过 `px`，保持宽高比）。
@@ -78,11 +74,17 @@ pub(crate) fn apple_thumb_result(
         if canceled(cancel.as_deref()) {
             return Err(crate::platform::apple_photos::CANCELED_ERROR.to_string());
         }
+        if canceled(cancel.as_deref()) {
+            return Err(crate::platform::apple_photos::CANCELED_ERROR.to_string());
+        }
         return super::apple_ops::write_cache_file(&dest, &derived).map(|_| dest);
     }
     use crate::platform::apple_photos::ThumbOutcome;
-    match crate::platform::apple_photos::thumbnail_jpeg(local_id, px, cancel) {
+    match crate::platform::apple_photos::thumbnail_jpeg(local_id, px, cancel.clone()) {
         ThumbOutcome::Ready(bytes) => {
+            if canceled(cancel.as_deref()) {
+                return Err(crate::platform::apple_photos::CANCELED_ERROR.to_string());
+            }
             super::apple_ops::write_cache_file(&dest, &bytes).map(|_| dest)
         }
         ThumbOutcome::CloudOnly => {
@@ -91,17 +93,22 @@ pub(crate) fn apple_thumb_result(
         ThumbOutcome::Canceled => {
             Err(crate::platform::apple_photos::CANCELED_ERROR.to_string())
         }
+        ThumbOutcome::TimedOut(message) => {
+            Err(crate::platform::apple_photos::encode_timeout_error(&message))
+        }
+        ThumbOutcome::Busy(message) => {
+            Err(crate::platform::apple_photos::encode_busy_error(&message))
+        }
         ThumbOutcome::Failed(message) => Err(message),
     }
 }
 
-/// 后台执行当前屏自动补图任务：只联网取目标尺寸缩略图，取消后不写不回报；
-/// 结果走独立消息，由 UI 侧复核权限、当前屏与请求代次后决定是否落地。
+/// 后台执行当前屏自动补图任务：只联网取目标尺寸缩略图字节，取消后不回报；
+/// 后台绝不直接写最终缓存文件，交由 UI 复核代次/权限/当前屏/手动优先后再落盘。
 pub(crate) fn run_auto_thumb_job(
     tx: &super::MsgSink,
     local_id: String,
     px: u32,
-    dest: PathBuf,
     generation: u64,
     cancel: Arc<AtomicBool>,
 ) {
@@ -116,11 +123,10 @@ pub(crate) fn run_auto_thumb_job(
         return;
     }
     let result = match outcome {
-        ThumbOutcome::Ready(bytes) => match super::apple_ops::write_cache_file(&dest, &bytes) {
-            Ok(()) => AppleFetchOutcome::Ready(dest),
-            Err(message) => AppleFetchOutcome::Failed(message),
-        },
+        ThumbOutcome::Ready(bytes) => AppleFetchOutcome::ReadyBytes(bytes),
         ThumbOutcome::CloudOnly => AppleFetchOutcome::CloudOnly,
+        ThumbOutcome::TimedOut(message) => AppleFetchOutcome::TimedOut(message),
+        ThumbOutcome::Busy(message) => AppleFetchOutcome::Busy(message),
         ThumbOutcome::Failed(message) => AppleFetchOutcome::Failed(message),
         ThumbOutcome::Canceled => AppleFetchOutcome::Canceled,
     };

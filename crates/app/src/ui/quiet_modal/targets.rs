@@ -154,7 +154,7 @@ impl AppView {
             );
         }
 
-        let mut rows = v_flex().w_full().flex_shrink_0().gap(px(9.));
+        let mut rows = v_flex().w_full().flex_shrink_0();
 
         // ---- 第 1 行：目标仓库 ----
         let selected_meta = libraries

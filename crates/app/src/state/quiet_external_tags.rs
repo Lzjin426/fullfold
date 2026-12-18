@@ -1,6 +1,6 @@
 //! 外部 Folder 图片标签的界面状态与迟到结果隔离。
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// 外部图片标识：来源（外部文件夹路径哈希）+ 相对路径共同定位，跨文件夹不串图。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -57,9 +57,32 @@ pub(crate) struct QuietExternalTagsState {
     pub(crate) picker_open: bool,
     pub(crate) pending_edit: bool,
     pub(crate) generation: u64,
+    /// 当前外部标签批次：批次号与所属库/图片/仓库绑定，回包必须逐项匹配。
+    pub(crate) batch_id: u64,
+    pub(crate) batch_library_root: Option<PathBuf>,
+    pub(crate) batch_key: Option<ExternalTagKey>,
+    pub(crate) batch_repo_id: Option<String>,
+    pub(crate) batch_current: Option<(String, bool)>,
+    /// 标签浮层多标签顺序写入队列（外部单图每次仅允许 1 个在飞写入）。
+    pub(crate) edit_queue: std::collections::VecDeque<(String, bool)>,
+    pub(crate) batch_succeeded: Vec<(String, bool)>,
+    pub(crate) batch_is_undo: bool,
 }
 
 impl QuietExternalTagsState {
+    /// 清空当前批次运行时队列与代次绑定（失败状态已移交持久重试队列时使用）。
+    pub(crate) fn reset_batch_runtime(&mut self) {
+        self.pending_edit = false;
+        self.batch_id = 0;
+        self.batch_library_root = None;
+        self.batch_key = None;
+        self.batch_repo_id = None;
+        self.batch_current = None;
+        self.edit_queue.clear();
+        self.batch_succeeded.clear();
+        self.batch_is_undo = false;
+    }
+
     /// 清空当前选中态并推进代次（旧核对/写入回包全部作废）。
     pub(crate) fn clear(&mut self) {
         if self.current_key.is_some()
@@ -74,7 +97,7 @@ impl QuietExternalTagsState {
         self.current_repo_id = None;
         self.view = ExternalTagView::Hidden;
         self.picker_open = false;
-        self.pending_edit = false;
+        self.reset_batch_runtime();
     }
 
     /// 切库 / 离开仓库：清空并推进代次。
@@ -90,7 +113,7 @@ impl QuietExternalTagsState {
         self.current_repo_id = Some(repo_id);
         self.view = ExternalTagView::Loading;
         self.picker_open = false;
-        self.pending_edit = false;
+        self.reset_batch_runtime();
         self.generation
     }
 }

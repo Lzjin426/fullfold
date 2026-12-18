@@ -116,12 +116,20 @@ fn open_url_in_browser(url: &str) {
 }
 
 mod widgets;
+pub(crate) mod popovers;
+mod export_popover;
+pub(crate) mod tag_batch;
 mod panel;
+mod image_panel;
+mod rating;
+mod sources;
 mod video_info;
 mod quiet;
 mod sections;
 mod actions;
+mod trash_done;
 mod quiet_tags;
+mod quiet_tags_batch;
 mod external;
 mod tag_cleanup_actions;
 pub(crate) use actions::tag_op_error_title;
@@ -131,6 +139,15 @@ pub(crate) use actions::tag_op_error_title;
 /// 图片详情里的作者行：去除首尾空白后为空则不展示（不占高度）。
 fn image_author(author: Option<&str>) -> Option<&str> {
     author.map(str::trim).filter(|author| !author.is_empty())
+}
+
+/// 多选标签区为空时的诚实提示：若已选条目里至少有一张带标签则提示「无共同标签」，否则「无标签」。
+pub(super) fn empty_tags_label(batch: bool, any_selected_has_tag: bool) -> &'static str {
+    if batch && any_selected_has_tag {
+        crate::i18n::t("无共同标签")
+    } else {
+        crate::i18n::t("无标签")
+    }
 }
 
 #[cfg(test)]
@@ -224,6 +241,14 @@ mod tests {
                 assert!(need <= avail + 0.01, "avail={avail} row={n} 需要 {need}");
             }
         }
+    }
+
+    #[::core::prelude::v1::test]
+    fn empty_tags_label_distinguishes_batch_with_tags() {
+        assert_eq!(empty_tags_label(false, false), crate::i18n::t("无标签"));
+        assert_eq!(empty_tags_label(false, true), crate::i18n::t("无标签"));
+        assert_eq!(empty_tags_label(true, false), crate::i18n::t("无标签"));
+        assert_eq!(empty_tags_label(true, true), crate::i18n::t("无共同标签"));
     }
 
     #[::core::prelude::v1::test]

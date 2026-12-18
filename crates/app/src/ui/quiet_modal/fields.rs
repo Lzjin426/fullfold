@@ -8,114 +8,64 @@ use crate::palette::{mix, transparent, RADIUS_PILL};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::scroll::{Scrollable, ScrollableElement};
 
-pub(super) const FORM_KEY_W: f32 = 74.0;
-pub(super) const FORM_KEY_FONT: f32 = 12.5;
-pub(super) const TRIGGER_H: f32 = 36.0;
+pub(super) const FORM_KEY_W: f32 = 60.0;
+pub(super) const FORM_KEY_FONT: f32 = 12.0;
+pub(super) const FORM_KEY_GAP: f32 = 7.0;
+pub(super) const FORM_ROW_H: f32 = 43.0;
+pub(super) const TITLE_KEY_W: f32 = 66.0;
+pub(super) const TRIGGER_H: f32 = 31.0;
+pub(super) const TRIGGER_PAD_X: f32 = 6.0;
 
 /// Blueprint icon brand helper (Quiet hippo line-art / Simple Icons Obsidian).
 pub(super) fn brand_icon(target: ExportTarget, color: Hsla) -> AnyElement {
     match target {
-        ExportTarget::Quiet => quiet_hippo_icon(14., color, 1.0).into_any_element(),
-        ExportTarget::Obsidian => obsidian_icon(13.5, color).into_any_element(),
+        ExportTarget::Quiet => quiet_hippo_icon(15., color, 1.0).into_any_element(),
+        ExportTarget::Obsidian => obsidian_icon(14.5, color).into_any_element(),
+        ExportTarget::Folder => icon_el(IconName::Folder, 15., color).into_any_element(),
     }
 }
 
-pub(super) fn export_divider(s: &ExportStyle, mt: f32, mb: f32) -> Div {
+/// 共用白色分组：导出标题 / 目标 / 目录同一容器，行间以细线分隔。
+pub(super) fn export_group(s: &ExportStyle) -> Div {
+    v_flex()
+        .w_full()
+        .flex_shrink_0()
+        .rounded(px(12.))
+        .bg(s.modal_bg)
+        .border_1()
+        .border_color(s.border_soft)
+        .px(px(12.))
+}
+
+/// 固定宽度的字段名标签列。
+pub(super) fn form_label(s: &ExportStyle, label: &str, width: f32) -> Div {
     div()
         .flex_shrink_0()
-        .w_full()
-        .h(px(1.))
-        .mt(px(mt))
-        .mb(px(mb))
-        .bg(s.divider)
+        .w(px(width))
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_ellipsis()
+        .text_size(px(FORM_KEY_FONT))
+        .text_color(s.text2)
+        .child(label.to_string())
 }
 
-/// Field meta line: left label + right muted summary.
-pub(super) fn field_meta(s: &ExportStyle, label: &str, sub: String) -> Div {
-    h_flex()
-        .w_full()
-        .justify_between()
-        .items_baseline()
-        .gap(px(10.))
-        .child(
-            div()
-                .flex_shrink_0()
-                .text_size(px(12.))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(s.text2)
-                .child(label.to_string()),
-        )
-        .child(
-            div()
-                .min_w(px(0.))
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .text_size(px(11.5))
-                .text_color(s.text3)
-                .child(sub),
-        )
-}
-
-/// Flat title input shell: subtle fill, soft focus ring, no heavy border at rest.
-pub(super) fn title_input_shell(s: &ExportStyle, focused: bool, hover: f32) -> Stateful<Div> {
-    h_flex()
-        .id("qd:title-input")
-        .w_full()
-        .h(px(38.))
-        .px(px(12.))
-        .gap(px(8.))
-        .items_center()
-        .rounded(px(9.))
-        .border_1()
-        .border_color(if focused {
-            s.border_focus
-        } else {
-            transparent()
-        })
-        .bg(if focused {
-            s.modal_bg
-        } else {
-            mix(s.surface, s.surface_hover, hover)
-        })
-}
-
-/// Flat batch summary bar used in multi-item export mode.
-pub(super) fn batch_bar(s: &ExportStyle) -> Div {
-    h_flex()
-        .w_full()
-        .h(px(38.))
-        .px(px(12.))
-        .gap(px(10.))
-        .items_center()
-        .justify_between()
-        .rounded(px(9.))
-        .bg(s.surface)
-}
-
-/// Horizontal form row: 74px fixed key column (ellipsis fallback) + control.
+/// Horizontal form row: fixed key column + control, hairline separator on top.
 pub(super) fn form_row(s: &ExportStyle, label: &str, control: impl IntoElement) -> Div {
     h_flex()
         .relative()
         .w_full()
         .flex_shrink_0()
+        .min_h(px(FORM_ROW_H))
         .items_center()
-        .gap(px(10.))
-        .child(
-            div()
-                .flex_shrink_0()
-                .w(px(FORM_KEY_W))
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .text_size(px(FORM_KEY_FONT))
-                .text_color(s.text2)
-                .child(label.to_string()),
-        )
+        .gap(px(FORM_KEY_GAP))
+        .border_t_1()
+        .border_color(s.divider)
+        .child(form_label(s, label, FORM_KEY_W))
         .child(control)
 }
 
-/// Flat select trigger (36px): surface fill, hover tint, open = modal fill + focus border.
+/// Flat select trigger (31px): transparent at rest, hover/open tint, aligned to the value column.
 pub(super) fn trigger_shell(
     s: &ExportStyle,
     id: &str,
@@ -129,24 +79,17 @@ pub(super) fn trigger_shell(
         .flex_1()
         .min_w(px(0.))
         .h(px(TRIGGER_H))
-        .pl(px(11.))
-        .pr(px(10.))
-        .gap(px(8.))
+        .px(px(TRIGGER_PAD_X))
+        .gap(px(FORM_KEY_GAP))
         .justify_between()
         .items_center()
-        .rounded(px(9.))
-        .border_1()
-        .border_color(if open {
-            s.border_focus
+        .rounded(px(6.))
+        .bg(if open {
+            s.selected
+        } else if hover > 0.01 && enabled {
+            alpha_mul(s.hover, hover)
         } else {
             transparent()
-        })
-        .bg(if open {
-            s.modal_bg
-        } else if hover > 0.01 && enabled {
-            mix(s.surface, s.surface_hover, hover)
-        } else {
-            s.surface
         })
         .when(enabled, |d| {
             d.cursor_pointer()
@@ -163,7 +106,7 @@ pub(super) fn trigger_main(
     h_flex()
         .flex_1()
         .min_w(px(0.))
-        .gap(px(8.))
+        .gap(px(FORM_KEY_GAP))
         .items_center()
         .child(icon)
         .child(
@@ -174,7 +117,6 @@ pub(super) fn trigger_main(
                 .whitespace_nowrap()
                 .text_ellipsis()
                 .text_size(px(13.))
-                .font_weight(FontWeight::MEDIUM)
                 .text_color(if muted { s.text3 } else { s.text })
                 .child(label),
         )
@@ -214,7 +156,7 @@ pub(super) fn popover_shell(s: &ExportStyle) -> Div {
     v_flex()
         .absolute()
         .top(px(42.))
-        .left(px(84.))
+        .left(px(FORM_KEY_W + FORM_KEY_GAP))
         .right(px(0.))
         .p(px(6.))
         .rounded(px(11.))

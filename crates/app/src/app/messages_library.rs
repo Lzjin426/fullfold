@@ -66,7 +66,18 @@ impl AppView {
                 crate::devtools::touch_state(self, cx);
                 cx.notify();
             }
+            Msg::RatingSaved {
+                library_gen,
+                request_id,
+                result,
+            } => self.apply_rating_saved(library_gen, request_id, result, cx),
+            Msg::RatingsRefreshed {
+                library_gen,
+                request_id,
+                result,
+            } => self.apply_ratings_refreshed(library_gen, request_id, result, cx),
             Msg::Opened(Err(e)) => {
+                crate::app::media_notes_switch::library_switch_open_failed(&mut self.media_notes);
                 if self.welcome.is_none() {
                     self.open_welcome(self.lib.is_some());
                 }
@@ -74,6 +85,8 @@ impl AppView {
                     w.busy = false;
                     w.error = Some(crate::error_copy::humanize(&e));
                 }
+                // 切库失败释放门禁后，若此前有退出等待被暂缓，立即按最新状态重新评估。
+                self.advance_exit_gate(false, window, cx);
             }
             Msg::Query { generation, page } => {
                 if generation == self.query_gen {
@@ -89,8 +102,10 @@ impl AppView {
                                     boot_perf::ms()
                                 );
                             }
-                            let prev_preview = self.modal.overlay.as_ref().map(|ov| {
-                                (ov.index, ov.item_id.clone(), ov.mode)
+                            let prev_preview = self.modal.overlay.as_ref().and_then(|ov| {
+                                super::preview_keyboard::preview_list_refresh_applies(ov.source).then(
+                                    || (ov.index, ov.item_id.clone(), ov.mode),
+                                )
                             });
                             let old_previewable: Vec<bool> = self
                                 .collection.items
@@ -127,6 +142,31 @@ impl AppView {
                                 }
                             }
                             self.collection.layout_sig = (255, 0, 0, 0, false);
+                            // 从图库出处/剪藏配图跳回原文：列表落地后选中目标文章，保留阅读器定位。
+                            if let Some(pending_id) = self.clip_images.pending_reader_id.clone() {
+                                if let Some(ix) = self
+                                    .collection
+                                    .items
+                                    .iter()
+                                    .position(|i| i.id == pending_id)
+                                {
+                                    self.collection.selection = vec![pending_id];
+                                    self.collection.anchor_ix = Some(ix);
+                                    self.load_selection();
+                                    self.clip_images.pending_reader_id = None;
+                                    self.clip_images.pending_open = None;
+                                } else if self.clip_images.pending_open.take().is_some()
+                                    && self.navigation.nav != NavSel::Archived
+                                {
+                                    // 目标文章可能已归档：自动切到归档再查一次，仍找不到才放弃标记。
+                                    self.navigation.nav = NavSel::Archived;
+                                    self.collection.reset_scroll_pending = true;
+                                    self.request_query(false);
+                                } else {
+                                    self.clip_images.pending_reader_id = None;
+                                    self.clip_images.pending_open = None;
+                                }
+                            }
                             // 剪藏三栏模式下：若当前右栏无内容（或当前项已不在列表），自动打开首条剪藏
                             if self.space == AppSpace::Clips {
                                 let cur_valid = self
@@ -134,13 +174,14 @@ impl AppView {
                                     .as_ref()
                                     .map(|c| self.collection.items.iter().any(|i| i.id == c.id))
                                     .unwrap_or(false);
-                                if !cur_valid {
+                                if !cur_valid && self.clip_images.pending_reader_id.is_none() {
                                     if let Some(first) = self.collection.items.first().cloned() {
                                         self.collection.selection = vec![first.id.clone()];
                                         self.collection.anchor_ix = Some(0);
                                         self.load_selection();
                                         self.open_clip_in_pane(first.id, cx);
                                     } else {
+                                        self.stash_active_annotation_draft(cx);
                                         self.queue_reader_image_releases();
                                         self.clip_reader = None;
                                     }
@@ -244,6 +285,9 @@ impl AppView {
                                             Some("storage") => {
                                                 ui::settings_modal::SettingsTab::Storage
                                             }
+                                            Some("guide") => {
+                                                ui::settings_modal::SettingsTab::Guide
+                                            }
                                             Some("about") => {
                                                 ui::settings_modal::SettingsTab::About
                                             }
@@ -321,6 +365,9 @@ impl AppView {
             Msg::Counts(Err(e)) | Msg::Tags(Err(e)) | Msg::Folders(Err(e)) => {
                 self.show_notice(e);
             }
+            Msg::SearchPreviewDetail { id, library_gen, request_id, result } => {
+                self.apply_search_preview_detail(id, library_gen, request_id, result, cx);
+            }
             Msg::Item { id, item, exif } => {
                 // 阅读器常开时不受选中门控：导出自动关联后立即回填 Quiet 指针。
                 if let (Some(clip), Ok(it)) = (&mut self.clip_reader, &item) {
@@ -332,7 +379,20 @@ impl AppView {
                 }
                 if self.collection.selection.first().map(|s| s == &id).unwrap_or(false) {
                     match item {
-                        Ok(it) => self.collection.sel_item = Some((id, it, exif.and_then(|e| e.ok()))),
+                        Ok(mut it) => {
+                            // 评分在飞期间，条目加载回包不得用旧评分覆盖乐观值。
+                            self.preserve_pending_rating(&mut it);
+                            let wants_sources =
+                                it.kind == ItemKind::Image && !it.sources.is_empty();
+                            let item_id = it.id.clone();
+                            self.collection.sel_item =
+                                Some((id, it, exif.and_then(|e| e.ok())));
+                            if wants_sources {
+                                self.request_item_sources(&item_id, cx);
+                            } else {
+                                self.clip_images.sources.remove(&item_id);
+                            }
+                        }
                         Err(e) => {
                             self.show_notice(e);
                             self.collection.sel_item = None;

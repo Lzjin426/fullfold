@@ -3,7 +3,16 @@ import { isCapturablePage } from './lib/tabExtract';
 import { X_THREAD_PREF_KEY } from './lib/x';
 import { openItem, probeBridge, sendCapture, sendVideoCapture, sendVideoSession } from './lib/bridge';
 import { enrichPayloadWithImageBytes, installPreviewRefererRules, upgradeImageUrl } from './lib/imageFetch';
-import { resolveOriginalImageUrl } from './lib/imageResolve';
+import {
+  collectOriginalImageCandidates,
+  linkedOriginalFromHref,
+  resolveOriginalImageUrl,
+} from './lib/imageResolve';
+import {
+  adaptPayloadForReceiver,
+  fallbackDegradedNote,
+  formatConvertedDegradedNote,
+} from './lib/imageFeedback';
 import {
   buildImagesPayload,
   checkPayloadLimits,
@@ -249,13 +258,14 @@ async function executeSaveTask(task: SaveTask): Promise<SaveFinish | null> {
   const saving = savingNotice(task.kind === 'video' ? t('正在登记视频…') : t('正在保存到 Fullfold…'));
   const savingBadge = noticeBadge(saving.kind);
   setBadge(savingBadge.text, savingBadge.color);
-  void notifyCapture(saving, { tabId: task.tabId });
+  const silentNotice = task.silentNotice === true;
+  if (!silentNotice) void notifyCapture(saving, { tabId: task.tabId });
   const hooks = {
     send: (message: SaveFinish | { type: 'save-progress' }) => {
       // 弹窗关闭时没有接收者，sendMessage 会 reject：忽略即可，任务不受影响。
       void chrome.runtime.sendMessage(message).catch(() => undefined);
     },
-    announce,
+    announce: silentNotice ? announceQuiet : announce,
     afterQueue: scheduleOfflineAlarmIfNeeded,
     isCancelled: () => state?.cancelled === true,
   };
@@ -660,21 +670,36 @@ async function runFlushOfflineQueue(options: { manual?: boolean }): Promise<Flus
   const permanent: Array<{ label: string; reason: string }> = [];
   let synced = 0;
   let needsLibrary = false;
+  let convertedTotal = 0;
+  const convertedFormats = new Set<string>();
   for (const item of queue) {
     // 达到自动重试上限的失败/未确认记录只供手动同步重试，避免后台闹钟无限循环。
     if (!options.manual && item.manualRetryOnly) {
       continue;
     }
     // 视频条目只投递元数据请求；会话转交只在用户已同意时补做（不弹窗打扰）。
-    const res =
-      item.route === 'video'
-        ? await flushVideoItem(
-            probe.port,
-            token,
-            item.payload as VideoCapturePayload,
-            item.videoSessionAllowed === true,
-          )
-        : await sendCapture(probe.port, token, item.payload as CapturePayload);
+    let res;
+    if (item.route === 'video') {
+      res = await flushVideoItem(
+        probe.port,
+        token,
+        item.payload as VideoCapturePayload,
+        item.videoSessionAllowed === true,
+      );
+    } else {
+      // 离线期间可能换了桌面端版本：按当前健康能力适配，旧端转码并如实提示降级。
+      const adapted = adaptPayloadForReceiver(item.payload as CapturePayload, probe.health);
+      res = await sendCapture(probe.port, token, adapted.payload);
+      // 旧端返回重复条目时并未实际写入转换后的文件，不能提示已转换保存。
+      const acceptedNew =
+        'report' in res && ((res as { report?: CaptureReport }).report?.accepted ?? 0) > 0;
+      if (res.ok && adapted.converted > 0 && acceptedNew) {
+        convertedTotal += adapted.converted;
+        for (const format of adapted.formats.split('/')) {
+          if (format.trim()) convertedFormats.add(format.trim());
+        }
+      }
+    }
     if (res.ok) {
       if (item.route !== 'video' && 'report' in res) {
         const plan = planOfflineCapture(item.payload as CapturePayload, (res as { report?: CaptureReport }).report);
@@ -761,8 +786,16 @@ async function runFlushOfflineQueue(options: { manual?: boolean }): Promise<Flus
     }
   }
   if (synced > 0) {
-    const detail = tf('{0} 条{1}', synced, remaining > 0 ? tf('（剩余 {0} 条待同步）', remaining) : '');
-    await succeed(captureSuccessNotice(t('离线队列已同步'), tf('已补存入 Fullfold {0}。', detail)), tf('离线队列已同步 {0} 条', synced));
+    const baseDetail = tf('{0} 条{1}', synced, remaining > 0 ? tf('（剩余 {0} 条待同步）', remaining) : '');
+    const conversionNote =
+      convertedTotal > 0
+        ? formatConvertedDegradedNote(convertedTotal, Array.from(convertedFormats).join('/'))
+        : '';
+    const detail = `${baseDetail}${conversionNote ? ` ${conversionNote}` : ''}`;
+    await succeed(
+      captureSuccessNotice(t('离线队列已同步'), tf('已补存入 Fullfold {0}。', detail)),
+      tf('离线队列已同步 {0} 条', synced) + (conversionNote ? ` ${conversionNote}` : ''),
+    );
   }
   return { synced, remaining, failed: permanent.length };
 }
@@ -774,8 +807,19 @@ interface ImageLookup {
   height: number;
   pageUrl: string;
   pageTitle: string;
+  baseUrl: string;
+  currentSrc: string;
+  src: string | null;
+  srcset: string | null;
+  pictureSrcsets: Array<string | null>;
+  lazySources: string[];
+  linkedHref: string;
 }
 
+/**
+ * 右键菜单（`info.srcUrl`）只给当前渲染地址；回页面查同一张 `<img>` 的 srcset/懒加载/
+ * 链接原图候选，再用共享规则解析原图。函数由 executeScript 序列化执行，必须自包含。
+ */
 async function lookupImage(tabId: number, srcUrl: string): Promise<ImageLookup | null> {
   try {
     const [injection] = await chrome.scripting.executeScript({
@@ -794,6 +838,28 @@ async function lookupImage(tabId: number, srcUrl: string): Promise<ImageLookup |
         const figure = found.closest('figure');
         const captionNode = figure ? figure.querySelector('figcaption') : null;
         const rect = found.getBoundingClientRect();
+        const picture = found.closest('picture');
+        const pictureSrcsets = picture
+          ? Array.from(picture.querySelectorAll('source')).map((source) => source.getAttribute('srcset'))
+          : [];
+        const lazyAttrs = [
+          'data-src',
+          'data-actualsrc',
+          'data-original',
+          'data-lazy-src',
+          'data-url',
+          'data-echo',
+          'data-lazyload',
+          'data-original-src',
+          'data-full-src',
+          'data-hi-res-src',
+        ];
+        const lazySources: string[] = [];
+        for (const attr of lazyAttrs) {
+          const value = found.getAttribute(attr);
+          if (value && value.trim()) lazySources.push(value.trim());
+        }
+        const anchor = found.closest('a');
         return {
           alt: (found.alt || '').trim(),
           caption: (captionNode?.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 500),
@@ -801,6 +867,13 @@ async function lookupImage(tabId: number, srcUrl: string): Promise<ImageLookup |
           height: Math.round(found.naturalHeight || rect.height || 0),
           pageUrl: location.href,
           pageTitle: document.title,
+          baseUrl: document.baseURI || location.href,
+          currentSrc: found.currentSrc || '',
+          src: found.getAttribute('src'),
+          srcset: found.getAttribute('srcset'),
+          pictureSrcsets,
+          lazySources,
+          linkedHref: anchor?.getAttribute('href') ?? '',
         };
       },
     });
@@ -814,7 +887,7 @@ async function deliverPayload(
   payload: CapturePayload,
   label: string,
   tabId: number | null,
-  options: { deferSuccess?: boolean; note?: string } = {},
+  options: { deferSuccess?: boolean; note?: string; degradationNotes?: string[] } = {},
 ): Promise<DeliverResult> {
   return deliverCaptureWithReport(payload, label, tabId, {
     loadToken,
@@ -830,13 +903,16 @@ async function deliverPayload(
 
 /** 单图/截图结果严格按桌面端报告区分：已存、已有、排队、失败、未知。 */
 function singleSaveActionResult(delivered: DeliverResult): ActionResult {
+  const degraded = delivered.degraded
+    ? { degraded: true as const, ...(delivered.note ? { note: delivered.note } : {}) }
+    : {};
   switch (delivered.outcome) {
     case 'saved':
-      return { ok: true, outcome: 'saved' };
+      return { ok: true, outcome: 'saved', ...degraded };
     case 'queued':
-      return { ok: true, outcome: 'queued' };
+      return { ok: true, outcome: 'queued', ...degraded };
     case 'exists':
-      return { ok: true, outcome: 'exists' };
+      return { ok: true, outcome: 'exists', ...degraded };
     case 'unknown':
       return {
         ok: false,
@@ -852,7 +928,7 @@ async function sendOrQueue(
   payload: CapturePayload,
   label: string,
   tabId: number | null,
-  options: { deferSuccess?: boolean; note?: string } = {},
+  options: { deferSuccess?: boolean; note?: string; degradationNotes?: string[] } = {},
 ): Promise<CaptureReport | null> {
   const delivered = await deliverPayload(payload, label, tabId, options);
   return delivered.report ?? null;
@@ -1011,11 +1087,21 @@ async function handleSavePageImageMessage(
   if (!/^https?:\/\//i.test(upgraded)) return { ok: false, message: t('没有找到可保存的图片地址') };
   const tabId = sender.tab?.id ?? null;
   try {
+    const fallbackUrls = Array.isArray(msg.fallbackUrls)
+      ? Array.from(
+          new Set(
+            msg.fallbackUrls
+              .filter((url): url is string => typeof url === 'string' && /^https?:\/\//i.test(url.trim()))
+              .map((url) => url.trim()),
+          ),
+        ).slice(0, 16)
+      : [];
     const rawPayload = buildImagesPayload(
       sourceFromPage(pageUrl, pageTitle),
       [
         {
           url: upgraded,
+          ...(fallbackUrls.length > 0 ? { fallbackUrls } : {}),
           alt: cleanText(msg.alt, 300),
           caption: cleanText(msg.caption, 500),
           width: cleanDimension(msg.width),
@@ -1024,8 +1110,11 @@ async function handleSavePageImageMessage(
       ],
       'cover',
     );
-    const { payload } = await enrichPayloadWithImageBytes(rawPayload, pageUrl);
-    const delivered = await deliverPayload(payload, t('已存入 Fullfold'), tabId);
+    const enriched = await enrichPayloadWithImageBytes(rawPayload, pageUrl);
+    const fallbackNote = fallbackDegradedNote(enriched.fallbackCount);
+    const delivered = await deliverPayload(enriched.payload, t('已存入 Fullfold'), tabId, {
+      ...(fallbackNote ? { degradationNotes: [fallbackNote] } : {}),
+    });
     return singleSaveActionResult(delivered);
   } catch (error) {
     const reason = describeFailure(error).message;
@@ -1059,15 +1148,31 @@ async function handleGallerySave(
     options: sanitizeCaptureOptions(msg.options),
     images,
     truncationNote,
+    // 画廊自身在页面内展示保存中和最终结果，后台不再注入第二份页内/系统提示。
+    silentNotice: true,
   };
   runningTasks.set(task.taskId, { cancelled: false });
   const finish = await executeSaveTask(task);
   if (!finish) return { ok: false, message: t('保存失败，请重试') };
+  // partial 不是完全成功：ok 保持 false，页面内画廊按 outcome 与计数自行展示结果；
+  // retryImages 沿用原始已选图片模型（仅失败项），不新增桥协议或重试票。
+  const partialFields = finish.partial
+    ? {
+        savedCount: finish.partial.savedCount,
+        unsavedCount: finish.partial.unsavedCount,
+        retryable: finish.partial.retryable,
+        retryImages: finish.partial.retryImages,
+        reason: finish.partial.reason,
+      }
+    : {};
   return {
     ok: finish.outcome === 'saved' || finish.outcome === 'queued',
     outcome: finish.outcome,
     title: finish.title,
     detail: finish.detail,
+    ...partialFields,
+    ...(finish.degraded ? { degraded: true } : {}),
+    ...(finish.note ? { note: finish.note } : {}),
   };
 }
 
@@ -1108,12 +1213,31 @@ async function handleSaveImage(srcUrl: string, tab: chrome.tabs.Tab): Promise<vo
     }
 
     const source = sourceFromPage(pageUrl, pageTitle);
-    const upgraded = resolveOriginalImageUrl(srcUrl, pageUrl) || upgradeImageUrl(srcUrl);
+    const candidates = details
+      ? collectOriginalImageCandidates({
+          baseUrl: details.baseUrl || pageUrl,
+          currentSrc: details.currentSrc,
+          src: details.src,
+          srcset: details.srcset,
+          pictureSrcsets: details.pictureSrcsets,
+          lazySources: details.lazySources,
+          preferred: linkedOriginalFromHref(
+            details.linkedHref,
+            details.baseUrl || pageUrl,
+            details.currentSrc,
+            details.src || '',
+          ),
+        })
+      : [];
+    const upgraded =
+      candidates[0] || resolveOriginalImageUrl(srcUrl, pageUrl) || upgradeImageUrl(srcUrl);
+    const fallbackUrls = candidates.slice(1);
     const rawPayload = buildImagesPayload(
       source,
       [
         {
           url: upgraded,
+          ...(fallbackUrls.length > 0 ? { fallbackUrls } : {}),
           alt: details?.alt ?? '',
           caption: details?.caption ?? '',
           width: details?.width ?? 0,
@@ -1122,8 +1246,14 @@ async function handleSaveImage(srcUrl: string, tab: chrome.tabs.Tab): Promise<vo
       ],
       'cover',
     );
-    const { payload } = await enrichPayloadWithImageBytes(rawPayload, pageUrl);
-    await sendOrQueue(payload, t('已存入 Fullfold'), tabId);
+    const enriched = await enrichPayloadWithImageBytes(rawPayload, pageUrl);
+    const fallbackNote = fallbackDegradedNote(enriched.fallbackCount);
+    await sendOrQueue(
+      enriched.payload,
+      t('已存入 Fullfold'),
+      tabId,
+      fallbackNote ? { degradationNotes: [fallbackNote] } : {},
+    );
   } catch (error) {
     const reason = describeFailure(error).message;
     await fail(captureFailureNotice(reason), tf('存图失败：{0}', reason), tabId);
@@ -1247,12 +1377,26 @@ function scheduleBadgeClear(): void {
   }, 5000);
 }
 
-async function announce(notice: Notice, message: string, ok: boolean, tabId?: number | null): Promise<void> {
+async function recordNotice(notice: Notice, message: string, ok: boolean): Promise<void> {
   const badge = noticeBadge(notice.kind);
   setBadge(badge.text, badge.color);
   scheduleBadgeClear();
   await saveLastResult({ at: Date.now(), ok, message, kind: notice.kind });
+}
+
+async function announce(notice: Notice, message: string, ok: boolean, tabId?: number | null): Promise<void> {
+  await recordNotice(notice, message, ok);
   await notifyCapture(notice, { tabId });
+}
+
+/** 页面内调用方已自行提示时的后台状态更新：只记角标/最近结果，不重复弹通知。 */
+async function announceQuiet(
+  notice: Notice,
+  message: string,
+  ok: boolean,
+  _tabId?: number | null,
+): Promise<void> {
+  await recordNotice(notice, message, ok);
 }
 
 async function succeed(notice: Notice, message: string, tabId?: number | null): Promise<void> {

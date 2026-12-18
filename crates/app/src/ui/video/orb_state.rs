@@ -140,6 +140,8 @@ pub(crate) struct DownloadOrbState {
     leave_deadline: Option<Instant>,
     all_done_at: Option<Instant>,
     pub complete_toast: Option<QuietCompleteToast>,
+    /// 行内「取消下载」二次确认目标 `(item_id, video_id)`，防止误点直接中断。
+    pub confirming_cancel: Option<(ItemId, String)>,
 }
 
 impl DownloadOrbState {
@@ -150,6 +152,13 @@ impl DownloadOrbState {
         self.leave_deadline = None;
         self.all_done_at = None;
         self.complete_toast = None;
+        self.confirming_cancel = None;
+    }
+
+    pub(crate) fn is_confirming_cancel(&self, item_id: &str, video_id: &str) -> bool {
+        self.confirming_cancel
+            .as_ref()
+            .is_some_and(|(iid, vid)| iid == item_id && vid == video_id)
     }
 
     /// 登记一条新发起的视频下载任务（若同槽位已存在则原地重置为解析态）。
@@ -275,6 +284,11 @@ impl DownloadOrbState {
                 now,
             ));
         }
+        if self.is_confirming_cancel(item_id, video_id)
+            || self.is_confirming_cancel(item_id, actual_video_id)
+        {
+            self.confirming_cancel = None;
+        }
         self.refresh_all_done_timer(now);
     }
 
@@ -289,11 +303,17 @@ impl DownloadOrbState {
             task.status = DownloadOrbTaskStatus::Failed(reason);
             task.updated_at = now;
         }
+        if self.is_confirming_cancel(item_id, video_id) {
+            self.confirming_cancel = None;
+        }
         self.all_done_at = None;
     }
 
     /// 用户取消或删除条目时移除任务行。
     pub(crate) fn remove_slot(&mut self, item_id: &str, video_id: &str, now: Instant) {
+        if self.is_confirming_cancel(item_id, video_id) {
+            self.confirming_cancel = None;
+        }
         self.tasks.retain(|t| !t.matches_slot(item_id, video_id));
         if self.tasks.is_empty() {
             self.pinned_open = false;
@@ -305,6 +325,13 @@ impl DownloadOrbState {
 
     /// 移除指定条目集合下的全部任务（删进回收站 / 彻底删除）。
     pub(crate) fn remove_items(&mut self, ids: &[ItemId], now: Instant) {
+        if self
+            .confirming_cancel
+            .as_ref()
+            .is_some_and(|(iid, _)| ids.contains(iid))
+        {
+            self.confirming_cancel = None;
+        }
         self.tasks.retain(|t| !ids.contains(&t.item_id));
         if self
             .complete_toast
@@ -358,6 +385,7 @@ impl DownloadOrbState {
         self.pinned_open = false;
         self.hovered = false;
         self.leave_deadline = None;
+        self.confirming_cancel = None;
     }
 
     pub(crate) fn popover_open(&self) -> bool {
@@ -457,5 +485,32 @@ impl DownloadOrbState {
         }
 
         need_frame
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[::core::prelude::v1::test]
+    fn close_popover_keeps_active_download_task_running() {
+        let now = Instant::now();
+        let mut orb = DownloadOrbState::default();
+        orb.start_task("item_1".into(), "vid_1".into(), "demo".into(), true, Some(1000), now);
+        orb.update_progress("item_1", "vid_1", "download", 420, Some(1000), Some(100), now);
+        orb.toggle_pinned();
+        assert!(orb.popover_open());
+        orb.confirming_cancel = Some(("item_1".into(), "vid_1".into()));
+        assert!(orb.is_confirming_cancel("item_1", "vid_1"));
+        orb.close_popover();
+        assert!(!orb.popover_open());
+        assert_eq!(orb.active_count(), 1);
+        assert!(orb.confirming_cancel.is_none());
+        assert_eq!(orb.tasks.len(), 1);
+        assert!(orb.tasks[0].is_active());
+        assert!(matches!(
+            orb.visual_phase(now),
+            OrbVisualPhase::Active { avg_percent: 42, done_count: 0, total_count: 1 }
+        ));
     }
 }

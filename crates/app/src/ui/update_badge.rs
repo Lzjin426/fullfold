@@ -355,11 +355,11 @@ impl AppView {
             .when(actionable, |d| d.cursor_pointer())
             .child(disc);
         if actionable {
-            btn = btn.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            btn = btn.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 match action {
                     update::BadgeAction::Download => this.download_update(cx),
                     update::BadgeAction::CancelDownload => this.cancel_update_download(cx),
-                    update::BadgeAction::RestartNow => this.restart_update_now(cx),
+                    update::BadgeAction::RestartNow => this.restart_update_now(window, cx),
                     update::BadgeAction::OpenInstaller => this.open_ready_installer(cx),
                     update::BadgeAction::ShowFailure => {
                         this.open_update_failure_in_settings(cx);

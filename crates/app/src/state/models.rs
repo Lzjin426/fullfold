@@ -1,10 +1,7 @@
 //! Window selection, preview, and cache state.
-
 use crate::*;
 use super::dialog_kind::DialogKind;
-
 // ---------- 右键上下文菜单 & 弹窗 ----------
-
 #[derive(Clone)]
 pub(crate) enum ContextMenuKind {
     Item(ItemId),
@@ -18,7 +15,7 @@ pub(crate) enum ContextMenuKind {
     /// Quiet 图库多选：批量导入所选图片到目标文件夹。
     /// 外部仓库多选：存储当前视图选择键（来源+相对路径，或原目录的 rel）。
     QuietBatch { keys: Vec<String> },
-    /// Apple / iCloud 照片：只读浏览，仅提供导入到本地图库的目标文件夹选择。
+    /// iCloud 照片：只读浏览，仅提供导入到本地图库的目标文件夹选择。
     AppleImage {
         local_id: String,
         name: String,
@@ -36,14 +33,14 @@ pub(crate) enum ContextMenuKind {
     },
     /// 纯净阅读正文图片：恢复默认宽度。
     ReaderImageWidth { item_id: ItemId, dest: String },
+    /// 图库大图（快看/详情）上的媒体标注右键菜单。
+    MediaImageNote { item_id: ItemId, x: f32, y: f32 },
 }
-
 #[derive(Clone)]
 pub(crate) struct ContextMenu {
     pub kind: ContextMenuKind,
     pub pos: Point<Pixels>,
 }
-
 pub(crate) struct DialogState {
     pub kind: DialogKind,
     pub input: Option<Entity<InputState>>,
@@ -57,19 +54,18 @@ pub(crate) struct DialogState {
     pub ime_key_consumed: Rc<Cell<bool>>,
     pub anim: Spring,
     pub closing: bool,
+    pub busy: bool,
+    pub error: Option<String>,
 }
-
 pub(crate) struct UndoTrash {
     pub ids: Vec<ItemId>,
 }
-
 /// 可撤销的批量状态变更：记录每项改动前的状态，撤销时逐组回滚。
 pub(crate) struct UndoStatus {
     pub entries: Vec<(ItemId, ItemStatus)>,
 }
-
 /// 多步撤销条目（Cmd/Ctrl+Z 后进先出）：删除进回收站或批量状态变更。
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(crate) enum UndoAction {
     Trash { ids: Vec<ItemId> },
     Status { entries: Vec<(ItemId, ItemStatus)> },
@@ -78,6 +74,20 @@ pub(crate) enum UndoAction {
         item_id: ItemId,
         highlights: Vec<Highlight>,
     },
+    /// 撤销删除的一条媒体标注：绑定资料库代次与目标，按权威最新列表只恢复被删 ID。
+    MediaNotesRestore {
+        library_generation: u64,
+        item_id: ItemId,
+        target: crate::state::media_notes::MediaNoteTarget,
+        image_note: Option<(usize, ImageNote)>,
+        video_note: Option<(usize, VideoNote)>,
+    },
+    /// 新建空文件夹撤回（同库且仍空无子目录）。
+    CreatedFolder { id: String, name: String, library_root: PathBuf },
+    /// 标签浮层提交撤回（同库 + 每条实际增/删差集）。
+    TagsRestore { library_root: PathBuf, entries: Vec<(ItemId, Vec<String>, Vec<String>)> },
+    /// 外部图片本地标签批次撤回（仅在同库、同图片且非在途时按逆序执行）。
+    ExternalTagsRestore { library_root: PathBuf, key: crate::state::quiet_external_tags::ExternalTagKey, ops: Vec<(String, bool)> },
 }
 
 /// 撤销栈上限：保留最近 20 步，足够覆盖日常整理节奏。
@@ -391,8 +401,19 @@ pub(crate) struct PreviewState {
     pub viewer: crate::ui::image_viewer::ImageViewerState,
     /// 底部胶片条滚轮/触控板累积节流状态。
     pub filmstrip: crate::ui::detail_view::FilmstripScrollState,
-    pub anim: Tween,
-    pub closing: bool,
+    pub anim: Tween, pub closing: bool, pub last_switch_at: Option<web_time::Instant>,
+    pub origin_rect: Option<crate::overlay_pos::Rect>, pub origin_item_key: Option<String>,
+    pub switch_x: Tween, pub switch_alpha: Tween, pub prev_asset: Option<(PathBuf, Tween)>,
+    pub quicklook_glass: crate::quicklook_glass::ImageGlassState,
+    /// Eagle 预览最终读取点的实时校验缓存（按索索引/根/相对路径复用，切图即重新校验）。
+    pub preview_quiet_guard: Option<PreviewQuietGuard>,
+}
+
+/// 一次 Eagle 预览目标的核心原图校验结果（仅在当前预览索引与路径匹配时复用）。
+#[derive(Clone)]
+pub(crate) struct PreviewQuietGuard {
+    pub index: usize, pub root: PathBuf,
+    pub rel: String, pub result: std::result::Result<PathBuf, String>,
 }
 
 /// 单图灯箱的宿主：阅读器正文图片挂在文章条目与呈现方式上，切文章或切换呈现后立即作废。
@@ -550,6 +571,21 @@ pub(crate) struct Welcome {
     pub busy: bool,
     pub error: Option<String>,
     pub can_cancel: bool,
+    /// `true` 显示「新建资料库」视图，`false` 显示「切换资料库」列表视图（与 v9 `.libCore` 对齐）。
+    pub mode_new: bool,
+    /// 本次打开是否来自「新建/默认位置」路径；用于区分首次建库与打开已有库。
+    pub created_new: bool,
+    /// 非 `None` 时卡片切换为浏览器扩展安装与连接引导。
+    pub ext_guide: Option<crate::ui::onboarding_guide::ExtensionGuideState>,
+    /// 「新建资料库」表单名称输入框（首次进入新建态时延迟创建，默认 `Fullfold`）。
+    pub name_input: Option<gpui_kit::Entity<gpui_kit::component::input::InputState>>,
+    pub name_sub: Option<gpui_kit::Subscription>,
+    pub name_text: String,
+    pub name_dirty: bool,
+    /// 「新建资料库」选中的父目录（`None` 时默认回落 `documents_dir()`）。
+    pub parent_dir: Option<std::path::PathBuf>,
+    pub place_menu_open: bool,
+    pub show_full_path: bool,
 }
 
 /// 网页版单帧最多发起的新缩略图加载数：快滚跨过几十张图时，浏览器主线程每帧

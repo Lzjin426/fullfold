@@ -1,6 +1,7 @@
 //! 后台执行「导出剪藏到 Obsidian」：优先官方 CLI，失败/缺失自动无感回退安全直写。
 
-use std::path::{Path, PathBuf};
+use std::collections::HashSet;
+use std::path::{Component, Path, PathBuf};
 
 use fullfold_core::obsidian_export::{
     self, AssetSource, ObsidianNote, ObsidianPlan,
@@ -26,13 +27,27 @@ pub(crate) fn write_one_obsidian(
     sources: &[AssetSource],
     cli_bin: Option<&Path>,
 ) -> Result<(ObsidianPlan, bool), String> {
-    let plan = obsidian_export::plan_export(
+    let mut plan = obsidian_export::plan_export(
         vault_root,
         note_folder,
         attachment_raw,
         note,
         sources,
     )?;
+    if plan.markdown.contains("<img") || plan.markdown.contains("<IMG") {
+        let base = plan.note_path.parent().unwrap_or(vault_root);
+        let prefix = plan.attachment_dir.strip_prefix(base).ok().map(|p| p.to_string_lossy().replace('\\', "/"));
+        if let Some(dir_rel) = prefix {
+            for a in &plan.assets {
+                let link = if dir_rel.is_empty() { a.name.clone() } else { format!("{dir_rel}/{}", a.name) };
+                for (q, old) in [('"', a.key.as_str()), ('\'', a.key.as_str())] {
+                    plan.markdown = plan.markdown
+                        .replace(&format!("src={q}{old}{q}"), &format!("src={q}{link}{q}"))
+                        .replace(&format!("src={q}./{old}{q}"), &format!("src={q}{link}{q}"));
+                }
+            }
+        }
+    }
     let written_assets = obsidian_export::commit_assets(&plan)?;
 
     let mut used_cli = false;
@@ -58,11 +73,83 @@ pub(crate) fn write_one_obsidian(
     Ok((plan, used_cli))
 }
 
-/// 把条目转为 Obsidian 导出输入；返回 `(markdown, item_dir, sources, video_error)`。
+/// 规范化正文/元数据中的本地配图路径：仅接受 `files/` 下且无越界成分的相对路径。
+fn normalize_local_file_key(raw: &str) -> Option<String> {
+    let mut s = raw.trim();
+    s = s.strip_prefix('<').and_then(|v| v.strip_suffix('>')).map(str::trim)
+        .or_else(|| s.split_once(char::is_whitespace).map(|(h, _)| h.trim()))
+        .unwrap_or(s);
+    s = s.split('#').next().unwrap_or(s).split('?').next().unwrap_or(s);
+    let normalized = s.replace('\\', "/");
+    let rel = normalized.strip_prefix("./").unwrap_or(&normalized);
+    if !rel.starts_with("files/") || rel.ends_with('/') { return None; }
+    let bad = Path::new(rel).components().any(|c| matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_)));
+    (!bad).then(|| rel.to_string())
+}
+
+/// 从 Markdown 中提取 `![](...)` 与 `<img src="...">` 引用的本地 `files/` 路径与远程图片 URL。
+fn markdown_image_refs(markdown: &str) -> (Vec<String>, Vec<String>) {
+    let (mut local, mut remote, bytes, mut i) = (Vec::new(), Vec::new(), markdown.as_bytes(), 0);
+    let mut push = |raw: &str| {
+        if let Some(k) = normalize_local_file_key(raw) { local.push(k); return; }
+        let t = raw.trim().trim_start_matches('<').trim_end_matches('>').split_whitespace().next().unwrap_or("");
+        if t.starts_with("http://") || t.starts_with("https://") { remote.push(t.to_string()); }
+    };
+    while i < bytes.len() {
+        if bytes[i] == b'!' && bytes.get(i + 1) == Some(&b'[') {
+            if let Some(cb) = markdown[i + 2..].find("](") {
+                let start = i + 4 + cb;
+                if let Some(cp) = markdown[start..].find(')') {
+                    push(&markdown[start..start + cp]);
+                    i = start + cp + 1;
+                    continue;
+                }
+            }
+        } else if bytes[i] == b'<' && markdown[i..].get(..4).is_some_and(|p| p.eq_ignore_ascii_case("<img")) {
+            if let Some(end) = markdown[i..].find('>') {
+                let tag = &markdown[i..i + end];
+                if let Some(pos) = tag.to_ascii_lowercase().find("src=") {
+                    let rest = tag[pos + 4..].trim_start();
+                    let val = rest.strip_prefix('"').and_then(|r| r.split('"').next())
+                        .or_else(|| rest.strip_prefix('\'').and_then(|r| r.split('\'').next()))
+                        .or_else(|| rest.split_whitespace().next());
+                    if let Some(v) = val { push(v); }
+                }
+                i += end + 1;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    (local, remote)
+}
+
+/// 补充收集 `files/` 下本地内联图，并返回 `(缺失本地图数, 未下载仅保留链接数)`。
+fn collect_extra_article_assets(
+    item_dir: &Path, markdown: &str, inline_images: &[crate::api::InlineImage], failed_images: &[String], sources: &mut Vec<AssetSource>,
+) -> (usize, usize) {
+    let mut seen: HashSet<String> = sources.iter().map(|s| s.key.clone()).collect();
+    let mut missing: HashSet<String> = HashSet::new();
+    let (local_refs, remote_refs) = markdown_image_refs(markdown);
+    for key in inline_images.iter().filter_map(|i| normalize_local_file_key(&i.path)).chain(local_refs) {
+        if !seen.contains(&key) {
+            let path = item_dir.join(&key);
+            if path.is_file() { seen.insert(key.clone()); sources.push(AssetSource { key, path }); }
+            else { missing.insert(key); }
+        }
+    }
+    let remote: HashSet<String> = remote_refs.into_iter()
+        .chain(failed_images.iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()))
+        .collect();
+    (missing.len(), remote.len())
+}
+
+/// 把条目转为 Obsidian/文件夹导出输入；返回 `(markdown, item_dir, sources, missing_local, remote_links)`。
 fn load_item_document(
     backend: &SharedBackend,
     item: &Item,
-) -> Result<(String, PathBuf, Vec<AssetSource>), String> {
+    plain_folder: bool,
+) -> Result<(String, PathBuf, Vec<AssetSource>, usize, usize), String> {
     match item.kind {
         ItemKind::Article => {
             let article = backend.article(&item.id).map_err(err)?;
@@ -74,9 +161,12 @@ fn load_item_document(
                 .ok_or_else(|| crate::i18n::t("无法定位条目目录").to_string())?;
             let markdown = std::fs::read_to_string(&article.markdown_path)
                 .map_err(|e| crate::i18n::tf("读取正文失败：{e}", &[("e", format!("{}", e))]))?;
-            let sources =
+            let mut sources =
                 obsidian_export::note_asset_sources(&item_dir, &markdown, item.cover.as_deref());
-            Ok((markdown, item_dir, sources))
+            let (missing, remote) = collect_extra_article_assets(
+                &item_dir, &markdown, &item.inline_images, &item.failed_images, &mut sources,
+            );
+            Ok((markdown, item_dir, sources, missing, remote))
         }
         ItemKind::Image => {
             let original = backend.original_path(&item.id).map_err(err)?;
@@ -94,9 +184,14 @@ fn load_item_document(
                 key,
                 path: original,
             }];
-            Ok((markdown, dir, sources))
+            Ok((markdown, dir, sources, 0, 0))
         }
-        ItemKind::Video => Err(crate::i18n::t("视频暂不支持导出到 Obsidian").to_string()),
+        ItemKind::Video => Err(crate::i18n::t(if plain_folder {
+            "视频暂不支持导出到文件夹"
+        } else {
+            "视频暂不支持导出到 Obsidian"
+        })
+        .to_string()),
     }
 }
 
@@ -117,6 +212,7 @@ pub(crate) fn run_job(backend: Option<&SharedBackend>, tx: &MsgSink, job: Job) {
             include_highlights,
             open_after,
             title_override,
+            plain_folder,
         } => match backend {
             Some(b) => {
                 let backend = b.clone();
@@ -133,6 +229,7 @@ pub(crate) fn run_job(backend: Option<&SharedBackend>, tx: &MsgSink, job: Job) {
                             include_highlights,
                             open_after,
                             title_override,
+                            plain_folder,
                         );
                     });
             }
@@ -172,16 +269,23 @@ pub(crate) fn export_obsidian_items(
     include_highlights: bool,
     open_after: bool,
     title_override: Option<&str>,
+    plain_folder: bool,
     progress: &mut dyn FnMut(usize, usize, &str),
 ) -> Result<String, String> {
-    let cli_bin = crate::obsidian_cli::find_obsidian_cli()
-        .filter(|bin| crate::obsidian_cli::cli_live(bin));
+    let cli_bin = if plain_folder {
+        None
+    } else {
+        crate::obsidian_cli::find_obsidian_cli()
+            .filter(|bin| crate::obsidian_cli::cli_live(bin))
+    };
     let vault_name = vault_root
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "Obsidian".to_string());
     let mut opener = |note_rel: &str, used_cli: bool| {
-        if used_cli {
+        if plain_folder {
+            let _ = crate::platform::shell::open_path(vault_root);
+        } else if used_cli {
             if let Some(bin) = cli_bin.as_deref() {
                 let _ = crate::obsidian_cli::open_note(bin, vault_root, note_rel);
             }
@@ -198,6 +302,7 @@ pub(crate) fn export_obsidian_items(
         include_highlights,
         open_after,
         title_override,
+        plain_folder,
         cli_bin.as_deref(),
         progress,
         &mut opener,
@@ -214,21 +319,33 @@ fn export_obsidian_items_with(
     include_highlights: bool,
     open_after: bool,
     title_override: Option<&str>,
+    plain_folder: bool,
     cli_bin: Option<&Path>,
     progress: &mut dyn FnMut(usize, usize, &str),
     open_note: &mut dyn FnMut(&str, bool),
 ) -> Result<String, String> {
     if !vault_root.is_dir() {
-        return Err(crate::i18n::tf("Obsidian 库目录不存在：{}", &[("0", format!("{}", vault_root.display()))]));
+        return Err(crate::i18n::tf(
+            if plain_folder {
+                "导出目录不存在：{}"
+            } else {
+                "Obsidian 库目录不存在：{}"
+            },
+            &[("0", format!("{}", vault_root.display()))],
+        ));
     }
-    let attachment_raw = read_attachment_setting(vault_root);
+    let attachment_raw = if plain_folder {
+        Some("assets".to_string())
+    } else {
+        read_attachment_setting(vault_root)
+    };
     let vault_name = vault_root
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "Obsidian".to_string());
 
     let total = ids.len();
-    let mut ok = 0usize;
+    let (mut ok, mut written_images, mut missing_images, mut remote_images) = (0usize, 0usize, 0usize, 0usize);
     let mut last_rel = String::new();
     let mut last_used_cli = false;
     let mut failures: Vec<String> = Vec::new();
@@ -250,13 +367,14 @@ fn export_obsidian_items_with(
             item.title.clone()
         };
         progress(ix + 1, total, &display_title);
-        let (markdown, _item_dir, sources) = match load_item_document(backend, &item) {
-            Ok(doc) => doc,
-            Err(e) => {
-                failures.push(format!("{}：{e}", item.title));
-                continue;
-            }
-        };
+        let (markdown, _item_dir, sources, item_missing, item_remote) =
+            match load_item_document(backend, &item, plain_folder) {
+                Ok(doc) => doc,
+                Err(e) => {
+                    failures.push(format!("{}：{e}", item.title));
+                    continue;
+                }
+            };
         let added = added_date_text(&item);
         let note = ObsidianNote {
             title: &display_title,
@@ -281,6 +399,9 @@ fn export_obsidian_items_with(
         ) {
             Ok((plan, used_cli)) => {
                 ok += 1;
+                written_images += plan.assets.len();
+                missing_images += item_missing;
+                remote_images += item_remote;
                 last_rel = plan.note_rel;
                 last_used_cli = used_cli;
             }
@@ -299,13 +420,46 @@ fn export_obsidian_items_with(
     if open_after && !last_rel.is_empty() {
         open_note(&last_rel, last_used_cli);
     }
-    let mut msg = if total == 1 {
+    let mut msg = if plain_folder {
+        if total == 1 {
+            crate::i18n::tf("已导出到文件夹（{last_rel}）", &[("last_rel", last_rel.clone())])
+        } else if failures.is_empty() {
+            crate::i18n::tf(
+                "已导出 {ok} 篇到文件夹（{folder}）",
+                &[("ok", ok.to_string()), ("folder", vault_name.clone())],
+            )
+        } else {
+            crate::i18n::tf(
+                "已导出 {ok} 篇到文件夹（{folder}），{fail} 篇失败：{reason}",
+                &[
+                    ("ok", ok.to_string()),
+                    ("folder", vault_name.clone()),
+                    ("fail", failures.len().to_string()),
+                    ("reason", failures.first().cloned().unwrap_or_default()),
+                ],
+            )
+        }
+    } else if total == 1 {
         crate::i18n::tf("已导出到 Obsidian（{last_rel}）", &[("last_rel", format!("{}", last_rel))])
     } else if failures.is_empty() {
         crate::i18n::tf("已导出 {ok} 篇到 Obsidian（{vault_name}）", &[("ok", format!("{}", ok)), ("vault_name", format!("{}", vault_name))])
     } else {
         crate::i18n::tf("已导出 {ok} 篇到 Obsidian（{vault_name}），{} 篇失败：{}", &[("ok", format!("{}", ok)), ("vault_name", format!("{}", vault_name)), ("0", format!("{}", failures.len())), ("1", format!("{}", failures.first().cloned().unwrap_or_default()))])
     };
+    if plain_folder && (missing_images > 0 || remote_images > 0) {
+        let (w, r, m) = (written_images.to_string(), remote_images.to_string(), missing_images.to_string());
+        msg = match (remote_images > 0, missing_images > 0) {
+            (true, false) => crate::i18n::tf("已导出：已写 {written} 张本地图，{remote} 张仅留链接", &[("written", w), ("remote", r)]),
+            (false, true) => crate::i18n::tf("已导出：已写 {written} 张本地图，{missing} 张缺失", &[("written", w), ("missing", m)]),
+            (true, true) => crate::i18n::tf("已导出：写 {written} 本地、{remote} 链接、{missing} 缺失", &[("written", w), ("remote", r), ("missing", m)]),
+            (false, false) => msg,
+        };
+    } else if missing_images > 0 {
+        msg.push_str(&crate::i18n::tf(
+            "（另有 {n} 张缺失图片未导出）",
+            &[("n", missing_images.to_string())],
+        ));
+    }
     if last_used_cli && total == 1 {
         msg.push_str(crate::i18n::t(" · 官方 CLI"));
     }
@@ -323,6 +477,7 @@ pub(crate) fn run_obsidian_export_job(
     include_highlights: bool,
     open_after: bool,
     title_override: Option<String>,
+    plain_folder: bool,
 ) {
     let progress_tx = tx.clone();
     let mut progress = |done: usize, total: usize, title: &str| {
@@ -340,6 +495,7 @@ pub(crate) fn run_obsidian_export_job(
         include_highlights,
         open_after,
         title_override.as_deref(),
+        plain_folder,
         &mut progress,
     );
     let _ = tx.send(Msg::ObsidianExportDone(result));
@@ -437,6 +593,10 @@ pub(crate) fn create_vault_folder(
         .unwrap_or_default();
     Ok(rel)
 }
+
+#[cfg(test)]
+#[path = "obsidian_export_assets_tests.rs"]
+mod assets_tests;
 
 #[cfg(test)]
 mod tests {
@@ -592,6 +752,7 @@ mod tests {
             true,
             true,
             None,
+            false,
             None,
             &mut progress,
             &mut opener,
@@ -603,6 +764,13 @@ mod tests {
         assert!(vault.join("第一篇.md").is_file());
         assert!(vault.join("第二篇.md").is_file());
         assert!(msg.contains("已导出 2 篇"), "{msg}");
+
+        let (plain_dir, mut plain_opens) = (dir.path().join("PlainOut"), 0usize);
+        std::fs::create_dir_all(&plain_dir).unwrap();
+        let plain_msg = export_obsidian_items_with(
+            &backend, &ids[..1], &plain_dir, "", true, true, None, true, None, &mut progress, &mut |_, _| plain_opens += 1,
+        ).unwrap();
+        assert!(plain_dir.join("第一篇.md").is_file() && plain_msg.contains("已导出到文件夹") && plain_opens == 1);
     }
 
     #[test]

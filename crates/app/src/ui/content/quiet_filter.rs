@@ -25,7 +25,7 @@ impl AppView {
                     .repos
                     .iter()
                     .find(|repo| repo.id == source.repo_id)
-                    .map(|repo| repo.name.clone())
+                    .map(crate::ui::quiet_gallery_view::quiet_repo_display_name)
             })
             .collect();
 
@@ -174,5 +174,151 @@ impl AppView {
             wrap.into_any_element()
         };
         menu.push(wrap, h);
+    }
+}
+
+impl AppView {
+    /// Eagle 只读视图的文件夹浏览入口：复用外部图库筛选弹层与现有控件，
+    /// 展示内存目录中的可见文件夹层次；不读盘、不创建索引。
+    pub(super) fn fill_quiet_eagle_filter_popup(
+        &mut self,
+        menu: &mut crate::ui::menu::MenuPanel,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let p = self.palette;
+        let selected = self
+            .quiet
+            .folder_filter
+            .eagle_folder
+            .as_ref()
+            .map(|scope| scope.id.clone());
+        menu.block();
+        let clear = if selected.is_some() {
+            let key = "qpop:eagle:clear";
+            let hover = self.hover_value(key);
+            div()
+                .id(key)
+                .h(px(18.))
+                .px(px(5.))
+                .rounded(px(5.))
+                .flex()
+                .items_center()
+                .cursor_pointer()
+                .bg(alpha_mul(p.hover, 0.55 + 0.45 * hover))
+                .text_size(px(11.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(mix(p.text_secondary, p.text, hover))
+                .child(crate::i18n::t("全部素材"))
+                .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                    this.set_hover_target(key, if *h { 1. } else { 0. });
+                    cx.notify();
+                }))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.clear_quiet_folder_filter(cx);
+                }))
+                .into_any_element()
+        } else {
+            div().into_any_element()
+        };
+        menu.push(
+            section_head_with(crate::i18n::t("Eagle 文件夹"), clear, &p),
+            SEC_HEAD_TOTAL,
+        );
+        let Some(nav) = self.quiet.eagle_folders.clone() else {
+            menu.block();
+            menu.push(
+                div()
+                    .px(px(menu_metrics::ROW_PAD_X))
+                    .py(px(6.))
+                    .text_size(px(11.5))
+                    .text_color(p.text_tertiary)
+                    .child(crate::i18n::t("正在载入可见文件夹…")),
+                28.0,
+            );
+            return;
+        };
+        let total = self
+            .quiet
+            .folder_filter
+            .saved
+            .as_ref()
+            .map(|saved| saved.flat.len())
+            .unwrap_or(self.quiet.flat.len());
+        let all_selected = selected.is_none();
+        let all_key = "qpop:eagle:all";
+        let all_hover = self.hover_value(all_key);
+        menu.block();
+        menu.push(
+            h_flex()
+                .pl(px(4.))
+                .child(
+                    soft_chip(
+                        all_key,
+                        &crate::i18n::tf(
+                            "全部素材 · {n} 张",
+                            &[("n", format!("{total}"))],
+                        ),
+                        all_selected,
+                        all_hover,
+                        &p,
+                    )
+                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                        this.set_hover_target(all_key, if *h { 1. } else { 0. });
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.select_eagle_folder(None, cx);
+                    })),
+                ),
+            26.0,
+        );
+        let rows = nav.flatten();
+        if rows.is_empty() {
+            menu.block();
+            menu.push(
+                div()
+                    .px(px(menu_metrics::ROW_PAD_X))
+                    .py(px(6.))
+                    .text_size(px(11.5))
+                    .text_color(p.text_tertiary)
+                    .child(crate::i18n::t("这个 Eagle 图库还没有可见文件夹")),
+                28.0,
+            );
+            return;
+        }
+        menu.block();
+        for (depth, scope) in rows {
+            let active = selected.as_deref() == Some(scope.id.as_str());
+            let key = format!("qpop:eagle:folder:{}", scope.id);
+            let hover = self.hover_value(&key);
+            let folder_id = scope.id.clone();
+            let indent = 4.0 + depth as f32 * 14.0;
+            menu.push(
+                h_flex()
+                    .pl(px(indent))
+                    .child(
+                        soft_chip(&key, &scope.name, active, hover, &p)
+                            .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                                this.set_hover_target(&key, if *h { 1. } else { 0. });
+                                cx.notify();
+                            }))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.select_eagle_folder(Some(folder_id.clone()), cx);
+                            })),
+                    ),
+                26.0,
+            );
+        }
+        menu.block();
+        menu.push(
+            div()
+                .px(px(menu_metrics::PANEL_PAD + 2.0))
+                .text_size(px(10.5))
+                .line_height(relative(1.45))
+                .text_color(p.text_tertiary)
+                .child(crate::i18n::t("只读浏览 Eagle 内存目录中的可见文件夹；受保护文件夹不会显示。")),
+            30.0,
+        );
     }
 }

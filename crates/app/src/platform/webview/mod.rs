@@ -15,6 +15,7 @@ pub(crate) mod freeze;
 mod links;
 pub(crate) mod protocol;
 pub(crate) mod video_player;
+mod video_control;
 
 #[cfg(target_os = "macos")]
 mod macos;
@@ -201,7 +202,7 @@ pub struct SnapshotHost {
     ipc_tx: async_channel::Sender<String>,
     ipc_rx: async_channel::Receiver<String>,
     viewport: Rc<Cell<(f32, f32, f32, f32, f32)>>,
-    live: Option<active::Live>,
+    live: Option<Box<dyn NativeWebView>>,
     state: SnapshotState,
     mounted_item: Option<String>,
     mounted_source_url: Option<String>,
@@ -210,6 +211,8 @@ pub struct SnapshotHost {
     freeze: FreezeController,
     create_gen: u64,
     video_generation: u64,
+    /// 已收到当前代次 `video-ready` 的页面代次；换页/重载/挂起立即失效。
+    video_script_ready_generation: Option<u64>,
     /// 加载期主题底色（应用画布色）。
     backdrop: (u8, u8, u8),
     idle_since: Option<Instant>,
@@ -248,6 +251,7 @@ impl SnapshotHost {
             freeze: FreezeController::default(),
             create_gen: 0,
             video_generation: 0,
+            video_script_ready_generation: None,
             backdrop: (255, 255, 255),
             idle_since: None,
             sheltered: false,
@@ -322,6 +326,7 @@ impl SnapshotHost {
                     self.reap_wakeup_due = true;
                 }
                 self.create_gen += 1;
+                self.video_script_ready_generation = None;
                 if matches!(self.state, SnapshotState::Creating) {
                     self.state = SnapshotState::Idle;
                 }
@@ -370,6 +375,7 @@ impl SnapshotHost {
         if item_changed {
             self.freeze.clear();
             self.adopt_sig = None;
+            self.video_script_ready_generation = None;
             self.create_gen += 1;
             if matches!(self.state, SnapshotState::Creating) {
                 self.state = SnapshotState::Idle;
@@ -377,6 +383,7 @@ impl SnapshotHost {
         }
         if video_mode && reload_needed {
             self.video_generation += 1;
+            self.video_script_ready_generation = None;
         }
         let mount = MountedSnapshot {
             item_id: frame.item_id.clone(),
@@ -417,6 +424,7 @@ impl SnapshotHost {
                 return actions;
             }
             self.create_gen += 1;
+            self.video_script_ready_generation = None;
             self.state = SnapshotState::Creating;
             self.applied.reset();
             self.sheltered = false;
@@ -443,6 +451,7 @@ impl SnapshotHost {
                     "load {url} item_changed={item_changed} sheltered={}",
                     self.sheltered
                 ));
+                self.video_script_ready_generation = None;
                 if self.mounted_video.is_some() {
                     let _ = live.eval(pause_video_js());
                 }
@@ -527,7 +536,7 @@ impl SnapshotHost {
     /// 只接收当前条目、视频和页面代次发出的消息。
     #[doc(hidden)]
     pub fn current_video_event(
-        &self,
+        &mut self,
         message: &str,
         item_id: &str,
         video_id: &str,
@@ -535,7 +544,22 @@ impl SnapshotHost {
         if !self.has_video(item_id, video_id) {
             return None;
         }
-        video_player::parse_mounted_video_event(message, video_id, self.video_generation)
+        let event = video_player::parse_mounted_video_event(
+            message,
+            video_id,
+            self.video_generation,
+        )?;
+        if matches!(event, VideoIpcEvent::Ready { .. }) {
+            // 页面脚本可能比 install 回调更早到：Creating 时也记录当前代次就绪，
+            // install 时不再清掉，避免首帧加载窗口出现“脚本永不就绪”的假阴性。
+            match self.state {
+                SnapshotState::Creating => {}
+                SnapshotState::Ready if self.video_command_live() => {}
+                _ => return None,
+            }
+            self.video_script_ready_generation = Some(self.video_generation);
+        }
+        Some(event)
     }
 
     /// 设置加载期主题底色（应用画布色）：只影响空文档期的原生/页面底色，
@@ -549,28 +573,6 @@ impl SnapshotHost {
         if let Ok(mut guard) = self.video_options.write() {
             *guard = opts;
         }
-    }
-
-    /// 向当前视频播放页派发轻量控制命令（仅限固定白名单命令名，不含外部输入）。
-    /// 同步暂停当前内嵌视频（遮挡冻结 / 关闭卸载前调用）。
-    pub(crate) fn pause_video(&self) {
-        if let Some(live) = &self.live {
-            let _ = live.eval(pause_video_js());
-        }
-    }
-
-    pub(crate) fn eval_video_cmd(&self, cmd: &str) {
-        let Some(live) = &self.live else {
-            return;
-        };
-        if !matches!(
-            cmd,
-            "toggle" | "pause" | "seek:-5" | "seek:+5" | "vol:+5" | "vol:-5" | "mute" | "speed"
-        ) {
-            return;
-        }
-        let js = format!("window.__ffVideoCmd&&window.__ffVideoCmd('{cmd}');");
-        let _ = live.eval(&js);
     }
 
     /// 关闭快照页内一次性配图菜单（GPUI 侧收到 Esc 时兜底，不触碰遮挡矩阵）。
@@ -602,7 +604,12 @@ impl SnapshotHost {
         let _ = live.eval(&js);
     }
 
-    pub(crate) fn install(&mut self, generation: u64, live: active::Live, item_id: &str) {
+    pub(crate) fn install<L: NativeWebView + 'static>(
+        &mut self,
+        generation: u64,
+        live: L,
+        item_id: &str,
+    ) {
         trace(format!(
             "install generation={generation} current={} id={item_id}",
             self.create_gen
@@ -624,7 +631,7 @@ impl SnapshotHost {
             }
             InstallVerdict::Accept => {}
         }
-        self.live = Some(live);
+        self.live = Some(Box::new(live));
         self.state = SnapshotState::Ready;
         self.applied.reset();
         self.sheltered = false;
@@ -667,6 +674,7 @@ impl SnapshotHost {
         }
         self.create_gen += 1;
         self.state = SnapshotState::Idle;
+        self.video_script_ready_generation = None;
         self.mounted_item = None;
         self.mounted_source_url = None;
         self.mounted_video = None;

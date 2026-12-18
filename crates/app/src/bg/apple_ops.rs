@@ -1,4 +1,4 @@
-//! Apple / iCloud 照片与本地视频封面相关的后台任务实现（在独立有界工作池中执行）。
+//! iCloud 照片与本地视频封面相关的后台任务实现（在独立有界工作池中执行）。
 
 #![cfg(not(target_family = "wasm"))]
 
@@ -93,6 +93,9 @@ fn send_preview_result(
             Err(message) => AppleFetchOutcome::Failed(message),
         },
         ThumbOutcome::CloudOnly => AppleFetchOutcome::CloudOnly,
+        ThumbOutcome::TimedOut(message) | ThumbOutcome::Busy(message) => {
+            AppleFetchOutcome::Failed(message)
+        }
         ThumbOutcome::Failed(message) => AppleFetchOutcome::Failed(message),
         ThumbOutcome::Canceled => AppleFetchOutcome::Canceled,
     };
@@ -149,6 +152,7 @@ fn run_apple_scan(
             gallery: fullfold_core::apple_photos::gallery_from_assets(assets),
             scan_ms: started.elapsed().as_millis() as u64,
             cache_used: false,
+            eagle_folders: None,
         });
     if cancel.load(Ordering::Relaxed) {
         let _ = tx.send(Msg::QuietGalleryCanceled {
@@ -265,11 +269,10 @@ pub(super) fn run_job(tx: &MsgSink, backend: Option<&SharedBackend>, job: Job) {
         Job::ApplePhotosAutoThumb {
             local_id,
             px,
-            dest,
             generation,
             cancel,
         } => {
-            super::apple_thumb::run_auto_thumb_job(tx, local_id, px, dest, generation, cancel);
+            super::apple_thumb::run_auto_thumb_job(tx, local_id, px, generation, cancel);
         }
         Job::ApplePhotosPreview {
             local_id,
@@ -336,12 +339,22 @@ pub(super) fn run_job(tx: &MsgSink, backend: Option<&SharedBackend>, job: Job) {
                     let _ = std::fs::remove_file(&dest);
                     return;
                 }
+                ThumbOutcome::TimedOut(message) | ThumbOutcome::Busy(message) => {
+                    let _ = std::fs::remove_file(&dest);
+                    AppleFetchOutcome::Failed(message)
+                }
                 ThumbOutcome::Failed(message) => {
                     let _ = std::fs::remove_file(&dest);
                     AppleFetchOutcome::Failed(message)
                 }
             };
             send_video_result(tx, local_id, generation, result);
+        }
+        Job::ApplePhotosAlbums { repo_id, generation, epoch, limited_ids, cancel } => {
+            let result = crate::platform::apple_photos::fetch_albums_cancellable(limited_ids.as_deref(), Some(cancel.as_ref()));
+            if !cancel.load(Ordering::Relaxed) {
+                let _ = tx.send(Msg::ApplePhotosAlbums { repo_id, generation, epoch, result });
+            }
         }
         Job::ApplePhotosImport {
             items,
@@ -379,6 +392,7 @@ pub(super) fn run_job(tx: &MsgSink, backend: Option<&SharedBackend>, job: Job) {
             cache: _,
             kind,
             cancel,
+            force_reload: _,
         } => {
             debug_assert_eq!(
                 kind,
@@ -438,6 +452,9 @@ fn outcome_failure(outcome: crate::platform::apple_photos::ThumbOutcome) -> Prep
     match outcome {
         ThumbOutcome::CloudOnly => PrepFailure::CloudOnly,
         ThumbOutcome::Canceled => PrepFailure::Canceled,
+        ThumbOutcome::TimedOut(message) | ThumbOutcome::Busy(message) => {
+            PrepFailure::Failed(message)
+        }
         ThumbOutcome::Failed(message) => PrepFailure::Failed(message),
         ThumbOutcome::Ready(_) => {
             PrepFailure::Failed(crate::i18n::t("照片数据为空").to_string())
@@ -511,6 +528,8 @@ where
             }
             // 原件导出云端/本地失败或未落盘：一律安全回退到转码路径。
             ThumbOutcome::CloudOnly
+            | ThumbOutcome::TimedOut(_)
+            | ThumbOutcome::Busy(_)
             | ThumbOutcome::Failed(_)
             | ThumbOutcome::Ready(_) => {
                 let _ = std::fs::remove_dir_all(&tmp_dir);
@@ -604,6 +623,10 @@ fn prepare_apple_video_source(
             let _ = std::fs::remove_dir_all(&tmp_dir);
             Err(PrepFailure::Canceled)
         }
+        ThumbOutcome::TimedOut(message) | ThumbOutcome::Busy(message) => {
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+            Err(PrepFailure::Failed(message))
+        }
         ThumbOutcome::Failed(message) => {
             let _ = std::fs::remove_dir_all(&tmp_dir);
             Err(PrepFailure::Failed(message))
@@ -670,7 +693,8 @@ fn run_apple_import(
                 continue;
             }
         };
-        let outcome = backend.import_cancelable(vec![source], cancel.as_ref(), &mut |_| {});
+        let src = format!("{}{}", fullfold_core::quiet_gallery::APPLE_PHOTO_SOURCE_PREFIX, item.local_id);
+        let outcome = backend.import_cancelable(vec![source.with_source_path(src)], cancel.as_ref(), &mut |_| {});
         if let Some(dir) = tmp_dir {
             let _ = std::fs::remove_dir_all(dir);
         }
@@ -700,29 +724,8 @@ fn run_apple_import(
 }
 
 /// 写入缓存文件（先写同目录临时文件再改名，避免半截文件被 UI 读取），写后按需轻量裁剪。
-pub(super) fn write_cache_file(dest: &Path, bytes: &[u8]) -> std::result::Result<(), String> {
-    if let Some(parent) = dest.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| {
-            crate::i18n::tf("创建缓存目录失败：{}", &[("0", e.to_string())])
-        })?;
-    }
-    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let mut tmp = dest.as_os_str().to_os_string();
-    tmp.push(format!(".{seq}.tmp"));
-    let tmp = PathBuf::from(tmp);
-    std::fs::write(&tmp, bytes).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        crate::i18n::tf("写入缓存失败：{}", &[("0", e.to_string())])
-    })?;
-    std::fs::rename(&tmp, dest).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        crate::i18n::tf("替换缓存失败：{}", &[("0", e.to_string())])
-    })?;
-    fullfold_core::cache::trim_after_cache_write(dest, Some(dest));
-    if !dest.is_file() {
-        return Err(crate::i18n::t("缓存文件写入后丢失").to_string());
-    }
-    Ok(())
+pub(crate) fn write_cache_file(dest: &Path, bytes: &[u8]) -> std::result::Result<(), String> {
+    crate::platform::apple_photos::write_cache_file(dest, bytes)
 }
 
 /// 进程内有限的视频元数据缓存：同一文件（路径 + mtime + 大小）未变化时不再重复 AVFoundation 探测。

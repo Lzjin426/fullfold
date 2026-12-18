@@ -29,8 +29,15 @@ pub fn run_desktop() {
     // 不注册则窗口永远留在 Dock 或关窗后无法重开；其它平台无此事件，只有 install 收口 mac。
     #[cfg(target_os = "macos")]
     macos_reopen::install(&app);
+    // 在 app.run 创建 GPUIApplicationDelegate 实例之前补可取消的正常退出钩子。
+    crate::platform::quit_guard::install_platform_quit_hook();
 
     app.run(move |cx| {
+        crate::platform::quit_guard::register_runtime(cx.to_async());
+        cx.intercept_keystrokes(|event, window, cx| {
+            crate::app::exit_guard::intercept_app_quit_keystroke(event, window, cx);
+        })
+        .detach();
         gpui_kit::init(cx);
         // 进程级身份：只有开发版设置显式 AppUserModelID（Windows 任务栏/通知）；
         // 正式版保持系统按 exe 路径推导的隐式身份，与安装器快捷方式一致，避免固定任务栏后出现双图标。
@@ -70,6 +77,40 @@ pub(super) fn main_window(cx: &App) -> Option<MainWindow> {
     cx.try_global::<MainWindow>()
         .filter(|main| cx.windows().contains(&main.handle))
         .cloned()
+}
+
+/// 平台正常终止检查：交给主窗统一退出协调器，无主窗时直接放行。
+pub(crate) fn handle_platform_termination(
+    cx: &mut App,
+) -> crate::platform::quit_guard::PlatformTerminateDecision {
+    use crate::platform::quit_guard::PlatformTerminateDecision;
+    let Some(main) = main_window(cx) else {
+        return PlatformTerminateDecision::Allow;
+    };
+    main.handle
+        .update(cx, |_, window, cx| {
+            main.view
+                .update(cx, |view, cx| {
+                    view.handle_platform_terminate_request(window, cx)
+                })
+                .unwrap_or(PlatformTerminateDecision::Allow)
+        })
+        .unwrap_or(PlatformTerminateDecision::Allow)
+}
+
+/// Windows 可取消会话结束（WM_QUERYENDSESSION）：有保护项时返回 false 阻止关机/注销。
+#[cfg(target_os = "windows")]
+pub(crate) fn handle_windows_session_end(cx: &mut App) -> bool {
+    let Some(main) = main_window(cx) else {
+        return true;
+    };
+    main.handle
+        .update(cx, |_, _window, cx| {
+            main.view
+                .update(cx, |view, cx| view.prepare_windows_session_end(cx))
+                .unwrap_or(false)
+        })
+        .unwrap_or(false)
 }
 
 /// 打开主窗口（首次启动与 macOS 关窗后点 Dock 重开共用）。

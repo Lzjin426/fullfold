@@ -139,7 +139,7 @@ fn reader_column_pads(pane_w: f32, content_max_w: f32, side_pad: f32) -> (f32, f
     (gutter + side_pad, gutter + side_pad)
 }
 
-/// 右侧划词标注抽屉的固定宽度（与 `render_annotations_sidebar` 同源）。
+/// 窄屏/快照标注面板的固定宽度（与 `render_annotation_panel` 同源）。
 const ANNO_DRAWER_W: f32 = 276.0;
 /// 正文列可读下限：常规版宽（740）的一半。抽屉并排会把正文压到这条线以下时，
 /// 抽屉改为覆盖式浮层，不再继续挤压正文。
@@ -180,9 +180,13 @@ fn anno_text_width(pane_w: f32, content_max_w: f32) -> f32 {
     (narrowed - l - r).max(0.0)
 }
 
-/// 批注抽屉布局判定：并排为默认；正文会跌破可读下限时转浮层。
-/// `prev` 为上一帧模式，用于滞回：已并排跌到下限定值才转浮层，
-/// 已浮层要宽过「下限 + 滞回带」才回并排。
+/// 标注面板打开时的右栏模式：纯净阅读与网页快照都并排占位，让正文按收窄后的
+/// 宽度重排；覆盖浮层会硬裁标题/正文/图片，不再用于实际布局。
+pub(crate) fn annotation_panel_mode(open: bool) -> Option<AnnoDrawerMode> {
+    open.then_some(AnnoDrawerMode::SideBySide)
+}
+
+/// 旧抽屉布局判定（保留纯函数供既有单测引用，新布局不再调用）。
 fn anno_drawer_mode(
     pane_w: f32,
     content_max_w: f32,
@@ -232,6 +236,8 @@ pub(crate) struct ClipReaderState {
     /// 正文滚动事件登记的一次「补 1 帧」标记：由正文渲染帧安全消费，
     /// 不在事件回调里调用 `window.request_animation_frame()`（空渲染栈会 panic）。
     pub scroll_followup_frame: bool,
+    /// 上一次渲染记录的块内滚动像素（用于检测同块内滚动/跳转，驱动边注随文补帧）。
+    pub last_scroll_px: i32,
     pub active_hl_color: String,
     /// 下次划词默认画笔样式（与颜色一起跨文章保留）。
     pub active_hl_style: HighlightStyle,
@@ -254,6 +260,11 @@ pub(crate) struct ClipReaderState {
     pub margin_user_collapsed: bool,
     /// 上一帧是否展示旁浮边注（供 devtools / 收拢判定）。
     pub margin_visible: bool,
+    /// 旁浮边注锚定区与底部「仅网页快照」未锚定区的独立滚动句柄。
+    pub margin_anchored_scroll: ScrollHandle,
+    pub margin_unanchored_scroll: ScrollHandle,
+    /// 上一次将激活边注卡自动滚入视野时的标注 ID（避免每帧把用户手动滚动拉回）。
+    pub margin_scrolled_active_id: Option<String>,
     /// Esc 取消批注编辑：吃掉随后可能到达的 Blur 提交。
     pub hl_note_cancel: bool,
     pub typography_open: bool,
@@ -308,21 +319,42 @@ pub(crate) struct ClipReaderState {
     pub toc_pinned: bool,
     /// Esc / 点卡片外临时压下；指针重新进入刻度条后复位。
     pub toc_dismissed: bool,
+    /// 目录展开进度（0 收起，1 展开）；支持中途反向与减弱动态瞬时落位。
+    pub toc_anim: crate::motion::Tween,
+    /// 移出后的延迟收起代数：再次进入或重新移出都会递增以取消旧计时器。
+    pub toc_close_gen: u64,
+    /// 指针已移出、等待延迟收起；期间卡片保持展开且可重新进入取消。
+    pub toc_close_pending: bool,
+    /// 当前展开内联八色板的标注 ID（仅按需展开，不再常驻八色点）。
+    pub anno_palette_id: Option<String>,
     /// 打开后要定位并滚到的搜索词（来自 Ctrl+K 正文命中 / 就地搜索）；
     /// 正文解析就绪后消费一次即清。
     pub pending_find: Option<String>,
+    /// 从图库出处/剪藏配图跳回时待滚到的正文配图目标；消费一次即清。
+    pub pending_image_focus: Option<String>,
+    /// 刚定位到的正文配图（短暂外圈强调）；超时或换文章清除。
+    pub focused_image_dest: Option<String>,
+    /// 定位高亮代次：连续跳转时旧计时器作废。
+    pub image_focus_epoch: u64,
     /// 页内查找条（纯净阅读 ⌘/Ctrl+F）：输入实体 + 命中运行态。
     pub find: ReaderFind,
     /// 最近一帧的逻辑滚动位置（块下标），E2E 取证与目录跟随共用。
     pub last_scroll_top: Option<usize>,
     /// 正文配图的图库入库状态与在飞请求（切文重置）。
     pub image_adopt: crate::image_adopt::ImageAdoptState,
+    /// X / 小红书多图图集当前展示下标（切文重置）。
+    pub social_media_ix: usize,
+    /// X / 小红书多图图集显式展开/收起状态（`None` 按默认策略；切文重置）。
+    pub social_deck_open: Option<bool>,
+    /// 三类网页模板的交互状态（切文/提交/加载失败时重置）。
+    pub template_state: TemplateViewState,
 }
 
 impl ClipReaderState {
-    /// 目录当前是否可见：悬停展开或点击固定，且未被 Esc / 外点临时压下。
+    /// 目录当前是否处于展开目标：悬停、固定或移出后的延迟收起期内，且未被 Esc / 外点压下。
     pub(crate) fn toc_open(&self) -> bool {
-        (self.toc_hovered || self.toc_pinned) && !self.toc_dismissed
+        (self.toc_hovered || self.toc_pinned || self.toc_close_pending)
+            && !self.toc_dismissed
     }
 }
 
@@ -426,6 +458,7 @@ impl ClipReaderState {
             was_selecting: false,
             sync_sel_frames: 0,
             scroll_followup_frame: false,
+            last_scroll_px: 0,
             active_hl_color: fullfold_core::highlight::DEFAULT_HIGHLIGHT_COLOR.to_string(),
             active_hl_style: HighlightStyle::Highlight,
             sel_anchor_pos: None,
@@ -439,6 +472,9 @@ impl ClipReaderState {
             hover_gen: 0,
             margin_user_collapsed: false,
             margin_visible: false,
+            margin_anchored_scroll: ScrollHandle::new(),
+            margin_unanchored_scroll: ScrollHandle::new(),
+            margin_scrolled_active_id: None,
             hl_note_cancel: false,
             typography_open: false,
             archive_confirm_open: false,
@@ -467,10 +503,20 @@ impl ClipReaderState {
             toc_hovered: false,
             toc_pinned: false,
             toc_dismissed: false,
+            toc_anim: crate::motion::Tween::new(0.0),
+            toc_close_gen: 0,
+            toc_close_pending: false,
+            anno_palette_id: None,
             pending_find: None,
+            pending_image_focus: None,
+            focused_image_dest: None,
+            image_focus_epoch: 0,
             find: ReaderFind::default(),
             last_scroll_top: None,
             image_adopt: crate::image_adopt::ImageAdoptState::default(),
+            social_media_ix: 0,
+            social_deck_open: None,
+            template_state: TemplateViewState::default(),
         }
     }
 
@@ -487,6 +533,7 @@ impl ClipReaderState {
         self.peek_hl_id = None;
         self.hovered_hl_id = None;
         self.hover_gen = self.hover_gen.wrapping_add(1);
+        self.anno_palette_id = None;
         self.image_width_drag = None;
         self.image_width_hint = None;
         self.image_hover_target = None;
@@ -504,7 +551,10 @@ impl ClipReaderState {
 
 mod logic;
 use logic::*;
+mod template;
+pub(crate) use template::TemplateViewState;
 mod find;
+mod image_focus;
 use find::*;
 pub(crate) use logic::{
     is_reader_top_tip_key, preferred_reader_image, resolve_reader_font,
@@ -562,10 +612,12 @@ mod toolbar;
 mod pane;
 mod snapshot;
 mod article;
+mod social;
 mod toc;
+mod clip_images_bar;
 mod images_annotations;
 mod bottom;
-mod annotations;
+pub(crate) mod annotations;
 
 
 /// 阅读器来源行的站点名：x.com / twitter.com 统一显示简洁的 `X`，其余保持主机名。
@@ -614,9 +666,20 @@ pub(crate) fn clip_source_line(item: &Item) -> String {
     parts.join(" · ")
 }
 
-/// 批注输入框：回车与失焦都必须提交，避免未按回车的草稿丢失。
+/// 批注输入框：仅 Enter（不含 Shift/修饰键）提交落盘；失焦只暂存为未提交草稿。
 pub(crate) fn note_commits_on(event: &InputEvent) -> bool {
-    matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur)
+    matches!(
+        event,
+        InputEvent::PressEnter {
+            secondary: false,
+            shift: false
+        }
+    )
+}
+
+/// 批注输入框失焦时暂存草稿（不自动落盘）。
+pub(crate) fn note_stashes_on(event: &InputEvent) -> bool {
+    matches!(event, InputEvent::Blur)
 }
 
 /// 正文加载完成后的等待门：只有确实存在需要现解码的图片
@@ -632,12 +695,22 @@ fn reader_wait_frames(plan: &crate::reader_frames::HydratePlan) -> bool {
 /// 记入失败列表后，顶部的「N 张外链图片未本地化」提示才能如实反映正文里的图片。
 /// 返回本次新增的条数。
 pub(crate) fn record_remote_images(failed: &mut Vec<String>, markdown: &str) -> usize {
+    let targets = crate::reader_frames::collect_remote_image_targets(markdown);
+    record_remote_image_targets(failed, &targets)
+}
+
+/// 把模板里的远程图片补记到失败列表，按原始地址去重，避免与正文失败或重复扫描累计。
+pub(crate) fn record_remote_image_targets(failed: &mut Vec<String>, urls: &[String]) -> usize {
     let mut added = 0;
-    for url in crate::reader_frames::collect_remote_image_targets(markdown) {
+    for raw in urls {
+        let url = raw.trim();
+        if !(url.starts_with("http://") || url.starts_with("https://") || url.starts_with("//")) {
+            continue;
+        }
         if failed.iter().any(|seen| seen.trim() == url) {
             continue;
         }
-        failed.push(url);
+        failed.push(url.to_string());
         added += 1;
     }
     added

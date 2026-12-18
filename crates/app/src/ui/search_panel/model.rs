@@ -3,7 +3,112 @@
 //! 这里不碰 GPUI，渲染层、键盘层与单元测试共用同一套语义，
 //! 避免「前缀 / 右侧范围开关 / 空态判断」各写一遍而漂移。
 
-use crate::api::{ItemKind, ItemSummary, ScopeFilter};
+use super::{PanelFilters, PanelHit, SearchPanel};
+use crate::api::{
+    ExternalItemOrigin, ItemId, ItemKind, ItemSourceKind, ItemSummary, ScopeFilter,
+};
+
+/// 统一搜索的来源筛选维度（全部 / Fullfold 本地 / Quiet / Obsidian / 本机文件夹 / Eagle）。
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum PanelSourceFilter {
+    #[default]
+    All,
+    Local,
+    Quiet,
+    Obsidian,
+    Folder,
+    Eagle,
+}
+
+impl PanelSourceFilter {
+    pub const ALL_OPTIONS: [Self; 6] = [
+        Self::All,
+        Self::Local,
+        Self::Quiet,
+        Self::Obsidian,
+        Self::Folder,
+        Self::Eagle,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::All => crate::i18n::t("全部来源"),
+            Self::Local => "Fullfold",
+            Self::Quiet => "Quiet",
+            Self::Obsidian => "Obsidian",
+            Self::Folder => crate::i18n::t("本机"),
+            Self::Eagle => "Eagle",
+        }
+    }
+
+    pub fn matches_item(self, item: &ItemSummary) -> bool {
+        match self {
+            Self::All => true,
+            Self::Local => item.origin.is_none(),
+            Self::Quiet => item.origin.as_ref().is_some_and(|o| o.source == ItemSourceKind::Quiet),
+            Self::Obsidian => item
+                .origin
+                .as_ref()
+                .is_some_and(|o| o.source == ItemSourceKind::Obsidian),
+            Self::Folder => item
+                .origin
+                .as_ref()
+                .is_some_and(|o| o.source == ItemSourceKind::Folder),
+            Self::Eagle => item
+                .origin
+                .as_ref()
+                .is_some_and(|o| o.source == ItemSourceKind::Eagle),
+        }
+    }
+
+    pub fn includes_internal_body(self) -> bool {
+        matches!(self, Self::All | Self::Local)
+    }
+}
+
+/// 按来源筛选合并后的标题命中列表。
+pub fn filter_panel_title_hits(hits: &[ItemSummary], filter: PanelSourceFilter) -> Vec<ItemSummary> {
+    if filter == PanelSourceFilter::All {
+        return hits.to_vec();
+    }
+    hits.iter()
+        .filter(|item| filter.matches_item(item))
+        .cloned()
+        .collect()
+}
+
+/// 统计各来源命中条数（用于筛选条角标；正文命中计入 All 与 Local）。
+pub fn count_panel_sources(
+    internal: &[ItemSummary],
+    external: &[ItemSummary],
+    body_count: usize,
+) -> [(PanelSourceFilter, usize); 6] {
+    let local = internal.len() + body_count;
+    let mut quiet = 0usize;
+    let mut obsidian = 0usize;
+    let mut folder = 0usize;
+    let mut eagle = 0usize;
+    for item in external {
+        if let Some(origin) = &item.origin {
+            match origin.source {
+                ItemSourceKind::Quiet => quiet += 1,
+                ItemSourceKind::Obsidian => obsidian += 1,
+                ItemSourceKind::Folder => folder += 1,
+                ItemSourceKind::Eagle => eagle += 1,
+                ItemSourceKind::Internal => {}
+            }
+        }
+    }
+    let all = local + quiet + obsidian + folder + eagle;
+    [
+        (PanelSourceFilter::All, all),
+        (PanelSourceFilter::Local, local),
+        (PanelSourceFilter::Quiet, quiet),
+        (PanelSourceFilter::Obsidian, obsidian),
+        (PanelSourceFilter::Folder, folder),
+        (PanelSourceFilter::Eagle, eagle),
+    ]
+}
 
 /// 合并内部标题命中与外部图片命中：图像在前（内部图像 → 外部图像），剪藏/视频在后。
 ///
@@ -161,12 +266,15 @@ pub(crate) fn search_panel_geometry(viewport_w: f32, viewport_h: f32) -> SearchP
     let width = SEARCH_PANEL_WIDTH_MAX.min((viewport_w - 24.0).max(240.0));
     let left = ((viewport_w - width) * 0.5).max(12.0);
     let top = SEARCH_PANEL_TOP_ANCHOR;
+    // 第四版整框上限 660，并受当前可用视口高度约束；正文基准高度不高于整框上限。
+    let available = (viewport_h - top - 24.0).max(220.0);
+    let max_h = available.min(660.0);
     SearchPanelGeometry {
         left,
         top,
         width,
-        max_h: (viewport_h - top - 24.0).max(220.0),
-        body_max_h: (viewport_h - top - 118.0).max(120.0),
+        max_h,
+        body_max_h: (viewport_h - top - 118.0).max(120.0).min(max_h),
     }
 }
 
@@ -248,6 +356,118 @@ pub fn title_highlight_spans(title: &str, query: &str) -> Vec<(usize, usize)> {
         }
     }
     merged
+}
+
+/// 搜索面板跳转后保留的返回状态：查询、筛选、预览与稳定命中身份。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SearchReturnState {
+    pub query: String,
+    pub scope: PanelScope,
+    pub source_filter: PanelSourceFilter,
+    pub filters: PanelFilters,
+    pub preview_open: bool,
+    pub hit: SearchReturnHit,
+    /// 旧行号兜底：稳定命中未恢复时回到原平铺行。
+    pub flat: usize,
+}
+
+/// 稳定命中身份：内部标题用条目 ID，外部图片用 origin，正文用条目 ID + 正文行位置。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SearchReturnHit {
+    InternalId(ItemId),
+    ExternalOrigin(ExternalItemOrigin),
+    Body { item_id: ItemId, position: usize },
+}
+
+impl SearchReturnState {
+    pub fn capture(panel: &SearchPanel, flat: usize) -> Option<Self> {
+        let hit = match panel.hit_at(flat)? {
+            PanelHit::Title(item) => match item.origin.clone() {
+                Some(origin) => SearchReturnHit::ExternalOrigin(origin),
+                None => SearchReturnHit::InternalId(item.id.clone()),
+            },
+            PanelHit::Body(body) => SearchReturnHit::Body {
+                item_id: body.id.clone(),
+                position: flat.saturating_sub(panel.title_shown()),
+            },
+        };
+        Some(Self {
+            query: panel.query.clone(),
+            scope: panel.scope,
+            source_filter: panel.source_filter,
+            filters: panel.v3.filters.clone(),
+            preview_open: panel.v3.preview_open,
+            hit,
+            flat,
+        })
+    }
+}
+
+impl SearchPanel {
+    /// 恢复返回搜索后的首次选中：优先稳定命中，找不到则用旧行号兜底；
+    /// 外部异步查询在途时保留目标，供回包后再次按稳定身份校正选中行。
+    pub(crate) fn begin_return_restore(&mut self) {
+        let Some(state) = self.v3.return_restore.as_ref() else {
+            return;
+        };
+        let hit = state.hit.clone();
+        let flat = state.flat;
+        if let Some(found) = self.return_hit_flat(&hit) {
+            self.selected = found;
+        } else {
+            let rows = self.flat_rows();
+            self.selected = if rows > 0 { flat.min(rows - 1) } else { 0 };
+        }
+        if !self.external_pending {
+            self.v3.return_restore = None;
+        }
+    }
+
+    /// 外部回包重建标题命中后按稳定身份校正选中行；回包完成才释放待恢复目标。
+    pub(crate) fn settle_return_restore(&mut self, complete: bool) {
+        let Some(state) = self.v3.return_restore.as_ref() else {
+            return;
+        };
+        let hit = state.hit.clone();
+        if let Some(found) = self.return_hit_flat(&hit) {
+            self.selected = found;
+        }
+        if complete {
+            self.v3.return_restore = None;
+        }
+    }
+
+    fn return_hit_flat(&self, hit: &SearchReturnHit) -> Option<usize> {
+        let rows = self.flat_rows();
+        let title_rows = self.title_shown();
+        let mut body_match = None;
+        for flat in 0..rows {
+            match (self.hit_at(flat), hit) {
+                (Some(PanelHit::Title(item)), SearchReturnHit::InternalId(id))
+                    if item.origin.is_none() && &item.id == id =>
+                {
+                    return Some(flat);
+                }
+                (Some(PanelHit::Title(item)), SearchReturnHit::ExternalOrigin(origin))
+                    if item.origin.as_ref() == Some(origin) =>
+                {
+                    return Some(flat);
+                }
+                (Some(PanelHit::Body(body)), SearchReturnHit::Body { item_id, position })
+                    if &body.id == item_id =>
+                {
+                    if flat.saturating_sub(title_rows) == *position {
+                        return Some(flat);
+                    }
+                    if body_match.is_none() {
+                        body_match = Some(flat);
+                    }
+                }
+                _ => {}
+            }
+        }
+        body_match
+    }
 }
 
 #[cfg(test)]

@@ -8,21 +8,21 @@ use crate::palette::{alpha_mul, mix, transparent};
 /// 设置页行尾交互控件统一视觉高度（按钮 / 下拉触发器 / 分段槽总高 / 单行输入框）。
 pub(crate) const CONTROL_H: f32 = 28.0;
 /// 按钮、下拉触发器与单行输入框统一圆角。
-pub(crate) const CONTROL_RADIUS: f32 = 7.0;
+pub(crate) const CONTROL_RADIUS: f32 = 8.0;
 /// 行尾交互控件统一字号。
-pub(crate) const CONTROL_FONT_SIZE: f32 = 12.5;
+pub(crate) const CONTROL_FONT_SIZE: f32 = 12.0;
 /// 分段槽外圆角。
-pub(crate) const SEG_RADIUS: f32 = 7.5;
+pub(crate) const SEG_RADIUS: f32 = 9.0;
 /// 分段槽内边距（上下各 2px + 滑块 24px = 总高 28px）。
-pub(crate) const SEG_PAD: f32 = 2.0;
+pub(crate) const SEG_PAD: f32 = 3.0;
 /// 分段槽内部滑块高度。
 pub(crate) const SEG_THUMB_H: f32 = 24.0;
 /// 分段槽内部滑块圆角。
-pub(crate) const SEG_THUMB_RADIUS: f32 = 5.5;
+pub(crate) const SEG_THUMB_RADIUS: f32 = 6.0;
 /// 设置页普通单行最小高度（紧凑节奏，约 40px）。
-pub(crate) const ROW_MIN_H: f32 = 40.0;
+pub(crate) const ROW_MIN_H: f32 = 49.0;
 /// 设置页分组之间纵向间距（15px）。
-pub(crate) const SECTION_GAP: f32 = 15.0;
+pub(crate) const SECTION_GAP: f32 = 22.0;
 
 /// 设置页控件宽度分档（单一真相源，杜绝各子页手写散落宽度）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,25 +57,107 @@ impl ControlWidth {
     }
 }
 
-/// 分组标题：深墨/亮白半粗体 13px，紧贴面块正上方 8px。
+/// 分组标题：中性次文字 12px 中粗，紧贴卡片正上方 8px。
 pub(super) fn group_label(text: &str, s: &SettingsStyle) -> Div {
     div()
-        .pl(px(2.))
-        .text_size(px(13.))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(s.text_strong)
+        .pl(px(3.))
+        .text_size(px(12.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(s.text2)
         .child(text.to_string())
 }
 
-/// 无边框、10px 大圆角、微明度平涂的整组面块。
+/// 13px 圆角、纯白 / 炭灰卡片的整组面块：浅色微浮、深色仅留 1px 细边。
 pub(crate) fn group_surface(s: &SettingsStyle) -> Div {
     v_flex()
-        .rounded(px(10.))
+        .rounded(px(13.))
         .bg(s.group_bg)
-        .py(px(1.))
+        .shadow(s.group_shadow.clone())
+        .px(px(15.))
+        .py(px(2.))
 }
 
-/// 设置分组：深墨标题 + 微明度整组面块；组内各行以左右内缩 12px 的极淡 1px 线隔开。
+/// 连接 / 存储 / 插件 / 高级页的应用行图标块：36px 圆角方块 + 细描边 + 中性图标。
+pub(crate) fn app_tile(s: &SettingsStyle, icon: IconName) -> Div {
+    div()
+        .w(px(36.))
+        .h(px(36.))
+        .flex_shrink_0()
+        .rounded(px(10.))
+        .bg(s.control_bg)
+        .border_1()
+        .border_color(s.border_soft)
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(icon_el(icon, 18., s.text2))
+}
+
+/// 应用行左侧信息：图标块 + 14px 半粗体主标题 + 可选多行说明。
+pub(crate) fn app_row_info_icon(
+    s: &SettingsStyle,
+    icon: IconName,
+    title: impl Into<String>,
+    descs: impl IntoIterator<Item = String>,
+) -> Div {
+    let mut col = v_flex()
+        .flex_1()
+        .min_w(px(0.))
+        .gap(px(2.))
+        .child(
+            div()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_size(px(14.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(s.text_strong)
+                .child(title.into()),
+        );
+    for desc in descs {
+        col = col.child(
+            div()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_size(px(11.5))
+                .line_height(relative(1.55))
+                .text_color(s.text2)
+                .child(desc),
+        );
+    }
+    h_flex()
+        .flex_1()
+        .min_w(px(0.))
+        .items_center()
+        .gap(px(11.))
+        .child(app_tile(s, icon))
+        .child(col)
+}
+
+/// 带 6px 状态点的短状态文案（连接状态 / 可用性）。
+pub(crate) fn status_dot_label(s: &SettingsStyle, label: impl Into<String>, ok: bool) -> Div {
+    h_flex()
+        .items_center()
+        .gap(px(6.))
+        .child(
+            div()
+                .w(px(6.))
+                .h(px(6.))
+                .flex_shrink_0()
+                .rounded(px(3.))
+                .bg(if ok { s.ok_dot } else { s.text3 }),
+        )
+        .child(
+            div()
+                .text_size(px(11.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(if ok { s.text2 } else { s.text3 })
+                .child(label.into()),
+        )
+}
+
+/// 设置分组：次文字标题 + 卡片面块；组内各行以极淡 1px 线隔开，行内左右留白由卡片统一提供。
 pub(super) fn section(label: &str, s: &SettingsStyle, rows: Vec<Div>) -> Div {
     let mut surface = group_surface(s);
     let mut iter = rows.into_iter();
@@ -83,17 +165,11 @@ pub(super) fn section(label: &str, s: &SettingsStyle, rows: Vec<Div>) -> Div {
         surface = surface.child(first);
         for row in iter {
             surface = surface
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .mx(px(12.))
-                        .h(px(1.))
-                        .bg(s.divider),
-                )
+                .child(div().flex_shrink_0().h(px(1.)).bg(s.divider))
                 .child(row);
         }
     }
-    v_flex().gap(px(6.)).child(group_label(label, s)).child(surface)
+    v_flex().gap(px(8.)).child(group_label(label, s)).child(surface)
 }
 
 /// 设置项左侧信息：标题 13px + 可选单行说明（11.5px，超长省略不溢出）。
@@ -128,7 +204,7 @@ pub(crate) fn row_info_lines(
                 .whitespace_nowrap()
                 .text_ellipsis()
                 .text_size(px(11.5))
-                .line_height(relative(1.4))
+                .line_height(relative(1.55))
                 .text_color(s.text2)
                 .child(desc),
         );
@@ -154,10 +230,9 @@ pub(super) fn setting_row_custom(
         .relative()
         .items_center()
         .justify_between()
-        .gap(px(14.))
+        .gap(px(13.))
         .min_h(px(ROW_MIN_H))
-        .px(px(12.))
-        .py(px(6.))
+        .py(px(9.))
         .child(info)
         .child(row_control(ctl))
 }
@@ -175,10 +250,9 @@ pub(super) fn setting_row_clickable_custom(
         .cursor_pointer()
         .items_center()
         .justify_between()
-        .gap(px(14.))
+        .gap(px(13.))
         .min_h(px(ROW_MIN_H))
-        .px(px(12.))
-        .py(px(6.))
+        .py(px(9.))
         .child(info)
         .child(row_control(ctl))
 }
@@ -259,7 +333,7 @@ pub(crate) fn button_shell(
         .id(id.to_string())
         .relative()
         .h(px(CONTROL_H))
-        .px(px(10.))
+        .px(px(11.))
         .rounded(px(CONTROL_RADIUS))
         .bg(bg)
         .items_center()
@@ -297,7 +371,7 @@ pub(crate) fn input_shell(s: &SettingsStyle, width: ControlWidth) -> Div {
     width.apply(
         h_flex()
             .h(px(CONTROL_H))
-            .px(px(9.))
+            .px(px(10.))
             .gap(px(6.))
             .rounded(px(CONTROL_RADIUS))
             .bg(s.control_bg)
@@ -367,7 +441,7 @@ pub(super) fn neutral_seg(s: &SettingsStyle) -> Div {
     h_flex()
         .relative()
         .flex_shrink_0()
-        .h(px(CONTROL_H))
+        .h(px(SEG_THUMB_H + SEG_PAD * 2.0))
         .items_center()
         .gap(px(2.))
         .p(px(SEG_PAD))
@@ -407,13 +481,26 @@ pub(super) fn neutral_seg_option(
 
 /// 单色墨黑开关（与导出弹窗 mono_switch 同源）：浅色墨黑配白点，暗色纯白配深点。
 pub(crate) fn ink_switch(s: &SettingsStyle, on: bool) -> Div {
+    let track = if on { s.switch_on } else { s.switch_off };
+    let border = if on {
+        crate::palette::transparent()
+    } else {
+        s.switch_off_border
+    };
+    let knob = if on {
+        s.switch_knob
+    } else {
+        s.switch_off_knob
+    };
     div()
-        .w(px(34.))
+        .w(px(33.))
         .h(px(20.))
         .flex_shrink_0()
         .rounded(px(crate::palette::RADIUS_PILL))
-        .p(px(2.))
-        .bg(if on { s.switch_on } else { s.switch_off })
+        .border_1()
+        .border_color(border)
+        .p(px(1.))
+        .bg(track)
         .flex()
         .items_center()
         .when(on, |d| d.justify_end())
@@ -422,7 +509,7 @@ pub(crate) fn ink_switch(s: &SettingsStyle, on: bool) -> Div {
                 .w(px(16.))
                 .h(px(16.))
                 .rounded(px(crate::palette::RADIUS_PILL))
-                .bg(s.switch_knob)
+                .bg(knob)
                 .shadow(s.knob_shadow.clone()),
         )
 }

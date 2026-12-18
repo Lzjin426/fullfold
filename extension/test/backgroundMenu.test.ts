@@ -6,7 +6,7 @@
  * 会话转交严格服从 storage 里的 VIDEO_AUTO_SESSION_KEY（默认开启，关闭则不转交）。
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { MENU_SAVE_ARTICLE } from '../src/lib/menus';
+import { MENU_SAVE_ARTICLE, MENU_SAVE_IMAGE } from '../src/lib/menus';
 
 const X_URL = 'https://x.com/alice/status/1876345801234567890';
 
@@ -54,6 +54,9 @@ interface Control {
   autoSession: boolean;
   captureBodies: Array<Record<string, unknown>>;
   sessionBodies: Array<Record<string, unknown>>;
+  imageLookup?: Record<string, unknown> | null;
+  failImageUrls?: string[];
+  fetchedImageUrls?: string[];
 }
 
 function json(body: unknown, status = 200): Response {
@@ -65,11 +68,12 @@ function json(body: unknown, status = 200): Response {
 
 interface BackgroundBridge {
   clickArticleMenu: () => void;
+  clickImageMenu: (srcUrl: string) => void;
 }
 
 function installChrome(control: Control): BackgroundBridge {
   const contextMenuListeners: Array<
-    (info: { menuItemId: string }, tab: chrome.tabs.Tab) => void
+    (info: { menuItemId: string; srcUrl?: string }, tab: chrome.tabs.Tab) => void
   > = [];
   const noopEvent = { addListener: () => undefined, removeListener: () => undefined };
   const store: Record<string, unknown> = {
@@ -89,7 +93,7 @@ function installChrome(control: Control): BackgroundBridge {
       update: () => undefined,
       create: () => undefined,
       onClicked: {
-        addListener: (fn: (info: { menuItemId: string }, tab: chrome.tabs.Tab) => void) => {
+        addListener: (fn: (info: { menuItemId: string; srcUrl?: string }, tab: chrome.tabs.Tab) => void) => {
           contextMenuListeners.push(fn);
         },
       },
@@ -139,6 +143,7 @@ function installChrome(control: Control): BackgroundBridge {
       }): Promise<Array<{ result?: unknown }>> => {
         if (opts.files) return [{ result: true }];
         const source = String(opts.func ?? '');
+        if (source.includes('document.images')) return [{ result: control.imageLookup ?? null }];
         if (source.includes('probeSitePage')) return [{ result: null }];
         if (source.includes('collectCurrentPageImages')) return [{ result: null }];
         if (source.includes('collectPageVideo')) return [{ result: videoInfo }];
@@ -153,6 +158,8 @@ function installChrome(control: Control): BackgroundBridge {
 
   vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
+    if (!url.includes('/v1/')) control.fetchedImageUrls?.push(url);
+    if (control.failImageUrls?.includes(url)) return new Response('', { status: 403 });
     if (url.includes('/v1/health')) {
       return json({ app: 'fullfold', protocol: 4, library: '演示库', inbox: 0 });
     }
@@ -182,6 +189,11 @@ function installChrome(control: Control): BackgroundBridge {
     clickArticleMenu: () => {
       for (const listener of contextMenuListeners) {
         listener({ menuItemId: MENU_SAVE_ARTICLE }, tab as unknown as chrome.tabs.Tab);
+      }
+    },
+    clickImageMenu: (srcUrl: string) => {
+      for (const listener of contextMenuListeners) {
+        listener({ menuItemId: MENU_SAVE_IMAGE, srcUrl }, tab as unknown as chrome.tabs.Tab);
       }
     },
   };
@@ -246,4 +258,52 @@ describe('后台右键菜单：文章剪藏走统一任务', () => {
     await new Promise((resolve) => setTimeout(resolve, 300));
     expect(control.sessionBodies).toHaveLength(0);
   });
+
+describe('后台右键菜单：存图优先原图与降级候选', () => {
+  it('按页面真实候选选择链接原图，主原图 403 时降级到下一候选', async () => {
+    const control = newControl({
+      imageLookup: {
+        alt: '右键原图',
+        caption: '',
+        width: 800,
+        height: 600,
+        pageUrl: 'https://example.com/post',
+        pageTitle: '示例页',
+        baseUrl: 'https://example.com/post',
+        currentSrc: 'https://example.com/small-800.jpg',
+        src: 'https://example.com/small-800.jpg',
+        srcset: 'https://example.com/small-800.jpg 800w, https://example.com/mid-1600.jpg 1600w',
+        pictureSrcsets: [],
+        lazySources: [],
+        linkedHref: 'https://example.com/original-4000.jpg',
+      },
+      failImageUrls: ['https://example.com/original-4000.jpg'],
+      fetchedImageUrls: [],
+    });
+    const bridge = installChrome(control);
+    vi.resetModules();
+    await import('../src/background');
+    bridge.clickImageMenu('https://example.com/small-800.jpg');
+    await vi.waitFor(() => expect(control.captureBodies.length).toBeGreaterThan(0), {
+      timeout: 5000,
+    });
+    const body = control.captureBodies[0]!;
+    const images = body.images as Array<Record<string, unknown>>;
+    expect(images).toHaveLength(1);
+    expect(images[0]!.url).toBe('https://example.com/original-4000.jpg');
+    expect(images[0]!.fallback_urls).toEqual(
+      expect.arrayContaining([
+        'https://example.com/mid-1600.jpg',
+        'https://example.com/small-800.jpg',
+      ]),
+    );
+    // 主原图 403 后按候选顺序试到 mid-1600，把可用字节保存并记录降级候选。
+    expect(control.fetchedImageUrls).toEqual([
+      'https://example.com/original-4000.jpg',
+      'https://example.com/mid-1600.jpg',
+    ]);
+    expect(String(images[0]!.data_base64)).toMatch(/^data:image\/png;base64,/);
+  });
+});
+
 });

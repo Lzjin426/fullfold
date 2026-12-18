@@ -34,7 +34,21 @@ export function sanitizeCaptureOptions(raw: unknown): CaptureOptions {
   return options;
 }
 
-/** 画廊勾选列表：升级原图规则、跳过非法地址、按升级后 URL 去重，保留站点元数据。 */
+/** 清理消息里的降级候选：只留 http/https、去重、排除主 URL，按原顺序保留。 */
+function cleanFallbackUrls(raw: unknown, primary: string, pageUrl: string): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string' || !item.trim()) continue;
+    const resolved = resolveOriginalImageUrl(item.trim(), pageUrl);
+    if (!/^https?:\/\//i.test(resolved) || resolved === primary || out.includes(resolved)) continue;
+    out.push(resolved);
+    if (out.length >= 16) break;
+  }
+  return out;
+}
+
+/** 画廊勾选列表：升级原图规则、跳过非法地址、按升级后 URL 去重，保留站点元数据与降级候选。 */
 export function collectGalleryImages(rawList: unknown[], pageUrl: string): CollectedPageImage[] {
   const byUrl = new Map<string, CollectedPageImage>();
   for (const raw of rawList) {
@@ -43,9 +57,20 @@ export function collectGalleryImages(rawList: unknown[], pageUrl: string): Colle
     if (typeof record.url !== 'string' || !record.url.trim()) continue;
     const upgraded = resolveOriginalImageUrl(record.url, pageUrl);
     if (!/^https?:\/\//i.test(upgraded)) continue;
-    if (byUrl.has(upgraded)) continue;
+    const fallbackUrls = cleanFallbackUrls(record.fallbackUrls, upgraded, pageUrl);
+    const existing = byUrl.get(upgraded);
+    if (existing) {
+      if (fallbackUrls.length > 0) {
+        existing.fallbackUrls = Array.from(new Set([...(existing.fallbackUrls ?? []), ...fallbackUrls]));
+      }
+      if (!existing.previewUrl && typeof record.previewUrl === 'string' && record.previewUrl.trim()) {
+        existing.previewUrl = record.previewUrl.trim();
+      }
+      continue;
+    }
     const image: CollectedPageImage = {
       url: upgraded,
+      ...(fallbackUrls.length > 0 ? { fallbackUrls } : {}),
       alt: cleanText(record.alt, 300),
       caption: cleanText(record.caption, 500),
       width: cleanDimension(record.width),

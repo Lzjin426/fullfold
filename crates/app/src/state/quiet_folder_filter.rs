@@ -73,6 +73,9 @@ pub(crate) struct QuietFilterSaved {
 pub(crate) struct QuietFolderFilterState {
     /// 当前所选标签（AND，归一化去重）。
     pub(crate) selected_tags: Vec<String>,
+    /// Eagle 文件夹浏览范围；`Some` 时复用本筛选状态保存原目录快照并展示范围条，
+    /// 不参与 Folder 跨目录标签筛选的后台请求。
+    pub(crate) eagle_folder: Option<crate::bg::EagleFolderScope>,
     /// 筛选中保存的原目录快照；`Some` 表示筛选激活。
     pub(crate) saved: Option<QuietFilterSaved>,
     /// 当前 `quiet.flat` 是否已是筛选结果（初次请求返回前仍显示原目录）。
@@ -95,11 +98,17 @@ impl QuietFolderFilterState {
         self.saved.is_some() && self.results_applied
     }
 
+    /// 仅 Folder 跨目录标签筛选的结果映射有效；Eagle 文件夹浏览复用 `saved` 但走 `flat.rel`。
+    pub(crate) fn tag_results_applied(&self) -> bool {
+        self.active_with_results() && self.eagle_folder.is_none()
+    }
+
     /// 清空筛选状态并推进轮次（迟到回包全部作废）。
     pub(crate) fn reset(&mut self) {
         self.round = self.round.wrapping_add(1);
         self.pending = false;
         self.selected_tags.clear();
+        self.eagle_folder = None;
         self.saved = None;
         self.results_applied = false;
         self.items.clear();
@@ -109,6 +118,7 @@ impl QuietFolderFilterState {
     /// 开始新一轮筛选请求：归一化标签、推进轮次并登记是否保留滚动位置。
     pub(crate) fn begin_round(&mut self, tags: &[String], keep_scroll: Option<f32>) -> u64 {
         self.selected_tags = normalize_selected_tags(tags);
+        self.eagle_folder = None;
         self.round = self.round.wrapping_add(1);
         self.pending = true;
         self.pending_scroll = keep_scroll;

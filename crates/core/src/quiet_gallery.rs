@@ -18,6 +18,11 @@ use serde::{Deserialize, Serialize};
 #[cfg(not(target_family = "wasm"))]
 use crate::api::{CoreError, Result};
 
+/// Eagle 图库清单文件名（位于 `.library` 根目录）；与 `eagle_library` 共用同一常量。
+pub const EAGLE_METADATA_FILE: &str = "metadata.json";
+/// Eagle 图库条目容器目录名（位于 `.library` 根目录）。
+pub const EAGLE_IMAGES_DIR: &str = "images";
+
 /// 认作图片的扩展名（小写，不含点）。
 pub const IMAGE_EXTS: &[&str] = &[
     "png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff", "ico", "svg", "avif", "apng",
@@ -73,6 +78,9 @@ pub struct QuietImage {
     /// 是否为视频条目（外部文件夹 / Apple 照片只读源扫描出的视频）。
     #[serde(default)]
     pub is_video: bool,
+    /// 是否为截屏（只读外部源元数据，如 PhotoKit `mediaSubtypes`）。
+    #[serde(default)]
+    pub is_screenshot: bool,
     /// 视频时长（毫秒）；图片或未知为 0。
     #[serde(default)]
     pub duration_ms: u64,
@@ -82,6 +90,12 @@ pub struct QuietImage {
     /// 只读外部源内部标识（如 Apple 照片的 localIdentifier）；普通本地文件为空。
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub source_id: String,
+    /// 只读外部源的来源标签（如 Eagle 标签）；仅展示/搜索，不写入 Fullfold 本地标签。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub source_tags: Vec<String>,
+    /// 只读外部源的来源文件夹展示路径（如 Eagle 文件夹层次）；可为空。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub source_folder: String,
 }
 
 impl Default for QuietImage {
@@ -94,9 +108,12 @@ impl Default for QuietImage {
             width: 0,
             height: 0,
             is_video: false,
+            is_screenshot: false,
             duration_ms: 0,
             favorite: false,
             source_id: String::new(),
+            source_tags: Vec::new(),
+            source_folder: String::new(),
         }
     }
 }
@@ -331,9 +348,12 @@ pub fn scan_with_progress(
                             width,
                             height,
                             is_video: false,
+                            is_screenshot: false,
                             duration_ms: 0,
                             favorite: false,
                             source_id: String::new(),
+                            source_tags: Vec::new(),
+                            source_folder: String::new(),
                         },
                     );
                 }

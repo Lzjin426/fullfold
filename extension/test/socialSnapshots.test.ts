@@ -424,6 +424,55 @@ describe('X 长文章离线快照', () => {
     expectImagesListed(html, page.article.inlineImages);
   });
 
+  it('代码块快照剔除 Copy 按钮 UI，保留真实代码字面内容与缩进', async () => {
+    const doc = xPage(`
+      <div data-testid="twitterArticleReadView">
+        <h1 data-testid="twitter-article-title">代码块清理回归</h1>
+        <div data-testid="longformRichTextComponent">
+          <pre><code class="language-bash">fullfold search "sample query" --limit 5
+  echo "  keep indent"<span role="button">Copy</span></code></pre>
+          <pre><code class="language-text">Copy of literal line</code></pre>
+        </div>
+      </div>`);
+    const page = await extractArticleFromLiveDocumentAsync(
+      doc,
+      fakeXWindow('https://x.com/alice/article/100'),
+      { expandThread: false },
+    );
+    expect(page.ok).toBe(true);
+    if (!page.ok) return;
+    const html = page.article.snapshotHtml ?? '';
+    expect(html).not.toMatch(/<span[^>]*role=["']button["'][^>]*>\s*Copy\s*<\/span>/i);
+    expect(html).toContain('fullfold search "sample query" --limit 5');
+    expect(html).toContain('  echo "  keep indent"');
+    expect(html).toContain('Copy of literal line');
+    expect(page.article.markdown).toContain('```bash\nfullfold search "sample query" --limit 5\n  echo "  keep indent"\n```');
+    expect(page.article.markdown).toContain('Copy of literal line');
+  });
+
+  it('代码块快照保留 syntax highlight 中无控件语义的 Copy 字面 span，仅清明确控件与语言栏 UI', async () => {
+    const doc = xPage(`
+      <div data-testid="twitterArticleReadView">
+        <h1 data-testid="twitter-article-title">代码块语义保护</h1>
+        <div data-testid="longformRichTextComponent">
+          <pre><span class="language-bar">Copy</span><code class="language-js"><span class="token keyword">const</span> <span class="token function">Copy</span> = <span class="token string">"Copy"</span><button data-testid="copy">Copy</button></code></pre>
+        </div>
+      </div>`);
+    const page = await extractArticleFromLiveDocumentAsync(
+      doc,
+      fakeXWindow('https://x.com/alice/article/101'),
+      { expandThread: false },
+    );
+    expect(page.ok).toBe(true);
+    if (!page.ok) return;
+    const html = page.article.snapshotHtml ?? '';
+    expect(html).not.toMatch(/<span[^>]*class=["'][^"']*language-bar[^"']*["'][^>]*>\s*Copy\s*<\/span>/i);
+    expect(html).not.toMatch(/<button[^>]*>\s*Copy\s*<\/button>/i);
+    expect(html).toMatch(/<span[^>]*class=["'][^"']*token[^"']*["'][^>]*>\s*Copy\s*<\/span>/i);
+    expect(html).toContain('const');
+    expect(html).toContain('"Copy"');
+  });
+
   it('读视图切片单独可用：没有读视图时返回 null', () => {
     const empty = xPage('<main>没有长文章</main>');
     expect(captureXArticleSlice(empty, 'https://x.com/alice/article/1')).toBeNull();

@@ -16,9 +16,10 @@ use crate::ui::settings_modal::{
 use crate::ui::widgets::*;
 use crate::AppView;
 
-const DIALOG_W: f32 = 640.0;
-const DIALOG_H: f32 = 620.0;
-const LIST_H: f32 = 372.0;
+const POPOVER_LIST_W: f32 = 305.0;
+const POPOVER_DETAIL_W: f32 = 380.0;
+const POPOVER_MAX_H: f32 = 520.0;
+const LIST_H: f32 = 340.0;
 const ROW_H: f32 = 44.0;
 
 pub(crate) struct QuietVersionsDialog {
@@ -697,9 +698,29 @@ impl AppView {
             body = body.child(list);
         }
 
-        // ---- 壳层 ----
-        let shell_w = DIALOG_W.min((self.viewport_w - 32.0).max(320.0));
-        let shell_h = (self.viewport_h - 48.0).clamp(360.0, DIALOG_H);
+        // ---- 壳层（场景 9：对齐 `attachLocal($('#readMore'), 'history')`，无蒙层锚定在阅读顶栏右侧） ----
+        let has_detail = self
+            .quiet_integration
+            .quiet_versions
+            .as_ref()
+            .is_some_and(|d| d.selected.is_some());
+        let desired_w = if has_detail { POPOVER_DETAIL_W } else { POPOVER_LIST_W };
+        let shell_w = desired_w.min((self.viewport_w - 24.0).max(260.0));
+        let shell_h = (self.viewport_h - 80.0).clamp(280.0, POPOVER_MAX_H);
+        let right_inset = crate::platform::caps::topbar_right_inset(14.0);
+        let inspector_w = if self.clip_focus_mode || self.chrome.inspector_state.collapsed() {
+            0.0
+        } else {
+            self.chrome.inspector_spring.value.max(0.0)
+        };
+        let desired_x = (self.viewport_w - inspector_w - right_inset - shell_w - 10.0).max(12.0);
+        let view = crate::overlay_pos::Rect::new(
+            12.0,
+            52.0,
+            (self.viewport_w - 24.0).max(shell_w),
+            (self.viewport_h - 64.0).max(shell_h),
+        );
+        let placed = crate::overlay_pos::clamp_into((desired_x, 56.0), (shell_w, shell_h), view);
         let mut shell = v_flex()
             .relative()
             .w(px(shell_w))
@@ -707,7 +728,9 @@ impl AppView {
             .rounded(px(14.))
             .overflow_hidden()
             .bg(s.modal_bg)
-            .shadow(s.dialog_shadow.clone())
+            .border_1()
+            .border_color(p.border)
+            .shadow(popup_shadow(p.is_dark))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_move(|_, _, cx| cx.stop_propagation())
             .on_scroll(|_, _, cx| cx.stop_propagation())
@@ -721,9 +744,8 @@ impl AppView {
         shell = shell.child(header).child(body);
 
         Some(
-            crate::ui::shared::modal_shell::frame()
+            crate::ui::shared::modal_shell::local_frame()
                 .on_scroll(|_, _, cx| cx.stop_propagation())
-                .on_mouse_move(|_, _, cx| cx.stop_propagation())
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _: &MouseDownEvent, _, cx| {
@@ -732,14 +754,8 @@ impl AppView {
                         cx.notify();
                     }),
                 )
-                .child(crate::ui::shared::modal_shell::backdrop(hsla(
-                    0.,
-                    0.,
-                    0.,
-                    crate::ui::shared::modal_shell::scrim_alpha(p.is_dark),
-                )))
                 .child(
-                    crate::ui::shared::modal_shell::centered()
+                    crate::ui::shared::modal_shell::anchored_top_left(placed.x, placed.y)
                         .child(shell),
                 ),
         )

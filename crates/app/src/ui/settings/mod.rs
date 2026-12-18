@@ -30,6 +30,7 @@ pub(crate) enum SettingsTab {
     Storage,
     Connections,
     Advanced,
+    Guide,
     About,
 }
 
@@ -43,6 +44,7 @@ impl SettingsTab {
             SettingsTab::Storage => crate::i18n::t("存储与数据"),
             SettingsTab::Connections => crate::i18n::t("连接"),
             SettingsTab::Advanced => crate::i18n::t("高级"),
+            SettingsTab::Guide => crate::i18n::t("使用指南"),
             SettingsTab::About => crate::i18n::t("关于"),
         }
     }
@@ -56,12 +58,18 @@ impl SettingsTab {
             SettingsTab::Storage => IconName::HardDrive,
             SettingsTab::Connections => IconName::Link,
             SettingsTab::Advanced => IconName::Wrench,
+            SettingsTab::Guide => IconName::FileText,
             SettingsTab::About => IconName::Info,
         }
     }
 }
 
-const SETTINGS_TABS: [SettingsTab; 7] = [
+/// 设置弹窗外壳几何：宽度上限、高度上限与右侧页头高度（通知避让共用同一份数值）。
+pub(crate) const SETTINGS_MODAL_MAX_W: f32 = 882.0;
+pub(crate) const SETTINGS_MODAL_MAX_H: f32 = 646.0;
+pub(crate) const SETTINGS_HEADER_H: f32 = 66.0;
+
+const SETTINGS_TABS: [SettingsTab; 8] = [
     SettingsTab::General,
     SettingsTab::Shortcuts,
     SettingsTab::Reader,
@@ -69,6 +77,7 @@ const SETTINGS_TABS: [SettingsTab; 7] = [
     SettingsTab::Storage,
     SettingsTab::Connections,
     SettingsTab::Advanced,
+    SettingsTab::Guide,
 ];
 
 /// 设置弹窗四处分段共享滑块的相位（段单位 `idx/(N-1)`，0..=1）：
@@ -120,12 +129,12 @@ pub(crate) fn proxy_mode_phase(mode: fullfold_core::net::ProxyMode) -> f32 {
     }
 }
 
-fn reveal_in_file_manager(path: &Path) {
+pub(crate) fn reveal_in_file_manager(path: &Path) {
     let _ = crate::platform::shell::open_path(path);
 }
 
 /// 随应用包内置的扩展目录优先；开发环境回退到仓库里构建好的 `extension/dist`。
-fn find_extension_dist_dir() -> Option<PathBuf> {
+pub(crate) fn find_extension_dist_dir() -> Option<PathBuf> {
     let mut roots: Vec<PathBuf> = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
         for anc in exe.ancestors().take(6) {
@@ -165,9 +174,11 @@ fn find_fullfold_cli() -> Option<PathBuf> {
 }
 
 mod about;
+mod ambient;
 mod connections;
 mod extension;
 mod general;
+mod guide;
 mod proxy;
 mod reader;
 mod rows;
@@ -297,15 +308,15 @@ mod tests {
         assert_eq!(ControlWidth::Medium.px_value(), Some(176.0));
         assert_eq!(ControlWidth::Wide.px_value(), Some(236.0));
         assert_eq!(CONTROL_H, 28.0);
-        assert_eq!(CONTROL_RADIUS, 7.0);
-        assert_eq!(CONTROL_FONT_SIZE, 12.5);
-        assert_eq!(SEG_RADIUS, 7.5);
-        assert_eq!(SEG_THUMB_RADIUS, 5.5);
+        assert_eq!(CONTROL_RADIUS, 8.0);
+        assert_eq!(CONTROL_FONT_SIZE, 12.0);
+        assert_eq!(SEG_RADIUS, 9.0);
+        assert_eq!(SEG_THUMB_RADIUS, 6.0);
         assert_eq!(SEG_THUMB_H, 24.0);
-        assert_eq!(SEG_PAD, 2.0);
-        assert_eq!(SEG_THUMB_H + SEG_PAD * 2.0, CONTROL_H);
-        assert_eq!(ROW_MIN_H, 40.0);
-        assert_eq!(SECTION_GAP, 15.0);
+        assert_eq!(SEG_PAD, 3.0);
+        assert_eq!(SEG_THUMB_H + SEG_PAD * 2.0, 30.0);
+        assert_eq!(ROW_MIN_H, 49.0);
+        assert_eq!(SECTION_GAP, 22.0);
     }
 
     #[test]
@@ -326,6 +337,18 @@ mod tests {
             crate::i18n::translate_for(crate::i18n::Lang::En, "全局热键"),
             "Global hotkeys"
         );
+    }
+
+    #[test]
+    fn shared_switch_off_state_keeps_knob_and_outline_contrast() {
+        for dark in [false, true] {
+            let s = super::SettingsStyle::for_palette(dark);
+            assert!(
+                (s.switch_off_knob.l - s.switch_off.l).abs() > 0.25,
+                "关闭态圆点与槽底明度差不足：dark={dark}"
+            );
+            assert!(s.switch_off_border.a > 0.08, "关闭态缺少可见轮廓：dark={dark}");
+        }
     }
 
     #[test]

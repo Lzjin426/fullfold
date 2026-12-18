@@ -182,6 +182,7 @@ fn settings_tab(name: &str) -> Option<crate::ui::settings_modal::SettingsTab> {
         "reader" | "reading" => Some(SettingsTab::Reader),
         "connections" | "conn" | "quiet" => Some(SettingsTab::Connections),
         "advanced" | "adv" => Some(SettingsTab::Advanced),
+        "guide" | "help" | "usage" => Some(SettingsTab::Guide),
         "storage" | "data" => Some(SettingsTab::Storage),
         "about" | "update" | "updates" => Some(SettingsTab::About),
         _ => None,
@@ -198,6 +199,7 @@ fn settings_tab_name(tab: crate::ui::settings_modal::SettingsTab) -> &'static st
         SettingsTab::Storage => "storage",
         SettingsTab::Connections => "connections",
         SettingsTab::Advanced => "advanced",
+        SettingsTab::Guide => "guide",
         SettingsTab::About => "about",
     }
 }
@@ -568,6 +570,11 @@ pub(crate) fn apply_after_list(
         }
     }
 
+    if let Some(apple) = value(&spec, "apple") {
+        apply_command(app, &[("apple".to_string(), apple)], window, cx);
+        cx.notify();
+    }
+
     let state = value(&spec, "state").or_else(|| {
         std::env::var("FULLFOLD_DEVTOOLS_STATE")
             .ok()
@@ -661,6 +668,7 @@ mod commands;
 mod commands_export;
 mod commands_external;
 mod commands_video;
+mod eagle_dev;
 mod rects;
 mod state;
 use commands::apply_command;

@@ -1035,6 +1035,7 @@ fn article_payload_normalized(spec: &ArticleSpec, base: &str) -> CapturePayload 
             html: spec.html_body.clone(),
             text: String::new(),
             reading_min: 0,
+            template: None,
         }),
         tags: vec![SAMPLE_TAG.to_string()],
         folders: Vec::new(),

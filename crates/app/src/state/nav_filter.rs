@@ -94,6 +94,22 @@ pub(crate) struct NavFilterState {
     pub(crate) popup_anchor: Option<(f32, f32)>,
     pub(crate) popup_anim: Tween,
     pub(crate) context_menu: Option<ContextMenu>,
+    /// 侧栏原位新建/重命名文件夹输入（场景 18/19）。
+    pub(crate) inline_folder: Option<crate::ui::sidebar::folder_edit::InlineFolderEdit>,
+    /// 信息栏局部锚定弹层（场景 20/64 标签编辑、场景 13 已选列表）。
+    pub(crate) inspector_popover: Option<crate::ui::inspector::popovers::InspectorPopover>,
+    /// 阅读排版按钮最近一次点击的窗口横坐标，用于 `render_typography_popover` 真实锚定。
+    pub(crate) typo_anchor_x: Option<f32>,
+    /// 可见缩略图窗口矩形登记表（场景 15 快看飞入/飞出）。
+    pub(crate) tile_rects: crate::ui::shared::tile_rects::TileRectRegistry,
+    /// 标签浮层批次提交递增号、在飞批次与按 (库根, 批次号) 独立保存的失败队列（场景 20/64）。
+    pub(crate) tag_batch_seq: u64,
+    pub(crate) pending_tag_batch: Vec<crate::ui::inspector::tag_batch::PendingTagBatch>,
+    pub(crate) failed_tag_batches: Vec<crate::ui::inspector::tag_batch::FailedTagBatch>,
+    pub(crate) failed_external_tag_batches:
+        Vec<crate::ui::inspector::tag_batch::FailedExternalTagBatch>,
+    /// 在飞的「撤回新建文件夹」条目：失败时压回 `undo_stack` 以便重试。
+    pub(crate) pending_folder_undo: Option<(String, String, std::path::PathBuf)>,
     /// 筛选与排序浮层里主色调色板的交互状态。
     pub(crate) filter_picker: FilterPickerState,
 
@@ -123,9 +139,18 @@ pub(crate) struct NavFilterState {
     pub(crate) pending_panel_find: Option<String>,
     /// 会话内最近搜索（不持久化）。
     pub(crate) panel_recents: Vec<String>,
+    /// 从搜索面板跳转命中后保留的返回状态（查询、筛选、预览与稳定命中）。
+    pub(crate) last_search_return: Option<ui::search_panel::SearchReturnState>,
 }
 
 impl NavFilterState {
+    /// 统一收起右键菜单、信息栏锚定浮层与侧栏原位文件夹输入。
+    pub(crate) fn clear_transients(&mut self) {
+        self.context_menu = None;
+        self.inspector_popover = None;
+        self.inline_folder = None;
+    }
+
     /// Reset the library-specific navigation and search inputs.
     pub(crate) fn reset_for_library(&mut self, landing_pending: bool) {
         self.nav = NavSel::All;
@@ -137,6 +162,19 @@ impl NavFilterState {
         self.search_dirty_at = None;
         self.search_debounce_at = None;
         self.search_text.clear();
+        self.last_search_return = None;
+        self.search_panel = None;
+        self.pending_panel_open = None;
+        self.pending_panel_find = None;
+        self.panel_recents.clear();
+        self.inline_folder = None;
+        self.inspector_popover = None;
+        self.typo_anchor_x = None;
+        self.tile_rects.clear();
+        self.pending_tag_batch.clear();
+        self.failed_tag_batches.clear();
+        self.failed_external_tag_batches.clear();
+        self.pending_folder_undo = None;
         // 切库后旧库的调色板 / 自定义色 / 收起态全部作废。
         self.filter_picker.reset();
     }

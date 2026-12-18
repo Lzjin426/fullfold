@@ -1,5 +1,6 @@
 use super::{
-    preview_copy_allowed, preview_should_consume, preview_zoom_key, PreviewZoomKey,
+    preview_copy_allowed, preview_list_refresh_applies, preview_should_consume, preview_zoom_key,
+    PreviewZoomKey,
 };
 use crate::PreviewSource;
 
@@ -7,6 +8,13 @@ use crate::PreviewSource;
 fn external_vault_preview_copy_never_targets_gallery_items() {
     assert!(preview_copy_allowed(PreviewSource::Gallery));
     assert!(!preview_copy_allowed(PreviewSource::Quiet));
+}
+
+#[::core::prelude::v1::test]
+fn library_query_refresh_does_not_reconcile_external_repo_detail() {
+    // 外部搜索定位进入仓库并打开 Quiet 详情后，主库 Query 回包不得按主库列表下标关闭详情。
+    assert!(preview_list_refresh_applies(PreviewSource::Gallery));
+    assert!(!preview_list_refresh_applies(PreviewSource::Quiet));
 }
 
 #[::core::prelude::v1::test]

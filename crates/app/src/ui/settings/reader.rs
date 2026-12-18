@@ -165,18 +165,31 @@ impl AppView {
             ],
         );
 
-        let preview = section(
-            crate::i18n::t("预览"),
-            &s,
-            vec![div().px(px(12.)).py(px(10.)).child(
+        // 预览卡片跟随设计稿置顶：白卡片 + 圆角微浮，直接体现当前字号 / 行距 / 字体设置。
+        let preview = v_flex()
+            .mx(px(1.))
+            .mb(px(-4.))
+            .px(px(23.))
+            .py(px(19.))
+            .rounded(px(12.))
+            .bg(s.group_bg)
+            .shadow(s.group_shadow.clone())
+            .gap(px(8.))
+            .child(
+                div()
+                    .text_size(px(18.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(s.text_strong)
+                    .child(crate::i18n::t("阅读预览")),
+            )
+            .child(
                 div()
                     .text_size(px(fs as f32))
                     .line_height(relative((lh as f32) / 100.0))
                     .text_color(s.text)
                     .child(crate::i18n::t("本地优先的知识剪藏，把散落的网页文章、划词批注与视觉灵感沉淀到可控的本地文件夹中，随时检索并离线重读。")),
-            )],
-        );
+            );
 
-        v_flex().gap(px(SECTION_GAP)).child(typography).child(preview)
+        v_flex().gap(px(SECTION_GAP)).child(preview).child(typography)
     }
 }

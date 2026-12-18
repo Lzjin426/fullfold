@@ -41,6 +41,7 @@ pub(super) struct ExportStyle {
     pub badge_bg: Hsla,
     pub quiet: Hsla,
     pub obsidian: Hsla,
+    pub folder: Hsla,
     pub scrim: Hsla,
     pub dialog_shadow: Vec<BoxShadow>,
     pub popover_shadow: Vec<BoxShadow>,
@@ -71,7 +72,8 @@ impl ExportStyle {
                 badge_bg: with_alpha(0xFFFFFF, 0.08),
                 quiet: hex(0x60A5FA),
                 obsidian: hex(0xA78BFA),
-                scrim: hsla(0., 0., 0., 0.42),
+                folder: hex(0x38BDF8),
+                scrim: hsla(0., 0., 0., 0.48),
                 dialog_shadow: vec![
                     shadow(hsla(0., 0., 0., 0.58), 0., 26., 60., 0.),
                     shadow(with_alpha(0xFFFFFF, 0.09), 0., 0., 0., 1.),
@@ -104,7 +106,8 @@ impl ExportStyle {
                 badge_bg: with_alpha(0x0F172A, 0.055),
                 quiet: hex(0x3B82F6),
                 obsidian: hex(0x7C3AED),
-                scrim: with_alpha(0x0F172A, 0.14),
+                folder: hex(0x368FEE),
+                scrim: hsla(0., 0., 0., 0.28),
                 dialog_shadow: vec![
                     shadow(with_alpha(0x0F172A, 0.16), 0., 22., 54., 0.),
                     shadow(with_alpha(0x0F172A, 0.06), 0., 4., 12., 0.),

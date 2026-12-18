@@ -177,6 +177,10 @@ fn expired_request_disappears_and_poll_reports_expired() {
     assert!(handle.pending_pair_request().is_none(), "超时后确认条应自动失效");
     assert!(handle.approve_pair_request("req-expire-0001").is_err());
     assert!(handle.reject_pair_request("req-expire-0001").is_err());
+    assert!(
+        handle.extension_info().browsers.is_empty(),
+        "过期请求被拒后不得回填浏览器记录"
+    );
 
     let (status, body) = poll_request(addr, "req-expire-0001", EXT_HEADERS);
     assert_eq!(status, 200);
@@ -186,6 +190,237 @@ fn expired_request_disappears_and_poll_reports_expired() {
     let (status, body) = create_request(addr, "req-expire-0002", "chrome", EXT_HEADERS);
     assert_eq!(status, 202, "{body}");
     assert_eq!(body["status"], "pending");
+}
+
+fn start_auto_with_paths(
+    ttl: Duration,
+    token_path: std::path::PathBuf,
+    reports_path: std::path::PathBuf,
+) -> fullfold_bridge::BridgeHandle {
+    let (tx, _rx) = mpsc::channel();
+    start(
+        BridgeConfig::new("123456", tx, status_provider())
+            .with_bind_addr("127.0.0.1:0".parse().unwrap())
+            .with_token_path(token_path)
+            .with_extension_reports_path(reports_path)
+            .with_pair_request_ttl(ttl)
+            .with_pair_request_cooldown(Duration::from_millis(0)),
+    )
+    .expect("启动桥失败")
+}
+
+fn token_file_tokens(path: &std::path::Path) -> Vec<String> {
+    let Ok(bytes) = std::fs::read(path) else {
+        return Vec::new();
+    };
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return Vec::new();
+    };
+    value
+        .get("tokens")
+        .and_then(|tokens| tokens.as_array())
+        .map(|tokens| {
+            tokens
+                .iter()
+                .filter_map(|token| token.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn status_with_token(addr: std::net::SocketAddr, token: &str, browser: &str, version: &str) -> u16 {
+    let auth = format!("Bearer {token}");
+    let headers = [
+        ("Authorization", auth.as_str()),
+        ("X-Fullfold-Browser", browser),
+        ("X-Fullfold-Extension", version),
+    ];
+    common::request_with_extra_headers(addr, "GET", "/v1/status", &headers, None).0
+}
+
+#[test]
+fn overwriting_unclaimed_approval_revokes_orphan_and_preserves_chrome_auth() {
+    let dir = tempfile::tempdir().expect("临时目录");
+    let token_path = token_path_for(dir.path());
+    let reports_path = fullfold_bridge::reports_path(dir.path().join("config"));
+    let handle = start_auto_with_paths(
+        Duration::from_secs(60),
+        token_path.clone(),
+        reports_path,
+    );
+    let addr = handle.addr();
+    let chrome_token = common::token(addr);
+    assert_eq!(status_with_token(addr, &chrome_token, "chrome", "0.2.9"), 200);
+    assert_eq!(token_file_tokens(&token_path), vec![chrome_token.clone()]);
+
+    let (status, _) = create_request(addr, "req-orphan-0001", "safari", EXT_HEADERS);
+    assert_eq!(status, 202);
+    handle
+        .approve_pair_request("req-orphan-0001")
+        .expect("批准应成功");
+    let tokens = token_file_tokens(&token_path);
+    assert_eq!(tokens.len(), 2, "新批准 token 应已落盘");
+    let orphan = tokens
+        .into_iter()
+        .find(|token| token != &chrome_token)
+        .expect("应存在未领取的新 token");
+    assert_eq!(status_with_token(addr, &orphan, "safari", "0.2.6"), 200);
+
+    // 未领取就被新请求覆盖：旧 token 定向撤销，既有 Chrome 授权及配对能力不受影响。
+    let (status, body) = create_request(addr, "req-orphan-0002", "edge", EXT_HEADERS);
+    assert_eq!(status, 202, "{body}");
+    assert_eq!(
+        handle.pending_pair_request().unwrap().request_id,
+        "req-orphan-0002"
+    );
+    assert_eq!(token_file_tokens(&token_path), vec![chrome_token.clone()]);
+    assert_eq!(
+        status_with_token(addr, &orphan, "safari", "0.2.6"),
+        401,
+        "被覆盖的未领取凭据必须失效"
+    );
+    assert_eq!(
+        status_with_token(addr, &chrome_token, "chrome", "0.2.9"),
+        200,
+        "既有 Chrome 授权不得被误撤"
+    );
+    let (status, _) = poll_request(addr, "req-orphan-0001", EXT_HEADERS);
+    assert_eq!(status, 404, "被覆盖的旧请求不得再领取 token");
+
+    // 新请求批准并领取后仍正常工作，旧 6 位配对码接口也保持兼容。
+    handle
+        .approve_pair_request("req-orphan-0002")
+        .expect("新请求批准应成功");
+    let (status, body) = poll_request(addr, "req-orphan-0002", EXT_HEADERS);
+    assert_eq!(status, 200);
+    assert_eq!(body["status"], "approved");
+    let fresh = body["token"].as_str().expect("应签发新 token");
+    assert_ne!(fresh, chrome_token);
+    assert_ne!(fresh, orphan);
+    assert_eq!(status_with_token(addr, fresh, "edge", "0.2.7"), 200);
+    handle.set_pair_code("654321").unwrap();
+    let (status, body) = common::pair(addr, "654321");
+    assert_eq!(status, 200, "手工配对兼容性不得受影响：{body}");
+}
+
+#[test]
+fn expired_unclaimed_approval_is_revoked_on_observation_or_replacement() {
+    let dir = tempfile::tempdir().expect("临时目录");
+    let token_path = token_path_for(dir.path());
+    let reports_path = fullfold_bridge::reports_path(dir.path().join("config"));
+    let handle = start_auto_with_paths(
+        Duration::from_millis(200),
+        token_path.clone(),
+        reports_path,
+    );
+    let addr = handle.addr();
+    let chrome_token = common::token(addr);
+    assert_eq!(status_with_token(addr, &chrome_token, "chrome", "0.2.9"), 200);
+
+    // 路径一：批准后无人领取，超过 TTL 后桌面端观察待确认状态时撤销。
+    let (status, _) = create_request(addr, "req-expired-0001", "safari", EXT_HEADERS);
+    assert_eq!(status, 202);
+    handle
+        .approve_pair_request("req-expired-0001")
+        .expect("批准应成功");
+    let orphan = token_file_tokens(&token_path)
+        .into_iter()
+        .find(|token| token != &chrome_token)
+        .expect("批准后应有新 token");
+    thread::sleep(Duration::from_millis(300));
+    assert!(handle.pending_pair_request().is_none());
+    assert_eq!(token_file_tokens(&token_path), vec![chrome_token.clone()]);
+    assert_eq!(status_with_token(addr, &orphan, "safari", "0.2.6"), 401);
+    assert_eq!(status_with_token(addr, &chrome_token, "chrome", "0.2.9"), 200);
+    let (status, _) = poll_request(addr, "req-expired-0001", EXT_HEADERS);
+    assert_eq!(status, 404, "已清理的过期未领取请求不能再下发 token");
+
+    // 路径二：过期未领取凭据在创建新请求时由桥清理，且不触碰既有 Chrome 授权。
+    let (status, _) = create_request(addr, "req-expired-0002", "safari", EXT_HEADERS);
+    assert_eq!(status, 202);
+    handle
+        .approve_pair_request("req-expired-0002")
+        .expect("批准应成功");
+    let orphan = token_file_tokens(&token_path)
+        .into_iter()
+        .find(|token| token != &chrome_token)
+        .expect("批准后应有新 token");
+    thread::sleep(Duration::from_millis(300));
+    let (status, body) = create_request(addr, "req-expired-0003", "edge", EXT_HEADERS);
+    assert_eq!(status, 202, "{body}");
+    assert_eq!(token_file_tokens(&token_path), vec![chrome_token.clone()]);
+    assert_eq!(status_with_token(addr, &orphan, "safari", "0.2.6"), 401);
+    assert_eq!(status_with_token(addr, &chrome_token, "chrome", "0.2.9"), 200);
+}
+
+#[test]
+fn claimed_approvals_and_chrome_auth_survive_overwrite_and_expiry() {
+    let dir = tempfile::tempdir().expect("临时目录");
+    let token_path = token_path_for(dir.path());
+    let reports_path = fullfold_bridge::reports_path(dir.path().join("config"));
+    let handle = start_auto_with_paths(
+        Duration::from_millis(200),
+        token_path.clone(),
+        reports_path,
+    );
+    let addr = handle.addr();
+    let chrome_token = common::token(addr);
+    assert_eq!(status_with_token(addr, &chrome_token, "chrome", "0.2.9"), 200);
+
+    let (status, _) = create_request(addr, "req-claimed-0001", "safari", EXT_HEADERS);
+    assert_eq!(status, 202);
+    handle
+        .approve_pair_request("req-claimed-0001")
+        .expect("批准应成功");
+    let (status, body) = poll_request(addr, "req-claimed-0001", EXT_HEADERS);
+    assert_eq!(status, 200);
+    let claimed = body["token"].as_str().expect("应领取 token").to_string();
+    assert_ne!(claimed, chrome_token);
+    assert_eq!(status_with_token(addr, &claimed, "safari", "0.2.6"), 200);
+
+    // 已领取的批准记录被新请求覆盖，已领取 token 与 Chrome 授权都不得被撤销。
+    let (status, body) = create_request(addr, "req-claimed-0002", "edge", EXT_HEADERS);
+    assert_eq!(status, 202, "{body}");
+    assert_eq!(status_with_token(addr, &claimed, "safari", "0.2.6"), 200);
+    assert_eq!(status_with_token(addr, &chrome_token, "chrome", "0.2.9"), 200);
+    assert!(token_file_tokens(&token_path).contains(&claimed));
+    assert!(token_file_tokens(&token_path).contains(&chrome_token));
+
+    // 已领取的批准记录过期清理同样不得误撤。
+    handle
+        .approve_pair_request("req-claimed-0002")
+        .expect("批准应成功");
+    let (status, body) = poll_request(addr, "req-claimed-0002", EXT_HEADERS);
+    assert_eq!(status, 200);
+    let second = body["token"].as_str().expect("应领取 token").to_string();
+    thread::sleep(Duration::from_millis(300));
+    assert!(handle.pending_pair_request().is_none());
+    assert_eq!(status_with_token(addr, &claimed, "safari", "0.2.6"), 200);
+    assert_eq!(status_with_token(addr, &second, "edge", "0.2.7"), 200);
+    assert_eq!(status_with_token(addr, &chrome_token, "chrome", "0.2.9"), 200);
+    let persisted = token_file_tokens(&token_path);
+    for token in [&chrome_token, &claimed, &second] {
+        assert!(persisted.contains(token), "已领取/既有授权必须保留：{token}");
+    }
+}
+
+#[test]
+fn clear_all_discards_pending_request_and_blocks_backfill() {
+    let handle = start_auto(Duration::from_secs(60), Duration::from_millis(0), None);
+    let addr = handle.addr();
+    let (status, _) = create_request(addr, "req-clear-0001", "safari", EXT_HEADERS);
+    assert_eq!(status, 202);
+    assert!(handle.pending_pair_request().is_some());
+
+    handle.revoke_all_tokens().expect("清除全部失败");
+    assert!(handle.pending_pair_request().is_none(), "待确认旧请求应一并作废");
+    assert!(handle.approve_pair_request("req-clear-0001").is_err());
+    assert!(
+        handle.extension_info().browsers.is_empty(),
+        "清空后的旧请求不能被批准回填记录"
+    );
+    let (status, _) = request(addr, "GET", "/v1/status", Some("deadbeef"), None);
+    assert_eq!(status, 401);
 }
 
 #[test]

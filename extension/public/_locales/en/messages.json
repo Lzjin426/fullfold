@@ -2182,5 +2182,117 @@
     "videoSaveSubmittedLog": {
         "message": "Video info submitted {0}",
         "description": "UI text"
+    },
+    "popupV9ClosePopup": {
+        "message": "Close popup",
+        "description": "Popup v9 UI"
+    },
+    "popupV9CurrentPage": {
+        "message": "Current page",
+        "description": "Popup v9 UI"
+    },
+    "popupV9SyncNow": {
+        "message": "Sync now",
+        "description": "Popup v9 UI"
+    },
+    "popupV9CommaSeparated": {
+        "message": "Comma separated",
+        "description": "Popup v9 UI"
+    },
+    "popupV9NotPaired": {
+        "message": "Not paired",
+        "description": "Popup v9 UI"
+    },
+    "popupV9Connected": {
+        "message": "Connected",
+        "description": "Popup v9 UI"
+    },
+    "popupV9OfflineQueueCount": {
+        "message": "{0} items waiting to sync",
+        "description": "Popup v9 UI"
+    },
+    "popupV9MoreActions": {
+        "message": "More actions",
+        "description": "Popup v9 UI"
+    },
+    "imageOriginalFallbackDegraded": {
+        "message": "The original was unavailable; degraded to a smaller available version for {0} image(s).",
+        "description": "Original image fallback notice"
+    },
+    "imageFormatConvertedDegraded": {
+        "message": "Format converted: this desktop cannot preserve original special-format images; {0} image(s) were converted to {1} (degraded, original not kept).",
+        "description": "Old desktop format conversion notice"
+    },
+    "imageModernPreviewRequired": {
+        "message": "This browser could not generate a preview for the AVIF/HEIC original, so it was not saved; update the browser or save another available version from the page.",
+        "description": "Modern format preview required"
+    },
+    "imageModernPreviewInvalid": {
+        "message": "The AVIF/HEIC preview was invalid, so it was not saved.",
+        "description": "Modern format preview invalid"
+    },
+    "imagePartialResultTitle": {
+        "message": "Image save results",
+        "description": "Partial image save failure result"
+    },
+    "imagePartialWarningTitle": {
+        "message": "Some images were not saved",
+        "description": "Partial image save failure result"
+    },
+    "imagePartialCounts": {
+        "message": "Saved {0}, not saved {1}",
+        "description": "Partial image save failure result"
+    },
+    "imagePartialDetailRetry": {
+        "message": "Saved {0} image(s), {1} not saved. {2}Keep the original page open and retry the {1} unsaved image(s).",
+        "description": "Partial image save failure result"
+    },
+    "imagePartialDetailReselect": {
+        "message": "Saved {0} image(s), {1} not saved. {2}Keep the original page open and select the unsaved image(s) again later.",
+        "description": "Partial image save failure result"
+    },
+    "imagePartialReasonLine": {
+        "message": "Reason not saved: {0}.",
+        "description": "Partial image save failure result"
+    },
+    "imagePartialRetryButton": {
+        "message": "Retry {0}",
+        "description": "Partial image save failure result"
+    },
+    "imagePartialRetrying": {
+        "message": "Retrying {0} image(s)…",
+        "description": "Partial image save failure result"
+    },
+    "imagePartialLater": {
+        "message": "Later",
+        "description": "Partial image save failure result"
+    },
+    "imagePartialIncomplete": {
+        "message": "Image could not be read completely",
+        "description": "Partial image save failure result"
+    },
+    "imagePartialBlocked": {
+        "message": "The original page blocked access to this image (you may need to sign in or try again later)",
+        "description": "Partial image save failure result"
+    },
+    "imagePartialNotFound": {
+        "message": "The image address is invalid or expired (you may need to sign in or try again later)",
+        "description": "Partial image save failure result"
+    },
+    "imagePartialServer": {
+        "message": "The image server is temporarily unavailable",
+        "description": "Partial image save failure result"
+    },
+    "imagePartialNetwork": {
+        "message": "The network connection was interrupted; the image was not read completely",
+        "description": "Partial image save failure result"
+    },
+    "imagePartialTooLarge": {
+        "message": "The image is too large and was not read for this save",
+        "description": "Partial image save failure result"
+    },
+    "imagePartialNoDetail": {
+        "message": "The desktop did not return details for the unsaved images",
+        "description": "Partial image save failure result"
     }
 }

@@ -9,7 +9,7 @@ use crate::ui::menu::est_text_width;
 
 #[::core::prelude::v1::test]
 fn export_form_row_labels_fit_key_column_in_both_languages() {
-    for key in ["目标仓库", "存放目录"] {
+    for key in ["目标仓库", "存放目录", "导出格式"] {
         for lang in [Lang::ZhCn, Lang::En] {
             let label = translate_for(lang, key);
             let width = est_text_width(label, FORM_KEY_FONT);
@@ -21,6 +21,7 @@ fn export_form_row_labels_fit_key_column_in_both_languages() {
     }
     assert_eq!(translate_for(Lang::En, "目标仓库"), "Vault");
     assert_eq!(translate_for(Lang::En, "存放目录"), "Folder");
+    assert_eq!(translate_for(Lang::En, "导出格式"), "Format");
 }
 
 #[::core::prelude::v1::test]
@@ -96,8 +97,15 @@ fn export_target_round_trips_known_names() {
         ExportTarget::from_str(" Obsidian "),
         Some(ExportTarget::Obsidian)
     );
+    assert_eq!(ExportTarget::from_str("folder"), Some(ExportTarget::Folder));
+    assert_eq!(ExportTarget::from_str("local"), Some(ExportTarget::Folder));
     assert_eq!(ExportTarget::from_str("other"), None);
     assert_eq!(ExportTarget::Obsidian.as_str(), "obsidian");
+    assert_eq!(ExportTarget::Folder.as_str(), "folder");
+    assert_eq!(ExportTarget::Quiet.step(1), ExportTarget::Obsidian);
+    assert_eq!(ExportTarget::Obsidian.step(1), ExportTarget::Folder);
+    assert_eq!(ExportTarget::Folder.step(1), ExportTarget::Quiet);
+    assert_eq!(ExportTarget::Quiet.step(-1), ExportTarget::Folder);
 }
 
 #[::core::prelude::v1::test]

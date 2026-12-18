@@ -131,6 +131,7 @@ impl Render for AppView {
         self.viewport_h = vp.height.as_f32();
         // 递增原位视频帧号：与上一帧 canvas 探针配对判断视频块是否已滚出虚拟列表。
         self.video.paint_gen = self.video.paint_gen.wrapping_add(1);
+        self.navigation.tile_rects.begin_frame();
         #[cfg(feature = "devtools")]
         {
             self.dev_scale = window.scale_factor();
@@ -146,6 +147,7 @@ impl Render for AppView {
             self.grid_focus.focus(window, cx);
         }
         self.tick_animations(window, cx);
+        self.sync_media_notes_context(cx);
         if let Some((started, bytes)) = boot_perf::article_open_take_ready() {
             // 正文已提交：等含长文的第一帧真正渲染完成（含文本布局）后再落点。
             window.on_next_frame(move |_, _| boot_perf::article_open_emit(started, bytes));
@@ -185,6 +187,7 @@ impl Render for AppView {
         };
         let sel_popover = self.render_annotation_toolbar(cx);
         let root_popup = self.render_root_popup(window, cx);
+        let inspector_popover = self.render_inspector_popover(window, cx);
         let ctx_menu = self.render_context_menu(window, cx);
         let overlay = self.render_overlay(window, cx);
         let snapshot_image = self.render_image_preview(cx);
@@ -194,8 +197,11 @@ impl Render for AppView {
         let quiet_versions_dlg = self.render_quiet_versions_dialog(window, cx);
         let quiet_repo_picker = self.render_quiet_repo_picker(window, cx);
         let obsidian_picker = self.render_obsidian_picker(window, cx);
+        let image_pick = self.render_image_pick_sheet(window, cx);
         let dialog = self.render_dialog(window, cx);
         let video_lightbox = self.render_video_lightbox(window, cx);
+        let media_notes_panel = self.render_media_notes_panel(cx);
+        let media_notes_editor = self.render_media_notes_editor(cx);
         let video_close_guard = self.render_video_close_guard(cx);
         let video_orb = self.render_video_download_orb(cx);
         let search_panel = self.render_search_panel(window, cx);
@@ -294,6 +300,15 @@ impl Render for AppView {
             .bg(root_bg)
             .text_color(self.palette.text)
             .text_size(px(13.))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                    if this.apple_any_menu_open() {
+                        this.close_apple_menus();
+                        cx.notify();
+                    }
+                }),
+            )
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
                 if this.update_image_width_drag(ev.position.x.as_f32(), cx) {
                     return;
@@ -452,6 +467,9 @@ impl Render for AppView {
                     cx.stop_propagation();
                     return;
                 }
+                if this.handle_app_quit_shortcut(ev, window, cx) {
+                    return;
+                }
                 if this.handle_focus_cycle(ev, window, cx)
                     || this.handle_global_search_capture(ev, window, cx)
                 {
@@ -470,7 +488,9 @@ impl Render for AppView {
             .children(annotation_hand)
             .children(sel_popover)
             .children(root_popup)
+            .children(inspector_popover)
             .children(drag)
+            .children(image_pick)
             .children(dialog)
             .children(overlay)
             .children(snapshot_image)
@@ -486,6 +506,8 @@ impl Render for AppView {
             .children(notice_layers)
             .children(video_orb)
             .children(video_lightbox)
+            .children(media_notes_panel)
+            .children(media_notes_editor)
             .children(video_close_guard)
             .children(window_controls)
             .children(compare_drag_hint);

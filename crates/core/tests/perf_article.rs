@@ -34,6 +34,7 @@ fn perf_article_1mb() {
             html: "<html><body><p>1MB</p></body></html>".to_string(),
             text: String::new(),
             reading_min: 20,
+            template: None,
         }),
         ..Default::default()
     };

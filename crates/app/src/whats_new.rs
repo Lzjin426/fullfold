@@ -100,7 +100,7 @@ pub const RELEASES: &[Release] = &[
                 detail: "支持高亮、横线、波浪线三种标注样式和八种颜色。边注与对应原文对齐，便于对照阅读。",
             },
             Highlight {
-                title: "Mac 版接入 Apple / iCloud 照片",
+                title: "Mac 版接入 iCloud 照片",
                 detail: "Mac 上可以查看获准访问的照片和视频，切换「全部照片」与「个人收藏」。云端内容按需加载，浏览不会改动系统相册。",
             },
             Highlight {
@@ -141,7 +141,7 @@ pub const RELEASES: &[Release] = &[
             },
             Highlight {
                 title: "外部图库加载性能优化",
-                detail: "浏览 Apple 照片时不再逐张查询原件名。其他外部图库再次扫描时，未变更的图片可以复用已读过的尺寸。",
+                detail: "浏览 iCloud 照片时不再逐张查询原件名。其他外部图库再次扫描时，未变更的图片可以复用已读过的尺寸。",
             },
             Highlight {
                 title: "浏览器插件菜单调整",

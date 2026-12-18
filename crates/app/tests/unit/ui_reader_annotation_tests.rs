@@ -177,6 +177,12 @@ fn new_annotation_i18n_keys_have_english_translations() {
         "已删除标注",
         "仅网页快照标注 · {n}",
         "已切换到其他文章，无法撤销该标注",
+        "草稿",
+        "（草稿已清空，未保存）",
+        "已复制 {n} 条标注",
+        "已复制 {n} 条标注，含 {m} 条草稿",
+        "已复制选中文字，含 {m} 条草稿",
+        "划词标注（{n}）· {m} 条草稿",
     ] {
         let en = crate::i18n::t(zh);
         assert_ne!(en, zh, "缺少英文译文：{zh}");
@@ -185,6 +191,23 @@ fn new_annotation_i18n_keys_have_english_translations() {
     crate::i18n::set_lang(crate::i18n::Lang::ZhCn);
 }
 
+
+#[::core::prelude::v1::test]
+fn widening_from_panel_restores_inline_margin_and_snapshot_keeps_panel() {
+    use super::annotations::margin::normalize_annotation_state;
+    // 窄屏打开面板：保持面板打开与用户原收起状态。
+    assert_eq!(normalize_annotation_state(false, false, true, false), (true, false));
+    assert_eq!(normalize_annotation_state(false, false, true, true), (true, true));
+    // 窗口变宽：自动退出窄屏面板并恢复随文边注（连早先收起也复位，保证可恢复）。
+    assert_eq!(normalize_annotation_state(false, true, true, false), (false, false));
+    assert_eq!(normalize_annotation_state(false, true, true, true), (false, false));
+    // 宽屏用户主动收起随文边注时保持收起；再次点击顶栏入口可恢复。
+    assert_eq!(normalize_annotation_state(false, true, false, true), (false, true));
+    // 快照并排面板保持打开；切回宽屏纯净阅读时再自动归一为随文边注。
+    assert_eq!(normalize_annotation_state(true, true, true, false), (true, false));
+    assert_eq!(normalize_annotation_state(true, true, true, true), (true, true));
+    assert_eq!(normalize_annotation_state(true, true, false, true), (false, true));
+}
 
 #[::core::prelude::v1::test]
 fn margin_toggle_click_roundtrips_and_snapshot_entry_always_visible() {
@@ -281,6 +304,7 @@ fn switching_mode_clears_all_transient_annotation_state() {
     clip.active_hl_pill_anchor = Some(point(px(1.), px(2.)));
     clip.peek_hl_id = Some("h1".into());
     clip.hovered_hl_id = Some("h1".into());
+    clip.anno_palette_id = Some("h1".into());
     clip.hl_note_cancel = true;
     let gen_before = clip.hover_gen;
     clip.clear_annotation_transients();
@@ -293,6 +317,7 @@ fn switching_mode_clears_all_transient_annotation_state() {
     assert!(clip.active_hl_pill_anchor.is_none());
     assert!(clip.peek_hl_id.is_none());
     assert!(clip.hovered_hl_id.is_none());
+    assert!(clip.anno_palette_id.is_none());
     assert_ne!(clip.hover_gen, gen_before);
 }
 
@@ -470,4 +495,45 @@ fn reader_scroll_clears_transient_overlays_and_requests_one_safe_followup_frame(
     clip.note_article_scroll();
     assert!(clip.take_scroll_followup_frame());
     assert!(!clip.take_scroll_followup_frame());
+}
+
+#[::core::prelude::v1::test]
+fn annotation_panel_is_always_side_by_side_and_reflows_body() {
+    use super::annotations::layout::reader_column_pads_with_margin;
+    use super::{annotation_panel_mode, AnnoDrawerMode, ANNO_DRAWER_W};
+    // 纯净阅读与网页快照打开面板都走同一右栏并排，不再出现覆盖浮层硬裁正文。
+    assert_eq!(annotation_panel_mode(false), None);
+    assert_eq!(annotation_panel_mode(true), Some(AnnoDrawerMode::SideBySide));
+
+    // 按布局几何复算：面板占右侧 ANNO_DRAWER_W，正文 flex 区收窄后重排；
+    // 标题/正文/图片共用同一对左右内边距，内容右缘不得越过面板左缘。
+    let cases = [
+        (574.5_f32, 740.0_f32, 234.5_f32), // 1751 信息栏并开时的阅读面板宽
+        (800.0, 740.0, 460.0),             // 1751 正常 1360 窗口、无信息栏
+        (1000.0, 740.0, 660.0),            // 加宽窗口（724 − 2×32）
+        (1200.0, 880.0, 824.0),            // wide 档（924 居中 880 − 2×28）
+    ];
+    for (pane_w, max_w, expected_content) in cases {
+        let body_w = (pane_w - ANNO_DRAWER_W).max(0.0);
+        let side_pad = reader_side_pad(body_w);
+        let (l, r) = reader_column_pads(body_w, max_w, side_pad);
+        let (pl, pr) = reader_column_pads_with_margin(body_w, max_w, side_pad, false);
+        assert_eq!((l, r), (pl, pr), "面板打开时边缘间距与正文排版同源");
+        assert_eq!((l, r), (l, l), "左右内边距对称");
+        let content_w = (body_w - l - r).max(0.0);
+        assert!(
+            (content_w - expected_content).abs() < 0.01,
+            "pane={pane_w} content={content_w} expected={expected_content}"
+        );
+        assert!(
+            l + content_w + r <= body_w + 0.01,
+            "正文/图片右缘越过面板左缘：pane={pane_w}"
+        );
+        assert!(
+            (body_w + ANNO_DRAWER_W - pane_w).abs() < 0.01,
+            "正文区与面板宽度之和须等于阅读面板宽"
+        );
+    }
+    // 1360 标准窗无信息栏：正文 524 − 2×32 = 460，图片版位随之重建不越界。
+    assert_eq!(800.0 - ANNO_DRAWER_W, 524.0);
 }

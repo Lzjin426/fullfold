@@ -32,7 +32,18 @@ import {
 } from './bgImage';
 import { LIVE_SVG_INDEX_ATTR, rasterizeInlineSvgs, type SvgRasterizer } from './inlineSvg';
 import { upgradeImageUrl } from './imageFetch';
+import {
+  collectOriginalImageCandidates,
+  linkedOriginalUrl,
+  resolveOriginalImageUrl,
+} from './imageResolve';
 import { isJunkImageUrl } from './imageJunk';
+import {
+  extractClipTemplate,
+  templateImageUrls,
+  validateTemplateLimits,
+  type ClipTemplate,
+} from './templates';
 import {
   MAX_ARTICLE_VIDEOS,
   isHttpMediaUrl,
@@ -99,6 +110,10 @@ export interface ExtractedArticle {
   videos?: ExtractedVideo[];
   /** 站点适配器给出的干净规范链接（去 tracking / 回跳参数），用于查重与来源展示。 */
   sourceUrl?: string;
+  /** 每张正文/封面图（按主 URL 索引）的原图失败后可用候选（仍只允许 http/https）。 */
+  imageFallbacks?: Record<string, string[]>;
+  /** 可选三类网页模板（购物 / 选型 / 表格）；缺证据时不设置。 */
+  template?: ClipTemplate;
 }
 
 export type ArticleExtraction = { ok: true; article: ExtractedArticle } | { ok: false; error: string };
@@ -144,28 +159,127 @@ function hydrateLazyImagesInRoot(root: Document | Element, pageUrl: string): voi
   }
 }
 
-function hydrateSingleImage(img: Element, pageUrl: string): void {
-  const current = (img.getAttribute('src') ?? '').trim();
-  const isPlaceholder =
-    !current ||
-    current.startsWith('data:image/svg') ||
-    current.startsWith('data:image/gif') ||
-    current.startsWith('blob:') ||
-    current === 'about:blank';
-  let chosen: string | null = null;
-  if (isPlaceholder) {
-    for (const attr of LAZY_SRC_ATTRS) {
-      const cand = absolutize(img.getAttribute(attr), pageUrl);
-      if (cand) {
-        chosen = cand;
-        break;
-      }
-    }
-  } else {
-    chosen = absolutize(current, pageUrl);
+function hydrateSingleImage(img: Element, pageUrl: string, live?: Element | null): void {
+  const picture = img.closest('picture');
+  const pictureSrcsets = picture
+    ? Array.from(picture.querySelectorAll('source')).map((source) => source.getAttribute('srcset'))
+    : [];
+  const lazySources: string[] = [];
+  for (const attr of LAZY_SRC_ATTRS) {
+    const value = img.getAttribute(attr);
+    if (value && value.trim()) lazySources.push(value.trim());
   }
-  if (chosen) {
-    img.setAttribute('src', upgradeImageUrl(chosen));
+  const candidates = collectOriginalImageCandidates({
+    baseUrl: pageUrl,
+    currentSrc: (live as HTMLImageElement | null)?.currentSrc,
+    src: img.getAttribute('src'),
+    srcset: img.getAttribute('srcset'),
+    pictureSrcsets,
+    lazySources,
+    preferred: linkedOriginalUrl(img, pageUrl),
+  });
+  const chosen = candidates[0] ?? '';
+  if (chosen) img.setAttribute('src', chosen);
+  // 原图候选（可能是链接包裹的 4000px 原图）已写入 src，清掉克隆/占位文档里残留的
+  // srcset/source 候选，防止 Defuddle 再按较小的 srcset 规格覆盖回缩略图。
+  img.removeAttribute('srcset');
+  img.removeAttribute('sizes');
+  if (picture) {
+    for (const source of Array.from(picture.querySelectorAll('source'))) {
+      source.removeAttribute('srcset');
+      source.removeAttribute('sizes');
+    }
+  }
+}
+
+interface DocumentImageCandidates {
+  primary: string;
+  candidates: string[];
+}
+
+/** 扫描活文档/归一化文档里的图片，按与拖拽/批量相同的规则记下主候选和降级候选。 */
+function collectDocumentImageCandidates(root: Document, pageUrl: string): DocumentImageCandidates[] {
+  const records: DocumentImageCandidates[] = [];
+  for (const raw of Array.from(root.querySelectorAll('img'))) {
+    const img = raw as HTMLImageElement;
+    const picture = img.closest('picture');
+    const pictureSrcsets = picture
+      ? Array.from(picture.querySelectorAll('source')).map((source) => source.getAttribute('srcset'))
+      : [];
+    const lazySources: string[] = [];
+    for (const attr of LAZY_SRC_ATTRS) {
+      const value = img.getAttribute(attr);
+      if (value && value.trim()) lazySources.push(value.trim());
+    }
+    const candidates = collectOriginalImageCandidates({
+      baseUrl: pageUrl,
+      currentSrc: typeof img.currentSrc === 'string' ? img.currentSrc : '',
+      src: img.getAttribute('src'),
+      srcset: img.getAttribute('srcset'),
+      pictureSrcsets,
+      lazySources,
+      preferred: linkedOriginalUrl(img, pageUrl),
+    });
+    if (candidates.length > 0) records.push({ primary: candidates[0]!, candidates });
+  }
+  return records;
+}
+
+/**
+ * 把文章封面/正文图对齐到共享的原图候选：若正文引用了同一张图的小规格地址，
+ * 主地址改用最高质量候选，其余候选记入 imageFallbacks 供保存期失败降级与正文映射。
+ */
+function applyOriginalImageFallbacks(
+  article: ExtractedArticle,
+  records: readonly DocumentImageCandidates[],
+  pageUrl: string,
+): void {
+  if (records.length === 0) return;
+  const byCandidate = new Map<string, DocumentImageCandidates>();
+  for (const record of records) {
+    for (const candidate of record.candidates) {
+      if (!byCandidate.has(candidate)) byCandidate.set(candidate, record);
+    }
+  }
+  const lookupKey = (raw: string): string => {
+    const value = raw.trim();
+    if (!value || /^(data|blob|javascript|about):/i.test(value)) return value;
+    return resolveOriginalImageUrl(value, pageUrl) || value;
+  };
+  const fallbackMap: Record<string, string[]> = {};
+  for (const [url, list] of Object.entries(article.imageFallbacks ?? {})) {
+    const target = lookupKey(url);
+    if (!target) continue;
+    fallbackMap[target] = Array.from(new Set([...(fallbackMap[target] ?? []), ...list]));
+  }
+  const mergeFallback = (target: string, values: string[]): void => {
+    const cleaned = values
+      .map((value) => lookupKey(value))
+      .filter((value) => value && value !== target && /^https?:/i.test(value));
+    if (cleaned.length === 0) return;
+    fallbackMap[target] = Array.from(new Set([...(fallbackMap[target] ?? []), ...cleaned]));
+  };
+  const normalize = (raw: string | null): string | null => {
+    if (!raw) return null;
+    const key = lookupKey(raw);
+    const record = byCandidate.get(key);
+    if (!record) return raw;
+    mergeFallback(record.primary, [...record.candidates, raw]);
+    return record.primary;
+  };
+  const cover = normalize(article.cover);
+  if (cover) article.cover = cover;
+  const seen = new Set<string>();
+  const inline: string[] = [];
+  for (const raw of article.inlineImages) {
+    const normalized = normalize(raw) ?? raw;
+    if (!normalized || seen.has(normalized)) continue;
+    seen.add(normalized);
+    inline.push(normalized);
+  }
+  article.inlineImages = inline;
+  if (Object.keys(fallbackMap).length > 0) {
+    article.imageFallbacks = fallbackMap;
   }
 }
 
@@ -372,7 +486,7 @@ export function prepareLiveDocument(
 
       // 1. 懒加载图片还原 + 真实渲染尺寸回填（供 Defuddle removeSmallImages 精准判断）
       if (tag === 'img') {
-        hydrateSingleImage(cloneEl, pageUrl);
+        hydrateSingleImage(cloneEl, pageUrl, origEl);
         if (!cloneEl.getAttribute('width') && !cloneEl.getAttribute('height')) {
           const imgEl = origEl as HTMLImageElement;
           const rect = safeRect(origEl);
@@ -757,13 +871,21 @@ export async function extractArticleFromLiveDocumentAsync(
     if (siteAdapter.id === 'zhihu' && hasPendingZhihuMath(liveDoc)) {
       await warmPageForSnapshot(liveDoc, win, { maxDurationMs: 6000, settleMs: 120 });
     }
-    return siteAdapter.extractArticle(
+    const adapted = await siteAdapter.extractArticle(
       liveDoc,
       win,
       pageUrl,
       { prefs: options.prefs, mainWorld: options.siteMainWorld ?? null },
       onProgress as ((progress: { stage: string; count?: number }) => void) | undefined,
     );
+    if (adapted.ok) {
+      applyOriginalImageFallbacks(
+        adapted.article,
+        collectDocumentImageCandidates(liveDoc, pageUrl),
+        pageUrl,
+      );
+    }
+    return adapted;
   }
   if (!isXUrl(pageUrl)) {
     const contentType = liveDoc.contentType || '';
@@ -1312,7 +1434,15 @@ function extractFromPreparedDocument(
   videos?: readonly InlineVideoCandidate[],
 ): ArticleExtraction {
   const result = runDefuddleOnDocument(preparedDoc, pageUrl, pageTitle, replacements, heroImage, videos);
-  if (result.ok) attachSnapshot(result.article, liveDoc, pageUrl);
+  if (result.ok) {
+    applyOriginalImageFallbacks(
+      result.article,
+      collectDocumentImageCandidates(liveDoc, pageUrl),
+      pageUrl,
+    );
+    attachTemplate(result.article, liveDoc, pageUrl);
+    attachSnapshot(result.article, liveDoc, pageUrl);
+  }
   return result;
 }
 
@@ -1341,22 +1471,49 @@ export async function extractArticleFromHtml(
   pageHtml: string,
 ): Promise<ArticleExtraction> {
   try {
-    const normalizedHtml = hydrateLazyImagesInHtml(pageHtml, pageUrl);
-
     if (isXUrl(pageUrl)) {
+      const normalizedHtml = hydrateLazyImagesInHtml(pageHtml, pageUrl);
       const xPost = extractXPostFromHtml(pageUrl, pageTitle, normalizedHtml);
       if (xPost) return { ok: true, article: xPost };
       const xDoc = new DOMParser().parseFromString(normalizedHtml, 'text/html');
       return { ok: false, error: xEmptyStateMessage(xDoc, pageUrl) };
     }
 
-    const doc = new DOMParser().parseFromString(normalizedHtml, 'text/html');
+    const doc = new DOMParser().parseFromString(pageHtml, 'text/html');
+    // 先记下原始文档的元素候选（链接原图 / srcset 全列表），再补水懒加载并清掉
+    // 冲突的 srcset，保证正文主图与降级候选来自同一套共享规则。
+    const records = collectDocumentImageCandidates(doc, pageUrl);
+    hydrateLazyImagesInRoot(doc, pageUrl);
     const result = runDefuddleOnDocument(doc, pageUrl, pageTitle);
-    if (result.ok) attachSnapshot(result.article, doc, pageUrl);
+    if (result.ok) {
+      applyOriginalImageFallbacks(result.article, records, pageUrl);
+      attachTemplate(result.article, doc, pageUrl);
+      attachSnapshot(result.article, doc, pageUrl);
+    }
     return result;
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     return { ok: false, error: tf('正文提取失败：{0}', detail) };
+  }
+}
+
+/**
+ * 在正文提取成功后尝试识别三类网页模板；任何异常/证据不足都静默回退普通正文。
+ * 模板图片并入 inlineImages，由现有图片计划统一下载并在核心入库时就地重写。
+ * 最终限额预检失败时整份模板不挂载，普通正文与快照不受影响（也不改写任何字段）。
+ */
+function attachTemplate(article: ExtractedArticle, doc: Document, pageUrl: string): void {
+  try {
+    const template = extractClipTemplate(doc, pageUrl);
+    if (!template || !validateTemplateLimits(template)) return;
+    article.template = template;
+    const merged = article.inlineImages.slice();
+    for (const url of templateImageUrls(template)) {
+      if (url && !merged.includes(url)) merged.push(url);
+    }
+    article.inlineImages = merged;
+  } catch {
+    // 模板识别是可选增量：绝不因 DOM 结构异常破坏既有正文提取。
   }
 }
 
@@ -1401,8 +1558,15 @@ export function attachSnapshotDocument(
   for (const url of article.inlineImages) {
     if (accepted(url)) merged.push(url);
   }
+  const fallbackAliases = new Set<string>();
+  for (const url of article.inlineImages) {
+    for (const alias of article.imageFallbacks?.[url] ?? []) fallbackAliases.add(alias);
+  }
   const backgroundSet = new Set(backgroundImages);
   for (const url of images) {
+    // 快照可能仍引用同一张图的小规格地址（或旧快照规则选了 currentSrc）：它已在主图的
+    // 降级候选里，核心会按 fallback_urls 把快照地址映射成同一份本地文件，不重复下载。
+    if (fallbackAliases.has(url) && !merged.includes(url)) continue;
     if (backgroundSet.has(url)) {
       if (accepted(url)) mergedBackground.push(url);
       continue;

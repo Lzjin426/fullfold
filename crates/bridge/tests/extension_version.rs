@@ -160,6 +160,337 @@ fn records_extension_version_header_across_routes() {
     );
 }
 
+fn start_with_paths(
+    code: &str,
+    token_path: Option<std::path::PathBuf>,
+    reports_path: std::path::PathBuf,
+    capture_tx: mpsc::Sender<CaptureRequest>,
+) -> fullfold_bridge::BridgeHandle {
+    let status: Arc<dyn StatusProvider> = Arc::new(|| BridgeStatus {
+        library: Some("lib1".to_string()),
+        inbox: 0,
+        ..Default::default()
+    });
+    let mut config = BridgeConfig::new(code, capture_tx, status)
+        .with_bind_addr(SocketAddr::from(([127, 0, 0, 1], 0)))
+        .with_extension_reports_path(reports_path);
+    if let Some(path) = token_path {
+        config = config.with_token_path(path);
+    }
+    start(config).expect("启动桥失败")
+}
+
+fn pair_token(addr: SocketAddr, code: &str) -> String {
+    let (status, body) = common::pair(addr, code);
+    assert_eq!(status, 200, "{body}");
+    body["token"].as_str().expect("配对响应缺少 token").to_string()
+}
+
+fn report(addr: SocketAddr, token: &str, browser: &str, version: &str) -> u16 {
+    let response = raw_request(
+        addr,
+        "GET",
+        "/v1/status",
+        Some(token),
+        &[
+            ("X-Fullfold-Extension", version),
+            ("X-Fullfold-Browser", browser),
+        ],
+        None,
+    );
+    status_code(&response)
+}
+
+#[test]
+fn remove_record_keeps_authorization_and_clear_all_resets_everything() {
+    let dir = tempfile::tempdir().expect("临时目录");
+    let token_path = fullfold_bridge::token_path_for(dir.path());
+    let reports_file = fullfold_bridge::reports_path(dir.path().join("config"));
+    let (tx, rx) = mpsc::channel();
+    let handle = start_with_paths("123456", Some(token_path.clone()), reports_file.clone(), tx);
+    let addr = handle.addr();
+
+    // 两条真实上报：Chrome 已最新、Safari 为旧版，各自持有独立 token。
+    let chrome_token = token(addr);
+    handle.set_pair_code("654321").unwrap();
+    let safari_token = pair_token(addr, "654321");
+    assert_eq!(report(addr, &chrome_token, "chrome", "0.2.9"), 200);
+    assert_eq!(report(addr, &safari_token, "safari", "0.2.6"), 200);
+    let info = handle.extension_info();
+    assert_eq!(info.browsers.len(), 2, "{info:?}");
+    assert_eq!(info.browsers["chrome"].version.as_deref(), Some("0.2.9"));
+    assert_eq!(info.browsers["safari"].version.as_deref(), Some("0.2.6"));
+    assert_eq!(fullfold_bridge::load_extension_reports(&reports_file).len(), 2);
+    assert!(handle.pair_code().used, "配对后的已连接状态");
+
+    // 不存在的记录不得误报“已移除”。
+    assert!(!handle.remove_extension_browser("firefox").expect("移除不存在记录应成功"));
+    assert!(!fullfold_bridge::remove_extension_report(&reports_file, "firefox").expect("文件移除不存在记录应成功"));
+    // 单删 Safari：只删历史记录，不撤销任何授权，Chrome 记录与其他信息不动。
+    assert!(handle.remove_extension_browser("safari").expect("移除记录失败"));
+    assert!(
+        !handle.remove_extension_browser("safari").expect("重复移除应返回 false"),
+        "已不存在的记录不得再报已移除"
+    );
+    let info = handle.extension_info();
+    assert_eq!(info.browsers.len(), 1);
+    assert_eq!(info.browsers["chrome"].version.as_deref(), Some("0.2.9"));
+    assert!(handle.pair_code().used, "单删记录不影响连接状态");
+    let persisted = fullfold_bridge::load_extension_reports(&reports_file);
+    assert_eq!(persisted.len(), 1);
+    assert_eq!(persisted[0].browser, "chrome");
+
+    // Chrome 旧凭据仍能通过真实剪藏请求。
+    let worker = thread::spawn(move || {
+        let CaptureRequest { payload: _, reply } =
+            rx.recv_timeout(Duration::from_secs(5)).expect("桥未转交捕获请求");
+        reply
+            .send(Ok(CaptureReport {
+                accepted: 1,
+                ..Default::default()
+            }))
+            .expect("回执失败");
+    });
+    let payload = serde_json::to_vec(&json!({
+        "kind": "images",
+        "source": {"url": "https://example.com/post", "title": "t", "site": "example.com"},
+        "images": [{"url": "https://example.com/a.jpg", "alt": "A", "width": 10, "height": 20}]
+    }))
+    .unwrap();
+    let response = raw_request(
+        addr,
+        "POST",
+        "/v1/capture",
+        Some(&chrome_token),
+        &[
+            ("X-Fullfold-Extension", "0.2.9"),
+            ("X-Fullfold-Browser", "chrome"),
+        ],
+        Some(&payload),
+    );
+    assert_eq!(status_code(&response), 200, "{response}");
+    worker.join().unwrap();
+    assert_eq!(
+        handle.extension_info().browsers.len(),
+        1,
+        "Chrome 剪藏上报不应带回已移除的 Safari"
+    );
+
+    // 重载（模拟重启桥）：磁盘上只剩 Chrome。
+    drop(handle);
+    let (tx2, _rx2) = mpsc::channel();
+    let reloaded = start_with_paths("111111", Some(token_path.clone()), reports_file.clone(), tx2);
+    let info = reloaded.extension_info();
+    assert_eq!(info.browsers.len(), 1, "重载后应只剩 Chrome：{info:?}");
+    assert_eq!(info.browsers["chrome"].version.as_deref(), Some("0.2.9"));
+    assert_eq!(
+        report(reloaded.addr(), &chrome_token, "chrome", "0.2.9"),
+        200,
+        "单删记录后原 Chrome token 必须仍有效"
+    );
+
+    // 清除全部：所有旧凭据失效、内存与磁盘记录清空、可重复调用。
+    reloaded.revoke_all_tokens().expect("清除全部失败");
+    assert!(reloaded.extension_info().browsers.is_empty());
+    assert!(fullfold_bridge::load_extension_reports(&reports_file).is_empty());
+    assert!(
+        token_file_tokens(&token_path).is_empty(),
+        "清除后 token 文件必须为空，检测不得再判为已连接"
+    );
+    assert_eq!(report(reloaded.addr(), &chrome_token, "chrome", "0.2.9"), 401);
+    assert_eq!(report(reloaded.addr(), &safari_token, "safari", "0.2.6"), 401);
+    reloaded.revoke_all_tokens().expect("已无记录时重复清除应幂等");
+
+    // 重启后仍为空，旧凭据仍失效；用配对码重新配对正常。
+    drop(reloaded);
+    let (tx3, _rx3) = mpsc::channel();
+    let restarted =
+        start_with_paths("222222", Some(token_path.clone()), reports_file.clone(), tx3);
+    assert!(restarted.extension_info().browsers.is_empty());
+    assert_eq!(report(restarted.addr(), &chrome_token, "chrome", "0.2.9"), 401);
+    let fresh = pair_token(restarted.addr(), "222222");
+    assert_eq!(report(restarted.addr(), &fresh, "chrome", "0.2.9"), 200);
+    assert_eq!(
+        restarted.extension_info().browsers["chrome"]
+            .version
+            .as_deref(),
+        Some("0.2.9"),
+        "重新配对后的浏览器可正常上报"
+    );
+    assert!(restarted.pair_code().used);
+    // 清除全部同时清掉残留「已连接」状态：同一个未过期配对码可重新使用。
+    restarted.revoke_all_tokens().expect("清除全部失败");
+    assert!(!restarted.pair_code().used, "pair_code.used 必须复位");
+    let re_paired = pair_token(restarted.addr(), "222222");
+    assert_eq!(report(restarted.addr(), &re_paired, "safari", "0.2.9"), 200);
+}
+
+#[test]
+fn clear_all_repairs_stale_records_even_without_any_tokens() {
+    let dir = tempfile::tempdir().expect("临时目录");
+    let token_path = fullfold_bridge::token_path_for(dir.path());
+    let reports_file = fullfold_bridge::reports_path(dir.path().join("config"));
+    std::fs::create_dir_all(reports_file.parent().unwrap()).unwrap();
+    // 模拟历史遗留：token 已被清掉或从未落盘，但磁盘仍存旧 Safari 版本。
+    std::fs::write(
+        &reports_file,
+        br#"{"schema_version":1,"browsers":{"safari":{"version":"0.2.6","seen_at":1700000000}}}"#,
+    )
+    .unwrap();
+
+    let (tx, _rx) = mpsc::channel();
+    let handle = start_with_paths("123456", Some(token_path.clone()), reports_file.clone(), tx);
+    assert_eq!(
+        handle.extension_info().browsers["safari"].version.as_deref(),
+        Some("0.2.6")
+    );
+    handle.revoke_all_tokens().expect("无 token 时也应能清理记录");
+    assert!(handle.extension_info().browsers.is_empty());
+    assert!(fullfold_bridge::load_extension_reports(&reports_file).is_empty());
+    assert!(!handle.pair_code().used);
+
+    drop(handle);
+    let (tx2, _rx2) = mpsc::channel();
+    let reloaded = start_with_paths("123456", Some(token_path), reports_file, tx2);
+    assert!(
+        reloaded.extension_info().browsers.is_empty(),
+        "清理后重启不得回弹旧 Safari 记录"
+    );
+}
+
+#[test]
+fn clear_all_write_failure_is_reported_and_rolls_back_tokens() {
+    let dir = tempfile::tempdir().expect("临时目录");
+    let token_path = fullfold_bridge::token_path_for(dir.path());
+    let blocker = dir.path().join("blocked");
+    std::fs::write(&blocker, b"x").unwrap();
+    let reports_file = blocker.join("extension_reports.json");
+    let (tx, _rx) = mpsc::channel();
+    let handle = start_with_paths("123456", Some(token_path.clone()), reports_file, tx);
+    let addr = handle.addr();
+    let token = token(addr);
+    assert_eq!(report(addr, &token, "chrome", "0.2.9"), 200);
+    assert!(handle.extension_info().browsers.contains_key("chrome"));
+
+    // 写盘失败不得误报成功：内存记录与 token 全部回滚，旧凭据仍可用。
+    let error = handle.revoke_all_tokens().expect_err("写盘失败必须返回错误");
+    assert!(error.contains("写入"), "{error}");
+    assert!(handle.extension_info().browsers.contains_key("chrome"));
+    assert_eq!(report(addr, &token, "chrome", "0.2.9"), 200);
+
+    let error = handle
+        .remove_extension_browser("chrome")
+        .expect_err("单条移除写盘失败也必须返回错误");
+    assert!(error.contains("写入"), "{error}");
+    assert!(handle.extension_info().browsers.contains_key("chrome"));
+
+    // 已无任何记录时，写盘失败同样不能误报成功。
+    let (tx2, _rx2) = mpsc::channel();
+    let empty = start_with_paths(
+        "123456",
+        Some(token_path),
+        dir.path().join("blocked-empty").join("extension_reports.json"),
+        tx2,
+    );
+    std::fs::create_dir_all(dir.path().join("blocked-empty")).unwrap();
+    std::fs::write(
+        dir.path().join("blocked-empty").join("extension_reports.json"),
+        b"not-json",
+    )
+    .unwrap();
+    // 让持久化文件实际成为目录，使 rename 失败。
+    let bad_dir = dir.path().join("blocked-empty").join("extension_reports.json");
+    std::fs::remove_file(&bad_dir).unwrap();
+    std::fs::create_dir(&bad_dir).unwrap();
+    let error = empty.revoke_all_tokens().expect_err("目录占位时写盘失败必须报错");
+    assert!(error.contains("写入"), "{error}");
+}
+
+fn token_file_tokens(path: &std::path::Path) -> Vec<String> {
+    let Ok(bytes) = std::fs::read(path) else {
+        return Vec::new();
+    };
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return Vec::new();
+    };
+    value
+        .get("tokens")
+        .and_then(|tokens| tokens.as_array())
+        .map(|tokens| {
+            tokens
+                .iter()
+                .filter_map(|token| token.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[test]
+fn clear_all_linearizes_with_concurrent_real_manual_pair_requests() {
+    use std::sync::Barrier;
+    for round in 0..32 {
+        let dir = tempfile::tempdir().expect("临时目录");
+        let token_path = fullfold_bridge::token_path_for(dir.path());
+        let reports_file = fullfold_bridge::reports_path(dir.path().join("config"));
+        let (tx, _rx) = mpsc::channel();
+        let handle = start_with_paths("123456", Some(token_path.clone()), reports_file.clone(), tx);
+        let addr = handle.addr();
+        let barrier = Arc::new(Barrier::new(2));
+        let pair_barrier = barrier.clone();
+        let pair_thread = thread::spawn(move || {
+            pair_barrier.wait();
+            common::pair(addr, "123456")
+        });
+        barrier.wait();
+        let cleared = handle.revoke_all_tokens();
+        assert!(cleared.is_ok(), "round {round}: {cleared:?}");
+        let (status, body) = pair_thread.join().unwrap();
+        assert_eq!(status, 200, "round {round}: {body}");
+        let issued = body["token"].as_str().expect("token").to_string();
+        let remaining = token_file_tokens(&token_path);
+        let used = handle.pair_code().used;
+        match remaining.as_slice() {
+            [] => assert!(!used, "round {round}: 无 token 时配对码必须复位为未使用"),
+            [token] => {
+                assert_eq!(token, &issued, "round {round}: 只能保留并发配对新签发的 token");
+                assert!(used, "round {round}: 留存新授权时配对码必须仍标记已使用");
+            }
+            other => panic!("round {round}: 意外 token 数量 {other:?}"),
+        }
+        assert!(fullfold_bridge::load_extension_reports(&reports_file).is_empty());
+    }
+}
+
+#[test]
+fn clear_all_token_write_failure_is_reported_without_clearing_records() {
+    let dir = tempfile::tempdir().expect("临时目录");
+    let token_path = fullfold_bridge::token_path_for(dir.path());
+    let reports_file = fullfold_bridge::reports_path(dir.path().join("config"));
+    let (tx, _rx) = mpsc::channel();
+    let handle = start_with_paths("123456", Some(token_path.clone()), reports_file, tx);
+    let addr = handle.addr();
+    let token = token(addr);
+    assert_eq!(report(addr, &token, "chrome", "0.2.9"), 200);
+
+    // 让 token 文件位置变成目录，落盘 rename 必然失败。
+    std::fs::remove_file(&token_path).unwrap();
+    std::fs::create_dir(&token_path).unwrap();
+    let error = handle
+        .revoke_all_tokens()
+        .expect_err("token 写盘失败不得误报成功");
+    assert!(error.contains("失败"), "{error}");
+    assert!(
+        handle.extension_info().browsers.contains_key("chrome"),
+        "token 写盘失败不能清掉浏览器记录"
+    );
+    assert!(handle.pair_code().used, "失败时不能重置已连接状态");
+    assert_eq!(
+        report(addr, &token, "chrome", "0.2.9"),
+        200,
+        "失败后内存 token 必须回滚，原凭据仍有效"
+    );
+}
+
 #[test]
 fn records_browsers_separately_and_falls_back_to_user_agent() {
     let (tx, _rx) = mpsc::channel();

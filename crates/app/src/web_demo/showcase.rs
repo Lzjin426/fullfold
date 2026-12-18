@@ -446,10 +446,15 @@ pub(super) fn build_data(
             read: seed.read,
             read_progress: seed.read_progress.clamp(0.0, 1.0),
             highlights,
+            image_notes: Vec::new(),
+            video_notes: Vec::new(),
             failed_images: Vec::new(),
             failed_images_dismissed: true,
             deleted_at: None,
             quiet_doc: None,
+            rating: 0,
+            sources: Vec::new(),
+            template: None,
         });
     }
     let folders = manifest

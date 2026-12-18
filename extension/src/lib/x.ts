@@ -1077,24 +1077,47 @@ function listMarkdown(list: Element, baseUrl: string): string {
     .join('\n');
 }
 
+const X_CODE_UI_CONTROL_SELECTOR =
+  'button, [role="button"], [data-testid*="copy"], [aria-label*="Copy"], [aria-label*="copy"], [aria-label*="复制"]';
+// 语言栏常是无语义的 div/span：只有纯 UI 文案（Copy / 复制 / 语言名）时整块删掉。
+const X_CODE_UI_TEXT_RE = /^(?:copy|复制|copy code|复制代码)$/i;
+/** 与正文块解析同一判断：`pre` 或类名含 code-block / codeblock 的代码容器。 */
+const X_CODE_BLOCK_CLASS_RE = /code-?block/i;
+
+/**
+ * 清理代码块内部的 UI 子节点（Copy 按钮 / 语言栏），只删交互控件与纯 UI 文案，
+ * 不碰代码文本节点与缩进；Markdown 解析与离线快照切片共用这一套判断。
+ */
+function stripXCodeBlockUi(root: ParentNode): void {
+  for (const ui of Array.from(root.querySelectorAll(X_CODE_UI_CONTROL_SELECTOR))) {
+    ui.remove();
+  }
+  for (const node of Array.from(root.querySelectorAll('div, span'))) {
+    if (node.querySelector('code, pre')) continue;
+    // 真实代码内的无语义高亮 span（如 <span>Copy</span>）是代码字面内容，不是控件；
+    // 只有位于代码外或无控件语义的 UI 文案才清理。
+    if (node.closest('code')) continue;
+    if (X_CODE_UI_TEXT_RE.test((node.textContent ?? '').replace(/\s+/g, ''))) {
+      node.remove();
+    }
+  }
+}
+
+/** 在快照切片里按代码块作用域清理 UI，绝不做全快照文本删除。 */
+export function stripXCodeBlockUiIn(root: ParentNode): void {
+  for (const block of Array.from(root.querySelectorAll('pre, [class]'))) {
+    if (block.tagName !== 'PRE' && !X_CODE_BLOCK_CLASS_RE.test(block.getAttribute('class') ?? '')) {
+      continue;
+    }
+    stripXCodeBlockUi(block);
+  }
+}
+
 /** 代码块：剥离语言栏 / Copy 按钮等 UI 子节点，绝不把 "Copy" 混进代码。 */
 function codeBlock(el: Element): string {
   const codeEl = el.querySelector('code') ?? el;
   const clone = codeEl.cloneNode(true) as Element;
-  for (const ui of Array.from(
-    clone.querySelectorAll(
-      'button, [role="button"], [data-testid*="copy"], [aria-label*="Copy"], [aria-label*="copy"], [aria-label*="复制"]',
-    ),
-  )) {
-    ui.remove();
-  }
-  // 语言栏常是无语义的 div/span：只有纯 UI 文案（Copy / 复制 / 语言名）时整块删掉。
-  for (const node of Array.from(clone.querySelectorAll('div, span'))) {
-    if (node.querySelector('code, pre')) continue;
-    if (/^(?:copy|复制|copy code|复制代码)$/i.test((node.textContent ?? '').replace(/\s+/g, ''))) {
-      node.remove();
-    }
-  }
+  stripXCodeBlockUi(clone);
   const code = (clone.textContent ?? '').replace(/\r\n?/g, '\n').replace(/\n+$/, '');
   const lang = (codeEl.getAttribute('class') ?? '').match(/language-([A-Za-z0-9+#-]+)/)?.[1] ?? '';
   return `\`\`\`${lang}\n${code}\n\`\`\``;

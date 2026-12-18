@@ -4,9 +4,9 @@
 //! 裁决，激活卡优先钉在对应行，其余卡片向上/向下让开。收拢态改走手边
 //! 轻预览与输入气泡，绝不把正文挤成细条。
 
-use crate::palette::Palette;
+use gpui_kit::component::scroll::Scrollbar;
 
-use super::peek::small_button;
+use super::card::CARD_PALETTE_EXTRA_H;
 
 use super::*;
 use crate::ui::reader_pane::annotations::layout::{
@@ -48,6 +48,20 @@ impl MarginToggleState {
 /// 顶栏唯一标注入口是否出现：文章快照态恒保留，纯净阅读有标注才出现。
 pub(crate) fn margin_toggle_visible(is_article: bool, snapshot_mode: bool, hl_count: usize) -> bool {
     is_article && (snapshot_mode || hl_count > 0)
+}
+
+/// 窗口变宽后自动把窄屏/快照抽屉归一为宽屏随文边注，避免停留在旧浮层或保持隐藏。
+pub(crate) fn normalize_annotation_state(
+    snapshot_mode: bool,
+    fits: bool,
+    annotations_open: bool,
+    user_collapsed: bool,
+) -> (bool, bool) {
+    if !snapshot_mode && fits && annotations_open {
+        (false, false)
+    } else {
+        (annotations_open, user_collapsed)
+    }
 }
 
 impl AppView {
@@ -110,26 +124,145 @@ impl AppView {
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(p.text_secondary)
                     .child(label)
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        let mut next = model;
-                        next.click();
-                        if let Some(clip) = &mut this.clip_reader {
-                            if next.annotations_open != model.annotations_open {
-                                clip.annotations_open = next.annotations_open;
-                                clip.active_hl_pill_open = false;
-                                clip.active_hl_pill_anchor = None;
-                            }
-                            if next.user_collapsed != model.user_collapsed {
-                                clip.margin_user_collapsed = next.user_collapsed;
-                                clip.active_hl_pill_open = false;
-                            }
-                        }
-                        this.sync_clip_highlights(cx);
-                        cx.notify();
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.toggle_reader_annotations(cx);
                     }))
                     .into_any_element(),
             )
         }
+    }
+
+    /// 所有标注入口共用的布局快照：(是否文章、是否快照态、是否放得下随文边注、标注数)。
+    fn annotation_visibility_context(&self) -> (bool, bool, bool, usize) {
+        let clip = self.clip_reader.as_ref();
+        let is_article = clip
+            .and_then(|c| c.item.as_ref())
+            .map(|i| i.kind == ItemKind::Article)
+            .unwrap_or(true);
+        let has_snapshot = clip.is_some_and(|c| c.snapshot.is_some());
+        let snapshot_mode = is_article
+            && has_snapshot
+            && clip.is_some_and(|c| c.view_mode == ReaderViewMode::Snapshot);
+        let pane_w = self.reader_pane_base_width();
+        let fits = snapshot_mode
+            || margin_layout::margin_notes_fit(
+                pane_w,
+                self.reader_max_w(),
+                reader_side_pad(pane_w),
+            );
+        let hl_count = clip
+            .and_then(|c| c.item.as_ref())
+            .map(|i| i.highlights.len())
+            .unwrap_or(0);
+        (is_article, snapshot_mode, fits, hl_count)
+    }
+
+    fn apply_annotation_visibility(
+        &mut self,
+        model: MarginToggleState,
+        next: MarginToggleState,
+        snapshot_mode: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.stash_active_annotation_draft(cx);
+        if let Some(clip) = &mut self.clip_reader {
+            if next.annotations_open != model.annotations_open {
+                clip.annotations_open = next.annotations_open;
+                if !next.annotations_open {
+                    clip.anno_mode = None;
+                    clip.anno_palette_id = None;
+                }
+                clip.active_hl_pill_open = false;
+                clip.active_hl_pill_anchor = None;
+                clip.peek_hl_id = None;
+            }
+            if next.user_collapsed != model.user_collapsed {
+                clip.margin_user_collapsed = next.user_collapsed;
+                clip.active_hl_pill_open = false;
+                clip.peek_hl_id = None;
+                clip.anno_palette_id = None;
+            }
+            clip.anno_mode = super::super::annotation_panel_mode(clip.annotations_open);
+        }
+        // 标注面板与信息栏共用同一右栏：打开标注面板时收起信息栏，避免双栏并排挤碎正文。
+        if next.annotations_open && !self.chrome.inspector_state.collapsed() {
+            self.set_inspector_open(false);
+        }
+        self.sync_clip_highlights(cx);
+        cx.notify();
+    }
+
+    /// 顶栏按钮 / 快捷键 / devtools 的唯一开合入口：宽屏控制随文边注，窄屏与快照控制统一面板。
+    pub(crate) fn toggle_reader_annotations(&mut self, cx: &mut Context<Self>) {
+        if self.space != crate::AppSpace::Clips {
+            return;
+        }
+        let (is_article, snapshot_mode, fits, hl_count) = self.annotation_visibility_context();
+        let Some((annotations_open, user_collapsed)) = self
+            .clip_reader
+            .as_ref()
+            .map(|c| (c.annotations_open, c.margin_user_collapsed))
+        else {
+            return;
+        };
+        if !is_article {
+            return;
+        }
+        if !margin_toggle_visible(is_article, snapshot_mode, hl_count) && !annotations_open {
+            return;
+        }
+        let model = MarginToggleState {
+            snapshot_mode,
+            fits,
+            annotations_open,
+            user_collapsed,
+        };
+        let mut next = model;
+        next.click();
+        self.apply_annotation_visibility(model, next, snapshot_mode, cx);
+    }
+
+    /// 显式开合（devtools / 自动化路径）：语义与顶栏按钮一致，绝不绕过宽屏归一。
+    pub(crate) fn set_reader_annotations_visible(&mut self, open: bool, cx: &mut Context<Self>) {
+        if self.space != crate::AppSpace::Clips {
+            return;
+        }
+        let (is_article, snapshot_mode, fits, hl_count) = self.annotation_visibility_context();
+        if !is_article {
+            return;
+        }
+        let Some((annotations_open, user_collapsed)) = self
+            .clip_reader
+            .as_ref()
+            .map(|c| (c.annotations_open, c.margin_user_collapsed))
+        else {
+            return;
+        };
+        if !snapshot_mode && hl_count == 0 {
+            if open {
+                return;
+            }
+            if !annotations_open {
+                return;
+            }
+        }
+        let model = MarginToggleState {
+            snapshot_mode,
+            fits,
+            annotations_open,
+            user_collapsed,
+        };
+        let mut next = model;
+        if snapshot_mode || !fits {
+            next.annotations_open = open;
+            if open {
+                next.user_collapsed = false;
+            }
+        } else {
+            next.annotations_open = false;
+            next.user_collapsed = !open;
+        }
+        self.apply_annotation_visibility(model, next, snapshot_mode, cx);
     }
 
     /// 设置正文/边注卡联动悬停的标注，并按需重画柔和轻晕。
@@ -274,7 +407,6 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
-        let is_dark = self.palette.is_dark;
         let p = self.palette;
         let (pane_w, _, _, _, _) = self.reader_pane_geometry();
         if !self.margin_notes_visible_for(pane_w) {
@@ -288,11 +420,27 @@ impl AppView {
         if item.kind != ItemKind::Article {
             return None;
         }
+        let article_id = item.id.clone();
+        let live_edit = self.active_editing_note_snapshot(cx);
         let tv = clip.tv_state.clone();
         let views = annotation_views(clip);
         if views.is_empty() {
             return None;
         }
+        let lib_root = self.current_library_root();
+        let resolve_draft = |view: &AnnotationView| -> (String, bool) {
+            if let Some((ref lid, ref ltext)) = live_edit {
+                if lid == &view.id {
+                    return (ltext.clone(), ltext.trim() != view.note.trim());
+                }
+            }
+            if let Some(d) = self.annotation_drafts.get(&lib_root, &article_id, &view.id) {
+                if d.trim() != view.note.trim() {
+                    return (d.to_string(), true);
+                }
+            }
+            (view.note.clone(), false)
+        };
         let (anchored_views, unanchored) = split_unanchored_views(views);
         let editing_id = clip
             .editing_hl
@@ -300,6 +448,7 @@ impl AppView {
             .map(|(id, _, _)| id.clone());
         let active_id = editing_id.clone().or_else(|| clip.active_hl_id.clone());
         let hovered_id = clip.hovered_hl_id.clone();
+        let palette_id = clip.anno_palette_id.clone();
         let (view_x, view_y, view_w, view_h) = self.reader_view_rect();
         let view_top = (view_y + MARGIN_SAFE_Y).max(60.0);
         let view_bottom = (view_y + view_h - MARGIN_SAFE_Y).min(self.viewport_h - 76.0);
@@ -309,12 +458,20 @@ impl AppView {
         // 正文探针在首帧之前为空；用面板几何兜底，保证卡片仍落在阅读区。
         let _ = (view_x, view_w);
 
-        let unanchored_rows: Vec<(AnnotationView, bool, f32)> = unanchored
-            .iter()
-            .map(|view| {
+        let unanchored_rows: Vec<(AnnotationView, bool, bool, f32)> = unanchored
+            .into_iter()
+            .map(|mut view| {
                 let editing = editing_id.as_deref() == Some(view.id.as_str());
-                let height = estimate_unanchored_height(&view.note, editing);
-                (view.clone(), editing, height)
+                let (eff, is_draft) = resolve_draft(&view);
+                let palette_open = palette_id.as_deref() == Some(view.id.as_str());
+                view.note = eff;
+                let height = estimate_unanchored_height(&view.note, editing)
+                    + if !editing && palette_open {
+                        CARD_PALETTE_EXTRA_H
+                    } else {
+                        0.0
+                    };
+                (view, editing, is_draft, height)
             })
             .collect();
         let section_h = if unanchored_rows.is_empty() {
@@ -323,13 +480,8 @@ impl AppView {
             18.0
                 + unanchored_rows
                     .iter()
-                    .map(|(_, _, h)| *h + 6.0)
+                    .map(|(_, _, _, h)| *h + 6.0)
                     .sum::<f32>()
-        };
-        let cards_bottom = if unanchored_rows.is_empty() {
-            view_bottom
-        } else {
-            (view_bottom - section_h - MARGIN_CARD_GAP).max(view_top)
         };
 
         let mut cards = Vec::new();
@@ -344,408 +496,152 @@ impl AppView {
                 };
                 let top = bounds.top().as_f32();
                 let bottom = bounds.bottom().as_f32();
-                if bottom < view_top - 40.0 || top > cards_bottom + 40.0 {
+                if bottom < view_top - 40.0 || top > view_bottom + 40.0 {
                     continue;
                 }
                 let editing = editing_id.as_deref() == Some(view.id.as_str());
-                let height = estimate_card_height(&view.note, &view.quote, editing);
+                let mut view = view.clone();
+                let (eff, is_draft) = resolve_draft(&view);
+                let palette_open = palette_id.as_deref() == Some(view.id.as_str());
+                view.note = eff;
+                let height = estimate_card_height(&view.note, &view.quote, editing)
+                    + if !editing && palette_open {
+                        CARD_PALETTE_EXTRA_H
+                    } else {
+                        0.0
+                    };
                 let index = cards.len();
                 cards.push(margin_layout::MarginCard {
                     index,
                     anchor: top,
                     height,
                 });
-                metas.push((index, view.clone(), editing, height));
+                metas.push((index, view, editing, is_draft, height));
             }
         }
         if cards.is_empty() && unanchored_rows.is_empty() {
             return None;
         }
+        let budgets = margin_layout::compute_margin_budgets(
+            view_top,
+            view_bottom,
+            !cards.is_empty(),
+            section_h,
+            MARGIN_CARD_GAP,
+        );
+        for (card, meta) in cards.iter_mut().zip(metas.iter_mut()) {
+            if !meta.2 {
+                let capped = card.height.min(budgets.anchored_max_card_h);
+                card.height = capped;
+                meta.4 = capped;
+            }
+        }
+        let (pane_w, _, _, _, pane_x0) = self.reader_pane_geometry();
+        let left = margin_layout::margin_card_left(pane_x0, pane_w);
         let active_index = active_id.as_ref().and_then(|id| {
             metas
                 .iter()
-                .find(|(_, view, _, _)| &view.id == id)
-                .map(|(index, _, _, _)| *index)
+                .find(|(_, view, _, _, _)| &view.id == id)
+                .map(|(index, _, _, _, _)| *index)
         });
-        let placed = margin_layout::layout_margin_cards(
-            &cards,
-            active_index,
-            view_top,
-            cards_bottom,
-            MARGIN_CARD_GAP,
-        );
-        let mut layer = div().absolute().inset_0();
-        for (index, view, editing, height) in metas {
-            let y = placed
-                .iter()
-                .find(|(ix, _)| *ix == index)
-                .map(|(_, y)| *y)
-                .unwrap_or(view_top);
-            let active = active_id.as_deref() == Some(view.id.as_str());
-            let hovered = hovered_id.as_deref() == Some(view.id.as_str());
-            layer = layer.child(self.render_annotation_card(
-                view, editing, active, hovered, y, height, is_dark, &p, cx, false,
-            ));
+        let (anchored_handle, unanchored_handle, active_changed) = {
+            let clip = self.clip_reader.as_mut()?;
+            let changed = clip.margin_scrolled_active_id != active_id;
+            if changed { clip.margin_scrolled_active_id = active_id.clone(); }
+            (clip.margin_anchored_scroll.clone(), clip.margin_unanchored_scroll.clone(), changed)
+        };
+        let cur_scroll = (-anchored_handle.offset().y.as_f32()).max(0.0);
+        let plan = margin_layout::build_margin_scroll_plan(&cards, active_index, view_top, budgets.anchored_bottom, MARGIN_CARD_GAP, cur_scroll);
+        if let Some(target) = plan.target_scroll && (active_changed || cur_scroll > plan.max_scroll + 0.5) {
+            anchored_handle.set_offset(point(px(0.), px(-target)));
         }
-        if !unanchored_rows.is_empty() {
-            let (pane_w, _, _, _, pane_x0) = self.reader_pane_geometry();
-            let left = margin_layout::margin_card_left(pane_x0, pane_w);
-            let mut y = (view_bottom - section_h).max(view_top);
-            layer = layer.child(
-                div()
-                    .absolute()
-                    .left(px(left))
-                    .top(px(y))
-                    .w(px(MARGIN_NOTE_W))
-                    .h(px(16.))
-                    .flex()
-                    .items_center()
-                    .text_size(px(10.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(p.text_tertiary)
-                    .child(crate::i18n::tf(
-                        "仅网页快照标注 · {n}",
-                        &[("n", format!("{}", unanchored_rows.len()))],
-                    )),
-            );
-            y += 18.0;
-            for (view, editing, height) in unanchored_rows {
+        let mut layer = div().absolute().inset_0();
+        if !metas.is_empty() {
+            let anchored_h = (budgets.anchored_bottom - view_top).max(0.0);
+            let mut spacer = div().relative().w_full().h(px(plan.content_height)).flex_shrink_0();
+            for (index, view, editing, is_draft, height) in metas {
+                let y = plan.items.iter().find(|(ix, _)| *ix == index).map(|(_, y)| *y).unwrap_or(0.0);
                 let active = active_id.as_deref() == Some(view.id.as_str());
                 let hovered = hovered_id.as_deref() == Some(view.id.as_str());
-                layer = layer.child(self.render_annotation_card(
-                    view, editing, active, hovered, y, height, is_dark, &p, cx, true,
-                ));
-                y += height + 6.0;
+                let palette_open = palette_id.as_deref() == Some(view.id.as_str());
+                spacer = spacer.child(
+                    self.render_annotation_card(
+                        view,
+                        editing,
+                        is_draft,
+                        active,
+                        hovered,
+                        false,
+                        false,
+                        palette_open,
+                        height,
+                        budgets.anchored_max_card_h,
+                        cx,
+                    )
+                    .absolute()
+                    .left_0()
+                    .top(px(y)),
+                );
             }
+            let can_scroll = plan.max_scroll > 0.5;
+            let scroller = div().id("anno:anchored-scroll").size_full().flex().flex_col().when(can_scroll, |d| d.overflow_y_scroll()).track_scroll(&anchored_handle).child(spacer);
+            let mut inner = div().relative().size_full().child(scroller);
+            if can_scroll { inner = inner.child(Scrollbar::vertical(&anchored_handle).viewport_from_layout()); }
+            layer = layer.child(div().absolute().left(px(left)).top(px(view_top)).w(px(MARGIN_NOTE_W)).h(px(anchored_h)).overflow_hidden().child(inner));
+        }
+        if !unanchored_rows.is_empty() {
+            let unanchored_h = (view_bottom - budgets.unanchored_top).max(0.0);
+            let mut y = 0.0_f32;
+            let mut row_els = Vec::with_capacity(unanchored_rows.len());
+            y += 18.0;
+            for (view, editing, is_draft, height) in unanchored_rows {
+                let capped = if editing { height } else { height.min(budgets.unanchored_max_card_h) };
+                let active = active_id.as_deref() == Some(view.id.as_str());
+                let hovered = hovered_id.as_deref() == Some(view.id.as_str());
+                let palette_open = palette_id.as_deref() == Some(view.id.as_str());
+                row_els.push(
+                    self.render_annotation_card(
+                        view,
+                        editing,
+                        is_draft,
+                        active,
+                        hovered,
+                        true,
+                        false,
+                        palette_open,
+                        capped,
+                        budgets.unanchored_max_card_h,
+                        cx,
+                    )
+                    .absolute()
+                    .left_0()
+                    .top(px(y))
+                    .into_any_element(),
+                );
+                y += capped + 6.0;
+            }
+            let content_h = y.max(unanchored_h);
+            let can_scroll = content_h > unanchored_h + 0.5;
+            let mut spacer = div().relative().w_full().h(px(content_h)).flex_shrink_0().child(
+                div().absolute().left_0().top_0().w(px(MARGIN_NOTE_W)).h(px(16.)).flex().items_center().text_size(px(10.)).font_weight(FontWeight::MEDIUM).text_color(p.text_tertiary)
+                    .child(crate::i18n::tf("仅网页快照标注 · {n}", &[("n", format!("{}", row_els.len()))])),
+            );
+            for el in row_els { spacer = spacer.child(el); }
+            let scroller = div().id("anno:unanchored-scroll").size_full().flex().flex_col().when(can_scroll, |d| d.overflow_y_scroll()).track_scroll(&unanchored_handle).child(spacer);
+            let mut inner = div().relative().size_full().child(scroller);
+            if can_scroll { inner = inner.child(Scrollbar::vertical(&unanchored_handle).viewport_from_layout()); }
+            layer = layer.child(div().absolute().left(px(left)).top(px(budgets.unanchored_top)).w(px(MARGIN_NOTE_W)).h(px(unanchored_h)).overflow_hidden().child(inner));
         }
         // 收拢态不应同时显示边注；渲染层只依据本层是否返回。
         let _ = window;
         Some(layer)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn render_annotation_card(
-        &mut self,
-        view: AnnotationView,
-        editing: bool,
-        active: bool,
-        hovered: bool,
-        y: f32,
-        height: f32,
-        is_dark: bool,
-        p: &Palette,
-        cx: &mut Context<Self>,
-        unanchored: bool,
-    ) -> AnyElement {
-        let can_locate = self
-            .clip_reader
-            .as_ref()
-            .is_some_and(|clip| clip.snapshot.is_some());
-        let left = {
-            let (pane_w, _, _, _, pane_x0) = self.reader_pane_geometry();
-            margin_layout::margin_card_left(pane_x0, pane_w)
-        };
-        let hl_id_hover = view.id.clone();
-        let hl_id_click = view.id.clone();
-        let hl_id_edit = view.id.clone();
-        let hl_id_del = view.id.clone();
-        let note = view.note.clone();
-        let note_for_edit = note.clone();
-        let quote = view.quote.clone();
-        let dot = palette::dot(&view.color);
-        let editing_input = self
-            .clip_reader
-            .as_ref()
-            .and_then(|clip| clip.editing_hl.as_ref().map(|(_, input, _)| input.clone()));
-        let border = if active {
-            transparent()
-        } else {
-            alpha_mul(p.border, 0.65)
-        };
 
-        let mut card = v_flex()
-            .id(format!("anno:card:{}", view.id))
-            .absolute()
-            .left(px(left))
-            .top(px(y))
-            .w(px(MARGIN_NOTE_W))
-            // 编辑态按内容自然贴合高度，绝不按固定估算高度硬撑出按钮下方空白。
-            .when(!editing, |d| d.h(px(height)))
-            .p(px(9.))
-            .when(editing, |d| d.pb(px(10.)))
-            .gap(px(4.))
-            .rounded(px(crate::palette::RADIUS_CHIP + 2.0))
-            .bg(p.raised)
-            .border_1()
-            .border_color(border)
-            .overflow_hidden()
-            .occlude()
-            .cursor_pointer()
-            .on_hover(cx.listener(move |this, is_hovered: &bool, _, cx| {
-                this.set_annotation_hover(
-                    if *is_hovered {
-                        Some(hl_id_hover.clone())
-                    } else {
-                        None
-                    },
-                    cx,
-                );
-            }))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _: &MouseDownEvent, window, cx| {
-                    cx.stop_propagation();
-                    if this.clip_reader.as_ref().is_some_and(|clip| {
-                        matches!(&clip.editing_hl, Some((eid, _, _)) if eid == &hl_id_click)
-                    }) {
-                        return;
-                    }
-                    if let Some(clip) = &mut this.clip_reader {
-                        clip.active_hl_id = Some(hl_id_click.clone());
-                        clip.active_hl_pill_open = false;
-                    }
-                    let note = this
-                        .clip_reader
-                        .as_ref()
-                        .and_then(|clip| clip.item.as_ref())
-                        .and_then(|item| {
-                            item.highlights
-                                .iter()
-                                .find(|hl| hl.id == hl_id_click)
-                                .map(|hl| hl.note.clone())
-                        })
-                        .unwrap_or_default();
-                    this.begin_annotation_note_edit(&hl_id_click, note, window, cx);
-                }),
-            );
-        if active {
-            card = card.shadow(pill_shadow(is_dark));
-        }
-
-        let note_for_footer = note_for_edit.clone();
-        let mut quote_row = h_flex()
-            .w_full()
-            .gap(px(6.))
-            .items_center()
-            .child(
-                div()
-                    .w(px(2.))
-                    .h(px(16.))
-                    .rounded(px(1.))
-                    .bg(dot)
-                    .flex_shrink_0(),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .text_size(px(11.5))
-                    .line_height(relative(1.3))
-                    .text_color(if active { p.text_secondary } else { p.text_tertiary })
-                    .text_ellipsis()
-                    .child(quote),
-            );
-        if !unanchored && (active || hovered) {
-            quote_row = quote_row
-                .child(
-                    div()
-                        .id(format!("anno:card-edit:{}", view.id))
-                        .w(px(20.))
-                        .h(px(20.))
-                        .rounded(px(5.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .hover(|s| s.bg(p.hover))
-                        .child(icon_el(IconName::Pencil, 11.5, p.text_tertiary))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _: &MouseDownEvent, window, cx| {
-                                cx.stop_propagation();
-                                this.begin_annotation_note_edit(
-                                    &hl_id_edit,
-                                    note_for_edit.clone(),
-                                    window,
-                                    cx,
-                                );
-                            }),
-                        ),
-                )
-                .child(
-                    div()
-                        .id(format!("anno:card-del:{}", view.id))
-                        .w(px(20.))
-                        .h(px(20.))
-                        .rounded(px(5.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .hover(|s| s.bg(p.hover))
-                        .child(icon_el(IconName::X, 11., p.text_tertiary))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _: &MouseDownEvent, _, cx| {
-                                cx.stop_propagation();
-                                this.delete_highlight(&hl_id_del, cx);
-                            }),
-                        ),
-                );
-        }
-        card = card.child(quote_row);
-
-        if unanchored && !editing {
-            let id_locate = view.id.clone();
-            let id_edit = view.id.clone();
-            let id_del = view.id.clone();
-            let note_init = note_for_footer.clone();
-            let mut footer = h_flex()
-                .w_full()
-                .gap(px(2.))
-                .items_center()
-                .child(
-                    div()
-                        .text_size(px(10.))
-                        .text_color(p.text_tertiary)
-                        .child(crate::i18n::t("仅网页快照")),
-                )
-                .child(div().flex_1());
-            if can_locate {
-                footer = footer.child(
-                    quiet_action(format!("anno:card-locate:{}", view.id), crate::i18n::t("定位"), p, false)
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _: &MouseDownEvent, _, cx| {
-                                cx.stop_propagation();
-                                this.set_reader_view_mode(ReaderViewMode::Snapshot, cx);
-                                this.reveal_highlight(&id_locate, cx);
-                            }),
-                        ),
-                );
-            }
-            footer = footer
-                .child(
-                    quiet_action(
-                        format!("anno:card-note:{}", view.id),
-                        if note.trim().is_empty() {
-                            crate::i18n::t("批注")
-                        } else {
-                            crate::i18n::t("改批注")
-                        },
-                        p,
-                        false,
-                    )
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _: &MouseDownEvent, window, cx| {
-                            cx.stop_propagation();
-                            if this.clip_reader.as_ref().is_some_and(|clip| {
-                                matches!(&clip.editing_hl, Some((eid, _, _)) if eid == &id_edit)
-                            }) {
-                                return;
-                            }
-                            this.begin_annotation_note_edit(&id_edit, note_init.clone(), window, cx);
-                        }),
-                    ),
-                )
-                .child(
-                    quiet_action(format!("anno:card-remove:{}", view.id), crate::i18n::t("删除"), p, true)
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _: &MouseDownEvent, _, cx| {
-                                cx.stop_propagation();
-                                this.delete_highlight(&id_del, cx);
-                            }),
-                        ),
-                );
-            card = card.child(footer);
-        }
-
-        if editing {
-            if let Some(input) = editing_input {
-                let shell = div()
-                    .w_full()
-                    .rounded(px(7.))
-                    .border_1()
-                    .border_color(p.border)
-                    .bg(p.subtle)
-                    .overflow_hidden()
-                    .child(
-                        Textarea::new(&input)
-                            .appearance(false)
-                            .h(px(58.)),
-                    );
-                card = card.child(shell).child(
-                    h_flex()
-                        .justify_end()
-                        .gap(px(6.))
-                        .child(
-                            small_button(
-                                format!("anno:card-cancel:{}", view.id),
-                                crate::i18n::t("取消"),
-                                p,
-                                false,
-                            )
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                                    cx.stop_propagation();
-                                    this.cancel_annotation_note_edit(cx);
-                                }),
-                            ),
-                        )
-                        .child(
-                            small_button(
-                                format!("anno:card-save:{}", view.id),
-                                crate::i18n::t("保存"),
-                                p,
-                                true,
-                            )
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                                    cx.stop_propagation();
-                                    this.commit_active_annotation_note(cx);
-                                }),
-                            ),
-                        ),
-                );
-            }
-        } else if !note.trim().is_empty() {
-            card = card.child(
-                div()
-                    .w_full()
-                    .text_size(px(12.5))
-                    .line_height(relative(1.5))
-                    .text_color(p.text)
-                    .line_clamp(4)
-                    .child(note),
-            );
-        }
-        card.into_any_element()
-    }
 }
 
 /// 边注底部「仅网页快照」收纳区卡片高度：比常规卡多一行安静动作栏。
 pub(crate) fn estimate_unanchored_height(note: &str, editing: bool) -> f32 {
     let base = estimate_card_height(note, "", editing);
     if editing { base } else { base + 22.0 }
-}
-
-/// 仅快照降级标注的安静文字按钮。
-fn quiet_action(id: String, label: &str, p: &Palette, danger: bool) -> Stateful<Div> {
-    let fg = if danger { p.danger } else { p.text_tertiary };
-    div()
-        .id(id)
-        .h(px(20.))
-        .px(px(4.))
-        .rounded(px(crate::palette::RADIUS_CHIP))
-        .flex()
-        .items_center()
-        .cursor_pointer()
-        .text_size(px(10.5))
-        .text_color(fg)
-        .hover(move |s| s.bg(p.hover).text_color(if danger { p.danger } else { p.text }))
-        .child(label.to_string())
 }

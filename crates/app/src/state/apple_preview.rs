@@ -1,4 +1,4 @@
-//! Apple / iCloud 照片预览与视频按需拉取状态机（从 quiet.rs 拆出，控制单文件体量）。
+//! iCloud 照片预览与视频按需拉取状态机（从 quiet.rs 拆出，控制单文件体量）。
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::quiet::{ApplePhotosState, APPLE_UNVERIFIED_EPOCH};
 
-/// Apple / iCloud 照片高清预览拉取状态（按相册资产 localIdentifier 索引）。
+/// iCloud 照片高清预览拉取状态（按相册资产 localIdentifier 索引）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ApplePreviewPhase {
     /// 尚未请求。
@@ -23,7 +23,7 @@ pub(crate) enum ApplePreviewPhase {
     Canceled,
 }
 
-/// Apple / iCloud 照片视频按需下载状态。
+/// iCloud 照片视频按需下载状态。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum AppleVideoPhase {
     /// 正在按需下载原件（显示克制的圆形进度环）。
@@ -122,14 +122,74 @@ impl Default for ApplePhotosState {
             preview_request_local_id: None,
             preview_backfill_local_id: None,
             auto: Default::default(),
+            auto_retry_armed_until_ms: 0,
+            auto_retry_token: 0,
+            derived: Default::default(),
             video_generation: 0,
             video_cancel: None,
             video_active_local_id: None,
+            media_filter: crate::ui::quiet_gallery_view::AppleMediaFilter::All,
+            hide_screenshots: false,
+            recently_added_only: false,
+            recently_added_ids: Vec::new(),
+            layout_mode: crate::ui::quiet_gallery_view::AppleLayoutMode::Justified,
+            albums: Vec::new(),
+            albums_loaded: false,
+            albums_loading: false,
+            albums_error: None,
+            albums_generation: 0,
+            albums_cancel: None,
+            album_picker_open: false,
+            selected_album_id: None,
+            imported_only: false,
+            imported_ids: std::collections::HashSet::new(),
+            imported_loaded: false,
+            imported_loading: false,
+            imported_dirty: false,
+            imported_error: None,
+            imported_generation: 0,
+            date_mode: crate::ui::quiet_gallery_view::AppleDateMode::Day,
+            aspect_rows: true,
+            scope_year: None,
+            scope_month: None,
+            timeline_limit: crate::ui::quiet_gallery_view::APPLE_TIMELINE_PAGE_SIZE,
+            timeline: Default::default(),
+            albums_revision: 0,
+            imported_revision: 0,
+            arrange_menu_open: false,
+            filter_menu_open: false,
+            albums_expanded: true,
+            albums_show_all: false,
+            date_jump_open: false,
+            rail_hover_month: None,
+            date_from: None,
+            date_to: None,
+            date_from_input: None,
+            date_to_input: None,
+            date_range_error: None,
+            timeline_scroll: gpui_kit::component::VirtualListScrollHandle::new(),
         }
     }
 }
 
 impl ApplePhotosState {
+    pub(crate) fn any_header_menu_open(&self) -> bool {
+        self.arrange_menu_open
+            || self.filter_menu_open
+            || self.date_jump_open
+            || self.album_picker_open
+    }
+
+    /// 统一关闭所有 Apple 顶栏菜单/日期范围错误/年月轨悬停标签（Esc、点外、切页、设置共用）。
+    pub(crate) fn close_header_menus(&mut self) {
+        self.arrange_menu_open = false;
+        self.filter_menu_open = false;
+        self.date_jump_open = false;
+        self.album_picker_open = false;
+        self.date_range_error = None;
+        self.rail_hover_month = None;
+    }
+
     /// 发起新的高清预览请求：取消旧任务并推进代际，返回 `(代际, 取消开关)`。
     pub(crate) fn begin_preview_request(&mut self) -> (u64, Arc<AtomicBool>) {
         if let Some(cancel) = self.preview_cancel.take() {
@@ -196,6 +256,96 @@ impl ApplePhotosState {
         generation == self.preview_generation
     }
 
+    /// 仅取消在途相簿请求并复位 loading（保留已加载相簿与选簿），用于切走/失活恢复。
+    pub(crate) fn cancel_album_request(&mut self) {
+        if let Some(cancel) = self.albums_cancel.take() {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        if self.albums_loading {
+            self.albums_generation = self.albums_generation.wrapping_add(1);
+            self.albums_loading = false;
+        }
+    }
+
+    /// 撤权 / 扫描刷新时清空相簿缓存与选中的相簿，并取消在途请求。
+    pub(crate) fn clear_albums(&mut self) {
+        if let Some(cancel) = self.albums_cancel.take() {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        self.albums_generation = self.albums_generation.wrapping_add(1);
+        self.albums_revision = self.albums_revision.wrapping_add(1);
+        self.albums.clear();
+        self.recently_added_ids.clear();
+        self.recently_added_only = false;
+        self.albums_loaded = false;
+        self.albums_loading = false;
+        self.albums_error = None;
+        self.album_picker_open = false;
+        self.selected_album_id = None;
+        self.albums_show_all = false;
+    }
+
+    /// 落地一条相簿后台回包；返回是否改变了需要 `cx.notify()` 的状态。
+    ///
+    /// - 乱序旧代次直接丢弃，绝不清除新请求的 `albums_loading` 或数据；
+    /// - 当前代次若已切走、失活或跨代：复位 `albums_loading` 与取消句柄，但不写入数据也不触发无限重试；
+    /// - 若权限已撤销：连同旧相簿与选簿一并清空。
+    pub(crate) fn settle_albums_reply(
+        &mut self,
+        generation: u64,
+        epoch: u64,
+        repo_matches: bool,
+        fg_epoch: Option<u64>,
+        result: std::result::Result<fullfold_core::apple_photos::ApplePhotoAlbumsSnapshot, String>,
+    ) -> bool {
+        if generation != self.albums_generation {
+            return false;
+        }
+        self.albums_loading = false;
+        self.albums_cancel = None;
+        if !self.permission.can_read() {
+            self.clear_albums();
+            return true;
+        }
+        if !repo_matches || fg_epoch != Some(epoch) || epoch != self.checked_epoch {
+            return true;
+        }
+        self.albums_revision = self.albums_revision.wrapping_add(1);
+        match result {
+            Ok(snapshot) => {
+                if let Some(sel) = self.selected_album_id.as_deref()
+                    && !snapshot.albums.iter().any(|a| a.id == sel)
+                {
+                    self.selected_album_id = None;
+                }
+                self.albums = snapshot.albums;
+                self.recently_added_ids = snapshot.recently_added_ids;
+                self.albums_loaded = true;
+                self.albums_error = None;
+            }
+            Err(err) => {
+                self.albums.clear();
+                self.recently_added_ids.clear();
+                self.albums_loaded = false;
+                self.selected_album_id = None;
+                self.albums_error = Some(err);
+            }
+        }
+        true
+    }
+
+    /// 切库 / 撤权时清空当前库的已导入集合与筛选态，并作废在途查询。
+    pub(crate) fn clear_imported(&mut self) {
+        self.imported_revision = self.imported_revision.wrapping_add(1);
+        self.imported_generation = self.imported_generation.wrapping_add(1);
+        self.imported_ids.clear();
+        self.imported_loaded = false;
+        self.imported_loading = false;
+        self.imported_dirty = false;
+        self.imported_error = None;
+        self.imported_only = false;
+    }
+
     /// 落地高清预览结果；代际/资产不匹配或已取消返回 `false`（调用方静默丢弃）。
     pub(crate) fn apply_preview_result(
         &mut self,
@@ -225,11 +375,22 @@ impl ApplePhotosState {
         let phase = match result {
             crate::bg::AppleFetchOutcome::Ready(path) => ApplePreviewPhase::Ready(path),
             crate::bg::AppleFetchOutcome::CloudOnly => ApplePreviewPhase::CloudOnly,
-            crate::bg::AppleFetchOutcome::Failed(message) => ApplePreviewPhase::Failed(message),
+            crate::bg::AppleFetchOutcome::TimedOut(message)
+            | crate::bg::AppleFetchOutcome::Busy(message)
+            | crate::bg::AppleFetchOutcome::Failed(message) => ApplePreviewPhase::Failed(message),
             crate::bg::AppleFetchOutcome::Canceled => unreachable!(),
+            crate::bg::AppleFetchOutcome::ReadyBytes(_) => {
+                ApplePreviewPhase::Failed(crate::i18n::t("无法读取照片图像").to_string())
+            }
         };
         self.previews.insert(local_id, phase);
         true
+    }
+
+    /// 时间线滚动的真实内容偏移（像素，向下为正）；用于跨仓库快照恢复。
+    pub(crate) fn timeline_scroll_top(&self) -> f32 {
+        let y = -self.timeline_scroll.offset().y.as_f32();
+        if y.is_finite() { y.max(0.0) } else { 0.0 }
     }
 
     /// 换库重置：取消旧库任务并保留已推进的代次，避免旧库迟到回包撞上新库重置后的代次。
@@ -308,9 +469,14 @@ impl ApplePhotosState {
         let phase = match result {
             crate::bg::AppleFetchOutcome::Ready(path) => AppleVideoPhase::Ready(path),
             crate::bg::AppleFetchOutcome::CloudOnly => AppleVideoPhase::CloudOnly,
-            crate::bg::AppleFetchOutcome::Failed(message) => AppleVideoPhase::Failed(message),
+            crate::bg::AppleFetchOutcome::TimedOut(message)
+            | crate::bg::AppleFetchOutcome::Busy(message)
+            | crate::bg::AppleFetchOutcome::Failed(message) => AppleVideoPhase::Failed(message),
             crate::bg::AppleFetchOutcome::Canceled => {
                 AppleVideoPhase::Failed(crate::i18n::t("加载已取消").to_string())
+            }
+            crate::bg::AppleFetchOutcome::ReadyBytes(_) => {
+                AppleVideoPhase::Failed(crate::i18n::t("视频原件写入失败").to_string())
             }
         };
         self.videos.insert(local_id, phase);

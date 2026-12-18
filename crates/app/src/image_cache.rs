@@ -69,6 +69,8 @@ pub(crate) struct BudgetedImageCache {
     /// 钉住：同一时刻最多一张，预算只约束其余条目；关闭预览/切图显式 `release`，
     /// 或更新的大图到来时替换并释放旧图。
     pinned: Option<Resource>,
+    /// 切图淡出期间额外暂留的旧图（97ms 内不得被 LRU 淘汰）；同一时刻最多再保留一张。
+    pinned_aux: Option<Resource>,
     /// 已插入但尚未完成异步解码（`bytes == 0`）的资源；每次加载/淘汰前核对完成态并补记账，
     /// 避免滚走后解码完成却始终按 0 字节计入预算。
     pending_bytes: Vec<Resource>,
@@ -87,6 +89,7 @@ impl BudgetedImageCache {
             entries: HashMap::new(),
             order: VecDeque::new(),
             pinned: None,
+            pinned_aux: None,
             pending_bytes: Vec::new(),
             bytes: 0,
             budget,
@@ -101,12 +104,17 @@ impl BudgetedImageCache {
         }
         self.order.clear();
         self.pinned = None;
+        self.pinned_aux = None;
         self.pending_bytes.clear();
         self.bytes = 0;
     }
 
+    fn is_pinned(&self, resource: &Resource) -> bool {
+        self.pinned.as_ref() == Some(resource) || self.pinned_aux.as_ref() == Some(resource)
+    }
+
     fn touch(&mut self, resource: &Resource) {
-        if self.pinned.as_ref() == Some(resource) {
+        if self.is_pinned(resource) {
             return;
         }
         if let Some(pos) = self.order.iter().position(|k| k == resource) {
@@ -119,6 +127,9 @@ impl BudgetedImageCache {
     fn remove_entry(&mut self, resource: &Resource) -> Option<Entry> {
         if self.pinned.as_ref() == Some(resource) {
             self.pinned = None;
+        }
+        if self.pinned_aux.as_ref() == Some(resource) {
+            self.pinned_aux = None;
         }
         self.order.retain(|key| key != resource);
         self.pending_bytes.retain(|key| key != resource);
@@ -136,12 +147,37 @@ impl BudgetedImageCache {
         if let Some(old) = self.pinned.take()
             && self.entries.contains_key(&old)
             && !self.order.contains(&old)
+            && self.pinned_aux.as_ref() != Some(&old)
         {
             // 旧可见原图退回普通 LRU：先放队首，下一次 trim 优先释放。
             self.order.push_front(old);
         }
+        if self.pinned_aux.as_ref() == Some(resource) {
+            self.pinned_aux = None;
+        }
         self.order.retain(|key| key != resource);
         self.pinned = Some(resource.clone());
+    }
+
+    /// 暂留切图淡出中的旧图：在 97ms 淡出完成前不参与 LRU 淘汰；
+    /// `None` 或换到另一张时立刻解除旧暂留（旧条目回普通 LRU，由调用方按完成时机释放）。
+    pub(crate) fn retain_transient(&mut self, resource: Option<&Resource>) {
+        if self.pinned_aux.as_ref() == resource {
+            return;
+        }
+        if let Some(old) = self.pinned_aux.take()
+            && self.entries.contains_key(&old)
+            && !self.order.contains(&old)
+            && self.pinned.as_ref() != Some(&old)
+        {
+            self.order.push_front(old);
+        }
+        if let Some(resource) = resource
+            && self.pinned.as_ref() != Some(resource)
+        {
+            self.order.retain(|key| key != resource);
+            self.pinned_aux = Some(resource.clone());
+        }
     }
 
     /// 钉住一张超预算大图；返回被替换掉的旧超大图（由调用方释放）。
@@ -151,6 +187,7 @@ impl BudgetedImageCache {
         }
         let previous = self.pinned.take().and_then(|old| self.remove_entry(&old));
         self.order.retain(|key| key != resource);
+        self.pinned_aux.take_if(|aux| aux == resource);
         self.pinned = Some(resource.clone());
         previous
     }
@@ -162,10 +199,18 @@ impl BudgetedImageCache {
     }
 
     fn pinned_bytes(&self) -> usize {
-        self.pinned
+        let primary = self
+            .pinned
             .as_ref()
             .and_then(|resource| self.entries.get(resource))
-            .map_or(0, |entry| entry.bytes)
+            .map_or(0, |entry| entry.bytes);
+        let aux = self
+            .pinned_aux
+            .as_ref()
+            .filter(|resource| self.pinned.as_ref() != Some(*resource))
+            .and_then(|resource| self.entries.get(resource))
+            .map_or(0, |entry| entry.bytes);
+        primary.saturating_add(aux)
     }
 
     #[cfg(test)]
@@ -226,7 +271,7 @@ impl BudgetedImageCache {
                         self.bytes = self.bytes.saturating_add(bytes);
                         // 异步解码完成时同样要补做超大图钉住：否则其他条目随后的
                         // load 会先把它计入预算，再按普通 LRU 把这张大图当最旧项淘汰。
-                        if bytes > self.budget && self.pinned.as_ref() != Some(&resource)
+                        if bytes > self.budget && !self.is_pinned(&resource)
                             && let Some(previous) = self.pin(&resource)
                         {
                             replaced.push(previous);
@@ -354,7 +399,9 @@ impl ImageCache for BudgetedImageCache {
         };
 
         if self.is_oversize_entry(resource) {
-            if let Some(previous) = self.pin(resource) {
+            if !self.is_pinned(resource)
+                && let Some(previous) = self.pin(resource)
+            {
                 replaced.push(previous);
             }
         } else {

@@ -375,7 +375,7 @@ fn mtime_ms(meta: &std::fs::Metadata) -> i64 {
 
 /// 进程内有限的图片尺寸缓存：按路径 + mtime + 大小识别未变化文件，避免重复读头。
 #[cfg(not(target_family = "wasm"))]
-fn cached_image_size(path: &Path, mtime: i64, size: u64) -> (u32, u32) {
+pub(crate) fn cached_image_size(path: &Path, mtime: i64, size: u64) -> (u32, u32) {
     static CACHE: OnceLock<Mutex<HashMap<(PathBuf, i64, u64), (u32, u32)>>> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     let key = (path.to_path_buf(), mtime, size);
@@ -531,9 +531,12 @@ pub fn scan_images_with_progress(
             width,
             height,
             is_video,
+            is_screenshot: false,
             duration_ms: 0,
             favorite: false,
             source_id: String::new(),
+            source_tags: Vec::new(),
+            source_folder: String::new(),
         });
     }
     if !report(&ScanProgress {

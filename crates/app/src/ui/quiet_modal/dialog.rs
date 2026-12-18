@@ -4,7 +4,7 @@ use super::fields::*;
 use super::obsidian::attachment_hint;
 use super::theme::ExportStyle;
 use super::*;
-use crate::palette::mix;
+use crate::palette::{mix, transparent};
 
 impl AppView {
     pub fn render_quiet_export_dialog(
@@ -50,12 +50,13 @@ impl AppView {
                 q.new_folder_input.is_some() || q.obsidian.new_folder_input.is_some(),
             )
         };
-        let (ob_vault, ob_hint, export_done, export_total, export_current) = {
+        let (ob_vault, ob_hint, has_folder_dir, export_done, export_total, export_current) = {
             let q = self.quiet_integration.quiet_dialog.as_ref()?;
             let vault = q.obsidian.selected_vault().cloned();
             (
                 q.obsidian.selected_vault_root.clone(),
                 attachment_hint(vault.as_ref(), &q.obsidian.selected_folder),
+                q.folder_dir.is_some(),
                 q.export_done,
                 q.export_total,
                 q.export_current.clone(),
@@ -93,69 +94,200 @@ impl AppView {
             String::new()
         };
 
-        // ---- 顶栏：标题 + 共享瓷片滑动分段目标切换（与「剪藏 | 图像」同源） ----
+        // ---- 顶栏：标题 + v9 三图标目标切换轨（轻叠 → 悬停展开 → 选后收回并保留名称） ----
         let close_hover = self.hover_value("qd:close");
-        let slide = self
-            .presentation
-            .export_target_slide
-            .value(web_time::Instant::now())
-            .clamp(0.0, 1.0);
-        let mut seg = seg_trough_shell(&p)
+        let now = web_time::Instant::now();
+        let (ribbon_open, ribbon_w, ribbon_xs) = self
+            .quiet_integration
+            .quiet_dialog
+            .as_ref()
+            .map(|q| {
+                (
+                    q.target_ribbon_open,
+                    q.target_ribbon_w.value(now),
+                    [
+                        q.target_ribbon_x[0].value(now),
+                        q.target_ribbon_x[1].value(now),
+                        q.target_ribbon_x[2].value(now),
+                    ],
+                )
+            })
+            .unwrap_or_else(|| {
+                let (w, xs) = export_ribbon_layout(target.index(), false);
+                (false, w, xs)
+            });
+        let expanded = !locked && ribbon_open;
+        let items = [
+            ("qd:target:quiet", ExportTarget::Quiet, "Quiet"),
+            ("qd:target:obsidian", ExportTarget::Obsidian, "Obsidian"),
+            ("qd:target:folder", ExportTarget::Folder, crate::i18n::t("自选文件夹")),
+        ];
+        let selected_ix = target.index();
+        let mut order = [0usize; 3];
+        let mut pos = 0;
+        for i in 0..3 {
+            if i != selected_ix {
+                order[pos] = i;
+                pos += 1;
+            }
+        }
+        order[2] = selected_ix;
+        let mut ribbon = div()
+            .id("qd:ribbon")
+            .relative()
             .flex_shrink_0()
-            .w(px(220.))
-            .h(px(30.));
-        for (ix, (key, kind)) in [
-            ("qd:target:quiet", ExportTarget::Quiet),
-            ("qd:target:obsidian", ExportTarget::Obsidian),
-        ]
-        .into_iter()
-        .enumerate()
-        {
+            .w(px(ribbon_w))
+            .h(px(36.))
+            .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                let rm = cx.reduce_motion();
+                let now = web_time::Instant::now();
+                let leave_seq = {
+                    let Some(q) = &mut this.quiet_integration.quiet_dialog else {
+                        return;
+                    };
+                    let (need_retarget, seq) = export_ribbon_on_hover(
+                        &mut q.target_ribbon_open,
+                        &mut q.target_ribbon_locked,
+                        &mut q.target_ribbon_leave_seq,
+                        q.exporting,
+                        *h,
+                    );
+                    if need_retarget {
+                        q.retarget_export_ribbon(rm, now);
+                    }
+                    seq
+                };
+                if let Some(seq) = leave_seq {
+                    cx.spawn(async move |this, cx| {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(
+                                crate::motion::EXPORT_RIBBON_FOLD_DELAY_MS,
+                            ))
+                            .await;
+                        let _ = this.update(cx, |this, cx| {
+                            let rm = cx.reduce_motion();
+                            if let Some(q) = &mut this.quiet_integration.quiet_dialog {
+                                if export_ribbon_on_leave_timer(
+                                    &mut q.target_ribbon_open,
+                                    q.target_ribbon_leave_seq,
+                                    seq,
+                                ) {
+                                    q.retarget_export_ribbon(rm, web_time::Instant::now());
+                                    cx.notify();
+                                }
+                            }
+                        });
+                    })
+                    .detach();
+                }
+                cx.notify();
+            }));
+        let mut hovered_tip: Option<(f32, &str)> = None;
+        for i in order {
+            let (key, kind, label) = items[i];
+            let selected = i == selected_ix;
+            let hover = self.hover_value(key);
+            let x = ribbon_xs[i];
+            if let Some(tip) = export_ribbon_tooltip(expanded, locked, x, hover, label) {
+                hovered_tip = Some(tip);
+            }
             let brand = match kind {
                 ExportTarget::Quiet => s.quiet,
                 ExportTarget::Obsidian => s.obsidian,
+                ExportTarget::Folder => s.folder,
             };
-            let icon_color = seg_label_tint(brand, alpha_mul(s.text3, 0.9), ix, slide, 2);
-            let label_color = seg_label_tint(s.text, s.text2, ix, slide, 2);
-            let mut tab = h_flex()
+            let icon_color = if selected || expanded {
+                brand
+            } else {
+                mix(alpha_mul(brand, 0.72), brand, hover)
+            };
+            let bg = if !selected && hover > 0.01 && !locked {
+                mix(s.modal_bg, s.surface, hover * 0.5)
+            } else {
+                s.modal_bg
+            };
+            let border = if selected { brand } else { s.border_soft };
+            let mut tile = div()
                 .id(key)
-                .relative()
-                .flex_1()
-                .h_full()
-                .gap(px(crate::ui::metrics::SPACE_6))
+                .absolute()
+                .left(px(x))
+                .top(px(if hover > 0.01 && expanded { 0. } else { 1. }))
+                .w(px(34.))
+                .h(px(34.))
+                .rounded(px(9.))
+                .bg(bg)
+                .border_1()
+                .border_color(border)
+                .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(crate::palette::concentric_radius(
-                    crate::palette::RADIUS_TROUGH,
-                    2.0,
-                )))
-                .when(!locked, |d| d.cursor_pointer());
-            // 滑块必须先于标签绘制，否则会盖住文字；百分比定位对齐等宽分段。
-            if ix == 0 {
-                tab = tab.child(seg_slide_thumb(
-                    &p,
-                    slide,
-                    2,
-                    2.0,
-                    crate::palette::RADIUS_TROUGH,
-                ));
+                .when(selected, |d| d.shadow(pill_shadow(p.is_dark)))
+                .when(!locked, |d| {
+                    let key_s = key.to_string();
+                    d.cursor_pointer()
+                        .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                            this.set_hover_target(&key_s, if *h { 1. } else { 0. });
+                            cx.notify();
+                        }))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            let rm = cx.reduce_motion();
+                            this.switch_export_target(kind, window, cx);
+                            if let Some(q) = &mut this.quiet_integration.quiet_dialog {
+                                export_ribbon_on_select(
+                                    &mut q.target_ribbon_open,
+                                    &mut q.target_ribbon_locked,
+                                    &mut q.target_ribbon_leave_seq,
+                                );
+                                q.retarget_export_ribbon(rm, web_time::Instant::now());
+                            }
+                            cx.notify();
+                        }))
+                })
+                .child(brand_icon(kind, icon_color));
+            if !selected && !expanded {
+                tile = tile.opacity(0.84 + 0.16 * hover);
             }
-            tab = tab
-                .child(brand_icon(kind, icon_color))
-                .child(
-                    div()
-                        .text_size(px(crate::ui::metrics::TEXT_BODY))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(label_color)
-                        .child(kind.label()),
-                );
-            if !locked {
-                tab = tab.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.switch_export_target(kind, cx);
-                }));
-            }
-            seg = seg.child(tab);
+            ribbon = ribbon.child(tile);
         }
+        if let Some((tip_cx, tip_label)) = hovered_tip {
+            let tip_w = (tip_label.chars().count() as f32 * 10.0 + 16.0).max(46.0);
+            ribbon = ribbon.child(
+                div()
+                    .absolute()
+                    .left(px((tip_cx - tip_w * 0.5).max(-4.0)))
+                    .top(px(-24.))
+                    .h(px(20.))
+                    .px(px(7.))
+                    .rounded(px(6.))
+                    .bg(p.text)
+                    .text_color(p.canvas)
+                    .text_size(px(10.5))
+                    .whitespace_nowrap()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .shadow(popup_shadow(p.is_dark))
+                    .child(tip_label.to_string()),
+            );
+        }
+        let target_track = h_flex()
+            .flex_1()
+            .min_w(px(0.))
+            .items_center()
+            .gap(px(10.))
+            .child(ribbon)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(s.text)
+                    .child(target.label()),
+            );
         let header = h_flex()
             .flex_shrink_0()
             .w_full()
@@ -182,7 +314,7 @@ impl AppView {
                             .text_color(s.text)
                             .child(crate::i18n::t("导出到")),
                     )
-                    .child(seg),
+                    .child(target_track),
             )
             .child({
                 let close = div()
@@ -222,8 +354,8 @@ impl AppView {
             .flex_1()
             .min_h(px(0.))
             .overflow_y_scrollbar()
-            .px(px(18.))
-            .pt(px(16.))
+            .px(px(12.))
+            .pt(px(12.))
             .pb(px(8.));
 
         let show_error = if target == ExportTarget::Quiet && has_cli {
@@ -256,101 +388,175 @@ impl AppView {
             );
         }
 
-        // 文档标题 / 批量摘要。
-        let mut title_block = v_flex().w_full().flex_shrink_0().gap(px(7.));
-        if single {
-            title_block = title_block.child(field_meta(
-                &s,
-                crate::i18n::t("文档标题"),
-                content_meta,
-            ));
-            let title_hover = self.hover_value("qd:title-input");
-            let mut title_shell = title_input_shell(&s, title_focused, title_hover).on_hover(
-                cx.listener(|this, h: &bool, _, cx| {
-                    this.set_hover_target("qd:title-input", if *h { 1. } else { 0. });
-                    cx.notify();
-                }),
-            );
+        // ---- 共用白色分组：标题 / 批量摘要与目标、目录同一分组、细线分隔 ----
+        let title_row = if single {
+            let mut row = h_flex()
+                .w_full()
+                .flex_shrink_0()
+                .min_h(px(FORM_ROW_H))
+                .items_center()
+                .gap(px(FORM_KEY_GAP))
+                .child(form_label(&s, crate::i18n::t("文档标题"), TITLE_KEY_W));
             if exporting {
                 let title_now = title_input.read(cx).value().to_string();
-                title_shell = title_shell.child(
+                row = row.child(
                     div()
                         .flex_1()
                         .min_w(px(0.))
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .text_ellipsis()
-                        .text_size(px(13.5))
+                        .text_size(px(13.))
                         .text_color(s.text)
                         .child(title_now),
                 );
             } else {
-                title_shell = title_shell.child(
-                    div()
+                row = row.child(
+                    h_flex()
                         .flex_1()
                         .min_w(px(0.))
-                        .text_size(px(13.5))
-                        .text_color(s.text)
-                        .child(Input::new(&title_input).appearance(false)),
+                        .gap(px(8.))
+                        .items_center()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .pb(px(2.))
+                                .border_b_1()
+                                .border_color(if title_focused {
+                                    p.accent
+                                } else {
+                                    transparent()
+                                })
+                                .text_size(px(13.))
+                                .text_color(s.text)
+                                .child(
+                                    Input::new(&title_input)
+                                        .appearance(false)
+                                        .px(px(0.))
+                                        .text_size(px(13.)),
+                                ),
+                        )
+                        .when(!content_meta.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .flex_shrink_0()
+                                    .max_w(px(120.))
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .text_size(px(11.5))
+                                    .text_color(s.text3)
+                                    .child(content_meta.clone()),
+                            )
+                        }),
                 );
             }
-            title_block = title_block.child(title_shell);
+            let pencil_color = if title_focused { p.accent } else { s.text3 };
+            let hover_bg = s.hover;
+            row = row.child(
+                div()
+                    .id("qd:title-edit")
+                    .flex_shrink_0()
+                    .w(px(15.))
+                    .h(px(24.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(4.))
+                    .when(!exporting, |d| {
+                        d.cursor_pointer()
+                            .hover(move |st| st.bg(hover_bg))
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                if let Some(q) = &this.quiet_integration.quiet_dialog {
+                                    if q.exporting {
+                                        return;
+                                    }
+                                    let fh = q.title_input.read(cx).focus_handle(cx);
+                                    fh.focus(window, cx);
+                                }
+                                cx.notify();
+                            }))
+                    })
+                    .child(icon_el(IconName::Pencil, 13., pencil_color)),
+            );
+            row
         } else {
-            title_block = title_block.child(field_meta(
-                &s,
-                crate::i18n::t("导出内容"),
-                crate::i18n::t("均保留原文章标题").to_string(),
-            ));
             let selected_label = crate::i18n::tf(
                 "已选 {count} 篇网页剪藏",
                 &[("count", format!("{}", ids.len()))],
             );
-            let mut bar = batch_bar(&s).child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .text_size(px(13.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(s.text)
-                    .child(selected_label),
-            );
-            if highlight_count > 0 {
-                bar = bar.child(
-                    div()
-                        .flex_shrink_0()
-                        .whitespace_nowrap()
-                        .text_size(px(11.5))
-                        .text_color(s.text3)
-                        .child(crate::i18n::tf(
-                            "含 {count} 条高亮",
-                            &[("count", format!("{}", highlight_count))],
-                        )),
-                );
-            }
-            title_block = title_block.child(bar);
-        }
-        body = body.child(title_block);
-        body = body.child(export_divider(&s, 15., 12.));
+            h_flex()
+                .w_full()
+                .flex_shrink_0()
+                .min_h(px(FORM_ROW_H))
+                .items_center()
+                .gap(px(FORM_KEY_GAP))
+                .child(form_label(&s, crate::i18n::t("导出内容"), TITLE_KEY_W))
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .gap(px(8.))
+                        .items_center()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .text_size(px(13.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(s.text)
+                                .child(selected_label),
+                        )
+                        .when(highlight_count > 0, |d| {
+                            d.child(
+                                div()
+                                    .flex_shrink_0()
+                                    .whitespace_nowrap()
+                                    .text_size(px(11.5))
+                                    .text_color(s.text3)
+                                    .child(crate::i18n::tf(
+                                        "含 {count} 条高亮",
+                                        &[("count", format!("{}", highlight_count))],
+                                    )),
+                            )
+                        })
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .whitespace_nowrap()
+                                .text_size(px(11.5))
+                                .text_color(s.text3)
+                                .child(crate::i18n::t("均保留原文章标题")),
+                        ),
+                )
+        };
 
+        let mut group = export_group(&s).child(title_row);
         match target {
             ExportTarget::Quiet => {
                 if let Some(rows) = self.render_quiet_target_card(cx) {
-                    body = body.child(rows);
+                    group = group.child(rows);
                 }
             }
             ExportTarget::Obsidian => {
                 if let Some(rows) = self.render_obsidian_target_card(cx) {
-                    body = body.child(rows);
+                    group = group.child(rows);
+                }
+            }
+            ExportTarget::Folder => {
+                if let Some(rows) = self.render_folder_target_card(cx) {
+                    group = group.child(rows);
                 }
             }
         }
-        body = body.child(export_divider(&s, 14., 4.));
+        body = body.child(group);
         if let Some(options) = self.render_quiet_options_card(show_highlights, highlight_count, cx)
         {
-            body = body.child(options);
+            body = body.child(div().px(px(8.)).pt(px(8.)).child(options));
         }
 
         // ---- 底栏：单行安静辅助信息 + 轻描边取消 / 纯黑白主按钮 ----
@@ -371,6 +577,7 @@ impl AppView {
                     && !creating
                     && !new_folder_open
             }
+            ExportTarget::Folder => has_folder_dir && !locked,
         };
         let submit_hover = self.hover_value("qd:submit");
         let cancel_hover = self.hover_value("qd:cancel");
@@ -391,6 +598,11 @@ impl AppView {
             ));
         } else if target == ExportTarget::Obsidian {
             footer_left = footer_left.child(aux_text(&s, ob_hint));
+        } else if target == ExportTarget::Folder {
+            footer_left = footer_left.child(aux_text(
+                &s,
+                crate::i18n::tf("配图自动存入 {rel}/", &[("rel", "assets".to_string())]),
+            ));
         } else if show_xml_fallback(ids.len(), &kinds) {
             let fid = ids[0].clone();
             let mut xml_link = aux_link(&s, "qd:xml", xml_hover, !locked)
@@ -521,8 +733,8 @@ impl AppView {
             .relative()
             .w(px(shell_w))
             .max_h(px(shell_h))
-            .rounded(px(14.))
-            .bg(s.modal_bg)
+            .rounded(px(16.))
+            .bg(s.surface)
             .shadow(s.dialog_shadow.clone())
             .on_mouse_down(
                 MouseButton::Left,
@@ -569,3 +781,7 @@ impl AppView {
         )
     }
 }
+
+#[cfg(test)]
+#[path = "../../../tests/unit/ui_export_ribbon_tests.rs"]
+mod ribbon_tests;

@@ -1,12 +1,13 @@
 /**
- * 页面图片收集。`collectPageImages` 会被 chrome.scripting.executeScript 序列化后
- * 注入页面执行，所以函数体内不能引用模块作用域的任何运行时变量（类型除外）。
+ * 页面图片收集。通过注入页面的 `extract-page.js` 运行；四种入口统一复用
+ * `imageResolve` 的原图候选规则（链接原图 > srcset 最大候选 > 懒加载属性 > currentSrc/src）。
  */
+import { collectOriginalImageCandidates, linkedOriginalUrl, resolveOriginalImageUrl } from './imageResolve';
 
-// 注意：下面的函数体由 executeScript 序列化后注入页面，只能引用全局对象，
-// 模块作用域的常量/函数一律不能出现在函数体内。
 export interface CollectedPageImage {
   url: string;
+  /** 原图不可用时按质量顺序继续尝试的候选（只允许 http/https）。 */
+  fallbackUrls?: string[];
   alt: string;
   caption: string;
   width: number;
@@ -61,26 +62,24 @@ export async function collectPageImages(options: CollectOptions = {}): Promise<C
   const out: CollectedPageImage[] = [];
   const seen = new Map<string, number>();
 
-  const absolute = (raw: string | null | undefined): string => {
-    if (!raw) return '';
-    const value = raw.trim();
-    if (!value) return '';
-    if (/^(data|blob|javascript|about):/i.test(value)) return '';
-    try {
-      return new URL(value, base).href;
-    } catch {
-      return '';
-    }
-  };
-
   const stripHash = (url: string): string => {
     const hashAt = url.indexOf('#');
     return hashAt >= 0 ? url.slice(0, hashAt) : url;
   };
 
-  const add = (rawUrl: string, alt: string, caption: string, width: number, height: number): void => {
+  const add = (
+    rawUrl: string,
+    alt: string,
+    caption: string,
+    width: number,
+    height: number,
+    fallbackUrls: string[] = [],
+  ): void => {
     const url = stripHash(rawUrl);
     if (!url) return;
+    const fallbacks = fallbackUrls
+      .map((item) => stripHash(item))
+      .filter((item) => item && item !== url);
     const existing = seen.get(url);
     if (existing !== undefined) {
       const prev = out[existing];
@@ -90,40 +89,21 @@ export async function collectPageImages(options: CollectOptions = {}): Promise<C
         prev.width = width;
         prev.height = height;
       }
+      if (fallbacks.length > 0) {
+        prev.fallbackUrls = Array.from(new Set([...(prev.fallbackUrls ?? []), ...fallbacks]));
+      }
       return;
     }
     if (out.length >= 300) return;
     seen.set(url, out.length);
-    out.push({ url, alt, caption, width, height });
-  };
-
-  // 从 srcset 里挑分辨率最高的候选；返回 null 表示没有可用候选
-  const largestFromSrcset = (srcset: string | null): { url: string; score: number } | null => {
-    if (!srcset) return null;
-    const candidates: Array<{ url: string; w: number; x: number }> = [];
-    for (const part of srcset.split(',')) {
-      const bits = part.trim().split(/\s+/);
-      if (!bits[0]) continue;
-      const url = absolute(bits[0]);
-      if (!url) continue;
-      const descriptor = bits[1] || '';
-      if (/^\d+w$/i.test(descriptor)) {
-        candidates.push({ url, w: parseFloat(descriptor), x: 0 });
-      } else if (/^\d+(?:\.\d+)?x$/i.test(descriptor)) {
-        candidates.push({ url, w: 0, x: parseFloat(descriptor) });
-      } else {
-        candidates.push({ url, w: 0, x: 0 });
-      }
-    }
-    if (candidates.length === 0) return null;
-    const withWidth = candidates.filter((c) => c.w > 0);
-    const pool = withWidth.length > 0 ? withWidth : candidates;
-    const key = withWidth.length > 0 ? 'w' : 'x';
-    let best = pool[0];
-    for (const cand of pool) {
-      if (cand[key] > best[key]) best = cand;
-    }
-    return { url: best.url, score: key === 'w' ? best.w : best.x };
+    out.push({
+      url,
+      ...(fallbacks.length > 0 ? { fallbackUrls: fallbacks } : {}),
+      alt,
+      caption,
+      width,
+      height,
+    });
   };
 
   const captionOf = (img: Element): string => {
@@ -170,30 +150,28 @@ export async function collectPageImages(options: CollectOptions = {}): Promise<C
     const attrH = parseInt(img.getAttribute('height') ?? '', 10);
     if (attrW > 0 && attrH > 0 && attrW <= 2 && attrH <= 2) return;
 
-    let best = largestFromSrcset(img.getAttribute('srcset'));
     const picture = img.closest('picture');
-    if (picture) {
-      for (const source of Array.from(picture.querySelectorAll('source'))) {
-        const cand = largestFromSrcset(source.getAttribute('srcset'));
-        if (cand && (!best || cand.score > best.score)) best = cand;
-      }
-    }
-
-    const current = absolute(image.currentSrc || img.getAttribute('src'));
-    let dataSrc = '';
+    const pictureSrcsets = picture
+      ? Array.from(picture.querySelectorAll('source')).map((source) => source.getAttribute('srcset'))
+      : [];
+    const lazySources: string[] = [];
     for (const attr of LAZY_ATTRS) {
-      dataSrc = absolute(img.getAttribute(attr));
-      if (dataSrc) break;
+      const value = img.getAttribute(attr);
+      if (value && value.trim()) lazySources.push(value.trim());
     }
-
-    let chosen = '';
-    if (best) chosen = best.url;
-    else if (!current && dataSrc) chosen = dataSrc;
-    else chosen = current || dataSrc;
-
+    const candidates = collectOriginalImageCandidates({
+      baseUrl: base,
+      currentSrc: image.currentSrc,
+      src: img.getAttribute('src'),
+      srcset: img.getAttribute('srcset'),
+      pictureSrcsets,
+      lazySources,
+      preferred: linkedOriginalUrl(img, base),
+    });
+    const chosen = candidates[0] ?? '';
     if (!chosen) return;
     if (fromNoscript && isJunk(chosen)) return;
-    add(chosen, (image.alt || '').trim(), captionOf(img), width, height);
+    add(chosen, (image.alt || '').trim(), captionOf(img), width, height, candidates.slice(1));
   };
 
   for (const img of Array.from(document.images)) adopt(img);
@@ -241,7 +219,7 @@ export async function collectPageImages(options: CollectOptions = {}): Promise<C
     if (!bg || bg === 'none' || bg.indexOf('url(') < 0) continue;
     const match = bg.match(/url\((['"]?)(.*?)\1\)/);
     if (!match) continue;
-    const url = absolute(match[2]);
+    const url = resolveOriginalImageUrl(match[2], base);
     if (!url) continue;
     const rect = el.getBoundingClientRect();
     const width = Math.round(rect.width || 0);

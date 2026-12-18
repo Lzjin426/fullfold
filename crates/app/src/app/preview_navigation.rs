@@ -91,10 +91,18 @@ impl AppView {
         self.stop_standalone_playback();
         // 立即关闭也必须归还当前图片资源；QuickLook 的动画关闭在 tick 里单独释放。
         // 先清 overlay 再释放：释放判定必须看到关闭后的状态（信息栏将重新展示该项）。
-        let release = self.modal.overlay.take().map(|ov| ov.index);
+        let removed = self.modal.overlay.take();
+        let release = removed.as_ref().map(|ov| (ov.index, ov.source));
+        let prev = removed.as_ref().and_then(|ov| ov.prev_asset.as_ref().map(|(p, _)| p.clone()));
         self.clear_quicklook_backdrop();
-        if let Some(idx) = release {
-            self.release_preview_image(idx);
+        if let Some(path) = prev {
+            self.retire_preview_texture(path);
+        }
+        if let Some((idx, source)) = release {
+            // Quiet 预览资源属于只读仓库缓存，不按主图库 item 下标释放。
+            if source != PreviewSource::Quiet {
+                self.release_preview_image(idx);
+            }
         }
     }
 
@@ -253,6 +261,15 @@ impl AppView {
         self.overlay_toggle_actual();
     }
 
+    /// 当前平铺项是否来自只读 Eagle 仓库（用于最终读取点校验分流）。
+    pub(crate) fn quiet_image_is_eagle(&self, idx: usize) -> bool {
+        self.quiet
+            .item_owner(idx)
+            .map(|owner| owner.kind)
+            .or_else(|| self.active_quiet_repo().map(|repo| repo.kind))
+            == Some(fullfold_core::config::settings::ExternalRepoKind::Eagle)
+    }
+
     /// Quiet 图片预览资源：静态格式直接用原图，动图与 GPUI 不一定能解码的格式用静态缩略图。
     pub(crate) fn quiet_preview_asset_state(&mut self, idx: usize) -> PreviewAssetState {
         let Some(image) = self.quiet.flat.get(idx).cloned() else {
@@ -264,7 +281,52 @@ impl AppView {
         let Some(root) = self.quiet.item_root(idx) else {
             return PreviewAssetState::Missing(crate::i18n::t("外部仓库目录当前不可用").into());
         };
-        let abs = image.abs_path(&root);
+        let is_eagle = self
+            .quiet
+            .item_owner(idx)
+            .map(|owner| owner.kind)
+            .or_else(|| self.active_quiet_repo().map(|repo| repo.kind))
+            == Some(fullfold_core::config::settings::ExternalRepoKind::Eagle);
+        let abs = if is_eagle {
+            let cached = self
+                .modal
+                .overlay
+                .as_ref()
+                .and_then(|overlay| overlay.preview_quiet_guard.as_ref())
+                .filter(|guard| guard.index == idx && guard.root == root && guard.rel == image.rel)
+                .map(|guard| guard.result.clone());
+            let result = match cached {
+                Some(result) => result,
+                None => {
+                    let result = crate::state::external_search::validate_quiet_original(
+                        fullfold_core::config::settings::ExternalRepoKind::Eagle,
+                        &root,
+                        &image.rel,
+                        image.abs_path(&root),
+                    );
+                    if let Some(overlay) = &mut self.modal.overlay {
+                        overlay.preview_quiet_guard = Some(PreviewQuietGuard {
+                            index: idx,
+                            root: root.clone(),
+                            rel: image.rel.clone(),
+                            result: result.clone(),
+                        });
+                    }
+                    result
+                }
+            };
+            match result {
+                Ok(path) => path,
+                Err(message) => {
+                    return PreviewAssetState::Missing(crate::i18n::tf(
+                        "Eagle 原图不可用：{message}",
+                        &[("message", message)],
+                    ));
+                }
+            }
+        } else {
+            image.abs_path(&root)
+        };
         if !abs.is_file() {
             return PreviewAssetState::Missing(crate::i18n::tf("图片文件不存在：{}", &[("0", format!("{}", abs.display()))]));
         }
@@ -458,6 +520,21 @@ impl AppView {
         self.dismiss_transient_overlays();
         self.clear_quicklook_backdrop();
         let (w, h) = crate::quiet_preview_dims(image);
+        let key = format!("q:{}", image.rel);
+        let origin_rect = self
+            .navigation
+            .tile_rects
+            .get_visible(&key, self.viewport_w, self.viewport_h);
+        let resume_anim = self
+            .modal
+            .overlay
+            .as_ref()
+            .filter(|prev| {
+                prev.closing
+                    && prev.source == PreviewSource::Quiet
+                    && prev.origin_item_key.as_deref() == Some(key.as_str())
+            })
+            .map(|prev| prev.anim.clone());
         let mut st = PreviewState {
             mode,
             source: PreviewSource::Quiet,
@@ -465,11 +542,23 @@ impl AppView {
             item_id: None,
             viewer: crate::ui::image_viewer::ImageViewerState::new(),
             filmstrip: Default::default(),
-            anim: Tween::new(0.0),
+            anim: resume_anim.unwrap_or_else(|| Tween::new(0.0)),
             closing: false,
+            origin_rect,
+            origin_item_key: origin_rect.map(|_| key),
+            switch_x: Tween::new(0.0),
+            switch_alpha: Tween::new(1.0),
+            prev_asset: None,
+            quicklook_glass: Default::default(),
+            preview_quiet_guard: None,
+            last_switch_at: None,
         };
-        st.anim
-            .retarget(1.0, OVERLAY_IN_MS, Curve::EaseOut, Instant::now());
+        st.anim.retarget(
+            1.0,
+            crate::motion::PREVIEW_FLY_IN_MS,
+            Curve::PreviewMove,
+            Instant::now(),
+        );
         self.modal.overlay = Some(st);
         self.prepare_preview_media(ix);
         let _ = (w, h);
@@ -481,18 +570,99 @@ impl AppView {
 
     pub fn preview_step(&mut self, delta: isize, cx: &mut Context<Self>) {
         let n = self.preview_len();
-        if n == 0 {
+        if n <= 1 || self.modal.overlay.as_ref().is_some_and(|ov| ov.closing) {
             return;
         }
-        if self.preview_source() == PreviewSource::Quiet {
-            let step = if delta >= 0 { 1isize } else { -1isize };
-            let next = if let Some(ov) = &mut self.modal.overlay {
-                ov.index = ((ov.index as isize + step).rem_euclid(n as isize)) as usize;
-                ov.viewer.reset_for_step();
-                ov.index
+        let prev_path = self.modal.overlay.as_ref().map(|ov| ov.index).and_then(|ix| {
+            match self.preview_asset_state(ix) {
+                PreviewAssetState::Ready { path, .. } => Some(path),
+                _ => None,
+            }
+        });
+        let rm = cx.reduce_motion();
+        let now = Instant::now();
+        let step = if delta >= 0 { 1isize } else { -1isize };
+        // 切图只更新状态；旧图保留到 97ms 淡出完成再退役。快速连续切图（<155ms）与
+        // 减弱动效不淡出，旧图立即退役；若旧图正是新当前图，由退役安全门跳过，绝不误释放。
+        let mut old_prev: Option<PathBuf> = None;
+        let mut immediate = false;
+        let mut fade_prev: Option<PathBuf> = None;
+        let next = if self.preview_source() == PreviewSource::Quiet {
+            let Some(ov) = self.modal.overlay.as_mut() else { return };
+            let next = ((ov.index as isize + step).rem_euclid(n as isize)) as usize;
+            immediate = crate::motion::preview_switch_is_immediate(rm, ov.last_switch_at, now);
+            ov.last_switch_at = Some(now);
+            old_prev = ov.prev_asset.take().map(|(p, _)| p);
+            ov.origin_rect = None;
+            ov.origin_item_key = None;
+            ov.anim.jump(1.0);
+            ov.index = next;
+            ov.viewer.reset_for_step();
+            if immediate {
+                ov.switch_x.jump(0.0);
+                ov.switch_alpha.jump(1.0);
             } else {
-                return;
-            };
+                let (sx, sa) = crate::motion::preview_switch_tweens(step, now);
+                ov.switch_x = sx;
+                ov.switch_alpha = sa;
+                fade_prev = prev_path.clone();
+            }
+            next
+        } else {
+            let old_idx = self.modal.overlay.as_ref().map(|ov| ov.index).unwrap_or(0);
+            let mut candidate = old_idx;
+            for _ in 0..n {
+                candidate = ((candidate as isize + step).rem_euclid(n as isize)) as usize;
+                if self
+                    .collection
+                    .items
+                    .get(candidate)
+                    .is_some_and(|i| matches!(i.kind, ItemKind::Image | ItemKind::Video))
+                {
+                    break;
+                }
+            }
+            let Some(ov) = self.modal.overlay.as_mut() else { return };
+            immediate = crate::motion::preview_switch_is_immediate(rm, ov.last_switch_at, now);
+            ov.last_switch_at = Some(now);
+            old_prev = ov.prev_asset.take().map(|(p, _)| p);
+            ov.origin_rect = None;
+            ov.origin_item_key = None;
+            ov.anim.jump(1.0);
+            ov.index = candidate;
+            ov.item_id = self.collection.items.get(candidate).map(|item| item.id.clone());
+            ov.viewer.reset_for_step();
+            if immediate {
+                ov.switch_x.jump(0.0);
+                ov.switch_alpha.jump(1.0);
+            } else {
+                let (sx, sa) = crate::motion::preview_switch_tweens(step, now);
+                ov.switch_x = sx;
+                ov.switch_alpha = sa;
+                fade_prev = prev_path.clone();
+            }
+            candidate
+        };
+        if let Some(path) = old_prev {
+            self.retire_preview_texture(path);
+        }
+        if immediate {
+            if let Some(path) = prev_path.clone() {
+                self.retire_preview_texture(path);
+            }
+        } else if let Some(path) = fade_prev {
+            let current = self.preview_current_display_path();
+            if current.as_deref() == Some(path.as_path()) {
+                // 新旧路径同一资源：不做旧图淡出，避免覆盖当前图。
+                if let Some(ov) = &mut self.modal.overlay {
+                    ov.switch_x.jump(0.0);
+                    ov.switch_alpha.jump(1.0);
+                }
+            } else if let Some(ov) = &mut self.modal.overlay {
+                ov.prev_asset = Some((path, crate::motion::preview_switch_prev_fade(now)));
+            }
+        }
+        if self.preview_source() == PreviewSource::Quiet {
             if let Some(key) = self.quiet.item_key(next) {
                 self.quiet.selection = vec![key.clone()];
                 self.quiet.anchor_rel = Some(key);
@@ -501,47 +671,16 @@ impl AppView {
             cx.notify();
             return;
         }
-        let step = if delta >= 0 { 1isize } else { -1isize };
-        let old_idx = self.modal.overlay.as_ref().map(|ov| ov.index);
-        let new_idx = if let Some(ov) = &mut self.modal.overlay {
-            let mut candidate = ov.index;
-            for _ in 0..n {
-                candidate = ((candidate as isize + step).rem_euclid(n as isize)) as usize;
-                if self
-                    .collection.items
-                    .get(candidate)
-                    .is_some_and(|i| matches!(i.kind, ItemKind::Image | ItemKind::Video))
-                {
-                    break;
-                }
-            }
-            ov.index = candidate;
-            ov.viewer.reset_for_step();
-            candidate
-        } else {
-            return;
-        };
         // 左右切图保留当前冻结背景，避免瞬间跳回纯色遮罩；只在关闭/尺寸变化时释放。
-        let new_id = self.collection.items.get(new_idx).map(|item| item.id.clone());
-        if let Some(ov) = &mut self.modal.overlay {
-            ov.item_id = new_id;
-        }
-        if let Some(old) = old_idx.filter(|old| *old != new_idx) {
-            self.release_preview_image(old);
-        }
-        // 同步更新主画廊选区，关闭预览后直接停留在最后看到的那张
-        self.select_index(new_idx, false, cx);
-        if let Some(it) = self.collection.items.get(new_idx).cloned() {
+        self.select_index(next, false, cx);
+        if let Some(it) = self.collection.items.get(next).cloned() {
             let id = it.id.clone();
-            if let Some(ov) = &mut self.modal.overlay {
-                ov.viewer.reset_for_step();
-            }
             // 真动图（按扩展名恒动图）不取原图；WebP/AVIF 取原图后按文件头定夺。
             if it.kind == ItemKind::Image && !crate::media_sniff::ext_is_always_animated(&it.ext) {
                 let _ = self.original_for_preview(&id);
             }
         }
-        self.prepare_preview_media(new_idx);
+        self.prepare_preview_media(next);
     }
 
     /// 预览中删除当前素材：GPUI 快捷键与 WebView 转发共用同一条路径。
@@ -603,24 +742,21 @@ impl AppView {
         self.collection.space_hold_opened_at = None;
         self.cancel_apple_tasks();
         self.stop_standalone_playback();
-        let detail = self
-            .modal.overlay
-            .as_ref()
-            .map(|ov| ov.mode == PreviewMode::Detail)
-            .unwrap_or(false);
-        if detail {
-            // 详情是内嵌工作区，没有浮层动画；立刻恢复图库，避免中间区闪一帧。
-            // 先清 overlay 再释放：释放判定必须看到关闭后的状态（信息栏将重新展示该项）。
-            let release = self.modal.overlay.take().map(|ov| ov.index);
-            self.clear_quicklook_backdrop();
-            if let Some(idx) = release {
-                self.release_preview_image(idx);
+        if let Some(ov) = &mut self.modal.overlay {
+            if ov.closing {
+                return;
             }
-        } else if let Some(ov) = &mut self.modal.overlay {
             ov.viewer.cancel_interaction();
             ov.closing = true;
             let now = Instant::now();
-            ov.anim.retarget(0.0, OVERLAY_OUT_MS, Curve::EaseIn, now);
+            // 快看与详情共用 137ms 关闭曲线（主稿 cubic-bezier(.36,0,.68,.55)）；
+            // 真正移除与资源释放由 tick_animations 在动画与旧图淡出都完成后统一执行。
+            ov.anim.retarget(
+                0.0,
+                crate::motion::PREVIEW_FLY_OUT_MS,
+                Curve::PreviewClose,
+                now,
+            );
         }
     }
 

@@ -65,6 +65,8 @@ pub(crate) struct ViewerViewport {
     pub img: (f32, f32),
     /// 图片天然尺寸是否已知（SVG 等为 false）。
     pub has_size: bool,
+    /// 适应窗口时四周预留的视觉边距（只收窄 fit 基准，不改变画布中心与平移范围）。
+    pub fit_inset: (f32, f32),
 }
 
 impl ViewerViewport {
@@ -75,7 +77,14 @@ impl ViewerViewport {
             rect,
             img,
             has_size: known.is_some(),
+            fit_inset: (0.0, 0.0),
         }
+    }
+
+    /// 快看整窗版式：图片仍以整窗为中心，只按四周边距收窄「适应」基准。
+    pub(crate) fn with_fit_inset(mut self, inset_x: f32, inset_y: f32) -> Self {
+        self.fit_inset = (inset_x.max(0.0), inset_y.max(0.0));
+        self
     }
 
     pub(crate) fn center(&self) -> (f32, f32) {
@@ -87,8 +96,10 @@ impl ViewerViewport {
         if !self.has_size {
             return 1.0;
         }
-        (self.rect.w / self.img.0)
-            .min(self.rect.h / self.img.1)
+        let avail_w = (self.rect.w - self.fit_inset.0 * 2.0).max(1.0);
+        let avail_h = (self.rect.h - self.fit_inset.1 * 2.0).max(1.0);
+        (avail_w / self.img.0)
+            .min(avail_h / self.img.1)
             .max(0.001)
     }
 

@@ -30,12 +30,127 @@ fn cli_missing_help() -> &'static str {
     crate::i18n::t(crate::platform::caps().quiet_cli_missing_help)
 }
 
+/// 导出三图标轨悬停状态机：移入若未锁定且未导出则展开并作废旧延迟；移出解锁并返回待触发延迟代次。
+pub(crate) fn export_ribbon_on_hover(
+    open: &mut bool,
+    locked: &mut bool,
+    leave_seq: &mut u64,
+    exporting: bool,
+    hovered: bool,
+) -> (bool, Option<u64>) {
+    *leave_seq = leave_seq.wrapping_add(1);
+    if hovered {
+        if !exporting && !*locked {
+            *open = true;
+            return (true, None);
+        }
+        (false, None)
+    } else {
+        *locked = false;
+        (false, (*open).then_some(*leave_seq))
+    }
+}
+
+/// 140ms 延迟收回定时器到期：仅当代次仍匹配且处于展开态时收回，避免快速折返误收。
+pub(crate) fn export_ribbon_on_leave_timer(
+    open: &mut bool,
+    leave_seq: u64,
+    timer_seq: u64,
+) -> bool {
+    if leave_seq == timer_seq && *open {
+        *open = false;
+        true
+    } else {
+        false
+    }
+}
+
+/// 点击切换导出目标：作废旧延迟、立即收起并锁定，防止光标仍停留在轨内时反复撑开。
+pub(crate) fn export_ribbon_on_select(open: &mut bool, locked: &mut bool, leave_seq: &mut u64) {
+    *leave_seq = leave_seq.wrapping_add(1);
+    *open = false;
+    *locked = true;
+}
+
+/// 导出三图标轨名称提示：仅展开、未锁定且悬停进度 > 0.05 时显示，坐标跟随当前插值 X。
+pub(crate) fn export_ribbon_tooltip<'a>(
+    expanded: bool,
+    exporting: bool,
+    ribbon_x: f32,
+    hover: f32,
+    label: &'a str,
+) -> Option<(f32, &'a str)> {
+    if expanded && !exporting && hover > 0.05 {
+        Some((ribbon_x + 17.0, label))
+    } else {
+        None
+    }
+}
+
+/// 计算导出三图标轨在给定选中下标与展开态下的目标 `(容器宽, [x0, x1, x2])`。
+pub(crate) fn export_ribbon_layout(selected_ix: usize, expanded: bool) -> (f32, [f32; 3]) {
+    let w = if expanded {
+        114.0
+    } else if selected_ix < 2 {
+        88.0
+    } else {
+        82.0
+    };
+    let mut xs = [0.0f32; 3];
+    for (i, slot) in xs.iter_mut().enumerate() {
+        *slot = if expanded {
+            i as f32 * 40.0
+        } else {
+            i as f32 * 24.0 + if i > selected_ix { 6.0 } else { 0.0 }
+        };
+    }
+    (w, xs)
+}
+
+impl QuietExportDialog {
+    /// 从当前正在显示的像素位置连续重设三图标与容器宽度目标；减少动态效果时瞬时落位。
+    pub(crate) fn retarget_export_ribbon(&mut self, reduce_motion: bool, now: web_time::Instant) {
+        let expanded = !self.target_ribbon_locked && self.target_ribbon_open;
+        let (w, xs) = export_ribbon_layout(self.target.index(), expanded);
+        if reduce_motion {
+            self.target_ribbon_w.jump(w);
+            for (tw, x) in self.target_ribbon_x.iter_mut().zip(xs) {
+                tw.jump(x);
+            }
+        } else {
+            use crate::motion::{Curve, EXPORT_RIBBON_SLIDE_MS};
+            self.target_ribbon_w
+                .retarget(w, EXPORT_RIBBON_SLIDE_MS, Curve::ExportRibbon, now);
+            for (tw, x) in self.target_ribbon_x.iter_mut().zip(xs) {
+                tw.retarget(x, EXPORT_RIBBON_SLIDE_MS, Curve::ExportRibbon, now);
+            }
+        }
+    }
+
+    pub(crate) fn target_ribbon_done(&self, now: web_time::Instant) -> bool {
+        self.target_ribbon_w.done(now) && self.target_ribbon_x.iter().all(|tw| tw.done(now))
+    }
+}
+
 pub(crate) struct QuietExportDialog {
     pub ids: Vec<ItemId>,
     /// 当前导出目标：Quiet 或 Obsidian（同一套弹窗状态与外壳）。
     pub target: ExportTarget,
     /// Obsidian 目标专属状态（库、子文件夹、搜索与新建）。
     pub obsidian: ObsidianExportState,
+    /// 「自选文件夹」目标选中的本机目录（仅存弹窗生命周期内，不改核心配置格式）。
+    pub folder_dir: Option<PathBuf>,
+    /// 各导出目标独立标题草稿，切换 Quiet / Obsidian / 文件夹互不串扰。
+    pub target_titles: [String; 3],
+    /// 顶部三图标目标轨是否悬停展开；选中后立即锁定收回，移出轨后解锁。
+    pub target_ribbon_open: bool,
+    pub target_ribbon_locked: bool,
+    /// 三枚导出目标图标各自的连续显示 X 坐标（支持快速折返与切换目标时 215ms FLIP 连续换位）。
+    pub target_ribbon_x: [crate::motion::Tween; 3],
+    /// 目标轨容器连续显示宽度。
+    pub target_ribbon_w: crate::motion::Tween,
+    /// 移出后 140ms 延迟收回的取消代次（重新悬停或点击即递增作废旧定时器）。
+    pub target_ribbon_leave_seq: u64,
     pub title_input: Entity<InputState>,
     pub search_input: Entity<InputState>,
     pub search_text: String,
@@ -398,6 +513,7 @@ fn source_host(url: &str) -> Option<String> {
 }
 
 mod controller;
+mod folder;
 mod folder_tree;
 mod relink;
 mod targets;

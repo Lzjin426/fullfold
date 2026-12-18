@@ -1,7 +1,8 @@
 use crate::api::{ArticleImageState, InlineImage, Item, ItemKind, ItemStatus};
 use crate::image_adopt::{
-    AdoptFlowState, ImageAdoptState, adopt_entry_label, article_image_dests,
-    canonical_dest_key, is_local_image_dest, resolve_article_image_dest,
+    AdoptFlowState, ArticleImageEntryAction, ImageAdoptState, adopt_entry_label,
+    article_image_dests, article_image_entry_action, canonical_dest_key,
+    is_local_image_dest, resolve_article_image_dest,
 };
 
 fn article(id: &str) -> Item {
@@ -41,10 +42,15 @@ fn article(id: &str) -> Item {
         read: false,
         read_progress: 0.0,
         highlights: Vec::new(),
+        image_notes: Vec::new(),
+        video_notes: Vec::new(),
         failed_images: Vec::new(),
         failed_images_dismissed: false,
         deleted_at: None,
         quiet_doc: None,
+        rating: 0,
+        sources: Vec::new(),
+        template: None,
     }
 }
 
@@ -106,10 +112,35 @@ fn entry_label_reflects_in_gallery_state_without_hover_only_ui() {
     let trash = ArticleImageState::InTrash {
         id: "img_2".into(),
     };
+    let unlinked = ArticleImageState::InGalleryUnlinked {
+        id: "img_3".into(),
+    };
     assert_eq!(adopt_entry_label(None), "＋ 加入图库");
     assert_eq!(adopt_entry_label(Some(&available)), "＋ 加入图库");
     assert_eq!(adopt_entry_label(Some(&trash)), "＋ 加入图库");
     assert_eq!(adopt_entry_label(Some(&gallery)), "✓ 已加入图库");
+    assert_eq!(
+        adopt_entry_label(Some(&unlinked)),
+        "补记出处",
+        "同图已在库但当前文章出处未记录时必须进入补记路径，而不是显示已加入"
+    );
+    assert_eq!(
+        article_image_entry_action(Some(&gallery)),
+        ArticleImageEntryAction::Locate("img_1".into())
+    );
+    assert_eq!(
+        article_image_entry_action(Some(&trash)),
+        ArticleImageEntryAction::Restore("img_2".into())
+    );
+    assert_eq!(
+        article_image_entry_action(Some(&unlinked)),
+        ArticleImageEntryAction::Adopt,
+        "缺出处项单张点击必须重新走采纳补记，不能直接定位跳过"
+    );
+    assert_eq!(
+        article_image_entry_action(Some(&available)),
+        ArticleImageEntryAction::Adopt
+    );
 }
 
 #[::core::prelude::v1::test]
@@ -161,4 +192,71 @@ fn adopt_state_looks_up_decoded_keys_and_tracks_pending() {
     let mut flow = AdoptFlowState::default();
     assert_eq!(flow.library_generation, 0);
     assert!(flow.pending_gallery_locate.is_none());
+}
+
+#[::core::prelude::v1::test]
+fn saved_item_locate_requires_matching_library_root() {
+    let lib_a = std::path::Path::new("/example/lib-a");
+    let lib_b = std::path::Path::new("/example/lib-b");
+    assert!(super::saved_item_matches_library(Some(lib_a), lib_a));
+    assert!(!super::saved_item_matches_library(Some(lib_b), lib_a));
+    assert!(!super::saved_item_matches_library(None, lib_a));
+
+    let mut flow = AdoptFlowState {
+        pending_gallery_locate: Some((lib_a.to_path_buf(), "img_1".into(), true)),
+        ..Default::default()
+    };
+    let (bound_root, bound_id, started) = flow.pending_gallery_locate.as_ref().unwrap();
+    assert_eq!(bound_root.as_path(), lib_a);
+    assert_eq!(bound_id, "img_1");
+    assert!(*started);
+    assert!(!super::saved_item_matches_library(Some(lib_b), bound_root));
+    flow.pending_gallery_locate = None;
+    assert!(flow.pending_gallery_locate.is_none());
+}
+
+#[::core::prelude::v1::test]
+fn restore_failure_requery_distinguishes_partial_success_from_true_failure() {
+    use crate::app::image_restore_feedback::{
+        PendingRestoreFeedback, RestoreOutcomeNotice, classify_restore_failure_state,
+    };
+    let unlinked = ArticleImageState::InGalleryUnlinked {
+        id: "img_partial".into(),
+    };
+    let gallery = ArticleImageState::InGallery {
+        id: "img_ok".into(),
+    };
+    let trash = ArticleImageState::InTrash {
+        id: "img_fail".into(),
+    };
+    assert_eq!(
+        classify_restore_failure_state(Some(&unlinked)),
+        RestoreOutcomeNotice::RestoredSourcePending,
+        "恢复已成功但补出处失败必须提示待补记，不得报恢复失败或成功"
+    );
+    assert_eq!(
+        classify_restore_failure_state(Some(&gallery)),
+        RestoreOutcomeNotice::Restored
+    );
+    assert_eq!(
+        classify_restore_failure_state(Some(&trash)),
+        RestoreOutcomeNotice::Failed,
+        "真正恢复失败（仍在回收站）不得误报成功"
+    );
+    assert_eq!(
+        classify_restore_failure_state(Some(&ArticleImageState::Available)),
+        RestoreOutcomeNotice::Failed
+    );
+    assert_eq!(classify_restore_failure_state(None), RestoreOutcomeNotice::Failed);
+    let mut state = ImageAdoptState::default();
+    assert!(state.restore_feedback.is_none());
+    state.restore_feedback = Some(PendingRestoreFeedback {
+        key: "files/inline/a.png".into(),
+        item_id: "img_partial".into(),
+        error: "测试注入：补出处写入失败".into(),
+    });
+    assert_eq!(
+        state.restore_feedback.as_ref().map(|item| item.key.as_str()),
+        Some("files/inline/a.png")
+    );
 }

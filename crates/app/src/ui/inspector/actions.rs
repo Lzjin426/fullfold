@@ -176,6 +176,9 @@ impl AppView {
 
     pub(super) fn batch_toggle_tag(&mut self, tag: &str, cx: &mut Context<Self>) {
         let ids: Vec<String> = self.collection.selection.clone();
+        if ids.is_empty() || crate::state::external_search::selection_has_external_ids(&ids) {
+            return;
+        }
         let all_have = !self.collection.sel_items.is_empty()
             && self
                 .collection.sel_items
@@ -199,6 +202,9 @@ impl AppView {
     /// 原子批量更新文件夹（使用新增的 add_folders / remove_folders，彻底修掉旧版 UI 不同步 Bug）
     pub(super) fn batch_toggle_folder(&mut self, fid: &str, cx: &mut Context<Self>) {
         let ids: Vec<String> = self.collection.selection.clone();
+        if ids.is_empty() || crate::state::external_search::selection_has_external_ids(&ids) {
+            return;
+        }
         let all_have = !self.collection.sel_items.is_empty()
             && self
                 .collection.sel_items
@@ -269,6 +275,8 @@ impl AppView {
             ime_key_consumed: Rc::new(Cell::new(false)),
             anim,
             closing: false,
+            busy: false,
+            error: None,
         });
         cx.notify();
     }
@@ -319,6 +327,8 @@ impl AppView {
             ime_key_consumed: Rc::new(Cell::new(false)),
             anim,
             closing: false,
+            busy: false,
+            error: None,
         });
         cx.notify();
     }
@@ -341,6 +351,8 @@ impl AppView {
             ime_key_consumed: Rc::new(Cell::new(false)),
             anim,
             closing: false,
+            busy: false,
+            error: None,
         });
         cx.notify();
     }
@@ -381,6 +393,8 @@ impl AppView {
             ime_key_consumed: Rc::new(Cell::new(false)),
             anim,
             closing: false,
+            busy: false,
+            error: None,
         });
         cx.notify();
     }
@@ -398,6 +412,8 @@ impl AppView {
             ime_key_consumed: Rc::new(Cell::new(false)),
             anim,
             closing: false,
+            busy: false,
+            error: None,
         });
         cx.notify();
     }
@@ -422,6 +438,8 @@ impl AppView {
             ime_key_consumed: Rc::new(Cell::new(false)),
             anim,
             closing: false,
+            busy: false,
+            error: None,
         });
         cx.notify();
     }
@@ -448,6 +466,8 @@ impl AppView {
             ime_key_consumed: Rc::new(Cell::new(false)),
             anim,
             closing: false,
+            busy: false,
+            error: None,
         });
         cx.notify();
     }
@@ -469,6 +489,8 @@ impl AppView {
             ime_key_consumed: Rc::new(Cell::new(false)),
             anim,
             closing: false,
+            busy: false,
+            error: None,
         });
         cx.notify();
     }
@@ -501,7 +523,7 @@ impl AppView {
         summary
     }
 
-    pub(super) fn close_dialog(&mut self) {
+    pub(crate) fn close_dialog(&mut self) {
         if let Some(d) = &mut self.modal.dialog {
             d.closing = true;
             d.anim.set(0.0);
@@ -509,6 +531,9 @@ impl AppView {
     }
 
     pub(crate) fn cancel_dialog(&mut self, cx: &mut Context<Self>) {
+        if self.modal.dialog.as_ref().is_some_and(|d| d.busy) {
+            return;
+        }
         self.close_dialog();
         cx.notify();
     }
@@ -517,7 +542,7 @@ impl AppView {
         let Some(d) = &self.modal.dialog else { return };
         // 关闭动画已经开始：重复按键或点击即使同帧到达，也只允许第一次提交，
         // 第二次直接丢弃，避免后端建出两个同名文件夹。
-        if d.closing {
+        if d.closing || d.busy {
             return;
         }
         let validation = self.dialog_validation(cx);
@@ -600,18 +625,24 @@ impl AppView {
                     let in_live_list = live_list_ids.iter().any(|live| live == id);
                     in_trash_view || (!is_live_clip && !in_live_list)
                 });
-                // 永久清空后，栈里针对回收站条目的撤销都会失效：一次性清掉。
-                self.undo_stack.clear();
                 self.bg.send(Job::EmptyTrash);
-                self.show_notice(crate::i18n::t("已清空回收站").into());
+                if let Some(d) = self.modal.dialog.as_mut() {
+                    d.busy = true;
+                    d.error = None;
+                }
+                cx.notify();
+                return;
             }
             DialogKind::ConfirmPurge { ids, .. } => {
-                let n = ids.len();
                 // 彻底删除命中挂起条目时，自动续下的意图同步作废。
                 self.video.clear_pending_if_in(&ids);
-                self.undo_stack.clear();
                 self.bg.send(Job::Purge(ids));
-                self.show_notice(crate::i18n::tf("已彻底删除 {n} 项素材", &[("n", format!("{}", n))]));
+                if let Some(d) = self.modal.dialog.as_mut() {
+                    d.busy = true;
+                    d.error = None;
+                }
+                cx.notify();
+                return;
             }
             DialogKind::AdoptRestoreImage {
                 article_id,

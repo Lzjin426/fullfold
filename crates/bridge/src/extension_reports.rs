@@ -130,31 +130,62 @@ impl ExtensionRegistry {
             .unwrap_or(true);
         if changed || due {
             self.last_persist.insert(browser.to_string(), now);
-            self.persist();
+            // 上报路径保持静默降级：写盘失败不影响扩展继续使用，内存记录仍可展示。
+            let _ = self.persist();
         }
     }
 
-    fn persist(&self) {
-        let Some(path) = &self.path else {
-            return;
+    /// 移除单个浏览器的历史记录（不涉及 token/授权）；落盘失败时回滚并返回错误。
+    pub(crate) fn remove(&mut self, browser: &str) -> Result<bool, String> {
+        let Some(key) = normalize_browser_id(browser) else {
+            return Ok(false);
         };
-        if let Some(parent) = path.parent() {
-            if fs::create_dir_all(parent).is_err() {
-                return;
+        let previous_last = self.last_persist.remove(&key);
+        let Some(removed) = self.info.browsers.remove(&key) else {
+            return Ok(false);
+        };
+        if let Err(error) = self.persist() {
+            self.info.browsers.insert(key.clone(), removed);
+            if let Some(last) = previous_last {
+                self.last_persist.insert(key, last);
             }
+            return Err(error);
         }
-        let bytes = match serde_json::to_vec_pretty(&to_file(&self.info)) {
-            Ok(bytes) => bytes,
-            Err(_) => return,
+        Ok(true)
+    }
+
+    /// 清空全部浏览器记录与节流状态，并立即写盘；落盘失败时内存保持原样。
+    pub(crate) fn clear(&mut self) -> Result<(), String> {
+        let previous_info = std::mem::take(&mut self.info);
+        let previous_last = std::mem::take(&mut self.last_persist);
+        if let Err(error) = self.persist() {
+            self.info = previous_info;
+            self.last_persist = previous_last;
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    fn persist(&self) -> Result<(), String> {
+        let Some(path) = &self.path else {
+            return Ok(());
         };
+        let fail = |error: std::io::Error| format!("写入浏览器插件记录失败：{error}");
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(fail)?;
+        }
+        let bytes = serde_json::to_vec_pretty(&to_file(&self.info))
+            .map_err(|error| format!("序列化浏览器插件记录失败：{error}"))?;
         let temp = path.with_extension("json.tmp");
         let result = (|| -> std::io::Result<()> {
             fs::write(&temp, &bytes)?;
             fs::rename(&temp, path)
         })();
-        if result.is_err() {
+        if let Err(error) = result {
             let _ = fs::remove_file(&temp);
+            return Err(fail(error));
         }
+        Ok(())
     }
 }
 
@@ -240,6 +271,32 @@ pub fn load_extension_reports(path: &Path) -> Vec<ExtensionBrowserReport> {
 #[cfg(target_family = "wasm")]
 pub fn load_extension_reports(_path: &Path) -> Vec<ExtensionBrowserReport> {
     Vec::new()
+}
+
+/// 仅从持久化文件移除单个浏览器记录（桥未启动时的兜底，不涉及 token/授权）。
+#[cfg(not(target_family = "wasm"))]
+pub fn remove_extension_report(path: &Path, browser: &str) -> Result<bool, String> {
+    let mut registry = ExtensionRegistry::load(Some(path.to_path_buf()));
+    registry.remove(browser)
+}
+
+/// 网页演示没有本地配置文件；移除记录恒为无事发生。
+#[cfg(target_family = "wasm")]
+pub fn remove_extension_report(_path: &Path, _browser: &str) -> Result<bool, String> {
+    Ok(false)
+}
+
+/// 清空全部持久化浏览器记录与节流状态（桥未启动/无库时的兜底，不触及任何 token）。
+#[cfg(not(target_family = "wasm"))]
+pub fn clear_extension_reports(path: &Path) -> Result<(), String> {
+    let mut registry = ExtensionRegistry::load(Some(path.to_path_buf()));
+    registry.clear()
+}
+
+/// 网页演示没有本地配置文件；清空记录恒为成功。
+#[cfg(target_family = "wasm")]
+pub fn clear_extension_reports(_path: &Path) -> Result<(), String> {
+    Ok(())
 }
 
 /// 浏览器标识归一化：保留已知别名并限制字符集/长度，非法值返回 `None`。
@@ -353,6 +410,108 @@ mod tests {
         assert_eq!(loaded[0].version.as_deref(), Some("0.2.0"));
         assert_eq!(loaded[1].browser, "edge");
         assert_eq!(loaded[1].version, None, "超长版本清洗为未知而不是写入");
+    }
+
+    #[test]
+    fn remove_single_browser_keeps_others_and_persists() {
+        let dir = tempfile::tempdir().expect("临时目录");
+        let path = reports_path(dir.path());
+        let mut registry = ExtensionRegistry::load(Some(path.clone()));
+        registry.record("chrome", Some("0.2.9"), at(1_700_000_000));
+        registry.record("safari", Some("0.2.6"), at(1_700_000_100));
+        assert_eq!(registry.last_persist.len(), 2);
+
+        assert!(registry.remove("safari").expect("移除应成功"));
+        assert!(registry.info().browsers.contains_key("chrome"));
+        assert!(!registry.info().browsers.contains_key("safari"));
+        assert!(!registry.last_persist.contains_key("safari"), "被移除浏览器的节流时间必须一并清掉");
+        assert!(registry.last_persist.contains_key("chrome"));
+        let loaded = load_extension_reports(&path);
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].browser, "chrome");
+        assert_eq!(loaded[0].version.as_deref(), Some("0.2.9"));
+        // 幂等：再次移除已不存在的记录不报错。
+        assert!(!registry.remove("safari").expect("重复移除应幂等"));
+    }
+
+    #[test]
+    fn clear_empties_memory_file_and_throttle_and_is_idempotent() {
+        let dir = tempfile::tempdir().expect("临时目录");
+        let path = reports_path(dir.path());
+        let mut registry = ExtensionRegistry::load(Some(path.clone()));
+        registry.record("chrome", Some("0.2.9"), at(1_700_000_000));
+        registry.record("safari", Some("0.2.6"), at(1_700_000_100));
+
+        registry.clear().expect("清空应成功");
+        assert!(registry.info().browsers.is_empty());
+        assert!(registry.last_persist.is_empty());
+        assert!(load_extension_reports(&path).is_empty());
+        // 已无记录时再次清空仍幂等，且会确保磁盘保持空。
+        registry.clear().expect("重复清空应幂等");
+        assert!(load_extension_reports(&path).is_empty());
+        // 无持久化路径时仅清内存也成功。
+        let mut memory_only = ExtensionRegistry::load(None);
+        memory_only.record("chrome", Some("0.2.9"), at(1_700_000_000));
+        memory_only.clear().expect("内存记录清空应成功");
+        assert!(memory_only.info().browsers.is_empty());
+    }
+
+    #[test]
+    fn file_helper_removes_only_target_browser() {
+        let dir = tempfile::tempdir().expect("临时目录");
+        let path = reports_path(dir.path());
+        {
+            let mut registry = ExtensionRegistry::load(Some(path.clone()));
+            registry.record("chrome", Some("0.2.9"), at(1_700_000_000));
+            registry.record("safari", Some("0.2.6"), at(1_700_000_100));
+        }
+        assert!(remove_extension_report(&path, "safari").expect("移除应成功"));
+        let loaded = load_extension_reports(&path);
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].browser, "chrome");
+        assert_eq!(loaded[0].version.as_deref(), Some("0.2.9"));
+    }
+
+    #[test]
+    fn clear_file_helper_empties_persisted_records_only() {
+        let dir = tempfile::tempdir().expect("临时目录");
+        let path = reports_path(dir.path());
+        {
+            let mut registry = ExtensionRegistry::load(Some(path.clone()));
+            registry.record("chrome", Some("0.2.9"), at(1_700_000_000));
+            registry.record("safari", Some("0.2.6"), at(1_700_000_100));
+        }
+        clear_extension_reports(&path).expect("清空应成功");
+        assert!(load_extension_reports(&path).is_empty());
+        // 再次清空幂等。
+        clear_extension_reports(&path).expect("重复清空应成功");
+        assert!(load_extension_reports(&path).is_empty());
+    }
+
+    #[test]
+    fn write_failure_rolls_back_remove_and_clear() {
+        let dir = tempfile::tempdir().expect("临时目录");
+        let good_path = reports_path(dir.path());
+        let mut registry = ExtensionRegistry::load(Some(good_path));
+        registry.record("chrome", Some("0.2.9"), at(1_700_000_000));
+        registry.record("safari", Some("0.2.6"), at(1_700_000_100));
+        let before = registry.info();
+        let before_last = registry.last_persist.clone();
+
+        // 父路径是普通文件，create_dir_all 必然失败。
+        let blocker = dir.path().join("blocked");
+        fs::write(&blocker, b"x").unwrap();
+        registry.path = Some(blocker.join(REPORTS_FILE_NAME));
+
+        let error = registry.remove("safari").expect_err("写盘失败必须报错");
+        assert!(error.contains("写入"), "{error}");
+        assert_eq!(registry.info(), before, "失败后内存记录必须回滚");
+        assert_eq!(registry.last_persist, before_last, "失败后节流时间必须回滚");
+
+        let error = registry.clear().expect_err("写盘失败必须报错");
+        assert!(error.contains("写入"), "{error}");
+        assert_eq!(registry.info(), before, "清空失败后内存记录必须回滚");
+        assert_eq!(registry.last_persist, before_last);
     }
 
     #[test]

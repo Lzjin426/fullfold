@@ -28,6 +28,7 @@ impl AppView {
             return;
         }
         self.video.close_guard_open = false;
+        self.on_video_guard_dismissed(cx);
         cx.notify();
     }
 
@@ -54,7 +55,8 @@ impl AppView {
         cx.notify();
     }
 
-    /// 后台清理完成（或超时兜底）后解除拦截并真正移除主窗口。
+    /// 后台清理完成后解除下载拦截，再交统一退出协调器决定放行或继续等待/取消；
+    /// 绝不无条件移除窗口（保存失败已取消退出时清理完成不能误关窗口）。
     pub(crate) fn handle_video_close_cleanup_done(
         &mut self,
         all_stopped: bool,
@@ -73,7 +75,7 @@ impl AppView {
         }
         self.video.finish_close_abort();
         cx.notify();
-        window.remove_window();
+        self.advance_exit_gate(false, window, cx);
     }
 
     /// 渲染下载中关闭窗口温和拦截弹窗（无活跃拦截时返回 `None`）。

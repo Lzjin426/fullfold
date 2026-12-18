@@ -429,11 +429,17 @@ impl Fullfold {
             read: false,
             read_progress: 0.0,
             highlights: Vec::new(),
+            image_notes: Vec::new(),
+            video_notes: Vec::new(),
             failed_images: Vec::new(),
             failed_images_dismissed: false,
             deleted_at: None,
             exif: None,
             quiet_doc: None,
+            rating: 0,
+            sources: Vec::new(),
+            template: None,
+            extra: Default::default(),
         };
 
         // 联网取封面已在上面完成；从这里开始才进入图库写锁，写盘 + 索引一并串行。

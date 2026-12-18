@@ -114,7 +114,7 @@ pub(super) fn apply_command(
                     acted = true;
                 }
             }
-            // Apple / iCloud 照片只读源：挂载 / 授权 / 状态 / 系统设置 / 视图切换（真机隔离验收）。
+            // iCloud 照片只读源：挂载 / 授权 / 状态 / 系统设置 / 视图切换（真机隔离验收）。
             "apple" => match value.trim().to_ascii_lowercase().as_str() {
                 "mount" | "open" => {
                     app.mount_apple_photos_repo(window, cx);
@@ -132,12 +132,10 @@ pub(super) fn apply_command(
                     app.open_apple_photos_settings(cx);
                     acted = true;
                 }
-                "all" => {
-                    app.switch_apple_view(ApplePhotosView::All, cx);
-                    acted = true;
-                }
-                "favorites" | "fav" => {
-                    app.switch_apple_view(ApplePhotosView::Favorites, cx);
+                "all" => { app.switch_apple_view(ApplePhotosView::All, cx); acted = true; }
+                "favorites" | "fav" => { app.switch_apple_view(ApplePhotosView::Favorites, cx); acted = true; }
+                "saver-on" | "saver-off" => {
+                    app.set_apple_photos_data_saver(value.trim().eq_ignore_ascii_case("saver-on"), cx);
                     acted = true;
                 }
                 "retry" => {
@@ -310,11 +308,11 @@ pub(super) fn apply_command(
             // 应用内切换库引导页（ASCII 整窗页）：`can_cancel=true` 允许 Esc / 返回关闭。
             "welcome" | "open_switch_library" => match value.to_ascii_lowercase().as_str() {
                 "switch" | "open" | "1" | "true" => {
-                    app.open_welcome(true);
+                    app.open_welcome(true); cx.notify();
                     acted = true;
                 }
                 "close" | "0" | "false" => {
-                    app.close_welcome();
+                    app.close_welcome(); cx.notify();
                     acted = true;
                 }
                 _ => {}
@@ -390,20 +388,21 @@ pub(super) fn apply_command(
                 cx.notify();
                 acted = true;
             }
-            // 旁浮边注开合（与顶栏「收起/展开边注」同一状态路径）。
+            // 旁浮边注开合（与顶栏「收起/展开边注」同一归一状态路径）。
             "margin" => {
-                let Some(clip) = &mut app.clip_reader else {
+                if app.clip_reader.is_none() {
                     continue;
-                };
-                let next = match value.to_ascii_lowercase().as_str() {
-                    "collapse" | "collapsed" | "close" | "0" | "false" => true,
-                    "expand" | "expanded" | "open" | "1" | "true" => false,
-                    "toggle" => !clip.margin_user_collapsed,
+                }
+                match value.to_ascii_lowercase().as_str() {
+                    "collapse" | "collapsed" | "close" | "0" | "false" => {
+                        app.set_reader_annotations_visible(false, cx);
+                    }
+                    "expand" | "expanded" | "open" | "1" | "true" => {
+                        app.set_reader_annotations_visible(true, cx);
+                    }
+                    "toggle" => app.toggle_reader_annotations(cx),
                     _ => continue,
-                };
-                clip.margin_user_collapsed = next;
-                app.sync_clip_highlights(cx);
-                cx.notify();
+                }
                 acted = true;
             }
             // 真窗口视觉巡检：激活已有标注打开单行浮条（`anno_pill=<id|1-based>`）。
@@ -466,21 +465,16 @@ pub(super) fn apply_command(
                 window.remove_window();
                 acted = true;
             }
-            // 阅读器划词标注抽屉开合（与顶栏批注按钮同一状态路径）。
+            // 阅读器划词标注开合（与顶栏批注按钮同一归一状态路径）。
             "anno" => {
-                let Some(clip) = &mut app.clip_reader else {
+                if app.clip_reader.is_none() {
                     continue;
-                };
-                let next = match value.to_ascii_lowercase().as_str() {
-                    "open" | "1" | "true" => true,
-                    "close" | "0" | "false" => false,
-                    "toggle" => !clip.annotations_open,
+                }
+                match value.to_ascii_lowercase().as_str() {
+                    "open" | "1" | "true" => app.set_reader_annotations_visible(true, cx),
+                    "close" | "0" | "false" => app.set_reader_annotations_visible(false, cx),
+                    "toggle" => app.toggle_reader_annotations(cx),
                     _ => continue,
-                };
-                if clip.annotations_open != next {
-                    clip.annotations_open = next;
-                    // 与真实按钮一致：状态变化必须调度重绘，否则矩形探针停在旧帧。
-                    cx.notify();
                 }
                 acted = true;
             }
@@ -633,7 +627,7 @@ pub(super) fn apply_command(
             // Quiet 图库：重新扫描（与页头刷新按钮同一路径）。
             "quiet_refresh" => {
                 if let crate::NavSel::QuietRepo(id) = app.navigation.nav.clone() {
-                    app.request_quiet_repo_scan(&id);
+                    app.request_quiet_repo_refresh(&id);
                 }
                 acted = true;
             }
@@ -646,6 +640,8 @@ pub(super) fn apply_command(
                     app.quiet.scan_progress = None;
                     app.quiet.loaded_repo = None;
                     app.quiet.pending = false;
+                    app.quiet.scan_cancel = None;
+                    app.notices.remove_quiet_scan();
                     cx.notify();
                     acted = true;
                     continue;
@@ -662,9 +658,10 @@ pub(super) fn apply_command(
                     app.set_nav(crate::NavSel::QuietRepo(id.clone()), window, cx);
                 }
                 let parsing = mode == "parsing";
+                let sentinel = format!("__dev_scan__:{id}");
                 app.quiet.phase = crate::ui::quiet_gallery_view::QuietGalleryPhase::Loading;
                 // 用哨兵 loaded_repo 丢弃同时触发的真实扫描回包，确保截图期间停在加载态。
-                app.quiet.loaded_repo = Some(format!("__dev_scan__:{id}"));
+                app.quiet.loaded_repo = Some(sentinel.clone());
                 app.quiet.root = Some(PathBuf::from(&repo.path));
                 app.quiet.scan_progress = Some(fullfold_core::quiet_gallery::ScanProgress {
                     phase: if parsing {
@@ -677,7 +674,11 @@ pub(super) fn apply_command(
                     docs_total: if parsing { 12 } else { 0 },
                 });
                 app.quiet.pending = true;
-                app.quiet.scan_cancel = None;
+                app.quiet.scan_cancel = Some((
+                    sentinel,
+                    std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                ));
+                app.notices.show_quiet_scan();
                 app.quiet.repo_counts.insert(id, 0);
                 cx.notify();
                 acted = true;
@@ -697,9 +698,10 @@ pub(super) fn apply_command(
                     acted = true;
                 }
             }
-            "search" | "source" | "tag_filter" => acted |= super::commands_external::apply_external_command(app, key, value, window, cx),
+            "search" | "source" | "tag_filter" | "panel_source" | "eagle_repo" | "repo_remove"
+            | "eagle_folder" => acted |= super::commands_external::apply_external_command(app, key, value, window, cx),
             // 统一导出弹窗相关指令已按分组拆到 `commands_export.rs`。
-            "export" | "export_target" | "export_folder" | "export_submit" => {
+            "export" | "export_target" | "export_folder" | "export_dir" | "export_submit" => {
                 if super::commands_export::apply_export_command(app, key, value, window, cx) {
                     acted = true;
                 }

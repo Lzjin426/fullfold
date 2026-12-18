@@ -3,11 +3,36 @@
 use crate::*;
 
 impl AppView {
+    /// 全库扫描回包：提示结果、刷新查询与统计，活跃剪藏配图目录同步重取并续跑正文回填。
+    pub(crate) fn handle_rescanned(
+        &mut self,
+        result: std::result::Result<(), String>,
+        cx: &mut Context<Self>,
+    ) {
+        let succeeded = result.is_ok();
+        match result {
+            Ok(()) => self.show_notice(crate::i18n::t("储存库扫描完成").into()),
+            Err(e) => self.notify_failure(crate::i18n::t("扫描储存库失败"), e),
+        }
+        self.request_query(false);
+        self.refresh_stats();
+        if succeeded {
+            self.refresh_clip_images_if_active(cx);
+        }
+        // 扫描会重建索引并清空正文副表：同会话内立即补一次后台回填。
+        #[cfg(not(target_family = "wasm"))]
+        if !self.fake_backend {
+            self.bg.send(Job::BodyBackfill);
+        }
+    }
+
     pub(crate) fn attach_library(&mut self, info: LibraryInfo, window: &mut Window, cx: &mut Context<Self>) {
-        // 换库前先把未提交的标题 / 备注写回旧库条目，绝不丢字。
+        // 换库前先把未提交的标题 / 备注写回旧库条目，并暂存阅读器批注草稿（按库路径隔离保留，不落盘）。
         self.flush_editing(cx);
+        self.stash_active_annotation_draft(cx);
         // 切库：旧库的删标清理资格/重试卡立即作废，旧回包与旧任务不得影响新库。
         self.invalidate_tag_cleanups_for_library_switch();
+        self.quiet.apple.clear_imported();
         // 换库：旧库打开的独立对照窗立即关闭，避免悬挂旧库图片路径或迟到窗口残留。
         self.close_all_compare_windows(cx);
         // 全新安装 / 首次建库引导：更新卡必须保持安静，只静默记录版本号。
@@ -23,6 +48,11 @@ impl AppView {
                 .as_ref()
                 .map(|w| !w.can_cancel)
                 .unwrap_or(false);
+        let onboarding_new_lib = onboarding
+            && self
+                .welcome
+                .as_ref()
+                .is_some_and(|w| w.created_new);
         // 触发判定也要在 remember()/save 之前完成，已读版本随同一次写盘落盘。
         let perf = self.perf_on
             || self.is_fake
@@ -48,6 +78,9 @@ impl AppView {
         self.library.reset_for_library(window, cx);
         self.collection.reset_for_library();
         self.modal.reset_for_library();
+        self.settle_exit_for_library_switch(cx);
+        self.media_notes.reset_for_library();
+        self.notices.dismiss_undo_toast();
         self.clear_quicklook_backdrop();
         self.collection.hovered_gallery_item = None;
         self.collection.space_hold_opened_at = None;
@@ -58,6 +91,12 @@ impl AppView {
             self.image_adopt_flow.library_generation.wrapping_add(1);
         self.image_adopt_flow.pending_gallery_locate = None;
         self.image_adopt_flow.snapshot_menu = None;
+        self.rating_flow
+            .reset_for_library(self.image_adopt_flow.library_generation);
+        self.clip_images.reset_for_library();
+        if let Some(input) = &self.clip_images.search {
+            input.update(cx, |state, cx| state.set_value("", window, cx));
+        }
         self.quiet_integration.reset_for_library();
         self.video.reset_for_library();
         self.window_controls.reset_for_library();
@@ -75,6 +114,7 @@ impl AppView {
         self.clip_focus_mode = false;
         self.chrome.reset_for_library(self.space);
         self.navigation.reset_for_library(self.showcase_scene.is_none() && !boot_perf::enabled());
+        self.clear_tag_batch_failure_cards();
         let search = self.navigation.search.clone();
         search.update(cx, |state, cx| state.set_value("", window, cx));
         self.navigation.conds.clear();
@@ -110,7 +150,8 @@ impl AppView {
             state::quiet::persisted_repo_counts(&self.settings.quiet_repos);
         self.cancel_quiet_scan();
         for repo in &mut self.quiet.repos {
-            repo.available = ui::quiet_gallery_view::quiet_repo_available(&repo.path);
+            repo.available =
+                ui::quiet_gallery_view::external_repo_available(repo.kind, &repo.path);
         }
         // 库挂载完成后稍延迟后台低优先级快刷已接入外部仓库的图片数。
         self.schedule_external_repo_count_refresh(cx);
@@ -138,9 +179,31 @@ impl AppView {
                 self.dev_samples_state = "disabled";
             }
         }
-        if let Some(w) = &mut self.welcome {
+        #[cfg(not(target_family = "wasm"))]
+        let show_ext_guide = {
+            // 换库后桥已重建：连接状态只能按新库的新桥 + 实际 token 重新判定，
+            // 不能沿用旧库缓存的 pair_connected 误报已连接或跳过首次扩展引导。
+            let connected = self.pair_connected_now();
+            self.pair_connected = connected;
+            ui::onboarding_guide::should_open_extension_guide(
+                fresh_install,
+                onboarding_new_lib,
+                perf,
+                connected,
+            )
+        };
+        #[cfg(target_family = "wasm")]
+        let show_ext_guide = {
+            let _ = onboarding_new_lib;
+            false
+        };
+        if show_ext_guide {
+            self.open_extension_guide(false);
+            self.grid_focus.focus(window, cx);
+        } else if let Some(w) = &mut self.welcome {
             w.closing = true;
             w.anim.set(0.0);
+            self.grid_focus.focus(window, cx);
         }
     }
 
@@ -156,6 +219,9 @@ impl AppView {
         self.bridge = None;
         self.bridge_error = None;
         self.pair_prompt = None;
+        self.pair_prompt_timer.invalidate();
+        self.pair_connected = false;
+        self.pair_conn_at = None;
         if let Ok(mut st) = self.bridge_status.lock() {
             st.library = Some(lib_id.to_string());
         }
@@ -284,6 +350,7 @@ impl AppView {
             .set(self.chrome.inspector_state.target_width());
         if was_collapsed && !self.chrome.inspector_state.collapsed() {
             self.sync_clip_selection_with_reader();
+            self.close_annotation_panel_for_inspector();
         }
         if pref_changed {
             self.save_preferences();
@@ -291,6 +358,20 @@ impl AppView {
         #[cfg(feature = "devtools")]
         {
             self.dev_dirty = true;
+        }
+    }
+
+    /// 标注面板与信息栏共用同一右栏：收起信息栏前不让两列同时挤压阅读正文。
+    pub(crate) fn close_annotation_panel_for_inspector(&mut self) {
+        if let Some(clip) = &mut self.clip_reader {
+            if clip.annotations_open {
+                clip.annotations_open = false;
+                clip.anno_mode = None;
+                clip.anno_palette_id = None;
+                clip.active_hl_pill_open = false;
+                clip.active_hl_pill_anchor = None;
+                clip.peek_hl_id = None;
+            }
         }
     }
 
@@ -302,6 +383,7 @@ impl AppView {
             .set(self.chrome.inspector_state.target_width());
         if open && was_collapsed && !self.chrome.inspector_state.collapsed() {
             self.sync_clip_selection_with_reader();
+            self.close_annotation_panel_for_inspector();
         }
         if pref_changed {
             self.save_preferences();
@@ -383,27 +465,23 @@ impl AppView {
         cx.notify();
     }
 
-    /// 已连接判定：本进程配对用过，或库内 token 文件已有 token。
-    pub fn pair_connected_now(&mut self) -> bool {
-        let Some(handle) = &self.bridge else {
-            return false;
-        };
-        let used = handle.pair_code().used;
-        let token_present = self
-            .lib
+    /// 当前库的 token 文件里是否仍有已配对授权（不依赖桥是否在线）。
+    pub(crate) fn current_library_has_tokens(&self) -> bool {
+        self.lib
             .as_ref()
             .map(|info| fullfold_bridge::token_path_for(&info.root))
-            .filter(|path| path.is_file())
-            .and_then(|path| std::fs::read_to_string(path).ok())
-            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-            .map(|v| {
-                v.get("tokens")
-                    .and_then(|t| t.as_array())
-                    .map(|arr| !arr.is_empty())
-                    .unwrap_or(false)
-            })
-            .unwrap_or(false);
-        used || token_present
+            .is_some_and(|path| crate::extension_version::token_file_has_tokens(&path))
+    }
+
+    /// 已连接判定：桥未运行一律视为未连接；桥在运行按实际内存 token 判断，
+    /// 不因残留 token 文件在无桥时误报连接正常。
+    pub fn pair_connected_now(&mut self) -> bool {
+        let bridge_running = self.bridge.is_some();
+        let auth_remaining = self
+            .bridge
+            .as_ref()
+            .is_some_and(|handle| handle.has_active_tokens());
+        crate::extension_version::connection_ready(bridge_running, auth_remaining)
     }
 
 

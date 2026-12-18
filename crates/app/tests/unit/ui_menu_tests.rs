@@ -15,7 +15,11 @@ fn labels(plan: &[Vec<MenuEntry>]) -> Vec<String> {
         .flatten()
         .map(|entry| match entry {
             MenuEntry::Open(kind) => open_label(*kind).to_string(),
-            MenuEntry::CompareWindow => "在独立对照窗中打开".into(),
+            MenuEntry::OpenDetail => "打开详情".into(),
+            MenuEntry::CompareWindow => "独立对照窗".into(),
+            MenuEntry::EditTags => "编辑标签".into(),
+            MenuEntry::RenameItem => "重命名".into(),
+            MenuEntry::Archive(label) => label.clone(),
             MenuEntry::OpenUrl => "跳回原网页".into(),
             MenuEntry::QuietExport(label)
             | MenuEntry::ObsidianExport(label)
@@ -28,11 +32,11 @@ fn labels(plan: &[Vec<MenuEntry>]) -> Vec<String> {
             MenuEntry::Restore => "恢复到图库".into(),
             MenuEntry::Trash(label) => label.clone(),
             MenuEntry::Purge => "彻底删除…".into(),
-            MenuEntry::NewSubfolder => "新建子文件夹…".into(),
-            MenuEntry::RenameFolder => "重命名…".into(),
+            MenuEntry::NewSubfolder => "新建文件夹".into(),
+            MenuEntry::RenameFolder => "重命名".into(),
             MenuEntry::FolderColor => "文件夹颜色".into(),
             MenuEntry::MoveToRoot => "移至根目录".into(),
-            MenuEntry::DeleteFolder => "删除文件夹…".into(),
+            MenuEntry::DeleteFolder => "删除文件夹".into(),
             MenuEntry::DeleteTag => "删除标签…".into(),
             MenuEntry::EmptyTrash => "清空回收站…".into(),
             MenuEntry::DownloadVideo => "下载视频".into(),
@@ -64,8 +68,8 @@ fn folder_list_is_flat_until_five_rows_then_fixed_134() {
 #[::core::prelude::v1::test]
 fn mixed_multi_select_menu_is_independent_of_primary_card() {
     let sel = summary(3, 2, 1);
-    let primary_article = item_menu_plan(&sel, Some(ItemKind::Article), None, false, false, true);
-    let primary_image = item_menu_plan(&sel, Some(ItemKind::Image), None, false, false, true);
+    let primary_article = item_menu_plan(&sel, Some(ItemKind::Article), None, false, false, true, false);
+    let primary_image = item_menu_plan(&sel, Some(ItemKind::Image), None, false, false, true, false);
     assert_eq!(
         primary_article, primary_image,
         "右键落在文章或图片上，菜单项必须完全一致"
@@ -77,7 +81,7 @@ fn mixed_multi_select_menu_is_independent_of_primary_card() {
             "导出 3 项到 Obsidian…",
             "导出 2 张原图…",
             "复制 3 个文件路径",
-            "将选中项归入文件夹",
+            "移至文件夹…",
             "移入回收站 (3)",
         ]
     );
@@ -103,7 +107,7 @@ fn media_export_counts_images_only_across_the_whole_selection() {
 }
 
 #[::core::prelude::v1::test]
-fn item_menu_follows_frozen_section_order() {
+fn single_image_menu_follows_v9_hierarchy_and_keeps_legacy_actions() {
     let plan = item_menu_plan(
         &summary(1, 1, 0),
         Some(ItemKind::Image),
@@ -111,25 +115,52 @@ fn item_menu_follows_frozen_section_order() {
         false,
         false,
         true,
+        false,
     );
     assert_eq!(
         labels(&plan),
         vec![
-            "预览大图",
-            "在独立对照窗中打开",
-            "跳回原网页",
+            "快速查看",
+            "打开详情",
+            "独立对照窗",
+            "导出…",
+            "编辑标签",
+            "重命名",
+            "移到文件夹…",
+            "归档",
             "导出到 Quiet…",
             "导出到 Obsidian…",
-            "导出原图…",
+            "跳回原网页",
             "复制原图",
             "复制原网页链接",
             "在访达中显示",
             "用默认应用打开",
-            "归入文件夹",
             "移入回收站",
         ]
     );
-    assert_eq!(plan.len(), 4, "四块：打开/导出、复制/定位、整理、危险");
+    assert_eq!(
+        plan.iter().map(Vec::len).collect::<Vec<_>>(),
+        vec![3, 5, 7, 1],
+        "四块：V9 打开 / V9 整理 / 保留的既有操作 / 危险"
+    );
+    assert_eq!(
+        plan[3],
+        vec![MenuEntry::Trash("移入回收站".into())],
+        "危险项永远最底部"
+    );
+
+    let archived = item_menu_plan(
+        &summary(1, 1, 0),
+        Some(ItemKind::Image),
+        None,
+        false,
+        false,
+        true,
+        true,
+    );
+    assert!(labels(&archived).contains(&"取消归档".to_string()));
+    assert!(!labels(&archived).contains(&"归档".to_string()));
+    assert_eq!(open_label(ItemKind::Image), "快速查看");
 }
 
 #[::core::prelude::v1::test]
@@ -147,6 +178,7 @@ fn video_item_menu_has_download_play_and_link_without_image_export() {
         true,
         false,
         true,
+        false,
     );
     let text = labels(&plan);
     assert_eq!(
@@ -157,7 +189,7 @@ fn video_item_menu_has_download_play_and_link_without_image_export() {
             "用系统播放器打开",
             "跳回原网页",
             "复制原网页链接",
-            "归入文件夹",
+            "移到文件夹…",
             "移入回收站",
         ],
         "视频菜单必须是下载/播放/原网页/链接，绝不出现复制原图或导出原图"
@@ -179,6 +211,7 @@ fn video_item_menu_has_download_play_and_link_without_image_export() {
         false,
         false,
         false,
+        false,
     );
     let text = labels(&not_ready);
     assert!(!text.contains(&"用系统播放器打开".to_string()), "{text:?}");
@@ -187,13 +220,31 @@ fn video_item_menu_has_download_play_and_link_without_image_export() {
 }
 
 #[::core::prelude::v1::test]
-fn folder_menu_offers_color_picker_before_delete() {
+fn folder_menu_follows_v9_palette_first_then_actions_then_delete() {
     let root = folder_menu_plan(false);
-    assert_eq!(root.len(), 3, "整理 / 颜色 / 删除三块");
-    assert_eq!(root[1], vec![MenuEntry::FolderColor]);
+    assert_eq!(
+        root,
+        vec![
+            vec![MenuEntry::FolderColor],
+            vec![MenuEntry::RenameFolder, MenuEntry::NewSubfolder],
+            vec![MenuEntry::DeleteFolder],
+        ],
+        "色板置顶，重命名/新建文件夹居中，删除单独一组"
+    );
     let child = folder_menu_plan(true);
-    assert_eq!(child[1], vec![MenuEntry::FolderColor]);
-    assert!(labels(&child).contains(&"文件夹颜色".to_string()));
+    assert_eq!(
+        child[1],
+        vec![
+            MenuEntry::RenameFolder,
+            MenuEntry::NewSubfolder,
+            MenuEntry::MoveToRoot,
+        ],
+        "子文件夹保留移至根目录操作"
+    );
+    assert_eq!(
+        labels(&child),
+        vec!["文件夹颜色", "重命名", "新建文件夹", "移至根目录", "删除文件夹"]
+    );
 }
 
 #[::core::prelude::v1::test]
@@ -202,6 +253,7 @@ fn danger_actions_are_last_in_every_menu() {
         &summary(1, 1, 0),
         Some(ItemKind::Image),
         None,
+        false,
         false,
         false,
         false,
@@ -216,6 +268,7 @@ fn danger_actions_are_last_in_every_menu() {
         None,
         false,
         true,
+        false,
         false,
     );
     assert_eq!(trash_item.last().unwrap(), &vec![MenuEntry::Purge]);
@@ -233,15 +286,16 @@ fn danger_actions_are_last_in_every_menu() {
 #[::core::prelude::v1::test]
 fn empty_organize_block_does_not_draw_an_extra_separator() {
     let plan = item_menu_plan(
-        &summary(1, 1, 0),
-        Some(ItemKind::Image),
+        &summary(1, 0, 1),
+        Some(ItemKind::Article),
         None,
+        false,
         false,
         false,
         false,
     );
     let lens: Vec<usize> = plan.iter().map(Vec::len).collect();
-    assert_eq!(lens, vec![5, 3, 0, 1], "没有文件夹时整理组为空");
+    assert_eq!(lens, vec![3, 3, 0, 1], "没有文件夹时整理组为空");
     assert_eq!(
         panel_slots(&lens),
         vec![
@@ -287,9 +341,12 @@ fn panel_slots_skip_empty_blocks_and_never_draw_edge_or_duplicate_separators() {
 #[::core::prelude::v1::test]
 fn scroll_shell_keeps_padding_outside_the_viewport() {
     // 内层滚动视口必须给外壳上下内边距让位，否则底部圆角/阴影仍会被裁平。
-    assert_eq!(menu_scroll_viewport(520.0), 508.0);
+    assert_eq!(menu_scroll_viewport(520.0), 510.0);
     assert_eq!(menu_scroll_viewport(14.0), m::ROW_H);
-    assert_eq!(menu_scroll_viewport(12.0 + 2.0 * m::ROW_H), 2.0 * m::ROW_H);
+    assert_eq!(
+        menu_scroll_viewport(m::PANEL_PAD * 2.0 + 2.0 * m::ROW_H),
+        2.0 * m::ROW_H
+    );
 }
 
 #[::core::prelude::v1::test]
@@ -301,8 +358,8 @@ fn menu_height_counts_padding_gaps_and_separators() {
     panel.block();
     panel.block();
     panel.push(div(), m::ROW_H);
-    // 12 上下内边距 + 3 行 ×30 + 1 条分隔线 ×7 + 4 个子元素之间的 3 条行距 ×2
-    assert_eq!(panel.est_height(), 12.0 + 90.0 + 7.0 + 6.0);
+    // V9 尺度：10 上下内边距 + 3 行 ×30 + 1 条分隔线 ×9 + 行距 0
+    assert_eq!(panel.est_height(), 10.0 + 90.0 + 9.0);
 }
 
 #[::core::prelude::v1::test]

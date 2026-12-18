@@ -89,6 +89,22 @@ impl Backend for FakeBackend {
         Ok(Page { items, total })
     }
 
+    fn source_paths_with_prefix(&self, prefix: &str) -> Result<Vec<String>> {
+        if prefix.is_empty() {
+            return Ok(Vec::new());
+        }
+        let data = self.data.lock().unwrap();
+        let mut seen = std::collections::HashSet::new();
+        Ok(data
+            .items
+            .iter()
+            .filter(|i| i.deleted_at.is_none())
+            .filter_map(|i| i.source_path.as_ref())
+            .filter(|p| p.starts_with(prefix) && seen.insert((*p).clone()))
+            .cloned()
+            .collect())
+    }
+
     fn item(&self, id: &ItemId) -> Result<Item> {
         let data = self.data.lock().unwrap();
         data.items
@@ -131,7 +147,12 @@ impl Backend for FakeBackend {
     ) -> Result<ImportReport> {
         let total = sources.len();
         let mut report = ImportReport::default();
-        for (i, source) in sources.into_iter().enumerate() {
+        for (i, mut source) in sources.into_iter().enumerate() {
+            let mut explicit_src = None;
+            while let ImportSource::WithSourcePath { inner, source_path } = source {
+                explicit_src = Some(source_path);
+                source = *inner;
+            }
             let filename = match source {
                 ImportSource::Paths(paths) => {
                     paths.first().map(|p| {
@@ -160,10 +181,19 @@ impl Backend for FakeBackend {
                 } else {
                     filename
                 }),
+                ImportSource::WithSourcePath { .. } => None,
             };
             match filename {
                 Some(name) => {
                     let n = self.add_fake_items(1);
+                    if let Some(src) = explicit_src
+                        && n > 0
+                    {
+                        let mut data = self.data.lock().unwrap();
+                        if let Some(last) = data.items.last_mut() {
+                            last.source_path = Some(src);
+                        }
+                    }
                     let _ = name;
                     report.imported += n;
                 }
@@ -189,6 +219,29 @@ impl Backend for FakeBackend {
             .iter_mut()
             .find(|i| &i.id == id)
             .ok_or_else(|| CoreError::NotFound(id.clone()))?;
+        // 先基于现有条目校验两类媒体标注；任一项非法则整个补丁失败且不改任何字段。
+        let next_image_notes = patch
+            .image_notes
+            .as_ref()
+            .map(|notes| {
+                fullfold_core::media_notes::apply_image_notes_patch_restoring(
+                    &item.image_notes,
+                    notes,
+                    &patch.restored_image_note_ids,
+                )
+            })
+            .transpose()?;
+        let next_video_notes = patch
+            .video_notes
+            .as_ref()
+            .map(|notes| {
+                fullfold_core::media_notes::apply_video_notes_patch_restoring(
+                    &item.video_notes,
+                    notes,
+                    &patch.restored_video_note_ids,
+                )
+            })
+            .transpose()?;
         if let Some(title) = &patch.title {
             item.title = title.clone();
         }
@@ -234,6 +287,14 @@ impl Backend for FakeBackend {
         if let Some(favorite) = patch.favorite {
             item.favorite = favorite;
         }
+        if let Some(path) = &patch.source_path {
+            let trimmed = path.trim();
+            item.source_path = if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            };
+        }
         if let Some(url) = &patch.source_url {
             let trimmed = url.trim();
             item.source_url = if trimmed.is_empty() {
@@ -255,6 +316,18 @@ impl Backend for FakeBackend {
                     !dest.is_empty() && *pct < fullfold_core::config::typography::IMAGE_WIDTH_PCT_MAX
                 })
                 .collect();
+        }
+        if let Some(rating) = patch.rating {
+            if rating > 5 {
+                return Err(CoreError::Unsupported("评分必须在 0 到 5 之间".to_string()));
+            }
+            item.rating = rating;
+        }
+        if let Some(notes) = next_image_notes {
+            item.image_notes = notes;
+        }
+        if let Some(notes) = next_video_notes {
+            item.video_notes = notes;
         }
         if patch.clear_failed_images {
             item.failed_images.clear();
@@ -295,18 +368,36 @@ impl Backend for FakeBackend {
     }
 
     fn purge(&self, ids: &[ItemId]) -> Result<usize> {
-        let mut data = self.data.lock().unwrap();
-        let before = data.items.len();
-        data.items
-            .retain(|i| !(i.deleted_at.is_some() && ids.contains(&i.id)));
-        Ok(before - data.items.len())
+        Ok(self.purge_outcome(ids)?.deleted.len())
     }
 
-    fn empty_trash(&self) -> Result<usize> {
+    fn empty_trash(&self) -> Result<Vec<ItemId>> {
+        Ok(self.empty_trash_outcome()?.deleted)
+    }
+
+    fn purge_outcome(&self, ids: &[ItemId]) -> Result<DeleteOutcome> {
         let mut data = self.data.lock().unwrap();
-        let before = data.items.len();
+        let deleted: Vec<ItemId> = data
+            .items
+            .iter()
+            .filter(|i| i.deleted_at.is_some() && ids.contains(&i.id))
+            .map(|i| i.id.clone())
+            .collect();
+        data.items
+            .retain(|i| !(i.deleted_at.is_some() && ids.contains(&i.id)));
+        Ok(DeleteOutcome { deleted, failed: 0, error: None })
+    }
+
+    fn empty_trash_outcome(&self) -> Result<DeleteOutcome> {
+        let mut data = self.data.lock().unwrap();
+        let deleted: Vec<ItemId> = data
+            .items
+            .iter()
+            .filter(|i| i.deleted_at.is_some())
+            .map(|i| i.id.clone())
+            .collect();
         data.items.retain(|i| i.deleted_at.is_none());
-        Ok(before - data.items.len())
+        Ok(DeleteOutcome { deleted, failed: 0, error: None })
     }
 
     fn tags(&self) -> Result<Vec<TagCount>> {

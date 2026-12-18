@@ -435,7 +435,7 @@ pub(super) fn body_paragraph_starts(markdown: &str) -> Vec<usize> {
 
 // ---------- X 短推文头部重复标题去重 ----------
 
-fn normalize_title_match_chars(text: &str) -> String {
+pub(super) fn normalize_title_match_chars(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for ch in text.chars() {
         if ch.is_alphanumeric() {
@@ -447,7 +447,7 @@ fn normalize_title_match_chars(text: &str) -> String {
     out
 }
 
-fn strip_trailing_ellipsis(text: &str) -> (&str, bool) {
+pub(super) fn strip_trailing_ellipsis(text: &str) -> (&str, bool) {
     let mut s = text.trim();
     let mut had = false;
     loop {
@@ -467,7 +467,7 @@ fn strip_trailing_ellipsis(text: &str) -> (&str, bool) {
     (s, had)
 }
 
-fn is_x_tweet_source(item: &Item) -> bool {
+pub(super) fn is_x_tweet_source(item: &Item) -> bool {
     let is_x_site = fullfold_core::sites::display_site_name(item.source_url.as_deref())
         .as_deref()
         == Some("X");
@@ -488,7 +488,7 @@ fn is_x_tweet_source(item: &Item) -> bool {
 }
 
 /// 提取正文首个文本段落的纯文本（跳过前置图片/视频块；若正文以 Markdown 标题开头说明是独立文章，返回 `None`）。
-fn first_body_paragraph_text(markdown: &str) -> Option<String> {
+pub(super) fn first_body_paragraph_text(markdown: &str) -> Option<String> {
     use gpui_kit::component::text::markdown_ast::Node;
     let mut options = markdown::ParseOptions::gfm();
     options.constructs.math_text = true;

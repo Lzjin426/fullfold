@@ -21,6 +21,85 @@ pub(super) fn language_label(pref: &str) -> &'static str {
     }
 }
 
+
+fn group_section_pick(body: Div, s: &SettingsStyle) -> Div {
+    v_flex().gap(px(8.)).child(group_label(crate::i18n::t("外观"), s)).child(body)
+}
+
+/// 外观预览卡片：用中性明暗小窗口示意图代替图片资源，浅色近白、深色炭灰、系统左右对半。
+fn theme_preview(s: &SettingsStyle, kind: u8, active: bool, accent: Hsla) -> Div {
+    let ring = if active { accent } else { crate::palette::transparent() };
+    let light = crate::palette::Palette::light();
+    let dark = crate::palette::Palette::dark();
+    let window = |p: &crate::palette::Palette| {
+        v_flex()
+            .w_full()
+            .h(px(86.))
+            .rounded(px(6.))
+            .bg(p.canvas)
+            .overflow_hidden()
+            .child(
+                h_flex()
+                    .h(px(16.))
+                    .w_full()
+                    .px(px(6.))
+                    .gap(px(3.))
+                    .items_center()
+                    .child(div().w(px(4.)).h(px(4.)).rounded(px(2.)).bg(p.sidebar))
+                    .child(div().w(px(4.)).h(px(4.)).rounded(px(2.)).bg(p.sidebar))
+                    .child(div().w(px(4.)).h(px(4.)).rounded(px(2.)).bg(p.sidebar)),
+            )
+            .child(
+                h_flex()
+                    .flex_1()
+                    .w_full()
+                    .child(
+                        v_flex()
+                            .w(px(28.))
+                            .h_full()
+                            .bg(p.sidebar)
+                            .p(px(4.))
+                            .gap(px(4.))
+                            .child(div().h(px(4.)).w_full().rounded(px(2.)).bg(p.active))
+                            .child(div().h(px(4.)).w(px(14.)).rounded(px(2.)).bg(p.hover)),
+                    )
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .h_full()
+                            .px(px(6.))
+                            .py(px(5.))
+                            .gap(px(4.))
+                            .child(div().h(px(5.)).w_full().rounded(px(2.)).bg(p.subtle))
+                            .child(div().h(px(5.)).w(px(28.)).rounded(px(2.)).bg(p.subtle))
+                            .child(div().h(px(12.)).w_full().rounded(px(3.)).bg(p.accent_soft)),
+                    ),
+            )
+    };
+    let body: AnyElement = match kind {
+        0 => window(&light).into_any_element(),
+        1 => window(&dark).into_any_element(),
+        _ => h_flex()
+            .w_full()
+            .h(px(86.))
+            .rounded(px(6.))
+            .overflow_hidden()
+            .child(div().flex_1().h_full().child(window(&light)))
+            .child(div().flex_1().h_full().child(window(&dark)))
+            .into_any_element(),
+    };
+    let _ = s;
+    h_flex()
+        .w_full()
+        .p(px(3.))
+        .rounded(px(11.))
+        .border_2()
+        .border_color(ring)
+        .bg(s.control_bg)
+        .shadow(s.group_shadow.clone())
+        .child(div().flex_1().min_w(px(0.)).rounded(px(7.)).overflow_hidden().child(body))
+}
+
 impl AppView {
     pub(super) fn render_settings_general(
         &mut self,
@@ -32,32 +111,70 @@ impl AppView {
         let current_theme = self.theme_pref;
         let current_space = self.space;
 
-        // 1. 主题模式：中性浅灰槽 + 白色微投影选中滑块 + 深色文字
-        let mut theme_seg = neutral_seg(&s);
+        // 1. 主题模式：三张外观预览卡片（浅色 / 深色 / 跟随系统），选中态蓝色描边 + 标签圆点。
+        let mut theme_pick = h_flex().gap(px(15.)).px(px(2.)).pt(px(2.));
         #[cfg(feature = "devtools")]
         {
-            theme_seg = theme_seg.child(crate::devtools::rect_probe(
+            theme_pick = theme_pick.child(crate::devtools::rect_probe(
                 self.devtools_hub.rects.settings_theme_seg.clone(),
             ));
         }
-        for (label, pref, id) in [
-            (crate::i18n::t("浅色"), ThemePref::Light, "set:theme:light"),
-            (crate::i18n::t("深色"), ThemePref::Dark, "set:theme:dark"),
-            (crate::i18n::t("跟随系统"), ThemePref::System, "set:theme:system"),
+        let accent = p.accent;
+        for (label, pref, id, preview_kind) in [
+            (crate::i18n::t("浅色"), ThemePref::Light, "set:theme:light", 0u8),
+            (crate::i18n::t("深色"), ThemePref::Dark, "set:theme:dark", 1u8),
+            (crate::i18n::t("跟随系统"), ThemePref::System, "set:theme:system", 2u8),
         ] {
             let active = current_theme == pref;
             let hover = self.hover_value(id);
-            theme_seg = theme_seg.child(
-                neutral_seg_option(&s, id, label, active, hover)
-                    .on_hover(cx.listener(move |this, h: &bool, _, cx| {
-                        this.set_hover_target(id, if *h { 1. } else { 0. });
-                        cx.notify();
-                    }))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.set_theme_pref(pref, cx);
-                    })),
+            let label_color = if active {
+                s.text_strong
+            } else {
+                crate::palette::mix(s.text2, s.text_strong, hover)
+            };
+            let mut label_row = h_flex().items_center().justify_center().gap(px(6.));
+            if active {
+                label_row = label_row.child(
+                    div()
+                        .w(px(5.))
+                        .h(px(5.))
+                        .rounded(px(crate::palette::RADIUS_PILL))
+                        .bg(accent),
+                );
+            }
+            label_row = label_row.child(
+                div()
+                    .text_size(px(12.))
+                    .font_weight(if active {
+                        FontWeight::MEDIUM
+                    } else {
+                        FontWeight::NORMAL
+                    })
+                    .text_color(label_color)
+                    .child(label),
             );
+            let card = v_flex()
+                .id(id)
+                .flex_1()
+                .min_w(px(0.))
+                .gap(px(10.))
+                .items_center()
+                .cursor_pointer()
+                .child(theme_preview(&s, preview_kind, active, accent))
+                .child(label_row)
+                .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                    this.set_hover_target(id, if *h { 1. } else { 0. });
+                    cx.notify();
+                }))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.set_theme_pref(pref, cx);
+                }));
+            theme_pick = theme_pick.child(card);
         }
+        let appearance_pick = v_flex()
+            .pt(px(1.))
+            .pb(px(2.))
+            .child(theme_pick);
 
         let current_lang = fullfold_core::config::language::normalize_pref(&self.settings.language);
         let lang_open = self.window_controls.settings_language_open;
@@ -136,14 +253,10 @@ impl AppView {
 
         let lang_row = setting_row(&s, crate::i18n::t("界面语言"), None, lang_dropdown);
 
-        let appearance = section(
-            crate::i18n::t("外观"),
+        let interface = section(
+            crate::i18n::t("界面"),
             &s,
-            vec![
-                setting_row(&s, crate::i18n::t("主题"), None, theme_seg),
-                lang_row,
-                div().child(glass_row),
-            ],
+            vec![lang_row, div().child(glass_row)],
         );
 
         // 2. 启动默认进入：同一套中性分段槽
@@ -192,7 +305,11 @@ impl AppView {
         );
 
         let _ = window;
-        v_flex().gap(px(SECTION_GAP)).child(appearance).child(workspace)
+        v_flex()
+            .gap(px(SECTION_GAP))
+            .child(group_section_pick(appearance_pick, &s))
+            .child(interface)
+            .child(workspace)
     }
 }
 

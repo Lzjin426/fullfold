@@ -10,6 +10,7 @@ import { t, tf } from './i18n';
 import { probeBridge, sendCapture, sendVideoCapture, sendVideoSession } from './bridge';
 import { describeFailure } from './errors';
 import { enrichPayloadWithImageBytes } from './imageFetch';
+import { adaptPayloadForReceiver, fallbackDegradedNote } from './imageFeedback';
 import {
   articleImageOverflowNotice,
   articleImageQueuedNotice,
@@ -56,6 +57,11 @@ import {
 } from './notify';
 import type { Notice } from './notify';
 import { captureReportCounts, classifyCaptureReport } from './report';
+import {
+  partialSaveDetail,
+  planImagesSaveResult,
+  type PartialSaveInfo,
+} from './partialSave';
 
 export type SaveTaskKind = 'article' | 'images' | 'video';
 
@@ -69,6 +75,8 @@ export interface SaveTaskBase {
   options: CaptureOptions;
   /** 强制重新抓取（重复文章就地覆盖，不产生新条目）。 */
   refresh?: boolean;
+  /** 页面内调用方已自行展示保存中/结果提示（如挑图画廊），后台不再重复注入通知。 */
+  silentNotice?: boolean;
 }
 
 export interface ArticleSaveTask extends SaveTaskBase {
@@ -106,11 +114,17 @@ export interface SaveProgress {
 export interface SaveFinish {
   type: 'save-finish';
   taskId: string;
-  outcome: 'saved' | 'queued' | 'failed' | 'cancelled';
+  outcome: 'saved' | 'queued' | 'partial' | 'failed' | 'unknown' | 'cancelled';
   title: string;
   detail: string;
+  /** 图片批量保存部分失败：明确区分已保存/未保存，并携带可重试的原始图片项。 */
+  partial?: PartialSaveInfo;
   suggestImages?: boolean;
   duplicate?: boolean;
+  /** 是否发生原图降级或旧桌面端格式转换。 */
+  degraded?: boolean;
+  /** 面向用户的降级/转换说明。 */
+  note?: string;
   /** 桌面端条目 ID（用于「在 Fullfold 中打开」）。 */
   savedIds?: string[];
   report?: CaptureReport;
@@ -151,6 +165,9 @@ interface Delivered {
   /** 成功投递使用的端口与令牌（后续一次性登录态转交直接复用，不再二次探活）。 */
   port?: number;
   token?: string;
+  /** 目标旧桌面端不支持独立预览时转码保存产生的降级提示。 */
+  conversionNotes?: string[];
+  converted?: number;
   /** 是否需要提示重新配对 / 打开软件等（由 announce 已发）。 */
 }
 
@@ -198,7 +215,8 @@ async function deliverCapture(
 
   if (hooks.isCancelled()) return { outcome: 'cancelled' };
   progress(hooks, task, t('正在发送到 Fullfold…'), t('内容正在写入本地图库。'), 0.9);
-  const result = await sendCapture(probe.port, token, payload);
+  const adapted = adaptPayloadForReceiver(payload, probe.health);
+  const result = await sendCapture(probe.port, token, adapted.payload);
   if (!result.ok) {
     if (result.code === 'network_error' || result.code === 'not_running') {
       const count = await enqueueOffline(payload, task.label);
@@ -240,11 +258,15 @@ async function deliverCapture(
     );
     return { outcome: 'unknown', report: result.report, error: reason };
   }
+  // 只有真正新增入库才发生了格式转换落盘；旧端返回重复条目时不能声称已转换保存。
+  const actuallySaved = reportOutcome === 'saved';
   return {
     outcome: reportOutcome === 'exists' ? 'exists' : 'saved',
     report: result.report,
     port: probe.port,
     token,
+    conversionNotes: actuallySaved ? adapted.notes : [],
+    converted: actuallySaved ? adapted.converted : 0,
   };
 }
 
@@ -298,6 +320,7 @@ async function runArticleTask(task: ArticleSaveTask, hooks: SaveTaskHooks): Prom
   const overflow = articleImageOverflowNotice(stats.total, rawPayload.images.length);
 
   let payload = rawPayload;
+  let fallbackNote = '';
   if (payload.images.length > 0) {
     const detail = t('配图会和文章一起存进本地图库。');
     progress(hooks, task, tf('正在本地化配图 0 / {0}…', payload.images.length), detail, 0);
@@ -311,6 +334,7 @@ async function runArticleTask(task: ArticleSaveTask, hooks: SaveTaskHooks): Prom
       );
     });
     payload = enriched.payload;
+    fallbackNote = fallbackDegradedNote(enriched.fallbackCount);
   }
   if (hooks.isCancelled()) return finish(hooks, task, { outcome: 'cancelled', title: t('已取消保存'), detail: '' });
 
@@ -322,8 +346,14 @@ async function runArticleTask(task: ArticleSaveTask, hooks: SaveTaskHooks): Prom
   if (delivered.outcome === 'queued') {
     const detail =
       tf('共 {0} 条待同步，桌面端恢复后会自动补存。', delivered.queuedCount ?? 0) +
-      (queuedNote ? ` ${queuedNote}` : '');
-    return finish(hooks, task, { outcome: 'queued', title: t('连接中断，已先暂存到离线队列'), detail });
+      (queuedNote ? ` ${queuedNote}` : '') +
+      (fallbackNote ? ` ${fallbackNote}` : '');
+    return finish(hooks, task, {
+      outcome: 'queued',
+      title: t('连接中断，已先暂存到离线队列'),
+      detail,
+      ...(fallbackNote ? { degraded: true, note: fallbackNote } : {}),
+    });
   }
   if (delivered.outcome === 'failed' || delivered.outcome === 'unknown' || !delivered.report) {
     const unconfirmed = delivered.outcome === 'unknown';
@@ -338,6 +368,10 @@ async function runArticleTask(task: ArticleSaveTask, hooks: SaveTaskHooks): Prom
   }
 
   const report = delivered.report;
+  const degradationNote = [fallbackNote, ...(delivered.conversionNotes ?? [])]
+    .filter(Boolean)
+    .join(' ');
+  const degradedFields = degradationNote ? { degraded: true, note: degradationNote } : {};
   // 直接复用刚成功投递的端口与令牌：剪藏成功后不再二次 probeBridge。
   // 一篇文章可能混排多个平台的视频（例如 B 站 + YouTube），按平台去重后逐个转交登录态。
   const videoPlatforms = new Set<VideoPlatform>();
@@ -358,7 +392,7 @@ async function runArticleTask(task: ArticleSaveTask, hooks: SaveTaskHooks): Prom
   }
   const duplicate = report.accepted === 0 && report.duplicates > 0;
   if (duplicate) {
-    const detail = t('文章已存在。可以「更新标签/文件夹」，或「强制重新抓取」覆盖正文。');
+    const detail = `${t('文章已存在。可以「更新标签/文件夹」，或「强制重新抓取」覆盖正文。')}${degradationNote ? ` ${degradationNote}` : ''}`;
     await hooks.announce(captureSuccessNotice(task.label, detail), tf('{0}：文章已存在', task.label), true, task.tabId);
     return finish(hooks, task, {
       outcome: 'saved',
@@ -367,6 +401,7 @@ async function runArticleTask(task: ArticleSaveTask, hooks: SaveTaskHooks): Prom
       duplicate: true,
       savedIds: report.items,
       report,
+      ...degradedFields,
     });
   }
   const imagesFailed = report.failed.length;
@@ -376,14 +411,18 @@ async function runArticleTask(task: ArticleSaveTask, hooks: SaveTaskHooks): Prom
   if (imagesSaved > 0) parts.push(tf('图片 {0}', imagesSaved));
   if (imagesFailed > 0) parts.push(tf('图片失败 {0}', imagesFailed));
   if (overflow) parts.push(overflow);
-  const detail = tf('{0}，已写入 Fullfold。', parts.join(t('，')));
-  await hooks.announce(captureSuccessNotice(task.label, detail), tf('{0}：{1}', task.label, parts.join(t('，'))), true, task.tabId);
+  const detail = tf('{0}，已写入 Fullfold。', parts.join(t('，'))) + (degradationNote ? ` ${degradationNote}` : '');
+  const announceText = degradationNote
+    ? tf('{0}：{1}', task.label, `${parts.join(t('，'))}；${degradationNote}`)
+    : tf('{0}：{1}', task.label, parts.join(t('，')));
+  await hooks.announce(captureSuccessNotice(task.label, detail), announceText, true, task.tabId);
   return finish(hooks, task, {
     outcome: 'saved',
     title: task.label,
     detail,
     savedIds: report.items,
     report,
+    ...degradedFields,
   });
 }
 
@@ -411,6 +450,10 @@ async function runImagesTask(task: ImagesSaveTask, hooks: SaveTaskHooks): Promis
       total > 0 ? done / total : null,
     );
   });
+  const fallbackNote = fallbackDegradedNote(enriched.fallbackCount);
+  // buildImagesPayload 会按 MAX_PAGE_IMAGES 截断；这里与真正发出的图片一一对应，
+  // 失败项从原始已选模型里挑回，重试时沿用同一 pageUrl / options 与单图元数据。
+  const attemptedImages = task.images.slice(0, enriched.payload.images.length);
   if (hooks.isCancelled()) return finish(hooks, task, { outcome: 'cancelled', title: t('已取消保存'), detail: '' });
 
   const delivered = await deliverCapture(task, enriched.payload, hooks, task.truncationNote);
@@ -420,8 +463,14 @@ async function runImagesTask(task: ImagesSaveTask, hooks: SaveTaskHooks): Promis
   if (delivered.outcome === 'queued') {
     const detail =
       tf('共 {0} 条待同步，桌面端恢复后会自动补存。', delivered.queuedCount ?? 0) +
-      (task.truncationNote ? ` ${task.truncationNote}` : '');
-    return finish(hooks, task, { outcome: 'queued', title: t('已先暂存到离线队列'), detail });
+      (task.truncationNote ? ` ${task.truncationNote}` : '') +
+      (fallbackNote ? ` ${fallbackNote}` : '');
+    return finish(hooks, task, {
+      outcome: 'queued',
+      title: t('已先暂存到离线队列'),
+      detail,
+      ...(fallbackNote ? { degraded: true, note: fallbackNote } : {}),
+    });
   }
   if (delivered.outcome === 'failed' || delivered.outcome === 'unknown' || !delivered.report) {
     const unconfirmed = delivered.outcome === 'unknown';
@@ -435,19 +484,76 @@ async function runImagesTask(task: ImagesSaveTask, hooks: SaveTaskHooks): Promis
     });
   }
   const report = delivered.report;
+  const degradationNote = [fallbackNote, ...(delivered.conversionNotes ?? [])]
+    .filter(Boolean)
+    .join(' ');
+  const degradedFields = degradationNote ? { degraded: true, note: degradationNote } : {};
+  const plan = planImagesSaveResult(attemptedImages, report);
+  if (plan.kind === 'partial') {
+    const baseDetail = partialSaveDetail(
+      plan.savedCount,
+      plan.unsavedCount,
+      plan.reason,
+      plan.retryable,
+    );
+    const detail = [baseDetail, task.truncationNote, degradationNote].filter(Boolean).join(' ');
+    const info: PartialSaveInfo = {
+      savedCount: plan.savedCount,
+      unsavedCount: plan.unsavedCount,
+      accepted: plan.accepted,
+      duplicates: plan.duplicates,
+      failedCount: plan.failedCount,
+      retryable: plan.retryable,
+      retryImages: plan.retryImages,
+      reason: plan.reason,
+    };
+    // 部分成功绝不能用绿色成功态：后台角标/通知与弹窗都只给警告态。
+    await hooks.announce(
+      { kind: 'warn', title: t('部分图片未保存'), sub: detail },
+      detail,
+      false,
+      task.tabId,
+    );
+    return finish(hooks, task, {
+      outcome: 'partial',
+      title: t('图片保存结果'),
+      detail,
+      savedIds: report.items,
+      report,
+      partial: info,
+      ...degradedFields,
+    });
+  }
+  if (plan.kind !== 'complete') {
+    const reason = t('桌面端没有确认保存结果，请稍后重试。');
+    await hooks.announce(
+      { kind: 'warn', title: t('保存结果未确认'), sub: reason },
+      reason,
+      false,
+      task.tabId,
+    );
+    return finish(hooks, task, {
+      outcome: 'unknown',
+      title: t('保存结果未确认'),
+      detail: reason,
+      ...degradedFields,
+    });
+  }
   const hasNew = delivered.outcome === 'saved' && report.accepted > 0;
   const counts = captureReportCounts(report);
-  const detail = hasNew
+  const detailBase = hasNew
     ? tf(
         '已写入 Fullfold。{0}',
         [report.failed.length > 0 ? counts : '', task.truncationNote ?? ''].filter(Boolean).join(' '),
       ).trim()
     : `${task.truncationNote ?? t('桌面端没有新增内容。')}`;
-  const noticeDetail = hasNew
+  const detail = `${detailBase}${degradationNote ? ` ${degradationNote}` : ''}`;
+  const noticeBase = hasNew
     ? report.failed.length > 0
       ? counts
       : t('图片已写入 Fullfold。')
     : t('这些图片已经在库里。');
+  const noticeDetail = degradationNote ? `${noticeBase} ${degradationNote}` : noticeBase;
   await hooks.announce(
     captureSuccessNotice(task.label, noticeDetail),
     task.label,
@@ -461,6 +567,7 @@ async function runImagesTask(task: ImagesSaveTask, hooks: SaveTaskHooks): Promis
     savedIds: report.items,
     report,
     ...(delivered.outcome === 'exists' ? { duplicate: true } : {}),
+    ...degradedFields,
   });
 }
 

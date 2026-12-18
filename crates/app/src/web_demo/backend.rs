@@ -71,8 +71,26 @@ fn matches(item: &Item, filter: &Filter, folders: &[DemoFolder]) -> bool {
     {
         return false;
     }
+    if let Some(orientation) = filter.orientation {
+        let ok = match orientation {
+            OrientationFilter::Landscape => item.width > item.height && item.width > 0,
+            OrientationFilter::Portrait => item.height > item.width && item.height > 0,
+        };
+        if !ok {
+            return false;
+        }
+    }
     if filter.favorite && !item.favorite {
         return false;
+    }
+    if let Some(rating) = filter.rating {
+        let ok = match rating {
+            crate::api::RatingFilter::Unrated => item.rating == 0,
+            crate::api::RatingFilter::AtLeast(min) => item.rating >= min,
+        };
+        if !ok {
+            return false;
+        }
     }
     if filter.unread && item.read {
         return false;
@@ -347,6 +365,29 @@ impl Backend for DemoBackend {
             .iter_mut()
             .find(|i| &i.id == id)
             .ok_or_else(|| CoreError::NotFound(id.clone()))?;
+        // 先基于现有条目校验两类媒体标注；任一项非法则整个补丁失败且不改任何字段。
+        let next_image_notes = patch
+            .image_notes
+            .as_ref()
+            .map(|notes| {
+                fullfold_core::media_notes::apply_image_notes_patch_restoring(
+                    &item.image_notes,
+                    notes,
+                    &patch.restored_image_note_ids,
+                )
+            })
+            .transpose()?;
+        let next_video_notes = patch
+            .video_notes
+            .as_ref()
+            .map(|notes| {
+                fullfold_core::media_notes::apply_video_notes_patch_restoring(
+                    &item.video_notes,
+                    notes,
+                    &patch.restored_video_note_ids,
+                )
+            })
+            .transpose()?;
         if let Some(title) = &patch.title {
             item.title = title.clone();
         }
@@ -386,6 +427,13 @@ impl Backend for DemoBackend {
         if let Some(status) = patch.status {
             item.status = status;
         }
+        if let Some(path) = &patch.source_path {
+            item.source_path = if path.trim().is_empty() {
+                None
+            } else {
+                Some(path.trim().to_string())
+            };
+        }
         if let Some(url) = &patch.source_url {
             item.source_url = if url.trim().is_empty() {
                 None
@@ -401,6 +449,18 @@ impl Backend for DemoBackend {
         }
         if let Some(highlights) = &patch.highlights {
             item.highlights = highlights.clone();
+        }
+        if let Some(rating) = patch.rating {
+            if rating > 5 {
+                return Err(CoreError::Unsupported("评分必须在 0 到 5 之间".to_string()));
+            }
+            item.rating = rating;
+        }
+        if let Some(notes) = next_image_notes {
+            item.image_notes = notes;
+        }
+        if let Some(notes) = next_video_notes {
+            item.video_notes = notes;
         }
         if let Some(widths) = &patch.image_widths {
             item.image_widths = widths
@@ -452,25 +512,38 @@ impl Backend for DemoBackend {
     }
 
     fn purge(&self, ids: &[ItemId]) -> Result<usize> {
-        let mut data = self.lock_data();
-        let before = data.items.len();
-        data.items
-            .retain(|i| !(ids.contains(&i.id) && i.deleted_at.is_some()));
-        let removed = before - data.items.len();
-        for id in ids {
-            data.markdown.remove(id);
-        }
-        Ok(removed)
+        Ok(self.purge_outcome(ids)?.deleted.len())
     }
 
-    fn empty_trash(&self) -> Result<usize> {
+    fn empty_trash(&self) -> Result<Vec<ItemId>> {
+        Ok(self.empty_trash_outcome()?.deleted)
+    }
+
+    fn purge_outcome(&self, ids: &[ItemId]) -> Result<DeleteOutcome> {
         let mut data = self.lock_data();
-        let before = data.items.len();
+        let deleted: Vec<ItemId> = data.items.iter()
+            .filter(|i| ids.contains(&i.id) && i.deleted_at.is_some())
+            .map(|i| i.id.clone()).collect();
+        for id in &deleted {
+            data.markdown.remove(id);
+        }
+        data.items
+            .retain(|i| !(ids.contains(&i.id) && i.deleted_at.is_some()));
+        Ok(DeleteOutcome { deleted, failed: 0, error: None })
+    }
+
+    fn empty_trash_outcome(&self) -> Result<DeleteOutcome> {
+        let mut data = self.lock_data();
+        let deleted: Vec<ItemId> = data
+            .items
+            .iter()
+            .filter(|i| i.deleted_at.is_some())
+            .map(|i| i.id.clone())
+            .collect();
         data.items.retain(|i| i.deleted_at.is_none());
-        let removed = before - data.items.len();
         let live: HashSet<ItemId> = data.items.iter().map(|i| i.id.clone()).collect();
         data.markdown.retain(|id, _| live.contains(id));
-        Ok(removed)
+        Ok(DeleteOutcome { deleted, failed: 0, error: None })
     }
 
     fn tags(&self) -> Result<Vec<TagCount>> {

@@ -31,14 +31,26 @@ describe('imageFetch AVIF 转码', () => {
     expect(sniffImageFormat(ftypBytes('avis'))).toBe('avif');
     // major brand 是 mif1 时靠 compatible brand 兜底。
     expect(sniffImageFormat(ftypBytes('mif1', ['avif']))).toBe('avif');
+    expect(sniffImageFormat(ftypBytes('mif1', ['heic']))).toBe('heic');
     const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 0, 0, 0, 0, 0, 0, 0]);
     expect(sniffImageFormat(jpeg)).toBeNull();
     expect(sniffImageFormat(new Uint8Array())).toBeNull();
   });
 
+  it('只有 mif1/heif/hif1 通用容器品牌时保守识别为 heif，不猜具体编码', () => {
+    expect(sniffImageFormat(ftypBytes('mif1'))).toBe('heif');
+    expect(sniffImageFormat(ftypBytes('mif1', ['heif']))).toBe('heif');
+    expect(sniffImageFormat(ftypBytes('heif', ['mif1']))).toBe('heif');
+    expect(sniffImageFormat(ftypBytes('hif1', ['mif1']))).toBe('heif');
+    expect(sniffImageFormat(ftypBytes('mif1', ['avif']))).toBe('avif');
+    expect(sniffImageFormat(ftypBytes('mif1', ['heic']))).toBe('heic');
+  });
+
   it('Content-Type 缺失时也能靠文件头触发转码判断', () => {
     expect(shouldTranscodeImage('', ftypBytes('avif'))).toBe(true);
     expect(shouldTranscodeImage('application/octet-stream', ftypBytes('avif'))).toBe(true);
+    expect(shouldTranscodeImage('application/octet-stream', ftypBytes('mif1', ['heif']))).toBe(true);
+    expect(shouldTranscodeImage('image/heif', ftypBytes('mif1', ['heif']))).toBe(true);
     expect(shouldTranscodeImage('image/avif', null)).toBe(true);
     expect(shouldTranscodeImage('', null)).toBe(false);
   });

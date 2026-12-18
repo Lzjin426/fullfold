@@ -145,6 +145,97 @@ CONTRACT_GROUPS: tuple[Group, ...] = (
             Location(ARTICLE_TS, "MAX_DATA_URL_IMAGES"),
         ),
     ),
+    Group(
+        "模板单段文本上限（MAX_TEMPLATE_TEXT_CHARS / MAX_TEMPLATE_TEXT）",
+        (
+            Location("crates/core/src/template.rs", "MAX_TEMPLATE_TEXT_CHARS"),
+            Location("extension/src/lib/templates/types.ts", "MAX_TEMPLATE_TEXT"),
+        ),
+    ),
+    Group(
+        "模板图片张数上限（MAX_TEMPLATE_IMAGES）",
+        (
+            Location("crates/core/src/template.rs", "MAX_TEMPLATE_IMAGES"),
+            Location("extension/src/lib/templates/types.ts", "MAX_TEMPLATE_IMAGES"),
+        ),
+    ),
+    Group(
+        "模板价格条件上限（MAX_TEMPLATE_PRICE_CONDITIONS）",
+        (
+            Location("crates/core/src/template.rs", "MAX_TEMPLATE_PRICE_CONDITIONS"),
+            Location("extension/src/lib/templates/types.ts", "MAX_TEMPLATE_PRICE_CONDITIONS"),
+        ),
+    ),
+    Group(
+        "模板表格行数上限（MAX_TEMPLATE_TABLE_ROWS / MAX_TABLE_ROWS）",
+        (
+            Location("crates/core/src/template.rs", "MAX_TEMPLATE_TABLE_ROWS"),
+            Location("extension/src/lib/templates/types.ts", "MAX_TABLE_ROWS"),
+        ),
+    ),
+    Group(
+        "模板表格列数上限（MAX_TEMPLATE_TABLE_COLUMNS / MAX_TABLE_COLUMNS）",
+        (
+            Location("crates/core/src/template.rs", "MAX_TEMPLATE_TABLE_COLUMNS"),
+            Location("extension/src/lib/templates/types.ts", "MAX_TABLE_COLUMNS"),
+        ),
+    ),
+    Group(
+        "模板表头单元格上限（MAX_TEMPLATE_HEADER_CELLS / MAX_TABLE_HEADER_CELLS）",
+        (
+            Location("crates/core/src/template.rs", "MAX_TEMPLATE_HEADER_CELLS"),
+            Location("extension/src/lib/templates/types.ts", "MAX_TABLE_HEADER_CELLS"),
+        ),
+    ),
+    Group(
+        "模板表头行数上限（MAX_TEMPLATE_HEADER_ROWS / MAX_TABLE_HEADER_ROWS）",
+        (
+            Location("crates/core/src/template.rs", "MAX_TEMPLATE_HEADER_ROWS"),
+            Location("extension/src/lib/templates/types.ts", "MAX_TABLE_HEADER_ROWS"),
+        ),
+    ),
+    Group(
+        "模板选型型号上限（MAX_TEMPLATE_SELECTION_MODELS / MAX_SELECTION_MODELS）",
+        (
+            Location("crates/core/src/template.rs", "MAX_TEMPLATE_SELECTION_MODELS"),
+            Location("extension/src/lib/templates/types.ts", "MAX_SELECTION_MODELS"),
+        ),
+    ),
+    Group(
+        "模板选型参数行上限（MAX_TEMPLATE_SELECTION_ROWS / MAX_SELECTION_ROWS）",
+        (
+            Location("crates/core/src/template.rs", "MAX_TEMPLATE_SELECTION_ROWS"),
+            Location("extension/src/lib/templates/types.ts", "MAX_SELECTION_ROWS"),
+        ),
+    ),
+    Group(
+        "模板款式/属性字段上限（MAX_TEMPLATE_FIELDS）",
+        (
+            Location("crates/core/src/template.rs", "MAX_TEMPLATE_FIELDS"),
+            Location("extension/src/lib/templates/types.ts", "MAX_TEMPLATE_FIELDS"),
+        ),
+    ),
+    Group(
+        "模板选型出处上限（MAX_TEMPLATE_PROVENANCE）",
+        (
+            Location("crates/core/src/template.rs", "MAX_TEMPLATE_PROVENANCE"),
+            Location("extension/src/lib/templates/types.ts", "MAX_TEMPLATE_PROVENANCE"),
+        ),
+    ),
+    Group(
+        "模板表格脚注上限（MAX_TEMPLATE_FOOTNOTES）",
+        (
+            Location("crates/core/src/template.rs", "MAX_TEMPLATE_FOOTNOTES"),
+            Location("extension/src/lib/templates/types.ts", "MAX_TEMPLATE_FOOTNOTES"),
+        ),
+    ),
+    Group(
+        "模板表前后上下文块上限（MAX_TEMPLATE_CONTEXT_BLOCKS）",
+        (
+            Location("crates/core/src/template.rs", "MAX_TEMPLATE_CONTEXT_BLOCKS"),
+            Location("extension/src/lib/templates/types.ts", "MAX_TEMPLATE_CONTEXT_BLOCKS"),
+        ),
+    ),
 )
 
 ALL_GROUPS: tuple[Group, ...] = GROUPS + CONTRACT_GROUPS
@@ -484,6 +575,36 @@ def self_test() -> int:
             SAVE_TASKS_TS: "const SESSION_TTL_SECONDS = 30 * 60;\n",
             SITE_ICON_TS: "export const SITE_ICON_MAX_BYTES = 256 * 1024;\n",
             ARTICLE_TS: "const MAX_DATA_URL_IMAGES = 20;\n",
+            "crates/core/src/template.rs": (
+                "pub const MAX_TEMPLATE_TEXT_CHARS: usize = 4000;\n"
+                "pub const MAX_TEMPLATE_IMAGES: usize = 16;\n"
+                "pub const MAX_TEMPLATE_PRICE_CONDITIONS: usize = 8;\n"
+                "pub const MAX_TEMPLATE_FIELDS: usize = 64;\n"
+                "pub const MAX_TEMPLATE_SELECTION_MODELS: usize = 500;\n"
+                "pub const MAX_TEMPLATE_SELECTION_ROWS: usize = 300;\n"
+                "pub const MAX_TEMPLATE_PROVENANCE: usize = 12;\n"
+                "pub const MAX_TEMPLATE_TABLE_COLUMNS: u32 = 64;\n"
+                "pub const MAX_TEMPLATE_TABLE_ROWS: usize = 1000;\n"
+                "pub const MAX_TEMPLATE_HEADER_CELLS: usize = 1024;\n"
+                "pub const MAX_TEMPLATE_HEADER_ROWS: u32 = 32;\n"
+                "pub const MAX_TEMPLATE_FOOTNOTES: usize = 20;\n"
+                "pub const MAX_TEMPLATE_CONTEXT_BLOCKS: usize = 12;\n"
+            ),
+            "extension/src/lib/templates/types.ts": (
+                "export const MAX_TEMPLATE_TEXT = 4000;\n"
+                "export const MAX_TEMPLATE_IMAGES = 16;\n"
+                "export const MAX_TEMPLATE_PRICE_CONDITIONS = 8;\n"
+                "export const MAX_TEMPLATE_FIELDS = 64;\n"
+                "export const MAX_SELECTION_MODELS = 500;\n"
+                "export const MAX_SELECTION_ROWS = 300;\n"
+                "export const MAX_TEMPLATE_PROVENANCE = 12;\n"
+                "export const MAX_TABLE_COLUMNS = 64;\n"
+                "export const MAX_TABLE_ROWS = 1000;\n"
+                "export const MAX_TABLE_HEADER_CELLS = 1024;\n"
+                "export const MAX_TABLE_HEADER_ROWS = 32;\n"
+                "export const MAX_TEMPLATE_FOOTNOTES = 20;\n"
+                "export const MAX_TEMPLATE_CONTEXT_BLOCKS = 12;\n"
+            ),
             MOCK_BRIDGE_MJS: (
                 "const DEFAULT_PORTS = [47800, 47801, 47802, 47803, 47804, 47805, 47806, 47807, 47808, 47809];\n"
                 f"const MAX_BODY_BYTES = {mock_body};\n"
@@ -512,6 +633,13 @@ def self_test() -> int:
     drifted_port = check(snapshot(ts_dev_start=47820), verbose=False)
     if not any("开发版端口段" in problem for problem in drifted_port):
         failures.append("扩展开发版端口段漂移时没有报错")
+
+    drifted_template = snapshot()
+    drifted_template["extension/src/lib/templates/types.ts"] = drifted_template[
+        "extension/src/lib/templates/types.ts"
+    ].replace("MAX_TEMPLATE_FOOTNOTES = 20", "MAX_TEMPLATE_FOOTNOTES = 21")
+    if not any("MAX_TEMPLATE_FOOTNOTES" in problem for problem in check(drifted_template, verbose=False)):
+        failures.append("模板脚注限额漂移时没有报 MAX_TEMPLATE_FOOTNOTES")
 
     missing = snapshot()
     missing[PAYLOAD_TS] = missing[PAYLOAD_TS].replace("export const MAX_HTML_BYTES = 16 * 1024 * 1024;", "")

@@ -83,6 +83,9 @@ impl AppView {
                     active = true;
                 }
             }
+            if !clip.toc_anim.done(now) {
+                active = true;
+            }
         }
 
         // 搜索输入去抖（~160ms）：连续击键只在停顿时发一次查询。
@@ -123,11 +126,16 @@ impl AppView {
         if dialog_closed {
             self.grid_focus.focus(window, cx);
         }
+        let mut welcome_closed = false;
         if let Some(w) = &mut self.welcome {
             active |= w.anim.step(dt);
             if w.closing && w.anim.value < 0.02 {
                 self.welcome = None;
+                welcome_closed = true;
             }
+        }
+        if welcome_closed {
+            self.grid_focus.focus(window, cx);
         }
 
         let mut done = Vec::new();
@@ -217,18 +225,78 @@ impl AppView {
                 self.navigation.popup = None;
             }
         }
+        if self
+            .quiet_integration
+            .quiet_dialog
+            .as_ref()
+            .is_some_and(|q| !q.target_ribbon_done(now))
+        {
+            active = true;
+        }
+        if self
+            .navigation
+            .inline_folder
+            .as_ref()
+            .is_some_and(|f| !f.anim.done(now))
+        {
+            active = true;
+        }
+        if self
+            .navigation
+            .inspector_popover
+            .as_ref()
+            .is_some_and(|p| !p.anim_done(now))
+        {
+            active = true;
+        }
         let mut overlay_closed_at = None;
+        let mut retired_preview_paths: Vec<PathBuf> = Vec::new();
+        let mut clear_prev_pin = false;
+        let reduce_overlay_motion = cx.reduce_motion();
         if let Some(ov) = &mut self.modal.overlay {
-            if !ov.anim.done(now) {
+            // 旧图纹理严格保留到 97ms 淡出补间完成，随后才退役并发送释放。
+            if ov.prev_asset.as_ref().is_some_and(|(_, tw)| tw.done(now)) {
+                if let Some((path, _)) = ov.prev_asset.take() {
+                    retired_preview_paths.push(path);
+                }
+                clear_prev_pin = true;
+            }
+            if ov.closing && reduce_overlay_motion {
+                // 减弱动效：关闭不等待 137ms 不可见动画，立刻移除并安全释放预览资源。
+                if let Some((path, _)) = ov.prev_asset.take() {
+                    retired_preview_paths.push(path);
+                }
+                clear_prev_pin = true;
+                active = true;
+                overlay_closed_at = Some(ov.index);
+            } else if !ov.anim.done(now)
+                || !ov.switch_x.done(now)
+                || !ov.switch_alpha.done(now)
+                || ov.prev_asset.is_some()
+            {
                 active = true;
             } else if ov.closing {
                 overlay_closed_at = Some(ov.index);
             }
         }
+        if self.modal.overlay.is_none() {
+            clear_prev_pin = true;
+        }
+        if clear_prev_pin {
+            self.hold_preview_prev_texture(None, cx);
+        }
+        for path in retired_preview_paths {
+            self.retire_preview_texture(path);
+        }
         if let Some(idx) = overlay_closed_at {
+            let source = self.modal.overlay.as_ref().map(|ov| ov.source);
             self.modal.overlay = None;
             self.clear_quicklook_backdrop();
-            self.release_preview_image(idx);
+            self.hold_preview_prev_texture(None, cx);
+            // Quiet 预览资源属于只读仓库缓存，不按主图库 item 下标释放。
+            if source != Some(PreviewSource::Quiet) {
+                self.release_preview_image(idx);
+            }
         }
         // 图片灯箱：宿主失效（切文章/切模式/离开 Quiet 图库）后立即作废；关闭走淡出收尾。
         if let Some(st) = &self.modal.image_preview {

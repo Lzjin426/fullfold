@@ -46,6 +46,8 @@ pub(crate) struct QuietSyncRun {
 
 pub(crate) struct QuietIntegrationState {
     pub(crate) quiet_dialog: Option<ui::quiet_modal::QuietExportDialog>,
+    /// 本次运行内「自选文件夹」导出最近选中的目录（不改核心配置格式）。
+    pub(crate) last_export_folder: Option<PathBuf>,
     /// Quiet 版本历史弹窗。
     pub(crate) quiet_versions: Option<ui::quiet_versions_modal::QuietVersionsDialog>,
     /// 启动扫描发现的失联 Quiet 文档（运行时状态，不落盘）。
@@ -72,6 +74,7 @@ impl QuietIntegrationState {
     pub(crate) fn new() -> Self {
         Self {
             quiet_dialog: None,
+            last_export_folder: None,
             quiet_versions: None,
             quiet_lost: HashSet::new(),
             quiet_cli_missing: false,

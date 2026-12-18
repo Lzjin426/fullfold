@@ -478,3 +478,18 @@ fn conflict_swap_and_reset_restore_defaults_cleanly() {
     assert!(overrides.is_empty());
     assert!(!reset_all_overrides(&mut overrides));
 }
+
+#[::core::prelude::v1::test]
+fn global_hotkey_defaults_are_consistent_across_platforms() {
+    let capture = find_command("global.capture").unwrap();
+    let chord = Chord::parse(capture.default_chord).unwrap();
+    assert_eq!(chord.label(mac()), "⌥⌘V");
+    assert_eq!(chord.label(win()), "Ctrl+Alt+V");
+    assert_eq!(chord.label(linux()), "Ctrl+Alt+V");
+    // 其余全局热键默认不预占组合键：全新安装关闭时不会注册任何全局热键。
+    for id in ["global.visibility", "global.search"] {
+        let spec = find_command(id).unwrap();
+        assert!(spec.default_chord.is_empty(), "{id} 默认留空");
+        assert!(Chord::parse(spec.default_chord).is_none());
+    }
+}

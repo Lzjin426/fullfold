@@ -404,7 +404,7 @@ fn import_query_patch_trash_persist() {
     assert!(backend.item(&blue_id).unwrap().deleted_at.is_none());
 
     backend.trash(&[blue_id.clone()]).unwrap();
-    assert_eq!(backend.empty_trash().unwrap(), 1);
+    assert_eq!(backend.empty_trash().unwrap(), vec![blue_id.clone()]);
     assert!(matches!(
         backend.item(&blue_id),
         Err(CoreError::NotFound(_))

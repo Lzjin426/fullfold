@@ -54,4 +54,9 @@ impl PairState {
     pub(crate) fn mark_used(&mut self) {
         self.used = true;
     }
+
+    /// 清除「已连接」残留状态，但保留当前配对码与有效期。
+    pub(crate) fn reset_used(&mut self) {
+        self.used = false;
+    }
 }

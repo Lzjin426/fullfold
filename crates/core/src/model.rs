@@ -6,9 +6,10 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::api::{
-    CoreError, Folder, FolderId, Highlight, InlineImage, Item, ItemId, ItemKind, ItemStatus,
-    ItemVideo, Result, ScopeFilter,
+    CoreError, Folder, FolderId, Highlight, ImageNote, InlineImage, Item, ItemId, ItemKind,
+    ItemStatus, ItemVideo, Result, ScopeFilter, VideoNote,
 };
+use crate::template::ClipTemplate;
 use crate::util::{atomic_write_json, ms_to_rfc3339, new_id, normalize_tags, rfc3339_to_ms};
 
 /// 图片与文章条目写入的 schema 版本；保持 1，旧版本仍能读取这些条目。
@@ -97,6 +98,12 @@ pub(crate) struct ItemJson {
     pub read_progress: f32,
     #[serde(default)]
     pub highlights: Vec<Highlight>,
+    /// 图片上的自由标注；旧条目缺省为空表，空表不落盘。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub image_notes: Vec<ImageNote>,
+    /// 视频时间线笔记；旧条目缺省为空表，空表不落盘。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub video_notes: Vec<VideoNote>,
     #[serde(default)]
     pub failed_images: Vec<String>,
     /// 用户已手动关闭「外链图片未本地化」提示。
@@ -110,6 +117,22 @@ pub(crate) struct ItemJson {
     /// 与本地 Quiet 文档的关联与同步指针；未关联时缺省，旧条目直接兼容。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quiet_doc: Option<QuietDocJson>,
+    /// 图库素材星级：0 未评分、1..=5 对应一至五星；未评分不落盘，旧条目缺省为 0。
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub rating: u8,
+    /// 图库图片的正文配图出处（一图可多出处）；空表不落盘，旧条目缺省为空。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<crate::api::ItemSourceRef>,
+    /// 可选网页剪藏模板（购物 / 选型 / 表格）；旧条目缺省，缺省即普通正文阅读。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template: Option<ClipTemplate>,
+    /// 读取时保留下来的未知字段：写回 `item.json` 时原样保留，避免新版本字段丢失。
+    #[serde(flatten, default)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+fn is_zero_u8(value: &u8) -> bool {
+    *value == 0
 }
 
 /// `item.json` 里的 Quiet 关联；字段与 `api::QuietDoc` 一一对应。
@@ -345,10 +368,16 @@ impl ItemJson {
             read: self.read,
             read_progress: self.read_progress.clamp(0.0, 1.0),
             highlights: self.highlights.clone(),
+            // 真相源历史数据原样返回：读取路径绝不截断、改写或丢弃超限记录。
+            image_notes: self.image_notes.clone(),
+            video_notes: self.video_notes.clone(),
             failed_images: self.failed_images.clone(),
             failed_images_dismissed: self.failed_images_dismissed,
             deleted_at,
             quiet_doc: self.quiet_doc.as_ref().map(QuietDocJson::to_api),
+            rating: self.rating.min(5),
+            sources: self.sources.clone(),
+            template: self.template.clone(),
         })
     }
 
@@ -372,6 +401,16 @@ impl ItemJson {
             }
             if !hl.note.trim().is_empty() {
                 parts.push(hl.note.to_lowercase());
+            }
+        }
+        for note in &self.image_notes {
+            if !note.text.trim().is_empty() {
+                parts.push(note.text.trim().to_lowercase());
+            }
+        }
+        for note in &self.video_notes {
+            if !note.text.trim().is_empty() {
+                parts.push(note.text.trim().to_lowercase());
             }
         }
         parts.join(" ")

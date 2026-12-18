@@ -276,6 +276,9 @@ struct LiveVideoSnapshot {
     webview_state: SnapshotState,
     video_probe: std::rc::Rc<std::cell::Cell<VideoViewportProbe>>,
     paint_gen: u64,
+    notes_bar: crate::ui::media_notes::VideoNotesBarModel,
+    bar_bounds: std::rc::Rc<std::cell::Cell<Option<crate::ui::image_viewer::ViewerRect>>>,
+    rail_bounds: std::rc::Rc<std::cell::Cell<Option<crate::ui::image_viewer::ViewerRect>>>,
 }
 
 impl MarkdownPlugin for VideoBlockPlugin {
@@ -385,6 +388,15 @@ impl MarkdownPlugin for VideoBlockPlugin {
                 scroll_h,
             );
             let ratio_tag = crate::ui::video::aspect_label(eff_w, eff_h);
+            let note_target = crate::state::media_notes::MediaNoteTarget::video(
+                item_id.clone(),
+                video.id.clone(),
+            );
+            let notes_bar = app.media_notes_video_bar_model(
+                &note_target,
+                block_w.clamp(220.0, 485.0),
+                video.duration_ms,
+            );
             LiveVideoSnapshot {
                 palette: app.palette,
                 item_id,
@@ -403,6 +415,9 @@ impl MarkdownPlugin for VideoBlockPlugin {
                 webview_state: app.snapshot_webview.state(),
                 video_probe: app.video.video_rect_probe.clone(),
                 paint_gen: app.video.paint_gen,
+                notes_bar,
+                bar_bounds: app.media_notes.bar_bounds.clone(),
+                rail_bounds: app.media_notes.rail_bounds.clone(),
             }
         };
         render_video_block(snap, self.weak.clone(), window)
@@ -616,6 +631,21 @@ fn render_video_block(
     }
 
     let mut wrapper = v_flex().w_full().my(px(6.)).gap(px(6.)).items_center().child(stage);
+
+    // 激活播放时在视频下方呈现视频笔记控制条（时间线刻度、暂停记当前时间、笔记面板）。
+    if snap.is_active
+        && ready
+        && crate::snapshot_webview::video_webview_supported()
+    {
+        let bar = crate::ui::media_notes::render_video_notes_bar(
+            p,
+            &snap.notes_bar,
+            snap.bar_bounds.clone(),
+            snap.rail_bounds.clone(),
+            weak.clone(),
+        );
+        wrapper = wrapper.child(bar);
+    }
 
     // 已下载时在视频下方提供轻量控制行（放大 / 菜单，位于原生 WebView 矩形之外，不穿透、不抢戏）。
     if let Some(file_path) = snap.ready_file {

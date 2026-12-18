@@ -66,13 +66,13 @@ impl AppView {
         let p = self.palette;
         let hover = self.hover_value(key);
         let bg = if active {
-            p.accent_soft
+            alpha_mul(p.hover, 0.85)
         } else if hover > 0.001 {
             alpha_mul(p.hover, hover)
         } else {
             transparent()
         };
-        let fg = tint.unwrap_or(if active { p.accent } else { p.text_secondary });
+        let fg = tint.unwrap_or(if active { p.text } else { p.text_secondary });
         let mut btn = div()
             .id(key.to_string())
             .relative()
@@ -114,13 +114,13 @@ impl AppView {
         let p = self.palette;
         let hover = self.hover_value(key);
         let bg = if active {
-            p.accent_soft
+            alpha_mul(p.hover, 0.85)
         } else if hover > 0.001 {
             alpha_mul(p.hover, hover)
         } else {
             transparent()
         };
-        let fg = if active { p.accent } else { p.text_secondary };
+        let fg = if active { p.text } else { p.text_secondary };
         div()
             .id(key.to_string())
             .w(px(30.))

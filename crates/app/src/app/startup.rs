@@ -75,10 +75,9 @@ impl AppView {
         } else {
             (settings.clip_feed_width as f32).clamp(CLIP_FEED_MIN_W, CLIP_FEED_MAX_W)
         };
-
-        let search =
-            cx.new(|cx| InputState::new(window, cx).placeholder(crate::i18n::t("搜索标题、备注、标签、文件名…")));
-        let mut subs = Vec::new();
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder(crate::i18n::t("搜索标题、备注、标签、文件名…")));
+        let (apple_zoom_slider, apple_zoom_sub) = super::apple_zoom::init(cx, tile_scale);
+        let mut subs = vec![apple_zoom_sub];
         subs.push(cx.subscribe_in(&search, window, {
             let search = search.clone();
             move |this, _, ev: &InputEvent, window, cx| match ev {
@@ -103,6 +102,25 @@ impl AppView {
                 }
                 InputEvent::Focus => this.navigation.search_focused = true,
                 InputEvent::Blur => this.navigation.search_focused = false,
+            }
+        }));
+
+        let clip_search = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(crate::i18n::t("按文章、作者、网站查找剪藏配图…"))
+        });
+        subs.push(cx.observe(&clip_search, |this, input, cx| {
+            let next = input.read(cx).value().to_string();
+            if next != this.clip_images.query {
+                this.clip_images.query = next;
+                let removed = this.prune_hidden_clip_selection();
+                if removed > 0 {
+                    this.show_notice(crate::i18n::tf(
+                        "已清除 {count} 张不在当前筛选内的选择",
+                        &[("count", format!("{removed}"))],
+                    ));
+                }
+                cx.notify();
             }
         }));
 
@@ -165,7 +183,13 @@ impl AppView {
             space,
             clip_focus_mode: false,
             clip_reader: None,
+            annotation_drafts: ui::reader_pane::annotations::drafts::AnnotationDraftStore::default(),
             image_adopt_flow: crate::image_adopt::AdoptFlowState::default(),
+            rating_flow: crate::app::rating::RatingFlowState::default(),
+            clip_images: state::clip_images::ClipImagesState {
+                search: Some(clip_search.clone()),
+                ..Default::default()
+            },
             snapshot_webview: snapshot_webview::SnapshotHost::new(),
             quiet_integration: state::quiet_integration::QuietIntegrationState::new(),
             navigation: state::nav_filter::NavFilterState {
@@ -178,6 +202,11 @@ impl AppView {
             popup_anchor: None,
             popup_anim: Tween::new(0.0),
             context_menu: None,
+            inline_folder: None,
+            inspector_popover: None,
+            typo_anchor_x: None,
+            tile_rects: Default::default(),
+            tag_batch_seq: 0, pending_tag_batch: Vec::new(), failed_tag_batches: Vec::new(), failed_external_tag_batches: Vec::new(), pending_folder_undo: None,
             filter_picker: state::nav_filter::FilterPickerState::default(),
             search,
             search_focused: false,
@@ -196,6 +225,7 @@ impl AppView {
             pending_panel_open: None,
             pending_panel_find: None,
             panel_recents: Vec::new(),
+            last_search_return: None,
             },
             external_search: state::external_search::ExternalSearchState::default(),
             collection: state::collection::CollectionState {
@@ -280,6 +310,9 @@ impl AppView {
             overlay: None,
             image_preview: None,
             },
+            media_notes: state::media_notes::MediaNotesState::new(),
+            exit: crate::app::exit_guard::ExitController::new(),
+            update_restart: crate::app::update_restart::UpdateRestartFlow::new(),
             quiet: state::quiet::QuietState {
                 phase: ui::quiet_gallery_view::QuietGalleryPhase::Hidden,
                 root: None,
@@ -292,9 +325,12 @@ impl AppView {
                         continue;
                     }
                     repos.push(ui::quiet_gallery_view::QuietRepo {
-                        available: ui::quiet_gallery_view::quiet_repo_available(&repo.path),
+                        available: ui::quiet_gallery_view::external_repo_available(
+                            repo.kind,
+                            &repo.path,
+                        ),
                         id,
-                        name: repo.name.clone(),
+                        name: crate::ui::quiet_gallery_view::external_repo_display_name(repo.kind, &repo.name),
                         path: repo.path.clone(),
                         color: repo.color.clone(),
                         kind: repo.kind,
@@ -334,12 +370,14 @@ impl AppView {
                 external_tags: Default::default(),
                 folder_filter: Default::default(),
                 pending_reveal: None,
+                eagle_folders: None,
             },
             snapshot_preview_focus_pending: false,
             quicklook_backdrop: None,
             reader: None,
             bridge: None,
             bridge_error: None,
+            apple_zoom_slider,
             window_controls: state::window_controls::WindowControlsState {
             settings_tab: None,
             settings_language_open: false,
@@ -366,6 +404,7 @@ impl AppView {
             hover_intent: hover_intent::HoverIntent::new(),
             notices: ui::notifications::NoticeCenter::new(),
             pair_prompt: None,
+            pair_prompt_timer: Default::default(),
             interaction: state::interaction::InteractionState {
             tag_picker_open: false,
             folder_picker_open: false,
@@ -459,7 +498,8 @@ impl AppView {
                 this.check_quiet_on_focus(window, cx);
             }
         }));
-        // 退出应用（如 macOS ⌘Q）不一定走关窗回调：这里做最后一次兜底。
+        // `on_app_quit` 在 GPUI shutdown 中执行且已不可取消（仅 200ms 预算），只做即时清理；
+        // 媒体标注排空与取消/重试统一在进入这里之前由退出协调器与平台终止钩子完成。
         subs.push(cx.on_app_quit(|this, _cx| {
             this.cancel_apple_auto_requests();
             this.flush_pending_window_bounds();
@@ -568,7 +608,7 @@ impl AppView {
                 }
                 // 视频播放页全部 IPC（进度 / 实测尺寸 / 音量倍速记忆 / 灯箱 / 右键菜单）。
                 if crate::snapshot_webview::parse_video_ipc_message(&message).is_some() {
-                    let alive = this.update(cx, |this, cx| {
+                    let alive = this.update_in(cx, |this, window, cx| {
                         let target = this.video.standalone.as_ref()
                             .map(|video| (&video.mount_id, &video.video_id))
                             .or_else(|| this.video.active_video.as_ref().map(|(item, vid)| (item, vid)));
@@ -577,7 +617,7 @@ impl AppView {
                                 &message, item_id, video_id,
                             )
                         {
-                            this.handle_video_ipc_event(event, cx);
+                            this.handle_video_ipc_event(event, window, cx);
                         }
                     });
                     if alive.is_err() {
@@ -687,16 +727,6 @@ impl AppView {
             }
         })
         .detach();
-
-        if app.settings.global_capture_hotkey
-            && hotkey::unavailable_reason().is_none()
-            && let Some(error) = cx.try_global::<hotkey::Runtime>().and_then(|runtime| runtime.registration_error(hotkey::CAPTURE))
-        {
-            app.notify_important(
-                "hotkey-occupied", crate::i18n::t("全局快捷粘贴"),
-                crate::i18n::t(error), true, None,
-            );
-        }
 
         // 后台消息唤醒：列表缩略图/阅读正文等 Job 常在「最后一帧 layout」里发出，
         // 若等下一次鼠标移动才 pump_bg，封面会一直空白、阅读区停在载入态。

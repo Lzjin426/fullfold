@@ -11,7 +11,7 @@ use fullfold_core::apple_photos::{ApplePhotoAsset, PhotoPermission};
 use objc::runtime::{BOOL, Object, YES, NO};
 use objc::{class, msg_send, sel, sel_impl};
 use objc2_app_kit::NSImage;
-use objc2_foundation::{NSData, NSDictionary, NSError, NSString, NSURL};
+use objc2_foundation::{NSDictionary, NSError, NSString, NSURL};
 
 use super::macos_image::{encode_photo_image, parse_image_result_meta};
 use super::{export_error_is_cloud, FETCH_CANCELED_ERROR, ThumbOutcome};
@@ -83,56 +83,6 @@ pub(super) fn limited_scope_matches(ids: &[String]) -> Option<bool> {
     })
 }
 
-pub(super) fn brand_image(is_dark: bool) -> Option<Arc<gpui_kit::RenderImage>> {
-    use gpui_kit::RenderImage;
-    use std::sync::OnceLock;
-
-    static GLYPH: OnceLock<Option<image::RgbaImage>> = OnceLock::new();
-    static ON_LIGHT: OnceLock<Option<Arc<RenderImage>>> = OnceLock::new();
-    static ON_DARK: OnceLock<Option<Arc<RenderImage>>> = OnceLock::new();
-    let cache = if is_dark { &ON_DARK } else { &ON_LIGHT };
-    cache.get_or_init(|| {
-        let mut pixels = GLYPH.get_or_init(brand_glyph).as_ref()?.clone();
-        let tone = if is_dark { 255 } else { 0 };
-        for pixel in pixels.pixels_mut() {
-            let alpha = pixel[3];
-            let channel = if alpha == 0 { 0 } else { tone };
-            *pixel = image::Rgba([channel, channel, channel, alpha]);
-        }
-        Some(Arc::new(RenderImage::new(vec![image::Frame::new(pixels)])))
-    }).clone()
-}
-
-fn brand_glyph() -> Option<image::RgbaImage> {
-    const BITMAP_PNG: usize = 4; // NSBitmapImageFileTypePNG
-    objc::rc::autoreleasepool(|| {
-        let name = NSString::from_str("apple.logo");
-        let symbol = NSImage::imageWithSystemSymbolName_accessibilityDescription(&name, None)?;
-        // CGImage 会按目标矩形拉伸符号。放大系统原始尺寸，保留长宽比与边距。
-        unsafe {
-            use objc2_core_foundation::{CGPoint, CGRect, CGSize};
-            let source = symbol.size();
-            let raster_scale = 4.;
-            let mut bounds = CGRect::new(
-                CGPoint::new(0., 0.),
-                CGSize::new(source.width * raster_scale, source.height * raster_scale),
-            );
-            let cg_image =
-                symbol.CGImageForProposedRect_context_hints(&mut bounds, None, None)?;
-            let image_ptr = &*cg_image as *const objc2_core_graphics::CGImage;
-            let rep: *mut Object = msg_send![class!(NSBitmapImageRep), alloc];
-            let bitmap = RetainedObject(msg_send![rep, initWithCGImage: image_ptr]);
-            let properties: *mut Object = msg_send![class!(NSDictionary), dictionary];
-            let data: *mut Object =
-                msg_send![bitmap.0, representationUsingType: BITMAP_PNG properties: properties];
-            let data = data.cast::<NSData>().as_ref()?;
-            image::load_from_memory_with_format(&data.to_vec(), image::ImageFormat::Png)
-                .ok()
-                .map(|image| image.to_rgba8())
-        }
-    })
-}
-
 #[link(name = "Photos", kind = "framework")]
 unsafe extern "C" {}
 
@@ -167,7 +117,7 @@ const RESOURCE_TYPE_FULL_SIZE_VIDEO: isize = 6;
 const RESOURCE_TYPE_PHOTO: isize = 1;
 
 /// 在 autoreleasepool drain 之前显式 `retain`，把裸指针以确定所有权带出池外，离开作用域自动 release。
-struct RetainedObject(*mut Object);
+pub(super) struct RetainedObject(pub(super) *mut Object);
 
 impl Drop for RetainedObject {
     fn drop(&mut self) {
@@ -244,7 +194,7 @@ unsafe fn asset_from_id(local_id: &str) -> *mut Object {
 }
 
 /// 默认全库查询只含个人图库，需显式纳入照片 App 可访问的 iCloud 共享相簿。
-fn photo_fetch_options() -> RetainedObject {
+pub(super) fn photo_fetch_options() -> RetainedObject {
     unsafe {
         let options: *mut Object = msg_send![class!(PHFetchOptions), new];
         let _: () = msg_send![options, setIncludeAssetSourceTypes:
@@ -338,6 +288,8 @@ pub(super) fn fetch_assets(cancel: Option<&AtomicBool>) -> Result<Vec<ApplePhoto
             let height: i64 = msg_send![asset, pixelHeight];
             let duration_sec: f64 = msg_send![asset, duration];
             let is_favorite: BOOL = msg_send![asset, isFavorite];
+            let subtypes: usize = msg_send![asset, mediaSubtypes];
+            let is_screenshot = (subtypes & (1usize << 2)) != 0;
             let created_ms = {
                 let date: *mut Object = msg_send![asset, creationDate];
                 if date.is_null() {
@@ -354,9 +306,9 @@ pub(super) fn fetch_assets(cancel: Option<&AtomicBool>) -> Result<Vec<ApplePhoto
             // 网格首屏不再逐张访问 PHAssetResource / originalFilename（全库枚举热点）；
             // 导入与原件导出时按需解析真实资源名，原件字节仍由 PHAssetResourceManager 提供。
             let filename = if is_video {
-                crate::i18n::t("Apple 视频.mov").to_string()
+                crate::i18n::t("iCloud 视频.mov").to_string()
             } else {
-                crate::i18n::t("Apple 照片.jpg").to_string()
+                crate::i18n::t("iCloud 照片.jpg").to_string()
             };
             out.push(ApplePhotoAsset {
                 local_id,
@@ -369,6 +321,7 @@ pub(super) fn fetch_assets(cancel: Option<&AtomicBool>) -> Result<Vec<ApplePhoto
                     0
                 },
                 is_video,
+                is_screenshot,
                 is_favorite: is_favorite == YES,
                 created_ms,
                 bytes: 0,

@@ -45,6 +45,25 @@ pub(crate) fn icon_el(name: IconName, size: f32, color: Hsla) -> impl IntoElemen
 /// `upright` 为 0..=1 的转正进度（0 = 歪头，1 = 正面）。
 pub(crate) const QUIET_HIPPO_SVG: &[u8] = include_bytes!("../../../../assets/icons/quiet-hippo.svg");
 
+/// iCloud 照片定稿云朵图标（24×24 线稿，`stroke-width=1.8`）。
+pub(crate) const ICLOUD_SVG: &[u8] = include_bytes!("../../../../assets/icons/icloud.svg");
+/// 省流量开启时的定稿云朵关闭图标。
+pub(crate) const ICLOUD_OFF_SVG: &[u8] = include_bytes!("../../../../assets/icons/icloud-off.svg");
+
+fn icloud_glyph(data: &'static [u8], size: f32, color: Hsla) -> impl IntoElement {
+    div().flex_shrink_0().w(px(size)).h(px(size)).child(
+        gpui_kit::component::Icon::default().data(data).text_color(color).size(px(size)),
+    )
+}
+
+pub(crate) fn icloud_icon(size: f32, color: Hsla) -> impl IntoElement {
+    icloud_glyph(ICLOUD_SVG, size, color)
+}
+
+pub(crate) fn icloud_off_icon(size: f32, color: Hsla) -> impl IntoElement {
+    icloud_glyph(ICLOUD_OFF_SVG, size, color)
+}
+
 /// Obsidian 仓库图标：Simple Icons 官方正版 Obsidian 标志（24×24，`fill="currentColor"`）。
 pub(crate) const OBSIDIAN_SVG: &[u8] = include_bytes!("../../../../assets/icons/obsidian.svg");
 
@@ -56,6 +75,22 @@ pub(crate) fn obsidian_icon(size: f32, color: Hsla) -> impl IntoElement {
         .child(
             gpui_kit::component::Icon::default()
                 .data(OBSIDIAN_SVG)
+                .text_color(color)
+                .size(px(size)),
+        )
+}
+
+/// Eagle 图库图标：透明鹰头线稿（24×24，`stroke="currentColor"`）。
+pub(crate) const EAGLE_SVG: &[u8] = include_bytes!("../../../../assets/icons/eagle.svg");
+
+pub(crate) fn eagle_icon(size: f32, color: Hsla) -> impl IntoElement {
+    div()
+        .flex_shrink_0()
+        .w(px(size))
+        .h(px(size))
+        .child(
+            gpui_kit::component::Icon::default()
+                .data(EAGLE_SVG)
                 .text_color(color)
                 .size(px(size)),
         )
@@ -488,22 +523,11 @@ pub(crate) fn condition_chip(p: &Palette, key: impl Into<String>) -> Stateful<Di
         .text_color(p.text_secondary)
 }
 
+pub(crate) use super::shared::pill::{pill_group_with_bg, pill_icon_btn_shell};
+
 /// 统一的悬浮液态玻璃胶囊容器（外层 32px 高、圆角 16px、内边距 2px；内部按钮绝对无外边框）。
-///
-/// 胶囊整体 `occlude`：命中时挡住下层命中盒，顶栏胶囊的点击不会穿透到画廊空白区
-/// （否则点一下右上角按钮就会先把选中清掉，刚展开的检查器立刻变成空态）。
 pub(crate) fn pill_group(p: &Palette) -> Div {
-    h_flex()
-        .h(px(32.))
-        .p(px(2.))
-        .gap(px(2.))
-        .rounded(px(crate::palette::RADIUS_PILL))
-        .bg(crate::palette::glass_pill(p))
-        .border_1()
-        .border_color(p.border)
-        .items_center()
-        .shadow(pill_shadow(p.is_dark))
-        .occlude()
+    pill_group_with_bg(p, crate::palette::glass_pill(p))
 }
 
 pub(crate) use super::tooltip::*;

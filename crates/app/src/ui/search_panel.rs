@@ -1,6 +1,6 @@
 //! Ctrl+K 全局搜索浮层：极简 Spotlight / Raycast 风格。
 //!
-//! - 顶行 52px 纯净输入栏：放大镜、`搜索...` 占位、圆形清除按钮、
+//! - 顶行 61px 纯净输入栏：放大镜、`搜索...` 占位、圆形清除按钮、
 //!   右侧无底槽范围开关「全部｜图像｜剪藏」；Esc 直接关闭并归还焦点；
 //! - 空态自动收成单行，不渲染说明区与底栏；有命中才展开结果列表与极简底栏；
 //! - 兼容「图:」「集:」前缀（全角冒号亦可），前缀与右侧开关共用同一套范围语义；
@@ -30,11 +30,18 @@ use crate::palette::{alpha_mul, inner_border_radius, mix};
 use crate::ui::widgets::*;
 use crate::{AppSpace, AppView, NavSel};
 
+mod frame;
 mod model;
 pub use model::{
-    PanelScope, PanelViewState, effective_panel_query, merge_panel_title_hits,
-    ordered_title_indices, panel_view_state, panel_view_state_with_external, parse_panel_query,
-    scope_switch_query, title_highlight_spans,
+    PanelScope, PanelSourceFilter, PanelViewState, count_panel_sources, effective_panel_query,
+    filter_panel_title_hits, merge_panel_title_hits, ordered_title_indices, panel_view_state,
+    panel_view_state_with_external, parse_panel_query, scope_switch_query, title_highlight_spans,
+    SearchReturnHit, SearchReturnState,
+};
+pub use v3::{
+    partition_checked_internal, search_panel_should_expand, sync_search_panel_expand,
+    ImageOrientation, ImageSizeBucket, PanelFilters, SearchPanelV3State, SEARCH_COLLAPSE_MS,
+    SEARCH_EXPAND_MS,
 };
 use model::panel_tab_direction;
 
@@ -68,6 +75,14 @@ pub struct SearchPanel {
     pub(crate) external_pending: bool,
     /// 当前面板外部查询代次；迟到回包严格丢弃。
     pub(crate) external_generation: u64,
+    /// 当前来源筛选（全部 / Fullfold / Quiet / Obsidian / 本机）。
+    pub(crate) source_filter: PanelSourceFilter,
+    /// 外部来源查询级错误文案（不覆盖本地结果）。
+    pub(crate) external_error: Option<String>,
+    /// 本次查询中离线/不可读的外部仓库名称列表。
+    pub(crate) offline_repos: Vec<String>,
+    /// 本次查询中同步失败的外部仓库名称列表。
+    pub(crate) failed_repos: Vec<String>,
     /// 仅正文命中，相关度排序；`snippet` 内词用 `\u{1}`…`\u{2}` 标记。
     pub body_hits: Vec<BodyHit>,
     pub body_total: usize,
@@ -78,6 +93,7 @@ pub struct SearchPanel {
     pub queried_text: String,
     pub error: Option<String>,
     pub anim: Spring,
+    pub v3: v3::SearchPanelV3State,
     pub closing: bool,
     /// IME 组合态下按下的 Esc/Enter 已由 InputState 消费，按键层只清标记。
     pub ime_key_consumed: Rc<Cell<bool>>,
@@ -103,6 +119,9 @@ impl SearchPanel {
     }
 
     pub fn body_shown(&self) -> usize {
+        if !self.source_filter.includes_internal_body() {
+            return 0;
+        }
         self.body_hits.len().min(PANEL_GROUP_CAP)
     }
 
@@ -130,12 +149,15 @@ impl SearchPanel {
         self.body_hits.get(flat - order.len()).map(PanelHit::Body)
     }
 
-    /// 重新合并内部命中与外部图片命中，并同步合并后总数。
+    /// 重新合并内部命中与外部图片命中，按当前来源筛选，并同步合并后总数。
     pub(crate) fn rebuild_title_hits(&mut self) {
-        self.title_hits = merge_panel_title_hits(&self.internal_title_hits, &self.external_hits);
-        self.title_total = self
-            .internal_title_total
-            .saturating_add(self.external_total);
+        let merged = merge_panel_title_hits(&self.internal_title_hits, &self.external_hits);
+        let mut hits = filter_panel_title_hits(&merged, self.source_filter);
+        if self.v3.filters.is_active() {
+            hits.retain(|item| self.v3.filters.matches(item));
+        }
+        self.title_hits = hits;
+        self.title_total = self.internal_title_total.saturating_add(self.external_total);
     }
 }
 
@@ -158,18 +180,22 @@ impl AppView {
             move |this, _, ev: &InputEvent, _, cx| {
                 if let InputEvent::Change = ev {
                     let next = input.read(cx).value().to_string();
+                    let (composing, rm, now) = (input.read(cx).is_composing(), cx.reduce_motion(), Instant::now());
                     if let Some(panel) = &mut this.navigation.search_panel {
+                        if !next.trim().is_empty() { panel.v3.history_open = false; }
+                        let want = search_panel_should_expand(&next, panel.scope, composing, panel.v3.history_open, panel.v3.filters.is_active(), panel.v3.expanded);
+                        let toggled = sync_search_panel_expand(&mut panel.v3, want, rm, now);
                         if next != panel.query {
                             panel.query = next;
-                            panel.debounce_at = Some(Instant::now());
+                            panel.debounce_at = Some(now);
                             cx.notify();
-                        }
+                        } else if toggled { cx.notify(); }
                     }
                 }
             }
         });
         let mut anim = Spring::new(0.0);
-        anim.set(1.0);
+        if cx.reduce_motion() { anim.snap(1.0); } else { anim.set(1.0); }
         self.navigation.search_panel = Some(SearchPanel {
             input: input.clone(),
             query: String::new(),
@@ -183,6 +209,10 @@ impl AppView {
             external_total: 0,
             external_pending: false,
             external_generation: 0,
+            source_filter: PanelSourceFilter::All,
+            external_error: None,
+            offline_repos: Vec::new(),
+            failed_repos: Vec::new(),
             body_hits: Vec::new(),
             body_total: 0,
             selected: 0,
@@ -190,6 +220,7 @@ impl AppView {
             queried_text: String::new(),
             error: None,
             anim,
+            v3: v3::SearchPanelV3State::new(self.viewport_w),
             closing: false,
             ime_key_consumed: Rc::new(Cell::new(false)),
             _sub: sub,
@@ -206,9 +237,10 @@ impl AppView {
         if self.video.close_guard_open {
             return;
         }
+        let reduce_motion = cx.reduce_motion();
         if let Some(panel) = &mut self.navigation.search_panel {
             panel.closing = false;
-            panel.anim.set(1.0);
+            if reduce_motion { panel.anim.snap(1.0); } else { panel.anim.set(1.0); }
             panel.input.read(cx).focus_handle(cx).focus(window, cx);
             cx.notify();
         } else {
@@ -218,12 +250,11 @@ impl AppView {
 
     /// 开始关闭（走收场动画）；焦点还给主网格。
     pub fn close_search_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(panel) = &mut self.navigation.search_panel else {
-            return;
-        };
+        let reduce_motion = cx.reduce_motion();
+        let Some(panel) = &mut self.navigation.search_panel else { return; };
         if !panel.closing {
             panel.closing = true;
-            panel.anim.set(0.0);
+            if reduce_motion { panel.anim.snap(0.0); } else { panel.anim.set(0.0); }
         }
         self.grid_focus.focus(window, cx);
         cx.notify();
@@ -234,7 +265,12 @@ impl AppView {
         let Some(panel) = self.navigation.search_panel.as_mut() else {
             return false;
         };
-        let mut active = panel.anim.step(dt);
+        let now = Instant::now();
+        let mut active = panel.anim.step(dt)
+            || !panel.v3.expand_anim.done(now)
+            || !panel.v3.width_anim.done(now)
+            || !panel.v3.height_anim.done(now)
+            || !panel.v3.preview_fade.done(now);
         if panel.closing {
             if panel.anim.value < 0.02 {
                 self.navigation.search_panel = None;
@@ -253,9 +289,8 @@ impl AppView {
     }
 
     fn run_search_panel_query(&mut self, cx: &mut Context<Self>) {
-        let Some(panel) = &mut self.navigation.search_panel else {
-            return;
-        };
+        let Some(panel) = &mut self.navigation.search_panel else { return; };
+        panel.v3.return_restore = None;
         // 前缀优先，其次右侧范围开关；不要把前缀范围写回开关状态，
         // 否则用户删掉「图:」后范围会诡异地留在图像空间。
         let (scope, text) = effective_panel_query(&panel.query, panel.scope);
@@ -269,6 +304,12 @@ impl AppView {
         panel.external_hits.clear();
         panel.external_total = 0;
         panel.external_pending = false;
+        panel.external_error = None;
+        panel.offline_repos.clear();
+        panel.failed_repos.clear();
+        if scope == PanelScope::Clips || text.is_empty() {
+            panel.source_filter = PanelSourceFilter::All;
+        }
         if text.is_empty() {
             panel.title_hits.clear();
             panel.title_total = 0;
@@ -395,10 +436,12 @@ impl AppView {
 
     /// 清空输入但保持焦点；范围开关保持不变，空态立即收成单行。
     pub fn clear_search_panel_query(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(panel) = self.navigation.search_panel.as_mut() else {
-            return;
-        };
+        let reduce_motion = cx.reduce_motion();
+        let Some(panel) = self.navigation.search_panel.as_mut() else { return; };
         panel.query.clear();
+        panel.scope = PanelScope::All;
+        panel.v3.reset_on_clear();
+        sync_search_panel_expand(&mut panel.v3, false, reduce_motion, Instant::now());
         panel.text.clear();
         panel.queried_text.clear();
         panel.debounce_at = None;
@@ -410,6 +453,10 @@ impl AppView {
         panel.external_hits.clear();
         panel.external_total = 0;
         panel.external_pending = false;
+        panel.external_error = None;
+        panel.offline_repos.clear();
+        panel.failed_repos.clear();
+        panel.source_filter = PanelSourceFilter::All;
         panel.body_hits.clear();
         panel.body_total = 0;
         panel.error = None;
@@ -474,7 +521,24 @@ impl AppView {
             return true;
         }
         match key {
-            "escape" => self.close_search_panel(window, cx),
+            "escape" => {
+                if self.navigation.search_panel.as_ref().is_some_and(|p| p.v3.filters_open) {
+                    if let Some(p) = self.navigation.search_panel.as_mut() { p.v3.filters_open = false; p.v3.source_menu_open = false; }
+                    cx.notify();
+                } else if self.navigation.search_panel.as_ref().is_some_and(|p| {
+                    preview::search_split_visible(
+                        p.v3.expanded,
+                        p.v3.preview_open,
+                        p.flat_rows(),
+                        self.viewport_w,
+                    )
+                }) {
+                    if let Some(p) = self.navigation.search_panel.as_mut() { p.v3.preview_open = false; }
+                    cx.notify();
+                } else {
+                    self.close_search_panel(window, cx);
+                }
+            }
             "up" => self.move_search_panel_selection(-1, cx),
             "down" => self.move_search_panel_selection(1, cx),
             "enter" | "return" => self.activate_search_panel(window, cx),
@@ -511,9 +575,12 @@ impl AppView {
             Some(PanelHit::Body(body)) => OwnedHit::Body(body.clone()),
             None => return,
         };
+        let return_state = SearchReturnState::capture(panel, flat);
         self.push_panel_recent(raw);
-        // 打开动作立即收起面板：避免收场动画期间键入漏进就地搜索框。
+        self.navigation.last_search_return = return_state;
+        // 打开动作立即收起面板：避免收场动画期间键入漏进就地搜索框，并把焦点还给主网格（确保详情首次 Esc 生效）。
         self.navigation.search_panel = None;
+        self.grid_focus.focus(window, cx);
         match hit {
             OwnedHit::Title(item) => {
                 if let Some(origin) = item.origin.clone() {
@@ -589,6 +656,7 @@ impl AppView {
     /// 命中不在当前列表时，清空可能把它排除的就地筛选：条件芯片与
     /// 标签/文件夹等限定导航（含收件箱、未读、已归档），保证跳转后可见。
     fn clear_filters_for_hit_jump(&mut self) {
+        self.leave_clip_images_view();
         if matches!(
             self.navigation.nav,
             NavSel::Unread
@@ -674,7 +742,11 @@ impl AppView {
             return;
         };
         panel.query = text.to_string();
+        panel.v3.history_open = false;
         panel.debounce_at = None;
+        let rm = cx.reduce_motion();
+        let want = search_panel_should_expand(text, panel.scope, false, false, panel.v3.filters.is_active(), panel.v3.expanded);
+        sync_search_panel_expand(&mut panel.v3, want, rm, Instant::now());
         let input = panel.input.clone();
         input.update(cx, |state, cx| state.set_value(text, window, cx));
         self.run_search_panel_query(cx);
@@ -685,7 +757,13 @@ impl AppView {
     }
 }
 
+mod grid;
+mod preview;
+mod preview_extras;
 mod render;
+mod sources;
+pub(crate) use sources::{SearchSourceRowPlacement, search_source_row_placement};
+mod v3;
 
 #[cfg(test)]
 mod tests {

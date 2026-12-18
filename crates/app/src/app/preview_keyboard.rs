@@ -13,6 +13,11 @@ pub(crate) fn preview_copy_allowed(source: PreviewSource) -> bool {
     source == PreviewSource::Gallery
 }
 
+/// 主列表 Query 回包只对齐主图库预览；Quiet/外部仓库详情不参与列表下标重算。
+pub(crate) fn preview_list_refresh_applies(source: PreviewSource) -> bool {
+    source == PreviewSource::Gallery
+}
+
 /// 关闭淡出期不消费按键（避免误拦截后续操作）。
 pub(crate) fn preview_should_consume(closing: bool) -> bool {
     !closing
@@ -113,6 +118,7 @@ impl AppView {
             );
             if let crate::ui::detail_view::SpacePress::CloseQuickLook = action {
                 self.close_preview();
+                self.grid_focus.focus(window, cx);
             }
             cx.stop_propagation();
             cx.notify();
@@ -147,7 +153,10 @@ impl AppView {
                     self.open_shortcuts(window, cx);
                 } else {
                     match key {
-                        "escape" => self.close_preview(),
+                        "escape" => {
+                            self.close_preview();
+                            self.grid_focus.focus(window, cx);
+                        }
                         "left" => self.preview_step(-1, cx),
                         "right" => self.preview_step(1, cx),
                         "f" if !cmd => {
@@ -188,7 +197,10 @@ impl AppView {
                     self.open_shortcuts(window, cx);
                 } else {
                     match key {
-                        "escape" => self.close_preview(),
+                        "escape" => {
+                            self.close_preview();
+                            self.grid_focus.focus(window, cx);
+                        }
                         "left" => self.preview_step(-1, cx),
                         "right" => self.preview_step(1, cx),
                         "enter" | "return" => {

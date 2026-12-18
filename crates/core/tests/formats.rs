@@ -251,6 +251,7 @@ fn svg_capture_payload() -> (CapturePayload, String) {
                 html: String::new(),
                 text: "标题 示意图 正文。".into(),
                 reading_min: 1,
+                template: None,
             }),
             ..Default::default()
         },
@@ -353,6 +354,7 @@ fn article_capture_enforces_inline_data_limits() {
             html: String::new(),
             text: "多图".into(),
             reading_min: 1,
+            template: None,
         }),
         ..Default::default()
     };
@@ -410,6 +412,7 @@ fn oversized_inline_data_image_is_skipped() {
             html: String::new(),
             text: "大图".into(),
             reading_min: 1,
+            template: None,
         }),
         ..Default::default()
     };
@@ -484,6 +487,7 @@ fn markdown_refs_pointing_to_svg_url_are_rewritten_to_derived_png() {
             html: String::new(),
             text: "图解".into(),
             reading_min: 1,
+            template: None,
         }),
         ..Default::default()
     };
@@ -523,5 +527,274 @@ fn quiet_markdown_export_of_svg_uses_derived_png() {
         "markdown 应引用派生 PNG：{}",
         export.markdown
     );
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn data_url(mime: &str, bytes: &[u8]) -> String {
+    format!("data:{mime};base64,{}", base64(bytes))
+}
+
+fn modern_original(brand: &[u8; 4], salt: &[u8]) -> Vec<u8> {
+    let mut bytes = ftyp_bytes(brand);
+    bytes.extend_from_slice(salt);
+    bytes
+}
+
+fn ftyp_with_compatible(major: &[u8; 4], compatible: &[&[u8; 4]], salt: &[u8]) -> Vec<u8> {
+    let size = 16 + compatible.len() * 4;
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(&(size as u32).to_be_bytes());
+    bytes.extend_from_slice(b"ftyp");
+    bytes.extend_from_slice(major);
+    bytes.extend_from_slice(&0u32.to_be_bytes());
+    for brand in compatible {
+        bytes.extend_from_slice(*brand);
+    }
+    bytes.extend_from_slice(salt);
+    bytes
+}
+
+#[test]
+fn gallery_capture_of_avif_keeps_original_bytes_and_separate_preview() {
+    let (backend, dir) = library("capture-avif-gallery");
+    let original = modern_original(b"avif", b"original-avif-bytes-not-preview");
+    let preview = png_bytes(24, 18, [200, 40, 30, 255]);
+    let payload = CapturePayload {
+        video: None,
+        refresh: false,
+        kind: CaptureKind::Images,
+        source: CaptureSource {
+            url: "https://example.com/page".into(),
+            title: "页面".into(),
+            ..Default::default()
+        },
+        images: vec![CaptureImage {
+            url: "https://example.com/photo.avif".into(),
+            alt: "AVIF 原图".into(),
+            role: "cover".into(),
+            data_base64: Some(data_url("image/avif", &original)),
+            preview_data_base64: Some(data_url("image/webp", &preview)),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let report = backend.save_capture(&payload, &mut |_| {}).expect("存图");
+    assert_eq!(report.accepted, 1, "{report:?}");
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    let id = &report.items[0];
+    let item = backend.item(id).expect("条目");
+    assert_eq!(item.ext, "avif");
+    assert_eq!(item.bytes, original.len() as u64);
+    assert_eq!(item.render.as_deref(), Some("files/render.png"));
+    assert_eq!((item.width, item.height), (24, 18));
+    assert_eq!(
+        fs::read(backend.original_path(id).expect("原图")).expect("读原图"),
+        original,
+        "AVIF 原图必须逐字节保留，不能被预览替换"
+    );
+    let preview_path = backend.preview_path(id).expect("预览");
+    assert_eq!(
+        preview_path.file_name().and_then(|n| n.to_str()),
+        Some("render.png")
+    );
+    assert_ne!(fs::read(&preview_path).expect("读预览"), original);
+    let decoded = read_png(&preview_path);
+    assert_eq!((decoded.width(), decoded.height()), (24, 18));
+    let thumb = backend.thumbnail(id, 256).expect("缩略图");
+    assert!(thumb.is_file());
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn article_capture_of_avif_and_heic_keeps_originals_and_maps_fallback_urls() {
+    let (backend, dir) = library("capture-modern-article");
+    let avif = modern_original(b"avif", b"cover-avif-original");
+    let heic = modern_original(b"heic", b"inline-heic-original");
+    let cover_preview = png_bytes(20, 12, [210, 50, 40, 255]);
+    let inline_preview = png_bytes(16, 10, [30, 160, 90, 255]);
+    let payload = CapturePayload {
+        video: None,
+        refresh: false,
+        kind: CaptureKind::Article,
+        source: CaptureSource {
+            url: "https://example.com/post".into(),
+            title: "现代格式文章".into(),
+            site: "example.com".into(),
+            ..Default::default()
+        },
+        images: vec![
+            CaptureImage {
+                url: "https://example.com/photo.avif".into(),
+                alt: "封面".into(),
+                role: "cover".into(),
+                data_base64: Some(data_url("image/avif", &avif)),
+                preview_data_base64: Some(data_url("image/webp", &cover_preview)),
+                fallback_urls: vec!["https://example.com/photo-small.jpg".into()],
+                ..Default::default()
+            },
+            CaptureImage {
+                url: "https://example.com/body.heic".into(),
+                alt: "正文图".into(),
+                role: "inline".into(),
+                data_base64: Some(data_url("image/heic", &heic)),
+                preview_data_base64: Some(data_url("image/webp", &inline_preview)),
+                ..Default::default()
+            },
+        ],
+        article: Some(CaptureArticle {
+            markdown: "![封面](https://example.com/photo-small.jpg)\n\n![正文](https://example.com/body.heic)\n".into(),
+            html: "<!doctype html><html><body><img src=\"https://example.com/photo-small.jpg\"><img src=\"https://example.com/body.heic\"></body></html>".into(),
+            text: "封面 正文".into(),
+            reading_min: 1,
+            template: None,
+        }),
+        ..Default::default()
+    };
+    let report = backend.save_capture(&payload, &mut |_| {}).expect("文章捕获");
+    assert_eq!(report.accepted, 1, "{report:?}");
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    let id = &report.items[0];
+    let item = backend.item(id).expect("条目");
+    assert_eq!(item.cover.as_deref(), Some("files/cover.png"));
+    assert_eq!((item.width, item.height), (20, 12));
+    assert_eq!(item.inline_images.len(), 2, "{:?}", item.inline_images);
+
+    let dir_of_item = backend.original_path(id).expect("原图").parent().unwrap().parent().unwrap().to_path_buf();
+    assert_eq!(fs::read(dir_of_item.join("files/cover.png")).expect("封面预览"), cover_preview);
+    assert_eq!(fs::read(dir_of_item.join("files/cover.avif")).expect("封面原图"), avif);
+    let inline_rel = item
+        .inline_images
+        .iter()
+        .map(|image| image.path.clone())
+        .find(|path| path.starts_with("files/inline/"))
+        .expect("正文内联图");
+    assert!(inline_rel.ends_with(".png"), "{inline_rel}");
+    assert_eq!((item.inline_images.iter().find(|i| i.path == inline_rel).unwrap().width, item.inline_images.iter().find(|i| i.path == inline_rel).unwrap().height), (16, 10));
+    let inline_original = dir_of_item.join(&inline_rel).with_extension("heic");
+    assert_eq!(fs::read(&inline_original).expect("正文 HEIC 原图"), heic);
+    assert!(dir_of_item.join(&inline_rel).is_file());
+
+    let doc = backend.article(id).expect("正文");
+    let markdown = fs::read_to_string(&doc.markdown_path).expect("读正文");
+    assert!(markdown.contains("files/cover.png"), "{markdown}");
+    assert!(markdown.contains(&inline_rel), "{markdown}");
+    assert!(!markdown.contains("photo-small.jpg"), "降级候选 URL 也应映射到本地：{markdown}");
+    assert!(!markdown.contains("body.heic"), "{markdown}");
+    let snapshot = fs::read_to_string(doc.html_path.expect("快照")).expect("读快照");
+    // 快照位于 files/ 下，清洗器会把本地路径写成相对快照的 cover.png / inline/*.png。
+    assert!(snapshot.contains("cover.png"), "{snapshot}");
+    assert!(snapshot.contains(inline_rel.trim_start_matches("files/")), "{snapshot}");
+    assert!(!snapshot.contains("photo-small.jpg"), "{snapshot}");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn generic_heif_brands_stay_heif_and_specific_brands_still_win() {
+    let (backend, dir) = library("capture-generic-heif");
+    let preview = png_bytes(18, 12, [70, 120, 200, 255]);
+    let cases: Vec<(Vec<u8>, &str, &str)> = vec![
+        // 仅通用品牌（mif1/heif）：不借 MIME meta 猜 avif/heic，保守按 heif 保留。
+        (
+            ftyp_with_compatible(b"mif1", &[b"heif"], b"generic-mif1-heif"),
+            "image/heic",
+            "heif",
+        ),
+        (
+            ftyp_with_compatible(b"heif", &[b"mif1"], b"generic-heif-mif1"),
+            "image/avif",
+            "heif",
+        ),
+        // 有具体编码品牌时仍按具体品牌落盘。
+        (
+            ftyp_with_compatible(b"mif1", &[b"avif"], b"specific-avif"),
+            "application/octet-stream",
+            "avif",
+        ),
+        (
+            ftyp_with_compatible(b"mif1", &[b"heic"], b"specific-heic"),
+            "application/octet-stream",
+            "heic",
+        ),
+    ];
+    let images: Vec<CaptureImage> = cases
+        .iter()
+        .enumerate()
+        .map(|(index, (original, meta, _))| CaptureImage {
+            url: format!("https://example.com/modern-{index}.{meta}"),
+            alt: format!("现代格式 {index}"),
+            role: "cover".into(),
+            data_base64: Some(data_url(meta, original)),
+            preview_data_base64: Some(data_url("image/webp", &preview)),
+            ..Default::default()
+        })
+        .collect();
+    let payload = CapturePayload {
+        video: None,
+        refresh: false,
+        kind: CaptureKind::Images,
+        source: CaptureSource {
+            url: "https://example.com/page".into(),
+            title: "通用容器品牌".into(),
+            ..Default::default()
+        },
+        images,
+        ..Default::default()
+    };
+    let report = backend.save_capture(&payload, &mut |_| {}).expect("存图");
+    assert_eq!(report.accepted, cases.len(), "{report:?}");
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    for (index, ((expected_bytes, _, expected_ext), id)) in
+        cases.iter().zip(report.items.iter()).enumerate()
+    {
+        let item = backend.item(id).expect("条目");
+        assert_eq!(
+            item.ext, *expected_ext,
+            "case {index}: 只按具体编码品牌，不凭通用容器品牌武断判断"
+        );
+        let original = backend.original_path(id).expect("原图路径");
+        assert_eq!(
+            original.extension().and_then(|value| value.to_str()),
+            Some(*expected_ext)
+        );
+        assert_eq!(
+            &fs::read(&original).expect("读取原图"),
+            expected_bytes,
+            "case {index}: 现代格式原文件必须原样保留"
+        );
+    }
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn modern_capture_without_valid_preview_fails_truthfully() {
+    let (backend, dir) = library("capture-modern-no-preview");
+    let original = modern_original(b"avif", b"avif-without-preview");
+    for (preview, expected) in [
+        (None, "modern_preview_required"),
+        (Some(data_url("image/png", b"not-a-png")), "modern_preview_invalid"),
+    ] {
+        let payload = CapturePayload {
+            video: None,
+            refresh: false,
+            kind: CaptureKind::Images,
+            source: CaptureSource {
+                url: "https://example.com/page".into(),
+                title: "页面".into(),
+                ..Default::default()
+            },
+            images: vec![CaptureImage {
+                url: "https://example.com/no-preview.avif".into(),
+                role: "cover".into(),
+                data_base64: Some(data_url("image/avif", &original)),
+                preview_data_base64: preview,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let report = backend.save_capture(&payload, &mut |_| {}).expect("存图");
+        assert_eq!(report.accepted, 0, "缺少/无效预览不得假成功：{report:?}");
+        let (_, reason) = report.failed.first().expect("必须报告失败");
+        assert_eq!(reason, expected);
+    }
     let _ = fs::remove_dir_all(dir);
 }

@@ -177,7 +177,7 @@ impl AppView {
                 let id_for_icon = repo.id.clone();
                 let id_for_nav = repo.id.clone();
                 let id_for_rclick = repo.id.clone();
-                let name_for_rclick = repo.name.clone();
+                let name_for_rclick = crate::ui::quiet_gallery_view::quiet_repo_display_name(&repo);
                 let path_for_rclick = repo.path.clone();
                 let mut row = self
                     .row_shell(&key, 0., selected, hover, fullscreen)
@@ -213,7 +213,7 @@ impl AppView {
                             .when(selected, |d| d.font_weight(FontWeight::MEDIUM))
                             .text_color(if repo.available { fg } else { p.text_tertiary })
                             .text_ellipsis()
-                            .child(repo.name.clone()),
+                            .child(crate::ui::quiet_gallery_view::quiet_repo_display_name(&repo)),
                     )
                     .when(!repo.available, |d| {
                         d.child(
@@ -290,7 +290,7 @@ impl AppView {
                     }
                     None => row.into_any_element(),
                 };
-                scroll = scroll.child(row);
+                scroll = scroll.child(row).children(self.render_apple_sidebar_children(repo, selected, fullscreen, cx));
             }
         }
 
@@ -349,7 +349,7 @@ impl AppView {
                             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                 match crate::ui::overlay::folder_add_action(this.space) {
                                     crate::ui::overlay::FolderAddAction::OpenNewFolderDialog => {
-                                        this.open_new_folder_dialog(None, None, window, cx);
+                                        this.start_inline_new_folder(None, window, cx);
                                     }
                                 }
                             }));
@@ -391,8 +391,16 @@ impl AppView {
             }
         }
         walk(&folders, &self.navigation.collapsed_folders, None, 0, &mut tree);
+        let inline_mode = self.navigation.inline_folder.as_ref().map(|e| e.mode.clone());
+        if matches!(inline_mode, Some(super::folder_edit::InlineFolderMode::New { parent: None })) {
+            scroll = scroll.children(self.render_inline_folder_row(0, cx));
+        }
 
         for (id, name, depth, count, has_children, color) in &tree {
+            if matches!(&inline_mode, Some(super::folder_edit::InlineFolderMode::Rename { id: rid, .. }) if rid == id) {
+                scroll = scroll.children(self.render_inline_folder_row(*depth, cx));
+                continue;
+            }
             let key = format!("nav:folder:{id}");
             // 文件夹是独立视图：选中态只取当前导航，点 A→B 直接单选切换，不叠加筛选条件。
             let selected = matches!(&nav, NavSel::Folder(selected_id) if selected_id == id);
@@ -576,12 +584,7 @@ impl AppView {
                         MouseButton::Left,
                         cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
                             if ev.click_count >= 2 {
-                                this.open_rename_folder_dialog(
-                                    id_for_dbl.clone(),
-                                    name_for_dbl.clone(),
-                                    window,
-                                    cx,
-                                );
+                                this.start_inline_rename_folder(id_for_dbl.clone(), name_for_dbl.clone(), window, cx);
                             } else {
                                 this.set_nav(target.clone(), window, cx);
                             }
@@ -608,6 +611,9 @@ impl AppView {
                 ));
             }
             scroll = scroll.child(folder_row);
+            if matches!(&inline_mode, Some(super::folder_edit::InlineFolderMode::New { parent: Some(pid) }) if pid == id) {
+                scroll = scroll.children(self.render_inline_folder_row(*depth + 1, cx));
+            }
         }
 
         // 3. 标签分组（支持右侧 + 新建标签、拖素材到标签行一键打标、右键删除、超 10 个展开/收起）

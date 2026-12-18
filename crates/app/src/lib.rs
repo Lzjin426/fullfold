@@ -166,8 +166,14 @@ pub(crate) struct AppView {
     pub space: AppSpace,
     pub clip_focus_mode: bool,
     pub clip_reader: Option<ui::reader_pane::ClipReaderState>,
+    /// 阅读器未提交批注草稿（按资料库/文章/选段隔离，跨切文/切库保留、不静默落盘）。
+    pub(crate) annotation_drafts: ui::reader_pane::annotations::drafts::AnnotationDraftStore,
     /// 正文配图加入图库的跨文章流程状态（库代次隔离 / 待定位条目）。
     pub image_adopt_flow: crate::image_adopt::AdoptFlowState,
+    /// 图库评分的在飞请求、逐项最新序号与失败回读状态。
+    pub rating_flow: crate::app::rating::RatingFlowState,
+    /// 图库侧栏「剪藏配图」派生目录、批量采纳与出处缓存。
+    pub clip_images: state::clip_images::ClipImagesState,
     /// 阅读区「网页快照」的原生内嵌 WebView 宿主（懒创建，空闲 30s 释放）。
     pub snapshot_webview: snapshot_webview::SnapshotHost,
     /// Quiet 导出和同步状态。
@@ -200,6 +206,12 @@ pub(crate) struct AppView {
 
     /// 弹窗与预览状态。
     pub modal: state::modal::ModalState,
+    /// 媒体标注（图片坐标标注 / 视频时间线笔记）的瞬态面板、草稿与挂起保存。
+    pub media_notes: state::media_notes::MediaNotesState,
+    /// 正常退出协调器：⌘Q / 系统正常终止 / 关窗共用同一异步闸门（可取消、可重试）。
+    pub exit: crate::app::exit_guard::ExitController,
+    /// 更新安装/重启的退出门禁状态（放行前零副作用、重复请求至多启动一次）。
+    pub update_restart: crate::app::update_restart::UpdateRestartFlow,
     /// Quiet 图库状态。
     pub quiet: state::quiet::QuietState,
     /// 外部图片搜索结果状态（本机文件夹 / Quiet / Obsidian）。
@@ -213,6 +225,8 @@ pub(crate) struct AppView {
     pub bridge: Option<fullfold_bridge::BridgeHandle>,
     /// 桥启动失败原因（端口全占用等），显示在「设置 → 浏览器扩展」里。
     pub bridge_error: Option<String>,
+    /// iCloud 照片底栏缩略图大小滑块（与 tile_scale 双向同步）。
+    pub apple_zoom_slider: Entity<gpui_kit::component::slider::SliderState>,
     /// 设置、快捷键和窗口位置状态。
     pub window_controls: state::window_controls::WindowControlsState,
     /// 「设置 → 浏览器扩展」里配对卡的「已连接」缓存与上次检查时间。
@@ -235,6 +249,8 @@ pub(crate) struct AppView {
     pub notices: ui::notifications::NoticeCenter,
     /// 方案 A：插件请求自动连接时的顶部温和确认条（不抢焦点）。
     pub pair_prompt: Option<ui::notifications::PairPrompt>,
+    /// 顶部配对确认条计时代次：旧计时器不得误清后来展示的新请求。
+    pub pair_prompt_timer: ui::notifications::PairPromptTimer,
     /// 编辑、导入与临时交互状态。
     pub interaction: state::interaction::InteractionState,
     /// 独立单图对照窗登记表（随主窗关闭 / 切换资料库统一清理）。
@@ -364,6 +380,40 @@ impl AppView {
             msg @ (Msg::TagDeletePartial { .. } | Msg::ExternalFolderTagCleanupDone { .. }) => {
                 self.handle_tag_cleanup_message(msg, cx)
             }
+            msg @ (Msg::ClipImagesPage { .. } |
+                Msg::ClipImagesBackfill { .. } |
+                Msg::ClipImagesRetryUnreadable { .. } |
+                Msg::ClipImageThumb { .. } |
+                Msg::ItemSources { .. } |
+                Msg::ClipImagesAdopted { .. }) => self.handle_clip_images_message(msg, cx),
+            Msg::MediaNotesPatched {
+                id,
+                library_gen,
+                target,
+                request_id,
+                result,
+            } => self.handle_media_notes_patched(
+                id,
+                library_gen,
+                target,
+                request_id,
+                result,
+                window,
+                cx,
+            ),
+            Msg::MediaNotesDeleteCaptured {
+                id,
+                library_gen,
+                target,
+                request_id,
+                snapshot,
+            } => self.media_notes.record_delete_capture(
+                library_gen,
+                id,
+                target,
+                request_id,
+                snapshot,
+            ),
             msg @ (Msg::Opened(..) |
                 Msg::Query { .. } |
                 Msg::ExternalSearchResults { .. } |
@@ -374,17 +424,64 @@ impl AppView {
                 Msg::Tags(..) |
                 Msg::Folders(..) |
                 Msg::Item { .. } |
+                Msg::SearchPreviewDetail { .. } |
                 Msg::ArticleMeta { .. } |
                 Msg::ArticleDoc { .. } |
                 Msg::ArticleFull { .. } |
                 Msg::ArticleImageStatuses { .. } |
                 Msg::ArticleImageAdopted { .. } |
-                Msg::ArticleImageRestored { .. }) => self.handle_library_message(msg, window, cx),
+                Msg::ArticleImageRestored { .. } |
+                Msg::RatingSaved { .. } |
+                Msg::RatingsRefreshed { .. }) => self.handle_library_message(msg, window, cx),
+            Msg::FolderCreated { library_root, result } => {
+                self.handle_folder_created(library_root, result, cx);
+            }
+            Msg::FolderUndoDone {
+                id,
+                library_root,
+                result,
+            } => {
+                self.handle_folder_undo_done(id, library_root, result, cx);
+            }
+            Msg::TagBatchDone {
+                batch_id,
+                library_root,
+                succeeded,
+                failed,
+            } => {
+                self.handle_tag_batch_done(batch_id, library_root, succeeded, failed, cx);
+            }
+            Msg::EmptyTrashDone {
+                library_root,
+                result,
+            } => {
+                self.handle_empty_trash_done(library_root, result, cx);
+            }
+            Msg::TrashOpDone {
+                empty_trash,
+                library_root,
+                deleted,
+                failed,
+                error,
+            } => {
+                if empty_trash {
+                    self.handle_empty_trash_done_outcome(library_root, deleted, failed, error, cx);
+                } else {
+                    self.handle_purge_done(library_root, deleted, failed, error, cx);
+                }
+            }
+            msg @ Msg::OpDone { .. } => self.handle_activity_message(msg, window, cx),
             msg @ (Msg::ObsidianExportProgress { .. } |
                 Msg::ObsidianExportDone(..) |
                 Msg::ObsidianFolders { .. } |
                 Msg::ObsidianFolderCreated { .. }) => {
                 self.handle_obsidian_activity_message(msg, window, cx)
+            }
+            Msg::ApplePhotosAlbums { repo_id, generation, epoch, result } => {
+                self.apply_apple_albums_result(repo_id, generation, epoch, result, cx);
+            }
+            Msg::ApplePhotosImportedIds { library_root, generation, result } => {
+                self.apply_apple_imported_ids(library_root, generation, result, cx);
             }
             msg @ (Msg::QuietDone(..) |
                 Msg::QuietLibraries(..) |
@@ -434,7 +531,6 @@ impl AppView {
                 Msg::BridgePairRequest { .. } |
                 Msg::Items(..) |
                 Msg::Patched { .. } |
-                Msg::OpDone { .. } |
                 Msg::ImportProgress(..) |
                 Msg::ImportDone(..) |
                 Msg::Thumb { .. } |

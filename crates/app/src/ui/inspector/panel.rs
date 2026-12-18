@@ -34,37 +34,67 @@ impl AppView {
         }
 
         // —— 顶部栏 ——
-        // 只保留「信息」标题：开合统一由顶栏 [|] 开关（及 Ctrl/Cmd+I）承担，
-        // 右侧仅留 Windows 窗口控制三键的避让留白，不再放圆圈关闭按钮。
+        // 单选真实图片（非外部）在右侧提供定位 / 打开详情 / 更多操作；
+        // 多选提供「取消多选」× 按钮；右侧仍为 Windows 窗口控制三键预留避让留白。
+        let is_multi = self.collection.selection.len() > 1;
+        let is_external_sel = self.selection_has_external();
+        let single_image_id: Option<ItemId> = if !is_multi
+            && !is_external_sel
+            && self.collection.selection.len() == 1
         {
-            let header_title = if self.collection.selection.len() > 1 {
+            self.collection
+                .sel_item
+                .as_ref()
+                .filter(|(_, item, _)| item.kind == crate::api::ItemKind::Image)
+                .map(|(_, item, _)| item.id.clone())
+        } else {
+            None
+        };
+        let in_trash = self.navigation.nav == NavSel::Trash;
+        {
+            let header_title = if is_multi {
                 crate::i18n::tf("已选 {} 项", &[("0", format!("{}", self.collection.selection.len()))])
             } else {
                 crate::i18n::t("信息").to_string()
             };
-            outer = outer.child(
-                h_flex()
-                    .h(px(52.))
-                    .px(px(16.))
-                    .when(crate::platform::caps().window_controls_on_right, |d| {
-                        d.pr(px(crate::platform::caps::topbar_right_inset(16.)))
-                    })
-                    .flex_shrink_0()
-                    .items_center()
-                    .child(
-                        div()
-                            .flex_1()
-                            .h_full()
-                            .flex()
-                            .items_center()
-                            .window_control_area(WindowControlArea::Drag)
-                            .text_size(px(metrics::TEXT_TITLE_M))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .line_height(relative(metrics::LH_TITLE))
-                            .text_color(p.text)
-                            .child(header_title),
-                    ),
-            );
+            let mut header = h_flex()
+                .h(px(52.))
+                .px(px(16.))
+                .gap(px(6.))
+                .when(crate::platform::caps().window_controls_on_right, |d| {
+                    d.pr(px(crate::platform::caps::topbar_right_inset(16.)))
+                })
+                .flex_shrink_0()
+                .items_center()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .h_full()
+                        .flex()
+                        .items_center()
+                        .window_control_area(WindowControlArea::Drag)
+                        .text_size(px(metrics::TEXT_TITLE_M))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .line_height(relative(metrics::LH_TITLE))
+                        .text_color(p.text)
+                        .child(header_title),
+                );
+            if is_multi && !is_external_sel {
+                header = header.child(
+                    self.inspector_header_icon_btn("insp:hdr:clear-multi", IconName::X, cx)
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.collection.selection.clear();
+                            this.collection.anchor_ix = None;
+                            this.load_selection();
+                            this.grid_focus.focus(window, cx);
+                            cx.notify();
+                        })),
+                );
+            } else if let Some(img_id) = single_image_id.clone() {
+                header = header.child(self.render_single_image_header_tools(img_id, in_trash, cx));
+            }
+            outer = outer.child(header);
         }
 
         let mut col = self.inspector_scroll_column();
@@ -89,139 +119,23 @@ impl AppView {
             return outer;
         }
 
-        // 多选模式（修复旧版回收站多选跌落单选分支显示「加载中…」的 Bug）
-        if self.collection.selection.len() > 1 {
+        // 多选模式（操作条固定在滚动区上方；顺序：叠卡预览 → 评分 → 文件夹 → 标签）
+        if is_multi {
+            outer = outer.child(self.render_pinned_multi_actions(cx));
             col = col.child(self.render_multi_header(window, cx));
-            if self.navigation.nav == NavSel::Trash {
-                let ids_restore = self.collection.selection.clone();
-                let ids_purge = self.collection.selection.clone();
-                for row in wrapped_action_rows(vec![
-                    self.insp_action_btn("multi:restore", IconName::RotateCcw, crate::i18n::t("恢复"), false)
-                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                            this.set_hover_target("multi:restore", if *h { 1. } else { 0. });
-                            cx.notify();
-                        }))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.bg.send(Job::Restore(ids_restore.clone()));
-                            this.show_notice(crate::i18n::t("已恢复选中素材").into());
-                            cx.notify();
-                        })),
-                    self.insp_action_btn("multi:purge", IconName::Trash, crate::i18n::t("彻底删除"), true)
-                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                            this.set_hover_target("multi:purge", if *h { 1. } else { 0. });
-                            cx.notify();
-                        }))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.open_confirm_purge_dialog(ids_purge.clone(), cx);
-                        })),
-                ]) {
-                    col = col.child(row);
+            if !in_trash {
+                let mut multi_meta = v_flex()
+                    .pt(px(12.))
+                    .border_t_1()
+                    .border_color(p.divider)
+                    .gap(px(metrics::SPACE_12));
+                if self.rating_selection().is_some() {
+                    multi_meta = multi_meta.child(self.render_inspector_rating(cx));
                 }
-            } else {
-                let ids_copy = self.collection.selection.clone();
-                let ids_exp = self.collection.selection.clone();
-                let ids_del = self.collection.selection.clone();
-                let ids_file = self.collection.selection.clone();
-                let ids_arch = self.collection.selection.clone();
-                let ids_unarch = self.collection.selection.clone();
-                let n_status = self.collection.selection.len();
-                let mut actions = vec![
-                    self.insp_action_btn("multi:copy", IconName::Copy, crate::i18n::t("复制"), false)
-                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                            this.set_hover_target("multi:copy", if *h { 1. } else { 0. });
-                            cx.notify();
-                        }))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, _cx| {
-                            this.bg.send(Job::CopyItems(ids_copy.clone()));
-                        })),
-                    self.insp_action_btn("multi:exp", IconName::Download, crate::i18n::t("导出"), false)
-                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                            this.set_hover_target("multi:exp", if *h { 1. } else { 0. });
-                            cx.notify();
-                        }))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.export_items(ids_exp.clone(), cx);
-                        })),
-                ];
-                if self.navigation.nav == NavSel::Inbox {
-                    actions.push(
-                        self.insp_action_btn("multi:file", IconName::Check, crate::i18n::t("完成整理"), false)
-                            .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                                this.set_hover_target("multi:file", if *h { 1. } else { 0. });
-                                cx.notify();
-                            }))
-                            .on_click(cx.listener({
-                                let ids = ids_file.clone();
-                                move |this, _: &ClickEvent, _, cx| {
-                                    this.set_status_for(
-                                        ids.clone(),
-                                        ItemStatus::Filed,
-                                        crate::i18n::tf("已整理 {n_status} 项", &[("n_status", format!("{}", n_status))]),
-                                        cx,
-                                    );
-                                }
-                            })),
-                    );
-                    actions.push(
-                        self.insp_action_btn("multi:archive", IconName::Archive, crate::i18n::t("归档"), false)
-                            .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                                this.set_hover_target("multi:archive", if *h { 1. } else { 0. });
-                                cx.notify();
-                            }))
-                            .on_click(cx.listener({
-                                let ids = ids_arch.clone();
-                                move |this, _: &ClickEvent, _, cx| {
-                                    this.set_status_for(
-                                        ids.clone(),
-                                        ItemStatus::Archived,
-                                        crate::i18n::tf("已归档 {n_status} 项", &[("n_status", format!("{}", n_status))]),
-                                        cx,
-                                    );
-                                }
-                            })),
-                    );
-                }
-                if self.navigation.nav == NavSel::Archived {
-                    actions.push(
-                        self.insp_action_btn(
-                            "multi:unarchive",
-                            IconName::ArchiveRestore,
-                            crate::i18n::t("取消归档"),
-                            false,
-                        )
-                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                            this.set_hover_target("multi:unarchive", if *h { 1. } else { 0. });
-                            cx.notify();
-                        }))
-                        .on_click(cx.listener({
-                            let ids = ids_unarch.clone();
-                            move |this, _: &ClickEvent, _, cx| {
-                                this.set_status_for(
-                                    ids.clone(),
-                                    ItemStatus::Filed,
-                                    crate::i18n::tf("已取消归档 {n_status} 项", &[("n_status", format!("{}", n_status))]),
-                                    cx,
-                                );
-                            }
-                        })),
-                    );
-                }
-                actions.push(
-                    self.insp_action_btn("multi:del", IconName::Trash, crate::i18n::t("删除"), true)
-                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                            this.set_hover_target("multi:del", if *h { 1. } else { 0. });
-                            cx.notify();
-                        }))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.request_trash(ids_del.clone(), cx);
-                        })),
-                );
-                for row in wrapped_action_rows(actions) {
-                    col = col.child(row);
-                }
-                col = col
-                    .child(self.render_tags_section(true, window, cx))
-                    .child(self.render_folders_section(true, window, cx));
+                multi_meta = multi_meta
+                    .child(self.render_folders_section(true, window, cx))
+                    .child(self.render_tags_section(true, window, cx));
+                col = col.child(multi_meta);
             }
             outer = outer.child(self.wrap_inspector_column(col));
             return outer;
@@ -255,6 +169,15 @@ impl AppView {
             .unwrap_or(false);
         let preview_visible = show_inspector_preview(self.modal.overlay.as_ref().map(|ov| ov.mode))
             && (!is_article || has_cover);
+
+        // 单选真实图片走 v9 专用布局（顶部固定操作条 + 预览/标题/色板/归属/详情/EXIF）。
+        if is_image {
+            outer = outer.child(self.render_pinned_image_actions(item.id.clone(), in_trash, cx));
+            col = self.append_single_image_v9_sections(col, &item, &exif, preview_visible, window, cx);
+            outer = outer.child(self.wrap_inspector_column(col));
+            return outer;
+        }
+
         let preview_thumb = if preview_visible {
             self.thumb_for(&item.id, 1024)
         } else {
@@ -630,6 +553,7 @@ impl AppView {
         // 标签 & 文件夹（点主体跳转视图，点 × 移除归属）
         col = col.child(self.render_tags_section(false, window, cx));
         col = col.child(self.render_folders_section(false, window, cx));
+        col = col.child(self.render_inspector_meta_extras(&item, cx));
 
         // 详细信息卡片（文章 / 视频 / 图片 各自一套字段，互不串味）
         if item.kind == crate::api::ItemKind::Article {

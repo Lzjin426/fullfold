@@ -10,6 +10,7 @@ pub(crate) mod locale;
 pub(crate) mod macos_cg;
 pub(crate) mod media_probe;
 pub(crate) mod process;
+pub(crate) mod quit_guard;
 pub(crate) mod shell;
 #[doc(hidden)]
 pub mod webview;

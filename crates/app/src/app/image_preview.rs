@@ -160,6 +160,9 @@ impl AppView {
             reveal: None,
             placeholder_colors: (p.subtle, p.subtle),
             body_bg,
+            media_notes: false,
+            image_offset_x: 0.0,
+            image_opacity: 1.0,
         };
         let body = self
             .render_image_viewer_canvas(viewer, cx)

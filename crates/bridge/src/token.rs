@@ -4,6 +4,8 @@ use std::fs::{self, File};
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Mutex;
+#[cfg(test)]
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -13,6 +15,12 @@ use crate::BridgeError;
 pub(crate) struct TokenStore {
     path: Option<PathBuf>,
     tokens: Mutex<Vec<String>>,
+    /// 测试注入：第 N 次 persist（1 起）失败一次，用于覆盖双写失败与回滚报错。
+    #[cfg(test)]
+    fail_persist_on_call: AtomicUsize,
+    /// 测试注入：下一次 persist 延迟（毫秒），用于覆盖批准过程中到期/并发清除。
+    #[cfg(test)]
+    delay_persist_once_ms: AtomicUsize,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -48,6 +56,10 @@ impl TokenStore {
         Ok(Self {
             path,
             tokens: Mutex::new(tokens),
+            #[cfg(test)]
+            fail_persist_on_call: AtomicUsize::new(0),
+            #[cfg(test)]
+            delay_persist_once_ms: AtomicUsize::new(0),
         })
     }
 
@@ -75,13 +87,21 @@ impl TokenStore {
         Ok(())
     }
 
-    /// 清空全部已配对浏览器（撤销所有 token），并立即落盘。
-    pub(crate) fn revoke_all(&self) -> Result<(), BridgeError> {
+    /// 当前 token 快照（供回滚使用；只存在内存）。
+    pub(crate) fn snapshot(&self) -> Vec<String> {
+        self.tokens
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// 用给定集合替换全部 token 并立即落盘；落盘失败时内存保持原样。
+    pub(crate) fn replace(&self, next: Vec<String>) -> Result<(), BridgeError> {
         let mut tokens = self
             .tokens
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let previous = std::mem::take(&mut *tokens);
+        let previous = std::mem::replace(&mut *tokens, next);
         if let Err(error) = self.persist(&tokens) {
             *tokens = previous;
             return Err(error);
@@ -89,10 +109,58 @@ impl TokenStore {
         Ok(())
     }
 
+    /// 定向移除单个 token（仅用于撤销未被领取的批准凭据），不影响其他授权。
+    pub(crate) fn remove(&self, token: &str) -> Result<bool, BridgeError> {
+        let mut tokens = self
+            .tokens
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(index) = tokens.iter().position(|stored| stored == token) else {
+            return Ok(false);
+        };
+        let removed = tokens.remove(index);
+        if let Err(error) = self.persist(&tokens) {
+            tokens.insert(index, removed);
+            return Err(error);
+        }
+        Ok(true)
+    }
+
+    /// 清空全部已配对浏览器（撤销所有 token），并立即落盘。
+    pub(crate) fn revoke_all(&self) -> Result<(), BridgeError> {
+        self.replace(Vec::new())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fail_persist_on_call(&self, call: usize) {
+        self.fail_persist_on_call.store(call, Ordering::SeqCst);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn delay_next_persist_ms(&self, ms: usize) {
+        self.delay_persist_once_ms.store(ms, Ordering::SeqCst);
+    }
+
     fn persist(&self, tokens: &[String]) -> Result<(), BridgeError> {
+        #[cfg(test)]
+        {
+            let delay = self.delay_persist_once_ms.swap(0, Ordering::SeqCst);
+            if delay > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(delay as u64));
+            }
+            let call = self.fail_persist_on_call.load(Ordering::SeqCst);
+            if call == 1 {
+                self.fail_persist_on_call.store(0, Ordering::SeqCst);
+                return Err(BridgeError::TokenStore("注入 token 写盘失败".into()));
+            }
+            if call > 1 {
+                self.fail_persist_on_call.store(call - 1, Ordering::SeqCst);
+            }
+        }
         let Some(path) = &self.path else {
             return Ok(());
-        };        let parent = path
+        };
+        let parent = path
             .parent()
             .ok_or_else(|| BridgeError::TokenStore(format!("{} 没有父目录", path.display())))?;
         fs::create_dir_all(parent)?;
@@ -150,4 +218,15 @@ pub(crate) fn generate_token() -> String {
 
 fn is_token(token: &str) -> bool {
     token.len() == 64 && token.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+/// 读取库内 token 文件，按与 `TokenStore` 相同的过滤规则判断是否仍有有效授权。
+pub(crate) fn token_file_has_valid_tokens(path: &std::path::Path) -> bool {
+    let Ok(bytes) = fs::read(path) else {
+        return false;
+    };
+    let Ok(file) = serde_json::from_slice::<TokenFile>(&bytes) else {
+        return false;
+    };
+    file.tokens.iter().any(|token| is_token(token))
 }

@@ -79,14 +79,33 @@ impl AppView {
                     return None;
                 }
                 let dims = self.preview_dims(ov.index.min(len - 1));
+                let is_video = self.preview_media_is_video(ov.index.min(len - 1));
                 let rect = ov.viewer.bounds.get().unwrap_or_else(|| {
                     if ov.mode == PreviewMode::QuickLook {
-                        self.lightbox_body_rect()
+                        if is_video {
+                            let r = crate::ui::preview_fx::quicklook_stage_rect(
+                                self.viewport_w,
+                                self.viewport_h,
+                            );
+                            ViewerRect::new(r.x, r.y, r.w, r.h)
+                        } else {
+                            // 图片快看铺满整窗：图片以整窗为中心，适应倍率只预留工具栏边距。
+                            ViewerRect::new(0.0, 0.0, self.viewport_w, self.viewport_h)
+                        }
                     } else {
                         self.detail_canvas_rect()
                     }
                 });
-                Some(ViewerViewport::new(rect, Some(dims)))
+                let vp = ViewerViewport::new(rect, Some(dims));
+                let vp = if ov.mode == PreviewMode::QuickLook && !is_video {
+                    vp.with_fit_inset(
+                        crate::ui::overlay::QUICKLOOK_IMAGE_FIT_PAD_X,
+                        crate::ui::overlay::QUICKLOOK_IMAGE_FIT_PAD_Y,
+                    )
+                } else {
+                    vp
+                };
+                Some(vp)
             }
             ViewerSurface::ImagePreview => {
                 let st = self.modal.image_preview.as_ref()?;

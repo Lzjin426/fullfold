@@ -142,6 +142,50 @@ pub(crate) fn collect_remote_image_targets(markdown: &str) -> Vec<String> {
     out
 }
 
+fn is_remote_image_dest(dest: &str) -> bool {
+    dest.starts_with("http://") || dest.starts_with("https://") || dest.starts_with("//")
+}
+
+fn is_local_image_dest(dest: &str) -> bool {
+    !dest.is_empty() && !dest.contains("://") && !dest.starts_with("data:") && !dest.starts_with('#')
+}
+
+/// 正文与模板图片目标合并后的本地图片列表（模板商品图同样走动图首帧/大图缩放与安全路径解析）。
+pub(crate) fn collect_local_image_targets_with_extra(
+    markdown: &str,
+    extra_images: &[String],
+) -> Vec<String> {
+    let mut out = collect_local_image_targets(markdown);
+    for raw in extra_images {
+        let dest = raw.trim();
+        if !is_local_image_dest(dest) {
+            continue;
+        }
+        if !out.iter().any(|seen| seen == dest) {
+            out.push(dest.to_string());
+        }
+    }
+    out
+}
+
+/// 正文与模板图片目标合并后的远程图片列表。
+pub(crate) fn collect_remote_image_targets_with_extra(
+    markdown: &str,
+    extra_images: &[String],
+) -> Vec<String> {
+    let mut out = collect_remote_image_targets(markdown);
+    for raw in extra_images {
+        let dest = raw.trim();
+        if !is_remote_image_dest(dest) {
+            continue;
+        }
+        if !out.iter().any(|seen| seen == dest) {
+            out.push(dest.to_string());
+        }
+    }
+    out
+}
+
 /// 图片文件头部记录的像素尺寸；只读头部，不解码像素。
 #[cfg(not(target_family = "wasm"))]
 pub(crate) fn image_dimensions(source: &Path) -> Option<(u32, u32)> {
@@ -323,15 +367,38 @@ pub(crate) fn hydrate(
     HashMap::new()
 }
 
+/// 携带额外模板图片目标的规划入口；网页演示直接就绪。
+#[cfg(target_family = "wasm")]
+pub(crate) fn plan_with_extra_images(
+    _markdown: &str,
+    _extra_images: &[String],
+    _dir: &Path,
+    _cache_dir: &Path,
+) -> HydratePlan {
+    HydratePlan::Ready(HashMap::new())
+}
+
+/// 携带额外模板图片目标的预处理入口；网页演示无缓存副本。
+#[cfg(target_family = "wasm")]
+pub(crate) fn hydrate_with_extra_images(
+    _markdown: &str,
+    _extra_images: &[String],
+    _dir: &Path,
+    _cache_dir: &Path,
+) -> HashMap<String, PathBuf> {
+    HashMap::new()
+}
+
 #[cfg(not(target_family = "wasm"))]
 fn scan_local_overrides(
     markdown: &str,
+    extra_images: &[String],
     dir: &Path,
     cache_dir: &Path,
 ) -> (HashMap<String, PathBuf>, bool) {
     let mut out = HashMap::new();
     let mut pending = false;
-    for dest in collect_local_image_targets(markdown) {
+    for dest in collect_local_image_targets_with_extra(markdown, extra_images) {
         let Some(source) = safe_local_image_path(dir, &dest) else {
             continue;
         };
@@ -360,11 +427,22 @@ fn scan_local_overrides(
 /// 规划一次正文载入：能同步就绪就返回完整映射，需要解码则交给后台。
 #[cfg(not(target_family = "wasm"))]
 pub(crate) fn plan(markdown: &str, dir: &Path, cache_dir: &Path) -> HydratePlan {
-    let (mut overrides, pending) = scan_local_overrides(markdown, dir, cache_dir);
+    plan_with_extra_images(markdown, &[], dir, cache_dir)
+}
+
+/// 规划正文 + 模板图片的预处理：模板里的动图/超大静态图同样进等待门与缓存映射。
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn plan_with_extra_images(
+    markdown: &str,
+    extra_images: &[String],
+    dir: &Path,
+    cache_dir: &Path,
+) -> HydratePlan {
+    let (mut overrides, pending) = scan_local_overrides(markdown, extra_images, dir, cache_dir);
     if pending {
         return HydratePlan::Pending;
     }
-    add_remote_placeholders(markdown, cache_dir, &mut overrides);
+    add_remote_placeholders(markdown, extra_images, cache_dir, &mut overrides);
     HydratePlan::Ready(overrides)
 }
 
@@ -372,17 +450,18 @@ pub(crate) fn plan(markdown: &str, dir: &Path, cache_dir: &Path) -> HydratePlan 
 #[cfg(test)]
 #[cfg(not(target_family = "wasm"))]
 fn needs_preprocess(markdown: &str, dir: &Path, cache_dir: &Path) -> bool {
-    scan_local_overrides(markdown, dir, cache_dir).1
+    scan_local_overrides(markdown, &[], dir, cache_dir).1
 }
 
 /// 远程图片在当前应用里没有网络加载器：为正文里每个远程地址准备同一张可见占位图。
 #[cfg(not(target_family = "wasm"))]
 fn add_remote_placeholders(
     markdown: &str,
+    extra_images: &[String],
     cache_dir: &Path,
     overrides: &mut HashMap<String, PathBuf>,
 ) {
-    let remote = collect_remote_image_targets(markdown);
+    let remote = collect_remote_image_targets_with_extra(markdown, extra_images);
     if remote.is_empty() {
         return;
     }
@@ -457,8 +536,19 @@ pub(crate) fn hydrate(
     dir: &Path,
     cache_dir: &Path,
 ) -> HashMap<String, PathBuf> {
+    hydrate_with_extra_images(markdown, &[], dir, cache_dir)
+}
+
+/// 生成正文 + 模板图片的阅读用图片映射（动图首帧、静态大图副本、远程占位图）。
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn hydrate_with_extra_images(
+    markdown: &str,
+    extra_images: &[String],
+    dir: &Path,
+    cache_dir: &Path,
+) -> HashMap<String, PathBuf> {
     let mut out = HashMap::new();
-    for dest in collect_local_image_targets(markdown) {
+    for dest in collect_local_image_targets_with_extra(markdown, extra_images) {
         let Some(source) = safe_local_image_path(dir, &dest) else {
             continue;
         };
@@ -477,7 +567,7 @@ pub(crate) fn hydrate(
             out.insert(dest, frame);
         }
     }
-    add_remote_placeholders(markdown, cache_dir, &mut out);
+    add_remote_placeholders(markdown, extra_images, cache_dir, &mut out);
     out
 }
 

@@ -155,6 +155,7 @@ pub(super) fn should_offload(job: &Job) -> bool {
     match job {
         Job::ApplePhotosRequestPermission
         | Job::ApplePhotosCheck { .. }
+        | Job::ApplePhotosAlbums { .. }
         | Job::ApplePhotosAutoThumb { .. }
         | Job::ApplePhotosPreview { .. }
         | Job::ApplePhotosVideoPrepare { .. }
@@ -173,6 +174,9 @@ fn reject_job(tx: &MsgSink, job: Job) {
     match job {
         Job::ApplePhotosCheck { repo_id, generation, epoch, .. } => {
             let _ = tx.send(Msg::ApplePhotosChecked { repo_id, generation, epoch, result: None });
+        }
+        Job::ApplePhotosAlbums { repo_id, generation, epoch, .. } => {
+            let _ = tx.send(Msg::ApplePhotosAlbums { repo_id, generation, epoch, result: Err(busy) });
         }
         Job::ApplePhotosRequestPermission => {
             let _ = tx.send(Msg::ApplePhotosStatus(
@@ -201,12 +205,12 @@ fn reject_job(tx: &MsgSink, job: Job) {
             generation,
             ..
         } => {
-            // 队列满属于暂时拥塞：返回可重试的取消哨兵，避免缩略图缓存被永久标失败。
+            // 队列满属于暂时拥塞：返回可重试的 busy 分类，避免缩略图缓存被永久标失败。
             let _ = tx.send(Msg::QuietThumb {
                 source,
                 px,
                 generation,
-                path: Err(crate::platform::apple_photos::CANCELED_ERROR.to_string()),
+                path: Err(crate::platform::apple_photos::encode_busy_error(&busy)),
             });
         }
         Job::ApplePhotosAutoThumb {
@@ -216,7 +220,7 @@ fn reject_job(tx: &MsgSink, job: Job) {
                 local_id,
                 px,
                 generation,
-                result: AppleFetchOutcome::Failed(busy),
+                result: AppleFetchOutcome::Busy(busy),
             });
         }
         Job::ApplePhotosPreview {
@@ -265,7 +269,6 @@ mod tests {
         assert!(should_offload(&Job::ApplePhotosAutoThumb {
             local_id: "A/L0/1".into(),
             px: 512,
-            dest: PathBuf::from("/tmp/auto.jpg"),
             generation: 1,
             cancel: cancel(),
         }));
@@ -290,6 +293,7 @@ mod tests {
             root: PathBuf::from("apple-photos://library"),
             cache: PathBuf::from("/tmp/cache.json"),
             kind: fullfold_core::config::settings::ExternalRepoKind::ApplePhotos,
+            force_reload: false,
             cancel: cancel(),
         }));
         assert!(should_offload(&Job::QuietThumb {
@@ -342,8 +346,8 @@ mod tests {
                 assert_eq!(generation, 9);
                 assert_eq!(
                     path,
-                    Err(crate::platform::apple_photos::CANCELED_ERROR.to_string()),
-                    "队列满应返回可重试取消哨兵而不是永久失败"
+                    Err(crate::platform::apple_photos::encode_busy_error(&crate::i18n::t("后台任务过多，请稍后重试").to_string())),
+                    "队列满应返回可重试 busy 分类而不是永久失败"
                 );
             }
             _ => panic!("必须回发 QuietThumb 消息"),

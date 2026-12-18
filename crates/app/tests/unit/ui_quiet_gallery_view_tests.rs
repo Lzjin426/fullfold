@@ -9,10 +9,12 @@ fn image(rel: &str) -> QuietImage {
         size: 1,
         width: 0,
         height: 0,
-        is_video: false,
+        is_video: false, is_screenshot: false,
         duration_ms: 0,
         favorite: false,
         source_id: String::new(),
+        source_tags: Vec::new(),
+        source_folder: String::new(),
     }
 }
 
@@ -54,13 +56,15 @@ fn thumb_cache_keeps_hits_and_remembers_failures() {
         size: 1,
         width: 0,
         height: 0,
-        is_video: false,
+        is_video: false, is_screenshot: false,
         duration_ms: 0,
         favorite: false,
         source_id: String::new(),
+        source_tags: Vec::new(),
+        source_folder: String::new(),
     };
     let bg = crate::bg::Bg::start();
-    let thumb = cache.thumb(&svg, 0, std::path::Path::new("C:/quiet"), &bg, 512);
+    let thumb = cache.thumb(&svg, 0, std::path::Path::new("C:/quiet"), &bg, 512, false);
     assert_eq!(thumb, Some(PathBuf::from("C:/quiet/.assets/logo.svg")));
 }
 
@@ -182,10 +186,12 @@ fn cloud_thumb_is_deduped_from_request_and_pump_until_explicit_refresh() {
         size: 1,
         width: 0,
         height: 0,
-        is_video: false,
+        is_video: false, is_screenshot: false,
         duration_ms: 0,
         favorite: false,
         source_id: String::new(),
+        source_tags: Vec::new(),
+        source_folder: String::new(),
     };
     let root = std::path::Path::new("/tmp");
     let key = (cloud.thumb_source(root), 512u32);
@@ -207,7 +213,7 @@ fn cloud_thumb_is_deduped_from_request_and_pump_until_explicit_refresh() {
 
     // 卡片渲染路径（thumb）同样不会因 cloud 状态每帧重复请求。
     for _ in 0..5 {
-        assert!(cache.thumb(&cloud, 0, root, &bg, 512).is_none());
+        assert!(cache.thumb(&cloud, 0, root, &bg, 512, false).is_none());
     }
     assert!(cache.queue.is_empty());
     assert!(cache.pending.is_empty());
@@ -234,8 +240,12 @@ fn observe_visible_tracks_scroll_direction_and_resets_on_clear() {
     assert_eq!(cache.observe_visible(12), 1);
     assert_eq!(cache.observe_visible(7), -1, "向上滚动应切换方向");
     assert_eq!(cache.observe_visible(7), -1, "停住时沿用上次方向");
+    assert_eq!(cache.observe_timeline_scroll(500.0), 1);
+    assert_eq!(cache.observe_timeline_scroll(480.0), -1, "时间线按像素识别向上滚动");
+    assert_eq!(cache.observe_timeline_scroll(480.2), -1, "微小抖动保持上次方向");
     cache.clear();
     assert_eq!(cache.observe_visible(20), 1, "清空后回到默认向下");
+    assert_eq!(cache.observe_timeline_scroll(500.0), 1, "清空后时间线方向也复位");
 }
 
 #[::core::prelude::v1::test]
@@ -479,6 +489,7 @@ fn quiet_state_for_test() -> crate::state::quiet::QuietState {
         external_tags: Default::default(),
         folder_filter: Default::default(),
         pending_reveal: None,
+        eagle_folders: None,
     }
 }
 
@@ -494,10 +505,12 @@ fn gallery_with(doc_title: &str, rel: &str, mtime: i64) -> QuietGallery {
             size: 10,
             width: 0,
             height: 0,
-            is_video: false,
+            is_video: false, is_screenshot: false,
             duration_ms: 0,
             favorite: false,
             source_id: String::new(),
+        source_tags: Vec::new(),
+        source_folder: String::new(),
         }],
     }
     .into_gallery()
@@ -534,6 +547,7 @@ fn memory_snapshots_switch_instantly_and_keep_scroll() {
         scroll_y,
         scan_ms: 10,
         cache_used: true,
+        eagle_folders: None,
     };
     state.memory.insert("a".into(), snap(gallery_a.clone(), 420.0));
     state.memory.insert("b".into(), snap(gallery_b.clone(), 35.0));
@@ -609,10 +623,12 @@ fn unchanged_scan_keeps_scroll_and_layout_while_changes_invalidate_only_changed_
         size: 10,
         width: 0,
         height: 0,
-        is_video: false,
+        is_video: false, is_screenshot: false,
         duration_ms: 0,
         favorite: false,
         source_id: String::new(),
+        source_tags: Vec::new(),
+        source_folder: String::new(),
     });
     gallery.total_images = 2;
     state.show_cached_gallery("repo", root.clone(), gallery.clone());
@@ -643,10 +659,12 @@ fn unchanged_scan_keeps_scroll_and_layout_while_changes_invalidate_only_changed_
         size: 10,
         width: 0,
         height: 0,
-        is_video: false,
+        is_video: false, is_screenshot: false,
         duration_ms: 0,
         favorite: false,
         source_id: String::new(),
+        source_tags: Vec::new(),
+        source_folder: String::new(),
     });
     changed.total_images = 2;
     assert!(state.commit_scan("repo", root.clone(), changed));
@@ -735,6 +753,35 @@ fn removed_repo_clears_memory_cache() {
 }
 
 #[::core::prelude::v1::test]
+fn unmounting_active_eagle_repo_clears_stale_folder_nav() {
+    use crate::bg::{EagleFolderNav, EagleFolderNode};
+    let mut state = quiet_state_for_test();
+    state.show_cached_gallery(
+        "eagle",
+        PathBuf::from("C:/Summer.library"),
+        gallery_with("eagle", "images/a.png", 1),
+    );
+    state.eagle_folders = Some(EagleFolderNav {
+        tree: vec![EagleFolderNode {
+            id: "travel".into(),
+            name: "Travel".into(),
+            path: "Travel".into(),
+            children: Vec::new(),
+        }],
+        by_rel: HashMap::new(),
+    });
+    // 撤挂其他仓库时不能误清当前 Eagle 文件夹树。
+    assert!(!state.hide_if_loaded("other"));
+    assert!(state.eagle_folders.is_some());
+    // 撤挂当前 Eagle 仓库后隐藏态不再残留旧目录。
+    assert!(state.hide_if_loaded("eagle"));
+    assert!(state.loaded_repo.is_none());
+    assert!(matches!(state.phase, QuietGalleryPhase::Hidden));
+    assert!(state.flat.is_empty());
+    assert!(state.eagle_folders.is_none());
+}
+
+#[::core::prelude::v1::test]
 fn canceled_thumb_clears_inflight_without_auto_loop_and_insert_keeps_local_entries() {
     let bg = crate::bg::Bg::start();
     let mut cache = QuietThumbCache::new();
@@ -758,7 +805,7 @@ fn canceled_thumb_clears_inflight_without_auto_loop_and_insert_keeps_local_entri
         source_id: "A/L0/CANCEL".into(),
         ..image("apple-photo/cancel")
     };
-    assert!(cache.thumb(&apple, 0, std::path::Path::new("/"), &bg, 512).is_none());
+    assert!(cache.thumb(&apple, 0, std::path::Path::new("/"), &bg, 512, false).is_none());
     assert!(cache.queue.is_empty() && cache.pending.is_empty() && cache.in_flight.is_empty());
     assert!(!bg.busy(), "取消终态不得自动重发缩略图任务");
     // 成功派生的小图写入缓存后清除旧占位；键值就是真实小图路径。
@@ -771,7 +818,7 @@ fn canceled_thumb_clears_inflight_without_auto_loop_and_insert_keeps_local_entri
     assert!(!cache.cloud(&key) && !cache.failed(&key) && !cache.canceled(&key));
     assert_eq!(cache.get(&key), Some(local_small.clone()));
     assert_eq!(
-        cache.thumb(&apple, 0, std::path::Path::new("/"), &bg, 512),
+        cache.thumb(&apple, 0, std::path::Path::new("/"), &bg, 512, false),
         Some(local_small.clone())
     );
     assert_eq!(cache.get(&(source, 512)), Some(local_small));
@@ -858,6 +905,84 @@ fn auto_derived_thumb_respects_failed_canceled_terminal_and_keeps_unattempted_si
 }
 
 #[::core::prelude::v1::test]
+fn visible_thumb_requests_keep_render_order_fifo_and_are_bounded() {
+    let bg = crate::bg::Bg::start();
+    let mut cache = QuietThumbCache::new();
+    for i in 0..QUIET_THUMB_INFLIGHT {
+        cache.request(
+            &(PathBuf::from(format!("busy{i}.png")), 512),
+            i,
+            &bg,
+            QuietThumbPriority::Visible,
+        );
+    }
+    // 预取先排入队尾，可见请求随后按渲染顺序排到可见段（不能倒序插队首）。
+    cache.request(&(PathBuf::from("pre-0.png"), 512), 100, &bg, QuietThumbPriority::Prefetch);
+    cache.request(&(PathBuf::from("pre-1.png"), 512), 101, &bg, QuietThumbPriority::Prefetch);
+    for ix in 8..13usize {
+        cache.request(
+            &(PathBuf::from(format!("vis-{ix}.png")), 512),
+            ix,
+            &bg,
+            QuietThumbPriority::Visible,
+        );
+    }
+    let order: Vec<usize> = cache.queue.iter().map(|(_, _, ix)| *ix).collect();
+    assert_eq!(order, vec![8, 9, 10, 11, 12, 100, 101]);
+    let mut old_reverse = std::collections::VecDeque::new();
+    for ix in 8..13usize {
+        old_reverse.push_front(ix);
+    }
+    println!(
+        "METRICS thumb_queue pending_slots={} new_order={order:?} old_push_front_order={:?} visible_cap={} queue_cap={}",
+        QUIET_THUMB_INFLIGHT,
+        old_reverse.into_iter().collect::<Vec<_>>(),
+        QUIET_THUMB_VISIBLE_CAP,
+        QUIET_THUMB_QUEUE_CAP
+    );
+    // 重复可见请求保持原顺序；队内预取被可见命中时移到可见段末尾，仍不越过先渲染的可见项。
+    cache.request(&(PathBuf::from("vis-10.png"), 512), 10, &bg, QuietThumbPriority::Visible);
+    cache.request(&(PathBuf::from("pre-0.png"), 512), 100, &bg, QuietThumbPriority::Visible);
+    let order: Vec<usize> = cache.queue.iter().map(|(_, _, ix)| *ix).collect();
+    assert_eq!(order, vec![8, 9, 10, 11, 12, 100, 101]);
+    // 时间线按精确 flat 下标清理排队项（不误删可见/预取窗口内请求）。
+    let allowed: HashSet<usize> = [9usize, 11, 100, QUIET_THUMB_PINNED].into_iter().collect();
+    cache.retain_flat_indices(&allowed);
+    let order: Vec<usize> = cache.queue.iter().map(|(_, _, ix)| *ix).collect();
+    assert_eq!(order, vec![9, 11, 100]);
+
+    // 可见队列有界：槽位占满后最多保留 QUIET_THUMB_VISIBLE_CAP 个可见排队项。
+    let mut bounded = QuietThumbCache::new();
+    for i in 0..QUIET_THUMB_INFLIGHT {
+        bounded.request(
+            &(PathBuf::from(format!("b{i}.png")), 512),
+            i,
+            &bg,
+            QuietThumbPriority::Visible,
+        );
+    }
+    for i in QUIET_THUMB_INFLIGHT..QUIET_THUMB_INFLIGHT + QUIET_THUMB_VISIBLE_CAP + 40 {
+        bounded.request(
+            &(PathBuf::from(format!("v{i}.png")), 512),
+            i,
+            &bg,
+            QuietThumbPriority::Visible,
+        );
+    }
+    assert_eq!(bounded.queue.len(), QUIET_THUMB_VISIBLE_CAP);
+    let first = bounded.queue.front().map(|(_, _, ix)| *ix);
+    assert_eq!(first, Some(QUIET_THUMB_INFLIGHT), "可见段队首是最先渲染的卡片");
+    assert!(bounded.queue.len() <= QUIET_THUMB_QUEUE_CAP);
+    // 手动预览/重试的固定请求即使可见队列已满也保留，并排到队首优先派发。
+    bounded.request_pinned(&(PathBuf::from("pinned-over-cap.png"), 512), &bg);
+    assert_eq!(
+        bounded.queue.front().map(|(_, _, ix)| *ix),
+        Some(QUIET_THUMB_PINNED)
+    );
+    assert_eq!(bounded.queue.len(), QUIET_THUMB_VISIBLE_CAP + 1);
+}
+
+#[::core::prelude::v1::test]
 fn apple_placeholder_action_only_targets_apple_photos_and_distinguishes_states() {
     use super::apple_placeholder::{apple_placeholder_state, AppleLocalAction};
     use crate::state::quiet::ApplePreviewPhase;
@@ -879,21 +1004,20 @@ fn apple_placeholder_action_only_targets_apple_photos_and_distinguishes_states()
             true,
             true,
             Some(&ApplePreviewPhase::Loading),
-            false
-        ),
+            false, false, false),
         AppleLocalAction::None,
         "已有缩略图绝不覆盖占位或要求加载"
     );
     assert_eq!(
-        apple_placeholder_state(&apple, false, true, false, false, None, false),
+        apple_placeholder_state(&apple, false, true, false, false, None, false, false, false),
         AppleLocalAction::Cloud
     );
     assert_eq!(
-        apple_placeholder_state(&apple, false, false, true, false, None, false),
+        apple_placeholder_state(&apple, false, false, true, false, None, false, false, false),
         AppleLocalAction::Retry
     );
     assert_eq!(
-        apple_placeholder_state(&apple, false, false, false, true, None, false),
+        apple_placeholder_state(&apple, false, false, false, true, None, false, false, false),
         AppleLocalAction::RetryCanceled
     );
     assert_eq!(
@@ -904,8 +1028,7 @@ fn apple_placeholder_action_only_targets_apple_photos_and_distinguishes_states()
             false,
             false,
             Some(&ApplePreviewPhase::Loading),
-            false
-        ),
+            false, false, false),
         AppleLocalAction::Loading,
         "预览加载中显示纯展示加载指示"
     );
@@ -917,8 +1040,7 @@ fn apple_placeholder_action_only_targets_apple_photos_and_distinguishes_states()
             false,
             false,
             Some(&ApplePreviewPhase::Ready(PathBuf::from("/tmp/small-not-ready.jpg"))),
-            true
-        ),
+            true, false, false),
         AppleLocalAction::Loading,
         "预览就绪后后台派生真实小图期间显示纯展示加载指示"
     );
@@ -930,8 +1052,7 @@ fn apple_placeholder_action_only_targets_apple_photos_and_distinguishes_states()
             false,
             false,
             Some(&ApplePreviewPhase::Ready(PathBuf::from("/tmp/preview.jpg"))),
-            false
-        ),
+            false, false, false),
         AppleLocalAction::None,
         "未派生小图的普通预览就绪不冒充可显示缩略图"
     );
@@ -943,8 +1064,7 @@ fn apple_placeholder_action_only_targets_apple_photos_and_distinguishes_states()
             true,
             false,
             Some(&ApplePreviewPhase::CloudOnly),
-            false
-        ),
+            false, false, false),
         AppleLocalAction::Cloud,
         "单张预览明确报告云端时显示云朵按钮"
     );
@@ -956,8 +1076,7 @@ fn apple_placeholder_action_only_targets_apple_photos_and_distinguishes_states()
             false,
             false,
             Some(&ApplePreviewPhase::Failed("timeout".into())),
-            false
-        ),
+            false, false, false),
         AppleLocalAction::Retry,
         "本地云端占位之上预览失败应给重试"
     );
@@ -969,19 +1088,45 @@ fn apple_placeholder_action_only_targets_apple_photos_and_distinguishes_states()
             false,
             false,
             Some(&ApplePreviewPhase::Canceled),
-            false
-        ),
+            false, false, false),
         AppleLocalAction::RetryCanceled
     );
     assert_eq!(
-        apple_placeholder_state(&video, false, true, false, false, None, false),
+        apple_placeholder_state(&video, false, true, false, false, None, false, false, false),
         AppleLocalAction::None,
         "视频不进入单张图片预览入口"
     );
     assert_eq!(
-        apple_placeholder_state(&local, false, true, false, false, None, false),
+        apple_placeholder_state(&local, false, true, false, false, None, false, false, false),
         AppleLocalAction::None,
         "普通本地图片保持既有行为"
+    );
+    // 本地缩略图排队/生成中显示加载；自动补图在途也显示加载，不把在途误标云端。
+    assert_eq!(
+        apple_placeholder_state(&apple, false, false, false, false, None, false, true, false),
+        AppleLocalAction::Loading,
+        "本地等待应显示加载指示"
+    );
+    assert_eq!(
+        apple_placeholder_state(&apple, false, true, false, false, None, false, false, true),
+        AppleLocalAction::Loading,
+        "自动补图在途应显示加载而非云端按钮"
+    );
+    // 超时 / 普通失败只给重试，绝不伪装云端；只有明确 CloudOnly 才显示云端。
+    assert_eq!(
+        apple_placeholder_state(
+            &apple,
+            false,
+            false,
+            true,
+            false,
+            Some(&ApplePreviewPhase::Failed("等待照片读取超时".into())),
+            false,
+            false,
+            false
+        ),
+        AppleLocalAction::Retry,
+        "超时失败必须给重试而非云端"
     );
 }
 
@@ -1065,4 +1210,146 @@ fn cross_folder_filter_keeps_same_rel_items_distinct_by_source_and_root() {
     assert_eq!(state.item_key(0).as_deref(), Some("shots/x.png"));
     assert_eq!(state.item_root(0).as_deref(), Some(Path::new("/root/a")));
     assert_eq!(state.selected_single_index(), Some(0));
+}
+
+#[::core::prelude::v1::test]
+fn eagle_svg_grid_thumb_rechecks_final_read_boundary() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("Sample.library");
+    let item_dir = root.join("images/ITEM0001.info");
+    std::fs::create_dir_all(&item_dir).unwrap();
+    std::fs::write(root.join("metadata.json"), r#"{"folders":[]}"#).unwrap();
+    std::fs::write(
+        item_dir.join("metadata.json"),
+        r#"{"name":"logo","ext":"svg","folders":[],"isDeleted":false}"#,
+    )
+    .unwrap();
+    let svg_path = item_dir.join("logo.svg");
+    std::fs::write(&svg_path, b"<svg xmlns='http://www.w3.org/2000/svg'></svg>").unwrap();
+
+    let mut cache = QuietThumbCache::new();
+    let bg = crate::bg::Bg::start();
+    let svg = image("images/ITEM0001.info/logo.svg");
+    // 合法 Eagle SVG 原图经核心最终读取校验后返回规范化路径。
+    let got = cache.thumb(&svg, 0, &root, &bg, 512, true);
+    assert_eq!(got, Some(std::fs::canonicalize(&svg_path).unwrap()));
+
+    // 载入后原图被替换成指向库外的符号链接：最终读取必须拒绝，绝不把链接目标交给网格。
+    let outside = dir.path().join("outside.svg");
+    std::fs::write(&outside, b"<svg/>").unwrap();
+    std::fs::remove_file(&svg_path).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&outside, &svg_path).unwrap();
+    let key = (svg.thumb_source(&root), 512);
+    cache.invalidate_paths(&std::collections::HashSet::from([key.0.clone()]));
+    assert!(cache.thumb(&svg, 0, &root, &bg, 512, true).is_none());
+    assert!(cache.failed(&key));
+}
+
+#[::core::prelude::v1::test]
+fn eagle_brand_icon_is_transparent_line_art_with_current_color() {
+    let svg = std::str::from_utf8(EAGLE_SVG).expect("Eagle 图标应为 UTF-8 SVG");
+    assert!(svg.contains("viewBox=\"0 0 24 24\""));
+    assert!(svg.contains("fill=\"none\""));
+    assert!(svg.contains("stroke=\"currentColor\""));
+    for forbidden in ["<rect", "<image", "<style", "gradient", "url(", "href=", "#"] {
+        assert!(!svg.contains(forbidden), "透明线稿不得包含 {forbidden}");
+    }
+}
+
+#[::core::prelude::v1::test]
+fn large_viewport_visible_over_96_uses_fair_backlog_and_pre_evicts_stale_screen() {
+    let bg = crate::bg::Bg::start();
+    let mut cache = QuietThumbCache::new();
+    // 占满 8 个后台槽位，避免真实后台缩略图结果影响纯队列顺序断言。
+    for i in 0..QUIET_THUMB_INFLIGHT {
+        cache.request(
+            &(PathBuf::from(format!("/tmp/fullfold-big-busy-{i}.png")), 512),
+            i,
+            &bg,
+            QuietThumbPriority::Visible,
+        );
+    }
+    assert_eq!(cache.pending.len(), QUIET_THUMB_INFLIGHT);
+    for ix in 100..250usize {
+        cache.request(
+            &(PathBuf::from(format!("v{ix}.png")), 512),
+            ix,
+            &bg,
+            QuietThumbPriority::Visible,
+        );
+    }
+    assert_eq!(cache.visible_queue_len(), QUIET_THUMB_VISIBLE_CAP);
+    assert_eq!(cache.backlog_len(), 150 - QUIET_THUMB_VISIBLE_CAP);
+    assert_eq!(
+        cache.backlog_flat_ixs().first().copied(),
+        Some(100 + QUIET_THUMB_VISIBLE_CAP)
+    );
+    assert_eq!(
+        cache.queued_flat_ixs().first().copied(),
+        Some(100),
+        "可见队列仍按渲染顺序 FIFO"
+    );
+
+    // 一条后台结果回来：空出的可见槽按 FIFO 从后备队首补齐，旧可见项仍先派发。
+    let busy0 = (PathBuf::from("/tmp/fullfold-big-busy-0.png"), 512u32);
+    let generation = cache.generation();
+    assert!(cache.accept_result(&busy0.0, busy0.1, generation));
+    cache.pump(&bg);
+    assert_eq!(
+        cache.backlog_len(),
+        150 - QUIET_THUMB_VISIBLE_CAP - 1,
+        "每腾出一个槽位补一个公平等待项"
+    );
+    assert_eq!(
+        cache.backlog_flat_ixs().first().copied(),
+        Some(101 + QUIET_THUMB_VISIBLE_CAP)
+    );
+    assert!(cache.queued_flat_ixs().contains(&(100 + QUIET_THUMB_VISIBLE_CAP)));
+    let next = (PathBuf::from("v100.png"), 512u32);
+    assert!(
+        cache.in_flight.contains_key(&next),
+        "新可见仍先派发队首请求"
+    );
+
+    // 快速换屏：保留的旧队列/等待项全部淘汰，新可见超过 96 仍被接收而不是丢弃。
+    cache.cancel_outside(500, 650);
+    assert!(cache.queue.iter().all(|(_, _, ix)| *ix >= 500));
+    assert!(cache.visible_backlog.is_empty());
+    for ix in 500..650usize {
+        cache.request(
+            &(PathBuf::from(format!("v{ix}.png")), 512),
+            ix,
+            &bg,
+            QuietThumbPriority::Visible,
+        );
+    }
+    assert_eq!(cache.visible_queue_len(), QUIET_THUMB_VISIBLE_CAP);
+    assert_eq!(cache.backlog_len(), 150 - QUIET_THUMB_VISIBLE_CAP);
+    assert!(
+        cache
+            .queued_flat_ixs()
+            .iter()
+            .all(|ix| (500..500 + QUIET_THUMB_VISIBLE_CAP).contains(ix)),
+        "新屏队列不得混入旧屏过期项"
+    );
+    assert_eq!(
+        cache.backlog_flat_ixs().first().copied(),
+        Some(500 + QUIET_THUMB_VISIBLE_CAP)
+    );
+
+    // 预取排在全部可见项之后，不抢占 >96 的可见补齐顺序。
+    cache.request(
+        &(PathBuf::from("prefetch.png"), 512),
+        700,
+        &bg,
+        QuietThumbPriority::Prefetch,
+    );
+    let queue_ixs = cache.queued_flat_ixs();
+    assert_eq!(queue_ixs.last().copied(), Some(700));
+    assert_eq!(
+        cache.backlog_len(),
+        150 - QUIET_THUMB_VISIBLE_CAP,
+        "预取不进可见后备队列"
+    );
 }

@@ -294,6 +294,18 @@ impl AppView {
         self.save_preferences();
     }
 
+    pub(crate) fn set_tile_scale_value(&mut self, value: f32, cx: &mut Context<Self>) {
+        let next = value.clamp(140.0, 360.0);
+        let delta = next - self.navigation.tile_scale;
+        if delta.abs() > 0.5 {
+            self.adjust_tile_scale(delta);
+            if self.quiet_gallery_active() {
+                self.quiet.epoch += 1;
+            }
+            cx.notify();
+        }
+    }
+
     pub fn adjust_tile_scale(&mut self, delta: f32) {
         let next = if delta == 0.0 {
             215.0
@@ -355,8 +367,10 @@ impl AppView {
             ..Default::default()
         };
         // 整理状态是普通条件，不再依赖「全部」导航；芯片可见即可清除。
+        filter.orientation = self.navigation.conds.orientation;
         filter.uncategorized = self.navigation.conds.uncategorized;
         filter.untagged = self.navigation.conds.untagged;
+        filter.rating = self.navigation.conds.rating;
         match &self.navigation.nav {
             NavSel::All => {}
             NavSel::Unread => filter.unread = true,

@@ -125,6 +125,37 @@ pub struct ExternalSearchPage {
     pub total: usize,
 }
 
+#[cfg(not(target_family = "wasm"))]
+impl ExternalSearchPage {
+    /// 为当前页内尺寸缺失的本地外部图片按需补齐文件头尺寸（只读、不遍历目录）。
+    ///
+    /// 仅处理本机文件夹 / Quiet / Obsidian 命中：安全解析来源根与相对路径，跳过云端占位、
+    /// 符号链接、越界路径、缺失/不可读文件与坏图，未知尺寸保持 0；Eagle 与 Apple 来源
+    /// 不读本地文件。只改页内已有命中的宽高，顺序、范围与 `total` 语义不变。
+    pub fn fill_missing_local_dimensions(&mut self) {
+        for hit in &mut self.hits {
+            if hit.width > 0 && hit.height > 0 {
+                continue;
+            }
+            if matches!(
+                hit.kind,
+                ExternalRepoKind::Eagle | ExternalRepoKind::ApplePhotos
+            ) {
+                continue;
+            }
+            let Some((width, height)) =
+                crate::external_tags::local_image_dimensions(&hit.root, &hit.rel)
+            else {
+                continue;
+            };
+            if width > 0 && height > 0 {
+                hit.width = width;
+                hit.height = height;
+            }
+        }
+    }
+}
+
 /// 可删重建的外部图片搜索索引（SQLite + FTS5 trigram）。
 #[cfg(not(target_family = "wasm"))]
 pub struct ExternalSearchIndex {
@@ -312,6 +343,12 @@ impl ExternalSearchIndex {
         source: &ExternalSearchSource,
         store: &ExternalTagStore,
     ) -> Result<usize> {
+        if source.kind == ExternalRepoKind::Eagle {
+            // Eagle 使用按需内存目录，绝不写入磁盘搜索索引/缓存。
+            return Err(CoreError::Unsupported(
+                "Eagle 图库不写入外部搜索索引".to_string(),
+            ));
+        }
         let meta = std::fs::metadata(&source.root).map_err(|e| {
             CoreError::NotFound(format!("外部来源不可用（{}）：{e}", source.root.display()))
         })?;
@@ -623,12 +660,15 @@ impl ExternalSearchIndex {
         } else {
             let mut kinds: Vec<ExternalRepoKind> = Vec::new();
             for kind in &query.kinds {
-                if *kind != ExternalRepoKind::ApplePhotos && !kinds.contains(kind) {
+                if *kind != ExternalRepoKind::ApplePhotos
+                    && *kind != ExternalRepoKind::Eagle
+                    && !kinds.contains(kind)
+                {
                     kinds.push(*kind);
                 }
             }
             if kinds.is_empty() {
-                // 明确只选 Apple（不建索引）时结果必须为空，不能退化成不限来源。
+                // 明确只选 Apple/Eagle（不走磁盘索引）时结果必须为空，不能退化成不限来源。
                 return Ok(ExternalSearchPage::default());
             }
             Some(kinds)
@@ -659,7 +699,7 @@ impl ExternalSearchIndex {
                     continue;
                 }
                 let kind = ExternalRepoKind::from_wire(&kind_wire);
-                if kind == ExternalRepoKind::ApplePhotos {
+                if matches!(kind, ExternalRepoKind::ApplePhotos | ExternalRepoKind::Eagle) {
                     continue;
                 }
                 if let Some(allowed) = &allowed_kinds {

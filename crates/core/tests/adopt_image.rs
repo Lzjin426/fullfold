@@ -123,6 +123,7 @@ fn capture_article(
         author: None,
         source_url: None,
         exif: None,
+        ..Default::default()
     };
     let payload = CapturePayload {
         video: None,
@@ -147,6 +148,7 @@ fn capture_article(
             html,
             text: String::new(),
             reading_min: 0,
+            template: None,
         }),
         ..Default::default()
     };
@@ -998,12 +1000,14 @@ fn png_article_payload(source_url: &str, remote: &str, title: &str, refresh: boo
             author: None,
             source_url: None,
             exif: None,
+            ..Default::default()
         }],
         article: Some(CaptureArticle {
             markdown,
             html,
             text: String::new(),
             reading_min: 1,
+            template: None,
         }),
         ..Default::default()
     }

@@ -74,7 +74,8 @@ pub(crate) fn is_modern_unsupported(bytes: &[u8], ext: &str) -> bool {
     let end = bytes.len().min(if (8..1024).contains(&size) { size } else { 64 });
     let brands = String::from_utf8_lossy(&bytes[8..end]);
     [
-        "avif", "avis", "heic", "heix", "hevc", "hevx", "heim", "heis", "mif1",
+        "avif", "avis", "heic", "heix", "hevc", "hevx", "heim", "heis", "heif", "hif1",
+        "mif1",
     ]
     .iter()
     .any(|brand| brands.contains(brand))
@@ -203,6 +204,12 @@ mod tests {
         avif.extend_from_slice(&0u32.to_be_bytes());
         avif.extend_from_slice(b"avifmif1");
         assert!(is_modern_unsupported(&avif, ""));
+        let mut generic_heif = Vec::new();
+        generic_heif.extend_from_slice(&24u32.to_be_bytes());
+        generic_heif.extend_from_slice(b"ftypheif");
+        generic_heif.extend_from_slice(&0u32.to_be_bytes());
+        generic_heif.extend_from_slice(b"mif1");
+        assert!(is_modern_unsupported(&generic_heif, ""));
         assert!(is_modern_unsupported(b"short", "heic"));
         assert!(!is_modern_unsupported(b"\x89PNG\r\n\x1a\n", "png"));
         assert!(!is_modern_unsupported(b"", "jpg"));

@@ -146,8 +146,7 @@ impl AppView {
             let manual_row = h_flex()
                 .items_center()
                 .gap(px(8.))
-                .px(px(12.))
-                .py(px(6.))
+                .py(px(12.))
                 .child(
                     input_shell(&s, ControlWidth::Auto)
                         .flex_1()
@@ -194,7 +193,6 @@ impl AppView {
             };
             rows.push(
                 div()
-                    .px(px(12.))
                     .py(px(8.))
                     .child(
                         div()

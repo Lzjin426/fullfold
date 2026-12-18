@@ -40,7 +40,9 @@ impl AppView {
         );
         let meta = dialog_meta(&d.kind, self.space);
         let focused = d.input_focused;
-        let can_confirm = validation.can_confirm;
+        let busy = d.busy;
+        let op_error = d.error.clone();
+        let can_confirm = validation.can_confirm && !busy;
         // 确认弹窗没有输入实体可聚焦；把焦点放到弹窗壳，保证 Esc/Enter 不依赖
         // 之前的网格焦点是否还在。关闭动画中不再抢焦点。
         if input.is_none() && !d.closing && !self.dialog_focus.is_focused(window) {
@@ -268,13 +270,16 @@ impl AppView {
             .items_center()
             .justify_center()
             .child(icon_el(IconName::CornerDownLeft, 10., ms.text2));
-        let hint = h_flex()
+        let danger_confirm_only = meta.danger && input.is_none();
+        let mut hint = h_flex()
             .gap(px(6.))
             .items_center()
             .text_size(px(11.))
-            .text_color(ms.text3)
-            .child(enter_keycap)
-            .child(meta.confirm_label)
+            .text_color(ms.text3);
+        if !danger_confirm_only {
+            hint = hint.child(enter_keycap).child(meta.confirm_label);
+        }
+        let hint = hint
             .child(keycap("Esc"))
             .child(crate::i18n::t("取消"));
 
@@ -282,18 +287,21 @@ impl AppView {
             &ms,
             cancel_key,
             SettingsButtonKind::Secondary,
-            cancel_hover,
-            true,
+            if busy { 0. } else { cancel_hover },
+            !busy,
         )
-        .cursor_pointer()
         .child(crate::i18n::t("取消"))
-        .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-            this.set_hover_target(cancel_key, if *hovered { 1. } else { 0. });
-            cx.notify();
-        }))
-        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-            this.cancel_dialog(cx);
-        }));
+        .when(!busy, |button| {
+            button
+                .cursor_pointer()
+                .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                    this.set_hover_target(cancel_key, if *hovered { 1. } else { 0. });
+                    cx.notify();
+                }))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.cancel_dialog(cx);
+                }))
+        });
 
         let confirm = button_shell(
             &ms,
@@ -306,7 +314,11 @@ impl AppView {
             if can_confirm { ok_hover } else { 0. },
             can_confirm,
         )
-        .child(meta.confirm_label)
+        .child(if busy {
+            crate::i18n::t("正在删除…")
+        } else {
+            meta.confirm_label
+        })
         .when(can_confirm, |button| {
             button
                 .cursor_pointer()
@@ -319,8 +331,18 @@ impl AppView {
                 }))
         });
 
-        let footer = h_flex()
+        let footer = v_flex()
             .flex_shrink_0()
+            .children(op_error.map(|err| {
+                div()
+                    .px(px(18.))
+                    .py(px(6.))
+                    .text_size(px(11.5))
+                    .text_color(ms.danger)
+                    .child(err)
+            }))
+            .child(
+                h_flex()
             .justify_between()
             .items_center()
             .px(px(18.))
@@ -335,6 +357,7 @@ impl AppView {
                     .items_center()
                     .child(cancel)
                     .child(confirm),
+            ),
             );
 
         let shell = v_flex()
@@ -419,7 +442,10 @@ impl AppView {
                         cx.stop_propagation();
                     }
                     "enter" | "return" => {
-                        if this.dialog_validation(cx).can_confirm {
+                        let is_danger_confirm = this.modal.dialog.as_ref().is_some_and(|d| {
+                            d.input.is_none() && dialog_meta(&d.kind, this.space).danger
+                        });
+                        if !is_danger_confirm && this.dialog_validation(cx).can_confirm {
                             this.confirm_dialog(cx);
                         }
                         cx.stop_propagation();
@@ -452,7 +478,11 @@ impl AppView {
                     0.,
                     0.,
                     0.,
-                    crate::ui::shared::modal_shell::scrim_alpha(p.is_dark) * prog,
+                    (if meta.danger {
+                        0.52
+                    } else {
+                        crate::ui::shared::modal_shell::scrim_alpha(p.is_dark)
+                    }) * prog,
                 ))
                 .child(shell),
         )
@@ -461,9 +491,9 @@ impl AppView {
     // ---------- 欢迎页 / 库切换 ----------
 
     /// 首次建库与切换库统一渲染悬浮卡片引导层；`can_cancel` 决定可关闭与切换文案。
-    pub fn render_welcome(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
+    pub fn render_welcome(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
         self.welcome.as_ref()?;
-        Some(self.render_first_run_onboarding(cx))
+        Some(self.render_first_run_onboarding(window, cx))
     }
 
     pub fn render_drag_overlay(&mut self, n: usize) -> Option<Div> {

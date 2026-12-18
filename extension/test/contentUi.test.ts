@@ -17,7 +17,10 @@ import { BRAND_ICON_DATA_URL, BRAND_ICON_FALLBACK_DATA_URL } from '../src/conten
 const sent: Array<Record<string, unknown>> = [];
 let uninstallDragSave: (() => void) | null = null;
 
-let saveReply: Record<string, unknown> = { ok: true, outcome: 'saved' };
+type SaveReply =
+  | Record<string, unknown>
+  | ((message: Record<string, unknown>) => Record<string, unknown> | Promise<Record<string, unknown>>);
+let saveReply: SaveReply = { ok: true, outcome: 'saved' };
 let captureReply: Record<string, unknown> = {
   ok: true,
   dataUrl: 'data:image/png;base64,AAAA',
@@ -54,7 +57,7 @@ function installChrome(): void {
         }
         if (sendGate) await sendGate;
         if (sendFailure) throw sendFailure;
-        return saveReply;
+        return typeof saveReply === 'function' ? await saveReply(message) : saveReply;
       },
       onMessage: { addListener: () => undefined, removeListener: () => undefined },
     },
@@ -171,6 +174,222 @@ describe('挑图画廊（页面内浮层）', () => {
       'https://example.com/c.jpg',
     ]);
     await vi.waitFor(() => expect(root.querySelector('.ff-gallery-backdrop')).toBeNull());
+  });
+
+  it('部分保存失败：原面板展示已保存 N / 未保存 M 与稍后，仅重试失败项且不重提成功项', async () => {
+    const { openGallery } = await import('../src/content/gallery');
+    openGallery({
+      images: images(),
+      pageUrl: 'https://example.com/post',
+      pageTitle: '示例文章',
+    });
+    const root = shadow();
+    const saveBtn = () => root.querySelector<HTMLButtonElement>('[data-role="save"]')!;
+    const cancelBtn = () =>
+      Array.from(root.querySelectorAll<HTMLButtonElement>('.ff-gallery-actions button')).find(
+        (btn) => btn.textContent === '取消' || btn.textContent === '稍后',
+      )!;
+    root.querySelector<HTMLButtonElement>('[data-role="select-all"]')!.click();
+    expect(root.querySelector('.ff-gallery-count')?.textContent).toBe('已选 3 张原图');
+
+    const sentUrls: string[][] = [];
+    let call = 0;
+    saveReply = (message) => {
+      call += 1;
+      const chosen = message.images as Array<{ url: string }>;
+      sentUrls.push(chosen.map((item) => item.url));
+      if (call === 1) {
+        return {
+          ok: false,
+          outcome: 'partial',
+          title: '图片保存结果',
+          savedCount: 2,
+          unsavedCount: 1,
+          retryable: true,
+          retryImages: [
+            { url: 'https://example.com/c.jpg', alt: 'C', caption: '', width: 500, height: 500 },
+          ],
+          reason: '图片地址无效或已失效（可能需要登录或稍后再试）',
+        };
+      }
+      return { ok: true, outcome: 'saved' };
+    };
+    saveBtn().click();
+    await vi.waitFor(() => expect(root.querySelector<HTMLElement>('.ff-gallery-result')?.hidden).toBe(false));
+    expect(sentUrls).toEqual([
+      ['https://example.com/a.jpg', 'https://example.com/b.jpg', 'https://example.com/c.jpg'],
+    ]);
+    expect(root.querySelector('.ff-gallery-result-title')?.textContent).toBe('图片保存结果');
+    const desc = root.querySelector('.ff-gallery-result-desc')?.textContent ?? '';
+    expect(desc).toContain('已保存 2 张，未保存 1 张');
+    expect(desc).toContain('图片地址无效或已失效');
+    expect(desc).toContain('重试未保存的 1 张');
+    expect(root.querySelector('.ff-gallery-count')?.textContent).toBe('已保存 2 张，未保存 1 张');
+    expect(saveBtn().textContent).toBe('重试 1 张');
+    expect(saveBtn().hidden).toBe(false);
+    expect(cancelBtn().textContent).toBe('稍后');
+    // 结果态锁定原选择与筛选，避免把已成功图片重新提交。
+    expect(root.querySelector<HTMLButtonElement>('[data-role="select-all"]')?.disabled).toBe(true);
+    expect(root.querySelector<HTMLButtonElement>('[data-role="invert"]')?.disabled).toBe(true);
+    const firstTile = root.querySelector<HTMLButtonElement>('.ff-pk-item')!;
+    firstTile.click();
+    expect(root.querySelector('.ff-gallery-count')?.textContent).toBe('已保存 2 张，未保存 1 张');
+
+    saveBtn().click();
+    await vi.waitFor(() => expect(root.querySelector('.ff-gallery-backdrop')).toBeNull());
+    expect(sentUrls).toHaveLength(2);
+    expect(sentUrls[1]).toEqual(['https://example.com/c.jpg']);
+    await vi.waitFor(() =>
+      expect(shadow().querySelector('.ff-toast')?.textContent ?? '').toContain(
+        '已将选中的 3 张原图存入 Fullfold',
+      ),
+    );
+  });
+
+  it('重试再次部分失败只累计未保存剩余项，不再带入之前成功项；稍后关闭不保留重试状态', async () => {
+    const { openGallery } = await import('../src/content/gallery');
+    openGallery({
+      images: images(),
+      pageUrl: 'https://example.com/post',
+      pageTitle: '示例文章',
+    });
+    let root = shadow();
+    const saveBtn = () => root.querySelector<HTMLButtonElement>('[data-role="save"]')!;
+    root.querySelector<HTMLButtonElement>('[data-role="select-all"]')!.click();
+    const sentUrls: string[][] = [];
+    let call = 0;
+    saveReply = (message) => {
+      call += 1;
+      const chosen = message.images as Array<{ url: string }>;
+      sentUrls.push(chosen.map((item) => item.url));
+      if (call === 1) {
+        return {
+          ok: false,
+          outcome: 'partial',
+          savedCount: 1,
+          unsavedCount: 2,
+          retryable: true,
+          retryImages: [
+            { url: 'https://example.com/b.jpg', alt: 'B', caption: '', width: 800, height: 600 },
+            { url: 'https://example.com/c.jpg', alt: 'C', caption: '', width: 500, height: 500 },
+          ],
+          reason: 'http_404',
+        };
+      }
+      if (call === 2) {
+        return {
+          ok: false,
+          outcome: 'partial',
+          savedCount: 1,
+          unsavedCount: 1,
+          retryable: true,
+          retryImages: [
+            { url: 'https://example.com/c.jpg', alt: 'C', caption: '', width: 500, height: 500 },
+          ],
+          reason: 'http_404',
+        };
+      }
+      return { ok: true, outcome: 'saved' };
+    };
+    saveBtn().click();
+    await vi.waitFor(() => expect(root.querySelector<HTMLElement>('.ff-gallery-result')?.hidden).toBe(false));
+    expect(root.querySelector('.ff-gallery-count')?.textContent).toBe('已保存 1 张，未保存 2 张');
+    expect(saveBtn().textContent).toBe('重试 2 张');
+    saveBtn().click();
+    await vi.waitFor(() =>
+      expect(root.querySelector('.ff-gallery-count')?.textContent).toBe('已保存 2 张，未保存 1 张'),
+    );
+    expect(sentUrls[1]).toEqual(['https://example.com/b.jpg', 'https://example.com/c.jpg']);
+    expect(saveBtn().textContent).toBe('重试 1 张');
+    saveBtn().click();
+    await vi.waitFor(() => expect(sentUrls).toHaveLength(3));
+    expect(sentUrls[2]).toEqual(['https://example.com/c.jpg']);
+    await vi.waitFor(() => expect(root.querySelector('.ff-gallery-backdrop')).toBeNull());
+
+    // 重新打开是全新状态：不继承上次选择或重试集合。
+    openGallery({
+      images: images(),
+      pageUrl: 'https://example.com/post',
+      pageTitle: '示例文章',
+    });
+    root = shadow();
+    expect(root.querySelector<HTMLElement>('.ff-gallery-result')?.hidden).toBe(true);
+    expect(root.querySelector('.ff-gallery-count')?.textContent).toBe('已选 0 张原图');
+    expect(root.querySelector<HTMLButtonElement>('[data-role="save"]')?.disabled).toBe(true);
+  });
+
+  it('拿不到可唯一定位的失败项时展示未保存计数但禁用重试，不提供全量重提入口', async () => {
+    const { openGallery } = await import('../src/content/gallery');
+    openGallery({
+      images: images(),
+      pageUrl: 'https://example.com/post',
+      pageTitle: '示例文章',
+    });
+    const root = shadow();
+    root.querySelector<HTMLButtonElement>('[data-role="select-all"]')!.click();
+    saveReply = {
+      ok: false,
+      outcome: 'partial',
+      savedCount: 2,
+      unsavedCount: 1,
+      retryable: false,
+      retryImages: [],
+      reason: '桌面端没有返回未保存图片的明细',
+    };
+    const saveBtn = root.querySelector<HTMLButtonElement>('[data-role="save"]')!;
+    saveBtn.click();
+    await vi.waitFor(() => expect(root.querySelector<HTMLElement>('.ff-gallery-result')?.hidden).toBe(false));
+    const desc = root.querySelector('.ff-gallery-result-desc')?.textContent ?? '';
+    expect(desc).toContain('已保存 2 张，未保存 1 张');
+    expect(desc).toContain('重新选择未保存的图片');
+    expect(saveBtn.hidden).toBe(true);
+    expect(saveBtn.disabled).toBe(true);
+    const cancelBtn = Array.from(
+      root.querySelectorAll<HTMLButtonElement>('.ff-gallery-actions button'),
+    ).find((btn) => btn.textContent === '稍后')!;
+    cancelBtn.click();
+    await vi.waitFor(() => expect(root.querySelector('.ff-gallery-backdrop')).toBeNull());
+  });
+
+  it('关闭画廊后旧请求迟到回包不写入新打开的画廊', async () => {
+    const pending: { resolve?: (value: Record<string, unknown>) => void } = {};
+    saveReply = () =>
+      new Promise<Record<string, unknown>>((resolve) => {
+        pending.resolve = resolve;
+      });
+    const { closeActiveGallery, openGallery } = await import('../src/content/gallery');
+    openGallery({
+      images: images(),
+      pageUrl: 'https://example.com/post',
+      pageTitle: '示例文章',
+    });
+    let root = shadow();
+    root.querySelector<HTMLButtonElement>('[data-role="select-all"]')!.click();
+    root.querySelector<HTMLButtonElement>('[data-role="save"]')!.click();
+    await vi.waitFor(() => expect(sent.some((msg) => msg.type === MSG_GALLERY_SAVE)).toBe(true));
+    // 页面内其他入口 closeActiveGallery 后重新打开画廊，旧回包必须被丢弃。
+    closeActiveGallery();
+    saveReply = { ok: true, outcome: 'saved' };
+    openGallery({
+      images: images(),
+      pageUrl: 'https://example.com/post',
+      pageTitle: '示例文章',
+    });
+    root = shadow();
+    pending.resolve?.({
+      ok: false,
+      outcome: 'partial',
+      savedCount: 2,
+      unsavedCount: 1,
+      retryable: true,
+      retryImages: [
+        { url: 'https://example.com/c.jpg', alt: 'C', caption: '', width: 500, height: 500 },
+      ],
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(root.querySelector<HTMLElement>('.ff-gallery-result')?.hidden).toBe(true);
+    expect(root.querySelector('.ff-gallery-count')?.textContent).toBe('已选 0 张原图');
   });
 
   it('Esc 关闭画廊并移除空 Shadow host（零残留）', async () => {
@@ -792,6 +1011,33 @@ describe('拖拽存原图与 Alt+右键（页面内浮层）', () => {
     await vi.waitFor(() => expect(document.getElementById('fullfold-content-root')).toBeNull(), {
       timeout: 3500,
     });
+  });
+
+  it('旧端格式转换长文案在接收区内换行展示，不以 504px 单行溢出视口', async () => {
+    const longNote =
+      '格式已转换：当前桌面端无法保留特殊格式原图，已将 1 张转为 WebP 保存（降级，原图未保留）';
+    saveReply = { ok: true, outcome: 'saved', degraded: true, note: longNote };
+    document.body.innerHTML = '<img id="pic" src="https://example.com/old.avif">';
+    const mod = await import('../src/content/dragSave');
+    uninstallDragSave = mod.uninstallDragSave;
+    mod.installDragSave();
+    const pic = document.getElementById('pic')!;
+    pointerDown(200, 300, pic);
+    pic.dispatchEvent(dragEvent('dragstart', 220, 310, { dataTransfer: { setDragImage: vi.fn() } }));
+    const l = layoutDropTarget(200, 300, window.innerWidth, window.innerHeight);
+    document.dispatchEvent(dragEvent('dragover', l.left + 20, l.top + 20));
+    document.dispatchEvent(dragEvent('drop', l.left + 20, l.top + 20));
+    await vi.waitFor(() => expect(shadow().querySelector('.ff-dock')?.classList.contains('done')).toBe(true));
+    const dock = shadow().querySelector<HTMLElement>('.ff-dock')!;
+    expect(dock.classList.contains('long')).toBe(true);
+    expect(dock.querySelector('.ff-dock-title')?.textContent).toBe(longNote);
+    const css = shadow().querySelector('style')?.textContent ?? '';
+    expect(css).toMatch(
+      /\.ff-dock\.done\.long\s*\{[^}]*width:\s*152px;[^}]*max-width:\s*calc\(100vw - 28px\);[^}]*height:\s*auto;/s,
+    );
+    expect(css).toMatch(
+      /\.ff-dock\.done\.long \.ff-dock-title\s*\{[^}]*white-space:\s*normal;[^}]*overflow-wrap:\s*anywhere;/s,
+    );
   });
 
   it('保存失败如实显示错误且不报已存原图', async () => {

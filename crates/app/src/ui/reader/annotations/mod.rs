@@ -14,10 +14,13 @@ use crate::palette::Palette;
 use super::*;
 
 pub(crate) mod actions;
+pub(crate) mod card;
+pub(crate) mod drafts;
 pub(crate) mod layout;
 pub(crate) mod margin;
 pub(crate) mod overlay;
 pub(crate) mod palette;
+pub(crate) mod panel;
 pub(crate) mod peek;
 pub(crate) mod toolbar;
 

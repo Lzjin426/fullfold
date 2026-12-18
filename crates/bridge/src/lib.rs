@@ -37,7 +37,8 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 pub use extension_reports::{
-    load_extension_reports, reports_path, ExtensionBrowserReport, ExtensionInfo,
+    clear_extension_reports, load_extension_reports, remove_extension_report, reports_path,
+    ExtensionBrowserReport, ExtensionInfo,
 };
 pub use pair_request::{
     PairRequestInfo, PairRequestSink, DEFAULT_PAIR_REQUEST_TTL, PAIR_REQUEST_COOLDOWN,
@@ -328,9 +329,19 @@ impl BridgeHandle {
     // 网页演示没有视频登录态会话：`/v1/video/session-cookies` 与 `video` 模块
     // 都是原生端能力，wasm 下不暴露这三个方法。
 
+    /// 网页演示没有浏览器记录。
+    pub fn remove_extension_browser(&self, _browser: &str) -> Result<bool, String> {
+        Ok(false)
+    }
+
     /// 网页演示没有已配对浏览器。
     pub fn revoke_all_tokens(&self) -> Result<(), String> {
         Ok(())
+    }
+
+    /// 网页演示没有已配对授权。
+    pub fn has_active_tokens(&self) -> bool {
+        false
     }
 
     /// 网页演示没有自动配对请求。
@@ -428,43 +439,51 @@ impl BridgeHandle {
         self.video_session.has(platform)
     }
 
-    /// 清除全部已配对浏览器（撤销所有 token 并落盘）。
-    pub fn revoke_all_tokens(&self) -> Result<(), String> {
-        self.tokens.revoke_all().map_err(|error| error.to_string())
-    }
-
-    /// 当前待确认的自动配对请求；没有或已过期返回 `None`。
-    pub fn pending_pair_request(&self) -> Option<PairRequestInfo> {
-        self.pair_requests
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .pending_info()
-    }
-
-    /// 允许一条待确认请求：签发并持久化正式 token，同时记录浏览器版本。
-    pub fn approve_pair_request(&self, request_id: &str) -> Result<(), String> {
-        let mut requests = self
-            .pair_requests
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        // 先校验再签发 token：无效/已过期/已处理的请求不能留下孤儿 token。
-        requests
-            .check_pending(request_id)
-            .map_err(|error| error.to_string())?;
-        let token = generate_token();
-        self.tokens
-            .add(&token)
-            .map_err(|error| error.to_string())?;
-        let (browser, version) = requests
-            .approve(request_id, token)
-            .map_err(|error| error.to_string())?;
-        drop(requests);
+    /// 从历史记录里移除单个浏览器（不撤销任何 token/授权，也不影响其他记录）。
+    pub fn remove_extension_browser(&self, browser: &str) -> Result<bool, String> {
         let mut registry = self
             .extension
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        registry.record(&browser, version.as_deref(), std::time::SystemTime::now());
-        Ok(())
+        registry.remove(browser)
+    }
+
+    /// 清除全部：撤销当前库全部 token、清空浏览器插件记录与节流状态、作废待确认
+    /// 配对请求并重置配对码「已使用」状态；与手工配对、自动审批、在途上报统一
+    /// 锁顺序线性化，任一步写盘失败都返回错误并回滚内存（恢复写盘也失败时如实说明）。
+    pub fn revoke_all_tokens(&self) -> Result<(), String> {
+        clear_all_state(
+            &self.pair,
+            &self.pair_requests,
+            &self.extension,
+            &self.tokens,
+        )
+    }
+
+    /// 当前内存中是否仍有已配对授权 token（供 App 按实际授权同步徽标）。
+    pub fn has_active_tokens(&self) -> bool {
+        !self.tokens.snapshot().is_empty()
+    }
+
+    /// 当前待确认的自动配对请求；没有或已过期返回 `None`。
+    pub fn pending_pair_request(&self) -> Option<PairRequestInfo> {
+        let mut requests = self
+            .pair_requests
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        requests.prune_expired();
+        drain_request_orphan_tokens(&mut requests, &self.tokens);
+        requests.pending_info()
+    }
+
+    /// 允许一条待确认请求：签发并持久化正式 token，同时记录浏览器版本。
+    pub fn approve_pair_request(&self, request_id: &str) -> Result<(), String> {
+        approve_pair_request_state(
+            &self.pair_requests,
+            &self.extension,
+            &self.tokens,
+            request_id,
+        )
     }
 
     /// 拒绝一条待确认请求（不签发 token）。
@@ -490,6 +509,101 @@ impl Drop for BridgeHandle {
     fn drop(&mut self) {
         self.stop();
     }
+}
+
+/// 清除全部共用的线性化临界区。
+///
+/// 全局加锁顺序：`pair → pair_requests → extension → tokens`，与手工 `/v1/pair`
+/// （pair → tokens）、自动配对审批（requests → extension → tokens）和在途上报
+/// （extension → tokens）一致；清除期间不会有并发新授权写入或被回滚覆盖。
+#[cfg(not(target_family = "wasm"))]
+fn clear_all_state(
+    pair: &Mutex<PairState>,
+    pair_requests: &Mutex<PairRequestState>,
+    extension: &Mutex<extension_reports::ExtensionRegistry>,
+    tokens: &TokenStore,
+) -> Result<(), String> {
+    let mut pair = pair
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut requests = pair_requests
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut registry = extension
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let previous_tokens = tokens.snapshot();
+    tokens.revoke_all().map_err(|error| error.to_string())?;
+    if let Err(clear_error) = registry.clear() {
+        // 记录写盘失败时把已撤销的 token 恢复；恢复写盘也失败时如实反馈，
+        // 不能只报记录错误而掩盖授权可能已被撤销。
+        return Err(match tokens.replace(previous_tokens) {
+            Ok(()) => clear_error,
+            Err(restore_error) => {
+                // token 已被撤销且无法恢复：作废配对请求槽，避免之后轮询到失效凭据。
+                requests.clear();
+                format!(
+                    "{clear_error}；恢复已撤销的 token 写盘失败：{restore_error}（当前库配对授权可能已被撤销）"
+                )
+            }
+        });
+    }
+    requests.clear();
+    pair.reset_used();
+    Ok(())
+}
+
+/// 在持有配对请求锁时定向撤销被覆盖/过期的未领取批准凭据；失败则保留待下次重试。
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn drain_request_orphan_tokens(
+    requests: &mut PairRequestState,
+    tokens: &TokenStore,
+) {
+    requests.drain_orphaned_tokens(|token| tokens.remove(token).is_ok());
+}
+
+/// 读取库内 token 文件，按 `TokenStore` 同一校验规则判断是否仍有有效授权。
+#[cfg(not(target_family = "wasm"))]
+pub fn token_file_has_active_tokens(path: &Path) -> bool {
+    token::token_file_has_valid_tokens(path)
+}
+
+/// 网页演示没有本地 token 文件，恒为无授权。
+#[cfg(target_family = "wasm")]
+pub fn token_file_has_active_tokens(_path: &Path) -> bool {
+    false
+}
+
+/// 自动配对批准共用的线性化临界区。
+///
+/// 锁顺序 `requests → extension → tokens`（全局 `pair → requests → extension → tokens`
+/// 的子集）。先在锁内确认未过期并标记已批准，再落盘 token；若 token 写盘失败则撤回
+/// 批准状态。批准在到期前完成后，即使落盘跨过 TTL，poll 的终态分支仍会把 token
+/// 交给扩展，不会留下孤儿凭据；清除全部等待同一 `requests` 锁，在线性化之后撤销 token。
+#[cfg(not(target_family = "wasm"))]
+fn approve_pair_request_state(
+    requests: &Mutex<PairRequestState>,
+    extension: &Mutex<extension_reports::ExtensionRegistry>,
+    tokens: &TokenStore,
+    request_id: &str,
+) -> Result<(), String> {
+    let mut requests = requests
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut registry = extension
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let token = generate_token();
+    let (browser, version) = requests
+        .approve(request_id, token.clone())
+        .map_err(|error| error.to_string())?;
+    if let Err(error) = tokens.add(&token) {
+        // token 没有落盘：恢复待确认，避免留下已批准却拿不到 token 的终态。
+        requests.cancel_approval(request_id);
+        return Err(error.to_string());
+    }
+    registry.record(&browser, version.as_deref(), std::time::SystemTime::now());
+    Ok(())
 }
 
 /// 启动桥；先加载 token，再探测端口并启动后台线程。
@@ -666,6 +780,314 @@ mod tests {
         let mut response = String::new();
         stream.read_to_string(&mut response).unwrap();
         response
+    }
+
+    #[test]
+    fn clear_all_serializes_with_in_progress_manual_pair() {
+        let dir = tempfile::tempdir().expect("临时目录");
+        let token_path = token_path_for(dir.path());
+        let reports_path = extension_reports::reports_path(dir.path().join("config"));
+        let (tx, _rx) = channel();
+        let handle = start(
+            BridgeConfig::new("123456", tx, status())
+                .with_bind_addr(SocketAddr::from(([127, 0, 0, 1], 0)))
+                .with_token_path(token_path)
+                .with_extension_reports_path(reports_path.clone()),
+        )
+        .expect("启动桥失败");
+        let old_token = "a".repeat(64);
+        handle.tokens.add(&old_token).expect("写入旧 token");
+        {
+            let mut pair = handle.pair.lock().unwrap();
+            pair.mark_used();
+        }
+        handle
+            .extension
+            .lock()
+            .unwrap()
+            .record("chrome", Some("0.2.9"), std::time::SystemTime::now());
+
+        // 模拟手工 /v1/pair 已持有 pair 锁并在临界区内准备签发 token。
+        let mut pair_guard = handle.pair.lock().unwrap();
+        let pair = handle.pair.clone();
+        let requests = handle.pair_requests.clone();
+        let extension = handle.extension.clone();
+        let tokens = handle.tokens.clone();
+        let clear_thread =
+            std::thread::spawn(move || clear_all_state(&pair, &requests, &extension, &tokens));
+        std::thread::sleep(Duration::from_millis(120));
+        assert!(
+            handle.tokens.contains(&old_token),
+            "清除全部必须等 pair 锁，不能在手工配对临界区内先撤销 token"
+        );
+        assert!(
+            handle.extension_info().browsers.contains_key("chrome"),
+            "清除全部阻塞期间不应提前清空记录"
+        );
+
+        // 临界区内追加并发新授权（手工配对签发 token 并标记配对码已使用）。
+        let new_token = "b".repeat(64);
+        handle.tokens.add(&new_token).expect("并发新 token 应可写入");
+        pair_guard.mark_used();
+        drop(pair_guard);
+        clear_thread
+            .join()
+            .expect("清除线程不应 panic")
+            .expect("清除全部应成功");
+
+        assert!(
+            handle.tokens.snapshot().is_empty(),
+            "清除必须线性化在手工配对之后并撤销其新授权"
+        );
+        assert!(!handle.pair_code().used, "配对码已使用状态应复位");
+        assert!(handle.extension_info().browsers.is_empty());
+        assert!(extension_reports::load_extension_reports(&reports_path).is_empty());
+    }
+
+    #[test]
+    fn clear_all_reports_token_restore_write_failure_alongside_report_failure() {
+        let dir = tempfile::tempdir().expect("临时目录");
+        let token_path = token_path_for(dir.path());
+        let blocker = dir.path().join("blocked");
+        std::fs::write(&blocker, b"x").unwrap();
+        let reports_path = blocker.join("extension_reports.json");
+        let (tx, _rx) = channel();
+        let handle = start(
+            BridgeConfig::new("123456", tx, status())
+                .with_bind_addr(SocketAddr::from(([127, 0, 0, 1], 0)))
+                .with_token_path(token_path)
+                .with_extension_reports_path(reports_path),
+        )
+        .expect("启动桥失败");
+        let old_token = "a".repeat(64);
+        handle.tokens.add(&old_token).expect("写入旧 token");
+        {
+            let mut pair = handle.pair.lock().unwrap();
+            pair.mark_used();
+        }
+        handle
+            .extension
+            .lock()
+            .unwrap()
+            .record("chrome", Some("0.2.9"), std::time::SystemTime::now());
+        // 第 1 次 token 写盘（撤销）成功，第 2 次（恢复回滚）注入失败。
+        handle.tokens.fail_persist_on_call(2);
+
+        let error = handle.revoke_all_tokens().expect_err("双写失败必须返回错误");
+        assert!(error.contains("写入浏览器插件记录失败"), "{error}");
+        assert!(error.contains("恢复已撤销的 token 写盘失败"), "{error}");
+        assert!(error.contains("可能已被撤销"), "{error}");
+        assert!(
+            handle.tokens.snapshot().is_empty(),
+            "恢复写盘失败后授权实际已撤销，不能假装仍在"
+        );
+        assert!(
+            handle.extension_info().browsers.contains_key("chrome"),
+            "记录写盘失败应保留原记录"
+        );
+        assert!(handle.pair_code().used, "失败时不能复位已连接状态");
+    }
+
+    #[test]
+    fn approve_during_expiry_delivers_token_instead_of_orphan() {
+        let dir = tempfile::tempdir().expect("临时目录");
+        let token_path = token_path_for(dir.path());
+        let reports_path = extension_reports::reports_path(dir.path().join("config"));
+        let (tx, _rx) = channel();
+        let handle = start(
+            BridgeConfig::new("123456", tx, status())
+                .with_bind_addr(SocketAddr::from(([127, 0, 0, 1], 0)))
+                .with_token_path(token_path.clone())
+                .with_extension_reports_path(reports_path)
+                .with_pair_request_ttl(Duration::from_millis(200))
+                .with_pair_request_cooldown(Duration::from_millis(0)),
+        )
+        .expect("启动桥失败");
+        handle
+            .pair_requests
+            .lock()
+            .unwrap()
+            .create("req-expire-race", "chrome", Some("0.2.9".to_string()))
+            .expect("创建待确认请求");
+        // 模拟 token 落盘很慢、跨过配对请求 TTL。
+        handle.tokens.delay_next_persist_ms(300);
+        handle
+            .approve_pair_request("req-expire-race")
+            .expect("有效期内开始的批准应完成");
+
+        let poll = handle
+            .pair_requests
+            .lock()
+            .unwrap()
+            .poll("req-expire-race");
+        let token = match poll {
+            crate::pair_request::PairRequestPoll::Approved(token) => token,
+            other => panic!("批准的终态必须在过期后仍可领取，不能遗留孤儿凭据：{other:?}"),
+        };
+        assert!(handle.tokens.contains(&token));
+        let persisted = std::fs::read_to_string(&token_path).expect("读取 token 文件");
+        assert!(persisted.contains(&token), "token 必须已落盘可交付");
+        assert_eq!(
+            handle.extension_info().browsers["chrome"]
+                .version
+                .as_deref(),
+            Some("0.2.9")
+        );
+    }
+
+    #[test]
+    fn approve_token_write_failure_restores_pending_without_orphan() {
+        let dir = tempfile::tempdir().expect("临时目录");
+        let token_path = token_path_for(dir.path());
+        let reports_path = extension_reports::reports_path(dir.path().join("config"));
+        let (tx, _rx) = channel();
+        let handle = start(
+            BridgeConfig::new("123456", tx, status())
+                .with_bind_addr(SocketAddr::from(([127, 0, 0, 1], 0)))
+                .with_token_path(token_path)
+                .with_extension_reports_path(reports_path)
+                .with_pair_request_ttl(Duration::from_secs(60)),
+        )
+        .expect("启动桥失败");
+        handle
+            .pair_requests
+            .lock()
+            .unwrap()
+            .create("req-approve-fail", "chrome", Some("0.2.9".to_string()))
+            .expect("创建待确认请求");
+        handle.tokens.fail_persist_on_call(1);
+        let error = handle
+            .approve_pair_request("req-approve-fail")
+            .expect_err("token 写盘失败必须返回错误");
+        assert!(error.contains("注入 token 写盘失败"), "{error}");
+        assert!(
+            handle
+                .pair_requests
+                .lock()
+                .unwrap()
+                .poll("req-approve-fail")
+                == crate::pair_request::PairRequestPoll::Pending,
+            "token 未落盘时请求应恢复为待确认，不能留下已批准终态"
+        );
+        assert!(!handle.has_active_tokens());
+        assert!(handle.extension_info().browsers.is_empty());
+        handle
+            .reject_pair_request("req-approve-fail")
+            .expect("恢复待确认后仍可正常拒绝");
+    }
+
+    #[test]
+    fn overwritten_unclaimed_token_removal_retries_after_persist_failure() {
+        let dir = tempfile::tempdir().expect("临时目录");
+        let token_path = token_path_for(dir.path());
+        let reports_path = extension_reports::reports_path(dir.path().join("config"));
+        let (tx, _rx) = channel();
+        let handle = start(
+            BridgeConfig::new("123456", tx, status())
+                .with_bind_addr(SocketAddr::from(([127, 0, 0, 1], 0)))
+                .with_token_path(token_path.clone())
+                .with_extension_reports_path(reports_path)
+                .with_pair_request_ttl(Duration::from_secs(60))
+                .with_pair_request_cooldown(Duration::from_millis(0)),
+        )
+        .expect("启动桥失败");
+        let existing = "c".repeat(64);
+        handle.tokens.add(&existing).expect("写入既有 Chrome token");
+        handle
+            .pair_requests
+            .lock()
+            .unwrap()
+            .create("req-retry-orphan-1", "safari", Some("0.2.6".to_string()))
+            .expect("创建待批准请求");
+        handle.approve_pair_request("req-retry-orphan-1").expect("批准应成功");
+        let orphan = handle
+            .tokens
+            .snapshot()
+            .into_iter()
+            .find(|token| token != &existing)
+            .expect("批准后应签发新 token");
+
+        // 覆盖终态请求会把未领取 token 放进待撤销队列；第一次写盘失败必须保留以便重试。
+        handle.tokens.fail_persist_on_call(1);
+        {
+            let mut requests = handle.pair_requests.lock().unwrap();
+            requests
+                .create("req-retry-orphan-2", "edge", Some("0.2.7".to_string()))
+                .expect("覆盖未领取的终态请求应成功");
+            drain_request_orphan_tokens(&mut requests, &handle.tokens);
+        }
+        assert!(handle.tokens.contains(&orphan), "撤销写盘失败时 token 不能被悄悄丢弃");
+        let persisted = std::fs::read_to_string(&token_path).expect("读取 token 文件");
+        assert!(persisted.contains(&orphan), "写盘失败时文件仍保持原授权");
+        assert!(persisted.contains(&existing));
+
+        // 下次观察重试定向移除：只去掉未领取的旧 token，既有 Chrome 授权保持不变。
+        assert!(
+            handle
+                .pending_pair_request()
+                .is_some_and(|pending| pending.request_id == "req-retry-orphan-2")
+        );
+        assert!(!handle.tokens.contains(&orphan), "重试后未领取 token 必须被撤销");
+        assert!(handle.tokens.contains(&existing), "既有授权不得被误撤");
+        let persisted = std::fs::read_to_string(&token_path).expect("读取 token 文件");
+        assert!(!persisted.contains(&orphan));
+        assert!(persisted.contains(&existing));
+
+        // 移除不存在的 token 不误报也不写盘。
+        assert!(!handle.tokens.remove(&orphan).expect("再次移除应安全返回 false"));
+        assert!(handle.tokens.contains(&existing));
+    }
+
+    #[test]
+    fn clear_waiting_for_approve_leaves_no_orphan_credential() {
+        let dir = tempfile::tempdir().expect("临时目录");
+        let token_path = token_path_for(dir.path());
+        let reports_path = extension_reports::reports_path(dir.path().join("config"));
+        let (tx, _rx) = channel();
+        let handle = start(
+            BridgeConfig::new("123456", tx, status())
+                .with_bind_addr(SocketAddr::from(([127, 0, 0, 1], 0)))
+                .with_token_path(token_path.clone())
+                .with_extension_reports_path(reports_path)
+                .with_pair_request_ttl(Duration::from_secs(60))
+                .with_pair_request_cooldown(Duration::from_millis(0)),
+        )
+        .expect("启动桥失败");
+        {
+            let mut pair = handle.pair.lock().unwrap();
+            pair.mark_used();
+        }
+        handle
+            .pair_requests
+            .lock()
+            .unwrap()
+            .create("req-approve-clear", "chrome", Some("0.2.9".to_string()))
+            .expect("创建待确认请求");
+        handle.tokens.delay_next_persist_ms(100);
+        let requests = handle.pair_requests.clone();
+        let extension = handle.extension.clone();
+        let tokens = handle.tokens.clone();
+        let approve_thread = std::thread::spawn(move || {
+            approve_pair_request_state(&requests, &extension, &tokens, "req-approve-clear")
+        });
+        std::thread::sleep(Duration::from_millis(20));
+        let pair = handle.pair.clone();
+        let requests = handle.pair_requests.clone();
+        let extension = handle.extension.clone();
+        let tokens = handle.tokens.clone();
+        let clear_result = clear_all_state(&pair, &requests, &extension, &tokens);
+        let _approve_result = approve_thread.join().expect("批准线程不应 panic");
+        assert!(clear_result.is_ok(), "{clear_result:?}");
+        assert!(!handle.has_active_tokens());
+        assert!(handle.extension_info().browsers.is_empty());
+        assert!(handle.pending_pair_request().is_none());
+        assert!(!handle.pair_code().used);
+        let persisted = std::fs::read_to_string(&token_path).unwrap_or_default();
+        let tokens_json = serde_json::from_str::<serde_json::Value>(&persisted)
+            .ok()
+            .and_then(|value| value.get("tokens").and_then(|tokens| tokens.as_array()).cloned())
+            .unwrap_or_default();
+        assert!(tokens_json.is_empty(), "清除后不得残留任何 token：{persisted}");
     }
 
     #[test]
@@ -868,6 +1290,10 @@ mod tests {
         assert_eq!(
             value["capabilities"]["video_drag_download"], true,
             "拖拽视频松手后自动下载能力位"
+        );
+        assert_eq!(
+            value["capabilities"]["original_preview"], true,
+            "原图与独立预览分离入库能力位（旧桌面端缺失时扩展转码并提示降级）"
         );
     }
 

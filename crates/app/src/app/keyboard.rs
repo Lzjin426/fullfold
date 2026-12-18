@@ -54,6 +54,9 @@ impl AppView {
     }
 
     pub(crate) fn handle_key_up(&mut self, ev: &KeyUpEvent, cx: &mut Context<Self>) {
+        if self.media_notes.editor.is_some() {
+            return;
+        }
         if ev.keystroke.key == "space" {
             self.finish_space_hold(cx);
         }
@@ -72,8 +75,51 @@ impl AppView {
             return;
         }
 
+        // 0.01 macOS ⌘Q：先于编辑框/弹窗路由，统一同步草稿并异步排空保存（可取消、可重试）。
+        if self.handle_app_quit_shortcut(ev, window, cx) {
+            return;
+        }
+
+        // 0.02 媒体标注编辑框：Esc 保留草稿并收起编辑框，Cmd/Ctrl+Enter 保存；
+        // 其它按键一律留给输入框/编辑器消费，绝不穿透关闭预览或切图。
+        if self.media_notes.editor.is_some() {
+            let composing = self
+                .media_notes
+                .editor
+                .as_ref()
+                .map(|editor| editor.input.read(cx).is_composing())
+                .unwrap_or(false);
+            if key == "escape" && !ev.is_held && !composing {
+                if self.navigation.context_menu.is_some() {
+                    self.navigation.context_menu = None;
+                } else {
+                    self.close_media_note_editor_stash(cx);
+                }
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
+            if cmd && matches!(key, "enter" | "return") && !composing {
+                self.save_media_note_editor(cx);
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
+            return;
+        }
+
         // 0.05 视频放大灯箱：Esc / F 退回正文原位续播；播放控制键直接转发到播放器。
         if self.video.lightbox.is_some() {
+            if key == "escape"
+                && !ev.is_held
+                && !cmd
+                && !mods.alt
+                && self.media_notes.panel_target.is_some()
+            {
+                self.close_media_notes_panel(cx);
+                cx.stop_propagation();
+                return;
+            }
             if !cmd && !mods.alt {
                 match key {
                     "escape" | "f" | "F" => self.close_video_lightbox(None, cx),
@@ -85,6 +131,16 @@ impl AppView {
                     "m" | "M" => self.snapshot_webview.eval_video_cmd("mute"),
                     _ => {}
                 }
+            }
+            return;
+        }
+
+        // 0.06 挑选配图浮层：Esc 关闭 / Enter 确认，其余按键吞掉绝不穿透主界面。
+        if self.clip_images.pick.is_some() {
+            if !ev.is_held && key == "escape" {
+                self.close_image_pick_sheet(cx);
+            } else if !ev.is_held && matches!(key, "enter" | "return") && !cmd && !mods.alt && !mods.shift {
+                self.confirm_image_pick_sheet(cx);
             }
             return;
         }
@@ -151,27 +207,65 @@ impl AppView {
         }
 
         // 0.2 剪藏右栏内联输入态（底部添加标签 / 编辑批注）
-        if let Some(clip) = &mut self.clip_reader {
-            if clip.tag_input.is_some() || clip.editing_hl.is_some() {
-                if key == "escape" && !ev.is_held {
+        let (has_tag_input, has_editing_hl) = self
+            .clip_reader
+            .as_ref()
+            .map(|clip| (clip.tag_input.is_some(), clip.editing_hl.is_some()))
+            .unwrap_or((false, false));
+        if has_tag_input || has_editing_hl {
+            if key == "escape" && !ev.is_held {
+                if let Some(clip) = &mut self.clip_reader {
                     clip.tag_input = None;
-                    if clip.editing_hl.is_some() {
-                        // Esc 取消批注编辑：不落盘，并吃掉随后可能到达的 Blur 提交。
-                        clip.hl_note_cancel = true;
-                        clip.peek_hl_id = None;
-                    }
-                    clip.editing_hl = None;
+                }
+                if has_editing_hl {
+                    // Esc 取消批注编辑：不落盘、只丢弃当前选段草稿（不改写已保存批注）。
+                    self.cancel_annotation_note_edit(cx);
+                } else {
                     cx.notify();
                 }
-                return;
             }
+            return;
         }
 
         // 0.3 欢迎页
         if self.welcome.is_some() {
-            if key == "escape" {
-                self.close_welcome();
+            let composing = self
+                .welcome
+                .as_ref()
+                .and_then(|w| w.name_input.as_ref())
+                .is_some_and(|i| i.read(cx).is_composing());
+            if key == "escape" && !composing {
+                if self.welcome.as_mut().filter(|w| w.place_menu_open).map(|w| w.place_menu_open = false).is_some() {
+                    cx.notify();
+                    return;
+                }
+                if self.handle_extension_guide_escape() {
+                    cx.notify();
+                    return;
+                }
+                let back_to_switch = self
+                    .welcome
+                    .as_mut()
+                    .filter(|w| w.can_cancel && w.mode_new && !w.busy)
+                    .map(|w| {
+                        w.mode_new = false;
+                        w.error = None;
+                        w.place_menu_open = false;
+                    })
+                    .is_some();
+                if !back_to_switch {
+                    self.close_welcome();
+                }
                 cx.notify();
+            } else if matches!(key, "enter" | "return")
+                && !ev.is_held
+                && !composing
+                && !cmd
+                && !mods.alt
+                && !mods.shift
+                && self.welcome.as_ref().is_some_and(|w| w.mode_new && !w.busy && w.ext_guide.is_none() && !w.place_menu_open)
+            {
+                self.onboarding_submit_new_library(cx);
             }
             return;
         }
@@ -278,6 +372,57 @@ impl AppView {
             return;
         }
 
+        if self.quiet.apple.arrange_menu_open || self.quiet.apple.filter_menu_open {
+            if key == "escape" {
+                self.close_apple_menus();
+                self.grid_focus.focus(window, cx);
+                cx.notify();
+                return;
+            }
+            if !cmd {
+                return;
+            }
+        }
+        if self.quiet.apple.album_picker_open {
+            if key == "escape" {
+                self.close_apple_menus();
+                self.grid_focus.focus(window, cx);
+                cx.notify();
+                return;
+            }
+            if !cmd {
+                return;
+            }
+        }
+        // iCloud 日期面板：Esc 收起并归还焦点；输入起止日期时不穿透全局单键。
+        if self.quiet.apple.date_jump_open {
+            let from_ent = self.quiet.apple.date_from_input.as_ref();
+            let to_ent = self.quiet.apple.date_to_input.as_ref();
+            let composing = from_ent.is_some_and(|i| i.read(cx).is_composing())
+                || to_ent.is_some_and(|i| i.read(cx).is_composing());
+            if key == "escape" && !composing {
+                self.close_apple_menus();
+                self.grid_focus.focus(window, cx);
+                cx.notify();
+                return;
+            }
+            if !cmd {
+                return;
+            }
+        }
+
+        // 0.82 媒体标注面板打开时：Esc 只收起面板，不关闭预览/清空选区。
+        if key == "escape"
+            && !ev.is_held
+            && !cmd
+            && !mods.alt
+            && self.media_notes.panel_target.is_some()
+        {
+            self.close_media_notes_panel(cx);
+            cx.stop_propagation();
+            return;
+        }
+
         // 0.85 预览层（单图灯箱 / 快看 / 详情）统一快捷键路由。
         if self.handle_preview_key(key, mods, cmd, ev, window, cx) {
             cx.notify();
@@ -342,14 +487,20 @@ impl AppView {
 
         // 0.45 阅读目录展开时，Esc 先收起目录，不穿透到阅读区与划词选择。
         if key == "escape" {
-            if let Some(clip) = &mut self.clip_reader {
-                if clip.toc_open() {
-                    clip.toc_pinned = false;
-                    clip.toc_hovered = false;
-                    clip.toc_dismissed = true;
-                    cx.notify();
-                    return;
+            let reduce_motion = cx.reduce_motion();
+            let now = web_time::Instant::now();
+            let dismissed = self.clip_reader.as_mut().is_some_and(|clip| {
+                let open = clip.toc_open()
+                    || !clip.toc_anim.done(now)
+                    || clip.toc_anim.value(now) > 0.001;
+                if open {
+                    clip.toc_dismiss(reduce_motion, now);
                 }
+                open
+            });
+            if dismissed {
+                cx.notify();
+                return;
             }
         }
 
@@ -409,6 +560,14 @@ impl AppView {
         // 6. 画廊主视图快捷键
         match key {
             "escape" => {
+                if self.clip_images.active {
+                    // 旧「剪藏配图」独立路由已移除：Esc 退出并回到当前图库视图。
+                    self.leave_clip_images_view();
+                    self.request_query(true);
+                    self.grid_focus.focus(window, cx);
+                    cx.notify();
+                    return;
+                }
                 let reader_typography = self
                     .clip_reader
                     .as_ref()

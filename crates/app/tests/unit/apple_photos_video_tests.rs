@@ -57,6 +57,7 @@ fn quiet_state_for_test() -> QuietState {
         external_tags: Default::default(),
         folder_filter: Default::default(),
         pending_reveal: None,
+        eagle_folders: None,
     }
 }
 
@@ -304,10 +305,12 @@ fn permission_change_hides_all_old_apple_state_until_new_scan_lands() {
             size: 10,
             width: 100,
             height: 100,
-            is_video: false,
+            is_video: false, is_screenshot: false,
             duration_ms: 0,
             favorite: false,
             source_id: "A/L0/OLD".into(),
+            source_tags: Vec::new(),
+            source_folder: String::new(),
         }],
         docs_total: 0,
     }));
@@ -391,10 +394,12 @@ fn permission_change_hides_all_old_apple_state_until_new_scan_lands() {
                 size: 20,
                 width: 200,
                 height: 200,
-                is_video: false,
+                is_video: false, is_screenshot: false,
                 duration_ms: 0,
                 favorite: false,
                 source_id: "A/L0/NEW".into(),
+                source_tags: Vec::new(),
+                source_folder: String::new(),
             }],
             docs_total: 0,
         },
@@ -530,6 +535,7 @@ fn apple_all_and_favorites_views_switch_and_count_from_full_gallery() {
             height: 3024,
             duration_ms: 0,
             is_video: false,
+            is_screenshot: false,
             is_favorite: true,
             created_ms: 2_000,
             bytes: 0,
@@ -541,6 +547,7 @@ fn apple_all_and_favorites_views_switch_and_count_from_full_gallery() {
             height: 1080,
             duration_ms: 12_000,
             is_video: true,
+            is_screenshot: false,
             is_favorite: false,
             created_ms: 1_000,
             bytes: 0,
@@ -638,11 +645,11 @@ fn cloud_placeholder_and_offline_fallback_copy_and_cache_state() {
         "原件在 iCloud 云端，联网后重试",
         "iCloud 云端",
         "正在从 iCloud 下载视频…",
-        "连接 Apple 照片",
+        "连接 iCloud 照片",
         "前往系统设置开启",
         "全部照片",
         "个人收藏",
-        "Apple / iCloud 照片",
+        "iCloud 照片",
         "正在加载高清预览…",
         "正在加载…",
         "点击加载",
@@ -1105,7 +1112,7 @@ fn occlusion_toggle_keeps_video_page_mount_key_and_progress_syncs_resume_sec() {
     let pages: Vec<_> = [false, true, false]
         .into_iter()
         .map(|occluded| {
-            crate::app::standalone_video_page(&standalone, occluded, true)
+            crate::app::standalone_video_page(&standalone, occluded, true, true)
                 .expect("探针就绪应生成播放页")
         })
         .collect();
@@ -1113,7 +1120,21 @@ fn occlusion_toggle_keeps_video_page_mount_key_and_progress_syncs_resume_sec() {
     assert_eq!(pages[1], pages[2], "解除遮挡不得改变 VideoPage");
     assert!(pages[0].autoplay, "遮挡态不得关闭 autoplay");
     assert_eq!(pages[0].resume_ms, Some(4500));
+    assert!(pages[0].native_controls, "遮挡回归默认保留原生控件");
     let mount_id = standalone.mount_id.as_str();
+    let host_page = crate::app::standalone_video_page(&standalone, false, true, false).unwrap();
+    assert!(!host_page.native_controls, "宿主时间轴分支透传 native_controls=false");
+    assert!(
+        crate::snapshot_webview::video_mount_changed(
+            Some(mount_id),
+            Some(&pages[0]),
+            None,
+            mount_id,
+            Some(&host_page),
+            None,
+        ),
+        "快看宿主时间轴与原控件分支切换必须重载页面"
+    );
     for page in &pages[1..] {
         assert!(
             !crate::snapshot_webview::video_mount_changed(
@@ -1137,6 +1158,7 @@ fn occlusion_toggle_keeps_video_page_mount_key_and_progress_syncs_resume_sec() {
     assert_eq!(video.standalone_resume.get("gallery:item-occ"), Some(&18.75));
     let page_after = crate::app::standalone_video_page(
         video.standalone.as_ref().unwrap(),
+        true,
         true,
         true,
     )
@@ -1190,12 +1212,12 @@ fn photokit_image_callback_only_reports_cloud_when_explicit() {
     // 空图没有云端标记：是失败，不是云端。
     let empty = classify_image_result(false, &meta(false, false, false, None));
     assert!(matches!(empty, ImageCallbackDecision::Failed(ref m) if m == crate::i18n::t("无法读取照片图像")));
-    // 超时是失败（可重试），绝不误判云端。
+    // 超时是独立可恢复超时（不冒充云端/永久失败）。
     match photo_read_timeout_outcome() {
-        ThumbOutcome::Failed(message) => {
+        ThumbOutcome::TimedOut(message) => {
             assert_eq!(message, crate::i18n::t("等待照片读取超时"));
         }
-        other => panic!("超时必须是可重试失败，实际：{other:?}"),
+        other => panic!("超时必须是可恢复 TimedOut，实际：{other:?}"),
     }
     // 临时/本地错误不冒充云端；明确要求联网/网络失败才判云端。
     assert!(matches!(
@@ -1522,4 +1544,61 @@ fn quiet_rescan_and_library_reset_cancel_auto_thumb_requests() {
     assert!(dispatched[0].cancel.load(Ordering::Relaxed));
     assert!(!state.apple.auto.finish_request(&key, dispatched[0].generation));
     assert!(state.apple.auto.queue.is_empty() && state.apple.auto.in_flight.is_empty());
+}
+
+#[test]
+fn apple_scan_rescan_hide_and_commit_clear_auto_and_thumb_failure_memory() {
+    use crate::state::apple_auto::{AppleAutoFailureKind, AppleAutoKey};
+
+    let mut state = quiet_state_for_test();
+    let thumb_path = |id: &str| {
+        PathBuf::from(format!(
+            "{}{id}",
+            fullfold_core::quiet_gallery::APPLE_PHOTO_SOURCE_PREFIX
+        ))
+    };
+    let seed = |state: &mut QuietState| {
+        let k1 = AppleAutoKey::new("A/L0/INV1", 512);
+        let k2 = AppleAutoKey::new("A/L0/INV2", 512);
+        state.apple.auto.mark_failed(k1.clone());
+        state.apple.auto.record_transient_failure(&k2, AppleAutoFailureKind::Timeout, 1_000);
+        state.thumbs.mark_failed((thumb_path("A/L0/INV1"), 512));
+        state
+            .thumbs
+            .mark_retryable_failure((thumb_path("A/L0/INV2"), 512), crate::platform::apple_photos::ThumbErrorKind::Timeout);
+    };
+    let assert_cleared = |state: &QuietState| {
+        assert!(state.apple.auto.failed.is_empty());
+        assert_eq!(state.apple.auto.retryable_len(), 0);
+        assert!(!state.thumbs.failed(&(thumb_path("A/L0/INV1"), 512)));
+        assert!(state.thumbs.failure_kind(&(thumb_path("A/L0/INV2"), 512)).is_none());
+    };
+
+    seed(&mut state);
+    state.begin_scan_target("apple", true);
+    assert_cleared(&state);
+
+    seed(&mut state);
+    state.prepare_apple_rescan("apple");
+    assert_cleared(&state);
+
+    seed(&mut state);
+    state.loaded_repo = Some("apple".into());
+    assert!(state.hide_if_loaded("apple"));
+    assert_cleared(&state);
+
+    seed(&mut state);
+    state.apple.active = true;
+    state.loaded_repo = Some("apple".into());
+    let gallery = QuietGallery {
+        total_images: 1,
+        uncategorized: vec![QuietImage {
+            rel: "A/L0/INV3".into(),
+            source_id: "A/L0/INV3".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    assert!(state.commit_scan("apple", PathBuf::from(APPLE_PHOTOS_REPO_PATH), gallery));
+    assert_cleared(&state);
 }

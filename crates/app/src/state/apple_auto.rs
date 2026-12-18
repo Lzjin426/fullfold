@@ -1,4 +1,4 @@
-//! Apple / iCloud 照片当前屏自动补图：真实窗口相交几何、停滚防抖状态与有界队列。
+//! iCloud 照片当前屏自动补图：真实窗口相交几何、停滚防抖状态与有界队列。
 //!
 //! 这里只做纯状态与几何判断（可由定向单测直接覆盖）；真正派发网络任务、写缓存和
 //! 校验权限上下文由 `app/apple_auto.rs` 负责。自动请求只拉目标尺寸缩略图，且只在
@@ -9,21 +9,56 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use gpui_kit::{Pixels, Size};
-use fullfold_core::quiet_gallery::QuietImage;
-
 use super::apple_preview::ApplePreviewPhase;
-use crate::masonry::owner_band;
-use crate::ui::quiet_gallery_view::{QuietCardPos, QuietFlatRow};
+use crate::ui::quiet_gallery_view::AppleTimelineLayout;
+pub(crate) use super::apple_auto_visible::{apple_visible_cards, apple_visible_cards_for_timeline};
 
 /// 停滚后的短停顿：约 400ms 内屏幕签名不变才允许自动发请求。
 pub(crate) const APPLE_AUTO_SETTLE_DELAY: Duration = Duration::from_millis(400);
 /// 自动网络缩略图请求的全局并发上限（严格不超过 2 个）。
 pub(crate) const APPLE_AUTO_MAX_INFLIGHT: usize = 2;
-/// 布局层卡片高度上限（与 `ui/quiet_gallery/layout.rs` 的 1200 夹取同口径）。
-/// 瀑布流长图可跨带，因此查可见卡片时必须回看足够多的前序带。
-const MASONRY_CARD_MAX_H: f32 = 1200.0;
+/// 自动补图等待队列上限（只服务当前屏，超出的可见项等后续轮次）。
+pub(crate) const APPLE_AUTO_QUEUE_CAP: usize = 96;
+/// 单键可恢复失败的最大自动尝试次数；达到后保留手动重试入口，显式关闭省流量可重置。
+pub(crate) const APPLE_AUTO_MAX_ATTEMPTS: u32 = 5;
+/// 可恢复失败表上限，避免长会话跨屏积累无界。
+pub(crate) const APPLE_AUTO_RETRY_CAP: usize = 256;
+const APPLE_AUTO_RETRY_MAX_MS: u64 = 30_000;
 
+/// 可恢复失败类别：与永久失败、云端占位完全分开。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AppleAutoFailureKind {
+    Canceled,
+    Busy,
+    Timeout,
+    InvalidData,
+}
+
+impl AppleAutoFailureKind {
+    fn base_backoff_ms(self) -> u64 {
+        match self {
+            AppleAutoFailureKind::Canceled => 300,
+            AppleAutoFailureKind::Busy => 500,
+            AppleAutoFailureKind::InvalidData => 800,
+            AppleAutoFailureKind::Timeout => 1_500,
+        }
+    }
+
+    pub(crate) fn backoff_ms(self, attempt: u32) -> u64 {
+        let shift = attempt.saturating_sub(1).min(6);
+        self.base_backoff_ms()
+            .saturating_mul(1u64 << shift)
+            .min(APPLE_AUTO_RETRY_MAX_MS)
+    }
+}
+
+/// 单键独立可重试状态：不写入永久 `failed`，不冒充云端。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct AppleAutoRetry {
+    pub(crate) attempts: u32,
+    pub(crate) next_at_ms: u64,
+    pub(crate) kind: AppleAutoFailureKind,
+}
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct AppleAutoKey {
     pub(crate) local_id: String,
@@ -87,14 +122,20 @@ pub(crate) struct AppleAutoDispatch {
 pub(crate) struct AppleAutoState {
     pub(crate) queue: VecDeque<AppleAutoKey>,
     pub(crate) in_flight: HashMap<AppleAutoKey, (u64, Arc<AtomicBool>)>,
-    /// 自动请求失败 / 超时 / 系统取消过的键：不再自动重试，只留手动点云朵或失败按钮。
+    /// 永久自动失败键（明确云端/本地永久错误）：不再自动重试，只留手动入口。
     pub(crate) failed: HashSet<AppleAutoKey>,
+    /// 可恢复失败（超时/拥塞/系统取消）的独立重试状态与退避时间。
+    pub(crate) retryable: HashMap<AppleAutoKey, AppleAutoRetry>,
+    /// 拥塞时的全局冷却截止时间（毫秒），防止队列满回包导致连续风暴派发。
+    pub(crate) global_backoff_until_ms: u64,
     pub(crate) screen: Option<AppleAutoScreen>,
     pub(crate) screen_stable: bool,
     pub(crate) settle_token: u64,
     pub(crate) timer_armed: bool,
     /// 跨换库保留的请求代次：旧库迟到回包绝不撞上新库新请求。
     pub(crate) next_generation: u64,
+    /// 关闭省流量时不在图库页：下一次进入图库的首次观察立即稳定并补当前屏。
+    force_next_observe: bool,
 }
 
 impl Default for AppleAutoState {
@@ -103,11 +144,14 @@ impl Default for AppleAutoState {
             queue: VecDeque::new(),
             in_flight: HashMap::new(),
             failed: HashSet::new(),
+            retryable: HashMap::new(),
+            global_backoff_until_ms: 0,
             screen: None,
             screen_stable: false,
             settle_token: 0,
             timer_armed: false,
             next_generation: 0,
+            force_next_observe: false,
         }
     }
 }
@@ -127,13 +171,133 @@ impl AppleAutoState {
         self.screen = None;
         self.screen_stable = false;
         self.timer_armed = false;
+        self.force_next_observe = false;
         self.settle_token = self.settle_token.wrapping_add(1);
     }
 
     /// 换库重置：撤销在途自动任务并清空失败记忆，代次保持不回退。
     pub(crate) fn reset_for_library(&mut self) {
         self.cancel_all();
+        self.invalidate_failures();
+    }
+
+    /// 重扫 / 重入 / 手动刷新 / 清缓存 / 权限变化：失效自动永久失败与可恢复重试状态。
+    pub(crate) fn invalidate_failures(&mut self) {
         self.failed.clear();
+        self.retryable.clear();
+        self.global_backoff_until_ms = 0;
+    }
+
+    /// 显式关闭省流量：重置退避与尝试次数，允许当前仍需要补图的键立即受控重试。
+    pub(crate) fn allow_retries_now(&mut self, now_ms: u64) {
+        for entry in self.retryable.values_mut() {
+            entry.attempts = 0;
+            entry.next_at_ms = now_ms;
+        }
+        self.global_backoff_until_ms = 0;
+    }
+
+    /// 记录本地缩略图超时 / 拥塞 / 取消后的可恢复状态（首次失败不直接变永久失败）。
+    pub(crate) fn record_local_failure(
+        &mut self,
+        key: &AppleAutoKey,
+        kind: AppleAutoFailureKind,
+        now_ms: u64,
+    ) -> Option<u64> {
+        let attempts = self.retryable.get(key).map(|e| e.attempts).unwrap_or(0);
+        let exhausted = attempts >= APPLE_AUTO_MAX_ATTEMPTS;
+        let delay = kind.backoff_ms(attempts.max(1));
+        let next_at_ms = if exhausted { u64::MAX } else { now_ms.saturating_add(delay) };
+        self.ensure_retry_capacity(key);
+        self.retryable.insert(
+            key.clone(),
+            AppleAutoRetry {
+                attempts,
+                next_at_ms,
+                kind,
+            },
+        );
+        if kind == AppleAutoFailureKind::Busy {
+            let until = now_ms.saturating_add(delay);
+            self.global_backoff_until_ms = self.global_backoff_until_ms.max(until);
+        }
+        (!exhausted).then_some(delay)
+    }
+
+    /// 记录自动请求的可恢复失败并推进指数退避；达最大次数后停止自动重试但保留手动入口。
+    pub(crate) fn record_transient_failure(
+        &mut self,
+        key: &AppleAutoKey,
+        kind: AppleAutoFailureKind,
+        now_ms: u64,
+    ) -> Option<u64> {
+        let prev = self.retryable.get(key).map(|e| e.attempts).unwrap_or(0);
+        let attempts = prev.saturating_add(1);
+        let exhausted = attempts >= APPLE_AUTO_MAX_ATTEMPTS;
+        let delay = kind.backoff_ms(attempts);
+        let next_at_ms = if exhausted { u64::MAX } else { now_ms.saturating_add(delay) };
+        self.ensure_retry_capacity(key);
+        self.retryable.insert(
+            key.clone(),
+            AppleAutoRetry {
+                attempts,
+                next_at_ms,
+                kind,
+            },
+        );
+        if kind == AppleAutoFailureKind::Busy {
+            let until = now_ms.saturating_add(delay);
+            self.global_backoff_until_ms = self.global_backoff_until_ms.max(until);
+        }
+        (!exhausted).then_some(delay)
+    }
+
+    fn ensure_retry_capacity(&mut self, incoming: &AppleAutoKey) {
+        if self.retryable.contains_key(incoming) || self.retryable.len() < APPLE_AUTO_RETRY_CAP {
+            return;
+        }
+        if let Some(evict) = self.retryable.keys().next().cloned() {
+            self.retryable.remove(&evict);
+        }
+    }
+
+    pub(crate) fn retry_blocked(&self, key: &AppleAutoKey, now_ms: u64) -> bool {
+        self.retryable.get(key).is_some_and(|entry| {
+            entry.attempts >= APPLE_AUTO_MAX_ATTEMPTS || now_ms < entry.next_at_ms
+        })
+    }
+
+    pub(crate) fn retry_entry(&self, key: &AppleAutoKey) -> Option<&AppleAutoRetry> {
+        self.retryable.get(key)
+    }
+
+    pub(crate) fn retryable_len(&self) -> usize {
+        self.retryable.len()
+    }
+
+    /// 最近一次可恢复重试到期前的等待毫秒；没有未来到期项返回 None。
+    pub(crate) fn next_retry_delay_ms(&self, now_ms: u64) -> Option<u64> {
+        let mut earliest: Option<u64> = None;
+        for entry in self.retryable.values() {
+            if entry.attempts >= APPLE_AUTO_MAX_ATTEMPTS {
+                continue;
+            }
+            if entry.next_at_ms > now_ms {
+                let wait = entry.next_at_ms - now_ms;
+                earliest = Some(earliest.map_or(wait, |cur| cur.min(wait)));
+            }
+        }
+        if self.global_backoff_until_ms > now_ms {
+            let wait = self.global_backoff_until_ms - now_ms;
+            earliest = Some(earliest.map_or(wait, |cur| cur.min(wait)));
+        }
+        earliest
+    }
+
+    /// 成功落地后清掉该资产所有尺寸的失败/重试记忆（不影响其它资产）。
+    pub(crate) fn mark_success(&mut self, key: &AppleAutoKey) {
+        self.failed.retain(|failed| failed.local_id != key.local_id);
+        self.retryable.retain(|retry, _| retry.local_id != key.local_id);
     }
 
     /// 手动请求出场的资产：只撤销该资产的自动排队/在途，其他自动任务与手动任务不受影响。
@@ -163,6 +327,7 @@ impl AppleAutoState {
 
     pub(crate) fn mark_failed(&mut self, key: AppleAutoKey) {
         self.queue.retain(|queued| queued != &key);
+        self.retryable.retain(|retry, _| retry.local_id != key.local_id);
         self.failed.insert(key);
     }
 
@@ -197,6 +362,21 @@ impl AppleAutoState {
             return AppleAutoObserve::Idle;
         }
         let screen = screen.expect("checked some");
+        if self.force_next_observe {
+            // 关闭省流量后的首次观察：跳过 400ms 停滚防抖，立即按真实视口稳定并补图。
+            self.force_next_observe = false;
+            self.cancel_inflight_and_queue();
+            self.settle_token = self.settle_token.wrapping_add(1);
+            self.timer_armed = false;
+            let empty = screen.cards.is_empty();
+            self.screen = Some(screen);
+            if empty {
+                self.screen_stable = false;
+                return AppleAutoObserve::Idle;
+            }
+            self.screen_stable = true;
+            return AppleAutoObserve::Stable;
+        }
         if self.screen.as_ref() == Some(&screen) {
             if screen.cards.is_empty() {
                 self.timer_armed = false;
@@ -230,6 +410,44 @@ impl AppleAutoState {
         }
     }
 
+    /// 关闭省流量 / 主动刷新当前屏：立即按当前时间线视口稳定并允许派发。
+    ///
+    /// 仍完全遵守 enabled / allowed / 空屏边界；返回是否可立即泵队列。
+    pub(crate) fn force_observe(
+        &mut self,
+        screen: Option<AppleAutoScreen>,
+        enabled: bool,
+        allowed: bool,
+    ) -> bool {
+        self.cancel_inflight_and_queue();
+        self.screen_stable = false;
+        self.timer_armed = false;
+        self.settle_token = self.settle_token.wrapping_add(1);
+        if !enabled {
+            self.screen = None;
+            self.force_next_observe = false;
+            return false;
+        }
+        if !allowed {
+            self.screen = None;
+            self.force_next_observe = true;
+            return false;
+        }
+        let Some(screen) = screen else {
+            self.screen = None;
+            self.force_next_observe = true;
+            return false;
+        };
+        self.force_next_observe = false;
+        let empty = screen.cards.is_empty();
+        self.screen = Some(screen);
+        if empty {
+            return false;
+        }
+        self.screen_stable = true;
+        true
+    }
+
     /// 停滚计时到期：重核当前布局/滚动快照与观察时的屏幕完全一致才标记稳定。
     pub(crate) fn after_settle(
         &mut self,
@@ -257,18 +475,24 @@ impl AppleAutoState {
         true
     }
 
-    /// 仅当前屏且已稳定的键才允许入队；重复键、在途、失败、非当前屏一律拒绝。
+    /// 仅当前屏且已稳定、未处于失败/退避状态的键才允许入队。
     pub(crate) fn enqueue(&mut self, key: &AppleAutoKey) -> bool {
+        self.enqueue_at(key, u64::MAX)
+    }
+
+    pub(crate) fn enqueue_at(&mut self, key: &AppleAutoKey, now_ms: u64) -> bool {
         if !self.screen_stable {
             return false;
         }
         let Some(screen) = self.screen.as_ref() else {
             return false;
         };
-        if !screen.contains(key)
-            || self.failed.contains(key)
+        if self.queue.len() >= APPLE_AUTO_QUEUE_CAP
+            || !screen.contains(key)
+            || self.is_failed(key)
             || self.in_flight.contains_key(key)
             || self.queue.contains(key)
+            || self.retry_blocked(key, now_ms)
         {
             return false;
         }
@@ -281,9 +505,13 @@ impl AppleAutoState {
         self.queue.retain(|key| keys.contains(key));
     }
 
-    /// 取出可派发的自动请求：未停稳不派发；严格不超过 2 个同时在途；每项独立取消对象。
+    /// 取出可派发的自动请求：未停稳/全局冷却中不派发；严格不超过 2 个同时在途。
     pub(crate) fn take_dispatch(&mut self) -> Vec<AppleAutoDispatch> {
-        if !self.screen_stable {
+        self.take_dispatch_at(u64::MAX)
+    }
+
+    pub(crate) fn take_dispatch_at(&mut self, now_ms: u64) -> Vec<AppleAutoDispatch> {
+        if !self.screen_stable || self.global_backoff_until_ms > now_ms {
             return Vec::new();
         }
         let Some(screen) = self.screen.as_ref() else {
@@ -299,6 +527,7 @@ impl AppleAutoState {
             if self.failed.contains(&key)
                 || self.in_flight.contains_key(&key)
                 || !visible.contains(&key)
+                || self.retry_blocked(&key, now_ms)
             {
                 continue;
             }
@@ -313,6 +542,17 @@ impl AppleAutoState {
             });
         }
         out
+    }
+
+    /// 某资产指定尺寸是否正在自动队列 / 在途（卡片据此显示加载而不是云端可点）。
+    pub(crate) fn pending_for(&self, local_id: &str, px: u32) -> bool {
+        self.queue
+            .iter()
+            .any(|key| key.local_id == local_id && key.px == px)
+            || self
+                .in_flight
+                .keys()
+                .any(|key| key.local_id == local_id && key.px == px)
     }
 
     /// 同代且仍在途的回包才受理；滚走/取消/手动避让后迟到的旧回包一律返回 false。
@@ -330,6 +570,26 @@ impl AppleAutoState {
     }
 }
 
+/// 与渲染同口径的布局键（视图模式 × 排列 + 行数 + 布局代次 + 可用宽度位）。
+pub(crate) fn apple_auto_screen_layout_key(
+    layout: &AppleTimelineLayout,
+    layout_builds: u64,
+    date_mode_index: u8,
+    layout_mode: crate::ui::quiet_gallery_view::AppleLayoutMode,
+) -> (u8, usize, u64, u32) {
+    let layout_index = match layout_mode {
+        crate::ui::quiet_gallery_view::AppleLayoutMode::Justified => 0u8,
+        crate::ui::quiet_gallery_view::AppleLayoutMode::Masonry => 1,
+        crate::ui::quiet_gallery_view::AppleLayoutMode::Square => 2,
+    };
+    (
+        date_mode_index.saturating_mul(3).saturating_add(layout_index),
+        layout.rows.len(),
+        layout_builds,
+        layout.avail_w.to_bits(),
+    )
+}
+
 /// 单张当前屏卡片的自动处理决策（纯函数，便于回归“本地命中不联网 / 手动避让”）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AppleAutoCardDecision {
@@ -345,7 +605,30 @@ pub(crate) fn apple_auto_card_decision(
     auto_failed: bool,
     manual_phase: Option<&ApplePreviewPhase>,
 ) -> AppleAutoCardDecision {
-    if has_memory_thumb || auto_failed {
+    apple_auto_card_decision_ex(
+        has_memory_thumb,
+        confirmed_cloud,
+        auto_failed,
+        false,
+        false,
+        false,
+        manual_phase,
+    )
+}
+
+/// 当前屏卡片完整决策：已确认云端或本地可恢复失败均可受控自动补图；
+/// 永久失败、退避中、本地已有图与手动请求在场都让路。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn apple_auto_card_decision_ex(
+    has_memory_thumb: bool,
+    confirmed_cloud: bool,
+    auto_failed: bool,
+    local_permanent_failed: bool,
+    local_retryable: bool,
+    retry_blocked: bool,
+    manual_phase: Option<&ApplePreviewPhase>,
+) -> AppleAutoCardDecision {
+    if has_memory_thumb || auto_failed || local_permanent_failed {
         return AppleAutoCardDecision::Ignore;
     }
     match manual_phase {
@@ -358,134 +641,27 @@ pub(crate) fn apple_auto_card_decision(
         ) => return AppleAutoCardDecision::Ignore,
         Some(ApplePreviewPhase::Idle) | None => {}
     }
-    if confirmed_cloud {
+    if retry_blocked {
+        return AppleAutoCardDecision::Ignore;
+    }
+    if confirmed_cloud || local_retryable {
         AppleAutoCardDecision::Enqueue
     } else {
         AppleAutoCardDecision::Ignore
     }
 }
 
-fn push_visible_image(
-    out: &mut Vec<AppleVisibleCard>,
-    flat: &[QuietImage],
-    flat_ix: usize,
-    px: u32,
-) {
-    let Some(image) = flat.get(flat_ix) else {
-        return;
-    };
-    if image.is_apple_photo() && !image.is_video {
-        out.push(AppleVisibleCard {
-            flat_ix,
-            local_id: image.source_id.clone(),
-            px,
-        });
-    }
-}
-
-/// 按与虚拟列表同一套实际排版几何，算出真正与窗口视口相交的 Apple 静态卡片。
-///
-/// - 瀑布流逐卡片检查矩形 `[card.y, card.y + card.h)` 与 `[top, bottom)` 相交，
-///   并回看足够多的前序带，避免漏掉从上一带伸入屏内的长图；
-/// - 行 / 列表模式按真实行高公式逐行相交，不把预取项或回调缓冲行当可见；
-/// - 仅返回 Apple 静态照片；普通外部目录图片不会进入自动补图队列。
-pub(crate) fn apple_visible_cards(
-    flat: &[QuietImage],
-    layout_key: (u8, usize, u64, u32),
-    bands: &[Vec<QuietCardPos>],
-    rows: &[QuietFlatRow],
-    row_sizes: &[Size<Pixels>],
-    row_card_h: f32,
-    scroll_top: f32,
-    viewport_h: f32,
-) -> Vec<AppleVisibleCard> {
-    if flat.is_empty()
-        || viewport_h <= 0.0
-        || !scroll_top.is_finite()
-        || !viewport_h.is_finite()
-    {
-        return Vec::new();
-    }
-    let top = if scroll_top <= 0.0 { 0.0 } else { scroll_top };
-    let bottom = top + viewport_h;
-    let (mode, cols) = (layout_key.0, layout_key.1);
-    let mut out = Vec::new();
-    if mode == 0 {
-        let band_h = crate::MASONRY_BAND.max(1.0);
-        // 与渲染期同一裁决：跨带卡片只在 owner_band 归属的那个带里产出一次。
-        let first_visible_band = (top / band_h).floor() as usize;
-        let lookback = ((top - MASONRY_CARD_MAX_H).max(0.0) / band_h).floor() as usize;
-        let start_band = lookback.saturating_sub(1);
-        let end_band = ((bottom / band_h).ceil() as usize)
-            .saturating_add(1)
-            .min(bands.len());
-        for band_ix in start_band..end_band {
-            let Some(band) = bands.get(band_ix) else {
-                continue;
-            };
-            for card in band {
-                if owner_band(card.y, card.h, first_visible_band) != Some(band_ix) {
-                    continue;
-                }
-                if card.y < bottom && card.y + card.h > top {
-                    push_visible_image(&mut out, flat, card.ix, 512);
-                }
-            }
-        }
-        out.sort_by_key(|card| card.flat_ix);
-        return out;
-    }
-    let cols = cols.max(1);
-    let Some(top_safe) = row_sizes.first().map(|size| size.height.as_f32()) else {
-        return Vec::new();
-    };
-    let Some(row_step) = row_sizes.get(1).map(|size| size.height.as_f32()) else {
-        return Vec::new();
-    };
-    if row_step <= 0.0 || row_card_h <= 0.0 || rows.len() < 2 {
-        return Vec::new();
-    }
-    let data_rows = rows.len().saturating_sub(2);
-    if data_rows == 0 {
-        return Vec::new();
-    }
-    let px = if mode >= 2 { 256 } else { 512 };
-    let first_d = if top <= top_safe {
-        0
-    } else {
-        ((top - top_safe) / row_step).floor() as usize
-    };
-    let end_d = if bottom <= top_safe {
-        0
-    } else {
-        (((bottom - top_safe) / row_step).ceil() as usize).min(data_rows)
-    };
-    for data_ix in first_d..end_d {
-        let Some(row) = rows.get(data_ix + 1) else {
-            continue;
-        };
-        if row.start == usize::MAX {
-            continue;
-        }
-        let y = top_safe + data_ix as f32 * row_step;
-        if !(y < bottom && y + row_card_h > top) {
-            continue;
-        }
-        for offset in 0..cols {
-            let flat_ix = row.start.saturating_add(offset);
-            if flat_ix >= flat.len() {
-                break;
-            }
-            push_visible_image(&mut out, flat, flat_ix, px);
-        }
-    }
-    out
-}
-
 impl super::quiet::ApplePhotosState {
     /// 取消全部自动补图队列与在途任务（不影响手动预览 / 视频请求）。
     pub(crate) fn cancel_auto_requests(&mut self) {
         self.auto.cancel_all();
+        self.auto_retry_token = self.auto_retry_token.wrapping_add(1);
+        self.auto_retry_armed_until_ms = 0;
+    }
+
+    /// 重扫 / 重入 / 手动刷新 / 清缓存 / 权限变化：失效自动永久失败与可恢复重试状态。
+    pub(crate) fn invalidate_auto_failures(&mut self) {
+        self.auto.invalidate_failures();
     }
 }
 

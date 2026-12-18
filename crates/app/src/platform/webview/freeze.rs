@@ -385,7 +385,8 @@ pub fn video_mount_changed(
                     && a.poster == b.poster
                     && a.title == b.title
                     && a.autoplay == b.autoplay
-                    && a.is_gif == b.is_gif))
+                    && a.is_gif == b.is_gif
+                    && a.native_controls == b.native_controls))
         }
         _ => true,
     }

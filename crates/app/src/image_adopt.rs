@@ -4,7 +4,7 @@
 //! 全部落在 `fullfold-core`。任何迟到的后台回包都按「库代次 + 当前展示文章 +
 //! 请求序号」三重校验后丢弃；切库 / 切文绝不把旧结果落到新页面。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use gpui_kit::*;
 
@@ -66,6 +66,8 @@ pub(crate) struct ImageAdoptState {
     pub status_round: u64,
     /// 在飞请求：归一化目标键 → 请求序号。
     pub pending: HashMap<String, u64>,
+    /// 恢复请求报错后的待复核反馈：状态批回包后按真实状态区分已恢复缺出处与真失败。
+    pub restore_feedback: Option<crate::app::image_restore_feedback::PendingRestoreFeedback>,
 }
 
 impl ImageAdoptState {
@@ -85,18 +87,41 @@ pub(crate) struct AdoptFlowState {
     pub library_generation: u64,
     /// 全局递增的请求序号：文章内 pending 映射配合校验。
     pub request_seq: u64,
-    /// 待定位的图库条目 `(item_id, 是否已发起查询)`。
-    pub pending_gallery_locate: Option<(ItemId, bool)>,
+    /// 待定位的图库条目 `(原库根路径, item_id, 是否已发起查询)`，严格绑定原库与原图。
+    pub pending_gallery_locate: Option<(std::path::PathBuf, ItemId, bool)>,
     /// 快照页内一次性配图菜单当前展开的目标 `(item_id, dest)`（用于诊断与防过期误加）。
     pub snapshot_menu: Option<(ItemId, String)>,
 }
 
-/// 菜单 / 灯箱工具栏入口文案：已入库显示「✓ 已加入图库」，其余显示「＋ 加入图库」。
+/// 校验「保存后定位」目标是否仍属于当前打开的资料库，避免切库后跳到错误图库。
+pub(crate) fn saved_item_matches_library(
+    current_root: Option<&std::path::Path>,
+    target_root: &std::path::Path,
+) -> bool {
+    current_root.is_some_and(|root| root == target_root)
+}
+
+/// 单张配图入口点击动作：已记出处才定位；回收站确认恢复；缺出处显式补记采纳，浏览不写库。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ArticleImageEntryAction { Locate(ItemId), Restore(ItemId), Adopt }
+
+pub(crate) fn article_image_entry_action(
+    state: Option<&ArticleImageState>,
+) -> ArticleImageEntryAction {
+    match state {
+        Some(ArticleImageState::InGallery { id }) => ArticleImageEntryAction::Locate(id.clone()),
+        Some(ArticleImageState::InTrash { id }) => ArticleImageEntryAction::Restore(id.clone()),
+        _ => ArticleImageEntryAction::Adopt,
+    }
+}
+
+/// 菜单 / 灯箱工具栏入口文案：已记入出处显示「✓ 已加入图库」；同图已在库但缺出处
+/// 显示「补记出处」（显式点击才写入）；其余显示「＋ 加入图库」。
 pub(crate) fn adopt_entry_label(state: Option<&ArticleImageState>) -> &'static str {
-    if matches!(state, Some(ArticleImageState::InGallery { .. })) {
-        crate::i18n::t("✓ 已加入图库")
-    } else {
-        crate::i18n::t("＋ 加入图库")
+    match state {
+        Some(ArticleImageState::InGallery { .. }) => crate::i18n::t("✓ 已加入图库"),
+        Some(ArticleImageState::InGalleryUnlinked { .. }) => crate::i18n::t("补记出处"),
+        _ => crate::i18n::t("＋ 加入图库"),
     }
 }
 
@@ -125,7 +150,7 @@ impl AppView {
         self.image_adopt_flow.request_seq.max(1)
     }
 
-    fn clip_shows_item(&self, article_id: &ItemId) -> bool {
+    pub(crate) fn clip_shows_item(&self, article_id: &ItemId) -> bool {
         self.clip_reader.as_ref().is_some_and(|clip| {
             &clip.id == article_id
                 && clip
@@ -185,6 +210,7 @@ impl AppView {
             clip.image_adopt.dests = dests.clone();
             clip.image_adopt.statuses.clear();
             clip.image_adopt.pending.clear();
+            clip.image_adopt.restore_feedback = None;
         }
         if self.fake_backend || cfg!(target_family = "wasm") {
             cx.notify();
@@ -225,16 +251,16 @@ impl AppView {
             return;
         }
         let state = clip.image_adopt.statuses.get(&key).cloned();
-        match state {
-            Some(ArticleImageState::InGallery { id }) => {
+        match article_image_entry_action(state.as_ref()) {
+            ArticleImageEntryAction::Locate(id) => {
                 self.request_locate_gallery_item(id, cx);
                 return;
             }
-            Some(ArticleImageState::InTrash { id }) => {
+            ArticleImageEntryAction::Restore(id) => {
                 self.open_adopt_restore_dialog(article_id, key, id, cx);
                 return;
             }
-            _ => {}
+            ArticleImageEntryAction::Adopt => {}
         }
         let request_id = self.next_adopt_seq();
         let library_gen = self.image_adopt_flow.library_generation;
@@ -362,6 +388,8 @@ impl AppView {
             ime_key_consumed: Rc::new(Cell::new(false)),
             anim,
             closing: false,
+            busy: false,
+            error: None,
         });
         cx.notify();
     }
@@ -390,6 +418,7 @@ impl AppView {
             return;
         }
         let Ok(statuses) = result else {
+            self.resolve_restore_feedback_after_statuses(cx);
             return;
         };
         let mut map = HashMap::new();
@@ -398,6 +427,35 @@ impl AppView {
         }
         if let Some(clip) = &mut self.clip_reader {
             clip.image_adopt.statuses = map;
+        }
+        self.resolve_restore_feedback_after_statuses(cx);
+        let mut removed = 0usize;
+        if self
+            .clip_images
+            .pick
+            .as_ref()
+            .is_some_and(|pick| pick.article_id == article_id)
+        {
+            let (dests, statuses) = self
+                .clip_reader
+                .as_ref()
+                .map(|clip| (clip.image_adopt.dests.clone(), clip.image_adopt.statuses.clone()))
+                .unwrap_or_default();
+            let usable: HashSet<String> =
+                state::clip_images::pick_usable_keys(&dests, &statuses)
+                    .into_iter()
+                    .collect();
+            if let Some(pick) = &mut self.clip_images.pick {
+                let before = pick.selected.len();
+                pick.selected.retain(|key| usable.contains(key));
+                removed = before - pick.selected.len();
+            }
+        }
+        if removed > 0 {
+            self.show_notice(crate::i18n::tf(
+                "已排除 {count} 张不可用配图",
+                &[("count", format!("{removed}"))],
+            ));
         }
         cx.notify();
     }
@@ -429,18 +487,51 @@ impl AppView {
         }
         match result {
             Ok(AdoptImageOutcome::Added { id }) => {
-                self.set_clip_image_status(&key, ArticleImageState::InGallery { id });
-                let notice = if copy {
-                    crate::i18n::t("已保存独立副本到图库（收件箱）")
+                self.clip_images.sources.remove(&id);
+                self.set_clip_image_status(&key, ArticleImageState::InGallery { id: id.clone() });
+                if let Some(library_root) = self.lib.as_ref().map(|lib| lib.root.clone()) {
+                    let (title, body) = if copy {
+                        (
+                            crate::i18n::t("已保存副本"),
+                            crate::i18n::t("已保存独立副本到图库（收件箱），原文图片已保留。"),
+                        )
+                    } else {
+                        (
+                            crate::i18n::t("已加入图库"),
+                            crate::i18n::t("已加入图库（收件箱），剪藏和图库共用同一张原图。"),
+                        )
+                    };
+                    self.notices.apply(
+                        crate::ui::notifications::NoticeRequest::Important {
+                            key: "adopt-saved".into(),
+                            title: title.into(),
+                            body: body.into(),
+                            tone: crate::ui::notifications::Tone::Success,
+                            action: Some(crate::ui::notifications::NoticeAction::LocateGalleryItem {
+                                library_root,
+                                item_id: id,
+                            }),
+                        },
+                        web_time::Instant::now(),
+                    );
                 } else {
-                    crate::i18n::t("已加入图库（收件箱）")
-                };
-                self.show_notice(notice.to_string());
+                    let notice = if copy {
+                        crate::i18n::t("已保存独立副本到图库（收件箱）")
+                    } else {
+                        crate::i18n::t("已加入图库（收件箱）")
+                    };
+                    self.show_notice(notice.to_string());
+                }
                 self.refresh_stats();
             }
             Ok(AdoptImageOutcome::AlreadyInGallery { id }) => {
+                self.clip_images.sources.remove(&id);
                 self.set_clip_image_status(&key, ArticleImageState::InGallery { id: id.clone() });
-                self.request_locate_gallery_item(id, cx);
+                if let Some(library_root) = self.lib.as_ref().map(|lib| lib.root.clone()) {
+                    self.locate_saved_gallery_item(library_root, id, cx);
+                } else {
+                    self.request_locate_gallery_item(id, cx);
+                }
             }
             Ok(AdoptImageOutcome::InTrash { id }) => {
                 self.set_clip_image_status(&key, ArticleImageState::InTrash { id: id.clone() });
@@ -504,6 +595,7 @@ impl AppView {
         }
         match result {
             Ok(()) => {
+                self.clip_images.sources.remove(&item_id);
                 self.set_clip_image_status(
                     &key,
                     ArticleImageState::InGallery {
@@ -512,24 +604,44 @@ impl AppView {
                 );
                 self.refresh_stats();
                 self.show_notice(crate::i18n::t("已恢复图库图片并定位").to_string());
-                self.request_locate_gallery_item(item_id, cx);
+                if let Some(library_root) = self.lib.as_ref().map(|lib| lib.root.clone()) {
+                    self.locate_saved_gallery_item(library_root, item_id, cx);
+                } else {
+                    self.request_locate_gallery_item(item_id, cx);
+                }
             }
-            Err(error) => {
-                self.notify_important(
-                    "adopt-image",
-                    crate::i18n::t("恢复图库图片失败"),
-                    crate::error_copy::humanize(&error),
-                    true,
-                    None,
-                );
-            }
+            Err(error) => self.handle_article_image_restore_failed(article_id, key, item_id, error, cx),
         }
         cx.notify();
     }
 
-    /// 请求切到图库并定位指定条目（从下一帧统一发起，避免点击回调里重入渲染）。
+    /// 从提醒卡定位已保存/导入的图片：严格绑定原资料库与原图 ID，切库后拒绝跳转。
+    pub(crate) fn locate_saved_gallery_item(
+        &mut self,
+        library_root: std::path::PathBuf,
+        item_id: ItemId,
+        cx: &mut Context<Self>,
+    ) {
+        if !saved_item_matches_library(self.lib.as_ref().map(|lib| lib.root.as_path()), &library_root) {
+            self.show_notice(crate::i18n::t("这张图片保存在另一个资料库，请先切回原库。").into());
+            cx.notify();
+            return;
+        }
+        if self.modal.overlay.is_some() {
+            self.dismiss_preview_immediately();
+        }
+        self.request_locate_gallery_item(item_id, cx);
+    }
+
+    /// 请求切到图库并定位指定条目（从下一帧统一发起，绑定当前库根路径）。
     pub(crate) fn request_locate_gallery_item(&mut self, id: ItemId, cx: &mut Context<Self>) {
-        self.image_adopt_flow.pending_gallery_locate = Some((id, false));
+        let Some(library_root) = self.lib.as_ref().map(|lib| lib.root.clone()) else {
+            return;
+        };
+        if self.modal.overlay.is_some() {
+            self.dismiss_preview_immediately();
+        }
+        self.image_adopt_flow.pending_gallery_locate = Some((library_root, id, false));
         cx.notify();
     }
 
@@ -539,13 +651,22 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((id, started)) = self.image_adopt_flow.pending_gallery_locate.clone() else {
+        let Some((library_root, id, started)) = self.image_adopt_flow.pending_gallery_locate.clone()
+        else {
             return;
         };
+        if !saved_item_matches_library(self.lib.as_ref().map(|lib| lib.root.as_path()), &library_root) {
+            self.image_adopt_flow.pending_gallery_locate = None;
+            return;
+        }
         if started {
             return;
         }
-        self.image_adopt_flow.pending_gallery_locate = Some((id, true));
+        if self.modal.overlay.is_some() {
+            self.dismiss_preview_immediately();
+        }
+        self.image_adopt_flow.pending_gallery_locate = Some((library_root, id, true));
+        self.leave_clip_images_view();
         self.flush_editing(cx);
         self.navigation.nav = crate::NavSel::All;
         self.navigation.conds = Default::default();
@@ -566,9 +687,14 @@ impl AppView {
 
     /// 图库列表回包后定位目标条目；找不到时给明确提示而不是静默停在旧结果。
     pub(crate) fn apply_pending_gallery_locate(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some((id, true)) = self.image_adopt_flow.pending_gallery_locate.clone() else {
+        let Some((library_root, id, true)) = self.image_adopt_flow.pending_gallery_locate.clone()
+        else {
             return false;
         };
+        if !saved_item_matches_library(self.lib.as_ref().map(|lib| lib.root.as_path()), &library_root) {
+            self.image_adopt_flow.pending_gallery_locate = None;
+            return false;
+        }
         if self.space != AppSpace::Gallery {
             return false;
         }

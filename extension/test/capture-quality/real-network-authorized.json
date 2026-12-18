@@ -1,0 +1,114 @@
+{
+  "schemaVersion": 1,
+  "kind": "real-network-authorization-list",
+  "enabled": false,
+  "offlineResults": false,
+  "policy": "此清单独立于离线剪藏质量测试。只有取得页面作者或站点明确授权、且确认不含私人数据的公开样本才能登记；离线测试不读取、不执行本清单，也不访问网络。禁止记录真实账户、Cookie、Token、私人内容或把截图写入 git。",
+  "requiredSampleFields": [
+    "id",
+    "platform",
+    "scenarioId",
+    "publicUrl",
+    "authorization.approved",
+    "authorization.authorizedBy",
+    "authorization.authorizedAt",
+    "authorization.scope",
+    "privacyReview",
+    "screenshotLocationOutsideGit"
+  ],
+  "samples": [],
+  "audit": {
+    "auditedAt": "2026-12-18",
+    "scope": "当前 capture-quality-x-xhs 工作树与仓库文档/测试",
+    "authorizedSamples": 0,
+    "reusablePublicSamplesFound": false,
+    "liveChecksExecuted": 0,
+    "note": "未在范围内发现已登记授权或可复用的两站公开样本；未访问真实站点、私人账号或抓取未授权内容。"
+  },
+  "pendingMinimalSamples": [
+    {
+      "id": "pending-x-single-multi-image",
+      "platform": "X",
+      "scenarioIds": [
+        "x-single-multi-image",
+        "common-payload-contract"
+      ],
+      "minimumSample": "公开无登录单帖，含 4 张及以上原图、作者、时间、正文与互动/评论噪音。",
+      "authorizationStatus": "pending"
+    },
+    {
+      "id": "pending-x-thread",
+      "platform": "X",
+      "scenarioIds": [
+        "x-thread-truncation"
+      ],
+      "minimumSample": "公开无登录同作者长串（31 条及以上），穿插多图或引用并带他人回复。",
+      "authorizationStatus": "pending"
+    },
+    {
+      "id": "pending-x-quote-images",
+      "platform": "X",
+      "scenarioIds": [
+        "x-quote-media-attribution"
+      ],
+      "minimumSample": "公开无登录主帖与引用推均含配图（各至少 2 图），可核对主/引归属与引用元信息。",
+      "authorizationStatus": "pending"
+    },
+    {
+      "id": "pending-x-long-article",
+      "platform": "X",
+      "scenarioIds": [
+        "x-article-longform"
+      ],
+      "minimumSample": "公开无登录 X 长文章，含封面/标题/列表/代码块/行内图/引用图。",
+      "authorizationStatus": "pending"
+    },
+    {
+      "id": "pending-xhs-single",
+      "platform": "Xiaohongshu",
+      "scenarioIds": [
+        "xhs-single-image"
+      ],
+      "minimumSample": "公开无登录单图笔记，含标题、正文、作者、日期、标签与评论/推荐噪音。",
+      "authorizationStatus": "pending"
+    },
+    {
+      "id": "pending-xhs-multi",
+      "platform": "Xiaohongshu",
+      "scenarioIds": [
+        "xhs-multi-image-order-missing",
+        "common-partial-success",
+        "common-payload-contract"
+      ],
+      "minimumSample": "公开无登录多图笔记（至少 4 图）；缺图分支由授权范围内可控阻断单张图请求或经单独授权的破图样本触发，不修改线上内容。",
+      "authorizationStatus": "pending"
+    },
+    {
+      "id": "pending-xhs-untitled",
+      "platform": "Xiaohongshu",
+      "scenarioIds": [
+        "xhs-untitled"
+      ],
+      "minimumSample": "公开无登录的无标题笔记，正文含多段与配图。",
+      "authorizationStatus": "pending"
+    },
+    {
+      "id": "pending-xhs-video",
+      "platform": "Xiaohongshu",
+      "scenarioIds": [
+        "xhs-video-dom-fallback"
+      ],
+      "minimumSample": "公开无登录视频笔记，含可观测 poster/视频 DOM 与 blob 直链。",
+      "authorizationStatus": "pending"
+    },
+    {
+      "id": "pending-xhs-login-wall",
+      "platform": "Xiaohongshu",
+      "scenarioIds": [
+        "xhs-login-restricted"
+      ],
+      "minimumSample": "公开无登录访问时出现登录墙的页面，且页面可含上一篇残留主世界状态；严禁登录私人账号或读取 Cookie。",
+      "authorizationStatus": "pending"
+    }
+  ]
+}

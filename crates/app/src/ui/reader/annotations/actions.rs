@@ -88,8 +88,12 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.flush_highlight_note(cx);
+        self.stash_active_annotation_draft(cx);
         let hl_id = hl_id.to_string();
+        let initial = self
+            .current_annotation_draft(&hl_id)
+            .map(str::to_string)
+            .unwrap_or(initial);
         let input = cx.new(|cx| {
             let mut st = TextareaState::new(window, cx)
                 .placeholder(crate::i18n::t("写下你的批注…"))
@@ -104,15 +108,16 @@ impl AppView {
         fh.focus(window, cx);
         let hl_id_sub = hl_id.clone();
         let sub = cx.subscribe_in(&input, window, move |this, ent, ev: &InputEvent, _, cx| {
-            // Enter 保存；Shift+Enter 由输入框换行，不提交。
-            let commit = match ev {
-                InputEvent::PressEnter { secondary, shift } => !*secondary && !*shift,
-                InputEvent::Blur => true,
-                _ => false,
-            };
-            if commit {
+            // 仅 Enter（不含 Shift）保存落盘；输入实时记草稿，失焦暂存草稿不落盘。
+            if matches!(ev, InputEvent::Change) {
+                let text = ent.read(cx).value().to_string();
+                this.update_annotation_draft_live(&hl_id_sub, text, cx);
+            } else if note_commits_on(ev) {
                 let text = ent.read(cx).value().trim().to_string();
                 this.commit_highlight_note(&hl_id_sub, text, cx);
+            } else if note_stashes_on(ev) {
+                let text = ent.read(cx).value().to_string();
+                this.stash_annotation_draft_for(&hl_id_sub, text, cx);
             }
         });
         if let Some(clip) = &mut self.clip_reader {
@@ -238,6 +243,9 @@ impl AppView {
             }
             (item.id.clone(), item.highlights.clone())
         };
+        if note.is_some() {
+            self.remove_annotation_draft(&id, hl_id);
+        }
         self.sync_clip_highlights(cx);
         self.bg.send(Job::Patch {
             id,
@@ -249,23 +257,20 @@ impl AppView {
         cx.notify();
     }
 
-    /// 旧调用名兼容：直接进入批注编辑。
-    pub fn start_edit_highlight_note(
-        &mut self,
-        hl_id: String,
-        initial: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.begin_annotation_note_edit(&hl_id, initial, window, cx);
-    }
-
-    /// 取消当前批注编辑：不落盘，并吃掉随后可能到达的 Blur 提交。
+    /// 取消当前批注编辑：不落盘、只丢弃当前选段草稿（不改写已保存批注），并吃掉随后可能到达的 Blur。
     pub fn cancel_annotation_note_edit(&mut self, cx: &mut Context<Self>) {
-        if let Some(clip) = &mut self.clip_reader {
+        let target = if let Some(clip) = &mut self.clip_reader {
+            let hl_id = clip.editing_hl.as_ref().map(|(id, _, _)| id.clone());
+            let article_id = clip.displayed_item_id().cloned();
             clip.hl_note_cancel = true;
             clip.editing_hl = None;
             clip.peek_hl_id = None;
+            article_id.zip(hl_id)
+        } else {
+            None
+        };
+        if let Some((article_id, hl_id)) = target {
+            self.remove_annotation_draft(&article_id, &hl_id);
         }
         self.sync_clip_highlights(cx);
         cx.notify();
@@ -300,7 +305,7 @@ impl AppView {
     }
 
     pub fn commit_highlight_note(&mut self, hl_id: &str, note: String, cx: &mut Context<Self>) {
-        let (id, list) = {
+        let (id, list, changed) = {
             let Some(clip) = &mut self.clip_reader else {
                 return;
             };
@@ -321,22 +326,24 @@ impl AppView {
             let Some(item) = &mut clip.item else {
                 return;
             };
+            let article_id = item.id.clone();
             let changed = item
                 .highlights
                 .iter()
                 .find(|h| h.id == hl_id)
                 .is_some_and(|h| h.note != note);
             if !changed {
-                cx.notify();
-                return;
+                (article_id, Vec::new(), false)
+            } else {
+                clip.hl_history.record(&item.highlights);
+                if let Some(h) = item.highlights.iter_mut().find(|h| h.id == hl_id) {
+                    h.note = note;
+                }
+                (article_id, item.highlights.clone(), true)
             }
-            clip.hl_history.record(&item.highlights);
-            if let Some(h) = item.highlights.iter_mut().find(|h| h.id == hl_id) {
-                h.note = note;
-            }
-            (item.id.clone(), item.highlights.clone())
         };
-        if id.is_empty() {
+        self.remove_annotation_draft(&id, hl_id);
+        if !changed || id.is_empty() {
             cx.notify();
             return;
         }
@@ -349,6 +356,35 @@ impl AppView {
         });
         self.sync_clip_highlights(cx);
         self.show_notice(crate::i18n::t("已保存批注").into());
+        cx.notify();
+    }
+
+    /// 边注卡单条复制：引文附带当前生效批注（未提交草稿一并带上并提示）。
+    pub(crate) fn copy_annotation_highlight(&mut self, hl_id: &str, cx: &mut Context<Self>) {
+        let lib_root = self.current_library_root();
+        let live = self.active_editing_note_snapshot(cx);
+        let live_ref = live.as_ref().map(|(id, text)| (id.as_str(), text.as_str()));
+        let copied = {
+            let Some(item) = self.clip_reader.as_ref().and_then(|c| c.item.as_ref()) else {
+                return;
+            };
+            let Some(hl) = item.highlights.iter().find(|h| h.id == hl_id) else {
+                return;
+            };
+            let (eff, is_draft) = self
+                .annotation_drafts
+                .resolve_with_live(&lib_root, &item.id, hl, live_ref);
+            let (text, dc) =
+                super::drafts::format_single_highlight_copy(&hl.quote, eff, is_draft);
+            let notice = if dc > 0 {
+                super::drafts::copy_annotations_notice(1, dc)
+            } else {
+                crate::i18n::t("已复制选中文本").into()
+            };
+            (text, notice)
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(copied.0));
+        self.show_notice(copied.1);
         cx.notify();
     }
 
@@ -376,7 +412,7 @@ impl AppView {
             }
             clip.active_hl_color = color.clone();
             clip.active_hl_id = Some(hl_id.to_string());
-            clip.active_hl_pill_open = true;
+            clip.anno_palette_id = None;
             (item.id.clone(), item.highlights.clone())
         };
         self.settings.reader_hl_color = color;
@@ -455,6 +491,9 @@ impl AppView {
             if clip.peek_hl_id.as_deref() == Some(hl_id) {
                 clip.peek_hl_id = None;
             }
+            if clip.anno_palette_id.as_deref() == Some(hl_id) {
+                clip.anno_palette_id = None;
+            }
             let Some(item) = &mut clip.item else {
                 return;
             };
@@ -471,6 +510,7 @@ impl AppView {
         if removed.is_none() {
             return;
         }
+        self.remove_annotation_draft(&id, hl_id);
         self.sync_clip_highlights(cx);
         self.bg.send(Job::Patch {
             id: id.clone(),

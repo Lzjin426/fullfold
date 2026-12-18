@@ -11,6 +11,7 @@ import type {
 import type { CollectedPageImage } from './collect';
 import type { ExtractedArticle as PageArticle } from './article';
 import type { ExtractedVideo } from './inlineVideo';
+import { validateTemplateLimits, type ClipTemplate } from './templates';
 import { MAX_ARTICLE_VIDEOS, isHttpMediaUrl, toAttachedVideoItems } from './inlineVideo';
 
 export const MAX_PAGE_IMAGES = 50;
@@ -62,6 +63,9 @@ export function buildImagesPayload(
       width: Math.max(0, Math.round(img.width || 0)),
       height: Math.max(0, Math.round(img.height || 0)),
       role,
+      ...(img.fallbackUrls && img.fallbackUrls.length > 0
+        ? { fallback_urls: Array.from(new Set(img.fallbackUrls.filter((url) => url && url !== img.url))) }
+        : {}),
       ...(img.author?.trim() ? { author: img.author.trim() } : {}),
       ...(img.sourceUrl?.trim() ? { source_url: img.sourceUrl.trim() } : {}),
       ...(img.exif ? { exif: img.exif } : {}),
@@ -89,6 +93,10 @@ export interface ExtractedArticle {
   snapshotBackgroundImages?: string[];
   /** 正文原位视频；封面（http(s)）会并入载荷图片，供浏览器登录态本地化。 */
   videos?: ExtractedVideo[];
+  /** 每张图片主 URL 对应的降级候选（按质量顺序）。 */
+  imageFallbacks?: Record<string, string[]>;
+  /** 可选三类模板；缺省保持普通正文。 */
+  template?: ClipTemplate;
 }
 
 /** 文章图片候选计划：先封面后正文图，去重后截断到单篇上限。 */
@@ -97,6 +105,16 @@ export interface ArticleImagePlan {
   all: Array<{ url: string; role: ImageRole }>;
   /** 实际进入载荷的前 N 张。 */
   kept: Array<{ url: string; role: ImageRole }>;
+}
+
+/** 载荷边界再预检一次：任何超限/非法模板都不发送，正文、快照与配图保持原样。 */
+export function validTemplateForPayload(template: ClipTemplate | null | undefined): ClipTemplate | undefined {
+  if (!template) return undefined;
+  try {
+    return validateTemplateLimits(template) ? template : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export function planArticleImages(extracted: ExtractedArticle): ArticleImagePlan {
@@ -110,8 +128,13 @@ export function planArticleImages(extracted: ExtractedArticle): ArticleImagePlan
     all.push({ url, role });
   };
 
+  const template = validTemplateForPayload(extracted.template);
   if (extracted.cover) add(extracted.cover, 'cover');
   for (const url of extracted.inlineImages) add(url, 'inline');
+  // 模板图片与正文同队列本地化；即使调用方未预先把它们并入 inlineImages 也不漏下。
+  if (template?.kind === 'product') {
+    for (const image of template.images) add(image.url, 'inline');
+  }
   // 视频封面按正文内联图下载：浏览器登录态直拉字节，后端落盘后重写 `<video poster>`。
   // 纯视频无配图时第一张封面就是条目封面；已经有配图文章绝不被视频封面顶替。
   for (const video of extracted.videos ?? []) {
@@ -145,7 +168,17 @@ export function buildArticlePayload(
   extracted: ExtractedArticle,
   options?: CaptureOptions,
 ): ArticleCapturePayload {
-  const images: ArticlePayloadImage[] = planArticleImages(extracted).kept;
+  const template = validTemplateForPayload(extracted.template);
+  const images: ArticlePayloadImage[] = planArticleImages({ ...extracted, template }).kept.map(({ url, role }) => {
+    const fallbacks = Array.from(
+      new Set((extracted.imageFallbacks?.[url] ?? []).filter((item) => item && item !== url)),
+    );
+    return {
+      url,
+      role,
+      ...(fallbacks.length > 0 ? { fallback_urls: fallbacks } : {}),
+    };
+  });
 
   const payload: ArticleCapturePayload = {
     kind: 'article',
@@ -155,6 +188,7 @@ export function buildArticlePayload(
       html: extracted.html,
       text: extracted.text,
       reading_min: readMinutes(extracted.text),
+      ...(template ? { template } : {}),
     },
     images,
   };

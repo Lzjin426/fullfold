@@ -363,6 +363,7 @@ fn video_mode_visibility_and_player_page() {
             autoplay: true,
             resume_ms: None,
             is_gif: false,
+            native_controls: true,
         }),
         occluded: false,
         destroy: false,
@@ -430,6 +431,7 @@ fn occluded_video_first_mount_and_reload_defer_autoplay_until_unoccluded() {
             autoplay: true,
             resume_ms: None,
             is_gif: false,
+            native_controls: true,
         }),
         occluded,
         destroy: false,
@@ -526,6 +528,7 @@ fn player_html_escapes_and_encodes() {
         autoplay: true,
         resume_ms: Some(12_500),
         is_gif: false,
+        native_controls: true,
     });
     assert!(!html.contains("<script>alert"), "标题必须转义");
     assert!(html.contains("&lt;script&gt;"), "标题必须转义为实体");
@@ -541,6 +544,46 @@ fn player_html_escapes_and_encodes() {
     assert!(html.contains("autoplay"), "autoplay=true 必须输出 autoplay 属性");
     assert!(html.contains("resumeSec=12.500"), "resume_ms 必须注入续播秒数");
     assert!(html.contains("video-progress"), "播放页必须回传播放进度 IPC");
+}
+
+#[test]
+fn native_controls_mode_change_reloads_page_but_resume_does_not() {
+    let base = VideoPage {
+        video_id: "v0".to_string(),
+        file: "original.mp4".to_string(),
+        poster: None,
+        title: "快看视频".to_string(),
+        autoplay: true,
+        resume_ms: None,
+        is_gif: false,
+        native_controls: false,
+    };
+    let mut native = base.clone();
+    native.native_controls = true;
+    assert!(
+        video_mount_changed(
+            Some("cap_1"),
+            Some(&base),
+            None,
+            "cap_1",
+            Some(&native),
+            None,
+        ),
+        "快看宿主时间轴与原控件分支切换必须重载播放页"
+    );
+    let mut resumed = base.clone();
+    resumed.resume_ms = Some(9_000);
+    assert!(
+        !video_mount_changed(
+            Some("cap_1"),
+            Some(&base),
+            None,
+            "cap_1",
+            Some(&resumed),
+            None,
+        ),
+        "进度续播不得因 native_controls 相同触发重载"
+    );
 }
 
 #[test]

@@ -7,95 +7,159 @@
   </head>
   <body>
     <main class="app" id="app">
-      <!-- 极简顶栏：Fullfold 正式图标 + 连接状态圆点 + 小齿轮设置 -->
+      <!-- 顶栏：品牌 + 设置 + 收起（中性 v9 面板） -->
       <header class="top-bar" id="top-bar">
         <div class="brand-row">
-          <img class="brand-icon" src="icons/32.png" width="20" height="20" alt="Fullfold" />
+          <img class="brand-icon" src="icons/32.png" width="22" height="22" alt="Fullfold" />
           <span class="brand-name">Fullfold</span>
         </div>
-        <div class="head-right">
-          <button
-            id="recheck-btn"
-            class="conn-btn"
-            type="button"
-            aria-label="连接状态，点击重新检测"
-            data-i18n-aria-label="连接状态，点击重新检测"
-            data-i18n-title="连接状态"
-            title="连接状态"
-          >
-            <span id="bridge-badge" class="conn-dot" aria-hidden="true"></span>
-            <span id="bridge-badge-text" class="conn-text"></span>
-          </button>
-          <button
-            id="settings-toggle"
-            class="icon-btn gear-toggle"
-            type="button"
-            aria-label="设置"
-            data-i18n-aria-label="设置"
-            aria-expanded="false"
-            aria-controls="settings-drawer"
-            title="设置"
-            data-i18n-title="设置"
-          >
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-          </button>
-        </div>
+        <span class="sp"></span>
+        <button
+          id="settings-toggle"
+          class="icon-btn gear-toggle"
+          type="button"
+          aria-label="设置"
+          data-i18n-aria-label="设置"
+          aria-expanded="false"
+          aria-controls="settings-drawer"
+          title="设置"
+          data-i18n-title="设置"
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"/><circle cx="12" cy="12" r="3"/></svg>
+        </button>
+        <button
+          id="close-popup-btn"
+          class="icon-btn"
+          type="button"
+          aria-label="关闭弹窗"
+          data-i18n-aria-label="关闭弹窗"
+          title="关闭弹窗"
+          data-i18n-title="关闭弹窗"
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+        </button>
       </header>
 
       <!-- 顶部固定提示区：永远紧贴顶栏，不随主体滚动 -->
       <div id="banner-slot" class="banner-slot" role="status" aria-live="polite"></div>
 
       <div class="ext-body" id="ext-body">
-        <!-- 方案 A：自动匹配待确认视图（6 位码作为折叠兜底） -->
-        <section id="pair-panel" class="pair-panel hidden" aria-label="连接 Fullfold 桌面端" data-i18n-aria-label="连接 Fullfold 桌面端">
-          <div id="pair-title" class="pair-title" data-i18n="检测到运行中的 Fullfold">检测到运行中的 Fullfold</div>
-          <div id="pair-desc" class="pair-desc" data-i18n="发送请求后，在桌面端顶部点一次「允许」即可永久连接。">发送请求后，在桌面端顶部点一次「允许」即可永久连接。</div>
-          <div id="pair-status" class="pair-status hidden"></div>
-          <button id="pair-link" class="link-btn pair-link" type="button" data-i18n="改用 6 位配对码">改用 6 位配对码</button>
-          <div id="pair-code-wrap" class="pair-code-wrap">
-            <input
-              id="pair-code"
-              class="pair-input"
-              inputmode="numeric"
-              maxlength="6"
-              placeholder="6 位配对码"
-              data-i18n-placeholder="6 位配对码"
-              autocomplete="one-time-code"
-              aria-label="6 位配对码"
-              data-i18n-aria-label="6 位配对码"
-            />
-            <button id="pair-btn" class="pair-code-btn" type="button" data-i18n="配对">配对</button>
-          </div>
-        </section>
-
         <div id="main-content" class="main-content">
           <section id="article-pane" class="pane" aria-label="剪藏当前页面" data-i18n-aria-label="剪藏当前页面">
-            <!-- 绝对主角：剪藏当前网页 -->
-            <button id="save-article-btn" class="btn-main" type="button">
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>
+            <!-- 未配对视图：自动匹配待确认（6 位码作为折叠兜底） -->
+            <section id="pair-panel" class="pair-panel hidden" aria-label="连接 Fullfold 桌面端" data-i18n-aria-label="连接 Fullfold 桌面端">
+              <div class="request-head">
+                <span class="request-ico" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22v-5"/><path d="M15 8V2"/><path d="M17 8a1 1 0 0 1 1 1v4a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V9a1 1 0 0 1 1-1z"/><path d="M9 8V2"/></svg>
+                </span>
+                <div id="pair-title" class="pair-title" data-i18n="检测到运行中的 Fullfold">检测到运行中的 Fullfold</div>
+              </div>
+              <div id="pair-desc" class="pair-desc" data-i18n="发送请求后，在桌面端顶部点一次「允许」即可永久连接。">发送请求后，在桌面端顶部点一次「允许」即可永久连接。</div>
+              <div id="pair-status" class="pair-status hidden"></div>
+              <button id="pair-link" class="link-btn pair-link" type="button" data-i18n="改用 6 位配对码">改用 6 位配对码</button>
+              <div id="pair-code-wrap" class="pair-code-wrap">
+                <input
+                  id="pair-code"
+                  class="pair-input"
+                  inputmode="numeric"
+                  maxlength="6"
+                  placeholder="6 位配对码"
+                  data-i18n-placeholder="6 位配对码"
+                  autocomplete="one-time-code"
+                  aria-label="6 位配对码"
+                  data-i18n-aria-label="6 位配对码"
+                />
+                <button id="pair-btn" class="pair-code-btn" type="button" data-i18n="配对">配对</button>
+              </div>
+            </section>
+
+            <!-- 当前网页预览 -->
+            <div id="article-view" class="view-body">
+              <div class="plug-story">
+                <span class="page-thumb" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg>
+                </span>
+                <div class="story-text">
+                  <strong id="page-title" class="page-title" data-i18n="当前网页">当前网页</strong>
+                  <small id="page-meta" class="page-meta"></small>
+                </div>
+              </div>
+            </div>
+
+            <!-- 目标图库与连接状态 -->
+            <div id="dest-row" class="dest">
+              <svg class="dest-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m16 6 4 14"/><path d="M12 6v14"/><path d="M8 8v12"/><path d="M4 4v16"/></svg>
+              <span class="dest-name" id="dest-name">Fullfold</span>
+              <span class="sp"></span>
+              <button
+                id="recheck-btn"
+                class="conn-btn status-btn"
+                type="button"
+                aria-label="连接状态，点击重新检测"
+                data-i18n-aria-label="连接状态，点击重新检测"
+                data-i18n-title="连接状态"
+                title="连接状态"
+              >
+                <span id="bridge-badge" class="conn-dot" aria-hidden="true"></span>
+                <span id="bridge-badge-text" class="conn-text"></span>
+              </button>
+            </div>
+
+            <!-- 目标位置：文件夹与标签直接在主面板调整 -->
+            <div id="fields-group" class="group fields-group">
+              <div class="row field-row">
+                <label class="row-label" for="folder-select" data-i18n="文件夹">文件夹</label>
+                <select id="folder-select" class="folder-choice" aria-label="文件夹" data-i18n-aria-label="文件夹">
+                  <option value="" data-i18n="默认（未分类）">默认（未分类）</option>
+                </select>
+              </div>
+              <div class="row field-row">
+                <label class="row-label" for="tags-input" data-i18n="标签">标签</label>
+                <input
+                  id="tags-input"
+                  class="tag-input"
+                  type="text"
+                  placeholder="用逗号分隔"
+                  data-i18n-placeholder="用逗号分隔"
+                />
+              </div>
+            </div>
+
+            <!-- 唯一主操作：剪藏当前网页（各站点使用自己的文案） -->
+            <button id="save-article-btn" class="btn-main pill save-main" type="button">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>
               <span id="save-article-label" data-i18n="剪藏当前网页">剪藏当前网页</span>
             </button>
 
-            <!-- 极简 3 行命令菜单：透明底，悬停极浅灰底 -->
-            <div id="command-list" class="list-col command-list">
-              <button id="shot-region" class="list-row" type="button">
+            <!-- 同屏直达的次操作：区域截图 / 挑选本页图片（页面内画廊）/ 拖拽存原图 -->
+            <div
+              id="command-list"
+              class="list-col command-list commands"
+              role="group"
+              aria-label="更多操作"
+              data-i18n-aria-label="更多操作"
+            >
+              <button id="shot-region" class="list-row cmd-row" type="button">
                 <span class="list-left">
-                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 2v4M2 6h4M18 2v4M22 6h-4M6 22v-4M2 18h4M18 22v-4M22 18h-4"/><rect x="7" y="7" width="10" height="10" rx="1.5"/></svg>
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 2v14a2 2 0 0 0 2 2h14"/><path d="M18 22V8a2 2 0 0 0-2-2H2"/></svg>
                   <span data-i18n="区域截图">区域截图</span>
                 </span>
-                <span class="list-chev" aria-hidden="true">›</span>
+                <span class="list-chev" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg>
+                </span>
               </button>
-              <button id="open-gallery" class="list-row" type="button">
+              <button id="open-gallery" class="list-row cmd-row" type="button">
                 <span class="list-left">
-                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg>
                   <span data-i18n="挑选本页图片">挑选本页图片</span>
                 </span>
-                <span class="list-chev" aria-hidden="true">›</span>
+                <span class="list-chev" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg>
+                </span>
               </button>
-              <!-- 方案 B：拖拽存原图直接露在主面板，右侧极简开关 -->
-              <div id="drag-save-row" class="list-row list-row-static">
+              <div id="drag-save-row" class="list-row list-row-static cmd-row-static">
                 <span class="list-left">
-                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2.5"/><circle cx="9" cy="10" r="1.6"/><path d="M21 15l-4.5-4.5L7 20"/></svg>
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2.5"/><circle cx="9" cy="10" r="1.6"/><path d="M21 15l-4.5-4.5L7 20"/></svg>
                   <span data-i18n="拖拽存原图">拖拽存原图</span>
                 </span>
                 <button
@@ -112,23 +176,15 @@
 
             <!-- 默认收起的紧凑收纳抽屉：点右上角小齿轮才展开 -->
             <div id="settings-drawer" class="drawer hidden" aria-label="设置" data-i18n-aria-label="设置">
-              <div class="d-row">
-                <span class="d-label" data-i18n="存放文件夹">存放文件夹</span>
-                <select id="folder-select" class="pill-sel" aria-label="存放文件夹" data-i18n-aria-label="存放文件夹">
-                  <option value="" data-i18n="默认（未分类）">默认（未分类）</option>
-                </select>
+              <div class="drawer-block">
+                <div class="drawer-caption" data-i18n="常用标签">常用标签</div>
+                <div id="tag-chips" class="chips" role="group" aria-label="常用标签" data-i18n-aria-label="常用标签"></div>
               </div>
-              <div class="d-row">
-                <label class="d-label" for="tags-input" data-i18n="标签">标签</label>
-                <input id="tags-input" class="pill-input" type="text" placeholder="空格分隔" data-i18n-placeholder="空格分隔" />
-              </div>
-              <div id="tag-chips" class="chips" role="group" aria-label="常用标签" data-i18n-aria-label="常用标签"></div>
-              <!-- 站点专项只留极简紧凑单行开关 -->
               <div id="site-panel" class="site-panel hidden" aria-label="站点专项剪藏" data-i18n-aria-label="站点专项剪藏">
                 <div id="site-progress" class="site-progress hidden">
                   <div id="site-progress-fill" class="site-progress-fill" style="width: 0%"></div>
                 </div>
-                <div id="site-toggle-row" class="opt-row hidden">
+                <div id="site-toggle-row" class="drawer-row opt-row hidden">
                   <span id="site-toggle-label" class="opt-label" data-i18n="自动展开长串（最多 30 条）">自动展开长串（最多 30 条）</span>
                   <button
                     id="site-toggle"
@@ -140,7 +196,7 @@
                     data-i18n-aria-label="自动展开长串（最多 30 条）"
                   ></button>
                 </div>
-                <label id="video-session-setting" class="opt-row hidden">
+                <label id="video-session-setting" class="drawer-row opt-row hidden">
                   <span class="opt-label" data-i18n="附带视频并暂借登录态（仅内存 30 分钟）">附带视频并暂借登录态（仅内存 30 分钟）</span>
                   <span class="switch-wrap">
                     <input id="video-session-enabled" class="switch-native" type="checkbox" checked />
@@ -148,7 +204,17 @@
                   </span>
                 </label>
               </div>
-              <button id="unpair-btn" class="link-btn unpair-link hidden" type="button" title="解除当前扩展与图库的配对" data-i18n-title="解除当前扩展与图库的配对">
+              <div id="offline-row" class="drawer-row hidden">
+                <span id="offline-label" class="opt-label"></span>
+                <button id="flush-offline-btn" class="mini-btn" type="button" data-i18n="立即同步">立即同步</button>
+              </div>
+              <button
+                id="unpair-btn"
+                class="link-btn unpair-link hidden"
+                type="button"
+                title="解除当前扩展与图库的配对"
+                data-i18n-title="解除当前扩展与图库的配对"
+              >
                 <span data-i18n="解除连接">解除连接</span>
               </button>
             </div>

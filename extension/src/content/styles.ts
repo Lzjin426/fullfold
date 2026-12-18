@@ -129,6 +129,22 @@ export const CONTENT_CSS = `
 .ff-dock.saving .ff-dock-title { color: #5d6472; font-weight: 500; }
 .ff-dock.done { box-shadow: 0 6px 26px rgba(12, 23, 37, 0.165), 0 1px 5px rgba(0, 0, 0, 0.067), inset 0 0 0 1px rgba(255, 255, 255, 0.855), 0 0 0 0.5px rgba(22, 163, 74, 0.35); }
 .ff-dock.done .ff-dock-title { color: #15803d; }
+.ff-dock.done.long {
+  width: 152px;
+  max-width: calc(100vw - 28px);
+  height: auto;
+  min-height: 54px;
+  padding-top: 8px;
+  padding-bottom: 8px;
+}
+.ff-dock.done.long .ff-dock-title {
+  white-space: normal;
+  line-height: 1.35;
+  font-size: 12.5px;
+  font-weight: 500;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
 .ff-dock.queued {
   max-width: min(340px, calc(100vw - 28px));
   height: auto;
@@ -424,6 +440,17 @@ export const CONTENT_CSS = `
 .ff-gallery-count { font-size: 12px; color: var(--ff-t2); }
 .ff-gallery-actions { display: flex; align-items: center; gap: 8px; }
 .ff-gallery-status { font-size: 11.5px; color: var(--ff-t2); }
+.ff-gallery-result {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 11px 16px 12px;
+  border-top: 1px solid var(--ff-line);
+  background: var(--ff-group);
+}
+.ff-gallery-result[hidden] { display: none; }
+.ff-gallery-result-title { font-size: 12.5px; font-weight: 600; color: var(--ff-t1); }
+.ff-gallery-result-desc { font-size: 11.5px; line-height: 1.5; color: var(--ff-t2); }
 
 /* ---------------- 区域截图 ---------------- */
 .ff-shot-overlay {

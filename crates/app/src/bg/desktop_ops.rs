@@ -348,8 +348,14 @@ impl Worker {
                 root,
                 cache,
                 kind,
+                force_reload,
                 cancel,
             } => {
+                if kind == fullfold_core::config::settings::ExternalRepoKind::Eagle {
+                    return self.run_eagle_gallery_scan(
+                        repo_id, generation, root, force_reload, cancel,
+                    );
+                }
                 let started = std::time::Instant::now();
                 let mut last_report = started - std::time::Duration::from_secs(1);
                 let mut report = |progress: &fullfold_core::quiet_gallery::ScanProgress| {
@@ -389,8 +395,11 @@ impl Worker {
                     fullfold_core::config::settings::ExternalRepoKind::ApplePhotos => {
                         // Apple 照片扫描统一在独立 ApplePool 工作线程执行，主 bg 循环已分流。
                         Err(fullfold_core::CoreError::Unsupported(
-                            "Apple 照片扫描应由独立工作线程执行".to_string(),
+                            "iCloud 照片扫描应由独立工作线程执行".to_string(),
                         ))
+                    }
+                    fullfold_core::config::settings::ExternalRepoKind::Eagle => {
+                        unreachable!("Eagle 扫描已在上方分流到内存目录缓存")
                     }
                 };
                 match outcome {
@@ -400,6 +409,7 @@ impl Worker {
                             gallery,
                             scan_ms: started.elapsed().as_millis() as u64,
                             cache_used,
+                            eagle_folders: None,
                         });
                         let _ = self.tx.send(Msg::QuietGalleryScanned {
                             repo_id,
@@ -433,25 +443,7 @@ impl Worker {
                     .send(Msg::ExternalRepoCountScanned { repo_id, apple_stamp, result });
             }
             #[cfg(not(target_family = "wasm"))]
-            Job::QuietThumb {
-                source,
-                px,
-                cache_root: _,
-                generation,
-                cancel: _,
-            } => {
-                // Apple 合成源与视频封面已分流到独立 ApplePool；这里只处理普通文件缩略图。
-                let result = match self.backend.as_ref() {
-                    Some(backend) => backend.quiet_thumbnail(&source, px).map_err(err),
-                    None => Err(crate::i18n::t("尚未打开图库").into()),
-                };
-                let _ = self.tx.send(Msg::QuietThumb {
-                    source,
-                    px,
-                    generation,
-                    path: result,
-                });
-            }
+            job @ Job::QuietThumb { .. } => self.run_quiet_thumb(job),
             #[cfg(not(target_family = "wasm"))]
             Job::QuietLoadFolders {
                 bin,

@@ -342,6 +342,7 @@ fn video_ipc_parser_and_native_player_html_cover_all_controls() {
         autoplay: true,
         resume_ms: Some(46_000),
         is_gif: false,
+        native_controls: true,
     };
     let html = crate::platform::webview::video_player::render_player_html(
         &page,

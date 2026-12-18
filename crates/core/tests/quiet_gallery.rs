@@ -268,10 +268,12 @@ fn windows_verbatim_prefix_is_stripped_for_paths_and_text() {
         size: 1,
         width: 1,
         height: 1,
-        is_video: false,
+        is_video: false, is_screenshot: false,
         duration_ms: 0,
         favorite: false,
         source_id: String::new(),
+        source_folder: String::new(),
+        source_tags: Vec::new(),
     };
     let abs = image.abs_path(std::path::Path::new(r"\\?\C:\notes\Quiet"));
     assert!(!abs.to_string_lossy().contains(r"\\?\"), "{abs:?}");

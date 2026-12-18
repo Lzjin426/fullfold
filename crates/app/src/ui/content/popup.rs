@@ -91,10 +91,16 @@ impl AppView {
                     options.push((
                         "ext:add:apple",
                         ExternalRepoKind::ApplePhotos,
-                        crate::i18n::t("Apple / iCloud 照片"),
+                        crate::i18n::t("iCloud 照片"),
                         crate::i18n::t("只读浏览系统照片库，不修改原相册"),
                     ));
                 }
+                options.push((
+                    "ext:add:eagle",
+                    ExternalRepoKind::Eagle,
+                    crate::i18n::t("Eagle 图库"),
+                    crate::i18n::t("选择已有 .library，离线只读浏览原素材与标签"),
+                ));
                 options.push((
                     "ext:add:folder",
                     ExternalRepoKind::Folder,
@@ -165,6 +171,7 @@ impl AppView {
                                 ExternalRepoKind::Quiet => this.open_quiet_repo_picker(cx),
                                 ExternalRepoKind::Obsidian => this.open_obsidian_picker(cx),
                                 ExternalRepoKind::Folder => this.pick_local_folder_and_mount(cx),
+                                ExternalRepoKind::Eagle => this.pick_eagle_library_and_mount(cx),
                                 ExternalRepoKind::ApplePhotos => {
                                     this.mount_apple_photos_repo(window, cx);
                                 }
@@ -271,6 +278,25 @@ impl AppView {
             }
             PopupKind::ReaderMore => {
                 menu.block();
+                {
+                    let key = "pop:reader:find";
+                    let find_shortcut = crate::ui::shortcuts::command_combo_label("search.find");
+                    let row = menu_item(
+                        key,
+                        IconName::Search,
+                        crate::i18n::t("页内查找"),
+                        Some(find_shortcut.as_str()),
+                        false,
+                        &p,
+                        self.hover_value(key),
+                        cx,
+                    )
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.close_popup();
+                        this.open_reader_find(window, cx);
+                    }));
+                    menu.push(row, menu_metrics::ROW_H);
+                }
                 let clip = self.clip_reader.as_ref();
                 let snapshot = clip.and_then(|c| c.snapshot.clone());
                 let origin_url = clip
@@ -446,6 +472,42 @@ impl AppView {
                             ));
                         menu.push(row, 40.0);
                     }
+                    {
+                        let key = "pop:share:folder".to_string();
+                        let hover = self.hover_value(&key);
+                        let id = self.clip_reader.as_ref().map(|c| c.id.clone());
+                        let row = div()
+                            .id(key.clone())
+                            .h(px(40.))
+                            .flex_shrink_0()
+                            .px(px(menu_metrics::ROW_PAD_X))
+                            .rounded(px(menu_metrics::ROW_RADIUS))
+                            .bg(alpha_mul(p.hover, hover))
+                            .flex()
+                            .items_center()
+                            .gap(px(menu_metrics::ROW_PAD_X))
+                            .cursor_pointer()
+                            .child(icon_el(IconName::Folder, menu_metrics::ICON, p.text_secondary))
+                            .child(
+                                v_flex()
+                                    .gap(px(metrics::SPACE_2))
+                                    .child(div().text_size(px(menu_metrics::FONT)).text_color(p.text).child(crate::i18n::t("导出到自选文件夹")))
+                                    .child(div().text_size(px(10.5)).text_color(p.text_tertiary).child(crate::i18n::t("Markdown + assets/ 配图文件夹"))),
+                            )
+                            .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                                this.set_hover_target(&key, if *h { 1. } else { 0. });
+                                cx.notify();
+                            }))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                this.close_popup();
+                                if let Some(id) = id.clone() {
+                                    this.open_quiet_export_dialog(vec![id], window, cx);
+                                    this.switch_export_target(crate::ui::quiet_modal::ExportTarget::Folder, window, cx);
+                                }
+                                cx.notify();
+                            }));
+                        menu.push(row, 40.0);
+                    }
                     // 已关联且双向同步开启：追加 Quiet 版本历史入口（只读快照列表）。
                     if plan.show_versions {
                         if let Some(id) = self.clip_reader.as_ref().map(|c| c.id.clone()) {
@@ -495,6 +557,35 @@ impl AppView {
                             menu.push(row, 40.0);
                         }
                     }
+                }
+                if let Some((id, is_trashed)) = self
+                    .clip_reader
+                    .as_ref()
+                    .and_then(|c| c.item.as_ref().map(|it| (it.id.clone(), it.deleted_at.is_some())))
+                {
+                    menu.block();
+                    let key = "pop:reader:trash";
+                    let row = menu_item(
+                        key,
+                        if is_trashed { IconName::ArrowLeft } else { IconName::Trash },
+                        if is_trashed { crate::i18n::t("恢复剪藏") } else { crate::i18n::t("移入回收站") },
+                        None,
+                        !is_trashed,
+                        &p,
+                        self.hover_value(key),
+                        cx,
+                    )
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.close_popup();
+                        if is_trashed {
+                            this.bg.send(Job::Restore(vec![id.clone()]));
+                            this.show_notice(crate::i18n::t("已恢复该剪藏").into());
+                        } else {
+                            this.trash_items(vec![id.clone()], cx);
+                        }
+                        cx.notify();
+                    }));
+                    menu.push(row, menu_metrics::ROW_H);
                 }
             }
         }

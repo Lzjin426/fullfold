@@ -10,15 +10,17 @@ use crate::*;
 ///
 /// 遮挡状态只影响原生宿主显隐与 `pause_video_js` 暂停脚本，绝不进入页面规格
 /// （尤其不能改 `autoplay`），否则 `SnapshotHost` 的 `mounted_video` 比较会触发整页重载并丢失进度。
+/// `native_controls` 仅在主图库视频快看由宿主笔记时间轴接管时为 false，其余入口保持 true。
 pub(crate) fn standalone_video_page(
     standalone: &StandaloneVideo,
     _occluded: bool,
     probe_ready: bool,
+    native_controls: bool,
 ) -> Option<crate::snapshot_webview::VideoPage> {
     if !probe_ready {
         return None;
     }
-    crate::snapshot_webview::video_page_for(
+    let mut page = crate::snapshot_webview::video_page_for(
         &standalone.video_id,
         &standalone.title,
         standalone.poster_cover.as_deref(),
@@ -27,7 +29,9 @@ pub(crate) fn standalone_video_page(
         standalone.autoplay,
         standalone.resume_sec,
         false,
-    )
+    )?;
+    page.native_controls = native_controls;
+    Some(page)
 }
 
 impl AppView {
@@ -78,6 +82,23 @@ impl AppView {
         crate::snapshot_webview::should_show_webview(&input)
     }
 
+    /// 当前视频快看是否处于「主图库 · 快看 · 可编辑时间点笔记」分支。
+    /// 仅此分支由宿主笔记条承担播放/暂停/seek（走既有入口），网页原生 controls 隐藏。
+    pub(crate) fn quicklook_video_uses_host_timeline(&self) -> bool {
+        let ov = self.modal.overlay.as_ref();
+        let note_target = ov.and_then(|ov| self.preview_media_note_target(ov.index));
+        crate::state::media_notes::quicklook_host_timeline_branch(
+            crate::snapshot_webview::video_webview_supported(),
+            ov.is_some_and(|ov| ov.closing),
+            ov.map(|ov| ov.mode),
+            ov.map(|ov| ov.source),
+            note_target.is_some(),
+            note_target
+                .as_ref()
+                .is_some_and(|target| self.media_notes_current_target().as_ref() == Some(target)),
+        )
+    }
+
     /// 彻底停止并卸载预览层独立视频：先暂停内嵌播放器停声，再销毁 WebView、清空状态。
     pub(crate) fn stop_standalone_playback(&mut self) {
         if self.video.standalone.is_none() {
@@ -101,7 +122,9 @@ impl AppView {
         let probe_ready = probe.size.0 >= 2.0 && probe.size.1 >= 2.0 && probe.paint_gen > 0;
         let occluded = !self.should_show_standalone_webview();
         // 遮挡只走宿主暂停脚本，不改 VideoPage；遮挡消失后保持已挂载/当前进度，不整页重载。
-        let page = standalone_video_page(&standalone, occluded, probe_ready);
+        // 仅主图库视频快看由宿主笔记时间轴接管控制时隐藏网页原生 controls，避免双时间轴。
+        let native_controls = !self.quicklook_video_uses_host_timeline();
+        let page = standalone_video_page(&standalone, occluded, probe_ready, native_controls);
         let (x, y, w, h, scale) = if let Some((ox, oy, sw, sh, sc)) = page.as_ref().map(|_| {
             (
                 probe.origin.0,

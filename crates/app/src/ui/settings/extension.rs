@@ -78,17 +78,11 @@ impl AppView {
             )
             .child(check_button);
 
-        let capture_error = self.settings.global_capture_hotkey
-            .then(|| cx.try_global::<crate::hotkey::Runtime>()
-                .and_then(|runtime| runtime.registration_error(crate::hotkey::CAPTURE)))
-            .flatten()
-            .filter(|reason| Some(*reason) != crate::hotkey::unavailable_reason());
         let has_browser_note = reports.is_empty() && connected;
         let mut status_rows: Vec<Div> = Vec::new();
-        status_rows.push(setting_row(
+        status_rows.push(setting_row_custom(
             &s,
-            status_title,
-            Some(service_desc.to_string()),
+            app_row_info_icon(&s, IconName::Globe, status_title, [service_desc.to_string()]),
             status_ctl,
         ));
 
@@ -124,7 +118,7 @@ impl AppView {
                         .text_size(px(13.))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(s.text)
-                        .child(label),
+                        .child(label.clone()),
                 )
                 .child(
                     div()
@@ -156,9 +150,45 @@ impl AppView {
                         .text_color(s.text3)
                         .child(crate::i18n::tf("最近连接 {age}", &[("age", format!("{}", age))])),
                 );
-            status_rows.push(setting_row_custom(&s, info, div()));
+            let remove_key = format!("set:ext:remove:{}", report.browser);
+            let remove_hover = self.hover_value(&remove_key);
+            let remove_fg = crate::palette::mix(s.text2, s.text_strong, remove_hover);
+            let remove_browser = report.browser.clone();
+            let remove_label = label.clone();
+            let hover_key = remove_key.clone();
+            let remove_button = button_shell(
+                &s,
+                &remove_key,
+                SettingsButtonKind::Ghost,
+                remove_hover,
+                true,
+            )
+            .child(icon_el(IconName::Trash, 11.5, remove_fg))
+            .child(crate::i18n::t("移除记录"))
+            .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                this.set_hover_target(&hover_key, if *h { 1. } else { 0. });
+                cx.notify();
+            }))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.remove_extension_browser_record(&remove_browser, &remove_label);
+                cx.notify();
+            }));
+            status_rows.push(setting_row_custom(&s, info, remove_button));
         }
 
+        if !reports.is_empty() || connected {
+            status_rows.push(
+                v_flex().px(px(12.)).py(px(8.)).child(
+                    div()
+                        .text_size(px(11.5))
+                        .line_height(relative(1.5))
+                        .text_color(s.text3)
+                        .child(crate::i18n::t(
+                            "「移除记录」只删除历史记录，不会撤销该浏览器的配对授权；「清除全部」会撤销当前库的所有配对授权，并清空全部浏览器插件记录和版本历史。",
+                        )),
+                ),
+            );
+        }
         if has_browser_note {
             status_rows.push(
                 v_flex()
@@ -182,20 +212,6 @@ impl AppView {
                             .text_size(px(11.5))
                             .text_color(p.danger)
                             .child(err),
-                    ),
-            );
-        }
-        if let Some(error) = capture_error {
-            status_rows.push(
-                v_flex()
-                    .px(px(12.))
-                    .py(px(8.))
-                    .child(
-                        div()
-                            .text_size(px(11.5))
-                            .line_height(relative(1.5))
-                            .text_color(warn_text(&s))
-                            .child(crate::i18n::t(error)),
                     ),
             );
         }
@@ -491,23 +507,7 @@ impl AppView {
                     cx.notify();
                 }))
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    let result = this
-                        .bridge
-                        .as_ref()
-                        .map(|handle| handle.revoke_all_tokens())
-                        .unwrap_or(Err(crate::i18n::t("连接服务未启动").to_string()));
-                    match result {
-                        Ok(()) => {
-                            this.pair_connected = false;
-                            this.pair_conn_at = None;
-                            this.show_notice(
-                                crate::i18n::t("已清除全部已配对浏览器，请用新的配对码重新连接").into(),
-                            );
-                        }
-                        Err(error) => {
-                            this.show_notice(crate::i18n::tf("清除配对失败：{error}", &[("error", format!("{}", error))]));
-                        }
-                    }
+                    this.clear_all_extension_connections();
                     cx.notify();
                 }))
         };
@@ -522,7 +522,29 @@ impl AppView {
             .child(crate::i18n::t("2. 点「加载已解压的扩展程序」，选择 Fullfold 扩展文件夹"))
             .child(crate::i18n::t("3. 点工具栏 Fullfold 图标，点「请求连接桌面端」并在顶部点「允许」，或填入上方 6 位配对码"));
 
+        let replay_hover = self.hover_value("set:ext:replay-guide");
+        let replay_button = {
+            let fg = crate::palette::mix(s.text2, s.text_strong, replay_hover);
+            button_shell(&s, "set:ext:replay-guide", SettingsButtonKind::Secondary, replay_hover, true)
+                .child(icon_el(IconName::BookOpen, 12., fg))
+                .child(crate::i18n::t("重看教程"))
+                .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                    this.set_hover_target("set:ext:replay-guide", if *h { 1. } else { 0. });
+                    cx.notify();
+                }))
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.open_extension_guide(true);
+                    this.grid_focus.focus(window, cx);
+                    cx.notify();
+                }))
+        };
         let install_rows = vec![
+            setting_row(
+                &s,
+                crate::i18n::t("安装与连接教程"),
+                Some(crate::i18n::t("分步查看加载扩展与配对说明").to_string()),
+                replay_button,
+            ),
             setting_row(
                 &s,
                 crate::i18n::t("扩展文件夹与安装指引"),
@@ -544,7 +566,11 @@ impl AppView {
                 } else {
                     crate::i18n::tf("{} 个浏览器上报过版本", &[("0", format!("{}", reports.len()))])
                 }),
-                clear_button,
+                if !reports.is_empty() || connected {
+                    clear_button.into_any_element()
+                } else {
+                    div().into_any_element()
+                },
             ),
         ];
         let install_section = section(crate::i18n::t("安装与管理"), &s, install_rows);
@@ -554,5 +580,187 @@ impl AppView {
             .child(status_section)
             .child(pair_section)
             .child(install_section)
+    }
+
+    /// 移除单个浏览器的历史记录：只删记录，不撤销 token/授权，不影响其他浏览器。
+    fn remove_extension_browser_record(&mut self, browser: &str, label: &str) {
+        let bundled = crate::extension_version::bundled_version();
+        let before = self.extension_reports_snapshot();
+        let outdated_before = crate::extension_version::outdated_browsers(&before, bundled);
+        let result = match &self.bridge {
+            Some(handle) => handle.remove_extension_browser(browser),
+            None => crate::extension_version::remove_report_record(browser),
+        };
+        match result {
+            Ok(true) => {
+                let live = self.bridge.as_ref().map(|handle| {
+                    handle
+                        .extension_info()
+                        .browsers
+                        .into_values()
+                        .collect::<Vec<_>>()
+                });
+                let after = match live {
+                    Some(reports) => reports,
+                    None => {
+                        self.extension_reports.retain(|r| r.browser != browser);
+                        self.extension_reports.clone()
+                    }
+                };
+                self.extension_reports = after.clone();
+                let outdated_after = crate::extension_version::outdated_browsers(&after, bundled);
+                if outdated_after != outdated_before {
+                    self.notices.remove_card("extension-update");
+                }
+                let next_prompted = crate::extension_version::prompted_after_removal(
+                    &outdated_before,
+                    &outdated_after,
+                    bundled,
+                    self.settings.extension_prompted.as_deref(),
+                );
+                if self.settings.extension_prompted != next_prompted {
+                    self.settings.extension_prompted = next_prompted;
+                    crate::settings::save(&self.settings);
+                }
+                self.show_notice(
+                    crate::extension_version::removed_record_copy(label, true).into(),
+                );
+            }
+            Ok(false) => {
+                // 该浏览器的记录本就不存在：同步实际缓存/视图，绝不报「已移除」。
+                let actual = match &self.bridge {
+                    Some(handle) => handle.extension_info().browsers.into_values().collect(),
+                    None => crate::extension_version::load_reports(),
+                };
+                self.extension_reports = actual;
+                self.show_notice(
+                    crate::extension_version::removed_record_copy(label, false).into(),
+                );
+            }
+            Err(error) => {
+                self.show_notice(
+                    crate::i18n::tf("移除记录失败：{error}", &[("error", error)]).into(),
+                );
+            }
+        }
+    }
+
+    /// 清除全部：有桥时事务式撤销授权并清空记录；无桥/无库时仍清空持久版本历史、
+    /// 缓存、升级提醒与提示签名。任何结果都按实际授权与记录同步 App 状态与文案，
+    /// 清除+回滚双失败时如实展示部分结果，无桥刷新也不误报授权状态。
+    fn clear_all_extension_connections(&mut self) {
+        let before = self.extension_reports_snapshot();
+        let bridge_result = self.bridge.as_ref().map(|handle| {
+            let result = handle.revoke_all_tokens();
+            let after: Vec<fullfold_bridge::ExtensionBrowserReport> =
+                handle.extension_info().browsers.into_values().collect();
+            let auth_remaining = handle.has_active_tokens();
+            (result, after, auth_remaining)
+        });
+        if let Some((result, after, auth_remaining)) = bridge_result {
+            match result {
+                Ok(()) => {
+                    self.apply_extension_clear_sync(&before, after, auth_remaining, true);
+                    if auth_remaining {
+                        let reason = crate::i18n::t("当前库仍有配对授权");
+                        self.show_notice(
+                            crate::extension_version::clear_partial_records_copy(reason).into(),
+                        );
+                    } else {
+                        self.show_notice(
+                            crate::i18n::t(
+                                "已清除全部浏览器记录和授权，当前库的所有配对已断开，请重新配对",
+                            )
+                            .into(),
+                        );
+                    }
+                }
+                Err(error) => {
+                    let reports_remaining = !after.is_empty();
+                    // 失败时桥可能尚未作废待确认请求，保留仍有效的确认条。
+                    self.apply_extension_clear_sync(&before, after, auth_remaining, false);
+                    self.show_notice(
+                        crate::extension_version::clear_failure_copy(
+                            &error,
+                            auth_remaining,
+                            reports_remaining,
+                        )
+                        .into(),
+                    );
+                }
+            }
+            return;
+        }
+        match crate::extension_version::clear_report_records() {
+            Ok(()) => {
+                let auth_remaining = self.current_library_has_tokens();
+                self.apply_extension_clear_sync(&before, Vec::new(), auth_remaining, true);
+                if auth_remaining {
+                    let reason = crate::i18n::t("连接服务未启动");
+                    self.show_notice(
+                        crate::extension_version::clear_partial_records_copy(reason).into(),
+                    );
+                } else {
+                    self.show_notice(crate::extension_version::clear_no_auth_copy().into());
+                }
+            }
+            Err(error) => {
+                let auth_remaining = self.current_library_has_tokens();
+                let reports_remaining = !before.is_empty();
+                self.apply_extension_clear_sync(
+                    &before,
+                    before.clone(),
+                    auth_remaining,
+                    false,
+                );
+                self.show_notice(
+                    crate::extension_version::clear_failure_copy(
+                        &error,
+                        auth_remaining,
+                        reports_remaining,
+                    )
+                    .into(),
+                );
+            }
+        }
+    }
+
+    /// 按实际授权与记录同步缓存、连接徽标、升级通知卡与提示签名；需要时收起确认条。
+    fn apply_extension_clear_sync(
+        &mut self,
+        before: &[fullfold_bridge::ExtensionBrowserReport],
+        after: Vec<fullfold_bridge::ExtensionBrowserReport>,
+        auth_remaining: bool,
+        clear_pair_prompt: bool,
+    ) {
+        let bundled = crate::extension_version::bundled_version();
+        let sync = crate::extension_version::sync_after_clear(
+            before,
+            &after,
+            auth_remaining,
+            bundled,
+            self.settings.extension_prompted.as_deref(),
+        );
+        self.extension_reports = after;
+        self.pair_connected =
+            crate::extension_version::connection_ready(self.bridge.is_some(), sync.auth_remaining);
+        self.pair_conn_at = None;
+        if sync.remove_update_card {
+            self.notices.remove_card("extension-update");
+        }
+        if self.settings.extension_prompted != sync.prompted {
+            self.settings.extension_prompted = sync.prompted;
+            crate::settings::save(&self.settings);
+        }
+        if clear_pair_prompt {
+            self.pair_prompt = None;
+        }
+    }
+
+    fn extension_reports_snapshot(&self) -> Vec<fullfold_bridge::ExtensionBrowserReport> {
+        match &self.bridge {
+            Some(handle) => handle.extension_info().browsers.into_values().collect(),
+            None => self.extension_reports.clone(),
+        }
     }
 }

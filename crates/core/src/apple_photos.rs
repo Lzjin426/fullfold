@@ -140,12 +140,41 @@ pub struct ApplePhotoAsset {
     pub duration_ms: u64,
     /// 是否为视频。
     pub is_video: bool,
+    /// 是否为截屏（PhotoKit `mediaSubtypes` 含 Screenshot 位）。
+    pub is_screenshot: bool,
     /// 是否已加入个人收藏。
     pub is_favorite: bool,
     /// 创建时间（Unix 毫秒），用作「未分类」排序与条目 mtime。
     pub created_ms: i64,
     /// 原始文件大小（字节；拿不到为 0）。
     pub bytes: u64,
+}
+
+/// 从 PhotoKit 读出的单个用户相簿只读元数据（仅含当前授权范围内可见资产 ID）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ApplePhotoAlbum {
+    /// `PHAssetCollection.localIdentifier`。
+    pub id: String,
+    /// 相簿标题（`localizedTitle`）。
+    pub title: String,
+    /// 该相簿内在当前授权范围内可见的 `PHAsset.localIdentifier` 列表。
+    pub asset_ids: Vec<String>,
+}
+
+/// PhotoKit 按需读取的相簿快照：用户相簿 + 系统真实「最近添加」智能相簿（`SmartAlbumRecentlyAdded`）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ApplePhotoAlbumsSnapshot {
+    /// 当前授权范围内含至少 1 条可见资产的用户相簿。
+    pub albums: Vec<ApplePhotoAlbum>,
+    /// 系统「最近添加」智能相簿内的可见资产 `localIdentifier`（按 PhotoKit 原序；不可用时为空，绝不用拍摄时间冒充）。
+    pub recently_added_ids: Vec<String>,
+}
+
+/// 从条目持久化 `source_path` 中提取 Apple 照片 `localIdentifier`；
+/// 仅精确匹配 `APPLE_PHOTO_SOURCE_PREFIX`，绝不按文件名猜测。
+pub fn apple_local_id_from_source_path(path: &str) -> Option<&str> {
+    let id = path.strip_prefix(crate::quiet_gallery::APPLE_PHOTO_SOURCE_PREFIX)?;
+    (!id.is_empty()).then_some(id)
 }
 
 /// 由 localIdentifier 生成稳定的图库相对键（避免把含 `/` 的系统 ID 直接当路径）。
@@ -176,7 +205,7 @@ impl ApplePhotoAsset {
         QuietImage {
             rel: apple_photo_rel(&self.local_id),
             name: if self.filename.trim().is_empty() {
-                format!("Apple Photos.{ext}")
+                format!("iCloud Photos.{ext}")
             } else {
                 self.filename
             },
@@ -185,9 +214,12 @@ impl ApplePhotoAsset {
             width: self.width,
             height: self.height,
             is_video: self.is_video,
+            is_screenshot: self.is_screenshot,
             duration_ms: self.duration_ms,
             favorite: self.is_favorite,
             source_id: self.local_id,
+            source_tags: Vec::new(),
+            source_folder: String::new(),
         }
     }
 }
@@ -236,6 +268,7 @@ mod tests {
             height: if video { 1080 } else { 3024 },
             duration_ms: if video { 12_500 } else { 0 },
             is_video: video,
+            is_screenshot: false,
             is_favorite: fav,
             created_ms: created,
             bytes: 1024,

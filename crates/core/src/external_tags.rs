@@ -704,8 +704,15 @@ pub fn path_is_cloud_placeholder(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// 只读核对单张本地图片并流式计算内容摘要；任何不可用情况都不读取内容。
-pub fn probe_local_image(root: &Path, rel: &str) -> std::result::Result<LocalImageIdentity, ProbeIssue> {
+/// 只读校验一张本地外部图片的路径与属性，不读取内容。
+///
+/// 拒绝无效相对路径/越界、来源不可用、缺失、符号链接、非普通文件与云端占位；
+/// 通过时返回规范化真实路径与属性。
+fn validated_local_image_file(
+    root: &Path,
+    rel: &str,
+) -> std::result::Result<(PathBuf, std::fs::Metadata), ProbeIssue> {
+    let rel = normalize_rel(rel).ok_or(ProbeIssue::Unavailable("外部图片相对路径无效"))?;
     let root_meta =
         std::fs::metadata(root).map_err(|_| ProbeIssue::Unavailable("外部文件夹不可用"))?;
     if !root_meta.is_dir() {
@@ -714,10 +721,7 @@ pub fn probe_local_image(root: &Path, rel: &str) -> std::result::Result<LocalIma
     let canonical_root = std::fs::canonicalize(root)
         .map_err(|_| ProbeIssue::Unavailable("外部文件夹不可用"))?;
     let canonical_root = strip_verbatim_path(&canonical_root);
-    let mut path = root.to_path_buf();
-    for segment in rel.split('/') {
-        path.push(segment);
-    }
+    let path = rel_path(root, &rel);
     let meta = match std::fs::symlink_metadata(&path) {
         Ok(meta) => meta,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -734,20 +738,26 @@ pub fn probe_local_image(root: &Path, rel: &str) -> std::result::Result<LocalIma
     if metadata_is_cloud_placeholder(&meta) {
         return Err(ProbeIssue::Unavailable("云端占位文件不自动下载"));
     }
-    let ext = Path::new(rel)
+    let ext = Path::new(&rel)
         .extension()
         .and_then(|ext| ext.to_str())
         .unwrap_or("");
     if !is_image_ext(ext) {
         return Err(ProbeIssue::Unavailable("目标不是支持的图片格式"));
     }
-    let mtime_ms = metadata_mtime_ms(&meta);
     let canonical_target = std::fs::canonicalize(&path)
         .map_err(|_| ProbeIssue::Unavailable("无法解析文件真实路径"))?;
     let canonical_target = strip_verbatim_path(&canonical_target);
     if !canonical_target.starts_with(&canonical_root) {
         return Err(ProbeIssue::Unavailable("目标路径越出外部文件夹"));
     }
+    Ok((canonical_target, meta))
+}
+
+/// 只读核对单张本地图片并流式计算内容摘要；任何不可用情况都不读取内容。
+pub fn probe_local_image(root: &Path, rel: &str) -> std::result::Result<LocalImageIdentity, ProbeIssue> {
+    let (canonical_target, meta) = validated_local_image_file(root, rel)?;
+    let mtime_ms = metadata_mtime_ms(&meta);
     let (bytes, sha256) = crate::util::sha256_file(&canonical_target)
         .map_err(|_| ProbeIssue::Unavailable("无法读取本地图片内容"))?;
     Ok(LocalImageIdentity {
@@ -755,6 +765,16 @@ pub fn probe_local_image(root: &Path, rel: &str) -> std::result::Result<LocalIma
         mtime_ms,
         sha256,
     })
+}
+
+/// 按需读取本地外部图片文件头得到像素尺寸；不读整图、不写盘、不触发云端下载。
+///
+/// 来源或文件不可用、云端占位、符号链接、越界路径、非图片或解析失败均返回 `None`。
+pub(crate) fn local_image_dimensions(root: &Path, rel: &str) -> Option<(u32, u32)> {
+    let (path, meta) = validated_local_image_file(root, rel).ok()?;
+    let (width, height) =
+        crate::external_source::cached_image_size(&path, metadata_mtime_ms(&meta), meta.len());
+    (width > 0 && height > 0).then_some((width, height))
 }
 
 fn metadata_mtime_ms(meta: &std::fs::Metadata) -> i64 {

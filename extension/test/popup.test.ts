@@ -77,6 +77,10 @@ interface Control {
   contentMessages?: Array<{ tabId: number; message: Record<string, unknown> }>;
   /** 模拟桌面端尚未选择储存库（status.library 为空）。 */
   noLibrary?: boolean;
+  /** 模拟 /v1/status 返回 500（桌面端内部错误）。 */
+  statusError?: boolean;
+  /** 弹窗语言；默认中文。 */
+  lang?: 'zh' | 'en';
   /** content script 对消息返回 undefined（无有效响应）。 */
   contentUndefined?: boolean;
   /** content script 发送消息抛错。 */
@@ -130,6 +134,7 @@ function installChrome(control: Control): void {
   if (control.disableAutoSession) store['Fullfold.videoAutoSession'] = false;
   if (control.storageSeed) Object.assign(store, control.storageSeed);
   const profile = {
+    i18n: { getUILanguage: () => (control.lang === 'en' ? 'en-US' : 'zh-CN') },
     cookies: { getAll: async () => [{ name: 'session', value: 'example' }] },
     tabs: {
       query: async () => [
@@ -325,6 +330,7 @@ function installChrome(control: Control): void {
       return json({ token: 'token-new' });
     }
     if (url.includes('/v1/status')) {
+      if (control.statusError) return json({ error: 'server_error' }, 500);
       return json({
         library: control.noLibrary ? '' : '灵感剪藏库',
         inbox: 2,
@@ -429,14 +435,20 @@ afterEach(() => {
   document.body.innerHTML = '';
 });
 
-describe('弹窗：方案 B 极简命令菜单', () => {
-  it('304px 无灰卡：品牌图标 + 绿色状态点 + 小齿轮，主按钮、两行命令与默认收起的设置抽屉', async () => {
+describe('弹窗：中性 v9 单一弹窗', () => {
+  it('345px 单一弹窗：品牌图标 + 连接状态 + 统一主按钮，同屏直达区域截图 / 挑选本页图片 / 拖拽开关', async () => {
     const control = newControl();
     await loadPopup(control);
     expect(popupHtml).not.toContain('ext-brand');
     expect(popupHtml).not.toContain('images-pane');
     expect(popupHtml).not.toContain('save-images-btn');
     expect(popupHtml).not.toContain('tab-images');
+    expect(popupHtml).not.toContain('view-article');
+    expect(popupHtml).not.toContain('view-images');
+    expect(popupHtml).not.toContain('images-view');
+    expect(popupHtml).not.toContain('picks-grid');
+    expect(popupHtml).not.toContain('partial-view');
+    expect(popupHtml).not.toContain('rescan-images');
     expect(popupHtml).not.toContain('page-card');
     expect(popupHtml).not.toContain('shot-viewport');
     expect(popupHtml).not.toContain('shot-fullpage');
@@ -446,38 +458,168 @@ describe('弹窗：方案 B 极简命令菜单', () => {
     expect(popupHtml).not.toContain('更多选项');
     expect(popupHtml).not.toContain('已过滤小图标');
     expect(popupHtml).not.toContain('Alt+Shift+S');
-    expect(popupCss).toMatch(/body\s*\{[^}]*width:\s*304px/s);
+    expect(popupCss).toMatch(/body\s*\{[^}]*width:\s*345px/s);
+    expect(popupCss).toContain('--panel: #f6f6f7');
+    expect(popupCss).toContain('--panel: #222326');
     const brandIcon = document.querySelector<HTMLImageElement>('.brand-icon');
     expect(brandIcon?.getAttribute('src')).toBe('icons/32.png');
     expect(document.querySelector('.brand-name')?.textContent).toBe('Fullfold');
     expect(document.querySelectorAll('[role="tab"]')).toHaveLength(0);
-    // 已连接：顶栏仅绿色圆点；悬停 title 看详情与版本。
+    // 已连接：绿色圆点 + 状态文字，图库名单独一行；悬停 title 看详情与版本。
     const dot = document.getElementById('bridge-badge');
     expect(dot?.classList.contains('ok')).toBe(true);
-    expect(document.getElementById('bridge-badge-text')?.textContent).toBe('');
+    expect(document.getElementById('bridge-badge-text')?.textContent).toBe('已连接');
+    expect(document.getElementById('dest-name')?.textContent).toBe('灵感剪藏库');
     const title = document.getElementById('recheck-btn')?.getAttribute('title') ?? '';
     expect(title).toContain('已连接');
     expect(title).toContain('插件 v0.2.7');
-    // 唯一主按钮 + 两行极简命令，无剩余底栏与快捷键碎字。
+    // 唯一主按钮 + 同屏次操作，无剩余底栏与快捷键碎字。
     expect(document.getElementById('save-article-btn')?.classList.contains('btn-main')).toBe(true);
     expect(document.getElementById('save-article-label')?.textContent).toBe('剪藏当前网页');
+    expect(document.querySelectorAll('.btn-main')).toHaveLength(1);
     expect(document.getElementById('cta-kbd')).toBeNull();
     expect(document.querySelector('footer.foot')).toBeNull();
     expect(document.getElementById('shot-region')?.textContent).toContain('区域截图');
     expect(document.getElementById('open-gallery')?.textContent).toContain('挑选本页图片');
-    // 方案 B：拖拽存原图直露在主面板命令列表第三行，抽屉不再重复。
+    expect(document.getElementById('command-list')?.getAttribute('role')).toBe('group');
+    expect(document.getElementById('command-list')?.getAttribute('aria-label')).toBe('更多操作');
+    // 同一屏直接露出：网页预览、文件夹与标签、主动作、区域截图、挑选本页图片、拖拽开关。
+    for (const id of [
+      'article-view',
+      'dest-row',
+      'fields-group',
+      'save-article-btn',
+      'command-list',
+      'shot-region',
+      'open-gallery',
+      'drag-save-row',
+    ]) {
+      expect(document.getElementById(id)?.classList.contains('hidden'), id).toBe(false);
+    }
+    expect(document.getElementById('folder-select')?.closest('#fields-group')).not.toBeNull();
+    expect(document.getElementById('folder-select')?.closest('#settings-drawer')).toBeNull();
+    expect(document.getElementById('tags-input')?.closest('#fields-group')).not.toBeNull();
+    // 拖拽存原图直露在主面板命令卡片第三行，抽屉不再重复。
     expect(document.getElementById('drag-save-toggle')?.closest('#command-list')).not.toBeNull();
     expect(document.getElementById('drag-save-toggle')?.closest('#settings-drawer')).toBeNull();
+    expect(document.getElementById('drag-save-toggle')?.getAttribute('role')).toBe('switch');
+    expect(document.getElementById('drag-save-toggle')?.getAttribute('aria-checked')).toBe('true');
+    expect(document.getElementById('drag-save-toggle')?.getAttribute('aria-label')).toBe('拖拽存原图');
     expect(document.getElementById('settings-drawer')?.textContent).not.toContain('拖拽存原图');
-    expect(document.getElementById('folder-select')?.closest('#settings-drawer')).not.toBeNull();
+    // 打开弹窗不自动扫描页面、不预下载图片，挑图只走点击后的页面内画廊。
+    expect(control.scanCalls).toBe(0);
+    expect(
+      control.contentMessages?.some(
+        (item) =>
+          item.message.type === 'fullfold-open-gallery' || item.message.type === 'fullfold-start-capture',
+      ),
+    ).toBe(false);
     // 抽屉默认收起零打扰，点小齿轮展开/收起。
     const drawer = document.getElementById('settings-drawer')!;
     expect(drawer.classList.contains('hidden')).toBe(true);
+    expect(document.getElementById('settings-toggle')?.getAttribute('aria-controls')).toBe(
+      'settings-drawer',
+    );
     click('settings-toggle');
     expect(drawer.classList.contains('hidden')).toBe(false);
     expect(document.getElementById('settings-toggle')?.getAttribute('aria-expanded')).toBe('true');
     click('settings-toggle');
     expect(drawer.classList.contains('hidden')).toBe(true);
+  });
+
+  it('顶栏关闭按钮可收起弹窗，设置与关闭入口都有可读标签', async () => {
+    const closeSpy = vi.spyOn(window, 'close').mockImplementation(() => undefined);
+    const control = newControl();
+    await loadPopup(control);
+    expect(document.getElementById('settings-toggle')?.getAttribute('aria-label')).toBe('设置');
+    expect(document.getElementById('close-popup-btn')?.getAttribute('aria-label')).toBe('关闭弹窗');
+    expect(document.getElementById('recheck-btn')?.getAttribute('aria-label')).toContain('已连接');
+    click('close-popup-btn');
+    expect(closeSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('连接出错只保留一处提示，主按钮变成真实可用的「重新检测」并能恢复到可剪藏状态', async () => {
+    const control = newControl({ statusError: true });
+    await loadPopup(control, 'error');
+    // 顶部一处错误提示，库名旁不再重复「连接异常」，也没有第二个重复重试按钮。
+    const cards = document.querySelectorAll('.alert-card');
+    expect(cards).toHaveLength(1);
+    expect(cards[0]?.classList.contains('err')).toBe(true);
+    expect(cards[0]?.textContent).toContain('连接 Fullfold 出错');
+    expect(cards[0]?.textContent).toContain('请稍后重试');
+    expect(document.querySelector('#banner-slot button')).toBeNull();
+    expect(document.getElementById('bridge-badge-text')?.textContent).toBe('');
+    expect(document.getElementById('recheck-btn')?.classList.contains('hidden')).toBe(true);
+    // 主按钮不再是「剪藏当前网页」，而是真实可执行的恢复动作。
+    const mainBtn = document.getElementById('save-article-btn') as HTMLButtonElement;
+    expect(document.querySelectorAll('.btn-main')).toHaveLength(1);
+    expect(mainBtn.classList.contains('recovery')).toBe(true);
+    expect(mainBtn.disabled).toBe(false);
+    expect(document.getElementById('save-article-label')?.textContent).toBe('重新检测');
+    // 不可保存时隐藏文件夹/标签、挑选本页图片与拖拽开关；区域截图仍可用。
+    expect(document.getElementById('fields-group')?.classList.contains('hidden')).toBe(true);
+    expect(document.getElementById('open-gallery')?.classList.contains('hidden')).toBe(true);
+    expect(document.getElementById('drag-save-row')?.classList.contains('hidden')).toBe(true);
+    expect(document.getElementById('command-list')?.classList.contains('hidden')).toBe(false);
+    const shot = document.getElementById('shot-region') as HTMLButtonElement;
+    expect(shot.disabled).toBe(false);
+
+    // 点击主按钮触发重新检测；桌面端恢复后回到可剪藏状态，没有派发保存任务。
+    control.statusError = false;
+    click('save-article-btn');
+    await vi.waitFor(
+      () => expect(document.getElementById('recheck-btn')?.dataset.conn).toBe('ready'),
+      { timeout: 4000 },
+    );
+    expect(control.captureCalls).toBe(0);
+    expect(document.querySelector('.alert-card.err')).toBeNull();
+    expect(document.getElementById('recheck-btn')?.classList.contains('hidden')).toBe(false);
+    expect(document.getElementById('bridge-badge-text')?.textContent).toBe('已连接');
+    expect(mainBtn.classList.contains('recovery')).toBe(false);
+    expect(mainBtn.disabled).toBe(false);
+    expect(document.getElementById('save-article-label')?.textContent).toBe('剪藏当前网页');
+    expect(document.getElementById('fields-group')?.classList.contains('hidden')).toBe(false);
+    expect(document.getElementById('open-gallery')?.classList.contains('hidden')).toBe(false);
+    expect(document.getElementById('drag-save-row')?.classList.contains('hidden')).toBe(false);
+  });
+
+  it('英文连接出错复用已有正确词条：说明内部错误稍后重试并提供 Recheck，不暗示逐张存图', async () => {
+    const control = newControl({ statusError: true, lang: 'en' });
+    await loadPopup(control, 'error');
+    const card = document.querySelector('.alert-card.err');
+    expect(card?.textContent).toContain('Error connecting to Fullfold');
+    expect(card?.textContent).toContain('Fullfold internal error. Try again later.');
+    expect(card?.textContent).not.toContain('save the images you need individually');
+    expect(card?.textContent).not.toMatch(/[一-鿿]/);
+    expect(document.getElementById('save-article-label')?.textContent).toBe('Recheck');
+    expect(document.getElementById('recheck-btn')?.classList.contains('hidden')).toBe(true);
+    expect(document.getElementById('bridge-badge-text')?.textContent).toBe('');
+    expect(document.documentElement.lang).toBe('en');
+  });
+
+  it('普通离线（桌面端未运行）保持可暂存：保存进入离线队列，主按钮仍是剪藏当前网页', async () => {
+    const control = newControl();
+    await loadPopup(control);
+    control.healthOffline = true;
+    click('save-article-btn');
+    await vi.waitFor(
+      async () => {
+        const queue = (await readStorage('Fullfold.offlineQueue')) as unknown[];
+        expect(Array.isArray(queue) && queue.length).toBe(1);
+      },
+      { timeout: 6000 },
+    );
+    await vi.waitFor(
+      () => expect(document.getElementById('recheck-btn')?.dataset.conn).toBe('not_running'),
+      { timeout: 4000 },
+    );
+    expect(document.querySelector('.alert-card.warn')?.textContent).toContain('离线队列');
+    expect(document.getElementById('recheck-btn')?.classList.contains('hidden')).toBe(false);
+    expect(document.getElementById('fields-group')?.classList.contains('hidden')).toBe(false);
+    expect(document.getElementById('save-article-label')?.textContent).toBe('剪藏当前网页');
+    expect((document.getElementById('save-article-btn') as HTMLButtonElement).disabled).toBe(false);
+    expect(document.getElementById('offline-row')?.classList.contains('hidden')).toBe(false);
+    expect(document.getElementById('offline-label')?.textContent).toContain('1 条待同步');
   });
 
   it('常用标签一键点选会同步到标签框，再次点击取消，手动输入也同步高亮', async () => {

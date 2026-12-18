@@ -1,11 +1,16 @@
 use super::*;
 
 #[::core::prelude::v1::test]
-fn note_draft_commits_on_enter_and_blur_only() {
-    assert!(note_commits_on(&InputEvent::Blur));
+fn note_draft_commits_on_enter_and_stashes_on_blur() {
     assert!(note_commits_on(&InputEvent::PressEnter { secondary: false, shift: false }));
+    assert!(!note_commits_on(&InputEvent::PressEnter { secondary: false, shift: true }));
+    assert!(!note_commits_on(&InputEvent::PressEnter { secondary: true, shift: false }));
+    assert!(!note_commits_on(&InputEvent::Blur));
     assert!(!note_commits_on(&InputEvent::Change));
     assert!(!note_commits_on(&InputEvent::Focus));
+    assert!(note_stashes_on(&InputEvent::Blur));
+    assert!(!note_stashes_on(&InputEvent::Change));
+    assert!(!note_stashes_on(&InputEvent::PressEnter { secondary: false, shift: false }));
 }
 
 #[::core::prelude::v1::test]
@@ -76,10 +81,15 @@ fn bare_item(id: &str) -> Item {
         read: false,
         read_progress: 0.0,
         highlights: Vec::new(),
+        image_notes: Vec::new(),
+        video_notes: Vec::new(),
         failed_images: Vec::new(),
         failed_images_dismissed: false,
         deleted_at: None,
         quiet_doc: None,
+        rating: 0,
+        sources: Vec::new(),
+        template: None,
     }
 }
 
@@ -154,6 +164,29 @@ fn remote_images_are_recorded_as_failed_and_never_silently_dropped() {
         .expect("remote image must map to a placeholder");
     assert!(placeholder.is_file());
     let _ = std::fs::remove_dir_all(base);
+}
+
+#[::core::prelude::v1::test]
+fn template_remote_failures_are_counted_once_without_duplicating_body_or_existing() {
+    let mut failed = vec!["https://images.example.com/tpl-seen.jpg".to_string()];
+    let template_urls = vec![
+        "https://images.example.com/tpl-seen.jpg".to_string(),
+        "https://images.example.com/tpl-new.jpg".to_string(),
+        "https://images.example.com/tpl-new.jpg".to_string(),
+        "files/template-local.jpg".to_string(),
+    ];
+    assert_eq!(record_remote_image_targets(&mut failed, &template_urls), 1);
+    assert_eq!(
+        failed,
+        vec![
+            "https://images.example.com/tpl-seen.jpg".to_string(),
+            "https://images.example.com/tpl-new.jpg".to_string(),
+        ]
+    );
+    // 模板远程图与正文引用同一地址时，后续正文扫描不得再次累加。
+    let markdown = "![body](https://images.example.com/tpl-new.jpg)";
+    assert_eq!(record_remote_images(&mut failed, markdown), 0);
+    assert_eq!(failed.len(), 2);
 }
 
 fn test_temp_dir(name: &str) -> std::path::PathBuf {
@@ -496,6 +529,136 @@ fn toc_tick_layout_never_exceeds_the_rail_budget() {
     let (slot, rail) = toc_tick_layout(0, 300.0);
     assert_eq!(slot, 10.0);
     assert!((rail - 10.0).abs() < 0.01);
+}
+
+#[::core::prelude::v1::test]
+fn toc_rail_hit_height_keeps_sparse_headings_comfortable_and_ticks_inside_gutter() {
+    let (slot, visual) = toc_tick_layout(2, 460.0);
+    assert_eq!(slot, 10.0);
+    assert!((visual - 20.0).abs() < 0.01);
+    assert_eq!(
+        super::toc::toc_rail_hit_height(2, 460.0),
+        super::toc::TOC_RAIL_MIN_HIT_H,
+        "两个标题也必须有足够高的悬停热区，不再只剩 28×20 透明区"
+    );
+    assert!(super::toc::TOC_RAIL_MIN_HIT_H >= 44.0);
+    assert_eq!(
+        super::toc::toc_rail_hit_height(1, 460.0),
+        super::toc::TOC_RAIL_MIN_HIT_H
+    );
+    for count in [100, 2000] {
+        let (_, rail) = toc_tick_layout(count, 460.0);
+        let hit = super::toc::toc_rail_hit_height(count, 460.0);
+        assert!(hit >= rail && hit <= 460.0 + 0.01, "count={count} hit={hit}");
+    }
+    let max_tick = [1u8, 2, 3]
+        .into_iter()
+        .map(super::toc::toc_tick_width)
+        .fold(0.0_f32, f32::max);
+    assert!(
+        10.0 + max_tick <= 28.0 + 0.01,
+        "左缘刻度视觉宽度不得压进常规 28px（进而紧凑 32px）正文侧距"
+    );
+}
+
+#[::core::prelude::v1::test]
+fn toc_hover_expands_smoothly_cancels_delayed_close_and_honors_reduce_motion() {
+    let t0 = web_time::Instant::now();
+    let mut clip = ClipReaderState::loading("cap_toc_anim".into());
+    assert!(!clip.toc_open());
+    clip.toc_enter(false, t0);
+    assert!(clip.toc_open() && clip.toc_hovered);
+    assert!(clip.toc_progress(false, t0) < 0.05, "展开从 0 平滑起跑");
+    let done = t0 + std::time::Duration::from_millis(220);
+    assert!(clip.toc_progress(false, done) > 0.99);
+
+    let gen_old = clip
+        .toc_begin_leave(false, done)
+        .expect("离开先登记延迟收起");
+    assert!(clip.toc_close_pending && clip.toc_open(), "延迟期内卡片保持展开");
+    clip.toc_enter(false, done);
+    assert!(
+        !clip.toc_finish_leave(gen_old, false, done),
+        "重新进入必须取消旧代的延迟收起"
+    );
+    assert!(clip.toc_open());
+    let gen_new = clip.toc_begin_leave(false, done).unwrap();
+    assert!(clip.toc_finish_leave(gen_new, false, done));
+    assert!(!clip.toc_open() && !clip.toc_close_pending);
+    let later = done + std::time::Duration::from_millis(220);
+    assert!(clip.toc_progress(false, later) < 0.01);
+
+    // 减弱动态：进入/关闭直接落位，不播放补间。
+    let mut reduced = ClipReaderState::loading("cap_toc_rm".into());
+    reduced.toc_enter(true, t0);
+    assert_eq!(reduced.toc_progress(true, t0), 1.0);
+    reduced.toc_dismiss(true, t0);
+    assert_eq!(reduced.toc_progress(true, t0), 0.0);
+    assert!(!reduced.toc_open());
+
+    // 切文章/切呈现复位后，迟到计时器不得把新页面目录留在半开态。
+    let mut reset = ClipReaderState::loading("cap_toc_reset".into());
+    reset.toc_enter(false, t0);
+    let stale = reset.toc_begin_leave(false, t0).unwrap();
+    reset.toc_reset();
+    assert!(!reset.toc_open() && reset.toc_progress(false, t0) == 0.0);
+    assert!(!reset.toc_finish_leave(stale, false, t0));
+
+    // Esc 撤下后同一代计时器也不能重新收起干扰输入。
+    let mut dismissed = ClipReaderState::loading("cap_toc_esc".into());
+    dismissed.toc_enter(false, t0);
+    let pending = dismissed.toc_begin_leave(false, t0).unwrap();
+    dismissed.toc_dismiss(false, t0);
+    assert!(!dismissed.toc_finish_leave(pending, false, t0));
+    assert!(!dismissed.toc_open());
+}
+
+#[::core::prelude::v1::test]
+fn toc_hover_stays_hovered_through_rapid_reentry_and_closes_only_after_final_leave() {
+    let t0 = web_time::Instant::now();
+    let mut clip = ClipReaderState::loading("cap_toc_rapid".into());
+    clip.toc_enter(false, t0);
+    let t1 = t0 + std::time::Duration::from_millis(220);
+    assert!(clip.toc_progress(false, t1) > 0.99);
+
+    // 指针停在刻度/卡片上（布局展开、occlude 生效后重复 hover=true）不能产生 leave。
+    for _ in 0..8 {
+        clip.toc_enter(false, t1);
+        assert!(clip.toc_open() && clip.toc_hovered && !clip.toc_close_pending);
+        assert!(clip.toc_progress(false, t1) > 0.99);
+    }
+
+    // 快速反复进出：每次离开都换一代计时，旧代到点不得收起，最后一代离开才真正收起。
+    let mut last_gen = 0;
+    for _ in 0..6 {
+        let gen_cur = clip.toc_begin_leave(false, t1).expect("离开登记延迟收起");
+        assert!(clip.toc_close_pending && clip.toc_open());
+        clip.toc_enter(false, t1);
+        assert!(!clip.toc_finish_leave(gen_cur, false, t1), "重新进入取消旧代");
+        last_gen = gen_cur;
+    }
+    let final_gen = clip.toc_begin_leave(false, t1).unwrap();
+    assert!(final_gen != last_gen);
+    assert!(clip.toc_finish_leave(final_gen, false, t1));
+    assert!(!clip.toc_open() && !clip.toc_close_pending);
+}
+
+#[::core::prelude::v1::test]
+fn toc_zone_bounds_expand_as_superset_without_widening_collapsed_rail() {
+    for (card_w, card_h, rail_hit_h) in [
+        (168.0, 42.0, 64.0),
+        (168.0, 250.0, 64.0),
+        (240.0, 72.0, 64.0),
+        (240.0, 460.0, 460.0),
+    ] {
+        let (cw, ch) = super::toc::toc_zone_bounds(card_w, card_h, rail_hit_h, false);
+        let (ow, oh) = super::toc::toc_zone_bounds(card_w, card_h, rail_hit_h, true);
+        // 收起态只占刻度条宽度，不把目录卡宽度常驻盖在正文上。
+        assert_eq!((cw, ch), (super::toc::TOC_RAIL_W, rail_hit_h));
+        // 展开态与收起态同左上角且为超集：指针停在刻度上时区域变化不会判成离开。
+        assert!(ow >= cw && oh >= ch);
+        assert_eq!(oh, card_h.max(rail_hit_h));
+    }
 }
 
 #[::core::prelude::v1::test]

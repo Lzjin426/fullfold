@@ -35,3 +35,24 @@ pub(crate) fn top_centered(top_px: f32) -> Div {
 pub(crate) fn scrim_alpha(is_dark: bool) -> f32 {
     if is_dark { 0.46 } else { 0.24 }
 }
+
+/// 局部锚定弹层全窗透明承接层（对齐 `attachLocal`：无压暗蒙层，点外关闭）。
+/// 使用 `transparent_black()` 保证 GPUI 命中与子树绘制稳定，且视觉完全透明。
+pub(crate) fn local_frame() -> Div {
+    div()
+        .absolute()
+        .inset_0()
+        .size_full()
+        .bg(hsla(0., 0., 0., 0.))
+        .occlude()
+}
+
+/// 左上角锚定包装（供 `#readMore` 下方版本历史、标签、已选列表等复用）。
+pub(crate) fn anchored_top_left(left: f32, top: f32) -> Div {
+    div().absolute().left(px(left)).top(px(top))
+}
+
+/// 左下角锚定包装（供场景 54 切库从左下 `.libraryBtn` 向上展开）。
+pub(crate) fn anchored_bottom_left(left: f32, bottom: f32) -> Div {
+    div().absolute().left(px(left)).bottom(px(bottom))
+}

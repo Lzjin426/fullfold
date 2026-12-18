@@ -1,7 +1,5 @@
 //! Background job and message protocol.
-
 use super::*;
-
 /// Quiet 图库一次成功扫描的结果。
 pub struct QuietGalleryOutcome {
     /// 实际扫描的 Quiet 库根。
@@ -12,17 +10,136 @@ pub struct QuietGalleryOutcome {
     pub scan_ms: u64,
     /// 是否命中了上次的索引缓存。
     pub cache_used: bool,
+    /// Eagle 内存目录中的可见文件夹树与素材归属（受保护子树已剔除）；其他来源为 None。
+    pub eagle_folders: Option<EagleFolderNav>,
+}
+/// Eagle 可见文件夹节点（来自内存目录，受密码保护子树绝不进入此结构）。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EagleFolderNode {
+    pub id: String,
+    pub name: String,
+    pub path: String,
+    pub children: Vec<EagleFolderNode>,
 }
 
-/// Apple 照片按需预览 / 原件导出的结果。
+/// 当前选中的 Eagle 文件夹范围信息（用于筛选栏展示与复验）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EagleFolderScope {
+    pub id: String,
+    pub name: String,
+    pub path: String,
+}
+
+/// Eagle 图库可见文件夹树与「素材相对路径 → 可见文件夹 ID」归属。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EagleFolderNav {
+    pub tree: Vec<EagleFolderNode>,
+    pub by_rel: std::collections::HashMap<String, Vec<String>>,
+}
+
+impl EagleFolderNav {
+    fn collect_ids(node: &EagleFolderNode, out: &mut std::collections::HashSet<String>) {
+        out.insert(node.id.clone());
+        for child in &node.children {
+            Self::collect_ids(child, out);
+        }
+    }
+
+    fn find<'a>(nodes: &'a [EagleFolderNode], id: &str) -> Option<&'a EagleFolderNode> {
+        for node in nodes {
+            if node.id == id {
+                return Some(node);
+            }
+            if let Some(found) = Self::find(&node.children, id) {
+                return Some(found);
+            }
+        }
+        None
+    }
+
+    fn flatten_into(
+        nodes: &[EagleFolderNode],
+        depth: usize,
+        out: &mut Vec<(usize, EagleFolderScope)>,
+    ) {
+        for node in nodes {
+            out.push((
+                depth,
+                EagleFolderScope {
+                    id: node.id.clone(),
+                    name: node.name.clone(),
+                    path: node.path.clone(),
+                },
+            ));
+            Self::flatten_into(&node.children, depth + 1, out);
+        }
+    }
+
+    /// 按可见树先序展开（父在前、子缩进一层）。
+    pub(crate) fn flatten(&self) -> Vec<(usize, EagleFolderScope)> {
+        let mut out = Vec::new(); Self::flatten_into(&self.tree, 0, &mut out);
+        out
+    }
+
+    /// 只查找当前可见树中的文件夹；受保护/未知 ID 返回 None。
+    pub(crate) fn find_scope(&self, id: &str) -> Option<EagleFolderScope> {
+        Self::find(&self.tree, id).map(|node| EagleFolderScope {
+            id: node.id.clone(),
+            name: node.name.clone(),
+            path: node.path.clone(),
+        })
+    }
+
+    /// 当前可见树中的全部文件夹 ID。
+    pub(crate) fn visible_ids(&self) -> std::collections::HashSet<String> {
+        let mut out = std::collections::HashSet::new();
+        for node in &self.tree {
+            Self::collect_ids(node, &mut out);
+        }
+        out
+    }
+
+    /// 按可见文件夹 ID 过滤图片：同图多文件夹时在每个所属文件夹视图各出现一次，
+    /// 结果按 rel 去重；未知/受保护文件夹 ID 返回 None（绝不退化成全部）。
+    pub(crate) fn images_in_folder(
+        &self,
+        base: &[fullfold_core::quiet_gallery::QuietImage],
+        folder_id: &str,
+    ) -> Option<Vec<fullfold_core::quiet_gallery::QuietImage>> {
+        let scope = self.find_scope(folder_id)?;
+        let visible = self.visible_ids();
+        if !visible.contains(&scope.id) {
+            return None;
+        }
+        let mut seen = std::collections::HashSet::new();
+        let images: Vec<_> = base
+            .iter()
+            .filter(|image| {
+                if !seen.insert(image.rel.clone()) {
+                    return false;
+                }
+                self.by_rel
+                    .get(&image.rel)
+                    .is_some_and(|ids| ids.iter().any(|id| visible.contains(id) && id == &scope.id))
+            })
+            .cloned()
+            .collect();
+        Some(images)
+    }
+}
+
+/// Apple 照片按需预览 / 自动缩略图 / 原件导出的结果。
 #[derive(Debug, Clone)]
 pub enum AppleFetchOutcome {
-    /// 成功写入本地缓存文件。
+    /// 成功写入本地缓存文件（预览/视频等由后台落盘的路径）。
     Ready(PathBuf),
+    ReadyBytes(Vec<u8>), // 后台不落盘；UI 复核代次/权限/当前屏/手动优先后写缓存
     /// 原件只在 iCloud 云端，当前未联网或未下载。
     CloudOnly,
     /// 请求被系统/PhotoKit 取消：UI 清在途并可受控重试。
     Canceled,
+    TimedOut(String), // 等待读取超时：可恢复，不冒充云端/永久失败
+    Busy(String), // 暂时拥塞 / 后台队列满：可恢复，退避重试
     /// 其它失败原因。
     Failed(String),
 }
@@ -43,9 +160,7 @@ pub struct AppleImportItem {
 pub enum TagCleanupOutcome { Cleaned, Stale }
 
 pub enum Job {
-    Open {
-        path: PathBuf,
-    },
+    Open { path: PathBuf },
     SetFake,
     Query {
         generation: u64,
@@ -55,19 +170,31 @@ pub enum Job {
     Counts(Option<ScopeFilter>),
     Tags(Option<ScopeFilter>),
     Folders(Option<ScopeFilter>),
-    Item {
-        id: ItemId,
-        want_exif: bool,
-    },
+    Item { id: ItemId, want_exif: bool },
+    SearchPreviewDetail { id: ItemId, library_gen: u64, request_id: u64 },
     Items(Vec<ItemId>),
-    Patch {
+    Patch { id: ItemId, patch: Patch },
+    /// 媒体标注专用串行操作：绑定资料库代次、媒体目标与请求号，后台读取最新权威条目执行。
+    PatchMediaNotes {
         id: ItemId,
-        patch: Patch,
+        library_gen: u64,
+        target: crate::state::media_notes::MediaNoteTarget,
+        request_id: u64,
+        op: crate::state::media_notes_queue::MediaNotesJobOp,
     },
     PatchMany {
         ids: Vec<ItemId>,
         patch: Patch,
     },
+    /// 逐项写入评分并回报每项结果（失败项由核心回读真实值）。
+    RateSelection {
+        library_gen: u64,
+        request_id: u64,
+        ids: Vec<ItemId>,
+        rating: u8,
+    },
+    /// 只读刷新指定条目的当前真实评分（用户确认未确认评分）。
+    RefreshRatings { library_gen: u64, request_id: u64, ids: Vec<ItemId> },
     Trash(Vec<ItemId>),
     Restore(Vec<ItemId>),
     Purge(Vec<ItemId>),
@@ -94,6 +221,10 @@ pub enum Job {
         color: Option<String>,
     },
     DeleteFolder(FolderId),
+    /// 仅在同库、文件夹仍存在、条数为 0 且无任何子目录时删除（用于安全撤回新建文件夹）。
+    DeleteEmptyFolder { id: FolderId, library_root: PathBuf },
+    /// 带批次号与库路径的逐条标签修改：后台回读现行标签后写入最小差集并分别回报成功/失败。
+    PatchTagBatch { batch_id: u64, library_root: PathBuf, entries: Vec<(ItemId, Vec<String>, Vec<String>)> },
     MoveFolder {
         id: FolderId,
         new_parent: Option<FolderId>,
@@ -105,6 +236,8 @@ pub enum Job {
         cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
         /// 外部只读仓库导入：后台按当前库外部标签记录核对后随原件带入标签。
         external_tags: Option<ExternalImportTags>,
+        /// Eagle 只读来源条目：后台在最终读取前复用核心校验复核可见性与当前合法普通原图。
+        eagle_checks: Vec<EagleOriginalCheck>,
     },
     /// 统计可删重建缓存占用（设置 → 存储与数据）。
     CacheUsage,
@@ -163,6 +296,42 @@ pub enum Job {
         dest: String,
         item_id: ItemId,
     },
+    /// 按偏移分页读取派生剪藏配图目录（只读派生索引，不写主图库）。
+    ClipImagesPage {
+        library_gen: u64, request_id: u64, offset: usize, limit: usize,
+        reset_unreadable_cursor: bool,
+    },
+    /// 有界后台增量加载一步：补齐尚未进入派生索引的文章配图槽位。
+    ClipImagesBackfill {
+        library_gen: u64,
+        request_id: u64,
+        limit: usize,
+    },
+    /// 有界主动重试读取失败的剪藏文章配图槽位（不重读正常文章）。
+    ClipImagesRetryUnreadable {
+        library_gen: u64,
+        request_id: u64,
+        limit: usize,
+    },
+    /// 剪藏正文配图的派生缩略图（不写入主图库，不污染条目）。
+    ClipImageThumb {
+        source: PathBuf,
+        px: u32,
+        generation: u64,
+        request_id: u64,
+    },
+    /// 解析某张图库图片的全部出处（跨库与失效引用由核心过滤）。
+    ItemSources {
+        library_gen: u64,
+        item_id: ItemId,
+        source_seq: u64,
+    },
+    /// 批量把剪藏正文配图加入图库（逐项复用单张采纳与去重）。
+    AdoptClipImages {
+        library_gen: u64,
+        batch_id: u64,
+        targets: Vec<(ItemId, String)>,
+    },
     /// 用系统默认浏览器打开指定 URL（跳回原网页）。
     OpenUrl(String),
     /// 用系统默认应用/浏览器打开指定本地文件（如离线 snapshot.html）。
@@ -185,9 +354,13 @@ pub enum Job {
         cache: PathBuf,
         /// 仓库类型：Quiet 走文档映射，Obsidian / 本机文件夹走通用图片目录扫描。
         kind: fullfold_core::config::settings::ExternalRepoKind,
+        /// Eagle 是否强制重读内存目录（用户显式刷新）；其他仓库忽略。
+        force_reload: bool,
         /// 取消标志：置 true 后扫描尽快返回 `CoreError::Canceled`。
         cancel: Arc<std::sync::atomic::AtomicBool>,
     },
+    /// 卸载 Eagle 仓库时丢弃后台内存目录缓存（不触碰 Eagle 库文件）。
+    EagleCatalogDrop { repo_id: String },
     /// 启动后低优先级静默快刷外部仓库图片数：只回报数量，不切换/打断当前视图。
     ExternalRepoCountScan {
         repo_id: String,
@@ -256,6 +429,8 @@ pub enum Job {
         open_after: bool,
         /// 单篇导出时弹窗里编辑过的标题（已清洗为安全文件名）。
         title_override: Option<String>,
+        /// 为 `true` 时作为普通自选文件夹导出（Markdown + `assets/`），跳过 Obsidian CLI 与 `.obsidian/`。
+        plain_folder: bool,
     },
     /// Obsidian 导出：列出库内可存放的子文件夹（只读）。
     ObsidianLoadFolders {
@@ -388,7 +563,7 @@ pub enum Job {
     },
     /// 正文副表后台回填：独立线程分批补旧条目，慢速让出，可中断可续跑。
     BodyBackfill,
-    /// 请求 Apple / iCloud 照片只读授权（系统弹窗）。
+    /// 请求 iCloud 照片只读授权（系统弹窗）。
     ApplePhotosRequestPermission,
     /// 回到前台时核对授权及已有的部分授权集合，不枚举照片元数据。
     ApplePhotosCheck {
@@ -398,12 +573,23 @@ pub enum Job {
         previous: fullfold_core::apple_photos::PhotoPermission,
         limited_ids: Option<Vec<String>>,
     },
-    /// Apple 照片当前屏自动补图：仅联网拉取目标尺寸缩略图并写入小图缓存，
-    /// 不下载高清预览或原件；与手动预览使用独立代次/取消对象。
+    /// 按需读取当前授权范围内的用户相簿与「最近添加」（仅含可见资产 ID，不触发云端下载）。
+    ApplePhotosAlbums {
+        repo_id: String,
+        generation: u64,
+        epoch: u64,
+        limited_ids: Option<Vec<String>>,
+        cancel: Arc<AtomicBool>,
+    },
+    /// 批量查询当前打开资料库中带 `apple-photo://` 来源标识的未删除条目 ID。
+    ApplePhotosImportedIds {
+        library_root: PathBuf,
+        generation: u64,
+    },
+    /// Apple 当前屏自动补图：只回传目标尺寸字节，由 UI 复核后落盘；不下载预览或原件。
     ApplePhotosAutoThumb {
         local_id: String,
         px: u32,
-        dest: PathBuf,
         /// 自动请求代次：滚走 / 取消 / 换库后旧回包丢弃。
         generation: u64,
         cancel: Arc<AtomicBool>,
@@ -487,6 +673,7 @@ pub enum Job {
     },
     /// 外部 Folder 图片单图标签增删：校验库、来源、内容摘要与已有标签目录后串行写入。
     ExternalFolderTagEdit {
+        batch_id: u64,
         library_root: PathBuf,
         repo_id: String,
         source_id: String,
@@ -544,7 +731,6 @@ pub struct VideoIntakeNotice {
 }
 
 pub use super::protocol_msgs::Msg;
-
 /// 外部 Folder 图片标签核对结果（仅 `Verified` 允许展示标签）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ExternalTagLookupOutcome {
@@ -593,6 +779,14 @@ pub struct ExternalSearchRepo {
 /// 外部导入时待后台核对的标签来源条目：原文件路径 + 标签来源根 + 相对路径。
 #[derive(Clone, Debug)]
 pub struct ExternalImportTagEntry {
+    pub path: PathBuf,
+    pub root: PathBuf,
+    pub rel: String,
+}
+
+/// 一条 Eagle 选中导入的原图校验上下文：界面路径 + 来源根 + 相对路径。
+#[derive(Clone, Debug)]
+pub struct EagleOriginalCheck {
     pub path: PathBuf,
     pub root: PathBuf,
     pub rel: String,

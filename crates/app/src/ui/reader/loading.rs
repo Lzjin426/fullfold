@@ -4,7 +4,8 @@ use super::*;
 
 impl AppView {
     pub fn open_clip_in_pane(&mut self, id: ItemId, cx: &mut Context<Self>) {
-        self.flush_highlight_note(cx);
+        // 切文章前只暂存未提交批注草稿，不静默落盘。
+        self.stash_active_annotation_draft(cx);
         self.open_clip_in_pane_unflushed(id, cx);
         #[cfg(feature = "devtools")]
         {
@@ -54,8 +55,9 @@ impl AppView {
         crate::boot_perf::article_open_begin();
         // 切文章会条件卸载顶栏按钮，复位悬停意图，避免旧气泡残留。
         self.hover_intent.reset();
-        // 切文章作废快照页内一次性配图菜单。
+        // 切文章作废快照页内一次性配图菜单与挑选配图浮层。
         self.image_adopt_flow.snapshot_menu = None;
+        self.clip_images.pick = None;
         // 切文章立刻卸载原位活跃视频（缓存的 resume_sec 保留）。
         self.video.deactivate_video();
         // 换文章必须关闭并清空页内查找；同一篇的重复点击保持查找条不动。
@@ -78,6 +80,9 @@ impl AppView {
                 clip.bottom_tags_expanded = false;
                 clip.clear_annotation_transients();
                 clip.image_adopt = crate::image_adopt::ImageAdoptState::default();
+                clip.pending_image_focus = None;
+                clip.focused_image_dest = None;
+                clip.template_state = TemplateViewState::default();
                 clip.active_hl_color = self.settings.reader_hl_color.clone();
                 clip.active_hl_style =
                     fullfold_core::highlight::HighlightStyle::from_wire(Some(
@@ -124,12 +129,14 @@ impl AppView {
             return false;
         }
         let is_article = item.kind == ItemKind::Article;
+        let template_state = TemplateViewState::for_template(item.template.as_ref());
         self.queue_reader_image_releases();
         self.video.deactivate_video();
         let Some(clip) = self.clip_reader.as_mut() else {
             return false;
         };
         clip.item = Some(item);
+        clip.template_state = template_state;
         clip.dir = dir;
         clip.snapshot = snapshot;
         clip.markdown = markdown;
@@ -144,6 +151,8 @@ impl AppView {
         clip._tv_sub = None;
         clip.clear_annotation_transients();
         clip.image_adopt = crate::image_adopt::ImageAdoptState::default();
+        clip.social_media_ix = 0;
+        clip.social_deck_open = None;
         // 与旧行为一致：切到新条目统一落回纯净阅读；快照入口由顶栏按需再开。
         clip.view_mode = ReaderViewMode::Clean;
         self.image_adopt_flow.snapshot_menu = None;
@@ -205,6 +214,7 @@ impl AppView {
         clip._tv_sub = None;
         clip.error = Some(crate::error_copy::humanize(&message));
         clip.loading = false;
+        clip.template_state = TemplateViewState::default();
         clip.view_mode = ReaderViewMode::Clean;
         self.presentation.reader_seg_slide.jump(0.0);
         // 整页加载失败：正文已不可用，查找条连同命中状态一并收口。
@@ -321,11 +331,13 @@ impl AppView {
             }
         };
 
-        // 远程图片没有网络加载器：先记入 failed_images，
+        let template_images = super::template::template_image_urls(item.template.as_ref());
+        // 远程图片没有网络加载器：先记入 failed_images（正文与模板远程图合计去重），
         // 让顶部的「N 张外链图片未本地化」提示如实出现；
         // 用户已点 × 关闭过提示的条目不重新累计。
         if !item.failed_images_dismissed {
             record_remote_images(&mut item.failed_images, &markdown);
+            record_remote_image_targets(&mut item.failed_images, &template_images);
         }
 
         let known_image_paths = known_item_image_paths(&item);
@@ -335,7 +347,12 @@ impl AppView {
             .map(|l| crate::reader_frames::cache_dir(&l.root));
         match (dir.clone(), cache) {
             (Some(dir), Some(cache)) => {
-                let plan = crate::reader_frames::plan(&markdown, &dir, &cache);
+                let plan = crate::reader_frames::plan_with_extra_images(
+                    &markdown,
+                    &template_images,
+                    &dir,
+                    &cache,
+                );
                 if reader_wait_frames(&plan) {
                     // 有动图首帧 / 超大静态图要解码：保留上一篇展示，后台处理完再原子切换。
                     self.start_reader_frames(
@@ -344,6 +361,7 @@ impl AppView {
                         dir,
                         cache,
                         markdown,
+                        template_images,
                         known_image_paths,
                         snapshot,
                         video,
@@ -408,6 +426,7 @@ impl AppView {
 
     /// 后台生成正文图片预处理映射，完成后回到 UI 线程原子提交并重建 TextView。
     #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn start_reader_frames(
         &mut self,
         id: ItemId,
@@ -415,6 +434,7 @@ impl AppView {
         dir: PathBuf,
         cache: PathBuf,
         markdown: String,
+        template_images: Vec<String>,
         known_image_paths: std::collections::HashSet<String>,
         snapshot: Option<PathBuf>,
         video: Option<crate::bg::ReaderVideoState>,
@@ -425,10 +445,15 @@ impl AppView {
             let md_for_bg = markdown.clone();
             let dir_for_bg = dir.clone();
             let cache_for_bg = cache.clone();
+            let template_for_bg = template_images.clone();
             let (frames, dims) = bg
                 .spawn(async move {
-                    let frames =
-                        crate::reader_frames::hydrate(&md_for_bg, &dir_for_bg, &cache_for_bg);
+                    let frames = crate::reader_frames::hydrate_with_extra_images(
+                        &md_for_bg,
+                        &template_for_bg,
+                        &dir_for_bg,
+                        &cache_for_bg,
+                    );
                     let dims = crate::reader_frames::probe_missing_image_dimensions(
                         &md_for_bg,
                         Some(&dir_for_bg),

@@ -226,6 +226,9 @@ impl AppView {
                 let _ = state.reveal_range(r_range, cx);
             }
         });
+        if let Some(clip) = &mut self.clip_reader {
+            clip.scroll_followup_frame = true;
+        }
         self.activate_annotation(hl_id, None, cx);
     }
 
@@ -242,6 +245,7 @@ impl AppView {
             return false;
         };
         let mut ready = false;
+        let mut revealed = false;
         tv.update(cx, |state, cx| {
             let rendered = state.rendered_text();
             let hay = rendered.as_str();
@@ -251,11 +255,15 @@ impl AppView {
             ready = true;
             if let Some(range) = find_text_range(hay, &query) {
                 let _ = state.reveal_range(range, cx);
+                revealed = true;
             }
         });
         if ready {
             if let Some(clip) = &mut self.clip_reader {
                 clip.pending_find = None;
+                if revealed {
+                    clip.scroll_followup_frame = true;
+                }
             }
         }
         ready
@@ -269,31 +277,38 @@ impl AppView {
             self.show_notice(crate::i18n::t("当前文章还没有高亮标注").into());
             return;
         }
-        let mut out = crate::i18n::tf("# {} · 高亮标注\n\n", &[("0", format!("{}", item.title))]);
-        if let Some(url) = &item.source_url {
-            out.push_str(&crate::i18n::tf("> 原文：{url}\n\n", &[("url", format!("{}", url))]));
-        }
-        for hl in &item.highlights {
-            out.push_str(&format!("> {}\n", hl.quote.replace('\n', "\n> ")));
-            if !hl.note.trim().is_empty() {
-                out.push_str(&crate::i18n::tf("\n批注：{}\n", &[("0", format!("{}", hl.note.trim()))]));
-            }
-            out.push('\n');
-        }
-        cx.write_to_clipboard(ClipboardItem::new_string(out));
-        self.show_notice(crate::i18n::tf("已复制 {} 条高亮标注", &[("0", format!("{}", item.highlights.len()))]));
+        let lib_root = self.current_library_root();
+        let live = self.active_editing_note_snapshot(cx);
+        let live_ref = live.as_ref().map(|(id, text)| (id.as_str(), text.as_str()));
+        let copied = super::annotations::drafts::format_highlights_markdown(
+            &item.title,
+            item.source_url.as_deref(),
+            &item.highlights,
+            |hl| {
+                self.annotation_drafts
+                    .resolve_with_live(&lib_root, &item.id, hl, live_ref)
+            },
+        );
+        cx.write_to_clipboard(ClipboardItem::new_string(copied.markdown));
+        self.show_notice(super::annotations::drafts::copy_annotations_notice(
+            copied.total,
+            copied.draft_count,
+        ));
         cx.notify();
     }
 
-    /// 剪藏右栏复制：若用户在正文里有划词选区，只复制选区；否则复制整篇（Markdown + HTML）。
+    /// 剪藏右栏复制：若用户在正文里有划词选区，只复制选区（含选区内未提交草稿）；否则复制整篇（Markdown + HTML）。
     pub fn clip_reader_copy(&mut self, cx: &mut Context<Self>) -> bool {
         let selected = self
             .clip_reader
             .as_ref()
             .and_then(|c| c.tv_state.as_ref())
-            .map(|tv| tv.read(cx).selected_text())
-            .filter(|s| !s.is_empty());
-        if let Some(text) = selected {
+            .map(|tv| {
+                let s = tv.read(cx);
+                (s.selected_text(), s.selected_source_range())
+            })
+            .filter(|(text, _)| !text.is_empty());
+        if let Some((text, disp_range)) = selected {
             // 首行缩进是渲染层效果：复制时把行首的成对全角空格还原掉。
             let text = if self
                 .clip_reader
@@ -304,8 +319,40 @@ impl AppView {
             } else {
                 text
             };
-            cx.write_to_clipboard(ClipboardItem::new_string(text));
-            self.show_notice(crate::i18n::t("已复制选中文字").into());
+            let src_range = disp_range.and_then(|r| {
+                self.clip_reader
+                    .as_ref()
+                    .map(|c| c.indent_map.to_source(r))
+            });
+            let (out, draft_count) = match (
+                src_range,
+                self.clip_reader.as_ref().and_then(|c| c.item.as_ref()),
+            ) {
+                (Some(range), Some(item)) if !item.highlights.is_empty() => {
+                    let lib_root = self.current_library_root();
+                    let live = self.active_editing_note_snapshot(cx);
+                    let live_ref = live.as_ref().map(|(id, t)| (id.as_str(), t.as_str()));
+                    super::annotations::drafts::format_scoped_selection_copy(
+                        &text,
+                        range,
+                        &item.highlights,
+                        |hl| {
+                            self.annotation_drafts
+                                .resolve_with_live(&lib_root, &item.id, hl, live_ref)
+                        },
+                    )
+                }
+                _ => (text, 0),
+            };
+            cx.write_to_clipboard(ClipboardItem::new_string(out));
+            if draft_count > 0 {
+                self.show_notice(crate::i18n::tf(
+                    "已复制选中文字，含 {m} 条草稿",
+                    &[("m", draft_count.to_string())],
+                ));
+            } else {
+                self.show_notice(crate::i18n::t("已复制选中文字").into());
+            }
             cx.notify();
             return true;
         }
@@ -424,6 +471,24 @@ impl AppView {
             cx.reduce_motion(),
             Instant::now(),
         );
+        self.save_preferences();
+        cx.notify();
+    }
+
+    /// 恢复阅读器排版全部默认值（字号/行高/版宽/字体/首行缩进）。
+    pub(crate) fn reset_reader_typography(&mut self, cx: &mut Context<Self>) {
+        use fullfold_core::config::typography::{
+            READER_FONT_DEFAULT, READER_FONT_SIZE_DEFAULT, READER_LINE_HEIGHT_DEFAULT,
+            READER_WIDTH_DEFAULT,
+        };
+        self.settings.reader_font_size = READER_FONT_SIZE_DEFAULT;
+        self.settings.reader_line_height = READER_LINE_HEIGHT_DEFAULT;
+        self.settings.reader_width = READER_WIDTH_DEFAULT.to_string();
+        self.set_reader_font(READER_FONT_DEFAULT, cx);
+        if self.settings.reader_indent {
+            self.set_reader_indent(false, cx);
+        }
+        self.sync_settings_seg_slides();
         self.save_preferences();
         cx.notify();
     }

@@ -4,21 +4,30 @@ use crate::*;
 
 impl AppView {
     pub(crate) fn prepare_window_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.video.close_guard_aborting {
-            return false;
+        match self.request_exit_outcome(
+            crate::app::exit_guard::ExitIntent::CloseWindow,
+            crate::app::exit_guard::ExitTrigger::User,
+            window,
+            cx,
+        ) {
+            crate::app::exit_guard::ExitOutcome::AllowedNow => {
+                self.finalize_window_close(window, cx);
+                true
+            }
+            crate::app::exit_guard::ExitOutcome::Waiting
+            | crate::app::exit_guard::ExitOutcome::BlockedUnsavedDrafts
+            | crate::app::exit_guard::ExitOutcome::BlockedLibrarySwitch => false,
         }
-        if self.video.has_active_downloads() && !self.video.allow_close_with_downloads {
-            self.open_video_close_guard(cx);
-            self.grid_focus.focus(window, cx);
-            return false;
-        }
+    }
+
+    /// 真正允许关闭主窗时统一落盘窗口位置并清理附属对照窗（原生关窗与异步等待完成共用）。
+    pub(crate) fn finalize_window_close(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.window_controls.bounds_pending = None;
         self.cancel_apple_auto_requests();
         if let Some(saved) = saved_window_bounds(window) {
             self.persist_window_bounds(saved);
         }
         self.close_all_compare_windows(cx);
-        true
     }
 
     pub(crate) fn request_window_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -177,6 +186,7 @@ impl AppView {
         if self.space == next {
             return;
         }
+        self.close_apple_menus();
         self.cancel_apple_auto_requests();
         // 切空间前先把未提交的标题 / 备注写回绑定条目，绝不丢字。
         self.flush_editing(cx);
@@ -188,6 +198,7 @@ impl AppView {
         self.dismiss_preview_immediately();
         self.collection.hovered_gallery_item = None;
         self.break_view_motion();
+        self.leave_clip_images_view();
         self.space = next;
         // 切空间立即按新空间重算标签口径（剪藏不混入外部标签/计数；迟到回包也按当前空间重算）。
         self.reapply_tag_counts();
@@ -338,8 +349,17 @@ impl AppView {
         if self.welcome.is_some() {
             if let Some(w) = &mut self.welcome {
                 w.can_cancel = can_cancel;
+                w.mode_new = !can_cancel;
+                w.created_new = false;
+                w.ext_guide = None;
                 w.busy = false;
                 w.error = None;
+                w.place_menu_open = false;
+                w.name_dirty = false;
+                w.show_full_path = false;
+                if w.name_text.trim().is_empty() {
+                    w.name_text = crate::ui::onboarding::DEFAULT_LIBRARY_FOLDER.to_string();
+                }
                 // 关闭动画未收尾时重新打开：必须复位，否则透明度停在 0、卡片不可见。
                 if w.closing {
                     w.closing = false;
@@ -357,12 +377,26 @@ impl AppView {
             busy: false,
             error: None,
             can_cancel,
+            mode_new: !can_cancel,
+            created_new: false,
+            ext_guide: None,
+            name_input: None,
+            name_sub: None,
+            name_text: crate::ui::onboarding::DEFAULT_LIBRARY_FOLDER.to_string(),
+            name_dirty: false,
+            parent_dir: None,
+            place_menu_open: false,
+            show_full_path: false,
         });
     }
 
     pub fn close_welcome(&mut self) {
         if let Some(w) = &mut self.welcome {
             if crate::ui::onboarding::onboarding_can_dismiss(w.can_cancel) {
+                // 尚未发出的延后切库随“返回”撤销；已发出的请求仍由 Opened/代次守门。
+                if !self.media_notes.library_switch_in_flight {
+                    self.media_notes.deferred_library_switch = None;
+                }
                 w.closing = true;
                 w.anim.set(0.0);
             }

@@ -20,9 +20,9 @@ pub(crate) struct QuietItemOwner {
 }
 
 impl QuietItemOwner {
-    /// 是否允许使用 Fullfold 图库标签（Folder / Quiet / Obsidian，排除 Apple 照片）。
+    /// 是否允许使用 Fullfold 图库标签（Folder / Quiet / Obsidian；排除 Apple 照片与 Eagle 来源标签）。
     pub(crate) fn taggable(&self) -> bool {
-        crate::state::external_search::source_kind_for_repo(self.kind).is_some()
+        crate::state::external_search::repo_kind_supports_local_tags(self.kind)
     }
 }
 
@@ -32,12 +32,16 @@ impl QuietState {
     }
 
     pub(crate) fn folder_filter_results_applied(&self) -> bool {
-        self.folder_filter.active_with_results()
+        self.folder_filter.tag_results_applied()
+    }
+
+    fn folder_tag_filter_results_applied(&self) -> bool {
+        self.folder_filter.tag_results_applied()
     }
 
     /// 当前视图第 `ix` 项的稳定身份：筛选模式用来源+相对路径复合键；原目录保持 rel。
     pub(crate) fn item_key(&self, ix: usize) -> Option<String> {
-        if self.folder_filter.active_with_results() {
+        if self.folder_tag_filter_results_applied() {
             self.folder_filter.items.get(ix).map(|item| item.key.clone())
         } else {
             self.flat.get(ix).map(|image| image.rel.clone())
@@ -46,7 +50,7 @@ impl QuietState {
 
     /// 当前视图第 `ix` 项所属来源根；筛选模式逐项取，原目录共用活动仓库根。
     pub(crate) fn item_root(&self, ix: usize) -> Option<PathBuf> {
-        if self.folder_filter.active_with_results() {
+        if self.folder_tag_filter_results_applied() {
             self.folder_filter.items.get(ix).map(|item| item.root.clone())
         } else {
             self.root.clone()
@@ -55,7 +59,7 @@ impl QuietState {
 
     /// 当前视图第 `ix` 项所属仓库/来源信息（仅 Folder 仓库可作为标签操作来源）。
     pub(crate) fn item_owner(&self, ix: usize) -> Option<QuietItemOwner> {
-        if self.folder_filter.active_with_results() {
+        if self.folder_tag_filter_results_applied() {
             let item = self.folder_filter.items.get(ix)?;
             let kind = self
                 .repos
@@ -84,7 +88,7 @@ impl QuietState {
     }
 
     pub(crate) fn index_by_key(&self, key: &str) -> Option<usize> {
-        if self.folder_filter.active_with_results() {
+        if self.folder_tag_filter_results_applied() {
             self.folder_filter.items.iter().position(|item| item.key == key)
         } else {
             self.flat.iter().position(|image| image.rel == key)
@@ -177,6 +181,103 @@ impl AppView {
             self.quiet.phase,
             QuietGalleryPhase::Ready(_) | QuietGalleryPhase::Loading
         )
+    }
+
+    /// 当前是否处于已载入完成的 Eagle 只读仓库视图。
+    pub(crate) fn quiet_eagle_view_active(&self) -> bool {
+        self.quiet_gallery_active()
+            && self
+                .active_quiet_repo()
+                .is_some_and(|repo| {
+                    repo.kind == ExternalRepoKind::Eagle
+                        && self.quiet.loaded_repo.as_deref() == Some(repo.id.as_str())
+                })
+    }
+
+    /// 选择 Eagle 文件夹范围（`None` = 全部）：只在当前内存目录的可见树内筛选，
+    /// 不读盘、不写索引；复用原目录快照与顶部范围条，清除时恢复原列表与位置。
+    pub(crate) fn select_eagle_folder(
+        &mut self,
+        folder_id: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.quiet_eagle_view_active() || self.fake_backend {
+            return;
+        }
+        let Some(folder_id) = folder_id else {
+            self.close_popup();
+            self.clear_quiet_folder_filter(cx);
+            return;
+        };
+        let Some(nav) = self.quiet.eagle_folders.clone() else {
+            self.show_notice(crate::i18n::t("Eagle 文件夹目录尚未就绪").to_string());
+            return;
+        };
+        let Some(scope) = nav.find_scope(&folder_id) else {
+            self.show_notice(crate::i18n::t("该 Eagle 文件夹不可用或未公开显示").to_string());
+            return;
+        };
+        if self
+            .quiet
+            .folder_filter
+            .eagle_folder
+            .as_ref()
+            .is_some_and(|current| current.id == scope.id)
+        {
+            return;
+        }
+        if self.quiet.folder_filter.active()
+            && self.quiet.folder_filter.eagle_folder.is_none()
+        {
+            self.cancel_quiet_folder_filter_restoring();
+        }
+        let eagle_filter_active = self.quiet.folder_filter.active();
+        let base = if eagle_filter_active {
+            self.quiet
+                .folder_filter
+                .saved
+                .as_ref()
+                .map(|saved| Rc::clone(&saved.flat))
+                .unwrap_or_else(|| Rc::clone(&self.quiet.flat))
+        } else {
+            let scroll_y = self.quiet.scroll_top();
+            self.quiet.folder_filter.saved = Some(QuietFilterSaved {
+                flat: Rc::clone(&self.quiet.flat),
+                owners: Rc::clone(&self.quiet.owners),
+                selection: self.quiet.selection.clone(),
+                anchor_rel: self.quiet.anchor_rel.clone(),
+                scroll_y,
+            });
+            Rc::clone(&self.quiet.flat)
+        };
+        let Some(images) = nav.images_in_folder(&base, &folder_id) else {
+            if !eagle_filter_active {
+                self.quiet.folder_filter.reset();
+            }
+            self.show_notice(crate::i18n::t("该 Eagle 文件夹不可用或未公开显示").to_string());
+            return;
+        };
+        self.quiet.flat = Rc::new(images);
+        self.quiet.owners = Rc::new(HashMap::new());
+        self.quiet.folder_filter.items.clear();
+        self.quiet.folder_filter.selected_tags.clear();
+        self.quiet.folder_filter.results_applied = true;
+        self.quiet.folder_filter.pending = false;
+        self.quiet.folder_filter.pending_scroll = None;
+        self.quiet.folder_filter.eagle_folder = Some(scope);
+        self.quiet
+            .selection
+            .retain(|key| self.quiet.flat.iter().any(|image| &image.rel == key));
+        if let Some(anchor) = &self.quiet.anchor_rel
+            && !self.quiet.flat.iter().any(|image| &image.rel == anchor)
+        {
+            self.quiet.anchor_rel = None;
+        }
+        self.quiet.pending_scroll_y = Some(0.0);
+        self.quiet.bump_layout();
+        self.quiet.clamp_selection();
+        self.show_notice(crate::i18n::t("正在浏览 Eagle 文件夹").to_string());
+        cx.notify();
     }
 
     /// 点击筛选浮层里的标签：追加/移除后发起新一轮（全部取消等于清除筛选）。
@@ -378,6 +479,7 @@ impl AppView {
         let applied = filter.results_applied;
         let tags = filter.selected_tags.clone();
         let count = if applied { self.quiet.flat.len() } else { 0 };
+        let eagle_scope = filter.eagle_folder.clone();
         let source_count = mounted_folder_filter_sources(&self.quiet.repos).len();
         let mut bar = h_flex()
             .absolute()
@@ -389,7 +491,12 @@ impl AppView {
             .items_center()
             .overflow_hidden()
             .occlude();
-        let scope_label = if pending {
+        let scope_label = if let Some(scope) = &eagle_scope {
+            crate::i18n::tf(
+                "Eagle 文件夹 · {path} · {count} 张",
+                &[("path", scope.path.clone()), ("count", format!("{count}"))],
+            )
+        } else if pending {
             crate::i18n::tf(
                 "跨文件夹筛选 · {n} 个文件夹 · 筛选中…",
                 &[("n", format!("{source_count}"))],
@@ -416,7 +523,8 @@ impl AppView {
                 .child(icon_el(IconName::ListFilter, 11., p.accent))
                 .child(scope_label),
         );
-        for tag in &tags {
+        let bar_tags: &[String] = if eagle_scope.is_some() { &[] } else { &tags };
+        for tag in bar_tags {
             let name = tag.clone();
             let key = format!("qfilter:tag:{name}");
             let hover = self.hover_value(&key);

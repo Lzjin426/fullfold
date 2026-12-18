@@ -198,9 +198,9 @@ impl AppView {
                                 .text_size(px(metrics::TEXT_CAPTION))
                                 .text_color(p.text_tertiary)
                                 .child(if is_video {
-                                    crate::i18n::tf("Apple 照片视频 · {name}", &[("name", name.clone())])
+                                    crate::i18n::tf("iCloud 照片视频 · {name}", &[("name", name.clone())])
                                 } else {
-                                    crate::i18n::tf("Apple 照片 · {name}", &[("name", name.clone())])
+                                    crate::i18n::tf("iCloud 照片 · {name}", &[("name", name.clone())])
                                 }),
                         ),
                     menu_metrics::SECTION_H,
@@ -338,6 +338,64 @@ impl AppView {
                     );
                 }
             }
+            ContextMenuKind::MediaImageNote { item_id, x, y } => {
+                let target = crate::state::media_notes::MediaNoteTarget::image(item_id.clone());
+                let has_draft = self.media_notes.drafts.contains_key(&target);
+                let panel_open = self.media_notes.panel_open_for(&target);
+                let key = "ctx:media-note:write";
+                let write_label = if has_draft {
+                    crate::i18n::t("继续编辑草稿")
+                } else {
+                    crate::i18n::t("在此标注")
+                };
+                let write_id = item_id.clone();
+                let write_item = menu_item(
+                    key,
+                    IconName::MessageSquareText,
+                    write_label,
+                    None,
+                    false,
+                    &p,
+                    self.hover_value(key),
+                    cx,
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.navigation.context_menu = None;
+                    this.media_notes_open_image_new(
+                        crate::state::media_notes::MediaNoteTarget::image(write_id.clone()),
+                        x,
+                        y,
+                        window,
+                        cx,
+                    );
+                }));
+                menu.push(write_item, menu_metrics::ROW_H);
+                let key = "ctx:media-note:list";
+                let list_label = if panel_open {
+                    crate::i18n::t("收起标注")
+                } else {
+                    crate::i18n::t("查看标注")
+                };
+                let toggle_id = item_id.clone();
+                let list_item = menu_item(
+                    key,
+                    IconName::PanelRight,
+                    list_label,
+                    None,
+                    false,
+                    &p,
+                    self.hover_value(key),
+                    cx,
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.navigation.context_menu = None;
+                    this.toggle_media_notes_panel(
+                        crate::state::media_notes::MediaNoteTarget::image(toggle_id.clone()),
+                        cx,
+                    );
+                }));
+                menu.push(list_item, menu_metrics::ROW_H);
+            }
             ContextMenuKind::ReaderImageWidth { item_id, dest } => {
                 let snapshot_mode = self
                     .clip_reader
@@ -401,7 +459,7 @@ impl AppView {
                             }
                             if this.quiet.loaded_repo.as_deref() != Some(scan_id.as_str()) || !this.quiet.pending {
                                 this.quiet.thumbs.clear_cloud();
-                                this.request_quiet_repo_scan(&scan_id);
+                                this.request_quiet_repo_refresh(&scan_id);
                             }
                             this.show_notice(crate::i18n::t("正在刷新外部仓库…").into());
                             cx.notify();

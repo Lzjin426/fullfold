@@ -149,6 +149,7 @@ fn quiet_state_for_filter_test() -> crate::state::quiet::QuietState {
         external_tags: Default::default(),
         folder_filter: Default::default(),
         pending_reveal: None,
+        eagle_folders: None,
     }
 }
 
@@ -171,10 +172,12 @@ fn filter_image(rel: &str, width: u32) -> fullfold_core::quiet_gallery::QuietIma
         size: width as u64,
         width,
         height: width,
-        is_video: false,
+        is_video: false, is_screenshot: false,
         duration_ms: 0,
         favorite: false,
         source_id: String::new(),
+        source_tags: Vec::new(),
+        source_folder: String::new(),
     }
 }
 
@@ -332,4 +335,49 @@ fn first_scan_before_filter_result_keeps_round_and_applies_aligned_mapping() {
         &old_tags,
         &state.folder_filter.selected_tags,
     ));
+}
+
+#[test]
+fn eagle_folder_scope_reuses_filter_state_without_breaking_flat_identity() {
+    use crate::bg::EagleFolderScope;
+    use crate::ui::quiet_gallery_view::QuietRepo;
+
+    let root = PathBuf::from("/isolated/eagle-nav");
+    let mut state = quiet_state_for_filter_test();
+    let id = quiet_repo_id(&root.to_string_lossy());
+    state.repos = vec![QuietRepo {
+        id: id.clone(),
+        name: "Eagle".into(),
+        path: root.to_string_lossy().into_owned(),
+        color: None,
+        kind: ExternalRepoKind::Eagle,
+        available: true,
+    }];
+    state.loaded_repo = Some(id);
+    state.root = Some(root.clone());
+    state.flat = Rc::new(vec![filter_image("images/A.info/a.png", 1)]);
+    state.folder_filter.saved = Some(QuietFilterSaved {
+        flat: Rc::new(Vec::new()),
+        owners: Rc::new(HashMap::new()),
+        selection: Vec::new(),
+        anchor_rel: None,
+        scroll_y: 0.0,
+    });
+    state.folder_filter.results_applied = true;
+    state.folder_filter.eagle_folder = Some(EagleFolderScope {
+        id: "F1".into(),
+        name: "Travel".into(),
+        path: "Travel".into(),
+    });
+    // Eagle 文件夹范围复用 saved 展示范围条，但不把 flat 当作 Folder 标签筛选的多来源映射。
+    assert!(state.folder_filter.active());
+    assert!(!state.folder_filter.tag_results_applied());
+    assert_eq!(state.item_key(0).as_deref(), Some("images/A.info/a.png"));
+    assert_eq!(state.item_root(0), Some(root.clone()));
+    assert_eq!(state.item_owner(0).unwrap().kind, ExternalRepoKind::Eagle);
+    assert_eq!(state.index_by_key("images/A.info/a.png"), Some(0));
+    assert_eq!(state.index_by_abs(&root.join("images/A.info/a.png")), Some(0));
+    state.folder_filter.reset();
+    assert!(state.folder_filter.eagle_folder.is_none());
+    assert!(!state.folder_filter.active());
 }

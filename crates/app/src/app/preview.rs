@@ -25,7 +25,7 @@ impl AppView {
         self.quicklook_glass.sync(self.quicklook_glass_frame(), window);
     }
 
-    /// 原生虚化的显示条件与卡片矩形：仅快看、玻璃开关开启、入场动画可见时。
+    /// 原生虚化的显示条件与保护区：仅快看、玻璃开关开启、入场动画可见时。
     pub(crate) fn quicklook_glass_frame(&self) -> Option<quicklook_glass::BlurFrame> {
         if !crate::palette::glass_enabled() || !quicklook_glass::supported() {
             return None;
@@ -38,10 +38,35 @@ impl AppView {
         if alpha <= 0.001 {
             return None;
         }
+        let dark = self.palette.is_dark;
+        if self.preview_media_is_video(ov.index) {
+            // 视频快看保留既有卡片单块圆角孔。
+            let (x, y, w, h) =
+                crate::ui::overlay::quicklook_card_rect(self.viewport_w, self.viewport_h);
+            return Some(quicklook_glass::BlurFrame {
+                holes: vec![quicklook_glass::BlurHole::rounded(
+                    x,
+                    y,
+                    w,
+                    h,
+                    quicklook_glass::CARD_RADIUS as f32,
+                )],
+                alpha,
+                dark,
+                desaturate: false,
+                holes_top_left: false,
+            });
+        }
+        // 静态图片快看：整窗柔化 + 轻去饱和，主图与四周控件用渲染帧写回的保护孔挖空。
+        if ov.quicklook_glass.holes.is_empty() {
+            return None;
+        }
         Some(quicklook_glass::BlurFrame {
-            card: crate::ui::overlay::quicklook_card_rect(self.viewport_w, self.viewport_h),
+            holes: ov.quicklook_glass.holes.clone(),
             alpha,
-            dark: self.palette.is_dark,
+            dark,
+            desaturate: true,
+            holes_top_left: true,
         })
     }
 
@@ -60,6 +85,27 @@ impl AppView {
         self.dismiss_transient_overlays();
         self.collection.space_hold_opened_at = None;
         let idx = ix.min(self.collection.items.len() - 1);
+        let key = self
+            .collection
+            .items
+            .get(idx)
+            .map(|it| format!("g:{}", it.id));
+        let origin_rect = key.as_deref().and_then(|k| {
+            self.navigation
+                .tile_rects
+                .get_visible(k, self.viewport_w, self.viewport_h)
+        });
+        let resume_anim = self
+            .modal
+            .overlay
+            .as_ref()
+            .filter(|prev| {
+                prev.closing
+                    && prev.source == PreviewSource::Gallery
+                    && key.is_some()
+                    && prev.origin_item_key == key
+            })
+            .map(|prev| prev.anim.clone());
         let mut st = PreviewState {
             mode: PreviewMode::QuickLook,
             source: PreviewSource::Gallery,
@@ -67,14 +113,26 @@ impl AppView {
             item_id: None,
             viewer: crate::ui::image_viewer::ImageViewerState::new(),
             filmstrip: Default::default(),
-            anim: Tween::new(0.0),
+            anim: resume_anim.unwrap_or_else(|| Tween::new(0.0)),
             closing: false,
+            origin_rect,
+            origin_item_key: origin_rect.and(key),
+            switch_x: Tween::new(0.0),
+            switch_alpha: Tween::new(1.0),
+            prev_asset: None,
+            quicklook_glass: Default::default(),
+            preview_quiet_guard: None,
+            last_switch_at: None,
         };
         if let Some(it) = self.collection.items.get(idx) {
             st.item_id = Some(it.id.clone());
         }
-        st.anim
-            .retarget(1.0, OVERLAY_IN_MS, Curve::EaseOut, Instant::now());
+        st.anim.retarget(
+            1.0,
+            crate::motion::PREVIEW_FLY_IN_MS,
+            Curve::PreviewMove,
+            Instant::now(),
+        );
         self.modal.overlay = Some(st);
         if let Some(it) = self.collection.items.get(idx) {
             let id = it.id.clone();

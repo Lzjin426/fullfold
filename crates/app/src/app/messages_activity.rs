@@ -63,6 +63,7 @@ impl AppView {
             } => {
                 if self.quiet.scan_result_is_current(&repo_id, generation) {
                     let auto = std::mem::take(&mut self.quiet.cancel_auto);
+                    self.notices.remove_quiet_scan();
                     self.quiet.pending = false;
                     self.quiet.scan_progress = None;
                     self.quiet.scan_cancel = None;
@@ -283,6 +284,7 @@ impl AppView {
                 self.show_notice(msg);
                 self.refresh_stats();
                 self.request_query(false);
+                self.refresh_clip_images_if_active(cx);
             }
             Msg::VideoIntakeDone { result } => self.handle_video_intake_done(result, cx),
             Msg::VideoIntakeFailed { title, reason } => {
@@ -398,29 +400,22 @@ impl AppView {
                 cx.notify();
             }
             Msg::BridgePairRequest { request } => {
+                let pending = self.bridge.as_ref().and_then(|h| h.pending_pair_request());
+                if !ui::notifications::pair_request_still_pending(pending.as_ref(), &request) {
+                    // 清除全部/过期/被替换后迟到的消息不能重新显示已作废的确认条。
+                    self.pair_prompt = self.pair_prompt.take().filter(|p| p.request_id != request.request_id);
+                    cx.notify();
+                    return;
+                }
+                let Some(pending) = pending else { return; };
                 let app_name = crate::edition::current().app_name();
-                let prompt =
-                    ui::notifications::pair_prompt_from_info(&request, app_name);
-                let request_id = prompt.request_id.clone();
-                let wait = request.expires_in + Duration::from_millis(200);
+                let prompt = ui::notifications::pair_prompt_from_info(&pending, app_name);
+                let deadline = self.pair_prompt_timer.schedule(&pending);
                 self.pair_prompt = Some(prompt);
-                #[cfg(not(target_family = "wasm"))]
-                cx.spawn(async move |this, cx| {
-                    cx.background_executor().timer(wait).await;
-                    let _ = this.update(cx, |this, cx| {
-                        if this
-                            .pair_prompt
-                            .as_ref()
-                            .is_some_and(|prompt| prompt.request_id == request_id)
-                        {
-                            this.pair_prompt = None;
-                            cx.notify();
-                        }
-                    });
-                })
-                .detach();
-                #[cfg(target_family = "wasm")]
-                let _ = (request_id, wait);
+                if let Some(g) = self.welcome.as_mut().filter(|w| !w.closing).and_then(|w| w.ext_guide.as_mut()) {
+                    g.stage = ui::onboarding_guide::GuideStage::Connect;
+                }
+                self.arm_pair_prompt_timer(deadline, cx);
                 cx.notify();
             }
             Msg::BridgeOpenItem { id } => {
@@ -432,6 +427,7 @@ impl AppView {
                     self.show_notice(crate::i18n::t("已在 Fullfold 中打开").into());
                 } else {
                     // 当前筛选看不到该条目：回到全部视图并刷新，用户能在收件箱里找到它。
+                    self.leave_clip_images_view();
                     self.navigation.nav = NavSel::All;
                     self.navigation.search_text.clear();
                     self.request_query(true);
@@ -439,7 +435,8 @@ impl AppView {
                 }
                 cx.notify();
             }
-            Msg::Items(items) => {
+            Msg::Items(mut items) => {
+                self.apply_rating_knowledge_to_items(&mut items);
                 self.collection.sel_items = items;
             }
             Msg::Patched {
@@ -447,7 +444,8 @@ impl AppView {
                 prev_highlights,
                 result,
             } => match result {
-                Ok(item) => {
+                Ok(mut item) => {
+                    self.preserve_pending_rating(&mut item);
                     // 同步更新单选详情、多选列表与画廊卡片（确保标题立即同步）
                     if matches!(&self.collection.sel_item, Some((cur, _, _)) if cur == &id) {
                         let exif = self.collection.sel_item.as_ref().and_then(|(_, _, e)| e.clone());
@@ -498,6 +496,7 @@ impl AppView {
                     if self.edit_may_change_view() {
                         self.defer_query_after_exit();
                     }
+                    self.refresh_clip_images_if_active(cx);
                 }
                 Err(e) => self.notify_important(
                     "patch-failed",
@@ -510,6 +509,7 @@ impl AppView {
             Msg::OpDone { what, result } => match result {
                 Ok(()) => {
                     self.refresh_stats();
+                    self.refresh_clip_images_after_op(what, cx);
                     match what {
                         "trash" => {
                             self.defer_query_after_exit();
@@ -637,6 +637,26 @@ impl AppView {
                             msg.push_str(&format!("（{name}：{reason}）"));
                         }
                         self.show_notice(msg);
+                        if report.imported == 1
+                            && report.failed.is_empty()
+                            && self.quiet_gallery_active()
+                            && let Some(item_id) = report.imported_ids.first().cloned()
+                            && let Some(library_root) = self.lib.as_ref().map(|lib| lib.root.clone())
+                        {
+                            self.notices.apply(
+                                ui::notifications::NoticeRequest::Important {
+                                    key: "import-locate".into(),
+                                    title: crate::i18n::t("已导入到图库").into(),
+                                    body: crate::i18n::t("原文件保持只读，可在图库中查看已导入的副本。").into(),
+                                    tone: ui::notifications::Tone::Success,
+                                    action: Some(ui::notifications::NoticeAction::LocateGalleryItem {
+                                        library_root,
+                                        item_id,
+                                    }),
+                                },
+                                web_time::Instant::now(),
+                            );
+                        }
                         if !report.failed.is_empty() {
                             let sample = report
                                 .failed
@@ -669,13 +689,14 @@ impl AppView {
             }
             Msg::CacheUsage(result) => {
                 self.cache_pending = false;
-                if let Ok(usage) = result {
-                    self.cache_usage = Some(usage);
-                }
+                if let Ok(usage) = result { self.cache_usage = Some(usage); }
                 cx.notify();
             }
             Msg::CacheCleared(result) => {
                 self.cache_pending = false;
+                // 无论清理成功与否都撤销自动补图并失效失败记忆，迟到回包不会写回旧图。
+                self.quiet.apple.cancel_auto_requests();
+                self.quiet.apple.invalidate_auto_failures();
                 match result {
                     Ok(freed) => {
                         // 正在播放的独立/Apple 缓存视频必须先停声并卸载，再清空缓存引用。
@@ -684,8 +705,7 @@ impl AppView {
                         self.request_cache_usage(cx);
                         // 清掉界面侧内存缓存记录，让缩略图与 Apple 预览/视频按需重建。
                         self.quiet.thumbs.clear();
-                        self.quiet.apple.previews.clear();
-                        self.quiet.apple.videos.clear();
+                        self.quiet.apple.previews.clear(); self.quiet.apple.videos.clear();
                         self.quiet.apple.cancel_preview_requests();
                         self.quiet.apple.cancel_video_request();
                         // 列表缩略图会按需重建：请求一次刷新让当前视图自然回填。
@@ -751,19 +771,7 @@ impl AppView {
                 }
             }
             Msg::Notice(msg) => self.show_notice(msg),
-            Msg::Rescanned(result) => {
-                match result {
-                    Ok(()) => self.show_notice(crate::i18n::t("储存库扫描完成").into()),
-                    Err(e) => self.notify_failure(crate::i18n::t("扫描储存库失败"), e),
-                }
-                self.request_query(false);
-                self.refresh_stats();
-                // 扫描会重建索引并清空正文副表：同会话内立即补一次后台回填。
-                #[cfg(not(target_family = "wasm"))]
-                if !self.fake_backend {
-                    self.bg.send(Job::BodyBackfill);
-                }
-            }
+            Msg::Rescanned(result) => self.handle_rescanned(result, cx),
             Msg::BodyBackfillDone { indexed, ms } => {
                 crate::logging::line(
                     "info",

@@ -14,6 +14,7 @@ fn context_menu_name(menu: &ContextMenu) -> &'static str {
         ContextMenuKind::AppleImage { .. } => "apple-image",
         ContextMenuKind::InlineVideo { .. } => "inline-video",
         ContextMenuKind::ReaderImageWidth { .. } => "reader-image-width",
+        ContextMenuKind::MediaImageNote { .. } => "media-image-note",
     }
 }
 
@@ -90,6 +91,7 @@ fn quiet_gallery_json(app: &crate::AppView) -> serde_json::Value {
     if let Some(obj) = value.as_object_mut() {
         obj.insert("active_repo".into(), serde_json::json!(active_repo));
         obj.insert("loaded_repo".into(), serde_json::json!(app.quiet.loaded_repo));
+        super::eagle_dev::insert_eagle_fields(app, obj);
         // 多仓库常驻内存快照：E2E 可断言切走再切回不会二次扫描。
         obj.insert(
             "memory_repos".into(),
@@ -123,7 +125,8 @@ fn quiet_gallery_json(app: &crate::AppView) -> serde_json::Value {
                 "auth_pending": app.quiet.apple.auth_pending,
                 "view": app.quiet.apple.view.as_str(),
                 "active": app.quiet.apple.active,
-                "counts": app.quiet.apple_view_counts(),
+                "counts": app.quiet.apple_view_counts_cached(),
+                "thumb_entries": app.quiet.thumbs.apple_thumb_entries(), "auto_inflight": app.quiet.apple.auto.in_flight.len(), "auto_failed": app.quiet.apple.auto.failed.len(), "auto_retryable": app.quiet.apple.auto.retryable_len(),
                 "previews": app.quiet.apple.previews.iter().map(|(k, v)| (k.clone(), match v {
                     crate::state::quiet::ApplePreviewPhase::Idle => serde_json::json!("idle"),
                     crate::state::quiet::ApplePreviewPhase::Loading => serde_json::json!("loading"),
@@ -259,6 +262,7 @@ pub(super) fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fal
             }))
             .collect::<Vec<_>>(),
     });
+    let extension_json = super::eagle_dev::with_pair_code(app, extension_json);
     let body = serde_json::json!({
         "phase": phase,
         "pid": std::process::id(),
@@ -569,6 +573,7 @@ pub(super) fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fal
         "panel_external_hits": app.navigation.search_panel.as_ref().map(|p| p.external_hits.len()),
         "panel_external_total": app.navigation.search_panel.as_ref().map(|p| p.external_total),
         "panel_external_pending": app.navigation.search_panel.as_ref().is_some_and(|p| p.external_pending),
+        "panel_source_filter": super::eagle_dev::panel_source_filter(app),
         "panel_origins": app.navigation.search_panel.as_ref().map(|p| {
             p.title_hits
                 .iter()

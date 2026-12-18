@@ -4,6 +4,8 @@
  * - 在页面内弹出轻量 Shadow DOM 画廊，网格缩略图 + 分辨率角标；
  * - 默认「仅高清图（≥400px）」，自动过滤小图标与追踪像素；
  * - 每张图片默认不勾选，支持逐张多选、全选与反选；只保存用户明确勾选的原图。
+ * - 部分失败时保留已选图片模型，在原面板明确显示已保存 N / 未保存 M，
+ *   仅把可唯一对上的失败项作为下一次重试的输入，已入库图片绝不重提。
  */
 import { t, tf } from '../lib/i18n';
 import type { CollectedPageImage } from '../lib/collect';
@@ -15,6 +17,7 @@ import {
   selectedGalleryImages,
   toggleGallerySelection,
 } from '../lib/gallery';
+import { partialSaveDetail } from '../lib/partialSave';
 import { MSG_GALLERY_SAVE, type ActionResult } from '../lib/contentMessages';
 import { createBrandIcon, ensureShadowRoot, removeEmptyShadowUi, showToast } from './ui';
 
@@ -24,10 +27,42 @@ export interface GalleryPayload {
   pageTitle: string;
 }
 
+type GalleryResultState =
+  | {
+      kind: 'partial';
+      savedCount: number;
+      unsavedCount: number;
+      retryable: boolean;
+      retryImages: CollectedPageImage[];
+      reason: string;
+    }
+  | {
+      kind: 'unknown';
+      savedCount: number;
+      detail: string;
+    };
+
 let activeClose: (() => void) | null = null;
 
 export function closeActiveGallery(): void {
   activeClose?.();
+}
+
+function validRetryImages(raw: unknown): CollectedPageImage[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter(
+    (item): item is CollectedPageImage =>
+      typeof item === 'object' &&
+      item !== null &&
+      typeof (item as { url?: unknown }).url === 'string' &&
+      (item as { url: string }).url.trim().length > 0,
+  );
+}
+
+function countValue(raw: unknown): number | null {
+  return typeof raw === 'number' && Number.isFinite(raw) && raw >= 0
+    ? Math.floor(raw)
+    : null;
 }
 
 export function openGallery(payload: GalleryPayload): { ok: boolean } {
@@ -89,6 +124,17 @@ export function openGallery(payload: GalleryPayload): { ok: boolean } {
   grid.className = 'ff-gallery-grid';
   body.append(grid);
 
+  const resultBox = document.createElement('div');
+  resultBox.className = 'ff-gallery-result';
+  resultBox.hidden = true;
+  resultBox.setAttribute('role', 'status');
+  resultBox.setAttribute('aria-live', 'polite');
+  const resultTitle = document.createElement('div');
+  resultTitle.className = 'ff-gallery-result-title';
+  const resultDesc = document.createElement('div');
+  resultDesc.className = 'ff-gallery-result-desc';
+  resultBox.append(resultTitle, resultDesc);
+
   const foot = document.createElement('footer');
   foot.className = 'ff-gallery-foot';
   const countEl = document.createElement('span');
@@ -108,16 +154,66 @@ export function openGallery(payload: GalleryPayload): { ok: boolean } {
   actions.append(statusEl, cancelBtn, saveBtn);
   foot.append(countEl, actions);
 
-  panel.append(head, body, foot);
+  panel.append(head, body, resultBox, foot);
   backdrop.append(panel);
   container.append(backdrop);
 
   let minEdge = GALLERY_HD_MIN_EDGE;
   let selected = new Set<string>();
   let saving = false;
+  let resultState: GalleryResultState | null = null;
   let visible: CollectedPageImage[] = [];
+  let disposed = false;
+  let requestSeq = 0;
+
+  const locked = (): boolean => saving || resultState !== null || disposed;
+
+  const renderResultBox = (): void => {
+    if (!resultState) {
+      resultBox.hidden = true;
+      return;
+    }
+    resultBox.hidden = false;
+    if (resultState.kind === 'partial') {
+      resultTitle.textContent = t('图片保存结果');
+      resultDesc.textContent = partialSaveDetail(
+        resultState.savedCount,
+        resultState.unsavedCount,
+        resultState.reason,
+        resultState.retryable,
+      );
+    } else {
+      resultTitle.textContent = t('保存结果未确认');
+      resultDesc.textContent = resultState.detail;
+    }
+  };
 
   const updateFooter = (): void => {
+    if (resultState) {
+      const retryCount =
+        resultState.kind === 'partial' && resultState.retryable
+          ? resultState.retryImages.length
+          : 0;
+      countEl.textContent =
+        resultState.kind === 'partial'
+          ? tf('已保存 {0} 张，未保存 {1} 张', resultState.savedCount, resultState.unsavedCount)
+          : t('保存结果未确认');
+      cancelBtn.textContent = t('稍后');
+      cancelBtn.disabled = saving;
+      saveBtn.hidden = retryCount === 0;
+      saveBtn.disabled = saving || retryCount === 0;
+      saveBtn.textContent = saving
+        ? tf('正在重试 {0} 张…', retryCount)
+        : tf('重试 {0} 张', retryCount);
+      selectAllBtn.disabled = true;
+      invertBtn.disabled = true;
+      hdBtn.disabled = true;
+      allBtn.disabled = true;
+      return;
+    }
+    cancelBtn.textContent = t('取消');
+    cancelBtn.disabled = false;
+    saveBtn.hidden = false;
     const visibleSelected = visible.filter((image) => selected.has(image.url)).length;
     countEl.textContent = tf('已选 {0} 张原图', visibleSelected);
     saveBtn.textContent = saving
@@ -126,6 +222,8 @@ export function openGallery(payload: GalleryPayload): { ok: boolean } {
     saveBtn.disabled = saving || visibleSelected === 0;
     selectAllBtn.disabled = saving || visible.length === 0;
     invertBtn.disabled = saving || visible.length === 0;
+    hdBtn.disabled = saving;
+    allBtn.disabled = saving;
   };
 
   const updateSeg = (): void => {
@@ -162,7 +260,7 @@ export function openGallery(payload: GalleryPayload): { ok: boolean } {
     });
     item.append(thumb, check, res);
     item.addEventListener('click', () => {
-      if (saving) return;
+      if (locked()) return;
       selected = toggleGallerySelection(selected, image.url);
       const on = selected.has(image.url);
       item.classList.toggle('selected', on);
@@ -194,17 +292,17 @@ export function openGallery(payload: GalleryPayload): { ok: boolean } {
   };
 
   hdBtn.addEventListener('click', () => {
-    if (saving) return;
+    if (locked()) return;
     minEdge = GALLERY_HD_MIN_EDGE;
     renderGrid();
   });
   allBtn.addEventListener('click', () => {
-    if (saving) return;
+    if (locked()) return;
     minEdge = 0;
     renderGrid();
   });
   selectAllBtn.addEventListener('click', () => {
-    if (saving) return;
+    if (locked()) return;
     selected = selectAllGalleryVisible(visible);
     for (const node of grid.querySelectorAll<HTMLButtonElement>('.ff-pk-item')) {
       const on = selected.has(node.dataset.url ?? '');
@@ -216,12 +314,14 @@ export function openGallery(payload: GalleryPayload): { ok: boolean } {
     updateFooter();
   });
   invertBtn.addEventListener('click', () => {
-    if (saving) return;
+    if (locked()) return;
     selected = invertGallerySelection(selected, visible);
     renderGrid();
   });
 
   const close = (): void => {
+    disposed = true;
+    requestSeq += 1;
     document.removeEventListener('keydown', onKeydown, true);
     backdrop.remove();
     removeEmptyShadowUi();
@@ -242,42 +342,155 @@ export function openGallery(payload: GalleryPayload): { ok: boolean } {
     if (event.target === backdrop && !saving) close();
   });
 
-  saveBtn.addEventListener('click', () => {
-    if (saving) return;
-    const chosen = selectedGalleryImages(visible, selected);
-    if (chosen.length === 0) return;
+  const applyResult = (
+    result: ActionResult | undefined,
+    ctx: { isRetry: boolean; baseSaved: number; sentImages: CollectedPageImage[] },
+  ): void => {
+    const sentCount = ctx.sentImages.length;
+    const outcome = result?.outcome;
+    if (outcome === 'partial' && result) {
+      const rawSaved = countValue(result.savedCount);
+      const rawUnsaved = countValue(result.unsavedCount);
+      const retryImages = validRetryImages(result.retryImages);
+      if (rawSaved !== null && rawUnsaved !== null) {
+        const retryable =
+          result.retryable === true &&
+          retryImages.length > 0 &&
+          retryImages.length === rawUnsaved;
+        resultState = {
+          kind: 'partial',
+          savedCount: ctx.baseSaved + rawSaved,
+          unsavedCount: rawUnsaved,
+          retryable,
+          retryImages: retryable ? retryImages : [],
+          reason: typeof result.reason === 'string' ? result.reason : '',
+        };
+        statusEl.textContent = '';
+        renderResultBox();
+        updateFooter();
+        return;
+      }
+    }
+    if (result?.ok) {
+      const degradedNote = result.degraded && result.note?.trim() ? result.note.trim() : '';
+      if (outcome === 'queued') {
+        const message = `${t('已暂存，打开 Fullfold 后自动存入')}${degradedNote ? ` ${degradedNote}` : ''}`;
+        showToast(message);
+        close();
+        return;
+      }
+      const savedTotal = ctx.isRetry ? ctx.baseSaved + sentCount : sentCount;
+      const message = degradedNote || tf('已将选中的 {0} 张原图存入 Fullfold', savedTotal);
+      showToast(message);
+      close();
+      return;
+    }
+    const detail = result?.detail || result?.message || t('保存失败，请重试');
+    if (outcome === 'unknown') {
+      resultState = {
+        kind: 'unknown',
+        savedCount: ctx.baseSaved,
+        detail,
+      };
+      statusEl.textContent = '';
+      renderResultBox();
+      updateFooter();
+      return;
+    }
+    if (ctx.isRetry) {
+      resultState = {
+        kind: 'partial',
+        savedCount: ctx.baseSaved,
+        unsavedCount: sentCount,
+        retryable: true,
+        retryImages: ctx.sentImages,
+        reason: detail,
+      };
+      statusEl.textContent = '';
+      renderResultBox();
+      updateFooter();
+      return;
+    }
+    resultState = null;
+    renderResultBox();
+    statusEl.textContent = detail;
+    showToast(detail, { error: true, durationMs: 3200 });
+    updateFooter();
+  };
+
+  const submitSave = (
+    imagesToSave: CollectedPageImage[],
+    opts: { isRetry: boolean; baseSaved: number },
+  ): void => {
+    if (saving || disposed || imagesToSave.length === 0) return;
+    const seq = ++requestSeq;
     saving = true;
     statusEl.textContent = '';
+    if (!opts.isRetry) {
+      resultState = null;
+      renderResultBox();
+    }
     updateFooter();
-    const saveCount = chosen.length;
+    const sentCount = imagesToSave.length;
     void chrome.runtime
       .sendMessage({
         type: MSG_GALLERY_SAVE,
         pageUrl: payload.pageUrl || location.href,
         pageTitle: payload.pageTitle || document.title,
-        images: chosen,
+        images: imagesToSave,
       })
       .then((result: ActionResult | undefined) => {
+        if (disposed || seq !== requestSeq) return;
         saving = false;
-        if (result?.ok) {
-          const message =
-            result.outcome === 'queued'
-              ? t('已暂存，打开 Fullfold 后自动存入')
-              : tf('已将选中的 {0} 张原图存入 Fullfold', saveCount);
-          showToast(message);
-          close();
-          return;
-        }
-        const detail = result?.detail || result?.message || t('保存失败，请重试');
-        statusEl.textContent = detail;
-        showToast(detail, { error: true, durationMs: 3200 });
-        updateFooter();
+        applyResult(result, {
+          isRetry: opts.isRetry,
+          baseSaved: opts.baseSaved,
+          sentImages: imagesToSave,
+        });
       })
       .catch(() => {
+        if (disposed || seq !== requestSeq) return;
         saving = false;
-        statusEl.textContent = t('保存失败，请重试');
+        if (opts.isRetry) {
+          resultState = {
+            kind: 'partial',
+            savedCount: opts.baseSaved,
+            unsavedCount: sentCount,
+            retryable: true,
+            retryImages: imagesToSave,
+            reason: t('保存失败，请重试'),
+          };
+          statusEl.textContent = '';
+          renderResultBox();
+        } else {
+          resultState = null;
+          renderResultBox();
+          statusEl.textContent = t('保存失败，请重试');
+          showToast(t('保存失败，请重试'), { error: true, durationMs: 3200 });
+        }
         updateFooter();
       });
+  };
+
+  saveBtn.addEventListener('click', () => {
+    if (saving || disposed) return;
+    if (resultState) {
+      if (
+        resultState.kind !== 'partial' ||
+        !resultState.retryable ||
+        resultState.retryImages.length === 0
+      ) {
+        return;
+      }
+      submitSave(resultState.retryImages, {
+        isRetry: true,
+        baseSaved: resultState.savedCount,
+      });
+      return;
+    }
+    const chosen = selectedGalleryImages(visible, selected);
+    if (chosen.length === 0) return;
+    submitSave(chosen, { isRetry: false, baseSaved: 0 });
   });
 
   renderGrid();

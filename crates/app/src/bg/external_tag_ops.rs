@@ -152,6 +152,7 @@ impl Worker {
                 });
             }
             Job::ExternalFolderTagEdit {
+                batch_id,
                 library_root,
                 repo_id,
                 source_id,
@@ -287,6 +288,7 @@ impl Worker {
                     written
                 })();
                 let _ = self.tx.send(Msg::ExternalFolderTagsEdited {
+                    batch_id,
                     library_root,
                     repo_id,
                     source_id,
@@ -387,9 +389,12 @@ impl Worker {
                                 width: hit.width,
                                 height: hit.height,
                                 is_video: false,
+                                is_screenshot: false,
                                 duration_ms: 0,
                                 favorite: false,
                                 source_id: String::new(),
+                                source_tags: Vec::new(),
+                                source_folder: String::new(),
                             },
                         });
                     }

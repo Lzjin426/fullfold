@@ -1,0 +1,235 @@
+//! 侧栏 iCloud 照片子节点（对照日期第三版稿：「已导入」与可收起的「我的相簿」）。
+//! 仅在当前选中 iCloud 照片且已通过权限/代际核验时展示，绝不泄露未授权或陈旧相簿。
+
+use super::*;
+use crate::ui::quiet_gallery_view::{QuietRepo, APPLE_TIMELINE_PAGE_SIZE};
+
+/// 相簿清单默认最多直接展示的条数；其余收进「展开其余」行，避免大清单挤占其它来源。
+const APPLE_SIDEBAR_ALBUM_CAP: usize = 6;
+
+impl AppView {
+    pub(super) fn render_apple_sidebar_children(
+        &mut self,
+        repo: &QuietRepo,
+        selected: bool,
+        fullscreen: bool,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        if !selected
+            || repo.kind != fullfold_core::config::settings::ExternalRepoKind::ApplePhotos
+            || !self.quiet.apple.permission.can_read()
+            || self.apple_content_unverified()
+        {
+            return Vec::new();
+        }
+        let p = self.palette;
+        let row_text = crate::palette::sidebar_row_text(&p);
+        let mut out: Vec<AnyElement> = Vec::new();
+
+        // 1. 已导入（当前资料库真实来源标识匹配）
+        let imp_active = self.quiet.apple.imported_only && self.quiet.apple.selected_album_id.is_none();
+        let imp_key = "nav:apple:imported";
+        let imp_hover = self.hover_value(imp_key);
+        let imp_err = self.quiet.apple.imported_error.is_some();
+        let imp_count = self.quiet.apple_imported_visible_count();
+        out.push(
+            self.row_shell(imp_key, 18., imp_active, imp_hover, fullscreen)
+                .child(icon_el(IconName::Inbox, 13.5, if imp_err { p.danger } else if imp_active { p.text } else { p.text_secondary }))
+                .child(
+                    div().flex_1().min_w(px(0.)).text_size(px(12.5))
+                        .when(imp_active, |d| d.font_weight(FontWeight::MEDIUM))
+                        .text_color(if imp_err { p.danger } else if imp_active { p.text } else { row_text })
+                        .text_ellipsis()
+                        .child(crate::i18n::t("已导入")),
+                )
+                .when(imp_err, |d| d.child(div().text_size(px(11.5)).text_color(p.danger).child("!")))
+                .when(!imp_err && imp_count.is_some(), |d| {
+                    d.child(div().text_size(px(11.5)).text_color(crate::palette::sidebar_section_text(&p)).child(fmt_num(imp_count.unwrap_or(0))))
+                })
+                .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                    this.set_hover_target(imp_key, if *h { 1. } else { 0. });
+                    cx.notify();
+                }))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    let next = !this.quiet.apple.imported_only;
+                    this.quiet.apple.imported_only = next;
+                    this.quiet.apple.selected_album_id = None;
+                    this.quiet.apple.recently_added_only = false;
+                    this.quiet.apple.album_picker_open = false;
+                    this.quiet.apple.timeline_limit = APPLE_TIMELINE_PAGE_SIZE;
+                    if next {
+                        this.ensure_apple_imported_fresh();
+                    }
+                    cx.notify();
+                }))
+                .into_any_element(),
+        );
+
+        // 2. 我的相簿（可收起展开；按需加载；大清单默认折叠其余项）
+        let expanded = self.quiet.apple.albums_expanded;
+        let toggle_key = "nav:apple:albums-toggle";
+        let toggle_hover = self.hover_value(toggle_key);
+        out.push(
+            h_flex()
+                .id(toggle_key)
+                .ml(px(18.))
+                .mr(px(6.))
+                .mt(px(6.))
+                .mb(px(2.))
+                .h(px(22.))
+                .px(px(6.))
+                .gap(px(4.))
+                .rounded(px(crate::palette::RADIUS_CHIP))
+                .bg(crate::palette::alpha_mul(p.hover, toggle_hover))
+                .items_center()
+                .cursor_pointer()
+                .child(icon_el(
+                    if expanded { IconName::ChevronDown } else { IconName::ChevronRight },
+                    11.,
+                    crate::palette::sidebar_section_text(&p),
+                ))
+                .child(sidebar_section_label(crate::i18n::t("我的相簿"), &p))
+                .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                    this.set_hover_target(toggle_key, if *h { 1. } else { 0. });
+                    cx.notify();
+                }))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.quiet.apple.albums_expanded = !this.quiet.apple.albums_expanded;
+                    cx.notify();
+                }))
+                .into_any_element(),
+        );
+        if !expanded {
+            return out;
+        }
+        if self.quiet.apple.albums_loading {
+            out.push(
+                div().pl(px(34.)).py(px(4.)).text_size(px(11.5)).text_color(p.text_tertiary)
+                    .child(crate::i18n::t("正在读取相簿…"))
+                    .into_any_element(),
+            );
+            return out;
+        }
+        if let Some(err) = self.quiet.apple.albums_error.clone() {
+            out.push(
+                div().pl(px(34.)).pr(px(8.)).py(px(4.)).text_size(px(11.5)).text_color(p.text_tertiary)
+                    .overflow_hidden().whitespace_nowrap().text_ellipsis()
+                    .child(crate::i18n::tf("读取相簿失败：{e}", &[("e", err)]))
+                    .into_any_element(),
+            );
+            let retry_key = "nav:apple:albums-retry";
+            let retry_hover = self.hover_value(retry_key);
+            out.push(
+                self.row_shell(retry_key, 18., false, retry_hover, fullscreen)
+                    .child(icon_el(IconName::RotateCcw, 13.5, p.text_tertiary))
+                    .child(div().flex_1().min_w(px(0.)).text_size(px(12.)).text_color(p.text_secondary).text_ellipsis().child(crate::i18n::t("重试")))
+                    .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                        this.set_hover_target(retry_key, if *h { 1. } else { 0. });
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.request_apple_albums(true);
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            );
+            return out;
+        }
+        if !self.quiet.apple.albums_loaded {
+            let load_key = "nav:apple:albums-load";
+            let load_hover = self.hover_value(load_key);
+            out.push(
+                self.row_shell(load_key, 18., false, load_hover, fullscreen)
+                    .child(icon_el(IconName::Folder, 13.5, p.text_tertiary))
+                    .child(div().flex_1().min_w(px(0.)).text_size(px(12.)).text_color(p.text_secondary).text_ellipsis().child(crate::i18n::t("加载相簿")))
+                    .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                        this.set_hover_target(load_key, if *h { 1. } else { 0. });
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.request_apple_albums(true);
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            );
+            return out;
+        }
+        let rows = self.quiet.apple_album_rows();
+        if rows.is_empty() {
+            out.push(
+                div().pl(px(34.)).py(px(4.)).text_size(px(11.5)).text_color(p.text_tertiary)
+                    .child(crate::i18n::t("当前授权范围内没有相簿"))
+                    .into_any_element(),
+            );
+            return out;
+        }
+        let total_rows = rows.len();
+        let show_all = self.quiet.apple.albums_show_all || total_rows <= APPLE_SIDEBAR_ALBUM_CAP;
+        let shown = if show_all { total_rows } else { APPLE_SIDEBAR_ALBUM_CAP };
+        for (ix, row) in rows.iter().take(shown).enumerate() {
+            let aid = row.id.clone();
+            let title = row.title.clone();
+            let count = row.count;
+            let active = self.quiet.apple.selected_album_id.as_deref() == Some(aid.as_str());
+            let key = format!("nav:apple:album:{ix}");
+            let hover = self.hover_value(&key);
+            let key_hover = key.clone();
+            out.push(
+                self.row_shell(&key, 18., active, hover, fullscreen)
+                    .child(icon_el(IconName::Folder, 13.5, if active { p.text } else { p.text_secondary }))
+                    .child(
+                        div().flex_1().min_w(px(0.)).text_size(px(12.5))
+                            .when(active, |d| d.font_weight(FontWeight::MEDIUM))
+                            .text_color(if active { p.text } else { row_text })
+                            .text_ellipsis()
+                            .child(title),
+                    )
+                    .child(div().text_size(px(11.5)).text_color(crate::palette::sidebar_section_text(&p)).child(fmt_num(count)))
+                    .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                        this.set_hover_target(&key_hover, if *h { 1. } else { 0. });
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.quiet.apple.selected_album_id = if active { None } else { Some(aid.clone()) };
+                        this.quiet.apple.imported_only = false;
+                        this.quiet.apple.recently_added_only = false;
+                        this.quiet.apple.album_picker_open = false;
+                        this.quiet.apple.timeline_limit = APPLE_TIMELINE_PAGE_SIZE;
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            );
+        }
+        if total_rows > APPLE_SIDEBAR_ALBUM_CAP {
+            let more_key = "nav:apple:albums-more";
+            let more_hover = self.hover_value(more_key);
+            let label = if show_all {
+                crate::i18n::t("收起相簿").to_string()
+            } else {
+                crate::i18n::tf(
+                    "展开其余 {n} 个相簿…",
+                    &[("n", (total_rows - APPLE_SIDEBAR_ALBUM_CAP).to_string())],
+                )
+            };
+            out.push(
+                self.row_shell(more_key, 18., false, more_hover, fullscreen)
+                    .child(icon_el(
+                        if show_all { IconName::ChevronUp } else { IconName::ChevronDown },
+                        13.5,
+                        p.text_tertiary,
+                    ))
+                    .child(div().flex_1().min_w(px(0.)).text_size(px(12.)).text_color(p.text_secondary).text_ellipsis().child(label))
+                    .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                        this.set_hover_target(more_key, if *h { 1. } else { 0. });
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.quiet.apple.albums_show_all = !this.quiet.apple.albums_show_all;
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            );
+        }
+        out
+    }
+}

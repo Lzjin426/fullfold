@@ -27,6 +27,10 @@ mod protocol;
 mod protocol_msgs;
 pub use protocol::*;
 mod library_ops;
+mod patch_tag_batch;
+pub(crate) mod media_notes_ops;
+#[cfg(not(target_family = "wasm"))]
+mod eagle_ops;
 #[cfg(not(target_family = "wasm"))]
 mod external_search_ops;
 #[cfg(not(target_family = "wasm"))]
@@ -73,10 +77,14 @@ pub(crate) fn web_silent_job(job: &Job) -> bool {
             | Job::QuietSyncScan { .. }
             | Job::QuietSyncDoc { .. }
             | Job::QuietGalleryScan { .. }
+            | Job::EagleCatalogDrop { .. }
             | Job::ExternalRepoCountScan { .. }
             | Job::QuietThumb { .. }
+            | Job::ClipImageThumb { .. }
             | Job::ApplePhotosRequestPermission
             | Job::ApplePhotosCheck { .. }
+            | Job::ApplePhotosAlbums { .. }
+            | Job::ApplePhotosImportedIds { .. }
             | Job::ApplePhotosAutoThumb { .. }
             | Job::ApplePhotosPreview { .. }
             | Job::ApplePhotosVideoPrepare { .. }
@@ -149,6 +157,8 @@ impl MsgSink {
 
 struct Worker {
     backend: Option<SharedBackend>,
+    /// 当前后台资料库代次：与界面 `MediaNotesState::library_generation` 对齐。
+    library_generation: u64,
     shared: Arc<Mutex<Option<SharedBackend>>>,
     tx: MsgSink,
     #[cfg(not(target_family = "wasm"))]
@@ -157,6 +167,8 @@ struct Worker {
     apple: apple_worker::ApplePool,
     #[cfg(not(target_family = "wasm"))]
     tag_cleanups: external_tag_ops::TagCleanupTracker,
+    #[cfg(not(target_family = "wasm"))]
+    eagle: eagle_ops::EagleCache,
 }
 
 impl Worker {
@@ -180,12 +192,16 @@ impl Worker {
             job @ Job::SetFake => self.run_library_ops(job),
             job @ Job::Query { .. } => self.run_library_ops(job),
             job @ Job::Counts(..) => self.run_library_ops(job),
+            job @ Job::ApplePhotosImportedIds { .. } => self.run_library_ops(job),
             job @ Job::Tags(..) => self.run_library_ops(job),
             job @ Job::Folders(..) => self.run_library_ops(job),
             job @ Job::Item { .. } => self.run_library_ops(job),
+            job @ Job::SearchPreviewDetail { .. } => self.run_library_ops(job),
             job @ Job::Items(..) => self.run_library_ops(job),
             job @ Job::Patch { .. } => self.run_library_ops(job),
+            job @ Job::PatchMediaNotes { .. } => self.run_library_ops(job),
             job @ Job::PatchMany { .. } => self.run_library_ops(job),
+            job @ (Job::RateSelection { .. } | Job::RefreshRatings { .. }) => self.run_library_ops(job),
             job @ Job::Trash(..) => self.run_library_ops(job),
             job @ Job::Restore(..) => self.run_library_ops(job),
             job @ Job::Purge(..) => self.run_library_ops(job),
@@ -202,10 +218,13 @@ impl Worker {
             job @ (Job::ExternalSearch { .. }
             | Job::PanelExternalSearch { .. }
             | Job::ExternalThumb { .. }
+            | Job::EagleCatalogDrop { .. }
             | Job::ExternalTagCounts { .. }) => self.run_external_search_ops(job),
             job @ Job::RenameFolder { .. } => self.run_library_ops(job),
             job @ Job::SetFolderColor { .. } => self.run_library_ops(job),
             job @ Job::DeleteFolder(..) => self.run_library_ops(job),
+            job @ Job::DeleteEmptyFolder { .. } => self.run_library_ops(job),
+            job @ Job::PatchTagBatch { .. } => self.run_library_ops(job),
             job @ Job::MoveFolder { .. } => self.run_library_ops(job),
             job @ Job::ImportInto { .. } => self.run_library_ops(job),
             job @ Job::CacheUsage => self.run_library_ops(job),
@@ -228,6 +247,12 @@ impl Worker {
             | Job::AdoptArticleImage { .. }
             | Job::SaveArticleImageCopy { .. }
             | Job::RestoreAdoptedImage { .. }) => self.run_library_ops(job),
+            job @ (Job::ClipImagesPage { .. }
+            | Job::ClipImagesBackfill { .. }
+            | Job::ClipImagesRetryUnreadable { .. }
+            | Job::ItemSources { .. }
+            | Job::AdoptClipImages { .. }) => self.run_library_ops(job),
+            job @ Job::ClipImageThumb { .. } => self.run_library_ops(job),
             job @ Job::OpenUrl(..) => self.run_desktop_ops(job),
             #[cfg(not(target_family = "wasm"))]
             job @ Job::OpenPath(..) => self.run_desktop_ops(job),
@@ -248,6 +273,7 @@ impl Worker {
             #[cfg(not(target_family = "wasm"))]
             job @ (Job::ApplePhotosRequestPermission
             | Job::ApplePhotosCheck { .. }
+            | Job::ApplePhotosAlbums { .. }
             | Job::ApplePhotosAutoThumb { .. }
             | Job::ApplePhotosPreview { .. }
             | Job::ApplePhotosVideoPrepare { .. }
@@ -407,11 +433,13 @@ impl Bg {
             .spawn(move || {
                 let mut worker = Worker {
                     backend: None,
+                    library_generation: 0,
                     shared: shared2,
                     tx: msg_tx,
                     video_downloads: Arc::new(video_ops::VideoDownloadTracker::default()),
                     apple: apple_pool,
                     tag_cleanups: external_tag_ops::TagCleanupTracker::default(),
+                    eagle: eagle_ops::EagleCache::default(),
                 };
                 while let Ok(job) = job_rx.recv() {
                     if apple_worker::should_offload(&job) {
@@ -478,6 +506,7 @@ impl Bg {
         let shared_backend: Arc<Mutex<Option<SharedBackend>>> = Arc::new(Mutex::new(None));
         let worker = std::rc::Rc::new(std::cell::RefCell::new(Worker {
             backend: None,
+            library_generation: 0,
             shared: shared_backend.clone(),
             tx,
         }));
@@ -656,6 +685,7 @@ mod tests {
                 root: PathBuf::from("/tmp/quiet"),
                 cache: PathBuf::from("/tmp/cache"),
                 kind: fullfold_core::config::settings::ExternalRepoKind::Quiet,
+                force_reload: false,
                 cancel: Arc::new(AtomicBool::new(false)),
             },
             Job::QuietThumb {

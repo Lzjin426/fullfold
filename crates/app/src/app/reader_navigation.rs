@@ -243,7 +243,7 @@ impl AppView {
                 .quiet.repos
                 .iter()
                 .find(|repo| &repo.id == id)
-                .map(|repo| repo.name.clone())
+                .map(crate::ui::quiet_gallery_view::quiet_repo_display_name)
                 .unwrap_or_else(|| crate::i18n::t("外部仓库").into()),
         }
     }
@@ -295,8 +295,10 @@ impl AppView {
     }
 
     pub fn set_nav(&mut self, nav: NavSel, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_apple_menus();
         // 切导航前先把未提交的标题 / 备注写回绑定条目，绝不丢字。
         self.flush_editing(cx);
+        self.leave_clip_images_view();
         let opening_external_vault = match &nav {
             NavSel::QuietRepo(next) => !matches!(
                 &self.navigation.nav,
@@ -400,6 +402,7 @@ impl AppView {
         let Some(snap) = self.navigation.hist.get(ix).cloned() else {
             return;
         };
+        self.leave_clip_images_view();
         self.remember_current_scroll();
         self.break_view_motion();
         // 历史快照也可能来自升级前：旧导航同样安全回退到「全部」，标签折成芯片。
@@ -426,6 +429,21 @@ impl AppView {
     }
 
     pub fn hist_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.clip_images.active && !self.can_go_back() {
+            // 撤销旧「剪藏配图」独立路由：没有更早历史时回到当前图库导航快照。
+            let ix = self.navigation.hist_ix.saturating_sub(1);
+            if self.navigation.hist.get(ix).is_some() {
+                self.hist_apply(ix, window, cx);
+            } else {
+                self.leave_clip_images_view();
+                self.navigation.nav = NavSel::All;
+                self.navigation.conds.clear();
+                self.request_query(true);
+                self.grid_focus.focus(window, cx);
+                cx.notify();
+            }
+            return;
+        }
         if self.can_go_back() {
             self.hist_apply(self.navigation.hist_ix - 2, window, cx);
         }
@@ -572,12 +590,6 @@ impl AppView {
         self.save_preferences();
         if !platform_glass {
             self.show_notice(crate::i18n::t("已保存透明玻璃偏好（当前系统使用纯净底色）").into());
-        } else {
-            self.show_notice(if on {
-                crate::i18n::t("已开启透明玻璃效果").into()
-            } else {
-                crate::i18n::t("已关闭透明玻璃效果，窗口使用纯净底色").into()
-            });
         }
         cx.notify();
     }

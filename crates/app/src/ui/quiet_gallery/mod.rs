@@ -27,7 +27,7 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-/// 已导入侧栏的外部只读仓库（Quiet / Obsidian / 本机文件夹共用同一套看图管线）。
+/// 已导入侧栏的外部只读仓库（Quiet / Obsidian / 本机文件夹 / Eagle 共用同一套看图管线）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct QuietRepo {
     /// 稳定 id：库根路径的规范化写法（Windows 小写、`/` 分隔）。
@@ -71,6 +71,33 @@ pub(crate) fn quiet_repo_available(path: &str) -> bool {
     Path::new(trimmed).is_dir()
 }
 
+/// Eagle 库根可用性（只做三次元数据探测，不解析整库、不做全库扫描）。
+pub(crate) fn eagle_repo_available(path: &str) -> bool {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let root = Path::new(trimmed);
+    root.is_dir()
+        && std::fs::symlink_metadata(
+            root.join(fullfold_core::quiet_gallery::EAGLE_METADATA_FILE),
+        )
+        .is_ok_and(|meta| meta.is_file())
+        && std::fs::symlink_metadata(
+            root.join(fullfold_core::quiet_gallery::EAGLE_IMAGES_DIR),
+        )
+        .is_ok_and(|meta| meta.is_dir())
+}
+
+/// 外部仓库可用性：Eagle 额外要求库头与 images 目录存在。
+pub(crate) fn external_repo_available(kind: ExternalRepoKind, path: &str) -> bool {
+    if kind == ExternalRepoKind::Eagle {
+        eagle_repo_available(path)
+    } else {
+        quiet_repo_available(path)
+    }
+}
+
 /// 追加仓库：仅按路径（id）去重，同名不同路径允许同时挂载。
 pub(crate) fn push_quiet_repo(
     repos: &mut Vec<QuietRepo>,
@@ -91,7 +118,7 @@ pub(crate) fn push_quiet_repo(
         return (ix, false);
     }
     repos.push(QuietRepo {
-        available: quiet_repo_available(&path),
+        available: external_repo_available(kind, &path),
         id,
         name,
         path,
@@ -211,11 +238,20 @@ pub(crate) struct QuietThumbCache {
     cloud: HashSet<(PathBuf, u32)>,
     /// 系统取消 / 后台暂时取消：清在途后等待用户受控重试，避免渲染循环自激起帧。
     canceled: HashSet<(PathBuf, u32)>,
+    /// 可恢复失败（超时/拥塞）独立状态：与永久失败、云端占位分开，受控重试。
+    retryable_failed: HashMap<(PathBuf, u32), crate::platform::apple_photos::ThumbErrorKind>,
     /// 待派发队列（键附带平铺下标）：队首先发；换窗时按下标区间整段取消。
     queue: VecDeque<(PathBuf, u32, usize)>,
+    /// 当前可见超过 96 上限时的公平等待队列（FIFO 补齐，不插队预取）。
+    visible_backlog: VecDeque<(PathBuf, u32, usize)>,
+    /// 队列中属于「当前可见」的键：可见段始终位于预取段之前，并按请求顺序 FIFO 派发。
+    visible_queued: HashSet<(PathBuf, u32)>,
     /// 上一次可见首行与滚动方向（1 向下，-1 向上）；预取窗口据此选向。
     last_first_row: Option<usize>,
     dir: i8,
+    /// iCloud 时间线按像素滚动位置单独观察方向，避免平铺下标顺序与视觉日期不一致。
+    timeline_last_scroll: Option<f32>,
+    timeline_dir: i8,
     /// 当前图库缓存根（Apple 照片缩略图 / 文件夹视频封面落盘目录）。
     cache_root: PathBuf,
     /// 在途任务 → (请求代际, 取消开关)：切仓库/换库时通知独立工作线程取消。
@@ -229,6 +265,10 @@ pub(crate) const QUIET_THUMB_CAP: usize = 1500;
 pub(crate) const QUIET_THUMB_INFLIGHT: usize = 8;
 /// UI 侧排队上限（约两三屏）：达到后新的预取直接丢弃，等下一帧按新窗口重算。
 pub(crate) const QUIET_THUMB_QUEUE_CAP: usize = 240;
+/// 可见请求排队上限：即使视口异常放大也不会把整库一次塞进队列。
+pub(crate) const QUIET_THUMB_VISIBLE_CAP: usize = 96;
+/// 可见等待队列后备上限：超大视口快速滚动时也只保留有界可补齐项。
+pub(crate) const QUIET_THUMB_VISIBLE_BACKLOG_CAP: usize = 384;
 /// 与网格滚动无关的请求（如预览）用的哨兵下标：换窗时不被取消。
 pub(crate) const QUIET_THUMB_PINNED: usize = usize::MAX;
 
@@ -241,9 +281,14 @@ impl QuietThumbCache {
             failed: HashSet::new(),
             cloud: HashSet::new(),
             canceled: HashSet::new(),
+            retryable_failed: HashMap::new(),
             queue: VecDeque::new(),
+            visible_backlog: VecDeque::new(),
+            visible_queued: HashSet::new(),
             last_first_row: None,
             dir: 1,
+            timeline_last_scroll: None,
+            timeline_dir: 1,
             cache_root: PathBuf::new(),
             in_flight: HashMap::new(),
             generation: 0,
@@ -254,7 +299,12 @@ impl QuietThumbCache {
     pub(crate) fn set_cache_root(&mut self, cache_root: PathBuf) {
         self.cancel_inflight();
         self.cache_root = cache_root;
+        self.failed.clear();
         self.cloud.clear();
+        self.canceled.clear();
+        self.retryable_failed.clear();
+        self.timeline_last_scroll = None;
+        self.timeline_dir = 1;
     }
 
     pub(crate) fn clear(&mut self) {
@@ -267,9 +317,14 @@ impl QuietThumbCache {
         self.failed.clear();
         self.cloud.clear();
         self.canceled.clear();
+        self.retryable_failed.clear();
         self.queue.clear();
+        self.visible_backlog.clear();
+        self.visible_queued.clear();
         self.last_first_row = None;
         self.dir = 1;
+        self.timeline_last_scroll = None;
+        self.timeline_dir = 1;
         self.generation = self.generation.wrapping_add(1);
     }
 
@@ -280,6 +335,8 @@ impl QuietThumbCache {
         }
         self.pending.clear();
         self.queue.clear();
+        self.visible_backlog.clear();
+        self.visible_queued.clear();
         self.generation = self.generation.wrapping_add(1);
     }
 
@@ -293,6 +350,14 @@ impl QuietThumbCache {
             return false;
         }
         let key = (source.to_path_buf(), px);
+        // 只接受真正在途且代次一致的回包：单键取消/清缓存后迟到的结果绝不落地。
+        if self
+            .in_flight
+            .get(&key)
+            .is_none_or(|(in_flight_generation, _)| *in_flight_generation != generation)
+        {
+            return false;
+        }
         self.in_flight.remove(&key);
         self.pending.remove(&key);
         true
@@ -307,9 +372,12 @@ impl QuietThumbCache {
         self.entries.retain(|(path, _), _| !paths.contains(path));
         self.order.retain(|(path, _)| !paths.contains(path));
         self.queue.retain(|(path, _, _)| !paths.contains(path));
+        self.visible_backlog.retain(|(path, _, _)| !paths.contains(path));
+        self.visible_queued.retain(|(path, _)| !paths.contains(path));
         self.failed.retain(|(path, _)| !paths.contains(path));
         self.cloud.retain(|(path, _)| !paths.contains(path));
         self.canceled.retain(|(path, _)| !paths.contains(path));
+        self.retryable_failed.retain(|(path, _), _| !paths.contains(path));
     }
 
     pub(crate) fn get(&mut self, key: &(PathBuf, u32)) -> Option<PathBuf> {
@@ -326,6 +394,23 @@ impl QuietThumbCache {
         self.failed.contains(key)
     }
 
+    /// 失败/取消分类：永久失败、可恢复超时/拥塞或系统取消分开记录；云端占位单独返回。
+    pub(crate) fn failure_kind(
+        &self,
+        key: &(PathBuf, u32),
+    ) -> Option<crate::platform::apple_photos::ThumbErrorKind> {
+        if let Some(kind) = self.retryable_failed.get(key) {
+            return Some(*kind);
+        }
+        if self.failed.contains(key) {
+            return Some(crate::platform::apple_photos::ThumbErrorKind::Permanent);
+        }
+        if self.canceled.contains(key) {
+            return Some(crate::platform::apple_photos::ThumbErrorKind::Canceled);
+        }
+        None
+    }
+
     pub(crate) fn cloud(&self, key: &(PathBuf, u32)) -> bool {
         self.cloud.contains(key)
     }
@@ -339,6 +424,7 @@ impl QuietThumbCache {
         self.failed.remove(&key);
         self.cloud.remove(&key);
         self.canceled.remove(&key);
+        self.retryable_failed.remove(&key);
         if self.entries.insert(key.clone(), path).is_some() {
             if let Some(pos) = self.order.iter().position(|k| k == &key) {
                 self.order.remove(pos);
@@ -354,10 +440,19 @@ impl QuietThumbCache {
         }
     }
 
+    fn drop_queued_key(&mut self, key: &(PathBuf, u32)) {
+        self.queue.retain(|(source, px, _)| source != &key.0 || *px != key.1);
+        self.visible_backlog
+            .retain(|(source, px, _)| source != &key.0 || *px != key.1);
+        self.visible_queued.remove(key);
+    }
+
     pub(crate) fn mark_failed(&mut self, key: (PathBuf, u32)) {
         self.pending.remove(&key);
         self.cloud.remove(&key);
         self.canceled.remove(&key);
+        self.retryable_failed.remove(&key);
+        self.drop_queued_key(&key);
         self.failed.insert(key);
     }
 
@@ -365,7 +460,23 @@ impl QuietThumbCache {
         self.pending.remove(&key);
         self.failed.remove(&key);
         self.canceled.remove(&key);
+        self.retryable_failed.remove(&key);
+        self.drop_queued_key(&key);
         self.cloud.insert(key);
+    }
+
+    /// 超时/拥塞等可恢复失败：独立记录，不冒充云端/永久失败，等待受控重试。
+    pub(crate) fn mark_retryable_failure(
+        &mut self,
+        key: (PathBuf, u32),
+        kind: crate::platform::apple_photos::ThumbErrorKind,
+    ) {
+        self.pending.remove(&key);
+        self.failed.remove(&key);
+        self.cloud.remove(&key);
+        self.canceled.remove(&key);
+        self.drop_queued_key(&key);
+        self.retryable_failed.insert(key, kind);
     }
 
     /// 系统取消 / 后台暂时拒绝：清同键在途与排队，记为待受控重试，不自动重发。
@@ -374,10 +485,10 @@ impl QuietThumbCache {
             cancel.store(true, Ordering::Relaxed);
         }
         self.pending.remove(&key);
-        self.queue
-            .retain(|(source, px, _)| source != &key.0 || *px != key.1);
+        self.drop_queued_key(&key);
         self.failed.remove(&key);
         self.cloud.remove(&key);
+        self.retryable_failed.remove(&key);
         self.canceled.insert(key);
     }
 
@@ -393,6 +504,10 @@ impl QuietThumbCache {
         self.pending.contains(key)
             || self
                 .queue
+                .iter()
+                .any(|(source, px, _)| source == &key.0 && *px == key.1)
+            || self
+                .visible_backlog
                 .iter()
                 .any(|(source, px, _)| source == &key.0 && *px == key.1)
     }
@@ -437,12 +552,17 @@ impl QuietThumbCache {
         {
             return false;
         }
-        if !allow_retry && (self.failed.contains(key) || self.canceled.contains(key)) {
+        if !allow_retry
+            && (self.failed.contains(key)
+                || self.canceled.contains(key)
+                || self.retryable_failed.contains_key(key))
+        {
             return false;
         }
         if allow_retry {
             self.failed.remove(key);
             self.canceled.remove(key);
+            self.retryable_failed.remove(key);
         }
         // 云端占位说明本地原始缩略图不可取；已有本地高清预览可直接派生补回。
         self.cloud.remove(key);
@@ -450,10 +570,33 @@ impl QuietThumbCache {
         true
     }
 
-    /// 用户显式刷新 / 重试：清除云端与取消占位，允许下次请求重新尝试本地缩略图。
+    /// 用户显式刷新 / 重试：清除云端、取消与可恢复失败占位，允许下次请求重新尝试本地缩略图。
     pub(crate) fn clear_cloud(&mut self) {
         self.cloud.clear();
         self.canceled.clear();
+        self.retryable_failed.clear();
+    }
+
+    /// 当前内存中已就绪的 Apple 缩略图条目数（devtools 状态观测用）。
+    pub(crate) fn apple_thumb_entries(&self) -> usize {
+        self.entries
+            .keys()
+            .filter(|(path, _)| crate::platform::apple_photos::source_local_id(path).is_some())
+            .count()
+    }
+
+    /// 只清理 Apple 照片源的失败/云端/取消/可恢复状态（重入/刷新/重扫/权限变化）。
+    pub(crate) fn clear_apple_failures(&mut self) {
+        let is_apple = |path: &PathBuf| {
+            crate::platform::apple_photos::source_local_id(path).is_some()
+        };
+        self.failed.retain(|(path, _)| !is_apple(path));
+        self.cloud.retain(|(path, _)| !is_apple(path));
+        self.canceled.retain(|(path, _)| !is_apple(path));
+        self.retryable_failed.retain(|(path, _), _| !is_apple(path));
+        self.queue.retain(|(path, _, _)| !is_apple(path));
+        self.visible_backlog.retain(|(path, _, _)| !is_apple(path));
+        self.visible_queued.retain(|(path, _)| !is_apple(path));
     }
 
     /// 观察当前可见首行，返回滚动方向；位置不变（停住）时沿用上次方向。
@@ -467,86 +610,6 @@ impl QuietThumbCache {
         self.dir
     }
 
-    /// 取消平铺下标落在窗口外的排队请求（在途任务与固定请求不受影响）。
-    pub(crate) fn cancel_outside(&mut self, from: usize, to: usize) {
-        if !self.queue.is_empty() {
-            self.queue
-                .retain(|(_, _, ix)| *ix == QUIET_THUMB_PINNED || (*ix >= from && *ix < to));
-        }
-    }
-
-    /// 请求缩略图：可见行插队首、预取排队尾；有空闲后台槽位就立即派发。
-    pub(crate) fn request(
-        &mut self,
-        key: &(PathBuf, u32),
-        flat_ix: usize,
-        bg: &crate::bg::Bg,
-        priority: QuietThumbPriority,
-    ) {
-        // cloud 与 entries/failed/pending 同等去重：已标云端占位的键绝不重复入队/重发，
-        // 直到用户显式刷新/重试（切库或 invalidate 会清理该状态）。
-        if self.entries.contains_key(key)
-            || self.failed.contains(key)
-            || self.pending.contains(key)
-            || self.cloud.contains(key)
-            || self.canceled.contains(key)
-        {
-            return;
-        }
-        if let Some(slot) = self
-            .queue
-            .iter()
-            .position(|(k, px, _)| k == &key.0 && *px == key.1)
-        {
-            // 后台派生预填任务固定不受换窗取消；普通排队项仍随可见位置更新。
-            if self.queue[slot].2 != QUIET_THUMB_PINNED {
-                self.queue[slot].2 = flat_ix;
-            }
-            if priority == QuietThumbPriority::Visible && slot > 0 {
-                let entry = self.queue.remove(slot).expect(crate::i18n::t("刚定位到的排队项"));
-                self.queue.push_front(entry);
-            }
-            return;
-        }
-        if priority == QuietThumbPriority::Prefetch && self.queue.len() >= QUIET_THUMB_QUEUE_CAP {
-            return;
-        }
-        match priority {
-            QuietThumbPriority::Visible => self.queue.push_front((key.0.clone(), key.1, flat_ix)),
-            QuietThumbPriority::Prefetch => self.queue.push_back((key.0.clone(), key.1, flat_ix)),
-        }
-        self.pump(bg);
-    }
-
-    /// 把排队请求填满空闲后台槽位；每批结果回来（`apply_quiet_thumb`）后再泵下一批。
-    pub(crate) fn pump(&mut self, bg: &crate::bg::Bg) {
-        while self.pending.len() < QUIET_THUMB_INFLIGHT {
-            let Some((source, px, _)) = self.queue.pop_front() else {
-                break;
-            };
-            let key = (source, px);
-            if self.pending.contains(&key)
-                || self.entries.contains_key(&key)
-                || self.failed.contains(&key)
-                || self.cloud.contains(&key)
-                || self.canceled.contains(&key)
-            {
-                continue;
-            }
-            let generation = self.generation;
-            let cancel = Arc::new(AtomicBool::new(false));
-            self.pending.insert(key.clone());
-            self.in_flight.insert(key.clone(), (generation, cancel.clone()));
-            bg.send(crate::bg::Job::QuietThumb {
-                source: key.0,
-                px: key.1,
-                cache_root: self.cache_root.clone(),
-                generation,
-                cancel,
-            });
-        }
-    }
-
     /// 与滚动窗口无关的请求（预览）：优先派发，且不被换窗取消。
     pub(crate) fn request_pinned(&mut self, key: &(PathBuf, u32), bg: &crate::bg::Bg) {
         self.request(key, QUIET_THUMB_PINNED, bg, QuietThumbPriority::Visible);
@@ -554,6 +617,7 @@ impl QuietThumbCache {
 
     /// 取图：SVG 交给 GPUI 直接栅格化，其余走核心生成/读取的静态缩略图。
     /// `px` 为请求边长（卡片 512、列表 256）；`flat_ix` 为平铺下标（预取换窗用）。
+    /// `eagle` 为真时，SVG 原图也必须在最终读取前复用核心可见性/合法普通主文件校验。
     pub(crate) fn thumb(
         &mut self,
         image: &QuietImage,
@@ -561,12 +625,36 @@ impl QuietThumbCache {
         root: &std::path::Path,
         bg: &crate::bg::Bg,
         px: u32,
+        eagle: bool,
     ) -> Option<PathBuf> {
         let abs = image.thumb_source(root);
+        let key = (abs.clone(), px);
         if !image.is_apple_photo() && image.ext() == "svg" {
-            return Some(abs);
+            if !eagle {
+                return Some(abs);
+            }
+            if let Some(path) = self.get(&key) {
+                return Some(path);
+            }
+            if self.failed.contains(&key) || self.cloud.contains(&key) || self.canceled.contains(&key) {
+                return None;
+            }
+            return match crate::state::external_search::validate_quiet_original(
+                ExternalRepoKind::Eagle,
+                root,
+                &image.rel,
+                abs,
+            ) {
+                Ok(path) => {
+                    self.insert(key, path.clone());
+                    Some(path)
+                }
+                Err(_) => {
+                    self.mark_failed(key);
+                    None
+                }
+            };
         }
-        let key = (abs, px);
         if let Some(path) = self.get(&key) {
             return Some(path);
         }
@@ -579,11 +667,18 @@ impl QuietThumbCache {
 }
 
 mod apple;
+mod apple_footer;
+mod apple_header;
+mod apple_header_menus;
 mod apple_placeholder;
+pub(crate) use apple_placeholder::{AppleLocalAction, apple_card_action_for_state, apple_placeholder_state};
+mod apple_timeline_rows;
+mod thumb_queue;
 mod cards;
 mod gallery;
 mod layout;
 mod state;
+mod thumb_apply;
 
 pub(crate) use layout::{
     QUIET_CARD_GAP, QUIET_LIST_ROW_H, build_quiet_masonry, build_quiet_rows,
@@ -643,11 +738,14 @@ pub(crate) fn external_repo_color(
             .unwrap_or_else(|| crate::palette::hex_to_hsla("#F59E0B")),
         ExternalRepoKind::ApplePhotos => custom
             .map(crate::palette::hex_to_hsla)
-            .unwrap_or_else(|| crate::palette::hex_to_hsla("#FF6B81")),
+            .unwrap_or_else(|| crate::palette::hex_to_hsla("#64748B")),
+        ExternalRepoKind::Eagle => custom
+            .map(crate::palette::hex_to_hsla)
+            .unwrap_or_else(|| crate::palette::hex_to_hsla("#0EA5E9")),
     }
 }
 
-/// 三类外部仓库对应的线稿图标：Quiet 河马（保持歪头/转正动效）、Obsidian 晶石、文件夹。
+/// 外部仓库对应的共享品牌线稿图标：Quiet 河马（保持歪头/转正动效）、Obsidian 晶石、Eagle 鹰头、文件夹。
 pub(crate) fn external_repo_icon(
     kind: ExternalRepoKind,
     size: f32,
@@ -660,73 +758,36 @@ pub(crate) fn external_repo_icon(
         ExternalRepoKind::Obsidian => obsidian_icon(size, color).into_any_element(),
         ExternalRepoKind::Folder => icon_el(IconName::Folder, size, color).into_any_element(),
         ExternalRepoKind::ApplePhotos => {
-            if let Some(image) = crate::platform::apple_photos::brand_image(is_dark) {
-                img(image)
-                    .w(px(size))
-                    .h(px(size))
-                    .object_fit(ObjectFit::Contain)
-                    .into_any_element()
-            } else {
-                let monochrome = if is_dark { white() } else { black() };
-                icon_el(IconName::Images, size, monochrome).into_any_element()
-            }
+            let _ = is_dark;
+            icloud_icon(size, color).into_any_element()
         }
+        ExternalRepoKind::Eagle => eagle_icon(size, color).into_any_element(),
     }
 }
 
-/// 顶部 Quiet 仓库刷新按钮（浮岛式工具栏右侧复用）。
-pub(crate) fn quiet_refresh_button(
-    app: &AppView,
-    cx: &mut Context<AppView>,
-) -> Stateful<Div> {
-    let p = app.palette;
-    let pending = app.quiet.pending;
-    let hover = app.hover_value("qg:refresh");
-    div()
-        .id("qg:refresh")
-        .relative()
-        .flex_shrink_0()
-        .w(px(28.))
-        .h(px(28.))
-        .rounded(px(crate::palette::RADIUS_CONTROL))
-        .bg(crate::palette::alpha_mul(p.hover, hover))
-        .flex()
-        .items_center()
-        .justify_center()
-        .when(!pending, |d| d.cursor_pointer())
-        .opacity(if pending { 0.45 } else { 1.0 })
-        .child(icon_el(
-            IconName::RefreshCw,
-            metrics::ICON_TOOLBAR,
-            if pending { p.text_tertiary } else { p.text_secondary },
-        ))
-        .on_hover(cx.listener(|this, h: &bool, _, cx| {
-            this.set_hover_target("qg:refresh", if *h { 1. } else { 0. });
-            if *h {
-                this.tip_enter("toolbar", "qg:refresh");
-            } else {
-                this.tip_leave("toolbar", "qg:refresh");
-            }
-            cx.notify();
-        }))
-        .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| {
-            this.tip_press("toolbar", "qg:refresh");
-            cx.notify();
-        }))
-        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-            if !this.quiet.pending {
-                if let crate::NavSel::QuietRepo(id) = this.navigation.nav.clone() {
-                    this.quiet.thumbs.clear_cloud();
-                    this.request_quiet_repo_scan(&id);
-                    this.show_notice(crate::i18n::t("正在刷新外部仓库…").into());
-                }
-            }
-            cx.notify();
-        }))
+mod filter;
+mod refresh;
+pub(crate) use refresh::quiet_refresh_button;
+pub(crate) use filter::QuietItemOwner;
+pub(crate) mod apple_timeline;
+pub(crate) use apple_timeline::{
+    AppleDateGroup, AppleDateKey, AppleDateMode, AppleLayoutMode, AppleLayoutParams,
+    AppleMediaFilter, AppleScrollAnchor, AppleTimelineLayout, AppleTimelineStore, APPLE_TIMELINE_PAGE_SIZE,
+    utc_ymd_from_ms,
+};
+
+/// 外部仓库展示名：iCloud 照片源统一显示「iCloud 照片」，不沿用旧配置里的 Apple 字样。
+pub(crate) fn external_repo_display_name(kind: ExternalRepoKind, name: &str) -> String {
+    if kind == ExternalRepoKind::ApplePhotos {
+        crate::i18n::t("iCloud 照片").to_string()
+    } else {
+        name.to_string()
+    }
 }
 
-mod filter;
-pub(crate) use filter::QuietItemOwner;
+pub(crate) fn quiet_repo_display_name(repo: &QuietRepo) -> String {
+    external_repo_display_name(repo.kind, &repo.name)
+}
 
 #[cfg(test)]
 #[path = "../../../tests/unit/ui_quiet_gallery_view_tests.rs"]

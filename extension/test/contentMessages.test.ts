@@ -248,7 +248,10 @@ describe('content script ↔ background 消息链路', () => {
   });
 
   it('画廊批量保存：勾选原图升级站点原图规则并带上文件夹标签', async () => {
-    const control: Control = { captures: [] };
+    const control: Control = {
+      captures: [],
+      captureReport: { accepted: 2, duplicates: 0, failed: [], items: ['cap_1', 'cap_2'] },
+    };
     const bridge = installChrome(control);
     vi.resetModules();
     await import('../src/background');

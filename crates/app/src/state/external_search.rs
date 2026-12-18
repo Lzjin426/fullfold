@@ -1,4 +1,4 @@
-//! 外部图片搜索结果（本机文件夹 / Quiet / Obsidian）界面状态与条目映射。
+//! 外部图片搜索结果（本机文件夹 / Quiet / Obsidian / Eagle）界面状态与条目映射。
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -71,10 +71,132 @@ pub(crate) fn pending_sync_repo_ids(
     repos
         .iter()
         .filter(|repo| {
-            !synced.contains(&repo.repo_id) && !inflight.contains(&repo.repo_id)
+            // Eagle 走按需内存目录，不写入/不依赖磁盘外部搜索索引，因此不排队同步。
+            repo.kind != ExternalRepoKind::Eagle
+                && !synced.contains(&repo.repo_id)
+                && !inflight.contains(&repo.repo_id)
         })
         .map(|repo| repo.repo_id.clone())
         .collect()
+}
+
+/// 路径是否属于已挂载的 Eagle 仓库（按仓库 id 规范化比较，避免非规范路径漏判）。
+///
+/// 用于选中导入时排除 Eagle 只读来源标签：绝不把来源标签写入 Fullfold 本地标签关联。
+pub(crate) fn root_is_eagle_repo(
+    repos: &[crate::ui::quiet_gallery_view::QuietRepo],
+    root: &std::path::Path,
+) -> bool {
+    let id = crate::ui::quiet_gallery_view::quiet_repo_id(&root.to_string_lossy());
+    repos
+        .iter()
+        .any(|repo| repo.kind == ExternalRepoKind::Eagle && repo.id == id)
+}
+
+/// 选中导入时的外部标签核对上下文：排除 Eagle 只读来源，绝不把来源标签写成 Fullfold 本地标签。
+pub(crate) fn external_import_tags(
+    library_root: &std::path::Path,
+    repos: &[crate::ui::quiet_gallery_view::QuietRepo],
+    entries: &[(std::path::PathBuf, std::path::PathBuf, String)],
+) -> Option<crate::bg::ExternalImportTags> {
+    let entries: Vec<_> = entries
+        .iter()
+        .filter(|(_, root, _)| !root_is_eagle_repo(repos, root))
+        .map(|(path, root, rel)| crate::bg::ExternalImportTagEntry {
+            path: path.clone(),
+            root: root.clone(),
+            rel: rel.clone(),
+        })
+        .collect();
+    (!entries.is_empty()).then(|| crate::bg::ExternalImportTags {
+        library_root: library_root.to_path_buf(),
+        entries,
+    })
+}
+
+/// 外部搜索结果打开时是否应被缓存离线标记拦截：Eagle 按需加载且不参与索引同步，
+/// 搜索命中即允许进入仓库由真实扫描复核/恢复可用性。
+pub(crate) fn external_repo_blocks_open(kind: ExternalRepoKind, available: bool) -> bool {
+    !available && kind != ExternalRepoKind::Eagle
+}
+
+/// 同一规范化路径是否已被其他类型来源挂载：返回已挂载类型（不静默复用错误来源）。
+pub(crate) fn repo_path_kind_conflict(
+    repos: &[crate::ui::quiet_gallery_view::QuietRepo],
+    kind: ExternalRepoKind,
+    path: &str,
+) -> Option<ExternalRepoKind> {
+    let id = crate::ui::quiet_gallery_view::quiet_repo_id(path);
+    repos
+        .iter()
+        .find(|repo| repo.id == id && repo.kind != kind)
+        .map(|repo| repo.kind)
+}
+
+/// 供界面展示的外部来源类型名称。
+pub(crate) fn repo_kind_label(kind: ExternalRepoKind) -> String {
+    match kind {
+        ExternalRepoKind::Quiet => crate::i18n::t("Quiet 仓库").to_string(),
+        ExternalRepoKind::Obsidian => crate::i18n::t("Obsidian 仓库").to_string(),
+        ExternalRepoKind::Folder => crate::i18n::t("本机文件夹").to_string(),
+        ExternalRepoKind::ApplePhotos => crate::i18n::t("iCloud 照片").to_string(),
+        ExternalRepoKind::Eagle => crate::i18n::t("Eagle 图库").to_string(),
+    }
+}
+
+/// 组装选中导入的 Eagle 校验条目（排除非 Eagle 来源；不读盘）。
+pub(crate) fn external_import_eagle_checks(
+    repos: &[crate::ui::quiet_gallery_view::QuietRepo],
+    entries: &[(std::path::PathBuf, std::path::PathBuf, String)],
+) -> Vec<crate::bg::EagleOriginalCheck> {
+    entries
+        .iter()
+        .filter(|(_, root, _)| root_is_eagle_repo(repos, root))
+        .map(|(path, root, rel)| crate::bg::EagleOriginalCheck {
+            path: path.clone(),
+            root: root.clone(),
+            rel: rel.clone(),
+        })
+        .collect()
+}
+
+/// 最终读取点原图校验：Eagle 走核心 `EagleLibrary::validate_original_rel` 复核当前可见性
+/// 与合法普通主文件（缺失/符号链接/越界/缩略图路径均失败）；其他来源保持既有路径语义。
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn validate_quiet_original(
+    kind: ExternalRepoKind,
+    root: &std::path::Path,
+    rel: &str,
+    fallback: std::path::PathBuf,
+) -> std::result::Result<std::path::PathBuf, String> {
+    if kind != ExternalRepoKind::Eagle {
+        return Ok(fallback);
+    }
+    let library = fullfold_core::eagle_library::EagleLibrary::open(root)
+        .map_err(|error| error.to_string())?;
+    library
+        .validate_original_rel(rel)
+        .map_err(|error| error.to_string())
+}
+
+#[cfg(target_family = "wasm")]
+pub(crate) fn validate_quiet_original(
+    _kind: ExternalRepoKind,
+    _root: &std::path::Path,
+    _rel: &str,
+    fallback: std::path::PathBuf,
+) -> std::result::Result<std::path::PathBuf, String> {
+    Ok(fallback)
+}
+
+/// 外部仓库是否支持把 Fullfold 本地标签写回外部标签关联（仅 Folder / Quiet / Obsidian）。
+///
+/// Eagle 有自己只读的来源标签，不参与本地标签编辑或 external-tags.json。
+pub(crate) fn repo_kind_supports_local_tags(kind: ExternalRepoKind) -> bool {
+    matches!(
+        kind,
+        ExternalRepoKind::Folder | ExternalRepoKind::Quiet | ExternalRepoKind::Obsidian
+    )
 }
 
 /// 由 `ExternalSearchPage.total` 与已加载命中数得出界面总数与截断标记。
@@ -128,6 +250,7 @@ pub(crate) fn source_kind_for_repo(kind: ExternalRepoKind) -> Option<ItemSourceK
         ExternalRepoKind::Folder => Some(ItemSourceKind::Folder),
         ExternalRepoKind::Quiet => Some(ItemSourceKind::Quiet),
         ExternalRepoKind::Obsidian => Some(ItemSourceKind::Obsidian),
+        ExternalRepoKind::Eagle => Some(ItemSourceKind::Eagle),
         ExternalRepoKind::ApplePhotos => None,
     }
 }
@@ -139,6 +262,7 @@ pub(crate) fn source_label(kind: ItemSourceKind) -> String {
         ItemSourceKind::Folder => crate::i18n::t("本机文件夹").to_string(),
         ItemSourceKind::Quiet => "Quiet".to_string(),
         ItemSourceKind::Obsidian => "Obsidian".to_string(),
+        ItemSourceKind::Eagle => "Eagle".to_string(),
     }
 }
 

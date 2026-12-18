@@ -12,8 +12,12 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Div {
         let p = self.palette;
-        self.sync_quiet_layout();
-        let toolbar = self.render_toolbar(window, cx);
+        let apple_active = self.is_apple_repo_active();
+        if !apple_active {
+            // iCloud 时间线使用自己的虚拟行模型，绝不再按普通 Quiet 网格全量排版。
+            self.sync_quiet_layout();
+        }
+        let toolbar = (!apple_active).then(|| self.render_toolbar(window, cx));
 
         let mut area = v_flex()
             .relative()
@@ -25,29 +29,17 @@ impl AppView {
             .overflow_hidden();
 
         let mut body = v_flex().flex_1().min_h(px(0.));
-        if self.is_apple_repo_active() {
-            let content = if self.apple_content_unverified()
-                && !matches!(self.quiet.phase, QuietGalleryPhase::Error(_))
-            {
-                let title = if self.quiet.apple.check_hint_delayed() {
-                    ""
-                } else {
-                    crate::i18n::t("正在检查照片访问权限…")
-                };
-                quiet_center_state(IconName::Loader, title, "", &p)
-            } else {
-                self.render_apple_gallery(cx)
-            };
-            body = body.pt(px(TOP_SAFE_H)).child(content);
+        if apple_active {
+            body = body.child(self.render_apple_gallery(window, cx));
         } else {
             let content = match &self.quiet.phase {
             QuietGalleryPhase::Hidden => quiet_center_state(
                 IconName::FolderSearch,
                 crate::i18n::t("还没有挂载外部仓库"),
-                crate::i18n::t("点侧栏「外部仓库」右侧的 +，选择 Quiet 仓库、Obsidian 仓库或本机文件夹。"),
+                crate::i18n::t("点侧栏「外部仓库」右侧的 +，选择 Quiet 仓库、Obsidian 仓库、Eagle 图库或本机文件夹。"),
                 &p,
             ),
-            QuietGalleryPhase::Loading => self.render_quiet_loading(cx),
+            QuietGalleryPhase::Loading => self.render_quiet_loading(),
             QuietGalleryPhase::Paused => self.render_quiet_paused(cx),
             QuietGalleryPhase::Error(message) => quiet_center_state(
                 IconName::TriangleAlert,
@@ -65,12 +57,18 @@ impl AppView {
                         &p,
                     )
                 } else if filter.active() && self.quiet.flat.is_empty() {
-                    quiet_center_state(
-                        IconName::ListFilter,
-                        crate::i18n::t("没有匹配所选标签的图片"),
-                        crate::i18n::t("当前仅筛选已挂载的本机文件夹；清除筛选可回到原目录与位置。"),
-                        &p,
-                    )
+                    let (hint, detail) = if filter.eagle_folder.is_some() {
+                        (
+                            crate::i18n::t("这个 Eagle 文件夹里还没有可用素材"),
+                            crate::i18n::t("原件缺失或文件夹为空；切换其他文件夹或刷新后再看。"),
+                        )
+                    } else {
+                        (
+                            crate::i18n::t("没有匹配所选标签的图片"),
+                            crate::i18n::t("当前仅筛选已挂载的本机文件夹；清除筛选可回到原目录与位置。"),
+                        )
+                    };
+                    quiet_center_state(IconName::ListFilter, hint, detail, &p)
                 } else if self.quiet.flat.is_empty() {
                         let (hint, detail) = match self.active_quiet_repo().map(|repo| repo.kind) {
                             Some(fullfold_core::config::settings::ExternalRepoKind::Quiet) => (
@@ -80,6 +78,10 @@ impl AppView {
                             Some(fullfold_core::config::settings::ExternalRepoKind::Obsidian) => (
                                 crate::i18n::t("这个 Obsidian 库里还没有图片"),
                                 crate::i18n::t("素材/附件目录或库内暂未发现图片；换一个库或点右上角刷新。"),
+                            ),
+                            Some(fullfold_core::config::settings::ExternalRepoKind::Eagle) => (
+                                crate::i18n::t("这个 Eagle 图库里还没有可用素材"),
+                                crate::i18n::t("素材原件缺失或暂未发现图片；补全原件后点右上角刷新。"),
                             ),
                             _ => (
                                 crate::i18n::t("这个文件夹里还没有图片"),
@@ -95,20 +97,12 @@ impl AppView {
             body = body.child(content);
         }
 
-        body = body.child(self.render_view_dock(cx));
-        area = area.child(body).child(toolbar);
-
-        // 手动刷新 / 后台核对中的轻柔刷新态：只加一条极淡的顶部进度线，绝不清空画面。
-        if self.quiet.pending && matches!(self.quiet.phase, QuietGalleryPhase::Ready(_)) {
-            area = area.child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .right_0()
-                    .h(px(1.5))
-                    .bg(crate::palette::alpha_mul(p.accent, 0.35)),
-            );
+        if !apple_active {
+            body = body.child(self.render_view_dock(cx));
+        }
+        area = area.child(body);
+        if let Some(toolbar) = toolbar {
+            area = area.child(toolbar);
         }
 
         // 跨文件夹筛选范围条：显示作用来源、已选标签、结果数与清除入口。
@@ -139,22 +133,11 @@ impl AppView {
         area
     }
 
-    fn render_quiet_loading(&mut self, cx: &mut Context<Self>) -> Div {
+    fn render_quiet_loading(&mut self) -> Div {
         let p = self.palette;
-        let cancel_hover = self.hover_value("qg:cancel-scan");
-        let cancel = text_button(&p, "qg:cancel-scan", TextButtonKind::Secondary, cancel_hover)
-            .cursor_pointer()
-            .child(crate::i18n::t("取消扫描"))
-            .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                this.set_hover_target("qg:cancel-scan", if *h { 1. } else { 0. });
-                cx.notify();
-            }))
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.pause_quiet_scan();
-                cx.notify();
-            }));
         // 只有「首次全新接入且磁盘上还没有任何缓存」才会走到这里：
-        // 用与真实瀑布流同尺寸的柔和骨架铺满，而不是整屏留白等扫描结束。
+        // 用与真实瀑布流同尺寸的柔和骨架占位；扫描进度、停止入口统一由右上角
+        // 轻量浮卡呈现（不遮挡骨架或切换仓库）。
         let content_w = (self.collection.content_w - GRID_PAD_X * 2.0).max(240.0);
         let (_, cols, _) =
             quiet_layout_metrics(self.collection.content_w, 0, self.navigation.tile_scale);
@@ -182,25 +165,9 @@ impl AppView {
             .flex_1()
             .min_h(px(0.))
             .overflow_hidden()
-            // 顶栏是绝对定位悬浮层：内容从 TOP_SAFE_H 之下开始，扫描进度已移到
-            // 顶栏标题右侧，这里只保留右侧「取消扫描」，骨架不再与 `< >` 重叠。
             .pt(px(TOP_SAFE_H))
-            .child(
-                h_flex()
-                    .h(px(38.))
-                    .px(px(GRID_PAD_X))
-                    .items_center()
-                    .justify_end()
-                    .child(cancel),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_h(px(0.))
-                    .overflow_hidden()
-                    .px(px(GRID_PAD_X))
-                    .child(grid),
-            )
+            .px(px(GRID_PAD_X))
+            .child(grid)
     }
 
     /// 手动取消扫描后的专属态：不误报「没有可用的仓库」，直接给重新扫描。
@@ -217,7 +184,7 @@ impl AppView {
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                 if let crate::NavSel::QuietRepo(id) = this.navigation.nav.clone() {
                     this.quiet.thumbs.clear_cloud();
-                    this.request_quiet_repo_scan(&id);
+                    this.request_quiet_repo_refresh(&id);
                 }
                 cx.notify();
             }));
@@ -439,6 +406,17 @@ impl AppView {
         let rows = self.quiet.rows.clone();
         let flat = self.quiet.flat.clone();
         let bands = self.quiet.bands.clone();
+        // 快速换屏先淘汰旧可见/预取排队项，给新可见请求腾出 96 槽位（在途不撤回）。
+        if !flat.is_empty() && !range.is_empty() {
+            let per_row = if mode == 0 {
+                cols.max(1) * 2
+            } else {
+                cols.max(1)
+            };
+            let keep_from = range.start.saturating_mul(per_row).min(flat.len());
+            let keep_to = range.end.saturating_mul(per_row).min(flat.len());
+            self.quiet.thumbs.cancel_outside(keep_from, keep_to);
+        }
         let visible = range.clone();
         // 虚拟列表给的 range.start 就是首个可见带；跨带卡片只在这个带里渲染一次。
         let first_visible_band = range.start;

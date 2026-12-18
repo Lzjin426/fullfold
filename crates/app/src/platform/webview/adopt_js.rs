@@ -50,6 +50,7 @@ pub fn adopt_sync_payload(
         }
         let value = match statuses.get(&key) {
             Some(ArticleImageState::InGallery { .. }) => "gallery",
+            Some(ArticleImageState::InGalleryUnlinked { .. }) => "unlinked",
             Some(ArticleImageState::InTrash { .. }) => "trash",
             Some(ArticleImageState::Unusable { .. }) => "unusable",
             Some(ArticleImageState::Available) | None => "available",
@@ -62,6 +63,7 @@ pub fn adopt_sync_payload(
         "labels": {
             "add": crate::i18n::translate_for(lang, "＋ 加入图库"),
             "added": crate::i18n::translate_for(lang, "✓ 已加入图库"),
+            "unlinked": crate::i18n::translate_for(lang, "补记出处"),
         },
         "images": images,
     })

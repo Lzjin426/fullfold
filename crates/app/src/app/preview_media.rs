@@ -118,6 +118,16 @@ impl AppView {
         }
     }
 
+    /// 预览层视频对应的媒体笔记目标（仅主图库图库视频可编辑）。
+    pub(crate) fn preview_media_note_target(&self, index: usize) -> Option<crate::state::media_notes::MediaNoteTarget> {
+        match self.preview_video_target(index)? {
+            PreviewVideoTarget::Gallery { item_id } => Some(
+                crate::state::media_notes::MediaNoteTarget::video(item_id, "v0"),
+            ),
+            PreviewVideoTarget::QuietFolder { .. } | PreviewVideoTarget::Apple { .. } => None,
+        }
+    }
+
     /// 预览打开 / 切换时按目标准备好播放器（本地视频直接激活；Apple 云端视频按需下载）。
     pub(crate) fn prepare_preview_media(&mut self, index: usize) {
         self.sync_apple_preview_cancel(index);
@@ -178,7 +188,29 @@ impl AppView {
                     height: item.height,
                 });
             }
-            PreviewVideoTarget::QuietFolder { abs, .. } => {
+            PreviewVideoTarget::QuietFolder { rel, abs } => {
+                let eagle = self
+                    .quiet
+                    .item_owner(index)
+                    .map(|owner| owner.kind)
+                    .or_else(|| self.active_quiet_repo().map(|repo| repo.kind))
+                    == Some(fullfold_core::config::settings::ExternalRepoKind::Eagle);
+                let abs = if eagle {
+                    let Some(root) = self.quiet.item_root(index) else {
+                        return;
+                    };
+                    match crate::state::external_search::validate_quiet_original(
+                        fullfold_core::config::settings::ExternalRepoKind::Eagle,
+                        &root,
+                        &rel,
+                        abs,
+                    ) {
+                        Ok(validated) => validated,
+                        Err(_) => return,
+                    }
+                } else {
+                    abs
+                };
                 if !abs.is_file() {
                     return;
                 }
@@ -318,7 +350,8 @@ impl AppView {
             PreviewVideoTarget::QuietFolder { .. } => {
                 let image = self.quiet.flat.get(index)?.clone();
                 let root = self.quiet.item_root(index)?;
-                let poster = self.quiet.thumbs.thumb(&image, index, &root, &self.bg, 512);
+                let eagle = self.quiet_image_is_eagle(index);
+                let poster = self.quiet.thumbs.thumb(&image, index, &root, &self.bg, 512, eagle);
                 (
                     image.name,
                     image.width,
@@ -331,7 +364,7 @@ impl AppView {
             PreviewVideoTarget::Apple { .. } => {
                 let image = self.quiet.flat.get(index)?.clone();
                 let root = self.quiet.item_root(index)?;
-                let poster = self.quiet.thumbs.thumb(&image, index, &root, &self.bg, 512);
+                let poster = self.quiet.thumbs.thumb(&image, index, &root, &self.bg, 512, false);
                 (
                     image.name,
                     image.width,

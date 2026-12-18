@@ -37,13 +37,27 @@ impl AppView {
         let tv_state = self.clip_reader.as_ref().and_then(|c| c.tv_state.clone());
 
         // TextView 的滚轮滚动由 ScrollBounce 直接改滚动锚，不触发 ListState 的
-        // scroll_handler；每帧读一次逻辑滚动位置，把目录高亮对齐到首个可见块。
+        // scroll_handler；每帧读一次逻辑滚动位置，让目录高亮跟随正文。
         if let Some(tv) = &tv_state {
-            let top = tv.read(cx).list_state().logical_scroll_top().item_ix;
+            let list = tv.read(cx).list_state();
+            let scroll_top = list.logical_scroll_top();
+            // 页尾可能无法把最后一个标题滚到视口顶部，此时目录应高亮最后一节。
+            let at_end = list.is_scrolled_to_end() == Some(true);
+            let top = scroll_top.item_ix;
+            let offset_px = scroll_top.offset_in_item.as_f32().round() as i32;
             let mut changed = false;
+            let mut scrolled = false;
             if let Some(clip) = &mut self.clip_reader {
+                if margin_visible && (clip.last_scroll_top != Some(top) || clip.last_scroll_px != offset_px) {
+                    clip.scroll_followup_frame = true;
+                    scrolled = true;
+                }
                 clip.last_scroll_top = Some(top);
-                let next = clip.toc.iter().rposition(|entry| entry.block_ix <= top);
+                clip.last_scroll_px = offset_px;
+                let next = clip
+                    .toc
+                    .iter()
+                    .rposition(|entry| at_end || entry.block_ix <= top);
                 if next != clip.toc_current {
                     clip.toc_current = next;
                     changed = true;
@@ -54,6 +68,8 @@ impl AppView {
                 {
                     self.dev_dirty = true;
                 }
+                cx.notify();
+            } else if scrolled {
                 cx.notify();
             }
         }
@@ -121,7 +137,12 @@ impl AppView {
             .as_ref()
             .and_then(|c| c.markdown.as_deref())
             .unwrap_or("");
-        let hide_dup_title = should_hide_duplicate_title(item, md_for_head);
+        let social_kind = social::detect_social_kind(item);
+        let social_md = social_kind.map(|_| md_for_head.to_string());
+        let hide_dup_title = match (social_kind, social_md.as_deref()) {
+            (Some(kind), Some(md)) => social::should_hide_social_title(item, kind, md),
+            _ => should_hide_duplicate_title(item, md_for_head),
+        };
         let mut source_line = clip_source_line(item);
         if item.duration_ms > 0 && !item.effective_videos().is_empty() {
             if !source_line.is_empty() {
@@ -147,12 +168,21 @@ impl AppView {
             .w_full()
             .pl(px(pad_l))
             .pr(px(pad_r))
-            .pt(px(if hide_dup_title { 16. } else { 22. }))
-            .pb(px(if hide_dup_title { 8. } else { 12. }))
-            .gap(px(6.))
+            .pt(px(if hide_dup_title { 16. } else { 28. }))
+            .pb(px(if hide_dup_title { 8. } else { 16. }))
+            .gap(px(if hide_dup_title { 6. } else { 8. }))
             .flex_shrink_0();
 
-        if hide_dup_title {
+        if let (Some(kind), Some(md)) = (social_kind, social_md.as_deref()) {
+            let slots = social::collect_social_media_slots(item, md);
+            head_box = head_box.child(self.render_social_header(item, kind, md, &slots, font_size, cx));
+            if let Some(banner) = self.render_social_missing_banner(item, &slots, cx) {
+                head_box = head_box.child(banner);
+            }
+            if let Some(deck) = self.render_social_media_deck(item, md, &slots, content_w, cx) {
+                head_box = head_box.child(deck);
+            }
+        } else if hide_dup_title {
             let author = item
                 .author
                 .as_deref()
@@ -212,9 +242,9 @@ impl AppView {
         } else {
             head_box = head_box.child(
                 div()
-                    .text_size(px((font_size + 7.0).min(26.0)))
-                    .line_height(relative(1.35))
-                    .font_weight(FontWeight::BOLD)
+                    .text_size(px((font_size + 7.0).clamp(21.0, 26.0)))
+                    .line_height(relative(1.38))
+                    .font_weight(FontWeight::SEMIBOLD)
                     .text_color(p.text)
                     .child(item.title.clone()),
             );
@@ -224,13 +254,14 @@ impl AppView {
                     .id("rp:source-line")
                     .gap(px(6.))
                     .items_center()
-                    .text_size(px(12.5))
+                    .text_size(px(12.))
+                    .line_height(relative(1.6))
                     .text_color(p.text_tertiary)
                     .child(source_line);
                 if let Some(u) = source_url_for_click.clone() {
                     src_el = src_el
                         .cursor_pointer()
-                        .hover(|s| s.text_color(p.accent))
+                        .hover(|s| s.text_color(p.text))
                         .child(icon_el(IconName::ExternalLink, 11., p.text_tertiary))
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.bg.send(Job::OpenUrl(u.clone()));
@@ -241,7 +272,7 @@ impl AppView {
             }
         }
 
-        if failed_count > 0 && !item.failed_images_dismissed {
+        if social_kind.is_none() && failed_count > 0 && !item.failed_images_dismissed {
             let dismiss_id = item.id.clone();
             head_box = head_box.child(
                 h_flex()
@@ -387,7 +418,30 @@ impl AppView {
             head_box = head_box.child(banner);
         }
 
+        head_box = head_box.child(self.render_reader_image_adopt_bar(cx));
         col = col.child(head_box);
+
+        // 三类网页模板接管纯净阅读主体（抬头/失败图提示/Quiet 条保持原样；快照切换走 pane 原路径）。
+        if let Some(template) = item.template.as_ref() {
+            let image_overrides = self
+                .clip_reader
+                .as_ref()
+                .map(|c| c.image_overrides.clone())
+                .unwrap_or_default();
+            let resolver = crate::reader_images::ReaderImageResolver::new(dir.clone(), image_overrides);
+            let body = self.render_template_body(
+                item,
+                template,
+                &resolver,
+                pad_l,
+                pad_r,
+                font_size,
+                line_height,
+                cx,
+            );
+            col = col.child(body);
+            return col;
+        }
 
         // 正文舞台：目录刻度条覆盖在阅读区左缘，不随正文滚动；
         // 附带透明 canvas 探针贴齐 `reader_view` 扣除 `pb(28px)` 后的实际正文裁切区，
@@ -469,7 +523,7 @@ impl AppView {
             let base_url = source_url_for_links.clone();
             // 行内代码芯片：底色/圆角/内边距走应用 token（p.hover + RADIUS_CHIP），
             // 等宽字形由渲染器默认取主题 mono 族；明暗两套随主题自动生效。
-            let tv_style = TextViewStyle::default().paragraph_gap(rems(0.95));
+            let tv_style = TextViewStyle::default().paragraph_gap(rems(0.84));
             let chip_style = inline_code_chip_style(&p);
             let font_family =
                 resolve_reader_font(&self.settings.reader_font, available_fonts(cx));
