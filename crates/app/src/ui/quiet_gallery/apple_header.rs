@@ -628,21 +628,36 @@ impl AppView {
                 cx.notify();
             }));
 
+        // 主稿双态云端模式：省流量（已开启）/ 自动加载（关闭）蓝色图文按钮。
         let data_saver = self.settings.apple_photos_data_saver;
-        let saver_icon = if data_saver {
-            icloud_off_icon(15., p.text).into_any_element()
+        let saver_label = if data_saver {
+            crate::i18n::t("省流量")
         } else {
-            icloud_icon(15., p.text_secondary).into_any_element()
+            crate::i18n::t("自动加载")
         };
-        let saver_label = if narrow {
-            None
-        } else if data_saver {
-            Some(crate::i18n::t("省流量已开").to_string())
-        } else {
-            Some(crate::i18n::t("相册省流量").to_string())
-        };
-        let saver_btn = self
-            .apple_header_button("apple:data-saver", saver_icon, saver_label, data_saver, cx)
+        let saver_hover = self.hover_value("apple:data-saver");
+        let saver_btn = h_flex()
+            .id("apple:data-saver")
+            .h(px(25.))
+            .px(px(6.))
+            .rounded(px(7.))
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(7.))
+            .cursor_pointer()
+            .bg(crate::palette::alpha_mul(p.hover, saver_hover))
+            .text_size(px(12.))
+            .text_color(p.accent)
+            .child(icloud_icon(17., p.accent))
+            .child(div().whitespace_nowrap().child(saver_label))
+            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                this.set_hover_target("apple:data-saver", if *h { 1. } else { 0. });
+                cx.notify();
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|_, _: &MouseDownEvent, _, cx| cx.stop_propagation()),
+            )
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 this.close_apple_menus();
                 this.set_apple_photos_data_saver(!data_saver, cx);

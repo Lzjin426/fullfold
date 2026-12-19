@@ -213,6 +213,17 @@ impl QuietThumbCache {
     }
 
 
+    /// 同一资产在本地已缓存的任意尺寸缩略图（云端占位只作低透明度底图，不联网不请求）。
+    pub(crate) fn cached_thumb_for_source(&self, source: &std::path::Path) -> Option<PathBuf> {
+        let mut best: Option<(u32, &PathBuf)> = None;
+        for ((path, px), file) in &self.entries {
+            if path.as_path() == source && best.is_none_or(|(seen, _)| *px < seen) {
+                best = Some((*px, file));
+            }
+        }
+        best.map(|(_, file)| file.clone())
+    }
+
     /// iCloud 时间线滚动方向：按像素位置判断（停住/微小抖动沿用上次方向）。
     pub(crate) fn observe_timeline_scroll(&mut self, scroll_top: f32) -> i8 {
         let probe = if scroll_top.is_finite() {

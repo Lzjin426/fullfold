@@ -667,6 +667,7 @@ impl QuietThumbCache {
 }
 
 mod apple;
+pub(crate) use apple::apple_limited_hint_visible;
 mod apple_footer;
 mod apple_header;
 mod apple_header_menus;

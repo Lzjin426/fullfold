@@ -119,6 +119,8 @@ impl AppView {
                 image.source_id.clone(),
                 format!("qg:apple-card:{}", image.rel),
                 false,
+                selected,
+                &thumb_key,
                 p,
                 cx,
             )
@@ -472,6 +474,8 @@ impl AppView {
                 image.source_id.clone(),
                 format!("qg:apple-row:{}", image.rel),
                 true,
+                false,
+                &thumb_key,
                 p,
                 cx,
             )

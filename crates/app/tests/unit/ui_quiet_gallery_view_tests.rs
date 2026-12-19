@@ -1353,3 +1353,178 @@ fn large_viewport_visible_over_96_uses_fair_backlog_and_pre_evicts_stale_screen(
         "预取不进可见后备队列"
     );
 }
+
+#[::core::prelude::v1::test]
+fn apple_cloud_pill_copy_matches_design_scenes() {
+    use super::apple_placeholder::{
+        AppleLocalAction, ApplePillIcon, ApplePillSurface, apple_pill_interactive,
+        apple_pill_spec,
+    };
+    // 可点动作映射：只有云端与两种重试可点（走真实单张加载）；加载中纯展示。
+    for action in [
+        AppleLocalAction::Cloud,
+        AppleLocalAction::Retry,
+        AppleLocalAction::RetryCanceled,
+    ] {
+        assert!(apple_pill_interactive(action), "应可点：{action:?}");
+    }
+    for action in [AppleLocalAction::None, AppleLocalAction::Loading] {
+        assert!(!apple_pill_interactive(action), "应仅展示：{action:?}");
+    }
+    assert_eq!(apple_pill_spec(AppleLocalAction::None, ApplePillSurface::Card), None);
+    // #71 网格云端：仅云朵图标；加载中 refresh-cw + 加载中。
+    assert_eq!(
+        apple_pill_spec(AppleLocalAction::Cloud, ApplePillSurface::Card),
+        Some((ApplePillIcon::Cloud, None))
+    );
+    assert_eq!(
+        apple_pill_spec(AppleLocalAction::Loading, ApplePillSurface::Card),
+        Some((ApplePillIcon::Refresh, Some("加载中")))
+    );
+    // #74 网格失败：cloud-off + 重试（系统取消同失败视觉，真实状态机仍保留区分）。
+    assert_eq!(
+        apple_pill_spec(AppleLocalAction::Retry, ApplePillSurface::Card),
+        Some((ApplePillIcon::CloudOff, Some("重试")))
+    );
+    assert_eq!(
+        apple_pill_spec(AppleLocalAction::RetryCanceled, ApplePillSurface::Card),
+        Some((ApplePillIcon::CloudOff, Some("重试")))
+    );
+    // 信息栏：加载这一张 / 加载中 / 未能加载 · 重试。
+    assert_eq!(
+        apple_pill_spec(AppleLocalAction::Cloud, ApplePillSurface::Info),
+        Some((ApplePillIcon::Cloud, Some("加载这一张")))
+    );
+    assert_eq!(
+        apple_pill_spec(AppleLocalAction::Loading, ApplePillSurface::Info),
+        Some((ApplePillIcon::Cloud, Some("加载中")))
+    );
+    assert_eq!(
+        apple_pill_spec(AppleLocalAction::Retry, ApplePillSurface::Info),
+        Some((ApplePillIcon::CloudOff, Some("未能加载 · 重试")))
+    );
+    // 32px 列表行：纯图标。
+    assert_eq!(
+        apple_pill_spec(AppleLocalAction::Cloud, ApplePillSurface::Row),
+        Some((ApplePillIcon::Cloud, None))
+    );
+    assert_eq!(
+        apple_pill_spec(AppleLocalAction::Retry, ApplePillSurface::Row),
+        Some((ApplePillIcon::CloudOff, None))
+    );
+    // 新文案都在双语词典里；旧键仍保留（兼容既有回归）。
+    for key in [
+        "加载这一张",
+        "加载中",
+        "未能加载 · 重试",
+        "仅显示获准访问的照片。",
+        "管理权限",
+        "省流量",
+        "自动加载",
+        "重试",
+    ] {
+        assert!(crate::i18n::has_key(key), "双语词典缺少：{key}");
+    }
+}
+
+#[::core::prelude::v1::test]
+fn apple_failed_and_canceled_card_states_use_cloud_off_retry_pill() {
+    use super::apple_placeholder::{
+        AppleLocalAction, ApplePillIcon, ApplePillSurface, apple_pill_spec, apple_placeholder_state,
+    };
+    let apple = QuietImage {
+        source_id: "A/L0/9".into(),
+        ..image("apple-photo/9")
+    };
+    // 本地单张失败（无云端占位）→ 重试动作 → 网格 cloud-off + 重试，信息栏 cloud-off + 未能加载 · 重试。
+    let failed = apple_placeholder_state(&apple, false, false, true, false, None, false, false, false);
+    assert_eq!(failed, AppleLocalAction::Retry);
+    assert_eq!(
+        apple_pill_spec(failed, ApplePillSurface::Card),
+        Some((ApplePillIcon::CloudOff, Some("重试")))
+    );
+    assert_eq!(
+        apple_pill_spec(failed, ApplePillSurface::Info),
+        Some((ApplePillIcon::CloudOff, Some("未能加载 · 重试")))
+    );
+    // 系统取消同样走 cloud-off + 重试外观（状态机仍保留取消分类，可由真实重试入口显式重发）。
+    let canceled = apple_placeholder_state(&apple, false, false, false, true, None, false, false, false);
+    assert_eq!(canceled, AppleLocalAction::RetryCanceled);
+    assert_eq!(
+        apple_pill_spec(canceled, ApplePillSurface::Card),
+        Some((ApplePillIcon::CloudOff, Some("重试")))
+    );
+    // 普通云端未缓存图（无失败）仍只显示云朵 / 加载这一张，不与失败混淆。
+    let cloud = apple_placeholder_state(&apple, false, true, false, false, None, false, false, false);
+    assert_eq!(cloud, AppleLocalAction::Cloud);
+    assert_eq!(
+        apple_pill_spec(cloud, ApplePillSurface::Card),
+        Some((ApplePillIcon::Cloud, None))
+    );
+    assert_eq!(
+        apple_pill_spec(cloud, ApplePillSurface::Info),
+        Some((ApplePillIcon::Cloud, Some("加载这一张")))
+    );
+}
+
+#[::core::prelude::v1::test]
+fn apple_limited_access_hint_follows_real_limited_permission_only() {
+    use crate::ui::quiet_gallery_view::apple_limited_hint_visible;
+    use fullfold_core::apple_photos::PhotoPermission;
+    assert!(apple_limited_hint_visible(true, PhotoPermission::Limited));
+    for permission in [
+        PhotoPermission::NotDetermined,
+        PhotoPermission::Restricted,
+        PhotoPermission::Denied,
+        PhotoPermission::Authorized,
+    ] {
+        assert!(
+            !apple_limited_hint_visible(true, permission),
+            "非 Limited 权限不得显示部分访问提示：{permission:?}"
+        );
+    }
+    // 非 iCloud 照片源即使处于 Limited 也不显示该提示。
+    assert!(!apple_limited_hint_visible(false, PhotoPermission::Limited));
+}
+
+#[::core::prelude::v1::test]
+fn apple_cloud_backdrop_uses_only_cached_thumb_never_original() {
+    let mut cache = QuietThumbCache::new();
+    let source = PathBuf::from("apple-photo://A/L0/007");
+    assert!(cache.cached_thumb_for_source(&source).is_none());
+    cache.insert((source.clone(), 256), PathBuf::from("cache/256.jpg"));
+    cache.insert((source.clone(), 512), PathBuf::from("cache/512.jpg"));
+    cache.insert(
+        (PathBuf::from("apple-photo://A/L0/008"), 128),
+        PathBuf::from("cache/other.jpg"),
+    );
+    assert_eq!(
+        cache.cached_thumb_for_source(&source),
+        Some(PathBuf::from("cache/256.jpg"))
+    );
+    cache.mark_cloud((source.clone(), 512));
+    assert_eq!(
+        cache.cached_thumb_for_source(&source),
+        Some(PathBuf::from("cache/256.jpg")),
+        "云端占位只可铺本地已缓存缩略图，绝不直连原图"
+    );
+}
+
+#[::core::prelude::v1::test]
+fn apple_cloud_backdrop_radius_matches_normal_thumbnails() {
+    use super::apple_placeholder::{ApplePillSurface, apple_backdrop_radius};
+    use crate::palette::{RADIUS_CARD, inner_border_radius};
+    // 网格：未选中与普通缩略图 inner_border_radius(12, 1)；选中态容器 8 → 底图 8。
+    assert_eq!(
+        apple_backdrop_radius(ApplePillSurface::Card, false),
+        inner_border_radius(RADIUS_CARD, 1.0)
+    );
+    assert_eq!(apple_backdrop_radius(ApplePillSurface::Card, true), 8.0);
+    // 32px 列表行：普通缩略图 rounded(5)。
+    assert_eq!(apple_backdrop_radius(ApplePillSurface::Row, false), 5.0);
+    // 信息栏预览：普通缩略图 inner_border_radius(RADIUS_CARD, 1.0)。
+    assert_eq!(
+        apple_backdrop_radius(ApplePillSurface::Info, false),
+        inner_border_radius(RADIUS_CARD, 1.0)
+    );
+}

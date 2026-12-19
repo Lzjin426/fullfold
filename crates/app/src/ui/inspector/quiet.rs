@@ -77,6 +77,12 @@ impl AppView {
 
         if selected == 0 {
             self.quiet.external_tags.clear();
+            if crate::ui::quiet_gallery_view::apple_limited_hint_visible(
+                self.is_apple_repo_active(),
+                self.quiet.apple.permission,
+            ) {
+                outer = outer.child(div().px(px(16.)).child(self.apple_limited_access_hint(cx)));
+            }
             col = col.child(
                 div()
                     .pt(px(40.))
@@ -147,6 +153,13 @@ impl AppView {
             }
             _ => crate::i18n::t("本机文件夹 · 原件只读"),
         };
+
+        if crate::ui::quiet_gallery_view::apple_limited_hint_visible(
+            source_kind == fullfold_core::config::settings::ExternalRepoKind::ApplePhotos,
+            self.quiet.apple.permission,
+        ) {
+            outer = outer.child(div().px(px(16.)).child(self.apple_limited_access_hint(cx)));
+        }
 
         // ---- 顶部固定操作条（与主图库信息栏对齐）----
         let import_label = if selected > 1 {
@@ -328,14 +341,27 @@ impl AppView {
                     ),
             );
         } else if let Some((flat_ix, image, root, _item_owner)) = items.first() {
-            // 预览卡：真实缩略图，未就绪给骨架底色。
+            // 预览卡：真实缩略图；iCloud 云端 / 加载中 / 失败态改走主稿胶囊占位（可单张加载或重试）。
             let flat_ix = *flat_ix;
             let root = root.clone();
             let eagle = self.quiet_image_is_eagle(flat_ix);
+            let thumb_key = image.thumb_source(&root);
+            let cloud = self.quiet.thumbs.cloud(&(thumb_key.clone(), 512));
+            let failed = self.quiet.thumbs.failed(&(thumb_key.clone(), 512));
             let thumb = self
                 .quiet
                 .thumbs
                 .thumb(image, flat_ix, &root, &self.bg, 512, eagle);
+            let has_thumb = thumb.is_some();
+            let apple_placeholder = if source_kind
+                == fullfold_core::config::settings::ExternalRepoKind::ApplePhotos
+            {
+                self.apple_info_placeholder(image, &thumb_key, 512, has_thumb, cloud, failed, p, cx)
+            } else {
+                None
+            };
+            let placeholder_active = apple_placeholder.is_some();
+            let preview_local_id = image.source_id.clone();
             let mut preview = div()
                 .id("qi:preview")
                 .relative()
@@ -348,7 +374,11 @@ impl AppView {
                 .cursor_pointer()
                 .when(thumb.is_none(), |d| d.bg(skeleton::skeleton_base(&p)))
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    this.open_quiet_quicklook(flat_ix, window, cx);
+                    if placeholder_active {
+                        this.load_apple_card_preview(&preview_local_id, cx);
+                    } else {
+                        this.open_quiet_quicklook(flat_ix, window, cx);
+                    }
                 }));
             if let Some(path) = thumb {
                 preview = preview.child(
@@ -364,6 +394,7 @@ impl AppView {
                         .image_cache(&self.library.image_cache),
                 );
             }
+            preview = preview.children(apple_placeholder);
             col = col.child(preview);
             col = col.child(
                 v_flex()

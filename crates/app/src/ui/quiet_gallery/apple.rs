@@ -5,6 +5,11 @@
 use super::*;
 use fullfold_core::apple_photos::{ApplePhotosView, PhotoPermission};
 
+/// 部分照片权限提示仅在 iCloud 照片源且系统授权为 Limited 时常驻显示。
+pub(crate) fn apple_limited_hint_visible(is_apple: bool, permission: PhotoPermission) -> bool {
+    is_apple && permission.is_limited()
+}
+
 impl AppView {
     pub(super) fn render_apple_gallery(
         &mut self,
@@ -124,6 +129,52 @@ impl AppView {
             body = body.child(overlay);
         }
         body
+    }
+
+    /// 部分照片权限（限定访问）时信息栏顶部常驻提示：说明当前只显示获准照片，并可直达系统设置。
+    pub(crate) fn apple_limited_access_hint(&mut self, cx: &mut Context<Self>) -> Div {
+        let p = self.palette;
+        let hover = self.hover_value("apple:limited-hint-manage");
+        h_flex()
+            .w_full()
+            .items_center()
+            .justify_between()
+            .gap(px(8.))
+            .pt(px(6.))
+            .pb(px(10.))
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .line_height(relative(1.45))
+                    .text_color(p.text_tertiary)
+                    .child(crate::i18n::t("仅显示获准访问的照片。")),
+            )
+            .child(
+                div()
+                    .id("apple:limited-hint-manage")
+                    .flex_shrink_0()
+                    .px(px(6.))
+                    .py(px(4.))
+                    .rounded(px(7.))
+                    .cursor_pointer()
+                    .text_size(px(12.))
+                    .text_color(p.accent)
+                    .bg(crate::palette::alpha_mul(p.hover, hover))
+                    .hover(|s| s.bg(p.hover))
+                    .child(crate::i18n::t("管理权限"))
+                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                        this.set_hover_target("apple:limited-hint-manage", if *h { 1. } else { 0. });
+                        cx.notify();
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|_, _: &MouseDownEvent, _, cx| cx.stop_propagation()),
+                    )
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.open_apple_photos_settings(cx);
+                    })),
+            )
     }
 
     /// iCloud 照片权限引导卡（未决定 / 已拒绝 / 受限各态都给出明确下一步）。

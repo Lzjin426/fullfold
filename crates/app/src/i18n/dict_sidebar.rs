@@ -263,4 +263,11 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("读取相簿失败：{e}", "Failed to load albums: {e}"),
     ("展开其余 {n} 个相簿…", "Show {n} more albums…"),
     ("收起相簿", "Collapse albums"),
+    ("加载这一张", "Load this photo"),
+    ("加载中", "Loading"),
+    ("未能加载 · 重试", "Couldn’t load · Retry"),
+    ("仅显示获准访问的照片。", "Only photos you’ve allowed access to are shown."),
+    ("管理权限", "Manage access"),
+    ("省流量", "Data saver"),
+    ("自动加载", "Auto load"),
 ];
