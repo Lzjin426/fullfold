@@ -160,6 +160,8 @@ pub(crate) struct AppView {
     pub showcase_scene: Option<String>,
     pub lib: Option<LibraryInfo>,
     pub welcome: Option<Welcome>,
+    /// 切库卡片封面的异步缓存与右键重扫菜单（按图库无关的界面临时状态）。
+    pub onboarding_switch: ui::onboarding_switch::SwitchUiState,
     /// 素材缓存与待释放资源。
     pub library: state::library::LibraryState,
 

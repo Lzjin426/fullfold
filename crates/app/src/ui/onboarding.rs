@@ -3,7 +3,7 @@
 //! 首次建库（`welcome.can_cancel == false`）与软件内主动切换/新建库（`can_cancel == true`）
 //! 统一使用本层：背景露出应用空壳 + 压暗蒙层，居中一张约 440 宽的小卡片。
 //! 卡片内是标题、一句说明与建库操作区（新建 / 打开 / 最近打开 / 加载与错误态）；
-//! 切换模式额外提供「返回」、当前库徽章与「重新扫描当前库」。
+//! 切换模式为按侧栏库按钮锚定的库卡列表（`onboarding_switch.rs`），当前库右键可重新扫描。
 //! 首次建库必须留在引导层（不可 Esc）；切换库可 Esc / 点蒙层关闭。
 
 use crate::bg::Job;
@@ -121,7 +121,7 @@ impl AppView {
         .detach();
     }
 
-    fn onboarding_open_path(&mut self, path: String, cx: &mut Context<Self>) {
+    pub(super) fn onboarding_open_path(&mut self, path: String, cx: &mut Context<Self>) {
         if self.welcome.as_ref().is_some_and(|w| w.busy) {
             return;
         }
@@ -226,7 +226,7 @@ impl AppView {
                     .items_center()
                     .gap(px(7.))
                     .child(icon_el(
-                        if mode_new { IconName::FolderPlus } else { IconName::Folder },
+                        if mode_new { IconName::FolderPlus } else { IconName::Library },
                         15.5,
                         s.text_strong,
                     ))
@@ -260,196 +260,7 @@ impl AppView {
         } else if mode_new {
             main = main.child(self.render_onboarding_new_form(&s, can_cancel, &recent, window, cx));
         } else {
-            // 切换资料库视图：最近列表置顶（当前库带 ✓ 徽章，点击直接关闭），底栏「打开其他… | 新建资料库」。
-            if !recent.is_empty() {
-                let mut list = v_flex()
-                    .id("onb:recent-list")
-                    .w_full()
-                    .gap(px(2.))
-                    .max_h(px(240.))
-                    .overflow_y_scrollbar();
-                for (i, r) in recent.iter().enumerate() {
-                    let key = format!("onb:recent:{i}");
-                    let hover = self.hover_value(&key);
-                    let is_current = is_current_library(r, current_root.as_deref());
-                    let name = Path::new(r)
-                        .file_name()
-                        .map(|n| n.to_string_lossy().to_string())
-                        .filter(|n| !n.is_empty())
-                        .unwrap_or_else(|| r.clone());
-                    let short_path = super::onboarding_new::shorten_path_for_display(Path::new(r));
-                    let key2 = key.clone();
-                    let key3 = key.clone();
-                    let path = r.clone();
-                    let mut row = h_flex()
-                        .id(key.clone())
-                        .relative()
-                        .w_full()
-                        .min_h(px(46.))
-                        .px(px(9.))
-                        .py(px(6.))
-                        .gap(px(10.))
-                        .items_center()
-                        .rounded(px(9.))
-                        .bg(if is_current {
-                            alpha_mul(s.hover, 0.55 + 0.45 * hover)
-                        } else {
-                            alpha_mul(s.hover, hover)
-                        })
-                        .cursor_pointer()
-                        .child(
-                            div()
-                                .w(px(30.))
-                                .h(px(30.))
-                                .rounded(px(7.))
-                                .bg(s.hover)
-                                .flex_shrink_0()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(icon_el(IconName::Folder, 14., s.text2)),
-                        )
-                        .child(
-                            v_flex()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .gap(px(1.))
-                                .child(
-                                    div()
-                                        .text_size(px(13.))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(s.text_strong)
-                                        .text_ellipsis()
-                                        .child(name),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(11.))
-                                        .text_color(s.text3)
-                                        .text_ellipsis()
-                                        .child(short_path),
-                                ),
-                        );
-                    if is_current {
-                        row = row.child(
-                            h_flex()
-                                .h(px(19.))
-                                .px(px(7.))
-                                .gap(px(3.))
-                                .rounded_full()
-                                .items_center()
-                                .bg(s.modal_bg)
-                                .border_1()
-                                .border_color(p.divider)
-                                .text_size(px(10.))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(s.text2)
-                                .child(icon_el(IconName::Check, 10., s.text2))
-                                .child(crate::i18n::t("当前")),
-                        );
-                    } else {
-                        row = row.child(icon_el(
-                            IconName::ChevronRight,
-                            13.,
-                            alpha_mul(s.text3, 0.45 + 0.55 * hover),
-                        ));
-                    }
-                    list = list.child(
-                        with_icon_tip(
-                            row.on_hover(cx.listener(move |this, h: &bool, _, cx| {
-                                this.set_hover_target(&key2, if *h { 1. } else { 0. });
-                                if *h {
-                                    this.tip_enter("welcome", &key2);
-                                } else {
-                                    this.tip_leave("welcome", &key2);
-                                }
-                                cx.notify();
-                            }))
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                if is_current && can_cancel {
-                                    this.close_welcome();
-                                    cx.notify();
-                                } else {
-                                    this.onboarding_open_path(path.clone(), cx);
-                                }
-                            })),
-                            &p,
-                            self.active_tip(),
-                            &key3,
-                            TipPlacement::BelowLeft,
-                            r,
-                            None,
-                        ),
-                    );
-                }
-                main = main.child(group_surface(&s).p(px(4.)).child(list));
-            }
-            if can_cancel {
-                main = main.child(
-                    h_flex().w_full().justify_start().child(
-                        self.onboarding_text_button(
-                            "onb:rescan",
-                            crate::i18n::t("重新扫描当前资料库"),
-                            IconName::RotateCcw,
-                            cx,
-                        )
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.close_welcome();
-                            this.show_notice(crate::i18n::t("正在重新扫描资料库…").into());
-                            this.bg.send(Job::Rescan);
-                            cx.notify();
-                        })),
-                    ),
-                );
-            }
-            main = main.child(
-                h_flex()
-                    .w_full()
-                    .pt(px(2.))
-                    .justify_between()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(
-                        self.onboarding_text_button(
-                            "onb:open",
-                            crate::i18n::t("打开其他资料库…"),
-                            IconName::FolderOpen,
-                            cx,
-                        )
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.onboarding_open_picker(
-                                crate::i18n::t("选择已有资料库文件夹"),
-                                false,
-                                cx,
-                            );
-                        })),
-                    )
-                    .child(
-                        button_shell(&s, "onb:to-new", SettingsButtonKind::Secondary, self.hover_value("onb:to-new"), true)
-                            .h(px(30.))
-                            .px(px(11.))
-                            .gap(px(5.))
-                            .text_size(px(12.5))
-                            .text_color(s.text_strong)
-                            .cursor_pointer()
-                            .child(icon_el(IconName::Plus, 13.5, s.text_strong))
-                            .child(crate::i18n::t("新建资料库"))
-                            .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                                this.set_hover_target("onb:to-new", if *h { 1. } else { 0. });
-                                cx.notify();
-                            }))
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                if let Some(w) = &mut this.welcome {
-                                    w.mode_new = true;
-                                    w.error = None;
-                                    w.place_menu_open = false;
-                                    w.name_dirty = false;
-                                    w.show_full_path = false;
-                                }
-                                cx.notify();
-                            })),
-                    ),
-            );
+            main = main.child(self.render_library_switch_list(&s, &recent, can_cancel, cx));
         }
 
         if let Some(err) = error {

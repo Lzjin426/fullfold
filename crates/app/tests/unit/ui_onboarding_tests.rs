@@ -6,6 +6,8 @@ use crate::ui::onboarding_new::{
     concise_place_label, shorten_path_for_display, validate_new_library_name,
     validate_new_library_target_for_create,
 };
+use crate::i18n::Lang;
+use crate::ui::onboarding_switch::{semantic_library_path, semantic_library_path_for};
 use std::path::Path;
 
 #[test]
@@ -198,4 +200,84 @@ fn extension_guide_escape_and_browser_urls() {
 
     assert_eq!(format_pair_code_display(Some("368125")), "368 125");
     assert_eq!(format_pair_code_display(None), "------");
+}
+
+#[test]
+fn switch_card_semantic_path_uses_place_and_folder() {
+    // 常见系统目录按隔离 HOME 映射为对应语言标签；未知路径给可读的
+    // 「父目录 / 文件夹名」，不展示截断长绝对路径。中英文结果显式覆盖，不依赖运行期全局语言。
+    let home = crate::platform::caps::home_dir().expect("测试机应能解析主目录");
+    let docs = home.join("Documents/Fullfold");
+    let desktop = home.join("Desktop/设计资料");
+    let downloads = home.join("Downloads/素材库");
+    let unknown = Path::new("/Volumes/Backup/我的图库");
+
+    assert_eq!(semantic_library_path_for(&docs, Lang::ZhCn), "文稿 / Fullfold");
+    assert_eq!(
+        semantic_library_path_for(&desktop, Lang::ZhCn),
+        "桌面 / 设计资料"
+    );
+    assert_eq!(
+        semantic_library_path_for(&downloads, Lang::ZhCn),
+        "下载 / 素材库"
+    );
+    assert_eq!(
+        semantic_library_path_for(unknown, Lang::ZhCn),
+        "Backup / 我的图库"
+    );
+
+    assert_eq!(
+        semantic_library_path_for(&docs, Lang::En),
+        "Documents / Fullfold"
+    );
+    assert_eq!(
+        semantic_library_path_for(&desktop, Lang::En),
+        "Desktop / 设计资料"
+    );
+    assert_eq!(
+        semantic_library_path_for(&downloads, Lang::En),
+        "Downloads / 素材库"
+    );
+    // 未知父目录中英文都只取可读目录名，不截断路径。
+    assert_eq!(
+        semantic_library_path_for(unknown, Lang::En),
+        "Backup / 我的图库"
+    );
+
+    // 默认入口跟随当前生效语言，与显式语言结果一致。
+    let current = crate::i18n::lang();
+    assert_eq!(semantic_library_path(&docs), semantic_library_path_for(&docs, current));
+}
+
+#[test]
+fn switch_cover_reads_only_cached_thumbs_and_dedupes_sizes() {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!("fullfold-cover-{}-{stamp}", std::process::id()));
+    std::fs::create_dir_all(root.join(".fullfold/cache/thumbs")).unwrap();
+    // 空库（或未生成缓存）只读返回空，且不会创建缺失目录。
+    assert!(crate::platform::caps::cached_library_thumb_samples(&root, 2).is_empty());
+    let cache = root.join(".fullfold/cache/thumbs");
+    for name in [
+        "aaa-100-256.jpg",
+        "aaa-100-512.jpg",
+        "bbb-200-256.jpg",
+        "ccc-300-512.jpg",
+    ] {
+        std::fs::write(cache.join(name), b"x").unwrap();
+    }
+    let picked = crate::platform::caps::cached_library_thumb_samples(&root, 2);
+    assert_eq!(picked.len(), 2);
+    let names: Vec<String> = picked
+        .iter()
+        .map(|p| p.file_name().unwrap().to_string_lossy().to_string())
+        .collect();
+    // 同一源键 `aaa` 的两个尺寸最多出现一次。
+    assert!(names.iter().filter(|n| n.starts_with("aaa-")).count() <= 1);
+    let missing = root.join("never-created");
+    assert!(crate::platform::caps::cached_library_thumb_samples(&missing, 2).is_empty());
+    assert!(!missing.exists(), "只读不写：不得创建目录");
+    let _ = std::fs::remove_dir_all(&root);
 }

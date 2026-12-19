@@ -235,7 +235,14 @@ impl AppView {
                 .and_then(|w| w.name_input.as_ref())
                 .is_some_and(|i| i.read(cx).is_composing());
             if key == "escape" && !composing {
-                if self.welcome.as_mut().filter(|w| w.place_menu_open).map(|w| w.place_menu_open = false).is_some() {
+                let place_open = self
+                    .welcome
+                    .as_mut()
+                    .filter(|w| w.place_menu_open)
+                    .map(|w| w.place_menu_open = false)
+                    .is_some();
+                if place_open || self.onboarding_switch.menu_open {
+                    self.onboarding_switch.menu_open = false;
                     cx.notify();
                     return;
                 }

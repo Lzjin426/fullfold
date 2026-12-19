@@ -357,6 +357,7 @@ impl AppView {
                 w.place_menu_open = false;
                 w.name_dirty = false;
                 w.show_full_path = false;
+                self.onboarding_switch = Default::default();
                 if w.name_text.trim().is_empty() {
                     w.name_text = crate::ui::onboarding::DEFAULT_LIBRARY_FOLDER.to_string();
                 }

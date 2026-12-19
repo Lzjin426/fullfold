@@ -19,6 +19,17 @@ impl AppView {
             .image_cache(self.library.image_cache.clone());
 
         let Some(_clip_id) = self.clip_reader.as_ref().map(|c| c.id.clone()) else {
+            // 场景 58：剪藏空库主区引导 —— book-open + 「还没有剪藏」+ 说明 + 主按钮。
+            let clips_empty = self.space == crate::AppSpace::Clips
+                && self.collection.counts.all == 0
+                && self.collection.counts.archived == 0
+                && self.collection.counts.trashed == 0;
+            if clips_empty {
+                let hover = self.hover_value("empty:primary");
+                return outer.items_center().justify_center().child(
+                    crate::ui::empty_clips::empty_clips_cta(&p, self.pair_connected, hover, cx),
+                );
+            }
             return outer
                 .items_center()
                 .justify_center()

@@ -31,20 +31,23 @@ pub(crate) fn shorten_path_for_display(path: &Path) -> String {
     path.display().to_string()
 }
 
-/// 位置行显示的简洁目录名（常见系统目录用中文标签，其余取末级目录名）。
+/// 位置行显示的简洁目录名（常见系统目录按当前界面语言取标签，其余取末级目录名）。
 pub(crate) fn concise_place_label(dir: &Path) -> String {
+    concise_place_label_for(dir, crate::i18n::lang())
+}
+
+/// 指定语言的简洁目录名：常见系统目录映射为对应语言标签，未知目录取末级目录名。
+pub(crate) fn concise_place_label_for(dir: &Path, lang: crate::i18n::Lang) -> String {
     if let Some(home) = crate::platform::caps::home_dir() {
-        if dir == home.join("Documents") {
-            return crate::i18n::t("文稿").to_string();
-        }
-        if dir == home.join("Desktop") {
-            return crate::i18n::t("桌面").to_string();
-        }
-        if dir == home.join("Pictures") {
-            return crate::i18n::t("图片").to_string();
-        }
-        if dir == home.join("Downloads") {
-            return crate::i18n::t("下载").to_string();
+        for (folder, label) in [
+            ("Documents", "文稿"),
+            ("Desktop", "桌面"),
+            ("Pictures", "图片"),
+            ("Downloads", "下载"),
+        ] {
+            if dir == home.join(folder) {
+                return crate::i18n::translate_for(lang, label).to_string();
+            }
         }
     }
     dir.file_name()
@@ -144,14 +147,19 @@ impl AppView {
         let sub = cx.subscribe_in(&input, window, {
             let input = input.clone();
             move |this, _, ev: &InputEvent, _, cx| {
-                if let InputEvent::Change = ev {
-                    let next = input.read(cx).value().to_string();
-                    if let Some(w) = &mut this.welcome {
-                        w.name_text = next;
-                        w.name_dirty = true;
-                        w.error = None;
+                match ev {
+                    InputEvent::Change => {
+                        let next = input.read(cx).value().to_string();
+                        if let Some(w) = &mut this.welcome {
+                            w.name_text = next;
+                            w.name_dirty = true;
+                            w.error = None;
+                        }
+                        cx.notify();
                     }
-                    cx.notify();
+                    // 聚焦 / 失焦只触发重绘；焦点框直接读输入实体的真实焦点态。
+                    InputEvent::Focus | InputEvent::Blur => cx.notify(),
+                    _ => {}
                 }
             }
         });
@@ -259,6 +267,9 @@ impl AppView {
                 )
             })
             .unwrap_or_else(|| (DEFAULT_LIBRARY_FOLDER.to_string(), false, None, false, false));
+        let name_focused = name_input
+            .as_ref()
+            .is_some_and(|input| input.read(cx).focus_handle(cx).is_focused(window));
 
         let effective_parent = parent_dir.or_else(crate::platform::caps::documents_dir);
         let place_label = effective_parent
@@ -272,12 +283,25 @@ impl AppView {
                 h_flex()
                     .flex_1()
                     .min_w(px(0.))
-                    .h(px(30.))
+                    .h(px(31.))
                     .px(px(6.))
                     .rounded(px(7.))
-                    .gap(px(6.))
+                    .border_1()
+                    .border_color(if name_focused {
+                        alpha_mul(p.accent, 0.58)
+                    } else {
+                        alpha_mul(p.accent, 0.0)
+                    })
+                    .bg(if name_focused {
+                        s.modal_bg
+                    } else {
+                        alpha_mul(s.modal_bg, 0.0)
+                    })
+                    .gap(px(8.))
                     .items_center()
-                    .hover(|h| h.bg(alpha_mul(s.hover, 0.7)))
+                    .when(!name_focused, |d| {
+                        d.hover(|h| h.bg(alpha_mul(s.hover, 0.7)))
+                    })
                     .capture_key_down(cx.listener(move |this, ev: &KeyDownEvent, _, cx| {
                         let k = ev.keystroke.key.as_str();
                         let composing = input_for_key.read(cx).is_composing();
@@ -292,7 +316,9 @@ impl AppView {
                             .min_w(px(0.))
                             .child(Input::new(input).appearance(false).px(px(0.)).text_size(px(13.))),
                     )
-                    .child(icon_el(IconName::Pencil, 13., s.text3))
+                    .when(!name_focused, |d| {
+                        d.child(icon_el(IconName::Pencil, 13., s.text3))
+                    })
                     .into_any_element()
             }
             None => div().flex_1().into_any_element(),
@@ -338,12 +364,12 @@ impl AppView {
             .child(
                 h_flex()
                     .w_full()
-                    .min_h(px(44.))
-                    .gap(px(10.))
+                    .min_h(px(48.))
+                    .gap(px(12.))
                     .items_center()
                     .child(
                         div()
-                            .w(px(46.))
+                            .w(px(49.))
                             .flex_shrink_0()
                             .text_size(px(12.))
                             .text_color(s.text2)
@@ -354,14 +380,14 @@ impl AppView {
             .child(
                 h_flex()
                     .w_full()
-                    .min_h(px(44.))
-                    .gap(px(10.))
+                    .min_h(px(48.))
+                    .gap(px(12.))
                     .items_center()
                     .border_t_1()
                     .border_color(p.divider)
                     .child(
                         div()
-                            .w(px(46.))
+                            .w(px(49.))
                             .flex_shrink_0()
                             .text_size(px(12.))
                             .text_color(s.text2)

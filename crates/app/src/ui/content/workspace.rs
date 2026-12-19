@@ -600,9 +600,16 @@ impl AppView {
         let awaiting = empty && self.presentation.loading.is_pending() && self.presentation.load_error.is_none();
         let welcome_blocks_empty =
             self.lib.is_none() || self.welcome.as_ref().is_some_and(|w| !w.can_cancel);
+        // 剪藏空库：主区居中给出「连接浏览器插件」引导（场景 58），中栏列表留白不重复出卡。
+        let clips_first_run = is_clips
+            && self.collection.counts.all == 0
+            && self.collection.counts.archived == 0
+            && self.collection.counts.trashed == 0
+            && self.navigation.search_text.trim().is_empty()
+            && self.navigation.conds.count() == 0;
         if show_skeleton {
             body = body.child(self.render_skeleton(now));
-        } else if empty && !awaiting && !welcome_blocks_empty {
+        } else if empty && !awaiting && !welcome_blocks_empty && !clips_first_run {
             body = body.child(self.render_empty_state(cx));
         }
 

@@ -167,7 +167,7 @@ impl AppView {
             web_demo_visible,
             showcase_scene: showcase_scene.clone(),
             lib: None,
-            welcome: None,
+            welcome: None, onboarding_switch: Default::default(),
             library: state::library::LibraryState {
             thumbs: ThumbCache::default(),
             image_cache: cx.new(|_| {

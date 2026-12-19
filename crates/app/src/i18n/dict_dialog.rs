@@ -215,6 +215,7 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("打开其他资料库…", "Open another library…"),
     ("新建资料库", "New library"),
     ("切换资料库", "Switch library"),
+    ("连接浏览器插件，保存第一篇网页。", "Connect the browser extension to save your first webpage."),
     ("剪藏和图片将保存在「{default_path}」", "Clips and images will be saved in “{default_path}”"),
     ("批注：{}", "Note: {0}"),
     ("界面", "Interface"),

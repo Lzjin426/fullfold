@@ -261,6 +261,67 @@ pub(crate) fn dir_has_entries(dir: &std::path::Path) -> bool {
     })
 }
 
+/// 只读列出资料库已缓存缩略图里最近的 `limit` 张（供切库卡片封面，最多叠 2 张）。
+///
+/// 只读取 `<图库>/.fullfold/cache/thumbs/*.jpg`，绝不创建目录或生成缩略图；
+/// 同一源文件的不同尺寸只取一张；目录不存在 / 不可读或网页演示环境返回空。
+pub(crate) fn cached_library_thumb_samples(
+    root: &std::path::Path,
+    limit: usize,
+) -> Vec<PathBuf> {
+    #[cfg(target_family = "wasm")]
+    {
+        let _ = (root, limit);
+        Vec::new()
+    }
+    #[cfg(not(target_family = "wasm"))]
+    {
+        if limit == 0 {
+            return Vec::new();
+        }
+        let dir = fullfold_core::meta_dir(root).join("cache").join("thumbs");
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            return Vec::new();
+        };
+        let mut files: Vec<(std::time::SystemTime, PathBuf)> = entries
+            .flatten()
+            .filter_map(|entry| {
+                let path = entry.path();
+                if path.extension().and_then(|e| e.to_str()) != Some("jpg") {
+                    return None;
+                }
+                let meta = entry.metadata().ok()?;
+                if !meta.is_file() {
+                    return None;
+                }
+                Some((
+                    meta.modified().unwrap_or(std::time::UNIX_EPOCH),
+                    path,
+                ))
+            })
+            .collect();
+        files.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::with_capacity(limit.min(files.len()));
+        for (_, path) in files {
+            let stem = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or_default();
+            // 文件名 `<key>-<mtime>-<px>.jpg`：去掉末尾两段即源键，避免同图多尺寸重复入封面。
+            let key = stem.rsplitn(3, '-').nth(2).unwrap_or(stem).to_string();
+            if !seen.insert(key) {
+                continue;
+            }
+            out.push(path);
+            if out.len() >= limit {
+                break;
+            }
+        }
+        out
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{new_library_needs_subfolder, safe_new_library_target, PlatformCaps};

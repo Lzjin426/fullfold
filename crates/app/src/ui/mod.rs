@@ -3,6 +3,7 @@ pub mod compare_window;
 pub mod content;
 pub mod detail_view;
 pub mod dialog;
+pub mod empty_clips;
 pub mod empty_state;
 pub mod image_viewer;
 pub mod image_pick;
@@ -16,6 +17,7 @@ pub mod notifications;
 pub mod onboarding;
 pub mod onboarding_guide;
 pub mod onboarding_new;
+pub mod onboarding_switch;
 pub mod overlay;
 pub(crate) mod preview_fx;
 #[path = "quiet_gallery/mod.rs"]

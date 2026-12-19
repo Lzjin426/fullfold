@@ -22,7 +22,10 @@ impl AppView {
             .gap(px(1.));
 
         // 1. 系统导航组（按 剪藏 / 图库 空间切换）
-        let focused = self.sidebar_focus.is_focused(window);
+        let focused = super::navigation_focus::sidebar_focus_ring_visible(
+            self.sidebar_focus.is_focused(window),
+            window.last_input_was_keyboard(),
+        );
         for (index, (label, icon, target)) in self.system_sidebar_rows().iter().cloned().enumerate() {
             let key = format!("nav:{label}");
             let selected = nav == target;

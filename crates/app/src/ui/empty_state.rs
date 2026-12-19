@@ -15,6 +15,7 @@ use crate::ui::widgets::{
 use crate::{AppSpace, AppView, NavSel};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use crate::ui::settings_modal::SettingsTab;
@@ -32,6 +33,8 @@ pub enum EmptyStateSize {
 pub enum EmptyGlyph {
     /// 微缩卡片线框（首次空库）
     MiniCards,
+    /// 打开的书本线稿（剪藏空库）
+    BookOpen,
     /// 柔灰勾选（收件箱清空）
     Check,
     /// 回收站
@@ -151,10 +154,14 @@ impl EmptyStateSpec {
             EmptyScene::FirstRun => {
                 let clips = ctx.space == AppSpace::Clips;
                 (
-                    EmptyGlyph::MiniCards,
+                    if clips {
+                        EmptyGlyph::BookOpen
+                    } else {
+                        EmptyGlyph::MiniCards
+                    },
                     crate::i18n::tf("还没有{kind_label}", &[("kind_label", format!("{}", kind_label))]),
                     if clips {
-                        crate::i18n::t("从浏览器插件收进来，剪藏会按时间排列。").to_string()
+                        crate::i18n::t("连接浏览器插件，保存第一篇网页。").to_string()
                     } else {
                         crate::i18n::t("把图片拖进来，或导入本地文件夹，随时找回每一张素材。").to_string()
                     },
@@ -401,6 +408,17 @@ fn glyph(spec: &EmptyStateSpec, p: &Palette) -> Div {
     };
     match spec.glyph {
         EmptyGlyph::MiniCards => mini_cards_glyph(p, scale),
+        EmptyGlyph::BookOpen => div()
+            .flex()
+            .items_center()
+            .justify_center()
+            .w(px(44. * scale))
+            .h(px(44. * scale))
+            .child(icon_el(
+                IconName::BookOpen,
+                29. * scale,
+                alpha_mul(p.text_tertiary, 0.92),
+            )),
         EmptyGlyph::Check => icon_glyph(IconName::CircleCheck, p, scale, false),
         EmptyGlyph::Trash => icon_glyph(IconName::Trash, p, scale, false),
         EmptyGlyph::Search => icon_glyph(IconName::Search, p, scale, false),
@@ -432,17 +450,17 @@ fn primary_button(
         }))
         .px(px(14.))
         .cursor_pointer()
-        .child(icon_el(
-            if import {
-                IconName::Plus
-            } else if connect {
-                IconName::Globe
-            } else {
-                IconName::Inbox
-            },
-            13.,
-            fg,
-        ))
+        .when(!connect, |d| {
+            d.child(icon_el(
+                if import {
+                    IconName::Plus
+                } else {
+                    IconName::Inbox
+                },
+                13.,
+                fg,
+            ))
+        })
         .child(label)
         .on_hover(cx.listener(|this, h: &bool, _, cx| {
             this.set_hover_target("empty:primary", if *h { 1. } else { 0. });
@@ -602,7 +620,7 @@ pub fn render_empty_state(
 #[cfg(test)]
 mod tests {
     // 父模块 `use gpui_kit::*` 会引入 gpui 的 `test` 宏，测试模块改用显式导入。
-    use super::{classify_empty_state, EmptyContext, EmptyScene, EmptyStateSpec};
+    use super::{classify_empty_state, EmptyContext, EmptyGlyph, EmptyScene, EmptyStateSpec};
     use crate::{AppSpace, NavSel};
 
     fn ctx<'a>(
@@ -729,6 +747,10 @@ mod tests {
         assert!(!spec.primary_imports);
         assert!(spec.secondary.is_none());
         assert!(!spec.description.contains("导入本地图片"));
+        // 场景 58：book-open 线稿 + 「还没有剪藏」+ 「连接浏览器插件，保存第一篇网页。」
+        assert_eq!(spec.glyph, EmptyGlyph::BookOpen);
+        assert_eq!(spec.title, "还没有剪藏");
+        assert_eq!(spec.description, "连接浏览器插件，保存第一篇网页。");
     }
 
     #[test]
