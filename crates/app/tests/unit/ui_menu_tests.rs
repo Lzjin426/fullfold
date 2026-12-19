@@ -18,6 +18,7 @@ fn labels(plan: &[Vec<MenuEntry>]) -> Vec<String> {
             MenuEntry::OpenDetail => "打开详情".into(),
             MenuEntry::CompareWindow => "独立对照窗".into(),
             MenuEntry::EditTags => "编辑标签".into(),
+            MenuEntry::More => "更多".into(),
             MenuEntry::RenameItem => "重命名".into(),
             MenuEntry::Archive(label) => label.clone(),
             MenuEntry::OpenUrl => "跳回原网页".into(),
@@ -30,6 +31,7 @@ fn labels(plan: &[Vec<MenuEntry>]) -> Vec<String> {
             MenuEntry::OpenExternal => "用默认应用打开".into(),
             MenuEntry::FolderPicker(label) => label.clone(),
             MenuEntry::Restore => "恢复到图库".into(),
+            MenuEntry::RestoreAll => "全部恢复".into(),
             MenuEntry::Trash(label) => label.clone(),
             MenuEntry::Purge => "彻底删除…".into(),
             MenuEntry::NewSubfolder => "新建文件夹".into(),
@@ -128,6 +130,24 @@ fn single_image_menu_follows_v9_hierarchy_and_keeps_legacy_actions() {
             "重命名",
             "移到文件夹…",
             "归档",
+            "更多",
+            "移入回收站",
+        ]
+    );
+    assert_eq!(
+        plan.iter().map(Vec::len).collect::<Vec<_>>(),
+        vec![3, 6, 1],
+        "三块：V9 打开 / V9 整理（含更多入口） / 危险"
+    );
+    assert_eq!(
+        plan[2],
+        vec![MenuEntry::Trash("移入回收站".into())],
+        "危险项永远最底部"
+    );
+    let more = item_more_menu_plan(&summary(1, 1, 0), Some("https://example.com/a"));
+    assert_eq!(
+        labels(&more),
+        vec![
             "导出到 Quiet…",
             "导出到 Obsidian…",
             "跳回原网页",
@@ -135,19 +155,10 @@ fn single_image_menu_follows_v9_hierarchy_and_keeps_legacy_actions() {
             "复制原网页链接",
             "在访达中显示",
             "用默认应用打开",
-            "移入回收站",
-        ]
+        ],
+        "旧辅助操作全部收进「更多」子菜单，不静默删除"
     );
-    assert_eq!(
-        plan.iter().map(Vec::len).collect::<Vec<_>>(),
-        vec![3, 5, 7, 1],
-        "四块：V9 打开 / V9 整理 / 保留的既有操作 / 危险"
-    );
-    assert_eq!(
-        plan[3],
-        vec![MenuEntry::Trash("移入回收站".into())],
-        "危险项永远最底部"
-    );
+    assert_eq!(more.iter().map(Vec::len).collect::<Vec<_>>(), vec![2, 5]);
 
     let archived = item_menu_plan(
         &summary(1, 1, 0),
@@ -161,6 +172,32 @@ fn single_image_menu_follows_v9_hierarchy_and_keeps_legacy_actions() {
     assert!(labels(&archived).contains(&"取消归档".to_string()));
     assert!(!labels(&archived).contains(&"归档".to_string()));
     assert_eq!(open_label(ItemKind::Image), "快速查看");
+}
+
+#[::core::prelude::v1::test]
+fn multi_image_menu_uses_v9_batch_layout_and_has_edit_tags() {
+    let plan = item_menu_plan(
+        &summary(3, 3, 0),
+        Some(ItemKind::Image),
+        None,
+        false,
+        false,
+        true,
+        false,
+    );
+    assert_eq!(
+        labels(&plan),
+        vec![
+            "复制 3 张",
+            "导出…",
+            "编辑标签",
+            "移至文件夹…",
+            "移入回收站",
+        ]
+    );
+    assert_eq!(plan.iter().map(Vec::len).collect::<Vec<_>>(), vec![2, 2, 1]);
+    let more = item_more_menu_plan(&summary(3, 3, 0), None);
+    assert_eq!(labels(&more).len(), 5, "批量旧路径操作全部保留在更多子菜单");
 }
 
 #[::core::prelude::v1::test]
@@ -237,13 +274,18 @@ fn folder_menu_follows_v9_palette_first_then_actions_then_delete() {
         vec![
             MenuEntry::RenameFolder,
             MenuEntry::NewSubfolder,
-            MenuEntry::MoveToRoot,
+            MenuEntry::More,
         ],
-        "子文件夹保留移至根目录操作"
+        "子文件夹主层保持 8 色板 → 重命名/新建 → 更多 → 删除"
     );
     assert_eq!(
         labels(&child),
-        vec!["文件夹颜色", "重命名", "新建文件夹", "移至根目录", "删除文件夹"]
+        vec!["文件夹颜色", "重命名", "新建文件夹", "更多", "删除文件夹"]
+    );
+    assert_eq!(
+        labels(&folder_more_menu_plan()),
+        vec!["移至根目录"],
+        "子文件夹旧「移至根目录」仍可从更多子菜单到达"
     );
 }
 

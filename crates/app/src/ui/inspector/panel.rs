@@ -38,6 +38,7 @@ impl AppView {
         // 多选提供「取消多选」× 按钮；右侧仍为 Windows 窗口控制三键预留避让留白。
         let is_multi = self.collection.selection.len() > 1;
         let is_external_sel = self.selection_has_external();
+        let in_trash = self.navigation.nav == NavSel::Trash;
         let single_image_id: Option<ItemId> = if !is_multi
             && !is_external_sel
             && self.collection.selection.len() == 1
@@ -50,10 +51,11 @@ impl AppView {
         } else {
             None
         };
-        let in_trash = self.navigation.nav == NavSel::Trash;
         {
             let header_title = if is_multi {
-                crate::i18n::tf("已选 {} 项", &[("0", format!("{}", self.collection.selection.len()))])
+                crate::i18n::tf("已选 {} 张", &[("0", format!("{}", self.collection.selection.len()))])
+            } else if in_trash {
+                crate::i18n::t("回收站").to_string()
             } else {
                 crate::i18n::t("信息").to_string()
             };
@@ -91,8 +93,10 @@ impl AppView {
                             cx.notify();
                         })),
                 );
-            } else if let Some(img_id) = single_image_id.clone() {
-                header = header.child(self.render_single_image_header_tools(img_id, in_trash, cx));
+            } else if !in_trash {
+                if let Some(img_id) = single_image_id.clone() {
+                    header = header.child(self.render_single_image_header_tools(img_id, in_trash, cx));
+                }
             }
             outer = outer.child(header);
         }
@@ -115,6 +119,13 @@ impl AppView {
                     .text_color(p.text_tertiary)
                     .child(crate::i18n::t("选择素材以查看详细信息")),
             );
+            outer = outer.child(self.wrap_inspector_column(col));
+            return outer;
+        }
+
+        // 回收站专属信息栏：单选 / 多选均走同一版式（预览、标题、原位提示、恢复 / 彻底删除）。
+        if in_trash {
+            col = col.child(self.render_trash_inspector_panel(window, cx));
             outer = outer.child(self.wrap_inspector_column(col));
             return outer;
         }

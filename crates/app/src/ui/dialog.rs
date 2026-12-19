@@ -109,20 +109,6 @@ pub(crate) fn dialog_meta(kind: &DialogKind, space: AppSpace) -> DialogMeta {
             has_input: true,
             placeholder: crate::i18n::t("输入新名称…"),
         },
-        DialogKind::NewTag => DialogMeta {
-            title: crate::i18n::t("新建标签").to_string(),
-            subtitle: match space {
-                AppSpace::Gallery => crate::i18n::t("将添加到当前图库标签列表").to_string(),
-                AppSpace::Clips => crate::i18n::t("将添加到当前剪藏标签列表").to_string(),
-            },
-            body: None,
-            confirm_label: crate::i18n::t("创建"),
-            danger: false,
-            icon: IconName::Hash,
-            input_icon: Some(IconName::Hash),
-            has_input: true,
-            placeholder: crate::i18n::t("输入标签名（无需 #）…"),
-        },
         DialogKind::ConfirmDeleteFolder { name, .. } => DialogMeta {
             title: crate::i18n::tf("删除文件夹「{name}」？", &[("name", format!("{}", name))]),
             subtitle: crate::i18n::t("仅移除文件夹结构，不删除素材").to_string(),
@@ -150,12 +136,21 @@ pub(crate) fn dialog_meta(kind: &DialogKind, space: AppSpace) -> DialogMeta {
             has_input: false,
             placeholder: "",
         },
-        DialogKind::ConfirmEmptyTrash { summary } => DialogMeta {
-            title: crate::i18n::t("确认清空回收站？").to_string(),
-            subtitle: crate::i18n::t("此操作不可撤销").to_string(),
-            body: Some(summary.permanent_delete_copy()),
-            confirm_label: crate::i18n::t("永久清空"),
-            danger: true,
+        DialogKind::ConfirmEmptyTrash {
+            library_name,
+            count,
+        } => DialogMeta {
+            title: crate::i18n::t("清空回收站？").to_string(),
+            subtitle: String::new(),
+            body: Some(crate::i18n::tf(
+                "将从「{library_name}」永久删除 {count} 张图片。此操作无法撤销。",
+                &[
+                    ("library_name", library_name.clone()),
+                    ("count", format!("{count}")),
+                ],
+            )),
+            confirm_label: crate::i18n::t("清空回收站"),
+            danger: false,
             icon: IconName::Trash,
             input_icon: None,
             has_input: false,
@@ -222,6 +217,30 @@ pub(crate) fn dialog_meta(kind: &DialogKind, space: AppSpace) -> DialogMeta {
     }
 }
 
+/// 新建标签输入的规范名：与后端一致，剥掉前导空白和连续 `#` 后再去尾部空白。
+pub(crate) fn normalize_new_tag_input(raw: &str) -> &str {
+    raw.trim_start_matches(|c: char| c.is_whitespace() || c == '#')
+        .trim_end()
+}
+
+/// 侧栏原位新建标签与旧入口共用的真实校验：空名禁用、按后端小写口径查重。
+pub(crate) fn validate_new_tag(raw: &str, tags: &[TagCount]) -> DialogValidation {
+    let name = normalize_new_tag_input(raw);
+    if name.is_empty() {
+        return DialogValidation::blocked();
+    }
+    let duplicate = tags
+        .iter()
+        .any(|tag| tag.name.eq_ignore_ascii_case(name));
+    if duplicate {
+        return DialogValidation::invalid(crate::i18n::tf(
+            "标签「#{name}」已存在",
+            &[("name", format!("{}", name))],
+        ));
+    }
+    DialogValidation::valid(name.to_string())
+}
+
 /// 校验输入弹窗；确认类弹窗永远可提交。
 ///
 /// 规则：
@@ -283,23 +302,6 @@ pub(crate) fn dialog_validate(
                 } else {
                     crate::i18n::tf("已存在同名文件夹「{name}」", &[("name", format!("{}", name))])
                 });
-            }
-            DialogValidation::valid(name.to_string())
-        }
-        DialogKind::NewTag => {
-            // 与后端一致：先剥掉前导空白和连续的 #，再去尾部空白；
-            // 这样 `"## #foo"` 也会归一成 `foo`，不能绕过前端查重。
-            let name = raw
-                .trim_start_matches(|c: char| c.is_whitespace() || c == '#')
-                .trim_end();
-            if name.is_empty() {
-                return DialogValidation::blocked();
-            }
-            let duplicate = tags
-                .iter()
-                .any(|tag| tag.name.eq_ignore_ascii_case(name));
-            if duplicate {
-                return DialogValidation::invalid(crate::i18n::tf("标签「#{name}」已存在", &[("name", format!("{}", name))]));
             }
             DialogValidation::valid(name.to_string())
         }

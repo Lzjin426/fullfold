@@ -146,6 +146,21 @@ impl Render for AppView {
             self.navigation.filter_picker.restore_grid_focus = false;
             self.grid_focus.focus(window, cx);
         }
+        if self.navigation.context_menu_focus_restore {
+            self.navigation.context_menu_focus_restore = false;
+            let other_overlay_wants_focus = self.navigation.popup.is_some()
+                || self.modal.dialog.is_some()
+                || self.navigation.search_panel.is_some()
+                || self.navigation.inspector_popover.is_some()
+                || self.interaction.editing.is_some()
+                || self.interaction.tag_picker_open
+                || self.interaction.folder_picker_open
+                || self.welcome.is_some()
+                || self.modal.image_preview.is_some();
+            if self.navigation.context_menu.is_none() && !other_overlay_wants_focus {
+                self.grid_focus.focus(window, cx);
+            }
+        }
         self.tick_animations(window, cx);
         self.sync_media_notes_context(cx);
         if let Some((started, bytes)) = boot_perf::article_open_take_ready() {

@@ -68,6 +68,22 @@ impl AppView {
             crate::platform::caps(),
             &self.settings.shortcut_overrides,
         );
+        if (self.navigation.popup.is_some() || self.navigation.context_menu.is_some())
+            && !self.quiet_gallery_active()
+            && key == "tab"
+            && !mods.platform
+            && !mods.control
+            && !mods.alt
+            && !self.any_input_composing(cx)
+        {
+            if mods.shift {
+                window.focus_prev(cx);
+            } else {
+                window.focus_next(cx);
+            }
+            cx.stop_propagation();
+            return true;
+        }
         let editing_key = !mods.platform
             && !mods.control
             && !mods.alt

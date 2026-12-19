@@ -1,6 +1,7 @@
 //! Overlay menu_items.
 
 use super::*;
+use crate::ContextMenu;
 
 impl AppView {
     /// 统计选中集合里各类型条目的数量（只算当前视图能匹配到的条目）。
@@ -99,12 +100,7 @@ impl AppView {
                             ItemKind::Image | ItemKind::Video => IconName::Eye,
                         };
                         let key = "ctx:preview";
-                        let quicklook_hint = crate::i18n::t("空格");
-                        let shortcut = if kind == ItemKind::Image {
-                            quicklook_hint
-                        } else {
-                            "Space"
-                        };
+                        let shortcut = "Space";
                         let item = menu_item(
                             key,
                             icon,
@@ -116,7 +112,7 @@ impl AppView {
                             cx,
                         )
                         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                            this.navigation.context_menu = None;
+                            this.close_context_menu();
                             if let Some(ix) = this.collection.items.iter().position(|i| i.id == pid) {
                                 if kind == ItemKind::Image
                                     && this.space == AppSpace::Gallery
@@ -145,7 +141,7 @@ impl AppView {
                             cx,
                         )
                         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                            this.navigation.context_menu = None;
+                            this.close_context_menu();
                             if let Some(ix) = this.collection.items.iter().position(|i| i.id == pid) {
                                 this.open_any(ix, window, cx);
                             }
@@ -165,9 +161,46 @@ impl AppView {
                             self.hover_value(key),
                             cx,
                         )
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.navigation.context_menu = None;
-                            this.open_picker_for_selection(true, cx);
+                        .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+                            this.close_context_menu();
+                            let pos = ev.position();
+                            let batch = this.collection.selection.len() > 1;
+                            this.open_tag_popover(
+                                batch,
+                                false,
+                                (pos.x.into(), pos.y.into()),
+                                window,
+                                cx,
+                            );
+                            cx.notify();
+                        }));
+                        panel.push(item, menu_metrics::ROW_H);
+                    }
+                    MenuEntry::More => {
+                        let pid = primary_id.clone();
+                        let key = "ctx:more";
+                        let item = menu_item(
+                            key,
+                            IconName::Ellipsis,
+                            crate::i18n::t("更多"),
+                            None,
+                            false,
+                            &p,
+                            self.hover_value(key),
+                            cx,
+                        )
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            let pos = this
+                                .navigation
+                                .context_menu
+                                .as_ref()
+                                .map(|m| point(m.pos.x + px(menu_metrics::WIDTH + 4.0), m.pos.y))
+                                .unwrap_or_else(|| point(px(0.), px(0.)));
+                            this.open_context_submenu(ContextMenu {
+                                kind: ContextMenuKind::ItemMore(pid.clone()),
+                                pos,
+                            });
+                            this.grid_focus.focus(window, cx);
                             cx.notify();
                         }));
                         panel.push(item, menu_metrics::ROW_H);
@@ -185,7 +218,7 @@ impl AppView {
                             cx,
                         )
                         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                            this.navigation.context_menu = None;
+                            this.close_context_menu();
                             this.set_inspector_open(true);
                             this.begin_edit(crate::EditField::Title, window, cx);
                             cx.notify();
@@ -206,7 +239,7 @@ impl AppView {
                             cx,
                         )
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.navigation.context_menu = None;
+                            this.close_context_menu();
                             this.archive_toggle_selection(cx);
                             cx.notify();
                         }));
@@ -226,7 +259,7 @@ impl AppView {
                             cx,
                         )
                         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                            this.navigation.context_menu = None;
+                            this.close_context_menu();
                             let anchor = crate::ui::compare_window::window_center_global(window);
                             this.open_compare_window_gallery(&pid, Some(anchor), cx);
                             cx.notify();
@@ -252,7 +285,7 @@ impl AppView {
                             cx,
                         )
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.navigation.context_menu = None;
+                            this.close_context_menu();
                             this.start_video_download_force(pid.clone(), true, cx);
                             cx.notify();
                         }));
@@ -272,7 +305,7 @@ impl AppView {
                             cx,
                         )
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.navigation.context_menu = None;
+                            this.close_context_menu();
                             this.bg.send(Job::OpenVideo(pid.clone()));
                             cx.notify();
                         }));
@@ -292,7 +325,7 @@ impl AppView {
                             cx,
                         )
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.navigation.context_menu = None;
+                            this.close_context_menu();
                             this.delete_local_video_keep_poster(pid.clone(), None, cx);
                         }));
                         panel.push(item, menu_metrics::ROW_H);
@@ -313,7 +346,7 @@ impl AppView {
                             cx,
                         )
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.navigation.context_menu = None;
+                            this.close_context_menu();
                             this.bg.send(Job::OpenUrl(url.clone()));
                             cx.notify();
                         }));
@@ -334,7 +367,7 @@ impl AppView {
                         )
                         .on_click(cx.listener(
                             move |this, _: &ClickEvent, window, cx| {
-                                this.navigation.context_menu = None;
+                                this.close_context_menu();
                                 this.open_quiet_export_dialog(ids.clone(), window, cx);
                             },
                         ));
@@ -352,7 +385,7 @@ impl AppView {
                         )
                         .on_click(cx.listener(
                             move |this, _: &ClickEvent, window, cx| {
-                                this.navigation.context_menu = None;
+                                this.close_context_menu();
                                 this.open_obsidian_export_dialog(ids.clone(), window, cx);
                             },
                         ));
@@ -378,7 +411,7 @@ impl AppView {
                                 .as_ref()
                                 .map(|m| (f32::from(m.pos.x), f32::from(m.pos.y)))
                                 .unwrap_or((this.viewport_w * 0.5, this.viewport_h * 0.5));
-                            this.navigation.context_menu = None;
+                            this.close_context_menu();
                             // 右键导出与信息栏/底栏共用同一个真实 ImageExport 浮层；
                             // 混选外部条目由浮层显式提示跳过，绝不静默返回或丢弃。
                             let info_key = if this.chrome.inspector_spring.value > 0.5 {
@@ -406,7 +439,7 @@ impl AppView {
                             cx,
                         )
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.navigation.context_menu = None;
+                            this.close_context_menu();
                             if copy_article {
                                 this.clip_reader_copy(cx);
                             } else {
@@ -432,7 +465,7 @@ impl AppView {
                             cx,
                         )
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.navigation.context_menu = None;
+                            this.close_context_menu();
                             cx.write_to_clipboard(ClipboardItem::new_string(url.clone()));
                             this.show_notice(crate::i18n::t("已复制链接").into());
                             cx.notify();
@@ -453,7 +486,7 @@ impl AppView {
                             cx,
                         )
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.navigation.context_menu = None;
+                            this.close_context_menu();
                             this.bg.send(Job::RevealInFinder(pid.clone()));
                             cx.notify();
                         }));
@@ -473,7 +506,7 @@ impl AppView {
                             cx,
                         )
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.navigation.context_menu = None;
+                            this.close_context_menu();
                             this.bg.send(Job::OpenExternal(pid.clone()));
                             cx.notify();
                         }));
@@ -493,7 +526,7 @@ impl AppView {
                             cx,
                         )
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.navigation.context_menu = None;
+                            this.close_context_menu();
                             this.open_picker_for_selection(false, cx);
                             cx.notify();
                         }));
@@ -505,7 +538,7 @@ impl AppView {
                         let item = menu_item(
                             key,
                             IconName::RotateCcw,
-                            crate::i18n::t("恢复到图库"),
+                            crate::i18n::t("恢复"),
                             None,
                             false,
                             &p,
@@ -513,7 +546,7 @@ impl AppView {
                             cx,
                         )
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.navigation.context_menu = None;
+                            this.close_context_menu();
                             this.bg.send(Job::Restore(ids.clone()));
                             this.show_notice(crate::i18n::t("已恢复到图库").into());
                             cx.notify();
@@ -535,7 +568,7 @@ impl AppView {
                             cx,
                         )
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.navigation.context_menu = None;
+                            this.close_context_menu();
                             this.request_trash(ids.clone(), cx);
                         }));
                         panel.push(item, menu_metrics::ROW_H);
@@ -543,12 +576,11 @@ impl AppView {
                     MenuEntry::Purge => {
                         let ids = sel_ids.clone();
                         let key = "ctx:purge";
-                        let delete_hint = command_combo_label("item.trash");
                         let item = menu_item(
                             key,
                             IconName::Trash,
-                            crate::i18n::t("彻底删除…"),
-                            Some(delete_hint.as_str()),
+                            crate::i18n::t("彻底删除"),
+                            None,
                             true,
                             &p,
                             self.hover_value(key),

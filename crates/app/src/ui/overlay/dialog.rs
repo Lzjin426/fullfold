@@ -39,6 +39,8 @@ impl AppView {
             d.closing,
         );
         let meta = dialog_meta(&d.kind, self.space);
+        // 空回收站确认：无图标/副标题/关闭 X/提示行，普通深色主按钮（不用危险红）。
+        let plain_trash_confirm = matches!(d.kind, crate::DialogKind::ConfirmEmptyTrash { .. });
         let focused = d.input_focused;
         let busy = d.busy;
         let op_error = d.error.clone();
@@ -76,7 +78,7 @@ impl AppView {
             .bg(icon_bg)
             .child(icon_el(meta.icon, 14.5, icon_fg));
 
-        let title_block = v_flex()
+        let mut title_block = v_flex()
             .flex_1()
             .min_w(px(0.))
             .gap(px(2.))
@@ -89,8 +91,9 @@ impl AppView {
                     .whitespace_nowrap()
                     .text_ellipsis()
                     .child(meta.title.clone()),
-            )
-            .child(
+            );
+        if !meta.subtitle.is_empty() {
+            title_block = title_block.child(
                 div()
                     .text_size(px(11.5))
                     .text_color(ms.text2)
@@ -99,6 +102,7 @@ impl AppView {
                     .text_ellipsis()
                     .child(meta.subtitle.clone()),
             );
+        }
 
         let close = div()
             .id(close_key)
@@ -124,16 +128,18 @@ impl AppView {
                 this.cancel_dialog(cx);
             }));
 
-        let header = h_flex()
+        let mut header = h_flex()
             .flex_shrink_0()
             .pt(px(14.))
             .pb(px(11.))
             .px(px(18.))
             .gap(px(10.))
             .items_center()
-            .child(icon_badge)
-            .child(title_block)
-            .child(close);
+            .when(!plain_trash_confirm, |h| h.child(icon_badge))
+            .child(title_block);
+        if !plain_trash_confirm {
+            header = header.child(close);
+        }
 
         let mut body = v_flex()
             .flex_1()
@@ -270,7 +276,7 @@ impl AppView {
             .items_center()
             .justify_center()
             .child(icon_el(IconName::CornerDownLeft, 10., ms.text2));
-        let danger_confirm_only = meta.danger && input.is_none();
+        let danger_confirm_only = (meta.danger || plain_trash_confirm) && input.is_none();
         let mut hint = h_flex()
             .gap(px(6.))
             .items_center()
@@ -279,9 +285,12 @@ impl AppView {
         if !danger_confirm_only {
             hint = hint.child(enter_keycap).child(meta.confirm_label);
         }
-        let hint = hint
-            .child(keycap("Esc"))
-            .child(crate::i18n::t("取消"));
+        let hint = if plain_trash_confirm {
+            hint
+        } else {
+            hint.child(keycap("Esc"))
+                .child(crate::i18n::t("取消"))
+        };
 
         let cancel = button_shell(
             &ms,
@@ -443,7 +452,9 @@ impl AppView {
                     }
                     "enter" | "return" => {
                         let is_danger_confirm = this.modal.dialog.as_ref().is_some_and(|d| {
-                            d.input.is_none() && dialog_meta(&d.kind, this.space).danger
+                            d.input.is_none()
+                                && (dialog_meta(&d.kind, this.space).danger
+                                    || matches!(d.kind, crate::DialogKind::ConfirmEmptyTrash { .. }))
                         });
                         if !is_danger_confirm && this.dialog_validation(cx).can_confirm {
                             this.confirm_dialog(cx);

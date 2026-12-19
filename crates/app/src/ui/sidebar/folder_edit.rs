@@ -22,6 +22,7 @@ use crate::{AppView, DialogKind};
 pub(crate) enum InlineFolderMode {
     New { parent: Option<String> },
     Rename { id: String, old_name: String },
+    NewTag,
 }
 
 pub(crate) struct InlineFolderEdit {
@@ -31,6 +32,8 @@ pub(crate) struct InlineFolderEdit {
     pub(crate) ime_enter_consumed: Rc<Cell<bool>>,
     /// 仅在用户显式按 Enter / 点确认且为空时提示「请填写文件夹名」（对齐主稿 `editFolder`）。
     pub(crate) submitted_empty: bool,
+    /// 新建标签后台失败原因：保留原位输入行并原地展示原因。
+    pub(crate) server_error: Option<String>,
     pub(crate) anim: crate::motion::Tween,
     pub(crate) _observe: Subscription,
 }
@@ -67,6 +70,25 @@ pub(crate) fn inline_folder_error_text(
     }
 }
 
+/// 标签原位输入行内错误：空名显式提交后提示，重名等实时校验，后台失败保留原因。
+pub(crate) fn inline_tag_error_text(
+    raw: &str,
+    composing: bool,
+    submitted_empty: bool,
+    validation_error: Option<&str>,
+    server_error: Option<&str>,
+) -> Option<String> {
+    if composing {
+        None
+    } else if crate::ui::dialog::normalize_new_tag_input(raw).is_empty() {
+        submitted_empty.then(|| crate::i18n::t("请填写标签名").to_string())
+    } else {
+        server_error
+            .or(validation_error)
+            .map(str::to_string)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum InlineFolderCommitStep {
     WaitComposing,
@@ -93,6 +115,65 @@ pub(crate) fn inline_folder_commit_step(
 }
 
 impl AppView {
+    fn open_inline_tag_input(
+        &mut self,
+        initial: Option<(String, String)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.dismiss_transient_overlays();
+        if self.chrome.sidebar_collapsed {
+            self.chrome.sidebar_collapsed = false;
+            self.chrome.sidebar_spring.set(self.chrome.sidebar_w);
+        }
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(crate::i18n::t("标签名称")));
+        let mut server_error = None;
+        if let Some((name, error)) = initial {
+            input.update(cx, |state, cx| state.set_value(name, window, cx));
+            server_error = Some(error);
+        }
+        input.read(cx).focus_handle(cx).focus(window, cx);
+        let _observe = cx.observe(&input, |this, _, cx| {
+            if let Some(e) = &mut this.navigation.inline_folder {
+                e.server_error = None;
+            }
+            cx.notify();
+        });
+        let mut anim = crate::motion::Tween::new(0.0);
+        if cx.reduce_motion() {
+            anim.jump(1.0);
+        } else {
+            anim.retarget(1.0, crate::motion::SHORT_APPEAR_MS, crate::motion::Curve::EaseOut, web_time::Instant::now());
+        }
+        self.navigation.inline_folder = Some(InlineFolderEdit {
+            mode: InlineFolderMode::NewTag,
+            input,
+            ime_esc_consumed: Rc::new(Cell::new(false)),
+            ime_enter_consumed: Rc::new(Cell::new(false)),
+            submitted_empty: false,
+            server_error,
+            anim,
+            _observe,
+        });
+        cx.notify();
+    }
+
+    /// 侧栏「标签 +」原位输入（与新建文件夹同一行内交互，不打开居中弹窗）。
+    pub(crate) fn start_inline_new_tag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_inline_tag_input(None, window, cx);
+    }
+
+    /// 新建标签失败：保留输入行并展示后台原因，用户可修改后重试或 Esc 取消。
+    pub(crate) fn restore_inline_new_tag_after_failure(
+        &mut self,
+        name: String,
+        error: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_inline_tag_input(Some((name, error)), window, cx);
+    }
+
     /// 启动侧栏原位新建文件夹；若侧栏当前收起，先展开以免输入框不可见。
     pub(crate) fn start_inline_new_folder(
         &mut self,
@@ -108,12 +189,7 @@ impl AppView {
         if let Some(pid) = &parent {
             self.navigation.collapsed_folders.remove(pid);
         }
-        let placeholder = if parent.is_some() {
-            crate::i18n::t("输入子文件夹名称…")
-        } else {
-            crate::i18n::t("输入文件夹名称…")
-        };
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(crate::i18n::t("文件夹名称")));
         input.read(cx).focus_handle(cx).focus(window, cx);
         let _observe = cx.observe(&input, |_, _, cx| cx.notify());
         let mut anim = crate::motion::Tween::new(0.0);
@@ -128,6 +204,7 @@ impl AppView {
             ime_esc_consumed: Rc::new(Cell::new(false)),
             ime_enter_consumed: Rc::new(Cell::new(false)),
             submitted_empty: false,
+            server_error: None,
             anim,
             _observe,
         });
@@ -148,7 +225,7 @@ impl AppView {
             self.chrome.sidebar_spring.set(self.chrome.sidebar_w);
         }
         let input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(crate::i18n::t("输入文件夹名称…"))
+            InputState::new(window, cx).placeholder(crate::i18n::t("文件夹名称"))
         });
         let old_name = current_name.clone();
         input.update(cx, |state, cx| {
@@ -168,6 +245,7 @@ impl AppView {
             ime_esc_consumed: Rc::new(Cell::new(false)),
             ime_enter_consumed: Rc::new(Cell::new(false)),
             submitted_empty: false,
+            server_error: None,
             anim,
             _observe,
         });
@@ -252,16 +330,17 @@ impl AppView {
         }
     }
 
-    fn inline_folder_dialog_kind(mode: &InlineFolderMode) -> DialogKind {
+    fn inline_folder_dialog_kind(mode: &InlineFolderMode) -> Option<DialogKind> {
         match mode {
-            InlineFolderMode::New { parent } => DialogKind::NewFolder {
+            InlineFolderMode::New { parent } => Some(DialogKind::NewFolder {
                 parent: parent.clone(),
                 parent_name: None,
-            },
-            InlineFolderMode::Rename { id, old_name } => DialogKind::RenameFolder {
+            }),
+            InlineFolderMode::Rename { id, old_name } => Some(DialogKind::RenameFolder {
                 id: id.clone(),
                 old_name: old_name.clone(),
-            },
+            }),
+            InlineFolderMode::NewTag => None,
         }
     }
 
@@ -276,7 +355,13 @@ impl AppView {
             &mode,
             InlineFolderMode::Rename { old_name, .. } if raw.trim() == old_name.trim()
         );
-        match inline_folder_commit_step(&raw, composing, rename_unchanged) {
+        let is_tag = matches!(mode, InlineFolderMode::NewTag);
+        let effective_raw = if is_tag {
+            crate::ui::dialog::normalize_new_tag_input(&raw).to_string()
+        } else {
+            raw.clone()
+        };
+        match inline_folder_commit_step(&effective_raw, composing, rename_unchanged) {
             InlineFolderCommitStep::WaitComposing => return,
             InlineFolderCommitStep::EmptyError => {
                 if let Some(e) = &mut self.navigation.inline_folder {
@@ -292,21 +377,32 @@ impl AppView {
             }
             InlineFolderCommitStep::Continue => {}
         }
-        let kind = Self::inline_folder_dialog_kind(&mode);
-        let validation = dialog_validate(
-            &kind,
-            &raw,
-            &self.collection.folders,
-            &self.collection.tags,
-            self.space,
-        );
+        let validation = if is_tag {
+            crate::ui::dialog::validate_new_tag(&raw, &self.collection.tags)
+        } else {
+            let Some(kind) = Self::inline_folder_dialog_kind(&mode) else {
+                return;
+            };
+            dialog_validate(
+                &kind,
+                &raw,
+                &self.collection.folders,
+                &self.collection.tags,
+                self.space,
+            )
+        };
         if !validation.can_confirm {
             cx.notify();
             return;
         }
         let text = validation.value;
-        self.navigation.inline_folder = None;
         let scope = self.space.scope();
+        if is_tag {
+            self.dismiss_transient_overlays();
+            self.pending_created_tag = Some(text.clone());
+            self.pending_created_tag_scope = scope;
+        }
+        self.navigation.inline_folder = None;
         match mode {
             InlineFolderMode::New { parent } => {
                 if !text.is_empty() {
@@ -325,6 +421,14 @@ impl AppView {
                     self.bg.send(Job::RenameFolder { id, name: text });
                 }
             }
+            InlineFolderMode::NewTag => {
+                if !text.is_empty() {
+                    self.bg.send(Job::CreateTag {
+                        name: text,
+                        scope,
+                    });
+                }
+            }
         }
         cx.notify();
     }
@@ -335,7 +439,7 @@ impl AppView {
         depth: usize,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
-        let (mode, input, esc_flag, enter_flag, mut submitted_empty) = {
+        let (mode, input, esc_flag, enter_flag, mut submitted_empty, server_error) = {
             let e = self.navigation.inline_folder.as_ref()?;
             (
                 e.mode.clone(),
@@ -343,8 +447,10 @@ impl AppView {
                 e.ime_esc_consumed.clone(),
                 e.ime_enter_consumed.clone(),
                 e.submitted_empty,
+                e.server_error.clone(),
             )
         };
+        let is_tag = matches!(mode, InlineFolderMode::NewTag);
         let (raw, composing) = {
             let st = input.read(cx);
             (st.value().to_string(), st.is_composing())
@@ -355,24 +461,42 @@ impl AppView {
                 e.submitted_empty = false;
             }
         }
-        let kind = Self::inline_folder_dialog_kind(&mode);
-        let validation = dialog_validate(
-            &kind,
-            &raw,
-            &self.collection.folders,
-            &self.collection.tags,
-            self.space,
-        );
-        let err_text = inline_folder_error_text(
-            &raw,
-            composing,
-            submitted_empty,
-            validation.error.as_deref(),
-        );
+        let validation = if is_tag {
+            crate::ui::dialog::validate_new_tag(&raw, &self.collection.tags)
+        } else {
+            let Some(kind) = Self::inline_folder_dialog_kind(&mode) else {
+                return None;
+            };
+            dialog_validate(
+                &kind,
+                &raw,
+                &self.collection.folders,
+                &self.collection.tags,
+                self.space,
+            )
+        };
+        let err_text = if is_tag {
+            inline_tag_error_text(
+                &raw,
+                composing,
+                submitted_empty,
+                validation.error.as_deref(),
+                server_error.as_deref(),
+            )
+        } else {
+            inline_folder_error_text(
+                &raw,
+                composing,
+                submitted_empty,
+                validation.error.as_deref(),
+            )
+        };
         let has_err = err_text.is_some();
         let p = self.palette;
         let indent = depth as f32 * 14.0;
-        let ok_hover = self.hover_value("nav:inline-folder:ok");
+        let row_id = if is_tag { "nav:inline-tag" } else { "nav:inline-folder" };
+        let ok_id = if is_tag { "nav:inline-tag:ok" } else { "nav:inline-folder:ok" };
+        let ok_hover = self.hover_value(ok_id);
 
         let in_esc = input.clone();
         let esc_set = esc_flag.clone();
@@ -380,7 +504,7 @@ impl AppView {
         let enter_set = enter_flag.clone();
 
         let row = h_flex()
-            .id("nav:inline-folder")
+            .id(row_id)
             .h(px(31.))
             .ml(px(indent))
             .pl(px(9.))
@@ -436,7 +560,7 @@ impl AppView {
                 cx.stop_propagation();
             }))
             .child(icon_el(
-                IconName::Folder,
+                if is_tag { IconName::Hash } else { IconName::Folder },
                 metrics::ICON_ROW,
                 if has_err { p.danger } else { p.text_secondary },
             ))
@@ -448,7 +572,7 @@ impl AppView {
             )
             .child(
                 div()
-                    .id("nav:inline-folder:ok")
+                    .id(ok_id)
                     .flex_shrink_0()
                     .w(px(22.))
                     .h(px(22.))
@@ -472,7 +596,7 @@ impl AppView {
                         },
                     ))
                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                        this.set_hover_target("nav:inline-folder:ok", if *h { 1. } else { 0. });
+                        this.set_hover_target(ok_id, if *h { 1. } else { 0. });
                         cx.notify();
                     }))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -529,6 +653,40 @@ mod tests {
         assert_eq!(inline_folder_commit_step("   ", false, false), InlineFolderCommitStep::EmptyError);
         assert_eq!(inline_folder_commit_step("原名", false, true), InlineFolderCommitStep::Unchanged);
         assert_eq!(inline_folder_commit_step("新名", false, false), InlineFolderCommitStep::Continue);
+    }
+
+    #[::core::prelude::v1::test]
+    fn inline_tag_error_text_handles_empty_duplicate_server_error_and_composing() {
+        assert_eq!(inline_tag_error_text("", false, false, None, None), None);
+        assert_eq!(
+            inline_tag_error_text("   ", false, true, None, None).as_deref(),
+            Some("请填写标签名")
+        );
+        assert_eq!(inline_tag_error_text("#", false, true, None, None).as_deref(), Some("请填写标签名"));
+        assert_eq!(inline_tag_error_text("## #", true, true, None, None), None);
+        assert_eq!(
+            inline_tag_error_text("#待读", false, false, Some("标签「#待读」已存在"), None).as_deref(),
+            Some("标签「#待读」已存在")
+        );
+        assert_eq!(
+            inline_tag_error_text("新标签", false, false, None, Some("旧标签关联清理未完成")).as_deref(),
+            Some("旧标签关联清理未完成")
+        );
+        assert_eq!(inline_tag_error_text("新标签", false, false, None, None), None);
+    }
+
+    #[::core::prelude::v1::test]
+    fn inline_tag_hash_only_is_empty_before_commit() {
+        use crate::ui::dialog::normalize_new_tag_input;
+        assert_eq!(normalize_new_tag_input(" ## # "), "");
+        assert_eq!(
+            inline_folder_commit_step(normalize_new_tag_input(" ## # "), false, false),
+            InlineFolderCommitStep::EmptyError
+        );
+        assert_eq!(
+            inline_folder_commit_step(normalize_new_tag_input(" #设计 "), false, false),
+            InlineFolderCommitStep::Continue
+        );
     }
 
     #[::core::prelude::v1::test]

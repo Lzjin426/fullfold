@@ -350,48 +350,6 @@ impl AppView {
         cx.notify();
     }
 
-    pub fn open_new_tag_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.dismiss_transient_overlays();
-        let input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(crate::i18n::t("输入标签名（无需 #）…"))
-        });
-        let fh = input.read(cx).focus_handle(cx);
-        fh.focus(window, cx);
-        let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, _, cx| {
-            match ev {
-                InputEvent::Focus => {
-                    if let Some(d) = &mut this.modal.dialog {
-                        d.input_focused = true;
-                    }
-                    cx.notify();
-                }
-                InputEvent::Blur => {
-                    if let Some(d) = &mut this.modal.dialog {
-                        d.input_focused = false;
-                    }
-                    cx.notify();
-                }
-                _ => {}
-            }
-        });
-        let observe = cx.observe(&input, |_, _, cx| cx.notify());
-        let mut anim = Spring::new(0.0);
-        anim.set(1.0);
-        self.modal.dialog = Some(DialogState {
-            kind: DialogKind::NewTag,
-            input: Some(input),
-            _sub: Some(sub),
-            _observe: Some(observe),
-            input_focused: true,
-            ime_key_consumed: Rc::new(Cell::new(false)),
-            anim,
-            closing: false,
-            busy: false,
-            error: None,
-        });
-        cx.notify();
-    }
-
     pub fn open_confirm_delete_tag_dialog(&mut self, name: String, cx: &mut Context<Self>) {
         self.dismiss_transient_overlays();
         let mut anim = Spring::new(0.0);
@@ -412,18 +370,22 @@ impl AppView {
     }
 
     pub fn open_confirm_empty_trash_dialog(&mut self, cx: &mut Context<Self>) {
+        // 回收站为空（真实整仓计数为 0）时不打开确认框，也不显示清空入口。
+        let count = self.trash_total();
+        if count == 0 {
+            return;
+        }
         self.dismiss_transient_overlays();
-        // 当前视图就是回收站时，列表里每一条都是即将永久删除的条目，按真实类型汇总；
-        // 其他入口（菜单）拿不到完整清单时退化为通用文案。
-        let summary = if self.navigation.nav == NavSel::Trash {
-            purge_summary_of(self.collection.items.iter())
-        } else {
-            PurgeSummary::default()
-        };
+        let library_name = self
+            .lib
+            .as_ref()
+            .map(|l| l.name.clone())
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| crate::edition::current().app_name().to_string());
         let mut anim = Spring::new(0.0);
         anim.set(1.0);
         self.modal.dialog = Some(DialogState {
-            kind: DialogKind::ConfirmEmptyTrash { summary },
+            kind: DialogKind::ConfirmEmptyTrash { library_name, count },
             input: None,
             _sub: None,
             _observe: None,
@@ -560,16 +522,6 @@ impl AppView {
                     });
                 }
             }
-            DialogKind::NewTag => {
-                if !text.is_empty() {
-                    self.pending_created_tag = Some(text.clone());
-                    self.pending_created_tag_scope = scope;
-                    self.bg.send(Job::CreateTag {
-                        name: text.clone(),
-                        scope,
-                    });
-                }
-            }
             DialogKind::ConfirmDeleteTag { name } => {
                 if scope == ScopeFilter::Gallery {
                     self.cancel_tag_cleanup_for_tag(&name);
@@ -685,11 +637,28 @@ impl AppView {
         }
     }
 
-    pub(crate) fn clear_pending_tag_notice(&mut self, what: &str) {
+    pub(crate) fn clear_pending_tag_notice(
+        &mut self,
+        what: &str,
+        error: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match what {
             "create_tag" | "create_tag_cleanup" => {
-                self.pending_created_tag = None;
+                let failed = self.pending_created_tag.take();
+                let failed_scope = self.pending_created_tag_scope;
                 self.pending_created_tag_scope = ScopeFilter::Clips;
+                if let Some(name) = failed
+                    && failed_scope == self.space.scope()
+                {
+                    self.restore_inline_new_tag_after_failure(
+                        name,
+                        error.unwrap_or_default().to_string(),
+                        window,
+                        cx,
+                    );
+                }
             }
             "delete_tag" => {
                 self.pending_deleted_tag = None;

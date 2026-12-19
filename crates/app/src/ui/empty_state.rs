@@ -191,7 +191,7 @@ impl EmptyStateSpec {
             EmptyScene::TrashEmpty => (
                 EmptyGlyph::Trash,
                 crate::i18n::t("回收站是空的").to_string(),
-                crate::i18n::t("删除的素材会暂存在这里，需要时可以随时恢复。").to_string(),
+                crate::i18n::t("移入回收站的图片会显示在这里。").to_string(),
                 None,
                 None,
                 false,

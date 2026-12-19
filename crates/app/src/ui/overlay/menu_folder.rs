@@ -1,6 +1,7 @@
 //! Folder context menu and folder color palette (shared by right-click and icon popover).
 
 use super::*;
+use crate::ContextMenu;
 
 impl AppView {
     /// 文件夹右键菜单（V9 文件夹稿）：顶部色板 → 重命名 / 新建文件夹 / 移至根目录 → 危险删除。
@@ -70,6 +71,41 @@ impl AppView {
                         ));
                         panel.push(item, menu_metrics::ROW_H);
                     }
+                    MenuEntry::More => {
+                        let id_more = id.clone();
+                        let name_more = name.clone();
+                        let key = "ctx:f:more";
+                        let item = menu_item(
+                            key,
+                            IconName::Ellipsis,
+                            crate::i18n::t("更多"),
+                            None,
+                            false,
+                            &p,
+                            self.hover_value(key),
+                            cx,
+                        )
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            let pos = this
+                                .navigation
+                                .context_menu
+                                .as_ref()
+                                .map(|m| point(m.pos.x + px(menu_metrics::WIDTH + 4.0), m.pos.y))
+                                .unwrap_or_else(|| point(px(0.), px(0.)));
+                            this.open_context_submenu(ContextMenu {
+                                kind: ContextMenuKind::FolderMore {
+                                    id: id_more.clone(),
+                                    name: name_more.clone(),
+                                },
+                                pos,
+                            });
+                            if !this.quiet_gallery_active() {
+                                this.grid_focus.focus(window, cx);
+                            }
+                            cx.notify();
+                        }));
+                        panel.push(item, menu_metrics::ROW_H);
+                    }
                     MenuEntry::MoveToRoot => {
                         let id_root = id.clone();
                         let name_root = name.clone();
@@ -85,7 +121,7 @@ impl AppView {
                             cx,
                         )
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.navigation.context_menu = None;
+                            this.close_context_menu();
                             this.bg.send(Job::MoveFolder {
                                 id: id_root.clone(),
                                 new_parent: None,
@@ -125,6 +161,52 @@ impl AppView {
                         panel.push(item, menu_metrics::ROW_H);
                     }
                     _ => {}
+                }
+            }
+        }
+    }
+
+    /// 子文件夹「更多」子菜单：保留「移至根目录」真实能力。
+    pub(super) fn build_folder_more_context_menu(
+        &mut self,
+        panel: &mut MenuPanel,
+        id: crate::api::FolderId,
+        name: String,
+        cx: &mut Context<Self>,
+    ) {
+        let p = self.palette;
+        for block in folder_more_menu_plan() {
+            panel.block();
+            for entry in block {
+                if entry == MenuEntry::MoveToRoot {
+                    let key = "ctx:f:root";
+                    let item = menu_item(
+                        key,
+                        IconName::FolderInput,
+                        crate::i18n::t("移至根目录"),
+                        None,
+                        false,
+                        &p,
+                        self.hover_value(key),
+                        cx,
+                    )
+                    .on_click(cx.listener({
+                        let id_root = id.clone();
+                        let name_root = name.clone();
+                        move |this, _: &ClickEvent, _, cx| {
+                            this.close_context_menu();
+                            this.bg.send(Job::MoveFolder {
+                                id: id_root.clone(),
+                                new_parent: None,
+                            });
+                            this.show_notice(crate::i18n::tf(
+                                "已将「{name_root}」移至根目录",
+                                &[("name_root", format!("{}", name_root))],
+                            ));
+                            cx.notify();
+                        }
+                    }));
+                    panel.push(item, menu_metrics::ROW_H);
                 }
             }
         }
@@ -239,6 +321,10 @@ impl AppView {
                     .items_center()
                     .justify_center()
                     .cursor_pointer()
+                    .when(!quiet, move |d| {
+                        d.focusable().tab_index(0).focus_visible(move |st| st.bg(alpha_mul(p.accent_soft, 0.9)))
+                    })
+                    .rounded_full()
                     .child(
                         div()
                             .w(px(19.))

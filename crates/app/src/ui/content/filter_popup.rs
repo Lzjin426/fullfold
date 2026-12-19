@@ -169,7 +169,7 @@ fn ghost_toggle(
 }
 
 /// 标签 / 类型用的零描边小按钮：透明底 + 悬停轻灰，选中亮系统蓝。
-pub(super) fn soft_chip(key: &str, label: &str, selected: bool, hover: f32, p: &Palette) -> Stateful<Div> {
+fn soft_chip_shell(key: &str, label: &str, selected: bool, hover: f32, p: &Palette) -> Stateful<Div> {
     div()
         .id(key.to_string())
         .h(px(24.))
@@ -197,6 +197,14 @@ pub(super) fn soft_chip(key: &str, label: &str, selected: bool, hover: f32, p: &
         })
         .child(label.to_string())
 }
+
+/// 外部只读筛选沿用的基线小按钮（无键盘焦点改造）。
+pub(super) fn soft_chip(key: &str, label: &str, selected: bool, hover: f32, p: &Palette) -> Stateful<Div> {
+    soft_chip_shell(key, label, selected, hover, p)
+}
+
+/// 只有本地图库使用紧凑／更多二级筛选与新增键盘焦点；外部 Quiet/Obsidian 保持旧面板。
+pub(crate) fn filter_panel_is_local(is_gallery: bool, quiet_active: bool) -> bool { is_gallery && !quiet_active }
 
 // ---------- 浮层主体 ----------
 
@@ -228,6 +236,33 @@ impl AppView {
         {
             self.fill_quiet_eagle_filter_popup(menu, _window, cx);
             return;
+        }
+        let local_gallery = filter_panel_is_local(is_gallery, self.quiet_gallery_active());
+        // 主图库默认展示紧凑常用菜单；外部 Quiet/Obsidian 沿用基线旧面板。
+        if local_gallery && !self.navigation.filter_picker.more_open {
+            self.fill_compact_filter_popup(menu, &p, cx);
+            return;
+        }
+        if local_gallery {
+            let key = "pop:filter:back";
+            let hover = self.hover_value(key);
+            let back = menu_item(
+                key,
+                IconName::ChevronLeft,
+                crate::i18n::t("收起更多筛选"),
+                None,
+                false,
+                &p,
+                hover,
+                cx,
+            );
+            let back = back.on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.navigation.filter_picker.more_open = false;
+                this.grid_focus.focus(window, cx);
+                cx.notify();
+            }));
+            menu.block();
+            menu.push(back, menu_metrics::ROW_H);
         }
         self.push_sort_block(menu, &p, cx, is_gallery);
         self.push_state_block(menu, &p, cx);
@@ -429,7 +464,7 @@ impl AppView {
         );
     }
 
-    fn apply_filter_sort(&mut self, sort: Sort, cx: &mut Context<Self>) {
+    pub(crate) fn apply_filter_sort(&mut self, sort: Sort, cx: &mut Context<Self>) {
         if self.navigation.sort == sort {
             return;
         }
@@ -741,60 +776,5 @@ impl AppView {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[::core::prelude::v1::test]
-    fn sort_axis_and_direction_mapping_round_trips() {
-        for (axis, desc) in [
-            (SortAxis::Time, true),
-            (SortAxis::Time, false),
-            (SortAxis::Title, true),
-            (SortAxis::Title, false),
-            (SortAxis::Size, true),
-            (SortAxis::Size, false),
-        ] {
-            let sort = sort_with(axis, desc);
-            assert_eq!(sort_axis(sort), axis);
-            assert_eq!(sort_is_desc(sort), desc);
-        }
-    }
-
-    #[::core::prelude::v1::test]
-    fn direction_labels_use_natural_language_per_axis() {
-        assert_eq!(sort_dir_label(SortAxis::Time, true), "新→旧");
-        assert_eq!(sort_dir_label(SortAxis::Time, false), "旧→新");
-        assert_eq!(sort_dir_label(SortAxis::Title, true), "Z→A");
-        assert_eq!(sort_dir_label(SortAxis::Title, false), "A→Z");
-        assert_eq!(sort_dir_label(SortAxis::Size, true), "大→小");
-        assert_eq!(sort_dir_label(SortAxis::Size, false), "小→大");
-    }
-
-    #[::core::prelude::v1::test]
-    fn clips_display_falls_back_to_time_when_size_was_saved() {
-        assert_eq!(display_sort_axis(Sort::SizeDesc, false), SortAxis::Time);
-        assert_eq!(display_sort_axis(Sort::SizeDesc, true), SortAxis::Size);
-        assert_eq!(display_sort_axis(Sort::TitleAsc, false), SortAxis::Title);
-    }
-
-    #[::core::prelude::v1::test]
-    fn clips_popup_display_never_rewrites_saved_size_sort() {
-        // 打开浮层只影响展示维度；图库保存的 Size* 偏好必须原样保留，
-        // 只有用户真正点选排序时才会 save_preferences。
-        let saved = Sort::SizeDesc;
-        let (axis, desc) = popup_sort_view(saved, false);
-        assert_eq!(axis, SortAxis::Time, "剪藏展示回落时间维度");
-        assert!(desc);
-        assert_eq!(sort_axis(saved), SortAxis::Size, "持久化排序偏好未被改写");
-    }
-
-    #[::core::prelude::v1::test]
-    fn layout_heights_match_the_compact_spec() {
-        assert_eq!(SEC_HEAD_TOTAL, 24.0);
-        assert_eq!(SORT_ROW_H, 28.0);
-        assert_eq!(STATE_ROW_H, 28.0);
-        assert_eq!(EXT_CELL_H * 2.0 + EXT_GAP, 53.0);
-        assert_eq!(TAG_MAX_H, 82.0);
-        assert_eq!(FILTER_PANEL_W, 268.0);
-    }
-}
+#[path = "../../../tests/unit/ui_filter_popup_tests.rs"]
+mod tests;

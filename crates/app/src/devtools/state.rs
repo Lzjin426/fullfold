@@ -1,20 +1,5 @@
 //! Development state snapshot serialization.
 use super::*;
-fn context_menu_name(menu: &ContextMenu) -> &'static str {
-    match &menu.kind {
-        ContextMenuKind::Item(_) => "item",
-        ContextMenuKind::Folder { .. } => "folder",
-        ContextMenuKind::Tag(_) => "tag",
-        ContextMenuKind::TrashNav => "trash",
-        ContextMenuKind::QuietRepo { .. } => "quiet-repo",
-        ContextMenuKind::QuietImage { .. } => "quiet-image",
-        ContextMenuKind::QuietBatch { .. } => "quiet-batch",
-        ContextMenuKind::AppleImage { .. } => "apple-image",
-        ContextMenuKind::InlineVideo { .. } => "inline-video",
-        ContextMenuKind::ReaderImageWidth { .. } => "reader-image-width",
-        ContextMenuKind::MediaImageNote { .. } => "media-image-note",
-    }
-}
 
 /// Quiet 图库状态：阶段、分组映射与总量，供 E2E 断言入口、分组与计数。
 fn quiet_gallery_json(app: &crate::AppView) -> serde_json::Value {
@@ -516,7 +501,7 @@ pub(super) fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fal
             .navigation
             .context_menu
             .as_ref()
-            .map(context_menu_name)
+            .map(super::context_name::context_menu_name)
             .or_else(|| snapshot_menu.as_ref().map(|_| "reader-image-width")),
         "snapshot_image_menu": snapshot_menu.as_ref().map(|(item_id, dest)| {
             serde_json::json!({ "item": item_id, "dest": dest })

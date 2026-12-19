@@ -1,12 +1,12 @@
-//! 图库第 2 层：内嵌详情工作区（顶部工具栏 + 中央画布 + 底部胶片条）。
+//! 图库第 2 层：内嵌详情工作区（沉浸画布 + 右上悬浮关闭/更多 + 底部胶片条）。
 //!
 //! 只替换图库中间内容区，左侧栏与右侧检查器保持现有实现不变；所有颜色取自
 //! `palette.rs`。
 
 use std::path::PathBuf;
 use crate::palette::{alpha_mul, hex_to_hsla, inner_border_radius, mix};
-use crate::ui::widgets::{icon_el, popup_shadow};
-use crate::{AppView, PreviewAssetState, PreviewMode, PreviewReveal, PreviewSource};
+use crate::ui::widgets::{icon_el, pill_shadow, popup_shadow};
+use crate::{AppView, ContextMenu, ContextMenuKind, PreviewAssetState, PreviewMode, PreviewReveal, PreviewSource};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
@@ -16,10 +16,8 @@ use web_time::Instant;
 
 /// 胶片条左右各保留的缩略图数量（当前项 + 前后各 24 = 最多 49 个）。
 pub(crate) const FILMSTRIP_RADIUS: usize = 24;
-/// 顶栏文件操作区固定宽度：4 个 28px 图标钮 + 2px 间距 ×3。
-/// 预留固定槽位后，主图库（复制/对照窗/定位/删除）切到外部仓库（对照窗/定位）时中间按钮组不横向挪位。
-pub(crate) const DETAIL_FILE_TOOLS_W: f32 = 118.0;
 
+mod legacy_quiet;
 mod logic;
 pub(crate) use logic::*;
 
@@ -159,6 +157,9 @@ impl AppView {
     ) -> Div {
         let p = self.palette;
         let source = self.preview_source();
+        if source == PreviewSource::Quiet {
+            return self.render_legacy_quiet_detail_view(window, cx);
+        }
         let Some(index) = self
             .modal
             .overlay
@@ -168,7 +169,6 @@ impl AppView {
         else {
             return div();
         };
-        let actual = self.overlay_is_actual();
         let total = self.preview_len();
         if total == 0 {
             self.modal.overlay = None;
@@ -180,227 +180,14 @@ impl AppView {
         }
         let now = Instant::now();
         let rm = (cx.reduce_motion() || !crate::motion::ui_motion_enabled());
-        // 详情与快看共用同一动效原语：卡片/工具栏/胶片条固定，只动图片本体。
         let Some(fx) = self.preview_image_fx(true, rm, now) else {
             return div();
         };
-        let title = self.preview_title(index);
         let (c0, c1) = self.preview_placeholder_colors(index);
         let reveal = self.preview_reveal_target(index);
-        let item_id = if source == PreviewSource::Gallery {
-            self.collection.items.get(index).map(|item| item.id.clone())
-        } else {
-            None
-        };
-        let counter = format!("{} / {}", index + 1, total);
-
-        let back = self
-            .detail_icon_button("detail:back", IconName::ChevronLeft, false, false, cx)
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.close_preview();
-                cx.notify();
-            }));
-        let title_block = h_flex()
-            .flex_1()
-            .min_w(px(0.))
-            .h_full()
-            .gap(px(8.))
-            .items_center()
-            // 标题与剩余空白可拖窗；返回/工具按钮各自独立，不再用全铺拖窗层盖住点击。
-            .window_control_area(WindowControlArea::Drag)
-            .child(
-                div()
-                    .text_size(px(13.5))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(p.text)
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .child(title.clone()),
-            )
-            .child(
-                div()
-                    .text_size(px(11.5))
-                    .text_color(p.text_tertiary)
-                    .flex_shrink_0()
-                    .child(counter.clone()),
-            );
-
-        let fit_btn = self
-            .detail_text_button("detail:fit", crate::i18n::t("适应"), !actual, cx)
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.overlay_reset_fit();
-                cx.notify();
-            }));
-        let actual_btn = self
-            .detail_text_button("detail:actual", "1:1", actual, cx)
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                // 1:1 是幂等动作，重复点击不会切回「适应」。
-                this.overlay_set_actual();
-                cx.notify();
-            }));
-        // 主图库专有动作（复制/删除）只在图库来源出现；Quiet 是只读源。
-        // 固定宽度占位，避免文件操作按钮增减导致中间按钮组整体横向漂移。
-        let mut file_tools = h_flex()
-            .h(px(30.))
-            .w(px(DETAIL_FILE_TOOLS_W))
-            .gap(px(2.))
-            .items_center();
-        let compare_source = source;
-        let compare_index = index;
-        let compare_btn = self
-            .detail_icon_button("detail:compare", IconName::AppWindow, false, false, cx)
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                let anchor = crate::ui::compare_window::window_center_global(window);
-                this.open_compare_window_for_preview_source(
-                    compare_source,
-                    compare_index,
-                    Some(anchor),
-                    cx,
-                );
-            }));
-        if let Some(id) = item_id.clone() {
-            let copy_id = id.clone();
-            let copy_btn = self
-                .detail_icon_button("detail:copy", IconName::Copy, false, false, cx)
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, _| {
-                    this.bg.send(crate::bg::Job::CopyItems(vec![copy_id.clone()]));
-                }));
-            let delete_btn = self
-                .detail_icon_button("detail:delete", IconName::Trash, false, true, cx)
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    // 与 GPUI Delete 快捷键共用同一条删除/顺延路径。
-                    this.delete_current_preview_item(cx);
-                }));
-            let reveal_id = id.clone();
-            let reveal_btn = self
-                .detail_icon_button("detail:reveal", IconName::FolderOpen, false, false, cx)
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, _| {
-                    this.bg
-                        .send(crate::bg::Job::RevealInFinder(reveal_id.clone()));
-                }));
-            file_tools = file_tools
-                .child(copy_btn)
-                .child(compare_btn)
-                .child(reveal_btn)
-                .child(delete_btn);
-        } else {
-            file_tools = file_tools.child(compare_btn);
-            if let Some(target) = reveal.clone() {
-                let reveal_btn = self
-                    .detail_icon_button("detail:reveal", IconName::FolderOpen, false, false, cx)
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, _| {
-                        this.reveal_preview_target(target.clone());
-                    }));
-                file_tools = file_tools.child(reveal_btn);
-            }
-        }
 
         let detail_h = self.viewport_h.max(300.0);
-        let canvas_h = (detail_h - 52.0 - 76.0).max(120.0);
-        let zoom_text = self.overlay_zoom_text();
-        let zoom_out = self
-            .detail_icon_button("detail:zoom-out", IconName::ZoomOut, false, false, cx)
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                // 保持当前适应/1:1 模式，只改倍率，避免从 1:1 跳回适应。
-                this.overlay_zoom_step(false);
-                cx.notify();
-            }));
-        let zoom_pill = div()
-            .id("detail:zoom-pill")
-            .h(px(28.))
-            .px(px(6.))
-            .rounded(px(6.))
-            .flex()
-            .items_center()
-            .cursor_pointer()
-            .text_size(px(11.5))
-            .text_color(p.text_secondary)
-            .child(zoom_text)
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.overlay_reset_fit();
-                cx.notify();
-            }));
-        let zoom_in = self
-            .detail_icon_button("detail:zoom-in", IconName::ZoomIn, false, false, cx)
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.overlay_zoom_step(true);
-                cx.notify();
-            }));
-
-        let media_notes_entry = self.render_media_notes_entry_button(
-            "detail:media-notes",
-            crate::ui::tooltip::TipPlacement::BelowRight,
-            cx,
-        );
-        let inspector_open = !self.chrome.inspector_state.collapsed();
-        let inspector_btn = self
-            .detail_icon_button(
-                "detail:inspector",
-                if inspector_open {
-                    IconName::PanelRight
-                } else {
-                    IconName::PanelRightClose
-                },
-                inspector_open,
-                false,
-                cx,
-            )
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.toggle_inspector();
-                cx.notify();
-            }));
-
-        // 顶栏工具统一为同一种裸按钮 + 悬停底色，分组之间只用 1px 细线分隔；
-        // 不再把中间一组包进灰色药丸、右侧缩放与检查器裸放。
-        let mut center_tools = h_flex().h(px(30.)).gap(px(2.)).items_center();
-        center_tools = center_tools
-            .child(fit_btn)
-            .child(actual_btn)
-            .child(div().w(px(1.)).h(px(14.)).mx(px(2.)).bg(p.divider));
-        center_tools = center_tools.child(file_tools);
-
-        let caps = crate::platform::caps();
-        let (left_pad, right_pad) = detail_toolbar_pads(
-            caps.is_macos,
-            caps.window_controls_on_right,
-            self.chrome.sidebar_spring.value.max(0.0),
-            inspector_open,
-        );
-        let toolbar = h_flex()
-            .flex_shrink_0()
-            .relative()
-            .h(px(52.))
-            .pl(px(left_pad))
-            .pr(px(right_pad))
-            .gap(px(10.))
-            .items_center()
-            .justify_between()
-            .bg(p.canvas)
-            .border_b_1()
-            .border_color(p.divider)
-            .child(
-                h_flex()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .h_full()
-                    .gap(px(6.))
-                    .items_center()
-                    .child(back)
-                    .child(title_block),
-            )
-            .child(center_tools)
-            .child(
-                h_flex()
-                    .gap(px(4.))
-                    .items_center()
-                    .child(zoom_out)
-                    .child(zoom_pill)
-                    .child(zoom_in)
-                    .children(media_notes_entry)
-                    .child(div().w(px(1.)).h(px(16.)).mx(px(2.)).bg(p.divider))
-                    .child(inspector_btn),
-            );
+        let canvas_h = (detail_h - 76.0).max(120.0);
 
         let stage_bg = if p.is_dark {
             mix(p.canvas, p.raised, 0.55)
@@ -408,7 +195,7 @@ impl AppView {
             p.canvas
         };
         let is_video = self.preview_media_is_video(index);
-        let mut canvas = if is_video {
+        let canvas = if is_video {
             div()
                 .id("detail:video-canvas")
                 .relative()
@@ -483,7 +270,8 @@ impl AppView {
             }
             c = c.child(inner);
             if let (Some(rect), Some(fly_asset)) = (fly_rect, fly_asset) {
-                let origin = (self.chrome.sidebar_spring.value.max(0.0), 52.0);
+                // 详情已无顶栏：舞台原点从工作区顶部 0 起算，首帧飞行落点不再偏移 52px。
+                let origin = (self.chrome.sidebar_spring.value.max(0.0), 0.0);
                 c = c.child(self.render_preview_fly_layer(
                     fly_asset,
                     rect,
@@ -501,36 +289,27 @@ impl AppView {
             c
         };
 
-        let mut nav_btn = |id: &'static str, icon: IconName, delta: isize| {
-            self.detail_icon_button(id, icon, false, false, cx)
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.preview_step(delta, cx);
-                }))
-        };
-        canvas = canvas
-            .child(
-                div()
-                    .absolute()
-                    .left(px(12.))
-                    .top(px(0.))
-                    .bottom(px(0.))
-                    .flex()
-                    .items_center()
-                    .child(nav_btn("detail:prev", IconName::ChevronLeft, -1)),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .right(px(12.))
-                    .top(px(0.))
-                    .bottom(px(0.))
-                    .flex()
-                    .items_center()
-                    .child(nav_btn("detail:next", IconName::ChevronRight, 1)),
-            );
+        let can_prev = self.preview_neighbor_index(-1).is_some();
+        let can_next = self.preview_neighbor_index(1).is_some();
+        let prev_btn = self
+            .detail_arrow_button("detail:prev", IconName::ChevronLeft, can_prev, cx)
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                if this.preview_neighbor_index(-1).is_some() {
+                    this.preview_step(-1, cx);
+                }
+                cx.notify();
+            }));
+        let next_btn = self
+            .detail_arrow_button("detail:next", IconName::ChevronRight, can_next, cx)
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                if this.preview_neighbor_index(1).is_some() {
+                    this.preview_step(1, cx);
+                }
+                cx.notify();
+            }));
 
-        // 只渲染当前窗口，数量按可用宽度计算；当前位置始终在窗口中央。
-        let visible = ((self.collection.content_w / 64.0).floor() as usize).max(1);
+        // 保留基线白色独立胶片条：56px 方形缩略图、选中蓝边、滚动切片；箭头移到左右两侧。
+        let visible = (((self.collection.content_w - 96.0) / 64.0).floor() as usize).max(1);
         let radius = ((visible.saturating_sub(1) / 2).max(2)).min(FILMSTRIP_RADIUS);
         let range = filmstrip_window(total, index, radius);
         let strip_items: Vec<(usize, Option<PathBuf>, Hsla)> = match source {
@@ -562,7 +341,7 @@ impl AppView {
         let mut strip = h_flex()
             .flex_shrink_0()
             .h(px(76.))
-            .px(px(14.))
+            .px(px(46.))
             .py(px(8.))
             .gap(px(8.))
             .items_center()
@@ -578,7 +357,9 @@ impl AppView {
                     None
                 };
                 if let Some(step) = step {
-                    this.preview_step(step, cx);
+                    if this.preview_neighbor_index(step).is_some() {
+                        this.preview_step(step, cx);
+                    }
                     cx.notify();
                 }
             }));
@@ -614,6 +395,67 @@ impl AppView {
                 }
             })));
         }
+        let strip_row = div()
+            .relative()
+            .flex_shrink_0()
+            .w_full()
+            .h(px(76.))
+            .child(strip)
+            .child(
+                div()
+                    .absolute()
+                    .left(px(10.))
+                    .top_0()
+                    .bottom_0()
+                    .flex()
+                    .items_center()
+                    .child(prev_btn),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .right(px(10.))
+                    .top_0()
+                    .bottom_0()
+                    .flex()
+                    .items_center()
+                    .child(next_btn),
+            );
+
+        let caps = crate::platform::caps();
+        let inspector_open = !self.chrome.inspector_state.collapsed();
+        let (_, right_pad) = detail_toolbar_pads(
+            caps.is_macos,
+            caps.window_controls_on_right,
+            self.chrome.sidebar_spring.value.max(0.0),
+            inspector_open,
+        );
+        let more_btn = self
+            .detail_circle_button("detail:more", IconName::Ellipsis, cx)
+            .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
+                let pos = ev.position();
+                this.show_context_menu(ContextMenu {
+                    kind: ContextMenuKind::DetailMore,
+                    pos,
+                });
+                cx.notify();
+            }));
+        let close_btn = self
+            .detail_circle_button("detail:close", IconName::X, cx)
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.close_preview();
+                this.grid_focus.focus(window, cx);
+                cx.notify();
+            }));
+        let floating_controls = h_flex()
+            .absolute()
+            .top(px(12.))
+            .right(px(right_pad))
+            .gap(px(8.))
+            .items_center()
+            .occlude()
+            .child(more_btn)
+            .child(close_btn);
 
         v_flex()
             .relative()
@@ -621,90 +463,89 @@ impl AppView {
             .min_w(px(0.))
             .h(px(detail_h))
             .bg(p.canvas)
-            .child(toolbar)
             .child(canvas)
-            .child(strip)
+            .child(strip_row)
+            .child(floating_controls)
     }
 
-    fn detail_icon_button(
+    fn detail_arrow_button(
         &self,
         key: &'static str,
         icon: IconName,
-        active: bool,
-        danger: bool,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let p = self.palette;
+        let hover = if enabled { self.hover_value(key) } else { 0.0 };
+        div()
+            .id(key)
+            .w(px(30.))
+            .h(px(30.))
+            .rounded_full()
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .when(enabled, |d| d.cursor_pointer())
+            .bg(if enabled {
+                alpha_mul(p.hover, hover)
+            } else {
+                crate::palette::transparent()
+            })
+            .border_1()
+            .border_color(if enabled {
+                alpha_mul(p.border, 0.85)
+            } else {
+                alpha_mul(p.border, 0.35)
+            })
+            .opacity(if enabled { 1.0 } else { 0.36 })
+            .child(icon_el(
+                icon,
+                15.,
+                if enabled {
+                    mix(p.text_secondary, p.text, hover)
+                } else {
+                    p.text_tertiary
+                },
+            ))
+            .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                this.set_hover_target(key, if *h { 1. } else { 0. });
+                cx.notify();
+            }))
+    }
+
+    fn detail_circle_button(
+        &self,
+        key: &'static str,
+        icon: IconName,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let p = self.palette;
         let hover = self.hover_value(key);
-        let bg = if active {
-            p.accent_soft
-        } else if danger && hover > 0.01 {
-            alpha_mul(p.danger, 0.10 * hover)
-        } else {
-            alpha_mul(p.hover, hover)
-        };
-        let fg = if active {
-            p.accent
-        } else if danger && hover > 0.5 {
-            p.danger
-        } else {
-            p.text_secondary
-        };
         div()
             .id(key)
-            .w(px(28.))
-            .h(px(28.))
-            .rounded(px(7.))
+            .w(px(34.))
+            .h(px(34.))
+            .rounded_full()
             .flex_shrink_0()
             .flex()
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .bg(bg)
-            .child(icon_el(icon, 14., fg))
+            .bg(mix(p.raised, p.hover, hover * 0.35))
+            .border_1()
+            .border_color(if hover > 0.5 { p.border } else { alpha_mul(p.border, 0.72) })
+            .shadow(pill_shadow(p.is_dark))
+            .focusable()
+            .tab_index(0)
+            .focus_visible(move |s| s.bg(p.accent_soft))
+            .child(icon_el(icon, 15., mix(p.text_secondary, p.text, hover)))
             .on_hover(cx.listener(move |this, h: &bool, _, cx| {
                 this.set_hover_target(key, if *h { 1. } else { 0. });
                 cx.notify();
             }))
     }
 
-    fn detail_text_button(
-        &self,
-        key: &'static str,
-        label: &'static str,
-        active: bool,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let p = self.palette;
-        let hover = self.hover_value(key);
-        div()
-            .id(key)
-            .h(px(28.))
-            .px(px(7.))
-            .rounded(px(6.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_pointer()
-            .text_size(px(11.5))
-            .font_weight(if active {
-                FontWeight::SEMIBOLD
-            } else {
-                FontWeight::NORMAL
-            })
-            // 激活态与图标钮、标签胶囊同一套：accent_soft 浅底 + accent 文字。
-            .text_color(if active { p.accent } else { p.text_secondary })
-            .bg(if active {
-                p.accent_soft
-            } else {
-                alpha_mul(p.hover, hover)
-            })
-            .child(label)
-            .on_hover(cx.listener(move |this, h: &bool, _, cx| {
-                this.set_hover_target(key, if *h { 1. } else { 0. });
-                cx.notify();
-            }))
-    }
 }
 
 #[cfg(test)]

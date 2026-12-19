@@ -116,12 +116,14 @@ fn open_url_in_browser(url: &str) {
 }
 
 mod widgets;
+mod trash_panel;
 pub(crate) mod popovers;
 mod export_popover;
 pub(crate) mod tag_batch;
 mod panel;
 mod article_fields;
 mod image_panel;
+mod meta_more;
 mod rating;
 mod sources;
 mod video_info;

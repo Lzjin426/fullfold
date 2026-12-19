@@ -173,6 +173,7 @@ fn site_row_icon_el(icon: SiteRowIcon, p: &crate::palette::Palette) -> AnyElemen
 }
 
 mod banners;
+mod compact_filter;
 mod filter_color;
 mod filter_picker;
 pub(crate) mod filter_popup;
@@ -381,7 +382,7 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn marquee_rows_hits_only_intersecting_tiles() {
-        // 3 列 × 200px 卡片、行高 202 + 12 gap、顶部安全区 56。
+        // 3 列 × 200px 方格（1:1，边长 200）+ 12 gap、顶部安全区 56。
         let layout = MarqueeLayout {
             mode: ViewMode::Rows,
             cols: 3,
@@ -390,7 +391,7 @@ mod tests {
             tile_scale: 240.0,
             top_h: TOP_SAFE_H,
         };
-        let row_h = (240.0f32 * 0.84).round() + GRID_GAP;
+        let row_h = 200.0 + GRID_GAP;
         // 只框第 0 行的第 0、1 两张卡。
         let hits = marquee_index_hits(&layout, 9, 0.0, TOP_SAFE_H, 410.0, TOP_SAFE_H + 60.0);
         assert_eq!(hits, vec![0, 1]);
@@ -474,7 +475,7 @@ fn marquee_index_hits(
         ViewMode::Rows => {
             let cols = layout.cols.max(1);
             let gap = GRID_GAP;
-            let row_tile_h = (layout.tile_scale * 0.84).clamp(130.0, 260.0).round();
+            let row_tile_h = layout.tile_w;
             let row_h = row_tile_h + gap;
             let first_row = (((y0 - layout.top_h) / row_h).floor().max(0.0)) as usize;
             let last_row = (((y1 - layout.top_h) / row_h).ceil().max(0.0)) as usize;

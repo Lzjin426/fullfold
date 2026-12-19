@@ -596,40 +596,73 @@ impl AppView {
                     .flex_shrink_0()
                     .child(self.global_search_btn(compact_search, cx))
                     .child(filter_btn);
-                let group2 = pill_group(&p).flex_shrink_0().child(
-                    self.pill_inner_btn_tipped(
-                        "tb:import",
-                        IconName::Plus,
-                        self.navigation.popup == Some(PopupKind::ImportMenu) && !self.navigation.popup_anchor_left,
-                        self.lib.is_some() && self.interaction.import.is_none(),
-                        false,
-                        crate::i18n::t("导入"),
-                        Some(&crate::ui::shortcuts::command_combo_label("item.paste")),
-                    )
-                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                        this.set_hover_target("tb:import", if *h { 1. } else { 0. });
-                        if *h {
-                            this.tip_enter("toolbar", "tb:import");
-                        } else {
-                            this.tip_leave("toolbar", "tb:import");
-                        }
-                        cx.notify();
-                    }))
-                    .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                        this.tip_press("toolbar", "tb:import");
-                        cx.notify();
-                    }))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        if this.lib.is_some() && this.interaction.import.is_none() {
-                            if this.navigation.popup == Some(PopupKind::ImportMenu) && !this.navigation.popup_anchor_left {
-                                this.close_popup();
+                let group2 = if self.navigation.nav == NavSel::Trash {
+                    // 回收站顶栏：导入「+」位置改为「清空」；整仓为空时不显示清空入口。
+                    let mut group = pill_group(&p).flex_shrink_0();
+                    if self.trash_total() > 0 {
+                        let key = "tb:empty-trash";
+                        let hover = self.hover_value(key);
+                        group = group.child(
+                            div()
+                                .id(key)
+                                .h(px(24.))
+                                .px(px(8.))
+                                .rounded(px(7.))
+                                .bg(alpha_mul(p.hover, hover))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(crate::palette::mix(p.text_secondary, p.text, hover))
+                                .child(crate::i18n::t("清空"))
+                                .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                    this.set_hover_target("tb:empty-trash", if *h { 1. } else { 0. });
+                                    cx.notify();
+                                }))
+                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    this.open_confirm_empty_trash_dialog(cx);
+                                })),
+                        );
+                    }
+                    group
+                } else {
+                    pill_group(&p).flex_shrink_0().child(
+                        self.pill_inner_btn_tipped(
+                            "tb:import",
+                            IconName::Plus,
+                            self.navigation.popup == Some(PopupKind::ImportMenu) && !self.navigation.popup_anchor_left,
+                            self.lib.is_some() && self.interaction.import.is_none(),
+                            false,
+                            crate::i18n::t("导入"),
+                            Some(&crate::ui::shortcuts::command_combo_label("item.paste")),
+                        )
+                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                            this.set_hover_target("tb:import", if *h { 1. } else { 0. });
+                            if *h {
+                                this.tip_enter("toolbar", "tb:import");
                             } else {
-                                this.open_popup(PopupKind::ImportMenu, false);
+                                this.tip_leave("toolbar", "tb:import");
                             }
-                        }
-                        cx.notify();
-                    })),
-                );
+                            cx.notify();
+                        }))
+                        .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                            this.tip_press("toolbar", "tb:import");
+                            cx.notify();
+                        }))
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            if this.lib.is_some() && this.interaction.import.is_none() {
+                                if this.navigation.popup == Some(PopupKind::ImportMenu) && !this.navigation.popup_anchor_left {
+                                    this.close_popup();
+                                } else {
+                                    this.open_popup(PopupKind::ImportMenu, false);
+                                }
+                            }
+                            cx.notify();
+                        })),
+                    )
+                };
                 // 信息栏开关收在「导入」之后，既有按钮顺序与位置语义不变。
                 let group2 = group2.child(inspector_btn);
                 bar = bar.child(group1).child(group2);

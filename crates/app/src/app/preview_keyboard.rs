@@ -157,8 +157,20 @@ impl AppView {
                             self.close_preview();
                             self.grid_focus.focus(window, cx);
                         }
-                        "left" => self.preview_step(-1, cx),
-                        "right" => self.preview_step(1, cx),
+                        "left" => {
+                            if self.preview_source() != PreviewSource::Gallery
+                                || self.preview_neighbor_index(-1).is_some()
+                            {
+                                self.preview_step(-1, cx);
+                            }
+                        }
+                        "right" => {
+                            if self.preview_source() != PreviewSource::Gallery
+                                || self.preview_neighbor_index(1).is_some()
+                            {
+                                self.preview_step(1, cx);
+                            }
+                        }
                         "f" if !cmd => {
                             // 预留：不再有星标动作，吞掉裸 F 避免落到输入上下文。
                         }

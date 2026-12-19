@@ -9,6 +9,8 @@ pub(crate) struct InteractionState {
     pub(crate) import: Option<ImportAnim>,
     pub(crate) import_hint: Option<(String, Instant)>,
     pub(crate) exif_open: bool,
+    /// 检查器「更多」折叠：评分 / 出处 / EXIF 默认收起，不删原有能力。
+    pub(crate) meta_more_open: bool,
     pub(crate) clipboard_hint: Option<(String, Instant)>,
     /// 外部文件拖入的路径数（0 = 无拖放高亮）
     pub(crate) drag_count: usize,

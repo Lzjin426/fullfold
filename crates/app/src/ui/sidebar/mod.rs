@@ -32,6 +32,9 @@ const SIDEBAR_ROW_PAD: f32 = 10.0;
 const SIDEBAR_ICON_SLOT: f32 = 16.0;
 const SIDEBAR_ROW_GAP: f32 = 8.0;
 
+/// 空回收站不弹出没有条目的右键空壳。
+fn should_open_trash_nav_menu(trash_total: usize) -> bool { trash_total > 0 }
+
 /// 底部极简栏几何：左右内边距、右侧「主题 / 设置」按钮尺寸与间距。
 const BOTTOM_BAR_PAD_X: f32 = 10.0;
 const BOTTOM_BAR_ACTION_SIZE: f32 = 28.0;
@@ -423,6 +426,9 @@ impl AppView {
                     MouseButton::Right,
                     cx.listener(|this, ev: &MouseDownEvent, _, cx| {
                         cx.stop_propagation();
+                        if !should_open_trash_nav_menu(this.trash_total()) {
+                            return;
+                        }
                         this.show_context_menu(ContextMenu {
                             kind: ContextMenuKind::TrashNav,
                             pos: ev.position,
@@ -707,7 +713,13 @@ impl AppView {
 
 #[cfg(test)]
 mod tests {
-    use super::{bottom_bar_library_width, SIDEBAR_ICON_SLOT, SIDEBAR_ROW_GAP, SIDEBAR_ROW_PAD};
+    use super::{bottom_bar_library_width, should_open_trash_nav_menu, SIDEBAR_ICON_SLOT, SIDEBAR_ROW_GAP, SIDEBAR_ROW_PAD};
+
+    #[::core::prelude::v1::test]
+    fn empty_trash_never_opens_a_context_shell() {
+        assert!(!should_open_trash_nav_menu(0));
+        assert!(should_open_trash_nav_menu(2));
+    }
 
     fn text_left(indent: f32) -> f32 {
         SIDEBAR_ROW_PAD + indent + SIDEBAR_ICON_SLOT + SIDEBAR_ROW_GAP

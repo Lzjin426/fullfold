@@ -63,10 +63,15 @@ impl AppView {
     /// 详情画布未测量前的兜底矩形（首帧后由 canvas 探针回写真实 bounds）。
     fn detail_canvas_rect(&self) -> ViewerRect {
         let detail_h = self.viewport_h.max(300.0);
-        let canvas_h = (detail_h - 52.0 - 76.0).max(120.0);
+        let legacy_quiet = self.preview_source() == PreviewSource::Quiet;
+        let (top, canvas_h) = if legacy_quiet {
+            (52.0, (detail_h - 52.0 - 76.0).max(120.0))
+        } else {
+            (0.0, (detail_h - 76.0).max(120.0))
+        };
         let canvas_w = (self.collection.content_w - 1.0).max(240.0);
         let sidebar_w = self.chrome.sidebar_spring.value.max(0.0);
-        ViewerRect::new(sidebar_w, 52.0, canvas_w, canvas_h)
+        ViewerRect::new(sidebar_w, top, canvas_w, canvas_h)
     }
 
     /// 当前查看器视口的精确几何（优先使用 canvas 实测 bounds）。
@@ -171,7 +176,19 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         if let Some(delta) = self.apply_viewer_scroll(surface, ev) {
-            self.preview_step(delta, cx);
+            let detailed_gallery = self
+                .modal
+                .overlay
+                .as_ref()
+                .is_some_and(|ov| ov.mode == PreviewMode::Detail)
+                && self.preview_source() == PreviewSource::Gallery;
+            if detailed_gallery {
+                if self.preview_neighbor_index(delta).is_some() {
+                    self.preview_step(delta, cx);
+                }
+            } else {
+                self.preview_step(delta, cx);
+            }
         }
     }
 

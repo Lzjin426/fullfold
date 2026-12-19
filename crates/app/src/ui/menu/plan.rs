@@ -22,8 +22,10 @@ pub(crate) enum MenuEntry {
     OpenDetail,
     /// 在独立单图对照窗中打开（仅单张图片）。
     CompareWindow,
-    /// 打开标签编辑（复用现有标签选择器）。
+    /// 打开标签编辑浮卡（单/多选共用）。
     EditTags,
+    /// 展开「更多」二级菜单（保留主层未列出的全部旧操作）。
+    More,
     /// 原位重命名当前图片标题（复用信息栏标题编辑）。
     RenameItem,
     /// 归档 / 取消归档当前选中项（复用 E 快捷键语义）。
@@ -38,6 +40,7 @@ pub(crate) enum MenuEntry {
     OpenExternal,
     FolderPicker(String),
     Restore,
+    RestoreAll,
     Trash(String),
     Purge,
     NewSubfolder,
@@ -140,7 +143,29 @@ pub(crate) fn item_menu_plan(
 ) -> Vec<Vec<MenuEntry>> {
     let single = sel.total == 1;
 
-    // 单张图片（非回收站）：V9 交互样例的三段式层次，既有复制/定位/笔记库导出保留在后续分组。
+    // 回收站条目：只给 恢复 / 彻底删除（文案无省略号，危险色只在彻底删除）。
+    if in_trash && sel.total > 0 {
+        return vec![vec![MenuEntry::Restore], vec![MenuEntry::Purge]];
+    }
+
+    // 多选图片：复制 N 张 / 导出… ─ 编辑标签 / 移至文件夹… ─ 移入回收站。
+    if !single && sel.images == sel.total && primary == Some(ItemKind::Image) && !in_trash {
+        return vec![
+            vec![
+                MenuEntry::Copy(crate::i18n::tf("复制 {} 张", &[("0", format!("{}", sel.total))])),
+                MenuEntry::MediaExport(crate::i18n::t("导出…").into()),
+            ],
+            vec![
+                MenuEntry::EditTags,
+                MenuEntry::FolderPicker(crate::i18n::t("移至文件夹…").into()),
+            ],
+            vec![MenuEntry::Trash(crate::i18n::t("移入回收站").into())],
+        ];
+    }
+
+    // 单张图片（非回收站）：① 快速查看 / 打开详情 / 独立对照窗
+    // ② 导出… / 编辑标签 / 重命名 / 移到文件夹… / 归档 / 更多… ③ 移入回收站。
+    // 旧辅助操作收进「更多」二级菜单，不静默删除。
     if single && primary == Some(ItemKind::Image) && !in_trash {
         let open = vec![
             MenuEntry::Open(ItemKind::Image),
@@ -160,22 +185,10 @@ pub(crate) fn item_menu_plan(
                 }
                 .into(),
             ),
+            MenuEntry::More,
         ];
-        let mut legacy = vec![
-            MenuEntry::QuietExport(quiet_export_label(sel.total)),
-            MenuEntry::ObsidianExport(obsidian_export_label(sel.total)),
-        ];
-        if primary_url.is_some() {
-            legacy.push(MenuEntry::OpenUrl);
-        }
-        legacy.push(MenuEntry::Copy(copy_label(sel)));
-        if primary_url.is_some() {
-            legacy.push(MenuEntry::CopyUrl);
-        }
-        legacy.push(MenuEntry::Reveal);
-        legacy.push(MenuEntry::OpenExternal);
         let danger = vec![MenuEntry::Trash(trash_label(sel.total))];
-        return vec![open, organize, legacy, danger];
+        return vec![open, organize, danger];
     }
 
     // 视频条目专用菜单：下载 / 系统播放器 / 原网页 / 复制链接，绝不出现图片类导出。
@@ -254,12 +267,34 @@ pub(crate) fn item_menu_plan(
     vec![open, copy, organize, danger]
 }
 
+/// 单张图片右键「更多」二级菜单：导出到笔记库 / 原网页 / 复制 / 定位 / 外部打开。
+pub(crate) fn item_more_menu_plan(
+    sel: &SelectionSummary,
+    primary_url: Option<&str>,
+) -> Vec<Vec<MenuEntry>> {
+    let exports = vec![
+        MenuEntry::QuietExport(quiet_export_label(sel.total)),
+        MenuEntry::ObsidianExport(obsidian_export_label(sel.total)),
+    ];
+    let mut links = Vec::new();
+    if primary_url.is_some() {
+        links.push(MenuEntry::OpenUrl);
+    }
+    links.push(MenuEntry::Copy(copy_label(sel)));
+    if primary_url.is_some() {
+        links.push(MenuEntry::CopyUrl);
+    }
+    links.push(MenuEntry::Reveal);
+    links.push(MenuEntry::OpenExternal);
+    vec![exports, links]
+}
+
 /// 文件夹右键菜单（V9 文件夹稿）：顶部色板 → 重命名 / 新建文件夹（子文件夹可移至根目录）
 /// → 删除文件夹（单独一组并用 danger 色）。
 pub(crate) fn folder_menu_plan(is_child: bool) -> Vec<Vec<MenuEntry>> {
     let mut actions = vec![MenuEntry::RenameFolder, MenuEntry::NewSubfolder];
     if is_child {
-        actions.push(MenuEntry::MoveToRoot);
+        actions.push(MenuEntry::More);
     }
     vec![
         vec![MenuEntry::FolderColor],
@@ -268,10 +303,15 @@ pub(crate) fn folder_menu_plan(is_child: bool) -> Vec<Vec<MenuEntry>> {
     ]
 }
 
+/// 子文件夹「更多」子菜单：保留原「移至根目录」低频能力，不挤占主菜单。
+pub(crate) fn folder_more_menu_plan() -> Vec<Vec<MenuEntry>> {
+    vec![vec![MenuEntry::MoveToRoot]]
+}
+
 pub(crate) fn tag_menu_plan() -> Vec<Vec<MenuEntry>> {
     vec![vec![MenuEntry::DeleteTag]]
 }
 
 pub(crate) fn trash_nav_menu_plan() -> Vec<Vec<MenuEntry>> {
-    vec![vec![MenuEntry::EmptyTrash]]
+    vec![vec![MenuEntry::RestoreAll], vec![MenuEntry::EmptyTrash]]
 }

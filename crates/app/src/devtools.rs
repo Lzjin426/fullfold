@@ -504,13 +504,12 @@ pub(crate) fn apply_after_list(
         cx.notify();
     }
 
-    // 统一弹窗截图证据：`dialog=newfolder|newtag|rename|deletefolder|purge|emptytrash`。
+    // 统一弹窗截图证据：`dialog=newfolder|rename|deletefolder|purge|emptytrash`。
     if let Some(kind) = value(&spec, "dialog") {
         match kind.to_ascii_lowercase().as_str() {
             "newfolder" | "new-folder" => {
                 app.open_new_folder_dialog(None, None, window, cx);
             }
-            "newtag" | "new-tag" => app.open_new_tag_dialog(window, cx),
             "rename" => {
                 if let Some(folder) = app.collection.folders.first() {
                     app.open_rename_folder_dialog(
@@ -712,6 +711,7 @@ fn start_command_watch(window: &mut Window, cx: &mut Context<AppView>) {
 /// 执行一条命令文件指令；动作全部走真实界面路径（与用户点击同一条链路）。
 mod commands;
 mod commands_export;
+mod context_name;
 mod commands_external;
 mod commands_video;
 mod eagle_dev;

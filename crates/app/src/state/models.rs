@@ -4,8 +4,8 @@ use super::dialog_kind::DialogKind;
 // ---------- 右键上下文菜单 & 弹窗 ----------
 #[derive(Clone)]
 pub(crate) enum ContextMenuKind {
-    Item(ItemId),
-    Folder { id: FolderId, name: String },
+    Item(ItemId), ItemMore(ItemId),
+    DetailMore, Folder { id: FolderId, name: String }, FolderMore { id: FolderId, name: String },
     Tag(String),
     TrashNav,
     /// Quiet 仓库条目右键：只提供「移除此仓库」（仅移除引用，不删 Quiet 文件）。

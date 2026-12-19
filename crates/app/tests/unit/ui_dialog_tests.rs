@@ -1,4 +1,4 @@
-use super::{dialog_meta, dialog_validate, dialog_validate_for_state, primary_style};
+use super::{dialog_meta, dialog_validate, dialog_validate_for_state, normalize_new_tag_input, primary_style, validate_new_tag};
 use crate::api::{Folder, TagCount};
 use crate::palette::Palette;
 use crate::{AppSpace, DialogKind};
@@ -57,14 +57,6 @@ fn eight_scenarios_have_exact_metadata() {
             false,
         ),
         (
-            DialogKind::NewTag,
-            AppSpace::Clips,
-            "新建标签",
-            "将添加到当前剪藏标签列表",
-            "创建",
-            false,
-        ),
-        (
             DialogKind::ConfirmDeleteFolder {
                 id: "f1".into(),
                 name: "机械设计".into(),
@@ -87,17 +79,14 @@ fn eight_scenarios_have_exact_metadata() {
         ),
         (
             DialogKind::ConfirmEmptyTrash {
-                summary: crate::PurgeSummary {
-                    articles: 2,
-                    videos: 1,
-                    images: 3,
-                },
+                library_name: "示例图库".into(),
+                count: 6,
             },
             AppSpace::Gallery,
-            "确认清空回收站？",
-            "此操作不可撤销",
-            "永久清空",
-            true,
+            "清空回收站？",
+            "",
+            "清空回收站",
+            false,
         ),
         (
             DialogKind::ConfirmPurge {
@@ -141,9 +130,6 @@ fn eight_scenarios_have_exact_metadata() {
         AppSpace::Clips,
     );
     assert_eq!(root.subtitle, "将创建在剪藏根目录");
-    let tag = dialog_meta(&DialogKind::NewTag, AppSpace::Gallery);
-    assert_eq!(tag.subtitle, "将添加到当前图库标签列表");
-    assert_eq!(tag.input_icon, Some(gpui_kit::assets::IconName::Hash));
     let blank_parent = dialog_meta(
         &DialogKind::NewFolder {
             parent: Some("p".into()),
@@ -237,24 +223,17 @@ fn folder_validation_matrix() {
 }
 
 #[::core::prelude::v1::test]
-fn tag_validation_strips_hash_and_rejects_duplicate() {
-    let folders = vec![];
+fn inline_tag_validation_reuses_hash_normalization_and_duplicate_rules() {
     let tags = vec![tag("待读")];
-    let kind = DialogKind::NewTag;
-    let result = dialog_validate(&kind, "  #待读  ", &folders, &tags, AppSpace::Gallery);
+    assert_eq!(normalize_new_tag_input("  ## #新标签  "), "新标签");
+    let result = validate_new_tag("  #待读  ", &tags);
     assert!(!result.can_confirm);
     assert_eq!(result.error.as_deref(), Some("标签「#待读」已存在"));
-    let fresh = dialog_validate(&kind, "  ## #新标签  ", &folders, &tags, AppSpace::Clips);
+    let fresh = validate_new_tag("  ## #新标签  ", &tags);
     assert!(fresh.can_confirm);
     assert_eq!(fresh.value, "新标签");
-    assert!(!dialog_validate(&kind, " # ", &folders, &tags, AppSpace::Clips).can_confirm);
-    let bypass = dialog_validate(
-        &kind,
-        "## #foo",
-        &folders,
-        &[tag("foo")],
-        AppSpace::Clips,
-    );
+    assert!(!validate_new_tag(" # ", &tags).can_confirm);
+    let bypass = validate_new_tag("## #foo", &[tag("foo")]);
     assert!(!bypass.can_confirm, "连续 # 与空格不能绕过查重");
     assert_eq!(bypass.error.as_deref(), Some("标签「#foo」已存在"));
 }

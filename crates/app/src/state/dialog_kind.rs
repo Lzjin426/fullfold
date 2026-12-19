@@ -9,7 +9,6 @@ pub(crate) enum DialogKind {
         parent: Option<FolderId>,
         parent_name: Option<String>,
     },
-    NewTag,
     ConfirmDeleteTag {
         name: String,
     },
@@ -27,7 +26,8 @@ pub(crate) enum DialogKind {
         noted_highlights: bool,
     },
     ConfirmEmptyTrash {
-        summary: PurgeSummary,
+        library_name: String,
+        count: usize,
     },
     ConfirmPurge {
         ids: Vec<ItemId>,

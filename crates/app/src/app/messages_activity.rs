@@ -556,7 +556,7 @@ impl AppView {
                 }
                 Err(e) => {
                     self.pending_deleted_folder = None;
-                    self.clear_pending_tag_notice(what);
+                    self.clear_pending_tag_notice(what, Some(e.as_str()), window, cx);
                     // 改色失败：本地乐观值还没落盘，重拉盘上状态让侧栏回滚。
                     if let Some(job) = folder_resync_job_after_failure(what, self.space.scope()) {
                         self.bg.send(job);

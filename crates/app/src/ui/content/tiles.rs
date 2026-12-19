@@ -3,6 +3,9 @@
 use super::*;
 use crate::ui::compare_window::DragOutPayload;
 
+/// 图库卡片圆角：对齐最新主稿 10px，仅作用于图库卡片，不改右栏共享令牌。
+const GALLERY_CARD_RADIUS: f32 = 10.0;
+
 /// 卡片尺寸角标是离散悬停层：只看当前真实悬停卡片，绝不随 hover 淡出浮点延迟残留。
 pub(crate) fn tile_size_badge_visible(hovered: bool, is_article: bool) -> bool {
     hovered && !is_article
@@ -69,17 +72,16 @@ impl AppView {
         let drag_h = height;
         let _ = window;
 
-        // 卡片统一 RADIUS_CARD(12)：选中态外框 12 − 2px 描边 − 2.5px 垫 ≈ 8；
-        // 普通态内层紧贴 1px 边框，用精确内圆角避免抗锯齿白角渗边。
+        // 主稿 10px 卡片圆角；选中态蓝外框 2px + 1.5px 纸色留缝，不把勾选角标带给单选。
         let inner_radius = if selected {
-            8.0
+            GALLERY_CARD_RADIUS - 3.5
         } else {
-            crate::palette::RADIUS_CARD
+            GALLERY_CARD_RADIUS
         };
         let media_radius = if selected {
             inner_radius
         } else {
-            inner_border_radius(crate::palette::RADIUS_CARD, 1.0)
+            inner_border_radius(GALLERY_CARD_RADIUS, 1.0)
         };
         let is_article = item.kind == ItemKind::Article;
         let is_video = item.kind == ItemKind::Video;
@@ -255,9 +257,9 @@ impl AppView {
                         .absolute()
                         .top(px(8.))
                         .left(px(8.))
-                        .w(px(20.))
-                        .h(px(20.))
-                        .rounded(px(10.))
+                        .w(px(19.))
+                        .h(px(19.))
+                        .rounded(px(9.5))
                         .bg(p.accent)
                         .border_1()
                         .border_color(hsla(0., 0., 1., 0.9))
@@ -326,10 +328,10 @@ impl AppView {
             .h(px(exit_h))
             .left(px(exit_dx))
             .top(px(exit.shift_y))
-            .rounded(px(crate::palette::RADIUS_CARD))
+            .rounded(px(GALLERY_CARD_RADIUS))
             .when(selected, |d| {
                 d.bg(p.canvas)
-                    .p(px(2.5))
+                    .p(px(1.5))
                     .border_2()
                     .border_color(p.accent)
             })

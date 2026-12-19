@@ -141,6 +141,8 @@ impl AppView {
     /// 打开锚定菜单（右键/色板/导入目标）时的唯一收口。
     pub(crate) fn show_context_menu(&mut self, menu: ContextMenu) {
         self.dismiss_transient_overlays();
+        self.navigation.context_menu_parent = None;
+        self.navigation.context_menu_focus_restore = false;
         self.navigation.context_menu = Some(menu);
     }
 

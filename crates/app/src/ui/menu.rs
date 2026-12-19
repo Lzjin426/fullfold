@@ -144,6 +144,9 @@ pub(crate) fn menu_choice_item<V: MenuHost>(
         .when(checked, |d| {
             d.child(icon_el(IconName::Check, 13., p.accent))
         })
+        .focusable()
+        .tab_index(0)
+        .focus_visible(move |s| s.bg(alpha_mul(p.accent_soft, 0.9)))
         .on_hover(cx.listener(move |this, h: &bool, _, cx| {
             this.set_menu_hover(&key_s, if *h { 1. } else { 0. });
             cx.notify();
@@ -182,6 +185,15 @@ fn menu_item_base<V: MenuHost>(
         .items_center()
         .cursor_pointer()
         .child(icon)
+        .focusable()
+        .tab_index(0)
+        .focus_visible(move |s| {
+            s.bg(if danger {
+                alpha_mul(p.hover, 0.9)
+            } else {
+                alpha_mul(p.accent_soft, 0.9)
+            })
+        })
         .child(
             div()
                 .flex_1()

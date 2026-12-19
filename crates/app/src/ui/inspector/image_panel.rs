@@ -529,11 +529,6 @@ impl AppView {
             .child(note_sec);
         col = col.child(facts);
 
-        // 4b. 星级评分与剪藏出处（仅图库图片；两者都无内容时不占位）
-        if self.rating_selection().is_some() || !item.sources.is_empty() {
-            col = col.child(self.render_inspector_meta_extras(item, cx));
-        }
-
         // 5. 图片详情（上细线分隔：尺寸 / 格式 / 大小 / 文件名 / 添加于 / 原路径 / 来源）
         let mut meta_rows = v_flex()
             .gap(px(metrics::SPACE_8))
@@ -556,9 +551,9 @@ impl AppView {
                 .child(meta_rows),
         );
 
-        // 6. EXIF 折叠（全空隐藏）
-        if let Some(exif_sec) = self.render_exif_section(exif, cx) {
-            col = col.child(exif_sec);
+        // 6. 「更多」折叠：评分 / 出处 / EXIF 默认收起，展开后沿用既有只读控件与数据。
+        if let Some(more) = self.render_inspector_meta_more(item, exif, cx) {
+            col = col.child(more);
         }
         col
     }

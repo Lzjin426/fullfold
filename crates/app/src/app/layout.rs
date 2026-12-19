@@ -194,7 +194,8 @@ impl AppView {
                 self.collection.mason_h = 0.0;
             }
             ViewMode::Rows => {
-                let row_tile_h = (self.navigation.tile_scale * 0.84).clamp(130.0, 260.0).round();
+                // 方格模式固定 1:1：边长等于列宽，不再按密度取等高行高。
+                let row_tile_h = self.collection.tile_w;
                 rows.push(size(px(self.collection.avail_w), px(top_h)));
                 let rc = n.div_ceil(self.collection.cols.max(1));
                 for _ in 0..rc {

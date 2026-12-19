@@ -17,7 +17,7 @@ impl AppView {
         let total_rows = self.collection.rows.len();
         // 虚拟列表给的 range.start 就是首个可见带；跨桶卡片只在这个带里渲染一次。
         let first_visible_band = range.start;
-        let row_tile_h = (self.navigation.tile_scale * 0.84).clamp(130.0, 260.0).round();
+        let row_tile_h = self.collection.tile_w;
         let mut out: Vec<AnyElement> = Vec::with_capacity(range.len());
 
         if self.space == AppSpace::Clips {

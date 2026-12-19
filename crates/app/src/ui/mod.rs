@@ -1,3 +1,4 @@
+pub(crate) mod apple_icon;
 pub mod card_exit;
 pub mod compare_window;
 pub mod content;

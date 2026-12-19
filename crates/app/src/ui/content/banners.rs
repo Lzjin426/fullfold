@@ -66,7 +66,11 @@ impl AppView {
                 _ => {
                     let cols = self.collection.cols.max(1);
                     let tile_w = self.collection.tile_w;
-                    let tile_h = (self.navigation.tile_scale * 0.84).clamp(130.0, 260.0);
+                    let tile_h = if self.navigation.view_mode == ViewMode::Rows {
+                        tile_w
+                    } else {
+                        (self.navigation.tile_scale * 0.84).clamp(130.0, 260.0)
+                    };
                     for _ in 0..4 {
                         let mut row = h_flex().w_full().gap(px(GRID_GAP));
                         for _ in 0..cols {
@@ -80,7 +84,7 @@ impl AppView {
         layer
     }
 
-    /// 顶部动态上下文横幅：回收站常驻操作栏 / 已选筛选条件条（优先于收件箱提示） / 收件箱处理条
+    /// 顶部动态上下文横幅：已选筛选条件条（优先于收件箱提示） / 收件箱处理条
     pub(super) fn render_top_banner(&self, cx: &mut Context<Self>) -> Option<Div> {
         let p = self.palette;
         let is_clips = self.space == AppSpace::Clips;
@@ -97,143 +101,6 @@ impl AppView {
             .gap(px(6.))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
         let mut has_rows = false;
-
-        // 1. 回收站常驻横幅
-        if self.navigation.nav == NavSel::Trash {
-            let sel_n = self.collection.selection.len();
-            let total_trash = self.collection.items.len();
-            let sel_ids = self.collection.selection.clone();
-            let sel_ids_purge = self.collection.selection.clone();
-            let all_ids: Vec<String> = self.collection.items.iter().map(|i| i.id.clone()).collect();
-
-            let mut right_actions = h_flex().gap(px(5.)).items_center().flex_shrink_0();
-            if sel_n > 0 {
-                let restore_hover = self.hover_value("trash-bar:restore-sel");
-                let purge_hover = self.hover_value("trash-bar:purge-sel");
-                right_actions = right_actions
-                    .child(
-                        text_button(
-                            &p,
-                            "trash-bar:restore-sel",
-                            TextButtonKind::Primary,
-                            restore_hover,
-                        )
-                        .h(px(24.))
-                        .px(px(8.))
-                        .text_size(px(11.5))
-                        .cursor_pointer()
-                        .child(crate::i18n::tf("恢复({sel_n})", &[("sel_n", format!("{}", sel_n))]))
-                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                            this.set_hover_target(
-                                "trash-bar:restore-sel",
-                                if *h { 1. } else { 0. },
-                            );
-                            cx.notify();
-                        }))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.bg.send(Job::Restore(sel_ids.clone()));
-                            this.show_notice(crate::i18n::tf("已恢复 {sel_n} 项", &[("sel_n", format!("{}", sel_n))]));
-                            cx.notify();
-                        })),
-                    )
-                    .child(
-                        text_button(
-                            &p,
-                            "trash-bar:purge-sel",
-                            TextButtonKind::DangerSoft,
-                            purge_hover,
-                        )
-                        .h(px(24.))
-                        .px(px(8.))
-                        .text_size(px(11.5))
-                        .cursor_pointer()
-                        .child(crate::i18n::t("彻底删除"))
-                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                            this.set_hover_target(
-                                "trash-bar:purge-sel",
-                                if *h { 1. } else { 0. },
-                            );
-                            cx.notify();
-                        }))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.open_confirm_purge_dialog(sel_ids_purge.clone(), cx);
-                        })),
-                    );
-            } else if total_trash > 0 {
-                let all_hover = self.hover_value("trash-bar:restore-all");
-                right_actions = right_actions.child(
-                    text_button(
-                        &p,
-                        "trash-bar:restore-all",
-                        TextButtonKind::Secondary,
-                        all_hover,
-                    )
-                    .h(px(24.))
-                    .px(px(8.))
-                    .text_size(px(11.5))
-                    .cursor_pointer()
-                    .child(crate::i18n::t("全部恢复"))
-                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                        this.set_hover_target("trash-bar:restore-all", if *h { 1. } else { 0. });
-                        cx.notify();
-                    }))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.bg.send(Job::Restore(all_ids.clone()));
-                        this.show_notice(crate::i18n::t("已恢复回收站全部条目").into());
-                        cx.notify();
-                    })),
-                );
-            }
-
-            if total_trash > 0 {
-                let empty_hover = self.hover_value("trash-bar:empty");
-                right_actions = right_actions.child(
-                    text_button(&p, "trash-bar:empty", TextButtonKind::DangerSoft, empty_hover)
-                        .h(px(24.))
-                        .px(px(8.))
-                        .text_size(px(11.5))
-                        .cursor_pointer()
-                        .child(crate::i18n::t("清空"))
-                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                            this.set_hover_target("trash-bar:empty", if *h { 1. } else { 0. });
-                            cx.notify();
-                        }))
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.open_confirm_empty_trash_dialog(cx);
-                        })),
-                );
-            }
-
-            rows = rows.child(
-                h_flex()
-                    .w_full()
-                    .h(px(34.))
-                    .px(px(10.))
-                    .gap(px(6.))
-                    .rounded(px(9.))
-                    .bg(p.subtle)
-                    .border_1()
-                    .border_color(p.divider)
-                    .items_center()
-                    .justify_between()
-                    .overflow_hidden()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .text_size(px(11.5))
-                            .text_color(p.text_secondary)
-                            .text_ellipsis()
-                            .child(if is_clips {
-                                crate::i18n::tf("回收站 · {total_trash} 项", &[("total_trash", format!("{}", total_trash))])
-                            } else {
-                                crate::i18n::tf("回收站共 {total_trash} 项 · 右键或点右侧按钮可恢复与彻底删除", &[("total_trash", format!("{}", total_trash))])
-                            }),
-                    )
-                    .child(right_actions),
-            );
-            has_rows = true;
-        }
 
         // 2. 已选条件条（唯一）：搜索词 + 文件夹/标签/类型/颜色/格式/整理状态芯片。
         //    所有入口都写同一份 `conds`；清除只有一处（连同搜索词一起清空）。

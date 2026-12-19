@@ -2,6 +2,31 @@
 
 use super::*;
 
+/// 外部仓库接入选择菜单：与紧凑菜单同宽同高，只保留标题与图标+名称条目。
+pub(crate) const EXTERNAL_REPO_PANEL_W: f32 = menu_metrics::WIDTH;
+pub(crate) const EXTERNAL_REPO_HEADER_H: f32 = menu_metrics::ROW_H;
+pub(crate) const EXTERNAL_REPO_ROW_H: f32 = menu_metrics::ROW_H;
+pub(crate) const EXTERNAL_REPO_OPTION_COUNT: usize = 5;
+pub(crate) const EXTERNAL_REPO_EST_HEIGHT: f32 =
+    EXTERNAL_REPO_HEADER_H + EXTERNAL_REPO_ROW_H * EXTERNAL_REPO_OPTION_COUNT as f32;
+
+/// 紧凑接入菜单条目：只有图标语义（kind）与名称，不再携带解释副标题。
+pub(crate) fn external_repo_add_entries(
+    apple_supported: bool,
+) -> Vec<(&'static str, fullfold_core::config::settings::ExternalRepoKind, &'static str)> {
+    use fullfold_core::config::settings::ExternalRepoKind as K;
+    let mut options = vec![
+        ("ext:add:quiet", K::Quiet, crate::i18n::t("Quiet 仓库")),
+        ("ext:add:obsidian", K::Obsidian, crate::i18n::t("Obsidian 仓库")),
+    ];
+    if apple_supported {
+        options.push(("ext:add:apple", K::ApplePhotos, crate::i18n::t("iCloud 照片")));
+    }
+    options.push(("ext:add:eagle", K::Eagle, crate::i18n::t("Eagle 图库")));
+    options.push(("ext:add:folder", K::Folder, crate::i18n::t("本机文件夹")));
+    options
+}
+
 /// 外部仓库 `+` 弹出块定位：从触发点向右下方展开并夹紧在窗口可视区内。
 ///
 /// 水平与垂直都只做「向右下偏移 + 越界回夹」，与侧栏右键菜单同一方向手感；
@@ -33,7 +58,7 @@ impl AppView {
         let is_gallery = self.space == AppSpace::Gallery;
         let panel_w = match kind {
             PopupKind::ImportMenu => menu_metrics::WIDTH,
-            PopupKind::ExternalRepoAdd => 264.0,
+            PopupKind::ExternalRepoAdd => EXTERNAL_REPO_PANEL_W,
             PopupKind::Filter => super::filter_popup::FILTER_PANEL_W,
             PopupKind::ReaderMore => menu_metrics::WIDTH,
         };
@@ -58,68 +83,26 @@ impl AppView {
             PopupKind::ExternalRepoAdd => {
                 menu.block();
                 menu.push(
-                    v_flex()
+                    h_flex()
+                        .h(px(EXTERNAL_REPO_HEADER_H))
                         .px(px(menu_metrics::ROW_PAD_X))
-                        .pt(px(2.))
-                        .pb(px(4.))
-                        .gap(px(1.))
+                        .items_center()
                         .child(
                             div()
                                 .text_size(px(menu_metrics::FONT))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(p.text)
                                 .child(crate::i18n::t("接入外部图库")),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(10.5))
-                                .text_color(p.text_tertiary)
-                                .child(crate::i18n::t("只读，不动原文件")),
                         ),
-                    34.0,
+                    EXTERNAL_REPO_HEADER_H,
                 );
                 use fullfold_core::config::settings::ExternalRepoKind;
-                let mut options = vec![
-                    (
-                        "ext:add:quiet",
-                        ExternalRepoKind::Quiet,
-                        crate::i18n::t("Quiet 仓库"),
-                        crate::i18n::t("自动发现或选择本机 Quiet 笔记库"),
-                    ),
-                    (
-                        "ext:add:obsidian",
-                        ExternalRepoKind::Obsidian,
-                        crate::i18n::t("Obsidian 仓库"),
-                        crate::i18n::t("自动定位库内默认素材/附件目录"),
-                    ),
-                ];
-                if crate::platform::apple_photos::supported() {
-                    options.push((
-                        "ext:add:apple",
-                        ExternalRepoKind::ApplePhotos,
-                        crate::i18n::t("iCloud 照片"),
-                        crate::i18n::t("只读浏览系统照片库，不修改原相册"),
-                    ));
-                }
-                options.push((
-                    "ext:add:eagle",
-                    ExternalRepoKind::Eagle,
-                    crate::i18n::t("Eagle 图库"),
-                    crate::i18n::t("选择已有 .library，离线只读浏览原素材与标签"),
-                ));
-                options.push((
-                    "ext:add:folder",
-                    ExternalRepoKind::Folder,
-                    crate::i18n::t("本机文件夹"),
-                    crate::i18n::t("任选电脑目录直接浏览里面的图片"),
-                ));
-                for (key, kind, title, subtitle) in options {
+                for (key, kind, title) in external_repo_add_entries(crate::platform::apple_photos::supported()) {
                     let hover = self.hover_value(key);
-                    let tint =
-                        crate::ui::quiet_gallery_view::external_repo_color(kind, None, key);
+                    let tint = crate::ui::quiet_gallery_view::external_repo_color(kind, None, key);
                     let icon = crate::ui::quiet_gallery_view::external_repo_icon(
                         kind,
-                        menu_metrics::ICON + 1.0,
+                        menu_metrics::ICON,
                         if matches!(kind, ExternalRepoKind::Quiet) {
                             p.text_secondary
                         } else {
@@ -130,9 +113,9 @@ impl AppView {
                     );
                     let row = h_flex()
                         .id(key)
-                        .h(px(46.))
+                        .h(px(EXTERNAL_REPO_ROW_H))
                         .px(px(menu_metrics::ROW_PAD_X))
-                        .gap(px(9.))
+                        .gap(px(8.))
                         .rounded(px(menu_metrics::ROW_RADIUS))
                         .bg(alpha_mul(p.hover, hover))
                         .items_center()
@@ -140,9 +123,9 @@ impl AppView {
                         .child(
                             div()
                                 .flex_shrink_0()
-                                .w(px(28.))
-                                .h(px(28.))
-                                .rounded(px(7.))
+                                .w(px(22.))
+                                .h(px(22.))
+                                .rounded(px(6.))
                                 .bg(p.subtle)
                                 .flex()
                                 .items_center()
@@ -150,22 +133,16 @@ impl AppView {
                                 .child(icon),
                         )
                         .child(
-                            v_flex()
+                            div()
+                                .flex_1()
                                 .min_w(px(0.))
-                                .gap(px(1.))
-                                .child(
-                                    div()
-                                        .text_size(px(menu_metrics::FONT))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(p.text)
-                                        .child(title),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(10.5))
-                                        .text_color(p.text_tertiary)
-                                        .child(subtitle),
-                                ),
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .text_size(px(menu_metrics::FONT))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(p.text)
+                                .child(title),
                         )
                         .on_hover(cx.listener(move |this, h: &bool, _, cx| {
                             this.set_hover_target(key, if *h { 1. } else { 0. });
@@ -178,23 +155,12 @@ impl AppView {
                                 ExternalRepoKind::Obsidian => this.open_obsidian_picker(cx),
                                 ExternalRepoKind::Folder => this.pick_local_folder_and_mount(cx),
                                 ExternalRepoKind::Eagle => this.pick_eagle_library_and_mount(cx),
-                                ExternalRepoKind::ApplePhotos => {
-                                    this.mount_apple_photos_repo(window, cx);
-                                }
+                                ExternalRepoKind::ApplePhotos => this.mount_apple_photos_repo(window, cx),
                             }
                             cx.notify();
                         }));
-                    menu.push(row, 46.0);
+                    menu.push(row, EXTERNAL_REPO_ROW_H);
                 }
-                menu.push(
-                    div()
-                        .px(px(menu_metrics::ROW_PAD_X))
-                        .pt(px(2.))
-                        .text_size(px(10.5))
-                        .text_color(p.text_tertiary)
-                        .child(crate::i18n::t("挂载后只读浏览，绝不写入或删除源文件")),
-                    22.0,
-                );
             }
             PopupKind::Filter => {
                 self.fill_filter_popup(&mut menu, window, cx, is_gallery);
@@ -338,13 +304,20 @@ impl AppView {
                     }
                     cx.stop_propagation();
                     this.close_popup();
+                    if !this.navigation.filter_picker.hex_focused && !this.quiet_gallery_active() {
+                        this.navigation.filter_picker.restore_grid_focus = true;
+                    }
                     cx.notify();
                 }))
                 .on_scroll(|_, _, cx| cx.stop_propagation())
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _, _, cx| {
+                        let hex_focused = this.navigation.filter_picker.hex_focused;
                         this.close_popup();
+                        if !hex_focused && !this.quiet_gallery_active() {
+                            this.navigation.filter_picker.restore_grid_focus = true;
+                        }
                         cx.notify();
                     }),
                 )
@@ -372,36 +345,54 @@ impl AppView {
 
 #[cfg(test)]
 mod tests {
-    use super::external_popup_position;
+    use super::{external_popup_position, EXTERNAL_REPO_EST_HEIGHT, EXTERNAL_REPO_PANEL_W};
+
+    #[::core::prelude::v1::test]
+    fn external_repo_add_entries_are_compact_icon_name_only() {
+        let entries = super::external_repo_add_entries(true);
+        assert_eq!(entries.len(), super::EXTERNAL_REPO_OPTION_COUNT);
+        let keys: Vec<&str> = entries.iter().map(|(k, _, _)| *k).collect();
+        assert_eq!(keys, ["ext:add:quiet", "ext:add:obsidian", "ext:add:apple", "ext:add:eagle", "ext:add:folder"]);
+        for (_, _, title) in &entries {
+            assert!(!title.is_empty());
+            assert!(!title.contains("只读") && !title.contains("自动") && !title.contains("选择"), "选项只留名称，不带旧解释副标题：{title}");
+        }
+        let no_apple = super::external_repo_add_entries(false);
+        assert_eq!(no_apple.len(), 4);
+        assert!(no_apple.iter().all(|(k, _, _)| *k != "ext:add:apple"));
+    }
 
     #[::core::prelude::v1::test]
     fn external_repo_popup_expands_right_down_from_plus_button() {
         // 图像页「外部仓库 +」：从按钮右下角往右下方展开，不再向左压住侧栏列表。
-        let (x, y) = external_popup_position(200.0, 120.0, 260.0, 1200.0, 800.0, 264.0);
+        let (x, y) = external_popup_position(200.0, 120.0, EXTERNAL_REPO_EST_HEIGHT, 1200.0, 800.0, EXTERNAL_REPO_PANEL_W);
         assert!(x >= 200.0, "弹出块左缘必须 >= 触发点 x（向右展开），实际 {x}");
         assert_eq!(x, 204.0);
         assert!(y > 120.0, "弹出块顶部必须位于触发点下方（向下展开），实际 {y}");
         assert_eq!(y, 126.0);
         // 常规窗口右侧余量充足时不被夹紧。
-        assert!(x + 264.0 <= 1200.0);
+        assert!(x + EXTERNAL_REPO_PANEL_W <= 1200.0);
+        assert_eq!(EXTERNAL_REPO_PANEL_W, 204.0);
+        assert_eq!(EXTERNAL_REPO_EST_HEIGHT, 180.0);
+        assert!(EXTERNAL_REPO_EST_HEIGHT < 286.0, "紧凑高度不再保留旧说明区");
     }
 
     #[::core::prelude::v1::test]
     fn external_repo_popup_clamps_inside_narrow_or_short_window() {
         // 窄窗：右侧不足时回夹到窗口内，不越右界。
-        let (vw, panel_w) = (520.0, 264.0);
-        let (x, _) = external_popup_position(480.0, 100.0, 260.0, vw, 800.0, panel_w);
+        let (vw, panel_w) = (520.0, EXTERNAL_REPO_PANEL_W);
+        let (x, _) = external_popup_position(480.0, 100.0, EXTERNAL_REPO_EST_HEIGHT, vw, 800.0, panel_w);
         assert_eq!(x, vw - panel_w - 10.0);
         assert!(x + panel_w <= vw - 10.0 + 0.01);
         assert!(x >= 10.0);
         // 矮窗：底部不足时上收夹紧，不越底界。
-        let (vh, est_h) = (300.0, 260.0);
-        let (_, y) = external_popup_position(200.0, 280.0, est_h, 1200.0, vh, 264.0);
+        let (vh, est_h) = (240.0, EXTERNAL_REPO_EST_HEIGHT);
+        let (_, y) = external_popup_position(200.0, 280.0, est_h, 1200.0, vh, EXTERNAL_REPO_PANEL_W);
         assert_eq!(y, vh - est_h - 10.0);
         assert!(y + est_h <= vh - 10.0 + 0.01);
         assert!(y >= 10.0);
         // 极窄/极矮窗口：安全下限仍为 10，绝不出现非法夹紧。
-        let (x, y) = external_popup_position(0.0, 0.0, 999.0, 100.0, 100.0, 264.0);
+        let (x, y) = external_popup_position(0.0, 0.0, 999.0, 100.0, 100.0, EXTERNAL_REPO_PANEL_W);
         assert_eq!((x, y), (10.0, 10.0));
     }
 }

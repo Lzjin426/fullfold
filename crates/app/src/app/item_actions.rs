@@ -417,6 +417,7 @@ impl AppView {
             self.dev_dirty = true;
         }
         self.interaction.exif_open = false;
+        self.interaction.meta_more_open = false;
         // 快看内切图先保留旧内容到新数据回包再替换（信息栏被浮层遮挡，没有误操作
         // 旧内容的机会）；图库点击/多选/切库等其余路径照旧先清空，显示「加载中…」。
         if !selection_keeps_stale_content(self.modal.overlay.as_ref().map(|ov| ov.mode)) {

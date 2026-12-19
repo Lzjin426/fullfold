@@ -15,6 +15,8 @@ pub(crate) enum FilterPickerDrag {
 /// 筛选浮层「主色」调色板的纯 UI 状态（不持久化，关闭浮层即收起）。
 pub(crate) struct FilterPickerState {
     pub(crate) open: bool,
+    /// 紧凑筛选菜单是否进入「更多筛选」完整能力面板。
+    pub(crate) more_open: bool,
     /// 当前调色板 HSV；第一次展开时从已选颜色继承。
     pub(crate) hsv: Option<Hsv>,
     /// 调色板最近写入条件条的自定义色，用于「替换」而不是无限叠加。
@@ -41,6 +43,7 @@ impl Default for FilterPickerState {
     fn default() -> Self {
         Self {
             open: false,
+            more_open: false,
             hsv: None,
             custom_hex: None,
             drag: None,
@@ -68,6 +71,7 @@ impl FilterPickerState {
     /// 收起调色板并清掉瞬时交互状态（输入框保留，下次展开复用）。
     pub(crate) fn collapse(&mut self) {
         self.open = false;
+        self.more_open = false;
         self.drag = None;
         self.hover_name = None;
     }
@@ -94,6 +98,10 @@ pub(crate) struct NavFilterState {
     pub(crate) popup_anchor: Option<(f32, f32)>,
     pub(crate) popup_anim: Tween,
     pub(crate) context_menu: Option<ContextMenu>,
+    /// 从主菜单进入「更多」子菜单时记录父菜单，Esc/左键逐层回退。
+    pub(crate) context_menu_parent: Option<ContextMenu>,
+    /// 菜单关闭后下一帧只归还网格焦点（不抢新打开的输入/弹窗）。
+    pub(crate) context_menu_focus_restore: bool,
     /// 侧栏原位新建/重命名文件夹输入（场景 18/19）。
     pub(crate) inline_folder: Option<crate::ui::sidebar::folder_edit::InlineFolderEdit>,
     /// 信息栏局部锚定弹层（场景 20/64 标签编辑、场景 13 已选列表）。
@@ -153,6 +161,8 @@ impl NavFilterState {
     /// 统一收起右键菜单、信息栏锚定浮层与侧栏原位文件夹输入。
     pub(crate) fn clear_transients(&mut self) {
         self.context_menu = None;
+        self.context_menu_parent = None;
+        self.context_menu_focus_restore = false;
         self.inspector_popover = None;
         self.inline_folder = None;
     }

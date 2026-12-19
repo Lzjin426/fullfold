@@ -14,7 +14,7 @@ use crate::palette::{
 use crate::ui::dialog::{dialog_meta, dialog_validate_for_state, DialogValidation};
 use crate::PreviewSource;
 use crate::ui::menu::{
-    folder_menu_plan, item_menu_plan, menu_folder_list, menu_item, menu_panel, menu_section,
+    folder_menu_plan, folder_more_menu_plan, item_menu_plan, item_more_menu_plan, menu_folder_list, menu_item, menu_panel, menu_section,
     open_label, tag_menu_plan, trash_nav_menu_plan, MenuEntry, MenuPanel, SelectionSummary,
 };
 use crate::ui::metrics::{self, menu as menu_metrics};
@@ -184,6 +184,7 @@ mod preview;
 mod quicklook_image;
 mod reader;
 mod menu_items;
+mod menu_more;
 mod menu_folder;
 mod menu;
 mod dialog;

@@ -657,10 +657,17 @@ impl AppView {
                                     cx.notify();
                                 }))
                                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                    this.open_new_tag_dialog(window, cx);
+                                    this.start_inline_new_tag(window, cx);
                                 })),
                         ),
                 );
+            }
+
+            if matches!(
+                self.navigation.inline_folder.as_ref().map(|e| &e.mode),
+                Some(super::folder_edit::InlineFolderMode::NewTag)
+            ) {
+                scroll = scroll.children(self.render_inline_folder_row(0, cx));
             }
 
             let shown = if self.navigation.tags_expanded {

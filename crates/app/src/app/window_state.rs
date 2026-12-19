@@ -262,16 +262,12 @@ impl AppView {
 
     pub fn has_top_banner(&self) -> bool {
         (self.space == AppSpace::Clips && self.navigation.search_open)
-            || self.navigation.nav == NavSel::Trash
             || self.has_active_filters()
     }
 
-    /// 顶部浮层行（回收站横幅 / 条件条）各自的逻辑高度；两行可上下叠放。
+    /// 顶部浮层行（筛选条件条）各自的逻辑高度。
     pub(crate) fn overlay_banner_heights(&self) -> Vec<f32> {
         let mut hs = Vec::new();
-        if self.navigation.nav == NavSel::Trash {
-            hs.push(34.0);
-        }
         if self.has_active_filters() {
             hs.push(30.0);
         }

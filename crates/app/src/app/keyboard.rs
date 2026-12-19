@@ -345,6 +345,16 @@ impl AppView {
             return;
         }
 
+        // 0.61 检查器标签浮卡：Enter 由浮卡提交暂存，Esc 由浮卡外壳收起，绝不穿透打开预览。
+        if matches!(
+            self.navigation.inspector_popover,
+            Some(crate::ui::inspector::popovers::InspectorPopover::Tags { .. })
+        ) && !cmd
+            && matches!(key, "enter" | "return" | "escape")
+        {
+            return;
+        }
+
         // 0.6 快照页内一次性配图菜单：Esc 只收起菜单，不穿透到其他浮层/阅读区。
         if key == "escape" && !cmd && self.image_adopt_flow.snapshot_menu.is_some() {
             self.close_snapshot_image_menu(cx);
@@ -362,16 +372,62 @@ impl AppView {
             }
         }
 
-        // 0.7 弹出菜单 / 右键菜单打开时，未带修饰键的单键不穿透到底层列表；
-        // Esc 只负责收起菜单，⌘/Ctrl 组合键仍照常生效。
-        if (self.navigation.popup.is_some() || self.navigation.context_menu.is_some()) && (!cmd || key == "escape") {
+        // 0.7 弹出菜单 / 右键菜单打开时，单键不穿透底层列表：
+        // Esc 逐层关（子菜单→父菜单→关闭；详情里第一层只收菜单、第二层才关详情），
+        // 方向键在当前菜单项间移动焦点，Enter/Space 交给 GPUI 焦点点击原生触发。
+        if (self.navigation.popup.is_some() || self.navigation.context_menu.is_some())
+            && (!cmd || key == "escape")
+        {
+            if self.quiet_gallery_active() {
+                if key == "escape" {
+                    if self.navigation.context_menu.is_some() {
+                        self.navigation.context_menu = None;
+                        self.navigation.context_menu_parent = None;
+                    } else {
+                        self.close_popup();
+                    }
+                    cx.notify();
+                }
+                return;
+            }
             if key == "escape" {
                 if self.navigation.context_menu.is_some() {
-                    self.navigation.context_menu = None;
+                    if !self.context_menu_back() {
+                        self.close_context_menu();
+                    }
                 } else {
                     self.close_popup();
+                    if self.navigation.filter_picker.hex_focused {
+                        self.navigation.filter_picker.hex_focused = false;
+                        self.navigation.filter_picker.restore_grid_focus = true;
+                    }
                 }
                 cx.notify();
+                return;
+            }
+            if !cmd && !mods.alt {
+                match key {
+                    "down" if !ev.is_held => {
+                        window.focus_next(cx);
+                        cx.notify();
+                        return;
+                    }
+                    "up" if !ev.is_held => {
+                        window.focus_prev(cx);
+                        cx.notify();
+                        return;
+                    }
+                    "left" if self.navigation.context_menu_parent.is_some() => {
+                        self.context_menu_back();
+                        cx.notify();
+                        return;
+                    }
+                    "enter" | "return" | "space" => {
+                        // 不吞 Enter/Space：让当前聚焦的菜单项按原生键盘点击触发。
+                        return;
+                    }
+                    _ => {}
+                }
             }
             return;
         }

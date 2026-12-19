@@ -1,6 +1,7 @@
 //! Overlay menu.
 
 use super::*;
+use crate::api::ItemId;
 
 impl AppView {
     pub fn render_context_menu(
@@ -15,6 +16,15 @@ impl AppView {
         match cm.kind {
             ContextMenuKind::Item(primary_id) => {
                 self.build_item_context_menu(&mut menu, primary_id, cx);
+            }
+            ContextMenuKind::ItemMore(primary_id) => {
+                self.build_item_more_context_menu(&mut menu, primary_id, cx);
+            }
+            ContextMenuKind::DetailMore => {
+                self.build_detail_more_context_menu(&mut menu, cx);
+            }
+            ContextMenuKind::FolderMore { id, name } => {
+                self.build_folder_more_context_menu(&mut menu, id, name, cx);
             }
             ContextMenuKind::Folder { id, name } => {
                 if is_folder_color_popover_name(&name) {
@@ -50,26 +60,68 @@ impl AppView {
                 }
             }
             ContextMenuKind::TrashNav => {
+                let trash_count = self.trash_total();
                 for block in trash_nav_menu_plan() {
-                    menu.block();
+                    let mut pushed = false;
                     for entry in block {
-                        if entry == MenuEntry::EmptyTrash {
-                            let key = "ctx:empty-trash";
-                            let item = menu_item(
-                                key,
-                                IconName::Trash,
-                                crate::i18n::t("清空回收站…"),
-                                None,
-                                true,
-                                &p,
-                                self.hover_value(key),
-                                cx,
-                            )
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.open_confirm_empty_trash_dialog(cx);
-                            }));
-                            menu.push(item, menu_metrics::ROW_H);
+                        match entry {
+                            MenuEntry::RestoreAll if !self.collection.items.is_empty() => {
+                                if !pushed {
+                                    menu.block();
+                                    pushed = true;
+                                }
+                                let ids: Vec<ItemId> = self
+                                    .collection
+                                    .items
+                                    .iter()
+                                    .map(|i| i.id.clone())
+                                    .collect();
+                                let key = "ctx:restore-all";
+                                let item = menu_item(
+                                    key,
+                                    IconName::RotateCcw,
+                                    crate::i18n::t("全部恢复"),
+                                    None,
+                                    false,
+                                    &p,
+                                    self.hover_value(key),
+                                    cx,
+                                )
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    this.close_context_menu();
+                                    this.bg.send(Job::Restore(ids.clone()));
+                                    this.show_notice(crate::i18n::t("已恢复回收站全部条目").into());
+                                    cx.notify();
+                                }));
+                                menu.push(item, menu_metrics::ROW_H);
+                            }
+                            MenuEntry::EmptyTrash if trash_count > 0 => {
+                                if !pushed {
+                                    menu.block();
+                                    pushed = true;
+                                }
+                                let key = "ctx:empty-trash";
+                                let item = menu_item(
+                                    key,
+                                    IconName::Trash,
+                                    crate::i18n::t("清空回收站…"),
+                                    None,
+                                    true,
+                                    &p,
+                                    self.hover_value(key),
+                                    cx,
+                                )
+                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    this.close_context_menu();
+                                    this.open_confirm_empty_trash_dialog(cx);
+                                }));
+                                menu.push(item, menu_metrics::ROW_H);
+                            }
+                            _ => {}
                         }
+                    }
+                    if pushed {
+                        // 区块可能为空：真正推入内容前才开启分隔块，避免空菜单多画线。
                     }
                 }
             }
@@ -108,7 +160,7 @@ impl AppView {
                     let abs = abs.clone();
                     let name = name.clone();
                     move |this, _: &ClickEvent, window, cx| {
-                        this.navigation.context_menu = None;
+                        this.close_context_menu();
                         let anchor = crate::ui::compare_window::window_center_global(window);
                         this.open_compare_window_quiet(
                             abs.clone(),
@@ -137,7 +189,7 @@ impl AppView {
                 .on_click(cx.listener({
                     let abs = abs.clone();
                     move |this, _: &ClickEvent, _, cx| {
-                        this.navigation.context_menu = None;
+                        this.close_context_menu();
                         this.import_quiet_image(abs.clone(), None, cx);
                     }
                 }));
@@ -165,7 +217,7 @@ impl AppView {
                     .on_click(cx.listener({
                         let abs = abs.clone();
                         move |this, _: &ClickEvent, _, cx| {
-                            this.navigation.context_menu = None;
+                            this.close_context_menu();
                             this.import_quiet_image(abs.clone(), Some(folder_id.clone()), cx);
                         }
                     }));
@@ -225,7 +277,7 @@ impl AppView {
                     .on_click(cx.listener({
                         let local_id = local_id.clone();
                         move |this, _: &ClickEvent, _, cx| {
-                            this.navigation.context_menu = None;
+                            this.close_context_menu();
                             this.import_apple_by_local_id(&local_id, None, cx);
                         }
                     })),
@@ -249,7 +301,7 @@ impl AppView {
                         .on_click(cx.listener({
                             let local_id = local_id.clone();
                             move |this, _: &ClickEvent, _, cx| {
-                                this.navigation.context_menu = None;
+                                this.close_context_menu();
                                 this.import_apple_by_local_id(&local_id, Some(folder_id.clone()), cx);
                             }
                         })),
@@ -302,7 +354,7 @@ impl AppView {
                     .on_click(cx.listener({
                         let keys = keys.clone();
                         move |this, _: &ClickEvent, _, cx| {
-                            this.navigation.context_menu = None;
+                            this.close_context_menu();
                             this.import_quiet_selection(keys.clone(), None, cx);
                         }
                     })),
@@ -326,7 +378,7 @@ impl AppView {
                         .on_click(cx.listener({
                             let keys = keys.clone();
                             move |this, _: &ClickEvent, _, cx| {
-                                this.navigation.context_menu = None;
+                                this.close_context_menu();
                                 this.import_quiet_selection(
                                     keys.clone(),
                                     Some(folder_id.clone()),
@@ -360,7 +412,7 @@ impl AppView {
                     cx,
                 )
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    this.navigation.context_menu = None;
+                    this.close_context_menu();
                     this.media_notes_open_image_new(
                         crate::state::media_notes::MediaNoteTarget::image(write_id.clone()),
                         x,
@@ -388,7 +440,7 @@ impl AppView {
                     cx,
                 )
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.navigation.context_menu = None;
+                    this.close_context_menu();
                     this.toggle_media_notes_panel(
                         crate::state::media_notes::MediaNoteTarget::image(toggle_id.clone()),
                         cx,
@@ -428,7 +480,7 @@ impl AppView {
                             cx,
                         )
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.navigation.context_menu = None;
+                            this.close_context_menu();
                             this.request_adopt_article_image(article_id.clone(), dest_key.clone(), cx);
                             cx.notify();
                         }));
@@ -447,7 +499,7 @@ impl AppView {
                             cx,
                         )
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.navigation.context_menu = None;
+                            this.close_context_menu();
                             this.open_image_pick_sheet(cx);
                         }));
                         menu.push(pick, menu_metrics::ROW_H);
@@ -467,7 +519,7 @@ impl AppView {
                         cx,
                     )
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.navigation.context_menu = None;
+                        this.close_context_menu();
                         this.reset_reader_image_width(&item_id, &dest, cx);
                         cx.notify();
                     }));
@@ -483,7 +535,7 @@ impl AppView {
                     let key = "ctx:quiet-repo:scan";
                     let scan = menu_item(key, IconName::RefreshCw, crate::i18n::t("重新扫描"), None, false, &p, self.hover_value(key), cx)
                         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                            this.navigation.context_menu = None;
+                            this.close_context_menu();
                             if !matches!(&this.navigation.nav, NavSel::QuietRepo(active) if active == &scan_id) {
                                 this.set_nav(NavSel::QuietRepo(scan_id.clone()), window, cx);
                             }
@@ -498,7 +550,7 @@ impl AppView {
                     let key = "ctx:quiet-repo:reveal";
                     let reveal = menu_item(key, IconName::FolderOpen, crate::i18n::t(crate::platform::caps().reveal_in_file_manager_label), None, false, &p, self.hover_value(key), cx)
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.navigation.context_menu = None;
+                            this.close_context_menu();
                             if crate::platform::shell::reveal_in_file_manager(std::path::Path::new(&path)).is_err() {
                                 this.show_notice(crate::i18n::t("无法在文件管理器中显示仓库").into());
                             }
@@ -509,7 +561,7 @@ impl AppView {
                     let key = "ctx:quiet-repo:remove";
                     let mut remove_item = menu_item(key, IconName::Trash, crate::i18n::t("移除外部仓库"), None, true, &p, self.hover_value(key), cx)
                         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                            this.navigation.context_menu = None;
+                            this.close_context_menu();
                             this.remove_quiet_repo(&id, window, cx);
                         }));
                     #[cfg(feature = "devtools")]
@@ -545,7 +597,7 @@ impl AppView {
                             cx,
                         )
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.navigation.context_menu = None;
+                            this.close_context_menu();
                             this.bg.send(Job::RevealPath { path: path.clone() });
                             cx.notify();
                         }));
@@ -564,7 +616,7 @@ impl AppView {
                             cx,
                         )
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.navigation.context_menu = None;
+                            this.close_context_menu();
                             this.bg.send(Job::OpenPath(open_path.clone()));
                             cx.notify();
                         }));
@@ -584,7 +636,7 @@ impl AppView {
                         cx,
                     )
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.navigation.context_menu = None;
+                        this.close_context_menu();
                         this.start_video_download_at(
                             rid.clone(),
                             Some(rvid.clone()),
@@ -608,7 +660,7 @@ impl AppView {
                         cx,
                     )
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.navigation.context_menu = None;
+                        this.close_context_menu();
                         this.start_video_download_at(
                             did.clone(),
                             Some(dvid.clone()),
@@ -633,7 +685,7 @@ impl AppView {
                         cx,
                     )
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.navigation.context_menu = None;
+                        this.close_context_menu();
                         cx.write_to_clipboard(ClipboardItem::new_string(url.clone()));
                         this.show_notice(crate::i18n::t("已复制原视频链接").into());
                         cx.notify();
@@ -663,7 +715,7 @@ impl AppView {
                         cx,
                     )
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.navigation.context_menu = None;
+                        this.close_context_menu();
                         this.delete_local_video_keep_poster(
                             item_id.clone(),
                             Some(video_id.clone()),
@@ -697,7 +749,7 @@ impl AppView {
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _, _, cx| {
-                        this.navigation.context_menu = None;
+                        this.close_context_menu();
                         #[cfg(feature = "devtools")]
                         {
                             this.dev_dirty = true;
@@ -708,7 +760,7 @@ impl AppView {
                 .on_mouse_down(
                     MouseButton::Right,
                     cx.listener(|this, _, _, cx| {
-                        this.navigation.context_menu = None;
+                        this.close_context_menu();
                         #[cfg(feature = "devtools")]
                         {
                             this.dev_dirty = true;

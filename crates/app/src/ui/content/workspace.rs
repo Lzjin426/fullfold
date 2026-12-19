@@ -16,19 +16,26 @@ impl AppView {
         if show_batch_dock {
             let count = self.collection.selection.len();
             let ids_all = self.collection.selection.clone();
-            let make_btn = |key: &'static str, icon: IconName, danger: bool, hover: f32| {
+            let make_btn = |key: &'static str, icon: IconName, label: &'static str, danger: bool, hover: f32| {
                 let fg = if danger { p.danger } else { mix(p.text_secondary, p.text, hover) };
-                div()
+                h_flex()
                     .id(key)
-                    .w(px(28.))
                     .h(px(26.))
+                    .px(px(8.))
+                    .gap(px(5.))
                     .rounded(px(crate::palette::RADIUS_PILL))
                     .bg(alpha_mul(if danger { alpha_mul(p.danger, 0.14) } else { p.hover }, hover))
-                    .flex()
                     .items_center()
                     .justify_center()
                     .cursor_pointer()
-                    .child(icon_el(icon, metrics::ICON_TOOLBAR, fg))
+                    .child(icon_el(icon, metrics::ICON_ROW, fg))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(fg)
+                            .whitespace_nowrap()
+                            .child(label),
+                    )
             };
             let cancel_h = self.hover_value("dock:batch:cancel");
             let mut pill = h_flex()
@@ -58,12 +65,12 @@ impl AppView {
                 let (ids_res, ids_purge) = (ids_all.clone(), ids_all);
                 pill = pill
                     .child(
-                        make_btn("dock:batch:restore", IconName::RotateCcw, false, res_h)
+                        make_btn("dock:batch:restore", IconName::RotateCcw, crate::i18n::t("恢复"), false, res_h)
                             .on_hover(cx.listener(|this, h: &bool, _, cx| { this.set_hover_target("dock:batch:restore", if *h { 1. } else { 0. }); cx.notify(); }))
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| { this.bg.send(Job::Restore(ids_res.clone())); this.show_notice(crate::i18n::t("已恢复选中素材").into()); cx.notify(); })),
                     )
                     .child(
-                        make_btn("dock:batch:purge", IconName::Trash, true, purge_h)
+                        make_btn("dock:batch:purge", IconName::Trash, crate::i18n::t("彻底删除"), true, purge_h)
                             .on_hover(cx.listener(|this, h: &bool, _, cx| { this.set_hover_target("dock:batch:purge", if *h { 1. } else { 0. }); cx.notify(); }))
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| { this.open_confirm_purge_dialog(ids_purge.clone(), cx); })),
                     );
@@ -73,7 +80,7 @@ impl AppView {
                 let (ids_copy, ids_exp, ids_del) = (ids_all.clone(), ids_all.clone(), ids_all);
                 pill = pill
                     .child(
-                        make_btn("dock:batch:copy", IconName::Copy, false, copy_h)
+                        make_btn("dock:batch:copy", IconName::Copy, crate::i18n::t("复制"), false, copy_h)
                             .on_hover(cx.listener(|this, h: &bool, _, cx| { this.set_hover_target("dock:batch:copy", if *h { 1. } else { 0. }); cx.notify(); }))
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, _| {
                                 if !crate::state::external_search::selection_has_external_ids(&ids_copy) {
@@ -82,7 +89,7 @@ impl AppView {
                             })),
                     )
                     .child(
-                        make_btn("dock:batch:tag", IconName::Tag, false, tag_h)
+                        make_btn("dock:batch:tag", IconName::Tag, crate::i18n::t("编辑标签"), false, tag_h)
                             .on_hover(cx.listener(|this, h: &bool, _, cx| { this.set_hover_target("dock:batch:tag", if *h { 1. } else { 0. }); cx.notify(); }))
                             .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
                                 let pos = ev.position();
@@ -90,7 +97,7 @@ impl AppView {
                             })),
                     )
                     .child(
-                        make_btn("dock:batch:exp", IconName::Download, false, exp_h)
+                        make_btn("dock:batch:exp", IconName::Download, crate::i18n::t("导出"), false, exp_h)
                             .relative()
                             .child(crate::ui::shared::tile_rects::tile_rect_probe(&self.navigation.tile_rects, "dock:batch:exp".into()))
                             .on_hover(cx.listener(|this, h: &bool, _, cx| { this.set_hover_target("dock:batch:exp", if *h { 1. } else { 0. }); cx.notify(); }))
@@ -100,7 +107,7 @@ impl AppView {
                             })),
                     )
                     .child(
-                        make_btn("dock:batch:del", IconName::Trash, true, del_h)
+                        make_btn("dock:batch:del", IconName::Trash, crate::i18n::t("移入回收站"), true, del_h)
                             .on_hover(cx.listener(|this, h: &bool, _, cx| { this.set_hover_target("dock:batch:del", if *h { 1. } else { 0. }); cx.notify(); }))
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| { this.request_trash(ids_del.clone(), cx); })),
                     );
@@ -163,9 +170,9 @@ impl AppView {
                 .shadow(pill_shadow(p.is_dark));
 
             for (mode, icon, key, label) in [
-                (ViewMode::Waterfall, IconName::LayoutGrid, "fg:view:waterfall", crate::i18n::t("瀑布流")),
-                (ViewMode::Rows, IconName::Rows3, "fg:view:rows", crate::i18n::t("行视图")),
-                (ViewMode::List, IconName::List, "fg:view:list", crate::i18n::t("列表视图")),
+                (ViewMode::Waterfall, IconName::LayoutDashboard, "fg:view:waterfall", crate::i18n::t("瀑布流")),
+                (ViewMode::Rows, IconName::Grid2x2, "fg:view:rows", crate::i18n::t("方格")),
+                (ViewMode::List, IconName::List, "fg:view:list", crate::i18n::t("列表")),
             ] {
                 #[cfg(feature = "devtools")]
                 let probe = match key {

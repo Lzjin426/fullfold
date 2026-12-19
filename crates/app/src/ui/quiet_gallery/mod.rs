@@ -759,7 +759,7 @@ pub(crate) fn external_repo_icon(
         ExternalRepoKind::Folder => icon_el(IconName::Folder, size, color).into_any_element(),
         ExternalRepoKind::ApplePhotos => {
             let _ = is_dark;
-            icloud_icon(size, color).into_any_element()
+            crate::ui::apple_icon::apple_icon(size, color).into_any_element()
         }
         ExternalRepoKind::Eagle => eagle_icon(size, color).into_any_element(),
     }
@@ -792,3 +792,7 @@ pub(crate) fn quiet_repo_display_name(repo: &QuietRepo) -> String {
 #[cfg(test)]
 #[path = "../../../tests/unit/ui_quiet_gallery_view_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "../../../tests/unit/ui_apple_icon_tests.rs"]
+mod apple_icon_tests;
