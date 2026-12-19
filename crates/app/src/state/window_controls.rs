@@ -20,6 +20,10 @@ pub(crate) struct WindowControlsState {
     pub(crate) shortcut_conflict: Option<crate::keymap::PendingConflict>,
     /// 设置 → 快捷键：录制被拒时的原地提示（i18n 键，如全局热键缺少修饰键）。
     pub(crate) shortcut_recording_error: Option<&'static str>,
+    /// 设置 → 浏览器插件：是否展开「管理」子视图（配对码 / 记录 / 安装）。
+    pub(crate) settings_ext_manage: bool,
+    /// 设置 → 连接：展开管理的笔记库卡片（`Some("quiet")` / `Some("obsidian")`）。
+    pub(crate) settings_conn_manage: Option<&'static str>,
     /// 上次落盘的窗口矩形；`bounds_pending` 是最近一次观察到、等待 2s 防抖写盘的矩形。
     /// 只记录「窗口态 + 可见」的窗口：最小化（Windows 会报 -32000）与最大化/全屏不覆盖。
     pub(crate) bounds_saved: Option<window_state::SavedBounds>,

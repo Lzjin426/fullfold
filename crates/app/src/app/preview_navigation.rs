@@ -579,7 +579,7 @@ impl AppView {
                 _ => None,
             }
         });
-        let rm = cx.reduce_motion();
+        let rm = (cx.reduce_motion() || !crate::motion::ui_motion_enabled());
         let now = Instant::now();
         let step = if delta >= 0 { 1isize } else { -1isize };
         // 切图只更新状态；旧图保留到 97ms 淡出完成再退役。快速连续切图（<155ms）与

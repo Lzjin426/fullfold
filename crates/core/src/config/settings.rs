@@ -128,6 +128,15 @@ pub struct AppSettings {
     pub reader_hl_style: String,
     /// 正文首行缩进两字（默认关闭）。
     pub reader_indent: bool,
+    /// 阅读区默认打开模式：`clean`（纯净阅读）/ `snapshot`（网页快照）；旧配置缺省 `clean`。
+    #[serde(default = "reader_default_mode_default")]
+    pub reader_default_mode: String,
+    /// 阅读器是否显示标注（默认开启）。
+    #[serde(default = "legacy_true")]
+    pub reader_show_annotations: bool,
+    /// 阅读器是否显示插图说明（默认开启）。
+    #[serde(default = "legacy_true")]
+    pub reader_show_captions: bool,
     /// 左侧栏宽度（180..=360）。
     pub sidebar_width: u32,
     /// 剪藏中栏宽度（240..=520）。
@@ -148,6 +157,12 @@ pub struct AppSettings {
     pub quiet_repos: Vec<QuietRepoSettings>,
     /// 透明玻璃效果开关（默认开启）。
     pub translucent_glass: bool,
+    /// 界面动效开关（默认开启；关闭后自定义过渡直接落位，与系统减少动态效果取并集）。
+    #[serde(default = "legacy_true")]
+    pub ui_motion: bool,
+    /// 侧栏是否显示标签分组（默认开启；关闭仅收起入口，不删除标签数据）。
+    #[serde(default = "legacy_true")]
+    pub sidebar_show_tags: bool,
     /// 命令行总开关（与 `fullfold-cli` 共用，默认关闭）。
     pub cli_enabled: bool,
     /// 兼容旧版 `settings.json` 的历史字段（设置页已不暴露开关）；
@@ -205,6 +220,15 @@ fn legacy_global_capture_hotkey_default() -> bool {
     true
 }
 
+/// 旧配置缺省的新开关默认开启（升级后保持原有行为）。
+fn legacy_true() -> bool {
+    true
+}
+
+fn reader_default_mode_default() -> String {
+    "clean".to_string()
+}
+
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
@@ -222,6 +246,9 @@ impl Default for AppSettings {
             reader_hl_color: "yellow".to_string(),
             reader_hl_style: "highlight".to_string(),
             reader_indent: false,
+            reader_default_mode: reader_default_mode_default(),
+            reader_show_annotations: true,
+            reader_show_captions: true,
             sidebar_width: SIDEBAR_WIDTH_DEFAULT,
             clip_feed_width: CLIP_FEED_WIDTH_DEFAULT,
             quiet_library: None,
@@ -232,6 +259,8 @@ impl Default for AppSettings {
             export_target: None,
             quiet_repos: Vec::new(),
             translucent_glass: true,
+            ui_motion: true,
+            sidebar_show_tags: true,
             cli_enabled: false,
             auto_check_updates: true,
             telemetry_enabled: true,
@@ -303,6 +332,9 @@ impl AppSettings {
         self.reader_hl_style = crate::highlight::HighlightStyle::from_wire(Some(&self.reader_hl_style))
             .as_str()
             .to_string();
+        if !matches!(self.reader_default_mode.as_str(), "clean" | "snapshot") {
+            self.reader_default_mode = reader_default_mode_default();
+        }
         self.sidebar_width = clamp_sidebar_width(self.sidebar_width);
         self.clip_feed_width = clamp_clip_feed_width(self.clip_feed_width);
         self.quiet_library = self.quiet_library.take().filter(|v| !v.trim().is_empty());
@@ -421,6 +453,9 @@ mod io_impl {
         reader_hl_color: String,
         reader_hl_style: String,
         reader_indent: bool,
+        reader_default_mode: String,
+        reader_show_annotations: bool,
+        reader_show_captions: bool,
         sidebar_width: u32,
         clip_feed_width: u32,
         quiet_library: Option<String>,
@@ -433,6 +468,8 @@ mod io_impl {
         /// 旧版单路径配置：仅用于一次性向 `quiet_repos` 迁移，写回时不再序列化。
         quiet_gallery_path: Option<String>,
         translucent_glass: bool,
+        ui_motion: bool,
+        sidebar_show_tags: bool,
         cli_enabled: bool,
         auto_check_updates: bool,
         telemetry_enabled: bool,
@@ -475,6 +512,9 @@ mod io_impl {
                 reader_hl_color: d.reader_hl_color,
                 reader_hl_style: d.reader_hl_style,
                 reader_indent: d.reader_indent,
+                reader_default_mode: d.reader_default_mode,
+                reader_show_annotations: d.reader_show_annotations,
+                reader_show_captions: d.reader_show_captions,
                 sidebar_width: d.sidebar_width,
                 clip_feed_width: d.clip_feed_width,
                 quiet_library: d.quiet_library,
@@ -486,6 +526,8 @@ mod io_impl {
                 quiet_repos: Vec::new(),
                 quiet_gallery_path: None,
                 translucent_glass: d.translucent_glass,
+                ui_motion: d.ui_motion,
+                sidebar_show_tags: d.sidebar_show_tags,
                 cli_enabled: d.cli_enabled,
                 auto_check_updates: d.auto_check_updates,
                 telemetry_enabled: d.telemetry_enabled,
@@ -569,6 +611,9 @@ mod io_impl {
         if let Some(v) = get_str("reader_hl_color") { s.reader_hl_color = v; }
         if let Some(v) = get_str("reader_hl_style") { s.reader_hl_style = v; }
         if let Some(v) = get_bool("reader_indent") { s.reader_indent = v; }
+        if let Some(v) = get_str("reader_default_mode") { s.reader_default_mode = v; }
+        if let Some(v) = get_bool("reader_show_annotations") { s.reader_show_annotations = v; }
+        if let Some(v) = get_bool("reader_show_captions") { s.reader_show_captions = v; }
         if let Some(v) = get_u32("sidebar_width") { s.sidebar_width = v; }
         if let Some(v) = get_u32("clip_feed_width") { s.clip_feed_width = v; }
         s.quiet_library = get_str("quiet_library");
@@ -599,6 +644,8 @@ mod io_impl {
         migrate_legacy_quiet_path(&mut s.quiet_repos, get_str("quiet_gallery_path"));
         if let Some(v) = get_bool("quiet_include_highlights") { s.quiet_include_highlights = v; }
         if let Some(v) = get_bool("translucent_glass") { s.translucent_glass = v; }
+        if let Some(v) = get_bool("ui_motion") { s.ui_motion = v; }
+        if let Some(v) = get_bool("sidebar_show_tags") { s.sidebar_show_tags = v; }
         if let Some(v) = get_bool("cli_enabled") { s.cli_enabled = v; }
         if let Some(v) = get_bool("auto_check_updates") { s.auto_check_updates = v; }
         if let Some(v) = get_bool("telemetry_enabled") { s.telemetry_enabled = v; }
@@ -675,6 +722,9 @@ mod io_impl {
                 reader_hl_color: raw.reader_hl_color,
                 reader_hl_style: raw.reader_hl_style,
                 reader_indent: raw.reader_indent,
+                reader_default_mode: raw.reader_default_mode,
+                reader_show_annotations: raw.reader_show_annotations,
+                reader_show_captions: raw.reader_show_captions,
                 sidebar_width: raw.sidebar_width,
                 clip_feed_width: raw.clip_feed_width,
                 quiet_library: raw.quiet_library,
@@ -685,6 +735,8 @@ mod io_impl {
                 export_target: raw.export_target,
                 quiet_repos: repos,
                 translucent_glass: raw.translucent_glass,
+                ui_motion: raw.ui_motion,
+                sidebar_show_tags: raw.sidebar_show_tags,
                 cli_enabled: raw.cli_enabled,
                 auto_check_updates: raw.auto_check_updates,
                 telemetry_enabled: raw.telemetry_enabled,
@@ -1038,6 +1090,41 @@ mod tests {
             Some("mod+b")
         );
         assert!(!lenient.shortcut_overrides.contains_key("bad"));
+    }
+
+    #[test]
+    fn v9_prefs_default_on_for_legacy_and_round_trip() {
+        let old = parse_settings_json(r#"{"theme":"dark","reader_font_size":16}"#);
+        assert!(old.ui_motion);
+        assert!(old.sidebar_show_tags);
+        assert!(old.reader_show_annotations);
+        assert!(old.reader_show_captions);
+        assert_eq!(old.reader_default_mode, "clean");
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        let mut custom = AppSettings::default();
+        custom.ui_motion = false;
+        custom.sidebar_show_tags = false;
+        custom.reader_default_mode = "snapshot".to_string();
+        custom.reader_show_annotations = false;
+        custom.reader_show_captions = false;
+        save_to(&file, &custom).unwrap();
+        let loaded = load_from(&file);
+        assert!(!loaded.ui_motion);
+        assert!(!loaded.sidebar_show_tags);
+        assert_eq!(loaded.reader_default_mode, "snapshot");
+        assert!(!loaded.reader_show_annotations);
+        assert!(!loaded.reader_show_captions);
+
+        // 宽容解析：单个字段类型损坏时其余合法开关仍照读。
+        let lenient = parse_settings_json(
+            r#"{"ui_motion":"bad","sidebar_show_tags":false,"reader_default_mode":"weird","reader_show_captions":false}"#,
+        );
+        assert!(lenient.ui_motion);
+        assert!(!lenient.sidebar_show_tags);
+        assert_eq!(lenient.reader_default_mode, "clean");
+        assert!(!lenient.reader_show_captions);
     }
 
     #[test]

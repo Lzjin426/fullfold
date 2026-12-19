@@ -145,7 +145,7 @@ impl AppView {
         let current = clip.toc_current;
         let open_target = clip.toc_open();
         let now = Instant::now();
-        let reduce_motion = cx.reduce_motion();
+        let reduce_motion = (cx.reduce_motion() || !crate::motion::ui_motion_enabled());
         let progress = clip.toc_progress(reduce_motion, now);
 
         let card_w = if compact { 168.0 } else { 240.0 };
@@ -272,7 +272,7 @@ impl AppView {
             .when(show_card, |d| d.occlude())
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                 let now = Instant::now();
-                let reduce_motion = cx.reduce_motion();
+                let reduce_motion = (cx.reduce_motion() || !crate::motion::ui_motion_enabled());
                 let mut spawn_timer = None;
                 if let Some(clip) = &mut this.clip_reader {
                     if *hovered {
@@ -290,7 +290,7 @@ impl AppView {
                         .await;
                         let _ = this.update(cx, |this, cx| {
                             let now = Instant::now();
-                            let reduce_motion = cx.reduce_motion();
+                            let reduce_motion = (cx.reduce_motion() || !crate::motion::ui_motion_enabled());
                             let collapsed = this.clip_reader.as_mut().is_some_and(|clip| {
                                 clip.toc_finish_leave(generation, reduce_motion, now)
                             });
@@ -309,7 +309,7 @@ impl AppView {
             }))
             .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
                 let now = Instant::now();
-                let reduce_motion = cx.reduce_motion();
+                let reduce_motion = (cx.reduce_motion() || !crate::motion::ui_motion_enabled());
                 let dismissed = this.clip_reader.as_mut().is_some_and(|clip| {
                     let open = clip.toc_open()
                         || !clip.toc_anim.done(now)

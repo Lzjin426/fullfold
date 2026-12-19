@@ -64,7 +64,7 @@ impl AppView {
                 local,
                 outside,
                 false,
-                cx.reduce_motion(),
+                (cx.reduce_motion() || !crate::motion::ui_motion_enabled()),
             );
         }
         self.interaction.drag_out = Some(DragOutState {
@@ -97,7 +97,7 @@ impl AppView {
                 local,
                 outside,
                 false,
-                cx.reduce_motion(),
+                (cx.reduce_motion() || !crate::motion::ui_motion_enabled()),
             );
         }
         self.interaction.drag_out = Some(DragOutState {
@@ -230,7 +230,7 @@ impl AppView {
         if self
             .interaction
             .compare_drag_preview
-            .begin_landing(anchor, cx.reduce_motion())
+            .begin_landing(anchor, (cx.reduce_motion() || !crate::motion::ui_motion_enabled()))
         {
             self.interaction.compare_release = Some((release, anchor));
             cx.notify();
@@ -491,7 +491,7 @@ impl AppView {
                 pointer,
                 false,
                 true,
-                cx.reduce_motion(),
+                (cx.reduce_motion() || !crate::motion::ui_motion_enabled()),
             );
             return true;
         }
@@ -522,7 +522,7 @@ impl AppView {
                 pointer,
                 true,
                 true,
-                cx.reduce_motion(),
+                (cx.reduce_motion() || !crate::motion::ui_motion_enabled()),
             )
         {
             let mut pending = None;
@@ -564,7 +564,7 @@ impl AppView {
                     pointer,
                     true,
                     true,
-                    cx.reduce_motion(),
+                    (cx.reduce_motion() || !crate::motion::ui_motion_enabled()),
                 );
             }
             if started && thumb.is_none() {

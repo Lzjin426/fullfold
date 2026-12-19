@@ -437,7 +437,7 @@ impl AppView {
         let phase = sort_axis_phase(sort, self.space == AppSpace::Gallery);
         self.presentation
             .filter_sort_slide
-            .set(phase, cx.reduce_motion(), Instant::now());
+            .set(phase, (cx.reduce_motion() || !crate::motion::ui_motion_enabled()), Instant::now());
         // 排序是独立偏好：只改排序也要立刻落盘。
         self.save_preferences();
         self.request_query(true);

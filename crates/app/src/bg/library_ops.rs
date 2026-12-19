@@ -752,11 +752,10 @@ impl Worker {
                 }
             },
             Job::CacheUsage => {
-                let result = match &self.backend {
-                    Some(b) => b.cache_usage().map_err(err),
-                    None => Err(crate::i18n::t("尚未打开储存库").to_string()),
-                };
-                let _ = self.tx.send(Msg::CacheUsage(result));
+                let _ = self.tx.send(Msg::CacheUsage(self.cache_usage_snapshot()));
+            }
+            Job::StorageUsage => {
+                let _ = self.tx.send(Msg::StorageUsage(self.storage_usage_snapshot()));
             }
             Job::ClearCache => {
                 let result = match &self.backend {

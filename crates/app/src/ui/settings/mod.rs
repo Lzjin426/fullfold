@@ -45,7 +45,7 @@ impl SettingsTab {
             SettingsTab::Connections => crate::i18n::t("连接"),
             SettingsTab::Advanced => crate::i18n::t("高级"),
             SettingsTab::Guide => crate::i18n::t("使用指南"),
-            SettingsTab::About => crate::i18n::t("关于"),
+            SettingsTab::About => crate::i18n::t("关于与更新"),
         }
     }
 
@@ -69,7 +69,7 @@ pub(crate) const SETTINGS_MODAL_MAX_W: f32 = 882.0;
 pub(crate) const SETTINGS_MODAL_MAX_H: f32 = 646.0;
 pub(crate) const SETTINGS_HEADER_H: f32 = 66.0;
 
-const SETTINGS_TABS: [SettingsTab; 8] = [
+const SETTINGS_TABS: [SettingsTab; 9] = [
     SettingsTab::General,
     SettingsTab::Shortcuts,
     SettingsTab::Reader,
@@ -78,6 +78,7 @@ const SETTINGS_TABS: [SettingsTab; 8] = [
     SettingsTab::Connections,
     SettingsTab::Advanced,
     SettingsTab::Guide,
+    SettingsTab::About,
 ];
 
 /// 设置弹窗四处分段共享滑块的相位（段单位 `idx/(N-1)`，0..=1）：
@@ -174,9 +175,12 @@ fn find_fullfold_cli() -> Option<PathBuf> {
 }
 
 mod about;
+mod about_more;
+mod advanced;
 mod ambient;
 mod connections;
 mod extension;
+mod extension_overview;
 mod general;
 mod guide;
 mod proxy;

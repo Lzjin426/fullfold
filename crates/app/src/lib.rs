@@ -281,12 +281,18 @@ pub(crate) struct AppView {
     /// 「存储与数据」页的缓存占用（缩略图 + 索引）与刷新状态。
     pub cache_usage: Option<CacheUsage>,
     pub cache_pending: bool,
+    /// 「存储与数据」页只读磁盘占用（图片 / 剪藏 / 缓存 / 其余）。
+    pub storage_usage: Option<fullfold_core::storage_usage::StorageUsage>,
+    pub storage_pending: bool,
     /// 「连接」页 Quiet.md 目标卡片是否展开配置。
     /// 连接页探测缓存：Quiet CLI 与自带 fullfold-cli（避免每帧扫 PATH）。
     pub quiet_bin_cache: Option<Option<PathBuf>>,
     pub cli_bin_cache: Option<Option<PathBuf>>,
-    /// 设置 → 高级 → 网络代理的手动地址输入框（懒创建，避免每帧重建输入状态）。
-    pub proxy_input: Option<gpui_kit::Entity<gpui_kit::component::input::InputState>>,
+    /// 设置 → 高级 → 网络代理的手动地址 / 端口输入框（懒创建，避免每帧重建输入状态）。
+    pub proxy_host_input: Option<gpui_kit::Entity<gpui_kit::component::input::InputState>>,
+    pub proxy_port_input: Option<gpui_kit::Entity<gpui_kit::component::input::InputState>>,
+    /// 手动代理地址/端口校验失败的原地提示（i18n 键）。
+    pub proxy_input_error: Option<&'static str>,
 
     subscriptions: Vec<Subscription>,
     pub settings: Settings,
@@ -541,6 +547,7 @@ impl AppView {
                 Msg::Notice(..) |
                 Msg::Rescanned(..) |
                 Msg::CacheUsage(..) |
+                Msg::StorageUsage(..) |
                 Msg::CacheCleared(..) |
                 Msg::BodyBackfillDone { .. }) => self.handle_activity_message(msg, window, cx),
         }

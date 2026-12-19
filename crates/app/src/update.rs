@@ -308,6 +308,9 @@ pub fn reveal_installer(path: &Path) {
 /// 官网下载页（失败时「前往官网下载」退路）。
 pub const WEBSITE_URL: &str = "https://fullfold.xyz";
 
+/// 仓库根目录 MIT 开源许可（与 README / GitHub 仓库一致）。
+pub const LICENSE_URL: &str = "https://github.com/Lzjin426/fullfold/blob/main/LICENSE";
+
 /// 项目主页（设置-关于页「相关链接」）。
 pub const PROJECT_URL: &str = "https://github.com/Lzjin426/fullfold";
 

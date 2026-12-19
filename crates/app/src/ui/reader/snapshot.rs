@@ -354,7 +354,7 @@ impl AppView {
             0.0
         };
         self.presentation.reader_seg_slide
-            .set(slide_target, cx.reduce_motion(), Instant::now());
+            .set(slide_target, (cx.reduce_motion() || !crate::motion::ui_motion_enabled()), Instant::now());
         if let Some(frac) = restore_clean_frac {
             self.apply_clean_scroll_fraction(frac, cx);
         }

@@ -179,7 +179,7 @@ impl AppView {
             ov.index = index;
         }
         let now = Instant::now();
-        let rm = cx.reduce_motion();
+        let rm = (cx.reduce_motion() || !crate::motion::ui_motion_enabled());
         // 详情与快看共用同一动效原语：卡片/工具栏/胶片条固定，只动图片本体。
         let Some(fx) = self.preview_image_fx(true, rm, now) else {
             return div();

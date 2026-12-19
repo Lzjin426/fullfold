@@ -239,14 +239,12 @@ pub enum Job {
         /// Eagle 只读来源条目：后台在最终读取前复用核心校验复核可见性与当前合法普通原图。
         eagle_checks: Vec<EagleOriginalCheck>,
     },
-    /// 统计可删重建缓存占用（设置 → 存储与数据）。
+    /// 缓存与真实磁盘占用只读统计（设置 → 存储与数据）。
     CacheUsage,
+    StorageUsage,
     /// 一键清理缩略图缓存。
     ClearCache,
-    Thumb {
-        id: ItemId,
-        px: u32,
-    },
+    Thumb { id: ItemId, px: u32 },
     OriginalForPreview(ItemId),
     OriginalForDrag(ItemId, async_channel::Sender<Option<PathBuf>>),
     CopyItems(Vec<ItemId>),

@@ -270,7 +270,7 @@ impl AppView {
     ) -> AnyElement {
         let p = self.palette;
         let now = Instant::now();
-        let reduce_motion = cx.reduce_motion();
+        let reduce_motion = (cx.reduce_motion() || !crate::motion::ui_motion_enabled());
         let hit = self.navigation.search_panel.as_ref().and_then(|panel| match panel.hit_at(selected) {
             Some(PanelHit::Title(item)) => Some(Ok(item.clone())),
             Some(PanelHit::Body(body)) => Some(Err(body.clone())),

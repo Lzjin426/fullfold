@@ -180,7 +180,7 @@ impl AppView {
             move |this, _, ev: &InputEvent, _, cx| {
                 if let InputEvent::Change = ev {
                     let next = input.read(cx).value().to_string();
-                    let (composing, rm, now) = (input.read(cx).is_composing(), cx.reduce_motion(), Instant::now());
+                    let (composing, rm, now) = (input.read(cx).is_composing(), (cx.reduce_motion() || !crate::motion::ui_motion_enabled()), Instant::now());
                     if let Some(panel) = &mut this.navigation.search_panel {
                         if !next.trim().is_empty() { panel.v3.history_open = false; }
                         let want = search_panel_should_expand(&next, panel.scope, composing, panel.v3.history_open, panel.v3.filters.is_active(), panel.v3.expanded);
@@ -195,7 +195,7 @@ impl AppView {
             }
         });
         let mut anim = Spring::new(0.0);
-        if cx.reduce_motion() { anim.snap(1.0); } else { anim.set(1.0); }
+        if (cx.reduce_motion() || !crate::motion::ui_motion_enabled()) { anim.snap(1.0); } else { anim.set(1.0); }
         self.navigation.search_panel = Some(SearchPanel {
             input: input.clone(),
             query: String::new(),
@@ -237,7 +237,7 @@ impl AppView {
         if self.video.close_guard_open {
             return;
         }
-        let reduce_motion = cx.reduce_motion();
+        let reduce_motion = (cx.reduce_motion() || !crate::motion::ui_motion_enabled());
         if let Some(panel) = &mut self.navigation.search_panel {
             panel.closing = false;
             if reduce_motion { panel.anim.snap(1.0); } else { panel.anim.set(1.0); }
@@ -250,7 +250,7 @@ impl AppView {
 
     /// 开始关闭（走收场动画）；焦点还给主网格。
     pub fn close_search_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let reduce_motion = cx.reduce_motion();
+        let reduce_motion = (cx.reduce_motion() || !crate::motion::ui_motion_enabled());
         let Some(panel) = &mut self.navigation.search_panel else { return; };
         if !panel.closing {
             panel.closing = true;
@@ -436,7 +436,7 @@ impl AppView {
 
     /// 清空输入但保持焦点；范围开关保持不变，空态立即收成单行。
     pub fn clear_search_panel_query(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let reduce_motion = cx.reduce_motion();
+        let reduce_motion = (cx.reduce_motion() || !crate::motion::ui_motion_enabled());
         let Some(panel) = self.navigation.search_panel.as_mut() else { return; };
         panel.query.clear();
         panel.scope = PanelScope::All;
@@ -744,7 +744,7 @@ impl AppView {
         panel.query = text.to_string();
         panel.v3.history_open = false;
         panel.debounce_at = None;
-        let rm = cx.reduce_motion();
+        let rm = (cx.reduce_motion() || !crate::motion::ui_motion_enabled());
         let want = search_panel_should_expand(text, panel.scope, false, false, panel.v3.filters.is_active(), panel.v3.expanded);
         sync_search_panel_expand(&mut panel.v3, want, rm, Instant::now());
         let input = panel.input.clone();

@@ -236,7 +236,7 @@ impl AppView {
         let mut glass_row = setting_row_clickable(
             &s,
             "set:general:glass",
-            crate::i18n::t("侧栏透明玻璃"),
+            crate::i18n::t("侧栏透明效果"),
             None,
             ink_switch(&s, self.settings.translucent_glass),
         )
@@ -253,10 +253,36 @@ impl AppView {
 
         let lang_row = setting_row(&s, crate::i18n::t("界面语言"), None, lang_dropdown);
 
+        let motion_row = setting_row_clickable(
+            &s,
+            "set:general:motion",
+            crate::i18n::t("界面动效"),
+            None,
+            ink_switch(&s, self.settings.ui_motion),
+        )
+        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+            let next = !this.settings.ui_motion;
+            this.settings.ui_motion = next;
+            crate::motion::set_ui_motion_enabled(next);
+            if !next {
+                this.sync_settings_seg_slides();
+            }
+            this.save_preferences();
+            this.show_notice(
+                crate::i18n::t(if next {
+                    "已开启界面动效"
+                } else {
+                    "已关闭界面动效，过渡直接落位"
+                })
+                .into(),
+            );
+            cx.notify();
+        }));
+
         let interface = section(
             crate::i18n::t("界面"),
             &s,
-            vec![lang_row, div().child(glass_row)],
+            vec![lang_row, div().child(glass_row), div().child(motion_row)],
         );
 
         // 2. 启动默认进入：同一套中性分段槽
@@ -269,7 +295,7 @@ impl AppView {
         }
         for (label, sp, id) in [
             (crate::i18n::t("剪藏"), AppSpace::Clips, "set:space:clips"),
-            (crate::i18n::t("图像"), AppSpace::Gallery, "set:space:gallery"),
+            (crate::i18n::t("图库"), AppSpace::Gallery, "set:space:gallery"),
         ] {
             let active = current_space == sp;
             let hover = self.hover_value(id);
@@ -299,7 +325,7 @@ impl AppView {
             crate::i18n::t("工作区"),
             &s,
             vec![
-                setting_row(&s, crate::i18n::t("启动默认进入"), None, space_seg),
+                setting_row(&s, crate::i18n::t("启动时打开"), None, space_seg),
                 setting_row(&s, crate::i18n::t("分栏宽度"), None, reset_button),
             ],
         );

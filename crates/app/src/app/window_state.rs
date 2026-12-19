@@ -207,7 +207,7 @@ impl AppView {
         // 分段滑块与空间同源：从当前动画位置接力到新目标（快速连点不闪跳）；
         // 系统要求减少动态效果时直接落位。
         let slide_target = if next == AppSpace::Clips { 0.0 } else { 1.0 };
-        if cx.reduce_motion() {
+        if (cx.reduce_motion() || !crate::motion::ui_motion_enabled()) {
             self.presentation.space_slide.jump(slide_target);
             self.presentation.settings_space_slide.jump(slide_target);
         } else {

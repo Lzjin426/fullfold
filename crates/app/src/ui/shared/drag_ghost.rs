@@ -331,7 +331,7 @@ impl DragThumbGhost {
                             (viewport.width.as_f32(), viewport.height.as_f32()),
                         );
                         app.interaction.compare_drag_preview.follow(
-                            window, local, outside, false, cx.reduce_motion(),
+                            window, local, outside, false, (cx.reduce_motion() || !crate::motion::ui_motion_enabled()),
                         );
                     }
                 }

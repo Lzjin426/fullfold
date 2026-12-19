@@ -130,8 +130,19 @@ impl AppView {
             if tab == SettingsTab::Storage
                 && self.window_controls.settings_tab != Some(SettingsTab::Storage)
             {
-                // 进入存储页刷新一次缓存占用（本地目录统计，不联网）。
+                // 进入存储页刷新一次缓存与真实磁盘占用（本地只读统计，不联网、不阻塞 UI）。
                 self.request_cache_usage(cx);
+                self.request_storage_usage(cx);
+            }
+            if tab == SettingsTab::Connections
+                && self.window_controls.settings_tab != Some(SettingsTab::Connections)
+            {
+                self.window_controls.settings_conn_manage = None;
+            }
+            if tab == SettingsTab::Extension
+                && self.window_controls.settings_tab != Some(SettingsTab::Extension)
+            {
+                self.window_controls.settings_ext_manage = false;
             }
             self.window_controls.settings_tab = Some(tab);
             cx.notify();
@@ -150,6 +161,8 @@ impl AppView {
             self.window_controls.shortcut_recording = None;
             self.window_controls.shortcut_conflict = None;
             self.window_controls.shortcut_recording_error = None;
+            self.window_controls.settings_ext_manage = false;
+            self.window_controls.settings_conn_manage = None;
         }
         self.open_settings(tab, cx);
         if self.window_controls.settings_tab != Some(tab) {
@@ -183,6 +196,8 @@ impl AppView {
         self.window_controls.shortcut_recording = None;
         self.window_controls.shortcut_conflict = None;
         self.window_controls.shortcut_recording_error = None;
+        self.window_controls.settings_ext_manage = false;
+        self.window_controls.settings_conn_manage = None;
         self.window_controls.settings_ime_esc_consumed.set(false);
         self.window_controls
             .shortcut_search
@@ -195,7 +210,11 @@ impl AppView {
     fn settings_input_composing(&self, cx: &App) -> bool {
         self.window_controls.shortcut_search.read(cx).is_composing()
             || self
-                .proxy_input
+                .proxy_host_input
+                .as_ref()
+                .is_some_and(|input| input.read(cx).is_composing())
+            || self
+                .proxy_port_input
                 .as_ref()
                 .is_some_and(|input| input.read(cx).is_composing())
     }
@@ -353,13 +372,11 @@ impl AppView {
         }
         let connected = self.pair_connected;
 
-        // 左侧导航栏：上段 7 页，底部以极淡横线分隔独立「关于与更新」。
+        // 左侧导航栏：9 项平铺（含独立「使用指南」与底部「关于与更新」）。
         let mut nav_list = v_flex().gap(px(2.));
         for tab in SETTINGS_TABS {
             nav_list = nav_list.child(self.settings_nav_item(&s, tab, active_tab, connected, cx));
         }
-        let about_row =
-            self.settings_nav_item(&s, SettingsTab::About, active_tab, connected, cx);
         // 侧栏底色沿用 `translucent_glass` 开关：关闭时回落到与主页/外部图库一致的中性实底；
         // 打开时按侧栏实际覆盖的可见卡片坐标、滚动与侧栏偏移取局部调色板主色，
         // 降饱和后以三段连续纵向渐变铺在不透明中性底上（不抓屏、不遍历全库、不透出底图边界）。
@@ -431,46 +448,44 @@ impl AppView {
             .child(
                 v_flex()
                     .size_full()
-                    .justify_between()
                     .px(px(12.))
                     .pb(px(15.))
-                    .child(
-                v_flex()
                     .child(
                         h_flex()
                             .h(px(68.))
                             .px(px(7.))
                             .items_center()
-                            .justify_between()
-                            .gap(px(10.))
+                            .gap(px(8.))
                             .child(
                                 div()
-                                    .flex_1()
-                                    .min_w(px(0.))
-                                    .text_size(px(15.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(s.text_strong)
-                                    .child(crate::i18n::t("设置")),
+                                    .w(px(24.))
+                                    .h(px(24.))
+                                    .flex_shrink_0()
+                                    .rounded(px(7.))
+                                    .overflow_hidden()
+                                    .child(
+                                        img(super::about::brand_icon())
+                                            .size_full()
+                                            .rounded(px(7.))
+                                            .object_fit(ObjectFit::Cover),
+                                    ),
                             )
                             .child(
                                 div()
-                                    .flex_shrink_0()
-                                    .pr(px(4.))
-                                    .text_size(px(12.))
-                                    .text_color(s.text2)
-                                    .child(crate::ui::shortcuts::command_combo_label("settings.open")),
+                                    .text_size(px(14.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(s.text_strong)
+                                    .child("Fullfold"),
+                            )
+                            .child(
+                                div()
+                                    .pl(px(2.))
+                                    .text_size(px(11.))
+                                    .text_color(s.text3)
+                                    .child(crate::i18n::t("设置")),
                             ),
                     )
                     .child(nav_list),
-                )
-                .child(
-                    v_flex()
-                        .pt(px(10.))
-                        .mt(px(10.))
-                        .border_t_1()
-                        .border_color(s.divider)
-                        .child(about_row),
-                ),
             );
 
         // 右侧正文区
@@ -479,8 +494,8 @@ impl AppView {
             SettingsTab::General => self.render_settings_general(window, cx),
             SettingsTab::Shortcuts => self.render_settings_shortcuts(cx),
             SettingsTab::Reader => self.render_settings_reader(cx),
-            SettingsTab::Storage => self.render_settings_storage(cx),
-            SettingsTab::Connections => self.render_settings_connections(cx),
+            SettingsTab::Storage => self.render_settings_storage(window, cx),
+            SettingsTab::Connections => self.render_settings_connections(window, cx),
             SettingsTab::Advanced => self.render_settings_advanced(window, cx),
             SettingsTab::Guide => self.render_settings_guide(window, cx),
             SettingsTab::About => self.render_settings_about(cx),
@@ -581,7 +596,8 @@ impl AppView {
             .child(right_pane);
 
         let shortcut_input = self.window_controls.shortcut_search.clone();
-        let proxy_input = self.proxy_input.clone();
+        let proxy_host_input = self.proxy_host_input.clone();
+        let proxy_port_input = self.proxy_port_input.clone();
         let ime_esc_consumed = self.window_controls.settings_ime_esc_consumed.clone();
         let mut overlay = crate::ui::shared::modal_shell::frame()
             // GPUI 先派发 Escape action，再派发 key_down：输入框组字态下的 Esc
@@ -589,7 +605,10 @@ impl AppView {
             // 因此在 action capture 阶段提前记下，避免误清搜索词或误关设置。
             .capture_action::<Escape>(move |_, _, cx| {
                 let composing = shortcut_input.read(cx).is_composing()
-                    || proxy_input
+                    || proxy_host_input
+                        .as_ref()
+                        .is_some_and(|input| input.read(cx).is_composing())
+                    || proxy_port_input
                         .as_ref()
                         .is_some_and(|input| input.read(cx).is_composing());
                 if composing {
@@ -644,6 +663,127 @@ impl AppView {
                     ),
             );
         }
+        if active_tab == SettingsTab::Shortcuts
+            && let Some(conflict) = self.window_controls.shortcut_conflict.clone()
+        {
+            overlay = overlay.child(self.render_shortcut_conflict_modal(&s, &conflict, cx));
+        }
         Some(overlay)
+    }
+
+    /// 改键冲突确认窗（场景 52）：居中确认卡，Esc / 点外取消，Enter / 主按钮「替换」。
+    fn render_shortcut_conflict_modal(
+        &mut self,
+        s: &SettingsStyle,
+        conflict: &crate::keymap::PendingConflict,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let platform = crate::platform::caps();
+        let keys = conflict.chord.label(platform);
+        let old_label = crate::keymap::find_command(conflict.conflict_id)
+            .map(|spec| crate::i18n::t(spec.label).to_string())
+            .unwrap_or_default();
+        let new_label = crate::keymap::find_command(conflict.command_id)
+            .map(|spec| crate::i18n::t(spec.label).to_string())
+            .unwrap_or_default();
+        let body = crate::i18n::tf(
+            "{keys} 正用于「{old}」。替换后将用于「{new}」。",
+            &[("keys", keys), ("old", old_label), ("new", new_label)],
+        );
+        let cancel_key = "set:conflict:cancel";
+        let replace_key = "set:conflict:replace";
+        let cancel_hover = self.hover_value(cancel_key);
+        let replace_hover = self.hover_value(replace_key);
+        let cancel_btn = button_shell(
+            s,
+            cancel_key,
+            SettingsButtonKind::Secondary,
+            cancel_hover,
+            true,
+        )
+        .child(crate::i18n::t("取消"))
+        .on_hover(cx.listener(|this, h: &bool, _, cx| {
+            this.set_hover_target(cancel_key, if *h { 1. } else { 0. });
+            cx.notify();
+        }))
+        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+            cx.stop_propagation();
+            this.dismiss_shortcut_conflict(cx);
+            this.grid_focus.focus(window, cx);
+            cx.notify();
+        }));
+        let replace_btn = button_shell(
+            s,
+            replace_key,
+            SettingsButtonKind::Primary,
+            replace_hover,
+            true,
+        )
+        .child(crate::i18n::t("替换"))
+        .on_hover(cx.listener(|this, h: &bool, _, cx| {
+            this.set_hover_target(replace_key, if *h { 1. } else { 0. });
+            cx.notify();
+        }))
+        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+            cx.stop_propagation();
+            this.confirm_shortcut_conflict(cx);
+            this.grid_focus.focus(window, cx);
+            cx.notify();
+        }));
+        let card = v_flex()
+            .w(px(380.))
+            .rounded(px(14.))
+            .bg(s.modal_bg)
+            .shadow(s.dialog_shadow.clone())
+            .border_1()
+            .border_color(s.border_soft)
+            .px(px(18.))
+            .pt(px(16.))
+            .pb(px(14.))
+            .gap(px(8.))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .text_size(px(14.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(s.text_strong)
+                    .child(crate::i18n::t("替换已有快捷键？")),
+            )
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .line_height(relative(1.5))
+                    .text_color(s.text2)
+                    .child(body),
+            )
+            .child(
+                h_flex()
+                    .w_full()
+                    .pt(px(6.))
+                    .items_center()
+                    .justify_end()
+                    .gap(px(8.))
+                    .child(cancel_btn)
+                    .child(replace_btn),
+            );
+        div()
+            .absolute()
+            .inset_0()
+            .occlude()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(hsla(0., 0., 0., if self.palette.is_dark { 0.34 } else { 0.18 }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.dismiss_shortcut_conflict(cx);
+                    this.grid_focus.focus(window, cx);
+                    cx.notify();
+                }),
+            )
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .child(card)
     }
 }

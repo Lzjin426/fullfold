@@ -501,7 +501,7 @@ impl AppView {
 
         // 0.45 阅读目录展开时，Esc 先收起目录，不穿透到阅读区与划词选择。
         if key == "escape" {
-            let reduce_motion = cx.reduce_motion();
+            let reduce_motion = (cx.reduce_motion() || !crate::motion::ui_motion_enabled());
             let now = web_time::Instant::now();
             let dismissed = self.clip_reader.as_mut().is_some_and(|clip| {
                 let open = clip.toc_open()

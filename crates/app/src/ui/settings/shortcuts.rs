@@ -5,7 +5,7 @@ use gpui_kit::component::input::Input;
 
 use super::rows::*;
 use super::*;
-use crate::keymap::{self, Chord, EffectiveRow, PendingConflict};
+use crate::keymap::{self, Chord, EffectiveRow};
 use crate::palette::alpha_mul;
 use crate::platform::{caps, PlatformCaps};
 
@@ -36,68 +36,7 @@ fn keycaps_row(s: &SettingsStyle, chord: &Chord, platform: PlatformCaps, muted: 
     row
 }
 
-fn conflict_target_label(conflict: &PendingConflict) -> String {
-    keymap::find_command(conflict.conflict_id)
-        .map(|spec| crate::i18n::t(spec.label).to_string())
-        .unwrap_or_default()
-}
-
 impl AppView {
-    fn render_conflict_line(
-        &mut self,
-        s: &SettingsStyle,
-        conflict: &PendingConflict,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let replace_id = format!("set:shortcut:{}:replace", conflict.command_id);
-        let cancel_id = format!("set:shortcut:{}:cancel-conflict", conflict.command_id);
-        let replace_hover = self.hover_value(&replace_id);
-        let cancel_hover = self.hover_value(&cancel_id);
-        let msg = crate::i18n::tf(
-            "与「{label}」冲突",
-            &[("label", conflict_target_label(conflict))],
-        );
-        let replace_key = replace_id.clone();
-        let cancel_key = cancel_id.clone();
-        h_flex()
-            .items_center()
-            .gap(px(8.))
-            .pl(px(1.))
-            .py(px(2.))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .text_size(px(11.5))
-                    .text_color(warn_text(s))
-                    .child(msg),
-            )
-            .child(
-                small_button(s, &replace_id, crate::i18n::t("替换"), replace_hover)
-                    .h(px(24.))
-                    .px(px(9.))
-                    .on_hover(cx.listener(move |this, h: &bool, _, cx| {
-                        this.set_hover_target(&replace_key, if *h { 1. } else { 0. });
-                        cx.notify();
-                    }))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.confirm_shortcut_conflict(cx);
-                    })),
-            )
-            .child(
-                ghost_button(s, &cancel_id, crate::i18n::t("取消"), cancel_hover)
-                    .h(px(24.))
-                    .px(px(8.))
-                    .on_hover(cx.listener(move |this, h: &bool, _, cx| {
-                        this.set_hover_target(&cancel_key, if *h { 1. } else { 0. });
-                        cx.notify();
-                    }))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.dismiss_shortcut_conflict(cx);
-                    })),
-            )
-    }
-
     /// 录制被拒时的原地温和提示（仅当前正在录制的命令行显示）。
     fn render_recording_error_line(&self, s: &SettingsStyle, command_id: &str) -> Option<Div> {
         if self.window_controls.shortcut_recording.as_deref() != Some(command_id) {
@@ -246,14 +185,6 @@ impl AppView {
         platform: PlatformCaps,
         cx: &mut Context<Self>,
     ) -> Div {
-        let pending = self
-            .window_controls
-            .shortcut_conflict
-            .clone()
-            .filter(|c| c.command_id == row.spec.id);
-        let conflict_line = pending
-            .as_ref()
-            .map(|conflict| self.render_conflict_line(s, conflict, cx));
         let mut key_area = self.shortcut_key_area(s, row, platform, cx);
         let capture = row.spec.id == crate::hotkey::CAPTURE;
         if capture {
@@ -355,9 +286,6 @@ impl AppView {
                         .child(description));
                 }
             }
-        }
-        if let Some(line) = conflict_line {
-            item = item.child(line);
         }
         if let Some(line) = self.render_recording_error_line(s, row.spec.id) {
             item = item.child(line);

@@ -203,10 +203,11 @@ impl AppView {
                         );
                     }
 
-                    let title = match row.tool {
-                        EngineTool::YtDlp => crate::i18n::t("视频下载器 · yt-dlp"),
-                        EngineTool::Ffmpeg => crate::i18n::t("音视频合成器 · ffmpeg"),
+                    let (title, tool_name) = match row.tool {
+                        EngineTool::YtDlp => (crate::i18n::t("视频下载器"), "yt-dlp"),
+                        EngineTool::Ffmpeg => (crate::i18n::t("音视频合成器"), "FFmpeg"),
                     };
+                    let status = format!("{tool_name} · {status}");
                     let icon = match row.tool {
                         EngineTool::YtDlp => IconName::Wrench,
                         EngineTool::Ffmpeg => IconName::HardDrive,
@@ -356,14 +357,18 @@ impl AppView {
                     &s,
                     row_info_lines(
                         &s,
-                        crate::i18n::t("引擎目录"),
-                        [report.dir.display().to_string()],
+                        crate::i18n::t("本地工具"),
+                        [format!(
+                            "{}：{}",
+                            crate::i18n::t("引擎目录"),
+                            report.dir.display()
+                        )],
                     ),
                     footer_ctl,
                 ));
             }
         }
 
-        section(crate::i18n::t("视频离线组件"), &s, rows)
+        section(crate::i18n::t("视频组件"), &s, rows)
     }
 }

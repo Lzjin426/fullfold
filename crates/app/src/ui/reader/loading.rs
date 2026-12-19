@@ -130,6 +130,9 @@ impl AppView {
         }
         let is_article = item.kind == ItemKind::Article;
         let template_state = TemplateViewState::for_template(item.template.as_ref());
+        let default_snapshot = is_article
+            && self.settings.reader_default_mode == "snapshot"
+            && snapshot.is_some();
         self.queue_reader_image_releases();
         self.video.deactivate_video();
         let Some(clip) = self.clip_reader.as_mut() else {
@@ -154,10 +157,16 @@ impl AppView {
         clip.social_media_ix = 0;
         clip.social_deck_open = None;
         // 与旧行为一致：切到新条目统一落回纯净阅读；快照入口由顶栏按需再开。
-        clip.view_mode = ReaderViewMode::Clean;
+        clip.view_mode = if default_snapshot {
+            ReaderViewMode::Snapshot
+        } else {
+            ReaderViewMode::Clean
+        };
         self.image_adopt_flow.snapshot_menu = None;
-        // 文章复位不带动画：滑块直接回到「纯净阅读」，不从上一次的旧相位滑过来。
-        self.presentation.reader_seg_slide.jump(0.0);
+        // 文章复位不带动画：滑块直接落到默认模式，不从上一次的旧相位滑过来。
+        self.presentation
+            .reader_seg_slide
+            .jump(if default_snapshot { 1.0 } else { 0.0 });
         let body_bytes = if clip.item.as_ref().is_some_and(|i| i.kind == ItemKind::Article) {
             clip.markdown.as_ref().map(|m| m.len()).unwrap_or(0)
         } else {

@@ -15,7 +15,7 @@ impl AppView {
             return None;
         }
         let now = Instant::now();
-        let rm = cx.reduce_motion();
+        let rm = (cx.reduce_motion() || !crate::motion::ui_motion_enabled());
         let fx = self.preview_image_fx(false, rm, now)?;
         let total = self.preview_len();
         if total == 0 {

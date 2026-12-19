@@ -9,7 +9,7 @@ use crate::palette::alpha_mul;
 const BRAND_ICON_PNG: &[u8] =
     include_bytes!("../../../../../assets/icons/fullfold-512.png");
 
-fn brand_icon() -> Arc<Image> {
+pub(super) fn brand_icon() -> Arc<Image> {
     static ICON: OnceLock<Arc<Image>> = OnceLock::new();
     ICON.get_or_init(|| Arc::new(Image::from_bytes(ImageFormat::Png, BRAND_ICON_PNG.to_vec())))
         .clone()
@@ -65,30 +65,25 @@ fn brand_header(s: &SettingsStyle, version: &str, is_dark: bool) -> Div {
                 ),
         )
         .child(
-            h_flex()
-                .items_baseline()
-                .gap(px(8.))
-                .child(
-                    div()
-                        .text_size(px(24.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(s.text_strong)
-                        .child("Fullfold"),
-                )
-                .child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(s.text2)
-                        .child(format!("v{version}")),
-                ),
+            div()
+                .mt(px(2.))
+                .text_size(px(22.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(s.text_strong)
+                .child("Fullfold"),
         )
         .child(
             div()
-                .mt(px(4.))
+                .mt(px(3.))
                 .text_size(px(12.))
                 .text_color(s.text2)
-                .child(crate::i18n::t(
-                    "本地优先的网页剪藏与视觉图库，无需账号，数据永远属于你的硬盘。",
+                .child(format!(
+                    "v{version} · {}",
+                    crate::i18n::t(if crate::edition::current().is_dev() {
+                        "开发版"
+                    } else {
+                        "正式版"
+                    })
                 )),
         )
 }
@@ -168,7 +163,23 @@ impl AppView {
         let current_running = crate::i18n::tf("当前运行 v{version}", &[("version", version.clone())]);
 
         // ---- 1. 软件更新：状态行 + 主动作（失败态行下同底微沉可展开技术详情） ----
-        let mut info = v_flex().flex_1().min_w(px(200.)).gap(px(2.));
+        let mut info = v_flex()
+            .flex_1()
+            .min_w(px(200.))
+            .gap(px(2.))
+            .child(
+                div()
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(s.text)
+                    .child(crate::i18n::t("当前版本")),
+            )
+            .child(
+                div()
+                    .text_size(px(11.5))
+                    .text_color(s.text2)
+                    .child(format!("v{version}")),
+            );
         let mut ctl = h_flex()
             .flex_wrap()
             .items_center()
@@ -573,184 +584,123 @@ impl AppView {
             }
         }
 
-        let mut update_block =
-            v_flex().child(setting_row_custom(&s, info, ctl));
-        if let Some(raw) = raw_detail {
-            update_block = update_block.child(
-                self.about_failure_detail(&s, raw, detail_open, cx),
-            );
-        }
-        let update_section = section(crate::i18n::t("软件更新"), &s, vec![update_block]);
-
-        // ---- 2. 相关链接：官网 / 项目主页（无边框灰面块 + 内缩细线分隔） ----
-        let site_hover = self.hover_value("set:about:site");
-        let repo_hover = self.hover_value("set:about:repo");
-        let site_link = update::ABOUT_LINKS[0];
-        let repo_link = update::ABOUT_LINKS[1];
-        let site_row = setting_row_custom(
+        let auto_on = self.settings.auto_check_updates;
+        let auto_row = setting_row_clickable(
             &s,
-            row_info(
-                &s,
-                crate::i18n::t(site_link.title),
-                Some(site_link.host.to_string()),
-            ),
-            button_shell(&s, "set:about:site", SettingsButtonKind::Secondary, site_hover, true)
-                .child(crate::i18n::t("打开"))
-                .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                    this.set_hover_target("set:about:site", if *h { 1. } else { 0. });
-                    cx.notify();
-                }))
-                .on_click(cx.listener(|_this, _: &ClickEvent, _, cx| {
-                    update::open_website();
-                    cx.notify();
-                })),
-        );
-        let repo_row = setting_row_custom(
-            &s,
-            row_info(
-                &s,
-                crate::i18n::t(repo_link.title),
-                Some(repo_link.host.to_string()),
-            ),
-            button_shell(&s, "set:about:repo", SettingsButtonKind::Secondary, repo_hover, true)
-                .child(crate::i18n::t("打开"))
-                .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                    this.set_hover_target("set:about:repo", if *h { 1. } else { 0. });
-                    cx.notify();
-                }))
-                .on_click(cx.listener(|_this, _: &ClickEvent, _, cx| {
-                    update::open_project();
-                    cx.notify();
-                })),
-        );
-        let links_section = section(
-            crate::i18n::t("相关链接"),
-            &s,
-            vec![site_row, repo_row],
-        );
-
-        // ---- 3. 版本历史：沿用无边框微灰面块里的可折叠版本行 ----
-        let mut history_items: Vec<Div> = Vec::new();
-        for release in crate::whats_new::RELEASES.iter() {
-            let expanded = self.updates.version_history_open == Some(release.version);
-            let is_current = release.version == pkg_version;
-            let header = h_flex()
-                .id(format!("set:ver:toggle:{}", release.version))
-                .items_center()
-                .justify_between()
-                .gap(px(8.))
-                .px(px(12.))
-                .py(px(8.))
-                .min_h(px(ROW_MIN_H))
-                .cursor_pointer()
-                .child(
-                    h_flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .child(
-                            div()
-                                .text_size(px(13.))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(s.text)
-                                .child(format!("v{}", release.version)),
-                        )
-                        .when(is_current, |d| {
-                            d.child(
-                                div()
-                                    .px(px(6.))
-                                    .py(px(1.))
-                                    .rounded(px(crate::palette::RADIUS_PILL))
-                                    .bg(alpha_mul(ok, 0.12))
-                                    .text_size(px(10.5))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(ok)
-                                    .child(crate::i18n::t("当前版本")),
-                            )
-                        }),
-                )
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .text_size(px(11.5))
-                        .text_color(s.text3)
-                        .child(if expanded {
-                            crate::i18n::t("收起 ▴")
-                        } else {
-                            crate::i18n::t("展开 ▾")
-                        }),
-                )
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.updates.version_history_open =
-                        if this.updates.version_history_open == Some(release.version) {
-                            None
-                        } else {
-                            Some(release.version)
-                        };
-                    cx.notify();
-                }));
-            let mut item = v_flex()
-                .id(format!("set:ver:{}", release.version))
-                .w_full()
-                .min_w(px(0.))
-                .child(header);
-            if expanded {
-                item = item.child(
-                    v_flex()
-                        .w_full()
-                        .min_w(px(0.))
-                        .px(px(12.))
-                        .pb(px(10.))
-                        .gap(px(5.))
-                        .children(release.highlights.iter().map(|highlight| {
-                            h_flex()
-                                .w_full()
-                                .min_w(px(0.))
-                                .items_start()
-                                .gap(px(6.))
-                                .child(
-                                    div()
-                                        .flex_shrink_0()
-                                        .text_size(px(12.))
-                                        .line_height(relative(1.45))
-                                        .text_color(s.text3)
-                                        .child("·"),
-                                )
-                                .child(
-                                    v_flex()
-                                        .flex_1()
-                                        .min_w(px(0.))
-                                        .gap(px(1.))
-                                        .child(
-                                            div()
-                                                .w_full()
-                                                .min_w(px(0.))
-                                                .text_size(px(11.5))
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(s.text2)
-                                                .child(crate::i18n::t(highlight.title)),
-                                        )
-                                        .child(
-                                            div()
-                                                .w_full()
-                                                .min_w(px(0.))
-                                                .text_size(px(11.))
-                                                .line_height(relative(1.45))
-                                                .text_color(s.text3)
-                                                .child(crate::i18n::t(highlight.detail)),
-                                        ),
-                                )
-                        })),
-                );
+            "set:about:auto-update",
+            crate::i18n::t("自动检查更新"),
+            Some(crate::i18n::t("启动时静默检查新版本；关闭后仍可手动检查").to_string()),
+            ink_switch(&s, auto_on),
+        )
+        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+            let next = !this.settings.auto_check_updates;
+            this.settings.auto_check_updates = next;
+            this.save_preferences();
+            if next {
+                this.schedule_auto_update_check(cx);
             }
-            history_items.push(div().w_full().min_w(px(0.)).child(item));
+            this.show_notice(
+                crate::i18n::t(if next {
+                    "已开启自动检查更新"
+                } else {
+                    "已关闭自动检查更新"
+                })
+                .into(),
+            );
+            cx.notify();
+        }));
+        let mut update_rows: Vec<Div> = vec![div().child(auto_row), setting_row_custom(&s, info, ctl)];
+        if let Some(raw) = raw_detail {
+            update_rows.push(self.about_failure_detail(&s, raw, detail_open, cx));
         }
-        let history_section = section(crate::i18n::t("版本历史"), &s, history_items);
+        if let Some(latest) = crate::whats_new::RELEASES.first() {
+            let expanded = self.updates.version_history_open == Some(latest.version);
+            let history_hover = self.hover_value("set:about:history");
+            let history_row = setting_row_custom(
+                &s,
+                row_info(
+                    &s,
+                    crate::i18n::t("更新记录"),
+                    Some(format!("v{}", latest.version)),
+                ),
+                button_shell(
+                    &s,
+                    "set:about:history",
+                    SettingsButtonKind::Ghost,
+                    history_hover,
+                    true,
+                )
+                .child(icon_el(
+                    if expanded {
+                        IconName::ChevronUp
+                    } else {
+                        IconName::ChevronDown
+                    },
+                    12.,
+                    s.text2,
+                ))
+                .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                    this.set_hover_target("set:about:history", if *h { 1. } else { 0. });
+                    cx.notify();
+                }))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.updates.version_history_open = if expanded {
+                        None
+                    } else {
+                        Some(latest.version)
+                    };
+                    cx.notify();
+                })),
+            );
+            update_rows.push(history_row);
+            if expanded {
+                let mut panel = v_flex().w_full().min_w(px(0.)).px(px(12.)).pb(px(10.)).gap(px(5.));
+                for highlight in latest.highlights {
+                    panel = panel.child(
+                        h_flex()
+                            .w_full()
+                            .min_w(px(0.))
+                            .items_start()
+                            .gap(px(6.))
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_size(px(12.))
+                                    .text_color(s.text3)
+                                    .child("·"),
+                            )
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .gap(px(1.))
+                                    .child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(s.text2)
+                                            .child(crate::i18n::t(highlight.title)),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.))
+                                            .line_height(relative(1.45))
+                                            .text_color(s.text3)
+                                            .child(crate::i18n::t(highlight.detail)),
+                                    ),
+                            ),
+                    );
+                }
+                update_rows.push(div().child(panel));
+            }
+        }
+        let update_section = section(crate::i18n::t("更新"), &s, update_rows);
 
+        let _ = version;
         v_flex()
             .gap(px(SECTION_GAP))
             .child(brand_header(&s, &version, p.is_dark))
             .child(update_section)
-            .child(links_section)
-            .child(history_section)
+            .child(self.render_about_more(&s, cx))
     }
 }

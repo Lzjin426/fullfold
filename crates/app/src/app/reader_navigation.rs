@@ -512,7 +512,7 @@ impl AppView {
             .presentation.quiet_hover_tweens
             .entry(key.to_string())
             .or_insert_with(|| Tween::new(0.0));
-        if cx.reduce_motion() {
+        if (cx.reduce_motion() || !crate::motion::ui_motion_enabled()) {
             tw.jump(target);
         } else {
             tw.retarget(target, QUIET_HOVER_MS, Curve::EaseOut, now);
@@ -521,7 +521,7 @@ impl AppView {
 
     /// 首次导入后的仓库行入场（淡入 + 2px 轻位移，一次即止）；减少动态效果时静置终态。
     pub fn start_quiet_row_entrance(&mut self, repo_id: &str, cx: &Context<Self>) {
-        if cx.reduce_motion() {
+        if (cx.reduce_motion() || !crate::motion::ui_motion_enabled()) {
             self.presentation.quiet_enter = None;
             return;
         }
@@ -545,7 +545,7 @@ impl AppView {
             ThemePref::System => 1.0,
         };
         self.presentation.settings_theme_slide
-            .set(theme_target, cx.reduce_motion(), Instant::now());
+            .set(theme_target, (cx.reduce_motion() || !crate::motion::ui_motion_enabled()), Instant::now());
         #[cfg(feature = "devtools")]
         {
             self.dev_dirty = true;

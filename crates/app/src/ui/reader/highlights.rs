@@ -11,7 +11,11 @@ impl AppView {
         let (Some(tv), Some(md), Some(item)) = (&clip.tv_state, &clip.markdown, &clip.item) else {
             return;
         };
-        let highlights = item.highlights.clone();
+        let highlights = if self.settings.reader_show_annotations {
+            item.highlights.clone()
+        } else {
+            Vec::new()
+        };
         let md = md.clone();
         let tv = tv.clone();
         let indent_map = clip.indent_map.clone();
@@ -468,7 +472,7 @@ impl AppView {
         self.settings.reader_font = preset.to_string();
         self.presentation.settings_font_slide.set(
             crate::ui::settings_modal::reader_font_phase(preset),
-            cx.reduce_motion(),
+            (cx.reduce_motion() || !crate::motion::ui_motion_enabled()),
             Instant::now(),
         );
         self.save_preferences();
@@ -487,6 +491,17 @@ impl AppView {
         self.set_reader_font(READER_FONT_DEFAULT, cx);
         if self.settings.reader_indent {
             self.set_reader_indent(false, cx);
+        }
+        self.settings.reader_default_mode = "clean".to_string();
+        if !self.settings.reader_show_annotations {
+            self.settings.reader_show_annotations = true;
+            self.sync_clip_highlights(cx);
+        }
+        if !self.settings.reader_show_captions {
+            self.settings.reader_show_captions = true;
+            if self.clip_reader.as_ref().is_some_and(|c| c.tv_state.is_some()) {
+                self.rebuild_clip_text_view(cx);
+            }
         }
         self.sync_settings_seg_slides();
         self.save_preferences();

@@ -14,6 +14,7 @@ pub mod highlight;
 pub mod media_notes;
 pub mod net;
 pub mod sites;
+pub mod storage_usage;
 pub mod template;
 #[cfg(not(target_family = "wasm"))]
 pub mod telemetry;

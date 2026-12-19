@@ -89,6 +89,9 @@ impl AppView {
         if !snapshot_mode && hl_count == 0 && ann_open {
             ann_open = false;
         }
+        if !self.settings.reader_show_annotations {
+            ann_open = false;
+        }
         // 面板打开时始终占独立右栏并让正文重排：浮层覆盖会把标题/正文/图片硬裁，
         // 与信息栏同开时更明显；快照原生 WebView 也必须并排。
         let next_mode = annotation_panel_mode(ann_open);
@@ -161,6 +164,7 @@ impl AppView {
                     base_url,
                     Some(on_click.clone()),
                 )
+                .with_captions(self.settings.reader_show_captions)
                 .with_weak(weak.clone()),
             )
             .plugin(crate::reader_images::SizedImagePlugin::new(
@@ -255,7 +259,7 @@ impl AppView {
         (display, indent_map, toc)
     }
 
-    pub(super) fn rebuild_clip_text_view(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn rebuild_clip_text_view(&mut self, cx: &mut Context<Self>) {
         let Some(md) = self
             .clip_reader
             .as_ref()

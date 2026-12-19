@@ -44,6 +44,7 @@ mod apple_worker;
 #[cfg(not(target_family = "wasm"))]
 mod quiet_export_ops;
 mod desktop_ops;
+mod storage_usage_ops;
 #[cfg(not(target_family = "wasm"))]
 mod external_count;
 #[cfg(not(target_family = "wasm"))]
@@ -227,7 +228,7 @@ impl Worker {
             job @ Job::PatchTagBatch { .. } => self.run_library_ops(job),
             job @ Job::MoveFolder { .. } => self.run_library_ops(job),
             job @ Job::ImportInto { .. } => self.run_library_ops(job),
-            job @ Job::CacheUsage => self.run_library_ops(job),
+            job @ (Job::CacheUsage | Job::StorageUsage) => self.run_library_ops(job),
             job @ Job::ClearCache => self.run_library_ops(job),
             job @ Job::Thumb { .. } => self.run_library_ops(job),
             job @ (Job::OriginalForPreview(..) | Job::OriginalForDrag(..)) => self.run_library_ops(job),

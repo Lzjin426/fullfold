@@ -75,6 +75,9 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let p = self.palette;
+        if !self.settings.reader_show_annotations {
+            return None;
+        }
         if !margin_toggle_visible(is_article, snapshot_mode, hl_count) {
             return None;
         }
@@ -371,6 +374,9 @@ impl AppView {
 
     /// 当前是否展示旁浮边注：用户未收起、确有标注、当前面板放得下。
     pub(crate) fn margin_notes_visible_for(&self, pane_w: f32) -> bool {
+        if !self.settings.reader_show_annotations {
+            return false;
+        }
         let Some(clip) = &self.clip_reader else {
             return false;
         };

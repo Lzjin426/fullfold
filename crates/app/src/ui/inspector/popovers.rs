@@ -83,7 +83,7 @@ impl AppView {
         });
         input.read(cx).focus_handle(cx).focus(window, cx);
         let _observe = cx.observe(&input, |_, _, cx| cx.notify());
-        let anim = new_anchor_tween(cx.reduce_motion());
+        let anim = new_anchor_tween((cx.reduce_motion() || !crate::motion::ui_motion_enabled()));
         self.navigation.inspector_popover = Some(InspectorPopover::Tags {
             batch,
             external,
@@ -106,7 +106,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         self.dismiss_transient_overlays();
-        let anim = new_anchor_tween(cx.reduce_motion());
+        let anim = new_anchor_tween((cx.reduce_motion() || !crate::motion::ui_motion_enabled()));
         self.navigation.inspector_popover = Some(InspectorPopover::SelectionList { external, anchor, anim });
         cx.notify();
     }

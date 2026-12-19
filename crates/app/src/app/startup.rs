@@ -6,6 +6,7 @@ impl AppView {
     pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let bg = Bg::start();
         let settings = settings::load();
+        crate::motion::set_ui_motion_enabled(settings.ui_motion);
         crate::keymap::sync_global_overrides(&settings.shortcut_overrides);
         // 首帧前锁定界面语言：devtools 的 `lang=` 仅调试覆盖，其余按用户持久化偏好解析。
         let lang_pref = {
@@ -379,17 +380,12 @@ impl AppView {
             bridge_error: None,
             apple_zoom_slider,
             window_controls: state::window_controls::WindowControlsState {
-            settings_tab: None,
-            settings_language_open: false,
-            shortcut_query: String::new(),
-            shortcut_search,
+            settings_tab: None, settings_language_open: false,
+            shortcut_query: String::new(), shortcut_search,
             settings_ime_esc_consumed: std::rc::Rc::new(std::cell::Cell::new(false)),
-            shortcut_recording: None,
-            shortcut_conflict: None,
-            shortcut_recording_error: None,
-            bounds_saved: saved_window_bounds(window),
-            bounds_pending: None,
-            bounds_debounce_active: false,
+            shortcut_recording: None, shortcut_conflict: None, shortcut_recording_error: None,
+            settings_ext_manage: false, settings_conn_manage: None,
+            bounds_saved: saved_window_bounds(window), bounds_pending: None, bounds_debounce_active: false,
             },
             pair_connected: false,
             pair_conn_at: None,
@@ -447,9 +443,10 @@ impl AppView {
             updates: state::update::UpdateState::new(demo_update.unwrap_or(update::State::Idle)),
             cache_usage: None,
             cache_pending: false,
+            storage_usage: None, storage_pending: false,
             quiet_bin_cache: None,
             cli_bin_cache: None,
-            proxy_input: None,
+            proxy_host_input: None, proxy_port_input: None, proxy_input_error: None,
             subscriptions: Vec::new(),
             settings,
             viewport_w: 1280.0,

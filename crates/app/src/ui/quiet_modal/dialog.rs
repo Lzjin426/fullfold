@@ -139,7 +139,7 @@ impl AppView {
             .w(px(ribbon_w))
             .h(px(36.))
             .on_hover(cx.listener(move |this, h: &bool, _, cx| {
-                let rm = cx.reduce_motion();
+                let rm = (cx.reduce_motion() || !crate::motion::ui_motion_enabled());
                 let now = web_time::Instant::now();
                 let leave_seq = {
                     let Some(q) = &mut this.quiet_integration.quiet_dialog else {
@@ -165,7 +165,7 @@ impl AppView {
                             ))
                             .await;
                         let _ = this.update(cx, |this, cx| {
-                            let rm = cx.reduce_motion();
+                            let rm = (cx.reduce_motion() || !crate::motion::ui_motion_enabled());
                             if let Some(q) = &mut this.quiet_integration.quiet_dialog {
                                 if export_ribbon_on_leave_timer(
                                     &mut q.target_ribbon_open,
@@ -230,7 +230,7 @@ impl AppView {
                             cx.notify();
                         }))
                         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                            let rm = cx.reduce_motion();
+                            let rm = (cx.reduce_motion() || !crate::motion::ui_motion_enabled());
                             this.switch_export_target(kind, window, cx);
                             if let Some(q) = &mut this.quiet_integration.quiet_dialog {
                                 export_ribbon_on_select(

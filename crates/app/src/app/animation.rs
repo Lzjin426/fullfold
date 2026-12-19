@@ -252,7 +252,7 @@ impl AppView {
         let mut overlay_closed_at = None;
         let mut retired_preview_paths: Vec<PathBuf> = Vec::new();
         let mut clear_prev_pin = false;
-        let reduce_overlay_motion = cx.reduce_motion();
+        let reduce_overlay_motion = (cx.reduce_motion() || !crate::motion::ui_motion_enabled());
         if let Some(ov) = &mut self.modal.overlay {
             // 旧图纹理严格保留到 97ms 淡出补间完成，随后才退役并发送释放。
             if ov.prev_asset.as_ref().is_some_and(|(_, tw)| tw.done(now)) {

@@ -172,8 +172,12 @@ impl AppView {
             return false;
         }
         if self.window_controls.shortcut_conflict.is_some() {
-            if ev.keystroke.key == "escape" && !ev.is_held {
-                self.cancel_shortcut_recording(cx);
+            if !ev.is_held {
+                match ev.keystroke.key.as_str() {
+                    "escape" => self.cancel_shortcut_recording(cx),
+                    "enter" | "return" => self.confirm_shortcut_conflict(cx),
+                    _ => {}
+                }
             }
             return true;
         }

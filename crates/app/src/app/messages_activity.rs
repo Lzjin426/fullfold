@@ -693,6 +693,11 @@ impl AppView {
                 if let Ok(usage) = result { self.cache_usage = Some(usage); }
                 cx.notify();
             }
+            Msg::StorageUsage(result) => {
+                self.storage_pending = false;
+                if let Ok(usage) = result { self.storage_usage = Some(usage); }
+                cx.notify();
+            }
             Msg::CacheCleared(result) => {
                 self.cache_pending = false;
                 // 无论清理成功与否都撤销自动补图并失效失败记忆，迟到回包不会写回旧图。
@@ -704,6 +709,7 @@ impl AppView {
                         self.stop_standalone_playback();
                         self.show_notice(crate::i18n::tf("已清理缩略图缓存，释放 {}", &[("0", format!("{}", video_intake::bytes_label(freed)))]));
                         self.request_cache_usage(cx);
+                        self.request_storage_usage(cx);
                         // 清掉界面侧内存缓存记录，让缩略图与 Apple 预览/视频按需重建。
                         self.quiet.thumbs.clear();
                         self.quiet.apple.previews.clear(); self.quiet.apple.videos.clear();

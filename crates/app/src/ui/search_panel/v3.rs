@@ -479,7 +479,7 @@ impl AppView {
                         .child(icon_el(IconName::RotateCcw, 12.5, p.text_tertiary))
                         .child(crate::i18n::t("最近搜索"))
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            let rm = cx.reduce_motion();
+                            let rm = (cx.reduce_motion() || !crate::motion::ui_motion_enabled());
                             let now = Instant::now();
                             if let Some(panel) = this.navigation.search_panel.as_mut() {
                                 panel.v3.history_open = true;

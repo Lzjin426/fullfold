@@ -173,7 +173,7 @@ impl AppView {
         }
         self.dismiss_transient_overlays();
         let dest_dir = self.quiet_integration.last_export_folder.clone();
-        let anim = new_anchor_tween(cx.reduce_motion());
+        let anim = new_anchor_tween((cx.reduce_motion() || !crate::motion::ui_motion_enabled()));
         self.navigation.inspector_popover = Some(InspectorPopover::ImageExport {
             ids: internal,
             skipped_external,

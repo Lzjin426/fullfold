@@ -619,171 +619,174 @@ impl AppView {
             }
         }
 
-        // 3. 标签分组（支持右侧 + 新建标签、拖素材到标签行一键打标、右键删除、超 10 个展开/收起）
-        {
-            let add_tag_key = "nav:new-tag";
-            let add_tag_hover = self.hover_value(add_tag_key);
-            scroll = scroll.child(
-                h_flex()
-                    .id("nav:tags-header")
-                    .mt(px(16.))
-                    .mb(px(4.))
-                    .pl(px(10.))
-                    .pr(px(4.))
-                    .h(px(24.))
-                    .items_center()
-                    .justify_between()
-                    .child(sidebar_section_label(crate::i18n::t("标签"), &p))
-                    .child(
-                        div()
-                            .id(add_tag_key)
-                            .w(px(22.))
-                            .h(px(22.))
-                            .rounded(px(crate::palette::RADIUS_CHIP))
-                            .bg(alpha_mul(p.hover, add_tag_hover))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .child(icon_el(
-                                IconName::Plus,
-                                metrics::ICON_ROW,
-                                mix(crate::palette::sidebar_section_text(&p), p.text, add_tag_hover),
-                            ))
-                            .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                                this.set_hover_target("nav:new-tag", if *h { 1. } else { 0. });
-                                cx.notify();
-                            }))
-                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                this.open_new_tag_dialog(window, cx);
-                            })),
-                    ),
-            );
-        }
+        // 3. 标签分组（设置 → 存储与数据「侧栏显示标签」关闭时仅收起入口，标签数据不删）
+        if self.settings.sidebar_show_tags {
+            // 3. 标签分组（支持右侧 + 新建标签、拖素材到标签行一键打标、右键删除、超 10 个展开/收起）
+            {
+                let add_tag_key = "nav:new-tag";
+                let add_tag_hover = self.hover_value(add_tag_key);
+                scroll = scroll.child(
+                    h_flex()
+                        .id("nav:tags-header")
+                        .mt(px(16.))
+                        .mb(px(4.))
+                        .pl(px(10.))
+                        .pr(px(4.))
+                        .h(px(24.))
+                        .items_center()
+                        .justify_between()
+                        .child(sidebar_section_label(crate::i18n::t("标签"), &p))
+                        .child(
+                            div()
+                                .id(add_tag_key)
+                                .w(px(22.))
+                                .h(px(22.))
+                                .rounded(px(crate::palette::RADIUS_CHIP))
+                                .bg(alpha_mul(p.hover, add_tag_hover))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .child(icon_el(
+                                    IconName::Plus,
+                                    metrics::ICON_ROW,
+                                    mix(crate::palette::sidebar_section_text(&p), p.text, add_tag_hover),
+                                ))
+                                .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                    this.set_hover_target("nav:new-tag", if *h { 1. } else { 0. });
+                                    cx.notify();
+                                }))
+                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                    this.open_new_tag_dialog(window, cx);
+                                })),
+                        ),
+                );
+            }
 
-        let shown = if self.navigation.tags_expanded {
-            tags.len()
-        } else {
-            tags.len().min(10)
-        };
-        for (tag_ix, tc) in tags.iter().take(shown).enumerate() {
-            let key = format!("nav:tag:{}", tc.name);
-            // 选中态派生自唯一条件状态（标签芯片），点一次加芯片、再点一次移除。
-            let selected = self.navigation.conds.has_tag(&tc.name);
-            let hover = self.hover_value(&key);
-            let target = NavSel::Tag(tc.name.clone());
-            let name = tc.name.clone();
-            let name_for_drop = tc.name.clone();
-            let name_for_rclick = tc.name.clone();
-            let count = tc.count;
-            let fg = if selected { p.text } else { row_text_default };
-            scroll = scroll.child(
-                self.row_shell(&key, 0., selected, hover, fullscreen)
-                    .child(
-                        div()
-                            .w(px(SIDEBAR_ICON_SLOT))
-                            .flex_shrink_0()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(icon_el(
-                                IconName::Hash,
-                                metrics::ICON_ROW,
-                                if selected {
-                                    p.accent
-                                } else {
-                                    crate::palette::sidebar_section_text(&p)
-                                },
-                            )),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .text_size(px(13.))
-                            .when(selected, |d| d.font_weight(FontWeight::MEDIUM))
-                            .text_color(fg)
-                            .text_ellipsis()
-                            .child(name),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(crate::palette::sidebar_section_text(&p))
-                            .child(fmt_num(count)),
-                    )
-                    .drag_over::<DragItems>(move |s, _, _, _| {
-                        s.bg(accent_soft).border_color(accent)
-                    })
-                    .on_drop(cx.listener(move |this, drag: &DragItems, _, cx| {
-                        this.add_tag_to_items(drag.ids.clone(), name_for_drop.clone(), cx);
-                    }))
-                    .on_hover(cx.listener({
-                        let key = key.clone();
-                        move |this, h: &bool, _, cx| {
-                            this.set_hover_target(&key, if *h { 1. } else { 0. });
-                            cx.notify();
-                        }
-                    }))
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                            cx.stop_propagation();
-                            this.show_context_menu(ContextMenu {
-                                kind: ContextMenuKind::Tag(name_for_rclick.clone()),
-                                pos: ev.position,
-                            });
-                            cx.notify();
-                        }),
-                    )
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.set_nav(target.clone(), window, cx);
-                    }))
-                    .when(tag_ix == 0, |d| {
-                        #[cfg(feature = "devtools")]
-                        {
-                            d.child(crate::devtools::rect_probe(
-                                self.devtools_hub.rects.sidebar_tag_first.clone(),
-                            ))
-                        }
-                        #[cfg(not(feature = "devtools"))]
-                        {
-                            d
-                        }
-                    }),
-            );
-        }
-        if tags.len() > 10 {
-            let more_key = "nav:tags-more";
-            let more_hover = self.hover_value(more_key);
-            let expanded = self.navigation.tags_expanded;
-            let label = if expanded {
-                crate::i18n::t("收起标签").to_string()
+            let shown = if self.navigation.tags_expanded {
+                tags.len()
             } else {
-                crate::i18n::tf("展开其余 {} 个标签…", &[("0", format!("{}", tags.len() - shown))])
+                tags.len().min(10)
             };
-            scroll = scroll.child(
-                div()
-                    .id(more_key)
-                    .h(px(28.))
-                    .px(px(10.))
-                    .rounded(px(crate::palette::RADIUS_CONTROL))
-                    .bg(alpha_mul(p.hover, more_hover))
-                    .flex()
-                    .items_center()
-                    .text_size(px(12.))
-                    .text_color(p.text_tertiary)
-                    .cursor_pointer()
-                    .child(label)
-                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                        this.set_hover_target("nav:tags-more", if *h { 1. } else { 0. });
-                        cx.notify();
-                    }))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.navigation.tags_expanded = !expanded;
-                        cx.notify();
-                    })),
-            );
+            for (tag_ix, tc) in tags.iter().take(shown).enumerate() {
+                let key = format!("nav:tag:{}", tc.name);
+                // 选中态派生自唯一条件状态（标签芯片），点一次加芯片、再点一次移除。
+                let selected = self.navigation.conds.has_tag(&tc.name);
+                let hover = self.hover_value(&key);
+                let target = NavSel::Tag(tc.name.clone());
+                let name = tc.name.clone();
+                let name_for_drop = tc.name.clone();
+                let name_for_rclick = tc.name.clone();
+                let count = tc.count;
+                let fg = if selected { p.text } else { row_text_default };
+                scroll = scroll.child(
+                    self.row_shell(&key, 0., selected, hover, fullscreen)
+                        .child(
+                            div()
+                                .w(px(SIDEBAR_ICON_SLOT))
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(icon_el(
+                                    IconName::Hash,
+                                    metrics::ICON_ROW,
+                                    if selected {
+                                        p.accent
+                                    } else {
+                                        crate::palette::sidebar_section_text(&p)
+                                    },
+                                )),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .text_size(px(13.))
+                                .when(selected, |d| d.font_weight(FontWeight::MEDIUM))
+                                .text_color(fg)
+                                .text_ellipsis()
+                                .child(name),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(crate::palette::sidebar_section_text(&p))
+                                .child(fmt_num(count)),
+                        )
+                        .drag_over::<DragItems>(move |s, _, _, _| {
+                            s.bg(accent_soft).border_color(accent)
+                        })
+                        .on_drop(cx.listener(move |this, drag: &DragItems, _, cx| {
+                            this.add_tag_to_items(drag.ids.clone(), name_for_drop.clone(), cx);
+                        }))
+                        .on_hover(cx.listener({
+                            let key = key.clone();
+                            move |this, h: &bool, _, cx| {
+                                this.set_hover_target(&key, if *h { 1. } else { 0. });
+                                cx.notify();
+                            }
+                        }))
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.show_context_menu(ContextMenu {
+                                    kind: ContextMenuKind::Tag(name_for_rclick.clone()),
+                                    pos: ev.position,
+                                });
+                                cx.notify();
+                            }),
+                        )
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            this.set_nav(target.clone(), window, cx);
+                        }))
+                        .when(tag_ix == 0, |d| {
+                            #[cfg(feature = "devtools")]
+                            {
+                                d.child(crate::devtools::rect_probe(
+                                    self.devtools_hub.rects.sidebar_tag_first.clone(),
+                                ))
+                            }
+                            #[cfg(not(feature = "devtools"))]
+                            {
+                                d
+                            }
+                        }),
+                );
+            }
+            if tags.len() > 10 {
+                let more_key = "nav:tags-more";
+                let more_hover = self.hover_value(more_key);
+                let expanded = self.navigation.tags_expanded;
+                let label = if expanded {
+                    crate::i18n::t("收起标签").to_string()
+                } else {
+                    crate::i18n::tf("展开其余 {} 个标签…", &[("0", format!("{}", tags.len() - shown))])
+                };
+                scroll = scroll.child(
+                    div()
+                        .id(more_key)
+                        .h(px(28.))
+                        .px(px(10.))
+                        .rounded(px(crate::palette::RADIUS_CONTROL))
+                        .bg(alpha_mul(p.hover, more_hover))
+                        .flex()
+                        .items_center()
+                        .text_size(px(12.))
+                        .text_color(p.text_tertiary)
+                        .cursor_pointer()
+                        .child(label)
+                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                            this.set_hover_target("nav:tags-more", if *h { 1. } else { 0. });
+                            cx.notify();
+                        }))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.navigation.tags_expanded = !expanded;
+                            cx.notify();
+                        })),
+                );
+            }
         }
 
         scroll = scroll.child(div().h(px(12.)).flex_shrink_0());

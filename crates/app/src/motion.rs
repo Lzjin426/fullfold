@@ -8,8 +8,20 @@
 //! - 分段控件共享滑块 220ms 平移：`SEG_SLIDE_MS` / `SegSlide`
 //! - 数字滚动：`Spring` 驱动 `RollingNumber`
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use web_time::Instant;
+
+/// 设置 → 通用「界面动效」开关：关闭后所有自定义过渡直接落位（与系统减少动态效果取并集）。
+static UI_MOTION_ENABLED: AtomicBool = AtomicBool::new(true);
+
+pub(crate) fn set_ui_motion_enabled(on: bool) {
+    UI_MOTION_ENABLED.store(on, Ordering::Relaxed);
+}
+
+pub(crate) fn ui_motion_enabled() -> bool {
+    UI_MOTION_ENABLED.load(Ordering::Relaxed)
+}
 
 pub const HOVER_MS: f32 = 150.0;
 pub const PANEL_MS: f32 = 400.0;

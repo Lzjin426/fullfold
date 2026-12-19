@@ -33,7 +33,7 @@ impl AppView {
         let image_cache = self.library.image_cache.clone();
         let (composing, reduce_motion, now) = {
             let panel = self.navigation.search_panel.as_ref()?;
-            (panel.input.read(cx).is_composing(), cx.reduce_motion(), Instant::now())
+            (panel.input.read(cx).is_composing(), (cx.reduce_motion() || !crate::motion::ui_motion_enabled()), Instant::now())
         };
         if let Some(panel) = self.navigation.search_panel.as_mut() {
             let want = search_panel_should_expand(&panel.query, panel.scope, composing, panel.v3.history_open, panel.v3.filters.is_active(), panel.v3.expanded);

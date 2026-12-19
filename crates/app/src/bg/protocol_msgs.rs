@@ -110,6 +110,7 @@ pub enum Msg {
     ImportProgress(ImportProgress),
     ImportDone(std::result::Result<ImportReport, String>),
     CacheUsage(std::result::Result<CacheUsage, String>),
+    StorageUsage(std::result::Result<fullfold_core::storage_usage::StorageUsage, String>),
     CacheCleared(std::result::Result<u64, String>),
     Thumb {
         id: ItemId,

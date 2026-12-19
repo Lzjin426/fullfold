@@ -458,7 +458,7 @@ impl AppView {
         let phase = target.index() as f32;
         self.presentation
             .export_target_slide
-            .set(phase, cx.reduce_motion(), web_time::Instant::now());
+            .set(phase, (cx.reduce_motion() || !crate::motion::ui_motion_enabled()), web_time::Instant::now());
         self.settings.export_target = Some(target.as_str().to_string());
         self.save_preferences();
         if send_quiet {

@@ -9,6 +9,7 @@ impl AppView {
         if self.perf_on
             || update::perf_mode()
             || crate::edition::current().is_dev()
+            || !self.settings.auto_check_updates
         {
             return;
         }

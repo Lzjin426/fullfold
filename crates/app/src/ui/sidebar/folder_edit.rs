@@ -117,7 +117,7 @@ impl AppView {
         input.read(cx).focus_handle(cx).focus(window, cx);
         let _observe = cx.observe(&input, |_, _, cx| cx.notify());
         let mut anim = crate::motion::Tween::new(0.0);
-        if cx.reduce_motion() {
+        if (cx.reduce_motion() || !crate::motion::ui_motion_enabled()) {
             anim.jump(1.0);
         } else {
             anim.retarget(1.0, crate::motion::SHORT_APPEAR_MS, crate::motion::Curve::EaseOut, web_time::Instant::now());
@@ -157,7 +157,7 @@ impl AppView {
         input.read(cx).focus_handle(cx).focus(window, cx);
         let _observe = cx.observe(&input, |_, _, cx| cx.notify());
         let mut anim = crate::motion::Tween::new(0.0);
-        if cx.reduce_motion() {
+        if (cx.reduce_motion() || !crate::motion::ui_motion_enabled()) {
             anim.jump(1.0);
         } else {
             anim.retarget(1.0, crate::motion::SHORT_APPEAR_MS, crate::motion::Curve::EaseOut, web_time::Instant::now());

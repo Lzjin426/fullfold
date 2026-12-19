@@ -4,7 +4,11 @@ use super::rows::*;
 use super::*;
 
 impl AppView {
+    /// 浏览器插件管理子视图：配对码 / 浏览器记录 / 升级指引 / 安装教程全部保留。
     pub(super) fn render_settings_extension(&mut self, cx: &mut Context<Self>) -> Div {
+        if !self.window_controls.settings_ext_manage {
+            return self.render_extension_overview(cx);
+        }
         let p = self.palette;
         let s = SettingsStyle::for_palette(p.is_dark);
         let connected = self.pair_connected;
@@ -575,8 +579,32 @@ impl AppView {
         ];
         let install_section = section(crate::i18n::t("安装与管理"), &s, install_rows);
 
+        let back_hover = self.hover_value("set:ext:back");
+        let back_btn = ghost_button(
+            &s,
+            "set:ext:back",
+            crate::i18n::t("返回"),
+            back_hover,
+        )
+        .child(icon_el(IconName::ArrowLeft, 11.5, s.text2))
+        .on_hover(cx.listener(|this, h: &bool, _, cx| {
+            this.set_hover_target("set:ext:back", if *h { 1. } else { 0. });
+            cx.notify();
+        }))
+        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+            this.window_controls.settings_ext_manage = false;
+            cx.notify();
+        }));
+        let back_row = h_flex().items_center().gap(px(10.)).child(back_btn).child(
+            div()
+                .text_size(px(13.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(s.text_strong)
+                .child(crate::i18n::t("插件连接管理")),
+        );
         v_flex()
             .gap(px(SECTION_GAP))
+            .child(back_row)
             .child(status_section)
             .child(pair_section)
             .child(install_section)

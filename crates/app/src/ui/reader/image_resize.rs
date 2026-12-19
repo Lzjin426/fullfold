@@ -187,6 +187,7 @@ pub(crate) struct CenteredImagePlugin {
     base_url: Option<String>,
     on_click: Option<crate::reader_images::ImageClickFn>,
     weak: Option<WeakEntity<AppView>>,
+    show_captions: bool,
 }
 
 impl CenteredImagePlugin {
@@ -204,7 +205,14 @@ impl CenteredImagePlugin {
             base_url,
             on_click,
             weak: None,
+            show_captions: true,
         }
+    }
+
+    /// 阅读偏好「显示插图说明」：关闭后不绘制图注，图片本体与宽度拖拽不受影响。
+    pub(crate) fn with_captions(mut self, show: bool) -> Self {
+        self.show_captions = show;
+        self
     }
 
     /// 绑定 AppView，启用图片宽度拖拽与持久化（覆盖层阅读器保持纯居中）。
@@ -589,7 +597,9 @@ impl MarkdownPlugin for CenteredImagePlugin {
             .justify_center()
             .py(px(4.))
             .child(stage);
-        if let Some(title) = &data.title {
+        if self.show_captions
+            && let Some(title) = &data.title
+        {
             let mut caption_color = window.text_style().color;
             caption_color.a *= 0.62;
             block = block.child(

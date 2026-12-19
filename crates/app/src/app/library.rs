@@ -76,6 +76,9 @@ impl AppView {
             fullfold_core::meta_dir(&info.root).join("cache"),
         );
         self.library.reset_for_library(window, cx);
+        self.cache_usage = None;
+        self.storage_usage = None;
+        self.storage_pending = false;
         self.collection.reset_for_library();
         self.modal.reset_for_library();
         self.settle_exit_for_library_switch(cx);
