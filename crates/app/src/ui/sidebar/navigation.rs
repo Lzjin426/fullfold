@@ -663,10 +663,7 @@ impl AppView {
                 );
             }
 
-            if matches!(
-                self.navigation.inline_folder.as_ref().map(|e| &e.mode),
-                Some(super::folder_edit::InlineFolderMode::NewTag)
-            ) {
+            if matches!(self.navigation.inline_folder.as_ref().map(|e| &e.mode), Some(super::folder_edit::InlineFolderMode::NewTag)) {
                 scroll = scroll.children(self.render_inline_folder_row(0, cx));
             }
 
