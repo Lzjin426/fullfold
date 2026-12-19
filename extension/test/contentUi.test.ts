@@ -409,14 +409,21 @@ describe('区域截图（页面内浮层）', () => {
     const overlay = root.querySelector<HTMLElement>('.ff-shot-overlay')!;
     const label = root.querySelector<HTMLElement>('.ff-size-label')!;
     const bar = root.querySelector<HTMLElement>('.ff-crop-bar')!;
+    const hint = root.querySelector<HTMLElement>('.ff-shot-hint')!;
     expect(overlay).not.toBeNull();
     expect(root.querySelector('.ff-shot-hover')).toBeNull();
     expect(root.textContent).not.toContain('智能吸附');
+    expect(hint.textContent).toContain('拖动框选区域 · Esc 取消');
     expect(Array.from(bar.querySelectorAll('button')).map((btn) => btn.textContent)).toEqual([
       '取消',
       '复制',
       '存到 Fullfold',
     ]);
+    expect(bar.querySelectorAll('button')[0]?.className).toBe('ff-btn-ghost');
+    expect(bar.querySelectorAll('button')[1]?.className).toBe('ff-btn-sec');
+    expect(bar.querySelectorAll('button')[2]?.className).toBe('ff-btn-ink');
+    expect(root.textContent).not.toContain('模拟保存');
+    expect(root.textContent).not.toContain('mockCopy');
 
     // 悬停不再产生吸附高亮或尺寸徽章。
     document.dispatchEvent(new MouseEvent('mousemove', { clientX: 120, clientY: 90, bubbles: true }));
@@ -443,6 +450,10 @@ describe('区域截图（页面内浮层）', () => {
     const selection = root.querySelector<HTMLElement>('.ff-shot-selection')!;
     expect(selection.style.width).toBe('500px');
     expect(selection.style.height).toBe('320px');
+    // 底栏贴在选区右下方，不超出视口右缘。
+    expect(bar.style.display).toBe('inline-flex');
+    expect(parseFloat(bar.style.left)).toBeLessThanOrEqual(1024 - 8);
+    expect(parseFloat(bar.style.left)).toBeGreaterThanOrEqual(8);
 
     // Esc 退出并零残留。
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));

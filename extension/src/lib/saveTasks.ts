@@ -506,6 +506,7 @@ async function runImagesTask(task: ImagesSaveTask, hooks: SaveTaskHooks): Promis
       retryable: plan.retryable,
       retryImages: plan.retryImages,
       reason: plan.reason,
+      failures: plan.failures,
     };
     // 部分成功绝不能用绿色成功态：后台角标/通知与弹窗都只给警告态。
     await hooks.announce(

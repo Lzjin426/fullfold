@@ -234,15 +234,15 @@ fn notice_probe_follows_newest_card_of_any_key() {
 }
 
 #[::core::prelude::v1::test]
-fn pair_prompt_copy_uses_browser_and_edition_names() {
-    let (title, body) = pair_prompt_copy("chrome", "Fullfold", Some("0.2.7"));
-    assert_eq!(title, "Chrome 浏览器插件请求连接 Fullfold");
-    assert!(body.contains("v0.2.7"));
-    assert!(body.contains("允许后自动记住本浏览器"));
+fn pair_prompt_copy_uses_real_library_name() {
+    let (title, body) = pair_prompt_copy("我的收藏");
+    assert_eq!(title, "允许浏览器插件连接？");
+    assert_eq!(body, "Fullfold 捕获将网页和图片保存到「我的收藏」。");
 
-    let (title, body) = pair_prompt_copy("edge", "Fullfold Dev", None);
-    assert_eq!(title, "Edge 浏览器插件请求连接 Fullfold Dev");
-    assert!(!body.contains("v0."));
+    let (title, body) = pair_prompt_copy("灵感剪藏库");
+    assert_eq!(title, "允许浏览器插件连接？");
+    assert_eq!(body, "Fullfold 捕获将网页和图片保存到「灵感剪藏库」。");
+    assert!(!body.contains("Fullfold Dev"));
 }
 
 #[::core::prelude::v1::test]
@@ -253,9 +253,11 @@ fn pair_prompt_from_bridge_info_keeps_request_id() {
         extension_version: Some("0.2.7".into()),
         expires_in: Duration::from_secs(60),
     };
-    let prompt = pair_prompt_from_info(&info, "Fullfold Dev");
+    let prompt = pair_prompt_from_info(&info, "灵感剪藏库");
     assert_eq!(prompt.request_id, "req-12345678");
-    assert_eq!(prompt.title, "Chrome 浏览器插件请求连接 Fullfold Dev");
+    assert_eq!(prompt.title, "允许浏览器插件连接？");
+    assert_eq!(prompt.body, "Fullfold 捕获将网页和图片保存到「灵感剪藏库」。");
+    assert!(!prompt.accept_focused, "默认焦点停在拒绝，避免误批准");
 }
 
 #[::core::prelude::v1::test]

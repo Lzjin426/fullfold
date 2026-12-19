@@ -81,6 +81,8 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("v{version} 更新未完成", "v{version} update incomplete"),
     ("v{} · {} · 发布说明见 GitHub", "v{0} · {1} · release notes on GitHub"),
     ("{articles} 篇剪藏", "{articles} clips"),
+    ("允许浏览器插件连接？", "Allow the browser extension to connect?"),
+    ("Fullfold 捕获将网页和图片保存到「{library}」。", "Fullfold Capture saves pages and images to “{library}”."),
     ("{browser} 浏览器插件请求连接 {app_name}", "{browser} extension requests to connect to {app_name}"),
     ("{days} 天前", "{days} days ago"),
     ("{err}（{pending} 条批注已保存，下次可重试）", "{err} ({pending} notes saved; retry next time)"),

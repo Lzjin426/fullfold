@@ -2294,5 +2294,48 @@
     "imagePartialNoDetail": {
         "message": "The desktop did not return details for the unsaved images",
         "description": "Partial image save failure result"
+    },
+    "v9QuickPickClear": {
+        "message": "Clear",
+        "description": "Popup image quick pick toolbar"
+    },
+    "v9QuickPickCollapse": {
+        "message": "Collapse"
+    },
+    "v9QuickPickViewAll": {
+        "message": "View all ({0})",
+        "description": "Popup image quick pick entry"
+    },
+    "v9QuickPickAria": {
+        "message": "Quick pick images on this page",
+        "description": "Popup image quick pick accessibility label"
+    },
+    "v9PageImageIndex": {
+        "message": "Page image {0}",
+        "description": "Popup image quick pick accessibility label"
+    },
+    "v9PartialTitle": {
+        "message": "{0} not saved yet",
+        "description": "Partial save failure result card"
+    },
+    "v9PartialDescOne": {
+        "message": "{0} saved to “{1}”. Keep this page open and retry the remaining image.",
+        "description": "Partial save failure result card"
+    },
+    "v9PartialDescMany": {
+        "message": "{0} saved to “{1}”. Keep this page open and retry the remaining {2}.",
+        "description": "Partial save failure result card"
+    },
+    "v9DurationSeconds": {
+        "message": "{0}s",
+        "description": "Video duration"
+    },
+    "v9DurationMinutes": {
+        "message": "{0} min",
+        "description": "Video duration"
+    },
+    "v9ShotHint": {
+        "message": "Drag to select an area · {0} to cancel",
+        "description": "Region screenshot top hint"
     }
 }

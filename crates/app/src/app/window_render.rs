@@ -169,7 +169,7 @@ impl Render for AppView {
             None
         };
         let inspector = self.render_inspector(window, cx);
-        let notice_layers = self.render_notice_layers(cx);
+        let notice_layers = self.render_notice_layers(window, cx);
         let annotation_margin = if is_clips {
             self.render_annotation_margin(window, cx)
         } else {
@@ -455,6 +455,11 @@ impl Render for AppView {
             .track_focus(&focus)
             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 if this.video.close_guard_open {
+                    this.handle_key(ev, window, cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                if this.pair_prompt_modal_open() {
                     this.handle_key(ev, window, cx);
                     cx.stop_propagation();
                     return;

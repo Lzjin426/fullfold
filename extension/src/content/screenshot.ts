@@ -281,7 +281,7 @@ export function startRegionCapture(): RegionCaptureHandle {
   hint.className = 'ff-shot-hint';
   hint.append(createBrandIcon(18));
   const hintText = document.createElement('span');
-  hintText.textContent = tf('按住拖拽自由框选 · {0} 退出', 'Esc');
+  hintText.textContent = tf('拖动框选区域 · {0} 取消', 'Esc');
   hint.append(hintText);
 
   const selectionEl = document.createElement('div');
@@ -306,7 +306,7 @@ export function startRegionCapture(): RegionCaptureHandle {
   bar.style.display = 'none';
   const cancelBtn = document.createElement('button');
   cancelBtn.type = 'button';
-  cancelBtn.className = 'ff-btn-sec';
+  cancelBtn.className = 'ff-btn-ghost';
   cancelBtn.textContent = t('取消');
   const copyBtn = document.createElement('button');
   copyBtn.type = 'button';
@@ -345,10 +345,13 @@ export function startRegionCapture(): RegionCaptureHandle {
     bar.style.display = 'inline-flex';
     const barWidth = bar.offsetWidth || 230;
     const barHeight = bar.offsetHeight || 38;
+    const gap = 8;
     const left = Math.max(8, Math.min(rect.x + rect.width - barWidth, window.innerWidth - barWidth - 8));
-    let top = rect.y + rect.height + 10;
-    if (top + barHeight > window.innerHeight - 8) top = rect.y - barHeight - 10;
-    if (top < 8) top = Math.max(8, Math.min(window.innerHeight - barHeight - 8, rect.y + rect.height - barHeight - 10));
+    let top = rect.y + rect.height + gap;
+    if (top + barHeight > window.innerHeight - 8) top = rect.y - barHeight - gap;
+    if (top < 8) {
+      top = Math.max(8, Math.min(window.innerHeight - barHeight - 8, rect.y + rect.height - barHeight - gap));
+    }
     bar.style.left = `${Math.round(left)}px`;
     bar.style.top = `${Math.round(top)}px`;
   };

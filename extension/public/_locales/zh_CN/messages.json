@@ -2294,5 +2294,48 @@
     "imagePartialNoDetail": {
         "message": "桌面端没有返回未保存图片的明细",
         "description": "图片部分保存失败结果"
+    },
+    "v9QuickPickClear": {
+        "message": "清空",
+        "description": "弹窗图片快选工具"
+    },
+    "v9QuickPickCollapse": {
+        "message": "收起"
+    },
+    "v9QuickPickViewAll": {
+        "message": "查看全部（{0} 张）",
+        "description": "弹窗图片快选入口"
+    },
+    "v9QuickPickAria": {
+        "message": "本页图片快选",
+        "description": "弹窗图片快选无障碍标签"
+    },
+    "v9PageImageIndex": {
+        "message": "页面图片 {0}",
+        "description": "弹窗图片快选无障碍标签"
+    },
+    "v9PartialTitle": {
+        "message": "还有 {0} 张没保存",
+        "description": "部分保存失败结果卡"
+    },
+    "v9PartialDescOne": {
+        "message": "{0} 张已存入「{1}」。请保留网页，重试剩下这张。",
+        "description": "部分保存失败结果卡"
+    },
+    "v9PartialDescMany": {
+        "message": "{0} 张已存入「{1}」。请保留网页，重试剩下的 {2} 张。",
+        "description": "部分保存失败结果卡"
+    },
+    "v9DurationSeconds": {
+        "message": "{0} 秒",
+        "description": "视频时长"
+    },
+    "v9DurationMinutes": {
+        "message": "{0} 分钟",
+        "description": "视频时长"
+    },
+    "v9ShotHint": {
+        "message": "拖动框选区域 · {0} 取消",
+        "description": "区域截图顶部提示"
     }
 }

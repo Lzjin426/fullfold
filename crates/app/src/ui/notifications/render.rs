@@ -61,8 +61,8 @@ impl AppView {
                 .and_then(|handle| handle.pending_pair_request());
             match crate::ui::notifications::pair_request_retry_pending(accept_id, pending.as_ref()) {
                 Some(pending) => {
-                    let app_name = crate::edition::current().app_name();
-                    let prompt = crate::ui::notifications::pair_prompt_from_info(pending, app_name);
+                    let library_name = self.library_display_name();
+                    let prompt = crate::ui::notifications::pair_prompt_from_info(pending, &library_name);
                     let deadline = self.pair_prompt_timer.schedule(pending);
                     self.pair_prompt = Some(prompt);
                     self.arm_pair_prompt_timer(deadline, cx);
@@ -106,8 +106,8 @@ impl AppView {
                 .and_then(|handle| handle.pending_pair_request());
             match crate::ui::notifications::pair_request_retry_pending(reject_id, pending.as_ref()) {
                 Some(pending) => {
-                    let app_name = crate::edition::current().app_name();
-                    let prompt = crate::ui::notifications::pair_prompt_from_info(pending, app_name);
+                    let library_name = self.library_display_name();
+                    let prompt = crate::ui::notifications::pair_prompt_from_info(pending, &library_name);
                     let deadline = self.pair_prompt_timer.schedule(pending);
                     self.pair_prompt = Some(prompt);
                     self.arm_pair_prompt_timer(deadline, cx);
@@ -126,12 +126,109 @@ impl AppView {
         (rejected, notice)
     }
 
-    /// 窗口根层的两层提示：顶部居中 Toast + 右上角持久通知卡。
-    pub fn render_notice_layers(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    /// 配对授权确认弹层是否作为独立模态呈现；扩展引导页内原位确认不叠层。
+    pub(crate) fn pair_prompt_modal_open(&self) -> bool {
+        self.pair_prompt.is_some() && !self.welcome_is_extension_guide()
+    }
+
+    /// 确认弹层按键：Esc 拒绝、Enter/Space 触发当前焦点按钮（默认拒绝）、
+    /// Tab/左右切换焦点；其余按键全部吞掉，不穿透到图库快捷键。
+    pub(crate) fn handle_pair_prompt_key(
+        &mut self,
+        ev: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mods = ev.keystroke.modifiers;
+        if ev.is_held || mods.control || mods.platform || mods.alt {
+            return;
+        }
+        let Some(prompt) = self.pair_prompt.clone() else {
+            return;
+        };
+        match ev.keystroke.key.as_str() {
+            "escape" => self.pair_prompt_reject(&prompt.request_id, window, cx),
+            "tab" | "left" | "right" => {
+                if let Some(current) = self.pair_prompt.as_mut() {
+                    current.accept_focused = !current.accept_focused;
+                }
+                cx.notify();
+            }
+            "enter" | "return" | "space" => {
+                if prompt.accept_focused {
+                    self.pair_prompt_approve(&prompt.request_id, window, cx);
+                } else {
+                    self.pair_prompt_reject(&prompt.request_id, window, cx);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// 拒绝配对：只调用现有桥接口并沿用同 ID / 失败按剩余时间重建的落地逻辑。
+    pub(crate) fn pair_prompt_reject(
+        &mut self,
+        request_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let result = match &self.bridge {
+            Some(handle) => handle.reject_pair_request(request_id),
+            None => Err(crate::i18n::t("本地桥未启动").to_string()),
+        };
+        let (_rejected, notice) = self.apply_pair_reject_result(request_id, result, cx);
+        self.show_notice(notice);
+        self.restore_focus_after_pair_prompt(window, cx);
+        cx.notify();
+    }
+
+    /// 允许配对：只调用现有桥接口并沿用批准失败可重试 / 收起旧条的真实结果。
+    pub(crate) fn pair_prompt_approve(
+        &mut self,
+        request_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let result = match &self.bridge {
+            Some(handle) => handle.approve_pair_request(request_id),
+            None => Err(crate::i18n::t("本地桥未启动").to_string()),
+        };
+        let (_approved, notice) = self.apply_pair_approve_result(request_id, result, cx);
+        self.show_notice(notice);
+        self.restore_focus_after_pair_prompt(window, cx);
+        cx.notify();
+    }
+
+    /// 确认弹层收起后把焦点还给主网格；若弹层仍开着（批准失败重建）则保留。
+    fn restore_focus_after_pair_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.pair_prompt_modal_open() && self.welcome.is_none() && self.modal.dialog.is_none() {
+            self.grid_focus.focus(window, cx);
+        }
+    }
+
+    /// 窗口根层的两层提示：顶部居中 Toast + 右上角持久通知卡；配对请求为居中模态。
+    pub fn render_notice_layers(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
         let p = self.palette;
         let now = Instant::now();
         let mut out: Vec<AnyElement> = Vec::new();
         let vw = self.viewport_w;
+
+        // 配对确认弹层在呈现期间接管键盘焦点；收起后只归还给主网格，
+        // 不打断仍在打开的对话框或欢迎页。
+        if self.pair_prompt_modal_open() {
+            if !self.dialog_focus.is_focused(window) {
+                self.dialog_focus.focus(window, cx);
+            }
+        } else if self.welcome.is_none()
+            && self.modal.dialog.is_none()
+            && self.dialog_focus.is_focused(window)
+        {
+            self.grid_focus.focus(window, cx);
+        }
 
         // 扫描浮卡只跟随当前非 Apple 外部仓库的活跃扫描；切走/结束/撤挂后立即收起。
         if !self.quiet_scan_card_active()
@@ -159,129 +256,116 @@ impl AppView {
             Some((_, true)) => {}
         }
 
-        // 方案 A：插件自动连接请求的顶部温和确认条（不抢焦点、不锁死界面）。
-        // 扩展引导卡片打开时，确认操作已在卡片内原位呈现，不重复叠加顶部确认条。
-        if !self.welcome_is_extension_guide() && self.pair_prompt.is_some()
+        // 插件自动连接请求：居中的玻璃确认弹层（交代请求用途与真实目标库）。
+        // 扩展引导卡片打开时，确认操作已在卡片内原位呈现，不重复叠加弹层。
+        if !self.welcome_is_extension_guide()
             && let Some(prompt) = self.pair_prompt.clone()
         {
-            let banner_w = 440.0_f32.min((vw - 32.0).max(260.0));
-            let left = ((vw - banner_w) * 0.5).max(8.0);
+            let card_w = 372.0_f32.min((vw - 32.0).max(260.0));
             let reject_hover = self.hover_value("pair-request:reject");
             let accept_hover = self.hover_value("pair-request:accept");
+            let reject_focused = !prompt.accept_focused;
+            let accept_focused = prompt.accept_focused;
             let reject_id = prompt.request_id.clone();
             let accept_id = prompt.request_id.clone();
-            let banner = v_flex()
-                .id("pair-request-banner")
-                .absolute()
-                .top(px(TOAST_TOP))
-                .left(px(left))
-                .w(px(banner_w))
-                .p(px(12.))
+            let accept_idle_border = text_button_style(&p, TextButtonKind::Primary, accept_hover).0;
+            let reject_border = if reject_focused { p.accent } else { p.border };
+            let accept_border = if accept_focused {
+                p.accent
+            } else {
+                accept_idle_border
+            };
+            let reject_btn = text_button(
+                &p,
+                "pair-request:reject",
+                TextButtonKind::Secondary,
+                reject_hover,
+            )
+            .h(px(30.))
+            .px(px(15.))
+            .border_2()
+            .border_color(reject_border)
+            .font_weight(FontWeight::MEDIUM)
+            .cursor_pointer()
+            .child(crate::i18n::t("拒绝"))
+            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                this.set_hover_target("pair-request:reject", if *h { 1. } else { 0. });
+                cx.notify();
+            }))
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.pair_prompt_reject(&reject_id, window, cx);
+            }));
+            let accept_btn = text_button(
+                &p,
+                "pair-request:accept",
+                TextButtonKind::Primary,
+                accept_hover,
+            )
+            .h(px(30.))
+            .px(px(15.))
+            .border_2()
+            .border_color(accept_border)
+            .cursor_pointer()
+            .child(crate::i18n::t("允许"))
+            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                this.set_hover_target("pair-request:accept", if *h { 1. } else { 0. });
+                cx.notify();
+            }))
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.pair_prompt_approve(&accept_id, window, cx);
+            }));
+            let card = v_flex()
+                .w(px(card_w))
+                .p(px(20.))
                 .gap(px(8.))
-                .rounded(px(RADIUS_NOTIFICATION))
-                .bg(p.raised)
+                .rounded(px(RADIUS_DIALOG))
+                .bg(crate::palette::menu_surface(&p))
                 .border_1()
                 .border_color(p.border)
                 .shadow(popup_shadow(p.is_dark))
                 .occlude()
+                .track_focus(&self.dialog_focus)
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_move(|_, _, cx| cx.stop_propagation())
+                .on_scroll(|_, _, cx| cx.stop_propagation())
                 .child(
-                    h_flex()
-                        .gap(px(8.))
-                        .items_center()
-                        .child(
-                            div()
-                                .w(px(24.))
-                                .h(px(24.))
-                                .rounded(px(RADIUS_CONTROL))
-                                .bg(p.accent_soft)
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(icon_el(IconName::Info, 14., p.accent)),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .text_size(px(13.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(p.text)
-                                .text_ellipsis()
-                                .child(prompt.title.clone()),
-                        ),
+                    div()
+                        .text_size(px(15.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .line_height(relative(1.35))
+                        .text_color(p.text)
+                        .child(prompt.title.clone()),
                 )
                 .child(
                     div()
-                        .pl(px(32.))
-                        .text_size(px(12.))
-                        .line_height(relative(1.4))
+                        .text_size(px(12.5))
+                        .line_height(relative(1.55))
                         .text_color(p.text_secondary)
                         .child(prompt.body.clone()),
                 )
                 .child(
                     h_flex()
+                        .w_full()
+                        .pt(px(8.))
+                        .gap(px(8.))
                         .justify_end()
-                        .gap(px(6.))
-                        .child(
-                            text_button(
-                                &p,
-                                "pair-request:reject",
-                                TextButtonKind::Secondary,
-                                reject_hover,
-                            )
-                            .h(px(26.))
-                            .px(px(10.))
-                            .cursor_pointer()
-                            .child(crate::i18n::t("拒绝"))
-                            .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                                this.set_hover_target(
-                                    "pair-request:reject",
-                                    if *h { 1. } else { 0. },
-                                );
-                                cx.notify();
-                            }))
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                let result = match &this.bridge {
-                                    Some(handle) => handle.reject_pair_request(&reject_id),
-                                    None => Err(crate::i18n::t("本地桥未启动").to_string()),
-                                };
-                                let (_rejected, notice) =
-                                    this.apply_pair_reject_result(&reject_id, result, cx);
-                                this.show_notice(notice);
-                                cx.notify();
-                            })),
-                        )
-                        .child(
-                            text_button(
-                                &p,
-                                "pair-request:accept",
-                                TextButtonKind::Primary,
-                                accept_hover,
-                            )
-                            .h(px(26.))
-                            .px(px(12.))
-                            .cursor_pointer()
-                            .child(crate::i18n::t("允许"))
-                            .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                                this.set_hover_target(
-                                    "pair-request:accept",
-                                    if *h { 1. } else { 0. },
-                                );
-                                cx.notify();
-                            }))
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                let result = match &this.bridge {
-                                    Some(handle) => handle.approve_pair_request(&accept_id),
-                                    None => Err(crate::i18n::t("本地桥未启动").to_string()),
-                                };
-                                let (_approved, notice) =
-                                    this.apply_pair_approve_result(&accept_id, result, cx);
-                                this.show_notice(notice);
-                                cx.notify();
-                            })),
-                        ),
+                        .child(reject_btn)
+                        .child(accept_btn),
                 );
-            out.push(banner.into_any_element());
+            let scrim = hsla(
+                0.,
+                0.,
+                0.,
+                crate::ui::shared::modal_shell::scrim_alpha(p.is_dark),
+            );
+            let layer = crate::ui::shared::modal_shell::frame()
+                .id("pair-request-layer")
+                .on_scroll(|_, _, cx| cx.stop_propagation())
+                .on_mouse_move(|_, _, cx| cx.stop_propagation())
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(crate::ui::shared::modal_shell::backdrop(scrim))
+                .child(crate::ui::shared::modal_shell::centered().child(card));
+            out.push(layer.into_any_element());
         }
 
         if let Some(toast) = self.notices.toast.clone() {

@@ -473,6 +473,15 @@ impl AppView {
             .is_some_and(|path| crate::extension_version::token_file_has_tokens(&path))
     }
 
+    /// 当前打开库的真实显示名（与侧栏标题同源）；未打开库时回退应用名。
+    pub(crate) fn library_display_name(&self) -> String {
+        self.lib
+            .as_ref()
+            .map(|info| info.name.trim().to_string())
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| crate::edition::current().app_name().to_string())
+    }
+
     /// 已连接判定：桥未运行一律视为未连接；桥在运行按实际内存 token 判断，
     /// 不因残留 token 文件在无桥时误报连接正常。
     pub fn pair_connected_now(&mut self) -> bool {

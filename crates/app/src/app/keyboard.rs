@@ -80,6 +80,13 @@ impl AppView {
             return;
         }
 
+        // 0.015 插件配对授权确认弹层：模态接管全部按键，Esc/Enter 默认安全拒绝，
+        // Tab/左右切换按钮焦点；扩展引导页内原位确认不走此分支。
+        if self.pair_prompt_modal_open() {
+            self.handle_pair_prompt_key(ev, window, cx);
+            return;
+        }
+
         // 0.02 媒体标注编辑框：Esc 保留草稿并收起编辑框，Cmd/Ctrl+Enter 保存；
         // 其它按键一律留给输入框/编辑器消费，绝不穿透关闭预览或切图。
         if self.media_notes.editor.is_some() {

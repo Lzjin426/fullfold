@@ -73,8 +73,11 @@
               </div>
             </section>
 
-            <!-- 当前网页预览 -->
+            <!-- 当前网页预览：有真实封面时大图在上，取不到回退通用占位与已有标题 -->
             <div id="article-view" class="view-body">
+              <div id="story-cover" class="story-cover">
+                <img id="page-cover-img" class="story-cover-img" alt="" decoding="async" />
+              </div>
               <div class="plug-story">
                 <span class="page-thumb" aria-hidden="true">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg>
@@ -109,9 +112,12 @@
             <div id="fields-group" class="group fields-group">
               <div class="row field-row">
                 <label class="row-label" for="folder-select" data-i18n="文件夹">文件夹</label>
-                <select id="folder-select" class="folder-choice" aria-label="文件夹" data-i18n-aria-label="文件夹">
-                  <option value="" data-i18n="默认（未分类）">默认（未分类）</option>
-                </select>
+                <span class="select-wrap">
+                  <select id="folder-select" class="folder-choice" aria-label="文件夹" data-i18n-aria-label="文件夹">
+                    <option value="" data-i18n="默认（未分类）">默认（未分类）</option>
+                  </select>
+                  <svg class="select-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                </span>
               </div>
               <div class="row field-row">
                 <label class="row-label" for="tags-input" data-i18n="标签">标签</label>
@@ -125,30 +131,16 @@
               </div>
             </div>
 
-            <!-- 唯一主操作：剪藏当前网页（各站点使用自己的文案） -->
-            <button id="save-article-btn" class="btn-main pill save-main" type="button">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>
-              <span id="save-article-label" data-i18n="剪藏当前网页">剪藏当前网页</span>
-            </button>
-
-            <!-- 同屏直达的次操作：区域截图 / 挑选本页图片（页面内画廊）/ 拖拽存原图 -->
+            <!-- 本页图片：点「挑选本页图片」在弹窗内原地展开 3×3 快选；「查看全部」再调用页面内大画廊。
+                 拖拽存原图开关继续直露在主界面并持久化。 -->
             <div
               id="command-list"
-              class="list-col command-list commands"
+              class="list-col command-list"
               role="group"
               aria-label="更多操作"
               data-i18n-aria-label="更多操作"
             >
-              <button id="shot-region" class="list-row cmd-row" type="button">
-                <span class="list-left">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 2v14a2 2 0 0 0 2 2h14"/><path d="M18 22V8a2 2 0 0 0-2-2H2"/></svg>
-                  <span data-i18n="区域截图">区域截图</span>
-                </span>
-                <span class="list-chev" aria-hidden="true">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg>
-                </span>
-              </button>
-              <button id="open-gallery" class="list-row cmd-row" type="button">
+              <button id="open-gallery" class="pick-toggle cmd-row" type="button" aria-expanded="false" aria-controls="quick-pick-panel">
                 <span class="list-left">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg>
                   <span data-i18n="挑选本页图片">挑选本页图片</span>
@@ -157,7 +149,22 @@
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg>
                 </span>
               </button>
-              <div id="drag-save-row" class="list-row list-row-static cmd-row-static">
+
+              <div id="quick-pick-panel" class="pick-panel hidden" aria-label="本页图片快选" data-i18n-aria-label="本页图片快选">
+                <div class="pick-tools">
+                  <span id="pick-count" class="pick-count"></span>
+                  <span class="sp"></span>
+                  <button id="pick-all" class="pick-text-btn" type="button" data-i18n="全选">全选</button>
+                  <button id="pick-invert" class="pick-text-btn" type="button" data-i18n="反选">反选</button>
+                  <button id="pick-clear" class="pick-text-btn" type="button" data-i18n="清空">清空</button>
+                  <button id="pick-collapse" class="pick-text-btn pick-collapse-btn" type="button" data-i18n="收起">收起</button>
+                </div>
+                <div id="pick-grid" class="pick-grid" role="group" aria-label="页面图片" data-i18n-aria-label="页面图片"></div>
+                <div id="pick-empty" class="pick-empty hidden"></div>
+                <button id="pick-view-all" class="pick-view-all" type="button"></button>
+              </div>
+
+              <div id="drag-save-row" class="list-row list-row-static cmd-row-static drag-row">
                 <span class="list-left">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2.5"/><circle cx="9" cy="10" r="1.6"/><path d="M21 15l-4.5-4.5L7 20"/></svg>
                   <span data-i18n="拖拽存原图">拖拽存原图</span>
@@ -220,6 +227,18 @@
             </div>
           </section>
         </div>
+      </div>
+
+      <!-- 底栏：区域截图与唯一主操作（剪藏当前网页 / 展开快选时切为「保存 N 张图片」）并排固定 -->
+      <div id="bottom-bar" class="bottom-bar">
+        <button id="shot-region" class="shot-btn" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 2v14a2 2 0 0 0 2 2h14"/><path d="M18 22V8a2 2 0 0 0-2-2H2"/></svg>
+          <span data-i18n="区域截图">区域截图</span>
+        </button>
+        <button id="save-article-btn" class="btn-main pill save-main" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>
+          <span id="save-article-label" data-i18n="剪藏当前网页">剪藏当前网页</span>
+        </button>
       </div>
     </main>
     <script type="module" src="/src/popup/main.ts"></script>

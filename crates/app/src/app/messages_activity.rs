@@ -409,8 +409,8 @@ impl AppView {
                     return;
                 }
                 let Some(pending) = pending else { return; };
-                let app_name = crate::edition::current().app_name();
-                let prompt = ui::notifications::pair_prompt_from_info(&pending, app_name);
+                let library_name = self.library_display_name();
+                let prompt = ui::notifications::pair_prompt_from_info(&pending, &library_name);
                 let deadline = self.pair_prompt_timer.schedule(&pending);
                 self.pair_prompt = Some(prompt);
                 if let Some(g) = self.welcome.as_mut().filter(|w| !w.closing).and_then(|w| w.ext_guide.as_mut()) {

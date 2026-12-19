@@ -120,3 +120,18 @@ export function selectedGalleryImages(
 ): CollectedPageImage[] {
   return images.filter((image) => selected.has(image.url));
 }
+
+/** 弹窗内联快选槽位上限（3 × 3）。 */
+export const QUICK_PICK_LIMIT = 9;
+
+/**
+ * 内联快选候选：只过滤追踪像素/极小图标并去重，按出现顺序取前 9 张；
+ * 不限「仅高清图」，尺寸未知但非垃圾的图片也保留，是否保存完全由用户勾选决定。
+ */
+export function quickPickImages(
+  images: CollectedPageImage[],
+  limit: number = QUICK_PICK_LIMIT,
+): CollectedPageImage[] {
+  if (limit <= 0) return [];
+  return filterGalleryImages(images, 0, limit);
+}

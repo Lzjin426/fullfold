@@ -10,11 +10,11 @@
 
 use crate::bg::Job;
 use crate::palette::{
-    alpha_mul, mix, RADIUS_CONTROL, RADIUS_NOTIFICATION, RADIUS_TOAST,
+    alpha_mul, mix, RADIUS_CONTROL, RADIUS_DIALOG, RADIUS_NOTIFICATION, RADIUS_TOAST,
 };
 use crate::ui::settings_modal::SettingsTab;
 use crate::ui::widgets::{
-    icon_el, popup_shadow, text_button, TextButtonKind,
+    icon_el, popup_shadow, text_button, text_button_style, TextButtonKind,
 };
 use crate::AppView;
 use gpui_kit::assets::IconName;
@@ -533,45 +533,37 @@ impl NoticeCenter {
     }
 }
 
-/// 方案 A：桌面端顶部「浏览器插件请求连接」温和确认条模型。
+/// 方案 A：桌面端「浏览器插件请求连接」居中确认弹层模型。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PairPrompt {
     pub request_id: String,
     pub title: String,
     pub body: String,
+    /// 键盘焦点当前是否在「允许」；默认 false（停在安全的「拒绝」）。
+    pub accept_focused: bool,
 }
 
-/// 浏览器标识 + 应用名 + 插件版本 → 顶部确认条文案。
-pub(crate) fn pair_prompt_copy(
-    browser: &str,
-    app_name: &str,
-    extension_version: Option<&str>,
-) -> (String, String) {
-    let browser = crate::extension_version::browser_label(browser);
-    let title = crate::i18n::tf("{browser} 浏览器插件请求连接 {app_name}", &[("browser", format!("{}", browser)), ("app_name", format!("{}", app_name))]);
-    let body = match extension_version.map(str::trim).filter(|v| !v.is_empty()) {
-        Some(version) => {
-            crate::i18n::tf("插件 v{version} 请求连接；允许后自动记住本浏览器，以后直接剪藏。", &[("version", format!("{}", version))])
-        }
-        None => crate::i18n::t("允许后自动记住本浏览器，以后直接剪藏。").to_string(),
-    };
+/// 居中确认弹层文案：交代请求用途与真实目标库名，不展示浏览器/版本演示字段。
+pub(crate) fn pair_prompt_copy(library_name: &str) -> (String, String) {
+    let title = crate::i18n::t("允许浏览器插件连接？").to_string();
+    let body = crate::i18n::tf(
+        "Fullfold 捕获将网页和图片保存到「{library}」。",
+        &[("library", library_name.to_string())],
+    );
     (title, body)
 }
 
-/// 由桥推送的请求快照构造确认条模型。
+/// 由桥推送的请求快照与当前真实库名构造确认弹层模型。
 pub(crate) fn pair_prompt_from_info(
     info: &fullfold_bridge::PairRequestInfo,
-    app_name: &str,
+    library_name: &str,
 ) -> PairPrompt {
-    let (title, body) = pair_prompt_copy(
-        &info.browser,
-        app_name,
-        info.extension_version.as_deref(),
-    );
+    let (title, body) = pair_prompt_copy(library_name);
     PairPrompt {
         request_id: info.request_id.clone(),
         title,
         body,
+        accept_focused: false,
     }
 }
 

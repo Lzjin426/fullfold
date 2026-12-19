@@ -13,6 +13,16 @@ import {
 import { isOlder } from '../lib/version';
 import type { BridgeFolder } from '../lib/types';
 import type { CaptureOptions } from '../lib/payload';
+import type { CollectedPageImage } from '../lib/collect';
+import { collectPagePreview, formatDurationLabel, type PagePreviewInfo } from '../lib/pagePreview';
+import {
+  invertGallerySelection,
+  quickPickImages,
+  selectedGalleryImages,
+  selectAllGalleryVisible,
+  toggleGallerySelection,
+} from '../lib/gallery';
+import { describeImageFailureReason, partialSaveDetail } from '../lib/partialSave';
 import { collectImagesFromTab, isCapturablePage, probeSiteInTab } from '../lib/tabExtract';
 import {
   clearToken,
@@ -49,12 +59,40 @@ type ConnState = 'checking' | 'ready' | 'not_running' | 'unpaired' | 'no_library
 type CardKind = 'ok' | 'warn' | 'err' | 'info';
 type PairPhase = 'idle' | 'requesting' | 'waiting' | 'rejected' | 'expired' | 'error';
 
+/** 弹窗部分失败结果卡展示所需的数据，全部来自后台真实保存结果。 */
+interface PartialCardInfo {
+  savedCount: number;
+  unsavedCount: number;
+  retryImages: CollectedPageImage[];
+  failures: Array<{ url: string; reason: string }>;
+  reason: string;
+}
+
+interface QuickPickState {
+  expanded: boolean;
+  loading: boolean;
+  scanned: boolean;
+  error: string;
+  rawImages: CollectedPageImage[];
+  validImages: CollectedPageImage[];
+  selected: Set<string>;
+  pageUrl: string;
+  pageTitle: string;
+}
+
 type OpState =
   | { type: 'saving'; title: string; detail: string; progress: number | null }
   | { type: 'warn'; title: string; detail: string; retryable?: boolean }
   | { type: 'info'; title: string; detail: string }
   | { type: 'failed'; title: string; detail: string; suggestImages: boolean }
-  | { type: 'partial'; title: string; detail: string; retryable: boolean; retryLabel?: string }
+  | {
+      type: 'partial';
+      title: string;
+      detail: string;
+      retryable: boolean;
+      retryLabel?: string;
+      partial?: PartialCardInfo;
+    }
   | { type: 'success'; title: string; detail: string };
 
 interface State {
@@ -109,6 +147,10 @@ interface State {
   dragSaveEnabled: boolean;
   /** 右上角齿轮收纳抽屉是否展开（默认收起）。 */
   drawerOpen: boolean;
+  /** 轻量读取到的当前页真实预览信息（可能尚未就绪或为空）。 */
+  preview: PagePreviewInfo | null;
+  /** 弹窗内联快选状态；首次展开时才扫描当前页。 */
+  pick: QuickPickState;
 }
 
 const state: State = {
@@ -148,6 +190,18 @@ const state: State = {
   showPairCode: false,
   dragSaveEnabled: true,
   drawerOpen: false,
+  preview: null,
+  pick: {
+    expanded: false,
+    loading: false,
+    scanned: false,
+    error: '',
+    rawImages: [],
+    validImages: [],
+    selected: new Set(),
+    pageUrl: '',
+    pageTitle: '',
+  },
 };
 
 const PAIR_POLL_MS = 500;
@@ -194,17 +248,28 @@ const els = {
   saveArticleLabel: el<HTMLSpanElement>('save-article-label'),
   shotRegion: el<HTMLButtonElement>('shot-region'),
   openGallery: el<HTMLButtonElement>('open-gallery'),
+  pickPanel: el<HTMLDivElement>('quick-pick-panel'),
+  pickCount: el<HTMLSpanElement>('pick-count'),
+  pickAll: el<HTMLButtonElement>('pick-all'),
+  pickInvert: el<HTMLButtonElement>('pick-invert'),
+  pickClear: el<HTMLButtonElement>('pick-clear'),
+  pickCollapse: el<HTMLButtonElement>('pick-collapse'),
+  pickGrid: el<HTMLDivElement>('pick-grid'),
+  pickEmpty: el<HTMLDivElement>('pick-empty'),
+  pickViewAll: el<HTMLButtonElement>('pick-view-all'),
   dragSaveRow: el<HTMLDivElement>('drag-save-row'),
   dragSaveToggle: el<HTMLButtonElement>('drag-save-toggle'),
   destName: el<HTMLSpanElement>('dest-name'),
   closePopupBtn: el<HTMLButtonElement>('close-popup-btn'),
   articleView: el<HTMLDivElement>('article-view'),
+  pageCoverImg: el<HTMLImageElement>('page-cover-img'),
   fieldsGroup: el<HTMLDivElement>('fields-group'),
   pageTitle: el<HTMLElement>('page-title'),
   pageMeta: el<HTMLElement>('page-meta'),
   offlineRow: el<HTMLDivElement>('offline-row'),
   offlineLabel: el<HTMLSpanElement>('offline-label'),
   flushOfflineBtn: el<HTMLButtonElement>('flush-offline-btn'),
+  bottomBar: el<HTMLDivElement>('bottom-bar'),
 };
 
 /** 把静态 HTML 上的 data-i18n* 文案切到当前语言（英文模式同样保持单行不换行错位）。 */
@@ -232,6 +297,29 @@ let opTimer: ReturnType<typeof setTimeout> | undefined;
 
 function capturable(): boolean {
   return Boolean(state.tab?.id && isCapturablePage(state.tab?.url));
+}
+
+/** 当前状态下可否使用弹窗内联快选（配对中/出错/未选库/不支持页均不可）。 */
+function canPick(): boolean {
+  return (
+    capturable() &&
+    state.conn !== 'unpaired' &&
+    state.conn !== 'error' &&
+    state.conn !== 'no_library' &&
+    state.conn !== 'unsupported'
+  );
+}
+
+function pickSaving(): boolean {
+  return state.op?.type === 'saving';
+}
+
+function pickLocked(): boolean {
+  return state.busy || pickSaving() || !state.pick.expanded;
+}
+
+function isHttpImageUrl(value: string | null | undefined): value is string {
+  return typeof value === 'string' && /^https?:\/\//i.test(value.trim());
 }
 
 function closePopup(): void {
@@ -375,29 +463,126 @@ function connectionCard(): HTMLElement | null {
   }
 }
 
+function fileNameFromUrl(rawUrl: string): string {
+  try {
+    const url = new URL(rawUrl);
+    const segment = url.pathname.split('/').filter(Boolean).pop() ?? '';
+    if (!segment) return '';
+    try {
+      return decodeURIComponent(segment);
+    } catch {
+      return segment;
+    }
+  } catch {
+    return '';
+  }
+}
+
+function partialResultCard(op: Extract<OpState, { type: 'partial' }>): HTMLElement {
+  const partial = op.partial;
+  const saved = partial?.savedCount ?? 0;
+  const unsaved = partial?.unsavedCount ?? 0;
+  const library = state.library?.trim() || 'Fullfold';
+  const retryImages = op.retryable && partial ? partial.retryImages : [];
+  const hasRealCounts = Boolean(partial) && saved > 0 && unsaved > 0;
+
+  const card = document.createElement('div');
+  card.className = 'alert-card partial-result warn';
+  card.setAttribute('role', 'group');
+  const body = document.createElement('div');
+  body.className = 'partial-body';
+
+  const title = document.createElement('div');
+  title.className = 'partial-title';
+  const desc = document.createElement('div');
+  desc.className = 'partial-desc';
+
+  if (hasRealCounts) {
+    title.textContent = tf('还有 {0} 张没保存', unsaved);
+    if (op.retryable && retryImages.length > 0) {
+      desc.textContent =
+        unsaved === 1
+          ? tf('{0} 张已存入「{1}」。请保留网页，重试剩下这张。', saved, library)
+          : tf('{0} 张已存入「{1}」。请保留网页，重试剩下的 {2} 张。', saved, library, unsaved);
+    } else {
+      desc.textContent =
+        op.detail ||
+        partialSaveDetail(saved, unsaved, partial?.reason ?? '', false);
+    }
+  } else {
+    // 缺失计数/部分结果信息时回退后台给出的安全文案，不编造数量或库名。
+    title.textContent = op.title;
+    desc.textContent = op.detail;
+  }
+  body.append(title, desc);
+
+  if (op.retryable && retryImages.length > 0) {
+    const failureByUrl = new Map<string, string>();
+    for (const failure of partial?.failures ?? []) {
+      if (failure.url && !failureByUrl.has(failure.url)) failureByUrl.set(failure.url, failure.reason);
+    }
+    const list = document.createElement('div');
+    list.className = 'partial-items';
+    for (const image of retryImages) {
+      const item = document.createElement('div');
+      item.className = 'partial-item';
+      const thumb = document.createElement('span');
+      thumb.className = 'partial-thumb';
+      thumb.setAttribute('aria-hidden', 'true');
+      const img = document.createElement('img');
+      img.alt = '';
+      img.loading = 'lazy';
+      img.decoding = 'async';
+      img.draggable = false;
+      img.src = image.previewUrl || image.url;
+      img.addEventListener('error', () => thumb.classList.add('failed'));
+      thumb.append(img);
+      const text = document.createElement('span');
+      text.className = 'partial-item-text';
+      const name =
+        image.alt?.trim() || image.caption?.trim() || fileNameFromUrl(image.url) || t('页面图片');
+      const reason = describeImageFailureReason(failureByUrl.get(image.url) || partial?.reason || '');
+      text.textContent = `${name} · ${reason}`;
+      text.title = text.textContent;
+      item.append(thumb, text);
+      list.append(item);
+    }
+    body.append(list);
+  }
+
+  const actions = document.createElement('div');
+  actions.className = 'partial-actions';
+  const later = document.createElement('button');
+  later.type = 'button';
+  later.className = 'mini-btn partial-later';
+  later.textContent = t('稍后');
+  later.addEventListener('click', () => {
+    state.retry = null;
+    setOp(null);
+    updateControls();
+  });
+  actions.append(later);
+  if (op.retryable && state.retry) {
+    const retryBtn = document.createElement('button');
+    retryBtn.type = 'button';
+    retryBtn.className = 'pill partial-retry';
+    retryBtn.textContent = op.retryLabel ?? t('重试');
+    retryBtn.addEventListener('click', () => {
+      const retry = state.retry;
+      state.retry = null;
+      setOp(null);
+      if (retry) void retry();
+    });
+    actions.append(retryBtn);
+  }
+  body.append(actions);
+  card.append(body);
+  return card;
+}
+
 function opCard(op: OpState): HTMLElement {
   if (op.type === 'partial') {
-    const actions: CardAction[] = [
-      {
-        label: t('稍后'),
-        onClick: () => {
-          state.retry = null;
-          setOp(null);
-        },
-      },
-    ];
-    if (op.retryable && state.retry) {
-      actions.push({
-        label: op.retryLabel ?? t('重试'),
-        onClick: () => {
-          const retry = state.retry;
-          state.retry = null;
-          setOp(null);
-          if (retry) void retry();
-        },
-      });
-    }
-    return alertCard('warn', op.title, op.detail, actions, true);
+    return partialResultCard(op);
   }
   if (op.type === 'saving') {
     const actions: CardAction[] = [];
@@ -611,17 +796,18 @@ function renderLayout(): void {
   const pairMode = state.conn === 'unpaired';
   const errorMode = state.conn === 'error';
   const showMain = state.conn !== 'unsupported';
-  const canCapture = capturable();
+  if (state.pick.expanded && !canPick()) state.pick.expanded = false;
   document.body.classList.toggle('unsupported-page', state.conn === 'unsupported');
   document.body.classList.toggle('pair-mode', pairMode);
   document.body.classList.toggle('error-mode', errorMode);
   els.mainContent.classList.toggle('hidden', !showMain);
+  els.bottomBar.classList.toggle('hidden', !showMain);
   els.pairPanel.classList.toggle('hidden', !pairMode);
   els.articleView.classList.toggle('hidden', pairMode);
   els.fieldsGroup.classList.toggle('hidden', pairMode || errorMode);
-  // 未配对或连接出错时仍保留「区域截图」入口：复制到剪贴板不需要配对或选库；
-  // 挑图画廊/拖拽开关依赖桌面端保存，不可保存时不展示。
-  els.commandList.classList.toggle('hidden', (pairMode || errorMode) && !canCapture);
+  // 未配对或连接出错时仍保留底栏「区域截图」入口：复制到剪贴板不需要配对或选库；
+  // 挑图快选/拖拽开关依赖桌面端保存，不可保存时不展示。
+  els.commandList.classList.toggle('hidden', pairMode || errorMode);
   els.openGallery.classList.toggle('hidden', pairMode || errorMode);
   els.dragSaveRow.classList.toggle('hidden', pairMode || errorMode);
   // 连接出错只保留顶部一处错误提示，库名旁不再重复状态；主按钮即为「重新检测」。
@@ -683,6 +869,28 @@ function articleLabel(): string {
   return t('保存文章');
 }
 
+interface CoverView {
+  key: string;
+  index: number;
+  url: string;
+  status: 'loading' | 'ok' | 'error';
+}
+
+let coverView: CoverView | null = null;
+let pickDomKey = '';
+
+function pageCoverCandidates(): string[] {
+  const out: string[] = [];
+  const push = (raw: string | null | undefined): void => {
+    if (!isHttpImageUrl(raw)) return;
+    const url = raw.trim();
+    if (!out.includes(url)) out.push(url);
+  };
+  push(state.preview?.coverUrl);
+  push(state.videoInfo?.poster);
+  return out;
+}
+
 function renderPagePreview(): void {
   const title = state.pageTitle.trim() || state.tab?.title?.trim() || t('当前网页');
   els.pageTitle.textContent = title;
@@ -693,11 +901,54 @@ function renderPagePreview(): void {
   } catch {
     host = '';
   }
-  const siteLabel = state.site?.siteLabel?.trim() ?? '';
-  const parts = [siteLabel, host].filter((part) => part.length > 0);
+  const siteLabel = state.site?.siteLabel?.trim() || state.preview?.siteName?.trim() || '';
+  const author = state.preview?.author?.trim() || '';
+  const duration = formatDurationLabel(state.videoInfo?.durationMs ?? state.preview?.durationMs);
+  const parts = [siteLabel || host, author, duration].filter((part) => part.length > 0);
   const meta = parts.join(' · ');
   els.pageMeta.textContent = meta;
   els.pageMeta.title = meta;
+
+  const candidates = pageCoverCandidates();
+  const key = candidates.join('\n');
+  if (candidates.length === 0) {
+    coverView = null;
+  } else if (!coverView || coverView.key !== key) {
+    coverView = { key, index: 0, url: candidates[0]!, status: 'loading' };
+    if (els.pageCoverImg.getAttribute('src') !== coverView.url) {
+      els.pageCoverImg.src = coverView.url;
+    }
+  } else if (coverView.status === 'error' && coverView.index + 1 < candidates.length) {
+    coverView.index += 1;
+    coverView.url = candidates[coverView.index]!;
+    coverView.status = 'loading';
+    els.pageCoverImg.src = coverView.url;
+  } else if (
+    coverView.status === 'loading' &&
+    els.pageCoverImg.getAttribute('src') !== coverView.url
+  ) {
+    els.pageCoverImg.src = coverView.url;
+  }
+  els.articleView.classList.toggle('has-cover', coverView?.status === 'ok');
+}
+
+async function detectPagePreview(): Promise<void> {
+  state.preview = null;
+  if (!capturable() || !state.tab?.id) {
+    renderPagePreview();
+    return;
+  }
+  try {
+    const [injection] = await chrome.scripting.executeScript({
+      target: { tabId: state.tab.id },
+      func: collectPagePreview,
+    });
+    const raw = injection?.result as PagePreviewInfo | null | undefined;
+    state.preview = raw && typeof raw === 'object' ? raw : null;
+  } catch {
+    state.preview = null;
+  }
+  renderPagePreview();
 }
 
 function syncOfflineRow(): void {
@@ -713,6 +964,7 @@ function updateControls(): void {
   const pairMode = state.conn === 'unpaired';
   const canCapture = capturable();
   const blocked = state.busy || !canCapture || state.conn === 'no_library' || state.conn === 'error';
+  if (state.pick.expanded && !canPick()) state.pick.expanded = false;
 
   els.pairBtn.disabled = state.busy;
   els.pairCode.disabled = state.busy;
@@ -722,9 +974,9 @@ function updateControls(): void {
 
   // 区域截图里的「复制」无需配对/选库，入口始终可用；保存截图时再由后台校验配对与有效库。
   els.shotRegion.disabled = state.busy || !canCapture;
-  els.openGallery.disabled = blocked || pairMode;
+  els.openGallery.disabled = blocked || pairMode || state.busy || pickSaving();
   els.settingsToggle.disabled = pairMode || state.conn === 'unsupported';
-  els.dragSaveToggle.disabled = pairMode;
+  els.dragSaveToggle.disabled = pairMode || state.busy || pickSaving();
   els.dragSaveToggle.classList.toggle('on', state.dragSaveEnabled);
   els.dragSaveToggle.setAttribute('aria-checked', String(state.dragSaveEnabled));
 
@@ -743,6 +995,12 @@ function updateControls(): void {
     const waiting = state.pairPhase === 'requesting' || state.pairPhase === 'waiting';
     els.saveArticleBtn.disabled = state.busy || waiting;
     els.saveArticleLabel.textContent = pairCtaLabel();
+  } else if (state.pick.expanded) {
+    const selectedCount = state.pick.validImages.filter((image) =>
+      state.pick.selected.has(image.url),
+    ).length;
+    els.saveArticleBtn.disabled = blocked || state.busy || pickSaving() || selectedCount === 0;
+    els.saveArticleLabel.textContent = tf('保存 {0} 张图片', selectedCount);
   } else {
     els.saveArticleBtn.disabled = blocked;
     els.saveArticleLabel.textContent = articleLabel();
@@ -753,6 +1011,98 @@ function updateControls(): void {
   syncOfflineRow();
   renderSitePanel();
   syncChipStates();
+  renderQuickPick();
+}
+
+function renderQuickPick(): void {
+  const pick = state.pick;
+  const saving = pickSaving();
+  const locked = state.busy || saving;
+  const app = document.getElementById('app');
+  app?.classList.toggle('pick-mode', pick.expanded);
+  els.pickPanel.classList.toggle('hidden', !pick.expanded);
+  els.openGallery.setAttribute('aria-expanded', String(pick.expanded));
+  els.openGallery.classList.toggle('expanded', pick.expanded);
+  if (!pick.expanded) {
+    els.pickGrid.replaceChildren();
+    els.pickEmpty.classList.add('hidden');
+    els.pickViewAll.classList.add('hidden');
+    pickDomKey = '';
+    return;
+  }
+  const selectedCount = pick.validImages.filter((image) => pick.selected.has(image.url)).length;
+  els.pickCount.textContent = tf('已选 {0} / {1}', selectedCount, pick.validImages.length);
+  const hasImages = pick.validImages.length > 0;
+  els.pickAll.disabled = locked || !hasImages || selectedCount === pick.validImages.length;
+  els.pickInvert.disabled = locked || !hasImages;
+  els.pickClear.disabled = locked || selectedCount === 0;
+  els.pickCollapse.disabled = locked;
+
+  const domKey = pick.loading
+    ? 'loading'
+    : pick.error
+      ? `error:${pick.error}`
+      : `ready:${pick.validImages.map((image) => image.url).join('\n')}`;
+  if (domKey !== pickDomKey) {
+    pickDomKey = domKey;
+    els.pickGrid.replaceChildren();
+    if (pick.loading) {
+      els.pickEmpty.textContent = t('正在扫描页面图片…');
+      els.pickEmpty.classList.remove('hidden');
+    } else if (pick.error) {
+      els.pickEmpty.textContent = pick.error;
+      els.pickEmpty.classList.remove('hidden');
+    } else if (!hasImages) {
+      els.pickEmpty.textContent = t('没有找到可保存的图片');
+      els.pickEmpty.classList.remove('hidden');
+    } else {
+      els.pickEmpty.textContent = '';
+      els.pickEmpty.classList.add('hidden');
+      const fragment = document.createDocumentFragment();
+      pick.validImages.forEach((image, index) => {
+        const item = document.createElement('button');
+        item.type = 'button';
+        item.className = 'pick-item';
+        item.dataset.url = image.url;
+        item.setAttribute('aria-pressed', 'false');
+        item.setAttribute(
+          'aria-label',
+          image.alt?.trim() || image.caption?.trim() || tf('页面图片 {0}', index + 1),
+        );
+        item.title = [image.alt || image.caption || '', image.url].filter(Boolean).join('\n');
+        item.dataset.emptyLabel = t('无预览');
+        const thumb = document.createElement('img');
+        thumb.alt = '';
+        thumb.loading = 'lazy';
+        thumb.draggable = false;
+        thumb.src = image.previewUrl || image.url;
+        thumb.addEventListener('error', () => item.classList.add('failed'));
+        const check = document.createElement('span');
+        check.className = 'pick-check';
+        check.setAttribute('aria-hidden', 'true');
+        check.innerHTML =
+          '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 5 5 9-10"/></svg>';
+        item.append(thumb, check);
+        item.addEventListener('click', () => {
+          if (pickLocked()) return;
+          state.pick.selected = toggleGallerySelection(state.pick.selected, image.url);
+          updateControls();
+        });
+        fragment.append(item);
+      });
+      els.pickGrid.append(fragment);
+    }
+  }
+  for (const node of Array.from(els.pickGrid.querySelectorAll<HTMLButtonElement>('.pick-item'))) {
+    const on = pick.selected.has(node.dataset.url ?? '');
+    node.classList.toggle('selected', on);
+    node.setAttribute('aria-pressed', String(on));
+    node.disabled = locked;
+  }
+  const canViewAll = pick.scanned && !pick.loading && !pick.error && pick.rawImages.length > 0;
+  els.pickViewAll.classList.toggle('hidden', !canViewAll);
+  els.pickViewAll.disabled = locked || !canViewAll;
+  els.pickViewAll.textContent = canViewAll ? tf('查看全部（{0} 张）', pick.rawImages.length) : '';
 }
 
 function renderAll(): void {
@@ -1392,6 +1742,148 @@ async function handleOpenGallery(): Promise<void> {
   }
 }
 
+/** 首次展开或扫描失败重试：只读当前页；成功后缓存整套有效图片供快选与「查看全部」复用。 */
+async function scanQuickPick(force = false): Promise<void> {
+  if (state.pick.loading && !force) return;
+  if (state.pick.scanned && !force) {
+    renderQuickPick();
+    return;
+  }
+  const tab = state.tab;
+  if (!tab?.id || !isCapturablePage(tab.url)) {
+    warnUnsupportedPage();
+    return;
+  }
+  state.pick.loading = true;
+  state.pick.error = '';
+  pickDomKey = '';
+  renderQuickPick();
+  try {
+    const result = await collectImagesFromTab(tab.id, tab.url, { scroll: false });
+    if (!result) throw new Error(t('无法读取页面图片，请刷新后重试。'));
+    const pageUrl = result.pageUrl || state.pageUrl;
+    const pageTitle = result.pageTitle || state.pageTitle;
+    if (result.pageUrl) state.pageUrl = result.pageUrl;
+    if (result.pageTitle) state.pageTitle = result.pageTitle;
+    state.pick.pageUrl = pageUrl;
+    state.pick.pageTitle = pageTitle;
+    state.pick.rawImages = result.images;
+    state.pick.validImages = quickPickImages(result.images);
+    state.pick.selected = new Set<string>();
+    state.pick.scanned = true;
+    state.pick.loading = false;
+    state.pick.error = '';
+    pickDomKey = '';
+    setOp(null);
+    updateControls();
+  } catch (error) {
+    state.pick.loading = false;
+    state.pick.scanned = false;
+    const message = describeFailure(error).message;
+    state.pick.error = message;
+    state.retry = () => scanQuickPick(true);
+    pickDomKey = '';
+    setOp({
+      type: 'failed',
+      title: t('无法读取这个页面的图片'),
+      detail: message,
+      suggestImages: false,
+    });
+    updateControls();
+  }
+}
+
+function toggleQuickPick(): void {
+  if (state.busy || pickSaving()) return;
+  if (state.pick.expanded) {
+    state.pick.expanded = false;
+    updateControls();
+    return;
+  }
+  if (!canPick()) return;
+  state.pick.expanded = true;
+  pickDomKey = '';
+  updateControls();
+  if (!state.pick.scanned && !state.pick.loading) void scanQuickPick();
+}
+
+async function handleOpenGalleryFromPick(): Promise<void> {
+  if (state.busy || pickSaving()) return;
+  const tab = state.tab;
+  if (!tab?.id || !isCapturablePage(tab.url)) {
+    warnUnsupportedPage();
+    return;
+  }
+  const pick = state.pick;
+  if (!pick.scanned || pick.rawImages.length === 0) {
+    void handleOpenGallery();
+    return;
+  }
+  setOp(null);
+  setBusy(true);
+  try {
+    const opened = await messageContentTab<ActionResult>(tab.id, {
+      type: MSG_OPEN_GALLERY,
+      images: pick.rawImages,
+      pageUrl: pick.pageUrl || state.pageUrl,
+      pageTitle: pick.pageTitle || state.pageTitle,
+    });
+    if (!opened || opened.ok !== true) {
+      state.retry = () => {
+        setOp(null);
+        return handleOpenGalleryFromPick();
+      };
+      setOp({
+        type: 'failed',
+        title: t('没能打开挑图画廊'),
+        detail:
+          opened?.detail ||
+          opened?.message ||
+          t('页面里的挑图工具没有响应。请重新打开插件再点一次「挑选本页图片」；若仍失败请刷新页面。'),
+        suggestImages: false,
+      });
+      return;
+    }
+    closePopup();
+  } catch (error) {
+    const message = describeFailure(error).message;
+    state.retry = () => {
+      setOp(null);
+      return handleOpenGallery();
+    };
+    setOp({
+      type: 'failed',
+      title: t('无法读取这个页面的图片'),
+      detail: message,
+      suggestImages: false,
+    });
+  } finally {
+    setBusy(false);
+  }
+}
+
+async function handleSaveQuickPick(): Promise<void> {
+  if (state.busy || pickSaving()) return;
+  const tab = state.tab;
+  if (!tab?.id || !isCapturablePage(tab.url)) {
+    warnUnsupportedPage();
+    return;
+  }
+  if (!canPick()) return;
+  const chosen = selectedGalleryImages(state.pick.validImages, state.pick.selected);
+  if (chosen.length === 0) return;
+  await dispatchSaveTask({
+    taskId: newTaskId(),
+    kind: 'images',
+    tabId: tab.id,
+    pageUrl: state.pick.pageUrl || state.pageUrl || tab.url || '',
+    pageTitle: state.pick.pageTitle || state.pageTitle || tab.title || '',
+    label: tf('已保存 {0} 张图片', chosen.length),
+    options: captureOptionsFrom(els.folderSelect, els.tagsInput),
+    images: chosen,
+  });
+}
+
 function toggleDragSave(): void {
   state.dragSaveEnabled = !state.dragSaveEnabled;
   els.dragSaveToggle.classList.toggle('on', state.dragSaveEnabled);
@@ -1477,6 +1969,10 @@ function handleSaveFinish(msg: SaveFinish): void {
   }
   if (msg.outcome === 'queued') {
     state.retry = null;
+    if (task?.kind === 'images') {
+      state.pick.selected = new Set<string>();
+      state.pick.expanded = false;
+    }
     setOp({ type: 'warn', title: msg.title, detail: msg.detail });
     // 进入离线队列说明当前连不上桌面端，刷新真实连接状态；主按钮仍保持可暂存。
     void refreshBridgeState();
@@ -1506,15 +2002,38 @@ function handleSaveFinish(msg: SaveFinish): void {
             dispatchSaveTask({
               ...baseTask,
               taskId: newTaskId(),
+              label: tf('已保存 {0} 张图片', retryImages.length),
               images: retryImages,
             })
         : null;
+    const failures =
+      info && Array.isArray(info.failures)
+        ? info.failures.filter(
+            (failure): failure is { url: string; reason: string } =>
+              typeof failure === 'object' &&
+              failure !== null &&
+              typeof (failure as { url?: unknown }).url === 'string',
+          )
+        : [];
+    const partial: PartialCardInfo | undefined = info
+      ? {
+          savedCount: info.savedCount,
+          unsavedCount: info.unsavedCount,
+          retryImages: canRetry ? retryImages : [],
+          failures: failures.map((failure) => ({
+            url: failure.url,
+            reason: typeof failure.reason === 'string' ? failure.reason : '',
+          })),
+          reason: typeof info.reason === 'string' ? info.reason : '',
+        }
+      : undefined;
     setOp({
       type: 'partial',
       title: msg.title || t('图片保存结果'),
       detail: msg.detail,
       retryable: canRetry,
       retryLabel: canRetry ? tf('重试 {0} 张', retryImages.length) : undefined,
+      partial,
     });
     updateControls();
     void refreshBridgeState();
@@ -1532,6 +2051,10 @@ function handleSaveFinish(msg: SaveFinish): void {
     return;
   }
   state.retry = null;
+  if (task?.kind === 'images') {
+    state.pick.selected = new Set<string>();
+    state.pick.expanded = false;
+  }
   const actions: CardAction[] = [];
   const savedId = msg.savedIds?.[0];
   if (savedId) {
@@ -1648,7 +2171,10 @@ function onGlobalKeydown(event: KeyboardEvent): void {
   }
   if (state.conn !== 'ready') return;
   event.preventDefault();
-  if (!els.saveArticleBtn.disabled) void handleSaveArticle();
+  if (!els.saveArticleBtn.disabled) {
+    if (state.pick.expanded) void handleSaveQuickPick();
+    else void handleSaveArticle();
+  }
 }
 
 function bindEvents(): void {
@@ -1678,11 +2204,39 @@ function bindEvents(): void {
     renderLayout();
   });
   els.shotRegion.addEventListener('click', () => void handleScreenshot());
-  els.openGallery.addEventListener('click', () => void handleOpenGallery());
+  els.openGallery.addEventListener('click', toggleQuickPick);
+  els.pickAll.addEventListener('click', () => {
+    if (pickLocked()) return;
+    state.pick.selected = selectAllGalleryVisible(state.pick.validImages);
+    updateControls();
+  });
+  els.pickInvert.addEventListener('click', () => {
+    if (pickLocked()) return;
+    state.pick.selected = invertGallerySelection(state.pick.selected, state.pick.validImages);
+    updateControls();
+  });
+  els.pickClear.addEventListener('click', () => {
+    if (pickLocked()) return;
+    state.pick.selected = new Set<string>();
+    updateControls();
+  });
+  els.pickCollapse.addEventListener('click', toggleQuickPick);
+  els.pickViewAll.addEventListener('click', () => void handleOpenGalleryFromPick());
+  els.pageCoverImg.addEventListener('load', () => {
+    if (!coverView || els.pageCoverImg.getAttribute('src') !== coverView.url) return;
+    coverView.status = 'ok';
+    els.articleView.classList.add('has-cover');
+  });
+  els.pageCoverImg.addEventListener('error', () => {
+    if (!coverView || els.pageCoverImg.getAttribute('src') !== coverView.url) return;
+    coverView.status = 'error';
+    renderPagePreview();
+  });
   els.dragSaveToggle.addEventListener('click', toggleDragSave);
   els.saveArticleBtn.addEventListener('click', () => {
     if (state.conn === 'error') void recheck();
     else if (state.conn === 'unpaired') void handlePairRequest();
+    else if (state.pick.expanded) void handleSaveQuickPick();
     else void handleSaveArticle();
   });
   els.siteToggle.addEventListener('click', () => {
@@ -1719,6 +2273,9 @@ async function init(): Promise<void> {
 
   renderLayout();
   renderAll();
+
+  // 轻量预览探测与主流程并行，不阻塞弹窗首屏；预览到达后只刷新预览区。
+  void detectPagePreview();
 
   // 配对入口优先：即使当前是浏览器内置页，也先探测桌面端并把配对框露出来。
   await Promise.all([detectSitePage(), detectPageVideo(), refreshBridgeState()]);

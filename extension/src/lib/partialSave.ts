@@ -12,6 +12,12 @@ import type { CaptureReport } from './types';
 
 export type ImageSavePlanKind = 'complete' | 'partial' | 'failed' | 'unknown';
 
+/** 逐项失败明细（原始 URL + 桥返回原因码/文案；仅用于结果卡展示与原因翻译）。 */
+export interface ImageSaveFailure {
+  url: string;
+  reason: string;
+}
+
 /** 批量图片部分保存的结构化结果：供弹窗结果卡、页面内画廊与后台消息共用。 */
 export interface PartialSaveInfo {
   savedCount: number;
@@ -22,6 +28,8 @@ export interface PartialSaveInfo {
   retryable: boolean;
   retryImages: CollectedPageImage[];
   reason: string;
+  /** 与桥返回的失败项一一对应的原始明细（旧桥缺失时为空数组）。 */
+  failures?: ImageSaveFailure[];
 }
 
 export interface ImageSavePlan {
@@ -40,13 +48,15 @@ export interface ImageSavePlan {
   retryImages: CollectedPageImage[];
   /** 面向用户的第一条失败原因（无则空串）。 */
   reason: string;
+  /** 逐项失败明细（原始原因；空原因保留空串由展示层回退安全文案）。 */
+  failures: ImageSaveFailure[];
 }
 
 function normalizeCount(value: unknown): number {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.floor(value) : -1;
 }
 
-function normalizeFailure(raw: unknown): { url: string; reason: string } {
+function normalizeFailure(raw: unknown): ImageSaveFailure {
   if (typeof raw !== 'object' || raw === null) return { url: '', reason: '' };
   const record = raw as { url?: unknown; reason?: unknown };
   return {
@@ -127,6 +137,7 @@ export function planImagesSaveResult(
     retryable: false,
     retryImages: [],
     reason: '',
+    failures: [],
   });
   if (!report || typeof report !== 'object' || total === 0) return empty('unknown');
   const accepted = normalizeCount(report.accepted);
@@ -152,6 +163,7 @@ export function planImagesSaveResult(
           retryable: false,
           retryImages: [],
           reason: '',
+          failures: [],
         }
       : {
           ...empty('unknown'),
@@ -160,6 +172,7 @@ export function planImagesSaveResult(
           savedCount,
           failedCount,
           reason,
+          failures,
         };
   }
 
@@ -176,6 +189,7 @@ export function planImagesSaveResult(
         retryable: false,
         retryImages: [],
         reason,
+        failures,
       };
     }
     return {
@@ -184,6 +198,7 @@ export function planImagesSaveResult(
       duplicates,
       failedCount,
       reason,
+      failures,
     };
   }
 
@@ -200,6 +215,7 @@ export function planImagesSaveResult(
       savedCount,
       failedCount,
       reason,
+      failures,
     };
   }
   const retryImages =
@@ -217,6 +233,7 @@ export function planImagesSaveResult(
     retryable,
     retryImages: retryable ? retryImages : [],
     reason: partialReason,
+    failures,
   };
 }
 

@@ -64,6 +64,10 @@ interface Control {
   pairPolls?: number;
   /** 图片抓取（缩略图/本地化）返回的状态码；403 模拟防盗链拦截。 */
   imageStatus?: number;
+  /** /v1/capture 依次返回的报告；队列耗尽后回退默认报告。 */
+  captureReports?: unknown[];
+  /** 轻量页面预览探测返回值（封面/作者/时长/站点名）。 */
+  previewInfo?: Record<string, unknown> | null;
   pageUrl?: string;
   siteProbe?: Record<string, unknown> | null;
   xTweetBody?: unknown;
@@ -232,6 +236,9 @@ function installChrome(control: Control): void {
         if (source.includes('collectPageVideo')) {
           return [{ result: control.videoInfo ?? null }];
         }
+        if (source.includes('collectPagePreview')) {
+          return [{ result: control.previewInfo ?? null }];
+        }
         if (source.includes('readMainWorldState')) return [{ result: null }];
         if (source.includes('extractCurrentPage')) {
           const videos = control.videoInfo?.hasVideo
@@ -360,6 +367,8 @@ function installChrome(control: Control): void {
       const body = JSON.parse(String(init?.body ?? '{}'));
       control.captureBodies?.push(body as Record<string, unknown>);
       if (control.captureStatus === 413) return json({ error: 'payload too large' }, 413);
+      const queued = control.captureReports?.shift();
+      if (queued) return json(queued);
       return json({ accepted: 1, duplicates: 0, failed: [], items: [] });
     }
     if (control.imageStatus && control.imageStatus >= 400) {
@@ -556,13 +565,14 @@ describe('弹窗：中性 v9 单一弹窗', () => {
     expect(mainBtn.classList.contains('recovery')).toBe(true);
     expect(mainBtn.disabled).toBe(false);
     expect(document.getElementById('save-article-label')?.textContent).toBe('重新检测');
-    // 不可保存时隐藏文件夹/标签、挑选本页图片与拖拽开关；区域截图仍可用。
+    // 不可保存时隐藏文件夹/标签、挑图快选与拖拽开关；底栏的区域截图仍可用。
     expect(document.getElementById('fields-group')?.classList.contains('hidden')).toBe(true);
     expect(document.getElementById('open-gallery')?.classList.contains('hidden')).toBe(true);
     expect(document.getElementById('drag-save-row')?.classList.contains('hidden')).toBe(true);
-    expect(document.getElementById('command-list')?.classList.contains('hidden')).toBe(false);
+    expect(document.getElementById('command-list')?.classList.contains('hidden')).toBe(true);
     const shot = document.getElementById('shot-region') as HTMLButtonElement;
     expect(shot.disabled).toBe(false);
+    expect(document.getElementById('bottom-bar')?.classList.contains('hidden')).toBe(false);
 
     // 点击主按钮触发重新检测；桌面端恢复后回到可剪藏状态，没有派发保存任务。
     control.statusError = false;
@@ -581,6 +591,7 @@ describe('弹窗：中性 v9 单一弹窗', () => {
     expect(document.getElementById('fields-group')?.classList.contains('hidden')).toBe(false);
     expect(document.getElementById('open-gallery')?.classList.contains('hidden')).toBe(false);
     expect(document.getElementById('drag-save-row')?.classList.contains('hidden')).toBe(false);
+    expect(document.getElementById('command-list')?.classList.contains('hidden')).toBe(false);
   });
 
   it('英文连接出错复用已有正确词条：说明内部错误稍后重试并提供 Recheck，不暗示逐张存图', async () => {
@@ -758,12 +769,32 @@ describe('弹窗：网页截图入口', () => {
   });
 });
 
-describe('弹窗：挑图画廊入口', () => {
-  it('点击挑图入口扫描页面并把有效图片交给页面内画廊，不再有一键保存所有图片', async () => {
+describe('弹窗：挑图内联快选入口', () => {
+  it('点击挑图入口在弹窗内原地展开快选并扫描页面，查看全部再交给页面内画廊', async () => {
     vi.spyOn(window, 'close').mockImplementation(() => undefined);
     const control = newControl({ images: pageImages(6) });
     await loadPopup(control);
+    expect(document.getElementById('quick-pick-panel')?.classList.contains('hidden')).toBe(true);
     click('open-gallery');
+    await vi.waitFor(
+      () => expect(document.querySelectorAll('#pick-grid .pick-item')).toHaveLength(6),
+      { timeout: 4000 },
+    );
+    expect(control.scanCalls).toBe(1);
+    expect(document.getElementById('quick-pick-panel')?.classList.contains('hidden')).toBe(false);
+    expect(control.contentMessages?.some((item) => item.message.type === 'fullfold-open-gallery')).toBe(
+      false,
+    );
+    expect(document.getElementById('save-article-label')?.textContent).toBe('保存 0 张图片');
+    expect((document.getElementById('save-article-btn') as HTMLButtonElement).disabled).toBe(true);
+    click('pick-all');
+    expect(document.getElementById('save-article-label')?.textContent).toBe('保存 6 张图片');
+    expect(document.getElementById('pick-count')?.textContent).toBe('已选 6 / 6');
+    expect(buttonByText('保存 6 张图片')).toBeDefined();
+    click('pick-clear');
+    expect(document.getElementById('pick-count')?.textContent).toBe('已选 0 / 6');
+
+    click('pick-view-all');
     await vi.waitFor(
       () =>
         expect(
@@ -779,10 +810,9 @@ describe('弹窗：挑图画廊入口', () => {
     expect(message?.images).toHaveLength(6);
     expect(message?.pageUrl).toBe('https://example.com/post');
     expect(control.scanCalls).toBe(1);
-    expect(buttonByText('保存 6 张图片')).toBeUndefined();
   });
 
-  it('画廊扫描失败可「立即重试」，重试成功后打开画廊', async () => {
+  it('快选扫描失败可「立即重试」，重试成功后面板列出图片，查看全部仍打开画廊', async () => {
     vi.spyOn(window, 'close').mockImplementation(() => undefined);
     const control = newControl({ scanFails: 1 });
     await loadPopup(control);
@@ -798,6 +828,13 @@ describe('弹窗：挑图画廊入口', () => {
     retry!.click();
 
     await vi.waitFor(
+      () => expect(document.querySelectorAll('#pick-grid .pick-item')).toHaveLength(6),
+      { timeout: 4000 },
+    );
+    expect(control.scanCalls).toBe(2);
+    expect(document.querySelector('.alert-card.err')).toBeNull();
+    click('pick-view-all');
+    await vi.waitFor(
       () =>
         expect(
           control.contentMessages?.some(
@@ -806,8 +843,6 @@ describe('弹窗：挑图画廊入口', () => {
         ).toBe(true),
       { timeout: 4000 },
     );
-    expect(control.scanCalls).toBe(2);
-    expect(document.querySelector('.alert-card.err')).toBeNull();
   });
 
   it('文章保存失败时可「改存精选图片」，改为打开页面内挑图画廊', async () => {
@@ -926,7 +961,8 @@ describe('弹窗：显示连到的桌面端版本', () => {
     await loadPopup(control, 'unpaired');
     expect(document.getElementById('pair-title')?.textContent).toBe('检测到运行中的 Fullfold（正式版）');
     expect(document.getElementById('pair-panel')?.classList.contains('hidden')).toBe(false);
-    expect(document.getElementById('command-list')?.classList.contains('hidden')).toBe(false);
+    expect(document.getElementById('command-list')?.classList.contains('hidden')).toBe(true);
+    expect(document.getElementById('bottom-bar')?.classList.contains('hidden')).toBe(false);
     expect((document.getElementById('shot-region') as HTMLButtonElement).disabled).toBe(false);
     expect(document.getElementById('open-gallery')?.classList.contains('hidden')).toBe(true);
     expect(document.getElementById('drag-save-row')?.classList.contains('hidden')).toBe(true);
@@ -1115,8 +1151,15 @@ describe('弹窗：三站点主动适配', () => {
     await loadPopup(control);
     expect(document.getElementById('site-badge')).toBeNull();
     expect(document.getElementById('gallery-hint')).toBeNull();
+    expect(control.scanCalls).toBe(0);
     vi.spyOn(window, 'close').mockImplementation(() => undefined);
     click('open-gallery');
+    await vi.waitFor(
+      () => expect(document.querySelectorAll('#pick-grid .pick-item')).toHaveLength(1),
+      { timeout: 4000 },
+    );
+    expect(control.scanCalls).toBe(1);
+    click('pick-view-all');
     await vi.waitFor(
       () => expect(control.contentMessages?.some((item) => item.message.type === 'fullfold-open-gallery')).toBe(true),
       { timeout: 4000 },
@@ -1179,6 +1222,11 @@ describe('弹窗：三站点主动适配', () => {
     vi.spyOn(window, 'close').mockImplementation(() => undefined);
     click('open-gallery');
     await vi.waitFor(
+      () => expect(document.querySelectorAll('#pick-grid .pick-item')).toHaveLength(2),
+      { timeout: 4000 },
+    );
+    click('pick-view-all');
+    await vi.waitFor(
       () => expect(control.contentMessages?.some((item) => item.message.type === 'fullfold-open-gallery')).toBe(true),
       { timeout: 4000 },
     );
@@ -1186,6 +1234,11 @@ describe('弹窗：三站点主动适配', () => {
       (item) => item.message.type === 'fullfold-open-gallery',
     )?.message as { images?: unknown[] } | undefined;
     expect(message?.images).toHaveLength(2);
+    await vi.waitFor(
+      () => expect((document.getElementById('open-gallery') as HTMLButtonElement).disabled).toBe(false),
+      { timeout: 4000 },
+    );
+    click('open-gallery');
     expect(document.getElementById('save-article-label')?.textContent).toBe('保存小红书笔记');
   });
 });
@@ -1353,5 +1406,284 @@ describe('弹窗：插件新版提示', () => {
     document.body.innerHTML = '';
     await loadPopup(newControl());
     expect(document.getElementById('banner-slot')?.textContent ?? '').not.toContain('插件有新版本');
+  });
+});
+
+describe('弹窗：页面真实预览与快选（v9 39/40/43）', () => {
+  it('展示真实封面、作者与时长；封面加载失败回退通用占位，字段缺失只显示真实可得项', async () => {
+    const control = newControl({
+      previewInfo: {
+        coverUrl: 'https://cdn.example.com/cover.jpg',
+        author: '林间',
+        durationMs: 120000,
+        siteName: '光影手记',
+      },
+    });
+    await loadPopup(control);
+    await vi.waitFor(
+      () => expect(document.getElementById('page-meta')?.textContent).toBe('光影手记 · 林间 · 2 分钟'),
+      { timeout: 4000 },
+    );
+    const img = document.getElementById('page-cover-img') as HTMLImageElement;
+    expect(img.getAttribute('src')).toBe('https://cdn.example.com/cover.jpg');
+    expect(document.getElementById('page-title')?.textContent).toBe('示例文章');
+    expect(document.getElementById('article-view')?.classList.contains('has-cover')).toBe(false);
+    img.dispatchEvent(new Event('load'));
+    expect(document.getElementById('article-view')?.classList.contains('has-cover')).toBe(true);
+    // 加载失败回退到通用占位图标与已有标题，不留下破图。
+    img.dispatchEvent(new Event('error'));
+    expect(document.getElementById('article-view')?.classList.contains('has-cover')).toBe(false);
+
+    document.body.innerHTML = '';
+    const plain = newControl();
+    await loadPopup(plain);
+    expect(document.getElementById('article-view')?.classList.contains('has-cover')).toBe(false);
+    expect(document.getElementById('page-cover-img')?.getAttribute('src')).toBeNull();
+    expect(document.getElementById('page-meta')?.textContent).toBe('example.com');
+    expect(plain.scanCalls).toBe(0);
+  });
+
+  it('视频页复用已探测封面与时长，不编造额外信息', async () => {
+    const control = newControl({
+      pageUrl: 'https://x.com/alice/status/12',
+      videoInfo: {
+        hasVideo: true,
+        durationMs: 45000,
+        mediaUrl: 'https://video.twimg.com/amplify_video/1.mp4',
+        poster: 'https://pbs.twimg.com/poster.jpg',
+        pageUrl: 'https://x.com/alice/status/12',
+        pageTitle: 'X 视频',
+      },
+    });
+    await loadPopup(control);
+    await vi.waitFor(
+      () => expect(document.getElementById('page-meta')?.textContent).toBe('x.com · 45 秒'),
+      { timeout: 4000 },
+    );
+    expect(document.getElementById('page-cover-img')?.getAttribute('src')).toBe(
+      'https://pbs.twimg.com/poster.jpg',
+    );
+  });
+
+  it('内联快选：首次展开才扫描、过滤垃圾图、最多 9 张，选择/全选/反选/清空与底部按钮切换', async () => {
+    const images = [
+      ...pageImages(12),
+      { url: 'https://example.com/icon.png', alt: 'icon', caption: '', width: 32, height: 32 },
+    ];
+    const control = newControl({ images });
+    await loadPopup(control);
+    expect(control.scanCalls).toBe(0);
+    const main = document.getElementById('save-article-btn') as HTMLButtonElement;
+    expect(document.getElementById('save-article-label')?.textContent).toBe('剪藏当前网页');
+
+    click('open-gallery');
+    await vi.waitFor(() => expect(document.querySelectorAll('#pick-grid .pick-item')).toHaveLength(9), {
+      timeout: 4000,
+    });
+    expect(control.scanCalls).toBe(1);
+    expect(document.getElementById('pick-count')?.textContent).toBe('已选 0 / 9');
+    expect(document.getElementById('save-article-label')?.textContent).toBe('保存 0 张图片');
+    expect(main.disabled).toBe(true);
+    expect(document.getElementById('pick-clear')?.hasAttribute('disabled')).toBe(true);
+    expect(document.getElementById('app')?.classList.contains('pick-mode')).toBe(true);
+    expect((document.getElementById('pick-collapse') as HTMLButtonElement).disabled).toBe(false);
+
+    const items = () => Array.from(document.querySelectorAll<HTMLButtonElement>('#pick-grid .pick-item'));
+    expect(items().map((item) => item.dataset.url)).toEqual(pageImages(9).map((img) => img.url));
+    items()[0]!.click();
+    expect(items()[0]!.classList.contains('selected')).toBe(true);
+    expect(items()[0]!.getAttribute('aria-pressed')).toBe('true');
+    expect(document.getElementById('pick-count')?.textContent).toBe('已选 1 / 9');
+    expect(document.getElementById('save-article-label')?.textContent).toBe('保存 1 张图片');
+    expect(main.disabled).toBe(false);
+
+    click('pick-all');
+    expect(document.getElementById('pick-count')?.textContent).toBe('已选 9 / 9');
+    expect(items().every((item) => item.classList.contains('selected'))).toBe(true);
+    click('pick-invert');
+    expect(document.getElementById('pick-count')?.textContent).toBe('已选 0 / 9');
+    expect(main.disabled).toBe(true);
+
+    items()[1]!.click();
+    items()[2]!.click();
+    click('pick-invert');
+    expect(document.getElementById('pick-count')?.textContent).toBe('已选 7 / 9');
+    click('pick-clear');
+    expect(document.getElementById('pick-count')?.textContent).toBe('已选 0 / 9');
+    expect(items().every((item) => !item.classList.contains('selected'))).toBe(true);
+
+    items()[0]!.click();
+    click('pick-collapse');
+    expect(document.getElementById('quick-pick-panel')?.classList.contains('hidden')).toBe(true);
+    expect(document.getElementById('app')?.classList.contains('pick-mode')).toBe(false);
+    expect(document.getElementById('save-article-label')?.textContent).toBe('剪藏当前网页');
+    expect(document.getElementById('open-gallery')?.getAttribute('aria-expanded')).toBe('false');
+    click('open-gallery');
+    expect(document.getElementById('quick-pick-panel')?.classList.contains('hidden')).toBe(false);
+    expect(document.getElementById('app')?.classList.contains('pick-mode')).toBe(true);
+    expect(document.getElementById('pick-count')?.textContent).toBe('已选 1 / 9');
+    expect(items()[0]!.classList.contains('selected')).toBe(true);
+    expect(control.scanCalls).toBe(1);
+  });
+
+  it('内联快选保存只发送勾选图片并走现有后台图片任务，成功后清空并收起', async () => {
+    const control = newControl({
+      captureBodies: [],
+      captureReports: [{ accepted: 2, duplicates: 0, failed: [], items: ['id-0', 'id-1'] }],
+    });
+    await loadPopup(control);
+    click('open-gallery');
+    await vi.waitFor(() => expect(document.querySelectorAll('#pick-grid .pick-item')).toHaveLength(6), {
+      timeout: 4000,
+    });
+    const items = Array.from(document.querySelectorAll<HTMLButtonElement>('#pick-grid .pick-item'));
+    items[0]!.click();
+    items[2]!.click();
+    expect(document.getElementById('save-article-label')?.textContent).toBe('保存 2 张图片');
+    click('save-article-btn');
+    await vi.waitFor(() => expect(control.captureCalls).toBe(1), { timeout: 6000 });
+    const body = control.captureBodies?.[0] as { kind?: string; images?: Array<{ url: string }> };
+    expect(body?.kind).toBe('images');
+    expect(body?.images?.map((image) => image.url)).toEqual([
+      'https://example.com/img-0.png',
+      'https://example.com/img-2.png',
+    ]);
+    await vi.waitFor(
+      () => expect(document.querySelector('.alert-card.ok')?.textContent ?? '').toContain('已写入 Fullfold'),
+      { timeout: 6000 },
+    );
+    expect(document.querySelector('.alert-card.ok')?.textContent).toContain('已保存 2 张图片');
+    expect(document.getElementById('quick-pick-panel')?.classList.contains('hidden')).toBe(true);
+    expect(document.getElementById('save-article-label')?.textContent).toBe('剪藏当前网页');
+    expect((document.getElementById('save-article-btn') as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('部分保存失败按 43 稿展示真实计数、库名与失败条目；重试只重发失败项', async () => {
+    const images = pageImages(3).map((image, index) =>
+      index === 2 ? { ...image, alt: '' } : image,
+    );
+    const control = newControl({
+      images,
+      captureBodies: [],
+      captureReports: [
+        {
+          accepted: 2,
+          duplicates: 0,
+          failed: [{ url: images[2]!.url, reason: 'http_404' }],
+          items: ['id-0', 'id-1'],
+        },
+        { accepted: 1, duplicates: 0, failed: [], items: ['id-2'] },
+      ],
+    });
+    await loadPopup(control);
+    click('open-gallery');
+    await vi.waitFor(() => expect(document.querySelectorAll('#pick-grid .pick-item')).toHaveLength(3), {
+      timeout: 4000,
+    });
+    click('pick-all');
+    click('save-article-btn');
+    await vi.waitFor(() => expect(document.querySelector('.partial-result')).not.toBeNull(), {
+      timeout: 6000,
+    });
+    const card = document.querySelector('.partial-result')!;
+    expect(card.querySelector('.partial-title')?.textContent).toBe('还有 1 张没保存');
+    expect(card.querySelector('.partial-desc')?.textContent).toBe(
+      '2 张已存入「灵感剪藏库」。请保留网页，重试剩下这张。',
+    );
+    const rows = Array.from(card.querySelectorAll('.partial-item'));
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.textContent).toContain('img-2.png · 图片地址无效或已失效');
+    const thumb = rows[0]?.querySelector<HTMLImageElement>('.partial-thumb img');
+    expect(thumb?.getAttribute('src')).toBe(images[2]!.url);
+    expect(card.querySelector('.partial-later')?.textContent).toBe('稍后');
+    const retryBtn = card.querySelector<HTMLButtonElement>('.partial-retry');
+    expect(retryBtn?.textContent).toBe('重试 1 张');
+    expect(card.querySelector('.alert-close')).toBeNull();
+
+    retryBtn!.click();
+    await vi.waitFor(() => expect(control.captureCalls).toBe(2), { timeout: 6000 });
+    const retried = control.captureBodies?.[1] as { images?: Array<{ url: string }> };
+    expect(retried?.images?.map((image) => image.url)).toEqual([images[2]!.url]);
+    await vi.waitFor(
+      () => expect(document.querySelector('.alert-card.ok')?.textContent ?? '').toContain('已写入 Fullfold'),
+      { timeout: 6000 },
+    );
+    expect(document.querySelector('.partial-result')).toBeNull();
+    expect(document.getElementById('quick-pick-panel')?.classList.contains('hidden')).toBe(true);
+    expect(document.getElementById('save-article-label')?.textContent).toBe('剪藏当前网页');
+  });
+
+  it('无法逐项映射时保留已保存/未保存语义并禁用重试，不提供全量重提', async () => {
+    const closeSpy = vi.spyOn(window, 'close').mockImplementation(() => undefined);
+    const control = newControl({
+      images: pageImages(3),
+      captureBodies: [],
+      captureReports: [{ accepted: 2, duplicates: 0, failed: [], items: ['id-0', 'id-1'] }],
+    });
+    await loadPopup(control);
+    click('open-gallery');
+    await vi.waitFor(() => expect(document.querySelectorAll('#pick-grid .pick-item')).toHaveLength(3), {
+      timeout: 4000,
+    });
+    click('pick-all');
+    click('save-article-btn');
+    await vi.waitFor(() => expect(document.querySelector('.partial-result')).not.toBeNull(), {
+      timeout: 6000,
+    });
+    const card = document.querySelector('.partial-result')!;
+    expect(card.querySelector('.partial-title')?.textContent).toBe('还有 1 张没保存');
+    expect(card.querySelector('.partial-desc')?.textContent).toContain('已保存 2 张，未保存 1 张');
+    expect(card.querySelector('.partial-desc')?.textContent).toContain('稍后重新选择未保存的图片');
+    expect(card.querySelectorAll('.partial-item')).toHaveLength(0);
+    expect(card.querySelector('.partial-retry')).toBeNull();
+    expect(card.querySelector('.partial-later')).not.toBeNull();
+    expect(control.captureCalls).toBe(1);
+    click('pick-view-all');
+    await vi.waitFor(
+      () => expect(control.contentMessages?.some((item) => item.message.type === 'fullfold-open-gallery')).toBe(true),
+      { timeout: 4000 },
+    );
+    expect(control.captureCalls).toBe(1);
+    await vi.waitFor(() => expect(closeSpy).toHaveBeenCalled());
+  });
+
+  it('快选无图片、未选库与不支持页按真实能力空态或禁用', async () => {
+    const empty = newControl({ images: [] });
+    await loadPopup(empty);
+    click('open-gallery');
+    await vi.waitFor(() => expect(document.getElementById('pick-empty')?.textContent).toBe('没有找到可保存的图片'), {
+      timeout: 4000,
+    });
+    expect(document.querySelectorAll('#pick-grid .pick-item')).toHaveLength(0);
+    expect(document.getElementById('pick-view-all')?.classList.contains('hidden')).toBe(true);
+    expect((document.getElementById('pick-all') as HTMLButtonElement).disabled).toBe(true);
+    expect(document.getElementById('save-article-label')?.textContent).toBe('保存 0 张图片');
+    expect((document.getElementById('save-article-btn') as HTMLButtonElement).disabled).toBe(true);
+
+    document.body.innerHTML = '';
+    const noLib = newControl({ noLibrary: true });
+    await loadPopup(noLib, 'no_library');
+    const pick = document.getElementById('open-gallery') as HTMLButtonElement;
+    expect(pick.disabled).toBe(true);
+    pick.click();
+    await sleep(30);
+    expect(noLib.scanCalls).toBe(0);
+    expect(document.getElementById('save-article-label')?.textContent).toBe('剪藏当前网页');
+    expect((document.getElementById('save-article-btn') as HTMLButtonElement).disabled).toBe(true);
+    expect((document.getElementById('shot-region') as HTMLButtonElement).disabled).toBe(false);
+
+    document.body.innerHTML = '';
+    const unpaired = newControl({ hasToken: false });
+    await loadPopup(unpaired, 'unpaired');
+    expect(document.getElementById('open-gallery')?.classList.contains('hidden')).toBe(true);
+    expect(document.getElementById('command-list')?.classList.contains('hidden')).toBe(true);
+    expect(document.getElementById('bottom-bar')?.classList.contains('hidden')).toBe(false);
+    expect(unpaired.scanCalls).toBe(0);
+
+    document.body.innerHTML = '';
+    const unsupported = newControl({ pageUrl: 'chrome://extensions' });
+    await loadPopup(unsupported, 'unsupported');
+    expect(document.body.classList.contains('unsupported-page')).toBe(true);
+    expect(document.getElementById('bottom-bar')?.classList.contains('hidden')).toBe(true);
   });
 });
