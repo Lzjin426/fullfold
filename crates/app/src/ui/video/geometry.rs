@@ -89,7 +89,7 @@ pub(crate) fn lightbox_video_box(
     viewport_w: f32,
     viewport_h: f32,
 ) -> (f32, f32) {
-    let avail_w = (viewport_w - 96.0).clamp(240.0, 1280.0);
+    let avail_w = (viewport_w * 0.90).clamp(240.0, 1200.0);
     let avail_h = (viewport_h - 96.0).clamp(180.0, 860.0);
     let ratio = effective_aspect_ratio(width, height);
     if avail_w / avail_h >= ratio {

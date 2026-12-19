@@ -1791,10 +1791,14 @@ pub trait Backend {
         let _ = id;
         Err(CoreError::Unsupported("当前后端不支持视频".to_string()))
     }
-    /// 删除已下载的本地视频文件但保留封面、正文与来源链接，返回释放字节数。
+    /// 删除已下载的本地视频文件但保留封面、正文与来源链接，返回释放字节数与实际被删槽位。
     /// `video_id` 为 `None` 或空串时默认删除首条已下载视频（兼容单槽 `v0`）。
     #[cfg(not(target_family = "wasm"))]
-    fn delete_video_file(&self, id: &ItemId, video_id: Option<&str>) -> Result<u64> {
+    fn delete_video_file(
+        &self,
+        id: &ItemId,
+        video_id: Option<&str>,
+    ) -> Result<crate::video::DeletedVideoFile> {
         let _ = (id, video_id);
         Err(CoreError::Unsupported("当前后端不支持视频清理".to_string()))
     }

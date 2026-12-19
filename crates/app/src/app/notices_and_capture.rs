@@ -539,10 +539,12 @@ impl AppView {
             key_video_id.is_empty() || first_video_id.as_deref() == Some(key_video_id.as_str());
         if is_first_for_orb {
             self.video.failures.remove(&(id.clone(), String::new()));
-            if let Some(first) = first_video_id {
-                self.video.failures.remove(&(id.clone(), first));
+            if let Some(first) = first_video_id.as_ref() {
+                self.video.failures.remove(&(id.clone(), first.clone()));
             }
         }
+        self.video
+            .clear_attempt_marks_for_start(&id, &key_video_id, first_video_id.as_deref());
         self.register_orb_download(&id, &key_video_id, is_first_for_orb, expected);
         self.video.downloads.insert(
             key,
@@ -565,7 +567,7 @@ impl AppView {
             cookies,
             force,
         });
-        cx.notify();
+        self.refresh_video_ui(cx);
     }
 
     /// 取消条目下正在进行的默认视频下载（列表卡用）。
@@ -598,7 +600,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         if self.video.cancel_slot(id, video_id, is_first_video) {
-            cx.notify();
+            self.refresh_video_ui(cx);
         }
     }
 

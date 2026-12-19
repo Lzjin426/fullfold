@@ -115,6 +115,70 @@ impl AppView {
         let _ = self.media_notes_seek_video_to(&target, at_ms, false, cx);
     }
 
+    /// 进度轨按下：校验宿主就绪后进入拖动预览（不立即 seek，松手统一跳转）。
+    pub(crate) fn video_rail_begin_drag(
+        &mut self,
+        target: MediaNoteTarget,
+        offset_x: f32,
+        rail_width: f32,
+        duration_ms: u64,
+        cx: &mut Context<Self>,
+    ) {
+        if self.media_notes_current_target().as_ref() != Some(&target) || !target.is_video() {
+            return;
+        }
+        if let Err(reason) = self.media_notes_video_ready_error(&target) {
+            self.notify_video_not_ready(&reason);
+            cx.notify();
+            return;
+        }
+        let at_ms = rail_x_to_ms(offset_x, rail_width, duration_ms);
+        self.media_notes.rail_drag = Some(VideoRailDrag {
+            target,
+            at_ms,
+        });
+        cx.notify();
+    }
+
+    /// 进度轨拖动中：仅更新预览位置；松手后由 `video_rail_finish_drag` 一次性 seek。
+    pub(crate) fn video_rail_drag_to(
+        &mut self,
+        offset_x: f32,
+        rail_width: f32,
+        duration_ms: u64,
+        pressed: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if !pressed {
+            self.video_rail_finish_drag(cx);
+            return;
+        }
+        let current = self.media_notes_current_target();
+        let Some(drag) = self.media_notes.rail_drag.as_mut() else {
+            return;
+        };
+        if current.as_ref() != Some(&drag.target) {
+            self.media_notes.rail_drag = None;
+            return;
+        }
+        let at_ms = rail_x_to_ms(offset_x, rail_width, duration_ms);
+        if drag.at_ms != at_ms {
+            drag.at_ms = at_ms;
+            cx.notify();
+        }
+    }
+
+    /// 松手完成拖动：统一按最终预览位置执行真实 seek（保持播放状态）。
+    pub(crate) fn video_rail_finish_drag(&mut self, cx: &mut Context<Self>) {
+        let Some(drag) = self.media_notes.rail_drag.take() else {
+            return;
+        };
+        if self.media_notes_current_target().as_ref() == Some(&drag.target) {
+            let _ = self.media_notes_seek_video_to(&drag.target, drag.at_ms, false, cx);
+        }
+        cx.notify();
+    }
+
     /// 常规进度回传（`video-progress`）：只更新对应视频时钟，绝不触发新草稿捕获。
     pub(crate) fn media_notes_on_video_progress(
         &mut self,
@@ -236,6 +300,12 @@ impl AppView {
         };
         let can_edit = self.media_notes_current_target().as_ref() == Some(target);
         let playback_ready = can_edit && self.media_notes_video_ready_error(target).is_ok();
+        let drag_ms = self
+            .media_notes
+            .rail_drag
+            .as_ref()
+            .filter(|drag| &drag.target == target)
+            .map(|drag| drag.at_ms);
         VideoNotesBarModel {
             target: target.clone(),
             width,
@@ -247,6 +317,7 @@ impl AppView {
             has_draft: self.media_notes.drafts.contains_key(target),
             can_edit,
             playback_ready,
+            drag_ms,
         }
     }
 

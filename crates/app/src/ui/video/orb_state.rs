@@ -40,7 +40,8 @@ pub(crate) struct DownloadOrbTask {
     pub downloaded: u64,
     pub total: Option<u64>,
     pub speed_bps: Option<u64>,
-    pub percent: u8,
+    /// 仅由真实 `downloaded / total` 推导；总量未知时恒为 `None`，绝不合成假百分比。
+    pub percent: Option<u8>,
     pub status: DownloadOrbTaskStatus,
     pub updated_at: Instant,
 }
@@ -117,7 +118,8 @@ impl QuietCompleteToast {
 pub(crate) enum OrbVisualPhase {
     Hidden,
     Active {
-        avg_percent: u8,
+        /// 仅统计总量已知任务的真实平均值；全部未知时为 `None`（收起球只显示状态图标）。
+        avg_percent: Option<u8>,
         done_count: usize,
         total_count: usize,
     },
@@ -131,12 +133,14 @@ pub(crate) enum OrbVisualPhase {
     },
 }
 
-/// 应用级视频下载小球与跨页完成轻提示状态机。
+/// 应用级视频下载小球（收起态）与 318px 展开任务卡状态机。
 #[derive(Default)]
 pub(crate) struct DownloadOrbState {
     pub tasks: Vec<DownloadOrbTask>,
     pub hovered: bool,
     pub pinned_open: bool,
+    /// 318px 任务卡展开态：新任务/失败/当前文章完成时自动展开；点 X 收起回小球，下载不中断。
+    pub card_open: bool,
     leave_deadline: Option<Instant>,
     all_done_at: Option<Instant>,
     pub complete_toast: Option<QuietCompleteToast>,
@@ -149,10 +153,49 @@ impl DownloadOrbState {
         self.tasks.clear();
         self.hovered = false;
         self.pinned_open = false;
+        self.card_open = false;
         self.leave_deadline = None;
         self.all_done_at = None;
         self.complete_toast = None;
         self.confirming_cancel = None;
+    }
+
+    /// 展开 318px 任务卡（有任务时才生效）。
+    pub(crate) fn show_card(&mut self) {
+        if !self.tasks.is_empty() {
+            self.card_open = true;
+            self.leave_deadline = None;
+        }
+    }
+
+    /// 收起任务卡回到静默进度小球；不取消任何下载。全部任务已完成时顺手清场。
+    pub(crate) fn dismiss_card(&mut self) {
+        self.card_open = false;
+        self.hovered = false;
+        self.pinned_open = false;
+        self.leave_deadline = None;
+        self.confirming_cancel = None;
+        if !self
+            .tasks
+            .iter()
+            .any(|t| t.is_active() || t.is_failed())
+        {
+            self.tasks.clear();
+            self.all_done_at = None;
+        }
+    }
+
+    /// 某条目下与指定槽位匹配的任务快照（首条视频兼容空槽键）。
+    pub(crate) fn task_for(
+        &self,
+        item_id: &str,
+        video_id: &str,
+        is_first_video: bool,
+    ) -> Option<&DownloadOrbTask> {
+        self.tasks.iter().find(|t| {
+            t.item_id == item_id
+                && (t.video_id == video_id || (is_first_video && t.video_id.is_empty()))
+        })
     }
 
     pub(crate) fn is_confirming_cancel(&self, item_id: &str, video_id: &str) -> bool {
@@ -188,7 +231,7 @@ impl DownloadOrbState {
             existing.downloaded = 0;
             existing.total = total;
             existing.speed_bps = None;
-            existing.percent = 4;
+            existing.percent = None;
             existing.status = DownloadOrbTaskStatus::Resolving;
             existing.updated_at = now;
             return;
@@ -201,7 +244,7 @@ impl DownloadOrbState {
             downloaded: 0,
             total,
             speed_bps: None,
-            percent: 4,
+            percent: None,
             status: DownloadOrbTaskStatus::Resolving,
             updated_at: now,
         });
@@ -235,15 +278,13 @@ impl DownloadOrbState {
             "finalize" => DownloadOrbTaskStatus::Finalizing,
             _ => DownloadOrbTaskStatus::Downloading,
         };
+        let real = crate::ui::video::labels::real_percent(downloaded, task.total)
+            .map(|pct| pct.min(99) as u8);
         task.percent = match task.status {
-            DownloadOrbTaskStatus::Resolving => task.percent.max(8),
-            DownloadOrbTaskStatus::Finalizing => task.percent.max(96),
-            DownloadOrbTaskStatus::Downloading => task
-                .total
-                .filter(|t| *t > 0)
-                .map(|t| ((downloaded.saturating_mul(100) / t).min(99)) as u8)
-                .unwrap_or_else(|| task.percent.max(15)),
-            DownloadOrbTaskStatus::Done => 100,
+            DownloadOrbTaskStatus::Resolving
+            | DownloadOrbTaskStatus::Downloading
+            | DownloadOrbTaskStatus::Finalizing => real,
+            DownloadOrbTaskStatus::Done => Some(100),
             DownloadOrbTaskStatus::Failed(_) => task.percent,
         };
         task.updated_at = now;
@@ -271,7 +312,7 @@ impl DownloadOrbState {
             task.downloaded = bytes.max(task.downloaded);
             task.total = Some(bytes.max(task.total.unwrap_or(bytes)));
             task.speed_bps = None;
-            task.percent = 100;
+            task.percent = Some(100);
             task.status = DownloadOrbTaskStatus::Done;
             task.updated_at = now;
             completed_title = Some(task.title.clone());
@@ -317,6 +358,7 @@ impl DownloadOrbState {
         self.tasks.retain(|t| !t.matches_slot(item_id, video_id));
         if self.tasks.is_empty() {
             self.pinned_open = false;
+            self.card_open = false;
             self.all_done_at = None;
         } else {
             self.refresh_all_done_timer(now);
@@ -342,6 +384,7 @@ impl DownloadOrbState {
         }
         if self.tasks.is_empty() {
             self.pinned_open = false;
+            self.card_open = false;
             self.all_done_at = None;
         } else {
             self.refresh_all_done_timer(now);
@@ -383,13 +426,14 @@ impl DownloadOrbState {
 
     pub(crate) fn close_popover(&mut self) {
         self.pinned_open = false;
+        self.card_open = false;
         self.hovered = false;
         self.leave_deadline = None;
         self.confirming_cancel = None;
     }
 
     pub(crate) fn popover_open(&self) -> bool {
-        !self.tasks.is_empty() && (self.hovered || self.pinned_open)
+        !self.tasks.is_empty() && (self.hovered || self.pinned_open || self.card_open)
     }
 
     pub(crate) fn active_count(&self) -> usize {
@@ -404,8 +448,16 @@ impl DownloadOrbState {
         let active = self.active_count();
         let failed = self.tasks.iter().filter(|t| t.is_failed()).count();
         if active > 0 {
-            let sum: u32 = self.tasks.iter().map(|t| t.percent as u32).sum();
-            let avg = (sum / total as u32).min(100) as u8;
+            // 只统计活跃与已完成任务的真实进度：未知总量任务与已失败任务的旧进度都不参与平均。
+            let known: Vec<u8> = self
+                .tasks
+                .iter()
+                .filter(|t| t.is_active() || matches!(t.status, DownloadOrbTaskStatus::Done))
+                .filter_map(|t| t.percent)
+                .collect();
+            let avg = (!known.is_empty()).then(|| {
+                (known.iter().map(|p| *p as u32).sum::<u32>() / known.len() as u32).min(100) as u8
+            });
             return OrbVisualPhase::Active {
                 avg_percent: avg,
                 done_count: total.saturating_sub(active + failed),
@@ -418,7 +470,7 @@ impl DownloadOrbState {
                 total_count: total,
             };
         }
-        let alpha = if self.hovered || self.pinned_open {
+        let alpha = if self.hovered || self.pinned_open || self.card_open {
             1.0
         } else if let Some(done_at) = self.all_done_at {
             let elapsed_ms = now.saturating_duration_since(done_at).as_millis() as u64;
@@ -459,7 +511,7 @@ impl DownloadOrbState {
         }
 
         if let Some(done_at) = self.all_done_at {
-            if self.hovered || self.pinned_open {
+            if self.hovered || self.pinned_open || self.card_open {
                 self.all_done_at = Some(now);
             } else {
                 let total_wait = ORB_DONE_HOLD_MS + ORB_DONE_FADE_MS;
@@ -468,6 +520,7 @@ impl DownloadOrbState {
                     self.tasks.clear();
                     self.all_done_at = None;
                     self.pinned_open = false;
+                    self.card_open = false;
                 } else {
                     need_frame = true;
                 }
@@ -510,7 +563,7 @@ mod tests {
         assert!(orb.tasks[0].is_active());
         assert!(matches!(
             orb.visual_phase(now),
-            OrbVisualPhase::Active { avg_percent: 42, done_count: 0, total_count: 1 }
+            OrbVisualPhase::Active { avg_percent: Some(42), done_count: 0, total_count: 1 }
         ));
     }
 }

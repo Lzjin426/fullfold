@@ -168,6 +168,13 @@ pub(crate) struct VideoClock {
     pub playing: bool,
 }
 
+/// 进度轨拖动中的瞬时预览位置（松手才真正 seek，避免拖动期间刷屏 IPC）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct VideoRailDrag {
+    pub target: MediaNoteTarget,
+    pub at_ms: u64,
+}
+
 pub(crate) struct MediaNotesState {
     /// 当前打开的标注面板目标（只对当前上下文同目标生效）。
     pub panel_target: Option<MediaNoteTarget>,
@@ -205,6 +212,8 @@ pub(crate) struct MediaNotesState {
     /// 视频控制条与进度轨实测矩形（编辑浮卡锚定用）。
     pub bar_bounds: Rc<Cell<Option<ViewerRect>>>,
     pub rail_bounds: Rc<Cell<Option<ViewerRect>>>,
+    /// 当前进度轨拖动预览（目标隔离；切换目标/松手后清空）。
+    pub rail_drag: Option<VideoRailDrag>,
 }
 
 impl Default for MediaNotesState {
@@ -236,6 +245,7 @@ impl MediaNotesState {
             context_initialized: false,
             bar_bounds: Rc::new(Cell::new(None)),
             rail_bounds: Rc::new(Cell::new(None)),
+            rail_drag: None,
         }
     }
 

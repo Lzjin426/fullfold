@@ -1,7 +1,7 @@
 //! Video download, playback, and engine state owned by the main window.
 
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use std::path::PathBuf;
@@ -12,6 +12,17 @@ use crate::{VideoDlUi, VideoEngineInstallUi, api::ItemId, bg};
 /// 条目内单条视频的唯一键：`(item_id, video_id)`。
 /// 列表卡/菜单未指定具体槽位时 `video_id` 为空串（代表条目的首条视频）。
 pub(crate) type VideoKey = (ItemId, String);
+
+/// 主动取消下载前的确认信息（复用中断确认弹窗，不触发退出流程）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct VideoCancelConfirm {
+    pub item_id: ItemId,
+    pub video_id: String,
+    pub is_first_video: bool,
+    pub title: String,
+    pub downloaded: u64,
+    pub total: Option<u64>,
+}
 
 /// 预览层（Gallery 视频 / 外部仓库文件夹视频 / Apple 照片视频）独立播放的视频。
 ///
@@ -98,6 +109,17 @@ pub(crate) struct VideoState {
     pub standalone: Option<StandaloneVideo>,
     /// 预览层视频的内存续播进度（秒），按 `StandaloneVideo::key` 索引。
     pub standalone_resume: HashMap<String, f64>,
+    /// 用户主动中断后的槽位标记：原位状态行显示「已中断，文章和封面已保留」+ 重试。
+    pub stopped: HashSet<VideoKey>,
+    /// 会话级视频下载完成记录：与临时任务卡（orb.tasks）生命周期解耦，
+    /// 收起/关闭完成卡、跨页直达或点「播放本地视频」后原位完成行仍然保留。
+    pub completed: HashSet<VideoKey>,
+    /// 当前活跃原位/灯箱视频的实时播放位置、总时长与播放态（宿主控制条实时驱动）。
+    pub playback_sec: f64,
+    pub playback_duration_ms: u64,
+    pub playback_playing: bool,
+    /// 主动取消下载的确认弹窗目标（与退出保护共用同一弹窗外观）。
+    pub cancel_confirm: Option<VideoCancelConfirm>,
 }
 
 impl Default for VideoState {
@@ -133,6 +155,12 @@ impl Default for VideoState {
             pending_jump_play: None,
             standalone: None,
             standalone_resume: HashMap::new(),
+            stopped: HashSet::new(),
+            completed: HashSet::new(),
+            playback_sec: 0.0,
+            playback_duration_ms: 0,
+            playback_playing: false,
+            cancel_confirm: None,
         }
     }
 }
@@ -157,6 +185,12 @@ impl VideoState {
         self.pending_jump_play = None;
         self.standalone = None;
         self.standalone_resume.clear();
+        self.stopped.clear();
+        self.completed.clear();
+        self.playback_sec = 0.0;
+        self.playback_duration_ms = 0;
+        self.playback_playing = false;
+        self.cancel_confirm = None;
     }
 
     /// 激活预览层独立视频（自动卸载阅读器原位视频，确保单声）。
@@ -257,6 +291,9 @@ impl VideoState {
         self.active_video_activated_gen = self.paint_gen;
         self.active_video_autoscroll_pending = true;
         self.inline_play_error = None;
+        self.playback_sec = resume.unwrap_or(0.0);
+        self.playback_duration_ms = 0;
+        self.playback_playing = false;
         self.video_rect_probe.set(VideoViewportProbe::default());
     }
 
@@ -266,7 +303,119 @@ impl VideoState {
         self.active_video_resume_sec = None;
         self.active_video_autoscroll_pending = false;
         self.inline_play_error = None;
+        self.playback_sec = 0.0;
+        self.playback_duration_ms = 0;
+        self.playback_playing = false;
         self.video_rect_probe.set(VideoViewportProbe::default());
+    }
+
+    /// 查询某条目指定视频的球/任务卡任务快照（首条视频兼容空槽键）。
+    pub(crate) fn task_for(
+        &self,
+        item_id: &str,
+        video_id: &str,
+        is_first_video: bool,
+    ) -> Option<&crate::ui::video::DownloadOrbTask> {
+        self.orb.task_for(item_id, video_id, is_first_video)
+    }
+
+    /// 记录某槽位被用户主动中断。
+    pub(crate) fn mark_stopped(&mut self, item_id: &ItemId, video_id: &str) {
+        self.stopped.insert((item_id.clone(), video_id.to_string()));
+    }
+
+    /// 记录某槽位本次会话下载完成（含真实落盘视频 ID 与任务槽位键）。
+    pub(crate) fn mark_completed(&mut self, item_id: &ItemId, video_id: &str) {
+        self.completed.insert((item_id.clone(), video_id.to_string()));
+    }
+
+    /// 新一次下载尝试开始前，同时清除旧的中断标记与完成记录。
+    pub(crate) fn clear_attempt_marks(
+        &mut self,
+        item_id: &ItemId,
+        video_id: &str,
+        is_first_video: bool,
+    ) {
+        self.clear_stopped_slot(item_id, video_id, is_first_video);
+        self.clear_done_slot(item_id, video_id, is_first_video);
+    }
+
+    /// 开始下载时按槽位清理尝试标记：只有首条视频才连带清理 `(id, "")` 与首条 ID 两个别名，
+    /// 开始/重试 v2 绝不清 v1 的中断或完成记录。
+    pub(crate) fn clear_attempt_marks_for_start(
+        &mut self,
+        item_id: &ItemId,
+        key_video_id: &str,
+        first_video_id: Option<&str>,
+    ) {
+        let is_first = key_video_id.is_empty() || first_video_id == Some(key_video_id);
+        self.clear_attempt_marks(item_id, key_video_id, is_first);
+        if is_first && let Some(first) = first_video_id {
+            self.clear_attempt_marks(item_id, first, false);
+        }
+    }
+
+    /// 删除本地视频成功后按实际被删槽位清完成记录：首条槽位同时清空键别名，其它视频不受影响。
+    pub(crate) fn clear_deleted_done_slot(
+        &mut self,
+        item_id: &ItemId,
+        deleted_video_id: &str,
+        first_video_id: Option<&str>,
+    ) {
+        let vid = deleted_video_id.trim();
+        if vid.is_empty() {
+            // 解析不到实际被删槽位时不得扩大清理范围。
+            return;
+        }
+        let is_first = first_video_id.map_or(vid == "v0", |first| first == vid);
+        self.clear_done_slot(item_id, vid, is_first);
+    }
+
+    /// 清除某槽位的完成记录（重新下载、删除本地视频、条目移除时调用）。
+    pub(crate) fn clear_done_slot(
+        &mut self,
+        item_id: &ItemId,
+        video_id: &str,
+        is_first_video: bool,
+    ) {
+        self.completed.retain(|(id, vid)| {
+            id != item_id
+                || (vid != video_id && !(is_first_video && vid.is_empty()))
+        });
+    }
+
+    /// 查询某槽位是否有本次会话完成记录（首条视频兼容空槽键）。
+    pub(crate) fn done_for(
+        &self,
+        item_id: &str,
+        video_id: &str,
+        is_first_video: bool,
+    ) -> bool {
+        self.completed.contains(&(item_id.to_string(), video_id.to_string()))
+            || (is_first_video
+                && self.completed.contains(&(item_id.to_string(), String::new())))
+    }
+
+    /// 清除某槽位的中断标记（重新下载/彻底删除时调用）。
+    pub(crate) fn clear_stopped_slot(
+        &mut self,
+        item_id: &ItemId,
+        video_id: &str,
+        is_first_video: bool,
+    ) {
+        self.stopped
+            .retain(|(id, vid)| id != item_id || (vid != video_id && !(is_first_video && vid.is_empty())));
+    }
+
+    /// 查询某槽位是否处于用户主动中断态（首条视频兼容空槽键）。
+    pub(crate) fn stopped_for(
+        &self,
+        item_id: &str,
+        video_id: &str,
+        is_first_video: bool,
+    ) -> bool {
+        self.stopped.contains(&(item_id.to_string(), video_id.to_string()))
+            || (is_first_video && self.stopped.contains(&(item_id.to_string(), String::new())))
     }
 
     /// 记录原位内嵌播放失败原因（同时卸载活跃槽位，保留错误卡片供用户点「用系统播放器打开」）。
@@ -444,6 +593,8 @@ impl VideoState {
             self.deactivate_video();
         }
         self.orb.remove_items(ids, web_time::Instant::now());
+        self.stopped.retain(|(id, _)| !ids.contains(id));
+        self.completed.retain(|(id, _)| !ids.contains(id));
         for ((id, _), dl) in self.downloads.iter_mut() {
             if ids.contains(id) {
                 dl.cancel

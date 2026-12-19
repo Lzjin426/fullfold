@@ -540,7 +540,9 @@ pub(crate) fn video_page_for(
         autoplay,
         resume_ms,
         is_gif,
-        native_controls: true,
+        // 正文原位 / 放大灯箱统一由宿主控制条驱动，不再叠原生 <video controls>；
+        // 图库快看等独立预览入口在 standalone_video_page 里显式覆盖该字段。
+        native_controls: false,
     })
 }
 

@@ -859,7 +859,11 @@ impl Backend for Fullfold {
         self.video_state_of(id)
     }
 
-    fn delete_video_file(&self, id: &ItemId, video_id: Option<&str>) -> Result<u64> {
+    fn delete_video_file(
+        &self,
+        id: &ItemId,
+        video_id: Option<&str>,
+    ) -> Result<crate::video::DeletedVideoFile> {
         self.delete_item_video_file(id, video_id)
     }
 

@@ -587,21 +587,40 @@ pub(crate) fn apply_after_list(
     app.devtools_hub.cmd_path = cmd.clone();
     if let Some(state) = state {
         let path = PathBuf::from(state);
+        let path_for_live = path.clone();
         app.devtools_hub.state_path = Some(path.clone());
         write_state_at(&path, app, "applied", &opened);
         let delay = value(&spec, "state_delay_ms")
             .and_then(|v| v.parse::<u64>().ok())
             .unwrap_or(1500);
+        let settled_opened = opened.clone();
         let task = cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(delay))
                 .await;
             let _ = this.update(cx, |app, _| {
                 // settled 只在启动阶段写一次；真实交互后的状态由 touch_state 节流续写。
-                write_state_at(&path, app, "settled", &opened);
+                write_state_at(&path, app, "settled", &settled_opened);
             });
         });
         task.detach();
+        // 交互状态心跳（仅 devtools）：真实点击/视频时钟/标注面板变化都能在 250ms 内落盘。
+        let live_path = PathBuf::from(&path_for_live);
+        let live_opened = opened.clone();
+        let live = cx.spawn(async move |this, cx| loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(240))
+                .await;
+            let alive = this
+                .update(cx, |app, _| {
+                    write_state_at(&live_path, app, "live", &live_opened);
+                })
+                .is_ok();
+            if !alive {
+                break;
+            }
+        });
+        live.detach();
     }
     if cmd.is_some() {
         start_command_watch(window, cx);
@@ -671,9 +690,11 @@ mod commands_video;
 mod eagle_dev;
 mod rects;
 mod state;
+mod state_video;
 use commands::apply_command;
 pub(crate) use rects::{
-    RectSlots, content_width_probe, drag_ghost_probe, drag_ghost_slot, rect_json, rect_probe,
+    RectSlots, content_width_probe, drag_ghost_probe, drag_ghost_slot, named_rect_probe,
+    named_rects_json, rect_json, rect_probe,
 };
 use state::{first_quiet_image, write_state_at};
 pub(crate) use state::{startup_space, startup_theme};

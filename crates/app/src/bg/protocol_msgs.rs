@@ -476,12 +476,14 @@ pub enum Msg {
         id: ItemId,
         video_id: String,
         result: std::result::Result<fullfold_core::video::VideoDownloadSummary, String>,
+        /// 结构化取消标记：由后台按 `VideoError::Cancelled` 判定，不依赖界面语言文案。
+        cancelled: bool,
     },
-    /// 删除本地视频仅留封面完成（返回释放字节数）。
+    /// 删除本地视频仅留封面完成（返回释放字节数与实际被删槽位）。
     VideoFileDeleted {
         id: ItemId,
         video_id: Option<String>,
-        result: std::result::Result<u64, String>,
+        result: std::result::Result<fullfold_core::video::DeletedVideoFile, String>,
     },
     /// 「中断并退出」后台等待 + 清理完成，界面据此放行关窗。
     VideoCloseCleanupDone {

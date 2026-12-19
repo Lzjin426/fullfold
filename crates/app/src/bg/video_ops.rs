@@ -254,13 +254,20 @@ impl Worker {
                         .name("fullfold-video-download".into())
                         .spawn(move || {
                             let _tracker_guard = tracker_guard;
-                            let result = (|| -> std::result::Result<
+                            let outcome = (|| -> std::result::Result<
                                 fullfold_core::video::VideoDownloadSummary,
-                                String,
+                                (String, bool),
                             > {
                                 let tools = crate::video_extras::resolved_toolset_for_worker()
                                     .map_err(|error| {
-                                        crate::video_intake::download_error_text(&error)
+                                        let cancelled = matches!(
+                                            error,
+                                            fullfold_core::video::VideoError::Cancelled
+                                        );
+                                        (
+                                            crate::video_intake::download_error_text(&error),
+                                            cancelled,
+                                        )
                                     })?;
                                 let options = fullfold_core::video::VideoDownloadOptions {
                                     cookie_header: cookie,
@@ -335,19 +342,34 @@ impl Worker {
                                         &mut on_event,
                                     ),
                                 };
-                                download_res.map_err(|error| {
-                                    // 原始错误只进日志；界面给中文人话与重试指引。
-                                    eprintln!(
-                                        "[video] download failed id={id} vid={:?}: {error}",
-                                        video_id
-                                    );
-                                    crate::video_intake::download_error_text(&error)
-                                })
+                                match download_res {
+                                    Ok(summary) => Ok(summary),
+                                    Err(error) => {
+                                        // 原始错误只进日志；界面给中文人话与重试指引。
+                                        eprintln!(
+                                            "[video] download failed id={id} vid={:?}: {error}",
+                                            video_id
+                                        );
+                                        let cancelled = matches!(
+                                            error,
+                                            fullfold_core::video::VideoError::Cancelled
+                                        );
+                                        Err((
+                                            crate::video_intake::download_error_text(&error),
+                                            cancelled,
+                                        ))
+                                    }
+                                }
                             })();
+                            let (result, cancelled) = match outcome {
+                                Ok(summary) => (Ok(summary), false),
+                                Err((message, cancelled)) => (Err(message), cancelled),
+                            };
                             let _ = tx.send(Msg::VideoDownloadDone {
                                 id,
                                 video_id: key_video_id,
                                 result,
+                                cancelled,
                             });
                         });
                 }
@@ -356,6 +378,7 @@ impl Worker {
                         id,
                         video_id: key_video_id,
                         result: Err(crate::i18n::t("尚未打开图库").into()),
+                        cancelled: false,
                     });
                 }
             },

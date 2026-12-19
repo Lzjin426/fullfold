@@ -87,6 +87,15 @@ pub(crate) fn download_failure_source_url(
         return None;
     }
 
+    video_source_page_url(video_page_url, video_media_url, item_source_url)
+}
+
+/// 从视频真实页 → 条目来源页里挑出第一个可打开的 http(s) 原网页。
+pub(crate) fn video_source_page_url(
+    video_page_url: &str,
+    video_media_url: Option<&str>,
+    item_source_url: Option<&str>,
+) -> Option<String> {
     std::iter::once(video_page_url)
         .chain(item_source_url)
         .find_map(|url| openable_source_page(Some(url), video_media_url))

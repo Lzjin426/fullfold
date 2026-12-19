@@ -385,6 +385,12 @@ impl AppView {
         }
     }
 
+    /// 原位视频块（控制条/状态行）状态变化后的统一刷新：阅读器 `TextViewState` 与主窗口一起重绘。
+    pub(crate) fn refresh_video_ui(&self, cx: &mut Context<Self>) {
+        self.notify_reader_text_view(cx);
+        cx.notify();
+    }
+
     /// 把阅读区当前状态推给内嵌快照/原位视频宿主：懒创建、跟随 bounds、视口越界卸载、遮挡隐藏与销毁。
     /// 返回是否需要紧接着请求下一帧动画（用于「先画 1 帧冻结图，再隐藏 WebView」的无缝切换）。
     pub(crate) fn sync_snapshot_webview(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {

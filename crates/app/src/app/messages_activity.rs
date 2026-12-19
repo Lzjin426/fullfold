@@ -315,8 +315,9 @@ impl AppView {
                 id,
                 video_id,
                 result,
+                cancelled,
             } => {
-                self.handle_video_download_done(id, video_id, result, cx);
+                self.handle_video_download_done(id, video_id, result, cancelled, cx);
             }
             Msg::VideoFileDeleted {
                 id,

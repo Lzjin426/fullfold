@@ -209,9 +209,10 @@ fn safe_json_string(value: &str) -> String {
 
 /// 生成本地视频播放页（文章原位 / 放大查看 / 图库与外部视频共用）。
 ///
-/// `video.native_controls` 为真时输出原生 `<video controls>`；为假（仅主图库视频快看
-/// 由宿主笔记时间轴承担唯一控制体系）时直接不输出 `controls` 属性，仍绝不写 `controls=false`
-/// 或自绘播放栏。页面只负责初始化持久化的音量/静音/倍速、续播与进度回报、右键菜单及宿主命令桥。
+/// `video.native_controls` 为真时输出原生 `<video controls>`；为假（正文原位 / 放大灯箱 /
+/// 主图库视频快看由宿主控制条承担唯一控制体系）时直接不输出 `controls` 属性，仍绝不写
+/// `controls=false` 或自绘播放栏；此时仅补一个不干扰双击的单击播放/暂停手势。
+/// 页面负责初始化持久化的音量/静音/倍速、续播与进度回报、右键菜单及宿主命令桥。
 pub(crate) fn render_player_html(
     video: &VideoPage,
     opts: &VideoPlayerOptions,
@@ -238,6 +239,18 @@ pub(crate) fn render_player_html(
     );
     let resume_sec = video.resume_ms.unwrap_or(0) as f64 / 1000.0;
     let controls_attr = if video.native_controls { " controls" } else { "" };
+    // 宿主控制条模式（无原生 controls）下：单击画面切换播放/暂停，短暂延迟避让双击放大。
+    let host_click_js = if video.native_controls || !article {
+        ""
+    } else {
+        r#"var clickTimer=0;
+v.addEventListener('click',function(e){{
+  if(e.defaultPrevented||e.button!==0||nativePresentation())return;
+  clearTimeout(clickTimer);
+  clickTimer=setTimeout(function(){{togglePlay();}},220);
+}});
+v.addEventListener('dblclick',function(){{clearTimeout(clickTimer);}});"#
+    };
     let vid_json = safe_json_string(&video.video_id);
     let want_play = if video.autoplay { "true" } else { "false" };
     let init_vol = opts.volume.min(100);
@@ -352,6 +365,7 @@ window.addEventListener('keydown',function(e){{
   }}
 }});
 v.addEventListener('error',function(){{err.style.display='block';}});
+{host_click_js}
 v.addEventListener('play',function(){{postState();}});
 v.addEventListener('loadedmetadata',function(){{
   applyResume();

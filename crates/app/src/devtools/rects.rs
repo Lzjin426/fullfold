@@ -1,6 +1,7 @@
 //! 矩形探针槽与 canvas 探针原语：把界面真实逻辑像素 bounds 回填给 devtools 状态文件。
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui_kit::*;
@@ -174,4 +175,32 @@ pub(crate) fn drag_ghost_slot() -> RectSlot {
 
 pub(crate) fn drag_ghost_probe() -> impl IntoElement {
     rect_probe(drag_ghost_slot())
+}
+
+thread_local! {
+    /// 按元素 id 登记的命名探针：供自动化按真实控件矩形点击（不改变产品布局）。
+    static NAMED_RECTS: RefCell<HashMap<String, RectSlot>> = RefCell::new(HashMap::new());
+}
+
+pub(crate) fn named_slot(name: &str) -> RectSlot {
+    NAMED_RECTS.with(|m| {
+        m.borrow_mut()
+            .entry(name.to_string())
+            .or_insert_with(|| Rc::new(Cell::new(None)))
+            .clone()
+    })
+}
+
+pub(crate) fn named_rect_probe(name: &str) -> impl IntoElement {
+    rect_probe(named_slot(name))
+}
+
+pub(crate) fn named_rects_json() -> serde_json::Value {
+    NAMED_RECTS.with(|m| {
+        let mut obj = serde_json::Map::new();
+        for (k, v) in m.borrow().iter() {
+            obj.insert(k.clone(), rect_json(v));
+        }
+        serde_json::Value::Object(obj)
+    })
 }

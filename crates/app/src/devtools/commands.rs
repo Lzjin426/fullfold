@@ -786,7 +786,7 @@ pub(super) fn apply_command(
                 acted = true;
             }
             // 视频全旅程视觉验收指令已按分组拆到 `commands_video.rs`。
-            "video_orb" | "video_close_guard" | "video_play" | "video_lightbox" | "video_menu" => {
+            "video_orb" | "video_demo" | "video_close_guard" | "video_play" | "video_lightbox" | "video_menu" => {
                 if super::commands_video::apply_video_command(app, key, value, cx) {
                     acted = true;
                 }

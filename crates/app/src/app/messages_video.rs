@@ -3,18 +3,9 @@
 use crate::*;
 
 impl AppView {
-    /// 新下载开始时同步登记到右下角 38px 磨砂安静进度小球。
-    pub(crate) fn register_orb_download(
-        &mut self,
-        id: &ItemId,
-        key_video_id: &str,
-        is_first_video: bool,
-        expected: Option<u64>,
-    ) {
-        // 新一轮下载开始后，之前关窗时的一次性放行不得再绕过下载退出保护。
-        self.video.note_download_started();
-        let title = self
-            .clip_reader
+    /// 取条目标题作为任务卡/中断确认的展示名。
+    pub(crate) fn video_item_title(&self, id: &ItemId) -> String {
+        self.clip_reader
             .as_ref()
             .filter(|c| c.item.as_ref().is_some_and(|i| &i.id == id))
             .and_then(|c| c.item.as_ref())
@@ -27,7 +18,20 @@ impl AppView {
                     .map(|i| i.title.clone())
             })
             .filter(|t| !t.trim().is_empty())
-            .unwrap_or_else(|| crate::i18n::t("视频").to_string());
+            .unwrap_or_else(|| crate::i18n::t("视频").to_string())
+    }
+
+    /// 新下载开始时同步登记任务并展开右上 318px 任务卡。
+    pub(crate) fn register_orb_download(
+        &mut self,
+        id: &ItemId,
+        key_video_id: &str,
+        is_first_video: bool,
+        expected: Option<u64>,
+    ) {
+        // 新一轮下载开始后，之前关窗时的一次性放行不得再绕过下载退出保护。
+        self.video.note_download_started();
+        let title = self.video_item_title(id);
         self.video.orb.start_task(
             id.clone(),
             key_video_id.to_string(),
@@ -36,6 +40,7 @@ impl AppView {
             expected,
             Instant::now(),
         );
+        self.video.orb.show_card();
     }
 
     /// 消费后台视频下载进度消息并同步小球状态。
@@ -66,7 +71,7 @@ impl AppView {
             speed_bps,
             Instant::now(),
         );
-        cx.notify();
+        self.refresh_video_ui(cx);
     }
 
     /// 消费后台视频下载结束消息（更新列表、当前阅读器、小球与跨页轻提示）。
@@ -75,6 +80,7 @@ impl AppView {
         id: ItemId,
         video_id: String,
         result: std::result::Result<fullfold_core::video::VideoDownloadSummary, String>,
+        cancelled: bool,
         cx: &mut Context<Self>,
     ) {
         let key = (id.clone(), video_id.clone());
@@ -192,6 +198,10 @@ impl AppView {
                             && clip.item.as_ref().is_some_and(|i| i.deleted_at.is_none())
                     })
                     && self.can_auto_play_inline_video();
+                self.video.stopped.remove(&(id.clone(), video_id.clone()));
+                self.video.stopped.remove(&(id.clone(), actual_vid.clone()));
+                self.video.mark_completed(&id, &video_id);
+                self.video.mark_completed(&id, &actual_vid);
                 self.video.orb.mark_done(
                     &id,
                     &video_id,
@@ -200,6 +210,10 @@ impl AppView {
                     !still_on_clean_item,
                     now,
                 );
+                if still_on_clean_item {
+                    // 当前文章内完成：展开「下载完成」任务卡 + 原位状态行，替代居中 Toast。
+                    self.video.orb.show_card();
+                }
                 if auto_play
                     && still_on_clean_item
                     && crate::snapshot_webview::video_webview_supported()
@@ -208,35 +222,33 @@ impl AppView {
                 } else {
                     self.notify_reader_text_view(cx);
                 }
-                if still_on_clean_item {
-                    self.show_notice(if summary.already_ready {
-                        crate::i18n::t("视频已可离线播放").to_string()
-                    } else {
-                        crate::i18n::tf(
-                            "视频下载完成：{}",
-                            &[("0", video_intake::bytes_label(summary.bytes))],
-                        )
-                    });
-                }
                 self.refresh_stats();
                 self.request_query(false);
                 cx.notify();
             }
             Err(message) => {
-                if message.contains(crate::i18n::t("已取消")) {
+                if cancelled {
+                    // 主动中断：保留「已中断，文章和封面已保留」原位状态 + 重试入口。
+                    self.video.mark_stopped(&id, &video_id);
                     self.video.orb.remove_slot(&id, &video_id, now);
                     self.show_notice(crate::i18n::t("已取消视频下载").into());
                 } else {
+                    let kind = crate::ui::video::labels::classify_failure(&message);
                     self.video.failures.insert(key, message.clone());
                     self.video
                         .orb
                         .mark_failed(&id, &video_id, message.clone(), now);
-                    self.show_notice(crate::i18n::tf(
-                        "视频下载失败：{message}",
-                        &[("message", message)],
+                    let clip_open = self.clip_reader.as_ref().is_some_and(|c| {
+                        c.item.as_ref().is_some_and(|i| i.id == id)
+                    });
+                    if clip_open {
+                        self.video.orb.show_card();
+                    }
+                    self.show_notice(crate::ui::video::labels::failure_notice(
+                        &kind, &message,
                     ));
                 }
-                cx.notify();
+                self.refresh_video_ui(cx);
             }
         }
     }
@@ -246,11 +258,20 @@ impl AppView {
         &mut self,
         id: ItemId,
         video_id: Option<String>,
-        result: std::result::Result<u64, String>,
+        result: std::result::Result<fullfold_core::video::DeletedVideoFile, String>,
         cx: &mut Context<Self>,
     ) {
         match result {
-            Ok(freed) => {
+            Ok(deleted) => {
+                let freed = deleted.freed_bytes;
+                let deleted_slot_id = deleted.video_id.trim().to_string();
+                let first_video_id = deleted.first_video_id.trim().to_string();
+                let requested_vid = video_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|vid| !vid.is_empty());
+                let deleted_slot = (!deleted_slot_id.is_empty())
+                    .then_some(deleted_slot_id.as_str());
                 let mut any_left_in_clip = false;
                 let mut clip_remaining_bytes: Option<u64> = None;
                 if let Some(clip) = self.clip_reader.as_mut()
@@ -258,7 +279,7 @@ impl AppView {
                 {
                     if let Some(item) = clip.item.as_mut() {
                         if !item.videos.is_empty() {
-                            let target = video_id.as_deref().filter(|s| !s.is_empty());
+                            let target = deleted_slot.or(requested_vid);
                             let slot_ix = match target {
                                 Some(tid) => item.videos.iter().position(|v| v.id == tid),
                                 None => item
@@ -325,6 +346,11 @@ impl AppView {
                     item.bytes = clip_remaining_bytes
                         .unwrap_or_else(|| item.bytes.saturating_sub(freed));
                 }
+                if !deleted_slot_id.is_empty() {
+                    let first = (!first_video_id.is_empty()).then_some(first_video_id.as_str());
+                    self.video
+                        .clear_deleted_done_slot(&id, &deleted_slot_id, first);
+                }
                 self.notify_reader_text_view(cx);
                 let msg = if freed > 0 {
                     crate::i18n::tf(
@@ -344,7 +370,7 @@ impl AppView {
                     "清理本地视频失败：{err}",
                     &[("err", err)],
                 ));
-                cx.notify();
+                self.refresh_video_ui(cx);
             }
         }
     }

@@ -32,6 +32,38 @@ pub(crate) fn record_standalone_progress(video_state: &mut VideoState, video_id:
 }
 
 impl AppView {
+    /// 解析某视频槽位当前可打开的原网页（视频真实页优先，回退条目来源页）。
+    pub(crate) fn resolve_video_source_url(
+        &self,
+        item_id: &str,
+        video_id: &str,
+    ) -> Option<String> {
+        if let Some(clip) = self
+            .clip_reader
+            .as_ref()
+            .filter(|c| c.item.as_ref().is_some_and(|i| i.id == item_id))
+            && let Some(item) = clip.item.as_ref()
+        {
+            let v = item.effective_videos().into_iter().find(|v| v.id == video_id);
+            let page = v.as_ref().map(|v| v.page_url.as_str()).unwrap_or("");
+            let media = v.as_ref().and_then(|v| v.media_url.as_deref());
+            if let Some(url) = crate::video_intake::video_source_page_url(
+                page,
+                media,
+                item.source_url.as_deref(),
+            ) {
+                return Some(url);
+            }
+        }
+        let source = self
+            .collection
+            .items
+            .iter()
+            .find(|i| i.id == item_id)
+            .and_then(|i| i.source_url.as_deref());
+        crate::video_intake::video_source_page_url("", None, source)
+    }
+
     /// 读取持久化视频播放偏好，构造注入 HTML5 播放器的参数包。
     pub(crate) fn video_player_options(&self) -> VideoPlayerOptions {
         VideoPlayerOptions {
@@ -78,8 +110,7 @@ impl AppView {
             clip.toc_reset();
         }
         self.video.activate_video(item_id, video_id);
-        self.notify_reader_text_view(cx);
-        cx.notify();
+        self.refresh_video_ui(cx);
     }
 
     /// 跨页直达指定视频所在文章，并在加载完成后按需自动续播。
@@ -183,7 +214,7 @@ impl AppView {
             id: item_id,
             video_id,
         });
-        cx.notify();
+        self.refresh_video_ui(cx);
     }
 
     /// 单帖多视频：一键下载当前文章内全部尚未落盘的视频。
@@ -366,7 +397,9 @@ impl AppView {
                     .filter(|(_, vid)| vid == &video_id)
                     .map(|(item_id, vid)| MediaNoteTarget::video(item_id.clone(), vid.clone()))
                 {
+                    self.video.playback_sec = sec;
                     self.media_notes_on_video_progress(&target, sec, window, cx);
+                    self.refresh_video_ui(cx);
                 }
             }
             VideoIpcEvent::Meta {
@@ -386,15 +419,18 @@ impl AppView {
                         .video
                         .probed_dims
                         .insert((item_id.clone(), video_id.clone()), (width, height));
+                    if duration_ms > 0 {
+                        self.video.playback_duration_ms = duration_ms;
+                    }
                     self.media_notes_on_video_meta(
                         &MediaNoteTarget::video(item_id, vid),
                         duration_ms,
                         cx,
                     );
-                    if prev != Some((width, height)) {
+                    if prev != Some((width, height)) || duration_ms > 0 {
                         self.notify_reader_text_view(cx);
-                        cx.notify();
                     }
+                    cx.notify();
                 }
             }
             VideoIpcEvent::State { video_id, playing } => {
@@ -405,7 +441,9 @@ impl AppView {
                     .filter(|(_, vid)| vid == &video_id)
                     .map(|(item_id, vid)| MediaNoteTarget::video(item_id.clone(), vid.clone()))
                 {
+                    self.video.playback_playing = playing;
                     self.media_notes_on_video_state(&target, playing, cx);
+                    self.refresh_video_ui(cx);
                 }
             }
             VideoIpcEvent::Paused {
@@ -430,6 +468,7 @@ impl AppView {
                 rate_x100,
             } => {
                 self.apply_video_playback_prefs(volume, muted, rate_x100);
+                self.refresh_video_ui(cx);
             }
             VideoIpcEvent::ToggleLightbox { video_id, sec } => {
                 if self.video.lightbox.is_some() {

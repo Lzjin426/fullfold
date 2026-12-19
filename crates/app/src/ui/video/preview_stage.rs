@@ -89,11 +89,12 @@ impl AppView {
         };
         let effective_error = ui.error.clone().or(webview_failed);
         let note_target = self.preview_media_note_target(index);
-        let show_note_bar = ui.active
+        // 仅主图库快看的宿主时间轴分支渲染唯一控制条；其它来源/详情/关闭中继续原生 controls 兜底。
+        let show_host_bar = ui.active
             && effective_error.is_none()
-            && crate::snapshot_webview::video_webview_supported()
-            && note_target.is_some();
-        let bar_space = if show_note_bar { 46.0 } else { 0.0 };
+            && note_target.is_some()
+            && self.quicklook_video_uses_host_timeline();
+        let bar_space = if show_host_bar { 46.0 } else { 0.0 };
         let (box_w, box_h) = fit_video_box(
             ui.width,
             ui.height,
@@ -337,17 +338,30 @@ impl AppView {
             .size_full()
             .items_center()
             .justify_center();
-        if show_note_bar && let Some(target) = note_target {
-            let model = self.media_notes_video_bar_model(
+        if show_host_bar && let Some(target) = note_target {
+            let notes = self.media_notes_video_bar_model(
                 &target,
                 485.0_f32.min((avail_w - 16.0).max(220.0)),
                 ui.duration_ms,
             );
-            let bar = crate::ui::media_notes::render_video_notes_bar(
+            let bar = crate::ui::video::inline_chrome::render_video_host_bar(
                 p,
-                &model,
-                self.media_notes.bar_bounds.clone(),
-                self.media_notes.rail_bounds.clone(),
+                crate::ui::video::inline_chrome::VideoHostBarModel {
+                    notes,
+                    item_id: target.item_id().to_string(),
+                    video_id: target.video_id().unwrap_or("v0").to_string(),
+                    id_prefix: format!("pvbar:{:?}", target),
+                    ready: true,
+                    active: true,
+                    in_lightbox: false,
+                    supported: true,
+                    show_maximize: false,
+                    muted: self.settings.video_muted,
+                    volume: self.settings.video_volume,
+                    skin: crate::ui::video::inline_chrome::VideoBarSkin::Floating,
+                    bar_bounds: self.media_notes.bar_bounds.clone(),
+                    rail_bounds: self.media_notes.rail_bounds.clone(),
+                },
                 cx.weak_entity(),
             );
             out = out.gap(px(8.)).child(stage).child(bar);

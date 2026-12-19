@@ -32,6 +32,15 @@ pub(crate) struct VideoNotesBarModel {
     pub can_edit: bool,
     /// 视频宿主 Ready 且挂载目标视频；未就绪时新建/跳转将被明确拒绝。
     pub playback_ready: bool,
+    /// 进度轨拖动中的预览毫秒（仅用于显示，松手后才真正 seek）。
+    pub drag_ms: Option<u64>,
+}
+
+impl VideoNotesBarModel {
+    /// 控制条显示的当前毫秒：拖动预览优先，其次宿主时钟。
+    pub(crate) fn display_ms(&self) -> u64 {
+        self.drag_ms.unwrap_or(self.current_ms)
+    }
 }
 
 fn note_display_count(notes: &[ImageNote]) -> usize {
@@ -45,8 +54,11 @@ fn panel_icon_button(
     color: Hsla,
     danger: bool,
 ) -> Stateful<Div> {
+    let probe_key = id.clone();
     div()
         .id(id)
+        .relative()
+        .when_some(crate::ui::video::dev_probe(&probe_key), |d, probe| d.child(probe))
         .w(px(22.))
         .h(px(22.))
         .rounded(px(RADIUS_CHIP))
@@ -65,8 +77,6 @@ fn panel_icon_button(
         })
         .child(icon_el(icon, 12.5, color))
 }
-
-pub(crate) use crate::ui::media_notes_bar::render_video_notes_bar;
 
 impl AppView {
     /// 快看/详情顶栏的轻入口按钮：图标 + 悬停提示，不增加任何图库常驻入口。
@@ -349,8 +359,11 @@ impl AppView {
             let del_target = target.clone();
             let del_id = note_id.clone();
             let card_id = format!("media-record:{}:{}", note_id, ix);
+            let probe_key = card_id.clone();
             let card = v_flex()
                 .id(card_id)
+                .relative()
+                .when_some(crate::ui::video::dev_probe(&probe_key), |d, probe| d.child(probe))
                 .w_full()
                 .p(px(8.))
                 .gap(px(4.))
@@ -434,6 +447,10 @@ impl AppView {
                     TextButtonKind::Ghost,
                     self.hover_value("media-panel-add"),
                 )
+                .relative()
+                .when_some(crate::ui::video::dev_probe("media-panel-add"), |d, probe| {
+                    d.child(probe)
+                })
                 .w_full()
                 .justify_start()
                 .cursor_pointer()
@@ -456,6 +473,10 @@ impl AppView {
                     TextButtonKind::Ghost,
                     self.hover_value("media-panel-add"),
                 )
+                .relative()
+                .when_some(crate::ui::video::dev_probe("media-panel-add"), |d, probe| {
+                    d.child(probe)
+                })
                 .w_full()
                 .justify_start()
                 .cursor_pointer()
@@ -563,9 +584,10 @@ impl AppView {
             let ratio = video_progress_ratio(draft.at_ms, duration);
             if let Some(rail) = self.media_notes.rail_bounds.get() {
                 let (track_x, inner_w) = rail_track_bounds(rail);
-                (track_x + inner_w * ratio, rail.y)
+                // 浮卡落在控制条下方，避免被内嵌 WebView 原生子窗口遮挡。
+                (track_x + inner_w * ratio, rail.y + rail.h + 34.0)
             } else if let Some(bar) = self.media_notes.bar_bounds.get() {
-                (bar.x + bar.w * ratio, bar.y + bar.h * 0.5)
+                (bar.x + bar.w * ratio, bar.y + bar.h + 34.0)
             } else {
                 (
                     self.viewport_w * 0.5 - 242.5 + 485.0 * ratio,
@@ -587,7 +609,8 @@ impl AppView {
             .media_notes_item(target.item_id())
             .and_then(|item| draft_save_issue(&target, &draft, item));
         let editor_h = if save_issue.is_some() { 168.0 } else { 140.0 };
-        let (x, y) = place_note_editor(anchor, (width, editor_h), view, is_video);
+        let up = is_video && self.media_notes.rail_bounds.get().is_none();
+        let (x, y) = place_note_editor(anchor, (width, editor_h), view, up);
 
         let shell = div()
             .w_full()
@@ -634,6 +657,10 @@ impl AppView {
             TextButtonKind::Primary,
             save_hover,
         )
+        .relative()
+        .when_some(crate::ui::video::dev_probe("media-editor-save"), |d, probe| {
+            d.child(probe)
+        })
         .h(px(24.))
         .px(px(9.))
         .text_size(px(11.5))
@@ -657,6 +684,10 @@ impl AppView {
             TextButtonKind::Secondary,
             cancel_hover,
         )
+        .relative()
+        .when_some(crate::ui::video::dev_probe("media-editor-cancel"), |d, probe| {
+            d.child(probe)
+        })
         .h(px(24.))
         .px(px(9.))
         .text_size(px(11.5))

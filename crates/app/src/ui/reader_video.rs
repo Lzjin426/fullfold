@@ -15,7 +15,7 @@ use gpui_kit::*;
 use crate::AppView;
 use crate::api::{Item, ItemId, ItemVideo};
 use crate::bg::Job;
-use crate::palette::{RADIUS_CONTROL, alpha_mul};
+use crate::palette::RADIUS_CONTROL;
 use crate::platform::webview::{SnapshotState, VideoViewportProbe};
 use crate::ui::reader_blocks::{attr_value, outside_text_empty};
 use crate::ui::widgets::icon_el;
@@ -262,7 +262,6 @@ struct LiveVideoSnapshot {
     palette: crate::palette::Palette,
     item_id: ItemId,
     video: ItemVideo,
-    source_url: Option<String>,
     poster_path: Option<PathBuf>,
     ready_file: Option<PathBuf>,
     download: Option<(Option<u64>, &'static str, bool, u64, Option<u64>, Option<u64>)>,
@@ -279,6 +278,12 @@ struct LiveVideoSnapshot {
     notes_bar: crate::ui::media_notes::VideoNotesBarModel,
     bar_bounds: std::rc::Rc<std::cell::Cell<Option<crate::ui::image_viewer::ViewerRect>>>,
     rail_bounds: std::rc::Rc<std::cell::Cell<Option<crate::ui::image_viewer::ViewerRect>>>,
+    stopped: bool,
+    completed_record: bool,
+    source_url_for_error: Option<String>,
+    muted: bool,
+    volume: u8,
+    supported: bool,
 }
 
 impl MarkdownPlugin for VideoBlockPlugin {
@@ -394,14 +399,22 @@ impl MarkdownPlugin for VideoBlockPlugin {
             );
             let notes_bar = app.media_notes_video_bar_model(
                 &note_target,
-                block_w.clamp(220.0, 485.0),
+                block_w,
                 video.duration_ms,
             );
+            let stopped = app.video.stopped_for(&item_id, &video.id, is_first_video);
+            let completed_record = app.video.done_for(&item_id, &video.id, is_first_video);
+            let source_url_for_error = if failure.is_some() {
+                app.resolve_video_source_url(&item_id, &video.id)
+            } else {
+                None
+            };
+            let muted = app.settings.video_muted;
+            let volume = app.settings.video_volume;
             LiveVideoSnapshot {
                 palette: app.palette,
                 item_id,
                 video,
-                source_url: item.source_url.clone(),
                 poster_path,
                 ready_file,
                 download,
@@ -418,6 +431,12 @@ impl MarkdownPlugin for VideoBlockPlugin {
                 notes_bar,
                 bar_bounds: app.media_notes.bar_bounds.clone(),
                 rail_bounds: app.media_notes.rail_bounds.clone(),
+                stopped,
+                completed_record,
+                source_url_for_error,
+                muted,
+                volume,
+                supported: crate::snapshot_webview::video_webview_supported(),
             }
         };
         render_video_block(snap, self.weak.clone(), window)
@@ -433,20 +452,27 @@ fn render_video_block(
     let item_id = snap.item_id;
     let vid = snap.video.id.clone();
     let ready = snap.ready_file.is_some();
-    let badge = video_duration_badge(&snap.video);
+    let supported = snap.supported;
 
-    // 全比例严格贴合容器（零黑边：16:9 / 21:9 贴满列宽，9:16 竖屏限高居中），全平台干脆直角。
+    // 全比例严格贴合容器（零黑边：16:9 / 21:9 贴满列宽，9:16 竖屏限高居中）。
     let (weak_rclick, rcid, rcvid, rc_first) =
         (weak.clone(), item_id.clone(), vid.clone(), snap.is_first_video);
-    let mut stage = div()
-        .id(ElementId::Name(format!("rv:stage:{item_id}:{vid}").into()))
+
+    let mut block = v_flex()
         .w(px(snap.block_w))
         .max_w_full()
-        .h(px(snap.block_h))
-        .relative()
-        .bg(rgb(0x0E1014))
+        .rounded(px(7.))
+        .bg(rgb(0x181920))
+        .overflow_hidden()
         .border_1()
-        .border_color(p.card_border)
+        .border_color(p.card_border);
+
+    let mut stage = div()
+        .id(ElementId::Name(format!("rv:stage:{item_id}:{vid}").into()))
+        .relative()
+        .w_full()
+        .h(px(snap.block_h))
+        .bg(rgb(0x14161b))
         .overflow_hidden()
         .on_mouse_down(MouseButton::Right, move |ev: &MouseDownEvent, _, cx| {
             cx.stop_propagation();
@@ -462,20 +488,21 @@ fn render_video_block(
             });
         });
 
-    // 底层：该视频专属高清封面；无封面时用纯深色底（绝对定位且不画居中摄像机图标，避免与播放圆圈重叠或挤飞探针）。
+    // 底层：该视频专属高清封面；无封面时用纯深色底。
     if let Some(poster) = snap.poster_path.clone() {
         stage = stage.child(
             img(poster)
                 .absolute()
                 .inset_0()
                 .size_full()
+                .rounded(px(crate::palette::inner_border_radius(7.0, 1.0)))
                 .object_fit(ObjectFit::Contain),
         );
     } else {
-        stage = stage.child(div().absolute().inset_0().size_full().bg(rgb(0x14161B)));
+        stage = stage.child(div().absolute().inset_0().size_full().bg(rgb(0x14161b)));
     }
 
-    if snap.is_active && ready && crate::snapshot_webview::video_webview_supported() {
+    if snap.is_active && ready && supported {
         // 播放态：绝对定位 canvas 探针每帧上报活跃视频矩形 + 帧号，宿主原位对齐原生 WebView。
         let probe_sink = snap.video_probe;
         let paint_gen = snap.paint_gen;
@@ -529,77 +556,25 @@ fn render_video_block(
             p.accent,
             weak.clone(),
         ));
-    } else if let Some((pct, phase, cancelling, downloaded, total, speed_bps)) = snap.download {
-        // 下载态：原位封面叠加平滑进度条 + 四阶段/网速文案 + 取消按钮。
-        let status = crate::video_intake::video_download_status_text(
-            phase,
-            cancelling,
-            downloaded,
-            total,
-            speed_bps,
-        );
-        let fill_w = match pct {
-            Some(v) => (220.0 * (v as f32 / 100.0)).clamp(6.0, 220.0),
-            None => 44.0,
-        };
-        let mut card = v_flex()
-            .px(px(18.)).py(px(14.)).bg(hsla(0., 0., 0., 0.72))
-            .items_center().justify_center().gap(px(10.))
-            .child(div().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(hsla(0., 0., 1., 0.95)).child(status))
-            .child(div().w(px(220.)).h(px(4.)).bg(hsla(0., 0., 1., 0.22)).overflow_hidden()
-                .child(div().h_full().w(px(fill_w)).bg(p.accent)));
-        if !cancelling {
-            let (weak_cancel, cid, cvid, is_first) = (weak.clone(), item_id.clone(), vid.clone(), snap.is_first_video);
-            card = card.child(
-                div().id(ElementId::Name(format!("rv:cancel:{cid}:{cvid}").into()))
-                    .px(px(12.)).h(px(26.)).rounded(px(RADIUS_CONTROL))
-                    .bg(hsla(0., 0., 1., 0.14)).border_1().border_color(hsla(0., 0., 1., 0.22))
-                    .hover(|s| s.bg(hsla(0., 0., 1., 0.24)))
-                    .flex().items_center().justify_center().cursor_pointer()
-                    .text_size(px(11.5)).text_color(hsla(0., 0., 1., 0.92)).child(crate::i18n::t("取消"))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(move |_, _, cx| {
-                        let _ = weak_cancel.update(cx, |app, cx| app.cancel_video_download_at(&cid, &cvid, is_first, cx));
-                    }),
-            );
-        }
-        stage = stage.child(v_flex().absolute().inset_0().items_center().justify_center().child(card));
     } else {
-        // 静息态：点击居中播放圆圈或整个视频画面均可激活；悬停整块时圆圈联动高亮。
+        // 静息态：居中 46px 圆形播放键（对应主稿 `.movie>button`）；未下载时点击发起真实下载。
         let weak_act = weak.clone();
         let aid = item_id.clone();
         let avid = vid.clone();
         let ready_file_for_fallback = snap.ready_file.clone();
         let stage_group: SharedString = format!("rv:grp:{aid}:{avid}").into();
-        let hint_text = if ready {
-            None
-        } else {
-            let size_part = snap
-                .video
-                .expected_bytes
-                .filter(|b| *b > 0)
-                .map(|b| format!(" · {}", crate::video_intake::bytes_label(b)))
-                .unwrap_or_default();
-            Some(crate::i18n::tf("下载并播放{size_part}", &[("size_part", format!("{}", size_part))]))
-        };
         let circle_btn = div()
-            .w(px(56.)).h(px(56.)).rounded(px(28.))
-            .bg(hsla(0., 0., 0., 0.64)).border_1().border_color(hsla(0., 0., 1., 0.24))
-            .group_hover(stage_group.clone(), |s| s.bg(hsla(0., 0., 0., 0.82)))
+            .w(px(46.)).h(px(46.)).rounded(px(23.))
+            .bg(hsla(0., 0., 0., 0.53)).border_1().border_color(hsla(0., 0., 1., 0.20))
+            .group_hover(stage_group.clone(), |s| s.bg(hsla(0., 0., 0., 0.74)))
             .flex().items_center().justify_center()
             .child(if ready {
-                div().pl(px(2.)).child(icon_el(IconName::Play, 22., hsla(0., 0., 1., 0.96)))
+                div().pl(px(2.)).child(icon_el(IconName::Play, 23., hsla(0., 0., 1., 0.96)))
             } else {
                 div().child(icon_el(IconName::Download, 21., hsla(0., 0., 1., 0.96)))
             });
-        let mut center = v_flex().absolute().inset_0().items_center().justify_center().gap(px(8.)).child(circle_btn);
-        if let Some(hint) = hint_text {
-            center = center.child(
-                div().px(px(10.)).py(px(3.)).bg(hsla(0., 0., 0., 0.60))
-                    .text_size(px(11.5)).text_color(hsla(0., 0., 1., 0.92)).child(hint),
-            );
-        }
+        let center = v_flex()
+            .absolute().inset_0().items_center().justify_center().child(circle_btn);
         stage = stage
             .cursor_pointer()
             .group(stage_group)
@@ -621,91 +596,93 @@ fn render_video_block(
                 });
             })
             .child(center);
-        if let Some(badge_text) = badge {
-            stage = stage.child(
-                div().absolute().right(px(8.)).bottom(px(8.)).px(px(6.)).py(px(2.))
-                    .bg(hsla(0., 0., 0., 0.68)).text_size(px(11.)).font_weight(FontWeight::MEDIUM)
-                    .text_color(hsla(0., 0., 1., 0.94)).child(badge_text),
-            );
-        }
     }
 
-    let mut wrapper = v_flex().w_full().my(px(6.)).gap(px(6.)).items_center().child(stage);
-
-    // 激活播放时在视频下方呈现视频笔记控制条（时间线刻度、暂停记当前时间、笔记面板）。
-    if snap.is_active
-        && ready
-        && crate::snapshot_webview::video_webview_supported()
-    {
-        let bar = crate::ui::media_notes::render_video_notes_bar(
+    // 播放中：底部整行统一宿主控制条（播放/暂停、时间、进度轨+笔记刻度、音量、放大、记一笔、笔记面板）。
+    let playing_inline = snap.is_active && ready && supported;
+    if playing_inline {
+        let host_bar = crate::ui::video::inline_chrome::render_video_host_bar(
             p,
-            &snap.notes_bar,
-            snap.bar_bounds.clone(),
-            snap.rail_bounds.clone(),
+            crate::ui::video::inline_chrome::VideoHostBarModel {
+                notes: snap.notes_bar,
+                item_id: item_id.clone(),
+                video_id: vid.clone(),
+                id_prefix: format!("rvctl:{item_id}:{vid}"),
+                ready,
+                active: snap.is_active,
+                in_lightbox: false,
+                supported,
+                show_maximize: true,
+                muted: snap.muted,
+                volume: snap.volume,
+                skin: crate::ui::video::inline_chrome::VideoBarSkin::Attached,
+                bar_bounds: snap.bar_bounds.clone(),
+                rail_bounds: snap.rail_bounds.clone(),
+            },
             weak.clone(),
         );
-        wrapper = wrapper.child(bar);
+        block = block.child(stage).child(host_bar);
+    } else {
+        block = block.child(stage);
     }
 
-    // 已下载时在视频下方提供轻量控制行（放大 / 菜单，位于原生 WebView 矩形之外，不穿透、不抢戏）。
-    if let Some(file_path) = snap.ready_file {
-        wrapper = wrapper.child(crate::ui::video::inline_chrome::render_ready_bar(
+    let mut wrapper = v_flex()
+        .w_full()
+        .my(px(18.))
+        .gap(px(6.))
+        .items_center()
+        .child(block);
+
+    // 原位状态行：正在下载 / 失败（登录、失效、网络）/ 已中断 / 下载完成。
+    use crate::ui::video::task_ui::InlineVideoStatusModel;
+    let status_model = if let Some((_pct, phase, cancelling, downloaded, total, _speed)) =
+        snap.download
+    {
+        Some(InlineVideoStatusModel::Working {
+            downloaded,
+            total,
+            phase,
+            cancelling,
+        })
+    } else if let Some(reason) = snap.failure.clone() {
+        Some(InlineVideoStatusModel::Failed {
+            reason,
+            source_url: snap.source_url_for_error.clone(),
+        })
+    } else if snap.stopped {
+        Some(InlineVideoStatusModel::Stopped)
+    } else if crate::ui::video::labels::done_status_visible(snap.completed_record, ready) {
+        Some(InlineVideoStatusModel::Done {
+            file: snap.ready_file.clone(),
+        })
+    } else {
+        None
+    };
+    if let Some(model) = status_model {
+        wrapper = wrapper.child(crate::ui::video::task_ui::render_inline_video_status_row(
+            p,
+            model,
+            &item_id,
+            &vid,
+            snap.is_first_video,
+            snap.block_w,
+            weak.clone(),
+        ));
+    }
+
+    // 静息态（未播放）：保留既有原视频下方的比例/体积/放大/`···` 信息行，绝不叠第二条控制条。
+    if ready && !playing_inline {
+        wrapper = wrapper.child(crate::ui::video::inline_chrome::render_idle_video_info_bar(
             p,
             &item_id,
             &vid,
             snap.is_first_video,
             snap.video.bytes,
             snap.ratio_tag,
-            snap.is_active,
+            supported,
             snap.block_w,
-            file_path,
             weak.clone(),
         ));
-    }
-
-    // 失败提示留在视频块下方并附带一键重试。
-    if let Some(reason) = snap.failure {
-        let weak_retry = weak.clone();
-        let rid = item_id.clone();
-        let rvid = vid.clone();
-        let mut err_row = h_flex()
-            .w_full().px(px(10.)).py(px(7.)).gap(px(8.)).items_center().justify_between()
-            .bg(alpha_mul(p.danger, if p.is_dark { 0.14 } else { 0.08 }))
-            .text_size(px(12.)).text_color(p.danger)
-            .child(div().flex_1().min_w(px(0.)).child(reason.clone()))
-            .child(
-                div().id(ElementId::Name(format!("rv:retry:{rid}:{rvid}").into()))
-                    .flex_shrink_0().cursor_pointer().font_weight(FontWeight::MEDIUM)
-                    .hover(|s| s.underline()).child(crate::i18n::t("重试"))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(move |_, _, cx| {
-                        let _ = weak_retry.update(cx, |app, cx| {
-                            app.start_video_download_at(rid.clone(), Some(rvid.clone()), false, true, cx);
-                        });
-                    }),
-            );
-        if let Some(url) = crate::video_intake::download_failure_source_url(
-            &reason,
-            &snap.video.page_url,
-            snap.video.media_url.as_deref(),
-            snap.source_url.as_deref(),
-        ) {
-            let weak_open = weak;
-            err_row = err_row.child(
-                div().id(ElementId::Name(format!("rv:src:{item_id}:{vid}").into()))
-                    .flex_shrink_0().cursor_pointer().hover(|s| s.underline()).child(crate::i18n::t("打开原网页"))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(move |_, _, cx| {
-                        let _ = weak_open.update(cx, |app, cx| {
-                            app.bg.send(Job::OpenUrl(url.clone()));
-                            cx.notify();
-                        });
-                    }),
-            );
-        }
-        wrapper = wrapper.child(err_row);
     }
 
     wrapper.into_any_element()

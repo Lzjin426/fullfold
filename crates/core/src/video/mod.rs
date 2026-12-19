@@ -141,6 +141,17 @@ impl std::fmt::Debug for VideoDownloadOptions {
     }
 }
 
+/// 删除本地视频文件的结果：释放字节数与实际被删的视频槽位（与删除前选择同一份数据）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeletedVideoFile {
+    /// 实际释放的字节数。
+    pub freed_bytes: u64,
+    /// 实际被删除的视频槽位 ID（如 `v1`、`v2`；旧单槽兼容 `v0`）。
+    pub video_id: String,
+    /// 该条目首条视频槽位 ID，供界面清理首条空键别名完成记录。
+    pub first_video_id: String,
+}
+
 /// 下载完成摘要。
 #[derive(Debug, Clone)]
 pub struct VideoDownloadSummary {
@@ -861,7 +872,7 @@ impl Fullfold {
         &self,
         id: &ItemId,
         video_id: Option<&str>,
-    ) -> crate::api::Result<u64> {
+    ) -> crate::api::Result<DeletedVideoFile> {
         let located = self.locate(id)?;
         let _guard = self.write_guard()?;
         let was_dirty = self.mark_dirty()?;
@@ -870,8 +881,11 @@ impl Fullfold {
 
         let mut removed_rel: Option<String> = None;
         let mut freed: u64 = 0;
+        let deleted_video_id: String;
+        let first_video_id: String;
 
         if !item.videos.is_empty() {
+            first_video_id = item.videos[0].id.clone();
             let slot_ix = match wanted {
                 Some(vid) => item.videos.iter().position(|v| v.id == vid),
                 None => item
@@ -887,6 +901,7 @@ impl Fullfold {
                     wanted
                 )));
             };
+            deleted_video_id = item.videos[ix].id.clone();
             let slot_file = item.videos[ix].file.clone();
             let fallback_file = if slot_file.is_none() && (ix == 0 || wanted == Some("v0")) {
                 item.video_file.clone()
@@ -920,6 +935,12 @@ impl Fullfold {
                 }
             }
         } else {
+            let legacy_id = effective_videos(&item, located.dir.join("video.json").is_file())
+                .first()
+                .map(|v| v.id.clone())
+                .unwrap_or_else(|| "v0".to_string());
+            first_video_id = legacy_id.clone();
+            deleted_video_id = legacy_id;
             let rel = item
                 .video_file
                 .clone()
@@ -941,7 +962,11 @@ impl Fullfold {
         write_item_json(&located.dir, &item)?;
         self.db()?.update_fields(&item, located.trashed)?;
         self.finish_mutation(was_dirty)?;
-        Ok(freed)
+        Ok(DeletedVideoFile {
+            freed_bytes: freed,
+            video_id: deleted_video_id,
+            first_video_id,
+        })
     }
 
     /// 清理指定条目在中断下载后残留的 `.video-dl/`、`.download.lock` 与 `.part` 临时文件。
@@ -1429,10 +1454,12 @@ mod tests {
         crate::model::write_item_json(&located.dir, &item_json).unwrap();
         backend.db().unwrap().update_fields(&item_json, false).unwrap();
 
-        let freed = backend
+        let deleted = backend
             .delete_item_video_file(&saved.id, None)
             .expect("删视频留封面应成功");
-        assert_eq!(freed, 4096);
+        assert_eq!(deleted.freed_bytes, 4096);
+        assert_eq!(deleted.video_id, "v0");
+        assert_eq!(deleted.first_video_id, "v0");
         assert!(!mp4.exists(), "本地视频本体必须被删除");
         assert!(poster.is_file(), "封面图必须完整保留");
 
@@ -1569,9 +1596,83 @@ mod tests {
         let mp4 = files.join("CLIP.MP4");
         std::fs::write(&mp4, b"video-bytes").unwrap();
         set_video_rel(&backend, &id, "files/CLIP.MP4");
-        let freed = backend.delete_item_video_file(&id, None).unwrap();
-        assert_eq!(freed, 11);
+        let deleted = backend.delete_item_video_file(&id, None).unwrap();
+        assert_eq!(deleted.freed_bytes, 11);
+        assert_eq!(deleted.video_id, "v0");
+        assert_eq!(deleted.first_video_id, "v0");
         assert!(!mp4.exists());
+    }
+
+    #[test]
+    fn delete_video_file_reports_actual_deleted_slot_for_multi_video_items() {
+        use crate::api::{Backend, ItemVideo};
+        let (_dir, backend, id) = open_video_item("multi-slot-delete");
+        let located = backend.locate(&id).unwrap();
+        let files = located.dir.join("files/videos");
+        std::fs::create_dir_all(&files).unwrap();
+        let v1 = files.join("v1.mp4");
+        let v2 = files.join("v2.mp4");
+        std::fs::write(&v1, b"v1-bytes").unwrap();
+        std::fs::write(&v2, b"v2-bytes!").unwrap();
+        let write_slots = |v1_file: Option<&str>, v2_file: Option<&str>| {
+            let mut item = crate::model::read_item_json(&located.dir).unwrap();
+            item.videos = vec![
+                ItemVideo {
+                    id: "v1".into(),
+                    page_url: "https://x.com/alice/status/1".into(),
+                    platform: "x".into(),
+                    file: v1_file.map(str::to_string),
+                    bytes: if v1_file.is_some() { 8 } else { 0 },
+                    ..Default::default()
+                },
+                ItemVideo {
+                    id: "v2".into(),
+                    page_url: "https://x.com/alice/status/2".into(),
+                    platform: "x".into(),
+                    file: v2_file.map(str::to_string),
+                    bytes: if v2_file.is_some() { 9 } else { 0 },
+                    ..Default::default()
+                },
+            ];
+            item.video_file = None;
+            crate::model::write_item_json(&located.dir, &item).unwrap();
+            backend.db().unwrap().update_fields(&item, false).unwrap();
+        };
+
+        // 1) 两槽均有文件：None 默认删除第一个有文件的 v1，并回传 v1。
+        write_slots(Some("files/videos/v1.mp4"), Some("files/videos/v2.mp4"));
+        let deleted = backend.delete_item_video_file(&id, None).unwrap();
+        assert_eq!(deleted.video_id, "v1");
+        assert_eq!(deleted.first_video_id, "v1");
+        assert_eq!(deleted.freed_bytes, 8);
+        assert!(!v1.exists() && v2.exists());
+        let after = backend.item(&id).unwrap();
+        assert!(after.videos[0].file.is_none());
+        assert_eq!(after.videos[1].file.as_deref(), Some("files/videos/v2.mp4"));
+
+        // 2) 仅第二槽有文件：None 默认回退删除 v2，并回传 v2。
+        std::fs::write(&v2, b"v2-bytes!").unwrap();
+        write_slots(None, Some("files/videos/v2.mp4"));
+        let deleted = backend.delete_item_video_file(&id, None).unwrap();
+        assert_eq!(deleted.video_id, "v2");
+        assert_eq!(deleted.first_video_id, "v1");
+        assert_eq!(deleted.freed_bytes, 9);
+        assert!(!v2.exists());
+        let after = backend.item(&id).unwrap();
+        assert!(after.videos[0].file.is_none() && after.videos[1].file.is_none());
+
+        // 3) 显式 Some(vid) 只删指定槽并回传该槽。
+        std::fs::write(&v1, b"v1-bytes").unwrap();
+        std::fs::write(&v2, b"v2-bytes!").unwrap();
+        write_slots(Some("files/videos/v1.mp4"), Some("files/videos/v2.mp4"));
+        let deleted = backend.delete_item_video_file(&id, Some("v2")).unwrap();
+        assert_eq!(deleted.video_id, "v2");
+        assert_eq!(deleted.first_video_id, "v1");
+        assert_eq!(deleted.freed_bytes, 9);
+        assert!(v1.exists() && !v2.exists());
+        let after = backend.item(&id).unwrap();
+        assert_eq!(after.videos[0].file.as_deref(), Some("files/videos/v1.mp4"));
+        assert!(after.videos[1].file.is_none());
     }
 
     #[test]

@@ -10,7 +10,6 @@ pub mod image_pick;
 pub mod skeleton;
 pub mod inspector;
 pub mod media_notes;
-pub mod media_notes_bar;
 pub mod menu;
 pub mod metrics;
 pub mod notifications;
