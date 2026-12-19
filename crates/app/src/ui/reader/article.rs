@@ -17,18 +17,17 @@ impl AppView {
 
         // 标题区与正文共用同一对内边距：正文列拉满面板（滚动条贴右缘），
         // 两者内容盒都靠这对内边距还原成原居中 max_w 列的几何。
-        // 旁浮边注可见时把右侧留白换成边注区，正文列宽保持不变。
+        // 随文边注打开时把右侧留白换成边注区，正文列宽保持不变。
         let margin_visible = self.margin_notes_visible_for(pane_w);
         if let Some(clip) = &mut self.clip_reader {
             clip.margin_visible = margin_visible;
         }
-        let (pad_l, pad_r) =
-            super::annotations::layout::reader_column_pads_with_margin(
-                pane_w,
-                max_w,
-                side_pad,
-                margin_visible,
-            );
+        let (pad_l, pad_r) = super::annotations::layout::reader_column_pads_with_margin(
+            pane_w,
+            max_w,
+            side_pad,
+            margin_visible,
+        );
         // 图片版位按内容列宽固化；列宽明显变化（改排版宽度、开关批注栏、缩放窗口）
         // 时防抖重建一次版位扩展，图片不越界且块高稳定。
         let content_w = (pane_w - pad_l - pad_r).max(0.0);
@@ -48,7 +47,9 @@ impl AppView {
             let mut changed = false;
             let mut scrolled = false;
             if let Some(clip) = &mut self.clip_reader {
-                if margin_visible && (clip.last_scroll_top != Some(top) || clip.last_scroll_px != offset_px) {
+                if margin_visible
+                    && (clip.last_scroll_top != Some(top) || clip.last_scroll_px != offset_px)
+                {
                     clip.scroll_followup_frame = true;
                     scrolled = true;
                 }
@@ -249,26 +250,83 @@ impl AppView {
                     .child(item.title.clone()),
             );
 
-            if !source_line.is_empty() {
-                let mut src_el = h_flex()
-                    .id("rp:source-line")
-                    .gap(px(6.))
-                    .items_center()
-                    .text_size(px(12.))
-                    .line_height(relative(1.6))
-                    .text_color(p.text_tertiary)
-                    .child(source_line);
-                if let Some(u) = source_url_for_click.clone() {
-                    src_el = src_el
-                        .cursor_pointer()
-                        .hover(|s| s.text_color(p.text))
-                        .child(icon_el(IconName::ExternalLink, 11., p.text_tertiary))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.bg.send(Job::OpenUrl(u.clone()));
-                            cx.notify();
-                        }));
+            let author = item
+                .author
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let date_text = format_published_date(item.published_at.as_deref());
+            let time_text = if item.duration_ms > 0 && !item.effective_videos().is_empty() {
+                format_duration_cn(item.duration_ms)
+            } else if item.reading_min > 0 {
+                Some(crate::i18n::tf("{} 分钟", &[("0", format!("{}", item.reading_min))]))
+            } else {
+                None
+            };
+            let dot_color = alpha_mul(p.border, 0.9);
+            let mut byline_parts: Vec<AnyElement> = Vec::new();
+            let push_dot = |parts: &mut Vec<AnyElement>| {
+                parts.push(
+                    div()
+                        .w(px(3.))
+                        .h(px(3.))
+                        .rounded(px(1.5))
+                        .bg(dot_color)
+                        .into_any_element(),
+                );
+            };
+            if let Some(author) = author {
+                byline_parts.push(
+                    div()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(p.text_secondary)
+                        .child(author.to_string())
+                        .into_any_element(),
+                );
+            }
+            if let Some(date) = date_text {
+                if !byline_parts.is_empty() {
+                    push_dot(&mut byline_parts);
                 }
-                head_box = head_box.child(src_el);
+                byline_parts.push(div().child(date).into_any_element());
+            }
+            if let Some(time) = time_text {
+                if !byline_parts.is_empty() {
+                    push_dot(&mut byline_parts);
+                }
+                byline_parts.push(div().child(time).into_any_element());
+            }
+            if let Some(url) = source_url_for_click.clone() {
+                if !byline_parts.is_empty() {
+                    push_dot(&mut byline_parts);
+                }
+                byline_parts.push(
+                    h_flex()
+                        .id("rp:source-link")
+                        .items_center()
+                        .gap(px(3.))
+                        .cursor_pointer()
+                        .hover(|s| s.text_color(p.accent))
+                        .child(icon_el(IconName::ExternalLink, 12., p.text_tertiary))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.bg.send(Job::OpenUrl(url.clone()));
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                );
+            }
+            if !byline_parts.is_empty() {
+                head_box = head_box.child(
+                    h_flex()
+                        .id("rp:byline")
+                        .items_center()
+                        .gap(px(10.))
+                        .mt(px(10.))
+                        .text_size(px(12.))
+                        .line_height(relative(1.67))
+                        .text_color(p.text_tertiary)
+                        .children(byline_parts),
+                );
             }
         }
 

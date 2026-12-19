@@ -193,7 +193,8 @@ mod style;
 mod video;
 
 pub(crate) use rows::{
-    button_shell, group_surface, SettingsButtonKind, CONTROL_H, CONTROL_RADIUS,
+    button_shell, group_surface, ink_switch, neutral_seg, neutral_seg_option, SettingsButtonKind,
+    CONTROL_H, CONTROL_RADIUS,
 };
 pub(crate) use style::SettingsStyle;
 

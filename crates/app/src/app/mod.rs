@@ -13,6 +13,7 @@ mod external_search;
 mod image_preview;
 pub(crate) mod image_restore_feedback;
 mod item_actions;
+pub(crate) mod folder_assign;
 mod clip_images;
 pub(crate) mod rating;
 mod keyboard;

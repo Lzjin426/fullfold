@@ -550,9 +550,14 @@ impl AppView {
             col = col.child(url_sec);
         }
 
-        // 标签 & 文件夹（点主体跳转视图，点 × 移除归属）
-        col = col.child(self.render_tags_section(false, window, cx));
-        col = col.child(self.render_folders_section(false, window, cx));
+        // 标签 & 文件夹（文章 / 视频按样例：纯文本标签 + 编辑入口、单行文件夹下拉；其余素材保留多选胶囊）
+        if self.article_like_inspector() {
+            col = col.child(self.render_article_tags_section(cx));
+            col = col.child(self.render_article_folder_section(cx));
+        } else {
+            col = col.child(self.render_tags_section(false, window, cx));
+            col = col.child(self.render_folders_section(false, window, cx));
+        }
         col = col.child(self.render_inspector_meta_extras(&item, cx));
 
         // 详细信息卡片（文章 / 视频 / 图片 各自一套字段，互不串味）
@@ -612,8 +617,10 @@ impl AppView {
                         })),
                 );
             }
+            col = col.child(self.render_article_export_button(&item, cx));
         } else if is_video {
             col = col.child(self.render_video_info_section(&item, &p, item.bytes > 0));
+            col = col.child(self.render_article_export_button(&item, cx));
         } else {
             let mut info_card = v_flex()
                 .w_full()

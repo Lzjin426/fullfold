@@ -27,6 +27,8 @@ impl SnapshotHost {
     /// 下一次 sync 必须重新下发（新页面就绪 / 切文章 / 主题切换）。
     pub(crate) fn invalidate_annotations_sync(&mut self) {
         self.annotation_sig = None;
+        // 新页面就绪同样需要重新下发当前查找词并重建高亮。
+        self.find_sig = None;
     }
 
     /// 把当前文章配图状态全量推给快照页（幂等同步 `window.__ffAdopt.sync`）。
@@ -63,5 +65,51 @@ impl SnapshotHost {
             "if (window.__ffAnno) {{ window.__ffAnno.reveal({quoted}); }}"
         );
         let _ = live.eval(&js);
+    }
+}
+
+impl SnapshotHost {
+    /// 把当前页内查找状态推给快照页（幂等：查询词未变不重复 eval）。
+    pub(crate) fn sync_find(&mut self, open: bool, query: &str) -> bool {
+        let sig = if open {
+            format!("q:{query}")
+        } else {
+            String::new()
+        };
+        if self.find_sig.as_deref() == Some(sig.as_str()) {
+            return false;
+        }
+        let Some(live) = &self.live else {
+            return false;
+        };
+        let js = if open {
+            find_search_js(query)
+        } else {
+            find_clear_js().to_string()
+        };
+        if live.eval(&js).is_ok() {
+            self.find_sig = Some(sig);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 上一条 / 下一条：页面内部循环并滚动到当前命中。
+    pub(crate) fn step_find(&self, delta: i32) {
+        let Some(live) = &self.live else {
+            return;
+        };
+        let _ = live.eval(&find_step_js(delta));
+    }
+
+    /// 关闭查找条 / 切回纯净阅读时清除页面内高亮。
+    pub(crate) fn clear_find(&mut self) {
+        let _ = self.sync_find(false, "");
+    }
+
+    /// 下一次 sync 必须重新下发当前查找词（重新进入快照时强制重搜）。
+    pub(crate) fn invalidate_find_sync(&mut self) {
+        self.find_sig = None;
     }
 }

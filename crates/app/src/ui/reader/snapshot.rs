@@ -3,6 +3,36 @@
 use super::*;
 
 impl AppView {
+    /// 快照页回报命中总数与激活下标：只认当前打开查找条且查询词一致的回报。
+    pub(crate) fn apply_snapshot_find_report(
+        &mut self,
+        query: String,
+        total: usize,
+        active: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let matched = {
+            let Some(clip) = self.clip_reader.as_mut() else {
+                return;
+            };
+            if clip.view_mode != ReaderViewMode::Snapshot
+                || !clip.find.open
+                || clip.find.run.query != query
+            {
+                return;
+            }
+            clip.find.run.set_snapshot_matches(total, active);
+            true
+        };
+        if matched {
+            #[cfg(feature = "devtools")]
+            {
+                self.dev_dirty = true;
+            }
+            cx.notify();
+        }
+    }
+
     /// 「纯净阅读 | 网页快照」分段切换：材质与侧栏空间切换同一套 seg 槽底 / 滑块
     /// token（凹槽 + 描边 + 内阴影；滑块瓷片 + 描边 + 投影），底座随切换缓出平移、
     /// 文字颜色与滑块同相过渡；尺寸与交互保持原样。
@@ -72,8 +102,9 @@ impl AppView {
         seg
     }
 
-    /// 网页快照宿主区域：用 `canvas` 探针把精确 bounds 交给内嵌 WebView，
-    /// WebView 自己作为原生子窗口覆盖在上面（GPUI 不画它）。
+    /// 网页快照：外层统一报头（「网页快照 / 已保存的页面」，查找时右侧原位切换为查找条）
+    /// 之下用 `canvas` 探针把精确 bounds 交给内嵌 WebView，WebView 自己作为原生子窗口
+    /// 覆盖在上面（GPUI 不画它），报头与查找条永不被原生子窗口盖住。
     pub(super) fn render_snapshot_body(
         &mut self,
         _item: &Item,
@@ -86,10 +117,69 @@ impl AppView {
         let sink = self.snapshot_webview.viewport_sink();
         let scale = window.scale_factor();
 
+        // 统一报头：与阅读正文列同宽对齐，下方细线与正文分隔；打开查找条时右侧原位
+        // 替换为胶囊，不改变报头高度，WebView 原生子窗口 bounds 保持稳定。
+        let (pane_w, max_w, side_pad, _, _) = self.reader_pane_geometry();
+        let (pad_l, pad_r) = super::reader_column_pads(pane_w, max_w, side_pad);
+        let find_open = self
+            .clip_reader
+            .as_ref()
+            .is_some_and(|c| c.find.open);
+        let find_bar = if find_open {
+            self.render_reader_find_bar(true, cx)
+        } else {
+            None
+        };
+        let mut mast_row = h_flex()
+            .w_full()
+            .h(px(44.))
+            .gap(px(12.))
+            .items_center()
+            .justify_between()
+            .border_b_1()
+            .border_color(p.divider)
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(p.text_tertiary)
+                    .child(crate::i18n::t("网页快照")),
+            );
+        if let Some(bar) = find_bar {
+            mast_row = mast_row.child(bar);
+        } else {
+            mast_row = mast_row.child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(px(12.))
+                    .text_color(p.text_tertiary)
+                    .child(crate::i18n::t("已保存的页面")),
+            );
+        }
+        let masthead = div()
+            .w_full()
+            .flex_shrink_0()
+            .pl(px(pad_l))
+            .pr(px(pad_r))
+            .pt(px(20.))
+            .pb(px(10.))
+            .child(mast_row);
+
+        let mut outer = v_flex()
+            .relative()
+            .flex_1()
+            .min_w(px(0.))
+            .h_full()
+            .bg(p.canvas)
+            .overflow_hidden()
+            .child(masthead);
+
         // 底色与纯净阅读一致，WebView 尚未铺满时不会闪白。
         let mut host = div()
             .flex_1()
-            .h_full()
+            .min_h(px(0.))
+            .w_full()
             .relative()
             .bg(p.canvas)
             .overflow_hidden();
@@ -97,7 +187,7 @@ impl AppView {
         // 网页演示 / Linux 没有内嵌 WebView：直接展示温和降级，把已经本地化的
         // snapshot.html 交给浏览器新标签页，避免停在无意义的「准备中」。
         if !supported {
-            return host.child(
+            return outer.child(host.child(
                 v_flex()
                     .absolute()
                     .inset_0()
@@ -121,7 +211,7 @@ impl AppView {
                             .child(crate::i18n::t("本地化快照已随演示包分发，可在浏览器新标签页原样阅读")),
                     )
                     .child(self.snapshot_open_external_button(cx)),
-            );
+            ));
         }
 
         let probe_sink = sink.clone();
@@ -147,7 +237,7 @@ impl AppView {
         .size_full();
         host = host.child(probe);
 
-        match &state {
+        let host = match &state {
             crate::snapshot_webview::SnapshotState::Ready => {
                 match self.snapshot_webview.frozen_backdrop() {
                     crate::snapshot_webview::FrozenBackdrop::None => host,
@@ -244,7 +334,9 @@ impl AppView {
                     .text_color(p.text_tertiary)
                     .child(crate::i18n::t("准备离线快照…")),
             ),
-        }
+        };
+
+        outer.child(host)
     }
 
     /// 「在浏览器打开离线快照」按钮（初始化失败/平台不支持时的温和降级）。
@@ -330,10 +422,23 @@ impl AppView {
         self.stash_active_annotation_draft(cx);
         // 快照页内一次性配图菜单随呈现切换作废。
         self.image_adopt_flow.snapshot_menu = None;
-        // 网页快照没有页内查找与原位视频播放语义：切过去时立即收口并卸载原位视频。
+        // 网页快照没有原位视频播放语义：切过去时立即收口并卸载原位视频。
+        // 页内查找跨呈现保留：纯净阅读搜正文，快照搜页面 DOM；无内嵌能力时才关闭。
         if mode == ReaderViewMode::Snapshot {
             self.video.deactivate_video();
-            self.close_reader_find_silent(cx);
+            if crate::snapshot_webview::supported() {
+                if let Some(find) = self.clip_reader.as_mut().map(|clip| &mut clip.find) {
+                    find.run.reset_for_view_switch();
+                }
+                self.snapshot_webview.invalidate_find_sync();
+            } else {
+                self.close_reader_find_silent(cx);
+            }
+        } else if mode == ReaderViewMode::Clean {
+            self.snapshot_webview.clear_find();
+            if let Some(find) = self.clip_reader.as_mut().map(|clip| &mut clip.find) {
+                find.run.reset_for_view_switch();
+            }
         }
         let Some(clip) = &mut self.clip_reader else {
             return;
@@ -357,6 +462,16 @@ impl AppView {
             .set(slide_target, (cx.reduce_motion() || !crate::motion::ui_motion_enabled()), Instant::now());
         if let Some(frac) = restore_clean_frac {
             self.apply_clean_scroll_fraction(frac, cx);
+        }
+        if self
+            .clip_reader
+            .as_ref()
+            .is_some_and(|clip| clip.find.open && clip.find.run.has_query())
+        {
+            self.sync_clip_highlights(cx);
+            if mode == ReaderViewMode::Clean {
+                self.reveal_find_if_open(cx);
+            }
         }
         #[cfg(feature = "devtools")]
         {

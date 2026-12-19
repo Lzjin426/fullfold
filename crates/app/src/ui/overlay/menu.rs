@@ -401,27 +401,57 @@ impl AppView {
                     .clip_reader
                     .as_ref()
                     .is_some_and(|c| c.view_mode == crate::ui::reader_pane::ReaderViewMode::Snapshot);
-                if let Some((article_id, dest_key, state)) =
-                    self.current_article_image_entry(&item_id, &dest)
-                {
+                let can_pick_images = self.clip_reader.as_ref().is_some_and(|c| {
+                    c.id == item_id
+                        && c.item.as_ref().is_some_and(|i| {
+                            i.kind == crate::api::ItemKind::Article
+                                && !crate::image_adopt::article_image_dests(
+                                    i,
+                                    c.markdown.as_deref(),
+                                )
+                                .is_empty()
+                        })
+                });
+                let entry = self.current_article_image_entry(&item_id, &dest);
+                if can_pick_images || entry.is_some() {
                     menu.block();
-                    let key = "ctx:reader-img-adopt";
-                    let adopt = menu_item(
-                        key,
-                        IconName::Images,
-                        crate::image_adopt::adopt_entry_label(state.as_ref()),
-                        None,
-                        false,
-                        &p,
-                        self.hover_value(key),
-                        cx,
-                    )
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.navigation.context_menu = None;
-                        this.request_adopt_article_image(article_id.clone(), dest_key.clone(), cx);
-                        cx.notify();
-                    }));
-                    menu.push(adopt, menu_metrics::ROW_H);
+                    if let Some((article_id, dest_key, state)) = entry {
+                        let key = "ctx:reader-img-adopt";
+                        let adopt = menu_item(
+                            key,
+                            IconName::Images,
+                            crate::image_adopt::adopt_entry_label(state.as_ref()),
+                            None,
+                            false,
+                            &p,
+                            self.hover_value(key),
+                            cx,
+                        )
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.navigation.context_menu = None;
+                            this.request_adopt_article_image(article_id.clone(), dest_key.clone(), cx);
+                            cx.notify();
+                        }));
+                        menu.push(adopt, menu_metrics::ROW_H);
+                    }
+                    if can_pick_images {
+                        let key = "ctx:reader-img-pick";
+                        let pick = menu_item(
+                            key,
+                            IconName::Images,
+                            crate::i18n::t("挑选配图"),
+                            None,
+                            false,
+                            &p,
+                            self.hover_value(key),
+                            cx,
+                        )
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.navigation.context_menu = None;
+                            this.open_image_pick_sheet(cx);
+                        }));
+                        menu.push(pick, menu_metrics::ROW_H);
+                    }
                 }
                 if !snapshot_mode {
                     menu.block();

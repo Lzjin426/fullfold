@@ -350,7 +350,7 @@ pub(super) fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fal
             "open": c.find.open,
             "focus": c.find.focused,
             "query": c.find.run.query,
-            "count": c.find.run.matches.len(),
+            "count": c.find.run.total(),
             "active": c.find.run.active,
         })),
         "reader_scroll_top": clip.and_then(|c| c.last_scroll_top),
@@ -466,13 +466,12 @@ pub(super) fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fal
             "peek": c.peek_hl_id,
             "editing": c.editing_hl.as_ref().map(|(id, _, _)| id.clone()),
             "margin_visible": c.margin_visible,
-            "margin_user_collapsed": c.margin_user_collapsed,
             "count": c.item.as_ref().map(|i| i.highlights.len()).unwrap_or(0),
         })),
         "anno_open": clip.map(|c| c.annotations_open).unwrap_or(false),
-        "anno_mode": clip.and_then(|c| c.anno_mode).map(|m| match m {
-            crate::ui::reader_pane::AnnoDrawerMode::SideBySide => "side",
-            crate::ui::reader_pane::AnnoDrawerMode::Overlay => "overlay",
+        "anno_mode": clip.and_then(|c| {
+            c.annotations_open
+                .then(|| if c.margin_visible { "margin" } else { "sheet" })
         }),
         "toc_current": clip.and_then(|c| c.toc_current),
         "toc_open": clip.map(|c| c.toc_open()).unwrap_or(false),

@@ -8,7 +8,7 @@ impl AppView {
         v_flex()
             .id("insp-scroll")
             .track_focus(&self.inspector_focus)
-            .focus(move |style| style.border_1().border_color(p.accent))
+            .focus_visible(move |style| style.border_1().border_color(p.accent))
             .px(px(16.))
             .pb(px(20.))
             .gap(px(metrics::SPACE_12))
@@ -465,6 +465,12 @@ impl AppView {
         let mut sec =
             v_flex().gap(px(metrics::SPACE_8)).child(section_label(crate::i18n::t("文件夹"), &p));
 
+        let batch_legacy_multi = batch
+            && self
+                .collection
+                .sel_items
+                .iter()
+                .any(|i| matches!(i.kind, ItemKind::Article | ItemKind::Video) && i.folders.len() > 1);
         let mut current: Vec<String> = Vec::new();
         if batch {
             if let Some(first) = self.collection.sel_items.first() {
@@ -548,7 +554,8 @@ impl AppView {
                             }))
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 if batch {
-                                    this.batch_toggle_folder(&fid_rm, cx);
+                                    // 多选含文章时绝不单个摘除留成多归属：文章整体清空，图片只移除该文件夹。
+                                    this.batch_remove_shared_folder(&fid_rm, cx);
                                 } else {
                                     this.toggle_folder(&fid_rm, cx);
                                 }
@@ -600,134 +607,18 @@ impl AppView {
             );
         }
         sec = sec.child(row);
+        if batch_legacy_multi {
+            // 旧多归属原样保留不静默迁移；只要选中里存在，就在操作区明确提示规则。
+            sec = sec.child(
+                div()
+                    .text_size(px(metrics::TEXT_CAPTION))
+                    .line_height(relative(1.45))
+                    .text_color(p.text_tertiary)
+                    .child(crate::i18n::t("原有多个文件夹，操作后将只保留一个或清空为未分类")),
+            );
+        }
 
-        if self.interaction.folder_picker_open {
-            // 保留树形层级缩进展示文件夹列表
-            let folders = self.collection.folders.clone();
-            let mut tree: Vec<(String, String, usize, usize)> = Vec::new();
-            fn walk(
-                folders: &[Folder],
-                parent: Option<&str>,
-                depth: usize,
-                out: &mut Vec<(String, String, usize, usize)>,
-            ) {
-                for f in folders.iter().filter(|f| f.parent.as_deref() == parent) {
-                    out.push((f.id.clone(), f.name.clone(), depth, f.item_count));
-                    walk(folders, Some(f.id.as_str()), depth + 1, out);
-                }
-            }
-            walk(&folders, None, 0, &mut tree);
-
-            let folder_rows = tree.len();
-            let mut picker = v_flex()
-                .p(px(metrics::menu::PANEL_PAD))
-                .gap(px(metrics::menu::ITEM_GAP))
-                .rounded(px(metrics::menu::PANEL_RADIUS))
-                // 顺着右侧微灰信息栏同色微沉，与备注 / 来源链接输入框同一色阶；
-                // 绝不再贴刺眼纯白亮卡或强投影。
-                .bg(p.subtle)
-                .border_1()
-                .border_color(p.divider);
-
-            if tree.is_empty() {
-                picker = picker.child(
-                    div()
-                        .px(px(metrics::menu::ROW_PAD_X))
-                        .py(px(metrics::SPACE_6))
-                        .text_size(px(metrics::TEXT_CAPTION))
-                        .text_color(p.text_tertiary)
-                        .child(crate::i18n::t("暂无文件夹，可在左侧栏新建")),
-                );
-            } else {
-                let mut list = v_flex()
-                    .id("pick-folder-scroll")
-                    .gap(px(metrics::menu::ITEM_GAP));
-                for (fid, name, depth, count) in tree {
-                    let key = format!("pick:folder:{fid}");
-                    let hover = self.hover_value(&key);
-                    let checked = current.contains(&fid);
-                    let tint = crate::folder_tint_for(&folders, &fid);
-                    let p2 = self.palette;
-                    let pad_left = metrics::menu::ROW_PAD_X + depth as f32 * 14.0;
-                    list = list.child(
-                        h_flex()
-                            .id(key.clone())
-                            .flex_shrink_0()
-                            .h(px(metrics::menu::ROW_H))
-                            .pl(px(pad_left))
-                            .pr(px(metrics::menu::ROW_PAD_X))
-                            .rounded(px(metrics::menu::ROW_RADIUS))
-                            .gap(px(metrics::SPACE_6))
-                            .items_center()
-                            .bg(if hover > 0.001 {
-                                alpha_mul(p2.hover, hover)
-                            } else {
-                                transparent()
-                            })
-                            .cursor_pointer()
-                            .text_size(px(metrics::menu::FONT))
-                            .font_weight(if checked {
-                                FontWeight::MEDIUM
-                            } else {
-                                FontWeight::NORMAL
-                            })
-                            .text_color(if checked {
-                                p2.text
-                            } else {
-                                mix(p2.text_secondary, p2.text, hover)
-                            })
-                            .child(icon_el(IconName::Folder, metrics::ICON_ROW, tint))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(0.))
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .child(name),
-                            )
-                            .when(count > 0, |d| {
-                                d.child(
-                                    div()
-                                        .flex_shrink_0()
-                                        .text_size(px(metrics::TEXT_BADGE))
-                                        .text_color(p2.text_tertiary)
-                                        .child(fmt_num(count)),
-                                )
-                            })
-                            .child(
-                                div()
-                                    .w(px(metrics::ICON_ROW))
-                                    .flex_shrink_0()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .when(checked, |d| {
-                                        d.child(icon_el(IconName::Check, metrics::ICON_ROW, p2.accent))
-                                    }),
-                            )
-                            .on_hover(cx.listener(move |this, h: &bool, _, cx| {
-                                this.set_hover_target(&key, if *h { 1. } else { 0. });
-                                cx.notify();
-                            }))
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                if batch {
-                                    this.batch_toggle_folder(&fid, cx);
-                                } else {
-                                    this.toggle_folder(&fid, cx);
-                                }
-                            })),
-                    );
-                }
-                // 短列表不挂滚动；长列表由内层滚动，避免裁切外层圆角与阴影。
-                let natural =
-                    list_natural_height(folder_rows, metrics::menu::ROW_H, metrics::menu::ITEM_GAP);
-                picker = picker.child(if natural > 210.0 {
-                    list.max_h(px(210.)).overflow_y_scrollbar().into_any_element()
-                } else {
-                    list.into_any_element()
-                });
-            }
+        if let Some(picker) = self.render_folder_tree_picker(batch, false, &current, cx) {
             sec = sec.child(picker);
         }
         sec

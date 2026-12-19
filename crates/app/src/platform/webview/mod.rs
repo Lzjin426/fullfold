@@ -8,8 +8,11 @@
 
 pub(crate) mod annotations_js;
 mod annotations_js_script;
+mod annotations_margin_js;
 pub(crate) mod adopt_js;
 mod adopt_js_script;
+pub(crate) mod find_js;
+mod find_js_script;
 mod host_sync;
 pub(crate) mod freeze;
 mod links;
@@ -50,8 +53,13 @@ pub use freeze::{
 pub(crate) use freeze::{FREEZE_CAPTURE_TIMEOUT, IDLE_REAP_AFTER};
 #[allow(unused_imports)]
 pub use annotations_js::{
-    annotations_js, annotations_sync_payload, parse_annotation_message,
-    SnapshotAnnotationMessage,
+    annotations_js, annotations_sync_payload, annotations_sync_payload_for_view,
+    parse_annotation_message, SnapshotAnnotationMessage,
+};
+#[allow(unused_imports)]
+pub use find_js::{
+    find_clear_js, find_js, find_search_js, find_step_js, parse_snapshot_find_message,
+    SnapshotFindMessage,
 };
 #[allow(unused_imports)]
 pub use adopt_js::{
@@ -221,6 +229,7 @@ pub struct SnapshotHost {
     reap_wakeup_due: bool,
     annotation_sig: Option<String>,
     adopt_sig: Option<String>,
+    find_sig: Option<String>,
 }
 
 impl Default for SnapshotHost {
@@ -259,6 +268,7 @@ impl SnapshotHost {
             reap_wakeup_due: false,
             annotation_sig: None,
             adopt_sig: None,
+            find_sig: None,
         }
     }
 
@@ -375,6 +385,7 @@ impl SnapshotHost {
         if item_changed {
             self.freeze.clear();
             self.adopt_sig = None;
+            self.find_sig = None;
             self.video_script_ready_generation = None;
             self.create_gen += 1;
             if matches!(self.state, SnapshotState::Creating) {

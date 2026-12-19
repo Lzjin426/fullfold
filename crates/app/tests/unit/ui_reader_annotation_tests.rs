@@ -40,6 +40,24 @@ fn eight_color_palette_renders_distinctly_in_light_and_dark() {
 }
 
 #[::core::prelude::v1::test]
+fn card_palette_uses_all_eight_colors_and_keeps_legacy_readable() {
+    // 标注卡换色排保留全部 8 色（含旧数据的红 / 橙 / 灰），与共享色表同源同序。
+    let keys: Vec<&str> = super::annotations::palette::colors()
+        .iter()
+        .map(|spec| spec.key)
+        .collect();
+    assert_eq!(
+        keys,
+        vec!["yellow", "red", "green", "blue", "purple", "gray", "orange", "pink"]
+    );
+    for legacy in ["red", "orange", "gray"] {
+        assert!(super::annotations::palette::background(legacy, false).a > 0.15);
+        assert!(super::annotations::palette::halo(legacy, true).a > 0.1);
+        assert!(super::annotations::palette::dot(legacy).a > 0.9);
+    }
+}
+
+#[::core::prelude::v1::test]
 fn point_to_source_hit_prefers_narrow_overlapping_annotation() {
     let ranges = vec![
         ("wide".to_string(), 0..100),
@@ -183,6 +201,14 @@ fn new_annotation_i18n_keys_have_english_translations() {
         "已复制 {n} 条标注，含 {m} 条草稿",
         "已复制选中文字，含 {m} 条草稿",
         "划词标注（{n}）· {m} 条草稿",
+        "在文章中查找",
+        "无匹配",
+        "写批注",
+        "写批注，回车保存",
+        "阅读器设置",
+        "草稿 · {0}",
+        "{n} 条草稿",
+        "划词标注",
     ] {
         let en = crate::i18n::t(zh);
         assert_ne!(en, zh, "缺少英文译文：{zh}");
@@ -193,68 +219,14 @@ fn new_annotation_i18n_keys_have_english_translations() {
 
 
 #[::core::prelude::v1::test]
-fn widening_from_panel_restores_inline_margin_and_snapshot_keeps_panel() {
-    use super::annotations::margin::normalize_annotation_state;
-    // 窄屏打开面板：保持面板打开与用户原收起状态。
-    assert_eq!(normalize_annotation_state(false, false, true, false), (true, false));
-    assert_eq!(normalize_annotation_state(false, false, true, true), (true, true));
-    // 窗口变宽：自动退出窄屏面板并恢复随文边注（连早先收起也复位，保证可恢复）。
-    assert_eq!(normalize_annotation_state(false, true, true, false), (false, false));
-    assert_eq!(normalize_annotation_state(false, true, true, true), (false, false));
-    // 宽屏用户主动收起随文边注时保持收起；再次点击顶栏入口可恢复。
-    assert_eq!(normalize_annotation_state(false, true, false, true), (false, true));
-    // 快照并排面板保持打开；切回宽屏纯净阅读时再自动归一为随文边注。
-    assert_eq!(normalize_annotation_state(true, true, true, false), (true, false));
-    assert_eq!(normalize_annotation_state(true, true, true, true), (true, true));
-    assert_eq!(normalize_annotation_state(true, true, false, true), (false, true));
-}
-
-#[::core::prelude::v1::test]
-fn margin_toggle_click_roundtrips_and_snapshot_entry_always_visible() {
-    use super::annotations::margin::{margin_toggle_visible, MarginToggleState};
-    // 宽屏：点一次收起，再点一次展开，语义绝不取反。
-    let mut wide = MarginToggleState {
-        snapshot_mode: false,
-        fits: true,
-        annotations_open: false,
-        user_collapsed: false,
-    };
-    assert!(wide.margin_visible() && wide.active());
-    wide.click();
-    assert!(wide.user_collapsed && !wide.margin_visible() && !wide.active());
-    wide.click();
-    assert!(!wide.user_collapsed && wide.margin_visible() && wide.active());
-    // 窄屏：同一入口往返开合抽屉。
-    let mut narrow = MarginToggleState { fits: false, ..wide };
-    narrow.click();
-    assert!(narrow.annotations_open && narrow.active());
-    narrow.click();
-    assert!(!narrow.annotations_open && !narrow.active());
-    // 抽屉经快捷键打开时与边注互斥；点击入口收起抽屉后边注恢复。
-    let mut exclusive = MarginToggleState {
-        snapshot_mode: false,
-        fits: true,
-        annotations_open: true,
-        user_collapsed: false,
-    };
-    assert!(!exclusive.margin_visible() && exclusive.active());
-    exclusive.click();
-    assert!(!exclusive.annotations_open && exclusive.margin_visible());
-    // 快照态无论标注数多少都保留唯一入口，且点击开合抽屉。
-    assert!(margin_toggle_visible(true, true, 0));
-    assert!(margin_toggle_visible(true, true, 3));
+fn annotation_drawer_entry_visibility_follows_article_highlights_and_snapshot() {
+    use super::annotations::margin::margin_toggle_visible;
+    // 纯净阅读只有存在标注才出现顶栏入口；快照态无论标注数多少都保留。
     assert!(!margin_toggle_visible(true, false, 0));
     assert!(margin_toggle_visible(true, false, 3));
-    let mut snap = MarginToggleState {
-        snapshot_mode: true,
-        fits: true,
-        annotations_open: false,
-        user_collapsed: false,
-    };
-    snap.click();
-    assert!(snap.annotations_open);
-    snap.click();
-    assert!(!snap.annotations_open);
+    assert!(margin_toggle_visible(true, true, 0));
+    assert!(margin_toggle_visible(true, true, 3));
+    assert!(!margin_toggle_visible(false, true, 3));
 }
 
 #[::core::prelude::v1::test]
@@ -286,8 +258,8 @@ fn unanchored_snapshot_views_route_to_quiet_bottom_section() {
     assert_eq!(unanchored_out.len(), 1);
     assert_eq!(unanchored_out[0].id, "s1");
     assert!(unanchored_out[0].snapshot_only && unanchored_out[0].display.is_none());
-    assert!(super::annotations::margin::estimate_unanchored_height("批注", false) > 46.0);
-    assert!(super::annotations::margin::estimate_unanchored_height("批注", true) > 100.0);
+    assert!(super::annotations::layout::estimate_unanchored_height("批注", false) > 46.0);
+    assert!(super::annotations::layout::estimate_unanchored_height("批注", true) > 100.0);
 }
 
 #[::core::prelude::v1::test]
@@ -386,9 +358,10 @@ fn snapshot_payload_injects_localized_ui_and_script_behaviour_passes_node_tests(
         ),
     )
     .unwrap();
-    assert_eq!(payload["ui"]["add_note"], "Add note");
+    assert_eq!(payload["ui"]["add_note"], "Write note");
     assert_eq!(payload["ui"]["edit_note"], "Edit note");
-    assert_eq!(payload["ui"]["style_wavy"], "Wavy");
+    assert_eq!(payload["ui"]["style_underline"], "Underline");
+    assert!(payload["ui"].get("style_wavy").is_none(), "新浮条不再下发波浪线入口");
     assert_eq!(payload["palette"][0]["label"], "Warm yellow");
     let payload_zh: serde_json::Value = serde_json::from_str(
         &crate::snapshot_webview::annotations_js::annotations_sync_payload_for_lang(
@@ -398,8 +371,9 @@ fn snapshot_payload_injects_localized_ui_and_script_behaviour_passes_node_tests(
         ),
     )
     .unwrap();
-    assert_eq!(payload_zh["ui"]["add_note"], "加批注");
+    assert_eq!(payload_zh["ui"]["add_note"], "写批注");
     assert_eq!(payload_zh["ui"]["edit_note"], "改批注");
+    assert_eq!(payload_zh["ui"]["style_underline"], "下划线");
 
     let tmp = tempfile::tempdir().unwrap();
     let script_path = tmp.path().join("annotations.js");
@@ -462,7 +436,7 @@ fn editing_margin_card_height_is_compact_and_never_overlaps_next_card() {
         "下方卡片被编辑卡遮压：{placed:?}"
     );
     // 仅快照降级卡编辑态同样紧凑。
-    let unanchored = super::annotations::margin::estimate_unanchored_height("批注", true);
+    let unanchored = super::annotations::layout::estimate_unanchored_height("批注", true);
     assert_eq!(unanchored, CARD_EDITOR_H);
 }
 
@@ -498,42 +472,46 @@ fn reader_scroll_clears_transient_overlays_and_requests_one_safe_followup_frame(
 }
 
 #[::core::prelude::v1::test]
-fn annotation_panel_is_always_side_by_side_and_reflows_body() {
-    use super::annotations::layout::reader_column_pads_with_margin;
-    use super::{annotation_panel_mode, AnnoDrawerMode, ANNO_DRAWER_W};
-    // 纯净阅读与网页快照打开面板都走同一右栏并排，不再出现覆盖浮层硬裁正文。
-    assert_eq!(annotation_panel_mode(false), None);
-    assert_eq!(annotation_panel_mode(true), Some(AnnoDrawerMode::SideBySide));
+fn annotation_panel_is_quiet_in_canvas_margin_not_a_side_drawer() {
+    use super::annotations::layout::{
+        annotation_sheet_needed, margin_layer_should_render, margin_notes_fit,
+        reader_column_pads_with_margin, MARGIN_NOTE_W, SCROLLBAR_GUTTER,
+    };
+    // 宽窗：同画布随文边注，放在右侧留白，查找/排版弹层打开时让位。
+    let wide = 1800.0_f32;
+    assert!(margin_notes_fit(wide, 740.0, 28.0));
+    let (l, r) = reader_column_pads_with_margin(wide, 740.0, 28.0, true);
+    let base = reader_column_pads(wide, 740.0, 28.0);
+    assert_eq!((l, r), base, "宽窗边注可见时正文几何与关闭时一致，不挤压正文");
+    assert_eq!(wide - SCROLLBAR_GUTTER - MARGIN_NOTE_W, 1520.0);
+    assert!(margin_layer_should_render(true, false, false));
+    assert!(!margin_layer_should_render(true, true, false));
 
-    // 按布局几何复算：面板占右侧 ANNO_DRAWER_W，正文 flex 区收窄后重排；
-    // 标题/正文/图片共用同一对左右内边距，内容右缘不得越过面板左缘。
-    let cases = [
-        (574.5_f32, 740.0_f32, 234.5_f32), // 1751 信息栏并开时的阅读面板宽
-        (800.0, 740.0, 460.0),             // 1751 正常 1360 窗口、无信息栏
-        (1000.0, 740.0, 660.0),            // 加宽窗口（724 − 2×32）
-        (1200.0, 880.0, 824.0),            // wide 档（924 居中 880 − 2×28）
-    ];
-    for (pane_w, max_w, expected_content) in cases {
-        let body_w = (pane_w - ANNO_DRAWER_W).max(0.0);
-        let side_pad = reader_side_pad(body_w);
-        let (l, r) = reader_column_pads(body_w, max_w, side_pad);
-        let (pl, pr) = reader_column_pads_with_margin(body_w, max_w, side_pad, false);
-        assert_eq!((l, r), (pl, pr), "面板打开时边缘间距与正文排版同源");
-        assert_eq!((l, r), (l, l), "左右内边距对称");
-        let content_w = (body_w - l - r).max(0.0);
-        assert!(
-            (content_w - expected_content).abs() < 0.01,
-            "pane={pane_w} content={content_w} expected={expected_content}"
-        );
-        assert!(
-            l + content_w + r <= body_w + 0.01,
-            "正文/图片右缘越过面板左缘：pane={pane_w}"
-        );
-        assert!(
-            (body_w + ANNO_DRAWER_W - pane_w).abs() < 0.01,
-            "正文区与面板宽度之和须等于阅读面板宽"
-        );
-    }
-    // 1360 标准窗无信息栏：正文 524 − 2×32 = 460，图片版位随之重建不越界。
-    assert_eq!(800.0 - ANNO_DRAWER_W, 524.0);
+    // 中等窗：可左移正文保版宽，正文右缘不压卡片。
+    let (l, r) = reader_column_pads_with_margin(1100.0, 740.0, 28.0, true);
+    let content = 1100.0 - l - r;
+    assert!((content - 684.0).abs() < 0.01, "版宽保持 {content}");
+    assert!(1100.0 - r <= 1100.0 - SCROLLBAR_GUTTER - MARGIN_NOTE_W);
+
+    // 窄窗与快照：不退回独立右栏，底部卡片条承接；关闭后正文几何与未开面板一致。
+    let narrow = 800.0_f32;
+    let fits = margin_notes_fit(narrow, 740.0, 28.0);
+    assert!(!fits);
+    assert!(annotation_sheet_needed(true, true, false, fits));
+    assert!(!annotation_sheet_needed(true, true, true, true), "快照不再用 GPUI 底部卡片条，由快照页内随文边注层承接");
+    assert_eq!(
+        reader_column_pads_with_margin(narrow, 740.0, 28.0, true),
+        reader_column_pads(narrow, 740.0, 28.0),
+        "放不下边注时不移动正文"
+    );
+}
+
+#[::core::prelude::v1::test]
+fn annotation_drawer_entry_visibility_follows_clean_and_snapshot_rules() {
+    use super::annotations::margin::margin_toggle_visible;
+    // 纯净阅读有标注才出现入口；快照态文章始终保留。
+    assert!(margin_toggle_visible(true, true, 0));
+    assert!(margin_toggle_visible(true, false, 3));
+    assert!(!margin_toggle_visible(true, false, 0));
+    assert!(!margin_toggle_visible(false, true, 3));
 }

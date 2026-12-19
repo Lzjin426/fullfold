@@ -171,6 +171,7 @@ impl AppView {
                     })),
             );
 
+        let article_like = matches!(item.kind, ItemKind::Article | ItemKind::Video);
         if folder_open {
             let item_folders = item.folders.clone();
             let folders = self.collection.folders.clone();
@@ -188,6 +189,55 @@ impl AppView {
                 .on_scroll(|_, _, cx| cx.stop_propagation())
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
 
+            if article_like && item_folders.len() > 1 {
+                pop = pop.child(
+                    div()
+                        .px(px(8.))
+                        .py(px(5.))
+                        .text_size(px(11.))
+                        .line_height(relative(1.45))
+                        .text_color(p.text_tertiary)
+                        .child(crate::i18n::t("原有多个文件夹，选择后将只保留一个")),
+                );
+            }
+            if article_like {
+                // 单选模式：可选「未分类」清空归属；点当前文件夹不会反向取消。
+                let checked = item_folders.is_empty();
+                let id_clear = id.clone();
+                pop = pop.child(
+                    h_flex()
+                        .id("rp:fpick:none")
+                        .h(px(28.))
+                        .flex_shrink_0()
+                        .px(px(8.))
+                        .gap(px(7.))
+                        .rounded(px(6.))
+                        .bg(if checked { p.accent_soft } else { transparent() })
+                        .hover(|s| s.bg(p.hover))
+                        .items_center()
+                        .cursor_pointer()
+                        .child(icon_el(IconName::Folder, 13., p.text_tertiary))
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_size(px(12.5))
+                                .text_color(p.text)
+                                .text_ellipsis()
+                                .child(crate::i18n::t("未分类")),
+                        )
+                        .when(checked, |d| d.child(icon_el(IconName::Check, 13., p.accent)))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.bg.send(Job::Patch {
+                                id: id_clear.clone(),
+                                patch: crate::app::folder_assign::folder_clear_article_patch(),
+                            });
+                            if let Some(c) = &mut this.clip_reader {
+                                c.bottom_folder_open = false;
+                            }
+                            cx.notify();
+                        })),
+                );
+            }
             if folders.is_empty() {
                 pop = pop.child(
                     div()
@@ -199,6 +249,7 @@ impl AppView {
             } else {
                 for f in folders {
                     let has = item_folders.contains(&f.id);
+                    let already_single = has && item_folders.len() == 1;
                     let fid = f.id.clone();
                     let id_f = id.clone();
                     pop = pop.child(
@@ -224,21 +275,33 @@ impl AppView {
                             )
                             .when(has, |d| d.child(icon_el(IconName::Check, 13., p.accent)))
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                let patch = if has {
-                                    Patch {
-                                        remove_folders: vec![fid.clone()],
-                                        ..Default::default()
+                                if article_like {
+                                    if !already_single {
+                                        this.bg.send(Job::Patch {
+                                            id: id_f.clone(),
+                                            patch: crate::app::folder_assign::folder_assign_patch(
+                                                Some(ItemKind::Article),
+                                                &fid,
+                                            ),
+                                        });
+                                    }
+                                    if let Some(c) = &mut this.clip_reader {
+                                        c.bottom_folder_open = false;
                                     }
                                 } else {
-                                    Patch {
-                                        add_folders: vec![fid.clone()],
-                                        ..Default::default()
-                                    }
-                                };
-                                this.bg.send(Job::Patch {
-                                    id: id_f.clone(),
-                                    patch,
-                                });
+                                    let patch = if has {
+                                        Patch {
+                                            remove_folders: vec![fid.clone()],
+                                            ..Default::default()
+                                        }
+                                    } else {
+                                        crate::app::folder_assign::folder_assign_patch(None, &fid)
+                                    };
+                                    this.bg.send(Job::Patch {
+                                        id: id_f.clone(),
+                                        patch,
+                                    });
+                                }
                                 cx.notify();
                             })),
                     );
@@ -269,7 +332,10 @@ impl AppView {
     }
 
     pub(super) fn render_typography_popover(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        use crate::ui::settings_modal::{ink_switch, neutral_seg, neutral_seg_option, SettingsStyle};
+
         let p = self.palette;
+        let s = SettingsStyle::for_palette(p.is_dark);
         let fs = self.settings.reader_font_size;
         let lh = fullfold_core::config::typography::clamp_reader_line_height(
             self.settings.reader_line_height,
@@ -279,7 +345,7 @@ impl AppView {
         let indent = self.settings.reader_indent;
 
         // 026：弹层挂在阅读区自己的相对容器里，必须用阅读区本地宽度定位；
-        // 三栏模式下若误用整窗宽度会飞出 overflow_hidden 右侧。
+        // 抽屉并排展开时阅读区已收窄（reader_pane_base_width 已扣抽屉）。
         let vh = self.viewport_h;
         let sidebar = if self.clip_focus_mode {
             0.0
@@ -291,19 +357,9 @@ impl AppView {
         } else {
             self.collection.content_w
         };
-        let inspector = if self.chrome.inspector_state.collapsed() {
-            0.0
-        } else {
-            self.chrome.inspector_spring.value.max(0.0)
-        };
-        let pane_w = crate::overlay_pos::pane_width(
-            self.viewport_w,
-            sidebar,
-            feed,
-            inspector,
-        );
+        let pane_w = self.reader_pane_base_width();
         let controls = crate::platform::caps::topbar_right_inset(14.0);
-        const TYPO_POPOVER_W: f32 = 248.0;
+        const TYPO_POPOVER_W: f32 = 316.0;
         let pane_left = sidebar + feed;
         let btn_anchor = self
             .navigation
@@ -325,116 +381,124 @@ impl AppView {
             pane_w,
             (vh - 52.0 - 72.0).max(120.0),
         );
-        let placed = crate::overlay_pos::clamp_into((desired_x.max(16.0), desired_y), (TYPO_POPOVER_W, 340.0), view);
+        let placed = crate::overlay_pos::clamp_into(
+            (desired_x.max(16.0), desired_y),
+            (TYPO_POPOVER_W, 340.0),
+            view,
+        );
         let max_h = placed.max_height.unwrap_or_else(|| {
             crate::overlay_pos::height_from(view, placed.y).max(120.0)
         });
+        let inner_max = (max_h - 14.0).max(120.0);
 
-        // 圆角壳只负责外壳（圆角 / 边框 / 阴影 / 内边距）；内容超高时由内层视口滚动。
-        // 直接把 `overflow_y_scrollbar` 挂在圆角壳上会让 Scrollable 的矩形视口
-        // 把外壳自身的底边圆角与阴影裁平（menu_panel 同款修法）。
-        let inner_max = (max_h - 24.0).max(120.0);
         let reset_h = self.hover_value("rp:typo:reset");
-        let mut rows = v_flex()
+        let header = h_flex()
             .w_full()
-            .gap(px(10.))
+            .h(px(29.))
+            .px(px(3.))
+            .items_center()
+            .justify_between()
             .child(
-                h_flex()
-                    .justify_between()
-                    .items_center()
-                    .pb(px(2.))
-                    .border_b_1()
-                    .border_color(p.divider)
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.text)
-                            .child(crate::i18n::t("阅读排版")),
-                    )
-                    .child(
-                        div()
-                            .id("rp:typo:reset")
-                            .px(px(6.))
-                            .h(px(20.))
-                            .rounded(px(crate::palette::RADIUS_CHIP))
-                            .bg(alpha_mul(p.hover, reset_h))
-                            .flex()
-                            .items_center()
-                            .cursor_pointer()
-                            .text_size(px(11.))
-                            .text_color(crate::palette::mix(p.text_tertiary, p.accent, reset_h))
-                            .child(crate::i18n::t("恢复默认"))
-                            .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                                this.set_hover_target("rp:typo:reset", if *h { 1. } else { 0. });
-                                cx.notify();
-                            }))
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.reset_reader_typography(cx);
-                            })),
-                    ),
+                div()
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(s.text_strong)
+                    .child(crate::i18n::t("阅读排版")),
             )
             .child(
-            h_flex()
-                .justify_between()
-                .items_center()
-                .gap(px(10.))
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .text_size(px(12.))
-                        .text_color(p.text_secondary)
-                        .child(crate::i18n::t("字号")),
-                )
-                .child(
-                    h_flex()
-                        .items_center()
-                        .gap(px(2.))
-                        .child(
-                            ghost_step_button(&p, "rp:fs-dec", "A-")
-                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                    this.settings.reader_font_size = this
-                                        .settings
-                                        .reader_font_size
-                                        .saturating_sub(1)
-                                        .max(fullfold_core::config::typography::READER_FONT_SIZE_MIN);
-                                    this.save_preferences();
-                                    cx.notify();
-                                })),
-                        )
-                        .child(
-                            div()
-                                .w(px(30.))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_size(px(11.5))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(p.text)
-                                .child(fs.to_string()),
-                        )
-                        .child(
-                            ghost_step_button(&p, "rp:fs-inc", "A+")
-                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                    this.settings.reader_font_size = (this.settings.reader_font_size + 1)
-                                        .min(fullfold_core::config::typography::READER_FONT_SIZE_MAX);
-                                    this.save_preferences();
-                                    cx.notify();
-                                })),
-                        ),
-                ),
-        );
+                div()
+                    .id("rp:typo:reset")
+                    .h(px(24.))
+                    .px(px(4.))
+                    .rounded(px(crate::palette::RADIUS_CHIP))
+                    .bg(alpha_mul(s.hover, reset_h))
+                    .flex()
+                    .items_center()
+                    .cursor_pointer()
+                    .text_size(px(11.5))
+                    .text_color(crate::palette::mix(s.text2, s.text_strong, reset_h))
+                    .child(crate::i18n::t("恢复默认"))
+                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                        this.set_hover_target("rp:typo:reset", if *h { 1. } else { 0. });
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.reset_reader_typography(cx);
+                    })),
+            );
 
-        // 行距（紧凑 / 舒适 / 宽松）：极轻无槽文字轻选。
+        let mut rows: Vec<AnyElement> = Vec::with_capacity(5);
+
+        // 1. 正文字号：轨道内的 − / 数值 / + 步进器。
+        let step_btn = |key: &'static str, icon: IconName| -> Stateful<Div> {
+            let hover_bg = s.control_bg;
+            div()
+                .id(key)
+                .w(px(25.))
+                .h(px(24.))
+                .rounded(px(crate::palette::RADIUS_CHIP))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .hover(move |d| d.bg(hover_bg))
+                .child(icon_el(icon, 13., s.text2))
+        };
+        let stepper = h_flex()
+            .h(px(28.))
+            .p(px(2.))
+            .gap(px(1.))
+            .rounded(px(8.))
+            .bg(s.seg_bg)
+            .items_center()
+            .child(step_btn("rp:fs-dec", IconName::Minus).on_click(cx.listener(
+                |this, _: &ClickEvent, _, cx| {
+                    this.settings.reader_font_size = this
+                        .settings
+                        .reader_font_size
+                        .saturating_sub(1)
+                        .max(fullfold_core::config::typography::READER_FONT_SIZE_MIN);
+                    this.save_preferences();
+                    cx.notify();
+                },
+            )))
+            .child(
+                div()
+                    .min_w(px(29.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(s.text_strong)
+                    .child(fs.to_string()),
+            )
+            .child(step_btn("rp:fs-inc", IconName::Plus).on_click(cx.listener(
+                |this, _: &ClickEvent, _, cx| {
+                    this.settings.reader_font_size = (this.settings.reader_font_size + 1)
+                        .min(fullfold_core::config::typography::READER_FONT_SIZE_MAX);
+                    this.save_preferences();
+                    cx.notify();
+                },
+            )));
+        rows.push(typo_control_row(
+            crate::i18n::t("正文字号"),
+            stepper.into_any_element(),
+            false,
+            &p,
+        )
+        .into_any_element());
+
+        // 2. 行距（中性灰槽 + 白色滑块）。
         {
             let presets = fullfold_core::config::typography::READER_LINE_HEIGHT_PRESETS;
-            let mut seg = ghost_seg();
+            let mut seg = neutral_seg(&s);
             for (v, lbl) in presets.into_iter() {
                 let active = (lh as i32 - v as i32).abs() <= 10;
                 let key = format!("rp:lh:{v}");
                 let hover = self.hover_value(&key);
                 seg = seg.child(
-                    ghost_seg_option(&p, key.clone(), crate::i18n::t(lbl), active, hover)
+                    neutral_seg_option(&s, key.clone(), crate::i18n::t(lbl), active, hover)
                         .on_hover(cx.listener(move |this, h: &bool, _, cx| {
                             this.set_hover_target(&key, if *h { 1. } else { 0. });
                             cx.notify();
@@ -446,32 +510,29 @@ impl AppView {
                         })),
                 );
             }
-            rows = rows.child(
-                h_flex()
-                    .justify_between()
-                    .items_center()
-                    .gap(px(10.))
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .text_size(px(12.))
-                            .text_color(p.text_secondary)
-                            .child(crate::i18n::t("行距")),
-                    )
-                    .child(seg),
-            );
+            rows.push(typo_control_row(
+                crate::i18n::t("行距"),
+                seg.into_any_element(),
+                true,
+                &p,
+            )
+            .into_any_element());
         }
 
-        // 版宽（窄 / 中 / 宽）：极轻无槽文字轻选。
+        // 3. 版心宽度（窄 / 适中 / 宽）。
         {
-            let presets = [("narrow", crate::i18n::t("窄")), ("medium", crate::i18n::t("中")), ("wide", crate::i18n::t("宽"))];
-            let mut seg = ghost_seg();
+            let presets = [
+                ("narrow", crate::i18n::t("窄")),
+                ("medium", crate::i18n::t("适中")),
+                ("wide", crate::i18n::t("宽")),
+            ];
+            let mut seg = neutral_seg(&s);
             for (v, lbl) in presets.into_iter() {
                 let active = rw == v;
                 let key = format!("rp:rw:{v}");
                 let hover = self.hover_value(&key);
                 seg = seg.child(
-                    ghost_seg_option(&p, key.clone(), lbl, active, hover)
+                    neutral_seg_option(&s, key.clone(), lbl, active, hover)
                         .on_hover(cx.listener(move |this, h: &bool, _, cx| {
                             this.set_hover_target(&key, if *h { 1. } else { 0. });
                             cx.notify();
@@ -483,31 +544,24 @@ impl AppView {
                         })),
                 );
             }
-            rows = rows.child(
-                h_flex()
-                    .justify_between()
-                    .items_center()
-                    .gap(px(10.))
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .text_size(px(12.))
-                            .text_color(p.text_secondary)
-                            .child(crate::i18n::t("版宽")),
-                    )
-                    .child(seg),
-            );
+            rows.push(typo_control_row(
+                crate::i18n::t("版心宽度"),
+                seg.into_any_element(),
+                true,
+                &p,
+            )
+            .into_any_element());
         }
 
-        // 字体预设（黑体 / 宋体 / 楷体 / 圆体）：极轻无槽文字轻选。
+        // 4. 正文字体（黑体 / 宋体 / 楷体 / 圆体）。
         {
-            let mut seg = ghost_seg();
+            let mut seg = neutral_seg(&s);
             for (v, lbl) in READER_FONT_PRESETS.into_iter() {
                 let active = font == v;
                 let key = format!("rp:font:{v}");
                 let hover = self.hover_value(&key);
                 seg = seg.child(
-                    ghost_seg_option(&p, key.clone(), crate::i18n::t(lbl), active, hover)
+                    neutral_seg_option(&s, key.clone(), crate::i18n::t(lbl), active, hover)
                         .on_hover(cx.listener(move |this, h: &bool, _, cx| {
                             this.set_hover_target(&key, if *h { 1. } else { 0. });
                             cx.notify();
@@ -517,26 +571,25 @@ impl AppView {
                         })),
                 );
             }
-            rows = rows.child(
-                h_flex()
-                    .justify_between()
-                    .items_center()
-                    .gap(px(10.))
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .text_size(px(12.))
-                            .text_color(p.text_secondary)
-                            .child(crate::i18n::t("字体")),
-                    )
-                    .child(seg),
-            );
+            rows.push(typo_control_row(
+                crate::i18n::t("正文字体"),
+                seg.into_any_element(),
+                true,
+                &p,
+            )
+            .into_any_element());
         }
 
-        // 首行缩进开关：顶部极细分隔线拉开呼吸感；默认关，与排版配置同组持久化。
-        rows = rows.child(sep(&p)).child(
+        // 5. 首行缩进两字：与设置页同一墨色开关（ink_switch）。
+        rows.push(
             h_flex()
                 .id("rp:indent")
+                .w_full()
+                .min_h(px(39.))
+                .py(px(4.))
+                .gap(px(10.))
+                .border_t_1()
+                .border_color(s.divider)
                 .justify_between()
                 .items_center()
                 .cursor_pointer()
@@ -545,57 +598,88 @@ impl AppView {
                 }))
                 .child(
                     div()
-                        .text_size(px(12.))
-                        .text_color(p.text_secondary)
-                        .child(crate::i18n::t("首行缩进")),
+                        .text_size(px(12.5))
+                        .text_color(s.text)
+                        .child(crate::i18n::t("首行缩进两字")),
                 )
-                .child(toggle_switch(&p, indent)),
+                .child(ink_switch(&s, indent))
+                .into_any_element(),
         );
+
+        let card = v_flex()
+            .w_full()
+            .px(px(10.))
+            .rounded(px(10.))
+            .bg(s.group_bg)
+            .border_1()
+            .border_color(p.divider)
+            .children(rows);
 
         let open_set_h = self.hover_value("rp:typo:settings");
-        rows = rows.child(sep(&p)).child(
-            h_flex()
-                .id("rp:typo:settings")
-                .h(px(26.))
-                .px(px(4.))
-                .justify_between()
-                .items_center()
-                .rounded(px(crate::palette::RADIUS_CHIP))
-                .bg(alpha_mul(p.hover, open_set_h))
-                .cursor_pointer()
-                .child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(crate::palette::mix(p.text_secondary, p.text, open_set_h))
-                        .child(crate::i18n::t("打开阅读器设置")),
-                )
-                .child(icon_el(IconName::ChevronRight, 12., p.text_tertiary))
-                .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                    this.set_hover_target("rp:typo:settings", if *h { 1. } else { 0. });
-                    cx.notify();
-                }))
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    if let Some(c) = &mut this.clip_reader {
-                        c.typography_open = false;
-                    }
-                    this.open_settings(crate::ui::settings_modal::SettingsTab::Reader, cx);
-                })),
-        );
+        let settings_row = h_flex()
+            .id("rp:typo:settings")
+            .w_full()
+            .h(px(29.))
+            .px(px(4.))
+            .mt(px(1.))
+            .justify_between()
+            .items_center()
+            .rounded(px(crate::palette::RADIUS_CHIP))
+            .bg(alpha_mul(s.hover, open_set_h))
+            .cursor_pointer()
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(icon_el(
+                        IconName::Settings,
+                        14.,
+                        crate::palette::mix(s.text2, s.text_strong, open_set_h),
+                    ))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(crate::palette::mix(s.text2, s.text_strong, open_set_h))
+                            .child(crate::i18n::t("阅读器设置")),
+                    ),
+            )
+            .child(icon_el(IconName::ChevronRight, 12., s.text3))
+            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                this.set_hover_target("rp:typo:settings", if *h { 1. } else { 0. });
+                cx.notify();
+            }))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                if let Some(c) = &mut this.clip_reader {
+                    c.typography_open = false;
+                }
+                this.open_settings(crate::ui::settings_modal::SettingsTab::Reader, cx);
+            }));
 
+        let content = v_flex()
+            .w_full()
+            .gap(px(5.))
+            .child(header)
+            .child(card)
+            .child(settings_row);
+
+        // 浅灰圆角外壳（modal_bg）+ 白卡分组；滚动视口只包内容，外壳圆角与阴影不被裁平。
         let panel = v_flex()
             .w_full()
             .max_h(px(max_h))
-            .p(px(12.))
-            .rounded(px(crate::palette::RADIUS_CARD))
-            .bg(p.raised)
+            .px(px(11.))
+            .pt(px(8.))
+            .pb(px(6.))
+            .rounded(px(crate::palette::RADIUS_POPOVER))
+            .bg(s.modal_bg)
             .border_1()
-            .border_color(p.border)
-            .shadow(popup_shadow(p.is_dark))
+            .border_color(s.border_soft)
+            .shadow(s.popover_shadow.clone())
             .occlude()
             .on_scroll(|_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
-                rows.max_h(px(inner_max))
+                content
+                    .max_h(px(inner_max))
                     .overflow_y_scrollbar()
                     .id(SharedString::from("rp:typo-scroll")),
             );
@@ -609,4 +693,24 @@ impl AppView {
             .w(px(TYPO_POPOVER_W))
             .child(panel)
     }
+}
+
+/// 排版弹层单行：左侧标签 + 右侧控件，39px 行高内垂直居中；非首行顶部细分割线。
+fn typo_control_row(label: &str, control: AnyElement, divider: bool, p: &crate::palette::Palette) -> Div {
+    h_flex()
+        .w_full()
+        .min_h(px(39.))
+        .py(px(4.))
+        .gap(px(10.))
+        .items_center()
+        .justify_between()
+        .when(divider, |d| d.border_t_1().border_color(p.divider))
+        .child(
+            div()
+                .flex_shrink_0()
+                .text_size(px(12.5))
+                .text_color(p.text)
+                .child(label.to_string()),
+        )
+        .child(control)
 }

@@ -14,6 +14,29 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
+/// 为正文图片右键 / 灯箱的「挑选配图」入口构建初始浮层状态与候选目标。
+/// 只有文章且存在正文配图时才返回 `Some`，保证批量入口有真实可达状态。
+pub(crate) fn build_image_pick_sheet(
+    article: &crate::api::Item,
+    markdown: Option<&str>,
+) -> Option<(state::clip_images::ImagePickSheet, Vec<String>)> {
+    if article.kind != crate::api::ItemKind::Article {
+        return None;
+    }
+    let dests = crate::image_adopt::article_image_dests(article, markdown);
+    if dests.is_empty() {
+        return None;
+    }
+    Some((
+        state::clip_images::ImagePickSheet {
+            article_id: article.id.clone(),
+            article_title: article.title.clone(),
+            selected: HashSet::new(),
+        },
+        dests,
+    ))
+}
+
 impl AppView {
     pub(crate) fn render_image_pick_sheet(
         &mut self,

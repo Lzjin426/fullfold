@@ -163,8 +163,10 @@ pub fn place_point(point: (f32, f32), size: (f32, f32), view: Rect, preferred: S
 }
 
 /// 阅读区在三栏布局中的实际可用宽度（扣除侧栏、剪藏列表与检查器）。
+/// 不做 360 下限抬高：1040 窗并开信息栏时真实阅读面板可窄至约 283px，
+/// 浮层/折叠标记必须按真实面板宽夹紧，不能越界压到信息栏。
 pub fn pane_width(viewport_w: f32, sidebar: f32, feed: f32, inspector: f32) -> f32 {
-    (viewport_w - sidebar - feed - inspector).max(360.0)
+    (viewport_w - sidebar - feed - inspector).max(0.0)
 }
 
 /// 浮层从 `y` 到视窗底部安全线的可用高度。
@@ -280,6 +282,9 @@ mod tests {
 
     #[test]
     fn pane_local_popover_stays_inside_reader() {
+        // 1040 窗并开信息栏（侧栏 224 + 列表 236 + 信息栏 297）：真实面板约 283，不抬高到 360。
+        let narrow = pane_width(1040.0, 224.0, 236.0, 297.0);
+        assert!((narrow - 283.0).abs() < 0.01);
         let pane = pane_width(1704.0, 224.0, 326.0, 0.0);
         assert_eq!(pane, 1154.0);
         // 非 macOS 让出窗口控制区 124 + 右侧 14 + 旧右偏移 90。

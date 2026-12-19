@@ -302,6 +302,25 @@ fn iso_timestamps_render_as_a_plain_date() {
 }
 
 #[::core::prelude::v1::test]
+fn reader_byline_date_and_duration_follow_sample_copy() {
+    assert_eq!(
+        format_published_date(Some("2026-12-15T08:00:00.000Z")).as_deref(),
+        Some("2026 年 12 月 15 日")
+    );
+    assert_eq!(
+        format_published_date(Some("2026-12-15")).as_deref(),
+        Some("2026 年 12 月 15 日")
+    );
+    assert_eq!(format_published_date(Some("12月6日")).as_deref(), Some("12月6日"));
+    assert_eq!(format_published_date(Some("   ")), None);
+    assert_eq!(format_duration_cn(0), None);
+    assert_eq!(format_duration_cn(84_000).as_deref(), Some("1 分 24 秒"));
+    assert_eq!(format_duration_cn(120_000).as_deref(), Some("2 分钟"));
+    assert_eq!(format_duration_cn(3_661_000).as_deref(), Some("1 小时 1 分 1 秒"));
+    assert_eq!(format_duration_cn(45_000).as_deref(), Some("45 秒"));
+}
+
+#[::core::prelude::v1::test]
 fn resolves_relative_and_absolute_links() {
     assert_eq!(
         resolve_link_url("https://example.com/a", None).as_deref(),
@@ -400,19 +419,25 @@ fn reader_tool_slots_skip_absent_typography_buttons() {
     // 原文 / 分享导出 / 复制都已并入「更多」，右侧只保留
     // 查找 / 排版 / 批注 / 归档 / 更多 / 信息面板（视图切换是带文字的分段控件，不算图标槽位）。
     assert_eq!(
-        visible_reader_tools(false, true),
+        visible_reader_tools(false, true, false),
         vec!["rp:archive", "rp:more", "rp:inspector"]
     );
-    let full = visible_reader_tools(true, true);
-    assert_eq!(full.len(), 5);
+    let full = visible_reader_tools(true, true, true);
+    assert_eq!(full.len(), 6);
     assert_eq!(full[0], "rp:find");
     assert_eq!(full[1], "rp:typo");
-    assert_eq!(full[2], "rp:archive");
-    assert_eq!(full[3], "rp:more");
-    assert_eq!(full[4], "rp:inspector");
-    // 网页快照：查找入口隐藏，其余图标相对顺序不变。
-    let snapshot = visible_reader_tools(true, false);
+    assert_eq!(full[2], "rp:annotations");
+    assert_eq!(full[3], "rp:archive");
+    assert_eq!(full[4], "rp:more");
+    assert_eq!(full[5], "rp:inspector");
+    // 没有标注时不渲染划词标注图标，其余图标相对顺序不变。
+    let no_annotations = visible_reader_tools(true, true, false);
+    assert!(!no_annotations.contains(&"rp:annotations"));
+    assert_eq!(no_annotations.len(), full.len() - 1);
+    // 网页快照：查找入口隐藏，划词标注入口恒保留。
+    let snapshot = visible_reader_tools(true, false, true);
     assert!(!snapshot.contains(&"rp:find"));
+    assert!(snapshot.contains(&"rp:annotations"));
     assert_eq!(snapshot.len(), full.len() - 1);
 }
 
@@ -713,75 +738,56 @@ fn reader_side_pad_is_compact_32_and_regular_28_symmetric() {
 }
 
 #[::core::prelude::v1::test]
-fn anno_drawer_side_by_side_keeps_readable_column() {
-    // 并排成立的门槛：收窄后的正文（对称 32 侧距）恰为下限 370。
-    assert!((anno_text_width(710.0, 740.0) - MIN_READING_COL_W).abs() < 0.01);
-    for pane in [710.0, 800.0, 950.0, 1100.0, 1400.0, 1800.0] {
-        let mode = anno_drawer_mode(pane, 740.0, None);
-        assert_eq!(mode, AnnoDrawerMode::SideBySide, "pane={pane}");
-        assert!(
-            anno_text_width(pane, 740.0) + 0.01 >= MIN_READING_COL_W,
-            "pane={pane} text={}",
-            anno_text_width(pane, 740.0)
-        );
+fn quiet_margin_keeps_body_column_width_and_never_opens_side_column() {
+    use super::annotations::layout::{
+        margin_notes_fit, reader_column_pads_with_margin, MARGIN_NOTE_W,
+    };
+    // 随文边注不新开右栏：宽窗打开边注后正文版宽不变，仅把右侧留白换成边注区。
+    for (pane, max_w) in [(1400.0_f32, 740.0_f32), (1800.0, 740.0), (1200.0, 880.0)] {
+        let side = reader_side_pad(pane);
+        assert!(margin_notes_fit(pane, max_w, side), "pane={pane}");
+        let (l0, r0) = reader_column_pads(pane, max_w, side);
+        let (l1, r1) = reader_column_pads_with_margin(pane, max_w, side, true);
+        let w0 = pane - l0 - r0;
+        let w1 = pane - l1 - r1;
+        assert!((w0 - w1).abs() < 0.01, "pane={pane} 正文宽度被挤压 {w0}->{w1}");
+        let card_left = pane - 16.0 - MARGIN_NOTE_W;
+        let body_right = pane - r1;
+        assert!(body_right <= card_left, "正文右缘 {body_right} 压到边注 {card_left}");
     }
+    // 放不下边注的窄窗不移动正文、更不退化成独立右栏。
+    let (l0, r0) = reader_column_pads(800.0, 740.0, 28.0);
+    let (l1, r1) = reader_column_pads_with_margin(800.0, 740.0, 28.0, true);
+    assert_eq!((l0, r0), (l1, r1));
+    assert!(!margin_notes_fit(800.0, 740.0, 28.0));
 }
 
 #[::core::prelude::v1::test]
-fn anno_drawer_overlays_when_column_would_break_floor() {
-    for pane in [360.0, 400.0, 480.0, 600.0, 700.0, 709.0] {
-        assert_eq!(
-            anno_drawer_mode(pane, 740.0, None),
-            AnnoDrawerMode::Overlay,
-            "pane={pane}"
-        );
+fn quiet_margin_narrow_pane_folds_to_sheet_or_marks() {
+    use super::annotations::layout::{
+        annotation_fold_marks_visible, annotation_sheet_height, annotation_sheet_needed,
+        margin_notes_fit, SHEET_MAX_H, SHEET_MIN_H,
+    };
+    // 宽窗放得下边注：不需要底部卡片条。
+    assert!(!annotation_sheet_needed(true, true, false, margin_notes_fit(1800.0, 740.0, 28.0)));
+    // 窄窗放不下：打开时底部卡片条承接；关闭时出现行侧折叠标记。
+    let fits = margin_notes_fit(900.0, 740.0, 28.0);
+    assert!(!fits);
+    assert!(annotation_sheet_needed(true, true, false, fits));
+    assert!(annotation_fold_marks_visible(false, fits, true));
+    assert!(!annotation_fold_marks_visible(true, fits, true), "展开卡片条后不再叠行侧标记");
+    assert!(!annotation_fold_marks_visible(false, true, true), "放得下时无行侧标记");
+    // 快照视图不用 GPUI 底部卡片条（由快照页内随文边注层 / 窄窗浮层承接）。
+    assert!(!annotation_sheet_needed(true, true, true, true));
+    assert!(!annotation_sheet_needed(false, true, true, true));
+    assert!(!annotation_sheet_needed(true, false, true, false));
+    // 卡片条高度随视口收拢且有上下限。
+    for h in [420.0_f32, 660.0, 860.0, 1200.0, 2000.0] {
+        let sh = annotation_sheet_height(h);
+        assert!((SHEET_MIN_H..=SHEET_MAX_H).contains(&sh), "h={h} sheet={sh}");
+        assert!(sh <= h * 0.5, "h={h} sheet={sh} 不应占满半屏以上");
     }
-    // 版宽设置不影响门槛：下限取常规档的一半，收窄后低于下限即转浮层。
-    assert_eq!(
-        anno_drawer_mode(709.0, 620.0, None),
-        AnnoDrawerMode::Overlay
-    );
-    assert_eq!(
-        anno_drawer_mode(710.0, 880.0, None),
-        AnnoDrawerMode::SideBySide
-    );
-}
-
-#[::core::prelude::v1::test]
-fn anno_drawer_mode_hysteresis_band() {
-    use AnnoDrawerMode::{Overlay, SideBySide};
-    // 已并排：正文跌到下限以下才转浮层。
-    assert_eq!(anno_drawer_mode(710.0, 740.0, Some(SideBySide)), SideBySide);
-    assert_eq!(anno_drawer_mode(709.0, 740.0, Some(SideBySide)), Overlay);
-    // 已浮层：正文宽过「下限 + 滞回带」（402）才回并排。
-    assert_eq!(anno_drawer_mode(740.0, 740.0, Some(Overlay)), Overlay);
-    assert_eq!(anno_drawer_mode(741.0, 740.0, Some(Overlay)), Overlay);
-    assert_eq!(anno_drawer_mode(742.0, 740.0, Some(Overlay)), SideBySide);
-}
-
-#[::core::prelude::v1::test]
-fn anno_drawer_never_compresses_column_below_floor() {
-    // 全宽度扫描：并排必保正文 ≥ 下限；浮层时正文几何与抽屉关闭完全一致。
-    let mut pane = 360.0;
-    while pane <= 1600.0 {
-        let mode = anno_drawer_mode(pane, 740.0, None);
-        let (l, r) = reader_column_pads(pane, 740.0, reader_side_pad(pane));
-        let closed_text = (pane - l - r).max(0.0);
-        if mode == AnnoDrawerMode::SideBySide {
-            assert!(
-                anno_text_width(pane, 740.0) + 0.01 >= MIN_READING_COL_W,
-                "pane={pane} 并排跌破下限"
-            );
-        } else if pane >= 434.0 {
-            // 浮层时正文保持关闭抽屉的满宽；434（对称 32 侧距下的下限宽度）
-            // 以下是窗口物理下限，无法再保。
-            assert!(
-                closed_text + 0.01 >= MIN_READING_COL_W,
-                "pane={pane} 浮层正文 {closed_text} 跌破下限"
-            );
-        }
-        pane += 2.0;
-    }
+    assert!(annotation_sheet_height(860.0) > annotation_sheet_height(660.0));
 }
 
 #[::core::prelude::v1::test]

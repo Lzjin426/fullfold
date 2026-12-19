@@ -603,6 +603,12 @@ impl AppView {
                     });
                     continue;
                 }
+                // 快照页内查找命中回报（总数 / 激活下标）：回填查找条计数。
+                if let Some(ev) = crate::snapshot_webview::parse_snapshot_find_message(&message) {
+                    let alive = this.update(cx, |this, cx| this.apply_snapshot_find_report(ev.query, ev.total, ev.active, cx));
+                    if alive.is_err() { break; }
+                    continue;
+                }
                 // 视频播放页全部 IPC（进度 / 实测尺寸 / 音量倍速记忆 / 灯箱 / 右键菜单）。
                 if crate::snapshot_webview::parse_video_ipc_message(&message).is_some() {
                     let alive = this.update_in(cx, |this, window, cx| {
@@ -617,9 +623,7 @@ impl AppView {
                             this.handle_video_ipc_event(event, window, cx);
                         }
                     });
-                    if alive.is_err() {
-                        break;
-                    }
+                    if alive.is_err() { break; }
                     continue;
                 }
                 // 快照页标注双向同步：DOM 就绪、新建、改样式/颜色/批注、删除、聚焦。
@@ -660,10 +664,10 @@ impl AppView {
                         AnnoMsg::Focus { id } => {
                             this.focus_annotation_from_snapshot(&id, cx);
                         }
+                        AnnoMsg::Open => this.set_reader_annotations_visible(true, cx),
+                        AnnoMsg::Close => this.set_reader_annotations_visible(false, cx),
                     });
-                    if alive.is_err() {
-                        break;
-                    }
+                    if alive.is_err() { break; }
                     continue;
                 }
                 // 快照页链接 / 平台按钮：宿主再次校验协议白名单后交系统默认浏览器。
@@ -678,9 +682,7 @@ impl AppView {
                         }
                         cx.notify();
                     });
-                    if alive.is_err() {
-                        break;
-                    }
+                    if alive.is_err() { break; }
                     continue;
                 }
                 // 快照页内一次性配图菜单开合状态：只更新诊断态，不触碰遮挡矩阵。
@@ -690,9 +692,7 @@ impl AppView {
                     let alive = this.update(cx, |this, cx| {
                         this.apply_snapshot_menu_state(menu_state, cx);
                     });
-                    if alive.is_err() {
-                        break;
-                    }
+                    if alive.is_err() { break; }
                     continue;
                 }
                 // 快照页内一次性配图菜单点击：只认本条目真实已存本地配图并走统一入库流程。
@@ -702,9 +702,7 @@ impl AppView {
                     let alive = this.update(cx, |this, cx| {
                         this.handle_snapshot_adopt_message(adopt, cx);
                     });
-                    if alive.is_err() {
-                        break;
-                    }
+                    if alive.is_err() { break; }
                     continue;
                 }
                 let Some(src) =

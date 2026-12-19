@@ -270,6 +270,30 @@ pub(crate) fn apply_after_list(
         }
     }
 
+    // 真窗口视觉巡检：多选（`multi=id1|id2`，与列表 Cmd/Shift 多选同一条加载路径）。
+    if let Some(list) = value(&spec, "multi") {
+        let ids: Vec<String> = list
+            .split('|')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect();
+        let valid: Vec<String> = ids
+            .into_iter()
+            .filter(|id| app.collection.items.iter().any(|i| &i.id == id))
+            .collect();
+        if !valid.is_empty() {
+            app.collection.anchor_ix = app
+                .collection
+                .items
+                .iter()
+                .position(|i| i.id == valid[0]);
+            app.collection.selection = valid;
+            app.load_selection();
+            cx.notify();
+        }
+    }
+
     // 搜索 P1 截图证据：就地搜索词 / 条件芯片 / Ctrl+K 面板。
     if let Some(text) = value(&spec, "search") {
         app.apply_inplace_search_text(&text, window, cx);

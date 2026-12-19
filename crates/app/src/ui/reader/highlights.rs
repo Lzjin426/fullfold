@@ -24,9 +24,8 @@ impl AppView {
         let display_markdown = clip.display_markdown.clone();
         // 页内查找只是视图层叠加：命中区间在这里并入同一次 set_range_highlights，
         // 用户划词高亮数据一字不动，关闭查找条即恢复原样。
-        let find = clip
-            .find
-            .open
+        // 快照模式由页面 DOM 自己查找并回报计数，绝不能被隐藏正文的本地命中覆盖。
+        let find = (clip.view_mode == ReaderViewMode::Clean && clip.find.open)
             .then(|| (clip.find.run.query.clone(), clip.find.run.active));
         let matches = tv.update(cx, |state, cx| {
             let rendered = state.rendered_text();

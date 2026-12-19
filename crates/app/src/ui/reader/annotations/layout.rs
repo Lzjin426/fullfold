@@ -1,12 +1,12 @@
-//! 旁浮边注的几何与防重叠纵向推挤（纯函数，便于单测）。
+//! Quiet 风格随文边注的几何、防重叠纵向推挤与窄窗收纳（纯函数，便于单测）。
 //!
-//! 静默克制：边注与正文共用画布底色，不加竖分隔线；宽屏把正文列整体左移，
-//! 同时保持 `content_w` 不变，换行位置与图片版位零跳动。
+//! 与正文共用画布底色，不加竖分隔线、不新开整高右栏；空间足够时边注贴在
+//! 右侧留白并保持正文列宽不变；放不下时收拢为行侧标记，按需展开底部卡片条。
 
 use super::*;
 
-/// 单张边注卡宽度（比旧抽屉 276 更轻盈）。
-pub(crate) const MARGIN_NOTE_W: f32 = 236.0;
+/// 单张边注卡宽度（对齐参考 03 右侧留白边注尺度）。
+pub(crate) const MARGIN_NOTE_W: f32 = 264.0;
 /// 正文右缘与卡片左缘的呼吸间距。
 pub(crate) const MARGIN_GAP: f32 = 24.0;
 /// 预留给 TextView 贴右缘原生滚动条，绝不遮挡拖动。
@@ -20,9 +20,52 @@ pub(crate) const MARGIN_SAFE_Y: f32 = 8.0;
 /// 正文右缘与卡片之间需要的总预留。
 pub(crate) const MARGIN_RESERVE: f32 = MARGIN_GAP + MARGIN_NOTE_W + SCROLLBAR_GUTTER;
 
+/// 窄窗底部卡片条高度：按可用高度约 37% 收拢，不占独立右栏。
+pub(crate) const SHEET_MIN_H: f32 = 170.0;
+pub(crate) const SHEET_MAX_H: f32 = 340.0;
+pub(crate) fn annotation_sheet_height(viewport_h: f32) -> f32 {
+    ((viewport_h - 116.0).max(0.0) * 0.37).clamp(SHEET_MIN_H, SHEET_MAX_H)
+}
+
+/// 随文边注卡片层是否应绘制：查找条或排版弹层打开时暂时让位，
+/// 正文仍保留边注区留白，避免开关浮层造成正文重排跳动。
+pub(crate) fn margin_layer_should_render(
+    margin_visible: bool,
+    find_open: bool,
+    typography_open: bool,
+) -> bool {
+    margin_visible && !find_open && !typography_open
+}
+
+/// 窄窗底部卡片条是否打开：只有纯净阅读放不下随文边注时，用底部卡片条承接，
+/// 绝不退回独立右栏；网页快照由快照页内同画布随文边注层 / 窄窗浮层承载，不用 GPUI 底栏。
+pub(crate) fn annotation_sheet_needed(
+    annotations_open: bool,
+    is_article: bool,
+    snapshot_mode: bool,
+    margin_visible: bool,
+) -> bool {
+    annotations_open && is_article && !snapshot_mode && !margin_visible
+}
+
+/// 窄窗收拢态的行侧标记是否显示：标注面板关闭且放不下边注时出现，
+/// 点击或按顶栏入口后展开底部卡片条。
+pub(crate) fn annotation_fold_marks_visible(
+    annotations_open: bool,
+    fits: bool,
+    has_highlights: bool,
+) -> bool {
+    has_highlights && !annotations_open && !fits
+}
+
 /// 边注卡在窗口里的左缘。
 pub(crate) fn margin_card_left(pane_left: f32, pane_w: f32) -> f32 {
     pane_left + (pane_w - SCROLLBAR_GUTTER - MARGIN_NOTE_W).max(0.0)
+}
+
+/// 窄窗行侧折叠标记左缘：按真实阅读面板宽夹紧，标记（约 20px）不越过 pane 右缘。
+pub(crate) fn fold_mark_left(pane_left: f32, pane_w: f32) -> f32 {
+    pane_left + (pane_w - 28.0).max(0.0)
 }
 
 /// 当前面板宽度下是否放得下边注：对称居中放得下，或正文可左移仍保持版宽。
@@ -121,36 +164,51 @@ pub(crate) struct MarginCard {
 
 /// 编辑态卡片的真实紧凑高度（自然贴合内容，不留底部大空白）。
 ///
-/// 组成：上内边距 9 + 引文行 20 + 段距 4 + 输入壳 60（Textarea 58 + 上下描边）
-/// + 段距 4 + 按钮行 24 + 下内边距 10 + 外框描边 2 ≈ 133，向上取整到 134 作为
+/// 组成：上内边距 12 + 引文至多两行 37 + 段距 7 + 输入壳 28
+/// + 段距 6 + 按钮行 24 + 下内边距 12 + 外框描边 2 ≈ 128，向上取整到 134 作为
 /// 布局避让估算，保证下方卡片既不被遮压，也不会无谓留白。
 pub(crate) const CARD_EDITOR_H: f32 = 134.0;
 
-/// 估算卡片高度：引文固定一行，批注按完整 CJK 加权行数估算（不截断上限，避免超长多卡 `.min_h` 撑开后重叠）；编辑态按紧凑编辑卡高度计。
+/// 批注正文最大可视高度（对齐主稿 `max-height:145px; overflow:auto`），超出改内部滚动。
+pub(crate) const NOTE_BODY_MAX_H: f32 = 145.0;
+/// 卡片底部常显操作行高度（8 色点 + 复制 / 定位 / 编辑 / 删除）。
+pub(crate) const CARD_ACTION_ROW_H: f32 = 24.0;
+const QUOTE_LINE_H: f32 = 18.6;
+const NOTE_LINE_H: f32 = 21.45;
+
+fn weighted_lines(text: &str, cols_per_line: f32) -> f32 {
+    let lines: f32 = text
+        .lines()
+        .map(|line| {
+            let cols: usize = line.chars().map(|c| if c.is_ascii() { 1 } else { 2 }).sum();
+            ((cols.max(1) as f32) / cols_per_line).ceil()
+        })
+        .sum();
+    lines.max(1.0)
+}
+
+/// 估算卡片高度：引文完整换行不截断；批注按加权行数估算且正文封顶 `NOTE_BODY_MAX_H`
+/// （超出内部滚动）；底部常显操作行固定 24px + 8px 上间距；编辑态按紧凑编辑卡高度计。
 pub(crate) fn estimate_card_height(note: &str, quote: &str, editing: bool) -> f32 {
-    // 编辑态不渲染批注正文块，高度与批注文本长短无关。
+    // 编辑态不渲染批注正文块与操作行，高度与批注文本长短无关。
     if editing {
         return CARD_EDITOR_H;
     }
-    let note_lines = if note.trim().is_empty() {
-        0.0
-    } else {
-        let lines: f32 = note
-            .lines()
-            .map(|line| {
-                let cols: usize = line.chars().map(|c| if c.is_ascii() { 1 } else { 2 }).sum();
-                ((cols.max(1)) as f32 / 22.0).ceil()
-            })
-            .sum();
-        lines.max(1.0)
-    };
-    // 9px 上下内边距 + 2px 边框 + 引文行 + 批注行（略留余量防止 `.min_h` 超过估算导致多卡重叠）。
-    let mut height = 20.0 + 20.0 + note_lines * 19.5;
+    let quote_lines = weighted_lines(quote, 38.0);
+    // 12px 上下内边距 + 2px 边框 + 引文行 + 批注块 + 常显操作行。
+    let mut height = 26.0 + quote_lines * QUOTE_LINE_H;
     if !note.trim().is_empty() {
-        height += 4.0;
+        let note_h = (weighted_lines(note, 36.0) * NOTE_LINE_H).min(NOTE_BODY_MAX_H);
+        height += 8.0 + note_h;
     }
-    let _ = quote;
+    height += 8.0 + CARD_ACTION_ROW_H;
     height.max(46.0)
+}
+
+/// 仅网页快照的未锚定卡片：比常规卡多一行「仅网页快照」标记。
+pub(crate) fn estimate_unanchored_height(note: &str, editing: bool) -> f32 {
+    let base = estimate_card_height(note, "", editing);
+    if editing { base } else { base + 22.0 }
 }
 
 /// 防重叠纵向推挤。

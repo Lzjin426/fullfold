@@ -139,12 +139,18 @@ impl AppView {
         } else {
             None
         };
-        let site = site_name(item.source_url.as_deref()).unwrap_or_else(|| crate::i18n::t("文章").into());
-        let date_short = fmt_relative_date(item.added_at);
-        let meta_line = format!("{site} · {date_short}");
-        let drag_payload = self.make_drag_payload(&id);
         // 视频卡片四态所需快照：下载中 / 失败 / 已下载，均来自后台消息维护的界面态。
         let is_video = item.kind == ItemKind::Video || (item.kind == ItemKind::Article && item.platform.is_some());
+        let site = site_name(item.source_url.as_deref()).unwrap_or_else(|| {
+            if is_video {
+                crate::i18n::t("视频").into()
+            } else {
+                crate::i18n::t("文章").into()
+            }
+        });
+        let date_short = fmt_clip_card_date(item.added_at);
+        let meta_line = format!("{site} · {date_short}");
+        let drag_payload = self.make_drag_payload(&id);
         let video_ready = item.video_ready;
         let video_dl = self
             .video
@@ -318,14 +324,19 @@ impl AppView {
                         .bottom(px(8.))
                         .h(px(22.))
                         .min_w(px(22.))
-                        .px(px(4.))
+                        .px(px(5.))
                         .rounded(px(6.))
                         .bg(hsla(0., 0., 0., 0.58))
                         .flex()
                         .items_center()
                         .justify_center()
-                        .gap(px(3.))
+                        .gap(px(4.))
                 };
+                // 最新稿时长角标：播放三角 + 两位分/秒（如 01:24）。
+                let duration_label = (item.duration_ms > 0).then(|| {
+                    let seconds = item.duration_ms / 1000;
+                    format!("{:02}:{:02}", seconds / 60, seconds % 60)
+                });
                 let stop_down = cx.listener(|_, _: &MouseDownEvent, _, cx| {
                     cx.stop_propagation();
                 });
@@ -362,13 +373,38 @@ impl AppView {
                             this.start_video_download(retry_id.clone(), cx);
                         }))
                         .child(icon_el(IconName::RefreshCw, 12., hsla(0., 0., 1., 0.94)))
+                } else if let Some(label) = duration_label {
+                    // 时长角标：播放三角 + mm:ss（未下载时点击仍保留下载入口）。
+                    let badge = badge_base()
+                        .px(px(6.))
+                        .gap(px(4.))
+                        .child(icon_el(IconName::Play, 9.5, hsla(0., 0., 1., 0.96)))
+                        .child(
+                            div()
+                                .text_size(px(10.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(hsla(0., 0., 1., 0.96))
+                                .child(label),
+                        );
+                    if video_ready {
+                        badge.id("clipvid:ready")
+                    } else {
+                        let dl_id = id.clone();
+                        badge
+                            .id("clipvid:download")
+                            .cursor_pointer()
+                            .on_mouse_down(MouseButton::Left, stop_down)
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.start_video_download(dl_id.clone(), cx);
+                            }))
+                    }
                 } else if video_ready {
-                    // 已下载：播放标识；点卡片本身即进入阅读区播放。
+                    // 已下载但暂无时长：播放标识；点卡片本身即进入阅读区播放。
                     badge_base()
                         .id("clipvid:ready")
                         .child(icon_el(IconName::Play, 11., hsla(0., 0., 1., 0.94)))
                 } else {
-                    // 未下载：手动下载入口。
+                    // 未下载且暂无时长：手动下载入口。
                     let dl_id = id.clone();
                     badge_base()
                         .id("clipvid:download")
@@ -379,11 +415,6 @@ impl AppView {
                         }))
                         .child(icon_el(IconName::Download, 12., hsla(0., 0., 1., 0.94)))
                 };
-                let badge = if item.duration_ms > 0 && video_dl.is_none() && !video_fail {
-                    let seconds = item.duration_ms / 1000;
-                    badge.text_size(px(10.)).text_color(hsla(0., 0., 1., 0.94))
-                        .child(format!("{}:{:02}", seconds / 60, seconds % 60))
-                } else { badge };
                 cover = cover.child(badge);
             }
 
@@ -428,8 +459,13 @@ impl AppView {
 
         body = body.child(top_text);
 
-        // 底行：站点图标 · 站点 · 相对时间 + 高亮数徽标（保持干净，无星标杂项）
+        // 底行：来源图标 · 站点 · 月/日 + 高亮数徽标；视频卡统一用圆形播放图标。
         let site_row = site_row_icon(item.site_icon.as_deref());
+        let source_icon: AnyElement = if is_video {
+            icon_el(IconName::CirclePlay, 11., p.text_tertiary).into_any_element()
+        } else {
+            site_row_icon_el(site_row, &p)
+        };
         body = body.child(
             h_flex()
                 .gap(px(6.))
@@ -441,7 +477,7 @@ impl AppView {
                         .items_center()
                         .min_w(px(0.))
                         .flex_1()
-                        .child(site_row_icon_el(site_row, &p))
+                        .child(source_icon)
                         .child(
                             div()
                                 .text_size(px(10.5))

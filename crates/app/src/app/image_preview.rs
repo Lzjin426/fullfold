@@ -13,6 +13,7 @@ impl AppView {
         };
         let p = self.palette;
         let adopt_entry = self.image_preview_adopt_entry();
+        let can_pick_images = adopt_entry.is_some();
         let frame = crate::motion::overlay_frame(prog);
         let (_, _, card_w, card_h) =
             crate::ui::overlay::quicklook_card_rect(self.viewport_w, self.viewport_h);
@@ -55,6 +56,31 @@ impl AppView {
                     cx.notify();
                 }))
         });
+        let pick_button = can_pick_images.then(|| {
+            let key = "sp:pick";
+            let hover = self.hover_value(key);
+            div()
+                .id(key)
+                .h(px(28.))
+                .px(px(8.))
+                .rounded(px(6.))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .cursor_pointer()
+                .bg(alpha_mul(p.hover, hover))
+                .text_size(px(11.5))
+                .text_color(p.text_secondary)
+                .child(crate::i18n::t("挑选配图"))
+                .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                    this.set_hover_target(key, if *hovered { 1. } else { 0. });
+                    cx.notify();
+                }))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.close_image_preview();
+                    this.open_image_pick_sheet(cx);
+                }))
+        });
         let mut header = h_flex()
             .flex_shrink_0()
             .h(px(header_h))
@@ -81,6 +107,9 @@ impl AppView {
                     ),
             );
         if let Some(button) = adopt_button {
+            header = header.child(button);
+        }
+        if let Some(button) = pick_button {
             header = header.child(button);
         }
         let header = header.child(

@@ -2,10 +2,10 @@ use super::*;
 
 #[::core::prelude::v1::test]
 fn margin_fits_symmetric_and_elastic_but_never_breaks_column() {
-    // medium 版宽 740、常规侧距 28：1236 起完全居中；1008 起弹性左移。
-    assert!(margin_notes_fit(1236.0, 740.0, 28.0));
-    assert!(margin_notes_fit(1008.0, 740.0, 28.0));
-    assert!(!margin_notes_fit(1007.0, 740.0, 28.0));
+    // medium 版宽 740、常规侧距 28：按 MARGIN_RESERVE 计算 1292 起完全居中；1036 起弹性左移。
+    assert!(margin_notes_fit(1292.0, 740.0, 28.0));
+    assert!(margin_notes_fit(1036.0, 740.0, 28.0));
+    assert!(!margin_notes_fit(1035.0, 740.0, 28.0));
     let (l, r) = reader_column_pads_with_margin(1500.0, 740.0, 28.0, true);
     let (sl, sr) = reader_column_pads(1500.0, 740.0, 28.0);
     assert_eq!((l, r), (sl, sr), "对称区间不移动正文");
@@ -56,7 +56,7 @@ fn card_height_estimate_has_room_for_notes_and_compact_editor() {
     // 编辑态是紧凑自然高度（旧估算 46+122=168 会在按钮下方留出约 38px 空白）。
     assert_eq!(editing, CARD_EDITOR_H);
     assert!((128.0..=140.0).contains(&editing), "editing={editing}");
-    assert!(editing > one + 40.0);
+    assert!(editing > one + 20.0);
     assert!(editing < 168.0);
     // 编辑态高度不受批注文本长短影响。
     assert_eq!(
@@ -65,11 +65,15 @@ fn card_height_estimate_has_room_for_notes_and_compact_editor() {
     );
     let long = estimate_card_height(&"字".repeat(100), "引文", false);
     assert!(long > one);
-    // 超长 40 行中文边注不截断上限，且多卡防重叠间距严格成立。
+    // 超长中文批注正文封顶 NOTE_BODY_MAX_H（超出由卡片内部滚动承接），不再无限撑高卡片。
     let huge_note = (0..40).map(|_| "这是一段超长中文批注测试").collect::<Vec<_>>().join("\n");
     let h0 = estimate_card_height(&huge_note, "引文", false);
     let h1 = estimate_card_height(&huge_note, "引文", false);
-    assert!(h0 > 1200.0, "40 行超长中文批注不应被 24 行上限截断: h0={h0}");
+    let capped = 26.0 + 18.6 + 8.0 + NOTE_BODY_MAX_H + 8.0 + CARD_ACTION_ROW_H;
+    assert!(h0 <= capped + 0.01, "长批注正文高度应封顶: h0={h0}");
+    assert!((h0 - capped).abs() < 0.01, "长批注应封顶到可滚视口: h0={h0}, capped={capped}");
+    assert_eq!(h0, h1);
+    // 封顶后多卡防重叠间距仍严格成立。
     let placed = layout_margin_cards(
         &[
             MarginCard { index: 0, anchor: 100.0, height: h0 },
@@ -81,6 +85,22 @@ fn card_height_estimate_has_room_for_notes_and_compact_editor() {
         MARGIN_CARD_GAP,
     );
     assert!(placed[1].1 - placed[0].1 >= h0 + MARGIN_CARD_GAP - 0.01);
+}
+
+#[::core::prelude::v1::test]
+fn card_height_wraps_full_quote_and_reserves_always_visible_action_row() {
+    assert_eq!(CARD_ACTION_ROW_H, 24.0);
+    // 底部常显操作行（8 色点 + 4 个图标按钮）固定占 8px 段距 + 24px 行高。
+    let base = estimate_card_height("", "引文", false);
+    assert!((base - (26.0 + 18.6 + 8.0 + CARD_ACTION_ROW_H)).abs() < 0.01);
+    let with_note = estimate_card_height("批注", "引文", false);
+    assert!((with_note - base - (8.0 + 21.45)).abs() < 0.01);
+    // 引文完整换行，不截断为两行：长引文按加权行数计入高度。
+    let short_quote = "一句引文";
+    let long_quote = "这一句引文故意写得非常长用来验证完整换行不会被截断".repeat(4);
+    let short_h = estimate_card_height("批注", short_quote, false);
+    let long_h = estimate_card_height("批注", &long_quote, false);
+    assert!(long_h > short_h + 18.6 * 4.0, "长引文必须按完整换行撑高: {short_h} -> {long_h}");
 }
 
 fn assert_no_overlap(cards: &[MarginCard], placed: &[(usize, f32)], gap: f32) {
@@ -230,5 +250,21 @@ fn scroll_plan_has_non_negative_coords_scroll_range_and_reaches_first_last_activ
         let p_small = build_margin_scroll_plan(&small, None, top, bottom, MARGIN_CARD_GAP, 300.0);
         assert_eq!(p_small.max_scroll, 0.0);
         assert_eq!(p_small.target_scroll, Some(0.0));
+    }
+}
+
+#[::core::prelude::v1::test]
+fn fold_mark_left_stays_inside_real_narrow_pane() {
+    use super::fold_mark_left;
+    // 1040×660 展开信息栏时真实阅读面板约 283（x0=460）：标记 20px 必须完全落在 pane 内，不压信息栏。
+    let pane_x0 = 460.0_f32;
+    let pane_w = 283.0_f32;
+    let left = fold_mark_left(pane_x0, pane_w);
+    assert!(left + 20.0 <= pane_x0 + pane_w + 0.01, "fold mark right {}", left + 20.0);
+    assert!(left >= pane_x0 + pane_w - 28.0 - 0.01);
+    for pane_w in [120.0_f32, 180.0, 283.0, 400.0] {
+        let l = fold_mark_left(100.0, pane_w);
+        assert!(l + 20.0 <= 100.0 + pane_w + 0.01 || pane_w < 20.0);
+        assert!(l >= 100.0 - 0.01);
     }
 }

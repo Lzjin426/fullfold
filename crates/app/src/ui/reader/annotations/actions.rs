@@ -96,8 +96,8 @@ impl AppView {
             .unwrap_or(initial);
         let input = cx.new(|cx| {
             let mut st = TextareaState::new(window, cx)
-                .placeholder(crate::i18n::t("写下你的批注…"))
-                .auto_grow(2, 6)
+                .placeholder(crate::i18n::t("写批注，回车保存"))
+                .auto_grow(1, 6)
                 .submit_on_enter(true);
             if !initial.is_empty() {
                 st.set_value(initial, window, cx);
@@ -187,7 +187,6 @@ impl AppView {
             };
             item.highlights.push(hl);
             item.highlights.sort_by_key(|h| h.start);
-            clip.margin_user_collapsed = false;
             (item.id.clone(), item.highlights.clone())
         };
         self.sync_clip_highlights(cx);
@@ -628,6 +627,14 @@ impl AppView {
 
     /// 快照页点击已有标注：只联动激活状态，绝不打开纯净页的悬浮工具条。
     pub fn focus_annotation_from_snapshot(&mut self, hl_id: &str, cx: &mut Context<Self>) {
+        let exists = self
+            .clip_reader
+            .as_ref()
+            .and_then(|c| c.item.as_ref())
+            .is_some_and(|item| item.highlights.iter().any(|h| h.id == hl_id));
+        if !exists {
+            return;
+        }
         if let Some(clip) = &mut self.clip_reader {
             clip.active_hl_id = Some(hl_id.to_string());
             clip.active_hl_pill_open = false;

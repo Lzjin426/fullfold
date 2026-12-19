@@ -102,6 +102,8 @@ pub const RADIUS_CHIP: f32 = 6.0;
 pub const RADIUS_TROUGH: f32 = 10.0;
 /// 顶部 Toast。
 pub const RADIUS_TOAST: f32 = 14.0;
+/// 轻浮层 / 排版弹层外壳。
+pub const RADIUS_POPOVER: f32 = 14.0;
 /// 右上角持久通知卡。
 pub const RADIUS_NOTIFICATION: f32 = 16.0;
 /// 胶囊 / 圆形（渲染层按全圆角处理）。

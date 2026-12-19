@@ -111,7 +111,7 @@ impl AppView {
             .track_focus(&self.toolbar_search_focus)
             .border_1()
             .border_color(transparent())
-            .focus(move |style| style.border_color(p.accent))
+            .focus_visible(move |style| style.border_color(p.accent))
             .relative()
             .h(px(metrics::TOOLBAR_PILL_BTN_H))
             .gap(px(5.))

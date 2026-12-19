@@ -1,7 +1,5 @@
 //! 剪藏配图目录、批量挑选入库与图库出处解析的应用层流程。
 
-use std::collections::HashSet;
-
 use crate::*;
 use crate::state::clip_images::{
     CLIP_IMAGE_BACKFILL_LIMIT, CLIP_IMAGE_PAGE_LIMIT, CLIP_IMAGE_RETRY_LIMIT,
@@ -404,22 +402,20 @@ impl AppView {
         if item.kind != ItemKind::Article || item.id != clip.id {
             return;
         }
-        let dests = image_adopt::article_image_dests(item, clip.markdown.as_deref());
-        if dests.is_empty() {
+        let Some((sheet, dests)) = crate::ui::image_pick::build_image_pick_sheet(
+            item,
+            clip.markdown.as_deref(),
+        ) else {
             self.show_notice(crate::i18n::t("这篇剪藏没有可加入图库的正文配图").to_string());
             return;
-        }
-        let article_id = clip.id.clone();
-        let title = item.title.clone();
-        let needs_query = clip.image_adopt.dests != dests || clip.image_adopt.statuses.is_empty();
+        };
+        let needs_query =
+            clip.image_adopt.dests != dests || clip.image_adopt.statuses.is_empty();
+        let article_id = sheet.article_id.clone();
         if needs_query {
-            self.request_article_image_statuses(article_id.clone(), dests, cx);
+            self.request_article_image_statuses(article_id, dests, cx);
         }
-        self.clip_images.pick = Some(state::clip_images::ImagePickSheet {
-            article_id,
-            article_title: title,
-            selected: HashSet::new(),
-        });
+        self.clip_images.pick = Some(sheet);
         cx.notify();
     }
 

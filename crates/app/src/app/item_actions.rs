@@ -216,33 +216,6 @@ impl AppView {
         cx.notify();
     }
 
-    pub fn add_items_to_folder(&mut self, ids: Vec<ItemId>, folder_id: FolderId, cx: &mut Context<Self>) {
-        if ids.is_empty() {
-            return;
-        }
-        let folder_name = self
-            .collection.folders
-            .iter()
-            .find(|f| f.id == folder_id)
-            .map(|f| f.name.clone())
-            .unwrap_or_else(|| crate::i18n::t("文件夹").into());
-        let count = ids.len();
-        let patch = Patch {
-            add_folders: vec![folder_id],
-            ..Default::default()
-        };
-        if ids.len() == 1 {
-            self.bg.send(Job::Patch {
-                id: ids[0].clone(),
-                patch,
-            });
-        } else {
-            self.bg.send(Job::PatchMany { ids, patch });
-        }
-        self.show_notice(crate::i18n::tf("已将 {count} 项归入「{folder_name}」", &[("count", format!("{}", count)), ("folder_name", format!("{}", folder_name))]));
-        cx.notify();
-    }
-
     pub fn add_tag_to_items(&mut self, ids: Vec<ItemId>, tag: String, cx: &mut Context<Self>) {
         if ids.is_empty() {
             return;

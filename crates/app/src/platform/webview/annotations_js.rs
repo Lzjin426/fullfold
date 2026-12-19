@@ -10,9 +10,9 @@ use crate::api::Highlight;
 
 use super::annotations_js_script::ANNOTATIONS_JS;
 
-/// 注入到快照页的标注脚本。
+/// 注入到快照页的标注脚本（主脚本 + 随文边注层脚本）。
 pub fn annotations_js() -> String {
-    ANNOTATIONS_JS.to_string()
+    format!("{ANNOTATIONS_JS}\n{}", super::annotations_margin_js::ANNOTATIONS_MARGIN_JS)
 }
 
 fn hex(v: u32) -> String {
@@ -24,11 +24,29 @@ pub fn annotations_sync_payload(highlights: &[Highlight], is_dark: bool) -> Stri
     annotations_sync_payload_for_lang(highlights, is_dark, crate::i18n::lang())
 }
 
+/// 带视图状态的载荷：宽窗快照随文边注层由 `notes_open` 驱动开合。
+pub fn annotations_sync_payload_for_view(
+    highlights: &[Highlight],
+    is_dark: bool,
+    notes_open: bool,
+) -> String {
+    payload_with_lang(highlights, is_dark, crate::i18n::lang(), notes_open)
+}
+
 /// 以显式语言生成载荷；测试可绕开全局语言状态做确定性断言。
 pub(crate) fn annotations_sync_payload_for_lang(
     highlights: &[Highlight],
     is_dark: bool,
     lang: crate::i18n::Lang,
+) -> String {
+    payload_with_lang(highlights, is_dark, lang, false)
+}
+
+fn payload_with_lang(
+    highlights: &[Highlight],
+    is_dark: bool,
+    lang: crate::i18n::Lang,
+    notes_open: bool,
 ) -> String {
     let english = lang == crate::i18n::Lang::En;
     let tr = |zh: &'static str| crate::i18n::translate_for(lang, zh);
@@ -69,10 +87,11 @@ pub(crate) fn annotations_sync_payload_for_lang(
         .collect();
     serde_json::json!({
         "dark": is_dark,
+        "notes_open": notes_open,
         "highlights": items,
         "palette": palette,
         "ui": {
-            "add_note": tr("加批注"),
+            "add_note": tr("写批注"),
             "edit_note": tr("改批注"),
             "copy": tr("复制"),
             "delete": tr("删除"),
@@ -80,8 +99,13 @@ pub(crate) fn annotations_sync_payload_for_lang(
             "cancel": tr("取消"),
             "note_placeholder": tr("写下你的批注…"),
             "style_highlight": tr("高亮"),
-            "style_underline": tr("横线"),
-            "style_wavy": tr("波浪"),
+            "style_underline": tr("下划线"),
+            "notes_title": tr("划词标注"),
+            "snapshot_only": tr("仅网页快照标注"),
+            "snapshot_only_badge": tr("仅网页快照"),
+            "copy_all": tr("复制全部"),
+            "collapse": tr("收起"),
+            "locate": tr("定位"),
         },
     })
     .to_string()
@@ -113,6 +137,10 @@ pub enum SnapshotAnnotationMessage {
     Delete { id: String },
     /// 点击/聚焦已有标注。
     Focus { id: String },
+    /// 窄窗点击行侧折叠标记：展开标注层（与顶栏入口同一状态）。
+    Open,
+    /// 收起标注层（快照页内轻量头部 / 窄窗卡片层关闭）。
+    Close,
 }
 
 fn text_field(obj: &serde_json::Value, key: &str, max_chars: usize) -> String {
@@ -181,6 +209,8 @@ pub fn parse_annotation_message(raw: &str) -> Option<SnapshotAnnotationMessage> 
             let id = text_field(&value, "id", 96);
             (!id.trim().is_empty()).then_some(SnapshotAnnotationMessage::Focus { id })
         }
+        "anno-open" => Some(SnapshotAnnotationMessage::Open),
+        "anno-close" => Some(SnapshotAnnotationMessage::Close),
         _ => None,
     }
 }
@@ -276,5 +306,16 @@ mod tests {
         assert_eq!(parse_annotation_message(r#"{"type":"hl-create","quote":"  "}"#), None);
         assert_eq!(parse_annotation_message(r#"{"type":"hl-update","id":""}"#), None);
         assert_eq!(parse_annotation_message(r#"{"type":"other"}"#), None);
+        assert_eq!(
+            parse_annotation_message(r#"{"type":"anno-open"}"#),
+            Some(SnapshotAnnotationMessage::Open)
+        );
+        assert_eq!(
+            parse_annotation_message(r#"{"type":"anno-close"}"#),
+            Some(SnapshotAnnotationMessage::Close)
+        );
+        let pay = annotations_sync_payload_for_view(&[], false, true);
+        let val: serde_json::Value = serde_json::from_str(&pay).unwrap();
+        assert_eq!(val["notes_open"], true);
     }
 }

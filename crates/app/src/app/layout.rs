@@ -346,11 +346,13 @@ impl AppView {
             search_panel: self.navigation.search_panel.is_some(),
             archive_confirm: clip.map(|c| c.archive_confirm_open).unwrap_or(false),
             quiet_versions: self.quiet_integration.quiet_versions.is_some(),
-            find_bar: clip.is_some_and(|c| c.find.open),
-            toc_open: clip.is_some_and(|c| c.toc_open()),
-            anno_overlay: clip.is_some_and(|c| {
-                c.annotations_open && c.anno_mode == Some(ui::reader_pane::AnnoDrawerMode::Overlay)
+            // 快照查找条渲染在报头行内（WebView 上方），不遮挡原生子窗口，无需隐藏快照。
+            find_bar: clip.is_some_and(|c| {
+                c.find.open && c.view_mode == ui::reader_pane::ReaderViewMode::Clean
             }),
+            toc_open: clip.is_some_and(|c| c.toc_open()),
+            // 标注改走同画布随文边注 / 底部卡片条，不再有覆盖 WebView 的抽屉浮层。
+            anno_overlay: false,
         }
     }
 
@@ -698,9 +700,23 @@ impl AppView {
                 .and_then(|c| c.item.as_ref())
                 .map(|item| item.highlights.clone())
                 .unwrap_or_default();
-            let payload =
-                crate::snapshot_webview::annotations_sync_payload(&highlights, is_dark);
+            let notes_open = self
+                .clip_reader
+                .as_ref()
+                .map(|c| c.annotations_open)
+                .unwrap_or(false);
+            let payload = crate::snapshot_webview::annotations_sync_payload_for_view(
+                &highlights,
+                is_dark,
+                notes_open,
+            );
             self.snapshot_webview.sync_annotations(&payload);
+            let (find_open, find_query) = self
+                .clip_reader
+                .as_ref()
+                .map(|c| (c.find.open, c.find.run.query.clone()))
+                .unwrap_or((false, String::new()));
+            self.snapshot_webview.sync_find(find_open, &find_query);
             if let Some(clip) = self.clip_reader.as_ref() {
                 if let Some(item) = clip.item.as_ref().filter(|item| item.kind == ItemKind::Article) {
                     let adopt_payload = crate::snapshot_webview::adopt_sync_payload(

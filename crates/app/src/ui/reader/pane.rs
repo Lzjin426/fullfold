@@ -60,6 +60,26 @@ impl AppView {
             .map(|i| i.kind == ItemKind::Article)
             .unwrap_or(true);
         let hl_count = item_opt.as_ref().map(|i| i.highlights.len()).unwrap_or(0);
+        let has_snapshot = self
+            .clip_reader
+            .as_ref()
+            .map(|c| c.snapshot.is_some())
+            .unwrap_or(false);
+        let snapshot_mode = is_article
+            && has_snapshot
+            && self
+                .clip_reader
+                .as_ref()
+                .map(|c| c.view_mode == ReaderViewMode::Snapshot)
+                .unwrap_or(false);
+        let annotations_visible = annotations::margin::margin_toggle_visible(
+            is_article,
+            snapshot_mode,
+            hl_count,
+        );
+        // 页内查找在纯净阅读与网页快照都可用（快照由内嵌 WebView 内部查找；无内嵌能力平台隐藏）。
+        let find_visible = is_article
+            && (!snapshot_mode || crate::snapshot_webview::supported());
         let is_archived = item_opt
             .as_ref()
             .map(|i| i.status == ItemStatus::Archived)
@@ -75,20 +95,15 @@ impl AppView {
             .as_ref()
             .map(|c| c.archive_confirm_open)
             .unwrap_or(false);
-        let has_snapshot = self
-            .clip_reader
-            .as_ref()
-            .map(|c| c.snapshot.is_some())
-            .unwrap_or(false);
-        let snapshot_mode = is_article
-            && has_snapshot
-            && self
-                .clip_reader
-                .as_ref()
-                .map(|c| c.view_mode == ReaderViewMode::Snapshot)
-                .unwrap_or(false);
-        // 窄屏/快照打开面板后窗口变宽，或切换呈现回到宽屏时，自动恢复新版随文边注。
+        // 标注层：宽屏走右侧留白随文边注；放不下或快照走底部卡片条，不占独立右栏。
         let anno_open = self.sync_annotation_layout(snapshot_mode);
+        let margin_notes_on = self.margin_notes_visible_for(self.reader_pane_base_width());
+        let sheet_open = annotations::layout::annotation_sheet_needed(
+            anno_open,
+            is_article,
+            snapshot_mode,
+            margin_notes_on,
+        );
         let find_open = self
             .clip_reader
             .as_ref()
@@ -134,6 +149,11 @@ impl AppView {
             "更多（{k}）",
             &[("k", crate::ui::shortcuts::command_combo_label("reader.share"))],
         );
+        let annotations_tip = format!(
+            "{}（{}）",
+            crate::i18n::t("划词标注"),
+            crate::ui::shortcuts::command_combo_label("reader.annotations"),
+        );
         // 窗口控制区连续避让：信息栏并排展开后阅读栏不再贴窗右缘，
         // 右簇按钮随之收回，与图库顶栏 window_controls_avoid 同一规则。
         let controls_avoid = if !platform.window_controls_on_right {
@@ -153,7 +173,11 @@ impl AppView {
             .border_b_1()
             .border_color(p.divider)
             .bg(p.canvas);
-        header = header.pr(px(14.0 + controls_avoid));
+        header = header.pr(px(if margin_notes_on {
+            annotations::layout::SCROLLBAR_GUTTER + controls_avoid
+        } else {
+            14.0 + controls_avoid
+        }));
         if focus_mode && mac {
             header = header.pl(px(crate::MAC_TRAFFIC_LIGHT_SAFE_W));
         }
@@ -208,7 +232,7 @@ impl AppView {
 
         // 页内查找入口：仅纯净阅读显示；网页快照由内嵌 WebView 接管，不给入口。
         // 打开查找条时按钮保持柔和激活态，点击再次关闭。
-        if is_article && !snapshot_mode {
+        if find_visible {
             header = header.child(
                 self.reader_tool_btn(
                     "rp:find",
@@ -221,7 +245,7 @@ impl AppView {
                 .track_focus(&self.reader_find_focus)
                 .border_1()
                 .border_color(crate::palette::transparent())
-                .focus(move |style| style.border_color(p.accent))
+                .focus_visible(move |style| style.border_color(p.accent))
                 .on_hover(cx.listener(|this, h: &bool, _, cx| {
                     this.set_hover_target("rp:find", if *h { 1. } else { 0. });
                     if *h {
@@ -416,6 +440,11 @@ impl AppView {
             }
         }
 
+        if margin_notes_on
+            && let Some(item) = item_opt.as_ref()
+        {
+            header = header.child(self.render_annotation_margin_header(item, cx));
+        }
         #[cfg(feature = "devtools")]
         {
             header = header.child(crate::devtools::rect_probe(
@@ -432,7 +461,11 @@ impl AppView {
 
         // 纯图标顶栏的悬停说明：自绘轻量气泡，避免依赖未挂载的全局 tooltip 宿主。
         // 网页快照 / 视频播放模式下抑制向下伸入内容区的气泡，避免鼠标移过顶栏按钮触发闪烁。
-        let tip_base = 14.0 + controls_avoid;
+        let tip_base = (if margin_notes_on {
+            annotations::layout::SCROLLBAR_GUTTER + annotations::layout::MARGIN_NOTE_W + 4.0
+        } else {
+            14.0
+        }) + controls_avoid;
         let mut hover_tip: Option<(String, f32, bool)> = None;
         if crate::snapshot_webview::should_render_reader_hover_tip(
             snapshot_mode || video_mode,
@@ -447,12 +480,14 @@ impl AppView {
                 // 按当前实际渲染的右侧按钮倒序算槽位：单图剪藏没有排版/批注时不会错位。
                 let tools: Vec<(&str, &String)> = visible_reader_tools(
                     is_article,
-                    is_article && !snapshot_mode,
+                    find_visible,
+                    annotations_visible,
                 )
                     .into_iter()
                     .map(|key| match key {
                         "rp:find" => (key, &find_tip),
                         "rp:typo" => (key, &typo_tip),
+                        "rp:annotations" => (key, &annotations_tip),
                         "rp:archive" => (key, &archive_tip),
                         "rp:inspector" => (key, &inspector_tip),
                         _ => (key, &more_tip),
@@ -568,27 +603,17 @@ impl AppView {
 
         main_row = main_row.child(main_body);
 
-        if is_article && anno_open {
-            if let Some(item) = item_opt.clone() {
-                let overlay = self
-                    .clip_reader
-                    .as_ref()
-                    .map(|c| c.anno_mode == Some(AnnoDrawerMode::Overlay))
-                    .unwrap_or(false);
-                main_row =
-                    main_row.child(self.render_annotation_panel(&item, overlay, window, cx));
-            }
-        }
-        #[cfg(feature = "devtools")]
-        if !(is_article && anno_open) {
-            // 抽屉卸载后清空矩形探针，避免下一次读取到上一帧残留的抽屉位置。
-            self.devtools_hub.rects.reader_anno_drawer.set(None);
-        }
-
         outer = outer.child(main_row);
 
+        // 窄窗 / 网页快照底部标注卡片条：普通纵向布局占用底部空间，不占右栏、不挤压正文宽度。
+        if sheet_open
+            && let Some(item) = item_opt.as_ref()
+        {
+            outer = outer.child(self.render_annotation_sheet(item, cx));
+        }
+
         // 页内查找条：悬浮在阅读区右上角，绝对定位不挤动正文版面。
-        if let Some(find_bar) = self.render_reader_find_bar(cx) {
+        if let Some(find_bar) = self.render_reader_find_bar(false, cx) {
             outer = outer.child(find_bar);
         }
 
@@ -649,7 +674,7 @@ impl AppView {
 
         // ---------- 归档二次确认气泡（锚定顶栏归档按钮） ----------
         if archive_confirm_open && !is_archived {
-            let tools = visible_reader_tools(is_article, is_article && !snapshot_mode);
+            let tools = visible_reader_tools(is_article, find_visible, annotations_visible);
             let slot = tools.len().saturating_sub(1)
                 - tools
                     .iter()

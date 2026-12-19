@@ -2,6 +2,12 @@
 
 use super::*;
 
+/// 侧栏导航蓝框只在键盘模态下显示：鼠标点击容器带来的聚焦不画框，
+/// Tab / 方向键 / Enter 仍保留焦点与导航。
+pub(crate) fn sidebar_focus_ring_visible(focused: bool, keyboard: bool) -> bool {
+    focused && keyboard
+}
+
 impl AppView {
     pub(super) fn system_sidebar_rows(&self) -> &'static [(&'static str, IconName, NavSel)] {
         if self.space == AppSpace::Clips { &CLIPS_SYSTEM_NAVS } else { &GALLERY_SYSTEM_NAVS }
@@ -32,20 +38,14 @@ impl AppView {
     }
 }
 
-/// 侧栏键盘焦点框只在键盘输入模态下显示：鼠标点击侧栏任意位置/空白时
-/// GPUI 会自动聚焦 `side-scroll`，此时不画蓝框；Tab 循环与方向键导航照常显示。
-pub(crate) fn sidebar_focus_ring_visible(focused: bool, keyboard: bool) -> bool {
-    focused && keyboard
-}
-
 #[cfg(test)]
 mod tests {
     use super::sidebar_focus_ring_visible;
 
-    #[test]
-    fn sidebar_focus_ring_requires_keyboard_modality() {
-        assert!(sidebar_focus_ring_visible(true, true));
-        assert!(!sidebar_focus_ring_visible(true, false));
+    #[::core::prelude::v1::test]
+    fn sidebar_focus_ring_only_for_keyboard_modality() {
+        assert!(sidebar_focus_ring_visible(true, true), "键盘导航聚焦显示蓝框");
+        assert!(!sidebar_focus_ring_visible(true, false), "鼠标点侧栏不显示蓝框");
         assert!(!sidebar_focus_ring_visible(false, true));
         assert!(!sidebar_focus_ring_visible(false, false));
     }

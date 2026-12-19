@@ -16,11 +16,7 @@ impl AppView {
         } else {
             self.collection.content_w
         };
-        let mut pane_w = self.reader_pane_base_width();
-        // 抽屉并排时占掉右侧固定宽度；浮层模式不动正文几何（见 anno_drawer_mode）。
-        if self.anno_drawer_side_by_side() {
-            pane_w -= ANNO_DRAWER_W;
-        }
+        let pane_w = self.reader_pane_base_width();
         let compact = pane_w < COMPACT_PANE_W;
         // 窄窗只留出刻度条所需的对称侧距（刻度条贴在左缘 28px 内），
         // 目录卡展开时悬浮覆盖，不再长期挤占正文宽度。
@@ -38,7 +34,7 @@ impl AppView {
         }
     }
 
-    /// 阅读面板未扣除抽屉时的宽度。与真实布局同源：信息栏宽度按弹簧当前值取
+    /// 阅读面板宽度。与真实布局同源：信息栏宽度按弹簧当前值取
     /// （inspector.rs 以 spring.value 设宽），收起动画期间弹簧尚未归零，
     /// 若按 collapsed() 立即取 0 会把面板估宽，正文短暂变窄。
     pub(super) fn reader_pane_base_width(&self) -> f32 {
@@ -56,54 +52,33 @@ impl AppView {
         crate::overlay_pos::pane_width(self.viewport_w, sidebar, feed, inspector)
     }
 
-    /// 抽屉当前是否为并排占位（打开且未进入浮层模式）。
-    pub(super) fn anno_drawer_side_by_side(&self) -> bool {
-        self.clip_reader
-            .as_ref()
-            .map(|c| c.annotations_open && c.anno_mode != Some(AnnoDrawerMode::Overlay))
-            .unwrap_or(false)
-    }
-
-    /// 每帧渲染前归一标注布局：宽屏从窄屏/快照面板自动恢复随文边注，窄屏与快照
-    /// 统一使用右侧面板；返回面板当前是否打开。快照原生子窗口恒在 GPUI 层之上，固定并排。
+    /// 每帧渲染前归一标注状态：非文章收起；纯净阅读且没有任何标注时自动收起。
+    /// 打开后宽屏走随文边注，放不下或网页快照走底部卡片条。返回是否打开。
     pub(super) fn sync_annotation_layout(&mut self, snapshot_mode: bool) -> bool {
-        let pane_w = self.reader_pane_base_width();
-        let fits = snapshot_mode
-            || annotations::layout::margin_notes_fit(pane_w, self.reader_max_w(), reader_side_pad(pane_w));
-        let Some((is_article, hl_count, ann_open, collapsed)) = self.clip_reader.as_ref().map(|clip| {
-            let is_article = clip
-                .item
-                .as_ref()
-                .map(|i| i.kind == ItemKind::Article)
-                .unwrap_or(true);
-            let hl_count = clip.item.as_ref().map(|i| i.highlights.len()).unwrap_or(0);
-            (is_article, hl_count, clip.annotations_open, clip.margin_user_collapsed)
-        }) else {
+        let Some((is_article, hl_count, mut ann_open)) =
+            self.clip_reader.as_ref().map(|clip| {
+                let is_article = clip
+                    .item
+                    .as_ref()
+                    .map(|i| i.kind == ItemKind::Article)
+                    .unwrap_or(true);
+                let hl_count = clip.item.as_ref().map(|i| i.highlights.len()).unwrap_or(0);
+                (is_article, hl_count, clip.annotations_open)
+            })
+        else {
             return false;
         };
-        if !is_article {
-            return false;
-        }
-        let (mut ann_open, collapsed) =
-            annotations::margin::normalize_annotation_state(snapshot_mode, fits, ann_open, collapsed);
-        if !snapshot_mode && hl_count == 0 && ann_open {
+        if !is_article || (!snapshot_mode && hl_count == 0) {
             ann_open = false;
         }
         if !self.settings.reader_show_annotations {
             ann_open = false;
         }
-        // 面板打开时始终占独立右栏并让正文重排：浮层覆盖会把标题/正文/图片硬裁，
-        // 与信息栏同开时更明显；快照原生 WebView 也必须并排。
-        let next_mode = annotation_panel_mode(ann_open);
         if let Some(clip) = &mut self.clip_reader {
-            if clip.annotations_open != ann_open || clip.anno_mode != next_mode {
-                if !ann_open {
-                    clip.anno_palette_id = None;
-                }
+            if !ann_open {
+                clip.anno_palette_id = None;
             }
             clip.annotations_open = ann_open;
-            clip.margin_user_collapsed = collapsed;
-            clip.anno_mode = next_mode;
         }
         ann_open
     }
@@ -111,13 +86,7 @@ impl AppView {
     /// 正文实际可用的文字宽度（面板宽减去左右内边距）。
     pub(super) fn reader_content_width(&self) -> f32 {
         let (pane_w, max_w, side_pad, _, _) = self.reader_pane_geometry();
-        let margin_visible = self.margin_notes_visible_for(pane_w);
-        let (pad_l, pad_r) = super::annotations::layout::reader_column_pads_with_margin(
-            pane_w,
-            max_w,
-            side_pad,
-            margin_visible,
-        );
+        let (pad_l, pad_r) = super::reader_column_pads(pane_w, max_w, side_pad);
         (pane_w - pad_l - pad_r).max(0.0)
     }
 

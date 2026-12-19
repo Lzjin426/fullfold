@@ -210,7 +210,27 @@ pub(crate) fn format_single_highlight_copy(
     }
 }
 
-/// 轻克制中性灰「草稿」徽章（用于边注卡、轻预览与标注抽屉）。
+/// 以视图快照解析生效批注：优先当前正在编辑的实时文本，其次未提交草稿；
+/// 无草稿差异返回 `None`，调用方沿用已保存批注。
+pub(crate) fn resolve_draft_text(
+    store: &AnnotationDraftStore,
+    library_root: &Path,
+    article_id: &str,
+    view: &AnnotationView,
+    live_edit: Option<(&str, &str)>,
+) -> Option<(String, bool)> {
+    if let Some((live_id, live_text)) = live_edit {
+        if live_id == view.id {
+            return Some((live_text.to_string(), live_text.trim() != view.note.trim()));
+        }
+    }
+    store
+        .get(library_root, article_id, &view.id)
+        .filter(|draft| draft.trim() != view.note.trim())
+        .map(|draft| (draft.to_string(), true))
+}
+
+/// 轻克制中性灰「草稿」徽章（用于边注卡、轻预览与底部标注卡片条）。
 pub(crate) fn draft_badge(p: &Palette) -> Div {
     div()
         .h(px(16.))

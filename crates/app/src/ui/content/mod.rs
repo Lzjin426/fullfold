@@ -178,6 +178,7 @@ mod filter_picker;
 pub(crate) mod filter_popup;
 mod quiet_filter;
 mod popup;
+mod reader_more;
 mod clip_images;
 mod clip_images_controls;
 mod clip_images_tiles;
@@ -223,22 +224,13 @@ pub(crate) fn content_layer_order(is_clips: bool, search_open: bool) -> Vec<Cont
     order
 }
 
-fn fmt_relative_date(ms: i64) -> String {
+/// 剪藏卡片来源行日期：与最新稿一致固定显示月/日（如 `12/13`），不随时间流逝改写。
+fn fmt_clip_card_date(ms: i64) -> String {
     use chrono::{Local, TimeZone};
     let Some(dt) = Local.timestamp_millis_opt(ms).single() else {
         return String::new();
     };
-    let now = Local::now();
-    let days = (now.date_naive() - dt.date_naive()).num_days();
-    if days <= 0 {
-        dt.format("%H:%M").to_string()
-    } else if days == 1 {
-        crate::i18n::t("昨天").to_string()
-    } else if days <= 7 {
-        crate::i18n::tf("{days} 天前", &[("days", format!("{}", days))])
-    } else {
-        dt.format("%m/%d").to_string()
-    }
+    dt.format("%m/%d").to_string()
 }
 
 #[cfg(test)]

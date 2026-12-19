@@ -93,7 +93,13 @@ fn find_run_query_change_resets_and_count_label_follows_matches() {
     run.set_query("材质".into());
     assert_eq!(run.active, 0);
     assert!(run.matches.is_empty());
-    assert_eq!(run.count_label().as_deref(), Some("0 / 0"), "输入非空 0 命中显示 0 / 0");
+    assert!(
+        matches!(
+            run.count_label().as_deref(),
+            Some("无匹配" | "No matches")
+        ),
+        "输入非空 0 命中显示无匹配"
+    );
     // 命中集合缩水时激活下标自动夹紧。
     run.set_query("玻璃".into());
     run.set_matches(vec![0..3, 8..11]);
@@ -158,6 +164,24 @@ fn find_bar_layout_keeps_narrow_pane_inside_bounds() {
 }
 
 #[::core::prelude::v1::test]
+fn find_bar_uses_full_pane_and_margin_layer_yields_to_find() {
+    use super::annotations::layout::margin_layer_should_render;
+    // 随文边注不占独立列：查找条始终按整块阅读面板定位，不扣任何抽屉宽度。
+    for pane_w in [700.0_f32, 800.0, 1000.0, 1200.0] {
+        let (width, right) = reader_find_bar_layout(pane_w);
+        assert!(width >= 220.0 && width <= 332.0 + 0.01);
+        assert!(pane_w - right - width >= 0.0, "pane {pane_w}: 查找条左缘越界");
+    }
+    assert_eq!(reader_find_bar_layout(800.0), (332.0, 16.0));
+    assert_eq!(reader_find_bar_layout(360.0), (328.0, 16.0));
+    // 查找条打开时边注层让位；关闭后恢复。排版弹层同理。
+    assert!(margin_layer_should_render(true, false, false));
+    assert!(!margin_layer_should_render(true, true, false), "查找条打开时边注层必须让位");
+    assert!(!margin_layer_should_render(true, false, true), "排版弹层打开时边注层让位");
+    assert!(!margin_layer_should_render(false, false, false));
+}
+
+#[::core::prelude::v1::test]
 fn find_bar_pane_width_matches_three_column_layout() {
     // 信息栏并排展开：面板下限放宽到 300，剩余宽度不足时按 300 算，查找条随之内收。
     let pane_w = reader_find_pane_width(1100.0, 220.0, 380.0, 300.0);
@@ -173,7 +197,7 @@ fn find_bar_pane_width_matches_three_column_layout() {
 
 #[::core::prelude::v1::test]
 fn dismiss_find_clears_open_query_and_matches() {
-    // 切文章 / 切空间 / 进快照都走同一个 dismiss_find：关闭并清空全部运行态。
+    // 切文章 / 切空间走同一个 dismiss_find：关闭并清空全部运行态。
     let mut clip = ClipReaderState::loading("cap_find".to_string());
     assert!(!clip.find.open, "默认没有查找条");
     assert!(!clip.dismiss_find(), "没有打开时无需刷新高亮");
@@ -188,4 +212,26 @@ fn dismiss_find_clears_open_query_and_matches() {
     assert!(clip.find.run.matches.is_empty());
     assert_eq!(clip.find.run.active, 0);
     assert!(!clip.dismiss_find(), "重复关闭是幂等的");
+}
+
+#[::core::prelude::v1::test]
+fn find_run_view_switch_keeps_query_and_drops_stale_counts() {
+    let mut run = FindRun::default();
+    run.set_query("潮汐".into());
+    run.set_matches(vec![0..3, 10..13]);
+    run.step(1);
+    run.reset_for_view_switch();
+    assert_eq!(run.query, "潮汐", "切换呈现保留关键词与输入框");
+    assert_eq!(run.active, 0);
+    assert!(run.matches.is_empty());
+    assert_eq!(run.external_total, None);
+    assert_eq!(run.total(), 0);
+
+    run.set_snapshot_matches(5, 3);
+    assert_eq!(run.total(), 5);
+    assert_eq!(run.count_label().as_deref(), Some("4 / 5"));
+    run.reset_for_view_switch();
+    assert_eq!(run.query, "潮汐");
+    assert_eq!(run.total(), 0, "快照外部计数不泄漏到纯净阅读");
+    assert_eq!(run.external_total, None);
 }

@@ -174,6 +174,25 @@ impl AppView {
         cx.notify();
     }
 
+    /// 文章 / 视频只允许一个文件夹：整体替换（`folders: Some(...)`），传 None 清空为未分类。
+    /// 旧数据若带多个文件夹，在用户明确选择前保持原样，不做静默迁移。
+    pub(super) fn set_article_folder(&mut self, fid: Option<&str>, cx: &mut Context<Self>) {
+        let Some((id, item, _)) = self.collection.sel_item.clone() else {
+            return;
+        };
+        let next: Vec<String> = fid.map(|f| vec![f.to_string()]).unwrap_or_default();
+        if item.folders == next {
+            cx.notify();
+            return;
+        }
+        let patch = match fid {
+            Some(f) => crate::app::folder_assign::folder_assign_patch(Some(ItemKind::Article), f),
+            None => crate::app::folder_assign::folder_clear_article_patch(),
+        };
+        self.bg.send(Job::Patch { id, patch });
+        cx.notify();
+    }
+
     pub(super) fn batch_toggle_tag(&mut self, tag: &str, cx: &mut Context<Self>) {
         let ids: Vec<String> = self.collection.selection.clone();
         if ids.is_empty() || crate::state::external_search::selection_has_external_ids(&ids) {
@@ -192,32 +211,6 @@ impl AppView {
         } else {
             Patch {
                 add_tags: vec![tag.to_string()],
-                ..Default::default()
-            }
-        };
-        self.bg.send(Job::PatchMany { ids, patch });
-        cx.notify();
-    }
-
-    /// 原子批量更新文件夹（使用新增的 add_folders / remove_folders，彻底修掉旧版 UI 不同步 Bug）
-    pub(super) fn batch_toggle_folder(&mut self, fid: &str, cx: &mut Context<Self>) {
-        let ids: Vec<String> = self.collection.selection.clone();
-        if ids.is_empty() || crate::state::external_search::selection_has_external_ids(&ids) {
-            return;
-        }
-        let all_have = !self.collection.sel_items.is_empty()
-            && self
-                .collection.sel_items
-                .iter()
-                .all(|i| i.folders.iter().any(|f| f == fid));
-        let patch = if all_have {
-            Patch {
-                remove_folders: vec![fid.to_string()],
-                ..Default::default()
-            }
-        } else {
-            Patch {
-                add_folders: vec![fid.to_string()],
                 ..Default::default()
             }
         };

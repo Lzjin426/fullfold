@@ -1,82 +1,19 @@
 //! 单行极清悬浮工具条：新建与点击已有标注共用同一条胶囊。
 //!
-//! 从左到右固定为：3 种样式 · 8 色点 · 加/改批注 · 复制 ·（编辑态）删除。
-//! 绝不展开成多层大盒子；批注输入在右侧边注卡或手边轻气泡里完成。
+//! 对齐样例 `.floatingMark`：高亮 / 下划线 2 样式 · 8 色圆点 · 写批注。
+//! 复制 / 定位 / 删除保留在右侧标注卡与标注面板上，不再重复塞进浮条。
 
 use fullfold_core::highlight::HighlightStyle;
 
 use crate::palette::Palette;
 
 use super::*;
-use crate::ui::reader_pane::annotations::layout::MARGIN_CARD_GAP;
 
-/// 胶囊期望宽度（用于安全区定位；实际内容同宽，绝不折行）。
-const PILL_W: f32 = 404.0;
-const PILL_H: f32 = 36.0;
-
-fn glyph_letter_a(p: &Palette) -> Div {
-    div()
-        .text_size(px(10.5))
-        .line_height(relative(1.0))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(p.text)
-        .child("A")
-}
-
-fn style_glyph(style: HighlightStyle, color: &str, p: &Palette) -> AnyElement {
-    let shell = div()
-        .relative()
-        .w(px(16.))
-        .h(px(16.))
-        .flex()
-        .items_center()
-        .justify_center();
-    let line_color = palette::line(color, p.is_dark);
-    match style {
-        HighlightStyle::Highlight => shell
-            .rounded(px(4.))
-            .bg(palette::background(color, p.is_dark))
-            .child(glyph_letter_a(p))
-            .into_any_element(),
-        HighlightStyle::Underline => shell
-            .child(glyph_letter_a(p))
-            .child(
-                div()
-                    .absolute()
-                    .bottom(px(1.))
-                    .w(px(12.))
-                    .h(px(1.8))
-                    .rounded(px(0.9))
-                    .bg(line_color),
-            )
-            .into_any_element(),
-        HighlightStyle::Wavy => shell
-            .child(glyph_letter_a(p))
-            .child(
-                canvas(
-                    |_, _, _| (),
-                    move |bounds, _, window, _| {
-                        let width = (bounds.size.width - px(2.)).max(px(1.));
-                        window.paint_underline(
-                            point(bounds.origin.x + px(1.), bounds.origin.y + px(1.)),
-                            width,
-                            &UnderlineStyle {
-                                thickness: px(1.5),
-                                color: Some(line_color),
-                                wavy: true,
-                            },
-                        );
-                    },
-                )
-                .absolute()
-                .bottom(px(0.5))
-                .left(px(2.))
-                .w(px(12.))
-                .h(px(5.)),
-            )
-            .into_any_element(),
-    }
-}
+/// 胶囊宽度（对齐样例浮条：2 图标 + 8 色点 + 写批注）。
+const PILL_W: f32 = 288.0;
+const PILL_H: f32 = 34.0;
+/// 样例浮条只提供高亮 / 下划线两种样式；旧数据里的波浪样式仍照常读取渲染。
+const TOOLBAR_STYLES: [HighlightStyle; 2] = [HighlightStyle::Highlight, HighlightStyle::Underline];
 
 impl AppView {
     /// 窗口根层单行浮条。返回 `None` 表示没有选区、也没有激活的已有标注。
@@ -122,11 +59,6 @@ impl AppView {
             .as_ref()
             .map(|view| view.note.clone())
             .unwrap_or_default();
-        let quote = edit_view
-            .as_ref()
-            .map(|view| view.quote.clone())
-            .or_else(|| pending.as_ref().map(|sel| sel.quote.clone()))
-            .unwrap_or_default();
         let tv = clip.tv_state.clone();
         let display_range = edit_view.as_ref().and_then(|view| view.display.clone());
         let reader_left = if self.clip_focus_mode {
@@ -167,23 +99,26 @@ impl AppView {
             .gap(px(3.))
             .rounded(px(crate::palette::RADIUS_TROUGH))
             .bg(p.raised)
+            .border_1()
+            .border_color(p.border)
             .shadow(popup_shadow(p.is_dark))
             .items_center()
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_scroll(|_, _, cx| cx.stop_propagation());
 
-        for style in HighlightStyle::ALL {
+        for style in TOOLBAR_STYLES {
             let active = active_style == style;
             let color_key = active_color.clone();
             let pending_sel = pending.clone();
             let edit_hl = edit_id.clone();
+            let icon = match style {
+                HighlightStyle::Underline => IconName::Underline,
+                _ => IconName::Highlighter,
+            };
             pill = pill.child(
                 div()
-                    .id(format!(
-                        "anno:style:{}",
-                        style.as_str()
-                    ))
+                    .id(format!("anno:style:{}", style.as_str()))
                     .w(px(25.))
                     .h(px(25.))
                     .rounded(px(crate::palette::RADIUS_CHIP))
@@ -193,7 +128,7 @@ impl AppView {
                     .items_center()
                     .justify_center()
                     .cursor_pointer()
-                    .child(style_glyph(style, &color_key, &p))
+                    .child(icon_el(icon, 15., if active { p.text } else { p.text_secondary }))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _: &MouseDownEvent, window, cx| {
@@ -271,19 +206,14 @@ impl AppView {
                 .mx(px(2.)),
         );
 
-        // 加/改批注：创建选择立即落库，然后打开同行边注卡（宽屏）或手边气泡（收拢）。
-        let note_label = if note.trim().is_empty() {
-            crate::i18n::t("加批注")
-        } else {
-            crate::i18n::t("改批注")
-        };
-        let pending_note = pending.clone();
-        let edit_note = edit_id.clone();
-        let current_color = active_color.clone();
+        // 写批注：创建选择立即落库并打开批注输入；已有标注则直接进入编辑。
+        let pending_note = pending;
+        let edit_note = edit_id;
+        let current_color = active_color;
         let current_style = active_style;
-        let note_for_edit = note.clone();
+        let note_for_edit = note;
         pill = pill.child(
-            text_action("anno:note", note_label, &p, false).on_mouse_down(
+            text_action("anno:note", crate::i18n::t("写批注"), &p, false).on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _: &MouseDownEvent, window, cx| {
                     cx.stop_propagation();
@@ -307,89 +237,6 @@ impl AppView {
             ),
         );
 
-        let copy_quote = quote.clone();
-        let copy_edit_id = edit_id.clone();
-        let copy_pending = pending.clone();
-        let pending_copy = pending.is_some();
-        pill = pill.child(
-            text_action("anno:copy", crate::i18n::t("复制"), &p, false).on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _: &MouseDownEvent, _, cx| {
-                    cx.stop_propagation();
-                    if !copy_quote.trim().is_empty() {
-                        let lib_root = this.current_library_root();
-                        let live = this.active_editing_note_snapshot(cx);
-                        let live_ref = live.as_ref().map(|(id, t)| (id.as_str(), t.as_str()));
-                        let (payload, notice) = if let Some(ref hid) = copy_edit_id {
-                            if let Some(item) =
-                                this.clip_reader.as_ref().and_then(|c| c.item.as_ref())
-                            {
-                                if let Some(hl) = item.highlights.iter().find(|h| &h.id == hid) {
-                                    let (eff, is_draft) = this
-                                        .annotation_drafts
-                                        .resolve_with_live(&lib_root, &item.id, hl, live_ref);
-                                    let (text, dc) =
-                                        super::drafts::format_single_highlight_copy(&copy_quote, eff, is_draft);
-                                    let msg = if dc > 0 {
-                                        super::drafts::copy_annotations_notice(1, dc)
-                                    } else {
-                                        crate::i18n::t("已复制选中文本").into()
-                                    };
-                                    (text, msg)
-                                } else {
-                                    (copy_quote.clone(), crate::i18n::t("已复制选中文本").into())
-                                }
-                            } else {
-                                (copy_quote.clone(), crate::i18n::t("已复制选中文本").into())
-                            }
-                        } else if let (Some(sel), Some(item)) = (
-                            copy_pending.as_ref(),
-                            this.clip_reader.as_ref().and_then(|c| c.item.as_ref()),
-                        ) {
-                            let (text, dc) = super::drafts::format_scoped_selection_copy(
-                                &copy_quote,
-                                sel.start..sel.end,
-                                &item.highlights,
-                                |hl| {
-                                    this.annotation_drafts
-                                        .resolve_with_live(&lib_root, &item.id, hl, live_ref)
-                                },
-                            );
-                            let msg = if dc > 0 {
-                                crate::i18n::tf("已复制选中文字，含 {m} 条草稿", &[("m", dc.to_string())])
-                            } else {
-                                crate::i18n::t("已复制选中文本").into()
-                            };
-                            (text, msg)
-                        } else {
-                            (copy_quote.clone(), crate::i18n::t("已复制选中文本").into())
-                        };
-                        cx.write_to_clipboard(ClipboardItem::new_string(payload));
-                        this.show_notice(notice);
-                    }
-                    if pending_copy || this.clip_reader.is_some() {
-                        this.close_annotation_popover(cx);
-                    }
-                }),
-            ),
-        );
-
-        if let Some(id) = edit_id {
-            let delete_id = id.clone();
-            pill = pill.child(
-                text_action("anno:delete", crate::i18n::t("删除"), &p, true)
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _: &MouseDownEvent, _, cx| {
-                            cx.stop_propagation();
-                            this.delete_highlight(&delete_id, cx);
-                        }),
-                    ),
-            );
-        }
-
-        // 让最右缘的快捷动作在极窄窗口里仍与卡片保持同样克制呼吸。
-        pill = pill.child(div().w(px(MARGIN_CARD_GAP / 2.0)));
         Some(pill)
     }
 }

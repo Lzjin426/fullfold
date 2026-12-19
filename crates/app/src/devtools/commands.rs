@@ -440,7 +440,7 @@ pub(super) fn apply_command(
                     }
                     "anno_peek" => {
                         if let Some(clip) = &mut app.clip_reader {
-                            clip.margin_user_collapsed = true;
+                            clip.annotations_open = false;
                             clip.hovered_hl_id = Some(hl.id.clone());
                             clip.peek_hl_id = Some(hl.id.clone());
                             clip.active_hl_id = Some(hl.id.clone());
@@ -453,7 +453,7 @@ pub(super) fn apply_command(
                     }
                     "anno_hand_edit" => {
                         if let Some(clip) = &mut app.clip_reader {
-                            clip.margin_user_collapsed = true;
+                            clip.annotations_open = false;
                         }
                         app.begin_annotation_note_edit(&hl.id, hl.note.clone(), window, cx);
                     }

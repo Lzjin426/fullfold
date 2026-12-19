@@ -59,6 +59,7 @@ class Element {
     return this.parentNode && this.parentNode.nodeType === 1 ? this.parentNode : null;
   }
   get firstChild() { return this.childNodes[0] || null; }
+  get children() { return this.childNodes.filter((c) => c.nodeType === 1); }
   get textContent() { return this.childNodes.map((c) => c.textContent).join(''); }
   set textContent(v) {
     this.childNodes = [];
@@ -105,9 +106,10 @@ class Element {
     return false;
   }
   closest(sel) {
+    const sels = String(sel).split(',').map((s) => s.trim()).filter(Boolean);
     let cur = this;
     while (cur && cur.nodeType === 1) {
-      if (matchesSimple(cur, sel)) return cur;
+      if (sels.some((s) => matchesSimple(cur, s))) return cur;
       cur = cur.parentNode;
     }
     return null;
@@ -240,6 +242,7 @@ function makeEnv() {
   };
   const windowObj = {
     innerWidth: 1024,
+    innerHeight: 900,
     ipc: { postMessage(raw) { posted.push(JSON.parse(raw)); } },
     getSelection() { return selection; },
     addEventListener(type, fn, opts) {
@@ -320,9 +323,9 @@ function makePayload(highlights) {
     dark: false,
     default_color: 'yellow',
     ui: {
-      add_note: '加批注', edit_note: '改批注', copy: '复制', delete: '删除',
+      add_note: '写批注', edit_note: '改批注', copy: '复制', delete: '删除',
       save: '保存', cancel: '取消', note_placeholder: '写下你的批注，Enter 保存…',
-      style_highlight: '高亮', style_underline: '横线', style_wavy: '波浪',
+      style_highlight: '高亮', style_underline: '下划线',
     },
     palette: KEYS.map((key) => ({
       key, label: LABELS[key], dot: '#336699',
@@ -371,17 +374,17 @@ function testCreatePillAndNoteBox() {
   assert.ok(shadow, '划词后应创建浮条');
   assert.strictEqual(shadow.querySelectorAll('.ff-pill').length, 1);
   const styleButtons = shadow.querySelectorAll('.ff-btn');
-  assert.strictEqual(styleButtons.length, 3, '三枚样式按钮');
+  assert.strictEqual(styleButtons.length, 2, '新浮条只保留高亮与下划线两枚样式按钮');
   for (const b of styleButtons) {
     assert.ok(b.querySelectorAll('.ff-ga').length === 1, '每枚样式都含字母 A');
     assert.strictEqual(b.querySelectorAll('.ff-ga')[0].textContent, 'A');
     assert.notStrictEqual(b.textContent, '~');
+    assert.ok(!b.querySelectorAll('.ff-gwave').length, '新浮条不再提供波浪线');
   }
   const green = shadow.querySelectorAll('.ff-glyph');
-  assert.strictEqual(green.length, 3);
+  assert.strictEqual(green.length, 2);
   assert.ok(green[0].className.includes('ff-hlight'));
   assert.strictEqual(green[1].querySelectorAll('.ff-gline').length, 1);
-  assert.strictEqual(green[2].querySelectorAll('.ff-gwave').length, 1);
   assert.strictEqual(shadow.querySelectorAll('.ff-dot').length, 8);
   // create 模式点样式立即发出 hl-create（underline + 默认黄色 + 空批注）。
   env.fire(styleButtons[1], 'click');
@@ -406,14 +409,14 @@ function testCreatePillAndNoteBox() {
   assert.strictEqual(createdColor[1].note, '');
   assert.strictEqual(env.shadow().querySelectorAll('.ff-pill').length, 0, '点颜色创建后收起浮条');
 
-  // 重新划词 -> 点加批注 -> 批注框正常展开 -> 保存创建带批注。
+  // 重新划词 -> 点写批注 -> 批注框正常展开 -> 保存创建带批注。
   env.setSelection(text, 1, 4);
   env.fire(env.doc, 'mouseup');
   shadow = env.shadow();
-  env.fire(buttonByText(shadow, '.ff-act', '加批注'), 'click');
+  env.fire(buttonByText(shadow, '.ff-act', '写批注'), 'click');
   shadow = env.shadow();
   const boxes = shadow.querySelectorAll('.ff-box');
-  assert.strictEqual(boxes.length, 1, '点加批注后批注框必须打开');
+  assert.strictEqual(boxes.length, 1, '点写批注后批注框必须打开');
   const ta = shadow.querySelectorAll('.ff-ta')[0];
   assert.ok(ta, '批注框内有 textarea');
   ta.value = '新批注';
@@ -502,8 +505,146 @@ function testCreateBlankClickCloses() {
   assert.strictEqual(env.shadow().querySelectorAll('.ff-pill').length, 0, 'create 模式点空白处关闭');
 }
 
+function testLegacyWavyStillEditsColorNoteAndDeleteWithoutRewritingStyle() {
+  const env = makeEnv();
+  const p = env.doc.createElement('p');
+  p.appendChild(env.doc.createTextNode('前文第一句，后文第二句。'));
+  env.doc.body.appendChild(p);
+  env.window.__ffAnno.sync(makePayload([
+    { id: 'h3', quote: '第二句', prefix: '，', suffix: '。', color: 'purple', style: 'wavy', note: '旧波浪批注' },
+  ]));
+  const hl = env.doc.querySelectorAll('ff-hl')[0];
+  assert.ok(hl);
+  assert.strictEqual(hl.getAttribute('data-ff-style'), 'wavy', '旧波浪线照常渲染');
+  env.fire(hl, 'click');
+  const shadow = env.shadow();
+  assert.strictEqual(shadow.querySelectorAll('.ff-btn').length, 2, '编辑旧波浪线也只展示高亮/下划线按钮');
+  assert.strictEqual(shadow.querySelectorAll('.ff-dot').length, 8, '全部八色仍可选');
+  env.fire(shadow.querySelectorAll('.ff-dot')[1], 'click');
+  const colorUp = env.posted.filter((m) => m.type === 'hl-update' && m.id === 'h3' && m.color === 'red');
+  assert.strictEqual(colorUp.length, 1);
+  assert.ok(!('style' in colorUp[0]), '改色不得把旧波浪样式覆盖成高亮');
+  env.fire(buttonByText(env.shadow(), '.ff-act', '改批注'), 'click');
+  const ta = env.shadow().querySelectorAll('.ff-ta')[0];
+  ta.value = '更新后的批注';
+  env.fire(ta, 'input');
+  env.fire(buttonByText(env.shadow(), '.ff-act', '保存'), 'click');
+  const noteUp = env.posted.filter((m) => m.type === 'hl-update' && m.id === 'h3' && m.note === '更新后的批注');
+  assert.strictEqual(noteUp.length, 1);
+  assert.ok(!('style' in noteUp[0]), '保存批注不得把旧波浪样式覆盖成高亮');
+  env.fire(buttonByText(env.shadow(), '.ff-act', '复制'), 'click');
+  assert.strictEqual(env.clipboard[0], '第二句');
+  env.fire(hl, 'click');
+  env.fire(buttonByText(env.shadow(), '.ff-act', '删除'), 'click');
+  assert.ok(env.posted.some((m) => m.type === 'hl-delete' && m.id === 'h3'));
+}
+
+function marginShadow(env) {
+  const host = env.doc.querySelectorAll('[data-ff-margin-ui]')[0];
+  return host ? host.__shadowRoot : null;
+}
+function setHlRect(env, rects) {
+  const nodes = env.doc.querySelectorAll('ff-hl[data-ff-hl-id]');
+  for (const n of nodes) {
+    const r = rects[n.getAttribute('data-ff-hl-id')];
+    if (r) n.getBoundingClientRect = () => ({ left: 20, right: 120, width: 100, height: r.height, top: r.top, bottom: r.bottom });
+  }
+}
+function testWideMarginStrictlyHonorsNotesOpen() {
+  const env = makeEnv();
+  env.window.innerWidth = 1400;
+  env.window.innerHeight = 900;
+  const p = env.doc.createElement('p');
+  p.appendChild(env.doc.createTextNode('拍这座楼梯时先看扶手。'));
+  env.doc.body.appendChild(p);
+  const payload = makePayload([{ id: 'w1', quote: '先看扶手', color: 'yellow', style: 'highlight', note: '宽窗批注' }]);
+  payload.notes_open = false;
+  env.window.__ffAnno.sync(payload);
+  let ms = marginShadow(env);
+  assert.ok(ms, 'margin host exists');
+  assert.strictEqual(ms.querySelectorAll('.ff-card').length, 0, 'notes_open=false 宽窗不得渲染卡片');
+  assert.strictEqual(ms.querySelectorAll('.ff-m-head').length, 0, '关闭态不显示页内头');
+  payload.notes_open = true;
+  env.window.__ffAnno.sync(payload);
+  ms = marginShadow(env);
+  assert.strictEqual(ms.querySelectorAll('.ff-card').length, 1, '打开后宽窗显示随文卡');
+  const head = ms.querySelectorAll('.ff-m-head')[0];
+  assert.ok(head);
+  const icons = head.querySelectorAll('.ff-m-icon');
+  env.fire(icons[icons.length - 1], 'click');
+  assert.ok(env.posted.some((m) => m.type === 'anno-close'), '页内 X 发 anno-close');
+  payload.notes_open = false;
+  env.window.__ffAnno.sync(payload);
+  assert.strictEqual(marginShadow(env).querySelectorAll('.ff-card').length, 0, '宿主关闭后卡片立即消失');
+}
+function testWideMarginClipsOffscreenAnchorsAndKeepsLongNoteScrollable() {
+  const env = makeEnv();
+  env.window.innerWidth = 1400;
+  env.window.innerHeight = 900;
+  const p = env.doc.createElement('p');
+  p.appendChild(env.doc.createTextNode('第一段引文 第二段引文 第三段引文'));
+  env.doc.body.appendChild(p);
+  const longNote = '这是一条很长的批注。'.repeat(18);
+  const payload = makePayload([
+    { id: 'h1', quote: '第一段引文', color: 'yellow', style: 'highlight', note: '旧卡' },
+    { id: 'h2', quote: '第二段引文', color: 'blue', style: 'underline', note: '当前卡' },
+    { id: 'h3', quote: '第三段引文', color: 'purple', style: 'wavy', note: longNote },
+  ]);
+  payload.notes_open = true;
+  env.window.__ffAnno.sync(payload);
+  setHlRect(env, {
+    h1: { top: -420, bottom: -398, height: 22 },
+    h2: { top: 96, bottom: 120, height: 24 },
+    h3: { top: 132, bottom: 154, height: 22 },
+  });
+  env.window.__ffMargin.render();
+  const ms = marginShadow(env);
+  const cards = ms.querySelectorAll('.ff-card');
+  assert.strictEqual(cards.length, 2, '滚出视口上方的旧卡不再渲染/堆叠');
+  const ids = cards.map((c) => c.getAttribute('data-ff-note-id')).sort();
+  assert.deepStrictEqual(ids, ['h2', 'h3']);
+  const tops = cards.map((c) => parseFloat(c.style.top)).sort((a, b) => a - b);
+  assert.ok(Number.isFinite(tops[0]) && Number.isFinite(tops[1]), 'cards positioned');
+  assert.ok(tops[1] >= tops[0] + 90 + 10 - 0.01, '同列卡片防重叠');
+  const css = ms.querySelectorAll('style')[0].textContent;
+  assert.ok(css.includes('max-height:145px') && css.includes('overflow-y:auto'), '长批注卡内限高可滚');
+}
+function testNarrowBadgesAggregateByParagraphAndOpenSheet() {
+  const env = makeEnv();
+  env.window.innerWidth = 600;
+  env.window.innerHeight = 800;
+  const p1 = env.doc.createElement('p');
+  p1.appendChild(env.doc.createTextNode('同一段第一句，同一段第二句。'));
+  const p2 = env.doc.createElement('p');
+  p2.appendChild(env.doc.createTextNode('下一段只有一句。'));
+  env.doc.body.appendChild(p1);
+  env.doc.body.appendChild(p2);
+  const payload = makePayload([
+    { id: 'b1', quote: '同一段第一句', color: 'yellow', style: 'highlight', note: '一' },
+    { id: 'b2', quote: '同一段第二句', color: 'blue', style: 'underline', note: '二' },
+    { id: 'b3', quote: '下一段只有一句', color: 'green', style: 'highlight', note: '三' },
+  ]);
+  payload.notes_open = false;
+  env.window.__ffAnno.sync(payload);
+  const badges = marginShadow(env).querySelectorAll('.ff-mbadge');
+  assert.strictEqual(badges.length, 2, '同一段两处高亮聚合为一个标记 + 下一段一个');
+  const counts = badges.map((b) => b.textContent).sort();
+  assert.deepStrictEqual(counts, ['1', '2'], '标记显示真实数量，不再写死 1');
+  const tops = badges.map((b) => parseFloat(b.style.top)).sort((a, b) => a - b);
+  assert.ok(tops[1] >= tops[0] + 18 + 3 - 0.01, '标记互不重叠');
+  const groupTwo = badges.find((b) => b.textContent === '2');
+  env.fire(groupTwo, 'click');
+  assert.ok(env.posted.some((m) => m.type === 'anno-open'), '点击标记请求展开标注层');
+  const sheet = marginShadow(env).querySelectorAll('.ff-msheet');
+  assert.strictEqual(sheet.length, 1, '窄窗点开为临时浮层');
+  assert.strictEqual(sheet[0].querySelectorAll('.ff-card').length, 3, '浮层展示全部标注卡');
+}
 testMultiHighlightSameParagraph();
 testCreatePillAndNoteBox();
 testEditNoteStyleColorCopyDeleteAndBlankClose();
 testCreateBlankClickCloses();
+testLegacyWavyStillEditsColorNoteAndDeleteWithoutRewritingStyle();
+testWideMarginStrictlyHonorsNotesOpen();
+testWideMarginClipsOffscreenAnchorsAndKeepsLongNoteScrollable();
+testNarrowBadgesAggregateByParagraphAndOpenSheet();
 console.log('annotations snapshot DOM behaviour tests passed');

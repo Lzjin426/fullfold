@@ -276,6 +276,7 @@ pub(crate) struct MenuPanel {
     id: &'static str,
     width: f32,
     max_height: Option<f32>,
+    surface: Option<Hsla>,
     blocks: Vec<MenuBlock>,
 }
 
@@ -284,6 +285,7 @@ pub(crate) fn menu_panel(id: &'static str, width: f32) -> MenuPanel {
         id,
         width,
         max_height: None,
+        surface: None,
         blocks: Vec::new(),
     }
 }
@@ -298,6 +300,12 @@ impl MenuPanel {
     /// 可用高度：只有预估内容超过它才会挂 `max_h + overflow_y_scrollbar`。
     pub(crate) fn set_max_height(&mut self, max_height: Option<f32>) {
         self.max_height = max_height;
+    }
+
+    /// 覆盖菜单底色（剪藏「更多」菜单对齐 V9 浅灰浮壳；其余菜单仍用默认菜单底色）。
+    pub(crate) fn with_surface(mut self, surface: Hsla) -> Self {
+        self.surface = Some(surface);
+        self
     }
 
     /// 开始一个新块；相邻非空块之间会渲染一条分隔线。
@@ -349,7 +357,7 @@ impl MenuPanel {
             .w(px(self.width))
             .p(px(m::PANEL_PAD))
             .rounded(px(m::PANEL_RADIUS))
-            .bg(menu_surface(p))
+            .bg(self.surface.unwrap_or_else(|| menu_surface(p)))
             .border_1()
             .border_color(p.border)
             .shadow(popup_shadow(p.is_dark))

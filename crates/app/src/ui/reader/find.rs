@@ -7,8 +7,8 @@ use super::*;
 
 use gpui_kit::component::input::{Enter, Escape};
 
-/// 查找条悬浮位置：顶栏（52px）下方 10px，距阅读区右缘 16px。
-const FIND_BAR_TOP: f32 = 62.0;
+/// 查找条悬浮位置：顶栏（52px）下方 8px，距阅读区右缘 16px（对齐最终运行时 `.findline{top:60px}`）。
+const FIND_BAR_TOP: f32 = 60.0;
 const FIND_BAR_RIGHT: f32 = 16.0;
 const FIND_BAR_W: f32 = 332.0;
 const FIND_BAR_H: f32 = 36.0;
@@ -137,6 +137,8 @@ pub(crate) struct FindRun {
     pub(crate) query: String,
     pub(crate) active: usize,
     pub(crate) matches: Vec<std::ops::Range<usize>>,
+    /// 快照页内查找由 WebView 内部计数：Some(total) 时覆盖 `matches.len()`。
+    pub(crate) external_total: Option<usize>,
 }
 
 impl FindRun {
@@ -152,29 +154,54 @@ impl FindRun {
         self.query = query;
         self.active = 0;
         self.matches.clear();
+        self.external_total = None;
     }
 
     /// 用最新渲染文本的命中替换旧集合，并把激活下标夹回有效范围。
     pub(crate) fn set_matches(&mut self, matches: Vec<std::ops::Range<usize>>) {
         self.matches = matches;
+        self.external_total = None;
         self.active = self.active.min(self.matches.len().saturating_sub(1));
+    }
+
+    /// 快照页回报：清空本地区间，改用页面统计的总数与激活下标。
+    pub(crate) fn set_snapshot_matches(&mut self, total: usize, active: usize) {
+        self.matches.clear();
+        self.external_total = Some(total);
+        self.active = if total == 0 {
+            0
+        } else {
+            active.min(total - 1)
+        };
+    }
+
+    /// 当前命中总数：快照取页面回报，纯净阅读取本地区间数。
+    pub(crate) fn total(&self) -> usize {
+        self.external_total.unwrap_or(self.matches.len())
     }
 
     pub(crate) fn step(&mut self, delta: i32) {
         self.active = find_cycle(self.active, self.matches.len(), delta);
     }
 
-    /// 计数文案：`2 / 14`；输入非空但 0 命中显示 `0 / 0`；空词不显示。
+    /// 纯净阅读 ↔ 网页快照切换：保留关键词与输入框，清掉上一呈现的命中与计数，
+    /// 由目标呈现重新计算（本地正文重算或快照页面回报）。
+    pub(crate) fn reset_for_view_switch(&mut self) {
+        self.matches.clear();
+        self.external_total = None;
+        self.active = 0;
+    }
+
+    /// 计数文案：`2 / 14`；输入非空但 0 命中显示「无匹配」；空词不显示。
     pub(crate) fn count_label(&self) -> Option<String> {
         if !self.has_query() {
             return None;
         }
-        let total = self.matches.len();
-        let current = if total == 0 {
-            0
-        } else {
-            self.active.min(total - 1) + 1
-        };
+        let total = self.total();
+        if total == 0 {
+            return Some(crate::i18n::t("无匹配").to_string());
+        }
+        let current = self.active.min(total - 1) + 1;
         Some(format!("{current} / {total}"))
     }
 }
@@ -204,7 +231,7 @@ impl ReaderFind {
 }
 
 impl ClipReaderState {
-    /// 切文章 / 切空间 / 进网页快照时调用：关闭并清空页内查找。
+    /// 切文章 / 切空间时调用：关闭并清空页内查找（纯净阅读 ↔ 快照切换保留查找）。
     /// 返回是否确有查找条在开（调用方据此决定是否刷新高亮）。
     pub(crate) fn dismiss_find(&mut self) -> bool {
         let had = self.find.open;
@@ -214,15 +241,16 @@ impl ClipReaderState {
 }
 
 impl AppView {
-    /// 页内查找只在「剪藏空间 + 已打开文章 + 纯净阅读」下接管 ⌘/Ctrl+F。
+    /// 页内查找在「剪藏空间 + 已打开文章」下接管 ⌘/Ctrl+F：纯净阅读搜正文，
+    /// 网页快照由内嵌 WebView 在页面 DOM 内查找（无内嵌能力的平台不提供）。
     pub(crate) fn reader_find_available(&self) -> bool {
         self.space == crate::AppSpace::Clips
             && self.clip_reader.as_ref().is_some_and(|clip| {
-                clip.view_mode == ReaderViewMode::Clean
-                    && clip
-                        .item
-                        .as_ref()
-                        .is_some_and(|item| item.kind == ItemKind::Article)
+                clip.item
+                    .as_ref()
+                    .is_some_and(|item| item.kind == ItemKind::Article)
+                    && (clip.view_mode == ReaderViewMode::Clean
+                        || crate::snapshot_webview::supported())
             })
     }
 
@@ -255,7 +283,7 @@ impl AppView {
             self.focus_reader_find_input(true, window, cx);
             return;
         }
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder(crate::i18n::t("在文章中查找…")));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(crate::i18n::t("在文章中查找")));
         let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, _, cx| match ev {
             InputEvent::Focus => {
                 if let Some(clip) = &mut this.clip_reader {
@@ -318,6 +346,7 @@ impl AppView {
         if !had {
             return false;
         }
+        self.snapshot_webview.clear_find();
         self.hover_intent.reset();
         self.sync_clip_highlights(cx);
         #[cfg(feature = "devtools")]
@@ -354,6 +383,13 @@ impl AppView {
         if let Some(find) = self.clip_reader.as_mut().map(|clip| &mut clip.find) {
             find.run.set_query(text);
         }
+        let snapshot_query = self.clip_reader.as_ref().and_then(|clip| {
+            (clip.view_mode == ReaderViewMode::Snapshot && clip.find.open)
+                .then(|| clip.find.run.query.clone())
+        });
+        if let Some(query) = snapshot_query {
+            self.snapshot_webview.sync_find(true, &query);
+        }
         self.sync_clip_highlights(cx);
         self.reveal_find_active(cx);
         #[cfg(feature = "devtools")]
@@ -365,10 +401,20 @@ impl AppView {
 
     /// 上一条 / 下一条（delta = -1 / 1），首尾循环并滚动到对应正文块。
     pub(crate) fn reader_find_step(&mut self, delta: i32, cx: &mut Context<Self>) {
+        let snapshot_ready = self.clip_reader.as_ref().is_some_and(|clip| {
+            clip.view_mode == ReaderViewMode::Snapshot
+                && clip.find.open
+                && clip.find.run.has_query()
+        });
+        if snapshot_ready {
+            // 快照页自己维护命中列表并循环；页面回报激活下标后更新计数。
+            self.snapshot_webview.step_find(delta);
+            return;
+        }
         let ready = self
             .clip_reader
             .as_ref()
-            .is_some_and(|clip| clip.find.open && !clip.find.run.matches.is_empty());
+            .is_some_and(|clip| clip.find.open && clip.find.run.total() > 0);
         if !ready {
             return;
         }
@@ -491,12 +537,22 @@ impl AppView {
     }
 
     /// 悬浮查找条：搜索图标 + 输入框 + 命中计数 + 上/下一条 + 关闭。
-    pub(super) fn render_reader_find_bar(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// 随文边注在查找打开期间暂时让位（正文留白不变），查找条始终不被卡片遮挡。
+    pub(super) fn render_reader_find_bar(
+        &mut self,
+        inline: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let p = self.palette;
         let clip = self.clip_reader.as_ref()?;
-        // 异步切条目 / 加载失败后可能留下半截状态：当前已不是「纯净阅读文章」时
+        // 异步切条目 / 加载失败后可能留下半截状态：当前已不是「已打开文章」时
         // 一律不渲染，绝不把查找条挂在图片、视频或错误页上。
         if !clip.find.open || !self.reader_find_available() {
+            return None;
+        }
+        // 纯净阅读悬浮在阅读区右上角；网页快照嵌在报头行右侧（原生 WebView 之上不会盖住它）。
+        let snapshot_mode = clip.view_mode == ReaderViewMode::Snapshot;
+        if snapshot_mode != inline {
             return None;
         }
         let input = clip.find.input.clone()?;
@@ -517,7 +573,7 @@ impl AppView {
         } else {
             None
         };
-        let total = clip.find.run.matches.len();
+        let total = clip.find.run.total();
         let enabled = total > 0;
         let ime_consumed = clip.find.ime_key_consumed.clone();
         // 窄窗（信息栏并排展开时阅读区可窄至 300）按实时面板宽度收紧，左缘零裁切。
@@ -531,12 +587,13 @@ impl AppView {
         } else {
             self.collection.content_w
         };
-        let (bar_w, bar_right) = reader_find_bar_layout(reader_find_pane_width(
+        let pane_w = reader_find_pane_width(
             self.viewport_w,
             sidebar,
             feed,
             self.chrome.inspector_spring.value.max(0.0),
-        ));
+        );
+        let (bar_w, bar_right) = reader_find_bar_layout(pane_w);
 
         let prev = self.find_nav_btn("rfind:prev", IconName::ChevronUp, -1, enabled, cx);
         let next = self.find_nav_btn("rfind:next", IconName::ChevronDown, 1, enabled, cx);
@@ -575,17 +632,25 @@ impl AppView {
                 this.close_reader_find(window, cx);
             }));
 
-        let mut bar = h_flex()
-            .id("rfind:bar")
-            .absolute()
-            .top(px(FIND_BAR_TOP))
-            .right(px(bar_right))
-            .w(px(bar_w))
-            .h(px(FIND_BAR_H))
-            .px(px(10.))
-            .gap(px(5.))
+        let mut bar = h_flex().id("rfind:bar");
+        bar = if inline {
+            bar.flex_1()
+                .min_w(px(0.))
+                .max_w(px(FIND_BAR_W))
+                .h(px(FIND_BAR_H))
+        } else {
+            bar.absolute()
+                .top(px(FIND_BAR_TOP))
+                .right(px(bar_right))
+                .w(px(bar_w))
+                .h(px(FIND_BAR_H))
+        };
+        bar = bar
+            .pl(px(10.))
+            .pr(px(5.))
+            .gap(px(2.))
             .items_center()
-            .rounded(px(crate::palette::RADIUS_TROUGH))
+            .rounded(px(11.))
             .bg(p.raised)
             .border_1()
             .border_color(p.border)
@@ -641,34 +706,38 @@ impl AppView {
                     cx.stop_propagation();
                 }
             }))
-            .child(icon_el(IconName::Search, 14., p.accent))
             .child(
-                div()
+                h_flex()
                     .flex_1()
                     .min_w(px(0.))
-                    .child(Input::new(&input).appearance(false)),
+                    .gap(px(7.))
+                    .items_center()
+                    .child(icon_el(IconName::Search, 14., p.text_tertiary))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .child(Input::new(&input).appearance(false)),
+                    ),
             );
         match count_label {
             Some(label) => {
                 bar = bar.child(
                     div()
                         .flex_shrink_0()
-                        .min_w(px(48.))
-                        .text_size(px(11.5))
+                        .min_w(px(40.))
+                        .px(px(4.))
+                        .text_size(px(11.))
                         .text_color(p.text_tertiary)
                         .text_align(TextAlign::Right)
                         .child(label),
                 );
             }
             None => {
-                bar = bar.child(div().flex_shrink_0().w(px(48.)));
+                bar = bar.child(div().flex_shrink_0().w(px(40.)));
             }
         }
-        bar = bar
-            .child(prev)
-            .child(next)
-            .child(div().w(px(1.)).h(px(16.)).flex_shrink_0().bg(p.divider))
-            .child(close);
+        bar = bar.child(prev).child(next).child(close);
         if let Some(tip) = tip {
             bar = bar.child(hover_tip_layer(
                 div()

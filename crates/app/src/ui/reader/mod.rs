@@ -139,14 +139,6 @@ fn reader_column_pads(pane_w: f32, content_max_w: f32, side_pad: f32) -> (f32, f
     (gutter + side_pad, gutter + side_pad)
 }
 
-/// 窄屏/快照标注面板的固定宽度（与 `render_annotation_panel` 同源）。
-const ANNO_DRAWER_W: f32 = 276.0;
-/// 正文列可读下限：常规版宽（740）的一半。抽屉并排会把正文压到这条线以下时，
-/// 抽屉改为覆盖式浮层，不再继续挤压正文。
-const MIN_READING_COL_W: f32 = 370.0;
-/// 并排 <-> 浮层的滞回带：已浮层时，正文要宽过「下限 + 该带宽」才回到并排，
-/// 避免窗口在阈值附近拖动时抽屉来回闪烁。
-const ANNO_MODE_HYSTERESIS: f32 = 32.0;
 /// 窄于该宽度时按紧凑档给刻度条留对称侧距（不再为目录卡预留左槽）。
 const COMPACT_PANE_W: f32 = 780.0;
 /// 紧凑档对称侧距（刻度条贴在左缘 28px 内）。
@@ -154,58 +146,12 @@ const COMPACT_SIDE_PAD: f32 = 32.0;
 /// 常规档左右内边距（右侧 28 为滚动条让位，见 `reader_column_pads`）。
 const REGULAR_SIDE_PAD: f32 = 28.0;
 
-/// 右侧划词标注抽屉的布局模式。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum AnnoDrawerMode {
-    /// 抽屉作为右侧固定列并排占位（正文按并排几何收窄，但仍保可读下限）。
-    SideBySide,
-    /// 抽屉贴右缘覆盖为浮层：正文保持满宽，不再被挤压。
-    Overlay,
-}
-
 /// 正文列在给定面板宽度下的对称侧距：窄窗 32、常规 28。
 fn reader_side_pad(pane_w: f32) -> f32 {
     if pane_w < COMPACT_PANE_W {
         COMPACT_SIDE_PAD
     } else {
         REGULAR_SIDE_PAD
-    }
-}
-
-/// 抽屉并排时正文列的实际宽度（按对称侧距计算）：
-/// 并排只在它仍不破可读下限时成立。
-fn anno_text_width(pane_w: f32, content_max_w: f32) -> f32 {
-    let narrowed = (pane_w - ANNO_DRAWER_W).max(0.0);
-    let (l, r) = reader_column_pads(narrowed, content_max_w, reader_side_pad(narrowed));
-    (narrowed - l - r).max(0.0)
-}
-
-/// 标注面板打开时的右栏模式：纯净阅读与网页快照都并排占位，让正文按收窄后的
-/// 宽度重排；覆盖浮层会硬裁标题/正文/图片，不再用于实际布局。
-pub(crate) fn annotation_panel_mode(open: bool) -> Option<AnnoDrawerMode> {
-    open.then_some(AnnoDrawerMode::SideBySide)
-}
-
-/// 旧抽屉布局判定（保留纯函数供既有单测引用，新布局不再调用）。
-fn anno_drawer_mode(
-    pane_w: f32,
-    content_max_w: f32,
-    prev: Option<AnnoDrawerMode>,
-) -> AnnoDrawerMode {
-    let text_w = anno_text_width(pane_w, content_max_w);
-    let fits = text_w >= MIN_READING_COL_W;
-    match prev {
-        Some(AnnoDrawerMode::SideBySide) if fits => AnnoDrawerMode::SideBySide,
-        Some(AnnoDrawerMode::Overlay) if text_w < MIN_READING_COL_W + ANNO_MODE_HYSTERESIS => {
-            AnnoDrawerMode::Overlay
-        }
-        _ => {
-            if fits {
-                AnnoDrawerMode::SideBySide
-            } else {
-                AnnoDrawerMode::Overlay
-            }
-        }
     }
 }
 
@@ -256,15 +202,16 @@ pub(crate) struct ClipReaderState {
     pub peek_hl_id: Option<String>,
     /// 悬停计时代数：移开或换行后旧计时器自动作废。
     pub hover_gen: u64,
-    /// 收拢态手边输入气泡是否已挂载（与 `editing_hl` 共用输入实体）。
-    pub margin_user_collapsed: bool,
-    /// 上一帧是否展示旁浮边注（供 devtools / 收拢判定）。
+    /// 上一帧是否展示随文边注（供 devtools / 布局判定）。
     pub margin_visible: bool,
-    /// 旁浮边注锚定区与底部「仅网页快照」未锚定区的独立滚动句柄。
+    /// 随文边注锚定区与底部「仅网页快照」未锚定区的独立滚动句柄。
     pub margin_anchored_scroll: ScrollHandle,
     pub margin_unanchored_scroll: ScrollHandle,
     /// 上一次将激活边注卡自动滚入视野时的标注 ID（避免每帧把用户手动滚动拉回）。
     pub margin_scrolled_active_id: Option<String>,
+    /// 窄窗 / 快照底部标注卡片条的滚动句柄与上次自动定位的标注 ID。
+    pub anno_sheet_scroll: ScrollHandle,
+    pub anno_sheet_scrolled_active_id: Option<String>,
     /// Esc 取消批注编辑：吃掉随后可能到达的 Blur 提交。
     pub hl_note_cancel: bool,
     pub typography_open: bool,
@@ -278,8 +225,6 @@ pub(crate) struct ClipReaderState {
     /// 当前呈现方式：纯净阅读 / 网页快照（无快照或非文章时固定 Clean）。
     pub view_mode: ReaderViewMode,
     pub annotations_open: bool,
-    /// 批注抽屉布局模式；None = 抽屉关闭，下次打开按当前宽度重新判定。
-    pub anno_mode: Option<AnnoDrawerMode>,
     pub bottom_folder_open: bool,
     /// 底栏标签超过 6 个时，是否已展开显示全部。
     pub bottom_tags_expanded: bool,
@@ -470,11 +415,12 @@ impl ClipReaderState {
             hovered_hl_id: None,
             peek_hl_id: None,
             hover_gen: 0,
-            margin_user_collapsed: false,
             margin_visible: false,
             margin_anchored_scroll: ScrollHandle::new(),
             margin_unanchored_scroll: ScrollHandle::new(),
             margin_scrolled_active_id: None,
+            anno_sheet_scroll: ScrollHandle::new(),
+            anno_sheet_scrolled_active_id: None,
             hl_note_cancel: false,
             typography_open: false,
             archive_confirm_open: false,
@@ -482,7 +428,6 @@ impl ClipReaderState {
             indent_map: IndentMap::default(),
             view_mode: ReaderViewMode::Clean,
             annotations_open: false,
-            anno_mode: None,
             bottom_folder_open: false,
             bottom_tags_expanded: false,
             tag_input: None,
@@ -664,6 +609,41 @@ pub(crate) fn clip_source_line(item: &Item) -> String {
         parts.push(crate::i18n::tf("{} 分钟", &[("0", format!("{}", item.reading_min))]));
     }
     parts.join(" · ")
+}
+
+/// 正文抬头日期：`2026-12-15` / ISO 时间戳渲染为样例的「2026 年 12 月 15 日」。
+pub(crate) fn format_published_date(raw: Option<&str>) -> Option<String> {
+    let value = raw.map(str::trim).filter(|v| !v.is_empty())?;
+    if let Some(date) = clip_source_date(Some(value)) {
+        let mut parts = date.split('-');
+        if let (Some(y), Some(m), Some(d), None) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+            && let (Ok(y), Ok(m), Ok(d)) = (y.parse::<u32>(), m.parse::<u32>(), d.parse::<u32>())
+            && (1..=12).contains(&m)
+            && (1..=31).contains(&d)
+        {
+            return Some(format!("{y} 年 {m} 月 {d} 日"));
+        }
+    }
+    Some(value.to_string())
+}
+
+/// 视频时长（毫秒）→ 样例的「1 分 24 秒」；恰好整分钟用「N 分钟」。
+pub(crate) fn format_duration_cn(ms: u64) -> Option<String> {
+    if ms == 0 {
+        return None;
+    }
+    let total = ms / 1000;
+    let (h, m, s) = (total / 3600, (total % 3600) / 60, total % 60);
+    if h > 0 {
+        Some(format!("{h} 小时 {m} 分 {s} 秒"))
+    } else if m > 0 && s > 0 {
+        Some(format!("{m} 分 {s} 秒"))
+    } else if m > 0 {
+        Some(format!("{m} 分钟"))
+    } else {
+        Some(format!("{s} 秒"))
+    }
 }
 
 /// 批注输入框：仅 Enter（不含 Shift/修饰键）提交落盘；失焦只暂存为未提交草稿。

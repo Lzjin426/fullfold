@@ -17,8 +17,7 @@ impl AppView {
         if clip.view_mode != ReaderViewMode::Clean {
             return None;
         }
-        let (pane_w, _, _, _, _) = self.reader_pane_geometry();
-        if clip.annotations_open || self.margin_notes_visible_for(pane_w) {
+        if clip.annotations_open {
             return None;
         }
         let editing = clip.editing_hl.is_some();
@@ -189,8 +188,7 @@ impl AppView {
         if clip.view_mode != ReaderViewMode::Clean {
             return None;
         }
-        let (pane_w, _, _, _, _) = self.reader_pane_geometry();
-        if clip.annotations_open || self.margin_notes_visible_for(pane_w) {
+        if clip.annotations_open {
             return None;
         }
         let (id, input, _) = clip.editing_hl.as_ref()?;

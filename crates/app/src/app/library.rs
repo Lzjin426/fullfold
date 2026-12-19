@@ -364,16 +364,17 @@ impl AppView {
         }
     }
 
-    /// 标注面板与信息栏共用同一右栏：收起信息栏前不让两列同时挤压阅读正文。
+    /// 打开信息栏时收起已展开的标注层：避免窄窗刚好跌出边注阈值时突然弹出底部卡片条。
     pub(crate) fn close_annotation_panel_for_inspector(&mut self) {
         if let Some(clip) = &mut self.clip_reader {
             if clip.annotations_open {
                 clip.annotations_open = false;
-                clip.anno_mode = None;
                 clip.anno_palette_id = None;
                 clip.active_hl_pill_open = false;
                 clip.active_hl_pill_anchor = None;
                 clip.peek_hl_id = None;
+                clip.anno_sheet_scrolled_active_id = None;
+                clip.margin_scrolled_active_id = None;
             }
         }
     }

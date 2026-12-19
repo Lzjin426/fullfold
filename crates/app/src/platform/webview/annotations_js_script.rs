@@ -352,7 +352,8 @@ pub(super) const ANNOTATIONS_JS: &str = r#"(function () {
     pill.style.boxShadow = shadow;
     var activeStyle = mode === 'edit' && editHl ? (editHl.style || 'highlight') : state.pendingStyle;
     var activeColor = mode === 'edit' && editHl ? (editHl.color || 'yellow') : state.pendingColor;
-    ['highlight', 'underline', 'wavy'].forEach(function (style) {
+    // New highlights offer only highlight/underline; legacy wavy data still renders and edits.
+    ['highlight', 'underline'].forEach(function (style) {
       var b = document.createElement('button');
       b.className = 'ff-btn';
       b.appendChild(makeStyleGlyph(style, activeColor, fg));

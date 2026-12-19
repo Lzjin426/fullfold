@@ -170,6 +170,7 @@ impl Render for AppView {
         };
         let inspector = self.render_inspector(window, cx);
         let notice_layers = self.render_notice_layers(window, cx);
+        // Quiet 风格随文边注 / 窄窗行侧标记：与正文共用画布，不占独立右栏。
         let annotation_margin = if is_clips {
             self.render_annotation_margin(window, cx)
         } else {
@@ -438,7 +439,7 @@ impl Render for AppView {
         }
 
         if let Some(rp) = reader_pane {
-            // 剪藏三栏：列表 | 阅读区 | 信息栏（并排分栏，展开时把阅读区挤窄，绝不遮挡正文）。
+            // 剪藏三栏：列表 | 阅读区（随文边注贴在阅读区留白）| 信息栏（并排分栏）。
             root = root.children(feed_splitter).child(rp).child(inspector);
         } else {
             root = root.child(inspector);

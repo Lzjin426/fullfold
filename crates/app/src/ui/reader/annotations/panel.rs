@@ -1,23 +1,81 @@
-//! 窄屏与网页快照共用的标注面板：沿用新版边注卡样式与操作，不再维护旧抽屉。
+//! 标注层的轻量页内控件：宽屏右上「划词标注 N / 复制 / 收起」与窄窗底部卡片条。
 //!
-//! 宽屏时随文边注直接贴行显示；面板只在窄屏覆盖或快照并排时出现，窗口变宽后
-//! 由布局归一回随文边注。面板内保留改色、编辑、删除、复制、草稿、未锚定仅快照、
-//! 长文滚动与定位，所有操作复用同一张 `render_annotation_card`。
+//! 不新开独立整高右栏：宽屏卡片直接贴在正文右侧留白（见 `margin.rs`）；
+//! 窄窗与网页快照用底部卡片条承接全部卡片，保留改色、编辑、删除、复制、定位、
+//! 草稿、未锚定仅快照、长文滚动与定位。
 
-use super::card::CARD_PALETTE_EXTRA_H;
-use super::layout::estimate_card_height;
-use super::margin::estimate_unanchored_height;
+use crate::palette::Palette;
+use gpui_kit::component::scroll::Scrollbar;
+
+use super::drafts;
+use super::layout::{annotation_sheet_height, estimate_card_height, estimate_unanchored_height};
 use super::*;
-use gpui_kit::component::scroll::ScrollableElement;
+
+fn panel_head_icon(id: &'static str, icon: IconName, p: &Palette) -> Stateful<Div> {
+    div()
+        .id(id)
+        .w(px(24.))
+        .h(px(24.))
+        .rounded(px(6.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .hover(|s| s.bg(p.hover))
+        .child(icon_el(icon, 14., p.text_secondary))
+}
+
+fn head_title_and_count(
+    count: usize,
+    draft_count: usize,
+    p: &Palette,
+) -> Vec<AnyElement> {
+    let mut out = Vec::with_capacity(3);
+    out.push(
+        div()
+            .text_size(px(13.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(p.text)
+            .child(crate::i18n::t("划词标注"))
+            .into_any_element(),
+    );
+    out.push(
+        div()
+            .text_size(px(12.))
+            .text_color(p.text_tertiary)
+            .child(format!("{count}"))
+            .into_any_element(),
+    );
+    if draft_count > 0 {
+        out.push(
+            div()
+                .text_size(px(11.))
+                .text_color(p.text_tertiary)
+                .child(crate::i18n::tf(
+                    "{n} 条草稿",
+                    &[("n", draft_count.to_string())],
+                ))
+                .into_any_element(),
+        );
+    }
+    out
+}
+
+struct SheetRow {
+    view: AnnotationView,
+    editing: bool,
+    is_draft: bool,
+    unanchored: bool,
+    height: f32,
+}
 
 impl AppView {
-    pub(crate) fn render_annotation_panel(
+    /// 宽屏随文边注的轻量页内头部：嵌在阅读顶栏右侧，与边注卡同列同宽、无独立外壳。
+    pub(crate) fn render_annotation_margin_header(
         &mut self,
         item: &Item,
-        overlay: bool,
-        _window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Div {
+    ) -> Stateful<Div> {
         let p = self.palette;
         let lib_root = self.current_library_root();
         let live_edit = self.active_editing_note_snapshot(cx);
@@ -25,196 +83,223 @@ impl AppView {
         let draft_count = self
             .annotation_drafts
             .count_for_article(&lib_root, &item.id, &item.highlights, live_ref);
-        let head_label = if draft_count > 0 {
-            crate::i18n::tf(
-                "划词标注（{n}）· {m} 条草稿",
-                &[
-                    ("n", item.highlights.len().to_string()),
-                    ("m", draft_count.to_string()),
-                ],
-            )
-        } else {
-            crate::i18n::tf(
-                "划词标注（{}）",
-                &[("0", format!("{}", item.highlights.len()))],
-            )
-        };
-
-        let mut panel = v_flex()
-            .relative()
-            .w(px(ANNO_DRAWER_W))
+        let count = item.highlights.len();
+        let p_copy = p;
+        h_flex()
+            .id("anno:margin-head")
+            .w(px(super::layout::MARGIN_NOTE_W))
             .h_full()
             .flex_shrink_0()
-            .bg(p.sidebar)
-            .border_l_1()
+            .items_center()
+            .gap(px(5.))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .children(head_title_and_count(count, draft_count, &p))
+            .child(div().flex_1())
+            .child(
+                panel_head_icon("anno:margin-copy", IconName::Copy, &p_copy).on_click(
+                    cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.copy_all_highlights_md(cx);
+                    }),
+                ),
+            )
+            .child(
+                panel_head_icon("anno:margin-close", IconName::X, &p_copy).on_click(
+                    cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.set_reader_annotations_visible(false, cx);
+                    }),
+                ),
+            )
+    }
+
+    /// 窄窗 / 网页快照的底部标注卡片条：同画布、仅顶部细线，不占独立右栏也不挤压正文。
+    pub(crate) fn render_annotation_sheet(
+        &mut self,
+        item: &Item,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let p = self.palette;
+        let sheet_h = annotation_sheet_height(self.viewport_h);
+        const HEAD_H: f32 = 42.0;
+        let lib_root = self.current_library_root();
+        let live_edit = self.active_editing_note_snapshot(cx);
+        let live_ref = live_edit.as_ref().map(|(id, t)| (id.as_str(), t.as_str()));
+        let draft_count = self
+            .annotation_drafts
+            .count_for_article(&lib_root, &item.id, &item.highlights, live_ref);
+        let count = item.highlights.len();
+
+        let head = h_flex()
+            .h(px(HEAD_H))
+            .w_full()
+            .flex_shrink_0()
+            .px(px(16.))
+            .gap(px(5.))
+            .items_center()
+            .children(head_title_and_count(count, draft_count, &p))
+            .child(div().flex_1())
+            .child(
+                panel_head_icon("anno:sheet-copy", IconName::Copy, &p).on_click(cx.listener(
+                    |this, _: &ClickEvent, _, cx| {
+                        this.copy_all_highlights_md(cx);
+                    },
+                )),
+            )
+            .child(
+                panel_head_icon("anno:sheet-close", IconName::X, &p).on_click(cx.listener(
+                    |this, _: &ClickEvent, _, cx| {
+                        this.set_reader_annotations_visible(false, cx);
+                    },
+                )),
+            );
+
+        let mut sheet = v_flex()
+            .id("anno:sheet")
+            .relative()
+            .w_full()
+            .h(px(sheet_h))
+            .flex_shrink_0()
+            .bg(p.canvas)
+            .border_t_1()
             .border_color(p.divider)
             .occlude()
-            .overflow_hidden();
-        if overlay {
-            // 窄屏放不下并排时贴右缘覆盖为浮层，正文保持满宽；阴影沿用共享浮层 token。
-            panel = panel
-                .absolute()
-                .top_0()
-                .right_0()
-                .shadow(pill_shadow(p.is_dark));
-        }
-        panel = panel.child(
-            h_flex()
-                .h(px(40.))
-                .px(px(16.))
-                .items_center()
-                .justify_between()
-                .border_b_1()
-                .border_color(p.divider)
-                .child(
-                    div()
-                        .text_size(px(12.5))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(p.text)
-                        .child(head_label),
+            .overflow_hidden()
+            .child(head);
+
+        let mut rows: Vec<SheetRow> = Vec::new();
+        let mut active_id: Option<String> = None;
+        let mut hovered_id: Option<String> = None;
+        let mut sheet_scroll = ScrollHandle::new();
+        if let Some(clip) = self.clip_reader.as_ref() {
+            let mut views = annotation_views(clip);
+            if views.is_empty() {
+                // 正文尚未解析的短暂帧仍按原数据顺序展示，不让标注在面板里消失。
+                views = item
+                    .highlights
+                    .iter()
+                    .map(|hl| AnnotationView {
+                        id: hl.id.clone(),
+                        display: None,
+                        quote: hl.quote.clone(),
+                        note: hl.note.clone(),
+                        color: fullfold_core::highlight::normalize_color_key(&hl.color)
+                            .to_string(),
+                        style: hl.style,
+                        snapshot_only: hl.start == hl.end,
+                    })
+                    .collect();
+            }
+            let editing_id = clip.editing_hl.as_ref().map(|(id, _, _)| id.clone());
+            active_id = clip.active_hl_id.clone().or_else(|| editing_id.clone());
+            hovered_id = clip.hovered_hl_id.clone();
+            sheet_scroll = clip.anno_sheet_scroll.clone();
+            let live_ref = live_edit.as_ref().map(|(id, t)| (id.as_str(), t.as_str()));
+            let mut push_view = |mut view: AnnotationView, unanchored: bool| {
+                let editing = editing_id.as_deref() == Some(view.id.as_str());
+                let (eff, is_draft) = drafts::resolve_draft_text(
+                    &self.annotation_drafts,
+                    &lib_root,
+                    &item.id,
+                    &view,
+                    live_ref,
                 )
-                .child(
-                    div()
-                        .id("rp:anno-copy-all")
-                        .px(px(7.))
-                        .h(px(22.))
-                        .rounded(px(crate::palette::RADIUS_CONTROL))
-                        .bg(p.hover)
-                        .flex()
-                        .items_center()
-                        .cursor_pointer()
-                        .text_size(px(11.))
-                        .text_color(p.text_secondary)
-                        .child(crate::i18n::t("复制全部"))
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.copy_all_highlights_md(cx);
-                        })),
-                ),
-        );
+                .unwrap_or_else(|| (view.note.clone(), false));
+                view.note = eff;
+                let height = if unanchored {
+                    estimate_unanchored_height(&view.note, editing)
+                } else {
+                    estimate_card_height(&view.note, &view.quote, editing)
+                };
+                rows.push(SheetRow {
+                    view,
+                    editing,
+                    is_draft,
+                    unanchored,
+                    height,
+                });
+            };
+            let (anchored, unanchored) = split_unanchored_views(views);
+            for view in anchored {
+                push_view(view, false);
+            }
+            for view in unanchored {
+                push_view(view, true);
+            }
+        }
 
-        let mut list = v_flex()
-            .id("rp:anno-list")
-            .flex_1()
-            .min_h(px(0.))
-            .px(px(20.))
-            .py(px(12.))
-            .gap(px(8.))
-            .overflow_y_scrollbar();
+        // 估算内容高度并给激活卡做一次自动滚入（不每帧打断用户手动滚动）。
+        let list_h = (sheet_h - HEAD_H).max(80.0);
+        let mut y = 10.0_f32;
+        let mut active_top: Option<f32> = None;
+        let mut active_h = 0.0_f32;
+        let mut seen_unanchored = false;
+        for row in &rows {
+            if row.unanchored && !seen_unanchored {
+                seen_unanchored = true;
+                y += 22.0;
+            }
+            if active_id.as_deref() == Some(row.view.id.as_str()) {
+                active_top = Some(y);
+                active_h = row.height;
+            }
+            y += row.height + 10.0;
+        }
+        let content_h = (y + 16.0).max(list_h);
+        let can_scroll = content_h > list_h + 0.5;
+        let stored = self
+            .clip_reader
+            .as_ref()
+            .and_then(|c| c.anno_sheet_scrolled_active_id.clone());
+        if stored != active_id {
+            if let Some(top) = active_top {
+                let cur = (-sheet_scroll.offset().y.as_f32()).max(0.0);
+                let max_scroll = (content_h - list_h).max(0.0);
+                let cur = cur.clamp(0.0, max_scroll);
+                let desired = if top < cur {
+                    top
+                } else if top + active_h > cur + list_h {
+                    (top + active_h - list_h).min(top)
+                } else {
+                    cur
+                }
+                .clamp(0.0, max_scroll);
+                if (desired - cur).abs() > 0.5 {
+                    sheet_scroll.set_offset(point(px(0.), px(-desired)));
+                }
+            }
+            if let Some(clip) = &mut self.clip_reader {
+                clip.anno_sheet_scrolled_active_id = active_id.clone();
+            }
+        }
 
-        if item.highlights.is_empty() {
-            list = list.child(
+        let mut content_col = v_flex()
+            .w_full()
+            .max_w(px(640.))
+            .px(px(16.))
+            .pt(px(10.))
+            .pb(px(16.))
+            .gap(px(10.));
+        if rows.is_empty() {
+            content_col = content_col.child(
                 div()
-                    .pt(px(24.))
-                    .px(px(8.))
+                    .pt(px(12.))
+                    .px(px(4.))
                     .text_size(px(12.))
+                    .line_height(relative(1.6))
                     .text_color(p.text_tertiary)
-                    .child(crate::i18n::t("在左侧正文中拖动选中任意文字，松手即可选择颜色高亮并添加批注。")),
+                    .child(crate::i18n::t(
+                        "在左侧正文中拖动选中任意文字，松手即可选择颜色高亮并添加批注。",
+                    )),
             );
         } else {
-            let max_card_h = (self.viewport_h - 196.0).max(160.0);
-            let rows = {
-                let Some(clip) = self.clip_reader.as_ref() else {
-                    return panel;
-                };
-                let mut views = annotation_views(clip);
-                if views.is_empty() {
-                    // 正文尚未解析的短暂帧仍按原数据顺序展示，不让标注在面板里消失。
-                    views = item
-                        .highlights
-                        .iter()
-                        .map(|hl| AnnotationView {
-                            id: hl.id.clone(),
-                            display: None,
-                            quote: hl.quote.clone(),
-                            note: hl.note.clone(),
-                            color: fullfold_core::highlight::normalize_color_key(&hl.color)
-                                .to_string(),
-                            style: hl.style,
-                            snapshot_only: hl.start == hl.end,
-                        })
-                        .collect();
-                }
-                let editing_id = clip.editing_hl.as_ref().map(|(id, _, _)| id.clone());
-                let palette_id = clip.anno_palette_id.clone();
-                let (anchored, unanchored) = split_unanchored_views(views);
-                let mut rows: Vec<(AnnotationView, bool, bool, f32, bool)> = Vec::new();
-                let mut push_view = |mut view: AnnotationView, unanchored: bool| {
-                    let editing = editing_id.as_deref() == Some(view.id.as_str());
-                    let (eff, is_draft) = if let Some((ref lid, ref ltext)) = live_edit {
-                        if lid == &view.id {
-                            (ltext.clone(), ltext.trim() != view.note.trim())
-                        } else if let Some(d) =
-                            self.annotation_drafts.get(&lib_root, &item.id, &view.id)
-                        {
-                            if d.trim() != view.note.trim() {
-                                (d.to_string(), true)
-                            } else {
-                                (view.note.clone(), false)
-                            }
-                        } else {
-                            (view.note.clone(), false)
-                        }
-                    } else if let Some(d) =
-                        self.annotation_drafts.get(&lib_root, &item.id, &view.id)
-                    {
-                        if d.trim() != view.note.trim() {
-                            (d.to_string(), true)
-                        } else {
-                            (view.note.clone(), false)
-                        }
-                    } else {
-                        (view.note.clone(), false)
-                    };
-                    let palette_open = palette_id.as_deref() == Some(view.id.as_str());
-                    view.note = eff;
-                    let base = if unanchored {
-                        estimate_unanchored_height(&view.note, editing)
-                    } else {
-                        estimate_card_height(&view.note, &view.quote, editing)
-                    };
-                    let height = base
-                        + if !editing && palette_open {
-                            CARD_PALETTE_EXTRA_H
-                        } else {
-                            0.0
-                        };
-                    rows.push((view, editing, is_draft, height, unanchored));
-                };
-                for view in anchored {
-                    push_view(view, false);
-                }
-                for view in unanchored {
-                    push_view(view, true);
-                }
-                rows
-            };
-
-            let active_id = self
-                .clip_reader
-                .as_ref()
-                .and_then(|c| c.active_hl_id.clone())
-                .or_else(|| {
-                    self.clip_reader
-                        .as_ref()
-                        .and_then(|c| c.editing_hl.as_ref().map(|(id, _, _)| id.clone()))
-                });
-            let hovered_id = self
-                .clip_reader
-                .as_ref()
-                .and_then(|c| c.hovered_hl_id.clone());
-            let palette_id = self
-                .clip_reader
-                .as_ref()
-                .and_then(|c| c.anno_palette_id.clone());
-            let unanchored_count = rows.iter().filter(|r| r.4).count();
+            let unanchored_count = rows.iter().filter(|r| r.unanchored).count();
             let mut unanchored_header_shown = false;
-            for (view, editing, is_draft, height, unanchored) in rows {
-                if unanchored && !unanchored_header_shown {
+            for row in rows {
+                if row.unanchored && !unanchored_header_shown {
                     unanchored_header_shown = true;
-                    list = list.child(
+                    content_col = content_col.child(
                         div()
                             .w_full()
-                            .h(px(16.))
+                            .h(px(12.))
                             .flex()
                             .items_center()
                             .text_size(px(10.))
@@ -222,37 +307,41 @@ impl AppView {
                             .text_color(p.text_tertiary)
                             .child(crate::i18n::tf(
                                 "仅网页快照标注 · {n}",
-                                &[("n", format!("{}", unanchored_count))],
+                                &[("n", format!("{unanchored_count}"))],
                             )),
                     );
                 }
-                let active = active_id.as_deref() == Some(view.id.as_str());
-                let hovered = hovered_id.as_deref() == Some(view.id.as_str());
-                let palette_open = palette_id.as_deref() == Some(view.id.as_str());
+                let active = active_id.as_deref() == Some(row.view.id.as_str());
+                let hovered = hovered_id.as_deref() == Some(row.view.id.as_str());
                 let card = self.render_annotation_card(
-                    view,
-                    editing,
-                    is_draft,
+                    row.view,
+                    row.editing,
+                    row.is_draft,
                     active,
                     hovered,
-                    unanchored,
+                    row.unanchored,
                     true,
-                    palette_open,
-                    height,
-                    max_card_h,
                     cx,
                 );
-                list = list.child(card.flex_shrink_0());
+                content_col = content_col.child(card.flex_shrink_0());
             }
         }
 
-        let mut panel = panel.child(list);
-        #[cfg(feature = "devtools")]
-        {
-            panel = panel.child(crate::devtools::rect_probe(
-                self.devtools_hub.rects.reader_anno_drawer.clone(),
-            ));
+        let scroller = div()
+            .id("anno:sheet-scroll")
+            .size_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .overflow_y_scroll()
+            .track_scroll(&sheet_scroll)
+            .child(content_col);
+        let mut list_wrap = div().relative().w_full().flex_1().min_h(px(0.));
+        list_wrap = list_wrap.child(scroller);
+        if can_scroll {
+            list_wrap = list_wrap.child(Scrollbar::vertical(&sheet_scroll).viewport_from_layout());
         }
-        panel
+        sheet = sheet.child(list_wrap);
+        sheet
     }
 }

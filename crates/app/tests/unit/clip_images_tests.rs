@@ -432,3 +432,80 @@ fn pick_summary_counts_selected_new_duplicate_trashed_unconfirmed() {
     assert!(!unlinked.all_existing(), "缺出处必须可补记，不能只定位已有图片");
     assert!(pick_summary_copy(&unlinked).contains("补记 1 张出处"));
 }
+
+fn sample_pick_article(id: &str, title: &str) -> Item {
+    Item {
+        id: id.to_string(),
+        title: title.to_string(),
+        note: String::new(),
+        tags: Vec::new(),
+        folders: Vec::new(),
+        favorite: false,
+        kind: ItemKind::Article,
+        status: ItemStatus::Inbox,
+        added_at: 0,
+        original_filename: "content.md".to_string(),
+        ext: "md".to_string(),
+        bytes: 0,
+        width: 0,
+        height: 0,
+        sha256: String::new(),
+        palette: Vec::new(),
+        source_path: None,
+        source_url: None,
+        author: None,
+        published_at: None,
+        excerpt: None,
+        reading_min: 1,
+        duration_ms: 0,
+        expected_bytes: None,
+        platform: None,
+        video_file: None,
+        videos: Vec::new(),
+        cover: None,
+        inline_images: Vec::new(),
+        image_widths: Default::default(),
+        site_icon: None,
+        render: None,
+        read: false,
+        read_progress: 0.0,
+        highlights: Vec::new(),
+        image_notes: Vec::new(),
+        video_notes: Vec::new(),
+        failed_images: Vec::new(),
+        failed_images_dismissed: false,
+        deleted_at: None,
+        quiet_doc: None,
+        rating: 0,
+        sources: Vec::new(),
+        template: None,
+    }
+}
+
+#[::core::prelude::v1::test]
+fn reader_image_pick_entry_builds_sheet_state_for_articles_with_images() {
+    let mut article = sample_pick_article("cap_pick", "示例文章");
+    article.inline_images = vec![InlineImage {
+        path: "files/inline/a.png".into(),
+        width: 640,
+        height: 480,
+    }];
+    let (sheet, dests) =
+        crate::ui::image_pick::build_image_pick_sheet(&article, None).expect("文章含正文配图应可进入挑选配图浮层");
+    assert_eq!(sheet.article_id, "cap_pick");
+    assert_eq!(sheet.article_title, "示例文章");
+    assert!(sheet.selected.is_empty());
+    assert_eq!(dests, vec!["files/inline/a.png".to_string()]);
+
+    assert!(
+        crate::ui::image_pick::build_image_pick_sheet(&sample_pick_article("cap_empty", "无图"), None).is_none(),
+        "无正文配图不应进入空浮层"
+    );
+    let mut image = sample_pick_article("img_1", "图片");
+    image.kind = ItemKind::Image;
+    image.inline_images = article.inline_images.clone();
+    assert!(
+        crate::ui::image_pick::build_image_pick_sheet(&image, None).is_none(),
+        "仅文章条目可进入挑选配图"
+    );
+}
