@@ -201,8 +201,17 @@ impl AppView {
             .collect()
     }
 
-    /// Ctrl+K 面板外部图片查询：只读/按需同步原索引，异步回报；空词或剪藏范围只作废旧请求。
+    /// Ctrl+K 面板外部图片查询（空词只作废旧请求；空词浏览走 `_allow_empty`）。
     pub(crate) fn request_panel_external_search(&mut self, text: &str) {
+        self.request_panel_external_search_inner(text, false);
+    }
+
+    /// 空词浏览态（组合筛选/类型/多选）也查询外部索引的全部命中，交由界面同样按真实字段筛选。
+    pub(crate) fn request_panel_external_search_allow_empty(&mut self, text: &str) {
+        self.request_panel_external_search_inner(text, true);
+    }
+
+    fn request_panel_external_search_inner(&mut self, text: &str, allow_empty: bool) {
         self.external_search.panel_generation =
             self.external_search.panel_generation.wrapping_add(1);
         let generation = self.external_search.panel_generation;
@@ -217,7 +226,7 @@ impl AppView {
             panel.rebuild_title_hits();
         }
         let text = text.trim();
-        if text.is_empty() {
+        if text.is_empty() && !allow_empty {
             return;
         }
         #[cfg(target_family = "wasm")]

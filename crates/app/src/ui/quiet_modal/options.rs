@@ -1,6 +1,6 @@
 //! Quiet export options.
 
-use super::fields::{mono_switch, tag_muted};
+use super::fields::mono_switch;
 use super::theme::ExportStyle;
 use super::*;
 
@@ -8,7 +8,6 @@ impl AppView {
     pub(super) fn render_quiet_options_card(
         &mut self,
         show_highlights: bool,
-        highlight_count: usize,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let q = self.quiet_integration.quiet_dialog.as_ref()?;
@@ -25,33 +24,21 @@ impl AppView {
                 .id("qd:opt-hl")
                 .relative()
                 .w_full()
-                .min_h(px(40.))
+                .min_h(px(31.))
                 .justify_between()
                 .items_center()
-                .gap(px(12.))
+                .gap(px(9.))
                 .when(!exporting, |d| d.cursor_pointer())
                 .child(
-                    h_flex()
+                    div()
                         .flex_1()
                         .min_w(px(0.))
-                        .items_center()
-                        .gap(px(7.))
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .text_size(px(13.))
-                                .text_color(s.text)
-                                .child(crate::i18n::t("附带高亮与批注")),
-                        )
-                        .when(highlight_count > 0, |d| {
-                            d.child(tag_muted(
-                                &s,
-                                &crate::i18n::tf(
-                                    "{count} 条",
-                                    &[("count", format!("{}", highlight_count))],
-                                ),
-                            ))
-                        }),
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_size(px(12.5))
+                        .text_color(s.text)
+                        .child(crate::i18n::t("附带高亮与批注")),
                 )
                 .child(mono_switch(&s, include_hl))
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -76,13 +63,10 @@ impl AppView {
             .id("qd:opt-open")
             .relative()
             .w_full()
-            .min_h(px(40.))
+            .min_h(px(31.))
             .justify_between()
             .items_center()
-            .gap(px(12.))
-            .when(show_highlights, |d| {
-                d.border_t_1().border_color(s.divider)
-            })
+            .gap(px(9.))
             .when(!exporting, |d| d.cursor_pointer())
             .child(
                 div()
@@ -91,7 +75,7 @@ impl AppView {
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_ellipsis()
-                    .text_size(px(13.))
+                    .text_size(px(12.5))
                     .text_color(s.text)
                     .child(match target {
                         ExportTarget::Quiet => crate::i18n::t("导出后在 Quiet 中打开"),

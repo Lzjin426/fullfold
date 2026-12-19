@@ -428,6 +428,7 @@ mod tests {
             platform: None,
             video_ready: false,
             site_icon: None,
+            rating: 0,
             origin: external.then(|| crate::api::ExternalItemOrigin {
                 source: crate::api::ItemSourceKind::Quiet,
                 repo_id: "repo".into(),

@@ -84,6 +84,7 @@ impl Backend for FakeBackend {
                     })
                     .filter(|path| path.is_file()),
                 origin: None,
+                rating: i.rating.min(5),
             })
             .collect();
         Ok(Page { items, total })

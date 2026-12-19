@@ -9,13 +9,13 @@ use web_time::Instant;
 #[test]
 fn export_ribbon_layout_and_continuous_retarget() {
     let (w_c0, xs_c0) = export_ribbon_layout(0, false);
-    assert_eq!((w_c0, xs_c0), (88.0, [0.0, 30.0, 54.0]));
+    assert_eq!((w_c0, xs_c0), (101.0, [0.0, 38.0, 65.0]));
     let (w_c1, xs_c1) = export_ribbon_layout(1, false);
-    assert_eq!((w_c1, xs_c1), (88.0, [0.0, 24.0, 54.0]));
+    assert_eq!((w_c1, xs_c1), (101.0, [0.0, 27.0, 65.0]));
     let (w_c2, xs_c2) = export_ribbon_layout(2, false);
-    assert_eq!((w_c2, xs_c2), (82.0, [0.0, 24.0, 48.0]));
+    assert_eq!((w_c2, xs_c2), (90.0, [0.0, 27.0, 54.0]));
     let (w_e, xs_e) = export_ribbon_layout(1, true);
-    assert_eq!((w_e, xs_e), (114.0, [0.0, 40.0, 80.0]));
+    assert_eq!((w_e, xs_e), (122.0, [0.0, 43.0, 86.0]));
 
     // 验证 Curve::ExportRibbon 边界与单调性，以及中途反向/切换目标时连续无跳变。
     let t0 = Instant::now();
@@ -43,7 +43,7 @@ fn export_ribbon_delay_cancel_lock_tooltip_and_retarget_linkage() {
     let (retarget, timer) = export_ribbon_on_hover(&mut open, &mut locked, &mut seq, false, true);
     assert!(retarget && open && !locked && timer.is_none());
     // 展开且悬停时显示名称提示，坐标随当前插值 X。
-    assert_eq!(export_ribbon_tooltip(true, false, 40.0, 0.5, "Obsidian"), Some((57.0, "Obsidian")));
+    assert_eq!(export_ribbon_tooltip(true, false, 40.0, 0.5, "Obsidian"), Some((58.0, "Obsidian")));
     assert_eq!(export_ribbon_tooltip(false, false, 40.0, 0.5, "Obsidian"), None);
     assert_eq!(export_ribbon_tooltip(true, true, 40.0, 0.5, "Obsidian"), None);
     // 移出生成 140ms 延迟代次，但暂不立即收起。

@@ -188,7 +188,18 @@ impl Render for AppView {
         };
         let sel_popover = self.render_annotation_toolbar(cx);
         let root_popup = self.render_root_popup(window, cx);
-        let inspector_popover = self.render_inspector_popover(window, cx);
+        let export_over_search = crate::ui::search_panel::search_export_overlay_above_search(
+            self.navigation.search_panel.is_some(),
+            matches!(
+                self.navigation.inspector_popover,
+                Some(crate::ui::inspector::popovers::InspectorPopover::ImageExport { .. })
+            ),
+        );
+        let inspector_popover = if export_over_search {
+            None
+        } else {
+            self.render_inspector_popover(window, cx)
+        };
         let ctx_menu = self.render_context_menu(window, cx);
         let overlay = self.render_overlay(window, cx);
         let snapshot_image = self.render_image_preview(cx);
@@ -206,6 +217,11 @@ impl Render for AppView {
         let video_close_guard = self.render_video_close_guard(cx);
         let video_orb = self.render_video_download_orb(cx);
         let search_panel = self.render_search_panel(window, cx);
+        let export_over_search_layer = if export_over_search {
+            self.render_inspector_popover(window, cx)
+        } else {
+            None
+        };
         let welcome = self.render_welcome(window, cx);
         let window_controls = self.render_window_controls(window, cx);
         let drag = self.render_drag_overlay(self.interaction.drag_count);
@@ -509,6 +525,7 @@ impl Render for AppView {
             .children(obsidian_picker)
             .children(welcome)
             .children(search_panel)
+            .children(export_over_search_layer)
             .children(notice_layers)
             .children(video_orb)
             .children(video_lightbox)

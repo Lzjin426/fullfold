@@ -1,5 +1,5 @@
 //! 「导出到 Quiet」弹窗：
-//! 自动调用本机 `quiet` CLI 列举 Quiet 库与多级文件夹树，支持搜索文件夹、新建子文件夹、
+//! 自动调用本机 `quiet` CLI 列举 Quiet 库与多级文件夹树，支持行内展开目录树与搜索文件夹、
 //! 选择是否附带划词高亮与批注、导入后在 Quiet 中打开；若本机未装 CLI 则给出按平台的引导，
 //! 单篇文章仍保留手动导出 `.xml` 的兜底入口。
 //!
@@ -81,30 +81,23 @@ pub(crate) fn export_ribbon_tooltip<'a>(
     label: &'a str,
 ) -> Option<(f32, &'a str)> {
     if expanded && !exporting && hover > 0.05 {
-        Some((ribbon_x + 17.0, label))
+        Some((ribbon_x + 18.0, label))
     } else {
         None
     }
 }
 
 /// 计算导出三图标轨在给定选中下标与展开态下的目标 `(容器宽, [x0, x1, x2])`。
+/// 数值对齐主稿：36px 图标、选中项与相邻项错位叠放（未选中 27px 步进），展开后 43px 步进。
 pub(crate) fn export_ribbon_layout(selected_ix: usize, expanded: bool) -> (f32, [f32; 3]) {
-    let w = if expanded {
-        114.0
-    } else if selected_ix < 2 {
-        88.0
-    } else {
-        82.0
-    };
-    let mut xs = [0.0f32; 3];
-    for (i, slot) in xs.iter_mut().enumerate() {
-        *slot = if expanded {
-            i as f32 * 40.0
-        } else {
-            i as f32 * 24.0 + if i > selected_ix { 6.0 } else { 0.0 }
-        };
+    if expanded {
+        return (122.0, [0.0, 43.0, 86.0]);
     }
-    (w, xs)
+    match selected_ix {
+        0 => (101.0, [0.0, 38.0, 65.0]),
+        1 => (101.0, [0.0, 27.0, 65.0]),
+        _ => (90.0, [0.0, 27.0, 54.0]),
+    }
 }
 
 impl QuietExportDialog {
@@ -425,10 +418,10 @@ pub(crate) fn relative_folder<'a>(lib: &str, path: &'a str) -> &'a str {
     path.strip_prefix(&format!("{lib}/")).unwrap_or(path)
 }
 
-/// 库根目录行是否命中搜索词。
-pub(crate) fn root_matches(lib: &str, query: &str) -> bool {
+/// 库根目录行是否命中搜索词（与样例一致，按显示名「库根目录」匹配）。
+pub(crate) fn root_matches(label: &str, query: &str) -> bool {
     let q = normalize_query(query);
-    q.is_empty() || lib.to_lowercase().contains(&q)
+    q.is_empty() || label.to_lowercase().contains(&q)
 }
 
 /// 保持原顺序返回命中的文件夹下标（搜索为空时全量）。
@@ -455,6 +448,16 @@ pub(crate) fn filtered_folder_indices(
         .collect()
 }
 
+/// 目标卡片固定挂载顺序：目标仓库 → 存放目录 → 行内目录面板（仅在展开时存在）。
+/// 面板必须排在存放目录行之后，展开时才能把下方选项与底栏一起下推。
+pub(crate) fn target_card_children<T>(repo: T, folder: T, panel: Option<T>) -> Vec<T> {
+    let mut children = vec![repo, folder];
+    if let Some(panel) = panel {
+        children.push(panel);
+    }
+    children
+}
+
 // ---------- 同源小部件 ----------
 
 fn quiet_button(
@@ -476,40 +479,6 @@ fn quiet_button(
     )
     .cursor_pointer()
     .child(label.to_string())
-}
-
-/// 导出内容行右侧的弱化信息：来源域名 · 预计阅读时间（紧凑单行，均为真实字段）。
-fn source_label(url: Option<&str>, kind: ItemKind, reading_min: u32) -> String {
-    let host = url.and_then(source_host);
-    let kind_label = if kind == ItemKind::Article {
-        crate::i18n::t("文章")
-    } else {
-        crate::i18n::t("图片")
-    };
-    let minutes = reading_min > 0 && kind == ItemKind::Article;
-    match (host, minutes) {
-        (Some(host), true) => crate::i18n::tf(
-            "{host} · 约 {reading_min} 分钟",
-            &[
-                ("host", format!("{}", host)),
-                ("reading_min", format!("{}", reading_min)),
-            ],
-        ),
-        (Some(host), false) => host,
-        (None, true) => crate::i18n::tf(
-            "约 {reading_min} 分钟",
-            &[("reading_min", format!("{}", reading_min))],
-        ),
-        (None, false) => kind_label.to_string(),
-    }
-}
-
-fn source_host(url: &str) -> Option<String> {
-    let rest = url.split_once("://")?.1;
-    let authority = rest.split('/').next()?.trim();
-    let host = authority.rsplit('@').next()?;
-    let host = host.split(':').next()?.trim();
-    (!host.is_empty() && host.contains('.')).then(|| host.to_string())
 }
 
 mod controller;
@@ -583,6 +552,26 @@ pub(crate) fn esc_action_full(
     }
 }
 
+/// 目录面板「+ 新建」入口动作：导出中禁用；已在输入则再点取消，否则开启原位输入。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NewFolderEntryAction {
+    Start,
+    Cancel,
+}
+
+pub(crate) fn new_folder_entry_action(
+    exporting: bool,
+    input_open: bool,
+) -> Option<NewFolderEntryAction> {
+    if exporting {
+        None
+    } else if input_open {
+        Some(NewFolderEntryAction::Cancel)
+    } else {
+        Some(NewFolderEntryAction::Start)
+    }
+}
+
 
 #[cfg(test)]
 mod tests {
@@ -591,7 +580,7 @@ mod tests {
         batch_summary, begin_library_switch, can_close, count_kinds, enter_submits,
         esc_action, filtered_folder_indices, pick_default_library,
         relative_folder, root_matches, selection_all_images,
-        show_highlight_option, show_xml_fallback, source_label, EscAction, QuietFolder,
+        show_highlight_option, show_xml_fallback, EscAction, QuietFolder,
         QuietLibrary,
     };
     use crate::api::ItemKind;
@@ -673,36 +662,6 @@ mod tests {
         assert_eq!(esc_action(false, true, true), EscAction::CancelNewFolder);
         assert_eq!(esc_action(false, false, true), EscAction::CloseLibMenu);
         assert_eq!(esc_action(false, false, false), EscAction::Close);
-    }
-
-    #[test]
-    fn source_label_stays_short_and_uses_real_fields() {
-        assert_eq!(
-            source_label(
-                Some("https://example.com/a/b?q=1"),
-                ItemKind::Article,
-                6
-            ),
-            "example.com · 约 6 分钟"
-        );
-        // 带用户信息与端口的来源只保留域名。
-        assert_eq!(
-            source_label(Some("https://alice@example.com:8443/x"), ItemKind::Article, 0),
-            "example.com"
-        );
-        // 本地相对路径不是域名：只显示类型。
-        assert_eq!(
-            source_label(Some("files/local/cover.jpg"), ItemKind::Image, 0),
-            "图片"
-        );
-        // 图片来源域名同样只显示紧凑摘要（不展示类型字样）；无时长文章回退为「文章」。
-        assert_eq!(
-            source_label(Some("https://cdn.example.org/pic"), ItemKind::Image, 5),
-            "cdn.example.org"
-        );
-        assert_eq!(source_label(Some("https://cdn.example.org/x"), ItemKind::Article, 0), "cdn.example.org");
-        assert_eq!(source_label(None, ItemKind::Article, 0), "文章");
-        assert_eq!(source_label(None, ItemKind::Image, 0), "图片");
     }
 
     #[test]

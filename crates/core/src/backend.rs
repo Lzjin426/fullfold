@@ -12,8 +12,8 @@ use url::Url;
 
 use crate::api::{
     CacheUsage,
-    ArticleDoc, Backend, CaptureImage, CaptureKind, CapturePayload, CaptureReport, CoreError,
-    Counts, DeleteOutcome, Exif, Filter, Folder, FolderId, ImportProgress, ImportReport, ImportSource, Item,
+    AnnotationHit, ArticleDoc, Backend, CaptureImage, CaptureKind, CapturePayload, CaptureReport, CoreError,
+    Counts, DeleteOutcome, Exif, Filter, Folder, FolderHit, FolderId, ImportProgress, ImportReport, ImportSource, Item,
     ItemId, ItemKind, ItemStatus, ItemVideo, LibraryInfo, Page, Patch, QuietApplyOutcome,
     QuietDoc, QuietExport, QuietLinkedItem, QuietMarkdownExport, QuietNoteReport,
     QuietVersion, Result, ScopeFilter, SearchGroups, Sort, TagCount,
@@ -298,6 +298,147 @@ pub(crate) struct Located {
     pub row: IndexedRow,
 }
 
+fn search_tokens(text: &str) -> Vec<String> {
+    text.trim()
+        .to_lowercase()
+        .split_whitespace()
+        .map(str::to_string)
+        .collect()
+}
+
+/// 文件夹祖先路径（`祖父 / 父`）；防自指/环。
+fn folder_parent_path(folder: &Folder, by_id: &HashMap<&str, &Folder>) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    let mut seen: HashSet<&str> = HashSet::new();
+    seen.insert(folder.id.as_str());
+    let mut current = folder.parent.as_deref();
+    while let Some(parent_id) = current {
+        if !seen.insert(parent_id) {
+            break;
+        }
+        let Some(parent) = by_id.get(parent_id) else {
+            break;
+        };
+        parts.push(parent.name.as_str());
+        current = parent.parent.as_deref();
+    }
+    parts.reverse();
+    parts.join(" / ")
+}
+
+impl Fullfold {
+    /// 真实批注命中：扫描 `highlight_count > 0` 的条目 JSON，按引文/批注文本匹配全部查询词。
+    fn collect_annotation_hits(
+        &self,
+        tokens: Option<&[String]>,
+        scope: Option<ScopeFilter>,
+        limit: usize,
+    ) -> Result<(Vec<AnnotationHit>, usize)> {
+        let candidates = self.db()?.annotation_candidates(scope)?;
+        let mut hits: Vec<AnnotationHit> = Vec::new();
+        for (id, added_at) in candidates {
+            let Ok(item) = self.item(&id) else {
+                continue;
+            };
+            if item.highlights.is_empty() {
+                continue;
+            }
+            for hl in &item.highlights {
+                let quote = hl.quote.trim();
+                let note = hl.note.trim();
+                if quote.is_empty() && note.is_empty() {
+                    continue;
+                }
+                if let Some(tokens) = tokens {
+                    let hay = format!("{}\n{}", quote.to_lowercase(), note.to_lowercase());
+                    if !tokens.iter().all(|token| hay.contains(token)) {
+                        continue;
+                    }
+                }
+                hits.push(AnnotationHit {
+                    item_id: item.id.clone(),
+                    item_title: item.title.clone(),
+                    item_kind: item.kind,
+                    highlight_id: hl.id.clone(),
+                    quote: quote.to_string(),
+                    note: note.to_string(),
+                    color: hl.color.clone(),
+                    created_at: hl.created_at,
+                    added_at,
+                });
+            }
+        }
+        hits.sort_by(|a, b| {
+            b.added_at
+                .cmp(&a.added_at)
+                .then_with(|| b.created_at.cmp(&a.created_at))
+                .then_with(|| a.item_id.cmp(&b.item_id))
+                .then_with(|| a.highlight_id.cmp(&b.highlight_id))
+        });
+        let total = hits.len();
+        hits.truncate(limit);
+        Ok((hits, total))
+    }
+
+    /// 真实文件夹命中：按真实文件夹名与祖先路径匹配全部查询词。
+    fn collect_folder_hits(
+        &self,
+        tokens: Option<&[String]>,
+        scope: Option<ScopeFilter>,
+        limit: usize,
+    ) -> Result<(Vec<FolderHit>, usize)> {
+        let scoped: Vec<(Folder, ScopeFilter)> = match scope {
+            Some(s) => self
+                .folders_for(Some(s))?
+                .into_iter()
+                .map(|folder| (folder, s))
+                .collect(),
+            None => {
+                let mut all: Vec<(Folder, ScopeFilter)> = self
+                    .folders_for(Some(ScopeFilter::Gallery))?
+                    .into_iter()
+                    .map(|folder| (folder, ScopeFilter::Gallery))
+                    .collect();
+                all.extend(
+                    self.folders_for(Some(ScopeFilter::Clips))?
+                        .into_iter()
+                        .map(|folder| (folder, ScopeFilter::Clips)),
+                );
+                all
+            }
+        };
+        let by_id: HashMap<&str, &Folder> = scoped
+            .iter()
+            .map(|(folder, _)| (folder.id.as_str(), folder))
+            .collect();
+        let mut hits: Vec<FolderHit> = Vec::new();
+        for (folder, folder_scope) in &scoped {
+            let path = folder_parent_path(folder, &by_id);
+            if let Some(tokens) = tokens {
+                let hay = if path.is_empty() {
+                    folder.name.to_lowercase()
+                } else {
+                    format!("{path} / {}", folder.name).to_lowercase()
+                };
+                if !tokens.iter().all(|token| hay.contains(token)) {
+                    continue;
+                }
+            }
+            hits.push(FolderHit {
+                id: folder.id.clone(),
+                name: folder.name.clone(),
+                path,
+                item_count: folder.item_count,
+                scope: *folder_scope,
+            });
+        }
+        let total = hits.len();
+        hits.truncate(limit);
+        Ok((hits, total))
+    }
+
+}
+
 impl Backend for Fullfold {
     fn info(&self) -> LibraryInfo {
         LibraryInfo {
@@ -342,6 +483,7 @@ impl Backend for Fullfold {
         scope: Option<ScopeFilter>,
         per_group: usize,
     ) -> Result<SearchGroups> {
+        let per_group = per_group.max(1);
         let mut groups = self.db()?.search_groups(text, scope, per_group)?;
         for item in &mut groups.title_hits {
             if let Some(relative) = item.site_icon.take() {
@@ -356,7 +498,34 @@ impl Backend for Fullfold {
                 };
             }
         }
+        let tokens = search_tokens(text);
+        if !tokens.is_empty() {
+            let (annotations, annotation_total) =
+                self.collect_annotation_hits(Some(&tokens), scope, per_group)?;
+            let (folders, folder_total) =
+                self.collect_folder_hits(Some(&tokens), scope, per_group)?;
+            groups.annotation_hits = annotations;
+            groups.annotation_total = annotation_total;
+            groups.folder_hits = folders;
+            groups.folder_total = folder_total;
+        }
         Ok(groups)
+    }
+
+    fn all_annotations(
+        &self,
+        scope: Option<ScopeFilter>,
+        limit: usize,
+    ) -> Result<(Vec<AnnotationHit>, usize)> {
+        self.collect_annotation_hits(None, scope, limit.max(1))
+    }
+
+    fn all_folders(
+        &self,
+        scope: Option<ScopeFilter>,
+        limit: usize,
+    ) -> Result<(Vec<FolderHit>, usize)> {
+        self.collect_folder_hits(None, scope, limit.max(1))
     }
 
     fn backfill_body_step(&self, limit: usize) -> Result<usize> {

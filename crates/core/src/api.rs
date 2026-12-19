@@ -468,6 +468,8 @@ pub struct ItemSummary {
     pub site_icon: Option<PathBuf>,
     /// 外部只读来源定位；内部图库条目为 `None`。
     pub origin: Option<ExternalItemOrigin>,
+    /// 图库星级评分：`0` 未评分，`1..=5` 星级（外部只读图默认 0）。
+    pub rating: u8,
 }
 
 /// 单条视频上限：一条剪藏最多携带 24 个视频（多图/多推文帖子）。
@@ -1059,6 +1061,44 @@ pub struct BodyHit {
     pub snippet: String,
 }
 
+/// 全局搜索面板的一条批注命中：真实划词高亮/批注记录文本及其所属条目。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AnnotationHit {
+    /// 所属条目 ID。
+    pub item_id: ItemId,
+    /// 所属条目标题。
+    pub item_title: String,
+    /// 所属条目类型。
+    pub item_kind: ItemKind,
+    /// 高亮记录 ID（条目内唯一）。
+    pub highlight_id: String,
+    /// 划词引文原文。
+    pub quote: String,
+    /// 批注文字（可为空）。
+    pub note: String,
+    /// 高亮颜色键。
+    pub color: String,
+    /// 批注创建时间（unix 毫秒；旧记录可能为 0）。
+    pub created_at: i64,
+    /// 所属条目添加时间（unix 毫秒）。
+    pub added_at: i64,
+}
+
+/// 全局搜索面板的一条文件夹命中：真实文件夹名、路径与条目数。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FolderHit {
+    /// 文件夹 ID。
+    pub id: FolderId,
+    /// 文件夹名。
+    pub name: String,
+    /// 祖先路径（`父 / 子`）；顶层文件夹为空。
+    pub path: String,
+    /// 含子文件夹的条目数。
+    pub item_count: usize,
+    /// 所属空间（图库 / 剪藏），用于打开对应文件夹视图。
+    pub scope: ScopeFilter,
+}
+
 #[derive(Debug, Clone, Default)]
 /// 全局搜索面板的分组结果。
 pub struct SearchGroups {
@@ -1070,6 +1110,14 @@ pub struct SearchGroups {
     pub body_hits: Vec<BodyHit>,
     /// 正文命中总数，可能大于返回条数。
     pub body_total: usize,
+    /// 命中划词高亮引文或批注文字的记录，按条目时间与批注时间倒序。
+    pub annotation_hits: Vec<AnnotationHit>,
+    /// 批注命中总数，可能大于返回条数。
+    pub annotation_total: usize,
+    /// 名称或祖先路径命中查询词的文件夹，按名称排序。
+    pub folder_hits: Vec<FolderHit>,
+    /// 文件夹命中总数，可能大于返回条数。
+    pub folder_total: usize,
 }
 
 /// 导入来源。
@@ -1545,9 +1593,42 @@ pub trait Backend {
         Ok(SearchGroups {
             title_hits: page.items,
             title_total: page.total,
-            body_hits: Vec::new(),
-            body_total: 0,
+            ..SearchGroups::default()
         })
+    }
+
+    /// 全部批注记录（空查询浏览）：按真实条目高亮/批注记录返回，`limit` 限制返回条数。
+    /// 默认无批注索引的后端返回空。
+    fn all_annotations(
+        &self,
+        scope: Option<ScopeFilter>,
+        limit: usize,
+    ) -> Result<(Vec<AnnotationHit>, usize)> {
+        let _ = (scope, limit);
+        Ok((Vec::new(), 0))
+    }
+
+    /// 全部文件夹（空查询浏览或类型筛选）：返回真实文件夹名、路径与条目数。
+    /// 默认实现回退到 [`Backend::folders_for`]，不支持的后端返回空。
+    fn all_folders(
+        &self,
+        scope: Option<ScopeFilter>,
+        limit: usize,
+    ) -> Result<(Vec<FolderHit>, usize)> {
+        let folders = self.folders_for(scope)?;
+        let total = folders.len();
+        let hits = folders
+            .into_iter()
+            .take(limit.max(1))
+            .map(|folder| FolderHit {
+                id: folder.id,
+                name: folder.name,
+                path: String::new(),
+                item_count: folder.item_count,
+                scope: scope.unwrap_or_default(),
+            })
+            .collect();
+        Ok((hits, total))
     }
 
     /// 正文索引后台回填：最多处理 `limit` 条，返回实际处理数；0 表示已回填完成。

@@ -30,6 +30,7 @@ use crate::ui::search_panel::{
             platform: None,
             video_ready: false,
             site_icon: None,
+            rating: 0,
             origin: external.then(|| ExternalItemOrigin {
                 source: ItemSourceKind::Quiet,
                 repo_id: "repo".into(),
@@ -126,8 +127,9 @@ use crate::ui::search_panel::{
         use std::time::Duration;
         use web_time::Instant;
         use crate::ui::search_panel::{
-            partition_checked_internal, search_panel_should_expand, sync_search_panel_expand,
-            ImageOrientation, ImageSizeBucket, PanelFilters, PanelScope, SearchPanelV3State,
+            panel_browse_active, partition_checked_internal, search_panel_should_expand,
+            sync_search_panel_expand, ImageOrientation, ImageSizeBucket, PanelFilters,
+            PanelScope, PanelSourceFilter, PanelType, SearchPanelV3State,
         };
         // 打开为空：只显示横条；最近搜索仅手动打开。
         assert!(!search_panel_should_expand("", PanelScope::All, false, false, false, false));
@@ -139,6 +141,43 @@ use crate::ui::search_panel::{
         assert!(search_panel_should_expand("g", PanelScope::All, true, false, false, false));
         assert!(!search_panel_should_expand("", PanelScope::All, true, false, false, false));
         assert!(search_panel_should_expand("", PanelScope::All, true, false, false, true));
+        // 空词浏览条件（类型/来源/筛选/多选）纳入展开判断，并与纯最近搜索态区分。
+        assert!(!panel_browse_active(
+            PanelScope::All,
+            PanelType::All,
+            PanelSourceFilter::All,
+            false,
+            false,
+        ));
+        assert!(panel_browse_active(
+            PanelScope::All,
+            PanelType::Image,
+            PanelSourceFilter::All,
+            false,
+            false,
+        ));
+        assert!(panel_browse_active(
+            PanelScope::All,
+            PanelType::All,
+            PanelSourceFilter::Quiet,
+            false,
+            false,
+        ));
+        assert!(panel_browse_active(
+            PanelScope::All,
+            PanelType::All,
+            PanelSourceFilter::All,
+            true,
+            false,
+        ));
+        assert!(panel_browse_active(
+            PanelScope::All,
+            PanelType::All,
+            PanelSourceFilter::All,
+            false,
+            true,
+        ));
+        assert!(search_panel_should_expand("", PanelScope::All, false, false, true, false));
 
         // 285ms 展开 / 180ms 收起；连续键入不重播；减弱动画直接落位。
         let t0 = Instant::now();
@@ -172,6 +211,7 @@ use crate::ui::search_panel::{
             orientation: Some(ImageOrientation::Landscape),
             ext: Some("JPG"),
             size: Some(ImageSizeBucket::Large),
+            ..Default::default()
         };
         assert!(f.matches(&wide));
         assert!(!f.matches(&ext));
@@ -244,6 +284,38 @@ use crate::ui::search_panel::{
         assert_eq!((many_open.standalone, many_open.controls_in_filters), (false, true));
     }
 
+
+#[test]
+fn multi_toggle_export_layer_and_batch_export_ids_contracts() {
+    use crate::ui::search_panel::{
+        partition_checked_internal, search_batch_export_ids, search_export_overlay_above_search,
+        toggle_checked_id,
+    };
+    let mut checked = Vec::new();
+    assert!(toggle_checked_id(&mut checked, "img_a"));
+    assert_eq!(checked, vec!["img_a".to_string()]);
+    assert!(!toggle_checked_id(&mut checked, "img_a"));
+    assert!(checked.is_empty());
+    // 导出浮层仅在搜索面板开启时叠在搜索层之上；其余情况保持原底层弹层通道。
+    assert!(search_export_overlay_above_search(true, true));
+    assert!(!search_export_overlay_above_search(true, false));
+    assert!(!search_export_overlay_above_search(false, true));
+    // 批量导出按勾选顺序保留命中项；外部只读 ID 原样交给统一导出浮层跳过并提示。
+    let hits = vec![
+        panel_item("img_a", ItemKind::Image, false),
+        panel_item("ext:q:a.png", ItemKind::Image, true),
+        panel_item("ext:q:b.png", ItemKind::Image, true),
+    ];
+    let ids = search_batch_export_ids(
+        &["ext:q:a.png".into(), "img_a".into(), "stale".into()],
+        &hits,
+    );
+    assert_eq!(ids, vec!["ext:q:a.png".to_string(), "img_a".to_string()]);
+    assert_eq!(
+        partition_checked_internal(&ids, &hits),
+        (vec!["img_a".to_string()], 1)
+    );
+}
 
 #[test]
 fn preview_detail_request_identity_rejects_stale_and_reset_allows_resend() {

@@ -105,6 +105,15 @@ pub(super) fn apply_export_command(
                 }
             }
         }
+        // 隔离验收：图片导出浮层的上次存放目录（仅 devtools 构建，指向隔离目录）。
+        "imgexp_dir" => {
+            if !value.trim().is_empty() {
+                app.quiet_integration.last_export_folder =
+                    Some(std::path::PathBuf::from(value.trim()));
+                cx.notify();
+                acted = true;
+            }
+        }
         // 统一导出弹窗验证：`export_submit=1` 走真实提交入口（隔离环境可关掉打开后）。
         "export_submit" => {
             if matches!(

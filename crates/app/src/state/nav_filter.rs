@@ -137,8 +137,14 @@ pub(crate) struct NavFilterState {
     pub(crate) pending_panel_open: Option<ItemId>,
     /// 面板正文命中点击后要定位的词；打开剪藏阅读器时消费。
     pub(crate) pending_panel_find: Option<String>,
+    /// 面板批注命中点击后要定位的高亮 ID；打开剪藏阅读器时消费。
+    pub(crate) pending_panel_highlight: Option<String>,
     /// 会话内最近搜索（不持久化）。
     pub(crate) panel_recents: Vec<String>,
+    /// 会话内最近打开（搜索面板「最近打开」分组，不持久化）。
+    pub(crate) panel_recent_opened: Vec<ui::search_panel::RecentOpenedEntry>,
+    /// 搜索批量「移动」等待新建文件夹回包后归入的目标。
+    pub(crate) panel_move_pending: Option<ui::search_panel::PendingFolderMove>,
     /// 从搜索面板跳转命中后保留的返回状态（查询、筛选、预览与稳定命中）。
     pub(crate) last_search_return: Option<ui::search_panel::SearchReturnState>,
 }
@@ -166,7 +172,10 @@ impl NavFilterState {
         self.search_panel = None;
         self.pending_panel_open = None;
         self.pending_panel_find = None;
+        self.pending_panel_highlight = None;
         self.panel_recents.clear();
+        self.panel_recent_opened.clear();
+        self.panel_move_pending = None;
         self.inline_folder = None;
         self.inspector_popover = None;
         self.typo_anchor_x = None;

@@ -223,10 +223,8 @@ impl AppView {
             tags_expanded: false,
             collapsed_folders: HashSet::new(),
             search_panel: None,
-            pending_panel_open: None,
-            pending_panel_find: None,
-            panel_recents: Vec::new(),
-            last_search_return: None,
+            pending_panel_open: None, pending_panel_find: None, pending_panel_highlight: None,
+            panel_recents: Vec::new(), panel_recent_opened: Vec::new(), panel_move_pending: None, last_search_return: None,
             },
             external_search: state::external_search::ExternalSearchState::default(),
             collection: state::collection::CollectionState {

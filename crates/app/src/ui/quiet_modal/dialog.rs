@@ -81,19 +81,6 @@ impl AppView {
                     .unwrap_or(0)
             })
             .sum();
-        let first_item = ids
-            .first()
-            .and_then(|id| self.collection.items.iter().find(|item| &item.id == id))
-            .cloned();
-        let content_meta = if single {
-            first_item
-                .as_ref()
-                .map(|item| source_label(item.source_url.as_deref(), item.kind, item.reading_min))
-                .unwrap_or_default()
-        } else {
-            String::new()
-        };
-
         // ---- 顶栏：标题 + v9 三图标目标切换轨（轻叠 → 悬停展开 → 选后收回并保留名称） ----
         let close_hover = self.hover_value("qd:close");
         let now = web_time::Instant::now();
@@ -201,23 +188,17 @@ impl AppView {
             } else {
                 mix(alpha_mul(brand, 0.72), brand, hover)
             };
-            let bg = if !selected && hover > 0.01 && !locked {
-                mix(s.modal_bg, s.surface, hover * 0.5)
-            } else {
-                s.modal_bg
-            };
-            let border = if selected { brand } else { s.border_soft };
-            let mut tile = div()
+            let tile = div()
                 .id(key)
                 .absolute()
                 .left(px(x))
-                .top(px(if hover > 0.01 && expanded { 0. } else { 1. }))
-                .w(px(34.))
-                .h(px(34.))
-                .rounded(px(9.))
-                .bg(bg)
+                .top(px(if hover > 0.01 && expanded { -2. } else { 0. }))
+                .w(px(36.))
+                .h(px(36.))
+                .rounded(px(10.))
+                .bg(s.modal_bg)
                 .border_1()
-                .border_color(border)
+                .border_color(if selected { s.accent } else { s.border_soft })
                 .flex()
                 .items_center()
                 .justify_center()
@@ -244,9 +225,6 @@ impl AppView {
                         }))
                 })
                 .child(brand_icon(kind, icon_color));
-            if !selected && !expanded {
-                tile = tile.opacity(0.84 + 0.16 * hover);
-            }
             ribbon = ribbon.child(tile);
         }
         if let Some((tip_cx, tip_label)) = hovered_tip {
@@ -274,7 +252,7 @@ impl AppView {
             .flex_1()
             .min_w(px(0.))
             .items_center()
-            .gap(px(10.))
+            .gap(px(13.))
             .child(ribbon)
             .child(
                 div()
@@ -291,14 +269,13 @@ impl AppView {
         let header = h_flex()
             .flex_shrink_0()
             .w_full()
-            .px(px(18.))
-            .pt(px(15.))
-            .pb(px(13.))
+            .h(px(46.))
+            .pl(px(6.))
+            .pr(px(2.))
+            .mb(px(12.))
             .gap(px(12.))
             .items_center()
             .justify_between()
-            .border_b_1()
-            .border_color(s.divider)
             .child(
                 h_flex()
                     .flex_1()
@@ -311,6 +288,7 @@ impl AppView {
                             .whitespace_nowrap()
                             .text_size(px(14.))
                             .font_weight(FontWeight::SEMIBOLD)
+                            .line_height(px(20.))
                             .text_color(s.text)
                             .child(crate::i18n::t("导出到")),
                     )
@@ -320,18 +298,20 @@ impl AppView {
                 let close = div()
                     .id("qd:close")
                     .relative()
-                    .w(px(28.))
-                    .h(px(28.))
-                    .rounded(px(7.))
-                    .bg(alpha_mul(s.hover, close_hover))
+                    .w(px(24.))
+                    .h(px(24.))
+                    .rounded(px(12.))
+                    .bg(mix(s.modal_bg, s.surface_hover, close_hover))
+                    .border_1()
+                    .border_color(s.border_soft)
                     .flex()
                     .items_center()
                     .justify_center()
                     .when(!locked, |d| d.cursor_pointer())
                     .child(icon_el(
                         IconName::X,
-                        15.,
-                        mix(s.text3, s.text, close_hover),
+                        13.,
+                        mix(s.text2, s.text, close_hover),
                     ))
                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
                         this.set_hover_target("qd:close", if *h { 1. } else { 0. });
@@ -353,10 +333,7 @@ impl AppView {
             .id("qd:body")
             .flex_1()
             .min_h(px(0.))
-            .overflow_y_scrollbar()
-            .px(px(12.))
-            .pt(px(12.))
-            .pb(px(8.));
+            .overflow_y_scrollbar();
 
         let show_error = if target == ExportTarget::Quiet && has_cli {
             error
@@ -424,7 +401,7 @@ impl AppView {
                                 .pb(px(2.))
                                 .border_b_1()
                                 .border_color(if title_focused {
-                                    p.accent
+                                    s.accent
                                 } else {
                                     transparent()
                                 })
@@ -436,23 +413,10 @@ impl AppView {
                                         .px(px(0.))
                                         .text_size(px(13.)),
                                 ),
-                        )
-                        .when(!content_meta.is_empty(), |d| {
-                            d.child(
-                                div()
-                                    .flex_shrink_0()
-                                    .max_w(px(120.))
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .text_size(px(11.5))
-                                    .text_color(s.text3)
-                                    .child(content_meta.clone()),
-                            )
-                        }),
+                        ),
                 );
             }
-            let pencil_color = if title_focused { p.accent } else { s.text3 };
+            let pencil_color = if title_focused { s.accent } else { s.text3 };
             let hover_bg = s.hover;
             row = row.child(
                 div()
@@ -554,8 +518,7 @@ impl AppView {
             }
         }
         body = body.child(group);
-        if let Some(options) = self.render_quiet_options_card(show_highlights, highlight_count, cx)
-        {
+        if let Some(options) = self.render_quiet_options_card(show_highlights, cx) {
             body = body.child(div().px(px(8.)).pt(px(8.)).child(options));
         }
 
@@ -635,20 +598,18 @@ impl AppView {
         let footer = h_flex()
             .flex_shrink_0()
             .w_full()
-            .mt(px(4.))
-            .px(px(18.))
-            .pt(px(13.))
-            .pb(px(15.))
-            .border_t_1()
-            .border_color(s.divider)
+            .mt(px(11.))
+            .pl(px(6.))
+            .pr(px(3.))
+            .pb(px(1.))
             .justify_between()
             .items_center()
-            .gap(px(12.))
+            .gap(px(7.))
             .child(footer_left)
             .child(
                 h_flex()
                     .flex_shrink_0()
-                    .gap(px(8.))
+                    .gap(px(7.))
                     .items_center()
                     .child({
                         let mut cancel = secondary_button(
@@ -725,15 +686,16 @@ impl AppView {
                     }),
             );
 
-        // ---- 壳层 ----
-        let shell_w = 452.0_f32.min((self.viewport_w - 32.0).max(320.0));
+        // ---- 壳层：浅壳 410 / 圆角 23 / 12 内边距，与主稿导出面板一致 ----
+        let shell_w = 410.0_f32.min((self.viewport_w - 32.0).max(320.0));
         let shell_h = (self.viewport_h - 56.0).clamp(340.0, 680.0);
 
         let mut shell = v_flex()
             .relative()
             .w(px(shell_w))
             .max_h(px(shell_h))
-            .rounded(px(16.))
+            .p(px(12.))
+            .rounded(px(23.))
             .bg(s.surface)
             .shadow(s.dialog_shadow.clone())
             .on_mouse_down(

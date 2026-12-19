@@ -3,7 +3,9 @@
 //! 复用 `Job::ObsidianExport`（`plain_folder: true`），跳过 Obsidian CLI 与 `.obsidian/`，
 //! 把正文与配图直写到用户选中的任意本机目录，并在勾选后调用系统壳层打开该目录。
 
-use super::fields::{form_row, trigger_main, trigger_shell, TRIGGER_H, TRIGGER_PAD_X};
+use super::fields::{
+    form_row, trigger_chevron, trigger_main, trigger_shell, TRIGGER_H, TRIGGER_PAD_X,
+};
 use super::theme::ExportStyle;
 use super::*;
 
@@ -55,7 +57,7 @@ impl AppView {
                     .h(px(TRIGGER_H))
                     .px(px(TRIGGER_PAD_X))
                     .items_center()
-                    .text_size(px(13.))
+                    .text_size(px(12.))
                     .text_color(s.text)
                     .child(crate::i18n::t("Markdown ＋ 配图文件夹")),
             ))
@@ -65,11 +67,11 @@ impl AppView {
                 trigger_shell(&s, "qd:folder-dir", false, !exporting, dir_hover)
                     .child(trigger_main(
                         &s,
-                        icon_el(IconName::Folder, 14., if muted { s.text3 } else { s.folder }),
+                        icon_el(IconName::Folder, 15., s.text3),
                         label,
                         muted,
                     ))
-                    .child(icon_el(IconName::ChevronDown, 13., s.text3))
+                    .child(trigger_chevron(&s, false))
                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
                         this.set_hover_target("qd:folder-dir", if *h { 1. } else { 0. });
                         cx.notify();

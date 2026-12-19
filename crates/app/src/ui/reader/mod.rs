@@ -275,6 +275,8 @@ pub(crate) struct ClipReaderState {
     /// 打开后要定位并滚到的搜索词（来自 Ctrl+K 正文命中 / 就地搜索）；
     /// 正文解析就绪后消费一次即清。
     pub pending_find: Option<String>,
+    /// 打开后要定位的批注高亮 ID（来自 Ctrl+K 批注命中）；正文解析就绪后消费一次即清。
+    pub pending_highlight: Option<String>,
     /// 从图库出处/剪藏配图跳回时待滚到的正文配图目标；消费一次即清。
     pub pending_image_focus: Option<String>,
     /// 刚定位到的正文配图（短暂外圈强调）；超时或换文章清除。
@@ -453,6 +455,7 @@ impl ClipReaderState {
             toc_close_pending: false,
             anno_palette_id: None,
             pending_find: None,
+            pending_highlight: None,
             pending_image_focus: None,
             focused_image_dest: None,
             image_focus_epoch: 0,

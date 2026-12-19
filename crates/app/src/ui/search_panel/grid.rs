@@ -261,7 +261,7 @@ impl AppView {
         content_w: f32,
         title_hits: &[ItemSummary],
         thumb_paths: &[Option<PathBuf>],
-        image_order: &[usize],
+        image_tiles: &[(usize, usize)],
         selected: usize,
         multi_mode: bool,
         checked_ids: &[String],
@@ -269,11 +269,9 @@ impl AppView {
     ) -> Div {
         let (tile_w, tile_h) = image_grid_tile_size(content_w);
         let mut grid = v_flex().w_full().px(px(GRID_PAD_X)).pt(px(GRID_PAD_TOP)).pb(px(GRID_PAD_BOTTOM)).gap(px(GRID_GAP));
-        for (row_ix, chunk) in image_order.chunks(GRID_COLS).enumerate() {
-            let chunk_start = row_ix * GRID_COLS;
+        for chunk in image_tiles.chunks(GRID_COLS) {
             let mut row = h_flex().w_full().gap(px(GRID_GAP)).items_center();
-            for (offset, &ix) in chunk.iter().enumerate() {
-                let flat = chunk_start + offset;
+            for &(ix, flat) in chunk {
                 let item = &title_hits[ix];
                 let is_sel = selected == flat;
                 let is_checked = multi_mode && checked_ids.contains(&item.id);
@@ -341,27 +339,27 @@ impl AppView {
                     );
                 }
                 if multi_mode {
-                    tile = tile.child(
-                        div()
-                            .absolute()
-                            .top(px(5.))
-                            .right(px(5.))
-                            .w(px(18.))
-                            .h(px(18.))
-                            .rounded_full()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .when(is_checked, |d| {
-                                d.bg(p.text)
-                                    .child(icon_el(IconName::Check, 11., p.canvas))
-                            })
-                            .when(!is_checked, |d| {
-                                d.bg(hsla(0., 0., 0., 0.35))
-                                    .border_1()
-                                    .border_color(hsla(0., 0., 1., 0.85))
-                            }),
-                    );
+                    // 第四版精修稿：勾选圆在左上角，选中为蓝底白勾，未选为半透明描边圆。
+                    let mark = div()
+                        .absolute()
+                        .top(px(6.))
+                        .left(px(6.))
+                        .w(px(18.))
+                        .h(px(18.))
+                        .rounded_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .when(is_checked, |d| {
+                            d.bg(p.accent)
+                                .child(icon_el(IconName::Check, 12., hsla(0., 0., 1., 1.)))
+                        })
+                        .when(!is_checked, |d| {
+                            d.bg(hsla(0., 0., 0., 0.14))
+                                .border_1()
+                                .border_color(hsla(0., 0., 1., 0.92))
+                        });
+                    tile = tile.child(mark);
                 }
                 row = row.child(tile);
             }

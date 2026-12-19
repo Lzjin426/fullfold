@@ -1491,7 +1491,28 @@ impl Index {
             title_total: title_total as usize,
             body_hits,
             body_total,
+            ..SearchGroups::default()
         })
+    }
+
+    /// 可能有批注命中的条目（`highlight_count > 0`），按添加时间倒序；具体引文/批注文本在条目 JSON 中核对。
+    pub(crate) fn annotation_candidates(
+        &self,
+        scope: Option<ScopeFilter>,
+    ) -> Result<Vec<(String, i64)>> {
+        let base = format!(
+            "i.deleted_at IS NULL AND i.status IN ('inbox','filed')
+             AND i.highlight_count > 0 AND {}",
+            scope_clause(scope, "i")
+        );
+        let sql = format!(
+            "SELECT i.id, i.added_at FROM items i WHERE {base}
+             ORDER BY i.added_at DESC, i.rowid DESC"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        let out = rows.collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(out)
     }
 
     /// 正文副表后台回填一步：最多处理 `limit` 条；返回处理数，0 表示已完成并落盘标记。
@@ -1694,7 +1715,7 @@ fn effective_platform(item: &ItemJson) -> Option<String> {
 const SUMMARY_COLUMNS: &str = "i.id, i.title, i.kind, i.ext, i.width, i.height, i.bytes, i.added_at,
     i.favorite, i.palette, i.source_url, i.author, i.excerpt,
     i.reading_min, i.read, i.highlight_count, i.has_cover, i.duration_ms,
-    i.site_icon, i.platform, i.video_file, i.expected_bytes";
+    i.site_icon, i.platform, i.video_file, i.expected_bytes, i.rating";
 
 fn summary_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ItemSummary> {
     let palette: String = row.get(9)?;
@@ -1732,6 +1753,7 @@ fn summary_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ItemSummary> {
             (expected > 0).then_some(expected as u64)
         },
         origin: None,
+        rating: row.get::<_, i64>(22)?.clamp(0, 5) as u8,
     })
 }
 

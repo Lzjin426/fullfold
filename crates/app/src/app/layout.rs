@@ -766,6 +766,7 @@ mod tests {
             video_ready: false,
             site_icon: None,
             origin: None,
+            rating: 0,
         }
     }
 

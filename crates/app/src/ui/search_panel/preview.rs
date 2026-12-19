@@ -7,148 +7,19 @@
 //! - 预览区仅展示真实字段（视频封面/时长/平台/就绪态、所属文件夹、正文高亮/批注原文、
 //!   同 `source_url` 关联剪藏）；缺失字段/核心未支持的索引类型不造假数据。
 
-use super::grid::{image_grid_tile_size, single_line_text, GRID_COLS, GRID_GAP, GRID_PAD_BOTTOM, GRID_PAD_TOP};
+use super::grid::single_line_text;
 use super::render::split_snippet;
 use super::sources::item_source_marker;
-use super::v3::{
-    SearchPanelV3State, SEARCH_COLLAPSE_MS, SEARCH_EXPAND_MS, SEARCH_PREVIEW_FADE_MS,
-    SEARCH_PREVIEW_SHIFT_PX, SPLIT_MIN_VIEWPORT_W,
-};
 use super::*;
-use crate::api::{Item, ItemId};
-use crate::motion::{Curve, Tween};
+use crate::api::{AnnotationHit, FolderHit, Item, ItemId};
 use gpui_kit::prelude::FluentBuilder;
 
-/// 双栏预览是否真实可见（宽度计算、布局、行点击与 `Esc` 共享唯一判定）。
-pub fn search_split_visible(
-    expanded: bool,
-    preview_open: bool,
-    total_visible: usize,
-    viewport_w: f32,
-) -> bool {
-    expanded && preview_open && total_visible > 0 && viewport_w >= SPLIT_MIN_VIEWPORT_W
-}
-
-/// 少量/单组结果判定（对齐 `search4.html` `#win.few`）。
-pub fn search_panel_is_few(
-    multi_mode: bool,
-    scope: PanelScope,
-    total_visible: usize,
-    show_recents: bool,
-    distinct_groups: usize,
-) -> bool {
-    !multi_mode
-        && scope == PanelScope::All
-        && (total_visible < 3 || show_recents || distinct_groups <= 1)
-}
-
-/// 是否渲染整行来源筛选条（少量结果隐藏整行来源；已激活非全部筛选或外部查询在途时保留）。
-pub fn search_show_source_bar(
-    is_few: bool,
-    source_filter: PanelSourceFilter,
-    external_pending: bool,
-) -> bool {
-    !is_few || source_filter != PanelSourceFilter::All || external_pending
-}
-
-/// 估算列表区自然内容高度（px），用于动态内容高度连续过渡，避免固定 `520px` 死白。
-pub fn estimate_search_list_height(
-    image_count: usize,
-    clip_row_count: usize,
-    body_row_count: usize,
-    show_headers: bool,
-    left_pane_w: f32,
-) -> f32 {
-    let mut h = super::frame::SEARCH_RESULT_LIST_PAD_TOP + super::frame::SEARCH_RESULT_LIST_PAD_BOTTOM;
-    if image_count > 0 {
-        if show_headers {
-            h += super::frame::SEARCH_RESULT_GROUP_HEADER_FIRST_H;
-        }
-        let rows = image_count.div_ceil(GRID_COLS);
-        let (_, tile_h) = image_grid_tile_size((left_pane_w - super::frame::SEARCH_RESULT_LIST_PAD_X * 2.0).max(180.0));
-        h += GRID_PAD_TOP + rows as f32 * tile_h + rows.saturating_sub(1) as f32 * GRID_GAP + GRID_PAD_BOTTOM;
-    }
-    let text_rows = clip_row_count + body_row_count;
-    if text_rows > 0 {
-        if show_headers {
-            h += super::frame::SEARCH_RESULT_GROUP_HEADER_H;
-        }
-        h += text_rows as f32 * super::frame::SEARCH_RESULT_ROW_H;
-    }
-    h
-}
-
-/// 同步托盘目标高度补间（展开/增高 285ms，收起 180ms；打断平滑；减弱动效瞬时落位）。
-pub fn sync_search_panel_height(
-    v3: &mut SearchPanelV3State,
-    target_h: f32,
-    expanded: bool,
-    reduce_motion: bool,
-    now: Instant,
-) {
-    let target = if expanded { target_h.max(0.0) } else { 0.0 };
-    if reduce_motion {
-        v3.height_anim.jump(target);
-        return;
-    }
-    let cur = v3.height_anim.value(now);
-    if (cur - target).abs() <= 0.5 && v3.height_anim.done(now) {
-        return;
-    }
-    let (dur, curve) = if expanded {
-        (SEARCH_EXPAND_MS, Curve::EaseOut)
-    } else {
-        (SEARCH_COLLAPSE_MS, Curve::EaseIn)
-    };
-    v3.height_anim.retarget(target, dur, curve, now);
-}
-
-/// 双栏切换选中条目时触发第四版 `peekIn` 淡入（230ms ease，从 -6px 滑入；减弱动效直接 1.0）。
-pub fn sync_search_preview_fade(
-    v3: &mut SearchPanelV3State,
-    key: &str,
-    reduce_motion: bool,
-    now: Instant,
-) -> f32 {
-    if v3.preview_fade_key.as_deref() != Some(key) {
-        v3.preview_fade_key = Some(key.to_string());
-        if reduce_motion {
-            v3.preview_fade.jump(1.0);
-        } else {
-            let mut tw = Tween::new(0.0);
-            tw.retarget(1.0, SEARCH_PREVIEW_FADE_MS, Curve::CssEase, now);
-            v3.preview_fade = tw;
-        }
-    } else if reduce_motion && !v3.preview_fade.done(now) {
-        v3.preview_fade.jump(1.0);
-    }
-    v3.preview_fade.value(now).clamp(0.0, 1.0)
-}
-
-/// 预览层帧映射：进度 → (不透明度, 水平偏移 px)；起点 -6px，落位 0。
-pub fn search_preview_fade_frame(progress: f32) -> (f32, f32) {
-    let p = progress.clamp(0.0, 1.0);
-    (p, -SEARCH_PREVIEW_SHIFT_PX * (1.0 - p))
-}
-
-/// 预览分栏关闭（按钮切换/Esc/零结果/收起）时清掉淡入 key，下次重新打开重新播放 `peekIn`。
-pub fn reset_search_preview_fade_if_hidden(v3: &mut SearchPanelV3State, split_active: bool) {
-    if !split_active {
-        v3.preview_fade_key = None;
-    }
-}
-
-pub fn format_video_duration(ms: u64) -> String {
-    let total = ms / 1000;
-    let h = total / 3600;
-    let m = (total % 3600) / 60;
-    let s = total % 60;
-    if h > 0 {
-        format!("{h}:{m:02}:{s:02}")
-    } else {
-        format!("{m}:{s:02}")
-    }
-}
+pub use super::preview_model::{
+    estimate_search_list_height, format_video_duration, reset_search_preview_fade_if_hidden,
+    search_panel_is_few, search_preview_fade_frame, search_preview_toggle_visible,
+    search_show_source_bar, search_split_visible, sync_search_panel_height,
+    sync_search_preview_fade,
+};
 
 impl AppView {
     fn related_clips_for_image(&self, item: &ItemSummary) -> Vec<(ItemId, String, Option<String>)> {
@@ -266,14 +137,17 @@ impl AppView {
         &mut self,
         selected: usize,
         base_style: &TextStyle,
+        pane_w: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = self.palette;
         let now = Instant::now();
         let reduce_motion = (cx.reduce_motion() || !crate::motion::ui_motion_enabled());
         let hit = self.navigation.search_panel.as_ref().and_then(|panel| match panel.hit_at(selected) {
-            Some(PanelHit::Title(item)) => Some(Ok(item.clone())),
-            Some(PanelHit::Body(body)) => Some(Err(body.clone())),
+            Some(PanelHit::Title(item)) => Some(PreviewHit::Title(item.clone())),
+            Some(PanelHit::Body(body)) => Some(PreviewHit::Body(body.clone())),
+            Some(PanelHit::Annotation(annotation)) => Some(PreviewHit::Annotation(annotation.clone())),
+            Some(PanelHit::Folder(folder)) => Some(PreviewHit::Folder(folder.clone())),
             None => None,
         });
         let pane = v_flex()
@@ -281,7 +155,9 @@ impl AppView {
             .w_full()
             .h_full()
             .overflow_y_scrollbar()
-            .p(px(19.))
+            .px(px(20.))
+            .pt(px(19.))
+            .pb(px(14.))
             .gap(px(10.))
             .bg(p.subtle)
             .border_l_1()
@@ -294,8 +170,12 @@ impl AppView {
                 .into_any_element();
         };
         let fade_key = match &hit {
-            Ok(item) => format!("t:{}", item.id),
-            Err(body) => format!("b:{}", body.id),
+            PreviewHit::Title(item) => format!("t:{}", item.id),
+            PreviewHit::Body(body) => format!("b:{}", body.id),
+            PreviewHit::Annotation(annotation) => {
+                format!("a:{}:{}", annotation.item_id, annotation.highlight_id)
+            }
+            PreviewHit::Folder(folder) => format!("f:{}", folder.id),
         };
         let fade = self
             .navigation
@@ -309,7 +189,7 @@ impl AppView {
             inner = inner.ml(px(fade_shift));
         }
         match hit {
-            Ok(item) => {
+            PreviewHit::Title(item) => {
                 let detail = if item.origin.is_none() {
                     self.preview_detail_for(&item.id)
                 } else {
@@ -323,12 +203,28 @@ impl AppView {
                     };
                     let r_inner = inner_border_radius(11.0, 1.0);
                     if let Some(path) = thumb {
+                        // 第四版精修稿：hero 自适应 `max-height: min(30vh, 250px)`，按真实宽高比算显示框。
+                        let max_h = (self.viewport_h * 0.30).min(250.0);
+                        let avail_w = (pane_w - 41.0).max(120.0);
+                        let (img_w, img_h) = if item.width > 0 && item.height > 0 {
+                            let natural_h = avail_w * item.height as f32 / item.width as f32;
+                            let h = natural_h.min(max_h);
+                            let w = (h * item.width as f32 / item.height as f32).min(avail_w);
+                            (w, h)
+                        } else {
+                            (avail_w, max_h.min(210.0))
+                        };
                         inner = inner.child(
                             div()
                                 .id("sp:v3:hero")
-                                .w_full().h(px(210.)).rounded(px(11.)).bg(p.canvas)
-                                .border_1().border_color(p.divider).overflow_hidden().cursor_pointer()
-                                .child(crate::ui::widgets::asset_img(path.as_path()).size_full().object_fit(ObjectFit::Contain).rounded(px(r_inner)))
+                                .w_full().rounded(px(11.)).bg(p.subtle)
+                                .flex().items_center().justify_center().overflow_hidden().cursor_pointer()
+                                .child(
+                                    crate::ui::widgets::asset_img(path.as_path())
+                                        .w(px(img_w)).h(px(img_h))
+                                        .object_fit(ObjectFit::Cover)
+                                        .rounded(px(r_inner)),
+                                )
                                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                                     this.panel_open_hit(selected, window, cx);
                                 })),
@@ -361,6 +257,34 @@ impl AppView {
                             .child(icon_el(IconName::Play, 16., hsla(0., 0., 0.98, 0.96))),
                     );
                     inner = inner.child(box_el);
+                } else if item.kind == ItemKind::Article {
+                    let thumb = self.thumb_for(&item.id, 1024).or_else(|| self.thumb_for(&item.id, 512));
+                    if let Some(path) = thumb {
+                        let max_h = (self.viewport_h * 0.30).min(250.0);
+                        let avail_w = (pane_w - 41.0).max(120.0);
+                        let img_h = (avail_w * 0.62).min(max_h).max(120.0);
+                        inner = inner.child(
+                            div()
+                                .id("sp:v3:article-hero")
+                                .w_full().rounded(px(11.)).bg(p.subtle)
+                                .flex().items_center().justify_center().overflow_hidden().cursor_pointer()
+                                .child(
+                                    crate::ui::widgets::asset_img(path.as_path())
+                                        .w(px(avail_w)).h(px(img_h))
+                                        .object_fit(ObjectFit::Cover)
+                                        .rounded(px(inner_border_radius(11.0, 1.0))),
+                                )
+                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                    this.panel_open_hit(selected, window, cx);
+                                })),
+                        );
+                    } else {
+                        inner = inner.child(
+                            div().w(px(36.)).h(px(36.)).rounded(px(9.)).bg(p.canvas).border_1().border_color(p.divider)
+                                .flex().items_center().justify_center()
+                                .child(icon_el(IconName::BookOpen, 18., p.text_secondary)),
+                        );
+                    }
                 } else {
                     inner = inner.child(
                         div().w(px(36.)).h(px(36.)).rounded(px(9.)).bg(p.canvas).border_1().border_color(p.divider)
@@ -408,13 +332,13 @@ impl AppView {
                 if item.added_at > 0 {
                     meta.push(crate::fake::fmt_date_cn(item.added_at));
                 }
-                inner = inner.child(div().text_size(px(11.5)).text_color(p.text_tertiary).child(meta.join(" · ")));
+                inner = inner.child(div().text_size(px(12.)).text_color(p.text_tertiary).child(meta.join(" · ")));
                 if !item.tags.is_empty() {
-                    let mut tags = h_flex().gap(px(5.)).flex_wrap();
+                    let mut tags = h_flex().gap(px(6.)).flex_wrap();
                     for tag in item.tags.iter().take(8) {
                         tags = tags.child(
-                            div().px(px(6.)).py(px(1.5)).rounded(px(5.)).bg(p.canvas).border_1().border_color(p.divider)
-                                .text_size(px(11.)).text_color(p.text_secondary).child(format!("# {tag}")),
+                            div().px(px(7.)).py(px(2.)).rounded(px(5.)).bg(p.active)
+                                .text_size(px(11.5)).text_color(p.text_secondary).child(format!("#{tag}")),
                         );
                     }
                     inner = inner.child(tags);
@@ -500,7 +424,7 @@ impl AppView {
                     );
                 }
             }
-            Err(body) => {
+            PreviewHit::Body(body) => {
                 let detail = self.preview_detail_for(&body.id);
                 let (raw_snippet, spans) = split_snippet(&body.snippet);
                 let mut st = TextStyle { color: p.text_secondary, ..base_style.clone() };
@@ -509,8 +433,27 @@ impl AppView {
                     (b..e, HighlightStyle { color: Some(p.accent), font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() })
                 });
                 let snippet_el = StyledText::new(raw_snippet).with_default_highlights(&st, hi);
+                let body_thumb = self.thumb_for(&body.id, 1024).or_else(|| self.thumb_for(&body.id, 512));
                 inner = inner
-                    .child(div().text_size(px(11.5)).text_color(p.text_tertiary).child(crate::i18n::t("正文命中")))
+                    .child(div().text_size(px(11.5)).text_color(p.text_tertiary).child(crate::i18n::t("正文命中")));
+                if let Some(path) = body_thumb {
+                    inner = inner.child(
+                        div()
+                            .id("sp:v3:body-hero")
+                            .w_full().h(px(150.)).rounded(px(10.)).bg(p.subtle)
+                            .overflow_hidden().cursor_pointer()
+                            .child(
+                                crate::ui::widgets::asset_img(path.as_path())
+                                    .size_full()
+                                    .object_fit(ObjectFit::Cover)
+                                    .rounded(px(inner_border_radius(10.0, 1.0))),
+                            )
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                this.panel_open_hit(selected, window, cx);
+                            })),
+                    );
+                }
+                inner = inner
                     .child(div().text_size(px(15.5)).font_weight(FontWeight::SEMIBOLD).line_height(relative(1.4)).text_color(p.text).child(body.title))
                     .child(div().text_size(px(12.5)).line_height(relative(1.65)).child(snippet_el));
                 if let Some(ref d) = detail {
@@ -540,102 +483,195 @@ impl AppView {
                     ),
                 );
             }
+            PreviewHit::Annotation(hit) => {
+                inner = inner.child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(p.text_tertiary)
+                        .child(crate::i18n::t("批注")),
+                );
+                inner = inner.child(
+                    h_flex()
+                        .items_center()
+                        .gap(px(7.))
+                        .child(
+                            div()
+                                .w(px(34.))
+                                .h(px(34.))
+                                .rounded(px(9.))
+                                .bg(p.canvas)
+                                .border_1()
+                                .border_color(p.divider)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(icon_el(IconName::Highlighter, 17., p.text_secondary)),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .text_size(px(15.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .line_height(relative(1.4))
+                                .text_color(p.text)
+                                .child(single_line_text(&hit.item_title).into_owned()),
+                        ),
+                );
+                if !hit.quote.trim().is_empty() {
+                    inner = inner.child(
+                        v_flex()
+                            .w_full()
+                            .gap(px(4.))
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(p.text_tertiary)
+                                    .child(crate::i18n::t("原文摘录")),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .pl(px(9.))
+                                    .py(px(5.))
+                                    .border_l_2()
+                                    .border_color(p.accent)
+                                    .text_size(px(12.5))
+                                    .line_height(relative(1.6))
+                                    .text_color(p.text_secondary)
+                                    .child(hit.quote.clone()),
+                            ),
+                    );
+                }
+                if !hit.note.trim().is_empty() {
+                    inner = inner.child(
+                        v_flex()
+                            .w_full()
+                            .gap(px(4.))
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(p.text_tertiary)
+                                    .child(crate::i18n::t("批注")),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .text_size(px(12.5))
+                                    .line_height(relative(1.6))
+                                    .text_color(p.text_secondary)
+                                    .child(hit.note.clone()),
+                            ),
+                    );
+                }
+                inner = inner.child(
+                    h_flex()
+                        .pt(px(4.))
+                        .child(
+                            h_flex()
+                                .id("sp:v3:open-annotation")
+                                .h(px(30.))
+                                .px(px(12.))
+                                .gap(px(6.))
+                                .rounded(px(7.))
+                                .bg(p.text)
+                                .cursor_pointer()
+                                .items_center()
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(p.canvas)
+                                .hover(|h| h.opacity(0.88))
+                                .child(icon_el(IconName::Highlighter, 13., p.canvas))
+                                .child(crate::i18n::t("定位到批注"))
+                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                    this.panel_open_hit(selected, window, cx);
+                                })),
+                        ),
+                );
+            }
+            PreviewHit::Folder(folder) => {
+                inner = inner.child(
+                    h_flex()
+                        .items_center()
+                        .gap(px(7.))
+                        .child(
+                            div()
+                                .w(px(34.))
+                                .h(px(34.))
+                                .rounded(px(9.))
+                                .bg(p.canvas)
+                                .border_1()
+                                .border_color(p.divider)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(icon_el(IconName::Folder, 17., p.text_secondary)),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .text_size(px(15.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .line_height(relative(1.4))
+                                .text_color(p.text)
+                                .child(single_line_text(&folder.name).into_owned()),
+                        ),
+                );
+                let count = crate::i18n::tf(
+                    "{images} 张图片",
+                    &[("images", folder.item_count.to_string())],
+                );
+                let meta = if folder.path.trim().is_empty() {
+                    count
+                } else {
+                    format!("{} · {}", folder.path.trim(), count)
+                };
+                inner = inner.child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(p.text_tertiary)
+                        .child(meta),
+                );
+                inner = inner.child(
+                    h_flex()
+                        .pt(px(4.))
+                        .child(
+                            h_flex()
+                                .id("sp:v3:open-folder")
+                                .h(px(30.))
+                                .px(px(12.))
+                                .gap(px(6.))
+                                .rounded(px(7.))
+                                .bg(p.text)
+                                .cursor_pointer()
+                                .items_center()
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(p.canvas)
+                                .hover(|h| h.opacity(0.88))
+                                .child(icon_el(IconName::FolderOpen, 13., p.canvas))
+                                .child(crate::i18n::t("打开文件夹"))
+                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                    this.panel_open_hit(selected, window, cx);
+                                })),
+                        ),
+                );
+            }
         }
         pane.child(inner).into_any_element()
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::ui::search_panel::v3::{sync_search_panel_width, SEARCH_WIDTH_MS};
-
-    #[::core::prelude::v1::test]
-    fn split_visible_guards_empty_collapsed_and_narrow() {
-        assert!(!search_split_visible(false, true, 5, 1280.0));
-        assert!(!search_split_visible(true, false, 5, 1280.0));
-        assert!(!search_split_visible(true, true, 0, 1280.0));
-        assert!(!search_split_visible(true, true, 5, 800.0));
-        assert!(search_split_visible(true, true, 1, 860.0));
-    }
-
-    #[::core::prelude::v1::test]
-    fn filtered_empty_state_and_result_rows_use_actual_content_height() {
-        let empty_h = super::frame::search_body_content_h(
-            false, PanelViewState::NoResults, true, 0.0,
-        );
-        assert_eq!(empty_h, super::frame::SEARCH_FILTERED_EMPTY_BODY_H);
-        assert!(empty_h >= 110.0, "filtered empty state must not be clipped to 60px: {empty_h}");
-        assert_eq!(
-            super::frame::search_body_content_h(false, PanelViewState::Results, false, 321.0),
-            321.0
-        );
-        // 两行文本结果行真实高度 62px（42px 内容 + 上下各 10px）；分组标题首组 29 / 其余 35。
-        assert_eq!(super::frame::SEARCH_RESULT_ROW_H, 62.0);
-        assert_eq!(super::frame::SEARCH_RESULT_GROUP_HEADER_H, 35.0);
-        let list_pad = super::frame::SEARCH_RESULT_LIST_PAD_TOP + super::frame::SEARCH_RESULT_LIST_PAD_BOTTOM;
-        let clips = estimate_search_list_height(0, 2, 0, false, 948.0);
-        let bodies = estimate_search_list_height(0, 0, 2, false, 948.0);
-        assert_eq!(clips, bodies);
-        assert_eq!(clips, list_pad + 2.0 * 62.0);
-        let headers = estimate_search_list_height(0, 2, 0, true, 948.0);
-        assert_eq!(headers, list_pad + 35.0 + 2.0 * 62.0);
-    }
-
-    #[::core::prelude::v1::test]
-    fn few_results_hide_source_bar_unless_filtered_or_pending() {
-        assert!(search_panel_is_few(false, PanelScope::All, 2, false, 2));
-        assert!(search_panel_is_few(false, PanelScope::All, 8, false, 1));
-        assert!(!search_panel_is_few(false, PanelScope::All, 5, false, 2));
-        assert!(!search_panel_is_few(true, PanelScope::All, 1, false, 1));
-        assert!(!search_show_source_bar(true, PanelSourceFilter::All, false));
-        assert!(search_show_source_bar(true, PanelSourceFilter::Local, false));
-        assert!(search_show_source_bar(true, PanelSourceFilter::All, true));
-        assert!(search_show_source_bar(false, PanelSourceFilter::All, false));
-    }
-
-    #[::core::prelude::v1::test]
-    fn height_width_and_preview_fade_timings_interrupt_and_reduce_motion() {
-        assert_eq!(SEARCH_EXPAND_MS, 285.0);
-        assert_eq!(SEARCH_COLLAPSE_MS, 180.0);
-        assert_eq!(SEARCH_WIDTH_MS, 270.0);
-        let t0 = Instant::now();
-        let mut v3 = SearchPanelV3State::new(1280.0);
-        sync_search_panel_height(&mut v3, 300.0, true, false, t0);
-        let t_mid = t0 + Duration::from_millis(120);
-        let mid_h = v3.height_anim.value(t_mid);
-        assert!(mid_h > 0.0 && mid_h < 300.0);
-        // 中途打断收起：新起点连续不跳。
-        sync_search_panel_height(&mut v3, 0.0, false, false, t_mid);
-        assert!((v3.height_anim.value(t_mid) - mid_h).abs() < 1e-3);
-        assert_eq!(v3.height_anim.value(t_mid + Duration::from_millis(200)), 0.0);
-        // 宽 270ms 打断连续；双栏定稿宽度 948。
-        sync_search_panel_width(&mut v3, 948.0, false, t0);
-        let mid_w = v3.width_anim.value(t_mid);
-        assert!(mid_w > 626.0 && mid_w < 948.0);
-        sync_search_panel_width(&mut v3, 626.0, false, t_mid);
-        assert!((v3.width_anim.value(t_mid) - mid_w).abs() < 1e-3);
-        assert_eq!(v3.width_anim.value(t_mid + Duration::from_millis(280)), 626.0);
-        // 减弱动效瞬时落位。
-        sync_search_panel_height(&mut v3, 400.0, true, true, t_mid);
-        assert_eq!(v3.height_anim.value(t_mid), 400.0);
-        // 预览切换淡入：第四版 peekIn 230ms ease，起点 -6px，落位 0。
-        let a0 = sync_search_preview_fade(&mut v3, "t:1", false, t0);
-        assert!(a0 < 0.05);
-        assert_eq!(search_preview_fade_frame(a0), (a0, -6.0));
-        let mid_a = sync_search_preview_fade(&mut v3, "t:1", false, t0 + Duration::from_millis(160));
-        assert!(mid_a > 0.5 && mid_a < 0.99, "160ms 应仍在 230ms 过渡中: {mid_a}");
-        let end_a = sync_search_preview_fade(&mut v3, "t:1", false, t0 + Duration::from_millis(230));
-        assert!(end_a >= 0.999, "230ms 应落位: {end_a}");
-        assert_eq!(search_preview_fade_frame(end_a), (1.0, 0.0));
-        assert_eq!(sync_search_preview_fade(&mut v3, "t:2", true, t0), 1.0);
-        // 关闭预览分栏后清 key，再次打开同一结果会重新播放淡入。
-        reset_search_preview_fade_if_hidden(&mut v3, false);
-        assert!(v3.preview_fade_key.is_none());
-        reset_search_preview_fade_if_hidden(&mut v3, true);
-        let replay = sync_search_preview_fade(&mut v3, "t:1", false, t0);
-        assert!(replay < 0.05);
-        assert_eq!(format_video_duration(125_000), "2:05");
-        assert_eq!(format_video_duration(3_723_000), "1:02:03");
-    }
+enum PreviewHit {
+    Title(ItemSummary),
+    Body(BodyHit),
+    Annotation(AnnotationHit),
+    Folder(FolderHit),
 }
+
+#[cfg(test)]
+#[path = "../../../tests/unit/search_panel_preview_tests.rs"]
+mod tests;

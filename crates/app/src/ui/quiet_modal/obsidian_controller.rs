@@ -48,6 +48,7 @@ impl AppView {
         }
         q.obsidian.selected_folder = folder;
         q.obsidian.folder_picker_open = false;
+        q.obsidian.search_focused = false;
         q.obsidian.new_folder_input = None;
         q.obsidian.vault_menu_open = false;
         q.obsidian.error = None;
@@ -281,6 +282,8 @@ impl AppView {
                 q.obsidian.folder_toggled.clear();
                 let input = q.obsidian.search_input.clone();
                 input.update(cx, |st, cx| st.set_value("", window, cx));
+                let fh = input.read(cx).focus_handle(cx);
+                fh.focus(window, cx);
                 q.obsidian.loading_folders = true;
                 self.bg.send(Job::ObsidianLoadFolders { vault_root });
             }

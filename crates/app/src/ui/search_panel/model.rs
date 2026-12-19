@@ -3,9 +3,10 @@
 //! 这里不碰 GPUI，渲染层、键盘层与单元测试共用同一套语义，
 //! 避免「前缀 / 右侧范围开关 / 空态判断」各写一遍而漂移。
 
-use super::{PanelFilters, PanelHit, SearchPanel};
+use super::{now_ms, PanelFilters, PanelHit, SearchPanel};
 use crate::api::{
-    ExternalItemOrigin, ItemId, ItemKind, ItemSourceKind, ItemSummary, ScopeFilter,
+    AnnotationHit, BodyHit, ExternalItemOrigin, FolderHit, FolderId, ItemId, ItemKind,
+    ItemSourceKind, ItemSummary, ScopeFilter,
 };
 
 /// 统一搜索的来源筛选维度（全部 / Fullfold 本地 / Quiet / Obsidian / 本机文件夹 / Eagle）。
@@ -36,7 +37,7 @@ impl PanelSourceFilter {
             Self::Local => "Fullfold",
             Self::Quiet => "Quiet",
             Self::Obsidian => "Obsidian",
-            Self::Folder => crate::i18n::t("本机"),
+            Self::Folder => crate::i18n::t("本机文件夹"),
             Self::Eagle => "Eagle",
         }
     }
@@ -141,21 +142,255 @@ pub fn merge_panel_title_hits(
 
 /// 面板状态判定（带外部图片异步查询）：内部有命中即可先展示，外部待回且零命中时显示搜索中。
 pub fn panel_view_state_with_external(
-    has_text: bool,
+    has_criteria: bool,
     querying: bool,
     external_pending: bool,
     has_error: bool,
     hit_count: usize,
 ) -> PanelViewState {
-    if has_text && !querying && !has_error && hit_count > 0 {
+    if has_criteria && !querying && !has_error && hit_count > 0 {
         PanelViewState::Results
     } else {
         panel_view_state(
-            has_text,
+            has_criteria,
             querying || (external_pending && hit_count == 0),
             has_error,
             hit_count,
         )
+    }
+}
+
+/// 空词浏览态是否激活：类型标签、来源筛选、组合筛选或来源下拉任一处于活动。
+/// 用于把空查询从「最近搜索」切到全库真实匹配结果，并驱动面板展开与多选入口。
+pub fn panel_browse_active(
+    scope: PanelScope,
+    type_tab: PanelType,
+    source_filter: PanelSourceFilter,
+    filters_active: bool,
+    multi_mode: bool,
+) -> bool {
+    scope != PanelScope::All
+        || type_tab != PanelType::All
+        || source_filter != PanelSourceFilter::All
+        || filters_active
+        || multi_mode
+}
+
+/// 分类行类型标签（第四版精修稿：全部 / 图片 / 文章 / 视频 / 批注 / 文件夹）。
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum PanelType {
+    #[default]
+    All,
+    Image,
+    Article,
+    Video,
+    Annotation,
+    Folder,
+}
+
+impl PanelType {
+    pub const TABS: [Self; 6] = [
+        Self::All,
+        Self::Image,
+        Self::Article,
+        Self::Video,
+        Self::Annotation,
+        Self::Folder,
+    ];
+    /// 结果区分组顺序（全部时）：文章 → 图片 → 视频 → 批注 → 文件夹。
+    pub const GROUPS: [Self; 5] = [
+        Self::Article,
+        Self::Image,
+        Self::Video,
+        Self::Annotation,
+        Self::Folder,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::All => crate::i18n::t("全部"),
+            Self::Image => crate::i18n::t("图片"),
+            Self::Article => crate::i18n::t("文章"),
+            Self::Video => crate::i18n::t("视频"),
+            Self::Annotation => crate::i18n::t("批注"),
+            Self::Folder => crate::i18n::t("文件夹"),
+        }
+    }
+}
+
+/// 可见结果行引用：标题命中下标或正文命中下标。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PanelRowRef {
+    Title(usize),
+    Body(usize),
+    Annotation(usize),
+    Folder(usize),
+}
+
+/// 一个类型分组的可见切片（计数为截断前总数，用于「查看全部」与标签计数）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PanelGroupRows {
+    pub kind: PanelType,
+    pub count: usize,
+    pub rows: Vec<PanelRowRef>,
+    pub truncated: bool,
+}
+
+/// 分类计数（顺序同 [`PanelType::TABS`]：全部/图片/文章/视频/批注/文件夹）。
+pub fn count_panel_types(
+    titles: &[ItemSummary],
+    body_count: usize,
+    annotation_count: usize,
+    folder_count: usize,
+) -> [usize; 6] {
+    let mut image = 0usize;
+    let mut article = body_count;
+    let mut video = 0usize;
+    for item in titles {
+        match item.kind {
+            ItemKind::Image => image += 1,
+            ItemKind::Article => article += 1,
+            ItemKind::Video => video += 1,
+        }
+    }
+    let all = titles.len() + body_count + annotation_count + folder_count;
+    [all, image, article, video, annotation_count, folder_count]
+}
+
+/// 类型标签计数索引（`PanelType::All` 无枚举下标，单独换算）。
+fn type_tab_index(kind: PanelType) -> usize {
+    match kind {
+        PanelType::All => 0,
+        PanelType::Image => 1,
+        PanelType::Article => 2,
+        PanelType::Video => 3,
+        PanelType::Annotation => 4,
+        PanelType::Folder => 5,
+    }
+}
+
+pub fn panel_type_count(counts: &[usize; 6], kind: PanelType) -> usize {
+    counts[type_tab_index(kind)]
+}
+
+/// 全部标签时各类型可见上限（精修稿：图片 6，其余 2）；单类型标签显示全部已加载命中。
+pub fn panel_type_slice_cap(kind: PanelType) -> usize {
+    if kind == PanelType::Image { 6 } else { 2 }
+}
+
+/// 生成当前标签下的可见分组切片（全部：每组按上限截断并标 `truncated`；单类型：整组全显）。
+/// `annotation_total` / `folder_total` 为真实命中总数，组头计数与截断标记始终按总数展示。
+pub fn plan_panel_groups(
+    type_tab: PanelType,
+    titles: &[ItemSummary],
+    body_count: usize,
+    annotations: &[AnnotationHit],
+    annotation_total: usize,
+    folders: &[FolderHit],
+    folder_total: usize,
+) -> Vec<PanelGroupRows> {
+    let mut groups = Vec::new();
+    for group in PanelType::GROUPS {
+        if type_tab != PanelType::All && type_tab != group {
+            continue;
+        }
+        let mut raw: Vec<PanelRowRef> = Vec::new();
+        match group {
+            PanelType::Article => {
+                for (ix, item) in titles.iter().enumerate() {
+                    if item.kind == ItemKind::Article {
+                        raw.push(PanelRowRef::Title(ix));
+                    }
+                }
+                for ix in 0..body_count {
+                    raw.push(PanelRowRef::Body(ix));
+                }
+            }
+            PanelType::Image => {
+                for (ix, item) in titles.iter().enumerate() {
+                    if item.kind == ItemKind::Image {
+                        raw.push(PanelRowRef::Title(ix));
+                    }
+                }
+            }
+            PanelType::Video => {
+                for (ix, item) in titles.iter().enumerate() {
+                    if item.kind == ItemKind::Video {
+                        raw.push(PanelRowRef::Title(ix));
+                    }
+                }
+            }
+            PanelType::Annotation => {
+                for ix in 0..annotations.len() {
+                    raw.push(PanelRowRef::Annotation(ix));
+                }
+            }
+            PanelType::Folder => {
+                for ix in 0..folders.len() {
+                    raw.push(PanelRowRef::Folder(ix));
+                }
+            }
+            PanelType::All => {}
+        }
+        if raw.is_empty() {
+            continue;
+        }
+        let count = match group {
+            PanelType::Annotation => annotation_total.max(raw.len()),
+            PanelType::Folder => folder_total.max(raw.len()),
+            _ => raw.len(),
+        };
+        let cap = if type_tab == PanelType::All {
+            panel_type_slice_cap(group)
+        } else {
+            count
+        };
+        let rows: Vec<PanelRowRef> = raw.into_iter().take(cap).collect();
+        let truncated = count > rows.len();
+        groups.push(PanelGroupRows { kind: group, count, rows, truncated });
+    }
+    groups
+}
+
+/// 「多选」按钮可用性：空查询态（最近搜索/空词浏览）可直接下载全库图片；
+/// 有查询时仅当存在图片命中或已处于多选态才显示，无图片/无结果不占位。
+pub fn search_multi_button_visible(multi_mode: bool, query_empty: bool, image_hits: usize) -> bool {
+    multi_mode || query_empty || image_hits > 0
+}
+
+/// 会话内最近打开的命中（搜索面板「最近打开」分组；切库清空）。
+#[derive(Clone, Debug)]
+pub enum RecentOpenedEntry {
+    Item(ItemSummary),
+    Body(BodyHit),
+    Annotation(AnnotationHit),
+    Folder(FolderHit),
+}
+
+impl RecentOpenedEntry {
+    pub fn id(&self) -> String {
+        match self {
+            Self::Item(item) => item.id.clone(),
+            Self::Body(body) => body.id.clone(),
+            Self::Annotation(hit) => format!("ann:{}:{}", hit.item_id, hit.highlight_id),
+            Self::Folder(folder) => format!("folder:{}", folder.id),
+        }
+    }
+    pub fn title(&self) -> &str {
+        match self {
+            Self::Item(item) => &item.title,
+            Self::Body(body) => &body.title,
+            Self::Annotation(hit) => {
+                if !hit.note.trim().is_empty() {
+                    &hit.note
+                } else if !hit.quote.trim().is_empty() {
+                    &hit.quote
+                } else {
+                    &hit.item_title
+                }
+            }
+            Self::Folder(folder) => &folder.name,
+        }
     }
 }
 
@@ -363,6 +598,7 @@ pub fn title_highlight_spans(title: &str, query: &str) -> Vec<(usize, usize)> {
 pub struct SearchReturnState {
     pub query: String,
     pub scope: PanelScope,
+    pub type_tab: PanelType,
     pub source_filter: PanelSourceFilter,
     pub filters: PanelFilters,
     pub preview_open: bool,
@@ -377,6 +613,8 @@ pub enum SearchReturnHit {
     InternalId(ItemId),
     ExternalOrigin(ExternalItemOrigin),
     Body { item_id: ItemId, position: usize },
+    Annotation { item_id: ItemId, highlight_id: String },
+    Folder(FolderId),
 }
 
 impl SearchReturnState {
@@ -388,12 +626,22 @@ impl SearchReturnState {
             },
             PanelHit::Body(body) => SearchReturnHit::Body {
                 item_id: body.id.clone(),
-                position: flat.saturating_sub(panel.title_shown()),
+                position: panel
+                    .body_hits
+                    .iter()
+                    .position(|b| b.id == body.id)
+                    .unwrap_or(0),
             },
+            PanelHit::Annotation(hit) => SearchReturnHit::Annotation {
+                item_id: hit.item_id.clone(),
+                highlight_id: hit.highlight_id.clone(),
+            },
+            PanelHit::Folder(folder) => SearchReturnHit::Folder(folder.id.clone()),
         };
         Some(Self {
             query: panel.query.clone(),
             scope: panel.scope,
+            type_tab: panel.type_tab,
             source_filter: panel.source_filter,
             filters: panel.v3.filters.clone(),
             preview_open: panel.v3.preview_open,
@@ -403,251 +651,6 @@ impl SearchReturnState {
     }
 }
 
-impl SearchPanel {
-    /// 恢复返回搜索后的首次选中：优先稳定命中，找不到则用旧行号兜底；
-    /// 外部异步查询在途时保留目标，供回包后再次按稳定身份校正选中行。
-    pub(crate) fn begin_return_restore(&mut self) {
-        let Some(state) = self.v3.return_restore.as_ref() else {
-            return;
-        };
-        let hit = state.hit.clone();
-        let flat = state.flat;
-        if let Some(found) = self.return_hit_flat(&hit) {
-            self.selected = found;
-        } else {
-            let rows = self.flat_rows();
-            self.selected = if rows > 0 { flat.min(rows - 1) } else { 0 };
-        }
-        if !self.external_pending {
-            self.v3.return_restore = None;
-        }
-    }
-
-    /// 外部回包重建标题命中后按稳定身份校正选中行；回包完成才释放待恢复目标。
-    pub(crate) fn settle_return_restore(&mut self, complete: bool) {
-        let Some(state) = self.v3.return_restore.as_ref() else {
-            return;
-        };
-        let hit = state.hit.clone();
-        if let Some(found) = self.return_hit_flat(&hit) {
-            self.selected = found;
-        }
-        if complete {
-            self.v3.return_restore = None;
-        }
-    }
-
-    fn return_hit_flat(&self, hit: &SearchReturnHit) -> Option<usize> {
-        let rows = self.flat_rows();
-        let title_rows = self.title_shown();
-        let mut body_match = None;
-        for flat in 0..rows {
-            match (self.hit_at(flat), hit) {
-                (Some(PanelHit::Title(item)), SearchReturnHit::InternalId(id))
-                    if item.origin.is_none() && &item.id == id =>
-                {
-                    return Some(flat);
-                }
-                (Some(PanelHit::Title(item)), SearchReturnHit::ExternalOrigin(origin))
-                    if item.origin.as_ref() == Some(origin) =>
-                {
-                    return Some(flat);
-                }
-                (Some(PanelHit::Body(body)), SearchReturnHit::Body { item_id, position })
-                    if &body.id == item_id =>
-                {
-                    if flat.saturating_sub(title_rows) == *position {
-                        return Some(flat);
-                    }
-                    if body_match.is_none() {
-                        body_match = Some(flat);
-                    }
-                }
-                _ => {}
-            }
-        }
-        body_match
-    }
-}
-
 #[cfg(test)]
-mod tests {
-    use super::{
-        PanelScope, PanelViewState, effective_panel_query, ordered_title_indices, panel_view_state,
-        parse_panel_query, scope_switch_query, title_highlight_spans,
-    };
-    use crate::api::{ItemKind, ItemSummary, ScopeFilter};
-
-    #[test]
-    fn prefix_parses_scope_and_strips() {
-        assert_eq!(parse_panel_query("图:猫"), (PanelScope::Images, "猫"));
-        assert_eq!(parse_panel_query("集： 设计"), (PanelScope::Clips, "设计"));
-        assert_eq!(parse_panel_query("  猫 "), (PanelScope::All, "猫"));
-        assert_eq!(parse_panel_query("猫 图:"), (PanelScope::All, "猫 图:"));
-        assert_eq!(parse_panel_query(""), (PanelScope::All, ""));
-    }
-
-    #[test]
-    fn prefix_scope_maps_to_core_scope() {
-        assert_eq!(PanelScope::All.scope_filter(), None);
-        assert_eq!(
-            PanelScope::Images.scope_filter(),
-            Some(ScopeFilter::Gallery)
-        );
-        assert_eq!(PanelScope::Clips.scope_filter(), Some(ScopeFilter::Clips));
-    }
-
-    #[test]
-    fn prefix_overrides_switch_and_switch_takes_over_when_prefix_cleared() {
-        // 输入前缀优先，右侧开关保持同一语义。
-        assert_eq!(
-            effective_panel_query("图:猫", PanelScope::Clips),
-            (PanelScope::Images, "猫")
-        );
-        assert_eq!(
-            effective_panel_query("集：设计", PanelScope::All),
-            (PanelScope::Clips, "设计")
-        );
-        // 没有前缀时，右侧开关决定范围。
-        assert_eq!(
-            effective_panel_query("猫", PanelScope::Images),
-            (PanelScope::Images, "猫")
-        );
-        assert_eq!(
-            effective_panel_query("猫", PanelScope::All),
-            (PanelScope::All, "猫")
-        );
-    }
-
-    #[test]
-    fn switching_scope_cleans_conflicting_prefix_but_keeps_words() {
-        assert_eq!(scope_switch_query("图:猫"), "猫");
-        assert_eq!(scope_switch_query("集： 设计 "), "设计");
-        assert_eq!(scope_switch_query("猫"), "猫");
-        assert_eq!(scope_switch_query("图:"), "");
-    }
-
-    #[test]
-    fn tab_cycle_visits_all_three_scopes_both_directions() {
-        assert_eq!(PanelScope::All.cycle(1), PanelScope::Images);
-        assert_eq!(PanelScope::Images.cycle(1), PanelScope::Clips);
-        assert_eq!(PanelScope::Clips.cycle(1), PanelScope::All);
-        assert_eq!(PanelScope::All.cycle(-1), PanelScope::Clips);
-        assert_eq!(PanelScope::Clips.cycle(-1), PanelScope::Images);
-    }
-
-    #[test]
-    fn repeated_tab_and_shift_tab_cycle_all_three_scopes_and_keep_input_focus() {
-        use super::panel_tab_direction;
-        // 连续 Tab：全部 → 图像 → 剪藏 → 全部 → 图像。
-        let mut scope = PanelScope::All;
-        let mut seen = vec![scope];
-        for _ in 0..4 {
-            let dir = panel_tab_direction("tab", false, false, false, false, false, false)
-                .expect("Tab 必须切换范围");
-            assert_eq!(dir, 1);
-            scope = scope.cycle(dir);
-            seen.push(scope);
-        }
-        assert_eq!(
-            seen,
-            vec![
-                PanelScope::All,
-                PanelScope::Images,
-                PanelScope::Clips,
-                PanelScope::All,
-                PanelScope::Images,
-            ]
-        );
-        // 连续 Shift+Tab：反向循环。
-        let mut back = PanelScope::All;
-        for want in [PanelScope::Clips, PanelScope::Images, PanelScope::All] {
-            let dir = panel_tab_direction("tab", true, false, false, false, false, false)
-                .expect("Shift+Tab 必须反向切换范围");
-            assert_eq!(dir, -1);
-            back = back.cycle(dir);
-            assert_eq!(back, want);
-        }
-        // 输入法组字 / 收场 / 长按 / 带修饰键时绝不抢键。
-        for (shift, composing, closing, held, cmd, alt) in [
-            (false, true, false, false, false, false),
-            (false, false, true, false, false, false),
-            (false, false, false, true, false, false),
-            (false, false, false, false, true, false),
-            (false, false, false, false, false, true),
-        ] {
-            assert_eq!(
-                panel_tab_direction("tab", shift, composing, closing, held, cmd, alt),
-                None
-            );
-        }
-        assert_eq!(
-            panel_tab_direction("escape", false, false, false, false, false, false),
-            None
-        );
-    }
-
-    #[test]
-    fn search_panel_anchor_is_fixed_regardless_of_result_content() {
-        use super::{SEARCH_PANEL_TOP_ANCHOR, search_panel_geometry};
-        let geo = search_panel_geometry(1360.0, 860.0);
-        // 顶部固定锚点（88~110 区间），空态 / 有结果态共用同一几何。
-        assert!((88.0..=110.0).contains(&SEARCH_PANEL_TOP_ANCHOR));
-        assert_eq!(geo.top, SEARCH_PANEL_TOP_ANCHOR);
-        assert_eq!(search_panel_geometry(1360.0, 860.0), geo);
-        // 窗口宽度只影响水平居中；高度只影响下方最大可用高度，不动顶部。
-        let narrow = search_panel_geometry(800.0, 600.0);
-        assert_eq!(narrow.top, geo.top);
-        assert_eq!(narrow.width, 540.0_f32.min(776.0));
-        assert!(narrow.body_max_h <= geo.body_max_h);
-    }
-
-    #[test]
-    fn view_state_collapses_empty_and_only_expands_with_content() {
-        // 空态永远收成单行，不受残留命中影响。
-        assert_eq!(
-            panel_view_state(false, false, false, 3),
-            PanelViewState::Empty
-        );
-        assert_eq!(
-            panel_view_state(true, true, false, 0),
-            PanelViewState::Searching
-        );
-        assert_eq!(
-            panel_view_state(true, false, false, 2),
-            PanelViewState::Results
-        );
-        assert_eq!(
-            panel_view_state(true, false, false, 0),
-            PanelViewState::NoResults
-        );
-        assert_eq!(
-            panel_view_state(true, false, true, 0),
-            PanelViewState::Error
-        );
-    }
-
-    #[test]
-    fn result_order_puts_images_before_clips_and_tracks_shown_cap() {
-        let kinds = [
-            ItemKind::Article,
-            ItemKind::Image,
-            ItemKind::Video,
-            ItemKind::Image,
-        ];
-        assert_eq!(ordered_title_indices(&kinds, 4), vec![1, 3, 0, 2]);
-        // 只展示前 2 条时，顺序仍稳定。
-        assert_eq!(ordered_title_indices(&kinds, 2), vec![1, 0]);
-        assert!(ordered_title_indices(&kinds, 0).is_empty());
-    }
-
-    #[test]
-    fn highlight_spans_find_tokens_case_insensitive_and_merge() {
-        let spans = title_highlight_spans("Sunset 海边 Sunset", "sunset 海");
-        assert_eq!(spans, vec![(0, 6), (7, 10), (14, 20)]);
-        // 重叠 tokens 合并。
-        let spans = title_highlight_spans("abcde", "ab bc");
-        assert_eq!(spans, vec![(0, 3)]);
-        assert!(title_highlight_spans("标题", "").is_empty());
-    }
-}
+#[path = "../../../tests/unit/search_panel_model_tests.rs"]
+mod tests;

@@ -235,6 +235,29 @@ impl AppView {
         self.activate_annotation(hl_id, None, cx);
     }
 
+    /// 消费待定位批注：正文已就绪时定位并激活对应高亮；条目里已无该高亮则静默清掉。
+    pub(crate) fn reveal_pending_highlight(&mut self, cx: &mut Context<Self>) {
+        let Some(hl_id) = self
+            .clip_reader
+            .as_ref()
+            .and_then(|clip| clip.pending_highlight.clone())
+        else {
+            return;
+        };
+        let exists = self
+            .clip_reader
+            .as_ref()
+            .and_then(|clip| clip.item.as_ref())
+            .is_some_and(|item| item.highlights.iter().any(|hl| hl.id == hl_id));
+        if let Some(clip) = &mut self.clip_reader {
+            clip.pending_highlight = None;
+        }
+        if exists {
+            self.reveal_highlight(&hl_id, cx);
+            self.activate_annotation(&hl_id, None, cx);
+        }
+    }
+
     /// 搜索定位：把正文滚到查询词第一次出现的位置。正文尚未解析出文本时不消费，
     /// 留给解析就绪回调重试；返回 true 表示已消费（找到与否都算）。
     pub(crate) fn reveal_clip_find(&mut self, cx: &mut Context<Self>) -> bool {

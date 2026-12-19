@@ -1,8 +1,9 @@
-//! Quiet export target form rows, vault/folder popovers and folder-tree picker.
+//! Quiet export target form rows, vault menu and inline folder-tree picker.
 
 use super::fields::*;
 use super::folder_tree::{
     build_folder_tree_rows, folder_row_indent, quiet_folder_tree_items, toggle_folder_node,
+    FOLDER_TREE_ROOT_INDENT,
 };
 use super::theme::ExportStyle;
 use super::*;
@@ -24,6 +25,7 @@ impl AppView {
         let folders = q.folders.clone();
         let search_input = q.search_input.clone();
         let search_kw = normalize_query(&q.search_text);
+        let search_focused = q.search_focused;
         let new_folder_inp = q.new_folder_input.as_ref().map(|(i, _)| i.clone());
         let lib_menu_open = q.lib_menu_open;
         let folder_picker_open = q.folder_picker_open;
@@ -42,7 +44,7 @@ impl AppView {
                     .gap(px(10.))
                     .p(px(12.))
                     .rounded(px(11.))
-                    .bg(s.surface)
+                    .bg(s.tile_bg)
                     .border_1()
                     .border_color(s.border_soft)
                     .child(
@@ -161,7 +163,6 @@ impl AppView {
             .iter()
             .find(|l| !selected_lib_path.is_empty() && library_key(l) == selected_lib_path)
             .or_else(|| libraries.iter().find(|l| l.name == selected_lib));
-        let selected_default = selected_meta.map(|l| l.is_default).unwrap_or(false);
         let selected_available = selected_meta.map(|l| l.available).unwrap_or(true);
         let selected_suffix = selected_meta.and_then(|l| short_library_suffix(&libraries, l));
         let lib_hover = self.hover_value("qd:lib-select");
@@ -192,9 +193,6 @@ impl AppView {
             ))
             .child(
                 trigger_side()
-                    .when(!loading_libs && selected_default, |d| {
-                        d.child(tag_muted(&s, crate::i18n::t("默认")))
-                    })
                     .when(!loading_libs && !selected_available, |d| {
                         d.child(tag_muted(&s, crate::i18n::t("目录不可用")))
                     })
@@ -245,9 +243,6 @@ impl AppView {
                         active,
                     ))
                     .when(active, |d| d.child(popover_check(&s)))
-                    .when(!active && lib.is_default, |d| {
-                        d.child(tag_muted(&s, crate::i18n::t("默认")))
-                    })
                     .when(!available, |d| {
                         d.child(tag_muted(&s, crate::i18n::t("目录不可用")))
                     });
@@ -266,9 +261,8 @@ impl AppView {
             }
             row1 = row1.child(deferred(popover_shell(&s).child(list)));
         }
-        rows = rows.child(row1);
 
-        // ---- 第 2 行：存放目录 ----
+        // ---- 第 2 行：存放目录（行内展开，对齐主稿场景 28） ----
         let folder_hover = self.hover_value("qd:folder-select");
         let can_pick_folder = selected_meta.is_some() && !loading_libs && !exporting;
         let root_selected =
@@ -288,7 +282,7 @@ impl AppView {
         )
         .child(trigger_main(
             &s,
-            icon_el(IconName::Folder, 14., s.text2),
+            icon_el(IconName::Folder, 15., s.text3),
             folder_text,
             !can_pick_folder,
         ))
@@ -298,17 +292,30 @@ impl AppView {
             cx.notify();
         }))
         .when(can_pick_folder, |d| {
-            d.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                if let Some(qd) = &mut this.quiet_integration.quiet_dialog {
+            d.on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                let focus_input = {
+                    let Some(qd) = &mut this.quiet_integration.quiet_dialog else {
+                        return;
+                    };
                     if qd.exporting {
                         return;
                     }
                     qd.folder_picker_open = !qd.folder_picker_open;
                     qd.lib_menu_open = false;
-                    if !qd.folder_picker_open {
-                        qd.new_folder_input = None;
-                        qd.creating_folder = false;
+                    qd.new_folder_input = None;
+                    qd.creating_folder = false;
+                    if qd.folder_picker_open {
+                        qd.search_text.clear();
+                        Some(qd.search_input.clone())
+                    } else {
+                        qd.search_focused = false;
+                        None
                     }
+                };
+                if let Some(input) = focus_input {
+                    input.update(cx, |st, cx| st.set_value("", window, cx));
+                    let fh = input.read(cx).focus_handle(cx);
+                    fh.focus(window, cx);
                 }
                 cx.notify();
             }))
@@ -319,43 +326,13 @@ impl AppView {
                 self.devtools_hub.rects.quiet_search.clone(),
             ));
         }
-        let mut row2 = form_row(&s, crate::i18n::t("存放目录"), folder_trigger);
+        let row2 = form_row(&s, crate::i18n::t("存放目录"), folder_trigger);
 
+        let mut panel_slot: Option<Div> = None;
         if folder_picker_open && can_pick_folder {
-            let mut pop = popover_shell(&s);
-            let clear_hover = self.hover_value("qd:search-clear");
+            let max_h = (self.viewport_h * 0.32).max(140.0);
+            let mut list = inline_folder_nodes(max_h);
             let new_hover = self.hover_value("qd:new-folder");
-            let mut search_wrap = pop_search_wrap(&s, &search_input);
-            if !search_kw.is_empty() && !exporting {
-                search_wrap = search_wrap.child(
-                    div()
-                        .id("qd:search-clear")
-                        .w(px(18.))
-                        .h(px(18.))
-                        .rounded(px(6.))
-                        .bg(alpha_mul(s.hover, clear_hover))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .child(icon_el(IconName::X, 10., s.text3))
-                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                            this.set_hover_target("qd:search-clear", if *h { 1. } else { 0. });
-                            cx.notify();
-                        }))
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                            if let Some(q) = &mut this.quiet_integration.quiet_dialog {
-                                if q.exporting {
-                                    return;
-                                }
-                                q.search_text.clear();
-                                let input = q.search_input.clone();
-                                input.update(cx, |st, cx| st.set_value("", window, cx));
-                            }
-                            cx.notify();
-                        })),
-                );
-            }
             let mut new_btn = pop_new_button(&s, "qd:new-folder", new_hover, !exporting)
                 .on_hover(cx.listener(|this, h: &bool, _, cx| {
                     this.set_hover_target("qd:new-folder", if *h { 1. } else { 0. });
@@ -369,29 +346,27 @@ impl AppView {
             }
             if !exporting {
                 new_btn = new_btn.on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                    let has_input = this
+                    let input_open = this
                         .quiet_integration
                         .quiet_dialog
                         .as_ref()
-                        .and_then(|q| q.new_folder_input.as_ref())
-                        .is_some();
-                    if has_input {
-                        this.cancel_quiet_new_folder();
-                        cx.notify();
-                    } else {
-                        this.start_quiet_new_folder_input(window, cx);
+                        .is_some_and(|q| q.new_folder_input.is_some());
+                    match new_folder_entry_action(false, input_open) {
+                        Some(NewFolderEntryAction::Cancel) => this.cancel_quiet_new_folder(),
+                        Some(NewFolderEntryAction::Start) => {
+                            this.start_quiet_new_folder_input(window, cx);
+                        }
+                        None => {}
                     }
+                    cx.notify();
                 }));
             }
-            pop = pop.child(
-                h_flex()
-                    .w_full()
-                    .gap(px(6.))
-                    .items_center()
-                    .mb(px(6.))
-                    .child(search_wrap)
-                    .child(new_btn),
-            );
+            list = list.child(folder_search_row(
+                &s,
+                &search_input,
+                search_focused || folder_open,
+                new_btn,
+            ));
 
             if let Some(nf_inp) = new_folder_inp {
                 let create_hover = self.hover_value("qd:nf-confirm");
@@ -415,7 +390,7 @@ impl AppView {
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                     this.submit_quiet_new_folder(cx);
                 }));
-                pop = pop.child(
+                list = list.child(
                     h_flex()
                         .w_full()
                         .gap(px(6.))
@@ -427,7 +402,7 @@ impl AppView {
             }
 
             if loading_folders {
-                pop = pop.child(pop_loading(
+                list = list.child(pop_loading(
                     &s,
                     crate::i18n::t("正在读取 Quiet 文件夹…"),
                 ));
@@ -435,12 +410,11 @@ impl AppView {
                 let items = quiet_folder_tree_items(&folders, &selected_lib);
                 let tree_rows = build_folder_tree_rows(&items, &search_kw, &folder_toggled);
                 let search_active = !search_kw.is_empty();
-                let root_visible = root_matches(&selected_lib, &search_kw);
-                let row_count = tree_rows.len() + usize::from(root_visible);
-                if row_count == 0 {
-                    pop = pop.child(pop_empty(&s, crate::i18n::t("没有匹配的文件夹")));
+                let root_label = crate::i18n::t("库根目录");
+                let root_visible = root_matches(root_label, &search_kw);
+                if tree_rows.is_empty() && !root_visible {
+                    list = list.child(pop_empty(&s, crate::i18n::t("没有匹配的文件夹")));
                 } else {
-                    let mut list = popover_list();
                     if root_visible {
                         let active = root_selected;
                         let h = self.hover_value("qd:fld:root");
@@ -449,8 +423,8 @@ impl AppView {
                             folder_row(
                                 &s,
                                 "qd:fld:root",
-                                crate::i18n::t("库根目录"),
-                                9.0,
+                                root_label,
+                                FOLDER_TREE_ROOT_INDENT,
                                 active,
                                 h,
                                 exporting,
@@ -515,20 +489,24 @@ impl AppView {
                             }),
                         );
                     }
-                    let mut list_wrap = div().relative().w_full().child(list);
-                    #[cfg(feature = "devtools")]
-                    {
-                        list_wrap = list_wrap.child(crate::devtools::rect_probe(
-                            self.devtools_hub.rects.quiet_folder_list.clone(),
-                        ));
-                    }
-                    pop = pop.child(list_wrap);
                 }
             }
-            row2 = row2.child(deferred(pop));
+            let panel = div()
+                .w_full()
+                .border_t_1()
+                .border_color(s.divider)
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(list);
+            #[cfg(feature = "devtools")]
+            let panel = panel.child(crate::devtools::rect_probe(
+                self.devtools_hub.rects.quiet_folder_list.clone(),
+            ));
+            panel_slot = Some(panel);
         }
-        rows = rows.child(row2);
 
+        for child in target_card_children(row1, row2, panel_slot) {
+            rows = rows.child(child);
+        }
         Some(rows)
     }
 }

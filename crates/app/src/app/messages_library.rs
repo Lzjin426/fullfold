@@ -248,6 +248,7 @@ impl AppView {
                                     cx.notify();
                                 } else {
                                     self.navigation.pending_panel_find = None;
+                                    self.navigation.pending_panel_highlight = None;
                                     self.show_notice(crate::i18n::t("该条目被当前筛选排除").into());
                                 }
                             }

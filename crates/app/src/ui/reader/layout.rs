@@ -354,6 +354,8 @@ impl AppView {
                     clip.hl_sync_pending = false;
                 }
                 this.sync_clip_highlights(cx);
+                // 批注命中定位：正文解析就绪后定位到对应高亮并强调批注卡。
+                this.reveal_pending_highlight(cx);
                 // 查找条若在正文解析前打开，同步出命中后补一次滚动定位。
                 this.reveal_find_if_open(cx);
             }

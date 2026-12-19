@@ -701,7 +701,7 @@ pub(super) fn apply_command(
             "search" | "source" | "tag_filter" | "panel_source" | "eagle_repo" | "repo_remove"
             | "eagle_folder" => acted |= super::commands_external::apply_external_command(app, key, value, window, cx),
             // 统一导出弹窗相关指令已按分组拆到 `commands_export.rs`。
-            "export" | "export_target" | "export_folder" | "export_dir" | "export_submit" => {
+            "export" | "export_target" | "export_folder" | "export_dir" | "export_submit" | "imgexp_dir" => {
                 if super::commands_export::apply_export_command(app, key, value, window, cx) {
                     acted = true;
                 }

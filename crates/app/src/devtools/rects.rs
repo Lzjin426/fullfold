@@ -108,6 +108,12 @@ pub(crate) struct RectSlots {
     /// 卡片、与 key 无关；卡片全部关闭后槽位清空，状态文件读回 `null`。
     pub notice_action: RectSlot,
     pub notice_close: RectSlot,
+
+    /// 搜索面板外壳、右上浮层与顶栏触发器；真窗口坐标点击与浮层可见性取证。
+    pub search_panel: RectSlot,
+    pub search_popup: RectSlot,
+    pub search_filter_btn: RectSlot,
+    pub search_source_trigger: RectSlot,
 }
 
 /// 不可见矩形探针：铺满父元素，在 prepaint 时把逻辑像素 bounds 写入共享槽。

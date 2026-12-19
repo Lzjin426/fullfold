@@ -54,6 +54,8 @@ pub(crate) struct DevHub {
     pub state_path: Option<PathBuf>,
     pub cmd_path: Option<PathBuf>,
     pub rects: RectSlots,
+    /// devtools 观测筛选浮层内部真实滚动偏移；不参与生产交互。
+    pub popup_scroll: gpui_kit::ScrollHandle,
     pub action_error: Option<String>,
     last_seq: u64,
     write_scheduled: bool,
@@ -66,6 +68,7 @@ impl Default for DevHub {
             state_path: None,
             cmd_path: None,
             rects: RectSlots::default(),
+            popup_scroll: gpui_kit::ScrollHandle::new(),
             action_error: None,
             last_seq: 0,
             write_scheduled: false,
@@ -712,6 +715,7 @@ mod commands_export;
 mod commands_external;
 mod commands_video;
 mod eagle_dev;
+mod search_extra;
 mod rects;
 mod state;
 mod state_video;

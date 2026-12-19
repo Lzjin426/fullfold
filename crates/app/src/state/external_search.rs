@@ -294,6 +294,7 @@ pub(crate) fn summary_from_hit(hit: ExternalSearchHit) -> Option<ItemSummary> {
         platform: None,
         video_ready: false,
         site_icon: None,
+        rating: 0,
         origin: Some(ExternalItemOrigin {
             source,
             repo_id: hit.repo_id,

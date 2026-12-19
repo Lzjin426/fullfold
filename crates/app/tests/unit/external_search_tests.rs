@@ -38,6 +38,7 @@ fn internal(id: &str) -> ItemSummary {
         video_ready: false,
         site_icon: None,
         origin: None,
+        rating: 0,
     }
 }
 

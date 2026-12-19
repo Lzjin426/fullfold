@@ -261,7 +261,7 @@ pub(super) fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fal
             .collect::<Vec<_>>(),
     });
     let extension_json = super::eagle_dev::with_pair_code(app, extension_json);
-    let body = serde_json::json!({
+    let body = super::search_extra::inject(serde_json::json!({
         "phase": phase,
         "pid": std::process::id(),
         "version": crate::version::display(),
@@ -753,7 +753,6 @@ pub(super) fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fal
             "quiet_close": rect_json(&rects.quiet_close),
             "notice_action": rect_json(&rects.notice_action),
             "notice_close": rect_json(&rects.notice_close),
-
         },
         "video_tasks": super::state_video::video_tasks_json(app),
         "named_rects": named_rects_json(),        "dev_action_error": app.devtools_hub.action_error,
@@ -764,7 +763,7 @@ pub(super) fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fal
             .cmd_path
             .as_ref()
             .map(|p| p.display().to_string()),
-    });
+    }), app, rects);
     let bytes = serde_json::to_vec_pretty(&body).unwrap_or_default();
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);

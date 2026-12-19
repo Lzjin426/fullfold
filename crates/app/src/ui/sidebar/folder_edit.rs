@@ -181,6 +181,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         if let Err(e) = result {
+            self.navigation.panel_move_pending = None;
             if folder_create_failure_without_library(&library_root, true) {
                 self.notify_important(
                     "create-folder-failed",
@@ -220,6 +221,18 @@ impl AppView {
         self.refresh_stats();
         self.load_selection();
         self.request_query(false);
+        // 搜索面板批量「移动」触发的建夹：回包后把所选图片归入新文件夹。
+        let pending_move = self
+            .navigation
+            .panel_move_pending
+            .clone()
+            .filter(|pending| pending.matches_folder(&library_root, &folder.name));
+        if let Some(pending) = pending_move {
+            self.navigation.panel_move_pending = None;
+            self.add_items_to_folder(pending.ids, folder.id.clone(), cx);
+            cx.notify();
+            return;
+        }
         let name = folder.name.clone();
         self.push_undo_action(crate::UndoAction::CreatedFolder {
             id: folder.id,

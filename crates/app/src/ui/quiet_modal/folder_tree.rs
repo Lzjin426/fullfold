@@ -8,10 +8,12 @@ use std::collections::{HashMap, HashSet};
 
 use crate::quiet_cli::QuietFolder;
 
-/// 每层目录缩进像素。
-pub(crate) const FOLDER_TREE_INDENT: f32 = 16.0;
-/// 列表左内边距基准（与根目录行对齐）。
-pub(crate) const FOLDER_TREE_BASE_INDENT: f32 = 9.0;
+/// 每层目录缩进像素（对齐主稿目录树层级：顶层 20 → 孙级 38）。
+pub(crate) const FOLDER_TREE_INDENT: f32 = 18.0;
+/// 库根目录行的左内边距。
+pub(crate) const FOLDER_TREE_ROOT_INDENT: f32 = 8.0;
+/// 顶层子目录行的左内边距（相对库根再缩进一层）。
+pub(crate) const FOLDER_TREE_BASE_INDENT: f32 = 20.0;
 /// 默认展开到第几层（0 = 顶层节点默认展开，其直接子目录可见）。
 const DEFAULT_EXPANDED_DEPTH: usize = 0;
 

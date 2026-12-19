@@ -31,7 +31,7 @@ pub(super) fn export_group(s: &ExportStyle) -> Div {
         .w_full()
         .flex_shrink_0()
         .rounded(px(12.))
-        .bg(s.modal_bg)
+        .bg(s.tile_bg)
         .border_1()
         .border_color(s.border_soft)
         .px(px(12.))
@@ -69,7 +69,7 @@ pub(super) fn form_row(s: &ExportStyle, label: &str, control: impl IntoElement) 
 pub(super) fn trigger_shell(
     s: &ExportStyle,
     id: &str,
-    open: bool,
+    _open: bool,
     enabled: bool,
     hover: f32,
 ) -> Stateful<Div> {
@@ -84,9 +84,7 @@ pub(super) fn trigger_shell(
         .justify_between()
         .items_center()
         .rounded(px(6.))
-        .bg(if open {
-            s.selected
-        } else if hover > 0.01 && enabled {
+        .bg(if hover > 0.01 && enabled {
             alpha_mul(s.hover, hover)
         } else {
             transparent()
@@ -117,6 +115,7 @@ pub(super) fn trigger_main(
                 .whitespace_nowrap()
                 .text_ellipsis()
                 .text_size(px(13.))
+                .font_weight(FontWeight::MEDIUM)
                 .text_color(if muted { s.text3 } else { s.text })
                 .child(label),
         )
@@ -256,32 +255,74 @@ pub(super) fn popover_check(s: &ExportStyle) -> impl IntoElement {
     icon_el(IconName::Check, 13., s.text)
 }
 
-pub(super) fn folder_icon(s: &ExportStyle) -> impl IntoElement {
-    icon_el(IconName::Folder, 13., s.text2)
+/// 行内目录选择面板的滚动容器（对齐主稿 `.nodes`：顶部细线外置，32vh 内滚动）。
+pub(super) fn inline_folder_nodes(max_h: f32) -> Scrollable<Div> {
+    v_flex()
+        .w_full()
+        .max_h(px(max_h))
+        .py(px(9.))
+        .overflow_y_scrollbar()
 }
 
-pub(super) fn pop_search_wrap(s: &ExportStyle, input: &Entity<InputState>) -> Div {
+/// 行内目录面板顶部搜索框：32px 高、8px 圆角、聚焦蓝边与柔环。
+pub(super) fn folder_search_field(
+    s: &ExportStyle,
+    input: &Entity<InputState>,
+    focused: bool,
+) -> Div {
     h_flex()
         .relative()
-        .flex_1()
-        .min_w(px(0.))
-        .h(px(30.))
-        .px(px(9.))
-        .gap(px(6.))
-        .rounded(px(7.))
-        .bg(s.surface)
+        .w_full()
+        .h(px(32.))
+        .px(px(10.))
+        .gap(px(8.))
+        .rounded(px(8.))
+        .bg(if focused { s.modal_bg } else { s.key_bg })
+        .border_1()
+        .border_color(if focused { s.accent } else { transparent() })
+        .when(focused, |d| {
+            d.shadow(vec![BoxShadow {
+                color: alpha_mul(s.accent, 0.12),
+                offset: point(px(0.), px(0.)),
+                blur_radius: px(0.),
+                spread_radius: px(3.),
+                inset: false,
+            }])
+        })
         .items_center()
-        .child(icon_el(IconName::Search, 13., s.text3))
+        .child(icon_el(IconName::Search, 16., s.text3))
         .child(
             div()
                 .flex_1()
                 .min_w(px(0.))
-                .text_size(px(12.))
+                .text_size(px(13.))
                 .text_color(s.text)
                 .child(Input::new(input).appearance(false)),
         )
 }
 
+/// 行内目录面板顶部搜索行：搜索框占满剩余宽度，右侧保留「+ 新建」入口。
+pub(super) fn folder_search_row(
+    s: &ExportStyle,
+    input: &Entity<InputState>,
+    focused: bool,
+    trailing: impl IntoElement,
+) -> Div {
+    h_flex()
+        .w_full()
+        .gap(px(6.))
+        .items_center()
+        .mb(px(6.))
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .child(folder_search_field(s, input, focused)),
+        )
+        .child(trailing)
+}
+
+/// 行内目录面板「+ 新建」按钮：沿用原软件入口能力，高度对齐新搜索框。
 pub(super) fn pop_new_button(
     s: &ExportStyle,
     key: &str,
@@ -292,12 +333,12 @@ pub(super) fn pop_new_button(
         .id(key.to_string())
         .relative()
         .flex_shrink_0()
-        .h(px(30.))
-        .px(px(9.))
-        .rounded(px(7.))
+        .h(px(32.))
+        .px(px(10.))
+        .rounded(px(8.))
         .justify_center()
         .items_center()
-        .bg(if hover > 0.01 && enabled {
+        .bg(if enabled {
             mix(s.surface, s.surface_hover, hover)
         } else {
             s.surface
@@ -394,17 +435,17 @@ pub(super) fn folder_tree_row(
     on_toggle: Option<Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
     muted: bool,
 ) -> Stateful<Div> {
-    let mut leading = h_flex()
-        .flex_shrink_0()
-        .w(px(16.))
-        .h(px(20.))
-        .items_center()
-        .justify_center();
+    let mut left = h_flex()
+        .flex_1()
+        .min_w(px(0.))
+        .gap(px(7.))
+        .items_center();
     if let Some(expanded) = chevron {
         let chevron_hover_bg = s.hover;
         let mut btn = div()
             .id(format!("{key}:toggle"))
-            .w(px(16.))
+            .flex_shrink_0()
+            .w(px(13.))
             .h(px(20.))
             .rounded(px(4.))
             .flex()
@@ -417,40 +458,47 @@ pub(super) fn folder_tree_row(
                 } else {
                     IconName::ChevronRight
                 },
-                11.,
+                12.,
                 s.text3,
             ));
         if let Some(listener) = on_toggle {
             btn = btn.on_click(listener);
         }
-        leading = leading.child(btn);
+        left = left.child(btn);
     }
+    // 折叠箭头占用目录左侧缩进槽，保持同层目录图标对齐。
+    let pad_left = if chevron.is_some() {
+        (indent - 20.0).max(0.0)
+    } else {
+        indent
+    };
+    let text_color = if active {
+        s.accent
+    } else if muted {
+        s.text3
+    } else {
+        s.text
+    };
+    let icon_color = if active { s.accent } else { s.text2 };
     h_flex()
         .id(key.to_string())
         .relative()
         .w_full()
         .flex_shrink_0()
-        .h(px(32.))
-        .pl(px(indent))
-        .pr(px(9.))
-        .gap(px(5.))
-        .rounded(px(7.))
+        .h(px(27.))
+        .pl(px(pad_left))
+        .pr(px(7.))
+        .rounded(px(6.))
         .justify_between()
         .items_center()
         .bg(if active {
-            s.selected
+            s.sel_bg
         } else {
             alpha_mul(s.hover, hover)
         })
         .when(!locked, |d| d.cursor_pointer())
         .child(
-            h_flex()
-                .flex_1()
-                .min_w(px(0.))
-                .gap(px(5.))
-                .items_center()
-                .child(leading)
-                .child(folder_icon(s))
+            left.child(icon_el(IconName::Folder, 15., icon_color))
                 .child(
                     div()
                         .flex_1()
@@ -458,17 +506,12 @@ pub(super) fn folder_tree_row(
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .text_ellipsis()
-                        .text_size(px(12.5))
-                        .font_weight(if active {
-                            FontWeight::MEDIUM
-                        } else {
-                            FontWeight::NORMAL
-                        })
-                        .text_color(if muted { s.text3 } else { s.text })
+                        .text_size(px(12.))
+                        .text_color(text_color)
                         .child(label.to_string()),
                 ),
         )
-        .when(active, |d| d.child(icon_el(IconName::Check, 13., s.text)))
+        .when(active, |d| d.child(icon_el(IconName::Check, 15., s.accent)))
 }
 
 pub(super) fn pop_loading(s: &ExportStyle, text: &str) -> Div {
@@ -490,10 +533,9 @@ pub(super) fn pop_loading(s: &ExportStyle, text: &str) -> Div {
 pub(super) fn pop_empty(s: &ExportStyle, text: &str) -> Div {
     div()
         .w_full()
-        .py(px(14.))
-        .px(px(8.))
+        .p(px(10.))
         .text_center()
-        .text_size(px(12.))
+        .text_size(px(11.5))
         .text_color(s.text3)
         .child(text.to_string())
 }
@@ -501,10 +543,10 @@ pub(super) fn pop_empty(s: &ExportStyle, text: &str) -> Div {
 /// Monochrome ink switch matching the primary CTA (export dialog only).
 pub(super) fn mono_switch(s: &ExportStyle, on: bool) -> Div {
     div()
-        .w(px(34.))
-        .h(px(20.))
+        .w(px(32.))
+        .h(px(19.))
         .flex_shrink_0()
-        .rounded(px(RADIUS_PILL))
+        .rounded(px(12.))
         .p(px(2.))
         .bg(if on { s.switch_on } else { s.switch_off })
         .flex()
@@ -512,8 +554,8 @@ pub(super) fn mono_switch(s: &ExportStyle, on: bool) -> Div {
         .when(on, |d| d.justify_end())
         .child(
             div()
-                .w(px(16.))
-                .h(px(16.))
+                .w(px(15.))
+                .h(px(15.))
                 .rounded(px(RADIUS_PILL))
                 .bg(s.switch_knob)
                 .shadow(s.knob_shadow.clone()),
@@ -530,19 +572,20 @@ pub(super) fn secondary_button(
     h_flex()
         .id(key.to_string())
         .relative()
-        .h(px(33.))
-        .px(px(14.))
-        .rounded(px(8.))
+        .h(px(29.))
+        .min_w(px(62.))
+        .px(px(12.))
+        .rounded(px(10.))
         .border_1()
         .border_color(s.border_soft)
-        .bg(alpha_mul(s.hover, if enabled { hover } else { 0. }))
+        .bg(mix(s.modal_bg, s.surface_hover, if enabled { hover } else { 0. }))
         .items_center()
         .justify_center()
-        .gap(px(6.))
-        .text_size(px(13.))
+        .gap(px(5.))
+        .text_size(px(12.5))
         .font_weight(FontWeight::MEDIUM)
         .text_color(if enabled {
-            mix(s.text2, s.text, hover)
+            mix(s.text, s.ink, hover)
         } else {
             s.text3
         })
@@ -559,9 +602,10 @@ pub(super) fn primary_button(
     h_flex()
         .id(key.to_string())
         .relative()
-        .h(px(33.))
-        .px(px(18.))
-        .rounded(px(8.))
+        .h(px(29.))
+        .min_w(px(62.))
+        .px(px(12.))
+        .rounded(px(10.))
         .bg(if enabled {
             mix(s.ink, s.ink_hover, hover)
         } else {
@@ -569,8 +613,8 @@ pub(super) fn primary_button(
         })
         .items_center()
         .justify_center()
-        .gap(px(6.))
-        .text_size(px(13.))
+        .gap(px(5.))
+        .text_size(px(12.5))
         .font_weight(FontWeight::MEDIUM)
         .text_color(if enabled { s.ink_fg } else { s.text3 })
         .when(enabled, |d| d.cursor_pointer())
@@ -586,9 +630,9 @@ pub(super) fn aux_link(
     h_flex()
         .id(key.to_string())
         .relative()
-        .py(px(4.))
+        .py(px(1.))
         .items_center()
-        .text_size(px(12.))
+        .text_size(px(11.5))
         .text_color(if enabled {
             mix(s.text3, s.text, hover)
         } else {
@@ -603,8 +647,7 @@ pub(super) fn aux_text(s: &ExportStyle, text: String) -> Div {
         .overflow_hidden()
         .whitespace_nowrap()
         .text_ellipsis()
-        .py(px(4.))
-        .text_size(px(12.))
+        .text_size(px(11.5))
         .text_color(s.text3)
         .child(text)
 }

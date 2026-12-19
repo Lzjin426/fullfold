@@ -1,7 +1,8 @@
 //! 统一导出弹窗的模态按键拦截与目标切换单测。
 
 use crate::ui::quiet_modal::{
-    dialog_key_input_focused, esc_action_full, should_swallow_key, EscAction, ExportTarget,
+    dialog_key_input_focused, esc_action_full, new_folder_entry_action, should_swallow_key,
+    EscAction, ExportTarget, NewFolderEntryAction,
 };
 use super::fields::{FORM_KEY_FONT, FORM_KEY_W};
 use crate::i18n::{translate_for, Lang};
@@ -171,8 +172,9 @@ fn filter_sort_segment_phase_maps_axes_across_both_spaces() {
 fn folder_tree_indents_hierarchically_and_never_flattens_slash_paths() {
     use crate::quiet_cli::QuietFolder;
     use crate::ui::quiet_modal::folder_tree::{
-        FOLDER_TREE_INDENT, build_folder_tree_rows, folder_row_indent, obsidian_folder_tree_items,
-        quiet_folder_tree_items, toggle_folder_node,
+        FOLDER_TREE_INDENT, FOLDER_TREE_ROOT_INDENT, build_folder_tree_rows,
+        folder_row_indent, obsidian_folder_tree_items, quiet_folder_tree_items,
+        toggle_folder_node,
     };
     use std::collections::HashSet;
 
@@ -203,7 +205,7 @@ fn folder_tree_indents_hierarchically_and_never_flattens_slash_paths() {
     assert_eq!(rows[0].key, "01-code & project");
     // 任何展示名都不包含斜杠平摊路径。
     assert!(rows.iter().all(|r| !r.name.contains('/') && !r.name.contains('\\')));
-    // 点击展开深层父目录后，叶目录按 16px/层缩进出现。
+    // 点击展开深层父目录后，叶目录按 18px/层缩进出现。
     toggle_folder_node(&mut toggled, "01-code & project");
     let rows = build_folder_tree_rows(&items, "", &toggled);
     assert!(rows.iter().all(|r| r.name != "01-code & project" || !r.expanded));
@@ -217,7 +219,13 @@ fn folder_tree_indents_hierarchically_and_never_flattens_slash_paths() {
         .expect("展开后应显示深层叶目录");
     assert_eq!(leaf.depth, 2);
     assert_eq!(leaf.parent_path, "01-code & project/300KW 齿轮箱");
-    assert_eq!(folder_row_indent(2), 9.0 + 2.0 * FOLDER_TREE_INDENT);
+    assert_eq!(FOLDER_TREE_ROOT_INDENT, 8.0);
+    assert_eq!(folder_row_indent(0), 20.0);
+    assert_eq!(folder_row_indent(2), 20.0 + 2.0 * FOLDER_TREE_INDENT);
+    // 目录搜索是包含匹配，用户可搜到库根目录行本身。
+    use crate::ui::quiet_modal::root_matches;
+    assert!(root_matches("库根目录", "库根"));
+    assert!(!root_matches("库根目录", "阅读"));
 
     // Quiet 路径带 `<lib>/` 前缀：同样树形缩进，key 保留完整选择路径。
     let quiet = vec![
@@ -280,6 +288,20 @@ fn folder_tree_search_expands_ancestor_chain_and_highlights_match() {
 }
 
 #[::core::prelude::v1::test]
+fn export_target_card_keeps_folder_panel_after_folder_row() {
+    use crate::ui::quiet_modal::target_card_children;
+    // 存放目录行永远在行内目录面板之前；收起时只有目标与目录两行。
+    assert_eq!(
+        target_card_children("repo", "folder", None::<&str>),
+        vec!["repo", "folder"]
+    );
+    assert_eq!(
+        target_card_children("repo", "folder", Some("panel")),
+        vec!["repo", "folder", "panel"]
+    );
+}
+
+#[::core::prelude::v1::test]
 fn export_modal_top_anchor_is_stable_across_targets_and_folder_search() {
     use crate::ui::quiet_modal::{EXPORT_MODAL_TOP_ANCHOR, export_modal_top_px};
     // 顶部锚点只依赖视口高度，与当前目标（Quiet/Obsidian）、目录搜索状态无关。
@@ -288,4 +310,20 @@ fn export_modal_top_anchor_is_stable_across_targets_and_folder_search() {
     // 极矮窗口下仍保证弹窗至少留出上下呼吸空间。
     let tiny = export_modal_top_px(360.0);
     assert!((16.0..=EXPORT_MODAL_TOP_ANCHOR).contains(&tiny));
+}
+
+#[::core::prelude::v1::test]
+fn new_folder_entry_toggles_inline_input_and_blocks_while_exporting() {
+    // 常规态：未输入 → 开启原位新建；输入已开 → 再点取消（Quiet/Obsidian 共用同一动作）。
+    assert_eq!(
+        new_folder_entry_action(false, false),
+        Some(NewFolderEntryAction::Start)
+    );
+    assert_eq!(
+        new_folder_entry_action(false, true),
+        Some(NewFolderEntryAction::Cancel)
+    );
+    // 导出中禁用「+ 新建」，不能在中途开启或取消输入。
+    assert_eq!(new_folder_entry_action(true, false), None);
+    assert_eq!(new_folder_entry_action(true, true), None);
 }

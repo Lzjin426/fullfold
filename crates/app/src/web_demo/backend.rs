@@ -184,6 +184,7 @@ fn summary(item: &Item) -> ItemSummary {
         has_cover: item.cover.is_some(),
         site_icon: None,
         origin: None,
+        rating: item.rating.min(5),
     }
 }
 

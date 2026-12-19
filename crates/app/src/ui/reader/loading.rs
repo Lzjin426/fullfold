@@ -40,17 +40,26 @@ impl AppView {
 
     pub(super) fn open_clip_in_pane_unflushed(&mut self, id: ItemId, cx: &mut Context<Self>) {
         let find = self.take_clip_find();
-        if let Some(cur) = &self.clip_reader {
-            if cur.id == id {
-                // 已在看的就是这篇：只补一次定位，不重载正文。
-                if let Some(query) = find {
-                    if let Some(clip) = &mut self.clip_reader {
-                        clip.pending_find = Some(query);
-                    }
-                    self.reveal_clip_find(cx);
+        let highlight = self.navigation.pending_panel_highlight.take();
+        if self.clip_reader.as_ref().is_some_and(|c| c.id == id) {
+            // 已在看的就是这篇：只补一次定位，不重载正文。
+            if let Some(clip) = &mut self.clip_reader {
+                if highlight.is_some() {
+                    clip.pending_highlight = highlight.clone();
                 }
-                return;
             }
+            if let Some(query) = find {
+                if let Some(clip) = &mut self.clip_reader {
+                    clip.pending_find = Some(query);
+                }
+                self.reveal_clip_find(cx);
+            }
+            if highlight.is_some()
+                && self.clip_reader.as_ref().is_some_and(|c| c.tv_state.is_some())
+            {
+                self.reveal_pending_highlight(cx);
+            }
+            return;
         }
         crate::boot_perf::article_open_begin();
         // 切文章会条件卸载顶栏按钮，复位悬停意图，避免旧气泡残留。
@@ -81,6 +90,7 @@ impl AppView {
                 clip.clear_annotation_transients();
                 clip.image_adopt = crate::image_adopt::ImageAdoptState::default();
                 clip.pending_image_focus = None;
+                clip.pending_highlight = highlight.clone();
                 clip.focused_image_dest = None;
                 clip.template_state = TemplateViewState::default();
                 clip.active_hl_color = self.settings.reader_hl_color.clone();
@@ -91,6 +101,7 @@ impl AppView {
             }
             None => {
                 let mut clip = ClipReaderState::loading(id.clone());
+                clip.pending_highlight = highlight.clone();
                 clip.active_hl_color = self.settings.reader_hl_color.clone();
                 clip.active_hl_style = fullfold_core::highlight::HighlightStyle::from_wire(
                     Some(&self.settings.reader_hl_style),

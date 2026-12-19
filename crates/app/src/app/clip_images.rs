@@ -363,6 +363,7 @@ impl AppView {
         self.navigation.search_focused = false;
         self.navigation.search_debounce_at = None;
         self.navigation.pending_panel_open = None;
+        self.navigation.pending_panel_highlight = None;
         let search = self.navigation.search.clone();
         search.update(cx, |state, cx| state.set_value("", window, cx));
         self.break_view_motion();

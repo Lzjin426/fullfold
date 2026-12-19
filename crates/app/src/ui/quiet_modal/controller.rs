@@ -53,14 +53,14 @@ impl AppView {
         };
 
         let title_input = cx.new(|cx| {
-            let mut st = InputState::new(window, cx).placeholder(crate::i18n::t("文档标题"));
+            let mut st = InputState::new(window, cx).placeholder(crate::i18n::t("填写文档标题"));
             st.set_value(default_title.clone(), window, cx);
             st
         });
         let search_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder(crate::i18n::t("搜索文件夹…")));
+            cx.new(|cx| InputState::new(window, cx).placeholder(crate::i18n::t("搜索文件夹")));
         let obsidian_search_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(crate::i18n::t("搜索文件夹…"))
+            InputState::new(window, cx).placeholder(crate::i18n::t("搜索文件夹"))
         });
         let title_sub = cx.subscribe_in(&title_input, window, |this, _ent, ev: &InputEvent, _, cx| {
             let focused = match ev {
@@ -327,8 +327,10 @@ impl AppView {
                         if let Some(q) = &mut self.quiet_integration.quiet_dialog {
                             q.lib_menu_open = false;
                             q.folder_picker_open = false;
+                            q.search_focused = false;
                             q.obsidian.vault_menu_open = false;
                             q.obsidian.folder_picker_open = false;
+                            q.obsidian.search_focused = false;
                         }
                     }
                     EscAction::Close => self.close_quiet_export_dialog(),
@@ -533,6 +535,8 @@ impl AppView {
             if let Some(q) = &self.quiet_integration.quiet_dialog {
                 let input = q.search_input.clone();
                 input.update(cx, |st, cx| st.set_value("", window, cx));
+                let fh = input.read(cx).focus_handle(cx);
+                fh.focus(window, cx);
             }
         }
         cx.notify();
@@ -738,6 +742,7 @@ impl AppView {
         }
         q.selected_folder = folder;
         q.folder_picker_open = false;
+        q.search_focused = false;
         q.new_folder_input = None;
         q.lib_menu_open = false;
         q.error = None;
