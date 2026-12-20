@@ -7,6 +7,7 @@ pub(crate) mod caps;
 pub(crate) mod compare_window;
 mod compare_window_motion;
 pub(crate) mod locale;
+pub(crate) mod live_photo;
 #[cfg(target_os = "macos")]
 pub(crate) mod macos_cg;
 pub(crate) mod media_probe;

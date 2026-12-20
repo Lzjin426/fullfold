@@ -71,6 +71,10 @@ export function buildImagesPayload(
       ...(img.author?.trim() ? { author: img.author.trim() } : {}),
       ...(img.sourceUrl?.trim() ? { source_url: img.sourceUrl.trim() } : {}),
       ...(img.exif ? { exif: img.exif } : {}),
+      ...(img.liveVideoUrl && /^https?:\/\//i.test(img.liveVideoUrl.trim())
+        ? { live_video_url: img.liveVideoUrl.trim() }
+        : {}),
+      ...(img.liveVideoDataBase64 ? { live_video_data_base64: img.liveVideoDataBase64 } : {}),
     })),
   };
   applyOptions(payload, options);

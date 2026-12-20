@@ -33,6 +33,8 @@ fn panel_item(id: &str, kind: ItemKind) -> ItemSummary {
         site_icon: None,
         origin: None,
         rating: 0,
+        is_live_photo: false,
+        live_photo_video: None,
     }
 }
 

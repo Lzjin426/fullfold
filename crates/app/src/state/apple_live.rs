@@ -4,6 +4,7 @@
 //! `PHLivePhotoView` 原位播放。切图、关窗、失焦或联网闸门关闭时立即回退并作废旧请求。
 //! 本模块不触盘、不联网，便于跨端单测。
 
+use fullfold_core::{ItemKind, ItemSummary};
 use fullfold_core::quiet_gallery::QuietImage;
 
 /// 是否为实况照片图像（视频恒不按实况照片处理）。
@@ -21,7 +22,22 @@ pub(crate) fn shows_preview_live_control(image: &QuietImage) -> bool {
     is_live_photo_image(image) && image.is_apple_photo()
 }
 
-/// 大图预览实况播放阶段。
+/// 主图库条目是否为实况照片（静态主图 + 伴生短视频，视频条目不参与）。
+pub(crate) fn is_library_live_photo(item: &ItemSummary) -> bool {
+    item.kind == ItemKind::Image && item.is_live_photo
+}
+
+/// 主图库网格卡片是否显示 Live 角标（选中态左上角让位勾选圆点）。
+pub(crate) fn shows_library_card_live_badge(item: &ItemSummary, selected: bool) -> bool {
+    is_library_live_photo(item) && !selected
+}
+
+/// 主图库大图预览是否显示 Live 播放入口（非 macOS 仍显示角标，点击不播放）。
+pub(crate) fn shows_library_live_control(item: &ItemSummary) -> bool {
+    is_library_live_photo(item)
+}
+
+/// 大图预览实况播放阶段（Apple 外部库与主图库本地实况共用同一状态机）。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) enum AppleLivePhase {
     /// 仅展示静态主图（可缩放），等待点击 Live 图标。
@@ -243,3 +259,14 @@ impl AppleLiveState {
 #[cfg(test)]
 #[path = "../../tests/unit/apple_live_photo_tests.rs"]
 mod tests;
+
+/// 统一实况预览状态机别名：所有入口（外部库 / 主图库 / 对照窗）共用。
+pub(crate) type LivePhotoState = AppleLiveState;
+/// 统一实况预览阶段别名。
+pub(crate) type LivePhotoPhase = AppleLivePhase;
+/// 统一实况回包结果别名。
+pub(crate) type LivePhotoOutcome = AppleLiveOutcome;
+/// 统一实况点击决策别名。
+pub(crate) type LivePhotoClick = AppleLiveClick;
+/// 统一实况回包落地结论别名。
+pub(crate) type LivePhotoReply = AppleLiveReply;

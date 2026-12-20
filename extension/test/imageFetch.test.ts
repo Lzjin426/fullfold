@@ -172,4 +172,59 @@ describe('DNR Referer 规则并发隔离', () => {
     // 各自清除后不应残留规则。
     expect(hostById.size).toBe(0);
   });
+
+describe('实况照片伴生视频载荷', () => {
+  it('图片抓取后按剩余预算抓取伴生视频并保留视频 MIME，不把视频标成 PNG', async () => {
+    const requests: string[] = [];
+    const fakeFetch = async (input: RequestInfo | URL) => {
+      const url = String(input);
+      requests.push(url);
+      if (url.endsWith('.mov')) {
+        return new Response(new Uint8Array([0x4d, 0x4f, 0x56, 0x31]), {
+          status: 200,
+          headers: { 'content-type': 'video/quicktime' },
+        });
+      }
+      return new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), {
+        status: 200,
+        headers: { 'content-type': 'image/png' },
+      });
+    };
+    const payload = {
+      kind: 'images' as const,
+      source: {
+        url: 'https://www.xiaohongshu.com/explore/example',
+        title: '实况笔记',
+        site: 'xiaohongshu.com',
+        author: null,
+        published_at: null,
+        excerpt: null,
+      },
+      images: [
+        {
+          url: 'https://img.example.com/photo.png',
+          alt: '实况图',
+          caption: '',
+          width: 4,
+          height: 4,
+          role: 'cover' as const,
+          live_video_url: 'https://video.example.com/photo.mov',
+        },
+      ],
+    };
+    const result = await enrichPayloadWithImageBytes(
+      payload as unknown as CapturePayload,
+      'https://www.xiaohongshu.com/explore/example',
+      undefined,
+      { fetch: fakeFetch as typeof fetch },
+    );
+    expect(requests).toEqual([
+      'https://img.example.com/photo.png',
+      'https://video.example.com/photo.mov',
+    ]);
+    const image = result.payload.images[0] as unknown as Record<string, unknown>;
+    expect(image.data_base64).toMatch(/^data:image\/png;base64,/);
+    expect(image.live_video_data_base64).toMatch(/^data:video\/quicktime;base64,/);
+  });
+});
 });

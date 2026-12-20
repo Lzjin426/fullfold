@@ -23,6 +23,7 @@ mod keyboard;
 mod keyboard_search;
 mod layout;
 mod library;
+mod live_photo;
 pub(crate) mod media_notes;
 pub(crate) mod media_notes_persist;
 pub(crate) mod media_notes_switch;

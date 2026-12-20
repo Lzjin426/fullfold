@@ -172,7 +172,8 @@ mod native {
                 id: id.to_string(),
                 ext: item.ext.clone(),
             };
-            self.spawn_compare_window(key, item.title, dims, source, asset, anchor, cx);
+            let live_video = self.live_compare_video(&item);
+            self.spawn_compare_window(key, item.title, dims, source, asset, live_video, anchor, cx);
         }
 
         // ---------- 外部仓库 / 本机文件 ----------
@@ -311,7 +312,7 @@ mod native {
                 abs,
                 needs_thumb,
             };
-            self.spawn_compare_window(key, title, dims, source, asset, anchor, cx);
+            self.spawn_compare_window(key, title, dims, source, asset, None, anchor, cx);
         }
 
         /// 详情预览（按钮 / 拖出窗外）的当前来源。
@@ -369,6 +370,15 @@ mod native {
                 .collect()
         }
 
+        fn live_compare_video(&self, item: &fullfold_core::ItemSummary) -> Option<PathBuf> {
+            if !item.is_live_photo {
+                return None;
+            }
+            let rel = item.live_photo_video.as_deref()?;
+            self.library_item_dir(item).map(|dir| dir.join(rel))
+        }
+
+        #[allow(clippy::too_many_arguments)]
         fn spawn_compare_window(
             &mut self,
             key: String,
@@ -376,6 +386,7 @@ mod native {
             dims: Option<(u32, u32)>,
             source: CompareSource,
             asset: PreviewAssetState,
+            live_video: Option<PathBuf>,
             anchor: Option<(f32, f32)>,
             cx: &mut Context<Self>,
         ) {
@@ -455,7 +466,7 @@ mod native {
                 show: true,
                 ..Default::default()
             };
-            let spec = CompareWindowSpec { dims, asset, arrival };
+            let spec = CompareWindowSpec { dims, asset, arrival, live_video };
             let opened = gpui_kit::open_window(options, cx, move |window, cx| {
                 cx.new(|cx| CompareWindowView::new(window, cx, spec))
             });

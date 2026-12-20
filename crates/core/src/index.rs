@@ -17,7 +17,7 @@ use crate::model::{ItemJson, LibraryJson, read_item_json};
 use crate::color::{self, classify_hex};
 use crate::util::{normalize_tags, now_ms, rfc3339_to_ms};
 
-const SCHEMA_VERSION: &str = "13";
+const SCHEMA_VERSION: &str = "14";
 
 /// 一条扫描结果：条目与是否位于回收站。
 pub(crate) struct ScannedItem {
@@ -122,7 +122,9 @@ impl Index {
                 palette_version INTEGER NOT NULL DEFAULT 0,
                 search TEXT NOT NULL DEFAULT '',
                 article_text TEXT NOT NULL DEFAULT '',
-                rating INTEGER NOT NULL DEFAULT 0
+                rating INTEGER NOT NULL DEFAULT 0,
+                is_live_photo INTEGER NOT NULL DEFAULT 0,
+                live_photo_video TEXT
             );
             CREATE INDEX IF NOT EXISTS idx_items_added ON items(added_at);
             CREATE INDEX IF NOT EXISTS idx_items_sha ON items(sha256);
@@ -285,6 +287,7 @@ impl Index {
         let mut has_rating = false;
         let mut has_published_at = false;
         let mut has_palette_version = false;
+        let mut has_live_photo = false;
         let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
         for name in rows {
             match name?.as_str() {
@@ -301,6 +304,7 @@ impl Index {
                 "rating" => has_rating = true,
                 "published_at" => has_published_at = true,
                 "palette_version" => has_palette_version = true,
+                "is_live_photo" | "live_photo_video" => has_live_photo = true,
                 _ => {}
             }
         }
@@ -316,7 +320,8 @@ impl Index {
             && has_quiet_path
             && has_rating
             && has_published_at
-            && has_palette_version)
+            && has_palette_version
+            && has_live_photo)
     }
 
     /// 索引是否处于「重建中」状态。
@@ -412,6 +417,34 @@ impl Index {
             .prepare("SELECT id FROM items WHERE deleted_at IS NOT NULL ORDER BY added_at")?;
         let rows = stmt.query_map([], |row| row.get(0))?;
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    /// 旧版 Apple 照片来源条目候选（仅活跃、来源前缀精确为 apple-photo://）。
+    pub(crate) fn live_photo_candidates(&self) -> Result<Vec<crate::live_photo::LiveCandidate>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, added_at, kind, source_path FROM items
+             WHERE deleted_at IS NULL AND source_path LIKE 'apple-photo://%'
+             ORDER BY added_at ASC, id ASC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, String>(3)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (id, added_at, kind, source_path) = row?;
+            out.push(crate::live_photo::LiveCandidate {
+                id,
+                added_at,
+                kind: ItemKind::from_json(kind.as_deref()),
+                source_path,
+            });
+        }
+        Ok(out)
     }
 
     /// 按 sha256 找已有条目（含回收站）。
@@ -851,7 +884,8 @@ impl Index {
                 kind=?17, source_url_norm=?18, author=?19, excerpt=?20, reading_min=?21,
                 read=?22, highlight_count=?23, has_cover=?24, duration_ms=?25, site_icon=?26,
                 platform=?27, video_file=?28, sha256=?29, quiet_path=?30, expected_bytes=?31,
-                rating=?32, published_at=?33, palette_version=?34
+                rating=?32, published_at=?33, palette_version=?34, is_live_photo=?35,
+                live_photo_video=?36
              WHERE id=?1",
             params![
                 item.id,
@@ -888,6 +922,8 @@ impl Index {
                 item.rating.min(5) as i64,
                 item.published_at,
                 item.palette_version as i64,
+                item.is_live_photo as i64,
+                item.live_photo_video,
             ],
         )?;
         tx.execute("DELETE FROM item_tags WHERE item_id=?1", params![item.id])?;
@@ -1760,7 +1796,8 @@ fn effective_platform(item: &ItemJson) -> Option<String> {
 const SUMMARY_COLUMNS: &str = "i.id, i.title, i.kind, i.ext, i.width, i.height, i.bytes, i.added_at,
     i.favorite, i.palette, i.source_url, i.author, i.excerpt,
     i.reading_min, i.read, i.highlight_count, i.has_cover, i.duration_ms,
-    i.site_icon, i.platform, i.video_file, i.expected_bytes, i.rating";
+    i.site_icon, i.platform, i.video_file, i.expected_bytes, i.rating,
+    i.is_live_photo, i.live_photo_video";
 
 fn summary_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ItemSummary> {
     let palette: String = row.get(9)?;
@@ -1799,6 +1836,8 @@ fn summary_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ItemSummary> {
         },
         origin: None,
         rating: row.get::<_, i64>(22)?.clamp(0, 5) as u8,
+        is_live_photo: row.get::<_, i64>(23)? != 0,
+        live_photo_video: row.get::<_, Option<String>>(24)?,
     })
 }
 
@@ -2006,9 +2045,9 @@ impl<'a> ItemInserter<'a> {
                 source_url, source_url_norm, author, excerpt, reading_min,
                 read, highlight_count, has_cover, palette, search, article_text, duration_ms,
                 site_icon, platform, video_file, quiet_path, expected_bytes, rating, published_at,
-                palette_version
+                palette_version, is_live_photo, live_photo_video
              ) VALUES(
-                ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32,?33,?34,?35
+                ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32,?33,?34,?35,?36
              )",
             params![
                 item.id,
@@ -2046,6 +2085,8 @@ impl<'a> ItemInserter<'a> {
                 item.rating.min(5) as i64,
                 item.published_at,
                 item.palette_version as i64,
+                item.is_live_photo as i64,
+                item.live_photo_video,
             ],
         )?;
         self.conn

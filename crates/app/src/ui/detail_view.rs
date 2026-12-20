@@ -329,6 +329,13 @@ impl AppView {
             if let Some(notice) = self.preview_apple_image_notice_overlay(index, cx) {
                 c = c.child(notice);
             }
+            if let Some(live_stage) = self.render_apple_live_stage(
+                index,
+                crate::ui::overlay::live_photo::AppleLiveSurface::Detail,
+                cx,
+            ) {
+                c = c.child(live_stage);
+            }
             c
         };
 
@@ -490,15 +497,17 @@ impl AppView {
                 this.grid_focus.focus(window, cx);
                 cx.notify();
             }));
-        let floating_controls = h_flex()
+        let mut floating_controls = h_flex()
             .absolute()
             .top(px(12.))
             .right(px(right_pad))
             .gap(px(8.))
             .items_center()
-            .occlude()
-            .child(more_btn)
-            .child(close_btn);
+            .occlude();
+        if let Some(live_btn) = self.render_apple_live_toolbar_button(index, cx) {
+            floating_controls = floating_controls.child(live_btn);
+        }
+        let floating_controls = floating_controls.child(more_btn).child(close_btn);
 
         v_flex()
             .relative()

@@ -2,6 +2,9 @@ import type { CapturePayload } from './types';
 
 const MAX_INLINE_IMAGE_BYTES = 12 * 1024 * 1024;
 const MAX_TOTAL_BASE64_BYTES = 36 * 1024 * 1024;
+/** 实况照片伴生短视频字节上限；与核心库 MAX_LIVE_VIDEO_BYTES 保持一致。 */
+export const MAX_LIVE_VIDEO_BYTES = 24 * 1024 * 1024;
+const LIVE_VIDEO_FETCH_TIMEOUT_MS = 30_000;
 const FETCH_TIMEOUT_MS = 15_000;
 const CONCURRENCY = 4;
 /**
@@ -673,6 +676,44 @@ export interface EnrichPayloadResult<T> {
   failed: Array<{ url: string; reason: string }>;
 }
 
+/** 抓取实况伴生短视频字节（继承浏览器登录态/Cookie），转 data URL 随载荷提交。 */
+async function fetchLiveVideoDataUrl(
+  url: string,
+  doFetch: typeof fetch,
+): Promise<string | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), LIVE_VIDEO_FETCH_TIMEOUT_MS);
+  try {
+    const res = await doFetch(url, { credentials: 'include', signal: controller.signal });
+    if (!res.ok) return null;
+    const declared = Number(res.headers.get('content-length') ?? 0);
+    if (Number.isFinite(declared) && declared > MAX_LIVE_VIDEO_BYTES) return null;
+    const blob = await res.blob();
+    if (blob.size === 0 || blob.size > MAX_LIVE_VIDEO_BYTES) return null;
+    const declaredMime = (blob.type || res.headers.get('content-type') || '')
+      .split(';')[0]!
+      .trim()
+      .toLowerCase();
+    if (declaredMime.includes('text/html') || declaredMime.includes('application/json')) {
+      return null;
+    }
+    // blobToDataUrl 默认把非图片 MIME 写成 image/png；实况视频必须保留真实视频 MIME，
+    // 否则桌面端会按错误扩展名落盘。拿不到视频 MIME 时按 URL 后缀兜底。
+    let mime = declaredMime.startsWith('video/') ? declaredMime : '';
+    if (!mime) {
+      const path = url.split(/[?#]/)[0]!.toLowerCase();
+      if (path.endsWith('.mov')) mime = 'video/quicktime';
+      else if (path.endsWith('.webm')) mime = 'video/webm';
+      else mime = 'video/mp4';
+    }
+    return await blobToDataUrl(blob, mime);
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * 在浏览器上下文内（继承代理、登录 Cookie 与动态 Referer）抓取载荷中的全部图片，
  * 填进 `data_base64` 交给本地 Fullfold 直接落盘，彻底规避桌面端 403/防盗链/代理超时。
@@ -804,6 +845,21 @@ export async function enrichPayloadWithImageBytes<T extends CapturePayload>(
       ...(fallbackUrls && fallbackUrls.length > 0 ? { fallback_urls: fallbackUrls } : {}),
     };
   });
+
+  // 实况笔记/网页实况：抓取每张图对应的伴生短视频字节；失败则保留直链交给桌面端，
+  // 桌面端仍失败时静默降级为普通静态图，不生成坏视频。
+  let liveBudget = Math.max(0, MAX_TOTAL_BASE64_BYTES - totalBytes);
+  for (let i = 0; i < nextImages.length; i += 1) {
+    const img = nextImages[i]!;
+    const liveUrl = img.live_video_url;
+    if (!liveUrl || img.live_video_data_base64 || !/^https?:\/\//i.test(liveUrl)) continue;
+    if (liveBudget <= 0) break;
+    const liveData = await fetchLiveVideoDataUrl(liveUrl, fetchImpl);
+    if (liveData && liveData.length <= liveBudget) {
+      nextImages[i] = { ...img, live_video_data_base64: liveData };
+      liveBudget -= liveData.length;
+    }
+  }
 
   return {
     payload: { ...payload, images: nextImages } as T,

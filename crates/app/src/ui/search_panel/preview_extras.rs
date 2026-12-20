@@ -438,6 +438,8 @@ mod tests {
                 rel: "a.png".into(),
                 folder: ".assets".into(),
             }),
+            is_live_photo: false,
+            live_photo_video: None,
         }
     }
 
@@ -488,6 +490,8 @@ mod tests {
             rating,
             sources: Vec::new(),
             template: None,
+            is_live_photo: false,
+            live_photo_video: None,
         }
     }
 

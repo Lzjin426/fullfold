@@ -361,4 +361,38 @@ describe('小红书真实缺陷回归（去隐私合成）', () => {
     expect(result.article.markdown.match(/#露营/g)).toHaveLength(1);
     expect(result.article.markdown.trimEnd().endsWith('#露营')).toBe(true);
   });
+
+describe('小红书实况笔记', () => {
+  it('主世界 imageList 的 livePhoto 伴生视频映射到采集图片 liveVideoUrl', async () => {
+    const liveImg = 'https://sns-webpic-qc.xhscdn.com/live.jpg';
+    const liveVideo = 'https://sns-video-hw.xhscdn.com/stream/live-h264.mp4';
+    const note = noteFromMainWorld(
+      URL,
+      noteState({
+        imageList: [
+          {
+            urlDefault: 'http://sns-webpic-qc.xhscdn.com/live.jpg',
+            livePhoto: true,
+            stream: { h264: [{ masterUrl: liveVideo }] },
+          },
+        ],
+      }),
+    );
+    expect(note?.images).toEqual([liveImg]);
+    expect(note?.liveVideos).toEqual({ [liveImg]: liveVideo });
+
+    document.body.innerHTML = '<div id="app"></div>';
+    const collected = await xiaohongshuSiteAdapter.collectImages?.(document, window, URL, {
+      mainWorld: noteState({
+        imageList: [
+          {
+            urlDefault: 'http://sns-webpic-qc.xhscdn.com/live.jpg',
+            livePhoto: { stream: { h264: [{ masterUrl: liveVideo }] } },
+          },
+        ],
+      }),
+    });
+    expect(collected?.images[0]?.liveVideoUrl).toBe(liveVideo);
+  });
+});
 });

@@ -15,6 +15,9 @@ use crate::ui::widgets::{
 };
 use crate::{PreviewAssetState, underlay_visible};
 
+#[path = "compare_live.rs"]
+mod compare_live;
+
 use super::logic::{
     COMPARE_CAPSULE_BTN_H, COMPARE_CAPSULE_BTN_PAD_X, COMPARE_CAPSULE_GAP, COMPARE_CAPSULE_H,
     COMPARE_CAPSULE_PAD, COMPARE_DRAG_STRIP_H, COMPARE_OVERLAY_INSET, COMPARE_PIN_DOT_SIZE,
@@ -26,6 +29,8 @@ pub(crate) struct CompareWindowSpec {
     pub dims: Option<(u32, u32)>,
     pub asset: PreviewAssetState,
     pub arrival: Option<DragPreview>,
+    /// 实况照片伴生短视频本地路径；普通图片为 `None`。
+    pub live_video: Option<std::path::PathBuf>,
 }
 
 /// 独立单图对照窗的视图实体。
@@ -39,6 +44,9 @@ pub(crate) struct CompareWindowView {
     viewer: ImageViewerState,
     pinned: bool,
     image_cache: Entity<crate::image_cache::BudgetedImageCache>,
+    live_video: Option<std::path::PathBuf>,
+    live_state: crate::state::apple_live::LivePhotoState,
+    live_view: crate::platform::live_photo::LocalLiveVideoView,
     focus: FocusHandle,
     /// 指针位于窗口内（由窗口级鼠标事件驱动）：进入任意位置即显现胶囊与缩放角标。
     window_hovered: bool,
@@ -71,6 +79,7 @@ impl CompareWindowView {
             } else {
                 this.window_hovered = false;
                 this.hovered = None;
+                this.stop_live();
                 this.sync_controls(cx);
             }
         });
@@ -79,7 +88,9 @@ impl CompareWindowView {
         });
         let arrival_thumb = spec.arrival.as_ref().and_then(|preview| preview.attach_arrival(window));
         let arrival_waiting = spec.arrival.is_some();
-        Self {
+        let live_view = crate::platform::live_photo::LocalLiveVideoView::new();
+        let live_events = live_view.events();
+        let view = Self {
             dims: spec.dims,
             asset: spec.asset,
             arrival: spec.arrival.map(|preview| (preview, Instant::now())),
@@ -89,13 +100,18 @@ impl CompareWindowView {
             viewer: ImageViewerState::new(),
             pinned: false,
             image_cache,
+            live_video: spec.live_video,
+            live_state: Default::default(),
+            live_view,
             focus,
             window_hovered: false,
             controls_target: 0.0,
             controls_tween: Tween::new(0.0),
             hovered: None,
             _active_sub: Some(active_sub),
-        }
+        };
+        view.watch_live_events(window, cx, live_events);
+        view
     }
 
     pub(crate) fn set_asset(&mut self, asset: PreviewAssetState) {
@@ -181,7 +197,8 @@ impl CompareWindowView {
         }
     }
 
-    fn close(&self, window: &mut Window, cx: &mut Context<Self>) {
+    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.stop_live();
         window.remove_window();
         cx.notify();
     }
@@ -607,6 +624,9 @@ impl Render for CompareWindowView {
         }
         let size = window.viewport_size();
         let vp_size = (size.width.as_f32(), size.height.as_f32());
+        self.sync_live(vp_size, window);
+        let live_button = self.render_live_button(&p, cx);
+        let live_notice = self.render_live_notice(cx);
         let vp = self.viewport_for_size(vp_size);
         self.viewer.sync_viewport(&vp);
         let scale = if self.viewer.scale > 0.0 {
@@ -717,6 +737,8 @@ impl Render for CompareWindowView {
             .child(watcher)
             .child(image_box)
             .child(top_drag_strip)
+            .children(live_button)
+            .children(live_notice)
             .children(pin_dot)
             .children(capsule)
             .children(zoom_chip)

@@ -330,6 +330,8 @@ impl FakeBackend {
                 rating: 0,
                 sources: Vec::new(),
                 template: None,
+                is_live_photo: false,
+                live_photo_video: None,
             });
         }
 
@@ -405,6 +407,8 @@ impl FakeBackend {
                 rating: 0,
                 sources: Vec::new(),
                 template: None,
+                is_live_photo: false,
+                live_photo_video: None,
             });
         }
         data.next_item += n as u64;

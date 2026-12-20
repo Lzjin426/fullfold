@@ -40,6 +40,8 @@ fn panel_item(id: &str, kind: ItemKind, external: bool) -> ItemSummary {
             rel: "a.png".into(),
             folder: ".assets".into(),
         }),
+        is_live_photo: false,
+        live_photo_video: None,
     }
 }
 

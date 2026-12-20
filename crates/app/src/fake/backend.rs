@@ -85,6 +85,8 @@ impl Backend for FakeBackend {
                     .filter(|path| path.is_file()),
                 origin: None,
                 rating: i.rating.min(5),
+                is_live_photo: i.is_live_photo,
+                live_photo_video: i.live_photo_video.clone(),
             })
             .collect();
         Ok(Page { items, total })
@@ -150,9 +152,20 @@ impl Backend for FakeBackend {
         let mut report = ImportReport::default();
         for (i, mut source) in sources.into_iter().enumerate() {
             let mut explicit_src = None;
-            while let ImportSource::WithSourcePath { inner, source_path } = source {
-                explicit_src = Some(source_path);
-                source = *inner;
+            loop {
+                match source {
+                    ImportSource::WithSourcePath { inner, source_path } => {
+                        explicit_src = Some(source_path);
+                        source = *inner;
+                    }
+                    ImportSource::WithLiveVideo { inner, .. } => {
+                        source = *inner;
+                    }
+                    other => {
+                        source = other;
+                        break;
+                    }
+                }
             }
             let filename = match source {
                 ImportSource::Paths(paths) => {
@@ -182,7 +195,7 @@ impl Backend for FakeBackend {
                 } else {
                     filename
                 }),
-                ImportSource::WithSourcePath { .. } => None,
+                ImportSource::WithSourcePath { .. } | ImportSource::WithLiveVideo { .. } => None,
             };
             match filename {
                 Some(name) => {

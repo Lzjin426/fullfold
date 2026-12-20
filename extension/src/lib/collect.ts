@@ -20,6 +20,10 @@ export interface CollectedPageImage {
   previewUrl?: string;
   /** 来源页面里读到的拍摄参数（如图片站照片页）。 */
   exif?: import('./types').CaptureExif;
+  /** 实况照片伴生短视频直链（如小红书实况笔记每张图对应的小视频）。 */
+  liveVideoUrl?: string;
+  /** 扩展在浏览器上下文抓到的伴生短视频字节（data URL）。 */
+  liveVideoDataBase64?: string;
 }
 
 export interface CollectPageImagesResult {

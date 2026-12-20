@@ -1,10 +1,12 @@
 //! iCloud 照片实况（Live Photo）元数据、卡片角标与大图播放状态机回归。
 
 use fullfold_core::quiet_gallery::QuietImage;
+use fullfold_core::{ItemKind, ItemSummary};
 
 use crate::state::apple_live::{
     AppleLiveClick, AppleLiveOutcome, AppleLivePhase, AppleLiveReply, AppleLiveState,
-    is_live_photo_image, shows_card_live_badge, shows_preview_live_control,
+    is_library_live_photo, is_live_photo_image, shows_card_live_badge, shows_library_card_live_badge,
+    shows_library_live_control, shows_preview_live_control,
 };
 
 fn qimage(live: bool, video: bool, source_id: &str) -> QuietImage {
@@ -246,4 +248,83 @@ fn stale_generation_or_other_asset_reply_is_ignored() {
         state.apply_result("A/L0/1", generation, AppleLiveOutcome::Ready, true),
         AppleLiveReply::Playing
     );
+}
+
+fn library_item(kind: ItemKind, live: bool, video: Option<&str>) -> ItemSummary {
+    ItemSummary {
+        id: "item-1".into(),
+        title: "实况".into(),
+        kind,
+        ext: "heic".into(),
+        width: 10,
+        height: 10,
+        bytes: 1,
+        added_at: 0,
+        favorite: false,
+        tags: Vec::new(),
+        palette: Vec::new(),
+        source_url: None,
+        author: None,
+        excerpt: None,
+        reading_min: 0,
+        duration_ms: 0,
+        expected_bytes: None,
+        read: true,
+        highlight_count: 0,
+        has_cover: false,
+        platform: None,
+        video_ready: false,
+        site_icon: None,
+        origin: None,
+        rating: 0,
+        is_live_photo: live,
+        live_photo_video: video.map(str::to_string),
+    }
+}
+
+#[test]
+fn library_live_predicates_cover_image_card_and_control_only_for_live_images() {
+    let live = library_item(ItemKind::Image, true, Some("files/live.mov"));
+    let missing = library_item(ItemKind::Image, true, None);
+    let plain = library_item(ItemKind::Image, false, None);
+    let video = library_item(ItemKind::Video, true, Some("files/live.mov"));
+
+    assert!(is_library_live_photo(&live));
+    assert!(shows_library_live_control(&live));
+    assert!(shows_library_card_live_badge(&live, false));
+    assert!(!shows_library_card_live_badge(&live, true), "选中态让位勾选圆点");
+    // 缺伴生视频仍保留实况标识与入口，点击后再降级提示并可重试。
+    assert!(is_library_live_photo(&missing));
+    assert!(shows_library_live_control(&missing));
+    assert!(!is_library_live_photo(&plain));
+    assert!(!shows_library_live_control(&plain));
+    assert!(!shows_library_card_live_badge(&plain, false));
+    assert!(!is_library_live_photo(&video));
+    assert!(!shows_library_live_control(&video));
+}
+
+#[test]
+fn library_and_apple_live_share_one_state_machine_with_distinct_keys() {
+    let mut state = AppleLiveState::default();
+    let apple_gen = request_from(state.click("A/L0/1", true));
+    assert_eq!(state.local_id(), Some("A/L0/1"));
+    assert_eq!(
+        state.apply_result("A/L0/1", apple_gen, AppleLiveOutcome::Ready, true),
+        AppleLiveReply::Playing
+    );
+    assert!(state.finish_playback("A/L0/1", apple_gen));
+
+    // 主图库以 item:<id> 作为 key，与 Apple local_id 共用同一套代次/终态语义。
+    let lib_gen = request_from(state.click("item:item-1", true));
+    assert_eq!(state.local_id(), Some("item:item-1"));
+    assert_eq!(
+        state.apply_result("item:item-1", lib_gen, AppleLiveOutcome::Ready, true),
+        AppleLiveReply::Playing
+    );
+    assert!(state.is_playing_for("item:item-1"));
+    assert!(!state.is_playing_for("A/L0/1"));
+    // 切图 / 关窗 reset 后本地实况回静态图。
+    state.reset();
+    assert!(!state.is_playing());
+    assert_eq!(state.phase(), &AppleLivePhase::Idle);
 }

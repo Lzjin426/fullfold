@@ -48,6 +48,10 @@ export interface CaptureImage {
   source_url?: string | null;
   /** 来源页面里读到的拍摄参数；仅在图片站照片页提供。 */
   exif?: CaptureExif | null;
+  /** 实况照片伴生短视频直链（与当前图片配成一条实况素材）。 */
+  live_video_url?: string;
+  /** 扩展在浏览器上下文抓到的伴生短视频字节（data URL 或裸 Base64）。 */
+  live_video_data_base64?: string;
 }
 
 export interface CaptureArticle {
@@ -76,6 +80,10 @@ export interface ArticlePayloadImage {
   data_base64?: string;
   preview_data_base64?: string;
   fallback_urls?: string[];
+  /** 实况照片伴生短视频直链（缺省表示普通图片）。 */
+  live_video_url?: string;
+  /** 实况照片伴生短视频内联字节（data URL 或裸 Base64）。 */
+  live_video_data_base64?: string;
 }
 
 /**

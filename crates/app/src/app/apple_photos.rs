@@ -44,7 +44,7 @@ impl AppView {
         )
     }
 
-    pub(super) fn library_item_dir(&self, item: &fullfold_core::ItemSummary) -> Option<PathBuf> {
+    pub(crate) fn library_item_dir(&self, item: &fullfold_core::ItemSummary) -> Option<PathBuf> {
         let lib = self.lib.as_ref()?;
         let dt = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(item.added_at)?;
         Some(

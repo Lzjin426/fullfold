@@ -244,6 +244,13 @@ CONTRACT_GROUPS: tuple[Group, ...] = (
             Location("extension/src/lib/templates/types.ts", "MAX_TEMPLATE_CONTEXT_BLOCKS"),
         ),
     ),
+    Group(
+        "实况伴生短视频字节上限（MAX_LIVE_VIDEO_BYTES）",
+        (
+            Location("crates/core/src/api.rs", "MAX_LIVE_VIDEO_BYTES"),
+            Location("extension/src/lib/imageFetch.ts", "MAX_LIVE_VIDEO_BYTES"),
+        ),
+    ),
 )
 
 ALL_GROUPS: tuple[Group, ...] = GROUPS + CONTRACT_GROUPS
@@ -558,6 +565,7 @@ def self_test() -> int:
                 "pub(crate) const MAX_AUTHOR_AVATAR_BYTES: usize = 256 * 1024;\n"
                 "pub(crate) const MAX_INLINE_DATA_IMAGES: usize = 20;\n"
             ),
+            "crates/core/src/api.rs": "pub const MAX_LIVE_VIDEO_BYTES: u64 = 24 * 1024 * 1024;\n",
             CORE_EDITION_RS: (
                 "pub const RELEASE_PORT_RANGE_START: u16 = 47800;\n"
                 "pub const RELEASE_PORT_RANGE_END: u16 = 47809;\n"
@@ -615,6 +623,7 @@ def self_test() -> int:
                 "export const MAX_TEMPLATE_FOOTNOTES = 20;\n"
                 "export const MAX_TEMPLATE_CONTEXT_BLOCKS = 12;\n"
             ),
+            "extension/src/lib/imageFetch.ts": "export const MAX_LIVE_VIDEO_BYTES = 24 * 1024 * 1024;\n",
             MOCK_BRIDGE_MJS: (
                 "const DEFAULT_PORTS = [47800, 47801, 47802, 47803, 47804, 47805, 47806, 47807, 47808, 47809];\n"
                 f"const MAX_BODY_BYTES = {mock_body};\n"

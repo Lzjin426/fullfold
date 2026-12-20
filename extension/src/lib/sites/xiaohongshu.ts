@@ -44,6 +44,8 @@ export interface XhsNote {
   isVideo: boolean;
   /** 视频笔记的原位视频；图文笔记为 null。 */
   video: XhsVideo | null;
+  /** 实况笔记：轮播图原图 URL → 该图对应的伴生短视频直链。 */
+  liveVideos?: Record<string, string>;
 }
 
 const NOTE_ID_RE = /(?:explore|discovery\/item)\/([0-9a-f]{16,32})|\/user\/profile\/[^/]+\/([0-9a-f]{16,32})/i;
@@ -94,25 +96,81 @@ function dateFromMs(value: unknown): string | null {
   return date.toISOString().slice(0, 10);
 }
 
+function imageUrlFromStateEntry(raw: unknown): string | null {
+  const image = (raw ?? {}) as Record<string, unknown>;
+  const info = Array.isArray(image.infoList) ? image.infoList : [];
+  const dft = info.find((candidate) => {
+    const scene = (candidate as Record<string, unknown>).imageScene;
+    return typeof scene === 'string' && scene.toUpperCase() === 'WB_DFT';
+  }) as Record<string, unknown> | undefined;
+  const url =
+    dft?.url ??
+    image.urlDefault ??
+    image.urlPre ??
+    (image.url as string | undefined) ??
+    '';
+  return typeof url === 'string' && url.trim() ? upgradeXiaohongshuImageUrl(url.trim()) : null;
+}
+
 function imagesFromState(note: Record<string, unknown>): string[] {
   const list = Array.isArray(note.imageList) ? note.imageList : [];
   const out: string[] = [];
   for (const raw of list) {
-    const image = (raw ?? {}) as Record<string, unknown>;
-    const info = Array.isArray(image.infoList) ? image.infoList : [];
-    const dft = info.find((candidate) => {
-      const scene = (candidate as Record<string, unknown>).imageScene;
-      return typeof scene === 'string' && scene.toUpperCase() === 'WB_DFT';
-    }) as Record<string, unknown> | undefined;
-    const url =
-      dft?.url ??
-      image.urlDefault ??
-      image.urlPre ??
-      (image.url as string | undefined) ??
-      '';
-    if (typeof url === 'string' && url.trim()) out.push(upgradeXiaohongshuImageUrl(url.trim()));
+    const url = imageUrlFromStateEntry(raw);
+    if (url) out.push(url);
   }
   return Array.from(new Set(out));
+}
+
+/** 小红书实况图（livePhoto）伴生短视频：从 imageList 条目的 stream / video 树取 H.264 直链。 */
+function liveVideoUrlFromStateEntry(raw: unknown): string | null {
+  const image = (raw ?? {}) as Record<string, unknown>;
+  const isLive =
+    image.livePhoto === true ||
+    image.isLivePhoto === true ||
+    (typeof image.livePhoto === 'object' && image.livePhoto !== null) ||
+    image.livePhotoInfo != null ||
+    image.livePhotoVideo != null;
+  if (!isLive) return null;
+  const containers: Array<Record<string, unknown>> = [
+    image.livePhoto,
+    image.livePhotoInfo,
+    image.livePhotoVideo,
+    image.liveVideo,
+    image.video,
+    image,
+  ]
+    .filter((item): item is Record<string, unknown> => typeof item === 'object' && item !== null);
+  for (const container of containers) {
+    const media = container.media as Record<string, unknown> | undefined;
+    const streams = [container.stream, media?.stream].filter(
+      (item): item is Record<string, unknown> => typeof item === 'object' && item !== null,
+    );
+    for (const stream of streams) {
+      for (const codec of ['h264', 'h265', 'h266', 'av1']) {
+        const list = stream[codec];
+        const first = Array.isArray(list) ? (list[0] as Record<string, unknown> | undefined) : undefined;
+        const url = first?.masterUrl ?? first?.url ?? first?.backupUrl;
+        if (isHttpMediaUrl(url)) return String(url).trim();
+      }
+    }
+    for (const key of ['masterUrl', 'url', 'videoUrl']) {
+      const url = container[key];
+      if (isHttpMediaUrl(url)) return String(url).trim();
+    }
+  }
+  return null;
+}
+
+function liveVideosFromState(note: Record<string, unknown>): Record<string, string> {
+  const list = Array.isArray(note.imageList) ? note.imageList : [];
+  const out: Record<string, string> = {};
+  for (const raw of list) {
+    const imageUrl = imageUrlFromStateEntry(raw);
+    const videoUrl = liveVideoUrlFromStateEntry(raw);
+    if (imageUrl && videoUrl && !out[imageUrl]) out[imageUrl] = videoUrl;
+  }
+  return out;
 }
 
 function cleanAvatarUrl(raw: string | null | undefined): string | null {
@@ -211,6 +269,7 @@ export function noteFromMainWorld(
     images: isVideo ? [] : rawImages,
     isVideo,
     video,
+    liveVideos: isVideo ? {} : liveVideosFromState(entry),
   };
 }
 
@@ -388,6 +447,7 @@ function domFallbackNote(doc: Document, pageUrl: string): XhsNote | null {
     images: isVideo ? [] : images,
     isVideo,
     video,
+    liveVideos: {},
   };
 }
 
@@ -564,6 +624,7 @@ export const xiaohongshuSiteAdapter: SiteAdapter = {
       author: note.author ?? undefined,
       sourceUrl: cleanSourceUrl(url),
       previewUrl: imageUrl,
+      ...(note.liveVideos?.[imageUrl] ? { liveVideoUrl: note.liveVideos[imageUrl] } : {}),
     }));
     return {
       pageUrl: url,

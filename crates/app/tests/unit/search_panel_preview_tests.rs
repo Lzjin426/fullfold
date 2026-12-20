@@ -46,6 +46,8 @@ fn preview_toggle_hides_without_hits_and_selected_row_scroll_is_minimal() {
         site_icon: None,
         origin: None,
         rating: 0,
+        is_live_photo: false,
+        live_photo_video: None,
     };
     let titles = vec![
         item("a1", ItemKind::Article),

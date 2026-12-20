@@ -112,4 +112,6 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("无法播放实况照片", "Could not play the Live Photo."),
     ("实况读取回调异常", "Unexpected error while reading the Live Photo."),
     ("无法请求实况照片", "Could not request the Live Photo."),
+    ("实况伴生视频缺失", "The companion video for this Live Photo is missing."),
+    ("当前平台不支持实况照片播放", "Live Photo playback is not supported on this platform."),
 ];

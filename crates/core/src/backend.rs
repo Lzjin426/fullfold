@@ -96,6 +96,12 @@ impl Fullfold {
             let scanned = index::scan(&root);
             index.rebuild(&scanned.items, &mut |_, _, _| {})?;
         }
+        // 旧版拆分的「静态图 + 伴生 MOV」两条素材自动合并为一条实况（迁移前备份索引）。
+        let live_candidates = index.live_photo_candidates()?;
+        if crate::live_photo::migrate_split_live_photos(&root, &live_candidates)? > 0 {
+            let scanned = index::scan(&root);
+            index.rebuild(&scanned.items, &mut |_, _, _| {})?;
+        }
 
         Ok(Self {
             root,
@@ -1019,8 +1025,12 @@ impl Backend for Fullfold {
         // 在拿到 write_guard 之前完成所有图片解码/下载，不阻塞其他读写操作。
         let referer = clean_option(Some(payload.source.url.as_str()));
         let mut resolved: HashMap<String, DownloadResult> = HashMap::new();
+        let mut resolved_live: HashMap<String, capture::LiveVideoBytes> = HashMap::new();
         for (idx, image) in payload.images.iter().enumerate() {
             let key = capture_image_key(idx, image);
+            if let Some(live) = capture::resolve_live_video(image, referer.as_deref()) {
+                resolved_live.insert(key.clone(), live);
+            }
             if resolved.contains_key(&key) {
                 continue;
             }
@@ -1031,7 +1041,9 @@ impl Backend for Fullfold {
         let _guard = self.write_guard()?;
         let was_dirty = self.mark_dirty()?;
         let result = match payload.kind {
-            CaptureKind::Images => self.capture_images(payload, &resolved, progress),
+            CaptureKind::Images => {
+                self.capture_images(payload, &resolved, &resolved_live, progress)
+            }
             CaptureKind::Article => self.capture_article(payload, &resolved, progress),
         };
         let _ = self.finish_mutation(was_dirty);
@@ -1836,6 +1848,12 @@ enum Work {
         inner: Box<Work>,
         source_path: String,
     },
+    /// 图片导入源 + 伴生短视频：同一条素材落盘为实况照片。
+    WithLiveVideo {
+        inner: Box<Work>,
+        video_path: PathBuf,
+        video_filename: String,
+    },
 }
 
 impl Work {
@@ -1863,9 +1881,166 @@ impl Work {
                     filename.clone()
                 }
             }
-            Work::WithSourcePath { inner, .. } => inner.name(),
+            Work::WithSourcePath { inner, .. } | Work::WithLiveVideo { inner, .. } => inner.name(),
         }
     }
+
+    /// 伴生视频兜底信息：图片导入失败时仍把伴生视频作为普通视频保留，绝不丢用户文件。
+    fn live_video_fallback(&self) -> Option<(PathBuf, String)> {
+        match self {
+            Work::WithLiveVideo { inner, video_path, video_filename } => {
+                if matches!(inner.as_ref(), Work::LocalVideo { .. }) {
+                    None
+                } else {
+                    Some((video_path.clone(), video_filename.clone()))
+                }
+            }
+            Work::WithSourcePath { inner, .. } => inner.live_video_fallback(),
+            _ => None,
+        }
+    }
+}
+
+/// 把导入来源展开成后台工作项；支持 `WithSourcePath` / `WithLiveVideo` 任意嵌套。
+fn push_import_source(
+    source: ImportSource,
+    work: &mut Vec<Work>,
+    failed: &mut Vec<(String, String)>,
+) {
+    let start = work.len();
+    match source {
+        ImportSource::Paths(paths) => {
+            for path in paths {
+                if path.is_dir() {
+                    collect_dir(&path, work);
+                } else if path.is_file() {
+                    work.push(Work::File(path));
+                } else {
+                    failed.push((path.display().to_string(), "路径不存在".to_string()));
+                }
+            }
+        }
+        ImportSource::TaggedPath { path, tags } => {
+            if path.is_file() {
+                work.push(Work::FileWithTags { path, tags });
+            } else {
+                failed.push((path.display().to_string(), "路径不存在".to_string()));
+            }
+        }
+        ImportSource::Bytes { bytes, filename } => {
+            work.push(Work::Bytes { bytes, filename });
+        }
+        ImportSource::LocalVideo {
+            path,
+            filename,
+            poster,
+            duration_ms,
+            width,
+            height,
+        } => {
+            work.push(Work::LocalVideo {
+                path,
+                filename,
+                poster,
+                duration_ms,
+                width,
+                height,
+            });
+        }
+        ImportSource::WithSourcePath { inner, source_path } => {
+            if matches!(inner.as_ref(), ImportSource::WithSourcePath { .. }) {
+                failed.push((source_path.clone(), "不支持嵌套来源标识".to_string()));
+                return;
+            }
+            push_import_source(*inner, work, failed);
+            let trimmed = source_path.trim().to_string();
+            if !trimmed.is_empty() {
+                for item in work.iter_mut().skip(start) {
+                    wrap_work_with_source_path(item, trimmed.clone());
+                }
+            }
+        }
+        ImportSource::WithLiveVideo { inner, video_path, video_filename } => {
+            push_import_source(*inner, work, failed);
+            for item in work.iter_mut().skip(start) {
+                wrap_work_with_live_video(item, video_path.clone(), video_filename.clone());
+            }
+        }
+    }
+}
+
+fn wrap_work_with_source_path(item: &mut Work, source_path: String) {
+    let placeholder = Work::Bytes { bytes: Vec::new(), filename: String::new() };
+    let orig = std::mem::replace(item, placeholder);
+    *item = Work::WithSourcePath { inner: Box::new(orig), source_path };
+}
+
+fn wrap_work_with_live_video(item: &mut Work, video_path: PathBuf, video_filename: String) {
+    let placeholder = Work::Bytes { bytes: Vec::new(), filename: String::new() };
+    let orig = std::mem::replace(item, placeholder);
+    *item = Work::WithLiveVideo { inner: Box::new(orig), video_path, video_filename };
+}
+
+/// 本地同 stem 图片 + `.mov` 配对为实况照片：仅在同一目录（不递归跨目录）且同名 stem 时成立。
+/// 命中后保留图片工作项位置并挂上伴生视频，移除独立的 `.mov` 工作项。
+fn pair_local_live_photos(work: &mut Vec<Work>) {
+    let mut images: HashMap<(String, String), usize> = HashMap::new();
+    let mut videos: HashMap<(String, String), usize> = HashMap::new();
+    for (index, item) in work.iter().enumerate() {
+        let Work::File(path) = item else {
+            continue;
+        };
+        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        let Some((stem, ext)) = name.rsplit_once('.') else {
+            continue;
+        };
+        let Some(parent) = path.parent().and_then(|parent| parent.to_str()) else {
+            continue;
+        };
+        let key = (
+            parent.replace('\\', "/").to_ascii_lowercase(),
+            stem.to_ascii_lowercase(),
+        );
+        if ext.eq_ignore_ascii_case("mov") {
+            videos.entry(key).or_insert(index);
+        } else if fullfold_image_ext(ext) {
+            images.entry(key).or_insert(index);
+        }
+    }
+    let mut remove: Vec<usize> = Vec::new();
+    for (key, image_index) in images {
+        let Some(video_index) = videos.get(&key).copied() else {
+            continue;
+        };
+        let video_filename = match &work[video_index] {
+            Work::File(path) => path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("live.mov")
+                .to_string(),
+            _ => continue,
+        };
+        let video_path = match &work[video_index] {
+            Work::File(path) => path.clone(),
+            _ => continue,
+        };
+        wrap_work_with_live_video(&mut work[image_index], video_path, video_filename);
+        remove.push(video_index);
+    }
+    remove.sort_unstable();
+    remove.dedup();
+    for index in remove.into_iter().rev() {
+        work.remove(index);
+    }
+}
+
+fn fullfold_image_ext(ext: &str) -> bool {
+    let lower = ext.to_ascii_lowercase();
+    is_supported_ext(&lower)
+        || is_known_unsupported(&lower)
+        || crate::quiet_gallery::is_image_ext(&lower)
 }
 
 enum ImportOutcome {
@@ -1965,87 +2140,9 @@ impl Fullfold {
         let mut failed: Vec<(String, String)> = Vec::new();
 
         for source in sources {
-            match source {
-                ImportSource::Paths(paths) => {
-                    for path in paths {
-                        if path.is_dir() {
-                            collect_dir(&path, &mut work);
-                        } else if path.is_file() {
-                            work.push(Work::File(path));
-                        } else {
-                            failed.push((path.display().to_string(), "路径不存在".to_string()));
-                        }
-                    }
-                }
-                ImportSource::TaggedPath { path, tags } => {
-                    if path.is_file() {
-                        work.push(Work::FileWithTags { path, tags });
-                    } else {
-                        failed.push((path.display().to_string(), "路径不存在".to_string()));
-                    }
-                }
-                ImportSource::Bytes { bytes, filename } => {
-                    work.push(Work::Bytes { bytes, filename });
-                }
-                ImportSource::LocalVideo {
-                    path,
-                    filename,
-                    poster,
-                    duration_ms,
-                    width,
-                    height,
-                } => {
-                    work.push(Work::LocalVideo {
-                        path,
-                        filename,
-                        poster,
-                        duration_ms,
-                        width,
-                        height,
-                    });
-                }
-                ImportSource::WithSourcePath { inner, source_path } => {
-                    let start = work.len();
-                    match *inner {
-                        ImportSource::Bytes { bytes, filename } => {
-                            work.push(Work::Bytes { bytes, filename });
-                        }
-                        ImportSource::LocalVideo { path, filename, poster, duration_ms, width, height } => {
-                            work.push(Work::LocalVideo { path, filename, poster, duration_ms, width, height });
-                        }
-                        ImportSource::TaggedPath { path, tags } => {
-                            if path.is_file() {
-                                work.push(Work::FileWithTags { path, tags });
-                            } else {
-                                failed.push((path.display().to_string(), "路径不存在".to_string()));
-                            }
-                        }
-                        ImportSource::Paths(paths) => {
-                            for path in paths {
-                                if path.is_dir() {
-                                    collect_dir(&path, &mut work);
-                                } else if path.is_file() {
-                                    work.push(Work::File(path));
-                                } else {
-                                    failed.push((path.display().to_string(), "路径不存在".to_string()));
-                                }
-                            }
-                        }
-                        ImportSource::WithSourcePath { .. } => {
-                            failed.push((source_path.clone(), "不支持嵌套来源标识".to_string()));
-                        }
-                    }
-                    let trimmed = source_path.trim().to_string();
-                    if !trimmed.is_empty() {
-                        for item in work.iter_mut().skip(start) {
-                            let placeholder = Work::Bytes { bytes: Vec::new(), filename: String::new() };
-                            let orig = std::mem::replace(item, placeholder);
-                            *item = Work::WithSourcePath { inner: Box::new(orig), source_path: trimmed.clone() };
-                        }
-                    }
-                }
-            }
+            push_import_source(source, &mut work, &mut failed);
         }
+        pair_local_live_photos(&mut work);
 
         let total = work.len();
         let mut imported = 0usize;
@@ -2060,13 +2157,31 @@ impl Fullfold {
                 break;
             }
             let name = work.name();
+            let live_fallback = work.live_video_fallback();
             match self.import_one(work) {
                 Ok(ImportOutcome::Imported(id)) => {
                     imported += 1;
                     imported_ids.push(id);
                 }
                 Ok(ImportOutcome::Duplicate) => duplicates += 1,
-                Err(error) => failed.push((name.clone(), reason(&error))),
+                Err(error) => {
+                    failed.push((name.clone(), reason(&error)));
+                    // 实况配对图片导入失败时，伴生视频作为普通视频入库，绝不丢用户文件。
+                    if let Some((video_path, video_filename)) = live_fallback {
+                        if let Ok(ImportOutcome::Imported(id)) = self.import_local_video_one(
+                            &video_path,
+                            &video_filename,
+                            None,
+                            0,
+                            0,
+                            0,
+                            None,
+                        ) {
+                            imported += 1;
+                            imported_ids.push(id);
+                        }
+                    }
+                }
             }
             progress(ImportProgress {
                 done: index + 1,
@@ -2261,6 +2376,8 @@ impl Fullfold {
             rating: 0,
             sources: Vec::new(),
             template: None,
+            is_live_photo: false,
+            live_photo_video: None,
             extra: Default::default(),
         };
         let mut moved = false;
@@ -2296,10 +2413,25 @@ impl Fullfold {
     }
 
     fn import_one(&self, work: Work) -> Result<ImportOutcome> {
-        let (work, explicit_source_path) = match work {
-            Work::WithSourcePath { inner, source_path } => (*inner, Some(source_path)),
-            other => (other, None),
-        };
+        let mut work = work;
+        let mut explicit_source_path: Option<String> = None;
+        let mut live_video: Option<(PathBuf, String)> = None;
+        loop {
+            match work {
+                Work::WithSourcePath { inner, source_path } => {
+                    explicit_source_path = Some(source_path);
+                    work = *inner;
+                }
+                Work::WithLiveVideo { inner, video_path, video_filename } => {
+                    live_video = Some((video_path, video_filename));
+                    work = *inner;
+                }
+                other => {
+                    work = other;
+                    break;
+                }
+            }
+        }
         if let Work::LocalVideo {
             path,
             filename,
@@ -2373,9 +2505,27 @@ impl Fullfold {
                 (bytes, filename, None, now_ms())
             }
             Work::LocalVideo { .. } => unreachable!("LocalVideo 已在函数开头处理"),
-            Work::WithSourcePath { .. } => unreachable!("WithSourcePath 已在函数开头展开"),
+            Work::WithSourcePath { .. } | Work::WithLiveVideo { .. } => {
+                unreachable!("来源包装已在函数开头展开")
+            }
         };
         let source_path = explicit_source_path.clone().or(source_path);
+        let live_attachment = live_video.and_then(|(video_path, video_filename)| {
+            let video_bytes = fs::read(&video_path).ok().filter(|bytes| !bytes.is_empty())?;
+            let ext = video_filename
+                .rsplit_once('.')
+                .map(|(_, ext)| ext.to_ascii_lowercase())
+                .filter(|ext| crate::quiet_gallery::is_video_ext(ext))
+                .or_else(|| {
+                    video_path
+                        .extension()
+                        .and_then(|ext| ext.to_str())
+                        .map(str::to_ascii_lowercase)
+                        .filter(|ext| crate::quiet_gallery::is_video_ext(ext))
+                })
+                .unwrap_or_else(|| "mov".to_string());
+            Some((video_bytes, ext))
+        });
 
         if bytes.is_empty() {
             return Err(CoreError::Unsupported("文件为空".to_string()));
@@ -2526,6 +2676,10 @@ impl Fullfold {
             rating: 0,
             sources: Vec::new(),
             template: None,
+            is_live_photo: live_attachment.is_some(),
+            live_photo_video: live_attachment
+                .as_ref()
+                .map(|(_, video_ext)| format!("files/live.{video_ext}")),
             extra: Default::default(),
         };
 
@@ -2537,6 +2691,12 @@ impl Fullfold {
             set_mtime(&original, source_mtime);
             if let Some(png) = &render_png {
                 atomic_write(&staging.join("files").join("render.png"), png)?;
+            }
+            if let Some((video_bytes, video_ext)) = &live_attachment {
+                atomic_write(
+                    &staging.join("files").join(format!("live.{video_ext}")),
+                    video_bytes,
+                )?;
             }
             write_item_json(&staging, &item)?;
             if let Some(parent) = final_dir.parent() {
@@ -2568,6 +2728,7 @@ impl Fullfold {
         &self,
         payload: &CapturePayload,
         resolved: &HashMap<String, DownloadResult>,
+        resolved_live: &HashMap<String, capture::LiveVideoBytes>,
         progress: &mut dyn FnMut(ImportProgress),
     ) -> Result<CaptureReport> {
         let total = payload.images.len();
@@ -2601,6 +2762,7 @@ impl Fullfold {
                             image,
                             &payload.source,
                             &downloaded,
+                            resolved_live.get(&key),
                             &tags,
                             &folders,
                             &note,
@@ -2627,11 +2789,13 @@ impl Fullfold {
         Ok(report)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn store_captured_image(
         &self,
         image: &CaptureImage,
         source: &crate::api::CaptureSource,
         downloaded: &capture::DownloadedImage,
+        live_video: Option<&capture::LiveVideoBytes>,
         tags: &[String],
         folders: &[FolderId],
         note: &str,
@@ -2710,6 +2874,9 @@ impl Fullfold {
             rating: 0,
             sources: Vec::new(),
             template: None,
+            is_live_photo: live_video.is_some(),
+            live_photo_video: live_video
+                .map(|live| crate::live_photo::live_video_rel(&live.ext)),
             extra: Default::default(),
         };
 
@@ -2722,6 +2889,12 @@ impl Fullfold {
             atomic_write(&original, &downloaded.bytes)?;
             if let Some(render) = &downloaded.render {
                 atomic_write(&staging.join("files").join("render.png"), &render.png)?;
+            }
+            if let Some(live) = live_video {
+                atomic_write(
+                    &staging.join("files").join(format!("live.{}", live.ext)),
+                    &live.bytes,
+                )?;
             }
             write_item_json(&staging, &item)?;
             if let Some(parent) = final_dir.parent() {
@@ -3585,6 +3758,8 @@ impl Fullfold {
                 rating: 0,
                 sources: Vec::new(),
                 template,
+                is_live_photo: false,
+                live_photo_video: None,
                 extra: Default::default(),
             };
 
@@ -4216,7 +4391,10 @@ fn collect_dir(dir: &Path, work: &mut Vec<Work>) {
             .and_then(|ext| ext.to_str())
             .unwrap_or_default()
             .to_lowercase();
-        if is_supported_ext(&ext) || is_known_unsupported(&ext) {
+        if is_supported_ext(&ext)
+            || is_known_unsupported(&ext)
+            || crate::quiet_gallery::is_video_ext(&ext)
+        {
             work.push(Work::File(path.to_path_buf()));
         }
     }
@@ -4714,6 +4892,8 @@ mod capture_metadata_tests {
             url: "https://example.com/a.jpg".into(),
             author: author.map(str::to_string),
             source_url: source_url.map(str::to_string),
+            live_video_url: None,
+            live_video_data_base64: None,
             ..Default::default()
         }
     }

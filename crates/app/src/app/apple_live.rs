@@ -55,44 +55,9 @@ impl AppView {
         }
     }
 
-    /// 点击 Live 图标：加载态 / 播放态点击即停止；其余按联网闸门发起系统实况请求。
+    /// 兼容旧调用：统一走实况预览点击入口（外部库 PhotoKit + 主图库本地实况）。
     pub(crate) fn click_apple_live(&mut self, index: usize, cx: &mut Context<Self>) {
-        if self
-            .modal
-            .overlay
-            .as_ref()
-            .is_none_or(|overlay| overlay.closing)
-        {
-            return;
-        }
-        if !crate::platform::apple_photos::supported() {
-            return;
-        }
-        let Some(image) = self.apple_live_preview_image(index) else {
-            return;
-        };
-        let local_id = image.source_id.clone();
-        if self.quiet.apple.live.local_id() != Some(local_id.as_str()) {
-            self.reset_apple_live_playback();
-        }
-        let gate_open = self.apple_preview_allowed(&local_id);
-        match self.quiet.apple.live.click(&local_id, gate_open) {
-            AppleLiveClick::Blocked => {}
-            AppleLiveClick::Stopped => {
-                self.apple_live_view.stop();
-                cx.notify();
-            }
-            AppleLiveClick::Request { generation } => {
-                // 从任意缩放/平移态点击 Live 都先回到适应窗口，加载期间保持与静态图同源。
-                self.overlay_reset_fit();
-                let max_dim = image.width.max(image.height).clamp(1024, 4096) as f64;
-                let _ = self
-                    .apple_live_view
-                    .request(&local_id, generation, max_dim);
-                self.arm_apple_live_prepare_timeout(local_id, generation, cx);
-                cx.notify();
-            }
-        }
+        self.click_live_photo(index, cx);
     }
 
     /// 云端 / 失败提示条上的显式重试：复用同一套点击决策。
@@ -108,7 +73,7 @@ impl AppView {
     }
 
     /// 加载超时兜底：只为发起时的同一代次生效，旧计时回调自动失效。
-    fn arm_apple_live_prepare_timeout(
+    pub(crate) fn arm_apple_live_prepare_timeout(
         &self,
         local_id: String,
         generation: u64,
@@ -211,6 +176,7 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.spawn_local_live_view_events(window, cx);
         let events = self.apple_live_view.events();
         cx.spawn_in(window, async move |this, cx| {
             while let Ok(event) = events.recv().await {
@@ -324,14 +290,16 @@ impl AppView {
         vp.is_at_fit(scale) && pan.0.abs() < 0.5 && pan.1.abs() < 0.5
     }
 
-    /// 每帧同步原生实况视图：仅在播放阶段显示并贴住静态图真实矩形；缩放 / 切图 / 遮挡立即停播。
-    /// 加载阶段同样检查遮挡、切图、闸门与适应态，条件不满足时立刻取消 PhotoKit 请求。
+    /// 每帧同步原生实况视图（外部库 PhotoKit + 主图库本地 AVPlayer 共用）：
+    /// 仅在播放阶段显示并贴住静态图真实矩形；缩放 / 切图 / 遮挡立即停播。
+    /// 加载阶段同样检查遮挡、切图、闸门与适应态，条件不满足时立刻取消请求。
     pub(crate) fn sync_apple_live_view(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        match self.quiet.apple.live.phase().clone() {
+        let phase = self.quiet.apple.live.phase().clone();
+        match phase {
             AppleLivePhase::Preparing => {
                 let Some(overlay) = self.modal.overlay.as_ref() else {
                     self.reset_apple_live_playback();
@@ -340,12 +308,19 @@ impl AppView {
                 };
                 let index = overlay.index;
                 let closing = overlay.closing;
-                let current_id = self
-                    .apple_live_preview_image(index)
-                    .map(|image| image.source_id);
+                let target = self.live_preview_target(index);
+                let current_key = target.as_ref().map(|target| target.key().to_string());
+                let gate_open = target
+                    .as_ref()
+                    .is_some_and(|target| match target {
+                        crate::app::live_photo::LivePreviewTarget::Apple { .. } => {
+                            self.apple_requests_allowed()
+                        }
+                        crate::app::live_photo::LivePreviewTarget::Library { .. } => true,
+                    });
                 let keep = !closing
-                    && current_id.as_deref() == self.quiet.apple.live.local_id()
-                    && self.apple_requests_allowed()
+                    && current_key.as_deref() == self.quiet.apple.live.local_id()
+                    && gate_open
                     && !self.apple_live_occluded()
                     && self.apple_live_viewer_at_fit();
                 if !keep {
@@ -353,7 +328,16 @@ impl AppView {
                     cx.notify();
                     return true;
                 }
-                self.apple_live_view.sync(false, None, 0.0, window);
+                let generation = self.quiet.apple.live.generation();
+                match target {
+                    Some(crate::app::live_photo::LivePreviewTarget::Library { key, .. }) => {
+                        self.start_local_live_playback(&key, generation, window, cx);
+                    }
+                    _ => {
+                        self.apple_live_view.sync(false, None, 0.0, window);
+                        self.apple_live_view.local_sync(false, None, 0.0, window);
+                    }
+                }
                 false
             }
             AppleLivePhase::Playing => {
@@ -364,11 +348,10 @@ impl AppView {
                 };
                 let index = overlay.index;
                 let closing = overlay.closing;
-                let current_id = self
-                    .apple_live_preview_image(index)
-                    .map(|image| image.source_id);
+                let target = self.live_preview_target(index);
+                let current_key = target.as_ref().map(|target| target.key().to_string());
                 if closing
-                    || current_id.as_deref() != self.quiet.apple.live.local_id()
+                    || current_key.as_deref() != self.quiet.apple.live.local_id()
                     || self.apple_live_occluded()
                     || !self.apple_live_viewer_at_fit()
                 {
@@ -381,17 +364,38 @@ impl AppView {
                     cx.notify();
                     return true;
                 };
-                let radius = self.apple_live_image_radius();
-                self.apple_live_view.sync(
-                    true,
-                    Some((rect.x, rect.y, rect.w, rect.h)),
-                    radius,
-                    window,
-                );
+                let radius = self.live_photo_image_radius();
+                let shape = (rect.x, rect.y, rect.w, rect.h);
+                match target {
+                    Some(crate::app::live_photo::LivePreviewTarget::Library { key, .. }) => {
+                        if !self.apple_live_view.local_is_active() {
+                            let generation = self.quiet.apple.live.generation();
+                            if self.quiet.apple.live.finish_playback(&key, generation) {
+                                self.apple_live_view.local_stop();
+                                cx.notify();
+                            }
+                            return false;
+                        }
+                        self.apple_live_view.sync(false, None, 0.0, window);
+                        self.apple_live_view
+                            .local_sync(true, Some(shape), radius, window);
+                    }
+                    Some(crate::app::live_photo::LivePreviewTarget::Apple { .. }) => {
+                        self.apple_live_view.local_sync(false, None, 0.0, window);
+                        self.apple_live_view
+                            .sync(true, Some(shape), radius, window);
+                    }
+                    None => {
+                        self.reset_apple_live_playback();
+                        cx.notify();
+                        return true;
+                    }
+                }
                 false
             }
             AppleLivePhase::Idle | AppleLivePhase::CloudOnly | AppleLivePhase::Failed(_) => {
                 self.apple_live_view.sync(false, None, 0.0, window);
+                self.apple_live_view.local_sync(false, None, 0.0, window);
                 false
             }
         }

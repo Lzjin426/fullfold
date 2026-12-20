@@ -53,6 +53,8 @@ fn item_with_rating(id: &str, rating: u8) -> Item {
         rating,
         sources: Vec::new(),
         template: None,
+        is_live_photo: false,
+        live_photo_video: None,
     }
 }
 

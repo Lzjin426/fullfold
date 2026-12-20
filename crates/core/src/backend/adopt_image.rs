@@ -816,6 +816,8 @@ impl super::Fullfold {
             rating: 0,
             sources: vec![source_ref],
             template: None,
+            is_live_photo: false,
+            live_photo_video: None,
             extra: Default::default(),
         }
     }
