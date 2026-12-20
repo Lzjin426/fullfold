@@ -32,7 +32,7 @@ pub(super) fn apply_command(
                     }
                 }
             }
-            // 视觉巡检：钉住某个悬停态（`hover=side:import` / `side:collapse`），
+            // 视觉巡检：钉住某个悬停态（`hover=side:collapse` / `tb:import`），
             // 供真窗口截取悬停提示气泡；每次截图后可用 `hover=off` 清空。
             "hover" => {
                 let key = value.trim();

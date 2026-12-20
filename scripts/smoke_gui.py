@@ -21,7 +21,8 @@
        18 真实图库网格 + 长库名防撞 + 真实空格快看 + 详情页与信息栏
        19 侧栏图片关键词搜索（真实 Ctrl+F 与键入，结果数变化并清空恢复）
    - 隔离副本的 `library.json` 名称固定为长名 `fullfold-e2e-long-library-name-check`，
-     用于硬断言侧栏标题截断且不与 `+` 按钮重叠（`sidebar_title.right <= sidebar_add_btn.left`）；
+     用于硬断言侧栏标题截断且不与「收起侧栏」按钮重叠
+     （`sidebar_title.right <= sidebar_collapse_btn.left`）；
    - 产物（整窗 PNG、侧栏计数裁片、manifest.json、summary.md）全部写到仓库外目录。
 
 证据默认写到系统临时目录 `fullfold-evidence/gui-smoke/`（real 建议显式 `--out-dir`），
@@ -1983,17 +1984,20 @@ def run_real_scene(
             check(bool(first_id), "应已选中第一张真实图片")
             check(st.get("inspector_open") is True, "图库信息栏默认应展开")
 
-            # 长库名防撞：标题文字节点右边界必须留出间距，绝不压住 `+` 按钮。
+            # 长库名防撞：标题文字节点右边界必须留出间距，绝不压住「收起侧栏」按钮。
             title = state_rect(st, "sidebar_title")
-            add_btn = state_rect(st, "sidebar_add_btn")
+            collapse_btn = state_rect(st, "sidebar_collapse_btn")
             check(title is not None, "sidebar_title 探针缺失")
-            check(add_btn is not None, "sidebar_add_btn 探针缺失")
+            check(collapse_btn is not None, "sidebar_collapse_btn 探针缺失")
             check(title[2] >= 20.0, f"侧栏标题应有可见宽度（title={title}）")
             check(
-                title[0] + title[2] <= add_btn[0] - 2.0,
-                f"长库名不得压住 + 按钮：title={title} add_btn={add_btn}",
+                title[0] + title[2] <= collapse_btn[0] - 2.0,
+                f"长库名不得压住收起侧栏按钮：title={title} collapse_btn={collapse_btn}",
             )
-            check(abs(add_btn[2] - 26.0) <= 2.0, f"+ 按钮宽度应为 26 逻辑 px（实际 {add_btn[2]}）")
+            check(
+                abs(collapse_btn[2] - 28.0) <= 2.0,
+                f"收起侧栏按钮宽度应为 28 逻辑 px（实际 {collapse_btn[2]}）",
+            )
             time.sleep(max(settle, 0.6))
             add_shot(out / f"{name}-gallery.png")
 

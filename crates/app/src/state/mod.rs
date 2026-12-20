@@ -1,4 +1,5 @@
 pub(crate) mod chrome;
+pub(crate) mod clipboard_prompt;
 pub(crate) mod collection;
 pub(crate) mod clip_images;
 pub(crate) mod interaction;

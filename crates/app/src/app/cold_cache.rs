@@ -10,6 +10,8 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // 剪贴板图片识别：仅切回前台（获得焦点）时检测一次，不做后台轮询。
+        self.handle_clipboard_prompt_activation(window, cx);
         if window.is_window_active() {
             self.library.cold_shrink.on_active();
             return;

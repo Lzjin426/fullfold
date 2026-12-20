@@ -59,6 +59,18 @@ impl AppView {
             })
     }
 
+    /// 单按钮胶囊（侧栏收起时的展开钮）：使用 28×28 内部按钮，与 32×32 外框贴合。
+    fn pill_single_inner_btn(&self, key: &str, icon: IconName, active: bool, enabled: bool) -> Stateful<Div> {
+        pill_single_icon_btn_shell(
+            key,
+            icon,
+            active,
+            enabled,
+            if enabled { self.hover_value(key) } else { 0.0 },
+            &self.palette,
+        )
+    }
+
     /// 纯图标按钮 + 悬停提示（标签 + 平台化快捷键）。
     pub(crate) fn pill_inner_btn_tipped(
         &self,
@@ -216,10 +228,10 @@ impl AppView {
                 linear_color_stop(top_bg_clear, 1.0),
             ));
 
-        // 侧栏收起时展示展开侧栏轻胶囊
+        // 侧栏收起时展示展开侧栏轻胶囊（单按钮 32×32，与展开态收起按钮同几何）。
         if self.chrome.sidebar_collapsed {
-            let expand_pill = pill_group(&p).flex_shrink_0().child(
-                self.pill_inner_btn("tb:sidebar-open", IconName::PanelLeftOpen, false, true, false)
+            let expand_pill = pill_single_group(&p).flex_shrink_0().child(
+                self.pill_single_inner_btn("tb:sidebar-open", IconName::PanelLeftOpen, false, true)
                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
                         this.set_hover_target("tb:sidebar-open", if *h { 1. } else { 0. });
                         cx.notify();

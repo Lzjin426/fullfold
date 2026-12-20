@@ -744,6 +744,10 @@ impl AppView {
             out.push(stack.into_any_element());
         }
 
+        if let Some(prompt) = self.render_clipboard_prompt(cx) {
+            out.push(prompt);
+        }
+
         out
     }
 }

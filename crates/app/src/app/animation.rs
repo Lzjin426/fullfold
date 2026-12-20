@@ -75,6 +75,10 @@ impl AppView {
         if self.notices.tick(now) {
             active = true;
         }
+        // 剪贴板图片轻浮条：入场淡入/到期收起需要帧；收起后自动停帧。
+        if self.clipboard_prompt.tick(now) {
+            active = true;
+        }
         // 右下角 38px 视频下载小球（离开防抖 / 全部完成 3.2s 淡出 / 跨页轻提示倒计时）。
         if self.video.orb.tick(now) {
             active = true;

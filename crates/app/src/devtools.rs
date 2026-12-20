@@ -23,7 +23,7 @@
 //!   `scale_factor` / `viewport` / `search` / `search_open` / `welcome_open` /
 //!   `welcome_can_cancel` / `rects`（逻辑 px 的 `inspector_toggle`、
 //!   `inspector_panel`、`sidebar_inbox_row`、`sidebar_title`、
-//!   `sidebar_add_btn`、`reader_header`、`reader_pane`、`reader_seg`、`clip_card_first`、
+//!   `sidebar_collapse_btn`、`reader_header`、`reader_pane`、`reader_seg`、`clip_card_first`、
 //!   `drag_ghost`）；
 //! - 任意状态变化后 80ms 节流重写 `phase="live"`，供 Python 轮询点击后的最新状态；
 //! - `FULLFOLD_DEVTOOLS_CMD` 指定命令文件，脚本写 `seq=<递增>;move=first:<文件夹>`
@@ -709,6 +709,7 @@ mod commands;
 mod commands_export;
 mod commands_external;
 mod commands_video;
+mod clipboard_prompt;
 mod context_name;
 mod eagle_dev;
 mod rects;

@@ -12,7 +12,6 @@ use crate::ui::metrics;
 use crate::ui::widgets::*;
 use crate::{
     AppSpace, AppView, ContextMenu, ContextMenuKind, DragFolder, DragGhost, DragItems, NavSel,
-    PopupKind,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::scroll::ScrollableElement;
@@ -159,7 +158,7 @@ impl AppView {
     }
 
     fn capsule_icon_btn(&self, key: &str, icon: IconName, active: bool) -> Stateful<Div> {
-        pill_icon_btn_shell(
+        pill_single_icon_btn_shell(
             key,
             icon,
             active,
@@ -212,57 +211,9 @@ impl AppView {
                 .map(|l| l.name.clone())
                 .unwrap_or_else(|| crate::edition::current().app_name().to_string());
 
-            #[allow(unused_mut)]
-            let mut import_btn = self.capsule_icon_btn(
-                "side:import",
-                IconName::Plus,
-                self.navigation.popup == Some(PopupKind::ImportMenu)
-                    && self.navigation.popup_anchor_left,
-            );
-            #[cfg(feature = "devtools")]
-            {
-                import_btn = import_btn.relative().child(crate::devtools::rect_probe(
-                    self.devtools_hub.rects.sidebar_add_btn.clone(),
-                ));
-            }
-            let import_btn = import_btn
-                .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                    this.set_hover_target("side:import", if *h { 1. } else { 0. });
-                    if *h {
-                        this.tip_enter("sidebar", "side:import");
-                    } else {
-                        this.tip_leave("sidebar", "side:import");
-                    }
-                    cx.notify();
-                }))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                        this.tip_press("sidebar", "side:import");
-                        cx.notify();
-                    }),
-                )
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    if this.navigation.popup == Some(PopupKind::ImportMenu)
-                        && this.navigation.popup_anchor_left
-                    {
-                        this.close_popup();
-                    } else {
-                        this.open_popup(PopupKind::ImportMenu, true);
-                    }
-                    cx.notify();
-                }));
-            let import_btn = with_icon_tip(
-                import_btn,
-                &p,
-                self.active_tip(),
-                "side:import",
-                TipPlacement::BelowLeft,
-                crate::i18n::t("导入素材"),
-                None,
-            );
             let collapse_shortcut = crate::ui::shortcuts::command_combo_label("panel.sidebar");
-            let collapse_btn = self
+            #[allow(unused_mut)]
+            let mut collapse_btn = self
                 .capsule_icon_btn("side:collapse", IconName::PanelLeft, false)
                 .on_hover(cx.listener(|this, h: &bool, _, cx| {
                     this.set_hover_target("side:collapse", if *h { 1. } else { 0. });
@@ -284,6 +235,12 @@ impl AppView {
                     this.set_sidebar_collapsed(true);
                     cx.notify();
                 }));
+            #[cfg(feature = "devtools")]
+            {
+                collapse_btn = collapse_btn.relative().child(crate::devtools::rect_probe(
+                    self.devtools_hub.rects.sidebar_collapse_btn.clone(),
+                ));
+            }
             let collapse_btn = with_icon_tip(
                 collapse_btn,
                 &p,
@@ -294,9 +251,8 @@ impl AppView {
                 Some(&collapse_shortcut),
             );
 
-            let header_pill = pill_group_with_bg(&p, crate::palette::sidebar_pill(&p, fullscreen))
+            let header_pill = pill_single_group_with_bg(&p, crate::palette::sidebar_pill(&p, fullscreen))
                 .flex_shrink_0()
-                .child(import_btn)
                 .child(collapse_btn);
 
             let mut header = h_flex()

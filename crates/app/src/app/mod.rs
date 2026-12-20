@@ -7,6 +7,7 @@ mod apple_photos;
 mod apple_recheck_hint;
 mod apple_zoom;
 mod clip_images;
+pub(crate) mod clipboard_prompt;
 mod cold_cache;
 mod context_menu_flow;
 pub(crate) mod exit_guard;

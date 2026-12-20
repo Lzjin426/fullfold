@@ -558,6 +558,10 @@ impl AppView {
                 }
             }
             Msg::ImportDone(result) => {
+                if self.clipboard_prompt.import_in_flight {
+                    self.finish_clipboard_prompt_import(result, window, cx);
+                    return;
+                }
                 let cancelled = self
                     .interaction
                     .import

@@ -174,6 +174,25 @@ impl AppView {
         );
         let interface = section(crate::i18n::t("界面"), &s, vec![lang_row]);
 
+        let clip_prompt_row = setting_row_clickable(
+            &s,
+            "set:general:clipboard-prompt",
+            crate::i18n::t("剪贴板图片提示"),
+            Some(crate::i18n::t(
+                "复制或截图图片后，切回 Fullfold 时在右上角询问是否加入收件箱",
+            ).to_string()),
+            ink_switch(&s, self.settings.clipboard_image_prompt),
+        )
+        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+            let next = !this.settings.clipboard_image_prompt;
+            this.set_clipboard_image_prompt(next, cx);
+        }));
+        let clipboard = section(
+            crate::i18n::t("剪贴板"),
+            &s,
+            vec![div().child(clip_prompt_row)],
+        );
+
         // 2. 启动默认进入：同一套中性分段槽
         let mut space_seg = neutral_seg(&s);
         #[cfg(feature = "devtools")]
@@ -233,6 +252,7 @@ impl AppView {
             .gap(px(SECTION_GAP))
             .child(appearance)
             .child(interface)
+            .child(clipboard)
             .child(workspace)
     }
 }
