@@ -1,7 +1,7 @@
 //! Quiet 风格随文边注：与正文共用画布，卡片贴在对应段落右侧留白并随文滚动。
 //!
-//! 宽屏放得下时按锚点对齐、防重叠推挤；窄窗不新开右栏，收拢为行侧标记，
-//! 点击后按需展开底部卡片条。顶栏「划词标注」按钮是唯一显式开合入口。
+//! 宽屏放得下时按锚点对齐、防重叠推挤；窄窗不收进正文底部也不新开右栏，
+//! 默认收拢为行侧标记，点击顶栏「标注 (N)」或正文高亮后从右侧滑出抽屉。
 
 use gpui_kit::component::scroll::Scrollbar;
 
@@ -11,13 +11,38 @@ use super::layout::{
     MARGIN_CARD_GAP, MARGIN_NOTE_W, MARGIN_SAFE_Y,
 };
 
-/// 顶栏唯一标注入口是否出现：文章快照态恒保留，纯净阅读有标注才出现。
-pub(crate) fn margin_toggle_visible(is_article: bool, snapshot_mode: bool, hl_count: usize) -> bool {
-    is_article && (snapshot_mode || hl_count > 0)
+/// 顶栏「标注 (N)」入口是否出现：文章（纯净阅读与网页快照）常驻显示。
+pub(crate) fn margin_toggle_visible(is_article: bool, _snapshot_mode: bool, _hl_count: usize) -> bool {
+    is_article
+}
+
+/// 顶栏「标注 (N)」文字胶囊比纯图标按钮多占的宽度估算（用于悬停气泡槽位避让）。
+pub(crate) fn annotation_toggle_extra_width(hl_count: usize) -> f32 {
+    let digits = hl_count.to_string().len() as f32;
+    34.0 + digits * 7.0
+}
+
+/// 阅读器顶栏悬停气泡 / 归档确认气泡的右缘锚点：从目标按钮右侧的可见按钮
+/// 逐个累加 34px 槽宽，标注文字胶囊额外加宽 `annotations_extra`。
+pub(crate) fn reader_tip_offset<'a>(
+    after: impl Iterator<Item = &'a str>,
+    base: f32,
+    annotations_visible: bool,
+    annotations_extra: f32,
+) -> f32 {
+    base + after
+        .map(|key| {
+            34.0 + if annotations_visible && key == "rp:annotations" {
+                annotations_extra
+            } else {
+                0.0
+            }
+        })
+        .sum::<f32>()
 }
 
 impl AppView {
-    /// 阅读顶栏划词标注入口：高亮图标 + 蓝色数量徽章，激活态与标注层开合同源。
+    /// 阅读顶栏标注入口：常驻「标注 (N)」文字胶囊，激活态与标注层开合同源。
     pub(crate) fn render_margin_toggle(
         &mut self,
         is_article: bool,
@@ -31,37 +56,61 @@ impl AppView {
         if !margin_toggle_visible(is_article, snapshot_mode, hl_count) {
             return None;
         }
+        let p = self.palette;
         let active = self
             .clip_reader
             .as_ref()
             .is_some_and(|c| c.annotations_open);
-        let badge = (hl_count > 0).then(|| format!("{hl_count}"));
+        let hover = self.hover_value("rp:annotations");
+        let bg = if active {
+            p.accent_soft
+        } else if hover > 0.001 {
+            alpha_mul(p.hover, hover)
+        } else {
+            transparent()
+        };
+        let fg = if active { p.accent } else { p.text_secondary };
+        let label = crate::i18n::tf("标注 ({n})", &[("n", hl_count.to_string())]);
         Some(
-            self.reader_tool_btn(
-                "rp:annotations",
-                IconName::Highlighter,
-                "",
-                active,
-                None,
-                badge,
-            )
-            .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                this.set_hover_target("rp:annotations", if *h { 1. } else { 0. });
-                if *h {
-                    this.tip_enter("reader-top", "rp:annotations");
-                } else {
-                    this.tip_leave("reader-top", "rp:annotations");
-                }
-                cx.notify();
-            }))
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                this.tip_press("reader-top", "rp:annotations");
-                cx.notify();
-            }))
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.toggle_reader_annotations(cx);
-            }))
-            .into_any_element(),
+            h_flex()
+                .id("rp:annotations")
+                .flex_shrink_0()
+                .h(px(crate::ui::metrics::TOOLBAR_PILL_BTN_H))
+                .px(px(9.))
+                .rounded(px(crate::palette::RADIUS_CONTROL))
+                .bg(bg)
+                .gap(px(5.))
+                .items_center()
+                .cursor_pointer()
+                .child(icon_el(IconName::Highlighter, 14., fg))
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .line_height(relative(1.2))
+                        .text_color(fg)
+                        .child(label),
+                )
+                .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                    this.set_hover_target("rp:annotations", if *h { 1. } else { 0. });
+                    if *h {
+                        this.tip_enter("reader-top", "rp:annotations");
+                    } else {
+                        this.tip_leave("reader-top", "rp:annotations");
+                    }
+                    cx.notify();
+                }))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                        this.tip_press("reader-top", "rp:annotations");
+                        cx.notify();
+                    }),
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.toggle_reader_annotations(cx);
+                }))
+                .into_any_element(),
         )
     }
 
@@ -106,11 +155,8 @@ impl AppView {
         if self.space != crate::AppSpace::Clips {
             return;
         }
-        let (is_article, snapshot_mode, hl_count) = self.annotation_visibility_context();
+        let (is_article, _snapshot_mode, _hl_count) = self.annotation_visibility_context();
         if !is_article {
-            return;
-        }
-        if !snapshot_mode && hl_count == 0 && open {
             return;
         }
         let Some(current_open) = self.clip_reader.as_ref().map(|c| c.annotations_open) else {
@@ -120,6 +166,8 @@ impl AppView {
             return;
         }
         self.stash_active_annotation_draft(cx);
+        let narrow = !self.margin_notes_fit_here();
+        let reduce_motion = cx.reduce_motion() || !crate::motion::ui_motion_enabled();
         if let Some(clip) = &mut self.clip_reader {
             clip.annotations_open = open;
             clip.anno_palette_id = None;
@@ -128,9 +176,38 @@ impl AppView {
             clip.peek_hl_id = None;
             clip.margin_scrolled_active_id = None;
             clip.anno_sheet_scrolled_active_id = None;
+            if open && narrow && !reduce_motion {
+                clip.anno_drawer_anim.retarget(
+                    1.0,
+                    layout::DRAWER_SLIDE_MS,
+                    crate::motion::Curve::EaseOut,
+                    Instant::now(),
+                );
+            } else if open {
+                clip.anno_drawer_anim.jump(1.0);
+            } else {
+                clip.anno_drawer_anim.jump(0.0);
+            }
         }
         self.sync_clip_highlights(cx);
         cx.notify();
+    }
+
+    /// 窄窗右侧标注抽屉当前是否真正显示（供 Esc 关闭链路判断）。
+    pub(crate) fn annotation_drawer_visible(&self) -> bool {
+        if self.space != crate::AppSpace::Clips || !self.settings.reader_show_annotations {
+            return false;
+        }
+        let Some(clip) = self.clip_reader.as_ref() else {
+            return false;
+        };
+        clip.view_mode == ReaderViewMode::Clean
+            && clip.annotations_open
+            && clip
+                .item
+                .as_ref()
+                .is_some_and(|item| item.kind == ItemKind::Article)
+            && !self.margin_notes_fit_here()
     }
 
     /// 当前面板是否放得下随文边注（不依赖标注是否打开）。
@@ -534,15 +611,16 @@ impl AppView {
                 .child(count.to_string())
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.open_annotation_sheet_at(&click_id, cx);
+                    this.open_annotation_drawer_at(&click_id, cx);
                 }));
             layer = layer.child(mark);
         }
         Some(layer)
     }
 
-    /// 展开窄窗底部卡片条并定位到指定标注（行侧标记点击路径）。
-    pub(crate) fn open_annotation_sheet_at(&mut self, hl_id: &str, cx: &mut Context<Self>) {
+    /// 展开窄窗右侧标注抽屉并定位到指定标注（行侧标记点击路径）。
+    pub(crate) fn open_annotation_drawer_at(&mut self, hl_id: &str, cx: &mut Context<Self>) {
+        let reduce_motion = cx.reduce_motion() || !crate::motion::ui_motion_enabled();
         if let Some(clip) = &mut self.clip_reader {
             clip.annotations_open = true;
             clip.active_hl_id = Some(hl_id.to_string());
@@ -550,6 +628,16 @@ impl AppView {
             clip.anno_palette_id = None;
             clip.peek_hl_id = None;
             clip.anno_sheet_scrolled_active_id = None;
+            if reduce_motion {
+                clip.anno_drawer_anim.jump(1.0);
+            } else {
+                clip.anno_drawer_anim.retarget(
+                    1.0,
+                    layout::DRAWER_SLIDE_MS,
+                    crate::motion::Curve::EaseOut,
+                    Instant::now(),
+                );
+            }
         }
         self.sync_clip_highlights(cx);
         cx.notify();

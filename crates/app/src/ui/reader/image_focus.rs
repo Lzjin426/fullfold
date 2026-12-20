@@ -7,14 +7,14 @@ use super::*;
 /// 从图库跳回原文的定位目标。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ImageFocusTarget {
-    /// 命中顶部社交图集槽位：切到对应下标并滚到块 0（图集块）。
+    /// 命中顶部社交图集槽位：切到对应下标并滚到领首图集块（头部块之后）。
     DeckSlot { index: usize, count: usize },
     /// 正文块下标（按展示用 Markdown 的 TextView 块序）。
     Block(usize),
 }
 
-/// 图集块固定位于展示 Markdown 滚动流首块。
-pub(crate) const IMAGE_FOCUS_DECK_BLOCK: usize = 0;
+/// 图集块固定位于展示 Markdown 滚动流：块 0 为文章头部块，块 1 为图集块。
+pub(crate) const IMAGE_FOCUS_DECK_BLOCK: usize = 1;
 
 /// 解析定位目标：优先命中顶部社交图集槽位；否则按展示用 Markdown（含领首图集块与
 /// 隐藏视频注释）的顶层块下标精确定位。

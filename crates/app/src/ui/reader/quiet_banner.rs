@@ -37,9 +37,9 @@ impl AppView {
     /// 失联 → 错误条；批注推送失败 → 重试条；Quiet 有新改动 → 更新提示条。
     /// 其余情况返回 `None`，阅读区保持 100% 纯净。
     pub(super) fn render_quiet_banner(
-        &mut self,
+        &self,
         item: &Item,
-        cx: &mut Context<Self>,
+        weak: WeakEntity<AppView>,
     ) -> Option<AnyElement> {
         let doc = item.quiet_doc.clone()?;
         let p = self.palette;
@@ -93,11 +93,11 @@ impl AppView {
                         .px(px(8.))
                         .cursor_pointer()
                         .child(crate::i18n::t("重新关联"))
-                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                        .on_hover(super::head_block::reader_head_listener(weak.clone(), |this, h: &bool, _, cx| {
                             this.set_hover_target("rp:quiet-relink", if *h { 1. } else { 0. });
                             cx.notify();
                         }))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        .on_click(super::head_block::reader_head_listener(weak.clone(), move |this, _: &ClickEvent, window, cx| {
                             this.open_quiet_export_dialog(vec![relink_id.clone()], window, cx);
                             this.begin_quiet_relink(cx);
                             cx.notify();
@@ -114,11 +114,11 @@ impl AppView {
                         .px(px(8.))
                         .cursor_pointer()
                         .child(crate::i18n::t("解除关联"))
-                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                        .on_hover(super::head_block::reader_head_listener(weak.clone(), |this, h: &bool, _, cx| {
                             this.set_hover_target("rp:quiet-unlink", if *h { 1. } else { 0. });
                             cx.notify();
                         }))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        .on_click(super::head_block::reader_head_listener(weak.clone(), move |this, _: &ClickEvent, _, cx| {
                             this.bg.send(Job::QuietUnlink {
                                 id: unlink_id.clone(),
                             });
@@ -154,11 +154,11 @@ impl AppView {
                             .px(px(8.))
                             .cursor_pointer()
                             .child(crate::i18n::t("重试"))
-                            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                            .on_hover(super::head_block::reader_head_listener(weak.clone(), |this, h: &bool, _, cx| {
                                 this.set_hover_target("rp:quiet-retry", if *h { 1. } else { 0. });
                                 cx.notify();
                             }))
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            .on_click(super::head_block::reader_head_listener(weak.clone(), move |this, _: &ClickEvent, _, cx| {
                                 this.bg.send(Job::QuietPushNotes {
                                     id: retry_id.clone(),
                                     enqueue: Vec::new(),
@@ -178,11 +178,11 @@ impl AppView {
                         .px(px(8.))
                         .cursor_pointer()
                         .child(crate::i18n::t("版本历史"))
-                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                        .on_hover(super::head_block::reader_head_listener(weak.clone(), |this, h: &bool, _, cx| {
                             this.set_hover_target("rp:quiet-versions", if *h { 1. } else { 0. });
                             cx.notify();
                         }))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        .on_click(super::head_block::reader_head_listener(weak.clone(), move |this, _: &ClickEvent, _, cx| {
                             this.open_quiet_versions(versions_id.clone(), cx);
                             cx.notify();
                         })),
@@ -218,11 +218,11 @@ impl AppView {
         } else {
             apply_btn = apply_btn
                 .cursor_pointer()
-                .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                .on_hover(super::head_block::reader_head_listener(weak.clone(), |this, h: &bool, _, cx| {
                     this.set_hover_target("rp:quiet-apply", if *h { 1. } else { 0. });
                     cx.notify();
                 }))
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                .on_click(super::head_block::reader_head_listener(weak.clone(), move |this, _: &ClickEvent, _, cx| {
                     if this.quiet_integration.quiet_applying_id.as_ref() == Some(&apply_id) {
                         return;
                     }
@@ -231,6 +231,7 @@ impl AppView {
                         id: apply_id.clone(),
                     });
                     this.show_notice(crate::i18n::t("正在把 Quiet 最新内容更新到本文…").into());
+                    this.notify_reader_text_view(cx);
                     cx.notify();
                 }));
         }
@@ -261,14 +262,14 @@ impl AppView {
                     .px(px(8.))
                     .cursor_pointer()
                     .child(crate::i18n::t("查看版本"))
-                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                    .on_hover(super::head_block::reader_head_listener(weak.clone(), |this, h: &bool, _, cx| {
                         this.set_hover_target(
                             "rp:quiet-remote-versions",
                             if *h { 1. } else { 0. },
                         );
                         cx.notify();
                     }))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    .on_click(super::head_block::reader_head_listener(weak.clone(), move |this, _: &ClickEvent, _, cx| {
                         this.open_quiet_versions(versions_id.clone(), cx);
                         cx.notify();
                     })),
@@ -284,14 +285,15 @@ impl AppView {
                     .px(px(8.))
                     .cursor_pointer()
                     .child(crate::i18n::t("忽略/稍后"))
-                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                    .on_hover(super::head_block::reader_head_listener(weak.clone(), |this, h: &bool, _, cx| {
                         this.set_hover_target("rp:quiet-dismiss", if *h { 1. } else { 0. });
                         cx.notify();
                     }))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    .on_click(super::head_block::reader_head_listener(weak.clone(), move |this, _: &ClickEvent, _, cx| {
                         this.quiet_integration
                             .quiet_remote_dismissed
                             .insert(dismiss_id.clone(), dismiss_rev.clone());
+                        this.notify_reader_text_view(cx);
                         cx.notify();
                     })),
                 )

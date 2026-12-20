@@ -178,9 +178,14 @@ fn collects_media_slots_in_order_with_missing_and_fallback() {
 #[::core::prelude::v1::test]
 fn social_deck_marker_only_for_social_multi_image() {
     let md = "正文\n\n![](files/a.jpg)\n\n![](files/b.jpg)\n";
+    let head_marker = crate::ui::reader_pane::head_block::READER_HEAD_MARKER;
     let xhs = sample_item("note", Some("https://www.xiaohongshu.com/explore/1"));
     let (display, _, toc) = crate::AppView::build_reader_display(Some(&xhs), md, false);
-    assert!(display.starts_with(SOCIAL_DECK_MARKER), "{display}");
+    assert!(display.starts_with(head_marker), "{display}");
+    assert!(
+        display[head_marker.len()..].starts_with(SOCIAL_DECK_MARKER),
+        "头部占位块之后紧跟图集占位注释：{display}"
+    );
     assert!(toc.is_empty());
     assert!(super::super::social_deck::is_social_deck_comment(SOCIAL_DECK_COMMENT));
     let parsed = markdown::to_mdast(&display, &markdown::ParseOptions::gfm()).unwrap();
@@ -191,23 +196,36 @@ fn social_deck_marker_only_for_social_multi_image() {
         matches!(
             root.children.first(),
             Some(gpui_kit::component::text::markdown_ast::Node::Html(html))
+                if crate::ui::reader_pane::head_block::is_reader_head_comment(&html.value)
+        ),
+        "文章头部占位注释必须是正文滚动流首个可认领的 HTML 块"
+    );
+    assert!(
+        matches!(
+            root.children.get(1),
+            Some(gpui_kit::component::text::markdown_ast::Node::Html(html))
                 if super::super::social_deck::is_social_deck_comment(&html.value)
         ),
-        "图集占位注释必须是正文滚动流首个可认领的 HTML 块"
+        "图集占位注释必须是正文滚动流第二个可认领的 HTML 块"
     );
 
     let x = sample_item("tweet", Some("https://x.com/alice/status/123"));
     let (x_display, _, _) = crate::AppView::build_reader_display(Some(&x), md, false);
-    assert!(x_display.starts_with(SOCIAL_DECK_MARKER));
+    assert!(
+        x_display.starts_with(&format!("{head_marker}{SOCIAL_DECK_MARKER}")),
+        "{x_display}"
+    );
 
     let single = "正文\n\n![](files/a.jpg)\n";
     let (single_display, _, _) =
         crate::AppView::build_reader_display(Some(&xhs), single, false);
+    assert!(single_display.starts_with(head_marker));
     assert!(!single_display.contains(SOCIAL_DECK_COMMENT), "{single_display}");
 
     let other = sample_item("blog", Some("https://example.com/posts/1"));
     let (other_display, _, _) =
         crate::AppView::build_reader_display(Some(&other), md, false);
+    assert!(other_display.starts_with(head_marker));
     assert!(!other_display.contains(SOCIAL_DECK_COMMENT), "{other_display}");
 }
 
@@ -226,13 +244,18 @@ fn social_deck_marker_keeps_highlight_dedup_and_toc_offsets_exact() {
     let slots = collect_social_media_slots(&item, md);
     assert_eq!(slots.len(), 2);
     for indent in [false, true] {
+        let head_marker = crate::ui::reader_pane::head_block::READER_HEAD_MARKER;
         let (display, map, toc) = crate::AppView::build_reader_display(Some(&item), md, indent);
-        assert!(display.starts_with(SOCIAL_DECK_MARKER));
+        assert!(display.starts_with(head_marker), "indent={indent}");
+        assert!(
+            display[head_marker.len()..].starts_with(SOCIAL_DECK_MARKER),
+            "indent={indent}"
+        );
         assert_eq!(display.matches("![](files/img_1.jpg)").count(), 1);
         assert_eq!(display.matches("![](files/img_2.jpg)").count(), 1);
-        // 图集占位块占据首个块位，目录 block_ix 与 TextView 块序严格一致。
+        // 块 0 为文章头部占位、块 1 为图集占位，目录 block_ix 与 TextView 块序严格一致。
         assert_eq!(toc.len(), 2);
-        assert_eq!(toc[0].block_ix, 1, "indent={indent}");
+        assert_eq!(toc[0].block_ix, 2, "indent={indent}");
         assert!(toc[1].block_ix > toc[0].block_ix);
         for needle in ["第一段前文有一处高亮", "中间段落也有高亮", "结尾段落保留高亮"] {
             let start = md.find(needle).unwrap();
@@ -242,9 +265,15 @@ fn social_deck_marker_keeps_highlight_dedup_and_toc_offsets_exact() {
             assert_eq!(map.to_source(disp), src, "indent={indent} needle={needle}");
         }
         assert_eq!(
-            map.to_source(0..SOCIAL_DECK_COMMENT.len()),
+            map.to_source(0..crate::ui::reader_pane::head_block::READER_HEAD_COMMENT.len()),
             0..0,
-            "占位标记自身映射回原文起点，不产生偏移"
+            "头部占位标记自身映射回原文起点，不产生偏移"
+        );
+        let deck_start = display.find(SOCIAL_DECK_COMMENT).unwrap();
+        assert_eq!(
+            map.to_source(deck_start..deck_start + SOCIAL_DECK_COMMENT.len()),
+            0..0,
+            "图集占位标记自身映射回原文起点，不产生偏移"
         );
         let hidden = hidden_social_body_image_offsets(&display, &slots);
         assert_eq!(hidden.len(), 2, "display 中连续同序图片段落必须被去重隐藏");
@@ -379,7 +408,8 @@ fn social_media_slots_exclude_quote_and_link_card_images() {
         "图集只能包含主帖 2 图，引用图留在引用原位"
     );
     let (display_two, _, _) = crate::AppView::build_reader_display(Some(&x), md_two, false);
-    assert!(display_two.starts_with(SOCIAL_DECK_MARKER));
+    let head_marker = crate::ui::reader_pane::head_block::READER_HEAD_MARKER;
+    assert!(display_two.starts_with(&format!("{head_marker}{SOCIAL_DECK_MARKER}")));
     let hidden = hidden_social_body_image_offsets(&display_two, &slots_two);
     assert_eq!(hidden.len(), 2);
     let quote_off = display_two.find("![](files/quoted_1.jpg)").unwrap();
@@ -435,7 +465,8 @@ fn image_focus_targets_social_deck_slot_or_display_block() {
         "> **引用 Bob (@bob)** · 2026-04-01\n>\n> ![](files/quoted_1.jpg)\n",
     );
     let (display, _, _) = crate::AppView::build_reader_display(Some(&x), md, false);
-    assert!(display.starts_with(SOCIAL_DECK_MARKER));
+    let head_marker = crate::ui::reader_pane::head_block::READER_HEAD_MARKER;
+    assert!(display.starts_with(&format!("{head_marker}{SOCIAL_DECK_MARKER}")));
     assert_eq!(
         resolve_image_focus_target(Some(&x), md, &display, "files/main_1.jpg"),
         Some(ImageFocusTarget::DeckSlot { index: 0, count: 2 })
@@ -451,15 +482,15 @@ fn image_focus_targets_social_deck_slot_or_display_block() {
     );
     assert_eq!(
         resolve_image_focus_target(Some(&x), md, &display, "files/quoted_1.jpg"),
-        Some(ImageFocusTarget::Block(4)),
-        "引用图非图集槽位：按 display_markdown 含领首图集块后的实际块下标定位"
+        Some(ImageFocusTarget::Block(5)),
+        "引用图非图集槽位：按 display_markdown 含头部与图集领首块后的实际块下标定位"
     );
 
     let other = sample_item("blog", Some("https://example.com/posts/1"));
     let (other_display, _, _) = crate::AppView::build_reader_display(Some(&other), md, false);
     assert_eq!(
         resolve_image_focus_target(Some(&other), md, &other_display, "files/quoted_1.jpg"),
-        Some(ImageFocusTarget::Block(3))
+        Some(ImageFocusTarget::Block(4))
     );
 
     let md_one = "主帖\n\n![](files/main_1.jpg)\n\n> **引用**\n>\n> ![](files/quoted_1.jpg)\n";
@@ -467,8 +498,8 @@ fn image_focus_targets_social_deck_slot_or_display_block() {
     assert!(!display_one.contains(SOCIAL_DECK_COMMENT));
     assert_eq!(
         resolve_image_focus_target(Some(&x), md_one, &display_one, "files/main_1.jpg"),
-        Some(ImageFocusTarget::Block(1)),
-        "单图无图集时按正文块下标定位"
+        Some(ImageFocusTarget::Block(2)),
+        "单图无图集时按头部占位块之后的正文块下标定位"
     );
 }
 
@@ -493,4 +524,51 @@ fn hides_duplicate_trailing_hashtag_paragraph_in_legacy_clips() {
     let (display, _) = IndentMap::build_display(legacy, false);
     assert!(display.contains("<!--ff-dup-tags-->"), "重复末行话题应隐藏：{display}");
     assert_eq!(display.matches("#论坛体").count(), 1, "只保留一段话题：{display}");
+}
+
+#[::core::prelude::v1::test]
+fn article_head_meta_parts_and_title_px_scale() {
+    use super::super::article_head::{article_meta_parts, article_title_px};
+    let mut item = sample_item("一篇普通文章", Some("https://example.com/posts/1"));
+    item.author = Some("  Alice  ".into());
+    item.published_at = Some("2026-04-01T12:34:56Z".into());
+    item.reading_min = 8;
+    let (author, date, time) = article_meta_parts(&item);
+    assert_eq!(author.as_deref(), Some("Alice"));
+    assert_eq!(date.as_deref(), Some("2026-04-01"));
+    assert!(time.is_some(), "有阅读时长应展示时长尾项");
+
+    // 缺作者/日期/来源时仍返回空段而不是 panic 或伪造占位。
+    let mut bare = sample_item("无元信息", None);
+    bare.author = Some("   ".into());
+    bare.published_at = None;
+    bare.reading_min = 0;
+    assert_eq!(article_meta_parts(&bare), (None, None, None));
+
+    // 标题字号随正文缩放并夹在 24–30。
+    assert_eq!(article_title_px(15.0), 29.0);
+    assert_eq!(article_title_px(13.0), 25.0);
+    assert_eq!(article_title_px(22.0), 30.0);
+}
+
+#[::core::prelude::v1::test]
+fn reader_tip_offset_shifts_right_cluster_for_wider_annotations_pill() {
+    use super::super::annotations::margin::reader_tip_offset;
+    let tools = [
+        "rp:find",
+        "rp:typo",
+        "rp:annotations",
+        "rp:archive",
+        "rp:more",
+        "rp:inspector",
+    ];
+    // 最右侧按钮不受左侧标注胶囊额外宽度影响。
+    let inspector = reader_tip_offset(tools.iter().skip(6).copied(), 14.0, true, 41.0);
+    assert_eq!(inspector, 14.0);
+    // 位于标注左侧的按钮，其锚点需把标注胶囊多占宽度累加进去。
+    let find = reader_tip_offset(tools.iter().skip(1).copied(), 14.0, true, 41.0);
+    assert_eq!(find, 14.0 + 34.0 * 5.0 + 41.0);
+    // 关闭标注入口或未开启显示时，不额外加宽。
+    let find_hidden = reader_tip_offset(tools.iter().skip(1).copied(), 14.0, false, 41.0);
+    assert_eq!(find_hidden, 14.0 + 34.0 * 5.0);
 }

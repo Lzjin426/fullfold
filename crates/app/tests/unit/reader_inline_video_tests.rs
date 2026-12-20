@@ -534,17 +534,19 @@ fn b4_reader_indent_toggle_preserves_legacy_v0_prefix_and_toc_block_indices() {
         crate::AppView::build_reader_display(Some(&legacy), md, false);
     let (disp_on, map_on, toc_on) = crate::AppView::build_reader_display(Some(&legacy), md, true);
 
-    assert!(disp_off.starts_with("<video data-ff-id=\"v0\"></video>\n\n"));
+    let head_marker = crate::ui::reader_pane::head_block::READER_HEAD_MARKER;
+    let video_marker = "<video data-ff-id=\"v0\"></video>\n\n";
+    assert!(disp_off.starts_with(&format!("{head_marker}{video_marker}")));
     assert!(
-        disp_on.starts_with("<video data-ff-id=\"v0\"></video>\n\n"),
+        disp_on.starts_with(&format!("{head_marker}{video_marker}")),
         "开启首行缩进后必须保留旧单槽前置 v0 视频块"
     );
     assert!(map_on.has_indent());
     assert_eq!(toc_off.len(), 2);
     assert_eq!(toc_on.len(), 2);
-    // 块 0 为前置视频块，# 第一章 必须在块 1，目录 block_ix 不能错位。
-    assert_eq!(toc_off[0].block_ix, 1);
-    assert_eq!(toc_on[0].block_ix, 1);
+    // 块 0 为文章头部占位、块 1 为前置视频块，# 第一章 必须在块 2，目录 block_ix 不能错位。
+    assert_eq!(toc_off[0].block_ix, 2);
+    assert_eq!(toc_on[0].block_ix, 2);
     assert_eq!(toc_on[1].block_ix, toc_off[1].block_ix);
 
     let hl_start = md.find("高亮词").unwrap();

@@ -142,27 +142,7 @@ impl AppView {
             }
         }
 
-        let md_for_head = self
-            .clip_reader
-            .as_ref()
-            .and_then(|c| c.markdown.as_deref())
-            .unwrap_or("");
-        let social_kind = social::detect_social_kind(item);
-        let social_md = social_kind.map(|_| md_for_head.to_string());
-        let hide_dup_title = match (social_kind, social_md.as_deref()) {
-            (Some(kind), Some(md)) => social::should_hide_social_title(item, kind, md),
-            _ => should_hide_duplicate_title(item, md_for_head),
-        };
-        let mut source_line = clip_source_line(item);
-        if item.duration_ms > 0 && !item.effective_videos().is_empty() {
-            if !source_line.is_empty() {
-                source_line.push_str(" · ");
-            }
-            source_line.push_str(&duration_label(item.duration_ms));
-        }
-        let source_url_for_click = item.source_url.clone();
         let source_url_for_links = item.source_url.clone();
-        let failed_count = item.failed_images.len();
 
         let mut col = v_flex()
             .relative()
@@ -171,322 +151,6 @@ impl AppView {
             .h_full()
             .items_center()
             .overflow_hidden();
-
-        // 标题与元信息区（不随滚动丢弃层级，紧凑置顶）；宽度与正文共用 pad_l/pad_r。
-        // X 普通短推文去掉与首段重复的大号 H1，改为清爽的「作者 + 站点 + 时间 + 原文外链」抬头。
-        let mut head_box = v_flex()
-            .w_full()
-            .pl(px(pad_l))
-            .pr(px(pad_r))
-            .pt(px(if hide_dup_title { 16. } else { 28. }))
-            .pb(px(if hide_dup_title { 8. } else { 16. }))
-            .gap(px(if hide_dup_title { 6. } else { 8. }))
-            .flex_shrink_0();
-
-        if let (Some(kind), Some(md)) = (social_kind, social_md.as_deref()) {
-            let slots = social::collect_social_media_slots(item, md);
-            head_box =
-                head_box.child(self.render_social_header(item, kind, md, &slots, font_size, cx));
-            if let Some(banner) = self.render_social_missing_banner(item, &slots, cx) {
-                head_box = head_box.child(banner);
-            }
-        } else if hide_dup_title {
-            let author = item
-                .author
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string);
-            let mut meta_parts: Vec<String> = Vec::new();
-            if let Some(site) = clip_source_site(item.source_url.as_deref()) {
-                meta_parts.push(site);
-            }
-            if let Some(date) = clip_source_date(item.published_at.as_deref()) {
-                meta_parts.push(date);
-            }
-            let meta_text = meta_parts.join(" · ");
-            let mut row = h_flex()
-                .id("rp:tweet-head")
-                .gap(px(8.))
-                .items_center()
-                .flex_wrap();
-            if let Some(author_name) = author {
-                row = row.child(
-                    div()
-                        .text_size(px(14.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(p.text)
-                        .child(author_name),
-                );
-            }
-            let tail_text = if !meta_text.is_empty() {
-                meta_text
-            } else {
-                source_line.clone()
-            };
-            if !tail_text.is_empty() || source_url_for_click.is_some() {
-                let mut src_el = h_flex()
-                    .id("rp:source-line")
-                    .gap(px(5.))
-                    .items_center()
-                    .text_size(px(12.5))
-                    .text_color(p.text_tertiary);
-                if !tail_text.is_empty() {
-                    src_el = src_el.child(tail_text);
-                }
-                if let Some(u) = source_url_for_click.clone() {
-                    src_el = src_el
-                        .cursor_pointer()
-                        .hover(|s| s.text_color(p.accent))
-                        .child(icon_el(IconName::ExternalLink, 11.5, p.text_tertiary))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.bg.send(Job::OpenUrl(u.clone()));
-                            cx.notify();
-                        }));
-                }
-                row = row.child(src_el);
-            }
-            head_box = head_box.child(row);
-        } else {
-            head_box = head_box.child(
-                div()
-                    .text_size(px((font_size + 7.0).clamp(21.0, 26.0)))
-                    .line_height(relative(1.38))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(p.text)
-                    .child(item.title.clone()),
-            );
-
-            let author = item
-                .author
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
-            let date_text = format_published_date(item.published_at.as_deref());
-            let time_text = if item.duration_ms > 0 && !item.effective_videos().is_empty() {
-                format_duration_cn(item.duration_ms)
-            } else if item.reading_min > 0 {
-                Some(crate::i18n::tf(
-                    "{} 分钟",
-                    &[("0", format!("{}", item.reading_min))],
-                ))
-            } else {
-                None
-            };
-            let dot_color = alpha_mul(p.border, 0.9);
-            let mut byline_parts: Vec<AnyElement> = Vec::new();
-            let push_dot = |parts: &mut Vec<AnyElement>| {
-                parts.push(
-                    div()
-                        .w(px(3.))
-                        .h(px(3.))
-                        .rounded(px(1.5))
-                        .bg(dot_color)
-                        .into_any_element(),
-                );
-            };
-            if let Some(author) = author {
-                byline_parts.push(
-                    div()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(p.text_secondary)
-                        .child(author.to_string())
-                        .into_any_element(),
-                );
-            }
-            if let Some(date) = date_text {
-                if !byline_parts.is_empty() {
-                    push_dot(&mut byline_parts);
-                }
-                byline_parts.push(div().child(date).into_any_element());
-            }
-            if let Some(time) = time_text {
-                if !byline_parts.is_empty() {
-                    push_dot(&mut byline_parts);
-                }
-                byline_parts.push(div().child(time).into_any_element());
-            }
-            if let Some(url) = source_url_for_click.clone() {
-                if !byline_parts.is_empty() {
-                    push_dot(&mut byline_parts);
-                }
-                byline_parts.push(
-                    h_flex()
-                        .id("rp:source-link")
-                        .items_center()
-                        .gap(px(3.))
-                        .cursor_pointer()
-                        .hover(|s| s.text_color(p.accent))
-                        .child(icon_el(IconName::ExternalLink, 12., p.text_tertiary))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.bg.send(Job::OpenUrl(url.clone()));
-                            cx.notify();
-                        }))
-                        .into_any_element(),
-                );
-            }
-            if !byline_parts.is_empty() {
-                head_box = head_box.child(
-                    h_flex()
-                        .id("rp:byline")
-                        .items_center()
-                        .gap(px(10.))
-                        .mt(px(10.))
-                        .text_size(px(12.))
-                        .line_height(relative(1.67))
-                        .text_color(p.text_tertiary)
-                        .children(byline_parts),
-                );
-            }
-        }
-
-        if social_kind.is_none() && failed_count > 0 && !item.failed_images_dismissed {
-            let dismiss_id = item.id.clone();
-            head_box = head_box.child(
-                h_flex()
-                    .mt(px(4.))
-                    .px(px(10.))
-                    .py(px(5.))
-                    .rounded(px(8.))
-                    .bg(alpha_mul(rgb(0xF59E0B).into(), 0.12))
-                    .gap(px(6.))
-                    .items_center()
-                    .child(div().text_size(px(11.5)).text_color(rgb(0xB45309)).child(
-                        crate::i18n::tf(
-                            "提示：有 {failed_count} 张外链图片没能保存到本地（正文以占位图显示）",
-                            &[("failed_count", format!("{}", failed_count))],
-                        ),
-                    ))
-                    .child({
-                        let mut link = div()
-                            .id("rp:failed-open-source")
-                            .flex_shrink_0()
-                            .cursor_pointer()
-                            .text_size(px(11.5))
-                            .text_color(rgb(0x92400E))
-                            .hover(|s| s.underline());
-                        if let Some(u) = source_url_for_click.clone() {
-                            link = link.child(crate::i18n::t("打开原文")).on_click(cx.listener(
-                                move |this, _: &ClickEvent, _, cx| {
-                                    this.bg.send(Job::OpenUrl(u.clone()));
-                                    cx.notify();
-                                },
-                            ));
-                        }
-                        link
-                    })
-                    .child(
-                        div()
-                            .id("rp:failed-images-dismiss")
-                            .ml(px(2.))
-                            .w(px(18.))
-                            .h(px(18.))
-                            .rounded(px(9.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .hover(|s| s.bg(alpha_mul(rgb(0xB45309).into(), 0.14)))
-                            .child(icon_el(IconName::X, 10., rgb(0xB45309).into()))
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                // 立即从当前界面收起提示条，并持久记住用户已关闭。
-                                if let Some(clip) = &mut this.clip_reader {
-                                    if let Some(current) = &mut clip.item {
-                                        if current.id == dismiss_id {
-                                            current.failed_images.clear();
-                                            current.failed_images_dismissed = true;
-                                        }
-                                    }
-                                }
-                                this.bg.send(Job::Patch {
-                                    id: dismiss_id.clone(),
-                                    patch: Patch {
-                                        clear_failed_images: true,
-                                        ..Default::default()
-                                    },
-                                });
-                                cx.notify();
-                            })),
-                    ),
-            );
-        }
-
-        #[cfg(feature = "devtools")]
-        {
-            head_box = head_box.child(crate::devtools::content_width_probe(
-                self.devtools_hub.rects.reader_article_col.clone(),
-            ));
-        }
-
-        // 单帖多视频：存在 ≥2 条视频且尚有未下载视频时，在抬头下方提供极简「一键下载本帖全部视频」入口。
-        let videos = item.effective_videos();
-        if videos.len() >= 2 {
-            let clip_video = self.clip_reader.as_ref().and_then(|c| c.video.as_ref());
-            let pending_count = videos
-                .iter()
-                .filter(|v| {
-                    crate::ui::reader_video::resolve_playable_video_file(
-                        dir.as_deref(),
-                        item,
-                        v,
-                        clip_video,
-                    )
-                    .is_none()
-                })
-                .count();
-            if pending_count > 0 {
-                head_box = head_box.child(
-                    h_flex()
-                        .mt(px(4.))
-                        .items_center()
-                        .justify_between()
-                        .px(px(10.))
-                        .py(px(6.))
-                        .rounded(px(8.))
-                        .bg(p.subtle)
-                        .border_1()
-                        .border_color(p.divider)
-                        .child(
-                            div()
-                                .text_size(px(11.5))
-                                .text_color(p.text_secondary)
-                                .child(crate::i18n::tf(
-                                    "本帖包含 {total} 个视频（{pending} 个尚未存本地）",
-                                    &[
-                                        ("total", videos.len().to_string()),
-                                        ("pending", pending_count.to_string()),
-                                    ],
-                                )),
-                        )
-                        .child(
-                            div()
-                                .id("rp:video-dl-all")
-                                .h(px(24.))
-                                .px(px(10.))
-                                .rounded(px(6.))
-                                .bg(p.text)
-                                .hover(|s| s.opacity(0.88))
-                                .flex()
-                                .items_center()
-                                .cursor_pointer()
-                                .text_size(px(11.5))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(p.canvas)
-                                .child(crate::i18n::t("一键下载全部视频"))
-                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                    this.download_all_videos_in_current_clip(cx);
-                                })),
-                        ),
-                );
-            }
-        }
-
-        // Quiet 提示条：默认隐藏；双向同步关闭时恒不渲染，开启后也只在失联 / 推送失败 / 有新改动时浮出。
-        if let Some(banner) = self.render_quiet_banner(item, cx) {
-            head_box = head_box.child(banner);
-        }
-
-        col = col.child(head_box);
 
         // 三类网页模板接管纯净阅读主体（抬头/失败图提示/Quiet 条保持原样；快照切换走 pane 原路径）。
         if let Some(template) = item.template.as_ref() {
@@ -497,6 +161,7 @@ impl AppView {
                 .unwrap_or_default();
             let resolver =
                 crate::reader_images::ReaderImageResolver::new(dir.clone(), image_overrides);
+            let head = self.render_article_head(item, cx.weak_entity());
             let body = self.render_template_body(
                 item,
                 template,
@@ -505,6 +170,7 @@ impl AppView {
                 pad_r,
                 font_size,
                 line_height,
+                head,
                 cx,
             );
             col = col.child(body);
@@ -590,11 +256,12 @@ impl AppView {
             let image_resolver =
                 crate::reader_images::ReaderImageResolver::new(dir.clone(), image_overrides);
             let base_url = source_url_for_links.clone();
-            // 行内代码芯片：底色/圆角/内边距走应用 token（p.hover + RADIUS_CHIP），
-            // 等宽字形由渲染器默认取主题 mono 族；明暗两套随主题自动生效。
-            let tv_style = TextViewStyle::default()
-                .paragraph_gap(rems(super::reader_style::READER_PARAGRAPH_GAP_REMS));
-            let chip_style = inline_code_chip_style(&p);
+            // 正文排版系统：标题层级、段落节奏、引用/代码/表格/列表/行内代码全部走
+            // 共享 `reader_typography` 参数表与 palette/metrics token；明暗两套随主题生效。
+            let tv_style = super::reader_typography::reader_text_view_style(&p, font_size);
+            let chip_style = super::reader_typography::inline_code_style(&p);
+            let blockquote_style = super::reader_typography::blockquote_style(&p);
+            let list_style = super::reader_typography::list_marker_style(&p);
             let font_family = resolve_reader_font(&self.settings.reader_font, available_fonts(cx));
             // 滚动条（TextView 内建）画在 TextView 自身右缘：列拉满面板让滚动条贴住
             // 阅读面板右缘；左右内边距保持正文排版宽度与居中列一致（内边距进 padding box，
@@ -716,8 +383,9 @@ impl AppView {
                                 .scrollable(true)
                                 .selectable(true)
                                 .style(tv_style)
-                                .blockquote_style(super::reader_style::reader_blockquote_style(&p))
+                                .blockquote_style(blockquote_style)
                                 .inline_code_style(chip_style)
+                                .list_style(list_style)
                                 .code_block_actions(crate::ui::reader_blocks::code_block_actions())
                                 .markdown_extensions(
                                     tv_extensions.unwrap_or_else(crate::math::extensions),

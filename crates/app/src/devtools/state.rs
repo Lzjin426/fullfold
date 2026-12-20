@@ -456,7 +456,7 @@ pub(super) fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fal
         "anno_open": clip.map(|c| c.annotations_open).unwrap_or(false),
         "anno_mode": clip.and_then(|c| {
             c.annotations_open
-                .then(|| if c.margin_visible { "margin" } else { "sheet" })
+                .then(|| if c.margin_visible { "margin" } else { "drawer" })
         }),
         "toc_current": clip.and_then(|c| c.toc_current),
         "toc_open": clip.map(|c| c.toc_open()).unwrap_or(false),

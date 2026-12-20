@@ -220,13 +220,21 @@ fn new_annotation_i18n_keys_have_english_translations() {
 
 #[::core::prelude::v1::test]
 fn annotation_drawer_entry_visibility_follows_article_highlights_and_snapshot() {
+    use super::annotations::layout::annotation_drawer_needed;
     use super::annotations::margin::margin_toggle_visible;
-    // 纯净阅读只有存在标注才出现顶栏入口；快照态无论标注数多少都保留。
-    assert!(!margin_toggle_visible(true, false, 0));
+    // 顶栏「标注 (N)」入口在文章阅读态常驻（含 0 条标注，打开后显示空态），非文章隐藏。
+    assert!(margin_toggle_visible(true, false, 0));
     assert!(margin_toggle_visible(true, false, 3));
     assert!(margin_toggle_visible(true, true, 0));
     assert!(margin_toggle_visible(true, true, 3));
     assert!(!margin_toggle_visible(false, true, 3));
+
+    // 右侧抽屉只在文章纯净阅读放不下边注时承接标注；快照、非文章、宽窗边注可见时不打开。
+    assert!(annotation_drawer_needed(true, true, false, false));
+    assert!(!annotation_drawer_needed(false, true, false, false));
+    assert!(!annotation_drawer_needed(true, false, false, false));
+    assert!(!annotation_drawer_needed(true, true, true, false));
+    assert!(!annotation_drawer_needed(true, true, false, true));
 }
 
 #[::core::prelude::v1::test]
@@ -474,7 +482,7 @@ fn reader_scroll_clears_transient_overlays_and_requests_one_safe_followup_frame(
 #[::core::prelude::v1::test]
 fn annotation_panel_is_quiet_in_canvas_margin_not_a_side_drawer() {
     use super::annotations::layout::{
-        annotation_sheet_needed, margin_layer_should_render, margin_notes_fit,
+        annotation_drawer_needed, margin_layer_should_render, margin_notes_fit,
         reader_column_pads_with_margin, MARGIN_NOTE_W, SCROLLBAR_GUTTER,
     };
     // 宽窗：同画布随文边注，放在右侧留白，查找/排版弹层打开时让位。
@@ -493,12 +501,12 @@ fn annotation_panel_is_quiet_in_canvas_margin_not_a_side_drawer() {
     assert!((content - 684.0).abs() < 0.01, "版宽保持 {content}");
     assert!(1100.0 - r <= 1100.0 - SCROLLBAR_GUTTER - MARGIN_NOTE_W);
 
-    // 窄窗与快照：不退回独立右栏，底部卡片条承接；关闭后正文几何与未开面板一致。
+    // 窄窗与快照：不退回独立右栏，窄窗纯净阅读由右侧抽屉承接；关闭后正文几何与未开面板一致。
     let narrow = 800.0_f32;
     let fits = margin_notes_fit(narrow, 740.0, 28.0);
     assert!(!fits);
-    assert!(annotation_sheet_needed(true, true, false, fits));
-    assert!(!annotation_sheet_needed(true, true, true, true), "快照不再用 GPUI 底部卡片条，由快照页内随文边注层承接");
+    assert!(annotation_drawer_needed(true, true, false, fits));
+    assert!(!annotation_drawer_needed(true, true, true, true), "快照不再用 GPUI 抽屉，由快照页内随文边注层承接");
     assert_eq!(
         reader_column_pads_with_margin(narrow, 740.0, 28.0, true),
         reader_column_pads(narrow, 740.0, 28.0),
@@ -508,10 +516,98 @@ fn annotation_panel_is_quiet_in_canvas_margin_not_a_side_drawer() {
 
 #[::core::prelude::v1::test]
 fn annotation_drawer_entry_visibility_follows_clean_and_snapshot_rules() {
+    use super::annotations::layout::annotation_drawer_needed;
     use super::annotations::margin::margin_toggle_visible;
-    // 纯净阅读有标注才出现入口；快照态文章始终保留。
+    // 纯净阅读与快照文章都常驻顶栏入口（0 条标注也可打开查看空态）；非文章不出现。
     assert!(margin_toggle_visible(true, true, 0));
     assert!(margin_toggle_visible(true, false, 3));
-    assert!(!margin_toggle_visible(true, false, 0));
-    assert!(!margin_toggle_visible(false, true, 3));
+    assert!(margin_toggle_visible(true, false, 0));
+    assert!(!margin_toggle_visible(false, true, 0));
+    assert!(!annotation_drawer_needed(true, true, true, false));
+}
+
+#[::core::prelude::v1::test]
+fn annotation_drawer_width_slide_and_scrim_contract() {
+    use super::annotations::layout::{
+        annotation_drawer_scrim_alpha, annotation_drawer_slide_offset, annotation_drawer_width,
+        DRAWER_MAX_W, DRAWER_MIN_W, DRAWER_PANE_INSET,
+    };
+    // 宽度档位：常规面板按 58% 取档并夹在 260–352，小面板收窄仍给遮罩留边。
+    assert_eq!(annotation_drawer_width(360.0), DRAWER_MIN_W);
+    assert_eq!(annotation_drawer_width(600.0), 348.0);
+    assert_eq!(annotation_drawer_width(800.0), DRAWER_MAX_W);
+    assert_eq!(annotation_drawer_width(1400.0), DRAWER_MAX_W);
+    let tiny = annotation_drawer_width(300.0);
+    assert!(tiny > 0.0 && tiny <= 300.0 - DRAWER_PANE_INSET + 0.01);
+    assert_eq!(annotation_drawer_width(f32::NAN), DRAWER_MIN_W);
+
+    // 滑入位移：progress=0 完全藏在右缘外，progress=1 零位移；进度越界会被夹紧。
+    assert_eq!(annotation_drawer_slide_offset(300.0, 0.0), 300.0);
+    assert_eq!(annotation_drawer_slide_offset(300.0, 1.0), 0.0);
+    assert_eq!(annotation_drawer_slide_offset(300.0, -1.0), 300.0);
+    assert_eq!(annotation_drawer_slide_offset(300.0, 2.0), 0.0);
+    let mid = annotation_drawer_slide_offset(300.0, 0.5);
+    assert!((mid - 150.0).abs() < 0.01);
+
+    // 轻遮罩：浅色更轻、暗色略深，均保持可见但不遮死正文。
+    let light = annotation_drawer_scrim_alpha(false);
+    let dark = annotation_drawer_scrim_alpha(true);
+    assert!(light > 0.05 && dark > light && dark < 0.5);
+}
+
+#[::core::prelude::v1::test]
+fn reader_typography_scales_headings_and_paragraph_rhythm() {
+    use super::reader_typography::{
+        heading_font_px, paragraph_gap_rems, reader_text_view_style, READER_BODY_BASE_PX,
+    };
+    use crate::palette::Palette;
+    for body in [13.0_f32, 15.0, 18.0, 22.0] {
+        let h1 = heading_font_px(1, body);
+        let h2 = heading_font_px(2, body);
+        let h3 = heading_font_px(3, body);
+        let h4 = heading_font_px(4, body);
+        assert!(h1 > h2 && h2 > h3 && h3 > h4 && h4 >= body.min(11.0), "body={body}");
+        assert!(h4 > heading_font_px(5, body));
+    }
+    assert_eq!(heading_font_px(1, 15.0), 26.0);
+    assert_eq!(heading_font_px(1, 0.0), heading_font_px(1, READER_BODY_BASE_PX));
+    assert_eq!(heading_font_px(1, f32::NAN), heading_font_px(1, READER_BODY_BASE_PX));
+    assert_eq!(heading_font_px(6, 1.0), 11.0);
+    let gap = paragraph_gap_rems(15.0);
+    assert!(gap > 0.9 && gap < 1.2);
+    assert!(paragraph_gap_rems(22.0) >= paragraph_gap_rems(15.0));
+    assert!(paragraph_gap_rems(0.0) > 0.0);
+    assert!(paragraph_gap_rems(f32::NAN) > 0.0);
+
+    let light = Palette::light();
+    let dark = Palette::dark();
+    let style = reader_text_view_style(&light, 15.0);
+    assert!(!style.is_dark);
+    assert!(style.heading_font_size.is_some());
+    assert!(reader_text_view_style(&dark, 15.0).is_dark);
+    let h = style.heading_font_size.as_ref().unwrap();
+    assert_eq!(h(1, px(14.0)), px(26.0));
+}
+
+#[::core::prelude::v1::test]
+fn head_block_leading_composition_keeps_head_first() {
+    use super::head_block::{
+        leading_block_for_item, READER_HEAD_COMMENT, READER_HEAD_MARKER,
+    };
+    use super::social::{SOCIAL_DECK_COMMENT, SOCIAL_DECK_MARKER};
+    assert!(super::head_block::is_reader_head_comment(READER_HEAD_COMMENT));
+    assert!(super::head_block::is_reader_head_comment(
+        "  <!--fullfold-reader-head-->\n"
+    ));
+    assert!(!super::head_block::is_reader_head_comment(SOCIAL_DECK_COMMENT));
+    assert_eq!(leading_block_for_item(true, ""), READER_HEAD_MARKER);
+    assert_eq!(
+        leading_block_for_item(true, SOCIAL_DECK_MARKER),
+        format!("{READER_HEAD_MARKER}{SOCIAL_DECK_MARKER}")
+    );
+    assert_eq!(
+        leading_block_for_item(false, SOCIAL_DECK_MARKER),
+        SOCIAL_DECK_MARKER
+    );
+    assert_eq!(leading_block_for_item(false, ""), "");
 }

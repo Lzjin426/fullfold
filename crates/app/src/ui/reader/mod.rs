@@ -210,9 +210,11 @@ pub(crate) struct ClipReaderState {
     pub margin_unanchored_scroll: ScrollHandle,
     /// 上一次将激活边注卡自动滚入视野时的标注 ID（避免每帧把用户手动滚动拉回）。
     pub margin_scrolled_active_id: Option<String>,
-    /// 窄窗 / 快照底部标注卡片条的滚动句柄与上次自动定位的标注 ID。
+    /// 窄窗标注抽屉的滚动句柄与上次自动定位的标注 ID。
     pub anno_sheet_scroll: ScrollHandle,
     pub anno_sheet_scrolled_active_id: Option<String>,
+    /// 窄窗右侧标注抽屉滑入进度（0 隐藏在右缘外，1 完全落位）。
+    pub anno_drawer_anim: crate::motion::Tween,
     /// Esc 取消批注编辑：吃掉随后可能到达的 Blur 提交。
     pub hl_note_cancel: bool,
     pub typography_open: bool,
@@ -445,6 +447,7 @@ impl ClipReaderState {
             margin_scrolled_active_id: None,
             anno_sheet_scroll: ScrollHandle::new(),
             anno_sheet_scrolled_active_id: None,
+            anno_drawer_anim: crate::motion::Tween::new(0.0),
             hl_note_cancel: false,
             typography_open: false,
             archive_confirm_open: false,
@@ -507,6 +510,7 @@ impl ClipReaderState {
         self.image_width_hint = None;
         self.image_hover_target = None;
         self.image_hover_corner = None;
+        self.anno_drawer_anim.jump(0.0);
     }
 
     /// item 数据（高亮/标签等）写回的目标 ID：一律取正在展示的条目。
@@ -534,20 +538,13 @@ pub(crate) use image_corners::*;
 mod image_resize;
 pub(crate) mod hidden_blocks;
 mod reader_style;
+mod reader_typography;
+mod article_head;
+pub(crate) mod head_block;
 use image_resize::{ImageWidthDrag, ImageWidthHint};
 pub(crate) use image_resize::CenteredImagePlugin;
 #[cfg(test)]
 pub(crate) use image_resize::{centered_image_data, image_caption, is_generic_image_alt};
-
-/// 行内代码芯片的内边距/圆角/底色：沿用 palette 的 hover 底与 RADIUS_CHIP，
-/// 等宽字形由渲染器默认取主题 mono 族。
-fn inline_code_chip_style(p: &crate::palette::Palette) -> StyleRefinement {
-    StyleRefinement::default()
-        .bg(p.hover)
-        .rounded(px(crate::palette::RADIUS_CHIP))
-        .px(px(4.))
-        .py(px(1.))
-}
 
 /// 正文图片点击 → 单图灯箱：本地静态图、动图原件与演示版同源素材均交给灯箱；
 /// 动图在灯箱内走有界播放（不再直接拒绝点击）。

@@ -72,11 +72,13 @@ impl AppView {
                 .as_ref()
                 .map(|c| c.view_mode == ReaderViewMode::Snapshot)
                 .unwrap_or(false);
-        let annotations_visible = annotations::margin::margin_toggle_visible(
-            is_article,
-            snapshot_mode,
-            hl_count,
-        );
+        let annotations_visible = self.settings.reader_show_annotations
+            && annotations::margin::margin_toggle_visible(
+                is_article,
+                snapshot_mode,
+                hl_count,
+            );
+        let annotations_extra = annotations::margin::annotation_toggle_extra_width(hl_count);
         // 页内查找在纯净阅读与网页快照都可用（快照由内嵌 WebView 内部查找；无内嵌能力平台隐藏）。
         let find_visible = is_article
             && (!snapshot_mode || crate::snapshot_webview::supported());
@@ -95,10 +97,10 @@ impl AppView {
             .as_ref()
             .map(|c| c.archive_confirm_open)
             .unwrap_or(false);
-        // 标注层：宽屏走右侧留白随文边注；放不下或快照走底部卡片条，不占独立右栏。
+        // 标注层：宽屏走右侧留白随文边注；窄窗纯净阅读走右侧滑出抽屉，绝不堆到正文底部。
         let anno_open = self.sync_annotation_layout(snapshot_mode);
         let margin_notes_on = self.margin_notes_visible_for(self.reader_pane_base_width());
-        let sheet_open = annotations::layout::annotation_sheet_needed(
+        let drawer_open = annotations::layout::annotation_drawer_needed(
             anno_open,
             is_article,
             snapshot_mode,
@@ -493,12 +495,16 @@ impl AppView {
                         _ => (key, &more_tip),
                     })
                     .collect();
-                let last = tools.len().saturating_sub(1);
                 if let Some((idx, (_, text))) =
                     tools.iter().enumerate().find(|(_, (key, _))| *key == open_key)
                 {
-                    let slot = last.saturating_sub(idx);
-                    hover_tip = Some(((*text).clone(), tip_base + slot as f32 * 34.0, false));
+                    let tip_y = annotations::margin::reader_tip_offset(
+                        tools.iter().skip(idx + 1).map(|(key, _)| *key),
+                        tip_base,
+                        annotations_visible,
+                        annotations_extra,
+                    );
+                    hover_tip = Some(((*text).clone(), tip_y, false));
                 }
             }
         }
@@ -603,14 +609,15 @@ impl AppView {
 
         main_row = main_row.child(main_body);
 
-        outer = outer.child(main_row);
-
-        // 窄窗 / 网页快照底部标注卡片条：普通纵向布局占用底部空间，不占右栏、不挤压正文宽度。
-        if sheet_open
+        // 窄窗右侧标注抽屉：覆盖正文右侧 + 轻遮罩，不挤压正文宽度、不占布局高度。
+        if drawer_open
             && let Some(item) = item_opt.as_ref()
+            && let Some(layer) = self.render_annotation_drawer(item, cx)
         {
-            outer = outer.child(self.render_annotation_sheet(item, cx));
+            main_row = main_row.child(layer);
         }
+
+        outer = outer.child(main_row);
 
         // 页内查找条：悬浮在阅读区右上角，绝对定位不挤动正文版面。
         if let Some(find_bar) = self.render_reader_find_bar(false, cx) {
@@ -675,11 +682,13 @@ impl AppView {
         // ---------- 归档二次确认气泡（锚定顶栏归档按钮） ----------
         if archive_confirm_open && !is_archived {
             let tools = visible_reader_tools(is_article, find_visible, annotations_visible);
-            let slot = tools.len().saturating_sub(1)
-                - tools
-                    .iter()
-                    .position(|key| *key == "rp:archive")
-                    .unwrap_or(0);
+            let archive_ix = tools.iter().position(|key| *key == "rp:archive").unwrap_or(0);
+            let tip_y = annotations::margin::reader_tip_offset(
+                tools.iter().skip(archive_ix + 1).copied(),
+                tip_base,
+                annotations_visible,
+                annotations_extra,
+            );
             let pane_w = crate::overlay_pos::pane_width(
                 self.viewport_w,
                 if self.clip_focus_mode {
@@ -698,9 +707,7 @@ impl AppView {
                     self.chrome.inspector_spring.value.max(0.0)
                 },
             );
-            let right = (tip_base + slot as f32 * 34.0)
-                .min(pane_w - 216.0 - 8.0)
-                .max(8.0);
+            let right = tip_y.min(pane_w - 216.0 - 8.0).max(8.0);
             let cancel_hover = self.hover_value("rp:archive-cancel");
             let ok_hover = self.hover_value("rp:archive-ok");
             let bubble = v_flex()
@@ -787,13 +794,4 @@ impl AppView {
 
         outer
     }
-}
-
-/// 顶栏悬停气泡的保守宽度估算（11.5px 字号）：ASCII 按 6.5px、其余按 12px，
-/// 加上左右内边距；只用于窄窗时选择左缘定位，避免气泡被阅读面板裁切。
-fn reader_hover_tip_est_width(text: &str) -> f32 {
-    text.chars()
-        .map(|c| if c.is_ascii() { 6.5 } else { 12.0 })
-        .sum::<f32>()
-        + 16.0
 }

@@ -550,27 +550,60 @@ impl AppView {
         cx.notify();
     }
 
-    /// 激活一条已有标注：打开单行浮条，并让右侧边注卡获得强调。
+    /// 激活一条已有标注：宽屏打开单行浮条并强调右侧随文边注卡；窄窗从右侧
+    /// 滑出标注抽屉并自动滚动定位到对应标注卡（不再把标注堆到正文底部）。
     pub fn activate_annotation(
         &mut self,
         hl_id: &str,
         anchor: Option<Point<Pixels>>,
         cx: &mut Context<Self>,
     ) {
-        let anchor = anchor.or_else(|| {
-            let clip = self.clip_reader.as_ref()?;
-            let tv = clip.tv_state.as_ref()?;
-            let view = super::annotation_views(clip).into_iter().find(|v| v.id == hl_id)?;
-            super::highlight_bounds(tv, view.display.as_ref()?, cx)
-                .map(|b| point(b.center().x, b.top()))
-        });
+        let open_drawer = self.settings.reader_show_annotations
+            && self.clip_reader.as_ref().is_some_and(|clip| {
+                clip.view_mode == ReaderViewMode::Clean
+                    && clip
+                        .item
+                        .as_ref()
+                        .is_some_and(|item| item.kind == ItemKind::Article)
+            })
+            && !self.margin_notes_fit_here();
+        let anchor = if open_drawer {
+            None
+        } else {
+            anchor.or_else(|| {
+                let clip = self.clip_reader.as_ref()?;
+                let tv = clip.tv_state.as_ref()?;
+                let view = super::annotation_views(clip).into_iter().find(|v| v.id == hl_id)?;
+                super::highlight_bounds(tv, view.display.as_ref()?, cx)
+                    .map(|b| point(b.center().x, b.top()))
+            })
+        };
+        let reduce_motion = cx.reduce_motion() || !crate::motion::ui_motion_enabled();
         if let Some(clip) = &mut self.clip_reader {
             clip.active_hl_id = Some(hl_id.to_string());
-            clip.active_hl_pill_open = true;
-            clip.active_hl_pill_anchor = anchor;
             clip.pending_sel = None;
             clip.sel_popover_pos = None;
             clip.peek_hl_id = None;
+            if open_drawer {
+                clip.annotations_open = true;
+                clip.active_hl_pill_open = false;
+                clip.active_hl_pill_anchor = None;
+                // 每次从正文点击都重新定位到对应卡片，避免沿用旧滚动目标。
+                clip.anno_sheet_scrolled_active_id = None;
+                if reduce_motion {
+                    clip.anno_drawer_anim.jump(1.0);
+                } else {
+                    clip.anno_drawer_anim.retarget(
+                        1.0,
+                        super::layout::DRAWER_SLIDE_MS,
+                        crate::motion::Curve::EaseOut,
+                        Instant::now(),
+                    );
+                }
+            } else {
+                clip.active_hl_pill_open = true;
+                clip.active_hl_pill_anchor = anchor;
+            }
             if let Some(hl) = clip
                 .item
                 .as_ref()

@@ -1,7 +1,8 @@
-//! Quiet 风格随文边注的几何、防重叠纵向推挤与窄窗收纳（纯函数，便于单测）。
+//! Quiet 风格随文边注的几何、防重叠纵向推挤与窄窗右侧抽屉（纯函数，便于单测）。
 //!
 //! 与正文共用画布底色，不加竖分隔线、不新开整高右栏；空间足够时边注贴在
-//! 右侧留白并保持正文列宽不变；放不下时收拢为行侧标记，按需展开底部卡片条。
+//! 右侧留白并保持正文列宽不变；放不下时默认收拢为行侧标记，按需从右侧滑出
+//! 抽屉，绝不把标注堆到正文底部。
 
 use super::*;
 
@@ -20,11 +21,35 @@ pub(crate) const MARGIN_SAFE_Y: f32 = 8.0;
 /// 正文右缘与卡片之间需要的总预留。
 pub(crate) const MARGIN_RESERVE: f32 = MARGIN_GAP + MARGIN_NOTE_W + SCROLLBAR_GUTTER;
 
-/// 窄窗底部卡片条高度：按可用高度约 37% 收拢，不占独立右栏。
-pub(crate) const SHEET_MIN_H: f32 = 170.0;
-pub(crate) const SHEET_MAX_H: f32 = 340.0;
-pub(crate) fn annotation_sheet_height(viewport_h: f32) -> f32 {
-    ((viewport_h - 116.0).max(0.0) * 0.37).clamp(SHEET_MIN_H, SHEET_MAX_H)
+/// 窄窗右侧抽屉宽度上限 / 下限（逻辑 px）。
+pub(crate) const DRAWER_MIN_W: f32 = 260.0;
+pub(crate) const DRAWER_MAX_W: f32 = 352.0;
+/// 抽屉与阅读面板右缘的呼吸距离（左侧轻遮罩仍可见）。
+pub(crate) const DRAWER_PANE_INSET: f32 = 16.0;
+/// 抽屉滑入时长（ms），与既有浮层动效同一节奏。
+pub(crate) const DRAWER_SLIDE_MS: f32 = 180.0;
+
+/// 窄窗右侧抽屉宽度：按面板宽约 58% 取档，夹在 260–352 并给轻遮罩留出边缘。
+pub(crate) fn annotation_drawer_width(pane_w: f32) -> f32 {
+    if !pane_w.is_finite() {
+        return DRAWER_MIN_W;
+    }
+    let pane = pane_w.max(0.0);
+    let fit = (pane - DRAWER_PANE_INSET).max(220.0);
+    (pane * 0.58)
+        .clamp(DRAWER_MIN_W, DRAWER_MAX_W)
+        .min(fit)
+        .min(pane.max(160.0))
+}
+
+/// 抽屉滑入位移：progress=0 完全藏在右缘外，progress=1 落位。
+pub(crate) fn annotation_drawer_slide_offset(width: f32, progress: f32) -> f32 {
+    (1.0 - progress.clamp(0.0, 1.0)) * width.max(0.0)
+}
+
+/// 抽屉轻遮罩强度：暗色略深、浅色更轻。
+pub(crate) fn annotation_drawer_scrim_alpha(is_dark: bool) -> f32 {
+    if is_dark { 0.34 } else { 0.18 }
 }
 
 /// 随文边注卡片层是否应绘制：查找条或排版弹层打开时暂时让位，
@@ -37,9 +62,9 @@ pub(crate) fn margin_layer_should_render(
     margin_visible && !find_open && !typography_open
 }
 
-/// 窄窗底部卡片条是否打开：只有纯净阅读放不下随文边注时，用底部卡片条承接，
-/// 绝不退回独立右栏；网页快照由快照页内同画布随文边注层 / 窄窗浮层承载，不用 GPUI 底栏。
-pub(crate) fn annotation_sheet_needed(
+/// 窄窗右侧抽屉是否打开：只有纯净阅读放不下随文边注时，用右侧滑出抽屉承接，
+/// 绝不退回独立右栏或堆到正文底部；网页快照由快照页内同画布随文边注层 / 窄窗浮层承载。
+pub(crate) fn annotation_drawer_needed(
     annotations_open: bool,
     is_article: bool,
     snapshot_mode: bool,

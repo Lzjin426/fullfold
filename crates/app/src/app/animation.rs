@@ -98,6 +98,9 @@ impl AppView {
             if !clip.toc_anim.done(now) {
                 active = true;
             }
+            if !clip.anno_drawer_anim.done(now) {
+                active = true;
+            }
         }
 
         // 搜索输入去抖（~160ms）：连续击键只在停顿时发一次查询。

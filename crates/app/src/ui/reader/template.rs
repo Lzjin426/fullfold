@@ -172,6 +172,7 @@ impl AppView {
         pad_r: f32,
         font_size: f32,
         line_height: f32,
+        head: Div,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = self.palette;
@@ -180,7 +181,7 @@ impl AppView {
             .as_ref()
             .map(|clip| clip.template_state.clone())
             .unwrap_or_default();
-        let mut content = v_flex().w_full().gap(px(14.)).pb(px(30.));
+        let mut content = v_flex().w_full().gap(px(14.)).pt(px(16.)).pb(px(30.));
         if let Some(source_line) = template_source_line(template)
             .map(str::trim)
             .filter(|line| !line.is_empty())
@@ -222,7 +223,15 @@ impl AppView {
             .min_h(px(0.))
             .w_full()
             .overflow_y_scrollbar()
-            .child(div().w_full().pl(px(pad_l)).pr(px(pad_r)).child(content))
+            // 头部与正文共用同一滚动容器：标题、元信息与提示条随正文整体滚动。
+            .child(
+                div()
+                    .w_full()
+                    .pl(px(pad_l))
+                    .pr(px(pad_r))
+                    .child(head)
+                    .child(content),
+            )
             .into_any_element()
     }
 

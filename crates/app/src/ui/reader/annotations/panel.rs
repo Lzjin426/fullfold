@@ -1,14 +1,14 @@
-//! 标注层的轻量页内控件：宽屏右上「划词标注 N / 复制 / 收起」与窄窗底部卡片条。
+//! 标注层的轻量页内控件：顶栏「标注 (N)」头部与窄窗右侧滑出抽屉。
 //!
-//! 不新开独立整高右栏：宽屏卡片直接贴在正文右侧留白（见 `margin.rs`）；
-//! 窄窗与网页快照用底部卡片条承接全部卡片，保留改色、编辑、删除、复制、定位、
-//! 草稿、未锚定仅快照、长文滚动与定位。
+//! 宽屏卡片直接贴在正文右侧留白（见 `margin.rs`）；窄窗与网页快照用右侧抽屉
+//! 承接全部卡片，带轻遮罩与独立滚动，保留改色、编辑、删除、复制、定位、草稿、
+//! 未锚定仅快照与长文滚动能力，绝不堆到正文底部。
 
 use crate::palette::Palette;
 use gpui_kit::component::scroll::Scrollbar;
 
 use super::drafts;
-use super::layout::{annotation_sheet_height, estimate_card_height, estimate_unanchored_height};
+use super::layout::{estimate_card_height, estimate_unanchored_height};
 use super::*;
 
 fn panel_head_icon(id: &'static str, icon: IconName, p: &Palette) -> Stateful<Div> {
@@ -30,20 +30,16 @@ fn head_title_and_count(
     draft_count: usize,
     p: &Palette,
 ) -> Vec<AnyElement> {
-    let mut out = Vec::with_capacity(3);
+    let mut out = Vec::with_capacity(2);
     out.push(
         div()
             .text_size(px(13.))
             .font_weight(FontWeight::MEDIUM)
             .text_color(p.text)
-            .child(crate::i18n::t("划词标注"))
-            .into_any_element(),
-    );
-    out.push(
-        div()
-            .text_size(px(12.))
-            .text_color(p.text_tertiary)
-            .child(format!("{count}"))
+            .child(crate::i18n::tf(
+                "标注 ({n})",
+                &[("n", count.to_string())],
+            ))
             .into_any_element(),
     );
     if draft_count > 0 {
@@ -61,7 +57,7 @@ fn head_title_and_count(
     out
 }
 
-struct SheetRow {
+struct DrawerRow {
     view: AnnotationView,
     editing: bool,
     is_draft: bool,
@@ -111,15 +107,38 @@ impl AppView {
             )
     }
 
-    /// 窄窗 / 网页快照的底部标注卡片条：同画布、仅顶部细线，不占独立右栏也不挤压正文。
-    pub(crate) fn render_annotation_sheet(
+    /// 窄窗右侧滑出抽屉：覆盖正文右侧 + 轻遮罩，点击外部或 Esc 关闭。
+    /// 返回 `None` 表示当前不在抽屉形态（宽窗已有随文边注或非纯净文章）。
+    pub(crate) fn render_annotation_drawer(
         &mut self,
         item: &Item,
         cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
+    ) -> Option<AnyElement> {
         let p = self.palette;
-        let sheet_h = annotation_sheet_height(self.viewport_h);
-        const HEAD_H: f32 = 42.0;
+        let pane_w = self.reader_pane_base_width();
+        let drawer_w = super::layout::annotation_drawer_width(pane_w);
+        let now = Instant::now();
+        let reduce_motion = cx.reduce_motion() || !crate::motion::ui_motion_enabled();
+        let progress = {
+            let clip = self.clip_reader.as_mut()?;
+            if reduce_motion {
+                clip.anno_drawer_anim.jump(1.0);
+                1.0
+            } else {
+                if clip.anno_drawer_anim.done(now)
+                    && (clip.anno_drawer_anim.value(now) - 1.0).abs() > 0.001
+                {
+                    clip.anno_drawer_anim.retarget(
+                        1.0,
+                        super::layout::DRAWER_SLIDE_MS,
+                        crate::motion::Curve::EaseOut,
+                        now,
+                    );
+                }
+                clip.anno_drawer_anim.value(now).clamp(0.0, 1.0)
+            }
+        };
+        const HEAD_H: f32 = 44.0;
         let lib_root = self.current_library_root();
         let live_edit = self.active_editing_note_snapshot(cx);
         let live_ref = live_edit.as_ref().map(|(id, t)| (id.as_str(), t.as_str()));
@@ -135,40 +154,29 @@ impl AppView {
             .px(px(16.))
             .gap(px(5.))
             .items_center()
+            .border_b_1()
+            .border_color(p.divider)
             .children(head_title_and_count(count, draft_count, &p))
             .child(div().flex_1())
             .child(
-                panel_head_icon("anno:sheet-copy", IconName::Copy, &p).on_click(cx.listener(
-                    |this, _: &ClickEvent, _, cx| {
+                panel_head_icon("anno:drawer-copy", IconName::Copy, &p).on_click(
+                    cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.copy_all_highlights_md(cx);
-                    },
-                )),
+                    }),
+                ),
             )
             .child(
-                panel_head_icon("anno:sheet-close", IconName::X, &p).on_click(cx.listener(
-                    |this, _: &ClickEvent, _, cx| {
+                panel_head_icon("anno:drawer-close", IconName::X, &p).on_click(
+                    cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.set_reader_annotations_visible(false, cx);
-                    },
-                )),
+                    }),
+                ),
             );
 
-        let mut sheet = v_flex()
-            .id("anno:sheet")
-            .relative()
-            .w_full()
-            .h(px(sheet_h))
-            .flex_shrink_0()
-            .bg(p.canvas)
-            .border_t_1()
-            .border_color(p.divider)
-            .occlude()
-            .overflow_hidden()
-            .child(head);
-
-        let mut rows: Vec<SheetRow> = Vec::new();
+        let mut rows: Vec<DrawerRow> = Vec::new();
         let mut active_id: Option<String> = None;
         let mut hovered_id: Option<String> = None;
-        let mut sheet_scroll = ScrollHandle::new();
+        let mut list_scroll = ScrollHandle::new();
         if let Some(clip) = self.clip_reader.as_ref() {
             let mut views = annotation_views(clip);
             if views.is_empty() {
@@ -191,7 +199,7 @@ impl AppView {
             let editing_id = clip.editing_hl.as_ref().map(|(id, _, _)| id.clone());
             active_id = clip.active_hl_id.clone().or_else(|| editing_id.clone());
             hovered_id = clip.hovered_hl_id.clone();
-            sheet_scroll = clip.anno_sheet_scroll.clone();
+            list_scroll = clip.anno_sheet_scroll.clone();
             let live_ref = live_edit.as_ref().map(|(id, t)| (id.as_str(), t.as_str()));
             let mut push_view = |mut view: AnnotationView, unanchored: bool| {
                 let editing = editing_id.as_deref() == Some(view.id.as_str());
@@ -209,7 +217,7 @@ impl AppView {
                 } else {
                     estimate_card_height(&view.note, &view.quote, editing)
                 };
-                rows.push(SheetRow {
+                rows.push(DrawerRow {
                     view,
                     editing,
                     is_draft,
@@ -227,7 +235,7 @@ impl AppView {
         }
 
         // 估算内容高度并给激活卡做一次自动滚入（不每帧打断用户手动滚动）。
-        let list_h = (sheet_h - HEAD_H).max(80.0);
+        let list_h = (self.viewport_h - 52.0 - 72.0 - HEAD_H - 20.0).max(120.0);
         let mut y = 10.0_f32;
         let mut active_top: Option<f32> = None;
         let mut active_h = 0.0_f32;
@@ -251,7 +259,7 @@ impl AppView {
             .and_then(|c| c.anno_sheet_scrolled_active_id.clone());
         if stored != active_id {
             if let Some(top) = active_top {
-                let cur = (-sheet_scroll.offset().y.as_f32()).max(0.0);
+                let cur = (-list_scroll.offset().y.as_f32()).max(0.0);
                 let max_scroll = (content_h - list_h).max(0.0);
                 let cur = cur.clamp(0.0, max_scroll);
                 let desired = if top < cur {
@@ -263,7 +271,7 @@ impl AppView {
                 }
                 .clamp(0.0, max_scroll);
                 if (desired - cur).abs() > 0.5 {
-                    sheet_scroll.set_offset(point(px(0.), px(-desired)));
+                    list_scroll.set_offset(point(px(0.), px(-desired)));
                 }
             }
             if let Some(clip) = &mut self.clip_reader {
@@ -273,7 +281,6 @@ impl AppView {
 
         let mut content_col = v_flex()
             .w_full()
-            .max_w(px(640.))
             .px(px(16.))
             .pt(px(10.))
             .pb(px(16.))
@@ -328,20 +335,68 @@ impl AppView {
         }
 
         let scroller = div()
-            .id("anno:sheet-scroll")
+            .id("anno:drawer-scroll")
             .size_full()
             .flex()
             .flex_col()
-            .items_center()
             .overflow_y_scroll()
-            .track_scroll(&sheet_scroll)
+            .track_scroll(&list_scroll)
             .child(content_col);
         let mut list_wrap = div().relative().w_full().flex_1().min_h(px(0.));
         list_wrap = list_wrap.child(scroller);
         if can_scroll {
-            list_wrap = list_wrap.child(Scrollbar::vertical(&sheet_scroll).viewport_from_layout());
+            list_wrap = list_wrap.child(Scrollbar::vertical(&list_scroll).viewport_from_layout());
         }
-        sheet = sheet.child(list_wrap);
-        sheet
+
+        let slide = super::layout::annotation_drawer_slide_offset(drawer_w, progress);
+        let scrim_alpha =
+            super::layout::annotation_drawer_scrim_alpha(p.is_dark) * progress;
+        let scrim = crate::ui::shared::modal_shell::backdrop(crate::palette::with_alpha(
+            0x000000,
+            scrim_alpha,
+        ))
+        .id("anno:drawer-scrim")
+        .occlude()
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                this.set_reader_annotations_visible(false, cx);
+            }),
+        );
+
+        let mut drawer = v_flex()
+            .id("anno:drawer")
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .right(px(-slide))
+            .w(px(drawer_w))
+            .bg(p.raised)
+            .border_l_1()
+            .border_color(p.divider)
+            .shadow(popup_shadow(p.is_dark))
+            .occlude()
+            .overflow_hidden()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(head)
+            .child(list_wrap);
+        #[cfg(feature = "devtools")]
+        {
+            drawer = drawer.child(crate::devtools::rect_probe(
+                self.devtools_hub.rects.reader_anno_drawer.clone(),
+            ));
+        }
+
+        Some(
+            div()
+                .id("anno:drawer-layer")
+                .absolute()
+                .inset_0()
+                .size_full()
+                .child(scrim)
+                .child(drawer)
+                .into_any_element(),
+        )
     }
 }

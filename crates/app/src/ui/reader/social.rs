@@ -342,13 +342,13 @@ impl AppView {
     }
 
     pub(super) fn render_social_header(
-        &mut self,
+        &self,
         item: &Item,
         kind: SocialKind,
         markdown: &str,
         slots: &[SocialMediaSlot],
         font_size: f32,
-        cx: &mut Context<Self>,
+        weak: WeakEntity<AppView>,
     ) -> Div {
         let p = self.palette;
         let hide_title = should_hide_social_title(item, kind, markdown);
@@ -457,7 +457,7 @@ impl AppView {
                 .cursor_pointer()
                 .hover(|s| s.bg(p.subtle).text_color(p.text))
                 .child(icon_el(IconName::ExternalLink, 11., p.text_tertiary))
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                .on_click(super::head_block::reader_head_listener(weak.clone(), move |this, _: &ClickEvent, _, cx| {
                     this.bg.send(Job::OpenUrl(u.clone()));
                     cx.notify();
                 }));
@@ -476,10 +476,10 @@ impl AppView {
     }
 
     pub(super) fn render_social_missing_banner(
-        &mut self,
+        &self,
         item: &Item,
         slots: &[SocialMediaSlot],
-        cx: &mut Context<Self>,
+        weak: WeakEntity<AppView>,
     ) -> Option<Div> {
         let failed = item.failed_images.len();
         if failed == 0 || item.failed_images_dismissed {
@@ -536,7 +536,7 @@ impl AppView {
                             .text_color(p.text)
                             .hover(|s| s.underline())
                             .child(crate::i18n::t("打开原文"))
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            .on_click(super::head_block::reader_head_listener(weak.clone(), move |this, _: &ClickEvent, _, cx| {
                                 this.bg.send(Job::OpenUrl(u.clone()));
                                 cx.notify();
                             })),
@@ -554,7 +554,7 @@ impl AppView {
                         .cursor_pointer()
                         .hover(|s| s.bg(alpha_mul(p.text, 0.08)))
                         .child(icon_el(IconName::X, 11., p.text_tertiary))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        .on_click(super::head_block::reader_head_listener(weak.clone(), move |this, _: &ClickEvent, _, cx| {
                             if let Some(clip) = &mut this.clip_reader {
                                 if let Some(current) = &mut clip.item {
                                     if current.id == dismiss_id {
@@ -570,6 +570,7 @@ impl AppView {
                                     ..Default::default()
                                 },
                             });
+                            this.notify_reader_text_view(cx);
                             cx.notify();
                         })),
                 ),
