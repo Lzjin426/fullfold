@@ -20,6 +20,7 @@ pub(crate) mod apple_live;
 mod apple_preview;
 pub(crate) mod quiet;
 pub(crate) mod external_search;
+pub(crate) mod feedback;
 pub(crate) mod quiet_external_tags;
 pub(crate) mod tag_cleanup;
 pub(crate) mod quiet_folder_filter;

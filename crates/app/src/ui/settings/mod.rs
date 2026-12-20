@@ -1,4 +1,4 @@
-//! Fullfold 统一「设置」弹窗（`⌘,` 或侧栏左下角 ⚙ 按钮打开），分为 10 页：
+//! Fullfold 统一「设置」弹窗（`⌘,` 或侧栏左下角 ⚙ 按钮打开），分为 11 页：
 //! - 通用：外观（主题 / 界面语言 / 侧栏透明玻璃）、工作区（启动默认进入 / 分栏宽度）
 //! - 快捷键：实时过滤速查与跨平台键帽（支持平台含全局热键开关；按 `?` 直达）
 //! - 阅读器：排版（字号 / 行距 / 版心宽度 / 字体 / 首行缩进）与预览
@@ -7,6 +7,7 @@
 //! - 连接：笔记软件导出与系统照片
 //! - Agent：本地资料库授权、命令行检测与技能安装
 //! - 使用指南：安装与常用操作
+//! - 意见反馈：提交反馈（截图/诊断信息）与「我的反馈」状态追踪
 //! - 高级：隐私、网络代理与视频离线组件
 //! - 关于：品牌头、软件更新、相关链接与版本历史
 
@@ -34,6 +35,7 @@ pub(crate) enum SettingsTab {
     Agent,
     Advanced,
     Guide,
+    Feedback,
     About,
 }
 
@@ -48,6 +50,7 @@ pub(crate) fn settings_tab(name: &str) -> Option<SettingsTab> {
         "advanced" | "adv" => Some(SettingsTab::Advanced),
         "guide" | "help" | "usage" => Some(SettingsTab::Guide),
         "storage" | "data" => Some(SettingsTab::Storage),
+        "feedback" | "opinion" | "report" => Some(SettingsTab::Feedback),
         "about" | "update" | "updates" => Some(SettingsTab::About),
         _ => None,
     }
@@ -65,6 +68,7 @@ impl SettingsTab {
             SettingsTab::Agent => "Agent",
             SettingsTab::Advanced => crate::i18n::t("高级"),
             SettingsTab::Guide => crate::i18n::t("使用指南"),
+            SettingsTab::Feedback => crate::i18n::t("意见反馈"),
             SettingsTab::About => crate::i18n::t("关于与更新"),
         }
     }
@@ -80,6 +84,7 @@ impl SettingsTab {
             SettingsTab::Agent => IconName::Terminal,
             SettingsTab::Advanced => IconName::Wrench,
             SettingsTab::Guide => IconName::FileText,
+            SettingsTab::Feedback => IconName::Inbox,
             SettingsTab::About => IconName::Info,
         }
     }
@@ -95,7 +100,7 @@ pub(crate) fn settings_height(viewport_h: f32) -> f32 {
     (viewport_h - 72.).clamp(280., SETTINGS_MODAL_MAX_H)
 }
 
-const SETTINGS_TABS: [SettingsTab; 10] = [
+const SETTINGS_TABS: [SettingsTab; 11] = [
     SettingsTab::General,
     SettingsTab::Shortcuts,
     SettingsTab::Reader,
@@ -105,6 +110,7 @@ const SETTINGS_TABS: [SettingsTab; 10] = [
     SettingsTab::Agent,
     SettingsTab::Advanced,
     SettingsTab::Guide,
+    SettingsTab::Feedback,
     SettingsTab::About,
 ];
 
@@ -206,6 +212,7 @@ mod ambient;
 mod connections;
 mod extension;
 mod extension_overview;
+mod feedback;
 mod general;
 mod guide;
 mod proxy;

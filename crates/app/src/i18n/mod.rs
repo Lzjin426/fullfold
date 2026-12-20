@@ -13,6 +13,7 @@ use std::sync::OnceLock;
 mod dict_common;
 mod dict_content;
 mod dict_dialog;
+mod dict_feedback;
 mod dict_inspector;
 mod dict_media;
 mod dict_reader;
@@ -43,6 +44,7 @@ const TABLES: &[&[(&str, &str)]] = &[
     dict_common::ENTRIES,
     dict_content::ENTRIES,
     dict_dialog::ENTRIES,
+    dict_feedback::ENTRIES,
     dict_inspector::ENTRIES,
     dict_media::ENTRIES,
     dict_reader::ENTRIES,

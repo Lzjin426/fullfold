@@ -394,6 +394,8 @@ impl AppView {
         self.settings.shortcut_overrides = overrides;
         self.settings.global_capture_hotkey = capture;
         keymap::sync_global_overrides(&self.settings.shortcut_overrides);
+        // 「设置…」菜单项快捷键随 settings.open 改键实时同步（展示与触发同源）。
+        crate::platform::app_menu::refresh(cx);
         self.save_preferences();
         self.cancel_shortcut_recording(cx);
     }

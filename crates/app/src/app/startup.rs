@@ -20,7 +20,7 @@ impl AppView {
                 settings.language.clone()
             }
         };
-        crate::i18n::apply_pref(&lang_pref);
+        crate::i18n::apply_pref(&lang_pref); crate::platform::app_menu::refresh(cx); // 语言就绪后刷新 macOS 顶部应用菜单
         // 启动提示要在桥启动前就能判定：先读上次会话按浏览器记录（只含版本与时间）。
         let extension_reports = extension_version::load_reports();
         // 「透明玻璃效果」用户开关：在主题/首帧之前生效，palette 的玻璃函数统一读取它。
@@ -437,7 +437,7 @@ impl AppView {
             perf_on: std::env::var("FULLFOLD_PERF").is_ok(),
             frame_dts: VecDeque::with_capacity(240),
             frames_since_report: 0,
-            updates: state::update::UpdateState::new(demo_update.unwrap_or(update::State::Idle)),
+            updates: state::update::UpdateState::new(demo_update.unwrap_or(update::State::Idle)), feedback: state::feedback::FeedbackState::default(),
             cache_usage: None,
             cache_pending: false,
             storage_usage: None, storage_pending: false,

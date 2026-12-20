@@ -2,6 +2,7 @@
 //! 避免 `Command::new` 与平台分支散落到业务和界面模块。
 
 pub(crate) mod apple_photos;
+pub(crate) mod app_menu;
 pub(crate) mod caps;
 pub(crate) mod compare_window;
 mod compare_window_motion;
@@ -18,4 +19,5 @@ pub mod webview;
 pub(crate) use caps::{caps, PlatformCaps};
 
 pub(crate) mod shortcut_window;
+pub(crate) mod system_info;
 pub(crate) mod window_geometry;

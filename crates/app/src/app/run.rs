@@ -39,6 +39,8 @@ pub fn run_desktop() {
         })
         .detach();
         gpui_kit::init(cx);
+        // macOS 顶部应用菜单：注册全局动作监听与原生菜单，窗口关闭到 Dock 后仍可用。
+        crate::platform::app_menu::install(cx);
         // 进程级身份：只有开发版设置显式 AppUserModelID（Windows 任务栏/通知）；
         // 正式版保持系统按 exe 路径推导的隐式身份，与安装器快捷方式一致，避免固定任务栏后出现双图标。
         // macOS 的 Bundle ID 来自 Info.plist，这一步本来就是无操作。
@@ -111,6 +113,51 @@ pub(crate) fn handle_windows_session_end(cx: &mut App) -> bool {
                 .unwrap_or(false)
         })
         .unwrap_or(false)
+}
+
+/// 原生应用菜单（macOS）触发的命令：窗口关闭到 Dock 时先重建主窗再执行。
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum MainMenuCommand {
+    OpenSettings(crate::ui::settings_modal::SettingsTab),
+    CheckUpdates,
+}
+
+/// 把菜单命令交给主窗口：已有主窗直接执行并置前；没有主窗时重建后执行。
+pub(crate) fn dispatch_main_menu_command(cx: &mut App, command: MainMenuCommand) {
+    if let Some(main) = main_window(cx) {
+        apply_main_menu_command(cx, main, command);
+        return;
+    }
+    let opened = open_main_window(cx);
+    cx.spawn(async move |cx| {
+        if opened.await.is_err() {
+            return;
+        }
+        cx.update(|cx| {
+            if let Some(main) = main_window(cx) {
+                apply_main_menu_command(cx, main, command);
+            }
+        });
+    })
+    .detach();
+}
+
+fn apply_main_menu_command(cx: &mut App, main: MainWindow, command: MainMenuCommand) {
+    let _ = main.handle.update(cx, |_, window, cx| {
+        let _ = main.view.update(cx, |view, cx| {
+            match command {
+                MainMenuCommand::OpenSettings(tab) => {
+                    view.open_settings(tab, cx);
+                }
+                MainMenuCommand::CheckUpdates => {
+                    view.open_settings(crate::ui::settings_modal::SettingsTab::About, cx);
+                    view.check_updates(true, false, cx);
+                }
+            }
+            // 从 Dock / 后台隐藏状态点击菜单打开设置时，恢复并置前主窗。
+            crate::platform::shortcut_window::set_main_window_visible(window, cx, true, None);
+        });
+    });
 }
 
 /// 打开主窗口（首次启动与 macOS 关窗后点 Dock 重开共用）。
