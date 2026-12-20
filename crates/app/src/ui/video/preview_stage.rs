@@ -10,10 +10,7 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::*;
 
 use crate::AppView;
-use crate::palette::inner_border_radius;
 use crate::platform::webview::VideoViewportProbe;
-use crate::state::quiet::ApplePreviewPhase;
-use crate::ui::metrics;
 use crate::ui::widgets::{TextButtonKind, icon_el, text_button};
 use crate::ui::video::fit_video_box;
 
@@ -103,6 +100,7 @@ impl AppView {
         index: usize,
         avail_w: f32,
         avail_h: f32,
+        top_inset: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -110,7 +108,11 @@ impl AppView {
             return div().size_full().into_any_element();
         };
         let p = self.palette;
-        let dark_bg: Hsla = rgb(0x0E1014).into();
+        let stage_bg = if p.is_dark {
+            crate::palette::mix(p.canvas, p.raised, 0.55)
+        } else {
+            p.canvas
+        };
         let webview_failed = if ui.active {
             match self.snapshot_webview.state() {
                 crate::snapshot_webview::SnapshotState::Failed(message) => Some(message),
@@ -127,25 +129,25 @@ impl AppView {
             && note_target.is_some()
             && self.quicklook_video_uses_host_timeline();
         let bar_space = if show_host_bar { 46.0 } else { 0.0 };
+        let top_inset = top_inset.clamp(0.0, (avail_h - 60.0).max(0.0));
         let (box_w, box_h) = fit_video_box(
             ui.width,
             ui.height,
             avail_w,
-            (avail_h - bar_space).max(60.0),
+            (avail_h - top_inset - bar_space).max(60.0),
+            window.scale_factor(),
         );
-        let radius = 8.0f32;
-        let media_radius = inner_border_radius(radius, 1.0);
         let duration_text = fullfold_core::quiet_gallery::format_duration_ms(ui.duration_ms)
             .unwrap_or_else(|| crate::i18n::t("视频").to_string());
 
+        // 视频承载面统一方角：与原生 WebView 同策略，避免圆角壳 / 直角层错配。
         let mut stage = div()
             .id(format!("pv-stage:{}", ui.key))
             .relative()
             .w(px(box_w))
             .h(px(box_h))
-            .rounded(px(radius))
             .overflow_hidden()
-            .bg(dark_bg)
+            .bg(stage_bg)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
 
         if let Some(poster) = ui.poster.clone() {
@@ -154,7 +156,6 @@ impl AppView {
                     .absolute()
                     .inset_0()
                     .size_full()
-                    .rounded(px(media_radius))
                     .object_fit(ObjectFit::Contain)
                     .image_cache(&self.library.image_cache),
             );
@@ -347,7 +348,8 @@ impl AppView {
         let mut out = v_flex()
             .size_full()
             .items_center()
-            .justify_center();
+            .justify_center()
+            .pt(px(top_inset));
         if show_host_bar && let Some(target) = note_target {
             let notes = self.media_notes_video_bar_model(
                 &target,

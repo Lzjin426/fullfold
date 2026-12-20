@@ -234,20 +234,20 @@ fn download_orb_error_state_persists_for_retry_and_close_guard_cancels_all() {
 #[::core::prelude::v1::test]
 fn aspect_ratio_geometry_has_zero_black_bars_for_16_9_9_16_and_21_9() {
     // 1) 16:9 横屏：贴满列宽 680，高度 383，误差 < 1%。
-    let (w16, h16) = inline_video_box(1920, 1080, 680.0, 800.0, None);
-    assert_eq!((w16, h16), (680.0, 383.0));
+    let (w16, h16) = inline_video_box(1920, 1080, 680.0, 800.0, None, 2.0);
+    assert_eq!((w16, h16), (680.0, 382.5));
     assert!((w16 / h16 - 16.0 / 9.0).abs() < 0.02);
     assert_eq!(aspect_label(1920, 1080), "16:9");
 
     // 2) 9:16 竖屏：高度限制在 560，宽度同步收缩到 315 居中显示（左右零黑边！）。
-    let (w9, h9) = inline_video_box(720, 1280, 680.0, 800.0, None);
+    let (w9, h9) = inline_video_box(720, 1280, 680.0, 800.0, None, 2.0);
     assert_eq!(h9, 560.0);
     assert_eq!(w9, 315.0);
     assert!((w9 / h9 - 9.0 / 16.0).abs() < 0.01);
     assert_eq!(aspect_label(720, 1280), "9:16");
 
     // 3) 21:9 超宽：贴满列宽 680，高度精确匹配 287（上下零黑边！）。
-    let (w21, h21) = inline_video_box(2560, 1080, 680.0, 800.0, None);
+    let (w21, h21) = inline_video_box(2560, 1080, 680.0, 800.0, None, 2.0);
     assert_eq!(w21, 680.0);
     assert_eq!(h21, 287.0);
     assert!((w21 / h21 - 2560.0 / 1080.0).abs() < 0.02);
@@ -256,7 +256,7 @@ fn aspect_ratio_geometry_has_zero_black_bars_for_16_9_9_16_and_21_9() {
     // 4) 灯箱在三种比例下均严丝合缝贴合。
     for (sw, sh) in [(1920, 1080), (1080, 1920), (2560, 1080)] {
         let expected = effective_aspect_ratio(sw, sh);
-        let (lw, lh) = lightbox_video_box(sw, sh, 1280.0, 800.0);
+        let (lw, lh) = lightbox_video_box(sw, sh, 1280.0, 800.0, 2.0);
         assert!(
             ((lw / lh) - expected).abs() < 0.03,
             "lightbox ratio mismatch for {sw}x{sh}: {lw}x{lh}"
@@ -1531,4 +1531,69 @@ fn failure_cards_offer_retry_and_open_page_and_cancel_is_structured() {
             && guard.contains("self.video.close_guard_count = count;"),
         "退出守护必须按即时活跃任务集合同步计数"
     );
+}
+
+
+#[::core::prelude::v1::test]
+fn video_scroll_ipc_is_parsed_clamped_and_rejects_invalid_payloads() {
+    use crate::platform::webview::{VideoIpcEvent, VideoPage, VideoPlayerOptions};
+    assert_eq!(
+        crate::platform::webview::parse_video_ipc_message(
+            r#"{"type":"video-scroll","video_id":"v1","dy":-37.5}"#
+        ),
+        Some(VideoIpcEvent::Scroll {
+            video_id: "v1".into(),
+            delta_y: -37.5,
+        }),
+        "宿主必须能收到视频页回传的滚动增量"
+    );
+    assert_eq!(
+        crate::platform::webview::parse_video_ipc_message(
+            r#"{"type":"video-scroll","video_id":"v1","dy":99999}"#
+        ),
+        Some(VideoIpcEvent::Scroll {
+            video_id: "v1".into(),
+            delta_y: 2000.0,
+        }),
+        "单次滚动增量必须有上限，避免异常输入把正文甩飞"
+    );
+    for bad in [
+        r#"{"type":"video-scroll","video_id":"v1"}"#,
+        r#"{"type":"video-scroll","dy":10}"#,
+        r#"{"type":"video-scroll","video_id":"../bad","dy":10}"#,
+        r#"{"type":"video-scroll","video_id":"v1","dy":"10"}"#,
+    ] {
+        assert_eq!(
+            crate::platform::webview::parse_video_ipc_message(bad),
+            None,
+            "非法滚动消息必须被忽略：{bad}"
+        );
+    }
+
+    let html = crate::platform::webview::video_player::render_player_html(
+        &VideoPage {
+            video_id: "v1".into(),
+            file: "videos/v1.mp4".into(),
+            poster: None,
+            title: "示例".into(),
+            autoplay: false,
+            resume_ms: None,
+            is_gif: false,
+            native_controls: true,
+        },
+        &VideoPlayerOptions::default(),
+        7,
+        true,
+    );
+    assert!(
+        !html.contains("#0e1014"),
+        "播放页不得再铺深色底，否则黑线/底色环会重新出现"
+    );
+    assert!(
+        html.contains("background:transparent"),
+        "视频页底色必须透明，交给 GPUI 外框统一填充"
+    );
+    for expected in ["syncFit", "objectFit", "addEventListener('wheel'", "video-scroll", "preventDefault"] {
+        assert!(html.contains(expected), "播放页应包含 {expected}");
+    }
 }

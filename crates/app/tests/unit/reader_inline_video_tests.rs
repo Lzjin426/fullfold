@@ -269,24 +269,24 @@ fn legacy_single_slot_prepends_v0_and_preserves_highlight_offsets() {
 }
 
 #[::core::prelude::v1::test]
-fn viewport_guard_unloads_when_scrolled_out_or_clipped_by_toolbar() {
+fn viewport_guard_keeps_playing_and_clips_instead_of_unloading_on_scroll() {
     let scroll = ScrollViewportProbe {
         origin: (320.0, 110.0),
         size: (740.0, 600.0),
         scale: 2.0,
         paint_gen: 12,
     };
-    // 刚激活当帧：等待首帧绘制，不提前误卸载。
+    // 刚激活当帧：等待首帧绘制，不提前误判。
     assert_eq!(
         evaluate_inline_video_guard(VideoViewportProbe::default(), scroll, 11, 12),
         InlineVideoGuard::WaitingFirstPaint
     );
-    // 激活后连过 3 帧仍未绘制（在屏外）：立即卸载。
+    // 激活后连过 3 帧仍未绘制（在屏外）：仅标记离屏，不卸载播放器。
     assert_eq!(
         evaluate_inline_video_guard(VideoViewportProbe::default(), scroll, 10, 13),
-        InlineVideoGuard::UnloadOutOfBounds
+        InlineVideoGuard::Offscreen
     );
-    // 完整落在 scroll 可视区内：允许显示。
+    // 完整落在 scroll 可视区内：允许显示且无需裁剪。
     let visible = VideoViewportProbe {
         origin: (360.0, 150.0),
         size: (660.0, 360.0),
@@ -297,16 +297,26 @@ fn viewport_guard_unloads_when_scrolled_out_or_clipped_by_toolbar() {
         evaluate_inline_video_guard(visible, scroll, 10, 13),
         InlineVideoGuard::Visible
     );
-    // 上边越出 scroll.top（即将盖住顶部工具栏）：立即卸载！
+    assert_eq!(
+        crate::platform::webview::inline_video_clip_rect(visible, scroll).map(|r| {
+            (r.x, r.y, r.w, r.h)
+        }),
+        Some((360.0, 150.0, 660.0, 360.0))
+    );
+    // 上边越出 scroll.top：仍保留 Visible，由原生裁剪扣除工具栏区域。
     let clipped_top = VideoViewportProbe {
         origin: (360.0, 105.0),
         ..visible
     };
     assert_eq!(
         evaluate_inline_video_guard(clipped_top, scroll, 10, 13),
-        InlineVideoGuard::UnloadOutOfBounds
+        InlineVideoGuard::Visible
     );
-    // 下边越出 scroll.bottom（即将盖住底部标签栏）：立即卸载！
+    let clipped = crate::platform::webview::inline_video_clip_rect(clipped_top, scroll)
+        .expect("部分露出仍应有裁剪交集");
+    assert_eq!((clipped.x, clipped.y), (360.0, 110.0));
+    assert_eq!((clipped.w, clipped.h), (660.0, 355.0));
+    // 下边越出 scroll.bottom：同样由裁剪收敛到视口内。
     let clipped_bottom = VideoViewportProbe {
         origin: (360.0, 400.0),
         size: (660.0, 320.0),
@@ -314,16 +324,27 @@ fn viewport_guard_unloads_when_scrolled_out_or_clipped_by_toolbar() {
     };
     assert_eq!(
         evaluate_inline_video_guard(clipped_bottom, scroll, 10, 13),
-        InlineVideoGuard::UnloadOutOfBounds
+        InlineVideoGuard::Visible
     );
-    // 本帧未绘制（scroll.paint_gen > video.paint_gen，已滚出虚拟列表）：立即卸载！
+    // 完全滚出视口：Offscreen（隐藏原生层但保留播放实例）。
+    let scrolled_away = VideoViewportProbe {
+        origin: (360.0, 800.0),
+        size: (660.0, 360.0),
+        ..visible
+    };
+    assert_eq!(
+        evaluate_inline_video_guard(scrolled_away, scroll, 10, 13),
+        InlineVideoGuard::Offscreen
+    );
+    assert!(crate::platform::webview::inline_video_clip_rect(scrolled_away, scroll).is_none());
+    // 本帧未绘制（scroll.paint_gen > video.paint_gen，已滚出虚拟列表）：仅离屏隐藏。
     let scrolled_out = VideoViewportProbe {
         paint_gen: 11,
         ..visible
     };
     assert_eq!(
         evaluate_inline_video_guard(scrolled_out, scroll, 10, 13),
-        InlineVideoGuard::UnloadOutOfBounds
+        InlineVideoGuard::Offscreen
     );
 }
 
@@ -356,13 +377,13 @@ fn video_download_four_phase_and_speed_formatting() {
 #[::core::prelude::v1::test]
 fn video_poster_isolation_and_height_clamping() {
     // 竖屏 9:16 视频夹紧到一屏 max_h = (800 - 140).clamp(240, 560) = 560。
-    let portrait_h = video_block_height(720, 1280, 680.0, 800.0, None);
+    let portrait_h = video_block_height(720, 1280, 680.0, 800.0, None, 2.0);
     assert_eq!(portrait_h, 560.0);
-    // 16:9 横屏按列宽等比计算：680 * 9 / 16 = 382.5 -> 383。
-    let landscape_h = video_block_height(1920, 1080, 680.0, 800.0, None);
-    assert_eq!(landscape_h, 383.0);
+    // 16:9 横屏按物理像素等比计算：2x 屏 680 宽 = 1360px → 765px = 382.5pt。
+    let landscape_h = video_block_height(1920, 1080, 680.0, 800.0, None, 2.0);
+    assert_eq!(landscape_h, 382.5);
     // 缺失宽高默认 16:9。
-    assert_eq!(video_block_height(0, 0, 680.0, 800.0, None), 383.0);
+    assert_eq!(video_block_height(0, 0, 680.0, 800.0, None, 2.0), 382.5);
 
     // 多视频条目视频没有 poster 时返回 None，绝不串用文章 cover。
     let dir = std::env::temp_dir().join(format!("fullfold-vid-poster-{}", std::process::id()));
@@ -431,11 +452,11 @@ fn b2_followup_frame_triggers_on_scroll_resize_and_stale_video_probe() {
         scale: 2.0,
         paint_gen: 12,
     };
-    // 稳定在视口内且本帧已绘制、视口未变：不空转请求下一帧。
+    // 稳定在视口内、已同步且本帧已绘制、视口未变：不空转请求下一帧。
     assert!(!inline_video_needs_followup_frame(
-        prev, next_same, visible, 12
+        prev, next_same, visible, visible, false, 12
     ));
-    // 刚滚出虚拟列表：video.paint_gen 落后于本帧 → 必须补帧让下一帧卸载 WebView。
+    // 刚滚出虚拟列表：video.paint_gen 落后于本帧且尚未隐藏 → 必须补帧触发离屏裁剪。
     let scrolled_out = VideoViewportProbe {
         paint_gen: 11,
         ..visible
@@ -444,9 +465,28 @@ fn b2_followup_frame_triggers_on_scroll_resize_and_stale_video_probe() {
         prev,
         next_same,
         scrolled_out,
+        visible,
+        false,
         12
     ));
-    // 缩窗导致 scroll 底边收窄：必须补帧立即触发越界裁决，消除停帧穿透底栏。
+    // 已经落定为离屏且探针不变：停止补帧，避免停滚后空转。
+    assert!(!inline_video_needs_followup_frame(
+        prev,
+        next_same,
+        scrolled_out,
+        scrolled_out,
+        true,
+        13
+    ));
+    // 滚动使视频块位置变化（探针与上次同步不同）：补一帧重新对齐原生裁剪。
+    let moved = VideoViewportProbe {
+        origin: (360.0, 170.0),
+        ..visible
+    };
+    assert!(inline_video_needs_followup_frame(
+        prev, next_same, moved, visible, false, 12
+    ));
+    // 缩窗导致 scroll 尺寸变化：必须补帧同步。
     let shrunk_scroll = ScrollViewportProbe {
         size: (740.0, 380.0),
         ..next_same
@@ -455,6 +495,8 @@ fn b2_followup_frame_triggers_on_scroll_resize_and_stale_video_probe() {
         prev,
         shrunk_scroll,
         visible,
+        visible,
+        false,
         12
     ));
     // DPI/scale 变化也必须补帧同步。
@@ -466,6 +508,8 @@ fn b2_followup_frame_triggers_on_scroll_resize_and_stale_video_probe() {
         prev,
         scaled_scroll,
         visible,
+        visible,
+        false,
         12
     ));
 }
@@ -868,90 +912,29 @@ fn b8_coverless_pure_video_derives_dir_and_falls_back_to_clip_video_file() {
 }
 
 #[::core::prelude::v1::test]
-fn item55_reveal_scroll_delta_brings_partially_clipped_video_into_viewport() {
-    use crate::platform::webview::inline_video_reveal_scroll_delta;
-
-    let scroll = ScrollViewportProbe {
-        origin: (560.0, 147.5),
-        size: (800.0, 646.5),
-        scale: 2.0,
-        paint_gen: 12,
-    };
-    // 1) 完整落在视口内：不需要滚动。
-    let inside = VideoViewportProbe {
-        origin: (619.0, 193.0),
-        size: (682.0, 383.0),
-        scale: 2.0,
-        paint_gen: 12,
-    };
-    assert_eq!(inline_video_reveal_scroll_delta(inside, scroll), None);
-
-    // 2) 底边露出视口下缘（794.0）外 80px：应返回正增量把整块视频滚进可视区且不顶出上缘。
-    let bottom_clipped = VideoViewportProbe {
-        origin: (619.0, 491.0),
-        size: (682.0, 383.0),
-        scale: 2.0,
-        paint_gen: 12,
-    };
-    let dy_down = inline_video_reveal_scroll_delta(bottom_clipped, scroll)
-        .expect("底边裁切时应计算向下滚动增量");
-    assert!(dy_down >= 80.0, "dy_down={dy_down}");
-    let shifted_top = bottom_clipped.origin.1 - dy_down;
-    let shifted_bottom = shifted_top + bottom_clipped.size.1;
-    assert!(shifted_top >= scroll.origin.1);
-    assert!(shifted_bottom <= scroll.origin.1 + scroll.size.1);
-
-    // 3) 顶边裁切在视口上缘之上 40px：应返回负增量把整块视频滚下来且不顶出下缘。
-    let top_clipped = VideoViewportProbe {
-        origin: (619.0, 107.5),
-        size: (682.0, 383.0),
-        scale: 2.0,
-        paint_gen: 12,
-    };
-    let dy_up = inline_video_reveal_scroll_delta(top_clipped, scroll)
-        .expect("顶边裁切时应计算向上滚动增量");
-    assert!(dy_up <= -40.0, "dy_up={dy_up}");
-    let shifted_top = top_clipped.origin.1 - dy_up;
-    let shifted_bottom = shifted_top + top_clipped.size.1;
-    assert!(shifted_top >= scroll.origin.1);
-    assert!(shifted_bottom <= scroll.origin.1 + scroll.size.1);
-
-    // 4) 视频本身高于视口或零尺寸探针：返回 None，绝不误滚。
-    let too_tall = VideoViewportProbe {
-        origin: (619.0, 140.0),
-        size: (682.0, 700.0),
-        scale: 2.0,
-        paint_gen: 12,
-    };
-    assert_eq!(inline_video_reveal_scroll_delta(too_tall, scroll), None);
-    assert_eq!(
-        inline_video_reveal_scroll_delta(VideoViewportProbe::default(), scroll),
-        None
-    );
-}
-
-#[::core::prelude::v1::test]
-fn item55_inline_play_error_and_autoscroll_state_lifecycle() {
+fn item55_inline_play_error_and_offscreen_state_lifecycle() {
     let mut state = crate::state::video::VideoState::default();
     state.paint_gen = 5;
     state.activate_video("cap_1".into(), "v1".into());
-    assert!(state.active_video_autoscroll_pending);
+    assert!(!state.active_video_offscreen);
     assert_eq!(state.inline_play_error_for("cap_1", "v1"), None);
 
     // 写入内嵌播放错误：自动卸载活跃槽位，保留对应槽位错误文案，不串污染其它槽位。
     state.set_inline_play_error("cap_1".into(), "v1".into(), "无法初始化播放器".into());
     assert!(state.active_video.is_none());
-    assert!(!state.active_video_autoscroll_pending);
+    assert!(!state.active_video_offscreen);
     assert_eq!(
         state.inline_play_error_for("cap_1", "v1"),
         Some("无法初始化播放器")
     );
     assert_eq!(state.inline_play_error_for("cap_1", "v2"), None);
 
-    // 再次激活或显式清除时必须清空旧错误并重新武装首帧滚入标记。
+    // 再次激活或显式清除时必须清空旧错误并复位离屏/同步探针。
     state.activate_video("cap_1".into(), "v1".into());
+    state.active_video_offscreen = true;
+    state.activate_video("cap_1".into(), "v1".into());
+    assert!(!state.active_video_offscreen);
     assert_eq!(state.inline_play_error_for("cap_1", "v1"), None);
-    assert!(state.active_video_autoscroll_pending);
 
     state.set_inline_play_error("cap_1".into(), "v1".into(), "路径无效".into());
     state.clear_inline_play_error();
@@ -1170,4 +1153,68 @@ fn legacy_multi_video_prefix_hides_successors_and_groups_as_one_run() {
     assert_eq!(run[0].video_id, "v0");
     assert_eq!(run[1].video_id, "v1");
     assert_eq!(run[2].video_id, "v2");
+}
+
+
+#[::core::prelude::v1::test]
+fn logical_rect_clip_helpers_subtract_overlays_and_keep_partial_video_visible() {
+    use crate::platform::webview::{
+        LogicalRect, inline_video_clip_rect, intersect_logical_rects, subtract_logical_rects,
+    };
+
+    let clip = inline_video_clip_rect(
+        VideoViewportProbe {
+            origin: (100.0, 40.0),
+            size: (640.0, 360.0),
+            scale: 2.0,
+            paint_gen: 1,
+        },
+        ScrollViewportProbe {
+            origin: (0.0, 100.0),
+            size: (800.0, 500.0),
+            scale: 2.0,
+            paint_gen: 1,
+        },
+    )
+    .expect("部分露出的视频必须与滚动视口有交集");
+    assert_eq!(clip, LogicalRect::new(100.0, 100.0, 640.0, 300.0));
+
+    let gone = inline_video_clip_rect(
+        VideoViewportProbe {
+            origin: (100.0, 0.0),
+            size: (640.0, 360.0),
+            scale: 2.0,
+            paint_gen: 1,
+        },
+        ScrollViewportProbe {
+            origin: (0.0, 500.0),
+            size: (800.0, 500.0),
+            scale: 2.0,
+            paint_gen: 1,
+        },
+    );
+    assert_eq!(gone, None, "完全滚出滚动视口时没有可裁出的交集");
+
+    let keep = LogicalRect::new(0.0, 0.0, 800.0, 600.0);
+    let pieces = subtract_logical_rects(keep, &[LogicalRect::new(500.0, 100.0, 200.0, 400.0)]);
+    assert_eq!(pieces.len(), 4, "内嵌遮挡矩形需切成互不重叠的上下左右四块可见区域");
+    assert_eq!(pieces[0], LogicalRect::new(0.0, 0.0, 800.0, 100.0));
+    assert_eq!(pieces[1], LogicalRect::new(0.0, 500.0, 800.0, 100.0));
+    assert_eq!(pieces[2], LogicalRect::new(0.0, 100.0, 500.0, 400.0));
+    assert_eq!(pieces[3], LogicalRect::new(700.0, 100.0, 100.0, 400.0));
+    let area: f32 = pieces.iter().map(|r| r.w * r.h).sum();
+    assert!((area - (800.0 * 600.0 - 200.0 * 400.0)).abs() < 0.01);
+    assert_eq!(
+        subtract_logical_rects(LogicalRect::new(0.0, 0.0, 100.0, 100.0), &[keep]),
+        Vec::new(),
+        "被完全遮挡时返回空列表"
+    );
+    assert_eq!(
+        intersect_logical_rects(
+            LogicalRect::new(0.0, 0.0, 10.0, 10.0),
+            LogicalRect::new(10.0, 0.0, 10.0, 10.0)
+        ),
+        None,
+        "相邻无边矩形不算正面积交集"
+    );
 }

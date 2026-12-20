@@ -231,6 +231,12 @@ impl AppView {
         };
         let is_video = self.preview_media_is_video(index);
         let canvas = if is_video {
+            let center_x = self.chrome.sidebar_spring.value.max(0.0)
+                + (self.collection.content_w - 1.0) * 0.5;
+            let stage_avail_w = self.media_notes_video_avail_w(
+                center_x,
+                (self.collection.content_w - 96.0).max(160.0),
+            );
             div()
                 .id("detail:video-canvas")
                 .relative()
@@ -240,8 +246,9 @@ impl AppView {
                 .bg(stage_bg)
                 .child(self.render_preview_video_stage(
                     index,
-                    (self.collection.content_w - 96.0).max(160.0),
+                    stage_avail_w,
                     (canvas_h - 24.0).max(120.0),
+                    52.0,
                     window,
                     cx,
                 ))

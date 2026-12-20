@@ -382,6 +382,7 @@ fn video_mode_visibility_and_player_page() {
         origin: (0.0, 0.0),
         size: (640.0, 360.0),
         scale: 1.0,
+        clip_rects: None,
         release_focus: false,
     };
     let job = host.sync(&frame).create.expect("视频模式应请求创建");
@@ -450,6 +451,7 @@ fn occluded_video_first_mount_and_reload_defer_autoplay_until_unoccluded() {
         origin: (0.0, 0.0),
         size: (640.0, 360.0),
         scale: 1.0,
+        clip_rects: None,
         release_focus: false,
     };
 
@@ -669,6 +671,7 @@ fn frame_snapshot(item: &str) -> SnapshotFrame {
         origin: (0.0, 0.0),
         size: (640.0, 480.0),
         scale: 1.0,
+        clip_rects: None,
         release_focus: false,
     }
 }
@@ -678,30 +681,33 @@ fn applied_state_reapplies_visibility_after_suspend() {
     // 回归：挂起后 30 秒内切回，若 `applied` 仍记着 visible=true，
     // 就会跳过 set_visible(true) → 永久白屏。
     let mut applied = AppliedState::default();
-    assert_eq!(applied.plan((0, 0, 1120, 840), true, None), (true, true, true));
-    assert_eq!(applied.plan((0, 0, 1120, 840), true, None), (false, false, false));
+    assert_eq!(applied.plan((0, 0, 1120, 840), true), (true, true));
+    assert_eq!(applied.plan((0, 0, 1120, 840), true), (false, false));
     // 真正隐藏（挂起）时先下发 false，再清空记录
-    assert_eq!(applied.plan((0, 0, 1120, 840), false, None), (false, true, false));
+    assert_eq!(applied.plan((0, 0, 1120, 840), false), (false, true));
     applied.reset();
     assert_eq!(applied.visible(), None);
     // 恢复：必须重新下发尺寸与可见性
-    assert_eq!(applied.plan((0, 0, 1120, 840), true, None), (true, true, true));
+    assert_eq!(applied.plan((0, 0, 1120, 840), true), (true, true));
 }
 
 #[test]
-fn applied_state_rounds_player_child_and_tracks_size() {
+fn applied_state_tracks_native_clip_changes_without_duplicate_calls() {
     let mut applied = AppliedState::default();
-    // 视频模式首帧：尺寸、可见、圆角一起下发。
-    assert_eq!(applied.plan((0, 0, 1120, 840), true, Some(18)), (true, true, true));
-    // 状态稳定：什么都不发。
-    assert_eq!(applied.plan((0, 0, 1120, 840), true, Some(18)), (false, false, false));
-    // 视频模式尺寸变化：圆角区域绑定窗口尺寸，必须随尺寸重建。
-    assert_eq!(applied.plan((0, 0, 1120, 700), true, Some(18)), (true, false, true));
-    // 切回快照模式：清除圆角区域，之后不再下发。
-    assert_eq!(applied.plan((0, 0, 1120, 700), true, None), (false, false, true));
-    assert_eq!(applied.plan((0, 0, 1120, 700), true, None), (false, false, false));
-    // 再切回视频模式：重新下发圆角。
-    assert_eq!(applied.plan((0, 0, 1120, 700), true, Some(18)), (false, false, true));
+    let clip = vec![(0, 0, 640, 300)];
+    // 首帧裁剪区域下发一次，稳定后不重复。
+    assert!(applied.plan_clip(Some(clip.clone())));
+    assert!(!applied.plan_clip(Some(clip.clone())));
+    // 滚动导致交集变化：重新下发。
+    assert!(applied.plan_clip(Some(vec![(0, 40, 640, 260)])));
+    // 完全滚出视口：空区域表示隐藏。
+    assert!(applied.plan_clip(Some(Vec::new())));
+    // 恢复完整显示：清除裁剪。
+    assert!(applied.plan_clip(None));
+    assert!(!applied.plan_clip(None));
+    // reset 后未知状态必须重新下发。
+    applied.reset();
+    assert!(applied.plan_clip(Some(clip)));
 }
 
 #[test]
@@ -710,7 +716,7 @@ fn suspend_invalidates_pending_create_and_clears_applied() {
     let frame = frame_snapshot("cap_1");
     let job = host.sync(&frame).create.expect("应请求创建");
     // 模拟「此前已经显示过」
-    host.applied_mut().plan((0, 0, 1120, 840), true, None);
+    host.applied_mut().plan((0, 0, 1120, 840), true);
     assert_eq!(host.applied_mut().visible(), Some(true));
 
     let clean = SnapshotFrame {
@@ -728,7 +734,7 @@ fn suspend_invalidates_pending_create_and_clears_applied() {
     assert!(host.create_is_current(job2.generation, "cap_1"));
     assert!(!host.create_is_current(job.generation, "cap_1"));
     // 恢复可见：plan 必须要求重新下发 set_visible
-    let (_, set_visible, _) = host.applied_mut().plan((0, 0, 1120, 840), true, None);
+    let (_, set_visible) = host.applied_mut().plan((0, 0, 1120, 840), true);
     assert!(set_visible);
 }
 
@@ -783,6 +789,7 @@ fn host_never_creates_before_measuring() {
         origin: (0.0, 0.0),
         size: (0.0, 0.0),
         scale: 1.0,
+        clip_rects: None,
         release_focus: false,
     };
     assert!(host.sync(&frame).create.is_none(), "0×0 不该创建 WebView");

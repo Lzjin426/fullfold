@@ -47,6 +47,20 @@ pub(crate) fn quicklook_image_scrim_alpha(alpha: f32) -> f32 {
 /// 图片快看控件几何（逻辑像素）：渲染与原生虚化保护区共用同一份尺寸。
 pub(crate) const QUICKLOOK_IMAGE_CLOSE_INSET: f32 = 20.0;
 pub(crate) const QUICKLOOK_IMAGE_CLOSE_SIZE: f32 = 34.0;
+
+/// 图片快看右上角关闭键的实际右内缩：窗口控制按钮在右侧时整体左移避让。
+pub(crate) fn quicklook_close_right_inset() -> f32 {
+    crate::platform::caps::topbar_right_inset(QUICKLOOK_IMAGE_CLOSE_INSET)
+}
+
+/// 卡片/浮层右上角控件需要为窗口控制按钮额外让出的水平内边距。
+pub(crate) fn window_controls_overlap_pad(viewport_w: f32, rect_right: f32) -> f32 {
+    if !crate::platform::caps().window_controls_on_right {
+        return 0.0;
+    }
+    let controls_left = viewport_w - crate::WINDOW_CONTROLS_W;
+    (rect_right - (controls_left - 8.0)).max(0.0)
+}
 pub(crate) const QUICKLOOK_IMAGE_STEP_INSET: f32 = 18.0;
 pub(crate) const QUICKLOOK_IMAGE_STEP_SIZE: f32 = 34.0;
 pub(crate) const QUICKLOOK_IMAGE_CTRL_H: f32 = 40.0;
@@ -70,7 +84,7 @@ pub(crate) fn image_quicklook_glass_holes(
     use crate::quicklook_glass::BlurHole;
     let mut holes = Vec::with_capacity(5);
     holes.push(BlurHole::rounded(
-        viewport_w - QUICKLOOK_IMAGE_CLOSE_INSET - QUICKLOOK_IMAGE_CLOSE_SIZE,
+        viewport_w - quicklook_close_right_inset() - QUICKLOOK_IMAGE_CLOSE_SIZE,
         QUICKLOOK_IMAGE_CLOSE_INSET,
         QUICKLOOK_IMAGE_CLOSE_SIZE,
         QUICKLOOK_IMAGE_CLOSE_SIZE,
@@ -256,8 +270,8 @@ pub(crate) const fn folder_add_action(_space: AppSpace) -> FolderAddAction {
 mod tests {
     use super::{
         copyable_source_url, folder_add_action, folder_color_popover_menu, image_quicklook_glass_holes,
-        is_folder_color_popover_name, quicklook_card_rect, quicklook_image_scrim_alpha, scrim_alphas,
-        FolderAddAction,
+        is_folder_color_popover_name, quicklook_card_rect, quicklook_close_right_inset,
+        quicklook_image_scrim_alpha, scrim_alphas, FolderAddAction,
     };
     use crate::AppSpace;
     use gpui_kit::{point, px};
@@ -350,7 +364,16 @@ mod tests {
         let ctrl = crate::ui::image_viewer::ViewerRect::new(810.0, 1023.0, 260.0, 40.0);
         let holes = image_quicklook_glass_holes(1920.0, 1080.0, 11, Some(image), Some(ctrl));
         assert_eq!(holes.len(), 5, "主图 + 关闭 + 左右切图 + 底部胶囊");
-        assert_eq!(holes[0], crate::quicklook_glass::BlurHole::rounded(1866.0, 20.0, 34.0, 34.0, 17.0));
+        assert_eq!(
+            holes[0],
+            crate::quicklook_glass::BlurHole::rounded(
+                1920.0 - quicklook_close_right_inset() - 34.0,
+                20.0,
+                34.0,
+                34.0,
+                17.0
+            )
+        );
         assert_eq!(holes[1], crate::quicklook_glass::BlurHole::rounded(18.0, 523.0, 34.0, 34.0, 17.0));
         assert_eq!(holes[2], crate::quicklook_glass::BlurHole::rounded(1868.0, 523.0, 34.0, 34.0, 17.0));
         assert_eq!(holes[3], crate::quicklook_glass::BlurHole::rounded(810.0, 1023.0, 260.0, 40.0, 12.0));
@@ -358,7 +381,7 @@ mod tests {
         // 单图时不生成左右切图孔；胶囊未实测前按居中保守区域保护。
         let single = image_quicklook_glass_holes(1360.0, 860.0, 1, None, None);
         assert_eq!(single.len(), 2);
-        assert_eq!(single[0].x, 1360.0 - 20.0 - 34.0);
+        assert_eq!(single[0].x, 1360.0 - quicklook_close_right_inset() - 34.0);
         assert_eq!(single[1].w, 220.0);
         assert!((single[1].x - (1360.0 - 220.0) * 0.5).abs() < 0.01);
     }

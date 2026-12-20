@@ -25,7 +25,7 @@ impl NativeWebView for Live {
         Ok(())
     }
 
-    fn set_corner_radius(&self, _radius: Option<u32>) -> Result<(), String> {
+    fn set_clip_rects(&self, _rects: Option<&[(i32, i32, u32, u32)]>) -> Result<(), String> {
         Ok(())
     }
 

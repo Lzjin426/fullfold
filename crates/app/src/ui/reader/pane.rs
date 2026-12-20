@@ -451,8 +451,9 @@ impl AppView {
                 self.devtools_hub.rects.reader_header.clone(),
             ));
         }
+        // 视频放大灯箱打开时隐藏底层顶栏按钮，避免与灯箱右上关闭键重叠。
+        if self.video.lightbox.is_some() { header = div().h(px(52.)).w_full().flex_shrink_0().bg(p.canvas); }
         outer = outer.child(header);
-
         // 活跃原位视频播放期原生子窗口存在：顶栏气泡同样收在 52px 顶栏带内。
         let video_mode = !snapshot_mode
             && self.video.active_video.as_ref().is_some_and(|(aid, _)| {

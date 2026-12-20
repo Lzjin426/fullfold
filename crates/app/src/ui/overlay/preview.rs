@@ -113,6 +113,12 @@ impl AppView {
         let card_inner_r = inner_border_radius(RADIUS_DIALOG, 1.0);
         let mut body = if is_video {
             let body_h = (card_h - 68.0).max(120.0);
+            // 视频舞台避开右上角浮动按钮带（52px）与打开的标注面板右栏。
+            let center_x = dst_x + card_w * 0.5;
+            let stage_avail_w = self.media_notes_video_avail_w(
+                center_x,
+                (card_w - 96.0).max(160.0),
+            );
             div()
                 .id("ql:video-body")
                 .relative()
@@ -123,8 +129,9 @@ impl AppView {
                 .rounded(px(card_inner_r))
                 .child(self.render_preview_video_stage(
                     index,
-                    (card_w - 96.0).max(160.0),
+                    stage_avail_w,
                     body_h,
+                    52.0,
                     window,
                     cx,
                 ))
@@ -227,11 +234,16 @@ impl AppView {
                 );
         }
         // 顶部浮层：左上柔和标题胶囊 + 右上展开详情 / 关闭圆形按钮
+        let controls_pad = crate::ui::overlay::window_controls_overlap_pad(
+            self.viewport_w,
+            dst_x + card_w,
+        );
         let top_overlay = h_flex()
             .absolute()
             .top(px(12.))
             .left(px(14.))
             .right(px(14.))
+            .pr(px(14.0 + controls_pad))
             .items_center()
             .justify_between()
             .gap(px(10.))

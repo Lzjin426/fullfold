@@ -518,6 +518,8 @@ impl AppView {
         let scroll_sink = self.video.scroll_rect_probe.clone();
         let video_sink = self.video.video_rect_probe.clone();
         let has_active_video = self.video.active_video.is_some();
+        let synced_video = self.video.video_synced_probe;
+        let video_offscreen = self.video.active_video_offscreen;
         let paint_gen = self.video.paint_gen;
         let scale = window.scale_factor();
         let scroll_probe = canvas(
@@ -538,6 +540,8 @@ impl AppView {
                         prev,
                         next,
                         video_sink.get(),
+                        synced_video,
+                        video_offscreen,
                         paint_gen,
                     )
                 {

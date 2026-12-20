@@ -161,12 +161,13 @@ impl AppView {
             crate::palette::with_alpha(0x16181D, 0.65 + 0.15 * hover.clamp(0., 1.))
         };
         let close_hover = self.hover_value("ql:close");
+        let close_right = crate::ui::overlay::quicklook_close_right_inset();
         let close_btn = div()
             .id("ql:close")
             .occlude()
             .absolute()
             .top(px(QUICKLOOK_IMAGE_CLOSE_INSET))
-            .right(px(QUICKLOOK_IMAGE_CLOSE_INSET))
+            .right(px(close_right))
             .w(px(QUICKLOOK_IMAGE_CLOSE_SIZE))
             .h(px(QUICKLOOK_IMAGE_CLOSE_SIZE))
             .rounded(px(QUICKLOOK_IMAGE_CLOSE_SIZE * 0.5))

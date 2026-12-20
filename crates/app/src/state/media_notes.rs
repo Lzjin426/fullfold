@@ -212,6 +212,9 @@ pub(crate) struct MediaNotesState {
     /// 视频控制条与进度轨实测矩形（编辑浮卡锚定用）。
     pub bar_bounds: Rc<Cell<Option<ViewerRect>>>,
     pub rail_bounds: Rc<Cell<Option<ViewerRect>>>,
+    /// 标注面板 / 编辑浮卡实测矩形（原生 WebView 裁剪避让用）。
+    pub panel_bounds: Rc<Cell<Option<ViewerRect>>>,
+    pub editor_bounds: Rc<Cell<Option<ViewerRect>>>,
     /// 当前进度轨拖动预览（目标隔离；切换目标/松手后清空）。
     pub rail_drag: Option<VideoRailDrag>,
 }
@@ -245,6 +248,8 @@ impl MediaNotesState {
             context_initialized: false,
             bar_bounds: Rc::new(Cell::new(None)),
             rail_bounds: Rc::new(Cell::new(None)),
+            panel_bounds: Rc::new(Cell::new(None)),
+            editor_bounds: Rc::new(Cell::new(None)),
             rail_drag: None,
         }
     }

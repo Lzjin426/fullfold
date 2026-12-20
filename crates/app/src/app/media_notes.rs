@@ -157,7 +157,9 @@ impl AppView {
             }
         }
         self.media_notes.editor = None;
+        self.media_notes.editor_bounds.set(None);
         self.media_notes.panel_target = None;
+        self.media_notes.panel_bounds.set(None);
         // 切换上下文/媒体使尚未返回的暂停捕获作废，迟到 ACK 会被忽略。
         self.media_notes.pending_pen_capture = None;
         if let Some((target, _)) = &self.media_notes.selected {
@@ -197,6 +199,7 @@ impl AppView {
         };
         self.sync_media_note_editor_text(cx);
         self.media_notes.editor = None;
+        self.media_notes.editor_bounds.set(None);
         let empty = self
             .media_notes
             .drafts
@@ -213,6 +216,7 @@ impl AppView {
         if let Some(editor) = self.media_notes.editor.take() {
             self.media_notes.drafts.remove(&editor.target);
         }
+        self.media_notes.editor_bounds.set(None);
         cx.notify();
     }
 
@@ -254,6 +258,7 @@ impl AppView {
                 cx.notify();
             }
         });
+        self.media_notes.editor_bounds.set(None);
         self.media_notes.editor = Some(NoteEditor {
             target,
             input,
@@ -418,6 +423,7 @@ impl AppView {
         if self.media_notes.panel_target.as_ref() == Some(&target) {
             self.media_notes.panel_target = None;
         } else {
+            self.media_notes.panel_bounds.set(None);
             self.media_notes.panel_target = Some(target);
         }
         cx.notify();
@@ -427,6 +433,7 @@ impl AppView {
     pub(crate) fn close_media_notes_panel(&mut self, cx: &mut Context<Self>) -> bool {
         let had = self.media_notes.panel_target.take().is_some();
         if had {
+            self.media_notes.panel_bounds.set(None);
             cx.notify();
         }
         had

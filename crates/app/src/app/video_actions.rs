@@ -32,6 +32,23 @@ pub(crate) fn record_standalone_progress(video_state: &mut VideoState, video_id:
 }
 
 impl AppView {
+    /// 原位视频页收到的滚轮/触控板纵向增量 → 驱动阅读正文滚动（不触发视频暂停/重载）。
+    pub(crate) fn scroll_inline_reader_by(&mut self, delta_y: f32, cx: &mut Context<Self>) {
+        if !delta_y.is_finite() || delta_y.abs() < 0.05 {
+            return;
+        }
+        let dy = delta_y.clamp(-600.0, 600.0);
+        let Some(tv) = self.clip_reader.as_ref().and_then(|c| c.tv_state.clone()) else {
+            return;
+        };
+        tv.read(cx).list_state().scroll_by(px(dy));
+        if let Some(clip) = &mut self.clip_reader {
+            clip.note_article_scroll();
+        }
+        tv.update(cx, |_, cx| cx.notify());
+        cx.notify();
+    }
+
     /// 解析某视频槽位当前可打开的原网页（视频真实页优先，回退条目来源页）。
     pub(crate) fn resolve_video_source_url(
         &self,
@@ -320,7 +337,8 @@ impl AppView {
             | VideoIpcEvent::ContextMenu { video_id, .. }
             | VideoIpcEvent::State { video_id, .. }
             | VideoIpcEvent::Ended { video_id, .. }
-            | VideoIpcEvent::Paused { video_id, .. } => Some(video_id.as_str()),
+            | VideoIpcEvent::Paused { video_id, .. }
+            | VideoIpcEvent::Scroll { video_id, .. } => Some(video_id.as_str()),
             _ => None,
         };
         let standalone_match = event_video_id.is_some_and(|vid| {
@@ -382,6 +400,10 @@ impl AppView {
                 VideoIpcEvent::ToggleLightbox { .. } | VideoIpcEvent::ContextMenu { .. } => {
                     return;
                 }
+                VideoIpcEvent::Scroll { .. } => {
+                    // 独立预览播放器不驱动正文滚动（滚轮由预览层自身约定处理）。
+                    return;
+                }
                 _ => {}
             }
         }
@@ -392,6 +414,17 @@ impl AppView {
         }
         match event {
             VideoIpcEvent::Ready { .. } => {}
+            VideoIpcEvent::Scroll { video_id, delta_y } => {
+                if self.video.lightbox.is_none()
+                    && self
+                        .video
+                        .active_video
+                        .as_ref()
+                        .is_some_and(|(_, vid)| vid == &video_id)
+                {
+                    self.scroll_inline_reader_by(delta_y, cx);
+                }
+            }
             VideoIpcEvent::Progress { video_id, sec } => {
                 self.video.record_progress(&video_id, sec);
                 if let Some(target) = self

@@ -1,16 +1,17 @@
 //! 媒体标注界面原语：快看/详情轻入口、图上编号定位、右侧记录面板、
 //! 浮动编辑卡与视频进度条笔记控制条。
 
+
 use fullfold_core::media_notes::{note_char_count, MEDIA_NOTE_MAX_CHARS, MEDIA_NOTES_MAX};
 use fullfold_core::{ImageNote, VideoNote};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::Textarea;
-use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use crate::palette::{alpha_mul, Palette, RADIUS_CHIP, RADIUS_CONTROL, RADIUS_NOTIFICATION, RADIUS_PILL};
+use crate::ui::media_notes_panel::append_bounds_probe;
 use crate::state::media_notes::*;
 use crate::state::media_notes_queue::{draft_save_issue, MediaNotesDraftIssue};
 use crate::ui::image_viewer::{ViewerSurface, ViewerRect, ViewerViewport};
@@ -47,7 +48,7 @@ fn note_display_count(notes: &[ImageNote]) -> usize {
     notes.len()
 }
 
-fn panel_icon_button(
+pub(super) fn panel_icon_button(
     p: &Palette,
     id: String,
     icon: IconName,
@@ -275,295 +276,6 @@ impl AppView {
         Some(layer)
     }
 
-    fn media_notes_viewer_area(&self) -> (ViewerRect, bool) {
-        if let Some(vp) = self.viewer_viewport(ViewerSurface::Overlay) {
-            (vp.rect, true)
-        } else {
-            (
-                ViewerRect::new(0.0, 0.0, self.viewport_w.max(1.0), self.viewport_h.max(1.0)),
-                false,
-            )
-        }
-    }
-
-    /// 右侧记录面板（根层绝对定位，避免被预览/滚动容器裁切）。
-    pub(crate) fn render_media_notes_panel(&mut self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
-        let target = self.media_notes_current_target()?;
-        if !self.media_notes.panel_open_for(&target) {
-            return None;
-        }
-        let p = self.palette;
-        let is_video = target.is_video();
-        let notes: Vec<(String, Option<u64>, String)> = match &target {
-            MediaNoteTarget::Image { item_id } => self
-                .media_notes_item(item_id)
-                .map(|item| {
-                    item.image_notes
-                        .iter()
-                        .map(|note| (note.id.clone(), None, note.text.clone()))
-                        .collect()
-                })
-                .unwrap_or_default(),
-            MediaNoteTarget::Video { item_id, video_id } => self
-                .media_notes_item(item_id)
-                .map(|item| {
-                    notes_for_video(&item.video_notes, video_id)
-                        .into_iter()
-                        .map(|note| (note.id, Some(note.at_ms), note.text))
-                        .collect()
-                })
-                .unwrap_or_default(),
-        };
-        let total_count = self
-            .media_notes_item(target.item_id())
-            .map(|item| match target {
-                MediaNoteTarget::Image { .. } => item.image_notes.len(),
-                MediaNoteTarget::Video { .. } => item.video_notes.len(),
-            })
-            .unwrap_or_else(|| notes.len());
-        let count_over_limit = total_count > MEDIA_NOTES_MAX;
-        let has_draft = self.media_notes.drafts.contains_key(&target);
-        let selected = self.media_notes.selected_note_id(&target).map(str::to_string);
-        let (area, has_viewer) = self.media_notes_viewer_area();
-        let panel_w = 292.0_f32.min((self.viewport_w - 24.0).max(180.0));
-        let (x, y) = if has_viewer {
-            (
-                (area.x + area.w - panel_w - 14.0)
-                    .clamp(8.0, (self.viewport_w - panel_w - 8.0).max(8.0)),
-                (area.y + 12.0).clamp(8.0, (self.viewport_h - 160.0).max(8.0)),
-            )
-        } else {
-            (
-                (self.viewport_w - panel_w - 17.0).max(8.0),
-                67.0_f32.min((self.viewport_h - 160.0).max(8.0)),
-            )
-        };
-        let max_h = (self.viewport_h - y - 12.0).clamp(120.0, 430.0);
-
-        let title = if is_video {
-            crate::i18n::t("视频笔记")
-        } else {
-            crate::i18n::t("图片标注")
-        };
-        let mut list = v_flex().w_full().gap(px(6.));
-        for (ix, (note_id, at_ms, text)) in notes.into_iter().enumerate() {
-            let chosen = selected.as_deref() == Some(note_id.as_str());
-            let label = match at_ms {
-                Some(ms) => format_note_timestamp(ms),
-                None => crate::i18n::tf("标注 {n}", &[("n", format!("{}", ix + 1))]),
-            };
-            let click_target = target.clone();
-            let click_id = note_id.clone();
-            let edit_target = target.clone();
-            let edit_id = note_id.clone();
-            let del_target = target.clone();
-            let del_id = note_id.clone();
-            let card_id = format!("media-record:{}:{}", note_id, ix);
-            let probe_key = card_id.clone();
-            let card = v_flex()
-                .id(card_id)
-                .relative()
-                .when_some(crate::ui::video::dev_probe(&probe_key), |d, probe| d.child(probe))
-                .w_full()
-                .p(px(8.))
-                .gap(px(4.))
-                .rounded(px(RADIUS_CONTROL))
-                .bg(p.subtle)
-                .border_1()
-                .border_color(if chosen { p.accent } else { crate::palette::transparent() })
-                .cursor_pointer()
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.media_notes_select_record(
-                        click_target.clone(),
-                        click_id.clone(),
-                        at_ms,
-                        cx,
-                    );
-                }))
-                .child(
-                    h_flex()
-                        .w_full()
-                        .items_center()
-                        .gap(px(2.))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .text_size(px(11.))
-                                .text_color(p.text_tertiary)
-                                .child(label),
-                        )
-                        .child(
-                            panel_icon_button(
-                                &p,
-                                format!("media-edit:{}:{}", note_id, ix),
-                                IconName::Pencil,
-                                p.text_tertiary,
-                                false,
-                            )
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                cx.stop_propagation();
-                                this.media_notes_edit_note(
-                                    edit_target.clone(),
-                                    &edit_id,
-                                    window,
-                                    cx,
-                                );
-                            })),
-                        )
-                        .child(
-                            panel_icon_button(
-                                &p,
-                                format!("media-delete:{}:{}", note_id, ix),
-                                IconName::Trash,
-                                p.text_tertiary,
-                                true,
-                            )
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                cx.stop_propagation();
-                                this.delete_media_note(del_target.clone(), del_id.clone(), cx);
-                            })),
-                        ),
-                )
-                .child(
-                    div()
-                        .w_full()
-                        .text_size(px(12.5))
-                        .line_height(relative(1.5))
-                        .text_color(p.text)
-                        .child(text),
-                );
-            list = list.child(card);
-        }
-
-        let footer = if has_draft {
-            let action_target = target.clone();
-            div().w_full().child(
-                text_button(
-                    &p,
-                    "media-panel-add",
-                    TextButtonKind::Ghost,
-                    self.hover_value("media-panel-add"),
-                )
-                .relative()
-                .when_some(crate::ui::video::dev_probe("media-panel-add"), |d, probe| {
-                    d.child(probe)
-                })
-                .w_full()
-                .justify_start()
-                .cursor_pointer()
-                .child(icon_el(IconName::PenLine, 13., p.text_secondary))
-                .child(crate::i18n::t("继续编辑草稿"))
-                .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                    this.set_hover_target("media-panel-add", if *hovered { 1. } else { 0. });
-                    cx.notify();
-                }))
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    this.media_notes_pen_or_resume(action_target.clone(), window, cx);
-                })),
-            )
-        } else if is_video {
-            let action_target = target.clone();
-            div().w_full().child(
-                text_button(
-                    &p,
-                    "media-panel-add",
-                    TextButtonKind::Ghost,
-                    self.hover_value("media-panel-add"),
-                )
-                .relative()
-                .when_some(crate::ui::video::dev_probe("media-panel-add"), |d, probe| {
-                    d.child(probe)
-                })
-                .w_full()
-                .justify_start()
-                .cursor_pointer()
-                .child(icon_el(IconName::Plus, 13., p.text_secondary))
-                .child(crate::i18n::t("记下当前画面"))
-                .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                    this.set_hover_target("media-panel-add", if *hovered { 1. } else { 0. });
-                    cx.notify();
-                }))
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    this.media_notes_pen_or_resume(action_target.clone(), window, cx);
-                })),
-            )
-        } else {
-            div()
-                .w_full()
-                .text_size(px(12.))
-                .line_height(relative(1.5))
-                .text_color(p.text_tertiary)
-                .child(crate::i18n::t("点击图片上的位置，写下标注。"))
-        };
-
-        let header = h_flex()
-            .w_full()
-            .items_center()
-            .gap(px(6.))
-            .child(
-                div()
-                    .text_size(px(12.5))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(p.text)
-                    .child(title),
-            )
-            .child(
-                div()
-                    .text_size(px(11.))
-                    .text_color(if count_over_limit { p.danger } else { p.text_tertiary })
-                    .child(format!("{total_count}/{MEDIA_NOTES_MAX}")),
-            )
-            .child(div().flex_1())
-            .child(
-                panel_icon_button(
-                    &p,
-                    "media-panel-close".to_string(),
-                    IconName::X,
-                    p.text_tertiary,
-                    false,
-                )
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.close_media_note_editor_stash(cx);
-                    this.media_notes.panel_target = None;
-                    cx.notify();
-                })),
-            );
-
-        let inner = v_flex()
-            .id("media-panel-scroll")
-            .w_full()
-            .max_h(px((max_h - 18.0).max(80.0)))
-            .gap(px(6.))
-            .child(header)
-            .child(list)
-            .child(footer)
-            .overflow_y_scrollbar();
-
-        Some(
-            div()
-                .id("media-notes-panel")
-                .absolute()
-                .left(px(x))
-                .top(px(y))
-                .w(px(panel_w))
-                .p(px(9.))
-                .rounded(px(RADIUS_NOTIFICATION))
-                .bg(p.raised)
-                .border_1()
-                .border_color(p.border)
-                .shadow(popup_shadow(p.is_dark))
-                .occlude()
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-                .on_click(|_, _, cx| cx.stop_propagation())
-                .on_scroll(|_, _, cx| cx.stop_propagation())
-                .child(inner),
-        )
-    }
-
     /// 浮动编辑卡：图片锚定原图点击点，视频锚定进度轨当前时间上方。
     pub(crate) fn render_media_notes_editor(&mut self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let (target, input) = self
@@ -578,15 +290,17 @@ impl AppView {
         let p = self.palette;
         let is_video = target.is_video();
         let width = 275.0_f32.min((self.viewport_w - 24.0).max(180.0));
-        let view = ViewerRect::new(0.0, 0.0, self.viewport_w.max(1.0), self.viewport_h.max(1.0));
+        let full_view = ViewerRect::new(0.0, 0.0, self.viewport_w.max(1.0), self.viewport_h.max(1.0));
+        let rail_bounds = self.media_notes.rail_bounds.get();
+        let bar_bounds = self.media_notes.bar_bounds.get();
         let anchor = if is_video {
             let duration = self.media_notes_effective_video_duration(&target);
             let ratio = video_progress_ratio(draft.at_ms, duration);
-            if let Some(rail) = self.media_notes.rail_bounds.get() {
+            if let Some(rail) = rail_bounds {
                 let (track_x, inner_w) = rail_track_bounds(rail);
                 // 浮卡落在控制条下方，避免被内嵌 WebView 原生子窗口遮挡。
                 (track_x + inner_w * ratio, rail.y + rail.h + 34.0)
-            } else if let Some(bar) = self.media_notes.bar_bounds.get() {
+            } else if let Some(bar) = bar_bounds {
                 (bar.x + bar.w * ratio, bar.y + bar.h + 34.0)
             } else {
                 (
@@ -609,8 +323,24 @@ impl AppView {
             .media_notes_item(target.item_id())
             .and_then(|item| draft_save_issue(&target, &draft, item));
         let editor_h = if save_issue.is_some() { 168.0 } else { 140.0 };
-        let up = is_video && self.media_notes.rail_bounds.get().is_none();
+        let up = is_video && rail_bounds.is_none();
+        let view = if is_video {
+            bar_bounds
+                .or_else(|| {
+                    rail_bounds.map(|rail| {
+                        ViewerRect::new(rail.x, rail.y, rail.w, rail.h + 12.0)
+                    })
+                })
+                .map(|bar| self.media_notes_editor_view(bar))
+                .unwrap_or(full_view)
+        } else {
+            full_view
+        };
         let (x, y) = place_note_editor(anchor, (width, editor_h), view, up);
+        let editor_probe = append_bounds_probe(
+            self.media_notes.editor_bounds.clone(),
+            cx.weak_entity(),
+        );
 
         let shell = div()
             .w_full()
@@ -721,6 +451,7 @@ impl AppView {
                 .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
                 .on_click(|_, _, cx| cx.stop_propagation())
                 .on_scroll(|_, _, cx| cx.stop_propagation())
+                .child(editor_probe)
                 .child(shell)
                 .when_some(issue_text, |card, message| {
                     card.child(
