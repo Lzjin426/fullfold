@@ -308,6 +308,8 @@ pub(crate) struct AppView {
     native_glass: native_glass::NativeSidebarGlass,
     /// macOS 空格快看原生虚化背板。
     quicklook_glass: quicklook_glass::NativeQuicklookBlur,
+    /// macOS 实况照片原生播放视图宿主（PHLivePhotoView）。
+    apple_live_view: platform::apple_photos::AppleLivePhotoView,
     boot: Instant,
     ready_logged: bool,
     /// 开发版测试样例自动播种状态（devtools 状态文件 / E2E 等待用）。
@@ -529,7 +531,6 @@ impl AppView {
             | Msg::ApplePhotosAutoThumb { .. }
             | Msg::ApplePhotosPreview { .. }
             | Msg::ApplePhotosVideoPrepared { .. }
-            | Msg::ApplePhotosLiveVideoPrepared { .. }
             | Msg::QuietFolders { .. }
             | Msg::QuietFolderCreated { .. }
             | Msg::QuietCliDone(..)

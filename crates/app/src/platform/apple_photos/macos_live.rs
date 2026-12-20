@@ -340,7 +340,7 @@ pub(super) fn export_live_photo_video(
                 cancel_data_request(request_id);
                 if let Ok(mut sink) = sink.lock() {
                     sink.finished = true;
-                    sink.close_and_cleanup(true);
+                    sink.close_and_cleanup();
                 }
                 return ThumbOutcome::Failed(
                     crate::i18n::t("原件写入回调异常").to_string(),

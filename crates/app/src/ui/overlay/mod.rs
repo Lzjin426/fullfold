@@ -30,9 +30,14 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use web_time::Instant;
 
-/// 图片快看整窗版式的四周留给切图按钮与底部胶囊的适应边距（顶/底各 55、左/右各 32.5）。
-pub(crate) const QUICKLOOK_IMAGE_FIT_PAD_X: f32 = 32.5;
-pub(crate) const QUICKLOOK_IMAGE_FIT_PAD_Y: f32 = 55.0;
+/// 图片快看整窗版式四周留给按钮与底部胶囊的适应边距（顶/底各 60、左/右各 56）。
+// 适应倍率四周留白：给左上 Live / 右上关闭 / 左右切图 / 底部缩放胶囊让出完整安全区，
+// 让静态图与原生实况视图的矩形都不与 GPUI 控件重叠。
+pub(crate) const QUICKLOOK_IMAGE_FIT_PAD_X: f32 = 56.0;
+pub(crate) const QUICKLOOK_IMAGE_FIT_PAD_Y: f32 = 60.0;
+// 详情画布四周留白：横向避开画布左右切图按钮（12..40），纵向留出呼吸边距。
+pub(crate) const DETAIL_IMAGE_FIT_PAD_X: f32 = 48.0;
+pub(crate) const DETAIL_IMAGE_FIT_PAD_Y: f32 = 16.0;
 
 /// 图片快看遮罩：对齐主稿 `#171c2448`，轻压暗背景但仍可辨认应用内容。
 pub(crate) fn quicklook_image_scrim_alpha(alpha: f32) -> f32 {
@@ -47,6 +52,8 @@ pub(crate) const QUICKLOOK_IMAGE_STEP_SIZE: f32 = 34.0;
 pub(crate) const QUICKLOOK_IMAGE_CTRL_H: f32 = 40.0;
 pub(crate) const QUICKLOOK_IMAGE_CTRL_BOTTOM: f32 = 17.0;
 pub(crate) const QUICKLOOK_IMAGE_CTRL_RADIUS: f32 = 12.0;
+/// 详情画布图片圆角（静态图与原生实况视图共用，避免两处漂移）。
+pub(crate) const DETAIL_IMAGE_RADIUS: f32 = 6.0;
 pub(crate) const QUICKLOOK_IMAGE_RADIUS: f32 = 5.0;
 /// 底部胶囊首帧尚未实测时的保守宽度（下一帧由 canvas 探针写回真实矩形）。
 pub(crate) const QUICKLOOK_IMAGE_CTRL_FALLBACK_W_MULTI: f32 = 320.0;

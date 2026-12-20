@@ -597,13 +597,6 @@ pub enum Job {
         generation: u64,
         cancel: Arc<AtomicBool>,
     },
-    /// Apple 实况照片：按需联网导出伴生视频到本地缓存文件后原位播放。
-    ApplePhotosLiveVideo {
-        local_id: String,
-        dest: PathBuf,
-        generation: u64,
-        cancel: Arc<AtomicBool>,
-    },
     /// Apple 照片一键导入本地图库（照片转高清 JPEG，视频复制原件并生成封面）。
     ApplePhotosImport {
         items: Vec<AppleImportItem>,

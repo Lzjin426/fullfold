@@ -102,10 +102,15 @@ impl AppView {
                     }
                 });
                 let vp = ViewerViewport::new(rect, Some(dims));
-                let vp = if ov.mode == PreviewMode::QuickLook && !is_video {
+                let vp = if !is_video && ov.mode == PreviewMode::QuickLook {
                     vp.with_fit_inset(
                         crate::ui::overlay::QUICKLOOK_IMAGE_FIT_PAD_X,
                         crate::ui::overlay::QUICKLOOK_IMAGE_FIT_PAD_Y,
+                    )
+                } else if !is_video && ov.mode == PreviewMode::Detail {
+                    vp.with_fit_inset(
+                        crate::ui::overlay::DETAIL_IMAGE_FIT_PAD_X,
+                        crate::ui::overlay::DETAIL_IMAGE_FIT_PAD_Y,
                     )
                 } else {
                     vp

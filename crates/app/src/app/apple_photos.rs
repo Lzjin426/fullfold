@@ -65,10 +65,11 @@ impl AppView {
         self.quiet.apple.cancel_video_request();
     }
 
-    /// 同时取消 Apple 预览与视频后台任务（关闭预览 / 切换仓库）。
+    /// 同时取消 Apple 预览、实况与视频后台任务（关闭预览 / 切换仓库）。
     pub(crate) fn cancel_apple_tasks(&mut self) {
         self.cancel_apple_preview_tasks();
         self.cancel_apple_video_task();
+        self.reset_apple_live_playback();
     }
 
     /// 预览切换后同步取消不再是当前 Apple 照片的旧高清请求。

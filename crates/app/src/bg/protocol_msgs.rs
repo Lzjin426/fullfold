@@ -348,12 +348,6 @@ pub enum Msg {
         generation: u64,
         result: AppleFetchOutcome,
     },
-    /// Apple 实况照片伴生视频按需导出结果。
-    ApplePhotosLiveVideoPrepared {
-        local_id: String,
-        generation: u64,
-        result: AppleFetchOutcome,
-    },
     /// Apple 照片按需读取的用户相簿与「最近添加」快照。
     ApplePhotosAlbums {
         repo_id: String,

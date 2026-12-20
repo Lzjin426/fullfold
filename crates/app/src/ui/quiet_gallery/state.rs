@@ -50,6 +50,8 @@ impl AppView {
     }
 
     fn request_quiet_repo_scan_inner(&mut self, repo_id: &str, force_reload: bool) {
+        // 切换/重扫外部仓库：先停掉旧仓实况加载与原生播放，避免后台请求或视图残留。
+        self.reset_apple_live_playback();
         self.quiet.apple.reset_recheck_hint();
         self.cancel_apple_auto_requests();
         // 刷新/重扫前清掉跨目录筛选，避免继续展示旧结果或数量。
@@ -180,6 +182,7 @@ impl AppView {
         let is_apple =
             kind == fullfold_core::config::settings::ExternalRepoKind::ApplePhotos;
         // 同一时刻只保留一条扫描：新请求先取消还在跑的旧任务并推进代际。
+        self.reset_apple_live_playback();
         self.quiet.cancel_auto = false;
         self.cancel_quiet_scan();
         let generation = self.quiet.begin_scan_target(repo_id, is_apple);
@@ -202,6 +205,7 @@ impl AppView {
     /// 权限核验前隐藏旧画面并推进代际：保留会话快照仅供核验证明未变后恢复，
     /// 计数立即收起；核验通过前由 `apple_display_unverified` 全面遮挡。
     pub(crate) fn begin_apple_permission_check(&mut self, repo_id: &str) {
+        self.reset_apple_live_playback();
         self.cancel_apple_auto_requests();
         self.quiet.apple.invalidate_auto_failures();
         self.quiet.thumbs.clear_apple_failures();

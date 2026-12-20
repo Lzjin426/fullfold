@@ -306,7 +306,7 @@ impl AppView {
                 id: "detail:canvas",
                 surface: crate::ui::image_viewer::ViewerSurface::Overlay,
                 asset: crate::ui::image_viewer::ViewerAsset::Preview(asset),
-                image_radius: 6.0,
+                image_radius: crate::ui::overlay::DETAIL_IMAGE_RADIUS,
                 image_border: Some(p.card_border),
                 image_shadow: true,
                 reveal: reveal_card,
@@ -360,7 +360,6 @@ impl AppView {
             if let Some(live_stage) = self.render_apple_live_stage(
                 index,
                 crate::ui::overlay::live_photo::AppleLiveSurface::Detail,
-                window,
                 cx,
             ) {
                 c = c.child(live_stage);

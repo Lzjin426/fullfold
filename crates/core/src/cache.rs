@@ -7,8 +7,23 @@ use std::time::SystemTime;
 
 /// Apple / 视频缩略图缓存（`apple-photos/thumbs` 与 `video-thumbs`）合计上限：128 MB。
 pub const THUMB_CACHE_MAX_BYTES: u64 = 128 * 1024 * 1024;
-/// Apple 高清预览、按需视频与实况伴生视频临时缓存（`apple-photos/previews`、`videos` 与 `live`）合计上限：512 MB。
+/// Apple 高清预览、按需视频临时缓存（`apple-photos/previews` 与 `videos`）合计上限：512 MB。
 pub const PREVIEW_CACHE_MAX_BYTES: u64 = 512 * 1024 * 1024;
+
+/// 清理旧版预览实况导出的伴生视频缓存目录（`apple-photos/live`）。
+///
+/// 旧链路已移除；只删除库缓存目录内的这一子目录（拒绝符号链接），不触碰图库原始文件。
+/// 返回是否确实删除了该目录。
+pub fn remove_legacy_apple_live_cache(cache_root: &Path) -> bool {
+    let dir = cache_root.join("apple-photos").join("live");
+    let Ok(meta) = std::fs::symlink_metadata(&dir) else {
+        return false;
+    };
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return false;
+    }
+    std::fs::remove_dir_all(&dir).is_ok()
+}
 
 /// 被纳入统计 / 清理的缓存子目录（相对 lib 的 `.fullfold/cache`）。
 pub fn tracked_cache_subdirs(cache_root: &Path) -> [PathBuf; 3] {
@@ -113,7 +128,7 @@ pub fn trim_cache_root(cache_root: &Path, protected: Option<&Path>) {
         protected,
     );
     trim_dirs_to_budget(
-        &[apple.join("previews"), apple.join("videos"), apple.join("live")],
+        &[apple.join("previews"), apple.join("videos")],
         PREVIEW_CACHE_MAX_BYTES,
         protected,
     );

@@ -1,7 +1,7 @@
 //! 图片 Space 快看：整窗原图上浮、轻压暗背景、圆形切图/关闭与底部深色缩放胶囊。
 //!
 //! 版式对齐 V9 主稿图片快看图：不再使用旧白色卡片与卡片顶栏；图片以整窗为中心，
-//! 适应倍率预留左右 65px / 上下 110px 给圆形切图与缩放胶囊。缩放/平移/双击/拖拽/
+//! 适应倍率预留四周安全边距给 Live 标识、圆形切图与缩放胶囊。缩放/平移/双击/拖拽/
 //! 切图与关闭绑定全部复用原图片查看器状态机与快捷键路由。
 
 use super::*;
@@ -150,7 +150,6 @@ impl AppView {
         if let Some(live_stage) = self.render_apple_live_stage(
             index,
             crate::ui::overlay::live_photo::AppleLiveSurface::QuickLook,
-            window,
             cx,
         ) {
             stage = stage.child(live_stage);

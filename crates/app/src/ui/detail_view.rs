@@ -270,7 +270,7 @@ impl AppView {
                 id: "detail:canvas",
                 surface: crate::ui::image_viewer::ViewerSurface::Overlay,
                 asset: crate::ui::image_viewer::ViewerAsset::Preview(asset),
-                image_radius: 6.0,
+                image_radius: crate::ui::overlay::DETAIL_IMAGE_RADIUS,
                 image_border: Some(p.card_border),
                 image_shadow: true,
                 reveal: reveal_card,

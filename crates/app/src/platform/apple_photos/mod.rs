@@ -21,10 +21,15 @@ mod macos;
 mod macos_albums;
 #[cfg(target_os = "macos")]
 mod macos_live;
+mod live_view;
+#[cfg(target_os = "macos")]
+mod macos_live_view;
 #[cfg(target_os = "macos")]
 mod macos_image;
 #[cfg(feature = "devtools")]
 mod synthetic;
+
+pub(crate) use live_view::{AppleLiveLoadOutcome, AppleLivePhotoView, AppleLiveViewEvent};
 
 /// 缩略图任务在云端占位时的错误哨兵（UI 据此显示云朵占位而不是失败图标）。
 pub(crate) const CLOUD_ONLY_ERROR: &str = "ICLOUD_ONLY";

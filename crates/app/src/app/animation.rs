@@ -454,6 +454,7 @@ impl AppView {
         // 否则关闭动画最后一帧清零（如 popup/dialog/overlay/reader）且停帧时，
         // WebView 永远收不到 set_visible(true) 而永久白屏。
         active |= self.sync_snapshot_webview(window, cx);
+        active |= self.sync_apple_live_view(window, cx);
         self.snapshot_webview.maybe_reap_idle(now);
         self.snapshot_webview.flush_retired_images(window, cx);
 

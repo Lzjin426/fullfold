@@ -91,7 +91,6 @@ pub(crate) fn web_silent_job(job: &Job) -> bool {
             | Job::ApplePhotosAutoThumb { .. }
             | Job::ApplePhotosPreview { .. }
             | Job::ApplePhotosVideoPrepare { .. }
-            | Job::ApplePhotosLiveVideo { .. }
             | Job::ApplePhotosImport { .. }
             | Job::QuietApplyRemote { .. }
             | Job::QuietPushNotes { .. }
@@ -281,7 +280,6 @@ impl Worker {
             | Job::ApplePhotosAutoThumb { .. }
             | Job::ApplePhotosPreview { .. }
             | Job::ApplePhotosVideoPrepare { .. }
-            | Job::ApplePhotosLiveVideo { .. }
             | Job::ApplePhotosImport { .. }) => {
                 apple_ops::run_job(&self.tx, self.backend.as_ref(), job);
             }

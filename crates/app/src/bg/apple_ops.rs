@@ -117,19 +117,6 @@ fn send_video_result(
     });
 }
 
-fn send_live_result(
-    tx: &MsgSink,
-    local_id: String,
-    generation: u64,
-    result: AppleFetchOutcome,
-) {
-    let _ = tx.send(Msg::ApplePhotosLiveVideoPrepared {
-        local_id,
-        generation,
-        result,
-    });
-}
-
 fn run_apple_scan(
     tx: &MsgSink,
     repo_id: String,
@@ -351,51 +338,6 @@ pub(super) fn run_job(tx: &MsgSink, backend: Option<&SharedBackend>, job: Job) {
                 }
             };
             send_video_result(tx, local_id, generation, result);
-        }
-        Job::ApplePhotosLiveVideo {
-            local_id,
-            dest,
-            generation,
-            cancel,
-        } => {
-            if cancel.load(Ordering::Relaxed) {
-                return;
-            }
-            if dest.is_file() {
-                send_live_result(tx, local_id, generation, AppleFetchOutcome::Ready(dest));
-                return;
-            }
-            if let Some(parent) = dest.parent() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-            let outcome = crate::platform::apple_photos::export_live_photo_video(
-                &local_id,
-                &dest,
-                Some(cancel.clone()),
-            );
-            if cancel.load(Ordering::Relaxed) {
-                return;
-            }
-            let result = match outcome {
-                ThumbOutcome::Ready(_) if dest.is_file() => {
-                    fullfold_core::cache::trim_after_cache_write(&dest, Some(&dest));
-                    if dest.is_file() {
-                        AppleFetchOutcome::Ready(dest)
-                    } else {
-                        AppleFetchOutcome::Failed(crate::i18n::t("原件写入失败").to_string())
-                    }
-                }
-                ThumbOutcome::Ready(_) => {
-                    AppleFetchOutcome::Failed(crate::i18n::t("原件写入失败").to_string())
-                }
-                ThumbOutcome::CloudOnly => AppleFetchOutcome::CloudOnly,
-                ThumbOutcome::Canceled => return,
-                ThumbOutcome::TimedOut(message) | ThumbOutcome::Busy(message) => {
-                    AppleFetchOutcome::Failed(message)
-                }
-                ThumbOutcome::Failed(message) => AppleFetchOutcome::Failed(message),
-            };
-            send_live_result(tx, local_id, generation, result);
         }
         Job::ApplePhotosAlbums { repo_id, generation, epoch, limited_ids, cancel } => {
             let result = crate::platform::apple_photos::fetch_albums_cancellable(limited_ids.as_deref(), Some(cancel.as_ref()));

@@ -541,6 +541,7 @@ impl ApplePhotosState {
         self.cancel_preview_requests();
         self.cancel_video_request();
         self.cancel_auto_requests();
+        self.live.reset();
         let preview_generation = self.preview_generation;
         let video_generation = self.video_generation;
         self.auto.reset_for_library();
@@ -593,14 +594,8 @@ impl ApplePhotosState {
         }
         self.video_generation = self.video_generation.wrapping_add(1);
         self.video_active_local_id = None;
-        self.live.reset();
         self.videos
             .retain(|_, phase| !matches!(phase, AppleVideoPhase::Preparing));
-    }
-
-    /// 闸门关闭 / 切图 / 关窗时丢弃同代实况加载态，避免停在转圈。
-    pub(crate) fn drop_live_result(&mut self, local_id: &str, generation: u64) -> bool {
-        self.live.drop_preparing(local_id, generation)
     }
 
     pub(crate) fn video_result_current(&self, generation: u64) -> bool {

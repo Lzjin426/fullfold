@@ -1,7 +1,7 @@
 //! iCloud 照片实况（Live Photo）大图预览浮层：
 //! - 纯图形 Live 标识按钮（点击播放 / 停止 / 重试，带统一悬停提示）；
 //! - 加载 / 云端离线 / 失败时的温和提示条（可点击重试，静态主图始终保留）；
-//! - 原位播放探针：复用原生视频 WebView 管线，舞台矩形避开 Live 按钮与预览控件。
+//! - 播放由系统 `PHLivePhotoView` 原生子视图原位呈现，浮层只保留状态提示。
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::h_flex;
@@ -12,60 +12,13 @@ use crate::state::apple_live::AppleLivePhase;
 use crate::ui::tooltip::TipPlacement;
 use crate::ui::widgets::{TextButtonKind, icon_el, live_motion_icon, text_button, with_icon_tip};
 
-/// 实况原位播放所在预览表面（决定坐标系与控件避让区）。
+/// 实况提示条所在预览表面（决定提示条纵向位置）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AppleLiveSurface {
     /// 空格快看整窗图片浮层（坐标为整窗坐标）。
     QuickLook,
     /// 外部仓库详情工作区画布（坐标为画布容器坐标）。
     Detail,
-}
-
-/// 计算实况原位播放矩形 `(x, y, w, h)`：
-/// - QuickLook：避开左上 Live 按钮、右上关闭、左右切图与底部缩放胶囊；
-/// - Detail：避开画布左右切图按钮与上下边缘。
-///
-/// 矩形按图片真实比例居中适配，静态主图仍在底层继续显示，播完无闪烁回到主图。
-pub(crate) fn apple_live_stage_rect(
-    surface: AppleLiveSurface,
-    viewport_w: f32,
-    viewport_h: f32,
-    content_w: f32,
-    image_w: u32,
-    image_h: u32,
-) -> Option<(f32, f32, f32, f32)> {
-    if !viewport_w.is_finite()
-        || !viewport_h.is_finite()
-        || viewport_w <= 0.0
-        || viewport_h <= 0.0
-        || image_w == 0
-        || image_h == 0
-    {
-        return None;
-    }
-    let (area_w, area_h, max_w, max_h) = match surface {
-        AppleLiveSurface::QuickLook => (
-            viewport_w,
-            viewport_h,
-            (viewport_w - 112.0).max(48.0),
-            (viewport_h - 120.0).max(48.0),
-        ),
-        AppleLiveSurface::Detail => {
-            let detail_h = viewport_h.max(300.0);
-            let canvas_h = (detail_h - 52.0 - 76.0).max(120.0);
-            let canvas_w = content_w.max(240.0);
-            (
-                canvas_w,
-                canvas_h,
-                (canvas_w - 96.0).max(48.0),
-                (canvas_h - 24.0).max(48.0),
-            )
-        }
-    };
-    let (w, h) = crate::ui::video::fit_video_box(image_w, image_h, max_w, max_h);
-    let x = ((area_w - w) * 0.5).max(0.0);
-    let y = ((area_h - h) * 0.5).max(0.0);
-    Some((x, y, w, h))
 }
 
 fn live_action_label(phase: &AppleLivePhase) -> &'static str {
@@ -225,54 +178,31 @@ impl AppView {
         )
     }
 
-    /// 预览舞台上的实况原位播放探针与状态提示（非实况或空闲时不渲染）。
+    /// 预览舞台上的实况加载 / 云端 / 失败提示（空闲与原生播放中不渲染）。
     pub(crate) fn render_apple_live_stage(
         &mut self,
         index: usize,
         surface: AppleLiveSurface,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let image = self.apple_live_preview_image(index)?;
+        self.apple_live_preview_image(index)?;
         let phase = self.quiet.apple.live.phase().clone();
-        if matches!(phase, AppleLivePhase::Idle) {
+        if matches!(
+            phase,
+            AppleLivePhase::Idle | AppleLivePhase::Playing
+        ) {
             return None;
         }
-        let mut layer = div()
-            .id(format!("apple-live-layer:{index}"))
-            .absolute()
-            .inset_0()
-            .size_full();
-        if self.apple_live_playing_video_key(index).is_some()
-            && let Some((x, y, w, h)) = apple_live_stage_rect(
-                surface,
-                self.viewport_w,
-                self.viewport_h,
-                self.collection.content_w,
-                image.width,
-                image.height,
-            )
-        {
-            let probe = crate::ui::video::preview_stage::video_probe_canvas(
-                self.video.video_rect_probe.clone(),
-                self.video.paint_gen,
-                window.scale_factor(),
-            );
-            layer = layer.child(
-                div()
-                    .id("apple-live-video")
-                    .absolute()
-                    .left(px(x))
-                    .top(px(y))
-                    .w(px(w))
-                    .h(px(h))
-                    .child(probe),
-            );
-        }
-        if let Some(notice) = self.render_apple_live_notice(index, surface, &phase, cx) {
-            layer = layer.child(notice);
-        }
-        Some(layer.into_any_element())
+        let notice = self.render_apple_live_notice(index, surface, &phase, cx)?;
+        Some(
+            div()
+                .id(format!("apple-live-layer:{index}"))
+                .absolute()
+                .inset_0()
+                .size_full()
+                .child(notice)
+                .into_any_element(),
+        )
     }
 
     fn render_apple_live_notice(
@@ -292,7 +222,7 @@ impl AppView {
             ),
             AppleLivePhase::CloudOnly => (
                 Some(IconName::Cloud),
-                crate::i18n::t("实况视频在 iCloud 云端，联网后可播放").to_string(),
+                crate::i18n::t("实况照片在 iCloud 云端，联网后可播放").to_string(),
                 true,
             ),
             AppleLivePhase::Failed(message) => {

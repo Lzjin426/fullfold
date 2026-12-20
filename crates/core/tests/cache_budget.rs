@@ -5,7 +5,8 @@ use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use fullfold_core::cache::{
-    trim_after_cache_write, trim_cache_root, PREVIEW_CACHE_MAX_BYTES, THUMB_CACHE_MAX_BYTES,
+    remove_legacy_apple_live_cache, trim_after_cache_write, trim_cache_root,
+    PREVIEW_CACHE_MAX_BYTES, THUMB_CACHE_MAX_BYTES,
 };
 use fullfold_core::{Backend, Fullfold};
 
@@ -67,6 +68,24 @@ fn cache_usage_and_clear_cover_apple_and_video_subdirectories() {
     assert_eq!(backend.cache_usage().unwrap().thumbs_bytes, 0, "清理后归零");
     assert!(!cache.join("apple-photos").exists());
     assert!(!cache.join("video-thumbs").exists());
+}
+
+#[test]
+fn legacy_apple_live_cache_is_removed_but_other_caches_are_kept() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cache = tmp.path().join("cache");
+    let legacy = cache.join("apple-photos/live");
+    write_bytes(&legacy.join("old.mov"), b"legacy-live");
+    let keep = cache.join("apple-photos/previews/keep.jpg");
+    write_bytes(&keep, b"keep");
+
+    assert!(remove_legacy_apple_live_cache(&cache));
+    assert!(!legacy.exists(), "旧版实况伴生视频缓存目录必须被清理");
+    assert!(keep.is_file(), "其它预览缓存不得受影响");
+    assert!(
+        !remove_legacy_apple_live_cache(&cache),
+        "目录不存在时幂等返回 false"
+    );
 }
 
 #[test]

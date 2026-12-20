@@ -72,9 +72,12 @@ impl AppView {
         self.snapshot_webview.destroy();
         self.bg.root = Some(info.root.clone());
         self.lib = Some(info.clone());
-        self.quiet.thumbs.set_cache_root(
-            fullfold_core::meta_dir(&info.root).join("cache"),
-        );
+        self.reset_apple_live_playback();
+        let cache_root = fullfold_core::meta_dir(&info.root).join("cache");
+        // 旧版预览实况导出的伴生视频缓存已废弃，打开图库时顺手清掉。
+        #[cfg(not(target_family = "wasm"))]
+        let _ = fullfold_core::cache::remove_legacy_apple_live_cache(&cache_root);
+        self.quiet.thumbs.set_cache_root(cache_root);
         self.library.reset_for_library(window, cx);
         self.cache_usage = None;
         self.storage_usage = None;

@@ -160,13 +160,6 @@ impl AppView {
             } => {
                 self.apply_apple_video_prepared(local_id, generation, result, cx);
             }
-            Msg::ApplePhotosLiveVideoPrepared {
-                local_id,
-                generation,
-                result,
-            } => {
-                self.apply_apple_live_prepared(local_id, generation, result, cx);
-            }
             Msg::QuietFolders {
                 library_key,
                 result,
@@ -679,6 +672,7 @@ impl AppView {
                         self.quiet.apple.previews.clear(); self.quiet.apple.videos.clear();
                         self.quiet.apple.cancel_preview_requests();
                         self.quiet.apple.cancel_video_request();
+                        self.reset_apple_live_playback();
                         // 列表缩略图会按需重建：请求一次刷新让当前视图自然回填。
                         self.request_query(false);
                     }

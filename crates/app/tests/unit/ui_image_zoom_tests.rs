@@ -52,24 +52,98 @@ fn approx(a: f32, b: f32, eps: f32) {
 
 // ---------- 1. 滚轮绝不叛变与回缩 ----------
 
+fn rect_overlaps(a: (f32, f32, f32, f32), b: (f32, f32, f32, f32)) -> bool {
+    a.0 < b.0 + b.2 && a.0 + a.2 > b.0 && a.1 < b.1 + b.3 && a.1 + a.3 > b.1
+}
+
 #[::core::prelude::v1::test]
 fn quicklook_image_fit_reserves_tool_margins_and_stays_centered_on_window() {
+    use crate::ui::overlay::{
+        QUICKLOOK_IMAGE_CLOSE_INSET, QUICKLOOK_IMAGE_CLOSE_SIZE, QUICKLOOK_IMAGE_CTRL_BOTTOM,
+        QUICKLOOK_IMAGE_CTRL_FALLBACK_W_MULTI, QUICKLOOK_IMAGE_CTRL_H, QUICKLOOK_IMAGE_FIT_PAD_X,
+        QUICKLOOK_IMAGE_FIT_PAD_Y, QUICKLOOK_IMAGE_STEP_INSET, QUICKLOOK_IMAGE_STEP_SIZE,
+    };
     let vp = ViewerViewport::new(
         ViewerRect::new(0.0, 0.0, 1360.0, 860.0),
         Some((1800.0, 1200.0)),
     )
-    .with_fit_inset(32.5, 55.0);
-    approx(vp.fit_scale(), 750.0 / 1200.0, 1e-6);
-    approx(vp.base_scale(), 0.625, 1e-6);
+    .with_fit_inset(QUICKLOOK_IMAGE_FIT_PAD_X, QUICKLOOK_IMAGE_FIT_PAD_Y);
+    approx(vp.fit_scale(), 740.0 / 1200.0, 1e-6);
+    approx(vp.base_scale(), 740.0 / 1200.0, 1e-6);
     let rect = vp.image_rect(vp.base_scale(), (0.0, 0.0));
     approx(rect.x + rect.w * 0.5, 680.0, 0.01);
     approx(rect.y + rect.h * 0.5, 430.0, 0.01);
-    assert!(rect.x >= 32.5 - 0.01 && rect.x + rect.w <= 1360.0 - 32.5 + 0.01);
-    assert!(rect.y >= 55.0 - 0.01 && rect.y + rect.h <= 860.0 - 55.0 + 0.01);
+    assert!(rect.x >= QUICKLOOK_IMAGE_FIT_PAD_X - 0.01);
+    assert!(rect.x + rect.w <= 1360.0 - QUICKLOOK_IMAGE_FIT_PAD_X + 0.01);
+    assert!(rect.y >= QUICKLOOK_IMAGE_FIT_PAD_Y - 0.01);
+    assert!(rect.y + rect.h <= 860.0 - QUICKLOOK_IMAGE_FIT_PAD_Y + 0.01);
+
+    // 图片矩形必须避开左上 Live、右上关闭、左右切图与底部缩放胶囊。
+    for (w, h) in [(1360.0, 860.0), (828.0, 640.0)] {
+        let vp = ViewerViewport::new(ViewerRect::new(0.0, 0.0, w, h), Some((1800.0, 1200.0)))
+            .with_fit_inset(QUICKLOOK_IMAGE_FIT_PAD_X, QUICKLOOK_IMAGE_FIT_PAD_Y);
+        let r = vp.image_rect(vp.base_scale(), (0.0, 0.0));
+        let image = (r.x, r.y, r.w, r.h);
+        let controls = [
+            (20.0, 20.0, 34.0, 34.0),
+            (
+                w - QUICKLOOK_IMAGE_CLOSE_INSET - QUICKLOOK_IMAGE_CLOSE_SIZE,
+                QUICKLOOK_IMAGE_CLOSE_INSET,
+                QUICKLOOK_IMAGE_CLOSE_SIZE,
+                QUICKLOOK_IMAGE_CLOSE_SIZE,
+            ),
+            (
+                QUICKLOOK_IMAGE_STEP_INSET,
+                (h - QUICKLOOK_IMAGE_STEP_SIZE) * 0.5,
+                QUICKLOOK_IMAGE_STEP_SIZE,
+                QUICKLOOK_IMAGE_STEP_SIZE,
+            ),
+            (
+                w - QUICKLOOK_IMAGE_STEP_INSET - QUICKLOOK_IMAGE_STEP_SIZE,
+                (h - QUICKLOOK_IMAGE_STEP_SIZE) * 0.5,
+                QUICKLOOK_IMAGE_STEP_SIZE,
+                QUICKLOOK_IMAGE_STEP_SIZE,
+            ),
+            (
+                (w - QUICKLOOK_IMAGE_CTRL_FALLBACK_W_MULTI) * 0.5,
+                h - QUICKLOOK_IMAGE_CTRL_BOTTOM - QUICKLOOK_IMAGE_CTRL_H,
+                QUICKLOOK_IMAGE_CTRL_FALLBACK_W_MULTI,
+                QUICKLOOK_IMAGE_CTRL_H,
+            ),
+        ];
+        for control in controls {
+            assert!(
+                !rect_overlaps(image, control),
+                "{w}x{h} 图片矩形 {image:?} 不得盖住控件 {control:?}"
+            );
+        }
+    }
+
     // 极小窗口不会因边距大于视口产生非法倍率。
     let tiny = ViewerViewport::new(ViewerRect::new(0.0, 0.0, 20.0, 20.0), Some((100.0, 100.0)))
-        .with_fit_inset(32.5, 55.0);
+        .with_fit_inset(QUICKLOOK_IMAGE_FIT_PAD_X, QUICKLOOK_IMAGE_FIT_PAD_Y);
     assert!(tiny.base_scale().is_finite() && tiny.base_scale() > 0.0);
+}
+
+#[::core::prelude::v1::test]
+fn detail_image_fit_clears_side_step_buttons() {
+    use crate::ui::overlay::{DETAIL_IMAGE_FIT_PAD_X, DETAIL_IMAGE_FIT_PAD_Y};
+    let vp = ViewerViewport::new(
+        ViewerRect::new(260.0, 52.0, 900.0, 620.0),
+        Some((1800.0, 1200.0)),
+    )
+    .with_fit_inset(DETAIL_IMAGE_FIT_PAD_X, DETAIL_IMAGE_FIT_PAD_Y);
+    let r = vp.image_rect(vp.base_scale(), (0.0, 0.0));
+    let image = (r.x, r.y, r.w, r.h);
+    let prev = (260.0 + 12.0, 52.0 + (620.0 - 28.0) * 0.5, 28.0, 28.0);
+    let next = (
+        260.0 + 900.0 - 12.0 - 28.0,
+        52.0 + (620.0 - 28.0) * 0.5,
+        28.0,
+        28.0,
+    );
+    assert!(!rect_overlaps(image, prev), "详情图片不得盖住左切图按钮");
+    assert!(!rect_overlaps(image, next), "详情图片不得盖住右切图按钮");
 }
 
 #[::core::prelude::v1::test]

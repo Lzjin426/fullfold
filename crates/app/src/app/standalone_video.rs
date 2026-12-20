@@ -123,9 +123,7 @@ impl AppView {
         let occluded = !self.should_show_standalone_webview();
         // 遮挡只走宿主暂停脚本，不改 VideoPage；遮挡消失后保持已挂载/当前进度，不整页重载。
         // 仅主图库视频快看由宿主笔记时间轴接管控制时隐藏网页原生 controls，避免双时间轴。
-        let live_playback = crate::state::apple_live::is_apple_live_video_key(&standalone.key);
-        let native_controls =
-            !live_playback && !self.quicklook_video_uses_host_timeline();
+        let native_controls = !self.quicklook_video_uses_host_timeline();
         let page = standalone_video_page(&standalone, occluded, probe_ready, native_controls);
         let (x, y, w, h, scale) = if let Some((ox, oy, sw, sh, sc)) = page.as_ref().map(|_| {
             (
@@ -163,20 +161,6 @@ impl AppView {
         self.snapshot_webview
             .set_video_options(self.video_player_options());
         let actions = self.snapshot_webview.sync(&frame);
-        if live_playback
-            && matches!(
-                self.snapshot_webview.state(),
-                crate::snapshot_webview::SnapshotState::Failed(_)
-            )
-            && let Some(local_id) = standalone
-                .key
-                .strip_prefix(crate::state::apple_live::APPLE_LIVE_KEY_PREFIX)
-                .map(str::to_string)
-        {
-            // 原生播放器未能挂载/加载失败：干净退回静态主图，保留缓存与重试入口。
-            self.finish_apple_live_playback(&local_id, cx);
-            return false;
-        }
         if let Some(job) = actions.create {
             let generation = job.generation;
             cx.spawn_in(

@@ -450,6 +450,7 @@ impl AppView {
             viewport_h: 820.0,
             native_glass: native_glass::NativeSidebarGlass::default(),
             quicklook_glass: quicklook_glass::NativeQuicklookBlur::default(),
+            apple_live_view: platform::apple_photos::AppleLivePhotoView::new(),
             boot: Instant::now(),
             ready_logged: false,
             #[cfg(any(all(fullfold_dev_edition, not(target_family = "wasm")), feature = "devtools"))]
@@ -577,6 +578,9 @@ impl AppView {
         crate::telemetry::start_on_launch(app.settings.telemetry_enabled);
         // 浏览器插件版本：任一浏览器落后就安静提示一次（同一批版本只提示一次）。
         app.maybe_show_extension_update_hint();
+
+        // 实况照片原生宿主事件（PhotoKit 加载结果 / 原生播完）：常驻等待，主线程落地状态机。
+        app.spawn_apple_live_view_events(window, cx);
 
         // 内嵌快照里的外链：常驻等待，收到即交给系统浏览器。
         // 不能依赖 tick_animations 轮询——画面静止时 GPUI 不出帧，点击会没有反应。
