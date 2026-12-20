@@ -73,6 +73,8 @@ pub const TOOLBAR_PILL_PAD: f32 = SPACE_2;
 pub const TOOLBAR_PILL_GAP: f32 = SPACE_2;
 pub const TOOLBAR_PILL_BTN_W: f32 = 30.0;
 pub const TOOLBAR_PILL_BTN_H: f32 = 28.0;
+/// 胶囊内文字按钮左右内边距（与 30×28 图标按钮同高、全圆角，共享悬停语义）。
+pub const TOOLBAR_PILL_TEXT_PAD: f32 = SPACE_8;
 /// 上下各留出一条 1px 边线，内部按钮在槽中垂直居中。
 pub const TOOLBAR_PILL_PAD_Y: f32 = (TOOLBAR_PILL_H - TOOLBAR_PILL_BTN_H) / 2.0 - 1.0;
 

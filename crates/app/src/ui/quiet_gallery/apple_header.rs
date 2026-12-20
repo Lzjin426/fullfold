@@ -502,7 +502,7 @@ impl AppView {
         let show_saver_label = layout.show_saver_label;
         let mut saver_btn = h_flex()
             .id("apple:data-saver")
-            .h(px(25.))
+            .h(px(metrics::TOOLBAR_PILL_BTN_H))
             .when(show_saver_label, |d| d.px(px(6.)).gap(px(7.)))
             .when(!show_saver_label, |d| d.w(px(30.)).justify_center())
             .rounded(px(crate::palette::RADIUS_PILL))

@@ -20,7 +20,7 @@ impl AppView {
                 let fg = if danger { p.danger } else { mix(p.text_secondary, p.text, hover) };
                 h_flex()
                     .id(key)
-                    .h(px(26.))
+                    .h(px(28.))
                     .px(px(8.))
                     .gap(px(5.))
                     .rounded(px(crate::palette::RADIUS_PILL))
@@ -40,7 +40,7 @@ impl AppView {
             let cancel_h = self.hover_value("dock:batch:cancel");
             let mut pill = h_flex()
                 .h(px(36.))
-                .px(px(6.))
+                .px(px(3.))
                 .gap(px(3.))
                 .rounded(px(crate::palette::RADIUS_PILL))
                 .occlude()
@@ -123,7 +123,7 @@ impl AppView {
                         .child(
                             div()
                                 .id("dock:batch:cancel")
-                                .h(px(26.))
+                                .h(px(28.))
                                 .px(px(8.))
                                 .rounded(px(crate::palette::RADIUS_PILL))
                                 .bg(alpha_mul(p.hover, cancel_h))

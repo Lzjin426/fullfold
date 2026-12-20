@@ -188,7 +188,7 @@ pub(super) fn popover_row(
         .h(px(32.))
         .px(px(9.))
         .gap(px(8.))
-        .rounded(px(7.))
+        .rounded(px(crate::palette::concentric_radius(11.0, 6.0)))
         .justify_between()
         .items_center()
         .bg(if active {

@@ -452,7 +452,7 @@ impl AppView {
                     .id(key.clone())
                     .h(px(26.))
                     .pl(px(10.))
-                    .pr(px(6.))
+                    .pr(px(3.))
                     .gap(px(6.))
                     .rounded(px(crate::palette::RADIUS_PILL))
                     .bg(mix(p.subtle, p.hover, hover * 0.5))

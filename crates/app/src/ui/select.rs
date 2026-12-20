@@ -10,7 +10,12 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-/// 单行下拉选择框外壳：高 28 / 7px 圆角 / 白底（暗色控制灰底）+ 轻描边，默认贴合内容宽。
+/// 下拉选项面板外圆角与内边距（选项行圆角由同心规则派生）。
+const MENU_RADIUS: f32 = 9.5;
+const MENU_PAD: f32 = 4.0;
+const MENU_ROW_RADIUS: f32 = crate::palette::concentric_radius(MENU_RADIUS, MENU_PAD);
+
+/// 单行下拉选择框外壳：高 28 / `CONTROL_RADIUS` 圆角 / 白底（暗色控制灰底）+ 轻描边，默认贴合内容宽。
 ///
 /// 调用方按需追加图标、文字、尾部标记与箭头，并自行挂载悬停与点击事件。
 pub(crate) fn select_box(
@@ -38,11 +43,11 @@ pub(crate) fn select_menu_panel(s: &SettingsStyle) -> Scrollable<Div> {
     v_flex()
         .w_full()
         .min_w(px(136.))
-        .p(px(4.))
+        .p(px(MENU_PAD))
         .gap(px(2.))
         .max_h(px(150.))
         .overflow_y_scrollbar()
-        .rounded(px(9.5))
+        .rounded(px(MENU_RADIUS))
         .bg(s.modal_bg)
 }
 
@@ -57,14 +62,14 @@ pub(crate) fn select_menu_overlay(s: &SettingsStyle, panel: impl IntoElement) ->
         .top(px(CONTROL_H + 4.))
         .right(px(0.))
         .min_w_full()
-        .rounded(px(9.5))
+        .rounded(px(MENU_RADIUS))
         .occlude()
         .shadow(s.popover_shadow.clone())
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(panel)
 }
 
-/// 下拉选项行：高 28 / 6px 圆角；选中淡灰底加深文字，其余按悬停淡入。
+/// 下拉选项行：高 28 / 同心圆角 `MENU_ROW_RADIUS`；选中淡灰底加深文字，其余按悬停淡入。
 ///
 /// 调用方追加图标、文字与勾选标记，并按可用态挂载指针与点击事件。
 pub(crate) fn select_menu_row(
@@ -80,7 +85,7 @@ pub(crate) fn select_menu_row(
         .h(px(CONTROL_H))
         .px(px(8.))
         .gap(px(8.))
-        .rounded(px(6.))
+        .rounded(px(MENU_ROW_RADIUS))
         .bg(if active {
             s.hover
         } else {

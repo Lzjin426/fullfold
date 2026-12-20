@@ -258,6 +258,9 @@ impl AppView {
             let hover = self.hover_value(key);
             pill = pill.child(
                 text_button(&p, key, TextButtonKind::Secondary, hover)
+                    .h(px(24.))
+                    .px(px(8.))
+                    .rounded(px(crate::palette::concentric_radius(10.0, 5.0)))
                     .cursor_pointer()
                     .child(crate::i18n::t("重试"))
                     .on_hover(cx.listener(move |this, h: &bool, _, cx| {

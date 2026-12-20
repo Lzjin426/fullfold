@@ -307,7 +307,7 @@ impl AppView {
             let mut ctrl = h_flex()
                 .id("ql:ctrl")
                 .h(px(36.))
-                .px(px(6.))
+                .px(px(4.))
                 .gap(px(2.))
                 .rounded(px(12.))
                 .bg(capsule_bg)

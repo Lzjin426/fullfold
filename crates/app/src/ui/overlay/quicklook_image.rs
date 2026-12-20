@@ -299,7 +299,7 @@ impl AppView {
             .id("ql:ctrl")
             .relative()
             .h(px(QUICKLOOK_IMAGE_CTRL_H))
-            .px(px(8.))
+            .px(px(4.))
             .gap(px(5.))
             .rounded(px(QUICKLOOK_IMAGE_CTRL_RADIUS))
             .bg(capsule_bg)

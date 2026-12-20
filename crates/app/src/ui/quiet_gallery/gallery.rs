@@ -339,7 +339,7 @@ impl AppView {
             .left(px(left))
             .w(px(bar_w))
             .h(px(42.))
-            .px(px(6.))
+            .px(px(5.))
             .gap(px(4.))
             .rounded(px(crate::palette::RADIUS_PILL))
             .occlude()
@@ -396,6 +396,7 @@ impl AppView {
             .child(
                 div()
                     .id("qg:batch-clear")
+                    .mr(px(2.))
                     .w(px(26.))
                     .h(px(26.))
                     .rounded(px(13.))
