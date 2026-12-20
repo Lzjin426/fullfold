@@ -31,7 +31,7 @@ cd extension && npm ci && npm test && npm run build
 - **桌面预览用 `quick`**。应用代码轻度优化并开启增量编译，依赖保留完整优化。同一工作区尽量复用相同的编译档、目标和功能开关，保留本地增量缓存。
 - **开发环境隔离**。`quick` 预览以 **Fullfold Dev** 身份运行（标题 `[DEV]`、独立 `fullfold-dev` 配置和日志、桥端口 `47810–47819`、关闭自动更新）。需要验证完整应用包时用 §5 的打包脚本。GitHub 的正式发布流程使用 `dist`。
 - **扩展开发版与正式版隔离**。`npm run build` 等同 `npm run build:dev`，产出开发版并刷新 `extension/dist-dev/`：清单名称为「Fullfold捕获（开发版）」/「Fullfold Capture (Dev)」、使用 `extension/config/dev-icons/`、写入固定开发公钥（独立扩展 ID，可与正式版并存）和带内容指纹的 `version_name`。`npm run build:release` 产出无开发标记的正式版并刷新 `extension/dist-release/`，仅由 `scripts/package_release.sh --only-ext` 在正式发版时调用。日常开发保持 `manifest.json` / `package.json` / `package-lock.json` 不升号；只有明确正式发版才 patch +1。`extension/dist-dev/` 与 `extension/dist-release/` 是本地对照快照，已被忽略且禁止入库。
-- **日常验证按改动范围执行**（编译 + 相关测试 + 必要的真样本核验），不跑全量 `check.py`；`.github/workflows/ci.yml` 会在 PR 和合并到 `main` 时自动运行三端检查。`main` 必须通过这些检查后才能合并。
+- **日常验证按改动范围执行**（编译 + 相关测试 + 必要的真样本核验），不跑全量 `check.py`；`.github/workflows/ci.yml` 会在 PR 上自动运行三端检查。`main` 只要求 PR 检查通过，不再在合并后对同一提交重复跑一轮。
 - Windows 若 `%TEMP%` 含空格，`scripts/check.py` 会自动为子进程切换无空格临时目录；手工验证须把 `APPDATA` / `LOCALAPPDATA` / `HOME` 指向临时隔离目录。
 
 ## 3. 门禁脚本与提交钩子
