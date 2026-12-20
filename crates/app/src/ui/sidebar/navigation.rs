@@ -2,8 +2,27 @@
 
 use super::*;
 
+fn section_header(id: &'static str) -> Stateful<Div> {
+    h_flex()
+        .id(id)
+        .mt(px(metrics::SPACE_16))
+        .pl(px(SIDEBAR_ROW_PAD - 1.))
+        .pr(px(metrics::SPACE_4 - 1.))
+        .h(px(metrics::CONTROL_CHIP))
+        .rounded(px(crate::palette::RADIUS_CHIP))
+        .border_1()
+        .border_color(transparent())
+        .items_center()
+        .justify_between()
+}
+
 impl AppView {
-    pub(super) fn render_sidebar_navigation(&mut self, fullscreen: bool, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn render_sidebar_navigation(
+        &mut self,
+        fullscreen: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let p = self.palette;
         let nav = self.navigation.nav.clone();
         let mut folders = self.collection.folders.clone();
@@ -19,23 +38,20 @@ impl AppView {
             .min_h_full()
             .w_full()
             .px(px(10.))
-            .gap(px(1.));
+            .gap(px(metrics::SPACE_2));
 
         // 1. 系统导航组（按 剪藏 / 图库 空间切换）
         let focused = super::navigation_focus::sidebar_focus_ring_visible(
             self.sidebar_focus.is_focused(window),
             window.last_input_was_keyboard(),
         );
-        for (index, (label, icon, target)) in self.system_sidebar_rows().iter().cloned().enumerate() {
+        for (index, (label, icon, target)) in self.system_sidebar_rows().iter().cloned().enumerate()
+        {
             let key = format!("nav:{label}");
             let selected = nav == target;
             let hover = self.hover_value(&key);
             let fg = if selected { p.text } else { row_text_default };
-            let icon_fg = if selected {
-                p.text
-            } else {
-                p.text_secondary
-            };
+            let icon_fg = if selected { p.text } else { p.text_secondary };
             let count = match target {
                 NavSel::Unread => Some(self.collection.counts.unread),
                 NavSel::Inbox => Some(self.collection.counts.inbox),
@@ -54,23 +70,15 @@ impl AppView {
             let mut row = self
                 .row_shell(&key, 0., selected, hover, fullscreen)
                 .when(focused && index == self.sidebar_focus_index, |row| {
-                    row.border_1().border_color(accent)
+                    row.border_color(accent)
                 })
-                .child(icon_el(icon, metrics::ICON_TOOLBAR, icon_fg))
-                .child(
-                    div()
-                        .flex_1()
-                        .text_size(px(13.))
-                        .when(selected, |d| d.font_weight(FontWeight::MEDIUM))
-                        .text_color(fg)
-                        .child(crate::i18n::t(label)),
+                .child(row_icon(icon, SIDEBAR_ICON_SLOT, icon_fg))
+                .child(row_label(selected, fg).child(crate::i18n::t(label)))
+                .children(
+                    count
+                        .filter(|c| *c > 0 || always_count)
+                        .map(|c| row_count(&p, c)),
                 )
-                .children(count.filter(|c| *c > 0 || always_count).map(|c| {
-                    div()
-                        .text_size(px(12.))
-                        .text_color(crate::palette::sidebar_section_text(&p))
-                        .child(fmt_num(c))
-                }))
                 .on_hover(cx.listener({
                     let key = key.clone();
                     move |this, h: &bool, _, cx| {
@@ -120,10 +128,7 @@ impl AppView {
                 }))
                 .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
                     let pos = ev.position();
-                    this.open_external_add_menu_at(
-                        Some((pos.x.as_f32(), pos.y.as_f32())),
-                        cx,
-                    );
+                    this.open_external_add_menu_at(Some((pos.x.as_f32(), pos.y.as_f32())), cx);
                 }));
             #[cfg(feature = "devtools")]
             {
@@ -131,15 +136,7 @@ impl AppView {
                     self.devtools_hub.rects.sidebar_external_add.clone(),
                 ));
             }
-            let header = h_flex()
-                .id("nav:quiet-repos-header")
-                .mt(px(16.))
-                .mb(px(4.))
-                .pl(px(10.))
-                .pr(px(4.))
-                .h(px(24.))
-                .items_center()
-                .justify_between()
+            let header = section_header("nav:quiet-repos-header")
                 .child(sidebar_section_label(crate::i18n::t("外部仓库"), &p))
                 .child(add_btn);
             scroll = scroll.child(header);
@@ -157,7 +154,9 @@ impl AppView {
                     repo.color.as_deref(),
                     &repo.id,
                 );
-                let count = if repo.kind == fullfold_core::config::settings::ExternalRepoKind::ApplePhotos {
+                let count = if repo.kind
+                    == fullfold_core::config::settings::ExternalRepoKind::ApplePhotos
+                {
                     let foreground = crate::platform::apple_photos::active_foreground_epoch();
                     if !self.quiet.apple.count_is_current(foreground)
                         || (selected && self.apple_content_unverified())
@@ -185,9 +184,15 @@ impl AppView {
                 let mut row = self
                     .row_shell(&key, 0., selected, hover, fullscreen)
                     .child(
-                        div().id(format!("nav:quiet-icon:{}", repo.id))
-                            .w(px(SIDEBAR_ICON_SLOT)).h(px(22.)).flex_shrink_0()
-                            .flex().items_center().justify_center().cursor_pointer()
+                        div()
+                            .id(format!("nav:quiet-icon:{}", repo.id))
+                            .w(px(SIDEBAR_ICON_SLOT))
+                            .h(px(22.))
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
                             .child(crate::ui::quiet_gallery_view::external_repo_icon(
                                 repo.kind,
                                 metrics::ICON_SIDEBAR_BRAND,
@@ -200,7 +205,8 @@ impl AppView {
                                 this.show_context_menu(ContextMenu {
                                     kind: ContextMenuKind::QuietRepo {
                                         id: id_for_icon.clone(),
-                                        name: crate::ui::overlay::FOLDER_COLOR_POPOVER_MARKER.to_string(),
+                                        name: crate::ui::overlay::FOLDER_COLOR_POPOVER_MARKER
+                                            .to_string(),
                                         path: String::new(),
                                     },
                                     pos: point(ev.position().x + px(8.), ev.position().y - px(32.)),
@@ -209,14 +215,10 @@ impl AppView {
                             })),
                     )
                     .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .text_size(px(13.))
-                            .when(selected, |d| d.font_weight(FontWeight::MEDIUM))
-                            .text_color(if repo.available { fg } else { p.text_tertiary })
-                            .text_ellipsis()
-                            .child(crate::ui::quiet_gallery_view::quiet_repo_display_name(&repo)),
+                        row_label(selected, if repo.available { fg } else { p.text_tertiary })
+                            .child(crate::ui::quiet_gallery_view::quiet_repo_display_name(
+                                &repo,
+                            )),
                     )
                     .when(!repo.available, |d| {
                         d.child(
@@ -228,17 +230,13 @@ impl AppView {
                         )
                     })
                     .when(repo.available && count.is_some(), |d| {
-                        d.child(
-                            div()
-                                .text_size(px(12.))
-                                .text_color(crate::palette::sidebar_section_text(&p))
-                                .child(fmt_num(count.unwrap_or_default())),
-                        )
+                        d.child(row_count(&p, count.unwrap_or_default()))
                     })
                     .when(repo.available && count.is_none() && browsing, |d| {
                         d.child(
                             div()
-                                .text_size(px(12.))
+                                .flex_shrink_0()
+                                .text_size(px(metrics::TEXT_BADGE))
                                 .text_color(crate::palette::sidebar_section_text(&p))
                                 .child("…"),
                         )
@@ -293,7 +291,9 @@ impl AppView {
                     }
                     None => row.into_any_element(),
                 };
-                scroll = scroll.child(row).children(self.render_apple_sidebar_children(repo, selected, fullscreen, cx));
+                scroll = scroll
+                    .child(row)
+                    .children(self.render_apple_sidebar_children(repo, selected, fullscreen, cx));
             }
         }
 
@@ -302,18 +302,7 @@ impl AppView {
             let add_key = "nav:new-folder";
             let add_hover = self.hover_value(add_key);
             scroll = scroll.child(
-                h_flex()
-                    .id("nav:folders-header")
-                    .mt(px(16.))
-                    .mb(px(4.))
-                    .pl(px(10.))
-                    .pr(px(4.))
-                    .h(px(24.))
-                    .rounded(px(crate::palette::RADIUS_CHIP))
-                    .border_1()
-                    .border_color(transparent())
-                    .items_center()
-                    .justify_between()
+                section_header("nav:folders-header")
                     .drag_over::<DragFolder>(move |s, _, _, _| {
                         s.bg(accent_soft).border_color(accent)
                     })
@@ -322,7 +311,10 @@ impl AppView {
                             id: drag.id.clone(),
                             new_parent: None,
                         });
-                        this.show_notice(crate::i18n::tf("已将「{}」移至根目录", &[("0", format!("{}", drag.name))]));
+                        this.show_notice(crate::i18n::tf(
+                            "已将「{}」移至根目录",
+                            &[("0", format!("{}", drag.name))],
+                        ));
                         cx.notify();
                     }))
                     .child(sidebar_section_label(crate::i18n::t("文件夹"), &p))
@@ -393,14 +385,28 @@ impl AppView {
                 }
             }
         }
-        walk(&folders, &self.navigation.collapsed_folders, None, 0, &mut tree);
-        let inline_mode = self.navigation.inline_folder.as_ref().map(|e| e.mode.clone());
-        if matches!(inline_mode, Some(super::folder_edit::InlineFolderMode::New { parent: None })) {
+        walk(
+            &folders,
+            &self.navigation.collapsed_folders,
+            None,
+            0,
+            &mut tree,
+        );
+        let inline_mode = self
+            .navigation
+            .inline_folder
+            .as_ref()
+            .map(|e| e.mode.clone());
+        if matches!(
+            inline_mode,
+            Some(super::folder_edit::InlineFolderMode::New { parent: None })
+        ) {
             scroll = scroll.children(self.render_inline_folder_row(0, cx));
         }
 
         for (id, name, depth, count, has_children, color) in &tree {
-            if matches!(&inline_mode, Some(super::folder_edit::InlineFolderMode::Rename { id: rid, .. }) if rid == id) {
+            if matches!(&inline_mode, Some(super::folder_edit::InlineFolderMode::Rename { id: rid, .. }) if rid == id)
+            {
                 scroll = scroll.children(self.render_inline_folder_row(*depth, cx));
                 continue;
             }
@@ -434,6 +440,7 @@ impl AppView {
                     div()
                         .id(format!("nav:fold-exp:{id}"))
                         .w(px(18.))
+                        .flex_shrink_0()
                         .h(px(20.))
                         .rounded(px(4.))
                         .flex()
@@ -455,7 +462,9 @@ impl AppView {
                             cx.listener(move |this, _: &MouseDownEvent, _, cx| {
                                 cx.stop_propagation();
                                 if !this.navigation.collapsed_folders.remove(&id_for_toggle) {
-                                    this.navigation.collapsed_folders.insert(id_for_toggle.clone());
+                                    this.navigation
+                                        .collapsed_folders
+                                        .insert(id_for_toggle.clone());
                                 }
                                 cx.notify();
                             }),
@@ -470,143 +479,126 @@ impl AppView {
             let icon_key = format!("nav:folder-icon:{id}");
             let icon_hover = self.hover_value(&icon_key);
 
-            let mut folder_row =
-                self.row_shell(&key, indent, selected, hover, fullscreen)
-                    .child(
-                        // 左键点图标弹颜色浮层（不触发整行筛选）；hover 给图标一个极淡的圆角壳。
-                        div()
-                            .id(icon_key)
-                            .w(px(SIDEBAR_ICON_SLOT))
-                            .h(px(22.))
-                            .flex_shrink_0()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(4.))
-                            .bg(alpha_mul(p.hover, icon_hover))
-                            .cursor_pointer()
-                            .child(icon_el(IconName::Folder, SIDEBAR_ICON_SLOT, tint))
-                            .on_hover(cx.listener({
-                                let key = format!("nav:folder-icon:{id}");
-                                move |this, h: &bool, _, cx| {
-                                    this.set_hover_target(&key, if *h { 1. } else { 0. });
-                                    cx.notify();
-                                }
-                            }))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                                    cx.stop_propagation();
-                                    // 复用右键菜单槽位弹「只含色板」的浮层：
-                                    // Esc / 点外关闭 / 单键不穿透全部继承既有机制。
-                                    this.show_context_menu(
-                                        crate::ui::overlay::folder_color_popover_menu(
-                                            id_for_icon.clone(),
-                                            ev.position,
-                                        ),
-                                    );
-                                    cx.notify();
-                                }),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .text_size(px(13.))
-                            .when(selected, |d| d.font_weight(FontWeight::MEDIUM))
-                            .text_color(fg)
-                            .text_ellipsis()
-                            .child(name.clone()),
-                    )
-                    .children(chevron)
-                    .when(*count > 0, |d| {
-                        d.child(
-                            div()
-                                .text_size(px(12.))
-                                .text_color(crate::palette::sidebar_section_text(&p))
-                                .child(fmt_num(*count)),
-                        )
-                    })
-                    // 1. 允许拖拽素材到此文件夹直接归类
-                    .drag_over::<DragItems>(move |s, _, _, _| {
-                        s.bg(accent_soft).border_color(accent)
-                    })
-                    .on_drop(cx.listener(move |this, drag: &DragItems, _, cx| {
-                        this.add_items_to_folder(
-                            drag.ids.clone(),
-                            id_for_drop_items.clone(),
-                            cx,
-                        );
-                    }))
-                    // 2. 允许拖拽外部文件直接导入并归入此文件夹
-                    .drag_over::<ExternalPaths>(move |s, _, _, _| {
-                        s.bg(accent_soft).border_color(accent)
-                    })
-                    .on_drop(cx.listener(move |this, paths: &ExternalPaths, _, cx| {
-                        let ps = paths.paths().to_vec();
-                        this.interaction.drag_count = 0;
-                        if !ps.is_empty() && this.lib.is_some() {
-                            this.start_import_into(
-                                vec![crate::api::ImportSource::Paths(ps)],
-                                Some(id_for_drop_ext.clone()),
-                            );
-                        }
-                        cx.notify();
-                    }))
-                    // 3. 允许拖动文件夹自身调整父子层级
-                    .on_drag(drag_payload, move |d, offset, _, cx| {
-                        cx.new(|_| DragGhost {
-                            label: d.name.clone(),
-                            icon: IconName::Folder,
-                            accent,
-                            pad: crate::drag_pill_pad(offset),
-                        })
-                    })
-                    .drag_over::<DragFolder>(move |s, _, _, _| {
-                        s.bg(accent_soft).border_color(accent)
-                    })
-                    .on_drop(cx.listener(move |this, drag: &DragFolder, _, cx| {
-                        if drag.id != id_for_drop_folder {
-                            this.bg.send(Job::MoveFolder {
-                                id: drag.id.clone(),
-                                new_parent: Some(id_for_drop_folder.clone()),
-                            });
-                            this.navigation.collapsed_folders.remove(&id_for_drop_folder);
-                            cx.notify();
-                        }
-                    }))
-                    .on_hover(cx.listener({
-                        let key = key.clone();
-                        move |this, h: &bool, _, cx| {
-                            this.set_hover_target(&key, if *h { 1. } else { 0. });
-                            cx.notify();
-                        }
-                    }))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
-                            if ev.click_count >= 2 {
-                                this.start_inline_rename_folder(id_for_dbl.clone(), name_for_dbl.clone(), window, cx);
-                            } else {
-                                this.set_nav(target.clone(), window, cx);
+            let mut folder_row = self
+                .row_shell(&key, indent, selected, hover, fullscreen)
+                .child(
+                    // 左键点图标弹颜色浮层（不触发整行筛选）；hover 给图标一个极淡的圆角壳。
+                    div()
+                        .id(icon_key)
+                        .w(px(SIDEBAR_ICON_SLOT))
+                        .h(px(22.))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(4.))
+                        .bg(alpha_mul(p.hover, icon_hover))
+                        .cursor_pointer()
+                        .child(icon_el(IconName::Folder, SIDEBAR_ICON_SLOT, tint))
+                        .on_hover(cx.listener({
+                            let key = format!("nav:folder-icon:{id}");
+                            move |this, h: &bool, _, cx| {
+                                this.set_hover_target(&key, if *h { 1. } else { 0. });
+                                cx.notify();
                             }
-                        }),
-                    )
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                            cx.stop_propagation();
-                            this.show_context_menu(ContextMenu {
-                                kind: ContextMenuKind::Folder {
-                                    id: id_for_rclick.clone(),
-                                    name: name_for_rclick.clone(),
-                                },
-                                pos: ev.position,
-                            });
-                            cx.notify();
-                        }),
-                    );
+                        }))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                // 复用右键菜单槽位弹「只含色板」的浮层：
+                                // Esc / 点外关闭 / 单键不穿透全部继承既有机制。
+                                this.show_context_menu(
+                                    crate::ui::overlay::folder_color_popover_menu(
+                                        id_for_icon.clone(),
+                                        ev.position,
+                                    ),
+                                );
+                                cx.notify();
+                            }),
+                        ),
+                )
+                .child(row_label(selected, fg).child(name.clone()))
+                .children(chevron)
+                .child(row_count(&p, *count))
+                // 1. 允许拖拽素材到此文件夹直接归类
+                .drag_over::<DragItems>(move |s, _, _, _| s.bg(accent_soft).border_color(accent))
+                .on_drop(cx.listener(move |this, drag: &DragItems, _, cx| {
+                    this.add_items_to_folder(drag.ids.clone(), id_for_drop_items.clone(), cx);
+                }))
+                // 2. 允许拖拽外部文件直接导入并归入此文件夹
+                .drag_over::<ExternalPaths>(move |s, _, _, _| {
+                    s.bg(accent_soft).border_color(accent)
+                })
+                .on_drop(cx.listener(move |this, paths: &ExternalPaths, _, cx| {
+                    let ps = paths.paths().to_vec();
+                    this.interaction.drag_count = 0;
+                    if !ps.is_empty() && this.lib.is_some() {
+                        this.start_import_into(
+                            vec![crate::api::ImportSource::Paths(ps)],
+                            Some(id_for_drop_ext.clone()),
+                        );
+                    }
+                    cx.notify();
+                }))
+                // 3. 允许拖动文件夹自身调整父子层级
+                .on_drag(drag_payload, move |d, offset, _, cx| {
+                    cx.new(|_| DragGhost {
+                        label: d.name.clone(),
+                        icon: IconName::Folder,
+                        accent,
+                        pad: crate::drag_pill_pad(offset),
+                    })
+                })
+                .drag_over::<DragFolder>(move |s, _, _, _| s.bg(accent_soft).border_color(accent))
+                .on_drop(cx.listener(move |this, drag: &DragFolder, _, cx| {
+                    if drag.id != id_for_drop_folder {
+                        this.bg.send(Job::MoveFolder {
+                            id: drag.id.clone(),
+                            new_parent: Some(id_for_drop_folder.clone()),
+                        });
+                        this.navigation
+                            .collapsed_folders
+                            .remove(&id_for_drop_folder);
+                        cx.notify();
+                    }
+                }))
+                .on_hover(cx.listener({
+                    let key = key.clone();
+                    move |this, h: &bool, _, cx| {
+                        this.set_hover_target(&key, if *h { 1. } else { 0. });
+                        cx.notify();
+                    }
+                }))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                        if ev.click_count >= 2 {
+                            this.start_inline_rename_folder(
+                                id_for_dbl.clone(),
+                                name_for_dbl.clone(),
+                                window,
+                                cx,
+                            );
+                        } else {
+                            this.set_nav(target.clone(), window, cx);
+                        }
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.show_context_menu(ContextMenu {
+                            kind: ContextMenuKind::Folder {
+                                id: id_for_rclick.clone(),
+                                name: name_for_rclick.clone(),
+                            },
+                            pos: ev.position,
+                        });
+                        cx.notify();
+                    }),
+                );
             #[cfg(feature = "devtools")]
             if tree.first().map(|t| t.0.as_str()) == Some(id.as_str()) {
                 folder_row = folder_row.child(crate::devtools::rect_probe(
@@ -614,7 +606,8 @@ impl AppView {
                 ));
             }
             scroll = scroll.child(folder_row);
-            if matches!(&inline_mode, Some(super::folder_edit::InlineFolderMode::New { parent: Some(pid) }) if pid == id) {
+            if matches!(&inline_mode, Some(super::folder_edit::InlineFolderMode::New { parent: Some(pid) }) if pid == id)
+            {
                 scroll = scroll.children(self.render_inline_folder_row(*depth + 1, cx));
             }
         }
@@ -626,15 +619,7 @@ impl AppView {
                 let add_tag_key = "nav:new-tag";
                 let add_tag_hover = self.hover_value(add_tag_key);
                 scroll = scroll.child(
-                    h_flex()
-                        .id("nav:tags-header")
-                        .mt(px(16.))
-                        .mb(px(4.))
-                        .pl(px(10.))
-                        .pr(px(4.))
-                        .h(px(24.))
-                        .items_center()
-                        .justify_between()
+                    section_header("nav:tags-header")
                         .child(sidebar_section_label(crate::i18n::t("标签"), &p))
                         .child(
                             div()
@@ -650,7 +635,11 @@ impl AppView {
                                 .child(icon_el(
                                     IconName::Plus,
                                     metrics::ICON_ROW,
-                                    mix(crate::palette::sidebar_section_text(&p), p.text, add_tag_hover),
+                                    mix(
+                                        crate::palette::sidebar_section_text(&p),
+                                        p.text,
+                                        add_tag_hover,
+                                    ),
                                 ))
                                 .on_hover(cx.listener(|this, h: &bool, _, cx| {
                                     this.set_hover_target("nav:new-tag", if *h { 1. } else { 0. });
@@ -663,7 +652,10 @@ impl AppView {
                 );
             }
 
-            if matches!(self.navigation.inline_folder.as_ref().map(|e| &e.mode), Some(super::folder_edit::InlineFolderMode::NewTag)) {
+            if matches!(
+                self.navigation.inline_folder.as_ref().map(|e| &e.mode),
+                Some(super::folder_edit::InlineFolderMode::NewTag)
+            ) {
                 scroll = scroll.children(self.render_inline_folder_row(0, cx));
             }
 
@@ -685,39 +677,17 @@ impl AppView {
                 let fg = if selected { p.text } else { row_text_default };
                 scroll = scroll.child(
                     self.row_shell(&key, 0., selected, hover, fullscreen)
-                        .child(
-                            div()
-                                .w(px(SIDEBAR_ICON_SLOT))
-                                .flex_shrink_0()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(icon_el(
-                                    IconName::Hash,
-                                    metrics::ICON_ROW,
-                                    if selected {
-                                        p.accent
-                                    } else {
-                                        crate::palette::sidebar_section_text(&p)
-                                    },
-                                )),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .text_size(px(13.))
-                                .when(selected, |d| d.font_weight(FontWeight::MEDIUM))
-                                .text_color(fg)
-                                .text_ellipsis()
-                                .child(name),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(12.))
-                                .text_color(crate::palette::sidebar_section_text(&p))
-                                .child(fmt_num(count)),
-                        )
+                        .child(row_icon(
+                            IconName::Hash,
+                            metrics::ICON_ROW,
+                            if selected {
+                                p.text
+                            } else {
+                                crate::palette::sidebar_section_text(&p)
+                            },
+                        ))
+                        .child(row_label(selected, fg).child(name))
+                        .child(row_count(&p, count))
                         .drag_over::<DragItems>(move |s, _, _, _| {
                             s.bg(accent_soft).border_color(accent)
                         })
@@ -766,7 +736,10 @@ impl AppView {
                 let label = if expanded {
                     crate::i18n::t("收起标签").to_string()
                 } else {
-                    crate::i18n::tf("展开其余 {} 个标签…", &[("0", format!("{}", tags.len() - shown))])
+                    crate::i18n::tf(
+                        "展开其余 {} 个标签…",
+                        &[("0", format!("{}", tags.len() - shown))],
+                    )
                 };
                 scroll = scroll.child(
                     div()
@@ -793,7 +766,11 @@ impl AppView {
             }
         }
 
-        scroll = scroll.child(div().h(px(12.)).flex_shrink_0());
-        crate::ui::shared::keyboard_scroll::keyboard_scroll_column("sidebar-scroll", &self.sidebar_focus_scroll, scroll)
+        scroll = scroll.child(div().h(px(metrics::SPACE_16)).flex_shrink_0());
+        crate::ui::shared::keyboard_scroll::keyboard_scroll_column(
+            "sidebar-scroll",
+            &self.sidebar_focus_scroll,
+            scroll,
+        )
     }
 }

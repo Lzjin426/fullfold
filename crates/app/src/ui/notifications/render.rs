@@ -59,10 +59,12 @@ impl AppView {
                 .bridge
                 .as_ref()
                 .and_then(|handle| handle.pending_pair_request());
-            match crate::ui::notifications::pair_request_retry_pending(accept_id, pending.as_ref()) {
+            match crate::ui::notifications::pair_request_retry_pending(accept_id, pending.as_ref())
+            {
                 Some(pending) => {
                     let library_name = self.library_display_name();
-                    let prompt = crate::ui::notifications::pair_prompt_from_info(pending, &library_name);
+                    let prompt =
+                        crate::ui::notifications::pair_prompt_from_info(pending, &library_name);
                     let deadline = self.pair_prompt_timer.schedule(pending);
                     self.pair_prompt = Some(prompt);
                     self.arm_pair_prompt_timer(deadline, cx);
@@ -104,10 +106,12 @@ impl AppView {
                 .bridge
                 .as_ref()
                 .and_then(|handle| handle.pending_pair_request());
-            match crate::ui::notifications::pair_request_retry_pending(reject_id, pending.as_ref()) {
+            match crate::ui::notifications::pair_request_retry_pending(reject_id, pending.as_ref())
+            {
                 Some(pending) => {
                     let library_name = self.library_display_name();
-                    let prompt = crate::ui::notifications::pair_prompt_from_info(pending, &library_name);
+                    let prompt =
+                        crate::ui::notifications::pair_prompt_from_info(pending, &library_name);
                     let deadline = self.pair_prompt_timer.schedule(pending);
                     self.pair_prompt = Some(prompt);
                     self.arm_pair_prompt_timer(deadline, cx);
@@ -206,7 +210,7 @@ impl AppView {
         }
     }
 
-    /// 窗口根层的两层提示：顶部居中 Toast + 右上角持久通知卡；配对请求为居中模态。
+    /// 窗口根层的两层提示：顶部居中 Toast 与持久通知卡共用同一条中轴；配对请求为居中模态。
     pub fn render_notice_layers(
         &mut self,
         window: &mut Window,
@@ -398,7 +402,10 @@ impl AppView {
                 let mut toast_el = h_flex()
                     .id("toast:root")
                     .absolute()
-                    .top(px(toast_stack_top(self.viewport_h, self.window_controls.settings_tab.is_some())))
+                    .top(px(toast_stack_top(
+                        self.viewport_h,
+                        self.window_controls.settings_tab.is_some(),
+                    )))
                     .left(px(left))
                     .w(px(w))
                     .h(px(TOAST_H))
@@ -462,15 +469,14 @@ impl AppView {
                         .cursor_pointer()
                         .child(crate::i18n::t("撤销"))
                         .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                            this.set_hover_target(
-                                "notice:toast:undo",
-                                if *h { 1. } else { 0. },
-                            );
+                            this.set_hover_target("notice:toast:undo", if *h { 1. } else { 0. });
                             cx.notify();
                         }))
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.undo_from_toast(cx);
-                        })),
+                        .on_click(cx.listener(
+                            |this, _: &ClickEvent, _, cx| {
+                                this.undo_from_toast(cx);
+                            },
+                        )),
                     );
                 } else if resolved {
                     toast_el = toast_el.child(
@@ -487,14 +493,13 @@ impl AppView {
         }
 
         if !self.notices.cards.is_empty() {
-            let notice_top = notice_stack_top(
-                self.viewport_h,
-                self.window_controls.settings_tab.is_some(),
-            );
+            let notice_top =
+                notice_stack_top(self.viewport_h, self.window_controls.settings_tab.is_some());
             let mut stack = v_flex()
                 .absolute()
                 .top(px(notice_top))
-                .right(px(16.))
+                // Toast 与持久通知卡共用窗口中轴，避免同一类反馈在左右两处跳动。
+                .left(px(((vw - NOTICE_W) * 0.5).max(8.)))
                 .w(px(NOTICE_W))
                 .gap(px(8.));
             for card in self.notices.cards.iter().take(NOTICE_MAX).cloned() {
@@ -536,11 +541,19 @@ impl AppView {
                     Some(NoticeAction::OpenLogFolder) => Some(crate::i18n::t("打开日志文件夹")),
                     Some(NoticeAction::CancelImport) => Some(crate::i18n::t("取消导入")),
                     Some(NoticeAction::RetryTagCleanup { .. }) => Some(crate::i18n::t("重试清理")),
-                    Some(NoticeAction::LocateGalleryItem { .. }) => Some(crate::i18n::t("在图库中查看")),
+                    Some(NoticeAction::LocateGalleryItem { .. }) => {
+                        Some(crate::i18n::t("在图库中查看"))
+                    }
                     Some(NoticeAction::RetryExit) => Some(crate::i18n::t("重试退出")),
-                    Some(NoticeAction::RetryTagBatch { .. }) => Some(crate::i18n::t("重试标签修改")),
-                    Some(NoticeAction::RetryExternalTagBatch { .. }) => Some(crate::i18n::t("重试标签修改")),
-                    Some(NoticeAction::RetryFolderUndo { .. }) => Some(crate::i18n::t("重试撤回文件夹")),
+                    Some(NoticeAction::RetryTagBatch { .. }) => {
+                        Some(crate::i18n::t("重试标签修改"))
+                    }
+                    Some(NoticeAction::RetryExternalTagBatch { .. }) => {
+                        Some(crate::i18n::t("重试标签修改"))
+                    }
+                    Some(NoticeAction::RetryFolderUndo { .. }) => {
+                        Some(crate::i18n::t("重试撤回文件夹"))
+                    }
                     None => None,
                 };
                 let card_id = card.id;
@@ -655,7 +668,9 @@ impl AppView {
                                 match action.clone() {
                                     Some(NoticeAction::RetryRescan) => {
                                         this.bg.send(Job::Rescan);
-                                        this.show_notice(crate::i18n::t("正在重新扫描储存库…").into());
+                                        this.show_notice(
+                                            crate::i18n::t("正在重新扫描储存库…").into(),
+                                        );
                                     }
                                     Some(NoticeAction::OpenConnections) => {
                                         this.open_settings(SettingsTab::Connections, cx);
@@ -722,9 +737,7 @@ impl AppView {
                             self.devtools_hub.rects.notice_action.clone(),
                         ));
                     }
-                    card_el = card_el.child(
-                        h_flex().justify_end().pt(px(2.)).child(action_button),
-                    );
+                    card_el = card_el.child(h_flex().justify_end().pt(px(2.)).child(action_button));
                 }
                 stack = stack.child(card_el);
             }

@@ -458,20 +458,18 @@ fn render_video_block(
     let (weak_rclick, rcid, rcvid, rc_first) =
         (weak.clone(), item_id.clone(), vid.clone(), snap.is_first_video);
 
-    let mut block = v_flex()
-        .w(px(snap.block_w))
-        .max_w_full()
-        .rounded(px(7.))
-        .bg(rgb(0x181920))
-        .overflow_hidden()
-        .border_1()
-        .border_color(p.card_border);
+    // 原生播放窗口为直角。静息时只让舞台和封面着色，避免下层直角底露出。
+    // 不给舞台套边框，否则会挤掉两像素宽度，破坏按视频比例算出的尺寸。
+    let playing_inline = snap.is_active && ready && supported;
+    let stage_radius = if playing_inline { 0.0 } else { RADIUS_CONTROL };
+    let mut block = v_flex().w(px(snap.block_w)).max_w_full();
 
     let mut stage = div()
         .id(ElementId::Name(format!("rv:stage:{item_id}:{vid}").into()))
         .relative()
         .w_full()
         .h(px(snap.block_h))
+        .rounded(px(stage_radius))
         .bg(rgb(0x14161b))
         .overflow_hidden()
         .on_mouse_down(MouseButton::Right, move |ev: &MouseDownEvent, _, cx| {
@@ -495,14 +493,12 @@ fn render_video_block(
                 .absolute()
                 .inset_0()
                 .size_full()
-                .rounded(px(crate::palette::inner_border_radius(7.0, 1.0)))
-                .object_fit(ObjectFit::Contain),
+                .rounded(px(stage_radius))
+                .object_fit(ObjectFit::Cover),
         );
-    } else {
-        stage = stage.child(div().absolute().inset_0().size_full().bg(rgb(0x14161b)));
     }
 
-    if snap.is_active && ready && supported {
+    if playing_inline {
         // 播放态：绝对定位 canvas 探针每帧上报活跃视频矩形 + 帧号，宿主原位对齐原生 WebView。
         let probe_sink = snap.video_probe;
         let paint_gen = snap.paint_gen;
@@ -599,7 +595,6 @@ fn render_video_block(
     }
 
     // 播放中：底部整行统一宿主控制条（播放/暂停、时间、进度轨+笔记刻度、音量、放大、记一笔、笔记面板）。
-    let playing_inline = snap.is_active && ready && supported;
     if playing_inline {
         let host_bar = crate::ui::video::inline_chrome::render_video_host_bar(
             p,
@@ -628,8 +623,10 @@ fn render_video_block(
 
     let mut wrapper = v_flex()
         .w_full()
-        .my(px(18.))
-        .gap(px(6.))
+        // 视频是正文中的一个块。沿用正文的紧凑节奏，避免状态行和下一段之间
+        // 形成独立媒体页的大片留白，同时保留批注与正文的原有锚点关系。
+        .my(px(crate::ui::metrics::SPACE_8))
+        .gap(px(2.))
         .items_center()
         .child(block);
 

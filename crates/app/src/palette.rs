@@ -6,10 +6,10 @@
 //! 3. 侧栏在 macOS 与 Windows 11 22H2+ 上叠加原生毛玻璃（WindowBackgroundAppearance::Blurred），
 //!    旧版 Windows / Linux 回退干净纯净的微灰实色，保证跨平台视觉与可读性。
 
-use gpui_kit::{hsla, rgb, Hsla};
-use std::sync::atomic::{AtomicBool, Ordering};
+use gpui_kit::{Hsla, hsla, rgb};
 #[cfg(target_os = "windows")]
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// 用户在「外观与通用」里的「透明玻璃效果」开关（`settings.translucent_glass`）。
 ///
@@ -74,13 +74,13 @@ pub const DEFAULT_FOLDER_COLOR: u32 = 0x64748B;
 
 /// 干净明快的文件夹图标色盘（直接上色到文件夹图标本身，不画泥巴色方块底壳）。
 pub const FOLDER_COLORS: [u32; 8] = [
-    0xF59E0B, // 暖琥珀（Dieter Rams 风格）
-    0x3B82F6, // 天空蓝
-    0x8B5CF6, // 紫罗兰
-    0x10B981, // 翡翠绿
-    0xF43F5E, // 玫瑰红
-    0x06B6D4, // 青蓝
-    0xEA580C, // 橘橙
+    0xF59E0B,             // 暖琥珀（Dieter Rams 风格）
+    0x3B82F6,             // 天空蓝
+    0x8B5CF6,             // 紫罗兰
+    0x10B981,             // 翡翠绿
+    0xF43F5E,             // 玫瑰红
+    0x06B6D4,             // 青蓝
+    0xEA580C,             // 橘橙
     DEFAULT_FOLDER_COLOR, // 石板灰（默认）
 ];
 
@@ -96,6 +96,7 @@ pub const RADIUS_DIALOG: f32 = 20.0;
 pub const RADIUS_CARD: f32 = 12.0;
 /// 按钮、输入框、分段滑块等交互控件。
 pub const RADIUS_CONTROL: f32 = 8.0;
+pub const RADIUS_BUTTON: f32 = 9.0;
 /// 小组件、标签、色块。
 pub const RADIUS_CHIP: f32 = 6.0;
 /// 侧栏空间切换凹槽（与 8px 滑块同心：10 − 2）。
@@ -353,14 +354,14 @@ pub fn glass_panel(p: &Palette, fullscreen: bool) -> Hsla {
             // 中性雾面：浅色近白提亮压平壁纸、深色中性炭灰，去色柔化背景；
             // 主页、设置与外部图库三处侧栏都经这里取同一份玻璃底色。
             if p.is_dark {
-                with_alpha(0x1C1C1E, 0.76)
+                with_alpha(0x1C1C1E, 0.52)
             } else {
-                with_alpha(0xF7F7F8, 0.68)
+                with_alpha(0xF7F7F8, 0.24)
             }
         } else if p.is_dark {
-            with_alpha(0x1C1C1E, 0.46)
+            with_alpha(0x1C1C1E, 0.32)
         } else {
-            with_alpha(0xF7F7F8, 0.46)
+            with_alpha(0xF7F7F8, 0.22)
         }
     }
     #[cfg(target_os = "windows")]
@@ -377,13 +378,24 @@ pub fn glass_panel(p: &Palette, fullscreen: bool) -> Hsla {
 /// 深色玻璃态采用轻柔亮透叠层。网页演示版没有原生玻璃开关，直接走同一组玻璃取值，
 /// 彻底告别实心灰块选中条。
 pub fn sidebar_active(p: &Palette, fullscreen: bool) -> Hsla {
-    // 统一三处侧栏的选中语言：浅色近白微浮选中（配合共享微投影），深色中性提亮炭灰；
-    // 关闭透明后仍以实底近白选中，不再退回偏灰的黑色叠层。
-    let _ = fullscreen;
-    if p.is_dark {
-        with_alpha(0xFFFFFF, 0.12)
+    #[cfg(target_family = "wasm")]
+    {
+        let _ = fullscreen;
+        if p.is_dark {
+            with_alpha(0xFFFFFF, 0.14)
+        } else {
+            with_alpha(0x000000, 0.085)
+        }
+    }
+    #[cfg(not(target_family = "wasm"))]
+    if glass_enabled() && !fullscreen {
+        if p.is_dark {
+            with_alpha(0xFFFFFF, 0.14)
+        } else {
+            with_alpha(0x000000, 0.085)
+        }
     } else {
-        with_alpha(0xFFFFFF, 0.82)
+        p.active
     }
 }
 
@@ -440,21 +452,29 @@ pub fn sidebar_row_text(p: &Palette) -> Hsla {
     }
 }
 
-/// 空间切换槽底槽（冻结方案 1）：清晰凹槽，避免透明玻璃下与暖浅壁纸融在一起。
+/// 通用分段槽与滑块的底色。
 pub fn seg_trough(p: &Palette) -> Hsla {
-    if p.is_dark {
-        with_alpha(0x000000, 0.34)
-    } else {
-        with_alpha(0x000000, 0.095)
-    }
+    with_alpha(0x000000, if p.is_dark { 0.34 } else { 0.095 })
 }
 
-/// 空间切换槽选中滑块（冻结方案 1）：高不透明瓷白 / 深色清晰亮片。
 pub fn seg_thumb(p: &Palette) -> Hsla {
+    with_alpha(0xFFFFFF, if p.is_dark { 0.22 } else { 0.92 })
+}
+
+/// 侧栏和阅读器共用的底槽、滑块与单层投影。
+pub(crate) fn space_switch_surfaces(p: &Palette, press: f32) -> (Hsla, Hsla, Hsla) {
     if p.is_dark {
-        with_alpha(0xFFFFFF, 0.22)
+        (
+            with_alpha(0, 0.2),
+            c(0x494A51),
+            with_alpha(0, 0.2 - 0.09 * press),
+        )
     } else {
-        with_alpha(0xFFFFFF, 0.92)
+        (
+            with_alpha(0x181925, 10. / 255.),
+            with_alpha(0xFFFFFF, 0.78),
+            with_alpha(0x141727, (18. - 8. * press) / 255.),
+        )
     }
 }
 
@@ -604,7 +624,7 @@ mod tests {
 
     mod folder_colors {
         use super::super::{
-            c, folder_color, folder_tint, hex_to_hsla, Hsla, DEFAULT_FOLDER_COLOR, FOLDER_COLORS,
+            DEFAULT_FOLDER_COLOR, FOLDER_COLORS, Hsla, c, folder_color, folder_tint, hex_to_hsla,
         };
 
         fn assert_same(actual: Hsla, expected: Hsla) {
@@ -649,9 +669,8 @@ mod tests {
 
     mod glass {
         use super::super::{
-            glass_base_left, glass_enabled, glass_panel, platform_glass_supported,
+            Palette, glass_base_left, glass_enabled, glass_panel, platform_glass_supported,
             set_translucent_glass, translucent_glass, windows_glass_panel_tint, with_alpha,
-            Palette,
         };
         use std::sync::{Mutex, MutexGuard};
 
@@ -712,14 +731,8 @@ mod tests {
         #[test]
         fn windows_tint_values_are_stable() {
             // 纯函数在任意平台都能锁定 Quiet.md 取值，不依赖 build 与全局开关。
-            assert_eq!(
-                windows_glass_panel_tint(false),
-                with_alpha(0xF3F3F5, 0.80)
-            );
-            assert_eq!(
-                windows_glass_panel_tint(true),
-                with_alpha(0x161618, 0.82)
-            );
+            assert_eq!(windows_glass_panel_tint(false), with_alpha(0xF3F3F5, 0.80));
+            assert_eq!(windows_glass_panel_tint(true), with_alpha(0x161618, 0.82));
             assert!((windows_glass_panel_tint(false).a - 0.80).abs() < 1e-3);
             assert!((windows_glass_panel_tint(true).a - 0.82).abs() < 1e-3);
         }

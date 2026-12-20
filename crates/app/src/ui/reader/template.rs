@@ -6,9 +6,9 @@
 
 use std::path::PathBuf;
 
-use fullfold_core::{ClipTemplate, ProductTemplate, TemplateField, MAX_TEMPLATE_IMAGES};
+use fullfold_core::{ClipTemplate, MAX_TEMPLATE_IMAGES, ProductTemplate, TemplateField};
 
-use crate::palette::{inner_border_radius, Palette, RADIUS_CARD, RADIUS_CONTROL};
+use crate::palette::{Palette, RADIUS_CARD, RADIUS_CONTROL, inner_border_radius};
 use crate::reader_images::{ReaderImageResolver, ResolvedImage};
 
 use super::*;
@@ -63,28 +63,9 @@ fn missing_image_box(p: Palette, label: String) -> Div {
         )
 }
 
-/// 纯视觉复选框；点击交互由外层标签/行承载。
-fn checkbox_visual(checked: bool, p: &Palette) -> Div {
-    div()
-        .w(px(16.))
-        .h(px(16.))
-        .flex_shrink_0()
-        .rounded(px(4.))
-        .border_1()
-        .border_color(if checked { p.accent } else { p.border })
-        .bg(if checked { p.accent } else { p.canvas })
-        .flex()
-        .items_center()
-        .justify_center()
-        .when(checked, |d| d.child(icon_el(IconName::Check, 11., white())))
-}
+use crate::ui::widgets::checkbox_visual;
 
-fn toggle_pill_label(
-    id: &'static str,
-    label: String,
-    checked: bool,
-    p: Palette,
-) -> Stateful<Div> {
+fn toggle_pill_label(id: &'static str, label: String, checked: bool, p: Palette) -> Stateful<Div> {
     h_flex()
         .id(id)
         .gap(px(6.))
@@ -213,12 +194,25 @@ impl AppView {
             );
         }
         let body = match template {
-            ClipTemplate::Product(product) => {
-                self.render_product_template(item, product, resolver, &state, p, font_size, line_height, cx)
-            }
-            ClipTemplate::Selection(selection) => {
-                self.render_selection_template(item, selection, &state, p, font_size, line_height, cx)
-            }
+            ClipTemplate::Product(product) => self.render_product_template(
+                item,
+                product,
+                resolver,
+                &state,
+                p,
+                font_size,
+                line_height,
+                cx,
+            ),
+            ClipTemplate::Selection(selection) => self.render_selection_template(
+                item,
+                selection,
+                &state,
+                p,
+                font_size,
+                line_height,
+                cx,
+            ),
             ClipTemplate::Table(table) => self.render_table_template(table, &state, p, cx),
         };
         content = content.child(body);
@@ -228,13 +222,7 @@ impl AppView {
             .min_h(px(0.))
             .w_full()
             .overflow_y_scrollbar()
-            .child(
-                div()
-                    .w_full()
-                    .pl(px(pad_l))
-                    .pr(px(pad_r))
-                    .child(content),
-            )
+            .child(div().w_full().pl(px(pad_l)).pr(px(pad_r)).child(content))
             .into_any_element()
     }
 
@@ -316,7 +304,9 @@ impl AppView {
                             .rounded(px(inner_border_radius(RADIUS_CONTROL, 1.0)))
                             .object_fit(ObjectFit::Cover)
                             .into_any_element(),
-                        None => icon_el(IconName::ImageOff, 16., p.text_tertiary).into_any_element(),
+                        None => {
+                            icon_el(IconName::ImageOff, 16., p.text_tertiary).into_any_element()
+                        }
                     });
                     thumb = thumb.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         if let Some(clip) = &mut this.clip_reader {

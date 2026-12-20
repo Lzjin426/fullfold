@@ -53,7 +53,7 @@ fn base_article(id: &str, title: &str, url: Option<&str>) -> Item {
         videos: Vec::new(),
         cover: None,
         inline_images: Vec::new(),
-            image_widths: Default::default(),
+        image_widths: Default::default(),
         site_icon: None,
         render: None,
         read: false,
@@ -73,10 +73,7 @@ fn base_article(id: &str, title: &str, url: Option<&str>) -> Item {
 
 #[::core::prelude::v1::test]
 fn cover_dimensions_and_header_probe_fill_missing_sizes() {
-    let dir = std::env::temp_dir().join(format!(
-        "fullfold-img-probe-{}",
-        std::process::id()
-    ));
+    let dir = std::env::temp_dir().join(format!("fullfold-img-probe-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let files = dir.join("files");
     std::fs::create_dir_all(&files).unwrap();
@@ -102,12 +99,18 @@ fn cover_dimensions_and_header_probe_fill_missing_sizes() {
     let probed = probe_missing_image_dimensions(md, Some(&dir), &known);
     assert_eq!(probed.get("files/legacy.png"), Some(&(1200, 600)));
     assert_eq!(probed.get("https://example.com/r.jpg"), Some(&(640, 360)));
-    assert!(!probed.contains_key("files/cover.jpg"), "已登记路径跳过磁盘探测");
+    assert!(
+        !probed.contains_key("files/cover.jpg"),
+        "已登记路径跳过磁盘探测"
+    );
 
     let sizes = reserved_sizes_for_item(Some(&item), &probed, 700.0);
     assert_eq!(sizes.get("files/cover.jpg"), Some(&(700.0, 394.0)));
     assert_eq!(sizes.get("files/legacy.png"), Some(&(700.0, 350.0)));
-    assert_eq!(sizes.get("https://example.com/r.jpg"), Some(&(640.0, 360.0)));
+    assert_eq!(
+        sizes.get("https://example.com/r.jpg"),
+        Some(&(640.0, 360.0))
+    );
     assert_eq!(sizes.get("files/inline/01.jpg"), Some(&(700.0, 700.0)));
 
     let _ = std::fs::remove_dir_all(&dir);
@@ -116,10 +119,24 @@ fn cover_dimensions_and_header_probe_fill_missing_sizes() {
 #[::core::prelude::v1::test]
 fn generic_image_alt_captions_are_suppressed_while_meaningful_ones_remain() {
     for raw in [
-        "", "   ", "Image", "image", "IMG", "Photo", "picture", "图像", "图片", "封面", "视频封面",
+        "",
+        "   ",
+        "Image",
+        "image",
+        "IMG",
+        "Photo",
+        "picture",
+        "图像",
+        "图片",
+        "封面",
+        "视频封面",
     ] {
         assert!(is_generic_image_alt(raw), "应判定为无意义占位词: {raw:?}");
-        assert_eq!(image_caption(None, raw), None, "无 title 时应隐藏灰字图注: {raw:?}");
+        assert_eq!(
+            image_caption(None, raw),
+            None,
+            "无 title 时应隐藏灰字图注: {raw:?}"
+        );
     }
     // 有显式 title 时仍展示 title；有意义的 alt 仍展示 alt。
     assert_eq!(
@@ -158,7 +175,8 @@ fn should_hide_duplicate_title_covers_x_tweets_x_articles_and_normal_articles() 
         "为什么本地优先工具正在复兴",
         Some("https://x.com/bob/status/1900000000000000003"),
     );
-    let md_article = "过去十年里，云端笔记软件几乎接管了所有知识工作者的资料库，但数据主权问题越来越突出。";
+    let md_article =
+        "过去十年里，云端笔记软件几乎接管了所有知识工作者的资料库，但数据主权问题越来越突出。";
     assert!(!should_hide_duplicate_title(&x_article, md_article));
 
     // 4) 普通站文章即使标题与首段前几字恰好相似 → 必须保留大标题！
@@ -204,6 +222,17 @@ fn video_block_parser_handles_top_level_and_blockquote_and_rejects_non_ff_tags()
     // 无 data-ff-id 的普通 <video> 与伪标签 <videoplayer> 必须让出。
     assert!(parse_video_block_node(&root.children[3]).is_none());
     assert!(parse_video_block_node(&root.children[4]).is_none());
+}
+
+#[::core::prelude::v1::test]
+fn inline_video_scroll_reaches_reader_except_in_lightbox() {
+    use crate::ui::video::inline_chrome::video_bar_stops_scroll;
+
+    assert!(
+        !video_bar_stops_scroll(false),
+        "原位视频滚轮应继续传给正文 reader"
+    );
+    assert!(video_bar_stops_scroll(true), "灯箱内继续锁定滚轮事件");
 }
 
 #[::core::prelude::v1::test]
@@ -335,10 +364,7 @@ fn video_poster_isolation_and_height_clamping() {
     assert_eq!(video_block_height(0, 0, 680.0, 800.0, None), 383.0);
 
     // 多视频条目视频没有 poster 时返回 None，绝不串用文章 cover。
-    let dir = std::env::temp_dir().join(format!(
-        "fullfold-vid-poster-{}",
-        std::process::id()
-    ));
+    let dir = std::env::temp_dir().join(format!("fullfold-vid-poster-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("files/videos")).unwrap();
     std::fs::write(dir.join("files/cover.jpg"), b"article cover").unwrap();
@@ -483,17 +509,28 @@ fn b3_multi_video_empty_fallback_key_only_matches_first_video() {
     // 取消首条视频 v1 才命中 "" 并关闭 auto_play。
     assert!(state.cancel_slot(&item_id, "v1", true));
     assert!(cancel_flag.load(Ordering::Relaxed));
-    assert!(!state.downloads.get(&(item_id, String::new())).unwrap().auto_play);
+    assert!(
+        !state
+            .downloads
+            .get(&(item_id, String::new()))
+            .unwrap()
+            .auto_play
+    );
 }
 
 #[::core::prelude::v1::test]
 fn b4_reader_indent_toggle_preserves_legacy_v0_prefix_and_toc_block_indices() {
-    let mut legacy = base_article("cap_legacy_toc", "旧单槽带目录", Some("https://x.com/u/status/8"));
+    let mut legacy = base_article(
+        "cap_legacy_toc",
+        "旧单槽带目录",
+        Some("https://x.com/u/status/8"),
+    );
     legacy.platform = Some("x".to_string());
     legacy.video_file = Some("files/original.mp4".to_string());
     let md = "# 第一章\n\n这里是第一段包含高亮词的内容。\n\n## 第二节\n\n第二段文字。";
 
-    let (disp_off, _map_off, toc_off) = crate::AppView::build_reader_display(Some(&legacy), md, false);
+    let (disp_off, _map_off, toc_off) =
+        crate::AppView::build_reader_display(Some(&legacy), md, false);
     let (disp_on, map_on, toc_on) = crate::AppView::build_reader_display(Some(&legacy), md, true);
 
     assert!(disp_off.starts_with("<video data-ff-id=\"v0\"></video>\n\n"));
@@ -543,15 +580,33 @@ fn b5_trash_and_empty_trash_cancel_inflight_downloads_and_guard_loading_clip() {
     // 移入回收站 / 彻底删除 cap_a：必须取消其下载、关闭 auto_play 并卸载活跃视频，不影响 cap_b。
     state.clear_pending_if_in(&[a.clone()]);
     assert!(cancel_a.load(Ordering::Relaxed));
-    assert!(!state.downloads.get(&(a.clone(), "v1".into())).unwrap().auto_play);
+    assert!(
+        !state
+            .downloads
+            .get(&(a.clone(), "v1".into()))
+            .unwrap()
+            .auto_play
+    );
     assert!(state.active_video.is_none());
     assert!(!cancel_b.load(Ordering::Relaxed));
-    assert!(state.downloads.get(&(b.clone(), "v1".into())).unwrap().auto_play);
+    assert!(
+        state
+            .downloads
+            .get(&(b.clone(), "v1".into()))
+            .unwrap()
+            .auto_play
+    );
 
     // 清空回收站命中的在飞下载也必须取消并禁用 auto_play。
     state.cancel_downloads_where(|id| id == &b);
     assert!(cancel_b.load(Ordering::Relaxed));
-    assert!(!state.downloads.get(&(b.clone(), "v1".into())).unwrap().auto_play);
+    assert!(
+        !state
+            .downloads
+            .get(&(b.clone(), "v1".into()))
+            .unwrap()
+            .auto_play
+    );
 
     // 切条目过渡期（clip.loading == true 或 clip.item.id != id）禁止脏写。
     assert!(!crate::AppView::clip_matches_loaded_parts(
@@ -607,7 +662,10 @@ fn b6_player_html_escapes_script_breakout_and_rejects_unsafe_ids_and_nan_ipc() {
         "<video data-ff-id=\"v 1\"></video>",
         "<video data-ff-id=\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"></video>",
     ] {
-        assert!(parse_video_block_html(bad).is_none(), "应拒绝非法 ID: {bad}");
+        assert!(
+            parse_video_block_html(bad).is_none(),
+            "应拒绝非法 ID: {bad}"
+        );
     }
     assert_eq!(
         parse_video_block_html("<video data-ff-id=\"v_1-ok\"></video>")
@@ -625,7 +683,11 @@ fn b6_player_html_escapes_script_breakout_and_rejects_unsafe_ids_and_nan_ipc() {
         r#"{"type":"video-progress","video_id":"v1","sec":-2.5}"#,
         r#"{"type":"video-progress","video_id":"</script>","sec":10.0}"#,
     ] {
-        assert_eq!(parse_video_progress_message(bad_msg), None, "应拒绝: {bad_msg}");
+        assert_eq!(
+            parse_video_progress_message(bad_msg),
+            None,
+            "应拒绝: {bad_msg}"
+        );
     }
     assert_eq!(
         parse_video_progress_message(r#"{"type":"video-progress","video_id":"v1","sec":12.5}"#),
@@ -653,7 +715,11 @@ fn b7_broken_system_yt_dlp_shim_falls_back_to_managed_and_scans_all_candidates()
     std::fs::write(&managed, vec![0u8; 3 * 1024 * 1024]).unwrap();
 
     let broken_shebang = dir.join("broken-shebang-yt-dlp");
-    std::fs::write(&broken_shebang, b"#!/nonexistent/fullfold/missing_python\nexit 0\n").unwrap();
+    std::fs::write(
+        &broken_shebang,
+        b"#!/nonexistent/fullfold/missing_python\nexit 0\n",
+    )
+    .unwrap();
 
     let broken_exit = dir.join("broken-exit-yt-dlp");
     let healthy_sys = dir.join("healthy-sys-yt-dlp");
@@ -761,7 +827,11 @@ fn b8_coverless_pure_video_derives_dir_and_falls_back_to_clip_video_file() {
 
     // 无封面纯视频 / 历史缺 video_file 条目：clip.dir == None 且 video.file == None 时，
     // v0 兼容回退到 clip.video.file 正常播放。
-    let mut legacy = base_article("cap_pure", "无封面纯视频", Some("https://x.com/u/status/99"));
+    let mut legacy = base_article(
+        "cap_pure",
+        "无封面纯视频",
+        Some("https://x.com/u/status/99"),
+    );
     legacy.kind = ItemKind::Video;
     let v0 = legacy.effective_videos().into_iter().next().unwrap();
     assert!(v0.file.is_none());
@@ -979,12 +1049,14 @@ fn download_link_expired_hint_keeps_retry_and_only_offers_valid_source_page() {
         source
     );
     for reason in [&unsupported, &network, "下载失败：未识别的错误"] {
-        assert_eq!(download_failure_source_url(reason, page, None, source), None);
+        assert_eq!(
+            download_failure_source_url(reason, page, None, source),
+            None
+        );
     }
 
-    let failure_source_page_url = |page, media, source| {
-        download_failure_source_url(&expired, page, media, source)
-    };
+    let failure_source_page_url =
+        |page, media, source| download_failure_source_url(&expired, page, media, source);
 
     // 原网页校验：有效页面可用；视频文件直链（按扩展名或等于已知媒体直链）
     // 绝不能冒充原网页，条目来源页有效时才回退。
@@ -1045,7 +1117,10 @@ fn download_link_expired_hint_keeps_retry_and_only_offers_valid_source_page() {
     );
     // 无原页或不合法协议不显示入口。
     assert_eq!(failure_source_page_url("", None, None), None);
-    assert_eq!(failure_source_page_url("javascript:alert(1)", None, None), None);
+    assert_eq!(
+        failure_source_page_url("javascript:alert(1)", None, None),
+        None
+    );
     assert_eq!(
         failure_source_page_url("", None, Some("file:///tmp/a")),
         None

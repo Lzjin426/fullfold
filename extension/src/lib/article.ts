@@ -74,6 +74,7 @@ import {
   xStatusIdFromUrl,
   xTweetKey,
   xTweetRoot,
+  xTweetArticles,
   type XMeta,
   type XPageKind,
   type XProgress,
@@ -952,7 +953,7 @@ export async function extractArticleFromLiveDocumentAsync(
     articlePage ||
     !detailPage ||
     options.expandThread === false ||
-    !xTweetRoot(liveDoc).querySelector('article[data-testid="tweet"]')
+    xTweetArticles(liveDoc).length === 0
   ) {
     return staticResult();
   }

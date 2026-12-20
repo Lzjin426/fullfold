@@ -12,7 +12,7 @@ pub(crate) fn tile_size_badge_visible(hovered: bool, is_article: bool) -> bool {
 }
 
 impl AppView {
-    pub(super) fn tile(
+    pub(crate) fn tile(
         &mut self,
         ix: usize,
         item: &ItemSummary,
@@ -33,11 +33,7 @@ impl AppView {
             .first()
             .map(|c| hex_to_hsla(c))
             .unwrap_or(p.subtle);
-        let second = item
-            .palette
-            .get(1)
-            .map(|c| hex_to_hsla(c))
-            .unwrap_or(base);
+        let second = item.palette.get(1).map(|c| hex_to_hsla(c)).unwrap_or(base);
         let placeholder_bg = mix(base, second, 0.25);
 
         let size_text = if item.origin.is_some() {
@@ -107,12 +103,14 @@ impl AppView {
                 if let Some(site) = site_name(m.source_url.as_deref()) {
                     meta_parts.push(site);
                 }
-                if let Some(author) = m.author.as_deref().map(str::trim).filter(|s| !s.is_empty())
-                {
+                if let Some(author) = m.author.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                     meta_parts.push(author.to_string());
                 }
                 if m.reading_min > 0 {
-                    meta_parts.push(crate::i18n::tf("{} 分钟", &[("0", format!("{}", m.reading_min))]));
+                    meta_parts.push(crate::i18n::tf(
+                        "{} 分钟",
+                        &[("0", format!("{}", m.reading_min))],
+                    ));
                 }
             }
             let mut meta_text = meta_parts.join(" · ");
@@ -249,7 +247,8 @@ impl AppView {
                 )
         }));
         let multi_selected = selected && self.collection.selection.len() > 1;
-        let can_peek = item.origin.is_none() && (is_image || is_video) && self.space == AppSpace::Gallery;
+        let can_peek =
+            item.origin.is_none() && (is_image || is_video) && self.space == AppSpace::Gallery;
         let inner = base_inner
             .when(multi_selected, |d| {
                 d.child(
@@ -315,7 +314,8 @@ impl AppView {
 
         let hover_shadow_a = if p.is_dark { 0.32 } else { 0.11 };
         let exit = self
-            .presentation.card_exit
+            .presentation
+            .card_exit
             .visual(&id, Instant::now())
             .unwrap_or(ExitVisual::NONE);
         let exit_w = (self.collection.tile_w * exit.scale).max(1.0);
@@ -330,10 +330,7 @@ impl AppView {
             .top(px(exit.shift_y))
             .rounded(px(GALLERY_CARD_RADIUS))
             .when(selected, |d| {
-                d.bg(p.canvas)
-                    .p(px(1.5))
-                    .border_2()
-                    .border_color(p.accent)
+                d.bg(p.canvas).p(px(1.5)).border_2().border_color(p.accent)
             })
             .opacity(fade * exit.opacity)
             .when(hover > 0.01 && !selected, |d| {
@@ -459,7 +456,9 @@ impl AppView {
             badge.clone()
         } else if item.kind == ItemKind::Article {
             match self.article_meta_for(&id) {
-                Some(meta) if meta.reading_min > 0 => crate::i18n::tf("文章 · {} 分钟", &[("0", format!("{}", meta.reading_min))]),
+                Some(meta) if meta.reading_min > 0 => {
+                    crate::i18n::tf("文章 · {} 分钟", &[("0", format!("{}", meta.reading_min))])
+                }
                 _ => crate::i18n::t("文章").to_string(),
             }
         } else if is_video {
@@ -471,7 +470,8 @@ impl AppView {
         let _ = window;
 
         let exit = self
-            .presentation.card_exit
+            .presentation
+            .card_exit
             .visual(&id, Instant::now())
             .unwrap_or(ExitVisual::NONE);
         h_flex()

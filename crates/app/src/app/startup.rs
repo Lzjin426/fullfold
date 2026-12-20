@@ -55,11 +55,12 @@ impl AppView {
             Some("clips" | "settings") => AppSpace::Clips,
             _ => AppSpace::from_str(&settings.space),
         });
-        let inspector_state = inspector_pref::InspectorState::for_space(
+        let mut inspector_state = inspector_pref::InspectorState::for_space(
             settings.gallery_inspector_open,
             settings.clips_inspector_open,
             space,
         );
+        inspector_state.set_width(settings.inspector_width as f32);
         let view_mode = ViewMode::from_str(&settings.view_mode);
         let tile_scale = if showcase_scene.is_some() {
             230.0
@@ -165,6 +166,8 @@ impl AppView {
             bg,
             is_fake: is_demo,
             fake_backend: fake,
+            #[cfg(all(fullfold_dev_edition, not(target_family = "wasm")))]
+            controls_gallery: ui::controls_gallery::Gallery::start(fake, window, cx),
             web_demo_visible,
             showcase_scene: showcase_scene.clone(),
             lib: None,
@@ -288,7 +291,7 @@ impl AppView {
             quiet_hover_tweens: HashMap::new(),
             quiet_enter: None,
             quiet_motion_hold: crate::motion::QuietMotionHold::default(),
-            reader_seg_slide: SegSlide::new(0.0),
+            reader_seg_slide: Tween::new(0.0),
             export_target_slide: SegSlide::new(0.0),
             filter_sort_slide: SegSlide::new(0.0),
             snapshot_scroll_frac: 0.0,
@@ -383,7 +386,7 @@ impl AppView {
             settings_ime_esc_consumed: std::rc::Rc::new(std::cell::Cell::new(false)),
             shortcut_recording: None, shortcut_conflict: None, shortcut_recording_error: None,
             settings_ext_manage: false, settings_conn_manage: None,
-            bounds_saved: saved_window_bounds(window), bounds_pending: None, bounds_debounce_active: false,
+            bounds_saved: saved_window_bounds(window, cx), bounds_pending: None, bounds_debounce_active: false,
             },
             pair_connected: false,
             pair_conn_at: None,
@@ -460,6 +463,9 @@ impl AppView {
         subs.push(cx.observe_window_bounds(window, |this, window, cx| {
             this.note_window_bounds(window, cx);
         }));
+        // 系统外观变化不会自动重新计算 Fullfold 自己的 Palette。
+        // 只有选择「跟随系统」时响应，手动浅色 / 深色保持固定。
+        subs.push(Self::observe_system_appearance(window, cx));
         // 窗口激活事件：切回前台立即核对当前关联文章。
         // 帧回路（tick_animations）在静止窗口会停转，不能只靠它轮询焦点。
         // 双向同步关闭时窗口激活不再触发任何 Quiet 核对。

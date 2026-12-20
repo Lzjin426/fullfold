@@ -18,6 +18,7 @@ pub(crate) struct InspectorState {
     clips_open: bool,
     /// 当前是否收起（两个空间共用）。
     collapsed: bool,
+    width: u32,
 }
 
 impl InspectorState {
@@ -27,6 +28,7 @@ impl InspectorState {
             gallery_open,
             clips_open,
             collapsed: false,
+            width: fullfold_core::config::typography::INSPECTOR_WIDTH_DEFAULT,
         };
         state.apply_space(space);
         state
@@ -49,8 +51,17 @@ impl InspectorState {
         if self.collapsed {
             0.0
         } else {
-            crate::INSPECTOR_W
+            self.width as f32
         }
+    }
+
+    pub fn width(&self) -> u32 {
+        self.width
+    }
+
+    pub fn set_width(&mut self, width: f32) {
+        use fullfold_core::config::typography::{INSPECTOR_WIDTH_MAX, INSPECTOR_WIDTH_MIN};
+        self.width = (width.round() as u32).clamp(INSPECTOR_WIDTH_MIN, INSPECTOR_WIDTH_MAX);
     }
 
     /// 切空间：回到该空间自己的偏好状态；不改偏好。
@@ -109,6 +120,16 @@ mod tests {
     use super::*;
 
     /// 图库：偏好展开（默认）。
+    #[test]
+    fn inspector_width_survives_collapse_and_space_changes() {
+        let mut state = gallery();
+        state.set_width(351.);
+        state.switch_space(AppSpace::Clips);
+        assert_eq!(state.target_width(), 0.);
+        state.switch_space(AppSpace::Gallery);
+        assert_eq!(state.target_width(), 351.);
+    }
+
     fn gallery() -> InspectorState {
         InspectorState::for_space(true, false, AppSpace::Gallery)
     }
@@ -195,9 +216,15 @@ mod tests {
     #[test]
     fn set_open_reports_change_only_when_preference_differs() {
         let mut state = gallery();
-        assert!(!state.set_open(AppSpace::Gallery, true), "已是展开，不应重复写");
+        assert!(
+            !state.set_open(AppSpace::Gallery, true),
+            "已是展开，不应重复写"
+        );
         assert!(state.set_open(AppSpace::Gallery, false));
-        assert!(!state.set_open(AppSpace::Gallery, false), "重复收起不应再写");
+        assert!(
+            !state.set_open(AppSpace::Gallery, false),
+            "重复收起不应再写"
+        );
         assert!(state.set_open(AppSpace::Gallery, true));
         // 剪藏只写自己的偏好，不碰图库。
         assert!(state.set_open(AppSpace::Clips, true));

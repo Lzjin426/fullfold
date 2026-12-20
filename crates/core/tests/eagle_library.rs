@@ -1194,3 +1194,41 @@ fn symlinked_items_or_originals_are_rejected_and_thumb_symlink_is_ignored() {
     assert_ne!(fs::read(&original).unwrap(), outside_png);
     assert_eq!(tree_snapshot(&root), before);
 }
+
+#[test]
+fn root_metadata_changes_apply_to_same_handle_catalog_and_validation() {
+    let sample = build_main_sample();
+    let library = EagleLibrary::open(&sample.lib_root).unwrap();
+    let before = library.load_catalog().unwrap();
+    assert!(before.asset(ID_A).is_some());
+    assert!(before.folder(F_TRAVEL).is_some());
+    assert_eq!(before.info().protected_folders, 2);
+    assert!(library
+        .validate_original_rel(&format!("images/{ID_A}.info/sunset.png"))
+        .is_ok());
+
+    // 同一句柄存活期间给 Travel 设置密码：后续重读与路径复核都必须立刻生效。
+    let meta_path = sample.lib_root.join("metadata.json");
+    let mut value: Value = serde_json::from_slice(&fs::read(&meta_path).unwrap()).unwrap();
+    for folder in value["folders"].as_array_mut().unwrap() {
+        if folder["id"] == F_TRAVEL {
+            folder["password"] = json!("secret");
+        }
+    }
+    fs::write(&meta_path, serde_json::to_vec_pretty(&value).unwrap()).unwrap();
+
+    let after = library.load_catalog().unwrap();
+    for id in [ID_A, ID_C, ID_DUP] {
+        assert!(after.asset(id).is_none(), "新受保护文件夹下素材 {id} 不得出现");
+    }
+    assert!(after.folder(F_TRAVEL).is_none());
+    assert!(after.folder(F_JAPAN).is_none());
+    assert!(after.asset(ID_B).is_some(), "未受保护文件夹素材仍可见");
+    assert_eq!(after.info().protected_folders, 4);
+    assert!(library
+        .validate_original_rel(&format!("images/{ID_A}.info/sunset.png"))
+        .is_err());
+    assert!(library
+        .validate_original_rel(&format!("images/{ID_B}.info/sunset.png"))
+        .is_ok());
+}

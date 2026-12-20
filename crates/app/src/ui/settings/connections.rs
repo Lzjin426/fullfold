@@ -1,4 +1,4 @@
-//! 设置 → 连接：笔记库（Quiet / Obsidian）、系统照片、浏览器插件与 AI / 命令行接入。
+//! 设置 → 连接：笔记库（Quiet / Obsidian）、系统照片。
 
 use super::rows::*;
 use super::*;
@@ -12,34 +12,36 @@ impl AppView {
         self.quiet_bin_cache.clone().flatten()
     }
 
-    /// 自带 `fullfold-cli` 探测（同上，避免每帧扫 PATH）。
-    pub(super) fn fullfold_cli_probe(&mut self) -> Option<PathBuf> {
-        if self.cli_bin_cache.is_none() {
-            self.cli_bin_cache = Some(find_fullfold_cli());
-        }
-        self.cli_bin_cache.clone().flatten()
-    }
-
-    /// 设置 → 连接：笔记软件导出（Quiet.md / Obsidian）、系统照片、浏览器插件、AI / 命令行接入。
-    pub(super) fn render_settings_connections(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Div {
+    /// 设置 → 连接：笔记软件导出（Quiet.md / Obsidian）、系统照片。
+    pub(super) fn render_settings_connections(&mut self, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
-        let s = SettingsStyle::for_palette(p.is_dark);
+        let s = SettingsStyle::dialog(p.is_dark);
         let manage_quiet = self.window_controls.settings_conn_manage == Some("quiet");
         let manage_obsidian = self.window_controls.settings_conn_manage == Some("obsidian");
 
         // ---- 1. 笔记库：Quiet / Obsidian（真实连接与导出目标记忆） ----
         let quiet_bin = self.quiet_bin_probe();
-        let quiet_ok = quiet_bin.is_some();
+        let (quiet_color, obsidian_color) = crate::ui::quiet_modal::note_brand_colors(p.is_dark);
+        let target_status = |configured| {
+            status_dot_label(
+                &s,
+                if configured {
+                    crate::i18n::t("已设置")
+                } else {
+                    crate::i18n::t("未设置")
+                },
+                configured,
+            )
+        };
         let quiet_target = match (&self.settings.quiet_library, &self.settings.quiet_folder) {
             (Some(lib), Some(fld)) if !fld.is_empty() => Some(format!("{lib} / {fld}")),
             (Some(lib), _) => Some(lib.clone()),
             _ => None,
         };
-        let obsidian_target = match (&self.settings.obsidian_vault, &self.settings.obsidian_folder) {
+        let obsidian_target = match (
+            &self.settings.obsidian_vault,
+            &self.settings.obsidian_folder,
+        ) {
             (Some(vault), Some(fld)) if !fld.is_empty() => Some(format!("{vault} / {fld}")),
             (Some(vault), _) => Some(vault.clone()),
             _ => None,
@@ -48,9 +50,9 @@ impl AppView {
         let quiet_manage_hover = self.hover_value("set:conn:quiet-manage");
         let quiet_row = setting_row_custom(
             &s,
-            app_row_info_icon(
+            app_row_info(
                 &s,
-                IconName::BookOpen,
+                quiet_hippo_icon(17., quiet_color, 1.),
                 "Quiet",
                 [quiet_target
                     .clone()
@@ -59,17 +61,9 @@ impl AppView {
             h_flex()
                 .items_center()
                 .gap(px(8.))
-                .child(status_dot_label(
-                    &s,
-                    if quiet_ok {
-                        crate::i18n::t("已连接")
-                    } else {
-                        crate::i18n::t("未安装")
-                    },
-                    quiet_ok,
-                ))
+                .child(target_status(quiet_target.is_some()))
                 .child(
-                    small_button(
+                    ghost_button(
                         &s,
                         "set:conn:quiet-manage",
                         crate::i18n::t("管理"),
@@ -90,14 +84,15 @@ impl AppView {
                         cx.notify();
                     })),
                 ),
-        );
+        )
+        .py(px(5.));
 
         let obsidian_manage_hover = self.hover_value("set:conn:obs-manage");
         let obsidian_row = setting_row_custom(
             &s,
-            app_row_info_icon(
+            app_row_info(
                 &s,
-                IconName::BookOpen,
+                obsidian_icon(17., obsidian_color),
                 "Obsidian",
                 [obsidian_target
                     .clone()
@@ -106,17 +101,9 @@ impl AppView {
             h_flex()
                 .items_center()
                 .gap(px(8.))
-                .child(status_dot_label(
-                    &s,
-                    if obsidian_target.is_some() {
-                        crate::i18n::t("已设置")
-                    } else {
-                        crate::i18n::t("未设置")
-                    },
-                    obsidian_target.is_some(),
-                ))
+                .child(target_status(obsidian_target.is_some()))
                 .child(
-                    small_button(
+                    ghost_button(
                         &s,
                         "set:conn:obs-manage",
                         crate::i18n::t("管理"),
@@ -137,9 +124,11 @@ impl AppView {
                         cx.notify();
                     })),
                 ),
-        );
+        )
+        .py(px(5.));
 
-        let mut vault_rows: Vec<Div> = vec![quiet_row, obsidian_row];
+        // 每个品牌行与自己的管理内容保持相邻，避免展开项被追加到笔记库分组底部。
+        let mut quiet_rows: Vec<Div> = vec![quiet_row];
 
         if manage_quiet {
             let quiet_desc = match &quiet_bin {
@@ -162,12 +151,11 @@ impl AppView {
             }))
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                 this.quiet_bin_cache = None;
-                this.cli_bin_cache = None;
                 this.quiet_integration.quiet_cli_missing = false;
                 this.show_notice(crate::i18n::t("已重新检测 Quiet 连接组件").to_string());
                 cx.notify();
             }));
-            vault_rows.push(setting_row(
+            quiet_rows.push(setting_row(
                 &s,
                 crate::i18n::t("Quiet 连接组件"),
                 Some(quiet_desc),
@@ -190,13 +178,13 @@ impl AppView {
                 }))
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                     cx.spawn(async move |this, cx| {
-                        let Some(path) = crate::pick::folder(crate::i18n::t("选择 Quiet 导出文件夹")).await
+                        let Some(path) =
+                            crate::pick::folder(crate::i18n::t("选择 Quiet 导出文件夹")).await
                         else {
                             return;
                         };
                         let _ = this.update_in(cx, |this, _window, cx| {
-                            this.settings.quiet_folder =
-                                Some(path.display().to_string());
+                            this.settings.quiet_folder = Some(path.display().to_string());
                             this.save_preferences();
                             this.show_notice(crate::i18n::t("已记住 Quiet 默认导出目标").into());
                             cx.notify();
@@ -226,14 +214,12 @@ impl AppView {
                     })),
                 );
             }
-            vault_rows.push(setting_row(
+            quiet_rows.push(setting_row(
                 &s,
                 crate::i18n::t("默认导出目标"),
-                Some(
-                    quiet_target
-                        .clone()
-                        .unwrap_or_else(|| crate::i18n::t("将在下次导出到 Quiet 时自动记住").to_string()),
-                ),
+                Some(quiet_target.clone().unwrap_or_else(|| {
+                    crate::i18n::t("将在下次导出到 Quiet 时自动记住").to_string()
+                })),
                 target_ctl,
             ));
 
@@ -245,13 +231,15 @@ impl AppView {
                 ink_switch(&s, self.settings.quiet_include_highlights),
             )
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.settings.quiet_include_highlights =
-                    !this.settings.quiet_include_highlights;
+                this.settings.quiet_include_highlights = !this.settings.quiet_include_highlights;
                 this.save_preferences();
                 cx.notify();
             }));
-            vault_rows.push(div().child(hl_row));
+            quiet_rows.push(div().child(hl_row));
         }
+
+        // Obsidian 行必须在 Quiet 的展开内容之后，随后紧跟自己的展开内容。
+        let mut obsidian_rows: Vec<Div> = vec![obsidian_row];
 
         if manage_obsidian {
             let pick_hover = self.hover_value("set:conn:pick-obsidian");
@@ -293,21 +281,34 @@ impl AppView {
                     })),
                 );
             }
-            vault_rows.push(setting_row(
+            obsidian_rows.push(setting_row(
                 &s,
                 crate::i18n::t("默认导出目标"),
-                Some(
-                    obsidian_target
-                        .clone()
-                        .unwrap_or_else(|| crate::i18n::t("将在下次导出到 Obsidian 时自动记住").to_string()),
-                ),
+                Some(obsidian_target.clone().unwrap_or_else(|| {
+                    crate::i18n::t("将在下次导出到 Obsidian 时自动记住").to_string()
+                })),
                 obs_ctl,
             ));
         }
 
+        let surface = |rows: Vec<Div>| {
+            let mut surface = group_surface(&s);
+            let mut iter = rows.into_iter();
+            if let Some(first) = iter.next() {
+                surface = surface.child(first);
+                for row in iter {
+                    surface = surface
+                        .child(div().flex_shrink_0().h(px(1.)).bg(s.divider))
+                        .child(row);
+                }
+            }
+            surface
+        };
         let vault_section = v_flex()
-            .gap(px(SECTION_GAP))
-            .child(section(crate::i18n::t("笔记库"), &s, vault_rows))
+            .gap(px(7.))
+            .child(group_label(crate::i18n::t("笔记库"), &s))
+            .child(surface(quiet_rows))
+            .child(surface(obsidian_rows))
             .child(muted_note(
                 &s,
                 crate::i18n::t("导出时才写入笔记库。浏览库内图片不会修改原件。"),
@@ -375,7 +376,12 @@ impl AppView {
         };
         let photos_row = setting_row_custom(
             &s,
-            app_row_info_icon(&s, IconName::Images, crate::i18n::t("照片"), [photos_desc.to_string()]),
+            app_row_info_icon(
+                &s,
+                IconName::Images,
+                crate::i18n::t("照片"),
+                [photos_desc.to_string()],
+            ),
             photos_right,
         );
         let data_saver_on = self.settings.apple_photos_data_saver;
@@ -399,176 +405,9 @@ impl AppView {
             vec![photos_row, div().child(data_saver_row)],
         );
 
-        // ---- 3. 浏览器插件（真实连接状态 / 当前库 / 跳转插件管理） ----
-        let connected = self.pair_connected;
-        let lib_name = self
-            .lib
-            .as_ref()
-            .map(|l| l.name.clone())
-            .unwrap_or_else(|| crate::i18n::t("未打开储存库").to_string());
-        let mut reports: Vec<fullfold_bridge::ExtensionBrowserReport> = match &self.bridge {
-            Some(handle) => handle.extension_info().browsers.into_values().collect(),
-            None => self.extension_reports.clone(),
-        };
-        reports.sort_by(|a, b| b.seen_at.cmp(&a.seen_at));
-        let browser_label = reports
-            .first()
-            .map(|r| crate::extension_version::browser_label(&r.browser));
-        let save_to = crate::i18n::tf("保存到「{lib}」", &[("lib", lib_name)]);
-        let ext_desc = match (&browser_label, connected) {
-            (Some(label), true) => format!("{label} · {save_to}"),
-            (None, true) => save_to,
-            _ => crate::i18n::t("尚未配对浏览器，点「管理」完成连接").to_string(),
-        };
-        let ext_manage_hover = self.hover_value("set:conn:ext-manage");
-        let ext_section = section(
-            crate::i18n::t("浏览器插件"),
-            &s,
-            vec![setting_row_custom(
-                &s,
-                app_row_info_icon(&s, IconName::Globe, "Fullfold 捕获", [ext_desc]),
-                h_flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(status_dot_label(
-                        &s,
-                        if connected {
-                            crate::i18n::t("已配对")
-                        } else {
-                            crate::i18n::t("未配对")
-                        },
-                        connected,
-                    ))
-                    .child(
-                        small_button(
-                            &s,
-                            "set:conn:ext-manage",
-                            crate::i18n::t("管理"),
-                            ext_manage_hover,
-                        )
-                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                            this.set_hover_target("set:conn:ext-manage", if *h { 1. } else { 0. });
-                            cx.notify();
-                        }))
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                            this.switch_settings_tab(SettingsTab::Extension, window, cx);
-                        })),
-                    ),
-            )],
-        );
-
-        // ---- 4. AI 与命令行（保留真实总开关 / 路径 / 重新检测 / 复制命令） ----
-        let cli_on = self.settings.cli_enabled;
-        let cli_bin = self.fullfold_cli_probe();
-        let recheck_hover = self.hover_value("set:conn:recheck");
-        let copy_hover = self.hover_value("set:conn:copy-skill");
-        let cli_toggle_row = setting_row_clickable(
-            &s,
-            "set:conn:cli-toggle",
-            crate::i18n::t("命令行工具接入"),
-            Some(crate::i18n::t("允许授权的 AI 助手读写本地库").to_string()),
-            ink_switch(&s, cli_on),
-        )
-        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-            let next = !this.settings.cli_enabled;
-            this.set_cli_enabled(next, cx);
-        }));
-        let cli_path = match &cli_bin {
-            Some(bin) => crate::i18n::tf("自带命令：{}", &[("0", format!("{}", bin.display()))]),
-            None => crate::i18n::t("自带命令：未检测到（随安装包分发）").to_string(),
-        };
-        let cli_info = v_flex()
-            .flex_1()
-            .min_w(px(0.))
-            .gap(px(2.))
-            .child(
-                div()
-                    .text_size(px(13.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(s.text)
-                    .child(crate::i18n::t("命令行状态")),
-            )
-            .child(
-                div()
-                    .text_size(px(11.5))
-                    .text_color(if cli_on { ok_text(&s) } else { s.text2 })
-                    .child(if cli_on {
-                        crate::i18n::t("已开启，fullfold-cli 可用")
-                    } else {
-                        crate::i18n::t("未开启")
-                    }),
-            )
-            .child(
-                div()
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .whitespace_nowrap()
-                    .text_size(px(11.))
-                    .text_color(s.text3)
-                    .child(cli_path),
-            );
-        let recheck_btn = ghost_button(
-            &s,
-            "set:conn:recheck",
-            crate::i18n::t("重新检测"),
-            recheck_hover,
-        )
-        .on_hover(cx.listener(|this, h: &bool, _, cx| {
-            this.set_hover_target("set:conn:recheck", if *h { 1. } else { 0. });
-            cx.notify();
-        }))
-        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-            this.quiet_bin_cache = None;
-            this.cli_bin_cache = None;
-            this.quiet_integration.quiet_cli_missing = false;
-            this.show_notice(crate::i18n::t("已重新检测 Quiet 连接组件").to_string());
-            cx.notify();
-        }));
-        let cli_status_row = setting_row_custom(&s, cli_info, recheck_btn);
-        let copy_btn = small_button(
-            &s,
-            "set:conn:copy-skill",
-            crate::i18n::t("复制命令"),
-            copy_hover,
-        )
-        .on_hover(cx.listener(|this, h: &bool, _, cx| {
-            this.set_hover_target("set:conn:copy-skill", if *h { 1. } else { 0. });
-            cx.notify();
-        }))
-        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-            cx.write_to_clipboard(ClipboardItem::new_string(
-                "npx skills add Lzjin426/fullfold -g -y".to_string(),
-            ));
-            this.show_notice(crate::i18n::t("已复制 AI 技能安装指令").into());
-            cx.notify();
-        }));
-        let skill_row = setting_row(
-            &s,
-            crate::i18n::t("Agent 技能安装命令"),
-            Some("npx skills add Lzjin426/fullfold -g -y".to_string()),
-            copy_btn,
-        );
-        let cli_note = div().px(px(12.)).py(px(8.)).child(muted_note(
-            &s,
-            crate::i18n::t("开启后，授权的工具可以读写本地储存库，请只交给信任的工具使用。"),
-        ));
-        let cli_section = section(
-            crate::i18n::t("AI 与命令行"),
-            &s,
-            vec![
-                div().child(cli_toggle_row),
-                cli_status_row,
-                skill_row,
-                cli_note,
-            ],
-        );
-
-        let _ = window;
         v_flex()
             .gap(px(SECTION_GAP))
             .child(vault_section)
             .child(photos_section)
-            .child(ext_section)
-            .child(cli_section)
     }
 }

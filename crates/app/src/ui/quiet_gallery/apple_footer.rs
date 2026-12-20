@@ -3,7 +3,6 @@
 use gpui_kit::component::h_flex;
 use gpui_kit::component::slider::{Slider, SliderValue};
 
-use super::apple_timeline::AppleTimelineLayout;
 use super::*;
 use crate::GRID_PAD_X;
 
@@ -112,7 +111,11 @@ impl AppView {
                 .child(icon_el(
                     IconName::Minus,
                     13.,
-                    if can_out { p.text_secondary } else { p.text_tertiary },
+                    if can_out {
+                        p.text_secondary
+                    } else {
+                        p.text_tertiary
+                    },
                 ))
                 .on_hover(cx.listener(|this, h: &bool, _, cx| {
                     this.set_hover_target("apple:footer:zoom-out", if *h { 1. } else { 0. });
@@ -141,7 +144,11 @@ impl AppView {
                 .child(icon_el(
                     IconName::Plus,
                     13.,
-                    if can_in { p.text_secondary } else { p.text_tertiary },
+                    if can_in {
+                        p.text_secondary
+                    } else {
+                        p.text_tertiary
+                    },
                 ))
                 .on_hover(cx.listener(|this, h: &bool, _, cx| {
                     this.set_hover_target("apple:footer:zoom-in", if *h { 1. } else { 0. });
@@ -181,94 +188,5 @@ impl AppView {
             .border_color(p.divider)
             .child(left)
             .child(right)
-    }
-
-    /// 右侧年月导航轨：仅按日 / 连续模式展示；点击跳到该月首卡，悬停显示年月标签。
-    pub(super) fn render_apple_month_rail(
-        &mut self,
-        _layout: &AppleTimelineLayout,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let p = self.palette;
-        let mode = self.quiet.apple.date_mode;
-        if !matches!(mode, AppleDateMode::Day | AppleDateMode::Continuous) {
-            return div();
-        }
-        let months = self.quiet.apple.timeline.rail_months();
-        if months.is_empty() {
-            return div();
-        }
-        let active_ym = self.apple_header_anchor_ymd().map(|(y, m, _)| (y, m));
-        let mut rail = v_flex()
-            .absolute()
-            .right(px(14.))
-            .top(px(12.))
-            .bottom(px(12.))
-            .w(px(20.))
-            .items_center()
-            .justify_center()
-            .gap(px(5.));
-        for month in months.iter() {
-            let y = month.year;
-            let m = month.month;
-            let first_flat = month.first_flat_ix;
-            let key = format!("apple:rail:{y}-{m}");
-            let hover = self.hover_value(&key);
-            let active = active_ym == Some((y, m));
-            let tick = div()
-                .id(("apple:rail-tick", ((y as u32) << 8) | m))
-                .relative()
-                .w(px(18.))
-                .h(px(12.))
-                .flex()
-                .items_center()
-                .justify_end()
-                .cursor_pointer()
-                .occlude()
-                .child(
-                    div()
-                        .w(px(if active { 12. } else { 7. }))
-                        .h(px(if active { 3. } else { 2. }))
-                        .rounded(px(2.))
-                        .bg(if active {
-                            p.text
-                        } else {
-                            crate::palette::alpha_mul(p.text_tertiary, 0.65 + hover * 0.35)
-                        }),
-                )
-                .when(hover > 0.2 || active, |d| {
-                    d.child(
-                        div()
-                            .absolute()
-                            .right(px(20.))
-                            .px(px(7.))
-                            .h(px(20.))
-                            .rounded(px(crate::palette::RADIUS_CHIP))
-                            .bg(p.raised)
-                            .border_1()
-                            .border_color(p.divider)
-                            .flex()
-                            .items_center()
-                            .whitespace_nowrap()
-                            .text_size(px(11.))
-                            .text_color(if active { p.text } else { p.text_secondary })
-                            .child(format!("{y}年{m}月")),
-                    )
-                })
-                .on_hover(cx.listener(move |this, h: &bool, _, cx| {
-                    this.set_hover_target(&key, if *h { 1. } else { 0. });
-                    let next = if *h { Some((y, m)) } else { None };
-                    if *h || this.quiet.apple.rail_hover_month == Some((y, m)) {
-                        this.quiet.apple.rail_hover_month = next;
-                    }
-                    cx.notify();
-                }))
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.apple_timeline_anchor_to(first_flat, 0.0);
-                    cx.notify();
-                }));
-            rail = rail.child(tick);
-        }
-        rail
     }
 }

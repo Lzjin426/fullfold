@@ -1587,10 +1587,6 @@
         "message": "部分内容需要重新保存",
         "description": "UI text"
     },
-    "u0393": {
-        "message": "配图会和文章一起存进本地图库。",
-        "description": "UI text"
-    },
     "u0394": {
         "message": "配对",
         "description": "UI text"

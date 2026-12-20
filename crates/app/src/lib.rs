@@ -1,5 +1,4 @@
 #![recursion_limit = "2048"]
-
 // 注意：Windows 的 GUI 子系统属性只对二进制 crate 入口生效，必须写在 `main.rs`，
 // 写在这里完全无效（历史上曾因此导致 Windows 产物仍是控制台子系统，双击弹黑窗）。
 
@@ -18,17 +17,18 @@ pub mod bg;
 mod boot_perf;
 mod clipboard;
 mod clipboard_text;
-#[doc(hidden)]
-pub mod error_copy;
+mod color_space;
 #[cfg(feature = "devtools")]
 mod devtools;
 mod edition;
+#[doc(hidden)]
+pub mod error_copy;
 mod extension_version;
 mod fake;
+mod hotkey;
 mod hover_intent;
 #[doc(hidden)]
 pub mod i18n;
-mod hotkey;
 mod image_adopt;
 mod image_cache;
 mod inspector_pref;
@@ -41,16 +41,15 @@ mod media_sniff;
 mod motion;
 mod native_glass;
 mod obsidian_cli;
-mod color_space;
 mod overlay_pos;
 mod palette;
 mod pick;
 #[doc(hidden)]
 pub mod platform;
-#[doc(hidden)]
-pub mod quiet_cli;
 mod quicklook_blur;
 mod quicklook_glass;
+#[doc(hidden)]
+pub mod quiet_cli;
 mod reader_frames;
 mod reader_images;
 mod settings;
@@ -58,24 +57,24 @@ mod state;
 mod telemetry;
 #[doc(hidden)]
 pub use platform::webview as snapshot_webview;
+mod ui;
 #[doc(hidden)]
 pub mod update;
 #[doc(hidden)]
 #[cfg(not(target_family = "wasm"))]
 pub mod update_install;
-mod ui;
-#[cfg(target_family = "wasm")]
-pub mod web;
-#[cfg(any(target_family = "wasm", test))]
-mod web_demo;
-#[cfg(target_family = "wasm")]
-mod web_scene;
 mod version;
 #[cfg(not(target_family = "wasm"))]
 mod video_bridge;
 #[cfg(not(target_family = "wasm"))]
 mod video_extras;
 mod video_intake;
+#[cfg(target_family = "wasm")]
+pub mod web;
+#[cfg(any(target_family = "wasm", test))]
+mod web_demo;
+#[cfg(target_family = "wasm")]
+mod web_scene;
 mod whats_new;
 mod window_state;
 
@@ -91,34 +90,38 @@ use chrono::Local;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::component::scroll::ScrollbarHandle;
-use gpui_kit::component::{h_flex, v_flex, Theme, ThemeMode, VirtualListScrollHandle};
-use gpui_kit::*;
+use gpui_kit::component::{Theme, ThemeMode, VirtualListScrollHandle, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
 
 use api::*;
-use ui::card_exit::CardExitTracker;
-use ui::skeleton::DelayedLoading;
 use bg::{Bg, Job, Msg};
 use motion::*;
 use palette::Palette;
 use palette::alpha_mul;
-use ui::widgets::icon_el;
 use settings::Settings;
+use ui::card_exit::CardExitTracker;
+use ui::skeleton::DelayedLoading;
+use ui::widgets::icon_el;
 
 pub(crate) const SIDEBAR_W: f32 = fullfold_core::config::typography::SIDEBAR_WIDTH_DEFAULT as f32;
 pub(crate) const SIDEBAR_MIN_W: f32 = fullfold_core::config::typography::SIDEBAR_WIDTH_MIN as f32;
 pub(crate) const SIDEBAR_MAX_W: f32 = fullfold_core::config::typography::SIDEBAR_WIDTH_MAX as f32;
 /// 剪藏三栏模式中栏默认宽度与可拖动范围
-pub(crate) const CLIP_FEED_W: f32 = fullfold_core::config::typography::CLIP_FEED_WIDTH_DEFAULT as f32;
-pub(crate) const CLIP_FEED_MIN_W: f32 = fullfold_core::config::typography::CLIP_FEED_WIDTH_MIN as f32;
-pub(crate) const CLIP_FEED_MAX_W: f32 = fullfold_core::config::typography::CLIP_FEED_WIDTH_MAX as f32;
-pub(crate) const CLIP_PAD_X: f32 = 8.0;
-pub(crate) const CLIP_CARD_GAP: f32 = 10.0;
+pub(crate) const CLIP_FEED_W: f32 =
+    fullfold_core::config::typography::CLIP_FEED_WIDTH_DEFAULT as f32;
+pub(crate) const CLIP_FEED_MIN_W: f32 =
+    fullfold_core::config::typography::CLIP_FEED_WIDTH_MIN as f32;
+pub(crate) const CLIP_FEED_MAX_W: f32 =
+    fullfold_core::config::typography::CLIP_FEED_WIDTH_MAX as f32;
+pub(crate) const CLIP_PAD_X: f32 = 12.0;
+pub(crate) const CLIP_CARD_GAP: f32 = 12.0;
 /// 剪藏卡片右侧留 1px 抗锯齿余量，选中态 1px 描边不被滚动容器裁掉。
 pub(crate) const CLIP_CARD_EDGE_GUTTER: f32 = 1.0;
 /// macOS 红绿灯右侧水平安全区（x=16 起点 + 52px 宽度 + 16px 对称留白）
 pub(crate) const MAC_TRAFFIC_LIGHT_SAFE_W: f32 = 84.0;
-pub(crate) const INSPECTOR_W: f32 = 308.0;
+pub(crate) const INSPECTOR_W: f32 =
+    fullfold_core::config::typography::INSPECTOR_WIDTH_DEFAULT as f32;
 /// Windows/Linux 自绘窗口控制区预留宽度（3 × 36px + 分组线与留白）。
 pub(crate) const WINDOW_CONTROLS_W: f32 = 124.0;
 pub(crate) const MASONRY_BAND: f32 = 800.0;
@@ -129,13 +132,13 @@ pub(crate) const BOTTOM_SAFE_H: f32 = 72.0;
 /// 就地搜索输入去抖毫秒数；面板另有自己的去抖常量。
 pub(crate) const SEARCH_DEBOUNCE_MS: u64 = 160;
 
-pub use state::navigation::{CardPos, Conditions, NavSnap};
 pub(crate) use state::navigation::*;
+pub use state::navigation::{CardPos, Conditions, NavSnap};
 
 pub(crate) use ui::shared::drag_ghost::*;
 
-pub(crate) use state::models::*;
 pub(crate) use state::dialog_kind::DialogKind;
+pub(crate) use state::models::*;
 
 pub(crate) struct AppView {
     toolbar_search_focus: FocusHandle,
@@ -153,6 +156,8 @@ pub(crate) struct AppView {
     pub is_fake: bool,
     /// 仅 `FULLFOLD_FAKE=1` 的 FakeBackend；`FULLFOLD_DEMO_LIB` 打开真实库时仍为 false。
     pub fake_backend: bool,
+    #[cfg(all(fullfold_dev_edition, not(target_family = "wasm")))]
+    pub(crate) controls_gallery: Option<ui::controls_gallery::Gallery>,
     /// 官网首屏 iframe 是否在视口内（IntersectionObserver 经 postMessage 传入）。
     /// `false` 时暂停动画帧回路与新缩略图加载；桌面端恒为 `true`。
     pub web_demo_visible: bool,
@@ -285,7 +290,7 @@ pub(crate) struct AppView {
     pub storage_usage: Option<fullfold_core::storage_usage::StorageUsage>,
     pub storage_pending: bool,
     /// 「连接」页 Quiet.md 目标卡片是否展开配置。
-    /// 连接页探测缓存：Quiet CLI 与自带 fullfold-cli（避免每帧扫 PATH）。
+    /// 连接与 Agent 页探测缓存：Quiet CLI 与自带 fullfold-cli（避免每帧扫 PATH）。
     pub quiet_bin_cache: Option<Option<PathBuf>>,
     pub cli_bin_cache: Option<Option<PathBuf>>,
     /// 设置 → 高级 → 网络代理的手动地址 / 端口输入框（懒创建，避免每帧重建输入状态）。
@@ -305,7 +310,10 @@ pub(crate) struct AppView {
     boot: Instant,
     ready_logged: bool,
     /// 开发版测试样例自动播种状态（devtools 状态文件 / E2E 等待用）。
-    #[cfg(any(all(fullfold_dev_edition, not(target_family = "wasm")), feature = "devtools"))]
+    #[cfg(any(
+        all(fullfold_dev_edition, not(target_family = "wasm")),
+        feature = "devtools"
+    ))]
     dev_samples_state: &'static str,
 }
 
@@ -388,12 +396,12 @@ impl AppView {
             msg @ (Msg::TagDeletePartial { .. } | Msg::ExternalFolderTagCleanupDone { .. }) => {
                 self.handle_tag_cleanup_message(msg, cx)
             }
-            msg @ (Msg::ClipImagesPage { .. } |
-                Msg::ClipImagesBackfill { .. } |
-                Msg::ClipImagesRetryUnreadable { .. } |
-                Msg::ClipImageThumb { .. } |
-                Msg::ItemSources { .. } |
-                Msg::ClipImagesAdopted { .. }) => self.handle_clip_images_message(msg, cx),
+            msg @ (Msg::ClipImagesPage { .. }
+            | Msg::ClipImagesBackfill { .. }
+            | Msg::ClipImagesRetryUnreadable { .. }
+            | Msg::ClipImageThumb { .. }
+            | Msg::ItemSources { .. }
+            | Msg::ClipImagesAdopted { .. }) => self.handle_clip_images_message(msg, cx),
             Msg::MediaNotesPatched {
                 id,
                 library_gen,
@@ -422,26 +430,29 @@ impl AppView {
                 request_id,
                 snapshot,
             ),
-            msg @ (Msg::Opened(..) |
-                Msg::Query { .. } |
-                Msg::ExternalSearchResults { .. } |
-                Msg::PanelExternalSearchResults { .. } |
-                Msg::ExternalTagCounts { .. } |
-                Msg::ExternalThumb { .. } |
-                Msg::Counts(..) |
-                Msg::Tags(..) |
-                Msg::Folders(..) |
-                Msg::Item { .. } |
-                Msg::SearchPreviewDetail { .. } |
-                Msg::ArticleMeta { .. } |
-                Msg::ArticleDoc { .. } |
-                Msg::ArticleFull { .. } |
-                Msg::ArticleImageStatuses { .. } |
-                Msg::ArticleImageAdopted { .. } |
-                Msg::ArticleImageRestored { .. } |
-                Msg::RatingSaved { .. } |
-                Msg::RatingsRefreshed { .. }) => self.handle_library_message(msg, window, cx),
-            Msg::FolderCreated { library_root, result } => {
+            msg @ (Msg::Opened(..)
+            | Msg::Query { .. }
+            | Msg::ExternalSearchResults { .. }
+            | Msg::PanelExternalSearchResults { .. }
+            | Msg::ExternalTagCounts { .. }
+            | Msg::ExternalThumb { .. }
+            | Msg::Counts(..)
+            | Msg::Tags(..)
+            | Msg::Folders(..)
+            | Msg::Item { .. }
+            | Msg::SearchPreviewDetail { .. }
+            | Msg::ArticleMeta { .. }
+            | Msg::ArticleDoc { .. }
+            | Msg::ArticleFull { .. }
+            | Msg::ArticleImageStatuses { .. }
+            | Msg::ArticleImageAdopted { .. }
+            | Msg::ArticleImageRestored { .. }
+            | Msg::RatingSaved { .. }
+            | Msg::RatingsRefreshed { .. }) => self.handle_library_message(msg, window, cx),
+            Msg::FolderCreated {
+                library_root,
+                result,
+            } => {
                 self.handle_folder_created(library_root, result, cx);
             }
             Msg::FolderUndoDone {
@@ -479,84 +490,91 @@ impl AppView {
                 }
             }
             msg @ Msg::OpDone { .. } => self.handle_activity_message(msg, window, cx),
-            msg @ (Msg::ObsidianExportProgress { .. } |
-                Msg::ObsidianExportDone(..) |
-                Msg::ObsidianFolders { .. } |
-                Msg::ObsidianFolderCreated { .. }) => {
+            msg @ (Msg::ObsidianExportProgress { .. }
+            | Msg::ObsidianExportDone(..)
+            | Msg::ObsidianFolders { .. }
+            | Msg::ObsidianFolderCreated { .. }) => {
                 self.handle_obsidian_activity_message(msg, window, cx)
             }
-            Msg::ApplePhotosAlbums { repo_id, generation, epoch, result } => {
+            Msg::ApplePhotosAlbums {
+                repo_id,
+                generation,
+                epoch,
+                result,
+            } => {
                 self.apply_apple_albums_result(repo_id, generation, epoch, result, cx);
             }
-            Msg::ApplePhotosImportedIds { library_root, generation, result } => {
+            Msg::ApplePhotosImportedIds {
+                library_root,
+                generation,
+                result,
+            } => {
                 self.apply_apple_imported_ids(library_root, generation, result, cx);
             }
-            msg @ (Msg::QuietDone(..) |
-                Msg::QuietLibraries(..) |
-                Msg::ObsidianVaults(..) |
-                Msg::QuietGalleryScanned { .. } |
-                Msg::ExternalRepoCountScanned { .. } |
-                Msg::QuietGalleryProgress { .. } |
-                Msg::QuietGalleryCanceled { .. } |
-                Msg::QuietThumb { .. } |
-                Msg::ExternalFolderTagsResolved { .. } |
-                Msg::ExternalFolderTagsEdited { .. } |
-                Msg::ExternalFolderTagsFiltered { .. } |
-                Msg::ApplePhotosStatus(..) |
-                Msg::ApplePhotosChecked { .. } |
-                Msg::ApplePhotosRead { .. } |
-                Msg::ApplePhotosAutoThumb { .. } |
-                Msg::ApplePhotosPreview { .. } |
-                Msg::ApplePhotosVideoPrepared { .. } |
-                Msg::QuietFolders { .. } |
-                Msg::QuietFolderCreated { .. } |
-                Msg::QuietCliDone(..) |
-                Msg::QuietSyncItem { .. } |
-                Msg::QuietScanDone { .. } |
-                Msg::QuietNotesPushed { .. } |
-                Msg::QuietUnlinked { .. } |
-                Msg::QuietVersions { .. } |
-                Msg::QuietVersionContent { .. } |
-                Msg::QuietVersionRestored { .. } |
-                Msg::QuietRemoteApplied { .. } |
-                Msg::QuietDocsFound { .. } |
-                Msg::QuietDocLinked { .. } |
-                Msg::QuietImportProgress { .. } |
-                Msg::CaptureSaved { .. } |
-                Msg::VideoIntakeDone { .. } |
-                Msg::VideoIntakeFailed { .. } |
-                Msg::VideoEngineRequired { .. } |
-                Msg::VideoDownloadProgress { .. } |
-                Msg::VideoDownloadDone { .. } |
-                Msg::VideoFileDeleted { .. } |
-                Msg::VideoCloseCleanupDone { .. } |
-                Msg::VideoEnginesReport { .. } |
-                Msg::VideoEngineProgress { .. } |
-                Msg::VideoEngineInstalled { .. } |
-                Msg::VideoEngineImported { .. } |
-                Msg::ProxyTestResult { .. } |
-                Msg::BridgeOpenItem { .. } |
-                Msg::BridgePairRequest { .. } |
-                Msg::Items(..) |
-                Msg::Patched { .. } |
-                Msg::ImportProgress(..) |
-                Msg::ImportDone(..) |
-                Msg::Thumb { .. } |
-                Msg::OriginalPath { .. } |
-                Msg::CopyReady { .. } |
-                Msg::Notice(..) |
-                Msg::Rescanned(..) |
-                Msg::CacheUsage(..) |
-                Msg::StorageUsage(..) |
-                Msg::CacheCleared(..) |
-                Msg::BodyBackfillDone { .. }) => self.handle_activity_message(msg, window, cx),
+            msg @ (Msg::QuietDone(..)
+            | Msg::QuietLibraries(..)
+            | Msg::ObsidianVaults(..)
+            | Msg::QuietGalleryScanned { .. }
+            | Msg::ExternalRepoCountScanned { .. }
+            | Msg::QuietGalleryProgress { .. }
+            | Msg::QuietGalleryCanceled { .. }
+            | Msg::QuietThumb { .. }
+            | Msg::ExternalFolderTagsResolved { .. }
+            | Msg::ExternalFolderTagsEdited { .. }
+            | Msg::ExternalFolderTagsFiltered { .. }
+            | Msg::ApplePhotosStatus(..)
+            | Msg::ApplePhotosChecked { .. }
+            | Msg::ApplePhotosRead { .. }
+            | Msg::ApplePhotosAutoThumb { .. }
+            | Msg::ApplePhotosPreview { .. }
+            | Msg::ApplePhotosVideoPrepared { .. }
+            | Msg::QuietFolders { .. }
+            | Msg::QuietFolderCreated { .. }
+            | Msg::QuietCliDone(..)
+            | Msg::QuietSyncItem { .. }
+            | Msg::QuietScanDone { .. }
+            | Msg::QuietNotesPushed { .. }
+            | Msg::QuietUnlinked { .. }
+            | Msg::QuietVersions { .. }
+            | Msg::QuietVersionContent { .. }
+            | Msg::QuietVersionRestored { .. }
+            | Msg::QuietRemoteApplied { .. }
+            | Msg::QuietDocsFound { .. }
+            | Msg::QuietDocLinked { .. }
+            | Msg::QuietImportProgress { .. }
+            | Msg::CaptureSaved { .. }
+            | Msg::VideoIntakeDone { .. }
+            | Msg::VideoIntakeFailed { .. }
+            | Msg::VideoEngineRequired { .. }
+            | Msg::VideoDownloadProgress { .. }
+            | Msg::VideoDownloadDone { .. }
+            | Msg::VideoFileDeleted { .. }
+            | Msg::VideoCloseCleanupDone { .. }
+            | Msg::VideoEnginesReport { .. }
+            | Msg::VideoEngineProgress { .. }
+            | Msg::VideoEngineInstalled { .. }
+            | Msg::VideoEngineImported { .. }
+            | Msg::ProxyTestResult { .. }
+            | Msg::BridgeOpenItem { .. }
+            | Msg::BridgePairRequest { .. }
+            | Msg::Items(..)
+            | Msg::Patched { .. }
+            | Msg::ImportProgress(..)
+            | Msg::ImportDone(..)
+            | Msg::Thumb { .. }
+            | Msg::OriginalPath { .. }
+            | Msg::CopyReady { .. }
+            | Msg::Notice(..)
+            | Msg::Rescanned(..)
+            | Msg::CacheUsage(..)
+            | Msg::StorageUsage(..)
+            | Msg::CacheCleared(..)
+            | Msg::BodyBackfillDone { .. }) => self.handle_activity_message(msg, window, cx),
         }
         #[cfg(feature = "devtools")]
         devtools::touch_state(self, cx);
         cx.notify();
     }
-
-
 }
 
 fn resolve_palette(pref: ThemePref, cx: &mut App) -> Palette {
@@ -623,12 +641,11 @@ fn apply_theme(pref: ThemePref, cx: &mut App) {
         // macOS 原生液态玻璃与网页真透明演示下，gpui-component 的 RootPlugin 用
         // `t.colors.background` 铺满整窗；必须设为透明才能让底层系统玻璃 /
         // iframe 毛玻璃背板真正透出（各内容区仍各自显式绘制实色底）。
-        t.colors.background =
-            if crate::palette::glass_enabled() || cfg!(target_family = "wasm") {
-                crate::palette::transparent()
-            } else {
-                p.canvas
-            };
+        t.colors.background = if crate::palette::glass_enabled() || cfg!(target_family = "wasm") {
+            crate::palette::transparent()
+        } else {
+            p.canvas
+        };
         t.colors.foreground = p.text;
         t.colors.border = p.border;
         t.colors.muted_foreground = p.text_secondary;
@@ -664,16 +681,17 @@ fn selection_all_archived(
     })
 }
 
-fn saved_window_bounds(window: &Window) -> Option<window_state::SavedBounds> {
+fn saved_window_bounds(window: &Window, cx: &App) -> Option<window_state::SavedBounds> {
     if !window.is_visible() || window.is_maximized() || window.is_fullscreen() {
         return None;
     }
     let WindowBounds::Windowed(bounds) = window.window_bounds() else {
         return None;
     };
+    let (ox, oy) = crate::platform::window_geometry::window_display_origin(window, cx);
     let saved = window_state::SavedBounds::new(
-        bounds.origin.x.as_f32(),
-        bounds.origin.y.as_f32(),
+        ox + bounds.origin.x.as_f32(),
+        oy + bounds.origin.y.as_f32(),
         bounds.size.width.as_f32(),
         bounds.size.height.as_f32(),
     );

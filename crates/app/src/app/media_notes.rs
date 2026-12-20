@@ -278,17 +278,8 @@ impl AppView {
             self.navigation.context_menu = None;
         }
         self.close_media_note_editor_stash(cx);
-        if let Some(existing) = self.media_notes.drafts.get(&target).cloned() {
-            if !existing.is_new() || !clean_note_text(&existing.text).is_empty() {
-                self.open_draft_editor(target, existing, window, cx);
-                return;
-            }
-        }
-        if let Some(deferred) = self.media_notes.take_deferred_draft(&target) {
-            self.open_draft_editor(target, deferred, window, cx);
-            return;
-        }
-        let draft = NoteDraft::new_image(clamp_note_coord(x), clamp_note_coord(y), media_notes_now_ms());
+        let fresh = NoteDraft::new_image(clamp_note_coord(x), clamp_note_coord(y), media_notes_now_ms());
+        let draft = self.media_notes.take_open_draft_or(&target, fresh);
         self.open_draft_editor(target, draft, window, cx);
     }
 
@@ -409,13 +400,8 @@ impl AppView {
             return;
         }
         self.close_media_note_editor_stash(cx);
-        if let Some(existing) = self.media_notes.drafts.get(&target).cloned() {
-            if !existing.is_new() || !clean_note_text(&existing.text).is_empty() {
-                self.open_draft_editor(target, existing, window, cx);
-                return;
-            }
-        }
-        let draft = NoteDraft::new_video(at_ms, media_notes_now_ms());
+        let fresh = NoteDraft::new_video(at_ms, media_notes_now_ms());
+        let draft = self.media_notes.take_open_draft_or(&target, fresh);
         self.open_draft_editor(target, draft, window, cx);
     }
 

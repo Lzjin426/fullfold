@@ -1,12 +1,12 @@
 //! 统一导出弹窗的模态按键拦截与目标切换单测。
 
-use crate::ui::quiet_modal::{
-    dialog_key_input_focused, esc_action_full, new_folder_entry_action, should_swallow_key,
-    EscAction, ExportTarget, NewFolderEntryAction,
-};
 use super::fields::{FORM_KEY_FONT, FORM_KEY_W};
-use crate::i18n::{translate_for, Lang};
+use crate::i18n::{Lang, translate_for};
 use crate::ui::menu::est_text_width;
+use crate::ui::quiet_modal::{
+    EscAction, ExportTarget, NewFolderEntryAction, connector_missing, dialog_key_input_focused,
+    esc_action_full, new_folder_entry_action, should_swallow_key,
+};
 
 #[::core::prelude::v1::test]
 fn export_form_row_labels_fit_key_column_in_both_languages() {
@@ -27,12 +27,8 @@ fn export_form_row_labels_fit_key_column_in_both_languages() {
 
 #[::core::prelude::v1::test]
 fn new_folder_inputs_count_as_focused_in_both_modes() {
-    for (quiet_nf, obsidian_nf, label) in [
-        (true, false, "quiet"),
-        (false, true, "obsidian"),
-    ] {
-        let focused =
-            dialog_key_input_focused(false, false, false, quiet_nf, obsidian_nf);
+    for (quiet_nf, obsidian_nf, label) in [(true, false, "quiet"), (false, true, "obsidian")] {
+        let focused = dialog_key_input_focused(false, false, false, quiet_nf, obsidian_nf);
         assert!(focused, "{label} 新建子文件夹输入框必须视为聚焦");
         for key in ["delete", "backspace", "space"] {
             assert!(
@@ -172,9 +168,8 @@ fn filter_sort_segment_phase_maps_axes_across_both_spaces() {
 fn folder_tree_indents_hierarchically_and_never_flattens_slash_paths() {
     use crate::quiet_cli::QuietFolder;
     use crate::ui::quiet_modal::folder_tree::{
-        FOLDER_TREE_INDENT, FOLDER_TREE_ROOT_INDENT, build_folder_tree_rows,
-        folder_row_indent, obsidian_folder_tree_items, quiet_folder_tree_items,
-        toggle_folder_node,
+        FOLDER_TREE_INDENT, FOLDER_TREE_ROOT_INDENT, build_folder_tree_rows, folder_row_indent,
+        obsidian_folder_tree_items, quiet_folder_tree_items, toggle_folder_node,
     };
     use std::collections::HashSet;
 
@@ -204,11 +199,17 @@ fn folder_tree_indents_hierarchically_and_never_flattens_slash_paths() {
     assert_eq!(rows[0].parent_path, "");
     assert_eq!(rows[0].key, "01-code & project");
     // 任何展示名都不包含斜杠平摊路径。
-    assert!(rows.iter().all(|r| !r.name.contains('/') && !r.name.contains('\\')));
+    assert!(
+        rows.iter()
+            .all(|r| !r.name.contains('/') && !r.name.contains('\\'))
+    );
     // 点击展开深层父目录后，叶目录按 18px/层缩进出现。
     toggle_folder_node(&mut toggled, "01-code & project");
     let rows = build_folder_tree_rows(&items, "", &toggled);
-    assert!(rows.iter().all(|r| r.name != "01-code & project" || !r.expanded));
+    assert!(
+        rows.iter()
+            .all(|r| r.name != "01-code & project" || !r.expanded)
+    );
     assert!(!rows.iter().any(|r| r.name == "300KW 齿轮箱"));
     toggle_folder_node(&mut toggled, "01-code & project");
     toggle_folder_node(&mut toggled, "01-code & project/300KW 齿轮箱");
@@ -256,9 +257,7 @@ fn folder_tree_indents_hierarchically_and_never_flattens_slash_paths() {
 
 #[::core::prelude::v1::test]
 fn folder_tree_search_expands_ancestor_chain_and_highlights_match() {
-    use crate::ui::quiet_modal::folder_tree::{
-        build_folder_tree_rows, obsidian_folder_tree_items,
-    };
+    use crate::ui::quiet_modal::folder_tree::{build_folder_tree_rows, obsidian_folder_tree_items};
     use std::collections::HashSet;
 
     let items = obsidian_folder_tree_items(&[
@@ -302,14 +301,11 @@ fn export_target_card_keeps_folder_panel_after_folder_row() {
 }
 
 #[::core::prelude::v1::test]
-fn export_modal_top_anchor_is_stable_across_targets_and_folder_search() {
-    use crate::ui::quiet_modal::{EXPORT_MODAL_TOP_ANCHOR, export_modal_top_px};
-    // 顶部锚点只依赖视口高度，与当前目标（Quiet/Obsidian）、目录搜索状态无关。
-    assert_eq!(export_modal_top_px(860.0), EXPORT_MODAL_TOP_ANCHOR);
-    assert_eq!(export_modal_top_px(1200.0), export_modal_top_px(860.0));
-    // 极矮窗口下仍保证弹窗至少留出上下呼吸空间。
-    let tiny = export_modal_top_px(360.0);
-    assert!((16.0..=EXPORT_MODAL_TOP_ANCHOR).contains(&tiny));
+fn export_modal_keeps_space_on_all_sides_in_short_windows() {
+    use crate::ui::quiet_modal::export_modal_bounds;
+    assert_eq!(export_modal_bounds(1360., 860.), (420., 424.));
+    assert_eq!(export_modal_bounds(380., 320.), (348., 288.));
+    assert_eq!(export_modal_bounds(0., 0.), (0., 0.));
 }
 
 #[::core::prelude::v1::test]
@@ -326,4 +322,13 @@ fn new_folder_entry_toggles_inline_input_and_blocks_while_exporting() {
     // 导出中禁用「+ 新建」，不能在中途开启或取消输入。
     assert_eq!(new_folder_entry_action(true, false), None);
     assert_eq!(new_folder_entry_action(true, true), None);
+}
+
+#[::core::prelude::v1::test]
+fn missing_connector_replaces_only_the_unavailable_quiet_action() {
+    assert!(connector_missing(ExportTarget::Quiet, false, false));
+    assert!(!connector_missing(ExportTarget::Quiet, false, true));
+    assert!(!connector_missing(ExportTarget::Quiet, true, false));
+    assert!(!connector_missing(ExportTarget::Obsidian, false, false));
+    assert!(!connector_missing(ExportTarget::Folder, false, false));
 }

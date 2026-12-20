@@ -231,8 +231,73 @@ def run_logged(cmd: list[str], log_path: Path, cwd: Path = ROOT) -> None:
 # ---------------------------------------------------------------------------
 
 
+def secondary_screen_bounds() -> dict | None:
+    """选一块非主屏作为冒烟窗口落点；没有可用副屏返回 None（保持居中）。"""
+    if not IS_MAC:
+        return None
+    script = (
+        "import AppKit\n"
+        "let primary = NSScreen.screens.first?.frame.height ?? 0\n"
+        "for (i, s) in NSScreen.screens.enumerated() {\n"
+        "  let f = s.frame\n"
+        "  let cgY = primary - (f.origin.y + f.height)\n"
+        "  print(\"\(i) \(Int(f.origin.x)) \(Int(cgY)) \(Int(f.width)) \(Int(f.height))\")\n"
+        "}\n"
+    )
+    try:
+        res = subprocess.run(
+            ["swift", "-e", script], capture_output=True, text=True, timeout=20
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if res.returncode != 0:
+        return None
+    for line in res.stdout.splitlines():
+        parts = line.split()
+        if len(parts) != 5:
+            continue
+        try:
+            index, sx, sy, sw, sh = (int(v) for v in parts)
+        except ValueError:
+            continue
+        if index == 0:
+            continue
+        # 副屏至少要能放下最小窗口（1040x660）再选它，避免小屏被钳回主屏。
+        if sw < 1100 or sh < 720:
+            continue
+        w = min(1360, sw - 80)
+        h = min(860, sh - 80)
+        return {
+            "x": sx + (sw - w) // 2,
+            "y": sy + (sh - h) // 2,
+            "w": w,
+            "h": h,
+            "screen": [sx, sy, sw, sh],
+        }
+    return None
+
+
+def seed_window_bounds(home: Path, bounds: dict | None) -> None:
+    """在隔离 HOME 的配置里预置窗口位置，让冒烟窗口直接开在副屏而非主屏。"""
+    if not bounds:
+        return
+    payload = json.dumps(
+        {
+            "window_x": bounds["x"],
+            "window_y": bounds["y"],
+            "window_w": bounds["w"],
+            "window_h": bounds["h"],
+        }
+    )
+    for app_dir in ("fullfold-dev", "fullfold"):
+        cfg = home / "Library" / "Application Support" / app_dir / "settings.json"
+        cfg.parent.mkdir(parents=True, exist_ok=True)
+        cfg.write_text(payload, encoding="utf-8")
+
+
 def isolated_env(
-    work: Path, scene: str, lib: Path, spec: str, state_path: Path
+    work: Path, scene: str, lib: Path, spec: str, state_path: Path,
+    window_bounds: dict | None = None,
 ) -> dict:
     env = os.environ.copy()
     for key in (
@@ -272,6 +337,8 @@ def isolated_env(
     env["TMP"] = str(tmp)
     env["FULLFOLD_LOG_DIR"] = str(logs)
     env["FULLFOLD_DEMO_LIB"] = str(lib)
+    if not IS_WIN:
+        seed_window_bounds(home, window_bounds)
     # 跳过联网检查更新，并让首屏固定落在「全部」，避免收件箱子集影响断言。
     env["FULLFOLD_PERF"] = "1"
     env["FULLFOLD_DEVTOOLS"] = spec
@@ -834,6 +901,7 @@ def run_scene(
     helper: Path | None,
     settle: float,
     timeout: float,
+    window_bounds: dict | None = None,
 ) -> dict:
     name = scene["name"]
     state_path = work / "state" / f"{name}.json"
@@ -845,7 +913,7 @@ def run_scene(
     png.unlink(missing_ok=True)
 
     spec = f"{scene['spec']};state_delay_ms={scene['delay_ms']}"
-    env = isolated_env(work, name, lib, spec, state_path)
+    env = isolated_env(work, name, lib, spec, state_path, window_bounds)
     log(f"\n▶ {name} · {scene['title']}")
     log(f"  spec: {spec}")
 
@@ -2464,6 +2532,20 @@ def main(argv: list[str]) -> int:
             build_app(out / "build.log", skip_build=False, bin_path=args.bin)
             log("[2/3] 生成隔离演示库 …")
             lib = generate_demo_lib(work, out / "build.log")
+        window_bounds = secondary_screen_bounds()
+        if window_bounds:
+            log(
+                "副屏放置：屏幕 [%d,%d %dx%d] -> 窗口 (%d,%d) %dx%d"
+                % (
+                    *window_bounds["screen"],
+                    window_bounds["x"],
+                    window_bounds["y"],
+                    window_bounds["w"],
+                    window_bounds["h"],
+                )
+            )
+        else:
+            log("副屏放置：未检测到可用副屏，窗口按默认居中显示")
         log("[3/3] 逐场景启动真窗口 …")
 
         if IS_MAC:
@@ -2486,6 +2568,7 @@ def main(argv: list[str]) -> int:
                     helper,
                     args.settle,
                     args.timeout,
+                    window_bounds,
                 )
             )
 

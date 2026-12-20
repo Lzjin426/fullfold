@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::masonry::owner_band;
+use crate::palette::RADIUS_BUTTON;
 
 impl AppView {
     pub fn render_row_range(
@@ -83,12 +84,18 @@ impl AppView {
                 ViewMode::Waterfall => {
                     let band_y = row_ix as f32 * MASONRY_BAND;
                     let band_h = self
-                        .collection.rows
+                        .collection
+                        .rows
                         .get(row_ix)
                         .map(|s| s.height.as_f32())
                         .unwrap_or(MASONRY_BAND);
                     let mut band = div().relative().w(px(avail)).h(px(band_h));
-                    let bucket = self.collection.mason_bands.get(row_ix).cloned().unwrap_or_default();
+                    let bucket = self
+                        .collection
+                        .mason_bands
+                        .get(row_ix)
+                        .cloned()
+                        .unwrap_or_default();
                     for c in bucket {
                         // 候选来自相交带；只有归属当前带的那一份才绘制，确保跨桶卡片
                         // 在原带被裁掉后仍由首可见带接住，且绝不重复叠加。
@@ -140,7 +147,8 @@ impl AppView {
             None
         };
         // 视频卡片四态所需快照：下载中 / 失败 / 已下载，均来自后台消息维护的界面态。
-        let is_video = item.kind == ItemKind::Video || (item.kind == ItemKind::Article && item.platform.is_some());
+        let is_video = item.kind == ItemKind::Video
+            || (item.kind == ItemKind::Article && item.platform.is_some());
         let site = site_name(item.source_url.as_deref()).unwrap_or_else(|| {
             if is_video {
                 crate::i18n::t("视频").into()
@@ -152,19 +160,16 @@ impl AppView {
         let meta_line = format!("{site} · {date_short}");
         let drag_payload = self.make_drag_payload(&id);
         let video_ready = item.video_ready;
-        let video_dl = self
-            .video
-            .item_download(&id)
-            .map(|(_, dl)| {
-                (
-                    dl.percent(),
-                    dl.phase,
-                    dl.cancelling,
-                    dl.downloaded,
-                    dl.total,
-                    dl.speed_bps,
-                )
-            });
+        let video_dl = self.video.item_download(&id).map(|(_, dl)| {
+            (
+                dl.percent(),
+                dl.phase,
+                dl.cancelling,
+                dl.downloaded,
+                dl.total,
+                dl.speed_bps,
+            )
+        });
         let video_fail = self.video.item_failure(&id).is_some();
         let cover_bg = item
             .palette
@@ -172,7 +177,8 @@ impl AppView {
             .map(|c| hex_to_hsla(c))
             .unwrap_or(p.subtle);
         let exit = self
-            .presentation.card_exit
+            .presentation
+            .card_exit
             .visual(&id, Instant::now())
             .unwrap_or(ExitVisual::NONE);
         let card_w = (self.collection.avail_w * exit.scale).max(1.0);
@@ -195,17 +201,13 @@ impl AppView {
         let ghost_meta = meta_line.clone();
 
         let card_bg = if selected {
-            alpha_mul(p.accent, if p.is_dark { 0.16 } else { 0.09 })
+            p.accent_soft
         } else if hover > 0.001 {
             mix(p.raised, p.hover, hover * 0.45)
         } else {
             p.raised
         };
-        let card_border = if selected {
-            p.accent
-        } else {
-            p.card_border
-        };
+        let card_border = if selected { p.accent } else { p.card_border };
 
         let mut card = v_flex()
             .id(key.clone())
@@ -215,7 +217,7 @@ impl AppView {
             .left(px(exit_dx))
             .top(px(exit.shift_y))
             .opacity(exit.opacity)
-            .rounded(px(10.))
+            .rounded(px(RADIUS_BUTTON))
             .bg(card_bg)
             .border_1()
             .border_color(card_border)
@@ -279,7 +281,7 @@ impl AppView {
                 .relative()
                 // 仅占位色块需要底；缩略图就绪时去掉实底，避免圆角抗锯齿处渗出色边。
                 .when(!has_thumb, |d| d.bg(cover_bg))
-                .rounded_t(px(inner_border_radius(10.0, 1.0)))
+                .rounded_t(px(inner_border_radius(RADIUS_BUTTON, 1.0)))
                 .overflow_hidden()
                 .child(crate::ui::shared::tile_rects::tile_rect_probe(
                     &self.navigation.tile_rects,
@@ -289,7 +291,7 @@ impl AppView {
                 cover = cover.child(
                     crate::ui::widgets::asset_img(path.as_path())
                         .size_full()
-                        .rounded_t(px(inner_border_radius(10.0, 1.0)))
+                        .rounded_t(px(inner_border_radius(RADIUS_BUTTON, 1.0)))
                         .object_fit(ObjectFit::Cover),
                 );
             } else if is_video {
@@ -340,81 +342,78 @@ impl AppView {
                 let stop_down = cx.listener(|_, _: &MouseDownEvent, _, cx| {
                     cx.stop_propagation();
                 });
-                let badge = if let Some((_, phase, cancelling, downloaded, total, speed_bps)) =
-                    video_dl
-                {
-                    // 下载中：百分比胶囊，点击取消（不打开卡片）。
-                    let label = crate::video_intake::video_download_status_text(
-                        phase,
-                        cancelling,
-                        downloaded,
-                        total,
-                        speed_bps,
-                    );
-                    let cancel_id = id.clone();
-                    badge_base()
-                        .id("clipvid:cancel")
-                        .cursor_pointer()
-                        .on_mouse_down(MouseButton::Left, stop_down)
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.cancel_video_download(&cancel_id, cx);
-                        }))
-                        .text_size(px(10.))
-                        .text_color(hsla(0., 0., 1., 0.94))
-                        .child(label)
-                } else if video_fail {
-                    // 失败：重试入口直接在卡片上。
-                    let retry_id = id.clone();
-                    badge_base()
-                        .id("clipvid:retry")
-                        .cursor_pointer()
-                        .on_mouse_down(MouseButton::Left, stop_down)
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.start_video_download(retry_id.clone(), cx);
-                        }))
-                        .child(icon_el(IconName::RefreshCw, 12., hsla(0., 0., 1., 0.94)))
-                } else if let Some(label) = duration_label {
-                    // 时长角标：播放三角 + mm:ss（未下载时点击仍保留下载入口）。
-                    let badge = badge_base()
-                        .px(px(6.))
-                        .gap(px(4.))
-                        .child(icon_el(IconName::Play, 9.5, hsla(0., 0., 1., 0.96)))
-                        .child(
-                            div()
-                                .text_size(px(10.5))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(hsla(0., 0., 1., 0.96))
-                                .child(label),
+                let badge =
+                    if let Some((_, phase, cancelling, downloaded, total, speed_bps)) = video_dl {
+                        // 下载中：百分比胶囊，点击取消（不打开卡片）。
+                        let label = crate::video_intake::video_download_status_text(
+                            phase, cancelling, downloaded, total, speed_bps,
                         );
-                    if video_ready {
-                        badge.id("clipvid:ready")
+                        let cancel_id = id.clone();
+                        badge_base()
+                            .id("clipvid:cancel")
+                            .cursor_pointer()
+                            .on_mouse_down(MouseButton::Left, stop_down)
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.cancel_video_download(&cancel_id, cx);
+                            }))
+                            .text_size(px(10.))
+                            .text_color(hsla(0., 0., 1., 0.94))
+                            .child(label)
+                    } else if video_fail {
+                        // 失败：重试入口直接在卡片上。
+                        let retry_id = id.clone();
+                        badge_base()
+                            .id("clipvid:retry")
+                            .cursor_pointer()
+                            .on_mouse_down(MouseButton::Left, stop_down)
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.start_video_download(retry_id.clone(), cx);
+                            }))
+                            .child(icon_el(IconName::RefreshCw, 12., hsla(0., 0., 1., 0.94)))
+                    } else if let Some(label) = duration_label {
+                        // 时长角标：播放三角 + mm:ss（未下载时点击仍保留下载入口）。
+                        let badge = badge_base()
+                            .px(px(6.))
+                            .gap(px(4.))
+                            .child(icon_el(IconName::Play, 9.5, hsla(0., 0., 1., 0.96)))
+                            .child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(hsla(0., 0., 1., 0.96))
+                                    .child(label),
+                            );
+                        if video_ready {
+                            badge.id("clipvid:ready")
+                        } else {
+                            let dl_id = id.clone();
+                            badge
+                                .id("clipvid:download")
+                                .cursor_pointer()
+                                .on_mouse_down(MouseButton::Left, stop_down)
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    this.start_video_download(dl_id.clone(), cx);
+                                }))
+                        }
+                    } else if video_ready {
+                        // 已下载但暂无时长：播放标识；点卡片本身即进入阅读区播放。
+                        badge_base().id("clipvid:ready").child(icon_el(
+                            IconName::Play,
+                            11.,
+                            hsla(0., 0., 1., 0.94),
+                        ))
                     } else {
+                        // 未下载且暂无时长：手动下载入口。
                         let dl_id = id.clone();
-                        badge
+                        badge_base()
                             .id("clipvid:download")
                             .cursor_pointer()
                             .on_mouse_down(MouseButton::Left, stop_down)
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 this.start_video_download(dl_id.clone(), cx);
                             }))
-                    }
-                } else if video_ready {
-                    // 已下载但暂无时长：播放标识；点卡片本身即进入阅读区播放。
-                    badge_base()
-                        .id("clipvid:ready")
-                        .child(icon_el(IconName::Play, 11., hsla(0., 0., 1., 0.94)))
-                } else {
-                    // 未下载且暂无时长：手动下载入口。
-                    let dl_id = id.clone();
-                    badge_base()
-                        .id("clipvid:download")
-                        .cursor_pointer()
-                        .on_mouse_down(MouseButton::Left, stop_down)
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.start_video_download(dl_id.clone(), cx);
-                        }))
-                        .child(icon_el(IconName::Download, 12., hsla(0., 0., 1., 0.94)))
-                };
+                            .child(icon_el(IconName::Download, 12., hsla(0., 0., 1., 0.94)))
+                    };
                 cover = cover.child(badge);
             }
 
@@ -424,8 +423,8 @@ impl AppView {
         let mut body = v_flex()
             .flex_1()
             .min_h(px(0.))
-            .px(px(10.))
-            .py(px(7.))
+            .px(px(11.))
+            .py(px(metrics::SPACE_6))
             .justify_between()
             .gap(px(3.));
 
@@ -435,8 +434,8 @@ impl AppView {
         top_text = top_text.child(
             div()
                 .w_full()
-                .text_size(px(12.5))
-                .line_height(relative(1.34))
+                .text_size(px(metrics::TEXT_BODY))
+                .line_height(relative(metrics::LH_TITLE))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(p.text)
                 .line_clamp(2)
@@ -480,34 +479,42 @@ impl AppView {
                         .child(source_icon)
                         .child(
                             div()
-                                .text_size(px(10.5))
-                                .text_color(p.text_tertiary)
+                                .text_size(px(metrics::TEXT_BADGE))
+                                .text_color(p.text_secondary)
                                 .text_ellipsis()
                                 .child(meta_line),
                         ),
                 )
                 .when(item.highlight_count > 0, |d| {
+                    let ink =
+                        crate::ui::reader_pane::annotations::palette::line("yellow", p.is_dark);
                     d.child(
                         h_flex()
-                            .px(px(5.))
-                            .h(px(16.))
-                            .gap(px(2.))
-                            .rounded(px(4.))
-                            .bg(alpha_mul(rgb(0xFACC15).into(), 0.22))
+                            .gap(px(metrics::SPACE_4))
                             .items_center()
                             .flex_shrink_0()
-                            .child(icon_el(IconName::Highlighter, 9.5, rgb(0xB45309).into()))
+                            .child(icon_el(IconName::Highlighter, metrics::ICON_INLINE, ink))
                             .child(
                                 div()
-                                    .text_size(px(10.))
-                                    .text_color(rgb(0xB45309))
+                                    .text_size(px(metrics::TEXT_BADGE))
+                                    .text_color(ink)
                                     .child(item.highlight_count.to_string()),
                             ),
                     )
                 }),
         );
 
-        card = card.child(body);
+        // 外框始终占 1px，选中时在内侧叠一层淡描边，封面与文字不移位。
+        card = card.child(body).when(selected, |d| {
+            d.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded(px(inner_border_radius(RADIUS_BUTTON, 1.0)))
+                    .border_1()
+                    .border_color(alpha_mul(p.accent, 0.5)),
+            )
+        });
         #[cfg(feature = "devtools")]
         if ix == 0 {
             card = card.child(crate::devtools::rect_probe(
@@ -521,12 +528,17 @@ impl AppView {
         if self.presentation.thumb_faded.contains(id) {
             1.0
         } else {
-            *self.presentation.thumb_fade.entry(id.to_string()).or_insert(0.0)
+            *self
+                .presentation
+                .thumb_fade
+                .entry(id.to_string())
+                .or_insert(0.0)
         }
     }
 
     pub(super) fn make_drag_payload(&self, id: &str) -> DragItems {
-        if self.collection.selection.len() > 1 && self.collection.selection.iter().any(|s| s == id) {
+        if self.collection.selection.len() > 1 && self.collection.selection.iter().any(|s| s == id)
+        {
             DragItems {
                 ids: self.collection.selection.clone(),
             }

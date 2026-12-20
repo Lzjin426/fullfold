@@ -96,3 +96,32 @@ fn folder_export_distinguishes_remote_links_and_keeps_complete_unchanged() {
     let written_md = std::fs::read_to_string(out.join("远端未下载.md")).unwrap();
     assert!(written_md.contains("assets/ok.png") && written_md.contains("https://cdn.example.com/miss.jpg"));
 }
+
+#[test]
+fn folder_export_keeps_failures_and_image_stats_in_one_notice() {
+    let dir = tempfile::tempdir().unwrap();
+    let backend: SharedBackend = Arc::new(Fullfold::open(&dir.path().join("lib")).unwrap());
+    let md = "正文\n\n![](files/ok.png)\n\n![](files/gone.png)\n";
+    let (id, item_dir) = seed_multi_image_article(&backend, "失败也报图", md);
+    std::fs::write(item_dir.join("files").join("ok.png"), b"ok-img").unwrap();
+    let out = dir.path().join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    let missing_id = "missing-item-id".to_string();
+    let msg = export_obsidian_items_with(
+        &backend,
+        &[id, missing_id],
+        &out,
+        "",
+        false,
+        false,
+        None,
+        true,
+        None,
+        &mut |_, _, _| {},
+        &mut |_, _| {},
+    )
+    .unwrap();
+    assert!(msg.contains("1 篇失败"), "失败提示被覆盖：{msg}");
+    assert!(msg.contains("已写 1 张本地图"), "图片写入统计缺失：{msg}");
+    assert!(msg.contains("1 张缺失"), "缺失图片统计缺失：{msg}");
+}

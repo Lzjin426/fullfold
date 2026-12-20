@@ -30,7 +30,13 @@ export const xSiteAdapter: SiteAdapter = {
     };
   },
   extractArticle: async (doc, _win, url): Promise<ArticleExtraction> => {
-    const article = extractXFromDocument(url, doc.title || '', doc);
-    return article ? { ok: true, article } : { ok: false, error: xEmptyStateMessage(doc, url) };
+    // X 是 SPA，点击扩展的瞬间可能正好处于原帖 DOM 重挂载窗口。
+    // 只在首次没有正文时短暂重试，避免把瞬态空 DOM 误报成未登录或未加载完整。
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const article = extractXFromDocument(url, doc.title || '', doc);
+      if (article) return { ok: true, article };
+      if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 220));
+    }
+    return { ok: false, error: xEmptyStateMessage(doc, url) };
   },
 };

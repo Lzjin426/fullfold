@@ -71,7 +71,12 @@ impl AppView {
         if let Some(site) = site_name(rd.source_url.as_deref()) {
             parts.push(site);
         }
-        if let Some(author) = rd.author.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(author) = rd
+            .author
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             parts.push(author.to_string());
         }
         if let Some(date) = rd
@@ -83,7 +88,10 @@ impl AppView {
             parts.push(date.to_string());
         }
         if rd.reading_min > 0 {
-            parts.push(crate::i18n::tf("{} 分钟", &[("0", format!("{}", rd.reading_min))]));
+            parts.push(crate::i18n::tf(
+                "{} 分钟",
+                &[("0", format!("{}", rd.reading_min))],
+            ));
         }
         parts.join(" · ")
     }
@@ -139,7 +147,8 @@ impl AppView {
                     .map(|r| r.title.clone())
             })
             .or_else(|| {
-                self.collection.items
+                self.collection
+                    .items
                     .iter()
                     .find(|i| i.id == id)
                     .map(|i| i.title.clone())
@@ -200,7 +209,8 @@ impl AppView {
         }
         let now = Instant::now();
         self.navigation.popup_anim.jump(0.0);
-        self.navigation.popup_anim
+        self.navigation
+            .popup_anim
             .retarget(1.0, OVERLAY_IN_MS, Curve::EaseOut, now);
     }
 
@@ -214,7 +224,8 @@ impl AppView {
         self.navigation.filter_picker.collapse();
         self.navigation.filter_picker.hex_syncing = false;
         let now = Instant::now();
-        self.navigation.popup_anim
+        self.navigation
+            .popup_anim
             .retarget(0.0, OVERLAY_OUT_MS, Curve::EaseIn, now);
         #[cfg(feature = "devtools")]
         {
@@ -233,14 +244,16 @@ impl AppView {
             NavSel::Untagged => crate::i18n::t("未标签").into(),
             NavSel::Tag(t) => format!("#{t}"),
             NavSel::Folder(id) => self
-                .collection.folders
+                .collection
+                .folders
                 .iter()
                 .find(|f| &f.id == id)
                 .map(|f| f.name.clone())
                 .unwrap_or_else(|| crate::i18n::t("文件夹").into()),
             NavSel::Trash => crate::i18n::t("回收站").into(),
             NavSel::QuietRepo(id) => self
-                .quiet.repos
+                .quiet
+                .repos
                 .iter()
                 .find(|repo| &repo.id == id)
                 .map(crate::ui::quiet_gallery_view::quiet_repo_display_name)
@@ -314,10 +327,7 @@ impl AppView {
         self.break_view_motion();
         // 侧栏导航落地：文件夹是独立视图（不写入筛选条件、不渲染筛选条）；
         // 标签仍折成条件芯片回到「全部」；旧版导航安全回退。
-        let mut nav = crate::state::navigation::resolve_nav_target(
-            nav,
-            &mut self.navigation.conds,
-        );
+        let mut nav = crate::state::navigation::resolve_nav_target(nav, &mut self.navigation.conds);
         // Quiet 仓库里的选中语义属于图库条目，进入特殊视图时收起选区并确保扫描该仓库。
         if let NavSel::QuietRepo(id) = &nav {
             self.collection.selection.clear();
@@ -417,7 +427,8 @@ impl AppView {
         self.navigation.sort = snap.sort;
         self.navigation.conds = conds;
         let text = snap.text.clone();
-        self.navigation.search
+        self.navigation
+            .search
             .clone()
             .update(cx, |state, cx| state.set_value(text, window, cx));
         self.navigation.hist_ix = ix + 1;
@@ -458,20 +469,26 @@ impl AppView {
     pub fn restart_view_fade(&mut self) {
         let now = Instant::now();
         self.presentation.view_fade.jump(0.0);
-        self.presentation.view_fade
+        self.presentation
+            .view_fade
             .retarget(1.0, FADE_IN_MS, Curve::EaseOut, now);
     }
 
     pub fn set_hover_target(&mut self, key: &str, target: f32) {
         let entry = self
-            .presentation.hover
+            .presentation
+            .hover
             .entry(key.to_string())
             .or_insert((0.0f32, 0.0f32));
         entry.1 = target;
     }
 
     pub fn hover_value(&self, key: &str) -> f32 {
-        self.presentation.hover.get(key).map(|(v, _)| *v).unwrap_or(0.0)
+        self.presentation
+            .hover
+            .get(key)
+            .map(|(v, _)| *v)
+            .unwrap_or(0.0)
     }
 
     /// Quiet 仓库行悬停进度：devtools 冻结值（按仓库名）优先，否则取该行 180ms ease-out 补间。
@@ -481,7 +498,8 @@ impl AppView {
                 return p.clamp(0., 1.);
             }
         }
-        self.presentation.quiet_hover_tweens
+        self.presentation
+            .quiet_hover_tweens
             .get(key)
             .map(|tw| tw.value(Instant::now()))
             .unwrap_or(0.0)
@@ -495,7 +513,8 @@ impl AppView {
                 return Some(p.clamp(0., 1.));
             }
         }
-        self.presentation.quiet_enter
+        self.presentation
+            .quiet_enter
             .as_ref()
             .filter(|(id, _)| id == repo_id)
             .map(|(_, tw)| tw.value(Instant::now()))
@@ -509,7 +528,8 @@ impl AppView {
         let target = if hovered { 1.0 } else { 0.0 };
         let now = Instant::now();
         let tw = self
-            .presentation.quiet_hover_tweens
+            .presentation
+            .quiet_hover_tweens
             .entry(key.to_string())
             .or_insert_with(|| Tween::new(0.0));
         if (cx.reduce_motion() || !crate::motion::ui_motion_enabled()) {
@@ -544,8 +564,11 @@ impl AppView {
             ThemePref::Dark => 0.5,
             ThemePref::System => 1.0,
         };
-        self.presentation.settings_theme_slide
-            .set(theme_target, (cx.reduce_motion() || !crate::motion::ui_motion_enabled()), Instant::now());
+        self.presentation.settings_theme_slide.set(
+            theme_target,
+            (cx.reduce_motion() || !crate::motion::ui_motion_enabled()),
+            Instant::now(),
+        );
         #[cfg(feature = "devtools")]
         {
             self.dev_dirty = true;
@@ -557,12 +580,7 @@ impl AppView {
     // ---------- 设置：透明玻璃 / 命令行 / 软件更新 ----------
 
     /// 「透明玻璃效果」开关：同步全局玻璃标记、主题根底与窗口背景外观。
-    pub fn set_translucent_glass(
-        &mut self,
-        on: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn set_translucent_glass(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.settings.translucent_glass == on {
             return;
         }
@@ -577,13 +595,13 @@ impl AppView {
             // 平台不支持原生玻璃：始终纯净底色，窗口外观无需切换。
         } else if on {
             // macOS 原生液态玻璃用 Transparent；旧版 macOS 与 Windows 11 22H2+ 用 Blurred。
-            window.set_background_appearance(if cfg!(target_os = "macos")
-                && crate::native_glass::supported()
-            {
-                WindowBackgroundAppearance::Transparent
-            } else {
-                WindowBackgroundAppearance::Blurred
-            });
+            window.set_background_appearance(
+                if cfg!(target_os = "macos") && crate::native_glass::supported() {
+                    WindowBackgroundAppearance::Transparent
+                } else {
+                    WindowBackgroundAppearance::Blurred
+                },
+            );
         } else {
             window.set_background_appearance(WindowBackgroundAppearance::Opaque);
         }
@@ -599,12 +617,10 @@ impl AppView {
         self.settings.cli_enabled = on;
         self.save_preferences();
         self.show_notice(if on {
-            crate::i18n::t("命令行工具已开启，fullfold-cli 现在可用").into()
+            crate::i18n::t("已允许 Agent 访问资料库").into()
         } else {
             crate::i18n::t("命令行工具已关闭").into()
         });
         cx.notify();
     }
-
-
 }

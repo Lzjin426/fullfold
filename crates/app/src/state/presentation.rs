@@ -19,7 +19,7 @@ pub(crate) struct PresentationState {
     /// 仅 devtools：把微动效冻结在指定进度用于逐帧取证；正常运行为空。
     pub(crate) quiet_motion_hold: crate::motion::QuietMotionHold,
     /// 阅读器「纯净阅读 | 网页快照」分段共享滑块相位：0 = 纯净，1 = 快照。
-    pub(crate) reader_seg_slide: SegSlide,
+    pub(crate) reader_seg_slide: Tween,
     /// 导出弹窗「Quiet | Obsidian」分段共享滑块相位：0 = Quiet，1 = Obsidian。
     pub(crate) export_target_slide: SegSlide,
     /// 筛选浮层排序维度分段共享滑块相位（段单位归一化 idx/(N-1)）。

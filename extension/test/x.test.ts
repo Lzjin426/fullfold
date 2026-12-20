@@ -7,6 +7,7 @@ import {
   detectXPageKind,
   expandXShowMore,
   extractXFromDocument,
+  hasXContent,
   isXArticleDocument,
   isXArticleUrl,
   isXDetailUrl,
@@ -20,6 +21,7 @@ import {
   stripNakedXMediaUrls,
   xEmptyStateMessage,
   xTweetKey,
+  xTweetArticles,
   type XTweet,
 } from '../src/lib/x';
 
@@ -94,6 +96,46 @@ describe('单条图文推文', () => {
     expect(article.author).toBe('Leyang (@leyang)');
     expect(article.published_at).toBe('2026-11-22T10:00:00Z');
     expect(article.xMeta).toMatchObject({ kind: 'post', count: 1, truncated: false });
+  });
+});
+
+describe('X 动态节点兼容', () => {
+  it('原帖使用 role=article 而没有 data-testid 时仍能识别和提取', () => {
+    const doc = parse(`
+      <main data-testid="primaryColumn">
+        <article role="article">
+          <div data-testid="User-Name"><span>Alice</span><span>@alice</span></div>
+          <a href="/alice/status/987"><time datetime="2026-12-20T01:00:00Z">刚刚</time></a>
+          <div data-testid="tweetText">这是动态正文</div>
+        </article>
+      </main>`);
+    expect(xTweetArticles(doc)).toHaveLength(1);
+    expect(hasXContent(doc)).toBe(true);
+    expect(detectXPageKind(doc, 'https://x.com/stopslopai/status/2134237364851740680')).toBe('post');
+    const article = extractXFromDocument('https://x.com/alice/status/987', 'Alice / X', doc);
+    expect(article?.markdown).toContain('这是动态正文');
+  });
+
+  it('真实原帖的 div[role=article] 外壳含正文和多张配图时仍能提取', () => {
+    const doc = parse(`
+      <main data-testid="primaryColumn">
+        <div role="article">
+          <div data-testid="User-Name"><span>stopslopai</span><span>@stopslopai</span></div>
+          <a href="/stopslopai/status/2134237364851740680"><time datetime="2026-12-20T01:00:00Z">刚刚</time></a>
+          <div data-testid="tweetText">This is the level of detail we bring to AI products</div>
+          <img src="https://pbs.twimg.com/media/one?format=jpg&amp;name=small" alt="第一张图">
+          <img src="https://pbs.twimg.com/media/two?format=jpg&amp;name=small" alt="第二张图">
+          <img src="https://pbs.twimg.com/media/three?format=jpg&amp;name=small" alt="第三张图">
+        </div>
+      </main>`);
+    expect(xTweetArticles(doc)).toHaveLength(1);
+    const extracted = extractXFromDocument(
+      'https://x.com/stopslopai/status/2134237364851740680',
+      'stopslopai on X',
+      doc,
+    );
+    expect(extracted?.markdown).toContain('This is the level of detail we bring to AI products');
+    expect(extracted?.inlineImages).toHaveLength(3);
   });
 });
 

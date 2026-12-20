@@ -49,6 +49,18 @@ impl AppView {
         }
 
         active |= self.advance_compare_drag(now, window, cx);
+        let desired = self
+            .chrome
+            .inspector_state
+            .target_width()
+            .min(self.inspector_limit());
+        self.chrome.inspector_spring.set(desired);
+        if cx.reduce_motion() || !crate::motion::ui_motion_enabled() {
+            self.chrome
+                .sidebar_spring
+                .snap(self.chrome.sidebar_spring.target);
+            self.chrome.inspector_spring.snap(desired);
+        }
         active |= self.chrome.sidebar_spring.step(dt);
         active |= self.chrome.inspector_spring.step(dt);
         active |= self.presentation.roll_total.step(dt);
@@ -153,7 +165,9 @@ impl AppView {
 
         // Quiet 仓库行微动效：逐行悬停补间与一次性入场都以当前时间为唯一来源，
         // 未播完持续要帧；悬停回落到 0 的行当场回收，入场播完即清。
-        if self.presentation.quiet_motion_hold.hover.is_none() && !self.presentation.quiet_hover_tweens.is_empty() {
+        if self.presentation.quiet_motion_hold.hover.is_none()
+            && !self.presentation.quiet_hover_tweens.is_empty()
+        {
             let mut idle_keys = Vec::new();
             for (k, tw) in self.presentation.quiet_hover_tweens.iter() {
                 if !tw.done(now) {
@@ -312,10 +326,9 @@ impl AppView {
                             })
                             .unwrap_or(false)
                 }
-                ImagePreviewAnchor::ReaderOverlay { item_id } => self
-                    .reader
-                    .as_ref()
-                    .is_some_and(|rd| &rd.id == item_id),
+                ImagePreviewAnchor::ReaderOverlay { item_id } => {
+                    self.reader.as_ref().is_some_and(|rd| &rd.id == item_id)
+                }
             };
             if !still_valid {
                 self.modal.image_preview = None;
@@ -365,8 +378,9 @@ impl AppView {
             }
         }
 
-        let can_show_skeleton =
-            self.collection.items.is_empty() && self.presentation.load_error.is_none() && self.lib.is_some();
+        let can_show_skeleton = self.collection.items.is_empty()
+            && self.presentation.load_error.is_none()
+            && self.lib.is_some();
         active |= self.presentation.loading.tick(now, can_show_skeleton);
         active |= self.presentation.card_exit.step(now);
         if let Some((due, clear, generation)) = self.presentation.deferred_query {
@@ -448,7 +462,6 @@ impl AppView {
         }
     }
 
-
     /// 窗口从后台回到前台：只核对当前阅读器里的关联文章，不做全库扫描。
     /// 双向同步关闭时 `quiet_focus_sync_due` 恒为 false，绝不发送 `QuietSyncDoc`。
     pub(crate) fn check_quiet_on_focus(&mut self, window: &Window, cx: &mut Context<Self>) {
@@ -494,5 +507,4 @@ impl AppView {
         });
         cx.notify();
     }
-
 }

@@ -94,17 +94,19 @@ fn download_orb_tracks_queue_progress_completion_fade_and_cross_page_toast() {
         .as_mut()
         .unwrap()
         .set_hovered(true, t_hover);
-    assert!(!orb.complete_toast.as_ref().unwrap().is_expired(t_hover + Duration::from_secs(10)));
+    assert!(
+        !orb.complete_toast
+            .as_ref()
+            .unwrap()
+            .is_expired(t_hover + Duration::from_secs(10))
+    );
     orb.complete_toast
         .as_mut()
         .unwrap()
         .set_hovered(false, t_hover + Duration::from_secs(10));
-    assert!(
-        orb.complete_toast
-            .as_ref()
-            .unwrap()
-            .is_expired(t_hover + Duration::from_secs(10) + Duration::from_millis(COMPLETE_TOAST_TTL_MS))
-    );
+    assert!(orb.complete_toast.as_ref().unwrap().is_expired(
+        t_hover + Duration::from_secs(10) + Duration::from_millis(COMPLETE_TOAST_TTL_MS)
+    ));
 
     // 第二条完成：进入 AllDone（静静变勾停留 3.2s），悬停时暂停淡出，离开后淡出并自动清场。
     let t2 = t1 + Duration::from_secs(1);
@@ -176,8 +178,22 @@ fn download_orb_error_state_persists_for_retry_and_close_guard_cancels_all() {
             auto_play: false,
         },
     );
-    state.orb.start_task("cap_a".into(), "v1".into(), "A".into(), true, Some(1000), now);
-    state.orb.start_task("cap_b".into(), "v2".into(), "B".into(), false, Some(1000), now);
+    state.orb.start_task(
+        "cap_a".into(),
+        "v1".into(),
+        "A".into(),
+        true,
+        Some(1000),
+        now,
+    );
+    state.orb.start_task(
+        "cap_b".into(),
+        "v2".into(),
+        "B".into(),
+        false,
+        Some(1000),
+        now,
+    );
     assert!(state.has_active_downloads());
     assert_eq!(state.active_download_count(), 2);
 
@@ -191,8 +207,17 @@ fn download_orb_error_state_persists_for_retry_and_close_guard_cancels_all() {
 
     // 失败态不自动消失，便于用户点重试。
     state.orb.clear();
-    state.orb.start_task("cap_err".into(), "v1".into(), "失败视频".into(), true, Some(1000), now);
-    state.orb.mark_failed("cap_err", "v1", "平台限流中断".into(), now);
+    state.orb.start_task(
+        "cap_err".into(),
+        "v1".into(),
+        "失败视频".into(),
+        true,
+        Some(1000),
+        now,
+    );
+    state
+        .orb
+        .mark_failed("cap_err", "v1", "平台限流中断".into(), now);
     assert_eq!(
         state.orb.visual_phase(now + Duration::from_secs(60)),
         OrbVisualPhase::Error {
@@ -267,7 +292,10 @@ fn multi_video_mutex_and_progress_memory_work_across_slots() {
     state.activate_video("cap_other".into(), "v0".into());
     assert_eq!(state.active_video, Some(("cap_other".into(), "v0".into())));
     assert_eq!(
-        state.resume_sec.get(&("cap_post".into(), "v2".into())).copied(),
+        state
+            .resume_sec
+            .get(&("cap_post".into(), "v2".into()))
+            .copied(),
         Some(11.0)
     );
 }
@@ -275,7 +303,9 @@ fn multi_video_mutex_and_progress_memory_work_across_slots() {
 #[::core::prelude::v1::test]
 fn video_ipc_parser_and_native_player_html_cover_all_controls() {
     assert_eq!(
-        parse_video_ipc_message(r#"{"type":"video-prefs","volume":64,"muted":true,"rate_x100":150}"#),
+        parse_video_ipc_message(
+            r#"{"type":"video-prefs","volume":64,"muted":true,"rate_x100":150}"#
+        ),
         Some(VideoIpcEvent::Prefs {
             volume: 64,
             muted: true,
@@ -284,7 +314,9 @@ fn video_ipc_parser_and_native_player_html_cover_all_controls() {
     );
     // 原生倍速菜单提供 0.5x，必须原样持久化，不能被归一化到 0.75x。
     assert_eq!(
-        parse_video_ipc_message(r#"{"type":"video-prefs","volume":64,"muted":false,"rate_x100":50}"#),
+        parse_video_ipc_message(
+            r#"{"type":"video-prefs","volume":64,"muted":false,"rate_x100":50}"#
+        ),
         Some(VideoIpcEvent::Prefs {
             volume: 64,
             muted: false,
@@ -326,7 +358,9 @@ fn video_ipc_parser_and_native_player_html_cover_all_controls() {
     );
     // 非法输入与已移除的浮窗协议一律安全拒绝。
     assert_eq!(
-        parse_video_ipc_message(r#"{"type":"video-meta","video_id":"../bad","width":100,"height":100}"#),
+        parse_video_ipc_message(
+            r#"{"type":"video-meta","video_id":"../bad","width":100,"height":100}"#
+        ),
         None
     );
     assert_eq!(
@@ -361,8 +395,14 @@ fn video_ipc_parser_and_native_player_html_cover_all_controls() {
     );
     assert!(!html.contains("controls=false"), "禁止禁用原生控制条");
     assert!(!html.contains("v.controls"), "禁止脚本改写 controls 属性");
-    assert!(html.contains("autoplay"), "autoplay=true 必须输出 autoplay 属性");
-    assert!(html.contains("resumeSec=46.000"), "resume_ms 必须注入续播秒数");
+    assert!(
+        html.contains("autoplay"),
+        "autoplay=true 必须输出 autoplay 属性"
+    );
+    assert!(
+        html.contains("resumeSec=46.000"),
+        "resume_ms 必须注入续播秒数"
+    );
     // 禁止仿制：不得绘制自绘播放栏、重复按钮或覆盖原生控件的遮挡层。
     for forbidden in [
         "class=\"hud\"",
@@ -387,7 +427,10 @@ fn video_ipc_parser_and_native_player_html_cover_all_controls() {
     }
     // 不得覆盖原生控件或吞点击/拖动/键盘：无单击处理，无自绘拖动；
     // 宿主播放快捷键在焦点不落在原生控件/视频本体时才接管，原生控件键盘优先。
-    assert!(!html.contains("addEventListener('click'"), "不得监听点击干扰原生控件");
+    assert!(
+        !html.contains("addEventListener('click'"),
+        "不得监听点击干扰原生控件"
+    );
     assert!(html.contains("addEventListener('dblclick'"));
     for forbidden in ["pointerdown", "pointermove", "setPointerCapture"] {
         assert!(!html.contains(forbidden), "不得吞原生指针交互：{forbidden}");
@@ -403,23 +446,36 @@ fn video_ipc_parser_and_native_player_html_cover_all_controls() {
         "ArrowUp",
         "ArrowDown",
     ] {
-        assert!(html.contains(expected), "必须保留宿主键盘快捷键：{expected}");
+        assert!(
+            html.contains(expected),
+            "必须保留宿主键盘快捷键：{expected}"
+        );
     }
     // 原生控件事件驱动的持久化与进度回报必须保留。
-    assert!(html.contains("volumechange"), "原生音量/静音变化必须触发偏好持久化");
-    assert!(html.contains("ratechange"), "原生倍速菜单变化必须触发偏好持久化");
+    assert!(
+        html.contains("volumechange"),
+        "原生音量/静音变化必须触发偏好持久化"
+    );
+    assert!(
+        html.contains("ratechange"),
+        "原生倍速菜单变化必须触发偏好持久化"
+    );
     assert!(html.contains("video-prefs"), "必须回传音量/静音/倍速偏好");
     assert!(html.contains("video-meta"), "必须回报视频尺寸元数据");
-    assert!(html.contains("video-progress"), "播放页必须回传播放进度 IPC");
+    assert!(
+        html.contains("video-progress"),
+        "播放页必须回传播放进度 IPC"
+    );
     assert!(html.contains("seeked"), "原生拖动进度落点必须立即回报进度");
     assert!(html.contains("video-contextmenu"), "右键菜单必须保留");
-    assert!(
-        html.contains("video-toggle-lightbox") && html.contains("video-close-lightbox")
-    );
+    assert!(html.contains("video-toggle-lightbox") && html.contains("video-close-lightbox"));
     assert!(html.contains("__ffVideoCmd"), "宿主快捷键命令桥必须保留");
     assert!(html.contains("initVol=60"), "音量偏好必须注入");
     assert!(html.contains("initRate=125"), "倍速偏好必须注入");
-    assert!(html.contains("v.playbackRate=initRate/100"), "载入即应用记忆倍速");
+    assert!(
+        html.contains("v.playbackRate=initRate/100"),
+        "载入即应用记忆倍速"
+    );
     assert_eq!(html.matches("</script>").count(), 1);
 }
 
@@ -427,12 +483,25 @@ fn video_ipc_parser_and_native_player_html_cover_all_controls() {
 fn task_card_expands_dismisses_without_cancelling_and_pins_done_until_closed() {
     let now = Instant::now();
     let mut orb = DownloadOrbState::default();
-    orb.start_task("cap_1".into(), "v1".into(), "海岸的最后一点暮色".into(), true, Some(1000), now);
+    orb.start_task(
+        "cap_1".into(),
+        "v1".into(),
+        "海岸的最后一点暮色".into(),
+        true,
+        Some(1000),
+        now,
+    );
     orb.update_progress("cap_1", "v1", "download", 420, Some(1000), None, now);
     orb.show_card();
-    assert!(orb.card_open && orb.popover_open(), "新下载自动展开 318px 任务卡");
+    assert!(
+        orb.card_open && orb.popover_open(),
+        "新下载自动展开 318px 任务卡"
+    );
     orb.dismiss_card();
-    assert!(!orb.card_open && !orb.popover_open(), "点「收起」只折叠任务卡");
+    assert!(
+        !orb.card_open && !orb.popover_open(),
+        "点「收起」只折叠任务卡"
+    );
     assert_eq!(orb.tasks.len(), 1, "收起不取消下载任务");
     assert!(orb.tasks[0].is_active());
     orb.show_card();
@@ -447,7 +516,10 @@ fn task_card_expands_dismisses_without_cancelling_and_pins_done_until_closed() {
         orb.tasks.is_empty(),
         "关闭完成卡只清空临时 orb 任务（会话完成记录由 VideoState 独立保留）"
     );
-    assert_eq!(orb.visual_phase(now + Duration::from_secs(31)), OrbVisualPhase::Hidden);
+    assert_eq!(
+        orb.visual_phase(now + Duration::from_secs(31)),
+        OrbVisualPhase::Hidden
+    );
 }
 
 #[::core::prelude::v1::test]
@@ -466,8 +538,14 @@ fn host_control_labels_failure_copy_and_interrupt_dialog_match_design() {
     let downloaded = (total as f64 * 0.42).round() as u64;
     assert_eq!(real_percent(downloaded, Some(total)), Some(42));
     assert_eq!(transfer_pair(downloaded, total), "12.6 / 30 MB");
-    assert_eq!(working_status_label(downloaded, Some(total), "download", false), "正在下载 · 42%");
-    assert_eq!(working_card_detail(downloaded, Some(total), false), "42% · 12.6 / 30 MB");
+    assert_eq!(
+        working_status_label(downloaded, Some(total), "download", false),
+        "正在下载 · 42%"
+    );
+    assert_eq!(
+        working_card_detail(downloaded, Some(total), false),
+        "42% · 12.6 / 30 MB"
+    );
     assert_eq!(working_card_detail(0, None, false), "连接中…");
     assert_eq!(working_card_detail(0, None, true), "正在取消…");
 
@@ -478,7 +556,10 @@ fn host_control_labels_failure_copy_and_interrupt_dialog_match_design() {
     assert_eq!(classify_failure(expired), VideoFailureUi::LinkExpired);
     let network = "网络中断或站点无响应：检查网络（或代理设置）后重试。";
     assert_eq!(classify_failure(network), VideoFailureUi::Network);
-    assert_eq!(classify_failure("Network interrupted: retry"), VideoFailureUi::Network);
+    assert_eq!(
+        classify_failure("Network interrupted: retry"),
+        VideoFailureUi::Network
+    );
     let engine = "视频引擎未安装：到 设置 → 高级 → 视频下载引擎 一键安装，或从本地文件导入后重试。";
     assert_eq!(
         classify_failure(engine),
@@ -488,19 +569,46 @@ fn host_control_labels_failure_copy_and_interrupt_dialog_match_design() {
 
     // 最新稿 37：网络中断「下载中断」+「网络连接中断，文章和封面已保留。」。
     assert_eq!(failure_card_title(&VideoFailureUi::Network), "下载中断");
-    assert_eq!(failure_card_message(&VideoFailureUi::Network), "网络连接中断，文章和封面已保留。");
-    assert_eq!(failure_status_label(&VideoFailureUi::Network), "网络中断，文章和封面已保留");
-    assert_eq!(failure_notice(&VideoFailureUi::Network, network), "下载中断");
+    assert_eq!(
+        failure_card_message(&VideoFailureUi::Network),
+        "网络连接中断，文章和封面已保留。"
+    );
+    assert_eq!(
+        failure_status_label(&VideoFailureUi::Network),
+        "网络中断，文章和封面已保留"
+    );
+    assert_eq!(
+        failure_notice(&VideoFailureUi::Network, network),
+        "下载中断"
+    );
     assert!(!failure_opens_page(&VideoFailureUi::Network));
 
     // 登录受限（77）与链接失效（78）保留各自文案与原网页入口。
-    assert_eq!(failure_card_title(&VideoFailureUi::LoginRequired), "需要登录原网站");
-    assert_eq!(failure_status_label(&VideoFailureUi::LoginRequired), "需要登录原网站");
-    assert_eq!(failure_card_message(&VideoFailureUi::LoginRequired), "打开原网页确认登录。如果网站允许下载，也可以保存后拖入图库。");
+    assert_eq!(
+        failure_card_title(&VideoFailureUi::LoginRequired),
+        "需要登录原网站"
+    );
+    assert_eq!(
+        failure_status_label(&VideoFailureUi::LoginRequired),
+        "需要登录原网站"
+    );
+    assert_eq!(
+        failure_card_message(&VideoFailureUi::LoginRequired),
+        "打开原网页确认登录。如果网站允许下载，也可以保存后拖入图库。"
+    );
     assert!(failure_opens_page(&VideoFailureUi::LoginRequired));
-    assert_eq!(failure_card_title(&VideoFailureUi::LinkExpired), "视频链接已失效");
-    assert_eq!(failure_status_label(&VideoFailureUi::LinkExpired), "视频链接已失效");
-    assert_eq!(failure_card_message(&VideoFailureUi::LinkExpired), "文章与封面还在。回原网页检查视频是否仍可访问。");
+    assert_eq!(
+        failure_card_title(&VideoFailureUi::LinkExpired),
+        "视频链接已失效"
+    );
+    assert_eq!(
+        failure_status_label(&VideoFailureUi::LinkExpired),
+        "视频链接已失效"
+    );
+    assert_eq!(
+        failure_card_message(&VideoFailureUi::LinkExpired),
+        "文章与封面还在。回原网页检查视频是否仍可访问。"
+    );
     assert!(failure_opens_page(&VideoFailureUi::LinkExpired));
 
     // 其它真实原因：标题不冒充网络中断，正文原样保留真实说明。
@@ -508,7 +616,10 @@ fn host_control_labels_failure_copy_and_interrupt_dialog_match_design() {
     assert_eq!(failure_card_title(&other), "视频下载失败");
     assert_eq!(failure_card_message(&other), engine);
     assert_eq!(failure_status_label(&other), engine);
-    assert_eq!(failure_notice(&other, engine), format!("视频下载失败：{engine}"));
+    assert_eq!(
+        failure_notice(&other, engine),
+        format!("视频下载失败：{engine}")
+    );
     assert!(!failure_opens_page(&other));
 
     // 最新稿 38：单条下载，不重复片名，真实进度 + 保留文章和封面。
@@ -531,7 +642,10 @@ fn multi_download_interrupt_copy_aggregates_all_tasks_not_first_only() {
     // 两条都已知总量：按真实加权合计（0.5/1 + 1.5/3 = 2/4 = 50%），不是第一条的 50% 冒充全部。
     let (title, body) = interrupt_copy(
         2,
-        &[(half_mb, Some(one_mb)), (one_mb + half_mb, Some(3 * one_mb))],
+        &[
+            (half_mb, Some(one_mb)),
+            (one_mb + half_mb, Some(3 * one_mb)),
+        ],
     );
     assert_eq!(title, "中断这 2 个下载？");
     assert!(body.contains("还有 2 个视频正在下载"), "{body}");
@@ -544,7 +658,10 @@ fn multi_download_interrupt_copy_aggregates_all_tasks_not_first_only() {
 
     // 有任务总量未知：不编合计百分比，只汇总真实已下载字节。
     let (_, partial) = interrupt_copy(2, &[(2 * one_mb, Some(4 * one_mb)), (1 * one_mb, None)]);
-    assert!(!partial.contains('%'), "任一总量未知不得编造百分比：{partial}");
+    assert!(
+        !partial.contains('%'),
+        "任一总量未知不得编造百分比：{partial}"
+    );
     assert!(partial.contains("还有 2 个视频正在下载"), "{partial}");
     assert!(partial.contains("已下载共 3.0 MB"), "{partial}");
     assert!(partial.contains("中断后文章和封面会保留"), "{partial}");
@@ -554,7 +671,10 @@ fn multi_download_interrupt_copy_aggregates_all_tasks_not_first_only() {
     assert_eq!(bare, "还有 3 个视频正在下载。中断后文章和封面会保留。");
     // 数量多于已采集快照时不得拿部分快照当作全部。
     let (_, incomplete) = interrupt_copy(2, &[(512, Some(1024))]);
-    assert_eq!(incomplete, "还有 2 个视频正在下载。中断后文章和封面会保留。");
+    assert_eq!(
+        incomplete,
+        "还有 2 个视频正在下载。中断后文章和封面会保留。"
+    );
 }
 
 #[::core::prelude::v1::test]
@@ -562,8 +682,22 @@ fn failed_task_survives_later_and_retry_resets_same_slot_only() {
     use crate::ui::video::orb_state::DownloadOrbTaskStatus;
     let now = Instant::now();
     let mut orb = DownloadOrbState::default();
-    orb.start_task("cap_a".into(), "v1".into(), "海岸".into(), true, Some(1000), now);
-    orb.start_task("cap_b".into(), "v2".into(), "另一条".into(), false, Some(1000), now);
+    orb.start_task(
+        "cap_a".into(),
+        "v1".into(),
+        "海岸".into(),
+        true,
+        Some(1000),
+        now,
+    );
+    orb.start_task(
+        "cap_b".into(),
+        "v2".into(),
+        "另一条".into(),
+        false,
+        Some(1000),
+        now,
+    );
     orb.update_progress("cap_a", "v1", "download", 420, Some(1000), None, now);
     orb.update_progress("cap_b", "v2", "download", 300, Some(1000), None, now);
     orb.mark_failed("cap_a", "v1", "网络中断或站点无响应".into(), now);
@@ -575,30 +709,52 @@ fn failed_task_survives_later_and_retry_resets_same_slot_only() {
     assert_eq!(orb.tasks.len(), 2, "稍后不得抹掉失败记录或取消其它任务");
     assert!(orb.tasks.iter().any(|t| t.is_failed()));
     assert_eq!(orb.active_count(), 1, "另一条任务继续下载");
-    assert!(matches!(orb.visual_phase(now), OrbVisualPhase::Active { avg_percent: Some(30), .. }));
+    assert!(matches!(
+        orb.visual_phase(now),
+        OrbVisualPhase::Active {
+            avg_percent: Some(30),
+            ..
+        }
+    ));
     // 小球可再次展开任务卡。
     orb.show_card();
     assert!(orb.card_open && orb.popover_open());
     // 重试同一槽位：只重置该槽位为活跃，不串另一条任务。
-    orb.start_task("cap_a".into(), "v1".into(), "海岸".into(), true, Some(1000), now);
+    orb.start_task(
+        "cap_a".into(),
+        "v1".into(),
+        "海岸".into(),
+        true,
+        Some(1000),
+        now,
+    );
     orb.update_progress("cap_a", "v1", "download", 500, Some(1000), None, now);
     assert!(orb.tasks[0].is_active() || orb.tasks[1].is_active());
     assert_eq!(orb.active_count(), 2);
-    assert!(orb.tasks.iter().all(|t| !matches!(t.status, DownloadOrbTaskStatus::Failed(_))));
+    assert!(
+        orb.tasks
+            .iter()
+            .all(|t| !matches!(t.status, DownloadOrbTaskStatus::Failed(_)))
+    );
     // 全部失败后小球保持错误汇总，不自动淡出。
     orb.mark_failed("cap_a", "v1", "网络中断".into(), now);
     orb.mark_failed("cap_b", "v2", "网络中断".into(), now);
     orb.dismiss_card();
     assert!(matches!(
         orb.visual_phase(now + Duration::from_secs(60)),
-        OrbVisualPhase::Error { failed_count: 2, total_count: 2 }
+        OrbVisualPhase::Error {
+            failed_count: 2,
+            total_count: 2
+        }
     ));
 }
 
 #[::core::prelude::v1::test]
 fn single_host_bar_and_native_controls_policy_are_enforced_across_entries() {
     fn source(rel: &str) -> String {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join(rel);
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src")
+            .join(rel);
         std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
     }
     // 旧笔记控制条已并入统一宿主控制条：全仓不得再渲染第二条时间轴。
@@ -609,23 +765,60 @@ fn single_host_bar_and_native_controls_policy_are_enforced_across_entries() {
         "ui/video/inline_chrome.rs",
     ] {
         let text = source(rel);
-        assert!(!text.contains("render_video_notes_bar"), "{rel} 不得再渲染旧视频笔记条");
-        assert!(!text.contains("render_video_controls"), "{rel} 不得保留旧版独立播放控制条");
+        assert!(
+            !text.contains("render_video_notes_bar"),
+            "{rel} 不得再渲染旧视频笔记条"
+        );
+        assert!(
+            !text.contains("render_video_controls"),
+            "{rel} 不得保留旧版独立播放控制条"
+        );
     }
     let bar = source("ui/video/inline_chrome.rs");
-    assert!(bar.contains("pub(crate) fn render_video_host_bar"), "统一宿主控制条唯一实现");
+    assert!(
+        bar.contains("pub(crate) fn render_video_host_bar"),
+        "统一宿主控制条唯一实现"
+    );
     let reader = source("ui/reader_video.rs");
-    assert_eq!(reader.matches("render_video_host_bar(").count(), 1, "正文原位只挂一条宿主控制条");
+    assert_eq!(
+        reader.matches("render_video_host_bar(").count(),
+        1,
+        "正文原位只挂一条宿主控制条"
+    );
     assert!(reader.contains("VideoBarSkin::Attached"));
-    assert!(reader.contains("render_idle_video_info_bar("), "静息态保留比例/体积/放大信息行");
+    assert!(
+        reader.contains("render_idle_video_info_bar("),
+        "静息态保留比例/体积/放大信息行"
+    );
+    assert!(
+        reader.contains(".my(px(crate::ui::metrics::SPACE_8))"),
+        "正文视频块使用紧凑上下间距"
+    );
     let lightbox = source("ui/video/lightbox.rs");
-    assert_eq!(lightbox.matches("render_video_host_bar(").count(), 1, "放大灯箱复用同一条宿主控制条");
+    assert_eq!(
+        lightbox.matches("render_video_host_bar(").count(),
+        1,
+        "放大灯箱复用同一条宿主控制条"
+    );
     assert!(lightbox.contains("close-circle"), "灯箱仅保留右上圆形 X");
-    assert!(!lightbox.contains("top_bar") && !lightbox.contains("child(\"Esc\")"), "灯箱不再渲染比例/标题/Esc 顶栏");
+    assert!(
+        !lightbox.contains("top_bar") && !lightbox.contains("child(\"Esc\")"),
+        "灯箱不再渲染比例/标题/Esc 顶栏"
+    );
     let preview = source("ui/video/preview_stage.rs");
-    assert_eq!(preview.matches("render_video_host_bar(").count(), 1, "图库快看同一条控制条");
-    assert!(preview.contains("quicklook_video_uses_host_timeline()"), "快看仅在宿主时间轴分支出宿主条");
-    assert!(preview.contains("VideoBarSkin::Floating"), "快看沿用悬浮圆角边界");
+    assert_eq!(
+        preview.matches("render_video_host_bar(").count(),
+        1,
+        "图库快看同一条控制条"
+    );
+    assert!(
+        preview.contains("quicklook_video_uses_host_timeline()"),
+        "快看仅在宿主时间轴分支出宿主条"
+    );
+    assert!(
+        preview.contains("VideoBarSkin::Floating"),
+        "快看沿用悬浮圆角边界"
+    );
 
     // 有宿主条的播放页绝不输出原生 controls；无宿主条兜底入口保留原生 controls。
     let dir = std::env::temp_dir().join(format!("fullfold-video-page-for-{}", std::process::id()));
@@ -634,17 +827,13 @@ fn single_host_bar_and_native_controls_policy_are_enforced_across_entries() {
     let file = dir.join("v1.mp4");
     std::fs::write(&file, b"mp4").unwrap();
     let page = crate::platform::webview::video_page_for(
-        "v1",
-        "示例",
-        None,
-        &file,
-        &dir,
-        true,
-        None,
-        false,
+        "v1", "示例", None, &file, &dir, true, None, false,
     )
     .expect("video_page_for");
-    assert!(!page.native_controls, "正文原位/灯箱页面规格默认隐藏原生 controls");
+    assert!(
+        !page.native_controls,
+        "正文原位/灯箱页面规格默认隐藏原生 controls"
+    );
     let html = crate::platform::webview::video_player::render_player_html(
         &page,
         &VideoPlayerOptions::default(),
@@ -656,7 +845,10 @@ fn single_host_bar_and_native_controls_policy_are_enforced_across_entries() {
         .and_then(|(_, rest)| rest.split_once('>'))
         .map(|(tag, _)| tag)
         .expect("video tag");
-    assert!(!tag.contains("controls"), "宿主条模式不得输出原生 controls 属性");
+    assert!(
+        !tag.contains("controls"),
+        "宿主条模式不得输出原生 controls 属性"
+    );
     assert!(!html.contains("controls=false") && !html.contains("v.controls"));
 
     // 兜底（无宿主条能力的外部/Apple/Quiet 快看）仍保留原生 controls。
@@ -690,8 +882,14 @@ fn host_controlled_player_page_has_click_toggle_and_no_native_controls() {
         7,
         true,
     );
-    assert!(!html.contains("<video id=\"v\" controls"), "宿主控制条模式不叠加原生 controls");
-    assert!(html.contains("addEventListener('click'"), "无原生控件时单击画面可播放/暂停");
+    assert!(
+        !html.contains("<video id=\"v\" controls"),
+        "宿主控制条模式不叠加原生 controls"
+    );
+    assert!(
+        html.contains("addEventListener('click'"),
+        "无原生控件时单击画面可播放/暂停"
+    );
     assert!(html.contains("clickTimer"), "单击切换需避让双击放大");
     assert!(html.contains("video-state") && html.contains("video-progress"));
     assert!(!html.contains("<button"), "播放页仍不自绘控制栏");
@@ -720,15 +918,29 @@ fn stopped_marker_and_playback_state_reset_per_slot() {
 fn unknown_total_tasks_never_report_synthetic_percentages() {
     let now = Instant::now();
     let mut orb = DownloadOrbState::default();
-    orb.start_task("cap_unknown".into(), "v1".into(), "未知总量视频".into(), true, None, now);
+    orb.start_task(
+        "cap_unknown".into(),
+        "v1".into(),
+        "未知总量视频".into(),
+        true,
+        None,
+        now,
+    );
     assert_eq!(orb.tasks[0].percent, None, "新任务不得预置合成百分比");
     for phase in ["resolve", "download", "finalize"] {
         orb.update_progress("cap_unknown", "v1", phase, 0, None, None, now);
-        assert_eq!(orb.tasks[0].percent, None, "phase={phase} 未知总量不得合成百分比");
+        assert_eq!(
+            orb.tasks[0].percent, None,
+            "phase={phase} 未知总量不得合成百分比"
+        );
         assert!(
             matches!(
                 orb.visual_phase(now),
-                OrbVisualPhase::Active { avg_percent: None, done_count: 0, total_count: 1 }
+                OrbVisualPhase::Active {
+                    avg_percent: None,
+                    done_count: 0,
+                    total_count: 1
+                }
             ),
             "phase={phase} 收起球不得产出可展示的假百分比"
         );
@@ -738,15 +950,28 @@ fn unknown_total_tasks_never_report_synthetic_percentages() {
     assert_eq!(orb.tasks[0].percent, None);
     assert!(matches!(
         orb.visual_phase(now),
-        OrbVisualPhase::Active { avg_percent: None, .. }
+        OrbVisualPhase::Active {
+            avg_percent: None,
+            ..
+        }
     ));
     assert_eq!(
         crate::ui::video::labels::working_card_detail(8_808_039, None, false),
         "已下载 8.4 MB"
     );
-    assert_eq!(crate::ui::video::labels::real_percent(8_808_039, None), None);
+    assert_eq!(
+        crate::ui::video::labels::real_percent(8_808_039, None),
+        None
+    );
     // 已知总量的任务仍按真实字节给百分比。
-    orb.start_task("cap_known".into(), "v1".into(), "已知总量视频".into(), false, Some(1000), now);
+    orb.start_task(
+        "cap_known".into(),
+        "v1".into(),
+        "已知总量视频".into(),
+        false,
+        Some(1000),
+        now,
+    );
     orb.update_progress("cap_known", "v1", "download", 420, Some(1000), None, now);
     assert_eq!(orb.tasks[1].percent, Some(42));
 }
@@ -755,8 +980,22 @@ fn unknown_total_tasks_never_report_synthetic_percentages() {
 fn mixed_known_and_unknown_tasks_average_only_known_totals() {
     let now = Instant::now();
     let mut orb = DownloadOrbState::default();
-    orb.start_task("cap_known".into(), "v1".into(), "已知".into(), true, Some(1000), now);
-    orb.start_task("cap_unknown".into(), "v1".into(), "未知".into(), false, None, now);
+    orb.start_task(
+        "cap_known".into(),
+        "v1".into(),
+        "已知".into(),
+        true,
+        Some(1000),
+        now,
+    );
+    orb.start_task(
+        "cap_unknown".into(),
+        "v1".into(),
+        "未知".into(),
+        false,
+        None,
+        now,
+    );
     orb.update_progress("cap_known", "v1", "download", 420, Some(1000), None, now);
     orb.update_progress("cap_unknown", "v1", "download", 5000, None, None, now);
     assert_eq!(orb.tasks[0].percent, Some(42));
@@ -776,7 +1015,11 @@ fn mixed_known_and_unknown_tasks_average_only_known_totals() {
     only_unknown.update_progress("cap_u", "v1", "download", 2048, None, None, now);
     assert_eq!(
         only_unknown.visual_phase(now),
-        OrbVisualPhase::Active { avg_percent: None, done_count: 0, total_count: 1 }
+        OrbVisualPhase::Active {
+            avg_percent: None,
+            done_count: 0,
+            total_count: 1
+        }
     );
 }
 
@@ -786,8 +1029,17 @@ fn completed_record_survives_dismiss_and_play_and_requires_real_local_file() {
     let now = Instant::now();
     let mut state = VideoState::default();
     let item_id = "cap_done".to_string();
-    state.orb.start_task(item_id.clone(), "v1".into(), "海岸的最后一点暮色".into(), true, Some(1000), now);
-    state.orb.update_progress(&item_id, "v1", "download", 420, Some(1000), None, now);
+    state.orb.start_task(
+        item_id.clone(),
+        "v1".into(),
+        "海岸的最后一点暮色".into(),
+        true,
+        Some(1000),
+        now,
+    );
+    state
+        .orb
+        .update_progress(&item_id, "v1", "download", 420, Some(1000), None, now);
     state.orb.mark_done(&item_id, "v1", "v1", 1000, false, now);
     state.orb.show_card();
     state.mark_completed(&item_id, "v1");
@@ -795,20 +1047,41 @@ fn completed_record_survives_dismiss_and_play_and_requires_real_local_file() {
     state.orb.dismiss_card();
     assert!(state.orb.tasks.is_empty(), "关闭完成卡后临时任务可清空");
     assert!(state.done_for(&item_id, "v1", true));
-    assert!(done_status_visible(state.done_for(&item_id, "v1", true), true));
+    assert!(done_status_visible(
+        state.done_for(&item_id, "v1", true),
+        true
+    ));
     // 2) 完成卡「播放本地视频」先 dismiss 再进入文章播放：完成记录仍在，ready 来自真实本地文件。
     state.activate_video(item_id.clone(), "v1".into());
     assert!(state.done_for(&item_id, "v1", true));
-    assert!(done_status_visible(state.done_for(&item_id, "v1", true), true));
+    assert!(done_status_visible(
+        state.done_for(&item_id, "v1", true),
+        true
+    ));
     // 本地文件缺失时不显示，绝不伪造 Done。
-    assert!(!done_status_visible(state.done_for(&item_id, "v1", true), false));
+    assert!(!done_status_visible(
+        state.done_for(&item_id, "v1", true),
+        false
+    ));
     // 3) 重启（新状态无完成记录）且无真实本地文件：不显示 Done。
     let fresh = VideoState::default();
     assert!(!fresh.done_for(&item_id, "v1", true));
-    assert!(!done_status_visible(fresh.done_for(&item_id, "v1", true), false));
+    assert!(!done_status_visible(
+        fresh.done_for(&item_id, "v1", true),
+        false
+    ));
     // 4) 其他 active/failed 任务不受关闭完成卡影响；新下载/删除会清掉旧完成记录。
-    state.orb.start_task("cap_other".into(), "v2".into(), "其他".into(), false, None, now);
-    state.orb.mark_failed("cap_other", "v2", "网络中断".into(), now);
+    state.orb.start_task(
+        "cap_other".into(),
+        "v2".into(),
+        "其他".into(),
+        false,
+        None,
+        now,
+    );
+    state
+        .orb
+        .mark_failed("cap_other", "v2", "网络中断".into(), now);
     state.orb.dismiss_card();
     assert_eq!(state.orb.tasks.len(), 1);
     assert!(state.orb.tasks[0].is_failed());
@@ -823,11 +1096,15 @@ fn completed_record_survives_dismiss_and_play_and_requires_real_local_file() {
 #[::core::prelude::v1::test]
 fn inline_video_state_handlers_refresh_reader_text_view() {
     fn source(rel: &str) -> String {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join(rel);
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src")
+            .join(rel);
         std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
     }
     fn fn_block<'a>(src: &'a str, signature: &str) -> &'a str {
-        let ix = src.find(signature).unwrap_or_else(|| panic!("missing {signature}"));
+        let ix = src
+            .find(signature)
+            .unwrap_or_else(|| panic!("missing {signature}"));
         let rest = &src[ix..];
         let end = rest[1..]
             .find("\n    pub(crate) fn ")
@@ -838,7 +1115,9 @@ fn inline_video_state_handlers_refresh_reader_text_view() {
         &rest[..end]
     }
     fn from_marker<'a>(src: &'a str, marker: &str, next: &str) -> &'a str {
-        let ix = src.find(marker).unwrap_or_else(|| panic!("missing {marker}"));
+        let ix = src
+            .find(marker)
+            .unwrap_or_else(|| panic!("missing {marker}"));
         let rest = &src[ix..];
         let end = rest[1..].find(next).map(|i| i + 1).unwrap_or(rest.len());
         &rest[..end]
@@ -875,7 +1154,11 @@ fn inline_video_state_handlers_refresh_reader_text_view() {
         progress.contains("refresh_video_ui(cx)"),
         "播放进度 IPC 必须刷新原位控制条"
     );
-    let state = from_marker(ipc, "self.video.playback_playing = playing;", "VideoIpcEvent::Paused");
+    let state = from_marker(
+        ipc,
+        "self.video.playback_playing = playing;",
+        "VideoIpcEvent::Paused",
+    );
     assert!(
         state.contains("refresh_video_ui(cx)"),
         "播放/暂停 IPC 必须刷新原位控制条图标"
@@ -959,7 +1242,9 @@ fn multi_video_completion_records_are_slot_scoped() {
 #[::core::prelude::v1::test]
 fn start_download_and_delete_cleanup_are_slot_scoped_in_source() {
     fn read(rel: &str) -> String {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join(rel);
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src")
+            .join(rel);
         std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
     }
     let notices = read("app/notices_and_capture.rs");
@@ -1055,10 +1340,8 @@ fn default_local_video_delete_uses_backend_returned_slot_for_completion() {
             slot["bytes"] = serde_json::Value::from(bytes.map_or(0, |b| b.len() as u64));
             slot
         };
-        json["videos"] = serde_json::Value::Array(vec![
-            make_slot("v1", files[0]),
-            make_slot("v2", files[1]),
-        ]);
+        json["videos"] =
+            serde_json::Value::Array(vec![make_slot("v1", files[0]), make_slot("v2", files[1])]);
         std::fs::write(&item_json_path, serde_json::to_vec_pretty(&json).unwrap()).unwrap();
         let item_dir = item_json_path.parent().unwrap().to_path_buf();
         std::fs::create_dir_all(item_dir.join("files/videos")).unwrap();
@@ -1070,10 +1353,8 @@ fn default_local_video_delete_uses_backend_returned_slot_for_completion() {
         (backend, saved.id, item_dir)
     }
 
-    let root = std::env::temp_dir().join(format!(
-        "fullfold-video-delete-slot-{}",
-        std::process::id()
-    ));
+    let root =
+        std::env::temp_dir().join(format!("fullfold-video-delete-slot-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
 
     // ① 阅读器未匹配（纯后台/状态行为）：v1、v2 均完成就绪，video_id=None 默认删 v1；
@@ -1091,7 +1372,10 @@ fn default_local_video_delete_uses_backend_returned_slot_for_completion() {
     assert!(v2_path.is_file());
     let first = (!deleted.first_video_id.is_empty()).then_some(deleted.first_video_id.as_str());
     state.clear_deleted_done_slot(&item_id, &deleted.video_id, first);
-    assert!(!state.done_for(&item_id, "v1", true), "实际被删的 v1 不再 Done");
+    assert!(
+        !state.done_for(&item_id, "v1", true),
+        "实际被删的 v1 不再 Done"
+    );
     assert!(state.done_for(&item_id, "v2", false), "v2 完成记录保留");
     assert!(
         v2_path.is_file() && backend.video_state(&item_id).unwrap().ready,
@@ -1110,11 +1394,16 @@ fn default_local_video_delete_uses_backend_returned_slot_for_completion() {
     assert!(!item_dir.join("files/videos/v2.mp4").exists());
     state.clear_deleted_done_slot(&item_id, &deleted.video_id, Some(&deleted.first_video_id));
     assert!(!state.done_for(&item_id, "v2", false));
-    assert!(state.done_for(&item_id, "v1", true), "v1 完成记录不得被误清");
+    assert!(
+        state.done_for(&item_id, "v1", true),
+        "v1 完成记录不得被误清"
+    );
 
     // ③ 显式 Some("v2")：只删 v2，v1 仍 done_for && ready。
-    let (backend, item_id, item_dir) =
-        seed_multi_video(&root.join("explicit"), [Some(b"v1-bytes"), Some(b"v2-bytes!")]);
+    let (backend, item_id, item_dir) = seed_multi_video(
+        &root.join("explicit"),
+        [Some(b"v1-bytes"), Some(b"v2-bytes!")],
+    );
     let mut state = VideoState::default();
     state.mark_completed(&item_id, "v1");
     state.mark_completed(&item_id, "v2");
@@ -1136,11 +1425,15 @@ fn default_local_video_delete_uses_backend_returned_slot_for_completion() {
 #[test]
 fn playing_host_bar_restores_stop_and_more_without_second_bar() {
     fn source(rel: &str) -> String {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join(rel);
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src")
+            .join(rel);
         std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
     }
     fn fn_block<'a>(src: &'a str, signature: &str) -> &'a str {
-        let ix = src.find(signature).unwrap_or_else(|| panic!("missing {signature}"));
+        let ix = src
+            .find(signature)
+            .unwrap_or_else(|| panic!("missing {signature}"));
         let rest = &src[ix..];
         let end = rest[1..]
             .find("\n    pub(crate) fn ")
@@ -1151,10 +1444,19 @@ fn playing_host_bar_restores_stop_and_more_without_second_bar() {
         &rest[..end]
     }
     let bar = source("ui/video/inline_chrome.rs");
-    assert!(bar.contains("rv:stop:{item_id}:{vid}"), "播放态必须恢复 rv:stop 收起播放器入口");
+    assert!(
+        bar.contains("rv:stop:{item_id}:{vid}"),
+        "播放态必须恢复 rv:stop 收起播放器入口"
+    );
     assert!(bar.contains("收起播放器"), "收起播放器文案必须可见");
-    assert!(bar.contains("rv:more:{item_id}:{vid}"), "播放态必须恢复更多/菜单入口");
-    assert!(bar.contains("open_inline_video_context_menu"), "更多入口必须打开原有视频菜单");
+    assert!(
+        bar.contains("rv:more:{item_id}:{vid}"),
+        "播放态必须恢复更多/菜单入口"
+    );
+    assert!(
+        bar.contains("open_inline_video_context_menu"),
+        "更多入口必须打开原有视频菜单"
+    );
     assert!(
         bar.contains("deactivate_video();") && bar.contains("refresh_video_ui(cx);"),
         "收起播放器必须停播并刷新列表/状态"
@@ -1165,11 +1467,15 @@ fn playing_host_bar_restores_stop_and_more_without_second_bar() {
 #[test]
 fn failure_cards_offer_retry_and_open_page_and_cancel_is_structured() {
     fn source(rel: &str) -> String {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join(rel);
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src")
+            .join(rel);
         std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
     }
     fn fn_block<'a>(src: &'a str, signature: &str) -> &'a str {
-        let ix = src.find(signature).unwrap_or_else(|| panic!("missing {signature}"));
+        let ix = src
+            .find(signature)
+            .unwrap_or_else(|| panic!("missing {signature}"));
         let rest = &src[ix..];
         let end = rest[1..]
             .find("\n    pub(crate) fn ")
@@ -1187,7 +1493,10 @@ fn failure_cards_offer_retry_and_open_page_and_cancel_is_structured() {
         .map(|(block, _)| block)
         .expect("failure card block");
     assert!(failure.contains("vtask:retry:"), "失败卡必须始终提供重试");
-    assert!(failure.contains("vtask:open:"), "失败卡有原网页时必须提供打开原网页");
+    assert!(
+        failure.contains("vtask:open:"),
+        "失败卡有原网页时必须提供打开原网页"
+    );
     assert!(failure.contains("vtask:later:"), "失败卡保留稍后只收起入口");
     assert!(
         !failure.contains("} else {\n                let retry_key"),
@@ -1196,7 +1505,10 @@ fn failure_cards_offer_retry_and_open_page_and_cancel_is_structured() {
 
     let messages = source("app/messages_video.rs");
     let done_fn = fn_block(&messages, "fn handle_video_download_done");
-    assert!(!done_fn.contains("message.contains"), "取消判定禁止依赖界面语言文案");
+    assert!(
+        !done_fn.contains("message.contains"),
+        "取消判定禁止依赖界面语言文案"
+    );
     assert!(done_fn.contains("if cancelled {"), "取消必须走结构化标志");
     let ops = source("bg/video_ops.rs");
     assert!(
@@ -1204,7 +1516,10 @@ fn failure_cards_offer_retry_and_open_page_and_cancel_is_structured() {
         "后台必须按结构化取消错误回传 cancelled"
     );
     let proto = source("bg/protocol_msgs.rs");
-    assert!(proto.contains("cancelled: bool"), "下载完成消息必须携带结构化取消位");
+    assert!(
+        proto.contains("cancelled: bool"),
+        "下载完成消息必须携带结构化取消位"
+    );
 
     let guard = source("ui/video/close_guard.rs");
     assert!(
@@ -1212,7 +1527,8 @@ fn failure_cards_offer_retry_and_open_page_and_cancel_is_structured() {
         "退出守护不得复用可能过时的旧数量"
     );
     assert!(
-        guard.contains("tasks.len().max(1)") && guard.contains("self.video.close_guard_count = count;"),
+        guard.contains("tasks.len().max(1)")
+            && guard.contains("self.video.close_guard_count = count;"),
         "退出守护必须按即时活跃任务集合同步计数"
     );
 }

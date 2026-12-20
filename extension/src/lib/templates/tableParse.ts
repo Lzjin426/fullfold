@@ -12,7 +12,7 @@ import {
   isElementHidden,
   tagOf,
 } from './dom';
-import { MAX_TABLE_ROWS, type TableHeaderCell } from './types';
+import { MAX_TABLE_COLUMNS, MAX_TABLE_ROWS, type TableHeaderCell } from './types';
 
 export interface ParsedTableRow {
   cells: string[];
@@ -198,7 +198,7 @@ export function parseTableDom(table: HTMLTableElement): ParsedTable | null {
     let c = 0;
     for (const cell of directCellElements(headerTrs[r])) {
       while (headerOccupied.has(`${r},${c}`)) c += 1;
-      const rawColspan = parseSpan(cell.getAttribute('colspan'), 1, 50);
+      const rawColspan = parseSpan(cell.getAttribute('colspan'), 1, MAX_TABLE_COLUMNS);
       const rawRowspan = parseSpan(cell.getAttribute('rowspan'), 1, 100);
       if (rawColspan > 1 || rawRowspan > 1) spannedHeader = true;
       const colspan = rawColspan;
@@ -239,7 +239,7 @@ export function parseTableDom(table: HTMLTableElement): ParsedTable | null {
     let c = 0;
     for (const cell of directCellElements(bodyTrs[r])) {
       while (bodyOccupied.has(`${r},${c}`)) c += 1;
-      const colspan = parseSpan(cell.getAttribute('colspan'), 1, 50);
+      const colspan = parseSpan(cell.getAttribute('colspan'), 1, MAX_TABLE_COLUMNS);
       const rawRowspan = parseSpan(cell.getAttribute('rowspan'), 1, 100);
       const rowspan = Math.min(rawRowspan, Math.max(1, bodyTrs.length - r));
       const text = clampText(cleanText(elementText(cell)), 500);
@@ -308,7 +308,7 @@ function estimateTableScore(table: HTMLTableElement): number {
   for (const row of rows) {
     let cols = 0;
     for (const cell of directCellElements(row)) {
-      cols += parseSpan(cell.getAttribute('colspan'), 1, 50);
+      cols += parseSpan(cell.getAttribute('colspan'), 1, MAX_TABLE_COLUMNS);
     }
     if (cols > maxCols) maxCols = cols;
   }

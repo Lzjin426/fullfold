@@ -1587,10 +1587,6 @@
         "message": "Some items need to be saved again",
         "description": "UI text"
     },
-    "u0393": {
-        "message": "Images are saved to the local library with the article.",
-        "description": "UI text"
-    },
     "u0394": {
         "message": "Pair",
         "description": "UI text"

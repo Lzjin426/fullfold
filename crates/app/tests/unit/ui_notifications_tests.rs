@@ -131,7 +131,11 @@ fn hover_pause_during_undo_pending_does_not_restart_expired_countdown() {
     );
     assert!(nc.undo_is_pending(toast_id));
     // 失败恢复可重试后，悬停移出仍按新的有效期正常恢复倒计时。
-    assert!(nc.fail_undo(toast_id, String::from("恢复失败，可点击重试"), at(t0, 4_000)));
+    assert!(nc.fail_undo(
+        toast_id,
+        String::from("恢复失败，可点击重试"),
+        at(t0, 4_000)
+    ));
     nc.toast_hover(true, at(t0, 5_000));
     nc.toast_hover(false, at(t0, 6_000));
     let toast = nc.toast.as_ref().unwrap();
@@ -256,7 +260,10 @@ fn pair_prompt_from_bridge_info_keeps_request_id() {
     let prompt = pair_prompt_from_info(&info, "灵感剪藏库");
     assert_eq!(prompt.request_id, "req-12345678");
     assert_eq!(prompt.title, "允许浏览器插件连接？");
-    assert_eq!(prompt.body, "Fullfold 捕获将网页和图片保存到「灵感剪藏库」。");
+    assert_eq!(
+        prompt.body,
+        "Fullfold 捕获将网页和图片保存到「灵感剪藏库」。"
+    );
     assert!(!prompt.accept_focused, "默认焦点停在拒绝，避免误批准");
 }
 
@@ -323,7 +330,11 @@ fn approve_failure_keeps_only_retryable_same_pending_with_remaining_time() {
     assert_eq!(retry.expires_in, Duration::from_secs(3));
     let new_deadline = timer.schedule(retry);
     let new_prompt = pair_prompt_from_info(retry, "Fullfold");
-    assert_eq!(new_deadline.wait, Duration::from_secs(3), "剩余时间必须按当前 pending 刷新");
+    assert_eq!(
+        new_deadline.wait,
+        Duration::from_secs(3),
+        "剩余时间必须按当前 pending 刷新"
+    );
     assert!(timer.is_current(&new_deadline, Some(&new_prompt)));
     assert!(
         !timer.is_current(&old_deadline, Some(&new_prompt)),
@@ -382,15 +393,19 @@ fn late_pair_request_messages_cannot_show_invalidated_prompt() {
 
 #[::core::prelude::v1::test]
 fn notice_stack_moves_below_settings_close_button() {
-    let modal_top = (860.0 - 646.0) * 0.5;
-    let top = notice_stack_top(860.0, true);
-    assert!(top >= modal_top + 66.0 + 12.0, "通知卡必须避开设置页头关闭按钮：{top}");
-    assert_eq!(notice_stack_top(860.0, false), NOTICE_TOP);
-    let narrow_top = toast_stack_top(660.0, true);
-    assert!(narrow_top >= 16.0 + 66.0, "窄窗 Toast 必须落到设置页头以下、不遮标题：{narrow_top}");
-    assert_eq!(toast_stack_top(660.0, false), TOAST_TOP);
+    use crate::ui::settings_modal::{SETTINGS_HEADER_H, settings_height};
+    for (height, expected) in [(860., 560.), (540., 468.)] {
+        assert_eq!(settings_height(height), expected);
+        let header_bottom = (height - expected) * 0.5 + SETTINGS_HEADER_H;
+        assert!(notice_stack_top(height, true) >= header_bottom + 12.);
+        assert!(toast_stack_top(height, true) > notice_stack_top(height, true));
+        assert_eq!(notice_stack_top(height, false), NOTICE_TOP);
+        assert_eq!(
+            toast_stack_top(height, false),
+            height - TOAST_BOTTOM_GUTTER - TOAST_BOTTOM_RESERVED - TOAST_H
+        );
+    }
 }
-
 
 #[::core::prelude::v1::test]
 fn waiting_status_keeps_pending_undo_toast_and_retry_action_intact() {

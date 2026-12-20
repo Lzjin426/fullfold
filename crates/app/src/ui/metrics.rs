@@ -7,6 +7,9 @@
 //! - 圆角一律引用 `palette` 的同心圆角常量，避免同一种表面在不同文件里
 //!   出现 16 与 20 两套写法。
 
+/// 新建资料库与导出表单保持相同的行高。
+pub const DIALOG_FORM_ROW_H: f32 = 46.0;
+
 /// 间距阶梯（逻辑像素）。
 pub const SPACE_2: f32 = 2.0;
 pub const SPACE_4: f32 = 4.0;
@@ -58,7 +61,9 @@ pub const ICON_EMPTY: f32 = 24.0;
 /// 胶囊标签高度。
 pub const CONTROL_CHIP: f32 = 24.0;
 /// 标准按钮 / 输入框高度。
-pub const CONTROL_STD: f32 = 30.0;
+pub const CONTROL_STD: f32 = 31.0;
+pub const CONTROL_FONT: f32 = 12.5;
+pub const BUTTON_PAD: f32 = 13.0;
 /// 顶栏、分段控件高度。
 pub const CONTROL_TALL: f32 = 32.0;
 
@@ -68,6 +73,8 @@ pub const TOOLBAR_PILL_PAD: f32 = SPACE_2;
 pub const TOOLBAR_PILL_GAP: f32 = SPACE_2;
 pub const TOOLBAR_PILL_BTN_W: f32 = 30.0;
 pub const TOOLBAR_PILL_BTN_H: f32 = 28.0;
+/// 上下各留出一条 1px 边线，内部按钮在槽中垂直居中。
+pub const TOOLBAR_PILL_PAD_Y: f32 = (TOOLBAR_PILL_H - TOOLBAR_PILL_BTN_H) / 2.0 - 1.0;
 
 /// 菜单与菜单内列表的统一尺度（对齐 V9 主稿 `#popup` 定稿）。
 pub mod menu {

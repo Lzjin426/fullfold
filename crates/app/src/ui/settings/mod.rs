@@ -1,10 +1,12 @@
-//! Fullfold 统一「设置」弹窗（`⌘,` 或侧栏左下角 ⚙ 按钮打开），分为 8 页：
+//! Fullfold 统一「设置」弹窗（`⌘,` 或侧栏左下角 ⚙ 按钮打开），分为 10 页：
 //! - 通用：外观（主题 / 界面语言 / 侧栏透明玻璃）、工作区（启动默认进入 / 分栏宽度）
 //! - 快捷键：实时过滤速查与跨平台键帽（支持平台含全局热键开关；按 `?` 直达）
 //! - 阅读器：排版（字号 / 行距 / 版心宽度 / 字体 / 首行缩进）与预览
 //! - 浏览器插件：连接状态、6 位配对码、安装步骤与管理
 //! - 存储与数据：当前储存库、缓存占用与清理、日志
-//! - 连接：笔记软件导出（Quiet.md）与 AI / 命令行接入
+//! - 连接：笔记软件导出与系统照片
+//! - Agent：本地资料库授权、命令行检测与技能安装
+//! - 使用指南：安装与常用操作
 //! - 高级：隐私、网络代理与视频离线组件
 //! - 关于：品牌头、软件更新、相关链接与版本历史
 
@@ -29,9 +31,26 @@ pub(crate) enum SettingsTab {
     Extension,
     Storage,
     Connections,
+    Agent,
     Advanced,
     Guide,
     About,
+}
+
+pub(crate) fn settings_tab(name: &str) -> Option<SettingsTab> {
+    match name.to_ascii_lowercase().as_str() {
+        "extension" | "ext" | "browser" | "browsers" => Some(SettingsTab::Extension),
+        "general" | "appearance" => Some(SettingsTab::General),
+        "shortcuts" | "shortcut" | "keys" => Some(SettingsTab::Shortcuts),
+        "reader" | "reading" => Some(SettingsTab::Reader),
+        "connections" | "conn" | "quiet" => Some(SettingsTab::Connections),
+        "agent" | "cli" => Some(SettingsTab::Agent),
+        "advanced" | "adv" => Some(SettingsTab::Advanced),
+        "guide" | "help" | "usage" => Some(SettingsTab::Guide),
+        "storage" | "data" => Some(SettingsTab::Storage),
+        "about" | "update" | "updates" => Some(SettingsTab::About),
+        _ => None,
+    }
 }
 
 impl SettingsTab {
@@ -43,6 +62,7 @@ impl SettingsTab {
             SettingsTab::Extension => crate::i18n::t("浏览器插件"),
             SettingsTab::Storage => crate::i18n::t("存储与数据"),
             SettingsTab::Connections => crate::i18n::t("连接"),
+            SettingsTab::Agent => "Agent",
             SettingsTab::Advanced => crate::i18n::t("高级"),
             SettingsTab::Guide => crate::i18n::t("使用指南"),
             SettingsTab::About => crate::i18n::t("关于与更新"),
@@ -57,6 +77,7 @@ impl SettingsTab {
             SettingsTab::Extension => IconName::Globe,
             SettingsTab::Storage => IconName::HardDrive,
             SettingsTab::Connections => IconName::Link,
+            SettingsTab::Agent => IconName::Terminal,
             SettingsTab::Advanced => IconName::Wrench,
             SettingsTab::Guide => IconName::FileText,
             SettingsTab::About => IconName::Info,
@@ -65,17 +86,23 @@ impl SettingsTab {
 }
 
 /// 设置弹窗外壳几何：宽度上限、高度上限与右侧页头高度（通知避让共用同一份数值）。
-pub(crate) const SETTINGS_MODAL_MAX_W: f32 = 882.0;
-pub(crate) const SETTINGS_MODAL_MAX_H: f32 = 646.0;
-pub(crate) const SETTINGS_HEADER_H: f32 = 66.0;
+pub(crate) const SETTINGS_MODAL_MAX_W: f32 = 740.0;
+pub(crate) const SETTINGS_MODAL_MAX_H: f32 = 560.0;
+pub(crate) const SETTINGS_HEADER_H: f32 = 55.0;
 
-const SETTINGS_TABS: [SettingsTab; 9] = [
+/// 矮窗给系统标题栏保留空间，通知与面板共用同一高度。
+pub(crate) fn settings_height(viewport_h: f32) -> f32 {
+    (viewport_h - 72.).clamp(280., SETTINGS_MODAL_MAX_H)
+}
+
+const SETTINGS_TABS: [SettingsTab; 10] = [
     SettingsTab::General,
     SettingsTab::Shortcuts,
     SettingsTab::Reader,
     SettingsTab::Extension,
     SettingsTab::Storage,
     SettingsTab::Connections,
+    SettingsTab::Agent,
     SettingsTab::Advanced,
     SettingsTab::Guide,
     SettingsTab::About,
@@ -114,10 +141,7 @@ pub(crate) fn settings_seg_phases(
 /// 阅读器正文字体预设的四段滑块相位（0..=1）：黑体/宋体/楷体/圆体 → 0 / 1/3 / 2/3 / 1。
 pub(crate) fn reader_font_phase(font: &str) -> f32 {
     let presets = crate::ui::reader_pane::READER_FONT_PRESETS;
-    let ix = presets
-        .iter()
-        .position(|(id, _)| *id == font)
-        .unwrap_or(0);
+    let ix = presets.iter().position(|(id, _)| *id == font).unwrap_or(0);
     ix as f32 / presets.len().saturating_sub(1).max(1) as f32
 }
 
@@ -177,6 +201,7 @@ fn find_fullfold_cli() -> Option<PathBuf> {
 mod about;
 mod about_more;
 mod advanced;
+mod agent;
 mod ambient;
 mod connections;
 mod extension;
@@ -185,7 +210,7 @@ mod general;
 mod guide;
 mod proxy;
 mod reader;
-mod rows;
+pub(crate) mod rows;
 mod shell;
 mod shortcuts;
 mod storage;
@@ -193,23 +218,23 @@ mod style;
 mod video;
 
 pub(crate) use rows::{
-    button_shell, group_surface, ink_switch, neutral_seg, neutral_seg_option, SettingsButtonKind,
-    CONTROL_H, CONTROL_RADIUS,
+    CONTROL_H, CONTROL_RADIUS, SettingsButtonKind, button_shell, group_surface, ink_switch,
+    neutral_seg, neutral_seg_option,
 };
 pub(crate) use style::SettingsStyle;
 
 #[cfg(test)]
 mod tests {
     use super::rows::{
-        ControlWidth, CONTROL_FONT_SIZE, CONTROL_H, CONTROL_RADIUS, ROW_MIN_H, SECTION_GAP,
+        CONTROL_FONT_SIZE, CONTROL_H, CONTROL_RADIUS, ControlWidth, ROW_MIN_H, SECTION_GAP,
         SEG_PAD, SEG_RADIUS, SEG_THUMB_H, SEG_THUMB_RADIUS,
     };
     use super::shell::{
-        clear_settings_close_state, settings_esc_action, settings_tab_focus_action,
-        SettingsEscAction, SettingsTabFocusAction,
+        SettingsEscAction, SettingsTabFocusAction, clear_settings_close_state, settings_esc_action,
+        settings_tab_focus_action,
     };
     use super::{
-        proxy_mode_phase, reader_font_phase, settings_seg_phases, SettingsTab, SETTINGS_TABS,
+        SETTINGS_TABS, SettingsTab, proxy_mode_phase, reader_font_phase, settings_seg_phases,
     };
     use crate::{AppSpace, ThemePref};
     use fullfold_core::net::ProxyMode;
@@ -320,8 +345,8 @@ mod tests {
         assert_eq!(SEG_THUMB_H, 24.0);
         assert_eq!(SEG_PAD, 3.0);
         assert_eq!(SEG_THUMB_H + SEG_PAD * 2.0, 30.0);
-        assert_eq!(ROW_MIN_H, 49.0);
-        assert_eq!(SECTION_GAP, 22.0);
+        assert_eq!(ROW_MIN_H, 41.0);
+        assert_eq!(SECTION_GAP, 18.0);
     }
 
     #[test]
@@ -329,6 +354,13 @@ mod tests {
         assert_eq!(SETTINGS_TABS[0], SettingsTab::General);
         assert_eq!(SETTINGS_TABS[1], SettingsTab::Shortcuts);
         assert_eq!(SETTINGS_TABS[2], SettingsTab::Reader);
+        assert_eq!(
+            SETTINGS_TABS[5..7],
+            [SettingsTab::Connections, SettingsTab::Agent]
+        );
+        for (i, tab) in SETTINGS_TABS.iter().enumerate() {
+            assert!(!SETTINGS_TABS[..i].contains(tab));
+        }
 
         assert_eq!(
             crate::i18n::translate_for(crate::i18n::Lang::ZhCn, "快捷键"),
@@ -347,12 +379,15 @@ mod tests {
     #[test]
     fn shared_switch_off_state_keeps_knob_and_outline_contrast() {
         for dark in [false, true] {
-            let s = super::SettingsStyle::for_palette(dark);
+            let s = crate::ui::widgets::SwitchColors::new(dark);
             assert!(
                 (s.switch_off_knob.l - s.switch_off.l).abs() > 0.25,
                 "关闭态圆点与槽底明度差不足：dark={dark}"
             );
-            assert!(s.switch_off_border.a > 0.08, "关闭态缺少可见轮廓：dark={dark}");
+            assert!(
+                s.switch_off_border.a > 0.08,
+                "关闭态缺少可见轮廓：dark={dark}"
+            );
         }
     }
 

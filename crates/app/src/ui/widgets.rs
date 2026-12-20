@@ -1,6 +1,6 @@
 //! 通用小部件与苹果/Resurf 级微阴影、胶囊原语。
 
-use crate::palette::{alpha_mul, mix, Palette, RADIUS_CONTROL};
+use crate::palette::{Palette, RADIUS_CONTROL, alpha_mul, inner_border_radius, mix};
 use crate::ui::metrics;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::h_flex;
@@ -29,6 +29,21 @@ pub(crate) fn asset_img(path: impl AsRef<std::path::Path>) -> gpui_kit::Img {
     }
 }
 
+/// 媒体内容的内圆角。外壳的边框半径和媒体内容必须使用同一套几何规则，
+/// 这样图片、缩略图和异步占位层在 GPUI 不替子元素裁切时仍不会露出直角。
+pub(crate) fn media_inner_radius(outer_radius: f32, border_width: f32) -> f32 {
+    inner_border_radius(outer_radius, border_width)
+}
+
+/// 带统一内圆角的本地媒体元素。调用方仍负责尺寸、适配方式和缓存。
+pub(crate) fn rounded_asset_img(
+    path: impl AsRef<std::path::Path>,
+    outer_radius: f32,
+    border_width: f32,
+) -> gpui_kit::Img {
+    asset_img(path).rounded(px(media_inner_radius(outer_radius, border_width)))
+}
+
 pub(crate) fn icon_el(name: IconName, size: f32, color: Hsla) -> impl IntoElement {
     div()
         .flex()
@@ -43,7 +58,8 @@ pub(crate) fn icon_el(name: IconName, size: f32, color: Hsla) -> impl IntoElemen
 ///
 /// 静置微微歪头（约 -11°），鼠标悬停或仓库处于选中态时平滑转正到 0°；
 /// `upright` 为 0..=1 的转正进度（0 = 歪头，1 = 正面）。
-pub(crate) const QUIET_HIPPO_SVG: &[u8] = include_bytes!("../../../../assets/icons/quiet-hippo.svg");
+pub(crate) const QUIET_HIPPO_SVG: &[u8] =
+    include_bytes!("../../../../assets/icons/quiet-hippo.svg");
 
 /// iCloud 照片定稿云朵图标（24×24 线稿，`stroke-width=1.8`）。
 pub(crate) const ICLOUD_SVG: &[u8] = include_bytes!("../../../../assets/icons/icloud.svg");
@@ -52,7 +68,10 @@ pub(crate) const ICLOUD_OFF_SVG: &[u8] = include_bytes!("../../../../assets/icon
 
 fn icloud_glyph(data: &'static [u8], size: f32, color: Hsla) -> impl IntoElement {
     div().flex_shrink_0().w(px(size)).h(px(size)).child(
-        gpui_kit::component::Icon::default().data(data).text_color(color).size(px(size)),
+        gpui_kit::component::Icon::default()
+            .data(data)
+            .text_color(color)
+            .size(px(size)),
     )
 }
 
@@ -68,47 +87,35 @@ pub(crate) fn icloud_off_icon(size: f32, color: Hsla) -> impl IntoElement {
 pub(crate) const OBSIDIAN_SVG: &[u8] = include_bytes!("../../../../assets/icons/obsidian.svg");
 
 pub(crate) fn obsidian_icon(size: f32, color: Hsla) -> impl IntoElement {
-    div()
-        .flex_shrink_0()
-        .w(px(size))
-        .h(px(size))
-        .child(
-            gpui_kit::component::Icon::default()
-                .data(OBSIDIAN_SVG)
-                .text_color(color)
-                .size(px(size)),
-        )
+    div().flex_shrink_0().w(px(size)).h(px(size)).child(
+        gpui_kit::component::Icon::default()
+            .data(OBSIDIAN_SVG)
+            .text_color(color)
+            .size(px(size)),
+    )
 }
 
 /// Eagle 图库图标：透明鹰头线稿（24×24，`stroke="currentColor"`）。
 pub(crate) const EAGLE_SVG: &[u8] = include_bytes!("../../../../assets/icons/eagle.svg");
 
 pub(crate) fn eagle_icon(size: f32, color: Hsla) -> impl IntoElement {
-    div()
-        .flex_shrink_0()
-        .w(px(size))
-        .h(px(size))
-        .child(
-            gpui_kit::component::Icon::default()
-                .data(EAGLE_SVG)
-                .text_color(color)
-                .size(px(size)),
-        )
+    div().flex_shrink_0().w(px(size)).h(px(size)).child(
+        gpui_kit::component::Icon::default()
+            .data(EAGLE_SVG)
+            .text_color(color)
+            .size(px(size)),
+    )
 }
 
 pub(crate) fn quiet_hippo_icon(size: f32, color: Hsla, upright: f32) -> impl IntoElement {
     let angle = crate::motion::quiet_hippo_angle(upright);
-    div()
-        .flex_shrink_0()
-        .w(px(size))
-        .h(px(size))
-        .child(
-            gpui_kit::component::Icon::default()
-                .data(QUIET_HIPPO_SVG)
-                .text_color(color)
-                .size(px(size))
-                .rotate(Radians(angle)),
-        )
+    div().flex_shrink_0().w(px(size)).h(px(size)).child(
+        gpui_kit::component::Icon::default()
+            .data(QUIET_HIPPO_SVG)
+            .text_color(color)
+            .size(px(size))
+            .rotate(Radians(angle)),
+    )
 }
 
 /// 静态场景（菜单/选择器/工具栏）的 Quiet 图标：静置歪头姿态。
@@ -329,55 +336,37 @@ pub(crate) fn seg_thumb_offset(slide: f32, segments: usize, gap_px: f32) -> (f32
     (k, gap_px * k)
 }
 
-/// 统一分段控件凹槽外壳：浅灰凹槽 + 细描边 + 内阴影 + `RADIUS_TROUGH(10)` + 2px 内边距与段间距。
-///
-/// 配合 `seg_slide_thumb`（`SegThumbStyle::Tile`）构成全软件唯一瓷片分段滑块语言。
-pub(crate) fn seg_trough_shell(p: &Palette) -> Div {
+/// 透明边框预留与瓷片槽相同的空间，保持分段尺寸和命中区域。
+fn seg_shell_base() -> Div {
     h_flex()
         .relative()
-        .p(px(2.))
-        .gap(px(2.))
+        .p(px(metrics::SPACE_2))
+        .gap(px(metrics::SPACE_2))
         .rounded(px(crate::palette::RADIUS_TROUGH))
-        .bg(crate::palette::seg_trough(p))
         .border_1()
+        .border_color(transparent_black())
+}
+
+pub(crate) fn seg_trough_shell(p: &Palette) -> Div {
+    seg_shell_base()
+        .bg(crate::palette::seg_trough(p))
         .border_color(crate::palette::seg_trough_border(p))
         .shadow(seg_trough_shadow(p.is_dark))
 }
 
-/// 共享滑块的材质形态（全软件统一为瓷片材质）。
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SegThumbStyle {
-    /// 瓷片（侧栏空间切换、阅读器模式与排版、设置页全部分段）：seg_thumb 底 + 细描边 + 投影。
-    Tile,
-}
-
-/// 分段槽共享滑块（材质 + 百分比定位）。调用方把它作为**第一个分段**的子层：
-/// 其父分段必须是等宽 `flex_1`（或显式同宽）且 `relative`，滑块才按百分比精确覆盖当前选中段；
-/// 也必须先于标签挂载（绘制顺序=树序，排在文字后会把标签盖成水洗色）。
-pub(crate) fn seg_slide_thumb_styled(
-    p: &Palette,
-    style: SegThumbStyle,
-    slide: f32,
-    segments: usize,
-    gap_px: f32,
-    outer_radius: f32,
-) -> Div {
+fn seg_thumb_base(slide: f32, segments: usize, gap_px: f32, outer_radius: f32) -> Div {
     let (left, ml) = seg_thumb_offset(slide, segments, gap_px);
-    let base = div()
+    div()
         .absolute()
         .top_0()
         .bottom_0()
         .left(relative(left))
         .ml(px(ml))
         .w_full()
-        .rounded(px(crate::palette::concentric_radius(outer_radius, 2.0)));
-    match style {
-        SegThumbStyle::Tile => base
-            .bg(crate::palette::seg_thumb(p))
-            .border_1()
-            .border_color(crate::palette::seg_thumb_border(p))
-            .shadow(seg_thumb_shadow(p.is_dark)),
-    }
+        .rounded(px(crate::palette::concentric_radius(
+            outer_radius,
+            metrics::SPACE_2,
+        )))
 }
 
 /// 分段槽共享滑块（瓷片材质 + 百分比定位）。调用方把它作为**第一个分段**的子层：
@@ -389,14 +378,28 @@ pub(crate) fn seg_slide_thumb(
     gap_px: f32,
     outer_radius: f32,
 ) -> Div {
-    seg_slide_thumb_styled(
-        p,
-        SegThumbStyle::Tile,
-        slide,
-        segments,
-        gap_px,
-        outer_radius,
-    )
+    seg_thumb_base(slide, segments, gap_px, outer_radius)
+        .bg(crate::palette::seg_thumb(p))
+        .border_1()
+        .border_color(crate::palette::seg_thumb_border(p))
+        .shadow(seg_thumb_shadow(p.is_dark))
+}
+
+/// 共用分段槽几何及投影。按压由整组接收，滑块不改变标签的位置和命中区域。
+pub(crate) fn space_switch_parts(p: &Palette, slide: f32, press: f32) -> (Div, Div) {
+    let press = press.clamp(0., 1.);
+    let (track, tile, color) = crate::palette::space_switch_surfaces(p, press);
+    let shell = seg_shell_base().h(px(metrics::CONTROL_TALL)).bg(track);
+    let thumb = seg_thumb_base(slide, 2, metrics::SPACE_2, crate::palette::RADIUS_TROUGH)
+        .bg(tile)
+        .shadow(vec![BoxShadow {
+            color,
+            offset: point(px(0.), px(1. - 0.5 * press)),
+            blur_radius: px(3. - 2. * press),
+            spread_radius: px(0.),
+            inset: false,
+        }]);
+    (shell, thumb)
 }
 
 /// 分段标签随滑块位置的颜色插值：t=0 完全激活色，t≥1 完全未激活色。
@@ -463,6 +466,39 @@ pub(crate) fn ghost_seg_option(
         .child(label.into())
 }
 
+/// 带图标的无槽轻选项，复用 `ghost_seg_option` 的颜色、字号与圆角语义。
+pub(crate) fn ghost_seg_icon_option(
+    p: &Palette,
+    key: impl Into<String>,
+    icon: IconName,
+    label: impl Into<String>,
+    active: bool,
+    hover: f32,
+) -> Stateful<Div> {
+    let (bg, fg) = ghost_seg_option_colors(p, active, hover);
+    div()
+        .id(key.into())
+        .h(px(24.))
+        .flex_1()
+        .px(px(8.))
+        .gap(px(6.))
+        .rounded(px(crate::palette::RADIUS_CHIP))
+        .bg(bg)
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .text_size(px(metrics::TEXT_CAPTION))
+        .font_weight(if active {
+            FontWeight::MEDIUM
+        } else {
+            FontWeight::NORMAL
+        })
+        .text_color(fg)
+        .child(crate::ui::widgets::icon_el(icon, metrics::ICON_ROW, fg))
+        .child(label.into())
+}
+
 /// 极轻步进器按钮（`A-` / `A+`、`−` / `+`）：无描边方框，悬停才浮出一层淡底。
 pub(crate) fn ghost_step_button(
     p: &Palette,
@@ -487,7 +523,8 @@ pub(crate) fn ghost_step_button(
 
 /// 浮层 / 搜索框 / 对话框的大弥散阴影。
 pub(crate) fn popup_shadow(is_dark: bool) -> Vec<BoxShadow> {
-    let (a1, a2) = if is_dark { (0.35, 0.45) } else { (0.06, 0.14) };    vec![
+    let (a1, a2) = if is_dark { (0.35, 0.45) } else { (0.06, 0.14) };
+    vec![
         BoxShadow {
             color: hsla(0., 0., 0., a1),
             offset: point(px(0.), px(2.)),
@@ -584,68 +621,11 @@ pub(crate) fn text_button_style(
     }
 }
 
-/// 统一文字按钮外壳：高 30 / 左右 13 / `RADIUS_CONTROL(8)` / 字号 12.5。
-///
-/// 只负责尺寸、圆角与语义色；`key` 用于悬停淡入，`cursor_pointer` 与点击由调用方
-/// 按可用态挂载。需要图标、紧凑高度或特殊内边距时在返回的壳上继续覆盖。
-pub(crate) fn text_button(
-    p: &Palette,
-    key: &str,
-    kind: TextButtonKind,
-    hover: f32,
-) -> Stateful<Div> {
-    let (bg, fg, border) = text_button_style(p, kind, hover);
-    let mut btn = h_flex()
-        .id(key.to_string())
-        .h(px(metrics::CONTROL_STD))
-        .px(px(13.))
-        .rounded(px(RADIUS_CONTROL))
-        .bg(bg)
-        .items_center()
-        .justify_center()
-        .gap(px(6.))
-        .text_size(px(metrics::TEXT_BODY))
-        .font_weight(match kind {
-            TextButtonKind::Primary | TextButtonKind::Danger | TextButtonKind::AccentSoft => {
-                FontWeight::MEDIUM
-            }
-            TextButtonKind::Secondary
-            | TextButtonKind::DangerSoft
-            | TextButtonKind::Ghost => FontWeight::NORMAL,
-        })
-        .text_color(fg);
-    if let Some(border) = border {
-        btn = btn.border_1().border_color(border);
-    }
-    btn
-}
-
-/// 统一 iOS 开关：轨道 36×20 胶囊（开 `accent` / 关 `border`），滑块 16×16 白圆。
-///
-/// 两态只靠 `justify_end` 切换，不手写偏移；整行可点由调用方决定。
-pub(crate) fn toggle_switch(p: &Palette, on: bool) -> Div {
-    div()
-        .w(px(36.))
-        .h(px(20.))
-        .flex_shrink_0()
-        .rounded(px(crate::palette::RADIUS_PILL))
-        .p(px(2.))
-        .bg(if on { p.accent } else { p.border })
-        .flex()
-        .items_center()
-        .when(on, |d| d.justify_end())
-        .child(
-            div()
-                .w(px(16.))
-                .h(px(16.))
-                .rounded(px(RADIUS_CONTROL))
-                .bg(white()),
-        )
-}
+mod controls;
+pub(crate) use controls::*;
 
 /// Finder 风格自然排序比较（`Chapter 2` 排在 `Chapter 10` 前面）。
 pub(crate) fn nat_cmp(a: &str, b: &str) -> std::cmp::Ordering {
-
     use std::cmp::Ordering;
     let mut ai = a.chars().peekable();
     let mut bi = b.chars().peekable();
@@ -697,104 +677,5 @@ pub(crate) fn nat_cmp(a: &str, b: &str) -> std::cmp::Ordering {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{
-        ghost_seg_option_colors, mix, nat_cmp, seg_label_tint, seg_thumb_offset, text_button_style,
-        Hsla, TextButtonKind,
-    };
-    use crate::palette::Palette;
-
-    #[test]
-    fn natural_sort_orders_numbers_like_finder() {
-        let mut names = vec!["Chapter 10", "Chapter 2", "Chapter 1", "chapter 3"];
-        names.sort_by(|a, b| nat_cmp(a, b));
-        assert_eq!(names, vec!["Chapter 1", "Chapter 2", "chapter 3", "Chapter 10"]);
-    }
-
-    #[test]
-    fn text_button_kinds_share_the_dialog_primary_style() {
-        for palette in [Palette::light(), Palette::dark()] {
-            let primary = crate::ui::dialog::primary_style(&palette, false, 0.);
-            let (bg, fg, border) = text_button_style(&palette, TextButtonKind::Primary, 0.);
-            assert_eq!((bg, fg), (primary.bg, primary.fg));
-            assert_eq!(border, Some(primary.bg));
-
-            // 次按钮必须带 1px 描边；危险浅底与强调浅底靠浅色块表达，不描边。
-            assert!(text_button_style(&palette, TextButtonKind::Secondary, 0.).2.is_some());
-            assert!(text_button_style(&palette, TextButtonKind::DangerSoft, 0.).2.is_none());
-            assert!(text_button_style(&palette, TextButtonKind::AccentSoft, 0.).2.is_none());
-        }
-    }
-
-    #[test]
-    fn ghost_seg_option_keeps_idle_transparent_and_active_accented() {
-        for p in [Palette::light(), Palette::dark()] {
-            // 选中项：极轻 accent 底 + accent 字，不依赖悬停。
-            let (bg, fg) = ghost_seg_option_colors(&p, true, 0.0);
-            assert_eq!((bg, fg), (p.accent_soft, p.accent));
-
-            // 未选中且未悬停：完全透明、弱文字。
-            let (bg, fg) = ghost_seg_option_colors(&p, false, 0.0);
-            assert_eq!(bg.a, 0.0);
-            assert_eq!(fg, p.text_tertiary);
-
-            // 悬停：淡入 hover 底并提亮到正文色，不出现白块或强阴影。
-            let (bg, fg) = ghost_seg_option_colors(&p, false, 1.0);
-            assert!((bg.a - p.hover.a).abs() < 1e-6);
-            assert!(
-                (fg.h - p.text.h).abs() < 1e-3
-                    && (fg.s - p.text.s).abs() < 1e-3
-                    && (fg.l - p.text.l).abs() < 1e-3
-                    && (fg.a - p.text.a).abs() < 1e-3
-            );
-        }
-    }
-
-    #[test]
-    fn seg_thumb_offset_tracks_equal_segments() {
-        // 两段（剪藏 | 图像、纯净 | 快照）：终点恰好越过段间 gap。
-        assert_eq!(seg_thumb_offset(0.0, 2, 2.0), (0.0, 0.0));
-        assert_eq!(seg_thumb_offset(1.0, 2, 2.0), (1.0, 2.0));
-        let (left, ml) = seg_thumb_offset(0.5, 2, 2.0);
-        assert!((left - 0.5).abs() < 1e-6 && (ml - 1.0).abs() < 1e-6);
-        // 三段：全局位置 = k*(段宽+gap)，换算为单段百分比 + gap 补偿。
-        assert_eq!(seg_thumb_offset(1.0, 3, 3.0), (2.0, 6.0));
-        // 单段与越界输入都安全收敛，不会除零或跑出槽底。
-        assert_eq!(seg_thumb_offset(0.7, 1, 2.0), (0.0, 0.0));
-        assert_eq!(seg_thumb_offset(5.0, 2, 2.0), (1.0, 2.0));
-        assert_eq!(seg_thumb_offset(-4.0, 2, 2.0), (0.0, 0.0));
-    }
-
-    fn assert_tint_eq(got: Hsla, want: Hsla, ctx: &str) {
-        // 容差比较：不锁调色板逐位相等，调色板微调不会误红。
-        assert!(
-            (got.h - want.h).abs() < 1e-3
-                && (got.s - want.s).abs() < 1e-3
-                && (got.l - want.l).abs() < 1e-3
-                && (got.a - want.a).abs() < 1e-3,
-            "{ctx}: got {got:?} want {want:?}"
-        );
-    }
-
-    #[test]
-    fn seg_label_tint_tracks_thumb_in_segment_units() {
-        let p = Palette::light();
-        let (active, inactive) = (p.text, p.text_secondary);
-        // 三段：静止在首段时只有首段是激活色，其余两段都是未激活色。
-        assert_tint_eq(seg_label_tint(active, inactive, 0, 0.0, 3), active, "t0/ix0");
-        assert_tint_eq(seg_label_tint(active, inactive, 1, 0.0, 3), inactive, "t0/ix1");
-        assert_tint_eq(seg_label_tint(active, inactive, 2, 0.0, 3), inactive, "t0/ix2");
-        // 静止在末段：末段激活，前两段未激活。
-        assert_tint_eq(seg_label_tint(active, inactive, 2, 1.0, 3), active, "t1/ix2");
-        assert_tint_eq(seg_label_tint(active, inactive, 0, 1.0, 3), inactive, "t1/ix0");
-        // 滑块在中段：中段激活，左右未激活。
-        assert_tint_eq(seg_label_tint(active, inactive, 1, 0.5, 3), active, "t.5/ix1");
-        assert_tint_eq(seg_label_tint(active, inactive, 0, 0.5, 3), inactive, "t.5/ix0");
-        // 两段中点：两标签各取一半（与侧栏/阅读器既有 mix 行为一致）。
-        let mid = seg_label_tint(active, inactive, 0, 0.5, 2);
-        assert_tint_eq(mid, mix(active, inactive, 0.5), "mid2");
-        // 越界 slide 钳制。
-        assert_tint_eq(seg_label_tint(active, inactive, 0, 9.0, 3), inactive, "oob-hi");
-        assert_tint_eq(seg_label_tint(active, inactive, 2, -3.0, 3), inactive, "oob-lo");
-    }
-}
+#[path = "../../tests/unit/ui_widgets_tests.rs"]
+mod tests;

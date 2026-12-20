@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::masonry::owner_band;
-use crate::{MarqueeDrag, GRID_PAD_X, MASONRY_BAND, TOP_SAFE_H};
+use crate::{GRID_PAD_X, MASONRY_BAND, MarqueeDrag, TOP_SAFE_H};
 use gpui_kit::component::v_virtual_list;
 
 impl AppView {
@@ -17,7 +17,8 @@ impl AppView {
             // iCloud 时间线使用自己的虚拟行模型，绝不再按普通 Quiet 网格全量排版。
             self.sync_quiet_layout();
         }
-        let toolbar = (!apple_active).then(|| self.render_toolbar(window, cx));
+        // iCloud 与其它外部只读图库共享顶层工具栏，云端/权限状态留在时间线内容区。
+        let toolbar = Some(self.render_toolbar(window, cx));
 
         let mut area = v_flex()
             .relative()
@@ -33,43 +34,49 @@ impl AppView {
             body = body.child(self.render_apple_gallery(window, cx));
         } else {
             let content = match &self.quiet.phase {
-            QuietGalleryPhase::Hidden => quiet_center_state(
-                IconName::FolderSearch,
-                crate::i18n::t("还没有挂载外部仓库"),
-                crate::i18n::t("点侧栏「外部仓库」右侧的 +，选择 Quiet 仓库、Obsidian 仓库、Eagle 图库或本机文件夹。"),
-                &p,
-            ),
-            QuietGalleryPhase::Loading => self.render_quiet_loading(),
-            QuietGalleryPhase::Paused => self.render_quiet_paused(cx),
-            QuietGalleryPhase::Error(message) => quiet_center_state(
-                IconName::TriangleAlert,
-                crate::i18n::t("这个外部仓库暂时不可用"),
-                message.as_str(),
-                &p,
-            ),
-            QuietGalleryPhase::Ready(_) => {
-                let filter = &self.quiet.folder_filter;
-                if filter.active() && !filter.results_applied && filter.pending {
-                    quiet_center_state(
-                        IconName::Loader,
-                        crate::i18n::t("正在跨文件夹筛选…"),
-                        "",
-                        &p,
-                    )
-                } else if filter.active() && self.quiet.flat.is_empty() {
-                    let (hint, detail) = if filter.eagle_folder.is_some() {
-                        (
-                            crate::i18n::t("这个 Eagle 文件夹里还没有可用素材"),
-                            crate::i18n::t("原件缺失或文件夹为空；切换其他文件夹或刷新后再看。"),
+                QuietGalleryPhase::Hidden => quiet_center_state(
+                    IconName::FolderSearch,
+                    crate::i18n::t("还没有挂载外部仓库"),
+                    crate::i18n::t(
+                        "点侧栏「外部仓库」右侧的 +，选择 Quiet 仓库、Obsidian 仓库、Eagle 图库或本机文件夹。",
+                    ),
+                    &p,
+                ),
+                QuietGalleryPhase::Loading => self.render_quiet_loading(),
+                QuietGalleryPhase::Paused => self.render_quiet_paused(cx),
+                QuietGalleryPhase::Error(message) => quiet_center_state(
+                    IconName::TriangleAlert,
+                    crate::i18n::t("这个外部仓库暂时不可用"),
+                    message.as_str(),
+                    &p,
+                ),
+                QuietGalleryPhase::Ready(_) => {
+                    let filter = &self.quiet.folder_filter;
+                    if filter.active() && !filter.results_applied && filter.pending {
+                        quiet_center_state(
+                            IconName::Loader,
+                            crate::i18n::t("正在跨文件夹筛选…"),
+                            "",
+                            &p,
                         )
-                    } else {
-                        (
-                            crate::i18n::t("没有匹配所选标签的图片"),
-                            crate::i18n::t("当前仅筛选已挂载的本机文件夹；清除筛选可回到原目录与位置。"),
-                        )
-                    };
-                    quiet_center_state(IconName::ListFilter, hint, detail, &p)
-                } else if self.quiet.flat.is_empty() {
+                    } else if filter.active() && self.quiet.flat.is_empty() {
+                        let (hint, detail) = if filter.eagle_folder.is_some() {
+                            (
+                                crate::i18n::t("这个 Eagle 文件夹里还没有可用素材"),
+                                crate::i18n::t(
+                                    "原件缺失或文件夹为空；切换其他文件夹或刷新后再看。",
+                                ),
+                            )
+                        } else {
+                            (
+                                crate::i18n::t("没有匹配所选标签的图片"),
+                                crate::i18n::t(
+                                    "当前仅筛选已挂载的本机文件夹；清除筛选可回到原目录与位置。",
+                                ),
+                            )
+                        };
+                        quiet_center_state(IconName::ListFilter, hint, detail, &p)
+                    } else if self.quiet.flat.is_empty() {
                         let (hint, detail) = match self.active_quiet_repo().map(|repo| repo.kind) {
                             Some(fullfold_core::config::settings::ExternalRepoKind::Quiet) => (
                                 crate::i18n::t("这个外部仓库里还没有图片"),
@@ -77,11 +84,15 @@ impl AppView {
                             ),
                             Some(fullfold_core::config::settings::ExternalRepoKind::Obsidian) => (
                                 crate::i18n::t("这个 Obsidian 库里还没有图片"),
-                                crate::i18n::t("素材/附件目录或库内暂未发现图片；换一个库或点右上角刷新。"),
+                                crate::i18n::t(
+                                    "素材/附件目录或库内暂未发现图片；换一个库或点右上角刷新。",
+                                ),
                             ),
                             Some(fullfold_core::config::settings::ExternalRepoKind::Eagle) => (
                                 crate::i18n::t("这个 Eagle 图库里还没有可用素材"),
-                                crate::i18n::t("素材原件缺失或暂未发现图片；补全原件后点右上角刷新。"),
+                                crate::i18n::t(
+                                    "素材原件缺失或暂未发现图片；补全原件后点右上角刷新。",
+                                ),
                             ),
                             _ => (
                                 crate::i18n::t("这个文件夹里还没有图片"),
@@ -89,10 +100,10 @@ impl AppView {
                             ),
                         };
                         quiet_center_state(IconName::Images, hint, detail, &p)
-                } else {
-                    self.render_quiet_grid(cx)
+                    } else {
+                        self.render_quiet_grid(cx)
+                    }
                 }
-            }
             };
             body = body.child(content);
         }
@@ -111,7 +122,10 @@ impl AppView {
         }
 
         // 多选浮动操作条：批量导入所选图片。
-        if self.quiet_gallery_active() && !self.apple_content_unverified() && self.quiet.selection.len() > 1 {
+        if self.quiet_gallery_active()
+            && !self.apple_content_unverified()
+            && self.quiet.selection.len() > 1
+        {
             area = area.child(self.render_quiet_batch_bar(cx));
         }
 
@@ -208,7 +222,9 @@ impl AppView {
                     .text_size(px(metrics::TEXT_CAPTION))
                     .line_height(relative(metrics::LH_BODY))
                     .text_color(p.text_tertiary)
-                    .child(crate::i18n::t("这个外部仓库很大，扫描已按你的操作暂停；随时可以继续。")),
+                    .child(crate::i18n::t(
+                        "这个外部仓库很大，扫描已按你的操作暂停；随时可以继续。",
+                    )),
             )
             .child(retry)
     }
@@ -217,9 +233,12 @@ impl AppView {
         let p = self.palette;
         let this = cx.entity();
         let rows = self.quiet.sizes.clone();
-        let list = v_virtual_list(this, "quiet-gallery-list", rows, move |app, range, window, cx| {
-            app.render_quiet_row_range(range, window, cx)
-        })
+        let list = v_virtual_list(
+            this,
+            "quiet-gallery-list",
+            rows,
+            move |app, range, window, cx| app.render_quiet_row_range(range, window, cx),
+        )
         .track_scroll(&self.quiet.scroll)
         .size_full();
 
@@ -329,7 +348,10 @@ impl AppView {
                     .pl(px(6.))
                     .text_size(px(metrics::TEXT_CAPTION))
                     .text_color(p.text_secondary)
-                    .child(crate::i18n::tf("已选 {count} 张", &[("count", format!("{}", count))])),
+                    .child(crate::i18n::tf(
+                        "已选 {count} 张",
+                        &[("count", format!("{}", count))],
+                    )),
             )
             .child(
                 div()
@@ -352,7 +374,10 @@ impl AppView {
                             .text_size(px(12.))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(white())
-                            .child(crate::i18n::tf("导入所选 {count} 张", &[("count", format!("{}", count))])),
+                            .child(crate::i18n::tf(
+                                "导入所选 {count} 张",
+                                &[("count", format!("{}", count))],
+                            )),
                     )
                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
                         this.set_hover_target("qg:batch-import", if *h { 1. } else { 0. });
@@ -508,7 +533,9 @@ impl AppView {
             let per_band = cols.max(1) * 2;
             (
                 first_ix.saturating_mul(per_band).min(flat.len()),
-                (last_ix.saturating_add(1)).saturating_mul(per_band).min(flat.len()),
+                (last_ix.saturating_add(1))
+                    .saturating_mul(per_band)
+                    .min(flat.len()),
             )
         } else {
             (

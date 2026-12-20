@@ -2,8 +2,8 @@
 
 use crate::api::{ItemKind, ItemSummary};
 use crate::ui::search_panel::{
-    classify_color_hex, item_site_bucket, matches_time, ColorBucket, FilterRating, FilterSite,
-    FilterTime, ImageOrientation, ImageSizeBucket, PanelFilters,
+    ColorBucket, FilterRating, FilterSite, FilterTime, ImageSizeBucket, PanelFilters,
+    classify_color_hex, item_site_bucket, matches_time,
 };
 
 fn panel_item(id: &str, kind: ItemKind) -> ItemSummary {
@@ -78,12 +78,24 @@ fn site_filter_uses_real_source_url_and_platform() {
 }
 
 #[test]
-fn time_rating_ext_and_orientation_filters_follow_real_fields() {
+fn time_rating_and_ext_filters_follow_real_fields() {
     use chrono::{Local, TimeZone};
-    let now = Local.with_ymd_and_hms(2026, 12, 19, 12, 0, 0).unwrap().timestamp_millis();
-    let today = Local.with_ymd_and_hms(2026, 12, 19, 8, 0, 0).unwrap().timestamp_millis();
-    let days_ago = Local.with_ymd_and_hms(2026, 12, 15, 8, 0, 0).unwrap().timestamp_millis();
-    let last_month = Local.with_ymd_and_hms(2026, 11, 20, 8, 0, 0).unwrap().timestamp_millis();
+    let now = Local
+        .with_ymd_and_hms(2026, 12, 19, 12, 0, 0)
+        .unwrap()
+        .timestamp_millis();
+    let today = Local
+        .with_ymd_and_hms(2026, 12, 19, 8, 0, 0)
+        .unwrap()
+        .timestamp_millis();
+    let days_ago = Local
+        .with_ymd_and_hms(2026, 12, 15, 8, 0, 0)
+        .unwrap()
+        .timestamp_millis();
+    let last_month = Local
+        .with_ymd_and_hms(2026, 11, 20, 8, 0, 0)
+        .unwrap()
+        .timestamp_millis();
     assert!(matches_time(today, now, FilterTime::Today));
     assert!(matches_time(today, now, FilterTime::Last7Days));
     assert!(!matches_time(days_ago, now, FilterTime::Today));
@@ -98,7 +110,6 @@ fn time_rating_ext_and_orientation_filters_follow_real_fields() {
     item.added_at = today;
     let filters = PanelFilters {
         ext: Some("JPG"),
-        orientation: Some(ImageOrientation::Landscape),
         size: Some(ImageSizeBucket::Large),
         time: Some(FilterTime::Today),
         rating: Some(FilterRating::FourPlus),

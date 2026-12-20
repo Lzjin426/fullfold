@@ -5,6 +5,8 @@
 /dist-release.*
 /archive/
 extension/dist/
+extension/dist-dev/
+extension/dist-release/
 node_modules/
 __pycache__/
 *.pyc

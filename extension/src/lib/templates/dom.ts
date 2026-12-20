@@ -2,7 +2,7 @@
  * 模板提取共用的只读 DOM 工具：文本归一、可见性过滤、图片地址、元数据与相邻原文。
  * 不依赖站点、不修改传入文档。
  */
-import { resolveOriginalImageUrl } from '../imageResolve';
+import { parseSrcset, resolveOriginalImageUrl } from '../imageResolve';
 import { LAZY_IMAGE_ATTRS } from '../lazyAttrs';
 import { isJunkImageUrl } from '../imageJunk';
 import { MAX_TEMPLATE_IMAGES, MAX_TEMPLATE_TEXT, type TemplateImage } from './types';
@@ -162,33 +162,49 @@ export function absolutizeUrl(raw: string | null | undefined, baseUrl: string): 
   }
 }
 
-function bestSrcsetUrl(srcset: string): string {
-  const first = srcset
-    .split(',')
-    .map((part) => part.trim().split(/\s+/)[0] ?? '')
-    .find(Boolean);
-  return first ?? '';
+function isPlaceholderImageSrc(src: string): boolean {
+  return !src || /^(?:data|blob|javascript|about):/i.test(src);
 }
 
-/** 读取 `<img>` 当前最可能的主图地址（懒加载属性 -> 占位 src -> srcset）。 */
-export function imageRawSource(img: Element): string {
-  const src = cleanText(img.getAttribute('src'));
-  const placeholder =
-    !src ||
-    src.startsWith('data:image/svg') ||
-    src.startsWith('data:image/gif') ||
-    src === 'about:blank';
-  if (!placeholder) return src;
-  for (const attr of LAZY_IMAGE_ATTRS) {
-    const candidate = cleanText(img.getAttribute(attr));
-    if (candidate) return candidate;
-  }
-  const srcset = img.getAttribute('data-srcset') || img.getAttribute('srcset') || '';
-  if (srcset) {
-    const chosen = bestSrcsetUrl(srcset);
-    if (chosen) return chosen;
-  }
-  return src;
+/**
+ * 读取 `<img>` 当前最可能的主图地址：与共享原图候选同序
+ * （picture/srcset 最大候选 -> 懒加载属性 -> currentSrc -> src），
+ * 并使用共享 `parseSrcset` 解析（URL 里的逗号不会被切断）。
+ */
+export function imageRawSource(img: Element, baseUrl = ''): string {
+  const candidates: string[] = [];
+  const push = (raw: string | null | undefined): void => {
+    const value = cleanText(raw);
+    if (value && !candidates.includes(value)) candidates.push(value);
+  };
+  const picture = img.closest('picture');
+  const srcsets = [
+    ...(picture
+      ? Array.from(picture.querySelectorAll('source')).map(
+          (source) => source.getAttribute('srcset') || source.getAttribute('data-srcset'),
+        )
+      : []),
+    img.getAttribute('srcset') || img.getAttribute('data-srcset'),
+  ];
+  const picks = srcsets.flatMap((srcset) => parseSrcset(srcset, baseUrl));
+  picks.sort((a, b) => {
+    if (a.unit === b.unit) return b.score - a.score;
+    if (a.unit === 'w') return -1;
+    if (b.unit === 'w') return 1;
+    if (a.unit === 'x') return -1;
+    if (b.unit === 'x') return 1;
+    return 0;
+  });
+  for (const pick of picks) push(pick.url);
+  for (const attr of LAZY_IMAGE_ATTRS) push(img.getAttribute(attr));
+  const currentSrc =
+    typeof (img as HTMLImageElement).currentSrc === 'string'
+      ? (img as HTMLImageElement).currentSrc
+      : '';
+  push(currentSrc);
+  push(img.getAttribute('src'));
+  const usable = candidates.find((value) => !isPlaceholderImageSrc(value));
+  return usable ?? cleanText(img.getAttribute('src'));
 }
 
 /** 模板里的图片地址归一：仅清理无 query/hash 的静态路径重复斜杠，签名/带参地址原样保留。 */
@@ -243,13 +259,18 @@ function parseTemplateImageAddress(rawUrl: string): TemplateImageAddress | null 
     const ext = dot > 0 ? filename.slice(dot).toLowerCase() : '';
     let base = stem;
     let size: number | null = null;
-    const dimension = /^(.*?)[._-](\d{2,4})(?:x(\d{2,4}))?$/.exec(stem);
+    const dimension = /^(.*?)([._-])(\d{2,4})(?:x(\d{2,4}))?$/.exec(stem);
     if (dimension) {
-      const width = Number.parseInt(dimension[2] ?? '', 10);
-      const height = dimension[3] ? Number.parseInt(dimension[3], 10) : width;
-      if (width >= 50 && height >= 50 && width <= 10000 && height <= 10000) {
+      const separator = dimension[2] ?? '';
+      const width = Number.parseInt(dimension[3] ?? '', 10);
+      const height = dimension[4] ? Number.parseInt(dimension[4], 10) : null;
+      const plausible =
+        height !== null
+          ? width >= 50 && height >= 50 && width <= 10000 && height <= 10000
+          : isPlausibleBareImageSize(width, separator);
+      if (plausible) {
         base = dimension[1] || stem;
-        size = Math.max(width, height);
+        size = Math.max(width, height ?? width);
       }
     }
     const dir = pathname.slice(0, pathname.length - filename.length);
@@ -266,6 +287,15 @@ function parseTemplateImageAddress(rawUrl: string): TemplateImageAddress | null 
   } catch {
     return null;
   }
+}
+
+/**
+ * 裸数字后缀只有在像展示尺寸时才当作变体（点号分隔如 `0J2213.220`，或整百宽度）；
+ * `IMG_1001`/`IMG_1002`、`photo-123`/`photo-124` 这类序号保留为不同图片。
+ */
+function isPlausibleBareImageSize(value: number, separator: string): boolean {
+  if (value < 50 || value > 10000 || value % 10 !== 0) return false;
+  return separator === '.' || value % 100 === 0;
 }
 
 /** 同一张图片的尺寸变体（如 0J2213.220 / 0J2213.1200）才视为同一归属。 */
@@ -353,7 +383,7 @@ function galleryOriginalCandidates(
 }
 
 export function resolveTemplateImageUrl(img: Element, baseUrl: string): string {
-  const raw = imageRawSource(img);
+  const raw = imageRawSource(img, baseUrl);
   if (!raw) return '';
   const resolvedCurrent = resolveTemplateUpgradeUrl(raw, baseUrl);
   if (!resolvedCurrent || isJunkImageUrl(resolvedCurrent)) return '';
@@ -381,15 +411,30 @@ export function resolveTemplateImageUrl(img: Element, baseUrl: string): string {
   return resolvedCurrent;
 }
 
-export function isDecorativeImage(img: Element): boolean {
-  const hint = `${classIdHint(img)} ${img.getAttribute('alt') ?? ''} ${imageRawSource(img)}`;
-  if (
-    /(?:^|[-_\s/])(?:logo|icon|icons|sprite|avatar|emoji|badge|flag|star|rating|pixel|tracker|spinner|loading|rohs|compliant|compare|share|social|payment|shipping|wishlist|secure)(?:[-_\s/0-9]|$)/i.test(
-      hint,
-    )
-  ) {
-    return true;
+const DECORATIVE_CLASS_RE =
+  /(?:^|[-_\s/])(?:logo|icon|icons|sprite|avatar|emoji|badge|flag|star|rating|pixel|tracker|spinner|loading|rohs|compliant|compare|share|social|payment|shipping|wishlist|secure)(?:[-_\s/0-9]|$)/i;
+/** 文件名词级强装饰词：只用于 URL，不含 star/share/payment 这类普通商品文件名用词。 */
+const DECORATIVE_FILENAME_TOKEN_RE =
+  /^(?:logo|icon|icons|sprite|avatar|emoji|pixel|tracker|spinner|loading|placeholder)$/i;
+
+function isDecorativeImageFilename(url: string): boolean {
+  if (!url) return false;
+  let pathname = url;
+  try {
+    pathname = new URL(url, 'https://template.invalid/').pathname;
+  } catch {
+    // 保持原样
   }
+  const filename = pathname.slice(pathname.lastIndexOf('/') + 1);
+  if (!filename) return false;
+  const stem = filename.replace(/\.[a-z0-9]+$/i, '');
+  return stem.split(/[-_@.\s]+/).some((token) => DECORATIVE_FILENAME_TOKEN_RE.test(token));
+}
+
+export function isDecorativeImage(img: Element): boolean {
+  // 类名/ID 代表站点明确的装饰语义；alt 可描述真实商品（如 "Star Wars 手办"），不参与判定。
+  if (DECORATIVE_CLASS_RE.test(classIdHint(img))) return true;
+  if (isDecorativeImageFilename(imageRawSource(img))) return true;
   const width = Number.parseInt(img.getAttribute('width') ?? '', 10);
   const height = Number.parseInt(img.getAttribute('height') ?? '', 10);
   if (Number.isFinite(width) && Number.isFinite(height) && width > 0 && height > 0 && width <= 60 && height <= 60) {

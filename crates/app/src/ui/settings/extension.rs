@@ -10,7 +10,7 @@ impl AppView {
             return self.render_extension_overview(cx);
         }
         let p = self.palette;
-        let s = SettingsStyle::for_palette(p.is_dark);
+        let s = SettingsStyle::dialog(p.is_dark);
         let connected = self.pair_connected;
         let bridge_addr = self.bridge.as_ref().map(|h| h.addr().to_string());
         let bridge_error = self.bridge_error.clone();

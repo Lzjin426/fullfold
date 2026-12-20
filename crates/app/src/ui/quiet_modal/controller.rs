@@ -129,14 +129,14 @@ impl AppView {
             target_ribbon_open: false,
             target_ribbon_locked: false,
             target_ribbon_x: {
-                let (_, xs) = export_ribbon_layout(target.index(), false);
+                let (_, xs) = export_ribbon_layout(false);
                 [
                     crate::motion::Tween::new(xs[0]),
                     crate::motion::Tween::new(xs[1]),
                     crate::motion::Tween::new(xs[2]),
                 ]
             },
-            target_ribbon_w: crate::motion::Tween::new(export_ribbon_layout(target.index(), false).0),
+            target_ribbon_w: crate::motion::Tween::new(export_ribbon_layout(false).0),
             target_ribbon_leave_seq: 0,
             title_input,
             search_input,

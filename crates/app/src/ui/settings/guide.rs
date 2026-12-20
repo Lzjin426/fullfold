@@ -11,7 +11,7 @@ impl AppView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let s = SettingsStyle::for_palette(self.palette.is_dark);
+        let s = SettingsStyle::dialog(self.palette.is_dark);
         let connected = self.pair_connected;
         let lib_summary = match self.lib.as_ref() {
             Some(info) => {
@@ -71,15 +71,21 @@ impl AppView {
         }));
 
         let ext_hover = self.hover_value("set:guide:ext");
-        let ext_btn = button_shell(&s, "set:guide:ext", SettingsButtonKind::Ghost, ext_hover, true)
-            .child(crate::i18n::t("前往插件设置"))
-            .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                this.set_hover_target("set:guide:ext", if *h { 1. } else { 0. });
-                cx.notify();
-            }))
-            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                this.switch_settings_tab(SettingsTab::Extension, window, cx);
-            }));
+        let ext_btn = button_shell(
+            &s,
+            "set:guide:ext",
+            SettingsButtonKind::Ghost,
+            ext_hover,
+            true,
+        )
+        .child(crate::i18n::t("前往插件设置"))
+        .on_hover(cx.listener(|this, h: &bool, _, cx| {
+            this.set_hover_target("set:guide:ext", if *h { 1. } else { 0. });
+            cx.notify();
+        }))
+        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+            this.switch_settings_tab(SettingsTab::Extension, window, cx);
+        }));
 
         let intro_section = section(
             crate::i18n::t("引导与安装"),
@@ -88,13 +94,19 @@ impl AppView {
                 setting_row(
                     &s,
                     crate::i18n::t("浏览器扩展安装与配对教程"),
-                    Some(crate::i18n::t("查看分步安装与连接说明，不会重新建库或更改当前配对").to_string()),
+                    Some(
+                        crate::i18n::t("查看分步安装与连接说明，不会重新建库或更改当前配对")
+                            .to_string(),
+                    ),
                     replay_btn,
                 ),
                 setting_row(
                     &s,
                     crate::i18n::t("首次建库与资料库切换"),
-                    Some(crate::i18n::t("所有图片与文章均以普通文件保存在本地，支持随时切换或新建").to_string()),
+                    Some(
+                        crate::i18n::t("所有图片与文章均以普通文件保存在本地，支持随时切换或新建")
+                            .to_string(),
+                    ),
                     switch_btn,
                 ),
                 setting_row(
@@ -111,27 +123,39 @@ impl AppView {
             button_shell(&s, id, SettingsButtonKind::Ghost, h, true).child(crate::i18n::t(label))
         };
         let search_btn = nav_btn(self, "set:guide:search", "打开搜索")
-            .on_hover(cx.listener(|this, h: &bool, _, cx| { this.set_hover_target("set:guide:search", if *h { 1. } else { 0. }); cx.notify(); }))
+            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                this.set_hover_target("set:guide:search", if *h { 1. } else { 0. });
+                cx.notify();
+            }))
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                 this.close_settings(window, cx);
                 this.open_search_panel(window, cx);
             }));
         let clips_btn = nav_btn(self, "set:guide:clips", "前往剪藏")
-            .on_hover(cx.listener(|this, h: &bool, _, cx| { this.set_hover_target("set:guide:clips", if *h { 1. } else { 0. }); cx.notify(); }))
+            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                this.set_hover_target("set:guide:clips", if *h { 1. } else { 0. });
+                cx.notify();
+            }))
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                 this.close_settings(window, cx);
                 this.set_space(AppSpace::Clips, window, cx);
                 this.grid_focus.focus(window, cx);
             }));
         let gallery_btn = nav_btn(self, "set:guide:gallery", "前往图像")
-            .on_hover(cx.listener(|this, h: &bool, _, cx| { this.set_hover_target("set:guide:gallery", if *h { 1. } else { 0. }); cx.notify(); }))
+            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                this.set_hover_target("set:guide:gallery", if *h { 1. } else { 0. });
+                cx.notify();
+            }))
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                 this.close_settings(window, cx);
                 this.set_space(AppSpace::Gallery, window, cx);
                 this.grid_focus.focus(window, cx);
             }));
         let conn_btn = nav_btn(self, "set:guide:conn", "管理连接")
-            .on_hover(cx.listener(|this, h: &bool, _, cx| { this.set_hover_target("set:guide:conn", if *h { 1. } else { 0. }); cx.notify(); }))
+            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                this.set_hover_target("set:guide:conn", if *h { 1. } else { 0. });
+                cx.notify();
+            }))
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                 this.switch_settings_tab(SettingsTab::Connections, window, cx);
             }));
@@ -148,28 +172,67 @@ impl AppView {
         );
 
         let keycap = |combo: String| {
-            div().px(px(7.)).py(px(2.)).rounded(px(crate::palette::RADIUS_CHIP))
-                .bg(self.palette.subtle).border_1().border_color(self.palette.divider)
-                .text_size(px(11.)).font_weight(FontWeight::MEDIUM).text_color(self.palette.text_secondary)
+            div()
+                .px(px(7.))
+                .py(px(2.))
+                .rounded(px(crate::palette::RADIUS_CHIP))
+                .bg(self.palette.subtle)
+                .border_1()
+                .border_color(self.palette.divider)
+                .text_size(px(11.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(self.palette.text_secondary)
                 .child(combo)
         };
         let quick_keys = [
-            ("全局搜索", crate::ui::shortcuts::command_combo_label("search.panel")),
-            ("切换侧边栏", crate::ui::shortcuts::command_combo_label("panel.sidebar")),
-            ("切换信息栏", crate::ui::shortcuts::command_combo_label("panel.inspector")),
-            ("专注阅读", crate::ui::shortcuts::command_combo_label("reader.focus")),
-            ("导出剪藏", crate::ui::shortcuts::command_combo_label("reader.share")),
-            ("打开设置", crate::ui::shortcuts::command_combo_label("settings.open")),
+            (
+                "全局搜索",
+                crate::ui::shortcuts::command_combo_label("search.panel"),
+            ),
+            (
+                "切换侧边栏",
+                crate::ui::shortcuts::command_combo_label("panel.sidebar"),
+            ),
+            (
+                "切换信息栏",
+                crate::ui::shortcuts::command_combo_label("panel.inspector"),
+            ),
+            (
+                "专注阅读",
+                crate::ui::shortcuts::command_combo_label("reader.focus"),
+            ),
+            (
+                "导出剪藏",
+                crate::ui::shortcuts::command_combo_label("reader.share"),
+            ),
+            (
+                "打开设置",
+                crate::ui::shortcuts::command_combo_label("settings.open"),
+            ),
             ("快速预览", "Space".to_string()),
         ];
-        let mut keys_grid = h_flex().w_full().flex_wrap().px(px(12.)).py(px(10.)).gap(px(12.));
+        let mut keys_grid = h_flex()
+            .w_full()
+            .flex_wrap()
+            .px(px(12.))
+            .py(px(10.))
+            .gap(px(12.));
         for (label, combo) in quick_keys {
             if combo.is_empty() {
                 continue;
             }
             keys_grid = keys_grid.child(
-                h_flex().w(px(176.)).items_center().justify_between().gap(px(6.))
-                    .child(div().text_size(px(12.)).text_color(s.text).child(crate::i18n::t(label)))
+                h_flex()
+                    .w(px(176.))
+                    .items_center()
+                    .justify_between()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(s.text)
+                            .child(crate::i18n::t(label)),
+                    )
                     .child(keycap(combo)),
             );
         }

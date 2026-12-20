@@ -12,19 +12,17 @@ use std::path::PathBuf;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement;
-use gpui_kit::component::{h_flex, v_flex, Sizable};
+use gpui_kit::component::{Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
+use crate::AppView;
 use crate::api::{ItemId, ItemKind};
 use crate::bg::Job;
-use crate::palette::{
-    alpha_mul, Palette, RADIUS_CARD, RADIUS_CHIP, RADIUS_CONTROL, RADIUS_DIALOG,
-};
+use crate::palette::{Palette, RADIUS_CARD, RADIUS_CHIP, RADIUS_CONTROL, RADIUS_DIALOG, alpha_mul};
 use crate::quiet_cli::{QuietFolder, QuietLibrary};
 use crate::state::quiet_integration::QUIET_TWO_WAY_SYNC_ENABLED;
 use crate::ui::widgets::*;
-use crate::AppView;
 
 fn cli_missing_help() -> &'static str {
     crate::i18n::t(crate::platform::caps().quiet_cli_missing_help)
@@ -81,30 +79,29 @@ pub(crate) fn export_ribbon_tooltip<'a>(
     label: &'a str,
 ) -> Option<(f32, &'a str)> {
     if expanded && !exporting && hover > 0.05 {
-        Some((ribbon_x + 18.0, label))
+        Some((ribbon_x + RIBBON_TILE * 0.5, label))
     } else {
         None
     }
 }
 
-/// 计算导出三图标轨在给定选中下标与展开态下的目标 `(容器宽, [x0, x1, x2])`。
-/// 数值对齐主稿：36px 图标、选中项与相邻项错位叠放（未选中 27px 步进），展开后 43px 步进。
-pub(crate) fn export_ribbon_layout(selected_ix: usize, expanded: bool) -> (f32, [f32; 3]) {
-    if expanded {
-        return (122.0, [0.0, 43.0, 86.0]);
-    }
-    match selected_ix {
-        0 => (101.0, [0.0, 38.0, 65.0]),
-        1 => (101.0, [0.0, 27.0, 65.0]),
-        _ => (90.0, [0.0, 27.0, 54.0]),
-    }
+const RIBBON_TILE: f32 = 36.0;
+
+/// 选中态仅改变绘制层级，避免切换目标时图标和标签左右跳动。
+pub(crate) fn export_ribbon_layout(expanded: bool) -> (f32, [f32; 3]) {
+    let step = if expanded {
+        RIBBON_TILE + 7.0
+    } else {
+        RIBBON_TILE * 0.75
+    };
+    (RIBBON_TILE + 2.0 * step, [0.0, step, 2.0 * step])
 }
 
 impl QuietExportDialog {
     /// 从当前正在显示的像素位置连续重设三图标与容器宽度目标；减少动态效果时瞬时落位。
     pub(crate) fn retarget_export_ribbon(&mut self, reduce_motion: bool, now: web_time::Instant) {
         let expanded = !self.target_ribbon_locked && self.target_ribbon_open;
-        let (w, xs) = export_ribbon_layout(self.target.index(), expanded);
+        let (w, xs) = export_ribbon_layout(expanded);
         if reduce_motion {
             self.target_ribbon_w.jump(w);
             for (tw, x) in self.target_ribbon_x.iter_mut().zip(xs) {
@@ -214,11 +211,7 @@ pub(crate) enum EscAction {
 
 /// 分层 Esc：先关内联输入 / 库菜单，再关弹窗；导出中一律忽略。
 #[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn esc_action(
-    exporting: bool,
-    new_folder_open: bool,
-    lib_menu_open: bool,
-) -> EscAction {
+pub(crate) fn esc_action(exporting: bool, new_folder_open: bool, lib_menu_open: bool) -> EscAction {
     if exporting {
         EscAction::Ignore
     } else if new_folder_open {
@@ -286,7 +279,10 @@ pub(crate) fn short_library_suffix(libs: &[QuietLibrary], lib: &QuietLibrary) ->
         .collect();
     for depth in 2..=4 {
         let candidate = tail(&lib.path, depth);
-        if peers.iter().all(|other| tail(&other.path, depth) != candidate) {
+        if peers
+            .iter()
+            .all(|other| tail(&other.path, depth) != candidate)
+        {
             return Some(candidate);
         }
     }
@@ -403,10 +399,16 @@ pub(crate) fn batch_summary(kinds: &[ItemKind]) -> String {
     let (articles, images) = count_kinds(kinds);
     let mut parts: Vec<String> = Vec::new();
     if articles > 0 {
-        parts.push(crate::i18n::tf("{articles} 篇剪藏", &[("articles", format!("{}", articles))]));
+        parts.push(crate::i18n::tf(
+            "{articles} 篇剪藏",
+            &[("articles", format!("{}", articles))],
+        ));
     }
     if images > 0 {
-        parts.push(crate::i18n::tf("{images} 张图片", &[("images", format!("{}", images))]));
+        parts.push(crate::i18n::tf(
+            "{images} 张图片",
+            &[("images", format!("{}", images))],
+        ));
     }
     if parts.is_empty() {
         return crate::i18n::t("已选 0 项").to_string();
@@ -460,13 +462,7 @@ pub(crate) fn target_card_children<T>(repo: T, folder: T, panel: Option<T>) -> V
 
 // ---------- 同源小部件 ----------
 
-fn quiet_button(
-    p: &Palette,
-    key: &str,
-    label: &str,
-    primary: bool,
-    hover: f32,
-) -> Stateful<Div> {
+fn quiet_button(p: &Palette, key: &str, label: &str, primary: bool, hover: f32) -> Stateful<Div> {
     text_button(
         p,
         key,
@@ -482,28 +478,35 @@ fn quiet_button(
 }
 
 mod controller;
+mod dialog;
+mod fields;
 mod folder;
 mod folder_tree;
-mod relink;
-mod targets;
-mod options;
-mod dialog;
 mod obsidian;
 mod obsidian_controller;
-mod fields;
+mod options;
+mod relink;
+mod targets;
 mod theme;
-use theme::ExportStyle;
 pub(crate) use obsidian::{ExportTarget, ObsidianExportState};
+use theme::ExportStyle;
+pub(crate) use theme::note_brand_colors;
 
 #[cfg(test)]
 #[path = "../../../tests/unit/ui_export_modal_tests.rs"]
 mod extra_tests;
 
-/// 导出弹窗距视口顶部的固定锚点：切换目标/搜索目录/展开浮层时顶部与外框不上下跳变。
-pub(crate) const EXPORT_MODAL_TOP_ANCHOR: f32 = 36.0;
+/// 缺失指引取代确认操作，加载中仍保留禁用确认以维持表单位置。
+pub(super) fn connector_missing(target: ExportTarget, has_cli: bool, loading: bool) -> bool {
+    target == ExportTarget::Quiet && !has_cli && !loading
+}
 
-pub(crate) fn export_modal_top_px(viewport_h: f32) -> f32 {
-    EXPORT_MODAL_TOP_ANCHOR.min(((viewport_h - 340.0).max(32.0)) * 0.5)
+/// 导出表单由公共弹窗容器居中，短窗口内只滚动正文。
+pub(super) fn export_modal_bounds(width: f32, height: f32) -> (f32, f32) {
+    (
+        (width - 32.0).clamp(0.0, 420.0),
+        (height - 32.0).clamp(0.0, 424.0),
+    )
 }
 
 /// 当前是否有输入框持有焦点（含 Quiet / Obsidian 弹出的内联新建子文件夹输入框）。
@@ -526,10 +529,7 @@ pub(crate) fn should_swallow_key(key: &str, input_focused: bool) -> bool {
     if input_focused {
         return false;
     }
-    matches!(
-        key,
-        "delete" | "backspace" | "space" | "enter" | "escape"
-    )
+    matches!(key, "delete" | "backspace" | "space" | "enter" | "escape")
 }
 
 /// 分层 Esc：内联新建 / 库下拉菜单 / 文件夹选择器 / 库选择菜单依次先收。
@@ -572,16 +572,14 @@ pub(crate) fn new_folder_entry_action(
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     // 父模块 `use gpui_kit::*` 会引入 gpui 的 `test` 宏，测试模块改用显式导入。
     use super::{
-        batch_summary, begin_library_switch, can_close, count_kinds, enter_submits,
-        esc_action, filtered_folder_indices, pick_default_library,
-        relative_folder, root_matches, selection_all_images,
-        show_highlight_option, show_xml_fallback, EscAction, QuietFolder,
-        QuietLibrary,
+        EscAction, QuietFolder, QuietLibrary, batch_summary, begin_library_switch, can_close,
+        count_kinds, enter_submits, esc_action, filtered_folder_indices, pick_default_library,
+        relative_folder, root_matches, selection_all_images, show_highlight_option,
+        show_xml_fallback,
     };
     use crate::api::ItemKind;
 
@@ -722,10 +720,7 @@ mod tests {
         assert_eq!(filtered_folder_indices(&folders, "lib", "  ").len(), 2);
         assert!(root_matches("lib", ""));
         // 大小写不敏感、命中相对路径。
-        assert_eq!(
-            filtered_folder_indices(&folders, "lib", " READ ").len(),
-            1
-        );
+        assert_eq!(filtered_folder_indices(&folders, "lib", " READ ").len(), 1);
         // 无匹配：不返回行 → 渲染空态 + 一键清空筛选。
         let none = filtered_folder_indices(&folders, "lib", "zzz");
         assert!(none.is_empty());

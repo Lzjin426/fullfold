@@ -1,10 +1,10 @@
-//! 阅读器抬头下方的正文配图入库状态条：展示已入库 X / Y 张并打开「挑选配图」。
+//! 阅读器底部的正文配图入库状态条：只展示入库状态。
 
 use super::*;
 use crate::api::ArticleImageState;
 
 impl AppView {
-    pub(super) fn render_reader_image_adopt_bar(&mut self, cx: &mut Context<Self>) -> Div {
+    pub(super) fn render_reader_image_adopt_bar(&mut self, _cx: &mut Context<Self>) -> Div {
         let Some(clip) = self.clip_reader.as_ref() else {
             return div();
         };
@@ -25,8 +25,6 @@ impl AppView {
                 _ => {}
             }
         }
-        let pending = !clip.image_adopt.pending.is_empty();
-        let sheet_open = self.clip_images.pick.is_some();
         let p = self.palette;
         let mut summary = crate::i18n::tf(
             "正文配图：已入库 {in_gallery} / {total} 张",
@@ -53,44 +51,16 @@ impl AppView {
                 &[("unusable", format!("{unusable}"))],
             ));
         }
-        let key = "rp:pick-images";
-        let hover = self.hover_value(key);
-        let label = if pending {
-            crate::i18n::t("正在查询…")
-        } else if sheet_open {
-            crate::i18n::t("收起挑选")
-        } else {
-            crate::i18n::t("挑选配图")
-        };
-        let btn = text_button(&p, key, TextButtonKind::Secondary, hover)
-            .h(px(24.))
-            .px(px(8.))
-            .text_size(px(11.5))
-            .cursor_pointer()
-            .child(label)
-            .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                this.set_hover_target("rp:pick-images", if *h { 1. } else { 0. });
-                cx.notify();
-            }))
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                if this.clip_images.pick.is_some() {
-                    this.close_image_pick_sheet(cx);
-                } else {
-                    this.open_image_pick_sheet(cx);
-                }
-            }));
         h_flex()
             .w_full()
-            .mt(px(6.))
+            .mt(px(crate::ui::metrics::SPACE_16))
             .px(px(10.))
             .h(px(32.))
             .gap(px(8.))
-            .rounded(px(8.))
+            .rounded(px(crate::palette::RADIUS_CONTROL))
             .bg(p.subtle)
-            .border_1()
-            .border_color(p.divider)
             .items_center()
-            .justify_between()
+            .justify_start()
             .child(
                 h_flex()
                     .flex_1()
@@ -107,6 +77,5 @@ impl AppView {
                             .child(summary),
                     ),
             )
-            .child(btn)
     }
 }

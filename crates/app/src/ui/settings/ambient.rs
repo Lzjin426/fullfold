@@ -6,9 +6,9 @@ use super::*;
 /// 设置左栏不透明中性基底色（与主侧栏共享中性灰语言）。
 pub(super) fn settings_rail_ambient_base(is_dark: bool) -> Hsla {
     if is_dark {
-        crate::palette::with_alpha(0x242426, 1.0)
+        crate::palette::with_alpha(0x232326, 1.0)
     } else {
-        crate::palette::with_alpha(0xECECEE, 1.0)
+        crate::palette::with_alpha(0xF7F7F8, 1.0)
     }
 }
 
@@ -39,7 +39,7 @@ fn soften_rail_stop(
         tint.l.clamp(0.48, 0.78)
     };
     let coverage = (sum_w / zone_area).clamp(0.0, 1.0);
-    let t = coverage * if is_dark { 0.22 } else { 0.26 };
+    let t = coverage * if is_dark { 0.08 } else { 0.06 };
     // 在 RGB 空间与中性底混色，避免 HSLA 色相插值把低饱和灰→暖色绕道成青/蓝色。
     let br: Rgba = base.into();
     let tr: Rgba = tint.into();
@@ -83,8 +83,7 @@ pub(crate) fn compute_rail_ambient_stops(
         let cx1 = cx0 + cw;
         let cy1 = cy0 + ch;
         let core_ox = (cx1.min(rail_x1) - cx0.max(rail_x0)).max(0.0);
-        let pad_ox =
-            (cx1.min(rail_x1 + expand_x) - cx0.max(rail_x0 - expand_x)).max(0.0) - core_ox;
+        let pad_ox = (cx1.min(rail_x1 + expand_x) - cx0.max(rail_x0 - expand_x)).max(0.0) - core_ox;
         let ox = core_ox + pad_ox * 0.35;
         if ox <= 0.0 {
             continue;
@@ -103,10 +102,18 @@ pub(crate) fn compute_rail_ambient_stops(
     }
     let zone_area = rail_w * (half_y * 2.0);
     [
-        soften_rail_stop(base, acc[0].0, acc[0].1, acc[0].2, acc[0].3, zone_area, is_dark),
-        soften_rail_stop(base, acc[1].0, acc[1].1, acc[1].2, acc[1].3, zone_area, is_dark),
-        soften_rail_stop(base, acc[2].0, acc[2].1, acc[2].2, acc[2].3, zone_area, is_dark),
-        soften_rail_stop(base, acc[3].0, acc[3].1, acc[3].2, acc[3].3, zone_area, is_dark),
+        soften_rail_stop(
+            base, acc[0].0, acc[0].1, acc[0].2, acc[0].3, zone_area, is_dark,
+        ),
+        soften_rail_stop(
+            base, acc[1].0, acc[1].1, acc[1].2, acc[1].3, zone_area, is_dark,
+        ),
+        soften_rail_stop(
+            base, acc[2].0, acc[2].1, acc[2].2, acc[2].3, zone_area, is_dark,
+        ),
+        soften_rail_stop(
+            base, acc[3].0, acc[3].1, acc[3].2, acc[3].3, zone_area, is_dark,
+        ),
     ]
 }
 
@@ -172,7 +179,9 @@ impl AppView {
             crate::ViewMode::Rows => {
                 let cols = self.collection.cols.max(1);
                 let gap = crate::GRID_GAP;
-                let row_tile_h = (self.navigation.tile_scale * 0.84).clamp(130.0, 260.0).round();
+                let row_tile_h = (self.navigation.tile_scale * 0.84)
+                    .clamp(130.0, 260.0)
+                    .round();
                 let row_h = row_tile_h + gap;
                 let first_row = (((y_min - top_h) / row_h).floor().max(0.0)) as usize;
                 let last_row = (((y_max - top_h) / row_h).ceil().max(0.0)) as usize;
@@ -248,6 +257,9 @@ mod tests {
         // 向下滚动 420px 后，顶部采样区落在绿卡上。
         let scrolled = compute_rail_ambient_stops(0.0, 420.0, 188.0, 600.0, &cards, false);
         let sc_top: Rgba = scrolled[0].into();
-        assert!(sc_top.g > sc_top.r, "滚动后顶部应随背景切到绿卡：{sc_top:?}");
+        assert!(
+            sc_top.g > sc_top.r,
+            "滚动后顶部应随背景切到绿卡：{sc_top:?}"
+        );
     }
 }

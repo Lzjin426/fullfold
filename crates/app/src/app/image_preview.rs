@@ -13,7 +13,6 @@ impl AppView {
         };
         let p = self.palette;
         let adopt_entry = self.image_preview_adopt_entry();
-        let can_pick_images = adopt_entry.is_some();
         let frame = crate::motion::overlay_frame(prog);
         let (_, _, card_w, card_h) =
             crate::ui::overlay::quicklook_card_rect(self.viewport_w, self.viewport_h);
@@ -22,7 +21,11 @@ impl AppView {
         let zoom_text = self.image_preview_zoom_text();
         let fit_label = format!(
             "{} ({})",
-            if actual_mode { crate::i18n::t("适应窗口") } else { crate::i18n::t("实际大小") },
+            if actual_mode {
+                crate::i18n::t("适应窗口")
+            } else {
+                crate::i18n::t("实际大小")
+            },
             command_combo_label("view.zoom_reset")
         );
         let title = path
@@ -56,31 +59,6 @@ impl AppView {
                     cx.notify();
                 }))
         });
-        let pick_button = can_pick_images.then(|| {
-            let key = "sp:pick";
-            let hover = self.hover_value(key);
-            div()
-                .id(key)
-                .h(px(28.))
-                .px(px(8.))
-                .rounded(px(6.))
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .cursor_pointer()
-                .bg(alpha_mul(p.hover, hover))
-                .text_size(px(11.5))
-                .text_color(p.text_secondary)
-                .child(crate::i18n::t("挑选配图"))
-                .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                    this.set_hover_target(key, if *hovered { 1. } else { 0. });
-                    cx.notify();
-                }))
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.close_image_preview();
-                    this.open_image_pick_sheet(cx);
-                }))
-        });
         let mut header = h_flex()
             .flex_shrink_0()
             .h(px(header_h))
@@ -90,26 +68,19 @@ impl AppView {
             .border_b_1()
             .border_color(p.divider)
             .child(
-                h_flex()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .items_center()
-                    .child(
-                        div()
-                            .min_w(px(0.))
-                            .text_size(px(12.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.text)
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .child(title),
-                    ),
+                h_flex().flex_1().min_w(px(0.)).items_center().child(
+                    div()
+                        .min_w(px(0.))
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(p.text)
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(title),
+                ),
             );
         if let Some(button) = adopt_button {
-            header = header.child(button);
-        }
-        if let Some(button) = pick_button {
             header = header.child(button);
         }
         let header = header.child(
@@ -266,12 +237,15 @@ impl AppView {
                 .absolute()
                 .inset_0()
                 .occlude()
-                .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| {
-                    if let Some(st) = &mut this.modal.image_preview {
-                        st.viewer.drag_end();
-                    }
-                    cx.notify();
-                }))
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                        if let Some(st) = &mut this.modal.image_preview {
+                            st.viewer.drag_end();
+                        }
+                        cx.notify();
+                    }),
+                )
                 .child(scrim),
         )
     }

@@ -8,10 +8,11 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::typography::{
-    clamp_clip_feed_width, clamp_reader_font_size, clamp_reader_line_height, clamp_sidebar_width,
-    clamp_tile_scale, is_valid_reader_font, is_valid_reader_width, CLIP_FEED_WIDTH_DEFAULT,
+    CLIP_FEED_WIDTH_DEFAULT, INSPECTOR_WIDTH_DEFAULT, INSPECTOR_WIDTH_MAX, INSPECTOR_WIDTH_MIN,
     READER_FONT_DEFAULT, READER_FONT_SIZE_DEFAULT, READER_LINE_HEIGHT_DEFAULT,
-    READER_WIDTH_DEFAULT, SIDEBAR_WIDTH_DEFAULT, TILE_SCALE_DEFAULT,
+    READER_WIDTH_DEFAULT, SIDEBAR_WIDTH_DEFAULT, TILE_SCALE_DEFAULT, clamp_clip_feed_width,
+    clamp_reader_font_size, clamp_reader_line_height, clamp_sidebar_width, clamp_tile_scale,
+    is_valid_reader_font, is_valid_reader_width,
 };
 use crate::api::Sort;
 
@@ -58,8 +59,9 @@ impl ExternalRepoKind {
             }
             "apple-photos" | "apple_photos" | "applephotos" | "apple" | "photos"
             | "icloud-photos" | "icloud_photos" => ExternalRepoKind::ApplePhotos,
-            "eagle" | "eagle-library" | "eagle_library" | "eaglelibrary"
-            | "eagle.library" => ExternalRepoKind::Eagle,
+            "eagle" | "eagle-library" | "eagle_library" | "eaglelibrary" | "eagle.library" => {
+                ExternalRepoKind::Eagle
+            }
             _ => ExternalRepoKind::Quiet,
         }
     }
@@ -141,6 +143,8 @@ pub struct AppSettings {
     pub sidebar_width: u32,
     /// 剪藏中栏宽度（240..=520）。
     pub clip_feed_width: u32,
+    /// 右侧信息栏的用户偏好，收起或临时挤窄不改变该值。
+    pub inspector_width: u32,
     /// 默认导出目标 Quiet 库名。
     pub quiet_library: Option<String>,
     /// 默认导出目标 Quiet 文件夹路径。
@@ -251,6 +255,7 @@ impl Default for AppSettings {
             reader_show_captions: true,
             sidebar_width: SIDEBAR_WIDTH_DEFAULT,
             clip_feed_width: CLIP_FEED_WIDTH_DEFAULT,
+            inspector_width: INSPECTOR_WIDTH_DEFAULT,
             quiet_library: None,
             quiet_folder: None,
             quiet_include_highlights: true,
@@ -328,15 +333,20 @@ impl AppSettings {
         if !is_valid_reader_font(&self.reader_font) {
             self.reader_font = READER_FONT_DEFAULT.to_string();
         }
-        self.reader_hl_color = crate::highlight::normalize_color_key(&self.reader_hl_color).to_string();
-        self.reader_hl_style = crate::highlight::HighlightStyle::from_wire(Some(&self.reader_hl_style))
-            .as_str()
-            .to_string();
+        self.reader_hl_color =
+            crate::highlight::normalize_color_key(&self.reader_hl_color).to_string();
+        self.reader_hl_style =
+            crate::highlight::HighlightStyle::from_wire(Some(&self.reader_hl_style))
+                .as_str()
+                .to_string();
         if !matches!(self.reader_default_mode.as_str(), "clean" | "snapshot") {
             self.reader_default_mode = reader_default_mode_default();
         }
         self.sidebar_width = clamp_sidebar_width(self.sidebar_width);
         self.clip_feed_width = clamp_clip_feed_width(self.clip_feed_width);
+        self.inspector_width = self
+            .inspector_width
+            .clamp(INSPECTOR_WIDTH_MIN, INSPECTOR_WIDTH_MAX);
         self.quiet_library = self.quiet_library.take().filter(|v| !v.trim().is_empty());
         self.quiet_folder = self.quiet_folder.take().filter(|v| !v.trim().is_empty());
         self.obsidian_vault = self.obsidian_vault.take().filter(|v| !v.trim().is_empty());
@@ -377,7 +387,8 @@ impl AppSettings {
             self.proxy_url = String::new();
         }
         self.video_volume = self.video_volume.min(100);
-        self.video_playback_rate_x100 = normalize_video_playback_rate(self.video_playback_rate_x100);
+        self.video_playback_rate_x100 =
+            normalize_video_playback_rate(self.video_playback_rate_x100);
         let overrides = std::mem::take(&mut self.shortcut_overrides);
         self.shortcut_overrides = overrides
             .into_iter()
@@ -458,6 +469,7 @@ mod io_impl {
         reader_show_captions: bool,
         sidebar_width: u32,
         clip_feed_width: u32,
+        inspector_width: u32,
         quiet_library: Option<String>,
         quiet_folder: Option<String>,
         quiet_include_highlights: bool,
@@ -517,6 +529,7 @@ mod io_impl {
                 reader_show_captions: d.reader_show_captions,
                 sidebar_width: d.sidebar_width,
                 clip_feed_width: d.clip_feed_width,
+                inspector_width: d.inspector_width,
                 quiet_library: d.quiet_library,
                 quiet_folder: d.quiet_folder,
                 quiet_include_highlights: d.quiet_include_highlights,
@@ -594,28 +607,73 @@ mod io_impl {
                 .collect();
         }
         let get_str = |k: &str| obj.get(k).and_then(Value::as_str).map(ToOwned::to_owned);
-        let get_u32 = |k: &str| obj.get(k).and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok());
-        let get_i32 = |k: &str| obj.get(k).and_then(Value::as_i64).and_then(|n| i32::try_from(n).ok());
+        let get_u32 = |k: &str| {
+            obj.get(k)
+                .and_then(Value::as_u64)
+                .and_then(|n| u32::try_from(n).ok())
+        };
+        let get_i32 = |k: &str| {
+            obj.get(k)
+                .and_then(Value::as_i64)
+                .and_then(|n| i32::try_from(n).ok())
+        };
         let get_bool = |k: &str| obj.get(k).and_then(Value::as_bool);
 
         s.last = get_str("last");
-        if let Some(v) = get_str("theme") { s.theme = v; }
-        if let Some(v) = get_str("language") { s.language = v; }
-        if let Some(v) = get_str("space") { s.space = v; }
-        if let Some(v) = get_str("view_mode") { s.view_mode = v; }
-        if let Some(v) = get_u32("tile_scale") { s.tile_scale = v; }
-        if let Some(v) = get_u32("reader_font_size") { s.reader_font_size = v; }
-        if let Some(v) = get_u32("reader_line_height") { s.reader_line_height = v; }
-        if let Some(v) = get_str("reader_width") { s.reader_width = v; }
-        if let Some(v) = get_str("reader_font") { s.reader_font = v; }
-        if let Some(v) = get_str("reader_hl_color") { s.reader_hl_color = v; }
-        if let Some(v) = get_str("reader_hl_style") { s.reader_hl_style = v; }
-        if let Some(v) = get_bool("reader_indent") { s.reader_indent = v; }
-        if let Some(v) = get_str("reader_default_mode") { s.reader_default_mode = v; }
-        if let Some(v) = get_bool("reader_show_annotations") { s.reader_show_annotations = v; }
-        if let Some(v) = get_bool("reader_show_captions") { s.reader_show_captions = v; }
-        if let Some(v) = get_u32("sidebar_width") { s.sidebar_width = v; }
-        if let Some(v) = get_u32("clip_feed_width") { s.clip_feed_width = v; }
+        if let Some(v) = get_str("theme") {
+            s.theme = v;
+        }
+        if let Some(v) = get_str("language") {
+            s.language = v;
+        }
+        if let Some(v) = get_str("space") {
+            s.space = v;
+        }
+        if let Some(v) = get_str("view_mode") {
+            s.view_mode = v;
+        }
+        if let Some(v) = get_u32("tile_scale") {
+            s.tile_scale = v;
+        }
+        if let Some(v) = get_u32("reader_font_size") {
+            s.reader_font_size = v;
+        }
+        if let Some(v) = get_u32("reader_line_height") {
+            s.reader_line_height = v;
+        }
+        if let Some(v) = get_str("reader_width") {
+            s.reader_width = v;
+        }
+        if let Some(v) = get_str("reader_font") {
+            s.reader_font = v;
+        }
+        if let Some(v) = get_str("reader_hl_color") {
+            s.reader_hl_color = v;
+        }
+        if let Some(v) = get_str("reader_hl_style") {
+            s.reader_hl_style = v;
+        }
+        if let Some(v) = get_bool("reader_indent") {
+            s.reader_indent = v;
+        }
+        if let Some(v) = get_str("reader_default_mode") {
+            s.reader_default_mode = v;
+        }
+        if let Some(v) = get_bool("reader_show_annotations") {
+            s.reader_show_annotations = v;
+        }
+        if let Some(v) = get_bool("reader_show_captions") {
+            s.reader_show_captions = v;
+        }
+        if let Some(v) = get_u32("sidebar_width") {
+            s.sidebar_width = v;
+        }
+        if let Some(v) = get_u32("clip_feed_width") {
+            s.clip_feed_width = v;
+        }
+        if let Some(v) = get_u32("inspector_width") {
+            s.inspector_width = v;
+        }
         s.quiet_library = get_str("quiet_library");
         s.quiet_folder = get_str("quiet_folder");
         s.obsidian_vault = get_str("obsidian_vault");
@@ -623,13 +681,24 @@ mod io_impl {
         s.export_target = get_str("export_target");
         if let Some(items) = obj.get("quiet_repos").and_then(Value::as_array) {
             for item in items {
-                let name = item.get("name").and_then(Value::as_str).unwrap_or("").trim();
-                let path = item.get("path").and_then(Value::as_str).unwrap_or("").trim();
+                let name = item
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                let path = item
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
                 if !name.is_empty() && !path.is_empty() {
                     s.quiet_repos.push(QuietRepoSettings {
                         name: name.to_string(),
                         path: path.to_string(),
-                        color: item.get("color").and_then(Value::as_str).map(str::to_string),
+                        color: item
+                            .get("color")
+                            .and_then(Value::as_str)
+                            .map(str::to_string),
                         kind: ExternalRepoKind::from_wire(
                             item.get("kind").and_then(Value::as_str).unwrap_or(""),
                         ),
@@ -642,19 +711,45 @@ mod io_impl {
             }
         }
         migrate_legacy_quiet_path(&mut s.quiet_repos, get_str("quiet_gallery_path"));
-        if let Some(v) = get_bool("quiet_include_highlights") { s.quiet_include_highlights = v; }
-        if let Some(v) = get_bool("translucent_glass") { s.translucent_glass = v; }
-        if let Some(v) = get_bool("ui_motion") { s.ui_motion = v; }
-        if let Some(v) = get_bool("sidebar_show_tags") { s.sidebar_show_tags = v; }
-        if let Some(v) = get_bool("cli_enabled") { s.cli_enabled = v; }
-        if let Some(v) = get_bool("auto_check_updates") { s.auto_check_updates = v; }
-        if let Some(v) = get_bool("telemetry_enabled") { s.telemetry_enabled = v; }
-        if let Some(v) = get_bool("apple_photos_data_saver") { s.apple_photos_data_saver = v; }
-        if let Some(v) = get_bool("global_capture_hotkey") { s.global_capture_hotkey = v; }
-        if let Some(v) = get_bool("gallery_inspector_open") { s.gallery_inspector_open = v; }
-        if let Some(v) = get_bool("clips_inspector_open") { s.clips_inspector_open = v; }
-        if let Some(v) = get_str("sort") { s.sort = v; }
-        if let Some(v) = get_bool("sidebar_collapsed") { s.sidebar_collapsed = v; }
+        if let Some(v) = get_bool("quiet_include_highlights") {
+            s.quiet_include_highlights = v;
+        }
+        if let Some(v) = get_bool("translucent_glass") {
+            s.translucent_glass = v;
+        }
+        if let Some(v) = get_bool("ui_motion") {
+            s.ui_motion = v;
+        }
+        if let Some(v) = get_bool("sidebar_show_tags") {
+            s.sidebar_show_tags = v;
+        }
+        if let Some(v) = get_bool("cli_enabled") {
+            s.cli_enabled = v;
+        }
+        if let Some(v) = get_bool("auto_check_updates") {
+            s.auto_check_updates = v;
+        }
+        if let Some(v) = get_bool("telemetry_enabled") {
+            s.telemetry_enabled = v;
+        }
+        if let Some(v) = get_bool("apple_photos_data_saver") {
+            s.apple_photos_data_saver = v;
+        }
+        if let Some(v) = get_bool("global_capture_hotkey") {
+            s.global_capture_hotkey = v;
+        }
+        if let Some(v) = get_bool("gallery_inspector_open") {
+            s.gallery_inspector_open = v;
+        }
+        if let Some(v) = get_bool("clips_inspector_open") {
+            s.clips_inspector_open = v;
+        }
+        if let Some(v) = get_str("sort") {
+            s.sort = v;
+        }
+        if let Some(v) = get_bool("sidebar_collapsed") {
+            s.sidebar_collapsed = v;
+        }
         s.window_x = get_i32("window_x");
         s.window_y = get_i32("window_y");
         s.window_w = get_u32("window_w");
@@ -662,10 +757,18 @@ mod io_impl {
         s.update_checked_at = obj.get("update_checked_at").and_then(Value::as_u64);
         s.last_seen_version = get_str("last_seen_version");
         s.extension_prompted = get_str("extension_prompted");
-        if let Some(v) = get_str("proxy_mode") { s.proxy_mode = v; }
-        if let Some(v) = get_str("proxy_url") { s.proxy_url = v; }
-        if let Some(v) = get_u32("video_volume") { s.video_volume = v.min(100) as u8; }
-        if let Some(v) = get_bool("video_muted") { s.video_muted = v; }
+        if let Some(v) = get_str("proxy_mode") {
+            s.proxy_mode = v;
+        }
+        if let Some(v) = get_str("proxy_url") {
+            s.proxy_url = v;
+        }
+        if let Some(v) = get_u32("video_volume") {
+            s.video_volume = v.min(100) as u8;
+        }
+        if let Some(v) = get_bool("video_muted") {
+            s.video_muted = v;
+        }
         if let Some(v) = get_u32("video_playback_rate_x100") {
             s.video_playback_rate_x100 = v.min(u16::MAX as u32) as u16;
         }
@@ -727,6 +830,7 @@ mod io_impl {
                 reader_show_captions: raw.reader_show_captions,
                 sidebar_width: raw.sidebar_width,
                 clip_feed_width: raw.clip_feed_width,
+                inspector_width: raw.inspector_width,
                 quiet_library: raw.quiet_library,
                 quiet_folder: raw.quiet_folder,
                 quiet_include_highlights: raw.quiet_include_highlights,
@@ -775,11 +879,30 @@ mod io_impl {
         parse_settings_json(&text)
     }
 
+    pub(crate) fn inherit_dev_external_repos(
+        mut dev: AppSettings,
+        release: AppSettings,
+    ) -> AppSettings {
+        if dev.quiet_repos.is_empty() {
+            dev.quiet_repos = release.quiet_repos;
+        }
+        dev
+    }
+
     /// 按运行身份加载设置（正式版支持旧 `tuxia` 目录一次性迁移，开发版绝不回退）。
     pub fn load_for_edition(edition: Edition) -> AppSettings {
         if let Some(p) = settings_path_for(edition.app_dir()) {
             if p.is_file() {
-                return load_from(&p);
+                let mut settings = load_from(&p);
+                // 开发版使用独立设置目录，但外部仓库是用户主动挂载的只读路径。
+                // 启动脚本通常只播种 last/recent，不能因此让开发版看不到已挂载的
+                // Quiet、Obsidian 或本机文件夹。只继承来源定义，不继承正式库路径或界面设置。
+                if edition == Edition::Dev && settings.quiet_repos.is_empty() {
+                    if let Some(release_path) = settings_path_for(Edition::Release.app_dir()) {
+                        settings = inherit_dev_external_repos(settings, load_from(&release_path));
+                    }
+                }
+                return settings;
             }
         }
         if let Some(legacy) = legacy_settings_path(edition) {
@@ -828,6 +951,43 @@ pub use io_impl::{load_for_edition, load_from, parse_settings_json, save_for_edi
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn dev_inherits_only_external_repo_definitions_when_empty() {
+        let mut dev = AppSettings::default();
+        dev.last = Some("/dev/library".into());
+        let mut release = AppSettings::default();
+        release.quiet_repos.push(QuietRepoSettings {
+            name: "Quiet".into(),
+            path: "/external/quiet".into(),
+            color: None,
+            kind: ExternalRepoKind::Quiet,
+            cached_item_count: Some(3),
+        });
+
+        let seeded = super::io_impl::inherit_dev_external_repos(dev, release);
+        assert_eq!(seeded.last.as_deref(), Some("/dev/library"));
+        assert_eq!(seeded.quiet_repos.len(), 1);
+        assert_eq!(seeded.quiet_repos[0].path, "/external/quiet");
+    }
+
+    #[test]
+    fn inspector_width_defaults_and_bounds() {
+        assert_eq!(
+            parse_settings_json("{}").inspector_width,
+            INSPECTOR_WIDTH_DEFAULT
+        );
+        for (value, expected) in [
+            (1, INSPECTOR_WIDTH_MIN),
+            (352, 352),
+            (9000, INSPECTOR_WIDTH_MAX),
+        ] {
+            let s = parse_settings_json(&format!(r#"{{"inspector_width":{value}}}"#));
+            assert_eq!(s.inspector_width, expected);
+            let json = serde_json::to_string(&s).unwrap();
+            assert_eq!(parse_settings_json(&json).inspector_width, expected);
+        }
+    }
 
     #[test]
     fn serde_roundtrip_and_legacy_defaults_compatible() {
@@ -906,18 +1066,23 @@ mod tests {
     fn quiet_repo_color_survives_reload_and_old_settings_default_to_none() {
         let old = parse_settings_json(r#"{"quiet_repos":[{"name":"Quiet","path":"/tmp/quiet"}]}"#);
         assert_eq!(old.quiet_repos[0].color, None);
-        let colored = parse_settings_json(r##"{"quiet_repos":[{"name":"Quiet","path":"/tmp/quiet","color":"#aabbcc"}]}"##);
+        let colored = parse_settings_json(
+            r##"{"quiet_repos":[{"name":"Quiet","path":"/tmp/quiet","color":"#aabbcc"}]}"##,
+        );
         assert_eq!(colored.quiet_repos[0].color.as_deref(), Some("#AABBCC"));
         let raw = serde_json::to_string(&colored).unwrap();
         assert_eq!(parse_settings_json(&raw).quiet_repos, colored.quiet_repos);
-        let fallback = parse_settings_json(r##"{"cli_enabled":"bad","quiet_repos":[{"name":"Quiet","path":"/tmp/quiet","color":"#123456"}]}"##);
+        let fallback = parse_settings_json(
+            r##"{"cli_enabled":"bad","quiet_repos":[{"name":"Quiet","path":"/tmp/quiet","color":"#123456"}]}"##,
+        );
         assert_eq!(fallback.quiet_repos[0].color.as_deref(), Some("#123456"));
     }
 
     #[test]
     fn external_repo_kind_defaults_to_quiet_and_round_trips_all_kinds() {
         // 旧配置没有 kind：必须仍按 Quiet 读出，已有挂载记录不丢。
-        let old = parse_settings_json(r#"{"quiet_repos":[{"name":"Quiet.md","path":"/tmp/quiet"}]}"#);
+        let old =
+            parse_settings_json(r#"{"quiet_repos":[{"name":"Quiet.md","path":"/tmp/quiet"}]}"#);
         assert_eq!(old.quiet_repos.len(), 1);
         assert_eq!(old.quiet_repos[0].kind, ExternalRepoKind::Quiet);
 
@@ -955,7 +1120,11 @@ mod tests {
             let parsed = parse_settings_json(&format!(
                 r#"{{"quiet_repos":[{{"name":"Eagle","path":"/tmp/e.library","kind":"{alias}"}}]}}"#
             ));
-            assert_eq!(parsed.quiet_repos[0].kind, ExternalRepoKind::Eagle, "{alias}");
+            assert_eq!(
+                parsed.quiet_repos[0].kind,
+                ExternalRepoKind::Eagle,
+                "{alias}"
+            );
             assert_eq!(parsed.quiet_repos[0].path, "/tmp/e.library");
         }
 
@@ -980,10 +1149,7 @@ mod tests {
         let s = parse_settings_json(old);
         assert_eq!(s.proxy_mode, "system");
         assert_eq!(s.proxy_url, "");
-        assert_eq!(
-            s.proxy_config().mode,
-            crate::net::ProxyMode::System
-        );
+        assert_eq!(s.proxy_config().mode, crate::net::ProxyMode::System);
 
         let manual = r#"{"proxy_mode":"manual","proxy_url":"  http://127.0.0.1:7890  "}"#;
         let s = parse_settings_json(manual);
@@ -1054,7 +1220,10 @@ mod tests {
         }];
         let raw = serde_json::to_string(&s).unwrap();
         assert!(raw.contains("\"cached_item_count\":42"));
-        assert_eq!(parse_settings_json(&raw).quiet_repos[0].cached_item_count, Some(42));
+        assert_eq!(
+            parse_settings_json(&raw).quiet_repos[0].cached_item_count,
+            Some(42)
+        );
 
         let lenient = parse_settings_json(
             r##"{"cli_enabled":"bad","quiet_repos":[{"name":"Pics","path":"/tmp/pics","cached_item_count":7}]}"##,
@@ -1078,7 +1247,10 @@ mod tests {
         let raw = serde_json::to_string(&custom).unwrap();
         let loaded = parse_settings_json(&raw);
         assert_eq!(
-            loaded.shortcut_overrides.get("search.panel").map(String::as_str),
+            loaded
+                .shortcut_overrides
+                .get("search.panel")
+                .map(String::as_str),
             Some("mod+shift+k")
         );
 
@@ -1086,7 +1258,10 @@ mod tests {
             r#"{"cli_enabled":"bad","shortcut_overrides":{"panel.sidebar":"  mod+b  ","bad":7}}"#,
         );
         assert_eq!(
-            lenient.shortcut_overrides.get("panel.sidebar").map(String::as_str),
+            lenient
+                .shortcut_overrides
+                .get("panel.sidebar")
+                .map(String::as_str),
             Some("mod+b")
         );
         assert!(!lenient.shortcut_overrides.contains_key("bad"));
@@ -1129,10 +1304,16 @@ mod tests {
 
     #[test]
     fn global_capture_hotkey_defaults_off_for_new_users_and_keeps_legacy_behavior() {
-        assert!(!AppSettings::default().global_capture_hotkey, "全新安装默认关闭");
+        assert!(
+            !AppSettings::default().global_capture_hotkey,
+            "全新安装默认关闭"
+        );
         let dir = tempfile::tempdir().unwrap();
         let missing = dir.path().join("missing.json");
-        assert!(!load_from(&missing).global_capture_hotkey, "无配置文件默认关闭");
+        assert!(
+            !load_from(&missing).global_capture_hotkey,
+            "无配置文件默认关闭"
+        );
 
         // 显式开/关：严格解析与宽容解析都照读。
         assert!(parse_settings_json(r#"{"global_capture_hotkey":true}"#).global_capture_hotkey);
@@ -1147,10 +1328,16 @@ mod tests {
         );
 
         // 合法旧配置缺字段：严格路径与宽容路径都沿用旧默认开启。
-        assert!(parse_settings_json(r#"{"theme":"light","shortcut_overrides":{}}"#).global_capture_hotkey);
+        assert!(
+            parse_settings_json(r#"{"theme":"light","shortcut_overrides":{}}"#)
+                .global_capture_hotkey
+        );
         assert!(parse_settings_json(r#"{"cli_enabled":"bad"}"#).global_capture_hotkey);
         let direct: AppSettings = serde_json::from_str(r#"{"theme":"light"}"#).unwrap();
-        assert!(direct.global_capture_hotkey, "直接反序列化缺字段同样沿用旧默认");
+        assert!(
+            direct.global_capture_hotkey,
+            "直接反序列化缺字段同样沿用旧默认"
+        );
         // 单个热键字段类型损坏：宽容解析按旧默认兜底，不拖垮其它合法字段。
         let damaged = parse_settings_json(r#"{"global_capture_hotkey":"yes","theme":"dark"}"#);
         assert!(damaged.global_capture_hotkey);
@@ -1172,5 +1359,4 @@ mod tests {
             assert_eq!(load_from(&file).global_capture_hotkey, value);
         }
     }
-
 }

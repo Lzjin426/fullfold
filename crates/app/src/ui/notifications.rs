@@ -1,22 +1,20 @@
 //! 016 · 桌面端提示分级。
 //!
 //! 两层提示，语义清晰：
-//! - **顶部居中极简 Toast**：回答用户刚做的事。状态型 3s 自动淡出；可撤销
+//! - **底部居中极简 Toast**：回答用户刚做的事。状态型 3s 自动淡出；可撤销
 //!   操作停留 5s 并带「撤销」，撤销后原地变为「已恢复」再停留 1.5s。
 //! - **右上角持久通知卡**：用户没料到的异常 / 不可忽略的反馈 / 大批量后台
 //!   导入进度。绝不自动消失，保留关闭按钮与可选动作，最多叠 3 条。
 //!
 //! 本模块上半部分是纯数据模型（可单测），下半部分是 GPUI 渲染层。
 
+use crate::AppView;
 use crate::bg::Job;
 use crate::palette::{
-    alpha_mul, mix, RADIUS_CONTROL, RADIUS_DIALOG, RADIUS_NOTIFICATION, RADIUS_TOAST,
+    RADIUS_CONTROL, RADIUS_DIALOG, RADIUS_NOTIFICATION, RADIUS_TOAST, alpha_mul, mix,
 };
 use crate::ui::settings_modal::SettingsTab;
-use crate::ui::widgets::{
-    icon_el, popup_shadow, text_button, text_button_style, TextButtonKind,
-};
-use crate::AppView;
+use crate::ui::widgets::{TextButtonKind, icon_el, popup_shadow, text_button, text_button_style};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::*;
@@ -31,28 +29,26 @@ pub const TOAST_UNDO_TTL: Duration = Duration::from_secs(8);
 pub const TOAST_RESOLVED_TTL: Duration = Duration::from_millis(1500);
 /// 持久通知最多同时展示条数。
 pub const NOTICE_MAX: usize = 3;
-pub const TOAST_TOP: f32 = 6.0;
 pub const TOAST_H: f32 = 40.0;
 pub const NOTICE_TOP: f32 = 60.0;
 pub const NOTICE_W: f32 = 336.0;
+pub const TOAST_BOTTOM_GUTTER: f32 = 16.0;
+pub const TOAST_BOTTOM_RESERVED: f32 = 56.0;
 /// 外部仓库扫描进度浮卡：仅以通知卡占位承载「是否存在 / 被用户收起」，内容读实时扫描状态。
 pub(crate) const QUIET_SCAN_NOTICE_KEY: &str = "quiet-scan";
 
-/// 右上角持久通知卡的纵坐标：设置弹窗打开时下移到页头以下，避开圆形关闭按钮。
-/// 顶部居中 Toast 的纵坐标：设置弹窗打开时同样落到页头以下，窄窗口也不遮标题与关闭按钮。
+/// 普通 Toast 固定在窗口底部中轴，给底部浮岛和底栏留出安全距离。
 pub(crate) fn toast_stack_top(viewport_h: f32, settings_open: bool) -> f32 {
-    if settings_open {
-        notice_stack_top(viewport_h, true) + 4.0
-    } else {
-        TOAST_TOP
-    }
+    let _ = settings_open;
+    (viewport_h - TOAST_BOTTOM_GUTTER - TOAST_BOTTOM_RESERVED - TOAST_H).max(8.0)
 }
 
 pub(crate) fn notice_stack_top(viewport_h: f32, settings_open: bool) -> f32 {
     if settings_open {
-        let modal_h = crate::ui::settings_modal::SETTINGS_MODAL_MAX_H
-            .min((viewport_h - 32.0).max(320.0));
-        ((viewport_h - modal_h) * 0.5).max(0.0) + crate::ui::settings_modal::SETTINGS_HEADER_H + 12.0
+        let modal_h = crate::ui::settings_modal::settings_height(viewport_h);
+        ((viewport_h - modal_h) * 0.5).max(0.0)
+            + crate::ui::settings_modal::SETTINGS_HEADER_H
+            + 12.0
     } else {
         NOTICE_TOP
     }
@@ -287,9 +283,7 @@ impl NoticeCenter {
         self.toast
             .as_ref()
             .filter(|toast| {
-                toast.kind == ToastKind::Undo
-                    && !toast.is_expired(now)
-                    && !toast.undo_pending
+                toast.kind == ToastKind::Undo && !toast.is_expired(now) && !toast.undo_pending
             })
             .map(|toast| toast.id)
     }
@@ -340,7 +334,12 @@ impl NoticeCenter {
     }
 
     /// 只确认属于自己的撤销 Toast：编号不符（已被新通知替换）绝不改写新通知。
-    pub fn resolve_undo_for(&mut self, toast_id: u64, text: impl Into<String>, now: Instant) -> bool {
+    pub fn resolve_undo_for(
+        &mut self,
+        toast_id: u64,
+        text: impl Into<String>,
+        now: Instant,
+    ) -> bool {
         if self.toast.as_ref().is_none_or(|toast| toast.id != toast_id) {
             return false;
         }
@@ -348,12 +347,7 @@ impl NoticeCenter {
     }
 
     /// 恢复失败：仅当对应 Toast 仍是当前实例时恢复为可点击重试（刷新有效期）。
-    pub fn fail_undo(
-        &mut self,
-        toast_id: u64,
-        text: impl Into<String>,
-        now: Instant,
-    ) -> bool {
+    pub fn fail_undo(&mut self, toast_id: u64, text: impl Into<String>, now: Instant) -> bool {
         let Some(toast) = &mut self.toast else {
             return false;
         };
@@ -504,13 +498,14 @@ impl NoticeCenter {
                 toast_active = true;
             } else {
                 // 悬停暂停：只在入场淡入阶段需要帧。
-                toast_active = now.saturating_duration_since(toast.shown_at)
-                    < Duration::from_millis(140);
+                toast_active =
+                    now.saturating_duration_since(toast.shown_at) < Duration::from_millis(140);
             }
         }
-        let cards_entering = self.cards.iter().take(NOTICE_MAX).any(|card| {
-            now.saturating_duration_since(card.shown_at) < Duration::from_millis(220)
-        });
+        let cards_entering =
+            self.cards.iter().take(NOTICE_MAX).any(|card| {
+                now.saturating_duration_since(card.shown_at) < Duration::from_millis(220)
+            });
         toast_active || cards_entering
     }
 
@@ -632,10 +627,7 @@ impl PairPromptTimer {
 pub(crate) fn pair_reject_notice(result: &Result<(), String>) -> String {
     match result {
         Ok(()) => crate::i18n::t("已拒绝插件连接请求").to_string(),
-        Err(error) => crate::i18n::tf(
-            "拒绝插件连接失败：{error}",
-            &[("error", error.clone())],
-        ),
+        Err(error) => crate::i18n::tf("拒绝插件连接失败：{error}", &[("error", error.clone())]),
     }
 }
 

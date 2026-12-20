@@ -5,7 +5,9 @@
   "description": "Fullfold浏览器捕获扩展：右键存图、整页文章捕获、视频封面登记、本地桥客户端",
   "type": "module",
   "scripts": {
-    "build": "tsc --noEmit && vite build && vite build --config vite.extract.config.ts && vite build --config vite.content.config.ts && node scripts/stamp-manifest.mjs",
+    "build": "npm run build:dev",
+    "build:dev": "tsc --noEmit && vite build && vite build --config vite.extract.config.ts && vite build --config vite.content.config.ts && node scripts/stamp-manifest.mjs && node scripts/snapshot-dist.mjs dev",
+    "build:release": "tsc --noEmit && vite build && vite build --config vite.extract.config.ts && vite build --config vite.content.config.ts && FULLFOLD_EXTENSION_RELEASE=1 node scripts/stamp-manifest.mjs --release && node scripts/snapshot-dist.mjs release",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:real-bridge": "vitest run --config vitest.real-bridge.config.ts",

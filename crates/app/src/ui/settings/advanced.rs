@@ -11,7 +11,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Div {
         let p = self.palette;
-        let s = SettingsStyle::for_palette(p.is_dark);
+        let s = SettingsStyle::dialog(p.is_dark);
         let telemetry_on = self.settings.telemetry_enabled;
         let telemetry_info = app_row_info_icon(
             &s,
@@ -22,21 +22,23 @@ impl AppView {
         let privacy = section(
             crate::i18n::t("隐私"),
             &s,
-            vec![div().child(
-                setting_row_clickable_custom(
-                    &s,
-                    "set:adv:telemetry",
-                    telemetry_info,
-                    ink_switch(&s, telemetry_on),
-                )
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    let next = !this.settings.telemetry_enabled;
-                    this.settings.telemetry_enabled = next;
-                    crate::telemetry::set_enabled(next);
-                    this.save_preferences();
-                    cx.notify();
-                })),
-            )],
+            vec![
+                div().child(
+                    setting_row_clickable_custom(
+                        &s,
+                        "set:adv:telemetry",
+                        telemetry_info,
+                        ink_switch(&s, telemetry_on),
+                    )
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        let next = !this.settings.telemetry_enabled;
+                        this.settings.telemetry_enabled = next;
+                        crate::telemetry::set_enabled(next);
+                        this.save_preferences();
+                        cx.notify();
+                    })),
+                ),
+            ],
         );
         v_flex()
             .gap(px(SECTION_GAP))

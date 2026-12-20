@@ -11,6 +11,7 @@ import type {
   VideoSubmitResult,
 } from './types';
 import { detectBrowser } from './browser';
+import { extensionEdition } from './edition';
 const HOST = '127.0.0.1';
 
 /** 契约 §1：正式版端口 47800–47809。 */
@@ -19,13 +20,16 @@ export const RELEASE_BRIDGE_PORTS: readonly number[] = Array.from({ length: 10 }
 /**
  * 开发版（Fullfold Dev）端口 47810–47819。
  *
- * 正式版优先：两个版本同时运行时，剪藏仍然发给正式版；只有正式版没开时才连开发版。
- * 这样不会改变正式版用户的既有行为，也避免两个进程抢同一批端口。
+ * 开发版只探测开发端口，正式版只探测正式端口。两条线绝不互相回退。
  */
 export const DEV_BRIDGE_PORTS: readonly number[] = Array.from({ length: 10 }, (_, i) => 47810 + i);
 
 /** 依次探测：正式版端口段在前，开发版端口段在后。 */
 export const BRIDGE_PORTS: readonly number[] = [...RELEASE_BRIDGE_PORTS, ...DEV_BRIDGE_PORTS];
+
+export function bridgePortsForEdition(edition: ReturnType<typeof extensionEdition>): readonly number[] {
+  return edition === 'dev' ? DEV_BRIDGE_PORTS : RELEASE_BRIDGE_PORTS;
+}
 
 export type BridgeErrorCode =
   | 'not_running'
@@ -219,7 +223,7 @@ async function confirmPort(port: number): Promise<PortProbeOutcome> {
  * 等价于应该连接的那条线。二次确认失败的候选（如实例恰好退出）自动回退到
  * 下一个健康候选；全部失败返回带逐端口明细的 `not_running`。
  */
-export async function probeBridge(ports: readonly number[] = BRIDGE_PORTS): Promise<BridgeResult<BridgeProbe>> {
+export async function probeBridge(ports: readonly number[] = bridgePortsForEdition(extensionEdition())): Promise<BridgeResult<BridgeProbe>> {
   const outcomes = await Promise.all(
     ports.map(async (port) => ({ port, ...(await probePort(port)) })),
   );

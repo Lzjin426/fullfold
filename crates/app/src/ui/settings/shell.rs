@@ -2,7 +2,6 @@
 
 use gpui_kit::component::input::Escape;
 
-use super::ambient::settings_rail_ambient_base;
 use super::*;
 use crate::palette::{alpha_mul, mix};
 
@@ -91,7 +90,9 @@ impl AppView {
         #[cfg(target_family = "wasm")]
         {
             let _ = (tab, cx);
-            self.show_notice(crate::i18n::t("在线试玩暂不开放设置，下载桌面端体验完整功能").to_string());
+            self.show_notice(
+                crate::i18n::t("在线试玩暂不开放设置，下载桌面端体验完整功能").to_string(),
+            );
         }
         #[cfg(not(target_family = "wasm"))]
         {
@@ -109,13 +110,8 @@ impl AppView {
             }
             let entering_ext = tab == SettingsTab::Extension
                 && self.window_controls.settings_tab != Some(SettingsTab::Extension);
-            if tab == SettingsTab::Connections
-                && self.window_controls.settings_tab != Some(SettingsTab::Connections)
-            {
-                self.quiet_bin_cache = None;
+            if tab == SettingsTab::Agent && self.window_controls.settings_tab != Some(tab) {
                 self.cli_bin_cache = None;
-                self.quiet_bin_probe();
-                self.fullfold_cli_probe();
             }
             if tab == SettingsTab::Advanced
                 && self.window_controls.settings_tab != Some(SettingsTab::Advanced)
@@ -137,6 +133,7 @@ impl AppView {
             if tab == SettingsTab::Connections
                 && self.window_controls.settings_tab != Some(SettingsTab::Connections)
             {
+                self.quiet_bin_cache = None;
                 self.window_controls.settings_conn_manage = None;
             }
             if tab == SettingsTab::Extension
@@ -266,7 +263,6 @@ impl AppView {
         s: &SettingsStyle,
         tab: SettingsTab,
         active: SettingsTab,
-        connected: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let is_active = tab == active;
@@ -277,12 +273,13 @@ impl AppView {
             SettingsTab::Extension => "set:tab:ext",
             SettingsTab::Storage => "set:tab:storage",
             SettingsTab::Connections => "set:tab:conn",
+            SettingsTab::Agent => "set:tab:agent",
             SettingsTab::Advanced => "set:tab:adv",
             SettingsTab::Guide => "set:tab:guide",
             SettingsTab::About => "set:tab:about",
         };
         let hover = self.hover_value(key);
-        // 当前页：近白微浮卡片（暗色略亮炭灰）+ 极轻投影 + 深墨黑半粗体与实色图标。
+        // 选中项只加一层中性色底。
         let bg = if is_active {
             s.nav_active_bg
         } else {
@@ -291,26 +288,26 @@ impl AppView {
         let fg = if is_active {
             s.text_strong
         } else {
-            mix(s.text2, s.text_strong, hover)
+            mix(s.text, s.text_strong, hover)
         };
         let ic = if is_active {
             s.text_strong
         } else {
-            mix(s.text3, s.text_strong, hover)
+            mix(s.text2, s.text_strong, hover)
         };
 
-        let mut row = h_flex()
+        let row = h_flex()
             .id(key)
             .relative()
-            .h(px(35.))
-            .px(px(12.))
-            .rounded(px(9.))
+            .h(px(29.))
+            .flex_shrink_0()
+            .px(px(9.))
+            .rounded(px(crate::palette::RADIUS_CONTROL))
             .bg(bg)
-            .when(is_active, |d| d.shadow(s.nav_shadow.clone()))
             .items_center()
             .gap(px(10.))
             .cursor_pointer()
-            .child(icon_el(tab.icon(), 16.5, ic))
+            .child(icon_el(tab.icon(), 15., ic))
             .child(
                 div()
                     .flex_1()
@@ -328,20 +325,6 @@ impl AppView {
                     .child(tab.label()),
             );
 
-        match tab {
-            SettingsTab::Extension => {
-                row = row.child(
-                    div()
-                        .flex_shrink_0()
-                        .w(px(6.))
-                        .h(px(6.))
-                        .rounded(px(3.))
-                        .bg(if connected { s.ok_dot } else { s.text3 }),
-                );
-            }
-            _ => {}
-        }
-
         row.on_hover(cx.listener(move |this, h: &bool, _, cx| {
             this.set_hover_target(key, if *h { 1. } else { 0. });
             cx.notify();
@@ -358,7 +341,7 @@ impl AppView {
     ) -> Option<Div> {
         let active_tab = self.window_controls.settings_tab?;
         let p = self.palette;
-        let s = SettingsStyle::for_palette(p.is_dark);
+        let s = SettingsStyle::dialog(p.is_dark);
 
         // 定期刷新扩展连接状态（每 800ms）
         let now = Instant::now();
@@ -370,66 +353,45 @@ impl AppView {
             self.pair_connected = self.pair_connected_now();
             self.pair_conn_at = Some(now);
         }
-        let connected = self.pair_connected;
 
-        // 左侧导航栏：9 项平铺（含独立「使用指南」与底部「关于与更新」）。
-        let mut nav_list = v_flex().gap(px(2.));
+        // 左侧导航栏：平铺（含独立「使用指南」与底部「关于与更新」）。
+        let mut nav_list = v_flex().gap(px(1.)).flex_shrink_0();
         for tab in SETTINGS_TABS {
-            nav_list = nav_list.child(self.settings_nav_item(&s, tab, active_tab, connected, cx));
+            nav_list = nav_list.child(self.settings_nav_item(&s, tab, active_tab, cx));
         }
         // 侧栏底色沿用 `translucent_glass` 开关：关闭时回落到与主页/外部图库一致的中性实底；
         // 打开时按侧栏实际覆盖的可见卡片坐标、滚动与侧栏偏移取局部调色板主色，
         // 降饱和后以三段连续纵向渐变铺在不透明中性底上（不抓屏、不遍历全库、不透出底图边界）。
         let glass_on = crate::palette::glass_enabled() && !window.is_fullscreen();
-        let rail_bg = if glass_on {
-            settings_rail_ambient_base(p.is_dark)
-        } else {
-            p.sidebar
-        };
         let dialog_w = SETTINGS_MODAL_MAX_W.min((self.viewport_w - 32.0).max(320.0));
-        let dialog_h = SETTINGS_MODAL_MAX_H.min((self.viewport_h - 32.0).max(320.0));
-        let rail_radius = crate::palette::inner_border_radius(
-            crate::palette::RADIUS_DIALOG,
-            1.0,
-        );
+        let dialog_h = settings_height(self.viewport_h);
+        let rail_radius = crate::palette::inner_border_radius(crate::palette::RADIUS_DIALOG, 1.0);
+        let rail_w = (dialog_w * 0.25).clamp(148., 168.);
         let ambient: Option<Div> = if glass_on {
-            let stops = self.sample_settings_rail_ambient(dialog_w, dialog_h, 188.0, p.is_dark);
+            let stops = self.sample_settings_rail_ambient(dialog_w, dialog_h, rail_w, p.is_dark);
             Some(
                 v_flex()
                     .absolute()
                     .inset_0()
-                    .child(
-                        div()
-                            .flex_1()
-                            .w_full()
-                            .rounded_tl(px(rail_radius))
-                            .bg(gpui_kit::linear_gradient(
-                                180.0,
-                                gpui_kit::linear_color_stop(stops[0], 0.0),
-                                gpui_kit::linear_color_stop(stops[1], 1.0),
-                            )),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .w_full()
-                            .bg(gpui_kit::linear_gradient(
-                                180.0,
-                                gpui_kit::linear_color_stop(stops[1], 0.0),
-                                gpui_kit::linear_color_stop(stops[2], 1.0),
-                            )),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .w_full()
-                            .rounded_bl(px(rail_radius))
-                            .bg(gpui_kit::linear_gradient(
-                                180.0,
-                                gpui_kit::linear_color_stop(stops[2], 0.0),
-                                gpui_kit::linear_color_stop(stops[3], 1.0),
-                            )),
-                    ),
+                    .child(div().flex_1().w_full().rounded_tl(px(rail_radius)).bg(
+                        gpui_kit::linear_gradient(
+                            180.0,
+                            gpui_kit::linear_color_stop(stops[0], 0.0),
+                            gpui_kit::linear_color_stop(stops[1], 1.0),
+                        ),
+                    ))
+                    .child(div().flex_1().w_full().bg(gpui_kit::linear_gradient(
+                        180.0,
+                        gpui_kit::linear_color_stop(stops[1], 0.0),
+                        gpui_kit::linear_color_stop(stops[2], 1.0),
+                    )))
+                    .child(div().flex_1().w_full().rounded_bl(px(rail_radius)).bg(
+                        gpui_kit::linear_gradient(
+                            180.0,
+                            gpui_kit::linear_color_stop(stops[2], 0.0),
+                            gpui_kit::linear_color_stop(stops[3], 1.0),
+                        ),
+                    )),
             )
         } else {
             None
@@ -437,10 +399,10 @@ impl AppView {
         let nav_col = v_flex()
             .relative()
             .overflow_hidden()
-            .w(px(188.))
+            .w(px(rail_w))
             .h_full()
             .flex_shrink_0()
-            .bg(rail_bg)
+            .bg(s.rail_bg)
             .border_r_1()
             .border_color(s.divider)
             .rounded_l(px(rail_radius))
@@ -448,44 +410,30 @@ impl AppView {
             .child(
                 v_flex()
                     .size_full()
-                    .px(px(12.))
-                    .pb(px(15.))
+                    .px(px(9.))
+                    .pb(px(10.))
                     .child(
                         h_flex()
-                            .h(px(68.))
-                            .px(px(7.))
+                            .h(px(SETTINGS_HEADER_H))
+                            .flex_shrink_0()
+                            .px(px(8.))
                             .items_center()
-                            .gap(px(8.))
                             .child(
                                 div()
-                                    .w(px(24.))
-                                    .h(px(24.))
-                                    .flex_shrink_0()
-                                    .rounded(px(7.))
-                                    .overflow_hidden()
-                                    .child(
-                                        img(super::about::brand_icon())
-                                            .size_full()
-                                            .rounded(px(7.))
-                                            .object_fit(ObjectFit::Cover),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(14.5))
+                                    .text_size(px(15.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(s.text_strong)
-                                    .child("Fullfold"),
-                            )
-                            .child(
-                                div()
-                                    .pl(px(2.))
-                                    .text_size(px(11.))
-                                    .text_color(s.text3)
                                     .child(crate::i18n::t("设置")),
                             ),
                     )
-                    .child(nav_list),
+                    .child(
+                        v_flex()
+                            .id("set:nav")
+                            .flex_1()
+                            .min_h(px(0.))
+                            .overflow_y_scrollbar()
+                            .child(nav_list),
+                    ),
             );
 
         // 右侧正文区
@@ -495,7 +443,8 @@ impl AppView {
             SettingsTab::Shortcuts => self.render_settings_shortcuts(cx),
             SettingsTab::Reader => self.render_settings_reader(cx),
             SettingsTab::Storage => self.render_settings_storage(window, cx),
-            SettingsTab::Connections => self.render_settings_connections(window, cx),
+            SettingsTab::Connections => self.render_settings_connections(cx),
+            SettingsTab::Agent => self.render_settings_agent(cx),
             SettingsTab::Advanced => self.render_settings_advanced(window, cx),
             SettingsTab::Guide => self.render_settings_guide(window, cx),
             SettingsTab::About => self.render_settings_about(cx),
@@ -515,8 +464,8 @@ impl AppView {
                 h_flex()
                     .h(px(SETTINGS_HEADER_H))
                     .flex_shrink_0()
-                    .px(px(26.))
-                    .pl(px(30.))
+                    .pr(px(18.))
+                    .pl(px(24.))
                     .items_center()
                     .justify_between()
                     .gap(px(12.))
@@ -527,7 +476,7 @@ impl AppView {
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .text_ellipsis()
-                            .text_size(px(17.))
+                            .text_size(px(15.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(s.text_strong)
                             .child(active_tab.label()),
@@ -538,9 +487,8 @@ impl AppView {
                             .flex_shrink_0()
                             .w(px(26.))
                             .h(px(26.))
-                            .rounded(px(crate::palette::RADIUS_PILL))
-                            .bg(s.control_bg)
-                            .shadow(s.nav_shadow.clone())
+                            .rounded(px(crate::palette::RADIUS_CONTROL))
+                            .bg(alpha_mul(s.hover, close_hover))
                             .flex()
                             .items_center()
                             .justify_center()
@@ -562,14 +510,13 @@ impl AppView {
             )
             .child(
                 v_flex()
-                    .id("set:body-scroll")
+                    .id(("set:body-scroll", active_tab as usize))
                     .flex_1()
                     .min_h(px(0.))
                     .overflow_y_scrollbar()
-                    .px(px(30.))
-                    .pt(px(2.))
-                    .pb(px(32.))
-                    .child(body),
+                    .px(px(24.))
+                    .pb(px(22.))
+                    .child(body.flex_shrink_0()),
             );
 
         // 语言下拉展开时，点设置弹窗内其他区域只收起下拉，不关弹窗。
@@ -627,7 +574,10 @@ impl AppView {
                 let key = ev.keystroke.key.as_str();
                 if key == "escape" {
                     cx.stop_propagation();
-                    let ime_consumed = this.window_controls.settings_ime_esc_consumed.replace(false);
+                    let ime_consumed = this
+                        .window_controls
+                        .settings_ime_esc_consumed
+                        .replace(false);
                     if !ev.is_held {
                         this.handle_settings_escape(ime_consumed, window, cx);
                     }
@@ -639,29 +589,28 @@ impl AppView {
             }))
             .on_scroll(|_, _, cx| cx.stop_propagation())
             .on_mouse_move(|_, _, cx| cx.stop_propagation())
-            .child(crate::ui::shared::modal_shell::backdrop(hsla(0., 0., 0.04, 0.48)))
+            .child(crate::ui::shared::modal_shell::backdrop(hsla(
+                0.,
+                0.,
+                0.04,
+                if p.is_dark { 0.42 } else { 0.30 },
+            )))
             .child(crate::ui::shared::modal_shell::centered().child(dialog));
         // 语言下拉是脱离文档流的顶层浮层：归一化遮罩盖住整个设置窗，点其他任何
         // 位置（含触发框、页头、选项卡）都只收起下拉；浮层本身由 deferred 画在其上。
         if self.window_controls.settings_language_open {
-            overlay = overlay.child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .occlude()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                            cx.stop_propagation();
-                            #[cfg(feature = "devtools")]
-                            {
-                                this.dev_dirty = true;
-                            }
-                            this.window_controls.settings_language_open = false;
-                            cx.notify();
-                        }),
-                    ),
-            );
+            overlay = overlay.child(div().absolute().inset_0().occlude().on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    #[cfg(feature = "devtools")]
+                    {
+                        this.dev_dirty = true;
+                    }
+                    this.window_controls.settings_language_open = false;
+                    cx.notify();
+                }),
+            ));
         }
         if active_tab == SettingsTab::Shortcuts
             && let Some(conflict) = self.window_controls.shortcut_conflict.clone()
@@ -773,7 +722,12 @@ impl AppView {
             .flex()
             .items_center()
             .justify_center()
-            .bg(hsla(0., 0., 0., if self.palette.is_dark { 0.34 } else { 0.18 }))
+            .bg(hsla(
+                0.,
+                0.,
+                0.,
+                if self.palette.is_dark { 0.34 } else { 0.18 },
+            ))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseDownEvent, window, cx| {

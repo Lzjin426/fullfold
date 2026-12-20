@@ -34,8 +34,8 @@ mod header_ui;
 mod model;
 mod popup;
 mod preview;
-mod preview_model;
 mod preview_extras;
+mod preview_model;
 mod recent_ui;
 mod render;
 mod results_ui;
@@ -45,25 +45,24 @@ mod v3;
 
 pub use batch::{BatchPopupState, PendingFolderMove, SearchBatchKind, search_batch_export_ids};
 pub use filters::{
-    classify_color_hex, item_has_color, item_site_bucket, matches_time, now_ms, ColorBucket,
-    FilterRating, FilterSite, FilterTime, ImageOrientation, ImageSizeBucket, PanelFilters,
-    FILTER_EXTS,
+    ColorBucket, FILTER_EXTS, FilterRating, FilterSite, FilterTime, ImageSizeBucket, PanelFilters,
+    classify_color_hex, item_has_color, item_site_bucket, matches_time, now_ms,
 };
+use model::panel_tab_direction;
 pub use model::{
-    PanelScope, PanelSourceFilter, PanelType, PanelViewState, RecentOpenedEntry,
-    SearchReturnHit, SearchReturnState, count_panel_sources, count_panel_types,
-    effective_panel_query, filter_panel_title_hits, merge_panel_title_hits, ordered_title_indices,
-    panel_browse_active, panel_type_count, panel_view_state, panel_view_state_with_external, parse_panel_query,
+    PanelScope, PanelSourceFilter, PanelType, PanelViewState, RecentOpenedEntry, SearchReturnHit,
+    SearchReturnState, count_panel_sources, count_panel_types, effective_panel_query,
+    filter_panel_title_hits, merge_panel_title_hits, ordered_title_indices, panel_browse_active,
+    panel_type_count, panel_view_state, panel_view_state_with_external, parse_panel_query,
     plan_panel_groups, scope_switch_query, search_multi_button_visible, title_highlight_spans,
 };
-pub use v3::{
-    partition_checked_internal, search_export_overlay_above_search, search_panel_should_expand,
-    sync_search_panel_expand, SearchPanelV3State, SEARCH_COLLAPSE_MS, SEARCH_EXPAND_MS,
-};
-pub(crate) use sources::{SearchSourceRowPlacement, search_source_row_placement};
-use model::panel_tab_direction;
 pub use results_ui::{search_selected_row_y_range, search_selected_scroll_target};
+pub(crate) use sources::{SearchSourceRowPlacement, search_source_row_placement};
 pub use state::{search_scroll_target_for_row, toggle_checked_id};
+pub use v3::{
+    SEARCH_COLLAPSE_MS, SEARCH_EXPAND_MS, SearchPanelV3State, partition_checked_internal,
+    search_export_overlay_above_search, search_panel_should_expand, sync_search_panel_expand,
+};
 
 /// 面板输入去抖；芯片点击等显式动作不等去抖。
 pub const PANEL_DEBOUNCE_MS: u64 = 140;
@@ -164,7 +163,11 @@ impl AppView {
             move |this, _, ev: &InputEvent, _, cx| {
                 if let InputEvent::Change = ev {
                     let next = input.read(cx).value().to_string();
-                    let (composing, rm, now) = (input.read(cx).is_composing(), (cx.reduce_motion() || !crate::motion::ui_motion_enabled()), Instant::now());
+                    let (composing, rm, now) = (
+                        input.read(cx).is_composing(),
+                        (cx.reduce_motion() || !crate::motion::ui_motion_enabled()),
+                        Instant::now(),
+                    );
                     if let Some(panel) = &mut this.navigation.search_panel {
                         if !next.trim().is_empty() {
                             panel.v3.history_open = false;
@@ -239,7 +242,11 @@ impl AppView {
         cx.notify();
     }
 
-    pub(crate) fn focus_or_open_system_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn focus_or_open_system_search(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.video.close_guard_open {
             return;
         }
@@ -261,7 +268,9 @@ impl AppView {
     /// 开始关闭（走收场动画）；焦点还给主网格。
     pub fn close_search_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let reduce_motion = (cx.reduce_motion() || !crate::motion::ui_motion_enabled());
-        let Some(panel) = &mut self.navigation.search_panel else { return; };
+        let Some(panel) = &mut self.navigation.search_panel else {
+            return;
+        };
         if !panel.closing {
             panel.closing = true;
             if reduce_motion {

@@ -1,10 +1,13 @@
 //! Reader pane toolbar.
 
 use super::*;
+use crate::ui::metrics as m;
 
 impl AppView {
     pub(super) fn start_bottom_tag_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder(crate::i18n::t("输入标签名，Enter 添加")));
+        let input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(crate::i18n::t("输入标签名，Enter 添加"))
+        });
         let fh = input.read(cx).focus_handle(cx);
         fh.focus(window, cx);
         let sub = cx.subscribe_in(&input, window, |this, ent, ev: &InputEvent, _, cx| {
@@ -66,18 +69,18 @@ impl AppView {
         let p = self.palette;
         let hover = self.hover_value(key);
         let bg = if active {
-            alpha_mul(p.hover, 0.85)
+            p.accent_soft
         } else if hover > 0.001 {
             alpha_mul(p.hover, hover)
         } else {
             transparent()
         };
-        let fg = tint.unwrap_or(if active { p.text } else { p.text_secondary });
+        let fg = tint.unwrap_or(if active { p.accent } else { p.text_secondary });
         let mut btn = div()
             .id(key.to_string())
             .relative()
-            .w(px(30.))
-            .h(px(28.))
+            .w(px(m::TOOLBAR_PILL_BTN_W))
+            .h(px(m::TOOLBAR_PILL_BTN_H))
             .flex_shrink_0()
             .rounded(px(crate::palette::RADIUS_CONTROL))
             .bg(bg)
@@ -85,7 +88,7 @@ impl AppView {
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .child(icon_el(icon, 15., fg));
+            .child(icon_el(icon, m::ICON_TOOLBAR, fg));
         if let Some(text) = badge {
             btn = btn.child(
                 div()
@@ -114,17 +117,17 @@ impl AppView {
         let p = self.palette;
         let hover = self.hover_value(key);
         let bg = if active {
-            alpha_mul(p.hover, 0.85)
+            p.accent_soft
         } else if hover > 0.001 {
             alpha_mul(p.hover, hover)
         } else {
             transparent()
         };
-        let fg = if active { p.text } else { p.text_secondary };
+        let fg = if active { p.accent } else { p.text_secondary };
         div()
             .id(key.to_string())
-            .w(px(30.))
-            .h(px(28.))
+            .w(px(m::TOOLBAR_PILL_BTN_W))
+            .h(px(m::TOOLBAR_PILL_BTN_H))
             .flex_shrink_0()
             .rounded(px(crate::palette::RADIUS_CONTROL))
             .bg(bg)

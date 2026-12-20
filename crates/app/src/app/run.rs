@@ -189,11 +189,13 @@ pub(super) fn open_main_window_with_focus(
             .iter()
             .map(|d| {
                 let b = d.visible_bounds();
+                let (ox, oy) =
+                    crate::platform::window_geometry::display_origin(d.id());
                 (
                     d.id(),
                     window_state::ScreenRect::new(
-                        b.origin.x.as_f32(),
-                        b.origin.y.as_f32(),
+                        ox + b.origin.x.as_f32(),
+                        oy + b.origin.y.as_f32(),
                         b.size.width.as_f32(),
                         b.size.height.as_f32(),
                     ),
@@ -223,8 +225,13 @@ pub(super) fn open_main_window_with_focus(
     let window_bounds = if screens.is_empty() {
         WindowBounds::centered(None, win_size, cx)
     } else {
+        // GPUI 的 macOS 窗口位置是所在屏幕局部坐标；恢复前减去目标屏原点。
+        let (ox, oy) = screen_ix
+            .and_then(|ix| screens.get(ix))
+            .map(|(id, _)| crate::platform::window_geometry::display_origin(*id))
+            .unwrap_or((0.0, 0.0));
         WindowBounds::Windowed(Bounds {
-            origin: point(px(restored.x), px(restored.y)),
+            origin: point(px(restored.x - ox), px(restored.y - oy)),
             size: size(px(restored.w), px(restored.h)),
         })
     };

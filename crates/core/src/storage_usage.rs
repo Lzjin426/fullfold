@@ -76,7 +76,7 @@ pub fn scan_library(root: &Path, cache: &CacheUsage) -> StorageUsage {
     walk_meta(&meta, 0, &mut budget, &mut content, &mut meta_other);
     usage.images_bytes = content.images;
     usage.clips_bytes = content.clips;
-    usage.other_bytes = meta_other;
+    usage.other_bytes = content.other + meta_other;
     usage
 }
 
@@ -84,11 +84,14 @@ pub fn scan_library(root: &Path, cache: &CacheUsage) -> StorageUsage {
 struct ContentTotals {
     images: u64,
     clips: u64,
+    other: u64,
 }
 
 impl ContentTotals {
     fn add(&mut self, path: &Path, bytes: u64) {
-        if is_image_file(path) {
+        if path.file_name().is_some_and(|name| name == "item.json") {
+            self.other = self.other.saturating_add(bytes);
+        } else if is_image_file(path) {
             self.images = self.images.saturating_add(bytes);
         } else {
             self.clips = self.clips.saturating_add(bytes);
@@ -169,6 +172,7 @@ fn walk_meta(
                 walk_content(&path, Path::new(""), 0, budget, &mut trash);
                 totals.images = totals.images.saturating_add(trash.images);
                 totals.clips = totals.clips.saturating_add(trash.clips);
+                totals.other = totals.other.saturating_add(trash.other);
                 continue;
             }
             walk_meta(&path, depth + 1, budget, totals, other);
@@ -192,15 +196,18 @@ mod tests {
         let root = dir.path();
         let meta = crate::meta_dir(root);
         std::fs::create_dir_all(meta.join("cache/thumbs")).unwrap();
-        std::fs::create_dir_all(meta.join("trash/item-1")).unwrap();
-        std::fs::create_dir_all(meta.join("items/item-1")).unwrap();
+        std::fs::create_dir_all(root.join("2026/2026-12/item-1")).unwrap();
+        std::fs::create_dir_all(meta.join("trash/item-2")).unwrap();
         std::fs::create_dir_all(root.join("inbox")).unwrap();
         std::fs::write(root.join("inbox/photo.JPG"), vec![0u8; 1000]).unwrap();
         std::fs::write(root.join("inbox/article.md"), vec![0u8; 300]).unwrap();
         std::fs::write(meta.join("cache/thumbs/t.jpg"), vec![0u8; 700]).unwrap();
         std::fs::write(meta.join("index.db"), vec![0u8; 50]).unwrap();
-        std::fs::write(meta.join("items/item-1/item.json"), vec![0u8; 40]).unwrap();
-        std::fs::write(meta.join("trash/item-1/photo.png"), vec![0u8; 200]).unwrap();
+        // 真实布局：item.json 位于 <根>/YYYY/YYYY-MM/<id>/ 内容目录与回收站条目目录内。
+        std::fs::write(root.join("2026/2026-12/item-1/item.json"), vec![0u8; 40]).unwrap();
+        std::fs::write(meta.join("trash/item-2/item.json"), vec![0u8; 30]).unwrap();
+        std::fs::write(meta.join("trash/item-2/photo.png"), vec![0u8; 200]).unwrap();
+        std::fs::write(meta.join("library.json"), vec![0u8; 25]).unwrap();
 
         let cache = CacheUsage {
             thumbs_bytes: 700,
@@ -208,12 +215,12 @@ mod tests {
         };
         let usage = scan_library(root, &cache);
         assert_eq!(usage.images_bytes, 1000 + 200);
-        assert_eq!(usage.clips_bytes, 300);
+        assert_eq!(usage.clips_bytes, 300, "item.json 不应计入剪藏内容");
         assert_eq!(usage.cache_bytes, 750);
-        assert_eq!(usage.other_bytes, 40);
+        assert_eq!(usage.other_bytes, 40 + 30 + 25);
         assert_eq!(
             usage.total_bytes(),
-            1000 + 200 + 300 + 750 + 40
+            1000 + 200 + 300 + 750 + 40 + 30 + 25
         );
     }
 

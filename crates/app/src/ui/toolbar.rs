@@ -97,14 +97,7 @@ impl AppView {
         let hover = self.hover_value(key);
         let combo = crate::ui::shortcuts::command_combo_label("search.panel");
         let active = self.navigation.search_panel.is_some();
-        let bg = if active {
-            p.accent_soft
-        } else if hover > 0.001 {
-            alpha_mul(p.hover, hover)
-        } else {
-            transparent()
-        };
-        // 与同级胶囊内按钮一致：悬停抬到主墨色，激活用强调色。
+        let bg = crate::ui::shared::pill::pill_button_bg(active, true, hover, &p);
         let fg = crate::ui::shared::pill::pill_icon_fg(active, true, hover, &p);
         let mut btn = h_flex()
             .id(key)
@@ -114,19 +107,19 @@ impl AppView {
             .focus_visible(move |style| style.border_color(p.accent))
             .relative()
             .h(px(metrics::TOOLBAR_PILL_BTN_H))
-            .gap(px(5.))
+            .gap(px(metrics::SPACE_6))
             .rounded(px(crate::palette::RADIUS_PILL))
             .bg(bg)
             .items_center()
             .justify_center()
             .cursor_pointer()
             .when(compact, |d| d.w(px(metrics::TOOLBAR_PILL_BTN_W)).px(px(0.)))
-            .when(!compact, |d| d.px(px(8.)))
+            .when(!compact, |d| d.px(px(metrics::SPACE_8)))
             .child(icon_el(IconName::Search, metrics::ICON_TOOLBAR, fg));
         if !compact {
             btn = btn.child(
                 div()
-                    .text_size(px(11.5))
+                    .text_size(px(metrics::TEXT_CAPTION))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(fg)
                     .child(crate::i18n::t("搜索")),
@@ -174,7 +167,7 @@ impl AppView {
             self.active_tip(),
             key,
             TipPlacement::BelowRight,
-            crate::i18n::t("搜索"),
+            crate::i18n::t("全局搜索"),
             Some(&combo),
         )
     }
@@ -215,7 +208,7 @@ impl AppView {
             .h(px(52.))
             .pl(px(left_pad))
             .pr(px(right_pad))
-            .gap(px(6.))
+            .gap(px(metrics::SPACE_8))
             .items_center()
             .bg(linear_gradient(
                 180.0,
@@ -289,7 +282,7 @@ impl AppView {
         }
 
         if self.space == AppSpace::Gallery {
-            // 左侧空白拖拽区：与右侧对称，拖拽/滚轮照旧，点击不穿透到画廊清选中。
+            // 内容区标题居中，后退胶囊保持在标题左侧的独立区域。
             bar = bar.child(
                 div()
                     .flex_1()
@@ -299,7 +292,7 @@ impl AppView {
             );
         }
 
-        // 视图标题（剪藏三栏靠左对齐；图库宽画廊居中对齐；点击平滑滚回顶部）
+        // 当前位置紧邻历史导航，空白拖动区域统一留在标题与右侧工具组之间。
         // Quiet 仓库同样用这一枚标题胶囊：河马图标 + 仓库名 + 张数。
         {
             let key = "tb:viewpill";
@@ -382,7 +375,7 @@ impl AppView {
             } else {
                 total
             };
-            let title_px = if self.space == AppSpace::Clips { 6.0 } else { 10.0 };
+            let title_px = metrics::SPACE_6;
             bar = bar.child(
                 div()
                     .id(key)

@@ -35,14 +35,11 @@ impl AppView {
 
         // —— 顶部栏 ——
         // 单选真实图片（非外部）在右侧提供定位 / 打开详情 / 更多操作；
-        // 多选提供「取消多选」× 按钮；右侧仍为 Windows 窗口控制三键预留避让留白。
+        // 多选提供更多操作与「取消多选」× 按钮；右侧仍为 Windows 窗口控制三键预留避让留白。
         let is_multi = self.collection.selection.len() > 1;
         let is_external_sel = self.selection_has_external();
         let in_trash = self.navigation.nav == NavSel::Trash;
-        let single_image_id: Option<ItemId> = if !is_multi
-            && !is_external_sel
-            && self.collection.selection.len() == 1
-        {
+        let single_image_id: Option<ItemId> = if !is_multi && !is_external_sel && self.collection.selection.len() == 1 {
             self.collection
                 .sel_item
                 .as_ref()
@@ -53,7 +50,7 @@ impl AppView {
         };
         {
             let header_title = if is_multi {
-                crate::i18n::tf("已选 {} 张", &[("0", format!("{}", self.collection.selection.len()))])
+                crate::i18n::tf("已选 {} 项", &[("0", format!("{}", self.collection.selection.len()))])
             } else if in_trash {
                 crate::i18n::t("回收站").to_string()
             } else {
@@ -80,9 +77,14 @@ impl AppView {
                         .font_weight(FontWeight::SEMIBOLD)
                         .line_height(relative(metrics::LH_TITLE))
                         .text_color(p.text)
-                        .child(header_title),
+                        .child(div().min_w(px(0.)).truncate().child(header_title)),
                 );
             if is_multi && !is_external_sel {
+                if !in_trash {
+                    if let Some(id) = self.collection.selection.first() {
+                        header = header.child(self.inspector_more_button(id.clone(), cx));
+                    }
+                }
                 header = header.child(
                     self.inspector_header_icon_btn("insp:hdr:clear-multi", IconName::X, cx)
                         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
@@ -95,7 +97,7 @@ impl AppView {
                 );
             } else if !in_trash {
                 if let Some(img_id) = single_image_id.clone() {
-                    header = header.child(self.render_single_image_header_tools(img_id, in_trash, cx));
+                    header = header.child(self.render_single_image_header_tools(img_id, cx));
                 }
             }
             outer = outer.child(header);
@@ -111,10 +113,11 @@ impl AppView {
 
         if self.collection.selection.is_empty() {
             col = col.child(
-                div()
+                v_flex()
                     .pt(px(40.))
-                    .flex()
-                    .justify_center()
+                    .gap(px(metrics::SPACE_8))
+                    .items_center()
+                    .child(icon_el(IconName::FolderOpen, metrics::ICON_EMPTY, p.text_tertiary))
                     .text_size(px(metrics::TEXT_BODY))
                     .text_color(p.text_tertiary)
                     .child(crate::i18n::t("选择素材以查看详细信息")),
@@ -130,24 +133,23 @@ impl AppView {
             return outer;
         }
 
-        // 多选模式（操作条固定在滚动区上方；顺序：叠卡预览 → 评分 → 文件夹 → 标签）
+        // 多选与单图保持相同的预览、操作、归属顺序。
         if is_multi {
-            outer = outer.child(self.render_pinned_multi_actions(cx));
-            col = col.child(self.render_multi_header(window, cx));
-            if !in_trash {
-                let mut multi_meta = v_flex()
-                    .pt(px(12.))
-                    .border_t_1()
-                    .border_color(p.divider)
-                    .gap(px(metrics::SPACE_12));
-                if self.rating_selection().is_some() {
-                    multi_meta = multi_meta.child(self.render_inspector_rating(cx));
-                }
-                multi_meta = multi_meta
-                    .child(self.render_folders_section(true, window, cx))
-                    .child(self.render_tags_section(true, window, cx));
-                col = col.child(multi_meta);
+            col = col
+                .child(self.render_multi_header(window, cx))
+                .child(self.render_multi_actions(cx));
+            let mut multi_meta = v_flex()
+                .pt(px(12.))
+                .border_t_1()
+                .border_color(p.divider)
+                .gap(px(metrics::SPACE_12));
+            if self.rating_selection().is_some() {
+                multi_meta = multi_meta.child(self.render_inspector_rating(cx));
             }
+            multi_meta = multi_meta
+                .child(self.render_folders_section(true, window, cx))
+                .child(self.render_tags_section(true, window, cx));
+            col = col.child(multi_meta);
             outer = outer.child(self.wrap_inspector_column(col));
             return outer;
         }
@@ -171,19 +173,22 @@ impl AppView {
         let is_article = item.kind == crate::api::ItemKind::Article;
         let is_image = item.kind == crate::api::ItemKind::Image;
         let is_video = item.kind == crate::api::ItemKind::Video;
-        let video_summary = self.collection.items.iter().find(|summary| summary.id == item.id && summary.platform.is_some()).cloned();
+        let video_summary = self
+            .collection
+            .items
+            .iter()
+            .find(|summary| summary.id == item.id && summary.platform.is_some())
+            .cloned();
         // 文章只有真封面才配预览；没有封面时绝不渲染占位灰框。
         let has_cover = item
             .cover
             .as_deref()
             .map(|cover| !cover.trim().is_empty())
             .unwrap_or(false);
-        let preview_visible = show_inspector_preview(self.modal.overlay.as_ref().map(|ov| ov.mode))
-            && (!is_article || has_cover);
+        let preview_visible =
+            show_inspector_preview(self.modal.overlay.as_ref().map(|ov| ov.mode)) && (!is_article || has_cover);
 
-        // 单选真实图片走 v9 专用布局（顶部固定操作条 + 预览/标题/色板/归属/详情/EXIF）。
         if is_image {
-            outer = outer.child(self.render_pinned_image_actions(item.id.clone(), in_trash, cx));
             col = self.append_single_image_v9_sections(col, &item, &exif, preview_visible, window, cx);
             outer = outer.child(self.wrap_inspector_column(col));
             return outer;
@@ -195,15 +200,10 @@ impl AppView {
             None
         };
         // 卡片内盒宽高（16px 列内边距 + 1px 边框内）：图片贴满四角时才需要内圆角。
-        let preview_img_radius =
-            preview_image_radius(item.width, item.height, crate::INSPECTOR_W - 34.0, 182.0);
+        let preview_img_radius = crate::ui::widgets::media_inner_radius(crate::palette::RADIUS_CARD, 1.0);
 
         // 预览图（详情工作区打开时不重复展示，检查器直接进入色板与元数据）
-        let c0 = item
-            .palette
-            .first()
-            .map(|c| hex_to_hsla(c))
-            .unwrap_or(p.subtle);
+        let c0 = item.palette.first().map(|c| hex_to_hsla(c)).unwrap_or(p.subtle);
         let c1 = item.palette.get(2).map(|c| hex_to_hsla(c)).unwrap_or(c0);
         let preview_id = item.id.clone();
         if preview_visible {
@@ -221,8 +221,8 @@ impl AppView {
                 .cursor_pointer()
                 .children(preview_thumb.map(|path| {
                     // 统一等比缩放进 184 高预览框：竖版封面完整显示，留边由色板渐变兜底。
-                    // 有留边时图片不给自身圆角（见 preview_image_radius），避免留边上刻出弧形缺口。
-                    crate::ui::widgets::asset_img(path.as_path())
+                    // 图片始终使用与外壳一致的内圆角，避免加载或失败态露出直角底层。
+                    crate::ui::widgets::rounded_asset_img(path.as_path(), crate::palette::RADIUS_CARD, 1.0)
                         .size_full()
                         .rounded(px(preview_img_radius))
                         .object_fit(ObjectFit::Contain)
@@ -279,7 +279,11 @@ impl AppView {
                     self.insp_action_btn(
                         "insp:act:open",
                         IconName::ExternalLink,
-                        if is_video { crate::i18n::t("播放") } else { crate::i18n::t("打开") },
+                        if is_video {
+                            crate::i18n::t("播放")
+                        } else {
+                            crate::i18n::t("打开")
+                        },
                         false,
                     )
                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
@@ -358,9 +362,15 @@ impl AppView {
                                     this.request_query(true);
                                     this.hist_push();
                                     this.show_notice(if added {
-                                        crate::i18n::tf("已加入颜色条件 {hex_search}", &[("hex_search", format!("{}", hex_search))])
+                                        crate::i18n::tf(
+                                            "已加入颜色条件 {hex_search}",
+                                            &[("hex_search", format!("{}", hex_search))],
+                                        )
                                     } else {
-                                        crate::i18n::tf("已移除颜色条件 {hex_search}", &[("hex_search", format!("{}", hex_search))])
+                                        crate::i18n::tf(
+                                            "已移除颜色条件 {hex_search}",
+                                            &[("hex_search", format!("{}", hex_search))],
+                                        )
                                     });
                                     cx.notify();
                                 }),
@@ -423,19 +433,18 @@ impl AppView {
                     .into_any_element()
             };
 
-            col = col.child(
-                h_flex()
-                    .gap(px(8.))
-                    .items_start()
-                    .child(title_block),
-            );
+            col = col.child(h_flex().gap(px(8.)).items_start().child(title_block));
         }
 
         // 多行备注（Enter 换行，Cmd/Ctrl+Enter 或失焦保存）
         {
-            let mut note_sec =
-                v_flex().gap(px(metrics::SPACE_6)).child(section_label(crate::i18n::t("备注"), &p));
-            if matches!(self.interaction.editing.as_ref().map(|e| e.field), Some(EditField::Note)) {
+            let mut note_sec = v_flex()
+                .gap(px(metrics::SPACE_6))
+                .child(section_label(crate::i18n::t("备注"), &p));
+            if matches!(
+                self.interaction.editing.as_ref().map(|e| e.field),
+                Some(EditField::Note)
+            ) {
                 if let Some(ed) = &self.interaction.editing {
                     if let EditInput::Multi(ta) = &ed.input {
                         note_sec = note_sec.child(Textarea::new(ta)).child(
@@ -466,11 +475,7 @@ impl AppView {
                         .bg(p.subtle)
                         .text_size(px(metrics::TEXT_BODY))
                         .line_height(relative(metrics::LH_BODY))
-                        .text_color(if is_empty {
-                            p.text_tertiary
-                        } else {
-                            p.text_secondary
-                        })
+                        .text_color(if is_empty { p.text_tertiary } else { p.text_secondary })
                         .cursor_text()
                         .child(note_text)
                         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
@@ -483,8 +488,9 @@ impl AppView {
 
         // 来源链接（支持原地编辑 + 一键在浏览器打开）
         {
-            let mut url_sec =
-                v_flex().gap(px(metrics::SPACE_6)).child(section_label(crate::i18n::t("来源链接"), &p));
+            let mut url_sec = v_flex()
+                .gap(px(metrics::SPACE_6))
+                .child(section_label(crate::i18n::t("来源链接"), &p));
             if matches!(
                 self.interaction.editing.as_ref().map(|e| e.field),
                 Some(EditField::SourceUrl)
@@ -513,11 +519,7 @@ impl AppView {
                                 .flex_1()
                                 .min_w(px(0.))
                                 .text_size(px(metrics::TEXT_BODY))
-                                .text_color(if url_opt.is_some() {
-                                    p.accent
-                                } else {
-                                    p.text_tertiary
-                                })
+                                .text_color(if url_opt.is_some() { p.accent } else { p.text_tertiary })
                                 .text_ellipsis()
                                 .cursor_text()
                                 .child(
@@ -540,16 +542,9 @@ impl AppView {
                                 .items_center()
                                 .justify_center()
                                 .cursor_pointer()
-                                .child(icon_el(
-                                    IconName::ExternalLink,
-                                    metrics::ICON_ROW,
-                                    p.accent,
-                                ))
+                                .child(icon_el(IconName::ExternalLink, metrics::ICON_ROW, p.accent))
                                 .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                                    this.set_hover_target(
-                                        "insp:url-open",
-                                        if *h { 1. } else { 0. },
-                                    );
+                                    this.set_hover_target("insp:url-open", if *h { 1. } else { 0. });
                                     cx.notify();
                                 }))
                                 .on_click(move |_, _, _| {
@@ -597,10 +592,16 @@ impl AppView {
                 info_card = info_card.child(self.detail_row(crate::i18n::t("发布于"), date.to_string()));
             }
             if item.reading_min > 0 {
-                info_card = info_card.child(self.detail_row(crate::i18n::t("阅读时长"), crate::i18n::tf("{} 分钟", &[("0", format!("{}", item.reading_min))])));
+                info_card = info_card.child(self.detail_row(
+                    crate::i18n::t("阅读时长"),
+                    crate::i18n::tf("{} 分钟", &[("0", format!("{}", item.reading_min))]),
+                ));
             }
             info_card = info_card
-                .child(self.detail_row(crate::i18n::t("划词标注"), crate::i18n::tf("{} 条", &[("0", format!("{}", item.highlights.len()))])))
+                .child(self.detail_row(
+                    crate::i18n::t("划词标注"),
+                    crate::i18n::tf("{} 条", &[("0", format!("{}", item.highlights.len()))]),
+                ))
                 .child(self.detail_row(crate::i18n::t("正文大小"), fmt_size(item.bytes)))
                 .child(self.detail_row(crate::i18n::t("添加于"), fmt_datetime_cn(item.added_at)));
             if !item.failed_images.is_empty() {
@@ -621,11 +622,23 @@ impl AppView {
                 let ready = video.video_ready;
                 col = col.child(self.render_video_info_section(&item, &p, ready));
                 col = col.child(
-                    self.insp_action_btn("insp:video-action", IconName::Video, if ready { crate::i18n::t("播放视频") } else { crate::i18n::t("下载视频") }, false)
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            if ready { this.bg.send(Job::OpenVideo(id.clone())); }
-                            else { this.start_video_download(id.clone(), cx); }
-                        })),
+                    self.insp_action_btn(
+                        "insp:video-action",
+                        IconName::Video,
+                        if ready {
+                            crate::i18n::t("播放视频")
+                        } else {
+                            crate::i18n::t("下载视频")
+                        },
+                        false,
+                    )
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        if ready {
+                            this.bg.send(Job::OpenVideo(id.clone()));
+                        } else {
+                            this.start_video_download(id.clone(), cx);
+                        }
+                    })),
                 );
             }
             col = col.child(self.render_article_export_button(&item, cx));

@@ -116,6 +116,8 @@ FORBIDDEN_PREFIXES = (
     ".wrangler/",
     "website/demo/",
     "extension/dist/",
+    "extension/dist-dev/",
+    "extension/dist-release/",
     "dist/",
     "dist-preview/",
     "dist-release.",
@@ -453,6 +455,11 @@ def _has_round(chain: str) -> bool:
     return any(method in chain for method in ROUND_METHODS)
 
 
+def _is_rounded_media_helper(chunk: str, img_at: int) -> bool:
+    """`rounded_asset_img(` 是共享媒体原语，内部已按 `inner_border_radius` 施加圆角。"""
+    return chunk[:img_at].endswith("rounded_asset_")
+
+
 def _chain_head(expr: str) -> str:
     """容器自身的顶层链：到第一个顶层 `.child(` / `.children(` 为止。
 
@@ -675,6 +682,9 @@ def check_gpui_rounding(text: str) -> list[tuple[int, str]]:
                 img_at = chunk.find("img(", pos)
                 if img_at < 0:
                     break
+                if _is_rounded_media_helper(chunk, img_at):
+                    pos = img_at + 4
+                    continue
                 chain = _chain_text(masked, start + img_at)
                 if not _has_round(chain) and not exempt:
                     line_at = start + img_at
@@ -723,6 +733,9 @@ def check_gpui_rounding(text: str) -> list[tuple[int, str]]:
                     img_at = chunk.find("img(", pos)
                     if img_at < 0:
                         break
+                    if _is_rounded_media_helper(chunk, img_at):
+                        pos = img_at + 4
+                        continue
                     if not _has_round(_chain_text(masked, start + img_at)):
                         problems.append(
                             (
@@ -1391,6 +1404,8 @@ def self_test() -> int:
     expect("拦截 p12 证书", bool(check_forbidden_path("keys/app.p12")))
     expect("拦截 pfx 证书", bool(check_forbidden_path("keys/app.pfx")))
     expect("拦截扩展产物", bool(check_forbidden_path("extension/dist/x.js")))
+    expect("拦截扩展开发快照", bool(check_forbidden_path("extension/dist-dev/x.js")))
+    expect("拦截扩展正式快照", bool(check_forbidden_path("extension/dist-release/x.js")))
     for label, sample in (
         (".oil-ui/", ".oil-ui/state.json"),
         (".claude/", ".claude/settings.json"),
@@ -1430,6 +1445,8 @@ def self_test() -> int:
     plain_img = "div().rounded(px(10.)).overflow_hidden().child(img(p))"
     expect("圆角容器内未配内圆角的 img 被拦截", bool(check_gpui_rounding(plain_img)))
     expect("圆角容器内已配内圆角的 img 放行", not check_gpui_rounding(rounded_img))
+    helper_img = "div().rounded(px(10.)).overflow_hidden().child(crate::ui::widgets::rounded_asset_img(p, 10.0, 2.0))"
+    expect("共享圆角媒体助手在圆角容器内放行", not check_gpui_rounding(helper_img))
     expect(
         "行尾豁免标记放行直角 img",
         not check_gpui_rounding(plain_img + "; // " + ROUND_OK),
@@ -1626,15 +1643,17 @@ box_el = box_el.children(img(p));
             check_gpui_modal_edges,
         ),
         (
-            "overlay QuickLook header",
-            "crates/app/src/ui/overlay/preview.rs",
-            """            .gap(px(6.))
-            .items_center()
-            .border_b_1()""",
-            """            .gap(px(6.))
-            .items_center()
-            .bg(p.raised)
-            .border_b_1()""",
+            "export dialog header",
+            "crates/app/src/ui/quiet_modal/dialog.rs",
+            """        let header = h_flex()
+            .flex_shrink_0()
+            .w_full()
+            .h(px(46.))""",
+            """        let header = h_flex()
+            .bg(s.raised)
+            .flex_shrink_0()
+            .w_full()
+            .h(px(46.))""",
             check_gpui_modal_edges,
         ),
         (
@@ -1658,7 +1677,7 @@ box_el = box_el.children(img(p));
             "crates/app/src/ui/content/rows.rs",
             """                    crate::ui::widgets::asset_img(path.as_path())
                         .size_full()
-                        .rounded_t(px(inner_border_radius(10.0, 1.0)))
+                        .rounded_t(px(inner_border_radius(RADIUS_BUTTON, 1.0)))
                         .object_fit(ObjectFit::Cover)""",
             """                    crate::ui::widgets::asset_img(path.as_path())
                         .size_full()
@@ -1736,7 +1755,7 @@ box_el = box_el.children(img(p));
     content_fallback = content_source.replace(
         """                    crate::ui::widgets::asset_img(path.as_path())
                         .size_full()
-                        .rounded_t(px(inner_border_radius(10.0, 1.0)))
+                        .rounded_t(px(inner_border_radius(RADIUS_BUTTON, 1.0)))
                         .object_fit(ObjectFit::Cover)""",
         """                    crate::ui::widgets::asset_img(path.as_path())
                         .size_full()

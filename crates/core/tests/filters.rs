@@ -424,3 +424,26 @@ fn same_source_retry_repairs_stale_sqlite_index_without_touching_tags() {
     assert_eq!(backend.item(&id_a).unwrap().tags, vec!["keep-me".to_string()]);
     assert_eq!(backend.item(&id_b).unwrap().source_path.as_deref(), Some(src_other.as_str()));
 }
+
+#[test]
+fn import_with_source_path_expands_directory_like_plain_paths() {
+    let tmp = TempDir::new().unwrap();
+    let lib = Fullfold::open(&tmp.path().join("lib")).unwrap();
+    let dir = tmp.path().join("sources");
+    write_source(&dir.join("nested"), "one.png", [11, 22, 33, 255]);
+    write_source(&dir, "two.png", [44, 55, 66, 255]);
+    let src = "apple-photo://DIR/L0/001";
+    let rep = lib
+        .import(
+            vec![ImportSource::Paths(vec![dir]).with_source_path(src)],
+            &mut |_| {},
+        )
+        .unwrap();
+    assert_eq!(rep.imported, 2, "failed={:?}", rep.failed);
+    assert!(rep.failed.is_empty());
+    let page = lib.query(&Filter::default(), Sort::AddedDesc, 0, 10).unwrap();
+    assert_eq!(page.total, 2);
+    for item in &page.items {
+        assert_eq!(lib.item(&item.id).unwrap().source_path.as_deref(), Some(src));
+    }
+}

@@ -448,12 +448,16 @@ fn export_obsidian_items_with(
     };
     if plain_folder && (missing_images > 0 || remote_images > 0) {
         let (w, r, m) = (written_images.to_string(), remote_images.to_string(), missing_images.to_string());
-        msg = match (remote_images > 0, missing_images > 0) {
-            (true, false) => crate::i18n::tf("已导出：已写 {written} 张本地图，{remote} 张仅留链接", &[("written", w), ("remote", r)]),
-            (false, true) => crate::i18n::tf("已导出：已写 {written} 张本地图，{missing} 张缺失", &[("written", w), ("missing", m)]),
-            (true, true) => crate::i18n::tf("已导出：写 {written} 本地、{remote} 链接、{missing} 缺失", &[("written", w), ("remote", r), ("missing", m)]),
-            (false, false) => msg,
+        let stats = match (remote_images > 0, missing_images > 0) {
+            (true, false) => crate::i18n::tf("已写 {written} 张本地图，{remote} 张仅留链接", &[("written", w), ("remote", r)]),
+            (false, true) => crate::i18n::tf("已写 {written} 张本地图，{missing} 张缺失", &[("written", w), ("missing", m)]),
+            (true, true) => crate::i18n::tf("写 {written} 本地、{remote} 链接、{missing} 缺失", &[("written", w), ("remote", r), ("missing", m)]),
+            (false, false) => String::new(),
         };
+        if !stats.is_empty() {
+            msg.push_str("；");
+            msg.push_str(&stats);
+        }
     } else if missing_images > 0 {
         msg.push_str(&crate::i18n::tf(
             "（另有 {n} 张缺失图片未导出）",

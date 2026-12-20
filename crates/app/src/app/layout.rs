@@ -7,6 +7,7 @@ impl AppView {
     pub fn reset_pane_widths(&mut self, cx: &mut Context<Self>) {
         self.chrome.sidebar_w = SIDEBAR_W;
         self.chrome.clip_feed_w = CLIP_FEED_W;
+        self.set_inspector_width(INSPECTOR_W);
         if !self.chrome.sidebar_collapsed {
             self.chrome.sidebar_spring.snap(self.chrome.sidebar_w);
         }
@@ -106,13 +107,9 @@ impl AppView {
                 0.0
             } else {
                 // macOS 收起侧栏时，红绿灯 + 展开钮 + 标题 + 按钮组需要至少 300px 防裁切
-                let min_feed = if cfg!(target_os = "macos") && self.chrome.sidebar_collapsed {
-                    300.0
-                } else {
-                    CLIP_FEED_MIN_W
-                };
+                let min_feed = self.feed_min_width();
                 // 信息栏展开时先压缩列表、再压缩阅读区，避免阅读区跌破可读宽度。
-                let max_feed = (window_width - sb - insp - 380.0).max(min_feed);
+                let max_feed = (window_width - sb - insp - super::pane_resize::READER_MIN).max(min_feed);
                 self.chrome.clip_feed_w
                     .clamp(min_feed, CLIP_FEED_MAX_W.min(max_feed))
             }

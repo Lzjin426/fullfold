@@ -11,7 +11,7 @@ impl AppView {
     /// 进入页面检测一次，安装进度由后台消息就地更新；全程无轮询。
     pub(super) fn render_video_section(&mut self, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
-        let s = SettingsStyle::for_palette(p.is_dark);
+        let s = SettingsStyle::dialog(p.is_dark);
         let install_ui = self
             .video
             .install
@@ -20,9 +20,8 @@ impl AppView {
         let detect_hover = self.hover_value("set:conn:vg-recheck");
         let open_hover = self.hover_value("set:conn:vg-open");
 
-        let recheck_button = |hover: f32| {
-            ghost_button(&s, "set:conn:vg-recheck", crate::i18n::t("重新检测"), hover)
-        };
+        let recheck_button =
+            |hover: f32| ghost_button(&s, "set:conn:vg-recheck", crate::i18n::t("重新检测"), hover);
 
         let mut rows: Vec<Div> = Vec::new();
 
@@ -54,14 +53,14 @@ impl AppView {
                             .whitespace_nowrap()
                             .text_size(px(11.5))
                             .text_color(p.danger)
-                            .child(crate::i18n::tf("检测失败：{error}", &[("error", format!("{}", error))])),
+                            .child(crate::i18n::tf(
+                                "检测失败：{error}",
+                                &[("error", format!("{}", error))],
+                            )),
                     );
                 let btn = recheck_button(detect_hover)
                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                        this.set_hover_target(
-                            "set:conn:vg-recheck",
-                            if *h { 1. } else { 0. },
-                        );
+                        this.set_hover_target("set:conn:vg-recheck", if *h { 1. } else { 0. });
                         cx.notify();
                     }))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -84,8 +83,35 @@ impl AppView {
                                 "extract" => crate::i18n::t("解压中…").to_string(),
                                 "retry" => crate::i18n::t("网络重试中…").to_string(),
                                 _ => match total.filter(|total| *total > 0) {
-                                    Some(total) => crate::i18n::tf("下载中 {} / {}", &[("0", format!("{}", crate::video_intake::bytes_label(downloaded))), ("1", format!("{}", crate::video_intake::bytes_label(total)))]),
-                                    None => crate::i18n::tf("下载中 {}", &[("0", format!("{}", crate::video_intake::bytes_label(downloaded)))]),
+                                    Some(total) => crate::i18n::tf(
+                                        "下载中 {} / {}",
+                                        &[
+                                            (
+                                                "0",
+                                                format!(
+                                                    "{}",
+                                                    crate::video_intake::bytes_label(downloaded)
+                                                ),
+                                            ),
+                                            (
+                                                "1",
+                                                format!(
+                                                    "{}",
+                                                    crate::video_intake::bytes_label(total)
+                                                ),
+                                            ),
+                                        ],
+                                    ),
+                                    None => crate::i18n::tf(
+                                        "下载中 {}",
+                                        &[(
+                                            "0",
+                                            format!(
+                                                "{}",
+                                                crate::video_intake::bytes_label(downloaded)
+                                            ),
+                                        )],
+                                    ),
                                 },
                             }
                         }
@@ -96,10 +122,14 @@ impl AppView {
                             .map(|version| format!(" · v{version}"))
                             .unwrap_or_default();
                         match row.kind {
-                            Some(InstalledKind::Imported) => {
-                                crate::i18n::tf("已导入本地版本{version}", &[("version", format!("{}", version))])
-                            }
-                            _ => crate::i18n::tf("已安装{version}", &[("version", format!("{}", version))]),
+                            Some(InstalledKind::Imported) => crate::i18n::tf(
+                                "已导入本地版本{version}",
+                                &[("version", format!("{}", version))],
+                            ),
+                            _ => crate::i18n::tf(
+                                "已安装{version}",
+                                &[("version", format!("{}", version))],
+                            ),
                         }
                     } else if row.system_path.is_some() {
                         crate::i18n::t("已找到本机版本，可直接使用").to_string()
@@ -107,14 +137,22 @@ impl AppView {
                         let size = row
                             .bytes
                             .map(crate::video_intake::bytes_label)
-                            .map(|size| crate::i18n::tf(" · 约 {size}", &[("size", format!("{}", size))]))
+                            .map(|size| {
+                                crate::i18n::tf(" · 约 {size}", &[("size", format!("{}", size))])
+                            })
                             .unwrap_or_default();
                         let version = row
                             .version
                             .as_deref()
                             .map(|version| format!(" · v{version}"))
                             .unwrap_or_default();
-                        crate::i18n::tf("未安装{version}{size}", &[("version", format!("{}", version)), ("size", format!("{}", size))])
+                        crate::i18n::tf(
+                            "未安装{version}{size}",
+                            &[
+                                ("version", format!("{}", version)),
+                                ("size", format!("{}", size)),
+                            ],
+                        )
                     };
                     let path_text = row
                         .path
@@ -127,17 +165,24 @@ impl AppView {
                         if !cancelling {
                             let cancel_hover = self.hover_value("set:conn:vg-cancel");
                             action = action.child(
-                                ghost_button(&s, "set:conn:vg-cancel", crate::i18n::t("取消"), cancel_hover)
-                                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                                        this.set_hover_target(
-                                            "set:conn:vg-cancel",
-                                            if *h { 1. } else { 0. },
-                                        );
-                                        cx.notify();
-                                    }))
-                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                ghost_button(
+                                    &s,
+                                    "set:conn:vg-cancel",
+                                    crate::i18n::t("取消"),
+                                    cancel_hover,
+                                )
+                                .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                    this.set_hover_target(
+                                        "set:conn:vg-cancel",
+                                        if *h { 1. } else { 0. },
+                                    );
+                                    cx.notify();
+                                }))
+                                .on_click(cx.listener(
+                                    |this, _: &ClickEvent, _, cx| {
                                         this.cancel_video_engine_install(cx);
-                                    })),
+                                    },
+                                )),
                             );
                         }
                         if stage == "download"
@@ -197,9 +242,11 @@ impl AppView {
                                 this.set_hover_target(import_key, if *h { 1. } else { 0. });
                                 cx.notify();
                             }))
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                this.start_video_engine_import(tool, cx);
-                            })),
+                            .on_click(cx.listener(
+                                move |this, _: &ClickEvent, _, cx| {
+                                    this.start_video_engine_import(tool, cx);
+                                },
+                            )),
                         );
                     }
 
@@ -237,27 +284,18 @@ impl AppView {
                         && let Some(total) = total.filter(|total| *total > 0)
                     {
                         rows.push(
-                            div()
-                                .px(px(12.))
-                                .py(px(6.))
-                                .child(
+                            div().px(px(12.)).py(px(6.)).child(
+                                div().w_full().h(px(2.)).rounded(px(1.)).bg(s.hover).child(
                                     div()
-                                        .w_full()
                                         .h(px(2.))
                                         .rounded(px(1.))
-                                        .bg(s.hover)
-                                        .child(
-                                            div()
-                                                .h(px(2.))
-                                                .rounded(px(1.))
-                                                .w(relative(
-                                                    (downloaded.min(total) as f32
-                                                        / total as f32)
-                                                        .clamp(0.0, 1.0),
-                                                ))
-                                                .bg(s.ink),
-                                        ),
+                                        .w(relative(
+                                            (downloaded.min(total) as f32 / total as f32)
+                                                .clamp(0.0, 1.0),
+                                        ))
+                                        .bg(s.ink),
                                 ),
+                            ),
                         );
                     }
                 }
@@ -272,10 +310,7 @@ impl AppView {
                         retry_hover,
                     )
                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                        this.set_hover_target(
-                            "set:conn:vg-retry",
-                            if *h { 1. } else { 0. },
-                        );
+                        this.set_hover_target("set:conn:vg-retry", if *h { 1. } else { 0. });
                         cx.notify();
                     }))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -292,9 +327,7 @@ impl AppView {
                                         report
                                             .rows
                                             .iter()
-                                            .find(|row| {
-                                                !row.installed && row.system_path.is_none()
-                                            })
+                                            .find(|row| !row.installed && row.system_path.is_none())
                                             .map(|row| row.tool)
                                     })
                                 })
@@ -302,46 +335,50 @@ impl AppView {
                             .unwrap_or(EngineTool::YtDlp);
                         this.start_video_engine_install(tool, cx);
                     }));
-                    rows.push(div().child(
-                        v_flex()
-                            .px(px(12.))
-                            .py(px(8.))
-                            .gap(px(6.))
-                            .child(
-                                div()
-                                    .text_size(px(11.))
-                                    .line_height(relative(1.45))
-                                    .text_color(p.danger)
-                                    .child(error),
-                            )
-                            .child(retry_btn),
-                    ));
+                    rows.push(
+                        div().child(
+                            v_flex()
+                                .px(px(12.))
+                                .py(px(8.))
+                                .gap(px(6.))
+                                .child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .line_height(relative(1.45))
+                                        .text_color(p.danger)
+                                        .child(error),
+                                )
+                                .child(retry_btn),
+                        ),
+                    );
                 }
 
                 // 底部引擎目录与维护动作（保持最后一行无底线）。
-                let open_btn = ghost_button(&s, "set:conn:vg-open", crate::i18n::t("打开文件夹"), open_hover)
-                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                        this.set_hover_target("set:conn:vg-open", if *h { 1. } else { 0. });
-                        cx.notify();
-                    }))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        // 网页演示没有本机引擎目录。
-                        #[cfg(not(target_family = "wasm"))]
-                        {
-                            let dir = crate::video_extras::engines_dir();
-                            let _ = std::fs::create_dir_all(&dir);
-                            this.bg.send(crate::bg::Job::OpenPath(dir));
-                        }
-                        #[cfg(target_family = "wasm")]
-                        let _ = this;
-                        cx.notify();
-                    }));
+                let open_btn = ghost_button(
+                    &s,
+                    "set:conn:vg-open",
+                    crate::i18n::t("打开文件夹"),
+                    open_hover,
+                )
+                .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                    this.set_hover_target("set:conn:vg-open", if *h { 1. } else { 0. });
+                    cx.notify();
+                }))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    // 网页演示没有本机引擎目录。
+                    #[cfg(not(target_family = "wasm"))]
+                    {
+                        let dir = crate::video_extras::engines_dir();
+                        let _ = std::fs::create_dir_all(&dir);
+                        this.bg.send(crate::bg::Job::OpenPath(dir));
+                    }
+                    #[cfg(target_family = "wasm")]
+                    let _ = this;
+                    cx.notify();
+                }));
                 let recheck_btn = recheck_button(detect_hover)
                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                        this.set_hover_target(
-                            "set:conn:vg-recheck",
-                            if *h { 1. } else { 0. },
-                        );
+                        this.set_hover_target("set:conn:vg-recheck", if *h { 1. } else { 0. });
                         cx.notify();
                     }))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {

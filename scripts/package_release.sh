@@ -109,7 +109,7 @@ if [[ "$ONLY_EXT" -eq 1 ]]; then
   if [[ "$SKIP_BUILD" -eq 0 ]]; then
     echo "==> Building Chromium MV3 browser extension (release manifest, no dev marker)..."
     # 正式产物固定去除开发 version_name；即使 shell 里留有开发环境变量也不影响。
-    (cd "$ROOT_DIR/extension" && FULLFOLD_EXTENSION_RELEASE=1 npm run build)
+    (cd "$ROOT_DIR/extension" && npm run build:release)
   fi
 
   EXT_DIST="${ROOT_DIR}/extension/dist"

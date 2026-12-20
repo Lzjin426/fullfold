@@ -4,15 +4,15 @@
 //! come from this module so both tabs stay visually identical and 0px-jump on swap.
 
 use super::*;
-use crate::palette::{mix, transparent, RADIUS_PILL};
+use crate::palette::{mix, transparent};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::scroll::{Scrollable, ScrollableElement};
 
 pub(super) const FORM_KEY_W: f32 = 60.0;
 pub(super) const FORM_KEY_FONT: f32 = 12.0;
 pub(super) const FORM_KEY_GAP: f32 = 7.0;
-pub(super) const FORM_ROW_H: f32 = 43.0;
-pub(super) const TITLE_KEY_W: f32 = 66.0;
+pub(super) use crate::ui::metrics::DIALOG_FORM_ROW_H as FORM_ROW_H;
+pub(super) const TITLE_KEY_W: f32 = FORM_KEY_W + TRIGGER_PAD_X;
 pub(super) const TRIGGER_H: f32 = 31.0;
 pub(super) const TRIGGER_PAD_X: f32 = 6.0;
 
@@ -216,22 +216,27 @@ pub(super) fn popover_item_left_with_sub(
     sub: Option<String>,
     active: bool,
 ) -> Div {
-    let mut name = h_flex().flex_1().min_w(px(0.)).gap(px(6.)).items_center().child(
-        div()
-            .flex_1()
-            .min_w(px(0.))
-            .overflow_hidden()
-            .whitespace_nowrap()
-            .text_ellipsis()
-            .text_size(px(12.5))
-            .font_weight(if active {
-                FontWeight::MEDIUM
-            } else {
-                FontWeight::NORMAL
-            })
-            .text_color(s.text)
-            .child(label),
-    );
+    let mut name = h_flex()
+        .flex_1()
+        .min_w(px(0.))
+        .gap(px(6.))
+        .items_center()
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_size(px(12.5))
+                .font_weight(if active {
+                    FontWeight::MEDIUM
+                } else {
+                    FontWeight::NORMAL
+                })
+                .text_color(s.text)
+                .child(label),
+        );
     if let Some(sub) = sub {
         name = name.child(
             div()
@@ -418,7 +423,9 @@ pub(super) fn folder_row(
     hover: f32,
     locked: bool,
 ) -> Stateful<Div> {
-    folder_tree_row(s, key, label, indent, active, hover, locked, None, None, false)
+    folder_tree_row(
+        s, key, label, indent, active, hover, locked, None, None, false,
+    )
 }
 
 /// 目录树行：固定宽度折叠槽 + 目录图标 + 仅当前目录名（绝不平摊斜杠路径）。
@@ -435,11 +442,7 @@ pub(super) fn folder_tree_row(
     on_toggle: Option<Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
     muted: bool,
 ) -> Stateful<Div> {
-    let mut left = h_flex()
-        .flex_1()
-        .min_w(px(0.))
-        .gap(px(7.))
-        .items_center();
+    let mut left = h_flex().flex_1().min_w(px(0.)).gap(px(7.)).items_center();
     if let Some(expanded) = chevron {
         let chevron_hover_bg = s.hover;
         let mut btn = div()
@@ -542,24 +545,7 @@ pub(super) fn pop_empty(s: &ExportStyle, text: &str) -> Div {
 
 /// Monochrome ink switch matching the primary CTA (export dialog only).
 pub(super) fn mono_switch(s: &ExportStyle, on: bool) -> Div {
-    div()
-        .w(px(32.))
-        .h(px(19.))
-        .flex_shrink_0()
-        .rounded(px(12.))
-        .p(px(2.))
-        .bg(if on { s.switch_on } else { s.switch_off })
-        .flex()
-        .items_center()
-        .when(on, |d| d.justify_end())
-        .child(
-            div()
-                .w(px(15.))
-                .h(px(15.))
-                .rounded(px(RADIUS_PILL))
-                .bg(s.switch_knob)
-                .shadow(s.knob_shadow.clone()),
-        )
+    ink_toggle(s.is_dark, on)
 }
 
 /// Light outlined secondary button shell (footer cancel / empty-state actions).
@@ -569,27 +555,20 @@ pub(super) fn secondary_button(
     hover: f32,
     enabled: bool,
 ) -> Stateful<Div> {
-    h_flex()
-        .id(key.to_string())
-        .relative()
-        .h(px(29.))
+    button_surface(key, s.is_dark, true, enabled)
         .min_w(px(62.))
-        .px(px(12.))
-        .rounded(px(10.))
         .border_1()
         .border_color(s.border_soft)
-        .bg(mix(s.modal_bg, s.surface_hover, if enabled { hover } else { 0. }))
-        .items_center()
-        .justify_center()
-        .gap(px(5.))
-        .text_size(px(12.5))
-        .font_weight(FontWeight::MEDIUM)
+        .bg(mix(
+            s.modal_bg,
+            s.surface_hover,
+            if enabled { hover } else { 0. },
+        ))
         .text_color(if enabled {
             mix(s.text, s.ink, hover)
         } else {
             s.text3
         })
-        .when(enabled, |d| d.cursor_pointer())
 }
 
 /// Monochrome ink primary button shell (footer export).
@@ -599,34 +578,18 @@ pub(super) fn primary_button(
     hover: f32,
     enabled: bool,
 ) -> Stateful<Div> {
-    h_flex()
-        .id(key.to_string())
-        .relative()
-        .h(px(29.))
+    button_surface(key, s.is_dark, true, enabled)
         .min_w(px(62.))
-        .px(px(12.))
-        .rounded(px(10.))
         .bg(if enabled {
             mix(s.ink, s.ink_hover, hover)
         } else {
             alpha_mul(s.ink, 0.25)
         })
-        .items_center()
-        .justify_center()
-        .gap(px(5.))
-        .text_size(px(12.5))
-        .font_weight(FontWeight::MEDIUM)
         .text_color(if enabled { s.ink_fg } else { s.text3 })
-        .when(enabled, |d| d.cursor_pointer())
 }
 
 /// Quiet footer aux text link ("Save as import file…").
-pub(super) fn aux_link(
-    s: &ExportStyle,
-    key: &str,
-    hover: f32,
-    enabled: bool,
-) -> Stateful<Div> {
+pub(super) fn aux_link(s: &ExportStyle, key: &str, hover: f32, enabled: bool) -> Stateful<Div> {
     h_flex()
         .id(key.to_string())
         .relative()

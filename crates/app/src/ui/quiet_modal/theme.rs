@@ -21,6 +21,7 @@ fn shadow(color: Hsla, x: f32, y: f32, blur: f32, spread: f32) -> BoxShadow {
 
 #[derive(Clone)]
 pub(super) struct ExportStyle {
+    pub is_dark: bool,
     pub modal_bg: Hsla,
     pub tile_bg: Hsla,
     pub surface: Hsla,
@@ -39,9 +40,6 @@ pub(super) struct ExportStyle {
     pub ink: Hsla,
     pub ink_hover: Hsla,
     pub ink_fg: Hsla,
-    pub switch_off: Hsla,
-    pub switch_on: Hsla,
-    pub switch_knob: Hsla,
     pub badge_bg: Hsla,
     pub quiet: Hsla,
     pub obsidian: Hsla,
@@ -49,13 +47,22 @@ pub(super) struct ExportStyle {
     pub scrim: Hsla,
     pub dialog_shadow: Vec<BoxShadow>,
     pub popover_shadow: Vec<BoxShadow>,
-    pub knob_shadow: Vec<BoxShadow>,
+}
+
+pub(crate) fn note_brand_colors(dark: bool) -> (Hsla, Hsla) {
+    if dark {
+        (hex(0x60A5FA), hex(0xA78BFA))
+    } else {
+        (hex(0x2679FF), hex(0x8957EE))
+    }
 }
 
 impl ExportStyle {
     pub(super) fn for_palette(is_dark: bool) -> Self {
+        let (quiet, obsidian) = note_brand_colors(is_dark);
         if is_dark {
             Self {
+                is_dark,
                 modal_bg: hex(0x1E2024),
                 tile_bg: hex(0x30333A),
                 surface: hex(0x292C32),
@@ -74,12 +81,9 @@ impl ExportStyle {
                 ink: hex(0xF1F3F7),
                 ink_hover: hex(0xFFFFFF),
                 ink_fg: hex(0x141518),
-                switch_off: with_alpha(0x888993, 0.33),
-                switch_on: hex(0xEEF0F4),
-                switch_knob: hex(0x16171A),
                 badge_bg: with_alpha(0xFFFFFF, 0.08),
-                quiet: hex(0x60A5FA),
-                obsidian: hex(0xA78BFA),
+                quiet,
+                obsidian,
                 folder: hex(0x38BDF8),
                 scrim: hsla(0., 0., 0., 0.48),
                 dialog_shadow: vec![
@@ -90,10 +94,10 @@ impl ExportStyle {
                     shadow(hsla(0., 0., 0., 0.54), 0., 16., 38., 0.),
                     shadow(with_alpha(0xFFFFFF, 0.10), 0., 0., 0., 1.),
                 ],
-                knob_shadow: vec![shadow(hsla(0., 0., 0., 0.22), 0., 1., 2.5, 0.)],
             }
         } else {
             Self {
+                is_dark,
                 modal_bg: hex(0xFFFFFF),
                 tile_bg: hex(0xFFFFFF),
                 surface: hex(0xF6F7F9),
@@ -112,12 +116,9 @@ impl ExportStyle {
                 ink: hex(0x18181C),
                 ink_hover: hex(0x2C2D33),
                 ink_fg: hex(0xFFFFFF),
-                switch_off: with_alpha(0x888993, 0.33),
-                switch_on: hex(0x18181C),
-                switch_knob: hex(0xFFFFFF),
                 badge_bg: with_alpha(0x0F172A, 0.055),
-                quiet: hex(0x2679FF),
-                obsidian: hex(0x8957EE),
+                quiet,
+                obsidian,
                 folder: hex(0x368FEE),
                 scrim: hsla(0., 0., 0., 0.28),
                 dialog_shadow: vec![
@@ -130,7 +131,6 @@ impl ExportStyle {
                     shadow(with_alpha(0x0F172A, 0.06), 0., 2., 6., 0.),
                     shadow(with_alpha(0x0F172A, 0.075), 0., 0., 0., 1.),
                 ],
-                knob_shadow: vec![shadow(hsla(0., 0., 0., 0.22), 0., 1., 2.5, 0.)],
             }
         }
     }

@@ -1,7 +1,4 @@
-//! 图库真实图片（单选）与多选信息栏 v9 布局辅助：
-//! - 顶栏快捷图标按钮（单选：定位 / 打开详情 / 更多操作；多选：取消多选）
-//! - 滚动区上方固定操作栏（复制 / 导出 / 删除；回收站为恢复 / 彻底删除）
-//! - 单选真实图片内容顺序：预览图 → 标题与作者 → 色带 → 文件夹 / 标签 / 备注 → 评分与出处 → 图片详情（含来源链接）→ EXIF
+//! 单图和多选先展示内容，再提供复制与导出。删除统一走顶栏的素材菜单。
 
 use super::*;
 use crate::api::Item;
@@ -29,132 +26,57 @@ impl AppView {
             .justify_center()
             .cursor_pointer()
             .bg(alpha_mul(p.hover, hover))
-            .child(icon_el(
-                icon,
-                14.5,
-                mix(p.text_secondary, p.text, hover),
-            ))
+            .child(icon_el(icon, 14.5, mix(p.text_secondary, p.text, hover)))
             .on_hover(cx.listener(move |this, h: &bool, _, cx| {
                 this.set_hover_target(key, if *h { 1. } else { 0. });
                 cx.notify();
             }))
     }
 
-    /// 滚动区上方固定操作条：单选真实图片（复制 / 导出 / 删除；回收站为恢复 / 彻底删除）。
-    pub(super) fn render_pinned_image_actions(
-        &self,
-        item_id: ItemId,
-        in_trash: bool,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let mut row = h_flex().px(px(16.)).pb(px(12.)).gap(px(6.)).flex_shrink_0();
-        if in_trash {
-            let id_restore = item_id.clone();
-            let id_purge = item_id;
-            row = row
-                .child(
-                    self.insp_action_btn("insp:act:restore", IconName::RotateCcw, crate::i18n::t("恢复"), false)
-                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                            this.set_hover_target("insp:act:restore", if *h { 1. } else { 0. });
-                            cx.notify();
-                        }))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.bg.send(Job::Restore(vec![id_restore.clone()]));
-                            this.show_notice(crate::i18n::t("已恢复选中素材").into());
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    self.insp_action_btn("insp:act:purge", IconName::Trash, crate::i18n::t("彻底删除"), true)
-                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                            this.set_hover_target("insp:act:purge", if *h { 1. } else { 0. });
-                            cx.notify();
-                        }))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.open_confirm_purge_dialog(vec![id_purge.clone()], cx);
-                        })),
-                );
-            return row;
-        }
+    fn render_image_actions(&self, item_id: ItemId, cx: &mut Context<Self>) -> Div {
         let id_copy = item_id.clone();
-        let id_exp = item_id.clone();
-        let id_del = item_id;
-        row.child(
-            self.insp_action_btn("insp:act:copy", IconName::Copy, crate::i18n::t("复制"), false)
-                .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                    this.set_hover_target("insp:act:copy", if *h { 1. } else { 0. });
-                    cx.notify();
-                }))
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, _| {
-                    this.bg.send(Job::CopyItems(vec![id_copy.clone()]));
-                })),
-        )
-        .child(
-            self.insp_action_btn("insp:act:exp", IconName::Download, crate::i18n::t("导出"), false)
-                .relative()
-                .child(crate::ui::shared::tile_rects::tile_rect_probe(&self.navigation.tile_rects, "insp:act:exp".into()))
-                .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                    this.set_hover_target("insp:act:exp", if *h { 1. } else { 0. });
-                    cx.notify();
-                }))
-                .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
-                    let pos = ev.position();
-                    this.open_image_export_popover(vec![id_exp.clone()], (pos.x.into(), pos.y.into()), Some("insp:act:exp"), cx);
-                })),
-        )
-        .child(
-            self.insp_action_btn("insp:act:del", IconName::Trash, crate::i18n::t("删除"), true)
-                .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                    this.set_hover_target("insp:act:del", if *h { 1. } else { 0. });
-                    cx.notify();
-                }))
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.request_trash(vec![id_del.clone()], cx);
-                })),
-        )
+        let id_exp = item_id;
+        h_flex()
+            .gap(px(INSP_ACTION_GAP))
+            .flex_shrink_0()
+            .child(
+                self.insp_action_btn("insp:act:copy", IconName::Copy, crate::i18n::t("复制"), false)
+                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                        this.set_hover_target("insp:act:copy", if *h { 1. } else { 0. });
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, _| {
+                        this.bg.send(Job::CopyItems(vec![id_copy.clone()]));
+                    })),
+            )
+            .child(
+                self.insp_action_btn("insp:act:exp", IconName::Download, crate::i18n::t("导出"), false)
+                    .relative()
+                    .child(crate::ui::shared::tile_rects::tile_rect_probe(
+                        &self.navigation.tile_rects,
+                        "insp:act:exp".into(),
+                    ))
+                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                        this.set_hover_target("insp:act:exp", if *h { 1. } else { 0. });
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                        let pos = ev.position();
+                        this.open_image_export_popover(
+                            vec![id_exp.clone()],
+                            (pos.x.into(), pos.y.into()),
+                            Some("insp:act:exp"),
+                            cx,
+                        );
+                    })),
+            )
     }
 
-    /// 滚动区上方固定操作条：多选批量操作（带跨库/外部条目拦截）。
-    pub(super) fn render_pinned_multi_actions(&self, cx: &mut Context<Self>) -> Div {
-        let mut wrap = v_flex().px(px(16.)).pb(px(12.)).gap(px(6.)).flex_shrink_0();
+    pub(super) fn render_multi_actions(&self, cx: &mut Context<Self>) -> Div {
+        let mut wrap = v_flex().gap(px(INSP_ACTION_GAP)).flex_shrink_0();
         let ids = self.collection.selection.clone();
-        if self.navigation.nav == NavSel::Trash {
-            let ids_restore = ids.clone();
-            let ids_purge = ids;
-            for row in wrapped_action_rows(vec![
-                self.insp_action_btn("multi:restore", IconName::RotateCcw, crate::i18n::t("恢复"), false)
-                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                        this.set_hover_target("multi:restore", if *h { 1. } else { 0. });
-                        cx.notify();
-                    }))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        if !ids_restore.is_empty() && !selection_has_external_ids(&ids_restore) {
-                            this.bg.send(Job::Restore(ids_restore.clone()));
-                            this.show_notice(crate::i18n::t("已恢复选中素材").into());
-                            cx.notify();
-                        }
-                    })),
-                self.insp_action_btn("multi:purge", IconName::Trash, crate::i18n::t("彻底删除"), true)
-                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                        this.set_hover_target("multi:purge", if *h { 1. } else { 0. });
-                        cx.notify();
-                    }))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        if !ids_purge.is_empty() && !selection_has_external_ids(&ids_purge) {
-                            this.open_confirm_purge_dialog(ids_purge.clone(), cx);
-                        }
-                    })),
-            ]) {
-                wrap = wrap.child(row);
-            }
-            return wrap;
-        }
         let ids_copy = ids.clone();
         let ids_exp = ids.clone();
-        let ids_del = ids.clone();
-        let ids_file = ids.clone();
-        let ids_arch = ids.clone();
-        let ids_unarch = ids;
         let n_status = self.collection.selection.len();
         let mut actions = vec![
             self.insp_action_btn("multi:copy", IconName::Copy, crate::i18n::t("复制"), false)
@@ -169,17 +91,27 @@ impl AppView {
                 })),
             self.insp_action_btn("multi:exp", IconName::Download, crate::i18n::t("导出"), false)
                 .relative()
-                .child(crate::ui::shared::tile_rects::tile_rect_probe(&self.navigation.tile_rects, "multi:exp".into()))
+                .child(crate::ui::shared::tile_rects::tile_rect_probe(
+                    &self.navigation.tile_rects,
+                    "multi:exp".into(),
+                ))
                 .on_hover(cx.listener(|this, h: &bool, _, cx| {
                     this.set_hover_target("multi:exp", if *h { 1. } else { 0. });
                     cx.notify();
                 }))
                 .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                     let pos = ev.position();
-                    this.open_image_export_popover(ids_exp.clone(), (pos.x.into(), pos.y.into()), Some("multi:exp"), cx);
+                    this.open_image_export_popover(
+                        ids_exp.clone(),
+                        (pos.x.into(), pos.y.into()),
+                        Some("multi:exp"),
+                        cx,
+                    );
                 })),
         ];
         if self.navigation.nav == NavSel::Inbox {
+            let ids_file = ids.clone();
+            let ids_arch = ids;
             actions.push(
                 self.insp_action_btn("multi:file", IconName::Check, crate::i18n::t("完成整理"), false)
                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
@@ -214,85 +146,81 @@ impl AppView {
                         }
                     })),
             );
-        }
-        if self.navigation.nav == NavSel::Archived {
+        } else if self.navigation.nav == NavSel::Archived {
+            let ids_unarch = ids;
             actions.push(
-                self.insp_action_btn("multi:unarchive", IconName::ArchiveRestore, crate::i18n::t("取消归档"), false)
-                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                        this.set_hover_target("multi:unarchive", if *h { 1. } else { 0. });
-                        cx.notify();
-                    }))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        if !selection_has_external_ids(&ids_unarch) {
-                            this.set_status_for(
-                                ids_unarch.clone(),
-                                ItemStatus::Filed,
-                                crate::i18n::tf("已取消归档 {n_status} 项", &[("n_status", format!("{n_status}"))]),
-                                cx,
-                            );
-                        }
-                    })),
-            );
-        }
-        actions.push(
-            self.insp_action_btn("multi:del", IconName::Trash, crate::i18n::t("删除"), true)
+                self.insp_action_btn(
+                    "multi:unarchive",
+                    IconName::ArchiveRestore,
+                    crate::i18n::t("取消归档"),
+                    false,
+                )
                 .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                    this.set_hover_target("multi:del", if *h { 1. } else { 0. });
+                    this.set_hover_target("multi:unarchive", if *h { 1. } else { 0. });
                     cx.notify();
                 }))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.request_trash(ids_del.clone(), cx);
+                    if !selection_has_external_ids(&ids_unarch) {
+                        this.set_status_for(
+                            ids_unarch.clone(),
+                            ItemStatus::Filed,
+                            crate::i18n::tf("已取消归档 {n_status} 项", &[("n_status", format!("{n_status}"))]),
+                            cx,
+                        );
+                    }
                 })),
-        );
-        for row in wrapped_action_rows(actions) {
+            );
+        }
+        for row in wrapped_action_rows(actions, self.chrome.inspector_spring.value) {
             wrap = wrap.child(row);
         }
         wrap
     }
 
-    /// 打开单选图片顶栏「更多操作」菜单（复用现有 `ContextMenuKind::Item`）。
-    pub(super) fn render_single_image_header_tools(
-        &self,
-        item_id: ItemId,
-        in_trash: bool,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let mut tools = h_flex().gap(px(2.)).items_center().flex_shrink_0();
-        if !in_trash {
-            let id_reveal = item_id.clone();
-            let id_detail = item_id.clone();
-            tools = tools
-                .child(
-                    self.inspector_header_icon_btn("insp:hdr:reveal", IconName::FolderOpen, cx)
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, _| {
-                            this.bg.send(Job::RevealInFinder(id_reveal.clone()));
-                        })),
-                )
-                .child(
-                    self.inspector_header_icon_btn("insp:hdr:detail", IconName::Expand, cx)
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            if let Some(ix) = this.collection.items.iter().position(|i| i.id == id_detail) {
-                                this.open_detail(ix, cx);
-                                cx.notify();
-                            }
-                        })),
-                );
-        }
-        let id_more = item_id;
-        tools.child(
-            self.inspector_header_icon_btn("insp:hdr:more", IconName::Ellipsis, cx)
-                .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
-                    let pos = ev.position();
-                    this.show_context_menu(ContextMenu {
-                        kind: ContextMenuKind::Item(id_more.clone()),
-                        pos,
-                    });
-                    cx.notify();
-                })),
-        )
+    pub(super) fn render_single_image_header_tools(&self, item_id: ItemId, cx: &mut Context<Self>) -> Div {
+        let id_reveal = item_id.clone();
+        let id_detail = item_id.clone();
+        h_flex()
+            .gap(px(2.))
+            .items_center()
+            .flex_shrink_0()
+            .child(
+                self.inspector_header_icon_btn("insp:hdr:reveal", IconName::FolderOpen, cx)
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, _| {
+                        this.bg.send(Job::RevealInFinder(id_reveal.clone()));
+                    })),
+            )
+            .child(
+                self.inspector_header_icon_btn("insp:hdr:detail", IconName::Expand, cx)
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        if let Some(ix) = this.collection.items.iter().position(|i| i.id == id_detail) {
+                            this.open_detail(ix, cx);
+                            cx.notify();
+                        }
+                    })),
+            )
+            .child(self.inspector_more_button(item_id, cx))
+            .child(
+                self.inspector_header_icon_btn("insp:hdr:close", IconName::X, cx)
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.set_inspector_open(false);
+                        cx.notify();
+                    })),
+            )
     }
 
-    /// 单选真实图片内容区（按 v9 `#gallery` 顺序：预览 → 标题/作者 → 色板 → 文件夹/标签/备注 → 图片详情 → EXIF）。
+    pub(super) fn inspector_more_button(&self, id_more: ItemId, cx: &mut Context<Self>) -> Stateful<Div> {
+        self.inspector_header_icon_btn("insp:hdr:more", IconName::Ellipsis, cx)
+            .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                let pos = ev.position();
+                this.show_context_menu(ContextMenu {
+                    kind: ContextMenuKind::Item(id_more.clone()),
+                    pos,
+                });
+                cx.notify();
+            }))
+    }
+
     pub(super) fn append_single_image_v9_sections(
         &mut self,
         mut col: Stateful<Div>,
@@ -307,8 +235,7 @@ impl AppView {
         // 1. 预览图（点击直接空格快看；右下角悬停显露快看徽标）
         if preview_visible {
             let preview_thumb = self.thumb_for(&item.id, 1024);
-            let preview_img_radius =
-                preview_image_radius(item.width, item.height, crate::INSPECTOR_W - 34.0, 182.0);
+            let preview_img_radius = crate::ui::widgets::media_inner_radius(crate::palette::RADIUS_CARD, 1.0);
             let c0 = item.palette.first().map(|c| hex_to_hsla(c)).unwrap_or(p.subtle);
             let c1 = item.palette.get(2).map(|c| hex_to_hsla(c)).unwrap_or(c0);
             let preview_id = item.id.clone();
@@ -326,7 +253,7 @@ impl AppView {
                 .overflow_hidden()
                 .cursor_pointer()
                 .children(preview_thumb.map(|path| {
-                    crate::ui::widgets::asset_img(path.as_path())
+                    crate::ui::widgets::rounded_asset_img(path.as_path(), crate::palette::RADIUS_CARD, 1.0)
                         .size_full()
                         .rounded(px(preview_img_radius))
                         .object_fit(ObjectFit::Contain)
@@ -399,17 +326,23 @@ impl AppView {
                     div()
                         .flex_1()
                         .min_w(px(0.))
-                        .text_size(px(15.5))
+                        .text_size(px(metrics::TEXT_TITLE_M))
+                        .line_clamp(2)
+                        .overflow_hidden()
                         .font_weight(FontWeight::SEMIBOLD)
                         .line_height(relative(1.45))
                         .text_color(p.text)
-                        .child(item.title.clone()),
+                        .child(if item.title.trim().is_empty() {
+                            crate::i18n::t("未命名").to_string()
+                        } else {
+                            item.title.clone()
+                        }),
                 )
                 .child(
                     div()
                         .pt(px(4.))
                         .flex_shrink_0()
-                        .opacity(0.28 + 0.72 * title_hover)
+                        .opacity(0.68 + 0.32 * title_hover)
                         .child(icon_el(IconName::Pencil, 12.5, p.text_tertiary)),
                 )
                 .on_hover(cx.listener(|this, h: &bool, _, cx| {
@@ -421,12 +354,13 @@ impl AppView {
                 }))
                 .into_any_element()
         };
-        let mut head_meta = v_flex().mt(px(4.)).gap(px(3.)).child(title_block);
+        let mut head_meta = v_flex().gap(px(metrics::SPACE_4)).child(title_block);
         if let Some(author) = image_author(item.author.as_deref()) {
             head_meta = head_meta.child(
                 div()
-                    .text_size(px(12.))
-                    .text_color(p.text_tertiary)
+                    .text_size(px(metrics::TEXT_CAPTION))
+                    .truncate()
+                    .text_color(p.text_secondary)
                     .child(author.to_string()),
             );
         }
@@ -484,9 +418,15 @@ impl AppView {
                                         this.request_query(true);
                                         this.hist_push();
                                         this.show_notice(if added {
-                                            crate::i18n::tf("已加入颜色条件 {hex_search}", &[("hex_search", format!("{hex_search}"))])
+                                            crate::i18n::tf(
+                                                "已加入颜色条件 {hex_search}",
+                                                &[("hex_search", format!("{hex_search}"))],
+                                            )
                                         } else {
-                                            crate::i18n::tf("已移除颜色条件 {hex_search}", &[("hex_search", format!("{hex_search}"))])
+                                            crate::i18n::tf(
+                                                "已移除颜色条件 {hex_search}",
+                                                &[("hex_search", format!("{hex_search}"))],
+                                            )
                                         });
                                         cx.notify();
                                     }),
@@ -516,6 +456,8 @@ impl AppView {
             }
             col = col.child(pal_block);
         }
+
+        col = col.child(self.render_image_actions(item.id.clone(), cx));
 
         // 4. 归属与备注（上细线分隔：文件夹 → 标签 → 备注）
         let note_sec = self.render_note_section(item, cx);
@@ -605,6 +547,7 @@ impl AppView {
                     .child(
                         div()
                             .id("edit-url")
+                            .text_right()
                             .flex_1()
                             .min_w(px(0.))
                             .text_size(px(metrics::TEXT_BODY))
@@ -648,9 +591,13 @@ impl AppView {
 
     pub(super) fn render_note_section(&mut self, item: &Item, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
-        let mut note_sec =
-            v_flex().gap(px(metrics::SPACE_6)).child(section_label(crate::i18n::t("备注"), &p));
-        if matches!(self.interaction.editing.as_ref().map(|e| e.field), Some(EditField::Note)) {
+        let mut note_sec = v_flex()
+            .gap(px(metrics::SPACE_6))
+            .child(section_label(crate::i18n::t("备注"), &p));
+        if matches!(
+            self.interaction.editing.as_ref().map(|e| e.field),
+            Some(EditField::Note)
+        ) {
             if let Some(ed) = &self.interaction.editing {
                 if let EditInput::Multi(ta) = &ed.input {
                     note_sec = note_sec.child(Textarea::new(ta)).child(
@@ -674,11 +621,15 @@ impl AppView {
             note_sec = note_sec.child(
                 div()
                     .id("edit-note")
+                    .min_h(px(metrics::CONTROL_STD * 1.5))
+                    .border_1()
+                    .border_color(p.card_border)
+                    .hover(|d| d.border_color(p.border))
                     .w_full()
                     .px(px(10.))
                     .py(px(8.))
                     .rounded(px(crate::palette::RADIUS_CONTROL))
-                    .bg(p.subtle)
+                    .bg(p.raised)
                     .text_size(px(metrics::TEXT_BODY))
                     .line_height(relative(metrics::LH_BODY))
                     .text_color(if is_empty { p.text_tertiary } else { p.text_secondary })
@@ -713,7 +664,11 @@ impl AppView {
                 .cursor_pointer()
                 .child(section_label(crate::i18n::t("EXIF 拍摄参数"), &p))
                 .child(icon_el(
-                    if open { IconName::ChevronDown } else { IconName::ChevronRight },
+                    if open {
+                        IconName::ChevronDown
+                    } else {
+                        IconName::ChevronRight
+                    },
                     metrics::ICON_ROW,
                     mix(p.text_tertiary, p.text_secondary, hover),
                 ))

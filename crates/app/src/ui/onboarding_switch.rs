@@ -5,13 +5,14 @@
 //! 或右侧 chevron。底栏左「打开其他资料库…」、右「+ 新建资料库」；「重新扫描当前资料库」
 //! 收进当前库卡右键操作（设置 → 存储 仍保留键盘入口）。
 
+use crate::AppView;
 use crate::bg::Job;
-use crate::palette::{alpha_mul, mix};
+use crate::palette::{RADIUS_CARD, alpha_mul, mix};
+use crate::ui::metrics::{SPACE_8, TEXT_BODY, TEXT_CAPTION};
 use crate::ui::onboarding::is_current_library;
 use crate::ui::onboarding_new::concise_place_label_for;
-use crate::ui::settings_modal::{button_shell, group_surface, SettingsButtonKind, SettingsStyle};
-use crate::ui::widgets::{asset_img, icon_el, with_icon_tip, TipPlacement};
-use crate::AppView;
+use crate::ui::settings_modal::{SettingsButtonKind, SettingsStyle, button_shell, group_surface};
+use crate::ui::widgets::{TipPlacement, asset_img, icon_el, with_icon_tip};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{h_flex, v_flex};
@@ -58,7 +59,11 @@ pub(crate) fn semantic_library_path_for(root: &Path, lang: crate::i18n::Lang) ->
 
 impl AppView {
     /// 首次打开切换视图时后台读取各库已缓存的缩略图（只读、不生成、不阻塞首帧）。
-    fn ensure_switch_covers(&mut self, recent: &[String], cx: &mut Context<Self>) -> HashMap<String, Vec<PathBuf>> {
+    fn ensure_switch_covers(
+        &mut self,
+        recent: &[String],
+        cx: &mut Context<Self>,
+    ) -> HashMap<String, Vec<PathBuf>> {
         if let Some(covers) = self.onboarding_switch.covers.clone() {
             return covers;
         }
@@ -69,8 +74,10 @@ impl AppView {
                 roots
                     .into_iter()
                     .map(|root| {
-                        let thumbs =
-                            crate::platform::caps::cached_library_thumb_samples(Path::new(&root), 2);
+                        let thumbs = crate::platform::caps::cached_library_thumb_samples(
+                            Path::new(&root),
+                            2,
+                        );
                         (root, thumbs)
                     })
                     .collect::<HashMap<_, _>>()
@@ -95,7 +102,7 @@ impl AppView {
                 rgb(0x7E9DBA).into(),
             ));
         }
-        let slots = [(2.0_f32, 1.5_f32), (12.0, 3.5)];
+        let slots = [(0.0_f32, 1.0_f32), (14.0, 4.0)];
         for (ix, path) in thumbs.iter().take(2).enumerate() {
             let (left, top) = slots[ix];
             cover = cover.child(
@@ -132,7 +139,7 @@ impl AppView {
             .filter(|n| !n.is_empty())
             .unwrap_or_else(|| raw.to_string());
         let sub = semantic_library_path(Path::new(raw));
-        let card_bg = mix(s.control_bg, s.text_strong, 0.02 + 0.05 * hover);
+        let card_bg = mix(s.group_bg, s.text_strong, 0.04 * hover);
         let key_hover = key.to_string();
         let key_tip = key.to_string();
         let path = raw.to_string();
@@ -141,14 +148,16 @@ impl AppView {
             .id(key.to_string())
             .relative()
             .w_full()
-            .min_h(px(65.))
+            .min_h(px(63.))
+            .flex_shrink_0()
             .px(px(13.))
             .py(px(9.))
             .gap(px(12.))
             .items_center()
-            .rounded(px(12.))
+            .rounded(px(RADIUS_CARD))
             .bg(card_bg)
-            .shadow(s.group_shadow.clone())
+            .border_1()
+            .border_color(p.border)
             .cursor_pointer()
             .child(self.library_cover(thumbs))
             .child(
@@ -158,8 +167,8 @@ impl AppView {
                     .gap(px(2.))
                     .child(
                         div()
-                            .text_size(px(13.))
-                            .font_weight(FontWeight::MEDIUM)
+                            .text_size(px(TEXT_BODY))
+                            .font_weight(FontWeight::SEMIBOLD)
                             .line_height(relative(1.45))
                             .text_color(s.text_strong)
                             .whitespace_nowrap()
@@ -169,7 +178,7 @@ impl AppView {
                     )
                     .child(
                         div()
-                            .text_size(px(11.5))
+                            .text_size(px(TEXT_CAPTION))
                             .line_height(relative(1.45))
                             .text_color(mix(s.text3, s.text_strong, 0.14))
                             .whitespace_nowrap()
@@ -263,7 +272,7 @@ impl AppView {
             let mut list = v_flex()
                 .id("onb:recent-list")
                 .w_full()
-                .gap(px(7.))
+                .gap(px(SPACE_8))
                 .max_h(px(320.))
                 .overflow_y_scrollbar();
             for (i, raw) in recent.iter().enumerate() {
@@ -273,7 +282,7 @@ impl AppView {
                 let card = self.library_card(s, &key, raw, thumbs, is_current, cx);
                 list = list.child(card);
             }
-            col = col.child(group_surface(s).p(px(4.)).child(list));
+            col = col.child(list);
         }
         if menu_open {
             let hover = self.hover_value("onb:rescan");
@@ -316,10 +325,11 @@ impl AppView {
                 IconName::FolderOpen,
                 cx,
             )
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                 this.onboarding_open_picker(
                     crate::i18n::t("选择已有资料库文件夹"),
                     false,
+                    window,
                     cx,
                 );
             }));

@@ -1,4 +1,29 @@
 pub(super) const ENTRIES: &[(&str, &str)] = &[
+    ("已允许 Agent 访问资料库", "Agent access enabled"),
+    (
+        "允许 Agent 读写资料库",
+        "Allow agents to read and write the library",
+    ),
+    (
+        "通过 fullfold-cli 接入，仅向信任的工具开放。",
+        "Only grant fullfold-cli access to tools you trust.",
+    ),
+    ("已检测到 fullfold-cli", "Found fullfold-cli"),
+    ("未检测到 fullfold-cli", "Could not find fullfold-cli"),
+    ("工具路径", "CLI path"),
+    ("复制路径", "Copy path"),
+    ("已复制工具路径", "CLI path copied"),
+    ("Agent 技能", "Agent skill"),
+    ("安装 Fullfold 技能", "Install the Fullfold skill"),
+    (
+        "在终端运行以下命令，让 Agent 了解如何使用 Fullfold。",
+        "Run this command in Terminal to teach your agent how to use Fullfold.",
+    ),
+    (
+        "复制命令不会自动安装或开启访问。",
+        "Copying does not install the skill or grant access.",
+    ),
+    ("本地资料库", "Local library"),
     ("应用内搜索（标题与正文）", "Search in Fullfold (titles and text)"),
     ("全局显示 / 隐藏 Fullfold", "Show / hide Fullfold globally"),
     ("全局唤出搜索", "Open search globally"),
@@ -422,8 +447,6 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("开发版", "Development build"),
     ("正式版", "Release build"),
     ("官网与使用帮助", "Website and help"),
-    ("开源许可", "Open-source license"),
-    ("MIT License · 可自由使用、修改与分发", "MIT License · free to use, modify, and distribute"),
     ("更多", "More"),
     ("打开", "Open"),
     ("浏览器连接", "Browser connection"),

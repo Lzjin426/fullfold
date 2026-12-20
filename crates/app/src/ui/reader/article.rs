@@ -12,8 +12,13 @@ impl AppView {
         let p = self.palette;
         // 目录刻度条贴阅读区左缘；目录卡展开时绝对定位悬浮，正文始终左右对称居中。
         let (pane_w, max_w, side_pad, compact, pane_x0) = self.reader_pane_geometry();
-        let font_size = fullfold_core::config::typography::clamp_reader_font_size(self.settings.reader_font_size) as f32;
-        let line_height = (fullfold_core::config::typography::clamp_reader_line_height(self.settings.reader_line_height) as f32) / 100.0;
+        let font_size = fullfold_core::config::typography::clamp_reader_font_size(
+            self.settings.reader_font_size,
+        ) as f32;
+        let line_height = (fullfold_core::config::typography::clamp_reader_line_height(
+            self.settings.reader_line_height,
+        ) as f32)
+            / 100.0;
 
         // 标题区与正文共用同一对内边距：正文列拉满面板（滚动条贴右缘），
         // 两者内容盒都靠这对内边距还原成原居中 max_w 列的几何。
@@ -90,7 +95,11 @@ impl AppView {
         if let Some(tv) = &tv_state {
             let (is_sel, src_range, text) = {
                 let s = tv.read(cx);
-                (s.is_selecting(), s.selected_source_range(), s.selected_text())
+                (
+                    s.is_selecting(),
+                    s.selected_source_range(),
+                    s.selected_text(),
+                )
             };
             if !is_sel {
                 if let Some(range) = src_range {
@@ -176,7 +185,8 @@ impl AppView {
 
         if let (Some(kind), Some(md)) = (social_kind, social_md.as_deref()) {
             let slots = social::collect_social_media_slots(item, md);
-            head_box = head_box.child(self.render_social_header(item, kind, md, &slots, font_size, cx));
+            head_box =
+                head_box.child(self.render_social_header(item, kind, md, &slots, font_size, cx));
             if let Some(banner) = self.render_social_missing_banner(item, &slots, cx) {
                 head_box = head_box.child(banner);
             }
@@ -259,7 +269,10 @@ impl AppView {
             let time_text = if item.duration_ms > 0 && !item.effective_videos().is_empty() {
                 format_duration_cn(item.duration_ms)
             } else if item.reading_min > 0 {
-                Some(crate::i18n::tf("{} 分钟", &[("0", format!("{}", item.reading_min))]))
+                Some(crate::i18n::tf(
+                    "{} 分钟",
+                    &[("0", format!("{}", item.reading_min))],
+                ))
             } else {
                 None
             };
@@ -341,12 +354,12 @@ impl AppView {
                     .bg(alpha_mul(rgb(0xF59E0B).into(), 0.12))
                     .gap(px(6.))
                     .items_center()
-                    .child(
-                        div()
-                            .text_size(px(11.5))
-                            .text_color(rgb(0xB45309))
-                            .child(crate::i18n::tf("提示：有 {failed_count} 张外链图片没能保存到本地（正文以占位图显示）", &[("failed_count", format!("{}", failed_count))])),
-                    )
+                    .child(div().text_size(px(11.5)).text_color(rgb(0xB45309)).child(
+                        crate::i18n::tf(
+                            "提示：有 {failed_count} 张外链图片没能保存到本地（正文以占位图显示）",
+                            &[("failed_count", format!("{}", failed_count))],
+                        ),
+                    ))
                     .child({
                         let mut link = div()
                             .id("rp:failed-open-source")
@@ -476,7 +489,6 @@ impl AppView {
             head_box = head_box.child(banner);
         }
 
-        head_box = head_box.child(self.render_reader_image_adopt_bar(cx));
         col = col.child(head_box);
 
         // 三类网页模板接管纯净阅读主体（抬头/失败图提示/Quiet 条保持原样；快照切换走 pane 原路径）。
@@ -486,7 +498,8 @@ impl AppView {
                 .as_ref()
                 .map(|c| c.image_overrides.clone())
                 .unwrap_or_default();
-            let resolver = crate::reader_images::ReaderImageResolver::new(dir.clone(), image_overrides);
+            let resolver =
+                crate::reader_images::ReaderImageResolver::new(dir.clone(), image_overrides);
             let body = self.render_template_body(
                 item,
                 template,
@@ -551,7 +564,10 @@ impl AppView {
             Some(clip) => {
                 let views = super::annotations::annotation_views(clip);
                 super::annotations::overlay::underline_items(
-                    &views, p.is_dark, clip.active_hl_id.as_deref(), clip.hovered_hl_id.as_deref(),
+                    &views,
+                    p.is_dark,
+                    clip.active_hl_id.as_deref(),
+                    clip.hovered_hl_id.as_deref(),
                 )
             }
             None => Vec::new(),
@@ -574,17 +590,14 @@ impl AppView {
                 .as_ref()
                 .map(|c| (c.image_overrides.clone(), c.tv_extensions.clone()))
                 .unwrap_or_default();
-            let image_resolver = crate::reader_images::ReaderImageResolver::new(
-                dir.clone(),
-                image_overrides,
-            );
+            let image_resolver =
+                crate::reader_images::ReaderImageResolver::new(dir.clone(), image_overrides);
             let base_url = source_url_for_links.clone();
             // 行内代码芯片：底色/圆角/内边距走应用 token（p.hover + RADIUS_CHIP），
             // 等宽字形由渲染器默认取主题 mono 族；明暗两套随主题自动生效。
             let tv_style = TextViewStyle::default().paragraph_gap(rems(0.84));
             let chip_style = inline_code_chip_style(&p);
-            let font_family =
-                resolve_reader_font(&self.settings.reader_font, available_fonts(cx));
+            let font_family = resolve_reader_font(&self.settings.reader_font, available_fonts(cx));
             // 滚动条（TextView 内建）画在 TextView 自身右缘：列拉满面板让滚动条贴住
             // 阅读面板右缘；左右内边距保持正文排版宽度与居中列一致（内边距进 padding box，
             // 不影响 inset_0 覆盖的滚动条槽位）。内边距与标题区共用同一计算。
@@ -599,28 +612,28 @@ impl AppView {
                         let hit_tv = hit_tv.clone();
                         let hit_ranges = hit_ranges.clone();
                         move |this, ev: &MouseDownEvent, _window, cx| {
-                        // 只响应正文列内的按下：左右留白点按不写拖选锚点、不清旧悬浮条。
-                        let lx = ev.position.x.as_f32() - pane_x0;
-                        if lx < pad_l || lx > pane_w - pad_r {
-                            return;
-                        }
-                        // 原生 hit-test：点在已有标注上时保留激活态，松手无拖动即打开浮条。
-                        let hit = hit_tv.as_ref().and_then(|tv| {
-                            super::annotations::hit_at_point(tv, &hit_ranges, ev.position, cx)
-                        });
-                        if let Some(c) = &mut this.clip_reader {
-                            c.sel_anchor_pos = Some(ev.position);
-                            if hit.is_none() {
-                                c.pending_sel = None;
-                                c.sel_popover_pos = None;
-                                c.active_hl_pill_open = false;
-                                c.active_hl_pill_anchor = None;
-                                c.peek_hl_id = None;
-                                c.hover_gen = c.hover_gen.wrapping_add(1);
-                                cx.notify();
+                            // 只响应正文列内的按下：左右留白点按不写拖选锚点、不清旧悬浮条。
+                            let lx = ev.position.x.as_f32() - pane_x0;
+                            if lx < pad_l || lx > pane_w - pad_r {
+                                return;
+                            }
+                            // 原生 hit-test：点在已有标注上时保留激活态，松手无拖动即打开浮条。
+                            let hit = hit_tv.as_ref().and_then(|tv| {
+                                super::annotations::hit_at_point(tv, &hit_ranges, ev.position, cx)
+                            });
+                            if let Some(c) = &mut this.clip_reader {
+                                c.sel_anchor_pos = Some(ev.position);
+                                if hit.is_none() {
+                                    c.pending_sel = None;
+                                    c.sel_popover_pos = None;
+                                    c.active_hl_pill_open = false;
+                                    c.active_hl_pill_anchor = None;
+                                    c.peek_hl_id = None;
+                                    c.hover_gen = c.hover_gen.wrapping_add(1);
+                                    cx.notify();
+                                }
                             }
                         }
-                    }
                     }),
                 )
                 .on_mouse_up(
@@ -629,59 +642,57 @@ impl AppView {
                         let hit_tv = hit_tv.clone();
                         let hit_ranges = hit_ranges.clone();
                         move |this, ev: &MouseUpEvent, _window, cx| {
-                        let anchor = this
-                            .clip_reader
-                            .as_ref()
-                            .and_then(|c| c.sel_anchor_pos)
-                            .unwrap_or(ev.position);
-                        let dragged = {
-                            let dx = anchor.x.as_f32() - ev.position.x.as_f32();
-                            let dy = anchor.y.as_f32() - ev.position.y.as_f32();
-                            (dx * dx + dy * dy).sqrt() > 4.0
-                        };
-                        if !dragged {
-                            let hit = hit_tv.as_ref().and_then(|tv| {
-                                super::annotations::hit_at_point(
-                                    tv,
-                                    &hit_ranges,
-                                    ev.position,
-                                    cx,
-                                )
-                            });
-                            if let Some(id) = hit {
-                                if let Some(c) = &mut this.clip_reader {
-                                    c.pending_sel = None;
-                                    c.sel_popover_pos = None;
+                            let anchor = this
+                                .clip_reader
+                                .as_ref()
+                                .and_then(|c| c.sel_anchor_pos)
+                                .unwrap_or(ev.position);
+                            let dragged = {
+                                let dx = anchor.x.as_f32() - ev.position.x.as_f32();
+                                let dy = anchor.y.as_f32() - ev.position.y.as_f32();
+                                (dx * dx + dy * dy).sqrt() > 4.0
+                            };
+                            if !dragged {
+                                let hit = hit_tv.as_ref().and_then(|tv| {
+                                    super::annotations::hit_at_point(
+                                        tv,
+                                        &hit_ranges,
+                                        ev.position,
+                                        cx,
+                                    )
+                                });
+                                if let Some(id) = hit {
+                                    if let Some(c) = &mut this.clip_reader {
+                                        c.pending_sel = None;
+                                        c.sel_popover_pos = None;
+                                    }
+                                    this.activate_annotation(&id, Some(ev.position), cx);
+                                    if let Some(tv) =
+                                        this.clip_reader.as_ref().and_then(|c| c.tv_state.clone())
+                                    {
+                                        tv.update(cx, |state, cx| state.clear_selection(cx));
+                                    }
+                                    return;
                                 }
-                                this.activate_annotation(&id, Some(ev.position), cx);
-                                if let Some(tv) = this
-                                    .clip_reader
-                                    .as_ref()
-                                    .and_then(|c| c.tv_state.clone())
-                                {
-                                    tv.update(cx, |state, cx| state.clear_selection(cx));
+                            }
+                            let mut dirty = false;
+                            if let Some(c) = &mut this.clip_reader {
+                                if dragged {
+                                    // 新划词优先：清掉旧激活标注，避免旧浮条与新选区叠两层。
+                                    c.active_hl_id = None;
+                                    c.active_hl_pill_open = false;
+                                    c.active_hl_pill_anchor = None;
                                 }
-                                return;
+                                let mid_x = (anchor.x.as_f32() + ev.position.x.as_f32()) * 0.5;
+                                let top_y = anchor.y.as_f32().min(ev.position.y.as_f32());
+                                c.sel_popover_pos = Some(point(px(mid_x), px(top_y)));
+                                c.sync_sel_frames = c.sync_sel_frames.max(2);
+                                dirty = true;
+                            }
+                            if dirty {
+                                cx.notify();
                             }
                         }
-                        let mut dirty = false;
-                        if let Some(c) = &mut this.clip_reader {
-                            if dragged {
-                                // 新划词优先：清掉旧激活标注，避免旧浮条与新选区叠两层。
-                                c.active_hl_id = None;
-                                c.active_hl_pill_open = false;
-                                c.active_hl_pill_anchor = None;
-                            }
-                            let mid_x = (anchor.x.as_f32() + ev.position.x.as_f32()) * 0.5;
-                            let top_y = anchor.y.as_f32().min(ev.position.y.as_f32());
-                            c.sel_popover_pos = Some(point(px(mid_x), px(top_y)));
-                            c.sync_sel_frames = c.sync_sel_frames.max(2);
-                            dirty = true;
-                        }
-                        if dirty {
-                            cx.notify();
-                        }
-                    }
                     }),
                 )
                 .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
@@ -717,9 +728,12 @@ impl AppView {
                                 .pr(px(pad_r))
                                 .text_size(px(font_size))
                                 .line_height(relative(line_height))
-                                .image_source(move |uri: &SharedUri| image_resolver.source(uri.as_ref()))
+                                .image_source(move |uri: &SharedUri| {
+                                    image_resolver.source(uri.as_ref())
+                                })
                                 .on_link_click(move |url: &SharedString, _, _, cx| {
-                                    if let Some(target) = resolve_link_url(url.as_ref(), base_url.as_deref())
+                                    if let Some(target) =
+                                        resolve_link_url(url.as_ref(), base_url.as_deref())
                                     {
                                         cx.open_url(&target);
                                     }
@@ -734,9 +748,16 @@ impl AppView {
                         // 横线/波浪线叠在文字之上；几何在画布 prepaint 现取最新排版，零重排。
                         .child({
                             let line_tv = state.clone();
-                            let line_md = self.clip_reader.as_ref()
-                                .and_then(|c| c.display_markdown.clone()).unwrap_or_default();
-                            super::annotations::overlay::underline_layer(line_tv, line_md, underline_items)
+                            let line_md = self
+                                .clip_reader
+                                .as_ref()
+                                .and_then(|c| c.display_markdown.clone())
+                                .unwrap_or_default();
+                            super::annotations::overlay::underline_layer(
+                                line_tv,
+                                line_md,
+                                underline_items,
+                            )
                         }),
                 );
             body = body.child(reader_view);

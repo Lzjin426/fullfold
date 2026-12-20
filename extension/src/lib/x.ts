@@ -216,7 +216,7 @@ export function isXArticleDocument(doc: Document): boolean {
 /** 页面里是否有可解析的推文 / 长文章。 */
 export function hasXContent(doc: Document): boolean {
   return Boolean(
-    doc.querySelector('article[data-testid="tweet"]') ||
+    xTweetArticles(doc).length > 0 ||
       doc.querySelector('[data-testid="twitterArticleReadView"]') ||
       doc.querySelector('[data-testid="twitter-article-title"]'),
   );
@@ -296,6 +296,23 @@ function collectImages(
 /** 推文查询统一作用域：严格限定在 X 主栏，绝不扫侧栏、悬浮层与推荐列。 */
 export function xTweetRoot(doc: Document): ParentNode {
   return doc.querySelector('[data-testid="primaryColumn"]') ?? doc;
+}
+
+/** X 在不同登录态和原帖视图里会交替使用 data-testid 或 ARIA 语义标记。 */
+export function xTweetArticles(doc: Document): Element[] {
+  const root = xTweetRoot(doc);
+  const seen = new Set<Element>();
+  const out: Element[] = [];
+  for (const article of Array.from(root.querySelectorAll('[data-testid="tweet"], [role="article"]'))) {
+    if (seen.has(article)) continue;
+    // X 的无障碍树有时把 role=article 放在推文外壳上，里面还会嵌套带
+    // data-testid 的节点。只保留最外层候选，避免一条推文被拆成两条。
+    if (article.parentElement?.closest('[data-testid="tweet"], [role="article"]')) continue;
+    if (!article.querySelector('[data-testid="tweetText"], time[datetime], [data-testid="User-Name"], img[src*="pbs.twimg.com"], video')) continue;
+    seen.add(article);
+    out.push(article);
+  }
+  return out;
 }
 
 /** 视频封面判定：放行 `*_video_thumb` 与 `tweet_video_thumb`，排除头像/UI 图标。 */
@@ -1521,7 +1538,7 @@ export function extractXFromDocument(
 
   const max = Math.max(1, options.maxThread ?? X_MAX_THREAD);
   // 所有推文查询严格限定在 X 主栏，侧栏/悬浮层里的推文永不参与长串拼接。
-  const articles = Array.from(xTweetRoot(doc).querySelectorAll('article[data-testid="tweet"]'));
+  const articles = xTweetArticles(doc);
   if (articles.length === 0) return null;
 
   // 列表页（首页 / 搜索 / 个人主页）绝不去拼假长串，只按单帖处理。
@@ -1639,7 +1656,7 @@ function threadSlice(
   statusId: string | null,
   expectedHandle: string | null,
 ): { elements: Element[]; boundary: boolean } {
-  const articles = Array.from(xTweetRoot(doc).querySelectorAll('article[data-testid="tweet"]'));
+  const articles = xTweetArticles(doc);
   if (articles.length === 0 || !expectedHandle) return { elements: [], boundary: true };
 
   let mainIndex = -1;
@@ -1723,7 +1740,7 @@ export async function collectXThreadLive(
   const detail = isXDetailUrl(baseUrl);
   const canExpand = options.expandThread !== false;
 
-  const articles = Array.from(xTweetRoot(doc).querySelectorAll('article[data-testid="tweet"]'));
+  const articles = xTweetArticles(doc);
   const ordered = orderXThread(articles, statusId, Number.MAX_SAFE_INTEGER);
   // 外层锁定一次作者：之后无论 DOM 怎么回收，都不再重新推断
   const handle = ordered.entries.length > 0 ? authorOfArticle(ordered.entries[0]) : null;
@@ -1867,7 +1884,7 @@ export async function collectXThreadLive(
 export function detectXPageKind(doc: Document, pageUrl: string): XPageKind | null {
   if (!isXUrl(pageUrl)) return null;
   if (isXArticleDocument(doc) || isXArticleUrl(pageUrl)) return 'article';
-  const articles = Array.from(xTweetRoot(doc).querySelectorAll('article[data-testid="tweet"]'));
+  const articles = xTweetArticles(doc);
   if (articles.length === 0) return null;
   if (!isXDetailUrl(pageUrl)) return 'post';
   const statusId = xStatusIdFromUrl(pageUrl);

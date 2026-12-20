@@ -1118,3 +1118,119 @@ describe('复核三轮：附注差异重复表头与业务数量超限整体回�
     ).toBeNull();
   });
 });
+
+describe('复核四轮：编号图片、srcset、选型首列表头、装饰词与宽表 colspan', () => {
+  const responsiveProduct = (galleryHtml: string): string => `<!doctype html>
+<html><head><title>护眼台灯</title></head><body>
+  <article class="product_page">
+    <div id="product_gallery">${galleryHtml}</div>
+    <div class="product_main">
+      <h1>护眼台灯</h1>
+      <p class="price_color">$19.99</p>
+      <form action="/cart/add"><button type="submit">Add to cart</button></form>
+    </div>
+  </article>
+</body></html>`;
+
+  it('IMG_1001/photo-123 等编号图片不被当成同图尺寸变体丢弃或错升级', () => {
+    const doc = parseDoc(
+      responsiveProduct(`
+        <a href="https://cdn.example.com/gallery/IMG_1002.jpg"><img src="https://cdn.example.com/gallery/IMG_1001.jpg" alt="主图"></a>
+        <img src="https://cdn.example.com/gallery/IMG_1003.jpg" alt="细节">
+        <img src="https://cdn.example.com/gallery/photo-123.jpg" alt="场景一">
+        <img src="https://cdn.example.com/gallery/photo-124.jpg" alt="场景二">`),
+    );
+    const template = extractClipTemplate(doc, 'https://shop.example.com/lamp');
+    expect(template?.kind).toBe('product');
+    if (!template || template.kind !== 'product') return;
+    expect(template.images.map((image) => image.url)).toEqual([
+      'https://cdn.example.com/gallery/IMG_1001.jpg',
+      'https://cdn.example.com/gallery/IMG_1003.jpg',
+      'https://cdn.example.com/gallery/photo-123.jpg',
+      'https://cdn.example.com/gallery/photo-124.jpg',
+    ]);
+  });
+
+  it('响应式图片按 srcset 取最大候选，占位 src 不压过 srcset 且逗号 URL 不被切断', () => {
+    const responsive = extractClipTemplate(
+      parseDoc(
+        responsiveProduct(
+          '<img src="/img/small-400.jpg" srcset="/img/small-400.jpg 400w, /img/big-1600.jpg 1600w" alt="正面">',
+        ),
+      ),
+      'https://shop.example.com/lamp',
+    );
+    expect(responsive?.kind).toBe('product');
+    if (!responsive || responsive.kind !== 'product') return;
+    expect(responsive.images.map((image) => image.url)).toEqual([
+      'https://shop.example.com/img/big-1600.jpg',
+    ]);
+
+    const cloudinaryUrl =
+      'https://res.cloudinary.com/demo/image/upload/c_fill,w_1600,h_1600/a.jpg';
+    const cloudinary = extractClipTemplate(
+      parseDoc(
+        responsiveProduct(
+          `<img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" srcset="https://res.cloudinary.com/demo/image/upload/c_fill,w_400,h_400/a.jpg 400w, ${cloudinaryUrl} 1600w" alt="正面">`,
+        ),
+      ),
+      'https://shop.example.com/lamp',
+    );
+    expect(cloudinary?.kind).toBe('product');
+    if (!cloudinary || cloudinary.kind !== 'product') return;
+    expect(cloudinary.images.map((image) => image.url)).toEqual([cloudinaryUrl]);
+  });
+
+  it('首列表头是「产品」但表体首列是参数名时保持列是型号，不整体转置', () => {
+    const html = `<!doctype html><html><head><title>电机型号对比</title></head><body><article>
+      <h1>电机型号对比</h1>
+      <table>
+        <thead><tr><th>产品</th><th>型号 A</th><th>型号 B</th></tr></thead>
+        <tbody>
+          <tr><td>价格</td><td>$199</td><td>$299</td></tr>
+          <tr><td>重量</td><td>1.2 kg</td><td>1.8 kg</td></tr>
+        </tbody>
+      </table>
+    </article></body></html>`;
+    const template = extractClipTemplate(parseDoc(html), 'https://shop.example.com/compare');
+    expect(template?.kind).toBe('selection');
+    if (!template || template.kind !== 'selection') return;
+    expect(template.models.map((model) => model.name)).toEqual(['型号 A', '型号 B']);
+    expect(template.rows.map((row) => row.label)).toEqual(['价格', '重量']);
+    expect(template.rows[0]?.values).toEqual(['$199', '$299']);
+  });
+
+  it('商品图片装饰过滤不因 alt 或文件名中的 star/share/payment/compare 误删主图', () => {
+    const doc = parseDoc(
+      responsiveProduct(`
+        <img src="https://cdn.example.com/star-lamp.jpg" alt="Star Wars 手办">
+        <img src="https://cdn.example.com/share-card.jpg" alt="Compare with old model">
+        <img src="https://cdn.example.com/payment-guide.jpg" alt="付款说明">`),
+    );
+    const template = extractClipTemplate(doc, 'https://shop.example.com/lamp');
+    expect(template?.kind).toBe('product');
+    if (!template || template.kind !== 'product') return;
+    expect(template.images.map((image) => image.url)).toEqual([
+      'https://cdn.example.com/star-lamp.jpg',
+      'https://cdn.example.com/share-card.jpg',
+      'https://cdn.example.com/payment-guide.jpg',
+    ]);
+  });
+
+  it('colspan=55 的合法宽表不被钳到 50 列而错位', () => {
+    const html = `<!doctype html><html><body><table>
+      <thead><tr><th colspan="55">宽表头</th><th>尾列</th></tr></thead>
+      <tbody><tr><td colspan="55">宽数据</td><td>尾值</td></tr></tbody>
+    </table></body></html>`;
+    const parsed = parseTableDom(parseDoc(html).querySelector('table') as HTMLTableElement);
+    expect(parsed).not.toBeNull();
+    if (!parsed) return;
+    expect(parsed.columns).toBe(56);
+    expect(parsed.headerCells[0]?.colspan).toBe(55);
+    expect(parsed.headerLabels[54]).toBe('宽表头');
+    expect(parsed.headerLabels[55]).toBe('尾列');
+    expect(parsed.rows[0]?.cells).toHaveLength(56);
+    expect(parsed.rows[0]?.cells[54]).toBe('宽数据');
+    expect(parsed.rows[0]?.cells[55]).toBe('尾值');
+  });
+});

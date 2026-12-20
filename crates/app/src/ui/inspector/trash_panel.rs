@@ -4,19 +4,20 @@ use super::*;
 use crate::state::external_search::selection_has_external_ids;
 
 impl AppView {
-    pub(super) fn render_trash_inspector_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    pub(super) fn render_trash_inspector_panel(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let p = self.palette;
         let ids = self.collection.selection.clone();
         let multi = ids.len() > 1;
 
-        let mut panel = v_flex()
-            .w_full()
-            .gap(px(metrics::SPACE_8))
-            .child(if multi {
-                self.render_multi_header(window, cx).into_any_element()
-            } else {
-                self.render_trash_single_preview(cx)
-            });
+        let mut panel = v_flex().w_full().gap(px(metrics::SPACE_8)).child(if multi {
+            self.render_multi_header(window, cx).into_any_element()
+        } else {
+            self.render_trash_single_preview(cx)
+        });
 
         if multi {
             panel = panel.child(
@@ -149,8 +150,12 @@ impl AppView {
             return div().into_any_element();
         }
         let thumb = self.thumb_for(&item.id, 1024);
-        let radius = preview_image_radius(item.width, item.height, crate::INSPECTOR_W - 34.0, 182.0);
-        let c0 = item.palette.first().map(|c| hex_to_hsla(c)).unwrap_or(p.subtle);
+        let radius = crate::ui::widgets::media_inner_radius(crate::palette::RADIUS_CARD, 1.0);
+        let c0 = item
+            .palette
+            .first()
+            .map(|c| hex_to_hsla(c))
+            .unwrap_or(p.subtle);
         let c1 = item.palette.get(2).map(|c| hex_to_hsla(c)).unwrap_or(c0);
         let preview_id = item.id.clone();
         div()
@@ -171,8 +176,11 @@ impl AppView {
                     .image_cache(&self.library.image_cache)
             }))
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                if let Some(ix) =
-                    this.collection.items.iter().position(|i| i.id == preview_id)
+                if let Some(ix) = this
+                    .collection
+                    .items
+                    .iter()
+                    .position(|i| i.id == preview_id)
                 {
                     if this.space == crate::AppSpace::Gallery {
                         this.open_quicklook_from_gallery(ix, window, cx);

@@ -5,11 +5,44 @@
 //! - 每个版本按实际改动列出更新，条数不限。跨多版本升级时，侧栏只展示最新一版；
 //! - 触发判定是纯函数，便于覆盖全新安装、升级、重启、降级、非法版本串等边界。
 
-/// 一条版本亮点：短标题 + 一句说明。
+/// 更新大类（固定顺序：新增、改进、修复、移除；无内容的分类不展示）。
+/// 判定口径见 `docs/RELEASE-NOTES.md`：用户以前做不了→新增；以前能做、现在更顺手→改进；
+/// 以前是坏的、现在修好了→修复；真删了能力或入口→移除。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChangeKind {
+    New,
+    Improved,
+    Fixed,
+    Removed,
+}
+
+impl ChangeKind {
+    /// 固定展示顺序。
+    pub const ORDER: [ChangeKind; 4] = [
+        ChangeKind::New,
+        ChangeKind::Improved,
+        ChangeKind::Fixed,
+        ChangeKind::Removed,
+    ];
+
+    /// 中文分类标题（`i18n` 词典提供英文）。
+    pub const fn label(self) -> &'static str {
+        match self {
+            ChangeKind::New => "新增",
+            ChangeKind::Improved => "改进",
+            ChangeKind::Fixed => "修复",
+            ChangeKind::Removed => "移除",
+        }
+    }
+}
+
+/// 一条版本亮点：短标题 + 一句说明 + 所属大类。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Highlight {
     pub title: &'static str,
     pub detail: &'static str,
+    /// 更新大类；旧版本条目为 `None`（保持平铺展示，不追改历史）。
+    pub kind: Option<ChangeKind>,
 }
 
 /// 一个版本的亮点清单。
@@ -26,6 +59,38 @@ impl Release {
     /// 卡片底部「查看全部 N 项更新」的 N：自动取该版本的完整历史条数，不设上限。
     pub fn update_count(&self) -> usize {
         self.highlights.len()
+    }
+
+    /// 按固定分类顺序分组；空分类不出现。旧版本条目（`kind: None`）保持原顺序平铺，
+    /// 不追改历史。
+    pub fn groups(&self) -> Vec<(Option<ChangeKind>, Vec<&'static Highlight>)> {
+        if self.highlights.iter().all(|item| item.kind.is_none()) {
+            return if self.highlights.is_empty() {
+                Vec::new()
+            } else {
+                vec![(None, self.highlights.iter().collect())]
+            };
+        }
+        let mut out = Vec::new();
+        for kind in ChangeKind::ORDER {
+            let items: Vec<&'static Highlight> = self
+                .highlights
+                .iter()
+                .filter(|item| item.kind == Some(kind))
+                .collect();
+            if !items.is_empty() {
+                out.push((Some(kind), items));
+            }
+        }
+        let rest: Vec<&'static Highlight> = self
+            .highlights
+            .iter()
+            .filter(|item| item.kind.is_none())
+            .collect();
+        if !rest.is_empty() {
+            out.push((None, rest));
+        }
+        out
     }
 }
 
@@ -50,28 +115,114 @@ pub const RELEASES_URL: &str = "https://github.com/Lzjin426/fullfold/releases";
 /// `scripts/release_checklist.py` 与 `sh scripts/check.sh` 会自动核对。
 pub const RELEASES: &[Release] = &[
     Release {
+        version: "0.1.5",
+        card: None,
+        highlights: &[
+            Highlight {
+                title: "三类网页模板视图",
+                detail: "剪藏商品页、选型对比表或规格资料表后，阅读器会按原页结构显示商品信息、参数对比与多级表格；保留原页价格条件、单位、缺值与出处，旧剪藏仍按普通正文显示。",
+                kind: Some(ChangeKind::New),
+            },
+            Highlight {
+                title: "图片标注与视频笔记",
+                detail: "在图片任意位置点选写标注，在视频进度条记下当前时间点的笔记；支持编辑、删除、撤销与草稿恢复，有未保存草稿或保存中时退出与切库会先保护内容。",
+                kind: Some(ChangeKind::New),
+            },
+            Highlight {
+                title: "图库星级评分",
+                detail: "右侧信息栏可给图库图片打 1–5 星，再次点击同一星可清除；多选时可统一评分或显示「评分不一」，并可按星级筛选图库。",
+                kind: Some(ChangeKind::New),
+            },
+            Highlight {
+                title: "剪藏配图独立视图",
+                detail: "侧栏新增「剪藏配图」，可按文章、作者、网站和时间浏览所有剪藏正文配图，批量加入图库并记录出处，不占用主图库，也能回到原文或补记出处。",
+                kind: Some(ChangeKind::New),
+            },
+            Highlight {
+                title: "外部图库接入 Eagle 与相册",
+                detail: "外部仓库可接入本机 Eagle .library，只读浏览可见文件夹、原图与来源标签并选择导入；Mac 端 iCloud 照片新增按年/月/日/连续时间线与相簿浏览，可按日期范围、媒体类型、隐藏截屏与已导入筛选，支持多种排列、日期跳转与缩放。",
+                kind: Some(ChangeKind::New),
+            },
+            Highlight {
+                title: "全局搜索升级",
+                detail: "支持最近搜索与最近打开、组合筛选（时间、色彩、尺寸方向、星级、来源等）、双栏预览、多选批量打标签、移动与导出以及返回原位；外部只读图片的操作会明确限制。",
+                kind: Some(ChangeKind::Improved),
+            },
+            Highlight {
+                title: "阅读与视频体验",
+                detail: "随文边注与划词标注重新对齐原文，支持草稿复制与定位批注；X 短帖、连续帖、引用与小红书多图笔记按原序展示；视频下载共用状态行与任务卡显示进度、失败原因与完成动作。",
+                kind: Some(ChangeKind::Improved),
+            },
+            Highlight {
+                title: "首次使用、设置与界面",
+                detail: "新增建库表单与切换资料库、使用指南与扩展安装配对教程；设置新增 Agent 授权与命令行检测、连接管理、真实磁盘占用与缓存清理；分栏分隔线可拖拽调宽并双击复位，界面支持动效开关、侧栏透明效果与阅读排版设置。",
+                kind: Some(ChangeKind::Improved),
+            },
+            Highlight {
+                title: "导出与整理",
+                detail: "支持把剪藏导出为自选文件夹的 Markdown 与配图文件夹、在信息栏批量导出所选图片到本地目录；回收站提供独立信息栏，批量标签与移动支持失败重试和撤销，外部只读图片会明确跳过。",
+                kind: Some(ChangeKind::Improved),
+            },
+            Highlight {
+                title: "浏览器扩展 0.2.10",
+                detail: "弹窗新增当前页面预览；批量存图会逐项报告失败并提供重试，主图不可用时按质量降级候选重试并如实提示降级或格式转换（含 AVIF / HEIC / HEIF 原图与独立预览）。",
+                kind: Some(ChangeKind::Improved),
+            },
+            Highlight {
+                title: "修复网页模板图片与选型解析",
+                detail: "修复商品图编号被误当尺寸变体丢弃、响应式图片只取小图、带逗号图床地址被截断、装饰词误删商品图、宽表 colspan 错位，以及选型表首列表头为「产品」时被错误转置的问题。",
+                kind: Some(ChangeKind::Fixed),
+            },
+            Highlight {
+                title: "修复 X 剪藏与代码块",
+                detail: "适配 X 的 role=article 推文结构，遇到页面短暂空白时自动重试；清理代码块里的复制按钮与语言栏时不再误删代码正文。",
+                kind: Some(ChangeKind::Fixed),
+            },
+            Highlight {
+                title: "修复搜索框裁切与外观刷新",
+                detail: "全局搜索框在长关键词或窄宽度下不再裁掉文字；切换系统深浅色后界面会立即同步更新。",
+                kind: Some(ChangeKind::Fixed),
+            },
+            Highlight {
+                title: "修复标注草稿与导出提示",
+                detail: "保存失败被暂存的视频标注草稿现在重新打开标注即可找回，不再卡住退出或切换资料库；批量导出到文件夹遇到缺图时仍保留失败篇数与原因提示。",
+                kind: Some(ChangeKind::Fixed),
+            },
+            Highlight {
+                title: "修复外部图库与存储统计",
+                detail: "Eagle 图库在会话中给文件夹新设密码后，刷新目录与预览校验会立即隐藏受保护内容；设置里的磁盘占用会把 item.json 正确归入元数据而不是剪藏。",
+                kind: Some(ChangeKind::Fixed),
+            },
+        ],
+    },
+    Release {
         version: "0.1.4",
         card: None,
         highlights: &[
             Highlight {
                 title: "图库与外部图片统一搜索",
                 detail: "可同时搜索 Fullfold、本机文件夹、Quiet 和 Obsidian 中的图片，并按来源筛选结果。",
+                kind: None,
             },
             Highlight {
                 title: "外部图片也能打标签",
                 detail: "给本机文件夹、Quiet 和 Obsidian 里的图片添加 Fullfold 标签。标签保存在 Fullfold 库里，原文件保持原样。",
+                kind: None,
             },
             Highlight {
                 title: "剪藏配图可直接加入图库",
                 detail: "在阅读器或网页快照里右键点击配图，或从大图工具栏选择「加入图库」。",
+                kind: None,
             },
             Highlight {
                 title: "Mac 相册支持自动补缩略图",
                 detail: "关闭「相册省流量」后，停下滚动时自动加载屏幕内的 iCloud 缩略图。点云朵只加载当前一张。修复了长图重复显示和加载失败后反复重试的问题。",
+                kind: None,
             },
             Highlight {
                 title: "网页视频支持拖拽下载",
                 detail: "使用浏览器扩展 0.2.9，把支持的网页视频拖进接收区并松手即可提交下载。遇到登录限制或链接失效时，可从提示返回原网页。",
+                kind: None,
             },
         ],
     },
@@ -82,170 +233,212 @@ pub const RELEASES: &[Release] = &[
             Highlight {
                 title: "新增独立图片对照窗",
                 detail: "从主图库、外部图库或图片详情拖出单张图片，松手打开置顶对照窗。也能从右键菜单或详情工具栏打开。在 Mac 上按住 ⌥ 再开始拖动，可把原文件复制到其他应用。",
+                kind: None,
             },
             Highlight {
                 title: "网页图片拖拽收藏",
                 detail: "打开新版浏览器插件的拖图开关。把网页图片拖进右上角浅蓝描边的「存入 Fullfold」，看到实心蓝和「松开保存」后松手即可。",
+                kind: None,
             },
             Highlight {
                 title: "网页图片筛选与批量保存",
                 detail: "打开插件的「挑选本页图片」，在高清图和全部图片之间切换，支持全选和反选。单次最多 50 张。",
+                kind: None,
             },
             Highlight {
                 title: "区域截图与剪贴板支持",
                 detail: "自由框选区域后，可以复制到剪贴板或直接存入 Fullfold。菜单移除了整页长图和可视区域截图。",
+                kind: None,
             },
             Highlight {
                 title: "剪藏标注系统优化",
                 detail: "支持高亮、横线、波浪线三种标注样式和八种颜色。边注与对应原文对齐，便于对照阅读。",
+                kind: None,
             },
             Highlight {
                 title: "Mac 版接入 iCloud 照片",
                 detail: "Mac 上可以查看获准访问的照片和视频，切换「全部照片」与「个人收藏」。云端内容按需加载，浏览不会改动系统相册。",
+                kind: None,
             },
             Highlight {
                 title: "修复大图显示模糊",
                 detail: "修复部分高分辨率图片打开后仍显示低清预览的问题，详情和快看会保留正在看的原图。",
+                kind: None,
             },
             Highlight {
                 title: "修复快看画面及背景抖动",
                 detail: "减少静止画面反复解码和重绘，关闭或切图后释放上一张大图占用的内存。",
+                kind: None,
             },
             Highlight {
                 title: "修复剪藏列表跳动及异常边框",
                 detail: "点击卡片周围空白时不再挤窄整列。键盘导航仍保留可见的焦点提示。",
+                kind: None,
             },
             Highlight {
                 title: "视频下载进度显示",
                 detail: "封面下方显示下载进度，右下角的小圆点汇总下载状态。任务失败后可以重试。",
+                kind: None,
             },
             Highlight {
                 title: "快捷键自定义设置",
                 detail: "快捷键按系统显示对应符号，点击就能录入新组合。遇到冲突会提示。",
+                kind: None,
             },
             Highlight {
                 title: "全局粘贴、搜索与窗口控制",
                 detail: "开启全局快捷粘贴后，在其他应用复制的图片或链接可以直接存入 Fullfold。还可以为唤出搜索和显示或隐藏窗口设置快捷键，具体支持范围取决于系统。",
+                kind: None,
             },
             Highlight {
                 title: "Mac 跨窗口拖拽动效",
                 detail: "图片越过窗口边缘时先跟着鼠标放大，松手后再展开。拖回窗口会缩回。普通拖出不会在桌面留下副本。",
+                kind: None,
             },
             Highlight {
                 title: "对照窗缩放与置顶控制",
                 detail: "支持缩放、平移、适应窗口、按实际大小查看和取消置顶。重复打开同一张图时，回到已有窗口。",
+                kind: None,
             },
             Highlight {
                 title: "外部图库浏览位置恢复",
                 detail: "Quiet、Obsidian 和本机文件夹会复用近期浏览结果和滚动位置。侧栏先显示上次的数量，再在后台更新。",
+                kind: None,
             },
             Highlight {
                 title: "外部图库加载性能优化",
                 detail: "浏览 iCloud 照片时不再逐张查询原件名。其他外部图库再次扫描时，未变更的图片可以复用已读过的尺寸。",
+                kind: None,
             },
             Highlight {
                 title: "浏览器插件菜单调整",
                 detail: "打开插件即可剪藏当前网页、区域截图或挑选本页图片。拖图开关也放在这里，文件夹、标签和站点规则收进右上角的设置。",
+                kind: None,
             },
             Highlight {
                 title: "修复截图偏移及跨标签页误截",
                 detail: "按页面缩放比例裁切。中途切换标签页会丢弃这次截图。若页面滚动或缩放使原选区失效，会提示重新框选。",
+                kind: None,
             },
             Highlight {
                 title: "截图失败提示与重试",
                 detail: "遇到授权不足、剪贴板写入失败或插件刚更新时，会提示下一步。选区仍然有效时，可直接重试。",
+                kind: None,
             },
             Highlight {
                 title: "保存结果与重复收藏提示",
                 detail: "区分「已存入」「已在库中」和「结果未确认」。同一张图还在保存时，再拖一次会提醒正在处理。",
+                kind: None,
             },
             Highlight {
                 title: "离线任务重试优化",
                 detail: "批量保存时，成功的图片不再重复发送。失败或尚未确认的图片保留在队列里，自动重试停止后仍可手动重试。",
+                kind: None,
             },
             Highlight {
                 title: "纯净阅读与网页快照标注同步",
                 detail: "纯净阅读和网页快照可以查看同一条标注。切换模式或文章时先保存正在编辑的批注。",
+                kind: None,
             },
             Highlight {
                 title: "正文配图尺寸调整",
                 detail: "拖动图片外侧的四角，在正文宽度的 25% 到 100% 之间调整。双击折角恢复默认宽度，导出到 Quiet 时保留居中和宽度设置。",
+                kind: None,
             },
             Highlight {
                 title: "网页快照外链跳转",
                 detail: "点击外链用系统浏览器打开，页内链接仍在原文中跳转。找不到按钮目标时，可以返回原网页。",
+                kind: None,
             },
             Highlight {
                 title: "导出目录搜索与层级展示",
                 detail: "目标目录改为可展开的树状列表，搜索会展开上级文件夹。Obsidian 仓库重名时才显示上级目录，方便区分。",
+                kind: None,
             },
             Highlight {
                 title: "视频原生播放控件",
                 detail: "文章、放大查看和图库视频沿用原生播放控件。从放大画面回到文章时从原来的位置继续播放。",
+                kind: None,
             },
             Highlight {
                 title: "图库视频预览与播放",
                 detail: "本机文件夹等外部图库支持显示视频封面和时长，可以在快看与详情中播放。",
+                kind: None,
             },
             Highlight {
                 title: "视频切换与播放状态管理",
                 detail: "切换视频或关闭预览时停止上一个视频。窗口被遮挡时，推迟加载暂时看不到的视频。",
+                kind: None,
             },
             Highlight {
                 title: "下载任务退出提醒",
                 detail: "确认退出后，等待下载任务停止并清理临时文件。",
+                kind: None,
             },
             Highlight {
                 title: "支持 F6 切换焦点区域",
                 detail: "按 F6 或 Shift + F6 在不同区域间移动焦点，方向键继续操作列表。",
+                kind: None,
             },
             Highlight {
                 title: "支持 Tab 切换搜索范围",
                 detail: "按 ⌘K 或 Ctrl+K 打开搜索，按 Tab 或 Shift + Tab 切换搜索范围，光标留在输入框。",
+                kind: None,
             },
             Highlight {
                 title: "侧栏文件夹切换优化",
                 detail: "点击文件夹进入对应列表，顶栏显示文件夹名和数量。剪藏区的加号直接新建文件夹。",
+                kind: None,
             },
             Highlight {
                 title: "更新安装与重启确认",
                 detail: "左下角的圆形标记提示更新进度。新版下载好后，等你确认再安装重启。「关于」页集中显示更新状态和版本历史。",
+                kind: None,
             },
             Highlight {
                 title: "修复跨窗口拖图截断及重影",
                 detail: "Mac 上单图拖动改用同一张预览。修正快速拖回又拖出时，图片偏离鼠标的问题。",
+                kind: None,
             },
             Highlight {
                 title: "修复相册计数及权限显示异常",
                 detail: "区分未授权、读取中和空相册。访问范围变小时，清理旧列表、计数和预览，重新核对后再显示。",
+                kind: None,
             },
             Highlight {
                 title: "修复图库切换后显示旧内容",
                 detail: "快速切换来源时，丢弃上一个图库迟到的结果，避免覆盖当前画面。",
+                kind: None,
             },
             Highlight {
                 title: "修复长文滚动及标注异常",
                 detail: "修正长文滚动时一处可能导致闪退的问题，以及同段多条标注显示不全、收起边注仍留刻度的问题。",
+                kind: None,
             },
             Highlight {
                 title: "修复搜索快捷键偶发失效",
                 detail: "修复部分页面按搜索快捷键没有反应、切换范围时输入框失去焦点，以及阅读界面复制没有跟随改键的问题。",
+                kind: None,
             },
             Highlight {
                 title: "修复顶栏重叠及弹窗偏移",
                 detail: "改善窄窗口下标题、数量与按钮挤在一起的情况，减少新建、重命名和导出弹窗因内容变化而跳位。",
+                kind: None,
             },
             Highlight {
                 title: "降低后台图片缓存占用",
                 detail: "限制图片、视频封面和相册预览的缓存占用，应用退到后台后收缩缓存。",
+                kind: None,
             },
             Highlight {
                 title: "官网与在线试玩语言同步",
                 detail: "官网与试玩界面同步切换语言，无需重新载入，保留选中项和阅读位置。",
+                kind: None,
             },
             Highlight {
                 title: "提升在线试玩图片清晰度",
                 detail: "更换高清演示素材，修复部分静态 WebP 图片误判为动图、刷新后仍显示旧图片的问题。",
+                kind: None,
             },
         ],
     },
@@ -256,34 +449,42 @@ pub const RELEASES: &[Release] = &[
             Highlight {
                 title: "中英文双语界面",
                 detail: "桌面端与浏览器插件完整支持简体中文和英文，支持跟随系统或手动切换。",
+                kind: None,
             },
             Highlight {
                 title: "外部仓库只读看图",
                 detail: "侧栏直接按色板浏览 Quiet、Obsidian 或本机文件夹里的图片，秒开不闪白，点所在文档直达原笔记。",
+                kind: None,
             },
             Highlight {
                 title: "一键导出到 Obsidian",
                 detail: "全新统一导出弹窗，同时支持导出到 Quiet 与 Obsidian，并支持就地新建子文件夹。",
+                kind: None,
             },
             Highlight {
                 title: "全局搜索与设置页重做",
                 detail: "全新极简全局搜索浮层，设置全页清爽重构、控件统一对齐，新增独立「快捷键」页并适配各平台键位。",
+                kind: None,
             },
             Highlight {
                 title: "浏览器插件焕新与自动配对",
                 detail: "插件弹窗全新设计，打开自动匹配本机客户端，剪藏一步到位。",
+                kind: None,
             },
             Highlight {
                 title: "看图与触控板手感升级",
                 detail: "重做空格快看和大图查看交互，缩放、拖拽与切图复位更跟手顺滑。",
+                kind: None,
             },
             Highlight {
                 title: "macOS 窗口与视频修复",
                 detail: "修复切后台/最小化后出现透明空框、点程序坞唤不回、正文已下载视频点不动，以及悬停提示叠在一起的问题。",
+                kind: None,
             },
             Highlight {
                 title: "更新更稳与透明匿名统计",
                 detail: "检查更新改经官网中转加速（失败自动兜底），新增可在设置里一键关闭的匿名使用统计。",
+                kind: None,
             },
         ],
     },
@@ -294,18 +495,22 @@ pub const RELEASES: &[Release] = &[
             Highlight {
                 title: "新版筛选与二维调色板",
                 detail: "主色改为 9 彩 + 白灰黑拼接色带，点彩虹小环原地展开二维调色板与色号输入，找图配色更顺手。",
+                kind: None,
             },
             Highlight {
                 title: "全界面去重变轻",
                 detail: "设置页与阅读器排版浮层改为轻柔无槽文字轻选，右侧信息栏选标签/文件夹同色微沉底，浅深色更耐看。",
+                kind: None,
             },
             Highlight {
                 title: "顶栏气泡与设置越界修复",
                 detail: "顶栏搜索悬停提示完整浮在筛选条件条之上，修复设置页更新开关越界与高级页长版本号压住按钮。",
+                kind: None,
             },
             Highlight {
                 title: "Windows 正式版无黑窗",
                 detail: "修复 Windows 正式版双击启动时弹出控制台黑窗的回退，并加入防回退保护。",
+                kind: None,
             },
         ],
     },
@@ -316,26 +521,32 @@ pub const RELEASES: &[Release] = &[
             Highlight {
                 title: "正文原位视频剪藏与播放",
                 detail: "剪藏网页自动在正文原位保留单条或多条视频，阅读时点一下原位极速下载，下完自动开播。",
+                kind: None,
             },
             Highlight {
                 title: "X 与多平台剪藏加固",
                 detail: "修复全站首图白边，X 短推文去重复大标题、长串不再混入评论，离线快照完整保留视频封面。",
+                kind: None,
             },
             Highlight {
                 title: "纯净阅读页内查找",
                 detail: "顶栏新增查找入口，支持中文输入法与双色高亮跳转，长文定位更顺手。",
+                kind: None,
             },
             Highlight {
                 title: "触控板捏合缩放看图",
                 detail: "空格快看、大图详情与外部仓库图库统一支持双指捏合缩放与拖拽平移，直接快速出原图。",
+                kind: None,
             },
             Highlight {
                 title: "更新断点续传与减负",
                 detail: "自动更新支持断点续传；阅读顶栏与设置页精简瘦身，长库名不再挤压侧栏底部按钮。",
+                kind: None,
             },
             Highlight {
                 title: "Quiet 导出与外部仓库",
                 detail: "支持一键将剪藏正文、配图与四色高亮导出到 Quiet，并在侧栏直接按色板浏览外部仓库图库。",
+                kind: None,
             },
         ],
     },
@@ -346,30 +557,37 @@ pub const RELEASES: &[Release] = &[
             Highlight {
                 title: "七站深度剪藏",
                 detail: "知乎、微博、Pinterest、飞书文档、少数派、掘金与 CSDN 专项适配，正文、原图与离线快照一次存全。",
+                kind: None,
             },
             Highlight {
                 title: "站点图标自动采集",
                 detail: "剪藏时自动找到网站图标并随条目保存，图库卡片与检查器一眼认出出处。",
+                kind: None,
             },
             Highlight {
                 title: "更多图片格式",
                 detail: "SVG、TIFF、BMP、ICO 入库自动转出 PNG，灯箱、剪贴板与导出都能正常使用。",
+                kind: None,
             },
             Highlight {
                 title: "图片还原更完整",
                 detail: "懒加载、srcset 与 noscript 回退图都能正确取回，X 图片查看页不再缺图。",
+                kind: None,
             },
             Highlight {
                 title: "文章图片上限 500",
                 detail: "单篇文章最多可存 500 张图，超限时明确提醒，长图集不再半途截断。",
+                kind: None,
             },
             Highlight {
                 title: "长文滚动更稳",
                 detail: "正文图片先按真实尺寸占位，加载完成不再跳动打乱阅读位置。",
+                kind: None,
             },
             Highlight {
                 title: "界面细节打磨",
                 detail: "图库空间更名「图像」，文件夹可自定义图标颜色，快捷键速查表按平台显示。",
+                kind: None,
             },
         ],
     },
@@ -380,22 +598,27 @@ pub const RELEASES: &[Release] = &[
             Highlight {
                 title: "自动更新更省心",
                 detail: "校验后静默安装并自动重启，侧栏底部胶囊六态提示进度，开启自动更新即自动下载新版。",
+                kind: None,
             },
             Highlight {
                 title: "更新失败有记录",
                 detail: "安装失败与待手动安装状态落盘，不会对同一版本反复自动重试。",
+                kind: None,
             },
             Highlight {
                 title: "阅读目录刻度条",
                 detail: "纯净阅读左缘以刻度条就地展开目录，滚动高亮跟随、窄窗自动收起，刻度间距不再溢出。",
+                kind: None,
             },
             Highlight {
                 title: "按钮与开关统一",
                 detail: "按主界面标准收编按钮与开关，视觉与交互在全应用保持一致。",
+                kind: None,
             },
             Highlight {
                 title: "旧版插件有提醒",
                 detail: "按浏览器识别并提醒升级扩展，启动轻提示、弹窗与设置列表三处可见。",
+                kind: None,
             },
         ],
     },
@@ -406,22 +629,27 @@ pub const RELEASES: &[Release] = &[
             Highlight {
                 title: "看图更快更稳",
                 detail: "空格速看、双击进详情，超大原图先出低清首帧再补高清，不再空白、闪动或响提示音。",
+                kind: None,
             },
             Highlight {
                 title: "多平台剪藏",
                 detail: "X、小红书、B 站与微信公众号深度适配，正文、原图与整页离线快照一次存全。",
+                kind: None,
             },
             Highlight {
                 title: "Quiet 四色高亮",
                 detail: "划词按黄绿蓝粉四色原位写入 Quiet，文字批注自动落到对应段落。",
+                kind: None,
             },
             Highlight {
                 title: "侧栏更清爽",
                 detail: "主导航精简为收件箱/全部/归档，回收站移到底部，新增未分类与未标签筛选。",
+                kind: None,
             },
             Highlight {
                 title: "开发版不串台",
                 detail: "Fullfold Dev 独立配置、日志与端口且不自动更新；插件会标明连到正式版还是开发版。",
+                kind: None,
             },
         ],
     },
@@ -432,18 +660,22 @@ pub const RELEASES: &[Release] = &[
             Highlight {
                 title: "检查器一键开关",
                 detail: "图库默认展开并记住偏好，剪藏时自动收起，不挡正文。",
+                kind: None,
             },
             Highlight {
                 title: "统一快捷键",
                 detail: "支持归档、导出与快捷键速查卡，键帽随平台自动适配。",
+                kind: None,
             },
             Highlight {
                 title: "X 帖子与长文章",
                 detail: "长串自动补齐、引用与卡片完整保留，原图直存更清晰。",
+                kind: None,
             },
             Highlight {
                 title: "Windows 一键安装",
                 detail: "向导装完即用，更新检查自动认领安装包并核对文件完整。",
+                kind: None,
             },
         ],
     },
@@ -543,178 +775,5 @@ pub fn decide(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn fresh_install_requires_no_last_library_too() {
-        assert!(is_fresh_install(true, None));
-        assert!(!is_fresh_install(false, None), "有历史库的老用户不是新装");
-        assert!(
-            !is_fresh_install(true, Some("C:\\Users\\a\\Library")),
-            "上次库路径还在时，重选库不能被当成新装"
-        );
-    }
-
-    #[test]
-    fn fade_only_while_content_overflows_and_not_at_bottom() {
-        assert!(!fade_visible(0.0, 0.0), "不溢出时没有渐隐");
-        assert!(!fade_visible(1.0, 0.0), "1px 抖动不算溢出");
-        assert!(fade_visible(120.0, 0.0), "溢出且停在顶部时显示渐隐");
-        assert!(fade_visible(120.0, -60.0), "滚到中间仍有渐隐");
-        assert!(!fade_visible(120.0, -120.0), "滚到底渐隐必须消失");
-        assert!(!fade_visible(120.0, -119.0), "距底部 1px 内视为到底");
-    }
-
-    #[test]
-    fn parses_plain_and_v_prefixed_versions() {
-        assert_eq!(parse_version("0.0.2"), Some((0, 0, 2)));
-        assert_eq!(parse_version("v1.2.30"), Some((1, 2, 30)));
-        assert_eq!(parse_version(" 0.1.0 "), Some((0, 1, 0)));
-        assert_eq!(parse_version("0.0"), None);
-        assert_eq!(parse_version("0.0.2.1"), None);
-        assert_eq!(parse_version("abc"), None);
-        assert_eq!(parse_version("0.0.x"), None);
-    }
-
-    #[test]
-    fn fresh_install_records_silently_without_showing() {
-        let t = decide(None, "0.0.2", true, false, false);
-        assert!(!t.show, "全新安装绝不展示更新卡");
-        assert!(t.record, "全新安装要静默记录当前版本");
-    }
-
-    #[test]
-    fn onboarding_records_silently_without_showing() {
-        let t = decide(None, "0.0.2", false, true, false);
-        assert!(!t.show);
-        assert!(t.record);
-    }
-
-    #[test]
-    fn upgrade_shows_once_then_stays_quiet_across_restarts() {
-        let first = decide(Some("0.0.1"), "0.0.2", false, false, false);
-        assert!(first.show, "旧版升新版应展示一次");
-        assert!(first.record, "一展示就要把当前版本落盘");
-        let restart = decide(Some("0.0.2"), "0.0.2", false, false, false);
-        assert!(!restart.show, "重启后同版不应复现");
-        assert!(!restart.record);
-    }
-
-    #[test]
-    fn legacy_user_without_field_sees_card_once() {
-        let t = decide(None, "0.0.2", false, false, false);
-        assert!(t.show, "已有图库的老用户首次引入字段应看到一次");
-        assert!(t.record);
-    }
-
-    #[test]
-    fn same_or_downgraded_version_never_shows() {
-        assert!(!decide(Some("0.0.2"), "0.0.2", false, false, false).show);
-        assert!(!decide(Some("0.0.3"), "0.0.2", false, false, false).show);
-    }
-
-    #[test]
-    fn multi_version_jump_shows_latest_release_only() {
-        let t = decide(
-            Some("0.0.0"),
-            env!("CARGO_PKG_VERSION"),
-            false,
-            false,
-            false,
-        );
-        assert!(t.show);
-        // 卡片数据只取当前版本这一条，不逐版回放。
-        assert!(release_for("0.0.0").is_none());
-        assert_eq!(
-            current_release().map(|r| r.version),
-            Some(env!("CARGO_PKG_VERSION"))
-        );
-    }
-
-    #[test]
-    fn invalid_versions_fall_back_safely() {
-        // 旧值非法：当作没记录过，展示一次并写入当前版本。
-        let broken_old = decide(Some("nightly"), "0.0.2", false, false, false);
-        assert!(broken_old.show);
-        assert!(broken_old.record);
-        // 当前值非法：不展示也不写。
-        let broken_current = decide(Some("0.0.1"), "dev", false, false, false);
-        assert!(!broken_current.show);
-        assert!(!broken_current.record);
-    }
-
-    #[test]
-    fn perf_mode_never_shows_or_records() {
-        let t = decide(None, "0.0.2", false, false, true);
-        assert!(!t.show);
-        assert!(!t.record);
-    }
-
-    #[test]
-    fn every_registered_release_has_nonempty_highlights() {
-        for release in RELEASES {
-            assert!(
-                !release.highlights.is_empty(),
-                "版本 {} 缺少更新内容",
-                release.version
-            );
-            for highlight in release.highlights {
-                assert!(!highlight.title.trim().is_empty());
-                assert!(!highlight.detail.trim().is_empty());
-            }
-        }
-    }
-
-    #[test]
-    fn release_0_1_3_card_summary_is_separate_from_full_history() {
-        let release = release_for("0.1.3").expect("0.1.3 必须内置");
-        let card = release.card.expect("0.1.3 卡片应使用独立摘要");
-        assert_eq!(card.len(), 10);
-        assert!(card.iter().all(|title| !title.trim().is_empty()));
-        assert_eq!(release.highlights.len(), 42, "版本历史保留全部 42 项");
-        assert_eq!(release.update_count(), 42, "查看全部 N 自动取完整历史条数");
-        assert!(release
-            .highlights
-            .iter()
-            .all(|h| !h.title.trim().is_empty() && !h.detail.trim().is_empty()));
-    }
-
-    #[test]
-    fn older_releases_without_card_fall_back_to_highlight_titles() {
-        let old = release_for("0.1.2").expect("0.1.2 保留");
-        assert!(old.card.is_none(), "旧版本卡片回退展示亮点标题");
-        assert_eq!(old.update_count(), old.highlights.len());
-    }
-
-    #[test]
-    fn release_copy_has_english_translations() {
-        use crate::i18n::{has_key, translate_for, Lang};
-        for version in ["0.1.4", "0.1.3"] {
-            let release = release_for(version).expect("版本必须内置");
-            let keys = release
-                .highlights
-                .iter()
-                .flat_map(|highlight| [highlight.title, highlight.detail])
-                .chain(release.card.unwrap_or_default().iter().copied());
-            for key in keys {
-                assert!(has_key(key), "缺少英文词典：{key}");
-                let en = translate_for(Lang::En, key);
-                assert!(!en.trim().is_empty() && en != key, "英文译文缺失：{key}");
-            }
-        }
-        assert_eq!(
-            translate_for(Lang::En, "查看全部 {} 项更新"),
-            "View all {0} updates"
-        );
-    }
-
-    #[test]
-    fn current_version_is_registered() {
-        assert!(
-            current_release().is_some(),
-            "当前版本 {} 尚未在 whats_new.rs 登记亮点",
-            env!("CARGO_PKG_VERSION")
-        );
-    }
-}
+#[path = "../tests/unit/whats_new_tests.rs"]
+mod tests;

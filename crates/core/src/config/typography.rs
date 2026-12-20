@@ -21,6 +21,13 @@ pub const CLIP_FEED_WIDTH_MAX: u32 = 520;
 /// 剪藏中栏默认宽度（逻辑 px）。
 pub const CLIP_FEED_WIDTH_DEFAULT: u32 = 336;
 
+/// 右侧信息栏宽度，图库与剪藏共用。
+pub const INSPECTOR_WIDTH_DEFAULT: u32 = 308;
+/// 信息栏的最小可用宽度。
+pub const INSPECTOR_WIDTH_MIN: u32 = 260;
+/// 信息栏的最大可调宽度。
+pub const INSPECTOR_WIDTH_MAX: u32 = 400;
+
 /// 阅读区正文字号下限（逻辑 px）。
 pub const READER_FONT_SIZE_MIN: u32 = 13;
 /// 阅读区正文字号上限（逻辑 px）。
@@ -37,7 +44,8 @@ pub const READER_LINE_HEIGHT_DEFAULT: u32 = 175;
 /// 设置页三档行距预设（紧凑 / 舒适 / 宽松）。
 pub const SETTINGS_LINE_HEIGHT_PRESETS: [u32; 3] = [155, 175, 195];
 /// 阅读器排版弹层三档行距预设。
-pub const READER_LINE_HEIGHT_PRESETS: [(u32, &str); 3] = [(155, "紧凑"), (175, "舒适"), (195, "宽松")];
+pub const READER_LINE_HEIGHT_PRESETS: [(u32, &str); 3] =
+    [(155, "紧凑"), (175, "舒适"), (195, "宽松")];
 
 /// 正文图片宽度比例下限（%，相对 100% 适配宽度）。
 pub const IMAGE_WIDTH_PCT_MIN: u8 = 25;

@@ -7,7 +7,7 @@ use super::rows::*;
 use super::*;
 use crate::keymap::{self, Chord, EffectiveRow};
 use crate::palette::alpha_mul;
-use crate::platform::{caps, PlatformCaps};
+use crate::platform::{PlatformCaps, caps};
 
 fn keycap_visual(s: &SettingsStyle, label: &str, muted: bool) -> Div {
     div()
@@ -123,8 +123,7 @@ impl AppView {
                 .rounded(px(6.))
                 .items_center()
                 .when(editable, |d| {
-                    d.cursor_pointer()
-                        .bg(alpha_mul(s.hover, keys_hover))
+                    d.cursor_pointer().bg(alpha_mul(s.hover, keys_hover))
                 })
                 .child(match &row.chord {
                     Some(chord) => keycaps_row(s, chord, platform, !editable),
@@ -149,30 +148,26 @@ impl AppView {
             let reset_hover = self.hover_value(&reset_id);
             let reset_key = reset_id.clone();
             area = area.child(
-                button_shell(
-                    s,
-                    &reset_id,
-                    SettingsButtonKind::Ghost,
-                    reset_hover,
-                    true,
-                )
-                .h(px(24.))
-                .px(px(6.))
-                .gap(px(4.))
-                .text_size(px(11.))
-                .text_color(crate::palette::mix(s.text3, s.text_strong, reset_hover))
-                .child(icon_el(IconName::RotateCcw, 11.5, s.text3))
-                .child(crate::i18n::t(if row.spec.default_chord.is_empty() { "清除" } else { "重置" }))
-                .on_hover(cx.listener(move |this, h: &bool, _, cx| {
-                    this.set_hover_target(&reset_key, if *h { 1. } else { 0. });
-                    cx.notify();
-                }))
-                .on_click(
-                    cx.listener(move |this, _: &ClickEvent, _, cx| {
+                button_shell(s, &reset_id, SettingsButtonKind::Ghost, reset_hover, true)
+                    .h(px(24.))
+                    .px(px(6.))
+                    .gap(px(4.))
+                    .text_size(px(11.))
+                    .text_color(crate::palette::mix(s.text3, s.text_strong, reset_hover))
+                    .child(icon_el(IconName::RotateCcw, 11.5, s.text3))
+                    .child(crate::i18n::t(if row.spec.default_chord.is_empty() {
+                        "清除"
+                    } else {
+                        "重置"
+                    }))
+                    .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                        this.set_hover_target(&reset_key, if *h { 1. } else { 0. });
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         cx.stop_propagation();
                         this.reset_shortcut_command(id, cx);
-                    }),
-                ),
+                    })),
             );
         }
         area
@@ -189,10 +184,17 @@ impl AppView {
         let capture = row.spec.id == crate::hotkey::CAPTURE;
         if capture {
             let unavailable = crate::hotkey::unavailable_reason().is_some();
-            key_area = key_area.child(ink_switch(s, self.settings.global_capture_hotkey && !unavailable));
+            key_area = key_area.child(ink_switch(
+                s,
+                self.settings.global_capture_hotkey && !unavailable,
+            ));
         }
         let row_body = h_flex()
-            .id(if capture { "set:shortcuts:global-hotkey".into() } else { format!("set:shortcut:{}", row.spec.id) })
+            .id(if capture {
+                "set:shortcuts:global-hotkey".into()
+            } else {
+                format!("set:shortcut:{}", row.spec.id)
+            })
             .items_center()
             .justify_between()
             .gap(px(12.))
@@ -209,11 +211,15 @@ impl AppView {
                     .child(crate::i18n::t(row.spec.label)),
             )
             .child(key_area)
-            .when(capture && crate::hotkey::unavailable_reason().is_none(), |row| {
-                row.cursor_pointer().on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.toggle_global_capture(cx);
-                }))
-            });
+            .when(
+                capture && crate::hotkey::unavailable_reason().is_none(),
+                |row| {
+                    row.cursor_pointer()
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.toggle_global_capture(cx);
+                        }))
+                },
+            );
         let mut item = v_flex()
             .min_h(px(36.))
             .px(px(12.))
@@ -225,7 +231,8 @@ impl AppView {
             let runtime_error = if capture && !self.settings.global_capture_hotkey {
                 None
             } else {
-                cx.try_global::<crate::hotkey::Runtime>().and_then(|runtime| runtime.error(id))
+                cx.try_global::<crate::hotkey::Runtime>()
+                    .and_then(|runtime| runtime.error(id))
                     .filter(|reason| Some(*reason) != crate::hotkey::unavailable_reason())
             };
             if let Some(reason) = runtime_error {
@@ -274,16 +281,22 @@ impl AppView {
                 item = item.child(line);
             } else {
                 let description = if capture && self.settings.global_capture_hotkey {
-                    crate::i18n::tf("任意应用按 {keys} 收图进收件箱", &[("keys", self.global_capture_label())])
+                    crate::i18n::tf(
+                        "任意应用按 {keys} 收图进收件箱",
+                        &[("keys", self.global_capture_label())],
+                    )
                 } else if capture {
                     crate::i18n::t("已关闭，仍可在软件内直接粘贴导入").to_string()
                 } else {
                     String::new()
                 };
                 if !description.is_empty() {
-                    item = item.child(div().text_size(px(11.5))
-                        .text_color(s.text3)
-                        .child(description));
+                    item = item.child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(s.text3)
+                            .child(description),
+                    );
                 }
             }
         }
@@ -295,13 +308,13 @@ impl AppView {
 
     pub(super) fn render_settings_shortcuts(&mut self, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
-        let s = SettingsStyle::for_palette(p.is_dark);
+        let s = SettingsStyle::dialog(p.is_dark);
         let platform = caps();
         let query = self.window_controls.shortcut_query.clone();
         let has_query = !query.trim().is_empty();
         let has_custom = !self.settings.shortcut_overrides.is_empty();
 
-        // 1. 顶部查找条：白色卡片内联搜索图标 + 实时过滤输入框 + 清除 + 全部恢复默认。
+        // 1. 顶部查找条：浅色分组内联搜索图标 + 实时过滤输入框 + 清除 + 全部恢复默认。
         let mut search_bar = h_flex()
             .flex_1()
             .min_w(px(0.))
@@ -309,8 +322,7 @@ impl AppView {
             .px(px(11.))
             .gap(px(8.))
             .rounded(px(10.))
-            .bg(s.control_bg)
-            .shadow(s.group_shadow.clone())
+            .bg(s.group_bg)
             .items_center()
             .child(icon_el(IconName::Search, 14., s.text3))
             .child(
@@ -377,11 +389,7 @@ impl AppView {
         let mut content = v_flex().gap(px(SECTION_GAP)).child(top_bar);
 
         // 3. 声明式快捷键分组卡片（直接复用唯一 keymap 生效表）。
-        let groups = keymap::filtered_rows(
-            &query,
-            self.shortcut_override_map(),
-            platform,
-        );
+        let groups = keymap::filtered_rows(&query, self.shortcut_override_map(), platform);
         if groups.is_empty() {
             content = content.child(
                 group_surface(&s)

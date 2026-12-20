@@ -61,7 +61,8 @@ extension/
 cd extension
 npm ci
 npm test                  # vitest 单元与站点适配器测试（无需 Rust）
-npm run build             # tsc --noEmit + vite build + extract-page.js + content.js → dist/
+npm run build             # 同 build:dev：typecheck + 打包 → dist/（开发版清单），并刷新 dist-dev/
+npm run build:release     # 正式发版：无开发标记的 dist/ 清单，并刷新 dist-release/
 npm run test:real-bridge  # 真 fullfold-bridge + 真临时图库联调（需 cargo）
 npm run mock-bridge -- --code 123456 --library lib-demo
 ```

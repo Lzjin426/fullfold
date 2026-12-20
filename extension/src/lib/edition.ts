@@ -8,6 +8,17 @@ import type { BridgeHealth } from './types';
 
 export type BridgeEdition = 'release' | 'dev' | 'unknown';
 
+export function extensionEdition(): BridgeEdition {
+  try {
+    const manifest = chrome.runtime.getManifest() as { version_name?: unknown };
+    return typeof manifest.version_name === 'string' && manifest.version_name.includes('-dev')
+      ? 'dev'
+      : 'release';
+  } catch {
+    return 'unknown';
+  }
+}
+
 export function editionOf(health: Pick<BridgeHealth, 'edition'> | null | undefined): BridgeEdition {
   if (health?.edition === 'dev') return 'dev';
   if (health?.edition === 'release') return 'release';

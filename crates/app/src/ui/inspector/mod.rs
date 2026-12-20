@@ -17,8 +17,8 @@ use crate::ui::menu::list_natural_height;
 use crate::ui::metrics;
 use crate::ui::widgets::*;
 use crate::{
-    edit_commit_plan, purge_summary_of, AppView, DialogKind, DialogState, EditCommit, EditField,
-    EditInput, Editing, ItemId, ItemKind, NavSel, PurgeSummary,
+    AppView, DialogKind, DialogState, EditCommit, EditField, EditInput, Editing, ItemId, ItemKind,
+    NavSel, PurgeSummary, edit_commit_plan, purge_summary_of,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
@@ -65,9 +65,9 @@ fn balanced_action_rows(count: usize, avail_w: f32) -> Vec<usize> {
 }
 
 /// 把操作按钮按均衡分行包成行元素；`flex_wrap` 兜底字体异常变宽的极端情况。
-fn wrapped_action_rows(buttons: Vec<Stateful<Div>>) -> Vec<Div> {
+fn wrapped_action_rows(buttons: Vec<Stateful<Div>>, width: f32) -> Vec<Div> {
     let mut buttons = buttons.into_iter();
-    let avail = (crate::INSPECTOR_W - 32.0).max(INSP_ACTION_MIN_W);
+    let avail = (width - 32.0).max(INSP_ACTION_MIN_W);
     let mut rows = Vec::new();
     for row_len in balanced_action_rows(buttons.len(), avail) {
         let mut row = h_flex().gap(px(INSP_ACTION_GAP)).flex_wrap();
@@ -92,53 +92,34 @@ fn exif_has_any(exif: &Exif) -> bool {
         || exif.focal.is_some()
 }
 
-/// 预览卡内图片的内圆角。
-///
-/// 渲染器（gpui-pre）把 `rounded` 作用到「元素框 ∩ 图片内容框」上，再按交集矩形钳制：
-/// - 宽图上下留边（内容条高度 < 卡片高）时，圆角落在内容条的角上，会在留边处刻出
-///   弧形缺口（底部两角最明显）→ 此时不给图片圆角（0），留白交给卡片自己的色板渐变；
-/// - 图片高度贴满或超出卡片（同比例、竖图、4:3 等）时，可见区域就是整个元素框，
-///   圆角正好作用在卡片四角 → 给 1px 内圆角，避免直角顶穿外框圆角。
-fn preview_image_radius(image_w: u32, image_h: u32, box_w: f32, box_h: f32) -> f32 {
-    let image_ratio = image_w.max(1) as f32 / image_h.max(1) as f32;
-    let draw_h = box_w / image_ratio;
-    if draw_h >= box_h - 0.5 {
-        crate::palette::inner_border_radius(crate::palette::RADIUS_CARD, 1.0)
-    } else {
-        0.0
-    }
-}
-
 fn open_url_in_browser(url: &str) {
     if let Ok(normalized) = crate::platform::shell::normalize_user_http_url(url) {
         let _ = crate::platform::shell::open_url(&normalized);
     }
 }
 
-mod widgets;
-mod trash_panel;
-pub(crate) mod popovers;
-mod export_popover;
-pub(crate) mod tag_batch;
-mod panel;
+mod actions;
 mod article_fields;
+mod export_popover;
+mod external;
+mod folder_picker;
 mod image_panel;
 mod meta_more;
-mod rating;
-mod sources;
-mod video_info;
+mod panel;
+pub(crate) mod popovers;
 mod quiet;
-mod sections;
-mod folder_picker;
-mod actions;
-mod trash_done;
 mod quiet_tags;
 mod quiet_tags_batch;
-mod external;
+mod rating;
+mod sections;
+mod sources;
+pub(crate) mod tag_batch;
 mod tag_cleanup_actions;
+mod trash_done;
+mod trash_panel;
+mod video_info;
+mod widgets;
 pub(crate) use actions::tag_op_error_title;
-
-
 
 /// 图片详情里的作者行：去除首尾空白后为空则不展示（不占高度）。
 fn image_author(author: Option<&str>) -> Option<&str> {
@@ -206,31 +187,19 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
-    fn preview_image_radius_only_when_content_reaches_card_corners() {
-        // 卡片内盒：308 − 2×16 − 2×1 边框 = 274 × 182。渲染器按宽度铺满、高度随比例：
-        // 内容高度 < 卡片高（上下留边）时圆角会刻在内容条上，必须为 0；
-        // 高度贴满/超出（含竖图溢出裁切）时可见区=元素框，圆角落在卡片四角，必须给内圆角。
-        let (bw, bh) = (274.0, 182.0);
-        let inner = crate::palette::inner_border_radius(crate::palette::RADIUS_CARD, 1.0);
-        // 3:2：高度 182.7 ≥ 182 → 贴满四角，需要内圆角。
-        assert_eq!(preview_image_radius(1500, 1000, bw, bh), inner);
-        // 16:9 宽图：内容高 154 < 182 → 上下留边，不给图片圆角。
-        assert_eq!(preview_image_radius(1600, 900, bw, bh), 0.0);
-        // 3:4 竖图：内容高 365 溢出裁切 → 可见区是整框，需要内圆角。
-        assert_eq!(preview_image_radius(900, 1200, bw, bh), inner);
-        // 方图：内容高 274 溢出 → 内圆角。
-        assert_eq!(preview_image_radius(1000, 1000, bw, bh), inner);
-        // 防御：宽高为 0 时按 1 计算，不出现 NaN/除零。
-        let r = preview_image_radius(0, 0, bw, bh);
-        assert!(r == 0.0 || r == inner, "0 尺寸不应产生非法圆角：{r}");
-    }
-
-    #[::core::prelude::v1::test]
     fn multi_action_rows_never_overflow_the_panel() {
         // 面板 308、左右各 16 内边距 → 可用 276。
         let avail = crate::INSPECTOR_W - 32.0;
-        assert_eq!(balanced_action_rows(5, avail), vec![3, 2], "收件箱五项分两行");
-        assert_eq!(balanced_action_rows(4, avail), vec![2, 2], "归档四项均衡两行");
+        assert_eq!(
+            balanced_action_rows(5, avail),
+            vec![3, 2],
+            "收件箱五项分两行"
+        );
+        assert_eq!(
+            balanced_action_rows(4, avail),
+            vec![2, 2],
+            "归档四项均衡两行"
+        );
         assert_eq!(balanced_action_rows(3, avail), vec![3], "全部三项单行");
         assert_eq!(balanced_action_rows(2, avail), vec![2], "回收站两项单行");
         assert_eq!(balanced_action_rows(0, avail), Vec::<usize>::new());
@@ -240,8 +209,8 @@ mod tests {
             let rows = balanced_action_rows(5, avail);
             assert_eq!(rows.iter().sum::<usize>(), 5, "按钮不能丢");
             for &n in &rows {
-                let need = n as f32 * INSP_ACTION_MIN_W
-                    + (n.saturating_sub(1)) as f32 * INSP_ACTION_GAP;
+                let need =
+                    n as f32 * INSP_ACTION_MIN_W + (n.saturating_sub(1)) as f32 * INSP_ACTION_GAP;
                 assert!(need <= avail + 0.01, "avail={avail} row={n} 需要 {need}");
             }
         }

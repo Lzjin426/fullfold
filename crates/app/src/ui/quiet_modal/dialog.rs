@@ -100,14 +100,18 @@ impl AppView {
                 )
             })
             .unwrap_or_else(|| {
-                let (w, xs) = export_ribbon_layout(target.index(), false);
+                let (w, xs) = export_ribbon_layout(false);
                 (false, w, xs)
             });
         let expanded = !locked && ribbon_open;
         let items = [
             ("qd:target:quiet", ExportTarget::Quiet, "Quiet"),
             ("qd:target:obsidian", ExportTarget::Obsidian, "Obsidian"),
-            ("qd:target:folder", ExportTarget::Folder, crate::i18n::t("自选文件夹")),
+            (
+                "qd:target:folder",
+                ExportTarget::Folder,
+                crate::i18n::t("自选文件夹"),
+            ),
         ];
         let selected_ix = target.index();
         let mut order = [0usize; 3];
@@ -124,7 +128,7 @@ impl AppView {
             .relative()
             .flex_shrink_0()
             .w(px(ribbon_w))
-            .h(px(36.))
+            .h(px(RIBBON_TILE))
             .on_hover(cx.listener(move |this, h: &bool, _, cx| {
                 let rm = (cx.reduce_motion() || !crate::motion::ui_motion_enabled());
                 let now = web_time::Instant::now();
@@ -192,9 +196,9 @@ impl AppView {
                 .id(key)
                 .absolute()
                 .left(px(x))
-                .top(px(if hover > 0.01 && expanded { -2. } else { 0. }))
-                .w(px(36.))
-                .h(px(36.))
+                .top(px(if expanded { -2. * hover } else { 0. }))
+                .w(px(RIBBON_TILE))
+                .h(px(RIBBON_TILE))
                 .rounded(px(10.))
                 .bg(s.modal_bg)
                 .border_1()
@@ -308,11 +312,7 @@ impl AppView {
                     .items_center()
                     .justify_center()
                     .when(!locked, |d| d.cursor_pointer())
-                    .child(icon_el(
-                        IconName::X,
-                        13.,
-                        mix(s.text2, s.text, close_hover),
-                    ))
+                    .child(icon_el(IconName::X, 13., mix(s.text2, s.text, close_hover)))
                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
                         this.set_hover_target("qd:close", if *h { 1. } else { 0. });
                         cx.notify();
@@ -341,28 +341,8 @@ impl AppView {
             None
         };
         if let Some(err) = show_error {
-            body = body.child(
-                h_flex()
-                    .w_full()
-                    .mb(px(12.))
-                    .gap(px(8.))
-                    .items_start()
-                    .p(px(10.))
-                    .rounded(px(9.))
-                    .bg(alpha_mul(p.danger, 0.10))
-                    .border_1()
-                    .border_color(alpha_mul(p.danger, 0.28))
-                    .child(icon_el(IconName::CircleAlert, 14., p.danger))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .text_size(px(11.5))
-                            .line_height(relative(1.5))
-                            .text_color(p.danger)
-                            .child(err),
-                    ),
-            );
+            body =
+                body.child(inline_status(&p, p.danger, err).mb(px(crate::ui::metrics::SPACE_12)));
         }
 
         // ---- 共用白色分组：标题 / 批量摘要与目标、目录同一分组、细线分隔 ----
@@ -523,6 +503,7 @@ impl AppView {
         }
 
         // ---- 底栏：单行安静辅助信息 + 轻描边取消 / 纯黑白主按钮 ----
+        let unavailable = connector_missing(target, has_cli, loading_quiet);
         let can_export = match target {
             ExportTarget::Quiet => {
                 has_cli
@@ -534,11 +515,7 @@ impl AppView {
                     && !new_folder_open
             }
             ExportTarget::Obsidian => {
-                !ob_vault.is_empty()
-                    && !loading_ob
-                    && !locked
-                    && !creating
-                    && !new_folder_open
+                !ob_vault.is_empty() && !loading_ob && !locked && !creating && !new_folder_open
             }
             ExportTarget::Folder => has_folder_dir && !locked,
         };
@@ -595,107 +572,111 @@ impl AppView {
             footer_left = footer_left.child(xml_link);
         }
 
-        let footer = h_flex()
-            .flex_shrink_0()
-            .w_full()
-            .mt(px(11.))
-            .pl(px(6.))
-            .pr(px(3.))
-            .pb(px(1.))
-            .justify_between()
-            .items_center()
-            .gap(px(7.))
-            .child(footer_left)
-            .child(
-                h_flex()
-                    .flex_shrink_0()
-                    .gap(px(7.))
-                    .items_center()
-                    .child({
-                        let mut cancel = secondary_button(
-                            &s,
-                            "qd:cancel",
-                            if locked { 0. } else { cancel_hover },
-                            !locked,
-                        )
-                        .child(crate::i18n::t("取消"))
-                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                            this.set_hover_target("qd:cancel", if *h { 1. } else { 0. });
-                            cx.notify();
-                        }))
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            if this
-                                .quiet_integration
-                                .quiet_dialog
-                                .as_ref()
-                                .is_some_and(|q| q.exporting)
+        let footer =
+            h_flex()
+                .flex_shrink_0()
+                .w_full()
+                .mt(px(11.))
+                .pl(px(6.))
+                .pr(px(3.))
+                .pb(px(1.))
+                .justify_between()
+                .items_center()
+                .gap(px(7.))
+                .child(footer_left)
+                .child(
+                    h_flex()
+                        .flex_shrink_0()
+                        .gap(px(7.))
+                        .items_center()
+                        .child({
+                            let mut cancel = secondary_button(
+                                &s,
+                                "qd:cancel",
+                                if locked { 0. } else { cancel_hover },
+                                !locked,
+                            )
+                            .child(crate::i18n::t("取消"))
+                            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                this.set_hover_target("qd:cancel", if *h { 1. } else { 0. });
+                                cx.notify();
+                            }))
+                            .on_click(cx.listener(
+                                |this, _: &ClickEvent, _, cx| {
+                                    if this
+                                        .quiet_integration
+                                        .quiet_dialog
+                                        .as_ref()
+                                        .is_some_and(|q| q.exporting)
+                                    {
+                                        return;
+                                    }
+                                    this.close_quiet_export_dialog();
+                                    cx.notify();
+                                },
+                            ));
+                            #[cfg(feature = "devtools")]
                             {
-                                return;
+                                cancel = cancel.child(crate::devtools::rect_probe(
+                                    self.devtools_hub.rects.quiet_cancel.clone(),
+                                ));
                             }
-                            this.close_quiet_export_dialog();
-                            cx.notify();
-                        }));
-                        #[cfg(feature = "devtools")]
-                        {
-                            cancel = cancel.child(crate::devtools::rect_probe(
-                                self.devtools_hub.rects.quiet_cancel.clone(),
-                            ));
-                        }
-                        cancel
-                    })
-                    .child({
-                        let submit_label = if exporting {
-                            if export_total > 0 {
-                                crate::i18n::tf(
-                                    "正在导出 {export_done} / {export_total}…",
-                                    &[
-                                        ("export_done", format!("{}", export_done_now)),
-                                        ("export_total", format!("{}", export_done_total)),
-                                    ],
-                                )
-                            } else {
-                                crate::i18n::t("正在导出…").to_string()
-                            }
-                        } else {
-                            crate::i18n::t("导出").to_string()
-                        };
-                        let mut submit = primary_button(
-                            &s,
-                            "qd:submit",
-                            if can_export { submit_hover } else { 0. },
-                            can_export || exporting,
-                        )
-                        .when(exporting, |d| {
-                            d.child(icon_el(IconName::LoaderCircle, 12., s.ink_fg))
+                            cancel
                         })
-                        .child(submit_label)
-                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                            this.set_hover_target("qd:submit", if *h { 1. } else { 0. });
-                            cx.notify();
-                        }))
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                            this.submit_active_export(window, cx);
-                        }));
-                        #[cfg(feature = "devtools")]
-                        {
-                            submit = submit.child(crate::devtools::rect_probe(
-                                self.devtools_hub.rects.quiet_submit.clone(),
-                            ));
-                        }
-                        submit
-                    }),
-            );
+                        .when(!unavailable, |row| {
+                            row.child({
+                                let submit_label = if exporting {
+                                    if export_total > 0 {
+                                        crate::i18n::tf(
+                                            "正在导出 {export_done} / {export_total}…",
+                                            &[
+                                                ("export_done", format!("{}", export_done_now)),
+                                                ("export_total", format!("{}", export_done_total)),
+                                            ],
+                                        )
+                                    } else {
+                                        crate::i18n::t("正在导出…").to_string()
+                                    }
+                                } else {
+                                    crate::i18n::t("导出").to_string()
+                                };
+                                let mut submit = primary_button(
+                                    &s,
+                                    "qd:submit",
+                                    if can_export { submit_hover } else { 0. },
+                                    can_export || exporting,
+                                )
+                                .when(exporting, |d| {
+                                    d.child(icon_el(IconName::LoaderCircle, 12., s.ink_fg))
+                                })
+                                .child(submit_label)
+                                .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                    this.set_hover_target("qd:submit", if *h { 1. } else { 0. });
+                                    cx.notify();
+                                }))
+                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                    this.submit_active_export(window, cx);
+                                }));
+                                #[cfg(feature = "devtools")]
+                                {
+                                    submit = submit.child(crate::devtools::rect_probe(
+                                        self.devtools_hub.rects.quiet_submit.clone(),
+                                    ));
+                                }
+                                submit
+                            })
+                        }),
+                );
 
-        // ---- 壳层：浅壳 410 / 圆角 23 / 12 内边距，与主稿导出面板一致 ----
-        let shell_w = 410.0_f32.min((self.viewport_w - 32.0).max(320.0));
-        let shell_h = (self.viewport_h - 56.0).clamp(340.0, 680.0);
+        // ---- 壳层：三个目标共用固定高度，避免切换时鼠标离开图标轨 ----
+        let (shell_w, shell_h) = export_modal_bounds(self.viewport_w, self.viewport_h);
 
         let mut shell = v_flex()
             .relative()
             .w(px(shell_w))
-            .max_h(px(shell_h))
+            .h(px(shell_h))
             .p(px(12.))
-            .rounded(px(23.))
+            .rounded(px(RADIUS_DIALOG))
             .bg(s.surface)
             .shadow(s.dialog_shadow.clone())
             .on_mouse_down(
@@ -725,7 +706,6 @@ impl AppView {
         }
         shell = shell.child(header).child(body).child(footer);
 
-        let modal_top = export_modal_top_px(self.viewport_h);
         Some(
             crate::ui::shared::modal_shell::frame()
                 .on_scroll(|_, _, cx| cx.stop_propagation())
@@ -739,7 +719,7 @@ impl AppView {
                     }),
                 )
                 .child(crate::ui::shared::modal_shell::backdrop(s.scrim))
-                .child(crate::ui::shared::modal_shell::top_centered(modal_top).child(shell)),
+                .child(crate::ui::shared::modal_shell::centered().child(shell)),
         )
     }
 }

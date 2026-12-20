@@ -1,29 +1,10 @@
-//! 搜索面板组合筛选的真实字段与匹配逻辑（第四版精修稿 8 项筛选条件）。
+//! 搜索面板组合筛选的真实字段与匹配逻辑。
 //!
-//! 仅使用索引摘要里真实存在的字段：来源、站点、色板、方向、像素、格式、收藏时间、评分；
+//! 仅使用索引摘要里真实存在的字段：来源、站点、色板、像素、格式、收藏时间、评分；
 //! 缺失的核心索引不在这里伪造。
 
 use crate::api::ItemSummary;
 use crate::color_space::hex_to_hsv;
-
-/// 图片方向（按真实宽高比）。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ImageOrientation {
-    Landscape,
-    Portrait,
-    Square,
-}
-
-impl ImageOrientation {
-    pub const ALL: [Self; 3] = [Self::Landscape, Self::Portrait, Self::Square];
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Landscape => crate::i18n::t("横图"),
-            Self::Portrait => crate::i18n::t("竖图"),
-            Self::Square => crate::i18n::t("方图"),
-        }
-    }
-}
 
 /// 像素分桶。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -163,7 +144,6 @@ impl FilterRating {
 pub struct PanelFilters {
     pub site: Option<FilterSite>,
     pub color: Option<ColorBucket>,
-    pub orientation: Option<ImageOrientation>,
     pub size: Option<ImageSizeBucket>,
     pub ext: Option<&'static str>,
     pub time: Option<FilterTime>,
@@ -174,7 +154,6 @@ impl PanelFilters {
     pub fn is_active(&self) -> bool {
         self.site.is_some()
             || self.color.is_some()
-            || self.orientation.is_some()
             || self.size.is_some()
             || self.ext.is_some()
             || self.time.is_some()
@@ -187,11 +166,7 @@ impl PanelFilters {
 
     /// 非图片条目字段无法判定的条件（正文命中预览用）。
     pub fn has_image_only(&self) -> bool {
-        self.color.is_some()
-            || self.orientation.is_some()
-            || self.size.is_some()
-            || self.ext.is_some()
-            || self.rating.is_some()
+        self.color.is_some() || self.size.is_some() || self.ext.is_some() || self.rating.is_some()
     }
 
     pub fn matches(&self, item: &ItemSummary) -> bool {
@@ -209,34 +184,27 @@ impl PanelFilters {
         {
             return false;
         }
-        if let Some(orient) = self.orientation && !matches_orientation(item, orient) {
+        if let Some(ext) = self.ext
+            && !matches_ext(item, ext)
+        {
             return false;
         }
-        if let Some(ext) = self.ext && !matches_ext(item, ext) {
+        if let Some(bucket) = self.size
+            && !matches_size(item, bucket)
+        {
             return false;
         }
-        if let Some(bucket) = self.size && !matches_size(item, bucket) {
+        if let Some(time) = self.time
+            && !matches_time(item.added_at, now_ms, time)
+        {
             return false;
         }
-        if let Some(time) = self.time && !matches_time(item.added_at, now_ms, time) {
-            return false;
-        }
-        if let Some(rating) = self.rating && item.rating.min(5) < rating.min_stars() {
+        if let Some(rating) = self.rating
+            && item.rating.min(5) < rating.min_stars()
+        {
             return false;
         }
         true
-    }
-}
-
-fn matches_orientation(item: &ItemSummary, orient: ImageOrientation) -> bool {
-    if item.width == 0 || item.height == 0 {
-        return false;
-    }
-    let r = item.width as f32 / item.height as f32;
-    match orient {
-        ImageOrientation::Landscape => r > 1.05,
-        ImageOrientation::Portrait => r < 0.95,
-        ImageOrientation::Square => (0.95..=1.05).contains(&r),
     }
 }
 
@@ -327,9 +295,8 @@ pub fn matches_time(added_at_ms: i64, now_ms: i64, bucket: FilterTime) -> bool {
     let Some(added) = Local.timestamp_millis_opt(added_at_ms).single() else {
         return false;
     };
-    let same_day = now.year() == added.year()
-        && now.month() == added.month()
-        && now.day() == added.day();
+    let same_day =
+        now.year() == added.year() && now.month() == added.month() && now.day() == added.day();
     match bucket {
         FilterTime::Today => same_day,
         FilterTime::Last7Days => {

@@ -18,7 +18,11 @@ impl AppView {
     }
 
     pub(super) fn wrap_inspector_column(&self, column: Stateful<Div>) -> Div {
-        crate::ui::shared::keyboard_scroll::keyboard_scroll_column("inspector-scroll", &self.inspector_focus_scroll, column)
+        crate::ui::shared::keyboard_scroll::keyboard_scroll_column(
+            "inspector-scroll",
+            &self.inspector_focus_scroll,
+            column,
+        )
     }
 
     pub(super) fn detail_row(&self, label: &str, value: String) -> Div {
@@ -41,15 +45,21 @@ impl AppView {
                     .min_w(px(0.))
                     .text_size(px(metrics::TEXT_BODY))
                     .text_color(p.text_secondary)
-                    .text_ellipsis()
+                    .text_right()
+                    .truncate()
                     .child(value),
             )
     }
 
-    pub(super) fn render_multi_header(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> Div {
+    pub(super) fn render_multi_header(
+        &mut self,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let p = self.palette;
         let preview_items: Vec<(String, Hsla)> = self
-            .collection.sel_items
+            .collection
+            .sel_items
             .iter()
             .take(4)
             .map(|item| {
@@ -95,9 +105,8 @@ impl AppView {
                     .shadow(pill_shadow(p.is_dark))
                     .overflow_hidden()
                     .children(thumb.map(|path| {
-                        crate::ui::widgets::asset_img(path.as_path())
+                        crate::ui::widgets::rounded_asset_img(path.as_path(), 10.0, 2.0)
                             .size_full()
-                            .rounded(px(crate::palette::inner_border_radius(10.0, 2.0)))
                             .object_fit(ObjectFit::Cover)
                             .image_cache(&self.library.image_cache)
                     })),
@@ -114,7 +123,13 @@ impl AppView {
                 div()
                     .text_size(px(metrics::TEXT_CAPTION))
                     .text_color(p.text_tertiary)
-                    .child(crate::i18n::tf("共 {} 项 · 总大小 {}", &[("0", format!("{}", self.collection.selection.len())), ("1", format!("{}", fmt_size(total_bytes)))])),
+                    .child(crate::i18n::tf(
+                        "共 {} 项 · 总大小 {}",
+                        &[
+                            ("0", format!("{}", self.collection.selection.len())),
+                            ("1", format!("{}", fmt_size(total_bytes))),
+                        ],
+                    )),
             )
             .child(
                 div()
@@ -145,6 +160,23 @@ impl AppView {
             )
     }
 
+    /// 加号固定在字段标题右侧，避免随长标签换行。标签编辑仍打开完整弹窗。
+    fn inspector_picker_toggle(&self, tags: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        let (key, open) = if tags {
+            ("pill:tag:add", self.interaction.tag_picker_open)
+        } else {
+            ("pill:folder:add", self.interaction.folder_picker_open)
+        };
+        let p = self.palette;
+        self.inspector_header_icon_btn(key, IconName::Plus, cx)
+            .when(open, |d| d.bg(p.accent_soft))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.interaction.tag_picker_open = tags && !open;
+                this.interaction.folder_picker_open = !tags && !open;
+                cx.notify();
+            }))
+    }
+
     pub(super) fn render_tags_section(
         &mut self,
         batch: bool,
@@ -153,11 +185,15 @@ impl AppView {
     ) -> Div {
         let p = self.palette;
         let edit_h = self.hover_value("insp:tags:edit");
-        let mut sec = v_flex().gap(px(metrics::SPACE_8)).child(
+        let mut sec = v_flex().gap(px(metrics::SPACE_4)).child(
             h_flex()
                 .justify_between()
                 .items_center()
-                .child(section_label(crate::i18n::t("标签"), &p))
+                .child(
+                    div()
+                        .flex_1()
+                        .child(section_label(crate::i18n::t("标签"), &p)),
+                )
                 .child(
                     div()
                         .id("insp:tags:edit")
@@ -168,8 +204,8 @@ impl AppView {
                         .flex()
                         .items_center()
                         .cursor_pointer()
-                        .text_size(px(11.5))
-                        .text_color(mix(p.text_tertiary, p.accent, edit_h))
+                        .text_size(px(metrics::TEXT_CAPTION))
+                        .text_color(mix(p.text_secondary, p.accent, edit_h))
                         .child(crate::i18n::t("编辑标签"))
                         .on_hover(cx.listener(|this, h: &bool, _, cx| {
                             this.set_hover_target("insp:tags:edit", if *h { 1. } else { 0. });
@@ -177,9 +213,16 @@ impl AppView {
                         }))
                         .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                             let pos = ev.position();
-                            this.open_tag_popover(batch, false, (pos.x.into(), pos.y.into()), window, cx);
+                            this.open_tag_popover(
+                                batch,
+                                false,
+                                (pos.x.into(), pos.y.into()),
+                                window,
+                                cx,
+                            );
                         })),
-                ),
+                )
+                .child(self.inspector_picker_toggle(true, cx)),
         );
 
         let mut current: Vec<String> = Vec::new();
@@ -215,6 +258,8 @@ impl AppView {
             row = row.child(
                 h_flex()
                     .id(key.clone())
+                    .max_w_full()
+                    .min_w(px(0.))
                     .h(px(26.))
                     .pl(px(10.))
                     .pr(px(6.))
@@ -227,6 +272,8 @@ impl AppView {
                     .child(
                         div()
                             .id(format!("pill:tag:go:{tag}"))
+                            .min_w(px(0.))
+                            .truncate()
                             .text_size(px(metrics::TEXT_BODY))
                             .text_color(p.text_secondary)
                             .cursor_pointer()
@@ -238,6 +285,7 @@ impl AppView {
                     .child(
                         div()
                             .id(rm_key.clone())
+                            .flex_shrink_0()
                             .w(px(18.))
                             .h(px(18.))
                             .rounded(px(crate::palette::RADIUS_PILL))
@@ -266,44 +314,6 @@ impl AppView {
             );
         }
 
-        {
-            let key = "pill:tag:add";
-            let hover = self.hover_value(key);
-            row = row.child(
-                div()
-                    .id(key)
-                    .w(px(26.))
-                    .h(px(26.))
-                    .rounded(px(crate::palette::RADIUS_PILL))
-                    .bg(if self.interaction.tag_picker_open {
-                        p.accent_soft
-                    } else {
-                        mix(p.subtle, p.hover, hover)
-                    })
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .child(icon_el(
-                        IconName::Plus,
-                        metrics::ICON_ROW,
-                        if self.interaction.tag_picker_open {
-                            p.accent
-                        } else {
-                            p.text_secondary
-                        },
-                    ))
-                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                        this.set_hover_target("pill:tag:add", if *h { 1. } else { 0. });
-                        cx.notify();
-                    }))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.interaction.tag_picker_open = !this.interaction.tag_picker_open;
-                        this.interaction.folder_picker_open = false;
-                        cx.notify();
-                    })),
-            );
-        }
         sec = sec.child(row);
 
         if self.interaction.tag_picker_open {
@@ -317,8 +327,10 @@ impl AppView {
                 .border_1()
                 .border_color(p.divider);
 
-            let tag_editing =
-                matches!(self.interaction.editing.as_ref().map(|e| e.field), Some(EditField::Tag));
+            let tag_editing = matches!(
+                self.interaction.editing.as_ref().map(|e| e.field),
+                Some(EditField::Tag)
+            );
             if tag_editing {
                 if let Some(ed) = &self.interaction.editing {
                     if let EditInput::Single(st) = &ed.input {
@@ -365,9 +377,7 @@ impl AppView {
                         .py(px(metrics::menu::SEP_PAD_Y))
                         .child(sep(&p)),
                 );
-                let mut list = v_flex()
-                    .id("pick-scroll")
-                    .gap(px(metrics::menu::ITEM_GAP));
+                let mut list = v_flex().id("pick-scroll").gap(px(metrics::menu::ITEM_GAP));
                 for tc in &tags {
                     let key = format!("pick:tag:{}", tc.name);
                     let hover = self.hover_value(&key);
@@ -424,7 +434,11 @@ impl AppView {
                                     .items_center()
                                     .justify_center()
                                     .when(checked, |d| {
-                                        d.child(icon_el(IconName::Check, metrics::ICON_ROW, p2.accent))
+                                        d.child(icon_el(
+                                            IconName::Check,
+                                            metrics::ICON_ROW,
+                                            p2.accent,
+                                        ))
                                     }),
                             )
                             .on_hover(cx.listener(move |this, h: &bool, _, cx| {
@@ -444,7 +458,9 @@ impl AppView {
                 let natural =
                     list_natural_height(tags.len(), metrics::menu::ROW_H, metrics::menu::ITEM_GAP);
                 picker = picker.child(if natural > 210.0 {
-                    list.max_h(px(210.)).overflow_y_scrollbar().into_any_element()
+                    list.max_h(px(210.))
+                        .overflow_y_scrollbar()
+                        .into_any_element()
                 } else {
                     list.into_any_element()
                 });
@@ -462,20 +478,28 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Div {
         let p = self.palette;
-        let mut sec =
-            v_flex().gap(px(metrics::SPACE_8)).child(section_label(crate::i18n::t("文件夹"), &p));
+        let mut sec = v_flex().gap(px(metrics::SPACE_4)).child(
+            h_flex()
+                .justify_between()
+                .items_center()
+                .child(section_label(crate::i18n::t("文件夹"), &p))
+                .child(self.inspector_picker_toggle(false, cx)),
+        );
 
         let batch_legacy_multi = batch
-            && self
-                .collection
-                .sel_items
-                .iter()
-                .any(|i| matches!(i.kind, ItemKind::Article | ItemKind::Video) && i.folders.len() > 1);
+            && self.collection.sel_items.iter().any(|i| {
+                matches!(i.kind, ItemKind::Article | ItemKind::Video) && i.folders.len() > 1
+            });
         let mut current: Vec<String> = Vec::new();
         if batch {
             if let Some(first) = self.collection.sel_items.first() {
                 for f in &first.folders {
-                    if self.collection.sel_items.iter().all(|i| i.folders.contains(f)) {
+                    if self
+                        .collection
+                        .sel_items
+                        .iter()
+                        .all(|i| i.folders.contains(f))
+                    {
                         current.push(f.clone());
                     }
                 }
@@ -487,15 +511,25 @@ impl AppView {
         let mut row = h_flex().gap(px(6.)).flex_wrap().items_center();
         if current.is_empty() {
             row = row.child(
-                div()
-                    .text_size(px(12.))
-                    .text_color(p.text_tertiary)
-                    .child(crate::i18n::t("未分类")),
+                div().text_size(px(12.)).text_color(p.text_tertiary).child(
+                    if batch
+                        && self
+                            .collection
+                            .sel_items
+                            .iter()
+                            .any(|i| !i.folders.is_empty())
+                    {
+                        "—"
+                    } else {
+                        crate::i18n::t("未分类")
+                    },
+                ),
             );
         }
         for fid in &current {
             let name = self
-                .collection.folders
+                .collection
+                .folders
                 .iter()
                 .find(|f| &f.id == fid)
                 .map(|f| f.name.clone())
@@ -510,6 +544,8 @@ impl AppView {
             row = row.child(
                 h_flex()
                     .id(key.clone())
+                    .max_w_full()
+                    .min_w(px(0.))
                     .h(px(26.))
                     .pl(px(9.))
                     .pr(px(6.))
@@ -522,6 +558,7 @@ impl AppView {
                     .child(
                         h_flex()
                             .id(format!("pill:folder:go:{fid}"))
+                            .min_w(px(0.))
                             .gap(px(6.))
                             .items_center()
                             .cursor_pointer()
@@ -530,6 +567,8 @@ impl AppView {
                                 div()
                                     .text_size(px(metrics::TEXT_BODY))
                                     .text_color(p.text_secondary)
+                                    .min_w(px(0.))
+                                    .truncate()
                                     .child(name),
                             )
                             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
@@ -539,6 +578,7 @@ impl AppView {
                     .child(
                         div()
                             .id(rm_key.clone())
+                            .flex_shrink_0()
                             .w(px(18.))
                             .h(px(18.))
                             .rounded(px(crate::palette::RADIUS_PILL))
@@ -568,44 +608,6 @@ impl AppView {
             );
         }
 
-        {
-            let key = "pill:folder:add";
-            let hover = self.hover_value(key);
-            row = row.child(
-                div()
-                    .id(key)
-                    .w(px(26.))
-                    .h(px(26.))
-                    .rounded(px(crate::palette::RADIUS_PILL))
-                    .bg(if self.interaction.folder_picker_open {
-                        p.accent_soft
-                    } else {
-                        mix(p.subtle, p.hover, hover)
-                    })
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .child(icon_el(
-                        IconName::Plus,
-                        metrics::ICON_ROW,
-                        if self.interaction.folder_picker_open {
-                            p.accent
-                        } else {
-                            p.text_secondary
-                        },
-                    ))
-                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                        this.set_hover_target("pill:folder:add", if *h { 1. } else { 0. });
-                        cx.notify();
-                    }))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.interaction.folder_picker_open = !this.interaction.folder_picker_open;
-                        this.interaction.tag_picker_open = false;
-                        cx.notify();
-                    })),
-            );
-        }
         sec = sec.child(row);
         if batch_legacy_multi {
             // 旧多归属原样保留不静默迁移；只要选中里存在，就在操作区明确提示规则。
@@ -614,7 +616,9 @@ impl AppView {
                     .text_size(px(metrics::TEXT_CAPTION))
                     .line_height(relative(1.45))
                     .text_color(p.text_tertiary)
-                    .child(crate::i18n::t("原有多个文件夹，操作后将只保留一个或清空为未分类")),
+                    .child(crate::i18n::t(
+                        "原有多个文件夹，操作后将只保留一个或清空为未分类",
+                    )),
             );
         }
 

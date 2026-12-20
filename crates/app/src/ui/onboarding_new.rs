@@ -5,10 +5,11 @@
 //! 可查看完整目标路径。完全复用既有 `Job::Open` 与 `attach_library`（含首次建库后浏览器引导）。
 
 use super::onboarding::DEFAULT_LIBRARY_FOLDER;
-use crate::palette::alpha_mul;
-use crate::ui::settings_modal::{button_shell, group_surface, SettingsButtonKind, SettingsStyle};
-use crate::ui::widgets::{icon_el, with_icon_tip, TipPlacement};
 use crate::AppView;
+use crate::palette::{RADIUS_CONTROL, alpha_mul};
+use crate::ui::metrics::{DIALOG_FORM_ROW_H, SPACE_6};
+use crate::ui::settings_modal::{SettingsButtonKind, SettingsStyle, button_shell, group_surface};
+use crate::ui::widgets::{TipPlacement, icon_el, with_icon_tip};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{h_flex, v_flex};
@@ -103,7 +104,9 @@ pub(crate) fn validate_new_library_target_for_create(
                 return Err(crate::i18n::t("已存在同名资料库，请换个名称或位置"));
             }
             if crate::platform::caps::dir_has_entries(&target) {
-                return Err(crate::i18n::t("该位置已存在同名非空文件夹，请换个名称或位置"));
+                return Err(crate::i18n::t(
+                    "该位置已存在同名非空文件夹，请换个名称或位置",
+                ));
             }
             Ok(target)
         }
@@ -139,8 +142,7 @@ impl AppView {
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| DEFAULT_LIBRARY_FOLDER.to_string());
         let input = cx.new(|cx| {
-            let mut st = InputState::new(window, cx)
-                .placeholder(crate::i18n::t("输入资料库名称"));
+            let mut st = InputState::new(window, cx).placeholder(crate::i18n::t("输入资料库名称"));
             st.set_value(initial.clone(), window, cx);
             st
         });
@@ -174,11 +176,10 @@ impl AppView {
     }
 
     /// 打开系统文件夹选择器以指定新建资料库的父目录。
-    fn onboarding_pick_parent_dir(&mut self, cx: &mut Context<Self>) {
+    fn onboarding_pick_parent_dir(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let picker = crate::pick::library_folder(window, crate::i18n::t("选择资料库存放位置"));
         cx.spawn(async move |this, cx| {
-            let Some(path) =
-                crate::pick::folder(crate::i18n::t("选择资料库存放位置")).await
-            else {
+            let Some(path) = picker.await else {
                 return;
             };
             let _ = this.update(cx, |this, cx| {
@@ -213,7 +214,11 @@ impl AppView {
         let raw_name = self
             .welcome
             .as_ref()
-            .and_then(|w| w.name_input.as_ref().map(|i| i.read(cx).value().to_string()))
+            .and_then(|w| {
+                w.name_input
+                    .as_ref()
+                    .map(|i| i.read(cx).value().to_string())
+            })
             .or_else(|| self.welcome.as_ref().map(|w| w.name_text.clone()))
             .unwrap_or_else(|| DEFAULT_LIBRARY_FOLDER.to_string());
         if validate_new_library_name(&raw_name, &parent, &self.settings.recent).is_err() {
@@ -266,7 +271,15 @@ impl AppView {
                     w.show_full_path,
                 )
             })
-            .unwrap_or_else(|| (DEFAULT_LIBRARY_FOLDER.to_string(), false, None, false, false));
+            .unwrap_or_else(|| {
+                (
+                    DEFAULT_LIBRARY_FOLDER.to_string(),
+                    false,
+                    None,
+                    false,
+                    false,
+                )
+            });
         let name_focused = name_input
             .as_ref()
             .is_some_and(|input| input.read(cx).focus_handle(cx).is_focused(window));
@@ -284,8 +297,8 @@ impl AppView {
                     .flex_1()
                     .min_w(px(0.))
                     .h(px(31.))
-                    .px(px(6.))
-                    .rounded(px(7.))
+                    .px(px(SPACE_6))
+                    .rounded(px(RADIUS_CONTROL))
                     .border_1()
                     .border_color(if name_focused {
                         alpha_mul(p.accent, 0.58)
@@ -311,10 +324,12 @@ impl AppView {
                         }
                     }))
                     .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .child(Input::new(input).appearance(false).px(px(0.)).text_size(px(13.))),
+                        div().flex_1().min_w(px(0.)).child(
+                            Input::new(input)
+                                .appearance(false)
+                                .px(px(0.))
+                                .text_size(px(13.)),
+                        ),
                     )
                     .when(!name_focused, |d| {
                         d.child(icon_el(IconName::Pencil, 13., s.text3))
@@ -329,13 +344,17 @@ impl AppView {
             .id("onb:place")
             .flex_1()
             .min_w(px(0.))
-            .h(px(30.))
-            .px(px(6.))
-            .rounded(px(7.))
+            .h(px(31.))
+            .px(px(SPACE_6 + 1.)) // 对齐名称输入框内侧，计入其 1px 边线
+            .rounded(px(RADIUS_CONTROL))
             .gap(px(6.))
             .items_center()
             .cursor_pointer()
-            .bg(if menu_open { s.hover } else { alpha_mul(s.hover, place_hover) })
+            .bg(if menu_open {
+                s.hover
+            } else {
+                alpha_mul(s.hover, place_hover)
+            })
             .child(icon_el(IconName::Folder, 14., p.accent))
             .child(
                 div()
@@ -364,7 +383,7 @@ impl AppView {
             .child(
                 h_flex()
                     .w_full()
-                    .min_h(px(48.))
+                    .min_h(px(DIALOG_FORM_ROW_H))
                     .gap(px(12.))
                     .items_center()
                     .child(
@@ -380,7 +399,7 @@ impl AppView {
             .child(
                 h_flex()
                     .w_full()
-                    .min_h(px(48.))
+                    .min_h(px(DIALOG_FORM_ROW_H))
                     .gap(px(12.))
                     .items_center()
                     .border_t_1()
@@ -429,7 +448,9 @@ impl AppView {
                                 .text_color(s.text_strong)
                                 .child(label),
                         )
-                        .when(selected, |d| d.child(icon_el(IconName::Check, 13., s.text2)))
+                        .when(selected, |d| {
+                            d.child(icon_el(IconName::Check, 13., s.text2))
+                        })
                         .on_hover(cx.listener(move |this, h: &bool, _, cx| {
                             this.set_hover_target(&key2, if *h { 1. } else { 0. });
                             cx.notify();
@@ -470,8 +491,8 @@ impl AppView {
                         this.set_hover_target("onb:loc:other", if *h { 1. } else { 0. });
                         cx.notify();
                     }))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.onboarding_pick_parent_dir(cx);
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.onboarding_pick_parent_dir(window, cx);
                     })),
             );
             col = col.child(menu);
@@ -517,7 +538,9 @@ impl AppView {
                 .text_size(px(12.))
                 .line_height(relative(1.55))
                 .text_color(s.text3)
-                .when(has_longer, |d| d.cursor_pointer().hover(|h| h.text_color(s.text2)))
+                .when(has_longer, |d| {
+                    d.cursor_pointer().hover(|h| h.text_color(s.text2))
+                })
                 .child(crate::i18n::tf(
                     "剪藏和图片将保存在「{default_path}」",
                     &[("default_path", display)],
@@ -573,10 +596,11 @@ impl AppView {
                 IconName::FolderOpen,
                 cx,
             )
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                 this.onboarding_open_picker(
                     crate::i18n::t("选择已有资料库文件夹"),
                     false,
+                    window,
                     cx,
                 );
             }))
@@ -596,7 +620,11 @@ impl AppView {
         .text_size(px(12.5))
         .cursor_pointer()
         .child(crate::i18n::t("创建资料库"))
-        .child(icon_el(IconName::CornerDownLeft, 13., alpha_mul(s.ink_fg, 0.72)))
+        .child(icon_el(
+            IconName::CornerDownLeft,
+            13.,
+            alpha_mul(s.ink_fg, 0.72),
+        ))
         .on_hover(cx.listener(|this, h: &bool, _, cx| {
             this.set_hover_target("onb:create", if *h { 1. } else { 0. });
             cx.notify();

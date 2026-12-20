@@ -31,7 +31,11 @@ impl AppView {
         let mode = self.quiet.apple.date_mode;
         let scope_year = self.quiet.apple.scope_year;
         let latest_year = self.quiet.apple.timeline.latest_year();
-        let root = self.quiet.root.clone().unwrap_or_else(|| PathBuf::from("."));
+        let root = self
+            .quiet
+            .root
+            .clone()
+            .unwrap_or_else(|| PathBuf::from("."));
         let avail_w = layout.avail_w;
         let mut out: Vec<AnyElement> = Vec::with_capacity(range.len());
 
@@ -56,6 +60,7 @@ impl AppView {
                             latest_year,
                             scope_year,
                             row.h,
+                            avail_w,
                             cx,
                         )
                         .into_any_element(),
@@ -69,18 +74,10 @@ impl AppView {
                         .h(px(row.h));
                     for cover in cards {
                         inner = inner.child(self.render_apple_cover(
-                            &cover,
-                            &groups,
-                            &flat,
-                            &root,
-                            mode,
-                            scope_year,
-                            cx,
+                            &cover, &groups, &flat, &root, mode, scope_year, cx,
                         ));
                     }
-                    out.push(
-                        div().w_full().h(px(row.h)).child(inner).into_any_element(),
-                    );
+                    out.push(div().w_full().h(px(row.h)).child(inner).into_any_element());
                 }
                 AppleRowKind::Cards { cards } => {
                     let mut inner = div()
@@ -103,9 +100,7 @@ impl AppView {
                                 .child(card_el),
                         );
                     }
-                    out.push(
-                        div().w_full().h(px(row.h)).child(inner).into_any_element(),
-                    );
+                    out.push(div().w_full().h(px(row.h)).child(inner).into_any_element());
                 }
                 AppleRowKind::MasonryBand {
                     cards,
@@ -141,16 +136,17 @@ impl AppView {
                                 .child(card_el),
                         );
                     }
-                    out.push(
-                        div().w_full().h(px(row.h)).child(inner).into_any_element(),
-                    );
+                    out.push(div().w_full().h(px(row.h)).child(inner).into_any_element());
                 }
             }
         }
         // 虚拟列表会用首项（轻量 Spacer）测量宽度；该测量回调不触发观察/预取。
         let measure_only = range.start == 0
             && range.len() == 1
-            && matches!(layout.rows.first().map(|r| &r.kind), Some(AppleRowKind::Spacer));
+            && matches!(
+                layout.rows.first().map(|r| &r.kind),
+                Some(AppleRowKind::Spacer)
+            );
         if !measure_only {
             self.apple_timeline_after_row_render(&layout, layout_builds, &flat, cx);
         }
@@ -160,81 +156,54 @@ impl AppView {
     fn render_apple_day_header(
         &self,
         group: &AppleDateGroup,
-        group_ix: usize,
+        _group_ix: usize,
         latest_year: Option<i32>,
         scope_year: Option<i32>,
         row_h: f32,
-        cx: &mut Context<Self>,
+        avail_w: f32,
+        _cx: &mut Context<Self>,
     ) -> Div {
         let p = self.palette;
         let title = match group.key {
             AppleDateKey::Known(y, m, d) => {
                 if latest_year == Some(y) || scope_year.is_some() {
-                    format!("{m}/{d}")
+                    format!("{m} 月 {d} 日")
                 } else {
-                    format!("{y}年{m}/{d}")
+                    format!("{y} 年 {m} 月 {d} 日")
                 }
             }
             AppleDateKey::Unknown => crate::i18n::t("未知日期").to_string(),
         };
-        let day_keys: Vec<String> = group
-            .indices
-            .iter()
-            .filter_map(|&ix| self.quiet.item_key(ix))
-            .collect();
-        let all_selected = !day_keys.is_empty()
-            && day_keys.iter().all(|k| self.quiet.selection.contains(k));
-        let select_label = if all_selected {
-            crate::i18n::t("取消选择")
-        } else {
-            crate::i18n::t("选择")
-        };
-        let day_keys_for_click = day_keys.clone();
         h_flex()
-            .w_full()
+            .ml(px(GRID_PAD_X))
+            .w(px(avail_w))
             .h(px(row_h))
-            .px(px(GRID_PAD_X))
             .items_center()
             .justify_between()
             .child(
-                h_flex().items_baseline().gap(px(8.))
+                h_flex()
+                    .min_w(px(0.))
+                    .items_baseline()
+                    .gap(px(8.))
                     .child(
                         div()
-                            .text_size(px(19.))
+                            .min_w(px(0.))
+                            .truncate()
+                            .text_size(px(metrics::TEXT_TITLE_M))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(p.text)
                             .child(title),
                     )
                     .child(
                         div()
-                            .text_size(px(11.5))
+                            .flex_shrink_0()
+                            .text_size(px(metrics::TEXT_BADGE))
                             .text_color(p.text_tertiary)
-                            .child(format!("{} 项", group.indices.len())),
+                            .child(crate::i18n::tf(
+                                "{} 项",
+                                &[("0", group.indices.len().to_string())],
+                            )),
                     ),
-            )
-            .child(
-                div()
-                    .id(("apple:day-sel", group_ix))
-                    .px(px(8.))
-                    .py(px(3.))
-                    .rounded(px(6.))
-                    .cursor_pointer()
-                    .text_size(px(11.5))
-                    .text_color(if all_selected { p.text } else { p.text_secondary })
-                    .hover(|h| h.bg(p.hover).text_color(p.text))
-                    .child(select_label)
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        if all_selected {
-                            this.quiet.selection.retain(|k| !day_keys_for_click.contains(k));
-                        } else {
-                            for k in &day_keys_for_click {
-                                if !this.quiet.selection.contains(k) {
-                                    this.quiet.selection.push(k.clone());
-                                }
-                            }
-                        }
-                        cx.notify();
-                    })),
             )
     }
 
@@ -347,7 +316,14 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         let scroll_top = self.apple_timeline_scroll_top();
-        let viewport_h = self.quiet.apple.timeline_scroll.bounds().size.height.as_f32();
+        let viewport_h = self
+            .quiet
+            .apple
+            .timeline_scroll
+            .bounds()
+            .size
+            .height
+            .as_f32();
         if viewport_h > 0.0 && viewport_h.is_finite() {
             let visible = layout.visible_hits(scroll_top, viewport_h);
             if let Some(first) = visible.first() {
@@ -363,13 +339,10 @@ impl AppView {
                 }
                 // 平铺下标不等于视觉日期顺序：按真实像素滚动方向预取一屏。
                 let dir = self.quiet.thumbs.observe_timeline_scroll(scroll_top);
-                let prefetch = layout.prefetch_hits(
-                    scroll_top,
-                    viewport_h,
-                    dir,
-                    APPLE_PREFETCH_MAX_CARDS,
-                );
-                let mut keep = std::collections::HashSet::with_capacity(visible.len() + prefetch.len());
+                let prefetch =
+                    layout.prefetch_hits(scroll_top, viewport_h, dir, APPLE_PREFETCH_MAX_CARDS);
+                let mut keep =
+                    std::collections::HashSet::with_capacity(visible.len() + prefetch.len());
                 for hit in &visible {
                     keep.insert(hit.flat_ix);
                 }

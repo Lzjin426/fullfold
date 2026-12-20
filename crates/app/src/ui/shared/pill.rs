@@ -5,22 +5,38 @@ use gpui_kit::component::h_flex;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use crate::palette::{alpha_mul, transparent, Palette, RADIUS_PILL};
+use crate::palette::{Palette, RADIUS_PILL, alpha_mul, mix, transparent};
 use crate::ui::metrics;
-use crate::ui::widgets::{icon_el, pill_shadow};
+use crate::ui::widgets::icon_el;
+
+/// 相邻的工具组使用短投影，避免两组之间形成一条连续的灰带。
+fn toolbar_shadow(dark: bool) -> Vec<BoxShadow> {
+    let (near, far) = if dark { (0.22, 0.18) } else { (0.055, 0.045) };
+    [(near, 1., 2.), (far, 2., 7.)]
+        .into_iter()
+        .map(|(alpha, y, blur)| BoxShadow {
+            color: hsla(0., 0., 0., alpha),
+            offset: point(px(0.), px(y)),
+            blur_radius: px(blur),
+            spread_radius: px(0.),
+            inset: false,
+        })
+        .collect()
+}
 
 /// 同级工具栏胶囊外壳，允许侧栏保留专属 `sidebar_pill` 磨砂材质而共享完全一致的几何与边框。
 pub(crate) fn pill_group_with_bg(p: &Palette, bg: Hsla) -> Div {
     h_flex()
         .h(px(metrics::TOOLBAR_PILL_H))
-        .p(px(metrics::TOOLBAR_PILL_PAD))
+        .px(px(metrics::TOOLBAR_PILL_PAD))
+        .py(px(metrics::TOOLBAR_PILL_PAD_Y))
         .gap(px(metrics::TOOLBAR_PILL_GAP))
         .rounded(px(RADIUS_PILL))
         .bg(bg)
         .border_1()
         .border_color(p.border)
         .items_center()
-        .shadow(pill_shadow(p.is_dark))
+        .shadow(toolbar_shadow(p.is_dark))
         .occlude()
 }
 
@@ -30,10 +46,21 @@ pub(crate) fn pill_icon_fg(active: bool, enabled: bool, hover: f32, p: &Palette)
         alpha_mul(p.text_tertiary, 0.45)
     } else if active {
         p.accent
-    } else if hover > 0.001 {
+    } else if hover >= 1.0 {
         p.text
     } else {
-        p.text_secondary
+        mix(p.text_secondary, p.text, hover)
+    }
+}
+
+/// 搜索和图标按钮共用同一条悬停曲线；已打开的面板保留蓝色选中底。
+pub(crate) fn pill_button_bg(active: bool, enabled: bool, hover: f32, p: &Palette) -> Hsla {
+    if !enabled {
+        transparent()
+    } else if active {
+        mix(p.accent_soft, p.accent, hover * 0.055)
+    } else {
+        alpha_mul(p.hover, hover)
     }
 }
 
@@ -46,13 +73,7 @@ pub(crate) fn pill_icon_btn_shell(
     hover: f32,
     p: &Palette,
 ) -> Stateful<Div> {
-    let bg = if active {
-        p.accent_soft
-    } else if hover > 0.001 {
-        alpha_mul(p.hover, hover)
-    } else {
-        transparent()
-    };
+    let bg = pill_button_bg(active, enabled, hover, p);
     let fg = pill_icon_fg(active, enabled, hover, p);
     div()
         .id(key.to_string())
@@ -79,21 +100,40 @@ mod tests {
         assert_eq!(metrics::TOOLBAR_PILL_GAP, 2.0);
         assert_eq!(metrics::TOOLBAR_PILL_BTN_W, 30.0);
         assert_eq!(metrics::TOOLBAR_PILL_BTN_H, 28.0);
+        assert_eq!(
+            metrics::TOOLBAR_PILL_BTN_H + 2. * (metrics::TOOLBAR_PILL_PAD_Y + 1.),
+            metrics::TOOLBAR_PILL_H
+        );
         // 最小侧栏宽度 180px 下，macOS 交通灯拖拽区(72) + 左右内边距(24) + 间距(8) + 双按钮胶囊(68) <= 180。
-        let two_btn_w = metrics::TOOLBAR_PILL_PAD * 2.0 + metrics::TOOLBAR_PILL_BTN_W * 2.0 + metrics::TOOLBAR_PILL_GAP + 2.0;
+        let two_btn_w = metrics::TOOLBAR_PILL_PAD * 2.0
+            + metrics::TOOLBAR_PILL_BTN_W * 2.0
+            + metrics::TOOLBAR_PILL_GAP
+            + 2.0;
         assert!(72.0 + 24.0 + 8.0 + two_btn_w <= 180.0);
         assert_eq!(crate::motion::PREVIEW_SWITCH_OUT_MS, 97.0);
         assert_eq!(crate::motion::PREVIEW_SWITCH_MS, 113.0);
         assert_eq!(crate::motion::PREVIEW_SWITCH_SHIFT_PX, 6.0);
     }
 
+    #[test]
+    fn pill_hover_is_continuous_and_respects_activation() {
+        for p in [super::Palette::light(), super::Palette::dark()] {
+            let midpoint = super::pill_icon_fg(false, true, 0.5, &p);
+            assert_eq!(midpoint, crate::palette::mix(p.text_secondary, p.text, 0.5));
+            assert_eq!(
+                super::pill_button_bg(false, true, 0.5, &p).a,
+                p.hover.a * 0.5
+            );
+            assert_eq!(super::pill_button_bg(true, true, 0., &p), p.accent_soft);
+            assert!(super::pill_button_bg(true, true, 1., &p).a > p.accent_soft.a);
+            assert_eq!(super::pill_button_bg(true, false, 1., &p).a, 0.);
+        }
+    }
+
     #[::core::prelude::v1::test]
     fn pill_icon_hover_lifts_to_ink_and_disabled_stays_dim() {
         let p = crate::palette::Palette::light();
-        assert_eq!(
-            super::pill_icon_fg(false, true, 0.0, &p),
-            p.text_secondary
-        );
+        assert_eq!(super::pill_icon_fg(false, true, 0.0, &p), p.text_secondary);
         assert_eq!(super::pill_icon_fg(false, true, 1.0, &p), p.text);
         assert_eq!(super::pill_icon_fg(true, true, 1.0, &p), p.accent);
         assert_eq!(

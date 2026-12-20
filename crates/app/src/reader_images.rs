@@ -15,6 +15,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use gpui_kit::base::InteractiveElementExt;
 use gpui_kit::component::text::{
     InlineElement, InlineRenderContext, MarkdownNode, MarkdownParseContext, MarkdownPlugin,
     markdown_ast,
@@ -69,10 +70,7 @@ pub(crate) fn is_demo_asset_dest(dest: &str) -> bool {
 }
 
 /// 点击图片目标解析为可加载路径：本地静态文件，或 wasm 演示版同源 URL。
-pub(crate) fn clickable_image_path(
-    resolver: &ReaderImageResolver,
-    dest: &str,
-) -> Option<PathBuf> {
+pub(crate) fn clickable_image_path(resolver: &ReaderImageResolver, dest: &str) -> Option<PathBuf> {
     match resolver.resolve(dest) {
         ResolvedImage::Local(path) => Some(path),
         ResolvedImage::Raw(raw) if is_demo_asset_dest(&raw) => Some(PathBuf::from(raw)),
@@ -127,11 +125,7 @@ impl ReaderImageResolver {
 
 /// 图片在正文里的固定版位：宽不超过 `content_w`，高度按原图纵横比换算。
 /// 元数据缺失（0 宽高）或列宽未知时返回 `None`，交给 TextView 原生回退。
-pub(crate) fn reserved_display_size(
-    width: u32,
-    height: u32,
-    content_w: f32,
-) -> Option<(f32, f32)> {
+pub(crate) fn reserved_display_size(width: u32, height: u32, content_w: f32) -> Option<(f32, f32)> {
     if width == 0 || height == 0 || !content_w.is_finite() || content_w < 1.0 {
         return None;
     }
@@ -173,7 +167,11 @@ pub(crate) fn reserved_sizes_for_item(
         None => HashMap::new(),
     };
     if let Some(item) = item
-        && let Some(cover) = item.cover.as_deref().map(str::trim).filter(|c| !c.is_empty())
+        && let Some(cover) = item
+            .cover
+            .as_deref()
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
         && item.width > 0
         && item.height > 0
         && !sizes.contains_key(cover)
@@ -287,9 +285,12 @@ impl MarkdownPlugin for SizedImagePlugin {
                     .id(ElementId::Name(format!("reader-inline-img:{start}").into()))
                     .cursor_pointer()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(move |_, window, cx| {
-                        handler(&dest, window, cx);
+                    .on_click({
+                        let handler = handler.clone();
+                        let dest = dest.clone();
+                        move |_, window, cx| handler(&dest, window, cx)
                     })
+                    .on_double_click(move |_, window, cx| handler(&dest, window, cx))
                     .into_any_element()
             } else {
                 build_image().into_any_element()
@@ -327,10 +328,7 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn reserved_display_size_never_upscales_small_images() {
-        assert_eq!(
-            reserved_display_size(320, 200, 700.0),
-            Some((320.0, 200.0))
-        );
+        assert_eq!(reserved_display_size(320, 200, 700.0), Some((320.0, 200.0)));
     }
 
     #[::core::prelude::v1::test]
@@ -381,8 +379,7 @@ mod tests {
         let markdown_ast::Node::Paragraph(first) = &root.children[0] else {
             panic!("expected paragraph");
         };
-        let data =
-            sized_image_data(&sizes, &first.children[0]).expect("recorded image is claimed");
+        let data = sized_image_data(&sizes, &first.children[0]).expect("recorded image is claimed");
         assert_eq!(data.dest, "files/inline/aa.jpg");
         assert_eq!((data.width, data.height), (700.0, 350.0));
         assert_eq!(data.alt, "截图");
@@ -439,9 +436,8 @@ mod tests {
                 ("loop.gif".to_string(), PathBuf::from("C:/cache/frame.jpg")),
             ]),
         );
-        let clickable = |dest: &str| {
-            clickable_image(&Some(handler.clone()), &resolver, dest).is_some()
-        };
+        let clickable =
+            |dest: &str| clickable_image(&Some(handler.clone()), &resolver, dest).is_some();
         assert!(clickable("files/a.png"));
         assert!(!clickable("loop.gif"), "动图保持静态首帧展示，不接管点击");
         assert!(
@@ -457,10 +453,7 @@ mod tests {
         let dir = PathBuf::from("C:/library/items/cap_a");
         let resolver = ReaderImageResolver::new(
             Some(dir),
-            HashMap::from([(
-                "loop.gif".to_string(),
-                PathBuf::from("C:/cache/frame.jpg"),
-            )]),
+            HashMap::from([("loop.gif".to_string(), PathBuf::from("C:/cache/frame.jpg"))]),
         );
         assert_eq!(
             resolver.resolve("loop.gif"),
@@ -468,9 +461,7 @@ mod tests {
         );
         assert_eq!(
             resolver.resolve("files/a%20b.jpg"),
-            ResolvedImage::Local(PathBuf::from(
-                "C:/library/items/cap_a/files/a b.jpg"
-            ))
+            ResolvedImage::Local(PathBuf::from("C:/library/items/cap_a/files/a b.jpg"))
         );
         assert_eq!(
             resolver.resolve("../escape.jpg"),

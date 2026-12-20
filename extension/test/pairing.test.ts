@@ -54,8 +54,8 @@ describe('双版本 token 独立存储', () => {
     await clearToken('dev');
     expect(await loadToken('dev')).toBeNull();
     expect(await loadToken('release')).toBe('release-token');
-    // 不传 edition 时按正式版优先找任意已存 token（离线队列判定）。
-    expect(await loadToken()).toBe('release-token');
+    // 未识别构建不再猜测正式版或开发版，必须显式指定身份。
+    expect(await loadToken()).toBeNull();
   });
 
   it('旧版统一 key 首次被正式版读取时自动迁移，开发版不会借用', async () => {

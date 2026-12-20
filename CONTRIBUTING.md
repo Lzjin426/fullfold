@@ -95,7 +95,7 @@ rustc-wrapper = "sccache"
 
 收到明确的「发版」指令后，按以下步骤直接发到 GitHub Releases。
 
-1. **同步版本和文案**。用 `python3 scripts/version_assets.py --set x.y.z` 同步桌面版本、安装器、发布配置和官网直链。补齐双语 README 与应用内更新文案，将 README 中旧版本条目压到 3 行以内。
+1. **同步版本和文案**。用 `python3 scripts/version_assets.py --set x.y.z` 同步桌面版本、安装器、发布配置和官网直链。按[版本更新记录模板](docs/RELEASE-NOTES.md)的「新增 / 改进 / 修复 / 移除」分类补齐双语 README 与应用内更新文案，将 README 中旧版本条目压到 3 行以内。
 2. **确定扩展版本**。扩展与技能包独立编号。仅当本次包含扩展发布时，同步将 `extension/public/manifest.json`、`extension/package.json`、`extension/package-lock.json` 的版本提升到 `release/extension-version.json` 中已发布基线的下一个补丁号。只发桌面端时，扩展沿用已发布基线，工作流跳过扩展打包。
 3. **推送正式标签**。在 `chore(release): v<版本>` 提交上打 `v<版本>` 标签并推送。GitHub 的 `.github/workflows/release.yml` 自动执行仓库检查、测试、三端编译和打包，成功后发布安装包、校验文件 `SHA256SUMS.txt` 和本次发布的扩展包。等待该工作流完成，遇到失败先查明原因。
 4. **完成发布记录**。确认公开 Release、应有的下载包和校验文件已上线，将更新文案写入 Release。扩展随包发布后，核对包内版本并更新 `release/extension-version.json` 的 `published_version`。商店等独立资产见 [仓库外发版资产清单](docs/RELEASE-ASSETS.md)。

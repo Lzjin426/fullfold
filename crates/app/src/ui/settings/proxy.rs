@@ -36,7 +36,10 @@ pub(super) fn normalize_proxy_endpoint(host: &str, port: &str) -> Result<String,
     let (scheme, rest) = match host.split_once("://") {
         Some((scheme, rest)) => {
             let lower = scheme.to_ascii_lowercase();
-            if !matches!(lower.as_str(), "http" | "https" | "socks5" | "socks4" | "socks") {
+            if !matches!(
+                lower.as_str(),
+                "http" | "https" | "socks5" | "socks4" | "socks"
+            ) {
                 return Err("请输入有效地址");
             }
             (format!("{lower}://"), rest)
@@ -58,10 +61,7 @@ impl AppView {
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> (
-        gpui_kit::Entity<InputState>,
-        gpui_kit::Entity<InputState>,
-    ) {
+    ) -> (gpui_kit::Entity<InputState>, gpui_kit::Entity<InputState>) {
         if self.proxy_host_input.is_none() || self.proxy_port_input.is_none() {
             let (host, port) = split_proxy_url(&self.settings.proxy_url);
             let host_input = {
@@ -93,12 +93,7 @@ impl AppView {
         )
     }
 
-    fn apply_proxy_mode(
-        &mut self,
-        mode: ProxyMode,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn apply_proxy_mode(&mut self, mode: ProxyMode, window: &mut Window, cx: &mut Context<Self>) {
         self.settings.proxy_mode = mode.as_setting().to_string();
         if mode != ProxyMode::Manual {
             self.settings.proxy_url.clear();
@@ -147,7 +142,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Div {
         let p = self.palette;
-        let s = SettingsStyle::for_palette(p.is_dark);
+        let s = SettingsStyle::dialog(p.is_dark);
         let mode = ProxyMode::from_setting(&self.settings.proxy_mode);
         let config = self.settings.proxy_config();
         let resolved = fullfold_core::net::resolve(&config);
@@ -218,7 +213,8 @@ impl AppView {
                 )
                 .child(
                     div().w(px(92.)).flex_shrink_0().child(
-                        input_shell(&s, ControlWidth::Auto).child(Input::new(&port_input).appearance(false)),
+                        input_shell(&s, ControlWidth::Auto)
+                            .child(Input::new(&port_input).appearance(false)),
                     ),
                 )
                 .child(save_btn);

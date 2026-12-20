@@ -17,16 +17,12 @@ use crate::bg::Job;
 use crate::palette::{alpha_mul, mix};
 use crate::quiet_cli::QuietLibrary;
 use crate::ui::metrics;
-use crate::ui::settings_modal::{
-    button_shell, group_surface, SettingsButtonKind, SettingsStyle,
-};
-use crate::ui::quiet_gallery_view::{
-    quiet_repo_available, quiet_repo_id, QuietGalleryPhase,
-};
+use crate::ui::quiet_gallery_view::{QuietGalleryPhase, quiet_repo_available, quiet_repo_id};
+use crate::ui::settings_modal::{SettingsButtonKind, SettingsStyle, button_shell, group_surface};
 use crate::ui::widgets::*;
 use crate::{AppSpace, AppView, NavSel, PopupKind};
 
-const PICKER_W: f32 = 480.0;
+const PICKER_W: f32 = 520.0;
 const ROW_H: f32 = 48.0;
 
 fn cli_missing_hint() -> &'static str {
@@ -128,11 +124,9 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(existing) = crate::state::external_search::repo_path_kind_conflict(
-            &self.quiet.repos,
-            kind,
-            &path,
-        ) {
+        if let Some(existing) =
+            crate::state::external_search::repo_path_kind_conflict(&self.quiet.repos, kind, &path)
+        {
             let existing_label = crate::state::external_search::repo_kind_label(existing);
             let wanted_label = crate::state::external_search::repo_kind_label(kind);
             self.quiet.repo_picker = None;
@@ -167,7 +161,10 @@ impl AppView {
         }
         self.set_nav(NavSel::QuietRepo(id), window, cx);
         self.show_notice(if added {
-            crate::i18n::tf("已接入外部仓库「{label}」（只读，不改原文件）", &[("label", format!("{}", label))])
+            crate::i18n::tf(
+                "已接入外部仓库「{label}」（只读，不改原文件）",
+                &[("label", format!("{}", label))],
+            )
         } else {
             crate::i18n::tf("「{label}」已在侧栏", &[("label", format!("{}", label))])
         });
@@ -240,7 +237,8 @@ impl AppView {
     pub fn pick_local_folder_and_mount(&mut self, cx: &mut Context<Self>) {
         self.close_popup();
         cx.spawn(async move |this, cx| {
-            let Some(path) = crate::pick::folder(crate::i18n::t("选择要只读浏览的文件夹")).await else {
+            let Some(path) = crate::pick::folder(crate::i18n::t("选择要只读浏览的文件夹")).await
+            else {
                 return;
             };
             let _ = this.update_in(cx, |this, window, cx| {
@@ -261,12 +259,7 @@ impl AppView {
     }
 
     /// 右键「移除此仓库」：只移除引用、计数与缓存入口，绝不改动 Quiet 库文件。
-    pub fn remove_quiet_repo(
-        &mut self,
-        id: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn remove_quiet_repo(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ix) = self.quiet.repos.iter().position(|repo| repo.id == id) else {
             return;
         };
@@ -299,7 +292,10 @@ impl AppView {
         if self.external_search.active {
             self.request_external_search();
         }
-        self.show_notice(crate::i18n::tf("已移除外部仓库「{}」（仅断开挂载，磁盘原文件未改动）", &[("0", format!("{}", repo.name))]));
+        self.show_notice(crate::i18n::tf(
+            "已移除外部仓库「{}」（仅断开挂载，磁盘原文件未改动）",
+            &[("0", format!("{}", repo.name))],
+        ));
         #[cfg(feature = "devtools")]
         {
             self.dev_dirty = true;
@@ -339,7 +335,7 @@ impl AppView {
         if loading {
             body = body.child(
                 h_flex()
-                    .h(px(96.))
+                    .h(px(150.))
                     .items_center()
                     .justify_center()
                     .gap(px(8.))
@@ -378,17 +374,10 @@ impl AppView {
                                     .child(hint),
                             ),
                     )
-                    .child(
-                        h_flex().w_full().justify_end().child({
-                            let key = "qrp:retry";
-                            let hover = self.hover_value(key);
-                            button_shell(
-                                &s,
-                                key,
-                                SettingsButtonKind::Secondary,
-                                hover,
-                                true,
-                            )
+                    .child(h_flex().w_full().justify_end().child({
+                        let key = "qrp:retry";
+                        let hover = self.hover_value(key);
+                        button_shell(&s, key, SettingsButtonKind::Secondary, hover, true)
                             .h(px(26.))
                             .px(px(10.))
                             .child(crate::i18n::t("重新检测"))
@@ -399,21 +388,18 @@ impl AppView {
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                 this.retry_quiet_repo_picker(cx);
                             }))
-                        }),
-                    ),
+                    })),
             );
         } else if libraries.is_empty() {
             body = body.child(
-                h_flex()
-                    .h(px(96.))
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        div()
-                            .text_size(px(metrics::TEXT_CAPTION))
-                            .text_color(s.text3)
-                            .child(crate::i18n::t("Quiet 里还没有库：先在 Quiet 中打开或添加一个文件夹。")),
-                    ),
+                h_flex().h(px(150.)).items_center().justify_center().child(
+                    div()
+                        .text_size(px(metrics::TEXT_CAPTION))
+                        .text_color(s.text3)
+                        .child(crate::i18n::t(
+                            "Quiet 里还没有库：先在 Quiet 中打开或添加一个文件夹。",
+                        )),
+                ),
             );
         } else {
             let mut list = v_flex().w_full().gap(px(2.));
@@ -543,7 +529,9 @@ impl AppView {
                     .min_w(px(0.))
                     .text_size(px(11.))
                     .text_color(s.text3)
-                    .child(crate::i18n::t("只读访问：不写入 Quiet 库，图片取自文档引用的原图。")),
+                    .child(crate::i18n::t(
+                        "只读访问：不写入 Quiet 库，图片取自文档引用的原图。",
+                    )),
             )
             .child(
                 button_shell(
@@ -567,59 +555,57 @@ impl AppView {
 
         // ---- 壳层 ----
         let shell_w = PICKER_W.min((self.viewport_w - 32.0).max(320.0));
-        let shell_h = (self.viewport_h - 120.0).clamp(260.0, 560.0);
-        let header = h_flex()
-            .flex_shrink_0()
-            .px(px(18.))
-            .pt(px(14.))
-            .pb(px(11.))
-            .gap(px(12.))
-            .items_center()
-            .justify_between()
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .gap(px(3.))
-                    .child(
-                        div()
-                            .text_size(px(14.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(s.text_strong)
-                            .child(crate::i18n::t("导入外部仓库")),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.5))
-                            .text_color(s.text2)
-                            .child(crate::i18n::t("选择一个本机 Quiet 库，作为侧栏的只读图库来源")),
-                    ),
-            )
-            .child(
-                div()
-                    .id("qrp:close")
-                    .w(px(28.))
-                    .h(px(28.))
-                    .rounded(px(7.))
-                    .bg(alpha_mul(s.hover, close_hover))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .child(icon_el(
-                        IconName::X,
-                        15.,
-                        mix(s.text3, s.text_strong, close_hover),
-                    ))
-                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                        this.set_hover_target("qrp:close", if *h { 1. } else { 0. });
-                        cx.notify();
-                    }))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.close_quiet_repo_picker();
-                        cx.notify();
-                    })),
-            );
+        let shell_h = (self.viewport_h - 140.0).clamp(280.0, 560.0);
+        let header =
+            h_flex()
+                .flex_shrink_0()
+                .px(px(18.))
+                .pt(px(14.))
+                .pb(px(11.))
+                .gap(px(12.))
+                .items_center()
+                .justify_between()
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .gap(px(3.))
+                        .child(
+                            div()
+                                .text_size(px(14.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(s.text_strong)
+                                .child(crate::i18n::t("导入外部仓库")),
+                        )
+                        .child(div().text_size(px(11.5)).text_color(s.text2).child(
+                            crate::i18n::t("选择一个本机 Quiet 库，作为侧栏的只读图库来源"),
+                        )),
+                )
+                .child(
+                    div()
+                        .id("qrp:close")
+                        .w(px(28.))
+                        .h(px(28.))
+                        .rounded(px(7.))
+                        .bg(alpha_mul(s.hover, close_hover))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .child(icon_el(
+                            IconName::X,
+                            15.,
+                            mix(s.text3, s.text_strong, close_hover),
+                        ))
+                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                            this.set_hover_target("qrp:close", if *h { 1. } else { 0. });
+                            cx.notify();
+                        }))
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.close_quiet_repo_picker();
+                            cx.notify();
+                        })),
+                );
 
         let mut shell = v_flex()
             .relative()
@@ -658,10 +644,7 @@ impl AppView {
                     0.,
                     crate::ui::shared::modal_shell::scrim_alpha(p.is_dark),
                 )))
-                .child(
-                    crate::ui::shared::modal_shell::centered()
-                        .child(shell),
-                ),
+                .child(crate::ui::shared::modal_shell::centered().child(shell)),
         )
     }
 }

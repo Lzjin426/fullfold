@@ -12,9 +12,9 @@ pub(crate) const APPLE_TIMELINE_PAGE_SIZE: usize = 400;
 /// iCloud 照片排列方式（对照日期第三版稿：等高 · 原比例 / 瀑布流 / 方格）。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum AppleLayoutMode {
-    #[default]
     Justified,
     Masonry,
+    #[default]
     Square,
 }
 
@@ -222,10 +222,7 @@ pub(crate) fn format_apple_date_range(
     if newest == oldest {
         Some(format!("{}年{}月", newest.0, newest.1))
     } else if newest.0 == oldest.0 {
-        Some(format!(
-            "{}年{}月 – {}月",
-            oldest.0, oldest.1, newest.1
-        ))
+        Some(format!("{}年{}月 – {}月", oldest.0, oldest.1, newest.1))
     } else {
         Some(format!(
             "{}年{}月 – {}年{}月",
@@ -260,7 +257,11 @@ pub(crate) fn build_justified_rows(
     } else {
         160.0
     };
-    let gap = if gap.is_finite() && gap >= 0.0 { gap } else { 0.0 };
+    let gap = if gap.is_finite() && gap >= 0.0 {
+        gap
+    } else {
+        0.0
+    };
     let max_h = (target_h * 1.38).min(8192.0);
     let mut rows = Vec::new();
     let mut start = 0usize;
@@ -382,8 +383,8 @@ pub(crate) fn group_apple_indices_filtered(
 ) -> (Vec<AppleDateGroup>, Option<i32>, usize) {
     let album_set: Option<HashSet<&str>> =
         album_ids.map(|ids| ids.iter().map(String::as_str).collect());
-    let recent_set: Option<HashSet<&str>> = recently_added_ids
-        .map(|ids| ids.iter().map(String::as_str).collect());
+    let recent_set: Option<HashSet<&str>> =
+        recently_added_ids.map(|ids| ids.iter().map(String::as_str).collect());
     let has_date_filter =
         scope_year.is_some() || scope_month.is_some() || date_from.is_some() || date_to.is_some();
     let apply_extra = media_filter != AppleMediaFilter::All

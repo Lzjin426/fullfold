@@ -56,7 +56,10 @@ fn status_action_button(p: Palette, id: String, label: String, accent: bool) -> 
         .cursor_pointer()
         .text_size(px(12.))
         .text_color(if accent { p.accent } else { p.text_secondary })
-        .hover(|s| s.bg(p.hover).text_color(if accent { p.accent } else { p.text }))
+        .hover(|s| {
+            s.bg(p.hover)
+                .text_color(if accent { p.accent } else { p.text })
+        })
         .child(label)
 }
 
@@ -214,9 +217,9 @@ pub(crate) fn render_inline_video_status_row(
         .max_w_full()
         .items_center()
         .gap(px(8.))
-        .pt(px(7.))
-        .pb(px(9.))
-        .mb(px(13.))
+        .pt(px(4.))
+        .pb(px(5.))
+        .mb(px(6.))
         .border_b_1()
         .border_color(p.divider)
         .text_size(px(12.))
@@ -332,15 +335,13 @@ impl AppView {
                         .bg(p.accent),
                 );
             }
-            card = card
-                .child(track)
-                .child(
-                    div()
-                        .mt(px(7.))
-                        .text_size(px(11.5))
-                        .text_color(p.text_tertiary)
-                        .child(detail),
-                );
+            card = card.child(track).child(
+                div()
+                    .mt(px(7.))
+                    .text_size(px(11.5))
+                    .text_color(p.text_tertiary)
+                    .child(detail),
+            );
 
             let key_base = format!("{}:{}:{idx}", task.item_id, task.video_id);
             let mut footer = h_flex()
@@ -390,9 +391,11 @@ impl AppView {
                         this.set_hover_target(&cancel_hover_key, if *hovered { 1. } else { 0. });
                         cx.notify();
                     }))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.open_video_cancel_confirm(cid.clone(), cvid.clone(), first, cx);
-                    })),
+                    .on_click(cx.listener(
+                        move |this, _: &ClickEvent, _, cx| {
+                            this.open_video_cancel_confirm(cid.clone(), cvid.clone(), first, cx);
+                        },
+                    )),
                 );
             }
             card = card.child(footer);
@@ -450,10 +453,12 @@ impl AppView {
                         this.set_hover_target(&open_hover_key, if *hovered { 1. } else { 0. });
                         cx.notify();
                     }))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.bg.send(Job::OpenUrl(url.clone()));
-                        cx.notify();
-                    })),
+                    .on_click(cx.listener(
+                        move |this, _: &ClickEvent, _, cx| {
+                            this.bg.send(Job::OpenUrl(url.clone()));
+                            cx.notify();
+                        },
+                    )),
                 );
             }
             let retry_key = format!("vtask:retry:{key_base}");
@@ -479,13 +484,7 @@ impl AppView {
                     cx.notify();
                 }))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.start_video_download_at(
-                        rid.clone(),
-                        retry_vid.clone(),
-                        false,
-                        true,
-                        cx,
-                    );
+                    this.start_video_download_at(rid.clone(), retry_vid.clone(), false, true, cx);
                 })),
             );
             card = card.child(footer);

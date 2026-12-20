@@ -194,9 +194,21 @@ export function detectSelectionLayout(parsed: ParsedTable): 'columns' | 'rows' |
   const labels = Array.from({ length: parsed.columns }, (_, col) => headerMainForColumn(parsed, col));
   const firstLabel = cleanText(labels[0] ?? '');
   const idCols = identifierColumnCount(labels);
+  const bodyFirstColParam = parsed.rows.filter((row) => isParamLike(row.cells[0] ?? '')).length;
+  const bodyFirstColModel = parsed.rows.filter((row) => strongModelLike(row.cells[0] ?? '')).length;
+  const headerModels = labels.slice(1).filter((label) => strongModelLike(label)).length;
+  const headerParams = labels.slice(1).filter((label) => isParamLike(label)).length;
+  // 首列表头可能是「产品/Product」这类泛称，但表体首列是价格/重量等参数名时，
+  // 这是「列是型号」的对比表，不能提前按方向 B 转置。
+  const bodyLooksParam = bodyFirstColParam > bodyFirstColModel;
 
   // 明确的首列标识列（型号/品牌/Maker/Model）：行是型号，列是参数。
-  if (idCols >= 1 && idCols < parsed.columns - 1 && !ROW_PARAM_HEADER_RE.test(firstLabel)) {
+  if (
+    idCols >= 1 &&
+    idCols < parsed.columns - 1 &&
+    !ROW_PARAM_HEADER_RE.test(firstLabel) &&
+    !bodyLooksParam
+  ) {
     const b = buildOrientationB(parsed, idCols);
     if (b.data) return 'rows';
     if (b.overflow) return null;
@@ -205,11 +217,6 @@ export function detectSelectionLayout(parsed: ParsedTable): 'columns' | 'rows' |
     const a = buildOrientationA(parsed);
     return a.data ? 'columns' : null;
   }
-
-  const bodyFirstColParam = parsed.rows.filter((row) => isParamLike(row.cells[0] ?? '')).length;
-  const bodyFirstColModel = parsed.rows.filter((row) => strongModelLike(row.cells[0] ?? '')).length;
-  const headerModels = labels.slice(1).filter((label) => strongModelLike(label)).length;
-  const headerParams = labels.slice(1).filter((label) => isParamLike(label)).length;
   if (headerModels > headerParams && (headerModels > 0 || bodyFirstColParam > 0)) {
     const a = buildOrientationA(parsed);
     return a.data ? 'columns' : null;

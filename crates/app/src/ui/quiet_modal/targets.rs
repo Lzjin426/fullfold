@@ -2,8 +2,8 @@
 
 use super::fields::*;
 use super::folder_tree::{
-    build_folder_tree_rows, folder_row_indent, quiet_folder_tree_items, toggle_folder_node,
-    FOLDER_TREE_ROOT_INDENT,
+    FOLDER_TREE_ROOT_INDENT, build_folder_tree_rows, folder_row_indent, quiet_folder_tree_items,
+    toggle_folder_node,
 };
 use super::theme::ExportStyle;
 use super::*;
@@ -32,8 +32,9 @@ impl AppView {
         let folder_toggled = q.folder_toggled.clone();
 
         // ---- CLI 缺失：指引 + 一键重测 / 去设置 ----
-        if !has_cli && !loading_libs {
-            let amber = hsla(38. / 360., 0.85, 0.50, 1.);
+        if connector_missing(q.target, has_cli, loading_libs || loading_folders) {
+            let warning =
+                crate::ui::settings_modal::SettingsStyle::for_palette(p.is_dark).warn_text;
             let retry_h = self.hover_value("qd:retry");
             let open_h = self.hover_value("qd:open-settings");
             let pick_h = self.hover_value("qd:pick-bin");
@@ -41,50 +42,27 @@ impl AppView {
                 v_flex()
                     .w_full()
                     .flex_shrink_0()
-                    .gap(px(10.))
-                    .p(px(12.))
-                    .rounded(px(11.))
-                    .bg(s.tile_bg)
-                    .border_1()
-                    .border_color(s.border_soft)
+                    .border_t_1()
+                    .border_color(s.divider)
+                    .py(px(crate::ui::metrics::SPACE_12))
+                    .gap(px(crate::ui::metrics::SPACE_12))
+                    .child(inline_status(&p, warning, cli_missing_help()))
                     .child(
                         h_flex()
-                            .gap(px(8.))
-                            .items_start()
-                            .child(icon_el(IconName::CircleAlert, 15., amber))
-                            .child(
-                                v_flex()
-                                    .flex_1()
-                                    .min_w(px(0.))
-                                    .gap(px(4.))
-                                    .child(
-                                        div()
-                                            .text_size(px(12.5))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(s.text)
-                                            .child(crate::i18n::t("未找到 Quiet 连接组件")),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(11.5))
-                                            .line_height(relative(1.5))
-                                            .text_color(s.text3)
-                                            .child(cli_missing_help()),
-                                    ),
-                            ),
-                    )
-                    .child(
-                        h_flex()
+                            .flex_wrap()
                             .justify_end()
-                            .gap(px(6.))
+                            .gap(px(crate::ui::metrics::SPACE_6))
                             .child(
-                                secondary_button(&s, "qd:pick-bin", pick_h, true)
+                                text_button(&p, "qd:pick-bin", TextButtonKind::Ghost, pick_h)
                                     .h(px(28.))
                                     .px(px(10.))
                                     .text_size(px(12.))
                                     .child(crate::i18n::t("手动选择 quiet 程序"))
                                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                                        this.set_hover_target("qd:pick-bin", if *h { 1. } else { 0. });
+                                        this.set_hover_target(
+                                            "qd:pick-bin",
+                                            if *h { 1. } else { 0. },
+                                        );
                                         cx.notify();
                                     }))
                                     .on_click(cx.listener(|_this, _: &ClickEvent, _, cx| {
@@ -96,7 +74,9 @@ impl AppView {
                                             let _ = crate::quiet_cli::save_quiet_bin(&path);
                                             let _ = this.update(cx, |this, cx| {
                                                 this.quiet_bin_cache = Some(Some(path.clone()));
-                                                if let Some(q) = &mut this.quiet_integration.quiet_dialog {
+                                                if let Some(q) =
+                                                    &mut this.quiet_integration.quiet_dialog
+                                                {
                                                     q.cli_bin = Some(path);
                                                     q.loading_libs = true;
                                                     q.error = None;
@@ -112,7 +92,29 @@ impl AppView {
                                     })),
                             )
                             .child(
-                                secondary_button(&s, "qd:retry", retry_h, true)
+                                secondary_button(&s, "qd:open-settings", open_h, true)
+                                    .h(px(28.))
+                                    .px(px(10.))
+                                    .text_size(px(12.))
+                                    .child(crate::i18n::t("前往设置 → 连接"))
+                                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                        this.set_hover_target(
+                                            "qd:open-settings",
+                                            if *h { 1. } else { 0. },
+                                        );
+                                        cx.notify();
+                                    }))
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        this.close_quiet_export_dialog();
+                                        this.open_settings(
+                                            crate::ui::settings_modal::SettingsTab::Connections,
+                                            cx,
+                                        );
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                primary_button(&s, "qd:retry", retry_h, true)
                                     .h(px(28.))
                                     .px(px(10.))
                                     .text_size(px(12.))
@@ -130,25 +132,6 @@ impl AppView {
                                             q.folder_toggled.clear();
                                         }
                                         this.bg.send(Job::QuietLoadLibraries);
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                primary_button(&s, "qd:open-settings", open_h, true)
-                                    .h(px(28.))
-                                    .px(px(10.))
-                                    .text_size(px(12.))
-                                    .child(crate::i18n::t("前往设置 → 连接"))
-                                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                                        this.set_hover_target("qd:open-settings", if *h { 1. } else { 0. });
-                                        cx.notify();
-                                    }))
-                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                        this.close_quiet_export_dialog();
-                                        this.open_settings(
-                                            crate::ui::settings_modal::SettingsTab::Connections,
-                                            cx,
-                                        );
                                         cx.notify();
                                     })),
                             ),
@@ -265,8 +248,7 @@ impl AppView {
         // ---- 第 2 行：存放目录（行内展开，对齐主稿场景 28） ----
         let folder_hover = self.hover_value("qd:folder-select");
         let can_pick_folder = selected_meta.is_some() && !loading_libs && !exporting;
-        let root_selected =
-            selected_folder.trim().is_empty() || selected_folder == selected_lib;
+        let root_selected = selected_folder.trim().is_empty() || selected_folder == selected_lib;
         let folder_text = if root_selected {
             crate::i18n::t("库根目录").to_string()
         } else {
@@ -333,11 +315,12 @@ impl AppView {
             let max_h = (self.viewport_h * 0.32).max(140.0);
             let mut list = inline_folder_nodes(max_h);
             let new_hover = self.hover_value("qd:new-folder");
-            let mut new_btn = pop_new_button(&s, "qd:new-folder", new_hover, !exporting)
-                .on_hover(cx.listener(|this, h: &bool, _, cx| {
+            let mut new_btn = pop_new_button(&s, "qd:new-folder", new_hover, !exporting).on_hover(
+                cx.listener(|this, h: &bool, _, cx| {
                     this.set_hover_target("qd:new-folder", if *h { 1. } else { 0. });
                     cx.notify();
-                }));
+                }),
+            );
             #[cfg(feature = "devtools")]
             {
                 new_btn = new_btn.child(crate::devtools::rect_probe(
@@ -376,20 +359,15 @@ impl AppView {
                 } else {
                     crate::i18n::t("创建")
                 };
-                let create = pop_create_button(
-                    &s,
-                    "qd:nf-confirm",
-                    create_label,
-                    create_hover,
-                    can_create,
-                )
-                .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                    this.set_hover_target("qd:nf-confirm", if *h { 1. } else { 0. });
-                    cx.notify();
-                }))
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.submit_quiet_new_folder(cx);
-                }));
+                let create =
+                    pop_create_button(&s, "qd:nf-confirm", create_label, create_hover, can_create)
+                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                            this.set_hover_target("qd:nf-confirm", if *h { 1. } else { 0. });
+                            cx.notify();
+                        }))
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.submit_quiet_new_folder(cx);
+                        }));
                 list = list.child(
                     h_flex()
                         .w_full()
@@ -402,10 +380,7 @@ impl AppView {
             }
 
             if loading_folders {
-                list = list.child(pop_loading(
-                    &s,
-                    crate::i18n::t("正在读取 Quiet 文件夹…"),
-                ));
+                list = list.child(pop_loading(&s, crate::i18n::t("正在读取 Quiet 文件夹…")));
             } else {
                 let items = quiet_folder_tree_items(&folders, &selected_lib);
                 let tree_rows = build_folder_tree_rows(&items, &search_kw, &folder_toggled);
@@ -451,16 +426,16 @@ impl AppView {
                         let show_chevron = row.has_children && !search_active;
                         let toggle_listener = if show_chevron {
                             let toggle_key = fpath.clone();
-                            Some(Box::new(cx.listener(
-                                move |this, _: &ClickEvent, _, cx| {
-                                    cx.stop_propagation();
-                                    if let Some(q) = &mut this.quiet_integration.quiet_dialog {
-                                        toggle_folder_node(&mut q.folder_toggled, &toggle_key);
-                                    }
-                                    cx.notify();
-                                },
-                            ))
-                                as Box<dyn Fn(&ClickEvent, &mut gpui_kit::Window, &mut gpui_kit::App)>)
+                            Some(Box::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                cx.stop_propagation();
+                                if let Some(q) = &mut this.quiet_integration.quiet_dialog {
+                                    toggle_folder_node(&mut q.folder_toggled, &toggle_key);
+                                }
+                                cx.notify();
+                            }))
+                                as Box<
+                                    dyn Fn(&ClickEvent, &mut gpui_kit::Window, &mut gpui_kit::App),
+                                >)
                         } else {
                             None
                         };

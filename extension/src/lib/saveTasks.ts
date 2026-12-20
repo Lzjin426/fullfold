@@ -322,7 +322,8 @@ async function runArticleTask(task: ArticleSaveTask, hooks: SaveTaskHooks): Prom
   let payload = rawPayload;
   let fallbackNote = '';
   if (payload.images.length > 0) {
-    const detail = t('配图会和文章一起存进本地图库。');
+    const detail = '';
+
     progress(hooks, task, tf('正在本地化配图 0 / {0}…', payload.images.length), detail, 0);
     const enriched = await enrichPayloadWithImageBytes(payload, payload.source.url, (done, total) => {
       progress(

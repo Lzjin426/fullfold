@@ -16,7 +16,7 @@ use super::model::*;
 /// 时间线所有卡片的缩略图目标边长（与既有 Apple 缩略图缓存键一致）。
 pub(crate) const APPLE_CARD_THUMB_PX: u32 = 512;
 pub(crate) const APPLE_TOP_PAD: f32 = 4.0;
-pub(crate) const APPLE_DAY_HEADER_H: f32 = 38.0;
+pub(crate) const APPLE_DAY_HEADER_H: f32 = 32.0;
 pub(crate) const APPLE_COVER_GAP: f32 = 14.0;
 pub(crate) const APPLE_PREFETCH_MAX_CARDS: usize = 48;
 pub(crate) const APPLE_PREFETCH_MAX_H: f32 = 900.0;
@@ -45,9 +45,15 @@ pub(crate) struct AppleCoverRect {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum AppleRowKind {
     Spacer,
-    DayHeader { group_ix: usize },
-    Covers { cards: Vec<AppleCoverRect> },
-    Cards { cards: Vec<AppleCardRect> },
+    DayHeader {
+        group_ix: usize,
+    },
+    Covers {
+        cards: Vec<AppleCoverRect>,
+    },
+    Cards {
+        cards: Vec<AppleCardRect>,
+    },
     MasonryBand {
         cards: Vec<AppleCardRect>,
         local_band: usize,
@@ -205,11 +211,7 @@ fn push_justified_section(
     }
 }
 
-fn push_square_section(
-    b: &mut RowBuilder,
-    flat_indices: &[usize],
-    p: &AppleLayoutParams,
-) {
+fn push_square_section(b: &mut RowBuilder, flat_indices: &[usize], p: &AppleLayoutParams) {
     let cols = apple_grid_cols(p.avail_w, p.tile_scale, p.gap);
     let side = ((p.avail_w - p.gap * (cols as f32 - 1.0)) / cols as f32)
         .floor()
@@ -621,7 +623,10 @@ impl AppleTimelineLayout {
     }
 
     pub(crate) fn anchor(&self, scroll_top: f32, viewport_h: f32) -> Option<AppleScrollAnchor> {
-        let hit = self.visible_hits(scroll_top, viewport_h).into_iter().next()?;
+        let hit = self
+            .visible_hits(scroll_top, viewport_h)
+            .into_iter()
+            .next()?;
         Some(AppleScrollAnchor {
             flat_ix: hit.flat_ix,
             offset_in_viewport: hit.y - scroll_top.max(0.0),

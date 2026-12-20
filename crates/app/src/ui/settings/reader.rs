@@ -7,9 +7,10 @@ use crate::ui::reader_pane::READER_FONT_PRESETS;
 impl AppView {
     pub(super) fn render_settings_reader(&mut self, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
-        let s = SettingsStyle::for_palette(p.is_dark);
-        let fs =
-            fullfold_core::config::typography::clamp_reader_font_size(self.settings.reader_font_size);
+        let s = SettingsStyle::dialog(p.is_dark);
+        let fs = fullfold_core::config::typography::clamp_reader_font_size(
+            self.settings.reader_font_size,
+        );
         let lh = fullfold_core::config::typography::clamp_reader_line_height(
             self.settings.reader_line_height,
         );
@@ -25,15 +26,13 @@ impl AppView {
             .h(px(CONTROL_H))
             .items_center()
             .gap(px(2.))
-            .child(
-                step_button(&s, "set:rd:fs-dec", "−").on_click(
-                    cx.listener(|this, _: &ClickEvent, _, cx| {
-                        let next = (this.settings.reader_font_size.saturating_sub(1))
-                            .max(fullfold_core::config::typography::READER_FONT_SIZE_MIN);
-                        this.set_reader_font_size_value(next, cx);
-                    }),
-                ),
-            )
+            .child(step_button(&s, "set:rd:fs-dec", "−").on_click(cx.listener(
+                |this, _: &ClickEvent, _, cx| {
+                    let next = (this.settings.reader_font_size.saturating_sub(1))
+                        .max(fullfold_core::config::typography::READER_FONT_SIZE_MIN);
+                    this.set_reader_font_size_value(next, cx);
+                },
+            )))
             .child(
                 div()
                     .min_w(px(48.))
@@ -44,15 +43,13 @@ impl AppView {
                     .text_color(s.text)
                     .child(format!("{fs} px")),
             )
-            .child(
-                step_button(&s, "set:rd:fs-inc", "+").on_click(
-                    cx.listener(|this, _: &ClickEvent, _, cx| {
-                        let next = (this.settings.reader_font_size + 1)
-                            .min(fullfold_core::config::typography::READER_FONT_SIZE_MAX);
-                        this.set_reader_font_size_value(next, cx);
-                    }),
-                ),
-            );
+            .child(step_button(&s, "set:rd:fs-inc", "+").on_click(cx.listener(
+                |this, _: &ClickEvent, _, cx| {
+                    let next = (this.settings.reader_font_size + 1)
+                        .min(fullfold_core::config::typography::READER_FONT_SIZE_MAX);
+                    this.set_reader_font_size_value(next, cx);
+                },
+            )));
 
         // 2. 字体（与阅读器排版弹层同源，保留全部预设含圆体）
         let mut font_seg = neutral_seg(&s);
@@ -199,7 +196,11 @@ impl AppView {
         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
             this.settings.reader_show_captions = !this.settings.reader_show_captions;
             this.save_preferences();
-            if this.clip_reader.as_ref().is_some_and(|c| c.tv_state.is_some()) {
+            if this
+                .clip_reader
+                .as_ref()
+                .is_some_and(|c| c.tv_state.is_some())
+            {
                 this.rebuild_clip_text_view(cx);
             }
             cx.notify();
@@ -218,21 +219,16 @@ impl AppView {
         }));
 
         let reset_hover = self.hover_value("set:rd:reset");
-        let reset_btn = small_button(
-            &s,
-            "set:rd:reset",
-            crate::i18n::t("恢复默认"),
-            reset_hover,
-        )
-        .on_hover(cx.listener(|this, h: &bool, _, cx| {
-            this.set_hover_target("set:rd:reset", if *h { 1. } else { 0. });
-            cx.notify();
-        }))
-        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-            this.reset_reader_typography(cx);
-            this.show_notice(crate::i18n::t("已恢复默认阅读排版").into());
-            cx.notify();
-        }));
+        let reset_btn = small_button(&s, "set:rd:reset", crate::i18n::t("恢复默认"), reset_hover)
+            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                this.set_hover_target("set:rd:reset", if *h { 1. } else { 0. });
+                cx.notify();
+            }))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.reset_reader_typography(cx);
+                this.show_notice(crate::i18n::t("已恢复默认阅读排版").into());
+                cx.notify();
+            }));
 
         let prefs = section(
             crate::i18n::t("阅读偏好"),
@@ -269,12 +265,10 @@ impl AppView {
                 d = d.font_family(family);
             }
             if hl {
-                d = d
-                    .rounded(px(2.))
-                    .bg(crate::palette::alpha_mul(
-                        hsla(48. / 360., 0.95, 0.55, 1.0),
-                        0.32,
-                    ));
+                d = d.rounded(px(2.)).bg(crate::palette::alpha_mul(
+                    hsla(48. / 360., 0.95, 0.55, 1.0),
+                    0.32,
+                ));
             }
             d
         };
@@ -341,8 +335,7 @@ impl AppView {
     }
 
     fn set_reader_font_size_value(&mut self, next: u32, cx: &mut Context<Self>) {
-        let clamped =
-            fullfold_core::config::typography::clamp_reader_font_size(next);
+        let clamped = fullfold_core::config::typography::clamp_reader_font_size(next);
         if self.settings.reader_font_size == clamped {
             return;
         }

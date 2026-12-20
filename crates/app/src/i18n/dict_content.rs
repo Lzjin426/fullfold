@@ -172,6 +172,8 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("正在读取剪藏配图…", "Loading clip images…"),
     ("读取剪藏配图失败", "Failed to load clip images"),
     ("还没有剪藏正文配图", "No clip images yet"),
+    ("还没有剪藏", "No clips yet"),
+    ("打开一篇网页，点浏览器里的 Fullfold 保存到这里。", "Open a webpage and click Fullfold in your browser to save it here."),
     ("剪藏文章保存正文配图后，会自动出现在这里，不会占用主图库。", "Images saved in clip articles appear here without taking up gallery space."),
     ("没有匹配的剪藏配图", "No matching clip images"),
     ("全部 {total} 张 · 已入库 {in_gallery} 张 · 来自 {articles} 篇剪藏", "{total} images · {in_gallery} in gallery · from {articles} clips"),

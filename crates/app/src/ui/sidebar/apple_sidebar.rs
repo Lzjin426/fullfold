@@ -2,7 +2,7 @@
 //! 仅在当前选中 iCloud 照片且已通过权限/代际核验时展示，绝不泄露未授权或陈旧相簿。
 
 use super::*;
-use crate::ui::quiet_gallery_view::{QuietRepo, APPLE_TIMELINE_PAGE_SIZE};
+use crate::ui::quiet_gallery_view::{APPLE_TIMELINE_PAGE_SIZE, QuietRepo};
 
 /// 相簿清单默认最多直接展示的条数；其余收进「展开其余」行，避免大清单挤占其它来源。
 const APPLE_SIDEBAR_ALBUM_CAP: usize = 6;
@@ -27,24 +27,44 @@ impl AppView {
         let mut out: Vec<AnyElement> = Vec::new();
 
         // 1. 已导入（当前资料库真实来源标识匹配）
-        let imp_active = self.quiet.apple.imported_only && self.quiet.apple.selected_album_id.is_none();
+        let imp_active =
+            self.quiet.apple.imported_only && self.quiet.apple.selected_album_id.is_none();
         let imp_key = "nav:apple:imported";
         let imp_hover = self.hover_value(imp_key);
         let imp_err = self.quiet.apple.imported_error.is_some();
         let imp_count = self.quiet.apple_imported_visible_count();
         out.push(
             self.row_shell(imp_key, 18., imp_active, imp_hover, fullscreen)
-                .child(icon_el(IconName::Inbox, 13.5, if imp_err { p.danger } else if imp_active { p.text } else { p.text_secondary }))
+                .child(row_icon(
+                    IconName::Inbox,
+                    metrics::ICON_ROW,
+                    if imp_err {
+                        p.danger
+                    } else if imp_active {
+                        p.text
+                    } else {
+                        p.text_secondary
+                    },
+                ))
                 .child(
-                    div().flex_1().min_w(px(0.)).text_size(px(12.5))
-                        .when(imp_active, |d| d.font_weight(FontWeight::MEDIUM))
-                        .text_color(if imp_err { p.danger } else if imp_active { p.text } else { row_text })
-                        .text_ellipsis()
-                        .child(crate::i18n::t("已导入")),
+                    row_label(
+                        imp_active,
+                        if imp_err {
+                            p.danger
+                        } else if imp_active {
+                            p.text
+                        } else {
+                            row_text
+                        },
+                    )
+                    .text_size(px(metrics::CONTROL_FONT))
+                    .child(crate::i18n::t("已导入")),
                 )
-                .when(imp_err, |d| d.child(div().text_size(px(11.5)).text_color(p.danger).child("!")))
+                .when(imp_err, |d| {
+                    d.child(div().text_size(px(11.5)).text_color(p.danger).child("!"))
+                })
                 .when(!imp_err && imp_count.is_some(), |d| {
-                    d.child(div().text_size(px(11.5)).text_color(crate::palette::sidebar_section_text(&p)).child(fmt_num(imp_count.unwrap_or(0))))
+                    d.child(row_count(&p, imp_count.unwrap_or(0)))
                 })
                 .on_hover(cx.listener(move |this, h: &bool, _, cx| {
                     this.set_hover_target(imp_key, if *h { 1. } else { 0. });
@@ -84,7 +104,11 @@ impl AppView {
                 .items_center()
                 .cursor_pointer()
                 .child(icon_el(
-                    if expanded { IconName::ChevronDown } else { IconName::ChevronRight },
+                    if expanded {
+                        IconName::ChevronDown
+                    } else {
+                        IconName::ChevronRight
+                    },
                     11.,
                     crate::palette::sidebar_section_text(&p),
                 ))
@@ -104,7 +128,11 @@ impl AppView {
         }
         if self.quiet.apple.albums_loading {
             out.push(
-                div().pl(px(34.)).py(px(4.)).text_size(px(11.5)).text_color(p.text_tertiary)
+                div()
+                    .pl(px(34.))
+                    .py(px(4.))
+                    .text_size(px(11.5))
+                    .text_color(p.text_tertiary)
                     .child(crate::i18n::t("正在读取相簿…"))
                     .into_any_element(),
             );
@@ -112,8 +140,15 @@ impl AppView {
         }
         if let Some(err) = self.quiet.apple.albums_error.clone() {
             out.push(
-                div().pl(px(34.)).pr(px(8.)).py(px(4.)).text_size(px(11.5)).text_color(p.text_tertiary)
-                    .overflow_hidden().whitespace_nowrap().text_ellipsis()
+                div()
+                    .pl(px(34.))
+                    .pr(px(8.))
+                    .py(px(4.))
+                    .text_size(px(11.5))
+                    .text_color(p.text_tertiary)
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
                     .child(crate::i18n::tf("读取相簿失败：{e}", &[("e", err)]))
                     .into_any_element(),
             );
@@ -121,8 +156,16 @@ impl AppView {
             let retry_hover = self.hover_value(retry_key);
             out.push(
                 self.row_shell(retry_key, 18., false, retry_hover, fullscreen)
-                    .child(icon_el(IconName::RotateCcw, 13.5, p.text_tertiary))
-                    .child(div().flex_1().min_w(px(0.)).text_size(px(12.)).text_color(p.text_secondary).text_ellipsis().child(crate::i18n::t("重试")))
+                    .child(row_icon(
+                        IconName::RotateCcw,
+                        metrics::ICON_ROW,
+                        p.text_tertiary,
+                    ))
+                    .child(
+                        row_label(false, p.text_secondary)
+                            .text_size(px(metrics::TEXT_CAPTION))
+                            .child(crate::i18n::t("重试")),
+                    )
                     .on_hover(cx.listener(move |this, h: &bool, _, cx| {
                         this.set_hover_target(retry_key, if *h { 1. } else { 0. });
                         cx.notify();
@@ -140,8 +183,16 @@ impl AppView {
             let load_hover = self.hover_value(load_key);
             out.push(
                 self.row_shell(load_key, 18., false, load_hover, fullscreen)
-                    .child(icon_el(IconName::Folder, 13.5, p.text_tertiary))
-                    .child(div().flex_1().min_w(px(0.)).text_size(px(12.)).text_color(p.text_secondary).text_ellipsis().child(crate::i18n::t("加载相簿")))
+                    .child(row_icon(
+                        IconName::Folder,
+                        metrics::ICON_ROW,
+                        p.text_tertiary,
+                    ))
+                    .child(
+                        row_label(false, p.text_secondary)
+                            .text_size(px(metrics::TEXT_CAPTION))
+                            .child(crate::i18n::t("加载相簿")),
+                    )
                     .on_hover(cx.listener(move |this, h: &bool, _, cx| {
                         this.set_hover_target(load_key, if *h { 1. } else { 0. });
                         cx.notify();
@@ -157,7 +208,11 @@ impl AppView {
         let rows = self.quiet.apple_album_rows();
         if rows.is_empty() {
             out.push(
-                div().pl(px(34.)).py(px(4.)).text_size(px(11.5)).text_color(p.text_tertiary)
+                div()
+                    .pl(px(34.))
+                    .py(px(4.))
+                    .text_size(px(11.5))
+                    .text_color(p.text_tertiary)
                     .child(crate::i18n::t("当前授权范围内没有相簿"))
                     .into_any_element(),
             );
@@ -165,7 +220,11 @@ impl AppView {
         }
         let total_rows = rows.len();
         let show_all = self.quiet.apple.albums_show_all || total_rows <= APPLE_SIDEBAR_ALBUM_CAP;
-        let shown = if show_all { total_rows } else { APPLE_SIDEBAR_ALBUM_CAP };
+        let shown = if show_all {
+            total_rows
+        } else {
+            APPLE_SIDEBAR_ALBUM_CAP
+        };
         for (ix, row) in rows.iter().take(shown).enumerate() {
             let aid = row.id.clone();
             let title = row.title.clone();
@@ -176,21 +235,24 @@ impl AppView {
             let key_hover = key.clone();
             out.push(
                 self.row_shell(&key, 18., active, hover, fullscreen)
-                    .child(icon_el(IconName::Folder, 13.5, if active { p.text } else { p.text_secondary }))
+                    .child(row_icon(
+                        IconName::Folder,
+                        metrics::ICON_ROW,
+                        if active { p.text } else { p.text_secondary },
+                    ))
                     .child(
-                        div().flex_1().min_w(px(0.)).text_size(px(12.5))
-                            .when(active, |d| d.font_weight(FontWeight::MEDIUM))
-                            .text_color(if active { p.text } else { row_text })
-                            .text_ellipsis()
+                        row_label(active, if active { p.text } else { row_text })
+                            .text_size(px(metrics::CONTROL_FONT))
                             .child(title),
                     )
-                    .child(div().text_size(px(11.5)).text_color(crate::palette::sidebar_section_text(&p)).child(fmt_num(count)))
+                    .child(row_count(&p, count))
                     .on_hover(cx.listener(move |this, h: &bool, _, cx| {
                         this.set_hover_target(&key_hover, if *h { 1. } else { 0. });
                         cx.notify();
                     }))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.quiet.apple.selected_album_id = if active { None } else { Some(aid.clone()) };
+                        this.quiet.apple.selected_album_id =
+                            if active { None } else { Some(aid.clone()) };
                         this.quiet.apple.imported_only = false;
                         this.quiet.apple.recently_added_only = false;
                         this.quiet.apple.album_picker_open = false;
@@ -213,12 +275,20 @@ impl AppView {
             };
             out.push(
                 self.row_shell(more_key, 18., false, more_hover, fullscreen)
-                    .child(icon_el(
-                        if show_all { IconName::ChevronUp } else { IconName::ChevronDown },
-                        13.5,
+                    .child(row_icon(
+                        if show_all {
+                            IconName::ChevronUp
+                        } else {
+                            IconName::ChevronDown
+                        },
+                        metrics::ICON_ROW,
                         p.text_tertiary,
                     ))
-                    .child(div().flex_1().min_w(px(0.)).text_size(px(12.)).text_color(p.text_secondary).text_ellipsis().child(label))
+                    .child(
+                        row_label(false, p.text_secondary)
+                            .text_size(px(metrics::TEXT_CAPTION))
+                            .child(label),
+                    )
                     .on_hover(cx.listener(move |this, h: &bool, _, cx| {
                         this.set_hover_target(more_key, if *h { 1. } else { 0. });
                         cx.notify();

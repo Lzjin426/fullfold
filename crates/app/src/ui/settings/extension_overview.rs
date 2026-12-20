@@ -7,7 +7,7 @@ impl AppView {
     /// 浏览器插件概览（场景 47）：连接 / 版本 / 当前库真实状态 + 管理入口。
     pub(super) fn render_extension_overview(&mut self, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
-        let s = SettingsStyle::for_palette(p.is_dark);
+        let s = SettingsStyle::dialog(p.is_dark);
         let connected = self.pair_connected;
         let mut reports: Vec<fullfold_bridge::ExtensionBrowserReport> = match &self.bridge {
             Some(handle) => handle.extension_info().browsers.into_values().collect(),
@@ -33,26 +33,21 @@ impl AppView {
         }
         desc_parts.push(crate::i18n::tf("当前库「{lib}」", &[("lib", lib_name)]));
         let manage_hover = self.hover_value("set:ext:manage");
-        let manage_btn = small_button(
-            &s,
-            "set:ext:manage",
-            crate::i18n::t("管理"),
-            manage_hover,
-        )
-        .on_hover(cx.listener(|this, h: &bool, _, cx| {
-            this.set_hover_target("set:ext:manage", if *h { 1. } else { 0. });
-            cx.notify();
-        }))
-        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-            this.window_controls.settings_ext_manage = true;
-            cx.notify();
-        }));
+        let manage_btn = small_button(&s, "set:ext:manage", crate::i18n::t("管理"), manage_hover)
+            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                this.set_hover_target("set:ext:manage", if *h { 1. } else { 0. });
+                cx.notify();
+            }))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.window_controls.settings_ext_manage = true;
+                cx.notify();
+            }));
         let conn_row = setting_row_custom(
             &s,
             app_row_info_icon(
                 &s,
                 IconName::Globe,
-                "Fullfold 捕获",
+                crate::i18n::t("Fullfold 捕获"),
                 [desc_parts.join(" · ")],
             ),
             h_flex()
@@ -82,7 +77,10 @@ impl AppView {
                     let left = snap.expires_in.as_secs();
                     crate::i18n::tf(
                         "当前配对码有效 · 剩余 {0}:{1}",
-                        &[("0", format!("{}", left / 60)), ("1", format!("{:02}", left % 60))],
+                        &[
+                            ("0", format!("{}", left / 60)),
+                            ("1", format!("{:02}", left % 60)),
+                        ],
                     )
                 }
             }
@@ -150,7 +148,9 @@ impl AppView {
             .child(section)
             .child(muted_note(
                 &s,
-                crate::i18n::t("配对码、浏览器记录、版本提醒与安装教程已收进「管理」，状态均来自真实探测。"),
+                crate::i18n::t(
+                    "配对码、浏览器记录、版本提醒与安装教程已收进「管理」，状态均来自真实探测。",
+                ),
             ))
     }
 }

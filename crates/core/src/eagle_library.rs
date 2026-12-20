@@ -254,8 +254,6 @@ pub struct EagleImportOutcome {
 pub struct EagleLibrary {
     info: EagleLibraryInfo,
     folders: Vec<EagleFolderNode>,
-    folder_paths: HashMap<String, String>,
-    protected_ids: HashSet<String>,
 }
 
 /// 显式加载后的内存素材快照（只读、可整体丢弃）。
@@ -317,21 +315,6 @@ impl EagleLibrary {
             )));
         }
 
-        let metadata_path = canonical.join(EAGLE_METADATA_FILE);
-        let metadata_meta = fs::symlink_metadata(&metadata_path).map_err(|_| {
-            CoreError::NotFound("不是有效的 Eagle 图库：缺少 metadata.json".to_string())
-        })?;
-        if metadata_meta.file_type().is_symlink() {
-            return Err(CoreError::Corrupt(
-                "Eagle metadata.json 是符号链接，已拒绝".to_string(),
-            ));
-        }
-        if !metadata_meta.file_type().is_file() {
-            return Err(CoreError::Corrupt(
-                "Eagle metadata.json 不是普通文件".to_string(),
-            ));
-        }
-
         let images_dir = canonical.join(EAGLE_IMAGES_DIR);
         let images_meta = fs::symlink_metadata(&images_dir).map_err(|_| {
             CoreError::NotFound("不是有效的 Eagle 图库：缺少 images 目录".to_string())
@@ -342,12 +325,7 @@ impl EagleLibrary {
             ));
         }
 
-        let metadata_bytes = read_limited(
-            &metadata_path,
-            MAX_ROOT_METADATA_BYTES,
-            "Eagle metadata.json",
-        )?;
-        let (application_version, parsed_folders) = parse_root_metadata(&metadata_bytes)?;
+        let (application_version, parsed_folders) = read_root_metadata(&canonical)?;
         let name = canonical
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
@@ -370,8 +348,6 @@ impl EagleLibrary {
                 protected_folders: parsed_folders.protected_folders,
             },
             folders: parsed_folders.visible,
-            folder_paths: parsed_folders.folder_paths,
-            protected_ids: parsed_folders.protected_ids,
         })
     }
 
@@ -406,8 +382,15 @@ impl EagleLibrary {
             return Err(CoreError::NotFound("Eagle 原图路径非法".to_string()));
         }
         let item_dir = ensure_item_dir(&self.info.root, id)?;
-        let outcome = read_item(&item_dir, id, &self.protected_ids, &self.folder_paths)
-            .map_err(|_| CoreError::NotFound("Eagle 素材不可见或原图不可用".to_string()))?;
+        // 每次复核都重读库根元数据：同一句柄打开后新增的受保护文件夹立即生效。
+        let (_, parsed_folders) = read_root_metadata(&self.info.root)?;
+        let outcome = read_item(
+            &item_dir,
+            id,
+            &parsed_folders.protected_ids,
+            &parsed_folders.folder_paths,
+        )
+        .map_err(|_| CoreError::NotFound("Eagle 素材不可见或原图不可用".to_string()))?;
         let asset = outcome.asset;
         if asset.original_filename != filename {
             return Err(CoreError::NotFound(
@@ -419,7 +402,7 @@ impl EagleLibrary {
             .ok_or_else(|| CoreError::NotFound("Eagle 原图缺失或不可用".to_string()))
     }
 
-    /// 可见文件夹树（受密码保护子树已剔除）。
+    /// 可见文件夹树（受密码保护子树已剔除；反映打开时的状态，最新状态请重新 `load_catalog`）。
     pub fn folders(&self) -> &[EagleFolderNode] {
         &self.folders
     }
@@ -463,6 +446,8 @@ impl EagleLibrary {
                 "Eagle images 目录越出库根，已拒绝".to_string(),
             ));
         }
+        // 重读库根元数据而不是沿用打开时的快照：期间新增的受保护文件夹不得泄漏。
+        let (_, parsed_folders) = read_root_metadata(&self.info.root)?;
 
         let mut stats = EagleCatalogStats::default();
         let mut issues: Vec<EagleLoadIssue> = Vec::new();
@@ -570,7 +555,12 @@ impl EagleLibrary {
                 continue;
             }
 
-            match read_item(&item_canonical, id, &self.protected_ids, &self.folder_paths) {
+            match read_item(
+                &item_canonical,
+                id,
+                &parsed_folders.protected_ids,
+                &parsed_folders.folder_paths,
+            ) {
                 Ok(ItemOutcome { asset }) => {
                     assets.push(asset);
                     stats.visible_assets += 1;
@@ -612,8 +602,11 @@ impl EagleLibrary {
         }
 
         Ok(EagleCatalog {
-            info: self.info.clone(),
-            folders: self.folders.clone(),
+            info: EagleLibraryInfo {
+                protected_folders: parsed_folders.protected_folders,
+                ..self.info.clone()
+            },
+            folders: parsed_folders.visible,
             assets,
             search_blobs,
             by_id,
@@ -983,6 +976,30 @@ fn ensure_item_dir(root: &Path, id: &str) -> Result<PathBuf> {
         ));
     }
     Ok(item_canonical)
+}
+
+/// 读取并解析库根 `metadata.json`（拒绝符号链接/非普通文件与超限，打开与重读共用）。
+fn read_root_metadata(root: &Path) -> Result<(Option<String>, ParsedFolders)> {
+    let metadata_path = root.join(EAGLE_METADATA_FILE);
+    let metadata_meta = fs::symlink_metadata(&metadata_path).map_err(|_| {
+        CoreError::NotFound("不是有效的 Eagle 图库：缺少 metadata.json".to_string())
+    })?;
+    if metadata_meta.file_type().is_symlink() {
+        return Err(CoreError::Corrupt(
+            "Eagle metadata.json 是符号链接，已拒绝".to_string(),
+        ));
+    }
+    if !metadata_meta.file_type().is_file() {
+        return Err(CoreError::Corrupt(
+            "Eagle metadata.json 不是普通文件".to_string(),
+        ));
+    }
+    let metadata_bytes = read_limited(
+        &metadata_path,
+        MAX_ROOT_METADATA_BYTES,
+        "Eagle metadata.json",
+    )?;
+    parse_root_metadata(&metadata_bytes)
 }
 
 fn parse_root_metadata(bytes: &[u8]) -> Result<(Option<String>, ParsedFolders)> {

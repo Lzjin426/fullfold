@@ -1,18 +1,16 @@
 //! 建库引导层（悬浮小卡片）。
 //!
 //! 首次建库（`welcome.can_cancel == false`）与软件内主动切换/新建库（`can_cancel == true`）
-//! 统一使用本层：背景露出应用空壳 + 压暗蒙层，居中一张约 440 宽的小卡片。
+//! 统一使用本层：背景露出应用空壳 + 压暗蒙层，居中显示建库卡片。
 //! 卡片内是标题、一句说明与建库操作区（新建 / 打开 / 最近打开 / 加载与错误态）；
 //! 切换模式为按侧栏库按钮锚定的库卡列表（`onboarding_switch.rs`），当前库右键可重新扫描。
 //! 首次建库必须留在引导层（不可 Esc）；切换库可 Esc / 点蒙层关闭。
 
+use crate::AppView;
 use crate::bg::Job;
 use crate::palette::alpha_mul;
-use crate::ui::settings_modal::{
-    button_shell, group_surface, SettingsButtonKind, SettingsStyle,
-};
-use crate::ui::widgets::{icon_el, with_icon_tip, TipPlacement};
-use crate::AppView;
+use crate::ui::settings_modal::{SettingsButtonKind, SettingsStyle, button_shell, group_surface};
+use crate::ui::widgets::{TipPlacement, icon_el, with_icon_tip};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{h_flex, v_flex};
@@ -24,8 +22,7 @@ use std::path::Path;
 pub(crate) const WELCOME_CARD_W: f32 = 372.0;
 /// 浏览器扩展引导卡沿用较宽规格以容纳配对步骤。
 const EXTENSION_GUIDE_CARD_W: f32 = 440.0;
-/// 卡片圆角（对齐 `.libCore` 克制大圆角）。
-pub(crate) const WELCOME_CARD_RADIUS: f32 = 18.0;
+pub(crate) use crate::palette::RADIUS_DIALOG as WELCOME_CARD_RADIUS;
 /// 默认（及安全兜底）的资料库文件夹名：文稿/Fullfold、桌面/Fullfold…
 pub(crate) const DEFAULT_LIBRARY_FOLDER: &str = "Fullfold";
 
@@ -59,7 +56,10 @@ pub(crate) fn local_switcher_placement(
 /// 两种模式的标签与主标题：用词统一「资料库」。
 pub(crate) fn onboarding_heading(can_cancel: bool) -> (&'static str, &'static str) {
     if can_cancel {
-        (crate::i18n::t("切换或新建资料库"), crate::i18n::t("切换资料库"))
+        (
+            crate::i18n::t("切换或新建资料库"),
+            crate::i18n::t("切换资料库"),
+        )
     } else {
         (
             crate::i18n::t("首次使用 · 创建资料库"),
@@ -71,7 +71,10 @@ pub(crate) fn onboarding_heading(can_cancel: bool) -> (&'static str, &'static st
 /// 「新建储存库」选中的文件夹 → 真正写入的落点：
 /// 桌面 / 下载 / 文稿 / 主目录或任意非空文件夹自动下钻 `Fullfold` 子文件夹，
 /// 绝不原地往这些目录写 `.fullfold/` 并全盘扫描。
-pub(crate) fn resolve_new_library_target(selected: &Path, dir_non_empty: bool) -> std::path::PathBuf {
+pub(crate) fn resolve_new_library_target(
+    selected: &Path,
+    dir_non_empty: bool,
+) -> std::path::PathBuf {
     crate::platform::caps::safe_new_library_target(
         selected,
         &crate::platform::caps::special_user_dirs(),
@@ -82,6 +85,14 @@ pub(crate) fn resolve_new_library_target(selected: &Path, dir_non_empty: bool) -
 /// 最近打开列表里哪一项就是当前库（按路径原样比对）。
 pub(crate) fn is_current_library(entry: &str, current_root: Option<&Path>) -> bool {
     current_root.is_some_and(|root| Path::new(entry) == root)
+}
+
+fn switcher_width(base: f32, recent_count: usize) -> f32 {
+    if recent_count <= 1 {
+        base.min(312.)
+    } else {
+        base
+    }
 }
 
 /// 悬浮卡片外框矩形（逻辑像素，顶左原点）：水平与垂直居中，受视口安全边距约束。
@@ -99,10 +110,12 @@ impl AppView {
         &mut self,
         title: &'static str,
         new_library: bool,
+        window: &Window,
         cx: &mut Context<Self>,
     ) {
+        let picker = crate::pick::library_folder(window, title);
         cx.spawn(async move |this, cx| {
-            let Some(path) = crate::pick::folder(title).await else {
+            let Some(path) = picker.await else {
                 return;
             };
             let _ = this.update(cx, |this, cx| {
@@ -182,7 +195,6 @@ impl AppView {
             Some(w) => (w.busy, w.error.clone(), w.can_cancel, w.mode_new),
             None => (false, None, false, true),
         };
-        let current_root = self.lib.as_ref().map(|l| l.root.clone());
         let recent: Vec<String> = self.settings.recent.clone();
 
         // ---- 顶栏（v9 `.lfTop`：左图标+标题，右圆形关闭按钮；首次建库不可关闭） ----
@@ -192,7 +204,11 @@ impl AppView {
             .w(px(24.))
             .h(px(24.))
             .rounded_full()
-            .bg(if close_hover > 0.01 { s.hover } else { s.group_bg })
+            .bg(if close_hover > 0.01 {
+                s.hover
+            } else {
+                s.group_bg
+            })
             .border_1()
             .border_color(p.divider)
             .flex()
@@ -226,7 +242,11 @@ impl AppView {
                     .items_center()
                     .gap(px(7.))
                     .child(icon_el(
-                        if mode_new { IconName::FolderPlus } else { IconName::Library },
+                        if mode_new {
+                            IconName::FolderPlus
+                        } else {
+                            IconName::Library
+                        },
                         15.5,
                         s.text_strong,
                     ))
@@ -278,7 +298,11 @@ impl AppView {
     }
 
     /// 建库引导：背景空壳 + 压暗蒙层 + 居中悬浮卡片（首次建库与切换库共用）。
-    pub(crate) fn render_first_run_onboarding(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    pub(crate) fn render_first_run_onboarding(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let p = self.palette;
         let s = SettingsStyle::for_palette(p.is_dark);
         let vp_w = self.viewport_w;
@@ -288,11 +312,7 @@ impl AppView {
             .as_ref()
             .map(|w| w.anim.value.clamp(0.0, 1.0))
             .unwrap_or(1.0);
-        let can_cancel = self
-            .welcome
-            .as_ref()
-            .map(|w| w.can_cancel)
-            .unwrap_or(false);
+        let can_cancel = self.welcome.as_ref().map(|w| w.can_cancel).unwrap_or(false);
 
         let guide_state = self.welcome.as_ref().and_then(|w| w.ext_guide.clone());
         let is_guide = guide_state.is_some();
@@ -301,28 +321,38 @@ impl AppView {
             None => self.render_onboarding_actions(window, cx),
         };
         let (_, _, base_card_w, base_card_max_h) = welcome_card_rect(vp_w, vp_h);
-        // 场景 54（软件内主动切换/新建资料库）按 `attachLocal($('.libraryBtn'), 'library')`
-        // 锚定在左下角库切换按钮上方、透明无蒙层向上展开；首次建库（53）与扩展引导（58）保持居中模态。
-        let is_local_switcher = can_cancel && !is_guide;
+        // 仅切库列表跟随侧栏入口。新建表单与扩展引导始终居中。
+        let is_local_switcher = self
+            .welcome
+            .as_ref()
+            .is_some_and(|w| w.can_cancel && !w.mode_new && w.ext_guide.is_none());
         let card_w = if is_guide {
             EXTENSION_GUIDE_CARD_W.min((vp_w - 32.0).max(280.0))
+        } else if is_local_switcher {
+            switcher_width(base_card_w, self.settings.recent.len())
         } else {
             base_card_w
         };
         let switcher_anchor = if is_local_switcher && !self.chrome.sidebar_collapsed {
-            self.navigation.tile_rects.get_visible("nav:library", vp_w, vp_h)
+            self.navigation
+                .tile_rects
+                .get_visible("nav:library", vp_w, vp_h)
         } else {
             None
         };
         let (switcher_left, switcher_bottom, switcher_max_h) =
             local_switcher_placement(switcher_anchor, card_w, base_card_max_h, vp_w, vp_h);
-        let card_max_h = if is_local_switcher { switcher_max_h } else { base_card_max_h };
+        let card_max_h = if is_local_switcher {
+            switcher_max_h
+        } else {
+            base_card_max_h
+        };
 
         let mut card = v_flex()
             .id("welcome-card")
             .w(px(card_w))
             .max_h(px(card_max_h))
-            .p(px(12.))
+            .p(px(8.))
             .rounded(px(WELCOME_CARD_RADIUS))
             .bg(s.modal_bg)
             .occlude()
@@ -335,6 +365,8 @@ impl AppView {
                     .max_h(px((card_max_h - 48.0).max(160.0)))
                     .overflow_y_scrollbar()
                     .id("welcome-body")
+                    // 让按钮阴影留在滚动裁剪范围内。
+                    .p(px(4.))
                     .child(actions),
             );
         if is_local_switcher {
@@ -353,8 +385,11 @@ impl AppView {
                     }),
                 )
                 .child(
-                    crate::ui::shared::modal_shell::anchored_bottom_left(switcher_left, switcher_bottom)
-                        .child(card),
+                    crate::ui::shared::modal_shell::anchored_bottom_left(
+                        switcher_left,
+                        switcher_bottom,
+                    )
+                    .child(card),
                 );
         }
         card = card
@@ -376,9 +411,8 @@ impl AppView {
 
         // 蒙层直接做根背景（与灯箱/对话框同一套压暗材质）。根必须自带绘制内容：
         // 只有绝对定位子级、没有背景的容器在 GPUI 里不会绘制子树。
-        let scrim_alpha =
-            crate::ui::shared::modal_shell::scrim_alpha(p.is_dark) * prog;
-        // 顶部固定锚点：新建 / 导入 / 已有库内容切换时卡片顶部保持不动，只向下延伸或内部滚动。
+        let scrim_alpha = crate::ui::shared::modal_shell::scrim_alpha(p.is_dark) * prog;
+        // 新建表单居中，长内容在卡片内部滚动。
         let mut root = div()
             .absolute()
             .inset_0()
@@ -387,9 +421,7 @@ impl AppView {
             .occlude()
             .on_scroll(|_, _, cx| cx.stop_propagation())
             .on_mouse_move(|_, _, cx| cx.stop_propagation())
-            .child(
-                crate::ui::shared::modal_shell::centered().child(card),
-            )
+            .child(crate::ui::shared::modal_shell::centered().child(card))
             .child(drag);
         if can_cancel {
             // 点蒙层空白处取消；卡片自身 occlude 并拦截按下事件，不误关。

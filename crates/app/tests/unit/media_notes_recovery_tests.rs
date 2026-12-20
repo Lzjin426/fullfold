@@ -3451,3 +3451,48 @@ fn delete_capture_message_precedes_patched_through_real_bg_worker() {
     }
     drop(bg);
 }
+
+#[test]
+fn open_draft_selection_values_active_then_deferred_then_fresh() {
+    let mut state = MediaNotesState::new();
+    state.reset_for_library();
+    let video = MediaNoteTarget::video("open_item", "v0");
+    let other = MediaNoteTarget::video("open_item", "v1");
+
+    // 1) 没有任何草稿：返回本次新构造的草稿（保留视频时间点）。
+    let fresh = NoteDraft::new_video(4321, 100);
+    let picked = state.take_open_draft_or(&video, fresh.clone());
+    assert_eq!(picked, fresh);
+    assert!(state.drafts.is_empty() && state.deferred_drafts.is_empty());
+
+    // 2) 仅有暂存失败草稿：取回该草稿并从暂存集合移除，不采用新草稿。
+    let mut deferred = NoteDraft::new_video(1200, 50);
+    deferred.text = "失败前写下的视频笔记".to_string();
+    state.deferred_drafts.push((video.clone(), deferred.clone()));
+    let picked = state.take_open_draft_or(&video, NoteDraft::new_video(9999, 200));
+    assert_eq!(picked, deferred);
+    assert!(state.deferred_drafts.is_empty(), "取回后不得再次暂存");
+
+    // 3) 活动草稿非空：优先活动草稿，不动暂存集合。
+    let mut active = NoteDraft::new_video(2400, 60);
+    active.text = "正在写的活动草稿".to_string();
+    state.drafts.insert(video.clone(), active.clone());
+    state.deferred_drafts.push((video.clone(), deferred.clone()));
+    let picked = state.take_open_draft_or(&video, NoteDraft::new_video(1, 1));
+    assert_eq!(picked, active);
+    assert_eq!(state.deferred_drafts.len(), 1);
+
+    // 4) 活动草稿是空白新草稿：仍取回暂存失败草稿。
+    state.drafts.insert(video.clone(), NoteDraft::new_video(777, 70));
+    let picked = state.take_open_draft_or(&video, NoteDraft::new_video(1, 1));
+    assert_eq!(picked, deferred);
+    assert!(state.deferred_drafts.is_empty());
+
+    // 5) 其他视频槽位的暂存草稿不会被误取。
+    let mut other_draft = NoteDraft::new_video(3333, 80);
+    other_draft.text = "另一个视频槽位".to_string();
+    state.deferred_drafts.push((other.clone(), other_draft));
+    let fresh = NoteDraft::new_video(555, 90);
+    assert_eq!(state.take_open_draft_or(&video, fresh.clone()), fresh);
+    assert_eq!(state.deferred_drafts.len(), 1);
+}

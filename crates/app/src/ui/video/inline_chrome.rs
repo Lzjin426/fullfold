@@ -52,6 +52,11 @@ pub(crate) struct VideoHostBarModel {
     pub rail_bounds: Rc<Cell<Option<ViewerRect>>>,
 }
 
+/// 原位正文里的滚轮必须继续交给 reader，灯箱内则沿用现有的滚轮锁定契约。
+pub(crate) const fn video_bar_stops_scroll(in_lightbox: bool) -> bool {
+    in_lightbox
+}
+
 fn bar_icon_button(
     id: String,
     size: f32,
@@ -422,7 +427,11 @@ pub(crate) fn render_video_host_bar(
     // 放大 / 退出放大：正文原位 → 打开灯箱；灯箱内 → 退出放大回到正文续播。
     let max_btn = if show_maximize {
         let (w_max, mid, mvid) = (weak.clone(), item_id.clone(), vid.clone());
-        let max_enabled = if in_lightbox { true } else { ready && supported };
+        let max_enabled = if in_lightbox {
+            true
+        } else {
+            ready && supported
+        };
         let mut btn = bar_icon_button(
             format!("{prefix}:maximize"),
             btn_size,
@@ -555,7 +564,13 @@ pub(crate) fn render_video_host_bar(
                         .and_then(|c| c.item.as_ref())
                         .and_then(|i| i.effective_videos().into_iter().next())
                         .is_some_and(|v| v.id == mvid);
-                    app.open_inline_video_context_menu(mid.clone(), mvid.clone(), is_first, pos, cx);
+                    app.open_inline_video_context_menu(
+                        mid.clone(),
+                        mvid.clone(),
+                        is_first,
+                        pos,
+                        cx,
+                    );
                 });
             }),
         )
@@ -577,7 +592,9 @@ pub(crate) fn render_video_host_bar(
         .occlude()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(|_, _, cx| cx.stop_propagation())
-        .on_scroll(|_, _, cx| cx.stop_propagation())
+        .when(video_bar_stops_scroll(in_lightbox), |d| {
+            d.on_scroll(|_, _, cx| cx.stop_propagation())
+        })
         .child(bar_probe)
         .child(play_btn)
         .child(time_label)
@@ -602,7 +619,11 @@ pub(crate) fn render_video_host_bar(
             .border_1()
             .border_color(hsla(0., 0., 1., 0.14));
     } else {
-        bar = bar.bg(rgb(0x181920));
+        bar = bar
+            .when(!in_lightbox, |d| {
+                d.rounded_b(px(crate::palette::RADIUS_CONTROL))
+            })
+            .bg(rgb(0x181920));
     }
     bar
 }
@@ -640,9 +661,10 @@ pub(crate) fn render_idle_video_info_bar(
             div()
                 .id(ElementId::Name(format!("rv:zoom:{item_id}:{vid}").into()))
                 .relative()
-                .when_some(super::dev_probe(&format!("rv:zoom:{item_id}:{vid}")), |d, probe| {
-                    d.child(probe)
-                })
+                .when_some(
+                    super::dev_probe(&format!("rv:zoom:{item_id}:{vid}")),
+                    |d, probe| d.child(probe),
+                )
                 .cursor_pointer()
                 .hover(|s| s.text_color(p.text))
                 .child(crate::i18n::t("放大"))
@@ -661,9 +683,10 @@ pub(crate) fn render_idle_video_info_bar(
         div()
             .id(ElementId::Name(format!("rv:more:{item_id}:{vid}").into()))
             .relative()
-            .when_some(super::dev_probe(&format!("rv:more:{item_id}:{vid}")), |d, probe| {
-                d.child(probe)
-            })
+            .when_some(
+                super::dev_probe(&format!("rv:more:{item_id}:{vid}")),
+                |d, probe| d.child(probe),
+            )
             .w(px(22.))
             .h(px(20.))
             .rounded(px(5.))

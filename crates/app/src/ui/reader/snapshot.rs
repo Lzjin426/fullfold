@@ -33,9 +33,7 @@ impl AppView {
         }
     }
 
-    /// 「纯净阅读 | 网页快照」分段切换：材质与侧栏空间切换同一套 seg 槽底 / 滑块
-    /// token（凹槽 + 描边 + 内阴影；滑块瓷片 + 描边 + 投影），底座随切换缓出平移、
-    /// 文字颜色与滑块同相过渡；尺寸与交互保持原样。
+    /// 与侧栏共用浅底槽、单层投影及缓出滑动，文字颜色与滑块同步。
     pub(super) fn reader_view_mode_toggle(&self, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
         let current = self
@@ -44,15 +42,10 @@ impl AppView {
             .map(|c| c.view_mode)
             .unwrap_or(ReaderViewMode::Clean);
         let slide = self.presentation.reader_seg_slide.value(Instant::now());
-        let mut seg = h_flex()
-            .relative()
-            .p(px(2.))
-            .gap(px(2.))
-            .rounded(px(10.))
-            .bg(crate::palette::seg_trough(&p))
-            .border_1()
-            .border_color(crate::palette::seg_trough_border(&p))
-            .shadow(seg_trough_shadow(p.is_dark));
+        let radius = crate::palette::RADIUS_TROUGH;
+        let gap = crate::ui::metrics::SPACE_2;
+        let (mut seg, thumb) = space_switch_parts(&p, slide, 0.0);
+        let mut thumb = Some(thumb);
         #[cfg(feature = "devtools")]
         {
             seg = seg.child(crate::devtools::rect_probe(
@@ -60,8 +53,16 @@ impl AppView {
             ));
         }
         for (ix, (id, label, value)) in [
-            ("rvm:clean", crate::i18n::t("纯净阅读"), ReaderViewMode::Clean),
-            ("rvm:snapshot", crate::i18n::t("网页快照"), ReaderViewMode::Snapshot),
+            (
+                "rvm:clean",
+                crate::i18n::t("纯净阅读"),
+                ReaderViewMode::Clean,
+            ),
+            (
+                "rvm:snapshot",
+                crate::i18n::t("网页快照"),
+                ReaderViewMode::Snapshot,
+            ),
         ]
         .into_iter()
         .enumerate()
@@ -73,11 +74,11 @@ impl AppView {
                 .relative()
                 .flex_1()
                 .px(px(10.))
-                .h(px(24.))
+                .h_full()
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(crate::palette::concentric_radius(10.0, 2.0)))
+                .rounded(px(crate::palette::concentric_radius(radius, gap)))
                 .text_size(px(12.))
                 .font_weight(if active {
                     FontWeight::MEDIUM
@@ -91,12 +92,14 @@ impl AppView {
                 })
                 .cursor_pointer();
             // 滑块必须先画：它是绝对定位底色层，排在文字之后会把标签盖成水洗色。
-            if ix == 0 {
-                tab = tab.child(seg_slide_thumb(&p, slide, 2, 2.0, 10.0));
+            if let Some(tile) = thumb.take() {
+                tab = tab.child(tile);
             }
-            tab = tab.child(label).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                this.set_reader_view_mode(value, cx);
-            }));
+            tab = tab
+                .child(label)
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.set_reader_view_mode(value, cx);
+                }));
             seg = seg.child(tab);
         }
         seg
@@ -121,10 +124,7 @@ impl AppView {
         // 替换为胶囊，不改变报头高度，WebView 原生子窗口 bounds 保持稳定。
         let (pane_w, max_w, side_pad, _, _) = self.reader_pane_geometry();
         let (pad_l, pad_r) = super::reader_column_pads(pane_w, max_w, side_pad);
-        let find_open = self
-            .clip_reader
-            .as_ref()
-            .is_some_and(|c| c.find.open);
+        let find_open = self.clip_reader.as_ref().is_some_and(|c| c.find.open);
         let find_bar = if find_open {
             self.render_reader_find_bar(true, cx)
         } else {
@@ -187,31 +187,35 @@ impl AppView {
         // 网页演示 / Linux 没有内嵌 WebView：直接展示温和降级，把已经本地化的
         // snapshot.html 交给浏览器新标签页，避免停在无意义的「准备中」。
         if !supported {
-            return outer.child(host.child(
-                v_flex()
-                    .absolute()
-                    .inset_0()
-                    .items_center()
-                    .justify_center()
-                    .child(icon_el(IconName::Globe, 30., p.text_tertiary))
-                    .child(
-                        div()
-                            .mt(px(8.))
-                            .text_size(px(13.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(p.text_secondary)
-                            .child(crate::i18n::t("当前平台未启用内嵌快照")),
-                    )
-                    .child(
-                        div()
-                            .mt(px(4.))
-                            .max_w(px(420.))
-                            .text_size(px(11.5))
-                            .text_color(p.text_tertiary)
-                            .child(crate::i18n::t("本地化快照已随演示包分发，可在浏览器新标签页原样阅读")),
-                    )
-                    .child(self.snapshot_open_external_button(cx)),
-            ));
+            return outer.child(
+                host.child(
+                    v_flex()
+                        .absolute()
+                        .inset_0()
+                        .items_center()
+                        .justify_center()
+                        .child(icon_el(IconName::Globe, 30., p.text_tertiary))
+                        .child(
+                            div()
+                                .mt(px(8.))
+                                .text_size(px(13.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(p.text_secondary)
+                                .child(crate::i18n::t("当前平台未启用内嵌快照")),
+                        )
+                        .child(
+                            div()
+                                .mt(px(4.))
+                                .max_w(px(420.))
+                                .text_size(px(11.5))
+                                .text_color(p.text_tertiary)
+                                .child(crate::i18n::t(
+                                    "本地化快照已随演示包分发，可在浏览器新标签页原样阅读",
+                                )),
+                        )
+                        .child(self.snapshot_open_external_button(cx)),
+                ),
+            );
         }
 
         let probe_sink = sink.clone();
@@ -244,14 +248,7 @@ impl AppView {
                     crate::snapshot_webview::FrozenBackdrop::Image {
                         image,
                         size: (w, h),
-                    } => host.child(
-                        img(image)
-                            .absolute()
-                            .top_0()
-                            .left_0()
-                            .w(px(w))
-                            .h(px(h)),
-                    ),
+                    } => host.child(img(image).absolute().top_0().left_0().w(px(w)).h(px(h))),
                     crate::snapshot_webview::FrozenBackdrop::Fallback => host.child(
                         v_flex()
                             .absolute()
@@ -361,11 +358,7 @@ impl AppView {
             .child(icon_el(IconName::ExternalLink, 14., p.text_secondary))
             .child(crate::i18n::t("在浏览器打开离线快照"))
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                if let Some(path) = this
-                    .clip_reader
-                    .as_ref()
-                    .and_then(|c| c.snapshot.clone())
-                {
+                if let Some(path) = this.clip_reader.as_ref().and_then(|c| c.snapshot.clone()) {
                     #[cfg(target_family = "wasm")]
                     {
                         // 演示包的快照伪路径映射成同源 URL，在浏览器新标签页原样打开。
@@ -388,11 +381,7 @@ impl AppView {
     }
 
     /// 切换阅读区呈现方式；切回纯净阅读时宿主会隐藏并卸载，空闲 30s 后释放子进程。
-    pub(crate) fn set_reader_view_mode(
-        &mut self,
-        mode: ReaderViewMode,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn set_reader_view_mode(&mut self, mode: ReaderViewMode, cx: &mut Context<Self>) {
         let from_clean = self
             .clip_reader
             .as_ref()
@@ -458,8 +447,11 @@ impl AppView {
         } else {
             0.0
         };
-        self.presentation.reader_seg_slide
-            .set(slide_target, (cx.reduce_motion() || !crate::motion::ui_motion_enabled()), Instant::now());
+        self.presentation.reader_seg_slide.switch_to(
+            slide_target,
+            cx.reduce_motion() || !crate::motion::ui_motion_enabled(),
+            Instant::now(),
+        );
         if let Some(frac) = restore_clean_frac {
             self.apply_clean_scroll_fraction(frac, cx);
         }

@@ -19,6 +19,7 @@ import { createHash } from 'node:crypto';
 import {
   mkdtempSync,
   mkdirSync,
+  copyFileSync,
   readFileSync,
   readdirSync,
   rmSync,
@@ -35,6 +36,12 @@ const CONTENT_FINGERPRINT_LENGTH = 8;
 const CONTENT_FINGERPRINT_RE = /^[0-9a-f]{8}$/;
 const TRUTHY = new Set(['1', 'true', 'yes', 'on', 'dev']);
 const FALSY = new Set(['0', 'false', 'no', 'off', 'release']);
+const DEV_PUBLIC_KEY_PATH = path.join(SCRIPT_DIR, '../config/dev-public-key.b64');
+const DEV_NAMES = {
+  zh_CN: 'Fullfold捕获（开发版）',
+  en: 'Fullfold Capture (Dev)',
+};
+const ICON_SIZES = [16, 32, 48, 128];
 
 function readJson(file, label) {
   let text;
@@ -52,6 +59,45 @@ function readJson(file, label) {
 
 function writeJson(file, data) {
   writeFileSync(file, `${JSON.stringify(data, null, 2)}\n`, 'utf8');
+}
+
+function devPublicKey() {
+  const key = readFileSync(DEV_PUBLIC_KEY_PATH, 'utf8').trim();
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(key) || key.length < 300) {
+    throw new Error(`开发扩展公钥无效：${DEV_PUBLIC_KEY_PATH}`);
+  }
+  return key;
+}
+
+function setDistEdition(root, distDir, edition) {
+  const distManifestPath = path.join(distDir, 'manifest.json');
+  const manifest = readJson(distManifestPath, 'extension/dist/manifest.json');
+  const localeRoot = path.join(distDir, '_locales');
+  for (const [locale, name] of Object.entries(DEV_NAMES)) {
+    const source = path.join(root, 'extension/public/_locales', locale, 'messages.json');
+    const target = path.join(localeRoot, locale, 'messages.json');
+    if (edition === 'release') {
+      copyFileSync(source, target);
+      continue;
+    }
+    const messages = readJson(target, `extension/dist/_locales/${locale}/messages.json`);
+    messages.appName = { ...messages.appName, message: name };
+    writeJson(target, messages);
+  }
+  for (const size of ICON_SIZES) {
+    const file = `${size}.png`;
+    const source = edition === 'release'
+      ? path.join(root, 'extension/public/icons', file)
+      : path.join(root, 'extension/config/dev-icons', file);
+    copyFileSync(source, path.join(distDir, 'icons', file));
+  }
+  if (edition === 'release') {
+    delete manifest.key;
+    delete manifest.version_name;
+  } else {
+    manifest.key = devPublicKey();
+  }
+  writeJson(distManifestPath, manifest);
 }
 
 export function parseSemver(version) {
@@ -215,7 +261,7 @@ export function stampManifest({
   }
   if (release) {
     delete distManifest.version_name;
-    writeJson(distManifestPath, distManifest);
+    setDistEdition(root, distDir, 'release');
     log(`extension manifest: release ${source.version} (no dev marker)`);
     return {
       version: source.version,
@@ -226,10 +272,12 @@ export function stampManifest({
     };
   }
   const buildId = buildIdentifier(root, { noGit });
+  setDistEdition(root, distDir, 'dev');
   const fingerprint = contentFingerprint(distDir);
   const versionName = formatDevVersionName(source.version, buildId, fingerprint);
-  distManifest.version_name = versionName;
-  writeJson(distManifestPath, distManifest);
+  const stamped = readJson(distManifestPath, 'extension/dist/manifest.json');
+  stamped.version_name = versionName;
+  writeJson(distManifestPath, stamped);
   log(
     `extension manifest: dev ${source.version} (version_name=${versionName}, ` +
       `git=${buildId ?? 'unavailable'}, fingerprint=c${fingerprint})`,
@@ -293,6 +341,13 @@ function selfTest() {
   try {
     mkdirSync(path.join(tmp, 'extension/public'), { recursive: true });
     mkdirSync(path.join(tmp, 'extension/dist'), { recursive: true });
+    mkdirSync(path.join(tmp, 'extension/public/_locales/zh_CN'), { recursive: true });
+    mkdirSync(path.join(tmp, 'extension/public/_locales/en'), { recursive: true });
+    mkdirSync(path.join(tmp, 'extension/dist/_locales/zh_CN'), { recursive: true });
+    mkdirSync(path.join(tmp, 'extension/dist/_locales/en'), { recursive: true });
+    mkdirSync(path.join(tmp, 'extension/dist/icons'), { recursive: true });
+    mkdirSync(path.join(tmp, 'extension/public/icons'), { recursive: true });
+    mkdirSync(path.join(tmp, 'extension/config/dev-icons'), { recursive: true });
     mkdirSync(path.join(tmp, 'release'), { recursive: true });
     const manifest = { manifest_version: 3, name: 'x', version: '0.2.7' };
     writeJson(path.join(tmp, 'extension/public/manifest.json'), manifest);
@@ -304,6 +359,17 @@ function selfTest() {
     });
     writeJson(path.join(tmp, 'release/extension-version.json'), { published_version: '0.2.7' });
     writeJson(path.join(tmp, 'extension/dist/manifest.json'), { ...manifest });
+    for (const locale of ['zh_CN', 'en']) {
+      const messages = { appName: { message: 'Fullfold' } };
+      writeJson(path.join(tmp, `extension/public/_locales/${locale}/messages.json`), messages);
+      writeJson(path.join(tmp, `extension/dist/_locales/${locale}/messages.json`), messages);
+    }
+    for (const size of ICON_SIZES) {
+      const file = `${size}.png`;
+      copyFileSync(path.join(DEFAULT_ROOT, 'extension/public/icons', file), path.join(tmp, 'extension/public/icons', file));
+      copyFileSync(path.join(DEFAULT_ROOT, 'extension/config/dev-icons', file), path.join(tmp, 'extension/config/dev-icons', file));
+      copyFileSync(path.join(DEFAULT_ROOT, 'extension/config/dev-icons', file), path.join(tmp, 'extension/dist/icons', file));
+    }
 
     const noGit = stampManifest({ root: tmp, noGit: true, log: () => {} });
     expect(

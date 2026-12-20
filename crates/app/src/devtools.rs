@@ -47,6 +47,7 @@ use std::time::Duration;
 use gpui_kit::*;
 
 use crate::api::ItemKind;
+use crate::ui::settings_modal::settings_tab;
 use crate::{AppSpace, AppView, ContextMenu, ContextMenuKind, PopupKind, PreviewMode, ThemePref};
 
 /// devtools 运行时枢纽：状态文件、命令文件、矩形探针与节流写盘状态。
@@ -142,7 +143,8 @@ fn open_target(app: &AppView, target: &str) -> Option<usize> {
     if target.eq_ignore_ascii_case("first") {
         return (!app.collection.items.is_empty()).then_some(0);
     }
-    app.collection.items
+    app.collection
+        .items
         .iter()
         .position(|item| item.id == target || item.title.contains(target))
 }
@@ -157,9 +159,7 @@ fn preview_target(app: &AppView) -> Option<usize> {
 
 fn popup_kind(name: &str) -> Option<PopupKind> {
     match name.to_ascii_lowercase().as_str() {
-        "share" | "export" | "reader_share" | "more" | "reader_more" => {
-            Some(PopupKind::ReaderMore)
-        }
+        "share" | "export" | "reader_share" | "more" | "reader_more" => Some(PopupKind::ReaderMore),
         "filter" | "filters" => Some(PopupKind::Filter),
         "import" | "import_menu" => Some(PopupKind::ImportMenu),
         _ => None,
@@ -176,22 +176,6 @@ fn popup_name(kind: PopupKind) -> &'static str {
 }
 
 /// 设置页签名称（截图与 E2E 用）。
-fn settings_tab(name: &str) -> Option<crate::ui::settings_modal::SettingsTab> {
-    use crate::ui::settings_modal::SettingsTab;
-    match name.to_ascii_lowercase().as_str() {
-        "extension" | "ext" | "browser" | "browsers" => Some(SettingsTab::Extension),
-        "general" | "appearance" => Some(SettingsTab::General),
-        "shortcuts" | "shortcut" | "keys" => Some(SettingsTab::Shortcuts),
-        "reader" | "reading" => Some(SettingsTab::Reader),
-        "connections" | "conn" | "quiet" => Some(SettingsTab::Connections),
-        "advanced" | "adv" => Some(SettingsTab::Advanced),
-        "guide" | "help" | "usage" => Some(SettingsTab::Guide),
-        "storage" | "data" => Some(SettingsTab::Storage),
-        "about" | "update" | "updates" => Some(SettingsTab::About),
-        _ => None,
-    }
-}
-
 fn settings_tab_name(tab: crate::ui::settings_modal::SettingsTab) -> &'static str {
     use crate::ui::settings_modal::SettingsTab;
     match tab {
@@ -201,6 +185,7 @@ fn settings_tab_name(tab: crate::ui::settings_modal::SettingsTab) -> &'static st
         SettingsTab::Reader => "reader",
         SettingsTab::Storage => "storage",
         SettingsTab::Connections => "connections",
+        SettingsTab::Agent => "agent",
         SettingsTab::Advanced => "advanced",
         SettingsTab::Guide => "guide",
         SettingsTab::About => "about",
@@ -231,11 +216,13 @@ pub(crate) fn apply_after_list(
             "trash" | "回收站" => Some(crate::NavSel::Trash),
             // Quiet 仓库是用户导入的多个来源：导航值写 `quiet-gallery` 或仓库名。
             "quiet-gallery" | "quiet_gallery" | "quiet" | "quiet-repo" => app
-                .quiet.repos
+                .quiet
+                .repos
                 .first()
                 .map(|repo| crate::NavSel::QuietRepo(repo.id.clone())),
             other => app
-                .quiet.repos
+                .quiet
+                .repos
                 .iter()
                 .find(|repo| repo.name.to_ascii_lowercase() == other)
                 .map(|repo| crate::NavSel::QuietRepo(repo.id.clone())),
@@ -250,7 +237,8 @@ pub(crate) fn apply_after_list(
     }
     if let Some(name) = value(&spec, "nav_folder") {
         if let Some(folder) = app
-            .collection.folders
+            .collection
+            .folders
             .iter()
             .find(|f| f.name == name || f.id == name)
             .cloned()
@@ -286,11 +274,7 @@ pub(crate) fn apply_after_list(
             .filter(|id| app.collection.items.iter().any(|i| &i.id == id))
             .collect();
         if !valid.is_empty() {
-            app.collection.anchor_ix = app
-                .collection
-                .items
-                .iter()
-                .position(|i| i.id == valid[0]);
+            app.collection.anchor_ix = app.collection.items.iter().position(|i| i.id == valid[0]);
             app.collection.selection = valid;
             app.load_selection();
             cx.notify();
@@ -300,7 +284,8 @@ pub(crate) fn apply_after_list(
     // 搜索 P1 截图证据：就地搜索词 / 条件芯片 / Ctrl+K 面板。
     if let Some(text) = value(&spec, "search") {
         app.apply_inplace_search_text(&text, window, cx);
-        app.navigation.search_open = value(&spec, "search_open").as_deref().map(truthy) != Some(false);
+        app.navigation.search_open =
+            value(&spec, "search_open").as_deref().map(truthy) != Some(false);
         app.request_query(true);
         cx.notify();
     }
@@ -318,7 +303,8 @@ pub(crate) fn apply_after_list(
     }
     if let Some(folder) = value(&spec, "chip_folder") {
         if let Some(f) = app
-            .collection.folders
+            .collection
+            .folders
             .iter()
             .find(|f| f.name == folder || f.id == folder)
             .cloned()
@@ -428,7 +414,8 @@ pub(crate) fn apply_after_list(
         }
     }
 
-    if let Some(menu) = value(&spec, "menu") {        // 位置取视口左上方，右键菜单自身会按四边安全区收进窗口。
+    if let Some(menu) = value(&spec, "menu") {
+        // 位置取视口左上方，右键菜单自身会按四边安全区收进窗口。
         let x = if app.viewport_w > 0.0 {
             app.viewport_w * 0.36
         } else {
@@ -448,7 +435,8 @@ pub(crate) fn apply_after_list(
             }
             "folder" => {
                 let folder = app
-                    .collection.folders
+                    .collection
+                    .folders
                     .first()
                     .map(|f| (f.id.clone(), f.name.clone()));
                 if let Some((id, name)) = folder {
@@ -531,7 +519,8 @@ pub(crate) fn apply_after_list(
             }
             "purge" => {
                 if let Some(id) = app
-                    .collection.selection
+                    .collection
+                    .selection
                     .first()
                     .cloned()
                     .or_else(|| app.collection.items.first().map(|item| item.id.clone()))
@@ -548,18 +537,16 @@ pub(crate) fn apply_after_list(
     // 真窗口 E2E / 截图：直接打开统一导出弹窗（Quiet 或 Obsidian 预设目标）。
     if let Some(mode) = value(&spec, "export").or_else(|| value(&spec, "quiet")) {
         let target = if value(&spec, "export").is_some() {
-            crate::ui::quiet_modal::ExportTarget::from_str(&mode).unwrap_or(
-                crate::ui::quiet_modal::ExportTarget::Quiet,
-            )
+            crate::ui::quiet_modal::ExportTarget::from_str(&mode)
+                .unwrap_or(crate::ui::quiet_modal::ExportTarget::Quiet)
         } else if matches!(
             mode.to_ascii_lowercase().as_str(),
             "open" | "1" | "true" | "first"
         ) {
             crate::ui::quiet_modal::ExportTarget::Quiet
         } else {
-            crate::ui::quiet_modal::ExportTarget::from_str(&mode).unwrap_or(
-                crate::ui::quiet_modal::ExportTarget::Quiet,
-            )
+            crate::ui::quiet_modal::ExportTarget::from_str(&mode)
+                .unwrap_or(crate::ui::quiet_modal::ExportTarget::Quiet)
         };
         let id = app
             .collection
@@ -570,10 +557,8 @@ pub(crate) fn apply_after_list(
         if let Some(id) = id {
             app.open_export_dialog(vec![id], target, window, cx);
             if value(&spec, "export_folder").as_deref().map(truthy) == Some(true) {
-                let new_folder = value(&spec, "export_new_folder")
-                    .as_deref()
-                    .map(truthy)
-                    == Some(true);
+                let new_folder =
+                    value(&spec, "export_new_folder").as_deref().map(truthy) == Some(true);
                 if target == crate::ui::quiet_modal::ExportTarget::Obsidian {
                     if let Some(q) = &mut app.quiet_integration.quiet_dialog {
                         q.obsidian.folder_picker_open = true;
@@ -620,30 +605,41 @@ pub(crate) fn apply_after_list(
             .and_then(|v| v.parse::<u64>().ok())
             .unwrap_or(1500);
         let settled_opened = opened.clone();
+        let settled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let settled_timer = settled.clone();
         let task = cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(delay))
                 .await;
             let _ = this.update(cx, |app, _| {
                 // settled 只在启动阶段写一次；真实交互后的状态由 touch_state 节流续写。
+                settled_timer.store(true, std::sync::atomic::Ordering::SeqCst);
                 write_state_at(&path, app, "settled", &settled_opened);
             });
         });
         task.detach();
         // 交互状态心跳（仅 devtools）：真实点击/视频时钟/标注面板变化都能在 250ms 内落盘。
+        // 已到达 settled 后保持 settled 相位，避免心跳把一次性就绪信号覆盖成 live 导致等待脚本竞态超时。
         let live_path = PathBuf::from(&path_for_live);
         let live_opened = opened.clone();
-        let live = cx.spawn(async move |this, cx| loop {
-            cx.background_executor()
-                .timer(Duration::from_millis(240))
-                .await;
-            let alive = this
-                .update(cx, |app, _| {
-                    write_state_at(&live_path, app, "live", &live_opened);
-                })
-                .is_ok();
-            if !alive {
-                break;
+        let live = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(240))
+                    .await;
+                let alive = this
+                    .update(cx, |app, _| {
+                        let phase = if settled.load(std::sync::atomic::Ordering::SeqCst) {
+                            "settled"
+                        } else {
+                            "live"
+                        };
+                        write_state_at(&live_path, app, phase, &live_opened);
+                    })
+                    .is_ok();
+                if !alive {
+                    break;
+                }
             }
         });
         live.detach();
@@ -711,12 +707,12 @@ fn start_command_watch(window: &mut Window, cx: &mut Context<AppView>) {
 /// 执行一条命令文件指令；动作全部走真实界面路径（与用户点击同一条链路）。
 mod commands;
 mod commands_export;
-mod context_name;
 mod commands_external;
 mod commands_video;
+mod context_name;
 mod eagle_dev;
-mod search_extra;
 mod rects;
+mod search_extra;
 mod state;
 mod state_video;
 use commands::apply_command;
@@ -729,6 +725,16 @@ pub(crate) use state::{startup_space, startup_theme};
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn agent_settings_round_trip() {
+        for alias in ["agent", "cli"] {
+            assert_eq!(
+                super::settings_tab_name(super::settings_tab(alias).unwrap()),
+                "agent"
+            );
+        }
+    }
+
     #[::core::prelude::v1::test]
     fn parses_semicolon_and_comma_specs() {
         let parsed = super::parse("space=clips; theme=dark,open=first;empty=;=x");

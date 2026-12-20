@@ -171,6 +171,10 @@ impl Render for AppView {
         #[cfg(target_family = "wasm")]
         crate::web_scene::publish_layout_probe(self);
 
+        #[cfg(all(fullfold_dev_edition, not(target_family = "wasm")))]
+        if self.controls_gallery.is_some() {
+            return self.render_controls_gallery(window, cx);
+        }
         let is_clips = self.space == AppSpace::Clips;
         let sidebar = if is_clips && self.clip_focus_mode {
             div().w(px(0.)).h_full().overflow_hidden()
@@ -248,7 +252,8 @@ impl Render for AppView {
             devtools::touch_state(self, cx);
         }
 
-        let show_sidebar_splitter = !(is_clips && self.clip_focus_mode) && !self.chrome.sidebar_collapsed;
+        let show_sidebar_splitter =
+            !(is_clips && self.clip_focus_mode) && !self.chrome.sidebar_collapsed;
         let show_feed_splitter = is_clips && !self.clip_focus_mode;
         let drag_active = self.chrome.pane_drag.map(|d| d.kind);
 
@@ -281,16 +286,7 @@ impl Render for AppView {
                     MouseButton::Left,
                     cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                         cx.stop_propagation();
-                        let start_w = match kind {
-                            PaneDragKind::Sidebar => this.chrome.sidebar_w,
-                            PaneDragKind::ClipFeed => this.chrome.clip_feed_w,
-                        };
-                        this.chrome.pane_drag = Some(PaneDrag {
-                            kind,
-                            start_x: ev.position.x.as_f32(),
-                            start_w,
-                        });
-                        cx.notify();
+                        this.begin_pane_resize(kind, ev, cx);
                     }),
                 )
         };
@@ -306,9 +302,13 @@ impl Render for AppView {
             None
         };
 
+        let inspector_splitter = (!self.chrome.inspector_state.collapsed()
+            && self.chrome.inspector_spring.value > 1.)
+            .then(|| make_splitter("split:inspector", PaneDragKind::Inspector, cx));
         let focus = self.grid_focus.clone();
         let is_fullscreen = window.is_fullscreen();
-        let glass_sidebar_w = if (is_clips && self.clip_focus_mode) || self.chrome.sidebar_collapsed {
+        let glass_sidebar_w = if (is_clips && self.clip_focus_mode) || self.chrome.sidebar_collapsed
+        {
             0.0
         } else {
             self.chrome.sidebar_spring.value.clamp(0.0, 400.0)
@@ -345,26 +345,7 @@ impl Render for AppView {
                 if this.update_image_width_drag(ev.position.x.as_f32(), cx) {
                     return;
                 }
-                let Some(drag) = this.chrome.pane_drag else {
-                    return;
-                };
-                let dx = ev.position.x.as_f32() - drag.start_x;
-                match drag.kind {
-                    PaneDragKind::Sidebar => {
-                        let max_sb = (this.viewport_w - 520.0)
-                            .clamp(SIDEBAR_MIN_W, SIDEBAR_MAX_W);
-                        let next = (drag.start_w + dx).clamp(SIDEBAR_MIN_W, max_sb);
-                        this.chrome.sidebar_w = next;
-                        this.chrome.sidebar_spring.snap(next);
-                    }
-                    PaneDragKind::ClipFeed => {
-                        let max_feed = (this.viewport_w - this.chrome.sidebar_spring.value - 380.0)
-                            .clamp(CLIP_FEED_MIN_W, CLIP_FEED_MAX_W);
-                        let next = (drag.start_w + dx).clamp(CLIP_FEED_MIN_W, max_feed);
-                        this.chrome.clip_feed_w = next;
-                    }
-                }
-                cx.notify();
+                this.move_pane_resize(ev, cx);
             }))
             .on_mouse_up(
                 MouseButton::Left,
@@ -372,10 +353,10 @@ impl Render for AppView {
                     if this.finish_image_width_drag(cx) {
                         return;
                     }
-                    if this.chrome.pane_drag.take().is_some() {
-                        this.save_preferences();
-                        cx.notify();
-                    } else if let Some(c) = &mut this.clip_reader {
+                    if this.finish_pane_resize(cx) {
+                        return;
+                    }
+                    if let Some(c) = &mut this.clip_reader {
                         if c.was_selecting {
                             let anchor = c.sel_anchor_pos.unwrap_or(ev.position);
                             let mid_x = (anchor.x.as_f32() + ev.position.x.as_f32()) * 0.5;
@@ -454,10 +435,7 @@ impl Render for AppView {
                     .bg(self.palette.canvas),
             );
         }
-        root = root
-            .child(sidebar)
-            .children(sb_splitter)
-            .child(content);
+        root = root.child(sidebar).children(sb_splitter).child(content);
 
         // 网页版快滚：本帧有缩略图因单帧配额被推迟，补一帧让骨架卡片依次平滑加载。
         // 离屏休眠时绝不补帧，避免 iframe 在后台空转。
@@ -471,10 +449,9 @@ impl Render for AppView {
 
         if let Some(rp) = reader_pane {
             // 剪藏三栏：列表 | 阅读区（随文边注贴在阅读区留白）| 信息栏（并排分栏）。
-            root = root.children(feed_splitter).child(rp).child(inspector);
-        } else {
-            root = root.child(inspector);
+            root = root.children(feed_splitter).child(rp);
         }
+        root = root.children(inspector_splitter).child(inspector);
 
         // 窗口根统一承接焦点与键盘：挂在最外层 wrapper 上，即使焦点悬空/失联
         // 也能收到捕获阶段快捷键；全局搜索层放在所有内容浮层之后，盖在阅读器等之上。

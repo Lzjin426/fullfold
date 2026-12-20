@@ -6,6 +6,7 @@ use crate::*;
 pub(crate) enum PaneDragKind {
     Sidebar,
     ClipFeed,
+    Inspector,
 }
 
 #[derive(Clone, Copy)]
@@ -172,8 +173,8 @@ pub(crate) fn nav_scroll_key(nav: &NavSel) -> String {
 #[cfg(test)]
 mod scroll_key_tests {
     use super::{
-        nav_scroll_key, replace_deleted_folder_in_history, resolve_history_nav,
-        resolve_nav_target, Conditions, NavSel, NavSnap, Sort,
+        Conditions, NavSel, NavSnap, Sort, nav_scroll_key, replace_deleted_folder_in_history,
+        resolve_history_nav, resolve_nav_target,
     };
     use crate::api::Folder;
 
@@ -247,7 +248,10 @@ mod scroll_key_tests {
             &mut conds,
             &active_folders,
         );
-        assert!(nav == NavSel::All, "不存在的 folder id 必须回退 NavSel::All");
+        assert!(
+            nav == NavSel::All,
+            "不存在的 folder id 必须回退 NavSel::All"
+        );
         assert!(conds.folders.is_empty());
 
         // 另一空间（图像）的 folder id 不在当前集合中：跨空间快照同样回退全部。

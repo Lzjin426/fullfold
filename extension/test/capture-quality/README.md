@@ -6,11 +6,11 @@
 
 | 验证线 | 含义 | 入口 | 当前状态 |
 |---|---|---|---|
-| 离线自动检查 | 合成最小样本 + 现有 Vitest 断言，覆盖正文、作者、媒体顺序、快照与载荷 | `./test/capture-quality/run.sh` | 原 14 用例（2026-12-17）；本轮定向跑 X 5 用例：4 通过 + 1 已知缺口失败（Copy） |
-| 真扩展入口本地样本链路 | 当前工作树真实扩展构建 + popup 主按钮 + 后台保存任务 + 隔离桥与临时图库；页面与图片由本地服务器提供 | `node --experimental-strip-types extension/test/capture-quality/real-entry.e2e.mjs`（在仓库根执行） | 9 通过 + 1 已知缺口失败（2026-12-18 CST），**不是实网核对** |
+| 离线自动检查 | 合成最小样本 + 现有 Vitest 断言，覆盖正文、作者、媒体顺序、快照与载荷 | `./test/capture-quality/run.sh` | 全量通过（`scripts/check.py` 覆盖，2026-12-20 复核） |
+| 真扩展入口本地样本链路 | 当前工作树真实扩展构建 + popup 主按钮 + 后台保存任务 + 隔离桥与临时图库；页面与图片由本地服务器提供 | `node --experimental-strip-types extension/test/capture-quality/real-entry.e2e.mjs`（在仓库根执行） | 10/10 通过（2026-12-20，退出码 0），**不是实网核对** |
 | 实网核对 | 真站样本；必须先在授权清单登记授权与隐私复核，单独执行 | `real-network-authorized.json`（离线测试不读取、不执行） | 0 个已执行；清单为空，最小待授权样本见下 |
 
-`scenarios.ts` 中每个场景都显式标记 `offlineCheck: 'automated-vitest'`、`realWebCheck: 'pending-authorization'`、`network: false`。原 11 个场景的离线自动化断言已于 2026-12-17 通过；本轮按复核反馈新增长文章快照 Copy 独立已知缺口失败用例，并定向复验受影响 X 用例。真扩展入口联调覆盖 10 个可抓取场景（`common-payload-contract` 由两份成功样本横向校验），其中 X 长文章按已知产品缺口记为 `failed-known-gap`，不计作完全去噪通过；任何本地样本通过都不代表真站当前 DOM、图片 CDN 或登录状态已核对，真站结果不得混入离线或本地链路结论。
+`scenarios.ts` 中每个场景都显式标记 `offlineCheck: 'automated-vitest'`、`realWebCheck: 'pending-authorization'`、`network: false`。原 11 个场景的离线自动化断言已于 2026-12-17 通过；本轮按复核反馈新增长文章快照 Copy 独立已知缺口失败用例，并定向复验受影响 X 用例。真扩展入口联调覆盖 10 个可抓取场景（`common-payload-contract` 由两份成功样本横向校验）；X 长文章快照的代码块 `Copy` 噪音已在 v9 快照清洗中修复并通过，现 10/10 全部通过；任何本地样本通过都不代表真站当前 DOM、图片 CDN 或登录状态已核对，真站结果不得混入离线或本地链路结论。
 
 ## 场景矩阵
 
@@ -19,7 +19,7 @@
 | `x-single-multi-image` | X | 单帖 4 图 + 头像/表情/互动条/评论/侧栏 | 原图升级与 4 图顺序、正文/作者/时间、去噪快照、下载清单同序、载荷 cover→inline | 待授权 |
 | `x-thread-truncation` | X | 同作者 31 条 + 他人回复，穿插多图与引用图 | 30 条截断提示与编号、混合媒体/引用顺序、快照 30 节且不含第 31 条/评论、载荷顺序 | 待授权 |
 | `x-quote-media-attribution` | X | 主帖 2 图 + 引用推 2 图 | 主/引文字与配图归属、引用作者/时间/原帖链接、快照 DOM 分区、载荷顺序 | 待授权 |
-| `x-article-longform` | X | 长文章：封面/标题/列表/代码块/行内图/引用图/噪音 | 元数据 title 与可见唯一 h1 分离、正文不重复标题、代码缩进与媒体 URL 保护、引用图所在块归属、快照输出与下载清单、载荷；快照 `Copy` 噪音单列已知产品缺口失败场景 | 待授权 |
+| `x-article-longform` | X | 长文章：封面/标题/列表/代码块/行内图/引用图/噪音 | 元数据 title 与可见唯一 h1 分离、正文不重复标题、代码缩进与媒体 URL 保护、引用图所在块归属、快照输出与下载清单、载荷；快照不含代码块 `Copy` 噪音 | 待授权 |
 | `xhs-single-image` | 小红书 | 单图 + 主世界状态 + 评论/推荐/登录噪音 | 正文/作者/日期/标签、单图封面与快照、来源 URL 清洗、载荷 | 待授权 |
 | `xhs-multi-image-order-missing` | 小红书 | 多图：WB_DFT/WB_PRV、缺图、重复、水印参数；另含 DOM 乱序与空 src | 排序/去重/跳过缺图/清水印参数、快照竖排补齐、DOM 降级按 slide 索引保序、载荷 | 待授权 |
 | `xhs-untitled` | 小红书 | 无标题，仅正文/作者/标签/单图 | 标题按正文前 40 字兜底、正文配图与快照完整、载荷来源标题同步 | 待授权 |
@@ -95,7 +95,9 @@ node --experimental-strip-types extension/test/capture-quality/real-entry.e2e.mj
 | `common-payload-contract` | 由两份成功样本横向校验 | 通过：X 单帖与小红书多图的正文/作者/媒体顺序、载荷角色与来源元数据，以及快照引用图片均能在对应落盘下载清单中找到；无独立样本。 |
 
 
-### 已知产品缺口（独立可重复失败场景，供生产提取批次）
+### 已知产品缺口（已于 2026-12-20 修复转绿，保留历史记录）
+
+> 2026-12-20：v9 快照清洗已移除代码块内 `<span role="button">Copy</span>`，真扩展入口联调 10/10 通过；以下为修复前记录。
 
 - **场景 ID**：`x-article-snapshot-copy-button`（顶层 `summary.json.knownGaps` 与 `x-article-longform/checks.knownGap` 均有记录，`status: "failed"`、`productGap: true`）。
 - **现状证据**：真实入口落盘快照 `x-article-longform/snapshot.html` 的代码块内仍含 `<span role="button">Copy</span>`；同一场景 `content.md` 已剔除 `Copy`。预期为快照不保留该按钮文本；目前观察为 `copyTextPresent: true`，因此 X 长文章场景标为 `failed-known-gap`，脚本退出码非 0，不计作完全去噪通过。

@@ -2,33 +2,54 @@
 //!
 //! 所有低频操作收进下拉菜单，窄窗时只保留图标；菜单复用 `ui/menu.rs` 的 `MenuPanel` 原语。
 
-use fullfold_core::apple_photos::ApplePhotosView;
 use super::apple_timeline::format_active_date_range;
 use super::*;
 use crate::GRID_PAD_X;
+use fullfold_core::apple_photos::ApplePhotosView;
 
 pub(super) const APPLE_HEADER_H: f32 = 57.0;
 pub(super) const APPLE_HEADER_NARROW_H: f32 = 48.0;
 const MENU_WIDTH: f32 = 264.0;
 const DATE_MENU_WIDTH: f32 = 336.0;
 
+fn apple_view_seg_shell(p: &crate::palette::Palette) -> Div {
+    h_flex()
+        .relative()
+        .p(px(metrics::SPACE_2))
+        .gap(px(metrics::SPACE_2))
+        .rounded(px(crate::palette::RADIUS_TROUGH))
+        .bg(crate::palette::seg_trough(p))
+        .shadow(vec![BoxShadow {
+            color: hsla(0., 0., 0., if p.is_dark { 0.22 } else { 0.055 }),
+            offset: point(px(0.), px(1.)),
+            blur_radius: px(3.),
+            spread_radius: px(0.),
+            inset: false,
+        }])
+}
+
+fn apple_view_seg_thumb_shadow(p: &crate::palette::Palette) -> Vec<BoxShadow> {
+    vec![BoxShadow {
+        color: hsla(0., 0., 0., if p.is_dark { 0.28 } else { 0.09 }),
+        offset: point(px(0.), px(1.)),
+        blur_radius: px(2.5),
+        spread_radius: px(0.),
+        inset: false,
+    }]
+}
+
 impl AppView {
     /// 顶部面包屑取当前视口第一张可见卡片（或首个分组）的年月。
     pub(super) fn apple_header_anchor_ymd(&self) -> Option<(i32, u32, u32)> {
         let scroll_top = self.apple_timeline_scroll_top();
         let viewport_h = self.quiet.apple.timeline_scroll.bounds().size.height.as_f32();
-        let anchor = self
-            .quiet
-            .apple
-            .timeline
-            .last_anchor
-            .or_else(|| {
-                self.quiet
-                    .apple
-                    .timeline
-                    .layout()
-                    .and_then(|layout| layout.anchor(scroll_top, viewport_h))
-            });
+        let anchor = self.quiet.apple.timeline.last_anchor.or_else(|| {
+            self.quiet
+                .apple
+                .timeline
+                .layout()
+                .and_then(|layout| layout.anchor(scroll_top, viewport_h))
+        });
         let flat = &self.quiet.flat;
         let flat_ix = anchor
             .map(|a| a.flat_ix)
@@ -92,22 +113,19 @@ impl AppView {
         let p = self.palette;
         let active = self.quiet.apple.view == view;
         let hover = self.hover_value(id);
-        h_flex()
+        let tab = h_flex()
+            .relative()
             .id(id)
             .h(px(28.))
             .px(px(if narrow { 7. } else { 10. }))
-            .rounded(px(6.))
+            .rounded(px(crate::palette::RADIUS_CONTROL))
             .flex()
             .items_center()
             .gap(px(5.))
             .cursor_pointer()
-            .when(active, |d| d.bg(p.raised).border_1().border_color(p.divider))
+            .when(active, |d| d.bg(p.raised).shadow(apple_view_seg_thumb_shadow(&p)))
             .when(!active, |d| d.bg(crate::palette::alpha_mul(p.hover, hover)))
-            .child(icon_el(
-                icon,
-                12.5,
-                if active { p.text } else { p.text_tertiary },
-            ))
+            .child(icon_el(icon, 12.5, if active { p.text } else { p.text_tertiary }))
             .when(!narrow, |d| {
                 d.child(
                     div()
@@ -122,38 +140,47 @@ impl AppView {
                         .child(crate::i18n::t(label)),
                 )
             })
-            .when(!narrow, |d| {
+            .when(!narrow && !active, |d| {
                 d.child(
                     div()
-                        .text_size(px(11.))
+                        .text_size(px(metrics::TEXT_BADGE))
                         .text_color(p.text_tertiary)
                         .child(format!("{count}")),
                 )
-            })
-            .on_hover(cx.listener(move |this, h: &bool, _, cx| {
-                this.set_hover_target(id, if *h { 1. } else { 0. });
-                cx.notify();
-            }))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|_, _: &MouseDownEvent, _, cx| cx.stop_propagation()),
-            )
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                this.close_apple_menus();
-                if !active {
-                    this.switch_apple_view(view, cx);
-                    this.grid_focus.focus(window, cx);
-                }
-            }))
+            });
+        with_icon_tip(
+            tab,
+            &p,
+            self.active_tip(),
+            id,
+            TipPlacement::BelowLeft,
+            &format!("{} · {count}", crate::i18n::t(label)),
+            None,
+        )
+        .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+            this.set_hover_target(id, if *h { 1. } else { 0. });
+            if *h {
+                this.tip_enter("toolbar", id);
+            } else {
+                this.tip_leave("toolbar", id);
+            }
+            cx.notify();
+        }))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|_, _: &MouseDownEvent, _, cx| cx.stop_propagation()),
+        )
+        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+            this.tip_press("toolbar", id);
+            this.close_apple_menus();
+            if !active {
+                this.switch_apple_view(view, cx);
+                this.grid_focus.focus(window, cx);
+            }
+        }))
     }
 
-    fn apple_crumb_chip(
-        &self,
-        id: &'static str,
-        label: String,
-        strong: bool,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
+    fn apple_crumb_chip(&self, id: &'static str, label: String, strong: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let p = self.palette;
         div()
             .id(id)
@@ -183,54 +210,46 @@ impl AppView {
         &self,
         id: &'static str,
         icon: AnyElement,
-        label: Option<String>,
+        label: &'static str,
+        compact: bool,
         active: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let p = self.palette;
-        let hover = self.hover_value(id);
-        h_flex()
-            .id(id)
-            .h(px(28.))
-            .when(label.is_some(), |d| d.px(px(8.)))
-            .when(label.is_none(), |d| d.w(px(28.)).justify_center())
-            .rounded(px(crate::palette::RADIUS_CONTROL))
-            .border_1()
-            .border_color(if active {
-                p.border
-            } else {
-                crate::palette::transparent()
-            })
-            .bg(if active {
-                p.raised
-            } else {
-                crate::palette::alpha_mul(p.hover, hover)
-            })
-            .flex()
-            .flex_shrink_0()
-            .items_center()
-            .gap(px(5.))
-            .cursor_pointer()
+        let kind = if active {
+            TextButtonKind::AccentSoft
+        } else {
+            TextButtonKind::Ghost
+        };
+        let button = text_button(&p, id, kind, self.hover_value(id))
+            .h(px(metrics::TOOLBAR_PILL_BTN_H))
+            .rounded(px(crate::palette::RADIUS_PILL))
+            .px(px(if compact { 0. } else { 8. }))
+            .text_size(px(metrics::TEXT_CAPTION))
             .child(icon)
-            .children(label.map(|text| {
-                div()
-                    .text_size(px(12.))
-                    .font_weight(if active {
-                        FontWeight::MEDIUM
-                    } else {
-                        FontWeight::NORMAL
-                    })
-                    .text_color(if active { p.text } else { p.text_secondary })
-                    .whitespace_nowrap()
-                    .child(text)
-            }))
+            .when(compact, |d| d.w(px(metrics::TOOLBAR_PILL_BTN_W)))
+            .when(!compact, |d| d.child(div().whitespace_nowrap().child(label)));
+        let button = if compact {
+            with_icon_tip(button, &p, self.active_tip(), id, TipPlacement::BelowRight, label, None)
+        } else {
+            button
+        };
+        button
             .on_hover(cx.listener(move |this, h: &bool, _, cx| {
                 this.set_hover_target(id, if *h { 1. } else { 0. });
+                if *h && compact {
+                    this.tip_enter("toolbar", id);
+                } else {
+                    this.tip_leave("toolbar", id);
+                }
                 cx.notify();
             }))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|_, _: &MouseDownEvent, _, cx| cx.stop_propagation()),
+                cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                    this.tip_press("toolbar", id);
+                    cx.stop_propagation();
+                }),
             )
     }
 
@@ -239,23 +258,16 @@ impl AppView {
     }
 
     fn apple_menu_sep(&self) -> Div {
-        div()
-            .w(px(1.))
-            .h(px(18.))
-            .flex_shrink_0()
-            .bg(self.palette.divider)
+        div().w(px(1.)).h(px(18.)).flex_shrink_0().bg(self.palette.divider)
     }
 
     /// 整页单行主顶栏：保留全局侧栏/历史/刷新/信息栏功能、视图切换、日期导航、
     /// 浏览/日期/筛选菜单与省流量开关；窄窗收紧为 48px 图标态。
-    pub(super) fn render_apple_header(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
+    pub(super) fn render_apple_header(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let p = self.palette;
         let content_w = self.collection.content_w.max(1.0);
         let narrow = content_w < 760.0;
+        let compact = content_w < 840.0 || (self.quiet.apple.permission.is_limited() && content_w < 940.0);
         let header_h = self.apple_header_height();
         let is_macos = crate::platform::caps().is_macos;
         let left_pad = if is_macos {
@@ -317,22 +329,15 @@ impl AppView {
             global_left = global_left.child(hist);
         }
         let (all_count, fav_count) = self.quiet.apple_view_counts();
-        let view = self.quiet.apple.view;
-        let total = self.quiet.apple.timeline.total_matching();
         let mode = self.quiet.apple.date_mode;
         let scope_year = self.quiet.apple.scope_year;
         let scope_month = self.quiet.apple.scope_month;
         let ymd = self.apple_header_anchor_ymd();
         let anchor_year = ymd.map(|(y, _, _)| y);
 
-        let tabs = h_flex()
-            .h(px(34.))
-            .px(px(3.))
-            .rounded(px(crate::palette::RADIUS_CONTROL))
-            .bg(crate::palette::alpha_mul(p.subtle, 0.7))
+        let tabs = apple_view_seg_shell(&p)
             .flex_shrink_0()
             .items_center()
-            .gap(px(2.))
             .child(self.apple_view_tab(
                 ApplePhotosView::All,
                 "apple:view-all",
@@ -403,16 +408,15 @@ impl AppView {
                 } else if let Some(y) = anchor_year {
                     let year_label = format!("{y}年");
                     crumb = crumb.child(
-                        self.apple_crumb_chip("apple:crumb-year", year_label, true, cx).on_click(
-                            cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        self.apple_crumb_chip("apple:crumb-year", year_label, true, cx)
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                                 this.close_apple_menus();
                                 this.quiet.apple.date_mode = AppleDateMode::Month;
                                 this.quiet.apple.scope_year = Some(y);
                                 this.quiet.apple.scope_month = None;
                                 this.grid_focus.focus(window, cx);
                                 cx.notify();
-                            }),
-                        ),
+                            })),
                     );
                 }
             }
@@ -447,37 +451,36 @@ impl AppView {
                         );
                     }
                     if let Some((_, m)) = scope_month {
-                        crumb = crumb.child(icon_el(IconName::ChevronRight, 12., p.text_tertiary)).child(
-                            self.apple_crumb_chip("apple:crumb-month", format!("{m}月"), true, cx).on_click(
-                                cx.listener(|this, _: &ClickEvent, window, cx| {
-                                    this.toggle_apple_date_menu(window, cx);
-                                }),
-                            ),
-                        );
+                        crumb = crumb
+                            .child(icon_el(IconName::ChevronRight, 12., p.text_tertiary))
+                            .child(
+                                self.apple_crumb_chip("apple:crumb-month", format!("{m}月"), true, cx)
+                                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                        this.toggle_apple_date_menu(window, cx);
+                                    })),
+                            );
                     }
                 } else if let Some((y, m, _)) = ymd {
                     let year_label = format!("{y}年");
                     let month_label = format!("{m}月");
                     crumb = crumb
                         .child(
-                            self.apple_crumb_chip("apple:crumb-year", year_label, false, cx).on_click(
-                                cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            self.apple_crumb_chip("apple:crumb-year", year_label, false, cx)
+                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                                     this.close_apple_menus();
                                     this.quiet.apple.date_mode = AppleDateMode::Month;
                                     this.quiet.apple.scope_year = Some(y);
                                     this.quiet.apple.scope_month = None;
                                     this.grid_focus.focus(window, cx);
                                     cx.notify();
-                                }),
-                            ),
+                                })),
                         )
                         .child(icon_el(IconName::ChevronRight, 12., p.text_tertiary))
                         .child(
-                            self.apple_crumb_chip("apple:crumb-month", month_label, true, cx).on_click(
-                                cx.listener(|this, _: &ClickEvent, window, cx| {
+                            self.apple_crumb_chip("apple:crumb-month", month_label, true, cx)
+                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                     this.toggle_apple_date_menu(window, cx);
-                                }),
-                            ),
+                                })),
                         );
                 } else {
                     crumb = crumb.child(
@@ -501,34 +504,24 @@ impl AppView {
                 );
             }
         }
-        if !narrow {
+        if !narrow && let Some(range) = format_active_date_range(self.quiet.apple.date_from, self.quiet.apple.date_to) {
             crumb = crumb.child(
                 div()
                     .ml(px(4.))
-                    .flex_shrink_0()
-                    .text_size(px(11.5))
-                    .text_color(p.text_tertiary)
-                    .child(format!("{total} 项")),
+                    .min_w(px(0.))
+                    .px(px(7.))
+                    .h(px(20.))
+                    .rounded(px(999.))
+                    .bg(p.subtle)
+                    .flex()
+                    .items_center()
+                    .text_size(px(11.))
+                    .text_color(p.text_secondary)
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .child(range),
             );
-            if let Some(range) = format_active_date_range(self.quiet.apple.date_from, self.quiet.apple.date_to) {
-                crumb = crumb.child(
-                    div()
-                        .ml(px(4.))
-                        .min_w(px(0.))
-                        .px(px(7.))
-                        .h(px(20.))
-                        .rounded(px(999.))
-                        .bg(p.subtle)
-                        .flex()
-                        .items_center()
-                        .text_size(px(11.))
-                        .text_color(p.text_secondary)
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .child(range),
-                );
-            }
         }
 
         let arrange_open = self.quiet.apple.arrange_menu_open;
@@ -541,13 +534,9 @@ impl AppView {
         let arrange = self
             .apple_header_button(
                 "apple:arrange",
-                icon_el(
-                    arrange_icon,
-                    15.,
-                    if arrange_open { p.text } else { p.text_secondary },
-                )
-                .into_any_element(),
-                (!narrow).then(|| mode.label().to_string()),
+                icon_el(arrange_icon, 15., if arrange_open { p.text } else { p.text_secondary }).into_any_element(),
+                mode.label(),
+                narrow,
                 arrange_open,
                 cx,
             )
@@ -573,7 +562,8 @@ impl AppView {
                     if date_active { p.text } else { p.text_secondary },
                 )
                 .into_any_element(),
-                (!narrow).then(|| crate::i18n::t("日期").to_string()),
+                crate::i18n::t("日期"),
+                compact,
                 date_active,
                 cx,
             )
@@ -613,7 +603,8 @@ impl AppView {
             .apple_header_button(
                 "apple:filter-menu",
                 filter_icon,
-                (!narrow).then(|| crate::i18n::t("筛选").to_string()),
+                crate::i18n::t("筛选"),
+                compact,
                 filter_open || filter_active,
                 cx,
             )
@@ -640,7 +631,7 @@ impl AppView {
             .id("apple:data-saver")
             .h(px(25.))
             .px(px(6.))
-            .rounded(px(7.))
+            .rounded(px(crate::palette::RADIUS_PILL))
             .flex_shrink_0()
             .items_center()
             .gap(px(7.))
@@ -663,14 +654,15 @@ impl AppView {
                 this.set_apple_photos_data_saver(!data_saver, cx);
             }));
 
-        let mut right = h_flex().flex_shrink_0().items_center().gap(px(2.));
-        right = right.child(arrange).child(self.apple_menu_sep()).child(date_btn).child(filter_btn).child(saver_btn);
+        let grouping = pill_group(&p).child(arrange).child(date_btn).child(filter_btn);
+        let mut actions = pill_group(&p).child(saver_btn);
         if self.quiet.apple.permission.is_limited() {
             let limited_btn = self
                 .apple_header_button(
                     "apple:limited-manage",
                     icon_el(IconName::CircleAlert, 14., p.danger).into_any_element(),
-                    (!narrow).then(|| crate::i18n::t("管理可访问照片").to_string()),
+                    crate::i18n::t("管理可访问照片"),
+                    compact,
                     false,
                     cx,
                 )
@@ -678,7 +670,7 @@ impl AppView {
                     this.close_apple_menus();
                     this.open_apple_photos_settings(cx);
                 }));
-            right = right.child(limited_btn);
+            actions = actions.child(limited_btn);
         }
         let refresh = crate::ui::quiet_gallery_view::quiet_refresh_button(self, cx);
         let inspector_btn = self
@@ -700,17 +692,23 @@ impl AppView {
                 }
                 cx.notify();
             }))
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                this.tip_press("toolbar", "tb:inspector");
-                cx.notify();
-            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                    this.tip_press("toolbar", "tb:inspector");
+                    cx.notify();
+                }),
+            )
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                 this.toggle_inspector();
                 cx.notify();
             }));
-        right = right
-            .child(self.apple_menu_sep())
-            .child(crate::ui::widgets::pill_group(&p).child(refresh).child(inspector_btn));
+        let right = h_flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(metrics::SPACE_6))
+            .child(grouping)
+            .child(actions.child(refresh).child(inspector_btn));
 
         let mut bar = h_flex()
             .id("apple-header")
@@ -731,8 +729,7 @@ impl AppView {
             .child(crumb)
             .child(right);
         if self.chrome.sidebar_collapsed
-            && let Some(badge) =
-                self.render_update_badge("update:badge:top", TipPlacement::BelowRight, cx)
+            && let Some(badge) = self.render_update_badge("update:badge:top", TipPlacement::BelowRight, cx)
         {
             bar = bar.child(badge);
         }
@@ -781,13 +778,7 @@ impl AppView {
                     }),
                 )
                 .on_scroll(|_, _, cx| cx.stop_propagation())
-                .child(
-                    div()
-                        .absolute()
-                        .top(px(4.))
-                        .right(px(GRID_PAD_X))
-                        .child(panel),
-                ),
+                .child(div().absolute().top(px(4.)).right(px(GRID_PAD_X)).child(panel)),
         )
     }
 }

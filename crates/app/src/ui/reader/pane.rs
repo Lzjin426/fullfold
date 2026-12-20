@@ -166,8 +166,8 @@ impl AppView {
         let mut header = h_flex()
             .relative()
             .h(px(52.))
-            .pl(px(10.))
-            .gap(px(4.))
+            .pl(px(14.))
+            .gap(px(crate::ui::metrics::SPACE_4))
             .flex_shrink_0()
             .items_center()
             .border_b_1()
@@ -475,7 +475,7 @@ impl AppView {
             // 025：由 HoverIntent 的唯一 active_hover_id 决定显示；绝不看 hover 浮点。
             let active_tip = self.active_tip();
             if active_tip.is("rp:focus") {
-                hover_tip = Some((focus_tip.clone(), 10.0, true));
+                hover_tip = Some((focus_tip.clone(), 14.0, true));
             } else if let Some(open_key) = active_tip.id().map(str::to_string) {
                 // 按当前实际渲染的右侧按钮倒序算槽位：单图剪藏没有排版/批注时不会错位。
                 let tools: Vec<(&str, &String)> = visible_reader_tools(

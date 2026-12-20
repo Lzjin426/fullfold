@@ -210,6 +210,7 @@ impl Spring {
 
 #[derive(Clone, Copy)]
 pub enum Curve {
+    SpaceSwitch,
     EaseOut,
     EaseIn,
     Linear,
@@ -229,6 +230,7 @@ pub enum Curve {
 impl Curve {
     pub fn eval(self, t: f32) -> f32 {
         match self {
+            Curve::SpaceSwitch => cubic_bezier(0.2, 0.75, 0.25, 1.0)(t),
             Curve::EaseOut => ease_out_cubic(t),
             Curve::EaseIn => ease_in_cubic(t),
             Curve::Linear => t.clamp(0., 1.),
@@ -263,7 +265,11 @@ pub fn preview_switch_prev_fade(now: Instant) -> Tween {
 }
 
 /// 连续切图是否处于「快速」区间（<155ms）或减弱动效：此时旧图不淡出直接安全释放。
-pub fn preview_switch_is_immediate(rm: bool, last_switch_at: Option<Instant>, now: Instant) -> bool {
+pub fn preview_switch_is_immediate(
+    rm: bool,
+    last_switch_at: Option<Instant>,
+    now: Instant,
+) -> bool {
     if rm {
         return true;
     }
@@ -283,6 +289,15 @@ pub struct Tween {
 }
 
 impl Tween {
+    /// 侧栏和阅读器的双段滑块。其他分段仍沿用 SegSlide。
+    pub(crate) fn switch_to(&mut self, target: f32, reduce: bool, now: Instant) {
+        if reduce {
+            self.jump(target);
+        } else {
+            self.retarget(target, 180., Curve::SpaceSwitch, now);
+        }
+    }
+
     pub fn new(initial: f32) -> Self {
         Self {
             from: initial,
@@ -428,7 +443,10 @@ mod tests {
             t += 1.0 / 144.0;
         }
         let overshoot = (peak - 100.0) / 100.0;
-        assert!(overshoot > 0.02 && overshoot < 0.07, "overshoot={overshoot}");
+        assert!(
+            overshoot > 0.02 && overshoot < 0.07,
+            "overshoot={overshoot}"
+        );
     }
 
     #[test]
@@ -475,9 +493,7 @@ mod tests {
         assert!(quiet_hippo_angle(0.9).abs() < 1.5, "接近落位");
         // 越界进度必须夹紧。
         assert!((quiet_hippo_angle(2.0).to_degrees()).abs() < 1e-3);
-        assert!(
-            (quiet_hippo_angle(-1.0).to_degrees() - QUIET_HIPPO_REST_DEG).abs() < 1e-3
-        );
+        assert!((quiet_hippo_angle(-1.0).to_degrees() - QUIET_HIPPO_REST_DEG).abs() < 1e-3);
         let (dy0, op0) = quiet_enter_frame(0.0);
         assert_eq!((dy0, op0), (QUIET_ENTER_SHIFT_PX, 0.0));
         let (dy1, op1) = quiet_enter_frame(1.0);
@@ -535,7 +551,6 @@ mod tests {
         assert_eq!(seg.value(mid), 1.0);
         assert!(seg.done(mid));
     }
-
 
     #[::core::prelude::v1::test]
     fn preview_switch_tweens_move_and_fade_only_image_layer_with_exact_timings() {
@@ -600,6 +615,9 @@ mod tests {
         let back_mid = anim.value(t_back);
         anim.retarget(1.0, PREVIEW_FLY_IN_MS, Curve::PreviewMove, t_back);
         assert!((anim.value(t_back) - back_mid).abs() < 1e-4);
-        assert_eq!(anim.value(t_back + Duration::from_millis(PREVIEW_FLY_IN_MS as u64)), 1.0);
+        assert_eq!(
+            anim.value(t_back + Duration::from_millis(PREVIEW_FLY_IN_MS as u64)),
+            1.0
+        );
     }
 }

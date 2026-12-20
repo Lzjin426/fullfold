@@ -5,17 +5,17 @@
 
 use std::rc::Rc;
 
-use fullfold_core::apple_photos::ApplePhotosView;
 use crate::state::quiet::ApplePhotosState;
+use fullfold_core::apple_photos::ApplePhotosView;
 use gpui_kit::component::v_virtual_list;
 
 use super::*;
 use crate::GRID_PAD_X;
 
-#[path = "apple_timeline_model.rs"]
-mod model;
 #[path = "apple_timeline_layout.rs"]
 mod layout;
+#[path = "apple_timeline_model.rs"]
+mod model;
 #[path = "apple_timeline_store.rs"]
 mod store;
 
@@ -35,9 +35,17 @@ pub(crate) use date_range::{format_active_date_range, parse_ymd, validate_date_r
 mod filters;
 pub(crate) use filters::apple_album_visible_count;
 
+/// 日标题与三种照片排列共用这一宽度。首次布局还未量到窗口时沿用最小网格宽度。
+fn photo_width(content_w: f32, _mode: AppleDateMode, _months: usize) -> f32 {
+    (content_w - GRID_PAD_X * 2.0).max(220.0)
+}
+
 impl AppView {
     /// 当前筛选条件对应的时间线缓存键（仅小字段，不含清单拷贝）。
-    pub(crate) fn apple_timeline_filter_key(&self, flat: &Rc<Vec<QuietImage>>) -> AppleTimelineFilterKey {
+    pub(crate) fn apple_timeline_filter_key(
+        &self,
+        flat: &Rc<Vec<QuietImage>>,
+    ) -> AppleTimelineFilterKey {
         AppleTimelineFilterKey {
             flat_ptr: Rc::as_ptr(flat) as *const () as usize,
             flat_len: flat.len(),
@@ -85,17 +93,15 @@ impl AppView {
     pub(super) fn render_apple_timeline(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let flat = self.quiet.flat.clone();
         let key = self.apple_timeline_filter_key(&flat);
-        let params = AppleLayoutParams {
-            mode: self.quiet.apple.date_mode,
-            layout_mode: self.quiet.apple.layout_mode,
-            content_w: self.collection.content_w,
-            avail_w: (self.collection.content_w - GRID_PAD_X * 2.0).max(220.0),
-            target_h: (self.navigation.tile_scale * 0.78).clamp(115.0, 240.0),
-            tile_scale: self.navigation.tile_scale,
-            gap: 7.0,
-        };
         let scroll_top = self.apple_timeline_scroll_top();
-        let viewport_h = self.quiet.apple.timeline_scroll.bounds().size.height.as_f32();
+        let viewport_h = self
+            .quiet
+            .apple
+            .timeline_scroll
+            .bounds()
+            .size
+            .height
+            .as_f32();
         let prev_anchor = {
             let timeline = &self.quiet.apple.timeline;
             timeline.last_anchor.or_else(|| {
@@ -106,6 +112,8 @@ impl AppView {
         };
         let (layout, layout_rebuilt) = {
             let apple = &mut self.quiet.apple;
+            let date_mode = apple.date_mode;
+            let layout_mode = apple.layout_mode;
             let ApplePhotosState {
                 albums,
                 albums_loaded,
@@ -125,10 +133,23 @@ impl AppView {
                     .map(|a| a.asset_ids.as_slice())
                     .unwrap_or(empty_ids)
             });
-            let recent_ids: Option<&[String]> = (*recently_added_only && *albums_loaded)
-                .then_some(recently_added_ids.as_slice());
+            let recent_ids: Option<&[String]> =
+                (*recently_added_only && *albums_loaded).then_some(recently_added_ids.as_slice());
             let before = timeline.layout_builds;
             timeline.ensure_groups(&flat, key, album_ids, recent_ids, imported_ids);
+            let params = AppleLayoutParams {
+                mode: date_mode,
+                layout_mode,
+                content_w: self.collection.content_w,
+                avail_w: photo_width(
+                    self.collection.content_w,
+                    date_mode,
+                    timeline.rail_months().len(),
+                ),
+                target_h: (self.navigation.tile_scale * 0.78).clamp(115.0, 240.0),
+                tile_scale: self.navigation.tile_scale,
+                gap: 7.0,
+            };
             let layout = timeline.ensure_layout(flat.as_slice(), &params);
             (layout, timeline.layout_builds != before)
         };
@@ -179,23 +200,28 @@ impl AppView {
             || self.quiet.apple.scope_month.is_some();
         if empty_ids {
             if date_filtered || self.apple_timeline_has_extra_filter() {
-                return wrap.child(self.render_apple_date_empty_state(cx)).into_any_element();
+                return wrap
+                    .child(self.render_apple_date_empty_state(cx))
+                    .into_any_element();
             }
             return wrap.into_any_element();
         }
 
         // 渲染行前先淘汰本窗口之外的旧队列/等待项，避免快速换屏时旧项占满 96 上限。
         let post_scroll = self.apple_timeline_scroll_top();
-        let viewport_now = self.quiet.apple.timeline_scroll.bounds().size.height.as_f32();
+        let viewport_now = self
+            .quiet
+            .apple
+            .timeline_scroll
+            .bounds()
+            .size
+            .height
+            .as_f32();
         if viewport_now > 0.0 && viewport_now.is_finite() {
             let visible = layout.visible_hits(post_scroll, viewport_now);
             let dir = self.quiet.thumbs.timeline_dir();
-            let prefetch = layout.prefetch_hits(
-                post_scroll,
-                viewport_now,
-                dir,
-                APPLE_PREFETCH_MAX_CARDS,
-            );
+            let prefetch =
+                layout.prefetch_hits(post_scroll, viewport_now, dir, APPLE_PREFETCH_MAX_CARDS);
             let mut keep = std::collections::HashSet::with_capacity(visible.len() + prefetch.len());
             for hit in visible.iter().chain(prefetch.iter()) {
                 keep.insert(hit.flat_ix);
@@ -205,9 +231,12 @@ impl AppView {
         let this = cx.entity();
         let rows = Rc::clone(&layout.sizes);
         let scroll_handle = self.quiet.apple.timeline_scroll.clone();
-        let list = v_virtual_list(this, "apple-timeline-list", rows, move |app, range, window, cx| {
-            app.render_apple_timeline_rows(range, window, cx)
-        })
+        let list = v_virtual_list(
+            this,
+            "apple-timeline-list",
+            rows,
+            move |app, range, window, cx| app.render_apple_timeline_rows(range, window, cx),
+        )
         .track_scroll(&scroll_handle)
         .size_full();
         let list_area = div()
@@ -216,8 +245,7 @@ impl AppView {
             .min_h(px(0.))
             .w_full()
             .child(list)
-            .child(Scrollbar::vertical(&scroll_handle).viewport_from_layout())
-            .child(self.render_apple_month_rail(&layout, cx));
+            .child(Scrollbar::vertical(&scroll_handle).viewport_from_layout());
         wrap.child(list_area).into_any_element()
     }
 }

@@ -3,7 +3,11 @@
 use crate::*;
 
 impl AppView {
-    pub(crate) fn prepare_window_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn prepare_window_close(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         match self.request_exit_outcome(
             crate::app::exit_guard::ExitIntent::CloseWindow,
             crate::app::exit_guard::ExitTrigger::User,
@@ -24,7 +28,7 @@ impl AppView {
     pub(crate) fn finalize_window_close(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.window_controls.bounds_pending = None;
         self.cancel_apple_auto_requests();
-        if let Some(saved) = saved_window_bounds(window) {
+        if let Some(saved) = saved_window_bounds(window, cx) {
             self.persist_window_bounds(saved);
         }
         self.close_all_compare_windows(cx);
@@ -44,23 +48,26 @@ impl AppView {
     }
 
     /// 切换界面语言：解析并立即生效、持久化到设置，同步更新常驻输入框占位文案。
-    pub fn set_language_pref(
-        &mut self,
-        pref: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn set_language_pref(&mut self, pref: &str, window: &mut Window, cx: &mut Context<Self>) {
         let normalized = fullfold_core::config::language::normalize_pref(pref);
         self.settings.language = normalized.clone();
         crate::i18n::apply_pref(&normalized);
-        self.navigation
-            .search
-            .update(cx, |state, cx| {
-                state.set_placeholder(crate::i18n::t(crate::i18n::t("搜索标题、备注、标签、文件名…")), window, cx);
-            });
-        self.window_controls.shortcut_search.update(cx, |state, cx| {
-            state.set_placeholder(crate::i18n::t(crate::i18n::t("搜索操作或按键…")), window, cx);
+        self.navigation.search.update(cx, |state, cx| {
+            state.set_placeholder(
+                crate::i18n::t(crate::i18n::t("搜索标题、备注、标签、文件名…")),
+                window,
+                cx,
+            );
         });
+        self.window_controls
+            .shortcut_search
+            .update(cx, |state, cx| {
+                state.set_placeholder(
+                    crate::i18n::t(crate::i18n::t("搜索操作或按键…")),
+                    window,
+                    cx,
+                );
+            });
         if let Some(panel) = &self.navigation.search_panel {
             panel.input.update(cx, |state, cx| {
                 state.set_placeholder(crate::i18n::t(crate::i18n::t("搜索...")), window, cx);
@@ -83,13 +90,16 @@ impl AppView {
         self.settings.view_mode = self.navigation.view_mode.as_str().to_string();
         self.settings.tile_scale = self.navigation.tile_scale.round().clamp(140.0, 360.0) as u32;
         self.settings.sidebar_width = self
-            .chrome.sidebar_w
+            .chrome
+            .sidebar_w
             .round()
             .clamp(SIDEBAR_MIN_W, SIDEBAR_MAX_W) as u32;
         self.settings.clip_feed_width = self
-            .chrome.clip_feed_w
+            .chrome
+            .clip_feed_w
             .round()
             .clamp(CLIP_FEED_MIN_W, CLIP_FEED_MAX_W) as u32;
+        self.settings.inspector_width = self.chrome.inspector_state.width();
         self.settings.gallery_inspector_open = self.chrome.inspector_state.gallery_open();
         self.settings.clips_inspector_open = self.chrome.inspector_state.clips_open();
         self.settings.set_sort(self.navigation.sort);
@@ -113,10 +123,12 @@ impl AppView {
         if self.is_fake {
             return;
         }
-        let Some(saved) = saved_window_bounds(window) else {
+        let Some(saved) = saved_window_bounds(window, cx) else {
             return;
         };
-        if self.window_controls.bounds_saved == Some(saved) && self.window_controls.bounds_pending.is_none() {
+        if self.window_controls.bounds_saved == Some(saved)
+            && self.window_controls.bounds_pending.is_none()
+        {
             return;
         }
         self.window_controls.bounds_pending = Some(saved);
@@ -125,14 +137,14 @@ impl AppView {
 
     /// 起一个 2s 后落盘的防抖任务；已在跑就不再重复起（拖拽时事件再多也只有一个）。
     pub(crate) fn ensure_bounds_debounce(&mut self, cx: &mut Context<Self>) {
-        if self.window_controls.bounds_debounce_active || self.window_controls.bounds_pending.is_none() {
+        if self.window_controls.bounds_debounce_active
+            || self.window_controls.bounds_pending.is_none()
+        {
             return;
         }
         self.window_controls.bounds_debounce_active = true;
         cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(Duration::from_secs(2))
-                .await;
+            cx.background_executor().timer(Duration::from_secs(2)).await;
             let _ = this.update(cx, |this, _cx| {
                 this.window_controls.bounds_debounce_active = false;
                 this.flush_pending_window_bounds();
@@ -155,8 +167,11 @@ impl AppView {
     /// 侧栏收起/展开（工具栏胶囊、侧栏按钮、Cmd+\ 共用），并持久化偏好。
     pub(crate) fn set_sidebar_collapsed(&mut self, collapsed: bool) {
         self.chrome.sidebar_collapsed = collapsed;
-        self.chrome.sidebar_spring
-            .set(if collapsed { 0.0 } else { self.chrome.sidebar_w });
+        self.chrome.sidebar_spring.set(if collapsed {
+            0.0
+        } else {
+            self.chrome.sidebar_w
+        });
         self.save_preferences();
     }
 
@@ -207,15 +222,14 @@ impl AppView {
         // 分段滑块与空间同源：从当前动画位置接力到新目标（快速连点不闪跳）；
         // 系统要求减少动态效果时直接落位。
         let slide_target = if next == AppSpace::Clips { 0.0 } else { 1.0 };
-        if (cx.reduce_motion() || !crate::motion::ui_motion_enabled()) {
-            self.presentation.space_slide.jump(slide_target);
-            self.presentation.settings_space_slide.jump(slide_target);
-        } else {
-            self.presentation.space_slide
-                .retarget(slide_target, SEG_SLIDE_MS, Curve::EaseOut, Instant::now());
-            self.presentation.settings_space_slide
-                .set(slide_target, false, Instant::now());
-        }
+        let reduce = cx.reduce_motion() || !crate::motion::ui_motion_enabled();
+        let now = Instant::now();
+        self.presentation
+            .space_slide
+            .switch_to(slide_target, reduce, now);
+        self.presentation
+            .settings_space_slide
+            .set(slide_target, reduce, now);
         #[cfg(feature = "devtools")]
         {
             self.dev_dirty = true;
@@ -247,7 +261,8 @@ impl AppView {
         self.navigation.conds.clear();
         // 两个空间都回到各自的偏好状态；切空间不写偏好。
         self.chrome.inspector_state.switch_space(next);
-        self.chrome.inspector_spring
+        self.chrome
+            .inspector_spring
             .set(self.chrome.inspector_state.target_width());
         self.collection.layout_sig = (255, 0, 0, 0, false);
         self.collection.reset_scroll_pending = true;
@@ -261,8 +276,7 @@ impl AppView {
     }
 
     pub fn has_top_banner(&self) -> bool {
-        (self.space == AppSpace::Clips && self.navigation.search_open)
-            || self.has_active_filters()
+        (self.space == AppSpace::Clips && self.navigation.search_open) || self.has_active_filters()
     }
 
     /// 顶部浮层行（筛选条件条）各自的逻辑高度。
@@ -416,7 +430,12 @@ impl AppView {
                 item.quiet_doc = doc.clone();
             }
         }
-        if let Some(slot) = self.collection.sel_items.iter_mut().find(|item| &item.id == id) {
+        if let Some(slot) = self
+            .collection
+            .sel_items
+            .iter_mut()
+            .find(|item| &item.id == id)
+        {
             slot.quiet_doc = doc;
         }
     }
@@ -514,6 +533,20 @@ impl AppView {
         });
         cx.notify();
     }
-
-
+    /// 系统外观变化不会自动重新计算 Fullfold 自己的 Palette。
+    /// 只有选择「跟随系统」时响应，手动浅色 / 深色保持固定。
+    pub(crate) fn observe_system_appearance(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Subscription {
+        cx.observe_window_appearance(window, |this, _window, cx| {
+            if this.theme_pref != ThemePref::System {
+                return;
+            }
+            apply_theme(ThemePref::System, cx);
+            this.palette = resolve_palette(ThemePref::System, cx);
+            this.sync_clip_highlights(cx);
+            cx.notify();
+        })
+    }
 }

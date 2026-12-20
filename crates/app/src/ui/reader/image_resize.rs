@@ -1,6 +1,7 @@
 //! 纯净阅读正文图片：默认居中、悬停对称拖拽调宽与比例持久化。
 
 use super::*;
+use gpui_kit::base::InteractiveElementExt;
 use gpui_kit::component::text::{MarkdownNode, MarkdownParseContext, MarkdownPlugin};
 use gpui_kit::*;
 
@@ -54,12 +55,7 @@ pub(crate) fn scaled_image_display_size(
 
 /// 对称缩放：围绕图片中心线拖拽任一外圈折角，宽度变化量是鼠标位移的两倍，
 /// 结果夹紧在 25%–100% 并取整到整数百分比。
-pub(crate) fn drag_width_pct(
-    start_pct: u8,
-    corner: ImageCorner,
-    dx: f32,
-    base_w: f32,
-) -> u8 {
+pub(crate) fn drag_width_pct(start_pct: u8, corner: ImageCorner, dx: f32, base_w: f32) -> u8 {
     let start = fullfold_core::config::typography::clamp_image_width_pct_u8(start_pct);
     if !base_w.is_finite() || base_w <= 0.0 || !dx.is_finite() {
         return start;
@@ -85,7 +81,10 @@ pub(super) struct CenteredImage {
 /// 返回图片节点与链接地址；混合图文段落返回 `None`，保持 TextView 原生内联排版。
 pub(super) fn image_paragraph_image<'a>(
     paragraph: &'a gpui_kit::component::text::markdown_ast::Paragraph,
-) -> Option<(&'a gpui_kit::component::text::markdown_ast::Image, Option<String>)> {
+) -> Option<(
+    &'a gpui_kit::component::text::markdown_ast::Image,
+    Option<String>,
+)> {
     use gpui_kit::component::text::markdown_ast::Node;
     let meaningful = || {
         paragraph
@@ -293,13 +292,13 @@ impl MarkdownPlugin for CenteredImagePlugin {
                         {
                             let remain = hint.until.saturating_duration_since(now).as_secs_f32();
                             if remain > 0.0 {
-                                let opacity =
-                                    (remain / (IMAGE_WIDTH_HINT_MS as f32 / 1000.0)).clamp(0.0, 1.0);
+                                let opacity = (remain / (IMAGE_WIDTH_HINT_MS as f32 / 1000.0))
+                                    .clamp(0.0, 1.0);
                                 hint_badge = Some((hint.pct, opacity));
                             }
                         }
-                        focused_image = clip.focused_image_dest.as_deref()
-                            == Some(data.dest.as_str());
+                        focused_image =
+                            clip.focused_image_dest.as_deref() == Some(data.dest.as_str());
                         item_id = Some(item.id.clone());
                     } else {
                         pct = 100;
@@ -361,9 +360,12 @@ impl MarkdownPlugin for CenteredImagePlugin {
                 .id(interactive_image_id("reader-img", node))
                 .cursor_pointer()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(move |_, window, cx| {
-                    handler(&dest, window, cx);
+                .on_click({
+                    let handler = handler.clone();
+                    let dest = dest.clone();
+                    move |_, window, cx| handler(&dest, window, cx)
                 })
+                .on_double_click(move |_, window, cx| handler(&dest, window, cx))
                 .into_any_element()
         } else {
             build_image().into_any_element()
@@ -543,9 +545,8 @@ impl MarkdownPlugin for CenteredImagePlugin {
                     cx.notify();
                 });
             });
-            if let Some((badge_pct, opacity)) = dragging_pct
-                .map(|p| (p, 1.0))
-                .or_else(|| hint_badge)
+            if let Some((badge_pct, opacity)) =
+                dragging_pct.map(|p| (p, 1.0)).or_else(|| hint_badge)
             {
                 frame = frame.child(
                     div()
@@ -586,7 +587,9 @@ impl MarkdownPlugin for CenteredImagePlugin {
         let stage = div()
             .relative()
             .w(px(display_w + 2.0 * CORNER_STAGE_PAD))
-            .when_some(display_h, |d, height| d.h(px(height + 2.0 * CORNER_STAGE_PAD)))
+            .when_some(display_h, |d, height| {
+                d.h(px(height + 2.0 * CORNER_STAGE_PAD))
+            })
             .flex()
             .items_center()
             .justify_center()

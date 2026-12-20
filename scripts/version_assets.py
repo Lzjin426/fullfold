@@ -69,6 +69,11 @@ ISS_APPTAG_RE = re.compile(r'(#define\s+AppTag\s+)"[^"]*"')
 RELEASE_WORKFLOW_DEFAULT_RE = re.compile(r"default:\s*'v(\d+\.\d+\.\d+)'")
 LINK_VERSION_RE = re.compile(r"v(\d+\.\d+\.\d+)")
 PLACEHOLDER_MARKERS = ("（发布前补写", "TODO(release-notes)")
+# 版本更新记录分类标记（docs/RELEASE-NOTES.md）：新增 / 改进 / 修复 / 移除。
+CATEGORY_MARKERS = (
+    "**新增**", "**改进**", "**修复**", "**移除**",
+    "**New**", "**Improved**", "**Fixed**", "**Removed**",
+)
 MAX_OLD_BLOCK_LINES = 3
 # 英文 README 的日期写法：Dec 12, 2026。
 EN_MONTHS = (
@@ -177,6 +182,14 @@ def changelog_problems(
         for marker in PLACEHOLDER_MARKERS
     ):
         problems.append(f"{label}：更新记录仍有「发布前补写」占位（含旧版本）")
+    if not any(
+        marker in line
+        for line in blocks[0]["lines"]
+        for marker in CATEGORY_MARKERS
+    ):
+        problems.append(
+            f"{label}：最新一节未按「新增 / 改进 / 修复 / 移除」分类（见 docs/RELEASE-NOTES.md）"
+        )
     return problems
 
 
@@ -318,6 +331,16 @@ def whats_new_problems(text: str, expected: str) -> list[str]:
         )
     if any(marker in text for marker in PLACEHOLDER_MARKERS):
         problems.append("whats_new.rs：仍有「发布前补写」占位")
+    rest = text[anchor + match.start():]
+    next_version = re.search(r'version:\s*"', rest[10:])
+    block = rest[: 10 + next_version.start()] if next_version else rest
+    if not re.search(
+        r'kind:\s*Some\(ChangeKind::(?:New|Improved|Fixed|Removed)\)', block
+    ):
+        problems.append(
+            f"whats_new.rs：最新版本 {expected} 的亮点未按「新增 / 改进 / 修复 / 移除」分类"
+            "（见 docs/RELEASE-NOTES.md）"
+        )
     return problems
 
 
@@ -333,6 +356,7 @@ def whats_new_insert_stub(text: str, expected: str) -> str:
         "            Highlight {\n"
         '                title: "发布前补写本版亮点",\n'
         '                detail: "（发布前补写本版更新说明）",\n'
+        "                kind: Some(ChangeKind::New),\n"
         "            },\n"
         "        ],\n"
         "    },\n"
@@ -703,10 +727,11 @@ def self_test() -> int:
     good = (
         "## Recent updates\n\n"
         "- **0.1.0** (Dec 1, 2026): summary.\n"
-        "  - detail one.\n"
-        "  - detail two.\n"
-        "  - detail three.\n"
-        "  - detail four.\n"
+        "  - **New**\n"
+        "    - **Detail one.** one.\n"
+        "  - **Fixed**\n"
+        "    - **Detail two.** two.\n"
+        "    - **Detail three.** three.\n"
         "- **0.0.9** (Nov 1, 2026): old summary.\n"
         "  - one.\n"
         "  - two.\n"
@@ -714,6 +739,11 @@ def self_test() -> int:
     )
     blocks = parse_changelog(good, "## Recent updates")
     expect("最新一节可超过 3 行", changelog_problems(blocks, "0.1.0", "R") == [])
+    unclassified = good.replace("  - **New**\n", "").replace("  - **Fixed**\n", "")
+    expect(
+        "最新一节未按分类写报红",
+        any("分类" in p for p in changelog_problems(parse_changelog(unclassified, "## Recent updates"), "0.1.0", "R")),
+    )
     old_four = good.replace("- **0.0.8** (Oct 1, 2026): older summary.\n",
                             "- **0.0.8** (Oct 1, 2026): older summary.\n  - a.\n  - b.\n  - c.\n")
     expect(
@@ -806,12 +836,25 @@ def self_test() -> int:
     expect("字面量扫描放过 10.0.5", pattern.search("10.0.5") is None)
     expect("字面量扫描放过 0.0.50", pattern.search("0.0.50") is None)
 
-    whats = 'pub const RELEASES: &[Release] = &[\n    Release {\n        version: "0.0.5",\n    },\n];\n'
+    whats = (
+        'pub const RELEASES: &[Release] = &[\n'
+        '    Release {\n'
+        '        version: "0.0.5",\n'
+        '        highlights: &[Highlight { title: "标题", detail: "说明", kind: Some(ChangeKind::New) }],\n'
+        '    },\n'
+        '];\n'
+    )
     expect("whats_new 版本一致", whats_new_problems(whats, "0.0.5") == [])
     expect("whats_new 版本漂移报红", whats_new_problems(whats, "0.0.6") != [])
+    uncat = whats.replace("kind: Some(ChangeKind::New)", "kind: None")
+    expect(
+        "whats_new 最新版未分类报红",
+        any("分类" in p for p in whats_new_problems(uncat, "0.0.5")),
+    )
     stub = whats_new_insert_stub(whats, "0.0.6")
     expect("whats_new 插入占位后报红", any("占位" in p for p in whats_new_problems(stub, "0.0.6")))
     expect("whats_new 插入后最新版本命中", 'version: "0.0.6"' in stub)
+    expect("whats_new 占位带分类", "kind: Some(ChangeKind::New)" in stub)
 
     failed = [case for case in cases if not case[1]]
     for name, ok, detail in cases:

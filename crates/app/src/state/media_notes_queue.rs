@@ -5,7 +5,7 @@
 //! 界面不在回包前乐观显示未确认结果，失败时把完整草稿放回草稿表且绝不覆盖
 //! 正在编辑的另一条草稿。
 
-use fullfold_core::media_notes::{note_text_issue, NoteTextIssue, MEDIA_NOTES_MAX};
+use fullfold_core::media_notes::{clean_note_text, note_text_issue, NoteTextIssue, MEDIA_NOTES_MAX};
 use fullfold_core::{ImageNote, VideoNote};
 
 use crate::api::{Item, ItemId};
@@ -390,6 +390,21 @@ impl super::media_notes::MediaNotesState {
             .iter()
             .position(|(t, _)| t == target)?;
         Some(self.deferred_drafts.remove(ix).1)
+    }
+
+    /// 新开标注前的草稿裁决：已有非空活动草稿优先，其次取回同目标暂存失败草稿，
+    /// 两者都没有才使用刚构造的新草稿（图片坐标 / 视频时间点）。
+    pub(crate) fn take_open_draft_or(
+        &mut self,
+        target: &MediaNoteTarget,
+        fresh: NoteDraft,
+    ) -> NoteDraft {
+        if let Some(existing) = self.drafts.get(target) {
+            if !existing.is_new() || !clean_note_text(&existing.text).is_empty() {
+                return existing.clone();
+            }
+        }
+        self.take_deferred_draft(target).unwrap_or(fresh)
     }
 
     /// 暂停捕获专用 ACK 消费：只认当前库代次/目标/请求号且合法非负秒数；

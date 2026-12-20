@@ -48,7 +48,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Div {
         let p = self.palette;
-        let s = SettingsStyle::for_palette(p.is_dark);
+        let s = SettingsStyle::dialog(p.is_dark);
         let lib_name = self
             .lib
             .as_ref()
@@ -148,10 +148,17 @@ impl AppView {
         let external_row = setting_row(
             &s,
             crate::i18n::t("外部图库"),
-            Some(crate::i18n::t("Quiet、Obsidian、本机文件夹、Eagle 与 iCloud 照片（只读）").to_string()),
+            Some(
+                crate::i18n::t("Quiet、Obsidian、本机文件夹、Eagle 与 iCloud 照片（只读）")
+                    .to_string(),
+            ),
             external_btn,
         );
-        let lib_section = section(crate::i18n::t("当前资料库"), &s, vec![lib_row, external_row]);
+        let lib_section = section(
+            crate::i18n::t("当前资料库"),
+            &s,
+            vec![lib_row, external_row],
+        );
 
         // ---- 2. 图库显示：缩略图大小三档 + 侧栏显示标签 ----
         let scale = self.navigation.tile_scale;
@@ -258,11 +265,27 @@ impl AppView {
                             h_flex()
                                 .flex_wrap()
                                 .gap(px(14.))
-                                .child(legend(crate::i18n::t("图片").to_string(), st.images_bytes, p.accent))
-                                .child(legend(crate::i18n::t("剪藏").to_string(), st.clips_bytes, hsla(38. / 360., 0.86, 0.55, 1.0)))
-                                .child(legend(crate::i18n::t("缓存").to_string(), st.cache_bytes, s.ok_dot))
+                                .child(legend(
+                                    crate::i18n::t("图片").to_string(),
+                                    st.images_bytes,
+                                    p.accent,
+                                ))
+                                .child(legend(
+                                    crate::i18n::t("剪藏").to_string(),
+                                    st.clips_bytes,
+                                    hsla(38. / 360., 0.86, 0.55, 1.0),
+                                ))
+                                .child(legend(
+                                    crate::i18n::t("缓存").to_string(),
+                                    st.cache_bytes,
+                                    s.ok_dot,
+                                ))
                                 .when(st.other_bytes > 0, |row| {
-                                    row.child(legend(crate::i18n::t("其余").to_string(), st.other_bytes, s.text3))
+                                    row.child(legend(
+                                        crate::i18n::t("其余").to_string(),
+                                        st.other_bytes,
+                                        s.text3,
+                                    ))
                                 }),
                         ),
                 );
@@ -294,7 +317,11 @@ impl AppView {
 
         let (cache_text, cache_detail) = match usage {
             Some(u) if u.total_bytes() > 0 => (
-                format!("{} · {}", crate::i18n::t("缩略图缓存"), video_intake::bytes_label(u.total_bytes())),
+                format!(
+                    "{} · {}",
+                    crate::i18n::t("缩略图缓存"),
+                    video_intake::bytes_label(u.total_bytes())
+                ),
                 crate::i18n::t("不会删除原始图片").to_string(),
             ),
             Some(_) => (
@@ -376,7 +403,9 @@ impl AppView {
 
         let promise = muted_note(
             &s,
-            crate::i18n::t("剪藏文章、图片与批注都以普通文件保存在储存库文件夹里，随时可复制备份或整体带走。"),
+            crate::i18n::t(
+                "剪藏文章、图片与批注都以普通文件保存在储存库文件夹里，随时可复制备份或整体带走。",
+            ),
         );
 
         v_flex()

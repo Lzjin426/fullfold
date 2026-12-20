@@ -19,8 +19,8 @@ use std::fs;
 #[cfg(not(target_family = "wasm"))]
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(not(target_family = "wasm"))]
 use std::time::Duration;
 use web_time::{Instant, SystemTime, UNIX_EPOCH};
@@ -103,7 +103,9 @@ pub enum State {
         total: Option<u64>,
     },
     /// 下载完成，正在核对文件完整性（期间仍可取消，尚未安装）。
-    Verifying { offer: Offer },
+    Verifying {
+        offer: Offer,
+    },
     /// 已下载并通过校验，等用户确认后重启更新（绝不自动强退）。
     Staged {
         version: String,
@@ -120,7 +122,9 @@ pub enum State {
         path: PathBuf,
     },
     /// 安装完成，即将退出并由安装器 / 启动脚本拉起新版。
-    Restarting { version: String },
+    Restarting {
+        version: String,
+    },
     /// 自动安装失败：保留安装包路径，圆徽与设置-关于页给出人话原因与兜底。
     InstallFailed {
         version: String,
@@ -227,7 +231,10 @@ pub fn download_dir() -> PathBuf {
 /// 更新源协议校验：默认只允许 HTTPS；仅本地回环（mock 测试）允许 HTTP。
 pub fn validate_url(url: &str) -> Result<(), String> {
     let Some((scheme, rest)) = url.split_once("://") else {
-        return Err(crate::i18n::tf("更新地址缺少协议：{url}", &[("url", format!("{}", url))]));
+        return Err(crate::i18n::tf(
+            "更新地址缺少协议：{url}",
+            &[("url", format!("{}", url))],
+        ));
     };
     match scheme.to_ascii_lowercase().as_str() {
         "https" => Ok(()),
@@ -235,10 +242,16 @@ pub fn validate_url(url: &str) -> Result<(), String> {
             if is_loopback_host(url_host(rest)) {
                 Ok(())
             } else {
-                Err(crate::i18n::tf("更新地址必须使用 HTTPS（仅本地回环调试允许 HTTP）：{url}", &[("url", format!("{}", url))]))
+                Err(crate::i18n::tf(
+                    "更新地址必须使用 HTTPS（仅本地回环调试允许 HTTP）：{url}",
+                    &[("url", format!("{}", url))],
+                ))
             }
         }
-        other => Err(crate::i18n::tf("不支持的更新地址协议：{other}", &[("other", format!("{}", other))])),
+        other => Err(crate::i18n::tf(
+            "不支持的更新地址协议：{other}",
+            &[("other", format!("{}", other))],
+        )),
     }
 }
 
@@ -260,27 +273,45 @@ fn is_loopback_host(host: &str) -> bool {
 /// 资产名必须是纯单段文件名：拒绝路径分隔符、盘符、`..`、控制字符与 Windows 非法字符。
 pub fn validate_asset_name(name: &str) -> Result<(), String> {
     if name.is_empty() || name.len() > 255 {
-        return Err(crate::i18n::tf("安装包文件名非法：{name}", &[("name", format!("{:?}", name))]));
+        return Err(crate::i18n::tf(
+            "安装包文件名非法：{name}",
+            &[("name", format!("{:?}", name))],
+        ));
     }
     if name.chars().any(|c| c.is_control()) {
-        return Err(crate::i18n::tf("安装包文件名包含控制字符：{name}", &[("name", format!("{:?}", name))]));
+        return Err(crate::i18n::tf(
+            "安装包文件名包含控制字符：{name}",
+            &[("name", format!("{:?}", name))],
+        ));
     }
     if name.contains(['/', '\\', ':']) || name.contains("..") {
-        return Err(crate::i18n::tf("安装包文件名包含路径片段：{name}", &[("name", format!("{:?}", name))]));
+        return Err(crate::i18n::tf(
+            "安装包文件名包含路径片段：{name}",
+            &[("name", format!("{:?}", name))],
+        ));
     }
     if name
         .chars()
         .any(|c| matches!(c, '<' | '>' | '"' | '|' | '?' | '*'))
     {
-        return Err(crate::i18n::tf("安装包文件名包含 Windows 非法字符：{name}", &[("name", format!("{:?}", name))]));
+        return Err(crate::i18n::tf(
+            "安装包文件名包含 Windows 非法字符：{name}",
+            &[("name", format!("{:?}", name))],
+        ));
     }
     if name.ends_with(' ') || name.ends_with('.') {
-        return Err(crate::i18n::tf("安装包文件名以空格或点结尾：{name}", &[("name", format!("{:?}", name))]));
+        return Err(crate::i18n::tf(
+            "安装包文件名以空格或点结尾：{name}",
+            &[("name", format!("{:?}", name))],
+        ));
     }
     let mut comps = Path::new(name).components();
     match (comps.next(), comps.next()) {
         (Some(std::path::Component::Normal(_)), None) => Ok(()),
-        _ => Err(crate::i18n::tf("安装包文件名不是单一文件名：{name}", &[("name", format!("{:?}", name))])),
+        _ => Err(crate::i18n::tf(
+            "安装包文件名不是单一文件名：{name}",
+            &[("name", format!("{:?}", name))],
+        )),
     }
 }
 
@@ -307,9 +338,6 @@ pub fn reveal_installer(path: &Path) {
 
 /// 官网下载页（失败时「前往官网下载」退路）。
 pub const WEBSITE_URL: &str = "https://fullfold.xyz";
-
-/// 仓库根目录 MIT 开源许可（与 README / GitHub 仓库一致）。
-pub const LICENSE_URL: &str = "https://github.com/Lzjin426/fullfold/blob/main/LICENSE";
 
 /// 项目主页（设置-关于页「相关链接」）。
 pub const PROJECT_URL: &str = "https://github.com/Lzjin426/fullfold";
@@ -451,7 +479,11 @@ mod tests {
         };
         let model = badge_model(&downloading).unwrap();
         assert_eq!(model.action, BadgeAction::CancelDownload);
-        assert!(model.tooltip.contains("64%") || model.tooltip.contains("50%"), "{}", model.tooltip);
+        assert!(
+            model.tooltip.contains("64%") || model.tooltip.contains("50%"),
+            "{}",
+            model.tooltip
+        );
         match model.visual {
             BadgeVisual::Downloading { fraction, percent } => {
                 assert!((fraction - 0.5).abs() < 0.01);
@@ -460,5 +492,4 @@ mod tests {
             other => panic!("下载中应展示进度环：{other:?}"),
         }
     }
-
 }

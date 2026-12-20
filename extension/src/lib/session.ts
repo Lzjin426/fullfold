@@ -1,6 +1,7 @@
 import { t, tf } from './i18n';
 import type { CapturePayload, VideoCapturePayload } from './types';
 import type { BridgeEdition } from './edition';
+import { extensionEdition } from './edition';
 
 /** 旧版统一 token key；老桌面端（无 edition 字段）继续沿用，保持兼容。 */
 const TOKEN_KEY = 'Fullfold.bridgeToken';
@@ -10,6 +11,11 @@ const LAST_RESULT_KEY = 'Fullfold.lastResult';
 const OFFLINE_QUEUE_KEY = 'Fullfold.offlineQueue';
 const OFFLINE_FAILURES_KEY = 'Fullfold.offlineFailures';
 const VIDEO_CONSENT_KEY = 'Fullfold.videoCookieConsent';
+
+function scopedKey(base: string, edition?: BridgeEdition): string {
+  const resolved = edition ?? extensionEdition();
+  return resolved === 'dev' ? `${base}.dev` : resolved === 'release' ? `${base}.release` : base;
+}
 /** 是否允许把视频站点的登录状态交给本机桌面端（缺省开启）。 */
 export const VIDEO_AUTO_SESSION_KEY = 'Fullfold.videoAutoSession';
 /** 离线队列最多保留 20 条；超出时最旧的条目移入失败列表，绝不静默丢弃。 */
@@ -65,23 +71,17 @@ function readStoredToken(value: unknown): string | null {
 /**
  * 读取对应版本的连接 token。
  * - 传 edition：只读该版本自己的槽位，正式版与开发版互不覆盖；
- * - 不传：按正式版 → 开发版 → 老桌面端优先级找任意已存 token（离线队列判定用）；
+ * - 不传：按当前扩展自身的 edition（正式版 / 开发版）读取对应槽位；未识别构建返回 null；
  * - 旧版统一 key 首次被正式版读取时自动迁移到正式版槽位，升级无需重新配对。
  */
 export async function loadToken(edition?: BridgeEdition): Promise<string | null> {
-  if (edition === undefined) {
-    for (const key of [RELEASE_TOKEN_KEY, DEV_TOKEN_KEY, TOKEN_KEY]) {
-      const data = await chrome.storage.local.get(key);
-      const token = readStoredToken(data[key]);
-      if (token) return token;
-    }
-    return null;
-  }
-  const key = tokenKeyFor(edition);
+  const resolved = edition ?? extensionEdition();
+  if (resolved === 'unknown') return readStoredToken((await chrome.storage.local.get(TOKEN_KEY))[TOKEN_KEY]);
+  const key = tokenKeyFor(resolved);
   const data = await chrome.storage.local.get(key);
   const current = readStoredToken(data[key]);
   if (current) return current;
-  if (edition === 'release') {
+  if (resolved === 'release') {
     const legacy = await chrome.storage.local.get(TOKEN_KEY);
     const old = readStoredToken(legacy[TOKEN_KEY]);
     if (old) {
@@ -93,8 +93,9 @@ export async function loadToken(edition?: BridgeEdition): Promise<string | null>
   return null;
 }
 
-export async function saveToken(token: string, edition: BridgeEdition = 'unknown'): Promise<void> {
-  await chrome.storage.local.set({ [tokenKeyFor(edition)]: token });
+export async function saveToken(token: string, edition?: BridgeEdition): Promise<void> {
+  const resolved = edition ?? extensionEdition();
+  await chrome.storage.local.set({ [tokenKeyFor(resolved)]: token });
 }
 
 export async function clearToken(edition?: BridgeEdition): Promise<void> {
@@ -112,12 +113,16 @@ export async function clearToken(edition?: BridgeEdition): Promise<void> {
 }
 
 export async function saveLastResult(result: LastCaptureResult): Promise<void> {
-  await chrome.storage.local.set({ [LAST_RESULT_KEY]: result });
+  const key = scopedKey(LAST_RESULT_KEY);
+  await chrome.storage.local.set({ [key]: result });
+  if (key !== LAST_RESULT_KEY) await chrome.storage.local.set({ [LAST_RESULT_KEY]: result });
 }
 
 export async function loadLastResult(): Promise<LastCaptureResult | null> {
-  const data = await chrome.storage.local.get(LAST_RESULT_KEY);
-  const value: unknown = data[LAST_RESULT_KEY];
+  const key = scopedKey(LAST_RESULT_KEY);
+  const data = await chrome.storage.local.get(key);
+  const legacy = key === LAST_RESULT_KEY ? undefined : await chrome.storage.local.get(LAST_RESULT_KEY);
+  const value: unknown = data[key] ?? legacy?.[LAST_RESULT_KEY];
   if (typeof value !== 'object' || value === null) return null;
   const v = value as Record<string, unknown>;
   if (typeof v.at !== 'number' || typeof v.ok !== 'boolean' || typeof v.message !== 'string') {
@@ -130,8 +135,13 @@ export async function loadLastResult(): Promise<LastCaptureResult | null> {
 }
 
 export async function loadOfflineQueue(): Promise<OfflineQueueItem[]> {
-  const data = await chrome.storage.local.get(OFFLINE_QUEUE_KEY);
-  const raw: unknown = data[OFFLINE_QUEUE_KEY];
+  const key = scopedKey(OFFLINE_QUEUE_KEY);
+  const data = await chrome.storage.local.get(key);
+  let raw: unknown = data[key];
+  if (raw === undefined && extensionEdition() === 'release') {
+    const legacy = await chrome.storage.local.get(OFFLINE_QUEUE_KEY);
+    raw = legacy[OFFLINE_QUEUE_KEY];
+  }
   if (!Array.isArray(raw)) return [];
   return raw.filter(
     (item): item is OfflineQueueItem =>
@@ -143,7 +153,11 @@ export async function loadOfflineQueue(): Promise<OfflineQueueItem[]> {
 }
 
 export async function saveOfflineQueue(items: OfflineQueueItem[]): Promise<void> {
-  await chrome.storage.local.set({ [OFFLINE_QUEUE_KEY]: items.slice(-MAX_OFFLINE_ITEMS) });
+  const value = items.slice(-MAX_OFFLINE_ITEMS);
+  const key = scopedKey(OFFLINE_QUEUE_KEY);
+  await chrome.storage.local.set({ [key]: value });
+  // 正式版保留旧键写入，兼容已有正式版安装。开发版永远不读这个键。
+  if (key !== OFFLINE_QUEUE_KEY) await chrome.storage.local.set({ [OFFLINE_QUEUE_KEY]: value });
 }
 
 /** 一条无法自动同步的离线记录（只留摘要，供用户回看/手动重存）。 */
@@ -154,8 +168,10 @@ export interface OfflineFailure {
 }
 
 export async function loadOfflineFailures(): Promise<OfflineFailure[]> {
-  const data = await chrome.storage.local.get(OFFLINE_FAILURES_KEY).catch(() => ({}));
-  const raw = (data as Record<string, unknown>)[OFFLINE_FAILURES_KEY];
+  const key = scopedKey(OFFLINE_FAILURES_KEY);
+  const data = await chrome.storage.local.get(key).catch(() => ({}));
+  const legacy = key === OFFLINE_FAILURES_KEY ? undefined : await chrome.storage.local.get(OFFLINE_FAILURES_KEY).catch(() => ({}));
+  const raw = (data as Record<string, unknown>)[key] ?? (legacy as Record<string, unknown> | undefined)?.[OFFLINE_FAILURES_KEY];
   if (!Array.isArray(raw)) return [];
   return raw.filter(
     (item): item is OfflineFailure =>
@@ -177,7 +193,9 @@ export async function recordOfflineFailures(
     ...existing,
     ...entries.map((entry) => ({ at: Date.now(), label: entry.label, reason: entry.reason })),
   ].slice(-MAX_OFFLINE_FAILURES);
-  await chrome.storage.local.set({ [OFFLINE_FAILURES_KEY]: merged }).catch(() => undefined);
+  const key = scopedKey(OFFLINE_FAILURES_KEY);
+  await chrome.storage.local.set({ [key]: merged }).catch(() => undefined);
+  if (key !== OFFLINE_FAILURES_KEY) await chrome.storage.local.set({ [OFFLINE_FAILURES_KEY]: merged }).catch(() => undefined);
   return merged.length;
 }
 

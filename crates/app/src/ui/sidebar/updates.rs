@@ -73,8 +73,21 @@ impl AppView {
                     list = list.child(whats_new_row(&p, crate::i18n::t(title)));
                 }
             } else {
-                for highlight in release.highlights {
-                    list = list.child(whats_new_row(&p, crate::i18n::t(highlight.title)));
+                for (kind, items) in release.groups() {
+                    if let Some(kind) = kind {
+                        list = list.child(
+                            div()
+                                .pt(px(2.))
+                                .text_size(px(metrics::TEXT_CAPTION))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .line_height(relative(metrics::LH_BODY))
+                                .text_color(p.text_tertiary)
+                                .child(crate::i18n::t(kind.label())),
+                        );
+                    }
+                    for highlight in items {
+                        list = list.child(whats_new_row(&p, crate::i18n::t(highlight.title)));
+                    }
                 }
             }
         }

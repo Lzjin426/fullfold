@@ -18,3 +18,4 @@ pub mod webview;
 pub(crate) use caps::{caps, PlatformCaps};
 
 pub(crate) mod shortcut_window;
+pub(crate) mod window_geometry;

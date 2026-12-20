@@ -231,3 +231,29 @@ fn all_annotations_and_folders_support_empty_query_browse() {
     assert_eq!(page.total, 1);
     assert_eq!(page.items[0].id, article);
 }
+
+#[test]
+fn folder_hits_are_sorted_by_name_across_scopes_before_truncation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let backend = Fullfold::open(&tmp.path().join("library")).unwrap();
+    let zulu = backend
+        .create_folder_in("zulu folder", None, ScopeFilter::Gallery)
+        .unwrap();
+    let _mike = backend
+        .create_folder_in("mike folder", None, ScopeFilter::Clips)
+        .unwrap();
+    let alpha = backend
+        .create_folder_in("alpha folder", None, ScopeFilter::Clips)
+        .unwrap();
+
+    let all = backend.all_folders(None, 10).unwrap();
+    let names: Vec<&str> = all.0.iter().map(|hit| hit.name.as_str()).collect();
+    assert_eq!(names, vec!["alpha folder", "mike folder", "zulu folder"]);
+
+    let capped = backend.search_groups("folder", None, 2).unwrap();
+    assert_eq!(capped.folder_total, 3);
+    let capped_names: Vec<&str> = capped.folder_hits.iter().map(|hit| hit.name.as_str()).collect();
+    assert_eq!(capped_names, vec!["alpha folder", "mike folder"]);
+    assert!(capped.folder_hits.iter().any(|hit| hit.id == alpha.id));
+    assert!(all.0.iter().any(|hit| hit.id == zulu.id));
+}

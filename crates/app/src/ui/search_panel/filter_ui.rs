@@ -1,4 +1,4 @@
-//! 组合筛选浮层与激活条件芯片（第四版精修稿：网站/色彩/方向/像素/格式/收藏时间/评分 + 来源库）。
+//! 组合筛选浮层与激活条件芯片（网站/色彩/像素/格式/收藏时间/评分 + 来源库）。
 
 use gpui_kit::prelude::FluentBuilder;
 
@@ -8,7 +8,6 @@ use super::*;
 enum FilterField {
     Site(FilterSite),
     Color(ColorBucket),
-    Orientation(ImageOrientation),
     Size(ImageSizeBucket),
     Ext(&'static str),
     Time(FilterTime),
@@ -34,7 +33,11 @@ fn filter_opt_btn(
         .cursor_pointer()
         .text_size(px(12.))
         .whitespace_nowrap()
-        .when(active, |d| d.bg(p.active).text_color(p.text).font_weight(FontWeight::MEDIUM))
+        .when(active, |d| {
+            d.bg(p.active)
+                .text_color(p.text)
+                .font_weight(FontWeight::MEDIUM)
+        })
         .when(!active, |d| {
             d.text_color(p.text_secondary)
                 .hover(|h| h.bg(p.subtle).text_color(p.text))
@@ -90,9 +93,6 @@ pub(super) fn search_active_chips_height(
     if let Some(color) = filters.color {
         widths.push(chip(color.label()));
     }
-    if let Some(o) = filters.orientation {
-        widths.push(chip(o.label()));
-    }
     if let Some(s) = filters.size {
         widths.push(chip(s.label()));
     }
@@ -105,7 +105,10 @@ pub(super) fn search_active_chips_height(
     if let Some(r) = filters.rating {
         widths.push(chip(r.label()));
     }
-    widths.push(crate::ui::menu::est_text_width(crate::i18n::t("清除筛选"), 12.));
+    widths.push(crate::ui::menu::est_text_width(
+        crate::i18n::t("清除筛选"),
+        12.,
+    ));
     let avail = (width - 32.0).max(80.0);
     11.0 + crate::ui::menu::wrapped_height(widths.into_iter(), avail, 29.0, 7.0, 7.0)
 }
@@ -113,7 +116,9 @@ pub(super) fn search_active_chips_height(
 impl AppView {
     fn toggle_search_filter(&mut self, field: FilterField, cx: &mut Context<Self>) {
         {
-            let Some(panel) = self.navigation.search_panel.as_mut() else { return; };
+            let Some(panel) = self.navigation.search_panel.as_mut() else {
+                return;
+            };
             let image_only = !matches!(field, FilterField::Site(_));
             match field {
                 FilterField::Site(v) => {
@@ -121,10 +126,6 @@ impl AppView {
                 }
                 FilterField::Color(v) => {
                     panel.v3.filters.color = (panel.v3.filters.color != Some(v)).then_some(v);
-                }
-                FilterField::Orientation(v) => {
-                    panel.v3.filters.orientation =
-                        (panel.v3.filters.orientation != Some(v)).then_some(v);
                 }
                 FilterField::Size(v) => {
                     panel.v3.filters.size = (panel.v3.filters.size != Some(v)).then_some(v);
@@ -174,12 +175,13 @@ impl AppView {
 
     pub(super) fn clear_one_search_filter(&mut self, key: &str, cx: &mut Context<Self>) {
         {
-            let Some(panel) = self.navigation.search_panel.as_mut() else { return; };
+            let Some(panel) = self.navigation.search_panel.as_mut() else {
+                return;
+            };
             match key {
                 "source" => panel.source_filter = PanelSourceFilter::All,
                 "site" => panel.v3.filters.site = None,
                 "color" => panel.v3.filters.color = None,
-                "orientation" => panel.v3.filters.orientation = None,
                 "size" => panel.v3.filters.size = None,
                 "ext" => panel.v3.filters.ext = None,
                 "time" => panel.v3.filters.time = None,
@@ -200,10 +202,17 @@ impl AppView {
         self.refresh_search_panel_filter_results(cx);
     }
 
-    pub(super) fn close_search_filter_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn close_search_filter_popup(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(panel) = self.navigation.search_panel.as_mut() {
             panel.v3.filters_open = false;
-            let empty = effective_panel_query(&panel.query, panel.scope).1.trim().is_empty();
+            let empty = effective_panel_query(&panel.query, panel.scope)
+                .1
+                .trim()
+                .is_empty();
             if empty && !panel.has_browse_criteria() {
                 panel.clear_loaded_results();
             }
@@ -219,7 +228,10 @@ impl AppView {
         if let Some(panel) = self.navigation.search_panel.as_mut() {
             if panel.v3.filters_open {
                 panel.v3.filters_open = false;
-                let empty = effective_panel_query(&panel.query, panel.scope).1.trim().is_empty();
+                let empty = effective_panel_query(&panel.query, panel.scope)
+                    .1
+                    .trim()
+                    .is_empty();
                 if empty && !panel.has_browse_criteria() {
                     panel.clear_loaded_results();
                 }
@@ -277,7 +289,11 @@ impl AppView {
                         .id("sp:f:reset")
                         .cursor_pointer()
                         .text_size(px(12.))
-                        .text_color(if reset_hover > 0.01 { p.text } else { p.text_secondary })
+                        .text_color(if reset_hover > 0.01 {
+                            p.text
+                        } else {
+                            p.text_secondary
+                        })
                         .hover(|h| h.text_color(p.text))
                         .child(crate::i18n::t("重置"))
                         .on_hover(cx.listener(|this, h: &bool, _, cx| {
@@ -310,7 +326,9 @@ impl AppView {
         let mut lib_row = h_flex().flex_wrap().gap(px(3.));
         for (ix, filter) in PanelSourceFilter::ALL_OPTIONS.iter().copied().enumerate() {
             let active = source_filter == filter;
-            let next = (filter == PanelSourceFilter::All || active).then_some(None).unwrap_or(Some(filter));
+            let next = (filter == PanelSourceFilter::All || active)
+                .then_some(None)
+                .unwrap_or(Some(filter));
             let label = if filter == PanelSourceFilter::All {
                 crate::i18n::t("全部")
             } else {
@@ -376,7 +394,11 @@ impl AppView {
                 .items_center()
                 .justify_center()
                 .when(active, |d| {
-                    d.child(icon_el(IconName::Check, 13., crate::palette::with_alpha(0xFFFFFF, 1.0)))
+                    d.child(icon_el(
+                        IconName::Check,
+                        13.,
+                        crate::palette::with_alpha(0xFFFFFF, 1.0),
+                    ))
                 });
             color_row = color_row.child(
                 div()
@@ -394,20 +416,6 @@ impl AppView {
             );
         }
         root = root.child(filter_row(crate::i18n::t("色彩"), color_row, &p));
-
-        // 方向
-        let mut orient_row = h_flex().flex_wrap().gap(px(3.));
-        for (ix, v) in ImageOrientation::ALL.iter().copied().enumerate() {
-            orient_row = orient_row.child(filter_opt_btn(
-                format!("sp:f:orient:{ix}"),
-                v.label(),
-                filters.orientation == Some(v),
-                p,
-                cx,
-                move |this, cx| this.toggle_search_filter(FilterField::Orientation(v), cx),
-            ));
-        }
-        root = root.child(filter_row(crate::i18n::t("方向"), orient_row, &p));
 
         // 像素
         let mut size_row = h_flex().flex_wrap().gap(px(3.));
@@ -466,7 +474,14 @@ impl AppView {
         root = root.child(filter_row(crate::i18n::t("评分"), rating_row, &p));
 
         root = root
-            .child(div().w_full().h(px(1.)).bg(p.divider).mt(px(14.)).mb(px(10.)))
+            .child(
+                div()
+                    .w_full()
+                    .h(px(1.))
+                    .bg(p.divider)
+                    .mt(px(14.))
+                    .mb(px(10.)),
+            )
             .child(
                 h_flex()
                     .id("sp:f:show-all")
@@ -543,13 +558,18 @@ impl AppView {
             ));
         }
         if let Some(site) = filters.site {
-            row = row.child(chip("sp:chip:site".into(), site.label().to_string(), "site"));
+            row = row.child(chip(
+                "sp:chip:site".into(),
+                site.label().to_string(),
+                "site",
+            ));
         }
         if let Some(color) = filters.color {
-            row = row.child(chip("sp:chip:color".into(), color.label().to_string(), "color"));
-        }
-        if let Some(o) = filters.orientation {
-            row = row.child(chip("sp:chip:orientation".into(), o.label().to_string(), "orientation"));
+            row = row.child(chip(
+                "sp:chip:color".into(),
+                color.label().to_string(),
+                "color",
+            ));
         }
         if let Some(s) = filters.size {
             row = row.child(chip("sp:chip:size".into(), s.label().to_string(), "size"));
@@ -558,10 +578,18 @@ impl AppView {
             row = row.child(chip("sp:chip:ext".into(), e.to_string(), "ext"));
         }
         if let Some(time) = filters.time {
-            row = row.child(chip("sp:chip:time".into(), time.label().to_string(), "time"));
+            row = row.child(chip(
+                "sp:chip:time".into(),
+                time.label().to_string(),
+                "time",
+            ));
         }
         if let Some(r) = filters.rating {
-            row = row.child(chip("sp:chip:rating".into(), r.label().to_string(), "rating"));
+            row = row.child(chip(
+                "sp:chip:rating".into(),
+                r.label().to_string(),
+                "rating",
+            ));
         }
         row = row.child(
             div()

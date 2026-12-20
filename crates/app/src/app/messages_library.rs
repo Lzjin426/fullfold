@@ -3,7 +3,12 @@
 use crate::*;
 
 impl AppView {
-    pub(crate) fn handle_library_message(&mut self, msg: Msg, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn handle_library_message(
+        &mut self,
+        msg: Msg,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match msg {
             msg @ Msg::ExternalSearchResults { .. } => {
                 self.handle_external_search_message(msg, cx);
@@ -36,15 +41,24 @@ impl AppView {
                             fullfold_core::dev_samples::DevSeedStatus::SkippedNonEmpty => "skipped",
                         };
                         if outcome.status == fullfold_core::dev_samples::DevSeedStatus::Seeded {
-                            let mut body = crate::i18n::tf("已为开发库生成 {} 条样例（统一标签 dev-samples）。", &[("0", format!("{}", outcome.seeded))]);
-                            if outcome.video == fullfold_core::dev_samples::DevVideoStatus::SkippedNoFfmpeg {
-                                body.push_str(crate::i18n::t("视频样例因本机未安装 ffmpeg 已跳过。"));
+                            let mut body = crate::i18n::tf(
+                                "已为开发库生成 {} 条样例（统一标签 dev-samples）。",
+                                &[("0", format!("{}", outcome.seeded))],
+                            );
+                            if outcome.video
+                                == fullfold_core::dev_samples::DevVideoStatus::SkippedNoFfmpeg
+                            {
+                                body.push_str(crate::i18n::t(
+                                    "视频样例因本机未安装 ffmpeg 已跳过。",
+                                ));
                             }
                             if let Some(skipped) = outcome.skipped.first() {
                                 body.push_str(skipped);
                                 body.push('。');
                             }
-                            body.push_str(crate::i18n::t("用 fullfold-cli dev-samples --reset 可随时重置。"));
+                            body.push_str(crate::i18n::t(
+                                "用 fullfold-cli dev-samples --reset 可随时重置。",
+                            ));
                             self.notify_important(
                                 "dev-samples",
                                 crate::i18n::t("开发版测试样例已就绪"),
@@ -103,12 +117,12 @@ impl AppView {
                                 );
                             }
                             let prev_preview = self.modal.overlay.as_ref().and_then(|ov| {
-                                super::preview_keyboard::preview_list_refresh_applies(ov.source).then(
-                                    || (ov.index, ov.item_id.clone(), ov.mode),
-                                )
+                                super::preview_keyboard::preview_list_refresh_applies(ov.source)
+                                    .then(|| (ov.index, ov.item_id.clone(), ov.mode))
                             });
                             let old_previewable: Vec<bool> = self
-                                .collection.items
+                                .collection
+                                .items
                                 .iter()
                                 .map(|i| matches!(i.kind, ItemKind::Image | ItemKind::Video))
                                 .collect();
@@ -120,9 +134,15 @@ impl AppView {
                             self.collection.space_hold_opened_at = None;
                             // 新列表已到达：仍在列表里的离场条目继续隐藏等待下次刷新，
                             // 已被移除的条目立即释放，避免淡出结束后满透明度复活。
-                            let present: HashSet<&str> =
-                                self.collection.items.iter().map(|i| i.id.as_str()).collect();
-                            self.presentation.card_exit.retain_present(present, Instant::now());
+                            let present: HashSet<&str> = self
+                                .collection
+                                .items
+                                .iter()
+                                .map(|i| i.id.as_str())
+                                .collect();
+                            self.presentation
+                                .card_exit
+                                .retain_present(present, Instant::now());
                             self.presentation.roll_total.set(self.collection.total);
                             if self.query_clear_on_apply {
                                 self.collection.selection.clear();
@@ -133,9 +153,15 @@ impl AppView {
                                 self.interaction.folder_picker_open = false;
                             } else {
                                 // 保留仍然存在于当前视图中的选中项
-                                let valid: HashSet<&str> =
-                                    self.collection.items.iter().map(|i| i.id.as_str()).collect();
-                                self.collection.selection.retain(|id| valid.contains(id.as_str()));
+                                let valid: HashSet<&str> = self
+                                    .collection
+                                    .items
+                                    .iter()
+                                    .map(|i| i.id.as_str())
+                                    .collect();
+                                self.collection
+                                    .selection
+                                    .retain(|id| valid.contains(id.as_str()));
                                 if self.collection.selection.is_empty() {
                                     self.collection.sel_item = None;
                                     self.collection.sel_items.clear();
@@ -194,10 +220,15 @@ impl AppView {
                             // 列表刷新后按 ID 对齐预览：换位置更新下标，被移除则顺延；
                             // 找不到可预览项时立即关闭，避免 overlay 悬空吞按键。
                             if let Some((old_index, old_id, mode)) = prev_preview {
-                                let new_ids: Vec<ItemId> =
-                                    self.collection.items.iter().map(|item| item.id.clone()).collect();
+                                let new_ids: Vec<ItemId> = self
+                                    .collection
+                                    .items
+                                    .iter()
+                                    .map(|item| item.id.clone())
+                                    .collect();
                                 let new_previewable: Vec<bool> = self
-                                    .collection.items
+                                    .collection
+                                    .items
                                     .iter()
                                     .map(|i| matches!(i.kind, ItemKind::Image | ItemKind::Video))
                                     .collect();
@@ -223,7 +254,12 @@ impl AppView {
                                                 ov.item_id = Some(id.clone());
                                             }
                                         }
-                                        if !self.collection.selection.iter().any(|selected| selected == &id) {
+                                        if !self
+                                            .collection
+                                            .selection
+                                            .iter()
+                                            .any(|selected| selected == &id)
+                                        {
                                             self.collection.selection = vec![id];
                                             self.collection.anchor_ix = Some(ix);
                                             self.load_selection();
@@ -240,7 +276,9 @@ impl AppView {
                             }
                             // Ctrl+K 面板确认打开的条目：面板词已在就地结果里落地，这里按 id 打开。
                             if let Some(id) = self.navigation.pending_panel_open.take() {
-                                if let Some(ix) = self.collection.items.iter().position(|i| i.id == id) {
+                                if let Some(ix) =
+                                    self.collection.items.iter().position(|i| i.id == id)
+                                {
                                     self.collection.selection = vec![id];
                                     self.collection.anchor_ix = Some(ix);
                                     self.load_selection();
@@ -259,41 +297,18 @@ impl AppView {
                                             self.select_index(0, false, cx);
                                         }
                                         self.chrome.inspector_state.force_open(true);
-                                        self.chrome.inspector_spring.snap(INSPECTOR_W);
+                                        self.chrome
+                                            .inspector_spring
+                                            .snap(self.chrome.inspector_state.target_width());
                                         self.sync_layout();
                                     }
                                     "settings" => {
                                         // 截图 / 自动化可用 FULLFOLD_SETTINGS_TAB 指定初始页签。
-                                        let tab = match std::env::var("FULLFOLD_SETTINGS_TAB")
+                                        let tab = std::env::var("FULLFOLD_SETTINGS_TAB")
                                             .ok()
                                             .as_deref()
-                                        {
-                                            Some("general") => {
-                                                ui::settings_modal::SettingsTab::General
-                                            }
-                                            Some("shortcuts") => {
-                                                ui::settings_modal::SettingsTab::Shortcuts
-                                            }
-                                            Some("reader") => {
-                                                ui::settings_modal::SettingsTab::Reader
-                                            }
-                                            Some("connections") => {
-                                                ui::settings_modal::SettingsTab::Connections
-                                            }
-                                            Some("advanced") => {
-                                                ui::settings_modal::SettingsTab::Advanced
-                                            }
-                                            Some("storage") => {
-                                                ui::settings_modal::SettingsTab::Storage
-                                            }
-                                            Some("guide") => {
-                                                ui::settings_modal::SettingsTab::Guide
-                                            }
-                                            Some("about") => {
-                                                ui::settings_modal::SettingsTab::About
-                                            }
-                                            _ => ui::settings_modal::SettingsTab::Extension,
-                                        };
+                                            .and_then(ui::settings_modal::settings_tab)
+                                            .unwrap_or(ui::settings_modal::SettingsTab::Extension);
                                         self.open_settings(tab, cx);
                                     }
                                     _ => {}
@@ -366,19 +381,34 @@ impl AppView {
             Msg::Counts(Err(e)) | Msg::Tags(Err(e)) | Msg::Folders(Err(e)) => {
                 self.show_notice(e);
             }
-            Msg::SearchPreviewDetail { id, library_gen, request_id, result } => {
+            Msg::SearchPreviewDetail {
+                id,
+                library_gen,
+                request_id,
+                result,
+            } => {
                 self.apply_search_preview_detail(id, library_gen, request_id, result, cx);
             }
             Msg::Item { id, item, exif } => {
                 // 阅读器常开时不受选中门控：导出自动关联后立即回填 Quiet 指针。
                 if let (Some(clip), Ok(it)) = (&mut self.clip_reader, &item) {
-                    if clip.item.as_ref().is_some_and(|current| current.id == it.id) {
+                    if clip
+                        .item
+                        .as_ref()
+                        .is_some_and(|current| current.id == it.id)
+                    {
                         if let Some(current) = clip.item.as_mut() {
                             current.quiet_doc = it.quiet_doc.clone();
                         }
                     }
                 }
-                if self.collection.selection.first().map(|s| s == &id).unwrap_or(false) {
+                if self
+                    .collection
+                    .selection
+                    .first()
+                    .map(|s| s == &id)
+                    .unwrap_or(false)
+                {
                     match item {
                         Ok(mut it) => {
                             // 评分在飞期间，条目加载回包不得用旧评分覆盖乐观值。
@@ -386,8 +416,7 @@ impl AppView {
                             let wants_sources =
                                 it.kind == ItemKind::Image && !it.sources.is_empty();
                             let item_id = it.id.clone();
-                            self.collection.sel_item =
-                                Some((id, it, exif.and_then(|e| e.ok())));
+                            self.collection.sel_item = Some((id, it, exif.and_then(|e| e.ok())));
                             if wants_sources {
                                 self.request_item_sources(&item_id, cx);
                             } else {
@@ -405,9 +434,10 @@ impl AppView {
                 self.article_meta_pending.remove(&id);
                 match result {
                     Ok((item, dir)) => {
-                        let cover = item.cover.as_ref().and_then(|rel| {
-                            dir.as_ref().map(|d| d.join(rel.replace('\\', "/")))
-                        });
+                        let cover = item
+                            .cover
+                            .as_ref()
+                            .and_then(|rel| dir.as_ref().map(|d| d.join(rel.replace('\\', "/"))));
                         let meta = ArticleMeta {
                             author: item.author.clone(),
                             published_at: item.published_at.clone(),
@@ -476,7 +506,13 @@ impl AppView {
                 result,
             } => {
                 self.apply_article_image_adopted(
-                    library_gen, request_id, article_id, dest, copy, result, cx,
+                    library_gen,
+                    request_id,
+                    article_id,
+                    dest,
+                    copy,
+                    result,
+                    cx,
                 );
             }
             Msg::ArticleImageRestored {
@@ -488,7 +524,13 @@ impl AppView {
                 result,
             } => {
                 self.apply_article_image_restored(
-                    library_gen, request_id, article_id, dest, item_id, result, cx,
+                    library_gen,
+                    request_id,
+                    article_id,
+                    dest,
+                    item_id,
+                    result,
+                    cx,
                 );
             }
             _ => unreachable!("message dispatched to wrong handler"),

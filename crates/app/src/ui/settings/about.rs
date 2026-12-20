@@ -2,12 +2,11 @@
 
 use super::rows::*;
 use super::*;
-use std::sync::{Arc, OnceLock};
 use crate::palette::alpha_mul;
+use std::sync::{Arc, OnceLock};
 
 /// 关于页品牌图标：编译期嵌入仓库正式图标，安装目录缺失资源文件也能显示。
-const BRAND_ICON_PNG: &[u8] =
-    include_bytes!("../../../../../assets/icons/fullfold-512.png");
+const BRAND_ICON_PNG: &[u8] = include_bytes!("../../../../../assets/icons/fullfold-512.png");
 
 pub(super) fn brand_icon() -> Arc<Image> {
     static ICON: OnceLock<Arc<Image>> = OnceLock::new();
@@ -16,7 +15,12 @@ pub(super) fn brand_icon() -> Arc<Image> {
 }
 
 fn status_dot(color: Hsla) -> Div {
-    div().w(px(7.)).h(px(7.)).flex_shrink_0().rounded(px(4.)).bg(color)
+    div()
+        .w(px(7.))
+        .h(px(7.))
+        .flex_shrink_0()
+        .rounded(px(4.))
+        .bg(color)
 }
 
 fn progress_bar(s: &SettingsStyle, fraction: Option<f32>) -> Div {
@@ -150,7 +154,7 @@ impl AppView {
 
     pub(super) fn render_settings_about(&mut self, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
-        let s = SettingsStyle::for_palette(p.is_dark);
+        let s = SettingsStyle::dialog(p.is_dark);
         // 展示串：开发版带 `-dev+g<短 sha>[.dirty]`；与内置亮点匹配仍用包版本。
         let version = crate::version::display();
         let pkg_version = env!("CARGO_PKG_VERSION");
@@ -160,7 +164,8 @@ impl AppView {
         let failure = update::failure_view(&state, update::installer_file_exists(&state));
         let ok = ok_text(&s);
         let red = p.danger;
-        let current_running = crate::i18n::tf("当前运行 v{version}", &[("version", version.clone())]);
+        let current_running =
+            crate::i18n::tf("当前运行 v{version}", &[("version", version.clone())]);
 
         // ---- 1. 软件更新：状态行 + 主动作（失败态行下同底微沉可展开技术详情） ----
         let mut info = v_flex()
@@ -215,15 +220,21 @@ impl AppView {
                             .child(current_running.clone()),
                     );
                 ctl = ctl.child(
-                    button_shell(&s, "set:upd:act", SettingsButtonKind::Primary, self.hover_value("set:upd:act"), true)
-                        .child(crate::i18n::t("检查更新"))
-                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                            this.set_hover_target("set:upd:act", if *h { 1. } else { 0. });
-                            cx.notify();
-                        }))
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.check_updates(true, false, cx);
-                        })),
+                    button_shell(
+                        &s,
+                        "set:upd:act",
+                        SettingsButtonKind::Primary,
+                        self.hover_value("set:upd:act"),
+                        true,
+                    )
+                    .child(crate::i18n::t("检查更新"))
+                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                        this.set_hover_target("set:upd:act", if *h { 1. } else { 0. });
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.check_updates(true, false, cx);
+                    })),
                 );
             }
             UpdateState::Checking => {
@@ -264,15 +275,21 @@ impl AppView {
                             .child(current_running),
                     );
                 ctl = ctl.child(
-                    button_shell(&s, "set:upd:act", SettingsButtonKind::Primary, self.hover_value("set:upd:act"), true)
-                        .child(crate::i18n::t("检查更新"))
-                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                            this.set_hover_target("set:upd:act", if *h { 1. } else { 0. });
-                            cx.notify();
-                        }))
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.check_updates(true, false, cx);
-                        })),
+                    button_shell(
+                        &s,
+                        "set:upd:act",
+                        SettingsButtonKind::Primary,
+                        self.hover_value("set:upd:act"),
+                        true,
+                    )
+                    .child(crate::i18n::t("检查更新"))
+                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                        this.set_hover_target("set:upd:act", if *h { 1. } else { 0. });
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.check_updates(true, false, cx);
+                    })),
                 );
             }
             UpdateState::Available(offer) => {
@@ -304,15 +321,21 @@ impl AppView {
                             .child(crate::i18n::t("点击后自动下载并完成更新重启")),
                     );
                 ctl = ctl.child(
-                    button_shell(&s, "set:upd:act", SettingsButtonKind::Primary, self.hover_value("set:upd:act"), true)
-                        .child(crate::i18n::t("立即更新"))
-                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                            this.set_hover_target("set:upd:act", if *h { 1. } else { 0. });
-                            cx.notify();
-                        }))
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.download_update(cx);
-                        })),
+                    button_shell(
+                        &s,
+                        "set:upd:act",
+                        SettingsButtonKind::Primary,
+                        self.hover_value("set:upd:act"),
+                        true,
+                    )
+                    .child(crate::i18n::t("立即更新"))
+                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                        this.set_hover_target("set:upd:act", if *h { 1. } else { 0. });
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.download_update(cx);
+                    })),
                 );
             }
             UpdateState::Downloading {
@@ -352,27 +375,28 @@ impl AppView {
                             ),
                             None => crate::video_intake::bytes_label(*received),
                         };
-                        col.child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(s.text2)
-                                .child(sub),
-                        )
+                        col.child(div().text_size(px(11.)).text_color(s.text2).child(sub))
                     })
                     .child(progress_bar(
                         &s,
                         update::download_progress(*received, *total),
                     ));
                 ctl = ctl.child(
-                    button_shell(&s, "set:upd:act", SettingsButtonKind::Secondary, self.hover_value("set:upd:act"), true)
-                        .child(crate::i18n::t("取消"))
-                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                            this.set_hover_target("set:upd:act", if *h { 1. } else { 0. });
-                            cx.notify();
-                        }))
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.cancel_update_download(cx);
-                        })),
+                    button_shell(
+                        &s,
+                        "set:upd:act",
+                        SettingsButtonKind::Secondary,
+                        self.hover_value("set:upd:act"),
+                        true,
+                    )
+                    .child(crate::i18n::t("取消"))
+                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                        this.set_hover_target("set:upd:act", if *h { 1. } else { 0. });
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.cancel_update_download(cx);
+                    })),
                 );
             }
             UpdateState::Verifying { offer } => {
@@ -389,15 +413,21 @@ impl AppView {
                     )
                     .child(progress_bar(&s, Some(1.0)));
                 ctl = ctl.child(
-                    button_shell(&s, "set:upd:act", SettingsButtonKind::Secondary, self.hover_value("set:upd:act"), true)
-                        .child(crate::i18n::t("取消"))
-                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                            this.set_hover_target("set:upd:act", if *h { 1. } else { 0. });
-                            cx.notify();
-                        }))
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.cancel_update_download(cx);
-                        })),
+                    button_shell(
+                        &s,
+                        "set:upd:act",
+                        SettingsButtonKind::Secondary,
+                        self.hover_value("set:upd:act"),
+                        true,
+                    )
+                    .child(crate::i18n::t("取消"))
+                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                        this.set_hover_target("set:upd:act", if *h { 1. } else { 0. });
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.cancel_update_download(cx);
+                    })),
                 );
             }
             UpdateState::Installing { version, .. } => {
@@ -458,15 +488,23 @@ impl AppView {
                             .child(crate::i18n::t("点击即可静默替换并重启")),
                     );
                 ctl = ctl.child(
-                    button_shell(&s, "set:upd:act", SettingsButtonKind::Primary, self.hover_value("set:upd:act"), true)
-                        .child(crate::i18n::t("立即重启更新"))
-                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                            this.set_hover_target("set:upd:act", if *h { 1. } else { 0. });
-                            cx.notify();
-                        }))
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    button_shell(
+                        &s,
+                        "set:upd:act",
+                        SettingsButtonKind::Primary,
+                        self.hover_value("set:upd:act"),
+                        true,
+                    )
+                    .child(crate::i18n::t("立即重启更新"))
+                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                        this.set_hover_target("set:upd:act", if *h { 1. } else { 0. });
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(
+                        |this, _: &ClickEvent, window, cx| {
                             this.restart_update_now(window, cx);
-                        })),
+                        },
+                    )),
                 );
             }
             UpdateState::Ready { version, .. } => {
@@ -495,15 +533,21 @@ impl AppView {
                             .child(crate::i18n::t("便携版请打开安装包完成安装")),
                     );
                 ctl = ctl.child(
-                    button_shell(&s, "set:upd:act", SettingsButtonKind::Primary, self.hover_value("set:upd:act"), true)
-                        .child(crate::i18n::t("打开安装包"))
-                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                            this.set_hover_target("set:upd:act", if *h { 1. } else { 0. });
-                            cx.notify();
-                        }))
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.open_ready_installer(cx);
-                        })),
+                    button_shell(
+                        &s,
+                        "set:upd:act",
+                        SettingsButtonKind::Primary,
+                        self.hover_value("set:upd:act"),
+                        true,
+                    )
+                    .child(crate::i18n::t("打开安装包"))
+                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                        this.set_hover_target("set:upd:act", if *h { 1. } else { 0. });
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.open_ready_installer(cx);
+                    })),
                 );
             }
             UpdateState::InstallFailed { .. } | UpdateState::Failed(_) => {
@@ -537,13 +581,20 @@ impl AppView {
                     if view.can_open_installer {
                         let path = view.installer_path.clone();
                         ctl = ctl.child(
-                            button_shell(&s, "set:upd:open", SettingsButtonKind::Secondary, self.hover_value("set:upd:open"), true)
-                                .child(crate::i18n::t("打开安装包"))
-                                .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                                    this.set_hover_target("set:upd:open", if *h { 1. } else { 0. });
-                                    cx.notify();
-                                }))
-                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            button_shell(
+                                &s,
+                                "set:upd:open",
+                                SettingsButtonKind::Secondary,
+                                self.hover_value("set:upd:open"),
+                                true,
+                            )
+                            .child(crate::i18n::t("打开安装包"))
+                            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                this.set_hover_target("set:upd:open", if *h { 1. } else { 0. });
+                                cx.notify();
+                            }))
+                            .on_click(cx.listener(
+                                move |this, _: &ClickEvent, _, cx| {
                                     if let Some(path) = path.as_deref()
                                         && !update::open_installer(path)
                                     {
@@ -555,30 +606,46 @@ impl AppView {
                                         );
                                     }
                                     cx.notify();
-                                })),
+                                },
+                            )),
                         );
                     }
                     ctl = ctl.child(
-                        ghost_button(&s, "set:upd:site", crate::i18n::t("前往官网"), self.hover_value("set:upd:site"))
-                            .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                                this.set_hover_target("set:upd:site", if *h { 1. } else { 0. });
-                                cx.notify();
-                            }))
-                            .on_click(cx.listener(|_this, _: &ClickEvent, _, cx| {
+                        ghost_button(
+                            &s,
+                            "set:upd:site",
+                            crate::i18n::t("前往官网"),
+                            self.hover_value("set:upd:site"),
+                        )
+                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                            this.set_hover_target("set:upd:site", if *h { 1. } else { 0. });
+                            cx.notify();
+                        }))
+                        .on_click(cx.listener(
+                            |_this, _: &ClickEvent, _, cx| {
                                 update::open_website();
                                 cx.notify();
-                            })),
+                            },
+                        )),
                     );
                     ctl = ctl.child(
-                        button_shell(&s, "set:upd:act", SettingsButtonKind::Primary, self.hover_value("set:upd:act"), true)
-                            .child(crate::i18n::t("重试"))
-                            .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                                this.set_hover_target("set:upd:act", if *h { 1. } else { 0. });
-                                cx.notify();
-                            }))
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        button_shell(
+                            &s,
+                            "set:upd:act",
+                            SettingsButtonKind::Primary,
+                            self.hover_value("set:upd:act"),
+                            true,
+                        )
+                        .child(crate::i18n::t("重试"))
+                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                            this.set_hover_target("set:upd:act", if *h { 1. } else { 0. });
+                            cx.notify();
+                        }))
+                        .on_click(cx.listener(
+                            |this, _: &ClickEvent, _, cx| {
                                 this.retry_update_failure(cx);
-                            })),
+                            },
+                        )),
                     );
                 }
             }
@@ -609,7 +676,8 @@ impl AppView {
             );
             cx.notify();
         }));
-        let mut update_rows: Vec<Div> = vec![div().child(auto_row), setting_row_custom(&s, info, ctl)];
+        let mut update_rows: Vec<Div> =
+            vec![div().child(auto_row), setting_row_custom(&s, info, ctl)];
         if let Some(raw) = raw_detail {
             update_rows.push(self.about_failure_detail(&s, raw, detail_open, cx));
         }
@@ -644,17 +712,19 @@ impl AppView {
                     cx.notify();
                 }))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.updates.version_history_open = if expanded {
-                        None
-                    } else {
-                        Some(latest.version)
-                    };
+                    this.updates.version_history_open =
+                        if expanded { None } else { Some(latest.version) };
                     cx.notify();
                 })),
             );
             update_rows.push(history_row);
             if expanded {
-                let mut panel = v_flex().w_full().min_w(px(0.)).px(px(12.)).pb(px(10.)).gap(px(5.));
+                let mut panel = v_flex()
+                    .w_full()
+                    .min_w(px(0.))
+                    .px(px(12.))
+                    .pb(px(10.))
+                    .gap(px(5.));
                 for highlight in latest.highlights {
                     panel = panel.child(
                         h_flex()

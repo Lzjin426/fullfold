@@ -1,6 +1,4 @@
-//! 设置页 oil-ui-pro 原语：紧凑 Quiet 节奏（行高 40px / 分组间距 15px / 控件统一 28px）、
-//! 深墨分组标题、无边框微明度整组面块、贴字下拉触发与自适应浮层、中性分段、墨黑开关与成对按钮。
-
+//! 设置行与共享控件。
 use super::style::SettingsStyle;
 use super::*;
 use crate::palette::{alpha_mul, mix, transparent};
@@ -8,9 +6,9 @@ use crate::palette::{alpha_mul, mix, transparent};
 /// 设置页行尾交互控件统一视觉高度（按钮 / 下拉触发器 / 分段槽总高 / 单行输入框）。
 pub(crate) const CONTROL_H: f32 = 28.0;
 /// 按钮、下拉触发器与单行输入框统一圆角。
-pub(crate) const CONTROL_RADIUS: f32 = 8.0;
+pub(crate) const CONTROL_RADIUS: f32 = crate::palette::RADIUS_CONTROL;
 /// 行尾交互控件统一字号。
-pub(crate) const CONTROL_FONT_SIZE: f32 = 12.0;
+pub(crate) const CONTROL_FONT_SIZE: f32 = crate::ui::metrics::TEXT_CAPTION;
 /// 分段槽外圆角。
 pub(crate) const SEG_RADIUS: f32 = 9.0;
 /// 分段槽内边距（上下各 2px + 滑块 24px = 总高 28px）。
@@ -20,9 +18,9 @@ pub(crate) const SEG_THUMB_H: f32 = 24.0;
 /// 分段槽内部滑块圆角。
 pub(crate) const SEG_THUMB_RADIUS: f32 = 6.0;
 /// 设置页普通单行最小高度（紧凑节奏，约 40px）。
-pub(crate) const ROW_MIN_H: f32 = 49.0;
-/// 设置页分组之间纵向间距（15px）。
-pub(crate) const SECTION_GAP: f32 = 22.0;
+pub(crate) const ROW_MIN_H: f32 = 41.0;
+/// 设置页分组之间纵向间距（18px）。
+pub(crate) const SECTION_GAP: f32 = 18.0;
 
 /// 设置页控件宽度分档（单一真相源，杜绝各子页手写散落宽度）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,7 +55,7 @@ impl ControlWidth {
     }
 }
 
-/// 分组标题：中性次文字 12px 中粗，紧贴卡片正上方 8px。
+/// 分组标题：中性次文字 12px 中粗，紧贴卡片正上方 5px。
 pub(super) fn group_label(text: &str, s: &SettingsStyle) -> Div {
     div()
         .pl(px(3.))
@@ -67,53 +65,46 @@ pub(super) fn group_label(text: &str, s: &SettingsStyle) -> Div {
         .child(text.to_string())
 }
 
-/// 13px 圆角、纯白 / 炭灰卡片的整组面块：浅色微浮、深色仅留 1px 细边。
+/// 13px 圆角、纯白 / 炭灰卡片的整组面块：设置内无阴影。
 pub(crate) fn group_surface(s: &SettingsStyle) -> Div {
     v_flex()
         .rounded(px(13.))
         .bg(s.group_bg)
         .shadow(s.group_shadow.clone())
-        .px(px(15.))
-        .py(px(2.))
+        .px(px(s.group_padding.0))
+        .py(px(s.group_padding.1))
 }
 
-/// 连接 / 存储 / 插件 / 高级页的应用行图标块：36px 圆角方块 + 细描边 + 中性图标。
+/// 设置行采用独立图标，保留应用自身标志。
 pub(crate) fn app_tile(s: &SettingsStyle, icon: IconName) -> Div {
-    div()
-        .w(px(36.))
-        .h(px(36.))
-        .flex_shrink_0()
-        .rounded(px(10.))
-        .bg(s.control_bg)
-        .border_1()
-        .border_color(s.border_soft)
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(icon_el(icon, 18., s.text2))
+    div().flex_shrink_0().child(icon_el(icon, 17., s.text2))
 }
 
-/// 应用行左侧信息：图标块 + 14px 半粗体主标题 + 可选多行说明。
 pub(crate) fn app_row_info_icon(
     s: &SettingsStyle,
     icon: IconName,
     title: impl Into<String>,
     descs: impl IntoIterator<Item = String>,
 ) -> Div {
-    let mut col = v_flex()
-        .flex_1()
-        .min_w(px(0.))
-        .gap(px(2.))
-        .child(
-            div()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .text_size(px(14.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(s.text_strong)
-                .child(title.into()),
-        );
+    app_row_info(s, app_tile(s, icon), title, descs)
+}
+
+pub(super) fn app_row_info(
+    s: &SettingsStyle,
+    icon: impl IntoElement,
+    title: impl Into<String>,
+    descs: impl IntoIterator<Item = String>,
+) -> Div {
+    let mut col = v_flex().flex_1().min_w(px(0.)).gap(px(1.)).child(
+        div()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_ellipsis()
+            .text_size(px(13.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(s.text_strong)
+            .child(title.into()),
+    );
     for desc in descs {
         col = col.child(
             div()
@@ -121,7 +112,7 @@ pub(crate) fn app_row_info_icon(
                 .whitespace_nowrap()
                 .text_ellipsis()
                 .text_size(px(11.5))
-                .line_height(relative(1.55))
+                .line_height(relative(1.36))
                 .text_color(s.text2)
                 .child(desc),
         );
@@ -131,7 +122,7 @@ pub(crate) fn app_row_info_icon(
         .min_w(px(0.))
         .items_center()
         .gap(px(11.))
-        .child(app_tile(s, icon))
+        .child(icon)
         .child(col)
 }
 
@@ -169,7 +160,10 @@ pub(super) fn section(label: &str, s: &SettingsStyle, rows: Vec<Div>) -> Div {
                 .child(row);
         }
     }
-    v_flex().gap(px(8.)).child(group_label(label, s)).child(surface)
+    v_flex()
+        .gap(px(5.))
+        .child(group_label(label, s))
+        .child(surface)
 }
 
 /// 设置项左侧信息：标题 13px + 可选单行说明（11.5px，超长省略不溢出）。
@@ -183,20 +177,16 @@ pub(crate) fn row_info_lines(
     title: impl Into<String>,
     descs: impl IntoIterator<Item = String>,
 ) -> Div {
-    let mut info = v_flex()
-        .flex_1()
-        .min_w(px(0.))
-        .gap(px(2.))
-        .child(
-            div()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .text_size(px(13.))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(s.text)
-                .child(title.into()),
-        );
+    let mut info = v_flex().flex_1().min_w(px(0.)).gap(px(1.)).child(
+        div()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_ellipsis()
+            .text_size(px(13.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(s.text)
+            .child(title.into()),
+    );
     for desc in descs {
         info = info.child(
             div()
@@ -204,7 +194,7 @@ pub(crate) fn row_info_lines(
                 .whitespace_nowrap()
                 .text_ellipsis()
                 .text_size(px(11.5))
-                .line_height(relative(1.55))
+                .line_height(relative(1.36))
                 .text_color(s.text2)
                 .child(desc),
         );
@@ -221,16 +211,12 @@ fn row_control(ctl: impl IntoElement) -> Div {
 }
 
 /// 单行设置项：左信息、右控件；分隔线由 `section` 在行间统一内缩插入。
-pub(super) fn setting_row_custom(
-    _s: &SettingsStyle,
-    info: Div,
-    ctl: impl IntoElement,
-) -> Div {
+pub(super) fn setting_row_custom(_s: &SettingsStyle, info: Div, ctl: impl IntoElement) -> Div {
     h_flex()
         .relative()
         .items_center()
         .justify_between()
-        .gap(px(13.))
+        .gap(px(9.))
         .min_h(px(ROW_MIN_H))
         .py(px(9.))
         .child(info)
@@ -250,7 +236,7 @@ pub(super) fn setting_row_clickable_custom(
         .cursor_pointer()
         .items_center()
         .justify_between()
-        .gap(px(13.))
+        .gap(px(9.))
         .min_h(px(ROW_MIN_H))
         .py(px(9.))
         .child(info)
@@ -285,7 +271,7 @@ pub(crate) enum SettingsButtonKind {
     Danger,
 }
 
-/// 设置页按钮外壳：高 28 / 左右 10 / 7px 圆角。
+/// 设置行沿用通用按钮外壳，使用紧凑尺寸。
 /// 次按钮白底/暗灰底轻描边，主按钮纯墨黑（暗色纯白），悬停仅微调描边与文字。
 pub(crate) fn button_shell(
     s: &SettingsStyle,
@@ -329,23 +315,22 @@ pub(crate) fn button_shell(
             None,
         ),
     };
-    let mut btn = h_flex()
-        .id(id.to_string())
-        .relative()
-        .h(px(CONTROL_H))
-        .px(px(11.))
-        .rounded(px(CONTROL_RADIUS))
-        .bg(bg)
-        .items_center()
-        .justify_center()
-        .gap(px(5.))
-        .text_size(px(CONTROL_FONT_SIZE))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(fg);
+    let mut btn = crate::ui::widgets::button_surface(
+        id,
+        s.is_dark,
+        !matches!(kind, SettingsButtonKind::Ghost),
+        enabled,
+    )
+    .h(px(CONTROL_H))
+    .px(px(11.))
+    .rounded(px(CONTROL_RADIUS))
+    .text_size(px(CONTROL_FONT_SIZE))
+    .bg(bg)
+    .text_color(fg);
     if let Some(border) = border {
         btn = btn.border_1().border_color(border);
     }
-    if enabled { btn.cursor_pointer() } else { btn }
+    btn.when(!enabled, |d| d.opacity(0.65))
 }
 
 pub(crate) fn small_button(
@@ -383,7 +368,7 @@ pub(crate) fn input_shell(s: &SettingsStyle, width: ControlWidth) -> Div {
 }
 
 /// 贴字下拉触发器（28px 高 / 7px 圆角 / 12.5px 字号，文字与箭头间隔 6px，无多余中间留白）。
-pub(super) fn select_trigger(
+pub(crate) fn select_trigger(
     s: &SettingsStyle,
     id: &str,
     label: impl Into<String>,
@@ -402,7 +387,7 @@ pub(super) fn select_trigger(
 }
 
 /// 统一下拉选项行（28px 高 / 12.5px 字号，选项单行自适应撑宽，选中项右侧带勾）。
-pub(super) fn select_option_row(
+pub(crate) fn select_option_row(
     s: &SettingsStyle,
     key: &str,
     label: impl Into<String>,
@@ -419,11 +404,13 @@ pub(super) fn select_option_row(
         })
         .text_color(if active { s.text_strong } else { s.text })
         .child(div().flex_1().whitespace_nowrap().child(label.into()))
-        .when(active, |d| d.child(icon_el(IconName::Check, 12., s.text_strong)))
+        .when(active, |d| {
+            d.child(icon_el(IconName::Check, 12., s.text_strong))
+        })
 }
 
 /// 统一悬浮下拉面板（脱离文档流 + deferred 顶层渲染，不推开下方设置行）。
-pub(super) fn select_popover(
+pub(crate) fn select_popover(
     s: &SettingsStyle,
     rows: impl IntoIterator<Item = Stateful<Div>>,
 ) -> AnyElement {
@@ -481,37 +468,7 @@ pub(crate) fn neutral_seg_option(
 
 /// 单色墨黑开关（与导出弹窗 mono_switch 同源）：浅色墨黑配白点，暗色纯白配深点。
 pub(crate) fn ink_switch(s: &SettingsStyle, on: bool) -> Div {
-    let track = if on { s.switch_on } else { s.switch_off };
-    let border = if on {
-        crate::palette::transparent()
-    } else {
-        s.switch_off_border
-    };
-    let knob = if on {
-        s.switch_knob
-    } else {
-        s.switch_off_knob
-    };
-    div()
-        .w(px(33.))
-        .h(px(20.))
-        .flex_shrink_0()
-        .rounded(px(crate::palette::RADIUS_PILL))
-        .border_1()
-        .border_color(border)
-        .p(px(1.))
-        .bg(track)
-        .flex()
-        .items_center()
-        .when(on, |d| d.justify_end())
-        .child(
-            div()
-                .w(px(16.))
-                .h(px(16.))
-                .rounded(px(crate::palette::RADIUS_PILL))
-                .bg(knob)
-                .shadow(s.knob_shadow.clone()),
-        )
+    crate::ui::widgets::ink_toggle(s.is_dark, on)
 }
 
 /// 数字步进器按钮（正文字号 ±）：无边框方钮，与 24px 分段滑块同高，悬停浮淡底。

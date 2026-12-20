@@ -29,11 +29,13 @@ const CLIPS_SYSTEM_NAVS: [(&str, IconName, NavSel); 3] = [
 
 /// 侧栏行统一左内边距、图标槽与图标/文字间距；三组行共用同一套轴线。
 const SIDEBAR_ROW_PAD: f32 = 10.0;
-const SIDEBAR_ICON_SLOT: f32 = 16.0;
-const SIDEBAR_ROW_GAP: f32 = 8.0;
+const SIDEBAR_ICON_SLOT: f32 = metrics::ICON_TOOLBAR;
+const SIDEBAR_ROW_GAP: f32 = metrics::SPACE_8;
 
 /// 空回收站不弹出没有条目的右键空壳。
-fn should_open_trash_nav_menu(trash_total: usize) -> bool { trash_total > 0 }
+fn should_open_trash_nav_menu(trash_total: usize) -> bool {
+    trash_total > 0
+}
 
 /// 底部极简栏几何：左右内边距、右侧「主题 / 设置」按钮尺寸与间距。
 const BOTTOM_BAR_PAD_X: f32 = 10.0;
@@ -46,7 +48,8 @@ const BOTTOM_BAR_GAP: f32 = 4.0;
 /// 窄侧栏下限为 0。`extra_actions` 为圆徽等额外动作数（0 或 1）。
 fn bottom_bar_library_width(sidebar_width: f32, extra_actions: usize) -> f32 {
     let count = 2 + extra_actions;
-    let actions = BOTTOM_BAR_ACTION_SIZE * count as f32 + BOTTOM_BAR_ACTION_GAP * (count - 1) as f32;
+    let actions =
+        BOTTOM_BAR_ACTION_SIZE * count as f32 + BOTTOM_BAR_ACTION_GAP * (count - 1) as f32;
     (sidebar_width - BOTTOM_BAR_PAD_X * 2.0 - BOTTOM_BAR_GAP - actions).max(0.0)
 }
 
@@ -89,6 +92,34 @@ fn web_traffic_lights() -> Div {
         .child(dot(0x28C840, crate::palette::with_alpha(0x1AAB29, 0.85)))
 }
 
+fn row_label(selected: bool, color: Hsla) -> Div {
+    t_body()
+        .flex_1()
+        .min_w(px(0.))
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_ellipsis()
+        .when(selected, |d| d.font_weight(FontWeight::MEDIUM))
+        .text_color(color)
+}
+
+fn row_count(p: &crate::palette::Palette, count: usize) -> Div {
+    t_caption()
+        .flex_shrink_0()
+        .text_size(px(metrics::TEXT_BADGE))
+        .text_color(crate::palette::sidebar_section_text(p))
+        .child(fmt_num(count))
+}
+
+fn row_icon(icon: IconName, size: f32, color: Hsla) -> Div {
+    h_flex()
+        .w(px(SIDEBAR_ICON_SLOT))
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .child(icon_el(icon, size, color))
+}
+
 impl AppView {
     fn row_shell(
         &self,
@@ -100,22 +131,27 @@ impl AppView {
     ) -> Stateful<Div> {
         let p = self.palette;
         let bg = if selected {
-            crate::palette::sidebar_active(&p, fullscreen)
+            alpha_mul(
+                crate::palette::sidebar_active(&p, fullscreen),
+                0.84 + 0.16 * hover,
+            )
         } else if hover > 0.001 {
-            alpha_mul(p.hover, hover)
+            alpha_mul(p.hover, 0.76 * hover)
         } else {
             transparent()
         };
         div()
             .id(key.to_string())
             .relative()
-            .h(px(31.))
+            .h(px(metrics::CONTROL_STD))
             .flex_shrink_0()
-            .pl(px(SIDEBAR_ROW_PAD + indent))
-            .pr(px(SIDEBAR_ROW_PAD))
+            // 焦点和拖入只换边框颜色，文字与计数不随状态移动。
+            .border_1()
+            .border_color(transparent())
+            .pl(px(SIDEBAR_ROW_PAD + indent - 1.))
+            .pr(px(SIDEBAR_ROW_PAD - 1.))
             .rounded(px(crate::palette::RADIUS_CONTROL))
             .bg(bg)
-            .when(selected, |d| d.shadow(crate::ui::widgets::seg_thumb_shadow(p.is_dark)))
             .flex()
             .items_center()
             .gap(px(SIDEBAR_ROW_GAP))
@@ -123,7 +159,14 @@ impl AppView {
     }
 
     fn capsule_icon_btn(&self, key: &str, icon: IconName, active: bool) -> Stateful<Div> {
-        pill_icon_btn_shell(key, icon, active, true, self.hover_value(key), &self.palette)
+        pill_icon_btn_shell(
+            key,
+            icon,
+            active,
+            true,
+            self.hover_value(key),
+            &self.palette,
+        )
     }
 
     pub fn render_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -152,7 +195,10 @@ impl AppView {
             return outer;
         }
 
-        let mut inner = v_flex().w(px(self.chrome.sidebar_w)).h_full().flex_shrink_0();
+        let mut inner = v_flex()
+            .w(px(self.chrome.sidebar_w))
+            .h_full()
+            .flex_shrink_0();
 
         let nav = self.navigation.nav.clone();
         let row_text_default = crate::palette::sidebar_row_text(&p);
@@ -170,7 +216,8 @@ impl AppView {
             let mut import_btn = self.capsule_icon_btn(
                 "side:import",
                 IconName::Plus,
-                self.navigation.popup == Some(PopupKind::ImportMenu) && self.navigation.popup_anchor_left,
+                self.navigation.popup == Some(PopupKind::ImportMenu)
+                    && self.navigation.popup_anchor_left,
             );
             #[cfg(feature = "devtools")]
             {
@@ -188,12 +235,17 @@ impl AppView {
                     }
                     cx.notify();
                 }))
-                .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                    this.tip_press("sidebar", "side:import");
-                    cx.notify();
-                }))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                        this.tip_press("sidebar", "side:import");
+                        cx.notify();
+                    }),
+                )
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    if this.navigation.popup == Some(PopupKind::ImportMenu) && this.navigation.popup_anchor_left {
+                    if this.navigation.popup == Some(PopupKind::ImportMenu)
+                        && this.navigation.popup_anchor_left
+                    {
                         this.close_popup();
                     } else {
                         this.open_popup(PopupKind::ImportMenu, true);
@@ -210,7 +262,8 @@ impl AppView {
                 None,
             );
             let collapse_shortcut = crate::ui::shortcuts::command_combo_label("panel.sidebar");
-            let collapse_btn = self.capsule_icon_btn("side:collapse", IconName::PanelLeft, false)
+            let collapse_btn = self
+                .capsule_icon_btn("side:collapse", IconName::PanelLeft, false)
                 .on_hover(cx.listener(|this, h: &bool, _, cx| {
                     this.set_hover_target("side:collapse", if *h { 1. } else { 0. });
                     if *h {
@@ -220,10 +273,13 @@ impl AppView {
                     }
                     cx.notify();
                 }))
-                .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                    this.tip_press("sidebar", "side:collapse");
-                    cx.notify();
-                }))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                        this.tip_press("sidebar", "side:collapse");
+                        cx.notify();
+                    }),
+                )
                 .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
                     this.set_sidebar_collapsed(true);
                     cx.notify();
@@ -395,25 +451,13 @@ impl AppView {
             let danger_soft = alpha_mul(danger, 0.14);
             let row = self
                 .row_shell(key, 0., selected, hover, fullscreen)
-                .child(icon_el(
+                .child(row_icon(
                     IconName::Trash,
                     SIDEBAR_ICON_SLOT,
                     if selected { p.text } else { p.text_secondary },
                 ))
-                .child(
-                    div()
-                        .flex_1()
-                        .text_size(px(13.))
-                        .when(selected, |d| d.font_weight(FontWeight::MEDIUM))
-                        .text_color(fg)
-                        .child(crate::i18n::t("回收站")),
-                )
-                .child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(crate::palette::sidebar_section_text(&p))
-                        .child(fmt_num(self.collection.counts.trashed)),
-                )
+                .child(row_label(selected, fg).child(crate::i18n::t("回收站")))
+                .child(row_count(&p, self.collection.counts.trashed))
                 .drag_over::<DragItems>(move |s, _, _, _| s.bg(danger_soft).border_color(danger))
                 .on_drop(cx.listener(|this, drag: &DragItems, _, cx| {
                     this.request_trash(drag.ids.clone(), cx);
@@ -444,10 +488,7 @@ impl AppView {
                 v_flex()
                     .flex_shrink_0()
                     .px(px(10.))
-                    .pt(px(6.))
-                    .pb(px(4.))
-                    .border_t_1()
-                    .border_color(alpha_mul(p.divider, 0.7))
+                    .py(px(metrics::SPACE_6))
                     .child(row),
             );
         }
@@ -482,7 +523,9 @@ impl AppView {
 
             inner = inner.child(
                 h_flex()
-                    .h(px(44.))
+                    .h(px(50.))
+                    .border_t_1()
+                    .border_color(alpha_mul(p.divider, 0.7))
                     .flex_shrink_0()
                     .px(px(BOTTOM_BAR_PAD_X))
                     .items_center()
@@ -494,7 +537,10 @@ impl AppView {
                         div()
                             .flex_1()
                             .min_w(px(0.))
-                            .max_w(px(bottom_bar_library_width(self.chrome.sidebar_w, extra_actions)))
+                            .max_w(px(bottom_bar_library_width(
+                                self.chrome.sidebar_w,
+                                extra_actions,
+                            )))
                             .flex()
                             .items_center()
                             .child(
@@ -505,20 +551,21 @@ impl AppView {
                                     .max_w_full()
                                     .min_w(px(0.))
                                     .px(px(8.))
-                                    .rounded(px(8.))
+                                    .rounded(px(crate::palette::RADIUS_CONTROL))
                                     .bg(alpha_mul(p.hover, hover))
                                     .flex()
                                     .items_center()
                                     .gap(px(6.))
                                     .cursor_pointer()
-                                    .child(crate::ui::shared::tile_rects::tile_rect_probe(&self.navigation.tile_rects, "nav:library".into()))
-                                    .child(
-                                        div().flex_shrink_0().child(icon_el(
-                                            IconName::Folders,
-                                            metrics::ICON_TOOLBAR,
-                                            p.text_secondary,
-                                        )),
-                                    )
+                                    .child(crate::ui::shared::tile_rects::tile_rect_probe(
+                                        &self.navigation.tile_rects,
+                                        "nav:library".into(),
+                                    ))
+                                    .child(div().flex_shrink_0().child(icon_el(
+                                        IconName::Folders,
+                                        metrics::ICON_TOOLBAR,
+                                        p.text_secondary,
+                                    )))
                                     .child(
                                         div()
                                             .min_w(px(0.))
@@ -526,18 +573,16 @@ impl AppView {
                                             .overflow_hidden()
                                             .whitespace_nowrap()
                                             .text_ellipsis()
-                                            .text_size(px(metrics::TEXT_BODY))
+                                            .text_size(px(metrics::TEXT_CAPTION))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(p.text_secondary)
                                             .child(name),
                                     )
-                                    .child(
-                                        div().flex_shrink_0().child(icon_el(
-                                            IconName::ChevronDown,
-                                            12.,
-                                            p.text_tertiary,
-                                        )),
-                                    )
+                                    .child(div().flex_shrink_0().child(icon_el(
+                                        IconName::ChevronDown,
+                                        metrics::ICON_INLINE,
+                                        p.text_tertiary,
+                                    )))
                                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
                                         this.set_hover_target(
                                             "nav:library",
@@ -550,10 +595,13 @@ impl AppView {
                                         }
                                         cx.notify();
                                     }))
-                                    .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                                        this.tip_press("sidebar", "nav:library");
-                                        cx.notify();
-                                    }))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                                            this.tip_press("sidebar", "nav:library");
+                                            cx.notify();
+                                        }),
+                                    )
                                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                         this.open_welcome(true);
                                         cx.notify();
@@ -583,7 +631,7 @@ impl AppView {
                                     .relative()
                                     .w(px(BOTTOM_BAR_ACTION_SIZE))
                                     .h(px(BOTTOM_BAR_ACTION_SIZE))
-                                    .rounded(px(8.))
+                                    .rounded(px(crate::palette::RADIUS_CONTROL))
                                     .bg(alpha_mul(p.hover, theme_hover))
                                     .flex()
                                     .items_center()
@@ -595,7 +643,10 @@ impl AppView {
                                         p.text_secondary,
                                     ))
                                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                                        this.set_hover_target("nav:theme", if *h { 1. } else { 0. });
+                                        this.set_hover_target(
+                                            "nav:theme",
+                                            if *h { 1. } else { 0. },
+                                        );
                                         if *h {
                                             this.tip_enter("sidebar", "nav:theme");
                                         } else {
@@ -632,7 +683,7 @@ impl AppView {
                                     .relative()
                                     .w(px(BOTTOM_BAR_ACTION_SIZE))
                                     .h(px(BOTTOM_BAR_ACTION_SIZE))
-                                    .rounded(px(8.))
+                                    .rounded(px(crate::palette::RADIUS_CONTROL))
                                     .bg(alpha_mul(p.hover, settings_hover))
                                     .flex()
                                     .items_center()
@@ -655,10 +706,13 @@ impl AppView {
                                         }
                                         cx.notify();
                                     }))
-                                    .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                                        this.tip_press("sidebar", "nav:settings");
-                                        cx.notify();
-                                    }))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                                            this.tip_press("sidebar", "nav:settings");
+                                            cx.notify();
+                                        }),
+                                    )
                                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                         this.open_settings(
                                             crate::ui::settings_modal::SettingsTab::General,
@@ -673,7 +727,9 @@ impl AppView {
                                             settings_key,
                                             TipPlacement::AboveRight,
                                             crate::i18n::t("设置"),
-                                            Some(&crate::ui::shortcuts::command_combo_label("settings.open")),
+                                            Some(&crate::ui::shortcuts::command_combo_label(
+                                                "settings.open",
+                                            )),
                                         )
                                     }),
                             ),
@@ -707,66 +763,11 @@ impl AppView {
 
         outer.child(inner)
     }
-
-
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{bottom_bar_library_width, should_open_trash_nav_menu, SIDEBAR_ICON_SLOT, SIDEBAR_ROW_GAP, SIDEBAR_ROW_PAD};
-
-    #[::core::prelude::v1::test]
-    fn empty_trash_never_opens_a_context_shell() {
-        assert!(!should_open_trash_nav_menu(0));
-        assert!(should_open_trash_nav_menu(2));
-    }
-
-    fn text_left(indent: f32) -> f32 {
-        SIDEBAR_ROW_PAD + indent + SIDEBAR_ICON_SLOT + SIDEBAR_ROW_GAP
-    }
-
-    #[::core::prelude::v1::test]
-    fn top_level_rows_share_one_text_axis() {
-        // 系统导航 / 顶级文件夹 / 标签：图标槽 16 + 间距 8 + 左内边距 10 = 34。
-        assert_eq!(text_left(0.0), 34.0);
-        assert_eq!(SIDEBAR_ICON_SLOT, 16.0);
-        assert_eq!(SIDEBAR_ROW_GAP, 8.0);
-    }
-
-    #[::core::prelude::v1::test]
-    fn nested_folders_indent_by_fourteen() {
-        assert_eq!(text_left(14.0), 48.0);
-        assert_eq!(text_left(28.0), 62.0);
-        assert!(text_left(14.0) > text_left(0.0));
-    }
-
-    #[::core::prelude::v1::test]
-    fn bottom_bar_library_width_keeps_actions_inside_sidebar() {
-        // 220px 侧栏：内边距 20 + 栏内间距 4 + 右侧两枚 28px 按钮与 2px 间距。
-        assert_eq!(bottom_bar_library_width(220.0, 0), 138.0);
-        // 更新圆徽可见时多占一枚 28px 热区 + 2px 间距：220 侧栏仍留 108px 给库按钮。
-        assert_eq!(bottom_bar_library_width(220.0, 1), 108.0);
-        // 最窄 180px 侧栏仍有 98px 给库按钮，右侧按钮不会被挤出。
-        assert_eq!(bottom_bar_library_width(180.0, 0), 98.0);
-        assert_eq!(bottom_bar_library_width(180.0, 1), 68.0);
-        // 极窄时下限为 0，不产生负宽度。
-        assert_eq!(bottom_bar_library_width(40.0, 0), 0.0);
-        assert_eq!(bottom_bar_library_width(40.0, 1), 0.0);
-    }
-
-    #[::core::prelude::v1::test]
-    fn local_switcher_anchors_to_button_and_falls_back_when_collapsed() {
-        use crate::overlay_pos::Rect;
-        use crate::ui::onboarding::local_switcher_placement;
-        let (l, b, mh) = local_switcher_placement(Some(Rect::new(20.0, 740.0, 140.0, 30.0)), 372.0, 500.0, 1280.0, 800.0);
-        assert_eq!((l, b, mh), (20.0, 68.0, 500.0));
-        // 靠右越界自动回拉进视口。
-        let (l_clamp, _, _) = local_switcher_placement(Some(Rect::new(1000.0, 740.0, 140.0, 30.0)), 372.0, 500.0, 1280.0, 800.0);
-        assert_eq!(l_clamp, 900.0);
-        // 侧栏折叠或无可见锚点：回退左下安全区。
-        assert_eq!(local_switcher_placement(None, 372.0, 500.0, 1280.0, 800.0), (12.0, 16.0, 500.0));
-    }
-}
+#[path = "../../../tests/unit/ui_sidebar_tests.rs"]
+mod tests;
 
 mod apple_sidebar;
 pub(crate) mod folder_edit;

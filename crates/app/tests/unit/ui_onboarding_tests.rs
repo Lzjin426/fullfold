@@ -1,12 +1,12 @@
 use super::{
-    is_current_library, onboarding_can_dismiss, onboarding_heading, resolve_new_library_target,
-    welcome_card_rect, DEFAULT_LIBRARY_FOLDER, WELCOME_CARD_RADIUS, WELCOME_CARD_W,
+    DEFAULT_LIBRARY_FOLDER, WELCOME_CARD_RADIUS, WELCOME_CARD_W, is_current_library,
+    onboarding_can_dismiss, onboarding_heading, resolve_new_library_target, welcome_card_rect,
 };
+use crate::i18n::Lang;
 use crate::ui::onboarding_new::{
     concise_place_label, shorten_path_for_display, validate_new_library_name,
     validate_new_library_target_for_create,
 };
-use crate::i18n::Lang;
 use crate::ui::onboarding_switch::{semantic_library_path, semantic_library_path_for};
 use std::path::Path;
 
@@ -64,10 +64,9 @@ fn current_library_badge_matches_same_recent_path() {
 }
 
 #[test]
-fn welcome_card_is_centered_372_wide_and_rounded_18() {
-    // 对齐第九版主稿场景 53 `.libCore`：372 宽、圆角 18，水平与垂直居中。
+fn welcome_card_is_centered_with_shared_dialog_radius() {
     assert_eq!(WELCOME_CARD_W, 372.0);
-    assert_eq!(WELCOME_CARD_RADIUS, 18.0);
+    assert_eq!(WELCOME_CARD_RADIUS, crate::palette::RADIUS_DIALOG);
     let (x, y, w, h) = welcome_card_rect(1360.0, 860.0);
     assert_eq!(w, 372.0, "常规窗口下卡片取 `.libCore` 宽度");
     assert!((x * 2.0 + w - 1360.0).abs() < 0.01, "卡片水平居中");
@@ -105,11 +104,17 @@ fn new_library_name_validation_and_path_shortening() {
     assert!(validate_new_library_name("..", parent, &recent).is_err());
     assert!(validate_new_library_name("Existing", parent, &recent).is_err());
     if let Some(home) = crate::platform::caps::home_dir() {
-        assert_eq!(shorten_path_for_display(&home.join("Documents/Fullfold")), "~/Documents/Fullfold");
+        assert_eq!(
+            shorten_path_for_display(&home.join("Documents/Fullfold")),
+            "~/Documents/Fullfold"
+        );
         assert_eq!(concise_place_label(&home.join("Documents")), "文稿");
         assert_eq!(concise_place_label(&home.join("Desktop")), "桌面");
     }
-    assert_eq!(concise_place_label(Path::new("/tmp/custom-folder")), "custom-folder");
+    assert_eq!(
+        concise_place_label(Path::new("/tmp/custom-folder")),
+        "custom-folder"
+    );
 }
 
 #[test]
@@ -118,7 +123,10 @@ fn create_target_rejects_non_empty_dir_existing_lib_file_and_symlinks() {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let root = std::env::temp_dir().join(format!("fullfold-onb-safety-{}-{stamp}", std::process::id()));
+    let root = std::env::temp_dir().join(format!(
+        "fullfold-onb-safety-{}-{stamp}",
+        std::process::id()
+    ));
     std::fs::create_dir_all(&root).unwrap();
 
     // 1. 合法默认名（目录尚不存在）允许创建。
@@ -182,20 +190,38 @@ fn extension_guide_only_opens_for_fresh_new_library() {
 #[test]
 fn extension_guide_escape_and_browser_urls() {
     use crate::ui::onboarding_guide::{
-        format_pair_code_display, guide_escape_next, GuideBrowser, GuideStage,
+        GuideBrowser, GuideStage, format_pair_code_display, guide_escape_next,
     };
     assert_eq!(guide_escape_next(GuideStage::Home), None);
-    assert_eq!(guide_escape_next(GuideStage::Code), Some(GuideStage::Connect));
+    assert_eq!(
+        guide_escape_next(GuideStage::Code),
+        Some(GuideStage::Connect)
+    );
     assert_eq!(
         guide_escape_next(GuideStage::Install(GuideBrowser::Chrome)),
         Some(GuideStage::Home)
     );
-    assert_eq!(guide_escape_next(GuideStage::Connect), Some(GuideStage::Home));
-    assert_eq!(guide_escape_next(GuideStage::Denied), Some(GuideStage::Home));
+    assert_eq!(
+        guide_escape_next(GuideStage::Connect),
+        Some(GuideStage::Home)
+    );
+    assert_eq!(
+        guide_escape_next(GuideStage::Denied),
+        Some(GuideStage::Home)
+    );
 
-    assert_eq!(GuideBrowser::Chrome.extensions_url(), Some("chrome://extensions"));
-    assert_eq!(GuideBrowser::Edge.extensions_url(), Some("edge://extensions"));
-    assert_eq!(GuideBrowser::Brave.extensions_url(), Some("brave://extensions"));
+    assert_eq!(
+        GuideBrowser::Chrome.extensions_url(),
+        Some("chrome://extensions")
+    );
+    assert_eq!(
+        GuideBrowser::Edge.extensions_url(),
+        Some("edge://extensions")
+    );
+    assert_eq!(
+        GuideBrowser::Brave.extensions_url(),
+        Some("brave://extensions")
+    );
     assert_eq!(GuideBrowser::Other.extensions_url(), None);
 
     assert_eq!(format_pair_code_display(Some("368125")), "368 125");
@@ -212,7 +238,10 @@ fn switch_card_semantic_path_uses_place_and_folder() {
     let downloads = home.join("Downloads/素材库");
     let unknown = Path::new("/Volumes/Backup/我的图库");
 
-    assert_eq!(semantic_library_path_for(&docs, Lang::ZhCn), "文稿 / Fullfold");
+    assert_eq!(
+        semantic_library_path_for(&docs, Lang::ZhCn),
+        "文稿 / Fullfold"
+    );
     assert_eq!(
         semantic_library_path_for(&desktop, Lang::ZhCn),
         "桌面 / 设计资料"
@@ -246,7 +275,10 @@ fn switch_card_semantic_path_uses_place_and_folder() {
 
     // 默认入口跟随当前生效语言，与显式语言结果一致。
     let current = crate::i18n::lang();
-    assert_eq!(semantic_library_path(&docs), semantic_library_path_for(&docs, current));
+    assert_eq!(
+        semantic_library_path(&docs),
+        semantic_library_path_for(&docs, current)
+    );
 }
 
 #[test]
@@ -280,4 +312,12 @@ fn switch_cover_reads_only_cached_thumbs_and_dedupes_sizes() {
     assert!(crate::platform::caps::cached_library_thumb_samples(&missing, 2).is_empty());
     assert!(!missing.exists(), "只读不写：不得创建目录");
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn empty_and_single_library_switchers_fit_the_viewport() {
+    assert_eq!(super::switcher_width(WELCOME_CARD_W, 0), 312.);
+    assert_eq!(super::switcher_width(WELCOME_CARD_W, 1), 312.);
+    assert_eq!(super::switcher_width(WELCOME_CARD_W, 2), WELCOME_CARD_W);
+    assert_eq!(super::switcher_width(280., 1), 280.);
 }

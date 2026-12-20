@@ -432,6 +432,12 @@ impl Fullfold {
                 scope: *folder_scope,
             });
         }
+        hits.sort_by(|a, b| {
+            a.name
+                .to_lowercase()
+                .cmp(&b.name.to_lowercase())
+                .then_with(|| a.id.cmp(&b.id))
+        });
         let total = hits.len();
         hits.truncate(limit);
         Ok((hits, total))
@@ -1925,7 +1931,9 @@ impl Fullfold {
                         }
                         ImportSource::Paths(paths) => {
                             for path in paths {
-                                if path.is_file() {
+                                if path.is_dir() {
+                                    collect_dir(&path, &mut work);
+                                } else if path.is_file() {
                                     work.push(Work::File(path));
                                 } else {
                                     failed.push((path.display().to_string(), "路径不存在".to_string()));

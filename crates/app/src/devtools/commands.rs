@@ -579,7 +579,7 @@ pub(super) fn apply_command(
                 cx.notify();
                 acted = true;
             }
-            // 打开「设置 → 连接」并展开 Quiet 卡片（截图导出目标与命令行入口）。
+            // 打开「设置 → 连接」并展开 Quiet 卡片（截图导出目标与 Quiet 组件）。
             "conn_quiet" => {
                 if matches!(
                     value.to_ascii_lowercase().as_str(),

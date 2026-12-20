@@ -2,7 +2,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { BRIDGE_PORTS } from '../src/lib/bridge';
+import { DEV_BRIDGE_PORTS, RELEASE_BRIDGE_PORTS } from '../src/lib/bridge';
 
 const popupPath = ['popup.html', 'extension/popup.html']
   .map((p) => resolve(process.cwd(), p))
@@ -929,7 +929,18 @@ describe('弹窗：重新检测竞态', () => {
     expect(recheck.disabled).toBe(true);
 
     await vi.waitFor(() => expect(recheck.disabled).toBe(false), { timeout: 4000 });
-    expect(control.healthCalls).toBe(BRIDGE_PORTS.length + 1);
+    expect(control.healthCalls).toBe(RELEASE_BRIDGE_PORTS.length + 1);
+    expect(recheck.dataset.conn).toBe('ready');
+  });
+
+  it('开发版重新检测只探测开发端口段并完成一次确认', async () => {
+    const control = newControl({ healthDelay: 120, manifestVersionName: '0.2.7-dev+cafe1234' });
+    await loadPopup(control);
+    const recheck = document.getElementById('recheck-btn') as HTMLButtonElement;
+    control.healthCalls = 0;
+    recheck.click();
+    await vi.waitFor(() => expect(recheck.disabled).toBe(false), { timeout: 4000 });
+    expect(control.healthCalls).toBe(DEV_BRIDGE_PORTS.length + 1);
     expect(recheck.dataset.conn).toBe('ready');
   });
 });

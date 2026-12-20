@@ -3,10 +3,13 @@
 use super::*;
 
 impl AppView {
-    pub(super) fn render_inspector_rating(&mut self, cx: &mut Context<Self>) -> Div {
-        let Some((value, mixed)) = self.rating_selection() else {
-            return div();
-        };
+    pub(crate) fn rating_stars(
+        &self,
+        value: u8,
+        mixed: bool,
+        on_rate: fn(&mut Self, u8, &mut Context<Self>),
+        cx: &mut Context<Self>,
+    ) -> Div {
         let p = self.palette;
         let hovered: Option<u8> = (1..=5u8)
             .rev()
@@ -45,10 +48,19 @@ impl AppView {
                         cx.notify();
                     }))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.rate_selection(star, cx);
+                        on_rate(this, star, cx);
                     })),
             );
         }
+        stars
+    }
+
+    pub(super) fn render_inspector_rating(&mut self, cx: &mut Context<Self>) -> Div {
+        let Some((value, mixed)) = self.rating_selection() else {
+            return div();
+        };
+        let p = self.palette;
+        let stars = self.rating_stars(value, mixed, Self::rate_selection, cx);
         let label = if mixed {
             crate::i18n::t("评分不一")
         } else {
@@ -65,15 +77,12 @@ impl AppView {
         } else {
             crate::i18n::t("未评分").to_string()
         };
-        let mut status_row = h_flex()
-            .gap(px(6.))
-            .items_center()
-            .child(
-                div()
-                    .text_size(px(metrics::TEXT_CAPTION))
-                    .text_color(if uncertain { p.danger } else { p.text_tertiary })
-                    .child(status),
-            );
+        let mut status_row = h_flex().gap(px(6.)).items_center().child(
+            div()
+                .text_size(px(metrics::TEXT_CAPTION))
+                .text_color(if uncertain { p.danger } else { p.text_tertiary })
+                .child(status),
+        );
         if uncertain {
             let refresh_text = if refreshing {
                 crate::i18n::t("正在刷新…").to_string()
@@ -83,7 +92,11 @@ impl AppView {
             let mut refresh = div()
                 .id("insp:rate-refresh")
                 .text_size(px(metrics::TEXT_CAPTION))
-                .text_color(if refreshing { p.text_tertiary } else { p.accent })
+                .text_color(if refreshing {
+                    p.text_tertiary
+                } else {
+                    p.accent
+                })
                 .child(refresh_text);
             if !refreshing {
                 refresh = refresh
@@ -102,10 +115,7 @@ impl AppView {
                     .w_full()
                     .items_center()
                     .justify_between()
-                    .child(
-                        section_label(label, &p)
-                            .when(mixed, |d| d.text_color(p.accent)),
-                    )
+                    .child(section_label(label, &p).when(mixed, |d| d.text_color(p.accent)))
                     .child(status_row),
             )
             .child(stars)

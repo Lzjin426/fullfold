@@ -1,39 +1,44 @@
-//! 设置 → 关于：更多链接（官网 / 仓库 / MIT 许可）与版本历史。
+//! 设置 → 关于：更多链接（官网 / 仓库）与版本历史。
 
 use super::rows::*;
 use super::*;
 use crate::palette::alpha_mul;
 
 impl AppView {
-    pub(super) fn render_about_more(
-        &mut self,
-        s: &SettingsStyle,
-        cx: &mut Context<Self>,
-    ) -> Div {
+    pub(super) fn render_about_more(&mut self, s: &SettingsStyle, cx: &mut Context<Self>) -> Div {
         let pkg_version = env!("CARGO_PKG_VERSION");
         let ok = ok_text(s);
-        // ---- 2. 更多：官网 / 开源仓库 / MIT 许可 ----
+        // ---- 2. 更多：官网 / 开源仓库 ----
         let site_hover = self.hover_value("set:about:site");
         let repo_hover = self.hover_value("set:about:repo");
-        let license_hover = self.hover_value("set:about:license");
         let site_link = update::ABOUT_LINKS[0];
         let repo_link = update::ABOUT_LINKS[1];
         let link_fg = |h: f32| crate::palette::mix(s.text2, s.text_strong, h);
         let site_row = setting_row_custom(
             s,
-            row_info(s, "Fullfold", Some(crate::i18n::t("官网与使用帮助").to_string())),
-            button_shell(s, "set:about:site", SettingsButtonKind::Ghost, site_hover, true)
-                .text_size(px(12.))
-                .child(site_link.host)
-                .child(icon_el(IconName::ExternalLink, 11.5, link_fg(site_hover)))
-                .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                    this.set_hover_target("set:about:site", if *h { 1. } else { 0. });
-                    cx.notify();
-                }))
-                .on_click(cx.listener(|_this, _: &ClickEvent, _, cx| {
-                    update::open_website();
-                    cx.notify();
-                })),
+            row_info(
+                s,
+                "Fullfold",
+                Some(crate::i18n::t("官网与使用帮助").to_string()),
+            ),
+            button_shell(
+                s,
+                "set:about:site",
+                SettingsButtonKind::Ghost,
+                site_hover,
+                true,
+            )
+            .text_size(px(12.))
+            .child(site_link.host)
+            .child(icon_el(IconName::ExternalLink, 11.5, link_fg(site_hover)))
+            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                this.set_hover_target("set:about:site", if *h { 1. } else { 0. });
+                cx.notify();
+            }))
+            .on_click(cx.listener(|_this, _: &ClickEvent, _, cx| {
+                update::open_website();
+                cx.notify();
+            })),
         );
         let repo_row = setting_row_custom(
             s,
@@ -42,44 +47,26 @@ impl AppView {
                 crate::i18n::t(repo_link.title),
                 Some(repo_link.host.to_string()),
             ),
-            button_shell(s, "set:about:repo", SettingsButtonKind::Ghost, repo_hover, true)
-                .text_size(px(12.))
-                .child(crate::i18n::t("打开"))
-                .child(icon_el(IconName::ExternalLink, 11.5, link_fg(repo_hover)))
-                .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                    this.set_hover_target("set:about:repo", if *h { 1. } else { 0. });
-                    cx.notify();
-                }))
-                .on_click(cx.listener(|_this, _: &ClickEvent, _, cx| {
-                    update::open_project();
-                    cx.notify();
-                })),
-        );
-        let license_row = setting_row_custom(
-            s,
-            row_info(
+            button_shell(
                 s,
-                crate::i18n::t("开源许可"),
-                Some(crate::i18n::t("MIT License · 可自由使用、修改与分发").to_string()),
-            ),
-            button_shell(s, "set:about:license", SettingsButtonKind::Ghost, license_hover, true)
-                .text_size(px(12.))
-                .child("MIT")
-                .child(icon_el(IconName::ChevronRight, 12., s.text3))
-                .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                    this.set_hover_target("set:about:license", if *h { 1. } else { 0. });
-                    cx.notify();
-                }))
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.bg.send(crate::bg::Job::OpenUrl(update::LICENSE_URL.to_string()));
-                    cx.notify();
-                })),
+                "set:about:repo",
+                SettingsButtonKind::Ghost,
+                repo_hover,
+                true,
+            )
+            .text_size(px(12.))
+            .child(crate::i18n::t("打开"))
+            .child(icon_el(IconName::ExternalLink, 11.5, link_fg(repo_hover)))
+            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                this.set_hover_target("set:about:repo", if *h { 1. } else { 0. });
+                cx.notify();
+            }))
+            .on_click(cx.listener(|_this, _: &ClickEvent, _, cx| {
+                update::open_project();
+                cx.notify();
+            })),
         );
-        let links_section = section(
-            crate::i18n::t("更多"),
-            s,
-            vec![site_row, repo_row, license_row],
-        );
+        let links_section = section(crate::i18n::t("更多"), s, vec![site_row, repo_row]);
 
         // ---- 3. 版本历史：沿用无边框微灰面块里的可折叠版本行 ----
         let mut history_items: Vec<Div> = Vec::new();
@@ -146,14 +133,25 @@ impl AppView {
                 .min_w(px(0.))
                 .child(header);
             if expanded {
-                item = item.child(
-                    v_flex()
-                        .w_full()
-                        .min_w(px(0.))
-                        .px(px(12.))
-                        .pb(px(10.))
-                        .gap(px(5.))
-                        .children(release.highlights.iter().map(|highlight| {
+                let mut groups = v_flex()
+                    .w_full()
+                    .min_w(px(0.))
+                    .px(px(12.))
+                    .pb(px(10.))
+                    .gap(px(5.));
+                for (kind, items) in release.groups() {
+                    if let Some(kind) = kind {
+                        groups = groups.child(
+                            div()
+                                .pt(px(3.))
+                                .text_size(px(10.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(s.text3)
+                                .child(crate::i18n::t(kind.label())),
+                        );
+                    }
+                    for highlight in items {
+                        groups = groups.child(
                             h_flex()
                                 .w_full()
                                 .min_w(px(0.))
@@ -190,9 +188,11 @@ impl AppView {
                                                 .text_color(s.text3)
                                                 .child(crate::i18n::t(highlight.detail)),
                                         ),
-                                )
-                        })),
-                );
+                                ),
+                        );
+                    }
+                }
+                item = item.child(groups);
             }
             history_items.push(div().w_full().min_w(px(0.)).child(item));
         }
