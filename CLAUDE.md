@@ -30,7 +30,7 @@ Fullfold 是本地优先的「网页剪藏 + 素材图库」跨平台应用（Ru
 ## Fullfold 硬红线
 
 - **数据与隐私隔离**：数据真相源只有图库目录里的 `item.json` 与原始文件，`.fullfold/index.db` 与 `cache/thumbs/` 可删重建。禁止硬编码本机路径、个人用户名、密钥/Token/私钥与私人协作链接（示例一律用 `alice`/`bob`/`example`）；任何真实数据、截图、日志与证据不进 git。
-- **双版本隔离与扩展优先**：禁止读写用户真实图库与正式设置目录，测试与基准必须隔离 `APPDATA`/`LOCALAPPDATA`/`HOME`。`Fullfold Dev` 固定使用独立 `fullfold-dev` 配置/日志目录与桥端口 `47810–47819`（正式版 `47800–47809`）；扩展优先连正式版，改过 `extension/` 必同步提升 `manifest.json` 与 `package.json` 版本号（`extension_version.py` 校验）。
+- **双版本隔离与扩展优先**：禁止读写用户真实图库与正式设置目录，测试与基准必须隔离 `APPDATA`/`LOCALAPPDATA`/`HOME`。`Fullfold Dev` 固定使用独立 `fullfold-dev` 配置/日志目录与桥端口 `47810–47819`（正式版 `47800–47809`）；扩展优先连正式版。浏览器扩展构建同样分开发版与正式版：`npm run build`（同 `build:dev`）产出带开发名称、开发图标、固定开发公钥（独立扩展 ID）与 `version_name` 后缀的开发版，并快照到 `extension/dist-dev/`；`npm run build:release` 产出无开发标记的正式版，并快照到 `extension/dist-release/`。日常开发保持 `manifest.json` / `package.json` / `package-lock.json` 为已发布基线不升号，只有明确正式发版才 patch +1 并用 `package_release.sh --only-ext` 打包（`extension_version.py` 校验）；`extension/dist-dev/` 与 `extension/dist-release/` 不入库。
 - **核心分层与渲染安全**：界面层只经 `Backend` trait + `bg/` 消息通道调用，不阻塞 UI；图片按尺寸取缩略图（256/512/1024）并走 `BudgetedImageCache`，动图走静态首帧 JPEG（禁无界 `img(path)` 直连）。GPUI `overflow_hidden()` 不裁圆角：贴边异底或铺满 `img()` 必须配 `inner_border_radius` + `rounded_*`，自定义输入壳加 `.appearance(false)`（`hygiene.py` 强拦）。离线快照 `snapshot::sanitize` 保留 `<head>`/`<style>`，不退回白名单重建。
 - **跨端载荷与性能红线**：本地桥载荷限额在 `crates/bridge`、`crates/core/src/capture.rs`、`extension/src/lib/{payload,bridge}.ts` 与 `extension/test/mock-bridge.mjs` 同步，改一处必跑 `python3 scripts/payload_limits.py`。默认不做常驻轮询、全库扫描或自动联网；缓存必须可删重建且衍生文件有上限。
 - **功能开发的真实样本与回归**。涉及抓取、快照、阅读器、图库或核心 UI 交互时，开发期间用真实样本核验，并将真机缺陷沉淀为最小回归测试。前台真窗口冒烟（`scripts/smoke_gui.py`）严禁在用户使用桌面时循环弹窗。

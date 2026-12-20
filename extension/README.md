@@ -55,6 +55,20 @@ extension/
   test/*.test.ts         单测、站点测试与真桥联调（test/realBridge.e2e.ts）
 ```
 
+## 开发版与正式版隔离
+
+源码只有一份，构建时按目标生成两套互相隔离的扩展身份：
+
+| | 开发版（默认） | 正式版 |
+|---|---|---|
+| 构建命令 | `npm run build` / `npm run build:dev` | `npm run build:release` |
+| 清单身份 | 名称「Fullfold捕获（开发版）」/「Fullfold Capture (Dev)」，`extension/config/dev-icons/` 图标，写入 `extension/config/dev-public-key.b64` 固定开发公钥（独立扩展 ID，可与商店正式版并存），带 `version_name = <版本>-dev+…` | 正式名称与图标，删除 `key` 与 `version_name`，无任何开发标记 |
+| 产物快照 | 自动刷新 `extension/dist-dev/` | 自动刷新 `extension/dist-release/` |
+| 版本文件 | 保持已发布基线，不升号 | 仅明确正式发版时 patch +1，禁止跳号 |
+
+- 日常开发、`chrome://extensions` 加载未打包扩展与开发预览 zip 都用开发版；`extension/dist-dev/` 与 `extension/dist-release/` 是本地对照快照（带内容哈希文件名，先清空再复制），已被忽略且不入库。
+- 正式版只能由 `scripts/package_release.sh <tag> --only-ext` 从 `build:release` 产物打出，并由 `scripts/extension_version.py` 校验无开发标记与版本号；开发版产物不得当正式包发布。
+
 ## 开发、加载与测试
 
 ```bash
@@ -67,7 +81,7 @@ npm run test:real-bridge  # 真 fullfold-bridge + 真临时图库联调（需 ca
 npm run mock-bridge -- --code 123456 --library lib-demo
 ```
 
-加载方式：打开 `chrome://extensions`（或 `edge://extensions`）→ 开启「开发者模式」→「加载已解压的扩展程序」选择 `extension/dist` → 点工具栏图标后在弹窗点「请求连接桌面端」，在桌面端顶部确认条点「允许」（或展开「改用 6 位配对码」兜底）即可使用。
+加载方式：打开 `chrome://extensions`（或 `edge://extensions`）→ 开启「开发者模式」→「加载已解压的扩展程序」选择 `extension/dist`（默认开发版，名称带「开发版」） → 点工具栏图标后在弹窗点「请求连接桌面端」，在桌面端顶部确认条点「允许」（或展开「改用 6 位配对码」兜底）即可使用。
 
 版本规则：插件独立编号，已发布基线记录在 `release/extension-version.json`（当前 `0.2.7`）。日常开发、`npm run build` 与普通开发打包保持 `manifest.json` / `package.json` / `package-lock.json` 的纯数字 `0.2.7` 不变；构建产物 `dist/manifest.json` 自动注入 `version_name = 0.2.7-dev+[g<短 sha>[.dirty].]c<8位内容指纹>`（同提交脏树带 `.dirty`；无 git 时仍带 `c<8位内容指纹>`；指纹按 `dist` 内相对路径排序计算、计算前剔除注入的 `version_name`，不含时间戳或绝对路径，同输入复打稳定），扩展管理页与弹窗悬停标题显示这个用户可见版本，预览 zip 文件名与该显示版本一致，协议上报与桌面端新旧比较仍用纯数字 `version`。`./scripts/package_extension_dev.sh` 默认打出带开发后缀与内容指纹的预览 zip；只有明确正式发版才允许把三处版本同步 patch +1 到 `0.2.8`（禁止跳号），并由 `scripts/package_release.sh <tag> --only-ext` 打包（只接受已发布基线下一号，正式产物无 `version_name` 开发标记，拒绝开发产物与旧号误发布）。`python3 scripts/extension_version.py` 同时核对四处来源与发布策略。
 

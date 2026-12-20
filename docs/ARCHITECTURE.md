@@ -75,5 +75,5 @@
 | 隐私/密钥/禁入目录/GPUI 圆角/结构防膨胀棘轮（R1–R5）/`AGENTS.md`==`CLAUDE.md` | `scripts/hygiene.py` + `scripts/hygiene_ratchet.json` | 每次改动按需 / pre-commit / 发版 |
 | 桥 / 核心库 / 扩展 / 假桥 9 组限额 + 正式/开发端口段 + 协议版本一致 | `scripts/payload_limits.py` | 改桥/捕获/扩展载荷时 & 发版 |
 | 5 个工作区包、安装器、双份 README、官网直链、内置亮点版本一致 | `scripts/version_assets.py --check` | 升版 & 发版 |
-| 扩展独立版本：manifest / package / package-lock 与已发布基线一致，开发产物带 `version_name`（含产物内容短指纹）、正式产物无开发标记，禁止跳号 | `scripts/extension_version.py` | 改扩展 & 发版 |
+| 扩展独立版本与双版本隔离：manifest / package / package-lock 与已发布基线一致，开发构建（`build:dev`）写入开发名称、图标、固定开发公钥与 `version_name`（含产物内容短指纹），正式构建（`build:release`）去除全部开发标记，禁止跳号；`dist-dev` / `dist-release` 快照不入库 | `scripts/extension_version.py` + `scripts/hygiene.py` | 改扩展 & 发版 |
 | `THIRD_PARTY.md` 与 `Cargo.lock` / `package-lock.json` 一致 | `scripts/licences.py --check` | 改依赖 & 发版 |
