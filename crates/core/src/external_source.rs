@@ -532,6 +532,7 @@ pub fn scan_images_with_progress(
             height,
             is_video,
             is_screenshot: false,
+            is_live_photo: false,
             duration_ms: 0,
             favorite: false,
             source_id: String::new(),

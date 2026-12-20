@@ -1,9 +1,10 @@
 //! X 与小红书七场景共享阅读 UI：
-//! 短帖无重复标题、作者/时间/来源、连续帖与引用标识、多图原序保比例图集、
+//! 短帖无重复标题、作者/时间/来源、连续帖与引用标识、多图原序保比例轮播图集、
 //! 视频笔记标识、纯文字与缺图提示。
 //!
-//! 仅基于 `Item` 与正文 Markdown 的真实字段渲染，不改写 `TextView` 源文本，
-//! 以保持原文高亮、右侧边注、页内查找、内嵌视频、快照模式与配图入库完全兼容。
+//! 轮播图集以占位注释插入展示用 Markdown 的最前方，成为正文 `TextView`
+//! 滚动流内的第一块内容，随正文整页滚动；占位插入经 `IndentMap` 的 rewrite
+//! 精确记录，原文高亮、批注、目录、查找与导出偏移保持不变。
 
 use std::collections::HashSet;
 
@@ -40,6 +41,43 @@ impl SocialKind {
 pub(crate) enum SocialMediaSlot {
     Local { dest: String, index: usize },
     Missing { url: String, index: usize },
+}
+
+/// 社交图集在展示 Markdown 中的单行占位注释（独立块，解析为空 HTML 根）。
+pub(crate) const SOCIAL_DECK_COMMENT: &str = "<!--fullfold-social-deck-->";
+/// 插入展示 Markdown 头部（偏移 0）的图集块标记；注释后留空行保证独立成块。
+pub(crate) const SOCIAL_DECK_MARKER: &str = "<!--fullfold-social-deck-->\n\n";
+
+/// 图集点击动作：左右切换或直接点选缩略图下标。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SocialDeckNav {
+    Prev,
+    Next,
+    Select(usize),
+}
+
+impl SocialDeckNav {
+    /// 把动作作用到阅读器状态上并返回新的展示下标。
+    pub(crate) fn apply(self, clip: &mut ClipReaderState, count: usize) -> usize {
+        match self {
+            Self::Prev => clip.step_social_media_ix(-1, count),
+            Self::Next => clip.step_social_media_ix(1, count),
+            Self::Select(ix) => clip.set_social_media_ix(ix, count),
+        }
+    }
+}
+
+/// X / 小红书条目且图集槽位 ≥2 时，返回插入展示 Markdown 头部（偏移 0）的占位标记；
+/// 单图或非 X / 小红书返回空串（不生成图集块）。
+pub(crate) fn social_deck_marker(item: &Item, markdown: &str) -> &'static str {
+    if detect_social_kind(item).is_none() {
+        return "";
+    }
+    if collect_social_media_slots(item, markdown).len() >= 2 {
+        SOCIAL_DECK_MARKER
+    } else {
+        ""
+    }
 }
 
 /// 识别是否属于 X 短帖/连续帖或小红书笔记（排除 X Articles 长文章）。
@@ -119,6 +157,48 @@ pub(crate) fn has_quote_block(markdown: &str) -> bool {
     })
 }
 
+/// 归一化图片目标键：本地图走 canonical dest key，远程图保留原样。
+pub(crate) fn social_image_key(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if is_local_image_dest(trimmed) {
+        canonical_dest_key(trimmed)
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// 图集槽位对应的归一化键。
+pub(crate) fn social_slot_key(slot: &SocialMediaSlot) -> String {
+    match slot {
+        SocialMediaSlot::Local { dest, .. } => social_image_key(dest),
+        SocialMediaSlot::Missing { url, .. } => social_image_key(url),
+    }
+}
+
+/// 若 `dest` 命中顶部社交图集的某个槽位，返回 `(槽位下标, 槽位总数)`。
+/// 仅 X / 小红书且槽位 ≥2（图集实际展示）时有效。
+pub(crate) fn social_deck_slot_match(
+    item: &Item,
+    markdown: &str,
+    dest: &str,
+) -> Option<(usize, usize)> {
+    if detect_social_kind(item).is_none() {
+        return None;
+    }
+    let wanted = social_image_key(dest);
+    if wanted.is_empty() {
+        return None;
+    }
+    let slots = collect_social_media_slots(item, markdown);
+    if slots.len() < 2 {
+        return None;
+    }
+    slots
+        .iter()
+        .position(|slot| social_slot_key(slot) == wanted)
+        .map(|index| (index, slots.len()))
+}
+
 fn collect_md_images(node: &Node, out: &mut Vec<String>) {
     match node {
         Node::Image(image) => out.push(image.url.clone()),
@@ -132,21 +212,55 @@ fn collect_md_images(node: &Node, out: &mut Vec<String>) {
     }
 }
 
+/// 收集顶层纯图片段落的目标：排除引用块/列表等嵌套节点，以及带外链包装的卡片图。
+/// 同时返回整篇 Markdown 中所有图片目标键（含引用/卡片/行内图），
+/// 用于阻止引用/卡片图从失败列表回灌，并决定是否允许回退到 `item.inline_images`。
+fn collect_top_level_image_paragraphs(markdown: &str) -> (Vec<String>, HashSet<String>) {
+    let mut options = markdown::ParseOptions::gfm();
+    options.constructs.math_text = true;
+    options.constructs.math_flow = true;
+    let Ok(Ok(root)) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        markdown::to_mdast(markdown, &options)
+    })) else {
+        return (Vec::new(), HashSet::new());
+    };
+    let mut all_urls = Vec::new();
+    collect_md_images(&root, &mut all_urls);
+    let all_keys = all_urls
+        .into_iter()
+        .map(|url| social_image_key(&url))
+        .filter(|key| !key.is_empty())
+        .collect::<HashSet<_>>();
+    let Node::Root(root) = root else {
+        return (Vec::new(), all_keys);
+    };
+    let mut out = Vec::new();
+    for child in &root.children {
+        let Node::Paragraph(paragraph) = child else {
+            continue;
+        };
+        let Some((image, link)) = super::image_resize::image_paragraph_image(paragraph) else {
+            continue;
+        };
+        if link.is_some() {
+            // 外链包装的卡片图留在卡片/引用原位，不并入主帖图集。
+            continue;
+        }
+        let trimmed = image.url.trim();
+        if !trimmed.is_empty() {
+            out.push(trimmed.to_string());
+        }
+    }
+    (out, all_keys)
+}
+
 /// 按正文出现顺序收集本地已存图片与未能保存的远程占位图片。
 pub(crate) fn collect_social_media_slots(item: &Item, markdown: &str) -> Vec<SocialMediaSlot> {
     let mut slots = Vec::new();
     let mut seen_local = HashSet::new();
     let mut seen_remote = HashSet::new();
-    let mut md_urls = Vec::new();
 
-    let mut options = markdown::ParseOptions::gfm();
-    options.constructs.math_text = true;
-    options.constructs.math_flow = true;
-    if let Ok(Ok(root)) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        markdown::to_mdast(markdown, &options)
-    })) {
-        collect_md_images(&root, &mut md_urls);
-    }
+    let (md_urls, all_md_keys) = collect_top_level_image_paragraphs(markdown);
 
     for raw in &md_urls {
         let trimmed = raw.trim();
@@ -171,7 +285,7 @@ pub(crate) fn collect_social_media_slots(item: &Item, markdown: &str) -> Vec<Soc
         }
     }
 
-    if slots.is_empty() {
+    if slots.is_empty() && all_md_keys.is_empty() {
         for image in &item.inline_images {
             let trimmed = image.path.trim();
             if is_local_image_dest(trimmed) {
@@ -189,7 +303,14 @@ pub(crate) fn collect_social_media_slots(item: &Item, markdown: &str) -> Vec<Soc
 
     for failed in &item.failed_images {
         let trimmed = failed.trim();
-        if !trimmed.is_empty() && seen_remote.insert(trimmed.to_string()) {
+        if trimmed.is_empty() {
+            continue;
+        }
+        // 引用推文 / 外链卡片里的图片已在 Markdown 中，不得再从失败列表并入图集。
+        if all_md_keys.contains(&social_image_key(trimmed)) {
+            continue;
+        }
+        if seen_remote.insert(trimmed.to_string()) {
             let index = slots.len();
             slots.push(SocialMediaSlot::Missing {
                 url: trimmed.to_string(),
@@ -199,12 +320,6 @@ pub(crate) fn collect_social_media_slots(item: &Item, markdown: &str) -> Vec<Soc
     }
 
     slots
-}
-
-/// 图集舞台默认收起，绝不顶置固定占屏：多图直接留在正文滚动流中以图组网格随正文一体滚动，
-/// 用户需要时仍可点击顶部折叠条展开图集。
-pub(crate) fn social_deck_default_open(_slot_count: usize, _thread_count: Option<usize>) -> bool {
-    false
 }
 
 fn author_monogram(name: &str, kind: SocialKind) -> String {

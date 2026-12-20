@@ -31,6 +31,8 @@ const PLAYER_ROOT_SELECTOR = [
   '[data-testid="videoPlayer"]',
   '[data-testid="videoComponent"]',
   '[data-testid="video-player"]',
+  '[aria-label*="Embedded video" i]',
+  '[aria-label*="嵌入的视频"]',
   '[class*="videoPlayer"]',
   '[class*="video-player"]',
   '[class*="video_player"]',
@@ -140,24 +142,83 @@ function playerRootOf(el: Element | null): Element | null {
   return el ? el.closest(PLAYER_ROOT_SELECTOR) : null;
 }
 
+const QUOTE_HINT_SELECTOR =
+  '[data-testid="quoteTweet"], [data-testid*="quote" i], [id*="-quote" i], [aria-labelledby*="-quote" i], [class*="quoteTweet"], [class*="quote-tweet"]';
+
+/**
+ * 新版 X 引用推常常只是主帖内的 `[role="link"]`（没有 quote id/class）：
+ * 以「含另一作者头像/作者区 + 状态链接或媒体」且不包住主帖作者区来识别。
+ */
+function looksLikeQuoteContainer(el: Element, scope: Element | null): boolean {
+  const hasAuthor =
+    Boolean(el.querySelector('[data-testid="User-Name"], [id$="-author"]')) ||
+    Boolean(el.querySelector('img[src*="/profile_images/"], img[data-src*="/profile_images/"]')) ||
+    Array.from(el.querySelectorAll('[style]')).some((node) =>
+      /url\([^)]*\/profile_images\//i.test(node.getAttribute('style') ?? ''),
+    );
+  if (!hasAuthor) return false;
+  const hasBody = Boolean(
+    el.querySelector(
+      'a[href*="/status/"], [data-testid="tweetText"], [id$="-text"], video, ' +
+        '[data-testid="videoPlayer"], [data-testid="videoComponent"], [aria-label*="Embedded video" i], ' +
+        'img[src*="/media/"], img[data-src*="/media/"], img[src*="card_img"], img[data-src*="card_img"]',
+    ),
+  );
+  if (!hasBody) return false;
+  if (scope) {
+    const mainAuthor =
+      Array.from(scope.querySelectorAll('[data-testid="User-Name"], [id$="-author"]')).find((node) => {
+        const quoteMark = node.closest(
+          '[data-testid="quoteTweet"], [data-testid*="quote" i], [role="link"], [id*="-quote" i], [aria-labelledby*="-quote" i]',
+        );
+        return !quoteMark || quoteMark === scope;
+      }) ?? null;
+    if (mainAuthor && el.contains(mainAuthor)) return false;
+  }
+  return true;
+}
+
+/** 返回 el 所在引用推容器（新版 role="link" 引用、旧版 testid/属性提示）；不在引用内返回 null。 */
+function quoteTweetRootOf(el: Element): Element | null {
+  const hinted = el.closest(QUOTE_HINT_SELECTOR);
+  if (hinted) return hinted;
+  const scope = semanticScope(el);
+  let node: Element | null = el;
+  let candidate: Element | null = null;
+  while (node && (!scope || node !== scope)) {
+    if (node.matches('[role="link"], [role="article"]') && looksLikeQuoteContainer(node, scope)) {
+      candidate = node;
+    }
+    node = node.parentElement;
+  }
+  return candidate;
+}
+
 function isInsideQuoteTweet(el: Element): boolean {
-  return el.closest('[data-testid="quoteTweet"], [class*="quoteTweet"], [class*="quote-tweet"]') !== null;
+  return quoteTweetRootOf(el) !== null;
 }
 
 /**
  * 从拖拽目标所在卡片解析唯一详情页地址；多视频页缺它就无法区分单条来源。
  * 只认可信站点详情链接，避免把普通链接误当来源页。
  */
-function resolveTargetDetailUrl(target: Element, searchRoot: Element): string | null {
+function resolveTargetDetailUrl(
+  target: Element,
+  searchRoot: Element,
+  allowQuoteRoot: Element | null = null,
+): string | null {
   const candidates = new Set<string>();
-  const roots: Element[] = [searchRoot];
-  const scope = semanticScope(target) ?? semanticScope(searchRoot);
-  if (scope && scope !== searchRoot) roots.push(scope);
-  const player = playerRootOf(target) ?? playerRootOf(searchRoot);
-  if (player && !roots.includes(player)) roots.push(player);
+  const roots: Element[] = allowQuoteRoot ? [allowQuoteRoot] : [searchRoot];
+  if (!allowQuoteRoot) {
+    const scope = semanticScope(target) ?? semanticScope(searchRoot);
+    if (scope && scope !== searchRoot) roots.push(scope);
+    const player = playerRootOf(target) ?? playerRootOf(searchRoot);
+    if (player && !roots.includes(player)) roots.push(player);
+  }
   for (const root of roots) {
     for (const anchor of Array.from(root.querySelectorAll('a[href]'))) {
-      if (isInsideQuoteTweet(anchor)) continue;
+      // 主帖解析来源时跳过引用推内的链接；拖拽目标本身在引用推里时只允许引用容器内链接。
+      if (isInsideQuoteTweet(anchor) && !(allowQuoteRoot && allowQuoteRoot.contains(anchor))) continue;
       // 嵌套 article 里的链接属于另一条内容，不拿来当本条来源。
       const nested = anchor.closest(SEMANTIC_SCOPE_SELECTOR);
       if (nested && nested !== root && root.contains(nested) && root.matches(SEMANTIC_SCOPE_SELECTOR)) continue;
@@ -240,8 +301,15 @@ export function extractVideoDrag(target: EventTarget | null): VideoDragInfo | nu
   const playerRoot = video ? (video.closest(PLAYER_ROOT_SELECTOR) ?? rootCandidate) : rootCandidate;
   const anchor = video ?? playerRoot ?? el;
 
-  let scope = semanticScope(anchor) ?? playerRoot ?? video?.parentElement ?? el;
-  const scopeUnits = collectUnits(scope);
+  const quoteRoot = quoteTweetRootOf(anchor);
+  const baseScope = semanticScope(anchor) ?? playerRoot ?? video?.parentElement ?? el;
+  const scope = quoteRoot ?? baseScope;
+  // 同一主帖 article 里可能同时含主视频和引用推视频：解析主帖视频时忽略引用容器里的单元，
+  // 解析引用内视频时只保留该引用容器自己的单元。
+  const scopeUnits = collectUnits(scope).filter((unit) => {
+    const unitQuote = quoteTweetRootOf(unit);
+    return !unitQuote || unitQuote === quoteRoot;
+  });
   if (scopeUnits.length > 1) {
     return {
       kind: 'video',
@@ -257,11 +325,13 @@ export function extractVideoDrag(target: EventTarget | null): VideoDragInfo | nu
   const docUnits = collectUnits(document);
   let pageUrl: string;
   if (docUnits.length <= 1) {
-    pageUrl = resolveTargetDetailUrl(anchor, scope) ?? cleanUrl(location.href) ?? location.href;
+    pageUrl =
+      resolveTargetDetailUrl(anchor, scope, quoteRoot) ??
+      (quoteRoot ? location.href : cleanUrl(location.href) ?? location.href);
   } else {
     // 多视频页：必须能从拖拽目标所在卡片拿到唯一的单条详情页地址。
-    const cardRoot = semanticScope(anchor) ?? scope;
-    const detail = resolveTargetDetailUrl(anchor, cardRoot);
+    const cardRoot = quoteRoot ?? semanticScope(anchor) ?? scope;
+    const detail = resolveTargetDetailUrl(anchor, cardRoot, quoteRoot);
     if (!detail) {
       return {
         kind: 'video',

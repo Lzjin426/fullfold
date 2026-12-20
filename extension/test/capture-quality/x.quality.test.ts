@@ -20,6 +20,16 @@ import {
   X_ARTICLE_SNAPSHOT_IMAGES,
   X_ARTICLE_TITLE,
   X_ARTICLE_URL,
+  X_NEW_FOCAL_AUTHOR,
+  X_NEW_FOCAL_FORBIDDEN,
+  X_NEW_FOCAL_IMAGES,
+  X_NEW_FOCAL_MAIN_IMAGES,
+  X_NEW_FOCAL_PAGE_TITLE,
+  X_NEW_FOCAL_QUOTE_HEADER,
+  X_NEW_FOCAL_QUOTE_IMAGE,
+  X_NEW_FOCAL_REPLY_IMAGE,
+  X_NEW_FOCAL_TEXT_MARKER,
+  X_NEW_FOCAL_URL,
   X_QUOTE_AUTHOR,
   X_QUOTE_HEADER,
   X_QUOTE_IMAGES,
@@ -44,6 +54,7 @@ import {
   X_THREAD_TITLE,
   X_THREAD_URL,
   buildXArticleLongformPage,
+  buildXNewLayoutFocalPage,
   buildXQuoteAttributionPage,
   buildXSingleMultiImagePage,
   buildXThreadTruncationPage,
@@ -406,5 +417,93 @@ describe('X 剪藏质量：已知产品缺口（长文章快照 Copy 噪音）',
     expect(snapshot).not.toMatch(
       /<span[^>]*role=["']button["'][^>]*>\s*Copy\s*<\/span>/i,
     );
+  });
+});
+
+describe('X 剪藏质量：新版 xds-layout focal 详情页', () => {
+  it('无 role=article 的主帖、同作者续帖、引用与侧栏去噪在 Markdown/快照/载荷中一致', async () => {
+    const article = expectArticle(
+      await extractXLive(buildXNewLayoutFocalPage(), X_NEW_FOCAL_URL),
+    );
+    const focalPublished = new Date(2026, 11, 20, 13, 47, 0, 0).toISOString();
+
+    expect(article.title).toContain('新版详情页正文');
+    expect(article.author).toBe(X_NEW_FOCAL_AUTHOR);
+    expect(article.published_at).toBe(focalPublished);
+    expect(article.xMeta).toMatchObject({
+      kind: 'thread',
+      count: 2,
+      truncated: false,
+      handle: '@alice',
+    });
+    expect(article.authorAvatarUrl).toBe('https://pbs.twimg.com/profile_images/1/alice_avatar.jpg');
+
+    const markdown = article.markdown;
+    expect(markdown).toContain(X_NEW_FOCAL_TEXT_MARKER);
+    expect(markdown).toContain('**1 / 2**');
+    expect(markdown).toContain('**2 / 2**');
+    expect(markdown).toContain(X_NEW_FOCAL_QUOTE_HEADER);
+    expect(markdown).toContain('引用正文：只属于引用块。');
+    expect(markdown).toContain('同作者续帖：只属于续帖的正文。');
+    expect(markdownImageTargets(markdown)).toEqual([...X_NEW_FOCAL_IMAGES]);
+    expectOrder(markdown, [
+      '新版详情页正文',
+      X_NEW_FOCAL_MAIN_IMAGES[0],
+      X_NEW_FOCAL_MAIN_IMAGES[1],
+      X_NEW_FOCAL_QUOTE_HEADER,
+      '引用正文：只属于引用块。',
+      X_NEW_FOCAL_QUOTE_IMAGE,
+      '**2 / 2**',
+      '同作者续帖：只属于续帖的正文。',
+      X_NEW_FOCAL_REPLY_IMAGE,
+    ]);
+    expectAbsent(markdown, [
+      ...X_NEW_FOCAL_FORBIDDEN,
+      'profile_images',
+      'Promoted',
+      'Bob liked this',
+      'Replying to',
+      'Show translation',
+    ]);
+
+    expect(article.cover).toBe(X_NEW_FOCAL_IMAGES[0]);
+    expect(article.inlineImages).toEqual([...X_NEW_FOCAL_IMAGES]);
+
+    const snapshot = article.snapshotHtml ?? '';
+    expect(snapshot).toContain('data-fullfold-snapshot-shell="1"');
+    expect(snapshot.match(/data-fullfold-tweet-index="/g) ?? []).toHaveLength(2);
+    expect(snapshot).toContain('data-fullfold-tweet-index="1"');
+    expect(snapshot).toContain('data-fullfold-tweet-index="2"');
+    expect(snapshot).toContain('新版详情页正文');
+    expect(snapshot).toContain('引用正文：只属于引用块。');
+    expect(snapshot).toContain('同作者续帖：只属于续帖的正文。');
+    expect(httpImageSources(snapshot)).toEqual([...X_NEW_FOCAL_IMAGES]);
+    expectImagesListed(snapshot, article.inlineImages);
+    expectAbsent(snapshot, [
+      ...X_NEW_FOCAL_FORBIDDEN,
+      ...X_CHROME_TOKENS,
+      'profile_images',
+      'Replying to',
+      'Show translation',
+    ]);
+    const parsed = new DOMParser().parseFromString(snapshot, 'text/html');
+    expect(parsed.querySelector('[id="id__main-counts"]')).toBeNull();
+    expect(parsed.querySelector('[id="id__reply-counts"]')).toBeNull();
+
+    const payload = buildPayload(article, X_NEW_FOCAL_URL, X_NEW_FOCAL_PAGE_TITLE);
+    expect(payload.source).toMatchObject({
+      url: X_NEW_FOCAL_URL,
+      author: X_NEW_FOCAL_AUTHOR,
+      published_at: focalPublished,
+    });
+    expect(payload.article.markdown).toBe(markdown);
+    expect(payload.article.html).toBe(snapshot);
+    expect(payload.images.map((image) => image.url)).toEqual([...X_NEW_FOCAL_IMAGES]);
+    expect(payload.images.map((image) => image.role)).toEqual([
+      'cover',
+      'inline',
+      'inline',
+      'inline',
+    ]);
   });
 });

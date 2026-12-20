@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+// @vitest-environment-options { "url": "https://x.com/alice/status/111" }
 /**
  * 第97项：网页视频拖入现有接收区回归。
  * 只提交被拖动的单一视频；封面不走存图；取消不提交；多视频无法唯一确认时明确提示不提交。
@@ -260,5 +261,47 @@ describe('视频拖入接收区', () => {
     expect(video.getAttribute('draggable')).toBe('true');
     window.dispatchEvent(new Event('pointerup'));
     expect(video.hasAttribute('draggable')).toBe(false);
+  });
+});
+
+describe('extractVideoDrag 新版 X role=link 引用容器', () => {
+  it('多视频页主帖视频归主帖 URL，引用推内视频归引用自己的 URL', () => {
+    document.body.innerHTML = `
+      <div role="article" aria-labelledby="id__m-author id__m-time id__m-text">
+        <article role="none">
+          <div id="id__m-author">
+            <img src="https://pbs.twimg.com/profile_images/1/alice.jpg" alt="">
+            <span>Alice</span><span>@alice</span>
+          </div>
+          <a id="id__m-time" href="/alice/status/111">1:47 PM · Dec 20, 2026</a>
+          <div><span class="max-w-full text-[length:inherit]">主帖带视频</span></div>
+          <div>
+            <video id="main-video" src="https://cdn.example.com/main.mp4" poster="https://cdn.example.com/main.jpg"></video>
+          </div>
+          <div role="link">
+            <div>
+              <img src="https://pbs.twimg.com/profile_images/2/bob.jpg" alt="">
+              <span>Bob</span><span>@bob</span>
+            </div>
+            <a href="/bob/status/222">8:00 AM · Dec 19, 2026</a>
+            <div><span class="max-w-full text-[length:inherit]">引用带视频</span></div>
+            <video id="quote-video" src="https://cdn.example.com/quote.mp4" poster="https://cdn.example.com/quote.jpg"></video>
+          </div>
+        </article>
+      </div>`;
+
+    const main = extractVideoDrag(document.getElementById('main-video'));
+    expect(main).not.toBeNull();
+    expect(main!.unique).toBe(true);
+    expect(main!.mediaUrl).toBe('https://cdn.example.com/main.mp4');
+    expect(main!.pageUrl).toContain('/alice/status/111');
+    expect(main!.pageUrl).not.toContain('/bob/status/222');
+
+    const quote = extractVideoDrag(document.getElementById('quote-video'));
+    expect(quote).not.toBeNull();
+    expect(quote!.unique).toBe(true);
+    expect(quote!.mediaUrl).toBe('https://cdn.example.com/quote.mp4');
+    expect(quote!.pageUrl).toContain('/bob/status/222');
+    expect(quote!.pageUrl).not.toContain('/alice/status/111');
   });
 });

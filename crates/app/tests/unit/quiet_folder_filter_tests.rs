@@ -172,7 +172,7 @@ fn filter_image(rel: &str, width: u32) -> fullfold_core::quiet_gallery::QuietIma
         size: width as u64,
         width,
         height: width,
-        is_video: false, is_screenshot: false,
+        is_video: false, is_screenshot: false, is_live_photo: false,
         duration_ms: 0,
         favorite: false,
         source_id: String::new(),

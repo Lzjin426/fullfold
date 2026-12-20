@@ -73,7 +73,6 @@ import {
   xEmptyStateMessage,
   xStatusIdFromUrl,
   xTweetKey,
-  xTweetRoot,
   xTweetArticles,
   type XMeta,
   type XPageKind,
@@ -768,7 +767,7 @@ function xStaticSnapshotSlices(
     const html = captureXArticleSlice(liveDoc, pageUrl);
     return { slices: html ? [html] : [], kind: 'article' };
   }
-  const articles = Array.from(xTweetRoot(liveDoc).querySelectorAll('article[data-testid="tweet"]'));
+  const articles = xTweetArticles(liveDoc);
   if (articles.length === 0) return { slices: [], kind: 'post' };
   const { entries, mainIndex } = orderXThread(articles, xStatusIdFromUrl(pageUrl), X_MAX_THREAD);
   const ordered = isXDetailUrl(pageUrl) ? entries : [articles[Math.max(mainIndex, 0)]];

@@ -16,6 +16,7 @@ pub(crate) mod apple_auto;
 mod apple_auto_visible;
 pub(crate) mod apple_auto_flow;
 pub(crate) mod apple_derived;
+pub(crate) mod apple_live;
 mod apple_preview;
 pub(crate) mod quiet;
 pub(crate) mod external_search;

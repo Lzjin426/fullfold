@@ -3,7 +3,6 @@
 use super::*;
 use gpui_kit::base::InteractiveElementExt;
 use gpui_kit::component::text::{MarkdownNode, MarkdownParseContext, MarkdownPlugin};
-use gpui_kit::*;
 
 /// 居中图片块的扩展名。
 pub(crate) const CENTER_IMAGE_NAME: &str = "fullfold-center-image";

@@ -478,6 +478,7 @@ impl AppView {
                 this.hover_intent.reset();
                 this.cancel_viewer_interactions();
                 this.cancel_compare_drag(window, cx);
+                this.cancel_apple_live_on_blur(cx);
             }
             if window.is_window_active() {
                 // 窗口变成 key 可能早于 AppKit 完成整个前台切换。

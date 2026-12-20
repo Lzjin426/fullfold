@@ -4,6 +4,35 @@ use std::time::Duration;
 
 use super::*;
 
+/// 从图库跳回原文的定位目标。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ImageFocusTarget {
+    /// 命中顶部社交图集槽位：切到对应下标并滚到块 0（图集块）。
+    DeckSlot { index: usize, count: usize },
+    /// 正文块下标（按展示用 Markdown 的 TextView 块序）。
+    Block(usize),
+}
+
+/// 图集块固定位于展示 Markdown 滚动流首块。
+pub(crate) const IMAGE_FOCUS_DECK_BLOCK: usize = 0;
+
+/// 解析定位目标：优先命中顶部社交图集槽位；否则按展示用 Markdown（含领首图集块与
+/// 隐藏视频注释）的顶层块下标精确定位。
+pub(crate) fn resolve_image_focus_target(
+    item: Option<&Item>,
+    raw_markdown: &str,
+    display_markdown: &str,
+    dest: &str,
+) -> Option<ImageFocusTarget> {
+    if let Some(item) = item
+        && let Some((index, count)) =
+            super::social::social_deck_slot_match(item, raw_markdown, dest)
+    {
+        return Some(ImageFocusTarget::DeckSlot { index, count });
+    }
+    markdown_image_block_index(display_markdown, dest).map(ImageFocusTarget::Block)
+}
+
 /// 在 Markdown AST 的顶层块里找到包含指定本地配图目标的块下标（与 TextView 虚拟列表块号一致）。
 fn markdown_image_block_index(markdown: &str, dest: &str) -> Option<usize> {
     use gpui_kit::component::text::markdown_ast::Node;
@@ -46,10 +75,16 @@ impl AppView {
                 .timer(Duration::from_millis(2200))
                 .await;
             let _ = this.update(cx, |app, cx| {
-                if let Some(clip) = &mut app.clip_reader
+                let cleared = if let Some(clip) = &mut app.clip_reader
                     && clip.image_focus_epoch == epoch
                     && clip.focused_image_dest.take().is_some()
                 {
+                    true
+                } else {
+                    false
+                };
+                if cleared {
+                    app.notify_reader_text_view(cx);
                     cx.notify();
                 }
             });
@@ -68,26 +103,60 @@ impl AppView {
         let Some(tv) = clip.tv_state.clone() else {
             return false;
         };
-        let Some(markdown) = clip.markdown.clone() else {
+        let Some(raw_markdown) = clip.markdown.clone() else {
             return false;
         };
+        let display_markdown = clip
+            .display_markdown
+            .clone()
+            .unwrap_or_else(|| raw_markdown.clone());
+        let item = clip.item.clone();
         let epoch = clip.image_focus_epoch.wrapping_add(1);
-        let block = markdown_image_block_index(&markdown, &dest);
-        if let Some(ix) = block {
-            let list = tv.read(cx).list_state().clone();
-            list.scroll_to(gpui_kit::ListOffset {
-                item_ix: ix,
-                offset_in_item: px(36.),
-            });
-            if let Some(clip) = &mut self.clip_reader {
-                clip.pending_image_focus = None;
-                clip.focused_image_dest = Some(dest);
-                clip.image_focus_epoch = epoch;
+        let target = resolve_image_focus_target(
+            item.as_ref(),
+            &raw_markdown,
+            &display_markdown,
+            &dest,
+        );
+        let mut refresh_tv = false;
+        match target {
+            Some(ImageFocusTarget::DeckSlot { index, count }) => {
+                let list = tv.read(cx).list_state().clone();
+                list.scroll_to(gpui_kit::ListOffset {
+                    item_ix: IMAGE_FOCUS_DECK_BLOCK,
+                    offset_in_item: px(0.),
+                });
+                if let Some(clip) = &mut self.clip_reader {
+                    clip.set_social_media_ix(index, count);
+                    clip.pending_image_focus = None;
+                    clip.focused_image_dest = Some(dest);
+                    clip.image_focus_epoch = epoch;
+                }
+                refresh_tv = true;
+                self.schedule_image_focus_clear(epoch, cx);
             }
-            self.schedule_image_focus_clear(epoch, cx);
-        } else if let Some(clip) = &mut self.clip_reader {
-            // 正文里已找不到该配图：消费请求但不高亮，保持文档正常停留。
-            clip.pending_image_focus = None;
+            Some(ImageFocusTarget::Block(ix)) => {
+                let list = tv.read(cx).list_state().clone();
+                list.scroll_to(gpui_kit::ListOffset {
+                    item_ix: ix,
+                    offset_in_item: px(36.),
+                });
+                if let Some(clip) = &mut self.clip_reader {
+                    clip.pending_image_focus = None;
+                    clip.focused_image_dest = Some(dest);
+                    clip.image_focus_epoch = epoch;
+                }
+                self.schedule_image_focus_clear(epoch, cx);
+            }
+            None => {
+                if let Some(clip) = &mut self.clip_reader {
+                    // 正文里已找不到该配图：消费请求但不高亮，保持文档正常停留。
+                    clip.pending_image_focus = None;
+                }
+            }
+        }
+        if refresh_tv {
+            self.notify_reader_text_view(cx);
         }
         cx.notify();
         true
@@ -115,5 +184,17 @@ mod tests {
             "百分号编码目标按规范化键匹配"
         );
         assert_eq!(markdown_image_block_index(md, "files/inline/missing.png"), None);
+    }
+
+    #[::core::prelude::v1::test]
+    fn display_markdown_marker_shifts_block_index() {
+        let raw = "主帖\n\n![](files/a.jpg)\n\n> **引用 Bob**\n>\n> ![](files/q.jpg)\n";
+        let display = format!("<!--fullfold-social-deck-->\n\n{raw}");
+        assert_eq!(markdown_image_block_index(raw, "files/q.jpg"), Some(2));
+        assert_eq!(
+            markdown_image_block_index(&display, "files/q.jpg"),
+            Some(3),
+            "领首图集块让展示串块下标整体后移 1"
+        );
     }
 }

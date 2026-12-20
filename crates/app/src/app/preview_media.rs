@@ -86,6 +86,9 @@ impl AppView {
         if ov.closing {
             return None;
         }
+        if let Some(key) = self.apple_live_playing_video_key(ov.index) {
+            return Some(key);
+        }
         self.preview_video_target(ov.index).map(|target| target.key())
     }
 
@@ -130,6 +133,8 @@ impl AppView {
 
     /// 预览打开 / 切换时按目标准备好播放器（本地视频直接激活；Apple 云端视频按需下载）。
     pub(crate) fn prepare_preview_media(&mut self, index: usize) {
+        // 打开 / 切图先停掉上一张实况在途导出与播放，绝不残留原生播放器。
+        self.reset_apple_live_playback();
         self.sync_apple_preview_cancel(index);
         let target = self.preview_video_target(index);
         let apple_video_id = match &target {

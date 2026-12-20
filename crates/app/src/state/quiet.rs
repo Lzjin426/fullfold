@@ -108,28 +108,6 @@ pub(crate) enum AppleCheckAction {
     RevealOnly,
 }
 
-/// 纯决策：只有已证明权限与内容未变时才允许接管/展示；否则一律清空重扫。
-///
-/// 首扫尚未有已就绪画面（`has_gallery == false`）时没有可证明“内容未变”的基线，
-/// 即使权限枚举未变也不得接管前一代扫描，必须重新扫描。
-pub(crate) fn apple_check_action(
-    unchanged: bool,
-    permission: PhotoPermission,
-    scan_running: bool,
-    has_gallery: bool,
-) -> AppleCheckAction {
-    if !unchanged || !permission.can_read() {
-        return AppleCheckAction::Settle;
-    }
-    match (scan_running, has_gallery) {
-        (true, false) => AppleCheckAction::Settle,
-        (true, true) if permission.is_limited() => AppleCheckAction::CancelScanAndReveal,
-        (true, true) => AppleCheckAction::AdoptRunningScan,
-        (false, false) => AppleCheckAction::ResumeScan,
-        (false, true) => AppleCheckAction::RevealOnly,
-    }
-}
-
 /// 进入仓库时首帧画面的来源（测试与 devtools 诊断用）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum QuietEntry {
@@ -141,7 +119,9 @@ pub(crate) enum QuietEntry {
     Skeleton,
 }
 
-pub(crate) use crate::state::apple_preview::{ApplePreviewPhase, AppleVideoPhase};
+pub(crate) use crate::state::apple_preview::{
+    apple_check_action, ApplePreviewPhase, AppleVideoPhase,
+};
 
 /// iCloud 照片只读外部源的界面状态。
 pub(crate) struct ApplePhotosState {
@@ -177,6 +157,8 @@ pub(crate) struct ApplePhotosState {
     pub(crate) previews: HashMap<String, ApplePreviewPhase>,
     /// Apple 视频按需准备状态（key = localIdentifier）。
     pub(crate) videos: HashMap<String, AppleVideoPhase>,
+    /// 实况照片大图预览播放状态机（静态主图 / 加载 / 原位播放 / 云端降级）。
+    pub(crate) live: super::apple_live::AppleLiveState,
     /// 预览请求代际：每次切换/重试/取消递增，旧任务结果按代际丢弃。
     pub(crate) preview_generation: u64,
     pub(crate) preview_cancel: Option<Arc<AtomicBool>>,
@@ -402,6 +384,7 @@ impl QuietState {
 
     /// Apple 照片当前两个固定视图的计数：(全部照片, 个人收藏)。
     /// 只在图库 Rc 变化时遍历一次，之后 O(1) 读取缓存。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn apple_view_counts(&mut self) -> (usize, usize) {
         let phase = &self.phase;
         self.apple.derived.view_counts(phase)

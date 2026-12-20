@@ -159,6 +159,7 @@ pub(super) fn should_offload(job: &Job) -> bool {
         | Job::ApplePhotosAutoThumb { .. }
         | Job::ApplePhotosPreview { .. }
         | Job::ApplePhotosVideoPrepare { .. }
+        | Job::ApplePhotosLiveVideo { .. }
         | Job::ApplePhotosImport { .. } => true,
         Job::QuietGalleryScan { kind, .. } | Job::ExternalRepoCountScan { kind, .. } => {
             *kind == fullfold_core::config::settings::ExternalRepoKind::ApplePhotos
@@ -236,6 +237,15 @@ fn reject_job(tx: &MsgSink, job: Job) {
             local_id, generation, ..
         } => {
             let _ = tx.send(Msg::ApplePhotosVideoPrepared {
+                local_id,
+                generation,
+                result: AppleFetchOutcome::Failed(busy),
+            });
+        }
+        Job::ApplePhotosLiveVideo {
+            local_id, generation, ..
+        } => {
+            let _ = tx.send(Msg::ApplePhotosLiveVideoPrepared {
                 local_id,
                 generation,
                 result: AppleFetchOutcome::Failed(busy),

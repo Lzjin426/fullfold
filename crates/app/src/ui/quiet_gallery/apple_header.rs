@@ -200,7 +200,6 @@ impl AppView {
                 );
             global_left = global_left.child(hist);
         }
-        let (all_count, fav_count) = self.quiet.apple_view_counts();
         let mode = self.quiet.apple.date_mode;
         let scope_year = self.quiet.apple.scope_year;
         let scope_month = self.quiet.apple.scope_month;
@@ -215,7 +214,6 @@ impl AppView {
                 "apple:view-all",
                 "全部照片",
                 IconName::Images,
-                all_count,
                 layout.compact_tabs,
                 cx,
             ))
@@ -224,7 +222,6 @@ impl AppView {
                 "apple:view-fav",
                 "个人收藏",
                 IconName::Heart,
-                fav_count,
                 layout.compact_tabs,
                 cx,
             ));

@@ -674,6 +674,7 @@ impl EagleCatalog {
                 height: asset.height,
                 is_video: asset.is_video,
                 is_screenshot: false,
+                is_live_photo: false,
                 duration_ms: 0,
                 favorite: false,
                 source_id: String::new(),

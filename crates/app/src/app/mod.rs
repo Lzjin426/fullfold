@@ -2,6 +2,7 @@ mod animation;
 pub(crate) mod apple_activation;
 mod apple_auto;
 mod apple_filters_ops;
+mod apple_live;
 mod apple_photos;
 mod apple_recheck_hint;
 mod apple_zoom;

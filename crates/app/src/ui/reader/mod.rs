@@ -290,8 +290,8 @@ pub(crate) struct ClipReaderState {
     pub last_scroll_top: Option<usize>,
     /// 正文配图的图库入库状态与在飞请求（切文重置）。
     pub image_adopt: crate::image_adopt::ImageAdoptState,
-    /// X / 小红书多图图集显式展开/收起状态（`None` 按默认策略；切文重置）。
-    pub social_deck_open: Option<bool>,
+    /// X / 小红书多图轮播图集当前展示下标（切文重置）。
+    pub social_media_ix: usize,
     /// 三类网页模板的交互状态（切文/提交/加载失败时重置）。
     pub template_state: TemplateViewState,
 }
@@ -301,6 +301,29 @@ impl ClipReaderState {
     pub(crate) fn toc_open(&self) -> bool {
         (self.toc_hovered || self.toc_pinned || self.toc_close_pending)
             && !self.toc_dismissed
+    }
+
+    /// 选中社交图集指定下标（夹紧到合法范围并写回 `social_media_ix`）。
+    pub(crate) fn set_social_media_ix(&mut self, target: usize, count: usize) -> usize {
+        let next = if count == 0 { 0 } else { target.min(count - 1) };
+        self.social_media_ix = next;
+        next
+    }
+
+    /// 按方向步进社交图集下标（不循环，端点饱和；写回 `social_media_ix`）。
+    pub(crate) fn step_social_media_ix(&mut self, delta: isize, count: usize) -> usize {
+        if count == 0 {
+            self.social_media_ix = 0;
+            return 0;
+        }
+        let current = self.social_media_ix.min(count - 1);
+        let next = if delta.is_negative() {
+            current.saturating_sub(delta.unsigned_abs())
+        } else {
+            (current + delta as usize).min(count - 1)
+        };
+        self.social_media_ix = next;
+        next
     }
 }
 
@@ -461,7 +484,7 @@ impl ClipReaderState {
             find: ReaderFind::default(),
             last_scroll_top: None,
             image_adopt: crate::image_adopt::ImageAdoptState::default(),
-            social_deck_open: None,
+            social_media_ix: 0,
             template_state: TemplateViewState::default(),
         }
     }
@@ -500,7 +523,7 @@ use logic::*;
 mod template;
 pub(crate) use template::TemplateViewState;
 mod find;
-mod image_focus;
+pub(crate) mod image_focus;
 use find::*;
 pub(crate) use logic::{
     is_reader_top_tip_key, preferred_reader_image, resolve_reader_font,
@@ -510,13 +533,11 @@ mod image_corners;
 pub(crate) use image_corners::*;
 mod image_resize;
 pub(crate) mod hidden_blocks;
-mod image_group;
 mod reader_style;
 use image_resize::{ImageWidthDrag, ImageWidthHint};
-pub(crate) use image_resize::{
-    centered_image_data, image_caption, is_generic_image_alt, CenteredImagePlugin,
-    CENTER_IMAGE_NAME,
-};
+pub(crate) use image_resize::CenteredImagePlugin;
+#[cfg(test)]
+pub(crate) use image_resize::{centered_image_data, image_caption, is_generic_image_alt};
 
 /// 行内代码芯片的内边距/圆角/底色：沿用 palette 的 hover 底与 RADIUS_CHIP，
 /// 等宽字形由渲染器默认取主题 mono 族。
@@ -554,6 +575,7 @@ mod pane;
 mod snapshot;
 mod article;
 mod social;
+mod social_deck;
 mod toc;
 mod clip_images_bar;
 mod images_annotations;
@@ -699,3 +721,7 @@ mod tests;
 #[cfg(test)]
 #[path = "../../../tests/unit/ui_reader_annotation_tests.rs"]
 mod annotation_tests;
+
+#[cfg(test)]
+#[path = "../../../tests/unit/ui_reader_media_layout_tests.rs"]
+mod media_layout_tests;

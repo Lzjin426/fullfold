@@ -1,5 +1,6 @@
 //! Background job and message protocol.
 use super::*;
+pub use super::protocol_msgs::AppleFetchOutcome;
 /// Quiet 图库一次成功扫描的结果。
 pub struct QuietGalleryOutcome {
     /// 实际扫描的 Quiet 库根。
@@ -126,22 +127,6 @@ impl EagleFolderNav {
             .collect();
         Some(images)
     }
-}
-
-/// Apple 照片按需预览 / 自动缩略图 / 原件导出的结果。
-#[derive(Debug, Clone)]
-pub enum AppleFetchOutcome {
-    /// 成功写入本地缓存文件（预览/视频等由后台落盘的路径）。
-    Ready(PathBuf),
-    ReadyBytes(Vec<u8>), // 后台不落盘；UI 复核代次/权限/当前屏/手动优先后写缓存
-    /// 原件只在 iCloud 云端，当前未联网或未下载。
-    CloudOnly,
-    /// 请求被系统/PhotoKit 取消：UI 清在途并可受控重试。
-    Canceled,
-    TimedOut(String), // 等待读取超时：可恢复，不冒充云端/永久失败
-    Busy(String), // 暂时拥塞 / 后台队列满：可恢复，退避重试
-    /// 其它失败原因。
-    Failed(String),
 }
 
 /// 一条待导入本地图库的 Apple 照片/视频。
@@ -608,6 +593,13 @@ pub enum Job {
     ApplePhotosVideoPrepare {
         local_id: String,
         filename: String,
+        dest: PathBuf,
+        generation: u64,
+        cancel: Arc<AtomicBool>,
+    },
+    /// Apple 实况照片：按需联网导出伴生视频到本地缓存文件后原位播放。
+    ApplePhotosLiveVideo {
+        local_id: String,
         dest: PathBuf,
         generation: u64,
         cancel: Arc<AtomicBool>,

@@ -2,6 +2,22 @@
 
 use super::*;
 
+/// Apple 照片按需预览 / 自动缩略图 / 原件导出的结果。
+#[derive(Debug, Clone)]
+pub enum AppleFetchOutcome {
+    /// 成功写入本地缓存文件（预览/视频等由后台落盘的路径）。
+    Ready(PathBuf),
+    ReadyBytes(Vec<u8>), // 后台不落盘；UI 复核代次/权限/当前屏/手动优先后写缓存
+    /// 原件只在 iCloud 云端，当前未联网或未下载。
+    CloudOnly,
+    /// 请求被系统/PhotoKit 取消：UI 清在途并可受控重试。
+    Canceled,
+    TimedOut(String), // 等待读取超时：可恢复，不冒充云端/永久失败
+    Busy(String), // 暂时拥塞 / 后台队列满：可恢复，退避重试
+    /// 其它失败原因。
+    Failed(String),
+}
+
 pub enum Msg {
     Opened(std::result::Result<LibraryInfo, String>),
     Query {
@@ -328,6 +344,12 @@ pub enum Msg {
     },
     /// Apple 照片视频按需准备结果。
     ApplePhotosVideoPrepared {
+        local_id: String,
+        generation: u64,
+        result: AppleFetchOutcome,
+    },
+    /// Apple 实况照片伴生视频按需导出结果。
+    ApplePhotosLiveVideoPrepared {
         local_id: String,
         generation: u64,
         result: AppleFetchOutcome,

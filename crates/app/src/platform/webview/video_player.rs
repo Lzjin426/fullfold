@@ -77,6 +77,8 @@ pub enum VideoIpcEvent {
         capture_id: u64,
         sec: f64,
     },
+    /// 播放自然结束（触发宿主播完回调，如实况原位播放自动切回静态主图）。
+    Ended { video_id: String },
     /// 播放页脚本已完整执行并安装命令桥（带页面目标与代次，由宿主按挂载/代次校验）。
     Ready { video_id: String },
 }
@@ -175,6 +177,9 @@ fn parse_video_event(value: &serde_json::Value) -> Option<VideoIpcEvent> {
                 sec: valid_sec(value.get("sec")?)?,
             })
         }
+        "video-ended" => Some(VideoIpcEvent::Ended {
+            video_id: valid_vid(value.get("video_id")?)?,
+        }),
         "video-ready" => Some(VideoIpcEvent::Ready {
             video_id: valid_vid(value.get("video_id")?)?,
         }),
@@ -384,7 +389,7 @@ v.addEventListener('timeupdate',function(){{sendProg(false);}});
 v.addEventListener('seeked',function(){{sendProg(true);}});
 v.addEventListener('volumechange',function(){{savePrefs();}});
 v.addEventListener('ratechange',function(){{savePrefs();}});
-v.addEventListener('ended',function(){{lastSent=0;postState();postSec(0);}});
+v.addEventListener('ended',function(){{lastSent=0;postState();postSec(0);ipc({{type:'video-ended'}});}});
 window.addEventListener('pagehide',function(){{sendProg(true);}});
 window.addEventListener('beforeunload',function(){{sendProg(true);}});
 ipc({{type:'video-ready'}});

@@ -6,7 +6,7 @@
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
@@ -75,15 +75,12 @@ struct ExportSink {
 }
 
 impl ExportSink {
-    /// 主线程取消/超时或回调收尾时关闭句柄并删除半成品。
-    fn close_and_cleanup(&mut self, remove_dest: bool) {
+    /// 主线程取消/超时或回调收尾时关闭句柄并只删除本任务独享临时文件，不误删并发任务共享的 `dest`。
+    fn close_and_cleanup(&mut self) {
         if let Some(file) = self.file.take() {
             drop(file);
         }
         let _ = std::fs::remove_file(&self.temp);
-        if remove_dest {
-            let _ = std::fs::remove_file(&self.dest);
-        }
     }
 }
 
@@ -138,10 +135,8 @@ pub(super) fn export_live_photo_video(
         .as_ref()
         .is_some_and(|flag| flag.load(Ordering::Relaxed))
     {
-        let _ = std::fs::remove_file(dest);
         return ThumbOutcome::Canceled;
     }
-    let _ = std::fs::remove_file(dest);
     if let Some(parent) = dest.parent() {
         if let Err(err) = std::fs::create_dir_all(parent) {
             return ThumbOutcome::Failed(crate::i18n::tf(
@@ -150,11 +145,13 @@ pub(super) fn export_live_photo_video(
             ));
         }
     }
+    static LIVE_EXPORT_SEQ: AtomicU64 = AtomicU64::new(0);
+    let seq = LIVE_EXPORT_SEQ.fetch_add(1, Ordering::Relaxed);
     let file_name = dest
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| "live-photo.mov".to_string());
-    let temp = dest.with_file_name(format!("{file_name}.{}.part", std::process::id()));
+    let temp = dest.with_file_name(format!("{file_name}.{}.{seq}.tmp", std::process::id()));
     let _ = std::fs::remove_file(&temp);
     let file = match OpenOptions::new()
         .write(true)
@@ -181,7 +178,8 @@ pub(super) fn export_live_photo_video(
     let (tx, rx) = mpsc::channel();
 
     let sink_for_data = sink.clone();
-    let data_block = RcBlock::new(move |data: *mut Object| {
+    let data_block = RcBlock::new(move |raw_data: *mut std::ffi::c_void| {
+        let data = raw_data.cast::<Object>();
         if data.is_null() {
             return;
         }
@@ -232,20 +230,20 @@ pub(super) fn export_live_photo_video(
                 drop(file);
             }
             if canceled {
-                sink.close_and_cleanup(true);
+                sink.close_and_cleanup();
                 Some(ThumbOutcome::Canceled)
             } else if !error.is_null() {
-                sink.close_and_cleanup(false);
+                sink.close_and_cleanup();
                 Some(error_outcome(error))
             } else if sink.write_failed {
-                sink.close_and_cleanup(false);
+                sink.close_and_cleanup();
                 Some(ThumbOutcome::Failed(
                     crate::i18n::t("原件写入失败").to_string(),
                 ))
             } else if std::fs::rename(&sink.temp, &sink.dest).is_ok() {
                 Some(ThumbOutcome::Ready(Vec::new()))
             } else {
-                sink.close_and_cleanup(false);
+                sink.close_and_cleanup();
                 Some(ThumbOutcome::Failed(
                     crate::i18n::t("原件写入失败").to_string(),
                 ))
@@ -303,7 +301,7 @@ pub(super) fn export_live_photo_video(
         }
         if let Ok(mut sink) = sink.lock() {
             sink.finished = true;
-            sink.close_and_cleanup(true);
+            sink.close_and_cleanup();
         }
         return ThumbOutcome::Failed(crate::i18n::t("无法请求照片原件").to_string());
     }
@@ -317,7 +315,7 @@ pub(super) fn export_live_photo_video(
             cancel_data_request(request_id);
             if let Ok(mut sink) = sink.lock() {
                 sink.finished = true;
-                sink.close_and_cleanup(true);
+                sink.close_and_cleanup();
             }
             return ThumbOutcome::Canceled;
         }
@@ -326,7 +324,7 @@ pub(super) fn export_live_photo_video(
             cancel_data_request(request_id);
             if let Ok(mut sink) = sink.lock() {
                 sink.finished = true;
-                sink.close_and_cleanup(true);
+                sink.close_and_cleanup();
             }
             return ThumbOutcome::Failed(crate::i18n::t("等待照片原件超时").to_string());
         }

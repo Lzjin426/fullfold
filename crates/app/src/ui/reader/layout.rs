@@ -122,20 +122,23 @@ impl AppView {
             .map(|item| item.id.clone())
             .unwrap_or_default();
         let on_click = reader_image_click_handler(weak.clone(), resolver.clone());
-        // 两个图片插件始终注册（块级居中 + 行内固定版位），保证扩展配置在
+        // 轮播图集槽位与图集标记同源；仅在 X / 小红书多图时携带非空槽位。
+        let social_slots = clip
+            .item
+            .as_ref()
+            .zip(clip.markdown.as_deref())
+            .filter(|(item, _)| social::detect_social_kind(item).is_some())
+            .map(|(item, md)| social::collect_social_media_slots(item, md))
+            .filter(|slots| slots.len() >= 2)
+            .unwrap_or_default();
+        // 轮播图集与居中图片/行内固定版位始终注册，保证扩展配置在
         // 宽度重建前后保持一致；纯居中也吃列宽用于无尺寸兜底。
         let extensions = base
-            .plugin(
-                image_group::ImageGroupPlugin::new(
-                    sizes.clone(),
-                    content_w,
-                    resolver.clone(),
-                    base_url.clone(),
-                    Some(on_click.clone()),
-                )
-                .with_captions(self.settings.reader_show_captions)
-                .with_weak(weak.clone()),
-            )
+            .plugin(super::social_deck::SocialDeckPlugin::new(
+                weak.clone(),
+                content_w,
+                social_slots,
+            ))
             .plugin(reader_style::TagLinePlugin::new(weak.clone()))
             .plugin(reader_style::ReaderLinkCardPlugin::new(
                 resolver.clone(),
@@ -231,7 +234,8 @@ impl AppView {
     }
 
     /// 统一构造阅读器展示用 Markdown、偏移映射与目录：
-    /// 首次加载与切换「首行缩进」共用，保证旧单槽前置 `<video data-ff-id="v0">` 与目录 `block_ix` 永不丢失或错位。
+    /// 首次加载与切换「首行缩进」共用，保证旧单槽前置 `<video data-ff-id="v0">`、
+    /// X / 小红书图集前置块与目录 `block_ix` 永不丢失或错位。
     pub(crate) fn build_reader_display(
         item: Option<&Item>,
         md: &str,
@@ -240,8 +244,15 @@ impl AppView {
         let video_prefix = item
             .map(|it| crate::ui::reader_video::legacy_video_prefix(it, md))
             .unwrap_or_default();
-        let (display, indent_map) =
-            IndentMap::build_display_with_prefix(md, reader_indent, &video_prefix);
+        let deck_marker = item
+            .map(|it| social::social_deck_marker(it, md))
+            .unwrap_or("");
+        let (display, indent_map) = IndentMap::build_display_with_prefix_and_leading(
+            md,
+            reader_indent,
+            &video_prefix,
+            deck_marker,
+        );
         let toc = extract_toc(&display);
         (display, indent_map, toc)
     }

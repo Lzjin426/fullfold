@@ -36,7 +36,6 @@ impl AppView {
         id: &'static str,
         label: &'static str,
         icon: IconName,
-        count: usize,
         narrow: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
@@ -60,22 +59,14 @@ impl AppView {
                 d.child(
                     div()
                         .text_size(px(12.5))
-                        .font_weight(if active {
-                            FontWeight::SEMIBOLD
-                        } else {
-                            FontWeight::MEDIUM
-                        })
+                        // 选中/未选中保持同一字重，避免字重变化带来像素级宽度抖动。
+                        .font_weight(FontWeight::MEDIUM)
                         .text_color(if active { p.text } else { p.text_secondary })
                         .whitespace_nowrap()
-                        .child(crate::i18n::t(label)),
-                )
-            })
-            .when(!narrow && !active, |d| {
-                d.child(
-                    div()
-                        .text_size(px(metrics::TEXT_BADGE))
-                        .text_color(p.text_tertiary)
-                        .child(format!("{count}")),
+                        .child(super::apple_header_layout::apple_view_tab_label(
+                            crate::i18n::lang(),
+                            label,
+                        )),
                 )
             });
         with_icon_tip(
@@ -84,7 +75,7 @@ impl AppView {
             self.active_tip(),
             id,
             TipPlacement::BelowLeft,
-            &format!("{} · {count}", crate::i18n::t(label)),
+            super::apple_header_layout::apple_view_tab_label(crate::i18n::lang(), label),
             None,
         )
         .on_hover(cx.listener(move |this, h: &bool, _, cx| {

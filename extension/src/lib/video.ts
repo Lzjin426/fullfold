@@ -344,15 +344,107 @@ export function collectPageVideo(): PageVideoInfo {
   let scopedPlayer = false;
   if (statusId) {
     // 推文查询严格限定在 X 主栏：侧栏/悬浮层里的推文绝不参与主帖范围推断。
-    const root = document.querySelector('[data-testid="primaryColumn"]') ?? document;
-    const articles = Array.from(root.querySelectorAll('article[data-testid="tweet"]'));
-    // 引用推也在主帖 article 里；匹配 status 链接时先排除引用块，避免把引用当成主帖。
+    // 旧版主栏是 [data-testid=primaryColumn]；新版 xds-layout 是 class 带
+    // x-timeline-max-width 的列（兜底 main），并且必须排除侧栏/推荐。
+    const sidebarSelector =
+      'aside, [role="complementary"], [data-testid="sidebarColumn"], [data-testid="Trends"]';
+    const columnEls = Array.from(
+      document.querySelectorAll('[class*="x-timeline-max-width"], [class*="timeline-max-width"]'),
+    ).filter((el) => !el.closest(sidebarSelector));
+    const root =
+      document.querySelector('[data-testid="primaryColumn"]') ??
+      columnEls[0] ??
+      document.querySelector('main') ??
+      document;
+    const regionKind = (value: string | null): string => {
+      if (!value) return '';
+      const match = value.match(
+        /(?:^|[-_:])(promoted|social|author|time|tombstone|reply|text|attachments|exclusivity|counts)(?:[-_:]|$)/i,
+      );
+      return match ? match[1].toLowerCase() : '';
+    };
+    const looksTweet = (el: Element): boolean => {
+      if (el.closest(sidebarSelector)) return false;
+      if (
+        el.querySelector(
+          '[data-testid="tweetText"], [data-testid="User-Name"], time[datetime], ' +
+            'img[src*="pbs.twimg.com"], video',
+        )
+      ) {
+        return true;
+      }
+      if (
+        Array.from(el.querySelectorAll('[id], [aria-labelledby]')).some(
+          (node) => regionKind(node.getAttribute('aria-labelledby')) || regionKind(node.id),
+        )
+      ) {
+        return true;
+      }
+      return (
+        Boolean(el.querySelector('a[href*="/status/"]')) &&
+        Boolean(
+          el.querySelector('span[class*="max-w-full"]') ||
+            el.querySelector('h1.sr-only') ||
+            (el.textContent ?? '').trim().length > 12,
+        )
+      );
+    };
+    const rawCandidates = Array.from(
+      root.querySelectorAll('[data-testid="tweet"], [role="article"], article, [data-navigation-stop]'),
+    );
+    const articles = rawCandidates
+      .filter(
+        (el) =>
+          looksTweet(el) &&
+          (!el.matches('[data-navigation-stop]') || el.querySelectorAll('article').length <= 1),
+      )
+      .filter(
+        (el) =>
+          !rawCandidates.some(
+            (other) =>
+              other !== el &&
+              looksTweet(other) &&
+              other.contains(el) &&
+              (!other.matches('[data-navigation-stop]') || other.querySelectorAll('article').length <= 1) &&
+              !el.contains(other),
+          ),
+      );
+    // 引用推也在主帖 article 里；匹配 status 链接/视频/海报时都先排除引用块。
     const quoteOf = (article: Element): Element | null => {
-      const mainName = article.querySelector('[data-testid="User-Name"]');
-      for (const candidate of Array.from(article.querySelectorAll('[data-testid="quoteTweet"]'))) {
-        if (!candidate.querySelector('[data-testid="User-Name"]')) continue;
+      const quoteSelector =
+        '[data-testid="quoteTweet"], [data-testid*="quote" i], [role="link"], ' +
+        '[role="article"], [id*="-quote" i], [aria-labelledby*="-quote" i]';
+      // 主帖作者标记不能从引用块里借：新版 focal 主帖作者常无 id，引用块反而带 -author。
+      const mainName =
+        Array.from(article.querySelectorAll('[data-testid="User-Name"], [id$="-author"]')).find((el) => {
+          const quoteMark = el.closest(quoteSelector);
+          return !quoteMark || quoteMark === article;
+        }) ?? null;
+      for (const candidate of Array.from(article.querySelectorAll(quoteSelector))) {
+        if (candidate === article || !article.contains(candidate)) continue;
+        const hasAuthor =
+          Boolean(candidate.querySelector('[data-testid="User-Name"], [id$="-author"]')) ||
+          Array.from(candidate.querySelectorAll('img')).some((img) =>
+            /\/profile_images\//i.test(img.getAttribute('src') ?? img.getAttribute('data-src') ?? ''),
+          ) ||
+          Array.from(candidate.querySelectorAll('[style]')).some((el) =>
+            /url\([^)]*\/profile_images\//i.test(el.getAttribute('style') ?? ''),
+          );
+        if (!hasAuthor) continue;
         if (mainName && candidate.contains(mainName)) continue;
-        return candidate;
+        if (candidate.querySelectorAll('[data-testid="User-Name"]').length > 1) continue;
+        if (
+          candidate.querySelector(
+            '[data-testid="tweetText"], [id$="-text"], video, ' +
+              '[data-testid="videoPlayer"], [data-testid="videoComponent"], ' +
+              '[aria-label*="Embedded video" i], [aria-label*="嵌入的视频"], ' +
+              'img[src*="pbs.twimg.com/media/"], img[data-src*="pbs.twimg.com/media/"], ' +
+              'img[src*="_video_thumb"], img[data-src*="_video_thumb"], ' +
+              'img[src*="card_img"], img[data-src*="card_img"]',
+          )
+        ) {
+          return candidate;
+        }
       }
       return null;
     };
@@ -368,9 +460,25 @@ export function collectPageVideo(): PageVideoInfo {
     let mainIndex = articles.findIndex(matchesStatus);
     if (mainIndex < 0) mainIndex = 0;
     const handleOf = (article: Element): string | null => {
-      const raw = article.querySelector('[data-testid="User-Name"]')?.textContent ?? '';
+      const statusHref =
+        article.querySelector(`a[href*="/status/${statusId}"]`)?.getAttribute('href') ?? '';
+      const fromStatus = statusHref.match(/\/([A-Za-z0-9_]{1,20})\/status\//);
+      if (fromStatus) return fromStatus[1].toLowerCase();
+      const raw =
+        article.querySelector('[data-testid="User-Name"], [id$="-author"]')?.textContent ?? '';
       const match = raw.match(/@([A-Za-z0-9_]{1,20})/);
-      return match ? match[1].toLowerCase() : null;
+      if (match) return match[1].toLowerCase();
+      for (const anchor of Array.from(article.querySelectorAll('a[href]'))) {
+        const href = anchor.getAttribute('href') ?? '';
+        const profile = href.match(/^\/([A-Za-z0-9_]{1,20})(?:[?#]|$)/);
+        if (!profile) continue;
+        const name = profile[1].toLowerCase();
+        if (/^(?:i|home|search|explore|notifications|messages|settings|login|signup)$/.test(name)) {
+          continue;
+        }
+        return name;
+      }
+      return null;
     };
     const main = articles[mainIndex];
     if (main) {
@@ -384,14 +492,29 @@ export function collectPageVideo(): PageVideoInfo {
         if (!handle || handleOf(articles[i]) !== handle) break;
         scope.push(articles[i]);
       }
+      const quoteByArticle = new Map<Element, Element | null>();
+      const quoteIn = (article: Element): Element | null => {
+        if (!quoteByArticle.has(article)) quoteByArticle.set(article, quoteOf(article));
+        return quoteByArticle.get(article) ?? null;
+      };
+      // 引用推里的视频/封面绝不算主帖（或长串）自己的视频：主帖没视频就判无视频。
       scopedVideos = scope
-        .flatMap((article) => Array.from(article.querySelectorAll('video')))
+        .flatMap((article) => {
+          const quote = quoteIn(article);
+          return Array.from(article.querySelectorAll('video')).filter(
+            (video) => !quote || !quote.contains(video),
+          );
+        })
         .sort((a, b) => area(b) - area(a));
       // 播放器还没起播时没有 <video>，封面仍挂在播放器内的缩略图 <img> 上。
       for (const article of scope) {
+        const quote = quoteIn(article);
         const players = Array.from(
-          article.querySelectorAll('[data-testid="videoPlayer"], [data-testid="videoComponent"]'),
-        );
+          article.querySelectorAll(
+            '[data-testid="videoPlayer"], [data-testid="videoComponent"], ' +
+              '[aria-label*="Embedded video" i], [aria-label*="嵌入的视频"]',
+          ),
+        ).filter((player) => !quote || !quote.contains(player));
         if (players.length > 0) scopedPlayer = true;
         for (const player of players) {
           const images = Array.from(player.querySelectorAll('img')).filter((img) =>
@@ -407,6 +530,22 @@ export function collectPageVideo(): PageVideoInfo {
           }
         }
         if (scopedPoster) break;
+      }
+      if (!scopedPoster) {
+        for (const article of scope) {
+          const quote = quoteIn(article);
+          const thumb = Array.from(article.querySelectorAll('img')).find(
+            (img) =>
+              (!quote || !quote.contains(img)) &&
+              /_video_thumb/i.test(img.getAttribute('src') ?? img.getAttribute('data-src') ?? ''),
+          );
+          const src = thumb?.getAttribute('src') ?? thumb?.getAttribute('data-src') ?? '';
+          if (isHttp(src)) {
+            scopedPoster = src.trim();
+            scopedPlayer = true;
+            break;
+          }
+        }
       }
     }
   }
@@ -459,7 +598,7 @@ export function collectPageVideo(): PageVideoInfo {
   return {
     hasVideo: xDetail
       ? videos.length > 0 || scopedPlayer
-      : videos.length > 0 || Boolean(mediaUrl) || Boolean(document.querySelector('[data-testid="videoPlayer"], [class*="video-player"], [class*="videoPlayer"], meta[property="og:type"][content^="video"]')),
+      : videos.length > 0 || Boolean(mediaUrl) || Boolean(document.querySelector('[data-testid="videoPlayer"], [class*="video-player"], [class*="videoPlayer"], [aria-label*="Embedded video" i], [aria-label*="嵌入的视频"], meta[property="og:type"][content^="video"]')),
     durationMs: Number.isFinite(videos[0]?.duration) && videos[0].duration > 0
       ? Math.round(videos[0].duration * 1000) : null,
     mediaUrl,

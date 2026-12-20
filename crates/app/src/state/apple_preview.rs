@@ -36,6 +36,28 @@ pub(crate) enum AppleVideoPhase {
     Failed(String),
 }
 
+/// 纯决策：只有已证明权限与内容未变时才允许接管/展示；否则一律清空重扫。
+///
+/// 首扫尚未有已就绪画面（`has_gallery == false`）时没有可证明“内容未变”的基线，
+/// 即使权限枚举未变也不得接管前一代扫描，必须重新扫描。
+pub(crate) fn apple_check_action(
+    unchanged: bool,
+    permission: fullfold_core::apple_photos::PhotoPermission,
+    scan_running: bool,
+    has_gallery: bool,
+) -> AppleCheckAction {
+    if !unchanged || !permission.can_read() {
+        return AppleCheckAction::Settle;
+    }
+    match (scan_running, has_gallery) {
+        (true, false) => AppleCheckAction::Settle,
+        (true, true) if permission.is_limited() => AppleCheckAction::CancelScanAndReveal,
+        (true, true) => AppleCheckAction::AdoptRunningScan,
+        (false, false) => AppleCheckAction::ResumeScan,
+        (false, true) => AppleCheckAction::RevealOnly,
+    }
+}
+
 /// 静默复核被后台拥塞拒绝后的受控退避状态：展示层继续保留旧网格，
 /// 严格动作闸门保持拦截，并按指数退避补查权限变化 / 撤权。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -235,6 +257,7 @@ impl Default for ApplePhotosState {
             active: false,
             previews: std::collections::HashMap::new(),
             videos: std::collections::HashMap::new(),
+            live: Default::default(),
             preview_generation: 0,
             preview_cancel: None,
             preview_active_local_id: None,
@@ -522,9 +545,11 @@ impl ApplePhotosState {
         let video_generation = self.video_generation;
         self.auto.reset_for_library();
         let auto = std::mem::take(&mut self.auto);
+        let live = std::mem::take(&mut self.live);
         *self = Self {
             preview_generation,
             video_generation,
+            live,
             auto,
             ..Self::default()
         };
@@ -568,8 +593,14 @@ impl ApplePhotosState {
         }
         self.video_generation = self.video_generation.wrapping_add(1);
         self.video_active_local_id = None;
+        self.live.reset();
         self.videos
             .retain(|_, phase| !matches!(phase, AppleVideoPhase::Preparing));
+    }
+
+    /// 闸门关闭 / 切图 / 关窗时丢弃同代实况加载态，避免停在转圈。
+    pub(crate) fn drop_live_result(&mut self, local_id: &str, generation: u64) -> bool {
+        self.live.drop_preparing(local_id, generation)
     }
 
     pub(crate) fn video_result_current(&self, generation: u64) -> bool {

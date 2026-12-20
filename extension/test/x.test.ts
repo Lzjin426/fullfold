@@ -15,15 +15,22 @@ import {
   mergeXThread,
   orderXThread,
   parseXArticle,
+  parseXDisplayTime,
   parseXTweet,
   renderXThread,
   shouldStopXScroll,
   stripNakedXMediaUrls,
   xEmptyStateMessage,
   xTweetKey,
+  xTweetRoot,
   xTweetArticles,
   type XTweet,
 } from '../src/lib/x';
+import {
+  buildXSnapshotDocument,
+  captureXArticleSlice,
+  captureXTweetSlice,
+} from '../src/lib/sites/xSnapshot';
 
 function parse(html: string): Document {
   return new DOMParser().parseFromString(`<!doctype html><html><body>${html}</body></html>`, 'text/html');
@@ -1493,5 +1500,704 @@ describe('X 真实缺陷回归（去隐私合成）', () => {
     const article = extractXFromDocument('https://x.com/alice/status/5002', 'Alice on X', doc)!;
     expect(article.markdown).toContain('> Example description.');
     expect(article.authorAvatarUrl).toBe('https://pbs.twimg.com/profile_images/2/alice_normal.jpg');
+  });
+});
+
+/* ================================================================== */
+/* 新版 X xds-layout（无 data-testid / xds aria-labelledby / focal 无 role） */
+/* ================================================================== */
+
+function localIso(year: number, month: number, day: number, hour: number, minute: number): string {
+  return new Date(year, month - 1, day, hour, minute, 0, 0).toISOString();
+}
+
+function newTimelineTweet(options: {
+  prefix: string;
+  id: string;
+  handle?: string;
+  name?: string;
+  textHtml: string;
+  timeText: string;
+  extra?: string;
+  withAvatar?: boolean;
+  replyText?: string;
+}): string {
+  const handle = options.handle ?? 'alice';
+  const name = options.name ?? 'Alice';
+  const replyText = options.replyText ?? 'Replying to @bob';
+  const avatar = options.withAvatar === false
+    ? ''
+    : `<a href="/${handle}"><img src="https://pbs.twimg.com/profile_images/9/${handle}_new.jpg" alt=""></a>`;
+  return `
+    <div role="article" aria-labelledby="id__${options.prefix}-promoted id__${options.prefix}-social id__${options.prefix}-author id__${options.prefix}-time id__${options.prefix}-tombstone id__${options.prefix}-reply id__${options.prefix}-text id__${options.prefix}-attachments id__${options.prefix}-exclusivity id__${options.prefix}-counts">
+      <div id="id__${options.prefix}-promoted">Promoted</div>
+      <div id="id__${options.prefix}-social">Bob liked this</div>
+      <article role="none">
+        <div id="id__${options.prefix}-author">
+          ${avatar}
+          <a href="/${handle}"><span>${name}</span></a>
+          <a href="/${handle}"><span>@${handle}</span></a>
+          <button aria-label="Follow @${handle}"><span>Follow</span></button>
+        </div>
+        <a id="id__${options.prefix}-time" href="/${handle}/status/${options.id}">${options.timeText}</a>
+        <div id="id__${options.prefix}-reply">${replyText}</div>
+        <div id="id__${options.prefix}-text"><span class="css-146c3p1 r-1nao33i max-w-full text-[length:inherit]">${options.textHtml}</span></div>
+        <div id="id__${options.prefix}-attachments">${options.extra ?? ''}</div>
+        <div id="id__${options.prefix}-exclusivity"></div>
+        <div id="id__${options.prefix}-counts">
+          <span>12</span><span>3</span><span>45</span>
+          <button data-testid="like" aria-label="45 Likes. Like">Like</button>
+        </div>
+      </article>
+    </div>`;
+}
+
+describe('新版 X DOM：aria-labelledby 与 xds-layout', () => {
+  const doc = parse(`
+    <header role="banner"><span>X</span></header>
+    <main>
+      <div class="css-175oi2r max-w-[var(--x-timeline-max-width,600px)]">
+        <section role="region" aria-labelledby="accessible-list-0">
+          <h1 id="accessible-list-0" class="sr-only">Conversation</h1>
+          ${newTimelineTweet({
+            prefix: 't1',
+            id: '2001',
+            timeText: '1:47 PM · Dec 20, 2026',
+            textHtml:
+              'New layout body with <a href="https://example.com/post">example.com/post</a>, ' +
+              '<a href="/bob">@bob</a>, <a href="/search?q=%23rust">#rust</a> 😀<br>second line',
+            extra: `
+              <img src="https://pbs.twimg.com/media/NewA?format=jpg&amp;name=large" alt="图A">
+              <img src="https://abs.twimg.com/emoji/v2/svg/1f600.svg" alt="😀">
+              <img src="https://pbs.twimg.com/media/NewB?format=png&amp;name=large" alt="图B">`,
+          })}
+        </section>
+      </div>
+      <aside aria-label="推荐">
+        ${newTimelineTweet({
+          prefix: 'side',
+          id: '2999',
+          handle: 'carol',
+          name: 'Carol',
+          timeText: '2:00 PM · Dec 20, 2026',
+          textHtml: '侧栏推荐推文不应被扫入',
+        })}
+      </aside>
+    </main>`);
+
+  it('主栏容器与侧栏严格隔离，aria-labelledby 语义区正确映射', () => {
+    const root = xTweetRoot(doc);
+    expect(root).not.toBe(doc.querySelector('main'));
+    expect(root.textContent).not.toContain('侧栏推荐推文');
+    const articles = xTweetArticles(doc);
+    expect(articles).toHaveLength(1);
+    expect(hasXContent(doc)).toBe(true);
+    expect(detectXPageKind(doc, 'https://x.com/alice/status/2001')).toBe('post');
+  });
+
+  it('作者、头像、时间、正文、配图与 statusId 完整提取，互动/推广/回复噪音不混入', () => {
+    const tweet = parseXTweet(xTweetArticles(doc)[0]!, 'https://x.com/alice/status/2001')!;
+    expect(tweet.id).toBe('2001');
+    expect(tweet.displayName).toBe('Alice');
+    expect(tweet.handle).toBe('@alice');
+    expect(tweet.avatarUrl).toBe('https://pbs.twimg.com/profile_images/9/alice_new.jpg');
+    expect(tweet.publishedAt).toBe(localIso(2026, 12, 20, 13, 47));
+    expect(tweet.text).toContain('New layout body with');
+    expect(tweet.text).toContain('[example.com/post](https://example.com/post)');
+    expect(tweet.text).toContain('[@bob](https://x.com/bob)');
+    expect(tweet.text).toContain('[#rust](https://x.com/search?q=%23rust)');
+    expect(tweet.text).toContain('😀');
+    expect(tweet.text).toContain('\nsecond line');
+    for (const noise of ['Promoted', 'Bob liked this', 'Replying to @bob', 'Follow', 'Like', '12', '45']) {
+      expect(tweet.text).not.toContain(noise);
+    }
+    expect(tweet.images.map((image) => image.url)).toEqual([
+      'https://pbs.twimg.com/media/NewA?format=jpg&name=orig',
+      'https://pbs.twimg.com/media/NewB?format=png&name=orig',
+    ]);
+
+    const article = extractXFromDocument('https://x.com/alice/status/2001', 'Alice on X', doc)!;
+    expect(article.author).toBe('Alice (@alice)');
+    expect(article.published_at).toBe(localIso(2026, 12, 20, 13, 47));
+    expect(article.inlineImages).toEqual([
+      'https://pbs.twimg.com/media/NewA?format=jpg&name=orig',
+      'https://pbs.twimg.com/media/NewB?format=png&name=orig',
+    ]);
+    expect(article.authorAvatarUrl).toBe('https://pbs.twimg.com/profile_images/9/alice_new.jpg');
+    expect(article.markdown).not.toContain('侧栏推荐推文');
+    expect(article.markdown).not.toContain('Replying to @bob');
+    expect(article.markdown).not.toContain('Bob liked this');
+  });
+
+  it('中文时间与无 <time> 的时间链接都能解析；无法解析时回退 null', () => {
+    expect(parseXDisplayTime('1:47 PM · Dec 20, 2026')).toBe(localIso(2026, 12, 20, 13, 47));
+    expect(parseXDisplayTime('2026年12月20日 下午1:47')).toBe(localIso(2026, 12, 20, 13, 47));
+    expect(parseXDisplayTime('2026年12月20日 上午9:05')).toBe(localIso(2026, 12, 20, 9, 5));
+    expect(parseXDisplayTime('20 Dec 2026 · 13:47')).toBe(localIso(2026, 12, 20, 13, 47));
+    expect(parseXDisplayTime('2026-12-20T09:12:33.000Z')).toBe('2026-12-20T09:12:33.000Z');
+    expect(parseXDisplayTime('3h')).toBeNull();
+    expect(parseXDisplayTime('')).toBeNull();
+  });
+});
+
+describe('新版 X DOM：详情页 focal（无 role=article）与长串/引用/视频', () => {
+  const focalDoc = parse(`
+    <main>
+      <div class="max-w-[var(--x-timeline-max-width,600px)]">
+        <div data-navigation-stop>
+          <article>
+            <div class="author-header">
+              <div><img src="https://pbs.twimg.com/profile_images/2/alice_focal.jpg" alt=""></div>
+              <div><span>Alice</span><span>@alice</span></div>
+              <button>Follow</button>
+            </div>
+            <div><span class="css-g5y9jx max-w-full text-[length:inherit]">Focal body: <strong>OS</strong> news <a href="https://example.com/a">https://example.com/a</a> 🎉<br>next line</span></div>
+            <div>
+              <img src="https://pbs.twimg.com/media/FocalA?format=jpg&amp;name=large" alt="主图A">
+              <video src="https://video.twimg.com/ext_tw_video/9/pu/vid/f.mp4" poster="https://pbs.twimg.com/ext_tw_video_thumb/9/pu/img/f.jpg"></video>
+            </div>
+            <div role="link" tabindex="0">
+              <div>
+                <img src="https://pbs.twimg.com/profile_images/3/bob_quote.jpg" alt="">
+                <span>Bob</span><span>@bob</span>
+              </div>
+              <a href="/bob/status/3000">8:00 AM · Dec 19, 2026</a>
+              <div><span class="max-w-full text-[length:inherit]">Quoted body text</span></div>
+              <img src="https://pbs.twimg.com/media/QuoteA?format=jpg&amp;name=large" alt="引用图">
+            </div>
+            <div>
+              <a href="/alice/status/3001">1:47 PM · Dec 20, 2026</a>
+              <button aria-label="Show translation"><span>Show translation</span></button>
+            </div>
+            <div data-testid="counts"><span>99</span><button data-testid="like">Like</button></div>
+            <h1 class="sr-only">Focal body: OS news https://example.com/a 🎉 next line</h1>
+          </article>
+        </div>
+        ${newTimelineTweet({
+          prefix: 'r2',
+          id: '3002',
+          textHtml: '同作者续帖 second part',
+          timeText: '1:48 PM · Dec 20, 2026',
+          replyText: 'Replying to @alice',
+          extra: '<img src="https://pbs.twimg.com/media/Reply2?format=jpg&amp;name=large" alt="续帖图">',
+        })}
+        ${newTimelineTweet({
+          prefix: 'r3',
+          id: '3003',
+          handle: 'bob',
+          name: 'Bob',
+          textHtml: '网友回复不应进入长串',
+          timeText: '1:49 PM · Dec 20, 2026',
+        })}
+      </div>
+      <aside>${newTimelineTweet({
+        prefix: 'rec',
+        id: '3009',
+        handle: 'carol',
+        name: 'Carol',
+        textHtml: '侧栏推荐不进入正文',
+        timeText: '2:00 PM · Dec 20, 2026',
+      })}</aside>
+    </main>`);
+
+  it('focal 无 role 主帖被定位，作者/头像/正文/时间/视频/引用归属正确', () => {
+    const articles = xTweetArticles(focalDoc);
+    expect(articles).toHaveLength(3);
+    expect(articles.some((article) => article.hasAttribute('data-navigation-stop'))).toBe(true);
+    const tweet = parseXTweet(articles[0]!, 'https://x.com/alice/status/3001')!;
+    expect(tweet.id).toBe('3001');
+    expect(tweet.displayName).toBe('Alice');
+    expect(tweet.handle).toBe('@alice');
+    expect(tweet.avatarUrl).toBe('https://pbs.twimg.com/profile_images/2/alice_focal.jpg');
+    expect(tweet.publishedAt).toBe(localIso(2026, 12, 20, 13, 47));
+    expect(tweet.text).toContain('Focal body: **OS** news');
+    expect(tweet.text).toContain('[https://example.com/a](https://example.com/a)');
+    expect(tweet.text).not.toContain('Quoted body text');
+    expect(tweet.text).not.toContain('Show translation');
+    expect(tweet.text).not.toContain('99');
+    expect(tweet.images.map((image) => image.url)).toEqual([
+      'https://pbs.twimg.com/media/FocalA?format=jpg&name=orig',
+    ]);
+    expect(tweet.videos).toHaveLength(1);
+    expect(tweet.videos[0]).toMatchObject({
+      mediaUrl: 'https://video.twimg.com/ext_tw_video/9/pu/vid/f.mp4',
+      posterUrl: 'https://pbs.twimg.com/ext_tw_video_thumb/9/pu/img/f.jpg',
+      tweetUrl: 'https://x.com/alice/status/3001',
+    });
+    expect(tweet.quote).toMatchObject({
+      author: 'Bob (@bob)',
+      text: 'Quoted body text',
+      url: 'https://x.com/bob/status/3000',
+      publishedAt: localIso(2026, 12, 19, 8, 0),
+    });
+    expect(tweet.quote?.images.map((image) => image.url)).toEqual([
+      'https://pbs.twimg.com/media/QuoteA?format=jpg&name=orig',
+    ]);
+  });
+
+  it('长串只收 focal + 同作者续帖，他人回复/侧栏/引用正文不混入；快照去噪并保留配图', async () => {
+    const article = extractXFromDocument('https://x.com/alice/status/3001', 'Alice on X', focalDoc)!;
+    expect(article.xMeta).toMatchObject({ kind: 'thread', count: 2, truncated: false, handle: '@alice' });
+    expect(article.markdown).toContain('**1 / 2**');
+    expect(article.markdown).toContain('**2 / 2**');
+    expect(article.markdown).toContain('Focal body');
+    expect(article.markdown).toContain('> **引用 Bob (@bob)**');
+    expect(article.markdown).toContain('> Quoted body text');
+    expect(article.markdown).toContain('同作者续帖 second part');
+    expect(article.markdown).not.toContain('网友回复不应进入长串');
+    expect(article.markdown).not.toContain('侧栏推荐不进入正文');
+    expect(article.markdown).not.toContain('Show translation');
+    expect(article.inlineImages).toContain('https://pbs.twimg.com/media/QuoteA?format=jpg&name=orig');
+    expect(article.inlineImages).toContain('https://pbs.twimg.com/media/Reply2?format=jpg&name=orig');
+    expect(article.videos?.[0]).toMatchObject({
+      pageUrl: 'https://x.com/alice/status/3001',
+      poster: 'https://pbs.twimg.com/ext_tw_video_thumb/9/pu/img/f.jpg',
+    });
+
+    const slice = captureXTweetSlice(xTweetArticles(focalDoc)[0]!, 'https://x.com/alice/status/3001');
+    expect(slice).not.toBeNull();
+    expect(slice!.statusId).toBe('3001');
+    expect(slice!.html).not.toContain('Show translation');
+    expect(slice!.html).not.toContain('data-testid="like"');
+    const snapshot = buildXSnapshotDocument(focalDoc, 'https://x.com/alice/status/3001', {
+      kind: 'thread',
+      slices: [slice!.html],
+      title: article.title,
+      author: article.author,
+      publishedAt: article.published_at,
+      sourceUrl: 'https://x.com/alice/status/3001',
+    });
+    expect(snapshot?.html).toContain('Focal body');
+    expect(snapshot?.html).toContain('Quoted body text');
+    expect(snapshot?.html).not.toContain('alice_focal.jpg');
+    expect(snapshot?.html).not.toContain('Show translation');
+  });
+
+  it('正文 span 缺失时才用 h1.sr-only 兜底，避免重复正文或纯朗读标签污染', () => {
+    const fallbackDoc = parse(`
+      <main>
+        <div data-navigation-stop>
+          <article>
+            <div><img src="https://pbs.twimg.com/profile_images/5/alice_fallback.jpg" alt=""><span>Alice</span><span>@alice</span></div>
+            <a href="/alice/status/5001">2:30 PM · Dec 20, 2026</a>
+            <h1 class="sr-only">Fallback spoken-only body text</h1>
+          </article>
+        </div>
+      </main>`);
+    const fallback = parseXTweet(xTweetArticles(fallbackDoc)[0]!, 'https://x.com/alice/status/5001')!;
+    expect(fallback.text).toContain('Fallback spoken-only body text');
+    expect(fallback.displayName).toBe('Alice');
+    expect(fallback.handle).toBe('@alice');
+    const article = extractXFromDocument('https://x.com/alice/status/5001', 'Alice on X', fallbackDoc)!;
+    expect(article.markdown.split('Fallback spoken-only body text')).toHaveLength(2);
+
+    const withBodyDoc = parse(`
+      <main>
+        <div data-navigation-stop>
+          <article>
+            <div><span>Alice</span><span>@alice</span></div>
+            <a href="/alice/status/5002">2:30 PM · Dec 20, 2026</a>
+            <div><span class="max-w-full text-[length:inherit]">Real visible body text</span></div>
+            <h1 class="sr-only">Real visible body text</h1>
+          </article>
+        </div>
+      </main>`);
+    const articleWithBody = extractXFromDocument('https://x.com/alice/status/5002', 'Alice on X', withBodyDoc)!;
+    expect(articleWithBody.markdown.split('Real visible body text')).toHaveLength(2);
+  });
+
+  it('无主栏 class 时回退 main 并仍然排除 aside 推荐', () => {
+    const docNoClass = parse(`
+      <main>
+        ${newTimelineTweet({ prefix: 'm1', id: '6001', timeText: '1:47 PM · Dec 20, 2026', textHtml: '主栏正文' })}
+        <aside>${newTimelineTweet({ prefix: 'm2', id: '6002', handle: 'bob', name: 'Bob', timeText: '1:47 PM · Dec 20, 2026', textHtml: '侧栏推荐正文' })}</aside>
+      </main>`);
+    expect(xTweetRoot(docNoClass)).toBe(docNoClass.querySelector('main'));
+    expect(xTweetArticles(docNoClass)).toHaveLength(1);
+    const article = extractXFromDocument('https://x.com/alice/status/6001', 'Alice on X', docNoClass)!;
+    expect(article.markdown).toContain('主栏正文');
+    expect(article.markdown).not.toContain('侧栏推荐正文');
+  });
+});
+
+describe('新版 X DOM：外链卡片、GIF 与无 <time> 的中文时间', () => {
+  const cardDoc = parse(`
+    <main>
+      ${newTimelineTweet({
+        prefix: 'card',
+        id: '4001',
+        timeText: '2026年12月20日 下午1:47',
+        textHtml: '看这个新项目',
+        extra: `
+          <a href="https://t.co/CardShort" aria-label="example.com Card title. Card description.">
+            <img src="https://pbs.twimg.com/card_img/55/cover?format=jpg&amp;name=small" alt="">
+            <span>From example.com</span>
+            <span>example.com</span>
+            <span>Card title</span>
+            <span>Card description</span>
+          </a>`,
+      })}
+    </main>`);
+
+  it('新版 span 卡片提取域名/标题/描述/封面，卡片封面不重复进正文图集', () => {
+    const tweet = parseXTweet(xTweetArticles(cardDoc)[0]!, 'https://x.com/alice/status/4001')!;
+    expect(tweet.publishedAt).toBe(localIso(2026, 12, 20, 13, 47));
+    expect(tweet.card).toEqual({
+      url: 'https://t.co/CardShort',
+      domain: 'example.com',
+      title: 'Card title',
+      description: 'Card description',
+      image: 'https://pbs.twimg.com/card_img/55/cover?format=jpg&name=orig',
+    });
+    expect(tweet.images).toEqual([]);
+    const article = extractXFromDocument('https://x.com/alice/status/4001', 'Alice on X', cardDoc)!;
+    expect(article.markdown).toContain('> **example.com**');
+    expect(article.markdown).toContain('> **[Card title](https://t.co/CardShort)**');
+    expect(article.markdown).toContain('> Card description');
+    expect(article.inlineImages).toEqual(['https://pbs.twimg.com/card_img/55/cover?format=jpg&name=orig']);
+  });
+
+  it('新版 GIF 角标（非 tweet_video 直链）也能标记 isGif', () => {
+    const gifDoc = parse(`
+      <main>
+        ${newTimelineTweet({
+          prefix: 'gifbadge',
+          id: '4003',
+          timeText: '1:47 PM · Dec 20, 2026',
+          textHtml: '看这个动图',
+          extra: `
+            <div>
+              <video src="https://video.twimg.com/amplify_video/5/vid/g.mp4" poster="https://pbs.twimg.com/amplify_video_thumb/5/img/g.jpg"></video>
+              <span>GIF</span>
+            </div>`,
+        })}
+      </main>`);
+    const tweet = parseXTweet(xTweetArticles(gifDoc)[0]!, 'https://x.com/alice/status/4003')!;
+    expect(tweet.videos).toHaveLength(1);
+    expect(tweet.videos[0]).toMatchObject({
+      mediaUrl: 'https://video.twimg.com/amplify_video/5/vid/g.mp4',
+      posterUrl: 'https://pbs.twimg.com/amplify_video_thumb/5/img/g.jpg',
+      isGif: true,
+    });
+    expect(tweet.images).toEqual([]);
+  });
+
+  it('新版纯 <video> GIF 在无 videoPlayer testid 时仍识别为视频条目不混入配图', () => {
+    const gifDoc = parse(`
+      <main>
+        ${newTimelineTweet({
+          prefix: 'gif',
+          id: '4002',
+          timeText: '1:47 PM · Dec 20, 2026',
+          textHtml: '看这个动图',
+          extra: `
+            <video src="https://video.twimg.com/tweet_video/gif1.mp4" poster="https://pbs.twimg.com/tweet_video_thumb/gif1.jpg"></video>
+            <span>GIF</span>`,
+        })}
+      </main>`);
+    const tweet = parseXTweet(xTweetArticles(gifDoc)[0]!, 'https://x.com/alice/status/4002')!;
+    expect(tweet.images).toEqual([]);
+    expect(tweet.videos).toHaveLength(1);
+    expect(tweet.videos[0]).toMatchObject({
+      mediaUrl: 'https://video.twimg.com/tweet_video/gif1.mp4',
+      posterUrl: 'https://pbs.twimg.com/tweet_video_thumb/gif1.jpg',
+      isGif: true,
+      tweetUrl: 'https://x.com/alice/status/4002',
+    });
+    const article = extractXFromDocument('https://x.com/alice/status/4002', 'Alice on X', gifDoc)!;
+    expect(article.markdown).toContain(
+      '<video data-ff-id="v1" poster="https://pbs.twimg.com/tweet_video_thumb/gif1.jpg"></video>',
+    );
+    expect(article.videos?.[0]).toMatchObject({ id: 'v1', isGif: true, platform: 'x' });
+    expect(article.inlineImages).toEqual([]);
+  });
+});
+
+describe('新版 X 快照：背景头像与控件清理', () => {
+  it('background-image 头像、互动区与 Show translation 不进入快照切片', () => {
+    const doc = parse(`
+      <main>
+        <div role="article" aria-labelledby="id__bg-promoted id__bg-author id__bg-time id__bg-reply id__bg-text id__bg-counts">
+          <div id="id__bg-promoted">Promoted</div>
+          <article role="none">
+            <div id="id__bg-author">
+              <div style="background-image:url('https://pbs.twimg.com/profile_images/1/bg_avatar.jpg')"></div>
+              <a href="/alice"><span>Alice</span></a><a href="/alice"><span>@alice</span></a>
+            </div>
+            <a id="id__bg-time" href="/alice/status/7001">1:47 PM · Dec 20, 2026</a>
+            <div id="id__bg-reply">Replying to @bob</div>
+            <div id="id__bg-text"><span class="max-w-full text-[length:inherit]">Snapshot body</span></div>
+            <button aria-label="Show translation"><span>Show translation</span></button>
+            <div id="id__bg-counts"><span>5</span><button data-testid="like">Like</button></div>
+          </article>
+        </div>
+      </main>`);
+    const slice = captureXTweetSlice(xTweetArticles(doc)[0]!, 'https://x.com/alice/status/7001')!;
+    expect(slice).not.toBeNull();
+    expect(slice.html).toContain('Snapshot body');
+    expect(slice.html).not.toContain('profile_images');
+    expect(slice.html).not.toContain('bg_avatar');
+    expect(slice.html).not.toContain('Show translation');
+    expect(slice.html).not.toContain('id__bg-counts');
+    expect(slice.html).not.toContain('Replying to @bob');
+    expect(slice.html).not.toContain('Promoted');
+  });
+});
+
+
+/* ================================================================== */
+/* 独立复核修复回归：sr-only 不跨推文 / 时间不串主帖 / 时分边界 / 快照去朗读 */
+/* ================================================================== */
+
+describe('复核回归：sr-only 兜底只限当前推文自身', () => {
+  it('纯图/纯视频推文不被页面 sr-only h1（Conversation 等）或其他推文文本污染', () => {
+    const doc = parse(`
+      <main>
+        <h1 class="sr-only">Conversation</h1>
+        <h1 class="sr-only">别条推文的朗读全文不应串台</h1>
+        <div role="article" aria-labelledby="id__m-author id__m-time id__m-text id__m-attachments id__m-counts">
+          <article role="none">
+            <div id="id__m-author"><a href="/alice"><span>Alice</span></a><a href="/alice"><span>@alice</span></a></div>
+            <a id="id__m-time" href="/alice/status/9101">1:47 PM · Dec 20, 2026</a>
+            <div id="id__m-text"></div>
+            <div id="id__m-attachments"><img src="https://pbs.twimg.com/media/MediaA?format=jpg&amp;name=large" alt="图"></div>
+          </article>
+        </div>
+        <div role="article" aria-labelledby="id__v-author id__v-time id__v-text id__v-attachments">
+          <article role="none">
+            <div id="id__v-author"><span>Bob</span><span>@bob</span></div>
+            <a id="id__v-time" href="/bob/status/9102">1:48 PM · Dec 20, 2026</a>
+            <div id="id__v-text"></div>
+            <div id="id__v-attachments"><video src="https://video.twimg.com/ext_tw_video/1/pu/vid/a.mp4" poster="https://pbs.twimg.com/ext_tw_video_thumb/1/pu/img/a.jpg"></video></div>
+          </article>
+        </div>
+      </main>`);
+    const [imageArticle, videoArticle] = xTweetArticles(doc);
+    const imageTweet = parseXTweet(imageArticle!, 'https://x.com/alice/status/9101')!;
+    expect(imageTweet.text).toBe('');
+    expect(imageTweet.images.map((image) => image.url)).toEqual([
+      'https://pbs.twimg.com/media/MediaA?format=jpg&name=orig',
+    ]);
+    const videoTweet = parseXTweet(videoArticle!, 'https://x.com/bob/status/9102')!;
+    expect(videoTweet.text).toBe('');
+    expect(videoTweet.videos).toHaveLength(1);
+
+    const article = extractXFromDocument('https://x.com/alice/status/9101', 'Alice / X', doc)!;
+    expect(article.markdown).toContain('MediaA');
+    expect(article.markdown).not.toContain('Conversation');
+    expect(article.markdown).not.toContain('朗读全文');
+  });
+
+  it('引用推的 sr-only 只归引用自己；主帖缺正文时不被页面 h1 或引用朗读文本重复填充', () => {
+    const doc = parse(`
+      <main>
+        <div data-navigation-stop>
+          <article>
+            <div><img src="https://pbs.twimg.com/profile_images/1/alice.jpg" alt=""><span>Alice</span><span>@alice</span></div>
+            <div role="link">
+              <div><img src="https://pbs.twimg.com/profile_images/2/bob.jpg" alt=""><span>Bob</span><span>@bob</span></div>
+              <a href="/bob/status/9200">8:00 AM · Dec 19, 2026</a>
+              <div><span class="max-w-full text-[length:inherit]">引用正文</span></div>
+              <h1 class="sr-only">引用朗读全文</h1>
+            </div>
+            <a href="/alice/status/9201">1:47 PM · Dec 20, 2026</a>
+          </article>
+        </div>
+        <h1 class="sr-only">主帖朗读全文不应被页面兜底</h1>
+      </main>`);
+    const tweet = parseXTweet(xTweetArticles(doc)[0]!, 'https://x.com/alice/status/9201')!;
+    expect(tweet.text).toBe('');
+    expect(tweet.quote?.text).toContain('引用正文');
+    expect(tweet.quote?.text).not.toContain('引用朗读全文');
+    expect(tweet.quote?.text).not.toContain('主帖朗读全文');
+    const article = extractXFromDocument('https://x.com/alice/status/9201', 'Alice / X', doc)!;
+    expect(article.markdown).toContain('引用正文');
+    expect(article.markdown).not.toContain('引用朗读全文');
+    expect(article.markdown).not.toContain('主帖朗读全文');
+  });
+});
+
+describe('复核回归：时间链接只认当前推文自身 status', () => {
+  it('长串子帖即使含主帖 status 链接，也取自己的 statusId/时间/URL', () => {
+    const doc = parse(`
+      <main>
+        ${newTimelineTweet({ prefix: 't0', id: '9300', textHtml: '主帖正文', timeText: '1:47 PM · Dec 20, 2026', replyText: '' })}
+        <div role="article" aria-labelledby="id__c-author id__c-reply id__c-time id__c-text id__c-counts">
+          <article role="none">
+            <div id="id__c-author"><a href="/alice"><span>Alice</span></a><a href="/alice"><span>@alice</span></a></div>
+            <div id="id__c-reply">Replying to <a href="/alice/status/9300">@alice</a></div>
+            <a id="id__c-time" href="/alice/status/9301">1:48 PM · Dec 20, 2026</a>
+            <div id="id__c-text"><span class="max-w-full text-[length:inherit]">续帖正文</span></div>
+          </article>
+        </div>
+      </main>`);
+    const child = xTweetArticles(doc)[1]!;
+    const childTweet = parseXTweet(child, 'https://x.com/alice/status/9300')!;
+    expect(childTweet.id).toBe('9301');
+    expect(childTweet.publishedAt).toBe(localIso(2026, 12, 20, 13, 48));
+    const article = extractXFromDocument('https://x.com/alice/status/9300', 'Alice / X', doc)!;
+    expect(article.xMeta).toMatchObject({ kind: 'thread', count: 2, handle: '@alice' });
+    expect(article.markdown).toContain('**1 / 2**');
+    expect(article.markdown).toContain('**2 / 2**');
+    expect(article.markdown).toContain('续帖正文');
+  });
+
+  it('引用推内出现主帖 status 链接时，引用 URL/时间仍取引用自身链接', () => {
+    const doc = parse(`
+      <main>
+        <div data-navigation-stop>
+          <article>
+            <div><img src="https://pbs.twimg.com/profile_images/1/alice.jpg" alt=""><span>Alice</span><span>@alice</span></div>
+            <div><span class="max-w-full text-[length:inherit]">主帖正文</span></div>
+            <div role="link">
+              <div><img src="https://pbs.twimg.com/profile_images/2/bob.jpg" alt=""><span>Bob</span><span>@bob</span></div>
+              <div><span class="max-w-full text-[length:inherit]">引用正文 <a href="/alice/status/9310">https://x.com/alice/status/9310</a></span></div>
+              <a href="/bob/status/9399">8:00 AM · Dec 19, 2026</a>
+            </div>
+            <a href="/alice/status/9310">1:47 PM · Dec 20, 2026</a>
+          </article>
+        </div>
+      </main>`);
+    const tweet = parseXTweet(xTweetArticles(doc)[0]!, 'https://x.com/alice/status/9310')!;
+    expect(tweet.id).toBe('9310');
+    expect(tweet.publishedAt).toBe(localIso(2026, 12, 20, 13, 47));
+    expect(tweet.quote?.url).toBe('https://x.com/bob/status/9399');
+    expect(tweet.quote?.publishedAt).toBe(localIso(2026, 12, 19, 8, 0));
+    const article = extractXFromDocument('https://x.com/alice/status/9310', 'Alice / X', doc)!;
+    expect(article.markdown).toContain('[查看原帖](https://x.com/bob/status/9399)');
+    expect(article.markdown).not.toContain('[查看原帖](https://x.com/alice/status/9310)');
+  });
+});
+
+describe('复核回归：时间格式边界（日/韩/中 12 小时制与无年份/非法文本）', () => {
+  it('上午/下午/午前/午後/오전/오후 的 12 点边界都正确，非法文本与无年份返回 null', () => {
+    expect(parseXDisplayTime('2026年12月20日 上午12:15')).toBe(localIso(2026, 12, 20, 0, 15));
+    expect(parseXDisplayTime('2026年12月20日 下午12:15')).toBe(localIso(2026, 12, 20, 12, 15));
+    expect(parseXDisplayTime('2026年12月20日 午前12:15')).toBe(localIso(2026, 12, 20, 0, 15));
+    expect(parseXDisplayTime('2026年12月20日 午後12:15')).toBe(localIso(2026, 12, 20, 12, 15));
+    expect(parseXDisplayTime('2026年12月20日 午後1:47')).toBe(localIso(2026, 12, 20, 13, 47));
+    expect(parseXDisplayTime('오후 1:47 · 2026년 12월 20일')).toBe(localIso(2026, 12, 20, 13, 47));
+    expect(parseXDisplayTime('2026년 12월 20일 오전 12:15')).toBe(localIso(2026, 12, 20, 0, 15));
+    expect(parseXDisplayTime('2026년 12월 20일 오후 12:15')).toBe(localIso(2026, 12, 20, 12, 15));
+    expect(parseXDisplayTime('2026년 12월 20일 오후 11:59')).toBe(localIso(2026, 12, 20, 23, 59));
+    expect(parseXDisplayTime('2026年12月20日 下午13:47')).toBeNull();
+    expect(parseXDisplayTime('25:00 PM')).toBeNull();
+    expect(parseXDisplayTime('12月20日')).toBeNull();
+    expect(parseXDisplayTime('12月20日 下午1:47')).toBeNull();
+    expect(parseXDisplayTime('Dec 20')).toBeNull();
+    expect(parseXDisplayTime('2026년 12월 20일')).not.toBeNull();
+    expect(parseXDisplayTime('2026年2月30日')).toBeNull();
+    expect(parseXDisplayTime('2026-02-30')).toBeNull();
+    expect(parseXDisplayTime('2026年13月1日')).toBeNull();
+    expect(parseXDisplayTime('2026-12-20T25:00:00Z')).toBeNull();
+  });
+});
+
+describe('复核回归：快照移除朗读标题与长文章切片回退', () => {
+  it('快照切片移除 h1.sr-only，且仅有 longformRichTextComponent 时保住外层 article 标题与封面', () => {
+    const tweetDoc = parse(`
+      <main>
+        <div role="article" aria-labelledby="id__s-author id__s-time id__s-text id__s-counts">
+          <article role="none">
+            <div id="id__s-author"><a href="/alice"><span>Alice</span></a><a href="/alice"><span>@alice</span></a></div>
+            <a id="id__s-time" href="/alice/status/9401">1:47 PM · Dec 20, 2026</a>
+            <div id="id__s-text"><span class="max-w-full text-[length:inherit]">真实正文</span></div>
+            <h1 class="sr-only">真实正文 朗读重复一遍</h1>
+          </article>
+        </div>
+      </main>`);
+    const slice = captureXTweetSlice(xTweetArticles(tweetDoc)[0]!, 'https://x.com/alice/status/9401')!;
+    expect(slice.html).toContain('真实正文');
+    expect(slice.html).not.toContain('sr-only');
+    expect(slice.html).not.toContain('朗读重复一遍');
+
+    const articleDoc = parse(`
+      <article data-testid="tweet">
+        <h1 data-testid="twitter-article-title">外层文章标题</h1>
+        <img src="https://pbs.twimg.com/media/CoverOnly?format=jpg&amp;name=small" alt="封面">
+        <div data-testid="longformRichTextComponent">
+          <h1 class="sr-only">朗读全文不应留在快照</h1>
+          <div data-block="true"><p>长文第一段</p></div>
+        </div>
+      </article>`);
+    const articleSlice = captureXArticleSlice(articleDoc, 'https://x.com/alice/article/77');
+    expect(articleSlice).not.toBeNull();
+    expect(articleSlice).toContain('外层文章标题');
+    expect(articleSlice).toContain('CoverOnly');
+    expect(articleSlice).toContain('长文第一段');
+    expect(articleSlice).not.toContain('sr-only');
+    expect(articleSlice).not.toContain('朗读全文不应留在快照');
+  });
+});
+
+describe('复核回归：长文章识别收紧与 CSS 背景图头像', () => {
+  it('普通新版推文不会误判为长文章，新版长文结构或文章路径才命中', () => {
+    const tweetDoc = parse(`
+      <main>
+        <div class="max-w-[var(--x-timeline-max-width,600px)]">
+          <div role="article" aria-labelledby="id__n-author id__n-time id__n-text">
+            <article role="none">
+              <div id="id__n-author"><a href="/alice"><span>Alice</span></a><a href="/alice"><span>@alice</span></a></div>
+              <a id="id__n-time" href="/alice/status/9001">1:47 PM · Dec 20, 2026</a>
+              <div id="id__n-text"><span class="max-w-full text-[length:inherit]">普通推文，不是长文章</span></div>
+              <h1 class="sr-only">朗读重复</h1>
+            </article>
+          </div>
+        </div>
+      </main>`);
+    expect(isXArticleDocument(tweetDoc)).toBe(false);
+    expect(parseXArticle(tweetDoc, 'https://x.com/alice/status/9001')).toBeNull();
+    expect(detectXPageKind(tweetDoc, 'https://x.com/alice/status/9001')).toBe('post');
+
+    const structuredDoc = parse(`
+      <main>
+        <div class="longformRichTextComponent">
+          <h1>新版长文标题</h1>
+          <p>新版长文第一段</p>
+          <div data-block="true"><p>新版长文第二段</p></div>
+        </div>
+      </main>`);
+    expect(isXArticleDocument(structuredDoc)).toBe(true);
+    const structured = parseXArticle(structuredDoc, 'https://x.com/alice/status/9001')!;
+    expect(structured.title).toBe('新版长文标题');
+    expect(structured.markdown).toContain('新版长文第一段');
+    expect(structured.markdown).toContain('新版长文第二段');
+    expect(detectXPageKind(structuredDoc, 'https://x.com/alice/status/9001')).toBe('article');
+
+    const pathDoc = parse('<main><article><h1>路径长文</h1><p>路径正文</p></article></main>');
+    expect(parseXArticle(pathDoc, 'https://x.com/alice/article/9002')).not.toBeNull();
+    expect(detectXPageKind(pathDoc, 'https://x.com/alice/article/9002')).toBe('article');
+  });
+
+  it('新版 div background-image 头像可用于主帖头像与引用作者识别', () => {
+    const doc = parse(`
+      <main>
+        <div class="max-w-[var(--x-timeline-max-width,600px)]">
+          <div data-navigation-stop>
+            <article>
+              <div id="id__bg-author">
+                <div style="background-image: url(&quot;https://pbs.twimg.com/profile_images/31/alice_bg.jpg&quot;)"></div>
+                <a href="/alice"><span>Alice</span></a><a href="/alice"><span>@alice</span></a>
+              </div>
+              <a id="id__bg-time" href="/alice/status/9003">1:47 PM · Dec 20, 2026</a>
+              <div id="id__bg-text"><span class="max-w-full text-[length:inherit]">主帖正文</span></div>
+              <div role="link">
+                <div class="quote-author">
+                  <div style="background-image: url('https://pbs.twimg.com/profile_images/32/bob_bg.jpg')"></div>
+                  <span>Bob</span><span>@bob</span>
+                </div>
+                <a href="/bob/status/9004">8:00 AM · Dec 19, 2026</a>
+                <div><span class="max-w-full text-[length:inherit]">引用正文</span></div>
+              </div>
+            </article>
+          </div>
+        </div>
+      </main>`);
+    const tweet = parseXTweet(xTweetArticles(doc)[0]!, 'https://x.com/alice/status/9003')!;
+    expect(tweet.avatarUrl).toBe('https://pbs.twimg.com/profile_images/31/alice_bg.jpg');
+    expect(tweet.quote).not.toBeNull();
+    expect(tweet.quote?.author).toBe('Bob (@bob)');
+    expect(tweet.quote?.text).toContain('引用正文');
+    expect(tweet.quote?.url).toBe('https://x.com/bob/status/9004');
   });
 });

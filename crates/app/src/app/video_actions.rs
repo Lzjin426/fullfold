@@ -23,6 +23,11 @@ pub(crate) fn record_standalone_progress(video_state: &mut VideoState, video_id:
         return;
     }
     let key = video.key.clone();
+    if crate::state::apple_live::is_apple_live_video_key(&key) {
+        // 实况原位播放每次从头重播，不写入普通视频续播进度。
+        video.resume_sec = None;
+        return;
+    }
     video.resume_sec = (sec > 0.05).then_some(sec);
     if sec <= 0.05 {
         video_state.standalone_resume.remove(&key);
@@ -319,6 +324,7 @@ impl AppView {
             | VideoIpcEvent::ToggleLightbox { video_id, .. }
             | VideoIpcEvent::ContextMenu { video_id, .. }
             | VideoIpcEvent::State { video_id, .. }
+            | VideoIpcEvent::Ended { video_id, .. }
             | VideoIpcEvent::Paused { video_id, .. } => Some(video_id.as_str()),
             _ => None,
         };
@@ -372,6 +378,17 @@ impl AppView {
                     record_standalone_progress(&mut self.video, &video_id, sec);
                     if let Some(target) = standalone_target {
                         self.media_notes_on_video_paused(&target, capture_id, sec, window, cx);
+                    }
+                    return;
+                }
+                VideoIpcEvent::Ended { .. } => {
+                    if let Some(local_id) = self.video.standalone.as_ref().and_then(|video| {
+                        video
+                            .key
+                            .strip_prefix(crate::state::apple_live::APPLE_LIVE_KEY_PREFIX)
+                            .map(str::to_string)
+                    }) {
+                        self.finish_apple_live_playback(&local_id, cx);
                     }
                     return;
                 }
@@ -446,6 +463,7 @@ impl AppView {
                     self.refresh_video_ui(cx);
                 }
             }
+            VideoIpcEvent::Ended { .. } => {}
             VideoIpcEvent::Paused {
                 video_id,
                 capture_id,

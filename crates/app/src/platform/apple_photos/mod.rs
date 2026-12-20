@@ -515,8 +515,7 @@ pub(crate) fn export_original(
 pub(crate) fn is_live_photo(local_id: &str) -> bool {
     #[cfg(feature = "devtools")]
     if synthetic::active() {
-        let _ = local_id;
-        return false;
+        return synthetic::is_live_photo(local_id);
     }
     #[cfg(target_os = "macos")]
     {

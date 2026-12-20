@@ -160,6 +160,13 @@ impl AppView {
             } => {
                 self.apply_apple_video_prepared(local_id, generation, result, cx);
             }
+            Msg::ApplePhotosLiveVideoPrepared {
+                local_id,
+                generation,
+                result,
+            } => {
+                self.apply_apple_live_prepared(local_id, generation, result, cx);
+            }
             Msg::QuietFolders {
                 library_key,
                 result,

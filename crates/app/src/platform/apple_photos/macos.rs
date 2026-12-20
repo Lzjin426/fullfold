@@ -290,6 +290,7 @@ pub(super) fn fetch_assets(cancel: Option<&AtomicBool>) -> Result<Vec<ApplePhoto
             let is_favorite: BOOL = msg_send![asset, isFavorite];
             let subtypes: usize = msg_send![asset, mediaSubtypes];
             let is_screenshot = (subtypes & (1usize << 2)) != 0;
+            let is_live_photo = super::is_live_photo_subtypes(subtypes);
             let created_ms = {
                 let date: *mut Object = msg_send![asset, creationDate];
                 if date.is_null() {
@@ -322,6 +323,7 @@ pub(super) fn fetch_assets(cancel: Option<&AtomicBool>) -> Result<Vec<ApplePhoto
                 },
                 is_video,
                 is_screenshot,
+                is_live_photo,
                 is_favorite: is_favorite == YES,
                 created_ms,
                 bytes: 0,

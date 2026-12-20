@@ -38,18 +38,24 @@ const COMPACT_LIMITED_ACTIONS_BELOW_W: f32 = 940.0;
 const COMPACT_TABS_BELOW_W_EN: f32 = 920.0;
 const COMPACT_LIMITED_ACTIONS_BELOW_W_EN: f32 = 1140.0;
 
-/// 视图切换全宽预算：按当前语言的两个标签 + 最大计数占位估算。
+/// 视图切换标签的展示文案：只保留图标 + 文案（窄窗为纯图标），
+/// 绝不夹带计数数字，保证选中 / 未选中态胶囊宽度完全一致、切换零跳变。
+pub(crate) fn apple_view_tab_label(lang: Lang, label: &'static str) -> &'static str {
+    translate_for(lang, label)
+}
+
+/// 单个视图切换标签的文本 + 图标宽度（不含任何计数占位）。
+fn view_tab_text_w(lang: Lang, label: &'static str) -> f32 {
+    est_text_width(apple_view_tab_label(lang, label), 12.5)
+}
+
+/// 视图切换全宽预算：按当前语言的两个标签估算（左右内边距 10×2 + 图标 12.5 + 间距 5 + 文案）。
 fn tabs_full_w(lang: Lang) -> f32 {
-    let all = est_text_width(translate_for(lang, "全部照片"), 12.5);
-    let fav = est_text_width(translate_for(lang, "个人收藏"), 12.5);
-    let count = est_text_width("99999", 11.0);
-    // 每个标签：左右内边距 10×2 + 图标 12.5 + 间距 5 + 文案；非激活态额外计数占位。
-    let tab = |label: f32, with_count: bool| {
-        20.0 + 12.5 + 5.0 + label + if with_count { 5.0 + count } else { 0.0 }
-    };
-    let worst = (tab(all, false) + tab(fav, true)).max(tab(fav, false) + tab(all, true));
+    let all = view_tab_text_w(lang, "全部照片");
+    let fav = view_tab_text_w(lang, "个人收藏");
+    let tab = |label: f32| 20.0 + 12.5 + 5.0 + label;
     // 分段外壳左右内边距 2×2 + 两标签间距 2 + 2px 余量。
-    (4.0 + 2.0 + worst).ceil() + 2.0
+    (4.0 + 2.0 + tab(all) + tab(fav)).ceil() + 2.0
 }
 
 /// 浏览方式 / 日期 / 筛选三按钮全宽预算：按当前语言最长标签估算。
@@ -382,4 +388,9 @@ mod tests {
             );
         }
     }
+
 }
+
+#[cfg(test)]
+#[path = "../../../tests/unit/apple_header_tabs_tests.rs"]
+mod tabs_tests;

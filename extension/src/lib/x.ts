@@ -38,8 +38,10 @@ const X_VIDEO_THUMB_RE = /_video_thumb/i;
 /** 头像、表情、横幅与 UI 图标：即使从上游漏进图片清单，也绝不能进正文配图。 */
 const X_NON_CONTENT_PATH_RE = /^\/(?:profile_images|profile_banners|emoji|hashflags|icons?)\//i;
 
-/** 视频播放器容器：videoPlayer 通常包住 videoComponent 与 <video>。 */
-const X_VIDEO_CONTAINER_SELECTOR = '[data-testid="videoPlayer"], [data-testid="videoComponent"]';
+/** 视频播放器容器：videoPlayer 通常包住 videoComponent 与 <video>；新版可能只有 aria 标记或裸 <video>。 */
+const X_VIDEO_CONTAINER_SELECTOR =
+  '[data-testid="videoPlayer"], [data-testid="videoComponent"], ' +
+  '[aria-label*="Embedded video" i], [aria-label*="嵌入的视频"]';
 /** X 对话/长串边界提示：出现任意一条即硬停止，绝不把评论区散帖拼进长串。 */
 const X_CONVERSATION_BOUNDARY_RE =
   /(?:Discover more|发现更多|相关推文|More replies|更多回复|Who to follow|推荐关注)/i;
@@ -66,6 +68,124 @@ const SHOW_MORE_TEXT_RE = /^(?:显示更多|展示更多|show\s+more|read\s+more
 /** 浏览器机器翻译插件（Immersive Translate 等）注入的译文节点：绝不能混进正文。 */
 const X_TRANSLATION_SELECTOR =
   '.immersive-translate-target-wrapper, .immersive-translate-target-translation-block-wrapper, [data-immersive-translate-translation-element-mark="1"], [class*="immersive-translate-target-translation"]';
+
+/**
+ * 新版 X（xds-layout）不再使用旧 `data-testid`，而是把主帖/回复的各区段挂成
+ * `aria-labelledby="…-promoted …-social …-author …-time …-tombstone …-reply …-text …-attachments …-exclusivity …-counts"`。
+ * 这里按 id / aria-labelledby token 的语义后缀识别各区域，旧版随机 `id__…` 不会命中。
+ */
+type XRegionKind =
+  | 'promoted'
+  | 'social'
+  | 'author'
+  | 'time'
+  | 'tombstone'
+  | 'reply'
+  | 'text'
+  | 'attachments'
+  | 'exclusivity'
+  | 'counts';
+const X_REGION_KIND_RE =
+  /(?:^|[-_:])(promoted|social|author|time|tombstone|reply|text|attachments|exclusivity|counts)(?:[-_:]|$)/i;
+
+/** X 站内保留的一级路径，不能当作用户 handle。 */
+const X_RESERVED_PATHS = new Set([
+  'home',
+  'explore',
+  'search',
+  'notifications',
+  'messages',
+  'i',
+  'settings',
+  'compose',
+  'login',
+  'logout',
+  'signup',
+  'tos',
+  'privacy',
+  'intent',
+  'share',
+  'hashtag',
+  'bookmarks',
+  'lists',
+  'communities',
+  'premium',
+  'jobs',
+  'about',
+  'download',
+  'grok',
+  'articles',
+  'article',
+  'status',
+  'statuses',
+  'account',
+  'following',
+  'followers',
+]);
+
+/** 新版评论区里的互动/推广等噪音区域，解析正文与生成快照时都要排除。 */
+const X_NOISE_REGION_KINDS = new Set<XRegionKind>([
+  'promoted',
+  'social',
+  'tombstone',
+  'reply',
+  'exclusivity',
+  'counts',
+]);
+
+function xRegionKind(value: string | null | undefined): XRegionKind | null {
+  if (!value) return null;
+  const match = value.match(X_REGION_KIND_RE);
+  return match ? (match[1].toLowerCase() as XRegionKind) : null;
+}
+
+/** 只读取元素自身 aria-labelledby 指向的语义区域（主帖的主要来源）。 */
+function xOwnRegions(root: Element): Partial<Record<XRegionKind, Element>> {
+  const out: Partial<Record<XRegionKind, Element>> = {};
+  const tokens = (root.getAttribute('aria-labelledby') ?? '').split(/\s+/).filter(Boolean);
+  for (const token of tokens) {
+    const kind = xRegionKind(token);
+    if (!kind || out[kind]) continue;
+    const target = root.ownerDocument.getElementById(token);
+    if (target && root.contains(target)) out[kind] = target;
+  }
+  return out;
+}
+
+/**
+ * 读取作用域内的语义区域。优先根节点自己的 aria-labelledby（避免把引用推的
+ * `-author` / `-text` 当成主帖）；没有时再扫子节点的语义 id / aria-labelledby。
+ * `exclude` 用于已识别出的引用推根，绝不从引用块里借区域。
+ */
+function xRegions(
+  root: Element,
+  exclude?: Element | null,
+): Partial<Record<XRegionKind, Element>> {
+  const own = xOwnRegions(root);
+  const out: Partial<Record<XRegionKind, Element>> = {};
+  for (const [kind, el] of Object.entries(own) as Array<[XRegionKind, Element]>) {
+    if (exclude && exclude.contains(el)) continue;
+    out[kind] = el;
+  }
+  if (Object.keys(out).length > 0) return out;
+  for (const el of Array.from(root.querySelectorAll('[id], [aria-labelledby]'))) {
+    if (exclude && exclude.contains(el)) continue;
+    const tokens: string[] = [];
+    if (el.hasAttribute('aria-labelledby')) {
+      tokens.push(...(el.getAttribute('aria-labelledby') ?? '').split(/\s+/).filter(Boolean));
+    }
+    if (el.id) tokens.push(el.id);
+    for (const token of tokens) {
+      const kind = xRegionKind(token);
+      if (!kind || out[kind]) continue;
+      const target = token === el.id ? el : root.ownerDocument.getElementById(token);
+      if (target && root.contains(target) && (!exclude || !exclude.contains(target))) {
+        out[kind] = target;
+      }
+    }
+  }
+  return out;
+}
 const NON_DETAIL_MESSAGE =
   t('当前是 X 的列表页（首页 / 搜索 / 个人主页），请点进具体帖子或长文章后再剪藏，才能收齐正文与配图。');
 
@@ -211,19 +331,47 @@ export function isXArticleUrl(url: string): boolean {
   }
 }
 
+/**
+ * 新版长文章正文结构：没有旧 testid 时，只认「长文标记容器 + 标题/段落/文本块」，
+ * 或主栏里成组的 Draft 文本块配标题，绝不把普通推文的外层 <article> 当成长文章。
+ */
+function xNewLongformRoot(doc: Document): Element | null {
+  for (const el of Array.from(
+    doc.querySelectorAll('[class*="longform" i], [class*="articleReadView" i], [class*="article-read-view" i]'),
+  )) {
+    if (el.closest('[data-testid="tweet"]')) continue;
+    if (!el.querySelector('h1, h2, p, [data-block="true"]')) continue;
+    return el;
+  }
+  const main = doc.querySelector('main');
+  if (
+    main &&
+    Boolean(main.querySelector('[data-block="true"]')) &&
+    Boolean(main.querySelector('h1:not([class*="sr-only"]), h2'))
+  ) {
+    return main;
+  }
+  return null;
+}
+
 /** 页面本体是不是 X 长文章（X Articles）。 */
 export function isXArticleDocument(doc: Document): boolean {
-  return Boolean(
-    doc.querySelector('[data-testid="twitterArticleReadView"], [data-testid="longformRichTextComponent"]'),
-  );
+  if (
+    doc.querySelector(
+      '[data-testid="twitterArticleReadView"], [data-testid="longformRichTextComponent"], [data-testid="twitter-article-title"]',
+    )
+  ) {
+    return true;
+  }
+  return xNewLongformRoot(doc) !== null;
 }
 
 /** 页面里是否有可解析的推文 / 长文章。 */
 export function hasXContent(doc: Document): boolean {
   return Boolean(
     xTweetArticles(doc).length > 0 ||
-      doc.querySelector('[data-testid="twitterArticleReadView"]') ||
-      doc.querySelector('[data-testid="twitter-article-title"]'),
+      isXArticleDocument(doc) ||
+      doc.querySelector('[data-testid="twitterArticleReadView"], [data-testid="twitter-article-title"]'),
   );
 }
 
@@ -298,26 +446,97 @@ function collectImages(
   return out;
 }
 
-/** 推文查询统一作用域：严格限定在 X 主栏，绝不扫侧栏、悬浮层与推荐列。 */
-export function xTweetRoot(doc: Document): ParentNode {
-  return doc.querySelector('[data-testid="primaryColumn"]') ?? doc;
+/** 侧栏 / 推荐 / 趋势 / 登录条：无论旧版还是新版都绝不扫描。 */
+const X_SIDEBAR_SELECTOR =
+  'aside, header, footer, [role="complementary"], [role="navigation"], ' +
+  '[data-testid="sidebarColumn"], [data-testid="Trends"], [data-testid*="sidebar" i], ' +
+  '[aria-label="Trending now"], [aria-label="What\'s happening"], [aria-label="Who to follow"], ' +
+  '[aria-label="Relevant people"], [aria-label="推荐"], [aria-label*="推荐内容"], [aria-label*="推荐关注"]';
+
+/** 新版主栏容器：`max-w-[var(--x-timeline-max-width,600px)]`（class 可能带转义/引号）。 */
+function findXTimelineColumn(doc: Document): Element | null {
+  const matches = Array.from(
+    doc.querySelectorAll('[class*="x-timeline-max-width"], [class*="timeline-max-width"]'),
+  ).filter((el) => !el.closest(X_SIDEBAR_SELECTOR));
+  if (matches.length === 0) return null;
+  // 取最外层主栏容器，避免嵌在里面的子列。
+  return matches.find((el) => !matches.some((other) => other !== el && other.contains(el))) ?? matches[0];
 }
 
-/** X 在不同登录态和原帖视图里会交替使用 data-testid 或 ARIA 语义标记。 */
+/** 推文查询统一作用域：严格限定在 X 主栏，绝不扫侧栏、悬浮层与推荐列。 */
+export function xTweetRoot(doc: Document): ParentNode {
+  const legacy = doc.querySelector('[data-testid="primaryColumn"]');
+  if (legacy) return legacy;
+  const column = findXTimelineColumn(doc);
+  if (column) return column;
+  return doc.querySelector('main') ?? doc;
+}
+
+/** 旧版 data-testid / role=article / 新版 focal 无 role <article> 的内容判定。 */
+function looksLikeXTweetContent(el: Element): boolean {
+  if (
+    el.querySelector(
+      '[data-testid="tweetText"], [data-testid="User-Name"], time[datetime], ' +
+        'img[src*="pbs.twimg.com"], img[data-src*="pbs.twimg.com"], video',
+    )
+  ) {
+    return true;
+  }
+  for (const node of [
+    el,
+    ...Array.from(el.querySelectorAll('[aria-labelledby], [id]')),
+  ]) {
+    if (xRegionKind(node.getAttribute('aria-labelledby'))) return true;
+    if (node.id && xRegionKind(node.id)) return true;
+  }
+  // 新版 focal：没有 role/testid，只有普通 span + 状态链接；至少要有状态链接与可见正文候选。
+  if (
+    el.querySelector('a[href*="/status/"]') &&
+    (el.querySelector('span[class*="max-w-full"]') ||
+      el.querySelector('h1.sr-only') ||
+      text(el).length > 12)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function isXTweetCandidate(el: Element): boolean {
+  if (!looksLikeXTweetContent(el)) return false;
+  if (el.matches('[data-navigation-stop]')) {
+    const articles = Array.from(el.querySelectorAll('article'));
+    // 只把「包住单条 focal <article>」的 data-navigation-stop 外壳当一条推文；
+    // 包住多条推文 / 包住 timeline 外层 role=article 的大容器绝不冒充单帖。
+    if (articles.length > 1) return false;
+    if (articles.length === 1) {
+      const articleEl = articles[0];
+      const role = (articleEl.getAttribute('role') ?? '').toLowerCase();
+      if (role && role !== 'none') return false;
+      return !el.querySelector('[role="article"], [data-testid="tweet"]');
+    }
+  }
+  return true;
+}
+
+/**
+ * 收集主栏内所有推文节点（旧版 `article[data-testid="tweet"]` / `[role="article"]`
+ * 与新版 `div[role="article"]`、focal `div[data-navigation-stop] > article`）。
+ * 只保留最外层候选，避免一条推文被拆成多条或内层 `role=none` 重复命中。
+ */
 export function xTweetArticles(doc: Document): Element[] {
   const root = xTweetRoot(doc);
-  const seen = new Set<Element>();
-  const out: Element[] = [];
-  for (const article of Array.from(root.querySelectorAll('[data-testid="tweet"], [role="article"]'))) {
-    if (seen.has(article)) continue;
-    // X 的无障碍树有时把 role=article 放在推文外壳上，里面还会嵌套带
-    // data-testid 的节点。只保留最外层候选，避免一条推文被拆成两条。
-    if (article.parentElement?.closest('[data-testid="tweet"], [role="article"]')) continue;
-    if (!article.querySelector('[data-testid="tweetText"], time[datetime], [data-testid="User-Name"], img[src*="pbs.twimg.com"], video')) continue;
-    seen.add(article);
-    out.push(article);
+  const raw = Array.from(
+    root.querySelectorAll('[data-testid="tweet"], [role="article"], article, [data-navigation-stop]'),
+  );
+  const candidates: Element[] = [];
+  for (const el of raw) {
+    if (el.closest(X_SIDEBAR_SELECTOR) || el.closest(X_TRANSLATION_SELECTOR)) continue;
+    if (!isXTweetCandidate(el)) continue;
+    candidates.push(el);
   }
-  return out;
+  return candidates.filter(
+    (el) => !candidates.some((other) => other !== el && other.contains(el)),
+  );
 }
 
 /** 视频封面判定：放行 `*_video_thumb` 与 `tweet_video_thumb`，排除头像/UI 图标。 */
@@ -344,12 +563,46 @@ function mediaOrderMap(root: Element): Map<Element, number> {
   return order;
 }
 
+/** 新版裸 `<video>` 没有播放器 testid 时，最多向上收拢三层找到只含封面/GIF 角标的紧邻外壳。 */
+function videoContainerFor(video: Element, root: Element): Element {
+  const known = video.closest(X_VIDEO_CONTAINER_SELECTOR);
+  if (known) return known;
+  let parent: Element | null = video.parentElement;
+  for (let depth = 0; depth < 3 && parent && parent !== root; depth += 1) {
+    const videos = parent.querySelectorAll('video');
+    const images = Array.from(parent.querySelectorAll('img'));
+    const hasBodyImage = images.some((img) =>
+      /pbs\.twimg\.com\/(?:media|card_img)\//i.test(
+        img.getAttribute('src') ?? img.getAttribute('data-src') ?? '',
+      ),
+    );
+    const hasPoster = images.some((img) =>
+      /_video_thumb/i.test(img.getAttribute('src') ?? img.getAttribute('data-src') ?? ''),
+    );
+    const hasBadge = Boolean(parent.querySelector('[aria-label="GIF"], [data-testid="gif-badge"]'));
+    const hasGifText = Array.from(parent.querySelectorAll('span, div')).some(
+      (node) =>
+        node.children.length === 0 && /^GIF$/i.test((node.textContent ?? '').replace(/\s+/g, '')),
+    );
+    const hasTweetBody = Boolean(
+      parent.querySelector('[data-testid="tweetText"], [id$="-text"], span[class*="max-w-full"]'),
+    );
+    if (videos.length === 1 && !hasBodyImage && !hasTweetBody && (hasPoster || hasBadge || hasGifText)) {
+      return parent;
+    }
+    parent = parent.parentElement;
+  }
+  return video;
+}
+
 /** 一条推文里最外层的视频容器（videoPlayer 包 videoComponent 包 video，只取最外层一次）。 */
 function xVideoContainers(root: Element, exclude: Element | null): Element[] {
   const containers = new Set<Element>();
   for (const el of Array.from(root.querySelectorAll(`video, ${X_VIDEO_CONTAINER_SELECTOR}`))) {
     if (exclude && (el === exclude || exclude.contains(el))) continue;
-    const container = el.closest(X_VIDEO_CONTAINER_SELECTOR) ?? el;
+    const container = el.matches('video')
+      ? videoContainerFor(el, root)
+      : el.closest(X_VIDEO_CONTAINER_SELECTOR) ?? el;
     if (exclude && (container === exclude || exclude.contains(container))) continue;
     containers.add(container);
   }
@@ -505,6 +758,20 @@ export function inlineMarkdown(root: Element, baseUrl: string): string {
     if (node.nodeType !== 1 /* ELEMENT_NODE */) return '';
     const el = node as Element;
     if (el.matches(X_TRANSLATION_SELECTOR) || el.closest(X_TRANSLATION_SELECTOR)) return '';
+    if (el.matches('[data-testid="tweet-text-show-more-link"], [data-testid*="show-more" i], [id$="-more"]')) {
+      return '';
+    }
+    if (el.matches('button, [role="button"]')) {
+      const label = text(el).replace(/\s+/g, ' ').trim();
+      if (
+        !label ||
+        /^(?:show more|show translation|translate post|display more|grok actions|share post|显示更多|展示更多|显示翻译|翻译推文)$/i.test(
+          label,
+        )
+      ) {
+        return '';
+      }
+    }
     const tag = el.tagName.toLowerCase();
     if (tag === 'br') return '\n';
     if (tag === 'img') {
@@ -571,68 +838,662 @@ function statusLinksOutsideQuote(article: Element): string[] {
     .map((anchor) => anchor.getAttribute('href') ?? '');
 }
 
+const X_AUTHOR_UI_NOISE_RE =
+  /^(?:follow|following|subscribe|subscribed|super follow|show translation|translate post|grok actions|more|share|ad|promoted|verified account|已关注|关注|订阅|翻译推文|显示翻译|广告|推广|·|\d+[smhd]|\d+(?:\.\d+)?[kKmM万]?)$/i;
+
+function isProfileImageSrc(raw: string | null | undefined): boolean {
+  return Boolean(raw && /\/profile_images\//i.test(raw));
+}
+
+function isXProfileImage(img: Element): boolean {
+  return isProfileImageSrc(img.getAttribute('src') ?? img.getAttribute('data-src') ?? '');
+}
+
+/** 新版 X 常用 div 的 style="background-image: url(...profile_images...)" 承载头像。 */
+function styleProfileImageUrl(el: Element): string | null {
+  const style = el.getAttribute('style') ?? '';
+  if (!style || !/profile_images/i.test(style)) return null;
+  for (const match of style.matchAll(/url\(\s*(['"]?)([^'")]+)\1\s*\)/gi)) {
+    const raw = (match[2] ?? '').trim();
+    if (/\/profile_images\//i.test(raw)) return raw;
+  }
+  return null;
+}
+
+function profileBackgroundElements(root: Element): Element[] {
+  const found: Element[] = [];
+  if (styleProfileImageUrl(root)) found.push(root);
+  for (const el of Array.from(root.querySelectorAll('[style]'))) {
+    if (styleProfileImageUrl(el)) found.push(el);
+  }
+  return found;
+}
+
+/** `/handle/status/123` → `{ handle: '@handle', statusId: '123' }`。 */
+function statusHrefInfo(raw: string | null | undefined): { handle: string | null; statusId: string | null } {
+  if (!raw) return { handle: null, statusId: null };
+  const match = raw.match(/\/([A-Za-z0-9_]{1,20})\/status\/(\d+)/);
+  if (!match) return { handle: null, statusId: null };
+  const handle = match[1].toLowerCase();
+  return {
+    handle: X_RESERVED_PATHS.has(handle) ? null : `@${match[1]}`,
+    statusId: match[2],
+  };
+}
+
+/** 只认 X 站内 `/handle` 一级路径（个人主页链接）；外链、状态、文章、设置等一律不算。 */
+function profilePathHandle(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  let path = raw.split(/[?#]/)[0];
+  if (/^https?:\/\//i.test(raw)) {
+    try {
+      const url = new URL(raw);
+      if (!X_HOSTS.has(url.hostname.toLowerCase())) return null;
+      path = url.pathname;
+    } catch {
+      return null;
+    }
+  } else if (!path.startsWith('/') || path.startsWith('//')) {
+    return null;
+  }
+  const parts = path.split('/').filter(Boolean);
+  if (parts.length !== 1) return null;
+  if (!/^[A-Za-z0-9_]{1,20}$/.test(parts[0])) return null;
+  if (X_RESERVED_PATHS.has(parts[0].toLowerCase())) return null;
+  return `@${parts[0]}`;
+}
+
+function xProfileAnchors(root: Element): Element[] {
+  return Array.from(root.querySelectorAll('a[href]')).filter((anchor) => {
+    if (anchor.closest(X_TRANSLATION_SELECTOR)) return false;
+    return profilePathHandle(anchor.getAttribute('href')) !== null;
+  });
+}
+
+/**
+ * 新版 focal 详情页没有 aria-labelledby / data-testid：从主头像与个人主页链接
+ * 反推作者区（作者区在主帖顶部，引用推与正文都在其后）。
+ */
+function focalAuthorScope(article: Element): Element | null {
+  const anchors = xProfileAnchors(article);
+  const textAnchor = anchors.find((anchor) => {
+    const value = text(anchor).replace(/\s+/g, ' ').trim();
+    return Boolean(
+      value &&
+        value.length <= 80 &&
+        !value.startsWith('@') &&
+        !/^https?:\/\//i.test(value) &&
+        !value.includes('://') &&
+        !X_AUTHOR_UI_NOISE_RE.test(value),
+    );
+  });
+  const avatar = Array.from(article.querySelectorAll('img')).find(isXProfileImage);
+  const bgAvatar = profileBackgroundElements(article).find((el) => el !== article);
+  const initialScope: Element | null =
+    textAnchor ?? anchors[0] ?? avatar?.parentElement ?? bgAvatar?.parentElement ?? bgAvatar ?? null;
+  if (!initialScope) return null;
+  let current: Element = initialScope;
+  // 作者名/头像/@handle 常分散在同级链接里：在不会吞进正文/时间的前提下向上收拢一两层。
+  for (let depth = 0; depth < 3 && current.parentElement && current.parentElement !== article; depth += 1) {
+    const parent: Element = current.parentElement;
+    if (parent.querySelector('a[href*="/status/"]')) break;
+    if (parent.querySelector('[data-testid="tweetText"], [id$="-text"], span[class*="max-w-full"]')) break;
+    if (parent.querySelector('video')) break;
+    if (text(parent).replace(/\s+/g, ' ').trim().length > 140) break;
+    const parentImages = Array.from(parent.querySelectorAll('img'));
+    const hasAvatar =
+      parentImages.some((img: Element) => isXProfileImage(img)) ||
+      profileBackgroundElements(parent).length > 0;
+    const hasName = xProfileAnchors(parent).some((anchor) => {
+      const value = text(anchor).trim();
+      return Boolean(value && !value.startsWith('@') && !X_AUTHOR_UI_NOISE_RE.test(value));
+    });
+    const hasHandle = Boolean(text(parent).match(/@[A-Za-z0-9_]{1,20}/));
+    if (hasAvatar && (hasName || hasHandle)) {
+      current = parent;
+      continue;
+    }
+    // 已经拿到可读名字的锚点就不必再向上吞并。
+    if (text(current).replace(/\s+/g, ' ').trim()) break;
+    current = parent;
+  }
+  return current;
+}
+
+/** 没有头像/个人主页链接时，从作者栏里的 `@handle` span 反推作者区。 */
+function handleSpanAuthorScope(article: Element): Element | null {
+  const handleSpan = Array.from(article.querySelectorAll('span')).find((span) => {
+    const value = text(span).replace(/\s+/g, ' ').trim();
+    if (!/^@[A-Za-z0-9_]{1,20}$/.test(value)) return false;
+    if (span.closest(X_TRANSLATION_SELECTOR)) return false;
+    if (span.closest('a[href*="/status/"]')) return false;
+    return !span.closest(
+      '[data-testid="tweetText"], [id$="-text"], [id$="-counts"], [id$="-reply"], [id$="-social"], [id$="-promoted"]',
+    );
+  });
+  if (!handleSpan) return null;
+  let scope: Element = handleSpan.parentElement ?? handleSpan;
+  for (let depth = 0; depth < 3 && scope.parentElement && scope.parentElement !== article; depth += 1) {
+    const parent: Element = scope.parentElement;
+    if (parent.querySelector('a[href*="/status/"]')) break;
+    if (parent.querySelector('[data-testid="tweetText"], [id$="-text"], span[class*="max-w-full"], video')) break;
+    if (text(parent).replace(/\s+/g, ' ').trim().length > 120) break;
+    scope = parent;
+  }
+  return scope;
+}
+
+/** 主帖作者区：旧版 User-Name → 新版根节点 aria-labelledby author → focal 反推 → 后代语义 id。 */
+function findMainAuthorElement(article: Element): Element | null {
+  const legacy = article.querySelector('[data-testid="User-Name"]');
+  if (legacy) return legacy;
+  const own = xOwnRegions(article).author;
+  if (own) return own;
+  const focal = focalAuthorScope(article);
+  if (focal) {
+    const readable = text(focal)
+      .replace(/@[A-Za-z0-9_]{1,20}/g, '')
+      .replace(X_AUTHOR_UI_NOISE_RE, '')
+      .trim();
+    if (readable || /@[A-Za-z0-9_]{1,20}/.test(text(focal))) return focal;
+  }
+  const handleScope = handleSpanAuthorScope(article);
+  if (handleScope) return handleScope;
+  if (focal) return focal;
+  const regions = xRegions(article);
+  if (regions.author) return regions.author;
+  return null;
+}
+
 function parseAuthor(scope: Element | null): { displayName: string | null; handle: string | null } {
   if (!scope) return { displayName: null, handle: null };
   const raw = text(scope).replace(/\s+/g, ' ');
+  const spans = Array.from(scope.querySelectorAll('span'));
   // 真实 X 的 User-Name 是「显示名 span + @handle span」，textContent 之间可能完全没有空格，
   // 所以优先找内容就是 @handle 的那个 span，再退回正则。
-  const spanTexts = Array.from(scope.querySelectorAll('span')).map((span) => text(span));
+  const spanTexts = spans.map((span) => text(span));
   const handleSpan = spanTexts.find((value) => /^@[A-Za-z0-9_]{1,20}$/.test(value)) ?? null;
   const handleMatch = raw.match(/@([A-Za-z0-9_]{1,20})/);
-  const handle = handleSpan ?? (handleMatch ? `@${handleMatch[1]}` : null);
-  // 显示名取第一段 span 的文本，去掉可能夹带的 @handle，别把头像旁的用户名拼进来。
-  let displayName: string | null = (scope.querySelector('span')?.textContent ?? '').replace(/\s+/g, ' ').trim();
-  if (handle) displayName = displayName.replace(handle, '').trim();
-  displayName = displayName.replace(/^@\S+$/, '').trim();
+  let linkHandle: string | null = null;
+  for (const anchor of xProfileAnchors(scope)) {
+    linkHandle = profilePathHandle(anchor.getAttribute('href'));
+    if (linkHandle) break;
+  }
+  const handle = handleSpan ?? (handleMatch ? `@${handleMatch[1]}` : null) ?? linkHandle;
+
+  const candidates: string[] = [];
+  for (const el of Array.from(scope.querySelectorAll('span, a'))) {
+    // 有嵌套 span/a 的容器会重复拼出整段作者栏文字。
+    if (el.querySelector('span, a')) continue;
+    let value = text(el).replace(/\s+/g, ' ').trim();
+    if (!value) continue;
+    if (handleSpan && value === handleSpan) continue;
+    if (handle && value === handle) continue;
+    if (X_AUTHOR_UI_NOISE_RE.test(value)) continue;
+    if (handle) value = value.replace(handle, '').trim();
+    if (!value || value.startsWith('@')) continue;
+    if (handle && value === handle) continue;
+    if (!candidates.includes(value)) candidates.push(value);
+  }
+  if (candidates.length === 0) {
+    // 作者区没有 span（纯文本 div / 单个 <a> 文本节点）时退回整体文本。
+    let value = raw;
+    if (handle) value = value.replace(handle, '').trim();
+    value = value.replace(X_AUTHOR_UI_NOISE_RE, '').trim();
+    if (value && !value.startsWith('@') && !X_AUTHOR_UI_NOISE_RE.test(value)) candidates.push(value);
+  }
+  let displayName: string | null = candidates[0] ?? null;
+  if (displayName && handle) displayName = displayName.replace(handle, '').trim();
   if (!displayName || /^@/.test(displayName) || displayName === handle) displayName = null;
   return { displayName, handle };
+}
+
+function containsMainAuthor(candidate: Element, mainAuthor: Element | null): boolean {
+  if (!mainAuthor) return false;
+  return candidate === mainAuthor || candidate.contains(mainAuthor) || mainAuthor.contains(candidate);
+}
+
+function authorMarkersIn(root: Element): Element[] {
+  const markers: Element[] = [];
+  const seen = new Set<Element>();
+  const push = (el: Element | null): void => {
+    if (!el || seen.has(el) || !root.contains(el)) return;
+    seen.add(el);
+    markers.push(el);
+  };
+  for (const el of Array.from(root.querySelectorAll('[data-testid="User-Name"]'))) push(el);
+  for (const el of Array.from(root.querySelectorAll('[id], [aria-labelledby]'))) {
+    if (xRegionKind(el.getAttribute('aria-labelledby'))) {
+      const tokens = (el.getAttribute('aria-labelledby') ?? '').split(/\s+/);
+      for (const token of tokens) {
+        if (xRegionKind(token) === 'author') {
+          const target = root.ownerDocument.getElementById(token);
+          if (target && root.contains(target)) push(target);
+        }
+      }
+    }
+    if (xRegionKind(el.id) === 'author') push(el);
+  }
+  return markers;
+}
+
+function hasQuoteAuthorMarker(el: Element): boolean {
+  if (authorMarkersIn(el).length > 0) return true;
+  if (Array.from(el.querySelectorAll('img')).some(isXProfileImage)) return true;
+  return profileBackgroundElements(el).length > 0;
+}
+
+function hasQuoteContent(el: Element): boolean {
+  if (
+    el.querySelector(
+      '[data-testid="tweetText"], [data-testid="card.wrapper"], video, ' +
+        'span[class*="max-w-full"], [id$="-text"], [id$="-attachments"]',
+    )
+  ) {
+    return true;
+  }
+  if (Array.from(el.querySelectorAll('[id]')).some((node) => {
+    const kind = xRegionKind(node.id);
+    return kind === 'text' || kind === 'attachments';
+  })) {
+    return true;
+  }
+  return Array.from(el.querySelectorAll('img')).some(isTweetMediaImage);
 }
 
 /**
  * 引用推文的容器。
  *
- * 真实 X DOM 里引用推一定含被引用作者的 `User-Name`、`time[datetime]` 与正文或媒体图，
- * 且它的作者行不是主帖自己的 `User-Name`。所以这里只排除「包住主帖作者行」的外壳，
- * 绝不再用 `time[datetime]` 一刀切（否则真实引用推几乎全部漏拆）。
+ * 旧版：`[data-testid="quoteTweet"]` 或包着作者行的 `[role="link"]`。
+ * 新版：没有 testid，引用推通常是主帖内另一个带 author 语义区（或头像+状态链接+正文）
+ * 的可点击块。只排除「包住主帖作者行」的外壳，避免把主帖自己当成引用。
  */
 function findQuoteRoot(article: Element): Element | null {
-  const mainUserName = article.querySelector('[data-testid="User-Name"]');
-  const candidates = Array.from(
-    article.querySelectorAll('[data-testid="quoteTweet"], [role="link"]'),
-  );
-  for (const candidate of candidates) {
-    if (candidate === article) continue;
-    const userName = candidate.querySelector('[data-testid="User-Name"]');
-    if (!userName) continue;
-    if (mainUserName && candidate.contains(mainUserName)) continue;
-    // 一个引用容器里只应有一个作者行；出现两个说明它包住了主帖，跳过。
-    if (candidate.querySelectorAll('[data-testid="User-Name"]').length > 1) continue;
-    const hasText = Boolean(candidate.querySelector('[data-testid="tweetText"]'));
-    const hasMedia = Boolean(
-      candidate.querySelector('img[src*="pbs.twimg.com/media/"]') ??
-        candidate.querySelector(X_VIDEO_CONTAINER_SELECTOR),
+  const mainAuthor = findMainAuthorElement(article);
+  const mainOwnTextRoots: Element[] = [];
+  const ownText = xOwnRegions(article).text;
+  if (ownText) mainOwnTextRoots.push(ownText);
+  for (const el of Array.from(article.querySelectorAll('[data-testid="tweetText"]'))) {
+    if (!containsMainAuthor(el, mainAuthor) && !mainOwnTextRoots.includes(el)) mainOwnTextRoots.push(el);
+  }
+  if (mainOwnTextRoots.length === 0) {
+    const bodySpan = Array.from(article.querySelectorAll('span')).find(
+      (span) =>
+        /max-w-full/.test(span.getAttribute('class') ?? '') && !containsMainAuthor(span, mainAuthor),
     );
-    const hasCard = Boolean(candidate.querySelector('[data-testid="card.wrapper"]'));
-    if (!hasText && !hasMedia && !hasCard) continue;
+    if (bodySpan) mainOwnTextRoots.push(bodySpan);
+  }
+  const explicit = Array.from(
+    article.querySelectorAll(
+      '[data-testid="quoteTweet"], [data-testid*="quote" i], [role="link"], [role="article"], ' +
+        '[id*="-quote" i], [aria-labelledby*="-quote" i]',
+    ),
+  );
+  for (const candidate of explicit) {
+    if (candidate === article || !article.contains(candidate)) continue;
+    if (containsMainAuthor(candidate, mainAuthor)) continue;
+    if (!hasQuoteAuthorMarker(candidate)) continue;
+    if (authorMarkersIn(candidate).length > 1) continue;
+    if (!hasQuoteContent(candidate)) continue;
     return candidate;
+  }
+  // 新版 focal/引用缺少 role=link 时：从非主帖作者标记向上收拢到引用容器。
+  const markers = authorMarkersIn(article).filter((marker) => !containsMainAuthor(marker, mainAuthor));
+  if (mainAuthor) {
+    const avatarNodes: Element[] = [
+      ...Array.from(article.querySelectorAll('img')).filter(isXProfileImage),
+      ...profileBackgroundElements(article).filter((el) => el !== article),
+    ];
+    for (const avatarNode of avatarNodes) {
+      if (mainAuthor.contains(avatarNode) || avatarNode.contains(mainAuthor)) continue;
+      if (markers.some((marker) => marker.contains(avatarNode))) continue;
+      markers.push(avatarNode);
+    }
+  }
+  for (const marker of markers) {
+    let node: Element | null = marker;
+    let best: Element | null = null;
+    for (let depth = 0; depth < 8 && node && node !== article; depth += 1) {
+      if (node.matches('[role="link"], [role="article"], [data-testid*="quote" i], [id*="-quote" i], [aria-labelledby*="-quote" i]')) {
+        if (!containsMainAuthor(node, mainAuthor) && hasQuoteContent(node) && authorMarkersIn(node).length <= 1) {
+          return node;
+        }
+      }
+      if (
+        node !== marker &&
+        !containsMainAuthor(node, mainAuthor) &&
+        hasQuoteContent(node) &&
+        authorMarkersIn(node).length <= 1
+      ) {
+        best = node;
+      }
+      // 再往上就是包住主帖正文的容器：立即停手，绝不把主帖正文吞进引用块。
+      if (node !== marker && mainOwnTextRoots.some((root) => node?.contains(root))) break;
+      node = node.parentElement;
+    }
+    if (best && best !== article) return best;
   }
   return null;
 }
 
+const X_MONTHS: Record<string, number> = {
+  jan: 1,
+  feb: 2,
+  mar: 3,
+  apr: 4,
+  may: 5,
+  jun: 6,
+  jul: 7,
+  aug: 8,
+  sep: 9,
+  sept: 9,
+  oct: 10,
+  nov: 11,
+  dec: 12,
+};
+
+function isValidYmd(year: number, month: number, day: number): boolean {
+  if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day)) return false;
+  if (month < 1 || month > 12 || day < 1 || day > 31) return false;
+  const check = new Date(Date.UTC(year, month - 1, day));
+  return (
+    check.getUTCFullYear() === year &&
+    check.getUTCMonth() === month - 1 &&
+    check.getUTCDate() === day
+  );
+}
+
+/**
+ * 把新版 X 展示时间（如 `1:47 PM · Dec 20, 2026`、`2026年12月20日 下午1:47`、
+ * `2026年12月20日 午後1:47`、`2026년 12월 20일 오후 1:47`）解析成 ISO 字符串；
+ * 已带 `datetime` 的标准 ISO 原样返回。年缺失、日期/时间越界或非法文本稳妥返回 null。
+ * 展示时间按浏览器本地时区解释（X 正是按观众本地时区显示）。
+ */
+export function parseXDisplayTime(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const value = raw.replace(/[\u00a0\u202f]/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!value) return null;
+  // `<time datetime>` / 已有 ISO 时间：校验真实日期后原样保留，避免无故改写毫秒与 Z 格式。
+  const isoDateTime = value.match(/^(\d{4})-(\d{2})-(\d{2})T\d{2}:\d{2}/);
+  if (isoDateTime) {
+    if (!isValidYmd(Number(isoDateTime[1]), Number(isoDateTime[2]), Number(isoDateTime[3]))) return null;
+    return Number.isNaN(new Date(value).getTime()) ? null : value;
+  }
+  const isoDate = value.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (isoDate) {
+    if (!isValidYmd(Number(isoDate[1]), Number(isoDate[2]), Number(isoDate[3]))) return null;
+    return `${value}T00:00:00.000Z`;
+  }
+  let year: number | null = null;
+  let month: number | null = null;
+  let day: number | null = null;
+  const english = value.match(
+    /\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+(\d{1,2}),?\s+(\d{4})\b/i,
+  );
+  if (english) {
+    month = X_MONTHS[english[1].slice(0, 3).toLowerCase()] ?? X_MONTHS[english[1].toLowerCase()] ?? null;
+    day = Number(english[2]);
+    year = Number(english[3]);
+  } else {
+    const dayFirst = value.match(
+      /\b(\d{1,2})\s+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?,?\s+(\d{4})\b/i,
+    );
+    if (dayFirst) {
+      day = Number(dayFirst[1]);
+      month = X_MONTHS[dayFirst[2].slice(0, 3).toLowerCase()] ?? X_MONTHS[dayFirst[2].toLowerCase()] ?? null;
+      year = Number(dayFirst[3]);
+    } else {
+      // 中/日/韩日期都必须有明确年份：`12月20日` 这类无年份展示无法确定是哪一年，直接返回 null。
+      const cjk = value.match(
+        /(?:(\d{4})\s*(?:年|년)\s*)?(\d{1,2})\s*(?:月|월)\s*(\d{1,2})\s*(?:日|일)/,
+      );
+      if (cjk) {
+        if (!cjk[1]) return null;
+        year = Number(cjk[1]);
+        month = Number(cjk[2]);
+        day = Number(cjk[3]);
+      }
+    }
+  }
+  if (year === null || month === null || day === null) return null;
+  if (!isValidYmd(year, month, day)) return null;
+  let hour = 0;
+  let minute = 0;
+  let hasTime = false;
+  const timeMatch = value.match(/(?<!\d)(\d{1,2}):(\d{2})(?:\s*([AaPp]\.?[Mm]\.?))?/);
+  if (timeMatch) {
+    const rawHour = Number(timeMatch[1]);
+    const rawMinute = Number(timeMatch[2]);
+    if (rawMinute > 59) return null;
+    hour = rawHour;
+    minute = rawMinute;
+    hasTime = true;
+    const meridiem = timeMatch[3]?.replace(/\./g, '').toUpperCase() ?? null;
+    const before = value.slice(0, timeMatch.index ?? 0);
+    const period = meridiem ? null : before.match(/(上午|下午|晚上|凌晨|中午|早上|傍晚|午前|午後|오전|오후)\s*$/)?.[1] ?? null;
+    if (meridiem) {
+      if (rawHour < 1 || rawHour > 12) return null;
+      if (meridiem === 'PM') hour = rawHour === 12 ? 12 : rawHour + 12;
+      else hour = rawHour === 12 ? 0 : rawHour;
+    } else if (period) {
+      if (rawHour < 1 || rawHour > 12) return null;
+      if (/^(?:上午|凌晨|早上|午前|오전)$/.test(period)) {
+        hour = rawHour === 12 ? 0 : rawHour;
+      } else if (/^(?:下午|晚上|傍晚|午後|오후)$/.test(period)) {
+        hour = rawHour === 12 ? 12 : rawHour + 12;
+      } else {
+        // 中午：12 点保持 12；1..10 点按下午顺延；11 点保持 11。
+        hour = rawHour === 12 ? 12 : rawHour < 11 ? rawHour + 12 : rawHour;
+      }
+    } else {
+      if (rawHour > 23) return null;
+      hour = rawHour;
+    }
+  }
+  const date = new Date(year, month - 1, day, hasTime ? hour : 0, hasTime ? minute : 0, 0, 0);
+  if (
+    Number.isNaN(date.getTime()) ||
+    date.getFullYear() !== year ||
+    date.getMonth() !== month - 1 ||
+    date.getDate() !== day
+  ) {
+    return null;
+  }
+  return date.toISOString();
+}
+
+const X_TEXT_CONTROL_SELECTOR =
+  '[data-testid="User-Name"], [data-testid="tweet-text-show-more-link"], [id$="-author"], ' +
+  '[id$="-time"], [id$="-counts"], [id$="-reply"], [id$="-social"], [id$="-promoted"], ' +
+  '[id$="-exclusivity"], [id$="-tombstone"], button, [role="button"]';
+
+/**
+ * 新版/旧版正文根：旧版 tweetText → 新版 `-text` 语义区 → 正文 span
+ * （`max-w-full text-[length:inherit]`）。调用方再叠加 h1.sr-only 兜底。
+ */
+function xTextRoots(
+  root: Element,
+  exclude: Element | null,
+  regions: Partial<Record<XRegionKind, Element>>,
+): Element[] {
+  const allowed = (el: Element): boolean => !exclude || !exclude.contains(el);
+  const legacy = Array.from(root.querySelectorAll('[data-testid="tweetText"]')).filter(allowed);
+  if (legacy.length > 0) return legacy;
+  const region = regions.text;
+  if (region && allowed(region)) {
+    // 新版正文 span 可能被 aria-labelledby 指向的容器包住：优先取里面真正的正文 span，
+    // 避免把同一区段里的翻译/展开按钮文字混进正文。
+    const innerSpans = Array.from(region.querySelectorAll('span')).filter((span) => {
+      const cls = span.getAttribute('class') ?? '';
+      if (!/max-w-full/.test(cls) || !/text-\[length:inherit\]/i.test(cls)) return false;
+      if (span.closest(X_TRANSLATION_SELECTOR) || span.closest(X_TEXT_CONTROL_SELECTOR)) return false;
+      return text(span).length > 0;
+    });
+    const outerSpans = innerSpans.filter(
+      (span) => !innerSpans.some((other) => other !== span && other.contains(span)),
+    );
+    if (outerSpans.length > 0) return outerSpans;
+    return [region];
+  }
+  const spans = Array.from(root.querySelectorAll('span')).filter((span) => {
+    if (!allowed(span)) return false;
+    if (span.closest(X_TRANSLATION_SELECTOR)) return false;
+    const cls = span.getAttribute('class') ?? '';
+    if (!/max-w-full/.test(cls) || !/text-\[length:inherit\]/i.test(cls)) return false;
+    if (span.closest(X_TEXT_CONTROL_SELECTOR)) return false;
+    if (span.closest('a[href]')) return false;
+    if (span.closest(X_VIDEO_CONTAINER_SELECTOR)) return false;
+    return text(span).length > 0;
+  });
+  // 只取最外层正文 span，避免嵌套 span 重复输出。
+  return spans.filter((span) => !spans.some((other) => other !== span && other.contains(span)));
+}
+
+const X_SR_ONLY_CHROME_RE =
+  /^(?:conversation|timeline|home timeline|trending now|who to follow|what'?s happening|relevant people|live on x|对话|会话|时间线|趋势|正在发生|推荐|推荐关注|相关人物)$/i;
+
+/**
+ * 新版 focal 页面可能在 `<h1 class="sr-only">` 里放完整推文文本，作为最后兜底。
+ * 只能在当前推文节点自身范围内查找：绝不回退到整页 h1（否则纯图/纯视频/引用推文
+ * 会把 Conversation 等页面朗读标题或别的推文文字串进来），并严格排除引用块。
+ */
+function xSrOnlyTextRoot(root: Element, exclude: Element | null): Element | null {
+  const allowed = (el: Element): boolean => {
+    if (exclude && (el === exclude || exclude.contains(el))) return false;
+    if (!root.contains(el)) return false;
+    if (el.closest(X_TRANSLATION_SELECTOR)) return false;
+    const value = text(el).replace(/\s+/g, ' ').trim();
+    if (!value || X_SR_ONLY_CHROME_RE.test(value)) return false;
+    return true;
+  };
+  const candidates = [
+    ...(root.matches('h1.sr-only, h1[class*="sr-only"]') ? [root] : []),
+    ...Array.from(root.querySelectorAll('h1.sr-only, h1[class*="sr-only"]')),
+  ];
+  return candidates.find(allowed) ?? null;
+}
+
+interface XTimeInfo {
+  publishedAt: string | null;
+  statusId: string | null;
+  handleFromTime: string | null;
+  timeLink: Element | null;
+}
+
+function anchorTimeValue(anchor: Element): string {
+  const attr = anchor.querySelector('time[datetime]')?.getAttribute('datetime') ?? '';
+  if (attr) return attr;
+  const label = anchor.getAttribute('aria-label') ?? '';
+  if (label) return label;
+  return text(anchor);
+}
+
+function xTimeInfo(
+  root: Element,
+  exclude: Element | null,
+  regions: Partial<Record<XRegionKind, Element>>,
+  preferredHandle: string | null = null,
+): XTimeInfo {
+  const allowed = (el: Element): boolean => !exclude || !exclude.contains(el);
+  const timeRegion = regions.time && allowed(regions.time) ? regions.time : null;
+  const inTimeRegion = (el: Element): boolean =>
+    Boolean(timeRegion && (timeRegion === el || timeRegion.contains(el)));
+  const preferred = preferredHandle?.replace(/^@/, '').toLowerCase() ?? null;
+  const anchorInfos = Array.from(root.querySelectorAll('a[href*="/status/"]'))
+    .filter(allowed)
+    .map((anchor) => {
+      const href = anchor.getAttribute('href') ?? '';
+      const parsed = statusHrefInfo(href);
+      const rawTime = anchorTimeValue(anchor);
+      const publishedAt = parseXDisplayTime(rawTime);
+      return { anchor, statusId: parsed.statusId, handle: parsed.handle, publishedAt };
+    });
+  // 只按当前推文节点自身的 status 链接排序：绝不拿 baseUrl 的主帖 statusId 计分，
+  // 否则长串第 2..N 条或引用推会被错串到主帖时间/URL 上。
+  const score = (entry: (typeof anchorInfos)[number]): number => {
+    let value = 0;
+    if (inTimeRegion(entry.anchor)) value += 8;
+    if (entry.anchor.querySelector('time[datetime]')) value += 6;
+    if (entry.publishedAt) value += 4;
+    if (entry.statusId) value += 1;
+    if (
+      preferred &&
+      entry.handle &&
+      entry.handle.replace(/^@/, '').toLowerCase() === preferred
+    ) {
+      value += 5;
+    }
+    return value;
+  };
+  const ranked = anchorInfos
+    .map((entry, index) => ({ entry, index }))
+    .sort((a, b) => score(b.entry) - score(a.entry) || a.index - b.index)
+    .map((item) => item.entry);
+  const timeEl = Array.from(root.querySelectorAll('time[datetime]')).find(allowed) ?? null;
+  if (timeEl) {
+    const attr = timeEl.getAttribute('datetime') ?? '';
+    const publishedAt = attr ? parseXDisplayTime(attr) : parseXDisplayTime(text(timeEl));
+    const ownAnchor = timeEl.closest('a[href*="/status/"]');
+    const ownAllowed = ownAnchor && root.contains(ownAnchor) && allowed(ownAnchor) ? ownAnchor : null;
+    const linked = ownAllowed
+      ? anchorInfos.find((entry) => entry.anchor === ownAllowed)
+      : undefined;
+    const fallback =
+      ranked.find((entry) => entry.anchor.contains(timeEl) || timeEl.contains(entry.anchor)) ??
+      ranked[0] ??
+      null;
+    const chosen = linked ?? fallback;
+    const ownStatus = statusHrefInfo(ownAllowed?.getAttribute('href'));
+    return {
+      publishedAt,
+      statusId: chosen?.statusId ?? ownStatus.statusId,
+      handleFromTime: chosen?.handle ?? ownStatus.handle,
+      timeLink: chosen?.anchor ?? ownAllowed ?? timeEl,
+    };
+  }
+  const chosen = ranked[0] ?? null;
+  let publishedAt = chosen?.publishedAt ?? null;
+  if (!publishedAt && timeRegion) {
+    const label = timeRegion.getAttribute('aria-label') ?? text(timeRegion);
+    publishedAt = parseXDisplayTime(label);
+  }
+  return {
+    publishedAt,
+    statusId: chosen?.statusId ?? null,
+    handleFromTime: chosen?.handle ?? null,
+    timeLink: chosen?.anchor ?? null,
+  };
+}
+
 function parseQuotedTweet(quoteRoot: Element, baseUrl: string): XQuotedTweet {
-  const { displayName, handle } = parseAuthor(quoteRoot.querySelector('[data-testid="User-Name"]'));
+  const regions = xRegions(quoteRoot);
+  const authorScope = quoteRoot.querySelector('[data-testid="User-Name"]') ?? regions.author ?? focalAuthorScope(quoteRoot);
+  const { displayName, handle: parsedHandle } = parseAuthor(authorScope);
+  // 引用推自身的时间/URL 只从其节点内部（排除外层引用容器之外）的 status 链接取，
+  // 并优先匹配引用作者自己的 handle，绝不借用主帖 statusId。
+  const trailing = xTimeInfo(quoteRoot, null, regions, parsedHandle);
+  const handle = parsedHandle ?? trailing.handleFromTime;
   const author = displayName && handle ? `${displayName} (${handle})` : handle ?? displayName;
-  const textNodes = Array.from(quoteRoot.querySelectorAll('[data-testid="tweetText"]'));
-  const body = collapse(textNodes.map((node) => inlineMarkdown(node, baseUrl)).join('\n\n'));
+  const textRoots = xTextRoots(quoteRoot, null, regions);
+  let body = collapse(textRoots.map((node) => inlineMarkdown(node, baseUrl)).join('\n\n'));
+  if (!body) {
+    const sr = xSrOnlyTextRoot(quoteRoot, null);
+    if (sr) body = collapse(inlineMarkdown(sr, baseUrl));
+  }
   const card = parseLinkCard(quoteRoot, null, baseUrl);
-  const statusLink = quoteRoot.querySelector('a[href*="/status/"]');
-  const statusId = statusLink?.getAttribute('href')?.match(/\/status\/(\d+)/)?.[1] ?? null;
-  const url = statusId ? absolutize(`/${(handle ?? 'i').replace(/^@/, '')}/status/${statusId}`, baseUrl) : null;
-  const publishedAt = quoteRoot.querySelector('time[datetime]')?.getAttribute('datetime') ?? null;
+  const statusId = trailing.statusId;
+  const url = statusId
+    ? absolutize(`/${(handle ?? 'i').replace(/^@/, '')}/status/${statusId}`, baseUrl)
+    : null;
+  const publishedAt = trailing.publishedAt;
   const orderMap = mediaOrderMap(quoteRoot);
   const videoContainers = xVideoContainers(quoteRoot, null);
   const videos = videoContainers.map((container) => {
-    const video = parseXVideo(container, baseUrl, orderMap.get(container) ?? 0);
+    const video = parseXVideo(
+      container,
+      baseUrl,
+      orderMap.get(container) ?? orderMap.get(container.querySelector('video') ?? container) ?? 0,
+    );
     video.tweetUrl = url;
     return video;
   });
@@ -670,6 +1531,23 @@ function cardTextLines(root: Element): string[] {
     unique.push(line);
   }
   if (unique.length > 0) return unique;
+  // 新版卡片不再用嵌套 div，而是 span/p 平铺：取最内层文本块，避免整段拼成一行。
+  const selected = Array.from(root.querySelectorAll('span, p, a')).filter(
+    (el) =>
+      !el.matches(X_TRANSLATION_SELECTOR) &&
+      !el.closest(X_TRANSLATION_SELECTOR) &&
+      cleanText(el).replace(/\s+/g, ' ').trim().length > 0,
+  );
+  const leafLines = selected
+    .filter((el) => !selected.some((other) => other !== el && el.contains(other)))
+    .map((el) => cleanText(el).replace(/\s+/g, ' ').trim())
+    .filter(Boolean);
+  const leafUnique: string[] = [];
+  for (const line of leafLines) {
+    if (leafUnique[leafUnique.length - 1] === line) continue;
+    leafUnique.push(line);
+  }
+  if (leafUnique.length > 0) return leafUnique;
   return cleanText(root)
     .split('\n')
     .map((line) => line.trim())
@@ -717,11 +1595,89 @@ function cardDescriptionFromLabels(root: Element, title: string, domain: string)
   return '';
 }
 
+function isExternalCardHref(href: string): boolean {
+  try {
+    const url = new URL(href);
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return false;
+    const host = url.hostname.toLowerCase();
+    if (host === 'x.com' || host.endsWith('.x.com') || host === 'twitter.com' || host.endsWith('.twitter.com')) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function insideAny(el: Element, roots: Element[]): boolean {
+  return roots.some((root) => root === el || root.contains(el));
+}
+
+/**
+ * 新版 xds-layout 没有 `data-testid="card.wrapper"`：在正文/作者/时间/视频之外找
+ * 指向站外（或 t.co）的卡片链接；纯正文外链在正文区内，已被排除。
+ */
+function findGenericCardRoot(article: Element, quoteRoot: Element | null, baseUrl: string): Element | null {
+  const regions = xRegions(article, quoteRoot);
+  const author = findMainAuthorElement(article);
+  const excluded = [
+    ...(quoteRoot ? [quoteRoot] : []),
+    ...(author ? [author] : []),
+    ...xTextRoots(article, quoteRoot, regions),
+    ...(regions.time ? [regions.time] : []),
+  ];
+  const isUsableRoot = (el: Element): boolean =>
+    el !== article &&
+    article.contains(el) &&
+    !(quoteRoot && (quoteRoot === el || quoteRoot.contains(el))) &&
+    !el.closest(X_TRANSLATION_SELECTOR);
+
+  const hinted = Array.from(
+    article.querySelectorAll('[id*="-card" i], [aria-labelledby*="-card" i], [data-testid*="card" i]'),
+  ).filter(isUsableRoot);
+  for (const root of hinted) {
+    if (insideAny(root, excluded)) continue;
+    const anchor = root.matches('a[href]') ? root : root.querySelector('a[href], [role="link"][href]');
+    const href = absolutize(anchor?.getAttribute('href'), baseUrl);
+    if (href && isExternalCardHref(href)) return root;
+    // 无 <a> 的卡片（旧版 div[role=link] 或新版纯 div）：有封面图或可读域名行即可交给
+    // parseLinkCard 用展示域名合成 `https://domain` 链接。
+    const lines = cardTextLines(root);
+    const looksCard =
+      Boolean(root.querySelector('img, picture')) ||
+      lines.some(
+        (line) =>
+          /^(?:From|来自)\s+[a-z0-9.-]+\.[a-z]{2,}/i.test(line) ||
+          /^[a-z0-9.-]+\.[a-z]{2,}(?:\/.*)?$/i.test(line),
+      );
+    if (looksCard) return root;
+  }
+
+  const anchors = Array.from(article.querySelectorAll('a[href], [role="link"][href]')).filter(isUsableRoot);
+  for (const anchor of anchors) {
+    if (insideAny(anchor, excluded)) continue;
+    if (anchor.closest(X_VIDEO_CONTAINER_SELECTOR)) continue;
+    const href = absolutize(anchor.getAttribute('href'), baseUrl);
+    if (!href || !isExternalCardHref(href)) continue;
+    // 卡片至少要有缩略图 / aria-label / 多段文字之一，避免把普通 UI 按钮外链误当卡片。
+    const hasShape = Boolean(
+      anchor.querySelector('img, picture, video') ||
+        anchor.hasAttribute('aria-label') ||
+        cardTextLines(anchor).length >= 1,
+    );
+    if (!hasShape) continue;
+    const hintedRoot = anchor.closest('[id*="-card" i], [aria-labelledby*="-card" i], [data-testid*="card" i]');
+    if (hintedRoot && isUsableRoot(hintedRoot) && !insideAny(hintedRoot, excluded)) return hintedRoot;
+    return anchor;
+  }
+  return null;
+}
+
 function parseLinkCard(article: Element, quoteRoot: Element | null, baseUrl: string): XLinkCard | null {
   const root =
     firstOutside(article, '[data-testid="card.wrapper"]', quoteRoot) ??
     firstOutside(article, '[data-testid="card.layoutLarge.media"]', quoteRoot)?.closest('[data-testid="card.wrapper"]') ??
-    null;
+    findGenericCardRoot(article, quoteRoot, baseUrl);
   if (!root) return null;
   // 引用推文自己的卡片归引用块，绝不混进主帖
   if (quoteRoot && quoteRoot.contains(root)) return null;
@@ -777,6 +1733,7 @@ function xAuthorAvatar(
   const tiers = [
     '[data-testid="Tweet-User-Avatar"] img',
     '[data-testid="User-Name"] img',
+    '[id$="-author"] img',
     'img[src*="profile_images"], img[data-src*="profile_images"]',
   ];
   for (const selector of tiers) {
@@ -798,45 +1755,68 @@ function xAuthorAvatar(
       }
     }
   }
+  // 新版 X 以 div 背景图承载头像（无 <img>）。
+  for (const el of profileBackgroundElements(root)) {
+    if (exclude && (el === exclude || exclude.contains(el))) continue;
+    if (excludeSelector && el.closest(excludeSelector)) continue;
+    if (el.closest(X_VIDEO_CONTAINER_SELECTOR) || el.closest(X_TRANSLATION_SELECTOR)) continue;
+    const raw = styleProfileImageUrl(el);
+    if (!raw) continue;
+    const absolute = absolutize(raw, baseUrl);
+    if (!absolute) continue;
+    try {
+      if (!new URL(absolute).pathname.includes('/profile_images/')) continue;
+    } catch {
+      continue;
+    }
+    return absolute;
+  }
   return null;
 }
 
 /** 解析一条推文（主帖、长串中的一条、文内嵌推都用它）。 */
 export function parseXTweet(article: Element, baseUrl: string): XTweet | null {
   const quoteRoot = findQuoteRoot(article);
-  const { displayName, handle } = parseAuthor(firstOutside(article, '[data-testid="User-Name"]', quoteRoot));
+  const regions = xRegions(article, quoteRoot);
+  const authorScope = findMainAuthorElement(article);
+  const parsedAuthor = parseAuthor(authorScope);
 
-  const textNodes = Array.from(article.querySelectorAll('[data-testid="tweetText"]')).filter(
-    (node) => !quoteRoot || !quoteRoot.contains(node),
-  );
-  const body = collapse(textNodes.map((node) => inlineMarkdown(node, baseUrl)).join('\n\n'));
+  const textRoots = xTextRoots(article, quoteRoot, regions);
+  let body = collapse(textRoots.map((node) => inlineMarkdown(node, baseUrl)).join('\n\n'));
+  if (!body) {
+    // 新版 focal 的 h1.sr-only 含完整推文文本；只在正文区缺失时兜底，绝不与正文重复。
+    const srRoot = xSrOnlyTextRoot(article, quoteRoot);
+    if (srRoot) body = collapse(inlineMarkdown(srRoot, baseUrl));
+  }
   const card = parseLinkCard(article, quoteRoot, baseUrl);
-
-  const timeEl =
-    Array.from(article.querySelectorAll('time[datetime]')).find(
-      (node) => !quoteRoot || !quoteRoot.contains(node),
-    ) ?? null;
-  const publishedAt = timeEl?.getAttribute('datetime') ?? null;
-  const timeLink = timeEl?.closest('a[href*="/status/"]') ?? null;
-  const fallbackLink = Array.from(article.querySelectorAll('a[href*="/status/"]')).find(
-    (node) => !quoteRoot || !quoteRoot.contains(node),
-  );
-  const idMatch = (timeLink ?? fallbackLink)?.getAttribute('href')?.match(/\/status\/(\d+)/) ?? null;
-  const statusId = idMatch ? idMatch[1] : null;
+  const timeInfo = xTimeInfo(article, quoteRoot, regions, parsedAuthor.handle);
+  const handle = parsedAuthor.handle ?? timeInfo.handleFromTime;
+  const displayName = parsedAuthor.displayName;
+  const publishedAt = timeInfo.publishedAt;
+  const statusId = timeInfo.statusId;
   const tweetUrl = xStatusUrl(baseUrl, handle, statusId);
 
   const orderMap = mediaOrderMap(article);
   const videoContainers = xVideoContainers(article, quoteRoot);
   const videos = videoContainers.map((container) => {
-    const video = parseXVideo(container, baseUrl, orderMap.get(container) ?? 0);
+    const video = parseXVideo(
+      container,
+      baseUrl,
+      orderMap.get(container) ?? orderMap.get(container.querySelector('video') ?? container) ?? 0,
+    );
     video.tweetUrl = tweetUrl;
     return video;
   });
 
+  const noiseRegions = (Object.entries(regions) as Array<[XRegionKind, Element]>)
+    .filter(([kind]) => X_NOISE_REGION_KINDS.has(kind))
+    .map(([, el]) => el);
   const mainImages = collectImages(article, baseUrl, {
-    // 引用推配图、视频封面各归各家，绝不重复进主帖图集。
+    // 引用推配图、视频封面各归各家，绝不重复进主帖图集；互动/推广区图片也不算正文配图。
     skip: (img) =>
-      Boolean(quoteRoot?.contains(img)) || Boolean(img.closest(X_VIDEO_CONTAINER_SELECTOR)),
+      Boolean(quoteRoot?.contains(img)) ||
+      Boolean(img.closest(X_VIDEO_CONTAINER_SELECTOR)) ||
+      insideAny(img, noiseRegions),
     orderOf: (img) => orderMap.get(img) ?? 0,
   }).filter((image) => !card?.image || image.url !== card.image);
 
@@ -936,16 +1916,16 @@ export function orderXThread(
     );
     if (found >= 0) mainIndex = found;
   }
-  const handle = parseAuthor(firstOutside(articles[mainIndex], '[data-testid="User-Name"]', findQuoteRoot(articles[mainIndex]))).handle;
+  const handle = authorOfArticle(articles[mainIndex]);
   const entries: Element[] = [articles[mainIndex]];
   for (let i = mainIndex - 1; i >= 0 && entries.length < max; i -= 1) {
-    const candidate = parseAuthor(firstOutside(articles[i], '[data-testid="User-Name"]', findQuoteRoot(articles[i]))).handle;
+    const candidate = authorOfArticle(articles[i]);
     if (!sameAuthor(candidate, handle)) break;
     entries.unshift(articles[i]);
   }
   for (let i = mainIndex + 1; i < articles.length && entries.length < max; i += 1) {
     if (xBoundaryBetween(articles[i - 1], articles[i], handle)) break;
-    const candidate = parseAuthor(firstOutside(articles[i], '[data-testid="User-Name"]', findQuoteRoot(articles[i]))).handle;
+    const candidate = authorOfArticle(articles[i]);
     if (!sameAuthor(candidate, handle)) break;
     entries.push(articles[i]);
   }
@@ -1224,12 +2204,25 @@ function codeBlock(el: Element): string {
 
 const SEMANTIC_BLOCK_TAGS = new Set(['UL', 'OL', 'BLOCKQUOTE', 'PRE', 'FIGURE']);
 
+function isEmbeddedQuoteBlock(el: Element): boolean {
+  if (el.matches('[data-testid="quoteTweet"]')) return true;
+  if (!el.matches('[role="link"]')) return false;
+  if (el.querySelector('[data-testid="tweetText"]')) return true;
+  const regions = xRegions(el);
+  if (regions.text || regions.author) return true;
+  return Array.from(el.querySelectorAll('[id]')).some((node) => {
+    const kind = xRegionKind(node.id);
+    return kind === 'text' || kind === 'author';
+  });
+}
+
 function isSemanticBlock(el: Element): boolean {
   if (SEMANTIC_BLOCK_TAGS.has(el.tagName)) return true;
   if (/^H[1-6]$/.test(el.tagName)) return true;
-  if (el.matches('article[data-testid="tweet"]')) return true;
-  if (el.matches('[data-testid="quoteTweet"]')) return true;
-  if (el.matches('[role="link"]') && el.querySelector('[data-testid="tweetText"]')) return true;
+  if (el.matches('article[data-testid="tweet"], [role="article"], [data-navigation-stop]')) {
+    return looksLikeXTweetContent(el);
+  }
+  if (isEmbeddedQuoteBlock(el)) return true;
   return el.tagName === 'P';
 }
 
@@ -1254,7 +2247,27 @@ function articleBlocks(root: Element): Element[] {
     }
   };
   visit(root);
-  return out;
+  if (out.length > 0) return out;
+  // 新版 xds-layout 长文章不再带 data-block：按可见文本块/媒体块收拢。
+  const fallback: Element[] = [];
+  const visitLeaf = (parent: Element): void => {
+    for (const child of Array.from(parent.children)) {
+      if (isSemanticBlock(child)) {
+        fallback.push(child);
+        continue;
+      }
+      const hasBlockishChild = Array.from(child.children).some((grand) =>
+        /^(?:DIV|P|SECTION|ARTICLE|UL|OL|PRE|BLOCKQUOTE|FIGURE|H[1-6]|IMG|VIDEO)$/.test(grand.tagName),
+      );
+      if (hasBlockishChild) {
+        visitLeaf(child);
+        continue;
+      }
+      if (text(child).trim() || child.querySelector('img, video')) fallback.push(child);
+    }
+  };
+  visitLeaf(root);
+  return fallback;
 }
 
 function articleBlockMarkdown(
@@ -1262,7 +2275,7 @@ function articleBlockMarkdown(
   baseUrl: string,
   state: XVideoRenderState,
 ): string {
-  if (block.matches('article[data-testid="tweet"]')) {
+  if (block.matches('article[data-testid="tweet"], [role="article"], [data-navigation-stop]')) {
     const embedded = parseXTweet(block, baseUrl);
     if (!embedded) return '';
     return renderQuote(
@@ -1278,7 +2291,7 @@ function articleBlockMarkdown(
     );
   }
   // 文内嵌入的另一条推文：整块收成引用块，绝不和正文混成平级段落。
-  if (block.matches('[data-testid="quoteTweet"]') || (block.matches('[role="link"]') && block.querySelector('[data-testid="tweetText"]'))) {
+  if (isEmbeddedQuoteBlock(block)) {
     return renderQuote(parseQuotedTweet(block, baseUrl), state);
   }
   const tag = block.tagName.toLowerCase();
@@ -1303,7 +2316,11 @@ function articleBlockMarkdown(
   const orderMap = mediaOrderMap(block);
   const videoContainers = xVideoContainers(block, null);
   const videos = videoContainers.map((container) => {
-    const video = parseXVideo(container, baseUrl, orderMap.get(container) ?? 0);
+    const video = parseXVideo(
+      container,
+      baseUrl,
+      orderMap.get(container) ?? orderMap.get(container.querySelector('video') ?? container) ?? 0,
+    );
     video.tweetUrl = xStatusUrl(baseUrl, null, xStatusIdFromUrl(baseUrl));
     return video;
   });
@@ -1378,41 +2395,77 @@ export function stripNakedXMediaUrls(markdown: string): string {
 
 /** 解析 X 长文章正文（标题、小标题、列表、代码块、行内原图、文内嵌推）。 */
 export function parseXArticle(doc: Document, pageUrl: string): XArticleBody | null {
-  const articleRoot =
-    doc.querySelector('[data-testid="twitterArticleReadView"]') ??
-    doc.querySelector('[data-testid="longformRichTextComponent"]');
-  if (!articleRoot) return null;
-  const bodyRoot = doc.querySelector('[data-testid="longformRichTextComponent"]') ?? articleRoot;
+  const legacyRead = doc.querySelector('[data-testid="twitterArticleReadView"]');
+  const legacyBody = doc.querySelector('[data-testid="longformRichTextComponent"]');
+  const legacyTitle = doc.querySelector('[data-testid="twitter-article-title"]');
+  let articleRoot: Element | null = legacyRead ?? legacyBody;
+  let bodyRoot: Element | null = legacyBody ?? legacyRead;
+  if (!articleRoot) {
+    const main = doc.querySelector('main');
+    const longform = xNewLongformRoot(doc);
+    if (legacyTitle || (!longform && isXArticleUrl(pageUrl))) {
+      // 旧版（含仅 twitter-article-title）与没有新版结构标记的 /article/ 路径按原有回退保持兼容。
+      const articleEl = main?.querySelector('article') ?? doc.querySelector('article');
+      if (articleEl) {
+        articleRoot = articleEl;
+        bodyRoot = articleEl;
+      } else if (main?.querySelector('h1')) {
+        articleRoot = main;
+        bodyRoot = main;
+      } else {
+        return null;
+      }
+    } else if (longform) {
+      // 新版 xds-layout 长文章：必须存在长文正文结构或路径特征，普通推文 <article> 不命中。
+      articleRoot = longform.closest('article') ?? main ?? longform;
+      bodyRoot = longform;
+    } else {
+      return null;
+    }
+  }
+  const resolvedBodyRoot: Element = bodyRoot ?? articleRoot;
 
   const titleEl =
     doc.querySelector('[data-testid="twitter-article-title"]') ??
+    articleRoot.querySelector('h1:not([class*="sr-only"])') ??
     articleRoot.querySelector('h1') ??
     doc.querySelector('article h1');
   const title =
     cleanText(titleEl) ||
+    cleanText(doc.querySelector('h1:not([class*="sr-only"])')) ||
     cleanText(doc.querySelector('h1')) ||
     (doc.title ?? '').replace(/\s*\/\s*X\s*$/i, '').trim();
 
-  const authorScope =
+  const oldAuthorScope =
     doc.querySelector('[data-testid="User-Name"]') ?? doc.querySelector('[data-testid="UserName"]');
+  const authorScope = oldAuthorScope ?? findMainAuthorElement(articleRoot);
   const author = parseAuthor(authorScope);
   // 长文章作者头像位于 User-Name 兄弟节点 Tweet-User-Avatar，查找外层作者区/article 时排除文内嵌推与引用推。
   const articleHeaderScope =
-    authorScope?.closest('article') ?? authorScope?.parentElement ?? articleRoot;
-  const embeddedTweetSelector = '[data-testid="quoteTweet"], [data-testid="longformRichTextComponent"] [data-testid="tweet"]';
+    oldAuthorScope?.closest('article') ?? authorScope?.closest('article') ?? authorScope?.parentElement ?? articleRoot;
+  const embeddedTweetSelector =
+    '[data-testid="quoteTweet"], [data-testid*="quote" i], [role="article"], [data-navigation-stop"], ' +
+    '[data-testid="longformRichTextComponent"] [data-testid="tweet"]';
   const authorAvatarUrl =
     xAuthorAvatar(authorScope, pageUrl, null) ??
-    xAuthorAvatar(articleHeaderScope, pageUrl, bodyRoot === articleHeaderScope ? null : bodyRoot, embeddedTweetSelector) ??
-    xAuthorAvatar(articleRoot, pageUrl, bodyRoot === articleRoot ? null : bodyRoot, embeddedTweetSelector);
+    xAuthorAvatar(articleHeaderScope, pageUrl, resolvedBodyRoot === articleHeaderScope ? null : resolvedBodyRoot, embeddedTweetSelector) ??
+    xAuthorAvatar(articleRoot, pageUrl, resolvedBodyRoot === articleRoot ? null : resolvedBodyRoot, embeddedTweetSelector);
 
   const parts: string[] = [];
   const images: XImage[] = [];
   const seen = new Set<string>();
   const videoState = createXVideoRenderState();
-  for (const block of articleBlocks(bodyRoot)) {
+  for (const block of articleBlocks(resolvedBodyRoot)) {
     // 主标题已经作为文章标题用于条目元信息，正文里绝不再重复一遍 h1
     //（标题容器既可能是整块，也可能是只包住 h1 的外壳）。
     if (titleEl && (block === titleEl || block.contains(titleEl) || titleEl.contains(block))) {
+      continue;
+    }
+    // 新版长文章以整篇 article 为正文根时，跳过作者栏/时间栏，别把作者名与日期写进正文。
+    if (
+      authorScope &&
+      (block === authorScope || block.contains(authorScope) || authorScope.contains(block))
+    ) {
       continue;
     }
     const md = stripNakedXMediaUrls(articleBlockMarkdown(block, pageUrl, videoState)).trim();
@@ -1432,7 +2485,7 @@ export function parseXArticle(doc: Document, pageUrl: string): XArticleBody | nu
   const coverImg = Array.from(articleRoot.querySelectorAll('img')).find(
     (img) =>
       isTweetMediaImage(img) &&
-      !bodyRoot.contains(img) &&
+      !resolvedBodyRoot.contains(img) &&
       !img.closest(X_VIDEO_CONTAINER_SELECTOR),
   );
   const cover = coverImg ? imageFromElement(coverImg, pageUrl)?.url ?? null : null;
@@ -1442,8 +2495,14 @@ export function parseXArticle(doc: Document, pageUrl: string): XArticleBody | nu
     (includeCover ? `![](${cover})\n\n` : '') + parts.filter(Boolean).join('\n\n'),
   );
 
-  const timeEl = doc.querySelector('article time[datetime]') ?? doc.querySelector('time[datetime]');
-  const publishedAt = timeEl?.getAttribute('datetime') ?? null;
+  const timeEl =
+    doc.querySelector('article time[datetime]') ??
+    articleRoot.querySelector('time[datetime]') ??
+    doc.querySelector('time[datetime]');
+  let publishedAt = timeEl?.getAttribute('datetime') ?? null;
+  if (!publishedAt) {
+    publishedAt = xTimeInfo(articleRoot, null, xRegions(articleRoot)).publishedAt;
+  }
 
   return {
     title: title || t('X 长文章'),
@@ -1658,7 +2717,10 @@ export function extractXFromDocument(
 /** X 页面找不到正文时的中文兜底提示（未登录 / 登录墙 / 列表页 / 还没渲染出来）。 */
 export function xEmptyStateMessage(doc: Document, pageUrl: string): string {
   const loginWall = Boolean(
-    doc.querySelector('[data-testid="loginButton"], [data-testid="LoginForm_Login_Button"]'),
+    doc.querySelector(
+      '[data-testid="loginButton"], [data-testid="LoginForm_Login_Button"], ' +
+        'a[href="/login"], a[href*="/i/flow/login"], [aria-label="Sign in"], [aria-label="登录"]',
+    ),
   );
   if (loginWall) {
     return t('当前页面需要先登录 X 才能读取完整推文，登录后再点一次剪藏即可。');
@@ -1684,7 +2746,11 @@ export interface XScrollEnv {
 }
 
 function authorOfArticle(article: Element): string | null {
-  return parseAuthor(firstOutside(article, '[data-testid="User-Name"]', findQuoteRoot(article))).handle;
+  const quoteRoot = findQuoteRoot(article);
+  const author = parseAuthor(findMainAuthorElement(article));
+  if (author.handle) return author.handle;
+  const timeInfo = xTimeInfo(article, quoteRoot, xRegions(article, quoteRoot));
+  return timeInfo.handleFromTime;
 }
 
 /**
@@ -1695,7 +2761,10 @@ function showMoreLinks(article: Element): HTMLElement[] {
   const quoteRoot = findQuoteRoot(article);
   const out: HTMLElement[] = [];
   for (const el of Array.from(
-    article.querySelectorAll('[data-testid="tweet-text-show-more-link"], button, [role="button"]'),
+    article.querySelectorAll(
+      '[data-testid="tweet-text-show-more-link"], button, [role="button"], a, ' +
+        '[data-testid*="show-more" i], [id$="-more"], [aria-label*="Show more" i], [aria-label*="显示更多"]',
+    ),
   )) {
     if (quoteRoot && quoteRoot.contains(el)) continue;
     if (out.some((parent) => parent.contains(el))) continue;
@@ -1712,8 +2781,22 @@ function showMoreLinks(article: Element): HTMLElement[] {
       out.push(html);
       continue;
     }
+    const control = !html.matches('a') || html.hasAttribute('role');
+    if (!control) {
+      // 新版把「显示更多」做成普通链接：只点指向 X 本推文的站内链接，绝不跳外链。
+      if (!SHOW_MORE_TEXT_RE.test(text(html).replace(/\s+/g, ' '))) continue;
+      const href = absolutize(html.getAttribute('href'), 'https://x.com');
+      if (!href || !isXUrl(href) || !/\/status\/\d+/.test(href)) continue;
+      out.push(html);
+      continue;
+    }
     if (!SHOW_MORE_TEXT_RE.test(text(html).replace(/\s+/g, ' '))) continue;
-    if (html.closest('a[href]')) continue;
+    const anchor = html.closest('a[href]');
+    if (anchor) {
+      // 新版「显示更多」可能本身是带 role=button 的链接：只允许指向 X 站内状态页的链接。
+      const href = absolutize(anchor.getAttribute('href'), 'https://x.com');
+      if (!href || !isXUrl(href) || !/\/status\/\d+/.test(href)) continue;
+    }
     out.push(html);
   }
   return out;

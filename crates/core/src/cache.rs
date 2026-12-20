@@ -7,7 +7,7 @@ use std::time::SystemTime;
 
 /// Apple / 视频缩略图缓存（`apple-photos/thumbs` 与 `video-thumbs`）合计上限：128 MB。
 pub const THUMB_CACHE_MAX_BYTES: u64 = 128 * 1024 * 1024;
-/// Apple 高清预览与按需视频临时缓存（`apple-photos/previews` 与 `apple-photos/videos`）合计上限：512 MB。
+/// Apple 高清预览、按需视频与实况伴生视频临时缓存（`apple-photos/previews`、`videos` 与 `live`）合计上限：512 MB。
 pub const PREVIEW_CACHE_MAX_BYTES: u64 = 512 * 1024 * 1024;
 
 /// 被纳入统计 / 清理的缓存子目录（相对 lib 的 `.fullfold/cache`）。
@@ -113,7 +113,7 @@ pub fn trim_cache_root(cache_root: &Path, protected: Option<&Path>) {
         protected,
     );
     trim_dirs_to_budget(
-        &[apple.join("previews"), apple.join("videos")],
+        &[apple.join("previews"), apple.join("videos"), apple.join("live")],
         PREVIEW_CACHE_MAX_BYTES,
         protected,
     );

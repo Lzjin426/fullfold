@@ -101,4 +101,9 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("还有 {n} 个视频正在下载。中断后文章和封面会保留。", "{n} videos are still downloading. The article and cover will be kept after aborting."),
     ("“{title}”{progress}。中断后会保留文章和视频封面。未完成的临时文件会被清理。", "“{title}” — {progress}. Your article and video cover will be kept. Unfinished temporary files will be cleaned up."),
     ("还有 {n} 个视频正在下载；其中“{title}”{progress}。中断后会保留文章和封面。未完成的临时文件会被清理。", "{n} videos are still downloading; “{title}” — {progress}. Your articles and covers will be kept. Unfinished temporary files will be cleaned up."),
+    ("点击播放实况", "Play Live Photo"),
+    ("正在加载实况…", "Loading Live Photo…"),
+    ("点击停止实况", "Stop Live Photo"),
+    ("点击重试实况", "Retry Live Photo"),
+    ("实况视频在 iCloud 云端，联网后可播放", "The Live Photo video is in iCloud. Connect to play it."),
 ];

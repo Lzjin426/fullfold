@@ -17,6 +17,38 @@ use crate::ui::metrics;
 use crate::ui::widgets::{TextButtonKind, icon_el, text_button};
 use crate::ui::video::fit_video_box;
 
+/// 原生视频舞台几何探针：把当前元素 bounds 写回共享探针供独立 WebView 贴合，
+/// 首帧或尺寸变化时请求下一帧（预览视频舞台与实况原位播放共用）。
+pub(crate) fn video_probe_canvas(
+    probe_sink: std::rc::Rc<std::cell::Cell<VideoViewportProbe>>,
+    paint_gen: u64,
+    scale: f32,
+) -> impl IntoElement {
+    canvas(
+        move |bounds, window, _cx| {
+            let prev = probe_sink.get();
+            let next = VideoViewportProbe {
+                origin: (bounds.origin.x.as_f32(), bounds.origin.y.as_f32()),
+                size: (bounds.size.width.as_f32(), bounds.size.height.as_f32()),
+                scale,
+                paint_gen,
+            };
+            let changed = prev.origin != next.origin
+                || prev.size != next.size
+                || prev.scale != next.scale
+                || prev.paint_gen == 0;
+            probe_sink.set(next);
+            if changed {
+                window.request_animation_frame();
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .inset_0()
+    .size_full()
+}
+
 fn ring_progress(arc_color: Hsla, track_color: Hsla) -> AnyElement {
     canvas(
         |_, _, _| {},
@@ -129,33 +161,11 @@ impl AppView {
         }
 
         if ui.active && effective_error.is_none() && crate::snapshot_webview::video_webview_supported() {
-            let probe_sink = self.video.video_rect_probe.clone();
-            let paint_gen = self.video.paint_gen;
-            let scale = window.scale_factor();
-            let probe = canvas(
-                move |bounds, window, _cx| {
-                    let prev = probe_sink.get();
-                    let next = VideoViewportProbe {
-                        origin: (bounds.origin.x.as_f32(), bounds.origin.y.as_f32()),
-                        size: (bounds.size.width.as_f32(), bounds.size.height.as_f32()),
-                        scale,
-                        paint_gen,
-                    };
-                    let changed = prev.origin != next.origin
-                        || prev.size != next.size
-                        || prev.scale != next.scale
-                        || prev.paint_gen == 0;
-                    probe_sink.set(next);
-                    if changed {
-                        window.request_animation_frame();
-                    }
-                },
-                |_, _, _, _| {},
-            )
-            .absolute()
-            .inset_0()
-            .size_full();
-            stage = stage.child(probe);
+            stage = stage.child(video_probe_canvas(
+                self.video.video_rect_probe.clone(),
+                self.video.paint_gen,
+                window.scale_factor(),
+            ));
             match self.snapshot_webview.state() {
                 crate::snapshot_webview::SnapshotState::Ready => {}
                 _ => {

@@ -81,6 +81,9 @@ pub struct QuietImage {
     /// 是否为截屏（只读外部源元数据，如 PhotoKit `mediaSubtypes`）。
     #[serde(default)]
     pub is_screenshot: bool,
+    /// 是否为实况照片（Apple 照片只读源 `PHAssetMediaSubtypePhotoLive`；视频恒为 false）。
+    #[serde(default)]
+    pub is_live_photo: bool,
     /// 视频时长（毫秒）；图片或未知为 0。
     #[serde(default)]
     pub duration_ms: u64,
@@ -109,6 +112,7 @@ impl Default for QuietImage {
             height: 0,
             is_video: false,
             is_screenshot: false,
+            is_live_photo: false,
             duration_ms: 0,
             favorite: false,
             source_id: String::new(),
@@ -349,6 +353,7 @@ pub fn scan_with_progress(
                             height,
                             is_video: false,
                             is_screenshot: false,
+                            is_live_photo: false,
                             duration_ms: 0,
                             favorite: false,
                             source_id: String::new(),

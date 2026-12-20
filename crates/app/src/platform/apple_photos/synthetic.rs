@@ -77,6 +77,7 @@ fn asset(index: usize) -> ApplePhotoAsset {
         duration_ms: 0,
         is_video: false,
         is_screenshot: index % 7 == 2,
+        is_live_photo: index % 5 == 0,
         is_favorite: index % 4 == 0,
         created_ms: BASE_MS - (index as i64) * 3 * 86_400_000,
         bytes: 48_000,
@@ -111,6 +112,10 @@ pub(crate) fn assets() -> Vec<ApplePhotoAsset> {
 
 pub(crate) fn original_filename(local_id: &str) -> Option<String> {
     parse_index(local_id).map(filename)
+}
+
+pub(crate) fn is_live_photo(local_id: &str) -> bool {
+    parse_index(local_id).is_some_and(|index| index % 5 == 0)
 }
 
 pub(crate) fn fetch_assets(

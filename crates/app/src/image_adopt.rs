@@ -273,7 +273,7 @@ impl AppView {
             article_id,
             dest: key,
         });
-        cx.notify();
+        self.notify_reader_text_view(cx); cx.notify();
     }
 
     /// 明确点击「保存副本」后才发起的独立复制任务。
@@ -457,7 +457,7 @@ impl AppView {
                 &[("count", format!("{removed}"))],
             ));
         }
-        cx.notify();
+        self.notify_reader_text_view(cx); cx.notify();
     }
 
     /// 应用「加入图库 / 保存副本」回包；仅当仍停留在同一篇文章且请求序号匹配时生效。
@@ -565,6 +565,7 @@ impl AppView {
                 );
             }
         }
+        self.notify_reader_text_view(cx);
         cx.notify();
     }
 
@@ -612,6 +613,7 @@ impl AppView {
             }
             Err(error) => self.handle_article_image_restore_failed(article_id, key, item_id, error, cx),
         }
+        self.notify_reader_text_view(cx);
         cx.notify();
     }
 

@@ -175,6 +175,9 @@ impl AppView {
                     )
             }))
             .children(apple_placeholder_el)
+            .when(crate::state::apple_live::shows_card_live_badge(image, selected), |d| {
+                d.child(crate::ui::widgets::animated_corner_badge(8., 8.))
+            })
             .when(!has_thumb && cloud && !apple_image, |d| {
                 d.child(
                     div()

@@ -529,6 +529,7 @@ impl AppView {
             | Msg::ApplePhotosAutoThumb { .. }
             | Msg::ApplePhotosPreview { .. }
             | Msg::ApplePhotosVideoPrepared { .. }
+            | Msg::ApplePhotosLiveVideoPrepared { .. }
             | Msg::QuietFolders { .. }
             | Msg::QuietFolderCreated { .. }
             | Msg::QuietCliDone(..)

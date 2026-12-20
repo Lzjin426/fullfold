@@ -305,3 +305,117 @@ export function buildXArticleLongformPage(): string {
       <div data-testid="loginButton">登录 X</div>`,
   );
 }
+
+/* ------------------------------------------------------------------ */
+/* 场景五：新版 xds-layout（focal 无 role=article + aria-labelledby 回复）  */
+/* ------------------------------------------------------------------ */
+
+export const X_NEW_FOCAL_URL = 'https://x.com/alice/status/9201';
+export const X_NEW_FOCAL_PAGE_TITLE = '新版 X 详情页样本 / X';
+export const X_NEW_FOCAL_AUTHOR = 'Alice (@alice)';
+export const X_NEW_FOCAL_TEXT_MARKER = '新版详情页正文：保留 **结构** 与外链';
+export const X_NEW_FOCAL_MAIN_IMAGES = [
+  mediaOrig('NewMainA', 'jpg'),
+  mediaOrig('NewMainB', 'png'),
+] as const;
+export const X_NEW_FOCAL_QUOTE_IMAGE = mediaOrig('NewQuoteA', 'jpg');
+export const X_NEW_FOCAL_REPLY_IMAGE = mediaOrig('NewReply1', 'jpg');
+export const X_NEW_FOCAL_IMAGES = [
+  ...X_NEW_FOCAL_MAIN_IMAGES,
+  X_NEW_FOCAL_QUOTE_IMAGE,
+  X_NEW_FOCAL_REPLY_IMAGE,
+] as const;
+export const X_NEW_FOCAL_QUOTE_HEADER = '> **引用 Bob (@bob)** · 2026-12-19 · [查看原帖](https://x.com/bob/status/9200)';
+export const X_NEW_FOCAL_FORBIDDEN = [
+  'Promoted',
+  'Bob liked this',
+  'Replying to @bob',
+  'Show translation',
+  '侧栏推荐正文',
+  '网友回复不应进入长串',
+  'alice_avatar',
+  'bob_avatar',
+  'carol_avatar',
+] as const;
+
+export function buildXNewLayoutFocalPage(): string {
+  return xDocument(
+    X_NEW_FOCAL_PAGE_TITLE,
+    `
+      <header role="banner">X 顶栏导航</header>
+      <main>
+        <div class="css-175oi2r max-w-[var(--x-timeline-max-width,600px)]">
+          <section role="region" aria-labelledby="accessible-list-0">
+            <h1 id="accessible-list-0" class="sr-only">Conversation</h1>
+            <div data-navigation-stop>
+              <article>
+                <div class="author-header">
+                  <div><img src="https://pbs.twimg.com/profile_images/1/alice_avatar.jpg" alt=""></div>
+                  <div><span>Alice</span><span>@alice</span></div>
+                  <button><span>Follow</span></button>
+                </div>
+                <div><span class="css-146c3p1 max-w-full text-[length:inherit]">新版详情页正文：保留 <strong>结构</strong> 与外链 <a href="https://example.com/new">https://example.com/new</a> 🎉<br>第二行</span></div>
+                <div>
+                  <img src="${MEDIA_BASE}NewMainA?format=jpg&amp;name=large" alt="主图A">
+                  <img src="${MEDIA_BASE}NewMainB?format=png&amp;name=large" alt="主图B">
+                </div>
+                <div role="link" tabindex="0">
+                  <div>
+                    <img src="https://pbs.twimg.com/profile_images/2/bob_avatar.jpg" alt="">
+                    <span>Bob</span><span>@bob</span>
+                  </div>
+                  <a href="/bob/status/9200">8:00 AM · Dec 19, 2026</a>
+                  <div><span class="max-w-full text-[length:inherit]">引用正文：只属于引用块。</span></div>
+                  <img src="${MEDIA_BASE}NewQuoteA?format=jpg&amp;name=large" alt="引用图">
+                </div>
+                <div>
+                  <a href="/alice/status/9201">1:47 PM · Dec 20, 2026</a>
+                  <button aria-label="Show translation"><span>Show translation</span></button>
+                </div>
+                <div id="id__main-counts">
+                  <span>88</span><button data-testid="like" aria-label="88 Likes. Like">Like</button>
+                </div>
+                <h1 class="sr-only">新版详情页正文：保留 **结构** 与外链。 🎉 第二行</h1>
+              </article>
+            </div>
+            <div role="article" aria-labelledby="id__reply-promoted id__reply-social id__reply-author id__reply-time id__reply-reply id__reply-text id__reply-attachments id__reply-counts">
+              <div id="id__reply-promoted">Promoted</div>
+              <div id="id__reply-social">Bob liked this</div>
+              <article role="none">
+                <div id="id__reply-author">
+                  <img src="https://pbs.twimg.com/profile_images/1/alice_avatar.jpg" alt="">
+                  <span>Alice</span><span>@alice</span>
+                </div>
+                <a id="id__reply-time" href="/alice/status/9202">1:48 PM · Dec 20, 2026</a>
+                <div id="id__reply-reply">Replying to @alice</div>
+                <div id="id__reply-text"><span class="max-w-full text-[length:inherit]">同作者续帖：只属于续帖的正文。</span></div>
+                <div id="id__reply-attachments">
+                  <img src="${MEDIA_BASE}NewReply1?format=jpg&amp;name=large" alt="续帖图">
+                </div>
+                <div id="id__reply-counts"><span>7</span><button data-testid="like">Like</button></div>
+              </article>
+            </div>
+            <div role="article" aria-labelledby="id__other-author id__other-time id__other-text id__other-counts">
+              <article role="none">
+                <div id="id__other-author"><span>Bob</span><span>@bob</span></div>
+                <a id="id__other-time" href="/bob/status/9203">1:49 PM · Dec 20, 2026</a>
+                <div id="id__other-text"><span class="max-w-full text-[length:inherit]">网友回复不应进入长串</span></div>
+              </article>
+            </div>
+          </section>
+        </div>
+        <aside aria-label="推荐">
+          <div role="article" aria-labelledby="id__rec-author id__rec-time id__rec-text">
+            <article role="none">
+              <div id="id__rec-author">
+                <img src="https://pbs.twimg.com/profile_images/3/carol_avatar.jpg" alt="">
+                <span>Carol</span><span>@carol</span>
+              </div>
+              <a id="id__rec-time" href="/carol/status/9299">2:00 PM · Dec 20, 2026</a>
+              <div id="id__rec-text"><span class="max-w-full text-[length:inherit]">侧栏推荐正文</span></div>
+            </article>
+          </div>
+        </aside>
+      </main>`,
+  );
+}

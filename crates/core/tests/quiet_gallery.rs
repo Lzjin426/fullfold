@@ -268,7 +268,7 @@ fn windows_verbatim_prefix_is_stripped_for_paths_and_text() {
         size: 1,
         width: 1,
         height: 1,
-        is_video: false, is_screenshot: false,
+        is_video: false, is_screenshot: false, is_live_photo: false,
         duration_ms: 0,
         favorite: false,
         source_id: String::new(),

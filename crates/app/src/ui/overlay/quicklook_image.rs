@@ -147,6 +147,14 @@ impl AppView {
         if let Some(notice) = self.preview_apple_image_notice_overlay(index, cx) {
             stage = stage.child(notice);
         }
+        if let Some(live_stage) = self.render_apple_live_stage(
+            index,
+            crate::ui::overlay::live_photo::AppleLiveSurface::QuickLook,
+            window,
+            cx,
+        ) {
+            stage = stage.child(live_stage);
+        }
 
         // 圆形控件：深色半透明墨底 + 白色图标，明暗背景上都保持足够对比。
         let circle_fg = hsla(0., 0., 1., 0.97);
@@ -196,6 +204,9 @@ impl AppView {
             .child(background)
             .child(stage)
             .child(close_btn);
+        if let Some(live_btn) = self.render_apple_live_button(index, cx) {
+            overlay = overlay.child(live_btn);
+        }
 
         if total > 1 {
             let prev_hover = self.hover_value("ql:prev");

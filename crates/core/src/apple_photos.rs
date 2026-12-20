@@ -142,6 +142,8 @@ pub struct ApplePhotoAsset {
     pub is_video: bool,
     /// 是否为截屏（PhotoKit `mediaSubtypes` 含 Screenshot 位）。
     pub is_screenshot: bool,
+    /// 是否为实况照片（PhotoKit `mediaSubtypes` 含 Live Photo 位；视频恒为 false）。
+    pub is_live_photo: bool,
     /// 是否已加入个人收藏。
     pub is_favorite: bool,
     /// 创建时间（Unix 毫秒），用作「未分类」排序与条目 mtime。
@@ -215,6 +217,7 @@ impl ApplePhotoAsset {
             height: self.height,
             is_video: self.is_video,
             is_screenshot: self.is_screenshot,
+            is_live_photo: self.is_live_photo,
             duration_ms: self.duration_ms,
             favorite: self.is_favorite,
             source_id: self.local_id,
@@ -269,6 +272,7 @@ mod tests {
             duration_ms: if video { 12_500 } else { 0 },
             is_video: video,
             is_screenshot: false,
+            is_live_photo: false,
             is_favorite: fav,
             created_ms: created,
             bytes: 1024,
@@ -326,6 +330,35 @@ mod tests {
         assert_eq!(ApplePhotosView::from_wire("unknown"), ApplePhotosView::All);
         assert_eq!(ApplePhotosView::All.as_str(), "all");
         assert_eq!(ApplePhotosView::Favorites.as_str(), "favorites");
+    }
+
+    #[test]
+    fn live_photo_flag_passes_through_and_defaults_false_for_legacy_data() {
+        let mut live = asset("live1", false, false, 100);
+        live.is_live_photo = true;
+        let gallery = gallery_from_assets(vec![live, asset("plain", false, false, 50)]);
+        let live_image = gallery
+            .uncategorized
+            .iter()
+            .find(|image| image.source_id == "live1")
+            .expect("实况照片应进入图库");
+        assert!(live_image.is_live_photo);
+        assert!(!live_image.is_video);
+        let plain = gallery
+            .uncategorized
+            .iter()
+            .find(|image| image.source_id == "plain")
+            .expect("普通照片应进入图库");
+        assert!(!plain.is_live_photo);
+
+        // 序列化保留新字段；旧缓存缺少该字段时 serde 默认 false。
+        let json = serde_json::to_string(live_image).unwrap();
+        assert!(json.contains("\"is_live_photo\":true"));
+        let legacy: QuietImage =
+            serde_json::from_str(r#"{"rel":"a.jpg","name":"a.jpg","mtime":0,"size":1}"#).unwrap();
+        assert!(!legacy.is_live_photo);
+        let restored: QuietImage = serde_json::from_str(&json).unwrap();
+        assert!(restored.is_live_photo);
     }
 
     #[test]

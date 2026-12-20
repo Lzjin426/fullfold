@@ -254,7 +254,19 @@ impl IndentMap {
     /// 生成展示用 Markdown 与偏移表，并在段首支持自动前置展示前缀（如旧单槽 `<video data-ff-id="v0">`）。
     /// 前置前缀作为偏移 0 处的非缩进插入记入偏移表，原文与划词高亮偏移一字不改。
     pub(crate) fn build_display_with_prefix(orig: &str, indent: bool, prefix: &str) -> (String, Self) {
-        // 连续纯图片段落 / 连续视频只保留首块，后续块替换为隐藏注释（零高度、无段距）；
+        Self::build_display_with_prefix_and_leading(orig, indent, prefix, "")
+    }
+
+    /// `build_display_with_prefix` 的通用形态：额外在文档最前方插入一个独立块（如社交图集占位注释）。
+    /// 前置前缀与前置块都作为偏移 `0..0` 插入记入偏移表，
+    /// `to_display` / `to_source` 对原文任何位置的偏移仍保持 100% 零偏差。
+    pub(crate) fn build_display_with_prefix_and_leading(
+        orig: &str,
+        indent: bool,
+        prefix: &str,
+        leading_block: &str,
+    ) -> (String, Self) {
+        // 连续视频只保留首块，后续块替换为隐藏注释（零高度、无段距）；
         // 行内标签重写若落在被隐藏块内则放弃，避免覆盖隐藏注释。
         let mut rewrites = super::hidden_blocks::hidden_group_rewrites(orig);
         for rewrite in crate::ui::reader_inline_html::inline_html_rewrites(orig) {
@@ -270,29 +282,43 @@ impl IndentMap {
         } else {
             Vec::new()
         };
-        if prefix.is_empty() && rewrites.is_empty() && points.is_empty() {
+        if prefix.is_empty()
+            && leading_block.is_empty()
+            && rewrites.is_empty()
+            && points.is_empty()
+        {
             return (orig.to_string(), Self::default());
         }
-        // 事件按原文位置合并：同一位置先插前缀、再插缩进、再换行内标签。
+        // 事件按原文位置合并：同一位置先插前置图集块、再插视频前缀、再插缩进、再换行内标签。
         enum Ev<'a> {
             Prefix(&'a str),
+            Leading(&'a str),
             Indent(usize),
             Rewrite(&'a crate::ui::reader_inline_html::InlineHtmlRewrite),
         }
-        let mut events: Vec<(usize, u8, Ev)> =
-            Vec::with_capacity(points.len() + rewrites.len() + usize::from(!prefix.is_empty()));
+        let mut events: Vec<(usize, u8, Ev)> = Vec::with_capacity(
+            points.len()
+                + rewrites.len()
+                + usize::from(!prefix.is_empty())
+                + usize::from(!leading_block.is_empty()),
+        );
+        if !leading_block.is_empty() {
+            events.push((0, 0, Ev::Leading(leading_block)));
+        }
         if !prefix.is_empty() {
-            events.push((0, 0, Ev::Prefix(prefix)));
+            events.push((0, 1, Ev::Prefix(prefix)));
         }
         for p in points {
-            events.push((p, 1, Ev::Indent(p)));
+            events.push((p, 2, Ev::Indent(p)));
         }
         for r in &rewrites {
-            events.push((r.src.start, 2, Ev::Rewrite(r)));
+            events.push((r.src.start, 3, Ev::Rewrite(r)));
         }
         events.sort_by_key(|(pos, order, _)| (*pos, *order));
 
-        let mut out = String::with_capacity(orig.len() + prefix.len() + 64);
+        let mut out = String::with_capacity(
+            orig.len() + prefix.len() + leading_block.len() + 64,
+        );
         let mut last = 0usize;
         let mut edits = Vec::with_capacity(events.len());
         for (_, _, ev) in events {
@@ -300,6 +326,16 @@ impl IndentMap {
                 Ev::Prefix(pref) => {
                     let dst_start = out.len();
                     out.push_str(pref);
+                    edits.push(MapEdit {
+                        src: 0..0,
+                        dst: dst_start..out.len(),
+                        insertion: true,
+                        is_indent: false,
+                    });
+                }
+                Ev::Leading(block) => {
+                    let dst_start = out.len();
+                    out.push_str(block);
                     edits.push(MapEdit {
                         src: 0..0,
                         dst: dst_start..out.len(),

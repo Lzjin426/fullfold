@@ -180,6 +180,7 @@ pub(crate) fn is_folder_color_popover_name(name: &str) -> bool {
     name == FOLDER_COLOR_POPOVER_MARKER
 }
 
+pub(crate) mod live_photo;
 mod preview;
 mod quicklook_image;
 mod reader;

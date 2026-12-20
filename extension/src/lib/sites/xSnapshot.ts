@@ -58,6 +58,9 @@ export interface XSnapshotInput {
 }
 
 const X_SLICE_SELECTORS = [
+  // 屏幕朗读标题（含整条推文全文）：离线快照里再留一遍只会重复显示正文。
+  'h1.sr-only',
+  'h1[class*="sr-only"]',
   // 「显示更多」链接本身：正文已经展开，再留一个跳转链接只会让人误点。
   '[data-testid="tweet-text-show-more-link"]',
   // 互动条：回复 / 转帖 / 喜欢 / 书签 / 分享 / 浏览量
@@ -83,6 +86,23 @@ const X_SLICE_SELECTORS = [
   // 音频播放条：离线放不出声，留着只会显示失效控件。
   '[data-testid="audioPlayer"]',
   '[data-testid="audioSpace"]',
+  // 新版 xds-layout：用 aria-labelledby 语义 id 后缀标记的互动/推广/回复/计数区。
+  '[id$="-promoted"]',
+  '[id$="-social"]',
+  '[id$="-tombstone"]',
+  '[id$="-reply"]',
+  '[id$="-exclusivity"]',
+  '[id$="-counts"]',
+  // 新版播客/翻译/更多按钮等无 testid 控件。
+  '[aria-label="Show translation"]',
+  '[aria-label="Translate post"]',
+  '[aria-label="Grok actions"]',
+  '[aria-label="Share post"]',
+  'button[aria-label^="Follow @"]',
+  '[role="button"][aria-label^="Follow @"]',
+  '[data-testid*="show-more" i]',
+  '[aria-label*="Show more"]',
+  '[aria-label*="显示更多"]',
 ];
 
 /**
@@ -94,6 +114,22 @@ function dropNonContentImages(root: ParentNode): void {
   for (const img of Array.from(root.querySelectorAll('img'))) {
     const src = `${img.getAttribute('src') ?? ''} ${img.getAttribute('data-src') ?? ''}`;
     if (/\/profile_images\//i.test(src) || /\/emoji\//i.test(src)) img.remove();
+  }
+  // 真实 X 的头像/表情也常以 background-image 挂在空 div 上：一并清掉，快照里不残留头像。
+  for (const el of Array.from(root.querySelectorAll('[style]'))) {
+    const style = el.getAttribute('style') ?? '';
+    if (!/\/profile_images\/|\/emoji\//i.test(style)) continue;
+    if ((el.textContent ?? '').trim() === '') {
+      el.remove();
+      continue;
+    }
+    const next = style
+      .replace(/background(?:-image)?\s*:\s*url\([^)]*\)\s*;?/gi, (match) =>
+        /\/profile_images\/|\/emoji\//i.test(match) ? '' : match,
+      )
+      .trim();
+    if (next) el.setAttribute('style', next);
+    else el.removeAttribute('style');
   }
 }
 
@@ -131,6 +167,49 @@ function dropEmptyActionGroups(root: ParentNode): void {
   }
 }
 
+const X_SLICE_UI_TEXT_RE =
+  /^(?:show translation|translate post|show more|display more|follow|following|subscribe|subscribed|grok actions|share post|显示翻译|翻译推文|显示更多|展示更多|关注|已关注|订阅)$/i;
+
+/** 新版 xds-layout 的「显示更多 / 翻译 / 关注」等可能没有 testid，按控件语义清掉。 */
+function dropSliceUiControls(root: ParentNode): void {
+  for (const el of Array.from(root.querySelectorAll('button, [role="button"]'))) {
+    if (el.closest('code, pre')) continue;
+    const label = (el.textContent ?? '').replace(/\s+/g, ' ').trim();
+    if (X_SLICE_UI_TEXT_RE.test(label)) {
+      el.remove();
+      continue;
+    }
+    const aria = (el.getAttribute('aria-label') ?? '').replace(/\s+/g, ' ').trim();
+    if (/^(?:show translation|translate post|grok actions|share post|show more|显示翻译|显示更多|翻译推文)$/i.test(aria)) {
+      el.remove();
+    }
+  }
+  // 正文里普通链接文字可能就是 "Follow" 等词，锚点只清明确的展开/翻译控件。
+  for (const el of Array.from(root.querySelectorAll('a'))) {
+    if (el.closest('code, pre')) continue;
+    const label = (el.textContent ?? '').replace(/\s+/g, ' ').trim();
+    if (/^(?:show translation|translate post|show more|display more|显示翻译|翻译推文|显示更多|展示更多)$/i.test(label)) {
+      el.remove();
+    }
+  }
+}
+
+/** 剪掉 aria-labelledby 里指向已删噪音区（互动/推广/回复/计数）的语义 id token。 */
+function cleanSnapshotAriaLabels(root: ParentNode): void {
+  const noiseToken =
+    /(?:^|[-_:])(promoted|social|tombstone|reply|exclusivity|counts)(?:[-_:]|$)/i;
+  const elements: Element[] = [];
+  if (root instanceof Element && root.hasAttribute('aria-labelledby')) elements.push(root);
+  elements.push(...Array.from(root.querySelectorAll('[aria-labelledby]')));
+  for (const el of elements) {
+    const tokens = (el.getAttribute('aria-labelledby') ?? '').split(/\s+/).filter(Boolean);
+    if (tokens.length === 0) continue;
+    const kept = tokens.filter((token) => !noiseToken.test(token));
+    if (kept.length > 0) el.setAttribute('aria-labelledby', kept.join(' '));
+    else el.removeAttribute('aria-labelledby');
+  }
+}
+
 /** 绝对化链接，保留指向原帖/原作者的跳转，丢掉 javascript: 之类的危险协议。 */
 function absolutizeAnchors(root: ParentNode, base: string): void {
   for (const anchor of Array.from(root.querySelectorAll('a[href]'))) {
@@ -151,7 +230,9 @@ export function captureXTweetSlice(article: Element, baseUrl: string): XTweetSli
   if (!tweet) return null;
   const clone = article.cloneNode(true) as Element;
   removeSnapshotNodes(clone, X_SLICE_SELECTORS);
+  cleanSnapshotAriaLabels(clone);
   stripXCodeBlockUiIn(clone);
+  dropSliceUiControls(clone);
   replaceVideoPlayers(clone, baseUrl);
   dropEmptyActionGroups(clone);
   dropNonContentImages(clone);
@@ -171,18 +252,24 @@ export function captureXTweetSlice(article: Element, baseUrl: string): XTweetSli
 
 /** 捕获 X 长文章主栏（`twitterArticleReadView`），保留标题、封面与正文插图。 */
 export function captureXArticleSlice(doc: Document, baseUrl: string): string | null {
-  const root = doc.querySelector(
-    '[data-testid="twitterArticleReadView"], [data-testid="longformRichTextComponent"]',
-  );
+  const readView = doc.querySelector('[data-testid="twitterArticleReadView"]');
+  const longform = doc.querySelector('[data-testid="longformRichTextComponent"]');
+  let root: Element | null = readView ?? longform;
+  if (!root) {
+    // 新版 xds-layout：只在主栏明确出现长文章标题/文章容器时才切片，空页返回 null。
+    const main = doc.querySelector('main');
+    const article = main?.querySelector('article') ?? doc.querySelector('article');
+    if (article && (article.querySelector('h1') || main?.querySelector('h1'))) root = article;
+    else if (main?.querySelector('h1')) root = main;
+  }
   if (!root) return null;
-  // 优先整块读视图：标题、作者与封面都在里面；只有正文组件时退回正文本身。
-  const scope =
-    doc.querySelector('[data-testid="twitterArticleReadView"]') ??
-    root.closest('article') ??
-    root;
+  // 优先整块读视图：标题、作者与封面都在里面；只有正文组件时退回它所在的 article/自身。
+  const scope = readView ?? longform?.closest('article') ?? root;
   const clone = scope.cloneNode(true) as Element;
   removeSnapshotNodes(clone, X_SLICE_SELECTORS);
+  cleanSnapshotAriaLabels(clone);
   stripXCodeBlockUiIn(clone);
+  dropSliceUiControls(clone);
   replaceVideoPlayers(clone, baseUrl);
   dropNonContentImages(clone);
   upgradeXBackgrounds(clone, baseUrl);
@@ -217,11 +304,18 @@ export function orderXSnapshots(order: string[], slices: XTweetSlice[]): string[
 
 const X_SNAPSHOT_EXTRA_CSS = `
 .fullfold-snapshot [data-testid="tweetText"],
-.fullfold-snapshot [data-testid="tweetText"] *{color:inherit}
-.fullfold-snapshot [data-testid="tweetText"]{font-size:17px;line-height:1.6;white-space:pre-wrap}
-.fullfold-snapshot article[data-testid="tweet"]{margin:0;max-width:100%;background:transparent}
-.fullfold-snapshot [data-testid="User-Name"]{font-size:15px}
-.fullfold-snapshot [data-testid="card.wrapper"]{margin-top:12px;border:1px solid var(--ff-border);border-radius:12px;overflow:hidden}
+.fullfold-snapshot [id$="-text"],
+.fullfold-snapshot [data-testid="tweetText"] *,
+.fullfold-snapshot [id$="-text"] *{color:inherit}
+.fullfold-snapshot [data-testid="tweetText"],
+.fullfold-snapshot [id$="-text"]{font-size:17px;line-height:1.6;white-space:pre-wrap}
+.fullfold-snapshot article[data-testid="tweet"],
+.fullfold-snapshot [role="article"],
+.fullfold-snapshot [data-navigation-stop]{margin:0;max-width:100%;background:transparent}
+.fullfold-snapshot [data-testid="User-Name"],
+.fullfold-snapshot [id$="-author"]{font-size:15px}
+.fullfold-snapshot [data-testid="card.wrapper"],
+.fullfold-snapshot [id*="-card"]{margin-top:12px;border:1px solid var(--ff-border);border-radius:12px;overflow:hidden}
 .fullfold-snapshot [data-testid="tweetPhoto"] img{border-radius:12px}
 .fullfold-snapshot .fullfold-snapshot__notice{margin:0 0 16px;padding:10px 12px;border:1px solid var(--ff-border);border-radius:10px;font-size:13px;color:var(--ff-muted)}
 `;

@@ -173,11 +173,141 @@ fn collects_media_slots_in_order_with_missing_and_fallback() {
         InlineImage { path: "images/b.png".to_string(), width: 800, height: 600 },
     ];
     assert_eq!(collect_social_media_slots(&fallback, "无图标记").len(), 2);
+}
 
-    // 图集默认不顶置固定，多图留在正文流随正文一体滚动；用户按需展开。
-    assert!(!social_deck_default_open(2, None));
-    assert!(!social_deck_default_open(1, None));
-    assert!(!social_deck_default_open(3, Some(3)));
+#[::core::prelude::v1::test]
+fn social_deck_marker_only_for_social_multi_image() {
+    let md = "正文\n\n![](files/a.jpg)\n\n![](files/b.jpg)\n";
+    let xhs = sample_item("note", Some("https://www.xiaohongshu.com/explore/1"));
+    let (display, _, toc) = crate::AppView::build_reader_display(Some(&xhs), md, false);
+    assert!(display.starts_with(SOCIAL_DECK_MARKER), "{display}");
+    assert!(toc.is_empty());
+    assert!(super::super::social_deck::is_social_deck_comment(SOCIAL_DECK_COMMENT));
+    let parsed = markdown::to_mdast(&display, &markdown::ParseOptions::gfm()).unwrap();
+    let gpui_kit::component::text::markdown_ast::Node::Root(root) = parsed else {
+        panic!("display 应为 Root");
+    };
+    assert!(
+        matches!(
+            root.children.first(),
+            Some(gpui_kit::component::text::markdown_ast::Node::Html(html))
+                if super::super::social_deck::is_social_deck_comment(&html.value)
+        ),
+        "图集占位注释必须是正文滚动流首个可认领的 HTML 块"
+    );
+
+    let x = sample_item("tweet", Some("https://x.com/alice/status/123"));
+    let (x_display, _, _) = crate::AppView::build_reader_display(Some(&x), md, false);
+    assert!(x_display.starts_with(SOCIAL_DECK_MARKER));
+
+    let single = "正文\n\n![](files/a.jpg)\n";
+    let (single_display, _, _) =
+        crate::AppView::build_reader_display(Some(&xhs), single, false);
+    assert!(!single_display.contains(SOCIAL_DECK_COMMENT), "{single_display}");
+
+    let other = sample_item("blog", Some("https://example.com/posts/1"));
+    let (other_display, _, _) =
+        crate::AppView::build_reader_display(Some(&other), md, false);
+    assert!(!other_display.contains(SOCIAL_DECK_COMMENT), "{other_display}");
+}
+
+#[::core::prelude::v1::test]
+fn social_deck_marker_keeps_highlight_dedup_and_toc_offsets_exact() {
+    let item = sample_item("笔记", Some("https://www.xiaohongshu.com/explore/77"));
+    let md = concat!(
+        "# 标题\n\n",
+        "第一段前文有一处高亮。\n\n",
+        "![](files/img_1.jpg)\n\n",
+        "![](files/img_2.jpg)\n\n",
+        "中间段落也有高亮。\n\n",
+        "## 第二节\n\n",
+        "结尾段落保留高亮。\n",
+    );
+    let slots = collect_social_media_slots(&item, md);
+    assert_eq!(slots.len(), 2);
+    for indent in [false, true] {
+        let (display, map, toc) = crate::AppView::build_reader_display(Some(&item), md, indent);
+        assert!(display.starts_with(SOCIAL_DECK_MARKER));
+        assert_eq!(display.matches("![](files/img_1.jpg)").count(), 1);
+        assert_eq!(display.matches("![](files/img_2.jpg)").count(), 1);
+        // 图集占位块占据首个块位，目录 block_ix 与 TextView 块序严格一致。
+        assert_eq!(toc.len(), 2);
+        assert_eq!(toc[0].block_ix, 1, "indent={indent}");
+        assert!(toc[1].block_ix > toc[0].block_ix);
+        for needle in ["第一段前文有一处高亮", "中间段落也有高亮", "结尾段落保留高亮"] {
+            let start = md.find(needle).unwrap();
+            let src = start..start + needle.len();
+            let disp = map.to_display(src.clone());
+            assert_eq!(&display[disp.clone()], needle, "indent={indent} needle={needle}");
+            assert_eq!(map.to_source(disp), src, "indent={indent} needle={needle}");
+        }
+        assert_eq!(
+            map.to_source(0..SOCIAL_DECK_COMMENT.len()),
+            0..0,
+            "占位标记自身映射回原文起点，不产生偏移"
+        );
+        let hidden = hidden_social_body_image_offsets(&display, &slots);
+        assert_eq!(hidden.len(), 2, "display 中连续同序图片段落必须被去重隐藏");
+        for offset in hidden {
+            assert_eq!(display.get(offset..offset + 2), Some("!["), "display={display}");
+        }
+        let mut clip = ClipReaderState::loading("social-1".to_string());
+        clip.item = Some(item.clone());
+        clip.markdown = Some(md.to_string());
+        clip.display_markdown = Some(display.clone());
+        let tail_offset = display.find("结尾段落").unwrap();
+        assert!(!should_hide_social_body_image(&clip, tail_offset));
+        for offset in hidden_social_body_image_offsets(&display, &slots) {
+            assert!(should_hide_social_body_image(&clip, offset));
+        }
+    }
+}
+
+#[::core::prelude::v1::test]
+fn social_deck_nav_and_thumbnail_update_social_media_ix() {
+    let mut clip = ClipReaderState::loading("social-1".to_string());
+    assert_eq!(clip.social_media_ix, 0);
+    assert_eq!(SocialDeckNav::Next.apply(&mut clip, 4), 1);
+    assert_eq!(clip.social_media_ix, 1);
+    assert_eq!(SocialDeckNav::Next.apply(&mut clip, 4), 2);
+    assert_eq!(clip.social_media_ix, 2);
+    assert_eq!(SocialDeckNav::Prev.apply(&mut clip, 4), 1);
+    assert_eq!(clip.social_media_ix, 1);
+    assert_eq!(SocialDeckNav::Select(3).apply(&mut clip, 4), 3);
+    assert_eq!(clip.social_media_ix, 3);
+    // 右箭头到末尾饱和；点选缩略图越界夹紧；空槽位归零。
+    assert_eq!(SocialDeckNav::Next.apply(&mut clip, 4), 3);
+    assert_eq!(SocialDeckNav::Select(99).apply(&mut clip, 4), 3);
+    assert_eq!(SocialDeckNav::Prev.apply(&mut clip, 4), 2);
+    assert_eq!(SocialDeckNav::Prev.apply(&mut clip, 4), 1);
+    assert_eq!(SocialDeckNav::Next.apply(&mut clip, 0), 0);
+    assert_eq!(clip.social_media_ix, 0);
+}
+
+#[::core::prelude::v1::test]
+fn social_stage_click_allows_animated_images() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("item");
+    std::fs::create_dir_all(dir.join("files")).unwrap();
+    let gif = dir.join("files/loop.gif");
+    std::fs::write(&gif, b"GIF89a\x01\x00\x01\x00\x00\x00\x00;").unwrap();
+    let png = dir.join("files/still.png");
+    std::fs::write(&png, b"\x89PNG\r\n\x1a\n").unwrap();
+    let resolver = crate::reader_images::ReaderImageResolver::new(
+        Some(dir),
+        std::collections::HashMap::new(),
+    );
+    let deck = super::super::social_deck::social_stage_click_path;
+    assert_eq!(deck(&resolver, "files/loop.gif"), Some(gif));
+    assert_eq!(deck(&resolver, "files/still.png"), Some(png));
+    assert!(super::super::social_deck::social_slot_is_animated(
+        &resolver,
+        "files/loop.gif"
+    ));
+    assert!(!super::super::social_deck::social_slot_is_animated(
+        &resolver,
+        "files/still.png"
+    ));
 }
 
 #[::core::prelude::v1::test]
@@ -206,24 +336,154 @@ fn hides_only_contiguous_uncaptioned_ordered_social_body_images() {
 
 
 #[::core::prelude::v1::test]
-fn hidden_social_dedup_includes_hidden_comment_successors() {
-    use crate::ui::reader_pane::{IndentMap, hidden_blocks::hidden_image_comment};
+fn social_media_slots_exclude_quote_and_link_card_images() {
+    let x = sample_item("quote", Some("https://x.com/alice/status/10"));
+    let md_one = concat!(
+        "主帖正文\n\n",
+        "![](files/main_1.jpg)\n\n",
+        "> **引用 Bob (@bob)** · 2026-04-01\n>\n> 引用文字\n>\n> ![](files/quoted_1.jpg)\n",
+    );
+    let slots_one = collect_social_media_slots(&x, md_one);
+    assert_eq!(
+        slots_one,
+        vec![SocialMediaSlot::Local {
+            dest: "files/main_1.jpg".to_string(),
+            index: 0,
+        }]
+    );
+    let (display_one, _, _) = crate::AppView::build_reader_display(Some(&x), md_one, false);
+    assert!(
+        !display_one.contains(SOCIAL_DECK_COMMENT),
+        "主帖 1 图 + 引用 1 图不得生成错误轮播：{display_one}"
+    );
+
+    let md_two = concat!(
+        "主帖正文\n\n",
+        "![](files/main_1.jpg)\n\n",
+        "![](files/main_2.jpg)\n\n",
+        "> **引用 Bob (@bob)** · 2026-04-01\n>\n> 引用文字\n>\n> ![](files/quoted_1.jpg)\n",
+    );
+    let slots_two = collect_social_media_slots(&x, md_two);
+    assert_eq!(
+        slots_two,
+        vec![
+            SocialMediaSlot::Local {
+                dest: "files/main_1.jpg".to_string(),
+                index: 0,
+            },
+            SocialMediaSlot::Local {
+                dest: "files/main_2.jpg".to_string(),
+                index: 1,
+            },
+        ],
+        "图集只能包含主帖 2 图，引用图留在引用原位"
+    );
+    let (display_two, _, _) = crate::AppView::build_reader_display(Some(&x), md_two, false);
+    assert!(display_two.starts_with(SOCIAL_DECK_MARKER));
+    let hidden = hidden_social_body_image_offsets(&display_two, &slots_two);
+    assert_eq!(hidden.len(), 2);
+    let quote_off = display_two.find("![](files/quoted_1.jpg)").unwrap();
+    assert!(!hidden.contains(&quote_off), "引用图片不得被图集去重隐藏");
+    assert_eq!(display_two.matches("![](files/quoted_1.jpg)").count(), 1);
+
+    let mut x_failed = x.clone();
+    x_failed.failed_images = vec!["https://cdn.example.com/quoted.jpg".to_string()];
+    let md_quote_failed = concat!(
+        "主帖正文\n\n",
+        "![](files/main_1.jpg)\n\n",
+        "> **引用 Bob (@bob)** · 2026-04-01\n>\n> ![](https://cdn.example.com/quoted.jpg)\n",
+    );
+    assert_eq!(
+        collect_social_media_slots(&x_failed, md_quote_failed).len(),
+        1,
+        "引用块里的失败远程图不得从 failed_images 回灌成图集槽位"
+    );
+
+    let md_card = concat!(
+        "主帖正文\n\n",
+        "![](files/main_1.jpg)\n\n",
+        "![](files/main_2.jpg)\n\n",
+        "> **anoma.ly**\n",
+        "> **[Darkline — PDFs, handled.](https://anoma.ly/)**\n",
+        "> [![preview](files/card.jpg)](https://anoma.ly/)\n",
+    );
+    let slots_card = collect_social_media_slots(&x, md_card);
+    assert_eq!(slots_card.len(), 2, "外链卡片图不得并入主帖图集");
+
+    let md_linked = concat!(
+        "主帖正文\n\n",
+        "[![card](files/card.jpg)](https://example.com)\n\n",
+        "![](files/main_1.jpg)\n\n",
+        "![](files/main_2.jpg)\n",
+    );
+    let slots_linked = collect_social_media_slots(&x, md_linked);
+    assert_eq!(slots_linked.len(), 2, "顶层外链包装图同样不并入图集");
+    assert!(matches!(
+        &slots_linked[0],
+        SocialMediaSlot::Local { dest, .. } if dest == "files/main_1.jpg"
+    ));
+}
+
+#[::core::prelude::v1::test]
+fn image_focus_targets_social_deck_slot_or_display_block() {
+    use crate::ui::reader_pane::image_focus::{resolve_image_focus_target, ImageFocusTarget};
+    let x = sample_item("quote", Some("https://x.com/alice/status/11"));
+    let md = concat!(
+        "主帖正文\n\n",
+        "![](files/main_1.jpg)\n\n",
+        "![](files/main_2.jpg)\n\n",
+        "> **引用 Bob (@bob)** · 2026-04-01\n>\n> ![](files/quoted_1.jpg)\n",
+    );
+    let (display, _, _) = crate::AppView::build_reader_display(Some(&x), md, false);
+    assert!(display.starts_with(SOCIAL_DECK_MARKER));
+    assert_eq!(
+        resolve_image_focus_target(Some(&x), md, &display, "files/main_1.jpg"),
+        Some(ImageFocusTarget::DeckSlot { index: 0, count: 2 })
+    );
+    assert_eq!(
+        resolve_image_focus_target(Some(&x), md, &display, "files/%6dain_1.jpg"),
+        Some(ImageFocusTarget::DeckSlot { index: 0, count: 2 }),
+        "百分号编码目标也应命中图集槽位"
+    );
+    assert_eq!(
+        resolve_image_focus_target(Some(&x), md, &display, "files/main_2.jpg"),
+        Some(ImageFocusTarget::DeckSlot { index: 1, count: 2 })
+    );
+    assert_eq!(
+        resolve_image_focus_target(Some(&x), md, &display, "files/quoted_1.jpg"),
+        Some(ImageFocusTarget::Block(4)),
+        "引用图非图集槽位：按 display_markdown 含领首图集块后的实际块下标定位"
+    );
+
+    let other = sample_item("blog", Some("https://example.com/posts/1"));
+    let (other_display, _, _) = crate::AppView::build_reader_display(Some(&other), md, false);
+    assert_eq!(
+        resolve_image_focus_target(Some(&other), md, &other_display, "files/quoted_1.jpg"),
+        Some(ImageFocusTarget::Block(3))
+    );
+
+    let md_one = "主帖\n\n![](files/main_1.jpg)\n\n> **引用**\n>\n> ![](files/quoted_1.jpg)\n";
+    let (display_one, _, _) = crate::AppView::build_reader_display(Some(&x), md_one, false);
+    assert!(!display_one.contains(SOCIAL_DECK_COMMENT));
+    assert_eq!(
+        resolve_image_focus_target(Some(&x), md_one, &display_one, "files/main_1.jpg"),
+        Some(ImageFocusTarget::Block(1)),
+        "单图无图集时按正文块下标定位"
+    );
+}
+
+#[::core::prelude::v1::test]
+fn hidden_social_dedup_uses_display_markdown_without_image_comments() {
+    use crate::ui::reader_pane::IndentMap;
     let item = sample_item("笔记", Some("https://www.xiaohongshu.com/explore/2"));
     let raw = "正文段落\n\n![](files/img_1.jpg)\n\n![](files/img_2.jpg)\n\n![](files/img_3.jpg)\n";
     let slots = collect_social_media_slots(&item, raw);
     assert_eq!(slots.len(), 3);
-    let display_with_comments = format!(
-        "正文段落\n\n![](files/img_1.jpg)\n\n{}\n\n{}\n",
-        hidden_image_comment("![](files/img_2.jpg)"),
-        hidden_image_comment("![](files/img_3.jpg)"),
-    );
-    assert_eq!(
-        hidden_social_body_image_offsets(&display_with_comments, &slots).len(),
-        3,
-        "隐藏注释节点必须继续计入连续去重段"
-    );
     let (display, _) = IndentMap::build_display(&raw, false);
+    assert!(!display.contains("<!--fullfold-hidden-image:"));
     assert_eq!(hidden_social_body_image_offsets(&display, &slots).len(), 3);
+    let (display_indent, _) = IndentMap::build_display(&raw, true);
+    assert_eq!(hidden_social_body_image_offsets(&display_indent, &slots).len(), 3);
 }
 
 #[::core::prelude::v1::test]

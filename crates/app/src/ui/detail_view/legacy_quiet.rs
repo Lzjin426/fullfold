@@ -213,6 +213,9 @@ impl AppView {
             .child(fit_btn)
             .child(actual_btn)
             .child(div().w(px(1.)).h(px(14.)).mx(px(2.)).bg(p.divider));
+        if let Some(live_btn) = self.render_apple_live_toolbar_button(index, cx) {
+            center_tools = center_tools.child(live_btn);
+        }
         center_tools = center_tools.child(file_tools);
 
         let caps = crate::platform::caps();
@@ -353,6 +356,14 @@ impl AppView {
             }
             if let Some(notice) = self.preview_apple_image_notice_overlay(index, cx) {
                 c = c.child(notice);
+            }
+            if let Some(live_stage) = self.render_apple_live_stage(
+                index,
+                crate::ui::overlay::live_photo::AppleLiveSurface::Detail,
+                window,
+                cx,
+            ) {
+                c = c.child(live_stage);
             }
             c
         };
