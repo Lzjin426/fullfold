@@ -447,6 +447,8 @@ fn clip_catalog_lists_ordered_images_and_tracks_adoption_and_multi_source() {
             },
         )
         .unwrap();
+    // Windows 不允许删除仍被 SQLite 连接持有的文件，先释放当前后端再重建派生索引。
+    drop(backend);
     fs::remove_file(root.join(".fullfold").join("index.db")).unwrap();
     let reopened = Fullfold::open(&root).unwrap();
     assert_eq!(reopened.item(&g1).unwrap().rating, 5);
