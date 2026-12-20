@@ -43,11 +43,12 @@ use web_time::Instant;
 
 #[allow(unused_imports)]
 pub use freeze::{
-    evaluate_inline_video_guard, idle_expired, inline_video_needs_followup_frame,
-    inline_video_reveal_scroll_delta, install_verdict, should_render_reader_hover_tip,
-    should_show_webview, video_load_gate, video_mount_changed, AppliedState, FreezeController,
-    FreezeJob, FreezeOutcome, FreezeStep, FrozenBackdrop, InlineVideoGuard, InstallVerdict,
-    OcclusionInput, ScrollViewportProbe, SyncActions, VideoLoadGate, VideoViewportProbe,
+    evaluate_inline_video_guard, idle_expired, inline_video_clip_rect,
+    inline_video_needs_followup_frame, install_verdict, intersect_logical_rects,
+    should_render_reader_hover_tip, should_show_webview, subtract_logical_rects, video_load_gate,
+    video_mount_changed, AppliedState, FreezeController, FreezeJob, FreezeOutcome, FreezeStep,
+    FrozenBackdrop, InlineVideoGuard, InstallVerdict, LogicalRect, OcclusionInput,
+    ScrollViewportProbe, SyncActions, VideoLoadGate, VideoViewportProbe,
 };
 #[allow(unused_imports)]
 pub(crate) use freeze::{FREEZE_CAPTURE_TIMEOUT, IDLE_REAP_AFTER};
@@ -86,7 +87,7 @@ pub use links::{
     SnapshotOpenAction, SnapshotOpenMessage,
 };
 
-use freeze::physical_rect;
+use freeze::{local_clip_rects, physical_rect};
 
 /// 跨端原生 WebView 后端统一契约（macOS / Windows / stub 全部实现）。
 pub(crate) trait NativeWebView {
@@ -96,8 +97,8 @@ pub(crate) trait NativeWebView {
         size: (f64, f64),
         scale: f32,
     ) -> Result<(), String>;
-    /// 视频播放区统一走直角：始终下发 `None`，Windows 与 macOS 都不做原生圆角裁切。
-    fn set_corner_radius(&self, radius: Option<u32>) -> Result<(), String>;
+    /// 原生裁剪区域（物理像素，相对 WebView 左上角）；`None`=清除，`Some(&[])`=隐藏。
+    fn set_clip_rects(&self, rects: Option<&[(i32, i32, u32, u32)]>) -> Result<(), String>;
     fn set_visible(&self, visible: bool) -> Result<(), String>;
     fn focus_parent(&self) -> Result<(), String>;
     fn focus_webview(&self) -> Result<(), String>;
@@ -121,14 +122,6 @@ pub(crate) fn supported() -> bool {
 /// （本地协议支持 206 Range 流式播放）；Linux 走系统播放器兜底。
 pub(crate) fn video_webview_supported() -> bool {
     cfg!(any(target_os = "windows", target_os = "macos"))
-}
-
-/// 视频播放区统一直角：不向原生子窗口下发任何圆角裁切，双端表现完全一致。
-///
-/// 之前播放框用圆角包住原生 WebView，Windows 圆角区域与 macOS 直角图层
-/// 会叠出黑角；现在播放器与原生容器一起改直角，彻底省掉原生圆角裁切。
-pub(crate) fn video_corner_radius() -> Option<u32> {
-    None
 }
 
 /// 内嵌快照的宿主状态。
@@ -161,6 +154,8 @@ pub struct SnapshotFrame {
     pub origin: (f64, f64),
     pub size: (f64, f64),
     pub scale: f32,
+    /// `None` = 原生完整显示；`Some(rects)` = 仅保留这些绝对逻辑矩形（空 = 隐藏）。
+    pub clip_rects: Option<Vec<(f64, f64, f64, f64)>>,
     pub release_focus: bool,
 }
 
@@ -178,6 +173,7 @@ impl Default for SnapshotFrame {
             origin: (0.0, 0.0),
             size: (0.0, 0.0),
             scale: 1.0,
+            clip_rects: None,
             release_focus: false,
         }
     }
@@ -503,14 +499,22 @@ impl SnapshotHost {
             }
 
             let physical = physical_rect(rect, scale);
-            let radius = video_corner_radius();
-            let (set_rect, set_visible, set_radius) =
-                self.applied.plan(physical, effective_visible, radius);
+            let (set_rect, set_visible) = self.applied.plan(physical, effective_visible);
+            let safe_scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
             if set_rect {
-                let _ = live.set_rect((rect.0, rect.1), (rect.2, rect.3), scale);
+                let s = safe_scale as f64;
+                let rect = (
+                    physical.0 as f64 / s,
+                    physical.1 as f64 / s,
+                    physical.2 as f64 / s,
+                    physical.3 as f64 / s,
+                );
+                let _ = live.set_rect((rect.0, rect.1), (rect.2, rect.3), safe_scale);
             }
-            if set_radius {
-                let _ = live.set_corner_radius(radius);
+            let target_clip = frame.clip_rects.as_deref()
+                .and_then(|rects| local_clip_rects(physical, rects, safe_scale));
+            if self.applied.plan_clip(target_clip.clone()) {
+                let _ = live.set_clip_rects(target_clip.as_deref());
             }
             if set_visible {
                 trace(format!(
@@ -756,15 +760,15 @@ pub(crate) fn create(_raw: (), job: &CreateJob) -> Result<active::Live, String> 
 
 #[cfg(test)]
 mod tests {
-    use super::{stub, video_corner_radius, CreateJob, NativeWebView};
+    use super::{stub, CreateJob, NativeWebView};
     use std::sync::{Arc, RwLock};
 
     #[test]
     fn stub_backend_satisfies_native_webview_contract() {
         let live: &dyn NativeWebView = &stub::Live;
         assert!(live.set_rect((0.0, 0.0), (800.0, 600.0), 2.0).is_ok());
-        assert!(live.set_corner_radius(Some(12)).is_ok());
-        assert!(live.set_corner_radius(None).is_ok());
+        assert!(live.set_clip_rects(None).is_ok());
+        assert!(live.set_clip_rects(Some(&[(0, 0, 10, 10)])).is_ok());
         assert!(live.set_visible(true).is_ok());
         assert!(live.set_visible(false).is_ok());
         assert!(live.focus_parent().is_ok());
@@ -791,10 +795,4 @@ mod tests {
         assert!(stub::create_stub(&job).is_err());
     }
 
-    #[test]
-    fn video_player_never_requests_native_rounding() {
-        // 视频播放区统一干脆直角：Windows CreateRoundRectRgn 与 macOS CALayer
-        // 圆角都不再参与，双端不会出现「圆角叠直角」。
-        assert_eq!(video_corner_radius(), None);
-    }
 }

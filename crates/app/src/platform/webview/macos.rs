@@ -19,6 +19,7 @@ pub(crate) struct Live {
     webview: wry::WebView,
     /// wry 文档要求：`WebContext` 一旦被 drop，macOS 上的自定义协议会失效。
     _context: wry::WebContext,
+    scale: std::cell::Cell<f32>,
 }
 
 impl NativeWebView for Live {
@@ -28,13 +29,14 @@ impl NativeWebView for Live {
         size: (f64, f64),
         scale: f32,
     ) -> Result<(), String> {
-        self.webview
-            .set_bounds(wry_rect(origin, size, scale))
-            .map_err(|e| e.to_string())
+        // wry 的 macOS set_bounds 会把逻辑尺寸截断为整数点（LogicalSize<i32>），
+        // 半物理像素会在圆角/边缘露出底色细线；这里直接按精确浮点点坐标设置 NSView frame。
+        self.scale.set(if scale.is_finite() && scale > 0.0 { scale } else { 1.0 });
+        set_webview_frame(&self.webview, origin, size, self.scale.get())
     }
 
-    fn set_corner_radius(&self, _radius: Option<u32>) -> Result<(), String> {
-        Ok(())
+    fn set_clip_rects(&self, rects: Option<&[(i32, i32, u32, u32)]>) -> Result<(), String> {
+        set_webview_clip(&self.webview, rects, self.scale.get())
     }
 
     fn set_visible(&self, visible: bool) -> Result<(), String> {
@@ -180,6 +182,150 @@ pub(super) fn cg_image_to_render_image(
     ])))
 }
 
+/// 精确设置 WKWebView 在父视图中的 frame（保留浮点点坐标，绕过 wry 的整数逻辑点截断）。
+fn set_webview_frame(
+    webview: &wry::WebView,
+    origin: (f64, f64),
+    size: (f64, f64),
+    _scale: f32,
+) -> Result<(), String> {
+    use objc2_app_kit::NSView;
+    use objc2_core_foundation::{CGPoint, CGRect, CGSize};
+    use wry::WebViewExtMacOS;
+
+    let wk = webview.webview();
+    let view: &NSView = &wk;
+    let parent = view
+        .superview()
+        .ok_or_else(|| "WKWebView 尚未挂载父视图".to_string())?;
+    let parent_frame = parent.frame();
+    let w = size.0.max(0.0);
+    let h = size.1.max(0.0);
+    let y = if parent.isFlipped() {
+        origin.1
+    } else {
+        parent_frame.size.height - origin.1 - h
+    };
+    let frame = CGRect::new(CGPoint::new(origin.0, y), CGSize::new(w, h));
+    view.setFrame(frame);
+    Ok(())
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct CgPoint {
+    x: f64,
+    y: f64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct CgSize {
+    width: f64,
+    height: f64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct CgRect {
+    origin: CgPoint,
+    size: CgSize,
+}
+
+unsafe impl objc::Encode for CgPoint {
+    fn encode() -> objc::Encoding {
+        // SAFETY: CgPoint 为 repr(C) 的两个 f64 字段，与 CGPoint 编码一致。
+        unsafe { objc::Encoding::from_str("{CGPoint=dd}") }
+    }
+}
+
+unsafe impl objc::Encode for CgSize {
+    fn encode() -> objc::Encoding {
+        // SAFETY: CgSize 为 repr(C) 的两个 f64 字段，与 CGSize 编码一致。
+        unsafe { objc::Encoding::from_str("{CGSize=dd}") }
+    }
+}
+
+unsafe impl objc::Encode for CgRect {
+    fn encode() -> objc::Encoding {
+        // SAFETY: CgRect 为 repr(C) 的两个点/尺寸结构，与 CGRect 编码一致。
+        unsafe { objc::Encoding::from_str("{CGRect={CGPoint=dd}{CGSize=dd}}") }
+    }
+}
+
+/// 用 CALayer mask 把 WKWebView 裁剪到物理像素对应的可见矩形集合；`None` 清除裁剪。
+fn set_webview_clip(
+    webview: &wry::WebView,
+    rects: Option<&[(i32, i32, u32, u32)]>,
+    scale: f32,
+) -> Result<(), String> {
+    use objc::runtime::{Object, YES};
+    use objc::{class, msg_send, sel, sel_impl};
+    use objc2_app_kit::{NSColor, NSView};
+    use wry::WebViewExtMacOS;
+
+    let scale = if scale.is_finite() && scale > 0.0 {
+        scale as f64
+    } else {
+        1.0
+    };
+    let wk = webview.webview();
+    let view: &NSView = &wk;
+    let layer = unsafe {
+        view.setWantsLayer(true);
+        view.layer()
+    };
+    let Some(layer) = layer else {
+        return Ok(());
+    };
+    let layer_ptr: *mut Object = (&*layer as *const _) as *mut Object;
+    let bounds = view.bounds();
+    unsafe {
+        let _: () = msg_send![class!(CATransaction), begin];
+        let _: () = msg_send![class!(CATransaction), setDisableActions: YES];
+        if let Some(list) = rects {
+            let mask: *mut Object = msg_send![class!(CALayer), layer];
+            if !mask.is_null() {
+                let cg = NSColor::blackColor().CGColor();
+                let cg_ptr: *mut Object = (&*cg as *const _) as *mut Object;
+                let h_pt = bounds.size.height;
+                for &(x, y, w, h) in list {
+                    let piece: *mut Object = msg_send![class!(CALayer), layer];
+                    if piece.is_null() {
+                        continue;
+                    }
+                    let frame = CgRect {
+                        origin: CgPoint {
+                            x: x as f64 / scale,
+                            y: h_pt - (y as f64 + h as f64) / scale,
+                        },
+                        size: CgSize {
+                            width: w as f64 / scale,
+                            height: h as f64 / scale,
+                        },
+                    };
+                    let _: () = msg_send![piece, setFrame: frame];
+                    let _: () = msg_send![piece, setBackgroundColor: cg_ptr];
+                    let _: () = msg_send![mask, addSublayer: piece];
+                }
+                let mask_frame = CgRect {
+                    origin: CgPoint { x: 0.0, y: 0.0 },
+                    size: CgSize {
+                        width: bounds.size.width,
+                        height: h_pt,
+                    },
+                };
+                let _: () = msg_send![mask, setFrame: mask_frame];
+                let _: () = msg_send![layer_ptr, setMask: mask];
+            }
+        } else {
+            let _: () = msg_send![layer_ptr, setMask: std::ptr::null_mut::<Object>()];
+        }
+        let _: () = msg_send![class!(CATransaction), commit];
+    }
+    Ok(())
+}
+
 fn wry_rect(origin: (f64, f64), size: (f64, f64), _scale: f32) -> wry::Rect {
     use wry::dpi::{LogicalPosition, LogicalSize, Position, Size};
     wry::Rect {
@@ -229,10 +375,13 @@ pub(super) fn create(
     trace(format!(
         "created url={url} rect={origin:?}/{size:?} scale={scale}"
     ));
-    Ok(Live {
+    let live = Live {
         webview,
         _context: context,
-    })
+        scale: std::cell::Cell::new(if scale.is_finite() && scale > 0.0 { scale } else { 1.0 }),
+    };
+    let _ = set_webview_frame(&live.webview, origin, size, live.scale.get());
+    Ok(live)
 }
 
 #[cfg(test)]

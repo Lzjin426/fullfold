@@ -138,6 +138,14 @@ impl AppView {
         } else {
             self.snapshot_webview.viewport_sink().get()
         };
+        let overlay_excludes = self.media_notes_overlay_exclude_rects();
+        let clip_rects = page.as_ref().map(|_| {
+            let keep = crate::platform::webview::LogicalRect::new(x, y, w, h);
+            crate::platform::webview::subtract_logical_rects(keep, &overlay_excludes)
+                .into_iter()
+                .map(|r| (r.x as f64, r.y as f64, r.w as f64, r.h as f64))
+                .collect::<Vec<_>>()
+        });
         let frame = crate::snapshot_webview::SnapshotFrame {
             mode_snapshot: false,
             video: page,
@@ -150,6 +158,7 @@ impl AppView {
             origin: (x as f64, y as f64),
             size: (w as f64, h as f64),
             scale: if scale > 0.0 { scale } else { 1.0 },
+            clip_rects,
             release_focus: self.modal.image_preview.is_some(),
         };
         let canvas = self.palette.canvas.to_rgb();

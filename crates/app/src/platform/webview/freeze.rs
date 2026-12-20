@@ -116,26 +116,132 @@ pub struct ScrollViewportProbe {
     pub paint_gen: u64,
 }
 
-/// 原位视频块的视口越界裁决：任何越界或滚出虚拟列表都必须立即退回封面。
+/// 逻辑像素矩形（窗口绝对坐标）。
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[doc(hidden)]
+pub struct LogicalRect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl LogicalRect {
+    pub fn new(x: f32, y: f32, w: f32, h: f32) -> Self {
+        Self { x, y, w, h }
+    }
+
+    fn is_valid(self) -> bool {
+        self.w > 0.5 && self.h > 0.5 && self.x.is_finite() && self.y.is_finite()
+    }
+}
+
+/// 两个矩形交集；无正面积交集返回 `None`。
+#[doc(hidden)]
+pub fn intersect_logical_rects(a: LogicalRect, b: LogicalRect) -> Option<LogicalRect> {
+    if !a.is_valid() || !b.is_valid() {
+        return None;
+    }
+    let left = a.x.max(b.x);
+    let top = a.y.max(b.y);
+    let right = (a.x + a.w).min(b.x + b.w);
+    let bottom = (a.y + a.h).min(b.y + b.h);
+    (right - left > 0.01 && bottom - top > 0.01).then(|| {
+        LogicalRect::new(left, top, right - left, bottom - top)
+    })
+}
+
+/// 从 `keep` 中扣除若干遮挡矩形，返回互不重叠的剩余矩形（最多 1 + 4×excludes）。
+#[doc(hidden)]
+pub fn subtract_logical_rects(keep: LogicalRect, excludes: &[LogicalRect]) -> Vec<LogicalRect> {
+    let mut pieces = vec![keep];
+    for exclude in excludes.iter().copied().filter(|r| r.is_valid()) {
+        let mut next = Vec::new();
+        for piece in pieces {
+            let Some(cut) = intersect_logical_rects(piece, exclude) else {
+                next.push(piece);
+                continue;
+            };
+            let piece_right = piece.x + piece.w;
+            let piece_bottom = piece.y + piece.h;
+            let cut_right = cut.x + cut.w;
+            let cut_bottom = cut.y + cut.h;
+            if cut.y - piece.y > 0.01 {
+                next.push(LogicalRect::new(
+                    piece.x,
+                    piece.y,
+                    piece.w,
+                    cut.y - piece.y,
+                ));
+            }
+            if piece_bottom - cut_bottom > 0.01 {
+                next.push(LogicalRect::new(
+                    piece.x,
+                    cut_bottom,
+                    piece.w,
+                    piece_bottom - cut_bottom,
+                ));
+            }
+            if cut.x - piece.x > 0.01 {
+                next.push(LogicalRect::new(
+                    piece.x,
+                    cut.y,
+                    cut.x - piece.x,
+                    cut.h,
+                ));
+            }
+            if piece_right - cut_right > 0.01 {
+                next.push(LogicalRect::new(
+                    cut_right,
+                    cut.y,
+                    piece_right - cut_right,
+                    cut.h,
+                ));
+            }
+        }
+        pieces = next;
+        if pieces.is_empty() {
+            break;
+        }
+    }
+    pieces
+}
+
+/// 原位视频块的视口裁决：保留播放状态，只在需要时裁剪 / 隐藏原生层。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[doc(hidden)]
 pub enum InlineVideoGuard {
     /// 刚刚激活，等待首帧 canvas 探针上报真实位置。
     WaitingFirstPaint,
-    /// 完整落在阅读滚动容器可视区内，允许挂载与对齐原生 WebView。
+    /// 视频块与滚动视口有正面积交集：允许显示（部分露出由原生裁剪收敛）。
     Visible,
-    /// 本帧未绘制（已滚出虚拟列表）或任一边越出滚动视口：立即卸载退回封面。
-    UnloadOutOfBounds,
+    /// 未绘制（已滚出虚拟列表）或完全离开滚动视口：隐藏原生层但保留播放器实例与进度。
+    Offscreen,
 }
 
-/// 纯函数裁决原位视频块是否可继续持有原生 WebView。
+/// 原位视频块与阅读滚动视口的交集矩形（绝对逻辑坐标）。
+#[doc(hidden)]
+pub fn inline_video_clip_rect(
+    video: VideoViewportProbe,
+    scroll: ScrollViewportProbe,
+) -> Option<LogicalRect> {
+    if video.size.0 < 2.0
+        || video.size.1 < 2.0
+        || scroll.size.0 < 2.0
+        || scroll.size.1 < 2.0
+    {
+        return None;
+    }
+    intersect_logical_rects(
+        LogicalRect::new(video.origin.0, video.origin.1, video.size.0, video.size.1),
+        LogicalRect::new(scroll.origin.0, scroll.origin.1, scroll.size.0, scroll.size.1),
+    )
+}
+
+/// 纯函数裁决原位视频块是否可继续显示原生 WebView。
 ///
-/// 触发 `UnloadOutOfBounds` 的条件：
-/// 1) 激活后超过 2 帧仍未绘制；
-/// 2) 滚动容器已进入更新一帧，但视频块本帧未绘制（已滚出虚拟列表）；
-/// 3) 视频块或滚动容器尺寸无效；
-/// 4) 视频块任一边越出 `scroll` 可视区（`top < scroll.top` 或 `bottom > scroll.bottom` 等），
-///    彻底杜绝原生子窗口覆盖顶部 52px 工具栏或底部标签栏。
+/// 滚动导致部分越界不再卸载播放器：只要与滚动视口仍有交集就保持 Visible，由宿主把
+/// 原生层裁剪到交集；完全滚出视口 / 本帧未绘制则进入 Offscreen（仅隐藏，不暂停、不重置）。
 #[doc(hidden)]
 pub fn evaluate_inline_video_guard(
     video: VideoViewportProbe,
@@ -145,45 +251,31 @@ pub fn evaluate_inline_video_guard(
 ) -> InlineVideoGuard {
     if video.paint_gen <= activated_gen {
         if current_gen >= activated_gen.saturating_add(3) {
-            return InlineVideoGuard::UnloadOutOfBounds;
+            return InlineVideoGuard::Offscreen;
         }
         return InlineVideoGuard::WaitingFirstPaint;
     }
     if scroll.paint_gen > video.paint_gen {
-        return InlineVideoGuard::UnloadOutOfBounds;
+        return InlineVideoGuard::Offscreen;
     }
-    if video.size.0 < 2.0 || video.size.1 < 2.0 || scroll.size.0 < 2.0 || scroll.size.1 < 2.0 {
-        return InlineVideoGuard::UnloadOutOfBounds;
+    if inline_video_clip_rect(video, scroll).is_some() {
+        InlineVideoGuard::Visible
+    } else {
+        InlineVideoGuard::Offscreen
     }
-    let eps = 0.5;
-    let v_left = video.origin.0;
-    let v_top = video.origin.1;
-    let v_right = video.origin.0 + video.size.0;
-    let v_bottom = video.origin.1 + video.size.1;
-    let s_left = scroll.origin.0;
-    let s_top = scroll.origin.1;
-    let s_right = scroll.origin.0 + scroll.size.0;
-    let s_bottom = scroll.origin.1 + scroll.size.1;
-    if v_top < s_top - eps
-        || v_bottom > s_bottom + eps
-        || v_left < s_left - eps
-        || v_right > s_right + eps
-    {
-        return InlineVideoGuard::UnloadOutOfBounds;
-    }
-    InlineVideoGuard::Visible
 }
 
-/// 本帧 `prepaint` 完成后（在 `scroll_probe` 的 `paint` 阶段）判断是否必须请求下一帧，
-/// 以确保下一次 `sync_snapshot_webview` 立即执行 `evaluate_inline_video_guard`：
+/// 本帧 `paint` 阶段判断是否必须补一帧，让下一次 `sync_snapshot_webview` 落位最新裁剪 / 位置：
 /// 1) 滚动视口几何（origin / size / scale）变化或首帧初始化；
-/// 2) 活跃视频本帧未更新 `paint_gen`（已滚出虚拟列表或尚在等待首帧绘制）；
-/// 3) 视频本帧矩形已越出滚动视口（如缩窗导致底边裁切），避免停帧悬空穿透底栏。
+/// 2) 视频块探针与上次同步值不同（滚动后位置变化、重新进入列表）；
+/// 3) 视频本帧未绘制（滚出虚拟列表）且上一帧仍在显示 → 立即隐藏，随后不再空转补帧。
 #[doc(hidden)]
 pub fn inline_video_needs_followup_frame(
     prev_scroll: ScrollViewportProbe,
     next_scroll: ScrollViewportProbe,
     video: VideoViewportProbe,
+    synced_video: VideoViewportProbe,
+    video_offscreen: bool,
     current_gen: u64,
 ) -> bool {
     if prev_scroll.origin != next_scroll.origin
@@ -193,47 +285,18 @@ pub fn inline_video_needs_followup_frame(
     {
         return true;
     }
-    if video.paint_gen < current_gen {
+    let geometry_changed = video.origin != synced_video.origin
+        || video.size != synced_video.size
+        || video.scale != synced_video.scale;
+    if geometry_changed {
         return true;
     }
-    let eps = 0.5;
-    video.origin.1 < next_scroll.origin.1 - eps
-        || video.origin.1 + video.size.1 > next_scroll.origin.1 + next_scroll.size.1 + eps
-        || video.origin.0 < next_scroll.origin.0 - eps
-        || video.origin.0 + video.size.0 > next_scroll.origin.0 + next_scroll.size.0 + eps
-}
-
-/// 激活原位视频首帧若仅部分露出可视区（例如底边略超出滚动视口下缘），
-/// 返回把该视频块完整滚入视口所需的垂直滚动增量（正值向下滚、负值向上滚）；
-/// 已在视口内、视频高于视口或矩形无效时返回 `None`。
-#[doc(hidden)]
-pub fn inline_video_reveal_scroll_delta(
-    video: VideoViewportProbe,
-    scroll: ScrollViewportProbe,
-) -> Option<f32> {
-    if video.size.0 < 2.0 || video.size.1 < 2.0 || scroll.size.0 < 2.0 || scroll.size.1 < 2.0 {
-        return None;
+    if video_offscreen {
+        // 离屏后重新与滚动视口相交才补一帧恢复显示；探针未变时不空转。
+        return video.paint_gen != synced_video.paint_gen
+            && inline_video_clip_rect(video, next_scroll).is_some();
     }
-    if video.size.1 > scroll.size.1 - 1.0 {
-        return None;
-    }
-    let eps = 0.5;
-    let margin = 8.0_f32.min((scroll.size.1 - video.size.1) * 0.5);
-    let v_top = video.origin.1;
-    let v_bottom = video.origin.1 + video.size.1;
-    let s_top = scroll.origin.1;
-    let s_bottom = scroll.origin.1 + scroll.size.1;
-    if v_bottom > s_bottom + eps {
-        let max_dy = (v_top - s_top).max(0.0);
-        let need = (v_bottom - s_bottom) + margin;
-        Some(need.min(max_dy).max(v_bottom - s_bottom))
-    } else if v_top < s_top - eps {
-        let max_up = (s_bottom - v_bottom).max(0.0);
-        let need = (s_top - v_top) + margin;
-        Some(-(need.min(max_up).max(s_top - v_top)))
-    } else {
-        None
-    }
+    video.paint_gen < current_gen
 }
 
 /// 顶栏纯图标按钮的悬停气泡是否应当渲染（单一真相源，同时供 `reader_pane` 与遮挡判定复用）。
@@ -392,41 +455,42 @@ pub fn video_mount_changed(
     }
 }
 
-/// 已经下发给原生 WebView 的状态：避免每帧重复 `set_bounds`/`set_visible`。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// 已经下发给原生 WebView 的状态：避免每帧重复 `set_bounds`/`set_visible`/`set_clip_rects`。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[doc(hidden)]
 pub struct AppliedState {
     rect: Option<(i32, i32, u32, u32)>,
     visible: Option<bool>,
-    /// 已下发的原生子窗口圆角（物理像素）：外层 `None` = 尚未下发，内层 `None` = 方角。
-    radius: Option<Option<u32>>,
+    /// 已下发的原生裁剪（物理像素、相对 WebView 左上角）；`None` 表示未裁剪。
+    clip: Option<Option<Vec<(i32, i32, u32, u32)>>>,
 }
 
 impl AppliedState {
-    /// 算出本帧真正需要下发的动作，并把记录推进到目标值。
+    /// 算出本帧真正需要下发的尺寸 / 可见性动作，并把记录推进到目标值。
     #[doc(hidden)]
-    pub fn plan(
-        &mut self,
-        physical: (i32, i32, u32, u32),
-        visible: bool,
-        radius: Option<u32>,
-    ) -> (bool, bool, bool) {
+    pub fn plan(&mut self, physical: (i32, i32, u32, u32), visible: bool) -> (bool, bool) {
         let set_rect = self.rect != Some(physical);
         let set_visible = self.visible != Some(visible);
-        let set_radius = self.radius != Some(radius) || (radius.is_some() && set_rect);
         if set_rect {
             self.rect = Some(physical);
         }
         if set_visible {
             self.visible = Some(visible);
         }
-        if set_radius {
-            self.radius = Some(radius);
-        }
-        (set_rect, set_visible, set_radius)
+        (set_rect, set_visible)
     }
 
-    /// 状态未知：下一次必须把尺寸与可见性全部重新下发。
+    /// 算出原生裁剪区域是否变化（`None` = 完整不裁剪；`Some(vec![])` = 完全隐藏）。
+    #[doc(hidden)]
+    pub fn plan_clip(&mut self, clip: Option<Vec<(i32, i32, u32, u32)>>) -> bool {
+        if self.clip.as_ref() == Some(&clip) {
+            return false;
+        }
+        self.clip = Some(clip);
+        true
+    }
+
+    /// 状态未知：下一次必须把尺寸、可见性与裁剪全部重新下发。
     #[doc(hidden)]
     pub fn reset(&mut self) {
         *self = Self::default();
@@ -671,10 +735,54 @@ pub(super) fn physical_rect(rect: (f64, f64, f64, f64), scale: f32) -> (i32, i32
     } else {
         1.0
     };
+    // 四条边各自吸附到物理像素，避免 origin 与 size 分别取整造成右/下边错位 1px。
+    let left = (rect.0 * scale).round() as i32;
+    let top = (rect.1 * scale).round() as i32;
+    let right = ((rect.0 + rect.2.max(0.0)) * scale).round() as i32;
+    let bottom = ((rect.1 + rect.3.max(0.0)) * scale).round() as i32;
     (
-        (rect.0 * scale).round() as i32,
-        (rect.1 * scale).round() as i32,
-        (rect.2 * scale).round().max(0.0) as u32,
-        (rect.3 * scale).round().max(0.0) as u32,
+        left,
+        top,
+        (right - left).max(0) as u32,
+        (bottom - top).max(0) as u32,
     )
+}
+
+/// 把绝对逻辑裁剪矩形换算成相对原生 WebView 的物理像素矩形列表；
+/// 覆盖整个 WebView 时返回 `None`（不裁剪），无可见区域时返回 `Some(vec![])`（隐藏）。
+pub(super) fn local_clip_rects(
+    physical: (i32, i32, u32, u32),
+    clip_rects: &[(f64, f64, f64, f64)],
+    scale: f32,
+) -> Option<Vec<(i32, i32, u32, u32)>> {
+    let scale = if scale.is_finite() && scale > 0.0 {
+        scale as f64
+    } else {
+        1.0
+    };
+    let (px, py, pw, ph) = (
+        physical.0,
+        physical.1,
+        physical.2 as i64,
+        physical.3 as i64,
+    );
+    let mut out: Vec<(i32, i32, u32, u32)> = Vec::new();
+    for &(x, y, w, h) in clip_rects {
+        if !x.is_finite() || !y.is_finite() || !w.is_finite() || !h.is_finite() || w <= 0.0 || h <= 0.0 {
+            continue;
+        }
+        let left = ((x * scale).round() as i64 - px as i64).clamp(0, pw);
+        let top = ((y * scale).round() as i64 - py as i64).clamp(0, ph);
+        let right = (((x + w) * scale).round() as i64 - px as i64).clamp(0, pw);
+        let bottom = (((y + h) * scale).round() as i64 - py as i64).clamp(0, ph);
+        if right > left && bottom > top {
+            out.push((left as i32, top as i32, (right - left) as u32, (bottom - top) as u32));
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    if out.len() == 1 && out[0] == (0, 0, physical.2, physical.3) {
+        return None;
+    }
+    Some(out)
 }

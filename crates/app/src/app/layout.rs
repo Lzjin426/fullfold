@@ -429,12 +429,15 @@ impl AppView {
         let has_snapshot = clip.map(|c| c.snapshot.is_some()).unwrap_or(false);
         let occluded = !self.should_show_webview();
 
-        // 单例原位视频裁决：切文章 / 切空间 / 切快照 / 触发遮挡 / 滚出可视区任一成立，
-        // 立即卸载原生 WebView 退回 GPUI 高清封面（已缓存 resume_sec 供再次点击续播）。
+        // 单例原位视频裁决：切文章 / 切空间 / 切快照 / 触发遮挡才卸载；
+        // 正文滚动只裁剪 / 隐藏原生层，不暂停、不重置、不重载播放器。
         let mut video_page = None;
         let mut active_bounds: Option<(f32, f32, f32, f32, f32)> = None;
+        let mut active_clip: Option<Vec<(f64, f64, f64, f64)>> = None;
         let mut video_waiting_paint = false;
         let in_lightbox = self.video.lightbox.is_some();
+        // 媒体标注面板 / 编辑浮卡（GPUI 顶层）出现时从原生层裁剪中扣除，避免被 WebView 盖住。
+        let overlay_excludes = self.media_notes_overlay_exclude_rects();
         if let Some((active_item_id, active_vid)) = self.video.active_video.clone() {
             let still_same_item = self.space == AppSpace::Clips
                 && !mode_snapshot
@@ -466,101 +469,106 @@ impl AppView {
                         self.video.paint_gen,
                     )
                 };
-                match guard {
-                    crate::snapshot_webview::InlineVideoGuard::UnloadOutOfBounds => {
-                        if self.video.active_video_autoscroll_pending
-                            && let Some(dy) =
-                                crate::snapshot_webview::inline_video_reveal_scroll_delta(
-                                    v_probe,
-                                    s_probe,
-                                )
-                            && let Some(tv) =
-                                self.clip_reader.as_ref().and_then(|c| c.tv_state.clone())
-                        {
-                            self.video.active_video_autoscroll_pending = false;
-                            self.video.active_video_activated_gen = self.video.paint_gen;
-                            self.video
-                                .video_rect_probe
-                                .set(crate::platform::webview::VideoViewportProbe::default());
-                            tv.read(cx).list_state().scroll_by(px(dy));
-                            tv.update(cx, |_, cx| cx.notify());
-                            video_waiting_paint = true;
-                            cx.notify();
-                        } else {
-                            self.video.deactivate_video();
-                            self.notify_reader_text_view(cx);
-                            cx.notify();
-                        }
+                if matches!(
+                    guard,
+                    crate::snapshot_webview::InlineVideoGuard::WaitingFirstPaint
+                ) {
+                    if self.snapshot_webview.has_video(&active_item_id, &active_vid) {
+                        // Zoom only moves the existing player. Keep its document alive
+                        // while the destination waits for its first usable bounds.
+                        return true;
                     }
-                    crate::snapshot_webview::InlineVideoGuard::WaitingFirstPaint => {
-                        if self.snapshot_webview.has_video(&active_item_id, &active_vid) {
-                            // Zoom only moves the existing player. Keep its document alive
-                            // while the destination waits for its first usable bounds.
-                            return true;
-                        }
-                        video_waiting_paint = true;
-                    }
-                    crate::snapshot_webview::InlineVideoGuard::Visible => {
-                        self.video.active_video_autoscroll_pending = false;
-                        if let Some(item) = item.as_ref()
-                            && let Some(video) = item
-                                .effective_videos()
-                                .into_iter()
-                                .find(|v| v.id == active_vid)
-                            && let Some(abs_file) =
-                                crate::ui::reader_video::resolve_playable_video_file(
-                                    item_dir.as_deref(),
-                                    item,
-                                    &video,
-                                    clip_video.as_ref(),
-                                )
-                        {
-                            if background.as_os_str().is_empty() {
-                                if let Some(files_root) =
-                                    crate::ui::reader_video::files_root_for_video_file(
-                                        item_dir.as_deref(),
-                                        &abs_file,
-                                    )
-                                {
-                                    background = files_root;
-                                }
-                            }
-                            video_page = crate::snapshot_webview::video_page_for(
-                                &video.id,
-                                &item.title,
-                                video.poster.as_deref(),
-                                &abs_file,
-                                &background,
-                                true,
-                                self.video.active_video_resume_sec,
-                                video.is_gif,
-                            );
-                            if video_page.is_some() {
-                                active_bounds = Some((
-                                    v_probe.origin.0,
-                                    v_probe.origin.1,
-                                    v_probe.size.0,
-                                    v_probe.size.1,
-                                    v_probe.scale,
-                                ));
+                    video_waiting_paint = true;
+                } else {
+                    let video_rect = crate::platform::webview::LogicalRect::new(
+                        v_probe.origin.0,
+                        v_probe.origin.1,
+                        v_probe.size.0,
+                        v_probe.size.1,
+                    );
+                    let visible_keep = match guard {
+                        crate::snapshot_webview::InlineVideoGuard::Visible => {
+                            self.video.active_video_offscreen = false;
+                            if in_lightbox {
+                                Some(video_rect)
                             } else {
-                                self.video.set_inline_play_error(
-                                    active_item_id,
-                                    active_vid,
-                                    crate::i18n::t("本地视频路径不在条目目录内，无法内嵌加载").to_string(),
-                                );
-                                self.notify_reader_text_view(cx);
-                                cx.notify();
+                                crate::snapshot_webview::inline_video_clip_rect(v_probe, s_probe)
                             }
+                        }
+                        _ => {
+                            self.video.active_video_offscreen = true;
+                            None
+                        }
+                    };
+                    self.video.video_synced_probe = v_probe;
+                    if let Some(item) = item.as_ref()
+                        && let Some(video) = item
+                            .effective_videos()
+                            .into_iter()
+                            .find(|v| v.id == active_vid)
+                        && let Some(abs_file) =
+                            crate::ui::reader_video::resolve_playable_video_file(
+                                item_dir.as_deref(),
+                                item,
+                                &video,
+                                clip_video.as_ref(),
+                            )
+                    {
+                        if background.as_os_str().is_empty() {
+                            if let Some(files_root) =
+                                crate::ui::reader_video::files_root_for_video_file(
+                                    item_dir.as_deref(),
+                                    &abs_file,
+                                )
+                            {
+                                background = files_root;
+                            }
+                        }
+                        video_page = crate::snapshot_webview::video_page_for(
+                            &video.id,
+                            &item.title,
+                            video.poster.as_deref(),
+                            &abs_file,
+                            &background,
+                            true,
+                            self.video.active_video_resume_sec,
+                            video.is_gif,
+                        );
+                        if video_page.is_some() {
+                            active_bounds = Some((
+                                v_probe.origin.0,
+                                v_probe.origin.1,
+                                v_probe.size.0,
+                                v_probe.size.1,
+                                v_probe.scale,
+                            ));
+                            active_clip = Some(match visible_keep {
+                                Some(keep) => crate::snapshot_webview::subtract_logical_rects(
+                                    keep,
+                                    &overlay_excludes,
+                                )
+                                .into_iter()
+                                .map(|r| (r.x as f64, r.y as f64, r.w as f64, r.h as f64))
+                                .collect(),
+                                None => Vec::new(),
+                            });
                         } else {
                             self.video.set_inline_play_error(
                                 active_item_id,
                                 active_vid,
-                                crate::i18n::t("未找到本地视频文件，可能已被移动或删除").to_string(),
+                                crate::i18n::t("本地视频路径不在条目目录内，无法内嵌加载").to_string(),
                             );
                             self.notify_reader_text_view(cx);
                             cx.notify();
                         }
+                    } else {
+                        self.video.set_inline_play_error(
+                            active_item_id,
+                            active_vid,
+                            crate::i18n::t("未找到本地视频文件，可能已被移动或删除").to_string(),
+                        );
+                        self.notify_reader_text_view(cx);
+                        cx.notify();
                     }
                 }
             }
@@ -588,6 +596,7 @@ impl AppView {
             origin: (x as f64, y as f64),
             size: (w as f64, h as f64),
             scale: if scale > 0.0 { scale } else { 1.0 },
+            clip_rects: active_clip,
         };
         // 加载期底色跟随应用画布：暗色主题下原生 WebView 空文档不闪白。
         let canvas = self.palette.canvas.to_rgb();

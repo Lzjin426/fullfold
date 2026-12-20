@@ -9,11 +9,11 @@ use gpui_kit::component::v_flex;
 use gpui_kit::*;
 
 use crate::AppView;
-use crate::palette::{RADIUS_CONTROL, RADIUS_NOTIFICATION, RADIUS_PILL, inner_border_radius};
+use crate::palette::{RADIUS_CONTROL, RADIUS_PILL};
 use crate::platform::webview::{SnapshotState, VideoViewportProbe};
 use crate::ui::shared::modal_shell;
 use crate::ui::widgets::icon_el;
-use crate::ui::video::geometry::lightbox_video_box;
+use crate::ui::video::geometry::fit_video_box;
 use crate::ui::video::inline_chrome::{
     VideoBarSkin, VideoHostBarModel, render_video_host_bar,
 };
@@ -57,7 +57,8 @@ impl AppView {
         self.video.last_active_video = Some((item_id, video_id));
         self.video.active_video_resume_sec = resume;
         self.video.active_video_activated_gen = self.video.paint_gen;
-        self.video.active_video_autoscroll_pending = true;
+        self.video.active_video_offscreen = false;
+        self.video.video_synced_probe = VideoViewportProbe::default();
         self.video.video_rect_probe.set(VideoViewportProbe::default());
         self.notify_reader_text_view(cx);
         cx.notify();
@@ -73,9 +74,42 @@ impl AppView {
         let p = self.palette;
         let (vid_w, vid_h, poster_path, _title) =
             self.resolve_video_visual_meta(&item_id, &video_id);
-        let (box_w, box_h) =
-            lightbox_video_box(vid_w, vid_h, self.viewport_w, (self.viewport_h - 40.0).max(200.0));
         let supported = crate::snapshot_webview::video_webview_supported();
+        let target = crate::state::media_notes::MediaNoteTarget::video(
+            item_id.clone(),
+            video_id.clone(),
+        );
+        let target_current = self.media_notes_current_target().as_ref() == Some(&target);
+        let panel_open = target_current && self.media_notes.panel_open_for(&target);
+        let editor_open = target_current
+            && self
+                .media_notes
+                .editor
+                .as_ref()
+                .is_some_and(|editor| editor.target == target);
+        // 统一版式避让：顶部 60px 给关闭键，右侧给标注面板，底部给编辑浮卡；
+        // 视频面板始终落在剩余区域内，原生 WebView 不再压住任何 GPUI 浮层。
+        const SAFE_TOP: f32 = 60.0;
+        const EDGE_MARGIN: f32 = 16.0;
+        const BAR_H: f32 = 38.0;
+        let editor_reserve = if editor_open { 140.0 + 44.0 } else { 0.0 };
+        let panel_rect = if panel_open {
+            self.media_notes_panel_geometry()
+        } else {
+            None
+        };
+        let left = EDGE_MARGIN;
+        let right = panel_rect
+            .map(|rect| rect.x - crate::ui::media_notes_panel::MEDIA_NOTES_PANEL_GAP)
+            .unwrap_or(self.viewport_w - EDGE_MARGIN);
+        let avail_w = (right - left).max(160.0);
+        let avail_h = (self.viewport_h - SAFE_TOP - EDGE_MARGIN - editor_reserve - BAR_H)
+            .max(120.0);
+        let (box_w, box_h) = fit_video_box(vid_w, vid_h, avail_w, avail_h, window.scale_factor());
+        let panel_h = box_h + BAR_H;
+        let region_h = (self.viewport_h - SAFE_TOP - EDGE_MARGIN - editor_reserve).max(120.0);
+        let panel_x = left + ((avail_w - box_w) * 0.5).max(0.0);
+        let panel_y = SAFE_TOP + ((region_h - panel_h) * 0.5).max(0.0);
 
         // 播放态 canvas 探针每帧上报活跃视频矩形，宿主原位贴合原生 WebView。
         let probe_sink = self.video.video_rect_probe.clone();
@@ -105,13 +139,12 @@ impl AppView {
         .inset_0()
         .size_full();
 
-        let media_radius = inner_border_radius(RADIUS_NOTIFICATION, 1.0);
         let mut stage = div()
             .id("vlb:stage")
             .relative()
             .w(px(box_w))
             .h(px(box_h))
-            .bg(rgb(0x14161b))
+            .bg(rgb(0x181920))
             .overflow_hidden()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
 
@@ -121,7 +154,6 @@ impl AppView {
                     .absolute()
                     .inset_0()
                     .size_full()
-                    .rounded(px(media_radius))
                     .object_fit(ObjectFit::Contain)
                     .image_cache(&self.library.image_cache),
             );
@@ -223,10 +255,6 @@ impl AppView {
                     })
             })
             .unwrap_or((0, false));
-        let target = crate::state::media_notes::MediaNoteTarget::video(
-            item_id.clone(),
-            video_id.clone(),
-        );
         let notes = self.media_notes_video_bar_model(&target, box_w, fallback_duration);
         let current_sec = notes.display_ms() as f64 / 1000.0;
         let controls = render_video_host_bar(
@@ -250,10 +278,10 @@ impl AppView {
             cx.weak_entity(),
         );
 
+        // 视频承载面统一方角：面板、舞台与原生 WebView 同策略，不出现圆角/直角错配黑角。
         let panel = v_flex()
             .id("vlb:panel")
             .w(px(box_w))
-            .rounded(px(RADIUS_NOTIFICATION))
             .overflow_hidden()
             .bg(rgb(0x181920))
             .shadow(crate::ui::widgets::popup_shadow(p.is_dark))
@@ -262,12 +290,17 @@ impl AppView {
             .child(stage)
             .child(controls);
 
-        // 右上 34×34 玻璃圆形 X（挂在整屏遮罩上，对应样例 `.vclose top:12 right:12`）。
+        // 右上 34×34 玻璃圆形 X：窗口控制按钮在右侧时左移避让，且永远位于面板上方安全区。
+        let close_right = if crate::platform::caps().window_controls_on_right {
+            crate::WINDOW_CONTROLS_W + 8.0
+        } else {
+            12.0
+        };
         let close_btn = div()
             .id("vlb:close-circle")
             .absolute()
             .top(px(12.))
-            .right(px(12.))
+            .right(px(close_right))
             .w(px(34.))
             .h(px(34.))
             .rounded(px(RADIUS_PILL))
@@ -306,7 +339,13 @@ impl AppView {
                 )
                 .on_scroll(|_, _, cx| cx.stop_propagation())
                 .child(modal_shell::backdrop(backdrop_color))
-                .child(modal_shell::centered().child(panel))
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(panel_x))
+                        .top(px(panel_y))
+                        .child(panel),
+                )
                 .child(close_btn),
         )
     }

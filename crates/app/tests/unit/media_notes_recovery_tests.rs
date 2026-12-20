@@ -1431,7 +1431,7 @@ impl crate::snapshot_webview::NativeWebView for FakeVideoLive {
     fn set_rect(&self, _origin: (f64, f64), _size: (f64, f64), _scale: f32) -> Result<(), String> {
         Ok(())
     }
-    fn set_corner_radius(&self, _radius: Option<u32>) -> Result<(), String> {
+    fn set_clip_rects(&self, _rects: Option<&[(i32, i32, u32, u32)]>) -> Result<(), String> {
         Ok(())
     }
     fn set_visible(&self, _visible: bool) -> Result<(), String> {
@@ -3260,6 +3260,7 @@ fn video_ready_signal_required_for_controls_and_invalidated_on_page_change() {
             origin: (0.0, 0.0),
             size: (640.0, 360.0),
             scale: 1.0,
+            clip_rects: None,
             release_focus: false,
         }
     }

@@ -87,7 +87,8 @@ fn quicklook_image_fit_reserves_tool_margins_and_stays_centered_on_window() {
         let controls = [
             (20.0, 20.0, 34.0, 34.0),
             (
-                w - QUICKLOOK_IMAGE_CLOSE_INSET - QUICKLOOK_IMAGE_CLOSE_SIZE,
+                w - crate::ui::overlay::quicklook_close_right_inset()
+                    - QUICKLOOK_IMAGE_CLOSE_SIZE,
                 QUICKLOOK_IMAGE_CLOSE_INSET,
                 QUICKLOOK_IMAGE_CLOSE_SIZE,
                 QUICKLOOK_IMAGE_CLOSE_SIZE,

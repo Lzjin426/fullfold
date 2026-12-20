@@ -79,6 +79,8 @@ pub enum VideoIpcEvent {
     },
     /// 播放自然结束（触发宿主播完回调，如实况原位播放自动切回静态主图）。
     Ended { video_id: String },
+    /// 指针停在视频区域时的纵向滚动接力增量（逻辑像素，正值向下）。
+    Scroll { video_id: String, delta_y: f32 },
     /// 播放页脚本已完整执行并安装命令桥（带页面目标与代次，由宿主按挂载/代次校验）。
     Ready { video_id: String },
 }
@@ -177,6 +179,16 @@ fn parse_video_event(value: &serde_json::Value) -> Option<VideoIpcEvent> {
                 sec: valid_sec(value.get("sec")?)?,
             })
         }
+        "video-scroll" => {
+            let video_id = valid_vid(value.get("video_id")?)?;
+            let dy = value.get("dy")?.as_f64()?;
+            if !dy.is_finite() {
+                return None;
+            }
+            // 单次事件限幅，防止异常页面输入把正文甩飞。
+            let delta_y = dy.clamp(-2000.0, 2000.0) as f32;
+            Some(VideoIpcEvent::Scroll { video_id, delta_y })
+        }
         "video-ended" => Some(VideoIpcEvent::Ended {
             video_id: valid_vid(value.get("video_id")?)?,
         }),
@@ -271,9 +283,9 @@ v.addEventListener('dblclick',function(){{clearTimeout(clickTimer);}});"#
 <title>{title}</title>
 <style>
 *{{box-sizing:border-box;margin:0;padding:0}}
-html,body{{width:100%;height:100%;background:#0e1014;overflow:hidden}}
-#wrap{{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:#0e1014}}
-video{{width:100%;height:100%;max-width:100%;max-height:100%;object-fit:contain;background:#0e1014;outline:none;display:block}}
+html,body{{width:100%;height:100%;background:transparent;overflow:hidden}}
+#wrap{{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:transparent}}
+video{{width:100%;height:100%;max-width:100%;max-height:100%;object-fit:contain;object-position:center;background:transparent;outline:none;display:block}}
 #err{{position:fixed;left:0;right:0;bottom:18px;z-index:9;text-align:center;font:12px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei UI",sans-serif;color:#9b9b9f;display:none}}
 </style></head>
 <body>
@@ -304,6 +316,40 @@ function savePrefs(){{
 }}
 function applyResume(){{if(sought||!(resumeSec>0.05))return;sought=true;try{{if(!isFinite(v.duration)||resumeSec<Math.max(0,v.duration-0.5))v.currentTime=resumeSec;}}catch(e){{}}}}
 function togglePlay(){{if(v.paused){{v.play().catch(function(){{}});}}else{{v.pause();}}}}
+// 容器已按物理像素围绕真实比例贴合；仅剩亚像素取整误差时直接铺满避免 contain 留出底色细线，
+// 极端比例（例如元数据钳制）仍保留 contain 不裁切真实画面。
+function syncFit(){{
+  if(!v.style||!v.videoWidth||!v.videoHeight)return;
+  var cw=v.clientWidth,ch=v.clientHeight;
+  if(cw<1||ch<1)return;
+  var ca=cw/ch,va=v.videoWidth/v.videoHeight;
+  var close=Math.abs(ca-va)<=Math.max(0.01,va*0.02);
+  v.style.objectFit=close?'fill':'contain';
+}}
+window.addEventListener('resize',syncFit);
+// 原生 WebView 盖在 GPUI 正文之上时，指针停在视频区域的滚轮/触控板滚动改为回传宿主，
+// 由宿主驱动正文滚动；视频页自身不滚动、不暂停、不重载。
+var wheelAccum=0,wheelQueued=false;
+function flushWheel(){{
+  wheelQueued=false;
+  var dy=wheelAccum;wheelAccum=0;
+  if(!isFinite(dy)||Math.abs(dy)<0.1)return;
+  ipc({{type:'video-scroll',dy:Math.max(-600,Math.min(600,dy))}});
+}}
+window.addEventListener('wheel',function(e){{
+  if(e.ctrlKey)return;
+  var dy=e.deltaY||0;
+  if(e.deltaMode===1)dy*=33;
+  else if(e.deltaMode===2)dy*=Math.max(120,window.innerHeight||600);
+  if(!isFinite(dy)||dy===0)return;
+  e.preventDefault();
+  wheelAccum=Math.max(-1200,Math.min(1200,wheelAccum+dy));
+  if(!wheelQueued){{
+    wheelQueued=true;
+    if(window.requestAnimationFrame)window.requestAnimationFrame(flushWheel);
+    else setTimeout(flushWheel,16);
+  }}
+}},{{passive:false}});
 function seekBy(d){{if(!isFinite(v.duration))return;v.currentTime=Math.max(0,Math.min(v.duration,v.currentTime+d));sendProg(true);}}
 function adjustVol(d){{var nv=Math.max(0,Math.min(100,Math.round(v.volume*100)+d));v.volume=nv/100;v.muted=nv===0;savePrefs();}}
 function toggleMute(){{if(v.muted){{v.muted=false;if(v.volume===0)v.volume=0.5;}}else{{v.muted=true;}}savePrefs();}}
@@ -374,12 +420,14 @@ v.addEventListener('error',function(){{err.style.display='block';}});
 v.addEventListener('play',function(){{postState();}});
 v.addEventListener('loadedmetadata',function(){{
   applyResume();
+  syncFit();
   if(v.videoWidth>0&&v.videoHeight>0){{ipc({{type:'video-meta',width:v.videoWidth,height:v.videoHeight,duration_ms:isFinite(v.duration)?Math.round(v.duration*1000):0}});}}
   postState();
   if({want_play})v.play().catch(function(){{}});
 }},{{once:true}});
 if(v.readyState>=1){{
   applyResume();
+  syncFit();
   if(v.videoWidth>0&&v.videoHeight>0){{ipc({{type:'video-meta',width:v.videoWidth,height:v.videoHeight,duration_ms:isFinite(v.duration)?Math.round(v.duration*1000):0}});}}
   postState();
 }}

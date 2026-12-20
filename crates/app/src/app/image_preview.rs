@@ -24,6 +24,10 @@ impl AppView {
         let frame = crate::motion::overlay_frame(prog);
         let (_, _, card_w, card_h) =
             crate::ui::overlay::quicklook_card_rect(self.viewport_w, self.viewport_h);
+        let controls_pad = crate::ui::overlay::window_controls_overlap_pad(
+            self.viewport_w,
+            (self.viewport_w + card_w) * 0.5,
+        );
         let header_h = 44.0;
         let actual_mode = self.image_preview_is_actual();
         let zoom_text = self.image_preview_zoom_text();
@@ -71,6 +75,7 @@ impl AppView {
             .flex_shrink_0()
             .h(px(header_h))
             .px(px(12.))
+            .pr(px(12.0 + controls_pad))
             .gap(px(6.))
             .items_center()
             .border_b_1()

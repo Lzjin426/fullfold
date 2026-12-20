@@ -74,8 +74,10 @@ pub(crate) struct VideoState {
     pub active_video_resume_sec: Option<f64>,
     /// 激活当帧的 `paint_gen`，用于区分「尚未首帧绘制」与「已滚出虚拟列表」。
     pub active_video_activated_gen: u64,
-    /// 激活后若视频块仅部分露出可视区，首帧自动滚动进视口一次（避免点击后立刻被越界守卫卸载）。
-    pub active_video_autoscroll_pending: bool,
+    /// 原位视频当前是否完全滚出滚动视口 / 本帧未绘制（仅隐藏原生层，不卸载播放器）。
+    pub active_video_offscreen: bool,
+    /// 上一次同步给原生层使用的视频几何探针（用于判断是否需要补一帧落位最新裁剪）。
+    pub video_synced_probe: VideoViewportProbe,
     /// 内嵌播放启动前/启动期的错误提示（如本地文件失联或原生播放器初始化失败），供原位卡片展示兜底入口。
     pub inline_play_error: Option<(VideoKey, String)>,
     /// 最近一次活跃视频键（接收卸载瞬间晚到的 `pagehide` 进度回传）。
@@ -137,7 +139,8 @@ impl Default for VideoState {
             active_video: None,
             active_video_resume_sec: None,
             active_video_activated_gen: 0,
-            active_video_autoscroll_pending: false,
+            active_video_offscreen: false,
+            video_synced_probe: VideoViewportProbe::default(),
             inline_play_error: None,
             last_active_video: None,
             resume_sec: HashMap::new(),
@@ -289,7 +292,8 @@ impl VideoState {
         self.last_active_video = Some(key);
         self.active_video_resume_sec = resume;
         self.active_video_activated_gen = self.paint_gen;
-        self.active_video_autoscroll_pending = true;
+        self.active_video_offscreen = false;
+        self.video_synced_probe = VideoViewportProbe::default();
         self.inline_play_error = None;
         self.playback_sec = resume.unwrap_or(0.0);
         self.playback_duration_ms = 0;
@@ -301,7 +305,8 @@ impl VideoState {
     pub(crate) fn deactivate_video(&mut self) {
         self.active_video = None;
         self.active_video_resume_sec = None;
-        self.active_video_autoscroll_pending = false;
+        self.active_video_offscreen = false;
+        self.video_synced_probe = VideoViewportProbe::default();
         self.inline_play_error = None;
         self.playback_sec = 0.0;
         self.playback_duration_ms = 0;

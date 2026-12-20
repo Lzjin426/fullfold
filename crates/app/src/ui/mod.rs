@@ -14,6 +14,7 @@ pub mod image_pick;
 pub mod image_viewer;
 pub mod inspector;
 pub mod media_notes;
+pub mod media_notes_panel;
 pub mod menu;
 pub mod metrics;
 pub mod notifications;

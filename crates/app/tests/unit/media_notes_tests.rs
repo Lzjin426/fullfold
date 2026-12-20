@@ -450,3 +450,24 @@ fn video_pause_capture_js_acknowledges_zero_and_paused_with_node() {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+
+#[::core::prelude::v1::test]
+fn media_notes_panel_geometry_reserves_top_safe_band() {
+    use crate::ui::image_viewer::ViewerRect;
+    use crate::ui::media_notes_panel::{MEDIA_NOTES_PANEL_TOP_SAFE, media_notes_panel_rect};
+
+    let area = ViewerRect::new(0.0, 0.0, 1280.0, 800.0);
+    let panel = media_notes_panel_rect(1280.0, 800.0, area, true);
+    assert!(
+        panel.y >= area.y + MEDIA_NOTES_PANEL_TOP_SAFE,
+        "右侧标注面板必须避开顶部关闭键/角落按钮安全带"
+    );
+    assert!(panel.x + panel.w <= 1280.0 - 8.0);
+    assert!(panel.y + panel.h <= 800.0 - 12.0);
+
+    let small = media_notes_panel_rect(420.0, 300.0, ViewerRect::new(0.0, 0.0, 420.0, 300.0), true);
+    assert!(small.w >= 180.0 && small.h >= 120.0);
+    assert!(small.y >= 60.0, "小视口下仍优先避让顶部安全带");
+    assert!(small.y + small.h <= 300.0);
+}

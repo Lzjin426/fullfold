@@ -1,4 +1,4 @@
-//! Windows 原生内嵌 WebView 后端（WebView2 + Win32 圆角子窗口裁剪）。
+//! Windows 原生内嵌 WebView 后端（WebView2 + Win32 原生裁剪区域）。
 
 use std::path::PathBuf;
 
@@ -14,7 +14,7 @@ pub(super) fn capture_freeze_supported() -> bool {
 pub(crate) struct Live {
     webview: wry::WebView,
     _context: wry::WebContext,
-    /// wry 创建的 `WRY_WEBVIEW` 子窗口 HWND；0 = 未找到，圆角跳过。
+    /// wry 创建的 `WRY_WEBVIEW` 子窗口 HWND；0 = 未找到，裁剪跳过。
     child_hwnd: isize,
 }
 
@@ -30,8 +30,8 @@ impl NativeWebView for Live {
             .map_err(|e| e.to_string())
     }
 
-    fn set_corner_radius(&self, radius: Option<u32>) -> Result<(), String> {
-        set_child_round_region(self.child_hwnd, radius)
+    fn set_clip_rects(&self, rects: Option<&[(i32, i32, u32, u32)]>) -> Result<(), String> {
+        set_child_clip_region(self.child_hwnd, rects)
     }
 
     fn set_visible(&self, visible: bool) -> Result<(), String> {
@@ -105,35 +105,45 @@ fn find_webview_child(parent_hwnd: isize) -> isize {
     }
 }
 
-fn set_child_round_region(hwnd: isize, radius: Option<u32>) -> Result<(), String> {
+fn set_child_clip_region(
+    hwnd: isize,
+    rects: Option<&[(i32, i32, u32, u32)]>,
+) -> Result<(), String> {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::Graphics::Gdi::{
-        CreateRoundRectRgn, DeleteObject, SetWindowRgn, HGDIOBJ,
+        CombineRgn, CreateRectRgn, DeleteObject, SetWindowRgn, HGDIOBJ, RGN_OR,
     };
-    use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
     if hwnd == 0 {
         return Ok(());
     }
     let hwnd = HWND(hwnd as *mut core::ffi::c_void);
     unsafe {
-        if let Some(radius) = radius.filter(|value| *value > 0) {
-            let mut client = windows::Win32::Foundation::RECT::default();
-            GetClientRect(hwnd, &mut client).map_err(|e| e.to_string())?;
-            if client.right <= 0 || client.bottom <= 0 {
-                return Ok(());
-            }
-            let diameter = (radius as i32).saturating_mul(2);
-            let region =
-                CreateRoundRectRgn(0, 0, client.right + 1, client.bottom + 1, diameter, diameter);
-            if region.is_invalid() {
-                return Err("CreateRoundRectRgn 失败".to_string());
-            }
-            if SetWindowRgn(hwnd, Some(region), true) == 0 {
-                let _ = DeleteObject(HGDIOBJ(region.0));
-                return Err("SetWindowRgn 失败".to_string());
-            }
-        } else {
+        let Some(rects) = rects else {
             let _ = SetWindowRgn(hwnd, None, true);
+            return Ok(());
+        };
+        let mut combined = if rects.is_empty() {
+            CreateRectRgn(0, 0, 0, 0)
+        } else {
+            let (x, y, w, h) = rects[0];
+            CreateRectRgn(x, y, x.saturating_add(w as i32), y.saturating_add(h as i32))
+        };
+        if combined.is_invalid() {
+            return Err("CreateRectRgn 失败".to_string());
+        }
+        for &(x, y, w, h) in rects.iter().skip(1) {
+            let piece =
+                CreateRectRgn(x, y, x.saturating_add(w as i32), y.saturating_add(h as i32));
+            if piece.is_invalid() {
+                let _ = DeleteObject(HGDIOBJ(combined.0));
+                return Err("CreateRectRgn 失败".to_string());
+            }
+            let _ = CombineRgn(Some(combined), Some(piece), None, RGN_OR);
+            let _ = DeleteObject(HGDIOBJ(piece.0));
+        }
+        if SetWindowRgn(hwnd, Some(combined), true) == 0 {
+            let _ = DeleteObject(HGDIOBJ(combined.0));
+            return Err("SetWindowRgn 失败".to_string());
         }
     }
     Ok(())

@@ -143,7 +143,7 @@ pub(crate) fn legacy_video_prefix(item: &Item, markdown: &str) -> String {
     out
 }
 
-/// 计算原位视频块固定高度（防跳动 + 竖屏视频装进一屏 + 全比例零黑边）。
+/// 计算原位视频块固定高度（防跳动 + 竖屏视频装进一屏 + 物理像素贴合）。
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn video_block_height(
     width: u32,
@@ -151,8 +151,9 @@ pub(crate) fn video_block_height(
     content_w: f32,
     viewport_h: f32,
     scroll_h: Option<f32>,
+    scale: f32,
 ) -> f32 {
-    crate::ui::video::inline_video_box(width, height, content_w, viewport_h, scroll_h).1
+    crate::ui::video::inline_video_box(width, height, content_w, viewport_h, scroll_h, scale).1
 }
 
 /// 解析视频专属本地封面（绝不串用文章配图 `item.cover`；旧单槽 `v0` 由 `effective_videos()` 自带 `poster`）。
@@ -326,6 +327,7 @@ impl MarkdownPlugin for VideoBlockPlugin {
         let Some(app_entity) = self.weak.upgrade() else {
             return div().into_any_element();
         };
+        let scale = window.scale_factor();
         let snap = {
             let app = app_entity.read(cx);
             let Some(clip) = app.clip_reader.as_ref() else {
@@ -401,6 +403,7 @@ impl MarkdownPlugin for VideoBlockPlugin {
                 self.content_w,
                 app.viewport_h,
                 scroll_h,
+                scale,
             );
             let ratio_tag = crate::ui::video::aspect_label(eff_w, eff_h);
             let note_target = crate::state::media_notes::MediaNoteTarget::video(
@@ -469,10 +472,9 @@ fn render_video_block(
     let (weak_rclick, rcid, rcvid, rc_first) =
         (weak.clone(), item_id.clone(), vid.clone(), snap.is_first_video);
 
-    // 原生播放窗口为直角。静息时只让舞台和封面着色，避免下层直角底露出。
+    // 视频承载面统一方角策略：GPUI 舞台与原生 WebView 都不做圆角（单一真相源）。
     // 不给舞台套边框，否则会挤掉两像素宽度，破坏按视频比例算出的尺寸。
     let playing_inline = snap.is_active && ready && supported;
-    let stage_radius = if playing_inline { 0.0 } else { RADIUS_CONTROL };
     let mut block = v_flex().w(px(snap.block_w)).max_w_full();
 
     let mut stage = div()
@@ -480,8 +482,7 @@ fn render_video_block(
         .relative()
         .w_full()
         .h(px(snap.block_h))
-        .rounded(px(stage_radius))
-        .bg(rgb(0x14161b))
+        .bg(if playing_inline { p.canvas } else { rgb(0x14161b).into() })
         .overflow_hidden()
         .on_mouse_down(MouseButton::Right, move |ev: &MouseDownEvent, _, cx| {
             cx.stop_propagation();
@@ -504,7 +505,6 @@ fn render_video_block(
                 .absolute()
                 .inset_0()
                 .size_full()
-                .rounded(px(stage_radius))
                 .object_fit(ObjectFit::Cover),
         );
     }
