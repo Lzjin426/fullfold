@@ -31,7 +31,7 @@ cd extension && npm ci && npm test && npm run build
 - **桌面预览用 `quick`**。应用代码轻度优化并开启增量编译，依赖保留完整优化。同一工作区尽量复用相同的编译档、目标和功能开关，保留本地增量缓存。
 - **开发环境隔离**。`quick` 预览以 **Fullfold Dev** 身份运行（标题 `[DEV]`、独立 `fullfold-dev` 配置和日志、桥端口 `47810–47819`、关闭自动更新）。需要验证完整应用包时用 §5 的打包脚本。GitHub 的正式发布流程使用 `dist`。
 - **扩展开发版与正式版隔离**。`npm run build` 等同 `npm run build:dev`，产出开发版并刷新 `extension/dist-dev/`：清单名称为「Fullfold捕获（开发版）」/「Fullfold Capture (Dev)」、使用 `extension/config/dev-icons/`、写入固定开发公钥（独立扩展 ID，可与正式版并存）和带内容指纹的 `version_name`。`npm run build:release` 产出无开发标记的正式版并刷新 `extension/dist-release/`，仅由 `scripts/package_release.sh --only-ext` 在正式发版时调用。日常开发保持 `manifest.json` / `package.json` / `package-lock.json` 不升号；只有明确正式发版才 patch +1。`extension/dist-dev/` 与 `extension/dist-release/` 是本地对照快照，已被忽略且禁止入库。
-- **日常验证按改动范围执行**（编译 + 相关测试 + 必要的真样本核验），不跑全量 `check.py`；`.github/workflows/ci.yml` 仅支持手动 `workflow_dispatch`，PR 不会自动触发云端 CI。
+- **日常验证按改动范围执行**（编译 + 相关测试 + 必要的真样本核验），不跑全量 `check.py`；`.github/workflows/ci.yml` 会在 PR 和合并到 `main` 时自动运行三端检查。`main` 必须通过这些检查后才能合并。
 - Windows 若 `%TEMP%` 含空格，`scripts/check.py` 会自动为子进程切换无空格临时目录；手工验证须把 `APPDATA` / `LOCALAPPDATA` / `HOME` 指向临时隔离目录。
 
 ## 3. 门禁脚本与提交钩子
@@ -98,7 +98,7 @@ rustc-wrapper = "sccache"
 
 1. **同步版本和文案**。用 `python3 scripts/version_assets.py --set x.y.z` 同步桌面版本、安装器、发布配置和官网直链。按[版本更新记录模板](docs/RELEASE-NOTES.md)的「新增 / 改进 / 修复 / 移除」分类补齐双语 README 与应用内更新文案，将 README 中旧版本条目压到 3 行以内。
 2. **确定扩展版本**。扩展与技能包独立编号。仅当本次包含扩展发布时，同步将 `extension/public/manifest.json`、`extension/package.json`、`extension/package-lock.json` 的版本提升到 `release/extension-version.json` 中已发布基线的下一个补丁号。只发桌面端时，扩展沿用已发布基线，工作流跳过扩展打包。
-3. **推送正式标签**。在 `chore(release): v<版本>` 提交上打 `v<版本>` 标签并推送。GitHub 的 `.github/workflows/release.yml` 自动执行仓库检查、测试、三端编译和打包，成功后发布安装包、校验文件 `SHA256SUMS.txt` 和本次发布的扩展包。等待该工作流完成；任一端失败时查明原因，在 `main` 修复后把标签重指到新提交再推送（未发布 Release 前可移动标签），无需额外先跑一轮三端预检。
+3. **推送正式标签**。在已经通过 `main` 合并检查的 `chore(release): v<版本>` 提交上打 `v<版本>` 标签并推送。GitHub 的 `.github/workflows/release.yml` 只执行版本检查、三端编译打包、产物自检和发布，不重复跑合并时已经完成的全量测试。这样每个提交只做一次跨平台测试，发版阶段只验证最终安装包本身。
 4. **完成发布记录**。确认公开 Release、应有的下载包和校验文件已上线，将更新文案写入 Release。扩展随包发布后，核对包内版本并更新 `release/extension-version.json` 的 `published_version`。商店等独立资产见 [仓库外发版资产清单](docs/RELEASE-ASSETS.md)。
 
 单独的本地全量 `scripts/check.py`、`scripts/release_checklist.py` 和人工真机验收只在明确要求时执行。需要验收时，按改动范围生成检查单，并用临时配置和样本库记录结果。
