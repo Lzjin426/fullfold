@@ -98,6 +98,24 @@ export async function saveToken(token: string, edition?: BridgeEdition): Promise
   await chrome.storage.local.set({ [tokenKeyFor(resolved)]: token });
 }
 
+export interface StoredToken {
+  token: string;
+  edition: BridgeEdition;
+}
+
+/**
+ * 桌面端不可达时仍要能本地断开：扫描正式版/开发版与旧版统一 key，
+ * 找到任意一个本浏览器已保存的 token（不探测桌面端）。
+ */
+export async function loadAnyToken(): Promise<StoredToken | null> {
+  for (const edition of ['release', 'dev'] as const) {
+    const token = readStoredToken((await chrome.storage.local.get(tokenKeyFor(edition)))[tokenKeyFor(edition)]);
+    if (token) return { token, edition };
+  }
+  const legacy = readStoredToken((await chrome.storage.local.get(TOKEN_KEY))[TOKEN_KEY]);
+  return legacy ? { token: legacy, edition: 'unknown' } : null;
+}
+
 export async function clearToken(edition?: BridgeEdition): Promise<void> {
   if (edition === undefined) {
     for (const key of [RELEASE_TOKEN_KEY, DEV_TOKEN_KEY, TOKEN_KEY]) {

@@ -255,6 +255,15 @@ export async function startMockBridge(options = {}) {
       return sendJson(res, 401, { error: 'bad_code' });
     }
 
+    if (req.method === 'POST' && pathname === '/v1/disconnect') {
+      const token = tokenFrom(req);
+      if (!token || !tokens.has(token)) {
+        return sendJson(res, 401, { error: 'unauthorized' });
+      }
+      tokens.delete(token);
+      return sendNoContent(res);
+    }
+
     if (
       pathname === '/v1/status' ||
       pathname === '/v1/capture' ||

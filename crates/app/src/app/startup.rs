@@ -381,7 +381,7 @@ impl AppView {
             shortcut_query: String::new(), shortcut_search,
             settings_ime_esc_consumed: std::rc::Rc::new(std::cell::Cell::new(false)),
             shortcut_recording: None, shortcut_conflict: None, shortcut_recording_error: None,
-            settings_ext_manage: false, settings_conn_manage: None,
+            settings_ext_manage: false, settings_ext_disconnect: None, settings_conn_manage: None,
             bounds_saved: saved_window_bounds(window, cx), bounds_pending: None, bounds_debounce_active: false,
             },
             pair_connected: false,

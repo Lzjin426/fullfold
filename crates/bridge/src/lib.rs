@@ -339,6 +339,16 @@ impl BridgeHandle {
         Ok(())
     }
 
+    /// 网页演示没有已连接浏览器。
+    pub fn connected_browsers(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// 网页演示没有可单独断开的浏览器会话。
+    pub fn revoke_browser_tokens(&self, _browser: &str) -> Result<bool, String> {
+        Ok(false)
+    }
+
     /// 网页演示没有已配对授权。
     pub fn has_active_tokens(&self) -> bool {
         false
@@ -460,6 +470,34 @@ impl BridgeHandle {
         )
     }
 
+    /// 当前持有有效 token 的浏览器标识列表（去重排序）；旧版未归属 token 归入 `other`。
+    pub fn connected_browsers(&self) -> Vec<String> {
+        self.tokens.connected_browsers()
+    }
+
+    /// 单独断开指定浏览器：吊销该浏览器的全部 token，不影响其他浏览器与版本记录。
+    ///
+    /// 与「清除全部」/自动配对保持同一锁顺序 `pair → requests → tokens`；持久化失败时
+    /// 回滚内存授权并返回错误。最后一个授权被撤销时复位配对码「已使用」状态，方便直接重新配对。
+    pub fn revoke_browser_tokens(&self, browser: &str) -> Result<bool, String> {
+        let mut pair = self
+            .pair
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _requests = self
+            .pair_requests
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let removed = self
+            .tokens
+            .revoke_browser(browser)
+            .map_err(|error| error.to_string())?;
+        if removed && self.tokens.snapshot().is_empty() {
+            pair.reset_used();
+        }
+        Ok(removed)
+    }
+
     /// 当前内存中是否仍有已配对授权 token（供 App 按实际授权同步徽标）。
     pub fn has_active_tokens(&self) -> bool {
         !self.tokens.snapshot().is_empty()
@@ -532,12 +570,12 @@ fn clear_all_state(
     let mut registry = extension
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let previous_tokens = tokens.snapshot();
+    let previous_tokens = tokens.snapshot_entries();
     tokens.revoke_all().map_err(|error| error.to_string())?;
     if let Err(clear_error) = registry.clear() {
         // 记录写盘失败时把已撤销的 token 恢复；恢复写盘也失败时如实反馈，
         // 不能只报记录错误而掩盖授权可能已被撤销。
-        return Err(match tokens.replace(previous_tokens) {
+        return Err(match tokens.replace_entries(previous_tokens) {
             Ok(()) => clear_error,
             Err(restore_error) => {
                 // token 已被撤销且无法恢复：作废配对请求槽，避免之后轮询到失效凭据。
@@ -597,7 +635,7 @@ fn approve_pair_request_state(
     let (browser, version) = requests
         .approve(request_id, token.clone())
         .map_err(|error| error.to_string())?;
-    if let Err(error) = tokens.add(&token) {
+    if let Err(error) = tokens.add_for_browser(&token, &browser) {
         // token 没有落盘：恢复待确认，避免留下已批准却拿不到 token 的终态。
         requests.cancel_approval(request_id);
         return Err(error.to_string());

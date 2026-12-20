@@ -532,6 +532,273 @@ fn records_browsers_separately_and_falls_back_to_user_agent() {
     assert_eq!(info.browsers["firefox"].version.as_deref(), Some("0.2.1"));
 }
 
+fn pair_browser_token(addr: SocketAddr, code: &str, browser: &str) -> String {
+    let body = serde_json::to_vec(&json!({"code": code, "browser": browser})).unwrap();
+    let response = raw_request(
+        addr,
+        "POST",
+        "/v1/pair",
+        None,
+        &[("X-Fullfold-Browser", browser)],
+        Some(&body),
+    );
+    assert_eq!(status_code(&response), 200, "配对失败：{response}");
+    let body = response.split_once("\r\n\r\n").expect("缺少 body").1;
+    serde_json::from_str::<serde_json::Value>(body).unwrap()["token"]
+        .as_str()
+        .expect("配对响应缺少 token")
+        .to_string()
+}
+
+#[test]
+fn per_browser_revoke_only_affects_target_browser_and_survives_restart() {
+    let dir = tempfile::tempdir().expect("临时目录");
+    let token_path = fullfold_bridge::token_path_for(dir.path());
+    let reports_file = fullfold_bridge::reports_path(dir.path().join("config"));
+    let (tx, _rx) = mpsc::channel();
+    let handle = start_with_paths("123456", Some(token_path.clone()), reports_file.clone(), tx);
+    let addr = handle.addr();
+
+    let chrome_token = pair_browser_token(addr, "123456", "chrome");
+    handle.set_pair_code("654321").unwrap();
+    let edge_token = pair_browser_token(addr, "654321", "edge");
+    assert_eq!(report(addr, &chrome_token, "chrome", "0.2.9"), 200);
+    assert_eq!(report(addr, &edge_token, "edge", "0.2.9"), 200);
+    assert_eq!(handle.connected_browsers(), vec!["chrome", "edge"]);
+    assert!(handle.has_active_tokens());
+
+    // 只断开 Chrome：Chrome 凭据立即失效，Edge 凭据与历史记录均不受影响。
+    assert!(handle.revoke_browser_tokens("chrome").expect("断开 Chrome 应成功"));
+    assert_eq!(handle.connected_browsers(), vec!["edge"]);
+    assert!(handle.has_active_tokens());
+    assert_eq!(report(addr, &chrome_token, "chrome", "0.2.9"), 401);
+    assert_eq!(report(addr, &edge_token, "edge", "0.2.9"), 200);
+    let info = handle.extension_info();
+    assert_eq!(info.browsers["chrome"].version.as_deref(), Some("0.2.9"), "断开不得清掉历史记录/版本提示");
+    assert_eq!(info.browsers["edge"].version.as_deref(), Some("0.2.9"));
+    // 重复断开/不存在的浏览器返回 false，不误报也不影响现有授权。
+    assert!(!handle.revoke_browser_tokens("chrome").expect("重复断开应幂等"));
+    assert!(!handle.revoke_browser_tokens("firefox").expect("不存在的浏览器应返回 false"));
+    assert!(!handle.revoke_browser_tokens("../evil").expect("非法标识应返回 false"));
+    assert_eq!(report(addr, &edge_token, "edge", "0.2.9"), 200);
+
+    // 重启后仍只保留 Edge 的授权与归属。
+    drop(handle);
+    let (tx2, _rx2) = mpsc::channel();
+    let reloaded = start_with_paths("111111", Some(token_path.clone()), reports_file.clone(), tx2);
+    assert_eq!(reloaded.connected_browsers(), vec!["edge"]);
+    assert_eq!(report(reloaded.addr(), &chrome_token, "chrome", "0.2.9"), 401);
+    assert_eq!(report(reloaded.addr(), &edge_token, "edge", "0.2.9"), 200);
+    let persisted: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&token_path).unwrap()).unwrap();
+    assert_eq!(persisted["browsers"][&edge_token], "edge");
+    assert!(persisted["browsers"].get(&chrome_token).is_none());
+
+    // 断开后可以重新配对 Chrome，重新出现且不回滚 Edge。
+    let fresh_chrome = pair_browser_token(reloaded.addr(), "111111", "chrome");
+    assert_eq!(report(reloaded.addr(), &fresh_chrome, "chrome", "0.2.9"), 200);
+    assert_eq!(reloaded.connected_browsers(), vec!["chrome", "edge"]);
+}
+
+#[test]
+fn auto_pair_approval_binds_browser_and_last_browser_revoke_resets_pair_code() {
+    let dir = tempfile::tempdir().expect("临时目录");
+    let token_path = fullfold_bridge::token_path_for(dir.path());
+    let reports_file = fullfold_bridge::reports_path(dir.path().join("config"));
+    let (tx, _rx) = mpsc::channel();
+    let handle = start_with_paths("123456", Some(token_path), reports_file, tx);
+    let addr = handle.addr();
+
+    // 方案 A 自动配对批准后 token 直接归属请求浏览器。
+    let create = serde_json::to_vec(&json!({
+        "request_id": "req-browser-0001",
+        "browser": "chrome",
+        "extension_version": "0.2.11",
+    }))
+    .unwrap();
+    let response = raw_request(
+        addr,
+        "POST",
+        "/v1/pair/request",
+        None,
+        &[
+            ("Origin", "chrome-extension://abcdefghijklmnop"),
+            ("X-Fullfold-Browser", "chrome"),
+        ],
+        Some(&create),
+    );
+    assert_eq!(status_code(&response), 202, "{response}");
+    handle.approve_pair_request("req-browser-0001").expect("批准应成功");
+    let poll = raw_request(
+        addr,
+        "GET",
+        "/v1/pair/request/req-browser-0001",
+        None,
+        &[
+            ("Origin", "chrome-extension://abcdefghijklmnop"),
+            ("X-Fullfold-Browser", "chrome"),
+        ],
+        None,
+    );
+    let body = poll.split_once("\r\n\r\n").unwrap().1;
+    let auto_token = serde_json::from_str::<serde_json::Value>(body).unwrap()["token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(handle.connected_browsers(), vec!["chrome"]);
+    assert_eq!(report(addr, &auto_token, "chrome", "0.2.11"), 200);
+
+    // 手工配对（用完配对码）再断开全部后，配对码「已使用」状态复位，可直接重新配对。
+    handle.set_pair_code("222222").unwrap();
+    let chrome_token = pair_browser_token(addr, "222222", "chrome");
+    assert_eq!(report(addr, &chrome_token, "chrome", "0.2.11"), 200);
+    assert_eq!(report(addr, &auto_token, "chrome", "0.2.11"), 200);
+    assert!(handle.pair_code().used);
+    assert!(handle.revoke_browser_tokens("chrome").expect("断开应成功"));
+    assert!(!handle.has_active_tokens());
+    assert!(handle.connected_browsers().is_empty());
+    assert!(!handle.pair_code().used, "最后一个连接断开后应复位配对码已使用状态");
+    assert_eq!(report(addr, &chrome_token, "chrome", "0.2.11"), 401);
+    assert_eq!(report(addr, &auto_token, "chrome", "0.2.11"), 401);
+    // 同一配对码可直接重新配对。
+    let again = pair_browser_token(addr, "222222", "chrome");
+    assert_eq!(report(addr, &again, "chrome", "0.2.11"), 200);
+}
+
+#[test]
+fn self_disconnect_endpoint_revokes_only_presented_token() {
+    let dir = tempfile::tempdir().expect("临时目录");
+    let token_path = fullfold_bridge::token_path_for(dir.path());
+    let reports_file = fullfold_bridge::reports_path(dir.path().join("config"));
+    let (tx, _rx) = mpsc::channel();
+    let handle = start_with_paths("123456", Some(token_path), reports_file, tx);
+    let addr = handle.addr();
+    let chrome_token = pair_browser_token(addr, "123456", "chrome");
+    handle.set_pair_code("654321").unwrap();
+    let edge_token = pair_browser_token(addr, "654321", "edge");
+    assert_eq!(report(addr, &chrome_token, "chrome", "0.2.11"), 200);
+    assert_eq!(report(addr, &edge_token, "edge", "0.2.11"), 200);
+
+    // 无鉴权、错误 token 与错误方法全部拒绝。
+    let missing = raw_request(addr, "POST", "/v1/disconnect", None, &[], Some(b""));
+    assert_eq!(status_code(&missing), 401);
+    let wrong = raw_request(
+        addr,
+        "POST",
+        "/v1/disconnect",
+        Some(&"0".repeat(64)),
+        &[],
+        Some(b""),
+    );
+    assert_eq!(status_code(&wrong), 401);
+    let wrong_method = raw_request(addr, "GET", "/v1/disconnect", Some(&chrome_token), &[], None);
+    assert_eq!(status_code(&wrong_method), 405);
+
+    let ok = raw_request(
+        addr,
+        "POST",
+        "/v1/disconnect",
+        Some(&chrome_token),
+        &[],
+        Some(b""),
+    );
+    assert_eq!(status_code(&ok), 204, "{ok}");
+    assert_eq!(report(addr, &chrome_token, "chrome", "0.2.11"), 401);
+    assert_eq!(report(addr, &edge_token, "edge", "0.2.11"), 200);
+    assert_eq!(handle.connected_browsers(), vec!["edge"]);
+    assert!(
+        handle.extension_info().browsers.contains_key("chrome"),
+        "自断开只撤销授权，保留浏览器历史记录"
+    );
+    // 再次用同一 token 断开已失效 → 401。
+    let again = raw_request(
+        addr,
+        "POST",
+        "/v1/disconnect",
+        Some(&chrome_token),
+        &[],
+        Some(b""),
+    );
+    assert_eq!(status_code(&again), 401);
+}
+
+#[test]
+fn legacy_unbound_tokens_bind_to_browser_and_remain_revocable() {
+    let dir = tempfile::tempdir().expect("临时目录");
+    let token_path = fullfold_bridge::token_path_for(dir.path());
+    let reports_file = fullfold_bridge::reports_path(dir.path().join("config"));
+    let chrome_token = "a".repeat(64);
+    let edge_token = "b".repeat(64);
+    std::fs::create_dir_all(token_path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &token_path,
+        format!(
+            r#"{{"schema_version":1,"tokens":["{chrome_token}","{edge_token}"]}}"#
+        ),
+    )
+    .unwrap();
+    let (tx, _rx) = mpsc::channel();
+    let handle = start_with_paths(
+        "123456",
+        Some(token_path.clone()),
+        reports_file.clone(),
+        tx,
+    );
+    let addr = handle.addr();
+
+    // 旧文件没有归属：先归入 other，仍可单独断开。
+    assert_eq!(handle.connected_browsers(), vec!["other"]);
+    assert_eq!(report(addr, &chrome_token, "chrome", "0.2.9"), 200);
+    assert_eq!(
+        handle.connected_browsers(),
+        vec!["chrome".to_string(), "other".to_string()],
+        "首次带浏览器标识的鉴权请求必须补写归属"
+    );
+
+    drop(handle);
+    let (tx2, _rx2) = mpsc::channel();
+    let reloaded = start_with_paths("111111", Some(token_path.clone()), reports_file, tx2);
+    assert_eq!(
+        reloaded.connected_browsers(),
+        vec!["chrome".to_string(), "other".to_string()],
+        "补写的归属必须持久化"
+    );
+    assert!(reloaded.revoke_browser_tokens("chrome").expect("断开 Chrome 应成功"));
+    assert_eq!(report(reloaded.addr(), &chrome_token, "chrome", "0.2.9"), 401);
+    assert_eq!(reloaded.connected_browsers(), vec!["other"]);
+    assert!(reloaded.revoke_browser_tokens("other").expect("断开未归属旧 token 应成功"));
+    assert_eq!(report(reloaded.addr(), &edge_token, "edge", "0.2.9"), 401);
+    assert!(!reloaded.has_active_tokens());
+}
+
+#[test]
+fn browser_revoke_write_failure_rolls_back_tokens() {
+    let dir = tempfile::tempdir().expect("临时目录");
+    let token_path = fullfold_bridge::token_path_for(dir.path());
+    let reports_file = fullfold_bridge::reports_path(dir.path().join("config"));
+    let (tx, _rx) = mpsc::channel();
+    let handle = start_with_paths("123456", Some(token_path.clone()), reports_file, tx);
+    let addr = handle.addr();
+    let chrome_token = pair_browser_token(addr, "123456", "chrome");
+    assert_eq!(report(addr, &chrome_token, "chrome", "0.2.11"), 200);
+    assert_eq!(handle.connected_browsers(), vec!["chrome"]);
+
+    // 让 token 文件位置变成目录，落盘 rename 必然失败：报错且回滚内存授权与记录。
+    std::fs::remove_file(&token_path).unwrap();
+    std::fs::create_dir(&token_path).unwrap();
+    let error = handle
+        .revoke_browser_tokens("chrome")
+        .expect_err("写盘失败不得误报成功");
+    assert!(error.contains("失败") || error.contains("token"), "{error}");
+    assert_eq!(handle.connected_browsers(), vec!["chrome"]);
+    assert_eq!(
+        report(addr, &chrome_token, "chrome", "0.2.11"),
+        200,
+        "失败后原授权必须回滚仍可用"
+    );
+    assert!(handle.extension_info().browsers.contains_key("chrome"));
+}
+
 #[test]
 fn health_exposes_bundled_extension_version() {
     let (tx, _rx) = mpsc::channel();

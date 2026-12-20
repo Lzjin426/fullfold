@@ -2333,5 +2333,37 @@
     "v9ShotHint": {
         "message": "Drag to select an area · {0} to cancel",
         "description": "Region screenshot top hint"
+    },
+    "v10Disconnect": {
+        "message": "Disconnect",
+        "description": "Disconnect browser pairing"
+    },
+    "v10DisconnectTitle": {
+        "message": "Disconnect this browser from Fullfold",
+        "description": "Disconnect browser pairing"
+    },
+    "v10DisconnectConfirmTitle": {
+        "message": "Disconnect this browser?",
+        "description": "Disconnect browser pairing"
+    },
+    "v10DisconnectConfirmDesc": {
+        "message": "This only disconnects this browser from Fullfold. Past clips, the offline queue, and extension settings are unaffected, and you can pair again anytime.",
+        "description": "Disconnect browser pairing"
+    },
+    "v10DisconnectConfirmAction": {
+        "message": "Disconnect",
+        "description": "Disconnect browser pairing"
+    },
+    "v10DisconnectedTitle": {
+        "message": "Disconnected",
+        "description": "Disconnect browser pairing"
+    },
+    "v10DisconnectedDetail": {
+        "message": "This browser is disconnected from Fullfold. Past clips are unaffected, and you can pair again anytime.",
+        "description": "Disconnect browser pairing"
+    },
+    "v10DisconnectedRepair": {
+        "message": "This browser has been disconnected. Reconnect to {0}.",
+        "description": "Disconnect browser pairing"
     }
 }

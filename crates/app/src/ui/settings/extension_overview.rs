@@ -21,9 +21,17 @@ impl AppView {
             .as_ref()
             .map(|l| l.name.clone())
             .unwrap_or_else(|| crate::i18n::t("未打开储存库").to_string());
-        let browser = reports
-            .first()
-            .map(|r| crate::extension_version::browser_label(&r.browser));
+        let connected_browsers: Vec<String> = match &self.bridge {
+            Some(handle) => handle.connected_browsers(),
+            None => Vec::new(),
+        };
+        let browser = (!connected_browsers.is_empty()).then(|| {
+            connected_browsers
+                .iter()
+                .map(|browser| crate::extension_version::browser_label(browser))
+                .collect::<Vec<_>>()
+                .join("、")
+        });
         let mut desc_parts: Vec<String> = Vec::new();
         if let Some(label) = browser {
             desc_parts.push(label);

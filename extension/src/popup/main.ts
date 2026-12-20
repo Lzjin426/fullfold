@@ -2,6 +2,7 @@ import { currentLang, t, tf } from '../lib/i18n';
 import './popup.css';
 
 import {
+  disconnectToken,
   fetchStatus,
   manifestDisplayVersion,
   manifestVersion,
@@ -26,6 +27,7 @@ import { describeImageFailureReason, partialSaveDetail } from '../lib/partialSav
 import { collectImagesFromTab, isCapturablePage, probeSiteInTab } from '../lib/tabExtract';
 import {
   clearToken,
+  loadAnyToken,
   loadOfflineFailures,
   loadOfflineQueue,
   loadToken,
@@ -98,6 +100,8 @@ type OpState =
 interface State {
   tab: chrome.tabs.Tab | null;
   token: string | null;
+  /** 当前 token 所在的 edition 槽位；离线时据此仍可清空本浏览器本地 token。 */
+  tokenEdition: BridgeEdition | null;
   port: number | null;
   pageUrl: string;
   pageTitle: string;
@@ -147,6 +151,8 @@ interface State {
   dragSaveEnabled: boolean;
   /** 右上角齿轮收纳抽屉是否展开（默认收起）。 */
   drawerOpen: boolean;
+  /** 断开连接二次确认层是否可见。 */
+  disconnectConfirmOpen: boolean;
   /** 轻量读取到的当前页真实预览信息（可能尚未就绪或为空）。 */
   preview: PagePreviewInfo | null;
   /** 弹窗内联快选状态；首次展开时才扫描当前页。 */
@@ -156,6 +162,7 @@ interface State {
 const state: State = {
   tab: null,
   token: null,
+  tokenEdition: null,
   port: null,
   pageUrl: '',
   pageTitle: '',
@@ -190,6 +197,7 @@ const state: State = {
   showPairCode: false,
   dragSaveEnabled: true,
   drawerOpen: false,
+  disconnectConfirmOpen: false,
   preview: null,
   pick: {
     expanded: false,
@@ -244,6 +252,9 @@ const els = {
   tagsInput: el<HTMLInputElement>('tags-input'),
   tagChips: el<HTMLDivElement>('tag-chips'),
   unpairBtn: el<HTMLButtonElement>('unpair-btn'),
+  disconnectConfirm: el<HTMLDivElement>('disconnect-confirm'),
+  disconnectCancel: el<HTMLButtonElement>('disconnect-cancel'),
+  disconnectConfirmBtn: el<HTMLButtonElement>('disconnect-confirm-btn'),
   saveArticleBtn: el<HTMLButtonElement>('save-article-btn'),
   saveArticleLabel: el<HTMLSpanElement>('save-article-label'),
   shotRegion: el<HTMLButtonElement>('shot-region'),
@@ -798,6 +809,7 @@ function renderLayout(): void {
   const showMain = state.conn !== 'unsupported';
   if (state.pick.expanded && !canPick()) state.pick.expanded = false;
   document.body.classList.toggle('unsupported-page', state.conn === 'unsupported');
+  if (pairMode || !state.token) state.disconnectConfirmOpen = false;
   document.body.classList.toggle('pair-mode', pairMode);
   document.body.classList.toggle('error-mode', errorMode);
   els.mainContent.classList.toggle('hidden', !showMain);
@@ -971,6 +983,12 @@ function updateControls(): void {
   els.recheckBtn.disabled = state.busy || state.checking;
   els.unpairBtn.classList.toggle('hidden', !state.token || pairMode);
   els.unpairBtn.disabled = state.busy;
+  const confirmVisible = state.disconnectConfirmOpen && Boolean(state.token) && !pairMode;
+  els.disconnectConfirm.classList.toggle('hidden', !confirmVisible);
+  els.disconnectConfirm.setAttribute('aria-hidden', String(!confirmVisible));
+  document.body.classList.toggle('confirm-open', confirmVisible);
+  els.disconnectCancel.disabled = state.busy;
+  els.disconnectConfirmBtn.disabled = state.busy;
 
   // 区域截图里的「复制」无需配对/选库，入口始终可用；保存截图时再由后台校验配对与有效库。
   els.shotRegion.disabled = state.busy || !canCapture;
@@ -1294,6 +1312,7 @@ function startPairPolling(port: number, requestId: string): void {
       stopPairPolling();
       await saveToken(res.token, state.edition);
       state.token = res.token;
+      state.tokenEdition = state.edition;
       state.pairPhase = 'idle';
       state.pairRequestId = null;
       state.pairMessage = '';
@@ -1389,7 +1408,11 @@ async function refreshBridgeState(): Promise<void> {
   if (seq !== bridgeSeq) return;
   if (!probe.ok) {
     state.port = null;
-    state.token = null;
+    // 桌面端不可达时仍读取本浏览器已保存的 token，保证设置抽屉里的「断开连接」可用。
+    const stored = await loadAnyToken();
+    if (seq !== bridgeSeq) return;
+    state.token = stored?.token ?? null;
+    state.tokenEdition = stored?.edition ?? null;
     state.edition = 'unknown';
     state.bundledExtension = null;
     state.conn = 'not_running';
@@ -1405,6 +1428,7 @@ async function refreshBridgeState(): Promise<void> {
   const stored = await loadToken(state.edition);
   if (seq !== bridgeSeq) return;
   state.token = stored;
+  state.tokenEdition = stored ? state.edition : null;
   // 桌面端在线时顺带让后台重建右键菜单：视频菜单依赖 /v1/health 的能力位。
   void chrome.runtime.sendMessage({ type: 'refresh-menus' }).catch(() => undefined);
 
@@ -1426,8 +1450,9 @@ async function refreshBridgeState(): Promise<void> {
     if (result.code === 'unauthorized') {
       await clearToken(state.edition);
       state.token = null;
+      state.tokenEdition = null;
       state.conn = 'unpaired';
-      state.connNote = tf('配对已失效，请重新输入 {0} 设置里的 6 位配对码。', editionLabel(state.edition));
+      state.connNote = tf('当前浏览器已断开连接，请重新连接 {0}。', editionLabel(state.edition));
       state.op = null;
       resetPairFlow();
       state.pairMessage = state.connNote;
@@ -1528,6 +1553,7 @@ async function handlePair(): Promise<void> {
     }
     await saveToken(result.token, state.edition);
     state.token = result.token;
+    state.tokenEdition = state.edition;
     state.connNote = '';
     els.pairCode.value = '';
     resetPairFlow();
@@ -1538,16 +1564,60 @@ async function handlePair(): Promise<void> {
   }
 }
 
-async function handleUnpair(): Promise<void> {
+function openDisconnectConfirm(): void {
+  if (state.busy || !state.token) return;
+  state.disconnectConfirmOpen = true;
+  updateControls();
+}
+
+function closeDisconnectConfirm(): void {
   if (state.busy) return;
-  await clearToken(state.edition);
-  state.token = null;
-  state.folders = [];
-  state.tags = [];
-  state.connNote = '';
-  resetPairFlow();
-  renderFoldersAndTags();
-  await refreshBridgeState();
+  state.disconnectConfirmOpen = false;
+  updateControls();
+}
+
+/** 确认断开：仅清空当前浏览器的本地 token（桌面端可达时顺手吊销当前 token）。 */
+async function handleDisconnect(): Promise<void> {
+  if (state.busy) return;
+  const token = state.token;
+  const port = state.port;
+  const offline = port === null;
+  state.disconnectConfirmOpen = false;
+  setBusy(true);
+  try {
+    // 桌面端不可达/旧版不支持时忽略失败：本地断开必须无条件成功。
+    if (token && port !== null) {
+      await disconnectToken(port, token).catch(() => undefined);
+    }
+    if (offline) {
+      // 离线时不知道上次连的是正式版还是开发版，清空本浏览器全部本地配对 token。
+      await clearToken();
+    } else if (state.tokenEdition === 'release' || state.tokenEdition === 'dev') {
+      await clearToken(state.tokenEdition);
+    } else if (state.edition === 'release' || state.edition === 'dev') {
+      await clearToken(state.edition);
+    } else {
+      await clearToken();
+    }
+    state.token = null;
+    state.tokenEdition = null;
+    state.folders = [];
+    state.tags = [];
+    state.connNote = '';
+    resetPairFlow();
+    renderFoldersAndTags();
+    setOp(
+      {
+        type: 'success',
+        title: t('已断开连接'),
+        detail: t('当前浏览器已与 Fullfold 断开，历史剪藏不受影响，可随时重新配对。'),
+      },
+      5000,
+    );
+    await refreshBridgeState();
+  } finally {
+    setBusy(false);
+  }
 }
 
 async function handleFlushOffline(): Promise<void> {
@@ -2147,6 +2217,12 @@ async function detectPageVideo(): Promise<void> {
 }
 
 function onGlobalKeydown(event: KeyboardEvent): void {
+  if (event.key === 'Escape' && state.disconnectConfirmOpen) {
+    event.preventDefault();
+    closeDisconnectConfirm();
+    return;
+  }
+  if (state.disconnectConfirmOpen) return;
   if (event.key !== 'Enter') return;
   if (event.isComposing || event.keyCode === 229) return;
   if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
@@ -2194,7 +2270,12 @@ function bindEvents(): void {
       void handlePair();
     }
   });
-  els.unpairBtn.addEventListener('click', () => void handleUnpair());
+  els.unpairBtn.addEventListener('click', openDisconnectConfirm);
+  els.disconnectCancel.addEventListener('click', closeDisconnectConfirm);
+  els.disconnectConfirmBtn.addEventListener('click', () => void handleDisconnect());
+  els.disconnectConfirm.addEventListener('click', (event) => {
+    if (event.target === els.disconnectConfirm) closeDisconnectConfirm();
+  });
   els.recheckBtn.addEventListener('click', () => void recheck());
   els.closePopupBtn.addEventListener('click', closePopup);
   els.flushOfflineBtn.addEventListener('click', () => void handleFlushOffline());

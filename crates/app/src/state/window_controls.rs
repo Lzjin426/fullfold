@@ -22,6 +22,8 @@ pub(crate) struct WindowControlsState {
     pub(crate) shortcut_recording_error: Option<&'static str>,
     /// 设置 → 浏览器插件：是否展开「管理」子视图（配对码 / 记录 / 安装）。
     pub(crate) settings_ext_manage: bool,
+    /// 设置 → 浏览器插件：等待二次确认断开的浏览器标识。
+    pub(crate) settings_ext_disconnect: Option<String>,
     /// 设置 → 连接：展开管理的笔记库卡片（`Some("quiet")` / `Some("obsidian")`）。
     pub(crate) settings_conn_manage: Option<&'static str>,
     /// 上次落盘的窗口矩形；`bounds_pending` 是最近一次观察到、等待 2s 防抖写盘的矩形。

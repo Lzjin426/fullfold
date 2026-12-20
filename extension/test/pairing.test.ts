@@ -1,8 +1,16 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { startMockBridge } from './mock-bridge.mjs';
-import { fetchStatus, pollPairing, probeBridge, requestPairing } from '../src/lib/bridge';
+import {
+  disconnectToken,
+  fetchStatus,
+  pairBridge,
+  pollPairing,
+  probeBridge,
+  requestPairing,
+} from '../src/lib/bridge';
 import {
   clearToken,
+  loadAnyToken,
   loadToken,
   saveToken,
   tokenKeyFor,
@@ -67,6 +75,61 @@ describe('双版本 token 独立存储', () => {
     expect(store['Fullfold.bridgeToken']).toBeUndefined();
     expect(await loadToken('dev')).toBeNull();
     expect(await loadToken('release')).toBe('legacy-token');
+  });
+});
+
+describe('断开当前浏览器配对（对 mock 桥）', () => {
+  it('手工配对请求携带浏览器标识；disconnectToken 只吊销当前 token，另一浏览器仍可用', async () => {
+    const seen: { body: Record<string, unknown> | null } = { body: null };
+    vi.stubGlobal('fetch', async (_input: RequestInfo | URL, init?: RequestInit) => {
+      seen.body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      return new Response(JSON.stringify({ token: 'paired-token' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+    const paired = await pairBridge(47800, '123456');
+    expect(paired.ok).toBe(true);
+    expect(typeof seen.body?.browser).toBe('string');
+    vi.unstubAllGlobals();
+
+    const bridge = await startMockBridge({ port: 0, edition: 'release' });
+    try {
+      const first = await pairBridge(bridge.port, bridge.code);
+      const second = await pairBridge(bridge.port, bridge.code);
+      expect(first.ok && second.ok).toBe(true);
+      if (!first.ok || !second.ok) return;
+      expect((await fetchStatus(bridge.port, first.token)).ok).toBe(true);
+      expect((await fetchStatus(bridge.port, second.token)).ok).toBe(true);
+
+      const disconnected = await disconnectToken(bridge.port, first.token);
+      expect(disconnected).toEqual({ ok: true, disconnected: true });
+      const firstAfter = await fetchStatus(bridge.port, first.token);
+      expect(firstAfter.ok).toBe(false);
+      if (!firstAfter.ok) expect(firstAfter.code).toBe('unauthorized');
+      expect((await fetchStatus(bridge.port, second.token)).ok).toBe(true);
+    } finally {
+      await bridge.close();
+    }
+  });
+
+  it('桌面端不可达时 disconnectToken 返回失败，但调用方仍可继续本地断开', async () => {
+    vi.stubGlobal('fetch', async () => {
+      throw new TypeError('Failed to fetch');
+    });
+    const result = await disconnectToken(47800, 'dead-token');
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.code).toBe('network_error');
+  });
+
+  it('loadAnyToken 扫描正式版/开发版/旧版槽位，供离线状态本地断开', async () => {
+    installStorage({ 'Fullfold.bridgeToken.dev': 'dev-token' });
+    expect(await loadAnyToken()).toEqual({ token: 'dev-token', edition: 'dev' });
+    const store = installStorage({ 'Fullfold.bridgeToken': 'legacy-token' });
+    expect(await loadAnyToken()).toEqual({ token: 'legacy-token', edition: 'unknown' });
+    expect(store['Fullfold.bridgeToken']).toBe('legacy-token');
+    installStorage({});
+    expect(await loadAnyToken()).toBeNull();
   });
 });
 

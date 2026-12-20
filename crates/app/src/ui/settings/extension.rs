@@ -20,6 +20,11 @@ impl AppView {
             None => self.extension_reports.clone(),
         };
         reports.sort_by(|a, b| b.seen_at.cmp(&a.seen_at));
+        // 连接状态以桥里仍有效的 token 归属为准，断开后不会继续显示旧的「已连接」。
+        let connected_browsers: std::collections::BTreeSet<String> = match &self.bridge {
+            Some(handle) => handle.connected_browsers().into_iter().collect(),
+            None => std::collections::BTreeSet::new(),
+        };
         let bundled_extension_version = crate::extension_version::bundled_version();
         // 任一浏览器落后就算旧；已更新的浏览器不能掩盖另一个。
         let outdated_browsers = crate::extension_version::outdated_browsers(
@@ -90,97 +95,18 @@ impl AppView {
             status_ctl,
         ));
 
-        // 各浏览器上报的版本（旧版标出，保留最近连接时间）。
-        for report in reports.iter() {
-            let label = crate::extension_version::browser_label(&report.browser);
-            let older = crate::extension_version::should_prompt_update(
-                report.version.as_deref(),
-                bundled_extension_version,
-            );
-            let unknown = report.version.is_none() && bundled_extension_version.is_some();
-            let stale = older || unknown;
-            let version_text = match report.version.as_deref() {
-                Some(version) => format!("v{version}"),
-                None => crate::i18n::t("版本未知").to_string(),
-            };
-            let age = crate::extension_version::seen_age(now, report.seen_at);
-            let dot = if stale { s.warn_text } else { s.ok_dot };
-            let stale_text = warn_text(&s);
-            let mut title_row = h_flex()
-                .items_center()
-                .gap(px(8.))
-                .child(
-                    div()
-                        .w(px(8.))
-                        .h(px(8.))
-                        .flex_shrink_0()
-                        .rounded(px(4.))
-                        .bg(dot),
-                )
-                .child(
-                    div()
-                        .text_size(px(13.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(s.text)
-                        .child(label.clone()),
-                )
-                .child(
-                    div()
-                        .text_size(px(11.5))
-                        .text_color(if stale { stale_text } else { s.text2 })
-                        .child(version_text),
-                );
-            if stale {
-                title_row = title_row.child(
-                    div()
-                        .px(px(7.))
-                        .py(px(1.))
-                        .rounded(px(crate::palette::RADIUS_PILL))
-                        .bg(crate::palette::alpha_mul(s.warn_text, 0.14))
-                        .text_size(px(10.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(stale_text)
-                        .child(if older { crate::i18n::t("需更新") } else { crate::i18n::t("可能是旧版") }),
-                );
-            }
-            let info = v_flex()
-                .flex_1()
-                .min_w(px(0.))
-                .gap(px(2.))
-                .child(title_row)
-                .child(
-                    div()
-                        .text_size(px(11.5))
-                        .text_color(s.text3)
-                        .child(crate::i18n::tf("最近连接 {age}", &[("age", format!("{}", age))])),
-                );
-            let remove_key = format!("set:ext:remove:{}", report.browser);
-            let remove_hover = self.hover_value(&remove_key);
-            let remove_fg = crate::palette::mix(s.text2, s.text_strong, remove_hover);
-            let remove_browser = report.browser.clone();
-            let remove_label = label.clone();
-            let hover_key = remove_key.clone();
-            let remove_button = button_shell(
-                &s,
-                &remove_key,
-                SettingsButtonKind::Ghost,
-                remove_hover,
-                true,
-            )
-            .child(icon_el(IconName::Trash, 11.5, remove_fg))
-            .child(crate::i18n::t("移除记录"))
-            .on_hover(cx.listener(move |this, h: &bool, _, cx| {
-                this.set_hover_target(&hover_key, if *h { 1. } else { 0. });
-                cx.notify();
-            }))
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                this.remove_extension_browser_record(&remove_browser, &remove_label);
-                cx.notify();
-            }));
-            status_rows.push(setting_row_custom(&s, info, remove_button));
-        }
+        // 已连接的浏览器/扩展会话列表：逐条显示浏览器名称、连接状态与版本，
+        // 已连接项可单独「断开连接」（二次确认后只吊销对应 token）。
+        status_rows.extend(self.render_extension_browser_rows(
+            cx,
+            &s,
+            &reports,
+            &connected_browsers,
+            now,
+            bundled_extension_version,
+        ));
 
-        if !reports.is_empty() || connected {
+        if !reports.is_empty() || !connected_browsers.is_empty() || connected {
             status_rows.push(
                 v_flex().px(px(12.)).py(px(8.)).child(
                     div()
@@ -188,12 +114,12 @@ impl AppView {
                         .line_height(relative(1.5))
                         .text_color(s.text3)
                         .child(crate::i18n::t(
-                            "「移除记录」只删除历史记录，不会撤销该浏览器的配对授权；「清除全部」会撤销当前库的所有配对授权，并清空全部浏览器插件记录和版本历史。",
+                            "「断开连接」只撤销该浏览器的配对授权，不影响历史剪藏、其他已连接浏览器或升级提示；「移除记录」只删除历史记录；「清除全部」会撤销当前库的所有配对授权并清空浏览器记录。",
                         )),
                 ),
             );
         }
-        if has_browser_note {
+        if has_browser_note && connected_browsers.is_empty() {
             status_rows.push(
                 v_flex()
                     .px(px(12.))
@@ -565,12 +491,22 @@ impl AppView {
             setting_row(
                 &s,
                 crate::i18n::t("已配对浏览器"),
-                Some(if reports.is_empty() {
-                    crate::i18n::t("暂无浏览器上报版本").to_string()
+                Some(if connected_browsers.is_empty() {
+                    if reports.is_empty() {
+                        crate::i18n::t("暂无浏览器上报版本").to_string()
+                    } else {
+                        crate::i18n::tf(
+                            "{} 个浏览器上报过版本，当前没有已连接会话",
+                            &[("0", format!("{}", reports.len()))],
+                        )
+                    }
                 } else {
-                    crate::i18n::tf("{} 个浏览器上报过版本", &[("0", format!("{}", reports.len()))])
+                    crate::i18n::tf(
+                        "{} 个浏览器已连接",
+                        &[("0", format!("{}", connected_browsers.len()))],
+                    )
                 }),
-                if !reports.is_empty() || connected {
+                if !reports.is_empty() || !connected_browsers.is_empty() || connected {
                     clear_button.into_any_element()
                 } else {
                     div().into_any_element()
@@ -593,6 +529,7 @@ impl AppView {
         }))
         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
             this.window_controls.settings_ext_manage = false;
+            this.window_controls.settings_ext_disconnect = None;
             cx.notify();
         }));
         let back_row = h_flex().items_center().gap(px(10.)).child(back_btn).child(
@@ -608,69 +545,6 @@ impl AppView {
             .child(status_section)
             .child(pair_section)
             .child(install_section)
-    }
-
-    /// 移除单个浏览器的历史记录：只删记录，不撤销 token/授权，不影响其他浏览器。
-    fn remove_extension_browser_record(&mut self, browser: &str, label: &str) {
-        let bundled = crate::extension_version::bundled_version();
-        let before = self.extension_reports_snapshot();
-        let outdated_before = crate::extension_version::outdated_browsers(&before, bundled);
-        let result = match &self.bridge {
-            Some(handle) => handle.remove_extension_browser(browser),
-            None => crate::extension_version::remove_report_record(browser),
-        };
-        match result {
-            Ok(true) => {
-                let live = self.bridge.as_ref().map(|handle| {
-                    handle
-                        .extension_info()
-                        .browsers
-                        .into_values()
-                        .collect::<Vec<_>>()
-                });
-                let after = match live {
-                    Some(reports) => reports,
-                    None => {
-                        self.extension_reports.retain(|r| r.browser != browser);
-                        self.extension_reports.clone()
-                    }
-                };
-                self.extension_reports = after.clone();
-                let outdated_after = crate::extension_version::outdated_browsers(&after, bundled);
-                if outdated_after != outdated_before {
-                    self.notices.remove_card("extension-update");
-                }
-                let next_prompted = crate::extension_version::prompted_after_removal(
-                    &outdated_before,
-                    &outdated_after,
-                    bundled,
-                    self.settings.extension_prompted.as_deref(),
-                );
-                if self.settings.extension_prompted != next_prompted {
-                    self.settings.extension_prompted = next_prompted;
-                    crate::settings::save(&self.settings);
-                }
-                self.show_notice(
-                    crate::extension_version::removed_record_copy(label, true).into(),
-                );
-            }
-            Ok(false) => {
-                // 该浏览器的记录本就不存在：同步实际缓存/视图，绝不报「已移除」。
-                let actual = match &self.bridge {
-                    Some(handle) => handle.extension_info().browsers.into_values().collect(),
-                    None => crate::extension_version::load_reports(),
-                };
-                self.extension_reports = actual;
-                self.show_notice(
-                    crate::extension_version::removed_record_copy(label, false).into(),
-                );
-            }
-            Err(error) => {
-                self.show_notice(
-                    crate::i18n::tf("移除记录失败：{error}", &[("error", error)]).into(),
-                );
-            }
-        }
     }
 
     /// 清除全部：有桥时事务式撤销授权并清空记录；无桥/无库时仍清空持久版本历史、
@@ -782,13 +656,6 @@ impl AppView {
         }
         if clear_pair_prompt {
             self.pair_prompt = None;
-        }
-    }
-
-    fn extension_reports_snapshot(&self) -> Vec<fullfold_bridge::ExtensionBrowserReport> {
-        match &self.bridge {
-            Some(handle) => handle.extension_info().browsers.into_values().collect(),
-            None => self.extension_reports.clone(),
         }
     }
 }

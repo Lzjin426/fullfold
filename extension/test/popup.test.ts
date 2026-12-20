@@ -83,6 +83,10 @@ interface Control {
   noLibrary?: boolean;
   /** 模拟 /v1/status 返回 500（桌面端内部错误）。 */
   statusError?: boolean;
+  /** 模拟 /v1/status 返回 401（桌面端已吊销当前浏览器 token）。 */
+  statusUnauthorized?: boolean;
+  /** 记录 /v1/disconnect 收到的 token。 */
+  disconnectTokens?: string[];
   /** 弹窗语言；默认中文。 */
   lang?: 'zh' | 'en';
   /** content script 对消息返回 undefined（无有效响应）。 */
@@ -336,7 +340,15 @@ function installChrome(control: Control): void {
       }
       return json({ token: 'token-new' });
     }
+    if (url.includes('/v1/disconnect')) {
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+      const auth = headers.Authorization ?? headers.authorization ?? '';
+      const token = /^Bearer\s+(.+)$/i.exec(auth)?.[1]?.trim() ?? '';
+      control.disconnectTokens?.push(token);
+      return new Response(null, { status: 204 });
+    }
     if (url.includes('/v1/status')) {
+      if (control.statusUnauthorized) return json({ error: 'bad_token' }, 401);
       if (control.statusError) return json({ error: 'server_error' }, 500);
       return json({
         library: control.noLibrary ? '' : '灵感剪藏库',
@@ -1696,5 +1708,148 @@ describe('弹窗：页面真实预览与快选（v9 39/40/43）', () => {
     await loadPopup(unsupported, 'unsupported');
     expect(document.body.classList.contains('unsupported-page')).toBe(true);
     expect(document.getElementById('bottom-bar')?.classList.contains('hidden')).toBe(true);
+  });
+});
+
+describe('弹窗：按浏览器断开连接与弹窗边缘', () => {
+  it('已连接时在设置抽屉提供「断开连接」：二次确认说明范围，确认后仅清本浏览器 token 并恢复未配对', async () => {
+    const control = newControl({
+      healthEdition: 'release',
+      disconnectTokens: [],
+      storageSeed: {
+        'Fullfold.bridgeToken.dev': 'dev-token-preserved',
+        'Fullfold.dragSaveEnabled': false,
+        'Fullfold.offlineQueue': [
+          {
+            id: 'q_keep',
+            at: 1,
+            label: '保留的离线记录',
+            payload: { kind: 'images', source: { url: 'https://example.com/a', title: 'a' }, images: [] },
+          },
+        ],
+        'Fullfold.lastResult': { at: 1, ok: true, message: '保留结果' },
+      },
+    });
+    await loadPopup(control, 'ready');
+    click('settings-toggle');
+    const unpair = document.getElementById('unpair-btn') as HTMLButtonElement;
+    expect(unpair.classList.contains('hidden')).toBe(false);
+    expect(unpair.textContent).toContain('断开连接');
+
+    // 第一次点击只打开二次确认，不立即清 token。
+    unpair.click();
+    const layer = document.getElementById('disconnect-confirm')!;
+    expect(layer.classList.contains('hidden')).toBe(false);
+    expect(layer.textContent).toContain('断开当前浏览器的连接？');
+    expect(layer.textContent).toContain('仅断开当前浏览器与 Fullfold 的配对');
+    expect(layer.textContent).toContain('不影响历史剪藏');
+    expect(layer.textContent).toContain('可随时重新配对');
+    expect(await readStorage('Fullfold.bridgeToken.release')).toBe('token-1');
+    expect(control.disconnectTokens).toEqual([]);
+
+    // 取消不改动任何状态。
+    click('disconnect-cancel');
+    expect(layer.classList.contains('hidden')).toBe(true);
+    expect(await readStorage('Fullfold.bridgeToken.release')).toBe('token-1');
+
+    // 再次确认：吊销当前 token、清空本浏览器当前槽位并回到未配对重连入口。
+    unpair.click();
+    click('disconnect-confirm-btn');
+    await vi.waitFor(
+      () => expect(document.getElementById('recheck-btn')?.dataset.conn).toBe('unpaired'),
+      { timeout: 5000 },
+    );
+    expect(control.disconnectTokens).toEqual(['token-1']);
+    expect(await readStorage('Fullfold.bridgeToken.release')).toBeUndefined();
+    expect(await readStorage('Fullfold.bridgeToken.dev')).toBe('dev-token-preserved');
+    expect(await readStorage('Fullfold.dragSaveEnabled')).toBe(false);
+    expect(await readStorage('Fullfold.lastResult')).toMatchObject({ message: '保留结果' });
+    expect(((await readStorage('Fullfold.offlineQueue')) as unknown[]).length).toBe(1);
+    expect(document.getElementById('pair-panel')?.classList.contains('hidden')).toBe(false);
+    expect(document.getElementById('save-article-label')?.textContent).toBe('请求连接桌面端');
+    expect(document.getElementById('disconnect-confirm')?.classList.contains('hidden')).toBe(true);
+    expect(document.getElementById('unpair-btn')?.classList.contains('hidden')).toBe(true);
+  });
+
+  it('桌面端不可用时仍可在本地断开：不调用桥、清空本浏览器 token，桌面端恢复后进入未配对', async () => {
+    const control = newControl({
+      healthEdition: 'dev',
+      disconnectTokens: [],
+      storageSeed: { 'Fullfold.dragSaveEnabled': false },
+    });
+    await loadPopup(control, 'ready');
+    control.healthOffline = true;
+    click('recheck-btn');
+    await vi.waitFor(
+      () => expect(document.getElementById('recheck-btn')?.dataset.conn).toBe('not_running'),
+      { timeout: 5000 },
+    );
+    expect(await readStorage('Fullfold.bridgeToken.dev')).toBe('token-1');
+    click('settings-toggle');
+    const unpair = document.getElementById('unpair-btn') as HTMLButtonElement;
+    expect(unpair.classList.contains('hidden')).toBe(false);
+    unpair.click();
+    expect(document.getElementById('disconnect-confirm')?.classList.contains('hidden')).toBe(false);
+    click('disconnect-confirm-btn');
+    await vi.waitFor(
+      async () => expect(await readStorage('Fullfold.bridgeToken.dev')).toBeUndefined(),
+      { timeout: 5000 },
+    );
+    expect(control.disconnectTokens).toEqual([]);
+    expect(await readStorage('Fullfold.dragSaveEnabled')).toBe(false);
+    expect(document.getElementById('unpair-btn')?.classList.contains('hidden')).toBe(true);
+    // 桌面端恢复后重新检测：不再显示旧「已连接」，直接给出配对入口。
+    control.healthOffline = false;
+    click('recheck-btn');
+    await vi.waitFor(
+      () => expect(document.getElementById('recheck-btn')?.dataset.conn).toBe('unpaired'),
+      { timeout: 5000 },
+    );
+    expect(document.getElementById('bridge-badge-text')?.textContent).toBe('未配对');
+    expect(document.getElementById('pair-panel')?.classList.contains('hidden')).toBe(false);
+    expect(document.getElementById('save-article-label')?.textContent).toBe('请求连接桌面端');
+  });
+
+  it('桌面端吊销当前浏览器 token 后：再次打开弹窗不显示旧已连接，清 token 并给出清晰重新配对入口', async () => {
+    const control = newControl({ healthEdition: 'release', statusUnauthorized: true });
+    await loadPopup(control, 'unpaired');
+    expect(await readStorage('Fullfold.bridgeToken.release')).toBeUndefined();
+    expect(document.getElementById('pair-panel')?.classList.contains('hidden')).toBe(false);
+    expect(document.getElementById('pair-status')?.textContent).toContain('当前浏览器已断开连接');
+    expect(document.getElementById('pair-status')?.textContent).toContain('重新连接');
+    expect(document.getElementById('save-article-label')?.textContent).toBe('请求连接桌面端');
+    expect(document.getElementById('bridge-badge-text')?.textContent).toBe('未配对');
+  });
+
+  it('英文环境下断开确认文案完整且无中文残留', async () => {
+    const control = newControl({ lang: 'en', healthEdition: 'release' });
+    await loadPopup(control, 'ready');
+    click('settings-toggle');
+    const unpair = document.getElementById('unpair-btn') as HTMLButtonElement;
+    expect(unpair.textContent).toContain('Disconnect');
+    unpair.click();
+    const layer = document.getElementById('disconnect-confirm')!;
+    expect(layer.classList.contains('hidden')).toBe(false);
+    expect(layer.textContent).toContain('Disconnect this browser?');
+    expect(layer.textContent).toContain('Past clips');
+    expect(layer.textContent).toContain('pair again anytime');
+    expect(layer.textContent).toContain('Cancel');
+    expect(layer.textContent).not.toMatch(/[一-鿿]/);
+  });
+
+  it('弹窗四周策略：html/body/主容器共用底色，去掉外层圆角与透明边角', () => {
+    const htmlBlock = popupCss.match(/html\s*\{([^}]*)\}/s)?.[1] ?? '';
+    const bodyBlock = popupCss.match(/\nbody\s*\{([^}]*)\}/s)?.[1] ?? '';
+    const appBlock = popupCss.match(/\.app\s*\{([^}]*)\}/s)?.[1] ?? '';
+    expect(htmlBlock).toMatch(/background:\s*var\(--panel\)/);
+    expect(bodyBlock).toMatch(/background:\s*var\(--panel\)/);
+    expect(bodyBlock).not.toMatch(/background:\s*transparent/);
+    expect(bodyBlock).toMatch(/width:\s*345px/);
+    expect(bodyBlock).toMatch(/overflow:\s*hidden/);
+    expect(appBlock).toMatch(/width:\s*100%/);
+    expect(appBlock).toMatch(/border-radius:\s*0/);
+    expect(appBlock).not.toMatch(/border-radius:\s*16px/);
+    expect(appBlock).toMatch(/background:\s*var\(--panel\)/);
+    expect(popupCss).not.toContain('background: transparent;\n}\n\nbody');
   });
 });

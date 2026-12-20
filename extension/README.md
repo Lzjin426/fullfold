@@ -25,6 +25,7 @@ Manifest V3 + TypeScript + Vite 的 Chromium（Chrome / Edge / Arc / Brave / Dia
 | `POST /v1/capture` | Bearer | 图片 / 文章 / 离线快照入库（body ≤ 64MB，markdown ≤ 1MB，html ≤ 16MB） |
 | `POST /v1/capture/video` | Bearer | 视频元数据登记（<16KB）→ `202 {job_id, need_session?}` |
 | `POST /v1/video/session-cookies` | Bearer | 一次性登录态转交（`204` 无响应体，仅内存转交） |
+| `POST /v1/disconnect` | Bearer | 扩展本地断开前的最尽力通知：只吊销当前 token（`204`）；桌面端不可达时扩展仍清空本地 token |
 
 ## 清单权限与目录结构
 

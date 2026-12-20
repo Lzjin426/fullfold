@@ -257,7 +257,7 @@ export async function pairBridge(port: number, code: string): Promise<BridgeResu
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...extensionHeaders() },
-        body: JSON.stringify({ code }),
+        body: JSON.stringify({ code, browser: detectBrowser() }),
       },
       REQUEST_TIMEOUT_MS,
     );
@@ -381,6 +381,30 @@ export async function pollPairing(
       return { ok: true, status: 'approved', token: value.token };
     }
     return bridgeFailure('server_error', res.status);
+  } catch {
+    return bridgeFailure('network_error');
+  }
+}
+
+/**
+ * 本地断开前的最尽力通知：只吊销当前出示 token 对应的配对，不影响其他浏览器。
+ * 桌面端不可达/旧版不支持时调用方仍必须继续清空本浏览器本地 token。
+ */
+export async function disconnectToken(
+  port: number,
+  token: string,
+): Promise<BridgeResult<{ disconnected: true }>> {
+  try {
+    const res = await fetchWithTimeout(
+      urlFor(port, '/v1/disconnect'),
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, ...extensionHeaders() },
+      },
+      1_500,
+    );
+    if (res.ok || res.status === 204) return { ok: true, disconnected: true };
+    return mapHttpError(res.status, 'status');
   } catch {
     return bridgeFailure('network_error');
   }

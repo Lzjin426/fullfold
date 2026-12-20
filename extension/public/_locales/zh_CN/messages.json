@@ -2333,5 +2333,37 @@
     "v9ShotHint": {
         "message": "拖动框选区域 · {0} 取消",
         "description": "区域截图顶部提示"
+    },
+    "v10Disconnect": {
+        "message": "断开连接",
+        "description": "Disconnect browser pairing"
+    },
+    "v10DisconnectTitle": {
+        "message": "断开当前浏览器与 Fullfold 的配对",
+        "description": "Disconnect browser pairing"
+    },
+    "v10DisconnectConfirmTitle": {
+        "message": "断开当前浏览器的连接？",
+        "description": "Disconnect browser pairing"
+    },
+    "v10DisconnectConfirmDesc": {
+        "message": "仅断开当前浏览器与 Fullfold 的配对，不影响历史剪藏、离线队列或插件设置，可随时重新配对。",
+        "description": "Disconnect browser pairing"
+    },
+    "v10DisconnectConfirmAction": {
+        "message": "确认断开",
+        "description": "Disconnect browser pairing"
+    },
+    "v10DisconnectedTitle": {
+        "message": "已断开连接",
+        "description": "Disconnect browser pairing"
+    },
+    "v10DisconnectedDetail": {
+        "message": "当前浏览器已与 Fullfold 断开，历史剪藏不受影响，可随时重新配对。",
+        "description": "Disconnect browser pairing"
+    },
+    "v10DisconnectedRepair": {
+        "message": "当前浏览器已断开连接，请重新连接 {0}。",
+        "description": "Disconnect browser pairing"
     }
 }

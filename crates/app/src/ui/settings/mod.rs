@@ -206,6 +206,7 @@ mod ambient;
 mod connections;
 mod extension;
 mod extension_overview;
+mod extension_sessions;
 mod general;
 mod guide;
 mod proxy;

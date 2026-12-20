@@ -143,7 +143,9 @@ fn handle_connection(mut stream: TcpStream, state: ServerState) -> std::io::Resu
         .unwrap_or(false);
     match (request.method.as_str(), path.as_str()) {
         ("GET", "/v1/health") => handle_health(&mut stream, &state),
-        ("POST", "/v1/pair") => handle_pair(&mut stream, &state, &request.body),
+        ("POST", "/v1/pair") => {
+            handle_pair(&mut stream, &state, &request.headers, &request.body)
+        }
         ("POST", "/v1/pair/request") => handle_pair_request_create(
             &mut stream,
             &state,
@@ -201,6 +203,12 @@ fn handle_connection(mut stream: TcpStream, state: ServerState) -> std::io::Resu
             record_extension(&request.headers, &state);
             handle_open_item(&mut stream, &state, &request.body)
         }
+        ("POST", "/v1/disconnect") => {
+            if !authorized(&request.headers, &state.tokens) {
+                return write_json(&mut stream, 401, &json!({"error": "bad_token"}));
+            }
+            handle_disconnect(&mut stream, &state, &request.headers)
+        }
         (_, "/v1/health")
         | (_, "/v1/pair")
         | (_, "/v1/pair/request")
@@ -209,7 +217,8 @@ fn handle_connection(mut stream: TcpStream, state: ServerState) -> std::io::Resu
         | (_, "/v1/capture")
         | (_, "/v1/capture/video")
         | (_, "/v1/video/session-cookies")
-        | (_, "/open-item") => {
+        | (_, "/open-item")
+        | (_, "/v1/disconnect") => {
             write_json(&mut stream, 405, &json!({"error": "method_not_allowed"}))
         }
         (_, p) if p.starts_with("/v1/pair/request/") => {
@@ -451,13 +460,27 @@ fn hex_val(b: u8) -> Option<u8> {
 #[derive(Deserialize)]
 struct PairBody {
     code: String,
+    /// 新版扩展附带浏览器标识，便于桌面端按浏览器单独断开；旧版缺省。
+    #[serde(default)]
+    browser: Option<String>,
 }
 
-fn handle_pair(stream: &mut TcpStream, state: &ServerState, body: &[u8]) -> std::io::Result<()> {
+fn handle_pair(
+    stream: &mut TcpStream,
+    state: &ServerState,
+    headers: &[(String, String)],
+    body: &[u8],
+) -> std::io::Result<()> {
     let body: PairBody = match serde_json::from_slice(body) {
         Ok(body) => body,
         Err(_) => return write_json(stream, 400, &json!({"error": "bad_request"})),
     };
+    let browser = body
+        .browser
+        .as_deref()
+        .and_then(normalize_browser_id)
+        .or_else(|| header(headers, EXTENSION_BROWSER_HEADER).and_then(normalize_browser_id))
+        .or_else(|| header(headers, "user-agent").and_then(browser_from_ua));
     // 全局锁顺序 pair → tokens：与清除全部（pair → requests → extension → tokens）
     // 一致；失败时不得留下孤儿 token 或与清除交错。
     let mut pair = state
@@ -471,11 +494,45 @@ fn handle_pair(stream: &mut TcpStream, state: &ServerState, body: &[u8]) -> std:
         PairCheck::Ok => {}
     }
     let token = generate_token();
-    if state.tokens.add(&token).is_err() {
+    let added = match browser.as_deref() {
+        Some(browser) => state.tokens.add_for_browser(&token, browser),
+        None => state.tokens.add(&token),
+    };
+    if added.is_err() {
         return write_json(stream, 500, &json!({"error": "internal"}));
     }
     pair.mark_used();
     write_json(stream, 200, &json!({"token": token}))
+}
+
+/// `POST /v1/disconnect`：浏览器扩展本地断开前的最尽力通知，只吊销当前出示的 token。
+/// 桌面端不可达时扩展仍会清空本地 token；该端点失败不影响本地断开。
+fn handle_disconnect(
+    stream: &mut TcpStream,
+    state: &ServerState,
+    headers: &[(String, String)],
+) -> std::io::Result<()> {
+    let Some(token) = authorized_token(headers, &state.tokens) else {
+        return write_json(stream, 401, &json!({"error": "bad_token"}));
+    };
+    // 锁顺序与清除全部/自动审批一致：pair → requests → tokens。
+    let mut pair = state
+        .pair
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _requests = state
+        .pair_requests
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    match state.tokens.remove(&token) {
+        Ok(removed) => {
+            if removed && state.tokens.snapshot().is_empty() {
+                pair.reset_used();
+            }
+            write_no_content(stream)
+        }
+        Err(_) => write_json(stream, 500, &json!({"error": "internal"})),
+    }
 }
 
 fn handle_capture(stream: &mut TcpStream, state: &ServerState, body: &[u8]) -> std::io::Result<()> {
@@ -626,19 +683,29 @@ pub(crate) fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<
 }
 
 pub(crate) fn authorized(headers: &[(String, String)], tokens: &TokenStore) -> bool {
-    let Some(value) = header(headers, "authorization") else {
-        return false;
-    };
-    let Some((scheme, token)) = value.split_once(' ') else {
-        return false;
-    };
-    scheme.eq_ignore_ascii_case("bearer") && tokens.contains(token.trim())
+    authorized_token(headers, tokens).is_some()
+}
+
+/// 从 `Authorization: Bearer <token>` 取出仍有效的 token 原文。
+pub(crate) fn authorized_token(
+    headers: &[(String, String)],
+    tokens: &TokenStore,
+) -> Option<String> {
+    let value = header(headers, "authorization")?;
+    let (scheme, token) = value.split_once(' ')?;
+    let token = token.trim();
+    if scheme.eq_ignore_ascii_case("bearer") && tokens.contains(token) {
+        Some(token.to_string())
+    } else {
+        None
+    }
 }
 
 /// 记录扩展上报的插件版本与浏览器；没有版本头（旧扩展）时保留该浏览器之前的版本。
 ///
 /// 持记录锁时复核 token 仍有效：清除全部之后，已撤销或仍在途的旧请求不能把
 /// 刚清掉的浏览器记录重新回填进来；仍持有效 token 的活跃浏览器可正常重新上报。
+/// 旧版未归属 token 首次带浏览器标识请求时顺带补写归属，供按浏览器单独断开。
 fn record_extension(headers: &[(String, String)], state: &ServerState) {
     let version = header(headers, EXTENSION_VERSION_HEADER).and_then(sanitize_version);
     let browser = browser_of(headers);
@@ -646,9 +713,10 @@ fn record_extension(headers: &[(String, String)], state: &ServerState) {
         .extension
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if !authorized(headers, &state.tokens) {
+    let Some(token) = authorized_token(headers, &state.tokens) else {
         return;
-    }
+    };
+    let _ = state.tokens.bind_browser(&token, &browser);
     registry.record(&browser, version.as_deref(), std::time::SystemTime::now());
 }
 

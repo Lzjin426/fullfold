@@ -219,10 +219,10 @@
                 id="unpair-btn"
                 class="link-btn unpair-link hidden"
                 type="button"
-                title="解除当前扩展与图库的配对"
-                data-i18n-title="解除当前扩展与图库的配对"
+                title="断开当前浏览器与 Fullfold 的配对"
+                data-i18n-title="断开当前浏览器与 Fullfold 的配对"
               >
-                <span data-i18n="解除连接">解除连接</span>
+                <span data-i18n="断开连接">断开连接</span>
               </button>
             </div>
           </section>
@@ -239,6 +239,24 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>
           <span id="save-article-label" data-i18n="剪藏当前网页">剪藏当前网页</span>
         </button>
+      </div>
+
+      <!-- 断开连接二次确认：仅断开当前浏览器配对，不影响历史剪藏/离线队列/插件设置 -->
+      <div
+        id="disconnect-confirm"
+        class="confirm-layer hidden"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="disconnect-confirm-title"
+      >
+        <div class="confirm-card">
+          <div id="disconnect-confirm-title" class="confirm-title" data-i18n="断开当前浏览器的连接？">断开当前浏览器的连接？</div>
+          <div class="confirm-desc" data-i18n="仅断开当前浏览器与 Fullfold 的配对，不影响历史剪藏、离线队列或插件设置，可随时重新配对。">仅断开当前浏览器与 Fullfold 的配对，不影响历史剪藏、离线队列或插件设置，可随时重新配对。</div>
+          <div class="confirm-actions">
+            <button id="disconnect-cancel" class="confirm-cancel" type="button" data-i18n="取消">取消</button>
+            <button id="disconnect-confirm-btn" class="confirm-danger" type="button" data-i18n="确认断开">确认断开</button>
+          </div>
+        </div>
       </div>
     </main>
     <script type="module" src="/src/popup/main.ts"></script>
