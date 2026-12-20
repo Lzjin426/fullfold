@@ -3272,6 +3272,22 @@ fn video_ready_signal_required_for_controls_and_invalidated_on_page_change() {
         )
     };
 
+    // 内嵌视频只有 Windows/macOS 支持；Linux 上就绪判定应明确返回“不支持”，
+    // 其余事件与暂停捕获状态机仍按同一流程验证。
+    let video_supported = cfg!(any(target_os = "windows", target_os = "macos"));
+    let assert_ready = |host: &SnapshotHost, mount: &str| {
+        let got = host.video_ready_for_mount(mount, "v0");
+        if video_supported {
+            assert!(got.is_ok(), "{got:?}");
+        } else {
+            assert!(
+                got.err()
+                    .is_some_and(|reason| reason.contains("当前平台不支持")),
+                "Linux 应明确提示不支持内嵌视频控制"
+            );
+        }
+    };
+
     let mut host = SnapshotHost::new();
     let first = frame("item_a", "视频 A");
     let job = host.sync(&first).create.expect("首次视频挂载应创建播放页");
@@ -3311,12 +3327,16 @@ fn video_ready_signal_required_for_controls_and_invalidated_on_page_change() {
         },
         "item_early",
     );
-    assert!(early.video_ready_for_mount("item_early", "v0").is_ok());
+    assert_ready(&early, "item_early");
     // 原生 WebView 已安装但脚本尚未执行：明确判未就绪，禁止记笔/跳转命令。
-    assert!(host
-        .video_ready_for_mount("item_a", "v0")
-        .err()
-        .is_some_and(|reason| reason.contains("脚本尚未就绪")));
+    if video_supported {
+        assert!(host
+            .video_ready_for_mount("item_a", "v0")
+            .err()
+            .is_some_and(|reason| reason.contains("脚本尚未就绪")));
+    } else {
+        assert!(host.video_ready_for_mount("item_a", "v0").is_err());
+    }
     assert!(!host.request_pause_capture(1));
     assert!(evals.borrow().is_empty(), "脚本未就绪不得下发任何视频命令");
 
@@ -3332,7 +3352,7 @@ fn video_ready_signal_required_for_controls_and_invalidated_on_page_change() {
             video_id: "v0".into(),
         })
     );
-    assert!(host.video_ready_for_mount("item_a", "v0").is_ok());
+    assert_ready(&host, "item_a");
     assert!(host.request_pause_capture(5));
     assert!(evals.borrow().last().is_some_and(|js| js.contains("pausecap:5")));
     assert_eq!(
@@ -3360,7 +3380,7 @@ fn video_ready_signal_required_for_controls_and_invalidated_on_page_change() {
             video_id: "v0".into(),
         })
     );
-    assert!(host.video_ready_for_mount("item_a", "v0").is_ok());
+    assert_ready(&host, "item_a");
     assert!(host.request_pause_capture(6));
     assert_eq!(
         host.current_video_event(&ack_msg(gen1, 6), "item_a", "v0"),
