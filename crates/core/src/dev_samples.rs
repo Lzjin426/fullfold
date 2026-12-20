@@ -870,6 +870,7 @@ fn gallery_payload(images: &[SeedImage]) -> CapturePayload {
         folders: Vec::new(),
         note: String::new(),
         site_icon: None,
+        author_avatar: None,
     }
 }
 
@@ -1041,6 +1042,7 @@ fn article_payload_normalized(spec: &ArticleSpec, base: &str) -> CapturePayload 
         folders: Vec::new(),
         note: String::new(),
         site_icon: site_icon(),
+        author_avatar: None,
     }
 }
 

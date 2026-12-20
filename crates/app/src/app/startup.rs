@@ -307,11 +307,7 @@ impl AppView {
             view_gen: 0,
             load_error: None,
             },
-            modal: state::modal::ModalState {
-            dialog: None,
-            overlay: None,
-            image_preview: None,
-            },
+            modal: state::modal::ModalState::default(),
             media_notes: state::media_notes::MediaNotesState::new(),
             exit: crate::app::exit_guard::ExitController::new(),
             update_restart: crate::app::update_restart::UpdateRestartFlow::new(),

@@ -32,6 +32,7 @@ fn capture_article(backend: &Fullfold, title: &str, url: &str, markdown: &str) -
         folders: Vec::new(),
         note: String::new(),
         site_icon: None,
+        author_avatar: None,
     };
     let report = backend.save_capture(&payload, &mut |_| {}).unwrap();
     assert_eq!(report.accepted, 1, "文章应入库成功");

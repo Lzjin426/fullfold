@@ -151,3 +151,40 @@ describe('掘金适配', () => {
     expect(collected?.author).toBe('alice');
   });
 });
+
+describe('掘金真页噪音回归（现网评论类名 / 文末操作条）', () => {
+  it('jj-comment-list-container、comment-list 与 action-bar 不进入快照或下载清单', async () => {
+    document.body.innerHTML = `
+      <article>
+        <h1 class="article-title">示例标题</h1>
+        <div class="article-viewer markdown-body">
+          <p>正文段落。</p>
+          <p><img src="${SIGNED_IMAGE}"></p>
+        </div>
+      </article>
+      <div class="action-box-wrap action-bar">
+        <div class="action-left"><span class="action-title-box"><img src="https://lf-web-assets.juejin.cn/action-like.svg"></span></div>
+        <div class="action-user"><div class="avatar"><img src="https://p9-passport.byteacctimg.com/img/user-avatar/alice~50x50.awebp"></div></div>
+      </div>
+      <div class="jj-comment-list-container comment-box-common">
+        <div class="comment-form comment-editor"><div class="avatar"><img src="https://lf-web-assets.juejin.cn/avatar.svg"></div></div>
+        <div class="comment-list">
+          <div class="comment-card comment-item">
+            <div class="comment-avatar"><img src="https://p26-passport.byteacctimg.com/img/user-avatar/bob~160x160.awebp"></div>
+            <div class="comment-wrapper"><p>评论正文不应进入快照</p><img src="https://lf-web-assets.juejin.cn/emoji.png"></div>
+          </div>
+        </div>
+      </div>`;
+    const result = await juejinSiteAdapter.extractArticle(document, window, ARTICLE_URL, {});
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const { article } = result;
+    expect(article.inlineImages).toEqual([SIGNED_IMAGE]);
+    expect(article.markdown).not.toContain('评论正文不应进入快照');
+    const snapshot = article.snapshotHtml ?? '';
+    expect(snapshot).not.toContain('评论正文不应进入快照');
+    expect(snapshot).not.toContain('action-like.svg');
+    expect(snapshot).not.toContain('alice~50x50');
+    expect(snapshot).not.toContain('bob~160x160');
+  });
+});

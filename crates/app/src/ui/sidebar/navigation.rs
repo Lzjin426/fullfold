@@ -154,22 +154,34 @@ impl AppView {
                     repo.color.as_deref(),
                     &repo.id,
                 );
-                let count = if repo.kind
-                    == fullfold_core::config::settings::ExternalRepoKind::ApplePhotos
-                {
+                let is_apple_repo = repo.kind
+                    == fullfold_core::config::settings::ExternalRepoKind::ApplePhotos;
+                let count = if is_apple_repo {
                     let foreground = crate::platform::apple_photos::active_foreground_epoch();
-                    if !self.quiet.apple.count_is_current(foreground)
-                        || (selected && self.apple_content_unverified())
+                    if selected
+                        && self.quiet.apple.permission.can_read()
+                        && !self.apple_display_unverified()
+                    {
+                        self.quiet.phase.total()
+                    } else if !self.quiet.apple.count_is_current(foreground)
+                        || (selected && self.apple_display_unverified())
                     {
                         None
-                    } else if selected {
-                        self.quiet.phase.total()
                     } else {
                         self.quiet.repo_counts.get(&repo.id).copied()
                     }
                 } else {
                     self.quiet.repo_counts.get(&repo.id).copied()
                 };
+                let apple_toggle = is_apple_repo
+                    .then(|| {
+                        self.apple_sidebar_toggle(
+                            self.quiet.apple.sidebar_expanded,
+                            repo.available,
+                            cx,
+                        )
+                    })
+                    .flatten();
                 let browsing = selected
                     && (self.quiet.pending
                         || matches!(
@@ -220,6 +232,7 @@ impl AppView {
                                 &repo,
                             )),
                     )
+                    .when_some(apple_toggle, |d, toggle| d.child(toggle))
                     .when(!repo.available, |d| {
                         d.child(
                             div()

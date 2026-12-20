@@ -89,6 +89,9 @@ pub(crate) struct ItemJson {
     /// 站点图标相对路径（如 `files/site-icon.png`）；采集失败或旧条目为 `None`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub site_icon: Option<String>,
+    /// 作者头像相对路径（如 `files/avatar.png`）；采集失败或旧条目为 `None`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author_avatar: Option<String>,
     /// 派生显示图相对路径（如 `files/render.png`）；SVG/TIFF/BMP/ICO 入库时生成。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub render: Option<String>,
@@ -364,6 +367,7 @@ impl ItemJson {
                 })
                 .collect(),
             site_icon: self.site_icon.clone(),
+            author_avatar: self.author_avatar.clone(),
             render: self.render.clone(),
             read: self.read,
             read_progress: self.read_progress.clamp(0.0, 1.0),

@@ -85,7 +85,7 @@ impl AppView {
     }
 
     /// 自动补图允许运行的真实上下文：未开省流量、未清理缓存、无设置/弹窗/快看/详情遮挡、
-    /// 仍在 Apple 图库网格、覆盖当前前台代际且权限已确认可读、内容已通过核验。
+    /// 仍在 Apple 图库网格、覆盖当前前台代际且权限已确认可读、严格活动核验通过。
     fn apple_auto_context_allowed(&self) -> bool {
         apple_auto_context_allowed_pure(&AppleAutoContext {
             data_saver: self.settings.apple_photos_data_saver,
@@ -99,7 +99,7 @@ impl AppView {
             apple_active: self.is_apple_repo_active(),
             phase_ready: matches!(self.quiet.phase, QuietGalleryPhase::Ready(_)),
             permission_can_read: self.quiet.apple.permission.can_read(),
-            content_unverified: self.apple_content_unverified(),
+            live_verified: self.apple_requests_allowed(),
         })
     }
 

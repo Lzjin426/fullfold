@@ -328,10 +328,10 @@ impl AppView {
                 close
             });
 
-        // ---- 正文 ----
+        // ---- 正文：随内容自然收紧，超出 max_h 时再滚动，绝不撑出底部大片空白 ----
         let mut body = v_flex()
             .id("qd:body")
-            .flex_1()
+            .flex_shrink(1.)
             .min_h(px(0.))
             .overflow_y_scrollbar();
 
@@ -576,7 +576,7 @@ impl AppView {
             h_flex()
                 .flex_shrink_0()
                 .w_full()
-                .mt(px(11.))
+                .mt(px(14.))
                 .pl(px(6.))
                 .pr(px(3.))
                 .pb(px(1.))
@@ -668,13 +668,14 @@ impl AppView {
                         }),
                 );
 
-        // ---- 壳层：三个目标共用固定高度，避免切换时鼠标离开图标轨 ----
-        let (shell_w, shell_h) = export_modal_bounds(self.viewport_w, self.viewport_h);
+        // ---- 壳层：内容自适应高度（消除底部空洞），顶部锚点固定（切换目标时图标轨不跳动） ----
+        let (shell_w, max_shell_h) = export_modal_bounds(self.viewport_w, self.viewport_h);
+        let top_px = export_modal_top(self.viewport_h, max_shell_h);
 
         let mut shell = v_flex()
             .relative()
             .w(px(shell_w))
-            .h(px(shell_h))
+            .max_h(px(max_shell_h))
             .p(px(12.))
             .rounded(px(RADIUS_DIALOG))
             .bg(s.surface)
@@ -719,7 +720,7 @@ impl AppView {
                     }),
                 )
                 .child(crate::ui::shared::modal_shell::backdrop(s.scrim))
-                .child(crate::ui::shared::modal_shell::centered().child(shell)),
+                .child(crate::ui::shared::modal_shell::top_centered(top_px).child(shell)),
         )
     }
 }

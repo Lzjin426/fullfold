@@ -131,10 +131,14 @@ pub(crate) fn legacy_video_prefix(item: &Item, markdown: &str) -> String {
         return String::new();
     }
     let mut out = String::new();
-    for video in &videos {
-        out.push_str("<video data-ff-id=\"");
-        out.push_str(&video.id);
-        out.push_str("\"></video>\n\n");
+    for (index, video) in videos.iter().enumerate() {
+        let tag = format!("<video data-ff-id=\"{}\"></video>", video.id);
+        if index == 0 {
+            out.push_str(&tag);
+        } else {
+            out.push_str(&crate::ui::reader_pane::hidden_blocks::hidden_video_comment(&tag));
+        }
+        out.push_str("\n\n");
     }
     out
 }
@@ -250,11 +254,17 @@ pub(crate) fn video_duration_badge(video: &ItemVideo) -> Option<String> {
 pub(crate) struct VideoBlockPlugin {
     weak: WeakEntity<AppView>,
     content_w: f32,
+    embedded: bool,
 }
 
 impl VideoBlockPlugin {
     pub(crate) fn new(weak: WeakEntity<AppView>, content_w: f32) -> Self {
-        Self { weak, content_w }
+        Self { weak, content_w, embedded: false }
+    }
+
+    /// 连续视频组内嵌实例：外层统一 12px 间距，不再叠加单块上下外边距。
+    pub(crate) fn for_group(weak: WeakEntity<AppView>, content_w: f32) -> Self {
+        Self { weak, content_w, embedded: true }
     }
 }
 
@@ -439,7 +449,7 @@ impl MarkdownPlugin for VideoBlockPlugin {
                 supported: crate::snapshot_webview::video_webview_supported(),
             }
         };
-        render_video_block(snap, self.weak.clone(), window)
+        render_video_block(snap, self.weak.clone(), window, self.embedded)
     }
 }
 
@@ -447,6 +457,7 @@ fn render_video_block(
     snap: LiveVideoSnapshot,
     weak: WeakEntity<AppView>,
     window: &mut Window,
+    embedded: bool,
 ) -> AnyElement {
     let p = snap.palette;
     let item_id = snap.item_id;
@@ -621,14 +632,12 @@ fn render_video_block(
         block = block.child(stage);
     }
 
-    let mut wrapper = v_flex()
-        .w_full()
-        // 视频是正文中的一个块。沿用正文的紧凑节奏，避免状态行和下一段之间
-        // 形成独立媒体页的大片留白，同时保留批注与正文的原有锚点关系。
-        .my(px(crate::ui::metrics::SPACE_8))
-        .gap(px(2.))
-        .items_center()
-        .child(block);
+    let mut wrapper = v_flex().w_full().gap(px(2.)).items_center();
+    if !embedded {
+        // 独立视频块保留紧凑上下间距；组内由 12px 纵向 gap 统一控制。
+        wrapper = wrapper.my(px(crate::ui::metrics::SPACE_8));
+    }
+    wrapper = wrapper.child(block);
 
     // 原位状态行：正在下载 / 失败（登录、失效、网络）/ 已中断 / 下载完成。
     use crate::ui::video::task_ui::InlineVideoStatusModel;

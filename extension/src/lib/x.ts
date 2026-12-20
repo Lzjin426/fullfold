@@ -63,6 +63,9 @@ export function isXNonContentImageUrl(raw: string): boolean {
   }
 }
 const SHOW_MORE_TEXT_RE = /^(?:显示更多|展示更多|show\s+more|read\s+more)$/i;
+/** 浏览器机器翻译插件（Immersive Translate 等）注入的译文节点：绝不能混进正文。 */
+const X_TRANSLATION_SELECTOR =
+  '.immersive-translate-target-wrapper, .immersive-translate-target-translation-block-wrapper, [data-immersive-translate-translation-element-mark="1"], [class*="immersive-translate-target-translation"]';
 const NON_DETAIL_MESSAGE =
   t('当前是 X 的列表页（首页 / 搜索 / 个人主页），请点进具体帖子或长文章后再剪藏，才能收齐正文与配图。');
 
@@ -120,6 +123,8 @@ export interface XTweet {
   videos: XVideo[];
   quote: XQuotedTweet | null;
   card: XLinkCard | null;
+  /** 作者头像（profile_images）；拿不到时缺省。 */
+  avatarUrl?: string | null;
 }
 
 export type XPageKind = 'article' | 'thread' | 'post';
@@ -499,6 +504,7 @@ export function inlineMarkdown(root: Element, baseUrl: string): string {
     if (node.nodeType === 3 /* TEXT_NODE */) return node.textContent ?? '';
     if (node.nodeType !== 1 /* ELEMENT_NODE */) return '';
     const el = node as Element;
+    if (el.matches(X_TRANSLATION_SELECTOR) || el.closest(X_TRANSLATION_SELECTOR)) return '';
     const tag = el.tagName.toLowerCase();
     if (tag === 'br') return '\n';
     if (tag === 'img') {
@@ -638,13 +644,25 @@ function parseQuotedTweet(quoteRoot: Element, baseUrl: string): XQuotedTweet {
   return { author, text: body, images, videos, url, publishedAt, card };
 }
 
+/** 取纯净文本：先剔除沉浸式翻译等机器翻译插件注入节点，避免标题与卡片混入译文。 */
+function cleanText(el: Element | null): string {
+  if (!el) return '';
+  if (!el.querySelector(X_TRANSLATION_SELECTOR)) return text(el);
+  const clone = el.cloneNode(true) as Element;
+  clone.querySelectorAll(X_TRANSLATION_SELECTOR).forEach((node) => node.remove());
+  return text(clone);
+}
+
 /** 按「块」而不是源码换行取文本：React 渲染的真实卡片里经常全是 span，没有 \n。 */
 function cardTextLines(root: Element): string[] {
   const blocks = Array.from(root.querySelectorAll('div')).filter(
-    (div) => div.querySelector('div') === null,
+    (div) =>
+      div.querySelector('div') === null &&
+      !div.matches(X_TRANSLATION_SELECTOR) &&
+      !div.closest(X_TRANSLATION_SELECTOR),
   );
   const lines = blocks
-    .map((block) => text(block).replace(/\s+/g, ' '))
+    .map((block) => cleanText(block).replace(/\s+/g, ' '))
     .filter(Boolean);
   const unique: string[] = [];
   for (const line of lines) {
@@ -652,7 +670,7 @@ function cardTextLines(root: Element): string[] {
     unique.push(line);
   }
   if (unique.length > 0) return unique;
-  return text(root)
+  return cleanText(root)
     .split('\n')
     .map((line) => line.trim())
     .filter(Boolean);
@@ -671,6 +689,32 @@ function domainFromAriaLabel(root: Element): string | null {
     if (/^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(host) && host !== 't.co') return host;
   }
   return null;
+}
+
+/** 大图卡片把描述只写在媒体区的 aria-label / img alt 里，正文没有独立描述节点。 */
+function cardDescriptionFromLabels(root: Element, title: string, domain: string): string {
+  const outerLabel = root.closest('a[aria-label]')?.getAttribute('aria-label') ?? '';
+  const labels: string[] = [
+    ...(outerLabel ? [outerLabel] : []),
+    ...Array.from(root.querySelectorAll('[aria-label]')).map(
+      (el) => el.getAttribute('aria-label') ?? '',
+    ),
+    ...Array.from(root.querySelectorAll('img[alt]')).map((el) => el.getAttribute('alt') ?? ''),
+  ];
+  const lowerTitle = title.trim().toLowerCase();
+  const lowerDomain = domain.trim().toLowerCase();
+  for (const raw of labels) {
+    let value = raw.replace(/\s+/g, ' ').trim();
+    if (!value) continue;
+    if (lowerDomain && value.toLowerCase().startsWith(`${lowerDomain} `)) {
+      value = value.slice(lowerDomain.length).trim();
+    }
+    if (lowerTitle && value.toLowerCase().startsWith(lowerTitle)) {
+      const rest = value.slice(title.trim().length).replace(/^[\s|·:—–-]+/, '').trim();
+      if (rest) return rest;
+    }
+  }
+  return '';
 }
 
 function parseLinkCard(article: Element, quoteRoot: Element | null, baseUrl: string): XLinkCard | null {
@@ -713,12 +757,48 @@ function parseLinkCard(article: Element, quoteRoot: Element | null, baseUrl: str
   if (lines.length > 0 && looksLikeHost(lines[0])) lines.shift();
   if (domain && lines[0] === domain) lines.shift();
   const title = lines.shift() ?? domain;
-  const description = lines.filter((line) => line !== title && line !== domain).join(' ');
+  let description = lines.filter((line) => line !== title && line !== domain).join(' ');
+  if (!description) description = cardDescriptionFromLabels(root, title, domain);
   const imageEl = root.querySelector('img');
   const rawImage = imageEl ? absolutize(imageEl.getAttribute('src'), baseUrl) : null;
   const image =
     rawImage && !isXNonContentImageUrl(rawImage) ? upgradeXImageUrl(rawImage) : null;
   return { url: href, domain, title, description, image };
+}
+
+/** 作者头像：按精准选择器优先分层查找 profile_images，跳过占位图，不把引用/嵌推头像算进来。 */
+function xAuthorAvatar(
+  root: Element | null,
+  baseUrl: string,
+  exclude: Element | null,
+  excludeSelector?: string,
+): string | null {
+  if (!root) return null;
+  const tiers = [
+    '[data-testid="Tweet-User-Avatar"] img',
+    '[data-testid="User-Name"] img',
+    'img[src*="profile_images"], img[data-src*="profile_images"]',
+  ];
+  for (const selector of tiers) {
+    for (const img of Array.from(root.querySelectorAll(selector))) {
+      if (exclude && (img === exclude || exclude.contains(img))) continue;
+      if (excludeSelector && img.closest(excludeSelector)) continue;
+      if (img.closest(X_VIDEO_CONTAINER_SELECTOR) || img.closest(X_TRANSLATION_SELECTOR)) continue;
+      for (const attr of ['src', 'data-src']) {
+        const raw = (img.getAttribute(attr) ?? '').trim();
+        if (!raw || /^(data:|blob:)/i.test(raw)) continue;
+        const absolute = absolutize(raw, baseUrl);
+        if (!absolute) continue;
+        try {
+          if (!new URL(absolute).pathname.includes('/profile_images/')) continue;
+        } catch {
+          continue;
+        }
+        return absolute;
+      }
+    }
+  }
+  return null;
 }
 
 /** 解析一条推文（主帖、长串中的一条、文内嵌推都用它）。 */
@@ -770,6 +850,7 @@ export function parseXTweet(article: Element, baseUrl: string): XTweet | null {
     videos,
     quote: quoteRoot ? parseQuotedTweet(quoteRoot, baseUrl) : null,
     card,
+    avatarUrl: xAuthorAvatar(article, baseUrl, quoteRoot),
   };
   // 纯视频 / 纯 GIF 推文也是完整内容，绝不返回 null 降级成裸链接。
   if (
@@ -1070,6 +1151,7 @@ interface XArticleBody {
   cover: string | null;
   publishedAt: string | null;
   author: { displayName: string | null; handle: string | null };
+  authorAvatarUrl: string | null;
 }
 
 function headingLevel(el: Element): number {
@@ -1307,13 +1389,21 @@ export function parseXArticle(doc: Document, pageUrl: string): XArticleBody | nu
     articleRoot.querySelector('h1') ??
     doc.querySelector('article h1');
   const title =
-    text(titleEl) ||
-    text(doc.querySelector('h1')) ||
+    cleanText(titleEl) ||
+    cleanText(doc.querySelector('h1')) ||
     (doc.title ?? '').replace(/\s*\/\s*X\s*$/i, '').trim();
 
   const authorScope =
     doc.querySelector('[data-testid="User-Name"]') ?? doc.querySelector('[data-testid="UserName"]');
   const author = parseAuthor(authorScope);
+  // 长文章作者头像位于 User-Name 兄弟节点 Tweet-User-Avatar，查找外层作者区/article 时排除文内嵌推与引用推。
+  const articleHeaderScope =
+    authorScope?.closest('article') ?? authorScope?.parentElement ?? articleRoot;
+  const embeddedTweetSelector = '[data-testid="quoteTweet"], [data-testid="longformRichTextComponent"] [data-testid="tweet"]';
+  const authorAvatarUrl =
+    xAuthorAvatar(authorScope, pageUrl, null) ??
+    xAuthorAvatar(articleHeaderScope, pageUrl, bodyRoot === articleHeaderScope ? null : bodyRoot, embeddedTweetSelector) ??
+    xAuthorAvatar(articleRoot, pageUrl, bodyRoot === articleRoot ? null : bodyRoot, embeddedTweetSelector);
 
   const parts: string[] = [];
   const images: XImage[] = [];
@@ -1363,6 +1453,7 @@ export function parseXArticle(doc: Document, pageUrl: string): XArticleBody | nu
     cover,
     publishedAt,
     author,
+    authorAvatarUrl,
   };
 }
 
@@ -1413,6 +1504,7 @@ function toExtracted(input: {
   videos?: ExtractedVideo[];
   meta: XMeta;
   pageUrl: string;
+  authorAvatarUrl?: string | null;
 }): ExtractedArticle {
   // 最终闸门：任何上游路径漏进来的头像 / UI 图标都不进入 Markdown 与下载清单。
   const images = input.images.filter((image) => !isXNonContentImageUrl(image.url));
@@ -1445,6 +1537,7 @@ function toExtracted(input: {
     videos,
     wordCount: plain.length,
     xMeta: input.meta,
+    ...(input.authorAvatarUrl ? { authorAvatarUrl: input.authorAvatarUrl } : {}),
   };
 }
 
@@ -1505,6 +1598,7 @@ export function buildXThreadArticle(
     videos: videoState.videos,
     meta,
     pageUrl,
+    authorAvatarUrl: tweets[0]?.avatarUrl ?? null,
   });
 }
 
@@ -1530,6 +1624,7 @@ export function extractXFromDocument(
         videos: article.videos,
         meta: { kind: 'article', count: 1, truncated: false },
         pageUrl,
+        authorAvatarUrl: article.authorAvatarUrl,
       });
       attachXMediaViewerImages(extracted, doc, pageUrl);
       return extracted;

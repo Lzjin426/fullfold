@@ -5,11 +5,19 @@ use crate::*;
 
 impl AppView {
     /// 快照正文图片灯箱：与图库快看同款的遮罩 + 卡片 + 缩放/拖动/双击交互（单图、无切图）。
-    pub(crate) fn render_image_preview(&mut self, cx: &mut Context<Self>) -> Option<Div> {
+    pub(crate) fn render_image_preview(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
         let now = Instant::now();
-        let (path, prog) = {
+        let (path, fallback, prog) = {
             let st = self.modal.image_preview.as_ref()?;
-            (st.path.clone(), st.anim.value(now).clamp(0.0, 1.0))
+            (
+                st.path.clone(),
+                st.fallback.clone(),
+                st.anim.value(now).clamp(0.0, 1.0),
+            )
         };
         let p = self.palette;
         let adopt_entry = self.image_preview_adopt_entry();
@@ -153,7 +161,7 @@ impl AppView {
         let viewer = crate::ui::image_viewer::ImageViewerCanvas {
             id: "sp:canvas",
             surface: crate::ui::image_viewer::ViewerSurface::ImagePreview,
-            asset: crate::ui::image_viewer::ViewerAsset::Path(path),
+            asset: crate::ui::image_viewer::ViewerAsset::Path { path, fallback },
             image_radius: 8.0,
             image_border: None,
             image_shadow: true,
@@ -165,7 +173,7 @@ impl AppView {
             image_opacity: 1.0,
         };
         let body = self
-            .render_image_viewer_canvas(viewer, cx)
+            .render_image_viewer_canvas(viewer, window, cx)
             .flex_1()
             .min_h(px(0.))
             .rounded_b(px(crate::palette::inner_border_radius(

@@ -1,4 +1,5 @@
 mod animation;
+pub(crate) mod apple_activation;
 mod apple_auto;
 mod apple_filters_ops;
 mod apple_photos;
@@ -34,6 +35,7 @@ mod pane_resize;
 mod preview;
 mod preview_detail_nav;
 mod preview_keyboard;
+mod preview_assets;
 mod preview_media;
 mod preview_navigation;
 mod preview_zoom;

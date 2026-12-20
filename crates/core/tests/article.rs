@@ -989,6 +989,69 @@ fn article_capture_saves_site_icon_and_ignores_invalid_icon() {
 }
 
 #[test]
+fn article_capture_saves_author_avatar_and_ignores_invalid_avatar() {
+    let server = spawn_http_server();
+    let tmp = tempfile::tempdir().unwrap();
+    let library = tmp.path().join("library");
+    let backend = Fullfold::open(&library).unwrap();
+
+    let mut payload = article_payload(&server);
+    payload.author_avatar = Some(format!(
+        "data:image/png;base64,{}",
+        to_base64(&png(96, 96, [10, 20, 30, 255]))
+    ));
+    let report = backend.save_capture(&payload, &mut |_| {}).unwrap();
+    assert_eq!(report.accepted, 1);
+    let id = report.items[0].clone();
+    let dir = dir_of(&library, &id);
+    assert!(dir.join("files/avatar.png").is_file());
+    let json = read_json(&dir);
+    assert_eq!(json["author_avatar"], "files/avatar.png");
+    // 头像不占正文配图清单名额、也不写进 inline_images。
+    assert!(!json["inline_images"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|entry| entry["path"] == "files/avatar.png"));
+
+    // 损坏/非 PNG 的头像：文章照常入库，只是没有头像文件与字段。
+    let mut bad = article_payload(&server);
+    bad.source.url = "https://example.com/other-avatar-post".to_string();
+    bad.author_avatar = Some("data:image/png;base64,bm90LWEtcG5n".to_string());
+    let report = backend.save_capture(&bad, &mut |_| {}).unwrap();
+    assert_eq!(report.accepted, 1, "头像无效不能拖垮文章捕获");
+    let bad_id = report.items[0].clone();
+    let bad_dir = dir_of(&library, &bad_id);
+    assert!(!bad_dir.join("files/avatar.png").is_file());
+    assert!(
+        read_json(&bad_dir).get("author_avatar").is_none(),
+        "没有头像时 item.json 不应出现空字段"
+    );
+}
+
+#[test]
+fn legacy_item_without_author_avatar_reads_as_none() {
+    let server = spawn_http_server();
+    let tmp = tempfile::tempdir().unwrap();
+    let library = tmp.path().join("library");
+    let backend = Fullfold::open(&library).unwrap();
+    let payload = article_payload(&server);
+    let report = backend.save_capture(&payload, &mut |_| {}).unwrap();
+    let id = report.items[0].clone();
+    let dir = dir_of(&library, &id);
+    let mut json = read_json(&dir);
+    assert!(json.as_object_mut().unwrap().remove("author_avatar").is_none());
+    fs::write(
+        dir.join("item.json"),
+        serde_json::to_vec_pretty(&json).unwrap(),
+    )
+    .unwrap();
+    let item = backend.item(&id).unwrap();
+    assert_eq!(item.id, id);
+    assert_eq!(item.author_avatar, None);
+}
+
+#[test]
 fn page_summary_exposes_site_icon_and_hides_missing_file() {
     let server = spawn_http_server();
     let tmp = tempfile::tempdir().unwrap();
@@ -1181,4 +1244,135 @@ fn duplicate_refresh_updates_content_in_place_and_merges_tags() {
     assert_eq!(report.items, vec![id.clone()]);
     assert!(fs::read_to_string(&content_path).unwrap().contains("新正文"));
     assert_eq!(backend.counts().unwrap().all, 1);
+}
+
+#[test]
+fn recapture_preview_overwrite_with_backup_reanchor_and_create_new() {
+    use fullfold_core::recapture::RecaptureChoice;
+    use fullfold_core::Highlight;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let library = tmp.path().join("library");
+    let backend = Fullfold::open(&library).unwrap();
+
+    let old_md = "第一段介绍。\n重点保留语句。\n待删改旧段落。\n";
+    let first = CapturePayload {
+        kind: CaptureKind::Article,
+        source: CaptureSource {
+            url: "https://example.com/posts/recapture-test".to_string(),
+            title: "旧标题".to_string(),
+            site: "example.com".to_string(),
+            author: Some("alice".to_string()),
+            published_at: Some("2026-12-01".to_string()),
+            excerpt: None,
+        },
+        images: Vec::new(),
+        article: Some(CaptureArticle {
+            markdown: old_md.to_string(),
+            html: "<p>第一段介绍。</p><p>重点保留语句。</p><p>待删改旧段落。</p>".to_string(),
+            text: old_md.to_string(),
+            reading_min: 1,
+            template: None,
+        }),
+        ..Default::default()
+    };
+    let saved = backend.save_capture(&first, &mut |_| {}).unwrap();
+    let old_id = saved.items[0].clone();
+
+    let keep_start = old_md.find("重点保留语句。").unwrap();
+    let gone_start = old_md.find("待删改旧段落。").unwrap();
+    backend
+        .patch(
+            &old_id,
+            &fullfold_core::Patch {
+                highlights: Some(vec![
+                    Highlight {
+                        id: "hl_keep".to_string(),
+                        start: keep_start,
+                        end: keep_start + "重点保留语句。".len(),
+                        quote: "重点保留语句。".to_string(),
+                        color: "yellow".to_string(),
+                        note: "保留的批注".to_string(),
+                        prefix: "第一段介绍。\n".to_string(),
+                        suffix: "\n待删改".to_string(),
+                        ..Default::default()
+                    },
+                    Highlight {
+                        id: "hl_gone".to_string(),
+                        start: gone_start,
+                        end: gone_start + "待删改旧段落。".len(),
+                        quote: "待删改旧段落。".to_string(),
+                        color: "blue".to_string(),
+                        note: "原文改写后须留作笔记".to_string(),
+                        ..Default::default()
+                    },
+                ]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    let new_md = "新增导语。\n\n第一段介绍。  \n重点保留语句。\n全新结尾。\n";
+    let mut updated_payload = first.clone();
+    updated_payload.source.title = "新标题".to_string();
+    updated_payload.author_avatar = Some(format!(
+        "data:image/png;base64,{}",
+        to_base64(&png(32, 32, [10, 20, 30, 255]))
+    ));
+    updated_payload.article.as_mut().unwrap().markdown = new_md.to_string();
+
+    // 1. 预演差异与批注保留评估。
+    let preview = backend
+        .preview_article_recapture(&old_id, &updated_payload)
+        .unwrap();
+    assert!(preview.content_changed);
+    assert!(preview.title_changed);
+    assert!(preview.avatar_added);
+    assert_eq!(preview.highlights.total, 2);
+    assert_eq!(preview.highlights.exact_preserved, 1);
+    assert_eq!(preview.highlights.detached, 1);
+    assert!(!preview.highlights.all_anchored());
+
+    // 2. 选择「新建一个剪藏」：原条目与高亮不动，新条目另存。
+    let created = backend
+        .apply_article_recapture(&old_id, &updated_payload, RecaptureChoice::CreateNew, &mut |_| {})
+        .unwrap();
+    assert_eq!(created.accepted, 1);
+    assert_eq!(created.duplicates, 0);
+    let new_id = created.items[0].clone();
+    assert_ne!(new_id, old_id);
+    assert_eq!(backend.counts().unwrap().all, 2);
+    assert_eq!(backend.item(&old_id).unwrap().title, "旧标题");
+    assert_eq!(backend.item(&old_id).unwrap().highlights.len(), 2);
+
+    // 3. 选择「覆盖当前剪藏」：自动备份旧版本、写入新正文、原位重锚并保留失锚批注。
+    let overwritten = backend
+        .apply_article_recapture(&old_id, &updated_payload, RecaptureChoice::Overwrite, &mut |_| {})
+        .unwrap();
+    assert_eq!(overwritten.items, vec![old_id.clone()]);
+    let old_dir = dir_of(&library, &old_id);
+    let backups: Vec<_> = fs::read_dir(old_dir.join(".recapture-backup"))
+        .unwrap()
+        .filter_map(Result::ok)
+        .collect();
+    assert_eq!(backups.len(), 1);
+    let backup_md = fs::read_to_string(backups[0].path().join("content.md")).unwrap();
+    assert!(backup_md.contains("待删改旧段落。"));
+
+    let refreshed = backend.item(&old_id).unwrap();
+    assert_eq!(refreshed.title, "新标题");
+    assert_eq!(refreshed.highlights.len(), 2);
+    let kept = refreshed.highlights.iter().find(|h| h.id == "hl_keep").unwrap();
+    assert_eq!(&new_md[kept.start..kept.end], "重点保留语句。");
+    assert_eq!(kept.note, "保留的批注");
+    let detached = refreshed.highlights.iter().find(|h| h.id == "hl_gone").unwrap();
+    assert_eq!(detached.start, 0);
+    assert_eq!(detached.end, 0);
+    assert_eq!(detached.quote, "待删改旧段落。");
+    assert_eq!(detached.note, "原文改写后须留作笔记");
+
+    // 4. 覆盖后 sha256 已同步更新：再次以同一内容普通剪藏必须命中去重，绝不新建重复条目。
+    let repeat = backend.save_capture(&updated_payload, &mut |_| {}).unwrap();
+    assert_eq!(repeat.duplicates, 1, "覆盖后二次相同剪藏必须命中 sha256 去重");
+    assert_eq!(repeat.accepted, 0);
 }

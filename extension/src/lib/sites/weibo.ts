@@ -69,6 +69,16 @@ export function isWeiboImageHost(rawUrl: string): boolean {
   }
 }
 
+/** 微博静态 UI 资源主机（徽章、播放器占位图标等）：不是正文图片。 */
+export function isWeiboUiImageUrl(rawUrl: string): boolean {
+  try {
+    const u = new URL(rawUrl.startsWith('//') ? `https:${rawUrl}` : rawUrl);
+    return /^h5\.sinaimg\.cn$/i.test(u.hostname);
+  } catch {
+    return false;
+  }
+}
+
 /** 头像主机（tva1/tvax1 等）与 crop 头像路径：不是正文图集。 */
 export function isWeiboAvatarUrl(rawUrl: string): boolean {
   try {
@@ -146,6 +156,8 @@ const WEIBO_NOISE_SELECTORS = [
 const WEIBO_VIDEO_SELECTORS = [
   'video',
   '[class*="m-video"]',
+  '[class*="mwb-video"]',
+  '.card-video',
   '[class*="videoPlayer"]',
   '[class*="video-container"]',
   '[class*="wbpro-video"]',
@@ -182,6 +194,62 @@ function textWithBreaks(el: Element | null): string {
     .join('\n');
 }
 
+/** 正文行内 Markdown：保留链接、加粗、斜体、删除线与行内代码；文本里的 @ 提及保持原样。 */
+function textMarkdownWithBreaks(el: Element | null, base: string): string {
+  if (!el) return '';
+  const walk = (node: Node): string => {
+    if (node.nodeType === 3) return node.textContent ?? '';
+    if (node.nodeType !== 1) return '';
+    const child = node as Element;
+    const tag = child.tagName.toLowerCase();
+    if (tag === 'br') return '\n';
+    if (tag === 'img') return '';
+    const inner = Array.from(child.childNodes).map(walk).join('');
+    switch (tag) {
+      case 'strong':
+      case 'b': {
+        const value = inner.trim();
+        return value ? `**${value}**` : '';
+      }
+      case 'em':
+      case 'i': {
+        const value = inner.trim();
+        return value ? `*${value}*` : '';
+      }
+      case 's':
+      case 'del': {
+        const value = inner.trim();
+        return value ? `~~${value}~~` : '';
+      }
+      case 'code': {
+        const value = inner.trim();
+        return value ? `\`${value}\`` : '';
+      }
+      case 'a': {
+        const label = inner.trim();
+        const href = (child.getAttribute('href') ?? '').trim();
+        let absolute = '';
+        try {
+          const url = new URL(href, base || 'https://m.weibo.cn/');
+          if (url.protocol === 'http:' || url.protocol === 'https:') absolute = url.href;
+        } catch {
+          // ignore
+        }
+        if (!absolute || !label) return label;
+        return `[${label}](${absolute})`;
+      }
+      default:
+        return inner;
+    }
+  };
+  return walk(el)
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .map((line) => line.replace(/[ \t\u00a0]+/g, ' ').trim())
+    .filter(Boolean)
+    .join('\n');
+}
+
 /** 本地时区的 `YYYY-MM-DD`：`今天` 与 `5月1日` 都不能用 UTC（凌晨会串成前一天）。 */
 function localDateString(date: Date): string {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(
@@ -209,6 +277,16 @@ export function weiboDate(raw: string): string | null {
     }
   }
   if (/今天/.test(raw)) return localDateString(new Date());
+  // 移动端详情页常只显示「12-18 22:41」（当年省略年份）。
+  const dash = raw.match(/(?:^|\s)(\d{1,2})-(\d{1,2})(?=\s|$)/);
+  if (dash) {
+    const month = Number(dash[1]);
+    const day = Number(dash[2]);
+    if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+      const year = new Date().getFullYear();
+      return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    }
+  }
   return null;
 }
 
@@ -222,7 +300,14 @@ export function weiboImageUrl(img: Element, base: string): string | null {
     if (resolved) break;
   }
   if (!resolved) return null;
-  if (!isWeiboImageHost(resolved) || isWeiboAvatarUrl(resolved)) return null;
+  if (img.classList.contains('m-icon') || img.closest('.url-icon')) return null;
+  if (
+    !isWeiboImageHost(resolved) ||
+    isWeiboAvatarUrl(resolved) ||
+    isWeiboUiImageUrl(resolved)
+  ) {
+    return null;
+  }
   const width = Number(img.getAttribute('width') ?? 0);
   const height = Number(img.getAttribute('height') ?? 0);
   if (width > 0 && height > 0 && width <= 48 && height <= 48) return null;
@@ -233,7 +318,10 @@ export interface WeiboPost {
   kind: WeiboPageKind;
   statusId: string | null;
   text: string;
+  /** 保留链接/强调语法的正文 Markdown；缺省退回纯文本 `text`。 */
+  textMarkdown?: string;
   author: string | null;
+  authorAvatarUrl?: string | null;
   publishedAt: string | null;
   images: string[];
   /** 主帖范围内的原位视频（评论区与推荐流永不读取）。 */
@@ -313,11 +401,55 @@ function weiboVideoFromContainers(containers: readonly Element[], base: string):
   };
 }
 
+/** 作者头像：只认主帖范围里的头像节点/头像主机，绝不读评论与推荐流，跳过占位图与非 http(s) 协议。 */
+function weiboAuthorAvatar(scope: Element | null, base: string): string | null {
+  if (!scope) return null;
+  const noise = WEIBO_NOISE_SELECTORS.join(',');
+  for (const img of Array.from(scope.querySelectorAll('img'))) {
+    if (img.closest(noise)) continue;
+    for (const attr of ['data-src', 'src']) {
+      const raw = (img.getAttribute(attr) ?? '').trim();
+      if (!raw || /^(data:|blob:|javascript:)/i.test(raw)) continue;
+      const resolved = absoluteUrl(raw, base);
+      if (!/^https?:/i.test(resolved)) continue;
+      const isAvatar = isWeiboAvatarUrl(resolved);
+      if (!isAvatar) {
+        if (img.closest('.m-img-box, .picture, [class*="video"]')) continue;
+        const inAvatarBox = Boolean(
+          img.closest('.avatar, [class*="avatar"], .woo-avatar, .m-avatar, .PHOTO, .head-pic'),
+        );
+        if (!inAvatarBox) continue;
+      }
+      try {
+        const url = new URL(resolved);
+        url.protocol = 'https:';
+        return url.href;
+      } catch {
+        return resolved;
+      }
+    }
+  }
+  return null;
+}
+
+/** 正文单换行保留为 Markdown 硬换行（行尾两个空格）；空行前不附多余空格。 */
+function weiboHardBreaks(text: string): string {
+  const lines = text.split('\n');
+  return lines
+    .map((line, index) => {
+      const trimmed = line.replace(/[ \t]+$/, '');
+      if (!trimmed || index === lines.length - 1) return trimmed;
+      return lines[index + 1].trim().length > 0 ? `${trimmed}  ` : trimmed;
+    })
+    .join('\n');
+}
+
 export function parseWeiboPost(doc: Document, pageUrl: string): WeiboPost | null {
   if (!weiboDetailUrl(pageUrl)) return null;
   const scope = pickScope(doc);
   const textNode = scope ? pickTextNode(scope) : null;
   const text = textWithBreaks(textNode);
+  const textMarkdown = textMarkdownWithBreaks(textNode, doc.baseURI || pageUrl);
   const noiseSelector = WEIBO_NOISE_SELECTORS.join(',');
   const videoSelector = WEIBO_VIDEO_SELECTORS.join(',');
   const orderMap = scope ? mediaOrderMap(scope) : new Map<Element, number>();
@@ -363,7 +495,9 @@ export function parseWeiboPost(doc: Document, pageUrl: string): WeiboPost | null
     kind: isVideo ? 'video' : 'post',
     statusId: weiboStatusId(pageUrl),
     text,
+    textMarkdown,
     author,
+    authorAvatarUrl: weiboAuthorAvatar(scope, doc.baseURI || pageUrl),
     publishedAt: weiboDate(timeRaw),
     images,
     videos,
@@ -389,7 +523,8 @@ export function cleanWeiboUrl(raw: string): string {
 
 function renderWeiboPost(post: WeiboPost, pageUrl: string): ExtractedArticle {
   const parts: string[] = [];
-  if (post.text) parts.push(post.text, '');
+  const body = post.textMarkdown || post.text;
+  if (body) parts.push(weiboHardBreaks(body), '');
   // 图文视频按 DOM 原位混排：视频输出 `<video data-ff-id>`，图片保持 Markdown 图。
   const media = [...post.mediaOrder].sort(
     (a, b) => a.order - b.order || (a.kind === b.kind ? a.index - b.index : a.kind === 'video' ? -1 : 1),
@@ -420,6 +555,7 @@ function renderWeiboPost(post: WeiboPost, pageUrl: string): ExtractedArticle {
   return {
     title,
     author: post.author,
+    ...(post.authorAvatarUrl ? { authorAvatarUrl: post.authorAvatarUrl } : {}),
     published_at: post.publishedAt,
     excerpt: post.text.replace(/\s+/g, ' ').slice(0, 120) || null,
     site: 'weibo.com',

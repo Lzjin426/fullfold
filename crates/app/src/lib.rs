@@ -11,6 +11,7 @@
 //! `target_family = "wasm"` 下替换为内存实现或安全空桩，界面代码两侧一致。
 
 mod api;
+mod animated_images;
 mod app;
 #[doc(hidden)]
 pub mod bg;
@@ -569,7 +570,9 @@ impl AppView {
             | Msg::CacheUsage(..)
             | Msg::StorageUsage(..)
             | Msg::CacheCleared(..)
-            | Msg::BodyBackfillDone { .. }) => self.handle_activity_message(msg, window, cx),
+            | Msg::BodyBackfillDone { .. }
+            | Msg::RecapturePrompt { .. }
+            | Msg::RecaptureApplied { .. }) => self.handle_activity_message(msg, window, cx),
         }
         #[cfg(feature = "devtools")]
         devtools::touch_state(self, cx);

@@ -48,8 +48,9 @@ describe('小红书适配', () => {
     expect(note?.author).toBe('阿岚');
     expect(note?.publishedAt).toBe('2024-09-06');
     expect(note?.tags).toEqual(['露营', '徒步']);
-    expect(note?.desc).toContain('#露营');
+    expect(note?.desc).toBe('第一段\n很好玩');
     expect(note?.desc).not.toContain('[话题]#');
+    expect(note?.desc).not.toContain('#露营');
   });
 
   it('SPA noteId 不匹配时安全降级活 DOM，绝不串上一篇笔记', () => {
@@ -223,5 +224,141 @@ describe('小红书视频笔记主世界字段', () => {
     });
     // 视频封面不再作为普通轮播图。
     expect(note?.images).toEqual([]);
+  });
+});
+
+describe('小红书真实缺陷回归（去隐私合成）', () => {
+  it('主世界头像与作者区头像都能提取，缺省时不虚构', () => {
+    const withWorld = noteFromMainWorld(URL, noteState({ user: { nickname: '阿岚', avatar: 'https://sns-avatar-qc.xhscdn.com/avatar/a.jpg' } }));
+    expect(withWorld?.authorAvatarUrl).toBe('https://sns-avatar-qc.xhscdn.com/avatar/a.jpg');
+    document.body.innerHTML = `
+      <div class="note-container">
+        <div id="detail-title">标题</div>
+        <div id="detail-desc"><span class="note-text">正文</span></div>
+        <div class="author-wrapper">
+          <img src="https://sns-avatar-qc.xhscdn.com/avatar/dom.jpg" alt="">
+          <span class="username">阿岚</span>
+        </div>
+        <div class="swiper-slide"><img src="https://sns-webpic-qc.xhscdn.com/pic.jpg"></div>
+      </div>`;
+    const domNote = parseXhsNote(document, URL, null);
+    expect(domNote?.authorAvatarUrl).toBe('https://sns-avatar-qc.xhscdn.com/avatar/dom.jpg');
+  });
+
+  it('DOM 降级保留正文原始换行，不误删展开态容器、不重复话题且排除评论头像噪音', () => {
+    document.body.innerHTML = `
+      <div class="note-container">
+        <div id="detail-title">长文笔记</div>
+        <div id="detail-desc">
+          <div class="note-text-expanded">
+            <span class="note-text">第一行原文\n第二行原文<a id="hash-tag" class="tag">#露营</a></span>
+            <button class="expand-btn">展开全文</button>
+          </div>
+        </div>
+        <div class="author-wrapper">
+          <img src="https://sns-avatar-qc.xhscdn.com/avatar/author-dom.jpg" alt="">
+          <span class="username">阿岚</span>
+        </div>
+        <div class="swiper-slide"><img src="https://sns-webpic-qc.xhscdn.com/pic.jpg"></div>
+        <div id="note-comments"><div class="comment-item"><img src="https://sns-avatar-qc.xhscdn.com/noise.jpg"><span class="username">评论作者</span></div></div>
+      </div>`;
+    const note = parseXhsNote(document, URL, null);
+    expect(note?.desc).toBe('第一行原文\n第二行原文');
+    expect(note?.tags).toEqual(['露营']);
+    expect(note?.author).toBe('阿岚');
+    expect(note?.authorAvatarUrl).toBe('https://sns-avatar-qc.xhscdn.com/avatar/author-dom.jpg');
+    expect(note?.desc).not.toContain('展开全文');
+    expect(note?.desc).not.toContain('#露营');
+  });
+
+  it('主世界话题独立末行：正文不再重复 #话题，多个话题各出现一次', async () => {
+    document.body.innerHTML = '';
+    const result = await xiaohongshuSiteAdapter.extractArticle(document, window, URL, {
+      mainWorld: noteState({
+        title: '标题',
+        desc: '第一段正文\n#露营[话题]# #徒步[话题]#',
+        tagList: [{ name: '露营' }, { name: '徒步' }],
+        imageList: [{ urlDefault: 'https://sns-webpic-qc.xhscdn.com/a.jpg' }],
+      }),
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const markdown = result.article.markdown;
+    expect(markdown).toContain('第一段正文\n\n![](https://sns-webpic-qc.xhscdn.com/a.jpg)');
+    expect(markdown.trimEnd().endsWith('#露营 #徒步')).toBe(true);
+    expect(markdown.match(/#露营/g)).toHaveLength(1);
+    expect(markdown.match(/#徒步/g)).toHaveLength(1);
+  });
+
+  it('标签自带前导 # 时不会输出 ##双井号', async () => {
+    document.body.innerHTML = '';
+    const result = await xiaohongshuSiteAdapter.extractArticle(document, window, URL, {
+      mainWorld: noteState({
+        title: '双井号回归',
+        desc: '正文内容',
+        tagList: [{ name: '#新闻' }, { name: '##人物故事' }],
+        imageList: [{ urlDefault: 'https://sns-webpic-qc.xhscdn.com/a.jpg' }],
+      }),
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.article.markdown).toContain('#新闻 #人物故事');
+    expect(result.article.markdown).not.toContain('##新闻');
+    expect(result.article.markdown).not.toContain('##人物故事');
+  });
+
+  it('视频笔记主世界流为空时仍保留时长与封面：封面卡在文案前且不混入轮播图', async () => {
+    document.body.innerHTML = '';
+    const result = await xiaohongshuSiteAdapter.extractArticle(document, window, URL, {
+      mainWorld: {
+        noteId: NOTE_ID,
+        entry: {
+          title: '视频标题',
+          desc: '视频文案第一行\n第二行',
+          type: 'video',
+          user: { nickname: '阿岚', avatar: 'https://sns-avatar-qc.xhscdn.com/avatar/v.jpg' },
+          time: 1725600000000,
+          tagList: [{ name: '视频' }],
+          imageList: [{ urlDefault: 'https://sns-webpic-qc.xhscdn.com/video-cover.jpg' }],
+          video: { media: { stream: { h264: [] } }, capa: { duration: 30 } },
+        },
+        video: { masterUrl: null, duration: 30, width: null, height: null },
+      },
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const article = result.article;
+    expect(article.videos?.[0]).toMatchObject({
+      id: 'v1',
+      poster: 'https://sns-webpic-qc.xhscdn.com/video-cover.jpg',
+      durationMs: 30000,
+      platform: 'xiaohongshu',
+    });
+    expect(article.videos?.[0]?.mediaUrl).toBeUndefined();
+    expect(article.markdown.indexOf('<video data-ff-id="v1"')).toBeLessThan(
+      article.markdown.indexOf('视频文案第一行'),
+    );
+    expect(article.markdown).not.toContain('![](');
+    expect(article.markdown).toContain('视频文案第一行  \n第二行');
+    expect(article.markdown.trimEnd().endsWith('#视频')).toBe(true);
+    expect(article.authorAvatarUrl).toBe('https://sns-avatar-qc.xhscdn.com/avatar/v.jpg');
+  });
+
+  it('图文正文单换行输出为 Markdown 硬换行，话题仍独立末行', async () => {
+    document.body.innerHTML = '';
+    const result = await xiaohongshuSiteAdapter.extractArticle(document, window, URL, {
+      mainWorld: noteState({
+        title: '标题',
+        desc: '第一行\n第二行\n#露营[话题]#',
+        tagList: [{ name: '露营' }],
+        imageList: [{ urlDefault: 'https://sns-webpic-qc.xhscdn.com/a.jpg' }],
+      }),
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.article.markdown).toContain('第一行  \n第二行\n\n');
+    expect(result.article.markdown).not.toContain('第一行  \n第二行  \n#露营');
+    expect(result.article.markdown.match(/#露营/g)).toHaveLength(1);
+    expect(result.article.markdown.trimEnd().endsWith('#露营')).toBe(true);
   });
 });

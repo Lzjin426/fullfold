@@ -302,10 +302,13 @@ fn export_target_card_keeps_folder_panel_after_folder_row() {
 
 #[::core::prelude::v1::test]
 fn export_modal_keeps_space_on_all_sides_in_short_windows() {
-    use crate::ui::quiet_modal::export_modal_bounds;
+    use crate::ui::quiet_modal::{export_modal_bounds, export_modal_top};
     assert_eq!(export_modal_bounds(1360., 860.), (420., 424.));
     assert_eq!(export_modal_bounds(380., 320.), (348., 288.));
     assert_eq!(export_modal_bounds(0., 0.), (0., 0.));
+    assert_eq!(export_modal_top(860., 424.), 218.);
+    assert_eq!(export_modal_top(320., 288.), 16.);
+    assert_eq!(export_modal_top(200., 288.), 16.);
 }
 
 #[::core::prelude::v1::test]

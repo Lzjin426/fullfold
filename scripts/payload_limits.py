@@ -49,6 +49,7 @@ BRIDGE_TS = "extension/src/lib/bridge.ts"
 VIDEO_TS = "extension/src/lib/video.ts"
 SAVE_TASKS_TS = "extension/src/lib/saveTasks.ts"
 SITE_ICON_TS = "extension/src/lib/siteIcon.ts"
+AUTHOR_AVATAR_TS = "extension/src/lib/authorAvatar.ts"
 ARTICLE_TS = "extension/src/lib/article.ts"
 MOCK_BRIDGE_MJS = "extension/test/mock-bridge.mjs"
 
@@ -136,6 +137,13 @@ CONTRACT_GROUPS: tuple[Group, ...] = (
         (
             Location(CORE_CAPTURE_RS, "MAX_SITE_ICON_BYTES"),
             Location(SITE_ICON_TS, "SITE_ICON_MAX_BYTES"),
+        ),
+    ),
+    Group(
+        "作者头像字节上限（MAX_AUTHOR_AVATAR_BYTES / AUTHOR_AVATAR_MAX_BYTES）",
+        (
+            Location(CORE_CAPTURE_RS, "MAX_AUTHOR_AVATAR_BYTES"),
+            Location(AUTHOR_AVATAR_TS, "AUTHOR_AVATAR_MAX_BYTES"),
         ),
     ),
     Group(
@@ -547,6 +555,7 @@ def self_test() -> int:
                 "pub(crate) const MAX_MARKDOWN_BYTES: usize = 1024 * 1024;\n"
                 "pub(crate) const MAX_HTML_BYTES: usize = 16 * 1024 * 1024;\n"
                 "pub(crate) const MAX_SITE_ICON_BYTES: usize = 256 * 1024;\n"
+                "pub(crate) const MAX_AUTHOR_AVATAR_BYTES: usize = 256 * 1024;\n"
                 "pub(crate) const MAX_INLINE_DATA_IMAGES: usize = 20;\n"
             ),
             CORE_EDITION_RS: (
@@ -574,6 +583,7 @@ def self_test() -> int:
             ),
             SAVE_TASKS_TS: "const SESSION_TTL_SECONDS = 30 * 60;\n",
             SITE_ICON_TS: "export const SITE_ICON_MAX_BYTES = 256 * 1024;\n",
+            AUTHOR_AVATAR_TS: "export const AUTHOR_AVATAR_MAX_BYTES = 256 * 1024;\n",
             ARTICLE_TS: "const MAX_DATA_URL_IMAGES = 20;\n",
             "crates/core/src/template.rs": (
                 "pub const MAX_TEMPLATE_TEXT_CHARS: usize = 4000;\n"

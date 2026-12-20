@@ -5,6 +5,7 @@ import { findAdapter } from '../src/lib/sites/registry';
 import {
   cleanWeiboUrl,
   isWeiboAvatarUrl,
+  isWeiboUiImageUrl,
   parseWeiboPost,
   upgradeWeiboImageUrl,
   weiboDate,
@@ -87,6 +88,9 @@ describe('微博适配', () => {
     const post = parseWeiboPost(document, MOBILE_URL);
     expect(post?.kind).toBe('post');
     expect(post?.author).toBe('示例博主');
+    expect(post?.authorAvatarUrl).toBe(
+      'https://tva1.sinaimg.cn/crop.0.0.180.180.180/avatar.jpg',
+    );
     expect(post?.publishedAt).toBe('2024-05-01');
     expect(post?.text).toContain('今天拍的照片');
     expect(post?.text).toContain('第二段文案');
@@ -237,5 +241,64 @@ describe('微博视频只认主帖作用域', () => {
     expect(result.article.markdown).toContain(
       '<video data-ff-id="v1" poster="https://video.weibo.com/media/cover.jpg"></video>',
     );
+  });
+});
+
+describe('微博移动端真页回归（图标/视频卡/短日期）', () => {
+  const VIDEO_CARD_HTML = `
+    <div class="card m-panel card9">
+      <div class="weibo-top">
+        <span class="m-text-cut">alice</span>
+        <span class="time">12-18 22:41</span>
+      </div>
+      <div class="weibo-text">视频文案
+        <img class="m-icon vipicon" src="https://h5.sinaimg.cn/upload/108/1866/2022/11/02/svip_4.png">
+        <span class="url-icon"><img src="https://h5.sinaimg.cn/upload/2015/09/25/3/timeline_card_small_video_default.png"></span>
+      </div>
+      <div class="card-video type-video">
+        <div class="mwb-video mwbv-play mwbv-info">
+          <div class="m-img-box"><img src="https://wx3.sinaimg.cn/orj480/poster.jpg"></div>
+          <button class="mwbv-play-button"><span class="mwbv-icon"></span></button>
+        </div>
+      </div>
+    </div>`;
+
+  it('静态 UI 主机与图标类图片不是正文图片', () => {
+    expect(isWeiboUiImageUrl('https://h5.sinaimg.cn/upload/108/vip.png')).toBe(true);
+    expect(isWeiboUiImageUrl('https://wx3.sinaimg.cn/orj/photo.jpg')).toBe(false);
+    document.body.innerHTML = VIDEO_CARD_HTML;
+    const icons = document.querySelectorAll('.weibo-text img');
+    for (const icon of Array.from(icons)) {
+      expect(weiboImageUrl(icon, 'https://m.weibo.cn/')).toBeNull();
+    }
+  });
+
+  it('mwb-video/card-video 视频卡识别为视频并保留封面，图标不入正文', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 11, 20, 12, 0, 0));
+    try {
+      expect(weiboDate('12-18 22:41')).toBe('2026-12-18');
+      document.body.innerHTML = VIDEO_CARD_HTML;
+      const post = parseWeiboPost(document, MOBILE_URL);
+      expect(post?.kind).toBe('video');
+      expect(post?.publishedAt).toBe('2026-12-18');
+      expect(post?.text).toContain('视频文案');
+      expect(post?.images).toEqual([]);
+      expect(post?.videos).toHaveLength(1);
+      expect(post?.videos[0]?.poster).toBe('https://wx3.sinaimg.cn/orj/poster.jpg');
+
+      const result = await weiboSiteAdapter.extractArticle(document, window, MOBILE_URL, {});
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.article.markdown).toContain(
+        '<video data-ff-id="v1" poster="https://wx3.sinaimg.cn/orj/poster.jpg"></video>',
+      );
+      expect(result.article.markdown).not.toContain('h5.sinaimg.cn');
+      expect(result.article.markdown).not.toContain('svip_4');
+      expect(result.article.cover).toBe('https://wx3.sinaimg.cn/orj/poster.jpg');
+      expect(result.article.inlineImages).toEqual(['https://wx3.sinaimg.cn/orj/poster.jpg']);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

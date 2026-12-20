@@ -162,6 +162,7 @@ describe('B 站专栏 / 动态真页保真回归', () => {
     expect(md.indexOf('second.jpg')).toBeLessThan(md.indexOf('第三段'));
     expect(result.article.inlineImages).toContain('https://i0.hdslb.com/bfs/new_dyn/first.jpg');
     expect(result.article.inlineImages).toContain('https://i0.hdslb.com/bfs/new_dyn/second.jpg');
+    expect(result.article.authorAvatarUrl).toBe('https://i0.hdslb.com/bfs/face/member/noface.jpg');
   });
 
   it('UP 主头像与挂件不进入正文配图、inlineImages 与快照下载清单', async () => {
@@ -313,5 +314,50 @@ describe('B 站视频页（/video/BV*）', () => {
     expect(result.article.videos?.[0]?.pageUrl).toBe(
       'https://www.bilibili.com/video/BV1NEW000001',
     );
+  });
+});
+
+describe('B 站 opus 正文范围（真页回归）', () => {
+  const URL = 'https://www.bilibili.com/opus/999999';
+  const HTML = `<!doctype html><html><head><title>示例 opus 标题 - 哔哩哔哩</title></head><body>
+    <div class="opus-detail">
+      <div class="bili-opus-view">
+        <div class="opus-module-top"><div class="opus-module-top__album__cover">
+          <img src="//i0.hdslb.com/bfs/new_dyn/cover.jpg@1416w">
+        </div></div>
+        <div class="opus-module-title"><span class="opus-module-title__text">示例 opus 标题</span></div>
+        <div class="opus-module-author">
+          <div class="opus-module-author__avatar"><img src="//i0.hdslb.com/bfs/face/author.jpg"></div>
+          <div class="opus-module-author__name">alice</div>
+          <div class="opus-module-author__pub__text">2026年12月06日 12:00</div>
+        </div>
+        <div class="opus-module-topic">示例话题</div>
+        <div class="opus-module-content">
+          <p>第一段正文。</p>
+          <div class="opus-para-pic"><img src="//i0.hdslb.com/bfs/new_dyn/body.jpg@1192w"></div>
+        </div>
+        <div class="opus-module-copyright">本文为我原创，未经授权禁止转载</div>
+      </div>
+      <div class="bili-popup"><div class="coin-popup"><img src="//i0.hdslb.com/bfs/static/coin-ani.png"></div></div>
+      <div class="bpx-player-container"><div class="bpx-player-error-sign">
+        <img src="//i0.hdslb.com/bfs/activity-plat/err.png">
+      </div></div>
+    </div></body></html>`;
+
+  it('opus 正文只取 .opus-module-content，不混入标题/作者/话题/版权条', () => {
+    document.body.innerHTML = HTML;
+    const images = articleImages(document, 'opus');
+    expect(images).toEqual(['https://i0.hdslb.com/bfs/new_dyn/body.jpg']);
+    const result = renderBiliArticle(document, URL, 'opus', null);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const md = result.article.markdown;
+    expect(md).toContain('第一段正文');
+    expect(md).toContain('https://i0.hdslb.com/bfs/new_dyn/body.jpg');
+    expect(md).not.toContain('示例 opus 标题');
+    expect(md).not.toContain('alice');
+    expect(md).not.toContain('示例话题');
+    expect(md).not.toContain('本文为我原创');
+    expect(md).not.toContain('cover.jpg');
   });
 });

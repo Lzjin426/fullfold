@@ -3,6 +3,7 @@
 use gpui_kit::component::h_flex;
 use gpui_kit::component::slider::{Slider, SliderValue};
 
+use super::apple_header_layout::APPLE_NARROW_CONTENT_W;
 use super::*;
 use crate::GRID_PAD_X;
 
@@ -10,7 +11,7 @@ const APPLE_FOOTER_H: f32 = 39.0;
 
 impl AppView {
     pub(super) fn apple_header_height(&self) -> f32 {
-        if self.collection.content_w < 760.0 {
+        if self.collection.content_w < APPLE_NARROW_CONTENT_W {
             super::apple_header::APPLE_HEADER_NARROW_H
         } else {
             super::apple_header::APPLE_HEADER_H
@@ -23,7 +24,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let p = self.palette;
-        let narrow = self.collection.content_w < 760.0;
+        let narrow = self.collection.content_w < APPLE_NARROW_CONTENT_W;
         let total = if self.quiet.flat.is_empty() {
             0
         } else {

@@ -49,7 +49,8 @@ pub(super) fn visible_reader_tools(
     tools
 }
 
-/// 阅读区大图页选图：动图永远走静态缩略图，静态图优先原图。
+/// 阅读区静态缩略图回退选图：动图退静态首帧缩略图，静态图优先原图；
+/// 动图原件播放由调用方另取 `original_for_preview` 交有界播放器。
 pub(crate) fn preferred_reader_image(
     ext: &str,
     original: Option<PathBuf>,
@@ -253,7 +254,17 @@ impl IndentMap {
     /// 生成展示用 Markdown 与偏移表，并在段首支持自动前置展示前缀（如旧单槽 `<video data-ff-id="v0">`）。
     /// 前置前缀作为偏移 0 处的非缩进插入记入偏移表，原文与划词高亮偏移一字不改。
     pub(crate) fn build_display_with_prefix(orig: &str, indent: bool, prefix: &str) -> (String, Self) {
-        let rewrites = crate::ui::reader_inline_html::inline_html_rewrites(orig);
+        // 连续纯图片段落 / 连续视频只保留首块，后续块替换为隐藏注释（零高度、无段距）；
+        // 行内标签重写若落在被隐藏块内则放弃，避免覆盖隐藏注释。
+        let mut rewrites = super::hidden_blocks::hidden_group_rewrites(orig);
+        for rewrite in crate::ui::reader_inline_html::inline_html_rewrites(orig) {
+            let overlaps = rewrites
+                .iter()
+                .any(|hidden| super::hidden_blocks::ranges_overlap(&hidden.src, &rewrite.src));
+            if !overlaps {
+                rewrites.push(rewrite);
+            }
+        }
         let points = if indent {
             body_paragraph_starts(orig)
         } else {
@@ -438,6 +449,24 @@ pub(super) fn body_paragraph_starts(markdown: &str) -> Vec<usize> {
             continue;
         };
         if image_paragraph_image(paragraph).is_some() {
+            continue;
+        }
+        // 文末话题/标签行不参与首行缩进。
+        let mut plain = String::new();
+        let all_text = paragraph.children.iter().all(|child| {
+            if let Node::Text(text) = child {
+                plain.push_str(&text.value);
+                true
+            } else {
+                false
+            }
+        });
+        if all_text
+            && super::reader_style::is_tag_line_text(&plain)
+            && node
+                .position()
+                .is_some_and(|pos| markdown.get(pos.end.offset..).is_some_and(|rest| rest.trim().is_empty()))
+        {
             continue;
         }
         if let Some(pos) = node.position() {

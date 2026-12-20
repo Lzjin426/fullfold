@@ -136,9 +136,9 @@ impl AppView {
         self.modal.overlay = Some(st);
         if let Some(it) = self.collection.items.get(idx) {
             let id = it.id.clone();
-            // 真动图原图会把全部帧解码进内存（数百 MB 起），灯箱只用静态 1024 缩略图；
-            // WebP/AVIF 先取原图，随后按文件头判断是静态图还是动图。
-            if it.kind == ItemKind::Image && !crate::media_sniff::ext_is_always_animated(&it.ext) {
+            // 图片统一请求预览原图（只返回路径，不解码）；灯箱再按动图预算有界播放，
+            // 动图原件未到前先用 1024 静态首帧缩略图。
+            if it.kind == ItemKind::Image {
                 let _ = self.original_for_preview(&id);
             }
         }
@@ -185,7 +185,7 @@ impl AppView {
         let adopt_dest = crate::snapshot_webview::split_request(src)
             .filter(|(id, _)| id == &item.id)
             .map(|(_, rel)| crate::image_adopt::canonical_dest_key(&format!("files/{rel}")));
-        self.open_image_preview_state(anchor, path, img_size, true, adopt_dest);
+        self.open_image_preview_state(anchor, path, None, img_size, true, adopt_dest);
         true
     }
 
@@ -193,6 +193,7 @@ impl AppView {
         &mut self,
         anchor: ImagePreviewAnchor,
         path: PathBuf,
+        fallback: Option<PathBuf>,
         img_size: Option<(f32, f32)>,
         focus_pending: bool,
         adopt_dest: Option<String>,
@@ -202,6 +203,7 @@ impl AppView {
             adopt_dest,
             img_size,
             path,
+            fallback,
             viewer: crate::ui::image_viewer::ImageViewerState::new(),
             anim: Tween::new(0.0),
             closing: false,
@@ -238,7 +240,7 @@ impl AppView {
     }
 
     /// 纯净阅读正文图片灯箱入口：与快照共用同一套单图预览（缩放/拖动/Esc），
-    /// 只接受当前文章的本地静态图片路径（动图与远程图在插件层已拦截）。
+    /// 本地静态图与动图原件均可打开（动图在灯箱内有界播放，静态首帧垫底）。
     pub(crate) fn open_clean_image_preview(
         &mut self,
         path: PathBuf,
@@ -255,12 +257,14 @@ impl AppView {
             return;
         };
         let known = self.clean_image_dims_for_dest(dest);
+        let fallback = preview_fallback_for(&clip.image_overrides, dest);
         self.open_reader_image_preview_state(
             ImagePreviewAnchor::Reader {
                 item_id,
                 mode: ui::reader_pane::ReaderViewMode::Clean,
             },
             path,
+            fallback,
             known,
             Some(crate::image_adopt::canonical_dest_key(dest)),
             cx,
@@ -281,9 +285,11 @@ impl AppView {
         } else {
             None
         };
+        let fallback = self.thumb_for(&item_id, 1024).or_else(|| self.thumb_for(&item_id, 512));
         self.open_reader_image_preview_state(
             ImagePreviewAnchor::ReaderOverlay { item_id },
             path,
+            fallback,
             known,
             None,
             cx,
@@ -294,6 +300,7 @@ impl AppView {
         &mut self,
         anchor: ImagePreviewAnchor,
         path: PathBuf,
+        fallback: Option<PathBuf>,
         known: Option<(f32, f32)>,
         adopt_dest: Option<String>,
         cx: &mut Context<Self>,
@@ -305,7 +312,7 @@ impl AppView {
                 preview_pixel_size(&path)
             }
         });
-        self.open_image_preview_state(anchor, path, img_size, true, adopt_dest);
+        self.open_image_preview_state(anchor, path, fallback, img_size, true, adopt_dest);
         cx.notify();
     }
 
@@ -369,3 +376,15 @@ impl AppView {
     }
 
 }
+
+/// 纯净阅读图片灯箱的静态首帧回退路径（来自阅读器预处理映射）。
+pub(crate) fn preview_fallback_for(
+    overrides: &std::collections::HashMap<String, PathBuf>,
+    dest: &str,
+) -> Option<PathBuf> {
+    overrides.get(dest.trim()).cloned()
+}
+
+#[cfg(test)]
+#[path = "../../tests/unit/preview_tests.rs"]
+mod tests;

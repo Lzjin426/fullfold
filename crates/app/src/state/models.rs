@@ -332,7 +332,6 @@ pub(crate) enum PreviewAssetState {
     Missing(String),
     Placeholder,
 }
-
 /// 首帧垫底的缩略图：与主图路径不同才需要垫底（主图本身就是缩略图时跳过）。
 pub(crate) fn preview_underlay(path: &std::path::Path, thumb: Option<PathBuf>) -> Option<PathBuf> {
     thumb.filter(|thumb| thumb != path)
@@ -434,8 +433,9 @@ pub(crate) struct ImagePreview {
     pub anchor: ImagePreviewAnchor,
     /// 正文配图在文章内的规范化目标（仅纯净阅读 / 网页快照的正文图片记录）。
     pub adopt_dest: Option<String>,
-    /// 本地原始图片（或动图的静态首帧缩略图）。
+    /// 本地原始图片（动图原件，或静态图 / 动图首帧回退）。
     pub path: PathBuf,
+    pub fallback: Option<PathBuf>,
     /// 打开时读出的原始像素宽高；SVG 等解不出尺寸时按适配框等比展示。
     pub img_size: Option<(f32, f32)>,
     /// 统一图片查看器状态（缩放/平移/拖拽/手势与实测视口）。
@@ -514,11 +514,11 @@ pub(crate) struct ReaderState {
     pub dir: Option<PathBuf>,
     pub cover: Option<PathBuf>,
     pub markdown: Option<String>,
+    pub image_overrides: Option<HashMap<String, PathBuf>>, // 旧叠层正文图片预处理映射（动图静态首帧/大图副本）；None 表示尚未预处理
     pub error: Option<String>,
     pub anim: Tween,
     pub closing: bool,
 }
-
 /// 文章卡用的轻量元数据缓存条目。
 #[derive(Clone)]
 pub(crate) struct ArticleMeta {
@@ -640,7 +640,7 @@ pub(crate) struct ThumbCache {
 const THUMB_CAP_512: usize = 1000;
 const THUMB_CAP_1024: usize = 48;
 
-/// 动图格式：GPUI 会把全部帧一次性解码，列表与灯箱一律改用静态首帧缩略图。
+/// 保守的「可能为动图」扩展名路由提示；真实动静以 `media_sniff` 嗅探为准，禁止据此直连原件。
 pub(crate) fn is_animated_ext(ext: &str) -> bool {
     matches!(
         ext.to_ascii_lowercase().as_str(),

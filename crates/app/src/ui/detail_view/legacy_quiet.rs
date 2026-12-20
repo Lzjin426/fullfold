@@ -315,7 +315,7 @@ impl AppView {
                 image_opacity: if fly_active { 0.0 } else { fx.switch_alpha },
             };
             let inner = self
-                .render_image_viewer_canvas(viewer, cx)
+                .render_image_viewer_canvas(viewer, window, cx)
                 .size_full();
             let mut c = div()
                 .id("detail:stage")
@@ -347,6 +347,7 @@ impl AppView {
                     6.0,
                     Some(p.card_border),
                     true,
+                    window,
                     cx,
                 ));
             }

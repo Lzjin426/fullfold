@@ -98,6 +98,41 @@ pub(crate) fn obsidian_icon(size: f32, color: Hsla) -> impl IntoElement {
 /// Eagle 图库图标：透明鹰头线稿（24×24，`stroke="currentColor"`）。
 pub(crate) const EAGLE_SVG: &[u8] = include_bytes!("../../../../assets/icons/eagle.svg");
 
+/// 动图 / 实况照片（Live）纯图形角标：Apple 相册风格同心虚线圆环，无文字。
+pub(crate) const LIVE_MOTION_SVG: &[u8] = include_bytes!("../../../../assets/icons/live-motion.svg");
+
+pub(crate) fn live_motion_icon(size: f32, color: Hsla) -> impl IntoElement {
+    div().flex_shrink_0().w(px(size)).h(px(size)).child(
+        gpui_kit::component::Icon::default()
+            .data(LIVE_MOTION_SVG)
+            .text_color(color)
+            .size(px(size)),
+    )
+}
+
+/// 动图 / 实况照片左上角纯图标标识（方案 A：SF livephoto 比例，透明轻影无厚重底圆）。
+pub(crate) fn animated_corner_badge(left_px: f32, top_px: f32) -> Div {
+    div()
+        .absolute()
+        .top(px(top_px))
+        .left(px(left_px))
+        .w(px(18.))
+        .h(px(18.))
+        .rounded(px(999.))
+        .bg(hsla(0., 0., 0., 0.14))
+        .shadow(vec![BoxShadow {
+            color: hsla(0., 0., 0., 0.22),
+            offset: point(px(0.), px(1.)),
+            blur_radius: px(4.),
+            spread_radius: px(0.),
+            inset: false,
+        }])
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(live_motion_icon(18., hsla(0., 0., 1., 0.96)))
+}
+
 pub(crate) fn eagle_icon(size: f32, color: Hsla) -> impl IntoElement {
     div().flex_shrink_0().w(px(size)).h(px(size)).child(
         gpui_kit::component::Icon::default()

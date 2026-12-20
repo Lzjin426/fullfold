@@ -200,7 +200,7 @@ impl AppView {
     }
 
     /// 权限核验前隐藏旧画面并推进代际：保留会话快照仅供核验证明未变后恢复，
-    /// 计数立即收起；核验通过前由 `apple_content_unverified` 全面遮挡。
+    /// 计数立即收起；核验通过前由 `apple_display_unverified` 全面遮挡。
     pub(crate) fn begin_apple_permission_check(&mut self, repo_id: &str) {
         self.cancel_apple_auto_requests();
         self.quiet.apple.invalidate_auto_failures();

@@ -566,6 +566,7 @@ fn build_image_items(now: i64, lang: Lang) -> Vec<Item> {
                 image_widths: Default::default(),
                 inline_images: Vec::new(),
                 site_icon: None,
+                author_avatar: None,
                 render: None,
                 read: true,
                 read_progress: 0.0,
@@ -667,6 +668,7 @@ fn build_article_items(
                 // 外链图片未本地化的提示对演示没有意义，直接标记为已关闭。
                 image_widths: Default::default(), inline_images,
                 site_icon: None,
+                author_avatar: None,
                 render: None,
                 read: i != 0,
                 read_progress: if i == 0 { 0.0 } else { 0.35 },

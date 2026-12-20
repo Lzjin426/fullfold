@@ -126,6 +126,24 @@ impl AppView {
         // 宽度重建前后保持一致；纯居中也吃列宽用于无尺寸兜底。
         let extensions = base
             .plugin(
+                image_group::ImageGroupPlugin::new(
+                    sizes.clone(),
+                    content_w,
+                    resolver.clone(),
+                    base_url.clone(),
+                    Some(on_click.clone()),
+                )
+                .with_captions(self.settings.reader_show_captions)
+                .with_weak(weak.clone()),
+            )
+            .plugin(reader_style::TagLinePlugin::new(weak.clone()))
+            .plugin(reader_style::ReaderLinkCardPlugin::new(
+                resolver.clone(),
+                base_url.clone(),
+                sizes.clone(),
+                weak.clone(),
+            ))
+            .plugin(
                 CenteredImagePlugin::new(
                     sizes.clone(),
                     content_w,

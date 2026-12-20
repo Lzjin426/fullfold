@@ -442,6 +442,7 @@ pub(super) fn build_data(
             inline_images,
             image_widths: Default::default(),
             site_icon: None,
+            author_avatar: None,
             render: None,
             read: seed.read,
             read_progress: seed.read_progress.clamp(0.0, 1.0),

@@ -18,7 +18,7 @@ impl AppView {
     ) -> Div {
         let p = self.palette;
         let phase = self.quiet.phase.clone();
-        let unverified = self.apple_content_unverified()
+        let unverified = self.apple_display_unverified()
             && !matches!(phase, QuietGalleryPhase::Error(_));
         let ready_readable = matches!(phase, QuietGalleryPhase::Ready(_))
             && self.quiet.apple.permission.can_read();

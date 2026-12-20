@@ -99,63 +99,13 @@ impl AppView {
             Msg::ApplePhotosStatus(status) => {
                 self.apply_apple_photos_status(status, cx);
             }
-            Msg::ApplePhotosChecked { repo_id, generation, epoch, result } => {
-                if self.is_apple_repo_active()
-                    && self.quiet.scan_result_is_current(&repo_id, generation)
-                    && Some(epoch) == crate::platform::apple_photos::active_foreground_epoch()
-                    && self.quiet.apple.checking == Some((epoch, generation))
-                {
-                    self.quiet.apple.checking = None;
-                    self.quiet.apple.reset_recheck_hint();
-                    let Some((permission, unchanged)) = result else {
-                        self.discard_apple_photo_previews();
-                        self.cancel_quiet_scan();
-                        self.quiet.prepare_apple_rescan(&repo_id);
-                        self.quiet.apple.permission_checked = false;
-                        self.quiet.apple.checking = None;
-                        self.quiet.apple.invalidate_content_verification();
-                        self.quiet.phase = ui::quiet_gallery_view::QuietGalleryPhase::Error(
-                            crate::i18n::t("后台任务过多，请稍后重试").to_string(),
-                        );
-                        cx.notify();
-                        return;
-                    };
-                    self.quiet.apple.permission = permission;
-                    self.quiet.apple.permission_checked = true;
-                    let action = crate::state::quiet::apple_check_action(
-                        unchanged,
-                        permission,
-                        self.quiet.scan_cancel.is_some(),
-                        self.quiet.phase.total().is_some(),
-                    );
-                    match action {
-                        crate::state::quiet::AppleCheckAction::Settle => {
-                            self.settle_apple_permission(&repo_id, permission);
-                        }
-                        crate::state::quiet::AppleCheckAction::AdoptRunningScan => {
-                            self.quiet.apple.checked_epoch = epoch;
-                            if self.quiet.phase.total().is_some() {
-                                self.quiet.apple.count_epoch = Some(epoch);
-                            }
-                            // 全库授权未变，可以接管切后台前已在跑的扫描。
-                            self.quiet.apple.scan_epoch = epoch;
-                        }
-                        crate::state::quiet::AppleCheckAction::ResumeScan => {
-                            self.quiet.apple.checked_epoch = epoch;
-                            self.request_quiet_repo_scan(&repo_id);
-                        }
-                        crate::state::quiet::AppleCheckAction::CancelScanAndReveal
-                        | crate::state::quiet::AppleCheckAction::RevealOnly => {
-                            if action == crate::state::quiet::AppleCheckAction::CancelScanAndReveal {
-                                // 当前清单已核对，但在途扫描可能持有另一批照片。
-                                self.cancel_quiet_scan();
-                            }
-                            self.quiet.apple.checked_epoch = epoch;
-                            self.quiet.apple.count_epoch = Some(epoch);
-                        }
-                    }
-                    cx.notify();
-                }
+            Msg::ApplePhotosChecked {
+                repo_id,
+                generation,
+                epoch,
+                result,
+            } => {
+                self.handle_apple_photos_checked(repo_id, generation, epoch, result, cx);
             }
             Msg::ApplePhotosRead {
                 repo_id,
@@ -172,6 +122,7 @@ impl AppView {
                     self.quiet.apple.permission_checked = true;
                     self.quiet.apple.checking = None;
                     self.quiet.apple.reset_recheck_hint();
+                    self.quiet.apple.clear_recheck_retry();
                     match result {
                         Some(result) => {
                             if changed {
@@ -285,6 +236,12 @@ impl AppView {
                 self.refresh_stats();
                 self.request_query(false);
                 self.refresh_clip_images_if_active(cx);
+            }
+            Msg::RecapturePrompt { item_id, item_title, payload, preview } => {
+                self.handle_recapture_prompt(item_id, item_title, payload, preview, cx);
+            }
+            Msg::RecaptureApplied { item_id, choice, result } => {
+                self.handle_recapture_applied(item_id, choice, result, cx);
             }
             Msg::VideoIntakeDone { result } => self.handle_video_intake_done(result, cx),
             Msg::VideoIntakeFailed { title, reason } => {

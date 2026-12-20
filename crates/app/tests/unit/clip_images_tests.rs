@@ -466,6 +466,7 @@ fn sample_pick_article(id: &str, title: &str) -> Item {
         inline_images: Vec::new(),
         image_widths: Default::default(),
         site_icon: None,
+        author_avatar: None,
         render: None,
         read: false,
         read_progress: 0.0,

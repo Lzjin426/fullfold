@@ -1437,3 +1437,61 @@ describe('X 外链卡片：无 <a> 的 div[role=link] 回退', () => {
     expect(article.markdown).not.toContain('From github.com');
   });
 });
+
+describe('X 真实缺陷回归（去隐私合成）', () => {
+  it('页面机器翻译注入的译文节点绝不混进正文 Markdown 与文本', () => {
+    const doc = parse(`
+      <main data-testid="primaryColumn">
+        <article data-testid="tweet">
+          <div data-testid="Tweet-User-Avatar">
+            <img src="https://pbs.twimg.com/profile_images/1/alice_normal.jpg" alt="">
+          </div>
+          <div data-testid="User-Name"><span>Alice</span><span>@alice</span></div>
+          <a href="/alice/status/5001"><time datetime="2026-12-20T01:00:00Z">刚刚</time></a>
+          <div data-testid="tweetText"><span>Original English post.</span><a href="https://t.co/abc"><span>https://</span>example.com</a><font class="notranslate immersive-translate-target-wrapper" lang="zh-CN"><br><font class="notranslate immersive-translate-target-inner" data-immersive-translate-translation-element-mark="1">机器译文重复段落 <a href="https://t.co/abc">https://example.com</a></font></font></div>
+          <div data-testid="tweetPhoto">
+            <img src="https://pbs.twimg.com/media/PicOne?format=jpg&amp;name=small" alt="图一">
+          </div>
+        </article>
+      </main>`);
+    const article = extractXFromDocument('https://x.com/alice/status/5001', 'Alice on X', doc)!;
+    expect(article.markdown).toContain('Original English post.');
+    expect(article.markdown).toContain('![图一](https://pbs.twimg.com/media/PicOne?format=jpg&name=orig)');
+    expect(article.markdown).not.toContain('机器译文');
+    expect(article.markdown).not.toContain('重复段落');
+    expect(article.text).not.toContain('机器译文');
+    expect(article.inlineImages).toEqual(['https://pbs.twimg.com/media/PicOne?format=jpg&name=orig']);
+  });
+
+  it('大图外链卡片描述只在媒体 aria-label / img alt 时也能提取，作者头像独立给出', () => {
+    const doc = parse(`
+      <article data-testid="tweet">
+        <div data-testid="Tweet-User-Avatar">
+          <img src="https://pbs.twimg.com/profile_images/2/alice_normal.jpg" alt="">
+        </div>
+        <div data-testid="User-Name"><span>Alice</span><span>@alice</span></div>
+        <a href="/alice/status/5002"><time datetime="2026-12-20T01:00:00Z">刚刚</time></a>
+        <div data-testid="tweetText">推荐一个本地文献工具。</div>
+        <div data-testid="card.wrapper">
+          <div data-testid="card.layoutLarge.media">
+            <a href="https://papers.example.com/tool" rel="noopener" aria-label="Example title. Example description." role="link">
+              <img src="https://pbs.twimg.com/card_img/123/cover?format=jpg&amp;name=small" alt="Example title. Example description.">
+            </a>
+            <div><span>Example title.</span></div>
+          </div>
+        </div>
+      </article>`);
+    const tweet = parseXTweet(doc.querySelector('article')!, 'https://x.com/alice/status/5002')!;
+    expect(tweet.card).toMatchObject({
+      url: 'https://papers.example.com/tool',
+      domain: 'papers.example.com',
+      title: 'Example title.',
+      description: 'Example description.',
+      image: 'https://pbs.twimg.com/card_img/123/cover?format=jpg&name=orig',
+    });
+    expect(tweet.avatarUrl).toBe('https://pbs.twimg.com/profile_images/2/alice_normal.jpg');
+    const article = extractXFromDocument('https://x.com/alice/status/5002', 'Alice on X', doc)!;
+    expect(article.markdown).toContain('> Example description.');
+    expect(article.authorAvatarUrl).toBe('https://pbs.twimg.com/profile_images/2/alice_normal.jpg');
+  });
+});

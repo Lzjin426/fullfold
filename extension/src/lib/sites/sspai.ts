@@ -27,6 +27,15 @@ const sspaiConfig: ArticleSiteConfig = {
   titleSelectors: ['#article-title', 'h1.article__header__title'],
   titleSuffixes: [/\s*[-_–|]\s*少数派\s*$/],
   authorSelectors: ['.ss__user__nickname'],
+  avatarSelectors: [
+    // 现网作者头像是 <img class="ss__user__avatar">，旧模板/测试样例则是
+    // <div class="ss__user__avatar"><img ...></div>；两种形态都要能命中。
+    '.ss__user__avatar',
+    '.ss__user__avatar img',
+    '.ss__portrait img',
+    '.ss__user__nickname__wrapper img',
+    '.author-avatar img',
+  ],
   dateFromDoc: jsonLdPublishedDate,
   imageSources: ['src', 'data-original'],
   cleanContent: (root) => {
@@ -46,6 +55,8 @@ const sspaiConfig: ArticleSiteConfig = {
     '.common__comment__dialog',
     '.related__read__wrapper',
     '.recommend_container',
+    // 文末「派友充电」支持者卡片：用户头像与数量不是正文，离线快照也不该抓取。
+    '.article__charge__card',
     '.el-dialog__wrapper',
     '.el-popover',
     '.ss__login__dialog__wrapper',

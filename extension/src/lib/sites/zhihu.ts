@@ -65,11 +65,39 @@ const ZHIHU_JUNK_CONTAINERS = [
 ].join(', ');
 
 function textOf(el: Element | null): string {
-  return (el?.textContent ?? '').replace(/\s+/g, ' ').trim();
+  return (el?.textContent ?? '')
+    .replace(/[\u200b-\u200f\ufeff]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 function metaContent(doc: Document, selector: string): string {
   return (doc.querySelector(selector)?.getAttribute('content') ?? '').trim();
+}
+
+/**
+ * 文档标题可能带登录态通知前缀（如「(1 封私信 / 34 条消息) 」），
+ * 它不属于文章标题；元数据缺失时作为兜底前必须剥掉。
+ */
+export function cleanZhihuDocTitle(raw: string): string {
+  return (raw ?? '')
+    .replace(/\s*-\s*知乎\s*$/i, '')
+    .replace(/^\(\s*\d+\s*封私信(?:\s*\/\s*\d+\s*条消息)?\s*\)\s*/, '')
+    .replace(/^\(\s*\d+\s*条消息\s*\)\s*/, '')
+    .trim();
+}
+
+/** 页面里的结构化标题优先于 document.title（后者会被通知角标污染）。 */
+function zhihuTitle(doc: Document, fallback: string): string {
+  for (const selector of ['.QuestionHeader-title', 'h1.Post-Title']) {
+    const value = textOf(doc.querySelector(selector));
+    if (value) return value;
+  }
+  for (const selector of ['meta[itemprop="name"]', 'meta[property="og:title"]']) {
+    const value = cleanZhihuDocTitle(metaContent(doc, selector));
+    if (value) return value;
+  }
+  return cleanZhihuDocTitle(doc.title ?? '') || fallback;
 }
 
 function absoluteUrl(raw: string, base: string): string {
@@ -396,6 +424,7 @@ export function cleanZhihuUrl(raw: string): string {
 
 export interface ZhihuAnswerBlock {
   author: string | null;
+  authorAvatarUrl?: string | null;
   publishedAt: string | null;
   /** 回答 RichText 主体（活 DOM 节点，克隆由调用方负责）。 */
   content: Element;
@@ -405,10 +434,26 @@ export interface ZhihuContent {
   kind: ZhihuPageKind;
   title: string;
   author: string | null;
+  authorAvatarUrl?: string | null;
   publishedAt: string | null;
   /** 问题描述（.QuestionRichText）。 */
   detail: Element | null;
   answers: ZhihuAnswerBlock[];
+}
+
+function zhihuAvatarUrl(scope: Element | null, base: string): string | null {
+  if (!scope) return null;
+  for (const img of Array.from(
+    scope.querySelectorAll('img.Avatar, img[class*="Avatar"], .AuthorInfo-avatar img, .Post-Author img'),
+  )) {
+    for (const attr of ['src', 'data-src']) {
+      const raw = (img.getAttribute(attr) ?? '').trim();
+      if (!raw || /^(data:|blob:)/i.test(raw)) continue;
+      const url = absoluteUrl(raw, base);
+      if (/^https?:/i.test(url)) return url;
+    }
+  }
+  return null;
 }
 
 function answerIdFromUrl(url: string): string | null {
@@ -425,22 +470,26 @@ export function parseZhihuContent(doc: Document, pageUrl: string): ZhihuContent 
       '.Post-RichTextContainer .RichText, .Post-RichText, article .RichText',
     );
     if (!content) return null;
-    const title =
-      textOf(doc.querySelector('h1.Post-Title')) ||
-      metaContent(doc, 'meta[property="og:title"]') ||
-      doc.title.replace(/\s*-\s*知乎\s*$/i, '').trim();
+    const title = zhihuTitle(doc, t('知乎专栏'));
     const author =
       textOf(doc.querySelector('.Post-Author .AuthorInfo-name')) ||
       textOf(doc.querySelector('.AuthorInfo-name')) ||
       null;
+    const base = doc.baseURI || pageUrl;
+    const authorAvatarUrl = zhihuAvatarUrl(
+      doc.querySelector('.Post-Author, .AuthorInfo, .Post-Header') ??
+        doc.querySelector('.Post-RichTextContainer'),
+      base,
+    );
     const publishedAt = zhihuDate(textOf(doc.querySelector('.ContentItem-time')));
     return {
       kind,
       title: title || t('知乎专栏'),
       author,
+      authorAvatarUrl,
       publishedAt,
       detail: null,
-      answers: [{ author, publishedAt, content }],
+      answers: [{ author, authorAvatarUrl, publishedAt, content }],
     };
   }
 
@@ -456,6 +505,10 @@ export function parseZhihuContent(doc: Document, pageUrl: string): ZhihuContent 
     }
     answers.push({
       author: textOf(item.querySelector('.AuthorInfo-name')) || null,
+      authorAvatarUrl: zhihuAvatarUrl(
+        item.querySelector('.AuthorInfo') ?? item,
+        doc.baseURI || pageUrl,
+      ),
       publishedAt: zhihuDate(textOf(item.querySelector('.ContentItem-time'))),
       content,
     });
@@ -464,17 +517,22 @@ export function parseZhihuContent(doc: Document, pageUrl: string): ZhihuContent 
   if (answers.length === 0) {
     // 改版后个别回答页不再套 AnswerItem：整页只有一个 RichText 时直接用它。
     const single = doc.querySelector('.QuestionAnswer-content .RichText, main .RichText');
-    if (single) answers.push({ author: null, publishedAt: null, content: single });
+    if (single) {
+      answers.push({
+        author: null,
+        authorAvatarUrl: zhihuAvatarUrl(doc.querySelector('.AuthorInfo') ?? single, doc.baseURI || pageUrl),
+        publishedAt: null,
+        content: single,
+      });
+    }
   }
-  const title =
-    textOf(doc.querySelector('h1.QuestionHeader-title')) ||
-    metaContent(doc, 'meta[property="og:title"]') ||
-    doc.title.replace(/\s*-\s*知乎\s*$/i, '').trim();
+  const title = zhihuTitle(doc, t('知乎'));
   if (!title && answers.length === 0) return null;
   return {
     kind,
     title: title || t('知乎'),
     author: answers[0]?.author ?? null,
+    authorAvatarUrl: answers[0]?.authorAvatarUrl ?? null,
     publishedAt: answers[0]?.publishedAt ?? null,
     detail: doc.querySelector('.QuestionRichText .RichText, .QuestionRichText'),
     answers,
@@ -607,6 +665,7 @@ function renderZhihuArticle(
   return {
     title: content.title || t('知乎'),
     author: content.author,
+    ...(content.authorAvatarUrl ? { authorAvatarUrl: content.authorAvatarUrl } : {}),
     published_at: publishedAt ?? null,
     excerpt: text.slice(0, 120) || null,
     site: 'zhihu.com',

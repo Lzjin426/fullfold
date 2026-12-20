@@ -1,25 +1,65 @@
-//! Reader pane images annotations.
+//! Reader pane image-clipping large preview (bounded animated playback + static fallback).
 
 use super::*;
 
 impl AppView {
-    pub(super) fn render_clipped_image_body(&mut self, item: &Item, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_clipped_image_body(
+        &mut self,
+        item: &Item,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let p = self.palette;
-        // 动图（GIF/WebP/APNG/AVIF）大图页只用静态 1024 首帧缩略图，避免 GPUI 全帧解码。
-        let original = if crate::is_animated_ext(&item.ext) {
-            None
-        } else {
-            self.original_for_preview(&item.id)
-        };
-        let orig = preferred_reader_image(
+        let fallback = preferred_reader_image(
             &item.ext,
-            original,
+            None,
             self.thumb_for(&item.id, 1024),
             self.thumb_for(&item.id, 512),
         );
-        let source_url = item.source_url.clone();
+        // 动图原件请求后交有界播放器；静态图仍优先原件，Unknown/AVIF 用首帧缩略图兜底。
+        let original = self.original_for_preview(&item.id);
+        let source = original.or_else(|| fallback.clone());
         let id = item.id.clone();
+        let radius = crate::palette::RADIUS_CARD;
+        let media: AnyElement = if let Some(animated) =
+            crate::ui::animated_image::animated_or_none(
+                window,
+                cx,
+                &format!("clipped:{}", item.id),
+                source.clone(),
+                fallback.clone(),
+                ObjectFit::Contain,
+                radius,
+                false,
+            ) {
+            div().w_full().h(px(540.)).child(animated).into_any_element()
+        } else {
+            let safe = source
+                .as_ref()
+                .filter(|path| crate::animated_images::is_safe_static_original(path))
+                .cloned()
+                .or_else(|| {
+                    fallback
+                        .as_ref()
+                        .filter(|path| crate::animated_images::is_safe_static_original(path))
+                        .cloned()
+                });
+            match safe {
+                Some(path) => crate::ui::widgets::asset_img(path)
+                    .max_w_full()
+                    .max_h(px(540.))
+                    .rounded(px(radius))
+                    .object_fit(ObjectFit::Contain)
+                    .into_any_element(),
+                None => img(crate::ui::animated_image::placeholder_image_source())
+                    .max_w_full()
+                    .max_h(px(540.))
+                    .object_fit(ObjectFit::Contain)
+                    .into_any_element(),
+            }
+        };
 
+        let source_url = item.source_url.clone();
         let mut col = v_flex()
             .flex_1()
             .min_w(px(0.))
@@ -61,14 +101,14 @@ impl AppView {
         }
         col = col.child(head);
 
-        // 图片本体（点击或按空格进全屏缩放灯箱）
+        // 图片本体（动态播放 / 静态首帧；点击或按空格进全屏缩放灯箱）
         let img_box = div()
             .id("rp:img-preview")
             .w_full()
             .max_w(px(780.))
             .min_h(px(240.))
             .max_h(px(560.))
-            .rounded(px(12.))
+            .rounded(px(radius))
             .bg(p.subtle)
             .border_1()
             .border_color(p.card_border)
@@ -83,13 +123,7 @@ impl AppView {
                     cx.notify();
                 }
             }))
-            .children(orig.map(|path| {
-                crate::ui::widgets::asset_img(path)
-                    .max_w_full()
-                    .max_h(px(540.))
-                    .rounded(px(12.))
-                    .object_fit(ObjectFit::Contain)
-            }));
+            .child(media);
         col = col.child(img_box);
 
         if !item.note.trim().is_empty() {
@@ -109,5 +143,4 @@ impl AppView {
 
         col.into_any_element()
     }
-
 }

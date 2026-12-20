@@ -595,7 +595,7 @@ impl AppView {
                     self.render_article_body(&item, window, cx).into_any_element()
                 }
             } else {
-                self.render_clipped_image_body(&item, cx)
+                self.render_clipped_image_body(&item, window, cx)
             }
         } else {
             div().flex_1().h_full().into_any_element()

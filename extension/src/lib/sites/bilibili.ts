@@ -141,14 +141,25 @@ const BILI_EXCLUDED =
   // 专栏浮动目录不是正文：即使新布局把它塞进正文容器，也不能进入纯净阅读。
   '.opus-toc, .opus-toc--expanded, .opus-toc__panel';
 
+/** 按选择器优先级逐个查询：querySelector 逗号列表会按文档顺序命中，祖先外壳会抢先。 */
+function firstInPriority(doc: Document, selectors: string[]): Element | null {
+  for (const selector of selectors) {
+    const found = doc.querySelector(selector);
+    if (found) return found;
+  }
+  return null;
+}
+
 function articleScope(doc: Document, kind: BiliPageKind): Element | null {
   if (kind === 'column') {
-    return doc.querySelector('#read-article-holder, .article-content, .opus-module-content');
+    return firstInPriority(doc, ['#read-article-holder', '.article-content', '.opus-module-content']);
   }
   // 动态正文与 bili-album 是同级节点，必须拿外层容器，不能只取 .bili-rich-text。
   const dynamic = doc.querySelector('.bili-dyn-item__main');
   if (dynamic) return dynamic;
-  return doc.querySelector('.opus-detail, .opus-module-content, .bili-rich-text');
+  // 新 opus 页 `.opus-detail` 是整页外壳（标题/作者/标签/分享条/评论区入口都在里面），
+  // 真正正文只在 `.opus-module-content`；只有旧页面缺正文容器时才退回外壳。
+  return firstInPriority(doc, ['.opus-module-content', '.bili-rich-text', '.opus-detail']);
 }
 
 /** 正文配图：头像、挂件、表情、评论与过小的装饰图一律不算。 */
@@ -170,6 +181,34 @@ function articleImageUrl(img: Element): string | null {
   const width = Number(img.getAttribute('width') ?? 0);
   if (width && width < 120) return null;
   return cleanBiliImage(raw);
+}
+
+/** 作者区头像：只认作者模块，排除评论区、推荐流与顶栏登录用户头像，跳过 data/blob 占位图。 */
+function biliAuthorAvatar(doc: Document): string | null {
+  const excluded = `${BILI_EXCLUDED}, #biliMainHeader, .bili-header, .bili-header__bar, header, nav`;
+  for (const selector of [
+    '.opus-module-author__avatar img',
+    '.opus-module-author__avatar',
+    '.up-avatar img',
+    '.upinfo-avatar img',
+    '.up-info__avatar img',
+    '.video-up-avatar img',
+    '.bili-dyn-item__avatar img',
+    '.bili-avatar img',
+  ]) {
+    for (const node of Array.from(doc.querySelectorAll(selector))) {
+      if (node.closest(excluded)) continue;
+      const img = node.tagName.toLowerCase() === 'img' ? node : node.querySelector('img');
+      if (!img) continue;
+      for (const attr of ['data-src', 'src']) {
+        const raw = (img.getAttribute(attr) ?? '').trim();
+        if (!raw || /^(data:|blob:)/i.test(raw)) continue;
+        const url = cleanBiliImage(raw);
+        if (url) return url;
+      }
+    }
+  }
+  return null;
 }
 
 export function articleImages(doc: Document, kind: BiliPageKind): string[] {
@@ -202,23 +241,71 @@ function isTextBlock(el: Element): boolean {
   return /^(?:h1|h2|h3|p|blockquote|li)$/i.test(el.tagName);
 }
 
-function textBlockMarkdown(el: Element): string {
+/** 行内 Markdown：保留加粗/斜体/删除线/行内代码/链接，正文媒体由块级逻辑单独输出。 */
+function inlineBiliMarkdown(node: Node, base: string): string {
+  if (node.nodeType === 3) return node.textContent ?? '';
+  if (node.nodeType !== 1) return '';
+  const el = node as Element;
+  const tag = el.tagName.toLowerCase();
+  if (tag === 'br') return ' ';
+  if (tag === 'img') return '';
+  const inner = Array.from(el.childNodes).map((child) => inlineBiliMarkdown(child, base)).join('');
+  switch (tag) {
+    case 'strong':
+    case 'b': {
+      const value = inner.trim();
+      return value ? `**${value}**` : '';
+    }
+    case 'em':
+    case 'i': {
+      const value = inner.trim();
+      return value ? `*${value}*` : '';
+    }
+    case 's':
+    case 'del': {
+      const value = inner.trim();
+      return value ? `~~${value}~~` : '';
+    }
+    case 'code': {
+      const value = inner.trim();
+      return value ? `\`${value}\`` : '';
+    }
+    case 'a': {
+      const href = el.getAttribute('href') ?? '';
+      let absolute = '';
+      try {
+        const url = new URL(href, base || 'https://www.bilibili.com/');
+        if (url.protocol === 'http:' || url.protocol === 'https:') absolute = url.href;
+      } catch {
+        // ignore
+      }
+      const label = inner.trim();
+      if (!absolute) return label;
+      return `[${label || absolute}](${absolute})`;
+    }
+    default:
+      return inner;
+  }
+}
+
+function textBlockMarkdown(el: Element, base: string): string {
   const text = textOf(el);
   if (!text) return '';
+  const inline = inlineBiliMarkdown(el, base).replace(/\s+/g, ' ').trim() || text;
   switch (el.tagName.toLowerCase()) {
     case 'h1':
-      return `# ${text}`;
+      return `# ${inline}`;
     case 'h2':
-      return `## ${text}`;
+      return `## ${inline}`;
     case 'h3':
-      return `### ${text}`;
+      return `### ${inline}`;
     // blockquote/li 的文本已由外层节点整体输出，内部 p/li 不能重复。
     case 'li':
-      return `- ${text}`;
+      return `- ${inline}`;
     case 'blockquote':
-      return `> ${text}`;
+      return `> ${inline}`;
     default:
-      return text;
+      return inline;
   }
 }
 
@@ -229,12 +316,14 @@ function textBlockMarkdown(el: Element): string {
 function articleMarkdown(scope: Element): { markdown: string; images: string[] } {
   const blocks: string[] = [];
   const images: string[] = [];
+  const base = scope.ownerDocument?.baseURI || 'https://www.bilibili.com/';
   let textBlocks = 0;
   const pushImage = (img: Element): void => {
     const url = articleImageUrl(img);
     if (!url || images.includes(url)) return;
     images.push(url);
-    blocks.push(`![](${url})`);
+    const alt = (img.getAttribute('alt') ?? '').replace(/\s+/g, ' ').trim();
+    blocks.push(`![${alt}](${url})`);
   };
   const visit = (root: Element): void => {
     for (const child of Array.from(root.children)) {
@@ -250,7 +339,7 @@ function articleMarkdown(scope: Element): { markdown: string; images: string[] }
         continue;
       }
       if (isTextBlock(child)) {
-        const block = textBlockMarkdown(child);
+        const block = textBlockMarkdown(child, base);
         if (block) {
           blocks.push(block);
           textBlocks += 1;
@@ -326,9 +415,11 @@ function renderVideoPage(
     ...(Number.isFinite(height) && height > 0 ? { height: Math.round(height) } : {}),
   };
   const markdown = [videoTag({ id: 'v1', poster }), desc].filter(Boolean).join('\n\n').trim();
+  const authorAvatarUrl = biliAuthorAvatar(doc);
   return {
     title: title || t('哔哩哔哩视频'),
     author,
+    ...(authorAvatarUrl ? { authorAvatarUrl } : {}),
     published_at: publishedAt,
     excerpt: desc.slice(0, 120) || null,
     site: 'bilibili.com',
@@ -357,9 +448,11 @@ function renderArticlePage(
   const { markdown, images } = articleMarkdown(scope);
   if (!markdown) return null;
   const excerpt = markdown.replace(/!\[[^\]]*\]\([^)]*\)/g, ' ').replace(/\s+/g, ' ').trim();
+  const authorAvatarUrl = biliAuthorAvatar(doc);
   return {
     title,
     author,
+    ...(authorAvatarUrl ? { authorAvatarUrl } : {}),
     published_at: biliPublishedAt(doc, mainWorld),
     excerpt: excerpt.slice(0, 120) || null,
     site: 'bilibili.com',

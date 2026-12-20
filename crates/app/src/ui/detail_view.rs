@@ -28,6 +28,8 @@ impl AppView {
         state: PreviewAssetState,
         radius: f32,
         reveal: Option<PreviewReveal>,
+        slot_tag: &str,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let p = self.palette;
@@ -36,7 +38,7 @@ impl AppView {
                 let mut card = div().relative().size_full();
                 // 仅 JPEG/BMP 等不透明格式在解码前保留 512 缩略图底垫；
                 // PNG/WebP 等透明图不再常驻底垫，避免原图就绪后透出模糊底（P2-1）。
-                if let Some(underlay) = crate::underlay_visible(&path, underlay) {
+                if let Some(underlay) = crate::underlay_visible(&path, underlay.clone()) {
                     card = card.child(
                         crate::ui::widgets::asset_img(underlay)
                             .absolute()
@@ -47,15 +49,48 @@ impl AppView {
                             .image_cache(&self.library.image_cache),
                     );
                 }
-                card.child(
-                    crate::ui::widgets::asset_img(path)
-                        .absolute()
-                        .inset_0()
-                        .size_full()
-                        .rounded(px(radius))
-                        .object_fit(ObjectFit::Contain)
-                        .image_cache(&self.library.image_cache),
-                )
+                let animated = crate::ui::animated_image::animated_or_none(
+                    window,
+                    cx,
+                    &format!("{slot_tag}:{}", path.display()),
+                    Some(path.clone()),
+                    underlay.clone(),
+                    ObjectFit::Contain,
+                    radius,
+                    true,
+                );
+                match animated {
+                    Some(element) => card.child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .size_full()
+                            .child(element),
+                    ),
+                    None => {
+                        let fallback_required =
+                            crate::animated_images::needs_static_fallback(&path);
+                        let static_path = if fallback_required {
+                            underlay.clone()
+                        } else {
+                            Some(path.clone())
+                        };
+                        if let Some(static_path) = static_path {
+                            card.child(
+                                crate::ui::widgets::asset_img(static_path)
+                                    .absolute()
+                                    .inset_0()
+                                    .size_full()
+                                    .rounded(px(radius))
+                                    .object_fit(ObjectFit::Contain)
+                                    .image_cache(&self.library.image_cache),
+                            )
+                        } else {
+                            // 无安全静态首帧时留空，绝不把动图/未知容器原件直连 `img()`。
+                            card.child(div().absolute().inset_0().size_full())
+                        }
+                    }
+                }
             }
             PreviewAssetState::Loading => v_flex()
                 .size_full()
@@ -247,7 +282,7 @@ impl AppView {
                 image_opacity: if fly_active { 0.0 } else { fx.switch_alpha },
             };
             let inner = self
-                .render_image_viewer_canvas(viewer, cx)
+                .render_image_viewer_canvas(viewer, window, cx)
                 .size_full();
             let mut c = div()
                 .id("detail:stage")
@@ -280,6 +315,7 @@ impl AppView {
                     6.0,
                     Some(p.card_border),
                     true,
+                    window,
                     cx,
                 ));
             }

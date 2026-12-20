@@ -87,6 +87,15 @@ impl AppView {
             return;
         }
 
+        // 0.018 旧剪藏重新抓取询问弹窗：模态吞掉全部按键，Esc 在非处理中时安全关闭，绝不穿透主界面。
+        if !self.modal.recapture_queue.is_empty() {
+            if key == "escape" && !ev.is_held && !self.modal.recapture_busy {
+                self.dismiss_recapture_prompt(cx);
+            }
+            cx.stop_propagation();
+            return;
+        }
+
         // 0.02 媒体标注编辑框：Esc 保留草稿并收起编辑框，Cmd/Ctrl+Enter 保存；
         // 其它按键一律留给输入框/编辑器消费，绝不穿透关闭预览或切图。
         if self.media_notes.editor.is_some() {

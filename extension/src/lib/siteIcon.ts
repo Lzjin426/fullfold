@@ -10,8 +10,10 @@ const SITE_ICON_FETCH_TIMEOUT_MS = 8_000;
 /** 页面可声明任意数量 icon：尝试链去重后最多 5 个候选、总时限 10s，避免拖慢保存。 */
 const SITE_ICON_MAX_CANDIDATES = 5;
 const SITE_ICON_CHAIN_TIMEOUT_MS = 10_000;
-/** 上传图标的上限：base64 data URL 与原始 PNG 都不得超过 256KB。 */
+/** 上传图标的上限：base64 data URL 与编码后 PNG 都不得超过 256KB。 */
 export const SITE_ICON_MAX_BYTES = 256 * 1024;
+/** 远程原图下载上限：高清头像/苹果图标缩放到 64/96 之前可能超过 256KB，下载阶段允许最大 4MB。 */
+const SITE_ICON_MAX_FETCH_BYTES = 4 * 1024 * 1024;
 
 export interface SiteIconBitmap {
   width: number;
@@ -35,38 +37,43 @@ async function defaultDecodeIcon(blob: Blob): Promise<SiteIconBitmap> {
   return await createImageBitmap(blob);
 }
 
-async function defaultEncodeIcon(bitmap: SiteIconBitmap): Promise<Blob | null> {
+async function defaultEncodeIcon(bitmap: SiteIconBitmap, size: number): Promise<Blob | null> {
   if (typeof OffscreenCanvas !== 'function') return null;
-  const canvas = new OffscreenCanvas(SITE_ICON_SIZE, SITE_ICON_SIZE);
+  const canvas = new OffscreenCanvas(size, size);
   const ctx = canvas.getContext('2d');
   if (!ctx) return null;
   // 透明底居中缩放：非正方形图标不裁切、不拉伸。
-  const scale = Math.min(SITE_ICON_SIZE / bitmap.width, SITE_ICON_SIZE / bitmap.height);
+  const scale = Math.min(size / bitmap.width, size / bitmap.height);
   const width = Math.max(1, Math.round(bitmap.width * scale));
   const height = Math.max(1, Math.round(bitmap.height * scale));
-  ctx.clearRect(0, 0, SITE_ICON_SIZE, SITE_ICON_SIZE);
+  ctx.clearRect(0, 0, size, size);
   ctx.drawImage(
     bitmap as unknown as CanvasImageSource,
-    Math.floor((SITE_ICON_SIZE - width) / 2),
-    Math.floor((SITE_ICON_SIZE - height) / 2),
+    Math.floor((size - width) / 2),
+    Math.floor((size - height) / 2),
     width,
     height,
   );
   return await canvas.convertToBlob({ type: 'image/png' });
 }
 
-/** 采集站点图标；返回 `data:image/png;base64,...`，失败返回 null。 */
-export async function captureSiteIcon(
-  favIconUrl: string | null | undefined,
+/**
+ * 把远程图片采集为受控正方形 PNG data URL（居中缩放、透明底）。
+ * 站点图标与作者头像共用同一套下载/解码/编码/体积防御，仅尺寸与字段不同。
+ */
+export async function captureIconDataUrl(
+  rawUrl: string | null | undefined,
+  size: number,
+  maxBytes: number,
   deps: SiteIconDeps = {},
   credentials: RequestCredentials = 'include',
 ): Promise<string | null> {
-  const url = (favIconUrl ?? '').trim();
+  const url = (rawUrl ?? '').trim();
   if (!url || !/^(https?:|data:image\/)/i.test(url)) return null;
   const doFetch = deps.fetch ?? (typeof fetch === 'function' ? fetch : null);
   if (!doFetch) return null;
   const decode = deps.decode ?? defaultDecodeIcon;
-  const encode = deps.encode ?? defaultEncodeIcon;
+  const encode = deps.encode ?? ((bitmap: SiteIconBitmap) => defaultEncodeIcon(bitmap, size));
   const toDataUrl = deps.toDataUrl ?? blobToDataUrl;
 
   const controller = new AbortController();
@@ -76,14 +83,14 @@ export async function captureSiteIcon(
     const res = await doFetch(url, { credentials, signal: controller.signal });
     if (!res.ok) return null;
     const blob = await res.blob();
-    if (blob.size === 0 || blob.size > SITE_ICON_MAX_BYTES) return null;
+    if (blob.size === 0 || blob.size > SITE_ICON_MAX_FETCH_BYTES) return null;
     bitmap = await decode(blob);
     if (!bitmap || bitmap.width <= 0 || bitmap.height <= 0) return null;
     const png = await encode(bitmap);
-    if (!png || png.size === 0 || png.size > SITE_ICON_MAX_BYTES) return null;
+    if (!png || png.size === 0 || png.size > maxBytes) return null;
     const dataUrl = await toDataUrl(png);
     if (!dataUrl.startsWith('data:image/png;base64,')) return null;
-    if (dataUrl.length > SITE_ICON_MAX_BYTES) return null;
+    if (dataUrl.length > maxBytes) return null;
     return dataUrl;
   } catch {
     return null;
@@ -95,6 +102,15 @@ export async function captureSiteIcon(
       // ignore
     }
   }
+}
+
+/** 采集站点图标；返回 `data:image/png;base64,...`，失败返回 null。 */
+export async function captureSiteIcon(
+  favIconUrl: string | null | undefined,
+  deps: SiteIconDeps = {},
+  credentials: RequestCredentials = 'include',
+): Promise<string | null> {
+  return captureIconDataUrl(favIconUrl, SITE_ICON_SIZE, SITE_ICON_MAX_BYTES, deps, credentials);
 }
 
 /**
@@ -142,6 +158,19 @@ export function defaultSiteIconUrl(pageUrl: string): string | null {
   }
 }
 
+/** 同源候选带 Cookie，跨源候选不带 Cookie，避免页面可控 URL 诱导跨站携带凭据。 */
+export function credentialsForPageUrl(
+  candidateUrl: string,
+  pageUrl?: string | null,
+): RequestCredentials {
+  if (!pageUrl) return 'omit';
+  try {
+    return new URL(candidateUrl).origin === new URL(pageUrl).origin ? 'include' : 'omit';
+  } catch {
+    return 'omit';
+  }
+}
+
 /**
  * 依次尝试候选图标，第一个成功转成 64×64 PNG 的胜出。
  * 典型顺序：页面声明的 icon → 浏览器 favIconUrl → 站点根 /favicon.ico。
@@ -154,19 +183,6 @@ export async function captureBestSiteIcon(
 ): Promise<string | null> {
   const now = deps.now ?? Date.now;
   const startedAt = now();
-  let pageOrigin: string | null = null;
-  try {
-    pageOrigin = pageUrl ? new URL(pageUrl).origin : null;
-  } catch {
-    pageOrigin = null;
-  }
-  const credentialsFor = (url: string): RequestCredentials => {
-    try {
-      return pageOrigin !== null && new URL(url).origin === pageOrigin ? 'include' : 'omit';
-    } catch {
-      return 'omit';
-    }
-  };
   const seen = new Set<string>();
   let tried = 0;
   for (const raw of candidates) {
@@ -176,7 +192,7 @@ export async function captureBestSiteIcon(
     if (tried >= SITE_ICON_MAX_CANDIDATES) break;
     if (tried > 0 && now() - startedAt >= SITE_ICON_CHAIN_TIMEOUT_MS) break;
     tried += 1;
-    const icon = await captureSiteIcon(url, deps, credentialsFor(url));
+    const icon = await captureSiteIcon(url, deps, credentialsForPageUrl(url, pageUrl));
     if (icon) return icon;
   }
   return null;

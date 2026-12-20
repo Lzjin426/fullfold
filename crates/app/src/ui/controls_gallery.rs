@@ -731,7 +731,7 @@ impl AppView {
                     .child(body.overflow_y_scrollbar()),
             )
             .children(self.render_context_menu(window, cx))
-            .children(self.render_image_preview(cx))
+            .children(self.render_image_preview(window, cx))
             .children(self.render_settings_modal(window, cx))
             .children(self.render_quiet_export_dialog(window, cx))
             .children(self.render_notice_layers(window, cx))

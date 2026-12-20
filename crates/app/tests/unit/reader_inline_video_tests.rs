@@ -55,6 +55,7 @@ fn base_article(id: &str, title: &str, url: Option<&str>) -> Item {
         inline_images: Vec::new(),
         image_widths: Default::default(),
         site_icon: None,
+        author_avatar: None,
         render: None,
         read: false,
         read_progress: 0.0,
@@ -1143,4 +1144,30 @@ fn download_link_expired_hint_keeps_retry_and_only_offers_valid_source_page() {
     assert!(state.downloads.is_empty(), "下载失败不得自动再发起下载");
     state.failures.remove(&("cap_expired".into(), "v1".into()));
     assert_eq!(state.failure_for("cap_expired", "v1", true), None);
+}
+
+
+#[::core::prelude::v1::test]
+fn legacy_multi_video_prefix_hides_successors_and_groups_as_one_run() {
+    use crate::ui::reader_video_group::{VideoRunClaim, build_video_run_index};
+    let mut multi = base_article("cap_multi_old", "旧多视频文章", Some("https://x.com/u/status/11"));
+    multi.videos = vec![
+        ItemVideo { id: "v0".to_string(), page_url: "https://x.com/u/status/11".to_string(), ..Default::default() },
+        ItemVideo { id: "v1".to_string(), page_url: "https://x.com/u/status/11".to_string(), ..Default::default() },
+        ItemVideo { id: "v2".to_string(), page_url: "https://x.com/u/status/11".to_string(), ..Default::default() },
+    ];
+    let prefix = legacy_video_prefix(&multi, "正文");
+    assert!(prefix.starts_with("<video data-ff-id=\"v0\"></video>"));
+    assert_eq!(prefix.matches("<!--fullfold-hidden-video:").count(), 2);
+    let display = format!("{prefix}正文");
+    let claims = build_video_run_index(&display);
+    assert_eq!(claims.len(), 1, "旧多视频前缀应只登记一组");
+    let run = claims.values().find_map(|claim| match claim {
+        VideoRunClaim::Run(run) => Some(run),
+    });
+    let run = run.expect("旧多视频前缀应识别为视频组");
+    assert_eq!(run.len(), 3);
+    assert_eq!(run[0].video_id, "v0");
+    assert_eq!(run[1].video_id, "v1");
+    assert_eq!(run[2].video_id, "v2");
 }

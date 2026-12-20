@@ -1,5 +1,7 @@
-//! iCloud 照片工具栏下拉菜单：浏览方式 / 照片排列 / 缩略图大小 / 媒体筛选 / 日期跳转与范围 / 相簿。
+//! iCloud 照片工具栏下拉菜单 / 内容浮层与标题只读胶囊：
+//! 浏览方式 / 照片排列 / 缩略图大小 / 媒体筛选 / 日期跳转与范围 / 相簿。
 
+use super::apple_header_layout::TITLE_PILL_W;
 use super::*;
 use crate::ui::menu::{menu_choice_item, menu_item, menu_item_checked, menu_panel, menu_section};
 use crate::ui::metrics::menu as menu_m;
@@ -7,6 +9,8 @@ use crate::GRID_PAD_X;
 
 const JUMP_CHIP_H: f32 = 26.0;
 const JUMP_GAP: f32 = 4.0;
+const MENU_WIDTH: f32 = 264.0;
+const DATE_MENU_WIDTH: f32 = 336.0;
 
 fn layout_index(mode: AppleLayoutMode) -> u8 {
     match mode {
@@ -508,5 +512,141 @@ impl AppView {
             menu.push(row, menu_m::ROW_H);
         }
         menu.render(&p)
+    }
+
+    /// 当前打开的下拉菜单浮层（覆盖内容区，点击外部 / Esc 关闭）。
+    pub(super) fn render_apple_menu_overlay(&mut self, cx: &mut Context<Self>) -> Option<Div> {
+        let any_open = self.quiet.apple.arrange_menu_open
+            || self.quiet.apple.filter_menu_open
+            || self.quiet.apple.date_jump_open
+            || self.quiet.apple.album_picker_open;
+        if !any_open {
+            return None;
+        }
+        let content_w = self.collection.content_w.max(1.0);
+        let header_h = self.apple_header_height();
+        let max_h = (self.viewport_h - header_h - 72.0).clamp(180.0, 480.0);
+        let width = (content_w - 24.0).clamp(200.0, MENU_WIDTH);
+        let date_width = (content_w - 24.0).clamp(220.0, DATE_MENU_WIDTH);
+        let panel = if self.quiet.apple.album_picker_open {
+            self.build_apple_album_menu(width, max_h, cx)
+        } else if self.quiet.apple.date_jump_open {
+            self.build_apple_date_menu(date_width, max_h, cx)
+        } else if self.quiet.apple.filter_menu_open {
+            self.build_apple_filter_menu(width, max_h, cx)
+        } else {
+            self.build_apple_arrange_menu(width, max_h, cx)
+        };
+        Some(
+            div()
+                .absolute()
+                .top(px(header_h))
+                .left_0()
+                .right_0()
+                .bottom_0()
+                .occlude()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        this.close_apple_menus();
+                        this.grid_focus.focus(window, cx);
+                        cx.notify();
+                    }),
+                )
+                .on_scroll(|_, _, cx| cx.stop_propagation())
+                .child(div().absolute().top(px(4.)).right(px(GRID_PAD_X)).child(panel)),
+        )
+    }
+
+    /// 顶栏「iCloud 照片 · 数量 [只读]」胶囊：普通 flex 流内可截断元素，绝不定位于覆盖层。
+    pub(super) fn apple_title_pill(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let p = self.palette;
+        let key = "apple:title-pill";
+        let hover = self.hover_value(key);
+        let total = if self.apple_display_unverified() {
+            "—".to_string()
+        } else {
+            self.quiet
+                .phase
+                .total()
+                .map(crate::fake::fmt_num)
+                .unwrap_or_else(|| "—".to_string())
+        };
+        let title = self
+            .active_quiet_repo()
+            .map(crate::ui::quiet_gallery_view::quiet_repo_display_name)
+            .unwrap_or_else(|| crate::i18n::t("iCloud 照片").to_string());
+        let icon = crate::ui::quiet_gallery_view::external_repo_icon(
+            fullfold_core::config::settings::ExternalRepoKind::ApplePhotos,
+            15.,
+            p.text_secondary,
+            1.0,
+            p.is_dark,
+        );
+        div()
+            .id(key)
+            .h(px(metrics::CONTROL_TALL))
+            .px(px(metrics::SPACE_6))
+            .max_w(px(TITLE_PILL_W))
+            .flex_shrink_0()
+            .rounded(px(crate::palette::RADIUS_CONTROL))
+            .bg(crate::palette::alpha_mul(p.hover, hover))
+            .flex()
+            .items_center()
+            .gap(px(metrics::SPACE_6))
+            .cursor_pointer()
+            .child(div().flex_shrink_0().child(icon))
+            .child(
+                div()
+                    .min_w(px(0.))
+                    .flex_shrink(1.0)
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_size(px(metrics::TEXT_TITLE_M))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .line_height(relative(metrics::LH_TITLE))
+                    .text_color(p.text)
+                    .child(title),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
+                    .text_size(px(metrics::TEXT_CAPTION))
+                    .text_color(p.text_tertiary)
+                    .child(format!("· {total}")),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .px(px(6.))
+                    .h(px(18.))
+                    .rounded(px(crate::palette::RADIUS_PILL))
+                    .bg(p.subtle)
+                    .border_1()
+                    .border_color(p.divider)
+                    .flex()
+                    .items_center()
+                    .text_size(px(10.5))
+                    .text_color(p.text_tertiary)
+                    .child(crate::i18n::t("只读")),
+            )
+            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                this.set_hover_target("apple:title-pill", if *h { 1. } else { 0. });
+                cx.notify();
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|_, _: &MouseDownEvent, _, cx| cx.stop_propagation()),
+            )
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.close_apple_menus();
+                this.quiet.pending_scroll_y = Some(0.0);
+                this.quiet.apple.timeline.set_anchor(None);
+                this.quiet.apple.timeline.request_scroll_target(None);
+                cx.notify();
+            }))
     }
 }

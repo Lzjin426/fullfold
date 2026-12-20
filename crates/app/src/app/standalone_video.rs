@@ -37,7 +37,7 @@ pub(crate) fn standalone_video_page(
 impl AppView {
     /// 预览层独立视频的遮挡判定：只有预览本身可见且无弹窗/菜单/搜索/提示遮挡时才显示。
     pub(crate) fn should_show_standalone_webview(&self) -> bool {
-        if self.apple_content_unverified() {
+        if self.apple_display_unverified() {
             return false;
         }
         if !self

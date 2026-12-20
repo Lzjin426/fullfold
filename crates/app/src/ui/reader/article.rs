@@ -190,9 +190,6 @@ impl AppView {
             if let Some(banner) = self.render_social_missing_banner(item, &slots, cx) {
                 head_box = head_box.child(banner);
             }
-            if let Some(deck) = self.render_social_media_deck(item, md, &slots, content_w, cx) {
-                head_box = head_box.child(deck);
-            }
         } else if hide_dup_title {
             let author = item
                 .author
@@ -595,7 +592,8 @@ impl AppView {
             let base_url = source_url_for_links.clone();
             // 行内代码芯片：底色/圆角/内边距走应用 token（p.hover + RADIUS_CHIP），
             // 等宽字形由渲染器默认取主题 mono 族；明暗两套随主题自动生效。
-            let tv_style = TextViewStyle::default().paragraph_gap(rems(0.84));
+            let tv_style = TextViewStyle::default()
+                .paragraph_gap(rems(super::reader_style::READER_PARAGRAPH_GAP_REMS));
             let chip_style = inline_code_chip_style(&p);
             let font_family = resolve_reader_font(&self.settings.reader_font, available_fonts(cx));
             // 滚动条（TextView 内建）画在 TextView 自身右缘：列拉满面板让滚动条贴住
@@ -718,6 +716,7 @@ impl AppView {
                                 .scrollable(true)
                                 .selectable(true)
                                 .style(tv_style)
+                                .blockquote_style(super::reader_style::reader_blockquote_style(&p))
                                 .inline_code_style(chip_style)
                                 .code_block_actions(crate::ui::reader_blocks::code_block_actions())
                                 .markdown_extensions(

@@ -243,10 +243,11 @@ impl AppView {
         radius: f32,
         border: Option<Hsla>,
         shadow: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let p = self.palette;
-        let content = self.preview_asset_card(asset, radius, None, cx);
+        let content = self.preview_asset_card(asset, radius, None, "preview_fly", window, cx);
         div()
             .absolute()
             .left(px(fly_rect.x - parent_origin.0))

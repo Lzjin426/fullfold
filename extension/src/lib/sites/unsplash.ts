@@ -387,6 +387,23 @@ function authorOf(card: Element): string | null {
   return null;
 }
 
+function authorAvatarFromScope(scope: Element, base: string): string | null {
+  for (const img of Array.from(
+    scope.querySelectorAll('a[href^="/@"] img, header img, img[src*="/profile-"]'),
+  )) {
+    const raw = (img.getAttribute('src') ?? '').trim();
+    if (!raw || !/profile-|\/avatar/i.test(raw)) continue;
+    try {
+      const url = new URL(raw, base);
+      if (url.protocol !== 'http:' && url.protocol !== 'https:') continue;
+      return url.href;
+    } catch {
+      // ignore
+    }
+  }
+  return null;
+}
+
 function sourceUrlOf(card: Element, base: string): string | null {
   const link = card.querySelector('a[href*="/photos/"]') as HTMLAnchorElement | null;
   const raw = link?.getAttribute('href');
@@ -496,6 +513,7 @@ export function parseUnsplash(doc: Document, pageUrl: string): {
   items: UnsplashItem[];
   title: string;
   author: string | null;
+  authorAvatarUrl: string | null;
   description: string;
   exif: UnsplashExif | null;
 } | null {
@@ -549,6 +567,7 @@ export function parseUnsplash(doc: Document, pageUrl: string): {
       items: [{ ...best, author: resolvedAuthor, sourceUrl: canonical }],
       title,
       author: resolvedAuthor,
+      authorAvatarUrl: authorAvatarFromScope(scope, pageUrl),
       description: textOf(scope.querySelector('figcaption, [data-testid="photo-description"]')),
       exif: parseUnsplashExif(doc, pageUrl, scope),
     };
@@ -578,6 +597,7 @@ export function parseUnsplash(doc: Document, pageUrl: string): {
     items,
     title: textOf(scope.querySelector('h1')) || doc.title || 'Unsplash',
     author: null,
+    authorAvatarUrl: null,
     description: '',
     exif: null,
   };
@@ -605,6 +625,7 @@ function renderArticle(parsed: NonNullable<ReturnType<typeof parseUnsplash>>, pa
     inlineImages: parsed.items.map((item) => item.url),
     wordCount: markdown.length,
     sourceUrl: parsed.items[0]?.sourceUrl ?? pageUrl,
+    ...(parsed.authorAvatarUrl ? { authorAvatarUrl: parsed.authorAvatarUrl } : {}),
   };
 }
 

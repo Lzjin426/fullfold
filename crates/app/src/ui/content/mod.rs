@@ -186,6 +186,7 @@ mod clip_images_tiles;
 mod rating_filter;
 mod rows;
 mod tiles;
+pub(crate) use tiles::is_animated_tile_ext;
 mod workspace;
 
 /// 中栏内容区的叠加层。GPUI 按子元素顺序绘制，靠后者盖住靠前者。

@@ -165,7 +165,6 @@ impl AppView {
         clip._tv_sub = None;
         clip.clear_annotation_transients();
         clip.image_adopt = crate::image_adopt::ImageAdoptState::default();
-        clip.social_media_ix = 0;
         clip.social_deck_open = None;
         // 与旧行为一致：切到新条目统一落回纯净阅读；快照入口由顶栏按需再开。
         clip.view_mode = if default_snapshot {

@@ -111,6 +111,8 @@ export interface ExtractedArticle {
   videos?: ExtractedVideo[];
   /** 站点适配器给出的干净规范链接（去 tracking / 回跳参数），用于查重与来源展示。 */
   sourceUrl?: string;
+  /** 作者头像远程地址（http/https）；由后台单独本地化为 `files/avatar.png`，不进正文配图。 */
+  authorAvatarUrl?: string | null;
   /** 每张正文/封面图（按主 URL 索引）的原图失败后可用候选（仍只允许 http/https）。 */
   imageFallbacks?: Record<string, string[]>;
   /** 可选三类网页模板（购物 / 选型 / 表格）；缺证据时不设置。 */

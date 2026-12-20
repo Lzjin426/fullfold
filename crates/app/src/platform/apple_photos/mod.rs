@@ -8,10 +8,19 @@ use std::sync::atomic::AtomicBool;
 
 use fullfold_core::apple_photos::{ApplePhotoAlbumsSnapshot, ApplePhotoAsset, PhotoPermission};
 
+mod media_kind;
+pub(crate) use media_kind::{
+    AnimatedOriginalAction, AnimatedOriginalKind, LivePhotoImportPlan, PHOTO_SUBTYPE_LIVE,
+    PHOTO_SUBTYPE_SCREENSHOT, classify_animated_original, is_live_photo_subtypes,
+    is_screenshot_subtypes, live_photo_import_plan, preserved_import_filename,
+    sniff_animated_original,
+};
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
 mod macos_albums;
+#[cfg(target_os = "macos")]
+mod macos_live;
 #[cfg(target_os = "macos")]
 mod macos_image;
 #[cfg(feature = "devtools")]
@@ -502,6 +511,53 @@ pub(crate) fn export_original(
     }
 }
 
+/// 当前照片资产是否为 Live Photo（仅查询 `PHAssetMediaSubtypePhotoLive`，不取资源/不联网）。
+pub(crate) fn is_live_photo(local_id: &str) -> bool {
+    #[cfg(feature = "devtools")]
+    if synthetic::active() {
+        let _ = local_id;
+        return false;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos_live::is_live_photo(local_id)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = local_id;
+        false
+    }
+}
+
+/// 导出 Live Photo 伴生视频原件（`PHAssetResourceTypePairedVideo` /
+/// `FullSizePairedVideo`，允许联网拉取 iCloud）。
+///
+/// 调用方在 `is_live_photo` 为真后按 `live_photo_import_plan` 的电影文件名写入；
+/// 照片本体仍走 `export_original`。非 macOS / devtools 合成源安全返回 `CloudOnly`。
+pub(crate) fn export_live_photo_video(
+    local_id: &str,
+    dest: &std::path::Path,
+    cancel: Option<Arc<AtomicBool>>,
+) -> ThumbOutcome {
+    if is_canceled(cancel.as_deref()) {
+        return ThumbOutcome::Canceled;
+    }
+    #[cfg(feature = "devtools")]
+    if synthetic::active() {
+        let _ = (local_id, dest, cancel);
+        return ThumbOutcome::CloudOnly;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos_live::export_live_photo_video(local_id, dest, cancel)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (local_id, dest, cancel);
+        ThumbOutcome::CloudOnly
+    }
+}
+
 fn is_canceled(cancel: Option<&AtomicBool>) -> bool {
     cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))
 }
@@ -647,3 +703,7 @@ pub(crate) enum ThumbOutcome {
     /// 其它永久失败。
     Failed(String),
 }
+
+#[cfg(test)]
+#[path = "../../../tests/unit/apple_photos_platform_tests.rs"]
+mod platform_tests;

@@ -25,6 +25,8 @@ pub(crate) const MAX_MARKDOWN_BYTES: usize = 1024 * 1024;
 pub(crate) const MAX_HTML_BYTES: usize = 16 * 1024 * 1024;
 /// 站点图标上限：扩展已压成 64×64 PNG，这里只防御异常载荷。
 pub(crate) const MAX_SITE_ICON_BYTES: usize = 256 * 1024;
+/// 作者头像上限：扩展已压成 96×96 PNG，这里只防御异常载荷。
+pub(crate) const MAX_AUTHOR_AVATAR_BYTES: usize = 256 * 1024;
 /// 单张内联 data 图片上限（解码后字节）：扩展栅格化的内联 SVG 走这条通道。
 pub(crate) const MAX_INLINE_DATA_IMAGE_BYTES: usize = 2 * 1024 * 1024;
 /// 单页内联 data 图片数量上限。
@@ -494,9 +496,9 @@ fn image_ext(format: ImageFormat) -> Option<&'static str> {
     }
 }
 
-/// 解码扩展上传的站点图标（PNG data URL 或裸 Base64）；任何异常都返回 `None`。
-/// 只接受能正常解码的 PNG，避免把任意字节写进 `files/site-icon.png`。
-pub(crate) fn decode_site_icon(raw: &str) -> Option<Vec<u8>> {
+/// 解码扩展上传的 PNG 小图（data URL 或裸 Base64）；任何异常都返回 `None`。
+/// 只接受能正常解码的 PNG，避免把任意字节写进受控小图文件。
+fn decode_png_icon(raw: &str, max_bytes: usize) -> Option<Vec<u8>> {
     let payload = raw.trim();
     let data = if let Some(rest) = payload.strip_prefix("data:") {
         let (meta, data) = rest.split_once(";base64,")?;
@@ -508,7 +510,7 @@ pub(crate) fn decode_site_icon(raw: &str) -> Option<Vec<u8>> {
         payload
     };
     let bytes = decode_base64(data)?;
-    if bytes.is_empty() || bytes.len() > MAX_SITE_ICON_BYTES {
+    if bytes.is_empty() || bytes.len() > max_bytes {
         return None;
     }
     let format = image::guess_format(&bytes).ok()?;
@@ -517,6 +519,16 @@ pub(crate) fn decode_site_icon(raw: &str) -> Option<Vec<u8>> {
     }
     image::load_from_memory_with_format(&bytes, format).ok()?;
     Some(bytes)
+}
+
+/// 解码扩展上传的站点图标（64×64 PNG data URL 或裸 Base64）；异常返回 `None`。
+pub(crate) fn decode_site_icon(raw: &str) -> Option<Vec<u8>> {
+    decode_png_icon(raw, MAX_SITE_ICON_BYTES)
+}
+
+/// 解码扩展上传的作者头像（96×96 PNG data URL 或裸 Base64）；异常返回 `None`。
+pub(crate) fn decode_author_avatar(raw: &str) -> Option<Vec<u8>> {
+    decode_png_icon(raw, MAX_AUTHOR_AVATAR_BYTES)
 }
 
 #[cfg(test)]

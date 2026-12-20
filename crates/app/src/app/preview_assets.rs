@@ -1,0 +1,229 @@
+//! Preview image asset state resolution (bounded animated playback + static fallback).
+
+use crate::*;
+
+impl AppView {
+    /// 灯箱当前展示的图片资源路径（原图就绪取原图，未就绪取静态缩略图；动图是否原件由有界播放器按嗅探结果决定）。
+    pub(crate) fn preview_image_path(&mut self, idx: usize) -> Option<PathBuf> {
+        if self.modal.overlay.as_ref().is_some_and(|ov| ov.source == PreviewSource::Quiet) {
+            return None;
+        }
+        let (id, ext) = {
+            let item = self.collection.items.get(idx)?;
+            (item.id.clone(), item.ext.clone())
+        };
+        if let Some(path) = self.library.orig_cache.get(&id).cloned() {
+            return Some(path);
+        }
+        if crate::media_sniff::ext_is_always_animated(&ext) {
+            return self.library.thumbs.get(&id, 1024);
+        }
+        if crate::media_sniff::ext_needs_sniff(&ext) {
+            // 原图未到：WebP/AVIF 先展示缩略图，原图到达后再按文件头定夺。
+            return self
+                .library
+                .thumbs
+                .get(&id, 1024)
+                .or_else(|| self.library.thumbs.get(&id, 512));
+        }
+        self.library.orig_cache.get(&id).cloned().or_else(|| {
+            self.library.thumbs.get(&id, 512)
+        })
+    }
+
+    /// 静态图走原图；动图原件就绪后交有界播放器，未到前先展示静态缩略图。
+    pub(crate) fn preview_asset_state(&mut self, idx: usize) -> PreviewAssetState {
+        if self.modal.overlay.as_ref().is_some_and(|ov| ov.source == PreviewSource::Quiet) {
+            return self.quiet_preview_asset_state(idx);
+        }
+        let Some((id, ext)) = self.collection.items.get(idx).map(|item| (item.id.clone(), item.ext.clone()))
+        else {
+            return PreviewAssetState::Placeholder;
+        };
+        if crate::media_sniff::ext_is_always_animated(&ext) {
+            return self.animated_preview_state(&id, ext.as_str());
+        }
+        if let Some(err) = self.library.orig_failed.get(&id).cloned() {
+            // 原图加载失败时直接报「原图丢失」；仅 WebP/AVIF 且已有静态缩略图时允许回退缩略图，避免卡在永久 Loading。
+            let fallback_ext = ext.eq_ignore_ascii_case("webp") || ext.eq_ignore_ascii_case("avif");
+            if !fallback_ext || self.thumb_for(&id, 512).is_none() {
+                return PreviewAssetState::Missing(err);
+            }
+        }
+        if let Some(path) = self.library.orig_cache.get(&id).cloned() {
+            let animated = matches!(
+                crate::animated_images::cached_animated_probe(&path).map(|probe| probe.state),
+                Some(crate::media_sniff::AnimationState::Animated(_))
+                    | Some(crate::media_sniff::AnimationState::Unknown)
+            );
+            if animated {
+                return self.animated_preview_state(&id, &ext);
+            }
+            // 原图可能还在后台解码出第一帧：先放大垫上图库网格已解码的 512 缩略图，
+            // 解码完成后原图盖住它，点开即有画面（不额外触发 1024 缩略图的全图解码）。
+            let underlay = preview_underlay(&path, self.thumb_for(&id, 512));
+            return PreviewAssetState::Ready { path, underlay };
+        }
+        if self.fake_backend {
+            return PreviewAssetState::Placeholder;
+        }
+        // 原图未就绪时先展示图库已有的 512 缩略图，同时只发一次原图请求。
+        let thumb = self.thumb_for(&id, 512);
+        if !self.library.orig_pending.contains(&id) && !self.library.orig_failed.contains_key(&id) {
+            let _ = self.original_for_preview(&id);
+        }
+        match thumb {
+            Some(path) => PreviewAssetState::Ready {
+                path,
+                underlay: None,
+            },
+            None => PreviewAssetState::Loading,
+        }
+    }
+
+    /// 钉住当前预览正在显示的主图库原图；退出/切图由 `release_preview_image` 释放。
+    pub(crate) fn hold_preview_asset(&self, asset: &PreviewAssetState, cx: &mut Context<Self>) {
+        let PreviewAssetState::Ready { path, .. } = asset else {
+            return;
+        };
+        // 真正动图原件走 `animated_images` 帧预算与纹理管理，不进静态缩略缓存；
+        // 静态 WebP 等仍按普通图片 pin 住 1024 缩略图/原件。
+        if matches!(
+            crate::animated_images::cached_animated_probe(path).map(|probe| probe.state),
+            Some(crate::media_sniff::AnimationState::Animated(_))
+        ) {
+            return;
+        }
+        if !self.library.orig_cache.values().any(|original| original == path) {
+            return;
+        }
+        let resource = Resource::Path(path.clone().into());
+        self.library
+            .image_cache
+            .update(cx, |cache, _| cache.pin_visible(&resource));
+    }
+
+    /// 真动图：原件就绪则交有界动图播放器；原件未到前先展示 1024 静态首帧。
+    fn animated_preview_state(&mut self, id: &str, ext: &str) -> PreviewAssetState {
+        if self.fake_backend { return PreviewAssetState::Placeholder; }
+        if let Some(path) = self.library.orig_cache.get(id).cloned() {
+            // 只有经文件头嗅探确认为可增量解码的动图才把原件交给有界播放器；
+            // AVIF/Unknown/静态一律走 1024 静态首帧，绝不直连 GPUI `img(原件)`。
+            let decodable = matches!(
+                crate::animated_images::cached_animated_probe(&path).map(|probe| probe.state),
+                Some(crate::media_sniff::AnimationState::Animated(kind)) if kind.is_decodable()
+            );
+            if decodable {
+                let underlay = self
+                    .thumb_for(id, 1024)
+                    .or_else(|| self.thumb_for(id, 512));
+                return PreviewAssetState::Ready { path, underlay };
+            }
+        }
+        if let Some(path) = self.thumb_for(id, 1024) {
+            return PreviewAssetState::Ready { path, underlay: None };
+        }
+        if self.library.thumbs.failed(id, 1024) {
+            return PreviewAssetState::Missing(crate::i18n::t("动图首帧缩略图生成失败").into());
+        }
+        PreviewAssetState::Loading
+    }
+
+    /// Quiet 图片预览资源：静态格式直接用原图，动图与 GPUI 不一定能解码的格式用静态缩略图。
+    pub(crate) fn quiet_preview_asset_state(&mut self, idx: usize) -> PreviewAssetState {
+        let Some(image) = self.quiet.flat.get(idx).cloned() else {
+            return PreviewAssetState::Placeholder;
+        };
+        if image.is_apple_photo() {
+            return self.quiet_apple_preview_state(idx);
+        }
+        let Some(root) = self.quiet.item_root(idx) else {
+            return PreviewAssetState::Missing(crate::i18n::t("外部仓库目录当前不可用").into());
+        };
+        let is_eagle = self
+            .quiet
+            .item_owner(idx)
+            .map(|owner| owner.kind)
+            .or_else(|| self.active_quiet_repo().map(|repo| repo.kind))
+            == Some(fullfold_core::config::settings::ExternalRepoKind::Eagle);
+        let abs = if is_eagle {
+            let cached = self
+                .modal
+                .overlay
+                .as_ref()
+                .and_then(|overlay| overlay.preview_quiet_guard.as_ref())
+                .filter(|guard| guard.index == idx && guard.root == root && guard.rel == image.rel)
+                .map(|guard| guard.result.clone());
+            let result = match cached {
+                Some(result) => result,
+                None => {
+                    let result = crate::state::external_search::validate_quiet_original(
+                        fullfold_core::config::settings::ExternalRepoKind::Eagle,
+                        &root,
+                        &image.rel,
+                        image.abs_path(&root),
+                    );
+                    if let Some(overlay) = &mut self.modal.overlay {
+                        overlay.preview_quiet_guard = Some(PreviewQuietGuard {
+                            index: idx,
+                            root: root.clone(),
+                            rel: image.rel.clone(),
+                            result: result.clone(),
+                        });
+                    }
+                    result
+                }
+            };
+            match result {
+                Ok(path) => path,
+                Err(message) => {
+                    return PreviewAssetState::Missing(crate::i18n::tf(
+                        "Eagle 原图不可用：{message}",
+                        &[("message", message)],
+                    ));
+                }
+            }
+        } else {
+            image.abs_path(&root)
+        };
+        if !abs.is_file() {
+            return PreviewAssetState::Missing(crate::i18n::tf("图片文件不存在：{}", &[("0", format!("{}", abs.display()))]));
+        }
+        let quiet_state = crate::animated_images::cached_animated_probe(&abs).map(|probe| probe.state);
+        let quiet_decodable = matches!(
+            quiet_state,
+            Some(crate::media_sniff::AnimationState::Animated(kind)) if kind.is_decodable()
+        );
+        if !quiet_needs_static_thumb(&image.ext()) && !quiet_decodable {
+            let underlay = self.quiet.thumbs.get(&(abs.clone(), 512));
+            return PreviewAssetState::Ready { path: abs, underlay };
+        }
+        if quiet_decodable {
+            let underlay = self.quiet.thumbs.get(&(abs.clone(), 512));
+            return PreviewAssetState::Ready { path: abs, underlay };
+        }
+        let key1024 = (abs.clone(), 1024);
+        if let Some(big) = self.quiet.thumbs.get(&key1024) {
+            return PreviewAssetState::Ready {
+                path: big,
+                underlay: None,
+            };
+        }
+        if let Some(small) = self.quiet.thumbs.get(&(abs.clone(), 512)) {
+            // 1024 还在后台生成：先把 512 顶上来，随之请求高清图。
+            self.quiet.thumbs.request_pinned(&key1024, &self.bg);
+            return PreviewAssetState::Ready {
+                path: small,
+                underlay: None,
+            };
+        }
+        if self.quiet.thumbs.failed(&(abs.clone(), 512))
+            && self.quiet.thumbs.failed(&key1024)
+        {
+            return PreviewAssetState::Missing(crate::i18n::t("这张 Quiet 图片暂时无法解码").into());
+        }
+        self.quiet.thumbs.request_pinned(&key1024, &self.bg);
+        PreviewAssetState::Loading
+    }
+
+}

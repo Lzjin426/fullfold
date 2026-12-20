@@ -129,6 +129,16 @@ impl Render for AppView {
         let vp = window.viewport_size();
         self.viewport_w = vp.width.as_f32();
         self.viewport_h = vp.height.as_f32();
+        crate::animated_images::drain_pending_image_drops(cx, Some(window));
+        let background_anim_allowed = self.modal.image_preview.is_none()
+            && self.modal.dialog.is_none()
+            && self.modal.recapture_queue.is_empty()
+            && self.reader.is_none()
+            && !matches!(
+                self.modal.overlay.as_ref().map(|ov| ov.mode),
+                Some(crate::PreviewMode::QuickLook)
+            );
+        crate::ui::animated_image::set_background_playback_allowed(background_anim_allowed);
         // 递增原位视频帧号：与上一帧 canvas 探针配对判断视频块是否已滚出虚拟列表。
         self.video.paint_gen = self.video.paint_gen.wrapping_add(1);
         self.navigation.tile_rects.begin_frame();
@@ -221,7 +231,7 @@ impl Render for AppView {
         };
         let ctx_menu = self.render_context_menu(window, cx);
         let overlay = self.render_overlay(window, cx);
-        let snapshot_image = self.render_image_preview(cx);
+        let snapshot_image = self.render_image_preview(window, cx);
         let reader = self.render_reader(window, cx);
         let settings_dlg = self.render_settings_modal(window, cx);
         let quiet_dlg = self.render_quiet_export_dialog(window, cx);
@@ -230,6 +240,7 @@ impl Render for AppView {
         let obsidian_picker = self.render_obsidian_picker(window, cx);
         let image_pick = self.render_image_pick_sheet(window, cx);
         let dialog = self.render_dialog(window, cx);
+        let recapture_dialog = self.render_recapture_dialog(window, cx);
         let video_lightbox = self.render_video_lightbox(window, cx);
         let media_notes_panel = self.render_media_notes_panel(cx);
         let media_notes_editor = self.render_media_notes_editor(cx);
@@ -468,7 +479,7 @@ impl Render for AppView {
                     cx.stop_propagation();
                     return;
                 }
-                if this.pair_prompt_modal_open() {
+                if this.pair_prompt_modal_open() || !this.modal.recapture_queue.is_empty() {
                     this.handle_key(ev, window, cx);
                     cx.stop_propagation();
                     return;
@@ -523,6 +534,7 @@ impl Render for AppView {
             .children(video_lightbox)
             .children(media_notes_panel)
             .children(media_notes_editor)
+            .children(recapture_dialog)
             .children(video_close_guard)
             .children(window_controls)
             .children(compare_drag_hint);

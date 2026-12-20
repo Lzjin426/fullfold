@@ -8,6 +8,7 @@ import {
   wechatArticleMeta,
   wechatIdentityMismatch,
   wechatLongContent,
+  wechatMarkdownExcerpt,
   wechatPageKind,
   wechatPicturePost,
   wechatPublishedDate,
@@ -765,5 +766,39 @@ describe('公众号快照里的隐藏表情雪碧图', () => {
     expect(snapshot.images).toContain('https://mmbiz.qpic.cn/mmbiz_png/abc/640?wx_fmt=png');
     expect(snapshot.images.some((url) => /Expression_\d+/.test(url))).toBe(false);
     expect(snapshot.images.some((url) => url.includes('/we-emoji/'))).toBe(false);
+  });
+});
+
+describe('微信公众号作者头像', () => {
+  it('只从作者信息区读取头像地址并归一化，不把头像混进正文配图', () => {
+    const html = `<!doctype html><html><head><meta charset="utf-8"><title>标题 - 微信公众平台</title></head><body>
+      <div id="img-content">
+        <div class="rich_media_meta_list">
+          <span id="js_name">测试公众号</span>
+          <div id="js_author_avatar"><img data-src="http://wx.qlogo.cn/mmhead/abc/0"></div>
+        </div>
+        <div id="js_content"><p>正文。</p></div>
+      </div></body></html>`;
+    writePage(html);
+    const meta = wechatArticleMeta(
+      document,
+      'https://mp.weixin.qq.com/s?__biz=MzA5&mid=1&idx=1',
+      null,
+    );
+    expect(meta.authorAvatarUrl).toBe('https://wx.qlogo.cn/mmhead/abc/0');
+  });
+});
+
+describe('公众号摘要噪音回归', () => {
+  it('摘要剥离图片/链接 URL 与 Markdown 标记', () => {
+    const text = wechatMarkdownExcerpt(
+      '![图片](https://mmbiz.qpic.cn/mmbiz_jpg/abc/640?wx_fmt=jpeg)\n\n**第一节** [链接](https://example.com/a) 正文内容。',
+    );
+    expect(text).toContain('第一节');
+    expect(text).toContain('链接');
+    expect(text).toContain('正文内容');
+    expect(text).not.toContain('http');
+    expect(text).not.toContain('mmbiz.qpic.cn');
+    expect(text).not.toContain('![');
   });
 });

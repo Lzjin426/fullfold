@@ -98,6 +98,9 @@ describe('Pinterest 适配', () => {
     expect(content?.title).toBe('北欧风客厅灵感');
     expect(content?.description).toBe('暖色木质与浅灰布艺的组合。');
     expect(content?.author).toBe('Alice');
+    expect(content?.authorAvatarUrl).toBe(
+      'https://i.pinimg.com/75x75_RS/aa/bb/cc/avatar.jpg',
+    );
     expect(content?.images).toEqual([
       'https://i.pinimg.com/originals/ab/cd/ef/abcdef123456.jpg',
       'https://i.pinimg.com/originals/aa/bb/cc/og-image.jpg',

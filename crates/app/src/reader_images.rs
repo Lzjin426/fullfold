@@ -30,7 +30,7 @@ pub(crate) const SIZED_IMAGE_NAME: &str = "fullfold-sized-image";
 /// 正文图片点击回调（打开单图灯箱等）；插件层不感知 App 状态。
 pub(crate) type ImageClickFn = Arc<dyn Fn(&str, &mut Window, &mut App) + Send + Sync>;
 
-/// 图片是否可点击放大：本地静态图才接管；动图与远程图一律返回 `None`
+/// 图片是否可点击放大：本地静态与动图原件均可接管；远程图仍返回 `None`
 /// （远程图即使带本地占位映射也不接管——点开占位图没有意义）。
 pub(crate) fn clickable_image(
     handler: &Option<ImageClickFn>,
@@ -41,13 +41,6 @@ pub(crate) fn clickable_image(
     let remote = dest.contains("://") || dest.starts_with("//");
     let demo_asset = is_demo_asset_dest(dest);
     if remote && !demo_asset {
-        return None;
-    }
-    let ext = std::path::Path::new(dest)
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("");
-    if crate::is_animated_ext(ext) {
         return None;
     }
     match resolver.resolve(dest) {
@@ -70,11 +63,70 @@ pub(crate) fn is_demo_asset_dest(dest: &str) -> bool {
 }
 
 /// 点击图片目标解析为可加载路径：本地静态文件，或 wasm 演示版同源 URL。
+/// 远程图即使命中了本地占位映射也返回 `None`（点开占位图没有意义）。
 pub(crate) fn clickable_image_path(resolver: &ReaderImageResolver, dest: &str) -> Option<PathBuf> {
+    let remote = dest.contains("://") || dest.starts_with("//");
+    if remote && !is_demo_asset_dest(dest) {
+        return None;
+    }
     match resolver.resolve(dest) {
-        ResolvedImage::Local(path) => Some(path),
+        ResolvedImage::Local(resolved) => {
+            if let Some(original) = resolver.local_original_path(dest) {
+                let ext = original
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .unwrap_or("");
+                let animated = matches!(
+                    crate::animated_images::cached_animated_probe(&original)
+                        .map(|probe| probe.state),
+                    Some(crate::media_sniff::AnimationState::Animated(_))
+                );
+                if animated || crate::media_sniff::ext_is_always_animated(ext) {
+                    return Some(original);
+                }
+            }
+            Some(resolved)
+        }
         ResolvedImage::Raw(raw) if is_demo_asset_dest(&raw) => Some(PathBuf::from(raw)),
         ResolvedImage::Raw(_) => None,
+    }
+}
+
+/// 安全静态图源的选择结果：确认静态的本地副本/原件、远程地址或透明占位。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum StaticSourceChoice {
+    Local(PathBuf),
+    Raw(String),
+    Placeholder,
+}
+
+/// 解析安全静态图源的选择：本地只有确认静态才直连 `img`，动图/未知容器返回占位；
+/// 远程/演示地址保持原样。供所有静态回退分支与单测共用。
+pub(crate) fn static_source_choice(
+    resolver: &ReaderImageResolver,
+    dest: &str,
+) -> StaticSourceChoice {
+    match resolver.resolve(dest) {
+        ResolvedImage::Local(path) => {
+            if crate::animated_images::is_safe_static_original(&path) {
+                StaticSourceChoice::Local(path)
+            } else {
+                StaticSourceChoice::Placeholder
+            }
+        }
+        ResolvedImage::Raw(raw) => StaticSourceChoice::Raw(raw),
+    }
+}
+
+/// 安全静态图源：确认静态的本地文件才直连 `img`，动图/未知容器返回透明占位源，
+/// 远程/演示地址保持原样；供所有不走动图播放器的静态回退分支统一使用。
+pub(crate) fn safe_static_source(resolver: &ReaderImageResolver, dest: &str) -> ImageSource {
+    match static_source_choice(resolver, dest) {
+        StaticSourceChoice::Local(path) => ImageSource::from(path),
+        StaticSourceChoice::Raw(raw) => ImageSource::from(raw),
+        StaticSourceChoice::Placeholder => {
+            crate::ui::animated_image::placeholder_image_source()
+        }
     }
 }
 
@@ -120,6 +172,21 @@ impl ReaderImageResolver {
             ResolvedImage::Local(path) => ImageSource::from(path),
             ResolvedImage::Raw(raw) => ImageSource::from(raw),
         }
+    }
+
+    /// 本地原件路径（跳过首帧/缩略图 override）；远程与越界目标返回 `None`。
+    pub(crate) fn local_original_path(&self, dest: &str) -> Option<PathBuf> {
+        let dest = dest.trim();
+        if dest.is_empty() || dest.contains("://") || dest.starts_with("//") {
+            return None;
+        }
+        let dir = self.dir.as_ref()?;
+        crate::reader_frames::safe_local_join(dir, dest)
+    }
+
+    /// 预处理静态替代图（动图首帧 / 远程占位图 / 超大静态图副本）。
+    pub(crate) fn static_override(&self, dest: &str) -> Option<PathBuf> {
+        self.overrides.get(dest).cloned()
     }
 }
 
@@ -265,38 +332,53 @@ impl MarkdownPlugin for SizedImagePlugin {
         &self,
         node: &MarkdownNode,
         _context: &InlineRenderContext,
-        _window: &mut Window,
-        _cx: &mut App,
+        window: &mut Window,
+        cx: &mut App,
     ) -> Option<InlineElement> {
         let data = node.data::<SizedImage>()?;
         let start = node.source_range().map(|range| range.start).unwrap_or(0);
-        let build_image = || {
-            img(self.resolver.source(&data.dest))
+        let radius = crate::palette::RADIUS_CARD;
+        let inner_radius = crate::palette::inner_border_radius(radius, 0.0);
+        let media: AnyElement = crate::ui::animated_image::animated_or_none(
+            window,
+            cx,
+            &format!("inline:{start}:{}", data.dest),
+            self.resolver.local_original_path(&data.dest),
+            self.resolver.static_override(&data.dest),
+            ObjectFit::Contain,
+            radius,
+            false,
+        )
+        .unwrap_or_else(|| {
+            img(safe_static_source(&self.resolver, &data.dest))
+                .size_full()
                 .object_fit(ObjectFit::Contain)
-                .w(px(data.width))
-                .h(px(data.height))
-        };
-        let element: AnyElement =
-            if let Some(handler) = clickable_image(&self.on_click, &self.resolver, &data.dest) {
-                let dest = data.dest.clone();
-                // 拦下拖选冒泡，click 才能在 TextView 的内部元素上生效；`.id()` 不能省：
-                // click 记账只在带全局 id 的交互元素上注册，无 id 元素收不到 click。
-                build_image()
-                    .id(ElementId::Name(format!("reader-inline-img:{start}").into()))
-                    .cursor_pointer()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click({
-                        let handler = handler.clone();
-                        let dest = dest.clone();
-                        move |_, window, cx| handler(&dest, window, cx)
-                    })
-                    .on_double_click(move |_, window, cx| handler(&dest, window, cx))
-                    .into_any_element()
-            } else {
-                build_image().into_any_element()
-            };
+                .rounded(px(inner_radius))
+                .into_any_element()
+        });
+        let mut element = div()
+            .id(ElementId::Name(format!("reader-inline-img:{start}").into()))
+            .w(px(data.width))
+            .h(px(data.height))
+            .rounded(px(radius))
+            .overflow_hidden()
+            .child(media);
+        if let Some(handler) = clickable_image(&self.on_click, &self.resolver, &data.dest) {
+            let dest = data.dest.clone();
+            // 拦下拖选冒泡，click 才能在 TextView 的内部元素上生效；`.id()` 不能省：
+            // click 记账只在带全局 id 的交互元素上注册，无 id 元素收不到 click。
+            element = element
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click({
+                    let handler = handler.clone();
+                    let dest = dest.clone();
+                    move |_, window, cx| handler(&dest, window, cx)
+                })
+                .on_double_click(move |_, window, cx| handler(&dest, window, cx));
+        }
         // 与原生图片的居中基线一致：图文同段时文字不沉到图片底线。
-        Some(InlineElement::new(element).with_baseline(px(data.height / 2.0)))
+        Some(InlineElement::new(element.into_any_element()).with_baseline(px(data.height / 2.0)))
     }
 }
 
@@ -439,7 +521,7 @@ mod tests {
         let clickable =
             |dest: &str| clickable_image(&Some(handler.clone()), &resolver, dest).is_some();
         assert!(clickable("files/a.png"));
-        assert!(!clickable("loop.gif"), "动图保持静态首帧展示，不接管点击");
+        assert!(clickable("loop.gif"), "动图原件可打开灯箱动态播放");
         assert!(
             !clickable("https://example.com/far.jpg"),
             "远程图即使有本地占位映射也不接管（避免灯箱打开占位图）"

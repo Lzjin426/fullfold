@@ -408,7 +408,7 @@ impl AppView {
         // Quiet 图库是图像空间里的只读特殊视图，不来自图库条目列表。
         if self.quiet_gallery_active() {
             // Quiet 图片双击进入的详情与主图库共用同一个内嵌详情工作区。
-            if !self.apple_content_unverified()
+            if !self.apple_display_unverified()
                 && self.preview_source() == PreviewSource::Quiet
                 && self
                     .modal

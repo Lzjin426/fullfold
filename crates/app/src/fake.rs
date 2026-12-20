@@ -316,6 +316,7 @@ impl FakeBackend {
                 site_icon: rng
                     .chance(35)
                     .then(|| "files/site-icon.png".to_string()),
+                author_avatar: None,
                 render: None,
                 read: false,
                 read_progress: 0.0,
@@ -390,6 +391,7 @@ impl FakeBackend {
                 inline_images: Vec::new(),
             image_widths: Default::default(),
                 site_icon: None,
+                author_avatar: None,
                 render: None,
                 read: false,
                 read_progress: 0.0,

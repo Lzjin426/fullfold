@@ -45,6 +45,29 @@ export function isCsdnUiImage(img: Element, url: string): boolean {
   return /\/\/csdnimg\.cn\/release\//i.test(url);
 }
 
+/**
+ * 整理 CSDN 编辑器的结构噪音：
+ * - 章节标题被误套在 `<blockquote>` 里（`> ## ...`），仅包裹标题的引用还原成标题；
+ * - 标题里常见的 `<strong><strong>文字</strong></strong>` 会输出 `****文字****`，折叠成一层。
+ */
+export function normalizeCsdnContentStructure(root: Element): void {
+  for (const quote of Array.from(root.querySelectorAll('blockquote'))) {
+    const children = Array.from(quote.children).filter((el) => el.tagName !== 'BR');
+    if (children.length === 0 || !children.every((el) => /^H[1-6]$/.test(el.tagName))) continue;
+    // 引用前后如果有直接文本节点，就不是纯标题壳，保留原样。
+    if ((quote.textContent ?? '').trim() !== children.map((el) => el.textContent ?? '').join('').trim()) continue;
+    quote.replaceWith(...children);
+  }
+  for (const inner of Array.from(root.querySelectorAll('strong strong'))) {
+    const outer = inner.parentElement;
+    if (!outer || outer.tagName.toLowerCase() !== 'strong') continue;
+    const outerText = (outer.textContent ?? '').trim();
+    const innerText = (inner.textContent ?? '').trim();
+    if (!outerText || outerText !== innerText) continue;
+    outer.replaceWith(...Array.from(inner.childNodes));
+  }
+}
+
 const csdnConfig: ArticleSiteConfig = {
   id: 'csdn',
   siteLabel: 'CSDN',
@@ -52,13 +75,26 @@ const csdnConfig: ArticleSiteConfig = {
   contentSelectors: ['#content_views'],
   titleSelectors: ['#articleContentId', 'h1.title-article'],
   titleSuffixes: [/\s*[-_–|]\s*CSDN博客\s*$/i, /_CSDN博客$/i],
-  authorSelectors: ['.simple-author-name', '.profile-intro-name', '#uid'],
+  authorSelectors: ['.simple-author-name', '.income-author__name', '.profile-intro-name', '#uid'],
+  avatarSelectors: [
+    '.simple-author-avatar',
+    '.avatar_pic',
+    '.income-author__ava img',
+    '.income-author__ava',
+    '.profile-intro .avatar',
+    '.user-info img[class*="avatar" i]',
+  ],
   dateSelector: '.blog-postTime',
   dateAttr: 'data-time',
-  dateFallbackSelectors: ['.bar-content .time', '.article-info-box .time'],
+  dateFallbackSelectors: [
+    '.bar-content .time',
+    '.article-info-box .time',
+    '.income-author__time',
+  ],
   imageSources: ['src', 'data-src'],
   isJunkImage: isCsdnUiImage,
   cleanContent: (root) => {
+    normalizeCsdnContentStructure(root);
     for (const el of Array.from(root.querySelectorAll('.hide-preCode-bt, .contentImg-no-view'))) {
       el.remove();
     }
@@ -86,8 +122,19 @@ const csdnConfig: ArticleSiteConfig = {
     '.article-header-categories-wrap',
     '.article-header-badge',
     '.blog-footer-bottom',
+    // 新版固定作者信息条与未登录默认头像占位：不是文章正文。
+    '.simple-sticky-userbar',
+    '.simple-sticky-userbar-wrap',
+    '.creatorUrl',
+    // 付费/红包隐藏弹层（余额支付、红包封面背景图等）不属于文章。
+    '#redEnvolope',
+    '.redEnvolope',
   ],
   sanitizeSnapshot: (clone) => {
+    // 文内关键词搜索高亮的小图标（background-image 指向 i-operation）不是正文配图。
+    for (const el of Array.from(clone.querySelectorAll('i.words-blog-icon, .new-words-blog i'))) {
+      el.remove();
+    }
     // 折叠代码（set-code-hide + hide-preCode-box 渐变遮罩）离线状态下点不了「展开」：
     // 直接解除高度钳制并摘掉遮罩，整段代码进快照。
     for (const el of Array.from(clone.querySelectorAll('.hide-preCode-box'))) el.remove();

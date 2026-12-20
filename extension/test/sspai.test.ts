@@ -84,6 +84,8 @@ describe('少数派适配', () => {
     expect(article.published_at).toBe('2024-11-07');
     expect(article.site).toBe('sspai.com');
     expect(article.sourceUrl).toBe(ARTICLE_URL);
+    // 站点 UI 徽章（article__header__badge）绝不误抓为作者头像
+    expect(article.authorAvatarUrl).toBeUndefined();
     // 标题 + 段落/标题/图片/段落的文档顺序
     const intro = article.markdown.indexOf('入冬以后天气转凉');
     const h2 = article.markdown.indexOf('## 保暖原理');
@@ -115,5 +117,50 @@ describe('少数派适配', () => {
     const collected = await sspaiSiteAdapter.collectImages?.(document, window, ARTICLE_URL, {});
     expect(collected?.images.map((img) => img.url)).toEqual([CONTENT_IMAGE]);
     expect(collected?.author).toBe('alice');
+  });
+
+  it('作者头像优先取 .ss__user__avatar img，不误取站点 UI 徽章', async () => {
+    document.head.innerHTML =
+      '<script type="application/ld+json">{"@type":"Article","datePublished":"2024-11-07T08:00:00+08:00"}</script>';
+    document.body.innerHTML = articleFixture().replace(
+      '<div class="ss__user__nickname__wrapper',
+      '<div class="ss__user__avatar"><img src="https://cdnfile.sspai.com/avatar/alice.png" alt="alice"></div><div class="ss__user__nickname__wrapper',
+    );
+    const result = await sspaiSiteAdapter.extractArticle(document, window, ARTICLE_URL, {});
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.article.authorAvatarUrl).toBe('https://cdnfile.sspai.com/avatar/alice.png');
+  });
+});
+
+describe('少数派真页回归（头像节点形态 / 充电卡片噪音）', () => {
+  it('现网 img.ss__user__avatar 直接作为头像节点也能提取', async () => {
+    document.head.innerHTML =
+      '<script type="application/ld+json">{"@type":"Article","datePublished":"2026-12-19T08:00:00+08:00"}</script>';
+    document.body.innerHTML = articleFixture().replace(
+      '<div class="ss__user__nickname__wrapper',
+      '<img class="ss__user__avatar" src="https://cdnfile.sspai.com/article/alice.jpeg?imageMogr2/thumbnail/!100x100r" alt="alice"><div class="ss__user__nickname__wrapper',
+    );
+    const result = await sspaiSiteAdapter.extractArticle(document, window, ARTICLE_URL, {});
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.article.authorAvatarUrl).toBe(
+      'https://cdnfile.sspai.com/article/alice.jpeg?imageMogr2/thumbnail/!100x100r',
+    );
+  });
+
+  it('文末充电卡片头像不进入快照与下载清单', async () => {
+    document.head.innerHTML =
+      '<script type="application/ld+json">{"@type":"Article","datePublished":"2026-12-19T08:00:00+08:00"}</script>';
+    document.body.innerHTML = articleFixture().replace(
+      '</div></article>',
+      '</div><div class="article__charge__card"><div class="article__charge__card__users"><img class="article__charge__card__avatar" src="https://cdnfile.sspai.com/article/supporter-avatar.jpeg"></div></div></article>',
+    );
+    const result = await sspaiSiteAdapter.extractArticle(document, window, ARTICLE_URL, {});
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.article.inlineImages.some((url) => url.includes('supporter-avatar'))).toBe(false);
+    expect(result.article.snapshotHtml ?? '').not.toContain('article__charge__card');
+    expect(result.article.snapshotHtml ?? '').not.toContain('supporter-avatar');
   });
 });

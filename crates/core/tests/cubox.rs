@@ -105,6 +105,7 @@ fn inline_base64_capture_tags_folders_and_scope_separation() {
         folders: vec![fld.id.clone()],
         note: "重点参考子菜单三角容差".to_string(),
         site_icon: None,
+        author_avatar: None,
     };
     let report = backend.save_capture(&payload, &mut |_| {}).unwrap();
     assert_eq!(report.accepted, 1);

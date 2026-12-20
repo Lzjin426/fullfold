@@ -12,6 +12,7 @@ impl AppView {
         index: usize,
         total: usize,
         fx: &crate::ui::preview_fx::PreviewImageFx,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         if total == 0 || self.preview_media_is_video(index) {
@@ -123,7 +124,7 @@ impl AppView {
             );
         }
         stage = stage.child(
-            self.render_image_viewer_canvas(viewer, cx)
+            self.render_image_viewer_canvas(viewer, window, cx)
                 .absolute()
                 .inset_0()
                 .size_full(),
@@ -138,6 +139,7 @@ impl AppView {
                     5.0,
                     None,
                     true,
+                    window,
                     cx,
                 ));
             }

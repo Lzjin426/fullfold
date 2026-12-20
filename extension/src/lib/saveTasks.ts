@@ -23,6 +23,7 @@ import {
 import type { CaptureOptions } from './payload';
 import type { CollectedPageImage } from './collect';
 import { captureBestSiteIcon, defaultSiteIconUrl } from './siteIcon';
+import { captureAuthorAvatar } from './authorAvatar';
 import {
   clearToken,
   enqueueOffline,
@@ -311,9 +312,12 @@ async function runArticleTask(task: ArticleSaveTask, hooks: SaveTaskHooks): Prom
     {},
     siteUrl,
   );
+  // 作者头像独立采集：同源带 Cookie、跨源 omit，失败静默，不阻断文章保存，也不占正文配图名额。
+  const authorAvatar = await captureAuthorAvatar(article.authorAvatarUrl, {}, siteUrl);
   const rawPayload = buildExtractedArticlePayload(article, page, { url: task.pageUrl, title: task.pageTitle }, {
     ...task.options,
     siteIcon,
+    authorAvatar,
   });
   if (task.refresh) rawPayload.refresh = true;
   const stats = articleImageStats(article);

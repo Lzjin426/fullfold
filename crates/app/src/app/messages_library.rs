@@ -462,6 +462,7 @@ impl AppView {
                         self.article_meta.insert(id, None);
                     }
                 }
+                self.ensure_reader_image_overrides(cx);
             }
             Msg::ArticleDoc { id, markdown } => {
                 if let Some(rd) = &mut self.reader {
@@ -478,6 +479,7 @@ impl AppView {
                         }
                     }
                 }
+                self.ensure_reader_image_overrides(cx);
             }
             Msg::ArticleFull {
                 id,

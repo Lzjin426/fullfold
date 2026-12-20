@@ -11,7 +11,6 @@ use gpui_kit::component::text::markdown_ast::Node;
 
 use crate::image_adopt::{canonical_dest_key, is_local_image_dest};
 use crate::palette::inner_border_radius;
-use crate::reader_images::{ReaderImageResolver, clickable_image_path};
 
 use super::*;
 
@@ -59,43 +58,9 @@ pub(crate) fn detect_social_kind(item: &Item) -> Option<SocialKind> {
     None
 }
 
-/// 拆分 `Name (@handle)` 形式的作者字段；若不含合法 handle 则原样返回。
-pub(crate) fn split_social_author(raw: &str) -> (String, Option<String>) {
-    let trimmed = raw.trim();
-    if let Some(without_end) = trimmed.strip_suffix(')') {
-        if let Some(open) = without_end.rfind('(') {
-            let inside = without_end[open + 1..].trim();
-            let name = without_end[..open].trim();
-            if !name.is_empty()
-                && inside.starts_with('@')
-                && inside.len() > 1
-                && !inside.chars().any(char::is_whitespace)
-            {
-                return (name.to_string(), Some(inside.to_string()));
-            }
-        }
-    }
-    (trimmed.to_string(), None)
-}
-
-/// 格式化发布时间：若为带时分的 ISO 时间戳保留 `YYYY-MM-DD · HH:MM`，否则沿用日期。
-pub(crate) fn format_social_timestamp(raw: Option<&str>) -> Option<String> {
-    let value = raw.map(str::trim).filter(|v| !v.is_empty())?;
-    let date = clip_source_date(Some(value))?;
-    if let Some((_, rest)) = value.split_once(['T', ' ']) {
-        let bytes = rest.as_bytes();
-        if bytes.len() >= 5
-            && bytes[2] == b':'
-            && bytes[0].is_ascii_digit()
-            && bytes[1].is_ascii_digit()
-            && bytes[3].is_ascii_digit()
-            && bytes[4].is_ascii_digit()
-        {
-            return Some(format!("{date} · {}", &rest[..5]));
-        }
-    }
-    Some(date)
-}
+pub(crate) use self::dedup::{
+    format_social_timestamp, resolve_social_avatar_path, split_social_author,
+};
 
 /// 社交短帖是否隐藏顶部大标题：
 /// - X 复用 `should_hide_duplicate_title`；
@@ -236,9 +201,10 @@ pub(crate) fn collect_social_media_slots(item: &Item, markdown: &str) -> Vec<Soc
     slots
 }
 
-/// 非连续帖且 ≥2 张图时默认展开图集；连续帖默认收起以保持图文逐条对应。
-pub(crate) fn social_deck_default_open(slot_count: usize, thread_count: Option<usize>) -> bool {
-    slot_count >= 2 && thread_count.is_none()
+/// 图集舞台默认收起，绝不顶置固定占屏：多图直接留在正文滚动流中以图组网格随正文一体滚动，
+/// 用户需要时仍可点击顶部折叠条展开图集。
+pub(crate) fn social_deck_default_open(_slot_count: usize, _thread_count: Option<usize>) -> bool {
+    false
 }
 
 fn author_monogram(name: &str, kind: SocialKind) -> String {
@@ -258,32 +224,6 @@ impl AppView {
             .bg(p.subtle).border_1().border_color(p.divider)
             .text_size(px(11.)).line_height(relative(1.25)).text_color(p.text_secondary)
             .child(text.into())
-    }
-
-    fn social_deck_nav_btn(
-        id: &'static str,
-        icon: IconName,
-        is_left: bool,
-        target_ix: usize,
-        bg: Hsla,
-        hover: Hsla,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let mut btn = div()
-            .id(id).absolute().w(px(30.)).h(px(30.)).rounded(px(15.))
-            .bg(bg).hover(move |s| s.bg(hover))
-            .flex().items_center().justify_center().cursor_pointer().occlude()
-            .child(icon_el(icon, 15., rgb(0xFFFFFF).into()))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                cx.stop_propagation();
-                if let Some(clip) = &mut this.clip_reader {
-                    clip.social_media_ix = target_ix;
-                }
-                cx.notify();
-            }));
-        btn = if is_left { btn.left(px(8.)) } else { btn.right(px(8.)) };
-        btn
     }
 
     pub(super) fn render_social_header(
@@ -321,12 +261,22 @@ impl AppView {
             );
         }
 
-        let avatar = div()
-            .w(px(36.)).h(px(36.)).rounded(px(18.)).flex_shrink_0()
-            .bg(p.subtle).border_1().border_color(p.divider)
-            .flex().items_center().justify_center()
-            .text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).text_color(p.text_secondary)
-            .child(monogram);
+        let dir = self.clip_reader.as_ref().and_then(|c| c.dir.as_deref());
+        let avatar = if let Some(path) = resolve_social_avatar_path(item, dir) {
+            let inner_r = inner_border_radius(18., 1.);
+            div()
+                .w(px(36.)).h(px(36.)).rounded(px(18.)).flex_shrink_0()
+                .bg(p.subtle).border_1().border_color(p.divider)
+                .overflow_hidden()
+                .child(img(path).w_full().h_full().rounded(px(inner_r)).object_fit(ObjectFit::Cover))
+        } else {
+            div()
+                .w(px(36.)).h(px(36.)).rounded(px(18.)).flex_shrink_0()
+                .bg(p.subtle).border_1().border_color(p.divider)
+                .flex().items_center().justify_center()
+                .text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).text_color(p.text_secondary)
+                .child(monogram)
+        };
 
         let mut name_row = h_flex().gap(px(6.)).items_center().flex_wrap().child(
             div()
@@ -511,281 +461,6 @@ impl AppView {
         )
     }
 
-    pub(super) fn render_social_media_deck(
-        &mut self,
-        item: &Item,
-        markdown: &str,
-        slots: &[SocialMediaSlot],
-        content_w: f32,
-        cx: &mut Context<Self>,
-    ) -> Option<Div> {
-        let count = slots.len();
-        if count < 2 {
-            return None;
-        }
-        let thread_count = detect_thread_count(markdown);
-        let (active_ix, is_open, dir, overrides, focused_dest) = {
-            let clip = self.clip_reader.as_ref()?;
-            let ix = clip.social_media_ix.min(count - 1);
-            let open = clip
-                .social_deck_open
-                .unwrap_or_else(|| social_deck_default_open(count, thread_count));
-            (ix, open, clip.dir.clone(), clip.image_overrides.clone(), clip.focused_image_dest.clone())
-        };
-        let p = self.palette;
-
-        let header = h_flex()
-            .w_full()
-            .items_center()
-            .justify_between()
-            .child(
-                div()
-                    .text_size(px(11.5))
-                    .text_color(p.text_tertiary)
-                    .child(crate::i18n::tf("图集 · {n} 张", &[("n", count.to_string())])),
-            )
-            .child(
-                div()
-                    .id("rp:social-deck-toggle")
-                    .px(px(8.))
-                    .py(px(2.5))
-                    .rounded(px(999.))
-                    .cursor_pointer()
-                    .text_size(px(11.5))
-                    .text_color(p.text_secondary)
-                    .hover(|s| s.bg(p.subtle).text_color(p.text))
-                    .child(if is_open {
-                        crate::i18n::t("收起图集")
-                    } else {
-                        crate::i18n::t("展开图集")
-                    })
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        let tv = if let Some(clip) = &mut this.clip_reader {
-                            clip.social_deck_open = Some(!is_open);
-                            clip.tv_state.clone()
-                        } else {
-                            None
-                        };
-                        if let Some(tv) = tv {
-                            tv.update(cx, |_, cx| cx.notify());
-                        }
-                        cx.notify();
-                    })),
-            );
-
-        let mut box_el = v_flex().w_full().mt(px(4.)).gap(px(8.)).child(header);
-        if !is_open {
-            return Some(box_el);
-        }
-
-        let resolver = ReaderImageResolver::new(dir, overrides);
-        let stage_h = (content_w * 0.56).clamp(220.0, 360.0);
-        let stage_inner_r = inner_border_radius(12.0, 1.0);
-        let active_slot = &slots[active_ix];
-        let (adopt_state, adopt_pending) = match active_slot {
-            SocialMediaSlot::Local { dest, .. } => self
-                .clip_reader
-                .as_ref()
-                .map(|c| (c.image_adopt.status_for(dest).cloned(), c.image_adopt.is_pending(dest)))
-                .unwrap_or((None, false)),
-            SocialMediaSlot::Missing { .. } => (None, false),
-        };
-
-        let stage_body = match active_slot {
-            SocialMediaSlot::Local { dest, .. } => {
-                let source = resolver.source(dest);
-                let dest_click = dest.clone();
-                div()
-                    .id("rp:social-stage-open")
-                    .relative()
-                    .size_full()
-                    .rounded(px(stage_inner_r))
-                    .overflow_hidden()
-                    .cursor_pointer()
-                    .child(
-                        img(source)
-                            .absolute()
-                            .inset_0()
-                            .size_full()
-                            .object_fit(ObjectFit::Contain)
-                            .rounded(px(stage_inner_r)),
-                    )
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        let Some(clip) = this.clip_reader.as_ref() else {
-                            return;
-                        };
-                        let res = ReaderImageResolver::new(
-                            clip.dir.clone(),
-                            clip.image_overrides.clone(),
-                        );
-                        let Some(path) = clickable_image_path(&res, &dest_click) else {
-                            return;
-                        };
-                        let ext = std::path::Path::new(&dest_click)
-                            .extension()
-                            .and_then(|e| e.to_str())
-                            .unwrap_or("");
-                        let is_url = path.to_string_lossy().contains("://");
-                        if !is_url && crate::media_sniff::is_animated_image_file(&path, ext) {
-                            return;
-                        }
-                        this.open_clean_image_preview(path, &dest_click, cx);
-                    }))
-                    .into_any_element()
-            }
-            SocialMediaSlot::Missing { index, .. } => {
-                let mut gap = v_flex()
-                    .id("rp:social-stage-missing")
-                    .size_full()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(6.))
-                    .child(icon_el(IconName::ImageOff, 24., p.text_tertiary))
-                    .child(
-                        div()
-                            .text_size(px(13.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(p.text_secondary)
-                            .child(crate::i18n::tf(
-                                "第 {n} 张图片未保存",
-                                &[("n", (index + 1).to_string())],
-                            )),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.5))
-                            .text_color(p.text_tertiary)
-                            .child(crate::i18n::t("已保留原来的位置")),
-                    );
-                if let Some(u) = item.source_url.clone() {
-                    gap = gap.child(
-                        div()
-                            .id("rp:social-gap-open")
-                            .mt(px(2.))
-                            .px(px(10.))
-                            .py(px(4.))
-                            .rounded(px(999.))
-                            .border_1()
-                            .border_color(p.divider)
-                            .bg(p.canvas)
-                            .cursor_pointer()
-                            .text_size(px(11.5))
-                            .text_color(p.text)
-                            .hover(|s| s.bg(p.subtle))
-                            .child(crate::i18n::t("打开原文"))
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                this.bg.send(Job::OpenUrl(u.clone()));
-                                cx.notify();
-                            })),
-                    );
-                }
-                gap.into_any_element()
-            }
-        };
-
-        let active_focused = matches!(
-            (active_slot, focused_dest.as_deref()),
-            (SocialMediaSlot::Local { dest, .. }, Some(focused))
-                if !focused.is_empty() && canonical_dest_key(focused) == canonical_dest_key(dest)
-        );
-        let nav_bg = alpha_mul(rgb(0x111113).into(), 0.56);
-        let nav_hover = alpha_mul(rgb(0x111113).into(), 0.78);
-        let mut stage = div()
-            .relative().w_full().h(px(stage_h)).rounded(px(12.))
-            .bg(p.subtle).border_1()
-            .border_color(if active_focused { p.accent } else { p.divider })
-            .overflow_hidden()
-            .flex().items_center().justify_center()
-            .child(stage_body)
-            .child(
-                div()
-                    .absolute().top(px(8.)).right(px(8.)).px(px(8.)).py(px(2.)).rounded(px(999.))
-                    .bg(nav_bg).text_size(px(11.)).font_weight(FontWeight::MEDIUM).text_color(rgb(0xFFFFFF))
-                    .child(format!("{} / {}", active_ix + 1, count)),
-            );
-
-        if active_ix > 0 {
-            stage = stage.child(Self::social_deck_nav_btn(
-                "rp:social-deck-prev", IconName::ChevronLeft, true, active_ix - 1, nav_bg, nav_hover, cx,
-            ));
-        }
-        if active_ix + 1 < count {
-            stage = stage.child(Self::social_deck_nav_btn(
-                "rp:social-deck-next", IconName::ChevronRight, false, active_ix + 1, nav_bg, nav_hover, cx,
-            ));
-        }
-
-        let mut thumbs = h_flex().w_full().justify_center().gap(px(6.)).flex_wrap();
-        for (ix, slot) in slots.iter().enumerate() {
-            let is_active = ix == active_ix;
-            let r_inner = inner_border_radius(6.0, if is_active { 2.0 } else { 1.0 });
-            let tile = div()
-                .id(("rp:social-thumb", ix))
-                .w(px(48.)).h(px(36.)).rounded(px(6.)).bg(p.subtle).overflow_hidden()
-                .flex().items_center().justify_center().cursor_pointer()
-                .when(is_active, |s| {
-                    s.border_2()
-                        .border_color(if active_focused { p.accent } else { p.text })
-                })
-                .when(!is_active, |s| {
-                    s.border_1().border_color(p.divider).opacity(0.72).hover(|h| h.opacity(1.0))
-                })
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    if let Some(clip) = &mut this.clip_reader {
-                        clip.social_media_ix = ix;
-                    }
-                    cx.notify();
-                }))
-                .child(match slot {
-                    SocialMediaSlot::Local { dest, .. } => img(resolver.source(dest))
-                        .size_full().object_fit(ObjectFit::Cover).rounded(px(r_inner))
-                        .into_any_element(),
-                    SocialMediaSlot::Missing { .. } => {
-                        icon_el(IconName::ImageOff, 14., p.text_tertiary).into_any_element()
-                    }
-                });
-            thumbs = thumbs.child(tile);
-        }
-
-        let footer = match active_slot {
-            SocialMediaSlot::Local { dest, .. } => {
-                let in_gallery = matches!(adopt_state, Some(crate::api::ArticleImageState::InGallery { .. }));
-                let label = if adopt_pending {
-                    crate::i18n::t("加入中…")
-                } else {
-                    crate::image_adopt::adopt_entry_label(adopt_state.as_ref())
-                };
-                let article_id = item.id.clone();
-                let dest_adopt = dest.clone();
-                let btn = div()
-                    .id("rp:social-adopt-btn")
-                    .px(px(10.)).py(px(3.)).rounded(px(999.)).border_1()
-                    .border_color(if in_gallery { p.text_tertiary } else { p.divider })
-                    .bg(if in_gallery { p.subtle } else { p.canvas })
-                    .text_size(px(11.5)).text_color(if in_gallery { p.text } else { p.text_secondary })
-                    .when(!adopt_pending, |d| {
-                        d.cursor_pointer()
-                            .hover(|s| s.bg(p.subtle).text_color(p.text))
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                this.request_adopt_article_image(article_id.clone(), dest_adopt.clone(), cx);
-                            }))
-                    })
-                    .child(label);
-                h_flex().w_full().items_center().justify_between()
-                    .child(div().text_size(px(11.)).text_color(p.text_tertiary).child(crate::i18n::t("点击主图查看大图")))
-                    .child(btn)
-            }
-            SocialMediaSlot::Missing { .. } => h_flex().w_full().items_center().justify_between()
-                .child(div().text_size(px(11.)).text_color(p.text_tertiary).child(crate::i18n::t("该图片未保存到本地")))
-                .child(
-                    div().id("rp:social-adopt-disabled").px(px(10.)).py(px(3.)).rounded(px(999.))
-                        .border_1().border_color(p.divider).bg(p.subtle).opacity(0.45).cursor_default()
-                        .text_size(px(11.5)).text_color(p.text_tertiary).child(crate::i18n::t("缺图不可加入")),
-                ),
-        };
-        box_el = box_el.child(stage).child(thumbs).child(footer);
-        Some(box_el)
-    }
 }
 
 #[path = "social_dedup.rs"]

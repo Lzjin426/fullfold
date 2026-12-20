@@ -96,13 +96,16 @@ impl AppView {
         }
     }
 
-    /// 发起 Apple 视频按需原件下载（带代际号和取消开关）。
+    /// 发起 Apple 视频按需原件下载（带代际号和取消开关；未通过活动权限核验时绝不派发）。
     pub(crate) fn start_apple_video_prepare(
         &mut self,
         local_id: String,
         filename: String,
         dest: PathBuf,
     ) {
+        if !self.apple_requests_allowed() {
+            return;
+        }
         let (generation, cancel) = self.quiet.apple.begin_video_request();
         self.quiet.apple.video_active_local_id = Some(local_id.clone());
         self.quiet
@@ -185,55 +188,20 @@ impl AppView {
         cx.notify();
     }
 
-    pub(crate) fn recheck_apple_photos_on_activation(&mut self, cx: &mut Context<Self>) {
-        if self.quiet.apple.auth_pending {
-            return;
-        }
-        if !self.is_apple_repo_active() {
-            self.quiet.apple.recheck_on_activation = false;
-            return;
-        }
-        let Some(repo_id) = self.active_quiet_repo().map(|repo| repo.id.clone()) else {
-            return;
-        };
-        if std::mem::take(&mut self.quiet.apple.recheck_on_activation) {
-            // 从系统设置返回时范围/内容可能已变化，即使前台代际或权限枚举相同，
-            // 也必须隐藏旧画面并重新做轻量核验；核验证明未变前不复用旧清单。
-            self.discard_apple_photo_previews();
-            self.begin_apple_permission_check(&repo_id);
-            self.arm_apple_recheck_hint(cx);
-            cx.notify();
-            return;
-        }
-
-        let Some(epoch) = crate::platform::apple_photos::active_foreground_epoch() else {
-            return;
-        };
-        let generation = self.quiet.scan_generation;
-        if self.quiet.apple.checked_epoch == epoch
-            || self.quiet.apple.checking == Some((epoch, generation))
-            || (self.quiet.pending && self.quiet.apple.scan_epoch == epoch)
-        {
-            return;
-        }
-        let previous = self.quiet.apple.permission;
-        let limited_ids = if previous.is_limited() {
-            self.quiet.apple_known_limited_ids(&repo_id)
-        } else {
-            None
-        };
-        self.quiet.apple.checking = Some((epoch, generation));
-        self.bg.send(Job::ApplePhotosCheck {
-            repo_id, generation, epoch, previous, limited_ids,
-        });
-        self.arm_apple_recheck_hint(cx);
-        cx.notify();
+    /// 展示层是否遮挡为「正在检查照片访问权限…」：失焦或静默复核期间不把已授权网格清成白屏。
+    pub(crate) fn apple_display_unverified(&self) -> bool {
+        self.quiet
+            .apple
+            .display_unverified(self.is_apple_repo_active())
     }
 
-    pub(crate) fn apple_content_unverified(&self) -> bool {
-        self.is_apple_repo_active()
-            && crate::platform::apple_photos::active_foreground_epoch()
-                .is_none_or(|epoch| self.quiet.apple.content_unverified(true, epoch))
+    /// 严格活动核验闸门：仅当前前台激活、当前前台代际已核验、权限可读且无复核在途时，
+    /// 才允许发起联网补图、云端预览、导入、筛选等动作。
+    pub(crate) fn apple_requests_allowed(&self) -> bool {
+        self.quiet.apple.live_verified(
+            self.is_apple_repo_active(),
+            crate::platform::apple_photos::active_foreground_epoch(),
+        )
     }
 
     pub(crate) fn discard_apple_photo_previews(&mut self) {
@@ -340,7 +308,7 @@ impl AppView {
         folder: Option<FolderId>,
         cx: &mut Context<Self>,
     ) {
-        if self.lib.is_none() || items.is_empty() || self.apple_content_unverified() {
+        if self.lib.is_none() || items.is_empty() || !self.apple_requests_allowed() {
             return;
         }
         let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -452,9 +420,7 @@ impl AppView {
     /// 当前 Apple 预览是否允许读写缓存/发起请求：必须处于已核验授权的 Apple 仓库，
     /// 且目标照片仍在当前可见清单中（切库、撤权、收窄或资产移除后一律拒绝）。
     pub(crate) fn apple_preview_allowed(&self, local_id: &str) -> bool {
-        self.is_apple_repo_active()
-            && self.quiet.apple.permission.can_read()
-            && !self.apple_content_unverified()
+        self.apple_requests_allowed()
             && self.quiet.flat.iter().any(|image| {
                 image.is_apple_photo() && !image.is_video && image.source_id == local_id
             })
@@ -689,6 +655,11 @@ impl AppView {
         result: AppleFetchOutcome,
         cx: &mut Context<Self>,
     ) {
+        if !self.apple_requests_allowed() {
+            self.quiet.apple.drop_video_result(&local_id, generation);
+            cx.notify();
+            return;
+        }
         if !self
             .quiet
             .apple

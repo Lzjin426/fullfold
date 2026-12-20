@@ -31,6 +31,8 @@ pub(crate) struct CaptureBody {
     #[serde(default)]
     site_icon: Option<String>,
     #[serde(default)]
+    author_avatar: Option<String>,
+    #[serde(default)]
     refresh: bool,
 }
 
@@ -367,6 +369,7 @@ pub(crate) fn parse_capture(bytes: &[u8]) -> Result<CapturePayload, WireError> {
         folders: body.folders,
         note: body.note,
         site_icon: body.site_icon,
+        author_avatar: body.author_avatar,
         refresh: body.refresh,
     })
 }

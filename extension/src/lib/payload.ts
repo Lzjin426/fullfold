@@ -28,6 +28,8 @@ export interface CaptureOptions {
   note?: string;
   /** 文章捕获时随载荷上传的站点图标（64×64 PNG data URL）；为空表示不采集。 */
   siteIcon?: string | null;
+  /** 文章捕获时随载荷上传的作者头像（96×96 PNG data URL）；为空表示不采集。 */
+  authorAvatar?: string | null;
 }
 
 export function sourceFromPage(pageUrl: string, pageTitle: string): CaptureSource {
@@ -240,6 +242,7 @@ function applyOptions(payload: CapturePayload, options?: CaptureOptions): void {
   if (options.folders && options.folders.length > 0) payload.folders = options.folders;
   if (options.note && options.note.trim().length > 0) payload.note = options.note.trim();
   if (options.siteIcon && payload.kind === 'article') payload.site_icon = options.siteIcon;
+  if (options.authorAvatar && payload.kind === 'article') payload.author_avatar = options.authorAvatar;
 }
 
 function utf8Bytes(value: string): number {

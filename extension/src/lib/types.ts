@@ -122,6 +122,8 @@ export interface ArticleCapturePayload {
   note?: string;
   /** 站点图标（64×64 PNG data URL）；采集失败时缺省。 */
   site_icon?: string;
+  /** 作者头像（96×96 PNG data URL）；采集失败时缺省，不占正文配图名额。 */
+  author_avatar?: string;
   /** 强制覆盖已存在的同来源内容（桌面端就地重抓，不产生重复条目）。 */
   refresh?: boolean;
 }

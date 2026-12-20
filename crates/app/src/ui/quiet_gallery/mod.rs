@@ -670,6 +670,8 @@ mod apple;
 pub(crate) use apple::apple_limited_hint_visible;
 mod apple_footer;
 mod apple_header;
+mod apple_header_controls;
+mod apple_header_layout;
 mod apple_header_menus;
 mod apple_placeholder;
 pub(crate) use apple_placeholder::{AppleLocalAction, apple_card_action_for_state, apple_placeholder_state};
@@ -793,7 +795,6 @@ pub(crate) fn quiet_repo_display_name(repo: &QuietRepo) -> String {
 #[cfg(test)]
 #[path = "../../../tests/unit/ui_quiet_gallery_view_tests.rs"]
 mod tests;
-
 #[cfg(test)]
 #[path = "../../../tests/unit/ui_apple_icon_tests.rs"]
 mod apple_icon_tests;

@@ -36,6 +36,8 @@ mod external_search_ops;
 #[cfg(not(target_family = "wasm"))]
 mod external_tag_ops;
 #[cfg(not(target_family = "wasm"))]
+pub(crate) mod apple_import;
+#[cfg(not(target_family = "wasm"))]
 pub(crate) mod apple_ops;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) mod apple_thumb;
@@ -319,6 +321,8 @@ impl Worker {
             job @ Job::QuietExport { .. } => self.run_desktop_ops(job),
             #[cfg(not(target_family = "wasm"))]
             job @ Job::SaveCapture { .. } => self.run_video_ops(job),
+            #[cfg(not(target_family = "wasm"))]
+            job @ Job::ApplyRecapture { .. } => self.run_video_ops(job),
             #[cfg(not(target_family = "wasm"))]
             job @ Job::VideoProbeAndSave { .. } => self.run_video_ops(job),
             #[cfg(not(target_family = "wasm"))]

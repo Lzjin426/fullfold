@@ -500,6 +500,8 @@ pub enum Job {
         payload: CapturePayload,
         reply: std::sync::mpsc::SyncSender<std::result::Result<CaptureReport, String>>,
     },
+    /// 用户在重抓询问弹窗确认后执行覆盖或新建落盘。
+    ApplyRecapture { item_id: ItemId, payload: CapturePayload, choice: fullfold_core::recapture::RecaptureChoice },
     /// 桌面粘贴链接：探测元数据后秒存进剪藏栏。
     VideoProbeAndSave {
         url: String,

@@ -825,6 +825,8 @@ pub struct Item {
     pub image_widths: std::collections::BTreeMap<String, u8>,
     /// 站点图标相对路径，例如 `files/site-icon.png`；旧条目或采集失败为 `None`。
     pub site_icon: Option<String>,
+    /// 作者头像相对路径，例如 `files/avatar.png`；旧条目或采集失败为 `None`。
+    pub author_avatar: Option<String>,
     /// 派生显示图相对路径，例如 `files/render.png`；SVG/TIFF/BMP/ICO 入库时生成。
     /// 展示链路优先使用它，原文件仍是数据真相源。
     pub render: Option<String>,
@@ -1320,6 +1322,8 @@ pub struct CapturePayload {
     pub note: String,
     /// 可选：扩展压缩好的站点图标（64×64 PNG data URL 或裸 Base64），仅文章捕获使用。
     pub site_icon: Option<String>,
+    /// 可选：扩展压缩好的作者头像（96×96 PNG data URL 或裸 Base64），仅文章捕获使用。
+    pub author_avatar: Option<String>,
     /// 强制重抓：命中重复时仍按本次载荷补齐缺失图片/快照，并更新分类标签。
     pub refresh: bool,
 }
@@ -1698,6 +1702,32 @@ pub trait Backend {
         payload: &CapturePayload,
         progress: &mut dyn FnMut(ImportProgress),
     ) -> Result<CaptureReport>;
+    /// 按规范化来源链接查找已存在的文章条目（不含回收站）。
+    fn find_article_by_source_url(&self, _source_url: &str) -> Result<Option<ItemId>> {
+        Ok(None)
+    }
+    /// 预演旧剪藏重抓的差异与批注保留情况（不写盘、不下载图片），供桌面端询问弹窗使用。
+    fn preview_article_recapture(
+        &self,
+        _existing: &ItemId,
+        _payload: &CapturePayload,
+    ) -> Result<crate::recapture::RecapturePreview> {
+        Err(CoreError::Unsupported(
+            "当前后端不支持重抓差异预演".to_string(),
+        ))
+    }
+    /// 按用户选择应用旧剪藏重抓：覆盖原剪藏（先自动备份并重锚批注）或新建一条剪藏。
+    fn apply_article_recapture(
+        &self,
+        _existing: &ItemId,
+        _payload: &CapturePayload,
+        _choice: crate::recapture::RecaptureChoice,
+        _progress: &mut dyn FnMut(ImportProgress),
+    ) -> Result<CaptureReport> {
+        Err(CoreError::Unsupported(
+            "当前后端不支持重抓覆盖或新建".to_string(),
+        ))
+    }
     /// 探测文章正文配图状态（只读，不写库、不联网、不复制文件）。
     ///
     /// 仅支持当前库中未进回收站的文章；`dests` 为相对文章条目的图片目标

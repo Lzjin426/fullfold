@@ -625,9 +625,13 @@ fn settings_dialog_cache_pause_context_and_inflight_cancel_are_enforced() {
         apple_active: true,
         phase_ready: true,
         permission_can_read: true,
-        content_unverified: false,
+        live_verified: true,
     };
     assert!(apple_auto_context_allowed(&base));
+    assert!(!apple_auto_context_allowed(&AppleAutoContext {
+        live_verified: false,
+        ..base
+    }));
     assert!(!apple_auto_context_allowed(&AppleAutoContext {
         settings_open: true,
         ..base
@@ -672,6 +676,68 @@ fn settings_dialog_cache_pause_context_and_inflight_cancel_are_enforced() {
         .deliver(&job2, AppleFetchOutcome::ReadyBytes(synthetic_jpeg(14, 14)), &s)
         .applied
         .is_some());
+}
+
+#[test]
+fn blur_epoch_mismatch_and_inflight_recheck_block_auto_without_blanking_display() {
+    use fullfold_core::apple_photos::PhotoPermission;
+
+    let mut st = ApplePhotosState::default();
+    st.permission = PhotoPermission::Authorized;
+    st.permission_checked = true;
+    st.checked_epoch = 7;
+    let ctx = |live_verified: bool| AppleAutoContext {
+        data_saver: false,
+        cache_pending: false,
+        settings_open: false,
+        modal_blocked: false,
+        search_overlay: false,
+        gallery_active: true,
+        apple_active: true,
+        phase_ready: true,
+        permission_can_read: true,
+        live_verified,
+    };
+    assert!(st.live_verified(true, Some(7)));
+    assert!(apple_auto_context_allowed(&ctx(st.live_verified(true, Some(7)))));
+    assert!(!st.display_unverified(true));
+
+    // App 失焦（active_foreground_epoch = None）：严格动作门拦截，但展示不白屏。
+    assert!(!st.live_verified(true, None));
+    assert!(!apple_auto_context_allowed(&ctx(st.live_verified(true, None))));
+    assert!(!st.display_unverified(true));
+
+    // 前台代际推进但尚未核验：同样拦截，不自动联网。
+    assert!(!st.live_verified(true, Some(8)));
+    assert!(!apple_auto_context_allowed(&ctx(st.live_verified(true, Some(8)))));
+    assert!(!st.display_unverified(true));
+
+    // 静默复核在途（同代际）：拦截，展示保留旧网格。
+    st.checking = Some((7, 3));
+    assert!(!st.live_verified(true, Some(7)));
+    assert!(!apple_auto_context_allowed(&ctx(st.live_verified(true, Some(7)))));
+    assert!(!st.display_unverified(true));
+
+    // 后台拥塞待补查：仍拦截且不白屏；退避次数递增。
+    st.checking = None;
+    let (attempt, token) = st.defer_recheck_after_congestion();
+    assert_eq!(attempt, 1);
+    assert!(st.recheck_retry_pending());
+    assert_eq!(st.recheck_retry_token(), token);
+    assert!(!st.live_verified(true, Some(7)));
+    assert!(!apple_auto_context_allowed(&ctx(st.live_verified(true, Some(7)))));
+    assert!(!st.display_unverified(true));
+    let (attempt2, token2) = st.defer_recheck_after_congestion();
+    assert_eq!(attempt2, 2);
+    assert_ne!(token2, token);
+
+    // 复核成功清零退避后恢复放行；权限不可读仍拒绝。
+    st.clear_recheck_retry();
+    assert!(!st.recheck_retry_pending());
+    assert!(st.live_verified(true, Some(7)));
+    assert!(apple_auto_context_allowed(&ctx(st.live_verified(true, Some(7)))));
+    st.permission = PhotoPermission::Denied;
+    assert!(!st.live_verified(true, Some(7)));
 }
 
 #[test]

@@ -7,6 +7,7 @@ import {
   isCsdnArticleUrl,
   isCsdnUiImage,
   normalizeCsdnCodeBlock,
+  normalizeCsdnContentStructure,
 } from '../src/lib/sites/csdn';
 
 const ARTICLE_URL = 'https://blog.csdn.net/alice/article/details/123456789';
@@ -99,6 +100,7 @@ describe('CSDN 适配', () => {
     expect(article.published_at).toBe('2026-12-03');
     expect(article.site).toBe('blog.csdn.net');
     expect(article.sourceUrl).toBe(ARTICLE_URL);
+    expect(article.authorAvatarUrl).toBe('https://i-avatar.csdnimg.cn/example-avatar.jpg!1');
 
     const intro = article.markdown.indexOf('CSV 是常见的数据交换格式');
     const h3 = article.markdown.indexOf('### 一、csv 模块基础');
@@ -143,5 +145,62 @@ describe('CSDN 适配', () => {
     const collected = await csdnSiteAdapter.collectImages?.(document, window, ARTICLE_URL, {});
     expect(collected?.images.map((img) => img.url)).toEqual([CONTENT_IMAGE]);
     expect(collected?.author).toBe('alice');
+  });
+});
+
+describe('CSDN 真页回归（官方博客布局 / 结构清洗 / 隐藏弹层）', () => {
+  it('章节标题引用壳与嵌套加粗被整理成干净 Markdown', () => {
+    document.body.innerHTML = `
+      <div id="wrap">
+        <blockquote><h2><a name="t0"></a><strong><strong>第一章、概述</strong></strong></h2></blockquote>
+        <blockquote><p>真正的引用段落</p></blockquote>
+      </div>`;
+    const root = document.querySelector('#wrap')!;
+    normalizeCsdnContentStructure(root);
+    expect(root.querySelector('blockquote h2')).toBeNull();
+    expect(root.querySelector('h2 strong strong')).toBeNull();
+    expect(root.querySelector('h2')?.textContent).toBe('第一章、概述');
+    expect(root.querySelector('blockquote p')?.textContent).toBe('真正的引用段落');
+  });
+
+  it('新版作者头像/时间/固定作者条与红包弹层：元数据命中且噪音不进快照或下载清单', async () => {
+    document.body.innerHTML = `
+      <div class="simple-sticky-userbar">
+        <img class="simple-sticky-userbar__avatar" src="https://profile-avatar.csdnimg.cn/alice.jpg!1">
+        <img class="simple-sticky-userbar__badge" src="https://img-bss.csdnimg.cn/badge.png">
+      </div>
+      <article>
+        <h1 id="articleContentId">示例文章</h1>
+        <div class="article-info-box">
+          <div class="income-author">
+            <a class="income-author__ava"><img src="https://profile-avatar.csdnimg.cn/alice.jpg!1" alt="alice"></a>
+            <a class="income-author__name" id="uid">alice</a>
+            <span class="income-author__time">2025-11-05 11:20:02</span>
+          </div>
+        </div>
+        <div id="content_views">
+          <blockquote><h2><strong><strong>第一章、概述</strong></strong></h2></blockquote>
+          <p>示例正文段落。</p>
+        </div>
+      </article>
+      <div class="redEnvolope" id="redEnvolope">
+        <div class="top" style="background-image: url(https://img-home.csdnimg.cn/images/red-envelope.png);"></div>
+        <img src="https://img-home.csdnimg.cn/images/red-avatar.png">
+      </div>`;
+    const result = await csdnSiteAdapter.extractArticle(document, window, ARTICLE_URL, {});
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const { article } = result;
+    expect(article.author).toBe('alice');
+    expect(article.published_at).toBe('2025-11-05');
+    expect(article.authorAvatarUrl).toBe('https://profile-avatar.csdnimg.cn/alice.jpg!1');
+    expect(article.markdown).toContain('## 第一章、概述');
+    expect(article.markdown).not.toContain('> ##');
+    expect(article.markdown).not.toContain('****');
+    const snapshot = article.snapshotHtml ?? '';
+    expect(snapshot).not.toContain('simple-sticky-userbar');
+    expect(snapshot).not.toContain('redEnvolope');
+    expect(snapshot).not.toContain('badge.png');
+    expect(article.inlineImages.some((url) => url.includes('badge.png') || url.includes('red-avatar'))).toBe(false);
   });
 });

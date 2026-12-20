@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { findAdapter } from '../src/lib/sites/registry';
 import {
   applyZhihuFormulaTokens,
+  cleanZhihuDocTitle,
   hasPendingZhihuMath,
   isZhihuFormulaRendered,
   isZhihuJunkImage,
@@ -138,6 +139,9 @@ describe('知乎适配', () => {
     expect(result.article.markdown).toContain('第一个回答的正文内容');
     expect(result.article.markdown).not.toContain('第二个回答的正文内容');
     expect(result.article.published_at).toBe('2024-05-01');
+    expect(result.article.authorAvatarUrl).toBe(
+      'https://pic1.zhimg.com/v2-8a1b2c3d4e5f60718293a4b5c6d7e8f9_xl.jpg',
+    );
   });
 
   it('专栏页：正文图升级原图并生成可离线快照', async () => {
@@ -383,5 +387,29 @@ describe('知乎公式定界（现网 span.ztext-math）', () => {
     const second = md.indexOf('\\gamma_B');
     expect(first).toBeGreaterThanOrEqual(0);
     expect(second).toBeGreaterThan(first);
+  });
+});
+
+describe('知乎元数据清洗（真页回归）', () => {
+  it('剥掉登录态通知前缀，优先结构化标题', async () => {
+    expect(cleanZhihuDocTitle('(1 封私信 / 34 条消息) 示例标题 - 知乎')).toBe('示例标题');
+    expect(cleanZhihuDocTitle('(3 条消息) 另一个标题 - 知乎')).toBe('另一个标题');
+
+    document.head.innerHTML = `
+      <title>(1 封私信 / 34 条消息) 新布局问题标题 - 知乎</title>
+      <meta itemprop="name" content="新布局问题标题">`;
+    document.body.innerHTML = `
+      <div class="QuestionRichText"><div class="RichText"><p>问题描述。</p></div></div>
+      <div class="List-item AnswerItem" itemid="42">
+        <div class="AuthorInfo"><span class="AuthorInfo-name">alice​</span></div>
+        <div class="ContentItem-time">发布于 2026-12-01 12:00</div>
+        <div class="RichText ztext"><p>在新布局下，回答正文仍应正常提取。</p></div>
+      </div>`;
+    const result = await zhihuSiteAdapter.extractArticle(document, window, QUESTION_URL, {});
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.article.title).toBe('新布局问题标题');
+    expect(result.article.markdown).not.toContain('封私信');
+    expect(result.article.author).toBe('alice');
   });
 });

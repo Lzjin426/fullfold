@@ -1,3 +1,5 @@
+pub(crate) mod reader_video_group;
+pub(crate) mod animated_image;
 pub(crate) mod apple_icon;
 pub mod card_exit;
 pub mod compare_window;

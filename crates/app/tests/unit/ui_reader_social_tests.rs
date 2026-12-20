@@ -36,6 +36,7 @@ fn sample_item(title: &str, url: Option<&str>) -> Item {
         inline_images: Vec::new(),
         image_widths: Default::default(),
         site_icon: None,
+        author_avatar: None,
         render: None,
         read: false,
         read_progress: 0.0,
@@ -173,7 +174,8 @@ fn collects_media_slots_in_order_with_missing_and_fallback() {
     ];
     assert_eq!(collect_social_media_slots(&fallback, "无图标记").len(), 2);
 
-    assert!(social_deck_default_open(2, None));
+    // 图集默认不顶置固定，多图留在正文流随正文一体滚动；用户按需展开。
+    assert!(!social_deck_default_open(2, None));
     assert!(!social_deck_default_open(1, None));
     assert!(!social_deck_default_open(3, Some(3)));
 }
@@ -200,4 +202,35 @@ fn hides_only_contiguous_uncaptioned_ordered_social_body_images() {
     let md_cap = "![京都鸭川光影](files/img_1.jpg)\n\n![](files/img_2.jpg)\n";
     let slots_cap = collect_social_media_slots(&item, md_cap);
     assert!(hidden_social_body_image_offsets(md_cap, &slots_cap).is_empty());
+}
+
+
+#[::core::prelude::v1::test]
+fn hidden_social_dedup_includes_hidden_comment_successors() {
+    use crate::ui::reader_pane::{IndentMap, hidden_blocks::hidden_image_comment};
+    let item = sample_item("笔记", Some("https://www.xiaohongshu.com/explore/2"));
+    let raw = "正文段落\n\n![](files/img_1.jpg)\n\n![](files/img_2.jpg)\n\n![](files/img_3.jpg)\n";
+    let slots = collect_social_media_slots(&item, raw);
+    assert_eq!(slots.len(), 3);
+    let display_with_comments = format!(
+        "正文段落\n\n![](files/img_1.jpg)\n\n{}\n\n{}\n",
+        hidden_image_comment("![](files/img_2.jpg)"),
+        hidden_image_comment("![](files/img_3.jpg)"),
+    );
+    assert_eq!(
+        hidden_social_body_image_offsets(&display_with_comments, &slots).len(),
+        3,
+        "隐藏注释节点必须继续计入连续去重段"
+    );
+    let (display, _) = IndentMap::build_display(&raw, false);
+    assert_eq!(hidden_social_body_image_offsets(&display, &slots).len(), 3);
+}
+
+#[::core::prelude::v1::test]
+fn hides_duplicate_trailing_hashtag_paragraph_in_legacy_clips() {
+    use crate::ui::reader_pane::IndentMap;
+    let legacy = "正文第一段\n\n#论坛体 #社会新闻 ##新闻\n\n#论坛体 #社会新闻 #新闻\n";
+    let (display, _) = IndentMap::build_display(legacy, false);
+    assert!(display.contains("<!--ff-dup-tags-->"), "重复末行话题应隐藏：{display}");
+    assert_eq!(display.matches("#论坛体").count(), 1, "只保留一段话题：{display}");
 }

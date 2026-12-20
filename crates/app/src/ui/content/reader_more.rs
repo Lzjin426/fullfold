@@ -175,6 +175,29 @@ impl AppView {
                 .collect();
         if !source_entries.is_empty() {
             menu.block();
+            if let Some(url) = origin_url.clone() {
+                let key = "pop:reader:recapture";
+                let row = menu_item(
+                    key,
+                    IconName::RefreshCw,
+                    "重新抓取",
+                    None,
+                    false,
+                    &p,
+                    self.hover_value(key),
+                    cx,
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.close_popup();
+                    this.bg.send(Job::OpenUrl(url.clone()));
+                    this.show_notice(
+                        "已打开原网页，在浏览器点 Fullfold 插件剪藏后会比对变化并询问覆盖或新建"
+                            .to_string(),
+                    );
+                    cx.notify();
+                }));
+                menu.push(row, menu_metrics::ROW_H);
+            }
             for entry in source_entries {
                 let (key, icon, label, shortcut) = match entry {
                     ReaderMoreEntry::OpenOrigin => (

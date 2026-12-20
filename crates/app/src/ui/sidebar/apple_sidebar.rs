@@ -1,4 +1,4 @@
-//! 侧栏 iCloud 照片子节点（对照日期第三版稿：「已导入」与可收起的「我的相簿」）。
+//! 侧栏 iCloud 照片子节点（可收起的「我的相簿」与展开相簿列表）。
 //! 仅在当前选中 iCloud 照片且已通过权限/代际核验时展示，绝不泄露未授权或陈旧相簿。
 
 use super::*;
@@ -8,6 +8,56 @@ use crate::ui::quiet_gallery_view::{APPLE_TIMELINE_PAGE_SIZE, QuietRepo};
 const APPLE_SIDEBAR_ALBUM_CAP: usize = 6;
 
 impl AppView {
+    /// 「iCloud 照片」行的整块折叠开关：与文件夹箭头同一热区/图标尺度；失联仓库不显示。
+    pub(super) fn apple_sidebar_toggle(
+        &self,
+        expanded: bool,
+        available: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        if !available {
+            return None;
+        }
+        let p = self.palette;
+        let key = "nav:apple:section-toggle";
+        let hover = self.hover_value(key);
+        Some(
+            div()
+                .id(key)
+                .w(px(18.))
+                .h(px(20.))
+                .flex_shrink_0()
+                .rounded(px(4.))
+                .bg(alpha_mul(p.hover, hover))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .child(icon_el(
+                    if expanded {
+                        IconName::ChevronDown
+                    } else {
+                        IconName::ChevronRight
+                    },
+                    metrics::ICON_INLINE,
+                    crate::palette::sidebar_section_text(&p),
+                ))
+                .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                    this.set_hover_target("nav:apple:section-toggle", if *h { 1. } else { 0. });
+                    cx.notify();
+                }))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|_, _: &MouseDownEvent, _, cx| cx.stop_propagation()),
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.quiet.apple.sidebar_expanded = !this.quiet.apple.sidebar_expanded;
+                    cx.notify();
+                })),
+        )
+    }
+
     pub(super) fn render_apple_sidebar_children(
         &mut self,
         repo: &QuietRepo,
@@ -15,10 +65,13 @@ impl AppView {
         fullscreen: bool,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        if !selected
-            || repo.kind != fullfold_core::config::settings::ExternalRepoKind::ApplePhotos
-            || !self.quiet.apple.permission.can_read()
-            || self.apple_content_unverified()
+        let can_read = self.quiet.apple.permission.can_read();
+        let unverified = self.apple_display_unverified();
+        if repo.kind != fullfold_core::config::settings::ExternalRepoKind::ApplePhotos
+            || !self
+                .quiet
+                .apple
+                .sidebar_children_visible(selected, can_read, unverified)
         {
             return Vec::new();
         }
@@ -26,66 +79,7 @@ impl AppView {
         let row_text = crate::palette::sidebar_row_text(&p);
         let mut out: Vec<AnyElement> = Vec::new();
 
-        // 1. 已导入（当前资料库真实来源标识匹配）
-        let imp_active =
-            self.quiet.apple.imported_only && self.quiet.apple.selected_album_id.is_none();
-        let imp_key = "nav:apple:imported";
-        let imp_hover = self.hover_value(imp_key);
-        let imp_err = self.quiet.apple.imported_error.is_some();
-        let imp_count = self.quiet.apple_imported_visible_count();
-        out.push(
-            self.row_shell(imp_key, 18., imp_active, imp_hover, fullscreen)
-                .child(row_icon(
-                    IconName::Inbox,
-                    metrics::ICON_ROW,
-                    if imp_err {
-                        p.danger
-                    } else if imp_active {
-                        p.text
-                    } else {
-                        p.text_secondary
-                    },
-                ))
-                .child(
-                    row_label(
-                        imp_active,
-                        if imp_err {
-                            p.danger
-                        } else if imp_active {
-                            p.text
-                        } else {
-                            row_text
-                        },
-                    )
-                    .text_size(px(metrics::CONTROL_FONT))
-                    .child(crate::i18n::t("已导入")),
-                )
-                .when(imp_err, |d| {
-                    d.child(div().text_size(px(11.5)).text_color(p.danger).child("!"))
-                })
-                .when(!imp_err && imp_count.is_some(), |d| {
-                    d.child(row_count(&p, imp_count.unwrap_or(0)))
-                })
-                .on_hover(cx.listener(move |this, h: &bool, _, cx| {
-                    this.set_hover_target(imp_key, if *h { 1. } else { 0. });
-                    cx.notify();
-                }))
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    let next = !this.quiet.apple.imported_only;
-                    this.quiet.apple.imported_only = next;
-                    this.quiet.apple.selected_album_id = None;
-                    this.quiet.apple.recently_added_only = false;
-                    this.quiet.apple.album_picker_open = false;
-                    this.quiet.apple.timeline_limit = APPLE_TIMELINE_PAGE_SIZE;
-                    if next {
-                        this.ensure_apple_imported_fresh();
-                    }
-                    cx.notify();
-                }))
-                .into_any_element(),
-        );
-
-        // 2. 我的相簿（可收起展开；按需加载；大清单默认折叠其余项）
+        // 我的相簿（可收起展开；按需加载；大清单默认折叠其余项）
         let expanded = self.quiet.apple.albums_expanded;
         let toggle_key = "nav:apple:albums-toggle";
         let toggle_hover = self.hover_value(toggle_key);

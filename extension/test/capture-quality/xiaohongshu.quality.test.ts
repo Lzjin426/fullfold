@@ -64,6 +64,13 @@ const XHS_NOISE_TOKENS = [
   '点赞按钮',
 ];
 
+function hardBreaks(text: string): string {
+  return text
+    .split('\n')
+    .map((line, index, lines) => (index === lines.length - 1 ? line : line ? `${line}  ` : ''))
+    .join('\n');
+}
+
 function snapshotGallerySources(html: string): string[] {
   const parsed = new DOMParser().parseFromString(html, 'text/html');
   return Array.from(parsed.querySelectorAll('.fullfold-xhs-gallery img')).map(
@@ -84,7 +91,7 @@ describe('小红书剪藏质量：单图', () => {
     expect(article.sourceUrl).toBe(XHS_SINGLE_SOURCE_URL);
     expect(article.excerpt).toContain('第一段正文');
 
-    expect(article.markdown).toContain(XHS_SINGLE_CLEAN_DESC);
+    expect(article.markdown).toContain(hardBreaks(XHS_SINGLE_CLEAN_DESC));
     expect(article.markdown.trimEnd().endsWith('#散步')).toBe(true);
     expect(markdownImageTargets(article.markdown)).toEqual([...XHS_SINGLE_IMAGES]);
     expectOrder(article.markdown, ['第一段正文', XHS_SINGLE_IMAGES[0]]);
@@ -132,7 +139,7 @@ describe('小红书剪藏质量：多图顺序与缺图', () => {
     expect(article.title).toBe(XHS_MULTI_TITLE);
     expect(article.author).toBe('Alice');
     expect(article.published_at).toBe('2024-09-06');
-    expect(article.markdown).toContain(XHS_MULTI_CLEAN_DESC);
+    expect(article.markdown).toContain(hardBreaks(XHS_MULTI_CLEAN_DESC));
     expect(article.markdown.trimEnd().endsWith('#样例')).toBe(true);
     expect(markdownImageTargets(article.markdown)).toEqual([...XHS_MULTI_IMAGES]);
     expectOrder(article.markdown, [...XHS_MULTI_IMAGES]);
@@ -210,7 +217,7 @@ describe('小红书剪藏质量：无标题', () => {
     expect(article.author).toBe('Alice');
     expect(article.published_at).toBe('2024-09-06');
     expect(article.excerpt).toContain('没有标题的笔记');
-    expect(article.markdown).toContain(XHS_UNTITLED_CLEAN_DESC);
+    expect(article.markdown).toContain(hardBreaks(XHS_UNTITLED_CLEAN_DESC));
     expect(article.markdown.trimEnd().endsWith('#无题')).toBe(true);
     expect(markdownImageTargets(article.markdown)).toEqual([XHS_UNTITLED_IMAGE]);
     expectAbsent(article.markdown, XHS_NOISE_TOKENS);
@@ -255,6 +262,11 @@ describe('小红书剪藏质量：视频（DOM 降级）', () => {
     expect(article.markdown).toContain(
       `<video data-ff-id="v1" poster="${XHS_VIDEO_POSTER}"></video>`,
     );
+    expectOrder(article.markdown, [
+      `<video data-ff-id="v1" poster="${XHS_VIDEO_POSTER}"></video>`,
+      XHS_VIDEO_DESC,
+      '#视频',
+    ]);
     expect(article.markdown).not.toContain(`![](${XHS_VIDEO_POSTER})`);
     expect(article.markdown.trimEnd().endsWith('#视频')).toBe(true);
     expect(markdownImageTargets(article.markdown)).toEqual([]);

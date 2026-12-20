@@ -1531,3 +1531,12 @@ fn apple_cloud_backdrop_radius_matches_normal_thumbnails() {
         inner_border_radius(RADIUS_CARD, 1.0)
     );
 }
+
+#[::core::prelude::v1::test]
+fn apple_header_owns_single_toolbar_without_global_overlay() {
+    use super::gallery::quiet_global_toolbar_visible;
+    // iCloud 照片只渲染自身单行顶栏：绝不再叠加绝对定位的全局悬浮工具栏吞掉点击。
+    assert!(!quiet_global_toolbar_visible(true));
+    // 其它外部只读仓库仍复用全局悬浮工具栏。
+    assert!(quiet_global_toolbar_visible(false));
+}

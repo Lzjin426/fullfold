@@ -39,6 +39,7 @@ fn item_with_rating(id: &str, rating: u8) -> Item {
         inline_images: Vec::new(),
         image_widths: Default::default(),
         site_icon: None,
+        author_avatar: None,
         render: None,
         read: true,
         read_progress: 0.0,

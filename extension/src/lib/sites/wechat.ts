@@ -288,9 +288,36 @@ export interface WechatMeta {
   title: string;
   account: string;
   author: string | null;
+  authorAvatarUrl: string | null;
   publishedAt: string | null;
   cover: string | null;
   sourceUrl: string;
+}
+
+/** 公众号作者/账号头像：只认作者信息区，不读正文配图与二维码。 */
+function wechatAuthorAvatar(doc: Document, base: string): string | null {
+  for (const selector of [
+    '#js_author_avatar img',
+    '#js_author_avatar',
+    '.rich_media_meta_list .rich_media_thumb_wrp img',
+    '.rich_media_meta_list img.avatar',
+    '.rich_media_meta_list img[src*="qlogo"]',
+    '.author_avatar img',
+    '.profile_container img',
+  ]) {
+    for (const node of Array.from(doc.querySelectorAll(selector))) {
+      const img = node.tagName.toLowerCase() === 'img' ? node : node.querySelector('img');
+      if (!img) continue;
+      for (const attr of ['data-src', 'src']) {
+        const raw = (img.getAttribute(attr) ?? '').trim();
+        if (!raw || PLACEHOLDER_SRC_RE.test(raw) || raw.startsWith('data:')) continue;
+        const resolved = absoluteUrl(raw, base);
+        if (!resolved || resolved.startsWith('data:')) continue;
+        return normalizeWechatImageUrl(resolved);
+      }
+    }
+  }
+  return null;
 }
 
 /** 标题 / 公众号 / 作者 / 发布时间 / 封面 / 规范链接，主世界优先、DOM 兜底。 */
@@ -328,6 +355,7 @@ export function wechatArticleMeta(
     title: title || t('微信公众号文章'),
     account,
     author,
+    authorAvatarUrl: wechatAuthorAvatar(doc, baseOf(doc, pageUrl)),
     publishedAt,
     cover: cover && !cover.startsWith('data:') ? cover : null,
     sourceUrl: cleanWechatUrl(pageUrl),
@@ -851,6 +879,7 @@ export function wechatLongContent(doc: Document, pageUrl: string): WechatLongCon
 export interface WechatPicturePost {
   title: string;
   author: string | null;
+  authorAvatarUrl?: string | null;
   publishedAt: string | null;
   desc: string;
   tags: string[];
@@ -896,6 +925,7 @@ export function wechatPicturePost(
   return {
     title: meta.title,
     author: meta.author,
+    authorAvatarUrl: meta.authorAvatarUrl,
     publishedAt: meta.publishedAt,
     desc,
     tags: pictureTags(doc, desc),
@@ -912,6 +942,7 @@ function renderPicturePost(post: WechatPicturePost, sourceUrl: string): Extracte
   return {
     title: post.title || post.desc.slice(0, 40) || t('微信公众号图片帖'),
     author: post.author,
+    ...(post.authorAvatarUrl ? { authorAvatarUrl: post.authorAvatarUrl } : {}),
     published_at: post.publishedAt,
     excerpt: post.desc.slice(0, 120) || null,
     site: 'mp.weixin.qq.com',
@@ -923,6 +954,17 @@ function renderPicturePost(post: WechatPicturePost, sourceUrl: string): Extracte
     wordCount: markdown.length,
     sourceUrl,
   };
+}
+
+/** 正文摘要：去掉图片/链接目标与 Markdown 标记，避免摘要里出现长图床 URL。 */
+export function wechatMarkdownExcerpt(markdown: string): string {
+  return markdown
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/https?:\/\/\S+/g, ' ')
+    .replace(/[#>*_`[\]()~]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 function renderLongArticle(
@@ -939,8 +981,9 @@ function renderLongArticle(
   return {
     title: meta.title,
     author: meta.author,
+    ...(meta.authorAvatarUrl ? { authorAvatarUrl: meta.authorAvatarUrl } : {}),
     published_at: meta.publishedAt,
-    excerpt: content.markdown.replace(/[#>*!\[\]()]/g, '').slice(0, 120).trim() || null,
+    excerpt: wechatMarkdownExcerpt(content.markdown).slice(0, 120) || null,
     site: 'mp.weixin.qq.com',
     cover: meta.cover ?? content.images[0] ?? null,
     markdown: content.markdown,

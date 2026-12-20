@@ -164,8 +164,51 @@ export interface PinterestContent {
   title: string;
   description: string;
   author: string | null;
+  authorAvatarUrl?: string | null;
   images: string[];
   pinId: string | null;
+}
+
+/** 作者头像：优先创作者区域，再退回头像目录图；绝不进正文配图或下载清单。 */
+function pinterestAuthorAvatar(doc: Document, base: string): string | null {
+  const pick = (img: Element): string | null => {
+    for (const attr of ['src', 'data-src']) {
+      const raw = (img.getAttribute(attr) ?? '').trim();
+      if (!raw || /^(data:|blob:)/i.test(raw)) continue;
+      const resolved = absoluteUrl(raw, base);
+      if (!/^https?:/i.test(resolved)) continue;
+      try {
+        const url = new URL(resolved);
+        url.protocol = 'https:';
+        return url.href;
+      } catch {
+        return resolved;
+      }
+    }
+    return null;
+  };
+  for (const img of Array.from(
+    doc.querySelectorAll(
+      '[data-testid="creator-avatar"] img, [data-test-id="creator-avatar"] img, [data-testid="creator-profile"] img, [data-test-id="creator-profile"] img, [data-testid="pin-author"] img, [class*="creator"] img[src*="/avatars/"], [class*="creator"] img[src*="/75x75"]',
+    ),
+  )) {
+    const url = pick(img);
+    if (url) return url;
+  }
+  for (const img of Array.from(doc.querySelectorAll('img'))) {
+    if (
+      img.closest(
+        'header, nav, [role="banner"], [data-testid*="header"], [data-test-id*="header"], [data-testid="related-pins"], [data-testid*="related"], [data-testid="pin-closeup-image"]',
+      )
+    ) {
+      continue;
+    }
+    const raw = img.getAttribute('src') ?? img.getAttribute('data-src') ?? '';
+    if (!/\/avatars?\/|75x75/i.test(raw)) continue;
+    const url = pick(img);
+    if (url) return url;
+  }
+  return null;
 }
 
 /** pin 页：大图 + 描述 + 作者；图板页：网格里的全部 pin 图（按 DOM 顺序）。 */
@@ -231,6 +274,7 @@ export function parsePinterestContent(doc: Document, pageUrl: string): Pinterest
     title: title || description.slice(0, 40) || (kind === 'pin' ? t('Pinterest 图片') : t('Pinterest 图板')),
     description,
     author,
+    authorAvatarUrl: pinterestAuthorAvatar(doc, base),
     images,
     pinId: kind === 'pin' ? pinterestPinId(pageUrl) : null,
   };
@@ -255,6 +299,7 @@ function renderPinterest(content: PinterestContent, pageUrl: string): ExtractedA
   return {
     title: content.title,
     author: content.author,
+    ...(content.authorAvatarUrl ? { authorAvatarUrl: content.authorAvatarUrl } : {}),
     published_at: null,
     excerpt: content.description.slice(0, 120) || null,
     site: 'pinterest.com',

@@ -10,8 +10,7 @@ use gpui_kit::component::input::{
 };
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::text::{
-    MarkdownExtensions, MarkdownNode, MarkdownParseContext, MarkdownPlugin, RangeHighlight,
-    TextView, TextViewState, TextViewStyle,
+    MarkdownExtensions, RangeHighlight, TextView, TextViewState, TextViewStyle,
 };
 use gpui_kit::component::{h_flex, v_flex, Sizable};
 use gpui_kit::prelude::FluentBuilder;
@@ -32,11 +31,13 @@ mod quiet_banner;
 pub(crate) use quiet_banner::{quiet_banner_kind, QuietBannerKind};
 
 /// 兼容旧调用：8 色双主题柔色背景统一取单一真相源色板。
+#[cfg(test)]
 pub(crate) fn highlight_hsla(name: &str, is_dark: bool) -> Hsla {
     annotations::palette::background(name, is_dark)
 }
 
 /// 兼容旧调用：色板圆点色。
+#[cfg(test)]
 pub(crate) fn highlight_dot_hsla(name: &str) -> Hsla {
     annotations::palette::dot(name)
 }
@@ -289,8 +290,6 @@ pub(crate) struct ClipReaderState {
     pub last_scroll_top: Option<usize>,
     /// 正文配图的图库入库状态与在飞请求（切文重置）。
     pub image_adopt: crate::image_adopt::ImageAdoptState,
-    /// X / 小红书多图图集当前展示下标（切文重置）。
-    pub social_media_ix: usize,
     /// X / 小红书多图图集显式展开/收起状态（`None` 按默认策略；切文重置）。
     pub social_deck_open: Option<bool>,
     /// 三类网页模板的交互状态（切文/提交/加载失败时重置）。
@@ -462,7 +461,6 @@ impl ClipReaderState {
             find: ReaderFind::default(),
             last_scroll_top: None,
             image_adopt: crate::image_adopt::ImageAdoptState::default(),
-            social_media_ix: 0,
             social_deck_open: None,
             template_state: TemplateViewState::default(),
         }
@@ -511,6 +509,9 @@ pub(crate) use logic::{
 mod image_corners;
 pub(crate) use image_corners::*;
 mod image_resize;
+pub(crate) mod hidden_blocks;
+mod image_group;
+mod reader_style;
 use image_resize::{ImageWidthDrag, ImageWidthHint};
 pub(crate) use image_resize::{
     centered_image_data, image_caption, is_generic_image_alt, CenteredImagePlugin,
@@ -527,24 +528,16 @@ fn inline_code_chip_style(p: &crate::palette::Palette) -> StyleRefinement {
         .py(px(1.))
 }
 
-/// 正文图片点击 → 单图灯箱：只接管本地静态图与演示版同源素材（动图保持静态首帧展示）。
+/// 正文图片点击 → 单图灯箱：本地静态图、动图原件与演示版同源素材均交给灯箱；
+/// 动图在灯箱内走有界播放（不再直接拒绝点击）。
 pub(crate) fn reader_image_click_handler(
     weak: WeakEntity<AppView>,
     resolver: crate::reader_images::ReaderImageResolver,
 ) -> crate::reader_images::ImageClickFn {
     std::sync::Arc::new(move |dest: &str, _window: &mut Window, cx: &mut App| {
-        let ext = std::path::Path::new(dest)
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("");
         let Some(path) = crate::reader_images::clickable_image_path(&resolver, dest) else {
             return;
         };
-        // 按文件头判断真动图：静态 WebP / AVIF 也要能打开灯箱；URL 素材跳过本地嗅探。
-        let is_url = path.to_string_lossy().contains("://");
-        if !is_url && crate::media_sniff::is_animated_image_file(&path, ext) {
-            return;
-        }
         let _ = weak.update(cx, |app, cx| {
             app.open_clean_image_preview(path, dest, cx)
         });

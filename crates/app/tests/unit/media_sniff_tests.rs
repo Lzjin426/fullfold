@@ -1,6 +1,9 @@
 use std::path::Path;
 
-use crate::media_sniff::{avif_is_animated, is_animated_image_file, webp_is_animated};
+use crate::media_sniff::{
+    AnimatedKind, AnimationState, animation_state_bytes, avif_is_animated, is_animated_image_file,
+    png_has_actl, sniff_animated_bytes, webp_is_animated,
+};
 
 fn webp_with_chunks(chunks: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
     let mut body = Vec::new();
@@ -96,4 +99,52 @@ fn static_and_animated_avif_are_distinguished_by_brand() {
     let sequence = avif_with_brands(&[b"avis", b"mif1"]);
     assert_eq!(avif_is_animated(&sequence), Some(true));
     assert_eq!(avif_is_animated(b"not-an-avif"), None);
+}
+
+
+fn png_with_actl() -> Vec<u8> {
+    let mut png = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+    png.extend_from_slice(&8u32.to_be_bytes());
+    png.extend_from_slice(b"acTL");
+    png.extend_from_slice(&[0; 8]);
+    png.extend_from_slice(&[0, 0, 0, 0]);
+    png
+}
+
+#[::core::prelude::v1::test]
+fn png_extension_apng_is_detected_by_unified_sniff() {
+    let apng = png_with_actl();
+    assert!(png_has_actl(&apng));
+    assert_eq!(sniff_animated_bytes(&apng), Some(AnimatedKind::Apng));
+    assert_eq!(
+        animation_state_bytes("png", &apng),
+        AnimationState::Animated(AnimatedKind::Apng)
+    );
+    let static_png = [
+        &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a][..],
+        &13u32.to_be_bytes(),
+        b"IHDR",
+        &[0; 13],
+        &[0, 0, 0, 0],
+        &4u32.to_be_bytes(),
+        b"IDAT",
+        &[0; 4],
+        &[0, 0, 0, 0],
+    ]
+    .concat();
+    assert_eq!(animation_state_bytes("png", &static_png), AnimationState::Static);
+    assert_eq!(sniff_animated_bytes(&static_png), None);
+}
+
+#[::core::prelude::v1::test]
+fn truncated_or_unknown_container_is_unknown_not_static() {
+    assert_eq!(
+        animation_state_bytes("webp", b"RIFF....WEBP"),
+        AnimationState::Unknown
+    );
+    assert_eq!(
+        animation_state_bytes("png", b"\x89PNG\r\n\x1a\n"),
+        AnimationState::Unknown
+    );
+    assert!(is_animated_image_file(Path::new("C:/nonexistent/no.webp"), "webp"));
 }

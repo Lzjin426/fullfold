@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use super::quiet::{ApplePhotosState, APPLE_UNVERIFIED_EPOCH};
+use super::quiet::{AppleCheckAction, ApplePhotosState, APPLE_UNVERIFIED_EPOCH};
 
 /// iCloud 照片高清预览拉取状态（按相册资产 localIdentifier 索引）。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -36,8 +36,21 @@ pub(crate) enum AppleVideoPhase {
     Failed(String),
 }
 
+/// 静默复核被后台拥塞拒绝后的受控退避状态：展示层继续保留旧网格，
+/// 严格动作闸门保持拦截，并按指数退避补查权限变化 / 撤权。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct AppleRecheckRetry {
+    /// 连续拥塞次数（成功核验或内容作废时清零）。
+    pub(crate) attempts: u8,
+    /// 计时器令牌：每次预约 / 清零递增，旧计时回调据此丢弃。
+    pub(crate) token: u64,
+    /// 是否有一次复核待补查（严格动作闸门据此保持拦截）。
+    pub(crate) pending: bool,
+}
+
 /// 当前状态是否仍处于“内容未核验”遮挡态：权限未查、或内容未通过当前前台代际。
 impl ApplePhotosState {
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn content_unverified(&self, apple_active: bool, epoch: u64) -> bool {
         apple_active && (!self.permission_checked || self.checked_epoch != epoch)
     }
@@ -47,10 +60,115 @@ impl ApplePhotosState {
         self.permission_checked && self.permission.can_read() && self.checked_epoch == epoch
     }
 
+    /// 已核验可读的内容基线：窗口失焦 / 重激活后的后台静默复核期间继续原样展示，
+    /// 只有复核证明权限或可见范围变化时才由结算流程显式失效并收回。
+    pub(crate) fn trusted_readable_content(&self) -> bool {
+        self.permission_checked
+            && self.permission.can_read()
+            && self.checked_epoch != APPLE_UNVERIFIED_EPOCH
+    }
+
+    /// 严格活动核验闸门：只有前台激活、当前前台代际已核验、权限可读且不在复核
+    /// 在途 / 待补查时，才允许发起联网补图、云端预览、导入、筛选等动作。
+    pub(crate) fn live_verified(
+        &self,
+        apple_active: bool,
+        active_foreground_epoch: Option<u64>,
+    ) -> bool {
+        apple_active
+            && self.permission_checked
+            && self.permission.can_read()
+            && self.checking.is_none()
+            && !self.recheck_retry.pending
+            && active_foreground_epoch.is_some_and(|epoch| self.checked_epoch == epoch)
+    }
+
+    /// 展示层是否遮挡为「正在检查照片访问权限…」。
+    ///
+    /// 已核验结论（含可读网格与已结算的不可读引导）不因窗口失焦 / 重激活而重置；
+    /// 仅初始探测、显式作废或权限变化后的重扫期间保持遮挡。
+    pub(crate) fn display_unverified(&self, apple_active: bool) -> bool {
+        apple_active
+            && (!self.permission_checked || self.checked_epoch == APPLE_UNVERIFIED_EPOCH)
+    }
+
+    /// 侧栏「iCloud 照片」整块子项（我的相簿及其列表）是否显示。
+    pub(crate) fn sidebar_children_visible(
+        &self,
+        selected: bool,
+        can_read: bool,
+        unverified: bool,
+    ) -> bool {
+        selected && self.sidebar_expanded && can_read && !unverified
+    }
+
     /// 权限或范围可能变化时立即收回内容可见性，直到新一轮核验 / 扫描完成。
     pub(crate) fn invalidate_content_verification(&mut self) {
         self.checked_epoch = APPLE_UNVERIFIED_EPOCH;
         self.count_epoch = None;
+        self.clear_recheck_retry();
+    }
+
+    /// 静默复核遇后台拥塞：保留可信网格、清在途并预约受控退避补查。
+    pub(crate) fn defer_recheck_after_congestion(&mut self) -> (u8, u64) {
+        self.checking = None;
+        self.reset_recheck_hint();
+        self.recheck_retry.attempts = self.recheck_retry.attempts.saturating_add(1);
+        self.recheck_retry.token = self.recheck_retry.token.wrapping_add(1);
+        self.recheck_retry.pending = true;
+        (self.recheck_retry.attempts, self.recheck_retry.token)
+    }
+
+    /// 复核成功或内容作废：清零退避并作废旧计时回调。
+    pub(crate) fn clear_recheck_retry(&mut self) {
+        self.recheck_retry.attempts = 0;
+        self.recheck_retry.token = self.recheck_retry.token.wrapping_add(1);
+        self.recheck_retry.pending = false;
+    }
+
+    pub(crate) fn recheck_retry_pending(&self) -> bool {
+        self.recheck_retry.pending
+    }
+
+    pub(crate) fn recheck_retry_token(&self) -> u64 {
+        self.recheck_retry.token
+    }
+
+    /// 把核验通过的结算动作落到状态层；返回调用方是否需要取消在途扫描。
+    pub(crate) fn apply_checked_action(
+        &mut self,
+        epoch: u64,
+        action: AppleCheckAction,
+        has_total: bool,
+    ) -> bool {
+        self.checking = None;
+        self.reset_recheck_hint();
+        self.clear_recheck_retry();
+        match action {
+            AppleCheckAction::Settle => false,
+            AppleCheckAction::AdoptRunningScan => {
+                self.checked_epoch = epoch;
+                if has_total {
+                    self.count_epoch = Some(epoch);
+                }
+                self.scan_epoch = epoch;
+                false
+            }
+            AppleCheckAction::ResumeScan => {
+                self.checked_epoch = epoch;
+                false
+            }
+            AppleCheckAction::CancelScanAndReveal => {
+                self.checked_epoch = epoch;
+                self.count_epoch = Some(epoch);
+                true
+            }
+            AppleCheckAction::RevealOnly => {
+                self.checked_epoch = epoch;
+                self.count_epoch = Some(epoch);
+                false
+            }
+        }
     }
 
     /// 复查等待期间仅隐藏「正在检查…」这一行文字；遮挡判定本身不变。
@@ -107,6 +225,7 @@ impl Default for ApplePhotosState {
             recheck_on_activation: false,
             checked_epoch: 0,
             scan_epoch: 0,
+            recheck_retry: Default::default(),
             checking: None,
             recheck_hint_token: 0,
             recheck_hint_for: None,
@@ -158,6 +277,7 @@ impl Default for ApplePhotosState {
             imported_revision: 0,
             arrange_menu_open: false,
             filter_menu_open: false,
+            sidebar_expanded: true,
             albums_expanded: true,
             albums_show_all: false,
             date_jump_open: false,
@@ -481,5 +601,18 @@ impl ApplePhotosState {
         };
         self.videos.insert(local_id, phase);
         true
+    }
+
+    /// 活动闸门关闭时安全丢弃同代视频准备结果并复位 `Preparing`，避免界面永久卡死转圈。
+    pub(crate) fn drop_video_result(&mut self, local_id: &str, generation: u64) {
+        if !self.video_result_current(generation) {
+            return;
+        }
+        if matches!(self.videos.get(local_id), Some(AppleVideoPhase::Preparing)) {
+            self.videos.remove(local_id);
+        }
+        if self.video_active_local_id.as_deref() == Some(local_id) {
+            self.video_active_local_id = None;
+        }
     }
 }

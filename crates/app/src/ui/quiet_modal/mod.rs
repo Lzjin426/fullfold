@@ -501,12 +501,17 @@ pub(super) fn connector_missing(target: ExportTarget, has_cli: bool, loading: bo
     target == ExportTarget::Quiet && !has_cli && !loading
 }
 
-/// 导出表单由公共弹窗容器居中，短窗口内只滚动正文。
+/// 导出表单最大尺寸边界（高度作为上限而非死高，短窗口内只滚动正文）。
 pub(super) fn export_modal_bounds(width: f32, height: f32) -> (f32, f32) {
     (
         (width - 32.0).clamp(0.0, 420.0),
         (height - 32.0).clamp(0.0, 424.0),
     )
+}
+
+/// 导出表单固定顶部锚点：切换三个导出目标时顶部图标轨零跳变，下边缘自然贴合实际内容高度。
+pub(super) fn export_modal_top(viewport_h: f32, max_h: f32) -> f32 {
+    ((viewport_h - max_h) * 0.5).max(16.0)
 }
 
 /// 当前是否有输入框持有焦点（含 Quiet / Obsidian 弹出的内联新建子文件夹输入框）。

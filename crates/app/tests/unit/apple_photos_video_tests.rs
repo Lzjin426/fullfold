@@ -1602,3 +1602,381 @@ fn apple_scan_rescan_hide_and_commit_clear_auto_and_thumb_failure_memory() {
     assert!(state.commit_scan("apple", PathBuf::from(APPLE_PHOTOS_REPO_PATH), gallery));
     assert_cleared(&state);
 }
+
+#[test]
+fn apple_sidebar_section_collapses_all_children_and_keeps_nested_album_state() {
+    let mut apple = ApplePhotosState::default();
+    assert!(apple.sidebar_expanded);
+    assert!(apple.albums_expanded);
+    assert!(apple.sidebar_children_visible(true, true, false));
+    // 折叠整个「iCloud 照片」分区：我的相簿及其相簿列表全部隐藏。
+    apple.sidebar_expanded = false;
+    assert!(!apple.sidebar_children_visible(true, true, false));
+    assert!(apple.albums_expanded, "整块收起不得改写「我的相簿」二级展开态");
+    // 重新展开恢复原来的二级折叠状态；二级收起也不影响整块分区显隐。
+    apple.sidebar_expanded = true;
+    assert!(apple.sidebar_children_visible(true, true, false));
+    apple.albums_expanded = false;
+    assert!(apple.sidebar_children_visible(true, true, false));
+    // 非选中 / 无权限 / 未核验一律不泄露子项。
+    assert!(!apple.sidebar_children_visible(false, true, false));
+    assert!(!apple.sidebar_children_visible(true, false, false));
+    assert!(!apple.sidebar_children_visible(true, true, true));
+}
+
+#[test]
+fn apple_activation_plan_prefers_silent_recheck_for_verified_grid() {
+    use crate::app::apple_activation::{apple_activation_check_plan, AppleActivationCheck};
+    use crate::state::quiet::APPLE_UNVERIFIED_EPOCH;
+
+    // 失焦后切回（前台代际推进）：已核验可读且网格就绪只做后台静默复核。
+    assert_eq!(
+        apple_activation_check_plan(
+            true, false, true, true, true, false, false, false, false
+        ),
+        AppleActivationCheck::Silent
+    );
+    // 从系统设置返回（强制复核）同样保留现有网格静默校验，绝不整页重置。
+    assert_eq!(
+        apple_activation_check_plan(
+            true, false, true, true, true, true, false, false, false
+        ),
+        AppleActivationCheck::Silent
+    );
+    // 同代已核验 / 已有在途复核 / 同代扫描进行中：不重复派发。
+    assert_eq!(
+        apple_activation_check_plan(
+            true, false, true, true, true, false, true, false, false
+        ),
+        AppleActivationCheck::Skip
+    );
+    assert_eq!(
+        apple_activation_check_plan(
+            true, false, true, true, true, false, false, true, false
+        ),
+        AppleActivationCheck::Skip
+    );
+    assert_eq!(
+        apple_activation_check_plan(
+            true, false, true, true, true, false, false, false, true
+        ),
+        AppleActivationCheck::Skip
+    );
+    // 尚无已核验网格：首载/引导沿用原流程；系统设置返回且无网格时清空后核对。
+    assert_eq!(
+        apple_activation_check_plan(
+            true, false, true, false, false, false, false, false, false
+        ),
+        AppleActivationCheck::Blocking
+    );
+    assert_eq!(
+        apple_activation_check_plan(
+            true, false, true, false, false, true, false, false, false
+        ),
+        AppleActivationCheck::ResetAndCheck
+    );
+    // 未在 Apple 仓库 / 授权弹窗在途 / 无活动前台会话：不派发。
+    for plan in [
+        apple_activation_check_plan(
+            false, false, true, true, true, false, false, false, false
+        ),
+        apple_activation_check_plan(
+            true, true, true, true, true, false, false, false, false
+        ),
+        apple_activation_check_plan(
+            true, false, false, true, true, false, false, false, false
+        ),
+    ] {
+        assert_eq!(plan, AppleActivationCheck::Skip);
+    }
+
+    // 状态层：已核验可读但前台代际滞后时，展示层不被判为「正在检查」遮挡。
+    let mut st = ApplePhotosState::default();
+    st.permission = PhotoPermission::Authorized;
+    st.permission_checked = true;
+    st.checked_epoch = 7;
+    assert!(st.trusted_readable_content());
+    assert!(!st.display_unverified(true));
+    // 显式作废（权限/范围变化重扫）后才遮挡，直到新结果落地。
+    st.invalidate_content_verification();
+    assert_eq!(st.checked_epoch, APPLE_UNVERIFIED_EPOCH);
+    assert!(st.display_unverified(true));
+    // 已结算的不可读引导同样不因失焦被重置成检查白屏。
+    st.permission = PhotoPermission::Denied;
+    st.permission_checked = true;
+    st.checked_epoch = 7;
+    assert!(!st.display_unverified(true));
+}
+
+#[test]
+fn apple_checked_state_machine_covers_trusted_grid_and_permission_change() {
+    use crate::app::apple_activation::{
+        AppleCheckedInput, AppleCheckedOutcome, apple_checked_outcome,
+        apple_recheck_retry_delay_ms,
+    };
+    use crate::state::quiet::{AppleCheckAction, APPLE_UNVERIFIED_EPOCH};
+
+    let base = AppleCheckedInput {
+        apple_active: true,
+        repo_current: true,
+        active_foreground_epoch: Some(8),
+        epoch: 8,
+        checking: Some((8, 3)),
+        generation: 3,
+        trusted_readable_content: true,
+        grid_ready: true,
+        scan_running: false,
+        has_gallery: true,
+        result: Some((PhotoPermission::Authorized, true)),
+    };
+    // 可信网格 + 权限/范围未变：只刷新代次，不重建画面。
+    assert_eq!(
+        apple_checked_outcome(&base),
+        AppleCheckedOutcome::Action(AppleCheckAction::RevealOnly)
+    );
+    // 扫描在跑且已有画面：接管；Limited 则取消跨代扫描只展示已核验画面。
+    assert_eq!(
+        apple_checked_outcome(&AppleCheckedInput {
+            scan_running: true,
+            ..base
+        }),
+        AppleCheckedOutcome::Action(AppleCheckAction::AdoptRunningScan)
+    );
+    assert_eq!(
+        apple_checked_outcome(&AppleCheckedInput {
+            scan_running: true,
+            result: Some((PhotoPermission::Limited, true)),
+            ..base
+        }),
+        AppleCheckedOutcome::Action(AppleCheckAction::CancelScanAndReveal)
+    );
+    // 权限/范围变化或撤权：必须清空重扫。
+    for permission in [PhotoPermission::Limited, PhotoPermission::Denied] {
+        assert_eq!(
+            apple_checked_outcome(&AppleCheckedInput {
+                result: Some((permission, false)),
+                ..base
+            }),
+            AppleCheckedOutcome::Action(AppleCheckAction::Settle)
+        );
+    }
+    // 后台拥塞：可信网格保留旧画面并退避补查；无可信网格才进入错误态。
+    assert_eq!(
+        apple_checked_outcome(&AppleCheckedInput {
+            result: None,
+            ..base
+        }),
+        AppleCheckedOutcome::DeferredRetry
+    );
+    assert_eq!(
+        apple_checked_outcome(&AppleCheckedInput {
+            result: None,
+            trusted_readable_content: false,
+            ..base
+        }),
+        AppleCheckedOutcome::BusyError
+    );
+    // 非当前仓库/扫描代次/前台代际/非在途核验：一律忽略。
+    for stale in [
+        AppleCheckedInput {
+            apple_active: false,
+            ..base
+        },
+        AppleCheckedInput {
+            repo_current: false,
+            ..base
+        },
+        AppleCheckedInput {
+            active_foreground_epoch: None,
+            ..base
+        },
+        AppleCheckedInput {
+            active_foreground_epoch: Some(9),
+            ..base
+        },
+        AppleCheckedInput {
+            checking: Some((8, 2)),
+            ..base
+        },
+    ] {
+        assert_eq!(apple_checked_outcome(&stale), AppleCheckedOutcome::Ignore);
+    }
+
+    // 退避毫秒数受控递增并封顶。
+    assert_eq!(apple_recheck_retry_delay_ms(1), 1_000);
+    assert_eq!(apple_recheck_retry_delay_ms(2), 2_000);
+    assert_eq!(apple_recheck_retry_delay_ms(3), 4_000);
+    assert_eq!(apple_recheck_retry_delay_ms(6), 30_000);
+    assert_eq!(apple_recheck_retry_delay_ms(200), 30_000);
+
+    // 状态层：RevealOnly 只刷新代次与计数，不动选区/锚点/滚动与 Ready 画面指针。
+    let mut state = quiet_state_for_test();
+    state.apple.active = true;
+    state.apple.permission = PhotoPermission::Authorized;
+    state.apple.permission_checked = true;
+    state.apple.checked_epoch = 7;
+    state.apple.count_epoch = Some(7);
+    let img = QuietImage {
+        rel: "apple-photo/keep".into(),
+        name: "IMG_KEEP.HEIC".into(),
+        source_id: "A/L0/KEEP".into(),
+        ..Default::default()
+    };
+    state.flat = Rc::new(vec![img.clone()]);
+    state.phase = QuietGalleryPhase::Ready(Rc::new(QuietGallery {
+        total_images: 1,
+        uncategorized: vec![img],
+        ..Default::default()
+    }));
+    let before = match &state.phase {
+        QuietGalleryPhase::Ready(gallery) => Rc::clone(gallery),
+        _ => panic!("前置状态应为 Ready"),
+    };
+    state.selection = vec!["apple-photo/keep".into()];
+    state.anchor_rel = Some("apple-photo/keep".into());
+    state.pending_scroll_y = Some(320.0);
+    state.scroll.set_offset(gpui_kit::point(
+        gpui_kit::px(0.),
+        gpui_kit::px(-320.),
+    ));
+    let scroll_before = state.scroll_top();
+    assert!(scroll_before > 0.0);
+    assert!(!state.apple.apply_checked_action(8, AppleCheckAction::RevealOnly, true));
+    assert_eq!(state.apple.checked_epoch, 8);
+    assert_eq!(state.apple.count_epoch, Some(8));
+    assert!(state.apple.live_verified(true, Some(8)));
+    assert_eq!(state.selection, vec!["apple-photo/keep".to_string()]);
+    assert_eq!(state.anchor_rel.as_deref(), Some("apple-photo/keep"));
+    assert_eq!(state.pending_scroll_y, Some(320.0));
+    assert_eq!(state.scroll_top(), scroll_before);
+    assert!(matches!(
+        &state.phase,
+        QuietGalleryPhase::Ready(gallery) if Rc::ptr_eq(gallery, &before)
+    ));
+
+    // AdoptRunningScan 接管扫描代际与计数，同样不清空选区/滚动。
+    assert!(!state.apple.apply_checked_action(8, AppleCheckAction::AdoptRunningScan, true));
+    assert_eq!(state.apple.scan_epoch, 8);
+    assert_eq!(state.apple.count_epoch, Some(8));
+    assert_eq!(state.selection, vec!["apple-photo/keep".to_string()]);
+    assert_eq!(state.scroll_top(), scroll_before);
+    // CancelScanAndReveal 要求调用方取消在途扫描，但仍保留已验证画面与选区。
+    assert!(state.apple.apply_checked_action(8, AppleCheckAction::CancelScanAndReveal, true));
+    assert_eq!(state.selection, vec!["apple-photo/keep".to_string()]);
+    assert_eq!(state.scroll_top(), scroll_before);
+
+    // 权限变化/撤权：清空列表、选区、锚点、待恢复滚动并进入遮挡重扫。
+    state.prepare_apple_rescan("apple");
+    assert!(state.selection.is_empty());
+    assert!(state.anchor_rel.is_none());
+    assert_eq!(state.pending_scroll_y, None);
+    assert!(state.flat.is_empty());
+    assert!(matches!(state.phase, QuietGalleryPhase::Loading));
+    assert_eq!(state.apple.checked_epoch, APPLE_UNVERIFIED_EPOCH);
+    assert!(state.apple.display_unverified(true));
+    assert!(!state.apple.live_verified(true, Some(8)));
+}
+
+#[test]
+fn verified_apple_grid_survives_blur_and_silent_unchanged_recheck() {
+    use crate::app::apple_activation::{apple_activation_check_plan, AppleActivationCheck};
+    use crate::state::quiet::AppleCheckAction;
+    use crate::ui::quiet_gallery_view::QuietRepo;
+
+    let mut state = quiet_state_for_test();
+    state.repos.push(QuietRepo {
+        id: "apple".into(),
+        name: "Apple".into(),
+        path: APPLE_PHOTOS_REPO_PATH.into(),
+        color: None,
+        kind: ExternalRepoKind::ApplePhotos,
+        available: true,
+    });
+    state.loaded_repo = Some("apple".into());
+    state.root = Some(PathBuf::from(APPLE_PHOTOS_REPO_PATH));
+    state.apple.active = true;
+    state.apple.permission = PhotoPermission::Authorized;
+    state.apple.permission_checked = true;
+    state.apple.checked_epoch = 7;
+    state.apple.scan_epoch = 7;
+    state.apple.count_epoch = Some(7);
+    let img = QuietImage {
+        rel: "apple-photo/keep".into(),
+        name: "IMG_KEEP.HEIC".into(),
+        source_id: "A/L0/KEEP".into(),
+        ..Default::default()
+    };
+    state.flat = Rc::new(vec![img.clone()]);
+    state.phase = QuietGalleryPhase::Ready(Rc::new(QuietGallery {
+        total_images: 1,
+        uncategorized: vec![img],
+        ..Default::default()
+    }));
+    let before = match &state.phase {
+        QuietGalleryPhase::Ready(gallery) => Rc::clone(gallery),
+        _ => panic!("前置状态应为 Ready"),
+    };
+    state.selection = vec!["apple-photo/keep".into()];
+    state.anchor_rel = Some("apple-photo/keep".into());
+    state.pending_scroll_y = Some(180.0);
+
+    // 失焦（active_foreground_epoch = None）：展示不白屏，但严格动作门拦截。
+    assert!(!state.apple.display_unverified(true));
+    assert!(state.apple.trusted_readable_content());
+    assert!(!state.apple.live_verified(true, None));
+    assert!(!state.apple.live_verified(true, Some(8)));
+    assert_eq!(state.phase.total(), Some(1));
+
+    // 切回前台（新前台代际）：静默复核在途时严格门拦截，画面/选区/滚动保持。
+    let plan = apple_activation_check_plan(
+        true, false, true, true, true, false, false, false, false,
+    );
+    assert_eq!(plan, AppleActivationCheck::Silent);
+    state.apple.checking = Some((8, 3));
+    assert!(!state.apple.live_verified(true, Some(8)));
+    assert!(!state.apple.display_unverified(true));
+    assert_eq!(state.selection, vec!["apple-photo/keep".to_string()]);
+    assert_eq!(state.anchor_rel.as_deref(), Some("apple-photo/keep"));
+    assert_eq!(state.pending_scroll_y, Some(180.0));
+    assert!(matches!(
+        &state.phase,
+        QuietGalleryPhase::Ready(gallery) if Rc::ptr_eq(gallery, &before)
+    ));
+
+    // 核验未变化：只刷新代次与计数，不重建/清空网格、选区或滚动。
+    assert!(!state.apple.apply_checked_action(8, AppleCheckAction::RevealOnly, true));
+    assert_eq!(state.apple.checked_epoch, 8);
+    assert_eq!(state.apple.count_epoch, Some(8));
+    assert!(state.apple.live_verified(true, Some(8)));
+    assert!(!state.apple.display_unverified(true));
+    assert_eq!(state.selection, vec!["apple-photo/keep".to_string()]);
+    assert_eq!(state.anchor_rel.as_deref(), Some("apple-photo/keep"));
+    assert_eq!(state.pending_scroll_y, Some(180.0));
+    assert!(matches!(
+        &state.phase,
+        QuietGalleryPhase::Ready(gallery) if Rc::ptr_eq(gallery, &before)
+    ));
+
+    // 静默复核被后台拥塞拒绝（result=None）：保留旧网格不白屏，但 checked_epoch
+    // 不冒充当前前台代际，待补查期间严格门保持拦截并进入受控退避。
+    state.apple.checking = Some((9, 4));
+    let (attempt, token) = state.apple.defer_recheck_after_congestion();
+    assert_eq!(attempt, 1);
+    assert!(token > 0);
+    assert!(state.apple.checking.is_none());
+    assert!(state.apple.recheck_retry_pending());
+    assert_eq!(state.apple.checked_epoch, 8);
+    assert!(!state.apple.live_verified(true, Some(9)));
+    assert!(!state.apple.display_unverified(true));
+    assert_eq!(state.phase.total(), Some(1));
+    assert_eq!(state.selection, vec!["apple-photo/keep".to_string()]);
+    assert_eq!(state.pending_scroll_y, Some(180.0));
+
+    // 权限变化/撤权：清空旧网格、选区与滚动并重新扫描，遮挡立即生效。
+    state.prepare_apple_rescan("apple");
+    assert!(state.apple.display_unverified(true));
+    assert_eq!(state.phase.total(), None);
+    assert!(state.selection.is_empty());
+    assert_eq!(state.pending_scroll_y, None);
+    assert!(!state.apple.recheck_retry_pending());
+}

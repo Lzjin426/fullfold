@@ -402,10 +402,50 @@ export function feishuDocTitle(doc: Document): string {
 
 export interface FeishuDocModel {
   title: string;
+  author: string | null;
+  authorAvatarUrl: string | null;
   markdown: string;
   text: string;
   blockCount: number;
   images: FeishuDocImage[];
+}
+
+/** 文档作者与头像：只认作者元数据/头像命名节点，拿不到时缺省。 */
+function feishuAuthorInfo(doc: Document, base: string): {
+  author: string | null;
+  authorAvatarUrl: string | null;
+} {
+  const author =
+    textOf(
+      doc.querySelector(
+        '.docx-page-block [data-testid*="user-name"], .docx-page-block .docx-user-name, .docx-page-block .user-info .name',
+      ),
+    ) ||
+    (doc.querySelector('meta[name="author"]')?.getAttribute('content') ?? '').trim() ||
+    null;
+  let authorAvatarUrl: string | null = null;
+  for (const node of Array.from(
+    doc.querySelectorAll(
+      '.docx-page-block [class*="author" i] img, .docx-page-block [class*="owner" i] img, .docx-page-block .user-info img, .docx-page-block [class*="doc-header" i] img[class*="avatar" i], .docx-page-block img[class*="avatar" i], .docx-page-block [class*="avatar" i] img',
+    ),
+  )) {
+    if (node.closest('[class*="comment" i], [class*="mention" i], .docx-text-block, .docx-bullet-block, .docx-ordered-block')) {
+      continue;
+    }
+    const img = node.tagName.toLowerCase() === 'img' ? node : node.querySelector('img');
+    if (!img) continue;
+    for (const attr of ['src', 'data-src']) {
+      const raw = (img.getAttribute(attr) ?? '').trim();
+      if (!raw || /^(data:|blob:)/i.test(raw)) continue;
+      const url = absoluteUrl(raw, base);
+      if (/^https?:/i.test(url)) {
+        authorAvatarUrl = url;
+        break;
+      }
+    }
+    if (authorAvatarUrl) break;
+  }
+  return { author, authorAvatarUrl };
 }
 
 /** 解析 docx 正文模型；页面上没有 docx 编辑器时返回 null。 */
@@ -429,6 +469,7 @@ export function parseFeishuDoc(doc: Document, pageUrl: string): FeishuDocModel |
     seen.add(image.url);
     images.push(image);
   }
+  const authorInfo = feishuAuthorInfo(doc, base);
   const markdown = [`# ${title}`, ...parts].join('\n\n').trim();
   const text = markdown
     .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
@@ -436,14 +477,23 @@ export function parseFeishuDoc(doc: Document, pageUrl: string): FeishuDocModel |
     .replace(/[`#>*_~|]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
-  return { title, markdown, text, blockCount, images };
+  return {
+    title,
+    author: authorInfo.author,
+    authorAvatarUrl: authorInfo.authorAvatarUrl,
+    markdown,
+    text,
+    blockCount,
+    images,
+  };
 }
 
 function renderFeishuArticle(model: FeishuDocModel, pageUrl: string): ExtractedArticle {
   const sourceUrl = cleanFeishuUrl(pageUrl);
   return {
     title: model.title,
-    author: null,
+    author: model.author,
+    ...(model.authorAvatarUrl ? { authorAvatarUrl: model.authorAvatarUrl } : {}),
     published_at: null,
     excerpt: model.text.slice(0, 120) || null,
     site: 'feishu.cn',
@@ -538,7 +588,7 @@ export const feishuSiteAdapter: SiteAdapter = {
     return {
       pageUrl: url,
       pageTitle: model.title,
-      author: null,
+      author: model.author,
       sourceUrl,
       images,
     };

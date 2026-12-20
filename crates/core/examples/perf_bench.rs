@@ -618,6 +618,7 @@ fn ingest_bench(backend: &Fullfold, images: usize) -> serde_json::Value {
         folders: Vec::new(),
         note: String::new(),
         site_icon: None,
+        author_avatar: None,
     };
     let started = Instant::now();
     let report = backend
@@ -1213,6 +1214,7 @@ fn trash_bench(dir: &Path, images: usize, articles: usize) -> serde_json::Value 
             folders: Vec::new(),
             note: String::new(),
             site_icon: None,
+            author_avatar: None,
         };
         let report = backend.save_capture(&payload, &mut |_| {}).expect("回收站文章入库失败");
         created.extend(report.items);

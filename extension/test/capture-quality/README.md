@@ -1,6 +1,6 @@
 # X / 小红书剪藏质量离线样本库
 
-基线：`bfdab58`。范围仅限 Fullfold 浏览器扩展的 X 与小红书剪藏质量检查，不改 popup、版本文件、生产提取器或桌面应用。样本均为合成、去隐私化最小 DOM / 主世界状态；离线自动检查在 jsdom 中运行，真扩展入口联调在隔离 headless Chromium 中经本地样本服务器进入隔离桥与临时图库。两条线都不访问真实站点、不读取真实账户、不把截图或私人数据写入 git。
+基线：`bfdab58`。范围覆盖 Fullfold 浏览器扩展的 X、小红书与多站点（少数派 / 掘金 / CSDN / B 站 / Unsplash / 微博 / 通用技术博客 / 知乎 / 微信公众号 / YouTube 通用路径）剪藏质量检查；不改 popup、版本文件或桌面应用，真实样本暴露的提取器缺陷会同步修复并固化回归。样本均为合成、去隐私化最小 DOM / 主世界状态；离线自动检查在 jsdom 中运行，真扩展入口联调在隔离 headless Chromium 中经本地样本服务器进入隔离桥与临时图库。两条线都不访问真实站点、不读取真实账户、不把截图或私人数据写入 git。
 
 ## 三条验证线严格分开
 
@@ -40,6 +40,10 @@
 - `privacy-identifiers.mjs` / `privacy-identifiers.quality.test.ts`：从运行环境与工作树路径动态提取本机用户标识（安全小写与字面匹配，不硬编码用户名），覆盖落盘 `item.json` 与证据文本两处隐私检测的离线合成检查。
 - `real-network-authorized.json`：实网样本授权清单（当前 `enabled: false`、`samples: []`；含核对结论与最小待授权样本需求）。
 - `run.sh`：只跑本目录离线定向检查的脚本。
+- `multisite-fixtures.ts`：多站点去隐私化最小离线样本库（结构/类名/懒加载字段/主世界状态/噪音来自真实采样，文本与链接全部为 alice/bob/example 占位）。
+- `multisite.quality.test.ts`：多站点离线断言（少数派 / 掘金 / CSDN / B 站视频与 opus / Unsplash / 微博 / 通用技术博客 / 知乎 / 微信公众号 / YouTube 通用路径）。
+- `live-urls.json`：公开可访问的实网复跑网址清单（不含 Cookie、Token、私人协作域名或私人账号凭据）。
+- `run-live-urls.mjs`：一键抓取公开清单 → 提取体检（默认）/ 推送隔离 Fullfold Dev 库（`--push-dev`）。
 
 ## 重跑定向检查
 
@@ -51,6 +55,63 @@ npm ci   # 仅首次缺少 extension/node_modules 时需要
 ```
 
 不修改 `package.json`（属于版本/脚本文件），因此不新增 npm script；脚本只调用现有 Vitest。
+
+## 多站点离线样本库与公开网址一键复跑
+
+### 平时离线回归（不联网，随 npm test / CI 自动跑）
+
+```bash
+cd extension
+./test/capture-quality/run.sh
+# 只看多站点样本：
+./node_modules/.bin/vitest run test/capture-quality/multisite.quality.test.ts
+```
+
+多站点离线样本场景（`scenarios.ts` 同样登记，`offlineCheck: automated-vitest`、`network: false`）：
+
+| 场景 ID | 平台 | 离线检查重点 |
+|---|---|---|
+| `multisite-sspai-article` | 少数派 | 现网 `img.ss__user__avatar` 头像、日期与懒加载正文图；充电卡片/评论/延伸阅读隔离 |
+| `multisite-juejin-article` | 掘金 | 代码块语言与正文；现网 `jj-comment-list-container` 评论容器、`action-bar` 操作条与弹窗隔离 |
+| `multisite-csdn-article` | CSDN | `income-author` 头像/时间；章节标题引用壳与嵌套加粗清洗；固定作者条与红包弹层过滤 |
+| `multisite-bilibili-video` | B 站 | 主世界 `video` 元数据、封面/简介；播放器错误提示浮层与评论噪音不进正文 Markdown |
+| `multisite-bilibili-opus` | B 站 | opus 正文只取 `.opus-module-content`；外壳标题/作者/话题/版权条与投币弹窗隔离 |
+| `multisite-unsplash-photo` | Unsplash | 单张主图升级、摄影师/头像提取、相关推荐隔离（无快照） |
+| `multisite-weibo-video` | 微博 | `card-video`/`mwb-video` 视频卡识别、`h5.sinaimg.cn` 静态图标过滤、`12-18` 短日期解析 |
+| `multisite-generic-blog` | 通用 | 标题干净、段落与代码块顺序；页头页脚站点图标不进正文 Markdown |
+| `multisite-zhihu-question` | 知乎 | 标题通知前缀剥离、作者零宽字符清理、懒加载原图升级与评论区隔离 |
+| `multisite-wechat-article` | 微信公众号 | 元信息/懒加载图与正文；摘要剥离图片/链接 URL |
+| `multisite-youtube-video` | 通用（YouTube） | 通用路径保留标题/作者/日期且不崩溃；无文字简介时正文为空属已知边界 |
+
+### 一键跑公开网址清单（抓取 → 提取体检）
+
+会通过 `ego-browser` 逐个打开 `live-urls.json` 的公开页面（`omitted` 字段说明未收录的平台与原因），把活页 DOM 写到系统临时目录（仓库外），再调用 `test/testset.real.test.ts` 产出每站 `baseline/result.json` 与 `baseline/content.md`，最后写出 `report.md` 与 `summary.json`：
+
+```bash
+cd extension
+node test/capture-quality/run-live-urls.mjs
+# 单条复跑：
+node test/capture-quality/run-live-urls.mjs --only zhihu-question
+# 指定仓库外输出目录：
+node test/capture-quality/run-live-urls.mjs --out /tmp/fullfold-live-check
+```
+
+- 遇到验证码、登录墙或反爬提示会标记 `skipped-gated` 并继续下一条，**不点击、不绕过、不等待验证**。
+- 输出目录默认是系统临时目录且强制位于仓库外，验收后可直接删除；不要把真实抓取产物提交进 git。
+- Pinterest 单页会跳转到登录态首页（登录墙），公开清单未收录；飞书公开文档需登录且属于门禁私有协作域名，未纳入公开清单。小红书笔记详情需要短时效分享参数（去掉会跳 404），按不把 Token 写入仓库的红线未写入 `live-urls.json`，保留在离线样本与既有 `x.quality.test.ts` / `xiaohongshu.quality.test.ts` 覆盖。
+
+### 一键推送到隔离 Fullfold Dev 库（可选）
+
+在提取体检之外，把提取出的真实文章载荷批量 `POST` 到隔离的 Fullfold Dev 桥（只允许 `47810–47819`，拒绝正式版 `47800–47809`；令牌只从环境变量/参数读取，不落盘、不打印；不读写真实设置目录）：
+
+```bash
+cd extension
+FULLFOLD_DEV_BRIDGE_PORT=47810 \
+FULLFOLD_DEV_BRIDGE_TOKEN='<从 Fullfold Dev 设置里取得的一次性配对令牌>' \
+  node test/capture-quality/run-live-urls.mjs --push-dev
+```
+
+也可用 `--dev-port 47810 --dev-token ...` 传入；同样支持 `--only` / `--out`。推送结果会追加写到同一份 `report.md` / `summary.json`，随后在 Fullfold Dev 中直接打开条目肉眼验收排版。
 
 ## 真扩展入口本地样本联调（非实网）
 

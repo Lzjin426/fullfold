@@ -57,7 +57,8 @@ fn capture_images_and_article_are_forwarded() {
         "kind": "article",
         "source": {"url": "https://example.com/post", "title": "文章", "site": "example.com"},
         "article": {"markdown": "# 文章\n\n正文", "html": "<h1>文章</h1>", "text": "正文", "reading_min": 3},
-        "site_icon": "data:image/png;base64,iVBORw0KGgo="
+        "site_icon": "data:image/png;base64,iVBORw0KGgo=",
+        "author_avatar": "data:image/png;base64,iVBORw0KGgo="
     }))
     .unwrap();
     let (status, _) = request(addr, "POST", "/v1/capture", Some(&token), Some(&article));
@@ -81,6 +82,12 @@ fn capture_images_and_article_are_forwarded() {
         "站点图标必须原样透传给核心库"
     );
     assert_eq!(first.site_icon, None, "旧载荷没有 site_icon 时为 None");
+    assert_eq!(
+        second.author_avatar.as_deref(),
+        Some("data:image/png;base64,iVBORw0KGgo="),
+        "作者头像必须原样透传给核心库"
+    );
+    assert_eq!(first.author_avatar, None, "旧载荷没有 author_avatar 时为 None");
 }
 
 #[test]

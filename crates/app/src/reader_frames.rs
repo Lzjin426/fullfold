@@ -389,6 +389,22 @@ pub(crate) fn hydrate_with_extra_images(
     HashMap::new()
 }
 
+/// 是否需要生成静态首帧副本：动图、APNG（含 `.png`）与头不完整的容器都预处理；
+/// 静态 WebP/AVIF/PNG 不额外生成，走原图有界路径。
+#[cfg(not(target_family = "wasm"))]
+fn needs_static_frame(source: &Path, ext: &str) -> bool {
+    if crate::media_sniff::ext_is_always_animated(ext) {
+        return true;
+    }
+    if !crate::media_sniff::ext_needs_sniff(ext) {
+        return false;
+    }
+    !matches!(
+        crate::animated_images::cached_animated_probe(source).map(|probe| probe.state),
+        Some(crate::media_sniff::AnimationState::Static)
+    )
+}
+
 #[cfg(not(target_family = "wasm"))]
 fn scan_local_overrides(
     markdown: &str,
@@ -405,11 +421,12 @@ fn scan_local_overrides(
         if !source.is_file() {
             continue;
         }
+        crate::animated_images::invalidate_animated_probe(&source);
         let ext = source
             .extension()
             .and_then(|e| e.to_str())
             .unwrap_or_default();
-        let animated = crate::is_animated_ext(ext);
+        let animated = needs_static_frame(&source, ext);
         if !animated && !oversized_static(&source) {
             continue;
         }
@@ -555,11 +572,12 @@ pub(crate) fn hydrate_with_extra_images(
         if !source.is_file() {
             continue;
         }
+        crate::animated_images::invalidate_animated_probe(&source);
         let ext = source
             .extension()
             .and_then(|e| e.to_str())
             .unwrap_or_default();
-        let animated = crate::is_animated_ext(ext);
+        let animated = needs_static_frame(&source, ext);
         if !animated && !oversized_static(&source) {
             continue;
         }

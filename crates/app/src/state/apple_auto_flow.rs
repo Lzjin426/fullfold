@@ -439,7 +439,8 @@ pub(crate) struct AppleAutoContext {
     pub(crate) apple_active: bool,
     pub(crate) phase_ready: bool,
     pub(crate) permission_can_read: bool,
-    pub(crate) content_unverified: bool,
+    /// 严格活动核验闸门：前台激活、当前代际已核验、权限可读且不在复核在途。
+    pub(crate) live_verified: bool,
 }
 
 pub(crate) fn apple_auto_context_allowed(ctx: &AppleAutoContext) -> bool {
@@ -452,7 +453,7 @@ pub(crate) fn apple_auto_context_allowed(ctx: &AppleAutoContext) -> bool {
         && ctx.apple_active
         && ctx.phase_ready
         && ctx.permission_can_read
-        && !ctx.content_unverified
+        && ctx.live_verified
 }
 
 /// 把本地 Apple 缩略图的错误哨兵落到独立状态：云端/永久/可恢复分开，不互相冒充。

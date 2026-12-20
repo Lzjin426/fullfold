@@ -123,7 +123,7 @@ export const XHS_SINGLE_SOURCE_URL = `https://www.xiaohongshu.com/explore/${SING
 export const XHS_SINGLE_PAGE_TITLE = '单图笔记 / 小红书';
 export const XHS_SINGLE_TITLE = '单图笔记：周末散步';
 export const XHS_SINGLE_DESC = '第一段正文，单图也要保留完整。\n#散步[话题]# 很简单';
-export const XHS_SINGLE_CLEAN_DESC = '第一段正文，单图也要保留完整。\n#散步 很简单';
+export const XHS_SINGLE_CLEAN_DESC = '第一段正文，单图也要保留完整。\n很简单';
 export const XHS_SINGLE_AUTHOR = AUTHOR;
 export const XHS_SINGLE_TAGS = ['散步'] as const;
 export const XHS_SINGLE_IMAGES = ['https://sns-webpic-qc.xhscdn.com/single-one.jpg'] as const;
@@ -158,7 +158,7 @@ export const XHS_MULTI_URL = `https://www.xiaohongshu.com/explore/${MULTI_ID}?xs
 export const XHS_MULTI_PAGE_TITLE = '多图顺序 / 小红书';
 export const XHS_MULTI_TITLE = '多图顺序与缺图';
 export const XHS_MULTI_DESC = '四张有效图按序保留，缺图与重复不占位。\n#样例[话题]#';
-export const XHS_MULTI_CLEAN_DESC = '四张有效图按序保留，缺图与重复不占位。\n#样例';
+export const XHS_MULTI_CLEAN_DESC = '四张有效图按序保留，缺图与重复不占位。';
 export const XHS_MULTI_IMAGES = [
   'https://sns-webpic-qc.xhscdn.com/order-one.jpg',
   'https://sns-webpic-qc.xhscdn.com/order-two-dft.jpg!nd_dft_wlteh_webp_3',
@@ -239,8 +239,8 @@ export const XHS_UNTITLED_PAGE_TITLE = '无标题笔记 / 小红书';
 export const XHS_UNTITLED_DESC =
   '没有标题的笔记，第一行就是开头，也会作为条目标题。\n第二段补充细节，仍留在正文里。\n#无题[话题]#';
 export const XHS_UNTITLED_CLEAN_DESC =
-  '没有标题的笔记，第一行就是开头，也会作为条目标题。\n第二段补充细节，仍留在正文里。\n#无题';
-export const XHS_UNTITLED_TITLE_FALLBACK = XHS_UNTITLED_CLEAN_DESC.slice(0, 40);
+  '没有标题的笔记，第一行就是开头，也会作为条目标题。\n第二段补充细节，仍留在正文里。';
+export const XHS_UNTITLED_TITLE_FALLBACK = '没有标题的笔记，第一行就是开头，也会作为条目标题。';
 export const XHS_UNTITLED_IMAGE = 'https://sns-webpic-qc.xhscdn.com/untitled-one.jpg';
 
 export function buildXhsUntitledMainWorld(): Record<string, unknown> {

@@ -188,6 +188,7 @@ mod menu_more;
 mod menu_folder;
 mod menu;
 mod dialog;
+pub(crate) mod recapture_dialog;
 
 
 

@@ -34,6 +34,7 @@ describe('Unsplash 适配', () => {
     expect(parsed?.items[0]?.url).toContain('photo-123');
     expect(parsed?.items[0]?.url).not.toContain('w=400');
     expect(parsed?.items[0]?.url).toContain('ixid=abc');
+    expect(parsed?.authorAvatarUrl).toBe('https://images.unsplash.com/profile-1?w=64');
   });
 
   it('Modal 弹层优先，不混入背景瀑布流', () => {

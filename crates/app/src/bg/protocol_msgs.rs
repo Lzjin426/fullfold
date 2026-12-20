@@ -450,6 +450,19 @@ pub enum Msg {
         duplicates: usize,
         kind: CaptureKind,
     },
+    /// 检测到旧剪藏有更新或触发重抓：弹出差异与批注保留询问弹窗让用户选择覆盖或新建。
+    RecapturePrompt {
+        item_id: ItemId,
+        item_title: String,
+        payload: CapturePayload,
+        preview: fullfold_core::recapture::RecapturePreview,
+    },
+    /// 重抓覆盖或新建已执行完成。
+    RecaptureApplied {
+        item_id: ItemId,
+        choice: fullfold_core::recapture::RecaptureChoice,
+        result: std::result::Result<CaptureReport, String>,
+    },
     /// 粘贴链接秒存完成。
     VideoIntakeDone {
         result: std::result::Result<VideoIntakeNotice, String>,

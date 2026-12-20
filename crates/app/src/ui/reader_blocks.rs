@@ -634,6 +634,10 @@ pub(crate) fn register_reader_blocks(
     content_w: f32,
 ) -> MarkdownExtensions {
     let ext = register_callouts(ext)
+        .plugin(crate::ui::reader_video_group::VideoGroupPlugin::new(
+            weak.clone(),
+            content_w,
+        ))
         .plugin(crate::ui::reader_video::VideoBlockPlugin::new(
             weak,
             content_w,

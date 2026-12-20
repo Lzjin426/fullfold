@@ -40,6 +40,7 @@ impl AppView {
             dir: meta.as_ref().and_then(|m| m.dir.clone()),
             cover: meta.as_ref().and_then(|m| m.cover.clone()),
             markdown: None,
+            image_overrides: None,
             error: None,
             anim: Tween::new(0.0),
             closing: false,
@@ -60,6 +61,52 @@ impl AppView {
             let now = Instant::now();
             rd.anim.retarget(0.0, OVERLAY_OUT_MS, Curve::EaseIn, now);
         }
+    }
+
+    /// 旧阅读叠层：正文与条目目录都就绪后，后台预处理动图首帧和超大静态图，
+    /// 让图片源显示静态首帧而非透明占位（绝不把动图原件直连 GPUI）。
+    pub(crate) fn ensure_reader_image_overrides(&mut self, cx: &mut Context<Self>) {
+        let Some(rd) = self.reader.as_ref() else {
+            return;
+        };
+        if rd.image_overrides.is_some() {
+            return;
+        }
+        let (Some(dir), Some(markdown)) = (rd.dir.clone(), rd.markdown.clone()) else {
+            return;
+        };
+        let Some(root) = self.lib.as_ref().map(|lib| lib.root.clone()) else {
+            return;
+        };
+        let cache = crate::reader_frames::cache_dir(&root);
+        let id = rd.id.clone();
+        // 先置空映射标记为已排队，避免 ArticleMeta / ArticleDoc 先后到达时重复派发。
+        if let Some(rd) = &mut self.reader {
+            rd.image_overrides = Some(HashMap::new());
+        }
+        let bg = cx.background_executor().clone();
+        let task = cx.spawn(async move |this, cx| {
+            let md = markdown.clone();
+            let dir_bg = dir.clone();
+            let overrides = bg
+                .spawn(async move { crate::reader_frames::hydrate(&md, &dir_bg, &cache) })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                if let Some(rd) = &mut app.reader
+                    && rd.id == id
+                {
+                    if rd.dir.as_ref() == Some(&dir)
+                        && rd.markdown.as_deref() == Some(markdown.as_str())
+                    {
+                        rd.image_overrides = Some(overrides);
+                    } else {
+                        rd.image_overrides = None;
+                    }
+                    cx.notify();
+                }
+            });
+        });
+        task.detach();
     }
 
     /// 来源行：站点 · 作者 · 日期（缺项跳过）。

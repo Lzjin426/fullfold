@@ -19,7 +19,11 @@ use super::state::ViewerSurface;
 /// 画布内容来源：图库/Quiet 预览资源，或单图灯箱本地路径/URL。
 pub(crate) enum ViewerAsset {
     Preview(PreviewAssetState),
-    Path(PathBuf),
+    /// 单图灯箱本地路径 + 可选静态首帧回退（动图原件使用）。
+    Path {
+        path: PathBuf,
+        fallback: Option<PathBuf>,
+    },
 }
 
 /// 一次画布渲染的配置（由各入口按自身卡片/容器语义填充）。
@@ -45,6 +49,7 @@ impl AppView {
     pub(crate) fn render_image_viewer_canvas(
         &mut self,
         config: ImageViewerCanvas,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let p = self.palette;
@@ -64,7 +69,7 @@ impl AppView {
         let shadow = config.image_shadow && !overflowing && !oversized;
 
         let image_bg = match &config.asset {
-            ViewerAsset::Preview(PreviewAssetState::Ready { .. }) | ViewerAsset::Path(_) => {
+            ViewerAsset::Preview(PreviewAssetState::Ready { .. }) | ViewerAsset::Path { .. } => {
                 crate::palette::transparent()
             }
             ViewerAsset::Preview(_) => mix(config.placeholder_colors.0, config.placeholder_colors.1, 0.25),
@@ -73,18 +78,14 @@ impl AppView {
         // 绝对定位坐标：中心对齐 + pan，绝不进入 flex 主轴参与压缩。
         let x = (vp.rect.w - content_w) * 0.5 + pan.0 + config.image_offset_x;
         let y = (vp.rect.h - content_h) * 0.5 + pan.1;
+        let cache = self.library.image_cache.clone();
         let inner: AnyElement = match config.asset {
-            ViewerAsset::Preview(asset) => {
-                self.preview_asset_card(asset, radius, config.reveal.clone(), cx)
-                    .into_any_element()
+            ViewerAsset::Preview(asset) => self
+                .preview_asset_card(asset, radius, config.reveal.clone(), &config.id, window, cx)
+                .into_any_element(),
+            ViewerAsset::Path { path, fallback } => {
+                ready_path_card(path, fallback, radius, &cache, window, cx).into_any_element()
             }
-            ViewerAsset::Path(path) => ready_path_card(
-                path,
-                radius,
-                &self.library.image_cache,
-                cx,
-            )
-            .into_any_element(),
         };
 
         let native_detail_drag = surface == ViewerSurface::Overlay
@@ -248,10 +249,39 @@ impl AppView {
 /// 单图灯箱（阅读器/快照/URL）原图卡片：与图库 Ready 态一致的圆角与加载方式。
 fn ready_path_card(
     path: PathBuf,
+    fallback: Option<PathBuf>,
     radius: f32,
     cache: &Entity<crate::image_cache::BudgetedImageCache>,
-    _cx: &mut Context<AppView>,
+    window: &mut Window,
+    cx: &mut Context<AppView>,
 ) -> Div {
+    let mut path = path;
+    if crate::animated_images::needs_static_fallback(&path) {
+        if let Some(static_path) = fallback.clone() {
+            path = static_path;
+        }
+    }
+    if let Some(animated) = crate::ui::animated_image::animated_or_none(
+        window,
+        cx,
+        &format!("lightbox:{}", path.display()),
+        Some(path.clone()),
+        fallback.clone(),
+        ObjectFit::Contain,
+        radius,
+        true,
+    ) {
+        return div().relative().size_full().child(animated);
+    }
+    if crate::animated_images::needs_static_fallback(&path) {
+        // 动效 AVIF / 未知容器无安全首帧：不直连 GPUI `img(原件)`。
+        return div().relative().size_full().child(
+            img(crate::ui::animated_image::placeholder_image_source())
+                .absolute()
+                .inset_0()
+                .size_full(),
+        );
+    }
     div().relative().size_full().child(
         crate::ui::widgets::asset_img(path)
             .absolute()

@@ -299,7 +299,7 @@ impl AppView {
             let hover = self.hover_value(key);
             let is_quiet = matches!(self.navigation.nav, NavSel::QuietRepo(_));
             let is_apple = self.is_apple_repo_active();
-            let total = if self.apple_content_unverified() {
+            let total = if self.apple_display_unverified() {
                 "—".to_string()
             } else if is_quiet {
                 let count = if self.quiet.folder_filter.active() {

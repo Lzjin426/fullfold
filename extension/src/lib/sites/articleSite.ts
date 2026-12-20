@@ -24,6 +24,8 @@ export interface ArticleSiteConfig {
   /** 正文容器选择器，按优先级取第一个有文字的。 */
   contentSelectors: string[];
   titleSelectors: string[];
+  /** 作者头像候选（img 或其容器）；只取 http(s) 头像地址。 */
+  avatarSelectors?: string[];
   /** doc.title / og:title 兜底时剥掉的站点后缀。 */
   titleSuffixes?: RegExp[];
   authorSelectors: string[];
@@ -48,6 +50,7 @@ export interface ArticleSiteConfig {
 export interface ArticleSiteContent {
   title: string;
   author: string | null;
+  authorAvatarUrl: string | null;
   publishedAt: string | null;
   /** 已清洗、已绝对化图片的正文克隆（游离节点，交给调用方 adopt）。 */
   content: Element;
@@ -177,6 +180,27 @@ export function pickArticleAuthor(doc: Document, config: ArticleSiteConfig): str
   return null;
 }
 
+/** 作者头像：按配置选择器找 img，兼容懒加载属性，只接受 http(s)。 */
+export function pickArticleAvatar(
+  doc: Document,
+  config: ArticleSiteConfig,
+  base: string,
+): string | null {
+  for (const selector of config.avatarSelectors ?? []) {
+    for (const node of Array.from(doc.querySelectorAll(selector))) {
+      const img = node.tagName.toLowerCase() === 'img' ? node : node.querySelector('img');
+      if (!img) continue;
+      for (const attr of ['src', 'data-src', 'data-original']) {
+        const value = img.getAttribute(attr) ?? '';
+        if (!value || /^(data:|blob:)/i.test(value)) continue;
+        const resolved = absoluteHttpUrl(value, base);
+        if (resolved) return resolved;
+      }
+    }
+  }
+  return null;
+}
+
 export function pickArticleDate(doc: Document, config: ArticleSiteConfig): string | null {
   if (config.dateFromDoc) {
     const value = config.dateFromDoc(doc);
@@ -247,6 +271,7 @@ export function parseArticleSiteContent(
   return {
     title: title || config.siteLabel,
     author: pickArticleAuthor(doc, config),
+    authorAvatarUrl: pickArticleAvatar(doc, config, base),
     publishedAt: pickArticleDate(doc, config),
     content,
     images,
@@ -333,6 +358,7 @@ function renderArticleSiteArticle(
     inlineImages: parsed.images,
     wordCount: markdown.length,
     sourceUrl: cleanArticleSiteUrl(pageUrl),
+    ...(parsed.authorAvatarUrl ? { authorAvatarUrl: parsed.authorAvatarUrl } : {}),
   };
 }
 

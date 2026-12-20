@@ -12,7 +12,7 @@ use crate::*;
 impl AppView {
     /// 按需在后台读取当前授权范围内的用户相簿与「最近添加」；已在当前会话加载或加载中时不重复触发。
     pub(crate) fn request_apple_albums(&mut self, force: bool) {
-        if !self.quiet.apple.permission.can_read() || self.apple_content_unverified() {
+        if !self.apple_requests_allowed() {
             return;
         }
         if !force && (self.quiet.apple.albums_loaded || self.quiet.apple.albums_loading) {
@@ -118,7 +118,7 @@ impl AppView {
 
     /// 进入或恢复 Apple 照片页时若标脏或尚未加载，则按需触发一次批量查询。
     pub(crate) fn ensure_apple_imported_fresh(&mut self) {
-        if !self.quiet.apple.permission.can_read() || self.apple_content_unverified() {
+        if !self.apple_requests_allowed() {
             return;
         }
         if self.quiet.apple.imported_dirty

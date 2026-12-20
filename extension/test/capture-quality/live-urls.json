@@ -1,0 +1,162 @@
+{
+  "schemaVersion": 1,
+  "kind": "fullfold-public-live-urls",
+  "description": "公开可访问的多站点提取体检网址清单（只放公开页面 URL；不含 Cookie、Token、私人协作链接或账号凭据）。实际抓取由 run-live-urls.mjs 在仓库外临时目录执行。",
+  "urls": [
+    {
+      "id": "x-multi-image",
+      "platform": "x",
+      "url": "https://x.com/robjama/status/2134044439832084826",
+      "check": [
+        "正文与多图顺序",
+        "作者/头像/时间",
+        "互动条与评论噪音"
+      ]
+    },
+    {
+      "id": "x-media-mixed",
+      "platform": "x",
+      "url": "https://x.com/OpenCils/status/2134359093574087066",
+      "check": [
+        "视频帖识别与封面",
+        "正文完整性",
+        "无评论噪音"
+      ]
+    },
+    {
+      "id": "x-link-card",
+      "platform": "x",
+      "url": "https://x.com/dingyi/status/2134467824014004471",
+      "check": [
+        "链接卡片标题/描述/配图",
+        "标题截断与作者信息"
+      ]
+    },
+    {
+      "id": "sspai-article",
+      "platform": "sspai",
+      "url": "https://sspai.com/post/121048",
+      "check": [
+        "标题/作者/头像/日期",
+        "正文与配图",
+        "评论区/延伸阅读/充电卡片噪音"
+      ]
+    },
+    {
+      "id": "juejin-article",
+      "platform": "juejin",
+      "url": "https://juejin.cn/post/7701637989948784659",
+      "check": [
+        "标题/作者/日期",
+        "正文与签名配图",
+        "评论/操作条/侧栏噪音"
+      ]
+    },
+    {
+      "id": "csdn-article",
+      "platform": "csdn",
+      "url": "https://blog.csdn.net/blogdevteam/article/details/126135357",
+      "check": [
+        "标题/作者/头像/日期",
+        "标题结构清洗",
+        "固定作者条/红包弹层噪音"
+      ]
+    },
+    {
+      "id": "bilibili-video",
+      "platform": "bilibili",
+      "url": "https://www.bilibili.com/video/BV1jdUjzSEkK/",
+      "check": [
+        "标题/UP 主/头像/日期",
+        "视频封面与简介",
+        "播放器错误浮层噪音"
+      ]
+    },
+    {
+      "id": "bilibili-opus",
+      "platform": "bilibili",
+      "url": "https://www.bilibili.com/opus/1278587415881056260",
+      "check": [
+        "opus 正文范围",
+        "标题/作者/日期",
+        "投币弹窗与页面外壳噪音"
+      ]
+    },
+    {
+      "id": "unsplash-photo",
+      "platform": "unsplash",
+      "url": "https://unsplash.com/photos/woman-caring-for-a-calf-vMqO4BHUgG4",
+      "check": [
+        "单张主图",
+        "摄影师与头像",
+        "相关推荐噪音"
+      ]
+    },
+    {
+      "id": "weibo-post",
+      "platform": "weibo",
+      "url": "https://m.weibo.cn/status/5377606965002728",
+      "check": [
+        "视频卡识别与封面",
+        "作者/头像/发布日期",
+        "网页图标与评论噪音"
+      ]
+    },
+    {
+      "id": "generic-rust-blog",
+      "platform": "generic",
+      "url": "https://blog.rust-lang.org/2026/12/18/crates-io-api-crate-versions/",
+      "check": [
+        "标题干净",
+        "正文与代码块顺序",
+        "页头页脚站点图标不进正文"
+      ]
+    },
+    {
+      "id": "zhihu-question",
+      "platform": "zhihu",
+      "url": "https://www.zhihu.com/question/660077479",
+      "check": [
+        "标题无登录态通知前缀",
+        "作者/头像/日期",
+        "回答正文与配图",
+        "评论/侧栏噪音"
+      ]
+    },
+    {
+      "id": "wechat-article",
+      "platform": "wechat",
+      "url": "https://mp.weixin.qq.com/s/Vn0eKvY5AU1DEOrxbOxABQ",
+      "check": [
+        "标题/作者/日期/封面",
+        "懒加载正文图",
+        "摘要不含 URL",
+        "底部隐藏弹层噪音"
+      ]
+    },
+    {
+      "id": "youtube-video",
+      "platform": "generic",
+      "url": "https://www.youtube.com/watch?v=fHX0Dek79JA",
+      "check": [
+        "通用路径元数据（标题/作者/日期）",
+        "不崩溃",
+        "无文字简介时正文为空属已知边界"
+      ]
+    }
+  ],
+  "omitted": [
+    {
+      "platform": "xiaohongshu",
+      "reason": "笔记详情页需要短时效 xsec_token 分享参数；去掉参数的规范 URL 会跳到 404/无法浏览页，按不把 Token 写入仓库的红线未收录，小红书改由离线样本与既有 xhs 测试覆盖。"
+    },
+    {
+      "platform": "pinterest",
+      "reason": "Pin 详情页在未登录会话跳转到 /ideas/ 首页（登录墙），按要求跳过。"
+    },
+    {
+      "platform": "feishu",
+      "reason": "公开文档通常要求登录，且该协作域名属于门禁私有域名，不写入公开网址清单。"
+    }
+  ]
+}

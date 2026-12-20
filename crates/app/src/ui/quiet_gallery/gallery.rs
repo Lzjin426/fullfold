@@ -5,6 +5,12 @@ use crate::masonry::owner_band;
 use crate::{GRID_PAD_X, MASONRY_BAND, MarqueeDrag, TOP_SAFE_H};
 use gpui_kit::component::v_virtual_list;
 
+/// 全局悬浮工具栏只给其它外部只读图库使用：iCloud 照片由自身单行顶栏承载全部控件，
+/// 绝不能再叠加绝对定位工具栏（会盖住视图切换/面包屑/右侧按钮并吞掉点击）。
+pub(crate) fn quiet_global_toolbar_visible(apple_active: bool) -> bool {
+    !apple_active
+}
+
 impl AppView {
     pub(crate) fn render_quiet_gallery(
         &mut self,
@@ -17,8 +23,8 @@ impl AppView {
             // iCloud 时间线使用自己的虚拟行模型，绝不再按普通 Quiet 网格全量排版。
             self.sync_quiet_layout();
         }
-        // iCloud 与其它外部只读图库共享顶层工具栏，云端/权限状态留在时间线内容区。
-        let toolbar = Some(self.render_toolbar(window, cx));
+        let toolbar =
+            quiet_global_toolbar_visible(apple_active).then(|| self.render_toolbar(window, cx));
 
         let mut area = v_flex()
             .relative()
@@ -123,7 +129,7 @@ impl AppView {
 
         // 多选浮动操作条：批量导入所选图片。
         if self.quiet_gallery_active()
-            && !self.apple_content_unverified()
+            && !self.apple_display_unverified()
             && self.quiet.selection.len() > 1
         {
             area = area.child(self.render_quiet_batch_bar(cx));

@@ -170,7 +170,7 @@ pub(super) unsafe fn nsstring_to_string(ptr: *mut Object) -> String {
     }
 }
 
-unsafe fn asset_from_id(local_id: &str) -> *mut Object {
+pub(super) unsafe fn asset_from_id(local_id: &str) -> *mut Object {
     let id = NSString::from_str(local_id);
     let id_obj = &*id as *const NSString as *mut Object;
     let array: *mut Object = unsafe {

@@ -6,7 +6,7 @@ impl AppView {
     // ---------- 高清空格大图预览 ----------
 
     pub fn render_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
-        if self.apple_content_unverified() {
+        if self.apple_display_unverified() {
             return None;
         }
         let mode = self.modal.overlay.as_ref()?.mode;
@@ -23,7 +23,7 @@ impl AppView {
         }
         let index = fx.index.min(total - 1);
         if mode == crate::PreviewMode::QuickLook && !self.preview_media_is_video(index) {
-            return self.render_image_quicklook_overlay(index, total, &fx, cx);
+            return self.render_image_quicklook_overlay(index, total, &fx, window, cx);
         }
         let prog = fx.progress;
         let p = self.palette;
@@ -147,7 +147,7 @@ impl AppView {
                 image_opacity: if fly_active { 0.0 } else { switch_alpha },
             };
             let b = self
-                .render_image_viewer_canvas(viewer, cx)
+                .render_image_viewer_canvas(viewer, window, cx)
                 .size_full()
                 .rounded(px(card_inner_r));
             // 飞行层可越出固定卡片边界，层级在卡内导航/顶栏/底栏控件之下。
@@ -181,6 +181,7 @@ impl AppView {
                         6.0,
                         None,
                         true,
+                        window,
                         cx,
                     ));
                 }

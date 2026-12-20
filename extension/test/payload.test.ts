@@ -210,6 +210,38 @@ describe('capture 载荷构建', () => {
     );
     expect(plain.site_icon).toBeUndefined();
   });
+
+  it('文章载荷独立携带作者头像，不占正文配图清单，未提供时不留字段', () => {
+    const article = {
+      title: '示例文章',
+      author: 'Alice',
+      published_at: null,
+      excerpt: null,
+      site: 'x.com',
+      cover: 'https://pbs.twimg.com/media/pic.jpg',
+      markdown: '正文',
+      html: '',
+      text: '正文',
+      inlineImages: ['https://pbs.twimg.com/media/pic.jpg'],
+      wordCount: 2,
+      authorAvatarUrl: 'https://pbs.twimg.com/profile_images/1/a_normal.jpg',
+    };
+    const withAvatar = buildExtractedArticlePayload(
+      article,
+      { url: 'https://x.com/alice/status/1', title: '示例文章' },
+      {},
+      { authorAvatar: 'data:image/png;base64,iVBORw==' },
+    );
+    expect(withAvatar.author_avatar).toBe('data:image/png;base64,iVBORw==');
+    expect(withAvatar.images.map((image) => image.url)).toEqual(['https://pbs.twimg.com/media/pic.jpg']);
+    const plain = buildExtractedArticlePayload(
+      article,
+      { url: 'https://x.com/alice/status/1', title: '示例文章' },
+      {},
+      { authorAvatar: null },
+    );
+    expect(plain.author_avatar).toBeUndefined();
+  });
 });
 
 describe('正文原位视频载荷（契约 #78）', () => {

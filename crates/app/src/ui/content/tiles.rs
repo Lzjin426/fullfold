@@ -11,6 +11,11 @@ pub(crate) fn tile_size_badge_visible(hovered: bool, is_article: bool) -> bool {
     hovered && !is_article
 }
 
+/// 判断图库卡片是否属于动图（O(1) 扩展名 + 内存探针缓存，零额外磁盘 IO）。
+pub(crate) fn is_animated_tile_ext(ext: &str) -> bool {
+    matches!(ext.to_ascii_lowercase().as_str(), "gif" | "apng")
+}
+
 impl AppView {
     pub(crate) fn tile(
         &mut self,
@@ -223,6 +228,7 @@ impl AppView {
                 })
         };
         // 外部只读结果的来源角标：始终可见，明确来源类型与仓库名。
+        let has_external_badge = external_badge.is_some();
         let base_inner = base_inner.children(external_badge.map(|label| {
             div()
                 .absolute()
@@ -247,9 +253,20 @@ impl AppView {
                 )
         }));
         let multi_selected = selected && self.collection.selection.len() > 1;
+        let is_animated_tile = is_image
+            && (is_animated_tile_ext(&item.ext)
+                || self.library.orig_cache.get(&item.id).is_some_and(|path| {
+                    matches!(
+                        crate::animated_images::cached_animated_probe(path).map(|probe| probe.state),
+                        Some(crate::media_sniff::AnimationState::Animated(_))
+                    )
+                }));
         let can_peek =
             item.origin.is_none() && (is_image || is_video) && self.space == AppSpace::Gallery;
         let inner = base_inner
+            .when(is_animated_tile && !has_external_badge && !multi_selected, |d| {
+                d.child(crate::ui::widgets::animated_corner_badge(7., 7.))
+            })
             .when(multi_selected, |d| {
                 d.child(
                     div()

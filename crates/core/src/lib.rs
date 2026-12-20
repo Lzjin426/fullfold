@@ -38,6 +38,7 @@ pub mod eagle_library;
 #[cfg(not(target_family = "wasm"))]
 pub mod external_tags;
 pub mod quiet_gallery;
+pub mod recapture;
 #[cfg(not(target_family = "wasm"))]
 pub mod quiet_image_size;
 pub mod version;

@@ -1,8 +1,7 @@
 //! Quiet gallery state scoped to the main window.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, atomic::AtomicBool};
 
 use fullfold_core::apple_photos::{ApplePhotosView, PhotoPermission};
 use fullfold_core::config::settings::ExternalRepoKind;
@@ -158,6 +157,8 @@ pub(crate) struct ApplePhotosState {
     pub(crate) checked_epoch: u64,
     /// 当前照片扫描开始时的前台代际。
     pub(crate) scan_epoch: u64,
+    /// 静默复核后台拥塞后的受控退避状态（保留旧网格但严格动作门继续拦截）。
+    pub(crate) recheck_retry: super::apple_preview::AppleRecheckRetry,
     /// (App 前台代际, 扫描代际) 用于合并同一次返回的权限核验。
     pub(crate) checking: Option<(u64, u64)>,
     /// 切回复查延迟提示计时令牌：递增即作废旧计时回调。
@@ -240,7 +241,8 @@ pub(crate) struct ApplePhotosState {
     /// 单行工具栏下拉菜单：浏览方式 / 筛选（其余两个沿用日期与相簿面板状态）。
     pub(crate) arrange_menu_open: bool,
     pub(crate) filter_menu_open: bool,
-    /// 左侧「我的相簿」分区可收起展开；大清单默认收起其余项，避免挤占其他来源。
+    /// 「iCloud 照片」整块子项与「我的相簿」分区展开态；大清单默认收起其余项。
+    pub(crate) sidebar_expanded: bool,
     pub(crate) albums_expanded: bool,
     pub(crate) albums_show_all: bool,
     /// 快捷日期跳转与范围筛选面板是否展开。
@@ -256,7 +258,6 @@ pub(crate) struct ApplePhotosState {
     /// 时间线虚拟列表滚动句柄：退出快看或详情后保留原滚动位置。
     pub(crate) timeline_scroll: VirtualListScrollHandle,
 }
-
 pub(crate) struct QuietState {
     /// Quiet 图库：已导入仓库列表（侧栏条目来源）、当前所处仓库、行模型与缩略图缓存。
     pub(crate) phase: QuietGalleryPhase,

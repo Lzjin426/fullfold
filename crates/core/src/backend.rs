@@ -904,6 +904,38 @@ impl Backend for Fullfold {
         crate::dev_samples::read_manifest(&self.info().root)
     }
 
+    fn find_article_by_source_url(&self, source_url: &str) -> Result<Option<ItemId>> {
+        let norm = article::normalize_url(Some(source_url.trim()));
+        if norm.is_empty() {
+            return Ok(None);
+        }
+        let Some(id) = self.db()?.find_article_by_source_url(&norm)? else {
+            return Ok(None);
+        };
+        if self.locate(&id).map(|loc| loc.trashed).unwrap_or(true) {
+            return Ok(None);
+        }
+        Ok(Some(id))
+    }
+
+    fn preview_article_recapture(
+        &self,
+        existing: &ItemId,
+        payload: &CapturePayload,
+    ) -> Result<crate::recapture::RecapturePreview> {
+        Fullfold::preview_article_recapture(self, existing, payload)
+    }
+
+    fn apply_article_recapture(
+        &self,
+        existing: &ItemId,
+        payload: &CapturePayload,
+        choice: crate::recapture::RecaptureChoice,
+        progress: &mut dyn FnMut(ImportProgress),
+    ) -> Result<CaptureReport> {
+        Fullfold::apply_article_recapture(self, existing, payload, choice, progress)
+    }
+
     fn save_capture(
         &self,
         payload: &CapturePayload,
@@ -2146,6 +2178,7 @@ impl Fullfold {
             inline_images: Vec::new(),
             image_widths: std::collections::BTreeMap::new(),
             site_icon: None,
+            author_avatar: None,
             render: None,
             read: true,
             read_progress: 0.0,
@@ -2409,6 +2442,7 @@ impl Fullfold {
             inline_images: Vec::new(),
             image_widths: std::collections::BTreeMap::new(),
             site_icon: None,
+            author_avatar: None,
             render: render_png.as_ref().map(|_| "files/render.png".to_string()),
             read: true,
             read_progress: 0.0,
@@ -2587,6 +2621,7 @@ impl Fullfold {
             inline_images: Vec::new(),
             image_widths: std::collections::BTreeMap::new(),
             site_icon: None,
+            author_avatar: None,
             render: downloaded.render.as_ref().map(|_| "files/render.png".to_string()),
             read: false,
             read_progress: 0.0,
@@ -2861,6 +2896,12 @@ impl Fullfold {
             }
         }
         let rewritten = prepared.markdown.clone();
+        // 覆盖前自动留存一份旧版备份（单条最多保留最近 3 份），避免误覆盖丢正文或元数据。
+        crate::recapture::backup_article_before_overwrite(&located.dir)?;
+        if !item.highlights.is_empty() {
+            let (reanchored, _) = crate::recapture::reanchor_highlights(&item.highlights, &rewritten);
+            item.highlights = reanchored;
+        }
         atomic_write(&files.join("content.md"), rewritten.as_bytes())?;
         if !article.html.trim().is_empty() {
             let raw = article.html.clone();
@@ -2879,6 +2920,16 @@ impl Fullfold {
             let path = files.join("site-icon.png");
             if atomic_write(&path, &bytes).is_ok() {
                 item.site_icon = Some("files/site-icon.png".to_string());
+            }
+        }
+        if let Some(bytes) = payload
+            .author_avatar
+            .as_deref()
+            .and_then(capture::decode_author_avatar)
+        {
+            let path = files.join("avatar.png");
+            if atomic_write(&path, &bytes).is_ok() {
+                item.author_avatar = Some("files/avatar.png".to_string());
             }
         }
 
@@ -2922,6 +2973,7 @@ impl Fullfold {
         if let Some(excerpt) = clean_option(payload.source.excerpt.as_deref()) {
             item.excerpt = Some(excerpt);
         }
+        item.sha256 = hex_lower(&Sha256::digest(article.markdown.as_bytes()));
         item.reading_min = if article.reading_min > 0 {
             article.reading_min
         } else {
@@ -2983,11 +3035,153 @@ impl Fullfold {
         })
     }
 
+    /// 预演旧剪藏重新抓取的差异与批注保留情况（不写盘、不下载图片），供询问弹窗展示。
+    pub fn preview_article_recapture(
+        &self,
+        existing: &ItemId,
+        payload: &CapturePayload,
+    ) -> Result<crate::recapture::RecapturePreview> {
+        let article = payload
+            .article
+            .as_ref()
+            .ok_or_else(|| CoreError::Unsupported("文章重抓预演缺少 article".to_string()))?;
+        let located = self.locate(existing)?;
+        if located.trashed {
+            return Err(CoreError::Unsupported(
+                "文章在回收站，先恢复再重新抓取".to_string(),
+            ));
+        }
+        let item = read_item_json(&located.dir)?;
+        if item.kind != ItemKind::Article {
+            return Err(CoreError::Unsupported(format!("条目 {existing} 不是文章")));
+        }
+        let old_markdown = fs::read_to_string(located.dir.join("files").join("content.md"))
+            .unwrap_or_default();
+        let old_image_count = crate::recapture::count_markdown_images(&old_markdown);
+        let old_snapshot = crate::recapture::RecaptureSnapshot {
+            title: item.title.clone(),
+            author: item.author.clone(),
+            published_at: item.published_at.clone(),
+            has_author_avatar: item.author_avatar.is_some(),
+            markdown: old_markdown,
+            image_count: old_image_count,
+            video_count: item.videos.len(),
+        };
+        let new_title = {
+            let from_source = payload.source.title.trim();
+            if from_source.is_empty() {
+                article::first_heading(&article.markdown)
+                    .unwrap_or_else(|| item.title.clone())
+            } else {
+                from_source.to_string()
+            }
+        };
+        let new_videos = payload.effective_videos();
+        let new_image_count = crate::recapture::count_markdown_images(&article.markdown);
+        let new_snapshot = crate::recapture::RecaptureSnapshot {
+            title: new_title,
+            author: clean_option(payload.source.author.as_deref()),
+            published_at: clean_option(payload.source.published_at.as_deref()),
+            has_author_avatar: payload
+                .author_avatar
+                .as_deref()
+                .and_then(capture::decode_author_avatar)
+                .is_some(),
+            markdown: article.markdown.clone(),
+            image_count: new_image_count,
+            video_count: new_videos.len(),
+        };
+        Ok(crate::recapture::analyze_recapture(
+            &old_snapshot,
+            &new_snapshot,
+            &item.highlights,
+        ))
+    }
+
+    /// 按用户在询问弹窗中的选择应用重抓结果：覆盖当前剪藏（先备份 + 重锚批注）或另存为一条新剪藏。
+    pub fn apply_article_recapture(
+        &self,
+        existing: &ItemId,
+        payload: &CapturePayload,
+        choice: crate::recapture::RecaptureChoice,
+        progress: &mut dyn FnMut(ImportProgress),
+    ) -> Result<CaptureReport> {
+        if payload.kind != CaptureKind::Article {
+            return Err(CoreError::Unsupported("重抓仅支持文章剪藏".to_string()));
+        }
+        if payload.images.len() > capture::MAX_ARTICLE_IMAGES {
+            return Err(CoreError::Unsupported(format!(
+                "图片数量超过上限 {}",
+                capture::MAX_ARTICLE_IMAGES
+            )));
+        }
+        let article = payload
+            .article
+            .as_ref()
+            .ok_or_else(|| CoreError::Unsupported("文章重抓缺少 article".to_string()))?;
+        if article.markdown.len() > capture::MAX_MARKDOWN_BYTES {
+            return Err(CoreError::Unsupported("文章 Markdown 超过 1MB".to_string()));
+        }
+        if article.html.len() > capture::MAX_HTML_BYTES {
+            return Err(CoreError::Unsupported("文章 HTML 超过 16MB".to_string()));
+        }
+        if let Some(template) = article.template.as_ref() {
+            template.validate_limits().map_err(|error| match error {
+                crate::TemplateLimitError::TooLarge(code) => {
+                    CoreError::Unsupported(format!("模板超过限额：{code}"))
+                }
+                crate::TemplateLimitError::Invalid(code) => {
+                    CoreError::Unsupported(format!("模板结构无效：{code}"))
+                }
+            })?;
+        }
+        let referer = clean_option(Some(payload.source.url.as_str()));
+        let mut resolved: HashMap<String, DownloadResult> = HashMap::new();
+        for (idx, image) in payload.images.iter().enumerate() {
+            let key = capture_image_key(idx, image);
+            if resolved.contains_key(&key) {
+                continue;
+            }
+            let outcome = capture::resolve_image(image, referer.as_deref());
+            resolved.insert(key, outcome);
+        }
+        let _guard = self.write_guard()?;
+        let was_dirty = self.mark_dirty()?;
+        let result = match choice {
+            crate::recapture::RecaptureChoice::Overwrite => {
+                self.refresh_duplicate_article(existing, payload, &resolved, progress)
+            }
+            crate::recapture::RecaptureChoice::CreateNew => {
+                self.capture_article_inner(payload, &resolved, progress, true)
+            }
+        };
+        match result {
+            Ok(report) => {
+                self.finish_mutation(was_dirty)?;
+                Ok(report)
+            }
+            Err(err) => {
+                let _ = self.finish_mutation(was_dirty);
+                Err(err)
+            }
+        }
+    }
+
     fn capture_article(
         &self,
         payload: &CapturePayload,
         resolved: &HashMap<String, DownloadResult>,
         progress: &mut dyn FnMut(ImportProgress),
+    ) -> Result<CaptureReport> {
+        self.capture_article_inner(payload, resolved, progress, false)
+    }
+
+    fn capture_article_inner(
+        &self,
+        payload: &CapturePayload,
+        resolved: &HashMap<String, DownloadResult>,
+        progress: &mut dyn FnMut(ImportProgress),
+        force_new: bool,
     ) -> Result<CaptureReport> {
         let article = payload
             .article
@@ -3007,30 +3201,32 @@ impl Fullfold {
             }
         };
 
-        let mut duplicate = self
-            .db()?
-            .find_article_duplicate(&source_url_norm, &markdown_sha)?;
-        // 强制重抓按来源 URL 兜底：页面内容变了也要原地覆盖已有文章，而不是新建条目。
-        if duplicate.is_none() && payload.refresh {
-            duplicate = self.db()?.find_article_by_source_url(&source_url_norm)?;
-        }
-        if let Some(existing) = duplicate {
-            if payload.refresh {
-                return self.refresh_duplicate_article(&existing, payload, resolved, progress);
+        if !force_new {
+            let mut duplicate = self
+                .db()?
+                .find_article_duplicate(&source_url_norm, &markdown_sha)?;
+            // 强制重抓按来源 URL 兜底：页面内容变了也要原地覆盖已有文章，而不是新建条目。
+            if duplicate.is_none() && payload.refresh {
+                duplicate = self.db()?.find_article_by_source_url(&source_url_norm)?;
             }
-            self.apply_duplicate_article_meta(&existing, payload)?;
-            progress(ImportProgress {
-                done: 1,
-                total: 1,
-                current: title,
-                duplicates: 1,
-                failed: 0,
-            });
-            return Ok(CaptureReport {
-                duplicates: 1,
-                items: vec![existing],
-                ..Default::default()
-            });
+            if let Some(existing) = duplicate {
+                if payload.refresh {
+                    return self.refresh_duplicate_article(&existing, payload, resolved, progress);
+                }
+                self.apply_duplicate_article_meta(&existing, payload)?;
+                progress(ImportProgress {
+                    done: 1,
+                    total: 1,
+                    current: title,
+                    duplicates: 1,
+                    failed: 0,
+                });
+                return Ok(CaptureReport {
+                    duplicates: 1,
+                    items: vec![existing],
+                    ..Default::default()
+                });
+            }
         }
 
         let tags = normalize_tags(&payload.tags);
@@ -3059,6 +3255,16 @@ impl Fullfold {
                     atomic_write(&path, &bytes)
                         .ok()
                         .map(|_| "files/site-icon.png".to_string())
+                });
+            let author_avatar = payload
+                .author_avatar
+                .as_deref()
+                .and_then(capture::decode_author_avatar)
+                .and_then(|bytes| {
+                    let path = staging.join("files").join("avatar.png");
+                    atomic_write(&path, &bytes)
+                        .ok()
+                        .map(|_| "files/avatar.png".to_string())
                 });
             // 内联图片的真实像素尺寸：阅读器据此预留版位，避免图片解码后跳页。
             let mut inline_images: Vec<crate::model::ItemInlineImage> = Vec::new();
@@ -3291,6 +3497,7 @@ impl Fullfold {
                 inline_images,
                 image_widths: std::collections::BTreeMap::new(),
                 site_icon,
+                author_avatar,
                 render: None,
                 read: false,
                 read_progress: 0.0,

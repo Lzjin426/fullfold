@@ -177,7 +177,7 @@ pub(super) fn interactive_image_id(prefix: &str, node: &MarkdownNode) -> Element
 }
 
 /// 纯图片段落改画成整行居中块（含图注）；链接包裹的图片保留原跳转行为，
-/// 未包链接的本地静态图点击打开单图灯箱（动图不接管）。
+/// 未包链接的本地静态图与动图点击打开单图灯箱，动图在灯箱/正文走有界播放。
 /// 传入 `weak` 时启用悬停对称拖拽调宽、宽度百分比持久化与右键恢复默认。
 pub(crate) struct CenteredImagePlugin {
     sizes: HashMap<String, (f32, f32)>,
@@ -207,13 +207,11 @@ impl CenteredImagePlugin {
             show_captions: true,
         }
     }
-
     /// 阅读偏好「显示插图说明」：关闭后不绘制图注，图片本体与宽度拖拽不受影响。
     pub(crate) fn with_captions(mut self, show: bool) -> Self {
         self.show_captions = show;
         self
     }
-
     /// 绑定 AppView，启用图片宽度拖拽与持久化（覆盖层阅读器保持纯居中）。
     pub(crate) fn with_weak(mut self, weak: WeakEntity<AppView>) -> Self {
         self.weak = Some(weak);
@@ -315,27 +313,58 @@ impl MarkdownPlugin for CenteredImagePlugin {
             }
         });
         let base_h = data.height;
-        // 100% 适配宽度：图片外圈要留出折角与热区，舞台不越出内容列以免裁切/横滚。
+        // 单图默认满列展示；图片外圈留出折角与热区，舞台不越出内容列以免裁切/横滚。
         let full_w = if self.content_w.is_finite() && self.content_w >= 1.0 {
-            let max_img_w = (self.content_w - 2.0 * CORNER_STAGE_PAD).max(1.0);
-            base_w.min(max_img_w)
+            (self.content_w - 2.0 * CORNER_STAGE_PAD).max(1.0)
         } else {
-            base_w
+            base_w.max(1.0)
         };
         let full_h = base_h.map(|h| h * full_w / base_w.max(1.0));
         let shown_pct = dragging_pct.unwrap_or(pct);
         let (display_w, display_h) = scaled_image_display_size(full_w, full_h, shown_pct);
+        let radius = crate::palette::RADIUS_CARD;
+        let inner_radius = crate::palette::inner_border_radius(radius, 0.0);
+        let animated = crate::ui::animated_image::animated_or_none(
+            window,
+            cx,
+            &format!("center:{start}:{}", data.dest),
+            self.resolver.local_original_path(&data.dest),
+            self.resolver.static_override(&data.dest),
+            ObjectFit::Contain,
+            radius,
+            false,
+        );
+        let safe_static = || {
+            img(crate::reader_images::safe_static_source(&self.resolver, &data.dest))
+        };
+        let media: AnyElement = if let Some(animated) = animated {
+            animated
+        } else if display_h.is_some() {
+            safe_static()
+                .size_full().object_fit(ObjectFit::Contain)
+                .rounded(px(inner_radius)).into_any_element()
+        } else if self.content_w.is_finite() && self.content_w >= 1.0 {
+            // 极端无尺寸兜底：给绝对宽度（height=Auto），让 GPUI 在 request_layout 按
+            // 安全静态源反算高度（动图/未知容器已由安全图源替换为透明占位）。
+            safe_static()
+                .object_fit(ObjectFit::Contain)
+                .w(px(display_w))
+                .max_w(relative(1.))
+                .rounded(px(inner_radius))
+                .into_any_element()
+        } else {
+            safe_static()
+                .object_fit(ObjectFit::Contain)
+                .max_w(relative(1.))
+                .max_h(px(480.))
+                .rounded(px(inner_radius))
+                .into_any_element()
+        };
         let build_image = || {
-            let image = img(self.resolver.source(&data.dest)).object_fit(ObjectFit::Contain);
-            match display_h {
-                Some(height) => image.w(px(display_w)).h(px(height)),
-                // 极端无尺寸兜底：给绝对宽度（height=Auto），让 GPUI 在 request_layout 按
-                // 原图纵横比精确反算高度，绝不把高撑成原始像素高度制造上下白边。
-                None if self.content_w.is_finite() && self.content_w >= 1.0 => {
-                    image.w(px(display_w)).max_w(relative(1.))
-                }
-                None => image.max_w(relative(1.)).max_h(px(480.)),
-            }
+            div().w(px(display_w))
+                .when_some(display_h, |d, height| d.h(px(height)))
+                .rounded(px(radius)).overflow_hidden()
+                .flex().items_center().justify_center().child(media)
         };
         let image: AnyElement = if let Some(link) = data.link.as_deref() {
             if let Some(target) = resolve_link_url(link, self.base_url.as_deref()) {
@@ -653,7 +682,6 @@ impl AppView {
         clip.image_width_hint = None;
         cx.notify();
     }
-
     /// 根层鼠标移动：驱动当前图片对称缩放并即时预览。
     pub(crate) fn update_image_width_drag(&mut self, x: f32, cx: &mut Context<Self>) -> bool {
         let Some(clip) = &mut self.clip_reader else {

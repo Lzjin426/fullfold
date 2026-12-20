@@ -36,7 +36,7 @@ impl AppView {
         generation: u64,
         cx: &mut Context<Self>,
     ) {
-        if !self.is_apple_repo_active() || !self.apple_content_unverified() {
+        if !self.is_apple_repo_active() || !self.apple_display_unverified() {
             return;
         }
         let active_epoch = crate::platform::apple_photos::active_foreground_epoch();

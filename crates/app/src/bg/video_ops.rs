@@ -65,6 +65,16 @@ impl Drop for VideoDownloadGuard {
     }
 }
 
+/// 命中同来源旧剪藏且需用户决定时立即回给扩展的轻量报告。
+/// 不阻塞等待桌面弹窗（扩展 HTTP 超时 45s，桥等待上限 90s）：告知条目已存在即可。
+fn recapture_prompt_report(item_id: fullfold_core::ItemId) -> CaptureReport {
+    CaptureReport {
+        duplicates: 1,
+        items: vec![item_id],
+        ..Default::default()
+    }
+}
+
 /// 先有界等待下载线程停稳，再同步执行临时文件清理（超时也会兜底清理一次）。
 pub(crate) fn wait_for_video_downloads_and_cleanup(
     tracker: &VideoDownloadTracker,
@@ -89,6 +99,38 @@ impl Worker {
                         let _ = thread::Builder::new()
                             .name("fullfold-capture".into())
                             .spawn(move || {
+                                // 若为文章剪藏且命中已有同来源旧条目，先运行差异与批注保留评估算法：
+                                // 检测到新变化（或显式重抓）时，弹出询问弹窗由用户决定「覆盖当前剪藏」或「新建一个剪藏」。
+                                if payload.kind == CaptureKind::Article
+                                    && let Ok(Some(existing_id)) =
+                                        backend.find_article_by_source_url(&payload.source.url)
+                                    && let Ok(preview) =
+                                        backend.preview_article_recapture(&existing_id, &payload)
+                                    && (preview.has_any_changes() || payload.refresh)
+                                {
+                                    let item_title = backend
+                                        .item(&existing_id)
+                                        .map(|item| item.title)
+                                        .unwrap_or_else(|_| payload.source.title.clone());
+                                    crate::logging::line(
+                                        "info",
+                                        &format!(
+                                            "[recapture] prompt item={} refresh={} changed={}",
+                                            existing_id,
+                                            payload.refresh,
+                                            preview.has_any_changes()
+                                        ),
+                                    );
+                                    let _ = tx.send(Msg::RecapturePrompt {
+                                        item_id: existing_id.clone(),
+                                        item_title,
+                                        payload,
+                                        preview,
+                                    });
+                                    let _ =
+                                        reply.send(Ok(recapture_prompt_report(existing_id)));
+                                    return;
+                                }
                                 let mut noop = |_: ImportProgress| {};
                                 let result = backend.save_capture(&payload, &mut noop).map_err(err);
                                 if let Ok(report) = &result {
@@ -106,6 +148,37 @@ impl Worker {
                     }
                 }
             }
+            #[cfg(not(target_family = "wasm"))]
+            Job::ApplyRecapture {
+                item_id,
+                payload,
+                choice,
+            } => match &self.backend {
+                Some(b) => {
+                    let backend = b.clone();
+                    let tx = self.tx.clone();
+                    let _ = thread::Builder::new()
+                        .name("fullfold-recapture".into())
+                        .spawn(move || {
+                            let mut noop = |_: ImportProgress| {};
+                            let result = backend
+                                .apply_article_recapture(&item_id, &payload, choice, &mut noop)
+                                .map_err(err);
+                            let _ = tx.send(Msg::RecaptureApplied {
+                                item_id,
+                                choice,
+                                result,
+                            });
+                        });
+                }
+                None => {
+                    let _ = self.tx.send(Msg::RecaptureApplied {
+                        item_id,
+                        choice,
+                        result: Err(crate::i18n::t("尚未打开图库").into()),
+                    });
+                }
+            },
             Job::VideoProbeAndSave { url } => match &self.backend {
                 Some(b) => {
                     let backend = b.clone();
@@ -595,6 +668,14 @@ impl Worker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recapture_prompt_reply_is_non_blocking_duplicate_report() {
+        let report = recapture_prompt_report("cap_old".into());
+        assert_eq!(report.accepted, 0);
+        assert_eq!(report.duplicates, 1);
+        assert_eq!(report.items, vec!["cap_old".to_string()]);
+    }
 
     #[test]
     fn abort_waits_for_active_download_to_stop_then_cleans_partials() {

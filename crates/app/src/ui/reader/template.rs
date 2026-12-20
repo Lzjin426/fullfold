@@ -270,12 +270,15 @@ impl AppView {
                 .items_center()
                 .justify_center();
             card = card.child(match template_image_path(resolver, &active.url) {
-                Some(path) => asset_img(path)
-                    .max_w_full()
-                    .max_h(px(460.))
-                    .rounded(px(inner_border_radius(RADIUS_CARD, 1.0)))
-                    .object_fit(ObjectFit::Contain)
-                    .into_any_element(),
+                Some(_) => img(crate::reader_images::safe_static_source(
+                    resolver,
+                    &active.url,
+                ))
+                .max_w_full()
+                .max_h(px(460.))
+                .rounded(px(inner_border_radius(RADIUS_CARD, 1.0)))
+                .object_fit(ObjectFit::Contain)
+                .into_any_element(),
                 None => missing_image_box(p, crate::i18n::t("图片未保存到本地").to_string())
                     .into_any_element(),
             });
@@ -299,7 +302,7 @@ impl AppView {
                         .items_center()
                         .justify_center();
                     thumb = thumb.child(match template_image_path(resolver, &url) {
-                        Some(path) => asset_img(path)
+                        Some(_) => img(crate::reader_images::safe_static_source(resolver, &url))
                             .size_full()
                             .rounded(px(inner_border_radius(RADIUS_CONTROL, 1.0)))
                             .object_fit(ObjectFit::Cover)
