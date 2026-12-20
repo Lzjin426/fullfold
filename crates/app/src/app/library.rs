@@ -371,7 +371,7 @@ impl AppView {
         }
     }
 
-    /// 打开信息栏时收起已展开的标注层：避免窄窗刚好跌出边注阈值时突然弹出底部卡片条。
+    /// 打开信息栏时收起已展开的标注层：避免窄窗刚好跌出边注阈值时突然弹出标注抽屉。
     pub(crate) fn close_annotation_panel_for_inspector(&mut self) {
         if let Some(clip) = &mut self.clip_reader {
             if clip.annotations_open {
@@ -382,6 +382,7 @@ impl AppView {
                 clip.peek_hl_id = None;
                 clip.anno_sheet_scrolled_active_id = None;
                 clip.margin_scrolled_active_id = None;
+                clip.anno_drawer_anim.jump(0.0);
             }
         }
     }

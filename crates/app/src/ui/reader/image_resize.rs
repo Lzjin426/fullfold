@@ -631,16 +631,14 @@ impl MarkdownPlugin for CenteredImagePlugin {
         if self.show_captions
             && let Some(title) = &data.title
         {
-            let mut caption_color = window.text_style().color;
-            caption_color.a *= 0.62;
             block = block.child(
                 div()
-                    .mt(px(6.))
+                    .mt(px(8.))
                     .max_w(relative(1.))
-                    .text_size(px(12.))
-                    .line_height(relative(1.4))
+                    .text_size(px(crate::ui::metrics::TEXT_CAPTION))
+                    .line_height(relative(1.5))
                     .text_align(TextAlign::Center)
-                    .text_color(caption_color)
+                    .text_color(palette.text_tertiary)
                     .child(title.clone()),
             );
         }

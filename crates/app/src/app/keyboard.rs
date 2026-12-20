@@ -647,6 +647,7 @@ impl AppView {
                     cx.notify();
                     return;
                 }
+                let reader_drawer = self.annotation_drawer_visible();
                 let reader_typography = self
                     .clip_reader
                     .as_ref()
@@ -655,8 +656,11 @@ impl AppView {
                     .clip_reader
                     .as_ref()
                     .is_some_and(|c| c.bottom_folder_open);
-                if reader_typography {
-                    // Esc 链条：先收起阅读器排版弹层。
+                if reader_drawer {
+                    // Esc 链条：窄窗标注抽屉在最上层，先收起它。
+                    self.set_reader_annotations_visible(false, cx);
+                } else if reader_typography {
+                    // Esc 链条：再收起阅读器排版弹层。
                     if let Some(c) = &mut self.clip_reader {
                         c.typography_open = false;
                     }

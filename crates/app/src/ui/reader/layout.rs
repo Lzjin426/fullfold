@@ -52,23 +52,22 @@ impl AppView {
         crate::overlay_pos::pane_width(self.viewport_w, sidebar, feed, inspector)
     }
 
-    /// 每帧渲染前归一标注状态：非文章收起；纯净阅读且没有任何标注时自动收起。
-    /// 打开后宽屏走随文边注，放不下或网页快照走底部卡片条。返回是否打开。
-    pub(super) fn sync_annotation_layout(&mut self, snapshot_mode: bool) -> bool {
-        let Some((is_article, hl_count, mut ann_open)) =
+    /// 每帧渲染前归一标注状态：非文章或关闭显示时收起。
+    /// 打开后宽屏走随文边注，窄窗纯净阅读走右侧抽屉。返回是否打开。
+    pub(super) fn sync_annotation_layout(&mut self, _snapshot_mode: bool) -> bool {
+        let Some((is_article, mut ann_open)) =
             self.clip_reader.as_ref().map(|clip| {
                 let is_article = clip
                     .item
                     .as_ref()
                     .map(|i| i.kind == ItemKind::Article)
                     .unwrap_or(true);
-                let hl_count = clip.item.as_ref().map(|i| i.highlights.len()).unwrap_or(0);
-                (is_article, hl_count, clip.annotations_open)
+                (is_article, clip.annotations_open)
             })
         else {
             return false;
         };
-        if !is_article || (!snapshot_mode && hl_count == 0) {
+        if !is_article {
             ann_open = false;
         }
         if !self.settings.reader_show_annotations {
@@ -77,6 +76,7 @@ impl AppView {
         if let Some(clip) = &mut self.clip_reader {
             if !ann_open {
                 clip.anno_palette_id = None;
+                clip.anno_drawer_anim.jump(0.0);
             }
             clip.annotations_open = ann_open;
         }
@@ -134,6 +134,7 @@ impl AppView {
         // 轮播图集与居中图片/行内固定版位始终注册，保证扩展配置在
         // 宽度重建前后保持一致；纯居中也吃列宽用于无尺寸兜底。
         let extensions = base
+            .plugin(head_block::ReaderHeadPlugin::new(weak.clone()))
             .plugin(super::social_deck::SocialDeckPlugin::new(
                 weak.clone(),
                 content_w,
@@ -247,11 +248,18 @@ impl AppView {
         let deck_marker = item
             .map(|it| social::social_deck_marker(it, md))
             .unwrap_or("");
+        // 纯净阅读正文头（标题/元信息/提示条）与社交图集同为首部块：
+        // 头部标记固定在最前，保证它随正文一起滚出视口；模板正文不走 TextView，
+        // 由模板滚动容器自行包含头部，不插占位块。
+        let include_head = item.is_some_and(|it| {
+            it.template.is_none() && matches!(it.kind, ItemKind::Article | ItemKind::Video)
+        });
+        let leading = head_block::leading_block_for_item(include_head, deck_marker);
         let (display, indent_map) = IndentMap::build_display_with_prefix_and_leading(
             md,
             reader_indent,
             &video_prefix,
-            deck_marker,
+            &leading,
         );
         let toc = extract_toc(&display);
         (display, indent_map, toc)

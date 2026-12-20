@@ -15,24 +15,9 @@ use crate::ui::metrics::{SPACE_12, SPACE_4, SPACE_6, SPACE_8, TEXT_BODY, TEXT_CA
 
 use super::logic::resolve_link_url;
 
-/// 正文段间距（14px，按 16px rem 换算）。
-pub(crate) const READER_PARAGRAPH_GAP_REMS: f32 = 0.875;
 /// 话题/标签行字号与独立上间距。
 pub(crate) const TAG_LINE_FONT_PX: f32 = TEXT_BODY;
 pub(crate) const TAG_LINE_SPACING_PX: f32 = SPACE_8;
-
-/// 引用块：左 3px 竖线 + 浅底 + 轻内边距（配色全部取自 `palette.rs`）。
-pub(crate) fn reader_blockquote_style(p: &Palette) -> StyleRefinement {
-    StyleRefinement::default()
-        .border_l_3()
-        .border_color(alpha_mul(p.text_tertiary, 0.55))
-        .bg(alpha_mul(p.subtle, 0.9))
-        .pl(px(SPACE_12))
-        .pr(px(SPACE_12))
-        .pt(px(SPACE_8))
-        .pb(px(SPACE_8))
-        .rounded(px(RADIUS_CONTROL))
-}
 
 /// 外链卡片解析结果（X 等站点生成的引用块形式）。
 #[derive(Clone, Debug, PartialEq, Eq)]

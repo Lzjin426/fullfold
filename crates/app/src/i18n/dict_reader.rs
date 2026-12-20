@@ -1,4 +1,5 @@
 pub(super) const ENTRIES: &[(&str, &str)] = &[
+    ("标注 ({n})", "Highlights ({n})"),
     ("＋ 加入图库", "＋ Add to gallery"),
     ("无法确认原图，未加入图库", "Could not confirm the original image; not added to the gallery"),
     ("原图文件缺失，无法加入图库", "The original image file is missing; cannot add it to the gallery"),

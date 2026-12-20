@@ -764,31 +764,28 @@ fn quiet_margin_keeps_body_column_width_and_never_opens_side_column() {
 }
 
 #[::core::prelude::v1::test]
-fn quiet_margin_narrow_pane_folds_to_sheet_or_marks() {
+fn quiet_margin_narrow_pane_folds_to_drawer_or_marks() {
     use super::annotations::layout::{
-        annotation_fold_marks_visible, annotation_sheet_height, annotation_sheet_needed,
-        margin_notes_fit, SHEET_MAX_H, SHEET_MIN_H,
+        annotation_drawer_needed, annotation_fold_marks_visible, margin_notes_fit,
     };
-    // 宽窗放得下边注：不需要底部卡片条。
-    assert!(!annotation_sheet_needed(true, true, false, margin_notes_fit(1800.0, 740.0, 28.0)));
-    // 窄窗放不下：打开时底部卡片条承接；关闭时出现行侧折叠标记。
+    // 宽窗放得下边注：不需要右侧抽屉。
+    assert!(!annotation_drawer_needed(
+        true,
+        true,
+        false,
+        margin_notes_fit(1800.0, 740.0, 28.0)
+    ));
+    // 窄窗放不下：打开时右侧抽屉承接；关闭时出现行侧折叠标记。
     let fits = margin_notes_fit(900.0, 740.0, 28.0);
     assert!(!fits);
-    assert!(annotation_sheet_needed(true, true, false, fits));
+    assert!(annotation_drawer_needed(true, true, false, fits));
     assert!(annotation_fold_marks_visible(false, fits, true));
-    assert!(!annotation_fold_marks_visible(true, fits, true), "展开卡片条后不再叠行侧标记");
+    assert!(!annotation_fold_marks_visible(true, fits, true), "展开抽屉后不再叠行侧标记");
     assert!(!annotation_fold_marks_visible(false, true, true), "放得下时无行侧标记");
-    // 快照视图不用 GPUI 底部卡片条（由快照页内随文边注层 / 窄窗浮层承接）。
-    assert!(!annotation_sheet_needed(true, true, true, true));
-    assert!(!annotation_sheet_needed(false, true, true, true));
-    assert!(!annotation_sheet_needed(true, false, true, false));
-    // 卡片条高度随视口收拢且有上下限。
-    for h in [420.0_f32, 660.0, 860.0, 1200.0, 2000.0] {
-        let sh = annotation_sheet_height(h);
-        assert!((SHEET_MIN_H..=SHEET_MAX_H).contains(&sh), "h={h} sheet={sh}");
-        assert!(sh <= h * 0.5, "h={h} sheet={sh} 不应占满半屏以上");
-    }
-    assert!(annotation_sheet_height(860.0) > annotation_sheet_height(660.0));
+    // 快照视图不用 GPUI 抽屉（由快照页内随文边注层 / 窄窗浮层承接）。
+    assert!(!annotation_drawer_needed(true, true, true, true));
+    assert!(!annotation_drawer_needed(false, true, true, true));
+    assert!(!annotation_drawer_needed(true, false, true, false));
 }
 
 #[::core::prelude::v1::test]

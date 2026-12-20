@@ -256,6 +256,8 @@ impl AppView {
             }
             _ => unreachable!("message dispatched to wrong handler"),
         }
-        let _ = cx;
+        // 头部提示条（失联 / 推送失败 / 新改动）位于正文 TextView 首个插件块内，
+        // Quiet 状态变化后同步刷新正文视图，避免提示条滞留或延迟出现。
+        self.notify_reader_text_view(cx);
     }
 }

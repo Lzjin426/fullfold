@@ -633,3 +633,11 @@ pub(crate) fn should_hide_duplicate_title(item: &Item, markdown: &str) -> bool {
     // 防止极短独立标题恰好与首段前两字相同被误杀。
     title_chars >= 12 || title_chars * 10 >= para_chars * 6
 }
+/// 顶栏悬停气泡的保守宽度估算（11.5px 字号）：ASCII 按 6.5px、其余按 12px，
+/// 加上左右内边距；只用于窄窗时选择左缘定位，避免气泡被阅读面板裁切。
+pub(super) fn reader_hover_tip_est_width(text: &str) -> f32 {
+    text.chars()
+        .map(|c| if c.is_ascii() { 6.5 } else { 12.0 })
+        .sum::<f32>()
+        + 16.0
+}
