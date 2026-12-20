@@ -328,3 +328,29 @@ fn transient_prev_texture_stays_pinned_until_fade_done() {
     assert!(cache.contains(&third));
     assert!(!cache.contains(&old), "暂留释放后旧图应按预算回收");
 }
+
+#[test]
+fn clear_drains_entries_order_pins_pending_and_accounting() {
+    let mut cache = super::BudgetedImageCache::with_limits(100, 16);
+    cache.insert_fake("/lib/plain.jpg", 40);
+    cache.insert_fake_pending("/lib/loading.jpg");
+    let big = cache.insert_fake("/lib/huge.jpg", 200);
+    assert_eq!(cache.pinned_resource(), Some(&big));
+    cache.retain_transient(Some(&big));
+    assert!(!cache.entries.is_empty());
+
+    let drained = cache.drain_for_clear();
+
+    assert_eq!(drained.len(), 3, "全部条目都应被取出供释放纹理");
+    assert!(cache.entries.is_empty(), "已解码条目表必须清空");
+    assert!(cache.order.is_empty(), "LRU 顺序必须清空");
+    assert!(cache.pending_bytes.is_empty(), "在途解码记账必须清空");
+    assert!(cache.pinned.is_none() && cache.pinned_aux.is_none(), "钉住引用必须清空");
+    assert_eq!(cache.bytes, 0, "字节记账必须归零");
+    assert!(!cache.should_evict());
+
+    // 清理后仍可正常插入并继续受预算约束。
+    let fresh = cache.insert_fake("/lib/fresh.jpg", 30);
+    assert!(cache.contains(&fresh));
+    assert_eq!(cache.bytes, 30);
+}

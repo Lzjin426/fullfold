@@ -69,12 +69,18 @@ pub(crate) struct LibraryState {
 }
 
 impl LibraryState {
-    /// Clear only caches previously reset on a library switch.
-    pub(crate) fn reset_for_library(&mut self, window: &mut Window, cx: &mut Context<AppView>) {
+    /// 磁盘派生缩略图被清理后同步清空内存路径 / 失败状态与已解码图片缓存（含快看、阅读器、
+    /// 剪藏配图共用的 `BudgetedImageCache`），并清掉在飞释放队列；下一帧按需重建。
+    pub(crate) fn clear_derived_images(&mut self, window: &mut Window, cx: &mut Context<AppView>) {
         self.thumbs.clear();
+        self.pending_image_releases.clear();
         self.image_cache
             .update(cx, |cache, cx| cache.clear(window, cx));
-        self.pending_image_releases.clear();
+    }
+
+    /// Clear only caches previously reset on a library switch.
+    pub(crate) fn reset_for_library(&mut self, window: &mut Window, cx: &mut Context<AppView>) {
+        self.clear_derived_images(window, cx);
         self.orig_cache.clear();
         self.orig_pending.clear();
         self.orig_failed.clear();

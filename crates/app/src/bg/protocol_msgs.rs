@@ -131,6 +131,7 @@ pub enum Msg {
     Thumb {
         id: ItemId,
         px: u32,
+        generation: u64,
         path: std::result::Result<PathBuf, String>,
     },
     OriginalPath {
@@ -558,6 +559,11 @@ pub enum Msg {
     /// 正文副表回填结束：`indexed` 为本次回填条数，`ms` 为总耗时。
     BodyBackfillDone {
         indexed: usize,
+        ms: u64,
+    },
+    /// 主色元数据后台回填结束：`updated` 为本次重算条数，`ms` 为总耗时。
+    PaletteBackfillDone {
+        updated: usize,
         ms: u64,
     },
 }

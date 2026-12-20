@@ -166,28 +166,6 @@ fn asset(rel: &str) -> PathBuf {
     PathBuf::from(format!("{PREFIX}{rel}"))
 }
 
-fn color_near(a: &str, b: &str) -> bool {
-    fn parse(s: &str) -> Option<(i32, i32, i32)> {
-        let h = s.trim_start_matches('#');
-        if h.len() != 6 {
-            return None;
-        }
-        Some((
-            i32::from_str_radix(&h[0..2], 16).ok()?,
-            i32::from_str_radix(&h[2..4], 16).ok()?,
-            i32::from_str_radix(&h[4..6], 16).ok()?,
-        ))
-    }
-    match (parse(a), parse(b)) {
-        (Some(a), Some(b)) => {
-            let d2 = (a.0 - b.0).pow(2) + (a.1 - b.1).pow(2) + (a.2 - b.2).pow(2);
-            // 与核心库 `COLOR_MATCH_DISTANCE_SQ`（88²）一致。
-            d2 <= 88 * 88
-        }
-        _ => false,
-    }
-}
-
 impl DemoBackend {
     pub fn new() -> Self {
         let base = PAGE_BASE

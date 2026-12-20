@@ -664,34 +664,48 @@ impl AppView {
                 // 无论清理成功与否都撤销自动补图并失效失败记忆，迟到回包不会写回旧图。
                 self.quiet.apple.cancel_auto_requests();
                 self.quiet.apple.invalidate_auto_failures();
+                // 清理可能已部分删除派生目录；无论成败都先停掉缓存播放并清空界面侧
+                // 内存路径 / 失败态与已解码图片缓存，避免继续引用已删文件。
+                self.stop_standalone_playback();
+                self.library.clear_derived_images(window, cx);
+                self.clip_images.clear_thumb_cache();
+                if let Some(ov) = &mut self.modal.overlay {
+                    // 切图淡出暂存的旧纹理路径已随缓存删除，不再尝试加载。
+                    ov.prev_asset = None;
+                }
+                self.quiet.thumbs.clear();
+                self.quiet.apple.previews.clear(); self.quiet.apple.videos.clear();
+                self.quiet.apple.cancel_preview_requests();
+                self.quiet.apple.cancel_video_request();
+                self.reset_apple_live_playback();
+                // 列表与当前视图缩略图会按需重建：请求一次查询让可见卡片自然回填。
+                self.request_query(false);
                 match result {
                     Ok(freed) => {
-                        // 正在播放的独立/Apple 缓存视频必须先停声并卸载，再清空缓存引用。
-                        self.stop_standalone_playback();
                         self.show_notice(crate::i18n::tf("已清理缩略图缓存，释放 {}", &[("0", format!("{}", video_intake::bytes_label(freed)))]));
                         self.request_cache_usage(cx);
                         self.request_storage_usage(cx);
-                        // 清掉界面侧内存缓存记录，让缩略图与 Apple 预览/视频按需重建。
-                        self.quiet.thumbs.clear();
-                        self.quiet.apple.previews.clear(); self.quiet.apple.videos.clear();
-                        self.quiet.apple.cancel_preview_requests();
-                        self.quiet.apple.cancel_video_request();
-                        self.reset_apple_live_playback();
-                        // 列表缩略图会按需重建：请求一次刷新让当前视图自然回填。
-                        self.request_query(false);
                     }
                     Err(e) => self.notify_failure(crate::i18n::t("清理缓存失败"), e),
                 }
                 cx.notify();
             }
-            Msg::Thumb { id, px, path } => {
-                match path {
-                    Ok(p) => self.library.thumbs.insert(id.clone(), px, p),
-                    Err(_) => self.library.thumbs.mark_failed(&id, px),
+            Msg::Thumb {
+                id,
+                px,
+                generation,
+                path,
+            } => {
+                // 清理缓存 / 换库后迟到的旧代际回包直接丢弃，绝不把已删路径写回内存。
+                if self.library.thumbs.accept_result(&id, px, generation) {
+                    match path {
+                        Ok(p) => self.library.thumbs.insert(id.clone(), px, p),
+                        Err(_) => self.library.thumbs.mark_failed(&id, px),
+                    }
+                    self.sync_compare_gallery_thumb(&id, cx);
+                    // 动图首帧/大图缩略图到达后要立刻重绘，否则 Detail 会停在加载提示。
+                    cx.notify();
                 }
-                self.sync_compare_gallery_thumb(&id, cx);
-                // 动图首帧/大图缩略图到达后要立刻重绘，否则 Detail 会停在加载提示。
-                cx.notify();
             }
             Msg::OriginalPath { id, path } => {
                 self.library.orig_pending.remove(&id);
@@ -746,6 +760,16 @@ impl AppView {
                     "info",
                     &format!("body-backfill done indexed={indexed} elapsed={ms}ms"),
                 );
+            }
+            Msg::PaletteBackfillDone { updated, ms } => {
+                crate::logging::line(
+                    "info",
+                    &format!("palette-backfill done updated={updated} elapsed={ms}ms"),
+                );
+                // 后台重算替换了旧版主色元数据：颜色筛选激活时重查一次，结果立即对齐新算法。
+                if updated > 0 && !self.navigation.conds.colors.is_empty() {
+                    self.request_query(false);
+                }
             }
             _ => unreachable!("message dispatched to wrong handler"),
         }

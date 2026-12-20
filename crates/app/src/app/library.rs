@@ -23,6 +23,7 @@ impl AppView {
         #[cfg(not(target_family = "wasm"))]
         if !self.fake_backend {
             self.bg.send(Job::BodyBackfill);
+            self.bg.send(Job::PaletteBackfill);
         }
     }
 
@@ -165,9 +166,11 @@ impl AppView {
         self.start_bridge(&info.root, &info.id);
         // 正文副表：旧库升级后后台分批回填（可中断续跑），完成前正文组为空。
         // 网页演示版是内存演示库，没有旧库正文副表需要回填。
+        // 主色元数据：旧版本条目同步在后台静默分批重算，不阻塞启动与前台浏览。
         #[cfg(not(target_family = "wasm"))]
         if !self.fake_backend {
             self.bg.send(Job::BodyBackfill);
+            self.bg.send(Job::PaletteBackfill);
         }
         // 开发版测试样例：空白开发库自动补种（后台线程，失败静默，完成可关闭通知）。
         #[cfg(all(fullfold_dev_edition, not(target_family = "wasm")))]

@@ -650,6 +650,51 @@ impl Worker {
                     let _ = self.tx.send(Msg::BodyBackfillDone { indexed: 0, ms: 0 });
                 }
             }
+            Job::PaletteBackfill => {
+                if let Some(b) = &self.backend {
+                    let backend = b.clone();
+                    let tx = self.tx.clone();
+                    // 独立线程：逐条解码与写入不占用后台查询队列，批间让出磁盘与索引锁。
+                    let _ = thread::Builder::new()
+                        .name("fullfold-palette-backfill".into())
+                        .spawn(move || {
+                            let started = std::time::Instant::now();
+                            let mut updated = 0usize;
+                            let mut batch = 0usize;
+                            loop {
+                                batch += 1;
+                                // 每批 8 条：单批解码 / 写盘耗时短，前台查询最多短暂等待单条索引写。
+                                match backend.backfill_palette_step(8) {
+                                    Ok(0) => break,
+                                    Ok(n) => {
+                                        updated += n;
+                                        crate::logging::line(
+                                            "info",
+                                            &format!(
+                                                "palette-backfill batch={batch} updated={n} total={updated} elapsed={}ms",
+                                                started.elapsed().as_millis()
+                                            ),
+                                        );
+                                        std::thread::sleep(std::time::Duration::from_millis(25));
+                                    }
+                                    Err(e) => {
+                                        crate::logging::line(
+                                            "warn",
+                                            &format!("palette-backfill failed at batch={batch}: {e}"),
+                                        );
+                                        break;
+                                    }
+                                }
+                            }
+                            let _ = tx.send(Msg::PaletteBackfillDone {
+                                updated,
+                                ms: started.elapsed().as_millis() as u64,
+                            });
+                        });
+                } else {
+                    let _ = self.tx.send(Msg::PaletteBackfillDone { updated: 0, ms: 0 });
+                }
+            }
             Job::Rescan => {
                 let result = match &self.backend {
                     Some(b) => {

@@ -9,6 +9,7 @@
 #![deny(missing_docs)]
 
 mod api;
+pub mod color;
 pub mod config;
 pub mod highlight;
 pub mod media_notes;

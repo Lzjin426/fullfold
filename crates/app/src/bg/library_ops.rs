@@ -764,7 +764,7 @@ impl Worker {
                 };
                 let _ = self.tx.send(Msg::CacheCleared(result));
             }
-            Job::Thumb { id, px } => {
+            Job::Thumb { id, px, generation } => {
                 let result = match &self.backend {
                     Some(b) => {
                         let thumb = b.thumbnail(&id, px).map_err(err);
@@ -777,6 +777,7 @@ impl Worker {
                 let _ = self.tx.send(Msg::Thumb {
                     id,
                     px,
+                    generation,
                     path: result,
                 });
             }

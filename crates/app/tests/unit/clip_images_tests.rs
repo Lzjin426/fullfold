@@ -510,3 +510,38 @@ fn reader_image_pick_entry_builds_sheet_state_for_articles_with_images() {
         "仅文章条目可进入挑选配图"
     );
 }
+
+#[::core::prelude::v1::test]
+fn clear_thumb_cache_discards_paths_failures_and_rejects_stale_round() {
+    let mut state = ClipImagesState::default();
+    let key = (PathBuf::from("cover.png"), 512);
+    let other = (PathBuf::from("other.png"), 1024);
+    state.thumbs.insert(key.clone(), PathBuf::from("/tmp/old-cover.jpg"));
+    state.thumb_pending.insert(key.clone());
+    state.thumb_failed.insert(other.clone());
+    let old_round = state.thumb_round;
+
+    state.clear_thumb_cache();
+
+    assert!(state.thumbs.is_empty(), "旧缩略图路径必须立即清空");
+    assert!(state.thumb_pending.is_empty(), "在途登记必须清空");
+    assert!(state.thumb_failed.is_empty(), "失败状态必须清空");
+    assert_ne!(state.thumb_round, old_round, "清理必须推进缩略图轮次");
+    assert!(
+        !state.apply_thumb_result(old_round, key.clone(), Some(PathBuf::from("/tmp/late.jpg"))),
+        "清理前发出的迟到回包必须丢弃，绝不能写回已删路径"
+    );
+    assert!(state.thumbs.is_empty());
+
+    let round = state.thumb_round;
+    state.thumb_pending.insert(key.clone());
+    assert!(state.apply_thumb_result(round, key.clone(), Some(PathBuf::from("/tmp/new-cover.jpg"))));
+    assert_eq!(
+        state.thumbs.get(&key),
+        Some(&PathBuf::from("/tmp/new-cover.jpg")),
+        "清理后重新请求应可写入新路径"
+    );
+    state.thumb_pending.insert(other.clone());
+    assert!(state.apply_thumb_result(round, other.clone(), None));
+    assert!(state.thumb_failed.contains(&other), "失败态应按需重建");
+}

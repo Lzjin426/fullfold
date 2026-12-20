@@ -14,10 +14,10 @@ use crate::api::{
 use crate::article;
 use crate::clip_images::{ArticleImageSlot, article_image_slots};
 use crate::model::{ItemJson, LibraryJson, read_item_json};
-use crate::palette::{COLOR_MATCH_DISTANCE_SQ, parse_hex};
+use crate::color::{self, classify_hex};
 use crate::util::{normalize_tags, now_ms, rfc3339_to_ms};
 
-const SCHEMA_VERSION: &str = "12";
+const SCHEMA_VERSION: &str = "13";
 
 /// 一条扫描结果：条目与是否位于回收站。
 pub(crate) struct ScannedItem {
@@ -119,6 +119,7 @@ impl Index {
                 site_icon TEXT,
                 quiet_path TEXT NOT NULL DEFAULT '',
                 palette TEXT NOT NULL DEFAULT '',
+                palette_version INTEGER NOT NULL DEFAULT 0,
                 search TEXT NOT NULL DEFAULT '',
                 article_text TEXT NOT NULL DEFAULT '',
                 rating INTEGER NOT NULL DEFAULT 0
@@ -141,13 +142,19 @@ impl Index {
                 PRIMARY KEY (item_id, folder_id)
             );
             CREATE INDEX IF NOT EXISTS idx_item_folders_folder ON item_folders(folder_id);
+            -- 条目色板派生表（可删重建）：kind 1 有彩色 / 0 无彩色；有彩色按 family
+            -- 色系匹配，无彩色按 OKLab 明度 l（×1000）容差匹配。
             CREATE TABLE IF NOT EXISTS item_colors (
                 item_id TEXT NOT NULL,
                 r INTEGER NOT NULL,
                 g INTEGER NOT NULL,
-                b INTEGER NOT NULL
+                b INTEGER NOT NULL,
+                kind INTEGER NOT NULL DEFAULT 1,
+                family INTEGER NOT NULL DEFAULT 0,
+                l INTEGER NOT NULL DEFAULT 0
             );
-            CREATE INDEX IF NOT EXISTS idx_colors_item ON item_colors(item_id, r, g, b);
+            CREATE INDEX IF NOT EXISTS idx_colors_item ON item_colors(item_id);
+            CREATE INDEX IF NOT EXISTS idx_colors_match ON item_colors(kind, family, l);
             CREATE VIRTUAL TABLE IF NOT EXISTS items_fts USING fts5(
                 id UNINDEXED,
                 search,
@@ -277,6 +284,7 @@ impl Index {
         let mut has_quiet_path = false;
         let mut has_rating = false;
         let mut has_published_at = false;
+        let mut has_palette_version = false;
         let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
         for name in rows {
             match name?.as_str() {
@@ -292,6 +300,7 @@ impl Index {
                 "quiet_path" => has_quiet_path = true,
                 "rating" => has_rating = true,
                 "published_at" => has_published_at = true,
+                "palette_version" => has_palette_version = true,
                 _ => {}
             }
         }
@@ -306,7 +315,8 @@ impl Index {
             && has_video_cols
             && has_quiet_path
             && has_rating
-            && has_published_at)
+            && has_published_at
+            && has_palette_version)
     }
 
     /// 索引是否处于「重建中」状态。
@@ -841,7 +851,7 @@ impl Index {
                 kind=?17, source_url_norm=?18, author=?19, excerpt=?20, reading_min=?21,
                 read=?22, highlight_count=?23, has_cover=?24, duration_ms=?25, site_icon=?26,
                 platform=?27, video_file=?28, sha256=?29, quiet_path=?30, expected_bytes=?31,
-                rating=?32, published_at=?33
+                rating=?32, published_at=?33, palette_version=?34
              WHERE id=?1",
             params![
                 item.id,
@@ -877,6 +887,7 @@ impl Index {
                 item.expected_bytes.unwrap_or(0) as i64,
                 item.rating.min(5) as i64,
                 item.published_at,
+                item.palette_version as i64,
             ],
         )?;
         tx.execute("DELETE FROM item_tags WHERE item_id=?1", params![item.id])?;
@@ -890,6 +901,7 @@ impl Index {
         for folder in &item.folders {
             insert_folder(&tx, &item.id, folder)?;
         }
+        replace_item_colors(&tx, &item.id, &item.palette)?;
         replace_item_sources(&tx, &item.id, &item.sources)?;
         tx.execute("DELETE FROM items_fts WHERE id=?1", params![item.id])?;
         insert_fts(&tx, &item.id, &search)?;
@@ -1215,39 +1227,25 @@ impl Index {
             values.extend(expanded.into_iter().map(Value::Text));
         }
 
-        let colors: Vec<[i32; 3]> = filter
+        let colors: Vec<color::ColorEntry> = filter
             .colors
             .iter()
-            .filter_map(|color| parse_hex(color))
+            .filter_map(|color| classify_hex(color))
             .collect();
         if !colors.is_empty() {
-            // 先用 RGB 包围盒缩小候选，再算精确距离。
-            let radius = (COLOR_MATCH_DISTANCE_SQ as f64).sqrt().ceil() as i32;
+            // 有彩色按 OKLCH 色系匹配，无彩色按 OKLab 明度容差匹配；两者严格隔离。
             let mut color_clauses = Vec::with_capacity(colors.len());
-            for [r, g, b] in &colors {
-                let (r, g, b) = (*r, *g, *b);
-                color_clauses.push(
-                    "(c.r BETWEEN ? AND ? AND c.g BETWEEN ? AND ? AND c.b BETWEEN ? AND ?
-                      AND ((c.r-?)*(c.r-?)+(c.g-?)*(c.g-?)+(c.b-?)*(c.b-?) <= ?))"
-                        .to_string(),
-                );
-                for value in [
-                    r - radius,
-                    r + radius,
-                    g - radius,
-                    g + radius,
-                    b - radius,
-                    b + radius,
-                    r,
-                    r,
-                    g,
-                    g,
-                    b,
-                    b,
-                ] {
-                    values.push(Value::Integer(value as i64));
+            for query in &colors {
+                if query.chromatic {
+                    color_clauses.push("(c.kind = 1 AND c.family = ?)".to_string());
+                    values.push(Value::Integer(query.family as i64));
+                } else {
+                    color_clauses.push("(c.kind = 0 AND c.l BETWEEN ? AND ?)".to_string());
+                    let lo = query.l_milli - color::NEUTRAL_L_TOLERANCE_MILLI;
+                    let hi = query.l_milli + color::NEUTRAL_L_TOLERANCE_MILLI;
+                    values.push(Value::Integer(lo as i64));
+                    values.push(Value::Integer(hi as i64));
                 }
-                values.push(Value::Integer(COLOR_MATCH_DISTANCE_SQ as i64));
             }
             where_parts.push(format!(
                 "EXISTS (SELECT 1 FROM item_colors c WHERE c.item_id=i.id AND ({}))",
@@ -1588,6 +1586,53 @@ impl Index {
         Ok(rows.len())
     }
 
+    /// 主色元数据后台回填候选：版本低于 `version` 且需要色板的条目（图片 / 视频与带封面的文章）。
+    pub(crate) fn palette_backfill_candidates(
+        &self,
+        version: u32,
+        limit: usize,
+    ) -> Result<Vec<(String, i64)>> {
+        let limit = limit.max(1) as i64;
+        let mut stmt = self.conn.prepare(
+            "SELECT id, added_at FROM items
+             WHERE palette_version < ?1
+               AND (kind IN ('image', 'video') OR has_cover = 1)
+             ORDER BY rowid ASC LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![i64::from(version), limit], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        })?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    /// 仅更新主色元数据、版本号与派生颜色表（后台重算用，不触碰其它索引字段）。
+    pub(crate) fn update_palette(&self, item: &ItemJson) -> Result<()> {
+        let palette = item.palette.join(" ");
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
+            "UPDATE items SET palette=?2, palette_version=?3 WHERE id=?1",
+            params![item.id, palette, i64::from(item.palette_version)],
+        )?;
+        replace_item_colors(&tx, &item.id, &item.palette)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// 原始文件缺失或条目 JSON 损坏时清空该条目的派生颜色并标记版本，避免后台反复重试。
+    pub(crate) fn mark_palette_unavailable(&self, item_id: &str, version: u32) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
+            "UPDATE items SET palette='', palette_version=?2 WHERE id=?1",
+            params![item_id, i64::from(version)],
+        )?;
+        tx.execute(
+            "DELETE FROM item_colors WHERE item_id=?1",
+            params![item_id],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// 给一页摘要补标签（面板/列表共用）。
     fn load_tags_for(&self, items: &mut [ItemSummary]) -> Result<()> {
         if items.is_empty() {
@@ -1805,6 +1850,33 @@ fn replace_clip_rows_conn(
     Ok(())
 }
 
+/// 重写一条目的色板派生颜色（有彩色按色系，无彩色按 OKLab 明度；调用方负责事务）。
+fn replace_item_colors(conn: &Connection, item_id: &str, palette: &[String]) -> Result<()> {
+    conn.execute(
+        "DELETE FROM item_colors WHERE item_id=?1",
+        params![item_id],
+    )?;
+    for color in palette {
+        let Some(entry) = classify_hex(color) else {
+            continue;
+        };
+        conn.execute(
+            "INSERT INTO item_colors(item_id, r, g, b, kind, family, l)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                item_id,
+                entry.rgb[0] as i64,
+                entry.rgb[1] as i64,
+                entry.rgb[2] as i64,
+                if entry.chromatic { 1i64 } else { 0i64 },
+                entry.family as i64,
+                entry.l_milli as i64,
+            ],
+        )?;
+    }
+    Ok(())
+}
+
 /// 重写某条图库图片的出处索引（派生数据，调用方负责事务）。
 fn replace_item_sources(
     conn: &Connection,
@@ -1933,9 +2005,10 @@ impl<'a> ItemInserter<'a> {
                 status, kind, deleted_at, sha256, original_filename, source_path,
                 source_url, source_url_norm, author, excerpt, reading_min,
                 read, highlight_count, has_cover, palette, search, article_text, duration_ms,
-                site_icon, platform, video_file, quiet_path, expected_bytes, rating, published_at
+                site_icon, platform, video_file, quiet_path, expected_bytes, rating, published_at,
+                palette_version
              ) VALUES(
-                ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32,?33,?34
+                ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32,?33,?34,?35
              )",
             params![
                 item.id,
@@ -1972,6 +2045,7 @@ impl<'a> ItemInserter<'a> {
                 item.expected_bytes.unwrap_or(0) as i64,
                 item.rating.min(5) as i64,
                 item.published_at,
+                item.palette_version as i64,
             ],
         )?;
         self.conn
@@ -1986,17 +2060,8 @@ impl<'a> ItemInserter<'a> {
         for folder in &item.folders {
             insert_folder(self.conn, &item.id, folder)?;
         }
-        self.conn
-            .execute("DELETE FROM item_colors WHERE item_id=?1", params![item.id])?;
+        replace_item_colors(self.conn, &item.id, &item.palette)?;
         replace_item_sources(self.conn, &item.id, &item.sources)?;
-        for color in &item.palette {
-            if let Some([r, g, b]) = parse_hex(color) {
-                self.conn.execute(
-                    "INSERT INTO item_colors(item_id, r, g, b) VALUES(?1, ?2, ?3, ?4)",
-                    params![item.id, r, g, b],
-                )?;
-            }
-        }
         self.conn
             .execute("DELETE FROM items_fts WHERE id=?1", params![item.id])?;
         insert_fts(self.conn, &item.id, &search)?;

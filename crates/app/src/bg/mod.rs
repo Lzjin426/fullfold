@@ -75,6 +75,7 @@ pub(crate) fn web_silent_job(job: &Job) -> bool {
     if matches!(
         job,
         Job::BodyBackfill
+            | Job::PaletteBackfill
             | Job::Rescan
             | Job::VideoEnginesStatus
             | Job::QuietSyncScan { .. }
@@ -346,7 +347,7 @@ impl Worker {
             #[cfg(not(target_family = "wasm"))]
             job @ Job::BridgePairRequest { .. } => self.run_video_ops(job),
             #[cfg(not(target_family = "wasm"))]
-            job @ Job::BodyBackfill => self.run_video_ops(job),
+            job @ (Job::BodyBackfill | Job::PaletteBackfill) => self.run_video_ops(job),
             #[cfg(not(target_family = "wasm"))]
             job @ Job::Rescan => self.run_video_ops(job),
             #[cfg(target_family = "wasm")]
@@ -676,6 +677,7 @@ mod tests {
         // 接住这些自动/探测类后台任务：它们在 run_web 最前面被显式 no-op。
         let silent = [
             Job::BodyBackfill,
+            Job::PaletteBackfill,
             Job::Rescan,
             Job::VideoEnginesStatus,
             Job::QuietSyncScan { sync_gen: 1 },

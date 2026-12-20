@@ -48,6 +48,9 @@ pub(crate) struct ItemJson {
     pub sha256: String,
     #[serde(default)]
     pub palette: Vec<String>,
+    /// 主色元数据算法版本；缺省 0 表示旧算法，后台静默重算后写入当前版本。
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub palette_version: u32,
     #[serde(default)]
     pub source_path: Option<String>,
     #[serde(default)]
@@ -135,6 +138,10 @@ pub(crate) struct ItemJson {
 }
 
 fn is_zero_u8(value: &u8) -> bool {
+    *value == 0
+}
+
+fn is_zero_u32(value: &u32) -> bool {
     *value == 0
 }
 

@@ -781,6 +781,7 @@ impl super::Fullfold {
             height: prepared.height,
             sha256: prepared.sha256.clone(),
             palette: prepared.palette.clone(),
+            palette_version: crate::palette::VERSION,
             source_path: None,
             source_url: clean_opt(&article.source_url),
             author: clean_opt(&article.author),

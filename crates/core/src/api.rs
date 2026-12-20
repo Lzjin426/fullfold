@@ -953,7 +953,7 @@ pub struct Filter {
     pub tags: Vec<String>,
     /// 文件夹，含子文件夹。
     pub folders: Vec<FolderId>,
-    /// `#RRGGBB`，与色板中任一色接近即命中。
+    /// `#RRGGBB`，在感知均匀色空间按色系（有彩色）或明度（白 / 灰 / 黑）匹配。与色板中任一主色命中即返回。
     pub colors: Vec<String>,
     /// 小写、不带点的扩展名。
     pub exts: Vec<String>,
@@ -1633,6 +1633,13 @@ pub trait Backend {
             })
             .collect();
         Ok((hits, total))
+    }
+
+    /// 主色元数据后台回填：最多处理 `limit` 条旧版本条目，返回实际处理数；0 表示已完成。
+    /// 未实现主色版本的演示 / 内存后端恒返回 0。
+    fn backfill_palette_step(&self, limit: usize) -> Result<usize> {
+        let _ = limit;
+        Ok(0)
     }
 
     /// 正文索引后台回填：最多处理 `limit` 条，返回实际处理数；0 表示已回填完成。

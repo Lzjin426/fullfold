@@ -52,6 +52,7 @@ impl AppView {
         self.bg.send(Job::Thumb {
             id: id.to_string(),
             px,
+            generation: self.library.thumbs.generation(),
         });
         None
     }

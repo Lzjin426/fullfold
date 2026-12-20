@@ -4,11 +4,13 @@ use std::fs::FileTimes;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
+use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
+
 use fullfold_core::cache::{
     remove_legacy_apple_live_cache, trim_after_cache_write, trim_cache_root,
     PREVIEW_CACHE_MAX_BYTES, THUMB_CACHE_MAX_BYTES,
 };
-use fullfold_core::{Backend, Fullfold};
+use fullfold_core::{Backend, Filter, Fullfold, ImportSource, Sort};
 
 fn write_bytes(path: &Path, bytes: &[u8]) {
     if let Some(parent) = path.parent() {
@@ -174,4 +176,102 @@ fn protected_oversized_file_survives_trim_and_tmp_files_are_not_deleted() {
     assert!(dest.is_file(), "受保护的刚下载视频即使单文件超限也必须保留");
     assert!(!old_a.exists() && !old_b.exists(), "其它旧缓存文件必须全部淘汰");
     assert!(tmp_write.is_file(), ".tmp 临时写入文件绝不能被裁剪删除");
+}
+
+fn png_bytes(rgb: [u8; 3]) -> Vec<u8> {
+    let image = DynamicImage::ImageRgba8(RgbaImage::from_pixel(96, 72, Rgba([rgb[0], rgb[1], rgb[2], 255])));
+    let mut out = Vec::new();
+    image
+        .write_to(&mut std::io::Cursor::new(&mut out), ImageFormat::Png)
+        .expect("encode png");
+    out
+}
+
+fn import_png(backend: &Fullfold, name: &str, bytes: Vec<u8>) -> fullfold_core::ItemId {
+    let report = backend
+        .import(
+            vec![ImportSource::Bytes {
+                bytes,
+                filename: name.to_string(),
+            }],
+            &mut |_| {},
+        )
+        .expect("import");
+    assert_eq!(report.imported, 1);
+    report.imported_ids[0].clone()
+}
+
+#[test]
+fn clear_cache_removes_derived_thumbs_keeps_originals_and_rebuilds_on_demand() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("lib");
+    let backend = Fullfold::open(&root).unwrap();
+    let id = import_png(&backend, "keep.png", png_bytes([220, 40, 80]));
+    let original = backend.original_path(&id).unwrap();
+    let original_bytes = std::fs::read(&original).unwrap();
+    let item_json_path = original
+        .parent()
+        .and_then(|files| files.parent())
+        .expect("item dir")
+        .join("item.json");
+    let item_json_bytes = std::fs::read(&item_json_path).unwrap();
+
+    let thumb = backend.thumbnail(&id, 512).unwrap();
+    assert!(thumb.is_file(), "缩略图应先落在派生缓存中");
+    assert!(
+        thumb.starts_with(fullfold_core::meta_dir(&root).join("cache/thumbs")),
+        "缩略图必须位于可重建派生目录：{}",
+        thumb.display()
+    );
+    assert!(backend.cache_usage().unwrap().thumbs_bytes > 0);
+
+    let freed = backend.clear_cache().unwrap();
+    assert!(freed > 0, "清理应释放派生缩略图字节");
+    assert!(!thumb.exists(), "派生缩略图必须被删除");
+    assert_eq!(backend.cache_usage().unwrap().thumbs_bytes, 0);
+    assert!(original.is_file(), "原图绝不能被清理缓存删除");
+    assert_eq!(std::fs::read(&original).unwrap(), original_bytes, "原图内容不得改变");
+    assert!(item_json_path.is_file(), "item.json 不得被删除");
+    assert_eq!(
+        std::fs::read(&item_json_path).unwrap(),
+        item_json_bytes,
+        "item.json 不得被改写"
+    );
+    assert!(
+        fullfold_core::meta_dir(&root).join("index.db").is_file(),
+        "派生索引不属于缓存清理目标"
+    );
+
+    // 无需重启：同一库实例下按需重建缩略图，结果可读且回到派生目录。
+    let rebuilt = backend.thumbnail(&id, 512).unwrap();
+    assert!(rebuilt.is_file(), "清理后应能按需重建缩略图");
+    assert!(backend.cache_usage().unwrap().thumbs_bytes > 0);
+    assert!(backend.query(&Filter::default(), Sort::AddedDesc, 0, 20).unwrap().total >= 1);
+}
+
+#[test]
+fn clear_cache_failure_returns_error_and_preserves_originals() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("lib");
+    let backend = Fullfold::open(&root).unwrap();
+    let id = import_png(&backend, "safe.png", png_bytes([30, 140, 220]));
+    let original = backend.original_path(&id).unwrap();
+    let item_json = original
+        .parent()
+        .and_then(|files| files.parent())
+        .expect("item dir")
+        .join("item.json");
+    let cache = fullfold_core::meta_dir(&root).join("cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    // 用普通文件占住派生缓存目录路径，模拟无法删除的缓存目标。
+    let blocker = cache.join("thumbs");
+    if blocker.is_dir() {
+        std::fs::remove_dir_all(&blocker).unwrap();
+    }
+    write_bytes(&blocker, b"not-a-directory");
+
+    let result = backend.clear_cache();
+    assert!(result.is_err(), "无法删除派生缓存时必须返回错误而不是静默成功");
+    assert!(original.is_file(), "清理失败也不得触碰原图");
+    assert!(item_json.is_file(), "清理失败也不得触碰 item.json");
 }
