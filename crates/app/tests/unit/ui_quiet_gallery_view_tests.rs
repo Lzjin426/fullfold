@@ -1230,9 +1230,12 @@ fn eagle_svg_grid_thumb_rechecks_final_read_boundary() {
     let mut cache = QuietThumbCache::new();
     let bg = crate::bg::Bg::start();
     let svg = image("images/ITEM0001.info/logo.svg");
-    // 合法 Eagle SVG 原图经核心最终读取校验后返回规范化路径。
+    // 合法 Eagle SVG 原图经核心最终读取校验后返回规范化路径（Windows 剥离 verbatim 前缀）。
     let got = cache.thumb(&svg, 0, &root, &bg, 512, true);
-    assert_eq!(got, Some(std::fs::canonicalize(&svg_path).unwrap()));
+    let expected = fullfold_core::quiet_gallery::strip_verbatim_path(
+        &std::fs::canonicalize(&svg_path).unwrap(),
+    );
+    assert_eq!(got, Some(expected));
 
     // 载入后原图被替换成指向库外的符号链接：最终读取必须拒绝，绝不把链接目标交给网格。
     let outside = dir.path().join("outside.svg");
