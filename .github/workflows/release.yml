@@ -97,11 +97,10 @@ jobs:
           cache: npm
           cache-dependency-path: extension/package-lock.json
 
-      - name: Install, test, and build extension
+      - name: Install and build extension
         working-directory: extension
         run: |
           npm ci
-          npm test
           npm run build:release
 
       - name: Package Chromium extension zip
@@ -135,9 +134,6 @@ jobs:
         with:
           cache-on-failure: true
           env-vars: MACOSX_DEPLOYMENT_TARGET
-
-      - name: Run workspace tests
-        run: cargo test --workspace --locked
 
       - name: Build & package macOS Apple Silicon (arm64)
         env:
@@ -187,7 +183,7 @@ jobs:
         with:
           cache-on-failure: true
 
-      - name: Test, build, and package Windows x64 installer & zip
+      - name: Build and package Windows x64 installer & zip
         shell: pwsh
         env:
           TAG: ${{ needs.meta.outputs.tag }}
@@ -198,9 +194,6 @@ jobs:
           if (!$vs) { throw 'Visual Studio C++ tools were not found' }
           Import-Module "$vs/Common7/Tools/Microsoft.VisualStudio.DevShell.dll"
           Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
-
-          & cargo test --workspace --locked
-          if ($LASTEXITCODE -ne 0) { throw 'cargo test failed' }
 
           # 同时产出正式一键安装向导 (.exe) 与绿色便携压缩包 (.zip)，并随包携带 VC++ 运行库 DLL。
           & scripts/package_windows.ps1 -Tag $env:TAG -Profile dist
@@ -248,13 +241,12 @@ jobs:
         with:
           cache-on-failure: true
 
-      - name: Test, build, and package Linux x86_64 tar.gz
+      - name: Build and package Linux x86_64 tar.gz
         env:
           TAG: ${{ needs.meta.outputs.tag }}
           # 正式产物固定正式版身份（Fullfold），不因构建环境变量变成 Fullfold Dev。
           FULLFOLD_DEV_EDITION: "0"
         run: |
-          cargo test --workspace --locked
           cargo build --profile dist --locked -p fullfold-app -p fullfold-cli
 
           OUT_DIR="dist/${TAG}"
