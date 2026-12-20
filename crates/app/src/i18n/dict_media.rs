@@ -105,5 +105,11 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("正在加载实况…", "Loading Live Photo…"),
     ("点击停止实况", "Stop Live Photo"),
     ("点击重试实况", "Retry Live Photo"),
-    ("实况视频在 iCloud 云端，联网后可播放", "The Live Photo video is in iCloud. Connect to play it."),
+    ("实况照片在 iCloud 云端，联网后可播放", "The Live Photo is in iCloud. Connect to play it."),
+    ("实况加载超时，请重试", "Live Photo loading timed out. Please try again."),
+    ("实况播放超时，请重试", "Live Photo playback timed out. Please try again."),
+    ("无法定位实况照片", "Could not locate the Live Photo."),
+    ("无法播放实况照片", "Could not play the Live Photo."),
+    ("实况读取回调异常", "Unexpected error while reading the Live Photo."),
+    ("无法请求实况照片", "Could not request the Live Photo."),
 ];
