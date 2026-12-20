@@ -209,14 +209,32 @@ EOF
   # 而 LSMinimumSystemVersion 已是 13.0，下限不受影响。FULLFOLD_DMG_FORMAT 可回退 UDZO。
   DMG_FORMAT="${FULLFOLD_DMG_FORMAT:-ULMO}"
   DMG_PATH="${OUT_DIR}/Fullfold-${TAG}-macos-${ARCH}.dmg"
+  # 卷名带上架构，避免同一 runner 连续打 arm64 / x86_64 时撞上同名挂载卷；
+  # GitHub macOS runner 偶发 diskarbitrationd 未释放，短暂重试即可。
+  DMG_VOLNAME="Fullfold ${TAG} ${ARCH}"
   rm -f "$DMG_PATH"
-  hdiutil create \
-    -volname "Fullfold ${TAG}" \
-    -srcfolder "$DMG_ROOT" \
-    -ov \
-    -fs HFS+ \
-    -format "$DMG_FORMAT" \
-    "$DMG_PATH" >/dev/null
+  dmg_created=0
+  for attempt in 1 2 3; do
+    if hdiutil create \
+      -volname "$DMG_VOLNAME" \
+      -srcfolder "$DMG_ROOT" \
+      -ov \
+      -fs HFS+ \
+      -format "$DMG_FORMAT" \
+      "$DMG_PATH" >/dev/null; then
+      dmg_created=1
+      break
+    fi
+    rm -f "$DMG_PATH"
+    if [[ "$attempt" -lt 3 ]]; then
+      echo "hdiutil create attempt ${attempt} failed, retrying..." >&2
+      sleep 3
+    fi
+  done
+  if [[ "$dmg_created" -ne 1 ]]; then
+    echo "hdiutil create failed for ${DMG_PATH}" >&2
+    exit 1
+  fi
   echo "==> Created ${DMG_PATH} (${DMG_FORMAT})"
 fi
 
