@@ -573,6 +573,7 @@ impl AppView {
             | Msg::StorageUsage(..)
             | Msg::CacheCleared(..)
             | Msg::BodyBackfillDone { .. }
+            | Msg::PaletteBackfillDone { .. }
             | Msg::RecapturePrompt { .. }
             | Msg::RecaptureApplied { .. }) => self.handle_activity_message(msg, window, cx),
         }

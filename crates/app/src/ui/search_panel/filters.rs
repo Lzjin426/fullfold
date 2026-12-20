@@ -4,7 +4,7 @@
 //! 缺失的核心索引不在这里伪造。
 
 use crate::api::ItemSummary;
-use crate::color_space::hex_to_hsv;
+use fullfold_core::color::palette_matches_query;
 
 /// 像素分桶。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -91,6 +91,20 @@ impl ColorBucket {
             Self::Green => "#69a483",
             Self::Red => "#d95d62",
             Self::Black => "#343639",
+        }
+    }
+
+    /// 匹配查询用的 OKLab / OKLCH 基准色：与核心筛选同一套有彩色色系与中性明度判定。
+    /// 7 色圆点没有独立青 / 棕 / 粉，分别并入相近的蓝 / 橙 / 红。
+    fn query_hexes(self) -> &'static [&'static str] {
+        match self {
+            Self::Blue => &["#3985dc", "#12A8C4"],
+            Self::White => &["#FFFFFF"],
+            Self::Orange => &["#ed913b", "#8D491F"],
+            Self::Yellow => &["#ebc855"],
+            Self::Green => &["#69a483"],
+            Self::Red => &["#d95d62", "#E94898"],
+            Self::Black => &["#1A1A1A"],
         }
     }
 }
@@ -249,41 +263,34 @@ pub fn item_site_bucket(item: &ItemSummary) -> Option<FilterSite> {
 }
 
 /// 单个色号归类到 7 色圆点；支持 `#RGB` 与 `#RRGGBB`。
+///
+/// 与核心主色筛选共用 OKLab / OKLCH 判定：低饱和灰底不归入任何有彩色圆点，
+/// 白 / 灰 / 黑只按中性明度落入白或黑，中间灰返回 `None`。
 pub fn classify_color_hex(hex: &str) -> Option<ColorBucket> {
     let raw = hex.trim().trim_start_matches('#');
-    let expanded = if raw.len() == 3 && raw.chars().all(|c| c.is_ascii_hexdigit()) {
+    let normalized = if raw.len() == 3 && raw.chars().all(|c| c.is_ascii_hexdigit()) {
         raw.chars().flat_map(|c| [c, c]).collect::<String>()
-    } else {
+    } else if raw.len() == 6 && raw.chars().all(|c| c.is_ascii_hexdigit()) {
         raw.to_string()
-    };
-    let hsv = hex_to_hsv(&expanded)?;
-    if hsv.s < 0.18 && hsv.v >= 0.70 {
-        return Some(ColorBucket::White);
-    }
-    if hsv.v < 0.24 {
-        return Some(ColorBucket::Black);
-    }
-    let h = hsv.h;
-    if h < 15.0 || h >= 340.0 {
-        Some(ColorBucket::Red)
-    } else if h < 38.0 {
-        Some(ColorBucket::Orange)
-    } else if h < 70.0 {
-        Some(ColorBucket::Yellow)
-    } else if h < 165.0 {
-        Some(ColorBucket::Green)
-    } else if h < 265.0 {
-        Some(ColorBucket::Blue)
     } else {
-        None
-    }
+        return None;
+    };
+    let single = [format!("#{normalized}")];
+    ColorBucket::ALL
+        .into_iter()
+        .find(|bucket| {
+            bucket
+                .query_hexes()
+                .iter()
+                .any(|query| palette_matches_query(&single, query))
+        })
 }
 
 pub fn item_has_color(item: &ItemSummary, bucket: ColorBucket) -> bool {
-    item.palette
+    bucket
+        .query_hexes()
         .iter()
-        .filter_map(|hex| classify_color_hex(hex))
-        .any(|c| c == bucket)
+        .any(|query| palette_matches_query(&item.palette, query))
 }
 
 /// 收藏时间分桶：今天 = 同一本地日历日；近 7 天含今天；上个月 = 上一个本地日历月。

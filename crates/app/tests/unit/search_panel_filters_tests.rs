@@ -3,7 +3,7 @@
 use crate::api::{ItemKind, ItemSummary};
 use crate::ui::search_panel::{
     ColorBucket, FilterRating, FilterSite, FilterTime, ImageSizeBucket, PanelFilters,
-    classify_color_hex, item_site_bucket, matches_time,
+    classify_color_hex, item_has_color, item_site_bucket, matches_time,
 };
 
 fn panel_item(id: &str, kind: ItemKind) -> ItemSummary {
@@ -60,6 +60,45 @@ fn color_buckets_classify_sample_palette_and_palette_match() {
         ..Default::default()
     };
     assert!(!filters.matches(&item));
+}
+
+#[test]
+fn color_buckets_use_oklab_neutral_and_family_semantics() {
+    // 中间灰不归入任何有彩色，也不冒充纯白 / 纯黑。
+    assert_eq!(classify_color_hex("#808080"), None);
+    assert_eq!(classify_color_hex("#858890"), None);
+    assert_eq!(classify_color_hex("#f5f5f5"), Some(ColorBucket::White));
+    assert_eq!(classify_color_hex("#1c1c1e"), Some(ColorBucket::Black));
+    // 7 色圆点把青 / 棕 / 粉并入相近蓝 / 橙 / 红。
+    assert_eq!(classify_color_hex("#12a8c4"), Some(ColorBucket::Blue));
+    assert_eq!(classify_color_hex("#8d491f"), Some(ColorBucket::Orange));
+    assert_eq!(classify_color_hex("#e94898"), Some(ColorBucket::Red));
+
+    let mut gray = panel_item("gray", ItemKind::Image);
+    gray.palette = vec!["#808080".into()];
+    for bucket in ColorBucket::ALL {
+        assert!(
+            !item_has_color(&gray, bucket),
+            "中间灰不得命中 {bucket:?} 圆点"
+        );
+    }
+
+    let mut screenshot = panel_item("shot", ItemKind::Image);
+    screenshot.palette = vec!["#F7F7F7".into(), "#808080".into()];
+    assert!(item_has_color(&screenshot, ColorBucket::White));
+    for bucket in [
+        ColorBucket::Blue,
+        ColorBucket::Orange,
+        ColorBucket::Yellow,
+        ColorBucket::Green,
+        ColorBucket::Red,
+        ColorBucket::Black,
+    ] {
+        assert!(
+            !item_has_color(&screenshot, bucket),
+            "白底截图不得命中有彩色或黑色圆点 {bucket:?}"
+        );
+    }
 }
 
 #[test]

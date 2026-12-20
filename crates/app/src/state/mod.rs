@@ -1,6 +1,8 @@
 pub(crate) mod chrome;
 pub(crate) mod collection;
 pub(crate) mod clip_images;
+mod clip_images_clear;
+pub(crate) mod thumb_cache;
 pub(crate) mod interaction;
 pub(crate) mod library;
 pub(crate) mod media_notes;

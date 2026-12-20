@@ -126,7 +126,7 @@ fn matches(item: &Item, filter: &Filter, folders: &[DemoFolder]) -> bool {
         && !filter
             .colors
             .iter()
-            .any(|c| item.palette.iter().any(|p| color_near(p, c)))
+            .any(|c| fullfold_core::color::palette_matches_query(&item.palette, c))
     {
         return false;
     }

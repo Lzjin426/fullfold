@@ -420,6 +420,7 @@ impl Fullfold {
             height,
             sha256: String::new(),
             palette,
+            palette_version: crate::palette::VERSION,
             source_path: None,
             source_url: Some(page_url.to_string()),
             author: None,

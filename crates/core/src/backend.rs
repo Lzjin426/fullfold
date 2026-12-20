@@ -538,6 +538,10 @@ impl Backend for Fullfold {
         self.db()?.backfill_body_step(limit)
     }
 
+    fn backfill_palette_step(&self, limit: usize) -> Result<usize> {
+        self.run_palette_backfill_step(limit)
+    }
+
     fn item(&self, id: &ItemId) -> Result<Item> {
         let located = self.locate(id)?;
         let mut item = read_item_json(&located.dir)?;
@@ -880,7 +884,11 @@ impl Backend for Fullfold {
             .map(|dir| dir_size_bytes(dir))
             .fold(0u64, u64::saturating_add);
         for dir in crate::cache::tracked_cache_subdirs(&cache) {
-            let _ = fs::remove_dir_all(&dir);
+            match fs::remove_dir_all(&dir) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
         }
         fs::create_dir_all(cache.join("thumbs"))?;
         Ok(freed)
@@ -1894,6 +1902,57 @@ fn initial_status(folders: &[FolderId]) -> ItemStatus {
 }
 
 impl Fullfold {
+    /// 主色元数据后台回填一步：读取旧版本条目的原图 / 封面重算色板并写回 `item.json`
+    /// 与派生索引。返回本批实际处理条数，0 表示已全部升级到当前版本。
+    fn run_palette_backfill_step(&self, limit: usize) -> Result<usize> {
+        let limit = limit.clamp(1, 64);
+        let candidates = self
+            .db()?
+            .palette_backfill_candidates(palette::VERSION, limit)?;
+        let mut processed = 0usize;
+        for (id, added_at) in candidates {
+            processed += 1;
+            let canonical = item_dir(&self.root, added_at, &id);
+            let trash = self.meta_dir.join("trash").join(&id);
+            let dir = if canonical.join("item.json").is_file() {
+                canonical
+            } else if trash.join("item.json").is_file() {
+                trash
+            } else {
+                self.db()?.mark_palette_unavailable(&id, palette::VERSION)?;
+                continue;
+            };
+            let Ok(item) = read_item_json(&dir) else {
+                self.db()?.mark_palette_unavailable(&id, palette::VERSION)?;
+                continue;
+            };
+            if item.palette_version >= palette::VERSION {
+                continue;
+            }
+            let palette = item_palette_from_disk(&dir, &item);
+            // 写锁内重新读取最新 `item.json`，绝不覆盖并发补丁写入的标题 / 标签等字段。
+            let _guard = self.write_guard()?;
+            let mut latest = match read_item_json(&dir) {
+                Ok(latest) => latest,
+                Err(_) => {
+                    drop(_guard);
+                    self.db()?.mark_palette_unavailable(&id, palette::VERSION)?;
+                    continue;
+                }
+            };
+            if latest.palette_version >= palette::VERSION {
+                continue;
+            }
+            let was_dirty = self.mark_dirty()?;
+            latest.palette = palette;
+            latest.palette_version = palette::VERSION;
+            write_item_json(&dir, &latest)?;
+            self.db()?.update_palette(&latest)?;
+            self.finish_mutation(was_dirty)?;
+        }
+        Ok(processed)
+    }
+
     /// 导入主体：`cancel` 在每个文件之间检查，取消后停止处理剩余项（已导入的保留）。
     fn import_inner(
         &self,
@@ -2118,6 +2177,14 @@ impl Fullfold {
             let poster_ext = poster_ext.unwrap_or_else(|| "jpg".to_string());
             Some((bytes, poster_ext))
         });
+        let palette = poster_bytes
+            .as_ref()
+            .and_then(|(bytes, _)| {
+                let image = image::load_from_memory(bytes).ok()?;
+                let orientation = meta::orientation_bytes(bytes);
+                Some(palette::extract(&meta::apply_orientation(image, orientation)))
+            })
+            .unwrap_or_default();
         let title = title_from(&filename, "未命名");
         let added_at = now_ms();
         let id = new_id("cap");
@@ -2144,7 +2211,8 @@ impl Fullfold {
             width,
             height,
             sha256,
-            palette: Vec::new(),
+            palette,
+            palette_version: palette::VERSION,
             source_path: Some(
                 explicit_source_path
                     .map(str::to_string)
@@ -2426,6 +2494,7 @@ impl Fullfold {
             height,
             sha256,
             palette,
+            palette_version: palette::VERSION,
             source_path,
             source_url: None,
             author: None,
@@ -2605,6 +2674,7 @@ impl Fullfold {
             height: downloaded.height,
             sha256: downloaded.sha256.clone(),
             palette: downloaded.palette.clone(),
+            palette_version: palette::VERSION,
             source_path: None,
             source_url: effective_image_source_url(image, source),
             author: effective_image_author(image, source),
@@ -2958,6 +3028,7 @@ impl Fullfold {
             item.width = width;
             item.height = height;
             item.palette = palette;
+            item.palette_version = palette::VERSION;
         } else if item.cover.is_none()
             && let Some(poster) = &prepared.first_poster
         {
@@ -2967,6 +3038,7 @@ impl Fullfold {
             item.width = width;
             item.height = height;
             item.palette = palette;
+            item.palette_version = palette::VERSION;
         }
         item.failed_images = capture::unique_failed_image_urls(&report.failed);
         item.failed_images_dismissed = false;
@@ -3467,6 +3539,7 @@ impl Fullfold {
                 height,
                 sha256: markdown_sha.clone(),
                 palette,
+                palette_version: palette::VERSION,
                 source_path: None,
                 source_url: clean_option(Some(source_url)),
                 author: clean_option(payload.source.author.as_deref()),
@@ -4568,6 +4641,55 @@ fn display_source(item_dir: &Path) -> Option<PathBuf> {
         }
     }
     source_image(item_dir)
+}
+
+/// 后台主色回填取图：优先派生渲染图，其次原图 / 视频封面 / 文章封面；
+/// 按候选顺序尝试解码，首个可解码文件的结果即主色来源。
+fn item_palette_from_disk(dir: &Path, item: &ItemJson) -> Vec<String> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(render) = item.render.as_deref() {
+        candidates.push(dir.join(render));
+    }
+    match item.kind {
+        ItemKind::Image => {
+            if let Some(original) = original_file(dir) {
+                candidates.push(original);
+            }
+            candidates.push(dir.join("files").join("render.png"));
+        }
+        ItemKind::Video => {
+            if let Some(cover) = item.cover.as_deref() {
+                candidates.push(dir.join(cover));
+            }
+            for ext in ["jpg", "jpeg", "png", "webp"] {
+                candidates.push(dir.join("files").join(format!("poster.{ext}")));
+            }
+        }
+        ItemKind::Article => {
+            if let Some(cover) = item.cover.as_deref() {
+                candidates.push(dir.join(cover));
+            }
+            for name in ["cover.png", "cover.jpg", "cover.jpeg", "cover.webp"] {
+                candidates.push(dir.join("files").join(name));
+            }
+        }
+    }
+    candidates
+        .into_iter()
+        .find_map(|path| {
+            if !path.is_file() {
+                return None;
+            }
+            let bytes = fs::read(&path).ok()?;
+            let decoded = image::load_from_memory(&bytes).ok()?;
+            let orientation = meta::orientation_bytes(&bytes);
+            let image = meta::apply_orientation(decoded, orientation);
+            if image.width() == 0 || image.height() == 0 {
+                return None;
+            }
+            Some(palette::extract(&image))
+        })
+        .unwrap_or_default()
 }
 
 fn reason(error: &CoreError) -> String {

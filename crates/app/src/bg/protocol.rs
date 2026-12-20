@@ -229,7 +229,8 @@ pub enum Job {
     StorageUsage,
     /// 一键清理缩略图缓存。
     ClearCache,
-    Thumb { id: ItemId, px: u32 },
+    /// 生成图库缩略图；`generation` 标识请求代际，清缓存后旧回包由界面丢弃。
+    Thumb { id: ItemId, px: u32, generation: u64 },
     OriginalForPreview(ItemId),
     OriginalForDrag(ItemId, async_channel::Sender<Option<PathBuf>>),
     CopyItems(Vec<ItemId>),
@@ -548,6 +549,8 @@ pub enum Job {
     },
     /// 正文副表后台回填：独立线程分批补旧条目，慢速让出，可中断可续跑。
     BodyBackfill,
+    /// 主色元数据后台回填：独立线程分批重算旧版本条目的色板并刷新索引，不阻塞前台。
+    PaletteBackfill,
     /// 请求 iCloud 照片只读授权（系统弹窗）。
     ApplePhotosRequestPermission,
     /// 回到前台时核对授权及已有的部分授权集合，不枚举照片元数据。
