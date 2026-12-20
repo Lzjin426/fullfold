@@ -1,6 +1,7 @@
 //! 捕获图片下载：阻塞 HTTP、15s 超时、最多 3 次重定向、单图 20MB。
 
 use std::io::Read;
+use std::path::Path;
 
 use image::ImageFormat;
 use sha2::{Digest, Sha256};
@@ -35,6 +36,94 @@ pub(crate) const MAX_INLINE_DATA_IMAGES: usize = 20;
 pub(crate) const SNAPSHOT_IMAGE_ROLE: &str = "snapshot";
 /// 仅作视频封面的角色（借道浏览器取字节）：失败只影响视频卡片，不算正文缺图。
 pub(crate) const POSTER_IMAGE_ROLE: &str = "poster";
+
+/// 实况伴生短视频下载/解码结果（字节 + 规范扩展名）。
+#[derive(Clone, Debug)]
+pub(crate) struct LiveVideoBytes {
+    pub bytes: Vec<u8>,
+    pub ext: String,
+}
+
+fn live_video_ext_from_url(url: &str) -> Option<String> {
+    let parsed = Url::parse(url).ok()?;
+    let ext = Path::new(parsed.path())
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(str::to_ascii_lowercase)?;
+    crate::quiet_gallery::is_video_ext(&ext).then_some(ext)
+}
+
+fn live_video_mime_ext(meta: &str) -> Option<String> {
+    let lower = meta.to_ascii_lowercase();
+    if lower.contains("quicktime") {
+        Some("mov".to_string())
+    } else if lower.contains("webm") {
+        Some("webm".to_string())
+    } else if lower.contains("mp4") || lower.contains("m4v") {
+        Some("mp4".to_string())
+    } else {
+        None
+    }
+}
+
+/// 解析捕获图片携带的实况伴生短视频：优先浏览器内联字节，其次直链下载。
+/// 缺省或失败由调用方静默降级为普通静态图（不显示 Live 标识、不报坏视频）。
+pub(crate) fn resolve_live_video(
+    image: &CaptureImage,
+    referer: Option<&str>,
+) -> Option<LiveVideoBytes> {
+    if let Some(raw) = image
+        .live_video_data_base64
+        .as_deref()
+        .map(str::trim)
+        .filter(|raw| !raw.is_empty())
+    {
+        let (bytes, meta) = decode_inline_parts(raw).ok()?;
+        if bytes.is_empty() || bytes.len() as u64 > crate::api::MAX_LIVE_VIDEO_BYTES {
+            return None;
+        }
+        let mut ext = live_video_mime_ext(&meta)
+            .or_else(|| image.live_video_url.as_deref().and_then(live_video_ext_from_url))
+            .unwrap_or_else(|| "mov".to_string());
+        if !crate::quiet_gallery::is_video_ext(&ext) {
+            ext = "mov".to_string();
+        }
+        return Some(LiveVideoBytes { bytes, ext });
+    }
+    let url = image
+        .live_video_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|url| !url.is_empty())?;
+    let parsed = Url::parse(url).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return None;
+    }
+    let agent = crate::net::agent();
+    let mut req = agent
+        .get(url)
+        .set("User-Agent", BROWSER_UA)
+        .set("Accept", "video/mp4,video/quicktime,video/*,*/*;q=0.8");
+    if let Some(referer) = referer.map(str::trim).filter(|r| !r.is_empty()) {
+        if let Ok(ref_url) = Url::parse(referer) {
+            if matches!(ref_url.scheme(), "http" | "https") {
+                req = req.set("Referer", referer);
+            }
+        }
+    }
+    let response = req.call().ok()?;
+    let mut bytes = Vec::new();
+    response
+        .into_reader()
+        .take(crate::api::MAX_LIVE_VIDEO_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.is_empty() || bytes.len() as u64 > crate::api::MAX_LIVE_VIDEO_BYTES {
+        return None;
+    }
+    let ext = live_video_ext_from_url(url).unwrap_or_else(|| "mov".to_string());
+    Some(LiveVideoBytes { bytes, ext })
+}
 
 /// 从失败列表里剔除「只在快照背景图 / 视频封面角色中出现」的 URL。
 ///
@@ -542,6 +631,8 @@ mod snapshot_role_tests {
         CaptureImage {
             url: url.to_string(),
             role: role.to_string(),
+            live_video_url: None,
+            live_video_data_base64: None,
             ..Default::default()
         }
     }

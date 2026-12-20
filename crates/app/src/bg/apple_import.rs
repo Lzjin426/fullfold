@@ -357,7 +357,7 @@ pub(super) fn run_apple_import(
             } else {
                 prepare_apple_photo_source(&item, cancel.clone()).map(|source| (source, None))
             };
-        let (source, tmp_dir) = match prepared {
+        let (mut source, tmp_dir) = match prepared {
             Ok(value) => value,
             Err(PrepFailure::Canceled) => break,
             Err(PrepFailure::CloudOnly) => {
@@ -374,6 +374,32 @@ pub(super) fn run_apple_import(
                 continue;
             }
         };
+        // Live Photo 伴生 `.mov` 与静态图合并为同一条实况素材：伴生缺失/云端不可用时
+        // 静默降级为普通静态图（不显示 Live 标识），绝不生成第二条独立视频素材。
+        let mut live_tmp_dir: Option<PathBuf> = None;
+        if !item.is_video
+            && !cancel.load(Ordering::Relaxed)
+            && crate::platform::apple_photos::is_live_photo(&item.local_id)
+        {
+            match prepare_live_photo_companion_video(&item, cancel.clone()) {
+                Ok(Some((live_source, video_dir))) => {
+                    if let ImportSource::LocalVideo { path, filename, .. } = live_source {
+                        source = source.with_live_video(path, filename);
+                        live_tmp_dir = Some(video_dir);
+                    } else {
+                        let _ = std::fs::remove_dir_all(video_dir);
+                    }
+                }
+                Ok(None) => {}
+                Err(PrepFailure::Canceled) => {
+                    if let Some(dir) = tmp_dir {
+                        let _ = std::fs::remove_dir_all(dir);
+                    }
+                    break;
+                }
+                Err(_) => {}
+            }
+        }
         let src = format!(
             "{}{}",
             fullfold_core::quiet_gallery::APPLE_PHOTO_SOURCE_PREFIX,
@@ -382,6 +408,9 @@ pub(super) fn run_apple_import(
         let outcome =
             backend.import_cancelable(vec![source.with_source_path(src)], cancel.as_ref(), &mut |_| {});
         if let Some(dir) = tmp_dir {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+        if let Some(dir) = live_tmp_dir {
             let _ = std::fs::remove_dir_all(dir);
         }
         match outcome {
@@ -395,35 +424,6 @@ pub(super) fn run_apple_import(
                 failed_count += 1;
                 report.failed.push((item.filename.clone(), e.to_string()));
                 continue;
-            }
-        }
-        // Live Photo 伴生 `.mov` 视频按需一并导入（失败或云端不可用静默跳过，不破坏主照片）。
-        if !item.is_video
-            && !cancel.load(Ordering::Relaxed)
-            && crate::platform::apple_photos::is_live_photo(&item.local_id)
-        {
-            match prepare_live_photo_companion_video(&item, cancel.clone()) {
-                Ok(Some((video_source, video_dir))) => {
-                    let live_src = format!(
-                        "{}{}#live-video",
-                        fullfold_core::quiet_gallery::APPLE_PHOTO_SOURCE_PREFIX,
-                        item.local_id
-                    );
-                    let live_outcome = backend.import_cancelable(
-                        vec![video_source.with_source_path(live_src)],
-                        cancel.as_ref(),
-                        &mut |_| {},
-                    );
-                    let _ = std::fs::remove_dir_all(video_dir);
-                    if let Ok(single) = live_outcome {
-                        report.imported += single.imported;
-                        report.imported_ids.extend(single.imported_ids);
-                        report.duplicates += single.duplicates;
-                    }
-                }
-                Ok(None) => {}
-                Err(PrepFailure::Canceled) => break,
-                Err(_) => {}
             }
         }
     }

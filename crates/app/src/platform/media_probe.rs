@@ -12,6 +12,32 @@ pub(crate) struct VideoMeta {
     pub duration_ms: u64,
 }
 
+/// 把视频轨道的 `preferredTransform` 应用到自然尺寸，得到编码旋转后的显示宽高。
+///
+/// `naturalSize` 只是编码像素尺寸（竖拍 iPhone 实况常为横向 1920×1080），
+/// 必须与 `preferredTransform`（`a,b,c,d` 四个线性分量）复合后再作为舞台宽高，
+/// 否则竖拍会被当横屏生成黑框。非法/零尺寸回退原值。
+pub(crate) fn oriented_video_size(
+    width: u32,
+    height: u32,
+    a: f64,
+    b: f64,
+    c: f64,
+    d: f64,
+) -> (u32, u32) {
+    if width == 0 || height == 0 || ![a, b, c, d].iter().all(|v| v.is_finite()) {
+        return (width, height);
+    }
+    let w = (width as f64).mul_add(a, c * height as f64);
+    let h = (width as f64).mul_add(b, d * height as f64);
+    let out_w = w.abs().round();
+    let out_h = h.abs().round();
+    if out_w <= 0.0 || out_h <= 0.0 || out_w > u32::MAX as f64 || out_h > u32::MAX as f64 {
+        return (width, height);
+    }
+    (out_w as u32, out_h as u32)
+}
+
 #[cfg(target_os = "macos")]
 pub(crate) fn probe_video(path: &Path) -> Option<VideoMeta> {
     macos::probe(path)
@@ -63,10 +89,28 @@ mod macos {
         height: f64,
     }
 
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct CGAffineTransform {
+        a: f64,
+        b: f64,
+        c: f64,
+        d: f64,
+        tx: f64,
+        ty: f64,
+    }
+
     unsafe impl objc::Encode for CGSize {
         fn encode() -> objc::Encoding {
             // SAFETY: 64 位 macOS 上 CGSize 编码固定为两个 double。
             unsafe { objc::Encoding::from_str("{CGSize=dd}") }
+        }
+    }
+
+    unsafe impl objc::Encode for CGAffineTransform {
+        fn encode() -> objc::Encoding {
+            // SAFETY: 与 CoreGraphics `CGAffineTransform` 的 6 个 CGFloat 字段布局一致。
+            unsafe { objc::Encoding::from_str("{CGAffineTransform=dddddd}") }
         }
     }
 
@@ -120,8 +164,18 @@ mod macos {
                     if !track.is_null() {
                         let size: CGSize = msg_send![track, naturalSize];
                         if size.width.is_finite() && size.height.is_finite() {
-                            width = size.width.abs().round() as u32;
-                            height = size.height.abs().round() as u32;
+                            let natural_w = size.width.abs().round() as u32;
+                            let natural_h = size.height.abs().round() as u32;
+                            let transform: CGAffineTransform =
+                                msg_send![track, preferredTransform];
+                            (width, height) = super::oriented_video_size(
+                                natural_w,
+                                natural_h,
+                                transform.a,
+                                transform.b,
+                                transform.c,
+                                transform.d,
+                            );
                         }
                     }
                 }
@@ -168,5 +222,23 @@ mod macos {
             CGImageRelease(cg);
             bytes
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::oriented_video_size;
+
+    #[test]
+    fn preferred_transform_swaps_portrait_and_keeps_landscape() {
+        // 竖拍 iPhone：natural 1920×1080 + 90° 旋转矩阵 (0,1,-1,0)。
+        assert_eq!(oriented_video_size(1920, 1080, 0.0, 1.0, -1.0, 0.0), (1080, 1920));
+        // 横拍：单位矩阵。
+        assert_eq!(oriented_video_size(1920, 1080, 1.0, 0.0, 0.0, 1.0), (1920, 1080));
+        // 180° 翻转尺寸不变。
+        assert_eq!(oriented_video_size(1920, 1080, -1.0, 0.0, 0.0, -1.0), (1920, 1080));
+        // 未知/非法尺寸与变换安全回退。
+        assert_eq!(oriented_video_size(0, 0, 0.0, 1.0, -1.0, 0.0), (0, 0));
+        assert_eq!(oriented_video_size(1920, 1080, f64::NAN, 0.0, 0.0, 1.0), (1920, 1080));
     }
 }

@@ -78,6 +78,10 @@ struct WireImage {
     source_url: Option<String>,
     #[serde(default)]
     exif: Option<WireExif>,
+    #[serde(default)]
+    live_video_url: Option<String>,
+    #[serde(default)]
+    live_video_data_base64: Option<String>,
 }
 
 /// 来源页面提取的拍摄参数（Unsplash 等图片站）。
@@ -260,6 +264,30 @@ fn decode_base64(input: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// 校验实况伴生视频内联字节：去空白后不超过上限，且必须是合法 Base64。
+fn validate_live_video_data(raw: Option<String>) -> Result<Option<String>, WireError> {
+    let Some(raw) = raw.map(|value| value.trim().to_string()).filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    let max_chars = (fullfold_core::MAX_LIVE_VIDEO_BYTES as usize).saturating_mul(2);
+    if raw.len() > max_chars {
+        return Err(WireError::TooLarge("live_video_too_large"));
+    }
+    let payload = raw
+        .strip_prefix("data:")
+        .and_then(|rest| rest.split_once(";base64,").map(|(_, data)| data))
+        .unwrap_or(&raw);
+    let bytes = decode_base64(payload).ok_or(WireError::BadRequest("bad_live_video_data"))?;
+    if bytes.is_empty() || bytes.len() as u64 > fullfold_core::MAX_LIVE_VIDEO_BYTES {
+        return Err(if bytes.is_empty() {
+            WireError::BadRequest("bad_live_video_data")
+        } else {
+            WireError::TooLarge("live_video_too_large")
+        });
+    }
+    Ok(Some(raw))
+}
+
 pub(crate) fn parse_capture(bytes: &[u8]) -> Result<CapturePayload, WireError> {
     let body: CaptureBody =
         serde_json::from_slice(bytes).map_err(|_| WireError::BadRequest("bad_request"))?;
@@ -334,6 +362,31 @@ pub(crate) fn parse_capture(bytes: &[u8]) -> Result<CapturePayload, WireError> {
         // 显式 ID 去重；缺省 ID 跳过已被占用的编号，绝不因撞号丢视频。
         videos = fullfold_core::normalize_attached_videos(validated);
     }
+    let mut images = Vec::with_capacity(body.images.len());
+    for image in body.images {
+        let live_video_url = crate::video::normalize_optional_url(
+            "bad_live_video_url",
+            image.live_video_url,
+        )
+        .map_err(|_| WireError::BadRequest("bad_live_video_url"))?;
+        let live_video_data_base64 = validate_live_video_data(image.live_video_data_base64)?;
+        images.push(CaptureImage {
+            url: image.url,
+            alt: image.alt,
+            caption: image.caption,
+            width: image.width,
+            height: image.height,
+            role: image.role,
+            data_base64: image.data_base64,
+            preview_data_base64: image.preview_data_base64,
+            fallback_urls: image.fallback_urls,
+            author: image.author,
+            source_url: image.source_url,
+            exif: image.exif.map(WireExif::into_exif),
+            live_video_url,
+            live_video_data_base64,
+        });
+    }
     Ok(CapturePayload {
         kind,
         source: CaptureSource {
@@ -344,24 +397,7 @@ pub(crate) fn parse_capture(bytes: &[u8]) -> Result<CapturePayload, WireError> {
             published_at: body.source.published_at,
             excerpt: body.source.excerpt,
         },
-        images: body
-            .images
-            .into_iter()
-            .map(|image| CaptureImage {
-                url: image.url,
-                alt: image.alt,
-                caption: image.caption,
-                width: image.width,
-                height: image.height,
-                role: image.role,
-                data_base64: image.data_base64,
-                preview_data_base64: image.preview_data_base64,
-                fallback_urls: image.fallback_urls,
-                author: image.author,
-                source_url: image.source_url,
-                exif: image.exif.map(WireExif::into_exif),
-            })
-            .collect(),
+        images,
         article,
         video,
         videos,
@@ -657,5 +693,56 @@ mod tests {
         let mut bad = body;
         bad["video"]["media_url"] = "file:///etc/passwd".into();
         assert_eq!(parse_capture(&serde_json::to_vec(&bad).unwrap()).unwrap_err(), WireError::BadRequest("bad_video_media_url"));
+    }
+
+    #[test]
+    fn images_accept_live_video_fields_and_validate_them() {
+        let body = serde_json::json!({
+            "kind": "images",
+            "source": {"url": "https://www.xiaohongshu.com/explore/example"},
+            "images": [{
+                "url": "https://example.com/live.png",
+                "data_base64": "data:image/png;base64,AAAA",
+                "live_video_url": "https://example.com/live.mov",
+                "live_video_data_base64": "data:video/quicktime;base64,TU9W"
+            }]
+        });
+        let parsed = parse_capture(&serde_json::to_vec(&body).unwrap()).unwrap();
+        assert_eq!(parsed.images[0].live_video_url.as_deref(), Some("https://example.com/live.mov"));
+        assert_eq!(
+            parsed.images[0].live_video_data_base64.as_deref(),
+            Some("data:video/quicktime;base64,TU9W")
+        );
+
+        let legacy = serde_json::json!({
+            "kind": "images",
+            "source": {"url": "https://example.com/post"},
+            "images": [{"url": "https://example.com/static.png"}]
+        });
+        let parsed = parse_capture(&serde_json::to_vec(&legacy).unwrap()).unwrap();
+        assert!(parsed.images[0].live_video_url.is_none());
+        assert!(parsed.images[0].live_video_data_base64.is_none());
+
+        let mut bad_url = body.clone();
+        bad_url["images"][0]["live_video_url"] = "file:///tmp/live.mov".into();
+        assert_eq!(
+            parse_capture(&serde_json::to_vec(&bad_url).unwrap()).unwrap_err(),
+            WireError::BadRequest("bad_live_video_url")
+        );
+
+        let mut bad_data = body.clone();
+        bad_data["images"][0]["live_video_data_base64"] = "!!!not-base64!!!".into();
+        assert_eq!(
+            parse_capture(&serde_json::to_vec(&bad_data).unwrap()).unwrap_err(),
+            WireError::BadRequest("bad_live_video_data")
+        );
+
+        let mut huge = body;
+        huge["images"][0]["live_video_data_base64"] =
+            "A".repeat((fullfold_core::MAX_LIVE_VIDEO_BYTES as usize) * 2 + 8).into();
+        assert_eq!(
+            parse_capture(&serde_json::to_vec(&huge).unwrap()).unwrap_err(),
+            WireError::TooLarge("live_video_too_large")
+        );
     }
 }

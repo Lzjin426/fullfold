@@ -37,7 +37,7 @@ impl AppView {
         index: usize,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        self.apple_live_preview_image(index)?;
+        self.live_preview_target(index)?;
         let phase = self.quiet.apple.live.phase().clone();
         let playing = matches!(phase, AppleLivePhase::Playing);
         let preparing = matches!(phase, AppleLivePhase::Preparing);
@@ -118,7 +118,7 @@ impl AppView {
         index: usize,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        self.apple_live_preview_image(index)?;
+        self.live_preview_target(index)?;
         let phase = self.quiet.apple.live.phase().clone();
         let playing = matches!(phase, AppleLivePhase::Playing);
         let p = self.palette;
@@ -185,7 +185,7 @@ impl AppView {
         surface: AppleLiveSurface,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        self.apple_live_preview_image(index)?;
+        self.live_preview_target(index)?;
         let phase = self.quiet.apple.live.phase().clone();
         if matches!(
             phase,

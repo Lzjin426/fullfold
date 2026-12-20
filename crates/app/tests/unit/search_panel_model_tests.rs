@@ -186,6 +186,8 @@ fn panel_types_count_and_group_in_design_order_with_caps() {
             source_url: None, author: None, excerpt: None, reading_min: 0, duration_ms: 0,
             expected_bytes: None, read: true, highlight_count: 0, has_cover: false,
             platform: None, video_ready: false, site_icon: None, origin: None, rating: 0,
+            is_live_photo: false,
+            live_photo_video: None,
         }
     }
     use super::{PanelRowRef, PanelType, count_panel_types, panel_type_count, plan_panel_groups};

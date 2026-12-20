@@ -55,6 +55,8 @@ mod clip_images;
 #[cfg(not(target_family = "wasm"))]
 mod index;
 #[cfg(not(target_family = "wasm"))]
+mod live_photo;
+#[cfg(not(target_family = "wasm"))]
 mod meta;
 #[cfg(not(target_family = "wasm"))]
 mod model;

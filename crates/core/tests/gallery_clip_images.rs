@@ -110,6 +110,8 @@ fn capture_article(
         author: None,
         source_url: None,
         exif: None,
+        live_video_url: None,
+        live_video_data_base64: None,
     };
     let payload = CapturePayload {
         video: None,

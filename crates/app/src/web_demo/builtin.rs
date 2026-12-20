@@ -580,6 +580,8 @@ fn build_image_items(now: i64, lang: Lang) -> Vec<Item> {
                 rating: 0,
                 sources: Vec::new(),
                 template: None,
+                is_live_photo: false,
+                live_photo_video: None,
             }
         })
         .collect()
@@ -682,6 +684,8 @@ fn build_article_items(
                 rating: 0,
                 sources: Vec::new(),
                 template: None,
+                is_live_photo: false,
+                live_photo_video: None,
             }
         })
         .collect()

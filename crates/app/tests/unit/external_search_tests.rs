@@ -39,6 +39,8 @@ fn internal(id: &str) -> ItemSummary {
         site_icon: None,
         origin: None,
         rating: 0,
+        is_live_photo: false,
+        live_photo_video: None,
     }
 }
 

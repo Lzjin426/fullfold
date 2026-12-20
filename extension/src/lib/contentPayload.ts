@@ -84,6 +84,13 @@ export function collectGalleryImages(rawList: unknown[], pageUrl: string): Colle
     if (typeof record.previewUrl === 'string' && record.previewUrl.trim()) {
       image.previewUrl = record.previewUrl.trim();
     }
+    const liveVideo = record.liveVideoUrl ?? record.live_video_url;
+    if (typeof liveVideo === 'string' && liveVideo.trim()) {
+      image.liveVideoUrl = liveVideo.trim();
+    }
+    if (typeof record.liveVideoDataBase64 === 'string' && record.liveVideoDataBase64.trim()) {
+      image.liveVideoDataBase64 = record.liveVideoDataBase64.trim();
+    }
     byUrl.set(upgraded, image);
   }
   return [...byUrl.values()];

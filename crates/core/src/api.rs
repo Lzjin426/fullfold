@@ -470,6 +470,10 @@ pub struct ItemSummary {
     pub origin: Option<ExternalItemOrigin>,
     /// 图库星级评分：`0` 未评分，`1..=5` 星级（外部只读图默认 0）。
     pub rating: u8,
+    /// 是否为实况照片（静态主图 + 伴生短视频同一素材）。
+    pub is_live_photo: bool,
+    /// 伴生视频相对条目目录的路径（如 `files/live.mov`）；非实况或缺失时为 `None`。
+    pub live_photo_video: Option<String>,
 }
 
 /// 单条视频上限：一条剪藏最多携带 24 个视频（多图/多推文帖子）。
@@ -478,6 +482,8 @@ pub const MAX_ATTACHED_VIDEOS: usize = 24;
 pub const MAX_VIDEO_POSTER_DATA_CHARS: usize = 720 * 1024;
 /// 视频封面解码后的字节上限。
 pub const MAX_VIDEO_POSTER_BYTES: usize = 512 * 1024;
+/// 实况照片伴生短视频字节上限（捕获载荷内联或直链下载共用）。
+pub const MAX_LIVE_VIDEO_BYTES: u64 = 24 * 1024 * 1024;
 
 /// 条目内的一条视频（多视频条目的最小单元）。
 ///
@@ -854,6 +860,10 @@ pub struct Item {
     pub sources: Vec<ItemSourceRef>,
     /// 可选网页剪藏模板（购物 / 选型 / 表格）；证据不足或旧条目为 `None`。
     pub template: Option<ClipTemplate>,
+    /// 是否为实况照片（静态主图 + 伴生短视频同一素材）；旧条目缺省为 false。
+    pub is_live_photo: bool,
+    /// 伴生视频相对条目目录的路径（如 `files/live.mov`）；非实况或缺失时为 `None`。
+    pub live_photo_video: Option<String>,
 }
 
 impl Item {
@@ -1164,6 +1174,16 @@ pub enum ImportSource {
         /// 显式来源标识（例如 `apple-photo://<localIdentifier>`）。
         source_path: String,
     },
+    /// 为图片导入源附加伴生短视频：核心把静态主图与伴生视频存成一条实况照片素材
+    /// （`is_live_photo = true` + `live_photo_video`）。伴生视频缺失时按普通图片导入。
+    WithLiveVideo {
+        /// 原始图片导入源（必须产生图片条目）。
+        inner: Box<ImportSource>,
+        /// 伴生视频本地路径（临时文件，导入时复制进条目目录）。
+        video_path: PathBuf,
+        /// 伴生视频原始文件名（用于推断扩展名）。
+        video_filename: String,
+    },
 }
 
 impl ImportSource {
@@ -1172,6 +1192,19 @@ impl ImportSource {
         Self::WithSourcePath {
             inner: Box::new(self),
             source_path: source_path.into(),
+        }
+    }
+
+    /// 为当前图片导入源绑定伴生短视频（实况照片）。
+    pub fn with_live_video(
+        self,
+        video_path: impl Into<PathBuf>,
+        video_filename: impl Into<String>,
+    ) -> Self {
+        Self::WithLiveVideo {
+            inner: Box::new(self),
+            video_path: video_path.into(),
+            video_filename: video_filename.into(),
         }
     }
 }
@@ -1223,6 +1256,10 @@ pub struct CaptureImage {
     /// 可选：来源页面里读到的拍摄参数（如 Unsplash 照片页）；
     /// 原图文件没有 EXIF 时用它兜底展示。
     pub exif: Option<Exif>,
+    /// 可选：实况照片伴生短视频直链（与当前图片配成一条实况素材）。
+    pub live_video_url: Option<String>,
+    /// 可选：扩展在浏览器上下文抓到的伴生短视频字节（Base64 或 data URL）。
+    pub live_video_data_base64: Option<String>,
 }
 
 /// 扩展提取出的文章正文。

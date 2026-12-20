@@ -185,13 +185,13 @@ fn summary(item: &Item) -> ItemSummary {
         site_icon: None,
         origin: None,
         rating: item.rating.min(5),
+        is_live_photo: false,
+        live_photo_video: None,
     }
 }
 
 impl Default for DemoBackend {
-    fn default() -> Self {
-        Self::new()
-    }
+    fn default() -> Self { Self::new() }
 }
 
 impl Backend for DemoBackend {

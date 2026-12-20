@@ -456,6 +456,8 @@ pub(super) fn build_data(
             rating: 0,
             sources: Vec::new(),
             template: None,
+            is_live_photo: false,
+            live_photo_video: None,
         });
     }
     let folders = manifest

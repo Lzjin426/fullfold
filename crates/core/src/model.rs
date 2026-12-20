@@ -129,6 +129,12 @@ pub(crate) struct ItemJson {
     /// 可选网页剪藏模板（购物 / 选型 / 表格）；旧条目缺省，缺省即普通正文阅读。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub template: Option<ClipTemplate>,
+    /// 是否为实况照片（静态主图 + 伴生短视频同一素材）；旧条目缺省为 false。
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub is_live_photo: bool,
+    /// 伴生视频相对条目目录的路径（如 `files/live.mov`）；非实况或缺失时为 `None`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_photo_video: Option<String>,
     /// 读取时保留下来的未知字段：写回 `item.json` 时原样保留，避免新版本字段丢失。
     #[serde(flatten, default)]
     pub extra: serde_json::Map<String, serde_json::Value>,
@@ -136,6 +142,10 @@ pub(crate) struct ItemJson {
 
 fn is_zero_u8(value: &u8) -> bool {
     *value == 0
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// `item.json` 里的 Quiet 关联；字段与 `api::QuietDoc` 一一对应。
@@ -382,6 +392,8 @@ impl ItemJson {
             rating: self.rating.min(5),
             sources: self.sources.clone(),
             template: self.template.clone(),
+            is_live_photo: self.is_live_photo,
+            live_photo_video: self.live_photo_video.clone(),
         })
     }
 
