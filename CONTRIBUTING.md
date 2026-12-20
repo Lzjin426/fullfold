@@ -98,9 +98,8 @@ rustc-wrapper = "sccache"
 
 1. **同步版本和文案**。用 `python3 scripts/version_assets.py --set x.y.z` 同步桌面版本、安装器、发布配置和官网直链。按[版本更新记录模板](docs/RELEASE-NOTES.md)的「新增 / 改进 / 修复 / 移除」分类补齐双语 README 与应用内更新文案，将 README 中旧版本条目压到 3 行以内。
 2. **确定扩展版本**。扩展与技能包独立编号。仅当本次包含扩展发布时，同步将 `extension/public/manifest.json`、`extension/package.json`、`extension/package-lock.json` 的版本提升到 `release/extension-version.json` 中已发布基线的下一个补丁号。只发桌面端时，扩展沿用已发布基线，工作流跳过扩展打包。
-3. **三端预检**。推送 `main` 后在候选提交上手动触发三端测试：`gh workflow run ci.yml --ref main`，再用 `gh run watch <run-id>` 等 Linux / Windows / macOS 全部通过；任何一端失败先查明并修复、推送后重新预检。预检提交必须与随后打标签的提交一致，禁止本机 macOS 绿了就跳过预检。
-4. **推送正式标签**。在 `chore(release): v<版本>` 提交上打 `v<版本>` 标签并推送。GitHub 的 `.github/workflows/release.yml` 自动执行仓库检查、测试、三端编译和打包，成功后发布安装包、校验文件 `SHA256SUMS.txt` 和本次发布的扩展包。等待该工作流完成，遇到失败先查明原因。
-5. **完成发布记录**。确认公开 Release、应有的下载包和校验文件已上线，将更新文案写入 Release。扩展随包发布后，核对包内版本并更新 `release/extension-version.json` 的 `published_version`。商店等独立资产见 [仓库外发版资产清单](docs/RELEASE-ASSETS.md)。
+3. **推送正式标签**。在 `chore(release): v<版本>` 提交上打 `v<版本>` 标签并推送。GitHub 的 `.github/workflows/release.yml` 自动执行仓库检查、测试、三端编译和打包，成功后发布安装包、校验文件 `SHA256SUMS.txt` 和本次发布的扩展包。等待该工作流完成；任一端失败时查明原因，在 `main` 修复后把标签重指到新提交再推送（未发布 Release 前可移动标签），无需额外先跑一轮三端预检。
+4. **完成发布记录**。确认公开 Release、应有的下载包和校验文件已上线，将更新文案写入 Release。扩展随包发布后，核对包内版本并更新 `release/extension-version.json` 的 `published_version`。商店等独立资产见 [仓库外发版资产清单](docs/RELEASE-ASSETS.md)。
 
 单独的本地全量 `scripts/check.py`、`scripts/release_checklist.py` 和人工真机验收只在明确要求时执行。需要验收时，按改动范围生成检查单，并用临时配置和样本库记录结果。
 
@@ -117,4 +116,4 @@ rustc-wrapper = "sccache"
 - **平台能力分支**：改动若涉及 `cfg(target_os = ...)` / `cfg!(...)` / `video_webview_supported()` 等平台判断，检查测试是否错误假定所有平台走同一分支；Linux/Windows 不支持的路径应断言明确拒绝，支持平台再断言完整流程。
 - **路径语义**：Windows `std::fs::canonicalize` 可能返回 `\\?\` verbatim 前缀，比较前用项目现有归一化（如 `strip_verbatim_path`）处理两侧；不要手写 `/`、盘符或大小写假设，路径构造统一走 `PathBuf`。
 - **打包与系统命令**：审查 `hdiutil` / `codesign` / PowerShell / Inno Setup 等平台命令的卷名、目标路径、并发调用、残留与重试；同一 runner 连续打多个架构/产物时避免复用同名卷或临时路径。
-- **验证证据**：本机定向测试只能证明当前平台；涉及三端条件编译、路径或打包脚本的改动，交付前用三端 `ci.yml` 预检结果作为证据，或在交付说明中明确标注「未在三端验证」。
+- **验证证据**：本机定向测试只能证明当前平台；涉及三端条件编译、路径或打包脚本的改动，交付或用发布流水线的三端结果作为证据，或在交付说明中明确标注「未在三端验证」。
