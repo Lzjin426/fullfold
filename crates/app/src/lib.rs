@@ -17,6 +17,7 @@ mod app;
 pub mod bg;
 mod boot_perf;
 mod clipboard;
+mod clipboard_image;
 mod clipboard_text;
 mod color_space;
 #[cfg(feature = "devtools")]
@@ -259,6 +260,8 @@ pub(crate) struct AppView {
     pub pair_prompt: Option<ui::notifications::PairPrompt>,
     /// 顶部配对确认条计时代次：旧计时器不得误清后来展示的新请求。
     pub pair_prompt_timer: ui::notifications::PairPromptTimer,
+    /// 剪贴板图片识别提示：仅前台激活时检测，右上角轻浮条询问是否加入收件箱。
+    pub clipboard_prompt: state::clipboard_prompt::ClipboardPromptState,
     /// 编辑、导入与临时交互状态。
     pub interaction: state::interaction::InteractionState,
     /// 独立单图对照窗登记表（随主窗关闭 / 切换资料库统一清理）。

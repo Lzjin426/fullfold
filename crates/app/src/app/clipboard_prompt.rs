@@ -1,0 +1,384 @@
+//! 剪贴板图片识别提示：仅在窗口切回前台时检测一次剪贴板图片，右上角非阻塞询问是否加入收件箱。
+//!
+//! 不轮询、不联网、不提前落盘；原始字节仅在用户点击确认后走既有后台导入管线。
+
+use crate::clipboard_image::PreparedClipboardImage;
+use crate::state::clipboard_prompt::{
+    CLIPBOARD_PROMPT_TTL, ClipboardPrompt, ClipboardPromptPhase, PreparingClipboardPrompt,
+};
+use crate::*;
+
+impl AppView {
+    /// 前台激活事件入口：由主窗口激活观察者调用（不做后台轮询）。
+    pub(crate) fn handle_clipboard_prompt_activation(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        #[cfg(target_family = "wasm")]
+        {
+            let _ = (window, cx);
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let now = Instant::now();
+            if !window.is_window_active() {
+                let had_prompt = self.clipboard_prompt.prompt.is_some()
+                    || self.clipboard_prompt.preparing.is_some();
+                self.clipboard_prompt.on_window_inactive(now);
+                if had_prompt {
+                    cx.notify();
+                }
+                return;
+            }
+            self.clipboard_prompt.on_window_active(now);
+            self.detect_clipboard_image_on_activation(cx);
+            cx.notify();
+        }
+    }
+
+    /// 通用设置：剪贴板图片识别提示总开关（默认开启并持久化）。
+    pub(crate) fn set_clipboard_image_prompt(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.settings.clipboard_image_prompt == on {
+            return;
+        }
+        self.settings.clipboard_image_prompt = on;
+        self.save_preferences();
+        if !on {
+            self.clipboard_prompt.cancel_preparing();
+            self.clipboard_prompt.generation = self.clipboard_prompt.generation.wrapping_add(1);
+            let importing = self
+                .clipboard_prompt
+                .prompt
+                .as_ref()
+                .is_some_and(|prompt| matches!(prompt.phase, ClipboardPromptPhase::Importing));
+            if !importing {
+                self.clipboard_prompt.prompt = None;
+                self.clipboard_prompt.clear_memory();
+                self.clipboard_prompt.skipped_source_id = None;
+            }
+        }
+        self.show_notice(
+            crate::i18n::t(if on {
+                "已开启剪贴板图片提示"
+            } else {
+                "已关闭剪贴板图片提示"
+            })
+            .into(),
+        );
+        cx.notify();
+    }
+
+    /// 浮条悬停：暂停/恢复自动收起计时。
+    pub(crate) fn clipboard_prompt_hover(&mut self, hovered: bool, now: Instant) {
+        self.clipboard_prompt.hover(hovered, now);
+    }
+
+    /// 忽略当前提示：记住该图片指纹，同一张图再次切回前台不再询问。
+    pub(crate) fn ignore_clipboard_prompt(&mut self, cx: &mut Context<Self>) {
+        let Some(prompt) = self.clipboard_prompt.prompt.as_ref() else {
+            return;
+        };
+        if matches!(prompt.phase, ClipboardPromptPhase::Importing) {
+            return;
+        }
+        let prompt = self.clipboard_prompt.prompt.take().expect("prompt checked");
+        self.clipboard_prompt
+            .remember(prompt.fingerprint, prompt.source_id);
+        self.clipboard_prompt.cancel_preparing();
+        cx.notify();
+    }
+
+    /// 点击「加入收件箱」/「重试」：把已持有的原图字节交给既有后台导入管线。
+    pub(crate) fn start_clipboard_prompt_import(&mut self, cx: &mut Context<Self>) {
+        let Some(prompt) = self.clipboard_prompt.prompt.as_ref() else {
+            return;
+        };
+        if matches!(prompt.phase, ClipboardPromptPhase::Importing) {
+            return;
+        }
+        if self.lib.is_none() {
+            self.show_notice(crate::i18n::t("先打开一个图库").into());
+            cx.notify();
+            return;
+        }
+        if self.interaction.import.is_some() {
+            self.show_notice(crate::i18n::t("正在导入其他素材，请稍后再试").into());
+            cx.notify();
+            return;
+        }
+        let bytes = prompt.bytes.clone();
+        let ext = prompt.ext;
+        let stamp = Local::now().format("%Y%m%d-%H%M%S");
+        let filename = crate::i18n::tf(
+            "剪贴板_{stamp}{suffix}.{ext}",
+            &[
+                ("stamp", format!("{}", stamp)),
+                ("suffix", String::new()),
+                ("ext", ext.to_string()),
+            ],
+        );
+        if let Some(prompt) = &mut self.clipboard_prompt.prompt {
+            prompt.phase = ClipboardPromptPhase::Importing;
+            prompt.expires_at = None;
+            prompt.remaining = Duration::ZERO;
+        }
+        self.clipboard_prompt.import_in_flight = true;
+        self.start_import_into(vec![ImportSource::Bytes { bytes, filename }], None);
+        cx.notify();
+    }
+
+    /// 剪贴板提示发起的导入完成回调：成功进入图库收件箱，重复给出清晰说明，失败保留重试。
+    pub(crate) fn finish_clipboard_prompt_import(
+        &mut self,
+        result: std::result::Result<crate::api::ImportReport, String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.clipboard_prompt.import_in_flight = false;
+        let cancelled = self
+            .interaction
+            .import
+            .as_ref()
+            .map(|import| import.cancelling)
+            .unwrap_or(false);
+        self.interaction.import = None;
+        self.interaction.import_hint = None;
+        self.notices.remove_card("import-progress");
+        let meta = self
+            .clipboard_prompt
+            .prompt
+            .as_ref()
+            .map(|prompt| (prompt.fingerprint.clone(), prompt.source_id));
+        match result {
+            Ok(report) if report.imported > 0 => {
+                crate::telemetry::increment("image_save");
+                if let Some((fingerprint, source_id)) = meta {
+                    self.clipboard_prompt.remember(fingerprint, source_id);
+                }
+                self.clipboard_prompt.cancel_preparing();
+                self.clipboard_prompt.prompt = None;
+                self.refresh_stats();
+                self.enter_gallery_inbox(window, cx);
+                self.show_notice(crate::i18n::t("已加入收件箱").into());
+                cx.notify();
+            }
+            Ok(report) if report.duplicates > 0 && report.failed.is_empty() => {
+                if let Some((fingerprint, source_id)) = meta {
+                    self.clipboard_prompt.remember(fingerprint, source_id);
+                }
+                self.clipboard_prompt.prompt = None;
+                self.show_notice(crate::i18n::t("这张图片已经在图库中，不会重复保存").into());
+                cx.notify();
+            }
+            Ok(report) if !report.failed.is_empty() => {
+                let reason = crate::error_copy::humanize(&report.failed[0].1);
+                self.set_clipboard_prompt_failed(reason);
+                cx.notify();
+            }
+            Ok(_report) if cancelled => {
+                let now = Instant::now();
+                if let Some(prompt) = &mut self.clipboard_prompt.prompt {
+                    prompt.phase = ClipboardPromptPhase::Ready;
+                    prompt.remaining = CLIPBOARD_PROMPT_TTL;
+                    prompt.expires_at = self
+                        .clipboard_prompt
+                        .active
+                        .then(|| now + CLIPBOARD_PROMPT_TTL);
+                }
+                self.show_notice(crate::i18n::t("已取消导入").into());
+                cx.notify();
+            }
+            Ok(_) => {
+                let reason = crate::error_copy::humanize("");
+                self.set_clipboard_prompt_failed(reason);
+                cx.notify();
+            }
+            Err(error) => {
+                let reason = crate::error_copy::humanize(&error);
+                self.set_clipboard_prompt_failed(reason);
+                cx.notify();
+            }
+        }
+    }
+
+    /// 换库时清空提示、候选与记忆（旧库在途回包不再认领）。
+    pub(crate) fn reset_clipboard_prompt_for_library(&mut self) {
+        self.clipboard_prompt.reset_for_library();
+    }
+
+    fn set_clipboard_prompt_failed(&mut self, reason: String) {
+        if let Some(prompt) = &mut self.clipboard_prompt.prompt {
+            prompt.phase = ClipboardPromptPhase::Failed(reason);
+            prompt.expires_at = None;
+            prompt.remaining = Duration::ZERO;
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn detect_clipboard_image_on_activation(&mut self, cx: &mut Context<Self>) {
+        if !self.settings.clipboard_image_prompt
+            || self.lib.is_none()
+            || self.is_fake
+            || self.showcase_scene.is_some()
+        {
+            return;
+        }
+        let Some(item) = cx.read_from_clipboard() else {
+            self.clear_clipboard_prompt_for_non_image_clipboard();
+            return;
+        };
+        let Some(image) = item.entries().iter().find_map(|entry| match entry {
+            ClipboardEntry::Image(image) => Some(image),
+            _ => None,
+        }) else {
+            self.clear_clipboard_prompt_for_non_image_clipboard();
+            return;
+        };
+        let source_id = image.id();
+        if self.clipboard_prompt.is_source_suppressed(source_id) {
+            return;
+        }
+        if let Some(prompt) = &self.clipboard_prompt.prompt {
+            if prompt.source_id != source_id {
+                if matches!(prompt.phase, ClipboardPromptPhase::Importing) {
+                    // 当前图片正在导入：不打断，完成后按真实结果处理。
+                    return;
+                }
+                self.clipboard_prompt.prompt = None;
+            }
+        }
+        self.clipboard_prompt.clear_memory();
+        self.clipboard_prompt.cancel_preparing();
+        let bytes = image.bytes().to_vec();
+        self.begin_clipboard_prompt_prepare(source_id, bytes, cx);
+    }
+
+    fn clear_clipboard_prompt_for_non_image_clipboard(&mut self) {
+        let importing = self
+            .clipboard_prompt
+            .prompt
+            .as_ref()
+            .is_some_and(|prompt| matches!(prompt.phase, ClipboardPromptPhase::Importing));
+        if importing {
+            return;
+        }
+        self.clipboard_prompt.prompt = None;
+        self.clipboard_prompt.cancel_preparing();
+        self.clipboard_prompt.clear_memory();
+        self.clipboard_prompt.skipped_source_id = None;
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn begin_clipboard_prompt_prepare(
+        &mut self,
+        source_id: u64,
+        bytes: Vec<u8>,
+        cx: &mut Context<Self>,
+    ) {
+        self.clipboard_prompt.generation = self.clipboard_prompt.generation.wrapping_add(1);
+        let generation = self.clipboard_prompt.generation;
+        self.clipboard_prompt.preparing = Some(PreparingClipboardPrompt {
+            generation,
+            source_id,
+        });
+        cx.spawn(async move |this, cx| {
+            let prepared = cx
+                .background_executor()
+                .spawn(async move { crate::clipboard_image::prepare(bytes) })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                if app.clipboard_prompt.generation != generation {
+                    return;
+                }
+                app.clipboard_prompt.preparing = None;
+                match prepared {
+                    Ok(prepared) => {
+                        app.apply_prepared_clipboard_prompt(source_id, prepared, cx);
+                    }
+                    Err(_reason) => {
+                        app.clipboard_prompt.skipped_source_id = Some(source_id);
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn apply_prepared_clipboard_prompt(
+        &mut self,
+        source_id: u64,
+        prepared: PreparedClipboardImage,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.clipboard_prompt.active
+            || !self.settings.clipboard_image_prompt
+            || self.lib.is_none()
+        {
+            return;
+        }
+        if self.clipboard_prompt.remembered_fingerprint.as_deref()
+            == Some(prepared.fingerprint.as_str())
+        {
+            self.clipboard_prompt.remembered_source_id = Some(source_id);
+            return;
+        }
+        if self
+            .clipboard_prompt
+            .prompt
+            .as_ref()
+            .is_some_and(|prompt| matches!(prompt.phase, ClipboardPromptPhase::Importing))
+        {
+            return;
+        }
+        self.clipboard_prompt.clear_memory();
+        let preview = Arc::new(Image::from_bytes(ImageFormat::Png, prepared.preview_png));
+        let prompt = ClipboardPrompt::new(
+            source_id,
+            prepared.bytes,
+            prepared.fingerprint,
+            prepared.width,
+            prepared.height,
+            prepared.byte_len,
+            prepared.ext,
+            preview,
+            Instant::now(),
+        );
+        self.clipboard_prompt.prompt = Some(prompt);
+        cx.notify();
+    }
+
+    /// 成功入库后直接切到图库「收件箱」，清空搜索/筛选并把列表滚回顶部让新素材立即可见。
+    fn enter_gallery_inbox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.modal.overlay.is_some() {
+            self.dismiss_preview_immediately();
+        }
+        self.navigation.search_text.clear();
+        self.navigation.search_open = false;
+        self.navigation.search_debounce_at = None;
+        self.navigation.search_dirty_at = None;
+        let search = self.navigation.search.clone();
+        search.update(cx, |state, cx| state.set_value("", window, cx));
+        self.navigation.conds.clear();
+        let inbox_scroll_key = (
+            AppSpace::Gallery,
+            crate::state::navigation::nav_scroll_key(&NavSel::Inbox),
+        );
+        self.collection.scroll_memory.remove(&inbox_scroll_key);
+        let changed = self.space != AppSpace::Gallery || self.navigation.nav != NavSel::Inbox;
+        if self.space != AppSpace::Gallery {
+            self.set_space(AppSpace::Gallery, window, cx);
+        }
+        if self.navigation.nav != NavSel::Inbox {
+            self.set_nav(NavSel::Inbox, window, cx);
+        }
+        self.collection.scroll_memory.remove(&inbox_scroll_key);
+        self.collection.pending_scroll_restore = Some(0.0);
+        self.collection.reset_scroll_pending = true;
+        if !changed {
+            self.request_query(false);
+        }
+        cx.notify();
+    }
+}

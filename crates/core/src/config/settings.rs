@@ -167,6 +167,9 @@ pub struct AppSettings {
     /// 侧栏是否显示标签分组（默认开启；关闭仅收起入口，不删除标签数据）。
     #[serde(default = "legacy_true")]
     pub sidebar_show_tags: bool,
+    /// 切回 Fullfold 前台时识别剪贴板图片并询问是否加入收件箱（默认开启）。
+    #[serde(default = "legacy_true")]
+    pub clipboard_image_prompt: bool,
     /// 命令行总开关（与 `fullfold-cli` 共用，默认关闭）。
     pub cli_enabled: bool,
     /// 兼容旧版 `settings.json` 的历史字段（设置页已不暴露开关）；
@@ -266,6 +269,7 @@ impl Default for AppSettings {
             translucent_glass: true,
             ui_motion: true,
             sidebar_show_tags: true,
+            clipboard_image_prompt: true,
             cli_enabled: false,
             auto_check_updates: true,
             telemetry_enabled: true,
@@ -482,6 +486,7 @@ mod io_impl {
         translucent_glass: bool,
         ui_motion: bool,
         sidebar_show_tags: bool,
+        clipboard_image_prompt: bool,
         cli_enabled: bool,
         auto_check_updates: bool,
         telemetry_enabled: bool,
@@ -541,6 +546,7 @@ mod io_impl {
                 translucent_glass: d.translucent_glass,
                 ui_motion: d.ui_motion,
                 sidebar_show_tags: d.sidebar_show_tags,
+                clipboard_image_prompt: d.clipboard_image_prompt,
                 cli_enabled: d.cli_enabled,
                 auto_check_updates: d.auto_check_updates,
                 telemetry_enabled: d.telemetry_enabled,
@@ -723,6 +729,9 @@ mod io_impl {
         if let Some(v) = get_bool("sidebar_show_tags") {
             s.sidebar_show_tags = v;
         }
+        if let Some(v) = get_bool("clipboard_image_prompt") {
+            s.clipboard_image_prompt = v;
+        }
         if let Some(v) = get_bool("cli_enabled") {
             s.cli_enabled = v;
         }
@@ -841,6 +850,7 @@ mod io_impl {
                 translucent_glass: raw.translucent_glass,
                 ui_motion: raw.ui_motion,
                 sidebar_show_tags: raw.sidebar_show_tags,
+                clipboard_image_prompt: raw.clipboard_image_prompt,
                 cli_enabled: raw.cli_enabled,
                 auto_check_updates: raw.auto_check_updates,
                 telemetry_enabled: raw.telemetry_enabled,
@@ -1272,6 +1282,7 @@ mod tests {
         let old = parse_settings_json(r#"{"theme":"dark","reader_font_size":16}"#);
         assert!(old.ui_motion);
         assert!(old.sidebar_show_tags);
+        assert!(old.clipboard_image_prompt);
         assert!(old.reader_show_annotations);
         assert!(old.reader_show_captions);
         assert_eq!(old.reader_default_mode, "clean");
@@ -1281,6 +1292,7 @@ mod tests {
         let mut custom = AppSettings::default();
         custom.ui_motion = false;
         custom.sidebar_show_tags = false;
+        custom.clipboard_image_prompt = false;
         custom.reader_default_mode = "snapshot".to_string();
         custom.reader_show_annotations = false;
         custom.reader_show_captions = false;
@@ -1288,6 +1300,7 @@ mod tests {
         let loaded = load_from(&file);
         assert!(!loaded.ui_motion);
         assert!(!loaded.sidebar_show_tags);
+        assert!(!loaded.clipboard_image_prompt);
         assert_eq!(loaded.reader_default_mode, "snapshot");
         assert!(!loaded.reader_show_annotations);
         assert!(!loaded.reader_show_captions);
@@ -1298,6 +1311,7 @@ mod tests {
         );
         assert!(lenient.ui_motion);
         assert!(!lenient.sidebar_show_tags);
+        assert!(lenient.clipboard_image_prompt);
         assert_eq!(lenient.reader_default_mode, "clean");
         assert!(!lenient.reader_show_captions);
     }

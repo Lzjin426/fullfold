@@ -595,11 +595,18 @@ pub(crate) fn condition_chip(p: &Palette, key: impl Into<String>) -> Stateful<Di
         .text_color(p.text_secondary)
 }
 
-pub(crate) use super::shared::pill::{pill_group_with_bg, pill_icon_btn_shell};
+pub(crate) use super::shared::pill::{
+    pill_group_with_bg, pill_icon_btn_shell, pill_single_group_with_bg, pill_single_icon_btn_shell,
+};
 
 /// 统一的悬浮液态玻璃胶囊容器（外层 32px 高、圆角 16px、内边距 2px；内部按钮绝对无外边框）。
 pub(crate) fn pill_group(p: &Palette) -> Div {
     pill_group_with_bg(p, crate::palette::glass_pill(p))
+}
+
+/// 单按钮胶囊外壳（32×32，内部按钮 28×28 居中），用于侧栏收起/展开。
+pub(crate) fn pill_single_group(p: &Palette) -> Div {
+    pill_single_group_with_bg(p, crate::palette::glass_pill(p))
 }
 
 pub(crate) use super::tooltip::*;

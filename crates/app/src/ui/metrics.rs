@@ -75,6 +75,12 @@ pub const TOOLBAR_PILL_BTN_W: f32 = 30.0;
 pub const TOOLBAR_PILL_BTN_H: f32 = 28.0;
 /// 上下各留出一条 1px 边线，内部按钮在槽中垂直居中。
 pub const TOOLBAR_PILL_PAD_Y: f32 = (TOOLBAR_PILL_H - TOOLBAR_PILL_BTN_H) / 2.0 - 1.0;
+/// 单按钮胶囊（侧栏收起/展开）：32×32 方形外框，内部 28×28 按钮居中，
+/// 四边各 1px 内边距 + 1px 边框，与多按钮胶囊等高且贴合。
+pub const TOOLBAR_PILL_SINGLE_W: f32 = TOOLBAR_PILL_H;
+pub const TOOLBAR_PILL_SINGLE_PAD: f32 = 1.0;
+pub const TOOLBAR_PILL_SINGLE_BTN_W: f32 = 28.0;
+pub const TOOLBAR_PILL_SINGLE_BTN_H: f32 = 28.0;
 
 /// 菜单与菜单内列表的统一尺度（对齐 V9 主稿 `#popup` 定稿）。
 pub mod menu {

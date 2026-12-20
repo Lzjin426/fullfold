@@ -111,6 +111,7 @@ impl AppView {
         self.presentation.reset_for_library();
         self.modal.dialog = None;
         self.interaction.reset_for_library();
+        self.reset_clipboard_prompt_for_library();
         self.navigation.context_menu = None;
         self.undo_stack.clear();
         self.presentation.loading.reset();

@@ -665,6 +665,8 @@ pub(super) fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fal
             .quiet_dialog
             .as_ref()
             .and_then(|q| q.obsidian.error.clone()),
+        "clipboard_prompt": super::clipboard_prompt::prompt_json(app),
+        "clipboard_prompt_remembered": super::clipboard_prompt::remembered_json(app),
         "counts": {
             "all": counts.all,
             "inbox": counts.inbox,
@@ -689,7 +691,7 @@ pub(super) fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fal
             "settings_lang_select": rect_json(&rects.settings_lang_select),
             "settings_glass_row": rect_json(&rects.settings_glass_row),
             "sidebar_title": rect_json(&rects.sidebar_title),
-            "sidebar_add_btn": rect_json(&rects.sidebar_add_btn),
+            "sidebar_collapse_btn": rect_json(&rects.sidebar_collapse_btn),
             "reader_header": rect_json(&rects.reader_header),
             "reader_pane": rect_json(&rects.reader_pane),
             "reader_seg": rect_json(&rects.reader_seg),

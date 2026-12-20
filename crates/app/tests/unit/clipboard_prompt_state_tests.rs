@@ -1,0 +1,128 @@
+use super::{
+    CLIPBOARD_PROMPT_TTL, ClipboardPrompt, ClipboardPromptPhase, ClipboardPromptState,
+    PreparingClipboardPrompt,
+};
+use crate::*;
+
+fn sample_prompt(source_id: u64, fingerprint: &str, now: Instant) -> ClipboardPrompt {
+    let preview = Arc::new(Image::from_bytes(ImageFormat::Png, Vec::new()));
+    ClipboardPrompt::new(
+        source_id,
+        vec![1, 2, 3],
+        fingerprint.to_string(),
+        32,
+        16,
+        3,
+        "png",
+        preview,
+        now,
+    )
+}
+
+#[::core::prelude::v1::test]
+fn same_source_is_suppressed_only_until_clipboard_changes() {
+    let mut state = ClipboardPromptState::default();
+    assert!(!state.is_source_suppressed(7));
+    state.remember("abc".into(), 7);
+    assert!(state.is_source_suppressed(7));
+    assert!(!state.is_source_suppressed(8));
+    state.clear_memory();
+    assert!(!state.is_source_suppressed(7));
+}
+
+#[::core::prelude::v1::test]
+fn active_prompt_and_preparing_candidate_suppress_duplicate_prepare() {
+    let now = Instant::now();
+    let mut state = ClipboardPromptState::default();
+    state.prompt = Some(sample_prompt(11, "hash", now));
+    assert!(state.is_source_suppressed(11));
+    assert!(!state.is_source_suppressed(12));
+    state.prompt = None;
+    state.generation = 1;
+    state.preparing = Some(PreparingClipboardPrompt {
+        generation: 1,
+        source_id: 12,
+    });
+    assert!(state.is_source_suppressed(12));
+    state.cancel_preparing();
+    assert!(!state.is_source_suppressed(12));
+    assert_eq!(state.generation, 2);
+}
+
+#[::core::prelude::v1::test]
+fn timeout_dismisses_and_remembers_fingerprint() {
+    let now = Instant::now();
+    let mut state = ClipboardPromptState::default();
+    state.on_window_active(now);
+    state.prompt = Some(sample_prompt(21, "fp-21", now));
+    // 未到期前仍需维持帧计时。
+    assert!(state.tick(now + CLIPBOARD_PROMPT_TTL / 2));
+    assert!(state.prompt.is_some());
+    // 到期：收起并把指纹记为已忽略，同一张图不再重复询问。
+    assert!(!state.tick(now + CLIPBOARD_PROMPT_TTL + Duration::from_millis(1)));
+    assert!(state.prompt.is_none());
+    assert_eq!(state.remembered_fingerprint.as_deref(), Some("fp-21"));
+    assert_eq!(state.remembered_source_id, Some(21));
+    assert!(state.is_source_suppressed(21));
+}
+
+#[::core::prelude::v1::test]
+fn background_pauses_timeout_until_returning_to_foreground() {
+    let now = Instant::now();
+    let mut state = ClipboardPromptState::default();
+    state.on_window_active(now);
+    state.prompt = Some(sample_prompt(31, "fp-31", now));
+    let half = now + CLIPBOARD_PROMPT_TTL / 2;
+    state.on_window_inactive(half);
+    // 失活期间即使墙钟超过 TTL 也不收起、不记指纹。
+    let late = now + CLIPBOARD_PROMPT_TTL * 3;
+    assert!(!state.tick(late));
+    assert!(state.prompt.is_some());
+    state.on_window_active(late);
+    assert!(state.tick(late));
+    // 回来后仍保留剩余约半程，稍后正常到期。
+    let almost = late + CLIPBOARD_PROMPT_TTL / 2;
+    assert!(state.prompt.is_some());
+    assert!(!state.tick(almost + Duration::from_millis(100)));
+    assert!(state.prompt.is_none());
+}
+
+#[::core::prelude::v1::test]
+fn hover_pauses_and_resumes_without_losing_remaining_time() {
+    let now = Instant::now();
+    let mut state = ClipboardPromptState::default();
+    state.on_window_active(now);
+    state.prompt = Some(sample_prompt(41, "fp-41", now));
+    let quarter = now + CLIPBOARD_PROMPT_TTL / 4;
+    state.hover(true, quarter);
+    let long_hover = quarter + CLIPBOARD_PROMPT_TTL * 2;
+    assert!(state.prompt.as_ref().unwrap().expires_at.is_none());
+    assert!(!state.tick(long_hover));
+    assert!(state.prompt.is_some());
+    state.hover(false, long_hover);
+    assert!(state.prompt.as_ref().unwrap().expires_at.is_some());
+    let remaining = state.prompt.as_ref().unwrap().remaining;
+    assert!(remaining > Duration::from_secs(1));
+    assert!(state.tick(long_hover + remaining / 2));
+    assert!(!state.tick(long_hover + remaining + Duration::from_millis(50)));
+    assert!(state.prompt.is_none());
+    assert_eq!(state.remembered_fingerprint.as_deref(), Some("fp-41"));
+}
+
+#[::core::prelude::v1::test]
+fn failed_and_importing_prompts_never_auto_expire() {
+    let now = Instant::now();
+    let mut state = ClipboardPromptState::default();
+    state.on_window_active(now);
+    let mut prompt = sample_prompt(51, "fp-51", now);
+    prompt.phase = ClipboardPromptPhase::Importing;
+    prompt.expires_at = None;
+    state.prompt = Some(prompt);
+    let later = now + CLIPBOARD_PROMPT_TTL * 4;
+    assert!(!state.tick(later));
+    assert!(state.prompt.is_some());
+    state.prompt.as_mut().unwrap().phase = ClipboardPromptPhase::Failed("disk".into());
+    assert!(!state.tick(later));
+    assert!(state.prompt.is_some());
+    assert!(state.remembered_fingerprint.is_none());
+}

@@ -30,8 +30,8 @@ pub(crate) struct RectSlots {
     pub settings_glass_row: RectSlot,
     /// 侧栏左上角图库名称文字节点；长库名应在此节点内省略截断。
     pub sidebar_title: RectSlot,
-    /// 侧栏左上角 `+` 导入按钮；与标题之间必须保持间距、绝不重叠。
-    pub sidebar_add_btn: RectSlot,
+    /// 侧栏左上角「收起侧栏」按钮；与标题之间必须保持间距、绝不重叠。
+    pub sidebar_collapse_btn: RectSlot,
     /// 侧栏「外部仓库」右侧 `+` 按钮（贴按钮下方弹三选一菜单）。
     pub sidebar_external_add: RectSlot,
     pub reader_header: RectSlot,
