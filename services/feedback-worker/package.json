@@ -1,0 +1,10 @@
+{
+  "name": "fullfold-feedback-worker",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Fullfold 意见反馈边缘中转（Cloudflare Worker + GitHub Issue + R2）",
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/worker.test.ts"
+  }
+}

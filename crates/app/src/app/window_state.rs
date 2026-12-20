@@ -52,6 +52,7 @@ impl AppView {
         let normalized = fullfold_core::config::language::normalize_pref(pref);
         self.settings.language = normalized.clone();
         crate::i18n::apply_pref(&normalized);
+        crate::platform::app_menu::refresh(cx);
         self.navigation.search.update(cx, |state, cx| {
             state.set_placeholder(
                 crate::i18n::t(crate::i18n::t("搜索标题、备注、标签、文件名…")),

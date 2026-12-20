@@ -14,6 +14,7 @@ pub(crate) mod exit_guard;
 mod exit_shortcut;
 pub(crate) mod external_counts;
 mod external_search;
+mod feedback_actions;
 pub(crate) mod folder_assign;
 mod image_preview;
 pub(crate) mod image_restore_feedback;

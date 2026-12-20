@@ -27,6 +27,7 @@ mod edition;
 pub mod error_copy;
 mod extension_version;
 mod fake;
+mod feedback;
 mod hotkey;
 mod hover_intent;
 #[doc(hidden)]
@@ -287,6 +288,8 @@ pub(crate) struct AppView {
 
     /// 更新与版本历史状态。
     pub updates: state::update::UpdateState,
+    /// 设置 → 意见反馈草稿、提交回执与「我的反馈」缓存。
+    pub feedback: state::feedback::FeedbackState,
     /// 「存储与数据」页的缓存占用（缩略图 + 索引）与刷新状态。
     pub cache_usage: Option<CacheUsage>,
     pub cache_pending: bool,

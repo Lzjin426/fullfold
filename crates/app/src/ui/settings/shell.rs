@@ -142,6 +142,12 @@ impl AppView {
                 self.window_controls.settings_ext_manage = false;
                 self.window_controls.settings_ext_disconnect = None;
             }
+            if tab == SettingsTab::Feedback
+                && self.window_controls.settings_tab != Some(SettingsTab::Feedback)
+            {
+                // 进入反馈页才读取本机编号列表并刷新一次远端状态（无常驻轮询）。
+                self.feedback_enter(cx);
+            }
             self.window_controls.settings_tab = Some(tab);
             cx.notify();
         }
@@ -217,6 +223,11 @@ impl AppView {
                 .proxy_port_input
                 .as_ref()
                 .is_some_and(|input| input.read(cx).is_composing())
+            || self
+                .feedback
+                .description_input
+                .as_ref()
+                .is_some_and(|input| input.read(cx).is_composing())
     }
 
     /// 设置弹窗内统一处理 Esc：供弹窗焦点链（如快捷键搜索框）与根 `handle_key` 共用。
@@ -279,6 +290,7 @@ impl AppView {
             SettingsTab::Agent => "set:tab:agent",
             SettingsTab::Advanced => "set:tab:adv",
             SettingsTab::Guide => "set:tab:guide",
+            SettingsTab::Feedback => "set:tab:feedback",
             SettingsTab::About => "set:tab:about",
         };
         let hover = self.hover_value(key);
@@ -450,6 +462,7 @@ impl AppView {
             SettingsTab::Agent => self.render_settings_agent(cx),
             SettingsTab::Advanced => self.render_settings_advanced(window, cx),
             SettingsTab::Guide => self.render_settings_guide(window, cx),
+            SettingsTab::Feedback => self.render_settings_feedback(window, cx),
             SettingsTab::About => self.render_settings_about(cx),
         };
 
@@ -548,6 +561,7 @@ impl AppView {
         let shortcut_input = self.window_controls.shortcut_search.clone();
         let proxy_host_input = self.proxy_host_input.clone();
         let proxy_port_input = self.proxy_port_input.clone();
+        let feedback_input = self.feedback.description_input.clone();
         let ime_esc_consumed = self.window_controls.settings_ime_esc_consumed.clone();
         let mut overlay = crate::ui::shared::modal_shell::frame()
             // GPUI 先派发 Escape action，再派发 key_down：输入框组字态下的 Esc
@@ -559,6 +573,9 @@ impl AppView {
                         .as_ref()
                         .is_some_and(|input| input.read(cx).is_composing())
                     || proxy_port_input
+                        .as_ref()
+                        .is_some_and(|input| input.read(cx).is_composing())
+                    || feedback_input
                         .as_ref()
                         .is_some_and(|input| input.read(cx).is_composing());
                 if composing {

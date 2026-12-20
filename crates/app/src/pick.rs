@@ -126,6 +126,29 @@ pub(crate) async fn images() -> Vec<PathBuf> {
     Vec::new()
 }
 
+/// 选择要附加到意见反馈的截图（最多由调用方限制 3 张）。
+#[cfg(not(target_family = "wasm"))]
+pub(crate) async fn feedback_screenshots() -> Vec<PathBuf> {
+    rfd::AsyncFileDialog::new()
+        .set_title(crate::i18n::t("选择截图"))
+        .add_filter(crate::i18n::t("图片"), &["png", "jpg", "jpeg", "webp", "gif"])
+        .pick_files()
+        .await
+        .map(|handles| {
+            handles
+                .into_iter()
+                .map(|handle| handle.path().to_path_buf())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// 网页演示不支持本地上传截图。
+#[cfg(target_family = "wasm")]
+pub(crate) async fn feedback_screenshots() -> Vec<PathBuf> {
+    Vec::new()
+}
+
 /// 选择图片或文件夹（`files == false` 时选文件夹，递归导入）。
 #[cfg(not(target_family = "wasm"))]
 pub(crate) async fn images_or_folder(files: bool) -> Vec<PathBuf> {
