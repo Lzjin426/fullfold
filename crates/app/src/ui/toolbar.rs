@@ -608,27 +608,21 @@ impl AppView {
                         let key = "tb:empty-trash";
                         let hover = self.hover_value(key);
                         group = group.child(
-                            div()
-                                .id(key)
-                                .h(px(24.))
-                                .px(px(8.))
-                                .rounded(px(7.))
-                                .bg(alpha_mul(p.hover, hover))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .cursor_pointer()
-                                .text_size(px(12.))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(crate::palette::mix(p.text_secondary, p.text, hover))
-                                .child(crate::i18n::t("清空"))
-                                .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                                    this.set_hover_target("tb:empty-trash", if *h { 1. } else { 0. });
-                                    cx.notify();
-                                }))
-                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                    this.open_confirm_empty_trash_dialog(cx);
-                                })),
+                            crate::ui::shared::pill::pill_label_btn_shell(
+                                key,
+                                crate::i18n::t("清空"),
+                                false,
+                                true,
+                                hover,
+                                &p,
+                            )
+                            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                this.set_hover_target("tb:empty-trash", if *h { 1. } else { 0. });
+                                cx.notify();
+                            }))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.open_confirm_empty_trash_dialog(cx);
+                            })),
                         );
                     }
                     group

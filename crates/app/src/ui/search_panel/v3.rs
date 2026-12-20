@@ -333,7 +333,7 @@ impl AppView {
         let p = self.palette;
         Some(
             h_flex()
-                .ml(px(6.)).h(px(28.)).pl(px(9.)).pr(px(5.)).gap(px(4.))
+                .ml(px(6.)).h(px(28.)).pl(px(9.)).pr(px(4.)).gap(px(4.))
                 .rounded(px(999.)).bg(p.raised).border_1().border_color(p.divider)
                 .items_center()
                 .child(

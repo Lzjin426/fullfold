@@ -86,9 +86,9 @@ pub const FOLDER_COLORS: [u32; 8] = [
 
 // ---------- 递进式同心圆角（004） ----------
 //
-// 所有嵌套容器按 `内圆角 = 外圆角 − 内边距` 递进，并落在 4px 网格上：
+// 所有嵌套容器按 `内圆角 = max(最小圆角, 外圆角 − 内边距)` 递进（最小 4px）：
 // 弹窗 20 + pad 8 → 内卡 12 + pad 4 → 控件 8；侧栏凹槽 10 + pad 2 → 滑块 8。
-// 胶囊与圆形仍使用 999（渲染层按全圆角处理），不参与递进。
+// 胶囊与圆形使用 999；胶囊内紧贴边缘的子按钮保持与容器等高、全圆角与等距 padding。
 
 /// 大弹窗 / 设置窗外壳。
 pub const RADIUS_DIALOG: f32 = 20.0;
@@ -110,13 +110,17 @@ pub const RADIUS_NOTIFICATION: f32 = 16.0;
 /// 胶囊 / 圆形（渲染层按全圆角处理）。
 pub const RADIUS_PILL: f32 = 999.0;
 
-/// 计算与外层同心的内层圆角：`r = R - p`，下限 4px，并按 4px 网格取整。
+/// 计算与外层同心的内层圆角：`r = max(最小圆角 4px, 外圆角 - 内边距)`。
 ///
-/// 内层不会大于外层；当外层本身小于 4px 时返回 4px 下限。
-pub fn concentric_radius(outer: f32, pad: f32) -> f32 {
-    let raw = (outer - pad).max(4.0).min(outer.max(4.0));
-    // 向下取整到 4px 网格，保证内层既与外层同心又绝不超过外层。
-    ((raw / 4.0).floor() * 4.0).max(4.0)
+/// 全圆角胶囊保持全圆角；内层不会大于外层，外层小于 4px 时仍取 4px 下限。
+pub const fn concentric_radius(outer: f32, pad: f32) -> f32 {
+    if outer >= RADIUS_PILL {
+        return RADIUS_PILL;
+    }
+    let raw = outer - pad;
+    let floor = if raw < 4.0 { 4.0 } else { raw };
+    let cap = if outer > 4.0 { outer } else { 4.0 };
+    if floor > cap { cap } else { floor }
 }
 
 /// 紧贴 1px 边框的子层内圆角：`outer - border`，不做 4px 网格取整。
@@ -764,9 +768,10 @@ mod tests {
         assert_eq!(concentric_radius(12.0, 4.0), 8.0);
         // 侧栏凹槽 10 + pad 2 → 滑块 8。
         assert_eq!(concentric_radius(10.0, 2.0), 8.0);
-        // 下限 4：内层不出现 0/负圆角。
+        // 下限 4：内层不出现 0/负圆角；胶囊保持全圆角。
         assert_eq!(concentric_radius(16.0, 16.0), 4.0);
         assert_eq!(concentric_radius(8.0, 20.0), 4.0);
+        assert_eq!(concentric_radius(crate::palette::RADIUS_PILL, 2.0), crate::palette::RADIUS_PILL);
     }
 
     #[test]
@@ -779,11 +784,11 @@ mod tests {
     }
 
     #[test]
-    fn concentric_radius_stays_on_four_px_grid_and_never_exceeds_outer() {
-        for outer in [12.0f32, 14.0, 16.0, 20.0] {
-            for pad in [0.0f32, 2.0, 4.0, 6.0, 8.0, 10.0, 14.0] {
+    fn concentric_radius_is_exact_and_never_exceeds_outer() {
+        for outer in [9.0f32, 12.0, 14.0, 16.0, 20.0] {
+            for pad in [0.0f32, 2.0, 3.0, 4.0, 6.0, 8.0] {
                 let r = concentric_radius(outer, pad);
-                assert!((r - 4.0).abs() < 0.01 || ((r / 4.0).round() * 4.0 - r).abs() < 0.01);
+                assert!((r - (outer - pad).max(4.0)).abs() < 0.01);
                 assert!(r <= outer.max(4.0));
             }
         }

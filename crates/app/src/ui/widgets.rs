@@ -596,7 +596,8 @@ pub(crate) fn condition_chip(p: &Palette, key: impl Into<String>) -> Stateful<Di
 }
 
 pub(crate) use super::shared::pill::{
-    pill_group_with_bg, pill_icon_btn_shell, pill_single_group_with_bg, pill_single_icon_btn_shell,
+    pill_group_with_bg, pill_icon_btn_shell, pill_label_btn_shell, pill_single_group_with_bg,
+    pill_single_icon_btn_shell,
 };
 
 /// 统一的悬浮液态玻璃胶囊容器（外层 32px 高、圆角 16px、内边距 2px；内部按钮绝对无外边框）。

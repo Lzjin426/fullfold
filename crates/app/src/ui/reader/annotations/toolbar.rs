@@ -95,7 +95,7 @@ impl AppView {
             .top(px(placed.y))
             .h(px(PILL_H))
             .w(px(PILL_W))
-            .px(px(7.))
+            .px(px(3.))
             .gap(px(3.))
             .rounded(px(crate::palette::RADIUS_TROUGH))
             .bg(p.raised)
@@ -119,8 +119,8 @@ impl AppView {
             pill = pill.child(
                 div()
                     .id(format!("anno:style:{}", style.as_str()))
-                    .w(px(25.))
-                    .h(px(25.))
+                    .w(px(26.))
+                    .h(px(26.))
                     .rounded(px(crate::palette::RADIUS_CHIP))
                     .bg(palette::control_bg(&p, active, false))
                     .hover(|s| s.bg(p.hover))
@@ -246,7 +246,7 @@ fn text_action(key: &str, label: &str, p: &Palette, danger: bool) -> Stateful<Di
     let hover_ink = if danger { p.danger } else { p.text };
     div()
         .id(key.to_string())
-        .h(px(25.))
+        .h(px(26.))
         .px(px(7.))
         .rounded(px(crate::palette::RADIUS_CHIP))
         .flex()

@@ -131,6 +131,35 @@ pub(crate) fn pill_single_icon_btn_shell(
         .child(icon_el(icon, metrics::ICON_TOOLBAR, fg))
 }
 
+/// 同级工具栏胶囊内文字按钮外壳：与图标按钮共享 28px 高度、全圆角、激活底色与悬停曲线，
+/// 紧贴胶囊边缘时上下留白一致，避免手写私有高度/小圆角导致内外圆角不同心。
+pub(crate) fn pill_label_btn_shell(
+    key: &str,
+    label: impl Into<String>,
+    active: bool,
+    enabled: bool,
+    hover: f32,
+    p: &Palette,
+) -> Stateful<Div> {
+    let bg = pill_button_bg(active, enabled, hover, p);
+    let fg = pill_icon_fg(active, enabled, hover, p);
+    div()
+        .id(key.to_string())
+        .h(px(metrics::TOOLBAR_PILL_BTN_H))
+        .min_w(px(metrics::TOOLBAR_PILL_BTN_W))
+        .px(px(metrics::TOOLBAR_PILL_TEXT_PAD))
+        .rounded(px(RADIUS_PILL))
+        .bg(bg)
+        .flex()
+        .items_center()
+        .justify_center()
+        .when(enabled, |d| d.cursor_pointer())
+        .text_size(px(metrics::TEXT_CAPTION))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(fg)
+        .child(label.into())
+}
+
 #[cfg(test)]
 mod tests {
     use crate::ui::metrics;
@@ -146,6 +175,12 @@ mod tests {
             metrics::TOOLBAR_PILL_BTN_H + 2. * (metrics::TOOLBAR_PILL_PAD_Y + 1.),
             metrics::TOOLBAR_PILL_H
         );
+        // 胶囊内文字按钮与图标按钮同高同圆角，四角与外胶囊同心。
+        assert_eq!(
+            crate::palette::concentric_radius(crate::palette::RADIUS_PILL, metrics::TOOLBAR_PILL_PAD),
+            crate::palette::RADIUS_PILL
+        );
+        assert_eq!(metrics::TOOLBAR_PILL_TEXT_PAD, metrics::SPACE_8);
         // 最小侧栏宽度 180px 下，macOS 交通灯拖拽区(72) + 左右内边距(24) + 间距(8) + 双按钮胶囊(68) <= 180。
         let two_btn_w = metrics::TOOLBAR_PILL_PAD * 2.0
             + metrics::TOOLBAR_PILL_BTN_W * 2.0

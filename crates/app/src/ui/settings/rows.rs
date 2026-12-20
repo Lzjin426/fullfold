@@ -11,12 +11,13 @@ pub(crate) const CONTROL_RADIUS: f32 = crate::palette::RADIUS_CONTROL;
 pub(crate) const CONTROL_FONT_SIZE: f32 = crate::ui::metrics::TEXT_CAPTION;
 /// 分段槽外圆角。
 pub(crate) const SEG_RADIUS: f32 = 9.0;
-/// 分段槽内边距（上下各 2px + 滑块 24px = 总高 28px）。
+/// 分段槽内边距（上下各 3px + 滑块 24px = 总高 30px）。
 pub(crate) const SEG_PAD: f32 = 3.0;
 /// 分段槽内部滑块高度。
 pub(crate) const SEG_THUMB_H: f32 = 24.0;
-/// 分段槽内部滑块圆角。
-pub(crate) const SEG_THUMB_RADIUS: f32 = 6.0;
+/// 分段槽内部滑块圆角：由外圆角与内边距按同心规则派生（9 − 3 = 6）。
+pub(crate) const SEG_THUMB_RADIUS: f32 =
+    crate::palette::concentric_radius(SEG_RADIUS, SEG_PAD);
 /// 设置页普通单行最小高度（紧凑节奏，约 40px）。
 pub(crate) const ROW_MIN_H: f32 = 41.0;
 /// 设置页分组之间纵向间距（18px）。
@@ -351,7 +352,7 @@ pub(crate) fn ghost_button(
     button_shell(s, id, SettingsButtonKind::Ghost, hover, true).child(label.into())
 }
 
-/// 单行输入外壳：统一 28px 高、7px 圆角、12.5px 字号与宽度分档。
+/// 单行输入外壳：统一 28px 高、`CONTROL_RADIUS` 圆角、12.5px 字号与宽度分档。
 pub(crate) fn input_shell(s: &SettingsStyle, width: ControlWidth) -> Div {
     width.apply(
         h_flex()
@@ -367,7 +368,7 @@ pub(crate) fn input_shell(s: &SettingsStyle, width: ControlWidth) -> Div {
     )
 }
 
-/// 贴字下拉触发器（28px 高 / 7px 圆角 / 12.5px 字号，文字与箭头间隔 6px，无多余中间留白）。
+/// 贴字下拉触发器（28px 高 / `CONTROL_RADIUS` 圆角 / 12.5px 字号，文字与箭头间隔 6px，无多余中间留白）。
 pub(crate) fn select_trigger(
     s: &SettingsStyle,
     id: &str,
@@ -423,7 +424,7 @@ pub(crate) fn select_popover(
         .into_any_element()
 }
 
-/// 中性分段槽：浅灰槽底 + 2px 内边距 + 7.5px 圆角（内部 24px 滑块 → 总高 28px）。
+/// 中性分段槽：浅灰槽底 + `SEG_PAD` 内边距 + `SEG_RADIUS` 外圆角（内部 24px 滑块 → 总高 30px）。
 pub(crate) fn neutral_seg(s: &SettingsStyle) -> Div {
     h_flex()
         .relative()
@@ -436,7 +437,7 @@ pub(crate) fn neutral_seg(s: &SettingsStyle) -> Div {
         .bg(s.seg_bg)
 }
 
-/// 中性分段选项：高 24px / 圆角 5.5px / 字号 12.5px；选中为白底微投影滑块。
+/// 中性分段选项：高 24px / 同心滑块圆角 `SEG_THUMB_RADIUS` / 字号 12.5px；选中为白底微投影滑块。
 pub(crate) fn neutral_seg_option(
     s: &SettingsStyle,
     key: impl Into<String>,
