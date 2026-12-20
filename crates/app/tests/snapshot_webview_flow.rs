@@ -8,12 +8,20 @@ use std::time::{Duration, Instant};
 
 use fullfold_app::snapshot_webview::*;
 
+/// 1×1 静态 PNG：灯箱入口会嗅探文件头，夹具必须是可判定的真实 PNG。
+const STATIC_PNG: &[u8] = &[
+    0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, b'I', b'H', b'D', b'R', 0, 0, 0, 1,
+    0, 0, 0, 1, 8, 4, 0, 0, 0, 0xb5, 0x1c, 0x0c, 0x02, 0, 0, 0, 11, b'I', b'D', b'A', b'T', 0x78,
+    0xda, 0x63, 0x64, 0xf8, 0x0f, 0x00, 0x01, 0x05, 0x01, 0x01, 0x27, 0x18, 0xe3, 0x66, 0, 0, 0,
+    0, b'I', b'E', b'N', b'D', 0xae, 0x42, 0x60, 0x82,
+];
+
 fn mount() -> (tempfile::TempDir, MountedSnapshot) {
     let dir = tempfile::tempdir().unwrap();
     let files = dir.path().join("files");
     std::fs::create_dir_all(files.join("inline")).unwrap();
     std::fs::write(files.join("snapshot.html"), b"<html></html>").unwrap();
-    std::fs::write(files.join("inline").join("a 图.png"), b"png").unwrap();
+    std::fs::write(files.join("inline").join("a 图.png"), STATIC_PNG).unwrap();
     let mount = MountedSnapshot {
         item_id: "cap_123".to_string(),
         files_root: files,
