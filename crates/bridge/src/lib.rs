@@ -167,6 +167,8 @@ pub struct BridgeConfig {
     pub edition: String,
     /// 软件内置的最新插件版本，经 `/v1/health` 暴露给插件判断自己是否落后。
     pub extension_version: Option<String>,
+    /// 仍与当前桌面端兼容的最低插件版本；低于它才算真正不兼容，经 `/v1/health` 暴露。
+    pub min_extension_version: Option<String>,
     /// 捕获请求发送端；app 持有接收端。
     pub capture_tx: Sender<CaptureRequest>,
     /// 库与收件箱状态。
@@ -204,6 +206,7 @@ impl BridgeConfig {
             pair_code_ttl: DEFAULT_PAIR_CODE_TTL,
             edition: "release".to_string(),
             extension_version: None,
+            min_extension_version: None,
             capture_tx,
             status,
             token_path: None,
@@ -251,6 +254,12 @@ impl BridgeConfig {
     /// 设置软件内置的最新插件版本（app 传编译期 manifest 版本）；插件弹窗据此提示升级。
     pub fn with_extension_version(mut self, version: Option<String>) -> Self {
         self.extension_version = version;
+        self
+    }
+
+    /// 设置仍兼容的最低插件版本；低于它的扩展才会被桌面端提示升级。
+    pub fn with_min_extension_version(mut self, version: Option<String>) -> Self {
+        self.min_extension_version = version;
         self
     }
 
@@ -479,7 +488,9 @@ impl BridgeHandle {
     /// 单独断开指定浏览器：吊销该浏览器的全部 token，不影响其他浏览器与版本记录。
     ///
     /// 与「清除全部」/自动配对保持同一锁顺序 `pair → requests → tokens`；持久化失败时
-    /// 回滚内存授权并返回错误。最后一个授权被撤销时复位配对码「已使用」状态，方便直接重新配对。
+    /// 回滚内存授权并返回错误。只要本次确实吊销了该浏览器的 token 且当前配对码仍在
+    /// 有效期内，就复位配对码「已使用」状态：双浏览器断开其一时，另一浏览器无需
+    /// 手动重新生成配对码即可直接重连；其余已连接浏览器的授权不受影响。
     pub fn revoke_browser_tokens(&self, browser: &str) -> Result<bool, String> {
         let mut pair = self
             .pair
@@ -493,7 +504,7 @@ impl BridgeHandle {
             .tokens
             .revoke_browser(browser)
             .map_err(|error| error.to_string())?;
-        if removed && self.tokens.snapshot().is_empty() {
+        if removed && !pair.is_expired() {
             pair.reset_used();
         }
         Ok(removed)
@@ -680,6 +691,7 @@ pub fn start(config: BridgeConfig) -> Result<BridgeHandle, BridgeError> {
         capture_jobs: Arc::new(Mutex::new(HashMap::new())),
         edition: config.edition,
         extension_version: config.extension_version,
+        min_extension_version: config.min_extension_version,
         extension: extension.clone(),
         video_sink,
         video_session: video_session.clone(),
@@ -1221,6 +1233,7 @@ mod tests {
         assert_eq!(config.port_range, (PORT_RANGE_START, PORT_RANGE_END));
         assert_eq!(config.edition, "release");
         assert_eq!(config.extension_version, None);
+        assert_eq!(config.min_extension_version, None);
         assert_eq!(config.extension_reports_path, None);
 
         let (tx, _rx) = channel();
@@ -1228,10 +1241,12 @@ mod tests {
             .with_port_range(DEV_PORT_RANGE_START, DEV_PORT_RANGE_END)
             .with_edition("dev")
             .with_extension_version(Some("0.2.1".to_string()))
+            .with_min_extension_version(Some("0.2.0".to_string()))
             .with_extension_reports_path(std::path::PathBuf::from("/tmp/reports.json"));
         assert_eq!(config.port_range, (DEV_PORT_RANGE_START, DEV_PORT_RANGE_END));
         assert_eq!(config.edition, "dev");
         assert_eq!(config.extension_version.as_deref(), Some("0.2.1"));
+        assert_eq!(config.min_extension_version.as_deref(), Some("0.2.0"));
         assert_eq!(
             config.extension_reports_path.as_deref(),
             Some(std::path::Path::new("/tmp/reports.json"))

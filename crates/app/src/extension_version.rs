@@ -1,14 +1,32 @@
 //! 内置浏览器插件版本与「旧插件」判定。
 //!
 //! 编译期读取 `extension/public/manifest.json` 作为内置最新版本；桥按浏览器记录
-//! 插件实际上报的版本（持久化在配置目录，不涉及用户图库）。设置页与启动提示都
-//! 以「浏览器列表」为单位判定，任何一台浏览器落后都算旧，避免一个浏览器的更新
-//! 掩盖另一个。
+//! 插件实际上报的版本（持久化在配置目录，不涉及用户图库）。
+//!
+//! 桌面端与商店版扩展独立发版：只有低于最低兼容版本的扩展才视为「真正不兼容」并
+//! 主动提示升级；达到最低兼容版本、只是落后内置最新版的普通小版本差异交给商店
+//! 静默自动更新，不在启动、设置页或插件弹窗里反复打扰用户。
 
 use std::sync::OnceLock;
 use web_time::SystemTime;
 
 use fullfold_bridge::ExtensionBrowserReport;
+
+/// 最低兼容插件版本：低于它才视为不兼容，需要提示升级。
+///
+/// 当前商店已发布 0.2.7，与现有桥协议兼容；仅当桥协议出现破坏性变更、必须要求
+/// 用户升级到新的商店版本时才抬高这个值。普通功能迭代只更新 manifest，不抬它。
+pub(crate) const MIN_COMPATIBLE_VERSION: &str = "0.2.7";
+
+/// 浏览器扩展商店公开页（一键安装入口）。
+pub(crate) const CHROME_WEB_STORE_URL: &str =
+    "https://chromewebstore.google.com/detail/cpkegbpikkfggldgplgdkjglnjbeemae";
+/// Edge 加载项商店公开页（一键安装入口）。
+pub(crate) const EDGE_ADDONS_URL: &str =
+    "https://microsoftedge.microsoft.com/addons/detail/fullfold%E6%8D%95%E8%8E%B7/gjgimgfdddeiegflfclcmkbiobaclaie";
+/// 当前已发布的最新离线扩展压缩包（无法访问商店时的手动兜底；与官网下载链接同源）。
+pub(crate) const OFFLINE_EXTENSION_ZIP_URL: &str =
+    "https://github.com/Lzjin426/fullfold/releases/download/v0.1.7/fullfold-extension-chromium-v0.1.7.zip";
 
 /// 编译期内置的插件清单版本；解析失败时为 `None`。
 pub(crate) fn bundled_version() -> Option<&'static str> {
@@ -73,59 +91,62 @@ fn parse_version(version: &str) -> Option<(u64, u64, u64)> {
     Some((major, minor, patch))
 }
 
-/// 已知插件版本是否比内置最新版旧；任一版本未知或解析失败都不提示（绝不误报）。
-pub(crate) fn should_prompt_update(known: Option<&str>, bundled: Option<&str>) -> bool {
-    match (
-        known.and_then(parse_version),
-        bundled.and_then(parse_version),
-    ) {
-        (Some(known), Some(bundled)) => known < bundled,
-        _ => false,
+/// 已知插件版本是否真正不兼容（低于最低兼容版本）。
+///
+/// - 带版本且可解析：严格小于最低兼容版本才算不兼容；正常落后内置最新版但仍在
+///   兼容线以上不算，交给商店静默更新。
+/// - 不带版本头：升级前的极老插件，视为不兼容（与最低兼容版本缺失时不误报）。
+/// - 版本字符串异常：绝不误报。
+pub(crate) fn is_incompatible(known: Option<&str>, min_compatible: Option<&str>) -> bool {
+    let Some(min) = min_compatible.and_then(parse_version) else {
+        return false;
+    };
+    match known {
+        Some(version) => match parse_version(version) {
+            Some(known) => known < min,
+            None => false,
+        },
+        None => true,
     }
 }
 
-/// 一个落后于内置版本的浏览器。
+/// 一个不再兼容当前桌面端的浏览器插件。
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct OutdatedBrowser {
+pub(crate) struct IncompatibleBrowser {
     /// 浏览器标识（`chrome` / `edge` / ...）。
     pub browser: String,
     /// 已知版本；老插件不带版本头时为 `None`。
     pub version: Option<String>,
 }
 
-/// 找出所有落后的浏览器：版本更旧，或是升级前不带版本头的老插件。
+/// 找出所有真正不兼容的浏览器：版本低于最低兼容版本，或是不带版本头的老插件。
 ///
-/// 内置版本不可解析 / 缺失时一律返回空列表（没有目标版本就不误报）。
-pub(crate) fn outdated_browsers(
+/// 最低兼容版本不可解析 / 缺失时一律返回空列表（没有兼容线就不误报）。
+pub(crate) fn incompatible_browsers(
     reports: &[ExtensionBrowserReport],
-    bundled: Option<&str>,
-) -> Vec<OutdatedBrowser> {
-    if bundled.and_then(parse_version).is_none() {
+    min_compatible: Option<&str>,
+) -> Vec<IncompatibleBrowser> {
+    if min_compatible.and_then(parse_version).is_none() {
         return Vec::new();
     }
-    let mut outdated: Vec<OutdatedBrowser> = reports
+    let mut incompatible: Vec<IncompatibleBrowser> = reports
         .iter()
-        .filter_map(|report| match report.version.as_deref() {
-            Some(_) => should_prompt_update(report.version.as_deref(), bundled).then(|| {
-                OutdatedBrowser {
-                    browser: report.browser.clone(),
-                    version: report.version.clone(),
-                }
-            }),
-            // 不带版本头的插件必然是升级前的老版本；只有内置版本可解析时才算数。
-            None => Some(OutdatedBrowser {
-                browser: report.browser.clone(),
-                version: None,
-            }),
+        .filter(|report| is_incompatible(report.version.as_deref(), min_compatible))
+        .map(|report| IncompatibleBrowser {
+            browser: report.browser.clone(),
+            version: report.version.clone(),
         })
         .collect();
-    outdated.sort_by(|a, b| a.browser.cmp(&b.browser));
-    outdated
+    incompatible.sort_by(|a, b| a.browser.cmp(&b.browser));
+    incompatible
 }
 
-/// 同一批（内置版本 + 各浏览器版本）的提示签名；版本不变就不重复打扰。
-pub(crate) fn prompt_signature(outdated: &[OutdatedBrowser], bundled: &str) -> String {
-    let items = outdated
+/// 同一批（最低兼容版本 + 不兼容浏览器集合）的提示签名；版本不变就不重复打扰。
+pub(crate) fn prompt_signature(
+    incompatible: &[IncompatibleBrowser],
+    min_compatible: &str,
+) -> String {
+    let items = incompatible
         .iter()
         .map(|browser| {
             format!(
@@ -136,49 +157,49 @@ pub(crate) fn prompt_signature(outdated: &[OutdatedBrowser], bundled: &str) -> S
         })
         .collect::<Vec<_>>()
         .join(",");
-    format!("{bundled}|{items}")
+    format!("{min_compatible}|{items}")
 }
 
-/// 启动提示决策：有落后浏览器且这一批版本没提示过时返回要记录的签名。
+/// 启动提示决策：有不兼容浏览器且这一批版本没提示过时返回要记录的签名。
 pub(crate) fn startup_prompt(
     reports: &[ExtensionBrowserReport],
-    bundled: Option<&str>,
+    min_compatible: Option<&str>,
     prompted: Option<&str>,
 ) -> Option<String> {
-    let bundled = bundled?;
-    let outdated = outdated_browsers(reports, Some(bundled));
-    if outdated.is_empty() {
+    let min_compatible = min_compatible?;
+    let incompatible = incompatible_browsers(reports, Some(min_compatible));
+    if incompatible.is_empty() {
         return None;
     }
-    let signature = prompt_signature(&outdated, bundled);
+    let signature = prompt_signature(&incompatible, min_compatible);
     (prompted != Some(signature.as_str())).then_some(signature)
 }
 
 /// 移除单条浏览器记录后重算「已提示批次」签名。
 ///
-/// 仅当此前提示的正是变更前这批落后浏览器时，才把签名收缩为剩余集合（或清空），
-/// 避免重启后对同一批再弹一次；未提示过、或移除的是无关/较新浏览器时保持原签名，
-/// 不压制剩余浏览器的提示。之后若有浏览器真正重新上报，签名变化会允许再次提示。
+/// 仅当此前提示的正是变更前这批不兼容浏览器时，才把签名收缩为剩余集合（或清空），
+/// 避免重启后对同一批再弹一次；未提示过、或移除的是无关/兼容浏览器时保持原签名，
+/// 不压制剩余不兼容浏览器的提示。之后若有浏览器真正重新上报，签名变化会允许再次提示。
 pub(crate) fn prompted_after_removal(
-    outdated_before: &[OutdatedBrowser],
-    outdated_after: &[OutdatedBrowser],
-    bundled: Option<&str>,
+    incompatible_before: &[IncompatibleBrowser],
+    incompatible_after: &[IncompatibleBrowser],
+    min_compatible: Option<&str>,
     prompted: Option<&str>,
 ) -> Option<String> {
-    let Some(bundled) = bundled else {
+    let Some(min_compatible) = min_compatible else {
         return prompted.map(str::to_string);
     };
-    if outdated_before.is_empty() {
+    if incompatible_before.is_empty() {
         return prompted.map(str::to_string);
     }
-    let before_signature = prompt_signature(outdated_before, bundled);
+    let before_signature = prompt_signature(incompatible_before, min_compatible);
     if prompted != Some(before_signature.as_str()) {
         return prompted.map(str::to_string);
     }
-    if outdated_after.is_empty() {
+    if incompatible_after.is_empty() {
         None
     } else {
-        Some(prompt_signature(outdated_after, bundled))
+        Some(prompt_signature(incompatible_after, min_compatible))
     }
 }
 
@@ -200,16 +221,22 @@ pub(crate) fn sync_after_clear(
     before_reports: &[ExtensionBrowserReport],
     after_reports: &[ExtensionBrowserReport],
     auth_remaining: bool,
-    bundled: Option<&str>,
+    min_compatible: Option<&str>,
     prompted: Option<&str>,
 ) -> ExtensionClearSync {
-    let outdated_before = outdated_browsers(before_reports, bundled);
-    let outdated_after = outdated_browsers(after_reports, bundled);
-    let remove_update_card = outdated_after.is_empty() || outdated_after != outdated_before;
-    let prompted = if outdated_after.is_empty() {
+    let incompatible_before = incompatible_browsers(before_reports, min_compatible);
+    let incompatible_after = incompatible_browsers(after_reports, min_compatible);
+    let remove_update_card =
+        incompatible_after.is_empty() || incompatible_after != incompatible_before;
+    let prompted = if incompatible_after.is_empty() {
         None
     } else {
-        prompted_after_removal(&outdated_before, &outdated_after, bundled, prompted)
+        prompted_after_removal(
+            &incompatible_before,
+            &incompatible_after,
+            min_compatible,
+            prompted,
+        )
     };
     ExtensionClearSync {
         auth_remaining,
@@ -299,9 +326,9 @@ pub(crate) fn browser_label(browser: &str) -> String {
     }
 }
 
-/// 旧插件摘要，如「Chrome v0.2.0、Edge（版本未知）」。
-pub(crate) fn outdated_summary(outdated: &[OutdatedBrowser]) -> String {
-    outdated
+/// 不兼容插件摘要，如「Chrome 0.2.0、Edge（版本未知）」。
+pub(crate) fn incompatible_summary(incompatible: &[IncompatibleBrowser]) -> String {
+    incompatible
         .iter()
         .map(|browser| match &browser.version {
             Some(version) => format!("{} v{version}", browser_label(&browser.browser)),

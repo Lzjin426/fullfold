@@ -20,7 +20,7 @@ impl AppView {
         reports: &[fullfold_bridge::ExtensionBrowserReport],
         connected_browsers: &BTreeSet<String>,
         now: web_time::SystemTime,
-        bundled: Option<&str>,
+        min_compatible: Option<&str>,
     ) -> Vec<Div> {
         let p = self.palette;
         let mut merged: BTreeMap<String, (Option<fullfold_bridge::ExtensionBrowserReport>, bool)> =
@@ -51,13 +51,9 @@ impl AppView {
         let mut out: Vec<Div> = Vec::new();
         for (browser, report, connected) in rows {
             let label = crate::extension_version::browser_label(&browser);
-            let older = report.as_ref().is_some_and(|report| {
-                crate::extension_version::should_prompt_update(report.version.as_deref(), bundled)
+            let stale = report.as_ref().is_some_and(|report| {
+                crate::extension_version::is_incompatible(report.version.as_deref(), min_compatible)
             });
-            let unknown = report
-                .as_ref()
-                .is_some_and(|report| report.version.is_none() && bundled.is_some());
-            let stale = older || unknown;
             let version_text = match report.as_ref().and_then(|report| report.version.as_deref()) {
                 Some(version) => format!("v{version}"),
                 None => crate::i18n::t("版本未知").to_string(),
@@ -117,7 +113,7 @@ impl AppView {
                         .text_size(px(crate::ui::metrics::TEXT_BADGE))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(stale_text)
-                        .child(if older {
+                        .child(if report.as_ref().is_some_and(|report| report.version.is_some()) {
                             crate::i18n::t("需更新")
                         } else {
                             crate::i18n::t("可能是旧版")
@@ -294,9 +290,10 @@ impl AppView {
 
     /// 移除单个浏览器的历史记录：只删记录，不撤销 token/授权，不影响其他浏览器。
     pub(super) fn remove_extension_browser_record(&mut self, browser: &str, label: &str) {
-        let bundled = crate::extension_version::bundled_version();
+        let min_compatible = Some(crate::extension_version::MIN_COMPATIBLE_VERSION);
         let before = self.extension_reports_snapshot();
-        let outdated_before = crate::extension_version::outdated_browsers(&before, bundled);
+        let incompatible_before =
+            crate::extension_version::incompatible_browsers(&before, min_compatible);
         let result = match &self.bridge {
             Some(handle) => handle.remove_extension_browser(browser),
             None => crate::extension_version::remove_report_record(browser),
@@ -318,14 +315,15 @@ impl AppView {
                     }
                 };
                 self.extension_reports = after.clone();
-                let outdated_after = crate::extension_version::outdated_browsers(&after, bundled);
-                if outdated_after != outdated_before {
+                let incompatible_after =
+                    crate::extension_version::incompatible_browsers(&after, min_compatible);
+                if incompatible_after != incompatible_before {
                     self.notices.remove_card("extension-update");
                 }
                 let next_prompted = crate::extension_version::prompted_after_removal(
-                    &outdated_before,
-                    &outdated_after,
-                    bundled,
+                    &incompatible_before,
+                    &incompatible_after,
+                    min_compatible,
                     self.settings.extension_prompted.as_deref(),
                 );
                 if self.settings.extension_prompted != next_prompted {

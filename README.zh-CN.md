@@ -126,10 +126,10 @@ Fullfold 的产品形态与交互细节参考并致敬了以下优秀软件与�
      > ```bash
      > xattr -cr /Applications/Fullfold.app
      > ```
-2. **浏览器扩展（Chrome / Arc / Edge / Brave / Dia / Vivaldi 全系 Chromium 通用）**：
-   - 下载并解压 `fullfold-extension-chromium-v*.zip`（无需安装 Node.js）。
-   - 打开 `chrome://extensions`（Edge 为 `edge://extensions`，Brave 为 `brave://extensions`），开启右上角「开发者模式」。
-   - 点击「加载已解压的扩展程序」，选择解压后的 `fullfold-extension` 文件夹。
+2. **浏览器扩展（Chrome / Edge 等 Chromium 浏览器）**：
+   - **推荐一键安装**：从 [Chrome 应用商店](https://chromewebstore.google.com/detail/cpkegbpikkfggldgplgdkjglnjbeemae) 或 [Edge 加载项商店](https://microsoftedge.microsoft.com/addons/detail/fullfold%E6%8D%95%E8%8E%B7/gjgimgfdddeiegflfclcmkbiobaclaie) 添加 Fullfold，更新由商店自动完成。
+   - 如果之前手动加载过旧版扩展，建议先在浏览器扩展管理页移除旧版，再安装商店版，避免出现两个图标。
+   - **无法访问商店？手动安装**：下载并解压 `fullfold-extension-chromium-v*.zip`（无需安装 Node.js），打开 `chrome://extensions`（Edge 为 `edge://extensions`），开启「开发者模式」，点击「加载已解压的扩展程序」并选择解压后的 `fullfold-extension` 文件夹。手动安装不会自动更新。
 3. **配对**：在 Fullfold 按 **`Cmd+,`**（macOS）或 **`Ctrl+,`**（Windows），或点击侧栏左下角 **⚙**，进入「设置 → 浏览器扩展」，复制 6 位配对码粘贴进扩展弹窗即可。
 
 ### 方式二：从源码构建

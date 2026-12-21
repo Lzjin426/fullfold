@@ -55,6 +55,11 @@ impl PairState {
         self.used = true;
     }
 
+    /// 配对码是否已过有效期（与是否使用过无关）。
+    pub(crate) fn is_expired(&self) -> bool {
+        Instant::now() >= self.expires_at
+    }
+
     /// 清除「已连接」残留状态，但保留当前配对码与有效期。
     pub(crate) fn reset_used(&mut self) {
         self.used = false;

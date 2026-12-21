@@ -220,10 +220,14 @@ pub(super) fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fal
         None => app.extension_reports.clone(),
     };
     let bundled_extension = crate::extension_version::bundled_version();
-    let outdated_extensions =
-        crate::extension_version::outdated_browsers(&extension_reports, bundled_extension);
+    let min_compatible_extension = crate::extension_version::MIN_COMPATIBLE_VERSION;
+    let outdated_extensions = crate::extension_version::incompatible_browsers(
+        &extension_reports,
+        Some(min_compatible_extension),
+    );
     let extension_json = serde_json::json!({
         "bundled": bundled_extension,
+        "min_compatible": min_compatible_extension,
         "prompted": app.settings.extension_prompted,
         "browsers": extension_reports
             .iter()

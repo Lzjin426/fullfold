@@ -1,8 +1,8 @@
 //! 首次建库后的浏览器扩展引导、跳过与设置内重看教程。
 //!
 //! 复用 `Welcome` 悬浮卡片壳、`settings_modal` 视觉原语、真实扩展目录与
-//! `fullfold-bridge` 配对状态；仅提供当前确实支持的本地解压加载途径，
-//! 不虚构应用商店上架链接或模拟连接。
+//! `fullfold-bridge` 配对状态；Chrome / Edge 主推应用商店一键安装，离线 zip
+//! 与本地解压加载作为无法访问商店时的手动兜底，不模拟连接。
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{h_flex, v_flex};
@@ -62,6 +62,20 @@ impl GuideBrowser {
             Self::Edge => Some("edge://extensions"),
             Self::Brave => Some("brave://extensions"),
             Self::Other => None,
+        }
+    }
+
+    fn store_install(self) -> Option<(&'static str, &'static str)> {
+        match self {
+            Self::Chrome => Some((
+                crate::extension_version::CHROME_WEB_STORE_URL,
+                "从 Chrome 应用商店安装",
+            )),
+            Self::Edge => Some((
+                crate::extension_version::EDGE_ADDONS_URL,
+                "从 Edge 应用商店安装",
+            )),
+            _ => None,
         }
     }
 }
@@ -620,16 +634,18 @@ impl AppView {
         step1_btns = step1_btns.child(
             self.guide_btn(
                 "extg:download",
-                crate::i18n::t("下载最新包"),
+                crate::i18n::t("下载最新离线压缩包"),
                 SettingsButtonKind::Ghost,
-                Some(IconName::ExternalLink),
+                Some(IconName::Download),
                 None,
                 cx,
             )
             .h(px(26.))
             .text_size(px(11.5))
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.bg.send(Job::OpenUrl(crate::whats_new::RELEASES_URL.to_string()));
+                this.bg.send(Job::OpenUrl(
+                    crate::extension_version::OFFLINE_EXTENSION_ZIP_URL.to_string(),
+                ));
                 cx.notify();
             })),
         );
@@ -671,7 +687,7 @@ impl AppView {
             .child(guide_step_row(
                 s,
                 1,
-                crate::i18n::t("获取 Fullfold 扩展文件夹（随附目录或 Releases 压缩包）。"),
+                crate::i18n::t("下载并解压 fullfold-extension-chromium-*.zip（无需 Node.js）。"),
                 Some(step1_btns),
             ))
             .child(divider())
@@ -684,10 +700,36 @@ impl AppView {
                 None,
             ));
 
+        let store_block = browser.store_install().map(|(url, label)| {
+            let btn = self
+                .guide_btn(
+                    "extg:store-install",
+                    crate::i18n::t(label),
+                    SettingsButtonKind::Primary,
+                    Some(IconName::ExternalLink),
+                    None,
+                    cx,
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.bg.send(Job::OpenUrl(url.to_string()));
+                    cx.notify();
+                }));
+            v_flex()
+                .w_full()
+                .gap(px(6.))
+                .child(btn)
+                .child(Self::guide_hint(
+                    s,
+                    crate::i18n::t("安装后会自动完成连接；后续更新由商店静默完成。"),
+                ))
+        });
+
         let hint_text = if browser == GuideBrowser::Other {
             crate::i18n::t("适用于支持加载本地扩展的 Chromium 浏览器（如 Arc）。")
+        } else if browser.store_install().is_some() {
+            crate::i18n::t("无法访问商店时再按下方手动安装；手动安装不会自动更新。")
         } else {
-            crate::i18n::t("当前仅支持本地加载已解压扩展，不会自动修改浏览器。")
+            crate::i18n::t("按下方步骤手动加载已解压扩展，不会自动修改浏览器。")
         };
 
         let foot = h_flex()
@@ -716,9 +758,14 @@ impl AppView {
                 })),
             );
 
-        v_flex()
-            .w_full()
-            .gap(px(10.))
+        let mut column = v_flex().w_full().gap(px(10.));
+        if let Some(block) = store_block {
+            column = column.child(block).child(Self::guide_hint(
+                s,
+                crate::i18n::t("或按下方方式手动安装"),
+            ));
+        }
+        column
             .child(steps_box)
             .child(Self::guide_hint(s, hint_text))
             .child(foot)

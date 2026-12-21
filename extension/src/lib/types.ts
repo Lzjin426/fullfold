@@ -152,8 +152,10 @@ export interface BridgeHealth {
   protocol: number;
   /** 桌面端身份标签："release"（正式版）或 "dev"（开发版）；老桌面端没有该字段。 */
   edition?: string;
-  /** 桌面端内置的最新插件版本；用来提示当前插件是否落后，老桌面端没有该字段。 */
+  /** 桌面端内置的最新插件版本；老桌面端没有该字段。 */
   extension_version?: string | null;
+  /** 桌面端仍兼容的最低插件版本；低于它才需要提示升级，老桌面端没有该字段。 */
+  min_extension_version?: string | null;
   /** 能力位；老桌面端没有该字段（= 不支持）。 */
   capabilities?: BridgeCapabilities | null;
   library: string | null;

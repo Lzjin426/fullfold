@@ -115,6 +115,8 @@ pub(crate) struct ServerState {
     pub edition: String,
     /// 软件内置的最新插件版本；`/v1/health` 暴露给插件判断是否落后。
     pub extension_version: Option<String>,
+    /// 仍兼容的最低插件版本；低于它才算不兼容，需要提示升级。
+    pub min_extension_version: Option<String>,
     pub extension: Arc<Mutex<ExtensionRegistry>>,
     /// 视频捕获请求的消费者（未注入时为内置回执桩）。
     pub video_sink: Arc<dyn VideoCaptureSink>,
@@ -446,6 +448,7 @@ fn handle_health(stream: &mut TcpStream, state: &ServerState) -> std::io::Result
             "protocol": PROTOCOL_VERSION,
             "edition": state.edition,
             "extension_version": state.extension_version,
+            "min_extension_version": state.min_extension_version,
             "library": status.library,
             "inbox": status.inbox,
             // 旧桌面端没有这些字段：扩展据此决定是否显示「存视频」菜单、是否拖拽松手后自动下载，
@@ -601,7 +604,9 @@ fn handle_disconnect(
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     match state.tokens.remove(&token) {
         Ok(removed) => {
-            if removed && state.tokens.snapshot().is_empty() {
+            // 只吊销了当前浏览器：只要配对码仍在有效期内就复位「已使用」，
+            // 让双浏览器断开其一时无需手动重设配对码即可重连。
+            if removed && !pair.is_expired() {
                 pair.reset_used();
             }
             write_no_content(stream)
@@ -1132,6 +1137,7 @@ mod tests {
             capture_jobs: Arc::new(Mutex::new(HashMap::new())),
             edition: "release".to_string(),
             extension_version: None,
+            min_extension_version: None,
             extension: Arc::new(Mutex::new(ExtensionRegistry::load(None))),
             video_sink: Arc::new(video::ReceiptVideoSink::new()),
             video_session: Arc::new(VideoSessionSlot::default()),

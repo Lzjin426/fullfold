@@ -15,7 +15,11 @@ impl AppView {
         };
         reports.sort_by(|a, b| b.seen_at.cmp(&a.seen_at));
         let bundled = crate::extension_version::bundled_version();
-        let outdated = crate::extension_version::outdated_browsers(&reports, bundled);
+        let min_compatible = crate::extension_version::MIN_COMPATIBLE_VERSION;
+        let incompatible = crate::extension_version::incompatible_browsers(
+            &reports,
+            Some(min_compatible),
+        );
         let lib_name = self
             .lib
             .as_ref()
@@ -110,15 +114,18 @@ impl AppView {
         );
 
         let version_desc = match bundled {
-            Some(v) => crate::i18n::tf("随应用分发 v{v}", &[("v", format!("{}", v))]),
+            Some(v) => crate::i18n::tf(
+                "内置最新 v{v} · 兼容线 v{min}（小版本差异由商店自动更新）",
+                &[("v", format!("{}", v)), ("min", min_compatible.to_string())],
+            ),
             None => crate::i18n::t("未找到随应用分发的插件").to_string(),
         };
-        let (version_state, version_ok) = if !outdated.is_empty() {
+        let (version_state, version_ok) = if !incompatible.is_empty() {
             (crate::i18n::t("需更新"), false)
         } else if reports.is_empty() {
             (crate::i18n::t("暂无浏览器上报"), false)
         } else {
-            (crate::i18n::t("最新"), true)
+            (crate::i18n::t("兼容"), true)
         };
         let update_hover = self.hover_value("set:ext:view-version");
         let version_row = setting_row_custom(
@@ -157,7 +164,7 @@ impl AppView {
             .child(muted_note(
                 &s,
                 crate::i18n::t(
-                    "配对码、浏览器记录、版本提醒与安装教程已收进「管理」，状态均来自真实探测。",
+                    "商店安装入口、配对码、浏览器记录与安装教程在「管理」；普通小版本差异由商店自动更新，仅不兼容版本才提醒。",
                 ),
             ))
     }

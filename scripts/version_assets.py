@@ -441,6 +441,26 @@ def set_link_versions(text: str, current: str, version: str) -> str:
     )
 
 
+def plan_link_asset_updates(
+    registry: dict, current: str, version: str, texts: dict[str, str]
+) -> dict[str, str]:
+    """仅改写 link_assets 登记的随桌面版本联动的文件。
+
+    独立编号的扩展离线包直链（如固定指向扩展发布 v0.1.7）不属于
+    link_assets，登记在 scan_ignore；桌面端 --set 升号时保持原样。
+    """
+    planned: dict[str, str] = {}
+    for entry in registry.get("link_assets", []):
+        rel = entry["path"]
+        text = texts[rel]
+        if f"v{current}" not in text:
+            raise RegistryError(
+                f"{rel} 里找不到 v{current} 下载直链，无法同步"
+            )
+        planned[rel] = set_link_versions(text, current, version)
+    return planned
+
+
 def scan_untracked_mentions(root: Path, expected: str, allowed: set[str]) -> list[str]:
     """git 跟踪文件中出现当前版本字面量、却未登记也未豁免的位置。"""
     result = subprocess.run(
@@ -662,14 +682,14 @@ def run_set(root: Path, version: str) -> int:
                 )
             planned[workflow_path] = set_release_workflow(workflow_text, version)
 
-        for entry in registry.get("link_assets", []):
-            link_path = root / entry["path"]
-            link_text = read_text(link_path)
-            if f"v{current}" not in link_text:
-                raise RegistryError(
-                    f"{entry['path']} 里找不到 v{current} 下载直链，无法同步"
-                )
-            planned[link_path] = set_link_versions(link_text, current, version)
+        link_texts = {
+            entry["path"]: read_text(root / entry["path"])
+            for entry in registry.get("link_assets", [])
+        }
+        for rel, text in plan_link_asset_updates(
+            registry, current, version, link_texts
+        ).items():
+            planned[root / rel] = text
 
         now = datetime.now(timezone.utc)
         zh_date = now.strftime("%Y-%m-%d")
@@ -958,6 +978,31 @@ def self_test() -> int:
         "官网直链同步替换带 .zip 文件名的版本",
         "v0.0.5" not in web_zip_updated
         and link_asset_problems("w", web_zip_updated, "0.0.6") == [],
+    )
+    fixed_ext_rel = "crates/app/src/extension_version.rs"
+    fixed_ext_zip = (
+        'href="https://github.com/o/r/releases/download/v0.1.7/'
+        'fullfold-extension-chromium-v0.1.7.zip"'
+    )
+    desktop_link = (
+        'href="https://github.com/o/r/releases/download/v0.1.7/'
+        'Fullfold-v0.1.7-macos-arm64.dmg"'
+    )
+    desktop_release_registry = {
+        "link_assets": [{"path": "website/index.html"}],
+        "scan_ignore": [fixed_ext_rel],
+    }
+    desktop_planned = plan_link_asset_updates(
+        desktop_release_registry,
+        "0.1.7",
+        "0.1.8",
+        {"website/index.html": desktop_link, fixed_ext_rel: fixed_ext_zip},
+    )
+    expect(
+        "仅桌面发版不改扩展 zip 链接",
+        "v0.1.8" in desktop_planned["website/index.html"]
+        and fixed_ext_rel not in desktop_planned
+        and "v0.1.7/fullfold-extension-chromium-v0.1.7.zip" in fixed_ext_zip,
     )
 
     pattern = version_literal_re("0.0.5")

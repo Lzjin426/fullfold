@@ -139,6 +139,7 @@ impl AppView {
                 && self.window_controls.settings_tab != Some(SettingsTab::Extension)
             {
                 self.window_controls.settings_ext_manage = false;
+                self.window_controls.settings_ext_manual_open = false;
                 self.window_controls.settings_ext_disconnect = None;
             }
             if tab == SettingsTab::Feedback
@@ -165,6 +166,7 @@ impl AppView {
             self.window_controls.shortcut_conflict = None;
             self.window_controls.shortcut_recording_error = None;
             self.window_controls.settings_ext_manage = false;
+            self.window_controls.settings_ext_manual_open = false;
             self.window_controls.settings_ext_disconnect = None;
             self.window_controls.settings_conn_manage = None;
         }
@@ -201,6 +203,7 @@ impl AppView {
         self.window_controls.shortcut_conflict = None;
         self.window_controls.shortcut_recording_error = None;
         self.window_controls.settings_ext_manage = false;
+        self.window_controls.settings_ext_manual_open = false;
         self.window_controls.settings_ext_disconnect = None;
         self.window_controls.settings_conn_manage = None;
         self.window_controls.settings_ime_esc_consumed.set(false);

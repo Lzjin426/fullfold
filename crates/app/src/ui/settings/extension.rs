@@ -26,12 +26,14 @@ impl AppView {
             None => std::collections::BTreeSet::new(),
         };
         let bundled_extension_version = crate::extension_version::bundled_version();
-        // 任一浏览器落后就算旧；已更新的浏览器不能掩盖另一个。
-        let outdated_browsers = crate::extension_version::outdated_browsers(
+        let min_compatible = Some(crate::extension_version::MIN_COMPATIBLE_VERSION);
+        // 只有低于最低兼容版本才算真正不兼容；普通小版本差异交给商店静默更新。
+        let incompatible_browsers = crate::extension_version::incompatible_browsers(
             &reports,
-            bundled_extension_version,
+            min_compatible,
         );
-        let outdated_summary = crate::extension_version::outdated_summary(&outdated_browsers);
+        let incompatible_summary =
+            crate::extension_version::incompatible_summary(&incompatible_browsers);
 
         let now = web_time::SystemTime::now();
         let check_hover = self.hover_value("set:ext:check");
@@ -103,7 +105,7 @@ impl AppView {
             &reports,
             &connected_browsers,
             now,
-            bundled_extension_version,
+            min_compatible,
         ));
 
         if !reports.is_empty() || !connected_browsers.is_empty() || connected {
@@ -146,23 +148,62 @@ impl AppView {
             );
         }
 
-        if let Some(bundled) = bundled_extension_version
-            && let Some(_) = outdated_browsers.first()
+        if let Some(min) = min_compatible
+            && !incompatible_browsers.is_empty()
         {
-            let title = match outdated_browsers.as_slice() {
+            let title = match incompatible_browsers.as_slice() {
                 [browser] => {
                     let label = crate::extension_version::browser_label(&browser.browser);
                     match &browser.version {
-                        Some(version) => {
-                            crate::i18n::tf("{label} 插件有新版本（v{version} → v{bundled}）", &[("label", format!("{}", label)), ("version", format!("{}", version)), ("bundled", format!("{}", bundled))])
-                        }
-                        None => crate::i18n::tf("{label} 里的插件可能是旧版（最新 v{bundled}）", &[("label", format!("{}", label)), ("bundled", format!("{}", bundled))]),
+                        Some(version) => crate::i18n::tf(
+                            "{label} 的插件版本过低（v{version}，最低兼容 v{min}）",
+                            &[
+                                ("label", label),
+                                ("version", version.clone()),
+                                ("min", min.to_string()),
+                            ],
+                        ),
+                        None => crate::i18n::tf(
+                            "{label} 里的插件过旧（最低兼容 v{min}）",
+                            &[("label", label), ("min", min.to_string())],
+                        ),
                     }
                 }
-                browsers => crate::i18n::tf("有 {} 个浏览器的插件需要更新（最新 v{bundled}）", &[("0", format!("{}", browsers.len())), ("bundled", format!("{}", bundled))]),
+                browsers => crate::i18n::tf(
+                    "有 {} 个浏览器的插件版本过低（最低兼容 v{min}）",
+                    &[
+                        ("0", format!("{}", browsers.len())),
+                        ("min", min.to_string()),
+                    ],
+                ),
             };
-            let link_hover = self.hover_value("set:ext:update-link");
-            let link_color = crate::palette::mix(s.text3, s.text_strong, link_hover);
+            let chrome_store = self.extension_link_button(
+                &s,
+                "set:ext:update-chrome",
+                crate::i18n::t("Chrome 应用商店"),
+                crate::extension_version::CHROME_WEB_STORE_URL,
+                IconName::ExternalLink,
+                SettingsButtonKind::Secondary,
+                cx,
+            );
+            let edge_store = self.extension_link_button(
+                &s,
+                "set:ext:update-edge",
+                crate::i18n::t("Edge 应用商店"),
+                crate::extension_version::EDGE_ADDONS_URL,
+                IconName::ExternalLink,
+                SettingsButtonKind::Secondary,
+                cx,
+            );
+            let offline_zip = self.extension_link_button(
+                &s,
+                "set:ext:update-zip",
+                crate::i18n::t("下载最新离线压缩包"),
+                crate::extension_version::OFFLINE_EXTENSION_ZIP_URL,
+                IconName::Download,
+                SettingsButtonKind::Ghost,
+                cx,
+            );
             status_rows.push(div().child(
                 v_flex()
                     .px(px(12.))
@@ -181,46 +222,38 @@ impl AppView {
                                     .child(title),
                             ),
                     )
-                    .when(outdated_browsers.len() > 1, |d| {
+                    .when(incompatible_browsers.len() > 1, |d| {
                         d.child(
                             div()
                                 .text_size(px(11.5))
                                 .text_color(s.text2)
-                                .child(outdated_summary),
+                                .child(incompatible_summary),
                         )
                     })
                     .child(
                         v_flex()
                             .gap(px(3.))
                             .text_size(px(11.5))
+                            .line_height(relative(1.45))
                             .text_color(s.text2)
-                            .child(crate::i18n::t("1. 去 GitHub Releases 下载 fullfold-extension-chromium-*.zip"))
-                            .child(crate::i18n::t("2. 解压并覆盖原来加载的插件文件夹"))
-                            .child(crate::i18n::t("3. 打开 chrome://extensions，点插件卡片上的刷新")),
+                            .child(crate::i18n::t(
+                                "1. 从 Chrome 应用商店或 Edge 应用商店更新 Fullfold",
+                            ))
+                            .child(crate::i18n::t(
+                                "2. 更新后回到浏览器扩展管理页，确认只保留一个 Fullfold 插件",
+                            ))
+                            .child(crate::i18n::t(
+                                "3. 若无法访问商店，点下方「下载最新离线压缩包」手动重新加载",
+                            )),
                     )
                     .child(
                         h_flex()
-                            .id("set:ext:update-link")
-                            .items_center()
-                            .gap(px(5.))
-                            .cursor_pointer()
-                            .text_size(px(11.5))
-                            .text_color(link_color)
-                            .child(icon_el(IconName::ExternalLink, 12., link_color))
-                            .child(crate::i18n::t("打开 Releases 页面"))
-                            .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                                this.set_hover_target(
-                                    "set:ext:update-link",
-                                    if *h { 1. } else { 0. },
-                                );
-                                cx.notify();
-                            }))
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.bg.send(crate::bg::Job::OpenUrl(
-                                    crate::whats_new::RELEASES_URL.to_string(),
-                                ));
-                                cx.notify();
-                            })),
+                            .w_full()
+                            .flex_wrap()
+                            .gap(px(6.))
+                            .child(chrome_store)
+                            .child(edge_store)
+                            .child(offline_zip),
                     ),
             ));
         }
@@ -324,109 +357,7 @@ impl AppView {
         let pair_section = section(crate::i18n::t("配对码"), &s, vec![pair_surface]);
 
         // ---- 3. 安装与管理 ----
-        let ext_dir = find_extension_dist_dir();
-        let ext_open_hover = self.hover_value("set:ext:open-dir");
-        let ext_dir_for_click = ext_dir.clone();
-        let chrome_copy_hover = self.hover_value("set:ext:copy-chrome");
-        let edge_copy_hover = self.hover_value("set:ext:copy-edge");
-        let download_hover = self.hover_value("set:ext:download");
         let clear_hover = self.hover_value("set:ext:clear");
-
-        let mut open_ctl = h_flex().items_center().gap(px(6.));
-        if ext_dir.is_some() {
-            let fg = crate::palette::mix(s.text2, s.text_strong, ext_open_hover);
-            open_ctl = open_ctl.child(
-                button_shell(
-                    &s,
-                    "set:ext:open-dir",
-                    SettingsButtonKind::Secondary,
-                    ext_open_hover,
-                    true,
-                )
-                .child(icon_el(IconName::FolderOpen, 12., fg))
-                .child(crate::i18n::t("打开文件夹"))
-                .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                    this.set_hover_target("set:ext:open-dir", if *h { 1. } else { 0. });
-                    cx.notify();
-                }))
-                .on_click(cx.listener(move |_, _: &ClickEvent, _, _| {
-                    if let Some(dir) = &ext_dir_for_click {
-                        reveal_in_file_manager(dir);
-                    }
-                })),
-            );
-        }
-        {
-            let fg = crate::palette::mix(s.text2, s.text_strong, download_hover);
-            open_ctl = open_ctl.child(
-                button_shell(&s, "set:ext:download", SettingsButtonKind::Ghost, download_hover, true)
-                    .child(icon_el(IconName::ExternalLink, 12., fg))
-                    .child(crate::i18n::t("下载最新包"))
-                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                        this.set_hover_target("set:ext:download", if *h { 1. } else { 0. });
-                        cx.notify();
-                    }))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.bg.send(crate::bg::Job::OpenUrl(
-                            crate::whats_new::RELEASES_URL.to_string(),
-                        ));
-                        cx.notify();
-                    })),
-            );
-        }
-
-        let mut page_copy_ctl = h_flex().items_center().gap(px(4.));
-        {
-            let fg = crate::palette::mix(s.text2, s.text_strong, chrome_copy_hover);
-            page_copy_ctl = page_copy_ctl.child(
-                button_shell(
-                    &s,
-                    "set:ext:copy-chrome",
-                    SettingsButtonKind::Ghost,
-                    chrome_copy_hover,
-                    true,
-                )
-                .child(icon_el(IconName::Copy, 11.5, fg))
-                .child("Chrome")
-                .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                    this.set_hover_target("set:ext:copy-chrome", if *h { 1. } else { 0. });
-                    cx.notify();
-                }))
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(
-                        "chrome://extensions".to_string(),
-                    ));
-                    this.show_notice(crate::i18n::t("已复制 chrome://extensions").into());
-                    cx.notify();
-                })),
-            );
-        }
-        {
-            let fg = crate::palette::mix(s.text2, s.text_strong, edge_copy_hover);
-            page_copy_ctl = page_copy_ctl.child(
-                button_shell(
-                    &s,
-                    "set:ext:copy-edge",
-                    SettingsButtonKind::Ghost,
-                    edge_copy_hover,
-                    true,
-                )
-                .child(icon_el(IconName::Copy, 11.5, fg))
-                .child("Edge")
-                .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                    this.set_hover_target("set:ext:copy-edge", if *h { 1. } else { 0. });
-                    cx.notify();
-                }))
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(
-                        "edge://extensions".to_string(),
-                    ));
-                    this.show_notice(crate::i18n::t("已复制 edge://extensions").into());
-                    cx.notify();
-                })),
-            );
-        }
-
         let clear_button = {
             button_shell(&s, "set:ext:clear", SettingsButtonKind::Ghost, clear_hover, true)
                 .text_color(p.danger)
@@ -441,78 +372,31 @@ impl AppView {
                     cx.notify();
                 }))
         };
-        let steps = v_flex()
-            .px(px(12.))
-            .py(px(8.))
-            .gap(px(3.))
-            .text_size(px(11.5))
-            .line_height(relative(1.5))
-            .text_color(s.text2)
-            .child(crate::i18n::t("1. 打开 Chrome / Edge 扩展管理页并开启「开发者模式」"))
-            .child(crate::i18n::t("2. 点「加载已解压的扩展程序」，选择 Fullfold 扩展文件夹"))
-            .child(crate::i18n::t("3. 点工具栏 Fullfold 图标，点「请求连接桌面端」并在顶部点「允许」，或填入上方 6 位配对码"));
-
-        let replay_hover = self.hover_value("set:ext:replay-guide");
-        let replay_button = {
-            let fg = crate::palette::mix(s.text2, s.text_strong, replay_hover);
-            button_shell(&s, "set:ext:replay-guide", SettingsButtonKind::Secondary, replay_hover, true)
-                .child(icon_el(IconName::BookOpen, 12., fg))
-                .child(crate::i18n::t("重看教程"))
-                .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                    this.set_hover_target("set:ext:replay-guide", if *h { 1. } else { 0. });
-                    cx.notify();
-                }))
-                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                    this.open_extension_guide(true);
-                    this.grid_focus.focus(window, cx);
-                    cx.notify();
-                }))
-        };
-        let install_rows = vec![
-            setting_row(
-                &s,
-                crate::i18n::t("安装与连接教程"),
-                Some(crate::i18n::t("分步查看加载扩展与配对说明").to_string()),
-                replay_button,
-            ),
-            setting_row(
-                &s,
-                crate::i18n::t("扩展文件夹与安装指引"),
-                None,
-                open_ctl,
-            ),
-            setting_row(
-                &s,
-                crate::i18n::t("扩展管理页地址"),
-                None,
-                page_copy_ctl,
-            ),
-            steps,
-            setting_row(
-                &s,
-                crate::i18n::t("已配对浏览器"),
-                Some(if connected_browsers.is_empty() {
-                    if reports.is_empty() {
-                        crate::i18n::t("暂无浏览器上报版本").to_string()
-                    } else {
-                        crate::i18n::tf(
-                            "{} 个浏览器上报过版本，当前没有已连接会话",
-                            &[("0", format!("{}", reports.len()))],
-                        )
-                    }
+        let mut install_rows = self.render_extension_install_rows(&s, cx);
+        install_rows.push(setting_row(
+            &s,
+            crate::i18n::t("已配对浏览器"),
+            Some(if connected_browsers.is_empty() {
+                if reports.is_empty() {
+                    crate::i18n::t("暂无浏览器上报版本").to_string()
                 } else {
                     crate::i18n::tf(
-                        "{} 个浏览器已连接",
-                        &[("0", format!("{}", connected_browsers.len()))],
+                        "{} 个浏览器上报过版本，当前没有已连接会话",
+                        &[("0", format!("{}", reports.len()))],
                     )
-                }),
-                if !reports.is_empty() || !connected_browsers.is_empty() || connected {
-                    clear_button.into_any_element()
-                } else {
-                    div().into_any_element()
-                },
-            ),
-        ];
+                }
+            } else {
+                crate::i18n::tf(
+                    "{} 个浏览器已连接",
+                    &[("0", format!("{}", connected_browsers.len()))],
+                )
+            }),
+            if !reports.is_empty() || !connected_browsers.is_empty() || connected {
+                clear_button.into_any_element()
+            } else {
+                div().into_any_element()
+            },
+        ));
         let install_section = section(crate::i18n::t("安装与管理"), &s, install_rows);
 
         let back_hover = self.hover_value("set:ext:back");
@@ -529,6 +413,7 @@ impl AppView {
         }))
         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
             this.window_controls.settings_ext_manage = false;
+            this.window_controls.settings_ext_manual_open = false;
             this.window_controls.settings_ext_disconnect = None;
             cx.notify();
         }));
@@ -635,12 +520,12 @@ impl AppView {
         auth_remaining: bool,
         clear_pair_prompt: bool,
     ) {
-        let bundled = crate::extension_version::bundled_version();
+        let min_compatible = Some(crate::extension_version::MIN_COMPATIBLE_VERSION);
         let sync = crate::extension_version::sync_after_clear(
             before,
             &after,
             auth_remaining,
-            bundled,
+            min_compatible,
             self.settings.extension_prompted.as_deref(),
         );
         self.extension_reports = after;
