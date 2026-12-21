@@ -14,6 +14,9 @@ pub(crate) struct WindowControlsState {
     /// 设置内输入框处于 IME 组字态时，Action capture 阶段记下本次 Esc 属于输入法，
     /// 供后续 key_down 消费并放过，避免拼音选词按 Esc 误清搜索词或关闭设置。
     pub(crate) settings_ime_esc_consumed: std::rc::Rc<std::cell::Cell<bool>>,
+    /// 窗口根捕获层在 InputState Escape/Enter action 执行前记录本次键属于 IME 组字；
+    /// keydown 捕获阶段消费并整层吞掉，避免 gpui unmark 后误关任何输入层。
+    pub(crate) ime_key_consumed: std::rc::Rc<std::cell::Cell<bool>>,
     /// 设置 → 快捷键：正在录制新键位的命令 ID。
     pub(crate) shortcut_recording: Option<String>,
     /// 设置 → 快捷键：录制命中冲突后的待确认替换（命令 + 新和弦 + 冲突命令）。

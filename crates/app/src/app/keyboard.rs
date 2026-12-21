@@ -1,5 +1,7 @@
 //! Main-window coordination.
 
+use crate::app::key_scope::{self, TextEntryAction, TextEntryOwner};
+use crate::keymap::KeyMods;
 use crate::*;
 
 /// 外部仓库选择器的按键路由：弹窗打开时除 Esc 外一律吞掉，绝不穿透到主图库快捷键。
@@ -105,7 +107,14 @@ impl AppView {
                 .as_ref()
                 .map(|editor| editor.input.read(cx).is_composing())
                 .unwrap_or(false);
-            if key == "escape" && !ev.is_held && !composing {
+            let action = key_scope::text_entry_key_action(
+                TextEntryOwner::MediaNoteEditor,
+                key,
+                KeyMods::from_gpui(mods),
+                ev.is_held,
+                composing,
+            );
+            if key == "escape" && action == TextEntryAction::Cancel {
                 if self.navigation.context_menu.is_some() {
                     self.navigation.context_menu = None;
                 } else {
@@ -221,26 +230,51 @@ impl AppView {
             return;
         }
 
-        if self.shortcut_matches("settings.open", key, mods) {
+        if self.shortcut_matches("settings.open", key, mods)
+            && !matches!(
+                self.key_scope(),
+                crate::app::key_scope::KeyScope::TextEntry(_)
+                    | crate::app::key_scope::KeyScope::Blocked(_)
+                    | crate::app::key_scope::KeyScope::Overlay(_)
+            )
+        {
             self.open_settings(ui::settings_modal::SettingsTab::General, cx);
             return;
         }
 
         // 0.2 剪藏右栏内联输入态（底部添加标签 / 编辑批注）
-        let (has_tag_input, has_editing_hl) = self
-            .clip_reader
-            .as_ref()
-            .map(|clip| (clip.tag_input.is_some(), clip.editing_hl.is_some()))
-            .unwrap_or((false, false));
+        let (has_tag_input, has_editing_hl) = if self.reader_scope_open() {
+            self.clip_reader
+                .as_ref()
+                .map(|clip| (clip.tag_input.is_some(), clip.editing_hl.is_some()))
+                .unwrap_or((false, false))
+        } else {
+            (false, false)
+        };
         if has_tag_input || has_editing_hl {
-            if key == "escape" && !ev.is_held {
-                if let Some(clip) = &mut self.clip_reader {
-                    clip.tag_input = None;
-                }
+            let owner = if has_tag_input {
+                TextEntryOwner::ReaderTagInput
+            } else {
+                TextEntryOwner::ReaderNoteEdit
+            };
+            let action = key_scope::text_entry_key_action(
+                owner,
+                key,
+                KeyMods::from_gpui(mods),
+                ev.is_held,
+                false,
+            );
+            if action == TextEntryAction::Cancel {
                 if has_editing_hl {
-                    // Esc 取消批注编辑：不落盘、只丢弃当前选段草稿（不改写已保存批注）。
-                    self.cancel_annotation_note_edit(cx);
-                } else {
+                    // Esc 收起批注编辑：不落盘、保留当前选段草稿（与失焦/切标注一致）。
+                    self.stash_active_annotation_draft(cx);
+                }
+                if has_tag_input {
+                    if let Some(clip) = &mut self.clip_reader {
+                        clip.tag_input = None;
+                    }
+                }
+                if !has_editing_hl {
                     cx.notify();
                 }
             }
@@ -322,21 +356,30 @@ impl AppView {
             {
                 return;
             }
-            match key {
-                "escape" => {
-                    self.cancel_dialog(cx);
-                }
-                "enter" | "return" => {
-                    self.confirm_dialog(cx);
-                }
-                _ => {}
+            match key_scope::text_entry_key_action(
+                TextEntryOwner::DialogInput,
+                key,
+                KeyMods::from_gpui(mods),
+                ev.is_held,
+                false,
+            ) {
+                TextEntryAction::Cancel => self.cancel_dialog(cx),
+                TextEntryAction::Commit => self.confirm_dialog(cx),
+                TextEntryAction::Swallow => {}
             }
             return;
         }
 
         // 0.5 搜索输入框聚焦态
         if self.navigation.search_focused {
-            if key == "escape" {
+            let action = key_scope::text_entry_key_action(
+                TextEntryOwner::TopSearch,
+                key,
+                KeyMods::from_gpui(mods),
+                ev.is_held,
+                false,
+            );
+            if action == TextEntryAction::Cancel {
                 if self.navigation.search_text.trim().is_empty() {
                     self.dismiss_search_bar(window, cx);
                 } else {
@@ -346,9 +389,22 @@ impl AppView {
             return;
         }
 
+        // 0.55 侧栏原位新建/重命名文件夹、新建标签行：文本输入态独占全部未消费键。
+        if self.navigation.inline_folder.is_some() {
+            self.handle_inline_folder_key(key, mods, ev, cx);
+            return;
+        }
+
         // 0.6 检查器原地编辑态
         if self.interaction.editing.is_some() {
-            if key == "escape" {
+            let action = key_scope::text_entry_key_action(
+                TextEntryOwner::InspectorEdit,
+                key,
+                KeyMods::from_gpui(mods),
+                ev.is_held,
+                false,
+            );
+            if action == TextEntryAction::Cancel {
                 self.interaction.editing = None;
                 cx.notify();
             } else if cmd && matches!(key, "enter" | "return") {
@@ -358,26 +414,24 @@ impl AppView {
             return;
         }
 
-        // 0.61 检查器标签浮卡：Enter 由浮卡提交暂存，Esc 由浮卡外壳收起，绝不穿透打开预览。
-        if matches!(
-            self.navigation.inspector_popover,
-            Some(crate::ui::inspector::popovers::InspectorPopover::Tags { .. })
-        ) && !cmd
-            && matches!(key, "enter" | "return" | "escape")
-        {
+        // 0.61 信息栏浮卡（标签输入 / 已选列表 / 导出）：顶层模态，除 Esc 与自身按键外全部吞掉。
+        if self.navigation.inspector_popover.is_some() {
+            self.handle_inspector_popover_key(key, mods, ev, cx);
             return;
         }
 
-        // 0.6 快照页内一次性配图菜单：Esc 只收起菜单，不穿透到其他浮层/阅读区。
-        if key == "escape" && !cmd && self.image_adopt_flow.snapshot_menu.is_some() {
-            self.close_snapshot_image_menu(cx);
+        // 0.62 快照页内一次性配图菜单：只留 Esc 关闭，其余键绝不穿透。
+        if self.image_adopt_flow.snapshot_menu.is_some() {
+            if key == "escape" && !cmd && !ev.is_held {
+                self.close_snapshot_image_menu(cx);
+            }
             return;
         }
 
-        // 0.65 阅读器归档确认气泡：Esc 只收起气泡；未确认的归档绝不执行。
+        // 0.65 阅读器归档确认气泡：未确认绝不归档，除 Esc 取消外一切按键吞掉。
         if let Some(clip) = &mut self.clip_reader {
-            if clip.archive_confirm_open && (!cmd || key == "escape") {
-                if key == "escape" {
+            if clip.archive_confirm_open {
+                if key == "escape" && !ev.is_held && !cmd && !mods.alt {
                     clip.archive_confirm_open = false;
                     cx.notify();
                 }
@@ -385,63 +439,13 @@ impl AppView {
             }
         }
 
-        // 0.7 弹出菜单 / 右键菜单打开时，单键不穿透底层列表：
-        // Esc 逐层关（子菜单→父菜单→关闭；详情里第一层只收菜单、第二层才关详情），
-        // 方向键在当前菜单项间移动焦点，Enter/Space 交给 GPUI 焦点点击原生触发。
-        if (self.navigation.popup.is_some() || self.navigation.context_menu.is_some())
-            && (!cmd || key == "escape")
+        // 0.7 弹出菜单 / 右键菜单 / 筛选调色板：顶层浮层吞掉全部修饰键与后台命令。
+        if self.navigation.popup.is_some()
+            || self.navigation.context_menu.is_some()
+            || self.navigation.filter_picker.open
+            || self.navigation.filter_picker.hex_focused
         {
-            if self.quiet_gallery_active() {
-                if key == "escape" {
-                    if self.navigation.context_menu.is_some() {
-                        self.navigation.context_menu = None;
-                        self.navigation.context_menu_parent = None;
-                    } else {
-                        self.close_popup();
-                    }
-                    cx.notify();
-                }
-                return;
-            }
-            if key == "escape" {
-                if self.navigation.context_menu.is_some() {
-                    if !self.context_menu_back() {
-                        self.close_context_menu();
-                    }
-                } else {
-                    self.close_popup();
-                    if self.navigation.filter_picker.hex_focused {
-                        self.navigation.filter_picker.hex_focused = false;
-                        self.navigation.filter_picker.restore_grid_focus = true;
-                    }
-                }
-                cx.notify();
-                return;
-            }
-            if !cmd && !mods.alt {
-                match key {
-                    "down" if !ev.is_held => {
-                        window.focus_next(cx);
-                        cx.notify();
-                        return;
-                    }
-                    "up" if !ev.is_held => {
-                        window.focus_prev(cx);
-                        cx.notify();
-                        return;
-                    }
-                    "left" if self.navigation.context_menu_parent.is_some() => {
-                        self.context_menu_back();
-                        cx.notify();
-                        return;
-                    }
-                    "enter" | "return" | "space" => {
-                        // 不吞 Enter/Space：让当前聚焦的菜单项按原生键盘点击触发。
-                        return;
-                    }
-                    _ => {}
-                }
-            }
+            self.handle_menu_popup_key(key, mods, cmd, ev, window, cx);
             return;
         }
 
@@ -455,43 +459,14 @@ impl AppView {
             return;
         }
 
-        if self.quiet.apple.arrange_menu_open || self.quiet.apple.filter_menu_open {
-            if key == "escape" {
-                self.close_apple_menus();
-                self.grid_focus.focus(window, cx);
-                cx.notify();
-                return;
-            }
-            if !cmd {
-                return;
-            }
-        }
-        if self.quiet.apple.album_picker_open {
-            if key == "escape" {
-                self.close_apple_menus();
-                self.grid_focus.focus(window, cx);
-                cx.notify();
-                return;
-            }
-            if !cmd {
-                return;
-            }
-        }
-        // iCloud 日期面板：Esc 收起并归还焦点；输入起止日期时不穿透全局单键。
-        if self.quiet.apple.date_jump_open {
-            let from_ent = self.quiet.apple.date_from_input.as_ref();
-            let to_ent = self.quiet.apple.date_to_input.as_ref();
-            let composing = from_ent.is_some_and(|i| i.read(cx).is_composing())
-                || to_ent.is_some_and(|i| i.read(cx).is_composing());
-            if key == "escape" && !composing {
-                self.close_apple_menus();
-                self.grid_focus.focus(window, cx);
-                cx.notify();
-                return;
-            }
-            if !cmd {
-                return;
-            }
+        // 只读外部图库的顶栏菜单与 iCloud 日期面板：浮层/输入框各自吞掉全部按键（含 Cmd 组合）。
+        if self.quiet.apple.arrange_menu_open
+            || self.quiet.apple.filter_menu_open
+            || self.quiet.apple.album_picker_open
+            || self.quiet.apple.date_jump_open
+        {
+            self.handle_apple_overlay_key(key, mods, ev, window, cx);
+            return;
         }
 
         // 0.82 媒体标注面板打开时：Esc 只收起面板，不关闭预览/清空选区。
@@ -530,7 +505,7 @@ impl AppView {
 
         // 0.42 纯净阅读页内查找条：Esc 关闭归还焦点，⌘/Ctrl+F 重新聚焦，
         // Enter / ⇧Enter 跳下一条 / 上一条；输入框聚焦时其余按键全让给输入。
-        if self.clip_reader.as_ref().is_some_and(|c| c.find.open) {
+        if self.reader_scope_open() && self.clip_reader.as_ref().is_some_and(|c| c.find.open) {
             let focused = self
                 .clip_reader
                 .as_ref()
@@ -569,7 +544,7 @@ impl AppView {
         }
 
         // 0.45 阅读目录展开时，Esc 先收起目录，不穿透到阅读区与划词选择。
-        if key == "escape" {
+        if self.reader_scope_open() && key == "escape" {
             let reduce_motion = (cx.reduce_motion() || !crate::motion::ui_motion_enabled());
             let now = web_time::Instant::now();
             let dismissed = self.clip_reader.as_mut().is_some_and(|clip| {
@@ -627,7 +602,34 @@ impl AppView {
             }
         }
 
-        // 5.66 声明式快捷键统一分发：展示表 = 真实绑定表，自定义改键实时生效。
+        // 5.66 侧栏焦点行上的退格不作用于后台图库选区。
+        if matches!(key, "backspace" | "delete")
+            && !cmd
+            && !mods.alt
+            && !mods.shift
+            && self.sidebar_focus.is_focused(window)
+        {
+            return;
+        }
+
+        // 5.67 文本输入 / 模态 / 顶层浮层兜底：未消费的边界键一律停在当前层。
+        let scope = self.key_scope();
+        if matches!(
+            scope,
+            crate::app::key_scope::KeyScope::TextEntry(_)
+                | crate::app::key_scope::KeyScope::Blocked(_)
+                | crate::app::key_scope::KeyScope::Overlay(_)
+        ) {
+            return;
+        }
+
+        // 5.68 阅读器作用域：所有按键由阅读器处理器统一裁决，绝不落回图库命令或全局撤回栈。
+        if matches!(scope, crate::app::key_scope::KeyScope::Reader) {
+            self.handle_reader_key(key, mods, cmd, ev, window, cx);
+            return;
+        }
+
+        // 5.69 声明式快捷键统一分发：展示表 = 真实绑定表，自定义改键实时生效。
         if let Some(spec) = self.matched_shortcut(key, mods) {
             if self.dispatch_shortcut_command(spec.id, window, cx) {
                 cx.notify();
@@ -651,46 +653,9 @@ impl AppView {
                     cx.notify();
                     return;
                 }
-                let reader_drawer = self.annotation_drawer_visible();
-                let reader_typography = self
-                    .clip_reader
-                    .as_ref()
-                    .is_some_and(|c| c.typography_open);
-                let reader_bottom_folder = self
-                    .clip_reader
-                    .as_ref()
-                    .is_some_and(|c| c.bottom_folder_open);
-                if reader_drawer {
-                    // Esc 链条：窄窗标注抽屉在最上层，先收起它。
-                    self.set_reader_annotations_visible(false, cx);
-                } else if reader_typography {
-                    // Esc 链条：再收起阅读器排版弹层。
-                    if let Some(c) = &mut self.clip_reader {
-                        c.typography_open = false;
-                    }
-                } else if reader_bottom_folder {
-                    // 再收起底栏文件夹弹层。
-                    if let Some(c) = &mut self.clip_reader {
-                        c.bottom_folder_open = false;
-                    }
-                } else if self.clip_reader.as_ref().is_some_and(|c| {
-                    c.pending_sel.is_some()
-                        || c.active_hl_pill_open
-                        || c.peek_hl_id.is_some()
-                }) {
-                    if let Some(c) = &mut self.clip_reader {
-                        c.pending_sel = None;
-                        c.sel_popover_pos = None;
-                        c.active_hl_pill_open = false;
-                        c.active_hl_pill_anchor = None;
-                        c.peek_hl_id = None;
-                        c.hover_gen = c.hover_gen.wrapping_add(1);
-                        if let Some(tv) = c.tv_state.clone() {
-                            tv.update(cx, |s, cx| s.clear_selection(cx));
-                        }
-                    }
-                    cx.notify();
-                } else if self.navigation.context_menu.is_some() {
+                // 阅读器子层 Esc 已由 Reader 作用域处理器统一裁决；此处残留的
+                // clip_reader 绝不参与 Gallery/只读视图判断。
+                if self.navigation.context_menu.is_some() {
                     self.navigation.context_menu = None;
                 } else if self.navigation.search_open {
                     self.dismiss_search_bar(window, cx);

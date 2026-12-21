@@ -68,6 +68,13 @@ pub enum ToastKind {
     Resolved,
 }
 
+/// 可撤销 Toast 的操作绑定：只撤自己对应的对象与步骤，绝不改取当前栈顶。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ToastUndoBinding {
+    /// 阅读器删除标注：绑定文章与当前文章历史里的那一步。
+    Annotation { item_id: String, step_id: u64 },
+}
+
 #[derive(Debug, Clone)]
 pub struct Toast {
     /// 每次新建 Toast 的唯一编号：异步撤销确认只认自己的编号，不误改后来通知。
@@ -79,6 +86,8 @@ pub struct Toast {
     pub expires_at: Option<Instant>,
     /// 撤销请求已发出、等待真实落盘结果：暂时隐藏撤销按钮并暂停过期。
     pub undo_pending: bool,
+    /// 绑定到具体操作/对象的撤销目标；`None` 表示沿用既有全局/媒体撤销路径。
+    pub undo_binding: Option<ToastUndoBinding>,
     /// 悬停暂停时保留的剩余时间。
     remaining: Duration,
 }
@@ -100,6 +109,7 @@ impl Toast {
             shown_at: now,
             expires_at: Some(now + ttl),
             undo_pending: false,
+            undo_binding: None,
             remaining: ttl,
         }
     }
@@ -275,6 +285,20 @@ impl NoticeCenter {
             TOAST_UNDO_TTL,
             now,
         ));
+        id
+    }
+
+    /// 带操作绑定的撤销 Toast（如阅读器删除标注）：点击只撤绑定的对象与步骤。
+    pub fn push_undo_bound(
+        &mut self,
+        text: String,
+        binding: ToastUndoBinding,
+        now: Instant,
+    ) -> u64 {
+        let id = self.push_undo(text, now);
+        if let Some(toast) = &mut self.toast {
+            toast.undo_binding = Some(binding);
+        }
         id
     }
 

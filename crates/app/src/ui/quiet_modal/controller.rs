@@ -596,6 +596,9 @@ impl AppView {
             if !matches!(ev, InputEvent::PressEnter { .. }) {
                 return;
             }
+            if this.window_controls.ime_key_consumed.get() {
+                return;
+            }
             let name = ent.read(cx).value().trim().to_string();
             if name.is_empty() {
                 return;

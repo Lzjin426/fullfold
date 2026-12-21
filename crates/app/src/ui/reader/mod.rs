@@ -215,7 +215,7 @@ pub(crate) struct ClipReaderState {
     pub anno_sheet_scrolled_active_id: Option<String>,
     /// 窄窗右侧标注抽屉滑入进度（0 隐藏在右缘外，1 完全落位）。
     pub anno_drawer_anim: crate::motion::Tween,
-    /// Esc 取消批注编辑：吃掉随后可能到达的 Blur 提交。
+    /// 取消批注编辑（点取消按钮）：吃掉随后可能到达的 Blur 失焦暂存，丢弃当前草稿。
     pub hl_note_cancel: bool,
     pub typography_open: bool,
     /// 归档按钮的轻量二次确认气泡；未确认前绝不执行归档。
@@ -342,12 +342,19 @@ fn duration_label(ms: u64) -> String {
 
 /// 划词高亮与批注的轻量撤销/重做栈。
 ///
-/// 以整组 `Vec<Highlight>` 快照入栈：添加、改色、修改批注、删除都可整体回退，
-/// 且不依赖后端事务；每次真实改动前压栈，撤销/重做互换快照。
+/// 以整组 `Vec<Highlight>` 快照入栈：新建、改色、换样式、修改批注、删除全部走同一条
+/// 当前文章历史；每个快照带稳定步骤 ID，供删除 Toast 精确绑定被删的那一步。
 #[derive(Clone, Default)]
 pub(crate) struct HighlightHistory {
-    undo: Vec<Vec<Highlight>>,
-    redo: Vec<Vec<Highlight>>,
+    undo: Vec<HighlightSnapshot>,
+    redo: Vec<HighlightSnapshot>,
+    next_step: u64,
+}
+
+#[derive(Clone)]
+struct HighlightSnapshot {
+    id: u64,
+    highlights: Vec<Highlight>,
 }
 
 const HL_HISTORY_CAP: usize = 60;
@@ -355,28 +362,54 @@ const HL_HISTORY_CAP: usize = 60;
 impl HighlightHistory {
     /// 改动前记录当前状态；新改动会清空重做链。
     pub(crate) fn record(&mut self, current: &[Highlight]) {
-        if self.undo.last().is_some_and(|last| last == current) {
-            return;
+        let _ = self.record_step(current);
+    }
+
+    /// 记录一步并返回该步的稳定 ID（供 Toast 绑定）；与上一步完全相同时不重复入栈。
+    pub(crate) fn record_step(&mut self, current: &[Highlight]) -> Option<u64> {
+        if self
+            .undo
+            .last()
+            .is_some_and(|last| last.highlights == current)
+        {
+            return None;
         }
-        self.undo.push(current.to_vec());
+        self.next_step = self.next_step.saturating_add(1);
+        let id = self.next_step;
+        self.undo.push(HighlightSnapshot {
+            id,
+            highlights: current.to_vec(),
+        });
         if self.undo.len() > HL_HISTORY_CAP {
             self.undo.remove(0);
         }
         self.redo.clear();
+        Some(id)
     }
 
     /// 撤销：返回上一份快照，并把当前状态压入重做链。
     pub(crate) fn undo(&mut self, current: &[Highlight]) -> Option<Vec<Highlight>> {
         let prev = self.undo.pop()?;
-        self.redo.push(current.to_vec());
-        Some(prev)
+        self.redo.push(HighlightSnapshot {
+            id: prev.id,
+            highlights: current.to_vec(),
+        });
+        Some(prev.highlights)
     }
 
     /// 重做：返回下一份快照，并把当前状态压回撤销链。
     pub(crate) fn redo(&mut self, current: &[Highlight]) -> Option<Vec<Highlight>> {
         let next = self.redo.pop()?;
-        self.undo.push(current.to_vec());
-        Some(next)
+        self.undo.push(HighlightSnapshot {
+            id: next.id,
+            highlights: current.to_vec(),
+        });
+        Some(next.highlights)
+    }
+
+    /// 当前栈顶可撤销步骤 ID（Toast 绑定校验使用）。
+    pub(crate) fn top_undo_step(&self) -> Option<u64> {
+        self.undo.last().map(|step| step.id)
     }
 
     pub(crate) fn can_undo(&self) -> bool {

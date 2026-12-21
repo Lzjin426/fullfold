@@ -704,6 +704,14 @@ pub(crate) fn sync_global_overrides(overrides: &BTreeMap<String, String>) {
     }
 }
 
+/// 当前进程级自定义覆盖快照（独立对照窗等无 AppView 调用点读取同一份生效表）。
+pub(crate) fn current_overrides() -> BTreeMap<String, String> {
+    global_overrides()
+        .read()
+        .map(|guard| guard.clone())
+        .unwrap_or_default()
+}
+
 /// 进程级生效和弦。
 pub(crate) fn effective_chord(id: &str) -> Option<Chord> {
     let guard = global_overrides().read().ok()?;

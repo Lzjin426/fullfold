@@ -713,11 +713,10 @@ impl AppView {
                 .as_ref()
                 .map(|c| c.annotations_open)
                 .unwrap_or(false);
-            let payload = crate::snapshot_webview::annotations_sync_payload_for_view(
-                &highlights,
-                is_dark,
-                notes_open,
-            );
+            let item_id = self.clip_reader.as_ref().and_then(|c| c.item.as_ref())
+                .map(|item| item.id.as_str()).unwrap_or("");
+            let payload =
+                crate::snapshot_webview::annotations_sync_payload_for_item(&highlights, is_dark, notes_open, item_id);
             self.snapshot_webview.sync_annotations(&payload);
             let (find_open, find_query) = self
                 .clip_reader

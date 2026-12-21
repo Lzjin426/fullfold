@@ -1,7 +1,6 @@
 //! 撤销/重做落盘：顶部 Toast 撤销与 Cmd/Ctrl+Z 共用。
 
 use crate::*;
-use crate::ui::notifications::NoticeAction;
 use std::path::{Path, PathBuf};
 
 /// 撤回新建文件夹回包是否属于当前在飞条目（防重叠/迟到误判）。
@@ -26,7 +25,6 @@ pub(crate) fn prune_undo_stack_for_deleted_ids(stack: &mut Vec<UndoAction>, dele
             entries.retain(|(id, _)| !is_deleted(id));
             !entries.is_empty()
         }
-        UndoAction::HighlightsRestore { item_id, .. } => !is_deleted(item_id),
         UndoAction::MediaNotesRestore { item_id, .. } => !is_deleted(item_id),
         UndoAction::TagsRestore { entries, .. } => {
             entries.retain(|(id, _, _)| !is_deleted(id));
@@ -80,6 +78,40 @@ impl AppView {
 
     /// Toast 上的「撤销」：回滚最近一步删除或状态变更。
     pub fn undo_from_toast(&mut self, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        // 阅读器删除标注的 Toast 绑定当前文章与本地历史步骤：绝不改取全局栈顶。
+        if let Some(toast) = self.notices.toast.as_ref()
+            && toast.kind == crate::ui::notifications::ToastKind::Undo
+            && let Some(crate::ui::notifications::ToastUndoBinding::Annotation { item_id, step_id }) =
+                toast.undo_binding.clone()
+        {
+            let toast_id = toast.id;
+            if toast.is_expired(now) || toast.undo_pending {
+                return;
+            }
+            if !self.highlight_restore_matches_current(&item_id) {
+                self.show_notice(crate::i18n::t("已切换到其他文章，无法撤销该标注").into());
+                cx.notify();
+                return;
+            }
+            let step_matches = self
+                .clip_reader
+                .as_ref()
+                .and_then(|clip| clip.hl_history.top_undo_step())
+                == Some(step_id);
+            if !step_matches {
+                return;
+            }
+            if self.undo_highlight_change_silent(cx) {
+                self.notices.resolve_undo_for(
+                    toast_id,
+                    crate::i18n::t("已恢复"),
+                    Instant::now(),
+                );
+            }
+            cx.notify();
+            return;
+        }
         if self.undo_in_flight() {
             self.interaction.import_hint = None;
             let _ = self.notices.show_status_unless_undo_pending(
@@ -95,14 +127,6 @@ impl AppView {
         ) {
             self.interaction.import_hint = None;
             self.show_notice(crate::i18n::t("正在修改标签，请稍候").into());
-            cx.notify();
-            return;
-        }
-        let now = Instant::now();
-        if let Some(UndoAction::HighlightsRestore { item_id, .. }) = self.undo_stack.last()
-            && !self.highlight_restore_matches_current(item_id)
-        {
-            self.show_notice(crate::i18n::t("已切换到其他文章，无法撤销该标注").into());
             cx.notify();
             return;
         }
@@ -182,6 +206,10 @@ impl AppView {
 
     /// Cmd/Ctrl+Z：多步撤销（删除 / 归档均可撤回）。返回是否消费了这次按键。
     pub fn undo_last_action(&mut self, cx: &mut Context<Self>) -> bool {
+        // 只读外部视图禁止通过快捷键撤回主图库。
+        if self.quiet_gallery_active() {
+            return true;
+        }
         if self.undo_in_flight() {
             self.interaction.import_hint = None;
             let _ = self.notices.show_status_unless_undo_pending(
@@ -199,11 +227,6 @@ impl AppView {
             self.show_notice(crate::i18n::t("正在修改标签，请稍候").into());
             cx.notify();
             return true;
-        }
-        if let Some(UndoAction::HighlightsRestore { item_id, .. }) = self.undo_stack.last()
-            && !self.highlight_restore_matches_current(item_id)
-        {
-            return false;
         }
         let now = Instant::now();
         let library_open = self.lib.is_some();
@@ -257,7 +280,6 @@ impl AppView {
         let count = match &action {
             UndoAction::Trash { ids } => ids.len(),
             UndoAction::Status { entries } => entries.len(),
-            UndoAction::HighlightsRestore { .. } => 1,
             UndoAction::MediaNotesRestore { .. } => 1,
             UndoAction::CreatedFolder { .. } => 1,
             UndoAction::TagsRestore { entries, .. } => entries.len(),
@@ -281,12 +303,6 @@ impl AppView {
                 self.presentation.card_exit.cancel(&ids);
                 self.presentation.deferred_query = None;
                 self.bg.send(Job::Restore(ids));
-            }
-            UndoAction::HighlightsRestore {
-                item_id,
-                highlights,
-            } => {
-                let _ = self.apply_highlight_restore(item_id, highlights, cx);
             }
             UndoAction::MediaNotesRestore {
                 library_generation,
@@ -427,21 +443,19 @@ impl AppView {
                 self.request_query(false);
             }
             Err(msg) => {
-                self.push_undo_action(UndoAction::CreatedFolder {
-                    id: id.clone(),
-                    name: name.clone(),
-                    library_root: library_root.clone(),
-                });
+                // 失败项只保留通知卡「重试」，绝不压回键盘可消费的撤销栈顶。
+                let action = crate::app::keyboard_scope::folder_undo_failed(
+                    &mut self.undo_stack,
+                    id,
+                    name,
+                    library_root,
+                );
                 self.notify_important(
                     "undo-folder-failed",
                     crate::i18n::t("无法撤回新建文件夹"),
                     msg,
                     true,
-                    Some(NoticeAction::RetryFolderUndo {
-                        id,
-                        name,
-                        library_root,
-                    }),
+                    Some(action),
                 );
             }
         }
@@ -531,8 +545,6 @@ mod tests {
             UndoAction::Status {
                 entries: vec![("gone".into(), ItemStatus::Inbox), ("other".into(), ItemStatus::Filed)],
             },
-            UndoAction::HighlightsRestore { item_id: "gone".into(), highlights: vec![] },
-            UndoAction::HighlightsRestore { item_id: "other".into(), highlights: vec![] },
             media_restore("gone"),
             media_restore("other"),
             UndoAction::TagsRestore {
@@ -554,14 +566,13 @@ mod tests {
             },
         ];
         prune_undo_stack_after_empty_trash(&mut stack, &["gone".into()]);
-        assert_eq!(stack.len(), 7);
+        assert_eq!(stack.len(), 6);
         assert!(matches!(&stack[0], UndoAction::Trash { ids } if ids == &vec!["alive".to_string()]));
         assert!(matches!(&stack[1], UndoAction::Status { entries } if entries.len() == 1 && entries[0].0 == "other"));
-        assert!(matches!(&stack[2], UndoAction::HighlightsRestore { item_id, .. } if item_id == "other"));
-        assert!(matches!(&stack[3], UndoAction::MediaNotesRestore { item_id, .. } if item_id == "other"));
-        assert!(matches!(&stack[4], UndoAction::TagsRestore { entries, .. } if entries.len() == 1 && entries[0].0 == "other"));
-        assert!(matches!(&stack[5], UndoAction::CreatedFolder { .. }));
-        assert!(matches!(&stack[6], UndoAction::ExternalTagsRestore { .. }));
+        assert!(matches!(&stack[2], UndoAction::MediaNotesRestore { item_id, .. } if item_id == "other"));
+        assert!(matches!(&stack[3], UndoAction::TagsRestore { entries, .. } if entries.len() == 1 && entries[0].0 == "other"));
+        assert!(matches!(&stack[4], UndoAction::CreatedFolder { .. }));
+        assert!(matches!(&stack[5], UndoAction::ExternalTagsRestore { .. }));
     }
 
     #[::core::prelude::v1::test]

@@ -95,6 +95,8 @@ impl AppView {
                     }
                 }
                 InputEvent::PressEnter { .. } => {
+                    // IME 组字候选确认：根捕获层已标记，绝不提交查询或收起搜索条。
+                    if crate::app::key_scope::ime_press_enter_blocked(&this.window_controls.ime_key_consumed) { return; }
                     if this.navigation.search_debounce_at.take().is_some() {
                         this.request_query(true);
                     }
@@ -383,6 +385,7 @@ impl AppView {
             settings_tab: None, settings_language_open: false,
             shortcut_query: String::new(), shortcut_search,
             settings_ime_esc_consumed: std::rc::Rc::new(std::cell::Cell::new(false)),
+            ime_key_consumed: std::rc::Rc::new(std::cell::Cell::new(false)),
             shortcut_recording: None, shortcut_conflict: None, shortcut_recording_error: None,
             settings_ext_manage: false, settings_ext_disconnect: None, settings_conn_manage: None,
             bounds_saved: saved_window_bounds(window, cx), bounds_pending: None, bounds_debounce_active: false,
@@ -656,6 +659,12 @@ impl AppView {
                         }
                         AnnoMsg::Delete { id } => {
                             this.delete_highlight(&id, cx);
+                        }
+                        AnnoMsg::Undo { item_id } => {
+                            this.apply_snapshot_annotation_history(&item_id, false, cx);
+                        }
+                        AnnoMsg::Redo { item_id } => {
+                            this.apply_snapshot_annotation_history(&item_id, true, cx);
                         }
                         AnnoMsg::Focus { id } => {
                             this.focus_annotation_from_snapshot(&id, cx);

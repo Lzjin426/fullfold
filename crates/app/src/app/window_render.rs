@@ -1,5 +1,6 @@
 //! Main-window rendering and window controls.
 
+use gpui_kit::component::input::{Enter, Escape};
 use crate::*;
 
 impl AppView {
@@ -473,7 +474,48 @@ impl Render for AppView {
             .relative()
             .child(compare_drag_watcher)
             .track_focus(&focus)
+            .capture_action::<Escape>(cx.listener(|this, _: &Escape, window, cx| {
+                let composing = this.any_input_composing(cx);
+                crate::app::key_scope::record_ime_action(
+                    composing,
+                    &this.window_controls.ime_key_consumed,
+                );
+                if composing {
+                    // Escape 仍放行给 InputState unmark；若下层 action 消费后跳过 keydown，
+                    // 由本轮 effect 末尾复位捕获标记与各层局部标记。
+                    this.schedule_ime_consumed_reset(window, cx);
+                }
+            }))
+            .capture_action::<Enter>(cx.listener(|this, _: &Enter, _, cx| {
+                let composing = this.any_input_composing(cx);
+                if crate::app::key_scope::capture_ime_enter_action(
+                    composing,
+                    &this.window_controls.ime_key_consumed,
+                ) {
+                    // Enter 组字确认不得让多行输入框插入换行或派发 PressEnter 提交；
+                    // gpui 会因 stop_propagation 跳过整个 keydown，不能留下等待 keydown
+                    // 消费的标记，必须在停传播前同步清零根标记与各层局部标记。
+                    this.clear_ime_consumed_markers();
+                    cx.stop_propagation();
+                }
+            }))
             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                // IME 组字中的 Esc/Enter 必须在最外层捕获阶段整层吞掉：
+                // gpui InputState 的 Escape/Enter action 已先执行并 unmark，keydown
+                // 时 `is_composing()` 往往已为 false；此处依赖 action 捕获阶段记下的标记，
+                // 并先于 root_popup 等兄弟/冒泡监听处理，避免误关输入层、丢批注草稿或关闭浮层。
+                let key = ev.keystroke.key.as_str();
+                let ime_key = matches!(key, "escape" | "enter" | "return");
+                let composing_now = ime_key && this.any_input_composing(cx);
+                if crate::app::key_scope::consume_ime_keydown(
+                    key,
+                    &this.window_controls.ime_key_consumed,
+                    composing_now,
+                ) {
+                    this.clear_ime_consumed_markers();
+                    cx.stop_propagation();
+                    return;
+                }
                 if this.video.close_guard_open {
                     this.handle_key(ev, window, cx);
                     cx.stop_propagation();

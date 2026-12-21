@@ -60,6 +60,9 @@ impl AppView {
                                 }
                             }
                             InputEvent::PressEnter { .. } => {
+                                if this.window_controls.ime_key_consumed.get() {
+                                    return;
+                                }
                                 this.search_quiet_docs(cx);
                             }
                             _ => return,

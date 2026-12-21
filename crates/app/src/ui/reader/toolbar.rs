@@ -12,6 +12,13 @@ impl AppView {
         fh.focus(window, cx);
         let sub = cx.subscribe_in(&input, window, |this, ent, ev: &InputEvent, _, cx| {
             // Enter 与失焦都视为提交：点别处不会悄悄丢掉刚输入的标签。
+            // IME 组字态的回车只确认候选；根捕获层已标记本次 Enter 属于组字，
+            // 这里必须跳过 PressEnter 提交，避免标签被提前落盘。
+            if matches!(ev, InputEvent::PressEnter { .. })
+                && this.window_controls.ime_key_consumed.get()
+            {
+                return;
+            }
             if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
                 let raw = ent.read(cx).value().trim().to_string();
                 if let Some(clip) = &mut this.clip_reader {

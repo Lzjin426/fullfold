@@ -69,11 +69,6 @@ pub(crate) struct UndoStatus {
 pub(crate) enum UndoAction {
     Trash { ids: Vec<ItemId> },
     Status { entries: Vec<(ItemId, ItemStatus)> },
-    /// 删除/修改标注前的整组快照：顶部「撤回」与 Cmd/Ctrl+Z 共用。
-    HighlightsRestore {
-        item_id: ItemId,
-        highlights: Vec<Highlight>,
-    },
     /// 撤销删除的一条媒体标注：绑定资料库代次与目标，按权威最新列表只恢复被删 ID。
     MediaNotesRestore {
         library_generation: u64,

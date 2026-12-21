@@ -333,6 +333,10 @@ impl AppView {
                         cx.notify();
                     }
                     InputEvent::PressEnter { .. } => {
+                        // IME 组字候选确认的回车不得触发半截色号回滚。
+                        if this.window_controls.ime_key_consumed.get() {
+                            return;
+                        }
                         let value = input.read(cx).value().to_string();
                         if hex_input_needs_rollback(&value) {
                             this.sync_filter_hex_input(window, cx);

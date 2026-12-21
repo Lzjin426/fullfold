@@ -84,6 +84,11 @@ impl AppView {
             focus.focus(window, cx);
             let sub =
                 cx.subscribe_in(&input, window, move |this, _, ev: &InputEvent, window, cx| {
+                    if matches!(ev, InputEvent::PressEnter { .. })
+                        && this.window_controls.ime_key_consumed.get()
+                    {
+                        return;
+                    }
                     if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
                         this.commit_edit(window, cx);
                         cx.notify();
