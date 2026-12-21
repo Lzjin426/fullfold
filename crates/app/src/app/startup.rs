@@ -96,7 +96,7 @@ impl AppView {
                 }
                 InputEvent::PressEnter { .. } => {
                     // IME 组字候选确认：根捕获层已标记，绝不提交查询或收起搜索条。
-                    if this.window_controls.ime_key_consumed.get() { return; }
+                    if crate::app::key_scope::ime_press_enter_blocked(&this.window_controls.ime_key_consumed) { return; }
                     if this.navigation.search_debounce_at.take().is_some() {
                         this.request_query(true);
                     }

@@ -8,10 +8,10 @@ use std::path::PathBuf;
 
 use crate::api::{Highlight, ItemStatus};
 use crate::app::key_scope::{
-    command_allowed_in, command_mutates_library, consume_ime_keydown, history_route,
-    matched_command_in, overlay_key_action, record_ime_action, text_entry_key_action,
-    HistoryOp, HistoryRoute, KeyScope, OverlayKeyAction, ReadOnlySource, ScopeInputs,
-    TextEntryAction, TextEntryOwner,
+    capture_ime_enter_action, command_allowed_in, command_mutates_library, consume_ime_keydown,
+    history_route, ime_press_enter_blocked, matched_command_in, overlay_key_action,
+    record_ime_action, text_entry_key_action, HistoryOp, HistoryRoute, KeyScope, OverlayKeyAction,
+    ReadOnlySource, ScopeInputs, TextEntryAction, TextEntryOwner,
 };
 use crate::app::keyboard_reader::{reader_action_for_key, ReaderAction};
 use crate::app::keyboard_scope::{
@@ -1610,4 +1610,116 @@ fn t18_snapshot_mode_annotation_undo_shared() {
     assert!(js.contains("hl-redo"));
     assert!(js.contains("isEditableTarget"));
     assert!(js.contains("item_id"));
+}
+
+// T19 —— 组字 Enter 在根捕获 action 停止传播（gpui 跳过 keydown）后不得残留 IME 标记：
+// 紧接的非组字 Enter 正常提交、PressEnter 守卫放行，非组字 Esc 正常取消/关闭。
+#[test]
+fn t19_composing_enter_stop_propagation_does_not_leak_ime_marker_to_next_key() {
+    // 真实窗口接线：Enter 捕获在 stop_propagation 前同步清根标记与各层局部标记；
+    // Escape 捕获放行 unmark，但安排本轮 effect 末尾的兜底复位，防下层 action 消费后跳过 keydown。
+    let render = src("src/app/window_render.rs");
+    let esc_start = render.find(".capture_action::<Escape>").expect("escape capture");
+    let enter_start = render.find(".capture_action::<Enter>").expect("enter capture");
+    let keydown_start = render.find(".capture_key_down(").expect("root keydown capture");
+    let on_keydown_start = render.find(".on_key_down(").expect("root bubble keydown");
+    let esc_block = &render[esc_start..enter_start];
+    let enter_block = &render[enter_start..keydown_start];
+    let keydown_block = &render[keydown_start..on_keydown_start];
+    assert!(esc_block.contains("record_ime_action("));
+    assert!(esc_block.contains("schedule_ime_consumed_reset(window, cx)"));
+    assert!(!esc_block.contains("stop_propagation"), "Escape 必须放行给 InputState unmark");
+    assert!(enter_block.contains("capture_ime_enter_action("));
+    let clear_pos = enter_block
+        .find("clear_ime_consumed_markers();")
+        .expect("Enter stop 分支必须清局部标记");
+    let stop_pos = enter_block
+        .find("cx.stop_propagation();")
+        .expect("Enter stop 分支必须停传播");
+    assert!(clear_pos < stop_pos, "必须先清标记再停止传播");
+    assert!(keydown_block.contains("consume_ime_keydown("));
+    assert!(keydown_block.contains("clear_ime_consumed_markers();"));
+    assert!(src("src/app/keyboard_scope.rs").contains("cx.defer_in(window"));
+    assert!(src("src/app/startup.rs").contains("ime_press_enter_blocked("));
+
+    // 驱动真实生命周期：组字 Enter 走 stop_propagation 分支后 gpui 不会调用 keydown，
+    // 因此这里刻意不调用 consume_ime_keydown，验证下一键从零状态恢复。
+    let owners = [
+        TextEntryOwner::TopSearch,
+        TextEntryOwner::SearchPanel,
+        TextEntryOwner::DialogInput,
+        TextEntryOwner::InspectorEdit,
+        TextEntryOwner::InspectorTags,
+        TextEntryOwner::SidebarInlineEdit,
+        TextEntryOwner::FilterHex,
+        TextEntryOwner::AppleDate,
+        TextEntryOwner::ReaderTagInput,
+        TextEntryOwner::ReaderNoteEdit,
+        TextEntryOwner::ReaderFind,
+        TextEntryOwner::MediaNoteEditor,
+    ];
+    for owner in owners {
+        let flag = Cell::new(false);
+
+        // 1) 组字 Enter：根捕获直接停传播，不能留下等待 keydown 消费的标记。
+        assert!(
+            capture_ime_enter_action(true, &flag),
+            "组字 Enter 必须命中 stop_propagation 分支 owner={owner:?}"
+        );
+        assert!(
+            !flag.get(),
+            "stop_propagation 分支不得残留 IME 标记 owner={owner:?}"
+        );
+
+        // 2) 紧接非组字 Enter：action 捕获 + 根 keydown + PressEnter 守卫 + 层内路由。
+        assert!(!capture_ime_enter_action(false, &flag));
+        assert!(
+            !consume_ime_keydown("enter", &flag, false),
+            "非组字 Enter 不得被上一次组字标记误吞 owner={owner:?}"
+        );
+        assert!(
+            !ime_press_enter_blocked(&flag),
+            "PressEnter 守卫不得跳过非组字提交 owner={owner:?}"
+        );
+        let enter_action =
+            text_entry_key_action(owner, "enter", no_mods(), false, false);
+        match owner {
+            TextEntryOwner::DialogInput
+            | TextEntryOwner::SidebarInlineEdit
+            | TextEntryOwner::InspectorTags
+            | TextEntryOwner::ReaderNoteEdit => {
+                assert_eq!(enter_action, TextEntryAction::Commit, "owner={owner:?}");
+            }
+            _ => assert_eq!(enter_action, TextEntryAction::Swallow, "owner={owner:?}"),
+        }
+
+        // 3) 再走一次组字 Enter 停传播，紧接非组字 Esc：必须立即恢复取消/关闭。
+        assert!(capture_ime_enter_action(true, &flag));
+        assert!(!flag.get());
+        record_ime_action(false, &flag);
+        assert!(
+            !consume_ime_keydown("escape", &flag, false),
+            "非组字 Esc 不得被上一次组字 Enter 误吞 owner={owner:?}"
+        );
+        assert_eq!(
+            text_entry_key_action(owner, "escape", no_mods(), false, false),
+            TextEntryAction::Cancel,
+            "owner={owner:?}"
+        );
+    }
+
+    // Escape 捕获路径：正常组字 Esc 由 keydown 一次性消费；即便下层 action 消费导致
+    // keydown 被跳过（残留标记），下一次 action 捕获也按本次非组字结果覆盖清零。
+    let flag = Cell::new(false);
+    record_ime_action(true, &flag);
+    assert!(consume_ime_keydown("escape", &flag, false));
+    assert!(!flag.get());
+    record_ime_action(false, &flag);
+    assert!(!consume_ime_keydown("escape", &flag, false));
+    flag.set(true);
+    record_ime_action(false, &flag);
+    assert!(!flag.get(), "非组字 action 捕获必须覆盖旧残留标记");
+    flag.set(true);
+    assert!(!consume_ime_keydown("a", &flag, false));
+    assert!(!flag.get(), "任意下一键 keydown 也会清残留标记");
 }

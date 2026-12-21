@@ -445,14 +445,31 @@ pub(crate) fn overlay_key_action(
     }
 }
 
-/// 根捕获层 action 阶段记录：本次 Esc/Enter 是否发生在 IME 组字态。
+/// 根捕获层 action 阶段记录：按本次结果覆盖「本次 Esc/Enter 是否处于 IME 组字态」。
 ///
 /// gpui `InputState` 的 Escape/Enter action 会在冒泡阶段先 `unmark_text()`，
 /// 到 keydown 阶段 `is_composing()` 常常已为 false，因此必须在 action 捕获阶段先记下。
+/// 非组字时也要显式写回 false，不能只置 true，否则上一次被提前吞掉的事件残留会污染下一键。
 pub(crate) fn record_ime_action(composing: bool, captured: &std::cell::Cell<bool>) {
-    if composing {
-        captured.set(true);
-    }
+    captured.set(composing);
+}
+
+/// 根捕获层 Enter action：组字态直接停止 action 传播（gpui 随后跳过整个 keydown），
+/// 因此这里不得留下交给 keydown 消费的标记，并返回 true 让调用方同步清空局部标记。
+///
+/// 非组字态会清零旧标记并返回 false，保证「组字 Enter 停传播 → 下一次非组字 Enter/Esc」
+/// 不再被残留标记误吞，PressEnter 守卫也能正常提交。
+pub(crate) fn capture_ime_enter_action(
+    composing: bool,
+    captured: &std::cell::Cell<bool>,
+) -> bool {
+    captured.set(false);
+    composing
+}
+
+/// PressEnter 提交守卫：只有本次 Enter 的组字捕获标记尚未被消费时才跳过提交。
+pub(crate) fn ime_press_enter_blocked(captured: &std::cell::Cell<bool>) -> bool {
+    captured.get()
 }
 
 /// 根捕获层 keydown 阶段的唯一 IME 裁决：消费 action 阶段记录并决定是否整层吞掉。

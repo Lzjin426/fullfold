@@ -283,6 +283,20 @@ impl AppView {
         }
     }
 
+    /// 捕获层没有同步停传播时（Escape 仍需让 InputState unmark 组字），
+    /// 若下层 action 消费了事件导致 gpui 跳过 keydown，组字标记会在本次事件后残留。
+    /// 在本轮 effect 结束前统一复位，保证下一键/下一次点击不被旧标记误伤。
+    pub(crate) fn schedule_ime_consumed_reset(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.defer_in(window, |this, _, _| {
+            this.window_controls.ime_key_consumed.set(false);
+            this.clear_ime_consumed_markers();
+        });
+    }
+
     /// 信息栏浮卡（标签输入 / 已选列表 / 导出）：键盘视为顶层模态，除 Esc 由外壳关闭外一律吞掉。
     pub(crate) fn handle_inspector_popover_key(
         &mut self,

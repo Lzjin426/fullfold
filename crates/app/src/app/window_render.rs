@@ -474,22 +474,28 @@ impl Render for AppView {
             .relative()
             .child(compare_drag_watcher)
             .track_focus(&focus)
-            .capture_action::<Escape>(cx.listener(|this, _: &Escape, _, cx| {
-                let composing = this.any_input_composing(cx);
-                crate::app::key_scope::record_ime_action(
-                    composing,
-                    &this.window_controls.ime_key_consumed,
-                );
-            }))
-            .capture_action::<Enter>(cx.listener(|this, _: &Enter, _, cx| {
+            .capture_action::<Escape>(cx.listener(|this, _: &Escape, window, cx| {
                 let composing = this.any_input_composing(cx);
                 crate::app::key_scope::record_ime_action(
                     composing,
                     &this.window_controls.ime_key_consumed,
                 );
                 if composing {
+                    // Escape 仍放行给 InputState unmark；若下层 action 消费后跳过 keydown，
+                    // 由本轮 effect 末尾复位捕获标记与各层局部标记。
+                    this.schedule_ime_consumed_reset(window, cx);
+                }
+            }))
+            .capture_action::<Enter>(cx.listener(|this, _: &Enter, _, cx| {
+                let composing = this.any_input_composing(cx);
+                if crate::app::key_scope::capture_ime_enter_action(
+                    composing,
+                    &this.window_controls.ime_key_consumed,
+                ) {
                     // Enter 组字确认不得让多行输入框插入换行或派发 PressEnter 提交；
-                    // 与 Escape 不同，Enter action 不负责结束组字，可直接在捕获阶段停住。
+                    // gpui 会因 stop_propagation 跳过整个 keydown，不能留下等待 keydown
+                    // 消费的标记，必须在停传播前同步清零根标记与各层局部标记。
+                    this.clear_ime_consumed_markers();
                     cx.stop_propagation();
                 }
             }))
