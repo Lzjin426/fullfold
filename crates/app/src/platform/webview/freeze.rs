@@ -466,52 +466,9 @@ pub fn video_mount_changed(
     }
 }
 
-/// 已经下发给原生 WebView 的状态：避免每帧重复 `set_bounds`/`set_visible`/`set_clip_rects`。
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-#[doc(hidden)]
-pub struct AppliedState {
-    rect: Option<(i32, i32, u32, u32)>,
-    visible: Option<bool>,
-    /// 已下发的原生裁剪（物理像素、相对 WebView 左上角）；`None` 表示未裁剪。
-    clip: Option<Option<Vec<(i32, i32, u32, u32)>>>,
-}
-
-impl AppliedState {
-    /// 算出本帧真正需要下发的尺寸 / 可见性动作，并把记录推进到目标值。
-    #[doc(hidden)]
-    pub fn plan(&mut self, physical: (i32, i32, u32, u32), visible: bool) -> (bool, bool) {
-        let set_rect = self.rect != Some(physical);
-        let set_visible = self.visible != Some(visible);
-        if set_rect {
-            self.rect = Some(physical);
-        }
-        if set_visible {
-            self.visible = Some(visible);
-        }
-        (set_rect, set_visible)
-    }
-
-    /// 算出原生裁剪区域是否变化（`None` = 完整不裁剪；`Some(vec![])` = 完全隐藏）。
-    #[doc(hidden)]
-    pub fn plan_clip(&mut self, clip: Option<Vec<(i32, i32, u32, u32)>>) -> bool {
-        if self.clip.as_ref() == Some(&clip) {
-            return false;
-        }
-        self.clip = Some(clip);
-        true
-    }
-
-    /// 状态未知：下一次必须把尺寸、可见性与裁剪全部重新下发。
-    #[doc(hidden)]
-    pub fn reset(&mut self) {
-        *self = Self::default();
-    }
-
-    #[doc(hidden)]
-    pub fn visible(&self) -> Option<bool> {
-        self.visible
-    }
-}
+#[path = "webview_applied.rs"]
+mod applied;
+pub use applied::AppliedState;
 
 struct FrozenFrame {
     image: Arc<gpui_kit::RenderImage>,

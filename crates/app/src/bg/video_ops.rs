@@ -65,35 +65,23 @@ impl Drop for VideoDownloadGuard {
     }
 }
 
-/// 命中同来源旧剪藏且需用户决定时立即回给扩展的轻量报告。
-/// 不阻塞等待桌面弹窗（扩展 HTTP 超时 45s，桥等待上限 90s）：告知条目已存在即可。
-fn recapture_prompt_report(item_id: fullfold_core::ItemId) -> CaptureReport {
-    CaptureReport {
-        duplicates: 1,
-        items: vec![item_id],
-        ..Default::default()
-    }
-}
-
-/// 先有界等待下载线程停稳，再同步执行临时文件清理（超时也会兜底清理一次）。
-pub(crate) fn wait_for_video_downloads_and_cleanup(
-    tracker: &VideoDownloadTracker,
-    timeout: Duration,
-    cleanup: impl FnOnce() -> usize,
-) -> (bool, usize) {
-    let all_stopped = tracker.wait_idle(timeout);
-    let cleaned = cleanup();
-    (all_stopped, cleaned)
-}
-
 impl Worker {
     pub(super) fn run_video_ops(&mut self, job: Job) {
         match job {
             #[cfg(not(target_family = "wasm"))]
-            Job::SaveCapture { payload, reply } => {
+            Job::SaveCapture {
+                library_stamp,
+                payload,
+                reply,
+            } => {
                 // 在独立线程执行捕获（避免偶发外链下载阻塞主后台查询队列）
                 match &self.backend {
                     Some(b) => {
+                        let backend_stamp = backend_library_stamp(b);
+                        if backend_stamp != library_stamp {
+                            let _ = reply.send(Err("图库已切换，捕获请求已取消".into()));
+                            return;
+                        }
                         let backend = b.clone();
                         let tx = self.tx.clone();
                         let _ = thread::Builder::new()
@@ -108,33 +96,43 @@ impl Worker {
                                         backend.preview_article_recapture(&existing_id, &payload)
                                     && (preview.has_any_changes() || payload.refresh)
                                 {
-                                    let item_title = backend
-                                        .item(&existing_id)
-                                        .map(|item| item.title)
-                                        .unwrap_or_else(|_| payload.source.title.clone());
+                                    let Ok(item) = backend.item(&existing_id) else {
+                                        let _ = reply.send(Err(
+                                            "读取旧剪藏失败，无法确认重新抓取".into(),
+                                        ));
+                                        return;
+                                    };
+                                    let item_title = item.title.clone();
+                                    let item_version = item_version_token(&item);
+                                    let request_id = next_recapture_request_id();
                                     crate::logging::line(
                                         "info",
                                         &format!(
-                                            "[recapture] prompt item={} refresh={} changed={}",
+                                            "[recapture] prompt item={} request={} refresh={} changed={}",
                                             existing_id,
+                                            request_id,
                                             payload.refresh,
                                             preview.has_any_changes()
                                         ),
                                     );
                                     let _ = tx.send(Msg::RecapturePrompt {
+                                        library_stamp: backend_stamp.clone(),
+                                        request_id,
+                                        item_version,
                                         item_id: existing_id.clone(),
                                         item_title,
                                         payload,
                                         preview,
                                     });
                                     let _ =
-                                        reply.send(Ok(recapture_prompt_report(existing_id)));
+                                        reply.send(Ok(recapture_ops::recapture_prompt_report(existing_id)));
                                     return;
                                 }
                                 let mut noop = |_: ImportProgress| {};
                                 let result = backend.save_capture(&payload, &mut noop).map_err(err);
                                 if let Ok(report) = &result {
                                     let _ = tx.send(Msg::CaptureSaved {
+                                        library_stamp: backend_stamp,
                                         accepted: report.accepted,
                                         duplicates: report.duplicates,
                                         kind: payload.kind,
@@ -150,35 +148,22 @@ impl Worker {
             }
             #[cfg(not(target_family = "wasm"))]
             Job::ApplyRecapture {
+                library_stamp,
+                request_id,
+                item_version,
                 item_id,
                 payload,
                 choice,
-            } => match &self.backend {
-                Some(b) => {
-                    let backend = b.clone();
-                    let tx = self.tx.clone();
-                    let _ = thread::Builder::new()
-                        .name("fullfold-recapture".into())
-                        .spawn(move || {
-                            let mut noop = |_: ImportProgress| {};
-                            let result = backend
-                                .apply_article_recapture(&item_id, &payload, choice, &mut noop)
-                                .map_err(err);
-                            let _ = tx.send(Msg::RecaptureApplied {
-                                item_id,
-                                choice,
-                                result,
-                            });
-                        });
-                }
-                None => {
-                    let _ = self.tx.send(Msg::RecaptureApplied {
-                        item_id,
-                        choice,
-                        result: Err(crate::i18n::t("尚未打开图库").into()),
-                    });
-                }
-            },
+            } => recapture_ops::spawn_apply_recapture(
+                &self.backend,
+                &self.tx,
+                library_stamp,
+                request_id,
+                item_version,
+                item_id,
+                payload,
+                choice,
+            ),
             Job::VideoProbeAndSave { url } => match &self.backend {
                 Some(b) => {
                     let backend = b.clone();
@@ -255,61 +240,19 @@ impl Worker {
                     });
                 }
             },
-            Job::VideoBridgeIntake { request, job_id } => match &self.backend {
-                Some(b) => {
-                    let backend = b.clone();
-                    let tx = self.tx.clone();
-                    let _ = thread::Builder::new()
-                        .name("fullfold-video-bridge".into())
-                        .spawn(move || {
-                            let title = request.title.clone();
-                            let auto_download = request.auto_download;
-                            let core_request = fullfold_core::video::VideoClippingRequest {
-                                page_url: request.page_url,
-                                media_url: request.media_url,
-                                title: request.title,
-                                poster: request.poster,
-                                platform: Some(request.platform.tag().to_string()),
-                                captured_at: Some(request.captured_at),
-                                duration_ms: None,
-                                expected_bytes: None,
-                                tags: request.tags,
-                                folders: request.folders,
-                            };
-                            match backend.save_video_clipping(&core_request) {
-                                Ok(outcome) => {
-                                    let _ = tx.send(Msg::VideoIntakeDone {
-                                        result: Ok(VideoIntakeNotice {
-                                            id: outcome.id,
-                                            title: core_request.title,
-                                            duplicate: outcome.duplicate,
-                                            expected_bytes: None,
-                                            auto_download,
-                                        }),
-                                    });
-                                }
-                                // 桥已经回过 202；这里必须给桌面端一条可见通知，绝不吞错。
-                                Err(error) => {
-                                    eprintln!(
-                                        "[bridge] video intake failed job={job_id}: {error}"
-                                    );
-                                    let _ = tx.send(Msg::VideoIntakeFailed {
-                                        title,
-                                        reason: crate::video_intake::download_error_text(&error),
-                                    });
-                                }
-                            }
-                        });
-                }
-                None => {
-                    eprintln!("[bridge] video intake skipped job={job_id}: 尚未打开图库");
-                    let _ = self.tx.send(Msg::VideoIntakeFailed {
-                        title: crate::i18n::t("浏览器「存视频」").to_string(),
-                        reason: crate::i18n::t("桌面端尚未打开图库：先在 Fullfold 里打开或新建图库，再从浏览器重试。")
-                            .to_string(),
-                    });
-                }
-            },
+            Job::VideoBridgeIntake {
+                request,
+                job_id,
+                library_stamp,
+                reply,
+            } => video_bridge_ops::handle_video_bridge_intake(
+                self.backend.as_ref(),
+                &self.tx,
+                request,
+                job_id,
+                library_stamp,
+                reply,
+            ),
             Job::VideoDownload {
                 id,
                 video_id,
@@ -584,7 +527,7 @@ impl Worker {
             }
             Job::CleanupVideoPartials(ids) => {
                 let backend = self.backend.clone();
-                let (all_stopped, cleaned) = wait_for_video_downloads_and_cleanup(
+                let (all_stopped, cleaned) = recapture_ops::wait_for_video_downloads_and_cleanup(
                     &self.video_downloads,
                     VIDEO_ABORT_CLEANUP_TIMEOUT,
                     || {
@@ -716,7 +659,7 @@ mod tests {
 
     #[test]
     fn recapture_prompt_reply_is_non_blocking_duplicate_report() {
-        let report = recapture_prompt_report("cap_old".into());
+        let report = recapture_ops::recapture_prompt_report("cap_old".into());
         assert_eq!(report.accepted, 0);
         assert_eq!(report.duplicates, 1);
         assert_eq!(report.items, vec!["cap_old".to_string()]);
@@ -749,7 +692,7 @@ mod tests {
 
         cancel.store(true, Ordering::Relaxed);
         let events_cleanup = events.clone();
-        let (all_stopped, cleaned) = wait_for_video_downloads_and_cleanup(
+        let (all_stopped, cleaned) = recapture_ops::wait_for_video_downloads_and_cleanup(
             &tracker,
             Duration::from_millis(1000),
             || {
@@ -768,15 +711,24 @@ mod tests {
     }
 
     #[test]
-    fn abort_timeout_still_cleans_as_bounded_fallback() {
+    fn abort_timeout_leaves_active_artifacts_for_next_open_recovery() {
         let tracker = Arc::new(VideoDownloadTracker::default());
         let _guard = tracker.begin();
+        let cleanup_ran = Arc::new(AtomicBool::new(false));
+        let flag = cleanup_ran.clone();
         let started = Instant::now();
         let (all_stopped, cleaned) =
-            wait_for_video_downloads_and_cleanup(&tracker, Duration::from_millis(100), || 0);
+            recapture_ops::wait_for_video_downloads_and_cleanup(&tracker, Duration::from_millis(100), || {
+                flag.store(true, Ordering::Relaxed);
+                7
+            });
         let elapsed = started.elapsed();
         assert!(!all_stopped, "超时应明确回报未全部停稳");
-        assert_eq!(cleaned, 0);
+        assert_eq!(cleaned, 0, "未停稳时不得清理仍在使用的目录或锁");
+        assert!(
+            !cleanup_ran.load(Ordering::Relaxed),
+            "超时必须保留可恢复的下载租约，由下次启动维护回收"
+        );
         // Windows 条件变量超时受系统时钟粒度影响可能略早返回，只断言「确实等待过」与「有界」，
         // 不把下限卡在 25ms 这类贴近系统 tick 的数值上。
         assert!(elapsed >= Duration::from_millis(5), "应等待而不是立即返回：{elapsed:?}");

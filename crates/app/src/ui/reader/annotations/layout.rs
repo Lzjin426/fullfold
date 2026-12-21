@@ -413,6 +413,82 @@ pub(crate) fn build_margin_scroll_plan(
     }
 }
 
+/// 收拢态手边轻预览宽度（与卡片内左右 10px 内边距同源）。
+pub(crate) const PEEK_W: f32 = 276.0;
+/// 收拢态手边输入卡宽度。
+pub(crate) const HAND_EDITOR_W: f32 = 300.0;
+/// 手边编辑卡输入框高度。
+pub(crate) const HAND_EDITOR_TEXTAREA_H: f32 = 72.0;
+const PEEK_PAD: f32 = 10.0;
+const PEEK_QUOTE_LINE_H: f32 = 16.0;
+const PEEK_NOTE_LINE_H: f32 = 18.75;
+const PEEK_GAP: f32 = 6.0;
+const PEEK_ACTION_H: f32 = 24.0;
+const EDITOR_GAP: f32 = 7.0;
+
+/// 收拢态轻预览按实际批注内容与宽度估算高度；正文超出 `NOTE_BODY_MAX_H` 时内部限高滚动。
+pub(crate) fn peek_card_height(note: &str) -> f32 {
+    let note_lines = if note.trim().is_empty() {
+        1.0
+    } else {
+        weighted_lines(note, 40.0)
+    };
+    let note_h = (note_lines * PEEK_NOTE_LINE_H).min(NOTE_BODY_MAX_H);
+    2.0 * PEEK_PAD + PEEK_QUOTE_LINE_H + PEEK_GAP + note_h + PEEK_GAP + PEEK_ACTION_H
+}
+
+/// 手边编辑卡按真实结构高度累加（上下内边距 + 单行引文 + 输入框 + 按钮行 + 间距）。
+pub(crate) fn hand_editor_card_height() -> f32 {
+    2.0 * PEEK_PAD + PEEK_QUOTE_LINE_H + 2.0 * EDITOR_GAP + HAND_EDITOR_TEXTAREA_H + PEEK_ACTION_H
+}
+
+/// 批注浮层定位结果：保留真实尺寸与可用区域限高，供渲染与单测共用。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct AnnotationFloaterLayout {
+    pub placed: crate::overlay_pos::Placed,
+    pub width: f32,
+    pub height: f32,
+}
+
+/// 手边轻预览：锚定高亮真实行框，按实际批注估算高度翻面并夹进阅读区可用矩形。
+pub(crate) fn layout_annotation_peek(
+    anchor: crate::overlay_pos::Rect,
+    note: &str,
+    view: crate::overlay_pos::Rect,
+) -> AnnotationFloaterLayout {
+    let height = peek_card_height(note);
+    let placed = crate::overlay_pos::place(
+        anchor,
+        (PEEK_W, height),
+        view,
+        crate::overlay_pos::Side::Bottom,
+    );
+    AnnotationFloaterLayout {
+        placed,
+        width: PEEK_W,
+        height,
+    }
+}
+
+/// 手边编辑卡：锚定高亮真实行框，按真实结构高度翻面并夹进阅读区可用矩形。
+pub(crate) fn layout_annotation_editor(
+    anchor: crate::overlay_pos::Rect,
+    view: crate::overlay_pos::Rect,
+) -> AnnotationFloaterLayout {
+    let height = hand_editor_card_height();
+    let placed = crate::overlay_pos::place(
+        anchor,
+        (HAND_EDITOR_W, height),
+        view,
+        crate::overlay_pos::Side::Bottom,
+    );
+    AnnotationFloaterLayout {
+        placed,
+        width: HAND_EDITOR_W,
+        height,
+    }
+}
+
 #[cfg(test)]
 #[path = "../../../../tests/unit/ui_reader_margin_layout_tests.rs"]
 mod tests;

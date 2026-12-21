@@ -12,6 +12,8 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("要编辑的标注已不存在，请复制内容后重新添加", "The note being edited no longer exists. Copy its text and add it again."),
     ("已超出 {max} 字（当前 {count} 字），请删减后再保存", "Over the {max}-character limit (currently {count}). Shorten it before saving."),
     ("视频尚未就绪", "Video not ready"),
+    ("视频登记失败，请稍后重试", "Video registration failed. Please try again later."),
+    ("视频登记耗时较长，扩展稍后会自动重试", "Video registration is taking longer than expected; the extension will retry automatically."),
     ("视频播放页脚本尚未就绪，请稍后再试", "The video page script is not ready yet. Please try again shortly."),
     ("当前视频尚未准备好，请稍后再试", "The video is not ready yet. Please try again shortly."),
     ("获取暂停时间点超时，请重试", "Timed out while capturing the paused time point. Please retry."),

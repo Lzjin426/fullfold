@@ -271,3 +271,138 @@ fn capture_forwards_inline_base64_tags_folders_note_and_check_url() {
     assert_eq!(payload.folders, vec!["fld_01"]);
     assert_eq!(payload.note, "好图");
 }
+
+fn post_capture_with_id(
+    addr: std::net::SocketAddr,
+    token: &str,
+    body: &[u8],
+    capture_id: &str,
+) -> (u16, serde_json::Value) {
+    use std::io::{Read, Write};
+    let mut stream = std::net::TcpStream::connect(addr).unwrap();
+    let head = format!(
+        "POST /v1/capture HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nAuthorization: Bearer {token}\r\nX-Fullfold-Capture-Id: {capture_id}\r\nContent-Length: {}\r\nContent-Type: application/json\r\n\r\n",
+        body.len()
+    );
+    stream.write_all(head.as_bytes()).unwrap();
+    stream.write_all(body).unwrap();
+    let mut response = Vec::new();
+    stream.read_to_end(&mut response).unwrap();
+    let response = String::from_utf8_lossy(&response);
+    let (head, body) = response.split_once("\r\n\r\n").unwrap_or((&response, ""));
+    let status = head
+        .split("\r\n")
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .and_then(|code| code.parse().ok())
+        .unwrap_or(0);
+    (status, serde_json::from_str(body).unwrap_or(serde_json::Value::Null))
+}
+
+#[test]
+fn capture_request_id_retries_share_one_job_and_cached_result() {
+    let (tx, rx) = mpsc::channel();
+    let handle = start_bridge(Some("lib-idem"), None, tx, None);
+    let addr = handle.addr();
+    let token = token(addr);
+    let body = serde_json::to_vec(&json!({
+        "kind": "images",
+        "source": {"url": "https://example.com/retry", "title": "重试", "site": "example.com"},
+        "images": []
+    }))
+    .unwrap();
+    let release = std::sync::Arc::new(std::sync::Barrier::new(2));
+    let worker_release = release.clone();
+    let worker = thread::spawn(move || {
+        let req = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        worker_release.wait();
+        req.reply
+            .send(Ok(CaptureReport {
+                accepted: 1,
+                duplicates: 0,
+                failed: vec![],
+                items: vec!["cap_shared".into()],
+            }))
+            .unwrap();
+        // 同请求号的后续重试不应再投递到后台。
+        assert!(rx.recv_timeout(Duration::from_millis(250)).is_err());
+    });
+
+    let addr1 = addr;
+    let token1 = token.clone();
+    let body1 = body.clone();
+    let first = thread::spawn(move || {
+        post_capture_with_id(addr1, &token1, &body1, "cap_req_20261222_01")
+    });
+    let addr2 = addr;
+    let token2 = token.clone();
+    let body2 = body.clone();
+    let second = thread::spawn(move || {
+        post_capture_with_id(addr2, &token2, &body2, "cap_req_20261222_01")
+    });
+    // 确保两个 HTTP 请求都进入同一个在途任务后再放行后台回执。
+    thread::sleep(Duration::from_millis(120));
+    release.wait();
+    let (status1, value1) = first.join().unwrap();
+    let (status2, value2) = second.join().unwrap();
+    assert_eq!(status1, 200, "{value1}");
+    assert_eq!(status2, 200, "{value2}");
+    assert_eq!(value1["items"][0], "cap_shared");
+    assert_eq!(value2["items"][0], "cap_shared");
+
+    // 已完成任务在缓存期内直接复活同一结果，不再写库。
+    let (status3, value3) =
+        post_capture_with_id(addr, &token, &body, "cap_req_20261222_01");
+    assert_eq!(status3, 200, "{value3}");
+    assert_eq!(value3["items"][0], "cap_shared");
+    worker.join().unwrap();
+}
+
+#[test]
+fn failed_capture_request_id_is_not_cached_and_retry_executes_again() {
+    let (tx, rx) = mpsc::channel();
+    let handle = start_bridge(Some("lib-retry"), None, tx, None);
+    let addr = handle.addr();
+    let token = token(addr);
+    let body = serde_json::to_vec(&json!({
+        "kind": "images",
+        "source": {"url": "https://example.com/retry-fail", "title": "重试失败恢复", "site": "example.com"},
+        "images": []
+    }))
+    .unwrap();
+    let worker = thread::spawn(move || {
+        let first = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        first
+            .reply
+            .send(Err("temporary backend failure".into()))
+            .unwrap();
+        let second = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        second
+            .reply
+            .send(Ok(CaptureReport {
+                accepted: 1,
+                duplicates: 0,
+                failed: vec![],
+                items: vec!["cap_retry_ok".into()],
+            }))
+            .unwrap();
+        // 成功的同 ID 重试继续走缓存，不得第三次投递。
+        assert!(rx.recv_timeout(Duration::from_millis(250)).is_err());
+    });
+
+    let (failed_status, failed_body) =
+        post_capture_with_id(addr, &token, &body, "cap_req_retry_01");
+    assert_eq!(failed_status, 500, "{failed_body}");
+    assert_eq!(failed_body["error"], "internal");
+
+    let (retry_status, retry_body) =
+        post_capture_with_id(addr, &token, &body, "cap_req_retry_01");
+    assert_eq!(retry_status, 200, "失败缓存不得让同 ID 重试永久 500：{retry_body}");
+    assert_eq!(retry_body["items"][0], "cap_retry_ok");
+
+    let (cached_status, cached_body) =
+        post_capture_with_id(addr, &token, &body, "cap_req_retry_01");
+    assert_eq!(cached_status, 200, "{cached_body}");
+    assert_eq!(cached_body["items"][0], "cap_retry_ok");
+    worker.join().unwrap();
+}

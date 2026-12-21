@@ -503,7 +503,8 @@ fn collapse_whitespace_with_map(text: &str) -> (String, Vec<usize>) {
     (norm, map)
 }
 
-/// 覆盖旧剪藏前自动备份 `item.json` 与 `files/content.md` 到条目目录下的 `.recapture-backup/`。
+/// 覆盖旧剪藏前把完整旧版本（`item.json` + 整套 `files/`）备份到条目目录下的
+/// `.recapture-backup/<stamp>/`，并写入恢复记录 `record.json`。
 ///
 /// 每次生成时间戳子目录并自动裁剪旧备份，最多保留最近 [`MAX_RECAPTURE_BACKUPS`] 份。
 #[cfg(not(target_family = "wasm"))]
@@ -532,10 +533,26 @@ pub(crate) fn backup_article_before_overwrite(
     if item_json.is_file() {
         fs::copy(&item_json, dir.join("item.json"))?;
     }
-    let content_md = item_dir.join("files").join("content.md");
-    if content_md.is_file() {
-        fs::copy(&content_md, dir.join("content.md"))?;
+    let files = item_dir.join("files");
+    if files.is_dir() {
+        copy_tree(&files, &dir.join("files"))?;
+        let content_md = files.join("content.md");
+        if content_md.is_file() {
+            // 保持旧布局：根目录也留一份 content.md 便于恢复与既有测试读取。
+            fs::copy(&content_md, dir.join("content.md"))?;
+        }
     }
+    let record = serde_json::json!({
+        "format": 1,
+        "created_at_ms": ts,
+        "has_item_json": item_json.is_file(),
+        "has_files": files.is_dir(),
+    });
+    let mut bytes = serde_json::to_vec_pretty(&record).map_err(std::io::Error::other)?;
+    bytes.push(b'\n');
+    let tmp = dir.join(".record.json.tmp");
+    fs::write(&tmp, &bytes)?;
+    fs::rename(&tmp, dir.join("record.json"))?;
 
     // 裁剪超出上限的旧备份，按字典序（即时间戳序）只保留最新 MAX_RECAPTURE_BACKUPS 份。
     let mut dirs: Vec<std::path::PathBuf> = fs::read_dir(&backups_root)?
@@ -550,6 +567,215 @@ pub(crate) fn backup_article_before_overwrite(
     }
 
     Ok(dir)
+}
+
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn copy_tree(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {
+    use std::fs;
+    fs::create_dir_all(dst)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let from = entry.path();
+        let to = dst.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_tree(&from, &to)?;
+        } else if fs::hard_link(&from, &to).is_err() {
+            fs::copy(&from, &to)?;
+        }
+    }
+    Ok(())
+}
+
+/// 重抓提交/恢复统一使用的 `item.json` 身份哈希：按解析后的结构化条目重新序列化，
+/// 与格式化空白和平台换行无关；提交前与恢复时用同一算法比较，绝不拿 payload 的
+/// `item.sha256` 去比对本地化后的 `content.md`。
+#[cfg(not(target_family = "wasm"))]
+fn commit_item_json_sha256(item: &crate::model::ItemJson) -> crate::api::Result<String> {
+    use sha2::{Digest, Sha256};
+    let mut bytes = serde_json::to_vec_pretty(item)
+        .map_err(|e| crate::api::CoreError::Corrupt(format!("条目 JSON 序列化失败：{e}")))?;
+    bytes.push(b'\n');
+    Ok(crate::util::hex_lower(&Sha256::digest(&bytes)))
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn commit_content_sha256(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    crate::util::hex_lower(&Sha256::digest(bytes))
+}
+
+/// 回滚已移动到 prev 的旧 files：先清掉新 files，再把 prev 改名回来。
+/// 任一步失败都返回错误，由调用方保留 journal / prev 供下次打开继续恢复。
+#[cfg(not(target_family = "wasm"))]
+fn rollback_staged_files(prev: &std::path::Path, files: &std::path::Path) -> std::io::Result<()> {
+    use std::fs;
+    if files.exists() {
+        fs::remove_dir_all(files)?;
+    }
+    fs::rename(prev, files)?;
+    Ok(())
+}
+
+/// 重抓覆盖的提交日志：先落 journal 再切换目录与 `item.json`，崩溃后下次打开可恢复。
+/// journal 记录待提交正文与条目 JSON 的内容哈希作为可信提交判据；只有回滚成功才删 journal。
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn commit_staged_article(
+    root: &std::path::Path,
+    item_dir: &std::path::Path,
+    stage_root: &std::path::Path,
+    stamp: &str,
+    item: &crate::model::ItemJson,
+) -> crate::api::Result<()> {
+    use std::fs;
+    use crate::api::CoreError;
+
+    let journal = crate::util::meta_dir(root).join("recapture.journal");
+    let added_at = crate::util::rfc3339_to_ms(&item.added_at)
+        .ok_or_else(|| CoreError::Corrupt(format!("条目 {} 的 added_at 无效", item.id)))?;
+    let staged_content = fs::read(stage_root.join("files").join("content.md"))?;
+    let files = item_dir.join("files");
+    let journal_doc = serde_json::json!({
+        "format": 2,
+        "item_id": item.id,
+        "added_at": added_at,
+        "stamp": stamp,
+        "content_sha256": commit_content_sha256(&staged_content),
+        "item_sha256": commit_item_json_sha256(item)?,
+        "had_old_files": files.exists(),
+    });
+    crate::util::atomic_write_json(&journal, &journal_doc)?;
+    let prev = item_dir.join(format!(".recapture-prev-{stamp}"));
+    let staged_files = stage_root.join("files");
+    let moved_old = if files.exists() {
+        fs::rename(&files, &prev)?;
+        true
+    } else {
+        false
+    };
+    if let Err(error) = fs::rename(&staged_files, &files) {
+        if moved_old {
+            if rollback_staged_files(&prev, &files).is_err() {
+                // 回滚失败：保留 journal 与 prev，绝不删除日志或清理旧版本。
+                return Err(error.into());
+            }
+        }
+        let _ = fs::remove_file(&journal);
+        return Err(error.into());
+    }
+    if let Err(error) = crate::model::write_item_json(item_dir, item) {
+        if moved_old {
+            if rollback_staged_files(&prev, &files).is_err() {
+                return Err(error);
+            }
+        } else if files.exists() && fs::remove_dir_all(&files).is_err() {
+            return Err(error);
+        }
+        let _ = fs::remove_file(&journal);
+        return Err(error);
+    }
+    // 提交已落盘：先清理上一版与暂存目录，最后才删除 journal（若删除失败，下次打开可凭哈希确认已提交）。
+    if moved_old {
+        let _ = fs::remove_dir_all(&prev);
+    }
+    let _ = fs::remove_dir_all(stage_root);
+    let _ = fs::remove_file(&journal);
+    Ok(())
+}
+
+/// 打开图库时恢复被中断的重抓覆盖：确认新版本完整才保留，否则回滚到完整上一版。
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn recover_interrupted_recapture(root: &std::path::Path) -> crate::api::Result<bool> {
+    use std::fs;
+    use crate::api::CoreError;
+
+    let journal = crate::util::meta_dir(root).join("recapture.journal");
+    if !journal.is_file() {
+        return Ok(false);
+    }
+    let raw = fs::read(&journal)?;
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&raw) else {
+        let _ = fs::remove_file(&journal);
+        return Ok(true);
+    };
+    let (Some(item_id), Some(added_at), Some(stamp)) = (
+        value.get("item_id").and_then(|v| v.as_str()),
+        value.get("added_at").and_then(|v| v.as_i64()),
+        value.get("stamp").and_then(|v| v.as_str()),
+    ) else {
+        let _ = fs::remove_file(&journal);
+        return Ok(true);
+    };
+    if item_id.is_empty()
+        || !item_id.starts_with("cap_")
+        || stamp.is_empty()
+        || !stamp.chars().all(|c| c.is_ascii_alphanumeric())
+    {
+        let _ = fs::remove_file(&journal);
+        return Ok(true);
+    }
+    let dir = crate::util::item_dir(root, added_at, item_id);
+    let files = dir.join("files");
+    let prev = dir.join(format!(".recapture-prev-{stamp}"));
+    let stage = dir.join(format!(".recapture-stage-{stamp}"));
+    let expected_content_sha = value
+        .get("content_sha256")
+        .and_then(|v| v.as_str())
+        .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()));
+    let expected_item_sha = value
+        .get("item_sha256")
+        .and_then(|v| v.as_str())
+        .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()));
+    let had_old_files = value.get("had_old_files").and_then(|v| v.as_bool());
+    // 只有同时记录且匹配「正文内容哈希」与「条目 JSON 身份哈希」才判定新版本已提交；
+    // 旧版 journal 缺判据时按未提交回滚（保守保留完整上一版），绝不拿 item.sha256 误比。
+    let committed = expected_content_sha.zip(expected_item_sha).is_some_and(|(want_content, want_item)| {
+        let item_ok = crate::model::read_item_json(&dir)
+            .ok()
+            .and_then(|item| commit_item_json_sha256(&item).ok())
+            .is_some_and(|actual| actual == want_item);
+        let content_ok = fs::read(files.join("content.md"))
+            .map(|md| commit_content_sha256(&md) == want_content)
+            .unwrap_or(false);
+        item_ok && content_ok
+    });
+    let mut changed = false;
+    if prev.is_dir() {
+        if !files.exists() {
+            // 旧 files 已移到 prev 且当前没有新 files：无条件恢复上一版。
+            crate::util::move_dir(&prev, &files)?;
+            changed = true;
+        } else if !files.is_dir() {
+            // files 被非目录占用：不能覆盖未知内容，保留 journal/prev/stage 供人工或重试恢复。
+            return Err(CoreError::Io(std::io::Error::other(format!(
+                "重抓恢复目标 files 路径不是目录：{item_id}"
+            ))));
+        } else if committed {
+            let _ = fs::remove_dir_all(&prev);
+        } else {
+            // 回滚失败必须保留 journal / prev 供下次打开重试，且此时不得清理 stage 等现场。
+            rollback_staged_files(&prev, &files).map_err(CoreError::Io)?;
+            changed = true;
+        }
+    } else if committed == false
+        && expected_content_sha.is_some()
+        && had_old_files == Some(false)
+        && files.exists()
+    {
+        // 首次提交（原本没有 files）在替换后失败：按 journal 判据回滚为无 files 状态。
+        fs::remove_dir_all(&files)?;
+        changed = true;
+    }
+    if stage.is_dir() {
+        let _ = fs::remove_dir_all(&stage);
+        changed = true;
+    }
+    let _ = fs::remove_file(&journal);
+    if !dir.is_dir() {
+        return Err(CoreError::Io(std::io::Error::other(format!(
+            "重抓恢复目标目录不存在：{item_id}"
+        ))));
+    }
+    Ok(changed)
 }
 
 #[cfg(test)]
@@ -570,6 +796,26 @@ mod tests {
             prefix: prefix.to_string(),
             suffix: suffix.to_string(),
         }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn rollback_staged_files_failure_preserves_prev_for_retry() {
+        let tmp = tempfile::tempdir().unwrap();
+        let prev = tmp.path().join("prev");
+        std::fs::create_dir_all(&prev).unwrap();
+        std::fs::write(prev.join("content.md"), b"old-content").unwrap();
+        let files = tmp.path().join("files");
+        std::fs::write(&files, b"blocker").unwrap();
+        assert!(
+            rollback_staged_files(&prev, &files).is_err(),
+            "files 被非目录占用时回滚必须失败"
+        );
+        assert!(prev.join("content.md").is_file(), "回滚失败不得删除 prev");
+        std::fs::remove_file(&files).unwrap();
+        rollback_staged_files(&prev, &files).unwrap();
+        assert_eq!(std::fs::read(files.join("content.md")).unwrap(), b"old-content");
+        assert!(!prev.exists());
     }
 
     #[test]

@@ -167,6 +167,7 @@ impl AppView {
             clip.active_hl_pill_open = false;
             clip.active_hl_pill_anchor = None;
             clip.peek_hl_id = None;
+            clip.cancel_annotation_hover_wait();
             clip.margin_scrolled_active_id = None;
             clip.anno_sheet_scrolled_active_id = None;
             if open && narrow && !reduce_motion {
@@ -235,13 +236,18 @@ impl AppView {
     }
 
     /// 阅读区可视矩形（窗口坐标）：正文探针优先，未绘制时退化为面板几何。
-    fn reader_view_rect(&self) -> (f32, f32, f32, f32) {
+    pub(super) fn reader_view_rect(&self) -> crate::overlay_pos::Rect {
         let probe = self.video.scroll_rect_probe.get();
         if probe.size.0 > 2.0 && probe.size.1 > 2.0 {
-            return (probe.origin.0, probe.origin.1, probe.size.0, probe.size.1);
+            return crate::overlay_pos::Rect::new(
+                probe.origin.0,
+                probe.origin.1,
+                probe.size.0,
+                probe.size.1,
+            );
         }
         let (pane_w, _, _, _, pane_x0) = self.reader_pane_geometry();
-        (
+        crate::overlay_pos::Rect::new(
             pane_x0,
             52.0,
             pane_w.max(1.0),
@@ -325,9 +331,10 @@ impl AppView {
         let active_id = editing_id.clone().or_else(|| clip.active_hl_id.clone());
         let hovered_id = clip.hovered_hl_id.clone();
         let palette_id = clip.anno_palette_id.clone();
-        let (_view_x, view_y, _view_w, view_h) = self.reader_view_rect();
-        let view_top = (view_y + MARGIN_SAFE_Y).max(60.0);
-        let view_bottom = (view_y + view_h - MARGIN_SAFE_Y).min(self.viewport_h - 76.0);
+        let reader_view = self.reader_view_rect();
+        let view_top = (reader_view.y + MARGIN_SAFE_Y).max(reader_view.y + 8.0);
+        let view_bottom = (reader_view.y + reader_view.h - MARGIN_SAFE_Y)
+            .min(reader_view.y + reader_view.h);
         if view_bottom <= view_top {
             return None;
         }
@@ -627,6 +634,7 @@ impl AppView {
             clip.active_hl_pill_open = false;
             clip.anno_palette_id = None;
             clip.peek_hl_id = None;
+            clip.cancel_annotation_hover_wait();
             clip.anno_sheet_scrolled_active_id = None;
             if reduce_motion {
                 clip.anno_drawer_anim.jump(1.0);
@@ -681,12 +689,33 @@ impl AppView {
         let ranges = anchored_ranges(&views);
         let hit = hit_at_point(&tv, &ranges, position, cx);
         self.set_annotation_hover(hit.clone(), cx);
-        let generation = {
+        use crate::ui::reader_pane::AnnotationHoverWait;
+        let desired = if annotations_open {
+            AnnotationHoverWait::Idle
+        } else if let Some(id) = hit.as_ref() {
+            let already_peeking = self
+                .clip_reader
+                .as_ref()
+                .is_some_and(|clip| clip.peek_hl_id.as_deref() == Some(id.as_str()));
+            if already_peeking {
+                AnnotationHoverWait::Idle
+            } else {
+                AnnotationHoverWait::ShowPeek(id.clone())
+            }
+        } else if self
+            .clip_reader
+            .as_ref()
+            .is_some_and(|clip| clip.peek_hl_id.is_some())
+        {
+            AnnotationHoverWait::HidePeek
+        } else {
+            AnnotationHoverWait::Idle
+        };
+        let timer = {
             let Some(clip) = &mut self.clip_reader else {
                 return;
             };
-            clip.hover_gen = clip.hover_gen.wrapping_add(1);
-            clip.hover_gen
+            clip.advance_annotation_hover_wait(desired.clone())
         };
         if annotations_open {
             if let Some(clip) = &mut self.clip_reader {
@@ -696,11 +725,7 @@ impl AppView {
             return;
         }
         if hit.is_none() {
-            let pending_peek = self
-                .clip_reader
-                .as_ref()
-                .is_some_and(|clip| clip.peek_hl_id.is_some());
-            if pending_peek {
+            if let Some(generation) = timer {
                 // 从划线句移向轻预览卡会经过小间隙：宽限 240ms 再收起。
                 let bg = cx.background_executor().clone();
                 let task = cx.spawn(async move |this, cx| {
@@ -710,11 +735,13 @@ impl AppView {
                             return;
                         };
                         if clip.hover_gen != generation
+                            || clip.hover_wait != AnnotationHoverWait::HidePeek
                             || clip.hovered_hl_id.is_some()
                             || clip.annotations_open
                         {
                             return;
                         }
+                        clip.hover_wait = AnnotationHoverWait::Idle;
                         if clip.peek_hl_id.take().is_some() {
                             cx.notify();
                         }
@@ -726,23 +753,28 @@ impl AppView {
             return;
         }
         let id = hit.unwrap();
-        let bg = cx.background_executor().clone();
-        let task = cx.spawn(async move |this, cx| {
-            bg.timer(std::time::Duration::from_millis(300)).await;
-            let _ = this.update(cx, |this, cx| {
-                let Some(clip) = &mut this.clip_reader else {
-                    return;
-                };
-                if clip.hover_gen != generation
-                    || clip.hovered_hl_id.as_deref() != Some(id.as_str())
-                    || clip.annotations_open
-                {
-                    return;
-                }
-                clip.peek_hl_id = Some(id.clone());
-                cx.notify();
+        if let Some(generation) = timer {
+            let bg = cx.background_executor().clone();
+            let wait_id = id.clone();
+            let task = cx.spawn(async move |this, cx| {
+                bg.timer(std::time::Duration::from_millis(300)).await;
+                let _ = this.update(cx, |this, cx| {
+                    let Some(clip) = &mut this.clip_reader else {
+                        return;
+                    };
+                    if clip.hover_gen != generation
+                        || clip.hover_wait != AnnotationHoverWait::ShowPeek(wait_id.clone())
+                        || clip.hovered_hl_id.as_deref() != Some(wait_id.as_str())
+                        || clip.annotations_open
+                    {
+                        return;
+                    }
+                    clip.peek_hl_id = Some(wait_id.clone());
+                    cx.notify();
+                });
             });
-        });
-        task.detach();
+            task.detach();
+        }
+        cx.notify();
     }
 }

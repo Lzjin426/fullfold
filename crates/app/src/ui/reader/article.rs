@@ -298,7 +298,7 @@ impl AppView {
                                     c.active_hl_pill_open = false;
                                     c.active_hl_pill_anchor = None;
                                     c.peek_hl_id = None;
-                                    c.hover_gen = c.hover_gen.wrapping_add(1);
+                                    c.cancel_annotation_hover_wait();
                                     cx.notify();
                                 }
                             }

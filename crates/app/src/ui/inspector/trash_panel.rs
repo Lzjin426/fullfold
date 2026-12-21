@@ -109,9 +109,7 @@ impl AppView {
         }))
         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
             if !ids.is_empty() && !selection_has_external_ids(&ids) {
-                this.bg.send(Job::Restore(ids.clone()));
-                this.show_notice(crate::i18n::t("已恢复选中素材").into());
-                cx.notify();
+                this.restore_items(ids.clone(), cx);
             }
         }))
     }

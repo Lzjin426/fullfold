@@ -237,6 +237,74 @@ pub(crate) fn rewrite_video_poster(markdown: &str, video_id: &str, poster: &str)
     out
 }
 
+/// 按映射一次性改写正文里 `<video data-ff-id="…">` 的编号（跳过围栏代码块）。
+/// 支持交换编号（v1↔v2）：每个标签只按原始值查一次映射，不做链式替换。
+pub(crate) fn rewrite_video_ids(
+    markdown: &str,
+    mapping: &HashMap<String, String>,
+) -> String {
+    if mapping.is_empty() {
+        return markdown.to_string();
+    }
+    let mut lines: Vec<String> = Vec::new();
+    let mut fence: Option<(char, usize)> = None;
+    for raw_line in markdown.lines() {
+        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        if let Some((fch, flen)) = fence {
+            lines.push(line.to_string());
+            if is_closing_fence(line, fch, flen) {
+                fence = None;
+            }
+            continue;
+        }
+        if let Some(opened) = opening_fence(line) {
+            fence = Some(opened);
+            lines.push(line.to_string());
+            continue;
+        }
+        lines.push(rewrite_video_ids_in_line(line, mapping));
+    }
+    let mut out = lines.join("\n");
+    if markdown.ends_with('\n') {
+        out.push('\n');
+    }
+    out
+}
+
+fn rewrite_video_ids_in_line(line: &str, mapping: &HashMap<String, String>) -> String {
+    let mut out = String::with_capacity(line.len() + 16);
+    let mut rest = line;
+    while let Some(start) = find_video_tag(rest) {
+        out.push_str(&rest[..start]);
+        let body = &rest[start..];
+        let Some(end) = body.find('>') else {
+            out.push_str(body);
+            return out;
+        };
+        out.push_str(&rewrite_tag_id(&body[..=end], mapping));
+        rest = &body[end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn rewrite_tag_id(tag: &str, mapping: &HashMap<String, String>) -> String {
+    let Some((start, end, _quote)) = attr_span(tag, "data-ff-id") else {
+        return tag.to_string();
+    };
+    let Some(replacement) = mapping.get(&tag[start..end]) else {
+        return tag.to_string();
+    };
+    if replacement == &tag[start..end] {
+        return tag.to_string();
+    }
+    let mut out = String::with_capacity(tag.len() + replacement.len());
+    out.push_str(&tag[..start]);
+    out.push_str(replacement);
+    out.push_str(&tag[end..]);
+    out
+}
+
 fn rewrite_video_tags_in_line(line: &str, video_id: &str, poster: &str) -> String {
     let mut out = String::with_capacity(line.len() + 32);
     let mut rest = line;

@@ -29,49 +29,11 @@ mod native {
         compare_quiet_key, compare_window_size, place_compare_window,
     };
     use crate::PreviewAssetState;
+    use crate::ui::compare_window::{
+        CompareThumbPlan, compare_thumb_plan, compare_thumb_state,
+    };
     use gpui_kit::*;
     use std::path::Path;
-
-    fn compare_asset_from_result(
-        result: &std::result::Result<PathBuf, String>,
-        ext: &str,
-        thumb: Option<PathBuf>,
-    ) -> PreviewAssetState {
-        match result {
-            Ok(path) => {
-                if crate::media_sniff::ext_is_always_animated(ext)
-                    || crate::media_sniff::is_animated_image_file(path, ext)
-                {
-                    // 动图一律用静态首帧缩略图，绝不直接解码全帧。
-                    return match thumb {
-                        Some(path) => PreviewAssetState::Ready {
-                            path,
-                            underlay: None,
-                        },
-                        None => PreviewAssetState::Loading,
-                    };
-                }
-                let underlay = crate::preview_underlay(path, thumb);
-                PreviewAssetState::Ready {
-                    path: path.clone(),
-                    underlay,
-                }
-            }
-            Err(err) => {
-                if crate::media_sniff::ext_needs_sniff(ext) {
-                    match thumb {
-                        Some(path) => PreviewAssetState::Ready {
-                            path,
-                            underlay: None,
-                        },
-                        None => PreviewAssetState::Missing(err.clone()),
-                    }
-                } else {
-                    PreviewAssetState::Missing(err.clone())
-                }
-            }
-        }
-    }
 
     impl AppView {
         // ---------- 图库条目 ----------
@@ -91,9 +53,16 @@ mod native {
                 };
             }
             if let Some(err) = self.library.orig_failed.get(id).cloned() {
-                if !crate::media_sniff::ext_needs_sniff(ext) {
-                    return PreviewAssetState::Missing(err);
+                // 原图失败时优先回退已有静态缩略图；确认没有可显示资源就明确失败，绝不永久 Loading。
+                if crate::media_sniff::ext_needs_sniff(ext) {
+                    if let Some(path) = self.library.thumbs.peek(id, 512) {
+                        return PreviewAssetState::Ready {
+                            path,
+                            underlay: None,
+                        };
+                    }
                 }
+                return PreviewAssetState::Missing(err);
             }
             if self.fake_backend {
                 return match self.library.thumbs.peek(id, 512) {
@@ -127,20 +96,30 @@ mod native {
                     underlay: None,
                 };
             }
-            if !self.library.thumbs.failed(id, 1024) {
-                let _ = self.thumb_for(id, 1024);
-            }
-            match self
-                .library
-                .thumbs
-                .get(id, 1024)
-                .or_else(|| self.library.thumbs.get(id, 512))
-            {
-                Some(path) => PreviewAssetState::Ready {
-                    path,
-                    underlay: None,
-                },
-                None => PreviewAssetState::Loading,
+            let failed_1024 = self.library.thumbs.failed(id, 1024);
+            let failed_512 = self.library.thumbs.failed(id, 512);
+            match compare_thumb_plan(false, false, failed_1024, failed_512) {
+                CompareThumbPlan::Request1024 => {
+                    let _ = self.thumb_for(id, 1024);
+                    compare_thumb_state(false, "缩略图生成失败")
+                }
+                CompareThumbPlan::Request512 => {
+                    // 1024 失败后补发 512 静态回退（thumb_for 自带 pending/failed 去重，不产生请求风暴）。
+                    let _ = self.thumb_for(id, 512);
+                    compare_thumb_state(false, "缩略图生成失败")
+                }
+                CompareThumbPlan::Missing => compare_thumb_state(true, "缩略图生成失败"),
+                CompareThumbPlan::Ready1024 | CompareThumbPlan::Ready512 => {
+                    PreviewAssetState::Ready {
+                        path: self
+                            .library
+                            .thumbs
+                            .get(id, 1024)
+                            .or_else(|| self.library.thumbs.get(id, 512))
+                            .unwrap_or_default(),
+                        underlay: None,
+                    }
+                }
             }
         }
 
@@ -219,30 +198,7 @@ mod native {
                     false,
                 );
             }
-            if let Some(path) = self.quiet.thumbs.get(&(abs.to_path_buf(), 1024)) {
-                return (
-                    PreviewAssetState::Ready {
-                        path,
-                        underlay: None,
-                    },
-                    true,
-                );
-            }
-            if !self.quiet.thumbs.failed(&(abs.to_path_buf(), 1024)) {
-                self.quiet
-                    .thumbs
-                    .request_pinned(&(abs.to_path_buf(), 1024), &self.bg);
-            }
-            match self.quiet.thumbs.get(&(abs.to_path_buf(), 512)) {
-                Some(path) => (
-                    PreviewAssetState::Ready {
-                        path,
-                        underlay: None,
-                    },
-                    true,
-                ),
-                None => (PreviewAssetState::Loading, true),
-            }
+            (self.compare_quiet_thumb_asset(abs), true)
         }
 
         pub(crate) fn open_compare_window_quiet(
@@ -538,17 +494,38 @@ mod native {
         }
 
         fn compare_quiet_thumb_asset(&mut self, abs: &Path) -> PreviewAssetState {
-            match self
-                .quiet
-                .thumbs
-                .get(&(abs.to_path_buf(), 1024))
-                .or_else(|| self.quiet.thumbs.get(&(abs.to_path_buf(), 512)))
-            {
-                Some(path) => PreviewAssetState::Ready {
+            let key1024 = (abs.to_path_buf(), 1024);
+            let key512 = (abs.to_path_buf(), 512);
+            if let Some(path) = self.quiet.thumbs.get(&key1024) {
+                return PreviewAssetState::Ready {
                     path,
                     underlay: None,
-                },
-                None => PreviewAssetState::Loading,
+                };
+            }
+            if let Some(path) = self.quiet.thumbs.get(&key512) {
+                return PreviewAssetState::Ready {
+                    path,
+                    underlay: None,
+                };
+            }
+            let failed_1024 = self.quiet.thumbs.failed(&key1024);
+            let failed_512 = self.quiet.thumbs.failed(&key512);
+            match compare_thumb_plan(false, false, failed_1024, failed_512) {
+                CompareThumbPlan::Request1024 => {
+                    self.quiet.thumbs.request_pinned(&key1024, &self.bg);
+                    compare_thumb_state(false, "这张 Quiet 图片暂时无法解码")
+                }
+                CompareThumbPlan::Request512 => {
+                    // 1024 失败后按预算补发 512 静态回退；request_pinned 对在途/失败键去重。
+                    self.quiet.thumbs.request_pinned(&key512, &self.bg);
+                    compare_thumb_state(false, "这张 Quiet 图片暂时无法解码")
+                }
+                CompareThumbPlan::Missing => {
+                    compare_thumb_state(true, "这张 Quiet 图片暂时无法解码")
+                }
+                CompareThumbPlan::Ready1024 | CompareThumbPlan::Ready512 => {
+                    PreviewAssetState::Loading
+                }
             }
         }
 
@@ -599,8 +576,9 @@ mod native {
                 return;
             }
             let thumb = self.library.thumbs.peek(id, 1024).or_else(|| self.library.thumbs.peek(id, 512));
+            let thumb_failed = self.library.thumbs.failed(id, 1024) && self.library.thumbs.failed(id, 512);
             for (weak, ext) in targets {
-                let asset = compare_asset_from_result(result, &ext, thumb.clone());
+                let asset = crate::ui::compare_window::asset::compare_asset_from_result(result, &ext, thumb.clone(), thumb_failed);
                 let asset = match (&asset, result) {
                     (PreviewAssetState::Loading, Err(_)) if crate::media_sniff::ext_needs_sniff(&ext) => {
                         self.compare_gallery_asset(id, &ext)
@@ -671,18 +649,7 @@ mod native {
             if targets.is_empty() {
                 return;
             }
-            let asset = match self
-                .quiet
-                .thumbs
-                .get(&(source.to_path_buf(), 1024))
-                .or_else(|| self.quiet.thumbs.get(&(source.to_path_buf(), 512)))
-            {
-                Some(path) => PreviewAssetState::Ready {
-                    path,
-                    underlay: None,
-                },
-                None => PreviewAssetState::Loading,
-            };
+            let asset = self.compare_quiet_thumb_asset(source);
             for weak in targets {
                 if let Some(view) = weak.upgrade() {
                     let asset = asset.clone();

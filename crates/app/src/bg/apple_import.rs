@@ -160,15 +160,21 @@ where
     }
 }
 
-/// 准备 Live Photo 伴生 `.mov` 视频导入源：成功返回 `Ok(Some((LocalVideo, 临时目录)))`，
-/// 取消返回 `Err(Canceled)`，云端不可用或失败时返回 `Ok(None)`（静默降级，不影响主照片入库）。
+/// Live Photo 伴生视频准备结果：成功或明确不可用（带可展示原因），主图仍可独立入库。
+pub(crate) enum LiveCompanionVideo {
+    Ready(ImportSource, PathBuf),
+    Unavailable(String),
+}
+
+/// 准备 Live Photo 伴生 `.mov` 视频导入源：成功返回 `Ready`，云端/超时/忙/失败返回
+/// `Unavailable(原因)` 供导入汇总提示部分成功并支持重试；取消返回 `Err(Canceled)`。
 pub(crate) fn prepare_live_photo_companion_video_with<F, P, J>(
     item: &AppleImportItem,
     cancel: Arc<AtomicBool>,
     export_paired: F,
     probe: P,
     poster_jpeg: J,
-) -> std::result::Result<Option<(ImportSource, PathBuf)>, PrepFailure>
+) -> std::result::Result<LiveCompanionVideo, PrepFailure>
 where
     F: FnOnce(&str, &Path, Option<Arc<AtomicBool>>) -> crate::platform::apple_photos::ThumbOutcome,
     P: FnOnce(&Path) -> Option<crate::platform::media_probe::VideoMeta>,
@@ -188,6 +194,20 @@ where
                 let _ = std::fs::remove_dir_all(&tmp_dir);
                 return Err(PrepFailure::Canceled);
             }
+            let size = std::fs::metadata(&video_tmp).map(|meta| meta.len()).unwrap_or(0);
+            if size == 0 {
+                let _ = std::fs::remove_dir_all(&tmp_dir);
+                return Ok(LiveCompanionVideo::Unavailable(
+                    "导出的伴生视频为空".to_string(),
+                ));
+            }
+            if size > fullfold_core::MAX_LIVE_VIDEO_BYTES {
+                let _ = std::fs::remove_dir_all(&tmp_dir);
+                return Ok(LiveCompanionVideo::Unavailable(format!(
+                    "伴生视频超过 {}MB 大小上限",
+                    fullfold_core::MAX_LIVE_VIDEO_BYTES / (1024 * 1024)
+                )));
+            }
             let meta = probe(&video_tmp);
             let poster_tmp = tmp_dir.join("poster.jpg");
             let poster = poster_jpeg(&video_tmp, 512).and_then(|bytes| {
@@ -195,7 +215,7 @@ where
                     .ok()
                     .map(|_| poster_tmp.clone())
             });
-            Ok(Some((
+            Ok(LiveCompanionVideo::Ready(
                 ImportSource::LocalVideo {
                     path: video_tmp,
                     filename: plan.companion_video_filename,
@@ -205,19 +225,43 @@ where
                     height: meta.map(|m| m.height).unwrap_or(item.height),
                 },
                 tmp_dir,
-            )))
+            ))
         }
         ThumbOutcome::Canceled => {
             let _ = std::fs::remove_dir_all(&tmp_dir);
             Err(PrepFailure::Canceled)
         }
-        ThumbOutcome::CloudOnly
-        | ThumbOutcome::TimedOut(_)
-        | ThumbOutcome::Busy(_)
-        | ThumbOutcome::Failed(_)
-        | ThumbOutcome::Ready(_) => {
+        ThumbOutcome::CloudOnly => {
             let _ = std::fs::remove_dir_all(&tmp_dir);
-            Ok(None)
+            Ok(LiveCompanionVideo::Unavailable(
+                "原件在 iCloud 云端，联网后可重试".to_string(),
+            ))
+        }
+        ThumbOutcome::TimedOut(_) => {
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+            Ok(LiveCompanionVideo::Unavailable(
+                "读取超时，可稍后重试".to_string(),
+            ))
+        }
+        ThumbOutcome::Busy(_) => {
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+            Ok(LiveCompanionVideo::Unavailable(
+                "照片库正忙，可稍后重试".to_string(),
+            ))
+        }
+        ThumbOutcome::Failed(message) => {
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+            Ok(LiveCompanionVideo::Unavailable(if message.trim().is_empty() {
+                "照片库未能导出伴生视频".to_string()
+            } else {
+                message
+            }))
+        }
+        ThumbOutcome::Ready(_) => {
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+            Ok(LiveCompanionVideo::Unavailable(
+                "导出结果缺少伴生视频文件".to_string(),
+            ))
         }
     }
 }
@@ -225,7 +269,7 @@ where
 fn prepare_live_photo_companion_video(
     item: &AppleImportItem,
     cancel: Arc<AtomicBool>,
-) -> std::result::Result<Option<(ImportSource, PathBuf)>, PrepFailure> {
+) -> std::result::Result<LiveCompanionVideo, PrepFailure> {
     prepare_live_photo_companion_video_with(
         item,
         cancel,
@@ -235,6 +279,20 @@ fn prepare_live_photo_companion_video(
         crate::platform::media_probe::probe_video,
         crate::platform::media_probe::video_poster_jpeg,
     )
+}
+
+/// 将实况伴生视频缺失记为部分失败：静态主图已入库，但汇总与进度明确显示未完整保存。
+fn note_live_companion_partial_failure(
+    report: &mut ImportReport,
+    failed_count: &mut usize,
+    filename: &str,
+    reason: &str,
+) {
+    *failed_count += 1;
+    report.failed.push((
+        format!("{filename}（已存静态图）"),
+        format!("实况伴生视频未保存：{reason}"),
+    ));
 }
 
 /// 准备单条 Apple 视频导入源：按需导出原件到临时目录，返回 `(LocalVideo, 临时目录)`。
@@ -375,14 +433,15 @@ pub(super) fn run_apple_import(
             }
         };
         // Live Photo 伴生 `.mov` 与静态图合并为同一条实况素材：伴生缺失/云端不可用时
-        // 静默降级为普通静态图（不显示 Live 标识），绝不生成第二条独立视频素材。
+        // 主图仍按静态图入库，但必须在导入汇总中明确记为部分失败并可重试补齐。
         let mut live_tmp_dir: Option<PathBuf> = None;
+        let mut live_companion_failure: Option<String> = None;
         if !item.is_video
             && !cancel.load(Ordering::Relaxed)
             && crate::platform::apple_photos::is_live_photo(&item.local_id)
         {
             match prepare_live_photo_companion_video(&item, cancel.clone()) {
-                Ok(Some((live_source, video_dir))) => {
+                Ok(LiveCompanionVideo::Ready(live_source, video_dir)) => {
                     if let ImportSource::LocalVideo { path, filename, .. } = live_source {
                         source = source.with_live_video(path, filename);
                         live_tmp_dir = Some(video_dir);
@@ -390,14 +449,22 @@ pub(super) fn run_apple_import(
                         let _ = std::fs::remove_dir_all(video_dir);
                     }
                 }
-                Ok(None) => {}
+                Ok(LiveCompanionVideo::Unavailable(reason)) => {
+                    live_companion_failure = Some(reason);
+                }
                 Err(PrepFailure::Canceled) => {
                     if let Some(dir) = tmp_dir {
                         let _ = std::fs::remove_dir_all(dir);
                     }
                     break;
                 }
-                Err(_) => {}
+                Err(PrepFailure::Failed(reason)) => {
+                    live_companion_failure = Some(reason);
+                }
+                Err(PrepFailure::CloudOnly) => {
+                    live_companion_failure =
+                        Some("原件在 iCloud 云端，联网后可重试".to_string());
+                }
             }
         }
         let src = format!(
@@ -413,11 +480,22 @@ pub(super) fn run_apple_import(
         if let Some(dir) = live_tmp_dir {
             let _ = std::fs::remove_dir_all(dir);
         }
+        if let Some(reason) = live_companion_failure {
+            if outcome.as_ref().is_ok_and(|single| single.imported + single.duplicates > 0) {
+                note_live_companion_partial_failure(
+                    &mut report,
+                    &mut failed_count,
+                    &item.filename,
+                    &reason,
+                );
+            }
+        }
         match outcome {
             Ok(single) => {
                 report.imported += single.imported;
                 report.imported_ids.extend(single.imported_ids);
                 report.duplicates += single.duplicates;
+                failed_count += single.failed.len();
                 report.failed.extend(single.failed);
             }
             Err(e) => {

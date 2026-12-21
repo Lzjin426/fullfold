@@ -971,3 +971,33 @@ fn read_only_preserves_staging_and_maintenance_requires_evidence() {
     drop(Fullfold::open(path).unwrap());
     assert!(!active.exists());
 }
+
+
+#[test]
+fn trash_and_restore_outcomes_report_partial_progress_per_item() {
+    let root = tempdir().unwrap();
+    let backend = Fullfold::open(root.path()).unwrap();
+    let id1 = capture_named_article(&backend, "partial-one", "f");
+    let id2 = capture_named_article(&backend, "partial-two", "f");
+    let id3 = capture_named_article(&backend, "partial-three", "f");
+    let id3_original = backend.original_path(&id3).unwrap();
+    let id3_dir = id3_original.parent().unwrap().parent().unwrap().to_path_buf();
+
+    // 第二项在回收站目标位置已有冲突目录：第一项成功，第二项失败并带回原因。
+    fs::create_dir_all(meta_dir(root.path()).join("trash").join(&id2)).unwrap();
+    let outcome = backend.trash_outcome(&[id1.clone(), id2.clone()]).unwrap();
+    assert_eq!(outcome.succeeded, vec![id1.clone()]);
+    assert_eq!(outcome.failed, 1);
+    assert!(outcome.error.is_some());
+
+    // 第三项进入回收站后，原位置被占：恢复第一项成功，第三项失败且不抹掉已完成项。
+    backend.trash(&[id3.clone()]).unwrap();
+    fs::create_dir_all(&id3_dir).unwrap();
+    fs::write(id3_dir.join("blocker"), b"x").unwrap();
+    let restored = backend.restore_outcome(&[id1.clone(), id3.clone()]).unwrap();
+    assert_eq!(restored.succeeded, vec![id1.clone()]);
+    assert_eq!(restored.failed, 1);
+    assert!(restored.error.is_some());
+    assert!(backend.original_path(&id1).unwrap().exists());
+    assert!(meta_dir(root.path()).join("trash").join(&id3).join("item.json").exists());
+}

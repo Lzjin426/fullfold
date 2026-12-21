@@ -1,12 +1,13 @@
 //! HTTP/1.1 阻塞服务与路由。
 
 use std::io::{BufReader, Read, Write};
+use std::collections::HashMap;
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -26,6 +27,78 @@ use crate::{
 
 const MAX_HEADER_BYTES: usize = 64 * 1024;
 pub(crate) const CAPTURE_REPLY_TIMEOUT: Duration = Duration::from_secs(90);
+/// 单个捕获任务的最终完成等待上限（覆盖前端超时后的续跑）；完成结果短期缓存供同 ID 重试取回。
+const CAPTURE_JOB_LIFETIME: Duration = Duration::from_secs(600);
+const CAPTURE_JOB_CACHE_LIMIT: usize = 128;
+
+#[derive(Default)]
+enum CaptureJobState {
+    #[default]
+    Pending,
+    Done(Result<CaptureReport, String>),
+}
+
+/// 带稳定请求号的捕获任务：同一请求 ID 的并发/重试共享同一执行结果，不会重复入库。
+#[derive(Default)]
+pub(crate) struct CaptureJob {
+    state: Mutex<CaptureJobState>,
+    ready: Condvar,
+}
+
+impl CaptureJob {
+    fn complete(&self, result: Result<CaptureReport, String>) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *state = CaptureJobState::Done(result);
+        self.ready.notify_all();
+    }
+
+    fn is_done(&self) -> bool {
+        matches!(
+            *self
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()),
+            CaptureJobState::Done(_)
+        )
+    }
+
+    fn wait(&self, timeout: Duration) -> Result<CaptureReport, String> {
+        let deadline = Instant::now() + timeout;
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        loop {
+            match &*state {
+                CaptureJobState::Done(result) => return result.clone(),
+                CaptureJobState::Pending => {}
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err("timeout".to_string());
+            }
+            let (guard, wait) = self
+                .ready
+                .wait_timeout(state, remaining)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            state = guard;
+            if wait.timed_out() && matches!(*state, CaptureJobState::Pending) {
+                return Err("timeout".to_string());
+            }
+        }
+    }
+}
+
+fn valid_capture_request_id(value: &str) -> bool {
+    let value = value.trim();
+    (8..=96).contains(&value.len())
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+}
 /// 插件版本头：`X-Fullfold-Extension: <manifest version>`。
 const EXTENSION_VERSION_HEADER: &str = "x-fullfold-extension";
 /// 浏览器标识头：`X-Fullfold-Browser: chrome|edge|firefox|safari|ego`；旧插件没有该头。
@@ -37,6 +110,8 @@ pub(crate) struct ServerState {
     pub tokens: Arc<TokenStore>,
     pub status: Arc<dyn StatusProvider>,
     pub capture_tx: Sender<CaptureRequest>,
+    /// 带稳定请求号的捕获任务去重表：并发/重试复用同一结果。
+    pub capture_jobs: Arc<Mutex<HashMap<String, Arc<CaptureJob>>>>,
     pub edition: String,
     /// 软件内置的最新插件版本；`/v1/health` 暴露给插件判断是否落后。
     pub extension_version: Option<String>,
@@ -180,7 +255,7 @@ fn handle_connection(mut stream: TcpStream, state: ServerState) -> std::io::Resu
                 return write_json(&mut stream, 401, &json!({"error": "bad_token"}));
             }
             record_extension(&request.headers, &state);
-            handle_capture(&mut stream, &state, &request.body)
+            handle_capture(&mut stream, &state, &request.headers, &request.body)
         }
         ("POST", "/v1/capture/video") => {
             if !authorized(&request.headers, &state.tokens) {
@@ -535,10 +610,16 @@ fn handle_disconnect(
     }
 }
 
-fn handle_capture(stream: &mut TcpStream, state: &ServerState, body: &[u8]) -> std::io::Result<()> {
-    if state.status.status().library.is_none() {
+fn handle_capture(
+    stream: &mut TcpStream,
+    state: &ServerState,
+    headers: &[(String, String)],
+    body: &[u8],
+) -> std::io::Result<()> {
+    let status = state.status.status();
+    let Some(library_id) = status.library else {
         return write_json(stream, 409, &json!({"error": "no_library"}));
-    }
+    };
     let payload = match wire::parse_capture(body) {
         Ok(payload) => payload,
         Err(WireError::BadRequest(error)) => {
@@ -551,18 +632,101 @@ fn handle_capture(stream: &mut TcpStream, state: &ServerState, body: &[u8]) -> s
             return write_json(stream, 413, &json!({"error": error}));
         }
     };
-    let (reply, response) = mpsc::sync_channel(1);
-    if state
-        .capture_tx
-        .send(CaptureRequest { payload, reply })
-        .is_err()
-    {
-        return write_json(stream, 500, &json!({"error": "internal"}));
-    }
-    match response.recv_timeout(CAPTURE_REPLY_TIMEOUT) {
-        Ok(Ok(report)) => write_json(stream, 200, &report_json(&report)),
-        Ok(Err(detail)) => write_json(stream, 500, &json!({"error": "internal", "detail": detail})),
-        Err(_) => write_json(stream, 500, &json!({"error": "internal"})),
+    let request_id = header(headers, "x-fullfold-capture-id")
+        .map(str::trim)
+        .filter(|value| valid_capture_request_id(value))
+        .map(str::to_string);
+    let Some(request_id) = request_id else {
+        let (reply, response) = mpsc::sync_channel(1);
+        if state
+            .capture_tx
+            .send(CaptureRequest { payload, reply })
+            .is_err()
+        {
+            return write_json(stream, 500, &json!({"error": "internal"}));
+        }
+        return match response.recv_timeout(CAPTURE_REPLY_TIMEOUT) {
+            Ok(Ok(report)) => write_json(stream, 200, &report_json(&report)),
+            Ok(Err(detail)) => {
+                write_json(stream, 500, &json!({"error": "internal", "detail": detail}))
+            }
+            Err(_) => write_json(stream, 500, &json!({"error": "internal"})),
+        };
+    };
+    let key = format!("{library_id}:{request_id}");
+    let job = {
+        let mut jobs = state
+            .capture_jobs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(existing) = jobs.get(&key).cloned() {
+            existing
+        } else {
+            if jobs.len() >= CAPTURE_JOB_CACHE_LIMIT
+                && let Some(done_key) = jobs
+                    .iter()
+                    .find(|(_, job)| job.is_done())
+                    .map(|(key, _)| key.clone())
+            {
+                jobs.remove(&done_key);
+            }
+            let (reply, response) = mpsc::sync_channel(1);
+            if state
+                .capture_tx
+                .send(CaptureRequest { payload, reply })
+                .is_err()
+            {
+                return write_json(stream, 500, &json!({"error": "internal"}));
+            }
+            let job = Arc::new(CaptureJob::default());
+            let job_done = job.clone();
+            let failed_job = job.clone();
+            let cache = state.capture_jobs.clone();
+            let failed_key = key.clone();
+            // 完成线程独立于 HTTP 连接：浏览器超时断开后任务仍会继续并把结果留给同 ID 重试。
+            let _ = thread::Builder::new()
+                .name("fullfold-capture-job".to_string())
+                .spawn(move || {
+                    let result = match response.recv_timeout(CAPTURE_JOB_LIFETIME) {
+                        Ok(result) => result,
+                        Err(_) => Err("timeout".to_string()),
+                    };
+                    // 失败结果不得作为永久幂等缓存：先移除失败任务，再唤醒等待者，重试会重新执行。
+                    if result.is_err() {
+                        let mut jobs = cache
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        if jobs
+                            .get(&failed_key)
+                            .is_some_and(|existing| Arc::ptr_eq(existing, &failed_job))
+                        {
+                            jobs.remove(&failed_key);
+                        }
+                    }
+                    job_done.complete(result);
+                });
+            jobs.insert(key.clone(), job.clone());
+            job
+        }
+    };
+    match job.wait(CAPTURE_REPLY_TIMEOUT) {
+        Ok(report) => write_json(stream, 200, &report_json(&report)),
+        Err(detail) => {
+            // 仅兜底核销「已完成但失败」的任务；仍在途的 HTTP 等待超时保留缓存供同 ID 重试等待。
+            if job.is_done() {
+                let mut jobs = state
+                    .capture_jobs
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                if jobs
+                    .get(&key)
+                    .is_some_and(|existing| Arc::ptr_eq(existing, &job))
+                {
+                    jobs.remove(&key);
+                }
+            }
+            write_json(stream, 500, &json!({"error": "internal", "detail": detail}))
+        }
     }
 }
 
@@ -965,6 +1129,7 @@ mod tests {
             tokens: Arc::new(TokenStore::load(None).expect("内存 token 存储")),
             status,
             capture_tx: tx,
+            capture_jobs: Arc::new(Mutex::new(HashMap::new())),
             edition: "release".to_string(),
             extension_version: None,
             extension: Arc::new(Mutex::new(ExtensionRegistry::load(None))),

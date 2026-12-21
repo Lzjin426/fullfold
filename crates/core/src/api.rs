@@ -336,6 +336,17 @@ pub struct DeleteOutcome {
     pub error: Option<String>,
 }
 
+#[derive(Debug, Clone, Default)]
+/// 批量移入回收站/恢复的逐项结果；部分失败仍保留已完成项。
+pub struct ItemOpOutcome {
+    /// 本次实际完成变迁的条目 ID（保序）。
+    pub succeeded: Vec<ItemId>,
+    /// 逐条处理时失败的数量。
+    pub failed: usize,
+    /// 首条失败原因；全部成功时为 `None`。
+    pub error: Option<String>,
+}
+
 #[derive(Debug, Clone)]
 /// 图库基本信息。
 pub struct LibraryInfo {
@@ -493,6 +504,9 @@ pub const MAX_LIVE_VIDEO_BYTES: u64 = 24 * 1024 * 1024;
 pub struct ItemVideo {
     /// 条目内稳定 ID：`v1`、`v2`…；旧条目自动合成 `v0`。
     pub id: String,
+    /// 稳定来源身份（平台 + 规范化媒体/封面地址），用于重抓时跨顺序匹配同一视频。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_key: Option<String>,
     /// 该视频原页（X 长串可精确到子推文 status URL）。
     pub page_url: String,
     /// 可选直链（支持无后缀直链，如 GitHub user-attachments）。
@@ -877,6 +891,7 @@ impl Item {
         }
         vec![ItemVideo {
             id: "v0".to_string(),
+            source_key: None,
             page_url: self.source_url.clone().unwrap_or_default(),
             media_url: None,
             platform: self.platform.clone().unwrap_or_default(),
@@ -1293,6 +1308,9 @@ pub struct AttachedVideoPayload {
     /// 条目内稳定 ID（`v1`、`v2`…）；旧载荷缺省，由捕获侧补齐。
     #[serde(default)]
     pub id: Option<String>,
+    /// 稳定来源身份（平台 + 规范化媒体/封面地址）；重抓按它而非出场顺序继承文件与笔记。
+    #[serde(default)]
+    pub source_key: Option<String>,
     /// 视频所在网页（X 长串可精确到子推文 status URL）。
     pub page_url: String,
     /// 页面中可直接访问的视频地址（允许无后缀直链）。
@@ -2089,8 +2107,22 @@ pub trait Backend {
 
     /// 移入回收站。
     fn trash(&self, ids: &[ItemId]) -> Result<()>;
+    /// 移入回收站并回报逐项结果（部分失败不丢弃已完成项）。
+    fn trash_outcome(&self, ids: &[ItemId]) -> Result<ItemOpOutcome> {
+        self.trash(ids).map(|_| ItemOpOutcome {
+            succeeded: ids.to_vec(),
+            ..Default::default()
+        })
+    }
     /// 从回收站恢复。
     fn restore(&self, ids: &[ItemId]) -> Result<()>;
+    /// 从回收站恢复并回报逐项结果（部分失败不丢弃已完成项）。
+    fn restore_outcome(&self, ids: &[ItemId]) -> Result<ItemOpOutcome> {
+        self.restore(ids).map(|_| ItemOpOutcome {
+            succeeded: ids.to_vec(),
+            ..Default::default()
+        })
+    }
     /// 彻底删除指定条目（仅允许删除已在回收站中的条目），返回删除条目数。
     fn purge(&self, ids: &[ItemId]) -> Result<usize>;
     /// 清空回收站，返回实际删除的条目 ID（供界面只裁剪真正失效的撤销记录）。

@@ -19,6 +19,7 @@ import {
 import type { Notice } from './notify';
 import { editionOf } from './edition';
 import type { BridgeEdition } from './edition';
+import { createCaptureRequestId } from './session';
 
 export type DeliverOutcome = 'saved' | 'exists' | 'queued' | 'failed' | 'unknown';
 
@@ -31,11 +32,12 @@ export interface DeliverDeps {
     port: number,
     token: string,
     payload: CapturePayload,
+    requestId?: string,
   ) => Promise<{ ok: true; report: CaptureReport } | { ok: false; code: string; message: string }>;
-  enqueueOffline: (payload: CapturePayload, label: string) => Promise<number>;
+  enqueueOffline: (payload: CapturePayload, label: string, requestId?: string) => Promise<number>;
   /** 入队后安排自动重试（后台注册 alarm） */
   afterQueue: () => Promise<void>;
-  clearToken: (edition?: BridgeEdition) => Promise<void>;
+  clearToken: (edition?: BridgeEdition, expectedToken?: string) => Promise<void>;
   checkLimits: (payload: CapturePayload) => string | null;
   announce: (notice: Notice, message: string, ok: boolean, tabId: number | null) => Promise<void>;
 }
@@ -71,6 +73,34 @@ export async function deliverCapture(
   return delivered.outcome;
 }
 
+async function queueOfflineOrFail(
+  payload: CapturePayload,
+  label: string,
+  tabId: number | null,
+  deps: DeliverDeps,
+  queuedNote: string,
+  requestId: string,
+  initialNotes: string[],
+): Promise<DeliverResult> {
+  let count: number;
+  try {
+    count = await deps.enqueueOffline(payload, label, requestId);
+    await deps.afterQueue();
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    const reason = detail || t('离线暂存失败：本地存储空间不足，请先打开桌面端或清理空间后重试。');
+    await deps.announce(captureFailureNotice(reason), reason, false, tabId);
+    return { outcome: 'failed', error: reason };
+  }
+  const notice = offlineQueuedNotice(count);
+  if (queuedNote) notice.sub = `${notice.sub} ${queuedNote}`;
+  await deps.announce(notice, `${notice.title}：${notice.sub ?? ''}`, false, tabId);
+  return {
+    outcome: 'queued',
+    ...(initialNotes.length > 0 ? { degraded: true, note: initialNotes.join(' ') } : {}),
+  };
+}
+
 /** 与 `deliverCapture` 相同，但带回桌面端报告，并可推迟成功提示。 */
 export async function deliverCaptureWithReport(
   payload: CapturePayload,
@@ -84,6 +114,7 @@ export async function deliverCaptureWithReport(
     .filter(Boolean);
   const initialNote = initialNotes.join(' ');
   const queuedNote = [options.note, initialNote].filter(Boolean).join(' ');
+  const requestId = createCaptureRequestId();
   const limitIssue = deps.checkLimits(payload);
   if (limitIssue) {
     const reason = describeFailure(limitIssue).message;
@@ -100,15 +131,7 @@ export async function deliverCaptureWithReport(
       await deps.announce(notice, `${notice.title}：${notice.sub ?? ''}`, false, tabId);
       return { outcome: 'failed', error: notice.sub || notice.title };
     }
-    const count = await deps.enqueueOffline(payload, label);
-    await deps.afterQueue();
-    const notice = offlineQueuedNotice(count);
-    if (queuedNote) notice.sub = `${notice.sub} ${queuedNote}`;
-    await deps.announce(notice, `${notice.title}：${notice.sub ?? ''}`, false, tabId);
-    return {
-      outcome: 'queued',
-      ...(initialNotes.length > 0 ? { degraded: true, note: initialNote } : {}),
-    };
+    return queueOfflineOrFail(payload, label, tabId, deps, queuedNote, requestId, initialNotes);
   }
 
   const edition = editionOf(probe.health);
@@ -130,21 +153,13 @@ export async function deliverCaptureWithReport(
   const savedDegradedFields = savedDegradationNote
     ? { degraded: true, note: savedDegradationNote }
     : {};
-  const result = await deps.sendCapture(probe.port, token, adapted.payload);
+  const result = await deps.sendCapture(probe.port, token, adapted.payload, requestId);
   if (!result.ok) {
     if (result.code === 'network_error' || result.code === 'not_running') {
-      const count = await deps.enqueueOffline(payload, label);
-      await deps.afterQueue();
-      const notice = offlineQueuedNotice(count);
-      if (queuedNote) notice.sub = `${notice.sub} ${queuedNote}`;
-      await deps.announce(notice, `${notice.title}：${notice.sub ?? ''}`, false, tabId);
-      return {
-        outcome: 'queued',
-        ...(initialNotes.length > 0 ? { degraded: true, note: initialNote } : {}),
-      };
+      return queueOfflineOrFail(payload, label, tabId, deps, queuedNote, requestId, initialNotes);
     }
     if (result.code === 'unauthorized') {
-      await deps.clearToken(edition);
+      await deps.clearToken(edition, token);
       const notice = unpairedNotice();
       await deps.announce(notice, `${notice.title}：${notice.sub ?? ''}`, false, tabId);
       return { outcome: 'failed', error: notice.sub || notice.title };

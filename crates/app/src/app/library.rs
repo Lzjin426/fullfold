@@ -238,12 +238,15 @@ impl AppView {
         let (capture_tx, capture_rx) =
             std::sync::mpsc::channel::<fullfold_bridge::CaptureRequest>();
         let (job_tx, pending) = self.bg.forwarder();
+        let bridge_stamp = bg::library_stamp_parts(lib_id, root);
+        let video_library_stamp = bridge_stamp.clone();
         let _ = std::thread::Builder::new()
             .name("fullfold-bridge-relay".into())
             .spawn(move || {
                 while let Ok(req) = capture_rx.recv() {
                     pending.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     let _ = job_tx.send(Job::SaveCapture {
+                        library_stamp: bridge_stamp.clone(),
                         payload: req.payload,
                         reply: req.reply,
                     });
@@ -298,6 +301,7 @@ impl AppView {
                 video_jobs,
                 video_pending,
                 self.bridge_status.clone(),
+                video_library_stamp,
             ));
         // 扩展「在 Fullfold 中打开」：经后台通道回主窗口定位条目。
         let (open_jobs, _open_pending) = self.bg.forwarder();

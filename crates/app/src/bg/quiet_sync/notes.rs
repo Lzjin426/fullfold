@@ -492,20 +492,39 @@ fn sync_linked_entry(
     let mut pending = entry.doc.pending.len();
     if !lost {
         // 推送前重读最新条目：快照落盘可能已改写指针，且要以最新队列为准。
-        let fresh = backend.item(&entry.id).ok().and_then(|item| item.quiet_doc);
-        if let Some(doc) = fresh.filter(|doc| !doc.pending.is_empty()) {
-            let outcome = push_pending_quiet_comments(backend, bin, &entry.id, &doc, Vec::new());
-            pushed = outcome.pushed;
-            pending = outcome.remaining;
-            changed |= outcome.wrote;
-            if let Some(push_error) = outcome.error {
-                crate::logging::line(
-                    "WARN",
-                    &format!("quiet push failed id={}: {push_error}", entry.id),
+        // 读取失败必须显式停推并报错，绝不能拿旧快照或空高亮去推断删除。
+        match backend.item(&entry.id) {
+            Ok(item) => {
+                if let Some(doc) = item.quiet_doc.as_ref().filter(|doc| !doc.pending.is_empty()) {
+                    let outcome = push_pending_quiet_comments(backend, bin, &entry.id, doc, Vec::new());
+                    pushed = outcome.pushed;
+                    pending = outcome.remaining;
+                    changed |= outcome.wrote;
+                    if let Some(push_error) = outcome.error {
+                        crate::logging::line(
+                            "WARN",
+                            &format!("quiet push failed id={}: {push_error}", entry.id),
+                        );
+                        error = Some(match error {
+                            Some(existing) => format!("{existing}；{push_error}"),
+                            None => push_error,
+                        });
+                    }
+                }
+                pending = item
+                    .quiet_doc
+                    .as_ref()
+                    .map(|doc| doc.pending.len())
+                    .unwrap_or(pending);
+            }
+            Err(e) => {
+                let message = crate::i18n::tf(
+                    "读取本地条目失败，已暂停 Quiet 同步：{}",
+                    &[("0", format!("{}", err(e)))],
                 );
                 error = Some(match error {
-                    Some(existing) => format!("{existing}；{push_error}"),
-                    None => push_error,
+                    Some(existing) => format!("{existing}；{message}"),
+                    None => message,
                 });
             }
         }

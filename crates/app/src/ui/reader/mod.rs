@@ -203,6 +203,8 @@ pub(crate) struct ClipReaderState {
     pub peek_hl_id: Option<String>,
     /// 悬停计时代数：移开或换行后旧计时器自动作废。
     pub hover_gen: u64,
+    /// 当前唯一的悬停计时意图（显示某条预览 / 收起预览 / 空闲）；重复移动不重启计时。
+    pub hover_wait: AnnotationHoverWait,
     /// 上一帧是否展示随文边注（供 devtools / 布局判定）。
     pub margin_visible: bool,
     /// 随文边注锚定区与底部「仅网页快照」未锚定区的独立滚动句柄。
@@ -422,7 +424,38 @@ impl HighlightHistory {
     }
 }
 
+/// 收拢态批注悬停的唯一在途意图。
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub(crate) enum AnnotationHoverWait {
+    #[default]
+    Idle,
+    ShowPeek(String),
+    HidePeek,
+}
+
 impl ClipReaderState {
+    /// 仅在悬停意图变化时推进代次并返回新计时器代号；同一意图上的鼠标抖动不重置计时。
+    pub(crate) fn advance_annotation_hover_wait(
+        &mut self,
+        desired: AnnotationHoverWait,
+    ) -> Option<u64> {
+        if self.hover_wait == desired {
+            return None;
+        }
+        let has_timer = desired != AnnotationHoverWait::Idle;
+        self.hover_wait = desired;
+        self.hover_gen = self.hover_gen.wrapping_add(1);
+        has_timer.then_some(self.hover_gen)
+    }
+
+    /// 取消在途悬停计时（打开标注层、进入预览卡、点击等状态变化时调用）。
+    pub(crate) fn cancel_annotation_hover_wait(&mut self) {
+        if self.hover_wait != AnnotationHoverWait::Idle {
+            self.hover_wait = AnnotationHoverWait::Idle;
+            self.hover_gen = self.hover_gen.wrapping_add(1);
+        }
+    }
+
     /// 正文滚动事件只做状态清理并登记一次补帧标记：
     /// 临时浮条 / 预览立即收起，补帧请求留到 render_article_body 的安全上下文消费，
     /// 避免在事件回调中调用 `window.request_animation_frame()` 触发空渲染栈 panic。
@@ -437,6 +470,7 @@ impl ClipReaderState {
             self.active_hl_pill_open = false;
             self.peek_hl_id = None;
             self.hovered_hl_id = None;
+            self.hover_wait = AnnotationHoverWait::Idle;
             self.hover_gen = self.hover_gen.wrapping_add(1);
         }
         self.scroll_followup_frame = true;
@@ -474,6 +508,7 @@ impl ClipReaderState {
             hovered_hl_id: None,
             peek_hl_id: None,
             hover_gen: 0,
+            hover_wait: AnnotationHoverWait::Idle,
             margin_visible: false,
             margin_anchored_scroll: ScrollHandle::new(),
             margin_unanchored_scroll: ScrollHandle::new(),
@@ -537,6 +572,7 @@ impl ClipReaderState {
         self.active_hl_pill_anchor = None;
         self.peek_hl_id = None;
         self.hovered_hl_id = None;
+        self.hover_wait = AnnotationHoverWait::Idle;
         self.hover_gen = self.hover_gen.wrapping_add(1);
         self.anno_palette_id = None;
         self.image_width_drag = None;

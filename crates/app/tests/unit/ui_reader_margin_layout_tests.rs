@@ -268,3 +268,38 @@ fn fold_mark_left_stays_inside_real_narrow_pane() {
         assert!(l >= 100.0 - 0.01);
     }
 }
+
+
+#[::core::prelude::v1::test]
+fn annotation_floaters_use_real_bounds_and_computed_heights_not_fixed_numbers() {
+    use super::{
+        NOTE_BODY_MAX_H, PEEK_W, HAND_EDITOR_W, hand_editor_card_height,
+        layout_annotation_editor, layout_annotation_peek, peek_card_height,
+    };
+    // 内容越长估算越高，但正文高度封顶到可滚动上限。
+    let short = peek_card_height("短批注");
+    let long = peek_card_height(&"这是一段很长的批注内容".repeat(80));
+    assert!(long > short);
+    assert!(long <= 2.0 * 10.0 + 16.0 + 6.0 + NOTE_BODY_MAX_H + 6.0 + 24.0 + 0.01);
+    // 高亮真实行框（带宽高）靠近阅读区底部时，按真实高度翻面到上方。
+    let view = crate::overlay_pos::Rect::new(100.0, 52.0, 700.0, 500.0);
+    let anchor = crate::overlay_pos::Rect::new(220.0, 500.0, 180.0, 26.0);
+    let peek = layout_annotation_peek(anchor, &"批注内容".repeat(20), view);
+    assert_eq!(peek.width, PEEK_W);
+    assert!(peek.placed.flipped);
+    assert!(peek.placed.y + peek.height <= view.bottom() - crate::overlay_pos::SAFE_MARGIN + 0.01);
+    assert!(peek.placed.x >= view.x + crate::overlay_pos::SAFE_MARGIN);
+    let editor = layout_annotation_editor(anchor, view);
+    assert_eq!(editor.width, HAND_EDITOR_W);
+    assert!(editor.height > 120.0);
+    assert_eq!(editor.height, hand_editor_card_height());
+    assert!(editor.placed.flipped);
+    // 视口太矮时给出 max_height 让渲染层内部滚动，而不是假装放得下。
+    let tiny = crate::overlay_pos::Rect::new(0.0, 0.0, 320.0, 90.0);
+    let clipped = layout_annotation_peek(
+        crate::overlay_pos::Rect::new(40.0, 30.0, 100.0, 20.0),
+        "很长的批注",
+        tiny,
+    );
+    assert!(clipped.placed.max_height.is_some());
+}

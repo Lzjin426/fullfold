@@ -8,7 +8,8 @@ use fullfold_core::recapture::{
 
 use crate::bg::AppleImportItem;
 use crate::bg::apple_import::{
-    PrepFailure, prepare_apple_photo_source_with, prepare_live_photo_companion_video_with,
+    LiveCompanionVideo, PrepFailure, prepare_apple_photo_source_with,
+    prepare_live_photo_companion_video_with,
 };
 use crate::platform::apple_photos::ThumbOutcome;
 use crate::platform::media_probe::VideoMeta;
@@ -119,9 +120,11 @@ fn live_photo_companion_video_imports_mov_and_degrades_gracefully() {
         },
         |_, _| Some(vec![0xFF, 0xD8, 0xFF, 0xD9]),
     )
-    .expect("live photo companion should succeed")
-    .expect("companion video should be present");
-    let (source, tmp_dir) = prepared;
+    .expect("live photo companion should succeed");
+    let (source, tmp_dir) = match prepared {
+        LiveCompanionVideo::Ready(source, tmp_dir) => (source, tmp_dir),
+        LiveCompanionVideo::Unavailable(reason) => panic!("companion should be ready: {reason}"),
+    };
     match source {
         ImportSource::LocalVideo {
             filename,
@@ -140,7 +143,7 @@ fn live_photo_companion_video_imports_mov_and_degrades_gracefully() {
     }
     let _ = std::fs::remove_dir_all(tmp_dir);
 
-    // CloudOnly degrades to Ok(None) without failing the still photo import.
+    // CloudOnly keeps the still photo import possible but surfaces an explicit retryable reason.
     let cloud = prepare_live_photo_companion_video_with(
         &item,
         Arc::new(AtomicBool::new(false)),
@@ -148,8 +151,29 @@ fn live_photo_companion_video_imports_mov_and_degrades_gracefully() {
         |_| None,
         |_, _| None,
     )
-    .expect("cloud only should gracefully degrade");
-    assert!(cloud.is_none());
+    .expect("cloud only should return an explicit unavailable result");
+    match cloud {
+        LiveCompanionVideo::Unavailable(reason) => {
+            assert!(reason.contains("iCloud"), "reason={reason}");
+        }
+        LiveCompanionVideo::Ready(..) => panic!("cloud-only companion must not be ready"),
+    }
+
+    // Failed export also reports the underlying reason instead of silently succeeding.
+    let failed = prepare_live_photo_companion_video_with(
+        &item,
+        Arc::new(AtomicBool::new(false)),
+        |_, _, _| ThumbOutcome::Failed("照片库读取被拒绝".into()),
+        |_| None,
+        |_, _| None,
+    )
+    .expect("failed companion should return an unavailable result");
+    match failed {
+        LiveCompanionVideo::Unavailable(reason) => {
+            assert_eq!(reason, "照片库读取被拒绝");
+        }
+        LiveCompanionVideo::Ready(..) => panic!("failed companion must not be ready"),
+    }
 
     // Canceled returns Err(PrepFailure::Canceled).
     let canceled = prepare_live_photo_companion_video_with(
@@ -160,6 +184,40 @@ fn live_photo_companion_video_imports_mov_and_degrades_gracefully() {
         |_, _| None,
     );
     assert!(matches!(canceled, Err(PrepFailure::Canceled)));
+}
+
+#[test]
+fn live_photo_companion_over_24mb_reports_unavailable_before_import() {
+    let item = AppleImportItem {
+        local_id: "A/L0/live-huge".into(),
+        filename: "IMG_HUGE.HEIC".into(),
+        is_video: false,
+        duration_ms: 0,
+        width: 4032,
+        height: 3024,
+    };
+    let prepared = prepare_live_photo_companion_video_with(
+        &item,
+        Arc::new(AtomicBool::new(false)),
+        |_, dest, _| {
+            let file = std::fs::File::create(dest).expect("create oversized mov");
+            file.set_len(fullfold_core::MAX_LIVE_VIDEO_BYTES + 1)
+                .expect("size oversized mov");
+            ThumbOutcome::Ready(Vec::new())
+        },
+        |_| Some(VideoMeta { duration_ms: 1000, width: 1920, height: 1080 }),
+        |_, _| None,
+    )
+    .expect("oversized companion returns explicit unavailable instead of error");
+    match prepared {
+        LiveCompanionVideo::Unavailable(reason) => {
+            assert!(
+                reason.contains("上限") && reason.contains("24MB"),
+                "reason={reason}"
+            );
+        }
+        LiveCompanionVideo::Ready(..) => panic!("超限伴生视频不得作为 Ready 交给导入"),
+    }
 }
 
 #[test]

@@ -159,21 +159,35 @@ fn validate_live_video_download(
     crate::quiet_gallery::is_video_ext(&ext).then_some(ext)
 }
 
+/// 解析捕获图片携带的实况伴生短视频的结果。
+/// 区分“未请求实况”“伴生件就绪”“已请求但失败”，失败原因用于部分成功上报而不是静默吞掉。
+#[derive(Clone, Debug)]
+pub(crate) enum LiveVideoResolution {
+    NotRequested,
+    Ready(LiveVideoBytes),
+    Failed(String),
+}
+
 /// 解析捕获图片携带的实况伴生短视频：优先浏览器内联字节，其次直链下载。
-/// 缺省或失败由调用方静默降级为普通静态图（不显示 Live 标识、不报坏视频）。
+/// 主图仍可保存为静态图，但伴生件失败必须以 `Failed` 明确上报，供界面提示与后续重试补齐。
 pub(crate) fn resolve_live_video(
     image: &CaptureImage,
     referer: Option<&str>,
-) -> Option<LiveVideoBytes> {
+) -> LiveVideoResolution {
     if let Some(raw) = image
         .live_video_data_base64
         .as_deref()
         .map(str::trim)
         .filter(|raw| !raw.is_empty())
     {
-        let (bytes, meta) = decode_inline_parts(raw).ok()?;
+        let (bytes, meta) = match decode_inline_parts(raw) {
+            Ok(value) => value,
+            Err(_) => return LiveVideoResolution::Failed("内联实况视频数据无法解码".to_string()),
+        };
         if bytes.is_empty() || bytes.len() as u64 > crate::api::MAX_LIVE_VIDEO_BYTES {
-            return None;
+            return LiveVideoResolution::Failed(
+                "内联实况视频为空或超过体积上限".to_string(),
+            );
         }
         let mut ext = live_video_mime_ext(&meta)
             .or_else(|| image.live_video_url.as_deref().and_then(live_video_ext_from_url))
@@ -181,17 +195,21 @@ pub(crate) fn resolve_live_video(
         if !crate::quiet_gallery::is_video_ext(&ext) {
             ext = "mov".to_string();
         }
-        return Some(LiveVideoBytes { bytes, ext });
+        return LiveVideoResolution::Ready(LiveVideoBytes { bytes, ext });
     }
-    let url = image
+    let Some(url) = image
         .live_video_url
         .as_deref()
         .map(str::trim)
-        .filter(|url| !url.is_empty())?;
-    let parsed = Url::parse(url).ok()?;
-    if !matches!(parsed.scheme(), "http" | "https") {
-        return None;
-    }
+        .filter(|url| !url.is_empty())
+    else {
+        return LiveVideoResolution::NotRequested;
+    };
+    let parsed = match Url::parse(url) {
+        Ok(parsed) if matches!(parsed.scheme(), "http" | "https") => parsed,
+        _ => return LiveVideoResolution::Failed("实况视频直链无效".to_string()),
+    };
+    let _ = parsed;
     let agent = crate::net::agent();
     let mut req = agent
         .get(url)
@@ -204,9 +222,13 @@ pub(crate) fn resolve_live_video(
             }
         }
     }
-    let response = req.call().ok()?;
-    if !(200..300).contains(&response.status()) {
-        return None;
+    let response = match req.call() {
+        Ok(response) => response,
+        Err(_) => return LiveVideoResolution::Failed("实况视频下载请求失败".to_string()),
+    };
+    let status = response.status();
+    if !(200..300).contains(&status) {
+        return LiveVideoResolution::Failed(format!("实况视频下载返回 HTTP {status}"));
     }
     let content_type = response.header("content-type").map(str::to_string);
     if response
@@ -214,16 +236,24 @@ pub(crate) fn resolve_live_video(
         .and_then(|value| value.trim().parse::<u64>().ok())
         .is_some_and(|length| length > crate::api::MAX_LIVE_VIDEO_BYTES)
     {
-        return None;
+        return LiveVideoResolution::Failed("实况视频超过体积上限".to_string());
     }
     let mut bytes = Vec::new();
-    response
+    if response
         .into_reader()
         .take(crate::api::MAX_LIVE_VIDEO_BYTES + 1)
         .read_to_end(&mut bytes)
-        .ok()?;
-    let ext = validate_live_video_download(&bytes, content_type.as_deref(), url)?;
-    Some(LiveVideoBytes { bytes, ext })
+        .is_err()
+    {
+        return LiveVideoResolution::Failed("实况视频下载中断".to_string());
+    }
+    if bytes.len() as u64 > crate::api::MAX_LIVE_VIDEO_BYTES {
+        return LiveVideoResolution::Failed("实况视频超过体积上限".to_string());
+    }
+    let Some(ext) = validate_live_video_download(&bytes, content_type.as_deref(), url) else {
+        return LiveVideoResolution::Failed("实况视频响应不是有效视频".to_string());
+    };
+    LiveVideoResolution::Ready(LiveVideoBytes { bytes, ext })
 }
 
 /// 从失败列表里剔除「只在快照背景图 / 视频封面角色中出现」的 URL。

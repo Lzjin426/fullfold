@@ -461,7 +461,35 @@ function answerIdFromUrl(url: string): string | null {
   return match ? match[1] : null;
 }
 
-/** 解析问题页 / 回答页 / 专栏正文模型；找不到正文返回 null。 */
+function normalizeZhihuAnswerId(raw: string | null): string | null {
+  const value = (raw ?? '').trim();
+  if (!value) return null;
+  const match = value.match(/^(?:answer[-_]?)?(\d+)$/i);
+  return match ? match[1] : null;
+}
+
+/** 回答容器的稳定身份：itemid / name(answer_123) / data-answer-id / data-aid / data-id / id。 */
+function zhihuAnswerItemId(item: Element): string | null {
+  for (const attr of ['itemid', 'data-answer-id', 'data-aid', 'data-id', 'name', 'id']) {
+    const id = normalizeZhihuAnswerId(item.getAttribute(attr));
+    if (id) return id;
+  }
+  return null;
+}
+
+/** 正文回答 RichText 候选：排除问题描述、评论与推荐流。 */
+function answerRichTextCandidates(doc: Document): Element[] {
+  return Array.from(
+    doc.querySelectorAll(
+      '.AnswerItem .RichText, .QuestionAnswer-content .RichText, main .RichText',
+    ),
+  ).filter(
+    (el) =>
+      !el.closest('.QuestionRichText, .Comments-container, .Comment, .Recommendations, .Recommendation, .Post-RichTextContainer'),
+  );
+}
+
+/** 解析问题页 / 回答页 / 专栏正文模型；找不到正文或单条回答无法确认身份返回 null。 */
 export function parseZhihuContent(doc: Document, pageUrl: string): ZhihuContent | null {
   const kind = zhihuPageKind(pageUrl);
   if (!kind) return null;
@@ -496,34 +524,73 @@ export function parseZhihuContent(doc: Document, pageUrl: string): ZhihuContent 
   const targetId = kind === 'answer' ? answerIdFromUrl(pageUrl) : null;
   const items = Array.from(doc.querySelectorAll('.List-item.AnswerItem, .AnswerItem'));
   const answers: ZhihuAnswerBlock[] = [];
-  for (const item of items) {
-    const content = item.querySelector('.RichText');
-    if (!content) continue;
-    if (targetId) {
-      const itemId = item.getAttribute('itemid') ?? item.getAttribute('name') ?? '';
-      if (itemId && itemId !== targetId) continue;
-    }
-    answers.push({
-      author: textOf(item.querySelector('.AuthorInfo-name')) || null,
-      authorAvatarUrl: zhihuAvatarUrl(
-        item.querySelector('.AuthorInfo') ?? item,
-        doc.baseURI || pageUrl,
-      ),
-      publishedAt: zhihuDate(textOf(item.querySelector('.ContentItem-time'))),
-      content,
-    });
-    if (answers.length >= MAX_ZHIHU_ANSWERS) break;
-  }
-  if (answers.length === 0) {
-    // 改版后个别回答页不再套 AnswerItem：整页只有一个 RichText 时直接用它。
-    const single = doc.querySelector('.QuestionAnswer-content .RichText, main .RichText');
-    if (single) {
+  if (targetId) {
+    // 单条回答页：只接受稳定身份与 URL 目标一致的容器；无身份或别人的候选一律不猜。
+    for (const item of items) {
+      if (zhihuAnswerItemId(item) !== targetId) continue;
+      const content = item.querySelector('.RichText');
+      if (!content) continue;
       answers.push({
-        author: null,
-        authorAvatarUrl: zhihuAvatarUrl(doc.querySelector('.AuthorInfo') ?? single, doc.baseURI || pageUrl),
-        publishedAt: null,
-        content: single,
+        author: textOf(item.querySelector('.AuthorInfo-name')) || null,
+        authorAvatarUrl: zhihuAvatarUrl(
+          item.querySelector('.AuthorInfo') ?? item,
+          doc.baseURI || pageUrl,
+        ),
+        publishedAt: zhihuDate(textOf(item.querySelector('.ContentItem-time'))),
+        content,
       });
+      break;
+    }
+    if (answers.length === 0) {
+      // 兜底只适用于确实只有一个回答正文且不存在其它带身份回答的页面；多回答绝不取第一个。
+      const candidates = answerRichTextCandidates(doc);
+      const otherIdentified = items.some((item) => {
+        const id = zhihuAnswerItemId(item);
+        return id !== null && id !== targetId;
+      });
+      if (candidates.length === 1 && !otherIdentified) {
+        const single = candidates[0]!;
+        answers.push({
+          author: textOf(doc.querySelector('.AnswerItem .AuthorInfo-name, .AuthorInfo-name')) || null,
+          authorAvatarUrl: zhihuAvatarUrl(
+            doc.querySelector('.AnswerItem .AuthorInfo, .AuthorInfo') ?? single,
+            doc.baseURI || pageUrl,
+          ),
+          publishedAt: zhihuDate(textOf(doc.querySelector('.AnswerItem .ContentItem-time, .ContentItem-time'))),
+          content: single,
+        });
+      }
+    }
+  } else {
+    for (const item of items) {
+      const content = item.querySelector('.RichText');
+      if (!content) continue;
+      answers.push({
+        author: textOf(item.querySelector('.AuthorInfo-name')) || null,
+        authorAvatarUrl: zhihuAvatarUrl(
+          item.querySelector('.AuthorInfo') ?? item,
+          doc.baseURI || pageUrl,
+        ),
+        publishedAt: zhihuDate(textOf(item.querySelector('.ContentItem-time'))),
+        content,
+      });
+      if (answers.length >= MAX_ZHIHU_ANSWERS) break;
+    }
+    if (answers.length === 0) {
+      // 改版后个别问题页不再套 AnswerItem：只有整页唯一回答正文时才兜底。
+      const candidates = answerRichTextCandidates(doc);
+      if (candidates.length === 1) {
+        const single = candidates[0]!;
+        answers.push({
+          author: textOf(doc.querySelector('.AuthorInfo-name')) || null,
+          authorAvatarUrl: zhihuAvatarUrl(
+            doc.querySelector('.AuthorInfo') ?? single,
+            doc.baseURI || pageUrl,
+          ),
+          publishedAt: null,
+          content: single,
+        });
+      }
     }
   }
   const title = zhihuTitle(doc, t('知乎'));
@@ -732,7 +799,13 @@ export const zhihuSiteAdapter: SiteAdapter = {
     if (!kind) return { ok: false, error: t('不是可识别的知乎内容页。') };
     const content = parseZhihuContent(doc, url);
     if (!content || content.answers.length === 0) {
-      return { ok: false, error: t('没能读取到知乎正文，请等页面加载完成后再试。') };
+      return {
+        ok: false,
+        error:
+          kind === 'answer'
+            ? t('没能确认目标回答的身份（可能页面结构变化或回答未加载），请稍后重试。')
+            : t('没能读取到知乎正文，请等页面加载完成后再试。'),
+      };
     }
     const article = renderZhihuArticle(doc, url, content);
     try {

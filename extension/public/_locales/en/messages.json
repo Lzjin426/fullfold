@@ -2365,5 +2365,17 @@
     "v10DisconnectedRepair": {
         "message": "This browser has been disconnected. Reconnect to {0}.",
         "description": "Disconnect browser pairing"
+    },
+    "offlineQueueFailedPrefix": {
+        "message": "Offline queue failed: local storage is full. Open the desktop app or free some space and try again.",
+        "description": "Offline queue and Zhihu identity recovery"
+    },
+    "offlineQueueStorageFailed": {
+        "message": "Offline queue failed: local storage is full or not writable ({0}). Try again later or open the desktop app first.",
+        "description": "Offline queue and Zhihu identity recovery"
+    },
+    "zhihuAnswerIdentityUnconfirmed": {
+        "message": "Could not confirm the target answer's identity (the page structure may have changed or the answer has not loaded). Please try again later.",
+        "description": "Offline queue and Zhihu identity recovery"
     }
 }

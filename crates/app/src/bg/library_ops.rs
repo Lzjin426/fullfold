@@ -255,6 +255,9 @@ impl Worker {
                     result,
                 });
             }
+            Job::TrashTracked { ids, request_id } => {
+                self.run_tracked_trash_op(false, ids, request_id);
+            }
             Job::Restore(ids) => {
                 let result = match &self.backend {
                     Some(b) => b.restore(&ids).map_err(err),
@@ -264,6 +267,9 @@ impl Worker {
                     what: "restore",
                     result,
                 });
+            }
+            Job::RestoreTracked { ids, request_id } => {
+                self.run_tracked_trash_op(true, ids, request_id);
             }
             Job::Purge(ids) => {
                 let (library_root, deleted, failed, error) = match &self.backend {

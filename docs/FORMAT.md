@@ -50,9 +50,9 @@
 - **必填字段**：`id`（`cap_` + 26 位 ULID 风格小写串）、`title`、`added_at`（RFC3339，目录路径由它推导）、`original_filename`、`ext`、`bytes`、`width`、`height`、`sha256`。
 - **常用字段与默认值**（缺省均兼容旧库零迁移）：
   - 组织：`kind`（`image`｜`article`｜`video`，非法/缺失按 `image`）、`status`（`inbox`｜`filed`｜`archived`，缺失按 `filed`）、`note`、`tags`（小写去重排序）、`folders`（`FolderId` 数组，自动去重）、`favorite`、`read`、`read_progress`（0.0–1.0）、`deleted_at`（RFC3339 或 null）。
-  - 媒体：`palette`（最多 8 个 `#RRGGBB`）、`palette_version`（0=旧算法，后台回填当前版本）、`source_path`、`source_url`、`author`、`published_at`、`excerpt`、`reading_min`、`duration_ms`、`expected_bytes`、`platform`、`media_url`、`video_file`、`videos[]`、`cover`、`inline_images[]`（`path`/`width`/`height`，宽高必须为真实像素）、`image_widths`（正文图片宽度百分比）、`render`、`site_icon`、`author_avatar`、`exif`（相机参数兜底）。
+  - 媒体：`palette`（最多 8 个 `#RRGGBB`）、`palette_version`（0=旧算法，后台回填当前版本）、`source_path`、`source_url`、`author`、`published_at`、`excerpt`、`reading_min`、`duration_ms`、`expected_bytes`、`platform`、`media_url`、`video_file`、`videos[]`、`cover`、`cover_derived`（true 表示 `cover` 是视频 poster 的内容寻址派生文件 `files/cover-<sha256前12>.<ext>`，重抓随 poster 更新并清理旧派生文件）、`inline_images[]`（`path`/`width`/`height`，宽高必须为真实像素）、`image_widths`（正文图片宽度百分比）、`render`、`site_icon`、`author_avatar`、`exif`（相机参数兜底）。
   - 标注与质量：`highlights[]`（字节偏移 `start`/`end`、`quote`、8 色 `color`、`style`、`note`、`created_at`、`prefix`/`suffix`）、`image_notes[]`（`x`/`y` 归一化 0.01–0.99、`text` ≤ 800 字）、`video_notes[]`（`video_id` 缺省归 `v0`、`at_ms`、`text`）、`rating`（0 不落盘，1–5；写入 >5 拒绝，读取钳制到 5）、`sources[]`（`ItemSourceRef{library_id,article_id,dest}`）、`failed_images[]`、`failed_images_dismissed`。
-  - 视频（schema 2）：`videos[]` 是真相源，每条含 `id`（`v1`…，旧条目合成 `v0`）、`page_url`、`media_url`、`platform`、`poster`、`file`、`duration_ms`、`width`、`height`、`bytes`、`expected_bytes`、`is_gif`；无 `videos` 的旧视频条目由 `Item::effective_videos` 按单槽字段合成 `v0`（沿用 `files/original.mp4` 兼容槽）。秒存只写封面与元数据，不自动下载。
+  - 视频（schema 2）：`videos[]` 是真相源，每条含 `id`（`v1`…，旧条目合成 `v0`）、`source_key`（`platform:origin+pathname`，优先 `media_url`、否则 `poster`；旧条目缺省）、`page_url`、`media_url`、`platform`、`poster`、`file`、`duration_ms`、`width`、`height`、`bytes`、`expected_bytes`、`is_gif`；无 `videos` 的旧视频条目由 `Item::effective_videos` 按单槽字段合成 `v0`（沿用 `files/original.mp4` 兼容槽）。秒存只写封面与元数据，不自动下载。
   - 实况照片：可选 `is_live_photo`（缺省 false）与 `live_photo_video`（如 `files/live.mov`）；维护打开库时会把旧版拆分的「静态图 + `#live-video` 伴生条目」合并为一条并备份索引（只读打开跳过迁移）。
   - Quiet 关联（仅文章）：可选 `quiet_doc{library,library_path,path,last_rev,last_synced_at,synced_note_ids[],pending[],pending_remote_rev,comment_ids{},excluded_note_ids[]}`，不提升 schema；`pending[]` 最多 500 条。
   - 模板：可选 `template`（购物/选型/表格剪藏模板，缺省按普通正文）。
@@ -115,3 +115,9 @@
 2. 更高版本 `item.json` / `library.json` 必须拒读（`Unsupported`），不得静默跳过或覆盖。
 3. 派生索引 schema 变化由打开时自动重建兜底；历史代际夹具见 `crates/core/tests/fixtures/legacy_libraries/` 与 `legacy_upgrade_baseline.rs`。
 4. 仓库内置 100% 合成轻样本库 `shared-mock/` 是格式活样例（含中英文图片/文章/视频/标注/文件夹/标签），修改格式后同步刷新并以 `python3 scripts/shared_mock.py --check` 校验。
+
+## 12. 重抓原子提交、封面派生与迁移恢复
+
+- **重抓原子提交**：覆盖式重抓先在同一卷的 `.fullfold/recapture-stage-<stamp>/` 组装并校验完整新版本（含旧 `files/` 副本与新资源/正文/快照/元数据），校验通过后以目录切换提交；`.fullfold/recapture.journal` 与 `.recapture-prev-<stamp>/` 保留上一版指针，备份包含完整 `files/` 与 `record.json`。journal（`format: 2`）记录待提交 `content.md` 与 `item.json` 的哈希（`content_sha256` / `item_sha256`）及 `had_old_files`；恢复时只有两者都与当前文件一致才判定已提交，缺判据的旧 journal 保守按未提交回滚。回滚失败（删除/改名失败或 `files` 非目录）保留 journal、prev 与 stage 供下次重试，成功或确认已提交后才删除 journal。维护打开自动回滚未完成交换，只读打开不动任何文件；提交后的正文与摘要重建搜索索引。
+- **视频稳定身份**：扩展生成 `videos[].source_key`（见 `item.json`）；核心重抓按 `source_key` 匹配旧视频，旧条目无 `source_key` 时才回退规范化 `media_url`。无法匹配的旧视频保留旧 ID、文件与 notes；未知新视频分配不冲突的新 `vN`，并单遍重写正文 `<video data-ff-id>`；顺序只决定排版。
+- **实况照片迁移**：完整原条目先备份到 `.fullfold/backups/live-photo-migration-<stamp>/`（含 `record.json`），旧视频目录移入同备份的 `legacy/<id>/` 后再合并；备注按内容与身份逐条合并，冲突保留不丢，记录可支持重跑。旧版已入库且超过 24MB 的伴生视频跳过迁移并保留原拆分条目与文件（可诊断告警），迁移内部失败也不会阻断图库打开；新导入仍执行 24MB 上限校验并回报部分失败。

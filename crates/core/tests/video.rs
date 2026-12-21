@@ -1430,6 +1430,7 @@ fn refresh_keeps_downloaded_videos_and_local_posters() {
         }],
         videos: vec![AttachedVideoPayload {
             id: Some("v1".into()),
+            source_key: Some("generic:https://example.com/video-v1.mp4".into()),
             page_url: "https://example.com/post".into(),
             poster_data_base64: Some(png_data_url()),
             platform: Some("generic".into()),
@@ -1504,4 +1505,299 @@ fn refresh_keeps_downloaded_videos_and_local_posters() {
         "实际封面路径和尺寸必须进 inline_images：{:?}",
         item.inline_images
     );
+}
+
+
+/// 重抓按稳定来源身份而不是 v1/v2 出场顺序继承文件、封面与视频笔记；
+/// 认不出的新视频分配新 ID，未匹配的旧视频保留为旧版资源。
+#[test]
+fn recapture_matches_videos_by_source_identity_and_keeps_legacy_videos() {
+    fullfold_core::video::allow_loopback_media_for_tests();
+    use fullfold_core::{
+        AttachedVideoPayload, CaptureArticle, CaptureKind, CapturePayload, CaptureSource, Patch,
+        VideoNote,
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let backend = Fullfold::open(tmp.path().join("library")).unwrap();
+    let (addr_a, server_a) = spawn_fixed_http(200, "video/mp4", mp4_body(b'A'));
+    let (addr_b, server_b) = spawn_fixed_http(200, "video/mp4", mp4_body(b'B'));
+    let url_a = format!("{addr_a}/a.mp4");
+    let url_b = format!("{addr_b}/b.mp4");
+    let key_a = "x:https://video.example/a.mp4";
+    let key_b = "x:https://video.example/b.mp4";
+    let payload = |refresh: bool, swapped: bool, with_posters: bool| CapturePayload {
+        refresh,
+        kind: CaptureKind::Article,
+        source: CaptureSource {
+            url: "https://example.com/reorder".into(),
+            title: "视频换序".into(),
+            ..Default::default()
+        },
+        article: Some(CaptureArticle {
+            markdown: "<video data-ff-id=\"v1\"></video>\n\n<video data-ff-id=\"v2\"></video>"
+                .into(),
+            text: "视频换序".into(),
+            ..Default::default()
+        }),
+        videos: if swapped {
+            vec![
+                // 位置互换后扩展仍按新顺序写 v1/v2：B 在前、A 在后。
+                AttachedVideoPayload {
+                    id: Some("v1".into()),
+                    source_key: Some(key_b.into()),
+                    page_url: "https://example.com/reorder".into(),
+                    media_url: Some(url_b.clone()),
+                    poster_data_base64: with_posters.then(png_data_url),
+                    platform: Some("x".into()),
+                    duration_ms: Some(2_000),
+                    ..Default::default()
+                },
+                AttachedVideoPayload {
+                    id: Some("v2".into()),
+                    source_key: Some(key_a.into()),
+                    page_url: "https://example.com/reorder".into(),
+                    media_url: Some(url_a.clone()),
+                    poster_data_base64: with_posters.then(png_data_url),
+                    platform: Some("x".into()),
+                    duration_ms: Some(1_000),
+                    ..Default::default()
+                },
+            ]
+        } else {
+            vec![
+                AttachedVideoPayload {
+                    id: Some("v1".into()),
+                    source_key: Some(key_a.into()),
+                    page_url: "https://example.com/reorder".into(),
+                    media_url: Some(url_a.clone()),
+                    poster_data_base64: with_posters.then(png_data_url),
+                    platform: Some("x".into()),
+                    duration_ms: Some(1_000),
+                    ..Default::default()
+                },
+                AttachedVideoPayload {
+                    id: Some("v2".into()),
+                    source_key: Some(key_b.into()),
+                    page_url: "https://example.com/reorder".into(),
+                    media_url: Some(url_b.clone()),
+                    poster_data_base64: with_posters.then(png_data_url),
+                    platform: Some("x".into()),
+                    duration_ms: Some(2_000),
+                    ..Default::default()
+                },
+            ]
+        },
+        ..Default::default()
+    };
+    let first = backend.save_capture(&payload(false, false, true), &mut |_| {}).unwrap();
+    let id = first.items[0].clone();
+    let cancel = AtomicBool::new(false);
+    for vid in ["v1", "v2"] {
+        backend
+            .download_video_at(
+                &id,
+                vid,
+                &fake_tools(),
+                &VideoDownloadOptions::default(),
+                &cancel,
+                &mut |_| {},
+            )
+            .unwrap();
+    }
+    server_a.join().unwrap();
+    server_b.join().unwrap();
+    backend
+        .patch(
+            &id,
+            &Patch {
+                video_notes: Some(vec![
+                    VideoNote {
+                        id: "mn_a".into(),
+                        video_id: "v1".into(),
+                        at_ms: 100,
+                        text: "视频 A 笔记".into(),
+                        created_at: 1,
+                        updated_at: 0,
+                    },
+                    VideoNote {
+                        id: "mn_b".into(),
+                        video_id: "v2".into(),
+                        at_ms: 200,
+                        text: "视频 B 笔记".into(),
+                        created_at: 2,
+                        updated_at: 0,
+                    },
+                ]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    // 刷新时位置互换：payload 按新顺序仍写 v1=B、v2=A。
+    let swapped = backend
+        .save_capture(&payload(true, true, false), &mut |_| {})
+        .unwrap();
+    assert_eq!(swapped.duplicates, 1);
+    let item = backend.item(&id).unwrap();
+    assert_eq!(item.videos.len(), 2);
+    let video_a = item
+        .videos
+        .iter()
+        .find(|video| video.source_key.as_deref() == Some(key_a))
+        .expect("视频 A 必须保留");
+    let video_b = item
+        .videos
+        .iter()
+        .find(|video| video.source_key.as_deref() == Some(key_b))
+        .expect("视频 B 必须保留");
+    assert_eq!(video_a.id, "v1", "匹配到的旧视频沿用原 ID");
+    assert_eq!(video_b.id, "v2");
+    assert_eq!(video_a.file.as_deref(), Some("files/videos/v1.mp4"));
+    assert_eq!(video_b.file.as_deref(), Some("files/videos/v2.mp4"));
+    assert_eq!(video_a.poster.as_deref(), Some("files/videos/v1.png"));
+    assert_eq!(video_b.poster.as_deref(), Some("files/videos/v2.png"));
+    let files = item_files_dir(&backend, &id);
+    assert_eq!(fs::read(files.join("videos/v1.mp4")).unwrap(), mp4_body(b'A'));
+    assert_eq!(fs::read(files.join("videos/v2.mp4")).unwrap(), mp4_body(b'B'));
+    let content = fs::read_to_string(files.join("content.md")).unwrap();
+    let pos_b = content.find("data-ff-id=\"v2\"").expect("B 现在排第一，正文标签应改成 v2");
+    let pos_a = content.find("data-ff-id=\"v1\"").expect("A 现在排第二，正文标签应改成 v1");
+    assert!(pos_b < pos_a, "标签顺序必须随新正文顺序：{content}");
+    assert_eq!(
+        item.video_notes
+            .iter()
+            .find(|note| note.video_id == "v1")
+            .map(|note| note.text.as_str()),
+        Some("视频 A 笔记"),
+        "视频笔记必须仍跟原视频 ID"
+    );
+    assert_eq!(
+        item.video_notes
+            .iter()
+            .find(|note| note.video_id == "v2")
+            .map(|note| note.text.as_str()),
+        Some("视频 B 笔记")
+    );
+
+    // 页面换成认不出的新视频 C：不得复用 A 的槽位资源，A/B 保留为旧版资源。
+    let mut new_payload = payload(true, false, false);
+    new_payload.article = Some(CaptureArticle {
+        markdown: "<video data-ff-id=\"v1\"></video>".into(),
+        text: "只剩新视频".into(),
+        ..Default::default()
+    });
+    new_payload.videos = vec![AttachedVideoPayload {
+        id: Some("v1".into()),
+        source_key: Some("x:https://video.example/c.mp4".into()),
+        page_url: "https://example.com/reorder".into(),
+        media_url: Some("https://video.example/c.mp4".into()),
+        platform: Some("x".into()),
+        ..Default::default()
+    }];
+    let refreshed = backend.save_capture(&new_payload, &mut |_| {}).unwrap();
+    assert_eq!(refreshed.duplicates, 1);
+    let item = backend.item(&id).unwrap();
+    assert_eq!(item.videos.len(), 3, "未匹配的旧视频必须保留：{:?}", item.videos);
+    let new_video = item
+        .videos
+        .iter()
+        .find(|video| video.source_key.as_deref() == Some("x:https://video.example/c.mp4"))
+        .expect("新视频 C 必须存在");
+    assert_ne!(new_video.id, "v1");
+    assert_ne!(new_video.id, "v2");
+    assert!(new_video.file.is_none(), "新视频不得继承旧文件的播放路径");
+    assert!(new_video.poster.is_none(), "新视频不得继承旧视频封面");
+    let old_a = item
+        .videos
+        .iter()
+        .find(|video| video.source_key.as_deref() == Some(key_a))
+        .unwrap();
+    let old_b = item
+        .videos
+        .iter()
+        .find(|video| video.source_key.as_deref() == Some(key_b))
+        .unwrap();
+    assert_eq!((old_a.id.as_str(), old_a.file.as_deref()), ("v1", Some("files/videos/v1.mp4")));
+    assert_eq!((old_b.id.as_str(), old_b.file.as_deref()), ("v2", Some("files/videos/v2.mp4")));
+    assert_eq!(fs::read(files.join("videos/v1.mp4")).unwrap(), mp4_body(b'A'));
+    assert_eq!(fs::read(files.join("videos/v2.mp4")).unwrap(), mp4_body(b'B'));
+    let content = fs::read_to_string(files.join("content.md")).unwrap();
+    assert!(
+        content.contains(&format!("data-ff-id=\"{}\"", new_video.id)),
+        "新正文标签必须改成分配的新 ID：{content}"
+    );
+    assert!(!content.contains("data-ff-id=\"v1\">"), "{content}");
+    assert!(item.video_notes.iter().any(|n| n.video_id == "v1" && n.text == "视频 A 笔记"));
+    assert!(item.video_notes.iter().any(|n| n.video_id == "v2" && n.text == "视频 B 笔记"));
+}
+
+/// 视频封面派生到列表封面使用内容寻址文件：换封面后引用、尺寸、配色与字节一起更新。
+#[test]
+fn refresh_replaces_derived_video_cover_with_new_content_and_dimensions() {
+    use fullfold_core::{
+        AttachedVideoPayload, CaptureArticle, CaptureKind, CapturePayload, CaptureSource,
+    };
+    fn colored_png(width: u32, height: u32, rgba: [u8; 4]) -> String {
+        let mut bytes = Vec::new();
+        let pixels: Vec<u8> = (0..(width * height)).flat_map(|_| rgba).collect();
+        image::codecs::png::PngEncoder::new(&mut bytes)
+            .write_image(&pixels, width, height, image::ExtendedColorType::Rgba8)
+            .unwrap();
+        format!("data:image/png;base64,{}", base64(&bytes))
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let backend = Fullfold::open(tmp.path().join("library")).unwrap();
+    let make_payload = |refresh: bool, poster: String| CapturePayload {
+        refresh,
+        kind: CaptureKind::Article,
+        source: CaptureSource {
+            url: "https://example.com/only-video".into(),
+            title: "纯视频文章".into(),
+            ..Default::default()
+        },
+        article: Some(CaptureArticle {
+            markdown: "<video data-ff-id=\"v1\"></video>".into(),
+            text: "正文".into(),
+            ..Default::default()
+        }),
+        videos: vec![AttachedVideoPayload {
+            id: Some("v1".into()),
+            source_key: Some("x:https://video.example/only.mp4".into()),
+            page_url: "https://example.com/only-video".into(),
+            poster_data_base64: Some(poster),
+            platform: Some("x".into()),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let first_poster = colored_png(2, 1, [220, 30, 30, 255]);
+    let saved = backend
+        .save_capture(&make_payload(false, first_poster), &mut |_| {})
+        .unwrap();
+    let id = saved.items[0].clone();
+    let before = backend.item(&id).unwrap();
+    let before_cover = before.cover.clone().expect("应生成派生封面");
+    let files = item_files_dir(&backend, &id);
+    let item_root = files.parent().unwrap().to_path_buf();
+    let before_bytes = fs::read(item_root.join(&before_cover)).unwrap();
+    assert_eq!((before.width, before.height), (2, 1));
+    assert!(before_cover.starts_with("files/cover-"), "{before_cover}");
+
+    let second_poster = colored_png(3, 2, [20, 90, 230, 255]);
+    let refreshed = backend
+        .save_capture(&make_payload(true, second_poster), &mut |_| {})
+        .unwrap();
+    assert_eq!(refreshed.duplicates, 1);
+    let after = backend.item(&id).unwrap();
+    let after_cover = after.cover.clone().expect("仍应有派生封面");
+    assert_ne!(after_cover, before_cover, "新封面必须使用新的内容寻址派生文件");
+    assert_eq!((after.width, after.height), (3, 2), "尺寸必须对应新封面");
+    let after_bytes = fs::read(item_root.join(&after_cover)).unwrap();
+    assert_ne!(after_bytes, before_bytes, "派生封面字节必须更新");
+    let decoded = image::load_from_memory(&after_bytes).unwrap();
+    assert_eq!((decoded.width(), decoded.height()), (3, 2));
+    assert!(!item_root.join(&before_cover).exists(), "旧派生封面应随替换清理");
+    let content = fs::read_to_string(files.join("content.md")).unwrap();
+    assert!(content.contains("data-ff-id=\"v1\""));
+    assert!(files.join("videos/v1.png").is_file());
 }

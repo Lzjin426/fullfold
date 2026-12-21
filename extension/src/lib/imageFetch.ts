@@ -1,7 +1,7 @@
 import type { CapturePayload } from './types';
 
-const MAX_INLINE_IMAGE_BYTES = 12 * 1024 * 1024;
-const MAX_TOTAL_BASE64_BYTES = 36 * 1024 * 1024;
+export const MAX_INLINE_IMAGE_BYTES = 12 * 1024 * 1024;
+export const MAX_TOTAL_BASE64_BYTES = 36 * 1024 * 1024;
 /** 实况照片伴生短视频字节上限；与核心库 MAX_LIVE_VIDEO_BYTES 保持一致。 */
 export const MAX_LIVE_VIDEO_BYTES = 24 * 1024 * 1024;
 const LIVE_VIDEO_FETCH_TIMEOUT_MS = 30_000;
@@ -525,10 +525,140 @@ function modernMimeFor(mime: string, detected: SniffedImageFormat | null): strin
   return null;
 }
 
+/**
+ * 下载 / 转码 / 编码共用的在途字节预算：按 base64 结果字符数计账。
+ * 每读到一块响应字节就先按编码后体积预占，完成编码后再按真实结果结算；
+ * 任何并发请求都不能让总内存越过上限。
+ */
+export class InFlightByteBudget {
+  private committed = 0;
+  private reserved = 0;
+
+  constructor(private readonly limit: number = MAX_TOTAL_BASE64_BYTES) {}
+
+  /** 预占一块即将进入内存的响应字节按 base64 放大后的额度。 */
+  reserveEncoded(rawBytes: number): boolean {
+    const cost = Math.ceil(rawBytes / 3) * 4;
+    if (cost <= 0) return true;
+    if (this.committed + this.reserved + cost > this.limit) return false;
+    this.reserved += cost;
+    return true;
+  }
+
+  /** 释放一笔预占额度（下载失败/取消时回收）。 */
+  release(reservedCost: number): void {
+    this.reserved = Math.max(0, this.reserved - reservedCost);
+  }
+
+  /** 用真实最终 data URL 开销替换预占额度；超出上限返回 false 并释放预占。 */
+  settle(reservedCost: number, finalCost: number): boolean {
+    this.reserved = Math.max(0, this.reserved - reservedCost);
+    if (finalCost <= 0 || this.committed + finalCost > this.limit) return false;
+    this.committed += finalCost;
+    return true;
+  }
+
+  get used(): number {
+    return this.committed;
+  }
+
+  get inFlight(): number {
+    return this.reserved;
+  }
+}
+
+interface BoundedReadResult {
+  bytes?: Uint8Array;
+  /** 本次已向共享预算预占的 base64 额度；成功时必须由调用方 settle/release。 */
+  reservedCost?: number;
+  tooLarge?: boolean;
+  budgetExceeded?: boolean;
+  readError?: boolean;
+}
+
+function encodedCost(rawBytes: number): number {
+  return Math.ceil(rawBytes / 3) * 4;
+}
+
+/** 流式读取响应正文：只保留已读块，累计超限或预算不足立刻 cancel 流，绝不读完整个大响应。 */
+async function readResponseBytesBounded(
+  res: Response,
+  maxRawBytes: number,
+  budget: InFlightByteBudget,
+): Promise<BoundedReadResult> {
+  const body = res.body;
+  if (!body || typeof body.getReader !== 'function') {
+    // 极端运行时无流：仍按硬上限判断，避免无界 arrayBuffer。
+    if (typeof res.arrayBuffer !== 'function') return { readError: true };
+    try {
+      const buf = await res.arrayBuffer();
+      if (buf.byteLength > maxRawBytes) return { tooLarge: true };
+      if (!budget.reserveEncoded(buf.byteLength)) return { budgetExceeded: true };
+      return {
+        bytes: new Uint8Array(buf),
+        reservedCost: encodedCost(buf.byteLength),
+      };
+    } catch {
+      return { readError: true };
+    }
+  }
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  let reserved = 0;
+  let keepReservation = false;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      const next = total + value.byteLength;
+      if (next > maxRawBytes) {
+        try {
+          await reader.cancel();
+        } catch {
+          // ignore
+        }
+        return { tooLarge: true };
+      }
+      if (!budget.reserveEncoded(value.byteLength)) {
+        try {
+          await reader.cancel();
+        } catch {
+          // ignore
+        }
+        return { budgetExceeded: true };
+      }
+      reserved += encodedCost(value.byteLength);
+      total = next;
+      chunks.push(value);
+    }
+    if (total === 0) return { bytes: new Uint8Array(0), reservedCost: 0 };
+    const merged = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      merged.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    keepReservation = true;
+    return { bytes: merged, reservedCost: reserved };
+  } catch {
+    return { readError: true };
+  } finally {
+    if (!keepReservation) budget.release(reserved);
+    try {
+      reader.releaseLock();
+    } catch {
+      // ignore
+    }
+  }
+}
+
 async function fetchOneImageOutcomeOnce(
   url: string,
   doFetch: typeof fetch,
   transcodeDeps: TranscodeDeps,
+  budget: InFlightByteBudget,
 ): Promise<FetchOutcome> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
@@ -541,35 +671,51 @@ async function fetchOneImageOutcomeOnce(
     // 超 12MB 不读进内存：主图交给桌面端直连下载（保留原图）；降级候选则跳过。
     const declared = Number(res.headers.get('content-length') ?? 0);
     if (Number.isFinite(declared) && declared > MAX_INLINE_IMAGE_BYTES) return { kind: 'too_large' };
-    const blob = await res.blob();
-    if (blob.size === 0) return { kind: 'failed', reason: 'empty_body' };
-    if (blob.size > MAX_INLINE_IMAGE_BYTES) return { kind: 'too_large' };
-    const mime = (blob.type || res.headers.get('content-type') || '').toLowerCase();
-    if (mime.includes('text/html') || mime.includes('application/json')) {
+    const responseMime = (res.headers.get('content-type') || '').toLowerCase();
+    if (responseMime.includes('text/html') || responseMime.includes('application/json')) {
       return { kind: 'failed', reason: 'not_image' };
     }
-    // Content-Type 不可信（AVIF 常被写成 octet-stream）：再嗅一次文件头。
-    const head = await readMagicBytes(blob);
-    const detected = sniffImageFormat(head);
-    if (shouldTranscodeImage(mime, head)) {
-      const preview = await transcodeImageBlob(blob, transcodeDeps);
-      if (!preview || preview.size === 0 || preview.size > MAX_INLINE_IMAGE_BYTES) {
-        // 浏览器无法为现代格式生成独立预览：不能覆盖原图或谎报成功，交给上层降级/如实失败。
-        return { kind: 'failed', reason: 'preview_unavailable' };
-      }
-      const originalMime =
-        modernMimeFor(mime, detected) ||
-        (mime.startsWith('image/') ? mime : 'image/avif');
-      const previewMime = preview.type.startsWith('image/') ? preview.type : undefined;
-      return {
-        kind: 'data',
-        data: {
+    const bounded = await readResponseBytesBounded(res, MAX_INLINE_IMAGE_BYTES, budget);
+    if (bounded.tooLarge) return { kind: 'too_large' };
+    if (bounded.budgetExceeded) return { kind: 'failed', reason: 'budget_exceeded' };
+    if (bounded.readError || !bounded.bytes) return { kind: 'failed', reason: 'network_error' };
+    if (bounded.bytes.byteLength === 0) return { kind: 'failed', reason: 'empty_body' };
+    const reservedCost = bounded.reservedCost ?? 0;
+    const mime = responseMime.split(';')[0]!.trim().toLowerCase();
+    const blob = new Blob([bounded.bytes as BlobPart], {
+      type: mime || 'application/octet-stream',
+    });
+    try {
+      // Content-Type 不可信（AVIF 常被写成 octet-stream）：再嗅一次文件头。
+      const head = await readMagicBytes(blob);
+      const detected = sniffImageFormat(head);
+      let data: FetchedImageData;
+      if (shouldTranscodeImage(mime, head)) {
+        const preview = await transcodeImageBlob(blob, transcodeDeps);
+        if (!preview || preview.size === 0 || preview.size > MAX_INLINE_IMAGE_BYTES) {
+          // 浏览器无法为现代格式生成独立预览：不能覆盖原图或谎报成功，交给上层降级/如实失败。
+          return { kind: 'failed', reason: 'preview_unavailable' };
+        }
+        const originalMime =
+          modernMimeFor(mime, detected) ||
+          (mime.startsWith('image/') ? mime : 'image/avif');
+        const previewMime = preview.type.startsWith('image/') ? preview.type : undefined;
+        data = {
           dataUrl: await blobToDataUrl(blob, originalMime),
           previewDataUrl: await blobToDataUrl(preview, previewMime),
-        },
-      };
+        };
+      } else {
+        data = { dataUrl: await blobToDataUrl(blob) };
+      }
+      const finalCost = data.dataUrl.length + (data.previewDataUrl?.length ?? 0);
+      if (!budget.settle(reservedCost, finalCost)) {
+        return { kind: 'failed', reason: 'budget_exceeded' };
+      }
+      return { kind: 'data', data };
+    } catch {
+      budget.release(reservedCost);
+      return { kind: 'failed', reason: 'network_error' };
     }
-    return { kind: 'data', data: { dataUrl: await blobToDataUrl(blob) } };
   } catch {
     return { kind: 'failed', reason: 'network_error' };
   } finally {
@@ -582,15 +728,16 @@ async function fetchOneImageOutcome(
   fallbackUrls: readonly string[],
   doFetch: typeof fetch,
   transcodeDeps: TranscodeDeps,
+  budget: InFlightByteBudget,
 ): Promise<LocalizedOutcome> {
-  const primary = await fetchOneImageOutcomeOnce(url, doFetch, transcodeDeps);
+  const primary = await fetchOneImageOutcomeOnce(url, doFetch, transcodeDeps, budget);
   if (primary.kind === 'data') {
     return { kind: 'data', data: primary.data };
   }
   // 主图超 12MB 时留给桌面端直连原图（通常能完整保存），不静默换成较小候选。
   if (primary.kind === 'too_large') return { kind: 'too_large', reason: 'too_large' };
   for (const fallback of fallbackImageUrlCandidates(url, fallbackUrls)) {
-    const retry = await fetchOneImageOutcomeOnce(fallback, doFetch, transcodeDeps);
+    const retry = await fetchOneImageOutcomeOnce(fallback, doFetch, transcodeDeps, budget);
     if (retry.kind === 'data') {
       return {
         kind: 'data',
@@ -677,9 +824,10 @@ export interface EnrichPayloadResult<T> {
 }
 
 /** 抓取实况伴生短视频字节（继承浏览器登录态/Cookie），转 data URL 随载荷提交。 */
-async function fetchLiveVideoDataUrl(
+export async function fetchLiveVideoDataUrl(
   url: string,
   doFetch: typeof fetch,
+  budget: InFlightByteBudget = new InFlightByteBudget(),
 ): Promise<string | null> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), LIVE_VIDEO_FETCH_TIMEOUT_MS);
@@ -688,25 +836,34 @@ async function fetchLiveVideoDataUrl(
     if (!res.ok) return null;
     const declared = Number(res.headers.get('content-length') ?? 0);
     if (Number.isFinite(declared) && declared > MAX_LIVE_VIDEO_BYTES) return null;
-    const blob = await res.blob();
-    if (blob.size === 0 || blob.size > MAX_LIVE_VIDEO_BYTES) return null;
-    const declaredMime = (blob.type || res.headers.get('content-type') || '')
+    const declaredMime = (res.headers.get('content-type') || '')
       .split(';')[0]!
       .trim()
       .toLowerCase();
     if (declaredMime.includes('text/html') || declaredMime.includes('application/json')) {
       return null;
     }
-    // blobToDataUrl 默认把非图片 MIME 写成 image/png；实况视频必须保留真实视频 MIME，
-    // 否则桌面端会按错误扩展名落盘。拿不到视频 MIME 时按 URL 后缀兜底。
-    let mime = declaredMime.startsWith('video/') ? declaredMime : '';
-    if (!mime) {
+    const bounded = await readResponseBytesBounded(res, MAX_LIVE_VIDEO_BYTES, budget);
+    const reservedCost = bounded.reservedCost ?? 0;
+    if (!bounded.bytes || bounded.bytes.byteLength === 0) return null;
+    const mime = await (async (): Promise<string> => {
+      // blobToDataUrl 默认把非图片 MIME 写成 image/png；实况视频必须保留真实视频 MIME，
+      // 否则桌面端会按错误扩展名落盘。拿不到视频 MIME 时按 URL 后缀兜底。
+      if (declaredMime.startsWith('video/')) return declaredMime;
       const path = url.split(/[?#]/)[0]!.toLowerCase();
-      if (path.endsWith('.mov')) mime = 'video/quicktime';
-      else if (path.endsWith('.webm')) mime = 'video/webm';
-      else mime = 'video/mp4';
+      if (path.endsWith('.mov')) return 'video/quicktime';
+      if (path.endsWith('.webm')) return 'video/webm';
+      return 'video/mp4';
+    })();
+    try {
+      const blob = new Blob([bounded.bytes as BlobPart], { type: mime });
+      const dataUrl = await blobToDataUrl(blob, mime);
+      if (!budget.settle(reservedCost, dataUrl.length)) return null;
+      return dataUrl;
+    } catch {
+      budget.release(reservedCost);
+      return null;
     }
-    return await blobToDataUrl(blob, mime);
   } catch {
     return null;
   } finally {
@@ -766,7 +923,7 @@ export async function enrichPayloadWithImageBytes<T extends CapturePayload>(
   );
   const ruleIds = await installRefererRules(ruleUrls, pageUrl);
   const cache = new Map<string, LocalizedOutcome | null>();
-  let totalBytes = 0;
+  const budget = new InFlightByteBudget();
   let localized = 0;
   let done = 0;
   let cursor = 0;
@@ -778,27 +935,20 @@ export async function enrichPayloadWithImageBytes<T extends CapturePayload>(
       const index = cursor;
       cursor += 1;
       const url = uniqueUrls[index]!;
-      if (totalBytes < MAX_TOTAL_BASE64_BYTES) {
-        const outcome = await fetchOneImageOutcome(
-          url,
-          fallbackByUrl.get(url) ?? [],
-          fetchImpl,
-          transcodeDeps,
-        );
-        if (outcome.kind === 'data') {
-          const cost =
-            outcome.data.dataUrl.length + (outcome.data.previewDataUrl?.length ?? 0);
-          if (totalBytes + cost <= MAX_TOTAL_BASE64_BYTES) {
-            cache.set(url, outcome);
-            totalBytes += cost;
-          } else {
-            cache.set(url, null);
-          }
-        } else {
-          cache.set(url, outcome);
-        }
+      const outcome = await fetchOneImageOutcome(
+        url,
+        fallbackByUrl.get(url) ?? [],
+        fetchImpl,
+        transcodeDeps,
+        budget,
+      );
+      if (outcome.kind === 'data') {
+        cache.set(url, outcome);
+      } else if (outcome.kind === 'too_large') {
+        cache.set(url, outcome);
       } else {
-        cache.set(url, null);
+        // budget_exceeded 与其它失败明确记录原因，不伪装成成功或静默丢弃。
+        cache.set(url, outcome);
       }
       done += 1;
       onProgress?.(done, uniqueUrls.length);
@@ -846,18 +996,15 @@ export async function enrichPayloadWithImageBytes<T extends CapturePayload>(
     };
   });
 
-  // 实况笔记/网页实况：抓取每张图对应的伴生短视频字节；失败则保留直链交给桌面端，
-  // 桌面端仍失败时静默降级为普通静态图，不生成坏视频。
-  let liveBudget = Math.max(0, MAX_TOTAL_BASE64_BYTES - totalBytes);
+  // 实况笔记/网页实况：抓取每张图对应的伴生短视频字节；同样走流式上限与共享预算。
+  // 失败则保留直链交给桌面端；桌面端仍失败时会作为部分失败可见并保留重试能力。
   for (let i = 0; i < nextImages.length; i += 1) {
     const img = nextImages[i]!;
     const liveUrl = img.live_video_url;
     if (!liveUrl || img.live_video_data_base64 || !/^https?:\/\//i.test(liveUrl)) continue;
-    if (liveBudget <= 0) break;
-    const liveData = await fetchLiveVideoDataUrl(liveUrl, fetchImpl);
-    if (liveData && liveData.length <= liveBudget) {
+    const liveData = await fetchLiveVideoDataUrl(liveUrl, fetchImpl, budget);
+    if (liveData) {
       nextImages[i] = { ...img, live_video_data_base64: liveData };
-      liveBudget -= liveData.length;
     }
   }
 

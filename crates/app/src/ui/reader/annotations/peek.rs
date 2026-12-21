@@ -33,20 +33,16 @@ impl AppView {
         let bounds = highlight_bounds(&tv, &display, cx)?;
         let anchor = crate::overlay_pos::Rect::new(
             bounds.left().as_f32(),
-            bounds.bottom().as_f32(),
-            0.0,
-            0.0,
+            bounds.top().as_f32(),
+            bounds.size.width.as_f32(),
+            bounds.size.height.as_f32(),
         );
-        let view_rect = crate::overlay_pos::Rect::new(
-            8.0,
-            52.0,
-            (self.viewport_w - 16.0).max(1.0),
-            (self.viewport_h - 52.0 - 76.0).max(90.0),
-        );
-        let placed = crate::overlay_pos::place(anchor, (276.0, 104.0), view_rect, crate::overlay_pos::Side::Bottom);
+        let view_rect = self.reader_view_rect();
         let article_id = clip.displayed_item_id().map(String::as_str).unwrap_or("");
         let (eff_note, is_draft) = self.stored_annotation_note(article_id, &view.id, &view.note);
         let note = eff_note.to_string();
+        let layout = super::layout::layout_annotation_peek(anchor, &note, view_rect);
+        let placed = layout.placed;
         let quote = view.quote.clone();
         let dot = palette::dot(&view.color);
         let id_hover = view.id.clone();
@@ -57,7 +53,10 @@ impl AppView {
             .absolute()
             .left(px(placed.x))
             .top(px(placed.y))
-            .w(px(276.))
+            .w(px(layout.width))
+            .when_some(placed.max_height, |d, max_h| {
+                d.max_h(px(max_h)).overflow_y_scroll()
+            })
             .p(px(10.))
             .gap(px(6.))
             .rounded(px(10.))
@@ -73,7 +72,7 @@ impl AppView {
                             hover_changed = true;
                         }
                         clip.peek_hl_id = Some(id_hover.clone());
-                        clip.hover_gen = clip.hover_gen.wrapping_add(1);
+                        clip.cancel_annotation_hover_wait();
                     } else {
                         if clip.hovered_hl_id.as_deref() == Some(id_hover.as_str()) {
                             clip.hovered_hl_id = None;
@@ -82,6 +81,7 @@ impl AppView {
                         if clip.peek_hl_id.as_deref() == Some(id_hover.as_str()) {
                             clip.peek_hl_id = None;
                         }
+                        clip.cancel_annotation_hover_wait();
                     }
                 }
                 if hover_changed {
@@ -114,6 +114,9 @@ impl AppView {
             )
             .child(
                 div()
+                    .id("anno:peek-body")
+                    .max_h(px(super::layout::NOTE_BODY_MAX_H))
+                    .overflow_y_scrollbar()
                     .text_size(px(12.5))
                     .line_height(relative(1.5))
                     .text_color(if note.trim().is_empty() { p.text_tertiary } else { p.text })
@@ -201,17 +204,13 @@ impl AppView {
         let bounds = highlight_bounds(&tv, &display, cx)?;
         let anchor = crate::overlay_pos::Rect::new(
             bounds.left().as_f32(),
-            bounds.bottom().as_f32(),
-            0.0,
-            0.0,
+            bounds.top().as_f32(),
+            bounds.size.width.as_f32(),
+            bounds.size.height.as_f32(),
         );
-        let view_rect = crate::overlay_pos::Rect::new(
-            8.0,
-            52.0,
-            (self.viewport_w - 16.0).max(1.0),
-            (self.viewport_h - 52.0 - 76.0).max(90.0),
-        );
-        let placed = crate::overlay_pos::place(anchor, (300.0, 148.0), view_rect, crate::overlay_pos::Side::Bottom);
+        let view_rect = self.reader_view_rect();
+        let layout = super::layout::layout_annotation_editor(anchor, view_rect);
+        let placed = layout.placed;
         let quote = view.quote.clone();
         let dot = palette::dot(&view.color);
         let shell = div()
@@ -221,14 +220,21 @@ impl AppView {
             .border_color(p.border)
             .bg(p.subtle)
             .overflow_hidden()
-            .child(Textarea::new(&input).appearance(false).h(px(72.)));
+            .child(
+                Textarea::new(&input)
+                    .appearance(false)
+                    .h(px(super::layout::HAND_EDITOR_TEXTAREA_H)),
+            );
         Some(
             v_flex()
                 .id("anno:hand-edit")
                 .absolute()
                 .left(px(placed.x))
                 .top(px(placed.y))
-                .w(px(300.))
+                .w(px(layout.width))
+                .when_some(placed.max_height, |d, max_h| {
+                    d.max_h(px(max_h)).overflow_y_scroll()
+                })
                 .p(px(10.))
                 .gap(px(7.))
                 .rounded(px(11.))

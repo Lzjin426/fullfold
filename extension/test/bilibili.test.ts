@@ -361,3 +361,38 @@ describe('B 站 opus 正文范围（真页回归）', () => {
     expect(md).not.toContain('cover.jpg');
   });
 });
+
+describe('B 站分 P 地址规范化（审计 #17）', () => {
+  beforeEach(() => {
+    document.body.innerHTML = `
+      <h1 class="video-title">分 P 示例视频</h1>
+      <meta property="og:image" content="https://i0.hdslb.com/bfs/archive/poster.jpg">
+      <div class="desc-info-text">分 P 简介</div>`;
+  });
+
+  it('视频页保留合法 p 分 P 参数并剥离追踪参数与 hash', () => {
+    const url = 'https://www.bilibili.com/video/BV1xx411c7mD?p=2&spm_id_from=333.999&vd_source=abc#reply';
+    const result = renderBiliArticle(document, url, 'video', null);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.article.sourceUrl).toBe('https://www.bilibili.com/video/BV1xx411c7mD?p=2');
+    expect(result.article.videos?.[0]?.pageUrl).toBe('https://www.bilibili.com/video/BV1xx411c7mD?p=2');
+    expect(result.article.sourceUrl).not.toContain('spm_id_from');
+    expect(result.article.sourceUrl).not.toContain('vd_source');
+  });
+
+  it('非法 p（0 / 非数字）不保留，避免不同地址互相碰撞', () => {
+    for (const bad of ['p=0', 'p=abc', 'p=-1']) {
+      const result = renderBiliArticle(
+        document,
+        `https://www.bilibili.com/video/BV1xx411c7mD?${bad}&spm_id_from=333.999`,
+        'video',
+        null,
+      );
+      expect(result.ok).toBe(true);
+      if (!result.ok) continue;
+      expect(result.article.sourceUrl).toBe('https://www.bilibili.com/video/BV1xx411c7mD');
+      expect(result.article.videos?.[0]?.pageUrl).toBe('https://www.bilibili.com/video/BV1xx411c7mD');
+    }
+  });
+});

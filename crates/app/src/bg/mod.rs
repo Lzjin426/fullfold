@@ -25,8 +25,11 @@ pub type SharedBackend = Arc<dyn Backend + Send + Sync>;
 
 mod protocol;
 mod protocol_msgs;
+mod capture_identity;
+pub use capture_identity::*;
 pub use protocol::*;
 mod library_ops;
+mod trash_ops;
 mod patch_tag_batch;
 pub(crate) mod media_notes_ops;
 #[cfg(not(target_family = "wasm"))]
@@ -53,6 +56,9 @@ mod external_count;
 mod obsidian_export;
 #[cfg(not(target_family = "wasm"))]
 mod video_ops;
+#[cfg(not(target_family = "wasm"))]
+mod video_bridge_ops;
+mod recapture_ops;
 
 /// 需要竖裁时返回 (top, height)；横向封面返回 None。
 #[cfg(not(target_family = "wasm"))]
@@ -207,7 +213,9 @@ impl Worker {
             job @ Job::PatchMany { .. } => self.run_library_ops(job),
             job @ (Job::RateSelection { .. } | Job::RefreshRatings { .. }) => self.run_library_ops(job),
             job @ Job::Trash(..) => self.run_library_ops(job),
+            job @ Job::TrashTracked { .. } => self.run_library_ops(job),
             job @ Job::Restore(..) => self.run_library_ops(job),
+            job @ Job::RestoreTracked { .. } => self.run_library_ops(job),
             job @ Job::Purge(..) => self.run_library_ops(job),
             job @ Job::EmptyTrash => self.run_library_ops(job),
             job @ Job::CreateFolder { .. } => self.run_library_ops(job),

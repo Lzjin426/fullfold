@@ -269,6 +269,7 @@ describe('正文原位视频载荷（契约 #78）', () => {
     expect(payload.videos).toEqual([
       {
         id: 'v1',
+        source_key: 'x:https://video.twimg.com/tweet_video/a.mp4',
         page_url: 'https://x.com/alice/status/1',
         media_url: 'https://video.twimg.com/tweet_video/a.mp4',
         poster: 'https://pbs.twimg.com/poster.jpg',

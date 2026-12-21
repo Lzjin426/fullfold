@@ -413,3 +413,60 @@ describe('知乎元数据清洗（真页回归）', () => {
     expect(result.article.author).toBe('alice');
   });
 });
+
+describe('知乎回答身份绑定（审计 #16）', () => {
+  beforeEach(() => {
+    document.body.innerHTML = '';
+    document.head.innerHTML = '<title>如何评价示例产品？ - 知乎</title>';
+  });
+
+  it('单回答 URL 下目标容器缺身份且存在其他回答时不猜、不串入他人正文', async () => {
+    document.body.innerHTML = `
+      <h1 class="QuestionHeader-title">如何评价示例产品？</h1>
+      <div class="List-item AnswerItem">
+        <div class="AuthorInfo"><span class="AuthorInfo-name">甲</span></div>
+        <div class="RichText"><p>甲的回答正文</p></div>
+      </div>
+      <div class="List-item AnswerItem" itemid="111111111">
+        <div class="AuthorInfo"><span class="AuthorInfo-name">乙</span></div>
+        <div class="RichText"><p>乙的回答正文</p></div>
+      </div>`;
+    expect(parseZhihuContent(document, ANSWER_URL)?.answers ?? []).toHaveLength(0);
+    const result = await zhihuSiteAdapter.extractArticle(document, window, ANSWER_URL, {});
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error).toContain('没能确认目标回答的身份');
+  });
+
+  it('支持 answer_ 前缀身份并只取 URL 指向的唯一回答', async () => {
+    document.body.innerHTML = `
+      <h1 class="QuestionHeader-title">如何评价示例产品？</h1>
+      <div class="List-item AnswerItem" itemid="answer_987654321">
+        <div class="AuthorInfo"><span class="AuthorInfo-name">目标作者</span></div>
+        <div class="RichText"><p>目标回答正文</p></div>
+      </div>
+      <div class="List-item AnswerItem" itemid="111111111">
+        <div class="AuthorInfo"><span class="AuthorInfo-name">其他作者</span></div>
+        <div class="RichText"><p>其他回答正文</p></div>
+      </div>`;
+    const result = await zhihuSiteAdapter.extractArticle(document, window, ANSWER_URL, {});
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.article.author).toBe('目标作者');
+    expect(result.article.markdown).toContain('目标回答正文');
+    expect(result.article.markdown).not.toContain('其他回答正文');
+  });
+
+  it('整页只有唯一未标身份的回答时仍可兼容兜底', async () => {
+    document.body.innerHTML = `
+      <h1 class="QuestionHeader-title">如何评价示例产品？</h1>
+      <div class="List-item AnswerItem">
+        <div class="AuthorInfo"><span class="AuthorInfo-name">唯一作者</span></div>
+        <div class="RichText"><p>唯一回答正文</p></div>
+      </div>`;
+    const result = await zhihuSiteAdapter.extractArticle(document, window, ANSWER_URL, {});
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.article.markdown).toContain('唯一回答正文');
+    expect(result.article.author).toBe('唯一作者');
+  });
+});

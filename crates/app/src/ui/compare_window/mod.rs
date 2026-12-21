@@ -5,9 +5,11 @@
 
 use std::path::PathBuf;
 
+use crate::PreviewAssetState;
 use crate::api::ItemId;
 
 pub(crate) mod drag_out;
+pub(crate) mod asset;
 pub(crate) mod logic;
 mod open;
 #[cfg(not(target_family = "wasm"))]
@@ -17,6 +19,44 @@ pub(crate) use logic::*;
 pub(crate) use open::window_center_global;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) use view::{CompareWindowSpec, CompareWindowView};
+
+/// 缩略图/静态首帧缺失时的统一状态：已确认失败返回 Missing，绝不永久停在 Loading。
+pub(crate) fn compare_thumb_state(failed: bool, reason: &str) -> PreviewAssetState {
+    if failed {
+        PreviewAssetState::Missing(reason.to_string())
+    } else {
+        PreviewAssetState::Loading
+    }
+}
+
+/// 对照窗静帧缩略图的两档加载计划：优先 1024，失败后按预算补发 512，双失败才定态 Missing。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CompareThumbPlan {
+    Ready1024,
+    Ready512,
+    Request1024,
+    Request512,
+    Missing,
+}
+
+pub(crate) fn compare_thumb_plan(
+    has_1024: bool,
+    has_512: bool,
+    failed_1024: bool,
+    failed_512: bool,
+) -> CompareThumbPlan {
+    if has_1024 {
+        CompareThumbPlan::Ready1024
+    } else if has_512 {
+        CompareThumbPlan::Ready512
+    } else if !failed_1024 {
+        CompareThumbPlan::Request1024
+    } else if !failed_512 {
+        CompareThumbPlan::Request512
+    } else {
+        CompareThumbPlan::Missing
+    }
+}
 
 /// 对照窗对应的图片来源（用于图片路径异步就绪后回填与切库清理）。
 #[derive(Clone, Debug)]

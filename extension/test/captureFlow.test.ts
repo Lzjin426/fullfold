@@ -80,7 +80,7 @@ describe('deliverCapture：后台保存投递', () => {
     const outcome = await deliverCapture(payload, '已保存文章', 7, deps);
 
     expect(outcome).toBe('queued');
-    expect(enqueueOffline).toHaveBeenCalledWith(payload, '已保存文章');
+    expect(enqueueOffline).toHaveBeenCalledWith(payload, '已保存文章', expect.any(String));
     const [notice, , ok, tabId] = announce.mock.calls[0]!;
     expect(notice.kind).toBe('warn');
     expect((notice as { sub?: string }).sub).toContain('3 条');

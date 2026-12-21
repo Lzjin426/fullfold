@@ -84,6 +84,9 @@ pub(crate) struct ItemJson {
     pub videos: Vec<ItemVideo>,
     #[serde(default)]
     pub cover: Option<String>,
+    /// 封面是否由首个视频封面派生（重抓时随视频封面一起更新，不当作文章自有配图）。
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub cover_derived: bool,
     /// 文章内联图片的本地路径与像素尺寸；旧条目没有该字段时按空表读取。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inline_images: Vec<ItemInlineImage>,
@@ -463,6 +466,7 @@ pub(crate) fn effective_videos(item: &ItemJson, video_json_present: bool) -> Vec
     }
     vec![ItemVideo {
         id: "v0".to_string(),
+        source_key: None,
         page_url: item.source_url.clone().unwrap_or_default(),
         media_url: item.media_url.clone(),
         platform: item.platform.clone().unwrap_or_default(),

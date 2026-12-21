@@ -387,6 +387,7 @@ impl Fullfold {
         // 秒存条目固定是单视频：`v0` 沿用 `files/original.mp4` 兼容槽。
         let videos = vec![ItemVideo {
             id: "v0".to_string(),
+            source_key: None,
             page_url: page_url.to_string(),
             media_url: media_url.clone(),
             platform: platform.clone().unwrap_or_default(),
@@ -441,6 +442,7 @@ impl Fullfold {
             video_file: None,
             videos,
             cover,
+            cover_derived: false,
             inline_images: Vec::new(),
             image_widths: std::collections::BTreeMap::new(),
             site_icon: None,

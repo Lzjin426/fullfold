@@ -158,7 +158,7 @@ impl AppView {
         controls_avoid: f32,
         suppress_downward: bool,
         typo_open: bool,
-    ) -> Option<(String, f32, bool)> {
+    ) -> Option<(String, f32, bool, f32)> {
         if !crate::snapshot_webview::should_render_reader_hover_tip(
             suppress_downward,
             typo_open,
@@ -168,7 +168,12 @@ impl AppView {
         }
         let active_tip = self.active_tip();
         if active_tip.is("rp:focus") {
-            return Some((labels.focus.to_string(), plan.pad_l, true));
+            return Some((
+                labels.focus.to_string(),
+                plan.pad_l,
+                true,
+                plan.slot_width("rp:focus"),
+            ));
         }
         let open_key = active_tip.id()?;
         if !tools.iter().any(|key| *key == open_key) {
@@ -186,6 +191,7 @@ impl AppView {
             text.to_string(),
             plan.tooltip_offset(tools, open_key, controls_avoid),
             false,
+            plan.slot_width(open_key),
         ))
     }
 

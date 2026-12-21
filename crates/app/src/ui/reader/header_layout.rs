@@ -326,12 +326,3 @@ pub(crate) struct ReaderToolTips<'a> {
     pub inspector: &'a str,
     pub more: &'a str,
 }
-
-/// 复用的悬停气泡文字宽度保守估算（11.5px 字号）：ASCII 6.5px、其余 12px，
-/// 加左右内边距；与顶栏布局共用，避免窄窗把长提示裁出界。
-pub(crate) fn estimate_tip_width(text: &str) -> f32 {
-    text.chars()
-        .map(|c| if c.is_ascii() { 6.5 } else { 12.0 })
-        .sum::<f32>()
-        + 16.0
-}

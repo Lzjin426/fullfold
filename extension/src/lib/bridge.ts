@@ -479,6 +479,7 @@ export async function sendCapture(
   port: number,
   token: string,
   payload: CapturePayload,
+  requestId?: string,
 ): Promise<BridgeResult<{ report: CaptureReport }>> {
   const body = JSON.stringify(payload);
   if (new TextEncoder().encode(body).byteLength > MAX_BODY_BYTES) {
@@ -492,6 +493,7 @@ export async function sendCapture(
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
+          ...(requestId ? { 'X-Fullfold-Capture-Id': requestId } : {}),
           ...extensionHeaders(),
         },
         body,

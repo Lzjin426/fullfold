@@ -73,7 +73,7 @@ impl AppView {
             &self.navigation.pending_tag_batch,
             self.quiet.external_tags.pending_edit && self.quiet.external_tags.batch_is_undo,
             self.media_notes.has_pending_restore(),
-        )
+        ) || self.modal.has_pending_restore()
     }
 
     /// Toast 上的「撤销」：回滚最近一步删除或状态变更。
@@ -302,7 +302,21 @@ impl AppView {
             UndoAction::Trash { ids } => {
                 self.presentation.card_exit.cancel(&ids);
                 self.presentation.deferred_query = None;
-                self.bg.send(Job::Restore(ids));
+                let library_stamp = self
+                    .lib
+                    .as_ref()
+                    .map(crate::bg::library_stamp)
+                    .unwrap_or_default();
+                let request_id = crate::bg::next_recapture_request_id();
+                self.modal.begin_trash_op(crate::state::modal::PendingTrashOp {
+                    library_stamp,
+                    request_id,
+                    ids: ids.clone(),
+                    kind: crate::state::modal::TrashOpKind::Restore,
+                });
+                self.bg.send(Job::RestoreTracked { ids, request_id });
+                cx.notify();
+                return false;
             }
             UndoAction::MediaNotesRestore {
                 library_generation,

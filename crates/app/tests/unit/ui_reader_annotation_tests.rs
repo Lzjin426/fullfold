@@ -652,3 +652,29 @@ fn wide_zero_highlight_drawer_shares_one_visibility_state_with_esc() {
     assert!(close_ix < scroll_ix, "必须先关闭抽屉再滚动正文");
     assert!(!fn_body.contains("activate_annotation"), "抽屉定位不得重新打开抽屉");
 }
+
+
+#[::core::prelude::v1::test]
+fn annotation_hover_wait_only_resets_when_intent_changes() {
+    use super::AnnotationHoverWait;
+    let mut clip = super::ClipReaderState::loading("cap_hover_wait".into());
+    let first = clip.advance_annotation_hover_wait(AnnotationHoverWait::ShowPeek("h1".into()));
+    assert!(first.is_some());
+    let generation = clip.hover_gen;
+    // 同一标注上继续移动鼠标：不得重启 300ms 计时。
+    for _ in 0..20 {
+        assert_eq!(
+            clip.advance_annotation_hover_wait(AnnotationHoverWait::ShowPeek("h1".into())),
+            None
+        );
+        assert_eq!(clip.hover_gen, generation);
+    }
+    // 切换到另一条或收起意图才推进代次并替换计时器。
+    assert!(clip.advance_annotation_hover_wait(AnnotationHoverWait::ShowPeek("h2".into())).is_some());
+    assert_eq!(clip.hover_gen, generation + 1);
+    assert!(clip.advance_annotation_hover_wait(AnnotationHoverWait::HidePeek).is_some());
+    assert_eq!(clip.advance_annotation_hover_wait(AnnotationHoverWait::Idle), None);
+    clip.cancel_annotation_hover_wait();
+    assert_eq!(clip.hover_wait, AnnotationHoverWait::Idle);
+    assert_eq!(clip.hover_gen, generation + 3);
+}
