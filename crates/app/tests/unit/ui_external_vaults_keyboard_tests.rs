@@ -125,3 +125,6 @@ fn global_search_shortcut_yields_only_to_settings_modal_and_ime_composition() {
         );
     }
 }
+
+#[path = "shortcut_boundary.rs"]
+mod shortcut_boundary;

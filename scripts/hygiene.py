@@ -9,7 +9,8 @@
   5. AGENTS.md 与 CLAUDE.md 缺失或不同步；
   6. 版本号不是合法 semver，或与发布 tag 不匹配；
   7. 结构防膨胀棘轮（R1 文件行数上限 / R2 禁止裸 Command::new / R3 UI target_os 泄漏 /
-     R4 内嵌 #[cfg(test)] 膨胀 / R5 重复弹窗遮罩与多平台域名表）。
+     R4 内嵌 #[cfg(test)] 膨胀 / R5 重复弹窗遮罩与多平台域名表）；
+  8. R6 私有视觉样式 / R7 假锚点与气泡 / R8 缓存清理 / R9 快捷键测试接线。
 
 用法：
   python3 scripts/hygiene.py              # 扫描工作区全部跟踪文件
@@ -1204,6 +1205,85 @@ SITE_MANIFEST = "release/website-9a7b6176.json"
 SITE_DIGEST = "dc9bf70e057a43f6a6477aa90ba7830b5942a7286b1fd9c62932451ea943596d"
 
 
+# R6–R8 只识别明确的 Rust 构造。普通数据、色号解析、右键点位不按 UI 绘制处理。
+_UI_RULES = {
+    "R6.color": (r"\b0x(?:[\da-fA-F]_?){6}(?:(?:[\da-fA-F]_?){2})?(?:u32)?\b",
+                 "业务色值请取 Palette 或共享样式"),
+    "R6.shadow": (r"\bBoxShadow\s*(?:\{|::)", "请复用共享阴影"),
+    "R6.stroke": (r"\.border(?:_[1248])?\s*\([^;{}]{0,48}?\)\s*\.border_color\s*\(",
+                  "请复用共享描边配方"),
+    "R7.anchor": (r"(?:\b(?:Rect|Bounds)::new\s*\([^;{}]{0,240}?,|\b(?:Size::new|size)\s*\()"
+                  r"\s*(?:px\(\s*)?0(?:\.0*)?\)?\s*,\s*(?:px\(\s*)?20(?:\.0*)?\)?\s*,?\s*\)",
+                  "请用真实行框替换 0×20 假锚点"),
+    "R7.tip": (r"(?:\blet\s+(?:mut\s+)?\w*(?:bubble|tooltip|hover_tip)\w*\s*=\s*"
+               r"|\bfn\s+\w*(?:tooltip|hover_tip)\w*\s*\([^;{}]*\)[^{;]*\{\s*)"
+               r"(?:div|[vh]_flex)\s*\(\s*\)[^;]{0,700}?\.(?:bg|shadow)\s*\(",
+               "请用 with_icon_tip，禁止复制气泡绘制"),
+    "R8.cache": (r"(?:\.|::)\s*clear_cache\b", "桌面端禁止转接 clear_cache，仅查询缓存用量"),
+}
+_UI_PRIMITIVES = {
+    "widgets.rs", "widgets/controls.rs", "shared/pill.rs", "settings/style.rs",
+    "tooltip.rs", "menu.rs", "dialog.rs",
+}
+
+
+def ui_occurrences(rel_path: str, text: str):
+    path = rel_path.removeprefix("crates/app/src/")
+    if not path.startswith(("ui/", "app/", "bg/", "settings/", "actions/")) and path not in {
+        "settings.rs", "actions.rs", "bg.rs", "app.rs",
+    }:
+        return
+    code = _mask_rust_literals(_strip_cfg_test_blocks(text))
+    page = path.removeprefix("ui/")
+    for rule, (pattern, _) in _UI_RULES.items():
+        if rule != "R8.cache" and not path.startswith("ui/"):
+            continue
+        if rule.startswith("R6") and page in _UI_PRIMITIVES:
+            continue
+        if rule == "R7.tip" and page == "tooltip.rs":
+            continue
+        for hit in re.finditer(pattern, code):
+            # 文件 + 最近的函数/常量名 + 模式。色值再细分，避免替换存量时引入新色。
+            symbols = re.findall(r"(?<!')\b(?:fn|const|static)\s+(\w+)", code[:hit.start()])
+            symbol = symbols[-1] if symbols else "<module>"
+            if rule == "R6.color":
+                # 位掩码和调色器渐变端点属于像素数据，调色器自身的背景、投影仍受检。
+                before = code[max(0, hit.start() - 80):hit.start()]
+                if re.search(r"(?:[&|^]|linear_color_stop\(\s*with_alpha\()\s*$", before):
+                    continue
+            key = f"{path}:{symbol}:{rule}"
+            if rule == "R6.color":
+                key += ":" + hit[0]
+            yield key, rule, _line_of(text, hit.start())
+
+
+def check_ui_contracts(rel_path: str, text: str, ratchet: dict) -> list[tuple[int, str]]:
+    limits = ratchet.get("ui_contracts", {})
+    counts = {}
+    problems = []
+    for key, rule, line in ui_occurrences(rel_path, text):
+        counts[key] = counts.get(key, 0) + 1
+        if counts[key] > limits.get(key, 0):
+            problems.append((line, f"{rule} {_UI_RULES[rule][1]}（{key}）"))
+    return problems
+
+
+# R9 快速门禁检查测试接线。行为由 cargo test 运行，不能用源码匹配推断焦点。
+_BOUNDARY = "crates/app/tests/unit/shortcut_boundary.rs"
+_BOUNDARY_PARENT = "crates/app/tests/unit/ui_external_vaults_keyboard_tests.rs"
+
+
+def shortcut_suite_wired(parent: str, suite: str) -> bool:
+    parent = _strip_rust_comments(parent)
+    code = _mask_rust_literals(suite)
+    return bool(re.search(r'#\[path\s*=\s*"shortcut_boundary\.rs"\]\s*mod\s+shortcut_boundary\s*;', parent)
+                and re.search(r"\bfor\s+\w+\s+in\s+COMMANDS\b", code)
+                and all(re.search(r"#\[test\]\s*fn\s+" + name + r"\b", code) for name in (
+                    "command_matrix", "no_focus_and_external_selection",
+                    "empty_reader_history", "closing_dialog_rejects_enter",
+                )))
+
+
 def asset_problems(path: str, blob: bytes | None, pins: dict[str, str]) -> list[str]:
     problems = check_forbidden_path(path)
     pinned = path in pins and (
@@ -1253,6 +1333,7 @@ def scan(source: WorkTree | Index, report: Report) -> int:
                 check_gpui_rounding(text)
                 + check_gpui_modal_edges(text)
                 + check_full_drag_overlay(text)
+                + check_ui_contracts(rel_path, text, ratchet)
             )
             for line_no, problem in rounding:
                 report.add(f"{rel_path}:{line_no}", problem)
@@ -1264,6 +1345,12 @@ def scan(source: WorkTree | Index, report: Report) -> int:
                     report.add(f"{rel_path}:{line_no}", problem)
                 report.extend(rel_path, check_embedded_test_bloat(rel_path, text, ratchet))
                 report.extend(rel_path, check_duplicated_patterns(rel_path, text, ratchet))
+
+    if not shortcut_suite_wired(
+        (source.blob(_BOUNDARY_PARENT) or b"").decode("utf-8", "replace"),
+        (source.blob(_BOUNDARY) or b"").decode("utf-8", "replace"),
+    ):
+        report.add(_BOUNDARY, "R9 快捷键边界回归测试缺失、断挂或未遍历命令表")
 
     # 文档同步：两份都必须存在且逐字节一致。
     agents = source.blob("AGENTS.md")
@@ -2059,6 +2146,33 @@ box_el = box_el.children(img(p));
         "R5b 仅出现在 #[cfg(test)] 里的多平台 URL 不误报",
         not check_duplicated_patterns("crates/app/src/other.rs", domain_in_test_only, mock_ratchet),
     )
+
+    ui = "crates/app/src/ui/page.rs"
+    for rule, bad, good in (
+        ("R6.color", "rgb(0x123456)", 'parse_hex("#123456"); // rgb(0x123456)'),
+        ("R6.shadow", "BoxShadow { color }", "popup_shadow(dark)"),
+        ("R6.stroke", "div().border_1().border_color(c)", "button_surface(p)"),
+        ("R7.anchor", "Rect::new(a.x(), a.y(), 0., 20.)", "place_point(x, y)"),
+        ("R7.tip", "let bubble = div().bg(c);", "with_icon_tip(button)"),
+        ("R8.cache", "let clear = Backend::clear_cache;", "backend.cache_usage()"),
+    ):
+        expect(rule + " 拦新增", any(rule in msg for _, msg in check_ui_contracts(ui, bad, {})))
+        expect(rule + " 放行", not check_ui_contracts(ui, good, {}))
+    expect("R6 放行像素掩码和渐变数据", not check_ui_contracts(
+        ui, "pixel & 0xffffff; linear_color_stop(with_alpha(0xffffff, a), t)", {}))
+    expect("R7 拦尺寸构造", bool(check_ui_contracts(ui, "size(px(0.), px(20.))", {})))
+    expect("R8 拦后台调用", bool(check_ui_contracts("crates/app/src/bg/jobs.rs", "b.clear_cache()", {})))
+    expect("R8 放行测试", not check_ui_contracts(ui, "#[cfg(test)] mod t { fn f(){ b.clear_cache(); } }", {}))
+    sample = "fn render() { rgb(0xabcdef); }"
+    limit = {"ui_contracts": {"ui/page.rs:render:R6.color:0xabcdef": 1}}
+    expect("R6 存量只降不涨", not check_ui_contracts(ui, sample, limit)
+           and bool(check_ui_contracts(ui, sample * 2, limit)))
+    parent = '#[path = "shortcut_boundary.rs"] mod shortcut_boundary;'
+    suite = "for spec in COMMANDS {}" + "".join("#[test] fn " + n + "() {}" for n in (
+        "command_matrix", "no_focus_and_external_selection", "empty_reader_history", "closing_dialog_rejects_enter"))
+    expect("R9 表驱动测试已挂载", shortcut_suite_wired(parent, suite))
+    expect("R9 拦测试断挂或遗漏", not shortcut_suite_wired("// " + parent, suite)
+           and not shortcut_suite_wired(parent, suite.replace("command_matrix", "other")))
 
     failed = [name for name, ok, _ in cases if not ok]
     for name, ok, _ in cases:

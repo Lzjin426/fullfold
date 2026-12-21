@@ -9,6 +9,7 @@ Fullfold 是本地优先的「网页剪藏 + 素材图库」跨平台应用（Ru
 |---|---|
 | `crates/core/` | 核心库 `fullfold-core`：库目录、`item.json`、SQLite/FTS5、缩略图、捕获入库、Quiet 导出。**严禁依赖 GPUI/界面。** |
 | `crates/app/` | 桌面端 `fullfold-app`（GPUI，`fullfold`）：三栏界面、阅读器/快照、`bg/` 异步执行器、`platform/` 跨端进程与壳层隔离。 |
+| `crates/app/src/ui/` | 共享原语见 `shared/{pill,modal_shell,tile_rects}.rs`、`settings/{style,rows}.rs`、`tooltip.rs`，规范见 `docs/design/`。 |
 | `crates/bridge/` | 本地 HTTP 桥 `fullfold-bridge`：配对、鉴权、v4 协议与载荷限额；扩展与桌面端唯一通道。 |
 | `crates/cli/` | 命令行 `fullfold-cli`：无界面读写图库，供脚本与 AI 代理使用。 |
 | `crates/web/` | 网页演示 `fullfold-web`（wasm32）：复用 `fullfold-app` 界面与内存演示库。 |
@@ -26,6 +27,17 @@ Fullfold 是本地优先的「网页剪藏 + 素材图库」跨平台应用（Ru
 4. **单文件体量红线**：`crates/app/src/**/*.rs` 新文件硬上限 ≤ 800 行、内嵌 `#[cfg(test)]` ≤ 200 行；存量超标文件按 `scripts/hygiene_ratchet.json` 只降不涨（`hygiene.py` R1/R4 强拦）。
 5. **跨端与跨表面对称契约**：Win/Mac/Linux/Wasm/CLI/扩展共享核心语义；平台差异收口 `crates/app/src/platform/` 与 `cfg(target_os = ...)` 边界，`ui/` 禁新增 `target_os`/`windows`，`app/src/` 禁裸 `Command::new`（`hygiene.py` R2/R3 强拦）。
 6. **文档以代码为准**：文档只记稳定契约与不变量，不抄易腐行号、不留过程草稿；文档与代码冲突时以代码为准并顺手修正文档。
+
+## UI 与交互红线
+
+- 视觉看 `docs/design/DESIGN_SYSTEM.md`，组件看 `docs/design/COMPONENTS.md`，焦点与按键看 `docs/design/FOCUS_AND_SHORTCUTS.md`。
+- 先复用共享控件。禁止业务页裸写色值、边框、阴影、自造气泡或全屏遮罩。缺变体先扩共享入口。
+- 下拉锚定实际按钮，划词锚定真实行框。禁用窗口固定偏移、猜字宽和 `0×20` 假框代替测量。
+- 弹窗抓焦并锁住背景，Tab 留在层内，Esc 只退最顶层，关闭还焦。减动态与快速重开同样生效。
+- 删除、清空默认聚焦取消。回车不误删，确认所示范围、数量和实际执行集合必须一致。
+- 当前层文本输入独占编辑键，中文组字、空值、空历史都不穿透。正文标注只撤当前文章，禁止回退到图库历史。
+- 只读外部库与 iCloud 屏蔽资料库写、删、撤回和重做快捷键。禁止设置或清理入口接整目录删除的 `clear_cache`。
+- 每条新交互补无焦点快捷键回归，断言后台选区、历史和任务不变。原生网页、输入法和跨窗还焦补隔离真机验证。
 
 ## Fullfold 硬红线
 
@@ -48,5 +60,7 @@ Fullfold 是本地优先的「网页剪藏 + 素材图库」跨平台应用（Ru
 - 系统架构与模块真相源：`docs/ARCHITECTURE.md`
 - 构建、打包、门禁脚本、sccache 与三端发版：`CONTRIBUTING.md`
 - 视觉原则与共享 Token 入口：`docs/design/DESIGN_SYSTEM.md`
+- 共享组件与选型：`docs/design/COMPONENTS.md`
+- 焦点与快捷键：`docs/design/FOCUS_AND_SHORTCUTS.md`
 - 核心存储与 `Backend` 契约：`docs/CORE-API.md`（以 `crates/core/src/api.rs` 为准）
 - 万级库性能基线与复现：`docs/PERFORMANCE-BENCH.md`

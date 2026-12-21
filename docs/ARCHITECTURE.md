@@ -34,7 +34,7 @@
    - 本机文件夹 / Quiet / Obsidian 图片的 Fullfold 标签只记在库内 `.fullfold/external-tags.json`；四来源统一搜图的 SQLite + FTS5 索引在 `.fullfold/cache/external-search.db`（可删重建，只索引图片文件名、所属文件夹名、仓库名与 Fullfold 标签，Apple 照片不建索引，绝不写外部目录）。
    - UI 操作发出 `bg::Job` → `bg/mod.rs` 后台线程执行 `Backend` → 通过 `Msg` 与容量 1 唤醒通道回推 UI，绝不阻塞主线程。
 2. **浏览器捕获链路（扩展 ↔ 本地桥 ↔ 核心库）**
-   - 扩展按 `extension/src/lib/sites/registry.ts` 匹配 12 个站点适配器（未命中回退 Defuddle 活 DOM 提取），在浏览器上下文内直拉防盗链图片并经 `payload.ts` 预检限额。
+   - 扩展弹窗使用独立的 `extension/src/popup/popup.css`，与桌面端按语义对齐。扩展按 `extension/src/lib/sites/registry.ts` 匹配 12 个站点适配器（未命中回退 Defuddle 活 DOM 提取），在浏览器上下文内直拉防盗链图片并经 `payload.ts` 预检限额。
    - 经 `127.0.0.1` 探测正式版 `47800–47809`（回退开发版 `47810–47819`），`crates/bridge/` 鉴权验限额后交 `crates/core/src/capture.rs` 去重落盘；站点域名与防盗链 Referer 唯一真相源在 `crates/core/src/sites.rs`。
 3. **阅读器、离线快照与大图渲染**
    - 正文 Markdown 走 `ui/reader/` + `ui/reader_blocks.rs`；离线快照经 `core/src/snapshot.rs` 去脚本保样式，桌面端由 `platform/webview/` 以自定义协议 `fullfold://localhost/` 挂载到 Windows WebView2 / macOS WKWebView（Linux/Wasm 空桩实现同一 `NativeWebView` 契约并在测试期强制编译）。
@@ -57,9 +57,9 @@
 | `crates/app/src/platform/` | 跨端底层隔离：能力快照、子进程、系统壳层与三端原生 WebView | `platform/{caps,process,shell}.rs`、`platform/webview/*.rs` | `AGENTS.md` |
 | `crates/app/src/bg/` | 后台任务队列、异步 Backend 调度、Quiet 双向同步 | `bg/{protocol,library_ops,desktop_ops,video_ops}.rs`、`bg/quiet_sync/` | `docs/CORE-API.md` |
 | `crates/app/src/app/`、`state/` | 主窗口协调、分域状态及切库重置 | `app/*.rs`、`state/*.rs`、`lib.rs` | `AGENTS.md` |
-| `crates/app/src/`（非 UI） | 主题、动效、图片缓存、原生毛玻璃、更新与配置适配 | `palette.rs`、`image_cache.rs`、`update/` | `docs/design/DESIGN_SYSTEM.md` |
-| `crates/app/src/ui/` | 三栏工作区、阅读器、设置、图库与弹层 | `ui/{reader,content,settings,inspector,overlay,quiet_gallery,quiet_modal}/` | `docs/design/DESIGN_SYSTEM.md` |
-| `crates/app/src/ui/shared/` | 共用弹窗遮罩、容器与拖拽浮影 | `modal_shell.rs`、`drag_ghost.rs` | `AGENTS.md` |
+| `crates/app/src/`（非 UI） | 主题、动效、图片缓存、原生毛玻璃、更新与配置适配 | `palette.rs`、`motion.rs`、`image_cache.rs`、`update/` | [设计系统](design/DESIGN_SYSTEM.md) |
+| `crates/app/src/ui/` | 三栏工作区、阅读器、设置、图库与弹层 | `ui/{reader,content,settings,inspector,overlay,quiet_gallery,quiet_modal}/` | [设计系统](design/DESIGN_SYSTEM.md) |
+| `crates/app/src/ui/shared/` | 共用工具组、弹窗遮罩、容器与拖拽浮影 | `pill.rs`、`modal_shell.rs`、`drag_ghost.rs` | [共享组件](design/COMPONENTS.md) |
 | `crates/app/tests/` | 集成测试与保留私有访问的外置单元测试 | `crates/app/tests/*.rs`、`tests/unit/*.rs` | `CONTRIBUTING.md` |
 | `crates/web/` | Wasm 网页演示入口（复用 `fullfold-app` 与官方 GPUI web 平台） | `crates/web/src/lib.rs`、`crates/app/src/web*.rs` | `CONTRIBUTING.md` |
 | `extension/` | MV3 浏览器扩展：12 站点适配器、活 DOM 提取、离线快照、视频登记、离线队列 | `extension/public/manifest.json`、`src/lib/sites/registry.ts`、`payload.ts` | `extension/README.md` |
