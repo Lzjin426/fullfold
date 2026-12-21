@@ -107,3 +107,73 @@ fn linked_status_card_is_hidden_when_two_way_sync_is_off() {
     assert!(quiet_linked_status_visible(true, true));
     assert!(!quiet_linked_status_visible(true, false));
 }
+
+#[::core::prelude::v1::test]
+fn quiet_relink_clears_item_lost_and_dismissed_state() {
+    let mut st = QuietIntegrationState::new();
+    let id = "item-a".to_string();
+    let other = "item-b".to_string();
+    st.quiet_lost.insert(id.clone());
+    st.quiet_lost.insert(other.clone());
+    st.quiet_remote_dismissed.insert(id.clone(), "rev-1".into());
+    st.quiet_remote_dismissed.insert(other.clone(), "rev-2".into());
+    st.clear_item_sync_status(&id);
+    assert!(!st.quiet_lost.contains(&id), "重新关联后失联提示不得滞留");
+    assert!(!st.quiet_remote_dismissed.contains_key(&id));
+    assert!(st.quiet_lost.contains(&other), "其它条目的状态不受影响");
+    assert_eq!(st.quiet_remote_dismissed.get(&other).map(String::as_str), Some("rev-2"));
+}
+
+#[::core::prelude::v1::test]
+fn quiet_activity_and_hover_paths_refresh_embedded_text_view() {
+    fn source(rel: &str) -> String {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src")
+            .join(rel);
+        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
+    }
+    // QuietCliDone / QuietDocLinked 必须显式刷新正文 TextViewState；它们不走
+    // handle_quiet_activity_message 末尾的统一 notify。
+    let activity = source("app/messages_activity.rs");
+    for marker in ["Msg::QuietCliDone(res) => {", "Msg::QuietDocLinked { id, result } => {"] {
+        let ix = activity.find(marker).unwrap_or_else(|| panic!("missing {marker}"));
+        let arm = &activity[ix..];
+        let end = arm.find("\n            }").map(|i| i + 1).unwrap_or(arm.len());
+        let arm = &arm[..end];
+        assert!(arm.contains("notify_reader_text_view(cx)"), "{marker} 必须刷新正文提示条");
+        assert!(arm.contains("cx.notify()"), "{marker} 必须刷新主窗口");
+    }
+    // 重新关联 / 解除关联 / 恢复 / 应用远端：统一走 clear_item_sync_status。
+    let relink = source("ui/quiet_modal/relink.rs");
+    assert!(relink.contains("clear_item_sync_status(&id)"));
+    let controller = source("ui/quiet_modal/controller.rs");
+    assert!(controller.contains("clear_item_sync_status(id)"));
+    assert!(!controller.contains("quiet_lost.remove(&q.ids[0])"), "多条目重关联不得只清第一条");
+    let quiet = source("app/messages_quiet.rs");
+    assert!(quiet.contains("QuietVersionRestored"));
+    assert!(quiet.matches("clear_item_sync_status(&id)").count() >= 3);
+
+    // Quiet 提示条所有悬停回调都要通过会唤醒 TextViewState 的 helper，避免按钮悬停态冻结。
+    let banner = source("ui/reader/quiet_banner.rs");
+    assert!(!banner.contains(".on_hover(super::head_block::reader_head_listener("));
+    assert_eq!(
+        banner.matches(".on_hover(super::head_block::reader_head_hover_listener(").count(),
+        7,
+        "所有 Quiet 提示条悬停回调都必须唤醒正文视图"
+    );
+    let head_block = source("ui/reader/head_block.rs");
+    let helper_ix = head_block
+        .find("pub(crate) fn reader_head_hover_listener")
+        .expect("hover listener helper");
+    let helper = &head_block[helper_ix..];
+    assert!(helper.contains("view.notify_reader_text_view(cx)"));
+    // 正文内嵌图片拖拽折角的悬停回调同样唤醒 TextViewState。
+    let resize = source("ui/reader/image_resize.rs");
+    assert_eq!(
+        resize
+            .matches("if changed { app.notify_reader_text_view(cx); cx.notify(); }")
+            .count(),
+        2,
+        "图片画面与四角折角悬停状态变化都必须刷新插件渲染"
+    );
+}

@@ -550,17 +550,20 @@ impl AppView {
         }
         match result {
             Ok(msg) => {
-                if let Some(q) = &self.quiet_integration.quiet_dialog {
+                let saved = self.quiet_integration.quiet_dialog.as_ref().map(|q| {
                     let saved_lib = if !q.selected_lib_path.is_empty() {
                         q.selected_lib_path.clone()
                     } else {
                         q.selected_lib.clone()
                     };
+                    (q.ids.clone(), saved_lib, q.selected_folder.clone())
+                });
+                if let Some((ids, saved_lib, selected_folder)) = saved {
                     self.settings.quiet_library = Some(saved_lib);
-                    self.settings.quiet_folder = Some(q.selected_folder.clone());
-                    // 重新关联成功：清掉运行时失联标记，提示条与状态卡立即恢复。
-                    if q.ids.len() == 1 {
-                        self.quiet_integration.quiet_lost.remove(&q.ids[0]);
+                    self.settings.quiet_folder = Some(selected_folder);
+                    // 重新关联成功：清掉本次所有条目的失联与忽略状态，提示条立即恢复。
+                    for id in &ids {
+                        self.quiet_integration.clear_item_sync_status(id);
                     }
                     self.save_preferences();
                 }

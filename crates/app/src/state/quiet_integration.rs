@@ -158,6 +158,13 @@ impl QuietIntegrationState {
         (run, is_active_manual)
     }
 
+    /// 统一清除单条目的运行时同步告警状态：失联标记与「有新改动」忽略记录一起清掉。
+    /// 重新关联、解除关联、恢复版本与应用到本文后都必须走这里，避免提示条滞留。
+    pub(crate) fn clear_item_sync_status(&mut self, id: &ItemId) {
+        self.quiet_lost.remove(id);
+        self.quiet_remote_dismissed.remove(id);
+    }
+
     /// Reset linked-document UI and scan results for a new library.
     pub(crate) fn reset_for_library(&mut self) {
         self.quiet_dialog = None;

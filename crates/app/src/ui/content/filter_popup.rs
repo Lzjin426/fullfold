@@ -382,7 +382,7 @@ impl AppView {
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(crate::palette::concentric_radius(RADIUS_TROUGH, 2.0)))
+                .rounded(px(crate::palette::concentric_radius(RADIUS_TROUGH, 2.0 + metrics::SEG_TROUGH_BORDER)))
                 .cursor_pointer()
                 .text_size(px(metrics::TEXT_CAPTION))
                 .font_weight(if active {

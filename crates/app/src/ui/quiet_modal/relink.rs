@@ -270,7 +270,7 @@ impl AppView {
             return;
         };
         q.link_loading = false;
-        match result {
+        let item = match result {
             Ok(item) => {
                 q.lost = false;
                 q.link_existing = false;
@@ -278,12 +278,16 @@ impl AppView {
                 q.link_error = None;
                 q.link_ambiguous = None;
                 q.linked = item.quiet_doc.clone();
-                self.quiet_integration.quiet_lost.remove(&id);
-                self.apply_quiet_doc(&id, item.quiet_doc.clone());
-                self.show_notice(crate::i18n::t("已重新关联到 Quiet 文档").to_string());
+                item
             }
-            Err(e) => q.link_error = Some(e),
-        }
+            Err(e) => {
+                q.link_error = Some(e);
+                return;
+            }
+        };
+        self.quiet_integration.clear_item_sync_status(&id);
+        self.apply_quiet_doc(&id, item.quiet_doc.clone());
+        self.show_notice(crate::i18n::t("已重新关联到 Quiet 文档").to_string());
     }
 }
 

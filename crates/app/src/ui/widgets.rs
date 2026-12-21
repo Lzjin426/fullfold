@@ -400,7 +400,7 @@ fn seg_thumb_base(slide: f32, segments: usize, gap_px: f32, outer_radius: f32) -
         .w_full()
         .rounded(px(crate::palette::concentric_radius(
             outer_radius,
-            metrics::SPACE_2,
+            metrics::SPACE_2 + metrics::SEG_TROUGH_BORDER,
         )))
 }
 

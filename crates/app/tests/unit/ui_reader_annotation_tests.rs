@@ -611,3 +611,58 @@ fn head_block_leading_composition_keeps_head_first() {
     );
     assert_eq!(leading_block_for_item(false, ""), "");
 }
+
+#[::core::prelude::v1::test]
+fn wide_zero_highlight_drawer_shares_one_visibility_state_with_esc() {
+    use super::annotations::layout::{annotation_drawer_needed, margin_notes_fit};
+    // 宽窗放得下边注：有标注时走随文边注（margin_visible=true），不渲染抽屉。
+    let wide_fits = margin_notes_fit(1800.0, 740.0, 28.0);
+    assert!(wide_fits);
+    assert!(!annotation_drawer_needed(true, true, false, true));
+    // 宽窗 0 标注 / 切到无标注文章：margin_notes_visible=false → 打开态渲染空抽屉，
+    // pane 与 Esc 共用同一判定，因此 Esc / 遮罩 / 关闭都能收起；关闭后即不再渲染。
+    assert!(annotation_drawer_needed(true, true, false, false));
+    assert!(!annotation_drawer_needed(false, true, false, false));
+    // 窄窗有/无标注都由抽屉承接；关闭时不渲染。
+    let narrow_fits = margin_notes_fit(800.0, 740.0, 28.0);
+    assert!(!narrow_fits);
+    assert!(annotation_drawer_needed(true, true, false, narrow_fits));
+    assert!(!annotation_drawer_needed(false, true, false, narrow_fits));
+
+    // 源码级防漂移：pane 渲染必须复用 annotation_drawer_visible，且其判定必须基于
+    // 与宽屏边注同源的 margin_notes_visible_for，而不是旧的 margin_notes_fit_here。
+    let src = |rel: &str| {
+        std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ui/reader").join(rel),
+        )
+        .expect("read reader source")
+    };
+    let pane = src("pane.rs");
+    assert!(pane.contains("let drawer_open = self.annotation_drawer_visible();"));
+    let margin = src("annotations/margin.rs");
+    let body_ix = margin.find("pub(crate) fn annotation_drawer_visible").expect("drawer visible fn");
+    let body = &margin[body_ix..];
+    let end = body.find("\n    /// ").or_else(|| body.find("\n    }\n")).unwrap_or(body.len());
+    let body = &body[..end];
+    assert!(body.contains("margin_notes_visible_for"), "Esc 判定必须与宽屏边注同源");
+    assert!(body.contains("annotation_drawer_needed"));
+    assert!(!body.contains("margin_notes_fit_here()"), "不得再用与渲染不一致的 fit 判定");
+
+    // 抽屉内「定位」：必须先收起抽屉遮罩，再滚动正文并保持激活强调，不能再调用会重开抽屉的激活路径。
+    let card = src("annotations/card.rs");
+    let locate_ix = card.find("IconName::LocateFixed").expect("locate button");
+    let locate_tail = &card[locate_ix..];
+    assert!(locate_tail.contains("locate_annotation_from_card(&id_locate"));
+    assert!(!locate_tail.contains("reveal_highlight(&id_locate"));
+    let highlights = src("highlights.rs");
+    let fn_ix = highlights.find("pub(crate) fn locate_annotation_from_card").expect("locate fn");
+    let fn_end = highlights[fn_ix + 1..]
+        .find("\n    /// ")
+        .map(|i| fn_ix + 1 + i)
+        .unwrap_or(highlights.len());
+    let fn_body = &highlights[fn_ix..fn_end];
+    let close_ix = fn_body.find("set_reader_annotations_visible(false, cx)").expect("close drawer");
+    let scroll_ix = fn_body.find("reveal_highlight_scroll(hl_id, cx)").expect("scroll body");
+    assert!(close_ix < scroll_ix, "必须先关闭抽屉再滚动正文");
+    assert!(!fn_body.contains("activate_annotation"), "抽屉定位不得重新打开抽屉");
+}

@@ -1,0 +1,337 @@
+//! 阅读器顶栏自适应布局：在最小面板宽度（信息栏展开 300px / 常规 360px）下
+//! 由宽到窄逐档压缩间距、按钮尺寸、标注文字胶囊与分段标签，保证关键按钮不被
+//! `overflow_hidden` 裁切；同时为悬停气泡 / 归档确认提供与真实槽位同源的右缘偏移。
+
+use super::*;
+
+use crate::ui::metrics::{SPACE_2, SPACE_4};
+
+/// 顶栏左右基础内边距与间距档位。
+pub(crate) const HEADER_PAD_NORMAL: f32 = 14.0;
+pub(crate) const HEADER_PAD_COMPACT: f32 = 8.0;
+pub(crate) const HEADER_PAD_DENSE: f32 = 6.0;
+pub(crate) const HEADER_GAP_NORMAL: f32 = SPACE_4;
+pub(crate) const HEADER_GAP_COMPACT: f32 = SPACE_2;
+pub(crate) const HEADER_BTN_NORMAL: f32 = 30.0;
+pub(crate) const HEADER_BTN_COMPACT: f32 = 28.0;
+pub(crate) const HEADER_BTN_DENSE: f32 = 26.0;
+pub(crate) const HEADER_BTN_SMALL: f32 = 22.0;
+/// 更新圆徽探针命中宽度（与 `update_badge::BADGE_HIT` 同步）。
+pub(crate) const HEADER_UPDATE_BADGE_W: f32 = 28.0;
+/// 分段切换的图标标签宽度（常规 / 极窄档）。
+pub(crate) const VIEW_TOGGLE_ICON_TAB_W: f32 = 24.0;
+pub(crate) const VIEW_TOGGLE_ICON_SMALL_TAB_W: f32 = 20.0;
+
+/// 顶栏「标注 (N)」入口形态：宽裕时文字胶囊，窄窗压缩为纯图标按钮。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AnnotationToggleMode {
+    Text,
+    Icon,
+}
+
+/// 「纯净阅读 | 网页快照」分段控件形态：完整文字 → 紧凑文字 → 纯图标 → 极窄图标 → 隐藏。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ViewToggleMode {
+    Full,
+    CompactText,
+    Icon,
+    IconSmall,
+    Hidden,
+}
+
+/// 顶栏布局计划（渲染与悬停气泡槽位计算共用同一份几何）。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ReaderHeaderPlan {
+    /// 左内边距（含 macOS 专注态交通灯避让后的有效值）。
+    pub pad_l: f32,
+    /// 右内边距基础值（不含窗口控制区避让；含随文边注头部时的滚动条槽）。
+    pub pad_r_base: f32,
+    pub gap: f32,
+    pub btn_w: f32,
+    pub annotation_mode: AnnotationToggleMode,
+    /// 文字胶囊估算宽度（Icon 形态时等于 `btn_w`）。
+    pub annotation_w: f32,
+    pub view_toggle: ViewToggleMode,
+    /// 分段控件整体宽度（Hidden 时为 0）。
+    pub view_toggle_w: f32,
+    pub show_update_badge: bool,
+    pub margin_header: bool,
+    /// 顶栏全部固定元素 + 内边距 + 间距的总宽度（不含弹性空白，理论值）。
+    pub total_w: f32,
+}
+
+impl ReaderHeaderPlan {
+    /// 某个顶栏工具的占位宽度（与真实渲染同源）。
+    pub(crate) fn slot_width(&self, key: &str) -> f32 {
+        if key == "rp:annotations" && self.annotation_mode == AnnotationToggleMode::Text {
+            self.annotation_w
+        } else {
+            self.btn_w
+        }
+    }
+
+    /// 目标工具按钮右缘到阅读面板右缘的距离，用作悬停气泡 / 归档确认的 `right` 锚点。
+    pub(crate) fn tooltip_offset(&self, tools: &[&str], target: &str, controls_avoid: f32) -> f32 {
+        let mut offset = self.pad_r_base + controls_avoid.max(0.0);
+        if self.margin_header {
+            offset += super::annotations::layout::MARGIN_NOTE_W + self.gap;
+        }
+        if self.show_update_badge {
+            offset += HEADER_UPDATE_BADGE_W + self.gap;
+        }
+        let mut after_target = false;
+        for key in tools {
+            if after_target {
+                offset += self.slot_width(key) + self.gap;
+            }
+            if *key == target {
+                after_target = true;
+            }
+        }
+        offset
+    }
+}
+
+/// 顶栏排版的输入：全部来自当前渲染上下文（纯数据，便于单测）。
+pub(crate) struct ReaderHeaderInput<'a> {
+    pub pane_w: f32,
+    /// macOS 专注阅读时左侧需让出交通灯安全区。
+    pub focus_mac: bool,
+    /// 右侧窗口控制区需要避让的宽度。
+    pub controls_avoid: f32,
+    /// 宽窗随文边注头部占据顶栏右侧（宽 264 + 间距）。
+    pub margin_header: bool,
+    /// 当前实际渲染的右侧工具（从左到右）。
+    pub tools: &'a [&'a str],
+    /// 当前语言下的「标注 (N)」胶囊文案。
+    pub annotations_label: &'a str,
+    /// 当前语言下的纯净阅读 / 网页快照分段标签。
+    pub clean_label: &'a str,
+    pub snapshot_label: &'a str,
+    /// 是否渲染「纯净阅读 | 网页快照」分段控件。
+    pub show_view_toggle: bool,
+    /// 侧栏收起 / 专注模式时是否可能渲染更新圆徽。
+    pub has_update_badge: bool,
+}
+
+struct Tier {
+    pad: f32,
+    gap: f32,
+    btn_w: f32,
+    annotation: AnnotationToggleMode,
+    toggle: ViewToggleMode,
+}
+
+fn text_width_px(text: &str, font_px: f32) -> f32 {
+    text.chars()
+        .map(|c| if c.is_ascii() { font_px * 0.56 } else { font_px })
+        .sum::<f32>()
+        .ceil()
+}
+
+/// 顶栏标注文字胶囊宽度：左右内边距 9×2 + 图标 14 + 间距 5 + 本地化文案估算。
+pub(crate) fn annotation_pill_width(label: &str) -> f32 {
+    2.0 * 9.0 + 14.0 + 5.0 + text_width_px(label, 12.0)
+}
+
+/// 分段切换控件宽度：外槽左右 2px 内边距 + 1px 边框 + 2px 段间距 = 8；
+/// 文字档按两段等宽（取较长标签）估算，图标档按固定标签宽度。
+pub(crate) fn view_toggle_width(
+    mode: ViewToggleMode,
+    clean_label: &str,
+    snapshot_label: &str,
+) -> f32 {
+    match mode {
+        ViewToggleMode::Full => {
+            let tab = text_width_px(clean_label, 12.0)
+                .max(text_width_px(snapshot_label, 12.0))
+                + 2.0 * 10.0;
+            8.0 + 2.0 * tab
+        }
+        ViewToggleMode::CompactText => {
+            let tab = text_width_px(clean_label, 11.0)
+                .max(text_width_px(snapshot_label, 11.0))
+                + 2.0 * 4.0;
+            8.0 + 2.0 * tab
+        }
+        ViewToggleMode::Icon => 8.0 + 2.0 * VIEW_TOGGLE_ICON_TAB_W,
+        ViewToggleMode::IconSmall => 8.0 + 2.0 * VIEW_TOGGLE_ICON_SMALL_TAB_W,
+        ViewToggleMode::Hidden => 0.0,
+    }
+}
+
+fn candidate_total(
+    input: &ReaderHeaderInput<'_>,
+    tier: &Tier,
+    annotation_w: f32,
+    toggle: ViewToggleMode,
+    show_badge: bool,
+) -> f32 {
+    let toggle_shown = input.show_view_toggle && toggle != ViewToggleMode::Hidden;
+    let tool_w = |key: &str| {
+        if key == "rp:annotations" && tier.annotation == AnnotationToggleMode::Text {
+            annotation_w
+        } else {
+            tier.btn_w
+        }
+    };
+    let tools_w: f32 = input.tools.iter().map(|key| tool_w(key)).sum();
+    let toggle_w = if toggle_shown {
+        view_toggle_width(toggle, input.clean_label, input.snapshot_label)
+    } else {
+        0.0
+    };
+    let margin_w = if input.margin_header {
+        super::annotations::layout::MARGIN_NOTE_W
+    } else {
+        0.0
+    };
+    let badge_w = if show_badge { HEADER_UPDATE_BADGE_W } else { 0.0 };
+    let widths = tier.btn_w + toggle_w + tools_w + badge_w + margin_w;
+    let children = 1 // 专注按钮
+        + usize::from(toggle_shown)
+        + 1 // 中间拖窗弹性区
+        + input.tools.len()
+        + usize::from(show_badge)
+        + usize::from(input.margin_header);
+    let gaps = children.saturating_sub(1) as f32 * tier.gap;
+    let pad_l = if input.focus_mac {
+        crate::MAC_TRAFFIC_LIGHT_SAFE_W
+    } else {
+        tier.pad
+    };
+    let pad_r = if input.margin_header {
+        super::annotations::layout::SCROLLBAR_GUTTER
+    } else {
+        tier.pad
+    };
+    pad_l + pad_r + input.controls_avoid.max(0.0) + widths + gaps
+}
+
+/// 计算当前面板宽度下的顶栏档位：先保文字与更新圆徽，再逐档压缩间距/按钮/分段标签，
+/// 极端情况下才隐藏更新圆徽或分段控件；右侧关键按钮始终排在最前不被裁切。
+pub(crate) fn plan_reader_header(input: &ReaderHeaderInput<'_>) -> ReaderHeaderPlan {
+    const TIERS: [Tier; 4] = [
+        Tier {
+            pad: HEADER_PAD_NORMAL,
+            gap: HEADER_GAP_NORMAL,
+            btn_w: HEADER_BTN_NORMAL,
+            annotation: AnnotationToggleMode::Text,
+            toggle: ViewToggleMode::Full,
+        },
+        Tier {
+            pad: HEADER_PAD_COMPACT,
+            gap: HEADER_GAP_COMPACT,
+            btn_w: HEADER_BTN_COMPACT,
+            annotation: AnnotationToggleMode::Icon,
+            toggle: ViewToggleMode::CompactText,
+        },
+        Tier {
+            pad: HEADER_PAD_COMPACT,
+            gap: HEADER_GAP_COMPACT,
+            btn_w: HEADER_BTN_DENSE,
+            annotation: AnnotationToggleMode::Icon,
+            toggle: ViewToggleMode::Icon,
+        },
+        Tier {
+            pad: HEADER_PAD_DENSE,
+            gap: HEADER_GAP_COMPACT,
+            btn_w: HEADER_BTN_SMALL,
+            annotation: AnnotationToggleMode::Icon,
+            toggle: ViewToggleMode::IconSmall,
+        },
+    ];
+    let pill_w = annotation_pill_width(input.annotations_label);
+    let badge_attempts: &[bool] = if input.has_update_badge {
+        &[true, false]
+    } else {
+        &[false]
+    };
+    let mut chosen: Option<ReaderHeaderPlan> = None;
+    let mut fallback: Option<ReaderHeaderPlan> = None;
+    'search: for hide_toggle in [false, true] {
+        for &show_badge in badge_attempts {
+            for tier in &TIERS {
+                let toggle = if hide_toggle || !input.show_view_toggle {
+                    ViewToggleMode::Hidden
+                } else {
+                    tier.toggle
+                };
+                let total_w = candidate_total(input, tier, pill_w, toggle, show_badge);
+                let effective_toggle = if input.show_view_toggle {
+                    toggle
+                } else {
+                    ViewToggleMode::Hidden
+                };
+                let toggle_w = if effective_toggle == ViewToggleMode::Hidden {
+                    0.0
+                } else {
+                    view_toggle_width(effective_toggle, input.clean_label, input.snapshot_label)
+                };
+                let plan = ReaderHeaderPlan {
+                    pad_l: if input.focus_mac {
+                        crate::MAC_TRAFFIC_LIGHT_SAFE_W
+                    } else {
+                        tier.pad
+                    },
+                    pad_r_base: if input.margin_header {
+                        super::annotations::layout::SCROLLBAR_GUTTER
+                    } else {
+                        tier.pad
+                    },
+                    gap: tier.gap,
+                    btn_w: tier.btn_w,
+                    annotation_mode: tier.annotation,
+                    annotation_w: if tier.annotation == AnnotationToggleMode::Text {
+                        pill_w
+                    } else {
+                        tier.btn_w
+                    },
+                    view_toggle: effective_toggle,
+                    view_toggle_w: toggle_w,
+                    show_update_badge: show_badge,
+                    margin_header: input.margin_header,
+                    total_w,
+                };
+                if total_w <= input.pane_w + 0.01 {
+                    chosen = Some(plan);
+                    break 'search;
+                }
+                fallback = Some(plan);
+            }
+        }
+    }
+    chosen.or(fallback).unwrap_or(ReaderHeaderPlan {
+        pad_l: HEADER_PAD_DENSE,
+        pad_r_base: HEADER_PAD_DENSE,
+        gap: HEADER_GAP_COMPACT,
+        btn_w: HEADER_BTN_SMALL,
+        annotation_mode: AnnotationToggleMode::Icon,
+        annotation_w: HEADER_BTN_SMALL,
+        view_toggle: ViewToggleMode::Hidden,
+        view_toggle_w: 0.0,
+        show_update_badge: false,
+        margin_header: input.margin_header,
+        total_w: 0.0,
+    })
+}
+
+/// 顶栏各工具按钮的悬停提示文案（由当前语言与快捷键动态生成）。
+pub(crate) struct ReaderToolTips<'a> {
+    pub focus: &'a str,
+    pub find: &'a str,
+    pub typo: &'a str,
+    pub annotations: &'a str,
+    pub archive: &'a str,
+    pub inspector: &'a str,
+    pub more: &'a str,
+}
+
+/// 复用的悬停气泡文字宽度保守估算（11.5px 字号）：ASCII 6.5px、其余 12px，
+/// 加左右内边距；与顶栏布局共用，避免窄窗把长提示裁出界。
+pub(crate) fn estimate_tip_width(text: &str) -> f32 {
+    text.chars()
+        .map(|c| if c.is_ascii() { 6.5 } else { 12.0 })
+        .sum::<f32>()
+        + 16.0
+}

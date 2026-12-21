@@ -40,8 +40,12 @@ fn reader_seg_uses_space_switch_tokens() {
     // 槽底必须用凹槽 token，不能退回 subtle 平底。
     assert_ne!(crate::palette::seg_trough(&light), light.subtle);
     assert_ne!(crate::palette::seg_trough(&dark), dark.subtle);
-    // 滑块圆角与槽底同心：外 10 − 内边距 2。
-    assert_eq!(crate::palette::concentric_radius(10.0, 2.0), 8.0);
+    // 滑块圆角与槽底同心：外 10 − 内边距 2 − 1px 边框 = 7。
+    assert_eq!(
+        crate::palette::concentric_radius(10.0, 2.0 + crate::ui::metrics::SEG_TROUGH_BORDER),
+        7.0
+    );
+    assert_eq!(crate::ui::metrics::SEG_TROUGH_BORDER, 1.0);
 }
 
 fn bare_item(id: &str) -> Item {
@@ -1060,4 +1064,105 @@ fn find_text_range_prefers_whole_query_then_tokens() {
     // 找不到或空查询。
     assert_eq!(find_text_range("正文", "ไม่มี"), None);
     assert_eq!(find_text_range("正文", "   "), None);
+}
+
+#[::core::prelude::v1::test]
+fn reader_header_plan_fits_min_pane_widths_for_all_locales_and_toggles() {
+    use super::header_layout::{
+        plan_reader_header, AnnotationToggleMode, ReaderHeaderInput, ViewToggleMode,
+    };
+    let zh_tools_full = ["rp:find", "rp:typo", "rp:annotations", "rp:archive", "rp:more", "rp:inspector"];
+    let zh_tools_none = ["rp:find", "rp:typo", "rp:archive", "rp:more", "rp:inspector"];
+    let snapshot_tools = ["rp:typo", "rp:annotations", "rp:archive", "rp:more", "rp:inspector"];
+    let labels = [
+        ("标注 (12)", "纯净阅读", "网页快照"),
+        ("Highlights (12)", "Clean", "Snapshot"),
+        ("Highlights (128)", "Clean", "Web Snapshot"),
+    ];
+    // 真实几何：信息栏展开 300（面板贴右缘，无窗口控制区避让）；信息栏收起 360+
+    // （Windows 贴右缘需避让 124）；另有宽窗中英文与 mac 专注交通灯避让。
+    let geometries = [
+        (300.0_f32, 0.0_f32, true),  // mac 专注最小宽
+        (360.0, 124.0, false),       // win 信息栏收起最小宽
+        (360.0, 0.0, true),          // mac 专注 360
+        (520.0, 124.0, false),
+        (900.0, 124.0, false),
+        (1600.0, 0.0, false),
+    ];
+    for (label, clean, snapshot) in labels {
+        for tools in [&zh_tools_full[..], &zh_tools_none[..], &snapshot_tools[..]] {
+            for show_view_toggle in [false, true] {
+                for has_update_badge in [false, true] {
+                    for (pane_w, controls_avoid, focus_mac) in geometries {
+                        let plan = plan_reader_header(&ReaderHeaderInput {
+                            pane_w,
+                            focus_mac,
+                            controls_avoid,
+                            margin_header: false,
+                            tools,
+                            annotations_label: label,
+                            clean_label: clean,
+                            snapshot_label: snapshot,
+                            show_view_toggle,
+                            has_update_badge,
+                        });
+                        assert!(
+                            plan.total_w <= pane_w + 0.01,
+                            "顶栏溢出 pane={pane_w} avoid={controls_avoid} mac={focus_mac}                              toggle={show_view_toggle} badge={has_update_badge}                              label={label} tools={tools:?}: total={} plan={plan:?}",
+                            plan.total_w
+                        );
+                        assert!(plan.btn_w >= 22.0 && plan.gap >= 2.0 && plan.pad_l >= 6.0);
+                        if plan.annotation_mode == AnnotationToggleMode::Text {
+                            assert!(plan.annotation_w > plan.btn_w);
+                        }
+                        if show_view_toggle && plan.view_toggle == ViewToggleMode::Hidden {
+                            // 只有在连最窄图标档都放不下时才允许隐藏分段控件。
+                            assert!(pane_w <= 360.0 || controls_avoid > 0.0);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // 宽窗宽裕档：中文/英文都保留完整文字胶囊与分段文字，且圆徽不被牺牲。
+    let wide_zh = plan_reader_header(&ReaderHeaderInput {
+        pane_w: 900.0,
+        focus_mac: false,
+        controls_avoid: 0.0,
+        margin_header: false,
+        tools: &zh_tools_full,
+        annotations_label: "标注 (12)",
+        clean_label: "纯净阅读",
+        snapshot_label: "网页快照",
+        show_view_toggle: true,
+        has_update_badge: true,
+    });
+    assert_eq!(wide_zh.annotation_mode, AnnotationToggleMode::Text);
+    assert_eq!(wide_zh.view_toggle, ViewToggleMode::Full);
+    assert!(wide_zh.show_update_badge);
+    let wide_en = plan_reader_header(&ReaderHeaderInput {
+        pane_w: 900.0,
+        focus_mac: false,
+        controls_avoid: 0.0,
+        margin_header: false,
+        tools: &zh_tools_full,
+        annotations_label: "Highlights (12)",
+        clean_label: "Clean",
+        snapshot_label: "Snapshot",
+        show_view_toggle: true,
+        has_update_badge: true,
+    });
+    assert_eq!(wide_en.annotation_mode, AnnotationToggleMode::Text);
+    assert!(wide_en.total_w <= 900.0);
+}
+
+#[::core::prelude::v1::test]
+fn head_block_include_and_deck_index_are_single_source_of_truth() {
+    use super::head_block::{deck_block_index, include_reader_head};
+    let mut item = bare_item("head-deck");
+    assert!(include_reader_head(&item), "纯文章在 TextView 首块插头部");
+    item.kind = ItemKind::Image;
+    assert!(!include_reader_head(&item), "非文章/视频不插头部占位块");
+    assert_eq!(deck_block_index(true), 1, "有头部块时图集是块 1");
+    assert_eq!(deck_block_index(false), 0, "无头部块时图集就是块 0");
 }

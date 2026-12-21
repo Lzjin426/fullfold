@@ -436,9 +436,7 @@ impl MarkdownPlugin for CenteredImagePlugin {
                     } else {
                         false
                     };
-                    if changed {
-                        cx.notify();
-                    }
+                    if changed { app.notify_reader_text_view(cx); cx.notify(); }
                 });
             });
             // 图片外圈四角透明 L 形折角：只在外侧拖拽，移入折角或拖拽中整体提亮。
@@ -488,9 +486,7 @@ impl MarkdownPlugin for CenteredImagePlugin {
                             } else {
                                 false
                             };
-                            if changed {
-                                cx.notify();
-                            }
+                            if changed { app.notify_reader_text_view(cx); cx.notify(); }
                         });
                     })
                     .child(

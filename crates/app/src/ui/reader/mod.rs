@@ -567,6 +567,7 @@ pub(crate) fn reader_image_click_handler(
 mod loading;
 mod layout;
 mod highlights;
+pub(crate) mod header_layout;
 mod toolbar;
 mod pane;
 mod snapshot;

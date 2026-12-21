@@ -16,71 +16,62 @@ pub(crate) fn margin_toggle_visible(is_article: bool, _snapshot_mode: bool, _hl_
     is_article
 }
 
-/// 顶栏「标注 (N)」文字胶囊比纯图标按钮多占的宽度估算（用于悬停气泡槽位避让）。
-pub(crate) fn annotation_toggle_extra_width(hl_count: usize) -> f32 {
-    let digits = hl_count.to_string().len() as f32;
-    34.0 + digits * 7.0
-}
-
-/// 阅读器顶栏悬停气泡 / 归档确认气泡的右缘锚点：从目标按钮右侧的可见按钮
-/// 逐个累加 34px 槽宽，标注文字胶囊额外加宽 `annotations_extra`。
-pub(crate) fn reader_tip_offset<'a>(
-    after: impl Iterator<Item = &'a str>,
-    base: f32,
-    annotations_visible: bool,
-    annotations_extra: f32,
-) -> f32 {
-    base + after
-        .map(|key| {
-            34.0 + if annotations_visible && key == "rp:annotations" {
-                annotations_extra
-            } else {
-                0.0
-            }
-        })
-        .sum::<f32>()
-}
-
 impl AppView {
-    /// 阅读顶栏标注入口：常驻「标注 (N)」文字胶囊，激活态与标注层开合同源。
+    /// 阅读顶栏标注入口：宽裕时「标注 (N)」文字胶囊，窄窗按布局计划退化为纯图标
+    /// 按钮；激活态与标注层开合同源，槽宽与悬停气泡偏移共用同一份计划。
     pub(crate) fn render_margin_toggle(
         &mut self,
         is_article: bool,
         snapshot_mode: bool,
         hl_count: usize,
+        annotations_label: &str,
+        plan: &crate::ui::reader_pane::header_layout::ReaderHeaderPlan,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        use crate::ui::reader_pane::header_layout::AnnotationToggleMode;
         if !self.settings.reader_show_annotations {
             return None;
         }
         if !margin_toggle_visible(is_article, snapshot_mode, hl_count) {
             return None;
         }
-        let p = self.palette;
         let active = self
             .clip_reader
             .as_ref()
             .is_some_and(|c| c.annotations_open);
-        let hover = self.hover_value("rp:annotations");
-        let bg = if active {
-            p.accent_soft
-        } else if hover > 0.001 {
-            alpha_mul(p.hover, hover)
+        let mut btn = if plan.annotation_mode == AnnotationToggleMode::Icon {
+            let badge = (hl_count > 0).then(|| format!("{hl_count}"));
+            self.reader_tool_btn(
+                "rp:annotations",
+                IconName::Highlighter,
+                "",
+                active,
+                None,
+                badge,
+                plan.btn_w,
+            )
         } else {
-            transparent()
-        };
-        let fg = if active { p.accent } else { p.text_secondary };
-        let label = crate::i18n::tf("标注 ({n})", &[("n", hl_count.to_string())]);
-        Some(
+            let p = self.palette;
+            let hover = self.hover_value("rp:annotations");
+            let bg = if active {
+                p.accent_soft
+            } else if hover > 0.001 {
+                alpha_mul(p.hover, hover)
+            } else {
+                transparent()
+            };
+            let fg = if active { p.accent } else { p.text_secondary };
             h_flex()
                 .id("rp:annotations")
                 .flex_shrink_0()
+                .w(px(plan.annotation_w))
                 .h(px(crate::ui::metrics::TOOLBAR_PILL_BTN_H))
                 .px(px(9.))
                 .rounded(px(crate::palette::RADIUS_CONTROL))
                 .bg(bg)
                 .gap(px(5.))
                 .items_center()
+                .justify_center()
                 .cursor_pointer()
                 .child(icon_el(IconName::Highlighter, 14., fg))
                 .child(
@@ -89,28 +80,30 @@ impl AppView {
                         .font_weight(FontWeight::MEDIUM)
                         .line_height(relative(1.2))
                         .text_color(fg)
-                        .child(label),
+                        .child(annotations_label.to_string()),
                 )
-                .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                    this.set_hover_target("rp:annotations", if *h { 1. } else { 0. });
-                    if *h {
-                        this.tip_enter("reader-top", "rp:annotations");
-                    } else {
-                        this.tip_leave("reader-top", "rp:annotations");
-                    }
+        };
+        Some(
+            btn.on_hover(cx.listener(|this, h: &bool, _, cx| {
+                this.set_hover_target("rp:annotations", if *h { 1. } else { 0. });
+                if *h {
+                    this.tip_enter("reader-top", "rp:annotations");
+                } else {
+                    this.tip_leave("reader-top", "rp:annotations");
+                }
+                cx.notify();
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                    this.tip_press("reader-top", "rp:annotations");
                     cx.notify();
-                }))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                        this.tip_press("reader-top", "rp:annotations");
-                        cx.notify();
-                    }),
-                )
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.toggle_reader_annotations(cx);
-                }))
-                .into_any_element(),
+                }),
+            )
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.toggle_reader_annotations(cx);
+            }))
+            .into_any_element(),
         )
     }
 
@@ -193,7 +186,9 @@ impl AppView {
         cx.notify();
     }
 
-    /// 窄窗右侧标注抽屉当前是否真正显示（供 Esc 关闭链路判断）。
+    /// 右侧标注抽屉当前是否真正渲染（pane 渲染与 Esc / 遮罩 / 关闭按钮共用同一判定）。
+    /// 与宽屏边注互斥：`margin_notes_visible_for` 为真时走边注，否则（窄窗或宽窗
+    /// 无标注/切到无标注文章）打开态显示可关闭的抽屉；切回有标注的宽窗后自动恢复边注。
     pub(crate) fn annotation_drawer_visible(&self) -> bool {
         if self.space != crate::AppSpace::Clips || !self.settings.reader_show_annotations {
             return false;
@@ -201,13 +196,18 @@ impl AppView {
         let Some(clip) = self.clip_reader.as_ref() else {
             return false;
         };
+        let Some(item) = clip.item.as_ref() else {
+            return false;
+        };
+        let is_article = item.kind == ItemKind::Article;
+        let margin_notes_on = self.margin_notes_visible_for(self.reader_pane_base_width());
         clip.view_mode == ReaderViewMode::Clean
-            && clip.annotations_open
-            && clip
-                .item
-                .as_ref()
-                .is_some_and(|item| item.kind == ItemKind::Article)
-            && !self.margin_notes_fit_here()
+            && margin_layout::annotation_drawer_needed(
+                clip.annotations_open,
+                is_article,
+                false,
+                margin_notes_on,
+            )
     }
 
     /// 当前面板是否放得下随文边注（不依赖标注是否打开）。

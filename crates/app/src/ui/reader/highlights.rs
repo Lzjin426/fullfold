@@ -192,14 +192,14 @@ impl AppView {
         true
     }
 
-    pub fn reveal_highlight(&mut self, hl_id: &str, cx: &mut Context<Self>) {
+    /// 只负责把正文/快照滚动到目标高亮位置，不改变激活态与抽屉开合。
+    fn reveal_highlight_scroll(&mut self, hl_id: &str, cx: &mut Context<Self>) {
         let Some(clip) = &self.clip_reader else {
             return;
         };
         // 网页快照模式：原生子窗口盖在 GPUI 上，必须把滚动命令送进 WebView。
         if clip.view_mode == ReaderViewMode::Snapshot {
             self.snapshot_webview.reveal_annotation(hl_id);
-            self.focus_annotation_from_snapshot(hl_id, cx);
             return;
         }
         let (Some(tv), Some(md), Some(item)) = (&clip.tv_state, &clip.markdown, &clip.item) else {
@@ -232,7 +232,42 @@ impl AppView {
         if let Some(clip) = &mut self.clip_reader {
             clip.scroll_followup_frame = true;
         }
-        self.activate_annotation(hl_id, None, cx);
+    }
+
+    pub fn reveal_highlight(&mut self, hl_id: &str, cx: &mut Context<Self>) {
+        let snapshot_mode = self
+            .clip_reader
+            .as_ref()
+            .is_some_and(|clip| clip.view_mode == ReaderViewMode::Snapshot);
+        self.reveal_highlight_scroll(hl_id, cx);
+        if snapshot_mode {
+            self.focus_annotation_from_snapshot(hl_id, cx);
+        } else {
+            self.activate_annotation(hl_id, None, cx);
+        }
+    }
+
+    /// 抽屉卡片的「定位」交互：先收起抽屉遮罩再滚动正文/快照到高亮，并保持该标注
+    /// 激活强调；全程不调用会重新打开抽屉的 `activate_annotation`，保证正文可见。
+    pub(crate) fn locate_annotation_from_card(
+        &mut self,
+        hl_id: &str,
+        step_to_snapshot: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let from_drawer = self.annotation_drawer_visible();
+        if from_drawer {
+            self.set_reader_annotations_visible(false, cx);
+        }
+        if step_to_snapshot {
+            self.set_reader_view_mode(ReaderViewMode::Snapshot, cx);
+        }
+        if from_drawer {
+            self.reveal_highlight_scroll(hl_id, cx);
+            self.focus_annotation_from_snapshot(hl_id, cx);
+        } else {
+            self.reveal_highlight(hl_id, cx);
+        }
     }
 
     /// 消费待定位批注：正文已就绪时定位并激活对应高亮；条目里已无该高亮则静默清掉。

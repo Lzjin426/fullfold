@@ -336,10 +336,7 @@ impl AppView {
                     p.text_tertiary,
                     cx,
                     move |this, _window, cx| {
-                        if step_to_snapshot {
-                            this.set_reader_view_mode(ReaderViewMode::Snapshot, cx);
-                        }
-                        this.reveal_highlight(&id_locate, cx);
+                        this.locate_annotation_from_card(&id_locate, step_to_snapshot, cx);
                     },
                 ));
             }

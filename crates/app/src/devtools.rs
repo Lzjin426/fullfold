@@ -188,6 +188,7 @@ fn settings_tab_name(tab: crate::ui::settings_modal::SettingsTab) -> &'static st
         SettingsTab::Agent => "agent",
         SettingsTab::Advanced => "advanced",
         SettingsTab::Guide => "guide",
+        SettingsTab::Feedback => "feedback",
         SettingsTab::About => "about",
     }
 }

@@ -13,8 +13,6 @@ pub(crate) enum ImageFocusTarget {
     Block(usize),
 }
 
-/// 图集块固定位于展示 Markdown 滚动流：块 0 为文章头部块，块 1 为图集块。
-pub(crate) const IMAGE_FOCUS_DECK_BLOCK: usize = 1;
 
 /// 解析定位目标：优先命中顶部社交图集槽位；否则按展示用 Markdown（含领首图集块与
 /// 隐藏视频注释）的顶层块下标精确定位。
@@ -122,8 +120,12 @@ impl AppView {
         match target {
             Some(ImageFocusTarget::DeckSlot { index, count }) => {
                 let list = tv.read(cx).list_state().clone();
+                // 与 layout 同源：头部占位块存在时为块 1，否则图集就在块 0。
+                let deck_ix = head_block::deck_block_index(
+                    item.as_ref().is_some_and(head_block::include_reader_head),
+                );
                 list.scroll_to(gpui_kit::ListOffset {
-                    item_ix: IMAGE_FOCUS_DECK_BLOCK,
+                    item_ix: deck_ix,
                     offset_in_item: px(0.),
                 });
                 if let Some(clip) = &mut self.clip_reader {

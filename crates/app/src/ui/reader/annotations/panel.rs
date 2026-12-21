@@ -16,7 +16,7 @@ fn panel_head_icon(id: &'static str, icon: IconName, p: &Palette) -> Stateful<Di
         .id(id)
         .w(px(24.))
         .h(px(24.))
-        .rounded(px(6.))
+        .rounded(px(crate::palette::RADIUS_CHIP))
         .flex()
         .items_center()
         .justify_center()

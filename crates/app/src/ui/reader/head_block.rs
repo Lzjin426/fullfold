@@ -22,6 +22,18 @@ pub(crate) fn is_reader_head_comment(raw: &str) -> bool {
     raw.trim() == READER_HEAD_COMMENT
 }
 
+/// 纯净阅读 TextView 是否在展示 Markdown 最前插入头部占位块。
+/// 模板正文由模板滚动容器自带头部，不走 TextView，因此不插占位块。
+pub(crate) fn include_reader_head(item: &Item) -> bool {
+    item.template.is_none() && matches!(item.kind, ItemKind::Article | ItemKind::Video)
+}
+
+/// 领首社交图集块在 TextView 虚拟列表中的块下标：头部块固定占块 0，图集块紧随
+/// 其后为块 1；没有头部占位块时图集块就是块 0。`layout` 与 `image_focus` 共用。
+pub(crate) fn deck_block_index(include_head: bool) -> usize {
+    usize::from(include_head)
+}
+
 /// 组装展示 Markdown 最前方的块：头部标记在前，社交图集占位在后。
 /// 头部必须第一个出现才能随正文顶部滚出视口。
 pub(crate) fn leading_block_for_item(include_head: bool, deck_marker: &str) -> String {
@@ -41,6 +53,20 @@ pub(crate) fn reader_head_listener<E: ?Sized + 'static>(
 ) -> impl Fn(&E, &mut Window, &mut App) + 'static {
     move |event: &E, window: &mut Window, cx: &mut App| {
         let _ = weak.update(cx, |view, cx| listener(view, event, window, cx));
+    }
+}
+
+/// 插件内嵌控件的悬停刷新：先跑业务回调（更新 hover 数值 / 提示状态），再唤醒
+/// 正文 `TextViewState` 的渲染缓存，避免提示条按钮悬停态冻结在旧帧。
+pub(crate) fn reader_head_hover_listener(
+    weak: WeakEntity<AppView>,
+    listener: impl Fn(&mut AppView, &bool, &mut Window, &mut Context<AppView>) + 'static,
+) -> impl Fn(&bool, &mut Window, &mut App) + 'static {
+    move |hovered: &bool, window: &mut Window, cx: &mut App| {
+        let _ = weak.update(cx, |view, cx| {
+            listener(view, hovered, window, cx);
+            view.notify_reader_text_view(cx);
+        });
     }
 }
 
