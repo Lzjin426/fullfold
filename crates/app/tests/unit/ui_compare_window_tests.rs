@@ -116,6 +116,38 @@ fn pin_toggle_flips_state() {
 }
 
 #[test]
+fn compare_live_click_plan_gives_feedback_and_missing_video_errors() {
+    use super::view::compare_live::{
+        CompareLiveClickPlan, compare_live_click_plan, fit_compare_viewer_for_live,
+    };
+    use crate::ui::image_viewer::{ImageViewerState, ViewerRect, ViewerViewport};
+
+    assert_eq!(
+        compare_live_click_plan(false, true),
+        CompareLiveClickPlan::Unsupported,
+        "非 macOS 必须给出平台不支持反馈而非静默返回"
+    );
+    assert_eq!(
+        compare_live_click_plan(true, false),
+        CompareLiveClickPlan::MissingCompanion
+    );
+    assert_eq!(
+        compare_live_click_plan(true, true),
+        CompareLiveClickPlan::Play
+    );
+
+    // 缩放/平移态点击 Live 必须回到适应窗口，不能被下一帧的 not-at-fit 裁掉。
+    let vp = ViewerViewport::new(ViewerRect::new(0.0, 0.0, 800.0, 600.0), Some((1600.0, 1200.0)));
+    let mut viewer = ImageViewerState::new();
+    viewer.sync_viewport(&vp);
+    viewer.zoom_to_about(&vp, 2.0, (400.0, 300.0));
+    assert!(!viewer.is_fit(&vp));
+    assert!(fit_compare_viewer_for_live(&mut viewer, &vp));
+    assert!(viewer.is_fit(&vp));
+    assert!(!fit_compare_viewer_for_live(&mut viewer, &vp));
+}
+
+#[test]
 fn drag_payload_key_separation() {
     // 图库与外部仓库载荷是不同类型，外部仓库拖拽不会被侧栏 DragItems 投递目标误收。
     let lib = DragOutPayload::Library(vec!["a".into()]);

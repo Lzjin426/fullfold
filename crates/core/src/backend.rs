@@ -2048,6 +2048,41 @@ enum ImportOutcome {
     Duplicate,
 }
 
+/// 重复静态图升级为实况时的伴生视频来源（本地路径流式复制 / 捕获字节落盘）。
+enum LiveUpgradeSource<'a> {
+    File { path: &'a Path, ext: &'a str },
+    Bytes { bytes: &'a [u8], ext: &'a str },
+}
+
+/// 本地 WithLiveVideo 伴生视频预检结果：只看元数据，不把整段视频读入内存。
+struct IncomingLiveVideo {
+    path: PathBuf,
+    ext: String,
+}
+
+fn inspect_incoming_live_video(path: &Path, filename: &str) -> Option<IncomingLiveVideo> {
+    let meta = fs::metadata(path).ok()?;
+    let len = meta.len();
+    if !meta.is_file() || len == 0 || len > crate::api::MAX_LIVE_VIDEO_BYTES {
+        return None;
+    }
+    let ext = filename
+        .rsplit_once('.')
+        .map(|(_, ext)| ext.to_ascii_lowercase())
+        .filter(|ext| crate::quiet_gallery::is_video_ext(ext))
+        .or_else(|| {
+            path.extension()
+                .and_then(|ext| ext.to_str())
+                .map(str::to_ascii_lowercase)
+                .filter(|ext| crate::quiet_gallery::is_video_ext(ext))
+        })
+        .unwrap_or_else(|| "mov".to_string());
+    Some(IncomingLiveVideo {
+        path: path.to_path_buf(),
+        ext,
+    })
+}
+
 /// 目录内所有普通文件的字节数之和（读不了目录按 0 计，不阻断界面）。
 fn dir_size_bytes(dir: &Path) -> u64 {
     let mut total = 0u64;
@@ -2235,6 +2270,64 @@ impl Fullfold {
         write_item_json(&located.dir, &item)?;
         self.db()?.update_fields(&item, false)?;
         Ok(())
+    }
+
+    /// 重复静态图命中时，把本次带上的伴生视频升级为实况：
+    /// 补写不冲突的 `files/live.<ext>`、置 `is_live_photo/live_photo_video`、合并元数据并同步索引。
+    /// 已存在的不同伴生文件绝不覆盖；回收站或非图片条目原样返回 `Ok(false)`。
+    fn upgrade_existing_live(
+        &self,
+        existing: &str,
+        source: LiveUpgradeSource<'_>,
+        tags: &[String],
+        folders: &[FolderId],
+        note: &str,
+    ) -> Result<bool> {
+        let located = self.locate(existing)?;
+        if located.trashed {
+            return Ok(false);
+        }
+        let mut item = read_item_json(&located.dir)?;
+        if item.kind != ItemKind::Image {
+            return Ok(false);
+        }
+        let mut changed = false;
+        for tag in tags {
+            if !item.tags.contains(tag) {
+                item.tags.push(tag.clone());
+                changed = true;
+            }
+        }
+        for folder in folders {
+            if !item.folders.contains(folder) {
+                item.folders.push(folder.clone());
+                changed = true;
+            }
+        }
+        if item.note.trim().is_empty() && !note.trim().is_empty() {
+            item.note = note.trim().to_string();
+            changed = true;
+        }
+        let has_companion =
+            item.is_live_photo && crate::live_photo::existing_live_companion(&located.dir, &item).is_some();
+        if !has_companion {
+            let rel = match source {
+                LiveUpgradeSource::File { path, ext } => {
+                    crate::live_photo::store_live_video_file(&located.dir, path, ext)?
+                }
+                LiveUpgradeSource::Bytes { bytes, ext } => {
+                    crate::live_photo::store_live_video_bytes(&located.dir, bytes, ext)?
+                }
+            };
+            item.is_live_photo = true;
+            item.live_photo_video = Some(rel);
+            changed = true;
+        }
+        if changed {
+            write_item_json(&located.dir, &item)?;
+            self.db()?.update_fields(&item, false)?;
+        }
+        Ok(true)
     }
 
     fn import_local_video_one(
@@ -2510,22 +2603,9 @@ impl Fullfold {
             }
         };
         let source_path = explicit_source_path.clone().or(source_path);
-        let live_attachment = live_video.and_then(|(video_path, video_filename)| {
-            let video_bytes = fs::read(&video_path).ok().filter(|bytes| !bytes.is_empty())?;
-            let ext = video_filename
-                .rsplit_once('.')
-                .map(|(_, ext)| ext.to_ascii_lowercase())
-                .filter(|ext| crate::quiet_gallery::is_video_ext(ext))
-                .or_else(|| {
-                    video_path
-                        .extension()
-                        .and_then(|ext| ext.to_str())
-                        .map(str::to_ascii_lowercase)
-                        .filter(|ext| crate::quiet_gallery::is_video_ext(ext))
-                })
-                .unwrap_or_else(|| "mov".to_string());
-            Some((video_bytes, ext))
-        });
+        // 只预检元数据与 24MB 上限，不在导入线程整段读取伴生视频；失败静默保留静态图。
+        let live_attachment = live_video
+            .and_then(|(video_path, video_filename)| inspect_incoming_live_video(&video_path, &video_filename));
 
         if bytes.is_empty() {
             return Err(CoreError::Unsupported("文件为空".to_string()));
@@ -2538,7 +2618,20 @@ impl Fullfold {
             if let Some(src) = explicit_source_path.as_deref() {
                 self.reconcile_duplicate_source_path(&existing, src)?;
             }
-            if !carry_tags.is_empty() {
+            let mut live_upgraded = false;
+            if let Some(live) = live_attachment.as_ref() {
+                live_upgraded = self.upgrade_existing_live(
+                    &existing,
+                    LiveUpgradeSource::File {
+                        path: &live.path,
+                        ext: &live.ext,
+                    },
+                    &carry_tags,
+                    &[],
+                    "",
+                )?;
+            }
+            if !live_upgraded && !carry_tags.is_empty() {
                 // 重复导入只补缺少的标签，不覆盖已有标签，也不恢复回收站条目。
                 let located = self.locate(&existing)?;
                 if !located.trashed {
@@ -2626,7 +2719,7 @@ impl Fullfold {
         let id = new_id("cap");
         let staging = self.meta_dir.join(STAGING_DIR).join(&id);
         let final_dir = item_dir(&self.root, added_at, &id);
-        let item = ItemJson {
+        let mut item = ItemJson {
             schema_version: crate::model::ITEM_SCHEMA_VERSION,
             id: id.clone(),
             title,
@@ -2676,10 +2769,8 @@ impl Fullfold {
             rating: 0,
             sources: Vec::new(),
             template: None,
-            is_live_photo: live_attachment.is_some(),
-            live_photo_video: live_attachment
-                .as_ref()
-                .map(|(_, video_ext)| format!("files/live.{video_ext}")),
+            is_live_photo: false,
+            live_photo_video: None,
             extra: Default::default(),
         };
 
@@ -2692,11 +2783,14 @@ impl Fullfold {
             if let Some(png) = &render_png {
                 atomic_write(&staging.join("files").join("render.png"), png)?;
             }
-            if let Some((video_bytes, video_ext)) = &live_attachment {
-                atomic_write(
-                    &staging.join("files").join(format!("live.{video_ext}")),
-                    video_bytes,
-                )?;
+            if let Some(live) = &live_attachment {
+                // 流式复制伴生视频并限制在 24MB 内；复制失败静默降级静态图，绝不丢已保存主图。
+                if let Ok(rel) =
+                    crate::live_photo::store_live_video_file(&staging, &live.path, &live.ext)
+                {
+                    item.is_live_photo = true;
+                    item.live_photo_video = Some(rel);
+                }
             }
             write_item_json(&staging, &item)?;
             if let Some(parent) = final_dir.parent() {
@@ -2755,8 +2849,26 @@ impl Fullfold {
                 .unwrap_or_else(|| Err("missing_image".to_string()));
             match outcome {
                 Ok(downloaded) => {
-                    if self.db()?.find_by_sha(&downloaded.sha256)?.is_some() {
-                        report.duplicates += 1;
+                    let existing = self.db()?.find_by_sha(&downloaded.sha256)?;
+                    if let Some(existing) = existing {
+                        let upgraded = if let Some(live) = resolved_live.get(&key) {
+                            self.upgrade_existing_live(
+                                &existing,
+                                LiveUpgradeSource::Bytes {
+                                    bytes: &live.bytes,
+                                    ext: &live.ext,
+                                },
+                                &tags,
+                                &folders,
+                                &note,
+                            )
+                        } else {
+                            Ok(true)
+                        };
+                        match upgraded {
+                            Ok(_) => report.duplicates += 1,
+                            Err(error) => report.failed.push((image.url.clone(), reason(&error))),
+                        }
                     } else {
                         match self.store_captured_image(
                             image,

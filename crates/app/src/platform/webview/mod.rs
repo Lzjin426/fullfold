@@ -10,6 +10,7 @@ pub(crate) mod annotations_js;
 mod annotations_js_script;
 mod annotations_margin_js;
 pub(crate) mod adopt_js;
+mod clip;
 mod adopt_js_script;
 pub(crate) mod find_js;
 mod find_js_script;
@@ -42,6 +43,7 @@ use std::sync::{Arc, RwLock};
 use web_time::Instant;
 
 #[allow(unused_imports)]
+pub use clip::{hit_region_contains, local_hit_rects, merge_clip_rects};
 pub use freeze::{
     evaluate_inline_video_guard, idle_expired, inline_video_clip_rect,
     inline_video_needs_followup_frame, install_verdict, intersect_logical_rects,

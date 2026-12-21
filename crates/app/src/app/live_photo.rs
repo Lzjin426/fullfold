@@ -12,7 +12,7 @@ use gpui_kit::Window;
 use crate::platform::apple_photos::AppleLiveLoadOutcome;
 use crate::platform::live_photo::{self, LocalLiveViewEvent};
 use crate::state::apple_live::{
-    AppleLiveClick, AppleLivePhase, AppleLiveReply, shows_library_live_control,
+    AppleLiveClick, AppleLivePhase, AppleLiveReply, live_photo_audio, shows_library_live_control,
     shows_preview_live_control,
 };
 use crate::*;
@@ -118,14 +118,26 @@ impl AppView {
         };
         let key = target.key().to_string();
         let phase = self.quiet.apple.live.phase().clone();
-        // 非 macOS：保留静态主图与 Live 角标，点击不播放、不崩溃。
-        if !self.live_photo_supported() {
-            return;
-        }
         if self.quiet.apple.live.local_id() != Some(key.as_str())
             && matches!(phase, AppleLivePhase::Preparing | AppleLivePhase::Playing)
         {
             self.reset_apple_live_playback();
+        }
+        // 非 macOS：保留静态主图与 Live 角标，点击不播放、不崩溃，但给出明确提示。
+        if !self.live_photo_supported() {
+            if let AppleLiveClick::Request { generation } =
+                self.quiet.apple.live.click(&key, true)
+            {
+                let message = crate::i18n::t("当前平台不支持实况照片播放").to_string();
+                let _ = self.quiet.apple.live.apply_result(
+                    &key,
+                    generation,
+                    crate::state::apple_live::AppleLiveOutcome::Failed(message),
+                    true,
+                );
+            }
+            cx.notify();
+            return;
         }
         let gate_open = self.live_photo_gate_open(&target);
         match self.quiet.apple.live.click(&key, gate_open) {
@@ -218,8 +230,7 @@ impl AppView {
             return;
         };
         let radius = self.live_photo_image_radius();
-        let muted = self.settings.video_muted;
-        let volume = (self.settings.video_volume.min(100) as f32) / 100.0;
+        let (muted, volume) = live_photo_audio(self.settings.video_muted, self.settings.video_volume);
         let outcome = self.apple_live_view.local_play(
             key,
             generation,
@@ -240,6 +251,8 @@ impl AppView {
                 );
                 if reply != AppleLiveReply::Playing {
                     self.apple_live_view.local_stop();
+                } else {
+                    self.arm_apple_live_playback_timeout(key.to_string(), generation, cx);
                 }
             }
             Err(message) => {

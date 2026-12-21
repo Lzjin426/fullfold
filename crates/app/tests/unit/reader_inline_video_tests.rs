@@ -1222,3 +1222,57 @@ fn logical_rect_clip_helpers_subtract_overlays_and_keep_partial_video_visible() 
         "相邻无边矩形不算正面积交集"
     );
 }
+
+#[::core::prelude::v1::test]
+fn multi_rect_clip_union_and_macos_hit_region_keep_two_to_four_blocks() {
+    use crate::platform::webview::{
+        LogicalRect, hit_region_contains, local_hit_rects, merge_clip_rects,
+        subtract_logical_rects,
+    };
+
+    let area = |rects: &[(i32, i32, u32, u32)]| -> u64 {
+        rects.iter().map(|&(_, _, w, h)| u64::from(w) * u64::from(h)).sum()
+    };
+    let covers = |rects: &[(i32, i32, u32, u32)], x: i32, y: i32| -> bool {
+        rects.iter().any(|&(rx, ry, w, h)| {
+            x >= rx && x < rx.saturating_add(w as i32) && y >= ry && y < ry.saturating_add(h as i32)
+        })
+    };
+
+    // 2 块分离裁剪：并集两块都保留。
+    let two = [(0, 0, 100, 100), (200, 0, 100, 100)];
+    let merged = merge_clip_rects(&two);
+    assert_eq!(area(&merged), 20_000);
+    assert!(covers(&merged, 50, 50) && covers(&merged, 250, 50));
+    assert!(!covers(&merged, 150, 50));
+
+    // 3 块部分重叠：不得丢块，也不得重复覆盖（面积精确等于并集）。
+    let three = [(0, 0, 20, 10), (10, 0, 20, 10), (0, 10, 30, 5)];
+    let merged = merge_clip_rects(&three);
+    assert_eq!(area(&merged), 450, "重叠区域只能计一次且三块并集完整");
+    assert!(covers(&merged, 5, 5) && covers(&merged, 25, 5) && covers(&merged, 15, 12));
+
+    // 4 块（标注面板扣除后的上下左右四块）：与 subtract_logical_rects 可视化裁剪一致。
+    let keep = LogicalRect::new(0.0, 0.0, 800.0, 600.0);
+    let pieces = subtract_logical_rects(keep, &[LogicalRect::new(500.0, 100.0, 200.0, 400.0)]);
+    let physical: Vec<(i32, i32, u32, u32)> = pieces
+        .iter()
+        .map(|r| (r.x as i32, r.y as i32, r.w as u32, r.h as u32))
+        .collect();
+    assert_eq!(physical.len(), 4);
+    let merged = merge_clip_rects(&physical);
+    assert_eq!(area(&merged), 800 * 600 - 200 * 400);
+    assert!(covers(&merged, 20, 50) && covers(&merged, 20, 550));
+    assert!(covers(&merged, 20, 300) && covers(&merged, 750, 300));
+    assert!(!covers(&merged, 550, 300), "被标注面板遮住的中心孔洞必须仍被裁掉");
+    assert!(merge_clip_rects(&[]).is_empty());
+
+    // macOS 命中区与视觉裁剪同源：物理像素按 scale 换算，裁掉区域不命中。
+    let hit = local_hit_rects(&[(100, 100, 200, 200), (400, 50, 100, 100)], 2.0);
+    assert_eq!(hit[0], LogicalRect::new(50.0, 50.0, 100.0, 100.0));
+    assert_eq!(hit[1], LogicalRect::new(200.0, 25.0, 50.0, 50.0));
+    assert!(hit_region_contains(&hit, (60.0, 60.0)));
+    assert!(hit_region_contains(&hit, (220.0, 40.0)));
+    assert!(!hit_region_contains(&hit, (180.0, 60.0)), "被裁区域必须穿透给 GPUI");
+    assert!(!hit_region_contains(&[], (10.0, 10.0)), "Some(&[]) 应完全不可命中");
+}

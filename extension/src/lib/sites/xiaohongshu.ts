@@ -132,16 +132,16 @@ function liveVideoUrlFromStateEntry(raw: unknown): string | null {
     image.livePhotoInfo != null ||
     image.livePhotoVideo != null;
   if (!isLive) return null;
-  const containers: Array<Record<string, unknown>> = [
+  const videoContainers: Array<Record<string, unknown>> = [
     image.livePhoto,
     image.livePhotoInfo,
     image.livePhotoVideo,
     image.liveVideo,
     image.video,
-    image,
-  ]
-    .filter((item): item is Record<string, unknown> => typeof item === 'object' && item !== null);
-  for (const container of containers) {
+  ].filter((item): item is Record<string, unknown> => typeof item === 'object' && item !== null);
+  // 顶层 stream 可能是真实视频流字段；但顶层 `url` / `urlDefault` 是静态图地址，
+  // 绝不能在流缺失时回退当成实况伴生视频。
+  for (const container of [...videoContainers, image]) {
     const media = container.media as Record<string, unknown> | undefined;
     const streams = [container.stream, media?.stream].filter(
       (item): item is Record<string, unknown> => typeof item === 'object' && item !== null,
@@ -149,12 +149,16 @@ function liveVideoUrlFromStateEntry(raw: unknown): string | null {
     for (const stream of streams) {
       for (const codec of ['h264', 'h265', 'h266', 'av1']) {
         const list = stream[codec];
-        const first = Array.isArray(list) ? (list[0] as Record<string, unknown> | undefined) : undefined;
+        const first = Array.isArray(list)
+          ? (list[0] as Record<string, unknown> | undefined)
+          : undefined;
         const url = first?.masterUrl ?? first?.url ?? first?.backupUrl;
         if (isHttpMediaUrl(url)) return String(url).trim();
       }
     }
-    for (const key of ['masterUrl', 'url', 'videoUrl']) {
+  }
+  for (const container of videoContainers) {
+    for (const key of ['masterUrl', 'videoUrl']) {
       const url = container[key];
       if (isHttpMediaUrl(url)) return String(url).trim();
     }

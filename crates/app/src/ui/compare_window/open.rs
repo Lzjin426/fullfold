@@ -466,7 +466,11 @@ mod native {
                 show: true,
                 ..Default::default()
             };
-            let spec = CompareWindowSpec { dims, asset, arrival, live_video };
+            let (live_muted, live_volume) = crate::state::apple_live::live_photo_audio(
+                self.settings.video_muted,
+                self.settings.video_volume,
+            );
+            let spec = CompareWindowSpec { dims, asset, arrival, live_video, live_muted, live_volume };
             let opened = gpui_kit::open_window(options, cx, move |window, cx| {
                 cx.new(|cx| CompareWindowView::new(window, cx, spec))
             });

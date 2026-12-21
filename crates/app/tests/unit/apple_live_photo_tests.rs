@@ -5,9 +5,54 @@ use fullfold_core::{ItemKind, ItemSummary};
 
 use crate::state::apple_live::{
     AppleLiveClick, AppleLiveOutcome, AppleLivePhase, AppleLiveReply, AppleLiveState,
-    is_library_live_photo, is_live_photo_image, shows_card_live_badge, shows_library_card_live_badge,
-    shows_library_live_control, shows_preview_live_control,
+    is_library_live_photo, is_live_photo_image, live_photo_audio, media_notes_occlude_live,
+    shows_card_live_badge, shows_library_card_live_badge, shows_library_live_control,
+    shows_preview_live_control,
 };
+use crate::platform::live_photo::{FrameApplyState, LiveFrameKey};
+
+#[test]
+fn media_notes_panel_or_editor_occlude_native_live_view() {
+    assert!(media_notes_occlude_live(true, false));
+    assert!(media_notes_occlude_live(false, true));
+    assert!(media_notes_occlude_live(true, true));
+    assert!(!media_notes_occlude_live(false, false));
+}
+
+#[test]
+fn live_frame_state_applies_new_layer_on_replay_and_switch_with_same_rect() {
+    let mut state = FrameApplyState::default();
+    let key = LiveFrameKey::new(10.0, 20.0, 300.0, 400.0, 12.0);
+    let first = state.plan(key, 1, true);
+    assert!(first.apply_view && first.apply_layer, "首次播放必须设置视图与层 frame");
+
+    let again = state.plan(key, 1, true);
+    assert!(!again.apply_view && !again.apply_layer, "同层同矩形不重复下发");
+
+    // 同矩形二次播放 / 切换实况：会新建 AVPlayerLayer，必须重新给新 layer 设 frame。
+    let replay = state.plan(key, 2, true);
+    assert!(!replay.apply_view, "容器矩形未变无需重设 NSView frame");
+    assert!(replay.apply_layer, "新 layer 代次必须设置 AVPlayerLayer frame");
+
+    let resized = LiveFrameKey::new(10.0, 20.0, 500.0, 400.0, 12.0);
+    let resize = state.plan(resized, 2, true);
+    assert!(resize.apply_view && resize.apply_layer, "缩放后视图与播放层都要同步");
+
+    let radius_only = LiveFrameKey::new(10.0, 20.0, 500.0, 400.0, 4.0);
+    let rounded = state.plan(radius_only, 2, true);
+    assert!(rounded.apply_view && rounded.apply_layer, "圆角变化需同步容器与播放层");
+
+    state.reset();
+    let after_parent = state.plan(radius_only, 2, true);
+    assert!(after_parent.apply_view && after_parent.apply_layer, "重新挂载父视图后必须全量应用");
+}
+
+#[test]
+fn live_photo_audio_follows_global_mute_and_volume_settings() {
+    assert_eq!(live_photo_audio(false, 75), (false, 0.75));
+    assert_eq!(live_photo_audio(true, 42), (true, 0.42));
+    assert_eq!(live_photo_audio(false, 250), (false, 1.0));
+}
 
 fn qimage(live: bool, video: bool, source_id: &str) -> QuietImage {
     QuietImage {
@@ -292,7 +337,14 @@ fn library_live_predicates_cover_image_card_and_control_only_for_live_images() {
     assert!(is_library_live_photo(&live));
     assert!(shows_library_live_control(&live));
     assert!(shows_library_card_live_badge(&live, false));
-    assert!(!shows_library_card_live_badge(&live, true), "选中态让位勾选圆点");
+    assert!(
+        shows_library_card_live_badge(&live, false),
+        "单选态不渲染勾选圆点，Live 角标应保留"
+    );
+    assert!(
+        !shows_library_card_live_badge(&live, true),
+        "多选态左上角让位勾选圆点"
+    );
     // 缺伴生视频仍保留实况标识与入口，点击后再降级提示并可重试。
     assert!(is_library_live_photo(&missing));
     assert!(shows_library_live_control(&missing));
