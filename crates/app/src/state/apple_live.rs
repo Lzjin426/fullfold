@@ -4,8 +4,18 @@
 //! `PHLivePhotoView` 原位播放。切图、关窗、失焦或联网闸门关闭时立即回退并作废旧请求。
 //! 本模块不触盘、不联网，便于跨端单测。
 
+use std::time::Duration;
+
 use fullfold_core::{ItemKind, ItemSummary};
 use fullfold_core::quiet_gallery::QuietImage;
+
+/// 本地/系统实况播放兜底超时：系统未回调结束或起播失败时避免永久卡在 Playing。
+pub(crate) const LIVE_PLAYBACK_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// 实况播放音频参数：与普通视频共用全局静音/音量设置，音量钳制在 0..=1。
+pub(crate) fn live_photo_audio(muted: bool, volume_pct: u8) -> (bool, f32) {
+    (muted, (volume_pct.min(100) as f32) / 100.0)
+}
 
 /// 是否为实况照片图像（视频恒不按实况照片处理）。
 pub(crate) fn is_live_photo_image(image: &QuietImage) -> bool {
@@ -27,14 +37,19 @@ pub(crate) fn is_library_live_photo(item: &ItemSummary) -> bool {
     item.kind == ItemKind::Image && item.is_live_photo
 }
 
-/// 主图库网格卡片是否显示 Live 角标（选中态左上角让位勾选圆点）。
-pub(crate) fn shows_library_card_live_badge(item: &ItemSummary, selected: bool) -> bool {
-    is_library_live_photo(item) && !selected
+/// 主图库网格卡片是否显示 Live 角标（仅多选态左上角让位勾选圆点，单选仍显示角标）。
+pub(crate) fn shows_library_card_live_badge(item: &ItemSummary, multi_selected: bool) -> bool {
+    is_library_live_photo(item) && !multi_selected
 }
 
 /// 主图库大图预览是否显示 Live 播放入口（非 macOS 仍显示角标，点击不播放）。
 pub(crate) fn shows_library_live_control(item: &ItemSummary) -> bool {
     is_library_live_photo(item)
+}
+
+/// 媒体标注面板或编辑浮卡打开时，原生实况层（PhotoKit / AVPlayerLayer）必须让位。
+pub(crate) fn media_notes_occlude_live(panel_open: bool, editor_open: bool) -> bool {
+    panel_open || editor_open
 }
 
 /// 大图预览实况播放阶段（Apple 外部库与主图库本地实况共用同一状态机）。

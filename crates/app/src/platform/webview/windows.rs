@@ -111,7 +111,7 @@ fn set_child_clip_region(
 ) -> Result<(), String> {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::Graphics::Gdi::{
-        CombineRgn, CreateRectRgn, DeleteObject, SetWindowRgn, HGDIOBJ, RGN_OR,
+        CombineRgn, CreateRectRgn, DeleteObject, SetWindowRgn, ERROR, HGDIOBJ, RGN_OR,
     };
     if hwnd == 0 {
         return Ok(());
@@ -122,24 +122,35 @@ fn set_child_clip_region(
             let _ = SetWindowRgn(hwnd, None, true);
             return Ok(());
         };
-        let mut combined = if rects.is_empty() {
-            CreateRectRgn(0, 0, 0, 0)
-        } else {
-            let (x, y, w, h) = rects[0];
-            CreateRectRgn(x, y, x.saturating_add(w as i32), y.saturating_add(h as i32))
-        };
+        // 先做精确并集（去重/合并重叠与相邻块），再逐块 OR 到 GDI 区域。
+        // 注意 CombineRgn 的 dst 不能只传第一块、src2 传 NULL：那会让 GDI 返回 0 并丢掉后续块。
+        let pieces = super::clip::merge_clip_rects(rects);
+        let mut combined = CreateRectRgn(0, 0, 0, 0);
         if combined.is_invalid() {
             return Err("CreateRectRgn 失败".to_string());
         }
-        for &(x, y, w, h) in rects.iter().skip(1) {
-            let piece =
-                CreateRectRgn(x, y, x.saturating_add(w as i32), y.saturating_add(h as i32));
+        for (x, y, w, h) in pieces {
+            let right = x.saturating_add(w.min(i32::MAX as u32) as i32);
+            let bottom = y.saturating_add(h.min(i32::MAX as u32) as i32);
+            let piece = CreateRectRgn(x, y, right, bottom);
             if piece.is_invalid() {
                 let _ = DeleteObject(HGDIOBJ(combined.0));
                 return Err("CreateRectRgn 失败".to_string());
             }
-            let _ = CombineRgn(Some(combined), Some(piece), None, RGN_OR);
+            let merged = CreateRectRgn(0, 0, 0, 0);
+            if merged.is_invalid() {
+                let _ = DeleteObject(HGDIOBJ(piece.0));
+                let _ = DeleteObject(HGDIOBJ(combined.0));
+                return Err("CreateRectRgn 失败".to_string());
+            }
+            let status = CombineRgn(Some(merged), Some(combined), Some(piece), RGN_OR);
             let _ = DeleteObject(HGDIOBJ(piece.0));
+            let _ = DeleteObject(HGDIOBJ(combined.0));
+            if status.0 == ERROR {
+                let _ = DeleteObject(HGDIOBJ(merged.0));
+                return Err("CombineRgn 合并裁剪区域失败".to_string());
+            }
+            combined = merged;
         }
         if SetWindowRgn(hwnd, Some(combined), true) == 0 {
             let _ = DeleteObject(HGDIOBJ(combined.0));

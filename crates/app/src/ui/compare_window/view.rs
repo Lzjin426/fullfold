@@ -16,7 +16,7 @@ use crate::ui::widgets::{
 use crate::{PreviewAssetState, underlay_visible};
 
 #[path = "compare_live.rs"]
-mod compare_live;
+pub(crate) mod compare_live;
 
 use super::logic::{
     COMPARE_CAPSULE_BTN_H, COMPARE_CAPSULE_BTN_PAD_X, COMPARE_CAPSULE_GAP, COMPARE_CAPSULE_H,
@@ -31,6 +31,9 @@ pub(crate) struct CompareWindowSpec {
     pub arrival: Option<DragPreview>,
     /// 实况照片伴生短视频本地路径；普通图片为 `None`。
     pub live_video: Option<std::path::PathBuf>,
+    /// 实况伴生视频播放音频设置（打开对照窗时快照全局静音/音量）。
+    pub live_muted: bool,
+    pub live_volume: f32,
 }
 
 /// 独立单图对照窗的视图实体。
@@ -45,6 +48,8 @@ pub(crate) struct CompareWindowView {
     pinned: bool,
     image_cache: Entity<crate::image_cache::BudgetedImageCache>,
     live_video: Option<std::path::PathBuf>,
+    live_muted: bool,
+    live_volume: f32,
     live_state: crate::state::apple_live::LivePhotoState,
     live_view: crate::platform::live_photo::LocalLiveVideoView,
     focus: FocusHandle,
@@ -101,6 +106,8 @@ impl CompareWindowView {
             pinned: false,
             image_cache,
             live_video: spec.live_video,
+            live_muted: spec.live_muted,
+            live_volume: spec.live_volume.clamp(0.0, 1.0),
             live_state: Default::default(),
             live_view,
             focus,
@@ -624,7 +631,7 @@ impl Render for CompareWindowView {
         }
         let size = window.viewport_size();
         let vp_size = (size.width.as_f32(), size.height.as_f32());
-        self.sync_live(vp_size, window);
+        self.sync_live(vp_size, window, cx);
         let live_button = self.render_live_button(&p, cx);
         let live_notice = self.render_live_notice(cx);
         let vp = self.viewport_for_size(vp_size);

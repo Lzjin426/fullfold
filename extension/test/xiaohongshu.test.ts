@@ -394,5 +394,37 @@ describe('小红书实况笔记', () => {
     });
     expect(collected?.images[0]?.liveVideoUrl).toBe(liveVideo);
   });
+
+  it('实况标记存在但视频流缺失时不得把静态图 url 当成伴生视频', async () => {
+    const liveImg = 'https://sns-webpic-qc.xhscdn.com/live.jpg';
+    const note = noteFromMainWorld(
+      URL,
+      noteState({
+        imageList: [
+          {
+            urlDefault: 'http://sns-webpic-qc.xhscdn.com/live.jpg',
+            url: liveImg,
+            livePhoto: true,
+          },
+        ],
+      }),
+    );
+    expect(note?.images).toEqual([liveImg]);
+    expect(note?.liveVideos).toEqual({});
+
+    document.body.innerHTML = '<div id="app"></div>';
+    const collected = await xiaohongshuSiteAdapter.collectImages?.(document, window, URL, {
+      mainWorld: noteState({
+        imageList: [
+          {
+            urlDefault: 'http://sns-webpic-qc.xhscdn.com/live.jpg',
+            url: liveImg,
+            livePhoto: { url: liveImg },
+          },
+        ],
+      }),
+    });
+    expect(collected?.images[0]?.liveVideoUrl).toBeUndefined();
+  });
 });
 });

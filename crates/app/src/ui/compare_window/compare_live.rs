@@ -8,13 +8,46 @@ use gpui_kit::*;
 
 use crate::palette::Palette;
 use crate::platform::live_photo::{self, LocalLiveViewEvent};
-use crate::state::apple_live::{AppleLiveClick, AppleLiveOutcome, AppleLivePhase, AppleLiveReply};
+use crate::state::apple_live::{
+    AppleLiveClick, AppleLiveOutcome, AppleLivePhase, AppleLiveReply, LIVE_PLAYBACK_TIMEOUT,
+};
+use crate::ui::image_viewer::{ImageViewerState, ViewerViewport};
 use crate::ui::widgets::{icon_el, live_motion_icon};
 
 use super::CompareWindowView;
 
 /// 对照窗内实况目标键：一个窗口只有一张图，换图会重建窗口。
 const COMPARE_LIVE_KEY: &str = "compare-live";
+
+/// 点击 Live 的纯决策：非 macOS 给明确提示；缺伴生视频直接失败；否则回适应态开播。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CompareLiveClickPlan {
+    Unsupported,
+    MissingCompanion,
+    Play,
+}
+
+pub(crate) fn compare_live_click_plan(supported: bool, companion_exists: bool) -> CompareLiveClickPlan {
+    if !supported {
+        CompareLiveClickPlan::Unsupported
+    } else if !companion_exists {
+        CompareLiveClickPlan::MissingCompanion
+    } else {
+        CompareLiveClickPlan::Play
+    }
+}
+
+/// 从任意缩放/平移态点击 Live：先连续回到适应窗口，避免下一帧裁出静默失效。
+pub(crate) fn fit_compare_viewer_for_live(
+    viewer: &mut ImageViewerState,
+    vp: &ViewerViewport,
+) -> bool {
+    if viewer.is_fit(vp) {
+        return false;
+    }
+    viewer.reset_fit(vp);
+    true
+}
 
 /// 对照窗静态图当前绘制矩形（与 `render` 中 image_box 同源）。
 fn compare_live_rect(view: &CompareWindowView, vp_size: (f32, f32)) -> (f32, f32, f32, f32) {
@@ -65,12 +98,25 @@ impl CompareWindowView {
         .detach();
     }
 
-    pub(super) fn click_live(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn click_live(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(path) = self.live_video.clone() else {
             return;
         };
-        if !live_photo::supported() {
-            // 非 macOS：保留静态主图 + Live 角标，点击不播放、不崩溃。
+        let plan = compare_live_click_plan(live_photo::supported(), path.is_file());
+        if plan == CompareLiveClickPlan::Unsupported {
+            if let AppleLiveClick::Request { generation } =
+                self.live_state.click(COMPARE_LIVE_KEY, true)
+            {
+                let message = crate::i18n::t("当前平台不支持实况照片播放").to_string();
+                let _ = self.live_state.apply_result(
+                    COMPARE_LIVE_KEY,
+                    generation,
+                    AppleLiveOutcome::Failed(message),
+                    true,
+                );
+            }
+            self.live_view.stop();
+            cx.notify();
             return;
         }
         match self.live_state.click(COMPARE_LIVE_KEY, true) {
@@ -80,33 +126,64 @@ impl CompareWindowView {
                 cx.notify();
             }
             AppleLiveClick::Request { generation } => {
-                if !path.is_file() {
-                    let message = crate::i18n::t("实况伴生视频缺失").to_string();
-                    let _ = self.live_state.apply_result(
-                        COMPARE_LIVE_KEY,
-                        generation,
-                        AppleLiveOutcome::Failed(message),
-                        true,
-                    );
-                    self.live_view.stop();
+                match plan {
+                    CompareLiveClickPlan::MissingCompanion => {
+                        let message = crate::i18n::t("实况伴生视频缺失").to_string();
+                        let _ = self.live_state.apply_result(
+                            COMPARE_LIVE_KEY,
+                            generation,
+                            AppleLiveOutcome::Failed(message),
+                            true,
+                        );
+                        self.live_view.stop();
+                    }
+                    CompareLiveClickPlan::Play => {
+                        let vp = self.current_viewport(window);
+                        fit_compare_viewer_for_live(&mut self.viewer, &vp);
+                    }
+                    CompareLiveClickPlan::Unsupported => {}
                 }
                 cx.notify();
             }
         }
     }
 
+    fn arm_live_playback_timeout(&self, generation: u64, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(LIVE_PLAYBACK_TIMEOUT)
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                let message = crate::i18n::t("实况播放超时，请重试").to_string();
+                if view
+                    .live_state
+                    .fail_playing(COMPARE_LIVE_KEY, generation, message)
+                {
+                    view.live_view.stop();
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     /// 渲染前同步实况原生播放层，保证与静态图同帧同矩形；缩放/平移立即收起。
-    pub(super) fn sync_live(&mut self, vp_size: (f32, f32), window: &Window) {
+    pub(super) fn sync_live(
+        &mut self,
+        vp_size: (f32, f32),
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         match self.live_state.phase().clone() {
             AppleLivePhase::Preparing => {
-                if !compare_viewer_at_fit(self, vp_size) {
-                    self.stop_live();
-                    return;
-                }
                 let Some(path) = self.live_video.clone() else {
                     self.stop_live();
                     return;
                 };
+                if !compare_viewer_at_fit(self, vp_size) {
+                    let vp = self.viewport_for_size(vp_size);
+                    fit_compare_viewer_for_live(&mut self.viewer, &vp);
+                }
                 let generation = self.live_state.generation();
                 if !path.is_file() {
                     let message = crate::i18n::t("实况伴生视频缺失").to_string();
@@ -126,8 +203,8 @@ impl CompareWindowView {
                     &path,
                     rect,
                     0.0,
-                    false,
-                    1.0,
+                    self.live_muted,
+                    self.live_volume,
                     window,
                 ) {
                     Ok(()) => {
@@ -139,6 +216,8 @@ impl CompareWindowView {
                         );
                         if !matches!(reply, AppleLiveReply::Playing) {
                             self.live_view.stop();
+                        } else {
+                            self.arm_live_playback_timeout(generation, cx);
                         }
                     }
                     Err(message) => {
@@ -211,9 +290,9 @@ impl CompareWindowView {
             .border_color(hsla(0., 0., 1., 0.22))
             .child(live_motion_icon(20., fg))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                 cx.stop_propagation();
-                this.click_live(cx);
+                this.click_live(window, cx);
             }));
         Some(button.into_any_element())
     }
@@ -265,9 +344,9 @@ impl CompareWindowView {
                     .text_size(px(11.5))
                     .text_color(hsla(0., 0., 1., 0.94))
                     .child(crate::i18n::t("重试"))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                         cx.stop_propagation();
-                        this.click_live(cx);
+                        this.click_live(window, cx);
                     })),
             );
         }

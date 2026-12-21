@@ -268,7 +268,7 @@ impl AppView {
                 d.child(crate::ui::widgets::animated_corner_badge(7., 7.))
             })
             .when(
-                crate::state::apple_live::shows_library_card_live_badge(item, selected),
+                crate::state::apple_live::shows_library_card_live_badge(item, multi_selected),
                 |d| d.child(crate::ui::widgets::animated_corner_badge(7., 7.)),
             )
             .when(multi_selected, |d| {

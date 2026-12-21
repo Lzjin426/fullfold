@@ -18,7 +18,7 @@ use objc::{class, msg_send, sel, sel_impl};
 use objc2_foundation::NSString;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
-use super::LocalLiveViewEvent;
+use super::{FrameApplyState, LiveFrameKey, LocalLiveViewEvent};
 
 #[link(name = "AVFoundation", kind = "framework")]
 unsafe extern "C" {}
@@ -123,7 +123,8 @@ struct Host {
     observer_block: Option<RcBlock<dyn Fn(*mut Object)>>,
     parent: usize,
     hidden: bool,
-    frame_key: Option<(f64, f64, f64, f64, f64)>,
+    frame_state: FrameApplyState,
+    layer_generation: u64,
 }
 
 // SAFETY: Host 只在 GPUI 主线程创建与使用；ObjC 指针只在该线程访问。
@@ -144,7 +145,8 @@ impl Host {
             observer_block: None,
             parent: 0,
             hidden: true,
-            frame_key: None,
+            frame_state: FrameApplyState::default(),
+            layer_generation: 0,
         }
     }
 
@@ -235,6 +237,7 @@ impl Host {
             self.player = player;
             self.player_item = item;
             self.player_layer = layer;
+            self.layer_generation = self.layer_generation.wrapping_add(1).max(1);
             self.observer = observer;
             self.observed_item = item;
             self.observer_block = Some(block);
@@ -362,7 +365,7 @@ impl Host {
                     let _: () = msg_send![parent, addSubview: view positioned: NS_SUBVIEW_POSITIONED_ABOVE relativeTo: gpui];
                 }
                 self.parent = parent as usize;
-                self.frame_key = None;
+                self.frame_state.reset();
             }
             return Some(view);
         }
@@ -382,7 +385,7 @@ impl Host {
         self.view = Some(view);
         self.parent = parent as usize;
         self.hidden = true;
-        self.frame_key = None;
+        self.frame_state.reset();
         Some(view)
     }
 
@@ -408,24 +411,27 @@ impl Host {
         let origin_x = base.origin.x + x;
         let origin_y = base.origin.y + base.size.height - y - h;
         let radius = radius.max(0.0) as f64;
-        let key = (origin_x, origin_y, w, h, radius);
-        if self.frame_key == Some(key) {
-            return;
-        }
+        let key = LiveFrameKey::new(origin_x, origin_y, w, h, radius);
+        let plan = self.frame_state.plan(
+            key,
+            self.layer_generation,
+            !self.player_layer.is_null(),
+        );
         let frame = CGRect::new(&CGPoint::new(origin_x, origin_y), &CGSize::new(w, h));
         unsafe {
-            let _: () = msg_send![view, setFrame: frame];
-            let layer: *mut Object = msg_send![view, layer];
-            if !layer.is_null() {
-                let _: () = msg_send![layer, setCornerRadius: radius];
-                let _: () = msg_send![layer, setMasksToBounds: YES];
+            if plan.apply_view {
+                let _: () = msg_send![view, setFrame: frame];
+                let layer: *mut Object = msg_send![view, layer];
+                if !layer.is_null() {
+                    let _: () = msg_send![layer, setCornerRadius: radius];
+                    let _: () = msg_send![layer, setMasksToBounds: YES];
+                }
             }
-            if !self.player_layer.is_null() {
+            if plan.apply_layer && !self.player_layer.is_null() {
                 let bounds = CGRect::new(&CGPoint::new(0.0, 0.0), &CGSize::new(w, h));
                 let _: () = msg_send![self.player_layer, setFrame: bounds];
             }
         }
-        self.frame_key = Some(key);
     }
 }
 

@@ -3,6 +3,8 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use objc::runtime::Object;
+
 use super::freeze::FreezeOutcome;
 use super::protocol::{build_wry_webview, trace, verify_writable_dir, SnapshotMount};
 use super::NativeWebView;
@@ -20,6 +22,8 @@ pub(crate) struct Live {
     /// wry 文档要求：`WebContext` 一旦被 drop，macOS 上的自定义协议会失效。
     _context: wry::WebContext,
     scale: std::cell::Cell<f32>,
+    /// 承载 WKWebView 的透明命中宿主 `NSView`（用于裁剪命中区，0=未挂载）。
+    clip_host: std::cell::Cell<usize>,
 }
 
 impl NativeWebView for Live {
@@ -32,15 +36,17 @@ impl NativeWebView for Live {
         // wry 的 macOS set_bounds 会把逻辑尺寸截断为整数点（LogicalSize<i32>），
         // 半物理像素会在圆角/边缘露出底色细线；这里直接按精确浮点点坐标设置 NSView frame。
         self.scale.set(if scale.is_finite() && scale > 0.0 { scale } else { 1.0 });
-        set_webview_frame(&self.webview, origin, size, self.scale.get())
+        set_webview_frame(&self.webview, &self.clip_host, origin, size, self.scale.get())
     }
 
     fn set_clip_rects(&self, rects: Option<&[(i32, i32, u32, u32)]>) -> Result<(), String> {
-        set_webview_clip(&self.webview, rects, self.scale.get())
+        set_webview_clip(&self.webview, &self.clip_host, rects, self.scale.get())
     }
 
     fn set_visible(&self, visible: bool) -> Result<(), String> {
-        self.webview.set_visible(visible).map_err(|e| e.to_string())
+        self.webview.set_visible(visible).map_err(|e| e.to_string())?;
+        set_clip_host_hidden(&self.clip_host, !visible);
+        Ok(())
     }
 
     fn focus_parent(&self) -> Result<(), String> {
@@ -182,32 +188,49 @@ pub(super) fn cg_image_to_render_image(
     ])))
 }
 
-/// 精确设置 WKWebView 在父视图中的 frame（保留浮点点坐标，绕过 wry 的整数逻辑点截断）。
+/// 精确设置原生 WebView（或命中宿主）在父视图中的 frame，绕过 wry 的整数逻辑点截断。
 fn set_webview_frame(
     webview: &wry::WebView,
+    clip_host: &std::cell::Cell<usize>,
     origin: (f64, f64),
     size: (f64, f64),
     _scale: f32,
 ) -> Result<(), String> {
-    use objc2_app_kit::NSView;
-    use objc2_core_foundation::{CGPoint, CGRect, CGSize};
+    use objc::runtime::BOOL;
+    use objc::{msg_send, sel, sel_impl};
     use wry::WebViewExtMacOS;
 
     let wk = webview.webview();
-    let view: &NSView = &wk;
-    let parent = view
-        .superview()
-        .ok_or_else(|| "WKWebView 尚未挂载父视图".to_string())?;
-    let parent_frame = parent.frame();
+    let wk_ptr: *mut Object = (&*wk as *const _) as *mut Object;
+    let host = clip_host.get() as *mut Object;
+    let container = if host.is_null() { wk_ptr } else { host };
+    let parent: *mut Object = unsafe { msg_send![container, superview] };
+    if parent.is_null() {
+        return Err("WKWebView 尚未挂载父视图".to_string());
+    }
+    let parent_frame: CgRect = unsafe { msg_send![parent, frame] };
+    let flipped: BOOL = unsafe { msg_send![parent, isFlipped] };
     let w = size.0.max(0.0);
     let h = size.1.max(0.0);
-    let y = if parent.isFlipped() {
+    let y = if flipped == objc::runtime::YES {
         origin.1
     } else {
         parent_frame.size.height - origin.1 - h
     };
-    let frame = CGRect::new(CGPoint::new(origin.0, y), CGSize::new(w, h));
-    view.setFrame(frame);
+    let frame = CgRect {
+        origin: CgPoint { x: origin.0, y },
+        size: CgSize { width: w, height: h },
+    };
+    unsafe {
+        let _: () = msg_send![container, setFrame: frame];
+        if !host.is_null() {
+            let local = CgRect {
+                origin: CgPoint { x: 0.0, y: 0.0 },
+                size: CgSize { width: w, height: h },
+            };
+            let _: () = msg_send![wk_ptr, setFrame: local];
+        }
+    }
     Ok(())
 }
 
@@ -253,13 +276,200 @@ unsafe impl objc::Encode for CgRect {
     }
 }
 
-/// 用 CALayer mask 把 WKWebView 裁剪到物理像素对应的可见矩形集合；`None` 清除裁剪。
+/// 命中区状态：`All` 不裁剪（整块可点）；`Rects` 仅这些逻辑矩形可命中，其余穿透给 GPUI。
+enum HitRegion {
+    All,
+    Rects(Vec<super::freeze::LogicalRect>),
+}
+
+/// 挂在 GPUI 父视图上的透明命中宿主：视觉仍由 WKWebView 层 mask 裁剪，命中区在根因处同步裁剪。
+fn clip_host_class() -> Option<&'static objc::runtime::Class> {
+    use objc::declare::ClassDecl;
+    use objc::runtime::{Class, Object};
+    use objc::{sel, sel_impl};
+    use std::sync::OnceLock;
+
+    static CLASS: OnceLock<Option<&'static Class>> = OnceLock::new();
+    *CLASS.get_or_init(|| {
+        let superclass = Class::get("NSView")?;
+        if let Some(existing) = Class::get("FullfoldWebViewClipHost") {
+            return Some(existing);
+        }
+        let mut decl = ClassDecl::new("FullfoldWebViewClipHost", superclass)?;
+        decl.add_ivar::<usize>("ff_hits");
+        unsafe {
+            decl.add_method(
+                sel!(hitTest:),
+                clip_host_hit_test as extern "C" fn(&Object, objc::runtime::Sel, CgPoint) -> *mut Object,
+            );
+            decl.add_method(
+                sel!(isFlipped),
+                clip_host_is_flipped
+                    as extern "C" fn(&Object, objc::runtime::Sel) -> objc::runtime::BOOL,
+            );
+        }
+        Some(decl.register())
+    })
+}
+
+/// 宿主坐标翻转成左上角原点，便于直接比较逻辑裁剪矩形（0,0 在左上）。
+extern "C" fn clip_host_is_flipped(_: &Object, _: objc::runtime::Sel) -> objc::runtime::BOOL {
+    objc::runtime::YES
+}
+
+/// 被裁掉的区域返回 nil：AppKit 继续向下命中 GPUI 层，点击/滚轮不再被隐藏的 WebView 吞掉。
+extern "C" fn clip_host_hit_test(this: &Object, _: objc::runtime::Sel, point: CgPoint) -> *mut Object {
+    use objc::{class, msg_send, sel, sel_impl};
+
+    unsafe {
+        let raw = *this.get_ivar::<usize>("ff_hits");
+        if raw == 0 {
+            let hit: *mut Object = msg_send![super(this, class!(NSView)), hitTest: point];
+            return hit;
+        }
+        let region = &*(raw as *const HitRegion);
+        match region {
+            HitRegion::All => {
+                let hit: *mut Object = msg_send![super(this, class!(NSView)), hitTest: point];
+                hit
+            }
+            HitRegion::Rects(rects) => {
+                let superview: *mut Object = msg_send![this, superview];
+                if superview.is_null() {
+                    return std::ptr::null_mut();
+                }
+                let local: CgPoint = msg_send![this, convertPoint: point fromView: superview];
+                if super::clip::hit_region_contains(rects, (local.x as f32, local.y as f32)) {
+                    let hit: *mut Object = msg_send![super(this, class!(NSView)), hitTest: point];
+                    hit
+                } else {
+                    std::ptr::null_mut()
+                }
+            }
+        }
+    }
+}
+
+/// 在 WKWebView 外再包一层命中宿主，并保留其在原父视图中的位置与尺寸。
+fn install_clip_host(
+    webview: &wry::WebView,
+    clip_host: &std::cell::Cell<usize>,
+) -> Result<(), String> {
+    use objc::{msg_send, sel, sel_impl};
+    use objc2_app_kit::NSView;
+    use wry::WebViewExtMacOS;
+
+    if clip_host.get() != 0 {
+        return Ok(());
+    }
+    let wk = webview.webview();
+    let view: &NSView = &wk;
+    let parent = view
+        .superview()
+        .ok_or_else(|| "WKWebView 尚未挂载父视图".to_string())?;
+    let frame = view.frame();
+    let Some(cls) = clip_host_class() else {
+        return Err("无法注册 WebView 命中宿主视图".to_string());
+    };
+    let objc_frame = CgRect {
+        origin: CgPoint {
+            x: frame.origin.x,
+            y: frame.origin.y,
+        },
+        size: CgSize {
+            width: frame.size.width,
+            height: frame.size.height,
+        },
+    };
+    let wk_ptr: *mut Object = (&*wk as *const _) as *mut Object;
+    let parent_ptr: *mut Object = (&*parent as *const _) as *mut Object;
+    unsafe {
+        let alloc: *mut Object = msg_send![cls, alloc];
+        let host: *mut Object = msg_send![alloc, initWithFrame: objc_frame];
+        if host.is_null() {
+            return Err("创建 WebView 命中宿主失败".to_string());
+        }
+        let _: () = msg_send![wk_ptr, removeFromSuperview];
+        let _: () = msg_send![host, addSubview: wk_ptr];
+        let local = CgRect {
+            origin: CgPoint { x: 0.0, y: 0.0 },
+            size: CgSize {
+                width: frame.size.width,
+                height: frame.size.height,
+            },
+        };
+        let _: () = msg_send![wk_ptr, setFrame: local];
+        let _: () = msg_send![parent_ptr, addSubview: host];
+        // 保留 initWithFrame 的 +1 所有权到 Live::drop；addSubview 由父视图另外持有。
+        let obj = &mut *(host as *const Object as *mut Object);
+        *obj.get_mut_ivar::<usize>("ff_hits") = 0;
+        clip_host.set(host as usize);
+    }
+    Ok(())
+}
+
+fn set_clip_host_hidden(clip_host: &std::cell::Cell<usize>, hidden: bool) {
+    use objc::runtime::{Object, NO, YES};
+    use objc::{msg_send, sel, sel_impl};
+
+    let host = clip_host.get() as *mut Object;
+    if host.is_null() {
+        return;
+    }
+    unsafe {
+        let value = if hidden { YES } else { NO };
+        let _: () = msg_send![host, setHidden: value];
+    }
+}
+
+fn replace_hit_region(clip_host: &std::cell::Cell<usize>, region: HitRegion) {
+    let host = clip_host.get() as *mut Object;
+    if host.is_null() {
+        return;
+    }
+    let new_ptr = Box::into_raw(Box::new(region)) as usize;
+    unsafe {
+        let obj = &mut *(host as *const Object as *mut Object);
+        let old = std::mem::replace(obj.get_mut_ivar::<usize>("ff_hits"), new_ptr);
+        if old != 0 {
+            drop(Box::from_raw(old as *mut HitRegion));
+        }
+    }
+}
+
+impl Drop for Live {
+    fn drop(&mut self) {
+        use objc::{msg_send, sel, sel_impl};
+        use wry::WebViewExtMacOS;
+
+        let host = self.clip_host.get() as *mut Object;
+        if host.is_null() {
+            return;
+        }
+        let wk = self.webview.webview();
+        let wk_ptr: *mut Object = (&*wk as *const _) as *mut Object;
+        unsafe {
+            let obj = &mut *(host as *const Object as *mut Object);
+            let old = std::mem::replace(obj.get_mut_ivar::<usize>("ff_hits"), 0);
+            if old != 0 {
+                drop(Box::from_raw(old as *mut HitRegion));
+            }
+            let _: () = msg_send![wk_ptr, removeFromSuperview];
+            let _: () = msg_send![host, removeFromSuperview];
+            let _: () = msg_send![host, release];
+        }
+        self.clip_host.set(0);
+    }
+}
+
+/// 用 CALayer mask 裁剪 WKWebView 视觉，并同步命中宿主裁剪区域；`None` 清除裁剪。
 fn set_webview_clip(
     webview: &wry::WebView,
+    clip_host: &std::cell::Cell<usize>,
     rects: Option<&[(i32, i32, u32, u32)]>,
     scale: f32,
 ) -> Result<(), String> {
-    use objc::runtime::{Object, YES};
+    use objc::runtime::YES;
     use objc::{class, msg_send, sel, sel_impl};
     use objc2_app_kit::{NSColor, NSView};
     use wry::WebViewExtMacOS;
@@ -269,6 +479,12 @@ fn set_webview_clip(
     } else {
         1.0
     };
+    // 命中区与视觉 mask 同步更新：被裁掉的区域必须让点击穿透给 GPUI。
+    let hit_region = match rects {
+        None => HitRegion::All,
+        Some(list) => HitRegion::Rects(super::clip::local_hit_rects(list, scale as f32)),
+    };
+    replace_hit_region(clip_host, hit_region);
     let wk = webview.webview();
     let view: &NSView = &wk;
     let layer = unsafe {
@@ -379,8 +595,13 @@ pub(super) fn create(
         webview,
         _context: context,
         scale: std::cell::Cell::new(if scale.is_finite() && scale > 0.0 { scale } else { 1.0 }),
+        clip_host: std::cell::Cell::new(0),
     };
-    let _ = set_webview_frame(&live.webview, origin, size, live.scale.get());
+    if let Err(err) = install_clip_host(&live.webview, &live.clip_host) {
+        trace(format!("clip host install skipped: {err}"));
+    }
+    let _ = set_webview_frame(&live.webview, &live.clip_host, origin, size, live.scale.get());
+    set_clip_host_hidden(&live.clip_host, !visible);
     Ok(live)
 }
 

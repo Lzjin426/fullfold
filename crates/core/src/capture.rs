@@ -66,6 +66,99 @@ fn live_video_mime_ext(meta: &str) -> Option<String> {
     }
 }
 
+/// 下载响应头 Content-Type 白名单：视频/通用二进制可过，HTML/JSON/图片等错误响应直接拒绝。
+fn live_video_content_type_allowed(header: &str) -> bool {
+    let mime = header
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if mime.is_empty() {
+        return true;
+    }
+    mime.starts_with("video/")
+        || matches!(
+            mime.as_str(),
+            "application/octet-stream"
+                | "binary/octet-stream"
+                | "application/mp4"
+                | "application/quicktime"
+        )
+}
+
+/// HTML / XML / JSON 错误页的文本前缀（忽略 BOM 与前导空白）。
+fn looks_like_text_error_page(bytes: &[u8]) -> bool {
+    let mut head = &bytes[..bytes.len().min(128)];
+    if head.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        head = &head[3..];
+    }
+    while head.first().is_some_and(|byte| byte.is_ascii_whitespace()) {
+        head = &head[1..];
+    }
+    let snippet = String::from_utf8_lossy(&head[..head.len().min(64)]).to_ascii_lowercase();
+    snippet.starts_with("<!doctype")
+        || snippet.starts_with("<html")
+        || snippet.starts_with("<head")
+        || snippet.starts_with("<script")
+        || snippet.starts_with("<?xml")
+        || snippet.starts_with('{')
+        || snippet.starts_with('[')
+}
+
+/// 校验视频容器魔数（严格拒绝把 ftyp HEIC/AVIF 静态图当视频，也拒绝纯文本 200 响应）。
+fn sniff_live_video_container(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.len() >= 12 && &bytes[4..8] == b"ftyp" {
+        let brand = &bytes[8..12];
+        let image_brand = [
+            b"heic", b"heix", b"hevc", b"hevx", b"mif1", b"msf1", b"avif", b"avis", b"heim",
+            b"heis", b"hevm", b"hevs",
+        ]
+        .iter()
+        .any(|candidate| candidate.as_slice() == brand);
+        if image_brand {
+            return None;
+        }
+        return Some(if brand == b"qt  " { "mov" } else { "mp4" });
+    }
+    if bytes.len() >= 8
+        && matches!(&bytes[4..8], b"moov" | b"mdat" | b"wide" | b"free")
+    {
+        return Some("mov");
+    }
+    if bytes.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]) {
+        return Some("webm");
+    }
+    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"AVI " {
+        return Some("avi");
+    }
+    None
+}
+
+/// 直链下载实况视频的统一响应校验：大小 / Content-Type / 文本错误页 / 容器魔数。
+fn validate_live_video_download(
+    bytes: &[u8],
+    content_type: Option<&str>,
+    url: &str,
+) -> Option<String> {
+    if bytes.is_empty() || bytes.len() as u64 > crate::api::MAX_LIVE_VIDEO_BYTES {
+        return None;
+    }
+    if let Some(content_type) = content_type.filter(|value| !value.trim().is_empty()) {
+        if !live_video_content_type_allowed(content_type) {
+            return None;
+        }
+    }
+    if looks_like_text_error_page(bytes) {
+        return None;
+    }
+    let sniffed = sniff_live_video_container(bytes)?;
+    let ext = live_video_ext_from_url(url)
+        .or_else(|| content_type.and_then(live_video_mime_ext))
+        .unwrap_or_else(|| sniffed.to_string());
+    crate::quiet_gallery::is_video_ext(&ext).then_some(ext)
+}
+
 /// 解析捕获图片携带的实况伴生短视频：优先浏览器内联字节，其次直链下载。
 /// 缺省或失败由调用方静默降级为普通静态图（不显示 Live 标识、不报坏视频）。
 pub(crate) fn resolve_live_video(
@@ -112,16 +205,24 @@ pub(crate) fn resolve_live_video(
         }
     }
     let response = req.call().ok()?;
+    if !(200..300).contains(&response.status()) {
+        return None;
+    }
+    let content_type = response.header("content-type").map(str::to_string);
+    if response
+        .header("content-length")
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .is_some_and(|length| length > crate::api::MAX_LIVE_VIDEO_BYTES)
+    {
+        return None;
+    }
     let mut bytes = Vec::new();
     response
         .into_reader()
         .take(crate::api::MAX_LIVE_VIDEO_BYTES + 1)
         .read_to_end(&mut bytes)
         .ok()?;
-    if bytes.is_empty() || bytes.len() as u64 > crate::api::MAX_LIVE_VIDEO_BYTES {
-        return None;
-    }
-    let ext = live_video_ext_from_url(url).unwrap_or_else(|| "mov".to_string());
+    let ext = validate_live_video_download(&bytes, content_type.as_deref(), url)?;
     Some(LiveVideoBytes { bytes, ext })
 }
 

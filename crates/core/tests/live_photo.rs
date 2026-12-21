@@ -1,11 +1,13 @@
 //! 实况照片（Live Photo）数据模型、导入合并、配对与旧数据迁移回归。
 
 use std::fs;
-use std::path::Path;
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
 
 use fullfold_core::{
     Backend, CaptureImage, CaptureKind, CapturePayload, CaptureSource, Filter, Fullfold, ImportSource,
-    ItemKind, Sort,
+    ItemKind, Sort, MAX_LIVE_VIDEO_BYTES,
 };
 use image::codecs::png::PngEncoder;
 use image::{ExtendedColorType, ImageEncoder};
@@ -293,4 +295,352 @@ fn same_stem_mp4_and_mov_are_not_mistaken_for_image_live_pair() {
     assert_eq!(page.total, 2);
     assert!(page.items.iter().all(|item| item.kind == ItemKind::Video));
     assert!(page.items.iter().all(|item| !item.is_live_photo));
+}
+
+fn item_dir_of(original: &Path) -> PathBuf {
+    original.parent().unwrap().parent().unwrap().to_path_buf()
+}
+
+struct LegacyPair {
+    image_id: String,
+    video_id: String,
+    image_dir: PathBuf,
+    video_dir: PathBuf,
+}
+
+fn seed_legacy_split_pair(root: &Path) -> LegacyPair {
+    let video_src = root.with_extension("paired.mov");
+    write_mov(&video_src, b"LEGACY-LIVE-MOV");
+    let lib = Fullfold::open(root).unwrap();
+    let source = "apple-photo://LEGACY/PARTIAL/L0/001";
+    let image = lib
+        .import(
+            vec![ImportSource::Bytes {
+                bytes: png([30, 120, 210, 255]),
+                filename: "IMG_PARTIAL.jpg".into(),
+            }
+            .with_source_path(source)],
+            &mut |_| {},
+        )
+        .unwrap();
+    let video = lib
+        .import(
+            vec![ImportSource::LocalVideo {
+                path: video_src,
+                filename: "IMG_PARTIAL.mov".into(),
+                poster: None,
+                duration_ms: 2400,
+                width: 1920,
+                height: 1080,
+            }
+            .with_source_path(format!("{source}#live-video"))],
+            &mut |_| {},
+        )
+        .unwrap();
+    let image_id = image.imported_ids[0].clone();
+    let video_id = video.imported_ids[0].clone();
+    let image_dir = item_dir_of(&lib.original_path(&image_id).unwrap());
+    let video_dir = item_dir_of(&lib.original_path(&video_id).unwrap());
+    drop(lib);
+    LegacyPair {
+        image_id,
+        video_id,
+        image_dir,
+        video_dir,
+    }
+}
+
+fn mark_image_live(item_dir: &Path, video_rel: &str, companion: &[u8]) {
+    let item_path = item_dir.join("item.json");
+    let mut item: serde_json::Value =
+        serde_json::from_slice(&fs::read(&item_path).unwrap()).unwrap();
+    item["is_live_photo"] = serde_json::Value::Bool(true);
+    item["live_photo_video"] = serde_json::Value::String(video_rel.to_string());
+    fs::write(&item_path, serde_json::to_vec_pretty(&item).unwrap()).unwrap();
+    if let Some(parent) = item_dir.join(video_rel).parent() {
+        fs::create_dir_all(parent).unwrap();
+    }
+    fs::write(item_dir.join(video_rel), companion).unwrap();
+}
+
+#[test]
+fn legacy_migration_cleans_old_video_after_item_json_was_already_live() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("lib");
+    let pair = seed_legacy_split_pair(&root);
+    // 模拟已写完 item.json（静态图已标记 live）但尚未删除旧视频条目 / 重建索引时崩溃。
+    mark_image_live(&pair.image_dir, "files/live.mov", b"LEGACY-LIVE-MOV");
+
+    let lib = Fullfold::open(&root).unwrap();
+    let page = lib.query(&Filter::default(), Sort::AddedDesc, 0, 10).unwrap();
+    assert_eq!(page.total, 1, "陈旧旧视频索引行必须随重建清除");
+    assert!(page.items[0].is_live_photo, "摘要索引需同步为 live");
+    assert_eq!(page.items[0].live_photo_video.as_deref(), Some("files/live.mov"));
+    assert!(lib.item(&pair.video_id).is_err());
+    assert!(lib.item(&pair.image_id).unwrap().is_live_photo);
+    assert!(!pair.video_dir.exists(), "残留旧 #live-video 目录应在自愈时移除");
+    assert_eq!(
+        fs::read(pair.image_dir.join("files/live.mov")).unwrap(),
+        b"LEGACY-LIVE-MOV"
+    );
+}
+
+#[test]
+fn legacy_migration_rebuilds_stale_index_even_when_old_video_dir_is_gone() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("lib");
+    let pair = seed_legacy_split_pair(&root);
+    mark_image_live(&pair.image_dir, "files/live.mov", b"LEGACY-LIVE-MOV");
+    fs::remove_dir_all(&pair.video_dir).unwrap();
+
+    // 索引仍保留旧视频行且图片摘要 is_live_photo=false，目录已无旧视频：必须触发重建自愈。
+    let lib = Fullfold::open(&root).unwrap();
+    let page = lib.query(&Filter::default(), Sort::AddedDesc, 0, 10).unwrap();
+    assert_eq!(page.total, 1);
+    assert!(page.items[0].is_live_photo);
+    assert_eq!(page.items[0].live_photo_video.as_deref(), Some("files/live.mov"));
+    assert!(lib.item(&pair.video_id).is_err());
+}
+
+#[test]
+fn legacy_migration_does_not_overwrite_different_existing_companion_file() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("lib");
+    let pair = seed_legacy_split_pair(&root);
+    // 上次写盘只留下未完成的伴生文件，但内容与旧视频不同：不得覆盖，安全顺延新文件名。
+    fs::create_dir_all(pair.image_dir.join("files")).unwrap();
+    fs::write(pair.image_dir.join("files/live.mov"), b"OTHER-EXISTING-DATA").unwrap();
+
+    let lib = Fullfold::open(&root).unwrap();
+    let item = lib.item(&pair.image_id).unwrap();
+    assert!(item.is_live_photo);
+    assert_eq!(item.live_photo_video.as_deref(), Some("files/live-2.mov"));
+    assert_eq!(
+        fs::read(pair.image_dir.join("files/live.mov")).unwrap(),
+        b"OTHER-EXISTING-DATA",
+        "既有的不同伴生文件必须原样保留"
+    );
+    assert_eq!(
+        fs::read(pair.image_dir.join("files/live-2.mov")).unwrap(),
+        b"LEGACY-LIVE-MOV"
+    );
+    assert!(lib.item(&pair.video_id).is_err());
+    assert!(!pair.video_dir.exists());
+    let page = lib.query(&Filter::default(), Sort::AddedDesc, 0, 10).unwrap();
+    assert_eq!(page.total, 1);
+    assert!(page.items[0].is_live_photo);
+}
+
+#[test]
+fn local_duplicate_static_image_upgrades_to_live_with_companion_video() {
+    let tmp = TempDir::new().unwrap();
+    let lib = Fullfold::open(tmp.path().join("lib")).unwrap();
+    let png_bytes = png([44, 55, 66, 255]);
+    let first = lib
+        .import(
+            vec![ImportSource::Bytes {
+                bytes: png_bytes.clone(),
+                filename: "dup.png".into(),
+            }],
+            &mut |_| {},
+        )
+        .unwrap();
+    assert_eq!(first.imported, 1);
+    let image_id = first.imported_ids[0].clone();
+
+    let mov = tmp.path().join("dup.mov");
+    write_mov(&mov, b"DUP-LIVE-MOV");
+    let second = lib
+        .import(
+            vec![ImportSource::Bytes {
+                bytes: png_bytes,
+                filename: "dup.png".into(),
+            }
+            .with_live_video(mov, "dup.mov")],
+            &mut |_| {},
+        )
+        .unwrap();
+    assert_eq!(second.imported, 0);
+    assert_eq!(second.duplicates, 1);
+    assert!(second.failed.is_empty(), "failed={:?}", second.failed);
+    let page = lib.query(&Filter::default(), Sort::AddedDesc, 0, 10).unwrap();
+    assert_eq!(page.total, 1);
+    assert!(page.items[0].is_live_photo, "索引摘要必须同步升级为 live");
+    assert_eq!(page.items[0].live_photo_video.as_deref(), Some("files/live.mov"));
+    let dir = item_dir_of(&lib.original_path(&image_id).unwrap());
+    assert_eq!(fs::read(dir.join("files/live.mov")).unwrap(), b"DUP-LIVE-MOV");
+}
+
+#[test]
+fn capture_duplicate_static_image_upgrades_to_live_and_merges_metadata() {
+    let tmp = TempDir::new().unwrap();
+    let lib = Fullfold::open(tmp.path().join("lib")).unwrap();
+    let png_bytes = png([12, 34, 56, 255]);
+    let base_payload = |live: bool| CapturePayload {
+        kind: CaptureKind::Images,
+        source: CaptureSource {
+            url: "https://www.xiaohongshu.com/explore/dup-live".into(),
+            title: "重复实况".into(),
+            site: "xiaohongshu.com".into(),
+            ..Default::default()
+        },
+        images: vec![CaptureImage {
+            url: "https://example.com/dup-live.png".into(),
+            alt: "重复实况".into(),
+            caption: String::new(),
+            data_base64: Some(format!("data:image/png;base64,{}", base64(&png_bytes))),
+            live_video_data_base64: live.then(|| {
+                format!(
+                    "data:video/quicktime;base64,{}",
+                    base64(b"CAPTURE-DUP-MOV")
+                )
+            }),
+            ..Default::default()
+        }],
+        tags: if live { vec!["live-tag".into()] } else { Vec::new() },
+        note: if live { "升级后的备注".into() } else { String::new() },
+        ..Default::default()
+    };
+    let first = lib.save_capture(&base_payload(false), &mut |_| {}).unwrap();
+    assert_eq!(first.accepted, 1);
+    let image_id = first.items[0].clone();
+
+    let second = lib.save_capture(&base_payload(true), &mut |_| {}).unwrap();
+    assert_eq!(second.accepted, 0);
+    assert_eq!(second.duplicates, 1);
+    assert!(second.failed.is_empty(), "failed={:?}", second.failed);
+    let page = lib.query(&Filter::default(), Sort::AddedDesc, 0, 10).unwrap();
+    assert_eq!(page.total, 1);
+    assert!(page.items[0].is_live_photo);
+    assert_eq!(page.items[0].live_photo_video.as_deref(), Some("files/live.mov"));
+    let item = lib.item(&image_id).unwrap();
+    assert!(item.tags.contains(&"live-tag".to_string()));
+    assert_eq!(item.note, "升级后的备注");
+    let dir = item_dir_of(&lib.original_path(&image_id).unwrap());
+    assert_eq!(
+        fs::read(dir.join("files/live.mov")).unwrap(),
+        b"CAPTURE-DUP-MOV"
+    );
+}
+
+#[test]
+fn local_live_video_over_24mb_degrades_to_static_without_reading_all_bytes() {
+    let tmp = TempDir::new().unwrap();
+    let lib = Fullfold::open(tmp.path().join("lib")).unwrap();
+    let mov = tmp.path().join("huge.mov");
+    {
+        let file = fs::File::create(&mov).unwrap();
+        file.set_len(MAX_LIVE_VIDEO_BYTES + 1).unwrap();
+    }
+    let report = lib
+        .import(
+            vec![ImportSource::Bytes {
+                bytes: png([9, 8, 7, 255]),
+                filename: "huge-live.png".into(),
+            }
+            .with_live_video(mov, "huge.mov")],
+            &mut |_| {},
+        )
+        .unwrap();
+    assert_eq!(report.imported, 1);
+    assert!(report.failed.is_empty(), "failed={:?}", report.failed);
+    let page = lib.query(&Filter::default(), Sort::AddedDesc, 0, 10).unwrap();
+    assert_eq!(page.total, 1);
+    assert!(!page.items[0].is_live_photo, "超限伴生视频应静默降级静态图");
+    assert!(page.items[0].live_photo_video.is_none());
+    let dir = item_dir_of(&lib.original_path(&page.items[0].id).unwrap());
+    let has_live = fs::read_dir(dir.join("files"))
+        .unwrap()
+        .filter_map(|entry| entry.ok())
+        .any(|entry| entry.file_name().to_string_lossy().starts_with("live."));
+    assert!(!has_live, "超限视频不得落盘为 files/live.*");
+}
+
+fn serve_once(status: &str, content_type: &str, body: Vec<u8>) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let status = status.to_string();
+    let content_type = content_type.to_string();
+    std::thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            let mut request = [0u8; 2048];
+            let _ = stream.read(&mut request);
+            let head = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.write_all(&body);
+            let _ = stream.flush();
+        }
+    });
+    format!("http://{addr}/live.mov")
+}
+
+fn capture_live_url(live_url: &str) -> CapturePayload {
+    CapturePayload {
+        kind: CaptureKind::Images,
+        source: CaptureSource {
+            url: "https://example.com/page".into(),
+            title: "直链实况".into(),
+            ..Default::default()
+        },
+        images: vec![CaptureImage {
+            url: "https://example.com/static.png".into(),
+            alt: "直链实况".into(),
+            data_base64: Some(format!(
+                "data:image/png;base64,{}",
+                base64(&png([66, 77, 88, 255]))
+            )),
+            live_video_url: Some(live_url.to_string()),
+            ..Default::default()
+        }],
+        ..Default::default()
+    }
+}
+
+#[test]
+fn capture_direct_live_video_rejects_200_html_and_non_video_responses() {
+    for (content_type, body) in [
+        ("text/html; charset=utf-8", b"<!DOCTYPE html><html>login</html>".to_vec()),
+        (
+            "application/octet-stream",
+            b"<html><body>not a video</body></html>".to_vec(),
+        ),
+        ("application/json", br#"{"error":"expired"}"#.to_vec()),
+    ] {
+        let tmp = TempDir::new().unwrap();
+        let lib = Fullfold::open(tmp.path().join("lib")).unwrap();
+        let url = serve_once("200 OK", content_type, body);
+        let report = lib.save_capture(&capture_live_url(&url), &mut |_| {}).unwrap();
+        assert_eq!(report.accepted, 1, "静态图必须保留：failed={:?}", report.failed);
+        let page = lib.query(&Filter::default(), Sort::AddedDesc, 0, 10).unwrap();
+        assert_eq!(page.total, 1);
+        assert!(!page.items[0].is_live_photo, "坏响应 {content_type} 不得入库为 live");
+        let dir = item_dir_of(&lib.original_path(&page.items[0].id).unwrap());
+        let has_live = fs::read_dir(dir.join("files"))
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .any(|entry| entry.file_name().to_string_lossy().starts_with("live."));
+        assert!(!has_live, "坏响应不得落盘 live.mov");
+    }
+}
+
+#[test]
+fn capture_direct_live_video_accepts_valid_video_container() {
+    let tmp = TempDir::new().unwrap();
+    let lib = Fullfold::open(tmp.path().join("lib")).unwrap();
+    let mut body = vec![0, 0, 0, 20];
+    body.extend_from_slice(b"ftypqt  ");
+    body.extend_from_slice(&[0, 0, 0, 0]);
+    body.extend_from_slice(b"qt  ");
+    body.extend_from_slice(b"valid-live-moov");
+    let url = serve_once("200 OK", "video/quicktime", body);
+    let report = lib.save_capture(&capture_live_url(&url), &mut |_| {}).unwrap();
+    assert_eq!(report.accepted, 1, "failed={:?}", report.failed);
+    let page = lib.query(&Filter::default(), Sort::AddedDesc, 0, 10).unwrap();
+    assert!(page.items[0].is_live_photo);
+    assert_eq!(page.items[0].live_photo_video.as_deref(), Some("files/live.mov"));
+    let dir = item_dir_of(&lib.original_path(&page.items[0].id).unwrap());
+    assert!(dir.join("files/live.mov").is_file());
 }

@@ -8,14 +8,13 @@ use fullfold_core::quiet_gallery::QuietImage;
 
 use crate::platform::apple_photos::{AppleLiveLoadOutcome, AppleLiveViewEvent};
 use crate::state::apple_live::{
-    AppleLiveClick, AppleLiveOutcome, AppleLivePhase, AppleLiveReply, shows_preview_live_control,
+    AppleLiveOutcome, AppleLivePhase, AppleLiveReply, LIVE_PLAYBACK_TIMEOUT,
+    live_photo_audio, media_notes_occlude_live, shows_preview_live_control,
 };
 use crate::*;
 
 /// PhotoKit 系统实况请求超时（含 iCloud 下载）：迟迟不回调时清掉加载态并允许重试。
 const APPLE_LIVE_PREPARE_TIMEOUT: Duration = Duration::from_secs(30);
-/// 原生实况播放兜底超时：系统未回调 didEnd 或起播失败时避免永久停在 Playing。
-const APPLE_LIVE_PLAYBACK_TIMEOUT: Duration = Duration::from_secs(15);
 
 impl AppView {
     /// 当前预览下标对应的 Apple 实况照片（仅 Quiet 来源、非视频、带 localIdentifier）。
@@ -99,8 +98,9 @@ impl AppView {
         .detach();
     }
 
-    /// 播放兜底超时：系统未回传 didEnd / 起播未成功时收起视图，避免永久停在 Playing。
-    fn arm_apple_live_playback_timeout(
+    /// 播放兜底超时：系统/本地 AVPlayer 未回传 Ended 或起播未成功时收起视图，
+    /// 转入失败可重试态，避免永久停在 Playing。
+    pub(crate) fn arm_apple_live_playback_timeout(
         &self,
         local_id: String,
         generation: u64,
@@ -108,7 +108,7 @@ impl AppView {
     ) {
         cx.spawn(async move |this, cx| {
             cx.background_executor()
-                .timer(APPLE_LIVE_PLAYBACK_TIMEOUT)
+                .timer(LIVE_PLAYBACK_TIMEOUT)
                 .await;
             let _ = this.update(cx, |this, cx| {
                 let message = crate::i18n::t("实况播放超时，请重试").to_string();
@@ -119,6 +119,7 @@ impl AppView {
                     .fail_playing(&local_id, generation, message)
                 {
                     this.apple_live_view.stop_if_current(&local_id, generation);
+                    this.apple_live_view.local_stop_if_current(&local_id, generation);
                     cx.notify();
                 }
             });
@@ -146,8 +147,7 @@ impl AppView {
             return;
         };
         let radius = self.apple_live_image_radius();
-        let muted = self.settings.video_muted;
-        let volume = (self.settings.video_volume.min(100) as f32) / 100.0;
+        let (muted, volume) = live_photo_audio(self.settings.video_muted, self.settings.video_volume);
         if !self.apple_live_view.play(
             local_id,
             generation,
@@ -278,6 +278,10 @@ impl AppView {
             || self.interaction.copy_drag_original.is_some()
             || self.interaction.editing.is_some()
             || self.reader.is_some()
+            || media_notes_occlude_live(
+                self.media_notes.panel_target.is_some(),
+                self.media_notes.editor.is_some(),
+            )
     }
 
     fn apple_live_viewer_at_fit(&self) -> bool {

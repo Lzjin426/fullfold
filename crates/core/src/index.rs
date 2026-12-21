@@ -422,7 +422,8 @@ impl Index {
     /// 旧版 Apple 照片来源条目候选（仅活跃、来源前缀精确为 apple-photo://）。
     pub(crate) fn live_photo_candidates(&self) -> Result<Vec<crate::live_photo::LiveCandidate>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, added_at, kind, source_path FROM items
+            "SELECT id, added_at, kind, source_path, is_live_photo, live_photo_video
+             FROM items
              WHERE deleted_at IS NULL AND source_path LIKE 'apple-photo://%'
              ORDER BY added_at ASC, id ASC",
         )?;
@@ -432,16 +433,20 @@ impl Index {
                 row.get::<_, i64>(1)?,
                 row.get::<_, Option<String>>(2)?,
                 row.get::<_, String>(3)?,
+                row.get::<_, i64>(4)? != 0,
+                row.get::<_, Option<String>>(5)?,
             ))
         })?;
         let mut out = Vec::new();
         for row in rows {
-            let (id, added_at, kind, source_path) = row?;
+            let (id, added_at, kind, source_path, indexed_live_photo, indexed_live_video) = row?;
             out.push(crate::live_photo::LiveCandidate {
                 id,
                 added_at,
                 kind: ItemKind::from_json(kind.as_deref()),
                 source_path,
+                indexed_live_photo,
+                indexed_live_video,
             });
         }
         Ok(out)
