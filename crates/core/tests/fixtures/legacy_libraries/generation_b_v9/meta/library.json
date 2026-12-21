@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "id": "lib_legacy_b_v9",
+  "name": "Legacy Generation B (v9)",
+  "folders": [
+    {
+      "id": "fld_b_v9",
+      "name": "旧剪藏资料",
+      "parent": null,
+      "scope": "clips",
+      "color": null
+    }
+  ],
+  "clip_tags": [
+    "收藏期刊"
+  ],
+  "gallery_tags": []
+}

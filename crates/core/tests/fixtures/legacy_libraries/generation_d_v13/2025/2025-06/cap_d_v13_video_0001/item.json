@@ -1,0 +1,27 @@
+{
+  "schema_version": 2,
+  "id": "cap_d_v13_video_0001",
+  "title": "旧版视频剪藏",
+  "note": "旧单槽视频条目",
+  "tags": [
+    "legacy",
+    "video"
+  ],
+  "folders": [],
+  "favorite": false,
+  "kind": "video",
+  "status": "filed",
+  "added_at": "2025-06-02T11:00:00Z",
+  "original_filename": "legacy.mp4",
+  "ext": "mp4",
+  "bytes": 4,
+  "width": 64,
+  "height": 36,
+  "sha256": "9f64a747e1b97f131fabb6b447296c9b6f0201e79fb3c5356e6c77e89b6a806a",
+  "palette": [],
+  "source_url": "https://example.com/video/legacy",
+  "platform": "x",
+  "duration_ms": 4200,
+  "expected_bytes": 1048576,
+  "cover": "files/poster.png"
+}

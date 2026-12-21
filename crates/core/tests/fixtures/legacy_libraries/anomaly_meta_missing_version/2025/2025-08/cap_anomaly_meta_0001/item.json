@@ -1,0 +1,22 @@
+{
+  "id": "cap_anomaly_meta_0001",
+  "title": "缺少版本号的旧索引图",
+  "note": "",
+  "tags": [
+    "anomaly"
+  ],
+  "folders": [],
+  "favorite": false,
+  "added_at": "2025-08-01T08:00:00Z",
+  "original_filename": "meta-missing.png",
+  "ext": "png",
+  "bytes": 70,
+  "width": 1,
+  "height": 1,
+  "sha256": "982d1fd7c4caccc2ead1ec45bd14ca9aa5245c0846e3735195bd1df6c464c7d7",
+  "palette": [
+    "#26A66C"
+  ],
+  "schema_version": 1,
+  "status": "filed"
+}

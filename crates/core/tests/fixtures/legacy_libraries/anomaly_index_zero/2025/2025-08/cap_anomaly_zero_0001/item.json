@@ -1,0 +1,22 @@
+{
+  "id": "cap_anomaly_zero_0001",
+  "title": "零字节索引恢复图",
+  "note": "",
+  "tags": [
+    "anomaly"
+  ],
+  "folders": [],
+  "favorite": false,
+  "added_at": "2025-08-03T08:00:00Z",
+  "original_filename": "index-zero.png",
+  "ext": "png",
+  "bytes": 70,
+  "width": 1,
+  "height": 1,
+  "sha256": "ec643b38c8bdaa10d9460deb46d42d0fb815c1852472106cc78ddccadcf94058",
+  "palette": [
+    "#2563EB"
+  ],
+  "schema_version": 1,
+  "status": "filed"
+}

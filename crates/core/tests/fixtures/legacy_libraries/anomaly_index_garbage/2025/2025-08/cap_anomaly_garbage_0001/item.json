@@ -1,0 +1,22 @@
+{
+  "id": "cap_anomaly_garbage_0001",
+  "title": "损坏索引保护图",
+  "note": "",
+  "tags": [
+    "anomaly"
+  ],
+  "folders": [],
+  "favorite": false,
+  "added_at": "2025-08-04T08:00:00Z",
+  "original_filename": "index-garbage.png",
+  "ext": "png",
+  "bytes": 70,
+  "width": 1,
+  "height": 1,
+  "sha256": "982d1fd7c4caccc2ead1ec45bd14ca9aa5245c0846e3735195bd1df6c464c7d7",
+  "palette": [
+    "#26A66C"
+  ],
+  "schema_version": 1,
+  "status": "filed"
+}

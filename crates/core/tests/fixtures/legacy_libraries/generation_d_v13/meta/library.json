@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "id": "lib_legacy_d_v13",
+  "name": "Legacy Generation D (v13)",
+  "folders": [
+    {
+      "id": "fld_d_v13_gallery",
+      "name": "旧实况",
+      "parent": null,
+      "scope": "gallery"
+    }
+  ],
+  "clip_tags": [],
+  "gallery_tags": []
+}

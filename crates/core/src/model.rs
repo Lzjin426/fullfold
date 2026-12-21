@@ -4,6 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use walkdir::WalkDir;
 
 use crate::api::{
     CoreError, Folder, FolderId, Highlight, ImageNote, InlineImage, Item, ItemId, ItemKind,
@@ -491,6 +492,54 @@ pub(crate) fn read_item_json(item_dir: &Path) -> Result<ItemJson> {
         )));
     }
     Ok(item)
+}
+
+/// 查找高于当前支持版本的 `item.json`（与 `index::scan` 同一扫描口径）。
+///
+/// 只有扫描已经遇到失败条目时才调用；旧版应用遇到未来版本条目必须优雅报错拒开，
+/// 不能静默跳过并把图库伪装成空的，更不得改写磁盘真相源。
+pub(crate) fn future_item_schema(root: &Path) -> Option<String> {
+    fn check(dir: &Path) -> Option<String> {
+        let path = dir.join("item.json");
+        let bytes = fs::read(&path).ok()?;
+        let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+        let version = value.get("schema_version")?.as_u64()?;
+        (version > u64::from(MAX_ITEM_SCHEMA_VERSION)).then(|| {
+            format!(
+                "{} 的 schema_version={} 高于当前支持的 {}",
+                path.display(),
+                version,
+                MAX_ITEM_SCHEMA_VERSION
+            )
+        })
+    }
+
+    for entry in WalkDir::new(root)
+        .max_depth(4)
+        .into_iter()
+        .filter_entry(|entry| {
+            let name = entry.file_name();
+            name != ".fullfold" && name != ".tuxia"
+        })
+        .filter_map(std::result::Result::ok)
+    {
+        if entry.file_type().is_dir()
+            && entry.file_name().to_string_lossy().starts_with("cap_")
+            && let Some(detail) = check(entry.path())
+        {
+            return Some(detail);
+        }
+    }
+    if let Ok(entries) = fs::read_dir(crate::meta_dir(root).join("trash")) {
+        for entry in entries.flatten() {
+            if entry.path().is_dir()
+                && let Some(detail) = check(&entry.path())
+            {
+                return Some(detail);
+            }
+        }
+    }
+    None
 }
 
 /// 原子写 `item.json`。

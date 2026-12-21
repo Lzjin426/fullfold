@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "id": "cap_c_v12_article_0001",
+  "title": "旧版标注文章：船舶维护",
+  "note": "",
+  "tags": [
+    "legacy",
+    "harbor"
+  ],
+  "folders": [
+    "fld_c_v12_child"
+  ],
+  "favorite": false,
+  "kind": "article",
+  "status": "filed",
+  "added_at": "2025-05-01T10:00:00Z",
+  "original_filename": "content.md",
+  "ext": "md",
+  "bytes": 128,
+  "width": 0,
+  "height": 0,
+  "sha256": "47c7ddd80e9e5689bca68164be6ad1c229bdf2b2261a3db20b425f1eaf99c50e",
+  "palette": [],
+  "source_url": "https://example.com/notes/vessel",
+  "author": "示例作者",
+  "excerpt": "维护记录摘要",
+  "reading_min": 3,
+  "published_at": "2025-04-30T12:00:00Z",
+  "highlights": [
+    {
+      "id": "hl_c_v12_001",
+      "start": 0,
+      "end": 6,
+      "quote": "船舶维护",
+      "color": "yellow",
+      "note": "季度核对润滑油",
+      "created_at": 1730000000000
+    },
+    {
+      "id": "hl_c_v12_002",
+      "start": 8,
+      "end": 12,
+      "quote": "锚链磨损",
+      "color": "blue",
+      "note": "港务记录要点",
+      "created_at": 1730000001000
+    }
+  ]
+}

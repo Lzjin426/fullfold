@@ -1,0 +1,23 @@
+{
+  "id": "cap_a_v6_image_0001",
+  "title": "早期版本红图",
+  "note": "旧版备注：缺 status 和现代字段",
+  "tags": [
+    "Legacy",
+    "Red"
+  ],
+  "folders": [
+    "fld_a_v6"
+  ],
+  "favorite": true,
+  "added_at": "2024-02-10T08:00:00Z",
+  "original_filename": "legacy-red.png",
+  "ext": "png",
+  "bytes": 70,
+  "width": 1,
+  "height": 1,
+  "sha256": "81e814bea7364b5eaae321c87209892be43de20004e0318b6188d6d39c55a092",
+  "palette": [
+    "#D9483B"
+  ]
+}

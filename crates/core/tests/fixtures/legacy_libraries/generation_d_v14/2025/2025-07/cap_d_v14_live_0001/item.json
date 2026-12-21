@@ -1,0 +1,37 @@
+{
+  "id": "cap_d_v14_live_0001",
+  "title": "现代实况照片",
+  "note": "当前 schema 实况照片",
+  "tags": [
+    "modern",
+    "live"
+  ],
+  "folders": [
+    "fld_d_v14_gallery"
+  ],
+  "favorite": false,
+  "added_at": "2025-07-01T12:00:00Z",
+  "original_filename": "modern-live.png",
+  "ext": "png",
+  "bytes": 70,
+  "width": 1,
+  "height": 1,
+  "sha256": "ec643b38c8bdaa10d9460deb46d42d0fb815c1852472106cc78ddccadcf94058",
+  "palette": [
+    "#2563EB"
+  ],
+  "schema_version": 1,
+  "status": "filed",
+  "palette_version": 2,
+  "is_live_photo": true,
+  "live_photo_video": "files/live.mov",
+  "image_notes": [
+    {
+      "id": "mn_d_v14_001",
+      "x": 0.4,
+      "y": 0.6,
+      "text": "现代自由标注：镜头边缘",
+      "created_at": 1750000001000
+    }
+  ]
+}

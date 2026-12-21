@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "id": "cap_b_v9_article_0001",
+  "title": "旧版剪藏：港口记录",
+  "note": "",
+  "tags": [
+    "legacy",
+    "harbor"
+  ],
+  "folders": [
+    "fld_b_v9"
+  ],
+  "favorite": false,
+  "kind": "article",
+  "status": "inbox",
+  "added_at": "2025-04-03T09:00:00Z",
+  "original_filename": "content.md",
+  "ext": "md",
+  "bytes": 86,
+  "width": 0,
+  "height": 0,
+  "sha256": "9230feae7715a2b108603e95036dbd9e14757b6a48307ec109fb5a02ddeca7a2",
+  "palette": [],
+  "source_url": "https://example.com/legacy/harbor",
+  "author": "示例作者",
+  "excerpt": "港口潮汐观测摘要",
+  "reading_min": 2
+}

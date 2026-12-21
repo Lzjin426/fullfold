@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "id": "lib_legacy_c_v12",
+  "name": "Legacy Generation C (v12)",
+  "folders": [
+    {
+      "id": "fld_c_v12",
+      "name": "旧剪藏项目",
+      "parent": null,
+      "scope": "clips"
+    },
+    {
+      "id": "fld_c_v12_child",
+      "name": "维护子目录",
+      "parent": "fld_c_v12",
+      "scope": "clips"
+    }
+  ],
+  "clip_tags": [
+    "期刊剪藏"
+  ],
+  "gallery_tags": [
+    "手动图库标签"
+  ]
+}

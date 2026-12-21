@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "id": "cap_d_v14_article_0001",
+  "title": "现代标注文章",
+  "note": "",
+  "tags": [
+    "modern",
+    "article"
+  ],
+  "folders": [
+    "fld_d_v14_clips"
+  ],
+  "favorite": false,
+  "kind": "article",
+  "status": "filed",
+  "added_at": "2025-07-02T12:00:00Z",
+  "original_filename": "content.md",
+  "ext": "md",
+  "bytes": 77,
+  "width": 0,
+  "height": 0,
+  "sha256": "a37519cfe7f0389a527e0250f0175fd8d81ed2808cd756f48ba3ca8542813fad",
+  "palette": [],
+  "source_url": "https://example.com/notes/current",
+  "author": "示例作者",
+  "excerpt": "当前格式摘要",
+  "reading_min": 2,
+  "highlights": [
+    {
+      "id": "hl_d_v14_001",
+      "start": 0,
+      "end": 4,
+      "quote": "现代标注",
+      "color": "green",
+      "note": "当前格式批注",
+      "created_at": 1750000000000
+    }
+  ]
+}
