@@ -6,6 +6,11 @@
 //! 再把检查调度到主线程下一拍交给主窗 `AppView` 的统一退出协调器，最终用
 //! `replyToApplicationShouldTerminate:` 决定放行或取消。回复必须异步调度，避免在
 //! GPUI 的 `AppCell` 借用内同步触发 `applicationWillTerminate` 重入。
+//!
+//! 决策与回复统一排到主 RunLoop 的 common modes（含 AppKit 的
+//! `NSModalPanelRunLoopMode`），绝不投递到串行主 dispatch 队列：`[NSApp terminate:]`
+//! 可能在某个主队列任务内同步等待 `replyToApplicationShouldTerminate:`，主队列比 RunLoop
+//! 块更晚执行会形成自锁。退出触发同理收口到 [`request_app_terminate`]。
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PlatformTerminateDecision {
@@ -26,15 +31,42 @@ pub(crate) fn register_runtime(_app: gpui_kit::AsyncApp) {}
 #[cfg(not(target_os = "macos"))]
 pub(crate) fn reply_termination(_allow: bool) {}
 
+/// 更新安装完成并提交退出后的最后兜底：5 秒后进程仍在则直接结束。
+/// 仅用于保存队列已排空、更新结果已落盘、安装完成且重启脚本已启动的最终阶段。
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn arm_commit_exit_watchdog() {
+    std::thread::spawn(|| {
+        std::thread::sleep(std::time::Duration::from_secs(5));
+        std::process::exit(0);
+    });
+}
+
+#[cfg(target_family = "wasm")]
+pub(crate) fn arm_commit_exit_watchdog() {}
+
+/// 统一应用退出触发入口：非 macOS 保持 GPUI 默认的 `cx.quit()`；
+/// macOS 在主 RunLoop common modes 的 block 内调用 `[NSApplication terminate:]`。
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn request_app_terminate(cx: &mut gpui_kit::App) {
+    cx.quit();
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn request_app_terminate(_cx: &mut gpui_kit::App) {
+    native::request_app_terminate();
+}
+
 #[cfg(target_os = "macos")]
 #[allow(unexpected_cfgs)]
 mod native {
     use super::PlatformTerminateDecision;
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::ffi::c_void;
     use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
+    use block2::RcBlock;
     use gpui_kit::AsyncApp;
     use objc::runtime::{BOOL, Class, Imp, Object, Sel, NO, YES};
     use objc::{class, msg_send, sel, sel_impl};
@@ -49,23 +81,62 @@ mod native {
 
     thread_local! {
         static RUNTIME: RefCell<Option<AsyncApp>> = const { RefCell::new(None) };
+        /// 钉住已排入主 RunLoop 的 block 直到确认执行结束，防止任何提前释放。
+        static PENDING_RUNLOOP_BLOCKS: RefCell<Vec<(Arc<AtomicBool>, RcBlock<dyn Fn()>)>> =
+            const { RefCell::new(Vec::new()) };
     }
 
+    #[link(name = "CoreFoundation", kind = "framework")]
     unsafe extern "C" {
-        static _dispatch_main_q: u8;
-        fn dispatch_async_f(
-            queue: *mut c_void,
-            context: *mut c_void,
-            work: unsafe extern "C" fn(*mut c_void),
+        fn CFRunLoopGetMain() -> *mut c_void;
+        fn CFRunLoopPerformBlock(
+            run_loop: *mut c_void,
+            mode: *const c_void,
+            block: *mut c_void,
         );
+        fn CFRunLoopWakeUp(run_loop: *mut c_void);
+        static kCFRunLoopCommonModes: *const c_void;
     }
 
-    fn dispatch_on_main(work: unsafe extern "C" fn(*mut c_void)) {
+    /// 把工作块排到主 RunLoop 的 common modes（含 `NSModalPanelRunLoopMode`）。
+    ///
+    /// 不能投递到主 dispatch 队列：`[NSApp terminate:]` 正占用主队列任务并等待
+    /// `replyToApplicationShouldTerminate:` 时，串行主队列无法执行排在其后的块。
+    fn dispatch_on_runloop(work: impl FnOnce() + 'static) {
+        // 回收此前已执行完毕但仍被钉住的 block（执行中与其后都不会提前释放）。
+        PENDING_RUNLOOP_BLOCKS.with(|pending| {
+            pending
+                .borrow_mut()
+                .retain(|(done, _)| !done.load(Ordering::Acquire));
+        });
+        let done = Arc::new(AtomicBool::new(false));
+        let done_for_block = Arc::clone(&done);
+        let work = Cell::new(Some(work));
+        let block: RcBlock<dyn Fn()> = RcBlock::new(move || {
+            if let Some(work) = work.take() {
+                work();
+            }
+            done_for_block.store(true, Ordering::Release);
+        });
+        PENDING_RUNLOOP_BLOCKS.with(|pending| {
+            pending
+                .borrow_mut()
+                .push((Arc::clone(&done), block.clone()));
+        });
         unsafe {
-            let queue = std::ptr::addr_of!(_dispatch_main_q)
-                .cast_mut()
-                .cast::<c_void>();
-            dispatch_async_f(queue, std::ptr::null_mut(), work);
+            let run_loop = CFRunLoopGetMain();
+            if run_loop.is_null() {
+                // 主线程理论上总有 main run loop；兜底直接执行，避免丢失终止决策/回复。
+                crate::logging::line(
+                    "ERROR",
+                    "quit guard: main run loop unavailable; running callback inline",
+                );
+                block.call(());
+                return;
+            }
+            let mode = kCFRunLoopCommonModes;
+            CFRunLoopPerformBlock(run_loop, mode, RcBlock::as_ptr(&block) as *mut c_void);
+            CFRunLoopWakeUp(run_loop);
         }
     }
 
@@ -129,7 +200,23 @@ mod native {
             return;
         }
         REPLY_ALLOW.store(allow, Ordering::Release);
-        dispatch_on_main(send_reply);
+        dispatch_on_runloop(send_reply);
+    }
+
+    /// 由统一退出入口调用：在主 RunLoop common modes 里发起 AppKit 终止，避开主队列占位自锁。
+    pub(crate) fn request_app_terminate() {
+        dispatch_on_runloop(|| unsafe {
+            let app: *mut Object = msg_send![class!(NSApplication), sharedApplication];
+            if app.is_null() {
+                crate::logging::line(
+                    "ERROR",
+                    "quit guard: NSApplication unavailable; cannot terminate",
+                );
+                return;
+            }
+            let nil: *mut Object = std::ptr::null_mut();
+            let _: () = msg_send![app, terminate: nil];
+        });
     }
 
     unsafe extern "C" fn application_should_terminate(
@@ -145,11 +232,11 @@ mod native {
             // 已有等待中的正常退出：拒绝重复终止请求，避免开启第二个 AppKit 会话。
             return 0;
         }
-        dispatch_on_main(run_terminate_check);
+        dispatch_on_runloop(run_terminate_check);
         2
     }
 
-    unsafe extern "C" fn run_terminate_check(_: *mut c_void) {
+    fn run_terminate_check() {
         let decision = catch_unwind(AssertUnwindSafe(|| {
             RUNTIME.with(|slot| {
                 let runtime = slot.borrow().clone();
@@ -175,7 +262,7 @@ mod native {
         }
     }
 
-    unsafe extern "C" fn send_reply(_: *mut c_void) {
+    fn send_reply() {
         let allow = REPLY_ALLOW.swap(false, Ordering::AcqRel);
         let allow_bool: BOOL = if allow { YES } else { NO };
         unsafe {

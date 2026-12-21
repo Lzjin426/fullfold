@@ -402,6 +402,26 @@ fn macos_install_failures_classify_as_install_launch() {
             "替换应用失败，已保留旧版本；请打开安装包位置手动完成更新",
             "Failed to replace the app; the old version is kept. Open the package location to finish manually.",
         ),
+        (
+            "无法打开更新包（超时），请打开安装包位置手动完成更新",
+            "Timed out opening the update package. Open the package location to finish manually.",
+        ),
+        (
+            "复制新版本失败（超时），请打开安装包位置手动完成更新",
+            "Timed out copying the new version. Open the package location to finish manually.",
+        ),
+        (
+            "替换应用失败：Permission denied；请打开安装包位置手动完成更新",
+            "Failed to replace the app: Permission denied. Open the package location to finish manually.",
+        ),
+        (
+            "替换应用失败，已恢复旧版本：target busy；请打开安装包位置手动完成更新",
+            "Failed to replace the app; the old version was restored: target busy. Open the package location to finish manually.",
+        ),
+        (
+            "替换应用失败且自动恢复旧版本也失败：换包=busy，回滚=denied；旧版本在 /Applications/Fullfold.app.old-1，新版本在 /Applications/Fullfold.app.new-1，请手动恢复",
+            "Failed to replace the app and the automatic rollback also failed: swap=busy, rollback=denied; old version at /Applications/Fullfold.app.old-1, new version at /Applications/Fullfold.app.new-1. Restore manually.",
+        ),
     ];
     for (zh, en) in cases {
         for raw in [zh, en] {

@@ -476,4 +476,11 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("查看", "View"),
     ("按 Esc 关闭", "Press Esc to close"),
     ("色彩", "Color"),
+    ("正在安装更新", "Installing update"),
+    ("更新安装完成后会自动重启，请稍候。", "The app will restart automatically once the update is installed. Please wait."),
+    ("无法打开更新包（超时），请打开安装包位置手动完成更新", "Timed out opening the update package. Open the package location to finish manually."),
+    ("复制新版本失败（超时），请打开安装包位置手动完成更新", "Timed out copying the new version. Open the package location to finish manually."),
+    ("替换应用失败：{error}；请打开安装包位置手动完成更新", "Failed to replace the app: {error}. Open the package location to finish manually."),
+    ("替换应用失败，已恢复旧版本：{error}；请打开安装包位置手动完成更新", "Failed to replace the app; the old version was restored: {error}. Open the package location to finish manually."),
+    ("替换应用失败且自动恢复旧版本也失败：换包={swap}，回滚={rollback}；旧版本在 {old}，新版本在 {new}，请手动恢复", "Failed to replace the app and the automatic rollback also failed: swap={swap}, rollback={rollback}; old version at {old}, new version at {new}. Restore manually."),
 ];

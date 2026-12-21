@@ -3123,7 +3123,11 @@ fn normal_exit_source_contract_shortcut_and_notice_card() {
         "applicationShouldTerminate",
         "application_should_terminate",
         "replyToApplicationShouldTerminate",
-        "dispatch_async_f",
+        "CFRunLoopGetMain",
+        "CFRunLoopPerformBlock",
+        "kCFRunLoopCommonModes",
+        "CFRunLoopWakeUp",
+        "request_app_terminate",
         "NSTerminateLater",
     ] {
         assert!(
@@ -3131,6 +3135,10 @@ fn normal_exit_source_contract_shortcut_and_notice_card() {
             "平台退出钩子应包含 {needle}"
         );
     }
+    assert!(
+        !platform_quit.contains("dispatch_async_f"),
+        "quit_guard 不得再用主 dispatch 队列投递终止决策/回复，避免 NSTerminateLater 主队列自锁"
+    );
     let persist = include_str!("../../src/app/media_notes_persist.rs");
     assert!(
         !persist.contains("media-note-close")
