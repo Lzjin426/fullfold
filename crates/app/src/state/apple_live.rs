@@ -135,6 +135,23 @@ impl AppleLiveState {
         self.is_playing() && self.local_id.as_deref() == Some(local_id)
     }
 
+    /// 防御性不变量：只有「用户点击产生的同一目标 + 同一代次」的加载态才允许挂载播放。
+    pub(crate) fn is_preparing_for(&self, local_id: &str, generation: u64) -> bool {
+        self.generation == generation
+            && self.local_id.as_deref() == Some(local_id)
+            && self.is_preparing()
+    }
+
+    /// 防御性不变量：只有「同一目标 + 同一代次」的播放态才允许继续同步原生视图。
+    pub(crate) fn is_playing_for_generation(&self, local_id: &str, generation: u64) -> bool {
+        self.generation == generation && self.is_playing_for(local_id)
+    }
+
+    /// 是否处于加载 / 播放阶段（静态主图阶段恒为 false）。
+    pub(crate) fn is_active_phase(&self) -> bool {
+        matches!(self.phase, AppleLivePhase::Preparing | AppleLivePhase::Playing)
+    }
+
     fn advance_generation(&mut self) -> u64 {
         self.generation = self.generation.wrapping_add(1);
         self.generation

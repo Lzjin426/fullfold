@@ -108,6 +108,10 @@ pub(crate) struct NavFilterState {
     pub(crate) inspector_popover: Option<crate::ui::inspector::popovers::InspectorPopover>,
     /// 阅读排版按钮最近一次点击的窗口横坐标，用于 `render_typography_popover` 真实锚定。
     pub(crate) typo_anchor_x: Option<f32>,
+    /// 阅读顶栏「排版 / 更多」按钮右缘到阅读面板右缘的偏移（与 `ReaderHeaderPlan`
+    /// 同源，含窗口控制避让与信息栏展开后的半宽变化）；真实矩形缺失时作定位兜底。
+    pub(crate) reader_typo_right_inset: f32,
+    pub(crate) reader_more_right_inset: f32,
     /// 可见缩略图窗口矩形登记表（场景 15 快看飞入/飞出）。
     pub(crate) tile_rects: crate::ui::shared::tile_rects::TileRectRegistry,
     /// 标签浮层批次提交递增号、在飞批次与按 (库根, 批次号) 独立保存的失败队列（场景 20/64）。
@@ -189,6 +193,8 @@ impl NavFilterState {
         self.inline_folder = None;
         self.inspector_popover = None;
         self.typo_anchor_x = None;
+        self.reader_typo_right_inset = 0.0;
+        self.reader_more_right_inset = 0.0;
         self.tile_rects.clear();
         self.pending_tag_batch.clear();
         self.failed_tag_batches.clear();

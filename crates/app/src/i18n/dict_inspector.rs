@@ -52,7 +52,6 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("已标为未读", "Marked as unread"),
     ("已检测系统代理 {url}", "Detected system proxy {url}"),
     ("已添加划词高亮", "Highlight added"),
-    ("已清理缩略图缓存，释放 {}", "Cleared thumbnail cache, freed {0}"),
     ("已清空回收站", "Trash emptied"),
     ("已清除全部已配对浏览器，请用新的配对码重新连接", "All paired browsers cleared. Reconnect with a new pairing code."),
     ("已清除默认 Quiet 导出目标", "Cleared default Quiet export target"),

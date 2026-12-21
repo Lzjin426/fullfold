@@ -243,72 +243,7 @@ impl AppView {
             col = col.child(preview);
         }
 
-        // 快捷输出栏：文章没有独立原图文件，视频没有图片原图；
-        // 只有图片保留「复制」，图片/视频都保留「定位」与「用默认应用打开」。
-        {
-            let id_copy = item.id.clone();
-            let id_finder = item.id.clone();
-            let id_open = item.id.clone();
-            let id_export = item.id.clone();
-            // 四项在固定面板宽度内本就能一行放下；flex_wrap 兜底极窄动画帧与字体异常。
-            let mut actions = h_flex().gap(px(5.)).flex_wrap();
-            if is_image {
-                actions = actions.child(
-                    self.insp_action_btn("insp:act:copy", IconName::Copy, crate::i18n::t("复制"), false)
-                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                            this.set_hover_target("insp:act:copy", if *h { 1. } else { 0. });
-                            cx.notify();
-                        }))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, _| {
-                            this.bg.send(Job::CopyItems(vec![id_copy.clone()]));
-                        })),
-                );
-            }
-            actions = actions
-                .child(
-                    self.insp_action_btn("insp:act:finder", IconName::FolderOpen, crate::i18n::t("定位"), false)
-                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                            this.set_hover_target("insp:act:finder", if *h { 1. } else { 0. });
-                            cx.notify();
-                        }))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, _| {
-                            this.bg.send(Job::RevealInFinder(id_finder.clone()));
-                        })),
-                )
-                .child(
-                    self.insp_action_btn(
-                        "insp:act:open",
-                        IconName::ExternalLink,
-                        if is_video {
-                            crate::i18n::t("播放")
-                        } else {
-                            crate::i18n::t("打开")
-                        },
-                        false,
-                    )
-                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                        this.set_hover_target("insp:act:open", if *h { 1. } else { 0. });
-                        cx.notify();
-                    }))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, _| {
-                        this.bg.send(Job::OpenExternal(id_open.clone()));
-                    })),
-                );
-            // 「导出」只是图片原图导出：视频条目绝不出现图片导出钮。
-            if is_image {
-                actions = actions.child(
-                    self.insp_action_btn("insp:act:exp", IconName::Download, crate::i18n::t("导出"), false)
-                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                            this.set_hover_target("insp:act:exp", if *h { 1. } else { 0. });
-                            cx.notify();
-                        }))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.export_items(vec![id_export.clone()], cx);
-                        })),
-                );
-            }
-            col = col.child(actions);
-        }
+        // 文章 / 视频信息栏不再提供底部「定位」「打开」快捷操作；图片操作在专属图片面板内保留。
 
         // 一体式圆角色带（左键复制 HEX · 右键按此色搜索相似素材）。
         // 这是图库的「按主色筛选」入口，剪藏文章与视频都不显示。

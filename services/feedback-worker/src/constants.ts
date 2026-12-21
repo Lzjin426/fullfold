@@ -4,7 +4,6 @@
 export const MAX_DESCRIPTION_CHARS = 8000;
 export const MAX_SCREENSHOTS = 3;
 export const MAX_SCREENSHOT_BYTES = 5 * 1024 * 1024;
-export const MAX_DIAGNOSTICS_BYTES = 64 * 1024;
 // 3 张 5 MiB 截图 + 表单字段与 multipart 边界余量。
 export const MAX_REQUEST_BYTES = 16 * 1024 * 1024;
 
@@ -18,8 +17,12 @@ export const KIND_LABELS: Record<string, string> = {
 export const STATUS_LABELS = ["已收到", "排查中", "已修复", "暂不计划"] as const;
 export const DEFAULT_STATUS_LABEL = STATUS_LABELS[0];
 
-// 只有带「回复：」前缀的 Issue 评论会同步到客户端的「我的反馈」。
+// 官方回复：仓主 / 非 bot 维护者评论默认同步；旧「回复：」前缀继续兼容并剥离。
 export const REPLY_PREFIXES = ["回复：", "回复:"] as const;
+// 正文 trim 后以内部前缀开头：私人内部备忘，绝不展示给用户（即使带回复前缀）。
+export const INTERNAL_PREFIXES = ["[内部]", "内部：", "内部:"] as const;
+// 仅这些协作身份自动视为官方回复来源（且评论者 user.type 不能是 Bot）。
+export const TRUSTED_REPLY_ASSOCIATIONS = ["OWNER", "MEMBER", "COLLABORATOR"] as const;
 
 export const GITHUB_API_BASE = "https://api.github.com";
 export const GITHUB_API_VERSION = "2022-11-28";

@@ -54,7 +54,7 @@ impl AppView {
     }
 
     pub(crate) fn handle_key_up(&mut self, ev: &KeyUpEvent, cx: &mut Context<Self>) {
-        if self.media_notes.editor.is_some() {
+        if self.media_notes.editor.is_some() || self.media_notes.video_overlay_editing {
             return;
         }
         if ev.keystroke.key == "space" {
@@ -126,6 +126,10 @@ impl AppView {
 
         // 0.05 视频放大灯箱：Esc / F 退回正文原位续播；播放控制键直接转发到播放器。
         if self.video.lightbox.is_some() {
+            // 页内标注输入框编辑中：主窗不得把按键转成播放快捷键或误关灯箱。
+            if self.media_notes.video_overlay_editing {
+                return;
+            }
             if key == "escape"
                 && !ev.is_held
                 && !cmd

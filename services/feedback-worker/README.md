@@ -5,19 +5,21 @@
 
 | 路由 | 方法 | 作用 |
 |---|---|---|
-| `/v1/feedback` | `POST` | 接收 multipart 表单：反馈类型、问题描述、最多 3 张截图、可选诊断信息；截图写入 R2，Issue 建在私有反馈仓库；响应含不可猜测的追踪 `token` |
-| `/v1/feedback/:number` | `GET` | 校验请求头 `X-Feedback-Token` 后读取 Issue 标题 / 标签状态 / 受控截图路径 / 仅带「回复：」前缀的官方回复；缺失或错误 token 一律 404 |
+| `/v1/feedback` | `POST` | 接收 multipart 表单：反馈类型、问题描述、最多 3 张截图、可选的软件版本与系统版本；截图写入 R2，Issue 建在私有反馈仓库；响应含不可猜测的追踪 `token` |
+| `/v1/feedback/:number` | `GET` | 校验请求头 `X-Feedback-Token` 后读取 Issue 标题 / 标签状态 / 受控截图路径 / 官方回复（仓主与非 bot 维护者评论；旧「回复：」前缀兼容剥离）；缺失或错误 token 一律 404 |
 | `/v1/feedback/images/:key` | `GET` | 从 R2 读取截图字节：App 携带 `n=<编号>` + `X-Feedback-Token` 且核验 key 属于该 Issue；Issue 正文使用单图签名 `?sig=` capability |
 
 ## 契约要点
 
 - 状态标签（GitHub Issue labels）：`已收到` / `排查中` / `已修复` / `暂不计划`；新建 Issue 默认打 `已收到`。
   多条状态标签同时存在时按 `已修复` → `暂不计划` → `排查中` → `已收到` 取第一条。
-- 官方回复：只有评论正文（去掉前导空白后）以 `回复：` 或 `回复:` 开头的评论会同步；
-  返回时剥掉前缀；其它内部排查评论不返回。
+- 官方回复：仓主（`author_association` 为 `OWNER`）或非 bot 维护者（`MEMBER` / `COLLABORATOR` 且 `user.type != "Bot"`）的评论默认同步；
+  普通用户、未知身份、bot 与空评论忽略。正文（`trim` 后）以 `[内部]`、`内部：` 或 `内部:` 开头的内部备忘完全隐藏（即使带回复前缀）；
+  旧 `回复：` / `回复:` 前缀继续兼容，展示时只剥离开头一个前缀并保留其余正文与换行。
 - 截图：最多 3 张，单张 ≤ 5 MiB；服务端按真实文件头识别 PNG / JPEG / WebP / GIF，不信任客户端 MIME/文件名；
   R2 key 为随机 UUID + 规范扩展名；客户端原始文件名与本地路径不会写入 Issue。
-- 诊断信息：`app_version`、`os_version`、`diagnostics`（脱敏日志）均可缺省；客户端取消勾选诊断信息时不发送这些字段。
+- 基础信息：`app_version`、`os_version` 均可缺省（缺省时对应行不写入 Issue）；客户端提交时自动附带两项，不读取本地日志。
+  旧客户端可能发送的 `diagnostics` 字段会被安全接受并忽略，不返回 400，也绝不写入 Issue 正文；新建 Issue 只含反馈类型、问题描述、软件版本、系统版本与截图。
 - 追踪凭据：连续递增 Issue 编号不是凭据。创建成功时服务端用 `FEEDBACK_TOKEN_SECRET` 对编号做
   HMAC-SHA256（截断 128-bit）并返回 `token`；客户端本地保存 `{number, token}`，查询状态与取图都需携带它。
   缺失/错误 token 与不存在的编号统一返回 `404 not_found`，且不会触达 GitHub，避免枚举编号存在性。
@@ -50,7 +52,7 @@ npm test
 ```
 
 测试使用 Node 24 内置 `node:test` 与真实 `Request` / `FormData`，注入 Fake R2 与 Fake GitHub，
-覆盖创建反馈与 token 回执、截图上传与失败回滚、全部校验/超限拦截（含无 Content-Length 流式截断）、
+覆盖创建反馈与 token 回执、截图上传与失败回滚、旧 `diagnostics` 字段被忽略且正文无日志、全部校验/超限拦截（含无 Content-Length 流式截断）、
 状态标签映射、官方回复过滤、编号枚举与错误 token 拒绝、图片签名/归属鉴权、描述标记与提及中和、
 缺失凭据、限流与原始 IP 不入桶、方法/路径路由。无需安装任何 npm 依赖。
 

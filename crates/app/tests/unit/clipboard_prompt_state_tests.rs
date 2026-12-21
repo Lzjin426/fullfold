@@ -50,6 +50,19 @@ fn active_prompt_and_preparing_candidate_suppress_duplicate_prepare() {
 }
 
 #[::core::prelude::v1::test]
+fn same_fingerprint_is_deduped_even_when_source_id_changes() {
+    let mut state = ClipboardPromptState::default();
+    state.remember("fp-same".into(), 10);
+    // Windows 剪贴板序列号在重复复制同一张图后会递增：不能因此再次弹出提示。
+    assert!(!state.should_present_prepared(20, "fp-same"));
+    assert_eq!(state.remembered_source_id, Some(20));
+    // 换成另一张图才清空旧记忆并放行。
+    assert!(state.should_present_prepared(21, "fp-other"));
+    assert!(state.remembered_fingerprint.is_none());
+    assert!(state.remembered_source_id.is_none());
+}
+
+#[::core::prelude::v1::test]
 fn timeout_dismisses_and_remembers_fingerprint() {
     let now = Instant::now();
     let mut state = ClipboardPromptState::default();
@@ -125,4 +138,66 @@ fn failed_and_importing_prompts_never_auto_expire() {
     assert!(!state.tick(later));
     assert!(state.prompt.is_some());
     assert!(state.remembered_fingerprint.is_none());
+}
+
+#[::core::prelude::v1::test]
+fn candidate_read_result_requires_active_window_and_current_generation() {
+    let now = Instant::now();
+    let mut state = ClipboardPromptState::default();
+    // 未激活窗口发起的读取结果不得被接受。
+    let inactive = state.begin_candidate_read();
+    assert!(!state.is_candidate_read_current(inactive));
+    assert!(!state.finish_candidate_read(inactive), "后台读取回包不得落地");
+
+    state.on_window_active(now);
+    let first = state.begin_candidate_read();
+    assert!(state.is_candidate_read_current(first));
+    // 切走窗口会取消在途读取并推进代次：迟到回包必须丢弃。
+    state.on_window_inactive(now);
+    assert!(state.reading.is_none());
+    assert!(!state.finish_candidate_read(first));
+
+    // 切回前台后重新发起读取；旧代次仍被拒绝，当前代次只能消费一次。
+    state.on_window_active(now);
+    let second = state.begin_candidate_read();
+    assert!(second > first);
+    assert!(!state.finish_candidate_read(first));
+    assert!(state.finish_candidate_read(second));
+    assert!(state.reading.is_none());
+    assert!(!state.finish_candidate_read(second));
+}
+
+#[::core::prelude::v1::test]
+fn newer_activation_or_cancel_invalidates_previous_candidate_read() {
+    let now = Instant::now();
+    let mut state = ClipboardPromptState::default();
+    state.on_window_active(now);
+    let old = state.begin_candidate_read();
+    // 连续激活：新读取开始即作废旧读取。
+    let newer = state.begin_candidate_read();
+    assert!(newer > old);
+    assert!(!state.is_candidate_read_current(old));
+    assert!(!state.finish_candidate_read(old));
+    assert!(state.is_candidate_read_current(newer));
+
+    // 关闭设置 / 忽略 / 换库等路径调用 cancel_preparing 或 reset：在途读取作废。
+    state.cancel_preparing();
+    assert!(state.reading.is_none());
+    assert!(!state.finish_candidate_read(newer));
+    let again = state.begin_candidate_read();
+    state.reset_for_library();
+    assert!(state.reading.is_none());
+    assert!(!state.finish_candidate_read(again));
+}
+
+#[::core::prelude::v1::test]
+fn clipboard_prompt_exclude_rect_matches_right_anchored_card_geometry() {
+    let wide = crate::ui::clipboard_prompt::clipboard_prompt_exclude_rect(1200.0, false);
+    assert_eq!(wide, crate::platform::webview::LogicalRect::new(764.0, 54.0, 420.0, 86.0));
+    let narrow = crate::ui::clipboard_prompt::clipboard_prompt_exclude_rect(360.0, false);
+    assert_eq!(narrow, crate::platform::webview::LogicalRect::new(8.0, 54.0, 336.0, 86.0));
+    let failed = crate::ui::clipboard_prompt::clipboard_prompt_exclude_rect(1200.0, true);
+    assert_eq!(failed.x, wide.x);
+    assert_eq!(failed.w, wide.w);
+    assert!(failed.h > wide.h, "失败态含错误行需更高排除矩形");
 }

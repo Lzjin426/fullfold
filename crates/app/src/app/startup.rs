@@ -210,6 +210,8 @@ impl AppView {
             inline_folder: None,
             inspector_popover: None,
             typo_anchor_x: None,
+            reader_typo_right_inset: 0.0,
+            reader_more_right_inset: 0.0,
             tile_rects: Default::default(),
             tag_batch_seq: 0, pending_tag_batch: Vec::new(), failed_tag_batches: Vec::new(), failed_external_tag_batches: Vec::new(), pending_folder_undo: None,
             filter_picker: state::nav_filter::FilterPickerState::default(),
@@ -438,8 +440,6 @@ impl AppView {
             frame_dts: VecDeque::with_capacity(240),
             frames_since_report: 0,
             updates: state::update::UpdateState::new(demo_update.unwrap_or(update::State::Idle)), feedback: state::feedback::FeedbackState::default(),
-            cache_usage: None,
-            cache_pending: false,
             storage_usage: None, storage_pending: false,
             quiet_bin_cache: None,
             cli_bin_cache: None,
@@ -617,16 +617,7 @@ impl AppView {
                 // 视频播放页全部 IPC（进度 / 实测尺寸 / 音量倍速记忆 / 灯箱 / 右键菜单）。
                 if crate::snapshot_webview::parse_video_ipc_message(&message).is_some() {
                     let alive = this.update_in(cx, |this, window, cx| {
-                        let target = this.video.standalone.as_ref()
-                            .map(|video| (&video.mount_id, &video.video_id))
-                            .or_else(|| this.video.active_video.as_ref().map(|(item, vid)| (item, vid)));
-                        if let Some((item_id, video_id)) = target
-                            && let Some(event) = this.snapshot_webview.current_video_event(
-                                &message, item_id, video_id,
-                            )
-                        {
-                            this.handle_video_ipc_event(event, window, cx);
-                        }
+                        this.handle_pumped_video_ipc_message(&message, window, cx);
                     });
                     if alive.is_err() { break; }
                     continue;

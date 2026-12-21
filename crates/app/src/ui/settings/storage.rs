@@ -1,4 +1,4 @@
-//! 「设置 → 存储与数据」：当前资料库、外部图库入口、图库显示、真实磁盘占用、缓存清理与回收站。
+//! 「设置 → 存储与数据」：当前资料库、外部图库入口、图库显示、真实磁盘占用与回收站。
 
 use super::rows::*;
 use super::*;
@@ -6,16 +6,6 @@ use crate::bg::Job;
 use crate::video_intake;
 
 impl AppView {
-    /// 请求刷新缓存占用（进入存储页 / 清理完成后调用；重复请求合并）。
-    pub(crate) fn request_cache_usage(&mut self, cx: &mut Context<Self>) {
-        if self.cache_pending {
-            return;
-        }
-        self.cache_pending = true;
-        self.bg.send(Job::CacheUsage);
-        cx.notify();
-    }
-
     /// 请求刷新真实磁盘占用（后台只读遍历，上限截断，不阻塞 UI、不写库）。
     pub(crate) fn request_storage_usage(&mut self, cx: &mut Context<Self>) {
         if self.storage_pending {
@@ -23,22 +13,6 @@ impl AppView {
         }
         self.storage_pending = true;
         self.bg.send(Job::StorageUsage);
-        cx.notify();
-    }
-
-    /// 一键清理缩略图缓存：只删可重建的派生文件，绝不碰剪藏与图片原件。
-    pub(crate) fn clear_thumb_cache(&mut self, cx: &mut Context<Self>) {
-        if self.cache_pending {
-            return;
-        }
-        self.cache_pending = true;
-        // 清缓存前先撤销自动补图与在途本地缩略图，阻止迟到任务把旧图写回。
-        self.quiet.apple.cancel_auto_requests();
-        self.quiet.apple.invalidate_auto_failures();
-        self.quiet.thumbs.cancel_inflight();
-        // 删磁盘缓存前先停掉可能正在播放的独立/Apple 缓存视频，避免文件被抽走。
-        self.stop_standalone_playback();
-        self.bg.send(Job::ClearCache);
         cx.notify();
     }
 
@@ -62,7 +36,6 @@ impl AppView {
         let open_lib_hover = self.hover_value("set:store:open-lib");
         let switch_hover = self.hover_value("set:store:switch");
         let rescan_hover = self.hover_value("set:store:rescan");
-        let clear_hover = self.hover_value("set:store:clear");
         let logs_hover = self.hover_value("set:store:logs");
         let external_hover = self.hover_value("set:store:external");
         let lib_root_click = lib_root.clone();
@@ -214,7 +187,6 @@ impl AppView {
         );
 
         // ---- 3. 磁盘空间（真实只读统计） ----
-        let usage = self.cache_usage;
         let storage = self.storage_usage;
         let mut space_rows: Vec<Div> = Vec::new();
         match storage {
@@ -315,50 +287,6 @@ impl AppView {
             }
         }
 
-        let (cache_text, cache_detail) = match usage {
-            Some(u) if u.total_bytes() > 0 => (
-                format!(
-                    "{} · {}",
-                    crate::i18n::t("缩略图缓存"),
-                    video_intake::bytes_label(u.total_bytes())
-                ),
-                crate::i18n::t("不会删除原始图片").to_string(),
-            ),
-            Some(_) => (
-                crate::i18n::t("缩略图缓存").to_string(),
-                crate::i18n::t("暂无缓存，缩略图会随浏览自动重建").to_string(),
-            ),
-            None => (
-                crate::i18n::t("缩略图缓存").to_string(),
-                if self.cache_pending {
-                    crate::i18n::t("统计中…").to_string()
-                } else {
-                    crate::i18n::t("不会删除原始图片").to_string()
-                },
-            ),
-        };
-        let clear_btn = if self.cache_pending {
-            small_button(&s, "set:store:clear", crate::i18n::t("清理中…"), 0.)
-        } else {
-            small_button(
-                &s,
-                "set:store:clear",
-                crate::i18n::t("清理缓存"),
-                clear_hover,
-            )
-            .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                this.set_hover_target("set:store:clear", if *h { 1. } else { 0. });
-                cx.notify();
-            }))
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.clear_thumb_cache(cx);
-            }))
-        };
-        let cache_row = setting_row_custom(
-            &s,
-            row_info_lines(&s, cache_text, [cache_detail]),
-            clear_btn,
-        );
         let trash_count = self.collection.counts.trashed;
         let trash_hover = self.hover_value("set:store:trash");
         let trash_btn = small_button(
@@ -382,7 +310,6 @@ impl AppView {
             Some(crate::i18n::t("可恢复已移入回收站的内容").to_string()),
             trash_btn,
         );
-        space_rows.push(cache_row);
         space_rows.push(trash_row);
 
         let logs_btn = ghost_button(

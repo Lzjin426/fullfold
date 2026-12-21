@@ -123,10 +123,12 @@ jobs:
   macos:
     name: macOS (arm64 + x86_64)
     needs: [meta, hygiene, ci]
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 60
     env:
       MACOSX_DEPLOYMENT_TARGET: "13.0"
+      # 意见反馈 Worker 地址（公开地址，非密钥）；非空仓库变量可覆盖，留空时 release/dist 构建使用默认公开地址。
+      FULLFOLD_FEEDBACK_ENDPOINT: ${{ vars.FULLFOLD_FEEDBACK_ENDPOINT }}
     steps:
       - uses: actions/checkout@v4
 
@@ -178,6 +180,8 @@ jobs:
     needs: [meta, hygiene, ci]
     runs-on: windows-2022
     timeout-minutes: 60
+    env:
+      FULLFOLD_FEEDBACK_ENDPOINT: ${{ vars.FULLFOLD_FEEDBACK_ENDPOINT }}
     steps:
       - uses: actions/checkout@v4
 
@@ -251,6 +255,7 @@ jobs:
           TAG: ${{ needs.meta.outputs.tag }}
           # 正式产物固定正式版身份（Fullfold），不因构建环境变量变成 Fullfold Dev。
           FULLFOLD_DEV_EDITION: "0"
+          FULLFOLD_FEEDBACK_ENDPOINT: ${{ vars.FULLFOLD_FEEDBACK_ENDPOINT }}
         run: |
           cargo build --profile dist --locked -p fullfold-app -p fullfold-cli
 

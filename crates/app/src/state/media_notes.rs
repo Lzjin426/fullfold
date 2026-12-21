@@ -22,8 +22,17 @@ pub(crate) use super::media_notes_queue::{
     PendingMediaOp, PendingPenCapture, RestoreFeedback, ToastUndoBinding,
 };
 
+/// 页内标注浮层操作与串行队列请求号的绑定：回包时按目标与操作号回传结果。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct VideoOverlayOpBinding {
+    pub target: MediaNoteTarget,
+    pub op_id: String,
+}
+
 /// 暂停捕获专用 ACK 的等待上限；超时后清除挂起并提示可恢复重试。
 pub(crate) const MEDIA_NOTE_CAPTURE_TIMEOUT: Duration = Duration::from_millis(1600);
+/// 退出/切库前等待页内浮层冲刷 ACK 的上限；超时取消屏障并保留内容可重试。
+pub(crate) const VIDEO_OVERLAY_FLUSH_TIMEOUT: Duration = Duration::from_millis(1500);
 
 /// 视频进度轨左右内缩与滑块半径一致，填充/标记/点击/浮卡锚点全部共用。
 pub(crate) const VIDEO_RAIL_INSET_X: f32 = 4.5;
@@ -217,6 +226,84 @@ pub(crate) struct MediaNotesState {
     pub editor_bounds: Rc<Cell<Option<ViewerRect>>>,
     /// 当前进度轨拖动预览（目标隔离；切换目标/松手后清空）。
     pub rail_drag: Option<VideoRailDrag>,
+    /// 页内标注浮层发起的在途操作（按请求号绑定目标与页面操作号）。
+    pub video_overlay_ops: HashMap<u64, VideoOverlayOpBinding>,
+    /// 页内标注浮层输入框是否处于编辑态（宿主侧按键守卫）。
+    pub video_overlay_editing: bool,
+    /// 页内输入是否已与宿主草稿对齐；任一编辑/暂存后置 false，冲刷 ACK 后才恢复 true。
+    pub video_overlay_draft_synced: bool,
+    /// 已发出、等待 `video-note-flush` ACK 的冲刷请求号（0 表示无）。
+    pub video_overlay_flush_inflight: Option<u64>,
+    /// 直接收起灯箱/卸载视频后暂存的旧目标：接受该页迟到的一条草稿消息，避免丢字。
+    pub video_overlay_teardown_target: Option<MediaNoteTarget>,
+}
+
+/// 页内暂存写入宿主草稿表后的结果（用于冲突提示与恢复同步）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OverlayStashOutcome {
+    Stored,
+    Cleared,
+    PreservedExisting,
+    ConflictDeferred,
+    RestoredDeferred,
+}
+
+/// 页内保存入队前检查：同目标已有不同 `edit_id` 的非空草稿时阻止静默覆盖/丢弃。
+pub(crate) fn overlay_draft_blocks_save(existing: Option<&NoteDraft>, incoming: &NoteDraft) -> bool {
+    existing.is_some_and(|old| {
+        old.edit_id != incoming.edit_id
+            && !fullfold_core::media_notes::clean_note_text(&old.text).is_empty()
+    })
+}
+
+/// 将页内暂存写入目标草稿：同 `edit_id` 覆盖；不同 `edit_id` 的非空旧草稿绝不静默丢弃，
+/// 先移入 `deferred_drafts` 再保留新草稿；取消当前草稿时优先恢复待恢复草稿。
+pub(crate) fn apply_overlay_stash_draft(
+    state: &mut MediaNotesState,
+    target: MediaNoteTarget,
+    draft: NoteDraft,
+) -> OverlayStashOutcome {
+    let non_empty = |value: &NoteDraft| {
+        !fullfold_core::media_notes::clean_note_text(&value.text).is_empty()
+    };
+    let existing = state.drafts.get(&target).cloned();
+    if !non_empty(&draft) {
+        let Some(old) = existing else {
+            return OverlayStashOutcome::Cleared;
+        };
+        if old.edit_id == draft.edit_id || !non_empty(&old) {
+            state.drafts.remove(&target);
+            if let Some(restored) = state.take_deferred_draft(&target)
+                && (non_empty(&restored) || !restored.is_new())
+            {
+                state.drafts.insert(target, restored);
+                return OverlayStashOutcome::RestoredDeferred;
+            }
+            return OverlayStashOutcome::Cleared;
+        }
+        return OverlayStashOutcome::PreservedExisting;
+    }
+    match existing {
+        None => {
+            state.drafts.insert(target, draft);
+            OverlayStashOutcome::Stored
+        }
+        Some(old) if old.edit_id == draft.edit_id || !non_empty(&old) => {
+            state.drafts.insert(target, draft);
+            OverlayStashOutcome::Stored
+        }
+        Some(old) => {
+            if !state
+                .deferred_drafts
+                .iter()
+                .any(|(t, d)| t == &target && d == &old)
+            {
+                state.deferred_drafts.push((target.clone(), old));
+            }
+            state.drafts.insert(target, draft);
+            OverlayStashOutcome::ConflictDeferred
+        }
+    }
 }
 
 impl Default for MediaNotesState {
@@ -251,7 +338,27 @@ impl MediaNotesState {
             panel_bounds: Rc::new(Cell::new(None)),
             editor_bounds: Rc::new(Cell::new(None)),
             rail_drag: None,
+            video_overlay_ops: HashMap::new(),
+            video_overlay_editing: false,
+            video_overlay_draft_synced: true,
+            video_overlay_flush_inflight: None,
+            video_overlay_teardown_target: None,
         }
+    }
+
+    pub(crate) fn video_overlay_needs_flush(&self) -> bool {
+        self.video_overlay_editing && !self.video_overlay_draft_synced
+    }
+
+    /// 退出/切库屏障：页内输入未同步或冲刷 ACK 仍在途都必须先跨过。
+    pub(crate) fn video_overlay_flush_barrier_pending(&self) -> bool {
+        self.video_overlay_flush_inflight.is_some() || self.video_overlay_needs_flush()
+    }
+
+    pub(crate) fn reset_video_overlay_runtime(&mut self) {
+        self.video_overlay_editing = false;
+        self.video_overlay_draft_synced = true;
+        self.video_overlay_flush_inflight = None;
     }
 
     pub(crate) fn reset_for_library(&mut self) {
@@ -325,6 +432,20 @@ impl MediaNotesState {
         let id = self.next_request_id;
         self.next_request_id = self.next_request_id.wrapping_add(1).max(1);
         id
+    }
+
+    pub(crate) fn track_video_overlay_op(
+        &mut self,
+        request_id: u64,
+        target: MediaNoteTarget,
+        op_id: String,
+    ) {
+        self.video_overlay_ops
+            .insert(request_id, VideoOverlayOpBinding { target, op_id });
+    }
+
+    pub(crate) fn take_video_overlay_op(&mut self, request_id: u64) -> Option<VideoOverlayOpBinding> {
+        self.video_overlay_ops.remove(&request_id)
     }
 }
 

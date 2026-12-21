@@ -788,7 +788,7 @@ fn single_host_bar_and_native_controls_policy_are_enforced_across_entries() {
     assert!(reader.contains("VideoBarSkin::Attached"));
     assert!(
         reader.contains("render_idle_video_info_bar("),
-        "静息态保留比例/体积/放大信息行"
+        "静息态保留比例/体积/更多菜单信息行"
     );
     assert!(
         reader.contains(".my(px(crate::ui::metrics::SPACE_8))"),

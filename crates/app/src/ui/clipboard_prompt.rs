@@ -16,6 +16,26 @@ use crate::{AppView, Instant};
 pub(crate) const CLIPBOARD_PROMPT_W: f32 = 420.0;
 const THUMB_SIZE: f32 = 56.0;
 const BUTTON_H: f32 = 28.0;
+const PROMPT_RIGHT: f32 = 16.0;
+const PROMPT_TOP_SHIFT: f32 = 6.0;
+const PROMPT_BASE_H: f32 = 86.0;
+const PROMPT_FAILED_H: f32 = 116.0;
+
+/// 剪贴板浮条的保守排除矩形（绝对逻辑坐标）：含入场位移与失败态错误行余量，
+/// 供原生 WebView 裁剪/遮挡判定共用，避免浮条左半被原生层盖住。
+pub(crate) fn clipboard_prompt_exclude_rect(
+    viewport_w: f32,
+    failed: bool,
+) -> crate::platform::webview::LogicalRect {
+    let width = CLIPBOARD_PROMPT_W.min((viewport_w - 24.0).max(280.0));
+    let height = if failed { PROMPT_FAILED_H } else { PROMPT_BASE_H };
+    crate::platform::webview::LogicalRect::new(
+        (viewport_w - PROMPT_RIGHT - width).max(0.0),
+        crate::ui::notifications::NOTICE_TOP - PROMPT_TOP_SHIFT,
+        width,
+        height,
+    )
+}
 
 impl AppView {
     pub(crate) fn render_clipboard_prompt(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -149,7 +169,7 @@ impl AppView {
             .id("clip-prompt:card")
             .absolute()
             .top(px(crate::ui::notifications::NOTICE_TOP))
-            .right(px(metrics::SPACE_16))
+            .right(px(PROMPT_RIGHT))
             .w(px(width))
             .p(px(metrics::SPACE_12))
             .gap(px(metrics::SPACE_12))
@@ -161,7 +181,7 @@ impl AppView {
             .shadow(popup_shadow(p.is_dark))
             .occlude()
             .opacity(alpha)
-            .mt(px(-6.0 * (1.0 - alpha)))
+            .mt(px(-PROMPT_TOP_SHIFT * (1.0 - alpha)))
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                 this.clipboard_prompt_hover(*hovered, Instant::now());
                 cx.notify();

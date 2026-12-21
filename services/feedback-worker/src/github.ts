@@ -16,6 +16,8 @@ export interface GithubIssue {
 export interface GithubComment {
   body: string;
   created_at: string | null;
+  author_association: string | null;
+  user_type: string | null;
 }
 
 export type GithubResult<T> =
@@ -119,9 +121,16 @@ export async function fetchGithubComments(
       if (typeof entry !== "object" || entry === null) continue;
       const source = entry as Record<string, unknown>;
       if (typeof source.body !== "string") continue;
+      const user = typeof source.user === "object" && source.user !== null
+        ? source.user as Record<string, unknown>
+        : null;
       comments.push({
         body: source.body,
         created_at: typeof source.created_at === "string" ? source.created_at : null,
+        author_association: typeof source.author_association === "string"
+          ? source.author_association
+          : null,
+        user_type: typeof user?.type === "string" ? user.type : null,
       });
     }
     return { ok: true, value: comments };

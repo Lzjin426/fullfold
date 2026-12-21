@@ -1,4 +1,4 @@
-//! 反馈 Worker HTTP 客户端（桌面端）：multipart 提交、状态查询与截图读取。
+//! 反馈 Worker HTTP 客户端（桌面端）：multipart 提交、状态查询与图片读取。
 
 use std::io::Read;
 use std::sync::Arc;
@@ -22,15 +22,8 @@ pub(crate) fn build_multipart_body(request: &CreateFeedbackRequest, boundary: &s
     };
     push_field(&mut out, "kind", request.kind.as_str());
     push_field(&mut out, "description", request.description.trim());
-    if let Some(version) = &request.app_version {
-        push_field(&mut out, "app_version", version.trim());
-    }
-    if let Some(os) = &request.os_version {
-        push_field(&mut out, "os_version", os.trim());
-    }
-    if let Some(diagnostics) = &request.diagnostics {
-        push_field(&mut out, "diagnostics", diagnostics);
-    }
+    push_field(&mut out, "app_version", request.app_version.trim());
+    push_field(&mut out, "os_version", request.os_version.trim());
     for (index, shot) in request.screenshots.iter().enumerate() {
         let filename = format!("screenshot-{}.{}", index + 1, shot.kind.extension());
         out.extend_from_slice(format!("--{boundary}\r\n").as_bytes());

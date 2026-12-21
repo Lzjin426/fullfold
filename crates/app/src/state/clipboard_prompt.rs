@@ -1,4 +1,6 @@
 //! 剪贴板图片识别提示的状态机（纯数据 + 计时/记忆逻辑，不直接读写剪贴板）。
+//! wasm 演示不启用该桌面能力，保留状态字段但允许相关方法未使用。
+#![cfg_attr(target_family = "wasm", allow(dead_code))]
 //!
 //! 仅在窗口重新获得前台焦点时由应用层写入候选图片；同一张图被忽略/关闭或
 //! 成功入库后记住指纹，同一剪贴板图片再次切回不再重复询问。
@@ -114,6 +116,8 @@ pub(crate) struct PreparingClipboardPrompt {
 pub(crate) struct ClipboardPromptState {
     pub(crate) prompt: Option<ClipboardPrompt>,
     pub(crate) preparing: Option<PreparingClipboardPrompt>,
+    /// Windows 后台读取剪贴板候选的 generation（此时尚未拿到 source_id）。
+    pub(crate) reading: Option<u64>,
     /// 最近一次被忽略/关闭/成功入库/判定重复的原图指纹与会话内快速源 id。
     pub(crate) remembered_fingerprint: Option<String>,
     pub(crate) remembered_source_id: Option<u64>,
@@ -133,15 +137,40 @@ impl ClipboardPromptState {
         self.generation = self.generation.wrapping_add(1);
         self.prompt = None;
         self.preparing = None;
+        self.reading = None;
         self.remembered_fingerprint = None;
         self.remembered_source_id = None;
         self.skipped_source_id = None;
         self.import_in_flight = false;
     }
 
-    /// 取消仍在后台解析的候选（代次递增，迟到结果丢弃）。
+    /// 开始后台读取剪贴板候选：推进代次并作废更早的准备/读取任务。
+    pub(crate) fn begin_candidate_read(&mut self) -> u64 {
+        self.preparing = None;
+        self.generation = self.generation.wrapping_add(1);
+        let generation = self.generation;
+        self.reading = Some(generation);
+        generation
+    }
+
+    /// 后台读取回包是否仍有效：必须对应当前读取、代次未推进且窗口仍在前台。
+    pub(crate) fn is_candidate_read_current(&self, generation: u64) -> bool {
+        self.reading == Some(generation) && self.generation == generation && self.active
+    }
+
+    /// 在 UI 线程消费后台读取回包：过期或已失活/切换时返回 `false`，不得落地结果。
+    pub(crate) fn finish_candidate_read(&mut self, generation: u64) -> bool {
+        if !self.is_candidate_read_current(generation) {
+            return false;
+        }
+        self.reading = None;
+        true
+    }
+
+    /// 取消仍在后台读取/解析的候选（代次递增，迟到结果丢弃）。
     pub(crate) fn cancel_preparing(&mut self) {
-        if self.preparing.take().is_some() {
+        let pending = self.preparing.take().is_some() | self.reading.take().is_some();
+        if pending {
             self.generation = self.generation.wrapping_add(1);
         }
     }
@@ -157,6 +186,17 @@ impl ClipboardPromptState {
     pub(crate) fn clear_memory(&mut self) {
         self.remembered_fingerprint = None;
         self.remembered_source_id = None;
+    }
+
+    /// 准备结果落地前的指纹去重：同一张图即使剪贴板来源 id 变化（例如 Windows
+    /// 剪贴板序列号在重复复制后递增）也继续抑制；内容不同才清空旧记忆并放行。
+    pub(crate) fn should_present_prepared(&mut self, source_id: u64, fingerprint: &str) -> bool {
+        if self.remembered_fingerprint.as_deref() == Some(fingerprint) {
+            self.remembered_source_id = Some(source_id);
+            return false;
+        }
+        self.clear_memory();
+        true
     }
 
     /// 同一源图是否已在提示/解析中、或刚被忽略/成功处理/判定不可用。

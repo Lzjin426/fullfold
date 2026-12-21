@@ -40,6 +40,15 @@ pub struct OcclusionInput {
     pub typography: bool,
     pub bottom_folder: bool,
     pub notices: bool,
+    /// 右上角剪贴板图片浮条（独立于通知卡，必须纳入同一遮挡矩阵）。
+    pub clipboard_prompt: bool,
+    /// 扩展配对确认弹层 / 图片采纳选择表 / 重抓确认等应用级浮层。
+    pub pair_prompt: bool,
+    pub inspector_popover: bool,
+    pub image_pick: bool,
+    pub recapture_dialog: bool,
+    pub quiet_repo_picker: bool,
+    pub obsidian_picker: bool,
     pub hover_tip: bool,
     /// 划词浮层（高亮/批注气泡）可见时必须隐藏，否则会被原生子窗口盖住。
     pub selection_popover: bool,
@@ -85,7 +94,9 @@ pub fn should_show_webview(input: &OcclusionInput) -> bool {
         || input.typography
         || input.bottom_folder
         || input.notices
-        || input.hover_tip
+        || input.clipboard_prompt || input.pair_prompt || input.inspector_popover
+        || input.image_pick || input.recapture_dialog || input.quiet_repo_picker
+        || input.obsidian_picker || input.hover_tip
         || input.selection_popover
         || input.image_preview
         || input.search_panel
@@ -729,7 +740,7 @@ impl FreezeController {
     }
 }
 
-pub(super) fn physical_rect(rect: (f64, f64, f64, f64), scale: f32) -> (i32, i32, u32, u32) {
+pub fn physical_rect(rect: (f64, f64, f64, f64), scale: f32) -> (i32, i32, u32, u32) {
     let scale = if scale.is_finite() && scale > 0.0 {
         scale as f64
     } else {
@@ -750,7 +761,7 @@ pub(super) fn physical_rect(rect: (f64, f64, f64, f64), scale: f32) -> (i32, i32
 
 /// 把绝对逻辑裁剪矩形换算成相对原生 WebView 的物理像素矩形列表；
 /// 覆盖整个 WebView 时返回 `None`（不裁剪），无可见区域时返回 `Some(vec![])`（隐藏）。
-pub(super) fn local_clip_rects(
+pub fn local_clip_rects(
     physical: (i32, i32, u32, u32),
     clip_rects: &[(f64, f64, f64, f64)],
     scale: f32,

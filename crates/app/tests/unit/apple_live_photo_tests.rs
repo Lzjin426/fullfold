@@ -356,6 +356,123 @@ fn library_live_predicates_cover_image_card_and_control_only_for_live_images() {
 }
 
 #[test]
+fn state_machine_non_click_replies_never_enter_preparing_or_playing() {
+    // 纯状态机回归：验证代次/目标匹配与 reset；UI 守卫调用点需在 macOS 真机验证。
+    let mut state = AppleLiveState::default();
+    assert_eq!(state.phase(), &AppleLivePhase::Idle);
+    assert!(!state.is_active_phase());
+    assert!(!state.is_preparing_for("item:1", 0));
+    assert!(!state.is_playing_for_generation("item:1", 0));
+
+    // 打开 / 重开 / 初始空闲：不点击就收到 Ready 回包也必须被忽略。
+    let idle_generation = state.generation();
+    assert_eq!(
+        state.apply_result("item:1", idle_generation, AppleLiveOutcome::Ready, true),
+        AppleLiveReply::Ignored
+    );
+    assert_eq!(state.phase(), &AppleLivePhase::Idle);
+    assert!(!state.is_active_phase());
+    assert!(!state.finish_playback("item:1", idle_generation));
+    assert!(!state.drop_preparing("item:1", idle_generation));
+    assert!(!state.fail_preparing("item:1", idle_generation, "x".into()));
+    assert!(!state.fail_playing("item:1", idle_generation, "x".into()));
+    assert_eq!(state.phase(), &AppleLivePhase::Idle);
+
+    // 关闭 / 切图 / 切库重置后仍停在静态主图，且代次推进作废旧请求。
+    state.reset();
+    assert_eq!(state.phase(), &AppleLivePhase::Idle);
+    assert!(!state.is_active_phase());
+
+    // 只有显式点击才进入 Preparing；代次/目标不匹配不得被认作可起播态。
+    let first = request_from(state.click("item:1", true));
+    assert!(state.is_preparing_for("item:1", first));
+    assert!(!state.is_preparing_for("item:1", first + 1));
+    assert!(!state.is_preparing_for("item:2", first));
+    assert!(!state.is_playing_for_generation("item:1", first));
+
+    assert_eq!(
+        state.apply_result("item:1", first, AppleLiveOutcome::Ready, true),
+        AppleLiveReply::Playing
+    );
+    assert!(state.is_playing_for_generation("item:1", first));
+    assert!(!state.is_playing_for_generation("item:1", first + 1));
+    assert!(!state.is_preparing_for("item:1", first));
+}
+
+#[test]
+fn state_machine_replay_switch_and_stale_generation_do_not_restart() {
+    // 纯状态机回归：播放结束/切图/旧代次回包均不得重新起播；UI 守卫本身需真机复核。
+    let mut state = AppleLiveState::default();
+
+    // 播放自然结束回静态主图；重复/迟到的 Ended 与旧回包都不能重新起播。
+    let played = request_from(state.click("item:1", true));
+    assert_eq!(
+        state.apply_result("item:1", played, AppleLiveOutcome::Ready, true),
+        AppleLiveReply::Playing
+    );
+    assert!(state.finish_playback("item:1", played));
+    assert_eq!(state.phase(), &AppleLivePhase::Idle);
+    assert!(!state.is_active_phase());
+    assert!(!state.finish_playback("item:1", played));
+    assert_eq!(
+        state.apply_result("item:1", played, AppleLiveOutcome::Ready, true),
+        AppleLiveReply::Ignored
+    );
+    assert_eq!(state.phase(), &AppleLivePhase::Idle);
+
+    // 播放中切图 / 关窗：reset 后迟到同代回包作废，不会在下一张图上残留起播。
+    let stale = request_from(state.click("item:1", true));
+    state.reset();
+    assert_eq!(state.phase(), &AppleLivePhase::Idle);
+    assert!(!state.is_active_phase());
+    assert_eq!(
+        state.apply_result("item:1", stale, AppleLiveOutcome::Ready, true),
+        AppleLiveReply::Ignored
+    );
+    assert_eq!(state.phase(), &AppleLivePhase::Idle);
+
+    // 切到另一目标：必须重新点击才会进入 Preparing，旧目标回包被忽略。
+    let old_gen = request_from(state.click("item:1", true));
+    state.reset();
+    let next_gen = request_from(state.click("item:2", true));
+    assert!(next_gen > old_gen);
+    assert!(state.is_preparing_for("item:2", next_gen));
+    assert!(!state.is_preparing_for("item:1", old_gen));
+    assert_eq!(
+        state.apply_result("item:1", old_gen, AppleLiveOutcome::Ready, true),
+        AppleLiveReply::Ignored
+    );
+    assert_eq!(
+        state.apply_result("item:2", next_gen, AppleLiveOutcome::Ready, true),
+        AppleLiveReply::Playing
+    );
+    assert_eq!(state.local_id(), Some("item:2"));
+}
+
+#[test]
+fn compare_window_state_machine_resets_to_idle_after_click() {
+    // 纯状态机回归：默认静态，点击后可播放，reset 后回静态且旧代次回包失效。
+    // 对照窗真实失焦/关闭是否调用 reset 属于 UI 接线，需在 macOS 真机验证。
+    let mut state = AppleLiveState::default();
+    assert_eq!(state.phase(), &AppleLivePhase::Idle);
+    assert!(!state.is_active_phase());
+
+    let generation = request_from(state.click("compare-live", true));
+    assert!(state.is_preparing_for("compare-live", generation));
+    assert_eq!(
+        state.apply_result("compare-live", generation, AppleLiveOutcome::Ready, true),
+        AppleLiveReply::Playing
+    );
+    state.reset();
+    assert_eq!(state.phase(), &AppleLivePhase::Idle);
+    assert!(!state.is_playing_for_generation("compare-live", generation));
+    assert_eq!(
+        state.apply_result("compare-live", generation, AppleLiveOutcome::Ready, true),
+        AppleLiveReply::Ignored
+    );
+}
+
+#[test]
 fn library_and_apple_live_share_one_state_machine_with_distinct_keys() {
     let mut state = AppleLiveState::default();
     let apple_gen = request_from(state.click("A/L0/1", true));

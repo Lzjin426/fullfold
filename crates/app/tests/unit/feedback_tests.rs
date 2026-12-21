@@ -1,4 +1,4 @@
-//! 意见反馈模型、脱敏、本地存储、multipart 与 HTTP 客户端测试（由 `feedback/mod.rs` 挂载）。
+//! 意见反馈模型、本地存储、multipart 与 HTTP 客户端测试（由 `feedback/mod.rs` 挂载）。
 
 use super::*;
 use crate::state::feedback::{
@@ -32,9 +32,8 @@ fn sample_request() -> CreateFeedbackRequest {
                 kind: ImageKind::Jpeg,
             },
         ],
-        app_version: Some("0.1.6".to_string()),
-        os_version: Some("Windows 11 10.0.22631".to_string()),
-        diagnostics: Some("2026-12-21T00:00:00Z INFO <path>".to_string()),
+        app_version: "0.1.6".to_string(),
+        os_version: "Windows 11 10.0.22631".to_string(),
     }
 }
 
@@ -103,15 +102,17 @@ fn screenshot_and_request_validation_checks_magic_size_and_count() {
         Err(ValidationError::TooManyScreenshots)
     );
 
-    let mut request = sample_request();
-    request.diagnostics = Some("x".repeat(MAX_DIAGNOSTICS_BYTES + 1));
-    assert_eq!(
-        validate_request(&request),
-        Err(ValidationError::DiagnosticsTooLarge)
-    );
     assert_eq!(
         ValidationError::TooManyScreenshots.message_key(),
-        "最多上传 3 张截图"
+        "最多上传 3 张图片"
+    );
+    assert_eq!(
+        ValidationError::ScreenshotEmpty.message_key(),
+        "所选图片文件为空"
+    );
+    assert_eq!(
+        ValidationError::ScreenshotTooLarge.message_key(),
+        "单张图片不能超过 5 MB"
     );
 }
 
@@ -209,63 +210,6 @@ fn status_labels_and_replies_map_as_specified() {
     )
     .expect("新回执应解析 token");
     assert_eq!(parsed.token, "cap-token");
-}
-
-#[test]
-fn log_redaction_removes_local_paths_urls_and_secrets() {
-    let windows = "2026-12-21T00:00:00Z INFO  fullfold 0.1.6 启动（dev）pid=1 log=C:\\Users\\alice\\AppData\\Local\\fullfold-dev\\logs\\fullfold.log";
-    let redacted = redact_log_line(windows);
-    assert!(redacted.contains("<path>"), "{redacted}");
-    assert!(!redacted.contains("alice"), "{redacted}");
-    assert!(!redacted.contains("Users"), "{redacted}");
-    assert!(redacted.starts_with("2026-12-21T00:00:00Z INFO"), "{redacted}");
-
-    let unix = "ERROR at /Users/alice/Library/Logs/fullfold/fullfold.log:12:5";
-    let redacted = redact_log_line(unix);
-    assert!(!redacted.contains("alice"), "{redacted}");
-    assert!(redacted.contains("<path>"), "{redacted}");
-
-    let url = "WARN GET https://example.com/private?title=secret failed";
-    let redacted = redact_log_line(url);
-    assert!(!redacted.contains("example.com"), "{redacted}");
-    assert!(!redacted.contains("secret"), "{redacted}");
-    assert!(redacted.contains("<url>"), "{redacted}");
-    assert!(redacted.contains("failed"), "{redacted}");
-
-    let bearer = concat!("DEBUG Authorization: Bearer ghp", "_abcdefghijklmnopqrstuvwxyz0123456789");
-    let redacted = redact_log_line(bearer);
-    assert!(!redacted.contains("ghp_"), "{redacted}");
-    assert!(redacted.contains("<redacted>"), "{redacted}");
-    let secret = concat!("token=sk", "-abcdefghijklmnopqrstuvwxyz");
-    let redacted = redact_log_line(secret);
-    assert!(!redacted.contains("sk-abc"), "{redacted}");
-
-    let normal = "ERROR 保存失败：网络中断";
-    assert_eq!(redact_log_line(normal), normal);
-
-    let file_url = "open file:///Users/bob/Documents/private.html";
-    let redacted = redact_log_line(file_url);
-    assert!(!redacted.contains("bob"), "{redacted}");
-    assert!(redacted.contains("<path>"), "{redacted}");
-}
-
-#[test]
-fn log_tail_is_bounded_by_lines_and_bytes_with_valid_utf8() {
-    let raw: String = (0..320)
-        .map(|index| format!("line-{index:03} 中文内容"))
-        .collect::<Vec<_>>()
-        .join("\n");
-    let tail = redact_and_tail_logs(&raw, MAX_DIAGNOSTICS_BYTES, MAX_LOG_LINES);
-    let lines: Vec<&str> = tail.lines().collect();
-    assert_eq!(lines.len(), MAX_LOG_LINES);
-    assert!(lines[0].starts_with("line-120"));
-    assert!(lines[MAX_LOG_LINES - 1].starts_with("line-319"));
-    assert!(!tail.contains("/Users/") && !tail.contains("C:\\"));
-
-    let tail = redact_and_tail_logs(&raw, 40, 200);
-    assert!(tail.len() <= 40, "len={} tail={tail}", tail.len());
-    assert!(tail.ends_with("内容"));
-    assert!(std::str::from_utf8(tail.as_bytes()).is_ok());
 }
 
 #[test]
@@ -391,7 +335,7 @@ fn multipart_body_carries_fields_and_generic_screenshot_names_only() {
     assert!(text.contains("name=\"description\"\r\n\r\n设置页点击检查更新没有反应\n补充说明\r\n"));
     assert!(text.contains("name=\"app_version\"\r\n\r\n0.1.6\r\n"));
     assert!(text.contains("name=\"os_version\"\r\n\r\nWindows 11 10.0.22631\r\n"));
-    assert!(text.contains("name=\"diagnostics\"\r\n\r\n2026-12-21T00:00:00Z INFO <path>\r\n"));
+    assert!(!text.contains("name=\"diagnostics\""), "不再上传诊断日志字段");
     assert!(text.contains("filename=\"screenshot-1.png\""));
     assert!(text.contains("Content-Type: image/png\r\n\r\n"));
     assert!(text.contains("filename=\"screenshot-2.jpg\""));
@@ -401,12 +345,9 @@ fn multipart_body_carries_fields_and_generic_screenshot_names_only() {
 
     let mut minimal = sample_request();
     minimal.screenshots.clear();
-    minimal.app_version = None;
-    minimal.os_version = None;
-    minimal.diagnostics = None;
     let text = String::from_utf8_lossy(&build_multipart_body(&minimal, "B")).to_string();
-    assert!(!text.contains("app_version"));
-    assert!(!text.contains("os_version"));
+    assert!(text.contains("name=\"app_version\"\r\n\r\n0.1.6\r\n"));
+    assert!(text.contains("name=\"os_version\"\r\n\r\nWindows 11 10.0.22631\r\n"));
     assert!(!text.contains("diagnostics"));
     assert!(!text.contains("screenshots"));
     assert!(!text.contains("C:\\"));
@@ -633,7 +574,6 @@ fn http_client_maps_server_errors_without_leaking_details() {
 #[test]
 fn ui_state_prevents_duplicate_submit_keeps_draft_on_failure_and_clears_on_success() {
     let mut state = FeedbackState::default();
-    assert!(state.include_diagnostics, "诊断信息默认勾选");
     assert!(state.begin_submit());
     assert!(!state.begin_submit(), "提交中禁止重复提交");
     assert_eq!(state.submit, FeedbackSubmitState::Submitting);
@@ -714,65 +654,213 @@ fn ui_state_prevents_duplicate_submit_keeps_draft_on_failure_and_clears_on_succe
 
 
 #[test]
-fn log_redaction_covers_relative_and_multiplatform_paths_and_sensitive_keys() {
-    // 相对路径（键值与独立令牌）与 Quiet 文档路径/标题。
-    let quiet = "WARN quiet doc missing id=cap_1 path=日记/2026/私人标题.md: missing";
-    let redacted = redact_log_line(quiet);
-    assert!(!redacted.contains("日记") && !redacted.contains("私人"), "{redacted}");
-    assert!(redacted.contains("quiet doc missing id=cap_1"), "{redacted}");
-    assert!(redacted.contains("<path>"), "{redacted}");
-
-    let bare_relative = "WARN open docs/private/plan.md failed";
-    let redacted = redact_log_line(bare_relative);
-    assert!(!redacted.contains("private"), "{redacted}");
-    assert!(redacted.contains("<path>"), "{redacted}");
-
-    // 各平台路径前缀。
-    for line in [
-        "INFO open ~/Documents/secret-note.md",
-        "INFO open /Volumes/External/private/photo.jpg",
-        "INFO open /mnt/data/private/notes.txt",
-        "INFO open /run/user/1000/secret.sock",
-        "INFO open /media/usb/private/file.bin",
-        "INFO open C:/Users/alice smith/AppData/private.log",
-    ] {
-        let redacted = redact_log_line(line);
-        assert!(redacted.contains("<path>"), "{line} -> {redacted}");
-        assert!(
-            !redacted.contains("secret")
-                && !redacted.contains("private")
-                && !redacted.contains("notes")
-                && !redacted.contains("photo")
-                && !redacted.contains("alice smith"),
-            "{line} -> {redacted}"
-        );
-    }
-
-    // URL 先于路径处理：URL 及其内部的路径/查询串整体替换，不保留域名或 URL 前缀。
-    let url_with_path = "WARN GET https://example.com/Users/alice/private?title=secret failed";
-    let redacted = redact_log_line(url_with_path);
-    assert!(!redacted.contains("example.com"), "{redacted}");
-    assert!(!redacted.contains("alice") && !redacted.contains("secret"), "{redacted}");
-    assert!(redacted.contains("<url>") && redacted.ends_with("failed"), "{redacted}");
-
-    // 敏感键名：cookie / session / authorization / password / api_key / token（含引号写法）。
-    let sensitive = concat!(
-        "DEBUG Cookie: session=abc; Authorization: Bearer ghp",
-        "_abcdefghijklmnopqrstuvwxyz0123456789 ",
-        "password=hunter2 api_key=\"sk",
-        "-abcdefghijklmnopqrstuvwxyz\" ",
-        "{\"access_token\":\"secret-refresh\",\"session_id\":\"sess-99\"}"
+fn attachment_read_blocks_submit_and_duplicate_drop_and_invalidates_late_results() {
+    let mut state = FeedbackState::default();
+    let first = state.begin_attachment_read(1).expect("空闲时可开始读取");
+    assert!(state.attachment_busy);
+    assert!(
+        !state.begin_submit(),
+        "读取附件期间不得进入提交，避免提交快照与读取完成竞态"
     );
-    let redacted = redact_log_line(sensitive);
-    for leaked in [
-        "abc",
-        "ghp_",
-        "hunter2",
-        "sk-abc",
-        "secret-refresh",
-        "sess-99",
-    ] {
-        assert!(!redacted.contains(leaked), "泄漏 {leaked}: {redacted}");
+    assert_eq!(state.submit, FeedbackSubmitState::Idle);
+    assert_eq!(
+        state.begin_attachment_read(1),
+        None,
+        "读取期间禁止重复拖入"
+    );
+
+    assert!(state.attachment_read_current(first));
+    state.finish_attachment_read();
+    assert!(!state.attachment_busy);
+    assert!(state.begin_submit(), "读取完成后允许提交");
+
+    // 提交成功清空草稿并推进附件代次：任何迟到读取结果都不得写回新草稿。
+    state.apply_submit_success(9, "#9".to_string(), vec![FeedbackRecord::new(9, "t9")]);
+    assert!(!state.attachment_read_current(first));
+    assert!(!state.attachment_busy);
+    assert!(state.attachments.is_empty());
+
+    // 已有 3 张时拒绝继续读取并给出既有上限文案。
+    for _ in 0..MAX_SCREENSHOTS {
+        state
+            .add_attachments(vec![FeedbackAttachment {
+                bytes: png_bytes(),
+                kind: ImageKind::Png,
+                preview: None,
+            }])
+            .unwrap();
     }
-    assert!(redacted.matches("<redacted>").count() >= 4, "{redacted}");
+    assert_eq!(state.begin_attachment_read(1), None);
+    assert_eq!(
+        state.attachment_error,
+        Some(ValidationError::TooManyScreenshots.message_key())
+    );
+}
+
+#[test]
+fn dropped_batch_over_limit_is_rejected_before_busy_or_read() {
+    let mut state = FeedbackState::default();
+    assert_eq!(state.begin_attachment_read(MAX_SCREENSHOTS + 1), None);
+    assert_eq!(
+        state.attachment_error,
+        Some(ValidationError::TooManyScreenshots.message_key())
+    );
+    assert!(!state.attachment_busy, "超限批次不得进入读取 busy 态");
+    assert_eq!(state.submit, FeedbackSubmitState::Idle);
+
+    // 已有 2 张时再拖 2 张：整批拒绝，仍不进入 busy，也不改变已有附件。
+    for _ in 0..2 {
+        state
+            .add_attachments(vec![FeedbackAttachment {
+                bytes: png_bytes(),
+                kind: ImageKind::Png,
+                preview: None,
+            }])
+            .unwrap();
+    }
+    assert_eq!(state.begin_attachment_read(2), None);
+    assert_eq!(
+        state.attachment_error,
+        Some(ValidationError::TooManyScreenshots.message_key())
+    );
+    assert!(!state.attachment_busy);
+    assert_eq!(state.attachments.len(), 2);
+
+    // 恰好补满 3 张允许进入读取；已有 2 张 + 1 张可提交。
+    assert!(state.begin_attachment_read(1).is_some());
+    assert!(state.attachment_busy);
+    assert!(state.attachment_error.is_none());
+}
+
+#[test]
+fn release_endpoint_defaults_and_overrides_share_one_definition() {
+    use super::endpoint_defaults::{DEFAULT_RELEASE_ENDPOINT, resolve_compiled_endpoint};
+    assert_eq!(DEFAULT_RELEASE_ENDPOINT, "https://feedback-api.fullfold.xyz");
+    assert!(endpoint_allowed(DEFAULT_RELEASE_ENDPOINT));
+    assert_eq!(resolve_compiled_endpoint(None, true), DEFAULT_RELEASE_ENDPOINT);
+    assert_eq!(
+        resolve_compiled_endpoint(Some("   "), true),
+        DEFAULT_RELEASE_ENDPOINT,
+        "正式构建显式空值/空白仍应接通默认公开地址"
+    );
+    assert_eq!(
+        resolve_compiled_endpoint(Some("  https://custom.example.com/  "), true),
+        "https://custom.example.com/",
+        "非空自定义环境变量始终优先"
+    );
+    assert_eq!(
+        resolve_compiled_endpoint(Some("https://custom.example.com"), false),
+        "https://custom.example.com"
+    );
+    assert_eq!(resolve_compiled_endpoint(None, false), "");
+    assert_eq!(
+        resolve_compiled_endpoint(Some("  "), false),
+        "",
+        "quick/dev 未设或空白保持未配置"
+    );
+    // 运行期覆盖与空值回退语义不变。
+    assert_eq!(
+        resolve_endpoint(None, Some(DEFAULT_RELEASE_ENDPOINT)),
+        Some(DEFAULT_RELEASE_ENDPOINT.to_string())
+    );
+    assert_eq!(
+        resolve_endpoint(Some("  "), Some(DEFAULT_RELEASE_ENDPOINT)),
+        Some(DEFAULT_RELEASE_ENDPOINT.to_string())
+    );
+    assert_eq!(resolve_endpoint(Some("  "), None), None);
+    assert_eq!(
+        FeedbackError::NotConfigured.message_key(),
+        "反馈服务暂未配置，暂时无法提交或同步"
+    );
+    assert!(crate::i18n::has_key(FeedbackError::NotConfigured.message_key()));
+
+    let build_rs = include_str!("../../build.rs");
+    assert!(build_rs.contains("include!(\"src/feedback/endpoint_defaults.rs\")"));
+    assert!(build_rs.contains("resolve_compiled_endpoint"));
+    assert!(build_rs.contains("rerun-if-env-changed=FULLFOLD_FEEDBACK_ENDPOINT"));
+    assert!(build_rs.contains("rerun-if-env-changed=PROFILE"));
+    assert!(build_rs.contains("release_profile && !dev"));
+}
+
+#[test]
+fn attachment_picker_guard_blocks_duplicate_open_drop_and_submit_until_cancel_or_read() {
+    let mut state = FeedbackState::default();
+    assert!(!state.attachment_working());
+    assert!(state.begin_attachment_pick());
+    assert!(state.attachment_picking);
+    assert!(state.attachment_working());
+    assert!(!state.begin_attachment_pick(), "选择器打开期间不得重复打开");
+    assert_eq!(
+        state.begin_attachment_read(1),
+        None,
+        "选择器打开期间拒绝拖入/读取，避免两路并发"
+    );
+    assert!(!state.begin_submit(), "选择器打开期间不得提交");
+
+    // 取消选择：释放占位、无错误、不开始读取。
+    state.finish_attachment_pick();
+    assert!(!state.attachment_working());
+    assert!(state.attachment_error.is_none());
+    assert!(state.attachments.is_empty());
+
+    // 选中图片：释放占位后与拖拽共用 begin_attachment_read 整批校验/代次。
+    assert!(state.begin_attachment_pick());
+    state.finish_attachment_pick();
+    let rejected = state.begin_attachment_read(MAX_SCREENSHOTS + 1);
+    assert_eq!(rejected, None, "超限整批拒绝");
+    assert_eq!(
+        state.attachment_error,
+        Some(ValidationError::TooManyScreenshots.message_key())
+    );
+    assert!(!state.attachment_busy);
+    let generation = state.begin_attachment_read(2).expect("合法批次开始读取");
+    assert!(state.attachment_busy);
+    assert!(state.attachment_read_current(generation));
+    state.finish_attachment_read();
+    assert!(!state.attachment_working());
+}
+
+#[test]
+fn feedback_ui_click_picker_and_image_wording_stay_wired() {
+    let ui = include_str!("../../src/ui/settings/feedback.rs");
+    let actions = include_str!("../../src/app/feedback_actions.rs");
+    let pick = include_str!("../../src/pick.rs");
+    let dict = include_str!("../../src/i18n/dict_feedback.rs");
+    assert!(ui.contains("feedback_pick_screenshots"));
+    assert!(ui.contains(".on_click(cx.listener"));
+    assert!(ui.contains("cx.stop_propagation()"));
+    assert!(ui.contains("feedback_add_dropped_screenshots"));
+    assert!(ui.contains("拖拽图片到这里，或点击选择图片"));
+    assert!(ui.contains("可点击选择多张图片"));
+    assert!(ui.contains("最多上传 3 张图片"));
+    assert!(ui.contains("图片 {index}"));
+    assert!(ui.contains("移除图片"));
+    assert!(!ui.contains("截图"), "反馈界面不得再出现旧「截图」文案");
+    assert!(!dict.contains("截图"), "反馈词典不得残留旧「截图」文案");
+    assert!(actions.contains("fn feedback_pick_screenshots"));
+    assert!(actions.contains("begin_attachment_pick"));
+    assert!(actions.contains("finish_attachment_pick"));
+    assert!(actions.contains("begin_attachment_read"));
+    assert!(actions.contains("this.feedback_add_dropped_screenshots(paths, cx)"));
+    assert!(pick.contains("FEEDBACK_IMAGE_EXTENSIONS"));
+    assert!(pick.contains(".pick_files()"));
+    assert!(pick.contains(".set_parent(window)"));
+    assert!(pick.contains("\"png\", \"jpg\", \"jpeg\", \"webp\", \"gif\""));
+    assert!(ui.contains("configured_endpoint().is_some()"));
+    assert!(ui.contains("反馈服务暂未配置，暂时无法提交或同步"));
+    assert_eq!(
+        crate::i18n::translate_for(
+            crate::i18n::Lang::En,
+            "拖拽图片到这里，或点击选择图片"
+        ),
+        "Drop images here, or click to choose images"
+    );
+    assert_eq!(
+        crate::i18n::translate_for(crate::i18n::Lang::En, "图片 {index}"),
+        "Image {index}"
+    );
+    assert_eq!(
+        crate::i18n::translate_for(crate::i18n::Lang::En, "最多上传 3 张图片"),
+        "Up to 3 images"
+    );
 }

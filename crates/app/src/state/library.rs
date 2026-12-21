@@ -69,7 +69,7 @@ pub(crate) struct LibraryState {
 }
 
 impl LibraryState {
-    /// 磁盘派生缩略图被清理后同步清空内存路径 / 失败状态与已解码图片缓存（含快看、阅读器、
+    /// 换库时清空内存缩略图路径 / 失败状态与已解码图片缓存（含快看、阅读器、
     /// 剪藏配图共用的 `BudgetedImageCache`），并清掉在飞释放队列；下一帧按需重建。
     pub(crate) fn clear_derived_images(&mut self, window: &mut Window, cx: &mut Context<AppView>) {
         self.thumbs.clear();

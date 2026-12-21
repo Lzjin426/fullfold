@@ -2,12 +2,13 @@ import {
   IMAGE_KEY_RE,
   IMAGE_MARKER_END,
   IMAGE_MARKER_START,
+  INTERNAL_PREFIXES,
   KIND_VALUES,
   MAX_DESCRIPTION_CHARS,
-  MAX_DIAGNOSTICS_BYTES,
   MAX_SCREENSHOTS,
   MAX_SCREENSHOT_BYTES,
   REPLY_PREFIXES,
+  TRUSTED_REPLY_ASSOCIATIONS,
 } from "./constants.ts";
 
 export interface ImageInfo {
@@ -26,7 +27,6 @@ export interface ValidatedFeedback {
   description: string;
   appVersion: string | null;
   osVersion: string | null;
-  diagnostics: string | null;
   screenshots: ValidatedScreenshot[];
 }
 
@@ -41,6 +41,7 @@ const ALLOWED_FIELDS = new Set([
   "description",
   "app_version",
   "os_version",
+  // 旧客户端可能仍发送 diagnostics：白名单放行后直接忽略，不解析、不入 Issue。
   "diagnostics",
   "screenshots",
 ]);
@@ -146,19 +147,7 @@ export async function validateCreateForm(form: FormData): Promise<ValidateResult
     : cleanInlineText(osVersionResult.value, 160, "os_version");
   if (!osVersion.ok) return osVersion;
 
-  const diagnosticsResult = singleStringField(form, "diagnostics");
-  if (!diagnosticsResult.ok) return diagnosticsResult;
-  let diagnostics: string | null = null;
-  if (diagnosticsResult.value !== null) {
-    if (diagnosticsResult.value.includes("\u0000")) {
-      return { ok: false, error: "invalid_diagnostics" };
-    }
-    if (new TextEncoder().encode(diagnosticsResult.value).length > MAX_DIAGNOSTICS_BYTES) {
-      return { ok: false, error: "diagnostics_too_large" };
-    }
-    diagnostics = diagnosticsResult.value;
-  }
-
+  // diagnostics 为已废弃的旧客户端字段：安全接受但完全忽略，绝不进入校验结果或 Issue。
   const screenshotEntries = form.getAll("screenshots");
   const screenshots: ValidatedScreenshot[] = [];
   if (screenshotEntries.length > MAX_SCREENSHOTS) {
@@ -194,7 +183,6 @@ export async function validateCreateForm(form: FormData): Promise<ValidateResult
       description,
       appVersion: appVersion.value,
       osVersion: osVersion.value,
-      diagnostics,
       screenshots,
     },
   };
@@ -222,16 +210,47 @@ export function statusLabel(status: FeedbackStatus): string {
   }
 }
 
-/** 仅带「回复：」/「回复:」前缀的评论才是官方回复；其余内部评论不展示。 */
-export function extractOfficialReply(body: string): string | null {
-  const trimmed = body.trimStart();
+/** 仓主 / 非 bot 维护者评论可自动作为官方回复；普通用户、未知身份与 bot 一律忽略。 */
+export function isTrustedReplyAuthor(
+  authorAssociation: string | null | undefined,
+  userType: string | null | undefined,
+): boolean {
+  const association = (authorAssociation ?? "").trim().toUpperCase();
+  if (!(TRUSTED_REPLY_ASSOCIATIONS as readonly string[]).includes(association)) {
+    return false;
+  }
+  return (userType ?? "").trim().toLowerCase() !== "bot";
+}
+
+function startsWithInternalMarker(text: string): boolean {
+  return INTERNAL_PREFIXES.some((prefix) => text.startsWith(prefix));
+}
+
+/**
+ * 从 Issue 评论提取用户可见的官方回复正文：
+ * - 内部备忘标记（`[内部]` / `内部：` / `内部:`）完全隐藏，即使带旧回复前缀；
+ * - 仅仓主 / 非 bot 维护者评论同步；旧 `回复：` / `回复:` 前缀剥离一个并保留其余正文；
+ * - 空评论、普通用户、未知身份与 bot 忽略。
+ */
+export function extractOfficialReply(
+  body: string,
+  authorAssociation: string | null | undefined,
+  userType: string | null | undefined,
+): string | null {
+  const trimmed = body.trim();
+  if (trimmed.length === 0) return null;
+  if (startsWithInternalMarker(trimmed)) return null;
+  let content = trimmed;
   for (const prefix of REPLY_PREFIXES) {
-    if (trimmed.startsWith(prefix)) {
-      const reply = trimmed.slice(prefix.length).trim();
-      return reply.length > 0 ? reply : null;
+    if (content.startsWith(prefix)) {
+      content = content.slice(prefix.length).trim();
+      break;
     }
   }
-  return null;
+  if (content.length === 0) return null;
+  if (startsWithInternalMarker(content)) return null;
+  if (!isTrustedReplyAuthor(authorAssociation, userType)) return null;
+  return content;
 }
 
 /**

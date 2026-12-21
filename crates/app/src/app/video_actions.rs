@@ -120,7 +120,9 @@ impl AppView {
         video_id: String,
         cx: &mut Context<Self>,
     ) {
-        self.video.lightbox = None;
+        if self.video.lightbox.is_some() {
+            self.teardown_current_video_lightbox();
+        }
         if let Some(clip) = &mut self.clip_reader {
             clip.pending_sel = None;
             clip.sel_popover_pos = None;
@@ -224,8 +226,10 @@ impl AppView {
                     .is_none_or(|v| v.is_empty() || v == avid)
         });
         if matches_active {
+            if self.video.lightbox.is_some() {
+                self.teardown_current_video_lightbox();
+            }
             self.video.deactivate_video();
-            self.video.lightbox = None;
         }
         self.bg.send(Job::DeleteVideoFile {
             id: item_id,
@@ -338,7 +342,15 @@ impl AppView {
             | VideoIpcEvent::State { video_id, .. }
             | VideoIpcEvent::Ended { video_id, .. }
             | VideoIpcEvent::Paused { video_id, .. }
-            | VideoIpcEvent::Scroll { video_id, .. } => Some(video_id.as_str()),
+            | VideoIpcEvent::Scroll { video_id, .. }
+            | VideoIpcEvent::NoteAdd { video_id, .. }
+            | VideoIpcEvent::NoteUpdate { video_id, .. }
+            | VideoIpcEvent::NoteDelete { video_id, .. }
+            | VideoIpcEvent::NoteStash { video_id, .. }
+            | VideoIpcEvent::NoteFlush { video_id, .. }
+            | VideoIpcEvent::NoteClose { video_id }
+            | VideoIpcEvent::NoteJump { video_id, .. }
+            | VideoIpcEvent::NoteEditing { video_id, .. } => Some(video_id.as_str()),
             _ => None,
         };
         let standalone_match = event_video_id.is_some_and(|vid| {
@@ -404,6 +416,17 @@ impl AppView {
                     // 独立预览播放器不驱动正文滚动（滚轮由预览层自身约定处理）。
                     return;
                 }
+                VideoIpcEvent::NoteAdd { .. }
+                | VideoIpcEvent::NoteUpdate { .. }
+                | VideoIpcEvent::NoteDelete { .. }
+                | VideoIpcEvent::NoteStash { .. }
+                | VideoIpcEvent::NoteFlush { .. }
+                | VideoIpcEvent::NoteClose { .. }
+                | VideoIpcEvent::NoteJump { .. }
+                | VideoIpcEvent::NoteEditing { .. } => {
+                    // 页内标注浮层只服务主窗口视频放大灯箱；独立预览忽略。
+                    return;
+                }
                 _ => {}
             }
         }
@@ -414,6 +437,16 @@ impl AppView {
         }
         match event {
             VideoIpcEvent::Ready { .. } => {}
+            VideoIpcEvent::NoteAdd { .. }
+            | VideoIpcEvent::NoteUpdate { .. }
+            | VideoIpcEvent::NoteDelete { .. }
+            | VideoIpcEvent::NoteStash { .. }
+            | VideoIpcEvent::NoteFlush { .. }
+            | VideoIpcEvent::NoteClose { .. }
+            | VideoIpcEvent::NoteJump { .. }
+            | VideoIpcEvent::NoteEditing { .. } => {
+                self.handle_video_note_ipc(event, window, cx);
+            }
             VideoIpcEvent::Scroll { video_id, delta_y } => {
                 if self.video.lightbox.is_none()
                     && self

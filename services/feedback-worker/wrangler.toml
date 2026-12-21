@@ -16,7 +16,7 @@
 #   7. 客户端通过环境变量 `FULLFOLD_FEEDBACK_ENDPOINT=https://<Worker 自有子域>` 指向该 Worker。
 #
 # 隐私约定：Worker 不写 console 日志、不持久化 IP；限流仅在本 isolate 内存用单向指纹计数；
-# Issue 正文只包含表单内容、签名截图链接与脱敏诊断信息；状态/截图端点校验追踪 token，
+# Issue 正文只包含反馈类型、问题描述、软件版本、系统版本与签名截图链接；状态/截图端点校验追踪 token，
 # 缺失或错误 token 一律返回 404，不泄露 Issue 编号存在性。
 
 name = "fullfold-feedback"

@@ -431,7 +431,6 @@ impl<'a> AppleAutoRuntime<'a> {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct AppleAutoContext {
     pub(crate) data_saver: bool,
-    pub(crate) cache_pending: bool,
     pub(crate) settings_open: bool,
     pub(crate) modal_blocked: bool,
     pub(crate) search_overlay: bool,
@@ -445,7 +444,6 @@ pub(crate) struct AppleAutoContext {
 
 pub(crate) fn apple_auto_context_allowed(ctx: &AppleAutoContext) -> bool {
     !ctx.data_saver
-        && !ctx.cache_pending
         && !ctx.settings_open
         && !ctx.modal_blocked
         && !ctx.search_overlay

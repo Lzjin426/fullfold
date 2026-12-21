@@ -44,6 +44,20 @@ pub(crate) fn external_popup_position(
     ((ax + 4.0).clamp(10.0, max_x), (ay + 6.0).clamp(10.0, max_y))
 }
 
+/// 剪藏「更多」菜单横坐标：锚定触发按钮真实右缘（与菜单右缘对齐），
+/// 只在触发按钮矩形尚未登记时用阅读顶栏同源右缘偏移兜底，并夹紧进窗口。
+pub(crate) fn reader_more_menu_x(
+    anchor_right: Option<f32>,
+    pane_right: f32,
+    right_inset: f32,
+    panel_w: f32,
+    viewport_w: f32,
+) -> f32 {
+    let right = anchor_right.unwrap_or(pane_right - right_inset);
+    let max_x = (viewport_w - panel_w - 10.0).max(10.0);
+    (right - panel_w).clamp(10.0, max_x)
+}
+
 impl AppView {
     pub fn render_root_popup(
         &mut self,
@@ -260,9 +274,21 @@ impl AppView {
         let desired_x = if self.navigation.popup_anchor_left {
             12.0
         } else if is_reader_menu {
-            // 与「···」按钮右缘对齐。
-            let controls = crate::platform::caps::topbar_right_inset(14.0);
-            self.viewport_w - insp - panel_w - controls
+            // 锚定「···」按钮真实右缘；不再写死扣窗口控制区（信息栏展开时
+            // 窗口控制区已由 inspector 宽度让出，重复扣减会把菜单推向左漂）。
+            let anchor_right = self
+                .navigation
+                .tile_rects
+                .get_visible("rp:more", self.viewport_w, self.viewport_h)
+                .map(|r| r.right());
+            let pane_right = (self.viewport_w - insp).max(0.0);
+            reader_more_menu_x(
+                anchor_right,
+                pane_right,
+                self.navigation.reader_more_right_inset,
+                panel_w,
+                self.viewport_w,
+            )
         } else if is_gallery {
             self.viewport_w - insp - panel_w - 16.0
         } else {
@@ -345,7 +371,85 @@ impl AppView {
 
 #[cfg(test)]
 mod tests {
-    use super::{external_popup_position, EXTERNAL_REPO_EST_HEIGHT, EXTERNAL_REPO_PANEL_W};
+    use super::{
+        external_popup_position, reader_more_menu_x, EXTERNAL_REPO_EST_HEIGHT,
+        EXTERNAL_REPO_PANEL_W,
+    };
+    use crate::overlay_pos::pane_width;
+    use crate::ui::reader_pane::header_layout::{plan_reader_header, ReaderHeaderInput};
+    use crate::ui::metrics::menu as menu_metrics;
+
+    fn more_inset(pane_w: f32, controls_avoid: f32) -> f32 {
+        let tools = ["rp:find", "rp:typo", "rp:annotations", "rp:archive", "rp:more", "rp:inspector"];
+        let plan = plan_reader_header(&ReaderHeaderInput {
+            pane_w,
+            focus_mac: false,
+            controls_avoid,
+            margin_header: false,
+            tools: &tools,
+            annotations_label: "标注 (3)",
+            clean_label: "纯净阅读",
+            snapshot_label: "网页快照",
+            show_view_toggle: true,
+            has_update_badge: false,
+        });
+        plan.tooltip_offset(&tools, "rp:more", controls_avoid)
+    }
+
+    #[::core::prelude::v1::test]
+    fn reader_more_menu_stays_anchored_when_inspector_opens_and_closes() {
+        let vw = 1280.0;
+        let panel_w = menu_metrics::WIDTH;
+        let sidebar = 240.0;
+        let feed = 320.0;
+        let controls = crate::WINDOW_CONTROLS_W;
+
+        // 信息栏收起：窗口控制区由 controls_avoid 让出，菜单右缘对齐「···」按钮右缘。
+        let pane_closed = pane_width(vw, sidebar, feed, 0.0);
+        let inset_closed = more_inset(pane_closed, controls);
+        let x_closed = reader_more_menu_x(None, vw, inset_closed, panel_w, vw);
+        let btn_right_closed = vw - inset_closed;
+        assert!((x_closed + panel_w - btn_right_closed).abs() < 0.01);
+
+        // 信息栏展开 300px：阅读面板与按钮整体左移，controls_avoid 已归零。
+        let insp = 300.0;
+        let pane_open = pane_width(vw, sidebar, feed, insp);
+        let inset_open = more_inset(pane_open, 0.0);
+        let x_open = reader_more_menu_x(None, vw - insp, inset_open, panel_w, vw);
+        let btn_right_open = vw - insp - inset_open;
+        assert!((x_open + panel_w - btn_right_open).abs() < 0.01);
+        // 关键回归：展开信息栏后不能再额外扣一遍窗口控制区宽度（旧实现左漂 ~100px）。
+        let buggy_x = vw - insp - panel_w - (14.0 + controls);
+        assert!(x_open > buggy_x + 60.0, "x_open={x_open}, buggy={buggy_x}");
+        assert!(x_open >= 10.0 && x_open + panel_w <= vw - 10.0 + 0.01);
+
+        // 侧栏收起：阅读区变宽导致顶栏档位重新计算，同源 inset 仍与按钮右缘对齐；
+        // 窄窗与宽窗都夹紧在安全区内。
+        let pane_sidebar_collapsed = pane_width(vw, 0.0, feed, 0.0);
+        let inset_sidebar_collapsed = more_inset(pane_sidebar_collapsed, controls);
+        let x_sidebar_collapsed = reader_more_menu_x(
+            None,
+            vw,
+            inset_sidebar_collapsed,
+            panel_w,
+            vw,
+        );
+        assert!(
+            (x_sidebar_collapsed + panel_w - (vw - inset_sidebar_collapsed)).abs() < 0.01
+        );
+
+        // 有真实按钮矩形时始终以矩形为准（含侧栏展开/收起与任意档位）。
+        let anchor = Some(btn_right_open);
+        assert_eq!(
+            reader_more_menu_x(anchor, vw - insp, inset_open, panel_w, vw),
+            x_open
+        );
+        let x_narrow = reader_more_menu_x(Some(120.0), 120.0, inset_closed, panel_w, 520.0);
+        assert_eq!(x_narrow, 10.0);
+        let x_wide = reader_more_menu_x(Some(1280.0), vw, inset_closed, panel_w, vw);
+        assert_eq!(x_wide, vw - panel_w - 10.0);
+        assert!(x_wide + panel_w <= vw - 10.0 + 0.01);
+    }
 
     #[::core::prelude::v1::test]
     fn external_repo_add_entries_are_compact_icon_name_only() {

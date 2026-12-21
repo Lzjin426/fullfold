@@ -17,6 +17,7 @@ mod app;
 pub mod bg;
 mod boot_perf;
 mod clipboard;
+#[cfg(not(target_family = "wasm"))]
 mod clipboard_image;
 mod clipboard_text;
 mod color_space;
@@ -121,8 +122,8 @@ pub(crate) const CLIP_PAD_X: f32 = 12.0;
 pub(crate) const CLIP_CARD_GAP: f32 = 12.0;
 /// 剪藏卡片右侧留 1px 抗锯齿余量，选中态 1px 描边不被滚动容器裁掉。
 pub(crate) const CLIP_CARD_EDGE_GUTTER: f32 = 1.0;
-/// macOS 红绿灯右侧水平安全区（x=16 起点 + 52px 宽度 + 16px 对称留白）
-pub(crate) const MAC_TRAFFIC_LIGHT_SAFE_W: f32 = 84.0;
+/// macOS 红绿灯右侧水平安全区（macOS 26 液态玻璃 14pt 红绿灯收起侧栏间距）
+pub(crate) const MAC_TRAFFIC_LIGHT_SAFE_W: f32 = 92.0;
 pub(crate) const INSPECTOR_W: f32 =
     fullfold_core::config::typography::INSPECTOR_WIDTH_DEFAULT as f32;
 /// Windows/Linux 自绘窗口控制区预留宽度（3 × 36px + 分组线与留白）。
@@ -290,9 +291,6 @@ pub(crate) struct AppView {
     pub updates: state::update::UpdateState,
     /// 设置 → 意见反馈草稿、提交回执与「我的反馈」缓存。
     pub feedback: state::feedback::FeedbackState,
-    /// 「存储与数据」页的缓存占用（缩略图 + 索引）与刷新状态。
-    pub cache_usage: Option<CacheUsage>,
-    pub cache_pending: bool,
     /// 「存储与数据」页只读磁盘占用（图片 / 剪藏 / 缓存 / 其余）。
     pub storage_usage: Option<fullfold_core::storage_usage::StorageUsage>,
     pub storage_pending: bool,
@@ -575,9 +573,7 @@ impl AppView {
             | Msg::CopyReady { .. }
             | Msg::Notice(..)
             | Msg::Rescanned(..)
-            | Msg::CacheUsage(..)
             | Msg::StorageUsage(..)
-            | Msg::CacheCleared(..)
             | Msg::BodyBackfillDone { .. }
             | Msg::PaletteBackfillDone { .. }
             | Msg::RecapturePrompt { .. }

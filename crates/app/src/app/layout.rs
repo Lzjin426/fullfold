@@ -332,27 +332,26 @@ impl AppView {
             typography,
             bottom_folder: clip.map(|c| c.bottom_folder_open).unwrap_or(false),
             notices: !self.notices.cards.is_empty(),
+            clipboard_prompt: self.clipboard_prompt.prompt.is_some(),
+            pair_prompt: self.pair_prompt.is_some(),
+            inspector_popover: self.navigation.inspector_popover.is_some(),
+            image_pick: self.clip_images.pick.is_some(),
+            recapture_dialog: !self.modal.recapture_queue.is_empty(),
+            quiet_repo_picker: self.quiet.repo_picker.is_some(),
+            obsidian_picker: self.quiet.obsidian_picker.is_some(),
             hover_tip,
-            selection_popover: clip
-                .map(|c| {
-                    Self::selection_popover_occludes(c.view_mode, c.pending_sel.is_some())
-                        || (c.view_mode == ui::reader_pane::ReaderViewMode::Clean
-                            && (c.active_hl_pill_open
-                                || c.editing_hl.is_some()
-                                || c.peek_hl_id.is_some()))
-                })
-                .unwrap_or(false),
+            selection_popover: clip.is_some_and(|c| {
+                Self::selection_popover_occludes(c.view_mode, c.pending_sel.is_some())
+                    || (c.view_mode == ui::reader_pane::ReaderViewMode::Clean
+                        && (c.active_hl_pill_open || c.editing_hl.is_some() || c.peek_hl_id.is_some()))
+            }),
             image_preview: self.modal.image_preview.is_some(),
             search_panel: self.navigation.search_panel.is_some(),
             archive_confirm: clip.map(|c| c.archive_confirm_open).unwrap_or(false),
             quiet_versions: self.quiet_integration.quiet_versions.is_some(),
-            // 快照查找条渲染在报头行内（WebView 上方），不遮挡原生子窗口，无需隐藏快照。
-            find_bar: clip.is_some_and(|c| {
-                c.find.open && c.view_mode == ui::reader_pane::ReaderViewMode::Clean
-            }),
+            find_bar: clip.is_some_and(|c| c.find.open && c.view_mode == ui::reader_pane::ReaderViewMode::Clean),
             toc_open: clip.is_some_and(|c| c.toc_open()),
-            // 标注由同画布随文边注 / 窄窗右侧标注抽屉承接（快照页内承载），不覆盖内嵌快照 WebView。
-            anno_overlay: false,
+            anno_overlay: self.annotation_drawer_visible(),
         }
     }
 
@@ -448,8 +447,8 @@ impl AppView {
                 || occluded
                 || !crate::snapshot_webview::video_webview_supported()
             {
+                self.teardown_current_video_lightbox();
                 self.video.deactivate_video();
-                self.video.lightbox = None;
                 self.notify_reader_text_view(cx);
                 cx.notify();
             } else {

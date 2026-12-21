@@ -299,7 +299,7 @@ fn occlusion_matrix_hides_on_any_overlay() {
     };
     assert!(should_show_webview(&base));
     // 每个遮挡开关单独打开都必须隐藏
-    let toggles: [(&str, fn(&mut OcclusionInput)); 18] = [
+    let toggles: [(&str, fn(&mut OcclusionInput)); 25] = [
         ("welcome", |i| i.welcome = true),
         ("settings", |i| i.settings = true),
         ("quiet_dialog", |i| i.quiet_dialog = true),
@@ -312,6 +312,13 @@ fn occlusion_matrix_hides_on_any_overlay() {
         ("typography", |i| i.typography = true),
         ("bottom_folder", |i| i.bottom_folder = true),
         ("notices", |i| i.notices = true),
+        ("clipboard_prompt", |i| i.clipboard_prompt = true),
+        ("pair_prompt", |i| i.pair_prompt = true),
+        ("inspector_popover", |i| i.inspector_popover = true),
+        ("image_pick", |i| i.image_pick = true),
+        ("recapture_dialog", |i| i.recapture_dialog = true),
+        ("quiet_repo_picker", |i| i.quiet_repo_picker = true),
+        ("obsidian_picker", |i| i.obsidian_picker = true),
         ("hover_tip", |i| i.hover_tip = true),
         ("selection_popover", |i| i.selection_popover = true),
         ("image_preview", |i| i.image_preview = true),
@@ -1000,4 +1007,42 @@ fn occlusion_freeze_pauses_video_once_and_pause_script_is_valid() {
     let script = pause_video_js();
     assert!(script.contains("pause()"), "暂停脚本必须直接调用 video.pause()：{script}");
     assert!(script.contains("__ffVideoCmd"), "暂停脚本需同步播放页进度：{script}");
+}
+
+#[test]
+fn macos_webview_clip_visibility_and_overlay_occlusion_wiring_stays_single_source() {
+    let layout = include_str!("../src/app/layout.rs");
+    let standalone = include_str!("../src/app/standalone_video.rs");
+    let panel = include_str!("../src/ui/media_notes_panel.rs");
+    let clip = include_str!("../src/ui/clipboard_prompt.rs");
+    let macos = include_str!("../src/platform/webview/macos.rs");
+    for key in [
+        "clipboard_prompt: self.clipboard_prompt.prompt.is_some()",
+        "pair_prompt: self.pair_prompt.is_some()",
+        "inspector_popover: self.navigation.inspector_popover.is_some()",
+        "image_pick: self.clip_images.pick.is_some()",
+        "recapture_dialog: !self.modal.recapture_queue.is_empty()",
+        "quiet_repo_picker: self.quiet.repo_picker.is_some()",
+        "obsidian_picker: self.quiet.obsidian_picker.is_some()",
+    ] {
+        assert!(layout.contains(key), "主窗口遮挡矩阵缺少：{key}");
+        assert!(standalone.contains(key), "独立视频遮挡矩阵缺少：{key}");
+    }
+    assert!(layout.contains("anno_overlay: self.annotation_drawer_visible()"));
+    assert!(panel.contains("clipboard_prompt_exclude_rect"));
+    assert!(clip.contains("clipboard_prompt_exclude_rect"));
+    // macOS 原生层：视觉裁剪落在自建命中宿主层、按真实 geometryFlipped 换算，
+    // 隐藏时同时收起宿主与 WKWebView，并把子层裁在 frame 内避免底部漏条。
+    for marker in [
+        "setMasksToBounds: YES",
+        "setGeometryFlipped:",
+        "isGeometryFlipped",
+        "layer_mask_piece_frame",
+        "parent_frame_origin_y",
+        "setHidden: hidden",
+        "setWantsLayer: YES",
+    ] {
+        assert!(macos.contains(marker), "macOS 裁剪/隐藏实现缺少：{marker}");
+    }
+    assert!(!macos.contains("geometryFlipped];"), "不得调用不存在的 geometryFlipped getter");
 }

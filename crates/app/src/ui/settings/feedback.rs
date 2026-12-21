@@ -1,30 +1,14 @@
-//! 设置 → 意见反馈：提交表单、成功回执与「我的反馈」列表（状态标签 / 官方回复 / 截图）。
+//! 设置 → 意见反馈：提交表单、成功回执与「我的反馈」列表（状态标签 / 官方回复 / 图片）。
 
 use std::sync::Arc;
 
 use super::rows::*;
 use super::*;
-use crate::feedback::{FeedbackDetail, FeedbackKind, MAX_DESCRIPTION_CHARS, MAX_SCREENSHOTS};
+use crate::feedback::{FeedbackDetail, FeedbackKind, MAX_DESCRIPTION_CHARS, MAX_SCREENSHOTS, format_feedback_time};
 use crate::palette::Palette;
 use crate::state::feedback::{FeedbackDetailState, FeedbackSubmitState, error_message};
 use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::{Entity, Image};
-
-/// 反馈时间戳精简成「YYYY-MM-DD HH:MM」；无法解析时原样截断。
-fn format_feedback_time(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return String::new();
-    }
-    let normalized = trimmed.replace('T', " ");
-    normalized
-        .split('.')
-        .next()
-        .unwrap_or(&normalized)
-        .chars()
-        .take(16)
-        .collect()
-}
 
 impl AppView {
     pub(super) fn render_settings_feedback(
@@ -59,12 +43,13 @@ impl AppView {
         input: &Entity<TextareaState>,
         cx: &mut Context<Self>,
     ) -> Div {
+        let p = self.palette;
         let kind = self.feedback.kind;
         let desc_error = self.feedback.description_error;
         let desc_len = self.feedback.description.chars().count();
         let over_limit = desc_len > MAX_DESCRIPTION_CHARS;
         let attachment_error = self.feedback.attachment_error;
-        let attachment_busy = self.feedback.attachment_busy;
+        let attachment_busy = self.feedback.attachment_working();
         let attachments: Vec<(Option<Arc<Image>>, String, String)> = self
             .feedback
             .attachments
@@ -77,9 +62,10 @@ impl AppView {
                 )
             })
             .collect();
-        let include_diagnostics = self.feedback.include_diagnostics;
+        let attachment_count = attachments.len();
         let submit_state = self.feedback.submit.clone();
         let submitting = submit_state.is_submitting();
+        let endpoint_configured = crate::feedback::configured_endpoint().is_some();
 
         // ---- 反馈类型 ----
         let mut kind_seg = neutral_seg(s);
@@ -173,70 +159,117 @@ impl AppView {
             );
         }
 
-        // ---- 截图（0～3 张，超限拦截） ----
-        let add_enabled = attachments.len() < MAX_SCREENSHOTS && !attachment_busy && !submitting;
-        let add_hover = self.hover_value("set:fb:attach");
-        let add_fg = crate::palette::mix(s.text2, s.text_strong, add_hover);
-        let add_button = button_shell(
-            s,
-            "set:fb:attach",
-            SettingsButtonKind::Secondary,
-            add_hover,
-            add_enabled,
-        )
-        .child(icon_el(IconName::Plus, 12., add_fg))
-        .child(if attachment_busy {
-            crate::i18n::t("读取中…")
+        // ---- 图片（拖拽或点击多选：0～3 张，整批校验；子区域 on_drop/on_click 阻止冒泡到根窗口） ----
+        let at_limit = attachment_count >= MAX_SCREENSHOTS;
+        let drop_enabled = !at_limit && !attachment_busy && !submitting;
+        let accent = p.accent;
+        let accent_soft = p.accent_soft;
+        let drop_title = if attachment_busy {
+            crate::i18n::t("读取中…").to_string()
+        } else if at_limit {
+            crate::i18n::t("最多上传 3 张图片").to_string()
         } else {
-            crate::i18n::t("添加截图")
-        })
-        .on_hover(cx.listener(|this, h: &bool, _, cx| {
-            this.set_hover_target("set:fb:attach", if *h { 1. } else { 0. });
-            cx.notify();
-        }))
-        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-            this.feedback_pick_screenshots(cx);
-        }));
+            crate::i18n::t("拖拽图片到这里，或点击选择图片").to_string()
+        };
+        let drop_hint = if attachment_busy {
+            crate::i18n::t("正在读取并校验图片…").to_string()
+        } else if at_limit {
+            crate::i18n::t("可移除一张后继续添加").to_string()
+        } else {
+            crate::i18n::t(
+                "支持 PNG、JPEG、WebP、GIF；可点击选择多张图片，或从文件管理器 / 浏览器拖入",
+            )
+            .to_string()
+        };
+        let drop_icon_color = if drop_enabled { accent } else { s.text3 };
+        let drop_zone = v_flex()
+            .id("set:fb:drop")
+            .w_full()
+            .min_h(px(94.))
+            .px(px(14.))
+            .py(px(14.))
+            .gap(px(4.))
+            .rounded(px(CONTROL_RADIUS))
+            .border_1()
+            .border_dashed()
+            .border_color(if drop_enabled { s.border_focus } else { s.border_soft })
+            .bg(if drop_enabled {
+                s.control_bg
+            } else {
+                crate::palette::alpha_mul(s.control_bg, 0.55)
+            })
+            .items_center()
+            .justify_center()
+            .drag_over::<ExternalPaths>(move |style, _, _, _| {
+                if drop_enabled {
+                    style.bg(accent_soft).border_color(accent)
+                } else {
+                    style
+                }
+            })
+            .on_drop(cx.listener(move |this, paths: &ExternalPaths, _window, cx| {
+                // 阻止事件冒泡到根窗口，避免把反馈图片误导入图库。
+                cx.stop_propagation();
+                this.interaction.drag_count = 0;
+                let paths = paths.paths().to_vec();
+                this.feedback_add_dropped_screenshots(paths, cx);
+            }))
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                if !drop_enabled {
+                    return;
+                }
+                this.feedback_pick_screenshots(window, cx);
+            }))
+            .when(drop_enabled, |zone| zone.cursor_pointer())
+            .child(icon_el(IconName::ImageUp, 20., drop_icon_color))
+            .child(
+                div()
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(if drop_enabled { s.text_strong } else { s.text2 })
+                    .child(drop_title),
+            )
+            .child(
+                div()
+                    .text_size(px(11.5))
+                    .line_height(relative(1.36))
+                    .text_color(s.text2)
+                    .text_center()
+                    .child(drop_hint),
+            );
         let mut attach_block = v_flex()
             .w_full()
             .gap(px(8.))
             .child(
-                h_flex()
+                v_flex()
                     .w_full()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(10.))
+                    .gap(px(1.))
                     .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .gap(px(1.))
-                            .child(
-                                div()
-                                    .text_size(px(13.))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(s.text)
-                                    .child(crate::i18n::t("截图")),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.5))
-                                    .line_height(relative(1.36))
-                                    .text_color(s.text2)
-                                    .child(crate::i18n::tf(
-                                        "可选，最多 {max} 张；单张不超过 5 MB",
-                                        &[("max", MAX_SCREENSHOTS.to_string())],
-                                    )),
-                            ),
+                        div()
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(s.text)
+                            .child(crate::i18n::t("图片")),
                     )
-                    .child(add_button),
-            );
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .line_height(relative(1.36))
+                            .text_color(s.text2)
+                            .child(crate::i18n::tf(
+                                "可选，最多 {max} 张；单张不超过 5 MB",
+                                &[("max", MAX_SCREENSHOTS.to_string())],
+                            )),
+                    ),
+            )
+            .child(drop_zone);
         for (index, (preview, mime, size)) in attachments.into_iter().enumerate() {
             let remove_key = format!("set:fb:remove:{index}");
             let remove_hover = self.hover_value(&remove_key);
             let remove_fg = crate::palette::mix(s.text2, s.text_strong, remove_hover);
             let hover_id = remove_key.clone();
-            let tag = crate::i18n::tf("截图 {index}", &[("index", format!("{}", index + 1))]);
+            let tag = crate::i18n::tf("图片 {index}", &[("index", format!("{}", index + 1))]);
             let mut tile = h_flex()
                 .w_full()
                 .items_center()
@@ -294,7 +327,7 @@ impl AppView {
                         !submitting,
                     )
                     .child(icon_el(IconName::Trash, 12., remove_fg))
-                    .child(crate::i18n::t("移除截图"))
+                    .child(crate::i18n::t("移除图片"))
                     .on_hover(cx.listener(move |this, h: &bool, _, cx| {
                         this.set_hover_target(&hover_id, if *h { 1. } else { 0. });
                         cx.notify();
@@ -314,28 +347,11 @@ impl AppView {
             );
         }
 
-        // ---- 诊断信息开关（默认勾选）与隐私说明 ----
-        let diag_row = setting_row_clickable_custom(
-            s,
-            "set:fb:diag",
-            app_row_info_icon(
-                s,
-                IconName::Shield,
-                crate::i18n::t("附带诊断信息"),
-                [crate::i18n::t(
-                    "软件版本、系统版本与脱敏日志；不含图库内容、剪藏正文或本地路径",
-                )
-                .to_string()],
-            ),
-            ink_switch(s, include_diagnostics),
-        )
-        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-            this.feedback_toggle_diagnostics(cx);
-        }));
+        // ---- 隐私说明：自动附带软件版本与系统版本，不上传本地隐私数据 ----
         let privacy = muted_note(
             s,
             crate::i18n::t(
-                "仅上传你填写的内容、所选截图与已脱敏的诊断信息；不会上传图库内容、剪藏正文或本地文件路径。",
+                "提交时会自动附带软件版本与系统版本，不上传图库内容、剪藏正文、本地路径或本地日志。",
             ),
         );
 
@@ -344,7 +360,8 @@ impl AppView {
             FeedbackSubmitState::Failed { error } => Some(error_message(error)),
             _ => None,
         };
-        let submit_enabled = submit_state.allows_submit();
+        // 读取附件或选图弹窗期间禁止提交，避免提交快照与异步读取完成竞态。
+        let submit_enabled = submit_state.allows_submit() && !attachment_busy;
         let submit_hover = self.hover_value("set:fb:submit");
         let submit_label = if submitting {
             crate::i18n::t("提交中…")
@@ -381,16 +398,25 @@ impl AppView {
         }
         footer = footer.child(h_flex().w_full().justify_end().child(submit_button));
 
-        let form_body = v_flex()
+        let mut form_body = v_flex()
             .w_full()
             .gap(px(12.))
             .py(px(8.))
             .child(div().w_full().child(kind_row))
             .child(desc_block)
             .child(attach_block)
-            .child(div().w_full().child(diag_row))
-            .child(privacy)
-            .child(footer);
+            .child(privacy);
+        if !endpoint_configured {
+            form_body = form_body.child(
+                div()
+                    .w_full()
+                    .text_size(px(11.5))
+                    .line_height(relative(1.45))
+                    .text_color(s.warn_text)
+                    .child(crate::i18n::t("反馈服务暂未配置，暂时无法提交或同步")),
+            );
+        }
+        form_body = form_body.child(footer);
 
         section(
             crate::i18n::t("提交反馈"),

@@ -48,6 +48,43 @@ pub(crate) async fn folder(_title: &str) -> Option<PathBuf> {
     None
 }
 
+/// 反馈附件点击选择：仅筛选 PNG / JPEG / WebP / GIF，多选返回路径列表（取消为空）。
+pub(crate) const FEEDBACK_IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp", "gif"];
+
+/// 选择反馈图片（绑定父窗口，支持多选；取消返回空列表）。
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn feedback_images(
+    window: &gpui_kit::Window,
+) -> impl Future<Output = Vec<PathBuf>> + use<> {
+    let dialog = rfd::AsyncFileDialog::new()
+        .set_parent(window)
+        .set_title(crate::i18n::t("选择图片"))
+        .add_filter(crate::i18n::t("图片"), FEEDBACK_IMAGE_EXTENSIONS);
+    pick_files(dialog)
+}
+
+#[cfg(not(target_family = "wasm"))]
+async fn pick_files(dialog: rfd::AsyncFileDialog) -> Vec<PathBuf> {
+    dialog
+        .pick_files()
+        .await
+        .map(|handles| {
+            handles
+                .into_iter()
+                .map(|handle| handle.path().to_path_buf())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// 网页演示不支持本地图片选择。
+#[cfg(target_family = "wasm")]
+pub(crate) fn feedback_images(
+    _window: &gpui_kit::Window,
+) -> impl Future<Output = Vec<PathBuf>> + use<> {
+    std::future::ready(Vec::new())
+}
+
 /// 手动选择 Quiet 程序（quiet.exe / quiet）。
 #[cfg(not(target_family = "wasm"))]
 pub(crate) async fn quiet_bin() -> Option<PathBuf> {
@@ -126,29 +163,6 @@ pub(crate) async fn images() -> Vec<PathBuf> {
     Vec::new()
 }
 
-/// 选择要附加到意见反馈的截图（最多由调用方限制 3 张）。
-#[cfg(not(target_family = "wasm"))]
-pub(crate) async fn feedback_screenshots() -> Vec<PathBuf> {
-    rfd::AsyncFileDialog::new()
-        .set_title(crate::i18n::t("选择截图"))
-        .add_filter(crate::i18n::t("图片"), &["png", "jpg", "jpeg", "webp", "gif"])
-        .pick_files()
-        .await
-        .map(|handles| {
-            handles
-                .into_iter()
-                .map(|handle| handle.path().to_path_buf())
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-/// 网页演示不支持本地上传截图。
-#[cfg(target_family = "wasm")]
-pub(crate) async fn feedback_screenshots() -> Vec<PathBuf> {
-    Vec::new()
-}
-
 /// 选择图片或文件夹（`files == false` 时选文件夹，递归导入）。
 #[cfg(not(target_family = "wasm"))]
 pub(crate) async fn images_or_folder(files: bool) -> Vec<PathBuf> {
@@ -168,4 +182,14 @@ pub(crate) async fn images_or_folder(files: bool) -> Vec<PathBuf> {
 #[cfg(target_family = "wasm")]
 pub(crate) async fn images_or_folder(_files: bool) -> Vec<PathBuf> {
     Vec::new()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn feedback_image_filter_keeps_only_supported_formats() {
+        assert_eq!(FEEDBACK_IMAGE_EXTENSIONS, &["png", "jpg", "jpeg", "webp", "gif"]);
+    }
 }

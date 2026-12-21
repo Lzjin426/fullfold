@@ -1,9 +1,18 @@
 //! 媒体标注桌面操作链：上下文解析、草稿编辑、持久化补丁、失败回滚与删除撤销。
 
 use crate::state::media_notes::*;
+use crate::state::media_notes_queue::{MediaNotesJobOp, PendingRecovery};
 use crate::*;
 use fullfold_core::media_notes::{clean_note_text, clamp_note_coord, normalized_video_id};
 use fullfold_core::{ImageNote, VideoNote};
+
+pub(crate) enum DeleteMediaNoteError {
+    NotCurrent,
+    SwitchInFlight,
+    Duplicate,
+    MissingItem,
+    MissingNote,
+}
 
 pub(crate) fn media_notes_now_ms() -> i64 {
     web_time::SystemTime::now()
@@ -160,6 +169,7 @@ impl AppView {
         self.media_notes.editor_bounds.set(None);
         self.media_notes.panel_target = None;
         self.media_notes.panel_bounds.set(None);
+        self.media_notes.reset_video_overlay_runtime();
         // 切换上下文/媒体使尚未返回的暂停捕获作废，迟到 ACK 会被忽略。
         self.media_notes.pending_pen_capture = None;
         if let Some((target, _)) = &self.media_notes.selected {
@@ -346,6 +356,35 @@ impl AppView {
             cx.notify();
             return;
         }
+        let lightbox_target = target.is_video()
+            && self
+                .video
+                .lightbox
+                .as_ref()
+                .is_some_and(|(item_id, video_id)| {
+                    item_id == target.item_id() && Some(video_id.as_str()) == target.video_id()
+                });
+        if lightbox_target {
+            if self.video_overlay_target_usable(&target) {
+                if self.media_notes.panel_target.as_ref() != Some(&target) {
+                    self.media_notes.panel_bounds.set(None);
+                    self.media_notes.panel_target = Some(target);
+                }
+                self.sync_video_notes_overlay();
+                self.snapshot_webview.eval_video_cmd("overlay:add");
+                cx.notify();
+                return;
+            }
+            if self.media_notes.panel_target.as_ref() != Some(&target) {
+                // 灯箱页内浮层未就绪/失败：明确提示，不静默挂起 panel_target。
+                if let Err(reason) = self.media_notes_video_ready_error(&target) {
+                    self.notify_video_not_ready(&reason);
+                    cx.notify();
+                    return;
+                }
+            }
+            // 面板已经打开（例如进入灯箱前已打开）时继续走下方 GPUI 编辑卡兜底。
+        }
         let existing = self
             .media_notes
             .drafts
@@ -410,6 +449,90 @@ impl AppView {
         self.open_draft_editor(target, draft, window, cx);
     }
 
+    /// 删除一条标注：不先乐观删除，待后台确认成功后写入撤销栈并提示。
+    pub(crate) fn delete_media_note(
+        &mut self,
+        target: MediaNoteTarget,
+        note_id: String,
+        cx: &mut Context<Self>,
+    ) {
+        match self.enqueue_delete_media_note(target, note_id) {
+            Ok(_) => cx.notify(),
+            Err(DeleteMediaNoteError::SwitchInFlight) => {
+                self.notify_important(
+                    "media-note-switch",
+                    crate::i18n::t("标注未删除"),
+                    crate::i18n::t("正在切换储存库，请稍候再操作标注").to_string(),
+                    true,
+                    None,
+                );
+                cx.notify();
+            }
+            Err(_) => {}
+        }
+    }
+
+    /// 删除标注的共享入队入口：GPUI 面板与页内浮层共用同一串行队列与恢复语义。
+    pub(crate) fn enqueue_delete_media_note(
+        &mut self,
+        target: MediaNoteTarget,
+        note_id: String,
+    ) -> std::result::Result<u64, DeleteMediaNoteError> {
+        if self.media_notes_current_target().as_ref() != Some(&target) {
+            return Err(DeleteMediaNoteError::NotCurrent);
+        }
+        if self.media_notes.library_switch_in_flight {
+            return Err(DeleteMediaNoteError::SwitchInFlight);
+        }
+        // 同一记录已有删除在途时忽略连点，避免重复入队/重复撤销项。
+        if self.media_notes.pending_ops.iter().any(|pending| {
+            matches!(
+                &pending.op,
+                MediaNotesJobOp::Delete { target: queued_target, note_id: queued_id }
+                    if queued_target == &target && queued_id == &note_id
+            )
+        }) {
+            return Err(DeleteMediaNoteError::Duplicate);
+        }
+        let Some(item) = self.media_notes_item(target.item_id()).cloned() else {
+            return Err(DeleteMediaNoteError::MissingItem);
+        };
+        if !media_note_target_has_note(&target, &item, &note_id) {
+            return Err(DeleteMediaNoteError::MissingNote);
+        }
+        let editing_deleted = self
+            .media_notes
+            .editor
+            .as_ref()
+            .is_some_and(|editor| editor.target == target)
+            && self
+                .media_notes
+                .drafts
+                .get(&target)
+                .and_then(|draft| draft.edit_id.as_deref())
+                == Some(note_id.as_str());
+        let restore_draft = if editing_deleted {
+            let draft = self.media_notes.remove_draft(&target);
+            self.media_notes.editor = None;
+            draft.map(|draft| (draft, true))
+        } else {
+            None
+        };
+        let item_id = target.item_id().to_string();
+        // 删除成功后的撤销快照由后台在真正删除前从最新权威条目捕获，这里不再保存界面旧副本。
+        let recovery = PendingRecovery::Delete { restore_draft };
+        let request_id = self.enqueue_media_note_op(
+            item_id,
+            target.clone(),
+            MediaNotesJobOp::Delete {
+                target,
+                note_id,
+            },
+            recovery,
+        );
+        Ok(request_id)
+    }
+
     /// 切换标注面板开合（收起时一并收起编辑框但保留草稿）。
     pub(crate) fn toggle_media_notes_panel(
         &mut self,
@@ -419,19 +542,39 @@ impl AppView {
         if self.media_notes_current_target().as_ref() != Some(&target) {
             return;
         }
+        let lightbox_target = target.is_video()
+            && self
+                .video
+                .lightbox
+                .as_ref()
+                .is_some_and(|(item_id, video_id)| {
+                    item_id == target.item_id() && Some(video_id.as_str()) == target.video_id()
+                });
+        if lightbox_target
+            && self.media_notes.panel_target.as_ref() != Some(&target)
+            && let Err(reason) = self.media_notes_video_ready_error(&target)
+        {
+            self.notify_video_not_ready(&reason);
+            cx.notify();
+            return;
+        }
         self.close_media_note_editor_stash(cx);
+        self.media_notes.reset_video_overlay_runtime();
         if self.media_notes.panel_target.as_ref() == Some(&target) {
             self.media_notes.panel_target = None;
         } else {
             self.media_notes.panel_bounds.set(None);
             self.media_notes.panel_target = Some(target);
         }
+        self.sync_video_notes_overlay();
         cx.notify();
     }
 
     /// Esc 收起面板（草稿保留；编辑框由更早的按键分支处理）。
     pub(crate) fn close_media_notes_panel(&mut self, cx: &mut Context<Self>) -> bool {
         let had = self.media_notes.panel_target.take().is_some();
+        self.media_notes.reset_video_overlay_runtime();
+        self.sync_video_notes_overlay();
         if had {
             self.media_notes.panel_bounds.set(None);
             cx.notify();

@@ -1276,3 +1276,111 @@ fn multi_rect_clip_union_and_macos_hit_region_keep_two_to_four_blocks() {
     assert!(!hit_region_contains(&hit, (180.0, 60.0)), "被裁区域必须穿透给 GPUI");
     assert!(!hit_region_contains(&[], (10.0, 10.0)), "Some(&[]) 应完全不可命中");
 }
+
+#[::core::prelude::v1::test]
+fn macos_native_frame_and_mask_conversion_keep_top_bar_and_bottom_edge_flush() {
+    use crate::platform::webview::{
+        inline_video_clip_rect, layer_mask_piece_frame, local_clip_rects, parent_frame_origin_y,
+        physical_rect, LogicalRect, ScrollViewportProbe, VideoViewportProbe,
+    };
+
+    // 父视图坐标换算：GPUIView（未翻转）与翻转宿主都要把 top-left 逻辑点放到正确位置。
+    assert_eq!(parent_frame_origin_y(100.0, 50.0, 800.0, true), 100.0);
+    assert_eq!(parent_frame_origin_y(100.0, 50.0, 800.0, false), 650.0);
+
+    // mask 子层换算必须跟随目标 layer 实际 geometryFlipped，不能再假定 bottom-origin。
+    assert_eq!(
+        layer_mask_piece_frame((0, 0, 1360, 765), 2.0, 382.5, true),
+        (0.0, 0.0, 680.0, 382.5)
+    );
+    let top_cut_flipped = layer_mask_piece_frame((0, 80, 1360, 685), 2.0, 382.5, true);
+    assert_eq!(top_cut_flipped, (0.0, 40.0, 680.0, 342.5));
+    assert_eq!(top_cut_flipped.1 + top_cut_flipped.3, 382.5, "顶部滚动裁剪后底边仍与 frame 底边齐平");
+    assert_eq!(
+        layer_mask_piece_frame((0, 80, 1360, 685), 2.0, 382.5, false),
+        (0.0, 0.0, 680.0, 342.5),
+        "未翻转 layer 的可见带应贴底而非贴顶"
+    );
+    assert_eq!(
+        layer_mask_piece_frame((0, 0, 1360, 400), 2.0, 382.5, true),
+        (0.0, 0.0, 680.0, 200.0)
+    );
+    assert_eq!(
+        layer_mask_piece_frame((0, 0, 1360, 400), 2.0, 382.5, false),
+        (0.0, 182.5, 680.0, 200.0)
+    );
+
+    // 正文上滚越过顶栏：裁剪交集顶边 = 滚动视口顶栏下沿 52，绝不把 mask 伸进顶部栏。
+    let scroll = ScrollViewportProbe {
+        origin: (320.0, 52.0),
+        size: (740.0, 600.0),
+        scale: 2.0,
+        paint_gen: 12,
+    };
+    let scrolled = VideoViewportProbe {
+        origin: (360.0, -68.0),
+        size: (660.0, 382.5),
+        scale: 2.0,
+        paint_gen: 12,
+    };
+    let clip = inline_video_clip_rect(scrolled, scroll).expect("部分露出应保留交集");
+    assert_eq!(clip, LogicalRect::new(360.0, 52.0, 660.0, 262.5));
+    let physical = physical_rect(
+        (
+            scrolled.origin.0 as f64,
+            scrolled.origin.1 as f64,
+            scrolled.size.0 as f64,
+            scrolled.size.1 as f64,
+        ),
+        2.0,
+    );
+    assert_eq!(physical, (720, -136, 1320, 765));
+    let local = local_clip_rects(
+        physical,
+        &[(clip.x as f64, clip.y as f64, clip.w as f64, clip.h as f64)],
+        2.0,
+    )
+    .expect("部分可见必须下发裁剪");
+    assert_eq!(local, vec![(0, 240, 1320, 525)]);
+    let host_h = physical.3 as f64 / 2.0;
+    let flipped = layer_mask_piece_frame(local[0], 2.0, host_h, true);
+    assert_eq!(flipped, (0.0, 120.0, 660.0, 262.5));
+    assert_eq!(
+        flipped.1 + flipped.3,
+        host_h,
+        "mask 底边必须与控制条顶边/舞台底边严格重合，无底部漏条"
+    );
+    let unflipped = layer_mask_piece_frame(local[0], 2.0, host_h, false);
+    assert_eq!(unflipped, (0.0, 0.0, 660.0, 262.5));
+
+    // 完整落在滚动视口内：裁剪等于整个 frame 时不下发 mask（无半像素/边缘误差）。
+    let visible = VideoViewportProbe {
+        origin: (360.0, 150.0),
+        size: (660.0, 382.5),
+        scale: 2.0,
+        paint_gen: 12,
+    };
+    let full_clip = inline_video_clip_rect(visible, scroll).unwrap();
+    let full_physical = physical_rect(
+        (
+            visible.origin.0 as f64,
+            visible.origin.1 as f64,
+            visible.size.0 as f64,
+            visible.size.1 as f64,
+        ),
+        2.0,
+    );
+    assert_eq!(
+        local_clip_rects(
+            full_physical,
+            &[(
+                full_clip.x as f64,
+                full_clip.y as f64,
+                full_clip.w as f64,
+                full_clip.h as f64,
+            )],
+            2.0,
+        ),
+        None
+    );
+}

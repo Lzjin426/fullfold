@@ -2,7 +2,7 @@
 //
 // 路由：
 //   POST /v1/feedback                 multipart 表单 → 校验 → 截图写 R2 → 私有仓库建 GitHub Issue，返回追踪 token
-//   GET  /v1/feedback/:number         校验 X-Feedback-Token 后读取状态标签、受控截图与「回复：」官方回复
+//   GET  /v1/feedback/:number         校验 X-Feedback-Token 后读取状态标签、受控截图与官方回复（仓主/维护者评论）
 //   GET  /v1/feedback/images/:key     从 R2 读取截图：支持追踪 token + 编号归属校验，或 Issue 正文单图签名
 //
 // 隐私：不写 console 日志；不持久化 IP；限流只用单向指纹在 isolate 内存中计数。
@@ -150,13 +150,6 @@ function enforceRateLimit(
   });
 }
 
-function escapeHtml(raw: string): string {
-  return raw
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;");
-}
-
 /** 中和 GitHub 提及，避免用户描述触发任意 @ 通知。 */
 function neutralizeMentions(raw: string): string {
   return raw.replace(/@(?=[A-Za-z0-9_./-])/g, "@\u200b");
@@ -183,7 +176,6 @@ function buildIssueBody(
     description: string;
     appVersion: string | null;
     osVersion: string | null;
-    diagnostics: string | null;
   },
   imageUrls: string[],
 ): string {
@@ -191,23 +183,11 @@ function buildIssueBody(
   lines.push(`**反馈类型**：${KIND_LABELS[value.kind] ?? value.kind}`, "");
   const description = neutralizeMentions(neutralizeControlledMarkers(value.description));
   lines.push("### 问题描述", "", description, "");
-  const diagnostics: string[] = [];
-  if (value.appVersion) diagnostics.push(`- 软件版本：${value.appVersion}`);
-  if (value.osVersion) diagnostics.push(`- 系统版本：${value.osVersion}`);
-  if (diagnostics.length > 0) {
-    lines.push("### 诊断信息", "", ...diagnostics, "");
-  }
-  if (value.diagnostics && value.diagnostics.trim().length > 0) {
-    lines.push(
-      "<details>",
-      "<summary>脱敏日志</summary>",
-      "",
-      "<pre>",
-      escapeHtml(value.diagnostics),
-      "</pre>",
-      "</details>",
-      "",
-    );
+  const basics: string[] = [];
+  if (value.appVersion) basics.push(`- 软件版本：${value.appVersion}`);
+  if (value.osVersion) basics.push(`- 系统版本：${value.osVersion}`);
+  if (basics.length > 0) {
+    lines.push("### 基础信息", "", ...basics, "");
   }
   if (imageUrls.length > 0) {
     lines.push("### 截图", "", IMAGE_MARKER_START);
@@ -399,7 +379,11 @@ async function handleStatus(
   const keys = extractImageKeys(issue.body, { workerOrigin: origin });
   const replies: Array<{ body: string; created_at: string | null }> = [];
   for (const comment of commentsResult.value) {
-    const reply = extractOfficialReply(comment.body);
+    const reply = extractOfficialReply(
+      comment.body,
+      comment.author_association,
+      comment.user_type,
+    );
     if (reply !== null) replies.push({ body: reply, created_at: comment.created_at });
   }
   const status = statusFromLabels(issue.labels);

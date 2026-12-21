@@ -187,6 +187,11 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // 防御性不变量：只允许由用户点击进入的同目标、同代次 Preparing 态起播；
+        // 任何非点击路径（重开 / 切图残留 / 迟到的同代回调）一律不碰原生播放器。
+        if !self.quiet.apple.live.is_preparing_for(key, generation) {
+            return;
+        }
         self.overlay_reset_fit();
         let Some(target) = self.current_live_preview_target() else {
             let _ = self.quiet.apple.live.apply_result(
@@ -201,9 +206,12 @@ impl AppView {
             cx.notify();
             return;
         };
-        let LivePreviewTarget::Library { video_path, .. } = target else {
+        let LivePreviewTarget::Library { key: target_key, video_path } = target else {
             return;
         };
+        if target_key != key {
+            return;
+        }
         let Some(path) = video_path.filter(|path| path.is_file()) else {
             let message = crate::i18n::t("实况伴生视频缺失").to_string();
             let _ = self.quiet.apple.live.apply_result(

@@ -5,6 +5,7 @@
 //! （时间轴与时间点笔记共用宿主底栏，避免双时间轴），其余入口一律保留原生控件。
 //! 页面只保留续播与进度回报、音量/静音/倍速跨会话记忆、右键菜单回传与宿主快捷键命令桥。
 
+use super::js_escape::safe_json_string;
 use super::protocol::{VideoPage, url_path_encode};
 
 /// 遮挡冻结 / 卸载时下发给内嵌播放器的暂停脚本：先走页面命令保存进度，再直接暂停 `<video>`。
@@ -83,6 +84,49 @@ pub enum VideoIpcEvent {
     Scroll { video_id: String, delta_y: f32 },
     /// 播放页脚本已完整执行并安装命令桥（带页面目标与代次，由宿主按挂载/代次校验）。
     Ready { video_id: String },
+    /// 页内标注浮层新增一条视频笔记（进入宿主串行保存队列）。
+    NoteAdd {
+        video_id: String,
+        op_id: String,
+        at_ms: u64,
+        text: String,
+    },
+    /// 页内标注浮层编辑一条已有视频笔记。
+    NoteUpdate {
+        video_id: String,
+        op_id: String,
+        note_id: String,
+        text: String,
+    },
+    /// 页内标注浮层删除一条视频笔记。
+    NoteDelete {
+        video_id: String,
+        op_id: String,
+        note_id: String,
+    },
+    /// 页内标注浮层收起编辑框时暂存/丢弃草稿（不落盘）。
+    NoteStash {
+        video_id: String,
+        note_id: Option<String>,
+        at_ms: u64,
+        text: String,
+    },
+    /// 宿主退出/切库前请求的同步冲刷 ACK：携带当前编辑态、待保存态与最新输入。
+    NoteFlush {
+        video_id: String,
+        flush_id: u64,
+        editing: bool,
+        pending_save: bool,
+        note_id: Option<String>,
+        at_ms: u64,
+        text: String,
+    },
+    /// 页内标注浮层关闭（只关浮层，不关灯箱、不打断视频）。
+    NoteClose { video_id: String },
+    /// 页内标注浮层点击记录：宿主暂停并跳回该时间点。
+    NoteJump { video_id: String, note_id: String },
+    /// 页内输入框编辑态：宿主据此避免播放快捷键抢占输入按键。
+    NoteEditing { video_id: String, editing: bool },
 }
 
 fn valid_sec(v: &serde_json::Value) -> Option<f64> {
@@ -93,6 +137,40 @@ fn valid_sec(v: &serde_json::Value) -> Option<f64> {
 fn valid_vid(v: &serde_json::Value) -> Option<String> {
     let vid = v.as_str()?.trim();
     fullfold_core::valid_video_id(vid).then(|| vid.to_string())
+}
+
+fn valid_op_id(v: &serde_json::Value) -> Option<String> {
+    let id = v.as_str()?.trim();
+    if id.is_empty()
+        || id.len() > 64
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        return None;
+    }
+    Some(id.to_string())
+}
+
+fn valid_note_id(v: &serde_json::Value) -> Option<String> {
+    let id = v.as_str()?.trim();
+    if id.is_empty() || id.chars().count() > 256 || id.chars().any(char::is_control) {
+        return None;
+    }
+    Some(id.to_string())
+}
+
+fn optional_note_id(value: &serde_json::Value) -> Option<Option<String>> {
+    match value.get("note_id") {
+        None => Some(None),
+        Some(serde_json::Value::Null) => Some(None),
+        Some(v) => valid_note_id(v).map(Some),
+    }
+}
+
+fn required_text(value: &serde_json::Value) -> Option<String> {
+    // 不做 maxlength/截断；长度与空白约束统一交给核心校验并在浮层给出明确错误。
+    Some(value.get("text")?.as_str()?.to_string())
 }
 
 /// 解析视频播放页发来的结构化 IPC JSON；非法或未知消息返回 `None`。
@@ -195,6 +273,55 @@ fn parse_video_event(value: &serde_json::Value) -> Option<VideoIpcEvent> {
         "video-ready" => Some(VideoIpcEvent::Ready {
             video_id: valid_vid(value.get("video_id")?)?,
         }),
+        "video-note-add" => Some(VideoIpcEvent::NoteAdd {
+            video_id: valid_vid(value.get("video_id")?)?,
+            op_id: valid_op_id(value.get("op_id")?)?,
+            at_ms: value.get("at_ms")?.as_u64()?,
+            text: required_text(value)?,
+        }),
+        "video-note-update" => Some(VideoIpcEvent::NoteUpdate {
+            video_id: valid_vid(value.get("video_id")?)?,
+            op_id: valid_op_id(value.get("op_id")?)?,
+            note_id: valid_note_id(value.get("note_id")?)?,
+            text: required_text(value)?,
+        }),
+        "video-note-delete" => Some(VideoIpcEvent::NoteDelete {
+            video_id: valid_vid(value.get("video_id")?)?,
+            op_id: valid_op_id(value.get("op_id")?)?,
+            note_id: valid_note_id(value.get("note_id")?)?,
+        }),
+        "video-note-stash" => Some(VideoIpcEvent::NoteStash {
+            video_id: valid_vid(value.get("video_id")?)?,
+            note_id: optional_note_id(value)?,
+            at_ms: value.get("at_ms")?.as_u64()?,
+            text: required_text(value)?,
+        }),
+        "video-note-flush" => {
+            let flush_id = value.get("flush_id")?.as_u64()?;
+            if flush_id == 0 {
+                return None;
+            }
+            Some(VideoIpcEvent::NoteFlush {
+                video_id: valid_vid(value.get("video_id")?)?,
+                flush_id,
+                editing: value.get("editing")?.as_bool()?,
+                pending_save: value.get("pending_save")?.as_bool()?,
+                note_id: optional_note_id(value)?,
+                at_ms: value.get("at_ms")?.as_u64()?,
+                text: required_text(value)?,
+            })
+        }
+        "video-note-close" => Some(VideoIpcEvent::NoteClose {
+            video_id: valid_vid(value.get("video_id")?)?,
+        }),
+        "video-note-jump" => Some(VideoIpcEvent::NoteJump {
+            video_id: valid_vid(value.get("video_id")?)?,
+            note_id: valid_note_id(value.get("note_id")?)?,
+        }),
+        "video-note-editing" => Some(VideoIpcEvent::NoteEditing {
+            video_id: valid_vid(value.get("video_id")?)?,
+            editing: value.get("editing")?.as_bool()?,
+        }),
         _ => None,
     }
 }
@@ -212,16 +339,6 @@ fn escape_html(value: &str) -> String {
         }
     }
     out
-}
-
-fn safe_json_string(value: &str) -> String {
-    serde_json::to_string(value)
-        .unwrap_or_else(|_| "\"v0\"".into())
-        .replace('&', "\\u0026")
-        .replace('<', "\\u003c")
-        .replace('>', "\\u003e")
-        .replace('\u{2028}', "\\u2028")
-        .replace('\u{2029}', "\\u2029")
 }
 
 /// 生成本地视频播放页（文章原位 / 放大查看 / 图库与外部视频共用）。
@@ -275,6 +392,9 @@ v.addEventListener('dblclick',function(){{clearTimeout(clickTimer);}});"#
     let init_rate = fullfold_core::config::settings::normalize_video_playback_rate(
         opts.playback_rate_x100,
     );
+    let overlay_css = super::video_overlay_page::OVERLAY_CSS;
+    let overlay_html = super::video_overlay_page::OVERLAY_HTML;
+    let overlay_js = super::video_overlay_page::OVERLAY_JS;
 
     format!(
         r#"<!doctype html>
@@ -287,10 +407,12 @@ html,body{{width:100%;height:100%;background:transparent;overflow:hidden}}
 #wrap{{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:transparent}}
 video{{width:100%;height:100%;max-width:100%;max-height:100%;object-fit:contain;object-position:center;background:transparent;outline:none;display:block}}
 #err{{position:fixed;left:0;right:0;bottom:18px;z-index:9;text-align:center;font:12px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei UI",sans-serif;color:#9b9b9f;display:none}}
+{overlay_css}
 </style></head>
 <body>
 <div id="wrap"><video id="v"{controls_attr} playsinline{attrs}{poster} src="{src}"></video></div>
 <div id="err">本地视频加载失败：文件可能已被移动或删除</div>
+{overlay_html}
 <script>
 (function(){{
 var v=document.getElementById('v'),wrap=document.getElementById('wrap'),err=document.getElementById('err');
@@ -315,7 +437,7 @@ function savePrefs(){{
   ipc({{type:'video-prefs',volume:vol,muted:muted,rate_x100:rate}});
 }}
 function applyResume(){{if(sought||!(resumeSec>0.05))return;sought=true;try{{if(!isFinite(v.duration)||resumeSec<Math.max(0,v.duration-0.5))v.currentTime=resumeSec;}}catch(e){{}}}}
-function togglePlay(){{if(v.paused){{v.play().catch(function(){{}});}}else{{v.pause();}}}}
+function togglePlay(){{if(typeof ffnClearEditPause==='function')ffnClearEditPause();if(v.paused){{v.play().catch(function(){{}});}}else{{v.pause();}}}}
 // 容器已按物理像素围绕真实比例贴合；仅剩亚像素取整误差时直接铺满避免 contain 留出底色细线，
 // 极端比例（例如元数据钳制）仍保留 contain 不裁切真实画面。
 function syncFit(){{
@@ -329,6 +451,10 @@ function syncFit(){{
 window.addEventListener('resize',syncFit);
 // 原生 WebView 盖在 GPUI 正文之上时，指针停在视频区域的滚轮/触控板滚动改为回传宿主，
 // 由宿主驱动正文滚动；视频页自身不滚动、不暂停、不重载。
+// 浮层内的列表/长文本使用原生滚动，不参与宿主滚轮接力。
+function fnWheelInOverlay(target){{
+  return !!(typeof ffn!=='undefined'&&ffn&&ffn.open&&ffnInNote(target));
+}}
 var wheelAccum=0,wheelQueued=false;
 function flushWheel(){{
   wheelQueued=false;
@@ -337,6 +463,7 @@ function flushWheel(){{
   ipc({{type:'video-scroll',dy:Math.max(-600,Math.min(600,dy))}});
 }}
 window.addEventListener('wheel',function(e){{
+  if(fnWheelInOverlay(e.target))return;
   if(e.ctrlKey)return;
   var dy=e.deltaY||0;
   if(e.deltaMode===1)dy*=33;
@@ -359,13 +486,16 @@ function cycleSpd(){{
   v.playbackRate=spds[(ix+1)%spds.length]/100;
   savePrefs();
 }}
+var ffnGen={generation};
+{overlay_js}
 window.__ffVideoCmd=function(cmd){{
   if(cmd==='toggle')togglePlay();
-  else if(cmd==='pause'){{v.pause();sendProg(true);}}
+  else if(cmd==='pause'){{if(typeof ffnClearEditPause==='function')ffnClearEditPause();v.pause();sendProg(true);}}
   else if(cmd.indexOf('pausecap:')===0){{
     var id=parseFloat(cmd.slice(9));
     if(isFinite(id)&&id>=0&&Math.floor(id)===id){{
       // 无论此前是否已暂停都立即回传精确 currentTime；真实 0 秒同样有效。
+      if(typeof ffnClearEditPause==='function')ffnClearEditPause();
       v.pause();
       postPauseCapture(id);
     }}
@@ -376,6 +506,14 @@ window.__ffVideoCmd=function(cmd){{
   else if(cmd==='vol:-5')adjustVol(-5);
   else if(cmd==='mute')toggleMute();
   else if(cmd==='speed')cycleSpd();
+  else if(cmd==='overlay:1')ffnOpen();
+  else if(cmd==='overlay:0')ffnClose(false);
+  else if(cmd==='overlay:teardown')ffnClose(true);
+  else if(cmd==='overlay:add')ffnAddClick();
+  else if(cmd.indexOf('overlay:flush:')===0){{
+    var fid=parseFloat(cmd.slice(14));
+    if(isFinite(fid)&&fid>0&&Math.floor(fid)===fid)ffnFlush(fid);
+  }}
   else if(cmd.indexOf('seekms:')===0){{
     var ms=parseFloat(cmd.slice(7));
     if(isFinite(ms)&&ms>=0){{
@@ -404,6 +542,12 @@ if({article}){{
 }}
 window.addEventListener('keydown',function(e){{
   if(e.defaultPrevented||e.ctrlKey||e.metaKey||e.altKey||nativePresentation())return;
+  if(ffn.open&&e.key==='Escape'&&!e.isComposing){{
+    e.preventDefault();e.stopPropagation();
+    if(ffn.editing)ffnEscEditor();else ffnRequestClose();
+    return;
+  }}
+  if(ffn.open&&(ffn.editing||ffnInInput(e.target)))return;
   if(e.key==='m'||e.key==='M')toggleMute();
   else if({article}&&!e.repeat&&(e.key==='f'||e.key==='F'))lightbox('video-toggle-lightbox');
   else if({article}&&e.key==='Escape')lightbox('video-close-lightbox');
@@ -478,5 +622,17 @@ mod tests {
         );
         assert_eq!(parse_mounted_video_event(ready, "v1", 8), None);
         assert_eq!(parse_mounted_video_event(ready, "v2", 7), None);
+        let add = r#"{"type":"video-note-add","video_id":"v1","op_id":"op1","at_ms":1200,"text":"x","generation":7}"#;
+        assert_eq!(
+            parse_mounted_video_event(add, "v1", 7),
+            Some(VideoIpcEvent::NoteAdd {
+                video_id: "v1".into(),
+                op_id: "op1".into(),
+                at_ms: 1200,
+                text: "x".into(),
+            })
+        );
+        assert_eq!(parse_mounted_video_event(add, "v1", 8), None);
+        assert_eq!(parse_mounted_video_event(add, "v2", 7), None);
     }
 }

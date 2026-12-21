@@ -144,7 +144,6 @@ interface CreateOptions {
   description?: string | null;
   screenshots?: Array<{ bytes: Uint8Array; type?: string; name?: string }> | null;
   fields?: Record<string, string>;
-  diagnostics?: string | null;
   appVersion?: string | null;
   osVersion?: string | null;
   headers?: Record<string, string>;
@@ -164,8 +163,6 @@ async function createFeedbackRequest(
   if (appVersion !== null) form.append("app_version", appVersion);
   const osVersion = options.osVersion === undefined ? "Windows 11 10.0.22631" : options.osVersion;
   if (osVersion !== null) form.append("os_version", osVersion);
-  const diagnostics = options.diagnostics === undefined ? "2026-12-21T00:00:00Z INFO fullfold 启动" : options.diagnostics;
-  if (diagnostics !== null) form.append("diagnostics", diagnostics);
   const screenshots = options.screenshots === undefined
     ? [{ bytes: PNG_BYTES }]
     : options.screenshots;
@@ -202,7 +199,7 @@ function githubCreateOk(number = 321): (call: UpstreamCall) => Response {
   };
 }
 
-test("create feedback uploads screenshots, creates private issue with status label and diagnostics", async () => {
+test("create feedback uploads screenshots and creates private issue with status label and basic info", async () => {
   const bucket = new FakeR2();
   const env = makeEnv(bucket);
   const { runtime, calls } = makeRuntime({
@@ -219,7 +216,6 @@ test("create feedback uploads screenshots, creates private issue with status lab
       { bytes: PNG_BYTES, type: "image/png", name: "local-name.png" },
       { bytes: JPEG_BYTES, type: "application/octet-stream", name: "local-name-2.jpg" },
     ],
-    diagnostics: "line <tag> & ok",
   });
   assert.equal(response.status, 201);
   const body = await response.json() as Record<string, unknown>;
@@ -248,9 +244,11 @@ test("create feedback uploads screenshots, creates private issue with status lab
   assert.deepEqual(payload.labels, ["已收到"]);
   assert.ok(payload.body.includes("**反馈类型**：功能建议"));
   assert.ok(payload.body.includes("希望增加夜间模式快捷键\n第二行补充说明"));
+  assert.ok(payload.body.includes("### 基础信息"));
   assert.ok(payload.body.includes("- 软件版本：0.1.6"));
   assert.ok(payload.body.includes("- 系统版本：Windows 11 10.0.22631"));
-  assert.ok(payload.body.includes("line &lt;tag&gt; &amp; ok"));
+  assert.ok(!payload.body.includes("<details>"));
+  assert.ok(!payload.body.includes("脱敏日志"));
   const key1 = "11111111-1111-4111-8111-111111111111.png";
   const key2 = "22222222-2222-4222-8222-222222222222.jpg";
   const sig1 = await deriveImageToken(TOKEN_SECRET, key1);
@@ -266,7 +264,51 @@ test("create feedback uploads screenshots, creates private issue with status lab
   assert.ok(!serialized.includes(TOKEN_SECRET));
 });
 
-test("create feedback accepts long description up to limit, 0 screenshots and diagnostics off", async () => {
+test("legacy diagnostics field is accepted and ignored without appearing in issue body", async () => {
+  const bucket = new FakeR2();
+  const env = makeEnv(bucket);
+  const { runtime, calls } = makeRuntime({ github: githubCreateOk(89) });
+  for (const [index, diag] of [
+    "2026-12-21T00:00:00Z INFO fullfold 启动 token=secret-path",
+    "x".repeat(64 * 1024 + 1),
+    "line with \u0000 nul and <script>alert(1)</script>",
+  ].entries()) {
+    const form = new FormData();
+    form.append("kind", "bug");
+    form.append("description", `旧客户端反馈 ${index}`);
+    form.append("app_version", "0.1.5");
+    form.append("os_version", "Windows 11 10.0.22631");
+    form.append("diagnostics", diag);
+    form.append("diagnostics", "duplicate legacy value");
+    form.append("screenshots", new Blob([PNG_BYTES as BlobPart], { type: "image/png" }), "shot.png");
+    const response = await handleRequest(
+      new Request(`${WORKER_ORIGIN}/v1/feedback`, {
+        method: "POST",
+        headers: { "CF-Connecting-IP": `203.0.113.${120 + index}` },
+        body: form,
+      }),
+      env,
+      new FakeCtx(),
+      runtime,
+    );
+    assert.equal(response.status, 201, `legacy diagnostics case ${index}`);
+  }
+  assert.equal(calls.length, 3);
+  for (const [index, call] of calls.entries()) {
+    const payload = JSON.parse(String(call.body)) as { body: string };
+    assert.ok(payload.body.includes(`旧客户端反馈 ${index}`));
+    assert.ok(payload.body.includes("- 软件版本：0.1.5"));
+    assert.ok(payload.body.includes("- 系统版本：Windows 11 10.0.22631"));
+    assert.ok(!payload.body.includes("diagnostics"));
+    assert.ok(!payload.body.includes("<details>"));
+    assert.ok(!payload.body.includes("脱敏日志"));
+    assert.ok(!payload.body.includes("secret-path"));
+    assert.ok(!payload.body.includes("duplicate legacy value"));
+    assert.ok(!payload.body.includes("script"));
+  }
+});
+
+test("create feedback accepts long description up to limit, 0 screenshots and missing optional metadata", async () => {
   const bucket = new FakeR2();
   const env = makeEnv(bucket);
   const { runtime, calls } = makeRuntime({ github: githubCreateOk(88) });
@@ -276,14 +318,16 @@ test("create feedback accepts long description up to limit, 0 screenshots and di
     screenshots: [],
     appVersion: null,
     osVersion: null,
-    diagnostics: null,
   });
   assert.equal(response.status, 201);
   assert.equal(bucket.puts, 0);
   assert.equal(calls.length, 1);
   const payload = JSON.parse(String(calls[0].body)) as { body: string; title: string };
   assert.ok(payload.body.includes(longText));
+  assert.ok(!payload.body.includes("### 基础信息"));
   assert.ok(!payload.body.includes("### 诊断信息"));
+  assert.ok(!payload.body.includes("<details>"));
+  assert.ok(!payload.body.includes("脱敏日志"));
   assert.ok(!payload.body.includes("### 截图"));
   assert.equal(Array.from(payload.title).length, 72);
   assert.ok(payload.title.endsWith("…"));
@@ -340,7 +384,6 @@ test("create feedback rejects invalid or oversized input before touching GitHub 
     [{ screenshots: [{ bytes: new Uint8Array([1, 2, 3, 4]) }] }, 400, "invalid_screenshot_type"],
     [{ screenshots: [{ bytes: new Uint8Array(0) }] }, 400, "invalid_screenshot"],
     [{ screenshots: [{ bytes: oversized }] }, 400, "screenshot_too_large"],
-    [{ diagnostics: "x".repeat(64 * 1024 + 1) }, 400, "diagnostics_too_large"],
     [{ fields: { contact: "alice@example.com" } }, 400, "unknown_field:contact"],
     [{ fields: { kind: "bug" } }, 400, "duplicate_field:kind"],
     [{ appVersion: "1.0\n2.0" }, 400, "invalid_app_version"],
@@ -407,11 +450,36 @@ test("status returns mapped label, only official replies and worker image paths"
       }
       if (call.url.includes(`/repos/${REPO}/issues/321/comments`)) {
         return new Response(JSON.stringify([
-          { body: "内部排查：检查日志", created_at: "2026-12-21T02:00:00Z" },
-          { body: "回复：已定位，下一版修复\n感谢反馈", created_at: "2026-12-21T03:00:00Z" },
-          { body: "回复:ASCII 冒号也兼容", created_at: "2026-12-21T04:00:00Z" },
-          { body: "  回复：前导空白", created_at: "2026-12-21T05:00:00Z" },
-          { body: "回复：   ", created_at: "2026-12-21T06:00:00Z" },
+          {
+            body: "内部：内部排查：检查日志",
+            created_at: "2026-12-21T02:00:00Z",
+            author_association: "OWNER",
+            user: { type: "User" },
+          },
+          {
+            body: "回复：已定位，下一版修复\n感谢反馈",
+            created_at: "2026-12-21T03:00:00Z",
+            author_association: "OWNER",
+            user: { type: "User" },
+          },
+          {
+            body: "回复:ASCII 冒号也兼容",
+            created_at: "2026-12-21T04:00:00Z",
+            author_association: "MEMBER",
+            user: { type: "User" },
+          },
+          {
+            body: "  回复：前导空白",
+            created_at: "2026-12-21T05:00:00Z",
+            author_association: "COLLABORATOR",
+            user: { type: "User" },
+          },
+          {
+            body: "回复：   ",
+            created_at: "2026-12-21T06:00:00Z",
+            author_association: "OWNER",
+            user: { type: "User" },
+          },
         ]), { status: 200 });
       }
       throw new Error(`unexpected ${call.url}`);
@@ -449,6 +517,159 @@ test("status returns mapped label, only official replies and worker image paths"
   assert.ok(!serialized.includes(SECRET_TOKEN));
   assert.equal(calls.length, 2);
   assert.equal(calls[0].headers.authorization, `Bearer ${SECRET_TOKEN}`);
+});
+
+test("status syncs owner/maintainer comments by default and hides internal, bot and normal comments", async () => {
+  const env = makeEnv(new FakeR2());
+  const issueResponse = {
+    number: 322,
+    title: "反馈同步规则",
+    body: "",
+    labels: [{ name: "已收到" }],
+    created_at: "2026-12-21T01:02:03Z",
+  };
+  const comments = [
+    // 仓主 / 非 bot 维护者：默认自动同步，保留原始换行。
+    {
+      body: "测试恢复\n第二行保留",
+      created_at: "2026-12-21T02:00:00Z",
+      author_association: "OWNER",
+      user: { type: "User" },
+    },
+    {
+      body: "维护者文字回复",
+      created_at: "2026-12-21T03:00:00Z",
+      author_association: "MEMBER",
+      user: { type: "User" },
+    },
+    {
+      body: "协作者文字回复",
+      created_at: "2026-12-21T04:00:00Z",
+      author_association: "COLLABORATOR",
+      user: { type: "User" },
+    },
+    // 旧回复前缀：只剥离开头一个，内部换行与第二个前缀保留。
+    {
+      body: "回复：旧前缀回复\n第二行",
+      created_at: "2026-12-21T05:00:00Z",
+      author_association: "OWNER",
+      user: { type: "User" },
+    },
+    {
+      body: "回复:回复：仅剥离一层",
+      created_at: "2026-12-21T06:00:00Z",
+      author_association: "MEMBER",
+      user: { type: "User" },
+    },
+    // 内部备忘：三种前缀全部隐藏，即使带旧回复前缀。
+    {
+      body: "[内部] 仓主备注",
+      created_at: "2026-12-21T07:00:00Z",
+      author_association: "OWNER",
+      user: { type: "User" },
+    },
+    {
+      body: "  内部：全角冒号内部备注",
+      created_at: "2026-12-21T08:00:00Z",
+      author_association: "MEMBER",
+      user: { type: "User" },
+    },
+    {
+      body: "内部:半角冒号内部备注",
+      created_at: "2026-12-21T09:00:00Z",
+      author_association: "COLLABORATOR",
+      user: { type: "User" },
+    },
+    {
+      body: "回复：内部：带回复前缀的内部备注",
+      created_at: "2026-12-21T10:00:00Z",
+      author_association: "OWNER",
+      user: { type: "User" },
+    },
+    {
+      body: "回复: [内部] 带回复前缀的方括号内部备注",
+      created_at: "2026-12-21T11:00:00Z",
+      author_association: "OWNER",
+      user: { type: "User" },
+    },
+    // bot：即使关联 OWNER/MEMBER 也不得同步。
+    {
+      body: "OWNER bot 评论",
+      created_at: "2026-12-21T12:00:00Z",
+      author_association: "OWNER",
+      user: { type: "Bot" },
+    },
+    {
+      body: "MEMBER bot 评论",
+      created_at: "2026-12-21T13:00:00Z",
+      author_association: "MEMBER",
+      user: { type: "Bot" },
+    },
+    // 普通用户 / 未知身份：即使带旧回复前缀也忽略。
+    {
+      body: "普通用户评论",
+      created_at: "2026-12-21T14:00:00Z",
+      author_association: "NONE",
+      user: { type: "User" },
+    },
+    {
+      body: "回复：普通用户冒充官方",
+      created_at: "2026-12-21T15:00:00Z",
+      author_association: "CONTRIBUTOR",
+      user: { type: "User" },
+    },
+    {
+      body: "回复：缺少关联身份",
+      created_at: "2026-12-21T16:00:00Z",
+      user: { type: "User" },
+    },
+    // 空评论与仅前缀评论忽略。
+    { body: "   \n  ", created_at: "2026-12-21T17:00:00Z", author_association: "OWNER", user: { type: "User" } },
+    { body: "回复：  ", created_at: "2026-12-21T18:00:00Z", author_association: "OWNER", user: { type: "User" } },
+  ];
+  const { runtime } = makeRuntime({
+    github: (call) => {
+      if (call.url.endsWith(`/repos/${REPO}/issues/322`)) {
+        return new Response(JSON.stringify(issueResponse), { status: 200 });
+      }
+      if (call.url.includes(`/repos/${REPO}/issues/322/comments`)) {
+        return new Response(JSON.stringify(comments), { status: 200 });
+      }
+      throw new Error(`unexpected ${call.url}`);
+    },
+  });
+  const response = await handleRequest(
+    new Request(`${WORKER_ORIGIN}/v1/feedback/322`, {
+      headers: { "CF-Connecting-IP": "203.0.113.90", ...(await tokenHeader(322)) },
+    }),
+    env,
+    new FakeCtx(),
+    runtime,
+  );
+  assert.equal(response.status, 200);
+  const json = await response.json() as Record<string, any>;
+  assert.deepEqual(json.replies, [
+    { body: "测试恢复\n第二行保留", created_at: "2026-12-21T02:00:00Z" },
+    { body: "维护者文字回复", created_at: "2026-12-21T03:00:00Z" },
+    { body: "协作者文字回复", created_at: "2026-12-21T04:00:00Z" },
+    { body: "旧前缀回复\n第二行", created_at: "2026-12-21T05:00:00Z" },
+    { body: "回复：仅剥离一层", created_at: "2026-12-21T06:00:00Z" },
+  ]);
+  const serialized = JSON.stringify(json);
+  for (const hidden of [
+    "仓主备注",
+    "全角冒号内部备注",
+    "半角冒号内部备注",
+    "带回复前缀的内部备注",
+    "带回复前缀的方括号内部备注",
+    "OWNER bot 评论",
+    "MEMBER bot 评论",
+    "普通用户评论",
+    "冒充官方",
+    "缺少关联身份",
+  ]) {
+    assert.ok(!serialized.includes(hidden), `不应同步：${hidden}`);
+  }
 });
 
 test("status maps all four GitHub status labels with safe fallback", async () => {
@@ -728,7 +949,6 @@ test("user description cannot forge controlled image markers or mention users", 
   const response = await createFeedbackRequest(env, runtime, {
     description: "@alice/team 看这里\n<!-- fullfold:images:start -->\n![伪造](https://evil.example.com/fake.png)\n<!-- fullfold:images:end -->",
     screenshots: [],
-    diagnostics: null,
   });
   assert.equal(response.status, 201);
   const payload = JSON.parse(String(calls[0].body)) as { title: string; body: string };

@@ -358,7 +358,6 @@ impl AppView {
             self.collection.content_w
         };
         let pane_w = self.reader_pane_base_width();
-        let controls = crate::platform::caps::topbar_right_inset(14.0);
         const TYPO_POPOVER_W: f32 = 316.0;
         let pane_left = sidebar + feed;
         let btn_anchor = self
@@ -367,13 +366,11 @@ impl AppView {
             .get_visible("rp:typo", self.viewport_w, vh);
         let (desired_x, desired_y) = if let Some(r) = btn_anchor {
             (r.right() - pane_left - TYPO_POPOVER_W, r.bottom() + 6.0)
+        } else if let Some(wx) = self.navigation.typo_anchor_x {
+            (wx - pane_left - TYPO_POPOVER_W + 18.0, 56.0)
         } else {
-            let x = self
-                .navigation
-                .typo_anchor_x
-                .map(|wx| wx - pane_left - TYPO_POPOVER_W + 18.0)
-                .unwrap_or_else(|| pane_w - controls - 90.0 - TYPO_POPOVER_W);
-            (x, 56.0)
+            // 与顶栏同源：只扣排版按钮到阅读区右缘的真实偏移，不重复扣窗口控制区。
+            (pane_w - self.navigation.reader_typo_right_inset - TYPO_POPOVER_W, 56.0)
         };
         let view = crate::overlay_pos::Rect::new(
             0.0,
@@ -615,52 +612,11 @@ impl AppView {
             .border_color(p.divider)
             .children(rows);
 
-        let open_set_h = self.hover_value("rp:typo:settings");
-        let settings_row = h_flex()
-            .id("rp:typo:settings")
-            .w_full()
-            .h(px(29.))
-            .px(px(4.))
-            .mt(px(1.))
-            .justify_between()
-            .items_center()
-            .rounded(px(crate::palette::RADIUS_CHIP))
-            .bg(alpha_mul(s.hover, open_set_h))
-            .cursor_pointer()
-            .child(
-                h_flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .child(icon_el(
-                        IconName::Settings,
-                        14.,
-                        crate::palette::mix(s.text2, s.text_strong, open_set_h),
-                    ))
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(crate::palette::mix(s.text2, s.text_strong, open_set_h))
-                            .child(crate::i18n::t("阅读器设置")),
-                    ),
-            )
-            .child(icon_el(IconName::ChevronRight, 12., s.text3))
-            .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                this.set_hover_target("rp:typo:settings", if *h { 1. } else { 0. });
-                cx.notify();
-            }))
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                if let Some(c) = &mut this.clip_reader {
-                    c.typography_open = false;
-                }
-                this.open_settings(crate::ui::settings_modal::SettingsTab::Reader, cx);
-            }));
-
         let content = v_flex()
             .w_full()
             .gap(px(5.))
             .child(header)
-            .child(card)
-            .child(settings_row);
+            .child(card);
 
         // 浅灰圆角外壳（modal_bg）+ 白卡分组；滚动视口只包内容，外壳圆角与阴影不被裁平。
         let panel = v_flex()

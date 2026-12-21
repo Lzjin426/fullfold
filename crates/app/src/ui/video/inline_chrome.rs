@@ -628,7 +628,7 @@ pub(crate) fn render_video_host_bar(
     bar
 }
 
-/// 正文静态封面态下方的信息行（沿用既有比例/体积/放大/`···` 入口；不叠第二条控制条）。
+/// 正文静态封面态下方的信息行（比例/体积/`···` 菜单入口；不叠第二条控制条）。
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_idle_video_info_bar(
     p: Palette,
@@ -637,7 +637,6 @@ pub(crate) fn render_idle_video_info_bar(
     is_first_video: bool,
     bytes: u64,
     ratio_tag: &'static str,
-    supported: bool,
     bar_w: f32,
     weak: WeakEntity<AppView>,
 ) -> Div {
@@ -654,29 +653,6 @@ pub(crate) fn render_idle_video_info_bar(
     };
 
     let mut actions = h_flex().items_center().gap(px(10.));
-
-    if supported {
-        let (weak_lb, lid, lvid) = (weak.clone(), item_id.clone(), vid.to_string());
-        actions = actions.child(
-            div()
-                .id(ElementId::Name(format!("rv:zoom:{item_id}:{vid}").into()))
-                .relative()
-                .when_some(
-                    super::dev_probe(&format!("rv:zoom:{item_id}:{vid}")),
-                    |d, probe| d.child(probe),
-                )
-                .cursor_pointer()
-                .hover(|s| s.text_color(p.text))
-                .child(crate::i18n::t("放大"))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(move |_, _, cx| {
-                    let _ = weak_lb.update(cx, |app, cx| {
-                        app.open_video_lightbox(lid.clone(), lvid.clone(), None, cx);
-                    });
-                }),
-        );
-    }
 
     let (weak_menu, mid, mvid) = (weak, item_id.clone(), vid.to_string());
     actions = actions.child(

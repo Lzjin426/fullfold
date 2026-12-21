@@ -32,6 +32,10 @@ impl AppView {
             self.video.resume_sec.insert((item_id.clone(), video_id.clone()), s);
         }
         self.dismiss_transient_overlays();
+        // 进入灯箱后标注编辑由页内 `#ffnote` 承担，收起既有 GPUI 编辑框并保留草稿。
+        self.close_media_note_editor_stash(cx);
+        self.media_notes.pending_pen_capture = None;
+        self.media_notes.reset_video_overlay_runtime();
         self.video.lightbox = Some((item_id.clone(), video_id.clone()));
         self.video.activate_video(item_id, video_id);
         self.notify_reader_text_view(cx);
@@ -53,6 +57,8 @@ impl AppView {
             .get(&(item_id.clone(), video_id.clone()))
             .copied()
             .filter(|s| *s > 0.05);
+        // 恢复正文原位续播，页内标注浮层随之隐藏、归还焦点并接纳迟到暂存。
+        self.teardown_video_lightbox_overlay(Some((item_id.clone(), video_id.clone())));
         self.video.active_video = Some((item_id.clone(), video_id.clone()));
         self.video.last_active_video = Some((item_id, video_id));
         self.video.active_video_resume_sec = resume;
@@ -79,16 +85,27 @@ impl AppView {
             item_id.clone(),
             video_id.clone(),
         );
-        let target_current = self.media_notes_current_target().as_ref() == Some(&target);
-        let panel_open = target_current && self.media_notes.panel_open_for(&target);
-        let editor_open = target_current
+        let overlay_usable = self.video_overlay_target_usable(&target);
+        let gpui_editor_was_open = overlay_usable
             && self
                 .media_notes
                 .editor
                 .as_ref()
                 .is_some_and(|editor| editor.target == target);
-        // 统一版式避让：顶部 60px 给关闭键，右侧给标注面板，底部给编辑浮卡；
-        // 视频面板始终落在剩余区域内，原生 WebView 不再压住任何 GPUI 浮层。
+        if gpui_editor_was_open {
+            // 页面就绪接管前把 GPUI 草稿落回草稿表，避免隐藏编辑框残留旧文本覆盖页内输入。
+            self.close_media_note_editor_stash(cx);
+        }
+        let target_current = self.media_notes_current_target().as_ref() == Some(&target);
+        // 仅页内浮层真正就绪时全画幅；未就绪/失败态恢复原 GPUI 面板/编辑浮卡布局兜底。
+        let panel_open = !overlay_usable && target_current && self.media_notes.panel_open_for(&target);
+        let editor_open = !overlay_usable
+            && target_current
+            && self
+                .media_notes
+                .editor
+                .as_ref()
+                .is_some_and(|editor| editor.target == target);
         const SAFE_TOP: f32 = 60.0;
         const EDGE_MARGIN: f32 = 16.0;
         const BAR_H: f32 = 38.0;
@@ -327,6 +344,12 @@ impl AppView {
         } else {
             crate::palette::alpha_mul(rgb(0x131821).into(), 0.22)
         };
+        // 在灯箱渲染时同步页内标注浮层（走 JS 命令通道，不改 VideoPage，不重载视频）。
+        self.sync_video_notes_overlay();
+        if gpui_editor_was_open {
+            // 用户此前已在 GPUI 兜底编辑：页面就绪后直接接续进入页内编辑器。
+            self.snapshot_webview.eval_video_cmd("overlay:add");
+        }
         Some(
             modal_shell::frame()
                 .id("vlb:backdrop")
