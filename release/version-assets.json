@@ -46,12 +46,11 @@
     "scripts/version_assets.py",
     "services/telemetry-worker/test/worker.test.ts",
     "docs/RELEASE-NOTES.md",
-    "website/changelog.html",
     "crates/app/tests/unit/whats_new_tests.rs",
     "crates/app/tests/unit/feedback_tests.rs",
     "services/feedback-worker/test/worker.test.ts"
   ],
-  "scan_note": "website/changelog.html 保留各版历史记录，不随发版替换；THIRD_PARTY.md / package-lock.json 为第三方依赖版本号；extension-version.json 中的桌面版本号仅用于标识历史发布资产；update_install.rs / tests/update.rs / lib.rs（devtools 更新场景样例）/ tests/unit/update_flow_tests.rs / version.rs / version_assets.py 为更新与规则单测夹具；services/telemetry-worker/test/worker.test.ts 为更新检查聚合测试夹具；crates/app/tests/unit/feedback_tests.rs 为反馈日志/工单版本样例夹具，services/feedback-worker/test/worker.test.ts 为反馈 worker 工单正文版本样例夹具——都不是 Fullfold 版本资产；docs/RELEASE-NOTES.md 为更新文案分类模板示例，crates/app/tests/unit/whats_new_tests.rs 为版本更新单测夹具",
+  "scan_note": "THIRD_PARTY.md / package-lock.json 为第三方依赖版本号；extension-version.json 中的桌面版本号仅用于标识历史发布资产；update_install.rs / tests/update.rs / lib.rs（devtools 更新场景样例）/ tests/unit/update_flow_tests.rs / version.rs / version_assets.py 为更新与规则单测夹具；services/telemetry-worker/test/worker.test.ts 为更新检查聚合测试夹具；crates/app/tests/unit/feedback_tests.rs 为反馈日志/工单版本样例夹具，services/feedback-worker/test/worker.test.ts 为反馈 worker 工单正文版本样例夹具——都不是 Fullfold 版本资产；docs/RELEASE-NOTES.md 为更新文案分类模板示例，crates/app/tests/unit/whats_new_tests.rs 为版本更新单测夹具",
   "off_repo": "docs/RELEASE-ASSETS.md",
   "usage": "python scripts/version_assets.py --check 门禁检查；--set x.y.z 一条命令同步 Cargo.toml/Cargo.lock/fullfold.iss/README 双份/whats_new；扩展与技能包不联动"
 }
