@@ -553,6 +553,13 @@ mod app {
 #[cfg(target_family = "wasm")]
 impl crate::AppView {
     pub(crate) fn close_apple_compare_windows(&mut self, _cx: &mut gpui_kit::Context<Self>) {}
+    pub(crate) fn block_apple_compare_windows(
+        &mut self,
+        _block: crate::ui::compare_window::apple::CompareAppleBlock,
+        _cx: &mut gpui_kit::Context<Self>,
+    ) {
+    }
+    pub(crate) fn retry_verifying_apple_compare(&mut self, _cx: &mut gpui_kit::Context<Self>) {}
     pub(crate) fn sync_compare_apple_after_scan(
         &mut self,
         _present_ids: &std::collections::HashSet<String>,

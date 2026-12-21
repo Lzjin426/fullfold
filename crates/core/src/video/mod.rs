@@ -46,6 +46,7 @@ use crate::backend::Fullfold;
 use crate::model::{ItemJson, effective_videos, read_item_json, write_item_json};
 #[cfg(not(target_family = "wasm"))]
 use crate::staging::StagedItem;
+#[cfg(not(target_family = "wasm"))]
 use crate::util::{atomic_write, item_dir, ms_to_rfc3339, new_id, now_ms, rfc3339_to_ms};
 #[cfg(not(target_family = "wasm"))]
 use crate::{article, capture};
