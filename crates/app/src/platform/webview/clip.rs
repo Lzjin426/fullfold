@@ -104,6 +104,47 @@ fn push_clip_piece(
     }
 }
 
+/// 父视图坐标（左上原点逻辑点）换算成 AppKit 父视图 frame 的 y（未翻转父视图为左下原点）。
+#[doc(hidden)]
+pub fn parent_frame_origin_y(
+    origin_y: f64,
+    height: f64,
+    parent_height: f64,
+    parent_flipped: bool,
+) -> f64 {
+    if parent_flipped {
+        origin_y
+    } else {
+        parent_height - origin_y - height
+    }
+}
+
+/// 物理裁剪矩形（相对 WebView 左上角、物理像素）换算为 CALayer mask 子层 frame（点）。
+/// `layer_flipped` 取目标 layer 实际 `geometryFlipped`：翻转层沿用左上原点，否则换算成左下原点。
+#[doc(hidden)]
+pub fn layer_mask_piece_frame(
+    rect: (i32, i32, u32, u32),
+    scale: f32,
+    layer_height: f64,
+    layer_flipped: bool,
+) -> (f64, f64, f64, f64) {
+    let scale = if scale.is_finite() && scale > 0.0 {
+        scale as f64
+    } else {
+        1.0
+    };
+    let x = rect.0 as f64 / scale;
+    let y = rect.1 as f64 / scale;
+    let w = rect.2 as f64 / scale;
+    let h = rect.3 as f64 / scale;
+    let y = if layer_flipped {
+        y
+    } else {
+        layer_height - y - h
+    };
+    (x, y, w, h)
+}
+
 /// 把相对 WebView 左上角的物理裁剪矩形换算为逻辑命中区（macOS 命中测试共用）。
 #[doc(hidden)]
 pub fn local_hit_rects(rects: &[(i32, i32, u32, u32)], scale: f32) -> Vec<LogicalRect> {

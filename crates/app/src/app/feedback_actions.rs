@@ -254,7 +254,33 @@ mod desktop {
             cx.notify();
         }
 
-        /// 拖入外部图片文件（文件管理器 / 浏览器等）：校验、生成预览并加入草稿附件。
+        /// 点击上传区弹出原生多选图片选择器；与拖拽共用同一整批校验/读取入口与竞态保护。
+        pub(crate) fn feedback_pick_screenshots(
+            &mut self,
+            window: &mut Window,
+            cx: &mut Context<Self>,
+        ) {
+            if !self.feedback.begin_attachment_pick() {
+                cx.notify();
+                return;
+            }
+            cx.notify();
+            let picker = crate::pick::feedback_images(window);
+            cx.spawn(async move |this, cx| {
+                let paths = picker.await;
+                let _ = this.update(cx, |this, cx| {
+                    this.feedback.finish_attachment_pick();
+                    if !paths.is_empty() {
+                        this.feedback_add_dropped_screenshots(paths, cx);
+                    } else {
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
+
+        /// 拖入或选择外部图片文件：校验、生成预览并加入草稿附件。
         pub(crate) fn feedback_add_dropped_screenshots(
             &mut self,
             paths: Vec<std::path::PathBuf>,
@@ -323,8 +349,8 @@ mod desktop {
         }
 
         pub(crate) fn feedback_submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-            // 附件仍在读取时禁止提交，避免提交快照与异步读取完成互相竞态。
-            if self.feedback.attachment_busy {
+            // 附件仍在读取或系统选图弹窗尚未返回时禁止提交，避免竞态。
+            if self.feedback.attachment_working() {
                 cx.notify();
                 return;
             }
@@ -490,6 +516,15 @@ mod web {
 
         pub(crate) fn feedback_set_kind(&mut self, kind: FeedbackKind, cx: &mut Context<Self>) {
             self.feedback.kind = kind;
+            cx.notify();
+        }
+
+        pub(crate) fn feedback_pick_screenshots(
+            &mut self,
+            _window: &mut Window,
+            cx: &mut Context<Self>,
+        ) {
+            // 网页演示没有本地文件系统与原生文件选择器：占位空实现，不 panic。
             cx.notify();
         }
 

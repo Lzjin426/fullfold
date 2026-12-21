@@ -119,8 +119,20 @@ Object.assign(video, {
   currentTime: 2.4, duration: 10, paused: true, ended: false, readyState: 1,
   volume: 1, muted: false, playbackRate: 1, videoWidth: 640, videoHeight: 360,
   clientWidth: 640, clientHeight: 360, playCalls: 0, pauseCalls: 0,
-  play() { this.playCalls += 1; this.paused = false; this.ended = false; return Promise.resolve(); },
-  pause() { this.pauseCalls += 1; this.paused = true; },
+  play() {
+    this.playCalls += 1;
+    const wasPaused = this.paused;
+    this.paused = false;
+    this.ended = false;
+    if (wasPaused) invoke(this, 'play', makeEvent(this, {}));
+    return Promise.resolve();
+  },
+  pause() {
+    this.pauseCalls += 1;
+    const wasPlaying = !this.paused;
+    this.paused = true;
+    if (wasPlaying) invoke(this, 'pause', makeEvent(this, {}));
+  },
   getBoundingClientRect() { return { top: 0, left: 0, width: 640, height: 360 }; },
 });
 const wrap = new El('div', 'wrap');
@@ -438,3 +450,162 @@ assert.strictEqual(note.hidden, false, '仍保持浮层打开');
 assert.strictEqual(ofType('video-note-close').length, 0);
 assert.strictEqual(ofType('video-close-lightbox').length, 0);
 assert.ok(ofType('video-note-stash').some((m) => m.text === '编辑中'));
+
+
+// ---- 标注编辑自动暂停/恢复：只恢复“因编辑自动暂停且用户未手动改状态”的播放 ----
+function closeOverlayForReset() {
+  window.__ffVideoCmd('overlay:0');
+  assert.strictEqual(note.hidden, true, '重置前应关闭浮层');
+}
+function openOverlayForTest() {
+  window.__ffNoteSync(payload([n1, n2]), 7);
+  window.__ffVideoCmd('overlay:1');
+  assert.strictEqual(note.hidden, false, '浮层应打开');
+}
+
+// 1) 播放中进入新增：自动暂停并打标；保存失败留在编辑保留标记；保存成功自动恢复一次。
+closeOverlayForReset();
+openOverlayForTest();
+video.paused = false; video.ended = false; video.playCalls = 0; video.pauseCalls = 0;
+messages.length = 0;
+window.__ffVideoCmd('overlay:add');
+assert.strictEqual(ids['ffnote-editor'].hidden, false);
+assert.strictEqual(video.paused, true, '进入新增编辑必须暂停播放中的视频');
+assert.strictEqual(video.pauseCalls, 1);
+assert.strictEqual(window.__ffNoteState().pausedForEdit, true, '自动暂停必须打标');
+ids['ffnote-input'].value = '自动暂停后保存';
+ids['ffnote-save'].click();
+const autoAdd1 = last('video-note-add');
+window.__ffNoteResult(autoAdd1.op_id, false, '模拟保存失败', 7);
+assert.strictEqual(ids['ffnote-editor'].hidden, false, '保存失败留在编辑态');
+assert.strictEqual(video.paused, true, '保存失败保持暂停');
+assert.strictEqual(video.playCalls, 0, '保存失败不得提前恢复播放');
+assert.strictEqual(window.__ffNoteState().pausedForEdit, true, '保存失败必须保留自动暂停标记');
+ids['ffnote-save'].click();
+const autoAdd2 = last('video-note-add');
+window.__ffNoteResult(autoAdd2.op_id, true, '', 7);
+assert.strictEqual(ids['ffnote-editor'].hidden, true);
+assert.strictEqual(video.paused, false, '保存成功应自动恢复播放');
+assert.strictEqual(video.playCalls, 1, '只能恢复一次');
+assert.strictEqual(window.__ffNoteState().pausedForEdit, false, '恢复后清除标记');
+
+// 2) 原本手动暂停：编辑不打标，取消/关闭浮层都绝不强制播放。
+closeOverlayForReset();
+openOverlayForTest();
+video.paused = true; video.ended = false; video.playCalls = 0; video.pauseCalls = 0;
+window.__ffVideoCmd('overlay:add');
+assert.strictEqual(video.paused, true);
+assert.strictEqual(video.pauseCalls, 1);
+assert.strictEqual(window.__ffNoteState().pausedForEdit, false, '原本已暂停不得打自动暂停标');
+ids['ffnote-input'].value = '原本暂停后取消';
+ids['ffnote-cancel'].click();
+assert.strictEqual(ids['ffnote-editor'].hidden, true);
+assert.strictEqual(video.paused, true, '取消编辑后保持暂停');
+assert.strictEqual(video.playCalls, 0, '原本暂停的视频绝不能被强制播放');
+// 关闭浮层路径同样不强制播放。
+window.__ffVideoCmd('overlay:add');
+assert.strictEqual(window.__ffNoteState().pausedForEdit, false);
+ids['ffnote-input'].value = '原本暂停后关浮层';
+window.__ffVideoCmd('overlay:0');
+assert.strictEqual(note.hidden, true);
+assert.strictEqual(video.paused, true);
+assert.strictEqual(video.playCalls, 0, '关闭浮层也不得强制播放原本暂停的视频');
+
+// 3) 编辑中用户手动播放/暂停会清标记，退出编辑不再自动改变播放状态。
+closeOverlayForReset();
+openOverlayForTest();
+video.paused = false; video.ended = false; video.playCalls = 0; video.pauseCalls = 0;
+window.__ffVideoCmd('overlay:add');
+assert.strictEqual(video.paused, true);
+assert.strictEqual(window.__ffNoteState().pausedForEdit, true);
+window.__ffVideoCmd('toggle');
+assert.strictEqual(video.paused, false, '编辑中允许用户手动播放');
+assert.strictEqual(video.playCalls, 1);
+assert.strictEqual(window.__ffNoteState().pausedForEdit, false, '手动播放必须清自动暂停标记');
+ids['ffnote-input'].value = '编辑中手动播放';
+ids['ffnote-save'].click();
+const manualPlaySave = last('video-note-add');
+window.__ffNoteResult(manualPlaySave.op_id, true, '', 7);
+assert.strictEqual(video.paused, false);
+assert.strictEqual(video.playCalls, 1, '退出编辑不得多播放一次');
+// 手动播放后再手动暂停：退出编辑不得恢复。
+closeOverlayForReset();
+openOverlayForTest();
+video.paused = false; video.ended = false; video.playCalls = 0; video.pauseCalls = 0;
+window.__ffVideoCmd('overlay:add');
+assert.strictEqual(window.__ffNoteState().pausedForEdit, true);
+window.__ffVideoCmd('toggle');
+assert.strictEqual(window.__ffNoteState().pausedForEdit, false);
+window.__ffVideoCmd('pause');
+assert.strictEqual(video.paused, true);
+assert.strictEqual(window.__ffNoteState().pausedForEdit, false);
+ids['ffnote-input'].value = '编辑中手动暂停';
+ids['ffnote-save'].click();
+const manualPauseSave = last('video-note-add');
+window.__ffNoteResult(manualPauseSave.op_id, true, '', 7);
+assert.strictEqual(video.paused, true, '用户手动暂停后退出编辑保持暂停');
+assert.strictEqual(video.playCalls, 1, '不得自动恢复播放');
+
+// 4) 编辑中聚焦输入框且视频正在播放：自动暂停并打标，退出后恢复。
+closeOverlayForReset();
+openOverlayForTest();
+video.paused = true; video.ended = false; video.playCalls = 0; video.pauseCalls = 0;
+window.__ffVideoCmd('overlay:add'); // 原本暂停，不打标
+assert.strictEqual(window.__ffNoteState().pausedForEdit, false);
+video.play(); // 编辑中用户手动播放
+assert.strictEqual(video.paused, false);
+assert.strictEqual(window.__ffNoteState().pausedForEdit, false);
+dispatch(ids['ffnote-input'], 'focus', {});
+assert.strictEqual(video.paused, true, '编辑中聚焦输入框应暂停正在播放的视频');
+assert.strictEqual(window.__ffNoteState().pausedForEdit, true, '聚焦输入框触发的暂停要打标');
+assert.strictEqual(video.playCalls, 1);
+ids['ffnote-input'].value = '聚焦自动暂停';
+ids['ffnote-save'].click();
+const focusSave = last('video-note-add');
+window.__ffNoteResult(focusSave.op_id, true, '', 7);
+assert.strictEqual(video.paused, false);
+assert.strictEqual(video.playCalls, 2, '退出编辑恢复一次播放');
+assert.strictEqual(window.__ffNoteState().pausedForEdit, false);
+
+// 5) 多轮进入/退出：新增/编辑/关闭浮层均能按规则恢复且不叠加播放。
+closeOverlayForReset();
+openOverlayForTest();
+video.paused = false; video.ended = false; video.playCalls = 0;
+for (let round = 0; round < 2; round++) {
+  window.__ffVideoCmd('overlay:add');
+  assert.strictEqual(video.paused, true);
+  assert.strictEqual(window.__ffNoteState().pausedForEdit, true);
+  dispatch(ids['ffnote-input'], 'keydown', { key: 'Escape', ctrlKey: false, metaKey: false, isComposing: false });
+  assert.strictEqual(ids['ffnote-editor'].hidden, true);
+  assert.strictEqual(video.paused, false, 'Esc 退出编辑应恢复播放');
+  assert.strictEqual(window.__ffNoteState().pausedForEdit, false);
+}
+assert.strictEqual(video.playCalls, 2, '两轮编辑各恢复一次');
+// 关闭浮层（编辑中）同样恢复一次。
+window.__ffVideoCmd('overlay:add');
+assert.strictEqual(video.paused, true);
+assert.strictEqual(window.__ffNoteState().pausedForEdit, true);
+ids['ffnote-input'].value = '关浮层草稿';
+window.__ffVideoCmd('overlay:0');
+assert.strictEqual(note.hidden, true);
+assert.strictEqual(video.paused, false, '编辑中关闭浮层回观看应恢复播放');
+assert.strictEqual(video.playCalls, 3);
+assert.strictEqual(window.__ffNoteState().pausedForEdit, false);
+
+// 6) 关闭视频灯箱的 teardown：冲刷草稿/收起编辑，但绝不自动恢复播放。
+openOverlayForTest();
+video.paused = false; video.ended = false; video.playCalls = 0;
+window.__ffVideoCmd('overlay:add');
+assert.strictEqual(video.paused, true);
+assert.strictEqual(window.__ffNoteState().pausedForEdit, true);
+ids['ffnote-input'].value = '灯箱关闭草稿';
+dispatch(ids['ffnote-input'], 'input', {});
+messages.length = 0;
+window.__ffVideoCmd('overlay:teardown');
+assert.strictEqual(note.hidden, true, 'teardown 关闭浮层');
+assert.strictEqual(ids['ffnote-editor'].hidden, true, 'teardown 收起编辑框');
+assert.strictEqual(video.paused, true, 'teardown 不得恢复播放');
+assert.strictEqual(video.playCalls, 0, '灯箱销毁后绝不自动 play');
+assert.strictEqual(window.__ffNoteState().pausedForEdit, false, 'teardown 必须清标记');
+assert.ok(ofType('video-note-stash').some((m) => m.text === '灯箱关闭草稿'), 'teardown 仍须暂存草稿');
+assert.ok(ofType('video-note-editing').some((m) => m.editing === false), 'teardown 上报编辑结束');

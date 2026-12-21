@@ -437,7 +437,7 @@ function savePrefs(){{
   ipc({{type:'video-prefs',volume:vol,muted:muted,rate_x100:rate}});
 }}
 function applyResume(){{if(sought||!(resumeSec>0.05))return;sought=true;try{{if(!isFinite(v.duration)||resumeSec<Math.max(0,v.duration-0.5))v.currentTime=resumeSec;}}catch(e){{}}}}
-function togglePlay(){{if(v.paused){{v.play().catch(function(){{}});}}else{{v.pause();}}}}
+function togglePlay(){{if(typeof ffnClearEditPause==='function')ffnClearEditPause();if(v.paused){{v.play().catch(function(){{}});}}else{{v.pause();}}}}
 // 容器已按物理像素围绕真实比例贴合；仅剩亚像素取整误差时直接铺满避免 contain 留出底色细线，
 // 极端比例（例如元数据钳制）仍保留 contain 不裁切真实画面。
 function syncFit(){{
@@ -490,11 +490,12 @@ var ffnGen={generation};
 {overlay_js}
 window.__ffVideoCmd=function(cmd){{
   if(cmd==='toggle')togglePlay();
-  else if(cmd==='pause'){{v.pause();sendProg(true);}}
+  else if(cmd==='pause'){{if(typeof ffnClearEditPause==='function')ffnClearEditPause();v.pause();sendProg(true);}}
   else if(cmd.indexOf('pausecap:')===0){{
     var id=parseFloat(cmd.slice(9));
     if(isFinite(id)&&id>=0&&Math.floor(id)===id){{
       // 无论此前是否已暂停都立即回传精确 currentTime；真实 0 秒同样有效。
+      if(typeof ffnClearEditPause==='function')ffnClearEditPause();
       v.pause();
       postPauseCapture(id);
     }}
@@ -506,7 +507,8 @@ window.__ffVideoCmd=function(cmd){{
   else if(cmd==='mute')toggleMute();
   else if(cmd==='speed')cycleSpd();
   else if(cmd==='overlay:1')ffnOpen();
-  else if(cmd==='overlay:0')ffnClose();
+  else if(cmd==='overlay:0')ffnClose(false);
+  else if(cmd==='overlay:teardown')ffnClose(true);
   else if(cmd==='overlay:add')ffnAddClick();
   else if(cmd.indexOf('overlay:flush:')===0){{
     var fid=parseFloat(cmd.slice(14));

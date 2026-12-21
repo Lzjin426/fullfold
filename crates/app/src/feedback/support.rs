@@ -1,4 +1,4 @@
-//! 反馈模块的宿主适配：本地追踪存储路径与截图静态预览。
+//! 反馈模块的宿主适配：本地追踪存储路径与图片静态预览。
 
 use std::path::PathBuf;
 
@@ -23,7 +23,7 @@ pub(crate) fn save_store(store: &FeedbackStore) {
     }
 }
 
-/// 把截图字节解码为有界静态 PNG 预览（缩到 480×360 内，避免直连动图原件）。
+/// 把图片字节解码为有界静态 PNG 预览（缩到 480×360 内，避免直连动图原件）。
 #[cfg(not(target_family = "wasm"))]
 pub(crate) fn preview_png(bytes: &[u8]) -> Option<Vec<u8>> {
     let decoded = image::load_from_memory(bytes).ok()?;

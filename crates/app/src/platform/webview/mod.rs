@@ -45,14 +45,18 @@ use std::sync::{Arc, RwLock};
 use web_time::Instant;
 
 #[allow(unused_imports)]
-pub use clip::{hit_region_contains, local_hit_rects, merge_clip_rects};
+pub use clip::{
+    hit_region_contains, layer_mask_piece_frame, local_hit_rects, merge_clip_rects,
+    parent_frame_origin_y,
+};
 pub use freeze::{
     evaluate_inline_video_guard, idle_expired, inline_video_clip_rect,
     inline_video_needs_followup_frame, install_verdict, intersect_logical_rects,
-    should_render_reader_hover_tip, should_show_webview, subtract_logical_rects, video_load_gate,
-    video_mount_changed, AppliedState, FreezeController, FreezeJob, FreezeOutcome, FreezeStep,
-    FrozenBackdrop, InlineVideoGuard, InstallVerdict, LogicalRect, OcclusionInput,
-    ScrollViewportProbe, SyncActions, VideoLoadGate, VideoViewportProbe,
+    local_clip_rects, physical_rect, should_render_reader_hover_tip, should_show_webview,
+    subtract_logical_rects, video_load_gate, video_mount_changed, AppliedState, FreezeController,
+    FreezeJob, FreezeOutcome, FreezeStep, FrozenBackdrop, InlineVideoGuard, InstallVerdict,
+    LogicalRect, OcclusionInput, ScrollViewportProbe, SyncActions, VideoLoadGate,
+    VideoViewportProbe,
 };
 #[allow(unused_imports)]
 pub(crate) use freeze::{FREEZE_CAPTURE_TIMEOUT, IDLE_REAP_AFTER};
@@ -91,7 +95,6 @@ pub use links::{
     SnapshotOpenAction, SnapshotOpenMessage,
 };
 
-use freeze::{local_clip_rects, physical_rect};
 
 /// 跨端原生 WebView 后端统一契约（macOS / Windows / stub 全部实现）。
 pub(crate) trait NativeWebView {

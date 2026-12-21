@@ -127,7 +127,7 @@ jobs:
     timeout-minutes: 60
     env:
       MACOSX_DEPLOYMENT_TARGET: "13.0"
-      # 意见反馈 Worker 地址（公开地址，非密钥）；未配置仓库变量时留空，客户端显示「反馈服务暂未配置」。
+      # 意见反馈 Worker 地址（公开地址，非密钥）；非空仓库变量可覆盖，留空时 release/dist 构建使用默认公开地址。
       FULLFOLD_FEEDBACK_ENDPOINT: ${{ vars.FULLFOLD_FEEDBACK_ENDPOINT }}
     steps:
       - uses: actions/checkout@v4

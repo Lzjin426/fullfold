@@ -189,3 +189,15 @@ fn newer_activation_or_cancel_invalidates_previous_candidate_read() {
     assert!(state.reading.is_none());
     assert!(!state.finish_candidate_read(again));
 }
+
+#[::core::prelude::v1::test]
+fn clipboard_prompt_exclude_rect_matches_right_anchored_card_geometry() {
+    let wide = crate::ui::clipboard_prompt::clipboard_prompt_exclude_rect(1200.0, false);
+    assert_eq!(wide, crate::platform::webview::LogicalRect::new(764.0, 54.0, 420.0, 86.0));
+    let narrow = crate::ui::clipboard_prompt::clipboard_prompt_exclude_rect(360.0, false);
+    assert_eq!(narrow, crate::platform::webview::LogicalRect::new(8.0, 54.0, 336.0, 86.0));
+    let failed = crate::ui::clipboard_prompt::clipboard_prompt_exclude_rect(1200.0, true);
+    assert_eq!(failed.x, wide.x);
+    assert_eq!(failed.w, wide.w);
+    assert!(failed.h > wide.h, "失败态含错误行需更高排除矩形");
+}

@@ -1,4 +1,4 @@
-//! 设置 → 意见反馈：提交表单、成功回执与「我的反馈」列表（状态标签 / 官方回复 / 截图）。
+//! 设置 → 意见反馈：提交表单、成功回执与「我的反馈」列表（状态标签 / 官方回复 / 图片）。
 
 use std::sync::Arc;
 
@@ -65,7 +65,7 @@ impl AppView {
         let desc_len = self.feedback.description.chars().count();
         let over_limit = desc_len > MAX_DESCRIPTION_CHARS;
         let attachment_error = self.feedback.attachment_error;
-        let attachment_busy = self.feedback.attachment_busy;
+        let attachment_busy = self.feedback.attachment_working();
         let attachments: Vec<(Option<Arc<Image>>, String, String)> = self
             .feedback
             .attachments
@@ -175,7 +175,7 @@ impl AppView {
             );
         }
 
-        // ---- 截图（拖拽传图：0～3 张，超限拦截；子区域 on_drop 阻止冒泡到根窗口） ----
+        // ---- 图片（拖拽或点击多选：0～3 张，整批校验；子区域 on_drop/on_click 阻止冒泡到根窗口） ----
         let at_limit = attachment_count >= MAX_SCREENSHOTS;
         let drop_enabled = !at_limit && !attachment_busy && !submitting;
         let accent = p.accent;
@@ -183,16 +183,19 @@ impl AppView {
         let drop_title = if attachment_busy {
             crate::i18n::t("读取中…").to_string()
         } else if at_limit {
-            crate::i18n::t("最多上传 3 张截图").to_string()
+            crate::i18n::t("最多上传 3 张图片").to_string()
         } else {
-            crate::i18n::t("拖拽截图到这里").to_string()
+            crate::i18n::t("拖拽图片到这里，或点击选择图片").to_string()
         };
         let drop_hint = if attachment_busy {
             crate::i18n::t("正在读取并校验图片…").to_string()
         } else if at_limit {
-            crate::i18n::t("可移除一张后继续拖入").to_string()
+            crate::i18n::t("可移除一张后继续添加").to_string()
         } else {
-            crate::i18n::t("支持 PNG、JPEG、WebP、GIF；可从文件管理器或浏览器拖入").to_string()
+            crate::i18n::t(
+                "支持 PNG、JPEG、WebP、GIF；可点击选择多张图片，或从文件管理器 / 浏览器拖入",
+            )
+            .to_string()
         };
         let drop_icon_color = if drop_enabled { accent } else { s.text3 };
         let drop_zone = v_flex()
@@ -221,12 +224,20 @@ impl AppView {
                 }
             })
             .on_drop(cx.listener(move |this, paths: &ExternalPaths, _window, cx| {
-                // 阻止事件冒泡到根窗口，避免把反馈截图误导入图库。
+                // 阻止事件冒泡到根窗口，避免把反馈图片误导入图库。
                 cx.stop_propagation();
                 this.interaction.drag_count = 0;
                 let paths = paths.paths().to_vec();
                 this.feedback_add_dropped_screenshots(paths, cx);
             }))
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                if !drop_enabled {
+                    return;
+                }
+                this.feedback_pick_screenshots(window, cx);
+            }))
+            .when(drop_enabled, |zone| zone.cursor_pointer())
             .child(icon_el(IconName::ImageUp, 20., drop_icon_color))
             .child(
                 div()
@@ -255,7 +266,7 @@ impl AppView {
                             .text_size(px(13.))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(s.text)
-                            .child(crate::i18n::t("截图")),
+                            .child(crate::i18n::t("图片")),
                     )
                     .child(
                         div()
@@ -274,7 +285,7 @@ impl AppView {
             let remove_hover = self.hover_value(&remove_key);
             let remove_fg = crate::palette::mix(s.text2, s.text_strong, remove_hover);
             let hover_id = remove_key.clone();
-            let tag = crate::i18n::tf("截图 {index}", &[("index", format!("{}", index + 1))]);
+            let tag = crate::i18n::tf("图片 {index}", &[("index", format!("{}", index + 1))]);
             let mut tile = h_flex()
                 .w_full()
                 .items_center()
@@ -332,7 +343,7 @@ impl AppView {
                         !submitting,
                     )
                     .child(icon_el(IconName::Trash, 12., remove_fg))
-                    .child(crate::i18n::t("移除截图"))
+                    .child(crate::i18n::t("移除图片"))
                     .on_hover(cx.listener(move |this, h: &bool, _, cx| {
                         this.set_hover_target(&hover_id, if *h { 1. } else { 0. });
                         cx.notify();
@@ -365,7 +376,7 @@ impl AppView {
             FeedbackSubmitState::Failed { error } => Some(error_message(error)),
             _ => None,
         };
-        // 读取附件期间禁止提交，避免提交快照与异步读取完成竞态。
+        // 读取附件或选图弹窗期间禁止提交，避免提交快照与异步读取完成竞态。
         let submit_enabled = submit_state.allows_submit() && !attachment_busy;
         let submit_hover = self.hover_value("set:fb:submit");
         let submit_label = if submitting {

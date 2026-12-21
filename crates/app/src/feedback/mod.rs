@@ -1,11 +1,12 @@
 //! 意见反馈：表单模型、校验、本地追踪存储与可测试的接口抽象。
 //!
-//! - 客户端只把用户填写的内容、所选截图、自动附带的软件版本与系统版本发给反馈 Worker；
-//!   不读取或上传图库内容、剪藏正文、本地文件路径或本地日志；截图原始文件名也不会发送。
+//! - 客户端只把用户填写的内容、所选图片、自动附带的软件版本与系统版本发给反馈 Worker；
+//!   不读取或上传图库内容、剪藏正文、本地文件路径或本地日志；图片原始文件名也不会发送。
 //! - 「我的反馈」只在本机配置目录的 `feedback.json` 保存 Issue 编号与不可猜测的追踪 token，
 //!   不建账号、不建数据库；旧版本无 token 的本地记录安全降级为不可查询提示。
-//! - Worker 地址通过 `FULLFOLD_FEEDBACK_ENDPOINT`（运行期或编译期）配置；未配置时返回
-//!   [`FeedbackError::NotConfigured`]，由界面给出温和提示而不是崩溃。
+//! - Worker 地址通过 `FULLFOLD_FEEDBACK_ENDPOINT`（运行期或编译期）配置；正式 release/dist
+//!   构建默认接通公开反馈服务，测试/开发未配置时返回 [`FeedbackError::NotConfigured`]，
+//!   由界面给出温和提示而不是崩溃。
 
 use std::path::{Path, PathBuf};
 
@@ -57,7 +58,7 @@ impl FeedbackKind {
     }
 }
 
-/// 允许上传的截图格式（按真实文件头识别，不信任扩展名）。
+/// 允许上传的图片格式（按真实文件头识别，不信任扩展名）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ImageKind {
     Png,
@@ -107,7 +108,7 @@ pub(crate) fn sniff_image_kind(bytes: &[u8]) -> Option<ImageKind> {
     None
 }
 
-/// 待上传截图（仅保存在内存；不携带原始本地路径或文件名）。
+/// 待上传图片（仅保存在内存；不携带原始本地路径或文件名）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Screenshot {
     pub bytes: Vec<u8>,
@@ -141,9 +142,9 @@ impl ValidationError {
         match self {
             Self::EmptyDescription => "请填写问题描述",
             Self::DescriptionTooLong => "问题描述过长（最多 8000 字）",
-            Self::TooManyScreenshots => "最多上传 3 张截图",
-            Self::ScreenshotEmpty => "所选截图文件为空",
-            Self::ScreenshotTooLarge => "单张截图不能超过 5 MB",
+            Self::TooManyScreenshots => "最多上传 3 张图片",
+            Self::ScreenshotEmpty => "所选图片文件为空",
+            Self::ScreenshotTooLarge => "单张图片不能超过 5 MB",
             Self::ScreenshotInvalid => "仅支持 PNG、JPEG、WebP 或 GIF 图片",
         }
     }
@@ -161,7 +162,7 @@ pub(crate) fn validate_description(description: &str) -> Result<(), ValidationEr
     Ok(())
 }
 
-/// 校验单张截图字节大小与格式。
+/// 校验单张图片字节大小与格式。
 pub(crate) fn validate_screenshot_bytes(bytes: &[u8]) -> Result<ImageKind, ValidationError> {
     if bytes.is_empty() {
         return Err(ValidationError::ScreenshotEmpty);
@@ -727,6 +728,9 @@ pub(crate) fn configured_endpoint() -> Option<String> {
 
 mod support;
 pub(crate) use support::{load_store, preview_png, save_store};
+
+#[cfg(test)]
+mod endpoint_defaults;
 
 #[cfg(not(target_family = "wasm"))]
 mod client;

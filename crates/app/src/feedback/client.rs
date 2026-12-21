@@ -1,4 +1,4 @@
-//! 反馈 Worker HTTP 客户端（桌面端）：multipart 提交、状态查询与截图读取。
+//! 反馈 Worker HTTP 客户端（桌面端）：multipart 提交、状态查询与图片读取。
 
 use std::io::Read;
 use std::sync::Arc;

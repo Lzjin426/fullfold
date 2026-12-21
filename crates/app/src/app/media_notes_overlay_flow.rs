@@ -1,7 +1,7 @@
 //! 页内标注浮层的冲刷握手、直接卸载收口与就绪判定。
 //!
 //! 退出/关窗/切库前由宿主下发 `overlay:flush:<id>`，页面以 `video-note-flush`
-//! 回传当前输入并带超时兜底；灯箱被直接关闭/视频被卸载时统一发送 `overlay:0`
+//! 回传当前输入并带超时兜底；灯箱被直接关闭/视频被卸载时统一发送 `overlay:teardown`
 //! 并保留旧目标以接纳迟到的暂存消息，避免任何输入文字丢失。
 
 use fullfold_core::media_notes::normalized_video_id;
@@ -34,7 +34,7 @@ impl AppView {
             .is_some_and(|target| self.video_overlay_target_usable(&target))
     }
 
-    /// 直接收起灯箱/卸载视频前的统一收口：发 `overlay:0`、归还焦点、清编辑态，
+    /// 直接收起灯箱/卸载视频前的统一收口：发 `overlay:teardown`、归还焦点、清编辑态，
     /// 并记住旧目标以接纳页面同步产生的迟到暂存消息。
     pub(crate) fn teardown_video_lightbox_overlay(&mut self, old: Option<(ItemId, String)>) {
         let target = old

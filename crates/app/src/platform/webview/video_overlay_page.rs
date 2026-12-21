@@ -1,7 +1,7 @@
 //! 视频播放页内标注浮层 `#ffnote` 的 HTML/CSS/JS 片段。
 //!
 //! 浮层直接叠在原生 WebView 页面右上角，视频画面始终全画幅居中、不因标注面板
-//! 挤边或重载。宿主通过 `__ffVideoCmd('overlay:1'/'overlay:0')` 控制显隐、通过
+//! 挤边或重载。宿主通过 `__ffVideoCmd('overlay:1'/'overlay:0'/'overlay:teardown')` 控制显隐、通过
 //! `__ffNoteSync` 回填权威列表与本地化文案，并通过 `video-note-*` IPC 接入现有
 //! 串行保存队列；所有动态内容只用 `textContent` 写入，不使用 HTML `maxlength`。
 
@@ -87,7 +87,8 @@ ffnCounter=document.getElementById('ffnote-counter'),ffnCancel=document.getEleme
 ffnSave=document.getElementById('ffnote-save'),ffnAdd=document.getElementById('ffnote-add');
 var ffn={open:false,notes:[],selected:null,draft:null,labels:{},maxChars:800,maxNotes:200,
   totalCount:0,theme:'dark',editing:false,editId:null,editAt:0,
-  pendingSaveOp:null,pendingDeleteOp:null,pendingDeleteId:null,error:'',opSeq:0};
+  pendingSaveOp:null,pendingDeleteOp:null,pendingDeleteId:null,error:'',opSeq:0,
+  pausedForEdit:false,autoPausePending:false};
 function ffnFmt(ms){ms=Math.max(0,Math.floor(ms||0));var t=Math.floor(ms/100);var d=t%10;var s=Math.floor(t/10);var m=Math.floor(s/60);s=s%60;return m+':'+(s<10?'0':'')+s+'.'+d;}
 function ffnOpId(){ffn.opSeq+=1;return 'op'+ffn.opSeq+'_'+Date.now().toString(36);}
 function ffnInNote(t){return !!(t&&t.closest&&t.closest('#ffnote'));}
@@ -155,7 +156,19 @@ function ffnLocalDraft(){
   if(!String(text).trim())return null;
   return {edit_id:ffn.editId||null,at_ms:ffn.editAt||0,text:text};
 }
-function ffnPauseVideo(){try{v.pause();}catch(e){}}
+function ffnClearEditPause(){ffn.pausedForEdit=false;ffn.autoPausePending=false;}
+function ffnPauseForEdit(){
+  var wasPlaying=!v.paused&&!v.ended;
+  if(wasPlaying){ffn.pausedForEdit=true;ffn.autoPausePending=true;}
+  try{v.pause();}catch(e){}
+}
+function ffnResumeAfterEdit(){
+  var should=!!ffn.pausedForEdit;
+  ffnClearEditPause();
+  if(should&&v.paused&&!v.ended){
+    try{var p=v.play();if(p&&p.catch)p.catch(function(){});}catch(e){}
+  }
+}
 function ffnPostEditing(){ipc({type:'video-note-editing',editing:ffn.editing});}
 function ffnStash(){
   if(!ffn.editing||ffn.pendingSaveOp)return;
@@ -179,10 +192,11 @@ function ffnOpenEditor(editId,atMs,text){
   ffnRender();ffnPostEditing();
   try{ffnInput.focus();if(ffnInput.setSelectionRange){var n=ffnInput.value.length;ffnInput.setSelectionRange(n,n);}}catch(e){}
 }
-function ffnCloseEditor(sendEditState){
+function ffnCloseEditor(sendEditState,resumePlayback){
   ffn.editing=false;ffn.editId=null;ffn.editAt=0;ffn.pendingSaveOp=null;
   ffnInput.disabled=false;ffnSetError('');ffnRender();
   if(sendEditState!==false)ffnPostEditing();
+  if(resumePlayback===false)ffnClearEditPause();else ffnResumeAfterEdit();
 }
 function ffnEscEditor(){
   if(!ffn.editing)return;
@@ -205,24 +219,24 @@ function ffnSubmit(){
 function ffnAddClick(){
   if(ffn.editing||!ffn.open)return;
   if(ffnHasDraft()){
-    ffnPauseVideo();
+    ffnPauseForEdit();
     ffnOpenEditor(ffn.draft.edit_id||null,ffn.draft.at_ms||0,ffn.draft.text||'');
     return;
   }
-  ffnPauseVideo();
+  ffnPauseForEdit();
   var at=Math.max(0,Math.round(progressTime()*1000));
   ffnOpenEditor(null,at,'');
 }
 function ffnEditClick(id){
   if(ffn.editing)return;
   if(ffnHasDraft()){
-    ffnPauseVideo();
+    ffnPauseForEdit();
     ffnOpenEditor(ffn.draft.edit_id||null,ffn.draft.at_ms||0,ffn.draft.text||'');
     return;
   }
   var note=null;for(var i=0;i<ffn.notes.length;i++){if(String(ffn.notes[i].id)===id){note=ffn.notes[i];break;}}
   if(!note)return;
-  ffnPauseVideo();
+  ffnPauseForEdit();
   ffnOpenEditor(id,note.at_ms||0,note.text||'');
 }
 function ffnDeleteClick(id){
@@ -283,6 +297,9 @@ ffnInput.addEventListener('input',function(){
   if(!ffn.editing)return;
   ffn.draft=ffnLocalDraft();ffnStash();
 });
+ffnInput.addEventListener('focus',function(){
+  if(ffn.editing&&!v.paused&&!v.ended)ffnPauseForEdit();
+});
 ffnInput.addEventListener('blur',ffnFlushStash);
 ffnInput.addEventListener('keydown',function(e){
   if(e.key==='Escape'&&!e.isComposing){e.preventDefault();e.stopPropagation();ffnEscEditor();}
@@ -291,6 +308,13 @@ ffnInput.addEventListener('keydown',function(e){
 window.addEventListener('blur',ffnFlushStash);
 window.addEventListener('pagehide',ffnFlushStash);
 window.addEventListener('beforeunload',ffnFlushStash);
+// 用户手动改变播放状态时取消“编辑触发自动暂停”标记，避免退出编辑后误恢复/误暂停。
+v.addEventListener('play',function(){if(typeof ffn!=='undefined'&&ffn)ffnClearEditPause();});
+v.addEventListener('pause',function(){
+  if(typeof ffn==='undefined'||!ffn)return;
+  if(ffn.autoPausePending){ffn.autoPausePending=false;return;}
+  ffnClearEditPause();
+});
 if(document.addEventListener){
   document.addEventListener('visibilitychange',function(){
     if(document.hidden||document.visibilityState==='hidden')ffnFlushStash();
@@ -300,9 +324,11 @@ function ffnOpen(){
   ffn.open=true;ffnSetMsg('');ffnRender();
   try{ffnEl.focus();}catch(e){}
 }
-function ffnClose(){
-  if(ffn.editing){ffn.draft=ffnLocalDraft();ffnStash();ffnCloseEditor(true);}
+function ffnClose(suppressResume){
+  if(ffn.editing){ffn.draft=ffnLocalDraft();ffnStash();ffnCloseEditor(true,suppressResume!==true);}
+  else if(suppressResume===true)ffnClearEditPause();
   ffn.open=false;ffnSetMsg('');ffnRender();
+  if(suppressResume!==true)ffnResumeAfterEdit();
   try{if(document.activeElement&&document.activeElement.blur)document.activeElement.blur();}catch(e){}
 }
 window.__ffNoteSync=function(payload,gen){

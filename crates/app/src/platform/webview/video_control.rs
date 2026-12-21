@@ -80,6 +80,7 @@ impl SnapshotHost {
                 | "speed"
                 | "overlay:1"
                 | "overlay:0"
+                | "overlay:teardown"
                 | "overlay:add"
         ) {
             return;
@@ -169,10 +170,11 @@ impl SnapshotHost {
     }
 
     /// 隐藏页内标注浮层并把焦点归还主窗（退出灯箱 / 卸载前调用）。
+    /// 使用 `overlay:teardown`：页面冲刷草稿但绝不在灯箱销毁后自动恢复播放。
     pub(crate) fn hide_video_overlay(&mut self) {
         if self.video_overlay_open == Some(true) {
             if let Some(live) = self.live.as_ref() {
-                let _ = live.eval("window.__ffVideoCmd&&window.__ffVideoCmd('overlay:0');");
+                let _ = live.eval("window.__ffVideoCmd&&window.__ffVideoCmd('overlay:teardown');");
                 let _ = live.focus_parent();
             }
         }
@@ -403,7 +405,7 @@ mod tests {
 
         host.hide_video_overlay();
         let evals = log.evals.borrow().clone();
-        assert_eq!(evals.last().map(String::as_str), Some("window.__ffVideoCmd&&window.__ffVideoCmd('overlay:0');"));
+        assert_eq!(evals.last().map(String::as_str), Some("window.__ffVideoCmd&&window.__ffVideoCmd('overlay:teardown');"));
         assert_eq!(log.focus_parent.get(), 1);
         let count = evals.len();
         host.hide_video_overlay();

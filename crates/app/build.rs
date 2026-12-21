@@ -9,22 +9,28 @@
 //! 判定结果以 `cargo:rustc-env` 写回，`src/edition.rs` 通过 `option_env!` 读取；
 //! 因此切换身份会触发本 crate 重新编译（`rerun-if-env-changed`）。
 
+include!("src/feedback/endpoint_defaults.rs");
+
 fn main() {
     println!("cargo:rerun-if-env-changed=FULLFOLD_DEV_EDITION");
     println!("cargo:rerun-if-env-changed=FULLFOLD_FEEDBACK_ENDPOINT");
+    println!("cargo:rerun-if-env-changed=PROFILE");
+    println!("cargo:rerun-if-changed=src/feedback/endpoint_defaults.rs");
     println!("cargo:rerun-if-changed=app.rc");
     println!("cargo:rerun-if-changed=app.dev.rc");
     println!("cargo:rustc-check-cfg=cfg(fullfold_dev_edition)");
 
-    // 意见反馈 Worker 地址：发布环境可经 `FULLFOLD_FEEDBACK_ENDPOINT` 注入，运行时环境变量优先；
-    // 未注入时显式写入空串，由 `feedback::resolve_endpoint` 视为未配置并给出温和界面提示。
-    let feedback_endpoint = std::env::var("FULLFOLD_FEEDBACK_ENDPOINT").unwrap_or_default();
-    println!(
-        "cargo:rustc-env=FULLFOLD_FEEDBACK_ENDPOINT={}",
-        feedback_endpoint.trim()
-    );
-
     let dev = dev_edition();
+
+    // 意见反馈 Worker 地址：非空 `FULLFOLD_FEEDBACK_ENDPOINT` 始终优先；未设/空白时，
+    // 正式 release/dist（含 CI vars 为空）自动接通默认公开地址；测试/开发构建保持未配置。
+    // 运行时仍由 `feedback::resolve_endpoint` 允许非空环境变量覆盖。
+    let release_profile = std::env::var("PROFILE").is_ok_and(|profile| profile == "release");
+    let feedback_endpoint = resolve_compiled_endpoint(
+        std::env::var("FULLFOLD_FEEDBACK_ENDPOINT").ok().as_deref(),
+        release_profile && !dev,
+    );
+    println!("cargo:rustc-env=FULLFOLD_FEEDBACK_ENDPOINT={feedback_endpoint}");
     println!(
         "cargo:rustc-env=FULLFOLD_DEV_EDITION={}",
         if dev { "1" } else { "0" }

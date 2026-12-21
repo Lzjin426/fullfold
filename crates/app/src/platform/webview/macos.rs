@@ -44,9 +44,7 @@ impl NativeWebView for Live {
     }
 
     fn set_visible(&self, visible: bool) -> Result<(), String> {
-        self.webview.set_visible(visible).map_err(|e| e.to_string())?;
-        set_clip_host_hidden(&self.clip_host, !visible);
-        Ok(())
+        set_webview_visible(&self.webview, &self.clip_host, visible)
     }
 
     fn focus_parent(&self) -> Result<(), String> {
@@ -212,11 +210,12 @@ fn set_webview_frame(
     let flipped: BOOL = unsafe { msg_send![parent, isFlipped] };
     let w = size.0.max(0.0);
     let h = size.1.max(0.0);
-    let y = if flipped == objc::runtime::YES {
-        origin.1
-    } else {
-        parent_frame.size.height - origin.1 - h
-    };
+    let y = super::clip::parent_frame_origin_y(
+        origin.1,
+        h,
+        parent_frame.size.height,
+        flipped == objc::runtime::YES,
+    );
     let frame = CgRect {
         origin: CgPoint { x: origin.0, y },
         size: CgSize { width: w, height: h },
@@ -407,18 +406,27 @@ fn install_clip_host(
     Ok(())
 }
 
-fn set_clip_host_hidden(clip_host: &std::cell::Cell<usize>, hidden: bool) {
+/// 同时显式隐藏/显示命中宿主与 WKWebView 本体：只改其一都会留下原生层遮挡。
+fn set_webview_visible(
+    webview: &wry::WebView,
+    clip_host: &std::cell::Cell<usize>,
+    visible: bool,
+) -> Result<(), String> {
     use objc::runtime::{Object, NO, YES};
     use objc::{msg_send, sel, sel_impl};
+    use wry::WebViewExtMacOS;
 
+    let wk = webview.webview();
+    let wk_ptr: *mut Object = (&*wk as *const _) as *mut Object;
     let host = clip_host.get() as *mut Object;
-    if host.is_null() {
-        return;
-    }
+    let hidden = if visible { NO } else { YES };
     unsafe {
-        let value = if hidden { YES } else { NO };
-        let _: () = msg_send![host, setHidden: value];
+        if !host.is_null() {
+            let _: () = msg_send![host, setHidden: hidden];
+        }
+        let _: () = msg_send![wk_ptr, setHidden: hidden];
     }
+    Ok(())
 }
 
 fn replace_hit_region(clip_host: &std::cell::Cell<usize>, region: HitRegion) {
@@ -461,14 +469,15 @@ impl Drop for Live {
     }
 }
 
-/// 用 CALayer mask 裁剪 WKWebView 视觉，并同步命中宿主裁剪区域；`None` 清除裁剪。
+/// 用 CALayer mask 裁剪命中宿主层视觉（WKWebView 为其子层，避免 WebKit 重建自身层时丢 mask），
+/// 同步命中宿主裁剪区域；`None` 清除裁剪。
 fn set_webview_clip(
     webview: &wry::WebView,
     clip_host: &std::cell::Cell<usize>,
     rects: Option<&[(i32, i32, u32, u32)]>,
     scale: f32,
 ) -> Result<(), String> {
-    use objc::runtime::YES;
+    use objc::runtime::{BOOL, NO, YES};
     use objc::{class, msg_send, sel, sel_impl};
     use objc2_app_kit::{NSColor, NSView};
     use wry::WebViewExtMacOS;
@@ -486,15 +495,27 @@ fn set_webview_clip(
     replace_hit_region(clip_host, hit_region);
     let wk = webview.webview();
     let view: &NSView = &wk;
-    let layer = unsafe {
-        view.setWantsLayer(true);
-        view.layer()
+    let host = clip_host.get() as *mut Object;
+    let (layer_ptr, bounds, layer_flipped) = unsafe {
+        let mut ptr: *mut Object = std::ptr::null_mut();
+        if !host.is_null() {
+            let _: () = msg_send![host, setWantsLayer: YES];
+            ptr = msg_send![host, layer];
+        } else {
+            view.setWantsLayer(true);
+            if let Some(layer) = view.layer() {
+                ptr = (&*layer as *const _) as *mut Object;
+            }
+        }
+        if ptr.is_null() {
+            return Ok(());
+        }
+        // 无论是否还有 mask，宿主层都必须把子层裁在自身 frame 内，防止边缘泄漏。
+        let _: () = msg_send![ptr, setMasksToBounds: YES];
+        let bounds: CgRect = msg_send![ptr, bounds];
+        let flipped: BOOL = msg_send![ptr, isGeometryFlipped];
+        (ptr, bounds, flipped == YES)
     };
-    let Some(layer) = layer else {
-        return Ok(());
-    };
-    let layer_ptr: *mut Object = (&*layer as *const _) as *mut Object;
-    let bounds = view.bounds();
     unsafe {
         let _: () = msg_send![class!(CATransaction), begin];
         let _: () = msg_send![class!(CATransaction), setDisableActions: YES];
@@ -503,21 +524,22 @@ fn set_webview_clip(
             if !mask.is_null() {
                 let cg = NSColor::blackColor().CGColor();
                 let cg_ptr: *mut Object = (&*cg as *const _) as *mut Object;
-                let h_pt = bounds.size.height;
-                for &(x, y, w, h) in list {
+                let flipped_bool: BOOL = if layer_flipped { YES } else { NO };
+                let _: () = msg_send![mask, setGeometryFlipped: flipped_bool];
+                for &rect in list {
                     let piece: *mut Object = msg_send![class!(CALayer), layer];
                     if piece.is_null() {
                         continue;
                     }
+                    let (x, y, w, h) = super::clip::layer_mask_piece_frame(
+                        rect,
+                        scale as f32,
+                        bounds.size.height,
+                        layer_flipped,
+                    );
                     let frame = CgRect {
-                        origin: CgPoint {
-                            x: x as f64 / scale,
-                            y: h_pt - (y as f64 + h as f64) / scale,
-                        },
-                        size: CgSize {
-                            width: w as f64 / scale,
-                            height: h as f64 / scale,
-                        },
+                        origin: CgPoint { x, y },
+                        size: CgSize { width: w, height: h },
                     };
                     let _: () = msg_send![piece, setFrame: frame];
                     let _: () = msg_send![piece, setBackgroundColor: cg_ptr];
@@ -527,7 +549,7 @@ fn set_webview_clip(
                     origin: CgPoint { x: 0.0, y: 0.0 },
                     size: CgSize {
                         width: bounds.size.width,
-                        height: h_pt,
+                        height: bounds.size.height,
                     },
                 };
                 let _: () = msg_send![mask, setFrame: mask_frame];
@@ -600,7 +622,7 @@ pub(super) fn create(
         trace(format!("clip host install skipped: {err}"));
     }
     let _ = set_webview_frame(&live.webview, &live.clip_host, origin, size, live.scale.get());
-    set_clip_host_hidden(&live.clip_host, !visible);
+    let _ = set_webview_visible(&live.webview, &live.clip_host, visible);
     Ok(live)
 }
 
