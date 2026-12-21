@@ -12,6 +12,8 @@
 
 ## 硬性不变量
 
+- 桌面清空回收站先经 `Backend::trash_snapshot` 取整库清单，按 ID 去重。后台绑定库 ID、根目录和请求号。`purge_confirmed` 在写锁内复核 ID、类型与删除时间，清单变化返回 `None` 并要求再次确认。部分失败只按实际删除的 ID 裁剪撤销记录。
+
 - 所有方法阻塞；界面层负责放到后台线程，渲染线程不得直接 `import` 或 `thumbnail`。
 - 写盘一律「临时文件 → fsync → 原子改名」。条目、元数据和索引维护共用 `index.db-library.lock`。写路径依次取得实例写锁、图库锁、已有的旧 `library.lock`，随后才访问内存元数据和索引。公开进度回调在释放写锁后调用。视频租约与下载工作目录位于 `cache/video-downloads/<条目 ID>/<token>/`（`owner.lock` 以 OS 独占锁判活；条目 `files/.download.lock` 仅作关闭状态 token 哨兵），维护打开可回收进程退出后释放的租约。发布前持锁复验条目位置、未入回收站、来源与 token。跨目录改名受限时，在写锁外准备目标目录 `.part` 副本，再持锁复验后同目录原子替换。移入和恢复回收站先移动目录，成功后提交条目删除状态；元数据写入失败时搬回/回滚，回滚失败保留 dirty 供下次重扫。
 - `Fullfold::open_read_only` 打开已有图库，不创建任何目录或锁文件、不写盘，跳过条目迁移、暂存回收、文件夹清理续作与视频下载回收。查询仅复用版本当前、非 dirty 且条目证据已验证（`max_item_schema_version` 与 `item_schema_files` 文件戳）的磁盘索引，必要时在内存重建索引。`Fullfold::open` 和 `open_named` 支持写入和维护（获取统一图库锁、续作清理与回收），`open_named` 的名称仅用于初始化。

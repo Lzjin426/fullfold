@@ -402,16 +402,25 @@ impl Backend for FakeBackend {
         Ok(DeleteOutcome { deleted, failed: 0, error: None })
     }
 
-    fn empty_trash_outcome(&self) -> Result<DeleteOutcome> {
+    fn trash_snapshot(&self) -> Result<crate::api::TrashSnapshot> {
+        Ok(self.data.lock().unwrap().items.iter()
+            .filter_map(|i| Some((i.id.clone(), (i.kind, i.deleted_at?)))).collect())
+    }
+
+    fn purge_confirmed(&self, expected: &crate::api::TrashSnapshot) -> Result<Option<DeleteOutcome>> {
         let mut data = self.data.lock().unwrap();
-        let deleted: Vec<ItemId> = data
-            .items
-            .iter()
-            .filter(|i| i.deleted_at.is_some())
-            .map(|i| i.id.clone())
-            .collect();
-        data.items.retain(|i| i.deleted_at.is_none());
-        Ok(DeleteOutcome { deleted, failed: 0, error: None })
+        let current: crate::api::TrashSnapshot = data.items.iter()
+            .filter_map(|i| Some((i.id.clone(), (i.kind, i.deleted_at?)))).collect();
+        if expected.is_empty() || &current != expected {
+            return Ok(None);
+        }
+        data.items.retain(|i| !expected.contains_key(&i.id));
+
+        Ok(Some(DeleteOutcome { deleted: current.into_keys().collect(), ..Default::default() }))
+    }
+
+    fn empty_trash_outcome(&self) -> Result<DeleteOutcome> {
+        self.purge_outcome(&self.trash_snapshot()?.into_keys().collect::<Vec<_>>())
     }
 
     fn tags(&self) -> Result<Vec<TagCount>> {

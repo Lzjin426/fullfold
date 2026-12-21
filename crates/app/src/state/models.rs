@@ -8,6 +8,9 @@ pub(crate) enum ContextMenuKind {
     DetailMore, Folder { id: FolderId, name: String }, FolderMore { id: FolderId, name: String },
     Tag(String),
     TrashNav,
+    ToolbarTrash,
+    BatchMore,
+    ClipImageMore { origin: Option<crate::state::clip_images::PendingClipOpen>, gallery: Option<ItemId> },
     /// Quiet 仓库条目右键：只提供「移除此仓库」（仅移除引用，不删 Quiet 文件）。
     QuietRepo { id: String, name: String, path: String },
     /// Quiet 图库图片：菜单只提供「导入到图库」的目标文件夹选择。
@@ -43,6 +46,7 @@ pub(crate) struct ContextMenu {
 }
 pub(crate) struct DialogState {
     pub kind: DialogKind,
+    pub confirm_selected: bool,
     pub input: Option<Entity<InputState>>,
     pub _sub: Option<Subscription>,
     /// 观察 InputState 实体本身：逐键、IME、程序化 set_value 都会通知，

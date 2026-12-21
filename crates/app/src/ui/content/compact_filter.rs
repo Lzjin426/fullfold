@@ -179,19 +179,12 @@ impl AppView {
             IconName::RotateCcw,
             crate::i18n::t("清除筛选").to_string(),
             false,
-            |this, window, cx| {
+            |this, _, cx| {
                 this.navigation.conds.clear();
                 this.navigation.filter_picker.reset();
-                this.navigation.search_text.clear();
-                this.navigation.search_debounce_at = None;
-                let search = this.navigation.search.clone();
-                search.update(cx, |state, cx| state.set_value("", window, cx));
-                if this.navigation.sort != Sort::AddedDesc {
-                    this.apply_filter_sort(Sort::AddedDesc, cx);
-                } else {
-                    this.request_query(true);
-                    this.hist_push();
-                }
+                this.request_query(true);
+                this.hist_push();
+                cx.notify();
             },
         );
 

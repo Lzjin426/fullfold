@@ -2346,6 +2346,9 @@
         "message": "Disconnect this browser?",
         "description": "Disconnect browser pairing"
     },
+    "disconnectOfflineDesc": {
+        "message": "Offline. This clears local pairings for both release and development versions in this browser. Desktop authorization, saved clips, the offline queue and settings are unchanged."
+    },
     "v10DisconnectConfirmDesc": {
         "message": "This only disconnects this browser from Fullfold. Past clips, the offline queue, and extension settings are unaffected, and you can pair again anytime.",
         "description": "Disconnect browser pairing"

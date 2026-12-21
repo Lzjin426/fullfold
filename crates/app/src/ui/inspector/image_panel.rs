@@ -109,6 +109,7 @@ impl AppView {
                     );
                 })),
         ];
+        if self.batch_dock_visible() { actions.clear(); }
         if self.navigation.nav == NavSel::Inbox {
             let ids_file = ids.clone();
             let ids_arch = ids;

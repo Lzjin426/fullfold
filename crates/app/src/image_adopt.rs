@@ -3,7 +3,6 @@
 //! 界面只负责收集当前文章的候选本地配图路径，真实校验、硬链接、去重与回滚
 //! 全部落在 `fullfold-core`。任何迟到的后台回包都按「库代次 + 当前展示文章 +
 //! 请求序号」三重校验后丢弃；切库 / 切文绝不把旧结果落到新页面。
-
 use std::collections::{HashMap, HashSet};
 
 use gpui_kit::*;
@@ -380,6 +379,7 @@ impl AppView {
         let mut anim = Spring::new(0.0);
         anim.set(1.0);
         self.modal.dialog = Some(DialogState {
+            confirm_selected: false,
             kind,
             input: None,
             _sub: None,

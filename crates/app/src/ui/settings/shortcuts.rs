@@ -362,24 +362,21 @@ impl AppView {
                     })),
             );
         }
-        let reset_all_hover = self.hover_value("set:shortcuts:reset-all");
+        let undo = !has_custom && self.window_controls.shortcut_reset_undo.is_some();
+        let enabled = has_custom || undo;
         let reset_all = button_shell(
-            &s,
-            "set:shortcuts:reset-all",
-            SettingsButtonKind::Secondary,
-            reset_all_hover,
-            has_custom,
+            &s, "set:shortcuts:reset-all", SettingsButtonKind::Secondary,
+            if enabled { self.hover_value("set:shortcuts:reset-all") } else { 0. }, enabled,
         )
-        .child(crate::i18n::t("全部恢复默认"))
-        .on_hover(cx.listener(|this, h: &bool, _, cx| {
+        .child(if undo { crate::i18n::t("撤销重置").to_string() }
+            else if has_custom { format!("{} ({})", crate::i18n::t("全部恢复默认"), self.settings.shortcut_overrides.len()) }
+            else { crate::i18n::t("全部恢复默认").to_string() })
+        .when(enabled, |d| d.on_hover(cx.listener(|this, h: &bool, _, cx| {
             this.set_hover_target("set:shortcuts:reset-all", if *h { 1. } else { 0. });
             cx.notify();
-        }))
-        .when(has_custom, |d| {
-            d.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.reset_all_shortcuts(cx);
-            }))
-        });
+        })).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+            this.reset_all_shortcuts(cx);
+        })));
         let top_bar = h_flex()
             .items_center()
             .gap(px(8.))

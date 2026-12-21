@@ -63,8 +63,15 @@ impl AppView {
                 .snap(self.chrome.sidebar_spring.target);
             self.chrome.inspector_spring.snap(desired);
         }
-        active |= self.chrome.sidebar_spring.step(dt);
         active |= self.chrome.inspector_spring.step(dt);
+        if !self.chrome.sidebar_collapsed && !self.clip_focus_mode {
+            let width = self.presented_sidebar_width();
+            self.chrome.sidebar_spring.set(width);
+            if self.chrome.sidebar_spring.value > width || cx.reduce_motion() || !crate::motion::ui_motion_enabled() {
+                self.chrome.sidebar_spring.snap(width);
+            }
+        }
+        active |= self.chrome.sidebar_spring.step(dt);
         active |= self.presentation.roll_total.step(dt);
 
         // 025：悬停意图帧时钟。等待 500ms 期间保持帧推进，到点自动弹出；
@@ -145,7 +152,7 @@ impl AppView {
         }
         // 确认弹窗的焦点在弹窗壳上；关掉后把键盘焦点还给网格，避免后续快捷键失灵。
         if dialog_closed {
-            self.grid_focus.focus(window, cx);
+            self.modal.return_focus.take().unwrap_or_else(|| self.grid_focus.clone()).focus(window, cx);
         }
         let mut welcome_closed = false;
         if let Some(w) = &mut self.welcome {

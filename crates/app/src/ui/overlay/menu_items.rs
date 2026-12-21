@@ -168,6 +168,7 @@ impl AppView {
                             this.open_tag_popover(
                                 batch,
                                 false,
+                                None,
                                 (pos.x.into(), pos.y.into()),
                                 window,
                                 cx,
@@ -404,22 +405,15 @@ impl AppView {
                             self.hover_value(key),
                             cx,
                         )
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            let click_anchor = this
-                                .navigation
-                                .context_menu
-                                .as_ref()
-                                .map(|m| (f32::from(m.pos.x), f32::from(m.pos.y)))
-                                .unwrap_or((this.viewport_w * 0.5, this.viewport_h * 0.5));
+                        .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                            // 右键菜单可能与底栏、右栏同时存在。只认打开本菜单的指针，
+                            // 不依赖其它入口是否渲染，菜单已收起时退到本次点击位置。
+                            let pos = this.navigation.context_menu.as_ref()
+                                .map(|menu| menu.pos)
+                                .unwrap_or_else(|| ev.position());
                             this.close_context_menu();
-                            // 右键导出与信息栏/底栏共用同一个真实 ImageExport 浮层；
-                            // 混选外部条目由浮层显式提示跳过，绝不静默返回或丢弃。
-                            let info_key = if this.chrome.inspector_spring.value > 0.5 {
-                                if ids.len() > 1 { Some("multi:exp") } else { Some("insp:act:exp") }
-                            } else {
-                                None
-                            };
-                            this.open_image_export_popover(ids.clone(), click_anchor, info_key, cx);
+                            let anchor = (pos.x.as_f32(), pos.y.as_f32());
+                            this.open_image_export_popover(ids.clone(), anchor, None, cx);
                         }));
                         panel.push(item, menu_metrics::ROW_H);
                     }

@@ -60,7 +60,7 @@ impl AppView {
         }
         Some(LivePreviewTarget::Library {
             key: format!("item:{}", item.id),
-            video_path: self.live_photo_video_path(item),
+            video_path: Some(self.live_photo_video_path(item)?),
         })
     }
 

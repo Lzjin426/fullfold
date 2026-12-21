@@ -106,6 +106,7 @@ impl AppView {
             cx.reduce_motion() || !crate::motion::ui_motion_enabled(),
             Instant::now(),
         );
+        self.video.proxy_request = None;
         self.video.proxy_result = None;
         self.save_preferences();
         cx.notify();
@@ -124,6 +125,7 @@ impl AppView {
                 self.proxy_input_error = None;
                 self.settings.proxy_mode = "manual".to_string();
                 self.settings.proxy_url = url;
+                self.video.proxy_request = None;
                 self.video.proxy_result = None;
                 self.save_preferences();
                 true
@@ -232,7 +234,7 @@ impl AppView {
         }
 
         // 连接测试行：副文案显示模式说明或真实测试结果，右侧测试按钮。
-        let testing = self.video.proxy_testing;
+        let testing = self.video.proxy_request.is_some();
         let (status_text, status_color) = if testing {
             (crate::i18n::t("正在测试连接…").to_string(), s.text2)
         } else {
@@ -242,9 +244,13 @@ impl AppView {
                     crate::i18n::tf("连接失败：{reason}", &[("reason", format!("{}", reason))]),
                     p.danger,
                 ),
-                None => (mode_status, s.text2),
+                None => (mode_status.clone(), s.text2),
             }
         };
+        let status_text = if self.video.proxy_result.is_some() {
+            let target = if mode == ProxyMode::Manual { &config.manual_url } else { &mode_status };
+            format!("{target} · {status_text}")
+        } else { status_text };
         let test_hover = self.hover_value("set:proxy:test");
         let host_for_test = self.proxy_host_input.clone();
         let port_for_test = self.proxy_port_input.clone();
@@ -258,11 +264,13 @@ impl AppView {
             },
             test_hover,
         )
-        .on_hover(cx.listener(|this, h: &bool, _, cx| {
+        .when(testing, |b| b.opacity(0.5))
+        .when(!testing, |b| b.on_hover(cx.listener(|this, h: &bool, _, cx| {
             this.set_hover_target("set:proxy:test", if *h { 1. } else { 0. });
             cx.notify();
         }))
         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            if this.video.proxy_request.is_some() { return; }
             if mode == ProxyMode::Manual {
                 let (Some(host), Some(port)) = (&host_for_test, &port_for_test) else {
                     return;
@@ -273,7 +281,7 @@ impl AppView {
                 }
             }
             this.test_proxy(cx);
-        }));
+        })));
         let test_info = v_flex()
             .flex_1()
             .min_w(px(0.))

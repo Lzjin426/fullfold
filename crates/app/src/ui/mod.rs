@@ -50,3 +50,7 @@ mod tooltip;
 pub mod update_badge;
 pub mod video;
 pub mod widgets;
+
+#[cfg(test)]
+#[path = "../../tests/unit/ui_audit_tests.rs"]
+mod audit_tests;

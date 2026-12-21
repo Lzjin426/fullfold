@@ -25,7 +25,7 @@ impl AppView {
 
         let selected = self.quiet.selection.len();
         let header_title = if selected > 1 {
-            crate::i18n::tf("已选 {selected} 项", &[("selected", format!("{}", selected))])
+            crate::i18n::t("所选项目").to_string()
         } else {
             crate::i18n::t("信息").to_string()
         };
@@ -162,21 +162,15 @@ impl AppView {
         }
 
         // ---- 顶部固定操作条（与主图库信息栏对齐）----
-        let import_label = if selected > 1 {
-            crate::i18n::tf("导入 {selected} 张", &[("selected", format!("{selected}"))])
-        } else {
-            crate::i18n::t("导入到图库").to_string()
-        };
+        let import_label = crate::i18n::t("导入到图库");
         let mut pinned_btns = vec![
-            self.insp_action_btn("qi:import", IconName::Download, &import_label, false)
+            self.insp_action_btn("qi:import", IconName::Download, import_label, false)
                 .on_hover(cx.listener(|this, h: &bool, _, cx| {
                     this.set_hover_target("qi:import", if *h { 1. } else { 0. });
                     cx.notify();
                 }))
                 .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
-                    if this.quiet.selection.len() > 1 {
-                        this.open_quiet_batch_menu(ev.position(), cx);
-                    } else if let Some(ix) = this.quiet.selected_single_index()
+                    if let Some(ix) = this.quiet.selected_single_index()
                         && let Some(image) = this.quiet.flat.get(ix).cloned()
                     {
                         let kind = this
@@ -199,7 +193,8 @@ impl AppView {
                     }
                 })),
         ];
-        if source_kind != fullfold_core::config::settings::ExternalRepoKind::ApplePhotos {
+        if selected > 1 { pinned_btns.clear(); }
+        if selected == 1 && source_kind != fullfold_core::config::settings::ExternalRepoKind::ApplePhotos {
             pinned_btns.push(
                 self.insp_action_btn("qi:reveal", IconName::FolderOpen, crate::i18n::t("定位"), false)
                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
@@ -218,14 +213,9 @@ impl AppView {
                     })),
             );
         }
-        outer = outer.child(
-            h_flex()
-                .px(px(16.))
-                .pb(px(12.))
-                .gap(px(6.))
-                .flex_shrink_0()
-                .children(pinned_btns),
-        );
+        if !pinned_btns.is_empty() {
+            outer = outer.child(h_flex().px(px(16.)).pb(px(12.)).gap(px(6.)).flex_shrink_0().children(pinned_btns));
+        }
 
         let row = |label: &str, value: AnyElement| {
             v_flex()
@@ -301,17 +291,11 @@ impl AppView {
                         div()
                             .text_size(px(metrics::TEXT_CAPTION))
                             .text_color(p.text_secondary)
-                            .child(crate::i18n::tf(
-                                "{selected} 张 · 共 {}",
-                                &[
-                                    ("selected", format!("{selected}")),
-                                    ("0", crate::fake::fmt_size(total)),
-                                ],
-                            )),
+                            .child(crate::fake::fmt_size(total)),
                     )
                     .child(
                         div()
-                            .id("qi:view-selected")
+                            .id("qi:view-selected").relative().child(crate::ui::shared::tile_rects::tile_rect_probe(&self.navigation.tile_rects, "qi:view-selected".into()))
                             .px(px(8.))
                             .h(px(24.))
                             .rounded(px(crate::palette::RADIUS_CHIP))
@@ -322,7 +306,7 @@ impl AppView {
                             .cursor_pointer()
                             .text_size(px(12.))
                             .text_color(p.accent)
-                            .child(crate::i18n::tf("查看已选 {} 张", &[("0", selected.to_string())]))
+                            .child(crate::i18n::t("查看列表"))
                             .child(icon_el(IconName::ChevronRight, 12., p.accent))
                             .on_hover(cx.listener(|this, h: &bool, _, cx| {
                                 this.set_hover_target("qi:view-selected", if *h { 1. } else { 0. });
@@ -452,13 +436,7 @@ impl AppView {
             }
             // Quiet 仓库按「图片 → 所属文档」展示；Obsidian / 本机文件夹没有文档语义，
             // 只说明来源类型，避免误导成「未归类文档」。
-            if source_kind == fullfold_core::config::settings::ExternalRepoKind::ApplePhotos {
-                col = col.child(row(
-                    crate::i18n::t("来源"),
-                    value_style(crate::i18n::t("iCloud 照片（只读）").to_string())
-                        .into_any_element(),
-                ));
-            } else if source_kind == fullfold_core::config::settings::ExternalRepoKind::Quiet {
+            if source_kind == fullfold_core::config::settings::ExternalRepoKind::Quiet {
                 let owner = self.quiet.owners.get(&image.rel).cloned();
                 let owner_value = match owner.as_deref() {
                     Some(doc) => {
@@ -545,22 +523,6 @@ impl AppView {
                 };
                 col = col.child(row(crate::i18n::t("所在文档"), owner_value));
             } else {
-                let source = match source_kind {
-                    fullfold_core::config::settings::ExternalRepoKind::Obsidian => {
-                        crate::i18n::t("Obsidian 仓库（默认素材/附件目录）")
-                    }
-                    fullfold_core::config::settings::ExternalRepoKind::ApplePhotos => {
-                        crate::i18n::t("iCloud 照片（只读）")
-                    }
-                    fullfold_core::config::settings::ExternalRepoKind::Eagle => {
-                        crate::i18n::t("Eagle 图库（只读）")
-                    }
-                    _ => crate::i18n::t("本机文件夹（只读）"),
-                };
-                col = col.child(row(
-                    crate::i18n::t("来源"),
-                    value_style(source.to_string()).into_any_element(),
-                ));
                 if source_kind == fullfold_core::config::settings::ExternalRepoKind::Eagle {
                     if !image.source_folder.is_empty() {
                         col = col.child(row(

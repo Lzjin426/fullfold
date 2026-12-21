@@ -332,7 +332,7 @@ impl AppView {
                     .text_size(px(11.))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(mix(p.text_secondary, p.text, hover))
-                    .child(crate::i18n::t("清空筛选"))
+                    .child(crate::i18n::t("清除筛选"))
                     .on_hover(cx.listener(move |this, h: &bool, _, cx| {
                         this.set_hover_target(key, if *h { 1. } else { 0. });
                         cx.notify();

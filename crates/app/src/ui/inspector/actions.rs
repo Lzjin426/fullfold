@@ -262,6 +262,7 @@ impl AppView {
         let mut anim = Spring::new(0.0);
         anim.set(1.0);
         self.modal.dialog = Some(DialogState {
+            confirm_selected: false,
             kind: DialogKind::NewFolder {
                 parent,
                 parent_name,
@@ -314,6 +315,7 @@ impl AppView {
         let mut anim = Spring::new(0.0);
         anim.set(1.0);
         self.modal.dialog = Some(DialogState {
+            confirm_selected: false,
             kind: DialogKind::RenameFolder {
                 id,
                 old_name,
@@ -341,6 +343,7 @@ impl AppView {
         let mut anim = Spring::new(0.0);
         anim.set(1.0);
         self.modal.dialog = Some(DialogState {
+            confirm_selected: false,
             kind: DialogKind::ConfirmDeleteFolder { id, name },
             input: None,
             _sub: None,
@@ -360,6 +363,7 @@ impl AppView {
         let mut anim = Spring::new(0.0);
         anim.set(1.0);
         self.modal.dialog = Some(DialogState {
+            confirm_selected: false,
             kind: DialogKind::ConfirmDeleteTag { name },
             input: None,
             _sub: None,
@@ -375,11 +379,9 @@ impl AppView {
     }
 
     pub fn open_confirm_empty_trash_dialog(&mut self, cx: &mut Context<Self>) {
-        // 回收站为空（真实整仓计数为 0）时不打开确认框，也不显示清空入口。
-        let count = self.trash_total();
-        if count == 0 {
-            return;
-        }
+        let Some(stamp) = self.lib.as_ref().map(crate::bg::library_stamp) else { return };
+        let request_id = crate::bg::next_recapture_request_id();
+        self.bg.send(Job::EmptyTrash { stamp: stamp.clone(), request_id, expected: None });
         self.dismiss_transient_overlays();
         let library_name = self
             .lib
@@ -390,7 +392,8 @@ impl AppView {
         let mut anim = Spring::new(0.0);
         anim.set(1.0);
         self.modal.dialog = Some(DialogState {
-            kind: DialogKind::ConfirmEmptyTrash { library_name, count },
+            confirm_selected: false,
+            kind: DialogKind::ConfirmEmptyTrash { library_name, stamp, request_id, snapshot: None },
             input: None,
             _sub: None,
             _observe: None,
@@ -415,6 +418,7 @@ impl AppView {
         let mut anim = Spring::new(0.0);
         anim.set(1.0);
         self.modal.dialog = Some(DialogState {
+            confirm_selected: false,
             kind: DialogKind::ConfirmTrash {
                 ids,
                 noted_highlights,
@@ -441,6 +445,7 @@ impl AppView {
         let mut anim = Spring::new(0.0);
         anim.set(1.0);
         self.modal.dialog = Some(DialogState {
+            confirm_selected: false,
             kind: DialogKind::ConfirmPurge { ids, summary },
             input: None,
             _sub: None,
@@ -553,29 +558,14 @@ impl AppView {
             DialogKind::ConfirmTrash { ids, .. } => {
                 self.trash_items(ids, cx);
             }
-            DialogKind::ConfirmEmptyTrash { .. } => {
-                // 回收站整仓清空：挂起自动续下作废，同时终止回收站条目的在飞下载与自动开播，
-                // 绝不让被清空的条目在后台下完后偷偷开播出声。
-                self.video.clear_pending();
-                let in_trash_view = self.navigation.nav == NavSel::Trash;
-                let active_live_clip = self
-                    .clip_reader
-                    .as_ref()
-                    .filter(|c| !c.loading)
-                    .and_then(|c| c.item.as_ref())
-                    .filter(|i| i.deleted_at.is_none())
-                    .map(|i| i.id.clone());
-                let live_list_ids: Vec<ItemId> = if in_trash_view {
-                    Vec::new()
-                } else {
-                    self.collection.items.iter().map(|i| i.id.clone()).collect()
-                };
-                self.video.cancel_downloads_where(|id| {
-                    let is_live_clip = active_live_clip.as_ref() == Some(id);
-                    let in_live_list = live_list_ids.iter().any(|live| live == id);
-                    in_trash_view || (!is_live_clip && !in_live_list)
-                });
-                self.bg.send(Job::EmptyTrash);
+            DialogKind::ConfirmEmptyTrash { stamp, request_id, snapshot, .. } => {
+                let Some(expected) = snapshot else { return };
+                if self.lib.as_ref().map(crate::bg::library_stamp).as_ref() != Some(&stamp) {
+                    self.cancel_dialog(cx);
+                    return;
+                }
+                self.video.clear_pending_if_in(&expected.keys().cloned().collect::<Vec<_>>());
+                self.bg.send(Job::EmptyTrash { stamp, request_id, expected: Some(expected) });
                 if let Some(d) = self.modal.dialog.as_mut() {
                     d.busy = true;
                     d.error = None;

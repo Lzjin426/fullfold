@@ -346,13 +346,6 @@ impl AppView {
         }
     }
 
-    pub(crate) fn reset_all_shortcuts(&mut self, cx: &mut Context<Self>) {
-        let mut overrides = self.settings.shortcut_overrides.clone();
-        if keymap::reset_all_overrides(&mut overrides) {
-            self.apply_shortcut_settings(overrides, self.settings.global_capture_hotkey, None, cx);
-        }
-    }
-
     pub(crate) fn toggle_global_capture(&mut self, cx: &mut Context<Self>) {
         let enabled = !self.settings.global_capture_hotkey;
         let overrides = self.settings.shortcut_overrides.clone();
@@ -360,6 +353,7 @@ impl AppView {
             cx.global_mut::<crate::hotkey::Runtime>()
                 .set_capture_enabled(&overrides, enabled);
         }
+        self.window_controls.shortcut_reset_undo = None;
         self.settings.shortcut_overrides = overrides;
         self.settings.global_capture_hotkey = enabled;
         keymap::sync_global_overrides(&self.settings.shortcut_overrides);
@@ -375,7 +369,7 @@ impl AppView {
         cx.notify();
     }
 
-    fn apply_shortcut_settings(
+    pub(super) fn apply_shortcut_settings(
         &mut self,
         overrides: BTreeMap<String, String>,
         capture: bool,
@@ -394,6 +388,7 @@ impl AppView {
                 return;
             }
         }
+        self.window_controls.shortcut_reset_undo = None;
         self.settings.shortcut_overrides = overrides;
         self.settings.global_capture_hotkey = capture;
         keymap::sync_global_overrides(&self.settings.shortcut_overrides);

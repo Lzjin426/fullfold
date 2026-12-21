@@ -233,9 +233,17 @@ impl AppView {
         } else {
             ""
         };
-        quiet_center_state(IconName::Calendar, title, detail, &p).child(
-            div().id("apple:range:empty-clear").mt(px(4.)).px(px(12.)).py(px(5.)).rounded(px(999.))
-                .bg(p.raised).border_1().border_color(p.divider).cursor_pointer()
+        let icon = if !has_non_date {
+            IconName::Calendar
+        } else if self.quiet.apple.selected_album_id.is_some()
+            && self.quiet.apple.date_from.is_none() && self.quiet.apple.date_to.is_none()
+            && self.quiet.apple.media_filter == AppleMediaFilter::All
+            && !self.quiet.apple.hide_screenshots && !self.quiet.apple.recently_added_only && !self.quiet.apple.imported_only {
+            IconName::Images
+        } else { IconName::ListFilter };
+        quiet_center_state(icon, title, detail, &p).child(
+            div().id("apple:range:empty-clear").mt(px(4.)).px(px(12.)).py(px(5.)).rounded(px(crate::palette::RADIUS_CHIP))
+                .cursor_pointer()
                 .text_size(px(12.)).text_color(p.text_secondary).hover(|h| h.bg(p.hover).text_color(p.text))
                 .child(crate::i18n::t("清除筛选"))
                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {

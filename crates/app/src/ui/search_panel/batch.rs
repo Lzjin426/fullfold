@@ -22,7 +22,7 @@ impl SearchBatchKind {
     pub fn title(self) -> &'static str {
         match self {
             Self::Tag => crate::i18n::t("添加标签"),
-            Self::Move => crate::i18n::t("移动到文件夹"),
+            Self::Move => crate::i18n::t("添加到文件夹"),
         }
     }
     pub fn placeholder(self) -> &'static str {
@@ -38,6 +38,11 @@ impl SearchBatchKind {
 pub struct BatchPopupState {
     pub kind: SearchBatchKind,
     pub input: Entity<InputState>,
+    request_id: u64,
+    folders: Option<std::rc::Rc<Vec<(String, String)>>>,
+    selected: Option<String>,
+    create: Option<String>,
+    _observer: std::rc::Rc<gpui_kit::Subscription>,
 }
 
 /// 等待「新建文件夹」回包后把所选图片归入；按库根 + 文件夹名严格匹配。
@@ -55,13 +60,16 @@ impl PendingFolderMove {
 }
 
 impl AppView {
-    fn gallery_folders_snapshot(&self) -> Vec<Folder> {
-        if let Some(b) = self.bg.shared_backend.lock().ok().and_then(|g| g.clone()) {
-            if let Ok(list) = b.folders_for(Some(ScopeFilter::Gallery)) {
-                return list;
-            }
+    pub(crate) fn receive_batch_folders(&mut self, stamp: String, request_id: u64,
+        result: std::result::Result<Vec<Folder>, String>, cx: &mut Context<Self>) {
+        if self.lib.as_ref().map(crate::bg::library_stamp) != Some(stamp) { return; }
+        let Some(batch) = self.navigation.search_panel.as_mut().and_then(|p| p.v3.batch_popup.as_mut())
+            .filter(|b| b.request_id == request_id) else { return };
+        match result {
+            Ok(folders) => batch.folders = Some(std::rc::Rc::new(folder_choices(&folders))),
+            Err(error) => self.show_notice(error),
         }
-        self.collection.folders.clone()
+        cx.notify();
     }
 
     /// 多选底栏的「打标签 / 移动 / 导出」入口。
@@ -126,7 +134,15 @@ impl AppView {
         });
         input.read(cx).focus_handle(cx).focus(window, cx);
         if let Some(panel) = self.navigation.search_panel.as_mut() {
-            panel.v3.batch_popup = Some(BatchPopupState { kind, input });
+            let request_id = crate::bg::next_recapture_request_id();
+            if kind == SearchBatchKind::Move && let Some(lib) = self.lib.as_ref() {
+                self.bg.send(Job::GalleryDestinations { request_id, stamp: crate::bg::library_stamp(lib) });
+            }
+            let observer = cx.observe(&input, |_, _, cx| cx.notify());
+            panel.v3.batch_popup = Some(BatchPopupState {
+                kind, input, request_id, folders: None, selected: None, create: None,
+                _observer: std::rc::Rc::new(observer),
+            });
             panel.v3.filters_open = false;
             panel.v3.source_menu_open = false;
         }
@@ -143,14 +159,19 @@ impl AppView {
     }
 
     pub(super) fn confirm_search_batch_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((kind, raw)) = self.navigation.search_panel.as_ref().and_then(|panel| {
+        let Some((kind, raw, selected, create)) = self.navigation.search_panel.as_ref().and_then(|panel| {
             panel.v3.batch_popup.as_ref().map(|b| {
-                (b.kind, b.input.read(cx).value().trim().to_string())
+                (b.kind, b.input.read(cx).value().trim().to_string(), b.selected.clone(), b.create.clone())
             })
         }) else {
             return;
         };
-        if raw.is_empty() {
+        if kind == SearchBatchKind::Move && selected.is_none() && create.as_deref() != Some(raw.as_str()) {
+            self.show_notice(crate::i18n::t("请选择文件夹").into());
+            cx.notify();
+            return;
+        }
+        if selected.is_none() && (raw.is_empty() || (create.is_some() && (raw.contains(['/', '\\']) || self.navigation.panel_move_pending.is_some()))) {
             self.show_notice(crate::i18n::t("请输入名称").into());
             cx.notify();
             return;
@@ -190,13 +211,9 @@ impl AppView {
             }
             SearchBatchKind::Move => {
                 let ids: Vec<ItemId> = internal.into_iter().collect();
-                if let Some(folder) = self
-                    .gallery_folders_snapshot()
-                    .into_iter()
-                    .find(|f| f.name.trim() == raw)
-                {
-                    self.add_items_to_folder(ids, folder.id, cx);
-                } else {
+                if let Some(id) = selected {
+                    self.add_items_to_folder(ids, id, cx);
+                } else if create.is_some() {
                     let library_root = self.lib.as_ref().map(|l| l.root.clone()).unwrap_or_default();
                     self.navigation.panel_move_pending = Some(PendingFolderMove {
                         ids,
@@ -286,7 +303,7 @@ impl AppView {
                 action_btn(
                     "sp:multi:move",
                     IconName::FolderInput,
-                    crate::i18n::t("移动").to_string(),
+                    crate::i18n::t("添加到文件夹").to_string(),
                     self.hover_value("sp:multi:move"),
                 )
                 .on_hover(cx.listener(|this, h: &bool, _, cx| {
@@ -349,7 +366,7 @@ impl AppView {
         cx.notify();
     }
 
-    /// 批量输入浮层（添加标签 / 移动到文件夹）。
+    /// 批量输入浮层（添加标签 / 添加到文件夹）。
     pub(super) fn render_search_batch_popup(
         &self,
         p: &crate::palette::Palette,
@@ -363,6 +380,35 @@ impl AppView {
             SearchBatchKind::Tag => crate::i18n::t("仅对所选 Fullfold 图片生效。"),
             SearchBatchKind::Move => crate::i18n::t("仅对所选 Fullfold 图片生效。"),
         };
+        let choices = if kind == SearchBatchKind::Move {
+            let text = input.read(cx).value().trim().to_lowercase();
+            let mut list = v_flex().id("batch-folders").max_h(px(132.)).overflow_y_scroll();
+            if let Some(folders) = &state.folders {
+                for (id, path) in folders.iter().filter(|(_, p)| p.to_lowercase().contains(&text)) {
+                    let target = id.clone();
+                    list = list.child(div().id(format!("batch-folder:{id}")).px(px(8.)).py(px(5.))
+                        .text_size(px(crate::ui::metrics::TEXT_CAPTION)).text_color(p.text)
+                        .hover(|d| d.bg(p.hover)).cursor_pointer().child(path.clone())
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            if let Some(b) = this.navigation.search_panel.as_mut().and_then(|p| p.v3.batch_popup.as_mut()) {
+                                b.selected = Some(target.clone());
+                                this.confirm_search_batch_popup(window, cx);
+                            }
+                        })));
+                }
+                if !text.is_empty() && !folders.iter().any(|(_, path)| path.to_lowercase() == text) {
+                    list = list.child(div().id("batch-new-folder").cursor_pointer().text_color(p.accent)
+                        .child(format!("{}「{}」", crate::i18n::t("新建根文件夹"), input.read(cx).value().trim()))
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            if let Some(b) = this.navigation.search_panel.as_mut().and_then(|p| p.v3.batch_popup.as_mut()) {
+                                b.create = Some(b.input.read(cx).value().trim().to_string());
+                                cx.notify();
+                            }
+                        })));
+                }
+            }
+            Some(list)
+        } else { None };
         let cancel_hover = self.hover_value("sp:batch:cancel");
         let cancel_key = "sp:batch:cancel";
         let cancel = text_button(p, cancel_key, TextButtonKind::Secondary, cancel_hover)
@@ -423,6 +469,7 @@ impl AppView {
                             .child(Input::new(&input).appearance(false).px(px(0.)).text_size(px(13.))),
                     ),
             )
+            .children(choices)
             .child(
                 h_flex()
                     .w_full()
@@ -441,7 +488,7 @@ impl AppView {
                             }))
                             .child(cancel),
                     )
-                    .child(
+                    .when(kind == SearchBatchKind::Tag || state.create.as_deref() == Some(input.read(cx).value().trim()), |row| row.child(
                         h_flex()
                             .id("sp:batch-confirm")
                             .h(px(30.))
@@ -456,11 +503,11 @@ impl AppView {
                             .text_color(p.canvas)
                             .hover(|h| h.opacity(0.88))
                             .child(icon_el(IconName::Check, 13., p.canvas))
-                            .child(crate::i18n::t("确认"))
+                            .child(if state.create.is_some() { crate::i18n::t("确认新建并添加") } else { crate::i18n::t("确认") })
                             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                 this.confirm_search_batch_popup(window, cx);
                             })),
-                    ),
+                    )),
             )
     }
 }
@@ -480,4 +527,22 @@ pub(super) enum SearchBatchFooterAction {
     Tag,
     Move,
     Export,
+}
+
+fn folder_choices(folders: &[Folder]) -> Vec<(String, String)> {
+    let lookup = crate::ui::shared::folder_lookup(folders);
+    folders.iter().map(|f| (f.id.clone(), crate::ui::shared::path_from_lookup(&lookup, &f.id))).collect()
+}
+
+#[cfg(test)]
+mod destination_tests {
+    use super::*;
+    #[::core::prelude::v1::test]
+    fn same_name_destinations_remain_id_bound() {
+        let make = |id: &str, parent: Option<&str>| Folder {
+            id: id.into(), name: "A".into(), parent: parent.map(String::from), color: None, item_count: 0,
+        };
+        let choices = folder_choices(&[make("root", None), make("child", Some("root"))]);
+        assert_eq!(choices[1], ("child".into(), "A / A".into()));
+    }
 }

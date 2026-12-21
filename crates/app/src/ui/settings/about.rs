@@ -43,13 +43,6 @@ fn progress_bar(s: &SettingsStyle, fraction: Option<f32>) -> Div {
 }
 
 fn brand_header(s: &SettingsStyle, version: &str, is_dark: bool) -> Div {
-    let icon_shadow = BoxShadow {
-        color: hsla(0., 0., 0., if is_dark { 0.28 } else { 0.08 }),
-        offset: point(px(0.), px(3.)),
-        blur_radius: px(10.),
-        spread_radius: px(0.),
-        inset: false,
-    };
     v_flex()
         .items_center()
         .pt(px(15.))
@@ -60,7 +53,7 @@ fn brand_header(s: &SettingsStyle, version: &str, is_dark: bool) -> Div {
                 .h(px(74.))
                 .mb(px(10.))
                 .rounded(px(18.))
-                .shadow(vec![icon_shadow])
+                .shadow(crate::ui::widgets::card_shadow(is_dark))
                 .child(
                     img(brand_icon())
                         .size_full()

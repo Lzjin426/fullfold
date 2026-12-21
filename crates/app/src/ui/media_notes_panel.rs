@@ -119,16 +119,8 @@ impl AppView {
     ) -> Vec<crate::platform::webview::LogicalRect> {
         use crate::platform::webview::LogicalRect;
         let mut out = Vec::new();
-        if let Some(prompt) = self.clipboard_prompt.prompt.as_ref() {
-            let failed = matches!(
-                prompt.phase,
-                crate::state::clipboard_prompt::ClipboardPromptPhase::Failed(_)
-            );
-            out.push(crate::ui::clipboard_prompt::clipboard_prompt_exclude_rect(
-                self.viewport_w,
-                failed,
-            ));
-        }
+        out.extend(self.notice_stack_rect());
+        out.extend(self.clipboard_prompt_exclude_rect());
         if self.video_overlay_usable() {
             return out;
         }

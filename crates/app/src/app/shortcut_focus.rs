@@ -46,7 +46,7 @@ impl AppView {
                 clip.tag_input.is_some()
                     || clip.editing_hl.is_some()
                     || clip.archive_confirm_open
-                    || clip.bottom_folder_open
+                    || clip.bottom_folder_open || clip.bottom_tags_expanded
                     || clip.typography_open
             })
     }

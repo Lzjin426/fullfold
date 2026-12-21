@@ -80,7 +80,7 @@ impl AppView {
         };
         let width = self.collection.content_w;
         let reserve = if badge.is_some() {
-            metrics::TOOLBAR_PILL_BTN_H + metrics::SPACE_6
+            crate::ui::update_badge::BADGE_HIT + metrics::SPACE_6
         } else {
             0.
         };
@@ -262,6 +262,8 @@ impl AppView {
             )
             .when_some(badge, |d, b| d.child(div().ml(px(layout.gap)).child(b)));
         let overlay = self
+            .quiet
+            .apple
             .active_header_menu(layout)
             .map(|kind| self.render_apple_menu_overlay(focus.read(cx).handle(kind), cx));
         (header, overlay)

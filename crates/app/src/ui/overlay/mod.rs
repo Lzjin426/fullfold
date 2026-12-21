@@ -37,7 +37,8 @@ pub(crate) const QUICKLOOK_IMAGE_FIT_PAD_X: f32 = 56.0;
 pub(crate) const QUICKLOOK_IMAGE_FIT_PAD_Y: f32 = 60.0;
 // 详情画布四周留白：横向避开画布左右切图按钮（12..40），纵向留出呼吸边距。
 pub(crate) const DETAIL_IMAGE_FIT_PAD_X: f32 = 48.0;
-pub(crate) const DETAIL_IMAGE_FIT_PAD_Y: f32 = 16.0;
+pub(crate) const DETAIL_IMAGE_FIT_PAD_Y: f32 = QUICKLOOK_IMAGE_FIT_PAD_Y;
+pub(crate) const DETAIL_INSPECTOR_MIN_W: f32 = 420.0;
 
 /// 图片快看遮罩：对齐主稿 `#171c2448`，轻压暗背景但仍可辨认应用内容。
 pub(crate) fn quicklook_image_scrim_alpha(alpha: f32) -> f32 {
@@ -207,6 +208,7 @@ mod quicklook_image;
 mod reader;
 mod menu_items;
 mod menu_more;
+mod toolbar_menu;
 mod menu_folder;
 mod menu;
 mod dialog;

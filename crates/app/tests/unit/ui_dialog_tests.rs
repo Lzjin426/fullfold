@@ -80,13 +80,13 @@ fn eight_scenarios_have_exact_metadata() {
         (
             DialogKind::ConfirmEmptyTrash {
                 library_name: "示例图库".into(),
-                count: 6,
+                stamp: String::new(), request_id: 1, snapshot: None,
             },
             AppSpace::Gallery,
             "清空回收站？",
             "",
             "清空回收站",
-            false,
+            true,
         ),
         (
             DialogKind::ConfirmPurge {
@@ -276,4 +276,23 @@ fn ink_primary_contrast_light_and_dark() {
     assert!(primary_style(&Palette::dark(), false, 1.).bg.l < dark.bg.l);
     let danger = primary_style(&Palette::light(), true, 0.);
     assert!(danger.bg.l < danger.fg.l);
+}
+
+#[::core::prelude::v1::test]
+fn whole_library_review_counts_each_id_once_and_requires_nonempty_snapshot() {
+    use crate::api::{ItemKind, TrashSnapshot};
+    let mut items = TrashSnapshot::new();
+    for n in 0..11 {
+        items.insert(n.to_string(), (if n < 8 { ItemKind::Image } else { ItemKind::Article }, 1));
+    }
+    let make = |items| DialogKind::ConfirmEmptyTrash {
+        library_name: "example".into(), stamp: "library".into(), request_id: 1,
+        snapshot: Some(std::sync::Arc::new(items)),
+    };
+    let body = dialog_meta(&make(items.clone()), AppSpace::Clips).body.unwrap();
+    for part in ["11 项", "图片 8 张", "文章 3 篇", "不受当前筛选限制"] { assert!(body.contains(part)); }
+    for _ in 0..2 { items.insert("video".into(), (ItemKind::Video, 1)); }
+    let meta = dialog_meta(&make(items), AppSpace::Gallery);
+    assert!(meta.danger && meta.body.unwrap().contains("12 项"));
+    assert!(!super::dialog_validate_for_state(&make(TrashSnapshot::new()), "", &[], &[], AppSpace::Gallery, false).can_confirm);
 }

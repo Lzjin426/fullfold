@@ -2,6 +2,11 @@
 
 use super::*;
 
+pub enum TrashReview {
+    Review(TrashSnapshot),
+    Deleted(DeleteOutcome),
+}
+
 /// Apple 照片按需预览 / 自动缩略图 / 原件导出的结果。
 #[derive(Debug, Clone)]
 pub enum AppleFetchOutcome {
@@ -27,6 +32,7 @@ pub enum Msg {
     Counts(std::result::Result<Counts, String>),
     Tags(std::result::Result<Vec<TagCount>, String>),
     Folders(std::result::Result<Vec<Folder>, String>),
+    GalleryDestinations { stamp: String, request_id: u64, result: std::result::Result<Vec<Folder>, String> },
     /// 新建文件夹成功回包：携带真实 `Folder`（含 id）与所属库路径，供安全撤回使用。
     FolderCreated {
         library_root: PathBuf,
@@ -105,10 +111,10 @@ pub enum Msg {
         failed: usize,
         error: Option<String>,
     },
-    /// 清空回收站旧成功/失败回包（兼容既有入口；新后台统一走 TrashOpDone）。
-    EmptyTrashDone {
-        library_root: PathBuf,
-        result: std::result::Result<Vec<ItemId>, String>,
+    TrashReview {
+        stamp: String,
+        request_id: u64,
+        result: std::result::Result<TrashReview, String>,
     },
     /// 清空回收站/彻底删除完成回包：携带实际已删 ID、失败数与首错（部分失败也回报已完成项）。
     TrashOpDone {
@@ -558,6 +564,7 @@ pub enum Msg {
     },
     /// 网络代理连通性测试结果（中文人话）。
     ProxyTestResult {
+        request_id: u64, config: fullfold_core::net::ProxyConfig,
         result: std::result::Result<String, String>,
     },
     /// 扩展请求「在 Fullfold 中打开」某条目。

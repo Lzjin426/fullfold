@@ -3,6 +3,23 @@
 use super::*;
 
 impl Worker {
+    pub(super) fn review_trash(
+        &self, stamp: String, request_id: u64, expected: Option<std::sync::Arc<TrashSnapshot>>,
+    ) {
+        let result = self.backend.as_ref()
+            .filter(|b| backend_library_stamp(b) == stamp)
+            .ok_or_else(|| "资料库已切换".to_string())
+            .and_then(|b| {
+                if let Some(snapshot) = expected
+                    && let Some(done) = b.purge_confirmed(&snapshot).map_err(err)?
+                {
+                    return Ok(TrashReview::Deleted(done));
+                }
+                b.trash_snapshot().map(TrashReview::Review).map_err(err)
+            });
+        let _ = self.tx.send(Msg::TrashReview { stamp, request_id, result });
+    }
+
     /// 执行移入回收站/恢复并回传逐项结果：成功项与失败项分别驱动界面状态与撤销栈。
     pub(super) fn run_tracked_trash_op(&self, restore: bool, ids: Vec<ItemId>, request_id: u64) {
         let what = if restore { "restore" } else { "trash" };

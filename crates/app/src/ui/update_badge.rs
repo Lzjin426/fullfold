@@ -12,7 +12,7 @@ use crate::AppView;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-const BADGE_HIT: f32 = 28.0;
+pub(crate) const BADGE_HIT: f32 = 28.0;
 const BADGE_DISC: f32 = 20.0;
 const BADGE_RADIUS: f32 = 7.0;
 /// 统一光学线宽（与月亮 / 齿轮等线稿图标同一重量）。

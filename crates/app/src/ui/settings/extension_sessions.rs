@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::rows::*;
 use super::*;
+use gpui_kit::prelude::FluentBuilder;
 
 impl AppView {
     /// 渲染浏览器会话行：已连接的浏览器排在前面，逐条显示版本、状态与操作按钮。
@@ -62,7 +63,7 @@ impl AppView {
                 None => crate::i18n::t("版本未知").to_string(),
             };
             let dot = if !connected {
-                s.text3
+                s.text2
             } else if stale {
                 s.warn_text
             } else {
@@ -74,7 +75,7 @@ impl AppView {
             } else {
                 crate::i18n::t("未连接")
             };
-            let status_color = if connected { ok_text(s) } else { s.text3 };
+            let status_color = if connected { ok_text(s) } else { s.text2 };
             let mut title_row = h_flex()
                 .items_center()
                 .gap(px(8.))
@@ -113,7 +114,7 @@ impl AppView {
                         .py(px(1.))
                         .rounded(px(crate::palette::RADIUS_PILL))
                         .bg(crate::palette::alpha_mul(s.warn_text, 0.14))
-                        .text_size(px(10.))
+                        .text_size(px(crate::ui::metrics::TEXT_BADGE))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(stale_text)
                         .child(if older {
@@ -138,7 +139,7 @@ impl AppView {
                 .child(
                     div()
                         .text_size(px(11.5))
-                        .text_color(s.text3)
+                        .text_color(s.text2)
                         .child(detail),
                 );
 
@@ -173,6 +174,8 @@ impl AppView {
                 let disconnect_fg = crate::palette::mix(s.text2, p.danger, disconnect_hover);
                 let pending_browser = browser.clone();
                 let hover_key = disconnect_key.clone();
+                let focus = self.window_controls.disconnect_trigger.as_ref()
+                    .filter(|(id, _)| id == &browser).map(|(_, f)| f.clone()).unwrap_or_else(|| cx.focus_handle());
                 let disconnect_button = button_shell(
                     s,
                     &disconnect_key,
@@ -180,6 +183,7 @@ impl AppView {
                     disconnect_hover,
                     true,
                 )
+                .track_focus(&focus)
                 .text_color(p.danger)
                 .child(icon_el(IconName::Link, 11.5, disconnect_fg))
                 .child(crate::i18n::t("断开连接"))
@@ -188,6 +192,8 @@ impl AppView {
                     cx.notify();
                 }))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.window_controls.disconnect_trigger = Some((pending_browser.clone(), focus.clone()));
+                    this.window_controls.reveal_disconnect = true;
                     this.window_controls.settings_ext_disconnect = Some(pending_browser.clone());
                     cx.notify();
                 }));
@@ -195,88 +201,94 @@ impl AppView {
             }
             controls = controls.child(remove_button);
             out.push(setting_row_custom(s, info, controls));
-        }
+            if connected && self.window_controls.settings_ext_disconnect.as_ref() == Some(&browser) {
+                let pending_browser = browser;
+                let label = crate::extension_version::browser_label(&pending_browser);
+                let title = crate::i18n::tf(
+                    "断开 {label} 的连接？",
+                    &[("label", label.clone())],
+                );
+                let body = crate::i18n::tf(
+                    "断开后 {label} 将无法继续保存到 Fullfold；历史剪藏不会受影响，可随时重新配对。",
+                    &[("label", label.clone())],
+                );
+                let cancel_key = "set:ext:disconnect-cancel";
+                let confirm_key = "set:ext:disconnect-confirm";
+                let cancel_hover = self.hover_value(cancel_key);
+                let confirm_hover = self.hover_value(confirm_key);
+                let cancel_button = button_shell(
+                    s,
+                    cancel_key,
+                    SettingsButtonKind::Secondary,
+                    cancel_hover,
+                    true,
+                )
+                .child(crate::i18n::t("取消"))
+                .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                    this.set_hover_target(cancel_key, if *h { 1. } else { 0. });
+                    cx.notify();
+                }))
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.window_controls.settings_ext_disconnect = None;
+                    if let Some((_, trigger)) = &this.window_controls.disconnect_trigger {
+                        trigger.focus(window, cx);
+                    }
+                    cx.notify();
+                }));
+                let confirm_button = button_shell(
+                    s,
+                    confirm_key,
+                    SettingsButtonKind::Danger,
+                    confirm_hover,
+                    true,
+                )
+                .child(crate::i18n::t("确认断开"))
+                .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                    this.set_hover_target(confirm_key, if *h { 1. } else { 0. });
+                    cx.notify();
+                }))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    let target_browser = pending_browser.clone();
+                    let target_label = label.clone();
+                    this.disconnect_extension_browser(&target_browser, &target_label);
+                    cx.notify();
+                }));
+                let reveal = std::mem::take(&mut self.window_controls.reveal_disconnect);
+                out.push(
+                    v_flex().relative()
+                        .when(reveal, |d| d.child(canvas(
+                            |bounds, window, _| window.request_autoscroll(bounds),
+                            |_, _, _, _| {},
+                        ).absolute().inset_0().size_full()))
+                        .px(px(12.))
+                        .py(px(10.))
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(s.text)
+                                .child(title),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .line_height(relative(1.5))
+                                .text_color(s.text2)
+                                .child(body),
+                        )
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .justify_end()
+                                .gap(px(6.))
+                                .child(cancel_button)
+                                .child(confirm_button),
+                        ),
+                );
+            }
 
-        if let Some(pending_browser) = self.window_controls.settings_ext_disconnect.clone()
-            && connected_browsers.contains(&pending_browser)
-        {
-            let label = crate::extension_version::browser_label(&pending_browser);
-            let title = crate::i18n::tf(
-                "断开 {label} 的连接？",
-                &[("label", label.clone())],
-            );
-            let body = crate::i18n::tf(
-                "断开后 {label} 将无法继续保存到 Fullfold；历史剪藏不会受影响，可随时重新配对。",
-                &[("label", label.clone())],
-            );
-            let cancel_key = "set:ext:disconnect-cancel";
-            let confirm_key = "set:ext:disconnect-confirm";
-            let cancel_hover = self.hover_value(cancel_key);
-            let confirm_hover = self.hover_value(confirm_key);
-            let cancel_button = button_shell(
-                s,
-                cancel_key,
-                SettingsButtonKind::Secondary,
-                cancel_hover,
-                true,
-            )
-            .child(crate::i18n::t("取消"))
-            .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                this.set_hover_target(cancel_key, if *h { 1. } else { 0. });
-                cx.notify();
-            }))
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.window_controls.settings_ext_disconnect = None;
-                cx.notify();
-            }));
-            let confirm_button = button_shell(
-                s,
-                confirm_key,
-                SettingsButtonKind::Danger,
-                confirm_hover,
-                true,
-            )
-            .child(crate::i18n::t("确认断开"))
-            .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                this.set_hover_target(confirm_key, if *h { 1. } else { 0. });
-                cx.notify();
-            }))
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                let target_browser = pending_browser.clone();
-                let target_label = label.clone();
-                this.disconnect_extension_browser(&target_browser, &target_label);
-                cx.notify();
-            }));
-            out.push(
-                v_flex()
-                    .px(px(12.))
-                    .py(px(10.))
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .text_size(px(12.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(s.text)
-                            .child(title),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.5))
-                            .line_height(relative(1.5))
-                            .text_color(s.text2)
-                            .child(body),
-                    )
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .justify_end()
-                            .gap(px(6.))
-                            .child(cancel_button)
-                            .child(confirm_button),
-                    ),
-            );
         }
-
         out
     }
 

@@ -503,11 +503,8 @@ impl Backend for DemoBackend {
     }
 
     fn restore(&self, ids: &[ItemId]) -> Result<()> {
-        let mut data = self.lock_data();
-        for id in ids {
-            if let Some(item) = data.items.iter_mut().find(|i| &i.id == id) {
-                item.deleted_at = None;
-            }
+        for item in self.lock_data().items.iter_mut().filter(|i| ids.contains(&i.id)) {
+            item.deleted_at = None;
         }
         Ok(())
     }
@@ -525,26 +522,29 @@ impl Backend for DemoBackend {
         let deleted: Vec<ItemId> = data.items.iter()
             .filter(|i| ids.contains(&i.id) && i.deleted_at.is_some())
             .map(|i| i.id.clone()).collect();
-        for id in &deleted {
-            data.markdown.remove(id);
-        }
-        data.items
-            .retain(|i| !(ids.contains(&i.id) && i.deleted_at.is_some()));
+        data.markdown.retain(|id, _| !deleted.contains(id));
+        data.items.retain(|i| !(ids.contains(&i.id) && i.deleted_at.is_some()));
         Ok(DeleteOutcome { deleted, failed: 0, error: None })
     }
 
-    fn empty_trash_outcome(&self) -> Result<DeleteOutcome> {
+    fn trash_snapshot(&self) -> Result<crate::api::TrashSnapshot> {
+        Ok(self.lock_data().items.iter().filter_map(|i| Some((i.id.clone(), (i.kind, i.deleted_at?)))).collect())
+    }
+
+    fn purge_confirmed(&self, expected: &crate::api::TrashSnapshot) -> Result<Option<DeleteOutcome>> {
         let mut data = self.lock_data();
-        let deleted: Vec<ItemId> = data
-            .items
-            .iter()
-            .filter(|i| i.deleted_at.is_some())
-            .map(|i| i.id.clone())
-            .collect();
-        data.items.retain(|i| i.deleted_at.is_none());
-        let live: HashSet<ItemId> = data.items.iter().map(|i| i.id.clone()).collect();
-        data.markdown.retain(|id, _| live.contains(id));
-        Ok(DeleteOutcome { deleted, failed: 0, error: None })
+        let current: crate::api::TrashSnapshot = data.items.iter()
+            .filter_map(|i| Some((i.id.clone(), (i.kind, i.deleted_at?)))).collect();
+        if expected.is_empty() || &current != expected {
+            return Ok(None);
+        }
+        data.items.retain(|i| !expected.contains_key(&i.id));
+        data.markdown.retain(|id, _| !expected.contains_key(id));
+        Ok(Some(DeleteOutcome { deleted: current.into_keys().collect(), ..Default::default() }))
+    }
+
+    fn empty_trash_outcome(&self) -> Result<DeleteOutcome> {
+        self.purge_outcome(&self.trash_snapshot()?.into_keys().collect::<Vec<_>>())
     }
 
     fn tags(&self) -> Result<Vec<TagCount>> {

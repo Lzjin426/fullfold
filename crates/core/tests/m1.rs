@@ -842,3 +842,27 @@ fn add_remove_folders_original_path_purge_and_source_url() {
     assert_eq!(backend.purge(&[id.clone()]).unwrap(), 1);
     assert!(backend.item(&id).is_err());
 }
+
+#[test]
+fn confirmed_trash_rechecks_snapshot_and_never_deletes_new_or_restored_items() {
+    let tmp = tempfile::tempdir().unwrap();
+    let b = Fullfold::open(tmp.path().join("lib")).unwrap();
+    let paths = (1..=3).map(|n| write_file(&tmp.path().join("src"), &format!("{n}.png"),
+        &png(8, 8, |_, _| [n, 0, 0, 255]))).collect();
+    let ids = b.import(vec![ImportSource::Paths(paths)], &mut |_| {}).unwrap().imported_ids;
+    assert_eq!(ids.len(), 3);
+    assert!(b.trash_snapshot().unwrap().is_empty());
+    b.trash(&ids[..2]).unwrap();
+    let first = b.trash_snapshot().unwrap();
+    b.trash(&ids[2..]).unwrap();
+    assert!(b.purge_confirmed(&first).unwrap().is_none());
+    b.restore(&ids[..1]).unwrap();
+    assert!(b.restore_outcome(&ids[..1]).unwrap().succeeded.is_empty());
+    assert!(b.purge_confirmed(&first).unwrap().is_none());
+    let next = b.trash_snapshot().unwrap();
+    assert_eq!(next.len(), 2);
+    assert!(!next.contains_key(&ids[0]));
+    let done = b.purge_confirmed(&next).unwrap().unwrap();
+    assert_eq!(done.deleted, next.into_keys().collect::<Vec<_>>());
+    assert!(b.original_path(&ids[0]).unwrap().is_file());
+}

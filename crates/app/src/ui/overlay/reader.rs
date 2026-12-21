@@ -106,10 +106,7 @@ impl AppView {
         let btn_hover_export = self.hover_value("rd:export");
 
         Some(
-            div()
-                .absolute()
-                .inset_0()
-                .occlude()
+            crate::ui::shared::modal_shell::frame()
                 .on_scroll(|_, _, cx| cx.stop_propagation())
                 .on_mouse_move(|_, _, cx| cx.stop_propagation())
                 .on_mouse_down(
@@ -143,13 +140,7 @@ impl AppView {
                                 .border_1()
                                 .border_color(p.card_border)
                                 .overflow_hidden()
-                                .shadow(vec![BoxShadow {
-                                    color: hsla(0., 0., 0., 0.35),
-                                    offset: point(px(0.), px(18.)),
-                                    blur_radius: px(48.),
-                                    spread_radius: px(0.),
-                                    inset: false,
-                                }])
+                                .shadow(crate::ui::widgets::popup_shadow(p.is_dark))
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .child(
                                     h_flex()

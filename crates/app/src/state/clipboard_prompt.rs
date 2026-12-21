@@ -41,6 +41,7 @@ pub(crate) struct ClipboardPrompt {
     /// 静态缩略图（PNG，内存持有，不落盘）。
     pub(crate) preview: Arc<Image>,
     pub(crate) phase: ClipboardPromptPhase,
+    pub(crate) queued: bool,
     pub(crate) shown_at: Instant,
     pub(crate) expires_at: Option<Instant>,
     pub(crate) remaining: Duration,
@@ -68,6 +69,7 @@ impl ClipboardPrompt {
             ext,
             preview,
             phase: ClipboardPromptPhase::Ready,
+            queued: false,
             shown_at: now,
             expires_at: Some(now + CLIPBOARD_PROMPT_TTL),
             remaining: CLIPBOARD_PROMPT_TTL,
@@ -98,7 +100,7 @@ impl ClipboardPrompt {
     }
 
     pub(crate) fn resume_timer(&mut self, now: Instant) {
-        if self.phase != ClipboardPromptPhase::Ready || self.expires_at.is_some() {
+        if self.queued || self.phase != ClipboardPromptPhase::Ready || self.expires_at.is_some() {
             return;
         }
         self.expires_at = Some(now + self.remaining.max(MIN_RESUME));

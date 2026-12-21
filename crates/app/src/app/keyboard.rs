@@ -345,6 +345,7 @@ impl AppView {
                     return;
                 }
             }
+            if self.danger_key(ev, cx) { return; }
             // 只接受无修饰键的单击 Enter/Esc；带修饰键交给输入组件或系统。
             let dialog_key = matches!(key, "escape" | "enter" | "return");
             if dialog_key

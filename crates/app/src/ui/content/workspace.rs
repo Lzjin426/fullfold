@@ -9,10 +9,7 @@ impl AppView {
     pub(crate) fn render_view_dock(&mut self, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
         let is_trash = self.navigation.nav == NavSel::Trash;
-        let show_batch_dock = self.space == AppSpace::Gallery
-            && !self.quiet_gallery_active()
-            && self.collection.selection.len() > 1
-            && !self.selection_has_external();
+        let show_batch_dock = self.batch_dock_visible();
         if show_batch_dock {
             let count = self.collection.selection.len();
             let ids_all = self.collection.selection.clone();
@@ -57,7 +54,7 @@ impl AppView {
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(p.text)
                         .whitespace_nowrap()
-                        .child(crate::i18n::tf("已选 {} 张", &[("0", format!("{count}"))])),
+                        .child(crate::i18n::tf("已选 {} 项", &[("0", format!("{count}"))])),
                 )
                 .child(div().w(px(1.)).h(px(16.)).mx(px(2.)).bg(p.divider));
             if is_trash {
@@ -74,6 +71,20 @@ impl AppView {
                             .on_hover(cx.listener(|this, h: &bool, _, cx| { this.set_hover_target("dock:batch:purge", if *h { 1. } else { 0. }); cx.notify(); }))
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| { this.open_confirm_purge_dialog(ids_purge.clone(), cx); })),
                     );
+            } else if self.collection.content_w < 560. {
+                let key = "dock:batch:more";
+                pill = pill.child(make_btn("dock:batch:exp", IconName::Download, crate::i18n::t("导出"), false, self.hover_value("dock:batch:exp"))
+                    .relative().child(crate::ui::shared::tile_rects::tile_rect_probe(&self.navigation.tile_rects, "dock:batch:exp".into()))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        if let Some(r) = this.navigation.tile_rects.get_visible("dock:batch:exp", this.viewport_w, this.viewport_h) {
+                            this.open_image_export_popover(ids_all.clone(), (r.x, r.y), Some("dock:batch:exp"), cx);
+                        }
+                    })))
+                    .child(self.pill_inner_btn(key, IconName::Ellipsis, false, true, false)
+                        .relative().child(crate::ui::shared::tile_rects::tile_rect_probe(&self.navigation.tile_rects, key.into()))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.open_toolbar_menu(crate::ContextMenuKind::BatchMore, cx);
+                        })));
             } else {
                 let (copy_h, tag_h) = (self.hover_value("dock:batch:copy"), self.hover_value("dock:batch:tag"));
                 let (exp_h, del_h) = (self.hover_value("dock:batch:exp"), self.hover_value("dock:batch:del"));
@@ -89,11 +100,11 @@ impl AppView {
                             })),
                     )
                     .child(
-                        make_btn("dock:batch:tag", IconName::Tag, crate::i18n::t("编辑标签"), false, tag_h)
+                        make_btn("dock:batch:tag", IconName::Tag, crate::i18n::t("编辑标签"), false, tag_h).relative().child(crate::ui::shared::tile_rects::tile_rect_probe(&self.navigation.tile_rects, "dock:batch:tag".into()))
                             .on_hover(cx.listener(|this, h: &bool, _, cx| { this.set_hover_target("dock:batch:tag", if *h { 1. } else { 0. }); cx.notify(); }))
                             .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
                                 let pos = ev.position();
-                                this.open_tag_popover(true, false, (pos.x.into(), pos.y.into()), window, cx);
+                                this.open_tag_popover(true, false, Some("dock:batch:tag"), (pos.x.into(), pos.y.into()), window, cx);
                             })),
                     )
                     .child(
@@ -149,16 +160,16 @@ impl AppView {
         }
         // 底部浮岛：图库与 Quiet 仓库视图共用（剪藏模式不展示）。
         {
-            const DOCK_W: f32 = 166.0;
+            const DOCK_W: f32 = 5. * metrics::TOOLBAR_PILL_BTN_W + 24.;
             let dock_left = ((self.collection.content_w - DOCK_W) * 0.5).max(16.0);
             let mut vp = h_flex()
                 .absolute()
                 .bottom(px(16.))
                 .left(px(dock_left))
                 .w(px(DOCK_W))
-                .h(px(34.))
-                .px(px(4.))
-                .gap(px(2.))
+                .h(px(metrics::TOOLBAR_PILL_H))
+                .px(px(metrics::TOOLBAR_PILL_PAD))
+                .gap(px(metrics::TOOLBAR_PILL_GAP))
                 .rounded(px(crate::palette::RADIUS_PILL))
                 // 浮岛悬在内容之上：整块拦截鼠标，避免点击穿透到下方卡片。
                 .occlude()
@@ -193,8 +204,8 @@ impl AppView {
                 let mut btn = div()
                     .relative()
                     .id(key)
-                    .w(px(28.))
-                    .h(px(26.))
+                    .w(px(metrics::TOOLBAR_PILL_BTN_W))
+                    .h(px(metrics::TOOLBAR_PILL_BTN_H))
                     .rounded(px(crate::palette::RADIUS_PILL))
                     .bg(bg)
                     .flex()
@@ -291,7 +302,7 @@ impl AppView {
                 } else {
                     alpha_mul(p.text_tertiary, 0.4)
                 })
-                .child("−")
+                .child(icon_el(IconName::Minus, metrics::ICON_TOOLBAR, if can_zoom_out { p.text_secondary } else { alpha_mul(p.text_tertiary, 0.4) }))
                 .on_hover(cx.listener(|this, h: &bool, _, cx| {
                     this.set_hover_target("fg:zoom:out", if *h { 1. } else { 0. });
                     if *h {
@@ -358,7 +369,7 @@ impl AppView {
                 } else {
                     alpha_mul(p.text_tertiary, 0.4)
                 })
-                .child("+")
+                .child(icon_el(IconName::Plus, metrics::ICON_TOOLBAR, if can_zoom_in { p.text_secondary } else { alpha_mul(p.text_tertiary, 0.4) }))
                 .on_hover(cx.listener(|this, h: &bool, _, cx| {
                     this.set_hover_target("fg:zoom:in", if *h { 1. } else { 0. });
                     if *h {
@@ -615,7 +626,7 @@ impl AppView {
             && self.navigation.search_text.trim().is_empty()
             && self.navigation.conds.count() == 0;
         if show_skeleton {
-            body = body.child(self.render_skeleton(now));
+            body = body.child(self.render_skeleton(now, cx.reduce_motion() || !crate::motion::ui_motion_enabled()));
         } else if empty && !awaiting && !welcome_blocks_empty && !clips_first_run {
             body = body.child(self.render_empty_state(cx));
         }
@@ -752,5 +763,14 @@ mod tests {
         assert!(collection_focus_ring_visible(true, true));
         assert!(!collection_focus_ring_visible(true, false));
         assert!(!collection_focus_ring_visible(false, true));
+    }
+}
+
+impl AppView {
+    pub(crate) fn batch_dock_visible(&self) -> bool {
+        self.space == AppSpace::Gallery
+            && !self.quiet_gallery_active()
+            && self.collection.selection.len() > 1
+            && !self.selection_has_external()
     }
 }

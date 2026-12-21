@@ -1450,7 +1450,7 @@ fn t16_esc_layering_matrix() {
         !crate::ui::dialog::dialog_validate_for_state(
             &crate::DialogKind::ConfirmEmptyTrash {
                 library_name: "example".into(),
-                count: 3
+                stamp: String::new(), request_id: 1, snapshot: None
             },
             "",
             &[],

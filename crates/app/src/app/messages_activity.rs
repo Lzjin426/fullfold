@@ -389,9 +389,8 @@ impl AppView {
                 self.bg.send(Job::VideoEnginesStatus);
                 cx.notify();
             }
-            Msg::ProxyTestResult { result } => {
-                self.video.proxy_testing = false;
-                self.video.proxy_result = Some(result);
+            Msg::ProxyTestResult { request_id, config, result } => {
+                self.video.finish_proxy_test(request_id, self.settings.proxy_config() == config, result);
                 cx.notify();
             }
             Msg::BridgePairRequest { request } => {

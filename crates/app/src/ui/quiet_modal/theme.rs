@@ -60,16 +60,17 @@ pub(crate) fn note_brand_colors(dark: bool) -> (Hsla, Hsla) {
 impl ExportStyle {
     pub(super) fn for_palette(is_dark: bool) -> Self {
         let (quiet, obsidian) = note_brand_colors(is_dark);
+        let style = crate::ui::settings_modal::SettingsStyle::for_palette(is_dark);
         if is_dark {
             Self {
                 is_dark,
-                modal_bg: hex(0x1E2024),
-                tile_bg: hex(0x30333A),
-                surface: hex(0x292C32),
+                modal_bg: style.modal_bg,
+                tile_bg: style.group_bg,
+                surface: style.modal_bg,
                 surface_hover: hex(0x34383F),
                 divider: with_alpha(0xFFFFFF, 0.07),
-                border_soft: with_alpha(0xFFFFFF, 0.10),
-                border_focus: with_alpha(0xFFFFFF, 0.30),
+                border_soft: style.border_soft,
+                border_focus: style.border_focus,
                 text: hex(0xEEF0F4),
                 text2: hex(0xB7B8BE),
                 text3: hex(0xA4A7AE),
@@ -85,26 +86,20 @@ impl ExportStyle {
                 quiet,
                 obsidian,
                 folder: hex(0x38BDF8),
-                scrim: hsla(0., 0., 0., 0.48),
-                dialog_shadow: vec![
-                    shadow(hsla(0., 0., 0., 0.58), 0., 26., 60., 0.),
-                    shadow(with_alpha(0xFFFFFF, 0.09), 0., 0., 0., 1.),
-                ],
-                popover_shadow: vec![
-                    shadow(hsla(0., 0., 0., 0.54), 0., 16., 38., 0.),
-                    shadow(with_alpha(0xFFFFFF, 0.10), 0., 0., 0., 1.),
-                ],
+                scrim: hsla(0., 0., 0., crate::ui::shared::modal_shell::scrim_alpha(is_dark)),
+                dialog_shadow: style.dialog_shadow,
+                popover_shadow: style.popover_shadow,
             }
         } else {
             Self {
                 is_dark,
-                modal_bg: hex(0xFFFFFF),
-                tile_bg: hex(0xFFFFFF),
-                surface: hex(0xF6F7F9),
+                modal_bg: style.modal_bg,
+                tile_bg: style.group_bg,
+                surface: style.modal_bg,
                 surface_hover: hex(0xECEEF2),
                 divider: with_alpha(0x253650, 0.07),
-                border_soft: with_alpha(0x27384B, 0.09),
-                border_focus: with_alpha(0x0F172A, 0.28),
+                border_soft: style.border_soft,
+                border_focus: style.border_focus,
                 text: hex(0x18191C),
                 text2: hex(0x555B66),
                 text3: hex(0x737986),
@@ -120,17 +115,9 @@ impl ExportStyle {
                 quiet,
                 obsidian,
                 folder: hex(0x368FEE),
-                scrim: hsla(0., 0., 0., 0.28),
-                dialog_shadow: vec![
-                    shadow(with_alpha(0x0F172A, 0.16), 0., 22., 54., 0.),
-                    shadow(with_alpha(0x0F172A, 0.06), 0., 4., 12., 0.),
-                    shadow(with_alpha(0x0F172A, 0.075), 0., 0., 0., 1.),
-                ],
-                popover_shadow: vec![
-                    shadow(with_alpha(0x0F172A, 0.14), 0., 12., 32., 0.),
-                    shadow(with_alpha(0x0F172A, 0.06), 0., 2., 6., 0.),
-                    shadow(with_alpha(0x0F172A, 0.075), 0., 0., 0., 1.),
-                ],
+                scrim: hsla(0., 0., 0., crate::ui::shared::modal_shell::scrim_alpha(is_dark)),
+                dialog_shadow: style.dialog_shadow,
+                popover_shadow: style.popover_shadow,
             }
         }
     }

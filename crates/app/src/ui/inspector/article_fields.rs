@@ -66,7 +66,7 @@ impl AppView {
         let edit_hover = self.hover_value(edit_key);
         row = row.child(
             div()
-                .id(edit_key)
+                .id(edit_key).relative().child(crate::ui::shared::tile_rects::tile_rect_probe(&self.navigation.tile_rects, "art:tag:edit".into()))
                 .w(px(25.))
                 .h(px(25.))
                 .flex_shrink_0()
@@ -85,7 +85,7 @@ impl AppView {
                 }))
                 .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
                     let pos = ev.position();
-                    this.open_tag_popover(false, false, (pos.x.into(), pos.y.into()), window, cx);
+                    this.open_tag_popover(false, false, Some("art:tag:edit"), (pos.x.into(), pos.y.into()), window, cx);
                 })),
         );
         v_flex()

@@ -161,7 +161,7 @@ impl AppView {
             .relative()
             .w(px(box_w))
             .h(px(box_h))
-            .bg(rgb(0x181920))
+            .bg(crate::ui::shared::pill::video_stage_color())
             .overflow_hidden()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
 
@@ -203,7 +203,6 @@ impl AppView {
                     "无法内嵌播放：{msg}",
                     &[("msg", format!("{}", msg))],
                 );
-                let weak_close = cx.weak_entity();
                 stage = stage.child(
                     div()
                         .absolute()
@@ -225,27 +224,6 @@ impl AppView {
                                         .text_color(hsla(0., 0., 1., 0.95))
                                         .child(msg_text),
                                 )
-                                .child(
-                                    div()
-                                        .id("vlb:err-close")
-                                        .px(px(12.))
-                                        .h(px(28.))
-                                        .rounded(px(RADIUS_CONTROL))
-                                        .bg(hsla(0., 0., 1., 0.14))
-                                        .hover(|s| s.bg(hsla(0., 0., 1., 0.24)))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .cursor_pointer()
-                                        .text_size(px(12.))
-                                        .text_color(hsla(0., 0., 1., 0.90))
-                                        .child(crate::i18n::t("关闭"))
-                                        .on_click(move |_, _, cx| {
-                                            let _ = weak_close.update(cx, |app, cx| {
-                                                app.close_video_lightbox(None, cx);
-                                            });
-                                        }),
-                                ),
                         ),
                 );
             }
@@ -300,7 +278,7 @@ impl AppView {
             .id("vlb:panel")
             .w(px(box_w))
             .overflow_hidden()
-            .bg(rgb(0x181920))
+            .bg(crate::ui::shared::pill::video_stage_color())
             .shadow(crate::ui::widgets::popup_shadow(p.is_dark))
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())

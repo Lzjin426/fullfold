@@ -180,14 +180,9 @@ impl AppView {
                 .filter(|e| e.unavailable.is_none())
                 .all(|e| self.clip_images.is_selected(&ClipImageKey::of(e)));
         let select_label = if all_selected {
-            crate::i18n::t("取消全选").to_string()
-        } else if all_loaded {
-            crate::i18n::tf("全选 {count} 张", &[("count", format!("{selectable}"))])
+            crate::i18n::t("取消全选")
         } else {
-            crate::i18n::tf(
-                "全选已加载 {count} 张",
-                &[("count", format!("{selectable}"))],
-            )
+            crate::i18n::t("全选")
         };
         let retry_label = if self.clip_images.retry_inflight {
             crate::i18n::t("正在重试…")
@@ -251,7 +246,7 @@ impl AppView {
                     ))
                     .child(self.clip_images_text_btn(
                         "clip-img:select-all",
-                        &select_label,
+                        select_label,
                         false,
                         cx,
                         move |this, cx| {
@@ -290,53 +285,28 @@ impl AppView {
             .cloned();
         let mut right = h_flex().gap(px(6.)).items_center();
         if let Some(entry) = single {
-            if entry.unavailable.is_none() {
-                let article_id = entry.article_id.clone();
-                let dest = entry.dest.clone();
-                right = right.child(self.clip_images_text_btn(
-                    "clip-img:open-origin",
-                    crate::i18n::t("回到原文"),
-                    false,
-                    cx,
-                    move |this, cx| {
-                        this.clip_images.pending_open = Some(PendingClipOpen {
-                            article_id: article_id.clone(),
-                            dest: dest.clone(),
-                        });
-                        cx.notify();
-                    },
-                ));
-            }
-            if let Some(gid) = entry.gallery_id.clone().filter(|_| !entry.gallery_trashed) {
-                right = right.child(self.clip_images_text_btn(
-                    "clip-img:show-gallery",
-                    crate::i18n::t("在图库中查看"),
-                    false,
-                    cx,
-                    move |this, cx| {
-                        this.leave_clip_images_view();
-                        this.request_locate_gallery_item(gid.clone(), cx);
-                    },
-                ));
+            let origin = entry.unavailable.is_none().then(|| PendingClipOpen {
+                article_id: entry.article_id, dest: entry.dest,
+            });
+            let gallery = entry.gallery_id.filter(|_| !entry.gallery_trashed);
+            if origin.is_some() || gallery.is_some() {
+                let key = "clip-img:more";
+                right = right.child(self.pill_inner_btn(key, IconName::Ellipsis, false, true, false)
+                    .relative().child(crate::ui::shared::tile_rects::tile_rect_probe(&self.navigation.tile_rects, key.into()))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.open_toolbar_menu(crate::ContextMenuKind::ClipImageMore {
+                            origin: origin.clone(), gallery: gallery.clone(),
+                        }, cx);
+                    })));
             }
         }
-        let add_label = if busy {
-            crate::i18n::tf("正在加入 {count} 张…", &[("count", format!("{submitted}"))])
-        } else {
-            crate::i18n::t("加入图库").to_string()
-        };
-        let mut add_btn = self.clip_images_text_btn(
-            "clip-img:adopt",
-            &add_label,
-            true,
-            cx,
-            move |this, cx| this.adopt_selected_clip_images(cx),
-        );
-        if busy {
-            add_btn = add_btn.opacity(0.55);
+        if !busy {
+            right = right.child(self.clip_images_text_btn(
+                "clip-img:adopt", crate::i18n::t("加入图库"), true, cx,
+                move |this, cx| this.adopt_selected_clip_images(cx),
+            ));
         }
         right = right
-            .child(add_btn)
             .child(self.clip_images_text_btn(
                 "clip-img:clear-selection",
                 crate::i18n::t("取消选择"),
@@ -355,9 +325,7 @@ impl AppView {
             .h(px(40.))
             .gap(px(10.))
             .rounded(px(crate::palette::RADIUS_CONTROL))
-            .bg(alpha_mul(p.accent, 0.10))
-            .border_1()
-            .border_color(alpha_mul(p.accent, 0.35))
+            .bg(p.subtle)
             .items_center()
             .justify_between()
             .child(

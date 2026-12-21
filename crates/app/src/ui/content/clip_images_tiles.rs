@@ -113,18 +113,8 @@ impl AppView {
                     .when(selected, |d| d.child(icon_el(IconName::Check, 12., white()))),
             )
             .child(
-                div()
-                    .absolute()
-                    .left(px(6.))
-                    .bottom(px(6.))
-                    .px(px(5.))
-                    .h(px(18.))
-                    .rounded(px(5.))
-                    .bg(alpha_mul(rgb(0x000000).into(), 0.55))
-                    .flex()
-                    .items_center()
-                    .text_size(px(10.))
-                    .text_color(white())
+                crate::ui::shared::pill::image_badge()
+                    .left(px(6.)).bottom(px(6.)).h(px(18.))
                     .child(crate::i18n::tf(
                         "第 {index} / {total} 张",
                         &[

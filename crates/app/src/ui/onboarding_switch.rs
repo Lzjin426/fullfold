@@ -99,7 +99,7 @@ impl AppView {
             return cover.flex().items_center().justify_center().child(icon_el(
                 IconName::Folder,
                 29.,
-                rgb(0x7E9DBA).into(),
+                self.palette.accent,
             ));
         }
         let slots = [(0.0_f32, 1.0_f32), (14.0, 4.0)];
@@ -115,6 +115,7 @@ impl AppView {
                     .rounded(px(6.))
                     .border_1()
                     .border_color(white())
+                    .shadow(crate::ui::widgets::card_shadow(self.palette.is_dark))
                     .object_fit(ObjectFit::Cover)
                     .image_cache(&self.library.image_cache),
             );

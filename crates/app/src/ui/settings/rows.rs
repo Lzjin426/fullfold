@@ -69,7 +69,7 @@ pub(super) fn group_label(text: &str, s: &SettingsStyle) -> Div {
 /// 13px 圆角、纯白 / 炭灰卡片的整组面块：设置内无阴影。
 pub(crate) fn group_surface(s: &SettingsStyle) -> Div {
     v_flex()
-        .rounded(px(13.))
+        .rounded(px(crate::palette::RADIUS_CARD))
         .bg(s.group_bg)
         .shadow(s.group_shadow.clone())
         .px(px(s.group_padding.0))
@@ -151,6 +151,10 @@ pub(crate) fn status_dot_label(s: &SettingsStyle, label: impl Into<String>, ok: 
 
 /// 设置分组：次文字标题 + 卡片面块；组内各行以极淡 1px 线隔开，行内左右留白由卡片统一提供。
 pub(super) fn section(label: &str, s: &SettingsStyle, rows: Vec<Div>) -> Div {
+    v_flex().gap(px(5.)).child(group_label(label, s)).child(group_rows(s, rows))
+}
+
+pub(super) fn group_rows(s: &SettingsStyle, rows: Vec<Div>) -> Div {
     let mut surface = group_surface(s);
     let mut iter = rows.into_iter();
     if let Some(first) = iter.next() {
@@ -161,10 +165,7 @@ pub(super) fn section(label: &str, s: &SettingsStyle, rows: Vec<Div>) -> Div {
                 .child(row);
         }
     }
-    v_flex()
-        .gap(px(5.))
-        .child(group_label(label, s))
-        .child(surface)
+    surface
 }
 
 /// 设置项左侧信息：标题 13px + 可选单行说明（11.5px，超长省略不溢出）。
@@ -507,6 +508,6 @@ pub(crate) fn muted_note(s: &SettingsStyle, text: impl Into<String>) -> Div {
     div()
         .text_size(px(11.5))
         .line_height(relative(1.5))
-        .text_color(s.text3)
+        .text_color(s.text2)
         .child(text.into())
 }

@@ -3,6 +3,18 @@
 use crate::*;
 
 impl AppView {
+    pub(crate) fn restore_all_trash(&mut self, cx: &mut Context<Self>) {
+        if self.modal.has_pending_restore() { return; }
+        let Some(stamp) = self.lib.as_ref().map(crate::bg::library_stamp) else { return };
+        let request_id = crate::bg::next_recapture_request_id();
+        self.modal.begin_trash_op(crate::state::modal::PendingTrashOp {
+            library_stamp: stamp.clone(), request_id, ids: Vec::new(),
+            kind: crate::state::modal::TrashOpKind::Restore,
+        });
+        self.bg.send(Job::RestoreAll { stamp, request_id });
+        cx.notify();
+    }
+
     /// 回收站/恢复逐项结果：成功项才进入撤销栈或提示已恢复，失败项保留并明确报错。
     pub(crate) fn handle_trash_restore_done(
         &mut self,
@@ -87,7 +99,7 @@ impl AppView {
                     true,
                     None,
                 );
-            } else if !succeeded.is_empty() {
+            } else {
                 let count = succeeded.len();
                 self.refresh_stats();
                 self.request_query(true);

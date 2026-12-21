@@ -109,25 +109,8 @@ impl AppView {
         let hover = self.hover_value(key);
         let combo = crate::ui::shortcuts::command_combo_label("search.panel");
         let active = self.navigation.search_panel.is_some();
-        let bg = crate::ui::shared::pill::pill_button_bg(active, true, hover, &p);
         let fg = crate::ui::shared::pill::pill_icon_fg(active, true, hover, &p);
-        let mut btn = h_flex()
-            .id(key)
-            .track_focus(&self.toolbar_search_focus)
-            .border_1()
-            .border_color(transparent())
-            .focus_visible(move |style| style.border_color(p.accent))
-            .relative()
-            .h(px(metrics::TOOLBAR_PILL_BTN_H))
-            .gap(px(metrics::SPACE_6))
-            .rounded(px(crate::palette::RADIUS_PILL))
-            .bg(bg)
-            .items_center()
-            .justify_center()
-            .cursor_pointer()
-            .when(compact, |d| d.w(px(metrics::TOOLBAR_PILL_BTN_W)).px(px(0.)))
-            .when(!compact, |d| d.px(px(metrics::SPACE_8)))
-            .child(icon_el(IconName::Search, metrics::ICON_TOOLBAR, fg));
+        let mut btn = crate::ui::shared::pill::search_button(key, &p, active, hover, compact, &self.toolbar_search_focus);
         if !compact {
             btn = btn.child(
                 div()
@@ -508,11 +491,11 @@ impl AppView {
         let filter_btn = self
             .pill_inner_btn_tipped(
                 "tb:filter",
-                IconName::ListFilter,
+                if quiet_eagle_view { IconName::Folder } else if quiet_folder_view { IconName::Tag } else { IconName::ListFilter },
                 filter_active,
                 true,
                 has_filters,
-                crate::i18n::t("筛选"),
+                if quiet_eagle_view { crate::i18n::t("浏览 Eagle 文件夹") } else if quiet_folder_view { crate::i18n::t("标签筛选") } else { crate::i18n::t("筛选") },
                 None,
             )
             .on_hover(cx.listener(|this, h: &bool, _, cx| {
@@ -602,28 +585,14 @@ impl AppView {
                     .child(self.global_search_btn(compact_search, cx))
                     .child(filter_btn);
                 let group2 = if self.navigation.nav == NavSel::Trash {
-                    // 回收站顶栏：导入「+」位置改为「清空」；整仓为空时不显示清空入口。
                     let mut group = pill_group(&p).flex_shrink_0();
                     if self.trash_total() > 0 {
                         let key = "tb:empty-trash";
-                        let hover = self.hover_value(key);
-                        group = group.child(
-                            pill_label_btn_shell(
-                                key,
-                                crate::i18n::t("清空"),
-                                false,
-                                true,
-                                hover,
-                                &p,
-                            )
-                            .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                                this.set_hover_target("tb:empty-trash", if *h { 1. } else { 0. });
-                                cx.notify();
-                            }))
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.open_confirm_empty_trash_dialog(cx);
-                            })),
-                        );
+                        group = group.child(self.pill_inner_btn(key, IconName::Ellipsis, false, true, false)
+                            .relative().child(crate::ui::shared::tile_rects::tile_rect_probe(&self.navigation.tile_rects, key.into()))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.open_toolbar_menu(crate::ContextMenuKind::ToolbarTrash, cx);
+                            })));
                     }
                     group
                 } else {

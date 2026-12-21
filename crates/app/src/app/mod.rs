@@ -58,6 +58,7 @@ mod reader_navigation;
 pub(crate) mod run;
 mod session_end;
 pub(crate) mod shortcut_actions;
+mod shortcut_reset;
 mod shortcut_focus;
 mod standalone_video;
 mod startup;

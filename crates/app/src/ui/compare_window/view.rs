@@ -21,7 +21,7 @@ pub(crate) mod compare_live;
 use super::logic::{
     COMPARE_CAPSULE_BTN_H, COMPARE_CAPSULE_BTN_PAD_X, COMPARE_CAPSULE_GAP, COMPARE_CAPSULE_H,
     COMPARE_CAPSULE_PAD, COMPARE_DRAG_STRIP_H, COMPARE_OVERLAY_INSET, COMPARE_PIN_DOT_SIZE,
-    COMPARE_SEPARATOR_H, compare_controls_target, compare_pin_dot_opacity, compare_pin_toggled,
+    compare_controls_target, compare_pin_dot_opacity, compare_pin_toggled,
 };
 
 /// 打开对照窗时传入的初始内容。
@@ -392,16 +392,6 @@ impl CompareWindowView {
             .bg(alpha_mul(p.hover, if hovered { 1.0 } else { 0.0 }))
     }
 
-    fn capsule_separator(p: &Palette) -> Div {
-        div()
-            .w(px(1.))
-            .h(px(COMPARE_SEPARATOR_H))
-            .flex_shrink_0()
-            .mx(px(2.))
-            .bg(palette::compare_capsule_separator(p.is_dark))
-    }
-
-    /// 右上角紧凑磨砂微胶囊：图钉置顶 · 适应 / 1:1 · 关闭，仅包裹按钮绝不拉通栏。
     fn render_capsule(
         &mut self,
         p: &Palette,
@@ -411,11 +401,11 @@ impl CompareWindowView {
     ) -> Div {
         let hover = self.hovered;
 
-        // 窗口置顶：未置顶常规态，激活后主题蓝实底 + 纯白图钉图标。
+        // 窗口置顶：使用轻量选中底。
         let pin_hovered = hover == Some("compare:pin");
-        let pin_fg = if self.pinned { white() } else { p.text };
+        let pin_fg = if self.pinned { p.accent } else { p.text };
         let pin_btn = Self::capsule_icon_button("compare:pin", pin_hovered && !self.pinned, p)
-            .when(self.pinned, |d| d.bg(p.accent))
+            .when(self.pinned, |d| d.bg(p.accent_soft))
             .child(icon_el(IconName::Pin, 13.5, pin_fg))
             .on_hover(cx.listener(|this, h: &bool, _, cx| {
                 this.hovered = if *h { Some("compare:pin") } else { None };
@@ -533,10 +523,8 @@ impl CompareWindowView {
             .occlude()
             .opacity(alpha)
             .child(pin_btn)
-            .child(Self::capsule_separator(p))
             .child(fit_btn)
             .child(actual_btn)
-            .child(Self::capsule_separator(p))
             .child(close_btn)
     }
 
@@ -744,10 +732,12 @@ impl Render for CompareWindowView {
             .child(watcher)
             .child(image_box)
             .child(top_drag_strip)
-            .children(live_button)
             .children(live_notice)
             .children(pin_dot)
             .children(capsule)
             .children(zoom_chip)
+            .children(live_button.map(|b| h_flex().absolute()
+                .bottom(px(COMPARE_OVERLAY_INSET)).right(px(COMPARE_OVERLAY_INSET))
+                .child(crate::ui::shared::pill::media_capsule().child(b))))
     }
 }

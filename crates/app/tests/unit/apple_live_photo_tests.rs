@@ -345,9 +345,9 @@ fn library_live_predicates_cover_image_card_and_control_only_for_live_images() {
         !shows_library_card_live_badge(&live, true),
         "多选态左上角让位勾选圆点"
     );
-    // 缺伴生视频仍保留实况标识与入口，点击后再降级提示并可重试。
+    // 缺伴生视频保留素材标识，但不占用播放入口。
     assert!(is_library_live_photo(&missing));
-    assert!(shows_library_live_control(&missing));
+    assert!(!shows_library_live_control(&missing));
     assert!(!is_library_live_photo(&plain));
     assert!(!shows_library_live_control(&plain));
     assert!(!shows_library_card_live_badge(&plain, false));

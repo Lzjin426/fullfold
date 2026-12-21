@@ -1608,6 +1608,9 @@ pub struct Patch {
     pub rating: Option<u8>,
 }
 
+/// 整库回收站快照。主键去重，类型和删除时间也参与复核，防止恢复后再次移入。
+pub type TrashSnapshot = std::collections::BTreeMap<ItemId, (ItemKind, i64)>;
+
 /// Fullfold核心库接口；所有方法均为阻塞调用。
 pub trait Backend {
     /// 图库基本信息。
@@ -2125,6 +2128,14 @@ pub trait Backend {
     }
     /// 彻底删除指定条目（仅允许删除已在回收站中的条目），返回删除条目数。
     fn purge(&self, ids: &[ItemId]) -> Result<usize>;
+    /// 不受当前空间、分页和筛选影响。
+    fn trash_snapshot(&self) -> Result<TrashSnapshot> {
+        Err(CoreError::Unsupported("回收站清单".into()))
+    }
+    /// 同一写锁内复核清单并删除。清单变化时返回 None，调用方必须重新确认。
+    fn purge_confirmed(&self, _expected: &TrashSnapshot) -> Result<Option<DeleteOutcome>> {
+        Err(CoreError::Unsupported("按清单清空".into()))
+    }
     /// 清空回收站，返回实际删除的条目 ID（供界面只裁剪真正失效的撤销记录）。
     fn empty_trash(&self) -> Result<Vec<ItemId>>;
     /// 彻底删除并回报真实已删 ID 与失败信息（部分失败不丢弃已完成项）。

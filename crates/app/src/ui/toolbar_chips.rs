@@ -21,7 +21,9 @@ impl AppView {
         if is_quiet || self.space != AppSpace::Gallery {
             return out;
         }
-        if let Some(orient) = self.navigation.conds.orientation {
+        let total = self.navigation.conds.colors.len() + usize::from(self.navigation.conds.orientation.is_some());
+        let compact = self.collection.content_w < 700.;
+        if !compact && let Some(orient) = self.navigation.conds.orientation {
             let lbl = match orient {
                 OrientationFilter::Landscape => crate::i18n::t("横图"),
                 OrientationFilter::Portrait => crate::i18n::t("竖图"),
@@ -55,7 +57,7 @@ impl AppView {
                     .into_any_element(),
             );
         }
-        for hex in &self.navigation.conds.colors {
+        for hex in self.navigation.conds.colors.iter().take(usize::from(!compact && out.is_empty())) {
             let key = format!("tb:chip:color:{hex}");
             let key_h = key.clone();
             let hex_rm = hex.clone();
@@ -103,6 +105,12 @@ impl AppView {
                     }))
                     .into_any_element(),
             );
+        }
+        let remaining = total.saturating_sub(out.len());
+        if remaining > 0 {
+            out.push(div().flex_shrink_0().text_color(p.text_secondary)
+                .text_size(px(crate::ui::metrics::TEXT_CAPTION))
+                .child(if compact { remaining.to_string() } else { format!("+{remaining}") }).into_any_element());
         }
         out
     }

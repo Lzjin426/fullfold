@@ -199,15 +199,19 @@ impl AppView {
                     .rounded(px(4.))
                     .overflow_hidden()
                     .bg(s.hover);
-                for (bytes, color) in [
+                let segments = [
                     (st.images_bytes, p.accent),
-                    (st.clips_bytes, hsla(38. / 360., 0.86, 0.55, 1.0)),
+                    (st.clips_bytes, s.warn_text),
                     (st.cache_bytes, s.ok_dot),
                     (st.other_bytes, s.text3),
-                ] {
-                    if bytes > 0 {
-                        bar = bar.child(div().h_full().w(relative(frac(bytes))).bg(color));
-                    }
+                ];
+                let mut visible = segments.into_iter().filter(|(bytes, _)| *bytes > 0).peekable();
+                let mut first = true;
+                while let Some((bytes, color)) = visible.next() {
+                    bar = bar.child(div().h_full().w(relative(frac(bytes))).bg(color)
+                        .when(first, |d| d.rounded_l(px(4.)))
+                        .when(visible.peek().is_none(), |d| d.rounded_r(px(4.))));
+                    first = false;
                 }
                 let legend = |label: String, bytes: u64, color: Hsla| {
                     h_flex()
@@ -245,7 +249,7 @@ impl AppView {
                                 .child(legend(
                                     crate::i18n::t("剪藏").to_string(),
                                     st.clips_bytes,
-                                    hsla(38. / 360., 0.86, 0.55, 1.0),
+                                    s.warn_text,
                                 ))
                                 .child(legend(
                                     crate::i18n::t("缓存").to_string(),

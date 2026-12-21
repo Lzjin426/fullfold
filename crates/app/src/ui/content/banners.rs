@@ -29,10 +29,10 @@ impl AppView {
 
     /// 017：与真实卡片同形的骨架层。仅在“超过 300ms 且当前没有旧数据”时由调用方挂载。
     /// 相位以骨架首次展示的稳定时间点为原点，首行位置与 `rebuild_rows` 的顶部安全区一致。
-    pub(super) fn render_skeleton(&self, now: Instant) -> Div {
+    pub(super) fn render_skeleton(&self, now: Instant, reduced: bool) -> Div {
         let p = self.palette;
         let origin = self.presentation.loading.shown_at().unwrap_or(now);
-        let phase = skeleton::shimmer_phase(origin, now);
+        let phase = if reduced { 0. } else { skeleton::shimmer_phase(origin, now) };
         let is_clips = self.space == AppSpace::Clips;
         let pad_x = if is_clips { CLIP_PAD_X } else { GRID_PAD_X };
         let top_h = if is_clips {

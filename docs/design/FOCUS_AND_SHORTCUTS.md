@@ -137,9 +137,10 @@ Quiet、Obsidian、本机文件夹、Eagle 和 iCloud 的只读视图按允许�
 
 输入法候选、原生网页转发与跨窗还焦另做隔离真机验证。记录平台、输入法和最终落点。
 
+清空回收站、彻底删除等危险确认由 `ui/overlay/dialog.rs` 的 `danger_key` 统一处理。取消键先获焦，Tab 和左右键切换操作。清单变化后重新聚焦取消，确认前复核资料库身份与整库清单。
+
 ## 基线缺口
 
-- 现有 `app/keyboard.rs` 对话框分支过滤组字、长按、修饰键和关闭态，普通回车仍会调用 `confirm_dialog`。`ui/dialog.rs` 的清空回收站元数据仍为非危险态。
 - `app/keyboard_search.rs` 在组字期间不打开搜索，已打开的搜索仍可被同一快捷键关闭。焦点分区循环见 `app/shortcut_focus.rs`。
 - `crates/app/tests/unit/shortcut_boundary.rs`（仓库相对路径）与 `crates/app/tests/unit/shortcut_scope_regression_tests.rs` 通过 `app/key_scope.rs` 的纯判定与真实接线断言覆盖边界；完整窗口内的焦点、输入法与原生网页转发仍需隔离真机验证。
 - 运行时作用域由 `app/key_scope.rs`（`KeyScope` / `ScopeInputs::resolve` / `command_allowed_in` / `history_route`）统一裁决：`TextEntry`、顶层 `Modal/Dialog`、`Overlay`、`Reader`、`Preview` 与只读白名单先于图库通用分发；`app/keyboard.rs`、`app/shortcut_actions.rs` 与 `app/shortcut_focus.rs` 共用该裁决。

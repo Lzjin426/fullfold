@@ -404,7 +404,7 @@ impl AppView {
                     .when(can_edit && !pending, |row| {
                         row.child(
                             div()
-                                .id("qi:tags:edit")
+                                .id("qi:tags:edit").relative().child(crate::ui::shared::tile_rects::tile_rect_probe(&self.navigation.tile_rects, "qi:tags:edit".into()))
                                 .px(px(6.))
                                 .h(px(20.))
                                 .rounded(px(crate::palette::RADIUS_CHIP))
@@ -421,7 +421,7 @@ impl AppView {
                                 }))
                                 .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
                                     let pos = ev.position();
-                                    this.open_tag_popover(false, true, (pos.x.into(), pos.y.into()), window, cx);
+                                    this.open_tag_popover(false, true, Some("qi:tags:edit"), (pos.x.into(), pos.y.into()), window, cx);
                                 })),
                         )
                     }),

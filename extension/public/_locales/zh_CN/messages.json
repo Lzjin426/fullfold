@@ -2346,6 +2346,9 @@
         "message": "断开当前浏览器的连接？",
         "description": "Disconnect browser pairing"
     },
+    "disconnectOfflineDesc": {
+        "message": "当前离线，将清除本浏览器正式版和开发版的本地配对。桌面授权仍保留，不影响历史剪藏、离线队列或插件设置。"
+    },
     "v10DisconnectConfirmDesc": {
         "message": "仅断开当前浏览器与 Fullfold 的配对，不影响历史剪藏、离线队列或插件设置，可随时重新配对。",
         "description": "Disconnect browser pairing"

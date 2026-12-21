@@ -77,22 +77,33 @@ impl AppView {
         })
     }
 
-    /// 清空回收站真实回包：同库按实际已删 ID 裁剪撤销并刷新（含部分成功）；
-    /// 失败保留未删项撤销与弹窗内联错误，无库/空根错误同样明确反馈。
-    pub(crate) fn handle_empty_trash_done(
-        &mut self,
-        library_root: std::path::PathBuf,
-        result: std::result::Result<Vec<ItemId>, String>,
-        cx: &mut Context<Self>,
+    pub(crate) fn handle_trash_review(
+        &mut self, stamp: String, request_id: u64,
+        result: std::result::Result<crate::bg::TrashReview, String>, cx: &mut Context<Self>,
     ) {
+        let Some(lib) = self.lib.as_ref().filter(|l| crate::bg::library_stamp(l) == stamp) else { return };
+        let Some(d) = self.modal.dialog.as_mut().filter(|d| !d.closing) else { return };
+        let DialogKind::ConfirmEmptyTrash { request_id: active, snapshot, .. } = &mut d.kind else { return };
+        if *active != request_id { return; }
+        d.confirm_selected = false;
         match result {
-            Ok(deleted) => {
-                self.handle_trash_op_done(library_root, deleted, 0, None, true, cx)
+            Ok(crate::bg::TrashReview::Deleted(done)) => {
+                self.handle_empty_trash_done_outcome(lib.root.clone(), done.deleted, done.failed, done.error, cx);
+                return;
             }
-            Err(msg) => {
-                self.handle_trash_op_done(library_root, Vec::new(), 0, Some(msg), true, cx)
+            Ok(crate::bg::TrashReview::Review(next)) => {
+                if snapshot.is_some() {
+                    d.error = Some(crate::i18n::t("回收站已变化，请重新确认").into());
+                }
+                *snapshot = Some(std::sync::Arc::new(next));
+            }
+            Err(error) => {
+                *snapshot = None;
+                d.error = Some(error);
             }
         }
+        d.busy = false;
+        cx.notify();
     }
 
     pub(crate) fn handle_empty_trash_done_outcome(
@@ -188,14 +199,10 @@ impl AppView {
         if self.trash_dialog_busy(empty_trash) {
             self.close_dialog();
         }
-        let notice = if empty_trash {
-            crate::i18n::t("已清空回收站").to_string()
-        } else {
-            crate::i18n::tf(
-                "已彻底删除 {n} 项素材",
-                &[("n", deleted_len.to_string())],
-            )
-        };
+        let notice = crate::i18n::tf(
+            "已彻底删除 {n} 项素材",
+            &[("n", deleted_len.to_string())],
+        );
         self.show_notice(notice);
         cx.notify();
     }

@@ -167,7 +167,7 @@ fn closing_dialog_rejects_enter() {
         },
         DialogKind::ConfirmEmptyTrash {
             library_name: "example".into(),
-            count: 3,
+            stamp: String::new(), request_id: 1, snapshot: None,
         },
     ] {
         for space in [AppSpace::Gallery, AppSpace::Clips] {

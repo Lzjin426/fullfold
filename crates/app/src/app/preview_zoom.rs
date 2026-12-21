@@ -63,13 +63,9 @@ impl AppView {
     /// 详情画布未测量前的兜底矩形（首帧后由 canvas 探针回写真实 bounds）。
     fn detail_canvas_rect(&self) -> ViewerRect {
         let detail_h = self.viewport_h.max(300.0);
-        let legacy_quiet = self.preview_source() == PreviewSource::Quiet;
-        let (top, canvas_h) = if legacy_quiet {
-            (52.0, (detail_h - 52.0 - 76.0).max(120.0))
-        } else {
-            (0.0, (detail_h - 76.0).max(120.0))
-        };
-        let canvas_w = (self.collection.content_w - 1.0).max(240.0);
+        let top = 0.0;
+        let canvas_h = (detail_h - 76.0).max(120.0);
+        let canvas_w = self.collection.content_w.max(240.0);
         let sidebar_w = self.chrome.sidebar_spring.value.max(0.0);
         ViewerRect::new(sidebar_w, top, canvas_w, canvas_h)
     }
@@ -329,6 +325,11 @@ impl AppView {
             return crate::i18n::t("适应").to_string();
         };
         zoom_label(&vp, self.viewer_scale(ViewerSurface::Overlay, &vp))
+    }
+
+    pub(crate) fn overlay_is_fit(&self) -> bool {
+        self.viewer_viewport(ViewerSurface::Overlay).is_some_and(|vp|
+            self.viewer_ref(ViewerSurface::Overlay).is_some_and(|viewer| viewer.is_fit(&vp)))
     }
 
     pub(crate) fn overlay_is_actual(&self) -> bool {

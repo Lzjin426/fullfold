@@ -2,7 +2,6 @@
 
 use super::*;
 use crate::PreviewMode;
-use crate::ui::menu::menu_item_checked;
 
 impl AppView {
     pub(super) fn build_item_more_context_menu(
@@ -199,103 +198,12 @@ impl AppView {
             None
         };
         let reveal = self.preview_reveal_target(index);
-        let actual = self.overlay_is_actual();
-        let zoom_text = self.overlay_zoom_text();
         let notes_target = self.media_notes_current_target();
         let notes_label = match &notes_target {
             Some(target) if target.is_video() => crate::i18n::t("视频笔记"),
             _ => crate::i18n::t("图片标注"),
         };
         let inspector_open = !self.chrome.inspector_state.collapsed();
-
-        // 1. 缩放与适应
-        panel.block();
-        let key = "detail-more:zoom-out";
-        let zoom_out = menu_item(
-            key,
-            IconName::ZoomOut,
-            crate::i18n::t("缩小"),
-            Some("-"),
-            false,
-            &p,
-            self.hover_value(key),
-            cx,
-        )
-        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-            this.overlay_zoom_step(false);
-            cx.notify();
-        }));
-        panel.push(zoom_out, menu_metrics::ROW_H);
-        let zoom_info = h_flex()
-            .h(px(menu_metrics::ROW_H))
-            .px(px(menu_metrics::ROW_PAD_X))
-            .gap(px(menu_metrics::ICON_GAP))
-            .items_center()
-            .text_size(px(menu_metrics::FONT))
-            .text_color(p.text_secondary)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .child(crate::i18n::t("缩放")),
-            )
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .text_color(p.text_tertiary)
-                    .child(zoom_text.clone()),
-            );
-        panel.push(zoom_info, menu_metrics::ROW_H);
-        let key = "detail-more:zoom-in";
-        let zoom_in = menu_item(
-            key,
-            IconName::ZoomIn,
-            crate::i18n::t("放大"),
-            Some("+"),
-            false,
-            &p,
-            self.hover_value(key),
-            cx,
-        )
-        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-            this.overlay_zoom_step(true);
-            cx.notify();
-        }));
-        panel.push(zoom_in, menu_metrics::ROW_H);
-        let key = "detail-more:fit";
-        let fit = menu_item(
-            key,
-            IconName::Scan,
-            crate::i18n::t("适应"),
-            Some("0"),
-            false,
-            &p,
-            self.hover_value(key),
-            cx,
-        )
-        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-            this.overlay_reset_fit();
-            cx.notify();
-        }));
-        if !actual {
-            // 「适应」当前态仅在右侧提示；仍可点击作为幂等重置。
-        }
-        panel.push(fit, menu_metrics::ROW_H);
-        let key = "detail-more:actual";
-        let actual_item = menu_item_checked(
-            key,
-            IconName::ScanSearch,
-            "1:1",
-            actual,
-            &p,
-            self.hover_value(key),
-            cx,
-        )
-        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-            this.overlay_set_actual();
-            cx.notify();
-        }));
-        panel.push(actual_item, menu_metrics::ROW_H);
 
         // 2. 文件与辅助能力
         let mut actions: Vec<(&str, IconName, String, Option<String>, bool, u8)> = Vec::new();
@@ -342,7 +250,8 @@ impl AppView {
                 1,
             ));
         }
-        actions.push((
+        if self.collection.content_w < super::DETAIL_INSPECTOR_MIN_W {
+            actions.push((
             "detail-more:inspector",
             if inspector_open { IconName::PanelRight } else { IconName::PanelRightClose },
             if inspector_open {
@@ -354,6 +263,7 @@ impl AppView {
             false,
             1,
         ));
+        }
         for (key, icon, label, shortcut, danger, action) in actions {
             let row = menu_item(
                 key,

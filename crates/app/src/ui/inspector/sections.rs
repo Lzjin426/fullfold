@@ -123,17 +123,11 @@ impl AppView {
                 div()
                     .text_size(px(metrics::TEXT_CAPTION))
                     .text_color(p.text_tertiary)
-                    .child(crate::i18n::tf(
-                        "共 {} 项 · 总大小 {}",
-                        &[
-                            ("0", format!("{}", self.collection.selection.len())),
-                            ("1", format!("{}", fmt_size(total_bytes))),
-                        ],
-                    )),
+                    .child(fmt_size(total_bytes)),
             )
             .child(
                 div()
-                    .id("insp:view-selected")
+                    .id("insp:view-selected").relative().child(crate::ui::shared::tile_rects::tile_rect_probe(&self.navigation.tile_rects, "insp:view-selected".into()))
                     .px(px(8.))
                     .h(px(24.))
                     .rounded(px(crate::palette::RADIUS_CHIP))
@@ -144,10 +138,7 @@ impl AppView {
                     .cursor_pointer()
                     .text_size(px(12.))
                     .text_color(p.accent)
-                    .child(crate::i18n::tf(
-                        "查看已选 {} 张",
-                        &[("0", self.collection.selection.len().to_string())],
-                    ))
+                    .child(crate::i18n::t("查看列表"))
                     .child(icon_el(IconName::ChevronRight, 12., p.accent))
                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
                         this.set_hover_target("insp:view-selected", if *h { 1. } else { 0. });
@@ -196,7 +187,7 @@ impl AppView {
                 )
                 .child(
                     div()
-                        .id("insp:tags:edit")
+                        .id("insp:tags:edit").relative().child(crate::ui::shared::tile_rects::tile_rect_probe(&self.navigation.tile_rects, "insp:tags:edit".into()))
                         .px(px(6.))
                         .h(px(20.))
                         .rounded(px(crate::palette::RADIUS_CHIP))
@@ -216,7 +207,7 @@ impl AppView {
                             this.open_tag_popover(
                                 batch,
                                 false,
-                                (pos.x.into(), pos.y.into()),
+                                Some("insp:tags:edit"), (pos.x.into(), pos.y.into()),
                                 window,
                                 cx,
                             );

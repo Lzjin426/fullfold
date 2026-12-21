@@ -319,7 +319,7 @@ impl Render for AppView {
             .then(|| make_splitter("split:inspector", PaneDragKind::Inspector, cx));
         let focus = self.grid_focus.clone();
         let is_fullscreen = window.is_fullscreen();
-        let glass_sidebar_w = if (is_clips && self.clip_focus_mode) || self.chrome.sidebar_collapsed
+        let glass_sidebar_w = if is_clips && self.clip_focus_mode
         {
             0.0
         } else {
@@ -423,16 +423,8 @@ impl Render for AppView {
                 },
             ));
         if crate::palette::glass_enabled() && !is_fullscreen {
-            // 玻璃模式根窗整层透明：列间缝隙与 1px 分隔线下方原本是透空的，
-            // Windows 系统模糊不可用时桌面会从缝里直接透出成亮线。垫一层与画布同色的
-            // 不透明基底；左缘压进侧栏 1px 盖住侧栏右缘分隔线，其余三边外扩 2px
-            // 让窗口边缘抗锯齿像素也落在实体底色上。
-            let live_sidebar_w = if is_clips && self.clip_focus_mode {
-                0.0
-            } else {
-                self.chrome.sidebar_spring.value.clamp(0.0, 400.0)
-            };
-            let base_left = crate::palette::glass_base_left(live_sidebar_w);
+            // 与原生玻璃共用动画帧宽度，实体基底只覆盖内容区。
+            let base_left = crate::palette::glass_base_left(glass_sidebar_w);
             root = root.child(
                 div()
                     .absolute()

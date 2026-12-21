@@ -291,21 +291,9 @@ impl AppView {
             ));
         }
 
-        let surface = |rows: Vec<Div>| {
-            let mut surface = group_surface(&s);
-            let mut iter = rows.into_iter();
-            if let Some(first) = iter.next() {
-                surface = surface.child(first);
-                for row in iter {
-                    surface = surface
-                        .child(div().flex_shrink_0().h(px(1.)).bg(s.divider))
-                        .child(row);
-                }
-            }
-            surface
-        };
+        let surface = |rows| super::rows::group_rows(&s, rows);
         let vault_section = v_flex()
-            .gap(px(7.))
+            .gap(px(5.))
             .child(group_label(crate::i18n::t("笔记库"), &s))
             .child(surface(quiet_rows))
             .child(surface(obsidian_rows))

@@ -14,7 +14,21 @@ fn inspector_limit(viewport: f32, sidebar: f32, clips: bool, feed_min: f32) -> f
     (viewport - sidebar - content).clamp(INSPECTOR_WIDTH_MIN as f32, INSPECTOR_WIDTH_MAX as f32)
 }
 
+/// 压缩只影响当前帧，持久宽度保留给回宽后的布局。
+fn sidebar_for_space(preferred: f32, viewport: f32, inspector: f32, feed: f32) -> f32 {
+    let available = viewport - inspector - feed - 300.;
+    if available < SIDEBAR_MIN_W { 0. } else { preferred.min(available) }
+}
+
 impl AppView {
+    pub(crate) fn presented_sidebar_width(&self) -> f32 {
+        if self.space != AppSpace::Clips || self.clip_focus_mode {
+            return self.chrome.sidebar_w;
+        }
+        sidebar_for_space(self.chrome.sidebar_w, self.viewport_w,
+            self.chrome.inspector_spring.value.max(0.), self.feed_min_width())
+    }
+
     pub(super) fn feed_min_width(&self) -> f32 {
         if cfg!(target_os = "macos") && self.chrome.sidebar_collapsed {
             300.
@@ -130,6 +144,13 @@ impl AppView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[::core::prelude::v1::test]
+    fn sidebar_clamps_without_overwriting_preference() {
+        assert_eq!(sidebar_for_space(360., 1040., 260., 240.), 240.);
+        assert_eq!(sidebar_for_space(360., 900., 260., 240.), 0.);
+        assert_eq!(sidebar_for_space(360., 1440., 260., 240.), 360.);
+    }
 
     #[::core::prelude::v1::test]
     fn inspector_reserves_room_for_visible_columns() {

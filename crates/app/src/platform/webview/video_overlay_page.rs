@@ -206,7 +206,7 @@ function ffnEscEditor(){
 function ffnCancelEditor(){
   if(!ffn.editing||ffn.pendingSaveOp)return;
   ipc({type:'video-note-stash',note_id:ffn.editId||null,at_ms:ffn.editAt||0,text:''});
-  ffn.draft=null;ffnCloseEditor(true);
+  ffn.draft=null;ffnCloseEditor(true);ffnRestoreParked();
   try{ffnAdd.focus();}catch(e){}
 }
 function ffnSubmit(){
@@ -227,17 +227,33 @@ function ffnAddClick(){
   var at=Math.max(0,Math.round(progressTime()*1000));
   ffnOpenEditor(null,at,'');
 }
+// Keep interrupted drafts by note ID for the lifetime of this media page.
+var ffnParked=new Map(),ffnSwitch=null,ffnTrigger=null;
+function ffnRestoreParked(){
+  var old=ffnParked.values().next().value;
+  if(!old)return;
+  ffnParked.delete(old.edit_id||null);ffn.draft=old;
+  ipc({type:'video-note-stash',note_id:old.edit_id||null,at_ms:old.at_ms||0,text:old.text||''});
+  ffnRender();
+}
 function ffnEditClick(id){
-  if(ffn.editing)return;
-  if(ffnHasDraft()){
-    ffnPauseForEdit();
-    ffnOpenEditor(ffn.draft.edit_id||null,ffn.draft.at_ms||0,ffn.draft.text||'');
-    return;
-  }
-  var note=null;for(var i=0;i<ffn.notes.length;i++){if(String(ffn.notes[i].id)===id){note=ffn.notes[i];break;}}
+  if(ffn.editing||!id)return;
+  var note=ffn.notes.find(function(n){return String(n.id)===id;});
   if(!note)return;
+  if(ffnHasDraft()&&ffn.draft.edit_id!==id){
+    if(ffnSwitch!==id){
+      ffnSwitch=id;
+      var zh=/[\u3400-\u9fff]/.test(ffnLabels().continue||'');
+      ffnSetMsg(ffnFmt(ffn.draft.at_ms)+(zh?' 的草稿将保留。再次点击编辑以切换到 ':' draft kept. Click Edit again to switch to ')+ffnFmt(note.at_ms));
+      return;
+    }
+    ffnParked.set(ffn.draft.edit_id||null,ffn.draft);
+  }
+  ffnSwitch=null;
+  var draft=ffnHasDraft()&&ffn.draft.edit_id===id?ffn.draft:ffnParked.get(id);
+  ffnParked.delete(id);
   ffnPauseForEdit();
-  ffnOpenEditor(id,note.at_ms||0,note.text||'');
+  ffnOpenEditor(id,note.at_ms||0,draft?draft.text:note.text||'');
 }
 function ffnDeleteClick(id){
   if(ffn.pendingDeleteOp||!id)return;
@@ -275,6 +291,7 @@ ffnCard.addEventListener("click",function(e){
   }
 });
 ffnEl.addEventListener("keydown",function(e){
+  if(e.isComposing||e.keyCode===229)return;
   if(e.key==='Escape'&&!e.isComposing){
     e.preventDefault();e.stopPropagation();
     if(ffn.editing)ffnEscEditor();else ffnRequestClose();
@@ -302,6 +319,7 @@ ffnInput.addEventListener('focus',function(){
 });
 ffnInput.addEventListener('blur',ffnFlushStash);
 ffnInput.addEventListener('keydown',function(e){
+  if(e.isComposing||e.keyCode===229)return;
   if(e.key==='Escape'&&!e.isComposing){e.preventDefault();e.stopPropagation();ffnEscEditor();}
   else if((e.ctrlKey||e.metaKey)&&(e.key==='Enter'||e.key==='Return')){e.preventDefault();e.stopPropagation();ffnSubmit();}
 });
@@ -321,6 +339,7 @@ if(document.addEventListener){
   });
 }
 function ffnOpen(){
+  if(!ffn.open)ffnTrigger=document.activeElement;
   ffn.open=true;ffnSetMsg('');ffnRender();
   try{ffnEl.focus();}catch(e){}
 }
@@ -329,7 +348,9 @@ function ffnClose(suppressResume){
   else if(suppressResume===true)ffnClearEditPause();
   ffn.open=false;ffnSetMsg('');ffnRender();
   if(suppressResume!==true)ffnResumeAfterEdit();
-  try{if(document.activeElement&&document.activeElement.blur)document.activeElement.blur();}catch(e){}
+  ffnSwitch=null;
+  try{if(ffnTrigger&&ffnTrigger.isConnected&&!ffnInNote(ffnTrigger))ffnTrigger.focus();
+    else if(ffnInNote(document.activeElement))document.activeElement.blur();}catch(e){}
 }
 window.__ffNoteSync=function(payload,gen){
   if(gen!==ffnGen||!payload||typeof payload!=='object')return;
@@ -355,7 +376,7 @@ window.__ffNoteResult=function(opId,ok,msg,gen){
   }
   if(opId&&opId===ffn.pendingSaveOp){
     ffn.pendingSaveOp=null;ffnInput.disabled=false;
-    if(ok){ffn.draft=null;ffnCloseEditor(true);try{ffnAdd.focus();}catch(e){}}
+    if(ok){ffn.draft=null;ffnCloseEditor(true);ffnRestoreParked();try{ffnAdd.focus();}catch(e){}}
     else{ffnSetError(msg||'');ffnRender();try{ffnInput.focus();}catch(e){}}
   }
 };

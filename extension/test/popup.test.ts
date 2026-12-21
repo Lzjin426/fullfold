@@ -1747,8 +1747,14 @@ describe('弹窗：按浏览器断开连接与弹窗边缘', () => {
     expect(await readStorage('Fullfold.bridgeToken.release')).toBe('token-1');
     expect(control.disconnectTokens).toEqual([]);
 
+    expect(document.activeElement?.id).toBe('disconnect-cancel');
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', cancelable: true }));
+    expect(document.activeElement?.id).toBe('disconnect-confirm-btn');
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, cancelable: true }));
+    expect(document.activeElement?.id).toBe('disconnect-cancel');
     // 取消不改动任何状态。
     click('disconnect-cancel');
+    expect(document.activeElement).toBe(unpair);
     expect(layer.classList.contains('hidden')).toBe(true);
     expect(await readStorage('Fullfold.bridgeToken.release')).toBe('token-1');
 
@@ -1768,6 +1774,7 @@ describe('弹窗：按浏览器断开连接与弹窗边缘', () => {
     expect(document.getElementById('pair-panel')?.classList.contains('hidden')).toBe(false);
     expect(document.getElementById('save-article-label')?.textContent).toBe('请求连接桌面端');
     expect(document.getElementById('disconnect-confirm')?.classList.contains('hidden')).toBe(true);
+    expect(document.activeElement?.id).toBe('save-article-btn');
     expect(document.getElementById('unpair-btn')?.classList.contains('hidden')).toBe(true);
   });
 
@@ -1790,6 +1797,8 @@ describe('弹窗：按浏览器断开连接与弹窗边缘', () => {
     expect(unpair.classList.contains('hidden')).toBe(false);
     unpair.click();
     expect(document.getElementById('disconnect-confirm')?.classList.contains('hidden')).toBe(false);
+    expect(document.getElementById('disconnect-confirm')?.textContent).toContain('正式版和开发版');
+    expect(document.getElementById('disconnect-confirm')?.textContent).toContain('桌面授权仍保留');
     click('disconnect-confirm-btn');
     await vi.waitFor(
       async () => expect(await readStorage('Fullfold.bridgeToken.dev')).toBeUndefined(),

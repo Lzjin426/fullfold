@@ -30,6 +30,9 @@ pub const TOAST_RESOLVED_TTL: Duration = Duration::from_millis(1500);
 /// 持久通知最多同时展示条数。
 pub const NOTICE_MAX: usize = 3;
 pub const TOAST_H: f32 = 40.0;
+pub(super) fn notice_enter(age: f32, reduced: bool) -> f32 {
+    if reduced || !crate::motion::ui_motion_enabled() { 1. } else { (age / 0.20).clamp(0., 1.) }
+}
 pub const NOTICE_TOP: f32 = 60.0;
 pub const NOTICE_W: f32 = 336.0;
 pub const TOAST_BOTTOM_GUTTER: f32 = 16.0;

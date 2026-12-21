@@ -89,25 +89,7 @@ impl AppView {
         let hex = self.navigation.filter_picker.current_hex();
         let swatch = hex_to_hsla(&hex);
 
-        let sv_cursor = div()
-            .absolute()
-            .left(relative(hsv.s))
-            .top(relative(1.0 - hsv.v))
-            .ml(px(-7.))
-            .mt(px(-7.))
-            .w(px(14.))
-            .h(px(14.))
-            .rounded(px(7.))
-            .border_2()
-            .border_color(gpui_kit::white())
-            .shadow(vec![gpui_kit::BoxShadow {
-                color: with_alpha(0x000000, 0.45),
-                offset: point(px(0.), px(1.)),
-                blur_radius: px(4.),
-                spread_radius: px(0.),
-                inset: false,
-            }]);
-
+        let sv_cursor = crate::ui::shared::pill::picker_thumb(hsv.s, 1. - hsv.v, false);
         let inner_radius = px(inner_border_radius(RADIUS_CONTROL, 1.0));
         let sv_pad = div()
             .id("pop:color:sv")
@@ -161,25 +143,7 @@ impl AppView {
                 }),
             );
 
-        let hue_thumb = div()
-            .absolute()
-            .left(relative(hsv.h.rem_euclid(360.) / 360.))
-            .top(relative(0.5))
-            .ml(px(-7.))
-            .mt(px(-7.))
-            .w(px(14.))
-            .h(px(14.))
-            .rounded(px(7.))
-            .bg(gpui_kit::white())
-            .border_2()
-            .border_color(gpui_kit::white())
-            .shadow(vec![gpui_kit::BoxShadow {
-                color: with_alpha(0x000000, 0.35),
-                offset: point(px(0.), px(1.)),
-                blur_radius: px(4.),
-                spread_radius: px(0.),
-                inset: false,
-            }]);
+        let hue_thumb = crate::ui::shared::pill::picker_thumb(hsv.h.rem_euclid(360.) / 360., 0.5, true);
         let mut hue = h_flex()
             .id("pop:color:hue")
             .relative()

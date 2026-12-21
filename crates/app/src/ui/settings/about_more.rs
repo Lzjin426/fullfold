@@ -100,7 +100,7 @@ impl AppView {
                                     .py(px(1.))
                                     .rounded(px(crate::palette::RADIUS_PILL))
                                     .bg(alpha_mul(ok, 0.12))
-                                    .text_size(px(10.5))
+                                    .text_size(px(crate::ui::metrics::TEXT_BADGE))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(ok)
                                     .child(crate::i18n::t("当前版本")),
@@ -111,7 +111,7 @@ impl AppView {
                     div()
                         .flex_shrink_0()
                         .text_size(px(11.5))
-                        .text_color(s.text3)
+                        .text_color(s.text2)
                         .child(if expanded {
                             crate::i18n::t("收起 ▴")
                         } else {
@@ -144,9 +144,9 @@ impl AppView {
                         groups = groups.child(
                             div()
                                 .pt(px(3.))
-                                .text_size(px(10.5))
+                                .text_size(px(crate::ui::metrics::TEXT_BADGE))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(s.text3)
+                                .text_color(s.text2)
                                 .child(crate::i18n::t(kind.label())),
                         );
                     }
@@ -162,7 +162,7 @@ impl AppView {
                                         .flex_shrink_0()
                                         .text_size(px(12.))
                                         .line_height(relative(1.45))
-                                        .text_color(s.text3)
+                                        .text_color(s.text2)
                                         .child("·"),
                                 )
                                 .child(
@@ -185,7 +185,7 @@ impl AppView {
                                                 .min_w(px(0.))
                                                 .text_size(px(11.))
                                                 .line_height(relative(1.45))
-                                                .text_color(s.text3)
+                                                .text_color(s.text2)
                                                 .child(crate::i18n::t(highlight.detail)),
                                         ),
                                 ),

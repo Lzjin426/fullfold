@@ -733,13 +733,14 @@ impl AppView {
 
     /// 按当前设置测试代理连通性（结果留在设置卡片里）。
     pub(crate) fn test_proxy(&mut self, cx: &mut Context<Self>) {
-        if self.video.proxy_testing {
+        if self.video.proxy_request.is_some() {
             return;
         }
-        self.video.proxy_testing = true;
+        let request_id = crate::bg::next_recapture_request_id();
+        self.video.proxy_request = Some(request_id);
         self.video.proxy_result = None;
         self.bg.send(Job::ProxyTest {
-            config: self.settings.proxy_config(),
+            request_id, config: self.settings.proxy_config(),
         });
         cx.notify();
     }

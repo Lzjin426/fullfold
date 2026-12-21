@@ -1,5 +1,4 @@
 //! Main-window coordination.
-
 use crate::*;
 
 impl AppView {
@@ -371,8 +370,8 @@ impl AppView {
             shortcut_query: String::new(), shortcut_search,
             settings_ime_esc_consumed: std::rc::Rc::new(std::cell::Cell::new(false)),
             ime_key_consumed: std::rc::Rc::new(std::cell::Cell::new(false)),
-            shortcut_recording: None, shortcut_conflict: None, shortcut_recording_error: None,
-            settings_ext_manage: false, settings_ext_disconnect: None, settings_conn_manage: None,
+            shortcut_reset_undo: None, shortcut_recording: None, shortcut_conflict: None, shortcut_recording_error: None,
+            settings_ext_manage: false, settings_ext_disconnect: None, disconnect_trigger: None, reveal_disconnect: false, settings_conn_manage: None,
             bounds_saved: saved_window_bounds(window, cx), bounds_pending: None, bounds_debounce_active: false,
             },
             pair_connected: false,
@@ -423,6 +422,7 @@ impl AppView {
             inspector_focus: cx.focus_handle(),
             inspector_focus_scroll: ScrollHandle::new(),
             dialog_focus: cx.focus_handle(),
+            danger_focus: cx.focus_handle(),
             focused_once: false,
             perf_on: std::env::var("FULLFOLD_PERF").is_ok(),
             frame_dts: VecDeque::with_capacity(240),

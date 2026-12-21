@@ -237,6 +237,13 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         let composing = ime_consumed || self.settings_input_composing(cx);
+        if !composing && self.window_controls.settings_ext_disconnect.take().is_some() {
+            if let Some((_, trigger)) = &self.window_controls.disconnect_trigger {
+                trigger.focus(window, cx);
+            }
+            cx.notify();
+            return;
+        }
         let in_shortcuts = self.window_controls.settings_tab == Some(SettingsTab::Shortcuts);
         let typed = self
             .window_controls

@@ -30,7 +30,7 @@ pub(super) fn export_group(s: &ExportStyle) -> Div {
     v_flex()
         .w_full()
         .flex_shrink_0()
-        .rounded(px(12.))
+        .rounded(px(crate::palette::RADIUS_CARD))
         .bg(s.tile_bg)
         .border_1()
         .border_color(s.border_soft)
@@ -286,13 +286,7 @@ pub(super) fn folder_search_field(
         .border_1()
         .border_color(if focused { s.accent } else { transparent() })
         .when(focused, |d| {
-            d.shadow(vec![BoxShadow {
-                color: alpha_mul(s.accent, 0.12),
-                offset: point(px(0.), px(0.)),
-                blur_radius: px(0.),
-                spread_radius: px(3.),
-                inset: false,
-            }])
+            d.shadow(crate::ui::shared::pill::focus_ring(s.accent))
         })
         .items_center()
         .child(icon_el(IconName::Search, 16., s.text3))

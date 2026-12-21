@@ -152,7 +152,6 @@ impl AppView {
                         "—".to_string()
                     },
                 ))
-                .child(self.detail_row(crate::i18n::t("来源"), source_name))
                 .child(self.detail_row(
                     crate::i18n::t("文件夹"),
                     if origin.folder.is_empty() {
