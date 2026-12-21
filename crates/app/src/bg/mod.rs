@@ -59,6 +59,7 @@ mod obsidian_export;
 mod video_ops;
 #[cfg(not(target_family = "wasm"))]
 mod video_bridge_ops;
+#[cfg(not(target_family = "wasm"))]
 mod recapture_ops;
 
 /// 需要竖裁时返回 (top, height)；横向封面返回 None。
@@ -381,6 +382,7 @@ fn thumb_hint_source(backend: &SharedBackend, id: &ItemId) -> Option<(PathBuf, S
     Some((info.root, info.id, source))
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn article_card_cover(backend: &SharedBackend, id: &ItemId, px: u32, path: &PathBuf) -> PathBuf {
     if px != 512 {
         return path.clone();

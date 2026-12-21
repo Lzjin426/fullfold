@@ -7,6 +7,14 @@ pub enum TrashReview {
     Deleted(DeleteOutcome),
 }
 
+/// Apple 高清预览请求 / 回包来源：主预览与独立对照窗各自维护状态机，互不 cancel。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ApplePreviewOrigin {
+    #[default]
+    Preview,
+    Compare,
+}
+
 /// Apple 照片按需预览 / 自动缩略图 / 原件导出的结果。
 #[derive(Debug, Clone)]
 pub enum AppleFetchOutcome {
@@ -356,6 +364,7 @@ pub enum Msg {
         local_id: String,
         generation: u64,
         result: AppleFetchOutcome,
+        origin: ApplePreviewOrigin,
     },
     /// Apple 照片视频按需准备结果。
     ApplePhotosVideoPrepared {

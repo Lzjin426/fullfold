@@ -376,6 +376,9 @@ impl AppView {
                         self.quiet.apple.selected_album_id = None;
                     }
                     self.ensure_apple_imported_fresh();
+                    if let Some(present_ids) = &next_apple_ids {
+                        self.sync_compare_apple_after_scan(present_ids, cx);
+                    }
                 }
                 // 仓库刚完成一次真实扫描：失效本会话同步标记，下次外部搜索会重扫该来源
                 // 以反映新增/改名/删除（增量更新）。
@@ -396,7 +399,7 @@ impl AppView {
             Err(message) => {
                 self.quiet.eagle_folders = None;
                 if target_is_apple {
-                    self.discard_apple_photo_previews();
+                    self.discard_apple_photo_previews(cx);
                     self.quiet.prepare_apple_rescan(&repo_id);
                     self.quiet.phase = QuietGalleryPhase::Error(message);
                     cx.notify();

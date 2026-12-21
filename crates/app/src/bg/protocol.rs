@@ -1,6 +1,6 @@
 //! Background job and message protocol.
 use super::*;
-pub use super::protocol_msgs::AppleFetchOutcome;
+pub use super::protocol_msgs::{AppleFetchOutcome, ApplePreviewOrigin};
 /// Quiet 图库一次成功扫描的结果。
 pub struct QuietGalleryOutcome {
     /// 实际扫描的 Quiet 库根。
@@ -600,7 +600,7 @@ pub enum Job {
         dest: PathBuf,
         /// 预览请求代际：切图 / 关闭预览后旧结果丢弃。
         generation: u64,
-        cancel: Arc<AtomicBool>,
+        cancel: Arc<AtomicBool>, origin: ApplePreviewOrigin,
     },
     /// Apple 照片视频：按需联网导出原件到本地缓存文件后播放。
     ApplePhotosVideoPrepare {

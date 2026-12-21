@@ -126,14 +126,14 @@ impl AppView {
                     match result {
                         Some(result) => {
                             if changed {
-                                self.discard_apple_photo_previews();
+                                self.block_apple_compare_previews(crate::ui::compare_window::apple::CompareAppleBlock::Verifying, cx);
                                 self.quiet.forget_apple_snapshots();
                             }
                             self.quiet.apple.checked_epoch = self.quiet.apple.scan_epoch;
                             self.quiet.apple.count_epoch = result.as_ref().ok().map(|_| self.quiet.apple.scan_epoch);
                             self.apply_quiet_gallery_scan(repo_id, generation, result, window, cx);
                         }
-                        None => self.settle_apple_permission(&repo_id, permission),
+                        None => self.settle_apple_permission(&repo_id, permission, cx),
                     }
                     cx.notify();
                 }
@@ -150,9 +150,11 @@ impl AppView {
                 local_id,
                 generation,
                 result,
-            } => {
-                self.apply_apple_preview_result(local_id, generation, result, cx);
-            }
+                origin,
+            } => match origin {
+                crate::bg::ApplePreviewOrigin::Preview => self.apply_apple_preview_result(local_id, generation, result, cx),
+                crate::bg::ApplePreviewOrigin::Compare => self.apply_compare_apple_preview_result(local_id, generation, result, cx),
+            },
             Msg::ApplePhotosVideoPrepared {
                 local_id,
                 generation,

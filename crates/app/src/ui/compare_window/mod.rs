@@ -7,9 +7,12 @@ use std::path::PathBuf;
 
 use crate::PreviewAssetState;
 use crate::api::ItemId;
+use apple::CompareAppleState;
 
 pub(crate) mod drag_out;
 pub(crate) mod asset;
+pub(crate) mod apple;
+pub(crate) mod apple_ops;
 pub(crate) mod logic;
 mod open;
 #[cfg(not(target_family = "wasm"))]
@@ -63,6 +66,7 @@ pub(crate) fn compare_thumb_plan(
 pub(crate) enum CompareSource {
     Gallery { id: ItemId, ext: String },
     Quiet { abs: PathBuf, needs_thumb: bool },
+    Apple { local_id: String },
 }
 
 /// 一个已创建的对照窗登记项（只持有弱视图引用，用户关窗后自动失效）。
@@ -78,6 +82,8 @@ pub(crate) struct CompareWindowEntry {
 #[derive(Default)]
 pub(crate) struct CompareWindowRegistry {
     pub(crate) tracker: CompareOpenTracker,
+    /// 对照窗 Apple/iCloud 独立加载状态（与主预览互不 cancel）。
+    pub(crate) apple: CompareAppleState,
     #[cfg(not(target_family = "wasm"))]
     pub(crate) entries: Vec<CompareWindowEntry>,
 }
@@ -101,6 +107,7 @@ impl CompareWindowRegistry {
         });
         for key in removed {
             self.tracker.release(&key);
+            self.apple.forget(&key);
         }
     }
 }

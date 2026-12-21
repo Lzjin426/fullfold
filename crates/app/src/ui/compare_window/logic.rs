@@ -147,6 +147,11 @@ pub(crate) fn compare_quiet_key(path: &Path) -> String {
     format!("file:{}", path.to_string_lossy().replace('\\', "/"))
 }
 
+/// Apple 照片对照窗去重键：按稳定 localIdentifier 去重，不同虚拟路径写法落到同一窗口。
+pub(crate) fn compare_apple_key(local_id: &str) -> String {
+    format!("apple:{local_id}")
+}
+
 /// 打开对照窗的去重判定结果。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CompareOpenDecision {
