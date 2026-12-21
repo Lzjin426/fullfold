@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 use url::Url;
 
 use crate::api::{
-    CacheUsage,
+    CacheUsage, DiskSpaceReport, SafeCleanOutcome, VideoReleaseOutcome, VideoReleaseTarget,
     AnnotationHit, ArticleDoc, Backend, CaptureImage, CaptureKind, CapturePayload, CaptureReport, CoreError,
     Counts, DeleteOutcome, Exif, Filter, ItemOpOutcome, Folder, FolderHit, FolderId, ImportProgress, ImportReport, ImportSource, Item,
     ItemId, ItemKind, ItemStatus, ItemVideo, LibraryInfo, Page, Patch, QuietApplyOutcome,
@@ -1096,6 +1096,19 @@ impl Backend for Fullfold {
             thumbs_bytes,
             index_bytes: index,
         })
+    }
+
+    fn disk_space_report(&self) -> Result<DiskSpaceReport> {
+        Ok(crate::disk_space::scan(&self.root, &self.meta_dir))
+    }
+
+    fn safe_clean(&self) -> Result<SafeCleanOutcome> {
+        let _guard = self.write_guard()?;
+        crate::disk_space::safe_clean(&self.root, &self.meta_dir)
+    }
+
+    fn release_offline_videos(&self, targets: &[VideoReleaseTarget]) -> Result<VideoReleaseOutcome> {
+        self.release_offline_video_targets(targets)
     }
 
     fn clear_cache(&self) -> Result<u64> {
