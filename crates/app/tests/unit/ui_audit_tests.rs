@@ -120,8 +120,23 @@ fn shared_surfaces_preserve_visual_boundaries_and_preferences() {
         crate::palette::Palette::light(),
         crate::palette::Palette::dark(),
     ] {
-        assert_eq!(crate::ui::shared::pill::sidebar_edge(&p).a, 1.);
+        // 玻璃态直接叠加半透明分隔色：alpha < 1 且不等于不透明混白。
+        let glass_edge = crate::ui::shared::pill::sidebar_edge(&p, true);
+        assert_eq!(glass_edge, p.divider);
+        assert!(glass_edge.a > 0.0 && glass_edge.a < 1.0);
+        assert_ne!(glass_edge.a, 1.0);
+        // 实色回退态保持不透明收边。
+        let solid_edge = crate::ui::shared::pill::sidebar_edge(&p, false);
+        assert_eq!(solid_edge.a, 1.);
+        assert_eq!(
+            solid_edge,
+            gpui_kit::Hsla { a: 1.0, ..crate::palette::mix(p.canvas, p.divider, p.divider.a) }
+        );
+        assert_ne!(solid_edge, glass_edge);
     }
+    let sidebar = include_str!("../../src/ui/sidebar/mod.rs");
+    assert!(sidebar.contains("let glass_surface = crate::palette::glass_enabled() && !fullscreen;"));
+    assert!(sidebar.contains("sidebar_edge(&p, glass_surface)"));
     assert!(!include_str!("../../src/native_glass.rs").contains("UNDERLAP"));
     assert!(!include_str!("../../src/ui/onboarding_new.rs").contains("SPACE_6 + 1."));
     assert!(

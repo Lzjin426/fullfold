@@ -262,9 +262,14 @@ pub(crate) fn media_live_button(key: &'static str, p: &Palette, playing: bool, p
         .child(crate::i18n::t("实况"))
 }
 
-/// 不透明的玻璃收边，避免原生高光穿透。
-pub(crate) fn sidebar_edge(p: &Palette) -> Hsla {
-    Hsla { a: 1.0, ..mix(p.canvas, p.divider, p.divider.a) }
+/// 侧栏右缘 1px 分隔线：玻璃态直接使用半透明 `divider` 叠加在玻璃/画布上，
+/// 不预先混入纯白画布；仅实色回退态用不透明收边，避免高光或底缝穿透。
+pub(crate) fn sidebar_edge(p: &Palette, glass: bool) -> Hsla {
+    if glass {
+        p.divider
+    } else {
+        Hsla { a: 1.0, ..mix(p.canvas, p.divider, p.divider.a) }
+    }
 }
 
 pub(crate) fn search_button(key: &'static str, p: &Palette, active: bool, hover: f32, compact: bool, focus: &FocusHandle) -> Stateful<Div> {
