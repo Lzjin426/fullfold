@@ -815,6 +815,23 @@ fn update_waiting_platform_termination_replies_once_after_install_completion() {
 }
 
 #[test]
+fn installing_and_relaunching_report_visible_exit_prompt_scope() {
+    let mut flow = UpdateRestartFlow::new();
+    assert!(!flow.is_installing_or_relaunching());
+    assert!(flow.request(staged_update()));
+    assert!(!flow.is_installing_or_relaunching(), "Pending 尚无安装副作用，不显示安装中提示");
+    assert!(flow.take_install_authorization().is_some());
+    assert!(flow.is_installing_or_relaunching());
+    assert!(flow.install_succeeded().is_some());
+    assert!(flow.is_installing_or_relaunching());
+    assert!(flow.quit_authorized());
+    assert!(
+        !flow.is_installing_or_relaunching(),
+        "Quitting 已进入最终退出，由提交看门狗兜底"
+    );
+}
+
+#[test]
 fn new_download_during_abort_cleanup_never_inherits_consent() {
     let mut video = video_with_download();
     video.close_guard_open = true;
@@ -884,7 +901,20 @@ fn update_and_windows_session_end_source_contract() {
     assert!(exit_guard.contains("take_platform_reply"));
     assert!(exit_guard.contains("settle_exit_for_library_switch"));
     assert!(exit_guard.contains("finish_committed_app_quit"));
+    assert!(exit_guard.contains("request_app_terminate"));
+    assert!(
+        !exit_guard.contains("cx.quit("),
+        "退出触发必须收口到 quit_guard::request_app_terminate"
+    );
+    assert!(exit_guard.contains("arm_commit_exit_watchdog"));
+    assert!(
+        exit_guard.contains("is_installing_or_relaunching"),
+        "Installing/Relaunching 阶段关窗/退出需给出可见提示"
+    );
     assert!(!exit_guard.contains("pub(crate) fn clear(&mut self)"));
+    let run = include_str!("../../src/app/run.rs");
+    assert!(run.contains("request_app_terminate"));
+    assert!(!run.contains("cx.quit("), "run.rs 的退出也必须走统一入口");
     let library = include_str!("../../src/app/library.rs");
     assert!(!library.contains("self.exit.clear()"));
     assert!(library.contains("settle_exit_for_library_switch"));
@@ -895,8 +925,10 @@ fn update_and_windows_session_end_source_contract() {
         "SetWindowLongPtrW",
         "subclass_wnd_proc",
         "handle_windows_session_end",
+        "arm_commit_exit_watchdog",
+        "std::process::exit(0)",
     ] {
-        assert!(quit_guard.contains(needle), "Windows 会话结束钩子应包含 {needle}");
+        assert!(quit_guard.contains(needle), "平台退出钩子应包含 {needle}");
     }
     let session_end = include_str!("../../src/app/session_end.rs");
     assert!(session_end.contains("ExitBlockers"));
@@ -905,4 +937,11 @@ fn update_and_windows_session_end_source_contract() {
     let macos = include_str!("../../src/update_install/macos.rs");
     assert!(macos.contains("while kill -0 {old_pid}"));
     assert!(!macos.contains("sleep 2; open -n"));
+    for needle in ["run_capture", "MacSwapFailure", "RollbackFailed"] {
+        assert!(macos.contains(needle), "macOS 安装重试/回滚契约应包含 {needle}");
+    }
+    assert!(
+        !macos.contains(".output()") && !macos.contains(".status()"),
+        "macOS 安装子进程必须走带超时的 run_capture，禁止无超时阻塞"
+    );
 }

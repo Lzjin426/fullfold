@@ -1,9 +1,10 @@
 //! Update installation command and state contract tests.
 
 use fullfold_app::update_install::*;
-use std::path::{Path, PathBuf};
-#[cfg(target_os = "windows")]
+use std::cell::RefCell;
 use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
 
 fn job() -> HelperJob {
     HelperJob {
@@ -292,4 +293,144 @@ fn installed_copy_detection_requires_inno_uninstaller() {
         AutoInstallPlan::Unsupported(_)
     ));
     let _ = fs::remove_dir_all(&dir);
+}
+
+fn mac_swap_plan(root: &Path) -> (MacInstallPlan, PathBuf, PathBuf, PathBuf) {
+    let app_bundle = root.join("Fullfold.app");
+    let new_app = root.join("Fullfold.app.new-1");
+    let old_app = root.join("Fullfold.app.old-1");
+    fs::create_dir_all(app_bundle.join("Contents")).unwrap();
+    fs::write(app_bundle.join("marker"), b"old").unwrap();
+    fs::create_dir_all(new_app.join("Contents")).unwrap();
+    fs::write(new_app.join("marker"), b"new").unwrap();
+    let plan = MacInstallPlan {
+        dmg: root.join("Fullfold-v9.9.9.dmg"),
+        mount_point: root.join("fullfold-dmg-1"),
+        app_bundle: app_bundle.clone(),
+        staged_app: root.join("staged").join("Fullfold.app"),
+        new_app: new_app.clone(),
+        old_app: old_app.clone(),
+    };
+    (plan, app_bundle, new_app, old_app)
+}
+
+#[test]
+fn mac_swap_success_replaces_bundle_and_removes_old_app() {
+    let dir = tempfile::tempdir().unwrap();
+    let (plan, app, new_app, old_app) = mac_swap_plan(dir.path());
+    let removed = RefCell::new(Vec::new());
+    let result = swap_mac_bundles_with(
+        &plan,
+        |from, to| fs::rename(from, to),
+        |path| {
+            removed.borrow_mut().push(path.to_path_buf());
+            fs::remove_dir_all(path)
+        },
+    );
+    assert!(result.is_ok(), "正常换名应成功：{result:?}");
+    assert_eq!(fs::read(app.join("marker")).unwrap(), b"new");
+    assert!(!new_app.exists());
+    assert!(!old_app.exists());
+    assert_eq!(removed.borrow().as_slice(), &[old_app]);
+}
+
+#[test]
+fn mac_swap_first_rename_failure_reports_os_error_and_cleans_new_app() {
+    let dir = tempfile::tempdir().unwrap();
+    let (plan, app, new_app, old_app) = mac_swap_plan(dir.path());
+    let failure = swap_mac_bundles_with(
+        &plan,
+        |_, _| Err(io::Error::new(io::ErrorKind::PermissionDenied, "first rename denied")),
+        |path| fs::remove_dir_all(path),
+    )
+    .expect_err("第一次换名必须失败");
+    assert!(matches!(failure, MacSwapFailure::FirstRename { .. }));
+    assert!(failure.may_remove_new_app());
+    assert_eq!(fs::read(app.join("marker")).unwrap(), b"old");
+    assert!(!old_app.exists());
+    assert!(!new_app.exists(), "旧包未动时 new_app 可安全清理");
+    let message = failure.user_message(&plan);
+    assert!(message.contains("替换应用失败"), "{message}");
+    assert!(message.contains("first rename denied"), "必须保留首次真实 OS 错误：{message}");
+    assert!(!message.contains("已恢复旧版本"));
+    assert!(!message.contains("已保留旧版本"));
+}
+
+#[test]
+fn mac_swap_rollback_success_restores_old_app_before_removing_new_app() {
+    let dir = tempfile::tempdir().unwrap();
+    let (plan, app, new_app, old_app) = mac_swap_plan(dir.path());
+    let failure = swap_mac_bundles_with(
+        &plan,
+        |from, to| {
+            if from == new_app && to == app {
+                Err(io::Error::new(io::ErrorKind::AlreadyExists, "target busy"))
+            } else {
+                fs::rename(from, to)
+            }
+        },
+        |path| fs::remove_dir_all(path),
+    )
+    .expect_err("第二次换名必须失败");
+    assert!(matches!(failure, MacSwapFailure::RolledBack { .. }));
+    assert!(failure.may_remove_new_app());
+    assert_eq!(fs::read(app.join("marker")).unwrap(), b"old", "旧包必须回位");
+    assert!(!new_app.exists(), "确认旧包回位后才删除 new_app");
+    assert!(!old_app.exists());
+    let message = failure.user_message(&plan);
+    assert!(message.contains("替换应用失败"), "{message}");
+    assert!(message.contains("已恢复旧版本"), "{message}");
+    assert!(message.contains("target busy"), "必须保留换包失败的真实 OS 错误：{message}");
+    assert!(!message.contains("已保留旧版本"));
+}
+
+#[test]
+fn mac_swap_rollback_failure_preserves_both_bundles_and_reports_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let (plan, app, new_app, old_app) = mac_swap_plan(dir.path());
+    let removed = RefCell::new(Vec::new());
+    let failure = swap_mac_bundles_with(
+        &plan,
+        |from, to| {
+            if from == new_app && to == app {
+                Err(io::Error::new(io::ErrorKind::AlreadyExists, "swap busy"))
+            } else if from == old_app && to == app {
+                Err(io::Error::new(io::ErrorKind::PermissionDenied, "rollback denied"))
+            } else {
+                fs::rename(from, to)
+            }
+        },
+        |path| {
+            removed.borrow_mut().push(path.to_path_buf());
+            fs::remove_dir_all(path)
+        },
+    )
+    .expect_err("换名与回滚都必须失败");
+    assert!(matches!(failure, MacSwapFailure::RollbackFailed { .. }));
+    assert!(!failure.may_remove_new_app());
+    assert!(!app.exists(), "二次换名与回滚都失败后不能伪造应用仍在原位");
+    assert_eq!(fs::read(old_app.join("marker")).unwrap(), b"old");
+    assert_eq!(fs::read(new_app.join("marker")).unwrap(), b"new");
+    assert!(removed.borrow().is_empty(), "回滚失败绝不能删除 new_app / old_app");
+    let message = failure.user_message(&plan);
+    assert!(message.contains("swap busy"), "{message}");
+    assert!(message.contains("rollback denied"), "{message}");
+    assert!(message.contains(&old_app.display().to_string()), "必须给出旧包真实路径：{message}");
+    assert!(message.contains(&new_app.display().to_string()), "必须给出新包真实路径：{message}");
+    assert!(!message.contains("已保留旧版本"));
+}
+
+#[test]
+fn mac_swap_old_removal_failure_does_not_change_success() {
+    let dir = tempfile::tempdir().unwrap();
+    let (plan, app, new_app, old_app) = mac_swap_plan(dir.path());
+    let result = swap_mac_bundles_with(
+        &plan,
+        |from, to| fs::rename(from, to),
+        |_| Err(io::Error::new(io::ErrorKind::PermissionDenied, "old removal denied")),
+    );
+    assert!(result.is_ok(), "旧包删除失败不得推翻已成功的新包替换：{result:?}");
+    assert_eq!(fs::read(app.join("marker")).unwrap(), b"new");
+    assert!(!new_app.exists());
+    assert!(old_app.exists(), "删除失败时旧包仅保留在旁，不影响新版结论");
 }

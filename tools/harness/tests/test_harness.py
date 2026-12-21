@@ -613,6 +613,49 @@ class CliDryRunTests(unittest.TestCase):
             self.assertEqual(proc.returncode, 2)
             self.assertIn("quit", proc.stderr)
 
+    def test_quit_shortcut_counts_as_graceful_exit_precheck(self):
+        self.assertTrue(harness.is_graceful_exit_step(harness.parse_plan("quit")[0]))
+        self.assertTrue(harness.is_graceful_exit_step(harness.parse_plan("key cmd-q")[0]))
+        self.assertTrue(harness.is_graceful_exit_step(harness.parse_plan("key secondary-q")[0]))
+        self.assertFalse(harness.is_graceful_exit_step(harness.parse_plan("key escape")[0]))
+        self.assertFalse(harness.is_graceful_exit_step(harness.parse_plan("key cmd-shift-q")[0]))
+        with tempfile.TemporaryDirectory() as tmp:
+            scenario = Path(tmp) / "cmd-q.txt"
+            scenario.write_text("windows\nkey cmd-q\n", encoding="utf-8")
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(RUN_PY),
+                    "--scenario",
+                    str(scenario),
+                    "--allow-focus-steal",
+                    "--binary",
+                    str(Path(tmp) / "missing-binary"),
+                ],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                cwd=str(ROOT),
+                timeout=30,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 2)
+            self.assertNotIn("缺少 quit", proc.stderr)
+            self.assertIn("missing-binary", proc.stderr)
+
+    def test_forced_kill_or_abnormal_exit_is_a_failure(self):
+        ok_records = [{"ok": True}]
+        self.assertIsNone(harness.run_failure_reason(ok_records, False, False, 0))
+        killed = harness.run_failure_reason(ok_records, False, True, -15)
+        self.assertIsNotNone(killed)
+        self.assertIn("killed=true", killed)
+        abnormal = harness.run_failure_reason(ok_records, False, False, -15)
+        self.assertIsNotNone(abnormal)
+        self.assertIn("-15", abnormal)
+        self.assertIsNotNone(harness.run_failure_reason(ok_records, True, False, 0))
+        self.assertIsNotNone(harness.run_failure_reason([{"ok": False}], False, False, 0))
+
 
 if __name__ == "__main__":
     unittest.main()

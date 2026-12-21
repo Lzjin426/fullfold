@@ -88,7 +88,9 @@ python tools/harness/run.py --scenario tools/harness/scenarios/smoke.txt \
 透传 gpui-kit driver 命令：`windows`、`resize W H`、`click <x y | selector>`、
 `type [delay=ms] <text>`、`key <keys>`、`wait MS`、`frame [N]`、`appearance light|dark`、
 `foreground on|off`、`find`、`move`、`down`、`up`、`drag`、`scroll`、`target`、
-`record`、`screenshot`、`quit`。真实运行要求剧本包含 `quit`，保证应用优雅退出。
+`record`、`screenshot`、`quit`。真实运行要求剧本包含 `quit` 或 `key cmd-q` / `key secondary-q`，
+保证应用优雅退出；若进程需要被脚手架强制终止（`killed=true`）或退出码异常，报告写入
+`failure` 且脚手架返回非 0。
 
 注意：**不要设置 `FULLFOLD_PERF`**。它会让 `boot_perf` 把 `BOOT` / `OPENED` / `BRIDGE` /
 `LIST` / `READY` / `FRAME_DT` 等日志写到 stdout，与驱动 JSON 应答交错；`run.py` 已主动
@@ -146,7 +148,7 @@ python tools/harness/run.py --scenario tools/harness/scenarios/smoke.txt \
      进程以退出码 1 结束（驱动检测到至少一条命令 `ok:false`）。因此 Windows 上
      “`screenshot` 返回 `ok:false` 的原文”与真实 `click` 行为需在 Windows VM /
      Sandbox 复测确认，本报告不宣称 Windows 驱动完整链路已通过。
-3. 脚手架自测：`python tools/harness/run.py --self-test` 33 项纯 Python 用例通过
+3. 脚手架自测：`python tools/harness/run.py --self-test` 35 项纯 Python 用例通过
    （含含空格/引号/反斜杠/中文 `out_dir` 的协议行编码往返与宿主环境隔离）；
    `python tools/harness/run.py --plan tools/harness/scenarios/smoke.txt` 干跑通过。
 

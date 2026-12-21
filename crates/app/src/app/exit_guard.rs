@@ -57,7 +57,20 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> ExitOutcome {
-        if self.update_restart.is_launching() { return ExitOutcome::Waiting; }
+        if self.update_restart.is_launching() {
+            if self.update_restart.is_installing_or_relaunching() {
+                // 安装/重启阶段不能静默吞掉关窗与退出：给出可见提示，避免用户误以为死机。
+                self.notify_important(
+                    EXIT_NOTICE_KEY,
+                    crate::i18n::t("正在安装更新"),
+                    crate::i18n::t("更新安装完成后会自动重启，请稍候。").to_string(),
+                    false,
+                    None,
+                );
+                cx.notify();
+            }
+            return ExitOutcome::Waiting;
+        }
         // 必须先同步编辑框里尚未写回草稿的最新文字（含未提交内容），再判断是否有草稿。
         self.sync_media_note_editor_text(cx);
         // 灯箱页内浮层有未同步输入时，先向页面发冲刷握手并等待 ACK（带超时），绝不直接放行退出。
@@ -303,7 +316,7 @@ impl AppView {
                     return;
                 }
                 self.finalize_app_quit_cleanup();
-                cx.quit();
+                crate::platform::quit_guard::request_app_terminate(cx);
             }
         }
     }
@@ -365,15 +378,16 @@ impl AppView {
         }
     }
 
-    /// 最终提交退出（更新安装完成或提交后重启）：消费待回复系统请求或调用 cx.quit 一次。
+    /// 最终提交退出（更新安装完成或提交后重启）：消费待回复系统请求或经统一入口退出。
     pub(crate) fn finish_committed_app_quit(&mut self, cx: &mut Context<Self>) {
         self.notices.remove_card(EXIT_NOTICE_KEY);
         self.media_notes.deferred_library_switch = None;
         self.finalize_app_quit_cleanup();
+        crate::platform::quit_guard::arm_commit_exit_watchdog();
         if self.reply_platform_if_pending(true) {
             return;
         }
-        cx.quit();
+        crate::platform::quit_guard::request_app_terminate(cx);
     }
 
     /// 资料库挂载成功时统一清理旧退出等待：绝不静默丢弃待回复的系统终止请求。
@@ -423,7 +437,7 @@ impl AppView {
                 }
                 ExitIntent::QuitApp => {
                     self.finalize_app_quit_cleanup();
-                    cx.quit();
+                    crate::platform::quit_guard::request_app_terminate(cx);
                 }
                 ExitIntent::RestartForUpdate => unreachable!(),
             },
@@ -439,7 +453,7 @@ impl AppView {
         match self.request_exit_outcome(ExitIntent::QuitApp, ExitTrigger::User, window, cx) {
             ExitOutcome::AllowedNow => {
                 self.finalize_app_quit_cleanup();
-                cx.quit();
+                crate::platform::quit_guard::request_app_terminate(cx);
             }
             ExitOutcome::Waiting
             | ExitOutcome::BlockedUnsavedDrafts

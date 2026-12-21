@@ -119,7 +119,7 @@ pub(crate) fn handle_windows_session_end(cx: &mut App) -> bool {
 /// 无主窗（已关窗到 Dock）时才直接退出。等待或阻止时置前主窗，保证提示/重试卡可见。
 pub(crate) fn request_app_quit_from_menu(cx: &mut App) {
     let Some(main) = main_window(cx) else {
-        cx.quit();
+        crate::platform::quit_guard::request_app_terminate(cx);
         return;
     };
     let _ = main.handle.update(cx, |_, window, cx| {

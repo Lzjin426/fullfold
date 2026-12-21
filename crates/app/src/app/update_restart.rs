@@ -65,6 +65,14 @@ impl UpdateRestartFlow {
         self.phase == UpdateRestartPhase::Relaunching
     }
 
+    /// 安装/重启准备阶段：关窗与退出需给出可见提示；`Quitting` 由退出看门狗兜底。
+    pub(crate) fn is_installing_or_relaunching(&self) -> bool {
+        matches!(
+            self.phase,
+            UpdateRestartPhase::Installing | UpdateRestartPhase::Relaunching
+        )
+    }
+
     /// 登记/更新待执行的重启更新；已进入安装或退出阶段时幂等拒绝。
     pub(crate) fn request(&mut self, update: StagedUpdate) -> bool {
         if self.is_launching() {
@@ -309,6 +317,8 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         self.update_restart.install_failed();
+        self.notices
+            .remove_card(crate::app::exit_guard::EXIT_NOTICE_KEY);
         let _ = self.reply_platform_if_pending(false);
         update_install::clear_pending();
         update_install::record_install_failure(&update.version, &update.path, &message);
@@ -328,6 +338,8 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         self.update_restart.relaunch_failed();
+        self.notices
+            .remove_card(crate::app::exit_guard::EXIT_NOTICE_KEY);
         let _ = self.reply_platform_if_pending(false);
         update_install::record_install_failure(&update.version, &update.path, &message);
         self.updates.on_failure(update::State::InstallFailed {
