@@ -201,3 +201,28 @@
             env!("CARGO_PKG_VERSION")
         );
     }
+
+    #[test]
+    fn current_release_copy_is_minimal_and_within_budget() {
+        let release = current_release().expect("当前版本必须内置");
+        let count = release.highlights.len();
+        assert!(
+            (3..=6).contains(&count),
+            "当前版本亮点限 3～6 条，实际 {count}"
+        );
+        for highlight in release.highlights {
+            let line = format!("{}：{}", highlight.title, highlight.detail);
+            let chars = line.chars().count();
+            assert!(chars <= 40, "中文亮点每条需 ≤40 字，实际 {chars} 字：{line}");
+            assert_eq!(
+                highlight.detail.matches('。').count(),
+                1,
+                "每条只需一句说明：{line}"
+            );
+        }
+        assert_eq!(
+            release.highlights.last().map(|highlight| highlight.title),
+            Some("其他"),
+            "所有小修合并到最后一条「其他」"
+        );
+    }
