@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params, params_from_iter, types::Value};
 use walkdir::WalkDir;
@@ -15,7 +15,7 @@ use crate::article;
 use crate::clip_images::{ArticleImageSlot, article_image_slots};
 use crate::model::{ItemJson, LibraryJson, MAX_ITEM_SCHEMA_VERSION, read_item_json};
 use crate::color::{self, classify_hex};
-use crate::util::{normalize_tags, now_ms, rfc3339_to_ms};
+use crate::util::{item_dir, normalize_tags, now_ms, rfc3339_to_ms};
 
 const SCHEMA_VERSION: &str = "14";
 
@@ -31,11 +31,19 @@ pub(crate) struct ScannedItem {
 pub(crate) struct ScanOutcome {
     pub items: Vec<ScannedItem>,
     pub failed: usize,
+    files: Vec<ItemSchemaFile>,
+}
+
+struct ItemSchemaFile {
+    path: String,
+    item_id: String,
+    stamp: String,
 }
 
 /// 索引连接。
 pub(crate) struct Index {
     conn: Connection,
+    root: Option<PathBuf>,
 }
 
 /// 索引里定位条目所需的少量字段。
@@ -62,7 +70,7 @@ pub(crate) struct ClipImageRow {
 
 impl Index {
     /// 使用可读且当前的磁盘索引。需要重建时，调用方改用内存索引。
-    pub(crate) fn open_current_read_only(path: &Path) -> Result<Option<Self>> {
+    pub(crate) fn open_current_read_only(path: &Path, root: &Path) -> Result<Option<Self>> {
         let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         conn.busy_timeout(Duration::from_secs(5))?;
         let version: Option<String> = conn.query_row(
@@ -70,9 +78,12 @@ impl Index {
             [],
             |row| row.get(0),
         ).optional()?;
-        let index = Self { conn };
+        let index = Self { conn, root: None };
         index.ensure_item_schema_supported()?;
-        if version.as_deref() == Some(SCHEMA_VERSION) && !index.is_dirty()? {
+        if version.as_deref() == Some(SCHEMA_VERSION)
+            && !index.is_dirty()?
+            && index.item_schema_is_verified(root)?
+        {
             Ok(Some(index))
         } else {
             Ok(None)
@@ -80,13 +91,13 @@ impl Index {
     }
 
     pub(crate) fn in_memory() -> Result<Self> {
-        let mut index = Self { conn: Connection::open_in_memory()? };
+        let mut index = Self { conn: Connection::open_in_memory()?, root: None };
         index.init_schema()?;
         Ok(index)
     }
 
     /// 打开（必要时创建）索引库。
-    pub(crate) fn open(path: &Path) -> Result<(Self, bool)> {
+    pub(crate) fn open(path: &Path, root: &Path) -> Result<(Self, bool)> {
         let existed = path.exists();
         let conn = Connection::open(path)?;
         conn.busy_timeout(Duration::from_secs(5))?;
@@ -98,7 +109,7 @@ impl Index {
              PRAGMA mmap_size=268435456;
              PRAGMA temp_store=MEMORY;",
         )?;
-        let mut index = Self { conn };
+        let mut index = Self { conn, root: Some(root.to_path_buf()) };
         let has_meta: bool = index.conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='meta')",
             [],
@@ -118,6 +129,12 @@ impl Index {
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS item_schema_files (
+                path TEXT PRIMARY KEY,
+                item_id TEXT NOT NULL,
+                stamp TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_item_schema_files_id ON item_schema_files(item_id);
             CREATE TABLE IF NOT EXISTS items (
                 rowid INTEGER PRIMARY KEY,
                 id TEXT NOT NULL UNIQUE,
@@ -404,13 +421,16 @@ impl Index {
         Ok(())
     }
 
-    pub(crate) fn ensure_item_schema_supported(&self) -> Result<()> {
-        let version: Option<String> = self.conn.query_row(
-            "SELECT value FROM meta WHERE key='max_item_schema_version'",
-            [],
+    fn meta_value(&self, key: &str) -> Result<Option<String>> {
+        Ok(self.conn.query_row(
+            "SELECT value FROM meta WHERE key=?1",
+            [key],
             |row| row.get(0),
-        ).optional()?;
-        let Some(version) = version else {
+        ).optional()?)
+    }
+
+    pub(crate) fn ensure_item_schema_supported(&self) -> Result<()> {
+        let Some(version) = self.meta_value("max_item_schema_version")? else {
             return Ok(());
         };
         let version = version.parse::<u64>().map_err(|error| {
@@ -424,13 +444,65 @@ impl Index {
         Ok(())
     }
 
+    pub(crate) fn item_schema_is_verified(&self, root: &Path) -> Result<bool> {
+        if self.meta_value("max_item_schema_version")?.is_none() {
+            return Ok(false);
+        }
+        let has_stamps: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='item_schema_files')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !has_stamps {
+            return Ok(false);
+        }
+        let mut stmt = self.conn.prepare("SELECT path, stamp FROM item_schema_files")?;
+        let mut saved = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<HashMap<String, String>>>()?;
+        for (dir, _) in item_directories(root) {
+            if let Some(file) = item_schema_file(root, &dir)
+                && saved.remove(&file.path).as_deref() != Some(file.stamp.as_str())
+            {
+                return Ok(false);
+            }
+        }
+        Ok(saved.is_empty())
+    }
+
+    pub(crate) fn body_backfill_done(&self) -> Result<bool> {
+        Ok(self.meta_value("body_backfill_done")?.as_deref() == Some("1"))
+    }
+
+    fn remember_item_schema(&self, conn: &Connection, item: &ItemJson, trashed: bool) -> Result<()> {
+        conn.execute(
+            "UPDATE meta SET value=?1 WHERE key='max_item_schema_version'
+             AND CAST(value AS INTEGER) < ?1",
+            params![item.schema_version],
+        )?;
+        let Some(root) = &self.root else { return Ok(()) };
+        let added_at = rfc3339_to_ms(&item.added_at)
+            .ok_or_else(|| CoreError::Corrupt(format!("条目 {} 的 added_at 无效", item.id)))?;
+        let canonical = item_dir(root, added_at, &item.id);
+        let trash = crate::meta_dir(root).join("trash").join(&item.id);
+        let file = if trashed {
+            item_schema_file(root, &trash).or_else(|| item_schema_file(root, &canonical))
+        } else {
+            item_schema_file(root, &canonical)
+        };
+        if let Some(file) = file {
+            conn.execute("DELETE FROM item_schema_files WHERE item_id=?1 AND path<>?2", params![item.id, file.path])?;
+            record_item_schema_file(conn, &file)?;
+        }
+        Ok(())
+    }
+
     /// 全量重建；`progress` 每写入一条调用一次，返回写入失败的条数。
     ///
     /// 正文副表不随重建同步写入：清空并标记待回填，由后台分批补，
     /// 避免万级库冷启动把 37s 的重建再拉长。
     pub(crate) fn rebuild(
         &mut self,
-        items: &[ScannedItem],
+        scanned: &ScanOutcome,
         progress: &mut dyn FnMut(usize, usize, &str),
     ) -> Result<usize> {
         self.set_dirty(true)?;
@@ -445,23 +517,24 @@ impl Index {
              DELETE FROM item_colors;
              DELETE FROM item_folders;
              DELETE FROM item_tags;
-             DELETE FROM items;",
+             DELETE FROM items;
+             DELETE FROM item_schema_files;",
         )?;
         let mut failed = 0usize;
         {
             let mut insert = ItemInserter::new(&tx);
-            for (index, scanned) in items.iter().enumerate() {
+            for (index, entry) in scanned.items.iter().enumerate() {
                 if insert
                     .insert(
-                        &scanned.item,
-                        scanned.trashed,
-                        scanned.article_text.as_deref().unwrap_or(""),
+                        &entry.item,
+                        entry.trashed,
+                        entry.article_text.as_deref().unwrap_or(""),
                         None,
                     )
                     .is_ok()
                 {
-                    if scanned.item.kind == ItemKind::Article
-                        && replace_clip_rows_conn(&tx, &scanned.item.id, &scanned.clip_slots)
+                    if entry.item.kind == ItemKind::Article
+                        && replace_clip_rows_conn(&tx, &entry.item.id, &entry.clip_slots)
                             .is_err()
                     {
                         failed += 1;
@@ -470,7 +543,7 @@ impl Index {
                     // 单条坏数据不阻断重建，计入失败数。
                     failed += 1;
                 }
-                progress(index + 1, items.len(), &scanned.item.title);
+                progress(index + 1, scanned.items.len(), &entry.item.title);
             }
         }
         // 有写入失败时保留 dirty 标记，下次打开会再重建。
@@ -486,8 +559,13 @@ impl Index {
             "INSERT OR REPLACE INTO meta(key, value) VALUES('body_backfill_cursor', '0')",
             [],
         )?;
-        if let Some(version) = items.iter().map(|entry| entry.item.schema_version).max() {
-            record_item_schema(&tx, version)?;
+        let version = scanned.items.iter().map(|entry| entry.item.schema_version).max().unwrap_or(0);
+        tx.execute(
+            "INSERT OR REPLACE INTO meta(key, value) VALUES('max_item_schema_version', ?1)",
+            params![version],
+        )?;
+        for file in &scanned.files {
+            record_item_schema_file(&tx, file)?;
         }
         tx.commit()?;
         Ok(failed)
@@ -868,7 +946,19 @@ impl Index {
             let mut inserter = ItemInserter::new(&tx);
             inserter.insert(item, trashed, &text, article_text)?;
         }
-        record_item_schema(&tx, item.schema_version)?;
+        self.remember_item_schema(&tx, item, trashed)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(crate) fn upsert_recovered_item(&self, item: &ItemJson, dir: &Path, trashed: bool) -> Result<()> {
+        let (text, slots) = scanned_article_data(item, dir);
+        let tx = self.conn.unchecked_transaction()?;
+        ItemInserter::new(&tx).insert(item, trashed, text.as_deref().unwrap_or(""), text.as_deref())?;
+        if item.kind == ItemKind::Article {
+            replace_clip_rows_conn(&tx, &item.id, &slots)?;
+        }
+        self.remember_item_schema(&tx, item, trashed)?;
         tx.commit()?;
         Ok(())
     }
@@ -1030,7 +1120,7 @@ impl Index {
         replace_item_sources(&tx, &item.id, &item.sources)?;
         tx.execute("DELETE FROM items_fts WHERE id=?1", params![item.id])?;
         insert_fts(&tx, &item.id, &search)?;
-        record_item_schema(&tx, item.schema_version)?;
+        self.remember_item_schema(&tx, item, trashed)?;
         tx.commit()?;
         Ok(())
     }
@@ -1038,6 +1128,7 @@ impl Index {
     /// 删除一条索引。
     pub(crate) fn delete(&self, id: &str) -> Result<()> {
         let tx = self.conn.unchecked_transaction()?;
+        tx.execute("DELETE FROM item_schema_files WHERE item_id=?1", params![id])?;
         tx.execute("DELETE FROM items WHERE id=?1", params![id])?;
         tx.execute("DELETE FROM item_tags WHERE item_id=?1", params![id])?;
         tx.execute("DELETE FROM item_folders WHERE item_id=?1", params![id])?;
@@ -1740,6 +1831,7 @@ impl Index {
             params![item.id, palette, i64::from(item.palette_version)],
         )?;
         replace_item_colors(&tx, &item.id, &item.palette)?;
+        self.remember_item_schema(&tx, item, item.deleted_at.is_some())?;
         tx.commit()?;
         Ok(())
     }
@@ -2332,38 +2424,40 @@ pub(crate) fn short_body_snippet(text: &str, tokens: &[&String]) -> String {
 pub(crate) fn scan(root: &Path) -> ScanOutcome {
     let mut items = Vec::new();
     let mut failed = 0usize;
+    let mut files = Vec::new();
 
-    for entry in WalkDir::new(root)
+    for (dir, trashed) in item_directories(root) {
+        let Some(file) = item_schema_file(root, &dir) else {
+            continue;
+        };
+        files.push(file);
+        match read_item_json(&dir) {
+            Ok(item) => {
+                let (article_text, clip_slots) = scanned_article_data(&item, &dir);
+                items.push(ScannedItem { item, trashed, article_text, clip_slots });
+            }
+            Err(_) => failed += 1,
+        }
+    }
+    ScanOutcome { items, failed, files }
+}
+
+fn item_directories(root: &Path) -> Vec<(PathBuf, bool)> {
+    let mut dirs = Vec::new();
+    let mut walk = WalkDir::new(root)
         .max_depth(4)
         .into_iter()
         .filter_entry(|entry| {
             let n = entry.file_name();
             n != ".fullfold" && n != ".tuxia"
-        })
-        .filter_map(|entry| entry.ok())
-    {
-        if !entry.file_type().is_dir() {
-            continue;
-        }
-        let name = entry.file_name().to_string_lossy();
-        if !name.starts_with("cap_") {
-            continue;
-        }
-        let dir = entry.path();
-        if !dir.join("item.json").is_file() {
-            continue;
-        }
-        match read_item_json(dir) {
-            Ok(item) => {
-                let (article_text, clip_slots) = scanned_article_data(&item, dir);
-                items.push(ScannedItem {
-                    item,
-                    trashed: false,
-                    article_text,
-                    clip_slots,
-                });
-            }
-            Err(_) => failed += 1,
+        });
+    while let Some(entry) = walk.next() {
+        if let Ok(entry) = entry
+            && entry.file_type().is_dir()
+            && entry.file_name().to_string_lossy().starts_with("cap_")
+        {
+            walk.skip_current_dir();
+            dirs.push((entry.into_path(), false));
         }
     }
 
@@ -2371,33 +2465,38 @@ pub(crate) fn scan(root: &Path) -> ScanOutcome {
     if let Ok(entries) = std::fs::read_dir(&trash) {
         for entry in entries.flatten() {
             let dir = entry.path();
-            if !dir.is_dir() || !dir.join("item.json").is_file() {
-                continue;
-            }
-            match read_item_json(&dir) {
-                Ok(item) => {
-                    let (article_text, clip_slots) = scanned_article_data(&item, &dir);
-                    items.push(ScannedItem {
-                        item,
-                        trashed: true,
-                        article_text,
-                        clip_slots,
-                    });
-                }
-                Err(_) => failed += 1,
+            if dir.is_dir() {
+                dirs.push((dir, true));
             }
         }
     }
 
-    ScanOutcome { items, failed }
+    dirs
 }
 
-fn record_item_schema(conn: &Connection, version: u32) -> Result<()> {
+fn item_schema_file(root: &Path, dir: &Path) -> Option<ItemSchemaFile> {
+    let path = dir.join("item.json");
+    let file = std::fs::metadata(&path).ok()?;
+    if !file.is_file() {
+        return None;
+    }
+    let unix_nanos = |meta: std::fs::Metadata| {
+        meta.modified().ok()?.duration_since(UNIX_EPOCH).ok().map(|time| time.as_nanos())
+    };
+    let size = file.len();
+    let modified = unix_nanos(file).unwrap_or_default();
+    let directory_modified = std::fs::metadata(dir).ok().and_then(unix_nanos).unwrap_or_default();
+    Some(ItemSchemaFile {
+        path: path.strip_prefix(root).ok()?.to_string_lossy().into_owned(),
+        item_id: dir.file_name()?.to_string_lossy().into_owned(),
+        stamp: format!("{size}:{modified}:{directory_modified}"),
+    })
+}
+
+fn record_item_schema_file(conn: &Connection, file: &ItemSchemaFile) -> Result<()> {
     conn.execute(
-        "INSERT INTO meta(key, value) VALUES('max_item_schema_version', ?1)
-         ON CONFLICT(key) DO UPDATE SET value=excluded.value
-         WHERE CAST(meta.value AS INTEGER) < CAST(excluded.value AS INTEGER)",
-        params![version],
+        "INSERT OR REPLACE INTO item_schema_files(path, item_id, stamp) VALUES(?1, ?2, ?3)",
+        params![file.path, file.item_id, file.stamp],
     )?;
     Ok(())
 }

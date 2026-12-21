@@ -84,7 +84,7 @@ impl Fullfold {
         let index_path = meta.join("index.db");
         let (library, index, txn, existed) = if read_only {
             let library = read_library(&library_path)?;
-            let index = match Index::open_current_read_only(&index_path) {
+            let index = match Index::open_current_read_only(&index_path, &root) {
                 Ok(Some(index)) => index,
                 Err(error @ CoreError::Unsupported(_)) => return Err(error),
                 _ => {
@@ -97,11 +97,11 @@ impl Fullfold {
         } else {
             fs::create_dir_all(&meta)?;
             let (library, txn) = LibraryTxn::open_existing_or_initialize(&library_path, &root, name)?;
-            let (index, existed) = Index::open(&index_path)?;
+            let (index, existed) = Index::open(&index_path, &root)?;
             fs::create_dir_all(meta.join("cache").join("thumbs"))?;
             fs::create_dir_all(meta.join("trash"))?;
             staging::recover(&meta)?;
-            (library, index, txn, existed)
+            (library, index, Some(txn), existed)
         };
 
         let backend = Self {
@@ -115,33 +115,22 @@ impl Fullfold {
             write_lock: Mutex::new(()),
             unreadable_retry_cursor: Mutex::new(None),
         };
-        if !read_only {
-            // 恢复引用前保留当前索引位置，即使前次清理失败已将索引标记为脏。
-            if let Some(txn) = &txn {
-                backend.complete_folder_cleanup(txn, backend.disk_library(txn)?.pending_folder_cleanup)?;
-            } else if !backend.lib()?.pending_folder_cleanup.is_empty() {
-                let txn = LibraryTxn::begin(&library_path)?;
-                backend.complete_folder_cleanup(&txn, backend.disk_library(&txn)?.pending_folder_cleanup)?;
-            }
-            {
-                let mut index = backend.db()?;
-                if !existed || index.is_dirty()? {
-                    Self::rebuild_open_index(&backend.root, &mut index)?;
+        if let Some(txn) = txn {
+            let mut index = backend.db()?;
+            if !existed || index.is_dirty()? || !index.item_schema_is_verified(&backend.root)? {
+                let restore_body = !index.is_dirty()? && index.body_backfill_done()?;
+                Self::rebuild_open_index(&backend.root, &mut index)?;
+                if restore_body {
+                    while index.backfill_body_step(256)? > 0 {}
                 }
             }
-            let mut candidates = backend.db()?.live_photo_candidates()?;
-            // 无锁文件的旧库只有发现拆分视频时，迁移才可能改动条目。
-            let _migration = if txn.is_none() && candidates.iter().any(|candidate| {
-                candidate.kind == ItemKind::Video
-                    && crate::live_photo::legacy_live_video_local_id(&candidate.source_path).is_some()
-            }) {
-                let guard = backend.write_guard()?;
-                candidates = backend.db()?.live_photo_candidates()?;
-                Some(guard)
-            } else {
-                None
-            };
+            drop(index);
+            // 单个条目暂不可写时保留待清理记录，下次维护打开可继续。
+            backend.complete_folder_cleanup(
+                &txn, backend.disk_library(&txn)?.pending_folder_cleanup,
+            )?;
             // 旧版拆分的「静态图 + 伴生 MOV」两条素材自动合并为一条实况。
+            let candidates = backend.db()?.live_photo_candidates()?;
             if crate::live_photo::migrate_split_live_photos(&backend.root, &candidates)? > 0 {
                 Self::rebuild_open_index(&backend.root, &mut *backend.db()?)?;
             }
@@ -152,7 +141,7 @@ impl Fullfold {
     fn rebuild_open_index(root: &Path, index: &mut Index) -> Result<()> {
         let scanned = index::scan(root);
         ensure_no_future_item_schema(root, scanned.failed)?;
-        index.rebuild(&scanned.items, &mut |_, _, _| {})?;
+        index.rebuild(&scanned, &mut |_, _, _| {})?;
         Ok(())
     }
 
@@ -179,7 +168,7 @@ impl Fullfold {
         Ok(())
     }
 
-    // 全部图库写入口按同一顺序加锁：实例写锁 → library.lock → library / index。
+    // 实例写锁 → index.db-library.lock → 已有的 library.lock → library / index。
     pub(crate) fn write_guard(&self) -> Result<WriteTxn<'_>> {
         self.ensure_writable()?;
         let local = self.write_lock
@@ -215,51 +204,64 @@ impl Fullfold {
     fn complete_folder_cleanup(
         &self,
         txn: &LibraryTxn<'_>,
-        pending: std::collections::BTreeMap<FolderId, PendingFolderCleanup>,
-    ) -> Result<()> {
+        pending: impl IntoIterator<Item = (FolderId, PendingFolderCleanup)>,
+    ) -> Result<Option<CoreError>> {
+        let mut first_error = None;
         for (id, cleanup) in pending {
             let was_dirty = self.mark_dirty()?;
-            let mut missing_index_row = false;
+            let mut remaining = Vec::new();
             for (item_id, added_at) in cleanup.items {
-                if !item_id.starts_with("cap_")
-                    || Path::new(&item_id).file_name().and_then(|name| name.to_str()) != Some(&item_id)
-                {
-                    return Err(CoreError::Corrupt(format!("待清理条目 ID 无效：{item_id}")));
-                }
-                let indexed = self.db()?.row(&item_id)?.is_some();
-                let canonical = item_dir(&self.root, added_at, &item_id);
-                let trash = self.meta_dir.join("trash").join(&item_id);
-                let (dir, trashed) = if canonical.join("item.json").try_exists()? {
-                    (canonical, false)
-                } else if trash.join("item.json").try_exists()? {
-                    (trash, true)
-                } else if !indexed {
-                    // 另一个写事务已经永久删除该条目。
-                    continue;
-                } else {
-                    return Err(CoreError::NotFound(format!("待清理条目 {item_id}")));
-                };
-                let mut item = read_item_json(&dir)?;
-                let before = item.folders.len();
-                item.folders.retain(|folder| !cleanup.folders.contains(folder));
-                if before != item.folders.len() {
-                    write_item_json(&dir, &item)?;
-                }
-                if indexed {
-                    self.db()?.update_fields(&item, trashed)?;
-                } else {
-                    // 索引刚被移除或重建。维护打开会从修复后的条目补回索引。
-                    missing_index_row = true;
+                if let Err(error) = self.clear_item_folder_refs(&item_id, added_at, &cleanup.folders) {
+                    first_error.get_or_insert(error);
+                    remaining.push((item_id, added_at));
                 }
             }
-            self.db()?.remove_folder_assignments(&cleanup.folders)?;
+            if remaining.is_empty() {
+                self.db()?.remove_folder_assignments(&cleanup.folders)?;
+            }
             self.update_library(txn, |_, next| {
-                next.pending_folder_cleanup.remove(&id);
+                if remaining.is_empty() {
+                    next.pending_folder_cleanup.remove(&id);
+                } else {
+                    next.pending_folder_cleanup.insert(id, PendingFolderCleanup {
+                        folders: cleanup.folders,
+                        items: remaining,
+                    });
+                }
                 Ok(())
             })?;
-            self.finish_mutation(was_dirty || missing_index_row)?;
+            self.finish_mutation(was_dirty)?;
         }
-        Ok(())
+        Ok(first_error)
+    }
+
+    fn clear_item_folder_refs(&self, id: &str, added_at: i64, folders: &[FolderId]) -> Result<()> {
+        if !id.starts_with("cap_") || Path::new(id).file_name().and_then(|name| name.to_str()) != Some(id) {
+            return Err(CoreError::Corrupt(format!("待清理条目 ID 无效：{id}")));
+        }
+        let canonical = item_dir(&self.root, added_at, id);
+        let trash = self.meta_dir.join("trash").join(id);
+        let (dir, trashed) = if canonical.join("item.json").try_exists()? {
+            (canonical, false)
+        } else if trash.join("item.json").try_exists()? {
+            (trash, true)
+        } else if canonical.try_exists()? || trash.try_exists()? {
+            return Err(CoreError::NotFound(format!("待清理条目 {id} 缺少 item.json")));
+        } else {
+            return self.db()?.delete(id);
+        };
+        let mut item = read_item_json(&dir)?;
+        let before = item.folders.len();
+        item.folders.retain(|folder| !folders.contains(folder));
+        if before != item.folders.len() {
+            write_item_json(&dir, &item)?;
+        }
+        let db = self.db()?;
+        if db.row(id)?.is_some() {
+            db.update_fields(&item, trashed)
+        } else {
+            db.upsert_recovered_item(&item, &dir, trashed)
+        }
     }
 
     pub(crate) fn locate(&self, id: &str) -> Result<Located> {
@@ -1173,15 +1175,21 @@ impl Backend for Fullfold {
             resolve_video_poster_fallbacks(payload, &mut resolved);
         }
 
-        let _guard = self.write_guard()?;
+        let mut events = Vec::new();
+        let guard = self.write_guard()?;
         let was_dirty = self.mark_dirty()?;
+        let mut record = |event| events.push(event);
         let result = match payload.kind {
             CaptureKind::Images => {
-                self.capture_images(payload, &resolved, &resolved_live, progress)
+                self.capture_images(payload, &resolved, &resolved_live, &mut record)
             }
-            CaptureKind::Article => self.capture_article(payload, &resolved, progress),
+            CaptureKind::Article => self.capture_article(payload, &resolved, &mut record),
         };
         let _ = self.finish_mutation(was_dirty);
+        drop(guard);
+        for event in events {
+            progress(event);
+        }
         result
     }
 
@@ -1495,7 +1503,6 @@ impl Backend for Fullfold {
             set_deleted_at(&mut item, Some(now_ms()));
             let was_dirty = self.mark_dirty()?;
             write_item_json(&located.dir, &item)?;
-            self.db()?.upsert(&item, true, None)?;
             let target = trash.join(id);
             if target.exists() {
                 return Err(CoreError::Corrupt(format!(
@@ -1506,6 +1513,7 @@ impl Backend for Fullfold {
             if let Err(error) = fs::rename(&located.dir, &target) {
                 return Err(CoreError::Io(error));
             }
+            self.db()?.upsert(&item, true, None)?;
             self.finish_mutation(was_dirty)?;
         }
         Ok(())
@@ -1773,23 +1781,21 @@ impl Backend for Fullfold {
     fn delete_folder(&self, id: &FolderId) -> Result<()> {
         let guard = self.write_guard()?;
         let txn = &guard.disk;
-        let pending = self.disk_library(txn)?.pending_folder_cleanup;
-        let retry = pending.contains_key(id);
-        self.complete_folder_cleanup(txn, pending)?;
-        if retry {
-            return Ok(());
+        if let Some(cleanup) = self.disk_library(txn)?.pending_folder_cleanup.remove(id) {
+            return self.complete_folder_cleanup(txn, [(id.clone(), cleanup)])?
+                .map_or(Ok(()), Err);
         }
         {
             let mut index = self.db()?;
             if index.is_dirty()? {
                 let scanned = index::scan(&self.root);
                 ensure_no_future_item_schema(&self.root, scanned.failed)?;
-                if scanned.failed > 0 || index.rebuild(&scanned.items, &mut |_, _, _| {})? > 0 {
+                if scanned.failed > 0 || index.rebuild(&scanned, &mut |_, _, _| {})? > 0 {
                     return Err(CoreError::Corrupt("索引重建未完成，无法核对文件夹内的条目".into()));
                 }
             }
         }
-        self.update_library(txn, |seen, next| {
+        let cleanup = self.update_library(txn, |seen, next| {
             let folders = folder_subtree_for_delete(seen, next, id)?;
             let db = self.db()?;
             let mut items = Vec::new();
@@ -1799,10 +1805,12 @@ impl Backend for Fullfold {
                 }
             }
             next.folders.retain(|folder| !folders.contains(&folder.id));
-            next.pending_folder_cleanup.insert(id.clone(), PendingFolderCleanup { folders, items });
-            Ok(())
+            let cleanup = PendingFolderCleanup { folders, items };
+            next.pending_folder_cleanup.insert(id.clone(), cleanup.clone());
+            Ok(cleanup)
         })?;
-        self.complete_folder_cleanup(txn, self.disk_library(txn)?.pending_folder_cleanup)
+        self.complete_folder_cleanup(txn, [(id.clone(), cleanup)])?
+            .map_or(Ok(()), Err)
     }
 
     fn delete_empty_folder(&self, id: &FolderId) -> Result<()> {
@@ -1908,13 +1916,13 @@ impl Backend for Fullfold {
     }
 
     fn rescan(&self, progress: &mut dyn FnMut(ImportProgress)) -> Result<()> {
-        let _guard = self.write_guard()?;
+        let guard = self.write_guard()?;
         let scanned = index::scan(&self.root);
         ensure_no_future_item_schema(&self.root, scanned.failed)?;
         let failed = scanned.failed;
-        let mut db = self.db()?;
-        let insert_failed = db.rebuild(&scanned.items, &mut |done, total, current| {
-            progress(ImportProgress {
+        let mut events = Vec::new();
+        let insert_failed = self.db()?.rebuild(&scanned, &mut |done, total, current| {
+            events.push(ImportProgress {
                 done,
                 total: total + failed,
                 current: current.to_string(),
@@ -1922,6 +1930,10 @@ impl Backend for Fullfold {
                 failed,
             });
         })?;
+        drop(guard);
+        for event in events {
+            progress(event);
+        }
         if insert_failed > 0 {
             progress(ImportProgress {
                 done: scanned.items.len(),
@@ -3601,26 +3613,24 @@ impl Fullfold {
             resolved.insert(key, outcome);
         }
         resolve_video_poster_fallbacks(payload, &mut resolved);
-        let _guard = self.write_guard()?;
+        let guard = self.write_guard()?;
         let was_dirty = self.mark_dirty()?;
+        let mut events = Vec::new();
+        let mut record = |event| events.push(event);
         let result = match choice {
             crate::recapture::RecaptureChoice::Overwrite => {
-                self.refresh_duplicate_article(existing, payload, &resolved, progress)
+                self.refresh_duplicate_article(existing, payload, &resolved, &mut record)
             }
             crate::recapture::RecaptureChoice::CreateNew => {
-                self.capture_article_inner(payload, &resolved, progress, true)
+                self.capture_article_inner(payload, &resolved, &mut record, true)
             }
         };
-        match result {
-            Ok(report) => {
-                self.finish_mutation(was_dirty)?;
-                Ok(report)
-            }
-            Err(err) => {
-                let _ = self.finish_mutation(was_dirty);
-                Err(err)
-            }
+        let finish = self.finish_mutation(was_dirty);
+        drop(guard);
+        for event in events {
+            progress(event);
         }
+        result.and_then(|report| finish.map(|()| report))
     }
 
     fn capture_article(

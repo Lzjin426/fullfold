@@ -8,10 +8,12 @@ use crate::api::{CoreError, FolderId, Result, ScopeFilter};
 use crate::model::{FolderRecord, LibraryJson, read_library};
 use crate::util::{atomic_write_json, lock_file};
 
-const LOCK_FILE: &str = "library.lock";
+const LOCK_FILE: &str = "index.db-library.lock";
+const LEGACY_LOCK_FILE: &str = "library.lock";
 
 pub(crate) struct LibraryTxn<'a> {
     path: &'a Path,
+    _legacy_lock: Option<File>,
     _lock: File,
 }
 
@@ -20,25 +22,25 @@ impl<'a> LibraryTxn<'a> {
         path: &'a Path,
         root: &Path,
         name: Option<&str>,
-    ) -> Result<(LibraryJson, Option<Self>)> {
-        // 打开旧库时保留磁盘布局，直到首次事务改写真相源。
-        match read_library(path) {
-            Ok(library) if !path.with_file_name(LOCK_FILE).try_exists()? => {
-                return Ok((library, None));
-            }
-            Ok(_) => {}
-            Err(CoreError::Io(error)) if error.kind() == ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
-        }
+    ) -> Result<(LibraryJson, Self)> {
         let txn = Self::begin(path)?;
         let library = txn.read_or_create(root, name)?;
-        Ok((library, Some(txn)))
+        Ok((library, txn))
     }
 
     pub(crate) fn begin(path: &'a Path) -> Result<Self> {
+        let lock = lock_file(&path.with_file_name(LOCK_FILE))?;
+        let legacy_path = path.with_file_name(LEGACY_LOCK_FILE);
+        // 所有新入口先取统一锁，再兼容现存的旧锁，释放顺序相反。
+        let legacy_lock = if legacy_path.try_exists()? {
+            Some(lock_file(&legacy_path)?)
+        } else {
+            None
+        };
         Ok(Self {
             path,
-            _lock: lock_file(&path.with_file_name(LOCK_FILE))?,
+            _legacy_lock: legacy_lock,
+            _lock: lock,
         })
     }
 

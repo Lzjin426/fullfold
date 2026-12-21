@@ -6,8 +6,8 @@ use std::time::{Duration, SystemTime};
 
 use fullfold_core::video::{VideoClippingRequest, VideoDownloadOptions, VideoError, VideoToolset};
 use fullfold_core::{
-    Backend, CaptureArticle, CaptureKind, CapturePayload, CaptureSource, CoreError, Fullfold,
-    Patch, ScopeFilter, meta_dir, staging_dir,
+    Backend, CaptureArticle, CaptureKind, CapturePayload, CaptureSource, CoreError, Filter,
+    Fullfold, Patch, ScopeFilter, Sort, meta_dir, staging_dir,
 };
 use rusqlite::Connection;
 use serde_json::{Value, json};
@@ -23,22 +23,34 @@ fn read_metadata(root: &Path) -> Value {
 
 fn capture_article(backend: &Fullfold, folders: Vec<String>) -> String {
     backend
+        .save_capture(&article_payload("article", folders), &mut |_| {})
+        .unwrap()
+        .items
+        .remove(0)
+}
+
+fn article_payload(name: &str, folders: Vec<String>) -> CapturePayload {
+    CapturePayload {
+        kind: CaptureKind::Article,
+        source: CaptureSource {
+            url: format!("https://example.com/{name}"),
+            title: "Transaction fixture".into(),
+            ..Default::default()
+        },
+        article: Some(CaptureArticle {
+            markdown: "# Transaction fixture\n\nFixture text.".into(),
+            ..Default::default()
+        }),
+        tags: vec!["remove-me".into()],
+        folders,
+        ..Default::default()
+    }
+}
+
+fn capture_named_article(backend: &Fullfold, name: &str, folder: &str) -> String {
+    backend
         .save_capture(
-            &CapturePayload {
-                kind: CaptureKind::Article,
-                source: CaptureSource {
-                    url: "https://example.com/article".into(),
-                    title: "Transaction fixture".into(),
-                    ..Default::default()
-                },
-                article: Some(CaptureArticle {
-                    markdown: "# Transaction fixture\n\nFixture text.".into(),
-                    ..Default::default()
-                }),
-                tags: vec!["remove-me".into()],
-                folders,
-                ..Default::default()
-            },
+            &article_payload(name, vec![folder.to_string()]),
             &mut |_| {},
         )
         .unwrap()
@@ -68,7 +80,7 @@ fn item_edits_and_reference_cleanup_share_the_disk_lock() {
     let second = Fullfold::open(root.path()).unwrap();
     let lock = File::options()
         .write(true)
-        .open(meta_dir(root.path()).join("library.lock"))
+        .open(meta_dir(root.path()).join("index.db-library.lock"))
         .unwrap();
     lock.lock().unwrap();
     let (started, starting) = mpsc::channel();
@@ -102,6 +114,78 @@ fn item_edits_and_reference_cleanup_share_the_disk_lock() {
     assert_eq!(item.note, "Concurrent note");
     assert_eq!(item.tags, ["keep-me"]);
     assert!(item.folders.is_empty());
+}
+
+#[test]
+fn maintenance_open_skips_a_blocked_entry_and_clears_other_pending_refs() {
+    let root = tempdir().unwrap();
+    let backend = Fullfold::open(root.path()).unwrap();
+    let folder = backend
+        .create_folder_in("Clips", None, ScopeFilter::Clips)
+        .unwrap();
+    let healthy = capture_named_article(&backend, "healthy", &folder.id);
+    let blocked = capture_named_article(&backend, "blocked", &folder.id);
+    let missing = capture_named_article(&backend, "missing", &folder.id);
+    let blocked_json = backend
+        .original_path(&blocked)
+        .unwrap()
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("item.json");
+    let original = fs::read(&blocked_json).unwrap();
+    let missing_dir = backend
+        .original_path(&missing)
+        .unwrap()
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    drop(backend);
+    let index = Connection::open(meta_dir(root.path()).join("index.db")).unwrap();
+    let pending = [&healthy, &blocked, &missing].map(|id| {
+        let added_at = index
+            .query_row("SELECT added_at FROM items WHERE id=?1", [id], |row| {
+                row.get::<_, i64>(0)
+            })
+            .unwrap();
+        json!([id, added_at])
+    });
+    drop(index);
+    let moved = root.path().join("absent-from-library");
+    fs::rename(&missing_dir, moved).unwrap();
+    fs::write(&blocked_json, b"{temporarily broken").unwrap();
+    let mut library = read_metadata(root.path());
+    library["folders"] = json!([]);
+    library["pending_folder_cleanup"][&folder.id] = json!({
+        "folders": [&folder.id],
+        "items": pending,
+    });
+    fs::write(metadata(root.path()), serde_json::to_vec(&library).unwrap()).unwrap();
+
+    let backend = Fullfold::open(root.path()).unwrap();
+    assert!(backend.item(&healthy).unwrap().folders.is_empty());
+    assert_eq!(backend.counts().unwrap().uncategorized, 1);
+    let disk = read_metadata(root.path());
+    assert_eq!(
+        disk["pending_folder_cleanup"][&folder.id]["items"],
+        json!([pending[1]])
+    );
+    assert_eq!(fs::read(&blocked_json).unwrap(), b"{temporarily broken");
+    assert!(backend.item(&missing).is_err());
+    drop(backend);
+
+    fs::write(blocked_json, original).unwrap();
+    let backend = Fullfold::open(root.path()).unwrap();
+    assert_eq!(backend.counts().unwrap().uncategorized, 2);
+    assert!(backend.item(&blocked).unwrap().folders.is_empty());
+    assert!(
+        read_metadata(root.path())
+            .get("pending_folder_cleanup")
+            .is_none()
+    );
 }
 
 #[test]
@@ -271,6 +355,167 @@ fn clean_index_checks_the_item_schema_high_water_mark_on_both_open_paths() {
     ));
     assert_eq!(fs::read(path).unwrap(), future);
     assert_eq!(fs::read(metadata(root.path())).unwrap(), library);
+}
+
+#[test]
+fn future_items_are_rejected_with_missing_or_outdated_schema_evidence() {
+    for remove_marker in [true, false] {
+        let root = tempdir().unwrap();
+        let backend = Fullfold::open(root.path()).unwrap();
+        let (id, _) = capture_video(&backend);
+        drop(backend);
+        let month = root.path().join("2026").join("2026-10");
+        let original = month.join(&id).join("item.json");
+        let mut item: Value = serde_json::from_slice(&fs::read(&original).unwrap()).unwrap();
+        item["schema_version"] = json!(u32::MAX);
+        let path = if remove_marker {
+            let index = Connection::open(meta_dir(root.path()).join("index.db")).unwrap();
+            index
+                .execute("DELETE FROM meta WHERE key='max_item_schema_version'", [])
+                .unwrap();
+            original
+        } else {
+            item["id"] = json!("cap_external_future");
+            let new_item = month.join("cap_external_future");
+            fs::create_dir(&new_item).unwrap();
+            new_item.join("item.json")
+        };
+        let lock_path = meta_dir(root.path()).join("index.db-library.lock");
+        fs::remove_file(&lock_path).unwrap();
+        let future = serde_json::to_vec(&item).unwrap();
+        fs::write(&path, &future).unwrap();
+        let library = fs::read(metadata(root.path())).unwrap();
+        assert!(matches!(
+            Fullfold::open_read_only(root.path()),
+            Err(CoreError::Unsupported(_))
+        ));
+        assert!(!lock_path.exists());
+        assert!(matches!(
+            Fullfold::open(root.path()),
+            Err(CoreError::Unsupported(_))
+        ));
+        assert_eq!(fs::read(path).unwrap(), future);
+        assert_eq!(fs::read(metadata(root.path())).unwrap(), library);
+    }
+}
+
+#[test]
+fn verified_index_stays_hot_after_normal_item_writes() {
+    let root = tempdir().unwrap();
+    let backend = Fullfold::open(root.path()).unwrap();
+    let id = capture_article(&backend, vec![]);
+    let index = Connection::open(meta_dir(root.path()).join("index.db")).unwrap();
+    index
+        .execute("DELETE FROM meta WHERE key='max_item_schema_version'", [])
+        .unwrap();
+    drop(Fullfold::open(root.path()).unwrap());
+    let schema: String = index
+        .query_row(
+            "SELECT value FROM meta WHERE key='max_item_schema_version'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(schema, "1");
+    index
+        .execute(
+            "INSERT OR REPLACE INTO meta(key, value) VALUES('body_backfill_cursor', '999')",
+            [],
+        )
+        .unwrap();
+    backend
+        .patch(
+            &id,
+            &Patch {
+                note: Some("Updated normally".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    backend.trash(&[id.clone()]).unwrap();
+    backend.restore(&[id.clone()]).unwrap();
+    let (_, _) = capture_video(&backend);
+    drop(backend);
+    drop(Fullfold::open_read_only(root.path()).unwrap());
+    drop(Fullfold::open(root.path()).unwrap());
+    let cursor: String = index
+        .query_row(
+            "SELECT value FROM meta WHERE key='body_backfill_cursor'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(cursor, "999", "普通写入不应触发热开重建");
+}
+
+#[test]
+fn legacy_index_rebuild_and_first_writer_share_the_same_lock() {
+    let root = tempdir().unwrap();
+    let writer = Fullfold::open(root.path()).unwrap();
+    let id = capture_article(&writer, vec![]);
+    let meta = meta_dir(root.path());
+    let index = Connection::open(meta.join("index.db")).unwrap();
+    index
+        .execute("DELETE FROM meta WHERE key='max_item_schema_version'", [])
+        .unwrap();
+    index.execute("DELETE FROM item_schema_files", []).unwrap();
+    drop(index);
+    fs::remove_file(meta.join("index.db-library.lock")).unwrap();
+    assert!(!meta.join("library.lock").exists());
+    let barrier = Barrier::new(2);
+    std::thread::scope(|scope| {
+        let open = scope.spawn(|| {
+            barrier.wait();
+            drop(Fullfold::open(root.path()).unwrap());
+        });
+        barrier.wait();
+        writer
+            .patch(
+                &id,
+                &Patch {
+                    note: Some("First writer unique marker".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        open.join().unwrap();
+    });
+    let filter = Filter {
+        text: "First writer unique marker".into(),
+        ..Default::default()
+    };
+    assert_eq!(
+        writer.query(&filter, Sort::AddedDesc, 0, 10).unwrap().items[0].id,
+        id
+    );
+}
+
+#[test]
+fn capture_and_rescan_progress_can_open_the_same_library() {
+    let root = tempdir().unwrap();
+    let path = root.path().to_path_buf();
+    let (done, result) = mpsc::channel();
+    std::thread::spawn(move || {
+        let backend = Fullfold::open(&path).unwrap();
+        let payload = article_payload("reentrant-progress", vec![]);
+        let mut count = 0;
+        let mut reopen = |_| {
+            Fullfold::open(&path).unwrap();
+            count += 1;
+        };
+        let capture = backend.save_capture(&payload, &mut reopen).unwrap();
+        backend
+            .apply_article_recapture(
+                &capture.items[0],
+                &payload,
+                fullfold_core::recapture::RecaptureChoice::Overwrite,
+                &mut reopen,
+            )
+            .unwrap();
+        backend.rescan(&mut reopen).unwrap();
+        done.send(count).unwrap();
+    });
+    assert_eq!(result.recv_timeout(Duration::from_secs(5)).unwrap(), 3);
 }
 
 #[test]
