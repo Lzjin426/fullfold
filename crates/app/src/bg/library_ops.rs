@@ -88,6 +88,12 @@ impl Worker {
                 };
                 let _ = self.tx.send(Msg::Tags(r));
             }
+            Job::GalleryDestinations { stamp, request_id } => {
+                let result = self.backend.as_ref().filter(|b| backend_library_stamp(b) == stamp)
+                    .ok_or_else(|| "资料库已切换".to_string())
+                    .and_then(|b| b.folders_for(Some(ScopeFilter::Gallery)).map_err(err));
+                let _ = self.tx.send(Msg::GalleryDestinations { stamp, request_id, result });
+            }
             Job::Folders(scope) => {
                 let r = match &self.backend {
                     Some(b) => b.folders_for(scope).map_err(err),

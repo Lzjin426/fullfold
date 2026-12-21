@@ -330,7 +330,7 @@ impl AppView {
             context_menu: self.navigation.context_menu.is_some(),
             popup: self.navigation.popup.is_some(),
             typography,
-            bottom_folder: clip.map(|c| c.bottom_folder_open).unwrap_or(false),
+            bottom_folder: clip.map(|c| c.bottom_folder_open || c.bottom_tags_expanded).unwrap_or(false),
             notices: !self.notices.cards.is_empty(),
             clipboard_prompt: self.clipboard_prompt.prompt.is_some(),
             pair_prompt: self.pair_prompt.is_some(),

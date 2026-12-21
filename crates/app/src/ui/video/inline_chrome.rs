@@ -424,22 +424,14 @@ pub(crate) fn render_video_host_bar(
         });
     });
 
-    // 放大 / 退出放大：正文原位 → 打开灯箱；灯箱内 → 退出放大回到正文续播。
-    let max_btn = if show_maximize {
+    // 灯箱右上角保留唯一退出键。
+    let max_btn = if show_maximize && !in_lightbox {
         let (w_max, mid, mvid) = (weak.clone(), item_id.clone(), vid.clone());
-        let max_enabled = if in_lightbox {
-            true
-        } else {
-            ready && supported
-        };
+        let max_enabled = ready && supported;
         let mut btn = bar_icon_button(
             format!("{prefix}:maximize"),
             btn_size,
-            if in_lightbox {
-                IconName::Minimize2
-            } else {
-                IconName::Maximize2
-            },
+            IconName::Maximize2,
             false,
             false,
             p.accent,
@@ -448,11 +440,7 @@ pub(crate) fn render_video_host_bar(
             btn = btn.on_click(move |_, _, cx| {
                 let (weak, mid, mvid) = (w_max.clone(), mid.clone(), mvid.clone());
                 let _ = weak.update(cx, |app, cx| {
-                    if in_lightbox {
-                        app.close_video_lightbox(Some(current_sec), cx);
-                    } else {
-                        app.open_video_lightbox(mid.clone(), mvid.clone(), Some(current_sec), cx);
-                    }
+                    app.open_video_lightbox(mid.clone(), mvid.clone(), Some(current_sec), cx);
                 });
             });
         } else {
@@ -509,39 +497,8 @@ pub(crate) fn render_video_host_bar(
         btn
     };
 
-    // 播放态可见入口：收起播放器 + 更多菜单（不新增第二条控制条；灯箱/快看栏已有各自的退出入口）。
+    // 播放时将收起播放器收进视频菜单首项。
     let show_stop_menu = !floating && !in_lightbox && ready && active && supported;
-    let stop_btn = if show_stop_menu {
-        let (w_stop, stop_key) = (weak.clone(), format!("rv:stop:{item_id}:{vid}"));
-        let stop_probe = stop_key.clone();
-        Some(
-            div()
-                .id(ElementId::Name(stop_key.into()))
-                .relative()
-                .when_some(super::dev_probe(&stop_probe), |d, probe| d.child(probe))
-                .flex_shrink_0()
-                .h(px(28.))
-                .px(px(6.))
-                .rounded(px(RADIUS_CHIP))
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .occlude()
-                .text_size(px(11.5))
-                .text_color(hsla(0., 0., 1., 0.9))
-                .hover(|s| s.bg(hsla(0., 0., 1., 0.16)).text_color(white))
-                .child(crate::i18n::t("收起播放器"))
-                .on_click(move |_, _, cx| {
-                    let _ = w_stop.update(cx, |app, cx| {
-                        app.video.deactivate_video();
-                        app.refresh_video_ui(cx);
-                    });
-                }),
-        )
-    } else {
-        None
-    };
     let more_btn = if show_stop_menu {
         let (w_more, mid, mvid) = (weak.clone(), item_id.clone(), vid.clone());
         Some(
@@ -600,18 +557,11 @@ pub(crate) fn render_video_host_bar(
         .child(time_label)
         .child(rail)
         .child(vol_btn);
-    if let Some(btn) = max_btn {
-        bar = bar.child(btn);
-    }
-    bar = bar.child(separator).child(pen_btn).child(notes_btn);
-    if let Some(stop) = stop_btn {
-        bar = bar
-            .child(div().w(px(1.)).h(px(14.)).bg(hsla(0., 0., 1., 0.18)))
-            .child(stop);
-    }
+    bar = bar.child(separator).when(!compact, |bar| bar.child(pen_btn)).child(notes_btn);
     if let Some(more) = more_btn {
         bar = bar.child(more);
     }
+    if let Some(btn) = max_btn { bar = bar.child(btn); }
     if floating {
         bar = bar
             .rounded(px(RADIUS_CARD))
@@ -623,7 +573,7 @@ pub(crate) fn render_video_host_bar(
             .when(!in_lightbox, |d| {
                 d.rounded_b(px(crate::palette::RADIUS_CONTROL))
             })
-            .bg(rgb(0x181920));
+            .bg(crate::ui::shared::pill::video_stage_color());
     }
     bar
 }

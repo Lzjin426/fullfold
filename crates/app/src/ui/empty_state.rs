@@ -216,7 +216,11 @@ impl EmptyStateSpec {
                     title,
                     description,
                     None,
-                    Some(crate::i18n::t("清空筛选")),
+                    Some(match (searched, ctx.filter_count > 0) {
+                        (true, true) => crate::i18n::t("清空搜索和筛选"),
+                        (true, false) => crate::i18n::t("清空搜索"),
+                        _ => crate::i18n::t("清除筛选"),
+                    }),
                     false,
                     false,
                 )
@@ -768,7 +772,7 @@ mod tests {
         let c = ctx(&NavSel::All, 8, "海边 日落", 1, None);
         let spec = EmptyStateSpec::page(classify_empty_state(&c), &c);
         assert!(spec.title.contains("海边 日落"));
-        assert_eq!(spec.secondary, Some("清空筛选"));
+        assert_eq!(spec.secondary, Some("清空搜索和筛选"));
         assert!(spec.primary.is_none());
     }
 

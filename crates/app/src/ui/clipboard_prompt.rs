@@ -37,16 +37,51 @@ pub(crate) fn clipboard_prompt_exclude_rect(
     )
 }
 
+type NoticeRect = crate::platform::webview::LogicalRect;
+
+fn avoid_notices(mut rect: NoticeRect, stack: Option<NoticeRect>, height: f32) -> Option<NoticeRect> {
+    if let Some(n) = stack && rect.x < n.x + n.w && rect.x + rect.w > n.x
+        && rect.y < n.y + n.h && rect.y + rect.h > n.y {
+        rect.y = n.y + n.h + metrics::SPACE_12;
+    }
+    (rect.y + rect.h + PROMPT_TOP_SHIFT <= height).then_some(rect)
+}
+
 impl AppView {
-    pub(crate) fn render_clipboard_prompt(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(crate) fn notice_stack_rect(&self) -> Option<NoticeRect> {
+        if self.notices.cards.is_empty() { return None; }
+        let r = self.navigation.tile_rects.get_visible("notice:stack", self.viewport_w, self.viewport_h)?;
+        Some(NoticeRect::new(r.x, r.y, r.w, r.h))
+    }
+
+    pub(crate) fn clipboard_prompt_exclude_rect(&self) -> Option<NoticeRect> {
         let prompt = self.clipboard_prompt.prompt.as_ref()?;
+        let failed = matches!(prompt.phase, ClipboardPromptPhase::Failed(_));
+        let stack = self.notice_stack_rect();
+        if !self.notices.cards.is_empty() && stack.is_none() { return None; }
+        avoid_notices(clipboard_prompt_exclude_rect(self.viewport_w, failed), stack, self.viewport_h)
+    }
+
+    pub(crate) fn render_clipboard_prompt(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let rect = self.clipboard_prompt_exclude_rect();
+        let prompt = self.clipboard_prompt.prompt.as_mut()?;
         let now = Instant::now();
-        let alpha = prompt.alpha(now);
+        let Some(rect) = rect else {
+            prompt.pause_timer(now);
+            prompt.queued = true;
+            return None;
+        };
+        if prompt.queued {
+            prompt.queued = false;
+            prompt.shown_at = now;
+            if self.clipboard_prompt.active { prompt.resume_timer(now); }
+        }
+        let alpha = if cx.reduce_motion() || !crate::motion::ui_motion_enabled() { 1. } else { prompt.alpha(now) };
         if alpha <= 0.001 {
             return None;
         }
         let p = self.palette;
-        let width = CLIPBOARD_PROMPT_W.min((self.viewport_w - 24.0).max(280.0));
+        let width = rect.w;
         let importing = matches!(prompt.phase, ClipboardPromptPhase::Importing);
         let failed = matches!(prompt.phase, ClipboardPromptPhase::Failed(_));
         let error_text = match &prompt.phase {
@@ -168,7 +203,7 @@ impl AppView {
         let card = h_flex()
             .id("clip-prompt:card")
             .absolute()
-            .top(px(crate::ui::notifications::NOTICE_TOP))
+            .top(px(rect.y + PROMPT_TOP_SHIFT))
             .right(px(PROMPT_RIGHT))
             .w(px(width))
             .p(px(metrics::SPACE_12))
@@ -197,5 +232,21 @@ impl AppView {
                     .child(add_btn),
             );
         Some(card.into_any_element())
+    }
+}
+
+#[cfg(test)]
+mod geometry {
+    use super::*;
+    #[::core::prelude::v1::test]
+    fn clipboard_waits_for_space_and_clears_notice_stack() {
+        let stack = NoticeRect::new(352., 60., 336., 300.);
+        for failed in [false, true] {
+            let rect = clipboard_prompt_exclude_rect(1040., failed);
+            let placed = avoid_notices(rect, Some(stack), 660.).unwrap();
+            assert!(placed.y > stack.y + stack.h);
+            assert!(avoid_notices(rect, Some(stack), 400.).is_none());
+            assert_eq!(avoid_notices(clipboard_prompt_exclude_rect(1600., failed), Some(stack), 660.).unwrap().y, rect.y);
+        }
     }
 }

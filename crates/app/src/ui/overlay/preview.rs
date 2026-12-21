@@ -276,11 +276,11 @@ impl AppView {
                     .gap(px(6.))
                     .items_center()
                     .flex_shrink_0()
-                    .children(self.render_media_notes_entry_button(
+                    .when(!self.quicklook_video_uses_host_timeline(), |d| d.children(self.render_media_notes_entry_button(
                         "ql:media-notes",
                         crate::ui::tooltip::TipPlacement::BelowRight,
                         cx,
-                    ))
+                    )))
                     .child(
                         top_btn(expand_key, IconName::Expand, expand_hover)
                             .on_hover(cx.listener(move |this, h: &bool, _, cx| {

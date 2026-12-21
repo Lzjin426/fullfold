@@ -277,10 +277,9 @@ pub fn glass_window(p: &Palette, fullscreen: bool) -> Hsla {
     }
 }
 
-/// 玻璃模式下不透底色块（垫在除侧栏外全部栏区下方）的左缘：压进侧栏 1px，
-/// 盖住侧栏右缘 1px 分隔线下的玻璃透底，避免分隔线缝隙直接透出桌面。
+/// 原生玻璃与实体画布在同一逻辑坐标交接，分隔线由侧栏独占。
 pub fn glass_base_left(sidebar_w: f32) -> f32 {
-    (sidebar_w - 1.0).max(0.0)
+    sidebar_w.max(0.0)
 }
 
 /// 网页演示版侧栏的真半透明玻璃雾面色：浅色通透瓷白、深色深炭雾。
@@ -689,11 +688,11 @@ mod tests {
         }
 
         #[test]
-        fn glass_base_left_overlaps_divider_and_never_goes_negative() {
+        fn glass_base_left_matches_sidebar_and_never_goes_negative() {
             assert_eq!(glass_base_left(0.0), 0.0);
-            assert_eq!(glass_base_left(0.5), 0.0);
-            assert_eq!(glass_base_left(1.0), 0.0);
-            assert_eq!(glass_base_left(224.0), 223.0);
+            assert_eq!(glass_base_left(0.5), 0.5);
+            assert_eq!(glass_base_left(1.0), 1.0);
+            assert_eq!(glass_base_left(224.0), 224.0);
         }
 
         #[test]

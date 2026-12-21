@@ -495,18 +495,16 @@ impl Worker {
                         let _ = tx.send(Msg::VideoEngineImported { tool, result });
                     });
             }
-            Job::ProxyTest { config } => {
+            Job::ProxyTest { request_id, config } => {
                 let tx = self.tx.clone();
                 let _ = thread::Builder::new()
                     .name("fullfold-proxy-test".into())
                     .spawn(move || {
-                        // 校验通过后立刻生效：测试按钮本身就是「保存并验证」。
-                        fullfold_core::net::set_proxy_config(config);
                         let result =
-                            fullfold_core::net::probe_connectivity().map(|status| {
+                            fullfold_core::net::probe_config(&config).map(|status| {
                                 crate::i18n::tf("网络连接正常（HTTP {status}）", &[("status", format!("{}", status))])
                             });
-                        let _ = tx.send(Msg::ProxyTestResult { result });
+                        let _ = tx.send(Msg::ProxyTestResult { request_id, config, result });
                     });
             }
             Job::OpenItemFromBridge { id } => {

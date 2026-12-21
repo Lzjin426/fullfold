@@ -49,7 +49,9 @@ impl AppView {
             None
         };
         {
-            let header_title = if is_multi {
+            let header_title = if is_multi && self.batch_dock_visible() {
+                crate::i18n::t("所选项目").to_string()
+            } else if is_multi {
                 crate::i18n::tf("已选 {} 项", &[("0", format!("{}", self.collection.selection.len()))])
             } else if in_trash {
                 crate::i18n::t("回收站").to_string()

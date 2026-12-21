@@ -44,7 +44,7 @@ pub(crate) fn shows_library_card_live_badge(item: &ItemSummary, multi_selected: 
 
 /// 主图库大图预览是否显示 Live 播放入口（非 macOS 仍显示角标，点击不播放）。
 pub(crate) fn shows_library_live_control(item: &ItemSummary) -> bool {
-    is_library_live_photo(item)
+    is_library_live_photo(item) && item.live_photo_video.as_deref().is_some_and(|s| !s.trim().is_empty())
 }
 
 /// 媒体标注面板或编辑浮卡打开时，原生实况层（PhotoKit / AVPlayerLayer）必须让位。

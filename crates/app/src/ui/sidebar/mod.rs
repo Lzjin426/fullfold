@@ -187,7 +187,7 @@ impl AppView {
                 d.border_t_1()
                     .border_color(crate::palette::glass_highlight(&p))
             })
-            .when(width > 1.0, |d| d.border_r_1().border_color(p.divider))
+            .when(width > 1.0, |d| d.border_r_1().border_color(crate::ui::shared::pill::sidebar_edge(&p)))
             .overflow_hidden();
 
         if width < 1.0 {
@@ -195,7 +195,7 @@ impl AppView {
         }
 
         let mut inner = v_flex()
-            .w(px(self.chrome.sidebar_w))
+            .w(px(self.presented_sidebar_width()))
             .h_full()
             .flex_shrink_0();
 
@@ -494,7 +494,7 @@ impl AppView {
                             .flex_1()
                             .min_w(px(0.))
                             .max_w(px(bottom_bar_library_width(
-                                self.chrome.sidebar_w,
+                                self.presented_sidebar_width(),
                                 extra_actions,
                             )))
                             .flex()
@@ -730,3 +730,8 @@ pub(crate) mod folder_edit;
 mod navigation;
 mod navigation_focus;
 mod updates;
+
+/// 保留图标、数字、编辑区与至少一段可读名称。
+fn folder_indent(depth: usize, width: f32) -> f32 {
+    (depth as f32 * 14.).min((width - 140.).max(0.))
+}

@@ -320,17 +320,8 @@ impl AppView {
                 }
 
                 let badge_base = || {
-                    div()
-                        .absolute()
-                        .right(px(8.))
-                        .bottom(px(8.))
-                        .h(px(22.))
-                        .min_w(px(22.))
-                        .px(px(5.))
-                        .rounded(px(6.))
-                        .bg(hsla(0., 0., 0., 0.58))
-                        .flex()
-                        .items_center()
+                    crate::ui::shared::pill::image_badge()
+                        .right(px(8.)).bottom(px(8.)).h(px(22.)).min_w(px(22.))
                         .justify_center()
                         .gap(px(4.))
                 };
@@ -504,17 +495,7 @@ impl AppView {
                 }),
         );
 
-        // 外框始终占 1px，选中时在内侧叠一层淡描边，封面与文字不移位。
-        card = card.child(body).when(selected, |d| {
-            d.child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .rounded(px(inner_border_radius(RADIUS_BUTTON, 1.0)))
-                    .border_1()
-                    .border_color(alpha_mul(p.accent, 0.5)),
-            )
-        });
+        card = card.child(body);
         #[cfg(feature = "devtools")]
         if ix == 0 {
             card = card.child(crate::devtools::rect_probe(

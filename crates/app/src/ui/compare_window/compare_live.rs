@@ -273,29 +273,7 @@ impl CompareWindowView {
         let phase = self.live_state.phase();
         let playing = matches!(phase, AppleLivePhase::Playing);
         let preparing = matches!(phase, AppleLivePhase::Preparing);
-        let fg = hsla(0., 0., 1., if preparing { 0.78 } else { 0.96 });
-        let bg = if playing {
-            crate::palette::mix(p.accent, hsla(0., 0., 1., 1.), 0.14)
-        } else {
-            crate::palette::with_alpha(0x16181D, 0.66)
-        };
-        let button = div()
-            .id("compare:live")
-            .occlude()
-            .absolute()
-            .left(px(10.))
-            .top(px(10.))
-            .w(px(34.))
-            .h(px(34.))
-            .rounded(px(17.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_pointer()
-            .bg(bg)
-            .border_1()
-            .border_color(hsla(0., 0., 1., 0.22))
-            .child(live_motion_icon(20., fg))
+        let button = crate::ui::shared::pill::media_live_button("compare:live", p, playing, preparing)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                 cx.stop_propagation();

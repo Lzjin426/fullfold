@@ -97,7 +97,7 @@ impl AppView {
         } else {
             s.border_soft
         };
-        let counter_color = if over_limit { s.danger } else { s.text3 };
+        let counter_color = if over_limit { s.danger } else { s.text2 };
         let mut desc_block = v_flex()
             .w_full()
             .gap(px(6.))
@@ -181,7 +181,7 @@ impl AppView {
             )
             .to_string()
         };
-        let drop_icon_color = if drop_enabled { accent } else { s.text3 };
+        let drop_icon_color = if drop_enabled { accent } else { s.text2 };
         let drop_zone = v_flex()
             .id("set:fb:drop")
             .w_full()
@@ -290,7 +290,7 @@ impl AppView {
                         .child(
                             img(image)
                                 .size_full()
-                                .rounded(px(crate::palette::inner_border_radius(7., 1.)))
+                                .rounded(px(7.))
                                 .object_fit(ObjectFit::Cover),
                         ),
                 );
@@ -314,7 +314,7 @@ impl AppView {
                         .child(
                             div()
                                 .text_size(px(11.))
-                                .text_color(s.text3)
+                                .text_color(s.text2)
                                 .child(format!("{mime} · {size}")),
                         ),
                 )
@@ -351,7 +351,7 @@ impl AppView {
         let privacy = muted_note(
             s,
             crate::i18n::t(
-                "提交时会自动附带软件版本与系统版本，不上传图库内容、剪藏正文、本地路径或本地日志。",
+                "提交后，描述、所选图片、软件版本和系统版本会发送至反馈服务。不会自动上传图库、剪藏正文、路径或日志。",
             ),
         );
 
@@ -361,7 +361,7 @@ impl AppView {
             _ => None,
         };
         // 读取附件或选图弹窗期间禁止提交，避免提交快照与异步读取完成竞态。
-        let submit_enabled = submit_state.allows_submit() && !attachment_busy;
+        let submit_enabled = endpoint_configured && submit_state.allows_submit() && !attachment_busy;
         let submit_hover = self.hover_value("set:fb:submit");
         let submit_label = if submitting {
             crate::i18n::t("提交中…")
@@ -378,13 +378,13 @@ impl AppView {
             submit_enabled,
         )
         .child(submit_label)
-        .on_hover(cx.listener(|this, h: &bool, _, cx| {
+        .when(submit_enabled, |b| b.on_hover(cx.listener(|this, h: &bool, _, cx| {
             this.set_hover_target("set:fb:submit", if *h { 1. } else { 0. });
             cx.notify();
         }))
         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
             this.feedback_submit(window, cx);
-        }));
+        })));
         let mut footer = v_flex().w_full().gap(px(8.)).pt(px(2.));
         if let Some(message) = failed {
             footer = footer.child(
@@ -518,7 +518,7 @@ impl AppView {
             row_info(
                 s,
                 crate::i18n::t("我的反馈"),
-                Some(crate::i18n::t("仅保存在本机，免登录；状态与官方回复来自反馈仓库").to_string()),
+                Some(crate::i18n::t("本机保存反馈索引，状态与回复从反馈服务同步").to_string()),
             ),
             refresh_button,
         );
@@ -582,7 +582,7 @@ impl AppView {
                 if let Some(time) = detail.created_at.as_deref().map(format_feedback_time)
                     && !time.is_empty()
                 {
-                    col = col.child(div().text_size(px(11.)).text_color(s.text3).child(time));
+                    col = col.child(div().text_size(px(11.)).text_color(s.text2).child(time));
                 }
                 col = col.child(render_feedback_replies(s, detail));
                 col = col.child(render_feedback_previews(s, previews));
@@ -650,7 +650,7 @@ impl AppView {
                     .child(
                         div()
                             .text_size(px(12.))
-                            .text_color(s.text3)
+                            .text_color(s.text2)
                             .child(crate::i18n::t("正在同步状态…")),
                     );
             }
@@ -694,7 +694,7 @@ fn render_feedback_replies(s: &SettingsStyle, detail: &FeedbackDetail) -> Div {
         if let Some(time) = reply.created_at.as_deref().map(format_feedback_time)
             && !time.is_empty()
         {
-            entry = entry.child(div().text_size(px(10.5)).text_color(s.text3).child(time));
+            entry = entry.child(div().text_size(px(10.5)).text_color(s.text2).child(time));
         }
         replies = replies.child(entry);
     }

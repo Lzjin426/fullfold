@@ -498,7 +498,11 @@ mod transport {
         read: Duration,
         redirects: u32,
     ) -> ureq::Agent {
-        let resolved = super::resolve(&super::proxy_config());
+        configured_agent(&super::proxy_config(), connect, read, redirects)
+    }
+
+    fn configured_agent(config: &super::ProxyConfig, connect: Duration, read: Duration, redirects: u32) -> ureq::Agent {
+        let resolved = super::resolve(config);
         let mut builder = ureq::AgentBuilder::new()
             .timeout_connect(connect)
             .timeout_read(read)
@@ -518,7 +522,12 @@ mod transport {
 
     /// 连通性测试：经当前代理访问一个 204 探测点，返回 HTTP 状态码。
     pub fn probe_connectivity() -> std::result::Result<u16, String> {
-        let agent = agent();
+        probe_config(&super::proxy_config())
+    }
+
+    /// 按请求快照测试，慢任务不能改写进程当前配置。
+    pub fn probe_config(config: &super::ProxyConfig) -> std::result::Result<u16, String> {
+        let agent = configured_agent(config, CONNECT_TIMEOUT, READ_TIMEOUT, 3);
         match agent.get("https://www.gstatic.com/generate_204").call() {
             Ok(response) => Ok(response.status()),
             Err(ureq::Error::Status(code, _)) => Ok(code),
@@ -529,7 +538,7 @@ mod transport {
 
 #[cfg(not(target_family = "wasm"))]
 pub use transport::{
-    agent, agent_with_redirects, agent_with_timeouts, probe_connectivity, ytdlp_proxy,
+    agent, agent_with_redirects, agent_with_timeouts, probe_config, probe_connectivity, ytdlp_proxy,
     CONNECT_TIMEOUT, READ_TIMEOUT,
 };
 

@@ -1,4 +1,9 @@
 pub(super) const ENTRIES: &[(&str, &str)] = &[
+    ("撤销重置", "Undo reset"),
+    ("提交后，描述、所选图片、软件版本和系统版本会发送至反馈服务。不会自动上传图库、剪藏正文、路径或日志。", "Your description, selected screenshots, app and OS versions are sent to the feedback service. Library files, article text, paths and logs are not automatically uploaded."),
+    ("本机保存反馈索引，状态与回复从反馈服务同步", "The index stays on this device. Status and replies sync from the feedback service."),
+    ("全屏时暂用实色", "Solid in full screen"),
+    ("此平台显示实色，透明偏好会保留", "Solid on this platform. Your preference is saved."),
     ("已允许 Agent 访问资料库", "Agent access enabled"),
     (
         "允许 Agent 读写资料库",

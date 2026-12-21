@@ -31,7 +31,7 @@ fn live_action_label(phase: &AppleLivePhase) -> &'static str {
 }
 
 impl AppView {
-    /// 空格快看图片浮层左上角的 Live 纯图形标识按钮（非实况照片返回 `None`）。
+    /// 空格快看底栏实况按钮（非实况照片返回 `None`）。
     pub(crate) fn render_apple_live_button(
         &mut self,
         index: usize,
@@ -43,41 +43,7 @@ impl AppView {
         let preparing = matches!(phase, AppleLivePhase::Preparing);
         let p = self.palette;
         let key = "ql:apple-live";
-        let hover = self.hover_value(key);
-        let fg = hsla(0., 0., 1., if preparing { 0.78 } else { 0.96 });
-        let shadow = vec![BoxShadow {
-            color: hsla(0., 0., 0., 0.28),
-            offset: point(px(0.), px(3.)),
-            blur_radius: px(12.),
-            spread_radius: px(0.),
-            inset: false,
-        }];
-        let button = div()
-            .id(key)
-            .occlude()
-            .absolute()
-            .left(px(20.))
-            .top(px(20.))
-            .w(px(34.))
-            .h(px(34.))
-            .rounded(px(17.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_pointer()
-            .bg(if playing {
-                crate::palette::mix(p.accent, hsla(0., 0., 1., 1.), 0.14 * hover)
-            } else {
-                crate::palette::with_alpha(0x16181D, 0.66 + 0.16 * hover)
-            })
-            .border_1()
-            .border_color(if playing {
-                hsla(0., 0., 1., 0.52)
-            } else {
-                hsla(0., 0., 1., 0.22 + 0.16 * hover)
-            })
-            .shadow(shadow)
-            .child(live_motion_icon(20., fg))
+        let button = crate::ui::shared::pill::media_live_button(key, &p, playing, preparing)
             .on_hover(cx.listener(move |this, h: &bool, _, cx| {
                 this.set_hover_target(key, if *h { 1. } else { 0. });
                 if *h {
@@ -104,7 +70,7 @@ impl AppView {
                 &p,
                 self.active_tip(),
                 key,
-                TipPlacement::BelowLeft,
+                TipPlacement::AboveLeft,
                 live_action_label(&phase),
                 None,
             )
@@ -170,7 +136,7 @@ impl AppView {
                 &p,
                 self.active_tip(),
                 key,
-                TipPlacement::BelowLeft,
+                TipPlacement::AboveLeft,
                 live_action_label(&phase),
                 None,
             )
@@ -275,7 +241,7 @@ impl AppView {
         }
         let top = match surface {
             AppleLiveSurface::QuickLook => 58.0,
-            AppleLiveSurface::Detail => 12.0,
+            AppleLiveSurface::Detail => super::QUICKLOOK_IMAGE_FIT_PAD_Y,
         };
         Some(
             div()

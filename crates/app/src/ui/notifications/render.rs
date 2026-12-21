@@ -1,6 +1,7 @@
 //! Rendering for toast and notification layers.
 
 use super::*;
+use gpui_kit::prelude::FluentBuilder;
 
 impl AppView {
     /// 按给定计时凭据安排确认条到点收起；旧代次计时器不得清理新请求。
@@ -290,8 +291,7 @@ impl AppView {
             )
             .h(px(30.))
             .px(px(15.))
-            .border_2()
-            .border_color(reject_border)
+            .when(reject_focused, |b| b.border_2().border_color(reject_border))
             .font_weight(FontWeight::MEDIUM)
             .cursor_pointer()
             .child(crate::i18n::t("拒绝"))
@@ -310,8 +310,7 @@ impl AppView {
             )
             .h(px(30.))
             .px(px(15.))
-            .border_2()
-            .border_color(accept_border)
+            .when(accept_focused, |b| b.border_2().border_color(accept_border))
             .cursor_pointer()
             .child(crate::i18n::t("允许"))
             .on_hover(cx.listener(|this, h: &bool, _, cx| {
@@ -321,15 +320,14 @@ impl AppView {
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 this.pair_prompt_approve(&accept_id, window, cx);
             }));
+            let style = crate::ui::settings_modal::SettingsStyle::for_palette(p.is_dark);
             let card = v_flex()
                 .w(px(card_w))
                 .p(px(20.))
                 .gap(px(8.))
                 .rounded(px(RADIUS_DIALOG))
-                .bg(crate::palette::menu_surface(&p))
-                .border_1()
-                .border_color(p.border)
-                .shadow(popup_shadow(p.is_dark))
+                .bg(style.modal_bg)
+                .shadow(style.dialog_shadow.clone())
                 .occlude()
                 .track_focus(&self.dialog_focus)
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -344,7 +342,8 @@ impl AppView {
                         .child(prompt.title.clone()),
                 )
                 .child(
-                    div()
+                    crate::ui::settings_modal::group_surface(&style)
+                        .py(px(crate::ui::metrics::SPACE_12))
                         .text_size(px(12.5))
                         .line_height(relative(1.55))
                         .text_color(p.text_secondary)
@@ -376,7 +375,7 @@ impl AppView {
         }
 
         if let Some(toast) = self.notices.toast.clone() {
-            let alpha = toast.alpha(now);
+            let alpha = if cx.reduce_motion() || !crate::motion::ui_motion_enabled() { 1. } else { toast.alpha(now) };
             if alpha > 0.001 {
                 let undo = toast.kind == ToastKind::Undo;
                 let resolved = toast.kind == ToastKind::Resolved;
@@ -515,7 +514,7 @@ impl AppView {
                     continue;
                 }
                 let age = now.saturating_duration_since(card.shown_at).as_secs_f32();
-                let enter = (age / 0.20).clamp(0.0, 1.0);
+                let enter = super::notice_enter(age, cx.reduce_motion());
                 let ok_tint = if p.is_dark {
                     crate::palette::with_alpha(0x4ADE80, 1.0)
                 } else {
@@ -744,6 +743,9 @@ impl AppView {
                 }
                 stack = stack.child(card_el);
             }
+            stack = stack.child(crate::ui::shared::tile_rects::tile_rect_probe(
+                &self.navigation.tile_rects, "notice:stack".into(),
+            ));
             out.push(stack.into_any_element());
         }
 

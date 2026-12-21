@@ -194,14 +194,10 @@ impl AppView {
         if self.trash_dialog_busy(empty_trash) {
             self.close_dialog();
         }
-        let notice = if empty_trash {
-            crate::i18n::tf("已彻底删除 {n} 项素材", &[("n", deleted_len.to_string())])
-        } else {
-            crate::i18n::tf(
-                "已彻底删除 {n} 项素材",
-                &[("n", deleted_len.to_string())],
-            )
-        };
+        let notice = crate::i18n::tf(
+            "已彻底删除 {n} 项素材",
+            &[("n", deleted_len.to_string())],
+        );
         self.show_notice(notice);
         cx.notify();
     }

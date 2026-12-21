@@ -140,7 +140,7 @@ impl AppView {
             cx.notify();
         });
         let mut anim = crate::motion::Tween::new(0.0);
-        if cx.reduce_motion() {
+        if cx.reduce_motion() || !crate::motion::ui_motion_enabled() {
             anim.jump(1.0);
         } else {
             anim.retarget(1.0, crate::motion::SHORT_APPEAR_MS, crate::motion::Curve::EaseOut, web_time::Instant::now());
@@ -493,7 +493,7 @@ impl AppView {
         };
         let has_err = err_text.is_some();
         let p = self.palette;
-        let indent = depth as f32 * 14.0;
+        let indent = super::folder_indent(depth, self.presented_sidebar_width());
         let row_id = if is_tag { "nav:inline-tag" } else { "nav:inline-folder" };
         let ok_id = if is_tag { "nav:inline-tag:ok" } else { "nav:inline-folder:ok" };
         let ok_hover = self.hover_value(ok_id);

@@ -286,13 +286,7 @@ impl AppView {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .shadow(vec![BoxShadow {
-                            color: hsla(0., 0., 0., 0.16),
-                            offset: point(px(0.), px(2.)),
-                            blur_radius: px(6.),
-                            spread_radius: px(0.),
-                            inset: false,
-                        }])
+                        .shadow(crate::ui::widgets::seg_thumb_shadow(p.is_dark))
                         .child(icon_el(IconName::Check, metrics::ICON_INLINE, white())),
                 )
             })
@@ -333,7 +327,6 @@ impl AppView {
                 )
             });
 
-        let hover_shadow_a = if p.is_dark { 0.32 } else { 0.11 };
         let exit = self
             .presentation
             .card_exit
@@ -355,13 +348,7 @@ impl AppView {
             })
             .opacity(fade * exit.opacity)
             .when(hover > 0.01 && !selected, |d| {
-                d.shadow(vec![BoxShadow {
-                    color: hsla(0., 0., 0., hover_shadow_a * hover),
-                    offset: point(px(0.), px(6.)),
-                    blur_radius: px(20.),
-                    spread_radius: px(0.),
-                    inset: false,
-                }])
+                d.shadow(crate::ui::shared::pill::tile_hover_shadow(p.is_dark, hover))
             })
             .cursor_pointer()
             .child(inner)

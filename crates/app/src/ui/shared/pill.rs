@@ -234,3 +234,92 @@ mod tests {
         );
     }
 }
+
+/// 看图浮层的深色胶囊。实际宽度由内容和布局探针决定。
+pub(crate) fn media_capsule() -> Stateful<Div> {
+    h_flex().id("ql:ctrl").relative()
+        .h(px(crate::ui::overlay::QUICKLOOK_IMAGE_CTRL_H))
+        .px(px(metrics::SPACE_4)).gap(px(5.))
+        .rounded(px(crate::ui::overlay::QUICKLOOK_IMAGE_CTRL_RADIUS))
+        .bg(crate::palette::with_alpha(0x1E2023, 0.867))
+        .border_1().border_color(alpha_mul(white(), 0.094))
+        .shadow(crate::ui::widgets::pill_shadow(true))
+        .items_center().occlude()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(|_, _, cx| cx.stop_propagation())
+}
+
+pub(crate) fn media_live_button(key: &'static str, p: &Palette, playing: bool, preparing: bool) -> Stateful<Div> {
+    let fg = white();
+    h_flex().id(key).occlude().flex_shrink_0()
+        .h(px(30.)).rounded(px(7.)).px(px(metrics::SPACE_8)).gap(px(5.))
+        .items_center().justify_center().cursor_pointer()
+        .bg(if playing { p.accent } else { transparent() })
+        .when(!playing, |b| b.hover(|s| s.bg(alpha_mul(white(), 34. / 255.))))
+        .text_size(px(metrics::TEXT_CAPTION)).font_weight(FontWeight::MEDIUM)
+        .text_color(fg).opacity(if preparing { 0.78 } else { 1. })
+        .child(crate::ui::widgets::live_motion_icon(16., fg))
+        .child(crate::i18n::t("实况"))
+}
+
+/// 不透明的玻璃收边，避免原生高光穿透。
+pub(crate) fn sidebar_edge(p: &Palette) -> Hsla {
+    Hsla { a: 1.0, ..mix(p.canvas, p.divider, p.divider.a) }
+}
+
+pub(crate) fn search_button(key: &'static str, p: &Palette, active: bool, hover: f32, compact: bool, focus: &FocusHandle) -> Stateful<Div> {
+        let p = *p;
+        let bg = crate::ui::shared::pill::pill_button_bg(active, true, hover, &p);
+        let fg = crate::ui::shared::pill::pill_icon_fg(active, true, hover, &p);
+         h_flex()
+            .id(key)
+            .track_focus(focus)
+            .border_1()
+            .border_color(transparent())
+            .focus_visible(move |style| style.border_color(p.accent))
+            .relative()
+            .h(px(metrics::TOOLBAR_PILL_BTN_H))
+            .gap(px(metrics::SPACE_6))
+            .rounded(px(crate::palette::RADIUS_PILL))
+            .bg(bg)
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .when(compact, |d| d.w(px(metrics::TOOLBAR_PILL_BTN_W)).px(px(0.)))
+            .when(!compact, |d| d.px(px(metrics::SPACE_8)))
+            .child(icon_el(IconName::Search, metrics::ICON_TOOLBAR, fg))
+}
+
+pub(crate) fn image_badge() -> Div {
+    h_flex().absolute().px(px(5.)).items_center().rounded(px(crate::palette::RADIUS_CHIP))
+        .bg(alpha_mul(black(), 0.58)).text_color(white()).text_size(px(metrics::TEXT_BADGE))
+}
+
+pub(crate) fn picker_thumb(x: f32, y: f32, filled: bool) -> Div {
+    let radius = 7.;
+    div().absolute().left(relative(x)).top(relative(y)).ml(px(-radius)).mt(px(-radius))
+        .size(px(2. * radius)).rounded(px(radius))
+        .when(filled, |d| d.bg(white())).border_2().border_color(white())
+        .shadow(crate::ui::widgets::seg_thumb_shadow(true))
+}
+
+pub(crate) fn tile_hover_shadow(dark: bool, progress: f32) -> Vec<BoxShadow> {
+    let mut layers = crate::ui::widgets::card_shadow(dark);
+    for layer in &mut layers { layer.color = alpha_mul(layer.color, progress.clamp(0., 1.)); }
+    layers
+}
+
+pub(crate) fn focus_ring(accent: Hsla) -> Vec<BoxShadow> {
+    vec![BoxShadow {
+        color: alpha_mul(accent, 0.35),
+        offset: point(px(0.), px(0.)),
+        blur_radius: px(0.),
+        spread_radius: px(metrics::SPACE_2),
+        inset: false,
+    }]
+}
+
+/// 正文之外的媒体舞台与宿主播放条共用不透明底色。
+pub(crate) fn video_stage_color() -> Hsla {
+    rgb(0x181920).into()
+}

@@ -345,7 +345,7 @@ impl AppView {
             .flex_1()
             .min_w(px(0.))
             .h(px(31.))
-            .px(px(SPACE_6 + 1.)) // 对齐名称输入框内侧，计入其 1px 边线
+            .px(px(SPACE_6))
             .rounded(px(RADIUS_CONTROL))
             .gap(px(6.))
             .items_center()

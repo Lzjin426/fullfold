@@ -68,6 +68,9 @@ impl AppView {
         let can_confirm = validation.can_confirm && !busy;
         let target = if selected { &self.danger_focus } else { &self.dialog_focus };
         if input.is_none() && !d.closing && !target.is_focused(window) {
+            if self.modal.return_focus.is_none() && !self.dialog_focus.is_focused(window) && !self.danger_focus.is_focused(window) {
+                self.modal.return_focus = window.focused(cx);
+            }
             target.focus(window, cx);
         }
         let error = validation.error.clone().unwrap_or_default();
@@ -126,15 +129,15 @@ impl AppView {
 
         let close = div()
             .id(close_key)
-            .w(px(28.))
-            .h(px(28.))
-            .rounded(px(7.))
+            .w(px(metrics::TOOLBAR_PILL_BTN_H))
+            .h(px(metrics::TOOLBAR_PILL_BTN_H))
+            .rounded_full()
             .flex_shrink_0()
             .flex()
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .bg(alpha_mul(ms.hover, close_hover))
+            .bg(mix(ms.group_bg, ms.hover, close_hover))
             .child(icon_el(
                 IconName::X,
                 15.,
@@ -191,8 +194,8 @@ impl AppView {
                     .h(px(32.))
                     .px(px(10.))
                     .gap(px(8.))
-                    .rounded(px(7.))
-                    .bg(ms.control_bg)
+                    .rounded(px(crate::palette::RADIUS_CONTROL))
+                    .bg(ms.group_bg)
                     .border_1()
                     .border_color(shell_border)
                     .items_center()
@@ -338,7 +341,7 @@ impl AppView {
             can_confirm,
         )
         .when(danger_confirm_only, |b| b.track_focus(&self.danger_focus)
-            .when(selected, |b| b.shadow(crate::ui::widgets::pill_shadow(p.is_dark)).bg(p.accent)))
+            .when(selected, |b| b.shadow(crate::ui::shared::pill::focus_ring(p.accent))))
         .child(if busy {
             crate::i18n::t("正在删除…")
         } else {

@@ -305,7 +305,7 @@ impl AppView {
             .py(px(19.))
             .gap(px(18.))
             .items_start()
-            .rounded(px(12.))
+            .rounded(px(crate::palette::RADIUS_CARD))
             .bg(s.group_bg)
             .shadow(s.group_shadow.clone())
             .child(preview_left)
@@ -314,17 +314,13 @@ impl AppView {
                     .w(px(96.))
                     .h(px(66.))
                     .flex_shrink_0()
-                    .rounded(px(8.))
+                    .rounded(px(crate::palette::RADIUS_CONTROL))
                     .overflow_hidden()
-                    .bg(gpui_kit::linear_gradient(
-                        135.0,
-                        gpui_kit::linear_color_stop(hsla(205. / 360., 0.62, 0.72, 1.0), 0.0),
-                        gpui_kit::linear_color_stop(hsla(22. / 360., 0.58, 0.58, 1.0), 1.0),
-                    ))
+                    .bg(s.control_bg)
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(icon_el(IconName::Image, 20., hsla(0., 0., 1., 0.82))),
+                    .child(icon_el(IconName::Image, 20., s.text2)),
             );
 
         v_flex()

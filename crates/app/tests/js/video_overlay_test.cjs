@@ -342,16 +342,23 @@ assert.strictEqual(ids['ffnote-input'].value, 'A 新文字', '点击原记录编
 assert.strictEqual(video.pauseCalls, pauseBeforeSameDraft + 1);
 dispatch(ids['ffnote-input'], 'keydown', { key: 'Escape', ctrlKey: false, metaKey: false, isComposing: false });
 assert.strictEqual(ids['ffnote-editor'].hidden, true);
-// 已有草稿 A 时点击 B 的编辑图标：应继续既有草稿 A，而不是用权威旧文本覆盖。
+// 第一次点击只提示旧稿时间；确认后编辑 B，取消 B 时找回 A。
 const pauseBeforeDraftResume = video.pauseCalls;
 editButtonFor('mn_2').click();
-assert.strictEqual(ids['ffnote-editor'].hidden, false);
-assert.strictEqual(ids['ffnote-input'].value, 'A 新文字', '编辑图标必须优先继续已有草稿');
-assert.strictEqual(video.pauseCalls, pauseBeforeDraftResume + 1, '继续草稿也要暂停视频');
+assert.strictEqual(ids['ffnote-editor'].hidden, true);
+assert.strictEqual(video.pauseCalls, pauseBeforeDraftResume);
+editButtonFor('mn_2').click();
+assert.strictEqual(ids['ffnote-input'].value, '第二条');
+assert.strictEqual(video.pauseCalls, pauseBeforeDraftResume + 1);
 messages.length = 0;
+dispatch(ids['ffnote-input'], 'keydown', { key:'Enter', ctrlKey:true, isComposing:true });
+assert.strictEqual(ofType('video-note-update').length, 0);
 ids['ffnote-cancel'].click();
-assert.strictEqual(last('video-note-stash').text, '', '取消当前草稿发送空暂存');
+assert.strictEqual(last('video-note-stash').text, 'A 新文字');
 assert.strictEqual(last('video-note-stash').note_id, 'mn_1');
+editButtonFor('mn_1').click();
+assert.strictEqual(ids['ffnote-input'].value, 'A 新文字');
+ids['ffnote-cancel'].click();
 assert.strictEqual(ids['ffnote-editor'].hidden, true);
 // 草稿清空后再点 B 才载入 B 的权威文本；继续草稿入口同样先暂停。
 editButtonFor('mn_2').click();

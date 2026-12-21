@@ -121,7 +121,11 @@ impl AppView {
             &s,
             "set:general:glass",
             crate::i18n::t("侧栏透明效果"),
-            None,
+            if !crate::palette::platform_glass_supported() {
+                Some(crate::i18n::t("此平台显示实色，透明偏好会保留").into())
+            } else if window.is_fullscreen() {
+                Some(crate::i18n::t("全屏时暂用实色").into())
+            } else { None },
             ink_switch(&s, self.settings.translucent_glass),
         )
         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {

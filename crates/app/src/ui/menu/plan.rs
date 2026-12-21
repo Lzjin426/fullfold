@@ -294,7 +294,7 @@ pub(crate) fn item_more_menu_plan(
 pub(crate) fn folder_menu_plan(is_child: bool) -> Vec<Vec<MenuEntry>> {
     let mut actions = vec![MenuEntry::RenameFolder, MenuEntry::NewSubfolder];
     if is_child {
-        actions.push(MenuEntry::More);
+        actions.push(MenuEntry::MoveToRoot);
     }
     vec![
         vec![MenuEntry::FolderColor],

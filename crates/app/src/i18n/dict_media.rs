@@ -1,6 +1,7 @@
 //! 媒体标注（图片标注与视频笔记）英文词典。
 
 pub(super) const ENTRIES: &[(&str, &str)] = &[
+    ("实况", "Live"),
     ("记下这一刻…", "Capture this moment…"),
     ("写下标注…", "Write a note…"),
     ("标注未保存", "Note not saved"),

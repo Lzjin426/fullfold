@@ -1,7 +1,6 @@
 //! Overlay menu.
 
 use super::*;
-use crate::api::ItemId;
 
 impl AppView {
     pub fn render_context_menu(
@@ -13,7 +12,11 @@ impl AppView {
         let p = self.palette;
         // 先按内容建菜单，再用真实预估高度定位；只有预估高度超过可用高度才限高滚动。
         let mut menu = menu_panel("ctx-menu", menu_metrics::WIDTH);
+        let button = super::toolbar_menu::button_anchor(&cm.kind);
         match cm.kind {
+            ContextMenuKind::ToolbarTrash | ContextMenuKind::BatchMore | ContextMenuKind::ClipImageMore { .. } | ContextMenuKind::AppleMore => {
+                self.build_toolbar_menu(&mut menu, &cm.kind, cx);
+            }
             ContextMenuKind::Item(primary_id) => {
                 self.build_item_context_menu(&mut menu, primary_id, cx);
             }
@@ -575,6 +578,20 @@ impl AppView {
                 bytes,
             } => {
                 menu.block();
+                if self.video.active_video.as_ref().is_some_and(|(id, vid)| id == &item_id && vid == &video_id) {
+                    let target = (item_id.clone(), video_id.clone());
+                    let key = "ctx:iv:stop";
+                    menu.push(menu_item(key, IconName::Minimize2, crate::i18n::t("收起播放器"),
+                        None, false, &p, self.hover_value(key), cx)
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.close_context_menu();
+                            if this.video.active_video.as_ref() == Some(&target) {
+                                this.video.deactivate_video();
+                                this.refresh_video_ui(cx);
+                            }
+                            cx.notify();
+                        })), menu_metrics::ROW_H);
+                }
                 if ready {
                     if let Some(path) = file_path.clone() {
                         let key = "ctx:iv:reveal";
@@ -721,8 +738,15 @@ impl AppView {
 
         let est_h = menu.est_height();
         let view = crate::overlay_pos::Rect::new(0.0, 0.0, self.viewport_w, self.viewport_h);
+        let origin = if let Some((key, above)) = button {
+            let Some(r) = self.navigation.tile_rects.get_visible(key, self.viewport_w, self.viewport_h) else {
+                self.close_context_menu();
+                return None;
+            };
+            (r.right() - menu_metrics::WIDTH, if above { r.y - est_h - metrics::SPACE_4 } else { r.bottom() + metrics::SPACE_4 })
+        } else { (cm.pos.x.as_f32(), cm.pos.y.as_f32()) };
         let placed = crate::overlay_pos::clamp_into(
-            (cm.pos.x.as_f32(), cm.pos.y.as_f32()),
+            origin,
             (menu_metrics::WIDTH, est_h),
             view,
         );

@@ -63,7 +63,7 @@ pub(crate) struct VideoState {
     /// 正在从本地文件导入引擎（防重复触发）。
     pub importing: bool,
     /// 代理「测试连接」进行中。
-    pub proxy_testing: bool,
+    pub proxy_request: Option<u64>,
     /// 代理「测试连接」结果（中文人话）。
     pub proxy_result: Option<std::result::Result<String, String>>,
     /// 点了「下载视频」却缺引擎的待下载 `(item_id, video_id)`：组件装好后自动续下。
@@ -133,7 +133,7 @@ impl Default for VideoState {
             install: None,
             install_error: None,
             importing: false,
-            proxy_testing: false,
+            proxy_request: None,
             proxy_result: None,
             pending_download: None,
             active_video: None,
@@ -169,6 +169,14 @@ impl Default for VideoState {
 }
 
 impl VideoState {
+    pub(crate) fn finish_proxy_test(&mut self, request_id: u64, same_config: bool,
+        result: std::result::Result<String, String>) {
+        if self.proxy_request == Some(request_id) {
+            self.proxy_request = None;
+            self.proxy_result = same_config.then_some(result);
+        }
+    }
+
     pub(crate) fn reset_for_library(&mut self) {
         // 切库后旧条目 ID 失去意义，挂起与活跃播放必须一起清空。
         self.clear_pending();

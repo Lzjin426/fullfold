@@ -154,7 +154,7 @@ impl AppView {
             (
                 clip.archive_confirm_open,
                 clip.typography_open,
-                clip.bottom_folder_open,
+                clip.bottom_folder_open || clip.bottom_tags_expanded,
             )
         });
         if let Some((archive, typography, bottom_folder)) = sub_overlay {
@@ -165,7 +165,8 @@ impl AppView {
                             clip.archive_confirm_open = false;
                         } else if clip.typography_open {
                             clip.typography_open = false;
-                        } else if clip.bottom_folder_open {
+                        } else if clip.bottom_folder_open || clip.bottom_tags_expanded {
+                            clip.bottom_tags_expanded = false;
                             clip.bottom_folder_open = false;
                         }
                     }
@@ -292,7 +293,7 @@ impl AppView {
         let reader_bottom_folder = self
             .clip_reader
             .as_ref()
-            .is_some_and(|c| c.bottom_folder_open);
+            .is_some_and(|c| c.bottom_folder_open || c.bottom_tags_expanded);
         if reader_drawer {
             self.set_reader_annotations_visible(false, cx);
         } else if reader_typography {
@@ -301,6 +302,7 @@ impl AppView {
             }
         } else if reader_bottom_folder {
             if let Some(c) = &mut self.clip_reader {
+                c.bottom_tags_expanded = false;
                 c.bottom_folder_open = false;
             }
         } else if self.clip_reader.as_ref().is_some_and(|c| {

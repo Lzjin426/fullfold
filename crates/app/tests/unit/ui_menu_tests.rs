@@ -274,13 +274,13 @@ fn folder_menu_follows_v9_palette_first_then_actions_then_delete() {
         vec![
             MenuEntry::RenameFolder,
             MenuEntry::NewSubfolder,
-            MenuEntry::More,
+            MenuEntry::MoveToRoot,
         ],
-        "子文件夹主层保持 8 色板 → 重命名/新建 → 更多 → 删除"
+        "子文件夹主层保持 8 色板 → 重命名/新建 → 移至根目录 → 删除"
     );
     assert_eq!(
         labels(&child),
-        vec!["文件夹颜色", "重命名", "新建文件夹", "更多", "删除文件夹"]
+        vec!["文件夹颜色", "重命名", "新建文件夹", "移至根目录", "删除文件夹"]
     );
     assert_eq!(
         labels(&folder_more_menu_plan()),

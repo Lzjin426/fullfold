@@ -168,6 +168,7 @@ impl AppView {
                             this.open_tag_popover(
                                 batch,
                                 false,
+                                None,
                                 (pos.x.into(), pos.y.into()),
                                 window,
                                 cx,

@@ -6,7 +6,7 @@ impl AppView {
     pub(super) fn render_reader_bottom_bar(
         &mut self,
         item: &Item,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let p = self.palette;
@@ -38,16 +38,23 @@ impl AppView {
             .map(|c| c.bottom_tags_expanded)
             .unwrap_or(false);
         let mut tags_row = h_flex().flex_1().min_w(px(0.)).gap(px(5.)).items_center();
-        let visible_tags: Vec<String> = if tags_expanded {
-            item.tags.clone()
-        } else {
-            item.tags.iter().take(6).cloned().collect()
+        // 标签文本由 GPUI 实际排版；预留外边距、目录槽、输入或添加键和溢出入口。
+        let pane = self.reader_pane_base_width();
+        let folder_w = (pane * 0.32).clamp(64., 180.);
+        let text_width = |s: &str| crate::ui::tooltip::measure_tip_text_width(window, s);
+        let room = pane - folder_w - 2. * 16. - 10. - 24. - 5.;
+        let widths = item.tags.iter().map(|t| text_width(&format!("#{t}")) + 14. + 4. + 10. + 2. + 5.);
+        let shown = if tag_input.is_some() { 0 } else {
+            fitting_tags(widths, room, text_width(&format!("+{}", item.tags.len())) + 21.)
         };
-        for tag in visible_tags {
+        let mut overflow = v_flex().gap(px(4.)).p(px(6.)).rounded(px(crate::palette::RADIUS_CARD))
+            .bg(p.raised).shadow(popup_shadow(p.is_dark)).occlude()
+            .on_scroll(|_, _, cx| cx.stop_propagation());
+        for (ix, tag) in item.tags.iter().enumerate() {
+            if ix >= shown && (!tags_expanded || tag_input.is_some()) { break; }
             let t = tag.clone();
             let id_rm = id.clone();
-            tags_row = tags_row.child(
-                h_flex()
+            let chip = h_flex()
                     .id(format!("rp:btag:{t}"))
                     .h(px(22.))
                     .px(px(7.))
@@ -59,7 +66,8 @@ impl AppView {
                     .items_center()
                     .text_size(px(11.5))
                     .text_color(p.text_secondary)
-                    .child(format!("#{t}"))
+                    .child(div().min_w(px(0.)).overflow_hidden().whitespace_nowrap()
+                        .text_ellipsis().child(format!("#{t}")))
                     .child(
                         div()
                             .id(format!("rp:btag-x:{t}"))
@@ -75,15 +83,15 @@ impl AppView {
                                 });
                                 cx.notify();
                             })),
-                    ),
-            );
+                    );
+            if ix < shown { tags_row = tags_row.child(chip); } else { overflow = overflow.child(chip); }
         }
-        // 超过 6 个标签：收拢成 +N 胶囊，点开显示全部（再点收起）。
-        if item.tags.len() > 6 {
-            let hidden = item.tags.len() - 6;
+        let hidden = item.tags.len() - shown;
+        if hidden > 0 && tag_input.is_none() {
             tags_row = tags_row.child(
                 div()
-                    .id("rp:btag-more")
+                    .id("rp:btag-more").relative()
+                    .child(crate::ui::shared::tile_rects::tile_rect_probe(&self.navigation.tile_rects, "rp:btag-more".into()))
                     .h(px(22.))
                     .px(px(7.))
                     .rounded(px(7.))
@@ -104,6 +112,7 @@ impl AppView {
                     })
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         if let Some(c) = &mut this.clip_reader {
+                            c.bottom_folder_open = false;
                             c.bottom_tags_expanded = !c.bottom_tags_expanded;
                         }
                         cx.notify();
@@ -111,8 +120,8 @@ impl AppView {
             );
         }
 
-        if let Some(inp) = tag_input {
-            tags_row = tags_row.child(div().w(px(150.)).child(Input::new(&inp).small()));
+        if let Some(ref inp) = tag_input {
+            tags_row = tags_row.child(div().flex_1().min_w(px(0.)).child(Input::new(inp).small()));
         } else {
             // 与检查器标签区的「+」胶囊钮同形态，不再单独用文字链。
             tags_row = tags_row.child(
@@ -137,6 +146,7 @@ impl AppView {
         let mut bar = h_flex()
             .relative()
             .h(px(38.))
+            .child(crate::ui::shared::tile_rects::tile_rect_probe(&self.navigation.tile_rects, "rp:bottom".into()))
             .px(px(16.))
             .gap(px(10.))
             .flex_shrink_0()
@@ -148,7 +158,8 @@ impl AppView {
             .child(tags_row)
             .child(
                 h_flex()
-                    .id("rp:folder-btn")
+                    .id("rp:folder-btn").relative().max_w(px(folder_w))
+                    .child(crate::ui::shared::tile_rects::tile_rect_probe(&self.navigation.tile_rects, "rp:folder-btn".into()))
                     .h(px(24.))
                     .px(px(8.))
                     .gap(px(5.))
@@ -161,10 +172,12 @@ impl AppView {
                         div()
                             .text_size(px(12.))
                             .text_color(p.text_secondary)
+                            .min_w(px(0.)).overflow_hidden().whitespace_nowrap().text_ellipsis()
                             .child(folder_label),
                     )
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         if let Some(c) = &mut this.clip_reader {
+                            c.bottom_tags_expanded = false;
                             c.bottom_folder_open = !c.bottom_folder_open;
                         }
                         cx.notify();
@@ -172,7 +185,20 @@ impl AppView {
             );
 
         let article_like = matches!(item.kind, ItemKind::Article | ItemKind::Video);
-        if folder_open {
+        let probe = |key| self.navigation.tile_rects.get_visible(key, self.viewport_w, self.viewport_h);
+        let popup = |key| {
+            let bounds = probe("rp:bottom")?;
+            let anchor = probe(key)?;
+            let w = 220.0_f32.min((bounds.w - 16.).max(0.));
+            let left = (anchor.right() - bounds.x - w).clamp(8., (bounds.w - w - 8.).max(8.));
+            Some(div().absolute().left(px(left)).bottom(px(bounds.bottom() - anchor.y + 4.)).w(px(w)))
+        };
+        if tags_expanded && hidden > 0 && tag_input.is_none()
+            && let Some(layer) = popup("rp:btag-more")
+        {
+            bar = bar.child(layer.child(overflow.max_h(px(220.)).overflow_y_scrollbar().id("rp:more-tags")));
+        }
+        if folder_open && let Some(layer) = popup("rp:folder-btn") {
             let item_folders = item.folders.clone();
             let folders = self.collection.folders.clone();
             let folder_rows = folders.len();
@@ -318,14 +344,7 @@ impl AppView {
             } else {
                 pop.into_any_element()
             };
-            bar = bar.child(
-                div()
-                    .absolute()
-                    .right(px(12.))
-                    .bottom(px(42.))
-                    .w(px(220.))
-                    .child(body),
-            );
+            bar = bar.child(layer.child(body));
         }
 
         bar
@@ -358,19 +377,17 @@ impl AppView {
             self.collection.content_w
         };
         let pane_w = self.reader_pane_base_width();
-        const TYPO_POPOVER_W: f32 = 316.0;
+        let typo_width = typography_width(pane_w);
         let pane_left = sidebar + feed;
         let btn_anchor = self
             .navigation
             .tile_rects
             .get_visible("rp:typo", self.viewport_w, vh);
         let (desired_x, desired_y) = if let Some(r) = btn_anchor {
-            (r.right() - pane_left - TYPO_POPOVER_W, r.bottom() + 6.0)
-        } else if let Some(wx) = self.navigation.typo_anchor_x {
-            (wx - pane_left - TYPO_POPOVER_W + 18.0, 56.0)
+            (r.right() - pane_left - typo_width, r.bottom() + 6.0)
         } else {
             // 与顶栏同源：只扣排版按钮到阅读区右缘的真实偏移，不重复扣窗口控制区。
-            (pane_w - self.navigation.reader_typo_right_inset - TYPO_POPOVER_W, 56.0)
+            (pane_w - self.navigation.reader_typo_right_inset - typo_width, 56.0)
         };
         let view = crate::overlay_pos::Rect::new(
             0.0,
@@ -379,8 +396,8 @@ impl AppView {
             (vh - 52.0 - 72.0).max(120.0),
         );
         let placed = crate::overlay_pos::clamp_into(
-            (desired_x.max(16.0), desired_y),
-            (TYPO_POPOVER_W, 340.0),
+            (desired_x.max(8.0), desired_y),
+            (typo_width, 340.0),
             view,
         );
         let max_h = placed.max_height.unwrap_or_else(|| {
@@ -582,6 +599,7 @@ impl AppView {
             h_flex()
                 .id("rp:indent")
                 .w_full()
+                .flex_wrap()
                 .min_h(px(39.))
                 .py(px(4.))
                 .gap(px(10.))
@@ -603,13 +621,7 @@ impl AppView {
                 .into_any_element(),
         );
 
-        let card = v_flex()
-            .w_full()
-            .px(px(10.))
-            .rounded(px(10.))
-            .bg(s.group_bg)
-            .border_1()
-            .border_color(p.divider)
+        let card = crate::ui::settings_modal::group_surface(&s)
             .children(rows);
 
         let content = v_flex()
@@ -627,8 +639,6 @@ impl AppView {
             .pb(px(6.))
             .rounded(px(crate::palette::RADIUS_POPOVER))
             .bg(s.modal_bg)
-            .border_1()
-            .border_color(s.border_soft)
             .shadow(s.popover_shadow.clone())
             .occlude()
             .on_scroll(|_, _, cx| cx.stop_propagation())
@@ -646,7 +656,7 @@ impl AppView {
             .absolute()
             .left(px(placed.x))
             .top(px(placed.y))
-            .w(px(TYPO_POPOVER_W))
+            .w(px(typo_width))
             .child(panel)
     }
 }
@@ -655,6 +665,7 @@ impl AppView {
 fn typo_control_row(label: &str, control: AnyElement, divider: bool, p: &crate::palette::Palette) -> Div {
     h_flex()
         .w_full()
+        .flex_wrap()
         .min_h(px(39.))
         .py(px(4.))
         .gap(px(10.))
@@ -669,4 +680,33 @@ fn typo_control_row(label: &str, control: AnyElement, divider: bool, p: &crate::
                 .child(label.to_string()),
         )
         .child(control)
+}
+
+fn typography_width(pane: f32) -> f32 {
+    (pane - 16.).clamp(0., 316.)
+}
+
+#[cfg(test)]
+mod width_tests {
+    #[::core::prelude::v1::test]
+    fn typography_clamps_to_reader() {
+        assert_eq!(super::fitting_tags([90., 90., 90.].into_iter(), 200., 40.), 1);
+        assert_eq!(super::fitting_tags([90., 90.].into_iter(), 200., 40.), 2);
+        assert_eq!(super::fitting_tags([500.].into_iter(), 200., 40.), 0);
+        assert_eq!(super::typography_width(300.), 284.);
+        assert_eq!(super::typography_width(360.), 316.);
+    }
+}
+
+fn fitting_tags(widths: impl Iterator<Item=f32>, room: f32, overflow: f32) -> usize {
+    let mut used = 0.;
+    let mut count = 0;
+    let mut with_more = 0;
+    for width in widths {
+        used += width;
+        if used > room { return with_more; }
+        count += 1;
+        if used + overflow <= room { with_more = count; }
+    }
+    count
 }

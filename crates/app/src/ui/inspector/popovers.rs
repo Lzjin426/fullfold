@@ -20,6 +20,7 @@ pub(crate) enum InspectorPopover {
     Tags {
         batch: bool,
         external: bool,
+        anchor_key: Option<&'static str>,
         input: Entity<InputState>,
         anchor: (f32, f32),
         anim: crate::motion::Tween,
@@ -77,6 +78,7 @@ impl AppView {
         &mut self,
         batch: bool,
         external: bool,
+        anchor_key: Option<&'static str>,
         anchor: (f32, f32),
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -96,6 +98,7 @@ impl AppView {
         self.navigation.inspector_popover = Some(InspectorPopover::Tags {
             batch,
             external,
+            anchor_key,
             input,
             anchor,
             anim,
@@ -150,6 +153,10 @@ impl AppView {
                 anchor_key: Option<&'static str>,
             },
         }
+        let tag_key = match self.navigation.inspector_popover.as_ref()? {
+            InspectorPopover::Tags { anchor_key, .. } => *anchor_key,
+            _ => None,
+        };
         let kind = match self.navigation.inspector_popover.as_ref()? {
             InspectorPopover::Tags {
                 batch,
@@ -190,11 +197,11 @@ impl AppView {
                 anchor,
             } => {
                 let w = 264.0_f32.min((self.viewport_w - 24.0).max(222.0));
-                (self.render_tag_popover_card(batch, external, input, w, cx), w, 290.0, anchor, None)
+                (self.render_tag_popover_card(batch, external, input, w, cx), w, 290.0, anchor, tag_key)
             }
             Kind::SelectionList { external, anchor } => {
                 let w = 286.0_f32.min((self.viewport_w - 24.0).max(220.0));
-                (self.render_selection_list_card(external, w, cx), w, 310.0, anchor, None)
+                (self.render_selection_list_card(external, w, cx), w, 310.0, anchor, Some(if external { "qi:view-selected" } else { "insp:view-selected" }))
             }
             Kind::ImageExport {
                 ids,
@@ -231,8 +238,13 @@ impl AppView {
                 None
             }
         });
+        let measured = anchor_key.and_then(|k| self.navigation.tile_rects.get_visible(k, self.viewport_w, self.viewport_h));
+        if anchor_key.is_some() && measured.is_none() {
+            self.close_inspector_popover(cx);
+            return None;
+        }
         let placed = crate::ui::inspector::export_popover::place_inspector_popover(
-            anchor_key.and_then(|k| self.navigation.tile_rects.get_visible(k, self.viewport_w, self.viewport_h)),
+            measured,
             anchor, w, est_h, self.viewport_w, self.viewport_h, info_panel_left,
         );
         let prog = self

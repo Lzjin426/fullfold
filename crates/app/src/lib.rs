@@ -478,6 +478,9 @@ impl AppView {
             } => {
                 self.handle_tag_batch_done(batch_id, library_root, succeeded, failed, cx);
             }
+            Msg::GalleryDestinations { stamp, request_id, result } => {
+                self.receive_batch_folders(stamp, request_id, result, cx);
+            }
             Msg::TrashReview { stamp, request_id, result } => {
                 self.handle_trash_review(stamp, request_id, result, cx);
             }

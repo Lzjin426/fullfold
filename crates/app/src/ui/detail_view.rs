@@ -17,7 +17,6 @@ use web_time::Instant;
 /// 胶片条左右各保留的缩略图数量（当前项 + 前后各 24 = 最多 49 个）。
 pub(crate) const FILMSTRIP_RADIUS: usize = 24;
 
-mod legacy_quiet;
 mod logic;
 pub(crate) use logic::*;
 
@@ -192,9 +191,6 @@ impl AppView {
     ) -> Div {
         let p = self.palette;
         let source = self.preview_source();
-        if source == PreviewSource::Quiet {
-            return self.render_legacy_quiet_detail_view(window, cx);
-        }
         let Some(index) = self
             .modal
             .overlay
@@ -232,7 +228,7 @@ impl AppView {
         let is_video = self.preview_media_is_video(index);
         let canvas = if is_video {
             let center_x = self.chrome.sidebar_spring.value.max(0.0)
-                + (self.collection.content_w - 1.0) * 0.5;
+                + self.collection.content_w * 0.5;
             let stage_avail_w = self.media_notes_video_avail_w(
                 center_x,
                 (self.collection.content_w - 96.0).max(160.0),
@@ -474,7 +470,7 @@ impl AppView {
 
         let caps = crate::platform::caps();
         let inspector_open = !self.chrome.inspector_state.collapsed();
-        let (_, right_pad) = detail_toolbar_pads(
+        let (left_pad, right_pad) = detail_toolbar_pads(
             caps.is_macos,
             caps.window_controls_on_right,
             self.chrome.sidebar_spring.value.max(0.0),
@@ -482,11 +478,13 @@ impl AppView {
         );
         let more_btn = self
             .detail_circle_button("detail:more", IconName::Ellipsis, cx)
-            .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
-                let pos = ev.position();
+            .relative()
+            .child(crate::ui::shared::tile_rects::tile_rect_probe(&self.navigation.tile_rects, "detail:more".into()))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                let Some(rect) = this.navigation.tile_rects.get_visible("detail:more", this.viewport_w, this.viewport_h) else { return };
                 this.show_context_menu(ContextMenu {
                     kind: ContextMenuKind::DetailMore,
-                    pos,
+                    pos: point(px(rect.x + rect.w), px(rect.y + rect.h)),
                 });
                 cx.notify();
             }));
@@ -501,13 +499,30 @@ impl AppView {
             .absolute()
             .top(px(12.))
             .right(px(right_pad))
+            .left(px(left_pad))
+            .child(div().min_w(px(0.)).flex_1().overflow_hidden().whitespace_nowrap().text_ellipsis()
+                .text_size(px(crate::ui::metrics::TEXT_BODY)).text_color(p.text).child(self.preview_title(index)))
+            .child(div().flex_shrink_0().text_size(px(crate::ui::metrics::TEXT_CAPTION))
+                .text_color(p.text_secondary).child(format!("{} / {}", index + 1, total)))
             .gap(px(8.))
             .items_center()
             .occlude();
         if let Some(live_btn) = self.render_apple_live_toolbar_button(index, cx) {
             floating_controls = floating_controls.child(live_btn);
         }
-        let floating_controls = floating_controls.child(more_btn).child(close_btn);
+        let mut floating_controls = floating_controls.child(more_btn);
+        if self.collection.content_w >= crate::ui::overlay::DETAIL_INSPECTOR_MIN_W {
+            floating_controls = floating_controls.child(self.detail_circle_button("detail:inspector",
+                if inspector_open { IconName::PanelRight } else { IconName::PanelRightClose }, cx)
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.toggle_inspector();
+                    cx.notify();
+                })));
+        }
+        let floating_controls = floating_controls.child(close_btn);
+        let zoom = (!is_video).then(|| h_flex().absolute().left_0().right_0()
+            .bottom(px(detail_h - canvas_h + crate::ui::overlay::QUICKLOOK_IMAGE_CTRL_BOTTOM))
+            .justify_center().child(self.image_zoom_controls(index, total, false, cx)));
 
         v_flex()
             .relative()
@@ -517,6 +532,7 @@ impl AppView {
             .bg(p.canvas)
             .child(canvas)
             .child(strip_row)
+            .children(zoom)
             .child(floating_controls)
     }
 

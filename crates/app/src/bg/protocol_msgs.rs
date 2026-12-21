@@ -32,6 +32,7 @@ pub enum Msg {
     Counts(std::result::Result<Counts, String>),
     Tags(std::result::Result<Vec<TagCount>, String>),
     Folders(std::result::Result<Vec<Folder>, String>),
+    GalleryDestinations { stamp: String, request_id: u64, result: std::result::Result<Vec<Folder>, String> },
     /// 新建文件夹成功回包：携带真实 `Folder`（含 id）与所属库路径，供安全撤回使用。
     FolderCreated {
         library_root: PathBuf,
@@ -563,6 +564,7 @@ pub enum Msg {
     },
     /// 网络代理连通性测试结果（中文人话）。
     ProxyTestResult {
+        request_id: u64, config: fullfold_core::net::ProxyConfig,
         result: std::result::Result<String, String>,
     },
     /// 扩展请求「在 Fullfold 中打开」某条目。

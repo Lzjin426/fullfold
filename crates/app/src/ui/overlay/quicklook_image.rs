@@ -19,7 +19,6 @@ impl AppView {
             return None;
         }
         let index = index.min(total - 1);
-        let counter = format!("{} / {}", index + 1, total);
         let ctrl_slot = self
             .modal
             .overlay
@@ -204,10 +203,6 @@ impl AppView {
             .child(background)
             .child(stage)
             .child(close_btn);
-        if let Some(live_btn) = self.render_apple_live_button(index, cx) {
-            overlay = overlay.child(live_btn);
-        }
-
         if total > 1 {
             let prev_hover = self.hover_value("ql:prev");
             let next_hover = self.hover_value("ql:next");
@@ -276,6 +271,45 @@ impl AppView {
                 );
         }
 
+        let ctrl = self.image_zoom_controls(index, total, true, cx);
+        overlay = overlay.child(
+            h_flex()
+                .absolute()
+                .bottom(px(QUICKLOOK_IMAGE_CTRL_BOTTOM))
+                .left_0()
+                .right_0()
+                .justify_center()
+                .child(ctrl),
+        );
+        // 把本帧实测的主图与控件保护区写回覆盖层，供原生虚化层挖空（下一帧同步）。
+        let image_rect = if fly_active {
+            fly_rect
+        } else {
+            shown_image.map(|mut rect| {
+                rect.x += fx.switch_x;
+                rect
+            })
+        };
+        let ctrl_rect = ctrl_slot.as_ref().and_then(|slot| slot.get());
+        let holes = image_quicklook_glass_holes(
+            self.viewport_w,
+            self.viewport_h,
+            total,
+            image_rect,
+            ctrl_rect,
+        );
+        if let Some(ov) = &mut self.modal.overlay {
+            if ov.quicklook_glass.holes != holes {
+                ov.quicklook_glass.holes = holes;
+            }
+        }
+        Some(overlay)
+    }
+}
+
+impl AppView {
+    pub(crate) fn image_zoom_controls(&mut self, index: usize, total: usize, quicklook: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        let fit = self.overlay_is_fit();
         let actual = self.overlay_is_actual();
         let zoom_text = self
             .viewer_viewport(crate::ui::image_viewer::ViewerSurface::Overlay)
@@ -284,33 +318,12 @@ impl AppView {
                 format!("{}%", (s * 100.0).round().max(1.0) as u32)
             })
             .unwrap_or_else(|| "100%".to_string());
-        let capsule_bg = crate::palette::with_alpha(0x1E2023, 0.867);
-        let capsule_border = hsla(0., 0., 1., 0.094);
-        let capsule_sep = hsla(0., 0., 1., 0.20);
-        let capsule_fg = hsla(0., 0., 1., 0.97);
-        let capsule_muted = hsla(0., 0., 1., 0.87);
-        let capsule_shadow = vec![BoxShadow {
-            color: hsla(0., 0., 0., 0.16),
-            offset: point(px(0.), px(4.)),
-            blur_radius: px(14.),
-            spread_radius: px(0.),
-            inset: false,
-        }];
-        let mut ctrl = h_flex()
-            .id("ql:ctrl")
-            .relative()
-            .h(px(QUICKLOOK_IMAGE_CTRL_H))
-            .px(px(4.))
-            .gap(px(5.))
-            .rounded(px(QUICKLOOK_IMAGE_CTRL_RADIUS))
-            .bg(capsule_bg)
-            .border_1()
-            .border_color(capsule_border)
-            .shadow(capsule_shadow)
-            .items_center()
-            .occlude()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(|_, _, cx| cx.stop_propagation());
+        let capsule_sep = alpha_mul(white(), 0.20);
+        let capsule_fg = white();
+        let capsule_muted = alpha_mul(white(), 0.87);
+        let mut ctrl = crate::ui::shared::pill::media_capsule();
+        let ctrl_slot = self.modal.overlay.as_ref().filter(|_| quicklook)
+            .map(|ov| ov.quicklook_glass.ctrl_rect.clone());
         if let Some(slot) = ctrl_slot.clone() {
             let weak = cx.weak_entity();
             let probe = canvas(
@@ -336,7 +349,7 @@ impl AppView {
             .size_full();
             ctrl = ctrl.child(probe);
         }
-        if total > 1 {
+        if quicklook && total > 1 {
             ctrl = ctrl
                 .child(
                     div()
@@ -345,9 +358,12 @@ impl AppView {
                         .text_color(capsule_muted)
                         .text_center()
                         .whitespace_nowrap()
-                        .child(counter),
+                        .child(format!("{} / {}", index + 1, total)),
                 )
                 .child(div().w(px(1.)).h(px(15.)).bg(capsule_sep));
+        }
+        if quicklook && let Some(live) = self.render_apple_live_button(index, cx) {
+            ctrl = ctrl.child(live).child(div().w(px(1.)).h(px(15.)).bg(capsule_sep));
         }
         let zout_h = self.hover_value("ql:zoom-out");
         let zin_h = self.hover_value("ql:zoom-in");
@@ -385,15 +401,10 @@ impl AppView {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .cursor_pointer()
-                    .text_size(px(12.))
+                    .text_size(px(metrics::TEXT_CAPTION))
                     .text_color(capsule_fg)
                     .whitespace_nowrap()
-                    .child(zoom_text)
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.overlay_reset_fit();
-                        cx.notify();
-                    })),
+                    .child(zoom_text),
             )
             .child(
                 div()
@@ -427,7 +438,7 @@ impl AppView {
                         0.,
                         0.,
                         1.,
-                        if !actual { 0.12 } else { 0.12 * fit_h },
+                        if fit { 0.12 } else { 0.12 * fit_h },
                     ))
                     .flex()
                     .items_center()
@@ -473,37 +484,6 @@ impl AppView {
                         cx.notify();
                     })),
             );
-        overlay = overlay.child(
-            h_flex()
-                .absolute()
-                .bottom(px(QUICKLOOK_IMAGE_CTRL_BOTTOM))
-                .left_0()
-                .right_0()
-                .justify_center()
-                .child(ctrl),
-        );
-        // 把本帧实测的主图与控件保护区写回覆盖层，供原生虚化层挖空（下一帧同步）。
-        let image_rect = if fly_active {
-            fly_rect
-        } else {
-            shown_image.map(|mut rect| {
-                rect.x += fx.switch_x;
-                rect
-            })
-        };
-        let ctrl_rect = ctrl_slot.as_ref().and_then(|slot| slot.get());
-        let holes = image_quicklook_glass_holes(
-            self.viewport_w,
-            self.viewport_h,
-            total,
-            image_rect,
-            ctrl_rect,
-        );
-        if let Some(ov) = &mut self.modal.overlay {
-            if ov.quicklook_glass.holes != holes {
-                ov.quicklook_glass.holes = holes;
-            }
-        }
-        Some(overlay)
+        ctrl
     }
 }

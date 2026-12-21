@@ -155,6 +155,7 @@ pub enum Job {
     Counts(Option<ScopeFilter>),
     Tags(Option<ScopeFilter>),
     Folders(Option<ScopeFilter>),
+    GalleryDestinations { stamp: String, request_id: u64 },
     Item { id: ItemId, want_exif: bool },
     SearchPreviewDetail { id: ItemId, library_gen: u64, request_id: u64 },
     Items(Vec<ItemId>),
@@ -539,9 +540,7 @@ pub enum Job {
         path: PathBuf,
     },
     /// 网络代理连通性测试（设置页「测试连接」按钮）。
-    ProxyTest {
-        config: fullfold_core::net::ProxyConfig,
-    },
+    ProxyTest { request_id: u64, config: fullfold_core::net::ProxyConfig },
     /// 扩展「在 Fullfold 中打开」：按条目 ID 定位并选中。
     OpenItemFromBridge {
         id: ItemId,

@@ -114,7 +114,9 @@ impl AppView {
             body = body.child(content);
         }
 
-        if !apple_active {
+        let batch_visible = self.quiet_gallery_active()
+            && !self.apple_display_unverified() && self.quiet.selection.len() > 1;
+        if !apple_active && !batch_visible {
             body = body.child(self.render_view_dock(cx));
         }
         area = area.child(body);
@@ -128,11 +130,8 @@ impl AppView {
         }
 
         // 多选浮动操作条：批量导入所选图片。
-        if self.quiet_gallery_active()
-            && !self.apple_display_unverified()
-            && self.quiet.selection.len() > 1
-        {
-            area = area.child(self.render_quiet_batch_bar(cx));
+        if batch_visible {
+            area = area.child(self.render_quiet_batch_bar(apple_active, cx));
         }
 
         // 导入进度细线（与图库一致）。
@@ -326,18 +325,14 @@ impl AppView {
     }
 
     /// 多选浮动条：批量「导入所选 N 张到图库」。
-    fn render_quiet_batch_bar(&mut self, cx: &mut Context<Self>) -> Div {
+    fn render_quiet_batch_bar(&mut self, apple: bool, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
         let count = self.quiet.selection.len();
         let hover = self.hover_value("qg:batch-import");
         let clear_hover = self.hover_value("qg:batch-clear");
-        let bar_w = 320.0f32;
-        let left = ((self.collection.content_w - bar_w) * 0.5).max(16.0);
-        h_flex()
-            .absolute()
-            .bottom(px(60.))
-            .left(px(left))
-            .w(px(bar_w))
+        h_flex().absolute().left_0().right_0().justify_center()
+            .bottom(px(if apple { super::apple_footer::APPLE_FOOTER_H + metrics::SPACE_8 } else { metrics::SPACE_16 }))
+            .child(h_flex()
             .h(px(42.))
             .px(px(5.))
             .gap(px(4.))
@@ -355,42 +350,42 @@ impl AppView {
                     .text_size(px(metrics::TEXT_CAPTION))
                     .text_color(p.text_secondary)
                     .child(crate::i18n::tf(
-                        "已选 {count} 张",
+                        "已选 {count} 项",
                         &[("count", format!("{}", count))],
                     )),
             )
             .child(
                 div()
-                    .id("qg:batch-import")
+                    .id("qg:batch-import").relative()
+                    .child(crate::ui::shared::tile_rects::tile_rect_probe(&self.navigation.tile_rects, "qg:batch-import".into()))
                     .h(px(30.))
                     .px(px(12.))
                     .rounded(px(crate::palette::RADIUS_PILL))
                     .bg(if hover > 0.01 {
-                        crate::palette::mix(p.accent, p.text, 0.1 * hover)
+                        crate::palette::mix(p.text, p.canvas, 0.1 * hover)
                     } else {
-                        p.accent
+                        p.text
                     })
                     .flex()
                     .items_center()
                     .gap(px(5.))
                     .cursor_pointer()
-                    .child(icon_el(IconName::Download, 12., white()))
+                    .child(icon_el(IconName::Download, 12., p.canvas))
                     .child(
                         div()
                             .text_size(px(12.))
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(white())
-                            .child(crate::i18n::tf(
-                                "导入所选 {count} 张",
-                                &[("count", format!("{}", count))],
-                            )),
+                            .text_color(p.canvas)
+                            .child(crate::i18n::t("导入到图库")),
                     )
                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
                         this.set_hover_target("qg:batch-import", if *h { 1. } else { 0. });
                         cx.notify();
                     }))
-                    .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
-                        this.open_quiet_batch_menu(ev.position(), cx);
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        if let Some(r) = this.navigation.tile_rects.get_visible("qg:batch-import", this.viewport_w, this.viewport_h) {
+                            this.open_quiet_batch_menu(point(px(r.x), px(r.y)), cx);
+                        }
                     })),
             )
             .child(
@@ -413,7 +408,7 @@ impl AppView {
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.clear_quiet_selection(cx);
                     })),
-            )
+            ))
     }
 
     pub(super) fn render_quiet_row_range(

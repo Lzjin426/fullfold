@@ -428,7 +428,7 @@ impl AppView {
             let selected = matches!(&nav, NavSel::Folder(selected_id) if selected_id == id);
             let hover = self.hover_value(&key);
             let target = NavSel::Folder(id.clone());
-            let indent = *depth as f32 * 14.0;
+            let indent = super::folder_indent(*depth, self.presented_sidebar_width());
             let tint = folder_tint(color.as_deref(), id);
             let fg = if selected { p.text } else { row_text_default };
             let is_collapsed = self.navigation.collapsed_folders.contains(id);
@@ -579,6 +579,7 @@ impl AppView {
                 .on_hover(cx.listener({
                     let key = key.clone();
                     move |this, h: &bool, _, cx| {
+                        if *h { this.tip_enter("folder", &key); } else { this.tip_leave("folder", &key); }
                         this.set_hover_target(&key, if *h { 1. } else { 0. });
                         cx.notify();
                     }
@@ -617,6 +618,11 @@ impl AppView {
                 folder_row = folder_row.child(crate::devtools::rect_probe(
                     self.devtools_hub.rects.sidebar_folder_first.clone(),
                 ));
+            }
+            if self.active_tip().is(&key) {
+                let path = crate::ui::shared::folder_path(&self.collection.folders, id);
+                folder_row = crate::ui::tooltip::with_icon_tip(folder_row, &p, self.active_tip(),
+                    &key, crate::ui::tooltip::TipPlacement::BelowLeft, &path, None);
             }
             scroll = scroll.child(folder_row);
             if matches!(&inline_mode, Some(super::folder_edit::InlineFolderMode::New { parent: Some(pid) }) if pid == id)

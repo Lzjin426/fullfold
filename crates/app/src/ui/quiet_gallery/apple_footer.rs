@@ -7,7 +7,7 @@ use super::apple_header_layout::APPLE_NARROW_CONTENT_W;
 use super::*;
 use crate::GRID_PAD_X;
 
-const APPLE_FOOTER_H: f32 = 39.0;
+pub(super) const APPLE_FOOTER_H: f32 = 39.0;
 
 impl AppView {
     pub(super) fn apple_header_height(&self) -> f32 {
@@ -52,7 +52,7 @@ impl AppView {
         let mut left = h_flex().flex_shrink_0().items_center().gap(px(6.));
         left = left
             .child(icloud_icon(14., p.text_tertiary))
-            .when(!narrow, |d| {
+            .when(!narrow || (self.chrome.inspector_state.collapsed() && !filter_active && self.collection.content_w >= 480.), |d| {
                 d.child(
                     div()
                         .text_size(px(11.5))
@@ -61,7 +61,7 @@ impl AppView {
                         .child(crate::i18n::t("iCloud 照片 · 只读")),
                 )
             });
-        if filter_active {
+        if filter_active && total > 0 {
             left = left.child(
                 div()
                     .id("apple:footer:clear")
@@ -103,7 +103,7 @@ impl AppView {
                 .w(px(24.))
                 .h(px(24.))
                 .rounded(px(crate::palette::RADIUS_PILL))
-                .bg(crate::palette::alpha_mul(p.hover, zoom_out_h))
+                .bg(crate::palette::alpha_mul(p.hover, if can_out { zoom_out_h } else { 0. }))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -118,7 +118,7 @@ impl AppView {
                         p.text_tertiary
                     },
                 ))
-                .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                .when(can_out, |d| d.on_hover(cx.listener(|this, h: &bool, _, cx| {
                     this.set_hover_target("apple:footer:zoom-out", if *h { 1. } else { 0. });
                     cx.notify();
                 }))
@@ -130,13 +130,13 @@ impl AppView {
                         }
                         cx.notify();
                     }
-                }));
+                })));
             let in_btn = div()
                 .id("apple:footer:zoom-in")
                 .w(px(24.))
                 .h(px(24.))
                 .rounded(px(crate::palette::RADIUS_PILL))
-                .bg(crate::palette::alpha_mul(p.hover, zoom_in_h))
+                .bg(crate::palette::alpha_mul(p.hover, if can_in { zoom_in_h } else { 0. }))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -151,7 +151,7 @@ impl AppView {
                         p.text_tertiary
                     },
                 ))
-                .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                .when(can_in, |d| d.on_hover(cx.listener(|this, h: &bool, _, cx| {
                     this.set_hover_target("apple:footer:zoom-in", if *h { 1. } else { 0. });
                     cx.notify();
                 }))
@@ -163,7 +163,7 @@ impl AppView {
                         }
                         cx.notify();
                     }
-                }));
+                })));
             let slider = Slider::new(&self.apple_zoom_slider)
                 .w(px(if narrow { 64. } else { 86. }))
                 .h(px(20.))

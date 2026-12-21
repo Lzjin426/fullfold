@@ -18,6 +18,7 @@ pub(crate) struct WindowControlsState {
     /// keydown 捕获阶段消费并整层吞掉，避免 gpui unmark 后误关任何输入层。
     pub(crate) ime_key_consumed: std::rc::Rc<std::cell::Cell<bool>>,
     /// 设置 → 快捷键：正在录制新键位的命令 ID。
+    pub(crate) shortcut_reset_undo: Option<std::collections::BTreeMap<String, String>>,
     pub(crate) shortcut_recording: Option<String>,
     /// 设置 → 快捷键：录制命中冲突后的待确认替换（命令 + 新和弦 + 冲突命令）。
     pub(crate) shortcut_conflict: Option<crate::keymap::PendingConflict>,
@@ -27,6 +28,8 @@ pub(crate) struct WindowControlsState {
     pub(crate) settings_ext_manage: bool,
     /// 设置 → 浏览器插件：等待二次确认断开的浏览器标识。
     pub(crate) settings_ext_disconnect: Option<String>,
+    pub(crate) disconnect_trigger: Option<(String, FocusHandle)>,
+    pub(crate) reveal_disconnect: bool,
     /// 设置 → 连接：展开管理的笔记库卡片（`Some("quiet")` / `Some("obsidian")`）。
     pub(crate) settings_conn_manage: Option<&'static str>,
     /// 上次落盘的窗口矩形；`bounds_pending` 是最近一次观察到、等待 2s 防抖写盘的矩形。

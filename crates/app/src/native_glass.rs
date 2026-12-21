@@ -1,6 +1,5 @@
 //! macOS 原生液态玻璃侧栏（`NSGlassEffectView`，对齐 Quiet.md `native_header.rs`）：
-//! 在 GPUI 的 `NSView` 正下方挂载 Apple 原生 `NSGlassEffectView`，宽度比侧栏多延展 12pt
-//! 压在纯白实体画布下方（自动隐藏玻璃右缘高光边），随侧栏拖动、收起、全屏与深浅主题实时同步。
+//! 原生玻璃与 GPUI 基底共享同一侧栏宽度，右边缘由侧栏不透明分隔线收口。
 
 #[cfg(target_os = "macos")]
 #[allow(unexpected_cfgs)]
@@ -11,9 +10,6 @@ mod mac {
     use objc::{msg_send, sel, sel_impl};
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use std::cell::RefCell;
-
-    /// 玻璃向右多延展 12pt，藏进实体主画布底下以消除玻璃自身右缘描边。
-    const UNDERLAP: f64 = 12.0;
 
     pub fn supported() -> bool {
         Class::get("NSGlassEffectView").is_some()
@@ -43,10 +39,10 @@ mod mac {
                 return;
             };
 
-            let visible_w = if fullscreen || width <= 0.5 {
+            let visible_w = if fullscreen || width <= 0.0 {
                 0.0
             } else {
-                width as f64 + UNDERLAP
+                crate::palette::glass_base_left(width) as f64
             };
 
             unsafe {

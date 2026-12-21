@@ -127,7 +127,7 @@ pub(super) fn render_quiet_scan_card(
         can_cancel,
     );
     let age = now.saturating_duration_since(card.shown_at).as_secs_f32();
-    let enter = (age / 0.20).clamp(0.0, 1.0);
+    let enter = super::notice_enter(age, cx.reduce_motion());
     let card_id = card.id;
     let generation = app.quiet.scan_generation;
     #[cfg(feature = "devtools")]
@@ -211,7 +211,7 @@ pub(super) fn render_quiet_scan_card(
     let progress_bar = Progress::new("quiet-scan-progress")
         .w_full()
         .value(model.progress.map(|f| f * 100.0).unwrap_or(0.0))
-        .loading(model.progress.is_none())
+        .loading(model.progress.is_none() && !cx.reduce_motion() && crate::motion::ui_motion_enabled())
         .color(p.accent)
         .accessibility_label(model.status.clone())
         .with_size(Size::XSmall);

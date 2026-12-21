@@ -1444,11 +1444,12 @@ fn playing_host_bar_restores_stop_and_more_without_second_bar() {
         &rest[..end]
     }
     let bar = source("ui/video/inline_chrome.rs");
-    assert!(
-        bar.contains("rv:stop:{item_id}:{vid}"),
-        "播放态必须恢复 rv:stop 收起播放器入口"
-    );
-    assert!(bar.contains("收起播放器"), "收起播放器文案必须可见");
+    let menu = source("ui/overlay/menu.rs");
+    assert!(!bar.contains("rv:stop:{item_id}:{vid}"));
+    assert!(menu.contains("收起播放器") && menu.contains("ctx:iv:stop"));
+    assert!(menu.contains("active_video.as_ref() == Some(&target)"));
+    assert!(!source("ui/video/lightbox.rs").contains("vlb:err-close"));
+    assert!(bar.contains("show_maximize && !in_lightbox"));
     assert!(
         bar.contains("rv:more:{item_id}:{vid}"),
         "播放态必须恢复更多/菜单入口"
@@ -1458,7 +1459,7 @@ fn playing_host_bar_restores_stop_and_more_without_second_bar() {
         "更多入口必须打开原有视频菜单"
     );
     assert!(
-        bar.contains("deactivate_video();") && bar.contains("refresh_video_ui(cx);"),
+        menu.contains("deactivate_video();") && menu.contains("refresh_video_ui(cx);"),
         "收起播放器必须停播并刷新列表/状态"
     );
     assert!(!bar.contains("render_ready_bar"), "不得恢复第二条控制条");
