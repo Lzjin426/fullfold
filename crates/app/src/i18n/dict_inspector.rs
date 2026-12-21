@@ -227,6 +227,8 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("出处", "Sources"),
     ("正在读取出处…", "Loading sources…"),
     ("原剪藏已删除，或出处不属于当前资料库", "The source clip was deleted, or it belongs to another library"),
+    ("来自剪藏", "From clips"),
+    ("另有 {n} 篇剪藏", "{n} more clips"),
     ("出现于 {count} 篇剪藏", "Appears in {count} clips"),
     ("点击回到原文配图", "Click to open the source image"),
     ("第 {index} / {total} 张", "Image {index} of {total}"),

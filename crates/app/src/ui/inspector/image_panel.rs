@@ -457,7 +457,8 @@ impl AppView {
             col = col.child(pal_block);
         }
 
-        col = col.child(self.render_image_actions(item.id.clone(), cx));
+        col = col.child(self.render_image_actions(item.id.clone(), cx))
+            .children(self.render_inspector_sources(item, window, cx));
 
         // 4. 归属与备注（上细线分隔：文件夹 → 标签 → 备注）
         let note_sec = self.render_note_section(item, cx);
@@ -493,8 +494,8 @@ impl AppView {
                 .child(meta_rows),
         );
 
-        // 6. 「更多」折叠：评分 / 出处 / EXIF 默认收起，展开后沿用既有只读控件与数据。
-        if let Some(more) = self.render_inspector_meta_more(item, exif, cx) {
+        // 6. 「更多」折叠：评分 / EXIF 默认收起，展开后沿用既有只读控件与数据。
+        if let Some(more) = self.render_inspector_meta_more(exif, cx) {
             col = col.child(more);
         }
         col
