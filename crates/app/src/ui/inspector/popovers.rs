@@ -229,24 +229,17 @@ impl AppView {
                 )
             }
         };
-        // 仅信息栏内触发的导出才优先贴信息栏左侧；其余入口（底栏/右键点击点）围绕触发器上下避让。
-        let info_panel_left = anchor_key.and_then(|k| {
-            if matches!(k, "insp:act:exp" | "multi:exp") {
-                let width = self.chrome.inspector_spring.value.max(0.0);
-                (width > 0.5).then_some(self.viewport_w - width)
-            } else {
-                None
-            }
-        });
-        let measured = anchor_key.and_then(|k| self.navigation.tile_rects.get_visible(k, self.viewport_w, self.viewport_h));
-        if anchor_key.is_some() && measured.is_none() {
+        let Some(placed) = resolve_popover_position(
+            &self.navigation.tile_rects,
+            anchor_key,
+            anchor,
+            (w, est_h),
+            (self.viewport_w, self.viewport_h),
+            self.chrome.inspector_spring.value,
+        ) else {
             self.close_inspector_popover(cx);
             return None;
-        }
-        let placed = crate::ui::inspector::export_popover::place_inspector_popover(
-            measured,
-            anchor, w, est_h, self.viewport_w, self.viewport_h, info_panel_left,
-        );
+        };
         let prog = self
             .navigation
             .inspector_popover
@@ -377,5 +370,86 @@ impl AppView {
         } else {
             self.render_local_tag_popover_card(batch, false, input, w, cx)
         }
+    }
+}
+
+/// 右键直接使用指针。按钮入口必须能找到自身的真实可见矩形，不借用其它入口。
+fn resolve_popover_position(
+    rects: &crate::ui::shared::tile_rects::TileRectRegistry,
+    anchor_key: Option<&str>,
+    anchor: (f32, f32),
+    (w, h): (f32, f32),
+    (vw, vh): (f32, f32),
+    inspector_width: f32,
+) -> Option<crate::overlay_pos::Placed> {
+    let measured = anchor_key.and_then(|key| rects.get_visible(key, vw, vh));
+    if anchor_key.is_some() && measured.is_none() {
+        return None;
+    }
+    let info_panel_left = (matches!(anchor_key, Some("insp:act:exp" | "multi:exp"))
+        && inspector_width > 0.5)
+        .then_some(vw - inspector_width);
+    Some(super::export_popover::place_inspector_popover(
+        measured,
+        anchor,
+        w,
+        h,
+        vw,
+        vh,
+        info_panel_left,
+    ))
+}
+
+#[cfg(test)]
+mod export_anchor_tests {
+    use super::resolve_popover_position;
+    use crate::overlay_pos::{Rect, Side};
+    use crate::ui::shared::tile_rects::TileRectRegistry;
+
+    #[test]
+    fn right_click_and_dock_export_work_without_the_hidden_inspector_action() {
+        let rects = TileRectRegistry::default();
+        let panel = (354., 240.);
+        for width in [1040., 1440.] {
+            rects.begin_frame();
+            let view = (width, 800.);
+            let dock = Rect::new(480., 747., 64., 28.);
+            rects.record("dock:batch:exp".into(), dock);
+            let place =
+                |key, point| resolve_popover_position(&rects, key, point, panel, view, 300.);
+            assert!(place(Some("multi:exp"), (0., 0.)).is_none());
+            let menu = place(None, (390., 220.)).unwrap();
+            assert_eq!(menu.side, Side::Bottom);
+            assert_eq!(menu.x + panel.0 / 2., 390.);
+            let from_dock = place(Some("dock:batch:exp"), (481., 750.)).unwrap();
+            assert_eq!(from_dock.side, Side::Top);
+            assert_eq!(from_dock.x + panel.0 / 2., dock.center().0);
+            assert_eq!(
+                place(Some("dock:batch:exp"), (543., 750.)).unwrap().x,
+                from_dock.x
+            );
+            rects.clear();
+            assert!(place(Some("dock:batch:exp"), (481., 750.)).is_none());
+            assert!(place(None, (390., 220.)).is_some());
+        }
+    }
+
+    #[test]
+    fn media_export_wiring_uses_pointer_for_menu_and_current_probe_for_both_dock_widths() {
+        let items = include_str!("../overlay/menu_items.rs");
+        let export = items
+            .split_once("MenuEntry::MediaExport(label) =>")
+            .unwrap()
+            .1
+            .split_once("MenuEntry::Copy(label) =>")
+            .unwrap()
+            .0;
+        assert!(export.contains("menu.pos"));
+        assert!(export.contains("open_image_export_popover(ids.clone(), anchor, None, cx)"));
+        assert!(!export.contains("inspector_spring") && !export.contains("multi:exp"));
+        let dock = include_str!("../content/workspace.rs");
+        assert_eq!(dock.matches("Some(\"dock:batch:exp\")").count(), 2);
+        assert_eq!(dock.matches("\"dock:batch:exp\".into()").count(), 2);
+        assert!(include_str!("image_panel.rs").contains("self.batch_dock_visible()"));
     }
 }

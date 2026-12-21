@@ -8,7 +8,6 @@ pub(super) fn button_anchor(kind: &ContextMenuKind) -> Option<(&'static str, boo
         ToolbarTrash => Some(("tb:empty-trash", false)),
         BatchMore => Some(("dock:batch:more", true)),
         ClipImageMore { .. } => Some(("clip-img:more", false)),
-        AppleMore => Some(("apple:more", false)),
         QuietBatch { .. } => Some(("qg:batch-import", true)),
         DetailMore => Some(("detail:more", false)),
         _ => None,
@@ -154,43 +153,6 @@ impl AppView {
                             }
                         }),
                     ),
-                    menu_metrics::ROW_H,
-                );
-            }
-            AppleMore => {
-                menu.push(
-                    row(
-                        "apple:refresh",
-                        IconName::RefreshCw,
-                        "刷新外部仓库",
-                        false,
-                        cx,
-                    )
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.close_context_menu();
-                        this.refresh_active_external(cx);
-                    })),
-                    menu_metrics::ROW_H,
-                );
-                let saver = self.settings.apple_photos_data_saver;
-                menu.push(
-                    row(
-                        "apple:data-saver",
-                        if saver {
-                            IconName::Check
-                        } else {
-                            IconName::Download
-                        },
-                        "省流量",
-                        false,
-                        cx,
-                    )
-                    .on_click(cx.listener(
-                        move |this, _: &ClickEvent, _, cx| {
-                            this.close_context_menu();
-                            this.set_apple_photos_data_saver(!saver, cx);
-                        },
-                    )),
                     menu_metrics::ROW_H,
                 );
             }

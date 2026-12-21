@@ -14,7 +14,7 @@ impl AppView {
         let mut menu = menu_panel("ctx-menu", menu_metrics::WIDTH);
         let button = super::toolbar_menu::button_anchor(&cm.kind);
         match cm.kind {
-            ContextMenuKind::ToolbarTrash | ContextMenuKind::BatchMore | ContextMenuKind::ClipImageMore { .. } | ContextMenuKind::AppleMore => {
+            ContextMenuKind::ToolbarTrash | ContextMenuKind::BatchMore | ContextMenuKind::ClipImageMore { .. } => {
                 self.build_toolbar_menu(&mut menu, &cm.kind, cx);
             }
             ContextMenuKind::Item(primary_id) => {

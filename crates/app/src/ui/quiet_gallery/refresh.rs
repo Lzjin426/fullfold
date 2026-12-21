@@ -33,24 +33,18 @@ pub(crate) fn quiet_refresh_button(
             cx.notify();
         }))
         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-            this.refresh_active_external(cx);
-        }))
-}
-
-impl AppView {
-    pub(crate) fn refresh_active_external(&mut self, cx: &mut Context<Self>) {
-            if !self.quiet.pending {
-                if let crate::NavSel::QuietRepo(id) = self.navigation.nav.clone() {
-                    if self.is_apple_repo_active() {
-                        self.quiet.thumbs.clear_apple_failures();
-                        self.quiet.apple.invalidate_auto_failures();
+            if !this.quiet.pending {
+                if let crate::NavSel::QuietRepo(id) = this.navigation.nav.clone() {
+                    if this.is_apple_repo_active() {
+                        this.quiet.thumbs.clear_apple_failures();
+                        this.quiet.apple.invalidate_auto_failures();
                     } else {
-                        self.quiet.thumbs.clear_cloud();
+                        this.quiet.thumbs.clear_cloud();
                     }
-                    self.request_quiet_repo_refresh(&id);
-                    self.show_notice(crate::i18n::t("正在刷新外部仓库…").into());
+                    this.request_quiet_repo_refresh(&id);
+                    this.show_notice(crate::i18n::t("正在刷新外部仓库…").into());
                 }
             }
-        cx.notify();
-    }
+            cx.notify();
+        }))
 }

@@ -14,7 +14,6 @@ pub(super) fn context_menu_name(menu: &ContextMenu) -> &'static str {
         ContextMenuKind::ToolbarTrash => "trash-more",
         ContextMenuKind::BatchMore => "selection-more",
         ContextMenuKind::ClipImageMore { .. } => "clip-image-more",
-        ContextMenuKind::AppleMore => "apple-more",
         ContextMenuKind::QuietRepo { .. } => "quiet-repo",
         ContextMenuKind::QuietImage { .. } => "quiet-image",
         ContextMenuKind::QuietBatch { .. } => "quiet-batch",

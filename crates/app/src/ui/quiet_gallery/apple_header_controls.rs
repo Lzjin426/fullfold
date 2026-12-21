@@ -6,6 +6,7 @@ use crate::app::key_scope::{
 };
 use crate::keymap::KeyMods;
 use crate::overlay_pos::{self, Rect, Side};
+use crate::state::quiet::ApplePhotosState;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum HeaderMenu {
@@ -51,30 +52,36 @@ pub(super) struct MenuKeys {
     pub scroll: ScrollHandle,
 }
 
+fn header_menu_position(
+    bounds: Bounds<Pixels>,
+    panel_size: Size<Pixels>,
+    viewport: Size<Pixels>,
+) -> overlay_pos::Placed {
+    let button = Rect::new(
+        bounds.left().as_f32(),
+        bounds.top().as_f32(),
+        bounds.size.width.as_f32(),
+        bounds.size.height.as_f32(),
+    );
+    overlay_pos::place(
+        button,
+        (panel_size.width.as_f32(), panel_size.height.as_f32()),
+        Rect::new(0., 0., viewport.width.as_f32(), viewport.height.as_f32()),
+        Side::Bottom,
+    )
+}
+
 fn anchored_menu(mut panel: AnyElement) -> Deferred {
     // 延迟到顶栏及内容区完成布局之后。canvas 铺满真实触发器，本帧直接取尺寸，无上帧缓存。
     deferred(
         canvas(
             move |bounds, window, cx| {
-                let viewport = window.viewport_size();
-                let view = Rect::new(0., 0., viewport.width.as_f32(), viewport.height.as_f32());
-                let button = Rect::new(
-                    bounds.left().as_f32(),
-                    bounds.top().as_f32(),
-                    bounds.size.width.as_f32(),
-                    bounds.size.height.as_f32(),
-                );
                 let size = panel.layout_as_root(
                     size(AvailableSpace::MaxContent, AvailableSpace::MaxContent),
                     window,
                     cx,
                 );
-                let pos = overlay_pos::place(
-                    button,
-                    (size.width.as_f32(), size.height.as_f32()),
-                    view,
-                    Side::Bottom,
-                );
+                let pos = header_menu_position(bounds, size, window.viewport_size());
                 panel.prepaint_at(point(px(pos.x), px(pos.y)), window, cx);
                 panel
             },
@@ -96,6 +103,32 @@ pub(super) fn month_label(year: i32, month: u32, compact: bool) -> String {
     }
 }
 
+impl ApplePhotosState {
+    pub(super) fn active_header_menu(&self, layout: AppleHeaderLayout) -> Option<HeaderMenu> {
+        if self.date_jump_open {
+            Some(HeaderMenu::Date)
+        } else if self.filter_menu_open && !layout.merge_filter {
+            Some(HeaderMenu::Filter)
+        } else if self.any_header_menu_open() {
+            Some(HeaderMenu::More)
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn toggle_header_menu(&mut self, kind: HeaderMenu, layout: AppleHeaderLayout) {
+        let closing = self.active_header_menu(layout) == Some(kind);
+        self.close_header_menus();
+        if !closing {
+            match kind {
+                HeaderMenu::Date => self.date_jump_open = true,
+                HeaderMenu::Filter => self.filter_menu_open = true,
+                HeaderMenu::More => self.arrange_menu_open = true,
+            }
+        }
+    }
+}
+
 impl AppView {
     fn apple_date_trigger_label(&self, compact: bool) -> String {
         let apple = &self.quiet.apple;
@@ -114,19 +147,6 @@ impl AppView {
             .unwrap_or_else(|| crate::i18n::t("全部日期").into())
     }
 
-    pub(super) fn active_header_menu(&self, layout: AppleHeaderLayout) -> Option<HeaderMenu> {
-        let a = &self.quiet.apple;
-        if a.date_jump_open {
-            Some(HeaderMenu::Date)
-        } else if a.filter_menu_open && !layout.merge_filter {
-            Some(HeaderMenu::Filter)
-        } else if a.any_header_menu_open() {
-            Some(HeaderMenu::More)
-        } else {
-            None
-        }
-    }
-
     pub(super) fn apple_menu_trigger(
         &mut self,
         kind: HeaderMenu,
@@ -137,7 +157,7 @@ impl AppView {
     ) -> Stateful<Div> {
         let p = self.palette;
         let key = kind.key();
-        let active = self.active_header_menu(layout) == Some(kind);
+        let active = self.quiet.apple.active_header_menu(layout) == Some(kind);
         let trigger = focus.read(cx).handle(kind);
         let hover = self.hover_value(key);
         let dot = self.apple_header_any_filter();
@@ -246,17 +266,10 @@ impl AppView {
                 }),
             )
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                this.close_apple_menus();
+                this.quiet.apple.toggle_header_menu(kind, layout);
                 handle.focus(window, cx);
-                if !active {
-                    match kind {
-                        HeaderMenu::Date => {
-                            this.quiet.apple.date_jump_open = true;
-                            this.ensure_apple_date_inputs(window, cx);
-                        }
-                        HeaderMenu::Filter => this.quiet.apple.filter_menu_open = true,
-                        HeaderMenu::More => this.quiet.apple.arrange_menu_open = true,
-                    }
+                if this.quiet.apple.date_jump_open {
+                    this.ensure_apple_date_inputs(window, cx);
                 }
                 cx.notify();
             }));
@@ -325,6 +338,31 @@ mod tests {
         HistoryOp, HistoryRoute, ReadOnlySource, ScopeInputs, history_route, matched_command_in,
     };
     use crate::keymap::KeyMods;
+
+    #[test]
+    fn date_menu_uses_current_button_bounds_across_header_breakpoints() {
+        use super::super::apple_header_layout::plan_apple_header;
+        use super::{Side, header_menu_position, overlay_pos};
+        use gpui_kit::{Bounds, point, px, size};
+
+        let viewport = size(px(1280.), px(800.));
+        let panel = size(px(336.), px(410.));
+        for width in [1200., 760., 759., 360., 331., 240., 180.] {
+            let layout = plan_apple_header(width, 32., true);
+            let mut last_x = None;
+            for x in [240., 315.] {
+                let button = Bounds::new(point(px(x), px(9.)), size(px(layout.date_w), px(32.)));
+                let placed = header_menu_position(button, panel, viewport);
+                assert_eq!(placed.side, Side::Bottom);
+                assert_eq!(placed.y, 41. + overlay_pos::TRIGGER_GAP);
+                assert_eq!(placed.x + 168., x + layout.date_w / 2.);
+                if let Some(prev) = last_x {
+                    assert_eq!(placed.x - prev, 75.);
+                }
+                last_x = Some(placed.x);
+            }
+        }
+    }
 
     #[test]
     fn header_keyboard_is_local_even_without_grid_focus() {
