@@ -795,6 +795,7 @@ impl super::Fullfold {
             video_file: None,
             videos: Vec::new(),
             cover: None,
+            cover_derived: false,
             inline_images: Vec::new(),
             image_widths: std::collections::BTreeMap::new(),
             site_icon: None,

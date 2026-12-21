@@ -13,7 +13,7 @@ use url::Url;
 use crate::api::{
     CacheUsage,
     AnnotationHit, ArticleDoc, Backend, CaptureImage, CaptureKind, CapturePayload, CaptureReport, CoreError,
-    Counts, DeleteOutcome, Exif, Filter, Folder, FolderHit, FolderId, ImportProgress, ImportReport, ImportSource, Item,
+    Counts, DeleteOutcome, Exif, Filter, ItemOpOutcome, Folder, FolderHit, FolderId, ImportProgress, ImportReport, ImportSource, Item,
     ItemId, ItemKind, ItemStatus, ItemVideo, LibraryInfo, Page, Patch, QuietApplyOutcome,
     QuietDoc, QuietExport, QuietLinkedItem, QuietMarkdownExport, QuietNoteReport,
     QuietVersion, Result, ScopeFilter, SearchGroups, Sort, TagCount,
@@ -82,7 +82,7 @@ impl Fullfold {
         let meta = meta_dir(&root);
         let library_path = meta.join("library.json");
         let index_path = meta.join("index.db");
-        let (library, index, txn, existed) = if read_only {
+        let (library, index, txn, existed, recovered_recapture) = if read_only {
             let library = read_library(&library_path)?;
             let index = match Index::open_current_read_only(&index_path, &root) {
                 Ok(Some(index)) => index,
@@ -93,7 +93,7 @@ impl Fullfold {
                     index
                 }
             };
-            (library, index, None, true)
+            (library, index, None, true, false)
         } else {
             fs::create_dir_all(&meta)?;
             let (library, txn) = LibraryTxn::open_existing_or_initialize(&library_path, &root, name)?;
@@ -101,7 +101,8 @@ impl Fullfold {
             fs::create_dir_all(meta.join("cache").join("thumbs"))?;
             fs::create_dir_all(meta.join("trash"))?;
             staging::recover(&meta)?;
-            (library, index, Some(txn), existed)
+            let recovered_recapture = crate::recapture::recover_interrupted_recapture(&root)?;
+            (library, index, Some(txn), existed, recovered_recapture)
         };
 
         let backend = Self {
@@ -117,7 +118,11 @@ impl Fullfold {
         };
         if let Some(txn) = txn {
             let mut index = backend.db()?;
-            if !existed || index.is_dirty()? || !index.item_schema_is_verified(&backend.root)? {
+            if recovered_recapture
+                || !existed
+                || index.is_dirty()?
+                || !index.item_schema_is_verified(&backend.root)?
+            {
                 Self::rebuild_open_index(&backend.root, &mut index)?;
             }
             drop(index);
@@ -888,8 +893,9 @@ impl Backend for Fullfold {
         write_item_json(&located.dir, &item)?;
         {
             let db = self.db()?;
-            db.update_fields(&item, located.trashed)?;
+            // 先刷新正文/正文列再写可编辑字段，让合并搜索列用新正文而非旧缓存。
             db.update_article_body(&item.id, markdown)?;
+            db.update_fields(&item, located.trashed)?;
             let slots = crate::clip_images::article_image_slots(&item, Some(markdown));
             db.replace_clip_article_rows(&item.id, &slots)?;
         }
@@ -1181,10 +1187,11 @@ impl Backend for Fullfold {
         // 在拿到 write_guard 之前完成所有图片解码/下载，不阻塞其他读写操作。
         let referer = clean_option(Some(payload.source.url.as_str()));
         let mut resolved: HashMap<String, DownloadResult> = HashMap::new();
-        let mut resolved_live: HashMap<String, capture::LiveVideoBytes> = HashMap::new();
+        let mut resolved_live: HashMap<String, capture::LiveVideoResolution> = HashMap::new();
         for (idx, image) in payload.images.iter().enumerate() {
             let key = capture_image_key(idx, image);
-            if let Some(live) = capture::resolve_live_video(image, referer.as_deref()) {
+            let live = capture::resolve_live_video(image, referer.as_deref());
+            if !matches!(live, capture::LiveVideoResolution::NotRequested) {
                 resolved_live.insert(key.clone(), live);
             }
             if resolved.contains_key(&key) {
@@ -1513,34 +1520,73 @@ impl Backend for Fullfold {
     }
 
     fn trash(&self, ids: &[ItemId]) -> Result<()> {
-        let _guard = self.write_guard()?;
-        let trash = self.meta_dir.join("trash");
-        fs::create_dir_all(&trash)?;
-        for id in ids {
-            let located = self.locate(id)?;
-            if located.trashed {
-                continue;
-            }
-            let mut item = read_item_json(&located.dir)?;
-            set_deleted_at(&mut item, Some(now_ms()));
-            let target = trash.join(id);
-            if target.exists() {
-                return Err(CoreError::Corrupt(format!(
-                    "回收站已有同 ID 目录：{}",
-                    target.display()
-                )));
-            }
-            self.move_trash_item_locked(&located.dir, &target, &item, write_item_json)?;
+        let outcome = self.trash_outcome(ids)?;
+        if let Some(error) = outcome.error {
+            return Err(CoreError::Io(std::io::Error::other(error)));
         }
         Ok(())
     }
 
-    fn restore(&self, ids: &[ItemId]) -> Result<()> {
+    fn trash_outcome(&self, ids: &[ItemId]) -> Result<ItemOpOutcome> {
         let _guard = self.write_guard()?;
+        let trash = self.meta_dir.join("trash");
+        fs::create_dir_all(&trash)?;
+        let mut outcome = ItemOpOutcome::default();
         for id in ids {
-            self.restore_one_locked(id)?;
+            let result = (|| -> Result<bool> {
+                let located = self.locate(id)?;
+                if located.trashed {
+                    return Ok(false);
+                }
+                let mut item = read_item_json(&located.dir)?;
+                set_deleted_at(&mut item, Some(now_ms()));
+                let target = trash.join(id);
+                if target.exists() {
+                    return Err(CoreError::Corrupt(format!(
+                        "回收站已有同 ID 目录：{}",
+                        target.display()
+                    )));
+                }
+                self.move_trash_item_locked(&located.dir, &target, &item, write_item_json)?;
+                Ok(true)
+            })();
+            match result {
+                Ok(true) => outcome.succeeded.push(id.clone()),
+                Ok(false) => {}
+                Err(error) => {
+                    outcome.failed += 1;
+                    if outcome.error.is_none() {
+                        outcome.error = Some(error.to_string());
+                    }
+                }
+            }
+        }
+        Ok(outcome)
+    }
+
+    fn restore(&self, ids: &[ItemId]) -> Result<()> {
+        let outcome = self.restore_outcome(ids)?;
+        if let Some(error) = outcome.error {
+            return Err(CoreError::Io(std::io::Error::other(error)));
         }
         Ok(())
+    }
+
+    fn restore_outcome(&self, ids: &[ItemId]) -> Result<ItemOpOutcome> {
+        let _guard = self.write_guard()?;
+        let mut outcome = ItemOpOutcome::default();
+        for id in ids {
+            match self.restore_one_locked(id) {
+                Ok(()) => outcome.succeeded.push(id.clone()),
+                Err(error) => {
+                    outcome.failed += 1;
+                    if outcome.error.is_none() {
+                        outcome.error = Some(error.to_string());
+                    }
+                }
+            }
+        }
+        Ok(outcome)
     }
 
     fn purge(&self, ids: &[ItemId]) -> Result<usize> {
@@ -2043,7 +2089,7 @@ fn push_import_source(
         ImportSource::Paths(paths) => {
             for path in paths {
                 if path.is_dir() {
-                    collect_dir(&path, work);
+                    collect_dir(&path, work, failed);
                 } else if path.is_file() {
                     work.push(Work::File(path));
                 } else {
@@ -2563,6 +2609,7 @@ impl Fullfold {
             video_file: Some(video_rel.clone()),
             videos: vec![ItemVideo {
                 id: "v0".to_string(),
+                source_key: None,
                 page_url: String::new(),
                 media_url: None,
                 platform: String::new(),
@@ -2576,6 +2623,7 @@ impl Fullfold {
                 is_gif: false,
             }],
             cover: poster_rel.clone(),
+            cover_derived: false,
             inline_images: Vec::new(),
             image_widths: std::collections::BTreeMap::new(),
             site_icon: None,
@@ -2876,6 +2924,7 @@ impl Fullfold {
             video_file: None,
             videos: Vec::new(),
             cover: None,
+            cover_derived: false,
             inline_images: Vec::new(),
             image_widths: std::collections::BTreeMap::new(),
             site_icon: None,
@@ -2947,7 +2996,7 @@ impl Fullfold {
         &self,
         payload: &CapturePayload,
         resolved: &HashMap<String, DownloadResult>,
-        resolved_live: &HashMap<String, capture::LiveVideoBytes>,
+        resolved_live: &HashMap<String, capture::LiveVideoResolution>,
         progress: &mut dyn FnMut(ImportProgress),
     ) -> Result<CaptureReport> {
         let total = payload.images.len();
@@ -2974,9 +3023,15 @@ impl Fullfold {
                 .unwrap_or_else(|| Err("missing_image".to_string()));
             match outcome {
                 Ok(downloaded) => {
+                    let live_resolution = resolved_live.get(&key);
+                    let live_ready = live_resolution.and_then(|resolution| match resolution {
+                        capture::LiveVideoResolution::Ready(live) => Some(live),
+                        _ => None,
+                    });
                     let existing = self.db()?.find_by_sha(&downloaded.sha256)?;
+                    let mut main_saved = false;
                     if let Some(existing) = existing {
-                        let upgraded = if let Some(live) = resolved_live.get(&key) {
+                        let upgraded = if let Some(live) = live_ready {
                             self.upgrade_existing_live(
                                 &existing,
                                 LiveUpgradeSource::Bytes {
@@ -2991,7 +3046,10 @@ impl Fullfold {
                             Ok(true)
                         };
                         match upgraded {
-                            Ok(_) => report.duplicates += 1,
+                            Ok(upgraded) => {
+                                report.duplicates += 1;
+                                main_saved = upgraded;
+                            }
                             Err(error) => report.failed.push((image.url.clone(), reason(&error))),
                         }
                     } else {
@@ -2999,7 +3057,7 @@ impl Fullfold {
                             image,
                             &payload.source,
                             &downloaded,
-                            resolved_live.get(&key),
+                            live_ready,
                             &tags,
                             &folders,
                             &note,
@@ -3007,8 +3065,17 @@ impl Fullfold {
                             Ok(id) => {
                                 report.accepted += 1;
                                 report.items.push(id);
+                                main_saved = true;
                             }
                             Err(error) => report.failed.push((image.url.clone(), reason(&error))),
+                        }
+                    }
+                    if main_saved {
+                        if let Some(capture::LiveVideoResolution::Failed(reason)) = live_resolution
+                        {
+                            report
+                                .failed
+                                .push((image.url.clone(), format!("实况伴生视频未保存：{reason}")));
                         }
                     }
                 }
@@ -3089,6 +3156,7 @@ impl Fullfold {
             video_file: None,
             videos: Vec::new(),
             cover: None,
+            cover_derived: false,
             inline_images: Vec::new(),
             image_widths: std::collections::BTreeMap::new(),
             site_icon: None,
@@ -3234,8 +3302,15 @@ impl Fullfold {
             return Err(CoreError::Unsupported(format!("条目 {existing} 不是文章")));
         }
         let source_url = payload.source.url.trim();
-        let files = located.dir.join("files");
-        fs::create_dir_all(&files)?;
+        // 在同卷独立目录组装整套新资源（先复制旧文件，再覆盖本次抓到的资源），
+        // 全部校验通过后才以目录切换提交，失败/崩溃不会留下「新正文 + 旧快照」拼接体。
+        let stamp = crate::util::new_ulid();
+        let stage_root = located.dir.join(format!(".recapture-stage-{stamp}"));
+        let files = stage_root.join("files");
+        let _stage_guard = StageDirGuard {
+            path: stage_root.clone(),
+        };
+        crate::recapture::copy_tree(&located.dir.join("files"), &files)?;
         let mut report = CaptureReport::default();
         let mut mapping: HashMap<String, String> = HashMap::new();
         let mut cover: Option<(String, u32, u32, Vec<String>)> = None;
@@ -3299,30 +3374,25 @@ impl Fullfold {
                     let is_cover = image.role.eq_ignore_ascii_case("cover") && cover.is_none();
                     let (relative, original_rel) = captured_image_paths(is_cover, &downloaded);
                     if let Some(original_rel) = original_rel.as_deref() {
-                        let original_path = located.dir.join(original_rel);
-                        if !original_path.is_file() {
-                            atomic_write(&original_path, &downloaded.bytes)?;
-                        }
+                        let original_path = stage_root.join(original_rel);
+                        atomic_write(&original_path, &downloaded.bytes)?;
                     }
-                    let path = located.dir.join(&relative);
-                    if !path.is_file() {
-                        if original_rel.is_none() {
-                            rename_legacy_png_cover(
-                                &located.dir,
-                                item.cover.as_deref(),
-                                &relative,
-                                &downloaded,
-                            );
-                        }
-                        if !path.is_file() {
-                            let payload_bytes = downloaded
-                                .render
-                                .as_ref()
-                                .map(|render| render.png.as_slice())
-                                .unwrap_or(downloaded.bytes.as_slice());
-                            atomic_write(&path, payload_bytes)?;
-                        }
+                    if original_rel.is_none() {
+                        rename_legacy_png_cover(
+                            &stage_root,
+                            item.cover.as_deref(),
+                            &relative,
+                            &downloaded,
+                        );
                     }
+                    let path = stage_root.join(&relative);
+                    // 暂存区已复制旧文件；重抓拿到的新字节必须覆盖同名旧资源（如换封面）。
+                    let payload_bytes = downloaded
+                        .render
+                        .as_ref()
+                        .map(|render| render.png.as_slice())
+                        .unwrap_or(downloaded.bytes.as_slice());
+                    atomic_write(&path, payload_bytes)?;
                     let (display_w, display_h) = downloaded
                         .render
                         .as_ref()
@@ -3359,8 +3429,12 @@ impl Fullfold {
         });
         let rewritten = article::rewrite_markdown_urls(&article.markdown, &mapping);
         let rewritten = article::strip_markdown_image_urls(&rewritten, &dropped_images);
+        // 按稳定来源身份把本次视频对回旧条目 ID：命中的沿用旧 ID 与资源，
+        // 认不出的新视频分配不冲突的新 ID，未匹配的旧视频保留为旧版资源。
+        let (video_payloads, rewritten) =
+            remap_video_payload_ids(&item, &video_payloads, &rewritten);
         let mut prepared = prepare_videos(
-            &located.dir,
+            &stage_root,
             &video_payloads,
             source_url,
             &poster_bytes,
@@ -3435,26 +3509,44 @@ impl Fullfold {
         item.template = template;
         if let Some((relative, width, height, palette)) = cover {
             item.cover = Some(relative);
+            item.cover_derived = false;
             item.width = width;
             item.height = height;
             item.palette = palette;
             item.palette_version = palette::VERSION;
-        } else if item.cover.is_none()
+        } else if (item.cover.is_none() || item.cover_derived)
             && let Some(poster) = &prepared.first_poster
         {
-            // 文章本身没有配图封面：用第 1 个视频封面补列表卡片，视频封面仍独立。
-            let (relative, width, height, palette) = poster_as_cover(&located.dir, poster)?;
+            // 文章没有自有配图封面，或旧封面本来就是视频封面派生：用当前视频封面重建，
+            // 内容寻址的新文件与引用、尺寸、配色一起提交，绝不沿用旧字节。
+            let (relative, width, height, palette) = poster_as_cover(&stage_root, poster)?;
+            let previous_derived = item.cover.take();
             item.cover = Some(relative);
+            item.cover_derived = true;
             item.width = width;
             item.height = height;
             item.palette = palette;
             item.palette_version = palette::VERSION;
+            if let Some(previous) = previous_derived
+                && previous.starts_with("files/cover-")
+                && item.cover.as_deref() != Some(previous.as_str())
+            {
+                let _ = fs::remove_file(stage_root.join(previous));
+            }
         }
         item.failed_images = capture::unique_failed_image_urls(&report.failed);
         item.failed_images_dismissed = false;
-        if let Some(excerpt) = clean_option(payload.source.excerpt.as_deref()) {
-            item.excerpt = Some(excerpt);
-        }
+        // 摘要同样属于正文派生：载荷没给新摘要时按已提交的新正文重建，避免旧正文词留在搜索摘要。
+        let excerpt = clean_option(payload.source.excerpt.as_deref()).or_else(|| {
+            let text = if article.text.trim().is_empty() {
+                article::plain_text(&rewritten)
+            } else {
+                article.text.clone()
+            };
+            let excerpt = article::truncate_utf8(&text, 200).replace('\n', " ");
+            clean_option(Some(&excerpt))
+        });
+        item.excerpt = excerpt;
         item.sha256 = hex_lower(&Sha256::digest(article.markdown.as_bytes()));
         item.reading_min = if article.reading_min > 0 {
             article.reading_min
@@ -3493,16 +3585,25 @@ impl Fullfold {
             }
             item.videos = videos;
         }
-        // 调用方 save_capture 已持有写锁：这里不能再取一次（同进程互斥锁会死锁）。
-        let was_dirty = self.mark_dirty()?;
-        write_item_json(&located.dir, &item)?;
+        // 写入暂存 item.json 并校验整套资源，再一次性切换提交；同步保留完整上一版。
+        write_item_json(&stage_root, &item)?;
+        verify_staged_article(&stage_root, &item, &rewritten)?;
+        crate::recapture::commit_staged_article(
+            &self.root,
+            &located.dir,
+            &stage_root,
+            &stamp,
+            &item,
+        )?;
         {
             let db = self.db()?;
+            // 正文文件已整体替换：先从同一份已提交正文刷新正文列与 FTS，再写可编辑字段，
+            // 使合并搜索列与正文组都命中新内容、不再保留旧正文。
+            db.update_article_body(&item.id, &rewritten)?;
             db.update_fields(&item, false)?;
             let slots = crate::clip_images::article_image_slots(&item, Some(&rewritten));
             db.replace_clip_article_rows(&item.id, &slots)?;
         }
-        self.finish_mutation(was_dirty)?;
         progress(ImportProgress {
             done: 1,
             total: 1,
@@ -3641,12 +3742,16 @@ impl Fullfold {
                 self.capture_article_inner(payload, &resolved, &mut record, true)
             }
         };
-        let finish = self.finish_mutation(was_dirty);
+        // 失败时保留索引脏标记，下次维护打开会重建，绝不把半写入当干净。
+        let outcome = match result {
+            Ok(report) => self.finish_mutation(was_dirty).map(|()| report),
+            Err(error) => Err(error),
+        };
         drop(guard);
         for event in events {
             progress(event);
         }
-        result.and_then(|report| finish.map(|()| report))
+        outcome
     }
 
     fn capture_article(
@@ -3916,18 +4021,18 @@ impl Fullfold {
                 let excerpt = article::truncate_utf8(&text, 200).replace('\n', " ");
                 clean_option(Some(&excerpt))
             });
-            let (width, height, palette, cover_rel) = match &cover {
+            let (width, height, palette, cover_rel, cover_derived) = match &cover {
                 Some((relative, width, height, palette)) => {
-                    (*width, *height, palette.clone(), Some(relative.clone()))
+                    (*width, *height, palette.clone(), Some(relative.clone()), false)
                 }
                 None => match &prepared.first_poster {
                     // 文章本身没有配图封面：用第 1 个视频封面补列表卡片，视频封面仍独立。
                     Some(poster) => {
                         let (relative, width, height, palette) =
                             poster_as_cover(staging, poster)?;
-                        (width, height, palette, Some(relative))
+                        (width, height, palette, Some(relative), true)
                     }
-                    None => (0, 0, Vec::new(), None),
+                    None => (0, 0, Vec::new(), None, false),
                 },
             };
             // 内联 data 图的超限跳过只留在捕获报告里，不当成「外链图片未本地化」。
@@ -3979,6 +4084,7 @@ impl Fullfold {
                 video_file: None,
                 videos: prepared.videos,
                 cover: cover_rel,
+                cover_derived,
                 inline_images,
                 image_widths: std::collections::BTreeMap::new(),
                 site_icon,
@@ -4172,12 +4278,11 @@ fn prepare_videos(
         let poster = match poster {
             Some((poster, bytes)) => {
                 let path = dir.join(&poster.relative);
-                if !path.is_file() {
-                    if let Some(parent) = path.parent() {
-                        fs::create_dir_all(parent)?;
-                    }
-                    atomic_write(&path, &bytes)?;
+                if let Some(parent) = path.parent() {
+                    fs::create_dir_all(parent)?;
                 }
+                // 本次抓到的封面必须覆盖旧派生文件，避免「新尺寸配旧图」。
+                atomic_write(&path, &bytes)?;
                 markdown = article::rewrite_video_poster(&markdown, &id, &poster.relative);
                 Some(poster)
             }
@@ -4205,6 +4310,12 @@ fn prepare_videos(
         }
         videos.push(crate::api::ItemVideo {
             id,
+            source_key: payload
+                .source_key
+                .as_deref()
+                .map(str::trim)
+                .filter(|key| !key.is_empty())
+                .map(ToOwned::to_owned),
             page_url,
             media_url: payload.media_url.clone(),
             platform,
@@ -4227,6 +4338,99 @@ fn prepare_videos(
         first_poster,
         markdown,
     })
+}
+
+fn nonempty_trimmed(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|value| !value.is_empty())
+}
+
+fn video_identity_url(url: &str) -> String {
+    let url = url.trim();
+    let normalized = article::normalize_url(Some(url));
+    if normalized.is_empty() { url.to_string() } else { normalized }
+}
+
+/// 两个视频是否指向同一来源：优先稳定 source_key；旧条目没有 key 时回退规范化 media_url。
+/// 两边都没有可确认身份时返回 false，绝不按出场顺序猜测。
+fn video_identity_matches(payload: &crate::api::AttachedVideoPayload, existing: &crate::api::ItemVideo) -> bool {
+    if let (Some(a), Some(b)) = (
+        nonempty_trimmed(payload.source_key.as_deref()),
+        nonempty_trimmed(existing.source_key.as_deref()),
+    ) {
+        return a == b;
+    }
+    match (
+        nonempty_trimmed(payload.media_url.as_deref()),
+        nonempty_trimmed(existing.media_url.as_deref()),
+    ) {
+        (Some(a), Some(b)) => video_identity_url(a) == video_identity_url(b),
+        _ => false,
+    }
+}
+
+fn legacy_video_identity_matches(item: &ItemJson, video: &crate::api::ItemVideo) -> bool {
+    match (
+        nonempty_trimmed(video.media_url.as_deref()),
+        nonempty_trimmed(item.media_url.as_deref()),
+    ) {
+        (Some(a), Some(b)) => video_identity_url(a) == video_identity_url(b),
+        _ => false,
+    }
+}
+
+/// 为本次重抓的视频载荷分配条目内 ID：
+/// - 与旧视频按稳定身份匹配上的沿用旧 ID（文件、封面、video_notes 继续归属原视频）；
+/// - 未匹配的新视频若与任一旧 ID 冲突，分配新的 `vN`，并同步改写正文标签；
+/// - 未匹配的旧视频保持原 ID 与资源，由 carry_over 作为旧版资源保留。
+fn remap_video_payload_ids(
+    item: &ItemJson,
+    payloads: &[crate::api::AttachedVideoPayload],
+    markdown: &str,
+) -> (Vec<crate::api::AttachedVideoPayload>, String) {
+    if payloads.is_empty() {
+        return (Vec::new(), markdown.to_string());
+    }
+    let mut remapped = payloads.to_vec();
+    let mut used_existing = vec![false; item.videos.len()];
+    let mut used_ids: HashSet<String> = item.videos.iter().map(|video| video.id.clone()).collect();
+    let mut next_number = used_ids
+        .iter()
+        .filter_map(|id| id.strip_prefix('v').and_then(|rest| rest.parse::<usize>().ok()))
+        .max()
+        .unwrap_or(0)
+        + 1;
+    let mut id_mapping: HashMap<String, String> = HashMap::new();
+    for (index, payload) in remapped.iter_mut().enumerate() {
+        let original_id = payload.normalized_id(index);
+        let matched = item
+            .videos
+            .iter()
+            .enumerate()
+            .find(|(old_index, existing)| {
+                !used_existing[*old_index] && video_identity_matches(payload, existing)
+            })
+            .map(|(old_index, _)| old_index);
+        let assigned = if let Some(old_index) = matched {
+            used_existing[old_index] = true;
+            item.videos[old_index].id.clone()
+        } else if used_ids.contains(&original_id) {
+            let mut candidate = format!("v{next_number}");
+            while used_ids.contains(&candidate) {
+                next_number += 1;
+                candidate = format!("v{next_number}");
+            }
+            next_number += 1;
+            used_ids.insert(candidate.clone());
+            candidate
+        } else {
+            used_ids.insert(original_id.clone());
+            original_id.clone()
+        };
+        id_mapping.entry(original_id).or_insert_with(|| assigned.clone());
+        payload.id = Some(assigned);
+    }
+    let markdown = article::rewrite_video_ids(markdown, &id_mapping);
+    (remapped, markdown)
 }
 
 /// 强制重抓时把已有视频状态并进本次载荷：
@@ -4262,8 +4466,8 @@ fn carry_over_existing_videos(dir: &Path, item: &ItemJson, prepared: &mut Vec<cr
             }
             continue;
         }
-        // 旧单槽条目（没有 videos 数组）：把兼容槽的播放文件与封面帧迁给第一条视频。
-        if index == 0 && item.videos.is_empty() {
+        // 旧单槽条目（没有 videos 数组）：仅当稳定来源身份可确认时才把兼容槽资源迁给首条视频。
+        if index == 0 && item.videos.is_empty() && legacy_video_identity_matches(item, video) {
             if video.file.is_none() {
                 video.file = legacy_file.clone();
             }
@@ -4282,6 +4486,40 @@ fn carry_over_existing_videos(dir: &Path, item: &ItemJson, prepared: &mut Vec<cr
     }
 }
 
+/// 校验暂存目录里的整套文章资源：正文一致、元数据引用的文件全部存在且非空。
+fn verify_staged_article(dir: &Path, item: &ItemJson, rewritten: &str) -> Result<()> {
+    let content = fs::read_to_string(dir.join("files").join("content.md"))?;
+    if content.as_bytes() != rewritten.as_bytes() {
+        return Err(CoreError::Corrupt("重抓暂存正文校验失败".to_string()));
+    }
+    let mut refs: Vec<String> = Vec::new();
+    if let Some(path) = item.cover.as_deref() {
+        refs.push(path.to_string());
+    }
+    refs.extend(item.inline_images.iter().map(|image| image.path.clone()));
+    refs.extend(item.videos.iter().flat_map(|video| {
+        [video.poster.clone(), video.file.clone()]
+            .into_iter()
+            .flatten()
+    }));
+    refs.extend(item.site_icon.clone());
+    refs.extend(item.author_avatar.clone());
+    refs.extend(item.render.clone());
+    refs.extend(item.live_photo_video.clone());
+    for rel in refs {
+        let rel_path = Path::new(&rel);
+        let safe = !rel.trim().is_empty()
+            && !rel_path.is_absolute()
+            && rel_path
+                .components()
+                .all(|component| matches!(component, std::path::Component::Normal(_)));
+        if !safe || !dir.join(rel_path).is_file() {
+            return Err(CoreError::Corrupt(format!("重抓暂存资源缺失：{rel}")));
+        }
+    }
+    Ok(())
+}
+
 /// 文章无配图封面时，把第 1 个视频的封面复制一份到 `files/cover.<ext>` 供列表卡片。
 fn poster_as_cover(dir: &Path, poster: &VideoPoster) -> Result<(String, u32, u32, Vec<String>)> {
     let ext = poster
@@ -4290,13 +4528,13 @@ fn poster_as_cover(dir: &Path, poster: &VideoPoster) -> Result<(String, u32, u32
         .map(|(_, ext)| ext)
         .filter(|ext| !ext.is_empty())
         .unwrap_or("jpg");
-    let relative = format!("files/cover.{ext}");
     let source = dir.join(&poster.relative);
+    let bytes = fs::read(&source)?;
+    // 派生文件名绑定当前封面字节：不同封面不会复用旧文件，尺寸/配色永远对应当前图像。
+    let digest = hex_lower(&Sha256::digest(&bytes));
+    let relative = format!("files/cover-{}.{ext}", &digest[..12]);
     let target = dir.join(&relative);
-    if !target.is_file() {
-        let bytes = fs::read(&source)?;
-        atomic_write(&target, &bytes)?;
-    }
+    atomic_write(&target, &bytes)?;
     Ok((relative, poster.width, poster.height, poster.palette.clone()))
 }
 
@@ -4344,6 +4582,12 @@ fn attach_video_metadata(
             .enumerate()
             .map(|(index, payload)| crate::api::ItemVideo {
                 id: payload.normalized_id(index),
+                source_key: payload
+                    .source_key
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|key| !key.is_empty())
+                    .map(ToOwned::to_owned),
                 page_url: payload.page_url.trim().to_string(),
                 media_url: payload.media_url.clone(),
                 platform: payload
@@ -4637,12 +4881,23 @@ fn is_known_unsupported(ext: &str) -> bool {
     )
 }
 
-fn collect_dir(dir: &Path, work: &mut Vec<Work>) {
-    for entry in walkdir::WalkDir::new(dir)
-        .follow_links(false)
-        .into_iter()
-        .filter_map(|entry| entry.ok())
-    {
+fn collect_dir(dir: &Path, work: &mut Vec<Work>, failed: &mut Vec<(String, String)>) {
+    for entry in walkdir::WalkDir::new(dir).follow_links(false) {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                let path = error
+                    .path()
+                    .map(|path| path.display().to_string())
+                    .unwrap_or_else(|| dir.display().to_string());
+                let detail = error
+                    .io_error()
+                    .map(|io| io.to_string())
+                    .unwrap_or_else(|| error.to_string());
+                failed.push((path, format!("无法访问目录或文件：{detail}")));
+                continue;
+            }
+        };
         if !entry.file_type().is_file() {
             continue;
         }
@@ -4910,6 +5165,17 @@ fn estimate_reading_min(text: &str) -> u32 {
 }
 
 type DownloadResult = std::result::Result<capture::DownloadedImage, String>;
+
+/// 未提交的重抓暂存目录守卫：任何提前返回都会清掉半成品，绝不留在条目目录里。
+struct StageDirGuard {
+    path: PathBuf,
+}
+
+impl Drop for StageDirGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
 
 /// 计算文章配图的落盘路径：`(展示/正文引用路径, 需要另存的原件路径)`。
 ///

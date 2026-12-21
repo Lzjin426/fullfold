@@ -6,8 +6,8 @@ use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 
 use fullfold_core::{
-    Backend, CaptureImage, CaptureKind, CapturePayload, CaptureSource, Filter, Fullfold, ImportSource,
-    ItemKind, Sort, MAX_LIVE_VIDEO_BYTES,
+    Backend, CaptureImage, CaptureKind, CapturePayload, CaptureSource, Filter, Fullfold, ImageNote,
+    ImportSource, ItemKind, Patch, Sort, VideoNote, MAX_LIVE_VIDEO_BYTES,
 };
 use image::codecs::png::PngEncoder;
 use image::{ExtendedColorType, ImageEncoder};
@@ -192,10 +192,45 @@ fn capture_image_with_broken_live_video_degrades_to_static() {
     };
     let report = lib.save_capture(&payload, &mut |_| {}).unwrap();
     assert_eq!(report.accepted, 1);
+    assert!(
+        report
+            .failed
+            .iter()
+            .any(|(url, reason)| url == "https://example.com/static.png"
+                && reason.contains("实况伴生视频未保存")),
+        "伴生视频失败必须作为部分失败可见：{:?}",
+        report.failed
+    );
     let page = lib.query(&Filter::default(), Sort::AddedDesc, 0, 10).unwrap();
     assert_eq!(page.total, 1);
     assert!(!page.items[0].is_live_photo);
     assert!(page.items[0].live_photo_video.is_none());
+
+    // 同一张静态图重试时带上有效伴生视频：命中去重并原地补齐实况媒体，不新增条目。
+    let retry = CapturePayload {
+        kind: CaptureKind::Images,
+        source: CaptureSource::default(),
+        images: vec![CaptureImage {
+            url: "https://example.com/static.png".into(),
+            data_base64: Some(format!("data:image/png;base64,{}", base64(&png_bytes))),
+            live_video_data_base64: Some(format!(
+                "data:video/quicktime;base64,{}",
+                base64(b"RETRY-LIVE-MOV")
+            )),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let report = lib.save_capture(&retry, &mut |_| {}).unwrap();
+    assert_eq!(report.duplicates, 1);
+    assert!(report.failed.is_empty(), "failed={:?}", report.failed);
+    let page = lib.query(&Filter::default(), Sort::AddedDesc, 0, 10).unwrap();
+    assert_eq!(page.total, 1, "重试补齐伴生视频不得新建条目");
+    assert!(page.items[0].is_live_photo);
+    assert_eq!(page.items[0].live_photo_video.as_deref(), Some("files/live.mov"));
+    let item = lib.item(&page.items[0].id).unwrap();
+    let dir = item_dir_of(&lib.original_path(&item.id).unwrap());
+    assert_eq!(fs::read(dir.join("files/live.mov")).unwrap(), b"RETRY-LIVE-MOV");
 }
 
 #[test]
@@ -476,6 +511,157 @@ fn legacy_migration_does_not_overwrite_different_existing_companion_file() {
     let page = lib.query(&Filter::default(), Sort::AddedDesc, 0, 10).unwrap();
     assert_eq!(page.total, 1);
     assert!(page.items[0].is_live_photo);
+}
+
+#[test]
+fn legacy_split_migration_preserves_all_notes_video_variants_and_recovery_record() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("lib");
+    let source = "apple-photo://LEGACY/NOTES/L0/001";
+    let video_a = tmp.path().join("a.mov");
+    let video_b = tmp.path().join("b.mov");
+    write_mov(&video_a, b"LEGACY-MOV-A");
+    write_mov(&video_b, b"LEGACY-MOV-B-DIFFERENT");
+
+    let (image_id, video_a_id, video_b_id) = {
+        let lib = Fullfold::open(&root).unwrap();
+        let image = lib
+            .import(
+                vec![ImportSource::Bytes {
+                    bytes: png([10, 20, 30, 255]),
+                    filename: "IMG_NOTES.jpg".into(),
+                }
+                .with_source_path(source)],
+                &mut |_| {},
+            )
+            .unwrap();
+        let image_id = image.imported_ids[0].clone();
+        lib.patch(
+            &image_id,
+            &Patch {
+                note: Some("图片备注".into()),
+                image_notes: Some(vec![ImageNote {
+                    id: "mn_img".into(),
+                    x: 0.5,
+                    y: 0.5,
+                    text: "图片上的标注".into(),
+                    created_at: 1,
+                    updated_at: 0,
+                }]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let video_a_item = lib
+            .import(
+                vec![ImportSource::LocalVideo {
+                    path: video_a.clone(),
+                    filename: "IMG_NOTES.mov".into(),
+                    poster: None,
+                    duration_ms: 1200,
+                    width: 640,
+                    height: 480,
+                }
+                .with_source_path(format!("{source}#live-video"))],
+                &mut |_| {},
+            )
+            .unwrap();
+        let video_a_id = video_a_item.imported_ids[0].clone();
+        lib.patch(
+            &video_a_id,
+            &Patch {
+                note: Some("视频备注一".into()),
+                video_notes: Some(vec![VideoNote {
+                    id: "mn_vid_a".into(),
+                    video_id: "v0".into(),
+                    at_ms: 100,
+                    text: "视频一笔记".into(),
+                    created_at: 1,
+                    updated_at: 0,
+                }]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let video_b_item = lib
+            .import(
+                vec![ImportSource::LocalVideo {
+                    path: video_b.clone(),
+                    filename: "IMG_NOTES-2.mov".into(),
+                    poster: None,
+                    duration_ms: 2400,
+                    width: 640,
+                    height: 480,
+                }
+                .with_source_path(format!("{source}#live-video"))],
+                &mut |_| {},
+            )
+            .unwrap();
+        let video_b_id = video_b_item.imported_ids[0].clone();
+        lib.patch(
+            &video_b_id,
+            &Patch {
+                note: Some("视频备注二".into()),
+                video_notes: Some(vec![VideoNote {
+                    id: "mn_vid_b".into(),
+                    video_id: "v0".into(),
+                    at_ms: 200,
+                    text: "视频二笔记".into(),
+                    created_at: 2,
+                    updated_at: 0,
+                }]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        (image_id, video_a_id, video_b_id)
+    };
+
+    let lib = Fullfold::open(&root).unwrap();
+    let page = lib.query(&Filter::default(), Sort::AddedDesc, 0, 20).unwrap();
+    assert_eq!(page.total, 1, "两条旧视频都应合并且不丢数据");
+    let live = lib.item(&image_id).unwrap();
+    assert!(live.is_live_photo);
+    let note = live.note.clone();
+    assert!(note.contains("图片备注"), "{note}");
+    assert!(note.contains("视频备注一"), "旧视频备注不能丢：{note}");
+    assert!(note.contains("视频备注二"), "多条旧视频备注不能丢：{note}");
+    assert_eq!(
+        live.image_notes.iter().map(|n| n.text.as_str()).collect::<Vec<_>>(),
+        vec!["图片上的标注"]
+    );
+    assert!(live.video_notes.iter().any(|n| n.text == "视频一笔记"));
+    assert!(live.video_notes.iter().any(|n| n.text == "视频二笔记"));
+    let dir = item_dir_of(&lib.original_path(&image_id).unwrap());
+    assert!(dir.join("files/live.mov").is_file());
+    let recovered = root.join(".fullfold/backups");
+    let recovery_dir = fs::read_dir(&recovered)
+        .unwrap()
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.path())
+        .find(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("live-photo-migration-"))
+        })
+        .expect("应建立完整的可恢复区");
+    let record: serde_json::Value =
+        serde_json::from_slice(&fs::read(recovery_dir.join("record.json")).unwrap()).unwrap();
+    let conflicts = record["entries"][0]["conflicts"].as_array().unwrap();
+    assert!(
+        conflicts.iter().any(|value| value.as_str().unwrap_or("").contains("字节与伴生版本不同")),
+        "不同字节的旧视频必须记为冲突：{record}"
+    );
+    for (id, expected) in [(&video_a_id, b"LEGACY-MOV-A".as_slice()), (&video_b_id, b"LEGACY-MOV-B-DIFFERENT".as_slice())] {
+        let moved = recovery_dir.join("legacy").join(id);
+        assert!(moved.join("item.json").is_file(), "旧条目 JSON 必须完整保留：{}", moved.display());
+        assert_eq!(fs::read(moved.join("files/original.mov")).unwrap(), expected);
+    }
+    assert_eq!(
+        fs::read(dir.join("files/live.mov")).unwrap(),
+        b"LEGACY-MOV-A",
+        "伴生视频取第一条可用旧视频"
+    );
 }
 
 #[test]

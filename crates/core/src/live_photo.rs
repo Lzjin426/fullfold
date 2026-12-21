@@ -219,13 +219,21 @@ pub(crate) fn store_live_video_bytes(dir: &Path, bytes: &[u8], ext: &str) -> Res
     Ok(rel)
 }
 
+struct LegacyVideoEntry {
+    id: String,
+    dir: PathBuf,
+    item: ItemJson,
+    companion: Option<(PathBuf, String)>,
+}
+
 struct LiveMigrationWork {
     image_dir: PathBuf,
     image: ItemJson,
+    original_item_bytes: Vec<u8>,
     needs_copy: bool,
-    needs_write: bool,
     source_video: Option<(PathBuf, String)>,
-    legacy_dirs: Vec<PathBuf>,
+    legacy: Vec<LegacyVideoEntry>,
+    conflicts: Vec<String>,
 }
 
 /// 迁移统计：返回需要重建索引的变更/残留数；0 表示无需迁移且索引一致。
@@ -268,6 +276,10 @@ pub(crate) fn migrate_split_live_photos(
     let mut work: Vec<LiveMigrationWork> = Vec::new();
     for (local_id, image_candidate) in &images_by_id {
         let image_dir = item_dir(root, image_candidate.added_at, &image_candidate.id);
+        let Ok(original_item_bytes) = fs::read(image_dir.join("item.json")) else {
+            stale_index = true;
+            continue;
+        };
         let Ok(mut image_item) = read_item_json(&image_dir) else {
             stale_index = true;
             continue;
@@ -287,9 +299,7 @@ pub(crate) fn migrate_split_live_photos(
         let Some(video_candidates) = videos_by_id.get(*local_id) else {
             continue;
         };
-        let mut legacy_items: Vec<ItemJson> = Vec::new();
-        let mut legacy_dirs: Vec<PathBuf> = Vec::new();
-        let mut source_video: Option<(PathBuf, String)> = None;
+        let mut legacy: Vec<LegacyVideoEntry> = Vec::new();
         for video in video_candidates {
             let video_dir = item_dir(root, video.added_at, &video.id);
             let Ok(video_item) = read_item_json(&video_dir) else {
@@ -303,46 +313,83 @@ pub(crate) fn migrate_split_live_photos(
             {
                 continue;
             }
-            if source_video.is_none() {
-                source_video = find_companion_video_path(&video_dir, &video_item);
-            }
-            legacy_dirs.push(video_dir);
-            legacy_items.push(video_item);
+            let companion = find_companion_video_path(&video_dir, &video_item);
+            legacy.push(LegacyVideoEntry {
+                id: video.id.clone(),
+                dir: video_dir,
+                item: video_item,
+                companion,
+            });
+        }
+        if legacy.is_empty() {
+            continue;
+        }
+
+        // 每个旧视频条目的用户信息全部合并；冲突不丢弃，保留在迁移记录与可恢复区。
+        let mut conflicts: Vec<String> = Vec::new();
+        for entry in &legacy {
+            merge_companion_metadata(&mut image_item, &entry.item);
         }
 
         let already_live = image_item.is_live_photo
             && existing_live_companion(&image_dir, &image_item).is_some();
-        let needs_copy = !already_live;
-        if needs_copy && source_video.is_none() {
+        let source_video = if already_live {
+            existing_live_companion(&image_dir, &image_item).map(|(_, path)| (path, String::new()))
+        } else {
+            legacy
+                .iter()
+                .find_map(|entry| entry.companion.clone())
+        };
+        if !already_live && source_video.is_none() {
             // 缺少可恢复的伴生视频：保留静态图、旧视频条目与全部文件原样，不丢用户数据。
             continue;
         }
-        let mut merged_changed = false;
-        for video_item in &legacy_items {
-            merged_changed |= merge_companion_metadata(&mut image_item, video_item);
-        }
-        let needs_write = needs_copy || merged_changed;
-        if !needs_write && legacy_dirs.is_empty() {
-            continue;
+        // 按内容比对旧视频：与选作伴生的版本不同的一律记为冲突（仍完整保留在可恢复区）。
+        if let Some((chosen, _)) = &source_video {
+            for entry in &legacy {
+                if let Some((path, _)) = &entry.companion {
+                    if !same_file_content(chosen, path) {
+                        conflicts.push(format!(
+                            "旧视频条目 {} 的字节与伴生版本不同，原条目已保留在可恢复区",
+                            entry.id
+                        ));
+                    }
+                } else {
+                    conflicts.push(format!(
+                        "旧视频条目 {} 缺少可读取的视频文件，原条目已保留在可恢复区",
+                        entry.id
+                    ));
+                }
+            }
         }
         work.push(LiveMigrationWork {
             image_dir,
             image: image_item,
-            needs_copy,
-            needs_write,
+            original_item_bytes,
+            needs_copy: !already_live,
             source_video,
-            legacy_dirs,
+            legacy,
+            conflicts,
         });
     }
     if work.is_empty() {
         return Ok(usize::from(stale_index));
     }
 
-    // 2) 迁移前自动备份索引（在任何真相源改动之前，只做一次）。
+    // 2) 迁移前自动备份索引，并建立可恢复区与迁移记录（记录可重跑/恢复）。
     backup_index(root)?;
+    let recovery = create_recovery_dir(root)?;
+    let record_path = recovery.join("record.json");
+    let mut record_entries: Vec<serde_json::Value> = Vec::new();
+    write_migration_record(&record_path, &record_entries)?;
 
-    // 3) 逐对流式合并：先复制伴生视频并写回静态图 item.json，成功后再移除旧视频条目目录。
+    // 3) 逐对合并：先留好旧 item.json 与旧视频完整目录，复制伴生视频并写回静态图 item.json；
+    //    校验写入成功后才把旧视频条目整体移入可恢复区（绝不直接删除）。
+    let mut migrated = false;
     for mut item in work {
+        let backup_item_dir = recovery.join("images").join(&item.image.id);
+        fs::create_dir_all(&backup_item_dir)?;
+        atomic_write(&backup_item_dir.join("item.json"), &item.original_item_bytes)?;
         if item.needs_copy {
             let (source_path, ext) = item
                 .source_video
@@ -351,18 +398,78 @@ pub(crate) fn migrate_split_live_photos(
             let rel = store_live_video_file(&item.image_dir, source_path, ext)?;
             item.image.is_live_photo = true;
             item.image.live_photo_video = Some(rel);
-            write_item_json(&item.image_dir, &item.image)?;
-        } else if item.needs_write {
-            write_item_json(&item.image_dir, &item.image)?;
         }
-        for dir in &item.legacy_dirs {
-            if dir.exists() {
-                fs::remove_dir_all(dir)?;
+        write_item_json(&item.image_dir, &item.image)?;
+        // 校验：回读 item.json 与磁盘伴生文件确实一致、非空、可播放来源仍在。
+        let verified = read_item_json(&item.image_dir).ok().is_some_and(|saved| {
+            saved.is_live_photo
+                && existing_live_companion(&item.image_dir, &saved).is_some_and(
+                    |(_, companion)| {
+                        item.source_video
+                            .as_ref()
+                            .is_none_or(|(source, _)| same_file_content(source, &companion))
+                    },
+                )
+        });
+        if !verified {
+            return Err(CoreError::Corrupt(format!(
+                "实况迁移校验失败：{}",
+                item.image_dir.display()
+            )));
+        }
+        let mut moved = Vec::new();
+        for entry in &item.legacy {
+            let target = recovery.join("legacy").join(&entry.id);
+            if entry.dir.exists() && !target.exists() {
+                if let Some(parent) = target.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                crate::util::move_dir(&entry.dir, &target)?;
             }
+            moved.push(serde_json::json!({
+                "id": entry.id,
+                "recovered_dir": format!("legacy/{}", entry.id),
+            }));
+        }
+        record_entries.push(serde_json::json!({
+            "image_id": item.image.id,
+            "companion": item.image.live_photo_video,
+            "moved_legacy": moved,
+            "conflicts": item.conflicts,
+        }));
+        write_migration_record(&record_path, &record_entries)?;
+        migrated = true;
+    }
+    Ok(usize::from(migrated || stale_index).max(1))
+}
+
+fn create_recovery_dir(root: &Path) -> Result<PathBuf> {
+    let backups = meta_dir(root).join("backups");
+    fs::create_dir_all(&backups)?;
+    let stamp = now_ms();
+    for seq in 0..1000u32 {
+        let name = if seq == 0 {
+            format!("live-photo-migration-{stamp}")
+        } else {
+            format!("live-photo-migration-{stamp}-{seq}")
+        };
+        let dir = backups.join(name);
+        match fs::create_dir(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error.into()),
         }
     }
-    // 已逐对流式合并并移除旧条目：返回正数以触发索引重建（清理旧视频行/刷新 live 摘要）。
-    Ok(1)
+    Err(CoreError::Io(io::Error::other("无法创建实况迁移恢复目录")))
+}
+
+fn write_migration_record(path: &Path, entries: &[serde_json::Value]) -> Result<()> {
+    let value = serde_json::json!({
+        "version": 1,
+        "updated_at_ms": now_ms(),
+        "entries": entries,
+    });
+    crate::util::atomic_write_json(path, &value)
 }
 
 /// 读取旧伴生视频条目里的视频文件路径与扩展名（只看元数据，不读内容）。
@@ -409,7 +516,9 @@ fn find_companion_video_path(video_dir: &Path, video_item: &ItemJson) -> Option<
     None
 }
 
-/// 合并旧伴生视频条目上可能存在的用户元数据，避免迁移丢信息（标签/文件夹/收藏/评分/备注/笔记）。
+/// 合并旧伴生视频条目上可能存在的用户元数据，避免迁移丢信息
+/// （标签/文件夹/收藏/评分/备注/笔记）。两边都有的文字不互相覆盖：备注追加保留，
+/// 笔记按身份合并，同 ID 但内容不同的历史笔记换新 ID 一并保留。
 fn merge_companion_metadata(image: &mut ItemJson, video: &ItemJson) -> bool {
     let mut changed = false;
     for tag in &video.tags {
@@ -428,21 +537,59 @@ fn merge_companion_metadata(image: &mut ItemJson, video: &ItemJson) -> bool {
         image.favorite = true;
         changed = true;
     }
-    if image.note.trim().is_empty() && !video.note.trim().is_empty() {
-        image.note = video.note.clone();
+    let video_note = video.note.trim();
+    if !video_note.is_empty() && !image.note.contains(video_note) {
+        if image.note.trim().is_empty() {
+            image.note = video.note.clone();
+        } else {
+            image.note.push_str("\n\n");
+            image.note.push_str(video_note);
+        }
         changed = true;
     }
     if video.rating > image.rating {
         image.rating = video.rating;
         changed = true;
     }
-    if image.image_notes.is_empty() && !video.image_notes.is_empty() {
-        image.image_notes = video.image_notes.clone();
+    if video.duration_ms > 0 && image.duration_ms == 0 {
+        image.duration_ms = video.duration_ms;
         changed = true;
     }
-    if image.video_notes.is_empty() && !video.video_notes.is_empty() {
-        image.video_notes = video.video_notes.clone();
-        changed = true;
+    for note in &video.image_notes {
+        if note.text.trim().is_empty() {
+            continue;
+        }
+        if !image.image_notes.iter().any(|existing| existing == note) {
+            let mut merged = note.clone();
+            if merged.id.trim().is_empty()
+                || image
+                    .image_notes
+                    .iter()
+                    .any(|existing| existing.id == merged.id)
+            {
+                merged.id = format!("mn_{}", new_ulid());
+            }
+            image.image_notes.push(merged);
+            changed = true;
+        }
+    }
+    for note in &video.video_notes {
+        if note.text.trim().is_empty() {
+            continue;
+        }
+        if !image.video_notes.iter().any(|existing| existing == note) {
+            let mut merged = note.clone();
+            if merged.id.trim().is_empty()
+                || image
+                    .video_notes
+                    .iter()
+                    .any(|existing| existing.id == merged.id)
+            {
+                merged.id = format!("mn_{}", new_ulid());
+            }
+            image.video_notes.push(merged);
+            changed = true;
+        }
     }
     for source in &video.sources {
         if !image.sources.contains(source) {

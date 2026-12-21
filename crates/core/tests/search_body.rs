@@ -354,3 +354,111 @@ fn empty_query_returns_no_groups() {
     assert_eq!(groups.title_total, 0);
     assert_eq!(groups.body_total, 0);
 }
+
+#[test]
+fn recapture_overwrite_rebuilds_full_text_search_from_committed_body() {
+    let tmp = tempfile::tempdir().unwrap();
+    let library = tmp.path().join("library");
+    let backend = Fullfold::open(&library).unwrap();
+    let id = capture_article(
+        &backend,
+        "旧标题",
+        "https://example.com/recapture-search",
+        "# 旧标题\n\n旧正文提到旧潮汐与灯塔。",
+    );
+    while backend.backfill_body_step(10).unwrap() > 0 {}
+    assert_eq!(query_ids(&backend, "旧潮汐", None), vec![id.clone()]);
+
+    let payload = CapturePayload {
+        video: None,
+        videos: Vec::new(),
+        refresh: true,
+        kind: CaptureKind::Article,
+        source: CaptureSource {
+            url: "https://example.com/recapture-search".to_string(),
+            title: "新标题".to_string(),
+            site: "example.com".to_string(),
+            author: Some("作者".to_string()),
+            published_at: None,
+            excerpt: None,
+        },
+        images: Vec::new(),
+        article: Some(CaptureArticle {
+            markdown: "# 新标题\n\n新正文提到珊瑚礁与海流。".to_string(),
+            html: String::new(),
+            text: String::new(),
+            reading_min: 1,
+            template: None,
+        }),
+        tags: Vec::new(),
+        folders: Vec::new(),
+        note: String::new(),
+        site_icon: None,
+        author_avatar: None,
+    };
+    let report = backend
+        .apply_article_recapture(
+            &id,
+            &payload,
+            fullfold_core::recapture::RecaptureChoice::Overwrite,
+            &mut |_| {},
+        )
+        .unwrap();
+    assert_eq!(report.items, vec![id.clone()]);
+    assert!(query_ids(&backend, "旧潮汐", None).is_empty(), "旧正文关键词不得再命中");
+    assert_eq!(query_ids(&backend, "珊瑚礁", None), vec![id.clone()]);
+    let groups = backend.search_groups("珊瑚礁", None, 10).unwrap();
+    assert_eq!(groups.body_total, 1);
+    assert_eq!(groups.body_hits[0].id, id);
+    let groups = backend.search_groups("旧潮汐", None, 10).unwrap();
+    assert_eq!(groups.body_total, 0);
+    assert_eq!(groups.title_total, 0);
+}
+
+#[test]
+fn interrupted_recapture_swap_rolls_back_uncommitted_new_files_on_open() {
+    use std::fs;
+    let tmp = tempfile::tempdir().unwrap();
+    let library = tmp.path().join("library");
+    let backend = Fullfold::open(&library).unwrap();
+    let id = capture_article(
+        &backend,
+        "中断恢复",
+        "https://example.com/interrupted",
+        "# 中断恢复\n\n原始正文一直完整。",
+    );
+    let original = backend.original_path(&id).unwrap();
+    let item_dir = original.parent().unwrap().parent().unwrap().to_path_buf();
+    let files = item_dir.join("files");
+    let old_content = fs::read_to_string(files.join("content.md")).unwrap();
+    let item_json = fs::read_to_string(item_dir.join("item.json")).unwrap();
+    let added_at = backend.item(&id).unwrap().added_at;
+    let stamp = "teststamp";
+    let prev = item_dir.join(format!(".recapture-prev-{stamp}"));
+    drop(backend);
+
+    // 模拟：旧 files 已改名到 prev，新 files 已就位，但 item.json 还未替换时崩溃。
+    fs::rename(&files, &prev).unwrap();
+    fs::create_dir_all(files.join("inline")).unwrap();
+    fs::write(files.join("content.md"), "# 中断恢复\n\n半套新正文。").unwrap();
+    assert_eq!(fs::read_to_string(item_dir.join("item.json")).unwrap(), item_json);
+    fs::write(
+        library.join(".fullfold/recapture.journal"),
+        serde_json::json!({
+            "format": 1,
+            "item_id": id,
+            "added_at": added_at,
+            "stamp": stamp,
+        })
+        .to_string(),
+    )
+    .unwrap();
+    // 重新打开：应回滚到完整上一版，不能留下半套新正文。
+    let reopened = Fullfold::open(&library).unwrap();
+    let path = reopened.original_path(&id).unwrap();
+    let content = fs::read_to_string(path.parent().unwrap().parent().unwrap().join("files/content.md")).unwrap();
+    assert_eq!(content, old_content);
+    assert!(!item_dir.join(format!(".recapture-prev-{stamp}")).exists());
+    // 清理测试里写坏的 journal（added_at 非法会被拒绝并忽略）。
+    let _ = fs::remove_file(library.join(".fullfold/recapture.journal"));
+}

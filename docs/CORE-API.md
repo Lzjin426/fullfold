@@ -30,6 +30,10 @@
 - 媒体标注：`item.json` 可选字段 `image_notes[]` / `video_notes[]`（`ImageNote` / `VideoNote`，缺省按空表读取、空表省略写入，不提升条目 schema 版本）。图片标注的 `x` / `y` 是相对原图显示矩形的归一化比例（限制在 `0.01..=0.99`）；视频笔记按 `video_id`（空值归 `v0`）与 `at_ms` 定位并稳定排序。`Patch.image_notes` / `Patch.video_notes` 仅整体替换对应字段（`None` 不改）。读取历史 `item.json` 与任何无关 Patch 都原样保留超限记录（不截断、不改写、不丢弃），因此读取不会套用规范化上限；800 字与每类 200 条上限只校验新增或修改后的输入：变更记录去首尾空白并拒绝空文本/超 800 字，新增时若最终条数超过 200 直接拒绝且绝不截断旧记录，历史超限列表允许纯删除清理、编辑已有记录保留其余全部记录并补齐/去重新 ID。保存/删除/撤销恢复在后端绑定资料库代次与目标，读取最新权威条目只改所属媒体字段；写盘只更新 `item.json` 与派生索引，不改原件/视频文件；未知同级字段（如其它版本的 `rating` 或出处）重写时原样保留；标注文字进入全文搜索索引且删除索引后可重建。
 - 正文搜索副表（P2）：`items_fts_body`（FTS5 trigram，只收文章正文）+ `body_rows`（item_id → FTS rowid 映射，按 id 删除走 rowid 避免全表扫描）。老 `items_fts` 不动、不提升 schema 版本；旧库打开后由 `backfill_body_step` 后台分批回填（每批 ≤limit，游标 `body_backfill_cursor` 落库，进程退出天然续跑，游标到尾写 `body_backfill_done`）。回填期间旧搜索照常可用，正文组逐步补齐；重建索引（rescan）清空副表并重置游标/完成标记。`search_groups(text, scope, per_group)` 仅供全局搜索面板：标题组=标题/备注/文件名/链接/作者/标签命中（文章的摘要属于正文，不算元数据；视频/图片的摘要仍算），正文组=3 字以上词在正文命中且元数据未全命中，`snippet` 用 `\u{1}`…`\u{2}` 标记命中词、按 bm25 排序；2 字正文命中不进正文组（保持 P1 就地查询语义）。
 
+- 回收站/恢复批量操作：`Backend::trash_outcome` / `restore_outcome` 返回逐项 `ItemOpOutcome { succeeded, failed, error }`；部分失败保留已完成项，`trash` / `restore` 仍以首个错误返回。界面只按逐项回包驱动成功提示与撤销栈。
+- 重抓与并发身份：前台确认/提交携带图库身份、请求号与条目版本指纹；后台落盘前复核仍在同一图库且条目版本未变。重抓提交使用完整 staging + journal 原子切换（详见 `FORMAT.md` 第 12 节），索引在提交后重建。
+- 捕获载荷与视频：`AttachedVideoPayload` / `ItemVideo` 可带稳定 `source_key`；视频秒存/桥接请求只有在落盘完成后才返回成功，失败不伪装成功。
+
 ## 源码导航
 
 | 需求 | 位置 |
