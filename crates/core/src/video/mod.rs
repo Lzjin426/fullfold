@@ -172,6 +172,10 @@ pub struct VideoDownloadSummary {
     pub height: u32,
     /// 播放文件绝对路径。
     pub path: PathBuf,
+    /// 下载后生效的视频专属封面相对路径（`files/videos/<vid>.jpg|webp` 等；文件实际存在才有值）。
+    pub poster: Option<String>,
+    /// 下载后条目列表封面相对路径（实际文件存在；已有文章配图封面保持不变）。
+    pub cover: Option<String>,
 }
 
 /// 视频业务错误：界面按类型给出不同提示与重试入口。
@@ -661,6 +665,7 @@ impl Fullfold {
             } else {
                 String::new()
             };
+            let (poster_rel, cover_rel) = download_poster_metadata(&located.dir, &item, &target.id);
             return Ok(VideoDownloadSummary {
                 video_id: target.id.clone(),
                 already_ready: true,
@@ -674,6 +679,8 @@ impl Fullfold {
                 width: target.width,
                 height: target.height,
                 path: target_path,
+                poster: poster_rel,
+                cover: cover_rel,
             });
         }
         let page_url = target.page_url.trim().to_string();
@@ -702,8 +709,11 @@ impl Fullfold {
         let files_dir = located.dir.join("files");
         std::fs::create_dir_all(&files_dir)
             .map_err(|error| VideoError::Other(format!("创建 files 目录失败：{error}")))?;
-        let poster_missing = target.poster.as_deref()
-            .is_none_or(|poster| !located.dir.join(poster).is_file());
+        let poster_missing = target
+            .poster
+            .as_deref()
+            .map(|poster| located.dir.join(poster))
+            .is_none_or(|path| !poster_file_usable(&path));
         if !legacy_slot || poster_missing {
             std::fs::create_dir_all(files_dir.join("videos"))
                 .map_err(|error| VideoError::Other(format!("创建视频目录失败：{error}")))?;
@@ -750,8 +760,23 @@ impl Fullfold {
             } else {
                 String::new()
             };
+            let known_duration_ms = if downloaded.info.duration_ms > 0 {
+                downloaded.info.duration_ms
+            } else if target.duration_ms > 0 {
+                target.duration_ms
+            } else {
+                item.duration_ms
+            };
             let mut poster = poster_missing
-                .then(|| extract_video_poster(tools, &downloaded.path, workdir, &target.id))
+                .then(|| {
+                    extract_video_poster(
+                        tools,
+                        &downloaded.path,
+                        workdir,
+                        &target.id,
+                        known_duration_ms,
+                    )
+                })
                 .flatten()
                 .and_then(|(rel, _, _)| {
                     let staged = workdir.join(rel.strip_prefix("files/")?);
@@ -818,12 +843,12 @@ impl Fullfold {
             } else {
                 latest_video.height
             };
-            // 封面只在缺失时补抽一帧；已有 item.cover 绝不覆盖。
+            // 封面只在缺失或无效（不可解码/近黑）时补抽一帧；已有可用 item.cover 绝不覆盖。
             let poster_missing = latest_video
                 .poster
                 .as_deref()
-                .map(|poster| !located.dir.join(poster).is_file())
-                .unwrap_or(true);
+                .map(|poster| located.dir.join(poster))
+                .is_none_or(|path| !poster_file_usable(&path));
             let poster = poster.and_then(|(rel, staged, destination)| {
                 (poster_missing && staged.publish(&destination, |from, to| std::fs::rename(from, to)).is_ok())
                     .then_some(rel)
@@ -844,11 +869,6 @@ impl Fullfold {
                 }
                 if height > 0 && item.kind == crate::api::ItemKind::Video {
                     item.height = height;
-                }
-                if item.cover.is_none()
-                    && let Some(poster_rel) = &poster
-                {
-                    item.cover = Some(poster_rel.clone());
                 }
             } else if let Some(video) = item.videos.iter_mut().find(|video| video.id == target.id) {
                 video.file = Some(target_rel.clone());
@@ -882,13 +902,11 @@ impl Fullfold {
                             item.height = height;
                         }
                     }
-                    if item.cover.is_none()
-                        && let Some(poster_rel) = &poster
-                    {
-                        item.cover = Some(poster_rel.clone());
-                    }
                 }
             }
+            // 列表封面仅在缺失/文件无效时回填：优先已有/新抽的视频专属封面（与列表同源），
+            // 绝不覆盖已有文章配图。
+            backfill_cover_if_missing(&located.dir, &mut item, poster.as_deref(), &target);
             if item
                 .platform
                 .as_deref()
@@ -901,6 +919,7 @@ impl Fullfold {
             write_item_json(&located.dir, &item)?;
             self.db()?.update_fields(&item, false)?;
             self.finish_mutation(was_dirty)?;
+            let (poster_rel, cover_rel) = download_poster_metadata(&located.dir, &item, &target.id);
 
             Ok(VideoDownloadSummary {
                 video_id: target.id.clone(),
@@ -911,6 +930,8 @@ impl Fullfold {
                 width,
                 height,
                 path: target_path.clone(),
+                poster: poster_rel,
+                cover: cover_rel,
             })
         })();
 
@@ -1297,15 +1318,138 @@ impl Drop for LocalMediaPart {
     }
 }
 
-/// 视频专属封面缺失时补抽一帧到 `files/videos/<vid>.jpg`；失败不影响下载结果。
+/// 封面抽帧候选时间点（秒）：已知时长取 10% / 25% / 50%，未知时长取 1 / 2 / 5 秒；
+/// 末尾统一补 0 秒兜底。过近的候选去重，避免同一位置重复调用 ffmpeg。
+#[cfg(not(target_family = "wasm"))]
+pub fn poster_frame_positions(duration_ms: u64) -> Vec<f64> {
+    const FRACTIONS: [f64; 3] = [0.10, 0.25, 0.50];
+    const FALLBACK_SECONDS: [f64; 3] = [1.0, 2.0, 5.0];
+    const MIN_GAP_SECONDS: f64 = 0.05;
+    let mut out: Vec<f64> = Vec::with_capacity(4);
+    let mut push = |seconds: f64| {
+        if seconds.is_finite()
+            && seconds >= 0.0
+            && !out.iter().any(|seen| (seen - seconds).abs() < MIN_GAP_SECONDS)
+        {
+            out.push((seconds * 1000.0).round() / 1000.0);
+        }
+    };
+    if duration_ms > 0 {
+        let total = duration_ms as f64 / 1000.0;
+        for fraction in FRACTIONS {
+            push(total * fraction);
+        }
+    } else {
+        for seconds in FALLBACK_SECONDS {
+            push(seconds);
+        }
+    }
+    push(0.0);
+    out
+}
+
+/// 封面帧亮度阈值：缩小到 ≤64px 后统计平均亮度、方差与暗像素占比。
+#[cfg(not(target_family = "wasm"))]
+const POSTER_TONE_MAX_EDGE: u32 = 64;
+#[cfg(not(target_family = "wasm"))]
+const POSTER_DARK_LUMA: f32 = 16.0;
+#[cfg(not(target_family = "wasm"))]
+const POSTER_NEAR_BLACK_MEAN_LUMA: f32 = 10.0;
+#[cfg(not(target_family = "wasm"))]
+const POSTER_NEAR_BLACK_VARIANCE: f32 = 25.0;
+#[cfg(not(target_family = "wasm"))]
+const POSTER_NEAR_BLACK_DARK_RATIO: f32 = 0.98;
+
+/// 判断一帧是否近黑：暗像素占比 ≥98%，或平均亮度 ≤10 且方差 ≤25（整帧死黑）。
+/// 视频抽帧与 macOS AVFoundation 封面兜底共用同一套阈值。
+#[cfg(not(target_family = "wasm"))]
+pub fn image_is_near_black(image: &image::DynamicImage) -> bool {
+    let (width, height) = (image.width(), image.height());
+    if width == 0 || height == 0 {
+        return true;
+    }
+    let small = if width.max(height) > POSTER_TONE_MAX_EDGE {
+        image.thumbnail(POSTER_TONE_MAX_EDGE, POSTER_TONE_MAX_EDGE)
+    } else {
+        image.clone()
+    };
+    let rgb = small.to_rgb8();
+    let total = (rgb.width() as f32 * rgb.height() as f32).max(1.0);
+    let mut sum = 0.0f32;
+    let mut sum_sq = 0.0f32;
+    let mut dark = 0usize;
+    for pixel in rgb.pixels() {
+        let [r, g, b] = pixel.0;
+        let luma = 0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32;
+        sum += luma;
+        sum_sq += luma * luma;
+        if luma < POSTER_DARK_LUMA {
+            dark += 1;
+        }
+    }
+    let mean = sum / total;
+    let variance = (sum_sq / total - mean * mean).max(0.0);
+    let dark_ratio = dark as f32 / total;
+    dark_ratio >= POSTER_NEAR_BLACK_DARK_RATIO
+        || (mean <= POSTER_NEAR_BLACK_MEAN_LUMA && variance <= POSTER_NEAR_BLACK_VARIANCE)
+}
+
+/// 已有封面是否可用：文件存在、非空、可解码（AVIF/HEIC 无解码器时按非空文件放行）且非近黑。
+#[cfg(not(target_family = "wasm"))]
+fn poster_file_usable(path: &std::path::Path) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    let ext = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let non_empty = std::fs::metadata(path).is_ok_and(|meta| meta.len() > 0);
+    if !non_empty {
+        return false;
+    }
+    if matches!(ext.as_str(), "avif" | "heic" | "heif") {
+        return true;
+    }
+    image::open(path).is_ok_and(|image| !image_is_near_black(&image))
+}
+
+/// 按候选时间点依次抽帧，跳过近黑帧；返回首个可用画面（临时文件保留在 `temp` 供调用方落盘）。
+#[cfg(not(target_family = "wasm"))]
+fn pick_poster_frame(
+    positions: &[f64],
+    temp: &std::path::Path,
+    mut capture: impl FnMut(f64, &std::path::Path) -> bool,
+) -> Option<image::DynamicImage> {
+    for &position in positions {
+        if !capture(position, temp) {
+            let _ = std::fs::remove_file(temp);
+            continue;
+        }
+        let Ok(image) = image::open(temp) else {
+            let _ = std::fs::remove_file(temp);
+            continue;
+        };
+        if image.width() > 0 && image.height() > 0 && !image_is_near_black(&image) {
+            return Some(image);
+        }
+        let _ = std::fs::remove_file(temp);
+    }
+    let _ = std::fs::remove_file(temp);
+    None
+}
+
+/// 视频专属封面缺失或无效时补抽一帧到 `files/videos/<vid>.jpg`；跳过近黑帧，失败不影响下载结果。
 ///
-/// 只在 `item.cover` 为空时由调用方回填列表封面，绝不覆盖文章已有配图。
+/// 只在 `item.cover` 为空或文件无效时由调用方回填列表封面，绝不覆盖文章已有配图。
 #[cfg(not(target_family = "wasm"))]
 fn extract_video_poster(
     tools: &VideoToolset,
     input: &std::path::Path,
     files: &std::path::Path,
     video_id: &str,
+    duration_ms: u64,
 ) -> Option<(String, u32, u32)> {
     if video_id != "v0" && !crate::api::valid_video_id(video_id) {
         return None;
@@ -1316,24 +1460,119 @@ fn extract_video_poster(
     }
     let temp = files.join(".video-poster.tmp.jpg");
     let target = dir.join(format!("{video_id}.jpg"));
-    for position in ["1", "0"] {
-        let result = crate::util::child_command(&tools.ffmpeg)
-            .args(["-loglevel", "error", "-y", "-ss", position, "-i"])
+    let positions = poster_frame_positions(duration_ms);
+    let chosen = pick_poster_frame(&positions, &temp, |position, output| {
+        crate::util::child_command(&tools.ffmpeg)
+            .args(["-loglevel", "error", "-y", "-ss", &format!("{position:.3}"), "-i"])
             .arg(input)
             .args(["-frames:v", "1"])
-            .arg(&temp)
+            .arg(output)
             .output()
-            .is_ok_and(|output| output.status.success());
-        let size = image::open(&temp).ok().map(|image| (image.width(), image.height()));
-        if result
-            && let Some((width, height)) = size
-            && std::fs::rename(&temp, &target).is_ok()
-        {
-            return Some((format!("files/videos/{video_id}.jpg"), width, height));
-        }
+            .is_ok_and(|result| result.status.success())
+    })?;
+    if std::fs::rename(&temp, &target).is_err() {
         let _ = std::fs::remove_file(&temp);
+        return None;
     }
-    None
+    Some((
+        format!("files/videos/{video_id}.jpg"),
+        chosen.width(),
+        chosen.height(),
+    ))
+}
+
+/// 视频槽位当前实际存在的封面相对路径：先看记录字段，再按 core 落盘约定兜底。
+#[cfg(not(target_family = "wasm"))]
+fn existing_video_poster_rel(dir: &std::path::Path, video: &ItemVideo) -> Option<String> {
+    let recorded = video
+        .poster
+        .as_deref()
+        .map(str::trim)
+        .filter(|rel| !rel.is_empty() && !rel.contains("://") && !rel.starts_with("//"))
+        .map(str::to_string);
+    if let Some(rel) = recorded.as_ref()
+        && dir.join(rel).is_file()
+    {
+        return Some(rel.clone());
+    }
+    let mut candidates: Vec<String> = Vec::new();
+    if video.id == "v0" || video.id.trim().is_empty() {
+        for ext in ["jpg", "jpeg", "png", "webp"] {
+            candidates.push(format!("files/poster.{ext}"));
+        }
+    }
+    if crate::api::valid_video_id(&video.id) {
+        for ext in ["jpg", "png", "webp"] {
+            candidates.push(format!("files/videos/{}.{ext}", video.id));
+        }
+    }
+    candidates.into_iter().find(|rel| dir.join(rel).is_file())
+}
+
+/// 列表封面缺失或文件无效时，用视频专属封面回填 `item.cover`（绝不覆盖已有可用封面）。
+#[cfg(not(target_family = "wasm"))]
+fn backfill_cover_if_missing(
+    dir: &std::path::Path,
+    item: &mut ItemJson,
+    extracted: Option<&str>,
+    target: &ItemVideo,
+) -> bool {
+    let cover_missing = item
+        .cover
+        .as_deref()
+        .map_or(true, |cover| !dir.join(cover).is_file());
+    if !cover_missing {
+        return false;
+    }
+    let candidate = item
+        .videos
+        .iter()
+        .find_map(|video| existing_video_poster_rel(dir, video))
+        .or_else(|| {
+            extracted
+                .map(str::trim)
+                .filter(|rel| !rel.is_empty() && dir.join(rel).is_file())
+                .map(str::to_string)
+        })
+        .or_else(|| existing_video_poster_rel(dir, target));
+    if let Some(rel) = candidate {
+        item.cover = Some(rel);
+        true
+    } else {
+        false
+    }
+}
+
+/// 下载完成回执所需的真实封面路径（视频专属封面 + 条目列表封面），全部按磁盘实文件核对。
+#[cfg(not(target_family = "wasm"))]
+fn download_poster_metadata(
+    dir: &std::path::Path,
+    item: &ItemJson,
+    video_id: &str,
+) -> (Option<String>, Option<String>) {
+    let poster = item
+        .videos
+        .iter()
+        .find(|video| video.id == video_id)
+        .and_then(|video| existing_video_poster_rel(dir, video))
+        .or_else(|| {
+            if item.videos.is_empty() || video_id == "v0" {
+                item.cover
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|rel| !rel.is_empty() && dir.join(rel).is_file())
+                    .map(str::to_string)
+            } else {
+                None
+            }
+        });
+    let cover = item
+        .cover
+        .as_deref()
+        .map(str::trim)
+        .filter(|rel| !rel.is_empty() && dir.join(rel).is_file())
+        .map(str::to_string);
+    (poster, cover)
 }
 
 /// 抓封面：`data:` 内联图就地解码，`http(s)` 带来源页 Referer 下载。
@@ -1708,6 +1947,237 @@ mod tests {
         assert_eq!(detect_platform("https://example.com/page"), None);
         assert_eq!(detect_platform("https://eviltwitter.com/x"), None);
         assert_eq!(detect_platform("not a url"), None);
+    }
+
+    #[test]
+    fn poster_capture_positions_use_fractions_then_zero() {
+        assert_eq!(
+            super::poster_frame_positions(10_000),
+            vec![1.0, 2.5, 5.0, 0.0],
+            "已知时长优先 10% / 25% / 50% 并补 0 秒兜底"
+        );
+        assert_eq!(
+            super::poster_frame_positions(0),
+            vec![1.0, 2.0, 5.0, 0.0],
+            "未知时长退回 1 / 2 / 5 秒"
+        );
+        // 极短视频按比例缩到毫秒精度，不出现重复候选（0 与过近候选自动去重）。
+        let tiny = super::poster_frame_positions(100);
+        assert!(!tiny.is_empty());
+        assert!(tiny.windows(2).all(|pair| pair[0] != pair[1]));
+        for window in tiny.windows(2) {
+            assert!((window[1] - window[0]).abs() >= 0.05 || window[1] != window[0]);
+        }
+        assert!(super::poster_frame_positions(2_000).contains(&0.0));
+    }
+
+    #[test]
+    fn near_black_frame_filter_skips_black_and_keeps_visible_content() {
+        let black = image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+            320,
+            180,
+            image::Rgb([0, 0, 0]),
+        ));
+        assert!(super::image_is_near_black(&black), "纯黑帧必须判为近黑");
+        let near_black = image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+            320,
+            180,
+            image::Rgb([8, 8, 8]),
+        ));
+        assert!(super::image_is_near_black(&near_black), "近黑帧必须跳过");
+        let visible = image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+            320,
+            180,
+            image::Rgb([120, 140, 160]),
+        ));
+        assert!(!super::image_is_near_black(&visible), "正常画面必须保留");
+        let gradient = image::DynamicImage::ImageRgb8(image::RgbImage::from_fn(
+            320,
+            180,
+            |x, y| image::Rgb([(x % 256) as u8, (y % 256) as u8, 128]),
+        ));
+        assert!(!super::image_is_near_black(&gradient));
+    }
+
+    #[test]
+    fn pick_poster_frame_skips_near_black_frames() {
+        let dir = tempfile::tempdir().unwrap();
+        let temp = dir.path().join("poster.jpg");
+        let bright = image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+            160,
+            90,
+            image::Rgb([90, 130, 200]),
+        ));
+        let black = image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+            160,
+            90,
+            image::Rgb([0, 0, 0]),
+        ));
+        let mut seen = Vec::new();
+        let chosen = super::pick_poster_frame(
+            &[0.5, 2.5, 5.0],
+            &temp,
+            |position, output| {
+                seen.push(position);
+                let frame = if position <= 0.5 { &black } else { &bright };
+                frame.save(output).is_ok()
+            },
+        );
+        assert!(chosen.is_some(), "应跳过近黑帧并选中可见帧");
+        assert_eq!(seen, vec![0.5, 2.5], "一旦命中可用帧就停止继续抽帧");
+        assert!(temp.is_file());
+        let picked = image::open(&temp).unwrap();
+        assert!(!super::image_is_near_black(&picked));
+
+        // 全部近黑：不返回封面帧，且清理临时文件。
+        let temp2 = dir.path().join("poster-all-black.jpg");
+        let none = super::pick_poster_frame(&[0.5, 2.5], &temp2, |_, output| {
+            black.save(output).is_ok()
+        });
+        assert!(none.is_none(), "全黑候选不得当作封面");
+        assert!(!temp2.exists(), "近黑候选临时文件必须清理");
+    }
+
+    #[test]
+    fn download_poster_metadata_reports_real_video_and_cover_files() {
+        use crate::api::{ItemVideo, Backend};
+        let dir = tempfile::tempdir().unwrap();
+        let backend = crate::backend::Fullfold::open_named(dir.path(), Some("vid-meta")).unwrap();
+        let saved = backend
+            .save_video_clipping(&super::VideoClippingRequest {
+                page_url: "https://x.com/alice/status/888".to_string(),
+                media_url: None,
+                title: "封面回执".to_string(),
+                poster: None,
+                platform: Some("x".to_string()),
+                captured_at: None,
+                duration_ms: Some(5_000),
+                expected_bytes: None,
+                tags: Vec::new(),
+                folders: Vec::new(),
+            })
+            .unwrap();
+        let located = backend.locate(&saved.id).unwrap();
+        let files = located.dir.join("files/videos");
+        std::fs::create_dir_all(&files).unwrap();
+        std::fs::write(files.join("v1.webp"), b"poster").unwrap();
+        let mut item = crate::model::read_item_json(&located.dir).unwrap();
+        item.videos = vec![ItemVideo {
+            id: "v1".into(),
+            page_url: "https://x.com/alice/status/888".into(),
+            platform: "x".into(),
+            poster: Some("files/videos/v1.webp".into()),
+            ..Default::default()
+        }];
+        item.cover = Some("files/cover-abc.webp".into());
+        std::fs::write(located.dir.join("files/cover-abc.webp"), b"cover").unwrap();
+
+        let (poster, cover) = super::download_poster_metadata(&located.dir, &item, "v1");
+        assert_eq!(poster.as_deref(), Some("files/videos/v1.webp"));
+        assert_eq!(cover.as_deref(), Some("files/cover-abc.webp"));
+
+        // 记录字段悬空时按实际落盘文件名（.jpg|.png|.webp）兜底。
+        let mut broken = item.clone();
+        broken.videos[0].poster = Some("files/videos/missing.webp".into());
+        std::fs::write(files.join("v1.jpg"), b"frame").unwrap();
+        let (poster, _) = super::download_poster_metadata(&located.dir, &broken, "v1");
+        assert_eq!(poster.as_deref(), Some("files/videos/v1.jpg"));
+
+        // 多视频条目只回报本槽位真实封面，不把文章 cover 冒充视频封面。
+        item.videos.push(ItemVideo {
+            id: "v2".into(),
+            page_url: "https://x.com/alice/status/888".into(),
+            platform: "x".into(),
+            ..Default::default()
+        });
+        let (v2_poster, cover) = super::download_poster_metadata(&located.dir, &item, "v2");
+        assert_eq!(v2_poster, None);
+        assert_eq!(cover.as_deref(), Some("files/cover-abc.webp"));
+    }
+
+    #[test]
+    fn poster_file_usable_rejects_missing_corrupt_and_near_black_cover() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing.jpg");
+        assert!(!super::poster_file_usable(&missing));
+
+        let corrupt = dir.path().join("corrupt.jpg");
+        std::fs::write(&corrupt, b"not-an-image").unwrap();
+        assert!(!super::poster_file_usable(&corrupt), "无法解码的封面视为无效");
+
+        let black = dir.path().join("black.jpg");
+        image::RgbImage::from_pixel(64, 36, image::Rgb([0, 0, 0]))
+            .save(&black)
+            .unwrap();
+        assert!(!super::poster_file_usable(&black), "近黑帧封面视为无效");
+
+        let bright = dir.path().join("bright.jpg");
+        image::RgbImage::from_pixel(64, 36, image::Rgb([120, 160, 200]))
+            .save(&bright)
+            .unwrap();
+        assert!(super::poster_file_usable(&bright), "有效静态封面必须放行");
+
+        let avif = dir.path().join("frame.avif");
+        std::fs::write(&avif, b"ftypavif-static-bytes").unwrap();
+        assert!(super::poster_file_usable(&avif), "无解码器的 AVIF 非空文件按有效放行");
+    }
+
+    #[test]
+    fn backfill_cover_keeps_existing_cover_and_replaces_missing() {
+        use crate::api::Backend;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("files/videos")).unwrap();
+        std::fs::write(dir.path().join("files/videos/v1.jpg"), b"frame").unwrap();
+        std::fs::write(dir.path().join("files/cover.jpg"), b"article cover").unwrap();
+        let v1 = crate::api::ItemVideo {
+            id: "v1".into(),
+            poster: Some("files/videos/v1.jpg".into()),
+            ..Default::default()
+        };
+        let base = {
+            let root = tempfile::tempdir().unwrap();
+            let backend = crate::backend::Fullfold::open_named(root.path(), Some("vid-backfill")).unwrap();
+            let saved = backend
+                .save_video_clipping(&super::VideoClippingRequest {
+                    page_url: "https://x.com/alice/status/889".to_string(),
+                    title: "回填封面".to_string(),
+                    platform: Some("x".to_string()),
+                    ..Default::default()
+                })
+                .unwrap();
+            let located = backend.locate(&saved.id).unwrap();
+            let item = crate::model::read_item_json(&located.dir).unwrap();
+            let _ = located;
+            item
+        };
+        let mut item = base.clone();
+        item.videos = vec![v1.clone()];
+        item.cover = Some("files/cover.jpg".into());
+        assert!(!super::backfill_cover_if_missing(
+            dir.path(),
+            &mut item,
+            None,
+            &v1
+        ));
+        assert_eq!(item.cover.as_deref(), Some("files/cover.jpg"), "已有可用配图封面绝不覆盖");
+
+        item.cover = Some("files/cover-missing.jpg".into());
+        assert!(super::backfill_cover_if_missing(
+            dir.path(),
+            &mut item,
+            None,
+            &v1
+        ));
+        assert_eq!(item.cover.as_deref(), Some("files/videos/v1.jpg"), "失效封面用视频专属封面回填");
+
+        item.cover = None;
+        assert!(super::backfill_cover_if_missing(
+            dir.path(),
+            &mut item,
+            Some("files/videos/v1.jpg"),
+            &v1
+        ));
+        assert_eq!(item.cover.as_deref(), Some("files/videos/v1.jpg"));
     }
 
     #[test]
