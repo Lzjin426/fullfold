@@ -389,7 +389,8 @@ impl AppView {
     }
 
     /// 合并内部基线列表与当前外部结果，按来源过滤生成最终列表与总数，保证数量与结果一致。
-    pub(crate) fn merge_collection_items(&mut self) {
+    /// 返回 diff 级别：同 id 且内容未变时复用旧 `Rc`（不重建列表行）。
+    pub(crate) fn merge_collection_items(&mut self) -> crate::state::collection::ListChange {
         let external_active = self.external_search.active
             && self.external_search.generation == self.query_gen;
         let (items, total) = crate::state::external_search::merge_items(
@@ -401,8 +402,14 @@ impl AppView {
             external_active,
             self.space == AppSpace::Gallery,
         );
-        self.collection.items = Rc::new(items);
+        let (next, change) = crate::state::collection::diff_items_rc(
+            &self.collection.items,
+            items,
+            self.space,
+        );
+        self.collection.items = next;
         self.collection.total = total;
+        change
     }
 
     /// 后台外部搜索结果回包：严格按库、查询代次、轮次与启用态校验，迟到/过期结果丢弃。
@@ -461,7 +468,7 @@ impl AppView {
             }
         }
         self.external_search.pending = !complete;
-        self.merge_collection_items();
+        let change = self.merge_collection_items();
         let valid: HashSet<&str> = self
             .collection
             .items
@@ -475,7 +482,9 @@ impl AppView {
             self.collection.sel_item = None;
             self.collection.sel_items.clear();
         }
-        self.collection.layout_sig = (255, 0, 0, 0, false);
+        if change == crate::state::collection::ListChange::Relayout {
+            self.collection.layout_sig = (255, 0, 0, 0, false);
+        }
         self.presentation.roll_total.set(self.collection.total);
         cx.notify();
     }

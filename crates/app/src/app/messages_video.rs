@@ -110,6 +110,7 @@ impl AppView {
                 let cover_ready = cover_rel.is_some();
                 if cover_ready {
                     self.library.thumbs.evict_item(&id);
+                    self.remove_item_thumb_hints(&id);
                     // 立即预取列表同源缩略图：阅读器动图封面回退静态首帧也复用该缓存。
                     let _ = self.thumb_for(&id, 512);
                 }

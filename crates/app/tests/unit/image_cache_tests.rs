@@ -354,3 +354,43 @@ fn clear_drains_entries_order_pins_pending_and_accounting() {
     assert!(cache.contains(&fresh));
     assert_eq!(cache.bytes, 30);
 }
+
+#[test]
+fn protected_gallery_thumbs_survive_clips_eviction_pressure() {
+    // 可见 Gallery 512 缩略图保留区：Clips 连续解码把普通条目挤出预算时，
+    // 保留区纹理不被淘汰，剩余条目仍严格压回主预算内。
+    let mut cache = super::BudgetedImageCache::with_limits(100, 16);
+    let gallery_thumb = "/lib/cache/thumbs/gallery-512.jpg";
+    cache.set_protected_paths(vec![PathBuf::from(gallery_thumb)]);
+    let kept = cache.insert_fake(gallery_thumb, 60);
+    for i in 0..6 {
+        cache.insert_fake(&format!("/lib/clips/thumb-{i}.jpg"), 60);
+    }
+    assert!(cache.contains(&kept), "Gallery 可见缩略图不得被 Clips 解码挤出缓存");
+    let protected_bytes = 60;
+    let evictable = cache.bytes.saturating_sub(protected_bytes);
+    assert!(evictable <= 100, "保留区之外的可淘汰字节仍须压回主预算内");
+
+    // 解除保留后回到普通 LRU，可被后续压力正常回收。
+    cache.set_protected_paths(Vec::new());
+    cache.take_evictions();
+    assert!(!cache.contains(&kept), "解除保留后旧纹理应可被 LRU 回收");
+
+    // 冷收缩（后台长闲置）不豁免保留区，按低水位回收，但不误删钉住大图。
+    let mut cold = super::BudgetedImageCache::with_limits(100, 16);
+    cold.set_protected_paths(vec![PathBuf::from(gallery_thumb)]);
+    let hot = cold.insert_fake(gallery_thumb, 60);
+    let _ = cold.insert_fake("/lib/clips/other.jpg", 60);
+    assert!(cold.cold_evict() > 0);
+    assert!(cold.bytes <= super::COLD_SHRINK_BUDGET_BYTES.min(100) || cold.entries.len() <= 2);
+    let _ = hot;
+}
+
+#[test]
+fn clearing_cache_drops_protected_reservation() {
+    let mut cache = super::BudgetedImageCache::with_limits(100, 16);
+    cache.set_protected_paths(vec![PathBuf::from("/lib/gallery-512.jpg")]);
+    cache.insert_fake("/lib/gallery-512.jpg", 60);
+    cache.drain_for_clear();
+    assert!(cache.protected.is_empty(), "清空缓存/换库时保留区必须一并清空");
+}

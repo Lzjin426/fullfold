@@ -770,6 +770,11 @@ impl Worker {
                     }
                     None => Err(crate::i18n::t("尚未打开储存库").into()),
                 };
+                // 登记最终缓存文件名（含文章卡片裁剪后缀）：UI 下次可零后台往返直出缓存路径。
+                #[cfg(not(target_family = "wasm"))]
+                if let Ok(path) = &result {
+                    crate::state::thumb_cache::write_thumb_hint(path, &id, px);
+                }
                 let _ = self.tx.send(Msg::Thumb {
                     id,
                     px,

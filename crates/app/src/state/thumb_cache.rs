@@ -2,7 +2,7 @@
 //! 清缓存与换库推进代际以丢弃迟到后台回包。
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use fullfold_core::ItemId;
 
@@ -47,8 +47,115 @@ pub(crate) struct ThumbCache {
     generation: u64,
 }
 
-const THUMB_CAP_512: usize = 1000;
+/// 512 缩略图路径表上限：大库滚动后切空间回来不能把可见卡片路径挤出内存表。
+/// 路径字符串很小（约 100 字节），20k 条仅占数 MB，远低于解码位图预算红线。
+const THUMB_CAP_512: usize = 20_000;
 const THUMB_CAP_1024: usize = 48;
+
+/// 缩略图路径索引目录（位于 `cache/thumbs/` 下）：由后台在生成成功后写入
+/// `<item_id>-<px>.path`（内容为最终 jpg 文件名），让列表缩略图在内存表被清空或
+/// 跨会话后仍能直接拼出缓存路径并经 `is_file` 命中，不必再等后台回包。
+pub(crate) const THUMB_HINT_DIR: &str = ".by-item";
+
+/// 资料库缩略图缓存目录：`<meta>/cache/thumbs`。
+pub(crate) fn thumbs_cache_dir(root: &Path) -> PathBuf {
+    fullfold_core::meta_dir(root).join("cache").join("thumbs")
+}
+
+fn safe_hint_id(id: &str) -> bool {
+    !id.is_empty()
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+fn thumb_hint_path(thumbs_dir: &Path, id: &str, px: u32) -> Option<PathBuf> {
+    safe_hint_id(id).then(|| {
+        thumbs_dir
+            .join(THUMB_HINT_DIR)
+            .join(format!("{id}-{px}.path"))
+    })
+}
+
+/// 后台生成/取回缩略图后登记最终 jpg 文件名；内容未变时不重复写盘。
+pub(crate) fn write_thumb_hint(final_path: &Path, id: &str, px: u32) {
+    let Some(file_name) = final_path.file_name().and_then(|name| name.to_str()) else {
+        return;
+    };
+    if file_name.is_empty()
+        || !file_name.ends_with(".jpg")
+        || file_name.contains('/')
+        || file_name.contains('\\')
+        || file_name.contains(':')
+    {
+        return;
+    }
+    let Some(thumbs_dir) = final_path.parent() else {
+        return;
+    };
+    let Some(hint) = thumb_hint_path(thumbs_dir, id, px) else {
+        return;
+    };
+    if std::fs::read_to_string(&hint).ok().is_some_and(|text| text.trim() == file_name) {
+        return;
+    }
+    if let Some(parent) = hint.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(hint, file_name);
+}
+
+/// 直接解析已登记的缩略图缓存路径并校验文件仍在盘；命中即零后台往返直出。
+pub(crate) fn resolve_thumb_hint(thumbs_dir: &Path, id: &str, px: u32) -> Option<PathBuf> {
+    let hint = thumb_hint_path(thumbs_dir, id, px)?;
+    let raw = std::fs::read_to_string(hint).ok()?;
+    let name = raw.trim();
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.contains('/')
+        || name.contains('\\')
+        || name.contains(':')
+        || !name.ends_with(".jpg")
+    {
+        return None;
+    }
+    let path = thumbs_dir.join(name);
+    path.is_file().then_some(path)
+}
+
+/// 条目封面刷新/驱逐时清掉旧路径索引，避免继续指向已失效的旧尺寸文件。
+pub(crate) fn remove_thumb_hints(thumbs_dir: &Path, id: &str, sizes: &[u32]) {
+    for px in sizes {
+        if let Some(hint) = thumb_hint_path(thumbs_dir, id, *px) {
+            let _ = std::fs::remove_file(hint);
+        }
+    }
+}
+
+/// 该路径是否是 Gallery 网格共用规格（512）的缩略图缓存文件。
+pub(crate) fn is_gallery_grid_thumb_path(path: &Path, thumbs_dir: &Path) -> bool {
+    path.parent() == Some(thumbs_dir)
+        && path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.contains("-512"))
+}
+
+/// 释放队列过滤：与 Gallery 网格共享/正在保留区里的路径一律跳过，交给 LRU 自然回收。
+pub(crate) fn filter_gallery_shared_release_paths(
+    paths: Vec<PathBuf>,
+    protected: &std::collections::VecDeque<PathBuf>,
+    thumbs_dir: Option<&Path>,
+) -> Vec<PathBuf> {
+    paths
+        .into_iter()
+        .filter(|path| {
+            !protected.iter().any(|item| item == path)
+                && !thumbs_dir.is_some_and(|dir| is_gallery_grid_thumb_path(path, dir))
+        })
+        .collect()
+}
 
 /// 保守的「可能为动图」扩展名路由提示；真实动静以 `media_sniff` 嗅探为准，禁止据此直连原件。
 pub(crate) fn is_animated_ext(ext: &str) -> bool {
@@ -109,6 +216,10 @@ impl ThumbCache {
         self.entries.insert(key, path);
         self.pending.remove(&(id.clone(), px));
         let q = self.order.entry(px).or_default();
+        // 同一 (id, px) 重复写入时先去重，避免顺序表残留重复项导致误淘汰。
+        if let Some(pos) = q.iter().position(|entry| entry == &id) {
+            q.remove(pos);
+        }
         q.push_back(id.clone());
         let cap = if px >= 1024 {
             THUMB_CAP_1024
@@ -213,3 +324,7 @@ mod tests {
 #[cfg(test)]
 #[path = "../../tests/unit/thumb_frame_gate_tests.rs"]
 mod thumb_frame_gate_tests;
+
+#[cfg(test)]
+#[path = "../../tests/unit/thumb_hint_tests.rs"]
+mod thumb_hint_tests;

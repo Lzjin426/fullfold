@@ -401,9 +401,13 @@ impl AppView {
         self.navigation.search_debounce_at = None;
         self.navigation.last_query_text = self.navigation.search_text.clone();
         self.presentation.loading.start(Instant::now());
+        let filter = self.build_filter();
+        self.collection.query_key =
+            crate::state::collection::query_key_for(&filter, self.navigation.sort);
+        self.collection.note_query_requested(self.query_gen);
         self.bg.send(Job::Query {
             generation: self.query_gen,
-            filter: self.build_filter(),
+            filter,
             sort: self.navigation.sort,
         });
         self.request_external_search();

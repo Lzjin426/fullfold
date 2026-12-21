@@ -1,5 +1,7 @@
 //! Library thumbnail and original-file caches.
 
+use std::collections::VecDeque;
+
 use crate::*;
 
 /// 窗口失焦 / 最小化持续多久后触发一次温和冷缓存收缩。
@@ -66,6 +68,14 @@ pub(crate) struct LibraryState {
     pub(crate) orig_failed: HashMap<ItemId, String>,
     /// 切后台 / 最小化 30 秒后的温和冷缓存收缩计时状态。
     pub(crate) cold_shrink: ColdShrinkState,
+    /// 切空间后延迟到新空间首帧 rows 稳定再释放的旧空间图片路径。
+    pub(crate) deferred_image_releases: Vec<PathBuf>,
+    /// 上一帧稳定下来的 Gallery 512 缩略图路径（有界）：切到剪藏浏览时作为缓存保留区。
+    pub(crate) gallery_protected_paths: VecDeque<PathBuf>,
+    /// 当前帧渲染过程中收集到的 Gallery 缩略图路径，帧首汇总去重为保留区。
+    pub(crate) gallery_frame_paths: Vec<PathBuf>,
+    /// 保留区有变化待同步给图片缓存。
+    pub(crate) gallery_protection_dirty: bool,
 }
 
 impl LibraryState {
@@ -74,6 +84,10 @@ impl LibraryState {
     pub(crate) fn clear_derived_images(&mut self, window: &mut Window, cx: &mut Context<AppView>) {
         self.thumbs.clear();
         self.pending_image_releases.clear();
+        self.deferred_image_releases.clear();
+        self.gallery_protected_paths.clear();
+        self.gallery_frame_paths.clear();
+        self.gallery_protection_dirty = false;
         self.image_cache
             .update(cx, |cache, cx| cache.clear(window, cx));
     }

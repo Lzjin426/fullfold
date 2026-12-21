@@ -57,6 +57,9 @@ impl AppView {
         } else {
             self.thumb_for(&id, 512)
         };
+        if let Some(path) = &thumb {
+            self.note_gallery_thumb_path(path);
+        }
         let drag_payload = if item.origin.is_some() {
             DragItems { ids: Vec::new() }
         } else {
@@ -460,6 +463,9 @@ impl AppView {
         } else {
             self.thumb_for(&id, 512)
         };
+        if let Some(path) = &thumb {
+            self.note_gallery_thumb_path(path);
+        }
         let drag_payload = if item.origin.is_some() {
             DragItems { ids: Vec::new() }
         } else {

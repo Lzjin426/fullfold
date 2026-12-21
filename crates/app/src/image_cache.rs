@@ -6,7 +6,7 @@
 //! `ImageCache` 的一个有界实现：超过字节预算或条目上限时按最久未使用顺序淘汰，
 //! 并对被淘汰的图片调用 `App::drop_image`，让纹理从所有窗口的 sprite atlas 移除。
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use gpui_kit::*;
@@ -71,6 +71,9 @@ pub(crate) struct BudgetedImageCache {
     pinned: Option<Resource>,
     /// 切图淡出期间额外暂留的旧图（97ms 内不得被 LRU 淘汰）；同一时刻最多再保留一张。
     pinned_aux: Option<Resource>,
+    /// 可见 Gallery 缩略图保留区：切到剪藏浏览时不被 Clips 解码挤出纹理；
+    /// 保留条目仍计入真实内存，但只对剩余条目施加预算淘汰（上限由调用方有界登记）。
+    protected: HashSet<Resource>,
     /// 已插入但尚未完成异步解码（`bytes == 0`）的资源；每次加载/淘汰前核对完成态并补记账，
     /// 避免滚走后解码完成却始终按 0 字节计入预算。
     pending_bytes: Vec<Resource>,
@@ -90,6 +93,7 @@ impl BudgetedImageCache {
             order: VecDeque::new(),
             pinned: None,
             pinned_aux: None,
+            protected: HashSet::new(),
             pending_bytes: Vec::new(),
             bytes: 0,
             budget,
@@ -102,6 +106,7 @@ impl BudgetedImageCache {
         self.order.clear();
         self.pinned = None;
         self.pinned_aux = None;
+        self.protected.clear();
         self.pending_bytes.clear();
         self.bytes = 0;
         self.entries.drain().map(|(_, entry)| entry).collect()
@@ -136,6 +141,7 @@ impl BudgetedImageCache {
         if self.pinned_aux.as_ref() == Some(resource) {
             self.pinned_aux = None;
         }
+        self.protected.remove(resource);
         self.order.retain(|key| key != resource);
         self.pending_bytes.retain(|key| key != resource);
         let entry = self.entries.remove(resource)?;
@@ -308,19 +314,52 @@ impl BudgetedImageCache {
         }
     }
 
-    /// 在指定水位下按 LRU 淘汰普通条目（钉住的大图不参与）。
-    fn take_evictions_to(&mut self, budget: usize, entry_cap: usize) -> Vec<Entry> {
+    /// 登记可见 Gallery 缩略图保留区（整体替换上次集合；调用方保证条数有界）。
+    pub(crate) fn set_protected_paths(&mut self, paths: Vec<std::path::PathBuf>) {
+        self.protected = paths.into_iter().map(Resource::from).collect();
+    }
+
+    /// 指定水位下是否仍需淘汰：保留区条目不参与可淘汰字节/条数统计。
+    fn eviction_due(&self, budget: usize, entry_cap: usize, respect_protected: bool) -> bool {
+        if !respect_protected || self.protected.is_empty() {
+            let evictable = self.bytes.saturating_sub(self.pinned_bytes());
+            return should_evict(evictable, self.order.len(), budget, entry_cap);
+        }
+        let mut evictable_bytes = 0usize;
+        let mut evictable_len = 0usize;
+        for resource in &self.order {
+            if self.is_pinned(resource) || self.protected.contains(resource) {
+                continue;
+            }
+            evictable_len += 1;
+            if let Some(entry) = self.entries.get(resource) {
+                evictable_bytes = evictable_bytes.saturating_add(entry.bytes);
+            }
+        }
+        should_evict(evictable_bytes, evictable_len, budget, entry_cap)
+    }
+
+    /// 在指定水位下按 LRU 淘汰普通条目（钉住的大图与保留区不参与）。
+    fn take_evictions_to(
+        &mut self,
+        budget: usize,
+        entry_cap: usize,
+        respect_protected: bool,
+    ) -> Vec<Entry> {
         let mut evicted = Vec::new();
         // 正常滚动时每次淘汰都是常数级；上限保护避免异常输入下的长时间循环。
         let mut guard = self.entries.len().saturating_mul(2) + 8;
         while guard > 0 {
             guard -= 1;
-            let evictable_bytes = self.bytes.saturating_sub(self.pinned_bytes());
-            let evictable_len = self.order.len();
-            if !should_evict(evictable_bytes, evictable_len, budget, entry_cap) {
+            if !self.eviction_due(budget, entry_cap, respect_protected) {
                 break;
             }
-            let Some(resource) = self.order.pop_front() else {
+            let Some(pos) = self.order.iter().position(|resource| {
+                !(respect_protected && self.protected.contains(resource))
+            }) else {
+                break;
+            };
+            let Some(resource) = self.order.remove(pos) else {
                 break;
             };
             if let Some(entry) = self.remove_entry(&resource) {
@@ -333,7 +372,7 @@ impl BudgetedImageCache {
     /// 按预算淘汰普通条目（钉住的大图不参与），返回被移除的条目交给调用方释放。
     fn take_evictions(&mut self) -> Vec<Entry> {
         let mut evicted = self.reconcile_pending();
-        evicted.extend(self.take_evictions_to(self.budget, self.entry_cap));
+        evicted.extend(self.take_evictions_to(self.budget, self.entry_cap, true));
         evicted
     }
 
@@ -352,7 +391,8 @@ impl BudgetedImageCache {
         let mut evicted = self.reconcile_pending();
         let budget = COLD_SHRINK_BUDGET_BYTES.min(self.budget);
         let cap = COLD_SHRINK_ENTRY_CAP.min(self.entry_cap);
-        evicted.extend(self.take_evictions_to(budget, cap));
+        // 后台长闲置冷收缩按真实低水位回收，不豁免保留区（但仍保留钉住的当前大图）。
+        evicted.extend(self.take_evictions_to(budget, cap, false));
         evicted
     }
 

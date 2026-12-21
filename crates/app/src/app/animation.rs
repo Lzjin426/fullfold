@@ -15,6 +15,8 @@ impl AppView {
         // 每个渲染帧重置缩略图配额：本帧最多发起 3 张新缩略图，超出记 deferred，
         // 由渲染结束处再要一帧继续按可见顺序加载。
         self.library.thumbs.gate.reset();
+        // 把上一帧真正渲染过的 Gallery 缩略图登记为图片缓存保留区（切到剪藏浏览时不被挤出）。
+        self.sync_gallery_protected_images(cx);
         self.pump_bg(window, cx);
         self.flush_pending_gallery_locate(window, cx);
         // 从后台切回：轻量核对当前关联文章是否有新版本（不做全库扫描）。
@@ -436,8 +438,25 @@ impl AppView {
             }
         }
 
+        // 切空间延迟释放：等新空间 Query 落地且首帧 rows 重建完成后再入队（仍共享的路径跳过）。
+        if !self.library.deferred_image_releases.is_empty() {
+            if self.collection.layout_sig == (255, 0, 0, 0, false) {
+                active = true;
+            } else {
+                self.flush_deferred_image_releases();
+            }
+        }
         if !self.library.pending_image_releases.is_empty() {
             let paths = std::mem::take(&mut self.library.pending_image_releases);
+            let thumbs_dir = self
+                .lib
+                .as_ref()
+                .map(|lib| crate::state::thumb_cache::thumbs_cache_dir(&lib.root));
+            let paths = crate::state::thumb_cache::filter_gallery_shared_release_paths(
+                paths,
+                &self.library.gallery_protected_paths,
+                thumbs_dir.as_deref(),
+            );
             let cache = self.library.image_cache.clone();
             cache.update(cx, |cache, cx| {
                 for path in paths {
