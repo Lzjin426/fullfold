@@ -115,9 +115,9 @@ interface State {
   edition: BridgeEdition;
   library: string | null;
   inbox: number;
-  /** 桌面端内置的最新插件版本；老桌面端 / 未连上时为 null。 */
-  bundledExtension: string | null;
-  /** 本次弹窗会话里用户关掉了「插件有新版本」提示。 */
+  /** 桌面端声明的最低兼容插件版本；老桌面端 / 未连上时为 null。 */
+  minCompatibleExtension: string | null;
+  /** 本次弹窗会话里用户关掉了「插件需要更新」提示。 */
   updateHintDismissed: boolean;
   offlineCount: number;
   offlineFailures: number;
@@ -175,7 +175,7 @@ const state: State = {
   edition: 'unknown',
   library: null,
   inbox: 0,
-  bundledExtension: null,
+  minCompatibleExtension: null,
   updateHintDismissed: false,
   offlineCount: 0,
   offlineFailures: 0,
@@ -670,19 +670,20 @@ function renderBanners(): void {
 }
 
 /**
- * 桌面端内置版本比当前插件新时给一条可关闭提示；关闭只在本次弹窗会话生效。
- * 版本相同/更新、老桌面端不带版本号、清单版本读不到时都不显示。
+ * 仅在当前插件低于桌面端声明的最低兼容版本时给一条可关闭提示；关闭只在本次
+ * 弹窗会话生效。普通小版本差异由商店静默更新，不提醒；老桌面端不带兼容线、
+ * 清单版本读不到时也不显示。
  */
 function extensionUpdateCard(): HTMLElement | null {
   if (state.updateHintDismissed) return null;
   const current = manifestVersion();
-  const latest = state.bundledExtension;
-  if (!current || !latest || !isOlder(current, latest)) return null;
+  const minCompatible = state.minCompatibleExtension;
+  if (!current || !minCompatible || !isOlder(current, minCompatible)) return null;
   const card = alertCard(
-    'info',
-    tf('插件有新版本 v{0}', latest),
+    'warn',
+    tf('插件版本过旧，需更新至 v{0} 或以上', minCompatible),
     tf(
-      '当前 v{0}。去桌面端「设置 → 浏览器扩展」按步骤更新，再回到扩展管理页点刷新。',
+      '当前 v{0}。请从浏览器扩展商店更新 Fullfold，更新后重新打开弹窗；无法访问商店时可在桌面端「设置 → 浏览器插件」下载离线包。',
       manifestDisplayVersion() ?? current,
     ),
   );
@@ -1244,9 +1245,9 @@ async function refreshOfflineCount(): Promise<void> {
   state.offlineFailures = (await loadOfflineFailures()).length;
 }
 
-/** 从 health 读取桌面端内置插件版本；字段缺失或为空时返回 null（老桌面端）。 */
-function bundledExtensionOf(health: { extension_version?: string | null }): string | null {
-  const version = health.extension_version;
+/** 从 health 读取桌面端最低兼容插件版本；字段缺失或为空时返回 null（老桌面端）。 */
+function minCompatibleExtensionOf(health: { min_extension_version?: string | null }): string | null {
+  const version = health.min_extension_version;
   return typeof version === 'string' && version.trim().length > 0 ? version.trim() : null;
 }
 
@@ -1366,7 +1367,7 @@ async function handlePairRequest(): Promise<void> {
     if (!probe.ok) {
       state.port = null;
       state.edition = 'unknown';
-      state.bundledExtension = null;
+      state.minCompatibleExtension = null;
       state.conn = 'not_running';
       state.pairPhase = 'idle';
       state.pairMessage = '';
@@ -1375,7 +1376,7 @@ async function handlePairRequest(): Promise<void> {
     }
     state.port = probe.port;
     state.edition = editionOf(probe.health);
-    state.bundledExtension = bundledExtensionOf(probe.health);
+    state.minCompatibleExtension = minCompatibleExtensionOf(probe.health);
     const requestId = newPairRequestId();
     const res = await requestPairing(probe.port, requestId);
     if (!res.ok) {
@@ -1426,7 +1427,7 @@ async function refreshBridgeState(): Promise<void> {
     state.token = stored?.token ?? null;
     state.tokenEdition = stored?.edition ?? null;
     state.edition = 'unknown';
-    state.bundledExtension = null;
+    state.minCompatibleExtension = null;
     state.conn = 'not_running';
     state.connNote = '';
     resetPairFlow();
@@ -1435,7 +1436,7 @@ async function refreshBridgeState(): Promise<void> {
   }
   state.port = probe.port;
   state.edition = editionOf(probe.health);
-  state.bundledExtension = bundledExtensionOf(probe.health);
+  state.minCompatibleExtension = minCompatibleExtensionOf(probe.health);
   // 按 edition 读取独立 token：正式版与开发版互不覆盖、互不串用。
   const stored = await loadToken(state.edition);
   if (seq !== bridgeSeq) return;
@@ -1555,7 +1556,7 @@ async function handlePair(): Promise<void> {
     }
     state.port = probe.port;
     state.edition = editionOf(probe.health);
-    state.bundledExtension = bundledExtensionOf(probe.health);
+    state.minCompatibleExtension = minCompatibleExtensionOf(probe.health);
     const result = await pairBridge(probe.port, code);
     if (!result.ok) {
       const detail =

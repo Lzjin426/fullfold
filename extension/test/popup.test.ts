@@ -43,6 +43,8 @@ interface Control {
   healthEdition?: string;
   /** /v1/health 返回的 extension_version；不设置表示老桌面端（没有该字段）。 */
   healthExtensionVersion?: string;
+  /** /v1/health 返回的 min_extension_version；不设置表示老桌面端（没有该字段）。 */
+  healthMinExtensionVersion?: string;
   /** 插件清单版本；默认 0.2.7。 */
   manifestVersion?: string;
   /** 开发构建写入清单的 version_name；用户可见版本优先显示它。 */
@@ -308,6 +310,9 @@ function installChrome(control: Control): void {
         ...(control.healthEdition ? { edition: control.healthEdition } : {}),
         ...(control.healthExtensionVersion
           ? { extension_version: control.healthExtensionVersion }
+          : {}),
+        ...(control.healthMinExtensionVersion
+          ? { min_extension_version: control.healthMinExtensionVersion }
           : {}),
       });
     }
@@ -1382,31 +1387,35 @@ describe('弹窗：用户可见版本', () => {
     await loadPopup(control);
     const title = document.getElementById('recheck-btn')?.getAttribute('title') ?? '';
     expect(title).toContain('插件 v0.2.7-dev+gabc1234.dirty');
-    expect(document.getElementById('banner-slot')?.textContent ?? '').not.toContain('插件有新版本');
+    expect(document.getElementById('banner-slot')?.textContent ?? '').not.toContain('插件版本过旧');
   });
 });
 
-describe('弹窗：插件新版提示', () => {
-  it('桌面端内置版本更新时显示提示，可关闭且本次会话不再出现', async () => {
+describe('弹窗：插件最低兼容版本提示', () => {
+  it('低于最低兼容版本才显示可关闭提示，可关闭且本次会话不再出现', async () => {
     const control = newControl({
-      healthExtensionVersion: '0.2.8',
-      manifestVersion: '0.2.7',
+      healthExtensionVersion: '0.2.12',
+      healthMinExtensionVersion: '0.2.7',
+      manifestVersion: '0.2.6',
     });
     await loadPopup(control);
     await vi.waitFor(
       () =>
         expect(document.getElementById('banner-slot')?.textContent ?? '').toContain(
-          '插件有新版本 v0.2.8',
+          '插件版本过旧，需更新至 v0.2.7 或以上',
         ),
       { timeout: 4000 },
     );
+    const text = document.getElementById('banner-slot')?.textContent ?? '';
+    expect(text).toContain('请从浏览器扩展商店更新');
+    expect(text).toContain('下载离线包');
     const close = document.querySelector('#banner-slot .alert-close') as HTMLButtonElement | null;
     expect(close).not.toBeNull();
     close!.click();
     await vi.waitFor(
       () =>
         expect(document.getElementById('banner-slot')?.textContent ?? '').not.toContain(
-          '插件有新版本',
+          '插件版本过旧',
         ),
       { timeout: 2000 },
     );
@@ -1415,20 +1424,38 @@ describe('弹窗：插件新版提示', () => {
       () => expect(document.getElementById('recheck-btn')?.dataset.conn).toBe('ready'),
       { timeout: 4000 },
     );
-    expect(document.getElementById('banner-slot')?.textContent ?? '').not.toContain('插件有新版本');
+    expect(document.getElementById('banner-slot')?.textContent ?? '').not.toContain('插件版本过旧');
   });
 
-  it('版本相同、插件更新或老桌面端没有版本字段都不提示', async () => {
-    await loadPopup(newControl({ healthExtensionVersion: '0.2.7' }));
-    expect(document.getElementById('banner-slot')?.textContent ?? '').not.toContain('插件有新版本');
+  it('普通小版本差异、相同/更新版本或老桌面端没有兼容线都不提示', async () => {
+    // 商店版 0.2.7 落后内置最新 0.2.12，但仍高于最低兼容 0.2.7：不打扰。
+    await loadPopup(
+      newControl({
+        healthExtensionVersion: '0.2.12',
+        healthMinExtensionVersion: '0.2.7',
+        manifestVersion: '0.2.7',
+      }),
+    );
+    expect(document.getElementById('banner-slot')?.textContent ?? '').not.toContain('插件版本过旧');
 
     document.body.innerHTML = '';
-    await loadPopup(newControl({ healthExtensionVersion: '0.2.6', manifestVersion: '0.2.7' }));
-    expect(document.getElementById('banner-slot')?.textContent ?? '').not.toContain('插件有新版本');
+    await loadPopup(
+      newControl({
+        healthExtensionVersion: '0.2.12',
+        healthMinExtensionVersion: '0.2.7',
+        manifestVersion: '0.2.8',
+      }),
+    );
+    expect(document.getElementById('banner-slot')?.textContent ?? '').not.toContain('插件版本过旧');
+
+    // 老桌面端只带 extension_version、不带 min_extension_version：不提示。
+    document.body.innerHTML = '';
+    await loadPopup(newControl({ healthExtensionVersion: '0.2.12', manifestVersion: '0.2.7' }));
+    expect(document.getElementById('banner-slot')?.textContent ?? '').not.toContain('插件版本过旧');
 
     document.body.innerHTML = '';
     await loadPopup(newControl());
-    expect(document.getElementById('banner-slot')?.textContent ?? '').not.toContain('插件有新版本');
+    expect(document.getElementById('banner-slot')?.textContent ?? '').not.toContain('插件版本过旧');
   });
 });
 

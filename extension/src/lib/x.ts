@@ -1102,51 +1102,208 @@ function hasQuoteContent(el: Element): boolean {
 }
 
 /**
+ * 回复输入框 / 编辑器 / 推荐卡片等非引用上下文：其中常出现当前登录账号的头像、
+ * 主页链接或「回复 @原作者」提示，绝不能把它们误收成引用推文。
+ */
+const X_REPLY_COMPOSER_SELECTOR = [
+  '[data-testid*="tweetTextarea" i]',
+  '[data-testid*="replyComposer" i]',
+  '[data-testid*="inlineReply" i]',
+  '[data-testid*="inline_reply" i]',
+  '[contenteditable="true"]',
+  '[role="textbox"]',
+  'textarea',
+  '[data-testid="tweetButton"]',
+  '[data-testid="tweetButtonInline"]',
+  '[aria-label*="Post your reply" i]',
+  '[aria-label*="Post a reply" i]',
+  '[aria-label*="Reply to" i]',
+  '[aria-label*="回复 @"]',
+  '[aria-label*="回复@"]',
+  '[aria-label*="回复帖子"]',
+  '[aria-label*="发布回复"]',
+  '[placeholder*="Post your reply" i]',
+  '[placeholder*="回复" i]',
+  '[data-placeholder*="Post your reply" i]',
+  '[data-placeholder*="回复" i]',
+].join(', ');
+const X_RECOMMENDATION_SELECTOR = [
+  'aside',
+  '[role="complementary"]',
+  '[data-testid="sidebarColumn"]',
+  '[data-testid="UserCell"]',
+  '[data-testid="placementTracking"]',
+  '[data-testid*="suggestion" i]',
+  '[aria-label*="Who to follow" i]',
+  '[aria-label*="Relevant people" i]',
+  '[aria-label*="推荐关注"]',
+  '[aria-label*="推荐内容"]',
+  '[aria-label*="推荐"]',
+].join(', ');
+const X_REPLY_UI_LABEL_RE =
+  /(?:post your reply|tweet your reply|add another post|reply to @|发布回复|回复帖子|回复\s*@)/i;
+
+function inQuoteNoiseContext(el: Element): boolean {
+  return Boolean(el.closest(`${X_REPLY_COMPOSER_SELECTOR}, ${X_RECOMMENDATION_SELECTOR}`));
+}
+
+function hasReplyComposerMarkers(root: Element): boolean {
+  if (root.matches(X_REPLY_COMPOSER_SELECTOR) || root.closest(X_REPLY_COMPOSER_SELECTOR)) return true;
+  if (root.querySelector(X_REPLY_COMPOSER_SELECTOR)) return true;
+  for (const node of [root, ...Array.from(root.querySelectorAll('[aria-label], [placeholder], [data-placeholder]'))]) {
+    for (const attr of ['aria-label', 'placeholder', 'data-placeholder']) {
+      if (X_REPLY_UI_LABEL_RE.test(node.getAttribute(attr) ?? '')) return true;
+    }
+  }
+  return false;
+}
+
+/** 元素是否位于回复输入框或推荐卡片区域内（其中的正文/图片不属于当前推文）。 */
+function inReplyOrSuggestionRegion(el: Element): boolean {
+  if (el.closest(X_RECOMMENDATION_SELECTOR) || el.closest(X_REPLY_COMPOSER_SELECTOR)) return true;
+  let node: Element | null = el;
+  for (let depth = 0; depth < 6 && node; depth += 1) {
+    if (node.matches(X_RECOMMENDATION_SELECTOR) || node.matches(X_REPLY_COMPOSER_SELECTOR)) {
+      return true;
+    }
+    if (
+      node.matches(
+        '[role="link"], form, [data-testid*="composer" i], [data-testid*="inline_reply" i], [data-testid*="inlineReply" i]',
+      ) &&
+      hasReplyComposerMarkers(node)
+    ) {
+      return true;
+    }
+    node = node.parentElement;
+  }
+  return false;
+}
+
+/** 引用块自身是否有可信的作者/时间/状态链接；纯图或旧版正文控件是明确引用结构。 */
+function hasQuotedPostEvidence(
+  candidate: Element,
+  mainHandle: string | null,
+  quoteAuthorHandle: string | null,
+): boolean {
+  if (
+    candidate.matches(
+      '[data-testid*="quote" i], [id*="-quote" i], [aria-labelledby*="-quote" i], article, [role="article"]',
+    )
+  ) {
+    return true;
+  }
+  const hasOwnTime = Boolean(
+    candidate.querySelector('time[datetime], [id$="-time"], a[href*="/status/"] time'),
+  );
+  for (const anchor of Array.from(candidate.querySelectorAll('a[href*="/status/"]'))) {
+    const info = statusHrefInfo(anchor.getAttribute('href'));
+    if (!info.statusId) continue;
+    const handle = info.handle?.toLowerCase() ?? null;
+    if (quoteAuthorHandle && handle === quoteAuthorHandle) return true;
+    if (handle && handle !== mainHandle) return true;
+    // 自引用：主帖 status 链接不算；只有带独立时间控件的引用结构才保留。
+    if (hasOwnTime && handle && handle === mainHandle && handle !== quoteAuthorHandle) continue;
+  }
+  if (candidate.matches('[role="link"]')) {
+    // 纯图 / 旧版正文控件的引用卡片：不含回复框，必须有明确的推文正文或媒体。
+    if (
+      candidate.querySelector(
+        '[data-testid="tweetText"], [id$="-text"], video, [data-testid="videoPlayer"], [data-testid*="card" i]',
+      )
+    ) {
+      return true;
+    }
+    if (Array.from(candidate.querySelectorAll('img')).some(isTweetMediaImage)) return true;
+  }
+  return false;
+}
+
+function quoteAuthorHandleOf(candidate: Element): string | null {
+  const scope =
+    candidate.querySelector('[data-testid="User-Name"]') ??
+    xRegions(candidate).author ??
+    focalAuthorScope(candidate);
+  return parseAuthor(scope).handle?.toLowerCase() ?? null;
+}
+
+/**
  * 引用推文的容器。
  *
- * 旧版：`[data-testid="quoteTweet"]` 或包着作者行的 `[role="link"]`。
- * 新版：没有 testid，引用推通常是主帖内另一个带 author 语义区（或头像+状态链接+正文）
- * 的可点击块。只排除「包住主帖作者行」的外壳，避免把主帖自己当成引用。
+ * 只认真实引用结构：`data-testid=quoteTweet` 等显式引用标记、嵌套 article、
+ * 引用卡片/引用链接且带有独立作者与引用内容。回复输入框、当前登录账号回复区、
+ * 推荐/关注卡片一律排除，绝不把其中的头像或「回复 @原作者」当成引用。
  */
 function findQuoteRoot(article: Element): Element | null {
   const mainAuthor = findMainAuthorElement(article);
-  const mainOwnTextRoots: Element[] = [];
+  const mainHandle = parseAuthor(mainAuthor).handle?.toLowerCase() ?? null;
   const ownText = xOwnRegions(article).text;
+  const mainOwnTextRoots: Element[] = [];
   if (ownText) mainOwnTextRoots.push(ownText);
+  // 判断某段正文是否属于独立引用块（祖先里出现非主帖作者标记），
+  // 避免把引用推自己的正文误算成主帖正文而反过来否决引用。
+  const isQuoteOwnedContent = (el: Element): boolean => {
+    let node = el.parentElement;
+    while (node && node !== article) {
+      if (authorMarkersIn(node).length > 0) return !containsMainAuthor(node, mainAuthor);
+      if (hasQuoteAuthorMarker(node) && !containsMainAuthor(node, mainAuthor)) return true;
+      node = node.parentElement;
+    }
+    return false;
+  };
   for (const el of Array.from(article.querySelectorAll('[data-testid="tweetText"]'))) {
-    if (!containsMainAuthor(el, mainAuthor) && !mainOwnTextRoots.includes(el)) mainOwnTextRoots.push(el);
+    if (
+      !containsMainAuthor(el, mainAuthor) &&
+      !isQuoteOwnedContent(el) &&
+      !mainOwnTextRoots.includes(el)
+    ) {
+      mainOwnTextRoots.push(el);
+    }
   }
   if (mainOwnTextRoots.length === 0) {
     const bodySpan = Array.from(article.querySelectorAll('span')).find(
       (span) =>
-        /max-w-full/.test(span.getAttribute('class') ?? '') && !containsMainAuthor(span, mainAuthor),
+        /max-w-full/.test(span.getAttribute('class') ?? '') &&
+        !containsMainAuthor(span, mainAuthor) &&
+        !isQuoteOwnedContent(span),
     );
     if (bodySpan) mainOwnTextRoots.push(bodySpan);
   }
-  const explicit = Array.from(
-    article.querySelectorAll(
-      '[data-testid="quoteTweet"], [data-testid*="quote" i], [role="link"], [role="article"], ' +
-        '[id*="-quote" i], [aria-labelledby*="-quote" i]',
-    ),
-  );
-  for (const candidate of explicit) {
-    if (candidate === article || !article.contains(candidate)) continue;
-    if (containsMainAuthor(candidate, mainAuthor)) continue;
-    if (!hasQuoteAuthorMarker(candidate)) continue;
-    if (authorMarkersIn(candidate).length > 1) continue;
-    if (!hasQuoteContent(candidate)) continue;
-    return candidate;
+  const containsOwnText = (el: Element): boolean =>
+    mainOwnTextRoots.some((root) => el === root || el.contains(root));
+  const quoteCandidateOk = (candidate: Element): boolean => {
+    if (candidate === article || !article.contains(candidate)) return false;
+    if (containsMainAuthor(candidate, mainAuthor) || containsOwnText(candidate)) return false;
+    if (inQuoteNoiseContext(candidate) || hasReplyComposerMarkers(candidate)) return false;
+    if (authorMarkersIn(candidate).length > 1) return false;
+    if (!hasQuoteAuthorMarker(candidate) || !hasQuoteContent(candidate)) return false;
+    return hasQuotedPostEvidence(candidate, mainHandle, quoteAuthorHandleOf(candidate));
+  };
+
+  const explicitSelectors = [
+    '[data-testid="quoteTweet"], [data-testid*="quote" i], [id*="-quote" i], [aria-labelledby*="-quote" i]',
+    'article, [role="article"]',
+    '[role="link"]',
+  ];
+  for (const selector of explicitSelectors) {
+    for (const candidate of Array.from(article.querySelectorAll(selector))) {
+      if (quoteCandidateOk(candidate)) return candidate;
+    }
   }
-  // 新版 focal/引用缺少 role=link 时：从非主帖作者标记向上收拢到引用容器。
-  const markers = authorMarkersIn(article).filter((marker) => !containsMainAuthor(marker, mainAuthor));
+
+  // 新版 focal/引用缺少 role=link 时：仅从非主帖作者标记/头像向上收拢，
+  // 且必须落在通过结构性校验的引用块上（回复区与推荐卡片已在各层排除）。
+  const markers = authorMarkersIn(article).filter(
+    (marker) => !containsMainAuthor(marker, mainAuthor) && !inQuoteNoiseContext(marker),
+  );
   if (mainAuthor) {
     const avatarNodes: Element[] = [
       ...Array.from(article.querySelectorAll('img')).filter(isXProfileImage),
       ...profileBackgroundElements(article).filter((el) => el !== article),
     ];
     for (const avatarNode of avatarNodes) {
+      if (inQuoteNoiseContext(avatarNode)) continue;
       if (mainAuthor.contains(avatarNode) || avatarNode.contains(mainAuthor)) continue;
-      if (markers.some((marker) => marker.contains(avatarNode))) continue;
+      if (markers.some((marker) => marker === avatarNode || marker.contains(avatarNode))) continue;
       markers.push(avatarNode);
     }
   }
@@ -1154,24 +1311,21 @@ function findQuoteRoot(article: Element): Element | null {
     let node: Element | null = marker;
     let best: Element | null = null;
     for (let depth = 0; depth < 8 && node && node !== article; depth += 1) {
-      if (node.matches('[role="link"], [role="article"], [data-testid*="quote" i], [id*="-quote" i], [aria-labelledby*="-quote" i]')) {
-        if (!containsMainAuthor(node, mainAuthor) && hasQuoteContent(node) && authorMarkersIn(node).length <= 1) {
+      if (inQuoteNoiseContext(node) || hasReplyComposerMarkers(node)) break;
+      if (containsMainAuthor(node, mainAuthor) || containsOwnText(node)) break;
+      if (node !== marker && quoteCandidateOk(node)) {
+        if (
+          node.matches(
+            '[role="link"], [role="article"], article, [data-testid*="quote" i], [id*="-quote" i], [aria-labelledby*="-quote" i]',
+          )
+        ) {
           return node;
         }
-      }
-      if (
-        node !== marker &&
-        !containsMainAuthor(node, mainAuthor) &&
-        hasQuoteContent(node) &&
-        authorMarkersIn(node).length <= 1
-      ) {
         best = node;
       }
-      // 再往上就是包住主帖正文的容器：立即停手，绝不把主帖正文吞进引用块。
-      if (node !== marker && mainOwnTextRoots.some((root) => node?.contains(root))) break;
       node = node.parentElement;
     }
-    if (best && best !== article) return best;
+    if (best && best !== article && quoteCandidateOk(best)) return best;
   }
   return null;
 }
@@ -1316,11 +1470,12 @@ function xTextRoots(
   exclude: Element | null,
   regions: Partial<Record<XRegionKind, Element>>,
 ): Element[] {
-  const allowed = (el: Element): boolean => !exclude || !exclude.contains(el);
+  const allowed = (el: Element): boolean =>
+    (!exclude || !exclude.contains(el)) && !inReplyOrSuggestionRegion(el);
   const legacy = Array.from(root.querySelectorAll('[data-testid="tweetText"]')).filter(allowed);
   if (legacy.length > 0) return legacy;
   const region = regions.text;
-  if (region && allowed(region)) {
+  if (region && allowed(region) && !inReplyOrSuggestionRegion(region)) {
     // 新版正文 span 可能被 aria-labelledby 指向的容器包住：优先取里面真正的正文 span，
     // 避免把同一区段里的翻译/展开按钮文字混进正文。
     const innerSpans = Array.from(region.querySelectorAll('span')).filter((span) => {
@@ -1337,7 +1492,7 @@ function xTextRoots(
   }
   const spans = Array.from(root.querySelectorAll('span')).filter((span) => {
     if (!allowed(span)) return false;
-    if (span.closest(X_TRANSLATION_SELECTOR)) return false;
+    if (span.closest(X_TRANSLATION_SELECTOR) || inReplyOrSuggestionRegion(span)) return false;
     const cls = span.getAttribute('class') ?? '';
     if (!/max-w-full/.test(cls) || !/text-\[length:inherit\]/i.test(cls)) return false;
     if (span.closest(X_TEXT_CONTROL_SELECTOR)) return false;
@@ -1361,7 +1516,7 @@ function xSrOnlyTextRoot(root: Element, exclude: Element | null): Element | null
   const allowed = (el: Element): boolean => {
     if (exclude && (el === exclude || exclude.contains(el))) return false;
     if (!root.contains(el)) return false;
-    if (el.closest(X_TRANSLATION_SELECTOR)) return false;
+    if (el.closest(X_TRANSLATION_SELECTOR) || inReplyOrSuggestionRegion(el)) return false;
     const value = text(el).replace(/\s+/g, ' ').trim();
     if (!value || X_SR_ONLY_CHROME_RE.test(value)) return false;
     return true;

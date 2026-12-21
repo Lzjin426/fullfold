@@ -2201,3 +2201,182 @@ describe('复核回归：长文章识别收紧与 CSS 背景图头像', () => {
     expect(tweet.quote?.url).toBe('https://x.com/bob/status/9004');
   });
 });
+
+describe('X 剪藏：回复区与推荐卡片不得误判为引用推文', () => {
+  it('新 xds 详情页把当前账号回复框挂在主帖容器内时，不产生伪引用块', () => {
+    const doc = parse(`
+      <main>
+        <div class="max-w-[var(--x-timeline-max-width,600px)]">
+          <div role="article" aria-labelledby="id__m-author id__m-time id__m-reply id__m-text id__m-counts">
+            <article role="none">
+              <div id="id__m-author">
+                <a href="/alp"><img src="https://pbs.twimg.com/profile_images/11/alp.jpg" alt=""></a>
+                <a href="/alp"><span>Alp</span></a><a href="/alp"><span>@alp</span></a>
+              </div>
+              <a id="id__m-time" href="/alp/status/4101">1:47 PM · Dec 20, 2026</a>
+              <div id="id__m-reply"></div>
+              <div id="id__m-text"><span class="max-w-full text-[length:inherit]">SOOTY Windows 版即将上线，专业的灵感集合地。</span></div>
+              <div><img src="https://pbs.twimg.com/media/SootyBanner?format=jpg&amp;name=large" alt=""></div>
+            </article>
+            <div data-testid="inline_reply_composer">
+              <a href="/viewer"><img src="https://pbs.twimg.com/profile_images/12/viewer.jpg" alt=""></a>
+              <div role="link">
+                <div id="id__r-author"><a href="/viewer"><span>Viewer</span></a><a href="/viewer"><span>@viewer</span></a></div>
+                <div id="id__r-reply">回复 <a href="/alp"><span class="max-w-full text-[length:inherit]">@alp</span></a></div>
+                <div data-testid="tweetTextarea_0" role="textbox" contenteditable="true" aria-label="Post your reply"></div>
+                <button data-testid="tweetButtonInline">回复</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </main>`);
+    const articles = xTweetArticles(doc);
+    expect(articles.length).toBeGreaterThan(0);
+    const tweet = parseXTweet(articles[0]!, 'https://x.com/alp/status/4101')!;
+    expect(tweet.handle).toBe('@alp');
+    expect(tweet.displayName).toBe('Alp');
+    expect(tweet.quote).toBeNull();
+    expect(tweet.text).toContain('SOOTY Windows 版即将上线');
+    const article = extractXFromDocument('https://x.com/alp/status/4101', 'Alp / X', doc)!;
+    expect(article.markdown).not.toContain('> **引用');
+    expect(article.markdown).not.toContain('@viewer');
+    expect(article.markdown).not.toContain('Post your reply');
+  });
+
+  it('英文界面下回复框（含 Replying to / Post your reply）与推荐账号卡片都不冒充引用', () => {
+    const doc = parse(`
+      <main>
+        <div class="max-w-[var(--x-timeline-max-width,600px)]">
+          <div data-navigation-stop>
+            <article>
+              <div class="author-row">
+                <img src="https://pbs.twimg.com/profile_images/21/alice_en.jpg" alt="">
+                <span>Alice</span><span>@alice</span>
+              </div>
+              <a href="/alice/status/4201">1:47 PM · Dec 20, 2026</a>
+              <div><span class="max-w-full text-[length:inherit]">Launch day thread, first post.</span></div>
+              <div role="link" class="reply-box">
+                <div><img src="https://pbs.twimg.com/profile_images/22/viewer_en.jpg" alt=""><span>Viewer</span><span>@viewer</span></div>
+                <div class="reply-hint">Replying to <a href="/alice"><span class="max-w-full text-[length:inherit]">@alice</span></a></div>
+                <div><span class="max-w-full text-[length:inherit]">Post your reply</span></div>
+                <div contenteditable="true" role="textbox" aria-placeholder="Post your reply"></div>
+              </div>
+              <div data-testid="placementTracking">
+                <div data-testid="UserCell">
+                  <a href="/viewer"><img src="https://pbs.twimg.com/profile_images/22/viewer_en.jpg" alt=""></a>
+                  <div><span>Viewer</span><span>@viewer</span><span class="max-w-full text-[length:inherit]">Suggested for you</span></div>
+                </div>
+              </div>
+            </article>
+          </div>
+        </div>
+      </main>`);
+    const tweet = parseXTweet(xTweetArticles(doc)[0]!, 'https://x.com/alice/status/4201')!;
+    expect(tweet.handle).toBe('@alice');
+    expect(tweet.quote).toBeNull();
+    expect(tweet.text).toBe('Launch day thread, first post.');
+    const article = extractXFromDocument('https://x.com/alice/status/4201', 'Alice / X', doc)!;
+    expect(article.markdown).toContain('Launch day thread, first post.');
+    expect(article.markdown).not.toContain('> **引用');
+    expect(article.markdown).not.toContain('@viewer');
+    expect(article.markdown).not.toContain('Post your reply');
+    expect(article.markdown).not.toContain('Suggested for you');
+  });
+
+  it('同一容器里有回复框与推荐卡片时，真实引用仍完整识别且只归属引用作者', () => {
+    const doc = parse(`
+      <main>
+        <div class="max-w-[var(--x-timeline-max-width,600px)]">
+          <div data-navigation-stop>
+            <article>
+              <div class="author-row">
+                <img src="https://pbs.twimg.com/profile_images/31/alice.jpg" alt="">
+                <span>Alice</span><span>@alice</span>
+              </div>
+              <a href="/alice/status/4301">1:47 PM · Dec 20, 2026</a>
+              <div><span class="max-w-full text-[length:inherit]">主帖正文，旁边是真实引用。</span></div>
+              <div role="link" class="reply-box">
+                <div><img src="https://pbs.twimg.com/profile_images/33/viewer.jpg" alt=""><span>Viewer</span><span>@viewer</span></div>
+                <div id="id__reply-hint">回复 <a href="/alice"><span class="max-w-full text-[length:inherit]">@alice</span></a></div>
+                <div data-testid="tweetTextarea_0" role="textbox" contenteditable="true" aria-label="Post your reply"></div>
+              </div>
+              <div role="link" data-testid="quoteTweet">
+                <div><img src="https://pbs.twimg.com/profile_images/32/bob.jpg" alt=""><span>Bob</span><span>@bob</span></div>
+                <a href="/bob/status/4399">8:00 AM · Dec 19, 2026</a>
+                <div><span class="max-w-full text-[length:inherit]">真正被引用的正文。</span></div>
+                <img src="https://pbs.twimg.com/media/RealQuote?format=jpg&amp;name=large" alt="引用配图">
+              </div>
+            </article>
+          </div>
+        </div>
+      </main>`);
+    const tweet = parseXTweet(xTweetArticles(doc)[0]!, 'https://x.com/alice/status/4301')!;
+    expect(tweet.quote).toMatchObject({
+      author: 'Bob (@bob)',
+      text: '真正被引用的正文。',
+      url: 'https://x.com/bob/status/4399',
+    });
+    expect(tweet.text).toContain('主帖正文，旁边是真实引用。');
+    expect(tweet.text).not.toContain('@viewer');
+    const article = extractXFromDocument('https://x.com/alice/status/4301', 'Alice / X', doc)!;
+    expect(article.markdown).toContain('> **引用 Bob (@bob)**');
+    expect(article.markdown).toContain('> 真正被引用的正文。');
+    expect(article.markdown).not.toContain('@viewer');
+    expect(article.markdown.match(/引用 Bob/g)).toHaveLength(1);
+  });
+
+  it('article 嵌套的引用结构在回复框噪声存在时仍识别；移动端 data-testid 变体同样成立', () => {
+    const desktopDoc = parse(`
+      <main>
+        <div class="max-w-[var(--x-timeline-max-width,600px)]">
+          <article data-testid="tweet" role="article">
+            <div data-testid="User-Name"><span>Alice</span><span>@alice</span></div>
+            <a href="/alice/status/4401"><time datetime="2026-12-20T05:47:00Z">12月20日</time></a>
+            <div data-testid="tweetText">主帖正文</div>
+            <article data-testid="tweet" role="article">
+              <div data-testid="User-Name"><span>Bob</span><span>@bob</span></div>
+              <a href="/bob/status/4499"><time datetime="2026-12-19T00:00:00Z">12月19日</time></a>
+              <div data-testid="tweetText">嵌套引用正文</div>
+            </article>
+            <div data-testid="inline_reply_composer">
+              <a href="/viewer"><img src="https://pbs.twimg.com/profile_images/41/viewer.jpg" alt=""></a>
+              <div role="link">
+                <div id="id__mob-author"><a href="/viewer"><span>Viewer</span><span>@viewer</span></a></div>
+                <div id="id__mob-reply"><span class="max-w-full text-[length:inherit]">@alice</span></div>
+                <div contenteditable="true" role="textbox" aria-label="发布回复"></div>
+              </div>
+            </div>
+          </article>
+        </div>
+      </main>`);
+    const desktop = parseXTweet(xTweetArticles(desktopDoc)[0]!, 'https://x.com/alice/status/4401')!;
+    expect(desktop.text).toBe('主帖正文');
+    expect(desktop.quote).toMatchObject({ author: 'Bob (@bob)', text: '嵌套引用正文' });
+
+    const mobileDoc = parse(`
+      <main data-testid="primaryColumn">
+        <article data-testid="tweet" role="article">
+          <div data-testid="User-Name"><span>Alice</span><span>@alice</span></div>
+          <a href="/alice/status/4501"><time datetime="2026-12-20T05:47:00Z">12月20日</time></a>
+          <div data-testid="tweetText">移动端主帖正文</div>
+          <div data-testid="quoteTweet" role="link">
+            <div data-testid="User-Name"><span>Bob</span><span>@bob</span></div>
+            <a href="/bob/status/4599"><time datetime="2026-12-19T00:00:00Z">12月19日</time></a>
+            <div data-testid="tweetText">移动端引用正文</div>
+          </div>
+          <div data-testid="inline_reply_composer">
+            <div role="link">
+              <div id="id__mb-author"><a href="/viewer"><span>Viewer</span><span>@viewer</span></a></div>
+              <div><span class="max-w-full text-[length:inherit]">回复 @alice</span></div>
+              <div role="textbox" contenteditable="true"></div>
+            </div>
+          </div>
+        </article>
+      </main>`);
+    const mobile = parseXTweet(xTweetArticles(mobileDoc)[0]!, 'https://x.com/alice/status/4501')!;
+    expect(mobile.handle).toBe('@alice');
+    expect(mobile.text).toBe('移动端主帖正文');
+    expect(mobile.quote).toMatchObject({ author: 'Bob (@bob)', text: '移动端引用正文' });
+    expect(mobile.quote?.text).not.toContain('Viewer');
+  });
+});

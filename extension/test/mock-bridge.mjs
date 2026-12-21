@@ -156,6 +156,7 @@ export async function startMockBridge(options = {}) {
   const protocol = options.protocol ?? 4;
   const edition = options.edition ?? 'release';
   const extensionVersion = options.extensionVersion ?? null;
+  const minExtensionVersion = options.minExtensionVersion ?? null;
   const videoCapture = options.videoCapture ?? true;
   const videoDragDownload = options.videoDragDownload ?? videoCapture;
 
@@ -178,6 +179,7 @@ export async function startMockBridge(options = {}) {
         protocol,
         edition,
         ...(extensionVersion ? { extension_version: extensionVersion } : {}),
+        ...(minExtensionVersion ? { min_extension_version: minExtensionVersion } : {}),
         library,
         inbox,
         capabilities: { video_capture: videoCapture, video_drag_download: videoDragDownload },
@@ -424,11 +426,13 @@ if (invoked && invoked.toLowerCase() === self.toLowerCase()) {
   const codeArg = flag('--code');
   const libraryArg = args.includes('--no-library') ? null : flag('--library');
   const extensionVersionArg = flag('--extension-version');
+  const minExtensionVersionArg = flag('--min-extension-version');
   const bridge = await startMockBridge({
     port: portArg ? Number(portArg) : undefined,
     code: codeArg,
     ...(libraryArg !== undefined ? { library: libraryArg } : {}),
     ...(extensionVersionArg ? { extensionVersion: extensionVersionArg } : {}),
+    ...(minExtensionVersionArg ? { minExtensionVersion: minExtensionVersionArg } : {}),
     ...(args.includes('--no-video') ? { videoCapture: false } : {}),
   });
   console.log('\n[mock] Fullfold mock bridge 已启动');

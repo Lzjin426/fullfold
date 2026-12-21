@@ -832,7 +832,7 @@
         "description": "UI text"
     },
     "u0203": {
-        "message": "Current v{0}. Update via Settings → Browser extension in the desktop app, then reload on the extensions page.",
+        "message": "Current v{0}. Update Fullfold from the browser extension store, then reopen the popup. If the store is unreachable, download the offline ZIP from Settings → Browser Extension in the desktop app.",
         "description": "UI text"
     },
     "u0204": {
@@ -948,7 +948,7 @@
         "description": "UI text"
     },
     "u0232": {
-        "message": "Extension update available: v{0}",
+        "message": "Extension too old: update to v{0} or later",
         "description": "UI text"
     },
     "u0233": {
