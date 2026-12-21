@@ -17,6 +17,9 @@ path = "src/main.rs"
 default = []
 # 仅开发/测试：环境变量驱动空间/主题/打开文章/菜单，默认与发版构建完全不编入。
 devtools = []
+# 仅开发/测试：启用 gpui-kit 进程内 driver（stdin/socket 驱动窗口、输入与离屏截图）。
+# 与 devtools 一样绝不进 default，发版/打包脚本必须保持显式包列表、禁止 --all-features。
+gpui-driver = ["gpui-kit/driver"]
 
 [dependencies]
 fullfold-core = { path = "../core" }
