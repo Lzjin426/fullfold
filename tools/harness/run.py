@@ -55,19 +55,41 @@ LIBRARY_MINIMAL = {
     "folders": [], "clip_tags": [], "gallery_tags": [],
 }
 
-# 继承环境里这些变量会把运行引向真实图库、真实设置或启用性能日志（污染 stdout 协议）。
+# 继承环境里这些变量会把运行引向真实图库、真实设置、外部 CLI 或启用诊断/性能日志（污染 stdout 协议）。
 STRIPPED_ENV_KEYS = tuple(
     "FULLFOLD_FAKE FULLFOLD_DEMO_LIB FULLFOLD_SHOWCASE_SCENE FULLFOLD_DEVTOOLS "
     "FULLFOLD_DEVTOOLS_STATE FULLFOLD_DEVTOOLS_CMD FULLFOLD_THEME FULLFOLD_LOG_DIR "
     "FULLFOLD_PERF FULLFOLD_UPDATE_API FULLFOLD_UPDATE_RELAY FULLFOLD_UPDATE_FALLBACK "
     "FULLFOLD_UPDATE_SCENE FULLFOLD_UPDATE_AUTODOWNLOAD FULLFOLD_ISOLATED "
-    "FULLFOLD_TEST_LIBRARY GPUI_KIT_DRIVER GPUI_KIT_DRIVER_FOREGROUND GPUI_KIT_DRIVER_SIZE".split()
+    "FULLFOLD_TEST_LIBRARY FULLFOLD_QUIET_CLI FULLFOLD_OBSIDIAN_CLI FULLFOLD_STAGE_DIR "
+    "FULLFOLD_APPLE_SYNTHETIC_DIR FULLFOLD_ENGINES_DIR FULLFOLD_FEEDBACK_ENDPOINT "
+    "FULLFOLD_WEBVIEW_LOG GPUI_KIT_DRIVER GPUI_KIT_DRIVER_FOREGROUND GPUI_KIT_DRIVER_SIZE".split()
 )
 
 # 复制示例库时排除的机密 / 可重建 / 易锁文件，避免把配对 token 或旧索引带进测试。
 LIBRARY_COPY_IGNORE = ("bridge.json", "index.db", "index.db-wal", "index.db-shm", "cache", "staging")
 
 SHOT_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+SHOT_PNG_NAME = "shot.png"
+
+def encode_driver_token(value: str, what: str = "参数") -> str:
+    """按 gpui-kit driver 的 tokenize 规则编码单个协议 token。
+
+    driver 按空白切词；双引号内支持 `\\"` / `\\\\` 转义（`\\n` / `\\t` 会被解码），
+    单引号内不支持转义；引号外反斜杠是普通字符。无空白、引号与控制字符时原样输出，
+    其余用双引号包裹并把 `\\`、`"` 各自转义；控制字符无法安全编码，直接拒绝。
+    """
+    if not value:
+        raise HarnessError(f"{what}不能为空")
+    bad = next((c for c in value if ord(c) < 0x20 or ord(c) == 0x7F), None)
+    if bad is not None:
+        raise HarnessError(f"{what}包含无法安全编码的控制字符 {bad!r}：{value!r}")
+    if not any(c.isspace() or c in "\"'" for c in value):
+        return value
+    return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+def screenshot_command(out_dir: Path, name: str) -> str:
+    return f"screenshot {encode_driver_token(str(out_dir / name), '截图路径')}"
 
 class HarnessError(Exception):
     """可预期的使用/环境错误（退出码 2）。"""
@@ -331,9 +353,9 @@ def expand_plan(steps: list[Step], out_dir: Path) -> list[dict]:
     for step in steps:
         entry = {"line": step.line_no, "op": step.op, "raw": step.raw}
         if step.op == "shot":
-            path = out_dir / (step.shot_name or "shot.png")
-            entry["driver"] = f"screenshot {path}"
-            entry["path"] = str(path)
+            name = step.shot_name or SHOT_PNG_NAME
+            entry["driver"] = screenshot_command(out_dir, name)
+            entry["path"] = str(out_dir / name)
         elif step.op == "wheel":
             dx, dy, target = step.wheel or (0.0, 0.0, None)
             shown = target if target is not None else "<last-pointer>"
@@ -403,6 +425,7 @@ def isolated_env(work: Path, library: Path, base_env: dict[str, str] | None = No
         "TEMP": str(tmp), "TMP": str(tmp), "TMPDIR": str(tmp),
         "FULLFOLD_LOG_DIR": str(logs), "FULLFOLD_DEMO_LIB": str(library),
         "FULLFOLD_NO_TELEMETRY": "1", "FULLFOLD_NO_HOTKEY": "1",
+        "FULLFOLD_QUIET_CLI": "off", "FULLFOLD_OBSIDIAN_CLI": "off",
         "GPUI_KIT_DRIVER": "stdin", "GPUI_KIT_DRIVER_SIZE": driver_size,
     })
     # 注意：不设置 FULLFOLD_PERF（会把 BOOT/FRAME_DT 等日志写到 stdout，污染驱动 JSON 协议；
@@ -422,8 +445,13 @@ def assert_isolated_env(env: dict[str, str], work: Path) -> None:
         resolved = Path(value).resolve()
         if resolved != work_resolved and work_resolved not in resolved.parents:
             raise HarnessError(f"隔离环境 {key}={value} 不在工作目录 {work} 内")
-    if env.get("FULLFOLD_PERF") is not None:
-        raise HarnessError("隔离环境不得设置 FULLFOLD_PERF（会污染驱动 stdout 协议）")
+    for key in ("FULLFOLD_PERF", "FULLFOLD_STAGE_DIR", "FULLFOLD_APPLE_SYNTHETIC_DIR",
+                "FULLFOLD_ENGINES_DIR", "FULLFOLD_FEEDBACK_ENDPOINT", "FULLFOLD_WEBVIEW_LOG"):
+        if env.get(key) is not None:
+            raise HarnessError(f"隔离环境不得设置 {key}")
+    for key in ("FULLFOLD_QUIET_CLI", "FULLFOLD_OBSIDIAN_CLI"):
+        if env.get(key) != "off":
+            raise HarnessError(f"隔离环境必须设置 {key}=off")
 
 
 def parse_driver_reply(line: str) -> dict | None:
@@ -584,7 +612,7 @@ def execute_steps(steps: list[Step], dp: DriverProcess, out_dir: Path,
                 records.append(record)
                 continue
         elif step.op == "shot":
-            command = f"screenshot {out_dir / (step.shot_name or 'shot.png')}"
+            command = screenshot_command(out_dir, step.shot_name or SHOT_PNG_NAME)
         else:
             command = step.driver or ""
         record["driver"] = command
@@ -622,6 +650,7 @@ def print_plan(scenario: Path, source_kind: str, source_path: Path | None,
           f"library_source: {source_label}\nlibrary_copy_to: <temp-work>/library\n"
           "isolation: APPDATA/LOCALAPPDATA/HOME/USERPROFILE/TEMP/FULLFOLD_LOG_DIR -> <temp-work>/*\n"
           "env: GPUI_KIT_DRIVER=stdin  FULLFOLD_DEMO_LIB=<temp-work>/library  FULLFOLD_PERF=<unset>\n"
+          "cli: FULLFOLD_QUIET_CLI=off  FULLFOLD_OBSIDIAN_CLI=off\n"
           f"out_dir: {out_dir}\nsteps: {len(expanded)}")
     for entry in expanded:
         detail = entry.get("driver") or f"<harness:{entry['op']}>"
@@ -647,6 +676,10 @@ def run_scenario(args: argparse.Namespace) -> int:
         return 0
     if guard:
         raise HarnessError(guard)
+    # 启动前预校验截图协议行（控制字符等无法编码的路径在此明确拒绝）。
+    for step in steps:
+        if step.op == "shot":
+            screenshot_command(out_dir, step.shot_name or SHOT_PNG_NAME)
     binary = find_binary(Path(args.binary).resolve() if args.binary else None)
     out_dir.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix="fullfold-harness-work-"))

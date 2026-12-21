@@ -78,7 +78,7 @@ python tools/harness/run.py --scenario tools/harness/scenarios/smoke.txt \
 
 | 命令 | 说明 |
 |---|---|
-| `shot [name]` | 解析为 `screenshot <out>/<name>.png`；省略名称时自动 `shot-01.png` |
+| `shot [name]` | 解析为 `screenshot <out>/<name>.png`；省略名称时自动 `shot-01.png`。`out` 含空白、单/双引号时按 gpui-kit driver 的 tokenize 规则用双引号包裹并转义 `\` 与 `"`；含换行等控制字符的路径在干跑与真实启动前直接拒绝 |
 | `wheel DX DY` | 用最近一次 `click` / `move` 应答中的坐标发送 `scroll X Y DX DY pixel` |
 | `wheel DX DY at X Y` | 在指定窗口逻辑坐标滚动 |
 | `wheel DX DY at <selector>` | 在元素（`id:` / `label:` / `role:`）处滚动 |
@@ -98,12 +98,19 @@ python tools/harness/run.py --scenario tools/harness/scenarios/smoke.txt \
 
 - 每次真实运行在系统临时目录创建 `fullfold-harness-work-*` 工作区；
   `APPDATA`、`LOCALAPPDATA`、`HOME`、`USERPROFILE`、`XDG_*`、`TEMP`/`TMP`/`TMPDIR`、
-  `FULLFOLD_LOG_DIR` 全部重定向到工作区内，继承的 `FULLFOLD_DEMO_LIB` /
-  `FULLFOLD_DEVTOOLS` / `GPUI_KIT_DRIVER_FOREGROUND` 等敏感变量一律剔除。
+  `FULLFOLD_LOG_DIR` 全部重定向到工作区内；继承的 `FULLFOLD_DEMO_LIB` /
+  `FULLFOLD_DEVTOOLS` / `GPUI_KIT_DRIVER_FOREGROUND` / `FULLFOLD_QUIET_CLI` /
+  `FULLFOLD_OBSIDIAN_CLI` / `FULLFOLD_STAGE_DIR` / `FULLFOLD_APPLE_SYNTHETIC_DIR` /
+  `FULLFOLD_ENGINES_DIR` / `FULLFOLD_FEEDBACK_ENDPOINT` / `FULLFOLD_WEBVIEW_LOG`
+  等敏感变量一律剔除，并显式设置 `FULLFOLD_QUIET_CLI=off`、`FULLFOLD_OBSIDIAN_CLI=off`
+  以禁用宿主外部 CLI。
 - 示例库来源优先级：`--library` > 仓库根 `shared-mock/` > 自动生成极小临时库
   （仅 `.fullfold/library.json`）。复制时排除 `bridge.json`（配对 token）、`index.db*`、
   `cache/`、`staging/`；源目录不被写入。
-- 运行前 `assert_isolated_env` 校验所有路径都在工作区内且未设置 `FULLFOLD_PERF`。
+- 运行前 `assert_isolated_env` 校验所有路径都在工作区内、未设置 `FULLFOLD_PERF` /
+  `FULLFOLD_STAGE_DIR` / `FULLFOLD_APPLE_SYNTHETIC_DIR` / `FULLFOLD_ENGINES_DIR` /
+  `FULLFOLD_FEEDBACK_ENDPOINT` / `FULLFOLD_WEBVIEW_LOG`，且 `FULLFOLD_QUIET_CLI=off`、
+  `FULLFOLD_OBSIDIAN_CLI=off`。
 - 截图与报告默认写到系统临时目录，绝不进 git；`--out` 请指向仓库外目录。
 
 ## 平台边界
@@ -139,7 +146,8 @@ python tools/harness/run.py --scenario tools/harness/scenarios/smoke.txt \
      进程以退出码 1 结束（驱动检测到至少一条命令 `ok:false`）。因此 Windows 上
      “`screenshot` 返回 `ok:false` 的原文”与真实 `click` 行为需在 Windows VM /
      Sandbox 复测确认，本报告不宣称 Windows 驱动完整链路已通过。
-3. 脚手架自测：`python tools/harness/run.py --self-test` 27 项纯 Python 用例通过；
+3. 脚手架自测：`python tools/harness/run.py --self-test` 33 项纯 Python 用例通过
+   （含含空格/引号/反斜杠/中文 `out_dir` 的协议行编码往返与宿主环境隔离）；
    `python tools/harness/run.py --plan tools/harness/scenarios/smoke.txt` 干跑通过。
 
 ## 未验证项与下一步
