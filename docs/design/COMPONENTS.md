@@ -97,6 +97,12 @@
 - Badge 按语义选取。动图角标用 `animated_corner_badge`，更新入口见 `ui/update_badge.rs`，草稿见 `ui/reader/annotations/drafts.rs`。
 - 没有通用 Badge 构造器。跨页复用同类角标时先提取共享入口。角标不得盖住勾选和关闭热区。
 
+## 看图与批量操作
+
+- 主图库和外部库详情共用 `ui/detail_view.rs` 与 `image_zoom_controls`。倍率只读，适应和原倍按查看器实际状态点亮。视频不显示图片缩放。
+- 图片快看的实况键与右分隔线按素材能力一起出现。对照窗的实况键位于右下角。两者均复用 `ui/shared/pill.rs`，避开窗口控制区。
+- 多选时底栏承载批量命令，检查器优先提供总大小、已选列表与整理字段。标签、选单和更多菜单由按钮实测矩形定位。
+
 ## 待收编
 
 以下是迁移清单，禁止照抄。检查按文件、符号和违规模式记录存量，修掉即删，禁止整目录豁免。
@@ -105,12 +111,8 @@
 | --- | --- |
 | `ui/tooltip.rs`、`ui/reader/pane.rs`、`ui/reader/header_layout.rs` | 合并双套气泡，按真实按钮与排版尺寸避让，去固定偏移和猜字宽 |
 | `ui/reader/annotations/toolbar.rs` | 真实选区行框替换假框，首行、末行、多行均不压字 |
-| `ui/inspector/popovers.rs` | 标签与已选浮卡跟随触发钮，复用导出入口测量思路 |
 | `ui/settings/extension_sessions.rs` | 断开确认条改走共享确认，取消还焦，成功后落到可用入口 |
-| `ui/dialog.rs`、`ui/overlay/dialog.rs`、`app/keyboard.rs` | 清空统一危险判定，确认范围与实际删除集合相等 |
 | `ui/reader/bottom.rs` | 排版面板按净宽布局，四个字体名在窄栏仍可读 |
-| `ui/clipboard_prompt.rs`、`ui/notifications/render.rs` | 消除通知重叠，同步原生层排除区域 |
-| `ui/detail_view/legacy_quiet.rs`、`ui/skeleton.rs` | 外部预览与骨架服从同一减动态设置 |
 
 验收覆盖浅深色、1040×660 最小桌面窗、双栏展开、长文案、纯键盘和快速开关。
 
