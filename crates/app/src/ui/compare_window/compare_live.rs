@@ -185,6 +185,11 @@ impl CompareWindowView {
                     fit_compare_viewer_for_live(&mut self.viewer, &vp);
                 }
                 let generation = self.live_state.generation();
+                // 防御性不变量：只有点击产生的同目标、同代次 Preparing 态允许起播。
+                if !self.live_state.is_preparing_for(COMPARE_LIVE_KEY, generation) {
+                    self.stop_live();
+                    return;
+                }
                 if !path.is_file() {
                     let message = crate::i18n::t("实况伴生视频缺失").to_string();
                     let _ = self.live_state.apply_result(
@@ -232,12 +237,14 @@ impl CompareWindowView {
                 }
             }
             AppleLivePhase::Playing => {
-                if !compare_viewer_at_fit(self, vp_size) {
+                let generation = self.live_state.generation();
+                if !self.live_state.is_playing_for_generation(COMPARE_LIVE_KEY, generation)
+                    || !compare_viewer_at_fit(self, vp_size)
+                {
                     self.stop_live();
                     return;
                 }
                 if !self.live_view.is_active() {
-                    let generation = self.live_state.generation();
                     if self.live_state.finish_playback(COMPARE_LIVE_KEY, generation) {
                         self.live_view.stop();
                     }

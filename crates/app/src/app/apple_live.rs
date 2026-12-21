@@ -134,6 +134,15 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // 防御性不变量：本入口只能接续「当前目标、当前代次」已就绪的 Playing 态；
+        // 切图 / 关窗 / 重开 / 迟到回包留下的同代残留不得挂载原生视图。
+        if !self.quiet.apple.live.is_playing_for_generation(local_id, generation)
+            || self.apple_live_current_local_id().as_deref() != Some(local_id)
+        {
+            self.apple_live_view.stop_if_current(local_id, generation);
+            cx.notify();
+            return;
+        }
         // 原位播放入口统一回到适应窗口，保证原生视图与静态图矩形同源且不遮住控件。
         self.overlay_reset_fit();
         let Some(rect) = self.preview_shown_image_rect() else {
