@@ -45,7 +45,7 @@ from pathlib import Path
 IS_WIN = sys.platform == "win32"
 ROOT = Path(__file__).resolve().parents[2]
 HARNESS_DIR = Path(__file__).resolve().parent
-SHARED_MOCK_DIR = HARNESS_DIR / "shared-mock"
+SHARED_MOCK_DIR = ROOT / "shared-mock"
 SCENARIOS_DIR = HARNESS_DIR / "scenarios"
 TESTS_DIR = HARNESS_DIR / "tests"
 EXE_NAME = "fullfold.exe" if IS_WIN else "fullfold"
@@ -711,7 +711,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--plan", metavar="SCENARIO", help="只展开剧本干跑，不启动 GUI")
     parser.add_argument("--scenario", help="要执行的剧本文件")
     parser.add_argument("--dry-run", action="store_true", help="与 --plan 配合；不启动 GUI")
-    parser.add_argument("--library", help="干净示例库路径；缺省优先 shared-mock/，否则生成极小临时库")
+    parser.add_argument("--library", help="干净示例库路径；缺省优先仓库根 shared-mock/，否则生成极小临时库")
     parser.add_argument("--binary", help="debug 版 fullfold 可执行文件路径")
     parser.add_argument("--out", help="产物/截图/报告输出目录（默认系统临时目录）")
     parser.add_argument("--devtools", help="传给 FULLFOLD_DEVTOOLS 的启动规格")

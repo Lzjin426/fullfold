@@ -12,7 +12,7 @@ gpui-kit 进程内 `driver`，用纯文本剧本通过 stdin 驱动真实窗口�
 | `tools/harness/run.py` | 剧本解析、干跑展开、隔离库复制、环境隔离、stdin 驱动与报告落盘 |
 | `tools/harness/scenarios/smoke.txt` | 最小冒烟剧本（窗口查询 → 缩放 → 截图 → 点击滚轮 → 指针采样 → 退出） |
 | `tools/harness/tests/test_harness.py` | 纯 Python 自测（不启动 GUI） |
-| `tools/harness/shared-mock/` | 后续批次提供的干净示例库；存在时 `run.py` 自动优先使用，当前不存在 |
+| `shared-mock/`（仓库根） | 内置共享轻样本库；存在时 `run.py` 自动优先使用，缺失时回退自动生成的极小临时库 |
 
 ## 构建（仅开发 / 测试）
 
@@ -100,7 +100,7 @@ python tools/harness/run.py --scenario tools/harness/scenarios/smoke.txt \
   `APPDATA`、`LOCALAPPDATA`、`HOME`、`USERPROFILE`、`XDG_*`、`TEMP`/`TMP`/`TMPDIR`、
   `FULLFOLD_LOG_DIR` 全部重定向到工作区内，继承的 `FULLFOLD_DEMO_LIB` /
   `FULLFOLD_DEVTOOLS` / `GPUI_KIT_DRIVER_FOREGROUND` 等敏感变量一律剔除。
-- 示例库来源优先级：`--library` > `tools/harness/shared-mock/` > 自动生成极小临时库
+- 示例库来源优先级：`--library` > 仓库根 `shared-mock/` > 自动生成极小临时库
   （仅 `.fullfold/library.json`）。复制时排除 `bridge.json`（配对 token）、`index.db*`、
   `cache/`、`staging/`；源目录不被写入。
 - 运行前 `assert_isolated_env` 校验所有路径都在工作区内且未设置 `FULLFOLD_PERF`。
@@ -139,7 +139,7 @@ python tools/harness/run.py --scenario tools/harness/scenarios/smoke.txt \
      进程以退出码 1 结束（驱动检测到至少一条命令 `ok:false`）。因此 Windows 上
      “`screenshot` 返回 `ok:false` 的原文”与真实 `click` 行为需在 Windows VM /
      Sandbox 复测确认，本报告不宣称 Windows 驱动完整链路已通过。
-3. 脚手架自测：`python tools/harness/run.py --self-test` 25 项纯 Python 用例通过；
+3. 脚手架自测：`python tools/harness/run.py --self-test` 27 项纯 Python 用例通过；
    `python tools/harness/run.py --plan tools/harness/scenarios/smoke.txt` 干跑通过。
 
 ## 未验证项与下一步
@@ -148,8 +148,8 @@ python tools/harness/run.py --scenario tools/harness/scenarios/smoke.txt \
   这是 Phase 1 硬门槛的剩余部分。
 - **Windows VM / Sandbox**：验证 `devtools + gpui-driver` 在 guest 内可驱动真实交互，
   并核验 `screenshot` 的预期失败原文与 `click`/`resize` 行为。
-- **Phase 2**：固定动效测试时钟、`compare.py` 逐像素差异、6 条核心回归剧本、`shared-mock/`
-  示例库（含图文剪藏/视频/多图/标注/浅深色偏好）与 57 个 rect 探针几何断言。
+- **Phase 2**：固定动效测试时钟、`compare.py` 逐像素差异、6 条核心回归剧本、仓库根
+  `shared-mock/` 示例库（含图文剪藏/视频/多图/标注/浅深色偏好）与 57 个 rect 探针几何断言。
 - **Phase 3**：`tools/perf/suite.py` + `baseline.json`（启动、滚动掉帧、内存回收）与夜间回归。
 
 ## 发布安全自查清单（须在后续批次接入门禁）

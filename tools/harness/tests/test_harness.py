@@ -199,6 +199,14 @@ class IsolationTests(unittest.TestCase):
             with self.assertRaises(harness.HarnessError):
                 harness.resolve_library_source(Path(tmp) / "nope", shared_mock=mock)
 
+    def test_default_shared_mock_lives_at_repo_root(self):
+        self.assertEqual(harness.SHARED_MOCK_DIR, harness.ROOT / "shared-mock")
+        kind, path = harness.resolve_library_source(None)
+        if (harness.ROOT / "shared-mock").is_dir():
+            self.assertEqual((kind, path), ("shared-mock", (harness.ROOT / "shared-mock").resolve()))
+        else:
+            self.assertEqual((kind, path), ("minimal", None))
+
     def test_prepare_library_rejects_missing_source(self):
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp) / "work"
