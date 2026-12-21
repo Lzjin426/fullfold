@@ -8,10 +8,12 @@ use crate::api::{CoreError, FolderId, Result, ScopeFilter};
 use crate::model::{FolderRecord, LibraryJson, read_library};
 use crate::util::{atomic_write_json, lock_file};
 
-const LOCK_FILE: &str = "library.lock";
+const LOCK_FILE: &str = "index.db-library.lock";
+const LEGACY_LOCK_FILE: &str = "library.lock";
 
 pub(crate) struct LibraryTxn<'a> {
     path: &'a Path,
+    _legacy_lock: Option<File>,
     _lock: File,
 }
 
@@ -20,26 +22,25 @@ impl<'a> LibraryTxn<'a> {
         path: &'a Path,
         root: &Path,
         name: Option<&str>,
-    ) -> Result<(LibraryJson, Option<Self>)> {
-        // Hot-open an older library without creating a lock until a writer needs it.
-        // New libraries always publish library.json after creating the lock.
-        match read_library(path) {
-            Ok(library) if !path.with_file_name(LOCK_FILE).try_exists()? => {
-                return Ok((library, None));
-            }
-            Ok(_) => {}
-            Err(CoreError::Io(error)) if error.kind() == ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
-        }
+    ) -> Result<(LibraryJson, Self)> {
         let txn = Self::begin(path)?;
         let library = txn.read_or_create(root, name)?;
-        Ok((library, Some(txn)))
+        Ok((library, txn))
     }
 
     pub(crate) fn begin(path: &'a Path) -> Result<Self> {
+        let lock = lock_file(&path.with_file_name(LOCK_FILE))?;
+        let legacy_path = path.with_file_name(LEGACY_LOCK_FILE);
+        // 所有新入口先取统一锁，再兼容现存的旧锁，释放顺序相反。
+        let legacy_lock = if legacy_path.try_exists()? {
+            Some(lock_file(&legacy_path)?)
+        } else {
+            None
+        };
         Ok(Self {
             path,
-            _lock: lock_file(&path.with_file_name(LOCK_FILE))?,
+            _legacy_lock: legacy_lock,
+            _lock: lock,
         })
     }
 
@@ -54,15 +55,20 @@ impl<'a> LibraryTxn<'a> {
         }
     }
 
+    pub(crate) fn read(&self, seen: &LibraryJson) -> Result<LibraryJson> {
+        let disk = read_library(self.path)?;
+        if disk.id != seen.id || disk.revision < seen.revision {
+            return Err(conflict("图库标识已变更或磁盘版本已回退，请重新打开图库"));
+        }
+        Ok(disk)
+    }
+
     pub(crate) fn update<T>(
         &self,
         seen: &mut LibraryJson,
         edit: impl FnOnce(&LibraryJson, &mut LibraryJson) -> Result<T>,
     ) -> Result<T> {
-        let disk = read_library(self.path)?;
-        if disk.id != seen.id || disk.revision < seen.revision {
-            return Err(conflict("图库标识已变更或磁盘版本已回退，请重新打开图库"));
-        }
+        let disk = self.read(seen)?;
         let mut next = disk.clone();
         let result = match edit(seen, &mut next) {
             Ok(result) => result,
