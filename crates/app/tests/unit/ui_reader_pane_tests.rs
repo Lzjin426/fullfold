@@ -450,23 +450,70 @@ fn reader_tool_slots_skip_absent_typography_buttons() {
 
 #[::core::prelude::v1::test]
 fn animated_reader_image_never_uses_original() {
-    let original = Some(std::path::PathBuf::from("loop.gif"));
+    let tmp = tempfile::tempdir().unwrap();
+    let write = |name: &str, bytes: &[u8]| {
+        let path = tmp.path().join(name);
+        std::fs::write(&path, bytes).unwrap();
+        path
+    };
+    // 真实文件头嗅探：静态 WebP（VP8）/ 静态 AVIF（avif 品牌）必须放行原图。
+    let static_webp = write(
+        "static.webp",
+        b"RIFF\x10\x00\x00\x00WEBPVP8 \x04\x00\x00\x00demo",
+    );
+    let static_avif = write(
+        "static.avif",
+        b"\x00\x00\x00\x18ftypavif\x00\x00\x00\x00mif1miaf",
+    );
+    // 真动图：VP8X 动画位 + GIF 扩展名，以及无法判定的未知容器。
+    let animated_webp = write(
+        "loop.webp",
+        b"RIFF\x14\x00\x00\x00WEBPVP8X\x0a\x00\x00\x00\x02\x00\x00\x00\x00\x00\x00",
+    );
+    let animated_gif = write("loop.gif", b"GIF89a-demo");
+    let unknown_webp = write("broken.webp", b"RIFF\x10\x00\x00\x00WEBP");
+    let jpg = write("photo.jpg", b"not-a-real-jpeg");
     let thumb = Some(std::path::PathBuf::from("loop-thumb.jpg"));
+    let thumb_512 = Some(std::path::PathBuf::from("loop-thumb-512.jpg"));
+
     assert_eq!(
-        preferred_reader_image("gif", original.clone(), thumb.clone(), None),
+        preferred_reader_image(Some(static_webp.clone()), thumb.clone(), None),
+        Some(static_webp),
+        "静态 webp 原图必须优先"
+    );
+    assert_eq!(
+        preferred_reader_image(Some(static_avif.clone()), thumb.clone(), None),
+        Some(static_avif),
+        "静态 avif 原图必须优先"
+    );
+    assert_eq!(
+        preferred_reader_image(Some(animated_webp), thumb.clone(), None),
+        thumb,
+        "真动图 webp 必须回退静态首帧缩略图"
+    );
+    assert_eq!(
+        preferred_reader_image(Some(animated_gif), thumb.clone(), None),
         thumb
     );
     assert_eq!(
-        preferred_reader_image("webp", original.clone(), None, None),
-        None
+        preferred_reader_image(Some(unknown_webp), None, thumb_512.clone()),
+        thumb_512,
+        "无法判定动静时保守回退缩略图"
     );
     assert_eq!(
-        preferred_reader_image("jpg", original.clone(), thumb.clone(), None),
-        original
+        preferred_reader_image(Some(jpg.clone()), thumb.clone(), None),
+        Some(jpg),
+        "普通静态图保持原图优先"
     );
     assert_eq!(
-        preferred_reader_image("jpg", None, thumb.clone(), None),
-        thumb
+        preferred_reader_image(None, None, thumb.clone()),
+        thumb,
+        "缺原图时退回 512 缩略图"
+    );
+    assert_eq!(
+        preferred_reader_image(None, thumb.clone(), thumb_512),
+        thumb,
+        "1024 缩略图优先于 512"
     );
 }
 

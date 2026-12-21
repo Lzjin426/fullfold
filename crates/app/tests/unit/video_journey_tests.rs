@@ -1597,3 +1597,93 @@ fn video_scroll_ipc_is_parsed_clamped_and_rejects_invalid_payloads() {
         assert!(html.contains(expected), "播放页应包含 {expected}");
     }
 }
+
+#[::core::prelude::v1::test]
+fn download_done_uses_real_poster_files_and_refreshes_list_reader_cover() {
+    fn read_source(rel: &str) -> String {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src")
+            .join(rel);
+        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
+    }
+    fn fn_block<'a>(src: &'a str, signature: &str) -> &'a str {
+        let ix = src
+            .find(signature)
+            .unwrap_or_else(|| panic!("missing {signature}"));
+        let rest = &src[ix..];
+        let end = rest[1..]
+            .find("\n    pub(crate) fn ")
+            .or_else(|| rest[1..].find("\n    pub fn "))
+            .or_else(|| rest[1..].find("\n    fn "))
+            .map(|i| i + 1)
+            .unwrap_or(rest.len());
+        &rest[..end]
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    std::fs::create_dir_all(dir.join("files/videos")).unwrap();
+    let poster_path = dir.join("files/videos/v1.jpg");
+    image::RgbImage::from_pixel(1920, 1080, image::Rgb([40, 80, 120]))
+        .save(&poster_path)
+        .unwrap();
+    let poster_rel = crate::ui::video::poster::downloaded_video_poster_rel(Some(dir), "v1", None);
+    assert_eq!(poster_rel.as_deref(), Some("files/videos/v1.jpg"));
+    let cover_rel = crate::ui::video::poster::downloaded_cover_rel(Some(dir), "v1", None, None);
+    assert_eq!(cover_rel.as_deref(), Some("files/videos/v1.jpg"));
+    // 真实 WebP 封面同样可被回执识别，绝不只认 cover.jpg。
+    std::fs::write(dir.join("files/videos/v2.webp"), b"RIFF-static-cover").unwrap();
+    assert_eq!(
+        crate::ui::video::poster::downloaded_cover_rel(
+            Some(dir),
+            "v2",
+            Some("files/videos/v2.webp"),
+            None
+        )
+        .as_deref(),
+        Some("files/videos/v2.webp")
+    );
+    // 后台回执的条目封面（捕获期派生哈希名）优先，且按磁盘实文件核对。
+    std::fs::write(dir.join("files/cover-abc.webp"), b"cover").unwrap();
+    assert_eq!(
+        crate::ui::video::poster::downloaded_cover_rel(
+            Some(dir),
+            "v1",
+            None,
+            Some("files/cover-abc.webp")
+        )
+        .as_deref(),
+        Some("files/cover-abc.webp")
+    );
+    // 旧条目固定封面文件名也按真实扩展名识别，不只认 cover.jpg。
+    std::fs::write(dir.join("files/cover.webp"), b"cover").unwrap();
+    assert_eq!(
+        crate::ui::video::poster::downloaded_cover_rel(Some(dir), "v9", None, None).as_deref(),
+        Some("files/cover.webp")
+    );
+    // 阅读器解析命中真实抽帧封面，并按真实封面宽高/比例显示。
+    let v1 = crate::api::ItemVideo {
+        id: "v1".into(),
+        ..Default::default()
+    };
+    let resolved = crate::ui::video::poster::resolve_video_poster_for_item(
+        Some(dir),
+        None,
+        Some(&v1),
+        None,
+        None,
+    );
+    assert_eq!(resolved.as_deref(), Some(poster_path.as_path()));
+    let dims = probe_poster_dimensions(&poster_path).expect("读取封面宽高");
+    assert_eq!(dims, (1920, 1080));
+    assert_eq!(aspect_label(dims.0, dims.1), "16:9");
+
+    // 源码契约：完成回调按实际落盘封面刷新列表并驱逐旧缩略图，不含硬编码 cover.jpg。
+    let messages = read_source("app/messages_video.rs");
+    let done = fn_block(&messages, "fn handle_video_download_done");
+    assert!(!done.contains("with_file_name(\"cover.jpg\")"));
+    assert!(!done.contains("\"files/cover.jpg\""));
+    assert!(done.contains("downloaded_video_poster_rel"));
+    assert!(done.contains("downloaded_cover_rel"));
+    assert!(done.contains("evict_item"));
+    assert!(done.contains("slot.has_cover = true"));
+}

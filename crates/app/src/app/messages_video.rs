@@ -95,9 +95,23 @@ impl AppView {
                 let actual_vid = summary.video_id.clone();
                 self.video.failures.remove(&key);
                 self.video.failures.remove(&(id.clone(), actual_vid.clone()));
-                let cover_ready = summary.path.with_file_name("cover.jpg").is_file();
+                let item_dir = crate::ui::reader_video::item_dir_from_file(&summary.path);
+                let poster_rel = crate::ui::video::poster::downloaded_video_poster_rel(
+                    item_dir.as_deref(),
+                    &actual_vid,
+                    summary.poster.as_deref(),
+                );
+                let cover_rel = crate::ui::video::poster::downloaded_cover_rel(
+                    item_dir.as_deref(),
+                    &actual_vid,
+                    summary.poster.as_deref(),
+                    summary.cover.as_deref(),
+                );
+                let cover_ready = cover_rel.is_some();
                 if cover_ready {
                     self.library.thumbs.evict_item(&id);
+                    // 立即预取列表同源缩略图：阅读器动图封面回退静态首帧也复用该缓存。
+                    let _ = self.thumb_for(&id, 512);
                 }
                 if let Some(slot) = Rc::make_mut(&mut self.collection.items)
                     .iter_mut()
@@ -126,6 +140,10 @@ impl AppView {
                     if clip.dir.is_none() {
                         clip.dir = crate::ui::reader_video::item_dir_from_file(&summary.path);
                     }
+                    let single_video = clip
+                        .item
+                        .as_ref()
+                        .is_some_and(|item| item.effective_videos().len() <= 1);
                     let rel_file = clip
                         .dir
                         .as_deref()
@@ -155,40 +173,65 @@ impl AppView {
                             if summary.height > 0 {
                                 v.height = summary.height;
                             }
-                            if v.poster.is_none()
-                                && let Some(dir) = clip.dir.as_deref()
+                            if let Some(rel) = &poster_rel {
+                                v.poster = Some(rel.clone());
+                            } else if single_video
+                                && v.poster.is_none()
+                                && let Some(rel) = &cover_rel
                             {
-                                let poster_rel = format!("files/videos/{actual_vid}.jpg");
-                                if dir.join(&poster_rel).is_file() {
-                                    v.poster = Some(poster_rel);
-                                }
+                                v.poster = Some(rel.clone());
                             }
                         } else {
                             item.video_file = Some(rel_file);
-                            if cover_ready && item.cover.is_none() {
-                                item.cover = Some("files/cover.jpg".to_string());
-                            }
                             if item.kind == ItemKind::Video {
                                 item.bytes = summary.bytes;
                             }
                             if summary.duration_ms > 0 {
                                 item.duration_ms = summary.duration_ms;
                             }
-                            if summary.width > 0 && item.kind == ItemKind::Video {
+                        }
+                        if item.cover.is_none()
+                            && let Some(rel) = &cover_rel
+                        {
+                            item.cover = Some(rel.clone());
+                        }
+                        if item.kind == ItemKind::Video {
+                            if summary.width > 0 {
                                 item.width = summary.width;
                             }
-                            if summary.height > 0 && item.kind == ItemKind::Video {
+                            if summary.height > 0 {
                                 item.height = summary.height;
                             }
                         }
                     }
                 }
-                if cover_ready
-                    && let Some((sel_id, item, _)) = self.collection.sel_item.as_mut()
+                if let Some((sel_id, item, _)) = self.collection.sel_item.as_mut()
                     && *sel_id == id
-                    && item.cover.is_none()
                 {
-                    item.cover = Some("files/cover.jpg".to_string());
+                    if item.cover.is_none()
+                        && let Some(rel) = &cover_rel
+                    {
+                        item.cover = Some(rel.clone());
+                    }
+                    if let Some(v) = item.videos.iter_mut().find(|v| v.id == actual_vid) {
+                        if let Some(rel) = &poster_rel {
+                            v.poster = Some(rel.clone());
+                        }
+                        if summary.width > 0 {
+                            v.width = summary.width;
+                        }
+                        if summary.height > 0 {
+                            v.height = summary.height;
+                        }
+                    }
+                    if item.kind == ItemKind::Video {
+                        if summary.width > 0 {
+                            item.width = summary.width;
+                        }
+                        if summary.height > 0 {
+                            item.height = summary.height;
+                        }
+                    }
                 }
                 let still_on_clean_item = self.space == AppSpace::Clips
                     && !self.presentation.card_exit.is_active(&id)

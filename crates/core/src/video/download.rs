@@ -254,13 +254,20 @@ fn finalize_media(
     }
     // 全程只做这一次轻量编码探测：能直放就零转码、零二次复制。
     let caps = probe_media(tools, &input)?;
-    info.merge_missing(&MediaInfo {
+    let probe_info = MediaInfo {
         duration_ms: caps.duration_ms,
         width: caps.width,
         height: caps.height,
         bytes: None,
         from_info_json: false,
-    });
+    };
+    // 成品实测宽高（含旋转）为准：站点 info.json 顶层可能是未旋转或占位宽高，
+    // 直接沿用会把横屏视频在阅读器里撑成 1:1 方块。
+    if caps.width > 0 && caps.height > 0 {
+        info.width = caps.width;
+        info.height = caps.height;
+    }
+    info.merge_missing(&probe_info);
     if caps.compliant() {
         return Ok(DownloadedMedia { path: input, info });
     }
@@ -282,6 +289,14 @@ fn finalize_media(
         return Err(VideoError::Cancelled);
     }
     let _ = std::fs::remove_file(&input);
+    if let Ok(final_caps) = probe_media(tools, &output)
+        && final_caps.width > 0
+        && final_caps.height > 0
+    {
+        // 转码会按旋转矩阵烘焙显示方向，最终尺寸以成品探测为准。
+        info.width = final_caps.width;
+        info.height = final_caps.height;
+    }
     Ok(DownloadedMedia { path: output, info })
 }
 
@@ -1027,8 +1042,8 @@ fn probe_media(tools: &VideoToolset, file: &Path) -> Result<MediaCaps, VideoErro
                 "error",
                 "-print_format",
                 "json",
-                "-show_entries",
-                "stream=codec_type,codec_name,width,height:format=format_name,duration",
+                "-show_streams",
+                "-show_format",
             ])
             .arg(file)
             .stdin(Stdio::null())
@@ -1071,7 +1086,54 @@ fn ffprobe_beside(ffmpeg: &Path) -> Option<PathBuf> {
         .filter(|path| path.is_file())
 }
 
-/// 解析 `ffprobe -print_format json -show_entries stream=...:format=...` 输出。
+/// 读取视频流旋转角：优先 `side_data_list[].rotation`（Display Matrix），
+/// 旧容器退回 `tags.rotate`；无法解析按 0 处理。
+fn stream_rotation_degrees(stream: &Value) -> i32 {
+    fn as_degrees(value: &Value) -> Option<i32> {
+        value
+            .as_i64()
+            .map(|value| value as i32)
+            .or_else(|| {
+                value
+                    .as_f64()
+                    .filter(|value| value.is_finite())
+                    .map(|value| value.round() as i32)
+            })
+            .or_else(|| {
+                value
+                    .as_str()
+                    .and_then(|text| text.trim().parse::<f64>().ok())
+                    .filter(|value| value.is_finite())
+                    .map(|value| value.round() as i32)
+            })
+    }
+    if let Some(items) = stream.get("side_data_list").and_then(Value::as_array) {
+        for item in items {
+            if let Some(rotation) = item.get("rotation").and_then(as_degrees) {
+                return rotation;
+            }
+        }
+    }
+    stream
+        .get("tags")
+        .and_then(|tags| tags.get("rotate"))
+        .and_then(as_degrees)
+        .unwrap_or(0)
+}
+
+/// 编码像素宽高 + 旋转元数据 → 实际显示宽高（90°/270° 交换宽高）。
+fn oriented_display_size(width: u32, height: u32, rotation: i32) -> (u32, u32) {
+    if width == 0 || height == 0 {
+        return (0, 0);
+    }
+    if rotation.rem_euclid(180) == 90 {
+        (height, width)
+    } else {
+        (width, height)
+    }
+}
+
+/// 解析 `ffprobe -print_format json -show_streams -show_format` 输出。
 pub(crate) fn parse_probe_json(stdout: &str) -> Option<MediaCaps> {
     let value: Value = serde_json::from_str(stdout.trim()).ok()?;
     let streams = value.get("streams")?.as_array()?;
@@ -1085,19 +1147,21 @@ pub(crate) fn parse_probe_json(stdout: &str) -> Option<MediaCaps> {
             .to_ascii_lowercase();
         match kind {
             "video" => {
-                if caps.width == 0 {
-                    caps.width = stream
-                        .get("width")
-                        .and_then(Value::as_u64)
-                        .map(|value| value.min(u32::MAX as u64) as u32)
-                        .unwrap_or(0);
-                }
-                if caps.height == 0 {
-                    caps.height = stream
-                        .get("height")
-                        .and_then(Value::as_u64)
-                        .map(|value| value.min(u32::MAX as u64) as u32)
-                        .unwrap_or(0);
+                let width = stream
+                    .get("width")
+                    .and_then(Value::as_u64)
+                    .map(|value| value.min(u32::MAX as u64) as u32)
+                    .unwrap_or(0);
+                let height = stream
+                    .get("height")
+                    .and_then(Value::as_u64)
+                    .map(|value| value.min(u32::MAX as u64) as u32)
+                    .unwrap_or(0);
+                let rotation = stream_rotation_degrees(stream);
+                let (display_w, display_h) = oriented_display_size(width, height, rotation);
+                if caps.width == 0 && caps.height == 0 && display_w > 0 && display_h > 0 {
+                    caps.width = display_w;
+                    caps.height = display_h;
                 }
                 caps.video.push(codec);
             }
@@ -1126,7 +1190,11 @@ pub(crate) fn parse_probe_json(stdout: &str) -> Option<MediaCaps> {
 pub(crate) fn parse_ffmpeg_info(stderr: &str) -> Option<MediaCaps> {
     let mut caps = MediaCaps::default();
     let mut saw_input = false;
+    let mut rotation = 0;
     for line in stderr.lines() {
+        if let Some(degrees) = rotation_in_ffmpeg_line(line) {
+            rotation = degrees;
+        }
         if let Some(rest) = line.trim_start().strip_prefix("Input #") {
             if let Some((_, after)) = rest.split_once(", ")
                 && let Some(names) = after.split(", from").next()
@@ -1153,7 +1221,21 @@ pub(crate) fn parse_ffmpeg_info(stderr: &str) -> Option<MediaCaps> {
             caps.audio.push(codec);
         }
     }
-    saw_input.then_some(caps)
+    if !saw_input {
+        return None;
+    }
+    let (width, height) = oriented_display_size(caps.width, caps.height, rotation);
+    caps.width = width;
+    caps.height = height;
+    Some(caps)
+}
+
+/// 解析 `ffmpeg -i` stderr 里的 `displaymatrix: rotation of -90.00 degrees`。
+fn rotation_in_ffmpeg_line(line: &str) -> Option<i32> {
+    let rest = line.split("rotation of ").nth(1)?;
+    let token = rest.split_whitespace().next()?;
+    let value = token.parse::<f64>().ok()?;
+    value.is_finite().then(|| value.round() as i32)
 }
 
 /// `Duration: 00:00:10.00, start: ...` → 毫秒。
@@ -1412,6 +1494,54 @@ Input #0, matroska,webm, from 'x.webm':
     #[test]
     fn ffmpeg_info_parser_rejects_unrecognized_output() {
         assert!(parse_ffmpeg_info("random noise\nwithout input line").is_none());
+    }
+
+    #[test]
+    fn probe_json_applies_stream_rotation_to_display_dimensions() {
+        let side_data = r#"{
+            "streams": [
+                {
+                    "codec_type": "video",
+                    "codec_name": "h264",
+                    "width": 1920,
+                    "height": 1080,
+                    "side_data_list": [{"side_data_type": "Display Matrix", "rotation": -90}]
+                }
+            ],
+            "format": {"format_name": "mov,mp4,m4a,3gp,3g2,mj2", "duration": "5.0"}
+        }"#;
+        let caps = parse_probe_json(side_data).expect("旋转样本必须可解析");
+        assert_eq!((caps.width, caps.height), (1080, 1920), "竖拍旋转 90° 应交换显示宽高");
+
+        let tag_rotate = r#"{
+            "streams": [
+                {
+                    "codec_type": "video",
+                    "codec_name": "h264",
+                    "width": 1920,
+                    "height": 1080,
+                    "tags": {"rotate": "270"}
+                }
+            ],
+            "format": {"format_name": "mov,mp4"}
+        }"#;
+        let caps = parse_probe_json(tag_rotate).unwrap();
+        assert_eq!((caps.width, caps.height), (1080, 1920));
+    }
+
+    #[test]
+    fn ffmpeg_info_parser_applies_display_rotation() {
+        let sample = "\
+Input #0, mov,mp4,m4a,3gp,3g2,mj2, from 'x.mp4':
+  Duration: 00:00:05.00, start: 0.000000, bitrate: 1000 kb/s
+  Stream #0:0: Video: h264 (High), yuv420p, 1920x1080, 30 fps
+  Side data:
+    displaymatrix: rotation of -90.00 degrees
+  Stream #0:1: Audio: aac (LC), 48000 Hz, stereo
+At least one output file must be specified
+";
+        let caps = parse_ffmpeg_info(sample).expect("ffmpeg 旋转输出必须可解析");
+        assert_eq!((caps.width, caps.height), (1080, 1920));
     }
 
     fn bin_name(stem: &str) -> String {
@@ -2200,7 +2330,8 @@ exit 1
         assert!(args.lines().last() == Some("https://example.com/watch/1"));
 
         assert_eq!(media.info.duration_ms, 12_500, "时长来自 info json");
-        assert_eq!((media.info.width, media.info.height), (640, 360));
+        // 宽高以成品实测（ffmpeg 探测 1280x720）为准，不被站点 info.json 的 640x360 覆盖。
+        assert_eq!((media.info.width, media.info.height), (1280, 720));
         assert_eq!(media.info.bytes, Some(16));
         assert!(events.iter().any(|event| matches!(event, VideoDownloadEvent::Phase(VideoPhase::Finalizing))));
         assert!(events.iter().any(|event| matches!(

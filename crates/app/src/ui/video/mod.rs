@@ -11,6 +11,7 @@ pub(crate) mod labels;
 pub(crate) mod lightbox;
 pub(crate) mod orb_render;
 pub(crate) mod orb_state;
+pub(crate) mod poster;
 pub(crate) mod preview_stage;
 pub(crate) mod task_ui;
 
