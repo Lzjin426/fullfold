@@ -2,7 +2,7 @@
 //!
 //! 设计要点：
 //! - 数据随安装包编译进二进制，断网也能秒开，不依赖任何网络请求；
-//! - 每个版本按实际改动列出更新，条数不限。跨多版本升级时，侧栏只展示最新一版；
+//! - 当前版本按用户可感知的亮点写 3～6 条极简文案，历史版本保留完整记录。跨多版本升级时，侧栏只展示最新一版；
 //! - 触发判定是纯函数，便于覆盖全新安装、升级、重启、降级、非法版本串等边界。
 
 /// 更新大类（固定顺序：新增、改进、修复、移除；无内容的分类不展示）。
@@ -119,53 +119,33 @@ pub const RELEASES: &[Release] = &[
         card: None,
         highlights: &[
             Highlight {
-                title: "iCloud 实况照片原位播放",
-                detail: "Mac 版 iCloud 照片的大图预览点 Live 标识即可在原图位置播放实况，不再另起视频窗盖在静态图上；播完、停止、切图、关窗或切走都会立刻回到静态主图，失败可重试。",
+                title: "实况照片原位播放",
+                detail: "在 Mac iCloud 照片大图点 Live 原位播放。",
                 kind: Some(ChangeKind::New),
             },
             Highlight {
-                title: "旧剪藏重新抓取",
-                detail: "阅读器可重新抓取已保存的旧剪藏，先对照新旧正文再选择是否覆盖；保留原有标注与备注，覆盖前自动备份，避免误丢内容。",
+                title: "视频放大标注",
+                detail: "放大视频里可直接标注，编辑时自动暂停、完成后继续播放。",
                 kind: Some(ChangeKind::New),
             },
             Highlight {
-                title: "iCloud 导入保留动图与实况",
-                detail: "从 iCloud 照片导入本地图库时，动图保留原动画，实况照片会一并拷贝伴随视频；系统相册始终只读不变。",
+                title: "意见反馈更顺手",
+                detail: "可拖拽或点选图片，自动附带版本与系统信息，并追踪官方回复。",
                 kind: Some(ChangeKind::New),
             },
             Highlight {
-                title: "社交图集随文轮播",
-                detail: "X 与小红书多图恢复按原比例的完整轮播舞台，直接嵌在正文中随文章滚动，不再顶置或裁成方格；去掉多余提示字，引用与卡片图片不再误入，修复从图库跳回时的定位。",
+                title: "剪贴板图片提示",
+                detail: "复制图片后切回即询问加入收件箱，识别更准且失败可重试。",
                 kind: Some(ChangeKind::Improved),
             },
             Highlight {
-                title: "全软件动图有界播放",
-                detail: "阅读器、详情、快看与灯箱中的动图按有界帧预算播放并缓存，网格与缩略图只显示静态首帧；旧阅读页面先显示静态首帧，不再空等或卡顿。",
+                title: "界面更精简",
+                detail: "阅读器、信息栏与设置入口更精简，菜单不再错位。",
                 kind: Some(ChangeKind::Improved),
             },
             Highlight {
-                title: "iCloud 照片浏览与顶栏整理",
-                detail: "侧栏「iCloud 照片」可整块收起，切走再回到 iCloud 照片时不再白屏或重置当前画面；顶栏「全部照片 / 个人收藏」去掉数字，切换时不再跳动，修复按钮重叠与点不中。",
-                kind: Some(ChangeKind::Improved),
-            },
-            Highlight {
-                title: "X 新版页面剪藏",
-                detail: "浏览器扩展升级到 0.2.11，适配 X 全站新版页面结构，包括无主帖标记、新语义区域、没有时间文本与 CSS 背景头像；清理快照噪声并隔离引用视频，同时保留旧版页面兼容。",
-                kind: Some(ChangeKind::Fixed),
-            },
-            Highlight {
-                title: "多站点剪藏实测修复",
-                detail: "浏览器扩展逐站修复知乎、B 站图文、微博、少数派、CSDN、掘金与微信公众号在真实页面上的正文、图片或作者信息缺失；统一 12+ 站点的正文与作者头像提取。",
-                kind: Some(ChangeKind::Fixed),
-            },
-            Highlight {
-                title: "iCloud 照片权限复核与联网隔离",
-                detail: "切到其他应用再回来时先静默复核权限与可见范围，核验完成前不再把旧画面当成可用；未通过核验不发起联网取图，撤权或范围变化会立即清空旧内容。",
-                kind: Some(ChangeKind::Fixed),
-            },
-            Highlight {
-                title: "阅读与导出细节修复",
-                detail: "修复重抓导出弹窗底部空白，以及旧阅读页面里动图点开大图异常的问题；旧阅读叠层在动图首帧到位前先显示静态图。",
+                title: "其他",
+                detail: "修复旧图库升级与多处稳定性小问题。",
                 kind: Some(ChangeKind::Fixed),
             },
         ],

@@ -311,29 +311,42 @@ jobs:
           fi
 
           cat > ../release-notes.md <<EOF
-          ## Fullfold ${TAG}
+          ## Fullfold ${TAG} · 更新亮点 / What's New
 
-          Local-first native web clipper and visual library built with Rust + GPUI.
+          ### 新增 / New
+          - **实况照片原位播放 / Live Photos play in place**：在 Mac iCloud 照片大图点 Live 原位播放。 / Click Live on a photo in Mac iCloud Photos to play it right in place.
+          - **视频放大标注 / Annotate videos in the enlarged view**：放大视频里可直接标注，编辑时自动暂停、完成后继续播放。 / Annotate right in the enlarged video; playback pauses while editing and resumes when you finish.
+          - **意见反馈更顺手 / Easier feedback**：可拖拽或点选图片，自动附带版本与系统信息，并追踪官方回复。 / Drag or pick images, attach version and system info automatically, and follow official replies.
 
-          ### Downloads
+          ### 改进 / Improved
+          - **剪贴板图片提示 / Clipboard image prompt**：复制图片后切回即询问加入收件箱，识别更准且失败可重试。 / Return to Fullfold after copying an image to add it to Inbox, with more reliable detection and retry on failure.
+          - **界面更精简 / Simpler interface**：阅读器、信息栏与设置入口更精简，菜单不再错位。 / Reader, inspector, and Settings are streamlined, and menus no longer land in the wrong place.
+
+          ### 修复 / Fixed
+          - **其他 / Other**：修复旧图库升级与多处稳定性小问题。 / Fixes older library upgrades and several stability issues.
+
+          ### Downloads / 下载
           - **macOS (Apple Silicon)**: \`Fullfold-${TAG}-macos-arm64.dmg\`
           - **macOS (Intel)**: \`Fullfold-${TAG}-macos-x86_64.dmg\`
           - **Windows (x64 Installer, Recommended)**: \`Fullfold-${TAG}-windows-x64-setup.exe\`
           - **Windows (x64 Portable Zip)**: \`Fullfold-${TAG}-windows-x64.zip\`
           - **Linux (x86_64)**: \`Fullfold-${TAG}-linux-x86_64.tar.gz\`
+          - **Checksums / 校验值**: \`SHA256SUMS.txt\`
           ${ext_download}
 
-          ### Command line
-          \`fullfold-cli\` ships inside every desktop download (enable it in Fullfold Settings first).
-          The AI skill and install notes live in \`skills/fullfold/\` and \`docs/AGENT_INSTALL.md\`.
+          **CLI / 命令行**: \`fullfold-cli\` ships with every desktop download (enable it in Settings → Agent first); the AI skill lives in \`skills/fullfold/\`.
 
-          ### Installation Notes
+          <details>
+          <summary>安装说明 / Installation</summary>
+
           - **Windows**: Run \`Fullfold-${TAG}-windows-x64-setup.exe\` for a per-user one-click install (no administrator prompt; creates Start Menu & Desktop shortcuts; uninstall never deletes your local library). Prefer a portable folder? Unzip \`Fullfold-${TAG}-windows-x64.zip\`.
           - **macOS**: Drag **Fullfold.app** into \`/Applications\`. Alpha builds are ad-hoc signed; if macOS Gatekeeper blocks the first launch, run once:
             \`\`\`bash
             xattr -cr /Applications/Fullfold.app
             \`\`\`
           ${ext_note}
+
+          </details>
           EOF
 
           if gh release view "${TAG}" >/dev/null 2>&1; then

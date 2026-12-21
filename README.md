@@ -7,6 +7,7 @@
 
 <p align="center">
   <a href="https://fullfold.xyz"><b>Website &amp; Live Demo</b></a> ·
+  <a href="https://github.com/Lzjin426/fullfold/releases/latest"><b>Download Latest</b></a> ·
   English · <a href="README.zh-CN.md">简体中文</a>
 </p>
 
@@ -14,6 +15,7 @@
   <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey" alt="macOS, Windows and Linux">
   <img src="https://img.shields.io/badge/built%20with-Rust%20%2B%20GPUI-dea584?logo=rust" alt="Built with Rust and GPUI">
   <img src="https://img.shields.io/badge/extension-Chrome%20%7C%20Edge%20%7C%20Arc%20MV3-2f6feb" alt="Chrome, Edge and Arc MV3 Extension">
+  <a href="https://github.com/Lzjin426/fullfold/releases/latest"><img src="https://img.shields.io/github/v/release/Lzjin426/fullfold?sort=semver" alt="Latest release"></a>
   <img src="https://img.shields.io/badge/status-alpha-orange" alt="Alpha">
   <img src="https://img.shields.io/badge/license-GPLv3-blue" alt="License: GPLv3">
 </p>
@@ -49,13 +51,15 @@
 - **Anti-hotlink image localization**: Images are fetched inside your browser session with automatic Referer handling (WeChat, X / Twitter, Zhihu, Xiaohongshu, Weibo, Pinterest) and AVIF / HEIC / SVG transcoding to PNG, stored locally so clipped articles never rot.
 - **Dedicated site adapters**: Zhihu questions / answers / columns, Weibo posts, Pinterest pins & boards, Sspai, Juejin and CSDN articles, and Feishu docs each get a tailored extractor that brings back full text, original-resolution images, and complete offline snapshots.
 - **Site icons & broader formats**: Every clip records the site icon for cards and the inspector; inline SVG is rasterized on capture, and SVG / TIFF / BMP / ICO originals are stored with PNG derivatives.
+- **Clipboard image prompt**: Copy an image and switch back to Fullfold; a compact top-right prompt offers to add it to Inbox. Detection is more reliable, and a failed add can be retried. Toggle it in **Settings → General → Clipboard**.
 - **Zero-friction workflow**: Pair once via a 6-digit code in **Settings → Browser Extension** (`Cmd+,` on macOS / `Ctrl+,` on Windows), then clip via popup, context menu, or `Alt+Shift+S`, with an automatic offline retry queue when the desktop app is closed.
 
 ### Read
 
 - **Three-pane resizable workspace**: Sunken Liquid Glass sidebar (and native Windows 11 22H2+ Acrylic), compact full-bleed cover-card feed, and persistent Markdown reader with draggable splitters that remember your widths.
 - **Clean Reading & embedded Web Snapshot**: Toggle seamlessly between distraction-free Markdown (with built-in KaTeX inline/block math typesetting) and a native embedded offline web snapshot (`WKWebView` on macOS, `WebView2` on Windows) that lazy-loads on demand and reclaims memory automatically when idle.
-- **Zero-jump floating highlights & annotations**: Select text anywhere in an article to pop up a compact two-tier floating pill (5 highlight colors, note editor, copy) without shifting a single pixel of text. Review and jump to annotations from the right-hand drawer, or search across highlight quotes and notes.
+- **Zero-jump floating highlights & annotations**: Select text anywhere in an article to pop up a compact two-tier floating pill (8 highlight colors, note editor, copy) without shifting a single pixel of text. Review and jump to annotations from the right-hand drawer, or search across highlight quotes and notes.
+- **Video notes & enlarged annotations**: Save timestamped notes while watching, or annotate directly in the enlarged video view: playback pauses while editing and resumes when you finish.
 - **Focused typography**: Tune font size (`Cmd/Ctrl +` / `-` / `0`), line height, and column width in the reader or **Settings → Reader**, jump back to the original URL (`O`), or copy dual-format Markdown + HTML.
 - **Stable long-form scrolling**: Inline images reserve their exact place from the dimensions recorded at capture, so decoding never shifts blocks or your scroll position.
 
@@ -66,13 +70,15 @@
 </p>
 
 - **Isolated visual space**: Dedicated folders and tags separate from Web Clips, with waterfall, justified rows, and list views plus smooth thumbnail density scaling.
-- **Rich visual organization**: 12-color dominant palette filter, format filter, EXIF & color inspector, Spacebar lightbox preview with zoom/pan, and drag-and-drop filing from Finder or within the app.
+- **External libraries & iCloud Photos**: Browse local folders, Quiet, Obsidian, and Eagle vaults read-only, and browse iCloud Photos on Mac (All Photos and Favorites). Click **Live** in a photo’s large preview to play a Live Photo right in place; the system photo library stays read-only.
+- **Rich visual organization**: 8-color dominant palette filter, format filter, EXIF & color inspector, Spacebar lightbox preview with zoom/pan, and drag-and-drop filing from Finder or within the app.
 
 ### Connect
 
 - **One-click export to Quiet.md**: Detects your local `quiet` CLI, lets you search or create target folders across Quiet libraries, optionally prepends your highlights & notes, normalizes inline/linked/spaced image paths automatically, and imports native Quiet rich documents (`.xml` + `.assets/`).
 - **Bundled `fullfold-cli` & AI Skill**: Ships a standalone CLI inside the app bundle for headless search, read, import, tagging, and Quiet export — ready for AI agents without opening the GUI.
-- **Unified Settings (`Cmd+,` / `Ctrl+,`) & Verified Updates**: Manage browser extension pairing, translucent glass toggle, Light / Dark / System appearance, reader typography with live preview, CLI toggle, and SHA-256 verified in-app updates from one clean dialog.
+- **Feedback with trackable replies**: In **Settings → Feedback**, submit bug reports or suggestions with up to three images by dragging or picking files. App and OS versions are attached automatically (no library content, clip text, local paths, or logs), and submissions stay on this device so you can follow their status and official replies, with times shown in local time.
+- **Streamlined Settings (`Cmd+,` / `Ctrl+,`) & Verified Updates**: Manage browser extension pairing, translucent glass, Light / Dark / System appearance, reader typography with live preview, Agent/CLI access, external connections, and SHA-256 verified in-app updates from one cleaner dialog.
 
 ## Performance
 
@@ -110,7 +116,7 @@ Fullfold stands on the shoulders of great desktop tools and open-source projects
 
 ### Option A: Install from GitHub Releases (Recommended)
 
-Download the latest packages from the [Fullfold website](https://fullfold.xyz) or [GitHub Releases](https://github.com/Lzjin426/fullfold/releases):
+Download the latest packages from the [Fullfold website](https://fullfold.xyz/#downloads) or [GitHub Releases](https://github.com/Lzjin426/fullfold/releases/latest):
 
 1. **Desktop App**:
    - **Windows (x64)**: Run `Fullfold-v*-windows-x64-setup.exe` for a per-user one-click install (no admin prompt; creates Start Menu & Desktop shortcuts; uninstall never touches your local library). A portable `Fullfold-v*-windows-x64.zip` is also available.
@@ -174,20 +180,16 @@ The server code, schema, and tests are open source in [`services/telemetry-worke
 
 ## Recent updates
 
-- **0.1.6** (Dec 20, 2026): in-place Live Photo playback on iCloud Photos, re-clipping saved articles, rebuilt social gallery carousels and multi-site clipping, plus fixes for X's new layout, animated image playback, and iCloud Photos behavior; includes browser extension 0.2.11.
+- **0.1.6** (Dec 21, 2026): in-place Live Photo playback, enlarged video annotations, easier feedback with images and replies, a more reliable clipboard image prompt, and a simpler interface.
   - **New**
-    - **In-place Live Photo playback.** In Mac iCloud Photos, click the Live badge in the large preview to play the Live Photo right in the image area instead of opening a separate video window over the photo. Playback returns to the still photo when it ends, is stopped, or when switching images, closing, or leaving; failures can be retried.
-    - **Re-clip saved articles.** Re-fetch the original page for an existing saved clip, compare the old and new article text, and choose whether to replace it. Annotations and notes are preserved, and a backup is created before overwriting.
-    - **Keep animated images & Live Photo companion video on iCloud import.** When importing from iCloud Photos into a local library, animated images keep their animation and Live Photos bring their companion video along. The system photo library stays read-only.
+    - **Live Photos play in place.** Click Live on a photo in Mac iCloud Photos to play it right in place.
+    - **Annotate videos in the enlarged view.** Annotate right in the enlarged video; playback pauses while editing and resumes when you finish.
+    - **Easier feedback.** Drag or pick images, attach version and system info automatically, and follow official replies.
   - **Improved**
-    - **In-flow social gallery carousels.** X and Xiaohongshu multi-image posts return to a full-ratio carousel stage embedded in the article flow instead of sitting pinned at the top or being cropped into a grid. Extra hint text is removed, quoted/card images no longer leak in, and jumping back from the gallery lands in the right place.
-    - **Bounded animated image playback everywhere.** Animated images in the reader, detail view, Quick Look, and lightbox play with a bounded frame budget and cache; grids and thumbnails show only the static first frame. Legacy reader pages show a static first frame while loading instead of hanging or janking.
-    - **iCloud Photos browsing & toolbar cleanup.** The iCloud Photos section in the sidebar collapses as a whole, and returning to iCloud Photos no longer shows a blank screen or resets the current view. The “All Photos / Favorites” tabs drop their counts so the toolbar no longer jumps when switching, and overlapping or unclickable buttons are fixed.
+    - **Clipboard image prompt.** Return to Fullfold after copying an image to add it to Inbox, with more reliable detection and retry on failure.
+    - **Simpler interface.** Reader, inspector, and Settings are streamlined, and menus no longer land in the wrong place.
   - **Fixed**
-    - **Clipping X's new page layout.** The browser extension is now 0.2.11 and supports X's current layouts across the site, including posts without a main role marker, new semantic regions, missing time text, and CSS background avatars. Snapshot noise is cleaned up and quoted videos are isolated, while older layouts still work.
-    - **Multi-site clipping fixes from live pages.** The browser extension fixes missing article text, images, or authors on Zhihu, Bilibili image posts, Weibo, Sspai, CSDN, Juejin, and WeChat Official Accounts. Article extraction and author avatars are now consistent across 12+ sites.
-    - **iCloud Photos permission recheck & network gate.** Returning from another app silently rechecks permission and visible scope before treating the old view as usable; requests are not sent while unverified, and revoking access or changing scope clears old content immediately.
-    - **Reader & export detail fixes.** Fixed blank space at the bottom of the recapture export dialog and animated images failing to open in the large view from legacy reader pages; legacy reader overlays now show a static still until the first animated frame is ready.
+    - **Other.** Fixes older library upgrades and several stability issues.
 
 - **0.1.5** (Dec 20, 2026): structured views for product, comparison, and spec pages; image annotations and video notes; gallery star ratings; a clipped-images view and Eagle/iCloud galleries; plus upgrades to search, settings, export, and browser extension 0.2.10.
   - [Full v0.1.5 notes](https://github.com/Lzjin426/fullfold/blob/v0.1.5/README.md#recent-updates)

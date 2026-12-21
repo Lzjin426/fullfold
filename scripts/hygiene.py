@@ -1629,6 +1629,7 @@ box_el = box_el.children(img(p));
             .flex_shrink_0()
             .h(px(header_h))
             .px(px(12.))
+            .pr(px(12.0 + controls_pad))
             .gap(px(6.))
             .items_center()
             .border_b_1()""",
@@ -1636,6 +1637,7 @@ box_el = box_el.children(img(p));
             .flex_shrink_0()
             .h(px(header_h))
             .px(px(12.))
+            .pr(px(12.0 + controls_pad))
             .gap(px(6.))
             .items_center()
             .bg(p.raised)
