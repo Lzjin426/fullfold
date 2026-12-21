@@ -226,16 +226,53 @@ def line_of(text: str, pos: int) -> int:
 # ---------------------------------------------------------------- Cargo 依赖
 
 
-def cargo_dependencies(text: str) -> list[tuple[str, str, str]]:
-    """解析 Cargo.toml 的依赖项：返回 (section, dep_name, 原始行)。"""
-    deps: list[tuple[str, str, str]] = []
+def dependency_subtable(header: str) -> tuple[str, str] | None:
+    """识别 `[dependencies.foo]` / `[dev-dependencies.foo]` / `[target...dependencies.foo]`。"""
+    if "." not in header:
+        return None
+    parent, _, raw_name = header.rpartition(".")
+    parent = parent.strip()
+    name = raw_name.strip().strip('"').strip("'")
+    if not name:
+        return None
+    is_dep_parent = (
+        parent in ("dependencies", "dev-dependencies", "build-dependencies")
+        or parent.endswith((".dependencies", ".dev-dependencies", ".build-dependencies"))
+    )
+    if not is_dep_parent:
+        return None
+    return parent, name
+
+
+def cargo_dependencies(text: str) -> list[tuple[str, str, str | None, str]]:
+    """解析 Cargo.toml 的依赖项：返回 (section, dep_name, 实际 package 名, 原始片段)。
+
+    同时支持 `name = ...` / `name = { package = "..." }` 行内写法与 `[dependencies.name]`
+    表头写法；`package` 重命名时以实际包名判定依赖。
+    """
+    deps: list[tuple[str, str, str | None, str]] = []
     section = ""
+    table_dep: str | None = None
+    table_package: str | None = None
+    table_lines: list[str] = []
     in_multiline = False
+
+    def flush_table() -> None:
+        nonlocal table_dep, table_package, table_lines
+        if table_dep is not None:
+            deps.append((section, table_dep, table_package, " ".join(table_lines)))
+        table_dep = None
+        table_package = None
+        table_lines = []
+
+    package_re = re.compile(r'\bpackage\s*=\s*["\']([^"\']+)["\']')
     for raw_line in text.splitlines():
         line = raw_line
         if in_multiline:
             if "]" in line:
                 in_multiline = False
+            if table_dep is not None:
+                table_lines.append(line.strip())
             continue
         # 去掉行注释（忽略引号内的 #）。
         quote = ""
@@ -253,7 +290,21 @@ def cargo_dependencies(text: str) -> list[tuple[str, str, str]]:
         if not stripped:
             continue
         if stripped.startswith("[") and stripped.endswith("]"):
-            section = stripped[1:-1].strip()
+            flush_table()
+            header = stripped[1:-1].strip()
+            subtable = dependency_subtable(header)
+            if subtable is not None:
+                section, table_dep = subtable
+                table_package = None
+                table_lines = []
+            else:
+                section = header
+            continue
+        if table_dep is not None:
+            table_lines.append(stripped)
+            package_match = package_re.search(stripped)
+            if package_match:
+                table_package = package_match.group(1)
             continue
         if not section.endswith("dependencies"):
             continue
@@ -263,7 +314,10 @@ def cargo_dependencies(text: str) -> list[tuple[str, str, str]]:
         value = stripped.split("=", 1)[1]
         if value.count("[") > value.count("]"):
             in_multiline = True
-        deps.append((section, key, stripped))
+        package_match = package_re.search(value)
+        package = package_match.group(1) if package_match else None
+        deps.append((section, key, package, stripped))
+    flush_table()
     return deps
 
 
@@ -271,18 +325,20 @@ def check_cargo_deps(rel_path: str, text: str) -> list[tuple[int, str]]:
     problems: list[tuple[int, str]] = []
     allowed = ALLOWED_WORKSPACE_DEPS.get(rel_path, set())
     is_app = rel_path == "crates/app/Cargo.toml"
-    for section, dep, raw in cargo_dependencies(text):
+    for section, dep, package, raw in cargo_dependencies(text):
         # 桌面端自身就是 GPUI 壳层：只限制工作区内部依赖方向，不限制 gpui-kit。
         forbidden_names = WORKSPACE_CRATE_NAMES if is_app else (UI_CRATES | WORKSPACE_CRATE_NAMES)
-        if dep in forbidden_names and dep not in allowed:
+        effective = package or dep
+        if effective in forbidden_names and effective not in allowed:
+            alias = f"，依赖别名 {dep}" if package and package != dep else ""
             problems.append(
                 (
                     0,
-                    f"禁止依赖 {dep}（{section}）；该 crate 允许的工作区依赖："
+                    f"禁止依赖 {effective}（{section}{alias}）；该 crate 允许的工作区依赖："
                     f"{', '.join(sorted(allowed)) or '无'}",
                 )
             )
-        if re.search(r'path\s*=\s*"\.\./(?:app|bridge|cli|web)\b', raw):
+        if re.search(r'path\s*=\s*["\']\.\./(?:app|bridge|cli|web)\b', raw):
             if rel_path in ("crates/core/Cargo.toml", "crates/cli/Cargo.toml"):
                 problems.append((0, f"禁止跨层路径依赖：{raw}"))
     return problems
@@ -462,6 +518,60 @@ def self_test() -> int:
             "crates/web/Cargo.toml",
             '[dependencies]\nfullfold-app = { path = "../app" }\nfullfold-core = { path = "../core" }\n',
         ),
+    )
+    core_bad_subtable = '[dependencies.gpui-kit]\nversion = "1.0.0"\n'
+    expect(
+        "core [dependencies.foo] 表头式依赖 gpui-kit 被拦截",
+        bool(check_cargo_deps("crates/core/Cargo.toml", core_bad_subtable)),
+    )
+    expect(
+        "core [dependencies.foo] 表头式路径依赖 app 被拦截",
+        bool(check_cargo_deps(
+            "crates/core/Cargo.toml",
+            '[dependencies.fullfold-app]\npath = "../app"\n',
+        )),
+    )
+    expect(
+        "bridge 表头式依赖 fullfold-app 被拦截",
+        bool(check_cargo_deps(
+            "crates/bridge/Cargo.toml",
+            '[target.\'cfg(unix)\'.dependencies.fullfold-app]\npath = "../app"\n',
+        )),
+    )
+    expect(
+        "bridge 表头式依赖 fullfold-core 放行",
+        not check_cargo_deps(
+            "crates/bridge/Cargo.toml",
+            '[dependencies.fullfold-core]\npath = "../core"\n',
+        ),
+    )
+    expect(
+        "core package 重命名依赖 gpui-kit 被拦截",
+        bool(check_cargo_deps(
+            "crates/core/Cargo.toml",
+            '[dependencies]\nui = { package = "gpui-kit", version = "1.0.0" }\n',
+        )),
+    )
+    expect(
+        "cli package 重命名依赖 fullfold-bridge 被拦截",
+        bool(check_cargo_deps(
+            "crates/cli/Cargo.toml",
+            '[dependencies]\nbridge = { package = "fullfold-bridge", path = "../bridge" }\n',
+        )),
+    )
+    expect(
+        "bridge package 重命名依赖 fullfold-core 放行",
+        not check_cargo_deps(
+            "crates/bridge/Cargo.toml",
+            '[dependencies]\ncore = { package = "fullfold-core", path = "../core" }\n',
+        ),
+    )
+    expect(
+        "表头式 package 重命名依赖 gpui-kit 被拦截",
+        bool(check_cargo_deps(
+            "crates/core/Cargo.toml",
+            '[dependencies.ui]\npackage = "gpui-kit"\nversion = "1.0.0"\n',
+        )),
     )
 
     # 源码层间引用

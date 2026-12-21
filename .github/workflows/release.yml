@@ -301,8 +301,14 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    env:
+      # 与构建 job 使用同一仓库变量：非空覆盖值会编入桌面端二进制，校验时必须要求覆盖地址。
+      FULLFOLD_FEEDBACK_ENDPOINT: ${{ vars.FULLFOLD_FEEDBACK_ENDPOINT }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          # 扩展升号红线需要读取上一个发布 tag 的历史与文件快照。
+          fetch-depth: 0
 
       - uses: actions/download-artifact@v4
         with:
@@ -365,7 +371,8 @@ jobs:
             ext_verify="--require-extension"
           fi
           python3 ../scripts/release_verify.py \
-            --tag "${TAG}" --dist . --notes-file ../release-notes.md --platforms all ${ext_verify}
+            --tag "${TAG}" --dist . --notes-file ../release-notes.md \
+            --profile dist --platforms all ${ext_verify}
 
           if gh release view "${TAG}" >/dev/null 2>&1; then
             gh release upload "${TAG}" * --clobber

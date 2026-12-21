@@ -29,6 +29,7 @@ CARGO_TOML = "crates/app/Cargo.toml"
 DRIVER_FEATURE = "gpui-" + "driver"
 ALL_FEATURES_FLAG = "--" + "all-features"
 FEATURES_FLAG = "--" + "features"
+SHORT_FEATURES_FLAG = "-" + "F"
 DEBUG_FEATURES = {DRIVER_FEATURE, "devtools"}
 
 SCAN_PATTERNS = (
@@ -132,6 +133,26 @@ def check_cargo_features(cargo_text: str) -> list[str]:
     return problems
 
 
+def logical_lines(code: str) -> list[tuple[int, str]]:
+    """合并反斜杠续行，返回 (起始行号, 合并后的逻辑行)。"""
+    result: list[tuple[int, str]] = []
+    pending: list[str] = []
+    start = 0
+    for line_no, line in enumerate(code.splitlines(), start=1):
+        if not pending:
+            start = line_no
+        stripped = line.rstrip()
+        if stripped.endswith("\\"):
+            pending.append(stripped[:-1])
+            continue
+        pending.append(line)
+        result.append((start, " ".join(part.strip() for part in pending)))
+        pending = []
+    if pending:
+        result.append((start, " ".join(part.strip() for part in pending)))
+    return result
+
+
 def scan_text(rel_path: str, text: str) -> list[str]:
     suffix = Path(rel_path).suffix
     code = strip_comments(text, suffix)
@@ -148,12 +169,18 @@ def scan_text(rel_path: str, text: str) -> list[str]:
     cargo_cmd = re.compile(
         r"\bcargo\s+(?:build|test|check|run|install|package|publish)\b(?=\s+-|\s*$)([^\n]*)"
     )
-    for line_no, line in enumerate(code.splitlines(), start=1):
+    short_features = re.compile(r"(?<![\w-])" + re.escape(SHORT_FEATURES_FLAG))
+    for line_no, line in logical_lines(code):
         for match in cargo_cmd.finditer(line):
             args = match.group(1)
             if not re.search(r"(?<![\w-])--locked(?![\w-])", args):
                 problems.append(
                     f"{rel_path}:{line_no}: cargo 命令必须显式带 --locked（{line.strip()}）"
+                )
+            if short_features.search(args):
+                problems.append(
+                    f"{rel_path}:{line_no}: 发布流水线/脚本禁止使用 {SHORT_FEATURES_FLAG}"
+                    "（--features 短参数；发布构建只能用默认生产特性）"
                 )
     return problems
 
@@ -239,6 +266,38 @@ bundle = ["gpui-driver"]
     expect(
         "两行续行的 cargo 命令缺少 --locked 被拦截",
         bool(scan_text("scripts/package_release.sh", "cargo build --profile dist \\\n  -p fullfold-app\n")),
+    )
+    expect(
+        "cargo -F 短参数空格形式被拦截",
+        bool(scan_text(
+            ".github/workflows/release.yml",
+            "      - run: cargo build --profile dist --locked -F devtools\n",
+        )),
+    )
+    expect(
+        "cargo -F 短参数贴连形式被拦截",
+        bool(scan_text(
+            "scripts/package_release.sh",
+            "cargo build --profile dist --locked -Fdevtools\n",
+        )),
+    )
+    expect(
+        "cargo -F= 短参数形式被拦截",
+        bool(scan_text(
+            "scripts/package_release.sh",
+            "cargo build --profile dist --locked -F=devtools\n",
+        )),
+    )
+    expect(
+        "续行里的 cargo -F 短参数被拦截",
+        bool(scan_text(
+            "scripts/package_release.sh",
+            "cargo build --profile dist --locked \\\n  -F devtools\n",
+        )),
+    )
+    expect(
+        "非 cargo 的 PowerShell -Force 不误报",
+        not scan_text("scripts/package_windows.ps1", "Remove-Item -LiteralPath $p -Force\n"),
     )
 
     failed = [name for name, ok in cases if not ok]

@@ -277,11 +277,18 @@ fi
 
 # 4. Release artifact self-check: feature whitelist + final binary endpoints + checksum/asset manifest
 python3 "$ROOT_DIR/scripts/release_features.py"
-VERIFY_ARGS=(--tag "$TAG" --dist "$OUT_DIR" --partial)
+VERIFY_ARGS=(
+  --tag "$TAG"
+  --dist "$OUT_DIR"
+  --partial
+  --profile "$BUILD_PROFILE"
+  --feedback-endpoint "${FULLFOLD_FEEDBACK_ENDPOINT:-}"
+)
 if [[ "$ONLY_EXT" -eq 1 ]]; then
   VERIFY_ARGS+=(--require-extension)
 fi
 if [[ "$ONLY_APP" -eq 1 && "$OS" == "Darwin" ]]; then
-  VERIFY_ARGS+=(--binary "$BIN_PATH" --binary "$CLI_BIN_PATH")
+  # 桌面端二进制校验全部线上地址；fullfold-cli 只校验 crates/core/ 地址子集。
+  VERIFY_ARGS+=(--binary "$BIN_PATH" --cli-binary "$CLI_BIN_PATH")
 fi
 python3 "$ROOT_DIR/scripts/release_verify.py" "${VERIFY_ARGS[@]}"

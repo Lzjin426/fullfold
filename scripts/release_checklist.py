@@ -256,17 +256,17 @@ T1_CHECKS = {
     "windows": (
         "启动本平台应用，主界面、图库、阅读区正常渲染",
         "把触发文件对应的功能路径手工过一遍",
-        "`python scripts/check.py` 与云端三端 CI 全绿",
+        "`python scripts/check.py --full` 与云端三端 CI 全绿",
     ),
     "macos": (
         "启动本平台应用，主界面、图库、阅读区正常渲染",
         "把触发文件对应的功能路径手工过一遍",
-        "`python scripts/check.py` 与云端三端 CI 全绿",
+        "`python scripts/check.py --full` 与云端三端 CI 全绿",
     ),
     "linux": (
         "启动本平台应用，主界面、图库、阅读区正常渲染",
         "把触发文件对应的功能路径手工过一遍",
-        "`python scripts/check.py` 与云端三端 CI 全绿",
+        "`python scripts/check.py --full` 与云端三端 CI 全绿",
     ),
 }
 
@@ -413,7 +413,7 @@ def render_full(result: dict, base: str, head: str, version: str | None) -> str:
     lines += ["", "## 一、设备 A（开发端）交接自检", ""]
     lines += _bullet_list(
         [
-            "`python scripts/check.py` 全绿",
+            "`python scripts/check.py --full` 全绿",
             "`python scripts/hygiene.py --tag <版本>` 通过（本次要发版时必做）",
             "README.md 与 README.zh-CN.md 的功能描述与「Recent updates / 更新记录」已同步本次版本；面向用户的 docs/ 如接口或用法有变一并更新",
             "本机隔离库跑通本次改动的功能路径（配置目录指向临时目录，不碰真实图库）",
